@@ -1,15 +1,18 @@
 // fallow-ignore-file code-duplication complexity
-import { localContainerInputArgs } from "@hyperframes/parsers/ff-binaries";
+import { ffmpegCwd, localContainerInputArgs } from "@hyperframes/parsers/ff-binaries";
 import { spawn } from "child_process";
 import { createReadStream, mkdtempSync, readFileSync, rmSync, statSync } from "fs";
 import { chunkCrc32 } from "./crc32.js";
 import { StringDecoder } from "node:string_decoder";
 import { tmpdir } from "os";
 import { basename, join } from "path";
+import { fileURLToPath } from "node:url";
 import { parseSampleAspectRatio, redactTelemetryString, streamRotation } from "@hyperframes/core";
 import {
   alphaDecoderFor,
-  pixelFormatHasAlpha,
+  DECODED_PIX_FMT_ARGS,
+  decodedFrameHasAlpha,
+  decodeFirstFrameArgs,
   videoStreamHasAlpha,
 } from "@hyperframes/parsers/media-alpha";
 import {
@@ -18,12 +21,17 @@ import {
   urlInputArgs,
   withPublicOnlyProxy,
 } from "./urlInput.js";
-import { TextArtMediaError } from "./notMediaPayload.js";
+import {
+  PlaylistLeavesFolderError,
+  TextArtMediaError,
+  playlistLeavesItsFolder,
+} from "./notMediaPayload.js";
 import { decodableAudioStream, misstatesPcmByteRate } from "@hyperframes/parsers/media-streams";
 import { runFfmpeg } from "./runFfmpeg.js";
 import { FFPROBE_PATH_ENV, getFfprobeBinary } from "./ffmpegBinaries.js";
 import { ManagedChildProcess } from "./managedChildProcess.js";
 import { trackChildProcess } from "./processTracker.js";
+import { retrySpawnWhileLocked } from "./spawnLockRetry.js";
 
 const FFPROBE_STDERR_MAX_BYTES = 8 * 1024;
 /** Bound on collected stdout. Generous — real -show_streams JSON is well
@@ -66,7 +74,26 @@ function sanitizeFfprobeDiagnostic(stderr: string, filePath: string): string {
 /** Spawn ffprobe with given args, return stdout. Throws on non-zero exit or missing binary. */
 const REFUSED_TEXT_ART = /^\[(?:tty|bin|xbin|idf|adf) @ [^\]]*\] Format not on whitelist/m;
 
-export async function runFfprobe(
+const localPathOf = (input: string): string => {
+  try {
+    return /^file:/i.test(input) ? fileURLToPath(input) : input;
+  } catch {
+    return input;
+  }
+};
+
+export function runFfprobe(
+  filePath: string,
+  argsWithoutInput: string[],
+  signal?: AbortSignal,
+  stdoutOptions?: { retainTail?: boolean; maxChars?: number },
+): Promise<string> {
+  return retrySpawnWhileLocked(getFfprobeBinary(), () =>
+    runFfprobeOnce(filePath, argsWithoutInput, signal, stdoutOptions),
+  );
+}
+
+async function runFfprobeOnce(
   filePath: string,
   argsWithoutInput: string[],
   signal?: AbortSignal,
@@ -81,6 +108,10 @@ export async function runFfprobe(
   if (filePath === "-") {
     throw new Error('[FFmpeg] Refusing to probe "-": stdin is not a supported input path.');
   }
+
+  // urlInputArgs lets ffprobe read playlists; render preflight walks them, a CLI probe may not have.
+  if (!/^https?:\/\//i.test(filePath) && (await playlistLeavesItsFolder(localPathOf(filePath))))
+    throw new PlaylistLeavesFolderError();
 
   const command = getFfprobeBinary();
   const args = [
@@ -123,6 +154,7 @@ async function spawnFfprobe(
     stdio: ["ignore", "pipe", "pipe"],
     // See runFfmpeg.ts: keeps a console window off the user's desktop on Windows.
     windowsHide: true,
+    cwd: ffmpegCwd(),
   });
   trackChildProcess(proc);
   // Decoded through StringDecoder rather than per-chunk toString(): a
@@ -255,9 +287,9 @@ export interface VideoMetadata {
   hasAudio: boolean;
   /** True when r_frame_rate and avg_frame_rate differ significantly (>10%), indicating variable frame rate. */
   isVFR: boolean;
-  /** True when the stream carries an alpha channel. */
+  /** True when ffprobe reports alpha: an alpha pix_fmt, or VP8/VP9's alpha_mode tag, which is not proof of alpha. */
   hasAlpha: boolean;
-  /** VP8/VP9 without an alpha tag: whether a frame decoded with the alpha-aware decoder had an alpha plane.
+  /** VP8/VP9: whether a frame decoded with the alpha-aware decoder had an alpha plane, whatever the tag says.
    * Absent when not probed or the probe failed. */
   alphaPlaneDecoded?: boolean;
   /** Color space info from the video stream. Null if ffprobe didn't report it. */
@@ -516,10 +548,18 @@ let runtimeFfprobeMajor: Promise<number | undefined> | undefined;
 
 /** The major version of the ffprobe this process runs; undefined when it cannot be read. */
 function ffprobeMajor(): Promise<number | undefined> {
-  runtimeFfprobeMajor ??= new Promise((resolve) => {
+  runtimeFfprobeMajor ??= retrySpawnWhileLocked(getFfprobeBinary(), readFfprobeMajor).catch(() => {
+    // A lock that outlasted the retries says nothing about the version, so the next call asks again.
+    runtimeFfprobeMajor = undefined;
+    return undefined;
+  });
+  return runtimeFfprobeMajor;
+}
+
+function readFfprobeMajor(): Promise<number | undefined> {
+  return new Promise((resolve) => {
     let out = "";
-    const binary = getFfprobeBinary();
-    const proc = spawn(binary, ["-version"], {
+    const proc = spawn(getFfprobeBinary(), ["-version"], {
       stdio: ["ignore", "pipe", "ignore"],
       windowsHide: true,
     });
@@ -527,7 +567,6 @@ function ffprobeMajor(): Promise<number | undefined> {
     proc.on("error", () => resolve(undefined));
     proc.on("close", () => resolve(Number(/version n?(\d+)/.exec(out)?.[1]) || undefined));
   });
-  return runtimeFfprobeMajor;
 }
 
 /** What a site stores beside a video: its ffprobe JSON and the final-frame facts a plan would otherwise probe for. */
@@ -625,6 +664,10 @@ async function probeMediaOutput(filePath: string, signal?: AbortSignal): Promise
 }
 
 class StructurallyIncompletePngError extends Error {}
+
+export function isStructurallyIncompletePngError(error: unknown): boolean {
+  return error instanceof StructurallyIncompletePngError;
+}
 
 const TEXT_ART_CODECS = new Set(["ansi", "bintext", "xbin", "idf"]);
 
@@ -926,10 +969,7 @@ export function displaySize(
 
 export { parseSampleAspectRatio };
 
-/**
- * Whether the first frame decoded with `decoder` (alpha-aware) has an alpha pixel format; undefined on any
- * failure. ffprobe cannot pick a decoder, so ffmpeg writes the frame as rawvideo, which keeps its pix_fmt.
- */
+/** Whether the first frame decoded with `decoder` (alpha-aware) has an alpha plane; undefined on any failure. */
 export async function probeDecodedAlphaPlane(
   filePath: string,
   decoder: string,
@@ -939,38 +979,10 @@ export async function probeDecodedAlphaPlane(
   try {
     probeDir = mkdtempSync(join(tmpdir(), "hf-decoded-alpha-"));
     const framePath = join(probeDir, "frame.nut");
-    const decoded = await runFfmpeg(
-      [
-        "-v",
-        "error",
-        ...urlInputArgs(filePath),
-        "-c:v",
-        decoder,
-        "-i",
-        filePath,
-        "-frames:v",
-        "1",
-        "-vf",
-        "scale=8:8",
-        "-c:v",
-        "rawvideo",
-        "-f",
-        "nut",
-        framePath,
-      ],
-      { timeout: 30_000, signal },
-    );
+    const args = decodeFirstFrameArgs(filePath, decoder, framePath, urlInputArgs(filePath));
+    const decoded = await runFfmpeg(args, { timeout: 30_000, signal });
     if (!decoded.success) return undefined;
-    const stdout = await runFfprobe(framePath, [
-      "-select_streams",
-      "v:0",
-      "-show_entries",
-      "stream=pix_fmt",
-      "-of",
-      "json",
-    ]);
-    const pixFmt = (JSON.parse(stdout) as FFProbeOutput).streams?.[0]?.pix_fmt;
-    return pixFmt ? pixelFormatHasAlpha(pixFmt) : undefined;
+    return decodedFrameHasAlpha(await runFfprobe(framePath, [...DECODED_PIX_FMT_ARGS]));
   } catch {
     return undefined;
   } finally {
@@ -1076,7 +1088,7 @@ export async function extractMediaMetadata(
     const pixelFormat = videoStream.pix_fmt || "";
     const sampleAspectRatio = parseSampleAspectRatio(videoStream.sample_aspect_ratio);
     const hasAlpha = videoStreamHasAlpha(videoStream);
-    const alphaDecoder = hasAlpha ? null : alphaDecoderFor(videoStream.codec_name);
+    const alphaDecoder = alphaDecoderFor(videoStream.codec_name);
     const alphaPlaneDecoded = alphaDecoder
       ? await probeDecodedAlphaPlane(filePath, alphaDecoder, signal)
       : undefined;
@@ -1575,22 +1587,42 @@ export async function analyzeKeyframeIntervals(
   return promise;
 }
 
-/** Seconds ffmpeg decodes without output after a seek to `seekSeconds`: back to the keyframe it lands on. */
-export async function keyframeGapSeconds(
+async function landedKeyframe(
   filePath: string,
   seekSeconds: number,
   signal?: AbortSignal,
-): Promise<number> {
+): Promise<{ pts: number; dts: number } | undefined> {
   const stdout = await runFfprobe(
     filePath,
     [
-      ...["-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0"],
+      ...["-select_streams", "v:0", "-show_entries", "packet=pts_time,dts_time", "-of", "csv=p=0"],
       ...["-read_intervals", readIntervalSpec(seekSeconds, "+#1")],
     ],
     signal,
   );
-  const keyframe = parseFloat(stdout.split("\n")[0] ?? "");
-  return Number.isFinite(keyframe) ? Math.max(0, seekSeconds - keyframe) : 0;
+  const [pts, dts] = (stdout.split("\n")[0] ?? "").split(",").map(parseFloat);
+  if (!Number.isFinite(pts)) return undefined;
+  return { pts: pts!, dts: Number.isFinite(dts) ? dts! : pts! };
+}
+
+const MAX_KEYFRAMES_BACK = 4;
+
+/** Where decoding starts so the frame on screen at `mediaTime` is decoded: at a keyframe presenting by then. */
+export async function decodableStart(
+  filePath: string,
+  mediaTime: number,
+  signal?: AbortSignal,
+): Promise<{ from: number; leadInSeconds: number }> {
+  let from = mediaTime;
+  for (let step = 0; step < MAX_KEYFRAMES_BACK && from > 0; step++) {
+    const landed = await landedKeyframe(filePath, from, signal);
+    if (landed && landed.pts <= mediaTime + 1e-6) {
+      return { from, leadInSeconds: Math.max(0, mediaTime - landed.pts) };
+    }
+    if (!landed) break;
+    from = Math.max(0, Math.min(from, landed.dts) - 1e-3);
+  }
+  return { from: 0, leadInSeconds: Math.max(0, mediaTime) };
 }
 
 async function analyzeKeyframeIntervalsUncached(

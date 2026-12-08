@@ -1,5 +1,6 @@
 import { getSvgSelectorAliasesScript } from "../generated/svg-selector-aliases-inline";
 import postcss, { type AtRule, type Node, type Rule } from "postcss";
+import { parseCss as parseProjectCss } from "@hyperframes/parsers/postcss";
 import { escapeCssIdentifier, replaceSelectorIdTokens } from "./selectorIdTokens";
 import { SCENE_PARTS_META } from "../sceneParts";
 
@@ -136,8 +137,11 @@ function scopeSelectorOnce(
     }
     return selectorWithoutRootTiming.replace(compositionIdPattern, () => scope);
   }
-  const leading = selectorWithoutRootTiming.match(/^\s*/)?.[0] ?? "";
-  const trailing = selectorWithoutRootTiming.match(/\s*$/)?.[0] ?? "";
+  const leading = selectorWithoutRootTiming.slice(
+    0,
+    selectorWithoutRootTiming.length - selectorWithoutRootTiming.trimStart().length,
+  );
+  const trailing = selectorWithoutRootTiming.slice(selectorWithoutRootTiming.trimEnd().length);
   if (compoundAuthoredRoot) {
     const authoredRootAttr = authoredRootId
       ? `[${AUTHORED_ROOT_ID_ATTR}="${escapeCssAttributeValue(authoredRootId)}"]`
@@ -157,10 +161,31 @@ function normalizeCompositionRootSelector(
 ): string {
   const quotedCompId = escapeRegExp(compositionId);
   const compAttr = String.raw`\[\s*data-composition-id\s*=\s*(?:"${quotedCompId}"|'${quotedCompId}')\s*\]`;
-  const timingAttr = String.raw`\s*\[\s*data-(?:start|duration)\s*=\s*(?:"[^"]*"|'[^']*')\s*\]`;
-  return selector
-    .replace(new RegExp(`${compAttr}(?:${timingAttr})+`, "g"), () => scope)
-    .replace(new RegExp(`(?:${timingAttr})+${compAttr}`, "g"), () => scope);
+  const firstTimingAttr = String.raw`\[\s*data-(?:start|duration)\s*=\s*(?:"[^"]*"|'[^']*')\s*\]`;
+  const timingAttr = String.raw`\s*${firstTimingAttr}`;
+  const rootThenTiming = selector.replace(
+    new RegExp(`${compAttr}(?:${timingAttr})+`, "g"),
+    () => scope,
+  );
+
+  // A pattern that needs the root at the end starts again at every attribute and space of a run with no root.
+  const timingRunThenMaybeRoot = new RegExp(
+    `${firstTimingAttr}(?:${timingAttr})*(${compAttr})?`,
+    "g",
+  );
+  let scoped = "";
+  let kept = 0;
+  for (const run of rootThenTiming.matchAll(timingRunThenMaybeRoot)) {
+    const rootFollows = run[1] !== undefined;
+    if (!rootFollows) continue;
+    let replaceFrom = run.index;
+    while (replaceFrom > kept && rootThenTiming[replaceFrom - 1]?.trim() === "") {
+      replaceFrom -= 1;
+    }
+    scoped += rootThenTiming.slice(kept, replaceFrom) + scope;
+    kept = run.index + run[0].length;
+  }
+  return kept === 0 ? rootThenTiming : scoped + rootThenTiming.slice(kept);
 }
 
 const GLOBAL_AT_RULES = new Set(["keyframes", "-webkit-keyframes", "font-face"]);
@@ -242,7 +267,7 @@ function scopedSelectorsBound(
 
 function parseCss(css: string): postcss.Root | null {
   try {
-    return postcss.parse(css);
+    return parseProjectCss(css);
   } catch {
     return null;
   }
@@ -405,7 +430,7 @@ function dropFontFaces(styleTexts: string[], hoisted?: string[]): string[] {
       if (!css || !/@font-face/i.test(css)) return css;
       let root: postcss.Root;
       try {
-        root = postcss.parse(css);
+        root = parseProjectCss(css);
       } catch {
         return css; // unparseable text ships as authored and takes no part
       }
@@ -795,7 +820,7 @@ ${AUTHORED_SOURCE_END}
     var byComp = window.__hfSceneAnimations;
     var globalTimeline = __hfBaseGsap && __hfBaseGsap.globalTimeline;
     if (!byComp || !globalTimeline || !__hfTimelineCompId) return run();
-    var before = globalTimeline.getChildren(false);
+    var before = new Set(globalTimeline.getChildren(false));
     // A set completes as it is made and would leave the timeline before the diff below.
     var autoRemove = globalTimeline.autoRemoveChildren;
     globalTimeline.autoRemoveChildren = false;
@@ -803,7 +828,7 @@ ${AUTHORED_SOURCE_END}
     globalTimeline.autoRemoveChildren = autoRemove;
     var recorded = (byComp[__hfTimelineCompId] = byComp[__hfTimelineCompId] || []);
     globalTimeline.getChildren(false).forEach(function(animation) {
-      if (before.indexOf(animation) >= 0) return;
+      if (before.has(animation)) return;
       recorded.push(animation);
       // Dropped as the timeline drops a finished tween (it keeps a paused one); moved back, a tween re-adds itself.
       if (autoRemove && !animation.getChildren && animation.totalProgress() === 1) globalTimeline.remove(animation);

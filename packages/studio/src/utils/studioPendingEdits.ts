@@ -1,5 +1,6 @@
 import { StudioFileConflictError, type StudioSaveDrainResult } from "./studioSaveDiagnostics";
 import { isTypingTarget } from "@hyperframes/core/typing-target";
+import { frameFactsChanged } from "../player/lib/frameFacts";
 
 const STUDIO_FLUSH_PENDING_EDITS_EVENT = "hf-studio-flush-pending-edits";
 
@@ -100,6 +101,7 @@ export function isStudioEditSaving(): boolean {
 }
 
 function markEditsSavingOnPage(): void {
+  frameFactsChanged("save");
   globalThis.document?.documentElement.toggleAttribute(
     "data-studio-edits-saving",
     isStudioEditSaving(),
@@ -260,6 +262,13 @@ export function revertNewestStudioPendingEdit(): (() => void) | null {
   return paintBackNewestStudioPendingEdit()?.showAgain ?? null;
 }
 
+const openEdits = new Set<() => unknown>();
+
+export function settleOnDrain(settle: () => unknown): () => void {
+  openEdits.add(settle);
+  return () => openEdits.delete(settle);
+}
+
 export async function flushStudioPendingEdits({
   onlyCurrent = false,
 } = {}): Promise<StudioPendingEditsDrainResult> {
@@ -270,6 +279,7 @@ export async function flushStudioPendingEdits({
     await Promise.resolve();
     await waitForPostBlurEffects();
   }
+  for (const settle of [...openEdits]) trackStudioPendingEdit(settle());
   const detail: StudioFlushPendingEditsDetail = { promises: [] };
   window.dispatchEvent(
     new CustomEvent<StudioFlushPendingEditsDetail>(STUDIO_FLUSH_PENDING_EDITS_EVENT, { detail }),

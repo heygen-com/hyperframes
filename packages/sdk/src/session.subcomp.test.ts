@@ -397,6 +397,199 @@ describe("patch replay — scoped target", () => {
     expect(comp.serialize()).toBe(original);
   });
 
+  it("undoes and redoes removing a nested element in a repeated sub-composition under its own parent", async () => {
+    const repeated = inlinedHtml(`
+      <div data-hf-id="hf-root" data-hf-root>
+        <div data-hf-id="hf-mount-a" data-composition-file="sub.html">
+          <div data-hf-id="hf-box"><p data-hf-id="hf-leaf">A</p></div>
+        </div>
+        <div data-hf-id="hf-mount-b" data-composition-file="sub.html">
+          <div data-hf-id="hf-box"><p data-hf-id="hf-leaf">B</p></div>
+        </div>
+      </div>
+    `);
+    const comp = await openComposition(repeated);
+    const original = comp.serialize();
+
+    comp.removeElement("hf-mount-b/hf-leaf");
+    expect(comp.getElement("hf-mount-b/hf-leaf")).toBeNull();
+    expect(comp.getElement("hf-mount-a/hf-leaf")?.text).toBe("A");
+
+    comp.undo();
+    expect(comp.serialize()).toBe(original);
+    expect(comp.getElement("hf-mount-b/hf-leaf")?.text).toBe("B");
+
+    comp.redo();
+    expect(comp.getElement("hf-mount-b/hf-leaf")).toBeNull();
+    expect(comp.getElement("hf-mount-a/hf-leaf")?.text).toBe("A");
+  });
+
+  it("keeps script-referenced deleted sub-composition nodes under their own host on serialize", async () => {
+    const repeated = `<!DOCTYPE html><html><body>
+      <div data-composition-id="c" data-width="1920" data-height="1080" data-hf-id="hf-root" data-hf-root>
+        <p data-hf-id="hf-leaf">top</p>
+        <div data-hf-id="hf-mount-a" data-composition-file="sub.html">
+          <div data-hf-id="hf-box"><p data-hf-id="hf-leaf" id="keep-a">A</p></div>
+        </div>
+        <div data-hf-id="hf-mount-b" data-composition-file="sub.html">
+          <div data-hf-id="hf-box"><p data-hf-id="hf-leaf" id="keep-b">B</p></div>
+          <div data-hf-id="hf-inner" data-composition-file="inner.html">
+            <p data-hf-id="hf-leaf" id="inner-leaf">inner</p>
+          </div>
+        </div>
+      </div>
+      <script>document.getElementById('keep-b').getBoundingClientRect();</script>
+    </body></html>`;
+    const comp = await openComposition(repeated, {
+      overrides: { "hf-mount-b/hf-leaf": null },
+      history: false,
+    });
+    expect(comp.getElement("hf-mount-b/hf-leaf")).toBeNull();
+    expect(comp.getElement("hf-mount-b/hf-inner/hf-leaf")?.text).toBe("inner");
+
+    const doc = makeDoc(comp.serialize());
+    const hiddenCopies = Array.from(doc.querySelectorAll("#keep-b"));
+    expect(hiddenCopies).toHaveLength(1);
+    const hidden = hiddenCopies[0]!;
+    expect(hidden.hasAttribute("data-hidden")).toBe(true);
+    expect(hidden.parentElement?.getAttribute("data-hf-id")).toBe("hf-box");
+    expect(hidden.parentElement?.parentElement?.getAttribute("data-hf-id")).toBe("hf-mount-b");
+  });
+
+  it("restores removed nodes on undo and batch rollback when an earlier nested element shares the host id", async () => {
+    const shadowed = inlinedHtml(`
+      <div data-hf-id="hf-root" data-hf-root>
+        <div data-hf-id="hf-earlier" data-composition-file="other.html">
+          <div data-hf-id="hf-A">shadow</div>
+        </div>
+        <div data-hf-id="hf-A" data-composition-file="sub.html">
+          <div data-hf-id="hf-box"><p data-hf-id="hf-leaf">real</p></div>
+        </div>
+      </div>
+    `);
+    const comp = await openComposition(shadowed);
+    const original = comp.serialize();
+
+    comp.removeElement("hf-leaf");
+    expect(comp.getElement("hf-A/hf-leaf")).toBeNull();
+    comp.undo();
+    expect(comp.serialize()).toBe(original);
+
+    expect(() =>
+      comp.batch(() => {
+        comp.removeElement("hf-leaf");
+        throw new Error("rollback");
+      }),
+    ).toThrow("rollback");
+    expect(comp.serialize()).toBe(original);
+  });
+
+  it("restores removed descendants under a pinned host id containing a slash", async () => {
+    const slashHost = inlinedHtml(`
+      <div data-hf-id="hf-root" data-hf-root>
+        <div data-hf-id="hf-A/B" data-composition-file="sub.html">
+          <div data-hf-id="hf-box"><p data-hf-id="hf-leaf">inside</p></div>
+        </div>
+      </div>
+    `);
+    const comp = await openComposition(slashHost);
+    const original = comp.serialize();
+
+    comp.removeElement("hf-leaf");
+    expect(comp.getElement("hf-A/B/hf-leaf")).toBeNull();
+    comp.undo();
+    expect(comp.serialize()).toBe(original);
+  });
+
+  it("keeps composition templates transparent when resolving and recording removal parent ids", async () => {
+    const withTemplate = `<!DOCTYPE html><html><body>
+      <div data-composition-id="c" data-width="1920" data-height="1080" data-hf-id="hf-root" data-hf-root>
+        <div data-hf-id="hf-host" data-composition-file="other.html">
+          <p data-hf-id="hf-leaf">nested</p>
+        </div>
+        <template data-composition-id="sub" data-composition-file="sub.html" data-hf-id="hf-tmpl">
+          <div data-hf-id="hf-box"><p data-hf-id="hf-leaf">inside template</p></div>
+        </template>
+      </div>
+    </body></html>`;
+    const comp = await openComposition(withTemplate);
+    const original = comp.serialize();
+
+    expect(comp.getElement("hf-leaf")?.text).toBe("inside template");
+    comp.removeElement("hf-leaf");
+    expect(comp.getElement("hf-host/hf-leaf")?.text).toBe("nested");
+    comp.undo();
+    expect(comp.serialize()).toBe(original);
+  });
+
+  it("prefers exact scoped identity over a literal slash id in another mount and keeps legacy paths working", async () => {
+    const collision = inlinedHtml(`
+      <div data-hf-id="hf-root" data-hf-root>
+        <div data-hf-id="hf-other" data-composition-file="other.html">
+          <p data-hf-id="hf-host/hf-leaf">decoy</p>
+        </div>
+        <div data-hf-id="hf-wrapper">
+          <div data-hf-id="hf-host" data-composition-file="sub.html"><p data-hf-id="hf-leaf">real</p></div>
+        </div>
+      </div>
+    `);
+    const comp = await openComposition(collision);
+    const original = comp.serialize();
+
+    expect(comp.getElement("hf-host/hf-leaf")?.text).toBe("real");
+    comp.removeElement("hf-host/hf-leaf");
+    expect(comp.getElement("hf-host/hf-leaf")).toBeNull();
+    expect(comp.getElement("hf-other/hf-host/hf-leaf")?.text).toBe("decoy");
+    // Retrying the removal must not match the literal slash id inside another mount.
+    comp.removeElement("hf-host/hf-leaf");
+    expect(comp.getElement("hf-other/hf-host/hf-leaf")?.text).toBe("decoy");
+    comp.undo();
+    expect(comp.serialize()).toBe(original);
+
+    // Legacy structural path skipping a mount stays resolvable for caller compat
+    comp.setText("hf-wrapper/hf-leaf", "updated");
+    expect(comp.getElement("hf-host/hf-leaf")?.text).toBe("updated");
+
+    // Retrying a scoped removal must not fall back into an earlier mount sharing the host id.
+    const repeatedHost = inlinedHtml(`
+      <div data-hf-id="hf-root" data-hf-root>
+        <div data-hf-id="hf-other" data-composition-file="other.html">
+          <div data-hf-id="hf-host" data-composition-file="sub.html"><p data-hf-id="hf-leaf">nested</p></div>
+        </div>
+        <div data-hf-id="hf-host" data-composition-file="sub.html"><p data-hf-id="hf-leaf">top</p></div>
+      </div>
+    `);
+    const comp2 = await openComposition(repeatedHost);
+    comp2.removeElement("hf-host/hf-leaf");
+    expect(comp2.getElement("hf-host/hf-leaf")).toBeNull();
+    expect(comp2.getElement("hf-other/hf-host/hf-leaf")?.text).toBe("nested");
+    comp2.removeElement("hf-host/hf-leaf");
+    expect(comp2.getElement("hf-other/hf-host/hf-leaf")?.text).toBe("nested");
+  });
+
+  it("drops a kept script-referenced delete instead of moving it into another mount when its parent is also removed", async () => {
+    const nested = `<!DOCTYPE html><html><body>
+      <div data-composition-id="c" data-width="1920" data-height="1080" data-hf-id="hf-root" data-hf-root>
+        <div data-hf-id="hf-A" data-composition-file="a.html">
+          <div data-hf-id="hf-box"><p data-hf-id="hf-leaf" id="keep-a">A</p></div>
+          <div data-hf-id="hf-B" data-composition-file="b.html">
+            <div data-hf-id="hf-box"><p data-hf-id="hf-leaf" id="live-b">B</p></div>
+          </div>
+        </div>
+      </div>
+      <script>document.getElementById('keep-a').getBoundingClientRect();</script>
+    </body></html>`;
+    const comp = await openComposition(nested);
+    comp.removeElement("hf-A/hf-leaf");
+    comp.removeElement("hf-A/hf-box");
+    const reopened = await openComposition(nested, {
+      overrides: comp.getOverrides(),
+      history: false,
+    });
+    const roundTripped = await openComposition(reopened.serialize());
+    expect(roundTripped.getElement("hf-A/hf-B/hf-leaf")?.text).toBe("B");
+  });
+
   it("decodes a literal ~1 only once", async () => {
     const source = inlinedHtml('<p data-hf-id="hf-literal~1" title="original">text</p>');
     const comp = await openComposition(source);

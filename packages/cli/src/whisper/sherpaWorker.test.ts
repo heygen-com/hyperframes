@@ -26,6 +26,10 @@ module.exports = {
       if (path.endsWith("long.wav")) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
     }
     getResult(stream) {
+      if (path.includes("level-")) {
+        const peak = Math.max(...stream.w.samples.map(Math.abs));
+        return { tokens: [" " + peak.toFixed(3)], timestamps: [0], durations: [3] };
+      }
       const n = stream.w.samples.length;
       if (n === 300) return { tokens: [" not"], timestamps: [2.08], durations: [0.4] };
       if (n === 350) return { tokens: [" ask", " not"], timestamps: [0.75, 1.5], durations: [0.4, 0.4] };
@@ -101,6 +105,18 @@ describe("sherpaWorker", () => {
     expect(windowsOf(stdout)).toEqual([
       { offset: 0, tokens: [" ask", " not"], timestamps: [0.25, 1], durations: [0.4, 0.4] },
     ]);
+  });
+
+  it("raises quiet audio before decoding it and leaves loud audio and silence as they are", async () => {
+    const runtime = fakeRuntime();
+    const heard = async (name: string, level: number) => {
+      writeFileSync(join(root, name), encodeWav(new Float32Array(300).fill(level), 100));
+      const { stdout } = await runWorker(runtime, join(root, name));
+      return Number(windowsOf(stdout)[0].tokens[0]);
+    };
+    expect(await heard("level-quiet.wav", 0.001)).toBeGreaterThan(0.1);
+    expect(await heard("level-loud.wav", 0.5)).toBe(0.5);
+    expect(await heard("level-silent.wav", 0)).toBe(0);
   });
 
   it("exits non-zero with one prefixed error line when it cannot read the audio", async () => {

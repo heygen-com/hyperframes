@@ -11,9 +11,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  assetDropWarning,
   downloadAndRewriteFonts,
   downloadAssets,
   isPrivateUrl,
+  noDrops,
   safeFetch,
   toStandaloneSvg,
 } from "./assetDownloader.js";
@@ -467,6 +469,33 @@ describe("drop counts — why a referenced asset is not in the capture", () => {
       expect(written).toBe(toStandaloneSvg(logo));
       expect(written.endsWith("</svg>")).toBe(true);
       expect(drops["size-ceiling"]).toBe(1);
+    });
+  });
+
+  it("writes only inline SVGs that are plain images as files", async () => {
+    await withTempDir(async (dir) => {
+      const plain =
+        '<svg viewBox="0 0 24 24" class="icon" fill="currentColor"><path d="M0 0h24v24H0z"/></svg>';
+      const shape = '<rect width="24" height="24" fill="#abc"/>';
+      const notPlain = [
+        `<svg viewBox="0 0 24 24">${shape}<script>fetch("/api/projects")</script></svg>`,
+        `<svg viewBox="0 0 24 24" onload="fetch('/api/projects')">${shape}</svg>`,
+        `<svg viewBox="0 0 24 24">${shape}<foreignObject><iframe src="/"></iframe></foreignObject></svg>`,
+        `<svg viewBox="0 0 24 24">${shape}<a href="javascript:fetch('/')"><rect width="9" height="9"/></a></svg>`,
+        `<svg viewBox="0 0 24 24">${shape}<use href="https://elsewhere.example/sprite.svg#mark"/></svg>`,
+      ];
+      const { assets, drops } = await downloadAssets(
+        {
+          svgs: [plain, ...notPlain].map((outerHTML) => ({ outerHTML, isLogo: false })),
+          sections: [],
+          ogImage: "",
+        } as unknown as DesignTokens,
+        dir,
+      );
+      expect(readdirSync(join(dir, "assets", "svgs"))).toHaveLength(1);
+      expect(assets).toHaveLength(1);
+      expect(readFileSync(join(dir, assets[0]!.localPath), "utf-8")).toBe(toStandaloneSvg(plain));
+      expect(drops.unavailable).toBe(notPlain.length);
     });
   });
 });
@@ -953,5 +982,21 @@ describe("downloadAssets without sharp", () => {
       ).rejects.toThrow("sharp is not installed");
       expect(fetchMock).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe("assetDropWarning", () => {
+  // fails without the fix: one 404 favicon was reported as a truncated capture.
+  it("does not call a capture truncated when assets only failed to load", () => {
+    const warning = assetDropWarning({ ...noDrops(), unavailable: 1 });
+    expect(warning).toContain("1 referenced asset(s) are not in this capture (1 unavailable)");
+    expect(warning).not.toMatch(/cut this capture short|truncated/);
+  });
+
+  it("says a limit cut the capture short when one did", () => {
+    const warning = assetDropWarning({ ...noDrops(), "budget-exhausted": 2, unavailable: 1 });
+    expect(warning).toContain("3 referenced asset(s)");
+    expect(warning).toContain("2 budget-exhausted, 1 unavailable");
+    expect(warning).toContain("cut this capture short");
   });
 });

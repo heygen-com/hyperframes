@@ -39,6 +39,7 @@ import {
 // existing import sites (hook + tests) don't need to change.
 // fallow-ignore-next-line unused-exports
 export {
+  readRootDeclaredDuration,
   readTimelineDurationFromDocument,
   // fallow-ignore-next-line unused-exports
   resolveMediaElement,
@@ -109,7 +110,7 @@ export function createTimelineElementFromManifestClip(params: {
     preferredId: clip.id,
     label,
     fallbackIndex,
-    domId,
+    domId: clip.id || domId,
     selector,
     selectorIndex,
     sourceFile,
@@ -460,6 +461,7 @@ export function buildStandaloneRootTimelineElement(params: {
   if (!Number.isFinite(params.rootDuration) || params.rootDuration <= 0) return null;
 
   const compositionSrc = resolveStandaloneRootCompositionSrc(params.iframeSrc);
+  if (compositionSrc === undefined) return null;
 
   return {
     id: params.compositionId,

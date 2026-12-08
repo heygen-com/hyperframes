@@ -6,15 +6,18 @@ import { isWithinProjectRoot, readProjectFile } from "@hyperframes/parsers/asset
 import { templateContent } from "@hyperframes/parsers/sub-composition-validity";
 import { resolve, dirname, basename, join, relative, sep } from "node:path";
 import {
-  parseGsapScript,
+  parseGsapTimelines,
   GSAP_DEFAULT_DURATION,
   type GsapAnimation,
+  type GsapTimelineGroup,
 } from "@hyperframes/core/gsap-parser";
 import type { Example } from "./_examples.js";
 import { c } from "../ui/colors.js";
 import { ensureDOMParser } from "../utils/dom.js";
 import { resolveProject } from "../utils/project.js";
 import { leftOutNotice, stageReferencedFiles } from "../utils/stageReferencedFiles.js";
+import { CliUsageError } from "../utils/commandResult.js";
+import { parsePositiveIntegerArg } from "../utils/integerArg.js";
 import { withMeta } from "../utils/updateCheck.js";
 
 export const examples: Example[] = [
@@ -103,6 +106,7 @@ interface SurfacedComposition {
   traces: SurfacedTrace[];
   cssKeyframes: SurfacedCssKeyframes[];
   anime: SurfacedAnimeAnimation[];
+  timelinesNotFullyRead: number;
 }
 
 // ── GSAP extraction ──────────────────────────────────────────────────────────
@@ -383,21 +387,24 @@ export function surfaceComposition(
   source: string,
 ): SurfacedComposition {
   const script = inlineScriptText(html);
-  let animations: GsapAnimation[] = [];
+  let timelines: GsapTimelineGroup[] = [];
   try {
-    animations = parseGsapScript(script).animations;
+    timelines = parseGsapTimelines(script);
   } catch {
-    animations = [];
+    timelines = [];
   }
-  let cursorChanged = false;
-  const tweens = animations
-    .filter((a) => !isHoldMarker(a))
-    .map((anim) => {
-      const tween = surfaceTween(anim, html);
-      if (cursorChanged && followsTimelineCursor(anim)) forgetStart(tween);
-      if (movesCursorUnpredictably(anim, tween)) cursorChanged = true;
-      return tween;
-    });
+  const tweens = timelines.flatMap((timeline) => {
+    let cursorChanged = false;
+    return timeline.animations
+      .filter((a) => !isHoldMarker(a))
+      .map((anim) => {
+        const tween = surfaceTween(anim, html);
+        if (timeline.offset === null && !anim.global) forgetStart(tween);
+        else if (cursorChanged && followsTimelineCursor(anim)) forgetStart(tween);
+        if (movesCursorUnpredictably(anim, tween)) cursorChanged = true;
+        return tween;
+      });
+  });
   attachComposedAncestors(tweens, html);
   return {
     composition: label,
@@ -406,6 +413,8 @@ export function surfaceComposition(
     traces: groupTraces(tweens),
     cssKeyframes: surfaceCssKeyframes(inlineStyleText(html)),
     anime: surfaceAnime(inlineScriptText(html)),
+    timelinesNotFullyRead: timelines.filter((timeline) => timeline.unread || timeline.partial)
+      .length,
   };
 }
 
@@ -871,13 +880,22 @@ function onionShotGuardError(
   return null;
 }
 
-function onionShotOptions(args: ShotArgs & { selector?: string }) {
+function shotSeconds(value: string | undefined, flag: string): number | null {
+  if (value === undefined) return null;
+  const text = String(value).trim();
+  const parsed = text === "" ? NaN : Number(text);
+  if (!Number.isFinite(parsed) || parsed < 0)
+    throw new CliUsageError(`${flag} must be a number of seconds, 0 or more`);
+  return parsed;
+}
+
+export function onionShotOptions(args: ShotArgs & { selector?: string }) {
   return {
-    samples: num(args.samples) ?? 9,
+    samples: parsePositiveIntegerArg(args.samples, "--samples", { max: 60 }) ?? 9,
     layout: (args.layout === "strip" ? "strip" : "path") as "strip" | "path",
     fit: args.fit ?? true,
-    from: num(args.from),
-    to: num(args.to),
+    from: shotSeconds(args.from, "--from"),
+    to: shotSeconds(args.to, "--to"),
     angle: args.angle,
     scopeSelector: args.selector ?? null,
     ghost: args.ghost ?? false,
@@ -905,13 +923,14 @@ async function runOnionShot(
   // With --selector, sample from the FULL animated set and let the browser scope
   // to the selector (or its animated descendants when the selector is a static
   // wrapper like `.clip`). Without it, only the (already-filtered) comps qualify.
+  const options = onionShotOptions(args);
   const requests = collectShotSelectors(args.selector ? allComps : comps);
   const guardError = onionShotGuardError(scope.projectDir, requests, args.ghost ?? false);
   if (guardError) {
     console.log(c.dim(guardError));
     return true;
   }
-  const saved = await captureOnionShot(scope, requests, args);
+  const saved = await captureOnionShot(scope, requests, args.shot!, options);
   printOnionShotSaved(saved, requests.length);
   return false;
 }
@@ -919,11 +938,11 @@ async function runOnionShot(
 async function captureOnionShot(
   scope: ShotScope,
   requests: Array<{ selector: string }>,
-  args: ShotArgs & { selector?: string },
+  shot: string,
+  options: ReturnType<typeof onionShotOptions>,
 ): Promise<string> {
   const { captureMotionPathShot, ensureShotOutputDir } = await import("./motionShot.js");
-  const outPath = resolve(args.shot!);
-  const options = onionShotOptions(args);
+  const outPath = resolve(shot);
   if (!scope.singleFile) {
     return captureMotionPathShot(scope.projectDir!, requests, outPath, {
       ...options,
@@ -1017,7 +1036,8 @@ export function resolveScope(args: { target?: string; selector?: string }): Shot
           cmp.tweens.length > 0 ||
           cmp.traces.length > 0 ||
           cmp.cssKeyframes.length > 0 ||
-          cmp.anime.length > 0,
+          cmp.anime.length > 0 ||
+          cmp.timelinesNotFullyRead > 0,
       );
   }
   return { comps, allComps, projectName, projectDir, entryFile, singleFile };
@@ -1040,8 +1060,18 @@ function isEmptyComposition(cmp: SurfacedComposition): boolean {
     cmp.tweens.length === 0 &&
     cmp.traces.length === 0 &&
     cmp.cssKeyframes.length === 0 &&
-    cmp.anime.length === 0
+    cmp.anime.length === 0 &&
+    cmp.timelinesNotFullyRead === 0
   );
+}
+
+function timelinesNotFullyReadLine(count: number): string {
+  return `${count} timeline${count === 1 ? "" : "s"} not fully read`;
+}
+
+function printTimelinesNotFullyRead(comps: SurfacedComposition[]): void {
+  const notFullyRead = comps.reduce((n, cmp) => n + cmp.timelinesNotFullyRead, 0);
+  if (notFullyRead > 0) console.log(c.dim(terminalText(timelinesNotFullyReadLine(notFullyRead))));
 }
 
 // Print tweens not already shown as part of a trace (a drawn stroke, or its
@@ -1060,6 +1090,8 @@ function printCompositionTweens(cmp: SurfacedComposition): void {
 function printComposition(cmp: SurfacedComposition): void {
   if (isEmptyComposition(cmp)) return;
   console.log(c.bold(terminalText(cmp.composition)) + c.dim(`  (${terminalText(cmp.source)})`));
+  if (cmp.timelinesNotFullyRead > 0)
+    console.log(`  ${c.dim(terminalText(timelinesNotFullyReadLine(cmp.timelinesNotFullyRead)))}`);
   for (const tr of cmp.traces) printTrace(tr);
   printCompositionTweens(cmp);
   for (const cssKeyframes of cmp.cssKeyframes) printCssKeyframes(cssKeyframes);
@@ -1138,7 +1170,7 @@ function createKeyframesCommand(options: Partial<KeyframesCommandOptions> = {}) 
       },
       samples: {
         type: "string",
-        description: "Onion samples (equal-time steps) for --shot. Default 9.",
+        description: "Onion samples (equal-time steps) for --shot, 1 to 60. Default 9.",
       },
       layout: {
         type: "string",
@@ -1202,6 +1234,7 @@ function createKeyframesCommand(options: Partial<KeyframesCommandOptions> = {}) 
         console.log(
           `${c.success("◇")}  ${c.accent(projectShown)} ${c.dim("— no keyframes found")}`,
         );
+        printTimelinesNotFullyRead(shown);
         return;
       }
       console.log(
@@ -1236,13 +1269,11 @@ function filterCompositionsByRuntime(
   comps: SurfacedComposition[],
   runtime: KeyframesCommandOptions["defaultRuntime"],
 ): SurfacedComposition[] {
-  return comps.map((cmp) => ({
-    ...cmp,
-    tweens: runtime === "gsap" || runtime === "all" ? cmp.tweens : [],
-    traces: runtime === "gsap" || runtime === "all" ? cmp.traces : [],
-    cssKeyframes: runtime === "css" || runtime === "all" ? cmp.cssKeyframes : [],
-    anime: runtime === "anime" || runtime === "all" ? cmp.anime : [],
-  }));
+  const keeps = (kind: "gsap" | "css" | "anime") => runtime === kind || runtime === "all";
+  const dropGsap = keeps("gsap") ? {} : { tweens: [], traces: [], timelinesNotFullyRead: 0 };
+  const dropCss = keeps("css") ? {} : { cssKeyframes: [] };
+  const dropAnime = keeps("anime") ? {} : { anime: [] };
+  return comps.map((cmp) => ({ ...cmp, ...dropGsap, ...dropCss, ...dropAnime }));
 }
 
 export default createKeyframesCommand();

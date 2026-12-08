@@ -14,16 +14,21 @@ const dispose = vi.fn();
 const getDurationFromMetadata = vi.fn(async () => 5);
 const requestedSources: string[] = [];
 const sourceRetryRules: string[] = [];
+const sourceRetryHandlers: Array<(previousAttempts: number, error: unknown) => number | null> = [];
 
 vi.mock("mediabunny", () => ({
-  ALL_FORMATS: {},
+  ALL_FORMATS: [],
+  HLS: {},
   UrlSource: class {
     constructor(
       readonly url: string,
-      readonly options?: { getRetryDelay?: unknown },
+      readonly options?: {
+        getRetryDelay?: (previousAttempts: number, error: unknown) => number | null;
+      },
     ) {
       requestedSources.push(url);
       sourceRetryRules.push(typeof options?.getRetryDelay);
+      if (options?.getRetryDelay) sourceRetryHandlers.push(options.getRetryDelay);
     }
   },
   Input: class {
@@ -47,17 +52,19 @@ afterEach(() => {
 });
 
 describe("media probe registry", () => {
-  it("reports a failed range fetch as one typed line and records the probe as failed", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  it("reports a failed range fetch as one typed error and records the probe as failed", async () => {
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    sourceRetryHandlers.length = 0;
     const failure = new MediaFetchError("probe", 403, null);
-    getDurationFromMetadata.mockRejectedValue(failure);
+    getDurationFromMetadata.mockImplementationOnce(async () => {
+      expect(sourceRetryHandlers[0]?.(1, failure)).toBeNull();
+      throw failure;
+    });
 
     await expect(probeMediaUrl("/locked.mp4")).resolves.toBeNull();
     expect(sourceRetryRules).toEqual(["function"]);
-    expect(warn.mock.calls).toEqual([
-      ["[Studio] probe range fetch failed: HTTP 403 after 0 retries"],
-    ]);
-    warn.mockRestore();
+    expect(errorLog.mock.calls).toEqual([[failure]]);
+    errorLog.mockRestore();
   });
 
   it("deduplicates and caches successful probes", async () => {
@@ -85,9 +92,7 @@ describe("media probe registry", () => {
     );
 
     const probes = Array.from({ length: 5 }, (_, index) => probeMediaUrl(`/queued-${index}.mp4`));
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(getDurationFromMetadata).toHaveBeenCalledTimes(4);
+    await vi.waitFor(() => expect(getDurationFromMetadata).toHaveBeenCalledTimes(4));
 
     resolvers[0]?.(5);
     await vi.waitFor(() => expect(getDurationFromMetadata).toHaveBeenCalledTimes(5));
@@ -144,6 +149,23 @@ describe("media probe registry", () => {
     expect(requestedSources).toEqual([
       `${window.location.origin}/api/projects/project-a/preview/assets/My%20clip%20%231.mp4`,
     ]);
+  });
+
+  it("probes nothing for a clip whose src names another API route", async () => {
+    await probeMissingSourceDurations(
+      [
+        {
+          id: "v",
+          tag: "video",
+          src: `${window.location.origin}/api/projects/other/preview/a.mp4`,
+        },
+        { id: "a", tag: "audio", src: "../../lint" },
+      ],
+      "project-a",
+      vi.fn(),
+    );
+
+    expect(requestedSources).toEqual([]);
   });
 
   it("probes same-origin rooted media through the active project preview", async () => {

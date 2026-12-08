@@ -12,11 +12,14 @@ import {
   type Preview,
   type Studio,
 } from "../../tests/sealedPreviewHarness";
+import { PARITY_MODES as MODES } from "../../tests/parityModes";
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 const require = createRequire(import.meta.url);
-const STUDIO_MARK = '<meta name="hyperframes-studio-preview" content="1" />';
-const MODES = process.env.HF_PARITY_MODE ? [process.env.HF_PARITY_MODE] : ["unsealed", "sealed"];
+// A srcdoc preview has no origin of its own, so its plugin comes from a configured mirror, as Studio configures one.
+const STUDIO_MARK =
+  '<meta name="hyperframes-studio-preview" content="1" />' +
+  '<meta name="hyperframes-gsap-base-url" content="https://fixture.hyperframes.test/npm" />';
 let browser: Browser;
 let studioBundle: string;
 
@@ -71,6 +74,31 @@ function previewHtml(main = `<script>${timeline("main", "file", 120)}</script>`)
 }
 
 const openPreview = (mode: string) => openSharedPreview(browser, studioBundle, previewHtml(), mode);
+
+/** Studio's undo of #c's left back to `left`, with the timeline script the same on both sides. */
+const undoLeftOfC = (page: Page, left: number) =>
+  page.evaluate(
+    (l, script) => {
+      const studio = (window as unknown as { hfStudio: Studio }).hfStudio;
+      const c = (at: number) =>
+        `<div id="c" data-hf-id="c" class="clip box" style="left: ${at}px; top: 500px"></div>`;
+      const file = (at: number) =>
+        `<html><body><div id="root" data-composition-id="main">${c(at)}</div><script>${script}</script></body></html>`;
+      const files = { "index.html": { previous: file(0), restored: file(l) } };
+      const reload = () => ((window as unknown as { __reloads?: number }).__reloads = 1);
+      return studio.applyUndoRestoreToPreview(
+        document.querySelector("iframe"),
+        null,
+        files,
+        2,
+        reload,
+      );
+    },
+    left,
+    timeline("main", "file", 120),
+  );
+const reloads = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __reloads?: number }).__reloads ?? 0);
 
 /** Studio's re-run of `script` at `time`: its answer now, or with `late`, "reload" if Studio falls back later. */
 function rerun(page: Page, script: string, time: number, restore: unknown[] = [], late = false) {
@@ -161,7 +189,7 @@ const STEPS: Record<Step, (preview: Preview, sealed: boolean) => Promise<unknown
         document.querySelector("iframe")!.contentWindow!.postMessage(msg, "*");
       }, action);
     await control("play");
-    await expect.poll(p.time).toBeGreaterThan(1);
+    await expect.poll(p.time, { timeout: 3_000 }).toBeGreaterThan(1);
     await control("pause");
     await p.frame.waitForFunction(
       () => !(window as unknown as { __player: { isPlaying(): boolean } }).__player.isPlaying(),
@@ -170,7 +198,7 @@ const STEPS: Record<Step, (preview: Preview, sealed: boolean) => Promise<unknown
     await p.frame.evaluate(
       () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
     );
-    pausedAt = Math.round((await p.time()) * 100) / 100;
+    pausedAt = await p.time();
   },
   // Studio's editing port gives a request 5 s (editingPort.ts); the plugin stays held past that.
   late: () => new Promise((done) => setTimeout(done, 5_500)),
@@ -230,7 +258,7 @@ async function play(mode: string, steps: Step[]) {
   const sealed = mode === "sealed";
   pausedAt = undefined;
   const preview = await openPreview(mode);
-  const { page, frame, held, seek, time } = preview;
+  const { page, frame, pluginRequested, seek, time } = preview;
   await seek(4);
   if (!sealed) await restoreLeftOfC(preview, sealed, 1);
   const older = rerun(
@@ -240,7 +268,7 @@ async function play(mode: string, steps: Step[]) {
     sealed ? restoreC(1) : [],
     true,
   );
-  await expect.poll(() => held.length).toBeGreaterThan(0);
+  await pluginRequested;
   for (const step of steps) await STEPS[step](preview, sealed);
   const answer = await Promise.race([older, Promise.resolve("kept")]);
   const state = await frame.evaluate(() => {
@@ -252,12 +280,16 @@ async function play(mode: string, steps: Step[]) {
       x: Math.round(new DOMMatrix(getComputedStyle(target).transform).m41),
     };
   });
-  const at = Math.round((await time()) * 100) / 100;
+  const now = await time();
+  const at = Math.round(now * 100) / 100;
   const outcome = {
     answer,
     ...state,
     at,
-    ...(pausedAt === undefined ? {} : { moved: Math.abs(at - pausedAt) > 1 / 30, pausedAt }),
+    // The swap seeks to the frame at or below the paused time; only a whole frame or more is a move.
+    ...(pausedAt === undefined
+      ? {}
+      : { moved: Math.abs(now - pausedAt) >= 1 / 30, pausedAt: Math.round(pausedAt * 100) / 100 }),
   };
   await page.close();
   return outcome;
@@ -456,37 +488,13 @@ describe("late answers held in transit, sealed", () => {
       script,
       x,
     );
-  const undoLeftOfC = (page: Page, left: number) =>
-    page.evaluate(
-      (l, script) => {
-        const studio = (window as unknown as { hfStudio: Studio }).hfStudio;
-        const c = (at: number) =>
-          `<div id="c" data-hf-id="c" class="clip box" style="left: ${at}px; top: 500px"></div>`;
-        const file = (at: number) =>
-          `<html><body><div id="root" data-composition-id="main">${c(at)}</div><script>${script}</script></body></html>`;
-        const files = { "index.html": { previous: file(0), restored: file(l) } };
-        const reload = () => ((window as unknown as { __reloads?: number }).__reloads = 1);
-        return studio.applyUndoRestoreToPreview(
-          document.querySelector("iframe"),
-          null,
-          files,
-          2,
-          reload,
-        );
-      },
-      left,
-      timeline("main", "file", 120),
-    );
-  const reloads = (page: Page) =>
-    page.evaluate(() => (window as unknown as { __reloads?: number }).__reloads ?? 0);
-
   it("drops an older explicit refusal that arrives after a newer run painted", async () => {
     const p = await openPreview("sealed");
     // A page closed under a still-waiting run rejects its evaluate.
     const older = rerun(p.page, timeline("main", "older", 60, true), 2, [], true).catch(
       () => "closed",
     );
-    await expect.poll(() => p.held.length).toBeGreaterThan(0);
+    await p.pluginRequested;
     await hold(p.page, true);
     await p.release(404);
     await expect.poll(() => heldCount(p.page)).toBe(1);
@@ -501,7 +509,7 @@ describe("late answers held in transit, sealed", () => {
   it("re-runs the newest script when a patch refusal held across the swap arrives late", async () => {
     const p = await openPreview("sealed");
     void rerun(p.page, timeline("main", "older", 60, true), 2, [], true).catch(() => {});
-    await expect.poll(() => p.held.length).toBeGreaterThan(0);
+    await p.pluginRequested;
     await hold(p.page, true);
     await commit(p.page, timeline("main", "p1", 10), 10);
     await expect.poll(() => heldCount(p.page)).toBe(1);
@@ -519,7 +527,7 @@ describe("late answers held in transit, sealed", () => {
   it("still recovers an older script refusal after an unrelated successful patch", async () => {
     const p = await openPreview("sealed");
     const older = rerun(p.page, timeline("main", "older", 60, true), 2, [], true);
-    await expect.poll(() => p.held.length).toBeGreaterThan(0);
+    await p.pluginRequested;
     await hold(p.page, true);
     await p.release(404);
     await expect.poll(() => heldCount(p.page)).toBe(1);
@@ -533,7 +541,7 @@ describe("late answers held in transit, sealed", () => {
   it("still recovers an older run that times out after an attribute-only undo", async () => {
     const p = await openPreview("sealed");
     const older = rerun(p.page, timeline("main", "older", 60, true), 2, [], true);
-    await expect.poll(() => p.held.length).toBeGreaterThan(0);
+    await p.pluginRequested;
     expect(await undoLeftOfC(p.page, 5)).toBe("soft");
     await expect
       .poll(() => p.frame.evaluate(() => document.getElementById("c")!.style.left))
@@ -554,10 +562,25 @@ describe("late answers held in transit, sealed", () => {
         new Promise<void>((loaded) => {
           const iframe = document.querySelector("iframe")!;
           iframe.addEventListener("load", () => setTimeout(loaded, 0), { once: true });
-          iframe.srcdoc = iframe.srcdoc + " ";
+          const loads = (
+            window as unknown as { __studioLoads: (frame: HTMLIFrameElement, page: string) => void }
+          ).__studioLoads;
+          loads(iframe, iframe.srcdoc + " ");
         }),
     );
     await deliver(p.page);
+    expect(await reloads(p.page)).toBe(0);
+    await p.page.close();
+  });
+});
+
+describe.each(MODES)("an undo, %s", (mode) => {
+  it("shows an undone style in place, without reloading the preview", async () => {
+    const p = await openPreview(mode);
+    expect(await undoLeftOfC(p.page, 5)).toBe("soft");
+    await expect
+      .poll(() => p.frame.evaluate(() => document.getElementById("c")!.style.left))
+      .toBe("5px");
     expect(await reloads(p.page)).toBe(0);
     await p.page.close();
   });

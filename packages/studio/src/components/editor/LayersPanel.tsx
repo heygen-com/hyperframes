@@ -5,6 +5,7 @@ import {
   collectDomEditLayerItems,
   getDomEditLayerKey,
   liveLayerElement,
+  readHfId,
   resolveDomEditSelection,
   type DomEditLayerItem,
 } from "./domEditing";
@@ -43,7 +44,7 @@ import { useLayerRevealOverride } from "./useLayerRevealOverride";
 import { previewFrameOpaque } from "../../player/lib/previewChannel";
 import { describePreviewElements, editPreviewElement } from "../../player/lib/previewElements";
 import {
-  collectPreviewLayerItems,
+  collectPreviewLayerRows,
   layerDataAttribute,
   previewStackingFamily,
 } from "./previewLayers";
@@ -117,6 +118,17 @@ function useLayersPanelHost(host: LayersPanelHost | undefined): LayersPanelHost 
 }
 
 // fallow-ignore-next-line complexity
+const layerTimelineKey = (
+  l: Pick<DomEditLayerItem, "id" | "element" | "selector" | "selectorIndex" | "sourceFile">,
+) =>
+  deriveTimelineStoreKey({
+    domId: l.id,
+    hfId: readHfId(l.element),
+    selector: l.selector,
+    selectorIndex: l.selectorIndex,
+    sourceFile: l.sourceFile,
+  });
+
 export const LayersPanel = memo(function LayersPanel({ host }: { host?: LayersPanelHost }) {
   const {
     previewIframeRef,
@@ -164,7 +176,7 @@ export const LayersPanel = memo(function LayersPanel({ host }: { host?: LayersPa
       const read = { again: false };
       opaqueRead.current = read;
       const scope = { activeCompositionPath: activeCompPath, activeGroupElement };
-      void collectPreviewLayerItems(iframe, scope, LAYERS_PANEL_MAX_ROWS).then((reply) => {
+      void collectPreviewLayerRows(iframe, scope, LAYERS_PANEL_MAX_ROWS).then((reply) => {
         if (opaqueRead.current !== read) return;
         opaqueRead.current = null;
         // A reload took the drilled-into group; leave it as same-origin does below.
@@ -379,15 +391,15 @@ export const LayersPanel = memo(function LayersPanel({ host }: { host?: LayersPa
         }
         const sourceFile = layer?.sourceFile ?? sealed?.sourceFile ?? moved.sourceFile;
         const selectorIndex = layer?.selectorIndex ?? sealed?.selectorIndex;
-        entries.push({
+        const entry = {
           element: patch.element,
           zIndex: patch.zIndex,
           id,
           selector,
           selectorIndex,
           sourceFile,
-          key: deriveTimelineStoreKey({ domId: id, selector, selectorIndex, sourceFile }),
-        });
+        };
+        entries.push({ ...entry, key: layerTimelineKey(entry) });
       }
       if (entries.length === 0) return;
 
@@ -395,21 +407,8 @@ export const LayersPanel = memo(function LayersPanel({ host }: { host?: LayersPa
       // lane mirror below share this per-gesture-unique key (same contract as
       // the canvas menu's wiring in ConnectedDomEditOverlay).
       const coalesceKey = zReorderCoalesceKey(entries, "layer-drag");
-      const desiredOrderKeys = desiredBottomToTop.map(
-        (l) =>
-          deriveTimelineStoreKey({
-            domId: l.id,
-            selector: l.selector,
-            selectorIndex: l.selectorIndex,
-            sourceFile: l.sourceFile,
-          }) ?? null,
-      );
-      const movedKey = deriveTimelineStoreKey({
-        domId: moved.id,
-        selector: moved.selector,
-        selectorIndex: moved.selectorIndex,
-        sourceFile: moved.sourceFile,
-      });
+      const desiredOrderKeys = desiredBottomToTop.map((l) => layerTimelineKey(l) ?? null);
+      const movedKey = layerTimelineKey(moved);
       // One serialized z→lane transaction (shared queue with the canvas
       // z-order menu): the mirror runs only after a DURABLE z persist, and
       // rapid successive gestures cannot interleave phases — see
