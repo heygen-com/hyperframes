@@ -2,7 +2,7 @@
 // what it shows}); each is generated on HeyGen from a frame of this clip, so it shows this speaker's world, cut to the
 // template file's size and laid over that file when the effect is written. Real things (a product's screenshot, a
 // logo, an app screen) are never generated: an effect that needs one is skipped by the fit.
-import { mkdir, readdir } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { extname, join, normalize, relative } from "node:path";
 import { clipReadArgs, exec, pictureInput } from "./clip.js";
 import { selfRun } from "./cutouts.js";
@@ -14,11 +14,17 @@ const IMAGE = new Set([".jpg", ".jpeg", ".png", ".webp"]);
 const VIDEO = new Set([".mp4", ".webm", ".mov"]);
 const RATIOS = ["1:1", "9:16", "16:9", "4:3", "3:4", "3:2", "2:3", "4:5", "5:4"];
 
+/** A file `pictures` names, as the template's own picture list spells it (assets/photo1.jpg). */
+export const pictureFile = (file: string): string => normalize(file).replace(/^[./\\]+/, "");
+
 /** The folder a placement's made pictures live in, under the work folder. */
 export const picturesAt = (work: Work, id: string): string => work.file(join("pictures", id));
 
 /** The `pictures` of a fit's answer, {template file: what it shows}, and the answer without them. */
-export function picturesIn(given: Json): { pictures: Record<string, string>; rest: Json } {
+export function picturesIn(given: Json): {
+  pictures: Record<string, string>;
+  rest: Json;
+} {
   if (!isObject(given) || !isObject(given.pictures)) return { pictures: {}, rest: given };
   const pictures: Record<string, string> = {};
   for (const [file, said] of Object.entries(given.pictures))
@@ -77,8 +83,11 @@ async function madeOne(
   const project = work.state.project;
   const at = picturesAt(work, p.id);
   const [w, h] = await sizeOf(join(p.effect.folder, "template", file));
-  const base = join(at, "gen", file.replace(/[\\/]/g, "_"));
+  const base = join(at, "gen", encodeURIComponent(file));
   const still = `${base}.png`;
+  const target = join(at, file);
+  const asked = `${base}.said`;
+  if ((await readFile(asked, "utf8").catch(() => null)) === said) return;
   await mkdir(join(at, "gen"), { recursive: true });
   const prompt = `${said}. The same person, look and room as the reference frame; a real photo, no text or logos in it.`;
   await generate(project, [
@@ -88,7 +97,6 @@ async function madeOne(
     `--aspect=${nearestRatio(w, h)}`,
     `--out=${relative(project, still)}`,
   ]);
-  const target = join(at, file);
   await mkdir(join(target, ".."), { recursive: true });
   const fit = `scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h}`;
   if (VIDEO.has(extname(file).toLowerCase())) {
@@ -111,6 +119,7 @@ async function madeOne(
       target,
     ]);
   } else await exec("ffmpeg", ["-y", ...pictureInput(still), "-vf", fit, "-frames:v", "1", target]);
+  await writeFile(asked, said);
 }
 
 /** Every picture the fit asked for, made at once; throws when one cannot be, so the effect is skipped rather than shown
@@ -122,7 +131,7 @@ export async function picturesMade(
 ): Promise<number> {
   const own = new Set(await templatePictures(p.effect.folder));
   const asked = Object.entries(pictures)
-    .map(([file, said]) => [normalize(file).replace(/^[./\\]+/, ""), said] as const)
+    .map(([file, said]) => [pictureFile(file), said] as const)
     .filter(([file]) => own.has(file));
   if (!asked.length) return 0;
   const clip = await work.clip();

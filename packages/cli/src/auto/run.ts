@@ -1,6 +1,6 @@
 // `auto run`: the steps one after another in one process, the model calls made through the Auto service, every change to
 // the timeline told as it happens. The steps are the same functions the offline commands run.
-import { picturesAt, picturesIn, picturesMade, templatePictures } from "./pictures.js";
+import { pictureFile, picturesAt, picturesIn, picturesMade, templatePictures } from "./pictures.js";
 import { samplesKept } from "./signature.js";
 import { defaultsOf } from "./defaults.js";
 import { kitOf } from "./kit.js";
@@ -145,7 +145,11 @@ async function runSteps(
   emit({ type: "step", step: "read", message: "Listening to what you say" });
   const { asks } = await (async () => {
     const read = await readStep(work, options.note ?? "", pick);
-    emit({ type: "step", step: "plan", message: "Choosing effects for what you say" });
+    emit({
+      type: "step",
+      step: "plan",
+      message: "Choosing effects for what you say",
+    });
     const begun = await work.timed("write plan", async () =>
       asked(asker, runId, work.dir, "plan", await askIn(read.ask), async (given, last) =>
         partsBegun(work, await write("plan.json", given), last),
@@ -166,7 +170,11 @@ async function runSteps(
     // The cut-outs go first: they take longest, and the values are written while they are made.
     for (const p of byStart(cutOutOf(all))) cutouts.of(p).catch(() => undefined);
 
-    emit({ type: "step", step: "place", message: "Adding effects and fixing each one" });
+    emit({
+      type: "step",
+      step: "place",
+      message: "Adding effects and fixing each one",
+    });
     await layers();
     const waits: Promise<void>[] = [];
     const cutoutLanded = new Map<string, Promise<void>>();
@@ -184,7 +192,10 @@ async function runSteps(
             tellLayers(done.layers);
           })
           .catch((err: unknown) => {
-            noCutout.push({ id, reason: `its cut-out did not come: ${reasonOf(err)}` });
+            noCutout.push({
+              id,
+              reason: `its cut-out did not come: ${reasonOf(err)}`,
+            });
           });
         cutoutLanded.set(id, wait);
         waits.push(wait);
@@ -224,29 +235,34 @@ async function runSteps(
             async (asked, last) => {
               const { pictures, rest: given } = picturesIn(asked);
               let action = actionOf(given);
-              if ("apply" in action && own && Object.keys(pictures).length)
+              const kit = Boolean(own && kitOf(work.state.library));
+              if ("apply" in action && own && kit) {
+                const named = new Set(Object.keys(pictures).map(pictureFile));
+                const kept = samplesKept(
+                  action.apply.params,
+                  defaultsOf(own.effect.template),
+                  await templatePictures(own.effect.folder),
+                  (file) => named.has(file) || existsSync(join(picturesAt(work, own.id), file)),
+                );
+                if (kept && !last) throw new Refused(kept);
+                if (kept) action = { skip: kept };
+              }
+              if ("apply" in action && own && kit && Object.keys(pictures).length)
                 await picturesMade(work, own, pictures).catch((err: unknown) => {
                   action = {
                     skip: `its pictures could not be made: ${err instanceof Error ? err.message.slice(-200) : err}`,
                   };
                 });
-              if ("apply" in action && own && kitOf(work.state.library)) {
-                const kept = samplesKept(
-                  action.apply.params,
-                  defaultsOf(own.effect.template),
-                  await templatePictures(own.effect.folder),
-                  (file) => existsSync(join(picturesAt(work, own.id), file)),
-                );
-                if (kept && !last) throw new Refused(kept);
-                if (kept) action = { skip: kept };
-              }
               const answer: Json =
                 "skip" in action
                   ? "SKIP"
                   : "apply" in action
                     ? {
                         params: action.apply.params ?? {},
-                        edits: action.apply.edits.map((one) => ({ old: one.old, new: one.new })),
+                        edits: action.apply.edits.map((one) => ({
+                          old: one.old,
+                          new: one.new,
+                        })),
                       }
                     : [];
               const out = await placeStep(work, await write(`fit-${k}.json`, answer), k, last);
@@ -259,7 +275,10 @@ async function runSteps(
                   : "apply" in action
                     ? { action: answered(action.apply), result: "made" }
                     : "look" in action
-                      ? { action: "you asked to look", result: "placed as the file is" }
+                      ? {
+                          action: "you asked to look",
+                          result: "placed as the file is",
+                        }
                       : first;
               return out;
             },
@@ -345,7 +364,11 @@ async function runSteps(
     await Promise.all(asks.map((file, n) => fitThenRetake(file, n)));
 
     if (waits.length)
-      emit({ type: "step", step: "cutouts", message: "Waiting for the cut-outs from HeyGen" });
+      emit({
+        type: "step",
+        step: "cutouts",
+        message: "Waiting for the cut-outs from HeyGen",
+      });
     await Promise.all(waits);
     const takenOut = [...left.values()].some(
       (reason) => reason === SKIPPED || reason.startsWith(PASSED) || reason.startsWith(NOT_WRITTEN),
@@ -368,7 +391,10 @@ async function runSteps(
         .catch(async (err: unknown) => {
           unlessFatal(err);
           await work.noted({ job: "no gate", fault: reasonOf(err) });
-          await work.write(LAYOUT_FILE, { ...keptLayout(work), not_checked: reasonOf(err) });
+          await work.write(LAYOUT_FILE, {
+            ...keptLayout(work),
+            not_checked: reasonOf(err),
+          });
         });
       await layers();
     }

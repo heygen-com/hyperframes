@@ -2,7 +2,7 @@
 // few components are borrowed from the other channels for lines neither can show as a picture. The kit is chosen for what the
 // clip says, then laid out as a library of only those effects, so every later step runs as on any library.
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { type Shape, fitsShape } from "./aspect.js";
 import { type Asker, asked } from "./ask.js";
 import { isObject, type Json, type JsonObject, listOf, objectOf } from "./json.js";
@@ -57,6 +57,13 @@ export interface Kit {
   kinds: Record<string, string>;
 }
 
+const SAFE_ID = /^[\w-]+$/;
+/** A component folder given from the channels folder stays inside it; one given whole is taken as written. */
+const inside = (dir: string, path: string): boolean => {
+  if (isAbsolute(path)) return true;
+  const rel = relative(resolve(dir), resolve(dir, path));
+  return !!rel && !rel.startsWith("..");
+};
 const text = (value: Json | undefined): string => (typeof value === "string" ? value : "");
 const texts = (value: Json | undefined): string[] => listOf(value).map(String);
 
@@ -84,6 +91,7 @@ export function channelsIn(dir: string): Channel[] {
         : null,
       components: listOf(c.components)
         .filter(isObject)
+        .filter((one) => SAFE_ID.test(text(one.id)) && inside(dir, text(one.folder)))
         .map((one) => ({
           id: text(one.id),
           folder: resolve(dir, text(one.folder)),
@@ -209,7 +217,10 @@ export async function chooseKit(
 ): Promise<Chosen> {
   const offered = channels
     .filter((c) => c.selectable)
-    .map((channel) => ({ channel, fit: fitting(channel, clip.shape, clip.speech) }))
+    .map((channel) => ({
+      channel,
+      fit: fitting(channel, clip.shape, clip.speech),
+    }))
     .filter(({ fit }) => fit.length >= FEWEST_FIT);
   if (offered.length < 2)
     throw new Refused("Fewer than two channels have effects that fit this clip.");
@@ -228,13 +239,20 @@ export async function chooseKit(
   const borrowed = await ask("borrow", borrowAsk(words, own, others, note), async (given) =>
     borrowedOf(given, others),
   ).catch(() => []);
-  const lent = borrowed.map((one) => ({ ...others.find((c) => c.id === one.id)!, line: one.line }));
+  const lent = borrowed.map((one) => ({
+    ...others.find((c) => c.id === one.id)!,
+    line: one.line,
+  }));
   const components = [...own, ...lent];
   return {
     kit: {
       main: { id: main.channel.id, name: main.channel.name },
       aux: { id: aux.channel.id, name: aux.channel.name },
-      borrowed: lent.map((one) => ({ id: one.id, channel: one.channel, line: one.line })),
+      borrowed: lent.map((one) => ({
+        id: one.id,
+        channel: one.channel,
+        line: one.line,
+      })),
       why: pair.why,
       of: Object.fromEntries([
         ...main.fit.map((c) => [c.id, main.channel.id]),
@@ -259,13 +277,20 @@ export const kitAsker =
  * kit's components. `into` is made new each time; a folder there that is not a kit library is left alone.
  */
 export function kitLibrary(base: string, chosen: Chosen, into: string): string {
+  if (resolve(base) === resolve(into))
+    throw new Refused(
+      `--library is the kit library itself (${into}); pass the library the kit is made from.`,
+    );
   if (existsSync(into)) {
     if (!existsSync(join(into, KIT_FILE)))
       throw new Refused(`${into} is not a kit library; it is left as it is.`);
     rmSync(into, { recursive: true, force: true });
   }
   mkdirSync(into, { recursive: true });
-  cpSync(join(base, "styles"), join(into, "styles"), { recursive: true, dereference: true });
+  cpSync(join(base, "styles"), join(into, "styles"), {
+    recursive: true,
+    dereference: true,
+  });
   if (chosen.style) {
     const { font_files: files, from_pack: _from, ...style } = chosen.style;
     for (const file of listOf(files).map(String))
@@ -280,7 +305,11 @@ export function kitLibrary(base: string, chosen: Chosen, into: string): string {
     writeFileSync(
       join(folder, "effect.json"),
       JSON.stringify(
-        { ...meta, what: text(meta.what) || c.shows || text(meta.why), channel_kind: c.kind },
+        {
+          ...meta,
+          what: text(meta.what) || c.shows || text(meta.why),
+          channel_kind: c.kind,
+        },
         null,
         1,
       ),
@@ -289,10 +318,15 @@ export function kitLibrary(base: string, chosen: Chosen, into: string): string {
 
   for (const id of MOVES)
     if (existsSync(join(base, id)) && !existsSync(join(into, id)))
-      cpSync(join(base, id), join(into, id), { recursive: true, dereference: true });
+      cpSync(join(base, id), join(into, id), {
+        recursive: true,
+        dereference: true,
+      });
   writeFileSync(
     join(into, "manifest.json"),
-    JSON.stringify({ version: `kit-${chosen.kit.main.id}+${chosen.kit.aux.id}` }),
+    JSON.stringify({
+      version: `kit-${chosen.kit.main.id}+${chosen.kit.aux.id}`,
+    }),
   );
   writeFileSync(join(into, KIT_FILE), JSON.stringify(chosen.kit, null, 1));
   return into;
@@ -313,7 +347,11 @@ export function kitOf(library: string): Kit | null {
       aux: named(given.aux),
       borrowed: listOf(given.borrowed)
         .filter(isObject)
-        .map((one) => ({ id: text(one.id), channel: text(one.channel), line: text(one.line) })),
+        .map((one) => ({
+          id: text(one.id),
+          channel: text(one.channel),
+          line: text(one.line),
+        })),
       why: text(given.why),
       of: pairs(given.of),
       kinds: pairs(given.kinds),

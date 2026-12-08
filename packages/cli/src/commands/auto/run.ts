@@ -50,10 +50,20 @@ async function begun(given: Begin, asker: HttpAsker, json: boolean): Promise<Wor
   if (!channels)
     return Work.create(
       dir,
-      { project, library, clip, run_id: randomUUID(), ...(style ? { style } : {}) },
+      {
+        project,
+        library,
+        clip,
+        run_id: randomUUID(),
+        ...(style ? { style } : {}),
+      },
       onStatus,
     );
-  say({ type: "step", step: "kit", message: "Choosing a creator's look for your clip" });
+  say({
+    type: "step",
+    step: "kit",
+    message: "Choosing a creator's look for your clip",
+  });
   const { work, kit } = await kitWork({
     dir,
     project,
@@ -65,7 +75,13 @@ async function begun(given: Begin, asker: HttpAsker, json: boolean): Promise<Wor
     onStatus,
     note,
   });
-  say({ type: "kit", main: kit.main, aux: kit.aux, borrowed: kit.borrowed, why: kit.why });
+  say({
+    type: "kit",
+    main: kit.main,
+    aux: kit.aux,
+    borrowed: kit.borrowed,
+    why: kit.why,
+  });
   return work;
 }
 
@@ -81,7 +97,11 @@ export default defineCommand({
       description: "The clip, as the project's index.html plays it",
       required: true,
     },
-    library: { type: "string", description: "The effects library folder", required: true },
+    library: {
+      type: "string",
+      description: "The effects library folder",
+      required: true,
+    },
     style: {
       type: "string",
       description: "A style preset of the library (<library>/presets/<id>)",
@@ -91,13 +111,22 @@ export default defineCommand({
       description:
         "A folder with channels.json: the effects come from one creator channel chosen for the clip, a second to fill in, and at most two components borrowed from the others; --library then gives only the caption templates",
     },
-    note: { type: "string", description: "What the person asks for, in their own words" },
-    out: { type: "string", description: "The run's work folder (default .hyperframes/auto)" },
-    project: { type: "string", description: "The project folder (default: this folder)" },
+    note: {
+      type: "string",
+      description: "What the person asks for, in their own words",
+    },
+    out: {
+      type: "string",
+      description: "The run's work folder (default .hyperframes/auto)",
+    },
+    project: {
+      type: "string",
+      description: "The project folder (default: this folder)",
+    },
     look: {
       type: "boolean",
       description:
-        "Fit each effect in a short loop (up to four rounds or a minute) that looks at the film and puts right what is wrong (--no-look to skip: the fit is asked again for what the layout check finds)",
+        "Fit each effect in a short loop (up to four rounds or two minutes) that looks at the film and puts right what is wrong (--no-look to skip: the fit is asked again for what the layout check finds)",
       default: true,
     },
     "layout-check": {
@@ -106,7 +135,11 @@ export default defineCommand({
         "Check each effect's layout once placed and put right text out of the frame (--no-layout-check to skip)",
       default: true,
     },
-    json: { type: "boolean", description: "One JSON event per line on stdout", default: false },
+    json: {
+      type: "boolean",
+      description: "One JSON event per line on stdout",
+      default: false,
+    },
   },
   async run({ args }) {
     const json = Boolean(args.json);

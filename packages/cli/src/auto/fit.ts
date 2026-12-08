@@ -119,7 +119,10 @@ export function inPlace(
     const home = homes[0]!;
     const there = out[home];
     if (there === null || (there !== undefined && !isObject(there))) continue;
-    out[home] = { ...(there ?? {}), ...(there?.[name] === undefined ? { [name]: value } : {}) };
+    out[home] = {
+      ...(there ?? {}),
+      ...(there?.[name] === undefined ? { [name]: value } : {}),
+    };
     delete out[name];
     delete left[name];
   }
@@ -199,6 +202,8 @@ const isElement = (node: ChildNode): node is Element => node.nodeType === 1;
 /** A composed effect page as a composition the video's own page mounts: its id its own, its files found from the
  * project's folder, its values its own, nothing set on the page's document. Null when the page is not the templates'
  * shape. `names` are what lies in the effect's folder: files, and folders with a slash. */
+const inScript = (value: unknown): string => JSON.stringify(value).replace(/</g, "\\u003c");
+
 const SVG_NAMED = [
   "filter",
   "lineargradient",
@@ -211,13 +216,13 @@ const SVG_NAMED = [
 
 function ownSvgIds(id: string, rootId: string | null, authored: string[]): string {
   return `<script>(() => {
-  const root = ${rootId ? `document.getElementById(${JSON.stringify(rootId)}) || ` : ""}document.querySelector('[data-composition-id="${id}"]');
+  const root = ${rootId ? `document.getElementById(${inScript(rootId)}) || ` : ""}document.querySelector('[data-composition-id="${id}"]');
   if (!root) return;
-  const authored = new Set(${JSON.stringify(authored)});
+  const authored = new Set(${inScript(authored)});
   const kinds = new Set(${JSON.stringify(SVG_NAMED)});
   const made = [...root.querySelectorAll("svg [id]")].filter((one) => kinds.has(one.tagName.toLowerCase()) && !authored.has(one.id));
   if (!made.length) return;
-  const fresh = new Map(made.map((one) => [one.id, ${JSON.stringify(`${id}-`)} + one.id]));
+  const fresh = new Map(made.map((one) => [one.id, ${inScript(`${id}-`)} + one.id]));
   for (const one of made) one.id = fresh.get(one.id);
   const ref = /(url\\(\\s*["']?#|^#)([^"')\\s]+)/g;
   for (const one of root.querySelectorAll("*"))
@@ -265,7 +270,7 @@ export function livePage(html: string, id: string, folder: string, names: string
   const rootId = root.getAttribute("id");
   const restored = rootId
     ? [
-        `<script>(() => { const root = document.getElementById(${JSON.stringify(rootId)}); if (root) for (const [name, value] of Object.entries(${JSON.stringify(data)})) root.dataset[name] ??= value; })();</script>`,
+        `<script>(() => { const root = document.getElementById(${inScript(rootId)}); if (root) for (const [name, value] of Object.entries(${inScript(data)})) root.dataset[name] ??= value; })();</script>`,
       ]
     : [];
   const authored = [...root.querySelectorAll("[id]")].map((one) => one.getAttribute("id") ?? "");

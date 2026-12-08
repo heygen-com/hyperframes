@@ -13,7 +13,7 @@ import { latestTime, TIMED, valuesWrong } from "./paramCheck.js";
 import { onGrid } from "./grid.js";
 import { placements } from "./placements.js";
 import { kitOf } from "./kit.js";
-import { samplesKept, signatureTouched } from "./signature.js";
+import { samplesKept } from "./signature.js";
 import { picturesAt, templatePictures } from "./pictures.js";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -67,7 +67,10 @@ export async function playedOut<T extends RowOf>(
   effect: Effect,
 ): Promise<T> {
   if (!params) return row;
-  return { ...row, end: await endFor(row, params, effect, () => roomOf(work, row)) };
+  return {
+    ...row,
+    end: await endFor(row, params, effect, () => roomOf(work, row)),
+  };
 }
 
 /** Why a fit's values cannot play in the row's effect, read as code will place them. */
@@ -160,7 +163,10 @@ export function rowMerged(
   return filledRow(
     work,
     row,
-    { params: mergedInto(now?.params ?? {}, params), slots: objectOf(now?.slots) },
+    {
+      params: mergedInto(now?.params ?? {}, params),
+      slots: objectOf(now?.slots),
+    },
     page,
   );
 }
@@ -202,14 +208,12 @@ export async function appliedAnswer(
   answer: FitAnswer,
 ): Promise<string | null> {
   if (work.state?.library && kitOf(work.state.library)) {
-    const touched =
-      answer.edits.map(signatureTouched).find(Boolean) ??
-      samplesKept(
-        answer.params,
-        defaultsOf(p.effect.template),
-        await templatePictures(p.effect.folder),
-        (file) => existsSync(join(picturesAt(work, p.id), file)),
-      );
+    const touched = samplesKept(
+      answer.params,
+      defaultsOf(p.effect.template),
+      await templatePictures(p.effect.folder),
+      (file) => existsSync(join(picturesAt(work, p.id), file)),
+    );
     if (touched) return touched;
   }
   const before = await editedPage(work, p);
