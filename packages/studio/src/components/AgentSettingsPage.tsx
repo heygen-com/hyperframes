@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { X } from "@phosphor-icons/react";
 import { studioApiFetch } from "../utils/studioApiFetch";
-import { Button } from "./ui";
+import { Button, IconButton, Select, fieldBase, fieldText } from "./ui";
+import type { SelectOption } from "./ui";
 
 type ProviderId = "openrouter" | "nvidia" | "custom";
 
@@ -17,6 +19,11 @@ const PROVIDERS: Array<{ id: ProviderId; label: string }> = [
   { id: "nvidia", label: "NVIDIA" },
   { id: "custom", label: "OpenAI-compatible" },
 ];
+
+const PROVIDER_OPTIONS: SelectOption[] = PROVIDERS.map((provider) => ({
+  value: provider.id,
+  label: provider.label,
+}));
 
 const headerButtonClass =
   "h-7 px-2.5 rounded-md text-[11px] font-medium text-neutral-400 hover:text-neutral-200 hover:bg-neutral-800 transition-colors";
@@ -39,111 +46,232 @@ function readSettings(value: unknown): PublicSettings | null {
   };
 }
 
+function payloadError(payload: unknown, fallback: string): string {
+  if (isRecord(payload) && typeof payload.error === "string") return payload.error;
+  return fallback;
+}
+
 interface ModelChoice {
   id: string;
   name: string;
 }
 
-function AgentSettingsForm({
-  settings,
-  models,
-  apiKey,
-  error,
-  onProvider,
-  onBaseUrl,
-  onModel,
-  onApiKey,
-  onSave,
+function modelSelectOptions(models: ModelChoice[], selected: string): SelectOption[] {
+  const options: SelectOption[] = [{ value: "", label: "Choose a model" }];
+  if (selected && !models.some((choice) => choice.id === selected)) {
+    options.push({ value: selected, label: selected });
+  }
+  for (const choice of models) {
+    options.push({ value: choice.id, label: choice.name });
+  }
+  return options;
+}
+
+function providerLabel(provider: ProviderId): string {
+  return PROVIDERS.find((item) => item.id === provider)?.label ?? provider;
+}
+
+function SettingsField({
+  label,
+  hint,
+  htmlFor,
+  children,
 }: {
+  label: string;
+  hint?: string;
+  htmlFor?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex flex-col gap-0.5">
+        <label htmlFor={htmlFor} className="text-step-11 font-medium text-text-2">
+          {label}
+        </label>
+        {hint ? <p className="text-step-10 text-text-4">{hint}</p> : null}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function BoxedTextInput({
+  id,
+  value,
+  placeholder,
+  type = "text",
+  spellCheck,
+  onChange,
+}: {
+  id: string;
+  value: string;
+  placeholder: string;
+  type?: "text" | "password";
+  spellCheck?: boolean;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <div className={fieldBase}>
+      <input
+        id={id}
+        className={fieldText}
+        type={type}
+        value={value}
+        placeholder={placeholder}
+        autoComplete="off"
+        spellCheck={spellCheck}
+        onChange={(event) => onChange(event.target.value)}
+      />
+    </div>
+  );
+}
+
+function KeyAcceptedBanner({ provider }: { provider: ProviderId }) {
+  return (
+    <div className="flex items-center gap-2 rounded-lg border border-border bg-bg-1 px-3 py-2 text-step-11 text-text-2">
+      <span className="size-1.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
+      Key accepted for {providerLabel(provider)}.
+    </div>
+  );
+}
+
+function ModelGate({
+  hasKey,
+  models,
+  modelsLoading,
+  model,
+  onModel,
+}: {
+  hasKey: boolean;
+  models: ModelChoice[] | null;
+  modelsLoading: boolean;
+  model: string;
+  onModel: (model: string) => void;
+}) {
+  if (models) {
+    return (
+      <SettingsField label="Model" hint="Used for Agent chat requests.">
+        <Select
+          label="Model"
+          value={model}
+          options={modelSelectOptions(models, model)}
+          onCommit={onModel}
+        />
+      </SettingsField>
+    );
+  }
+  if (modelsLoading) {
+    return <p className="text-step-11 text-text-3">Checking the key and loading models…</p>;
+  }
+  if (!hasKey) {
+    return <p className="text-step-11 text-text-3">Save a valid key to unlock the model menu.</p>;
+  }
+  return null;
+}
+
+function SettingsError({ error }: { error: string }) {
+  if (!error) return null;
+  return (
+    <p
+      role="alert"
+      className="rounded-lg border border-danger-ink/30 bg-danger/10 px-3 py-2 text-step-11 text-danger-ink"
+    >
+      {error}
+    </p>
+  );
+}
+
+interface AgentSettingsFormProps {
   settings: PublicSettings;
   models: ModelChoice[] | null;
+  modelsLoading: boolean;
   apiKey: string;
   error: string;
+  saving: boolean;
+  savedNotice: string;
   onProvider: (provider: ProviderId) => void;
   onBaseUrl: (baseUrl: string) => void;
   onModel: (model: string) => void;
   onApiKey: (apiKey: string) => void;
   onSave: () => void;
-}) {
-  return (
-    <div className="flex max-w-sm flex-col gap-3 text-step-12 text-text-1">
-      <label className="flex flex-col gap-1">
-        Provider
-        <select
-          className="rounded border border-border-strong bg-bg-2 px-2 py-1"
-          value={settings.provider}
-          onChange={(event) => {
-            const provider = event.target.value;
-            if (isProvider(provider)) onProvider(provider);
-          }}
-        >
-          {PROVIDERS.map((provider) => (
-            <option key={provider.id} value={provider.id}>
-              {provider.label}
-            </option>
-          ))}
-        </select>
-      </label>
-      {settings.provider === "custom" ? (
-        <label className="flex flex-col gap-1">
-          Base URL
-          <input
-            className="rounded border border-border-strong bg-bg-2 px-2 py-1"
-            value={settings.baseUrl}
-            placeholder="https://api.example.com/v1"
-            onChange={(event) => onBaseUrl(event.target.value)}
-          />
-        </label>
-      ) : null}
-      <label className="flex flex-col gap-1">
-        API key
-        <input
-          className="rounded border border-border-strong bg-bg-2 px-2 py-1"
-          type="password"
-          value={apiKey}
-          placeholder={settings.hasKey ? "Saved on this machine" : "Paste a key"}
-          autoComplete="off"
-          onChange={(event) => onApiKey(event.target.value)}
-        />
-      </label>
-      <div className="flex gap-2">
-        <Button type="button" variant="primary" onClick={onSave}>
-          Save
-        </Button>
-      </div>
-      {models ? <ModelField model={settings.model} models={models} onModel={onModel} /> : null}
-      {error ? <p className="text-red-500">{error}</p> : null}
-    </div>
-  );
 }
 
-function ModelField({
-  model,
+function AgentSettingsForm({
+  settings,
   models,
+  modelsLoading,
+  apiKey,
+  error,
+  saving,
+  savedNotice,
+  onProvider,
+  onBaseUrl,
   onModel,
-}: {
-  model: string;
-  models: ModelChoice[];
-  onModel: (model: string) => void;
-}) {
-  const known = models.some((choice) => choice.id === model);
+  onApiKey,
+  onSave,
+}: AgentSettingsFormProps) {
+  const keyHint = settings.hasKey
+    ? "A key is saved on this machine. Paste another to replace it."
+    : "Stays on this machine. Never sent to the browser after Save.";
+
   return (
-    <label className="flex flex-col gap-1">
-      Model
-      <select
-        className="rounded border border-border-strong bg-bg-2 px-2 py-1"
-        value={model}
-        onChange={(event) => onModel(event.target.value)}
-      >
-        <option value="">Choose a model</option>
-        {model && !known ? <option value={model}>{model}</option> : null}
-        {models.map((choice) => (
-          <option key={choice.id} value={choice.id}>
-            {choice.name}
-          </option>
-        ))}
-      </select>
-    </label>
+    <div className="flex flex-col gap-5">
+      <SettingsField label="Provider" hint="Where the Agent chat sends requests.">
+        <Select
+          label="Provider"
+          value={settings.provider}
+          options={PROVIDER_OPTIONS}
+          onCommit={(next) => {
+            if (isProvider(next)) onProvider(next);
+          }}
+        />
+      </SettingsField>
+
+      {settings.provider === "custom" ? (
+        <SettingsField
+          label="Base URL"
+          hint="Public HTTPS OpenAI-compatible endpoint, ending in /v1."
+          htmlFor="agent-settings-base-url"
+        >
+          <BoxedTextInput
+            id="agent-settings-base-url"
+            value={settings.baseUrl}
+            placeholder="https://api.example.com/v1"
+            spellCheck={false}
+            onChange={onBaseUrl}
+          />
+        </SettingsField>
+      ) : null}
+
+      <SettingsField label="API key" hint={keyHint} htmlFor="agent-settings-api-key">
+        <BoxedTextInput
+          id="agent-settings-api-key"
+          type="password"
+          value={apiKey}
+          placeholder={settings.hasKey ? "••••••••••••" : "Paste a key"}
+          onChange={onApiKey}
+        />
+      </SettingsField>
+
+      {settings.hasKey ? <KeyAcceptedBanner provider={settings.provider} /> : null}
+
+      <ModelGate
+        hasKey={settings.hasKey}
+        models={models}
+        modelsLoading={modelsLoading}
+        model={settings.model}
+        onModel={onModel}
+      />
+
+      <div className="flex flex-wrap items-center gap-2 pt-1">
+        <Button type="button" variant="primary" loading={saving} onClick={onSave}>
+          Save
+        </Button>
+        {savedNotice ? <p className="text-step-11 text-text-3">{savedNotice}</p> : null}
+      </div>
+
+      <SettingsError error={error} />
+    </div>
   );
 }
 
@@ -160,6 +288,49 @@ function readModelChoices(payload: unknown): ModelChoice[] | null {
   return models;
 }
 
+async function putAgentSettings(
+  body: Record<string, string>,
+): Promise<{ ok: true; settings: PublicSettings } | { ok: false; error: string }> {
+  const response = await studioApiFetch("/api/agent/settings", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const payload: unknown = await response.json().catch(() => null);
+  const loaded = readSettings(payload);
+  if (!response.ok || !loaded) {
+    return { ok: false, error: payloadError(payload, "Could not save.") };
+  }
+  return { ok: true, settings: loaded };
+}
+
+function settingsBody(
+  settings: PublicSettings,
+  next: Partial<PublicSettings> | undefined,
+  apiKey: string,
+): { body: Record<string, string>; replacedKey: boolean } {
+  const trimmed = apiKey.trim();
+  const body: Record<string, string> = {
+    provider: next?.provider ?? settings.provider,
+    model: next?.model ?? settings.model,
+    baseUrl: next?.baseUrl ?? settings.baseUrl,
+  };
+  if (trimmed) body.apiKey = trimmed;
+  return { body, replacedKey: trimmed !== "" };
+}
+
+async function fetchModelChoices(
+  signal?: AbortSignal,
+): Promise<{ ok: true; models: ModelChoice[] } | { ok: false; error: string }> {
+  const response = await studioApiFetch("/api/agent/models", { signal });
+  const payload: unknown = await response.json().catch(() => null);
+  const choices = readModelChoices(payload);
+  if (!response.ok || !choices) {
+    return { ok: false, error: payloadError(payload, "Could not load models.") };
+  }
+  return { ok: true, models: choices };
+}
+
 function useAgentSettings() {
   const [settings, setSettings] = useState<PublicSettings>({
     provider: "openrouter",
@@ -169,7 +340,10 @@ function useAgentSettings() {
   });
   const [apiKey, setApiKey] = useState("");
   const [models, setModels] = useState<ModelChoice[] | null>(null);
+  const [modelsLoading, setModelsLoading] = useState(false);
   const [settingsError, setSettingsError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [savedNotice, setSavedNotice] = useState("");
 
   useEffect(() => {
     const controller = new AbortController();
@@ -182,51 +356,55 @@ function useAgentSettings() {
     return () => controller.abort();
   }, []);
 
-  const saveSettings = async () => {
-    setSettingsError("");
-    const body: Record<string, string> = {
-      provider: settings.provider,
-      model: settings.model,
-      baseUrl: settings.baseUrl,
-    };
-    if (apiKey.trim()) body.apiKey = apiKey.trim();
-    const response = await studioApiFetch("/api/agent/settings", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    const payload: unknown = await response.json().catch(() => null);
-    const loaded = readSettings(payload);
-    if (!response.ok || !loaded) {
-      const message =
-        isRecord(payload) && typeof payload.error === "string" ? payload.error : "Could not save.";
-      setModels(null);
-      setSettingsError(message);
-      return;
-    }
-    setSettings(loaded);
-    setApiKey("");
-  };
+  useEffect(() => {
+    if (!savedNotice) return;
+    const timer = window.setTimeout(() => setSavedNotice(""), 2400);
+    return () => window.clearTimeout(timer);
+  }, [savedNotice]);
 
   const loadModels = async (signal?: AbortSignal) => {
-    const response = await studioApiFetch("/api/agent/models", { signal });
-    const payload: unknown = await response.json().catch(() => null);
-    const choices = readModelChoices(payload);
-    if (!response.ok || !choices) {
-      const message =
-        isRecord(payload) && typeof payload.error === "string"
-          ? payload.error
-          : "Could not load models. Type a model id instead.";
-      setModels(null);
-      setSettingsError(message);
-      return;
+    setModelsLoading(true);
+    try {
+      const result = await fetchModelChoices(signal);
+      if (!result.ok) {
+        setModels(null);
+        setSettingsError(result.error);
+        return;
+      }
+      setModels(result.models);
+      setSettingsError("");
+    } finally {
+      if (!signal?.aborted) setModelsLoading(false);
     }
-    setModels(choices);
+  };
+
+  const saveSettings = async (next?: Partial<PublicSettings>) => {
+    setSaving(true);
+    setSettingsError("");
+    setSavedNotice("");
+    const { body, replacedKey } = settingsBody(settings, next, apiKey);
+    try {
+      const result = await putAgentSettings(body);
+      if (!result.ok) {
+        if (replacedKey) setModels(null);
+        setSettingsError(result.error);
+        return;
+      }
+      setSettings(result.settings);
+      setApiKey("");
+      setSavedNotice("Saved.");
+      // A new key must be revalidated; a model-only save keeps the open list.
+      if (!result.settings.hasKey) setModels(null);
+      else if (replacedKey) await loadModels();
+    } finally {
+      setSaving(false);
+    }
   };
 
   useEffect(() => {
     if (!settings.hasKey) {
       setModels(null);
+      setModelsLoading(false);
       return;
     }
     if (settings.provider === "custom" && settings.baseUrl.trim() === "") return;
@@ -241,9 +419,11 @@ function useAgentSettings() {
     apiKey,
     setApiKey,
     models,
+    modelsLoading,
     settingsError,
+    saving,
+    savedNotice,
     saveSettings,
-    loadModels,
   };
 }
 
@@ -258,30 +438,58 @@ function SettingsPage({ onClose }: { onClose: () => void }) {
   }, [onClose]);
 
   return (
-    <div className="fixed inset-0 z-200 flex flex-col bg-bg-0 text-text-1">
-      <div className="flex h-10 shrink-0 items-center justify-between border-b border-border-strong px-3">
-        <h1 className="text-step-13 font-medium">Settings</h1>
-        <Button type="button" variant="ghost" onClick={onClose}>
-          Close
-        </Button>
-      </div>
-      <div className="min-h-0 flex-1 overflow-y-auto p-6">
-        <p className="mb-4 max-w-sm text-step-12 text-text-3">
-          The Agent chat uses this provider. The key stays on this machine.
-        </p>
-        <AgentSettingsForm
-          settings={settingsApi.settings}
-          models={settingsApi.models}
-          apiKey={settingsApi.apiKey}
-          error={settingsApi.settingsError}
-          onProvider={(provider) =>
-            settingsApi.setSettings((current) => ({ ...current, provider }))
-          }
-          onBaseUrl={(baseUrl) => settingsApi.setSettings((current) => ({ ...current, baseUrl }))}
-          onModel={(model) => settingsApi.setSettings((current) => ({ ...current, model }))}
-          onApiKey={settingsApi.setApiKey}
-          onSave={() => void settingsApi.saveSettings()}
+    <div
+      className="fixed inset-0 z-200 flex flex-col bg-bg-0 text-text-1"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="agent-settings-title"
+    >
+      <div className="flex h-10 shrink-0 items-center justify-between border-b border-border-strong bg-surface px-3">
+        <h1 id="agent-settings-title" className="text-step-13 font-medium text-text-0">
+          Settings
+        </h1>
+        <IconButton
+          type="button"
+          variant="ghost"
+          size="sm"
+          aria-label="Close"
+          icon={<X size={14} weight="bold" />}
+          onClick={onClose}
         />
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto flex w-full max-w-lg flex-col gap-6 px-6 py-10">
+          <div className="flex flex-col gap-1.5">
+            <h2 className="text-step-16 font-medium text-text-0">Agent</h2>
+            <p className="text-step-12 text-text-3">
+              Choose the provider the chat uses. The API key stays on this machine and is never
+              returned to the page.
+            </p>
+          </div>
+          <div className="rounded-xl border border-border bg-surface p-5 shadow-menu">
+            <AgentSettingsForm
+              settings={settingsApi.settings}
+              models={settingsApi.models}
+              modelsLoading={settingsApi.modelsLoading}
+              apiKey={settingsApi.apiKey}
+              error={settingsApi.settingsError}
+              saving={settingsApi.saving}
+              savedNotice={settingsApi.savedNotice}
+              onProvider={(provider) =>
+                settingsApi.setSettings((current) => ({ ...current, provider }))
+              }
+              onBaseUrl={(baseUrl) =>
+                settingsApi.setSettings((current) => ({ ...current, baseUrl }))
+              }
+              onModel={(model) => {
+                settingsApi.setSettings((current) => ({ ...current, model }));
+                if (settingsApi.settings.hasKey) void settingsApi.saveSettings({ model });
+              }}
+              onApiKey={settingsApi.setApiKey}
+              onSave={() => void settingsApi.saveSettings()}
+            />
+          </div>
+        </div>
       </div>
     </div>
   );

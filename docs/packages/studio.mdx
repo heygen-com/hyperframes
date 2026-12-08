@@ -150,7 +150,7 @@ The browser editor's Agent tab sends the open project to OpenRouter, NVIDIA NIM,
 OpenAI-compatible HTTPS endpoint. The API key stays in `~/.hyperframes/agent-settings.json` (`HYPERFRAMES_CONFIG_DIR` when that is set)
 on the machine running Studio and is never written into the repository or returned to the page.
 The provider, model, and key live on the Settings page opened from the top bar, beside Share, not in the chat.
-The model menu appears after the provider accepts the API key.
+That page uses Studio form controls. The model menu appears after the provider accepts the API key.
 
 The chat reads and writes project HTML through the existing file routes, so a saved edit refreshes the
 preview. It also calls the same `studio_*` tools a browser agent already has (look, select, seek,
