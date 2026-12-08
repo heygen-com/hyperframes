@@ -24,6 +24,7 @@ import {
   applySideMinimums,
   buildEditLayout,
   ensureRegisteredPanel,
+  revealAgentTab,
 } from "./dockLayout";
 import { DOCK_PANEL_COMPONENT, parseDockLayout } from "./dockLayoutSchema";
 import { useDockLayoutStore, type DockController, type DockSnapshot } from "./dockLayoutStore";
@@ -196,6 +197,8 @@ function Root({
       store.sync(snapshot(api));
       const pending = store.takePendingActivation();
       if (pending) api.getPanel(pending)?.api.setActive();
+      // After the URL tab is applied, pull a clipped Agent tab into view.
+      const revealTimer = setTimeout(() => revealAgentTab(api), 0);
 
       let timer: ReturnType<typeof setTimeout> | undefined;
       const persist = () => {
@@ -224,6 +227,7 @@ function Root({
         api.onDidLayoutChange(onDockChange),
       ];
       disposeRef.current = () => {
+        clearTimeout(revealTimer);
         clearTimeout(timer);
         for (const subscription of subscriptions) subscription.dispose();
         disposeAccessibility();

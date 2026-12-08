@@ -159,9 +159,9 @@ describe("dock tab strips", () => {
     const tabs = tabsOf("design");
     const last = tabs[tabs.length - 1] as HTMLElement;
     press(tabs[0] as HTMLElement, "End");
-    expect(api.getPanel("design")?.group.activePanel?.id).toBe("agent");
+    expect(api.getPanel("design")?.group.activePanel?.id).toBe("motionBlur");
     expect(document.activeElement).toBe(last);
     press(last, "Home");
-    expect(api.getPanel("design")?.group.activePanel?.id).toBe("design");
+    expect(api.getPanel("design")?.group.activePanel?.id).toBe("agent");
   });
 });

@@ -116,11 +116,19 @@ async function activate(id: PanelId) {
 
 describe("dock tabs", () => {
   it("draw the type icon and close glyph on the shown tab only", () => {
-    for (const id of ["design", "compositions"] as const) {
+    for (const id of ["agent", "compositions"] as const) {
       expect(shows(id, "icon")).toBe(true);
       expect(shows(id, "close")).toBe(true);
     }
-    for (const id of ["layers", "renders", "variables", "assets", "code", "catalog"] as const) {
+    for (const id of [
+      "design",
+      "layers",
+      "renders",
+      "variables",
+      "assets",
+      "code",
+      "catalog",
+    ] as const) {
       expect(shows(id, "icon")).toBe(false);
       expect(shows(id, "close")).toBe(false);
     }
@@ -170,7 +178,7 @@ describe("dock tab fill", () => {
     expect(fill()?.style.width).toBe(`${TAB_WIDTH}px`);
     await activate("renders");
     expect(stripOf("design")?.querySelectorAll(".hf-dock-tab-fill")).toHaveLength(1);
-    expect(fill()?.style.transform).toBe(`translateX(${2 * TAB_STEP}px)`);
+    expect(fill()?.style.transform).toBe(`translateX(${3 * TAB_STEP}px)`);
   });
 
   it("keeps the shown tab whole when its strip narrows, as when the strip's actions appear", async () => {
@@ -183,7 +191,7 @@ describe("dock tab fill", () => {
     act(() => resizeAll());
     Object.defineProperty(strip, "clientWidth", { value: 250, configurable: true });
     act(() => resizeAll());
-    expect(strip.scrollLeft).toBe(3 * TAB_STEP + TAB_WIDTH + 1 - 250);
+    expect(strip.scrollLeft).toBe(4 * TAB_STEP + TAB_WIDTH + 1 - 250);
   });
 
   it("leaves a strip the user scrolled alone when something else in the dock changes", async () => {
@@ -238,7 +246,7 @@ describe("dock tab fill", () => {
     act(() => resizeAll());
     Object.defineProperty(strip, "clientWidth", { value: 250, configurable: true });
     act(() => resizeAll());
-    expect(strip.scrollLeft).toBe(3 * TAB_STEP + TAB_WIDTH + 1 - 250);
+    expect(strip.scrollLeft).toBe(4 * TAB_STEP + TAB_WIDTH + 1 - 250);
   });
 
   it("reveals the shown tab when a panel beside it closes and it moves", async () => {
@@ -249,7 +257,7 @@ describe("dock tab fill", () => {
     act(() => resizeAll());
     strip.scrollLeft = 0;
     await act(async () => useDockLayoutStore.getState().togglePanel("design"));
-    // Variables moved from the fourth place to the third; its right edge is at 290.
-    expect(strip.scrollLeft).toBe(2 * TAB_STEP + TAB_WIDTH + 1 - 150);
+    // Closing Design shifts Variables one place left.
+    expect(strip.scrollLeft).toBe(3 * TAB_STEP + TAB_WIDTH + 1 - 150);
   });
 });
