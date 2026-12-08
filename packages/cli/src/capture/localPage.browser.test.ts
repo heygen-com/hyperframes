@@ -87,7 +87,9 @@ describe.skipIf(!chrome || !existsSync(chrome))("real browser local page capture
 <img src="${remoteOrigin}/remote.png">
 <img src="http://127.0.0.1:${fixture.port}/private.png"></body></html>`,
     );
+    const s0 = Date.now();
     local = await startLocalPageServer(resolveLocalCaptureTarget(site));
+    const s1 = Date.now();
     capture = await launchCaptureBrowser({
       executablePath: chrome!,
       protocolTimeout: 15_000,
@@ -96,6 +98,7 @@ describe.skipIf(!chrome || !existsSync(chrome))("real browser local page capture
       height: 600,
       localOrigin: local.origin,
     });
+    console.log(`PROBE setup server=${s1 - s0}ms launch=${Date.now() - s1}ms`);
   }, 20_000);
 
   afterAll(async () => {
@@ -110,8 +113,20 @@ describe.skipIf(!chrome || !existsSync(chrome))("real browser local page capture
     const page = await capture.browser.newPage();
     const statuses = new Map<string, number>();
     page.on("response", (response) => statuses.set(response.url(), response.status()));
+    const t0 = Date.now();
+    const seen: string[] = [];
+    const at = (what: string, url: string) =>
+      seen.push(`${String(Date.now() - t0).padStart(6)}ms ${what} ${url}`);
+    page.on("request", (r) => at("start", r.url()));
+    page.on("requestfinished", (r) => at("done ", r.url()));
+    page.on("requestfailed", (r) => at(`fail(${r.failure()?.errorText})`, r.url()));
+    page.on("domcontentloaded", () => at("domcontentloaded", ""));
+    page.on("load", () => at("load", ""));
     try {
-      await page.goto(local.url, { waitUntil: "networkidle0", timeout: 10_000 });
+      await page.goto(local.url, { waitUntil: "networkidle0", timeout: 10_000 }).finally(() => {
+        at("goto settled", "");
+        console.log(`PROBE goto\n${seen.join("\n")}`);
+      });
       expect(await page.$eval("body", (body) => body.textContent)).toContain("local fixture");
       expect(
         await page.evaluate(() => {
