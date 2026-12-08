@@ -775,6 +775,14 @@ const PLAN_PARITY_HARNESS_FILES = [
 
 export const ALLOWED_DELETIONS = new Map([
   [
+    "packages/producer/tests/transparency-regression/meta.json",
+    "checked by src/transparency-test.ts, not the regression harness; its description is the folder's README.md so the harness and shard planner no longer see it as a fixture",
+  ],
+  [
+    "packages/producer/tests/transparency-regression-root-bg/meta.json",
+    "same as its sibling transparency-regression: not a harness fixture; its description is the folder's README.md",
+  ],
+  [
     "packages/cli/src/capture/fixtures/capture-fixture-key.pem",
     "owner-directed removal of committed plaintext key material; capture integration tests generate ephemeral TLS fixtures in memory",
   ],
