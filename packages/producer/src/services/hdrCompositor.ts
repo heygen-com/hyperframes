@@ -584,8 +584,13 @@ export function drawPrecapturedFrame(
   if (!ctx.precapturedFramesDir) return false;
   const dir = ctx.precapturedFramesDir;
   timeHdrPhase(ctx.hdrPerf, "precapturedDrawMs", () => {
-    const png = readFileSync(join(dir, formatCaptureFrameName(index, "png")));
-    blitRgba8OverRgb48le(decodePng(png).data, canvas, ctx.width, ctx.height, ctx.compositeTransfer);
+    const png = decodePng(readFileSync(join(dir, formatCaptureFrameName(index, "png"))));
+    if (png.width !== ctx.width || png.height !== ctx.height) {
+      throw new Error(
+        `precaptured frame ${index} is ${png.width}x${png.height}, the canvas ${ctx.width}x${ctx.height}`,
+      );
+    }
+    blitRgba8OverRgb48le(png.data, canvas, ctx.width, ctx.height, ctx.compositeTransfer);
   });
   if (ctx.hdrPerf) ctx.hdrPerf.precapturedFrames += 1;
   return true;

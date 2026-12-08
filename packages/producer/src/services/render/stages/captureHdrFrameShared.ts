@@ -290,7 +290,7 @@ export async function drawNormalFrame(
   frames: { index: number; frame: number; time: number },
   stacking: () => Promise<ElementStackingInfo[]>,
 ): Promise<void> {
-  clearLayeredCanvas(canvas, alpha);
+  timeHdrPhase(ctx.hdrPerf, "canvasClearMs", () => clearLayeredCanvas(canvas, alpha));
   if (!alpha && drawPrecapturedFrame(ctx, frames.index, canvas)) return;
   const stackingInfo = await stacking();
   await timeHdrPhaseAsync(ctx.hdrPerf, "normalCompositeMs", () =>

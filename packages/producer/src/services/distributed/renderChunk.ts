@@ -1209,8 +1209,20 @@ export async function renderChunk(
         });
         return dir;
       };
+      // The fast pass is only a speed-up: on its failure every frame takes the layered path, as before it existed.
+      const precaptureOrNone = (): Promise<string | undefined> =>
+        precaptureFrames().catch((error: unknown) => {
+          const { kind } = classifyCaptureFailure(error);
+          if (kind === "cancelled" || kind === "memory_exhaustion") throw error;
+          log.warn("[renderChunk] fast capture pass failed; capturing every frame layered", {
+            chunkIndex,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          rmSync(join(workDir, "precaptured"), { recursive: true, force: true });
+          return undefined;
+        });
       const captureBlended = async (): Promise<CaptureMode> => {
-        const precapturedFramesDir = await precaptureFrames();
+        const precapturedFramesDir = await precaptureOrNone();
         const layered = await runLayeredChunkCapture({
           precapturedFramesDir,
           job,
