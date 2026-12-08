@@ -1983,7 +1983,7 @@ export function parseGsapScriptAcornForWrite(script: string): ParsedGsapAcornFor
     applyTimelineDefaults(rawAnims, detection.defaults);
     resolveTimelinePositions(rawAnims, collectAddLabelDefs(ast, ref, scope, calls));
     const animations = assignStableIds(rawAnims);
-    const readIds = readIdsBySourceCall(script, structuredClone(ast));
+    const readIds = calls.length ? readIdsBySourceCall(script, ast) : new Map();
     const listed = new Set([...readIds.values()].flat());
     const located = calls.map((call, i) =>
       locateWithReadIds(
@@ -2006,31 +2006,56 @@ export function parseGsapScriptAcornForWrite(script: string): ParsedGsapAcornFor
 }
 
 /** The ids the read parse gives the tweens each source call makes. */
-function readIdsBySourceCall(script: string, ast: any): Map<number | undefined, string[]> {
-  const byCall = new Map<number | undefined, string[]>();
+const readIdsMemo = new Map<string, ReadonlyMap<number | undefined, readonly string[]>>();
+
+function readIdsBySourceCall(
+  script: string,
+  ast: any,
+): ReadonlyMap<number | undefined, readonly string[]> {
+  return rememberReadIds(script, readIdsMemo.get(script) ?? computeReadIds(script, ast));
+}
+
+function rememberReadIds(
+  script: string,
+  byCall: ReadonlyMap<number | undefined, readonly string[]>,
+): ReadonlyMap<number | undefined, readonly string[]> {
+  readIdsMemo.delete(script);
+  readIdsMemo.set(script, byCall);
+  if (readIdsMemo.size > PARSE_MEMO_ENTRIES) readIdsMemo.delete(readIdsMemo.keys().next().value!);
+  return byCall;
+}
+
+function computeReadIds(script: string, ast: any): Map<number | undefined, string[]> {
   try {
-    const { animations, sourceCalls } = readModel(script, ast);
-    animations.forEach((animation, i) => {
-      const ids = byCall.get(sourceCalls[i]) ?? [];
-      byCall.set(sourceCalls[i], [...ids, animation.id]);
-    });
+    return idsBySourceCall(readModel(script, structuredClone(ast)));
   } catch {
     // A script the read parse rejects lists no tweens, so no read id can reach the write parse's.
+    return new Map();
   }
+}
+
+function idsBySourceCall({
+  animations,
+  sourceCalls,
+}: ReadModel): Map<number | undefined, string[]> {
+  const byCall = new Map<number | undefined, string[]>();
+  animations.forEach((animation, i) => {
+    byCall.set(sourceCalls[i], [...(byCall.get(sourceCalls[i]) ?? []), animation.id]);
+  });
   return byCall;
 }
 
 function locateWithReadIds(
   call: TweenCallInfo,
   animation: GsapAnimation,
-  readIds: string[],
+  readIds: readonly string[],
   listed: ReadonlySet<string>,
 ): ParsedGsapAcornForWrite["located"][number] {
   if (readIds.length === 1)
     return { id: readIds[0]!, call, animation: { ...animation, id: readIds[0]! } };
   // NUL starts no selector, so a listed id never reaches a call the editor doesn't list as one tween.
   const unlisted = listed.has(animation.id) ? `\u0000${animation.id}` : animation.id;
-  if (readIds.length > 1) return { id: unlisted, call, animation, sharedIds: readIds };
+  if (readIds.length > 1) return { id: unlisted, call, animation, sharedIds: [...readIds] };
   return { id: unlisted, call, animation };
 }
 
@@ -2100,7 +2125,9 @@ function readModel(script: string, ast: any = parseProgram(script)): ReadModel {
 
 function parseGsapScriptAcornUncached(script: string): ParsedGsap {
   try {
-    const { animations, detection, ref, timelineVar } = readModel(script);
+    const model = readModel(script);
+    rememberReadIds(script, idsBySourceCall(model));
+    const { animations, detection, ref, timelineVar } = model;
     const declPattern =
       ref.kind === "identifier"
         ? `(?:const|let|var)\\s+${timelineVar}\\s*=\\s*gsap\\.timeline\\s*\\([^)]*\\)\\s*;?`
