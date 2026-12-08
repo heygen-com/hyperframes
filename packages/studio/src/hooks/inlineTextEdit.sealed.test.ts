@@ -1463,3 +1463,67 @@ describe("a host's picker and menu for presses in the film during a sealed edit"
     expect(host).toHaveBeenCalledOnce();
   });
 });
+
+/** A sealed heading that counts the `describe` requests Studio sends its frame. */
+async function sealedTitleCountingDescribes() {
+  let describes = 0;
+  const title = await sealedTitle([], (port) => {
+    const send = port.postMessage.bind(port);
+    port.postMessage = (data: unknown) => {
+      if ((data as { kind?: string }).kind === "describe") describes += 1;
+      send(data);
+    };
+    return port;
+  });
+  return { ...title, describes: () => describes };
+}
+
+describe("a sealed save reads the frame no more than the edit it closes", () => {
+  const endings: Array<
+    [string, (controls: ReturnType<typeof useInlineTextEdit>, el: HTMLElement) => void]
+  > = [
+    ["Studio closes the edit", (controls) => controls.commit()],
+    ["the frame ends it on blur", (_controls, el) => void el.dispatchEvent(new FocusEvent("blur"))],
+  ];
+
+  // fails without the fix: the save described the element over the port again and resolved it afresh.
+  it.each(endings)("saves from the selection the edit opened on when %s", async (_name, end) => {
+    const { title, iframe, selection, describes } = await sealedTitleCountingDescribes();
+    const { saved, persist } = fileWrites();
+    const { controls } = wiredEditor(iframe, selection, persist);
+    act(() => void controls().start(selection.element, undefined, selection));
+    await vi.waitFor(() => expect(title.getAttribute("contenteditable")).toBe("true"));
+    const opened = describes();
+    title.innerHTML = "Typed";
+    act(() => end(controls(), title));
+    await vi.waitFor(() => expect(saved).toContain("title=Typed"));
+    expect(describes()).toBe(opened);
+  });
+
+  it("describes the element again when the edit opened on no selection", async () => {
+    const { title, iframe, selection, describes } = await sealedTitleCountingDescribes();
+    const { saved, persist } = fileWrites();
+    const { controls } = wiredEditor(iframe, selection, persist);
+    act(() => void controls().start(selection.element));
+    await vi.waitFor(() => expect(title.getAttribute("contenteditable")).toBe("true"));
+    const opened = describes();
+    title.innerHTML = "Typed";
+    act(() => controls().commit());
+    await vi.waitFor(() => expect(saved).toContain("title=Typed"));
+    expect(describes()).toBeGreaterThan(opened);
+  });
+
+  it("describes the element again when the frame loaded again and rehandled it", async () => {
+    const { title, iframe, selection, describes } = await sealedTitleCountingDescribes();
+    const { saved, persist } = fileWrites();
+    const { controls } = wiredEditor(iframe, selection, persist);
+    const stale = { ...selection, handle: "0123456789abcdef:999" };
+    act(() => void controls().start(selection.element, undefined, stale));
+    await vi.waitFor(() => expect(title.getAttribute("contenteditable")).toBe("true"));
+    const opened = describes();
+    title.innerHTML = "Typed";
+    act(() => controls().commit());
+    await vi.waitFor(() => expect(saved).toContain("title=Typed"));
+    expect(describes()).toBeGreaterThan(opened);
+  });
+});

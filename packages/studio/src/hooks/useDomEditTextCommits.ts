@@ -94,15 +94,20 @@ const GONE = "the text's element is gone from the preview";
 // whose text holds a line break has no fields, and editing in place rewrites its markup.
 const NOT_EDITABLE = "this text can't be edited in place";
 
-/** The edited stand-in's own selection: the frame's reply can land after a click moved or cleared the current one. */
+/** The stand-in's own selection: the one its edit opened on while that handle is current, else read from the frame. */
 async function sealedInlineTextSelection(
   element: HTMLElement,
   sealed: { iframe: HTMLIFrameElement; handle: string },
   build: UseDomEditTextCommitsParams["buildDomSelectionFromTarget"],
+  openedOn: DomEditSelection | undefined,
 ): Promise<DomEditSelection | string> {
-  const [described] = (await describePreviewElements(sealed.iframe, [sealed.handle])) ?? [];
-  if (!described) return GONE;
-  const selection = await build(described, { exactTarget: true, skipSourceProbe: true });
+  let selection =
+    openedOn?.element === element && openedOn.handle === sealed.handle ? openedOn : null;
+  if (!selection) {
+    const [described] = (await describePreviewElements(sealed.iframe, [sealed.handle])) ?? [];
+    if (!described) return GONE;
+    selection = await build(described, { exactTarget: true, skipSourceProbe: true });
+  }
   if (selection?.element !== element) return NOT_FOUND;
   return canEditSealedTextInline(selection) ? selection : NOT_EDITABLE;
 }
@@ -313,7 +318,13 @@ export function useDomEditTextCommits({
    * something to save and something to put back if saving fails.
    */
   const commitRichText = useCallback(
-    async (element: HTMLElement, html: string, previousHtml: string, number: number) => {
+    async (
+      element: HTMLElement,
+      html: string,
+      previousHtml: string,
+      number: number,
+      openedOn?: DomEditSelection,
+    ) => {
       const sealed = previewStandIn(element);
       // Back to what reached the file, only over this save's own draft; with nothing saved yet, the file drawn again.
       const putBack = () => {
@@ -331,7 +342,7 @@ export function useDomEditTextCommits({
       };
       const doc = previewIframeRef.current?.contentDocument;
       const selection = sealed
-        ? await sealedInlineTextSelection(element, sealed, buildDomSelectionFromTarget)
+        ? await sealedInlineTextSelection(element, sealed, buildDomSelectionFromTarget, openedOn)
         : await liveInlineTextSelection(element, doc, buildDomSelectionFromTarget);
       if (typeof selection === "string") return refuse(selection);
       const claim = claimTextFor(
@@ -404,6 +415,7 @@ export function useDomEditTextCommits({
         commit.html,
         commit.previousHtml,
         requestedOrder(commit) ?? nextTextSaveOrder(),
+        commit.openedOn,
       ),
     [commitRichText],
   );
