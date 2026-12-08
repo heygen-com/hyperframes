@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Says whether a pull request changes only a release's own files: manifest versions, release notes, the changelog.
-//   node scripts/ci/release-only-diff.mjs [--base <ref>] [--verify]; writes release_only= to $GITHUB_OUTPUT
+//   node scripts/ci/release-only-diff.mjs [--base <ref>] [--verify [--queue]]; writes release_only= to $GITHUB_OUTPUT
 // --verify also exits 1 on mixed versions, missing notes, an unreviewed TODO or a missing changelog entry.
+// --queue leaves out commits merged after the cut: publish lists them (scripts/release-notes-bundle.ts).
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { basename } from "node:path";
@@ -119,7 +120,12 @@ function changelogProblems(version, changelog) {
 }
 
 /** Problems with a release that is otherwise only versions and notes; empty when it is consistent. */
-export function verifyRelease({ versions, previous = new Set() }, after, commits = []) {
+export function verifyRelease(
+  { versions, previous = new Set() },
+  after,
+  commits = [],
+  { queue = false } = {},
+) {
   const distinct = new Set(versions.values());
   if (distinct.size !== 1)
     return [`manifests move to different versions: ${[...distinct].join(", ") || "none changed"}`];
@@ -129,7 +135,7 @@ export function verifyRelease({ versions, previous = new Set() }, after, commits
   const [from] = previous;
   return [
     ...breakingBumpProblems(from, version, commits),
-    ...notesProblems(version, after(`releases/v${version}.md`), commits),
+    ...notesProblems(version, after(`releases/v${version}.md`), queue ? [] : commits),
     ...changelogProblems(version, after(CHANGELOG)),
   ];
 }
@@ -144,7 +150,7 @@ const show = (ref) => (path) => {
 };
 
 /** The commits between the last release commit and `base`, newest first; empty when `base` holds no earlier release. */
-function commitsSinceLastRelease(base) {
+export function commitsSinceLastRelease(base) {
   const last = git("log", "--format=%H%x09%s", base)
     .split("\n")
     .find((line) => releaseVersionOf(line.split("\t").slice(1).join("\t")) !== null)
@@ -180,7 +186,9 @@ function main(argv) {
     );
     return 1;
   }
-  const problems = verifyRelease(result, show("HEAD"), commitsSinceLastRelease(base));
+  const problems = verifyRelease(result, show("HEAD"), commitsSinceLastRelease(base), {
+    queue: argv.includes("--queue"),
+  });
   for (const problem of problems) console.error(`::error::${problem}`);
   return problems.length ? 1 : 0;
 }
