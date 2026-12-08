@@ -1,0 +1,273 @@
+import type { Hono } from "hono";
+import {
+  mergeAgentSettings,
+  readAgentSettings,
+  resolveChatEndpoint,
+  toPublicSettings,
+  writeAgentSettings,
+  type AgentSettings,
+} from "../agent/endpoint.js";
+
+export interface AgentRouteOptions {
+  settingsPath?: string;
+  fetchImpl?: typeof fetch;
+}
+
+interface ToolCallDraft {
+  id: string;
+  name: string;
+  arguments: string;
+}
+
+const encoder = new TextEncoder();
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function sse(payload: unknown): Uint8Array {
+  return encoder.encode(`data: ${JSON.stringify(payload)}\n\n`);
+}
+
+function stringField(record: Record<string, unknown>, key: string): string | undefined {
+  const value = record[key];
+  return typeof value === "string" ? value : undefined;
+}
+
+export function registerAgentRoutes(api: Hono, options: AgentRouteOptions = {}): void {
+  const fetchImpl = options.fetchImpl ?? fetch;
+
+  api.get("/agent/settings", async (c) => {
+    if (!options.settingsPath) return c.json({ error: "Agent settings are not configured." }, 503);
+    const stored = await readAgentSettings(options.settingsPath);
+    return c.json(toPublicSettings(stored ?? emptySettings(), stored !== null));
+  });
+
+  api.put("/agent/settings", async (c) => {
+    if (!options.settingsPath) return c.json({ error: "Agent settings are not configured." }, 503);
+    const body: unknown = await c.req.json().catch(() => null);
+    const current = await readAgentSettings(options.settingsPath);
+    const merged = mergeAgentSettings(current, body);
+    if (!merged.ok) return c.json({ error: merged.error }, 400);
+    await writeAgentSettings(options.settingsPath, merged.settings);
+    return c.json(toPublicSettings(merged.settings, true));
+  });
+
+  api.get("/agent/models", async (c) => {
+    const ready = await readySettings(options.settingsPath);
+    if (!ready.ok) return c.json({ error: ready.error }, ready.status);
+    const response = await fetchImpl(`${ready.endpoint}/models`, {
+      method: "GET",
+      headers: authHeaders(ready.settings),
+      signal: c.req.raw.signal,
+    });
+    if (!response.ok) return c.json({ error: "The provider did not list models." }, 502);
+    const payload: unknown = await response.json().catch(() => null);
+    return c.json({ models: modelIds(payload) });
+  });
+
+  api.post("/agent/chat", async (c) => {
+    const ready = await readySettings(options.settingsPath);
+    if (!ready.ok) return c.json({ error: ready.error }, ready.status);
+    const body: unknown = await c.req.json().catch(() => null);
+    const request = chatRequest(body, ready.settings.model);
+    if (!request.ok) return c.json({ error: request.error }, 400);
+    let upstream: Response;
+    try {
+      upstream = await fetchImpl(`${ready.endpoint}/chat/completions`, {
+        method: "POST",
+        headers: { ...authHeaders(ready.settings), "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: request.model,
+          messages: request.messages,
+          tools: request.tools,
+          stream: true,
+        }),
+        signal: c.req.raw.signal,
+      });
+    } catch {
+      return c.json({ error: "The provider could not be reached." }, 502);
+    }
+    if (!upstream.ok || !upstream.body) {
+      return c.json({ error: "The provider rejected the chat request." }, 502);
+    }
+    return new Response(relayChat(upstream.body), {
+      headers: {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-store",
+      },
+    });
+  });
+}
+
+function emptySettings(): AgentSettings {
+  return { provider: "openrouter", model: "", baseUrl: "", apiKey: "" };
+}
+
+async function readySettings(
+  path: string | undefined,
+): Promise<
+  | { ok: true; settings: AgentSettings; endpoint: string }
+  | { ok: false; error: string; status: 400 | 503 }
+> {
+  if (!path) return { ok: false, error: "Agent settings are not configured.", status: 503 };
+  const settings = await readAgentSettings(path);
+  if (!settings || !settings.apiKey) {
+    return { ok: false, error: "Add an API key in the Agent panel.", status: 400 };
+  }
+  if (!settings.model) return { ok: false, error: "Choose a model.", status: 400 };
+  const endpoint = resolveChatEndpoint(settings);
+  if (!endpoint.ok) return { ok: false, error: endpoint.error, status: 400 };
+  return { ok: true, settings, endpoint: endpoint.url };
+}
+
+function authHeaders(settings: AgentSettings): Record<string, string> {
+  const headers: Record<string, string> = { Authorization: `Bearer ${settings.apiKey}` };
+  if (settings.provider === "openrouter") {
+    headers["HTTP-Referer"] = "http://localhost:5190";
+    headers["X-Title"] = "HyperFrames Studio";
+  }
+  return headers;
+}
+
+function chatRequest(
+  body: unknown,
+  savedModel: string,
+):
+  | { ok: true; model: string; messages: unknown[]; tools: unknown[] }
+  | { ok: false; error: string } {
+  if (!isRecord(body) || !Array.isArray(body.messages)) {
+    return { ok: false, error: "Send a messages array." };
+  }
+  if (body.messages.length > 80 || !body.messages.every(isChatMessage)) {
+    return { ok: false, error: "The conversation is not a valid chat payload." };
+  }
+  const tools = Array.isArray(body.tools) ? body.tools.filter(isToolDefinition).slice(0, 32) : [];
+  const requested = typeof body.model === "string" ? body.model.trim() : "";
+  return { ok: true, model: requested || savedModel, messages: body.messages, tools };
+}
+
+const CHAT_ROLES = new Set(["system", "user", "assistant", "tool"]);
+
+function isChatMessage(value: unknown): boolean {
+  return isRecord(value) && isChatRole(value.role) && chatContentOk(value.content);
+}
+
+function isChatRole(value: unknown): value is string {
+  return typeof value === "string" && CHAT_ROLES.has(value);
+}
+
+function chatContentOk(content: unknown): boolean {
+  if (content === null) return true;
+  return typeof content === "string" && content.length <= 400_000;
+}
+
+function isToolDefinition(value: unknown): boolean {
+  if (!isRecord(value) || value.type !== "function" || !isRecord(value.function)) return false;
+  return typeof value.function.name === "string" && value.function.name.length > 0;
+}
+
+function modelIds(payload: unknown): string[] {
+  if (!isRecord(payload) || !Array.isArray(payload.data)) return [];
+  const ids: string[] = [];
+  for (const item of payload.data) {
+    if (!isRecord(item)) continue;
+    const id = stringField(item, "id");
+    if (id) ids.push(id);
+  }
+  return ids;
+}
+
+function relayChat(body: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
+  const content = { text: "" };
+  const calls = new Map<number, ToolCallDraft>();
+  let pending = "";
+  const decoder = new TextDecoder();
+  return new ReadableStream({
+    async start(controller) {
+      const reader = body.getReader();
+      try {
+        for (;;) {
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          pending += decoder.decode(chunk.value, { stream: true });
+          pending = consumeSse(pending, (data) => applyDelta(data, content, calls, controller));
+        }
+        pending += decoder.decode();
+        if (pending.trim())
+          consumeSse(`${pending}\n`, (data) => applyDelta(data, content, calls, controller));
+        controller.enqueue(
+          sse({ kind: "done", content: content.text, toolCalls: assembledCalls(calls) }),
+        );
+        controller.close();
+      } catch (error) {
+        controller.error(error);
+      }
+    },
+  });
+}
+
+function consumeSse(buffer: string, onData: (data: string) => void): string {
+  const lines = buffer.split("\n");
+  const rest = lines.pop() ?? "";
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith("data:")) onData(trimmed.slice(5).trim());
+  }
+  return rest;
+}
+
+function applyDelta(
+  data: string,
+  content: { text: string },
+  calls: Map<number, ToolCallDraft>,
+  controller: ReadableStreamDefaultController<Uint8Array>,
+): void {
+  if (data === "" || data === "[DONE]") return;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(data);
+  } catch {
+    return;
+  }
+  const delta = firstDelta(parsed);
+  if (!delta) return;
+  const text = stringField(delta, "content");
+  if (text) {
+    content.text += text;
+    controller.enqueue(sse({ kind: "delta", text }));
+  }
+  if (!Array.isArray(delta.tool_calls)) return;
+  delta.tool_calls.forEach((call, position) => mergeToolCall(call, position, calls));
+}
+
+function firstDelta(payload: unknown): Record<string, unknown> | null {
+  if (!isRecord(payload) || !Array.isArray(payload.choices)) return null;
+  const choice = payload.choices[0];
+  if (!isRecord(choice)) return null;
+  if (isRecord(choice.delta)) return choice.delta;
+  if (isRecord(choice.message)) return choice.message;
+  return null;
+}
+
+function mergeToolCall(value: unknown, position: number, calls: Map<number, ToolCallDraft>): void {
+  if (!isRecord(value)) return;
+  const index = typeof value.index === "number" ? value.index : position;
+  const current = calls.get(index) ?? { id: "", name: "", arguments: "" };
+  const id = stringField(value, "id");
+  if (id) current.id = id;
+  if (isRecord(value.function)) {
+    const name = stringField(value.function, "name");
+    const args = stringField(value.function, "arguments");
+    if (name) current.name += name;
+    if (args) current.arguments += args;
+  }
+  calls.set(index, current);
+}
+
+function assembledCalls(calls: Map<number, ToolCallDraft>): ToolCallDraft[] {
+  return [...calls.entries()]
+    .sort(([left], [right]) => left - right)
+    .map(([, call]) => call)
+    .filter((call) => call.name !== "");
+}

@@ -26,7 +26,8 @@ export type RightPanelTab =
   | "block-params"
   | "slideshow"
   | "variables"
-  | "motionBlur";
+  | "motionBlur"
+  | "agent";
 export interface AgentModalAnchorPoint {
   x: number;
   y: number;

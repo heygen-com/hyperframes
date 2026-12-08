@@ -13,6 +13,7 @@ export const PANEL_IDS = [
   "variables",
   "slideshow",
   "motionBlur",
+  "agent",
 ] as const;
 
 export type PanelId = (typeof PANEL_IDS)[number];
@@ -59,6 +60,11 @@ export const PANEL_DEFINITIONS = {
   slideshow: { title: "Slideshow", zone: "right", reopen: { near: "design", direction: "within" } },
   motionBlur: {
     title: "Blur",
+    zone: "right",
+    reopen: { near: "design", direction: "within" },
+  },
+  agent: {
+    title: "Agent",
     zone: "right",
     reopen: { near: "design", direction: "within" },
   },

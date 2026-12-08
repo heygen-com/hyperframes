@@ -222,6 +222,7 @@ export function devProjectApi(): Plugin {
             sandboxThumbnailCaptures: true,
             sandboxDirectOpens: true,
             refuseOtherSitesPlainFileLoads: true,
+            agentSettingsPath: resolve(__dirname, "data/agent-settings.json"),
           });
         }
         return _api;

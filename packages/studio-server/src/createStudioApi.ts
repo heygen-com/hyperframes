@@ -20,6 +20,7 @@ import { registerPeakRoutes } from "./routes/peaks.js";
 import { registerFontRoutes } from "./routes/fonts.js";
 import { registerRegistryRoutes } from "./routes/registry.js";
 import { registerSelectionRoutes } from "./routes/selection.js";
+import { registerAgentRoutes } from "./routes/agent.js";
 import { registerRecoveryDraftRoutes } from "./routes/recoveryDrafts.js";
 import { registerMediaRoutes } from "./routes/media.js";
 import { registerGlobalAssetRoutes } from "./routes/globalAssets.js";
@@ -208,6 +209,8 @@ export interface StudioApiOptions extends CaptureSandboxOption {
   subCompositionDeadlineMs?: number;
   sandboxDirectOpens?: boolean;
   refuseOtherSitesPlainFileLoads?: boolean;
+  /** Local file for the Agent panel key. Absent on hosts that do not run the in-editor chat. */
+  agentSettingsPath?: string;
 }
 
 export function createStudioApi(adapter: StudioApiAdapter, options: StudioApiOptions = {}): Hono {
@@ -339,6 +342,7 @@ export function createStudioApi(adapter: StudioApiAdapter, options: StudioApiOpt
   );
   registerImageThumbnailRoutes(api, adapter);
   registerSelectionRoutes(api, adapter);
+  registerAgentRoutes(api, { settingsPath: options.agentSettingsPath });
   registerRecoveryDraftRoutes(api, adapter);
   registerMediaRoutes(api, adapter);
   registerWaveformRoutes(api, adapter);

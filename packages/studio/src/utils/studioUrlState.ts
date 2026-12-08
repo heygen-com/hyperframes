@@ -35,6 +35,7 @@ const VALID_TABS: RightPanelTab[] = [
   "slideshow",
   "variables",
   "motionBlur",
+  "agent",
 ];
 
 /**

@@ -4,6 +4,7 @@ import { readStudioUiPreferences } from "../utils/studioUiPreferences";
 import { makeStudioDebugLogger } from "../utils/studioDebug";
 import { loadModelContextPolyfill } from "./polyfill";
 import { registerStudioTools, type ToolRegistrationReport } from "./registrar";
+import { clearStudioToolSurface, publishStudioToolSurface } from "./studioToolSurface";
 import { runToolBody, type ToolResult } from "./toolResult";
 import { getModelContext, type ModelContext, type ModelContextTool } from "./types";
 import {
@@ -315,33 +316,34 @@ export function useStudioAgentTools(deps: StudioAgentToolsDeps): void {
 
   // eslint-disable-next-line no-restricted-syntax
   useEffect(() => {
-    if (readStudioUiPreferences().agentToolsEnabled === false) {
+    const controller = new AbortController();
+    const tools = buildStudioTools(depsRef);
+    // The in-app chat calls these same objects. Browser registration below is unchanged.
+    publishStudioToolSurface(tools);
+
+    if (readStudioUiPreferences().agentToolsEnabled !== false) {
+      void (async () => {
+        const native: ModelContext | null = getModelContext();
+        if (native) trackEvent("webmcp.native_present");
+        // Native browsers never download the polyfill.
+        const modelContext = native ?? (await loadModelContextPolyfill());
+        if (!modelContext) {
+          log("skipped", { why: "no model context, native or polyfilled" });
+          return;
+        }
+        // The import is async, so the component may already be gone.
+        if (controller.signal.aborted) return;
+
+        const report = await registerStudioTools(modelContext, tools, controller.signal);
+        reportRegistration(report, native !== null);
+      })();
+    } else {
       log("skipped", { why: "disabled by preference" });
-      return;
     }
 
-    const controller = new AbortController();
-
-    void (async () => {
-      const native: ModelContext | null = getModelContext();
-      if (native) trackEvent("webmcp.native_present");
-      // Native browsers never download the polyfill.
-      const modelContext = native ?? (await loadModelContextPolyfill());
-      if (!modelContext) {
-        log("skipped", { why: "no model context, native or polyfilled" });
-        return;
-      }
-      // The import is async, so the component may already be gone.
-      if (controller.signal.aborted) return;
-
-      const report = await registerStudioTools(
-        modelContext,
-        buildStudioTools(depsRef),
-        controller.signal,
-      );
-      reportRegistration(report, native !== null);
-    })();
-
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      clearStudioToolSurface(tools);
+    };
   }, []);
 }

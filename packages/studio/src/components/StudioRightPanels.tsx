@@ -7,6 +7,7 @@ import { CaptionPropertyPanel } from "../captions/components/CaptionPropertyPane
 import { BlockParamsPanel } from "./editor/BlockParamsPanel";
 import { RenderQueuePanel } from "./renders/RenderQueuePanel";
 import { SlideshowPanel } from "./panels/SlideshowPanel";
+import { AgentChatPanel } from "./panels/AgentChatPanel";
 import { VariablesPanel } from "./panels/VariablesPanel";
 import { MotionBlurPanel } from "./panels/MotionBlurPanel";
 import { Dock } from "./dock/Dock";
@@ -308,6 +309,9 @@ export const StudioRightPanels = memo(function StudioRightPanels({
           reloadPreview={reloadPreview}
           recordEdit={recordEdit}
         />
+      </Dock.Panel>
+      <Dock.Panel id="agent">
+        <AgentChatPanel />
       </Dock.Panel>
       <Dock.Panel id="slideshow">
         <SlideshowPanel

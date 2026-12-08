@@ -19,7 +19,12 @@ import { installDockAccessibility } from "./dockAccessibility";
 import { DockStripActions } from "./DockStripActions";
 import { DockTab } from "./DockTab";
 import { installTabFill } from "./dockTabFill";
-import { addRegisteredPanel, applySideMinimums, buildEditLayout } from "./dockLayout";
+import {
+  addRegisteredPanel,
+  applySideMinimums,
+  buildEditLayout,
+  ensureRegisteredPanel,
+} from "./dockLayout";
 import { DOCK_PANEL_COMPONENT, parseDockLayout } from "./dockLayoutSchema";
 import { useDockLayoutStore, type DockController, type DockSnapshot } from "./dockLayoutStore";
 import {
@@ -135,12 +140,14 @@ function restoreOrBuild(api: DockviewApi, projectId: string | null, options: Doc
   if (stored) {
     try {
       api.fromJSON(stored);
-      return;
     } catch {
       /* a layout the schema accepted but dockview cannot load: start over */
+      buildEditLayout(api, options.dockWidth(), options.panels);
     }
+  } else {
+    buildEditLayout(api, options.dockWidth(), options.panels);
   }
-  buildEditLayout(api, options.dockWidth(), options.panels);
+  if (options.panels.includes("agent")) ensureRegisteredPanel(api, "agent");
 }
 
 const windowWidth = () => window.innerWidth;
