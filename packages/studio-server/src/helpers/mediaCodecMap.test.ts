@@ -613,6 +613,30 @@ describe("a lighter copy of a file Chrome can play", () => {
     ]);
   });
 
+  // fails without the fix: a video file used only by an <audio> was never scanned, so the page could not tell that
+  // the <audio> streamed a picture it never shows.
+  it("says which files an <audio> plays are videos with sound, and lists none of them as copies to make", async () => {
+    const project = tmpProject();
+    writeFileSync(join(project, "talk.mov"), "fake video bytes");
+    writeFileSync(join(project, "music.mp3"), "fake audio bytes");
+    const probed: string[] = [];
+    const runner = makeRunner({
+      [join(project, "talk.mov")]: { codecName: "hevc", size: [1080, 1920], audio: true },
+    });
+
+    const scan = await scanProjectMedia(
+      project,
+      [{ html: '<audio src="talk.mov"></audio><audio src="music.mp3"></audio>' }],
+      { runner: (...args) => (probed.push(String(args.at(-1))), runner(...args)) },
+    );
+
+    expect([scan.sourceFacts["/talk.mov"]?.hasAudio, scan.codecMap["/talk.mov"]]).toEqual([
+      true,
+      undefined,
+    ]);
+    expect(probed.some((path) => path.endsWith("music.mp3"))).toBe(false);
+  });
+
   // fails without the fix: a page knew a file was see-through only from the codec map, which lists the files a browser
   // cannot play, so a playable alpha WebM looked opaque and a capture swapped it for an opaque JPEG.
   it("says which playable videos carry alpha", async () => {

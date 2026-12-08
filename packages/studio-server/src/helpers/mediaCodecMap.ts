@@ -2,7 +2,8 @@ import { scanHtmlOpeningTags, decodeAuthoredAttribute } from "@hyperframes/parse
 import { type BigIntStats, statSync } from "node:fs";
 import { sourceVersion } from "./proxyCacheKey.js";
 import { realpath } from "./safePath.js";
-import { sep } from "node:path";
+import { VIDEO_EXTS } from "./mediaExtensions.js";
+import { extname, sep } from "node:path";
 import { findFfBinary } from "@hyperframes/parsers/ff-binaries";
 import { ffmpegHasHdrFilters } from "./hdrFilters.js";
 import { rewriteAssetPath } from "@hyperframes/parsers/asset-paths";
@@ -171,15 +172,17 @@ export function recordProxyRequest(): void {
   proxyDemand.proxyRequests++;
 }
 
-export type ProxyVariant = "h264" | "vp8";
+/** `audio`: a video file's sound track alone, for a sound-only use such as an `<audio>` on it. */
+export type ProxyVariant = "h264" | "vp8" | "audio";
 export type ProxyVariantRequest = ProxyVariant | "auto";
 
 export const PROXY_VARIANT_CONFIG: Record<
   ProxyVariant,
-  { extension: ".mp4" | ".webm"; contentType: "video/mp4" | "video/webm" }
+  { extension: ".mp4" | ".webm" | ".m4a"; contentType: "video/mp4" | "video/webm" | "audio/mp4" }
 > = {
   h264: { extension: ".mp4", contentType: "video/mp4" },
   vp8: { extension: ".webm", contentType: "video/webm" },
+  audio: { extension: ".m4a", contentType: "audio/mp4" },
 };
 
 export const PROXY_STILL_EXTENSION = ".jpg";
@@ -200,11 +203,12 @@ export function resolveProxyVariantRequest(
   request: ProxyVariantRequest,
   facts: AssetCodecFacts,
 ): ProxyVariant | null {
+  if (request === "audio") return "audio";
   const expected = proxyVariantFor(facts);
   return request === "auto" || request === expected ? expected : null;
 }
 
-export type MediaProxyIneligibilityReason = "browser_safe_codec" | "unknown_codec";
+export type MediaProxyIneligibilityReason = "browser_safe_codec" | "unknown_codec" | "no_sound";
 
 export type MediaProxyEligibility =
   | { eligible: true }
@@ -217,8 +221,12 @@ export type MediaProxyEligibility =
 export function decideMediaProxyEligibility(
   facts: AssetCodecFacts | null,
   lightBox?: PreviewProxyBox,
+  request?: ProxyVariantRequest,
 ): MediaProxyEligibility {
   if (!facts) return { eligible: false, reason: "unknown_codec" };
+  if (request === "audio") {
+    return facts.source?.hasAudio ? { eligible: true } : { eligible: false, reason: "no_sound" };
+  }
   if (facts.browserHostile) return { eligible: true };
   if (lightBox && facts.source && isHeavyForPreview(facts.source, lightBox)) {
     return { eligible: true };
@@ -392,20 +400,22 @@ function resolveExistingLocalAsset(
   };
 }
 
+type LocalVideo = { pathname: string; shown: boolean };
+
 /**
- * Collects local `<video src>` references, resolved to their absolute path
- * and deduped by that path, keyed by the pinned root-relative URL pathname.
+ * Collects local `<video src>` references, and video files an `<audio>` plays (`shown: false`), resolved to their
+ * absolute path and deduped by that path, keyed by the pinned root-relative URL pathname.
  */
 // fallow-ignore-next-line complexity
 function collectLocalVideoAssets(
   projectDir: string,
   htmlSources: HtmlSourceLike[],
-): Map<string, string> {
-  const candidates = new Map<string, string>();
+): Map<string, LocalVideo> {
+  const candidates = new Map<string, LocalVideo>();
 
   for (const { html, compSrcPath } of htmlSources) {
     for (const tag of scanHtmlOpeningTags(html)) {
-      if (tag.name !== "video" || !tag.closed) continue;
+      if ((tag.name !== "video" && tag.name !== "audio") || !tag.closed) continue;
       const attribute = tag.attributes.find((attr) => attr.name === "src");
       if (attribute?.kind !== "value") continue;
       const rawSrc = decodeAuthoredAttribute(attribute.value);
@@ -414,9 +424,15 @@ function collectLocalVideoAssets(
       const src = cleanAssetUrl(rawSrc);
       if (!src || isRemoteOrInlineUrl(src)) continue;
       const rootRelativeSrc = compSrcPath ? rewriteAssetPath(compSrcPath, src) : src;
+      const shown = tag.name === "video";
+      if (!shown && !VIDEO_EXTS.has(extname(src).toLowerCase())) continue;
       const resolved = resolveExistingLocalAsset(projectDir, rootRelativeSrc);
       if (!resolved) continue;
-      candidates.set(resolved.resolvedPath, resolved.rootRelativePathname);
+      const seen = candidates.get(resolved.resolvedPath)?.shown ?? false;
+      candidates.set(resolved.resolvedPath, {
+        pathname: resolved.rootRelativePathname,
+        shown: shown || seen,
+      });
     }
   }
 
@@ -438,10 +454,10 @@ async function probeProjectAssets(
   projectDir: string,
   htmlSources: HtmlSourceLike[],
   options: ScanProjectMediaCodecMapOptions,
-): Promise<Array<[string, AssetCodecFacts | null]>> {
+): Promise<Array<[LocalVideo, AssetCodecFacts | null]>> {
   const candidates = collectLocalVideoAssets(projectDir, htmlSources);
   const cache = options.cache ?? defaultProbeCache;
-  const entries = [...candidates.entries()]; // [resolvedPath, rootRelativePathname]
+  const entries = [...candidates.entries()];
   const facts = new Array<AssetCodecFacts | null>(entries.length).fill(null);
   let nextIndex = 0;
   const workerCount = Math.min(PROBE_CONCURRENCY, entries.length);
@@ -455,7 +471,7 @@ async function probeProjectAssets(
       }
     }),
   );
-  return entries.map(([, pathname], index) => [pathname, facts[index] ?? null]);
+  return entries.map(([, video], index) => [video, facts[index] ?? null]);
 }
 
 /** What a scan of a project's local videos finds: the hostile ones for the proxy map, and every readable one's size. */
@@ -472,8 +488,12 @@ export async function scanProjectMedia(
   options: ScanProjectMediaCodecMapOptions = {},
 ): Promise<ProjectMediaScan> {
   const scan: ProjectMediaScan = { codecMap: {}, sourceFacts: {} };
-  for (const [pathname, facts] of await probeProjectAssets(projectDir, htmlSources, options)) {
-    if (facts?.browserHostile) scan.codecMap[pathname] = facts;
+  for (const [{ pathname, shown }, facts] of await probeProjectAssets(
+    projectDir,
+    htmlSources,
+    options,
+  )) {
+    if (shown && facts?.browserHostile) scan.codecMap[pathname] = facts;
     if (facts?.source)
       scan.sourceFacts[pathname] = {
         ...facts.source,
