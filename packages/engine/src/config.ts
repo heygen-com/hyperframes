@@ -639,8 +639,11 @@ function validateEngineConfigScalars(config: Record<string, unknown>): void {
 
 /** One rule for the config and its environment variable: a whole number of ms, 0 for off. */
 function assertPageUnresponsiveTimeout(config: Record<string, unknown>): void {
-  if (config.pageUnresponsiveTimeoutMs !== undefined) {
+  if (config.pageUnresponsiveTimeoutMs === undefined) return;
+  try {
     assertEngineConfigNumber(config, "pageUnresponsiveTimeoutMs", 0, true);
+  } catch (error) {
+    throw new Error(`${(error as Error).message} (env PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS)`);
   }
 }
 

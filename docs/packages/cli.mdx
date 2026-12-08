@@ -2352,7 +2352,7 @@ does not.
   becomes a floor and disables that scaling below it. Env:
   `PRODUCER_PUPPETEER_PROTOCOL_TIMEOUT_MS`.
 - **The page's script never returned.** When a capture page's main thread
-  answers nothing for 90 s, its page is closed and the render fails once with
+  answers nothing for 45 s, its page is closed and the render fails once with
   "The composition's script kept the page busy", without a retry. Any single
   synchronous task longer than the limit (a very long seek, a huge layout) fails
   the same way. Env: `PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS`, a whole number of

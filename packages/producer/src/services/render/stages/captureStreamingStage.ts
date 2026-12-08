@@ -75,6 +75,7 @@ import {
   prepareCaptureSessionForReuse,
   PageScriptBusyError,
   sessionFailure,
+  createStallClock,
 } from "@hyperframes/engine";
 import type { FileServerHandle } from "../../fileServer.js";
 import type { ProducerLogger } from "../../../logger.js";
@@ -86,7 +87,6 @@ import {
   pushWorkerPageErrors,
   withWorkerPageErrors,
 } from "../perfSummary.js";
-import { createStallClock } from "../stallClock.js";
 import type { OpenStallAttempt } from "../observability.js";
 import { spawnCaptureEncoder } from "./captureEncoder.js";
 import { ensureFrameWritten } from "./captureHdrFrameShared.js";

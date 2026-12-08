@@ -1,4 +1,5 @@
 import type { CDPSession, Page } from "puppeteer-core";
+import { createStallClock } from "../utils/stallClock.js";
 
 /** A page whose own script never returns stalls every session the same way, so it is not retried. */
 export class PageScriptBusyError extends Error {
@@ -12,8 +13,8 @@ export class PageScriptBusyError extends Error {
     const where = [frame, step].filter(Boolean).join(" ");
     super(
       `[Render] The composition's script kept the page busy for ${forMs}ms${where ? ` (${where})` : ""}. ` +
-        "A script on the page never returns, so the frame cannot be drawn: look for a loop that does not end in " +
-        "a timeline callback or update handler.",
+        "Something on the page never returns, so the frame cannot be drawn: look for a loop that does not end in " +
+        "a timeline callback or update handler, or for many videos seeking at once.",
     );
     this.name = "PageScriptBusyError";
   }
@@ -27,8 +28,8 @@ export function sessionFailure(
   return session?.pageUnresponsive ?? error;
 }
 
-// Above the capture stall window (60 s), whose own busy-page check then names the frame first.
-export const DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS = 90_000;
+// Below the capture stall window (60 s), whose parallel check would retry the render first.
+export const DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS = 45_000;
 const PING_EVERY_MS = 5_000;
 
 /**
@@ -44,7 +45,8 @@ export function watchPageResponsive(
   const pingEveryMs = Math.min(options.pingEveryMs ?? PING_EVERY_MS, timeoutMs);
   let client: CDPSession | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
-  let pingStartedAt: number | undefined;
+  let pinging = false;
+  const clock = createStallClock();
   let stopped = false;
   const stop = () => {
     if (stopped) return;
@@ -53,17 +55,18 @@ export function watchPageResponsive(
     void client?.detach().catch(() => {});
   };
   const check = (session: CDPSession) => {
-    if (pingStartedAt !== undefined) {
-      if (Date.now() - pingStartedAt < timeoutMs) return;
+    if (pinging) {
+      if (clock.idle(pingEveryMs) < timeoutMs) return;
       stop();
       onUnresponsive();
       return;
     }
-    pingStartedAt = Date.now();
+    pinging = true;
+    clock.reset();
     void session
       .send("Runtime.evaluate", { expression: "0", returnByValue: true })
       .catch(() => {})
-      .finally(() => (pingStartedAt = undefined));
+      .finally(() => (pinging = false));
   };
   // Nothing is timed until the session attaches: a page that can't be attached to is never called unresponsive.
   void Promise.resolve()

@@ -49,6 +49,18 @@ describe("watchPageResponsive", () => {
     }
   });
 
+  it("doesn't count a stretch the machine slept through", async () => {
+    const { page } = pageThat("never");
+    const onUnresponsive = vi.fn();
+    watchPageResponsive(page, { timeoutMs: 30_000, onUnresponsive });
+    await vi.advanceTimersByTimeAsync(10_000);
+    vi.setSystemTime(Date.now() + 120_000);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(onUnresponsive).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(onUnresponsive).toHaveBeenCalledTimes(1);
+  });
+
   it("stops pinging once stopped, and a limit of 0 turns it off", async () => {
     const { page, send } = pageThat("never");
     const onUnresponsive = vi.fn();
