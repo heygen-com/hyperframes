@@ -135,6 +135,8 @@ player.addEventListener("timeupdate", (event) => {
 | Event          | Detail            | Description                                                  |
 | -------------- | ----------------- | ------------------------------------------------------------ |
 | `ready`        | `{ duration, compositionWidth, compositionHeight, readyMs, loadLimitMs }` | Composition loaded and timeline discovered. `readyMs`: milliseconds from the frame's load to its timeline; `loadLimitMs`: the load limit it had. Both `null` for a video |
+| `assetsready` | — | The first-frame readiness check has settled, timed out, or been skipped |
+| `painted` | — | The readiness check has ended and the player's loading panel is hidden |
 | `durationchange` | `{ duration }`  | The duration changed after `ready`                           |
 | `resize`       | `{ compositionWidth, compositionHeight }` | The composition's size changed           |
 | `timeupdate`   | `{ currentTime }` | Playback position changed, approximately 10 times per second |
@@ -148,6 +150,8 @@ player.addEventListener("timeupdate", (event) => {
 | `error`        | `{ message }`     | Load or runtime error, or no timeline within the load limit (Windows 90 s, Linux 30 s, other systems 120 s). The player keeps listening, so a timeline that comes later still fires `ready`. A video adds its `MediaError` `code`. With no listener and no `onerror`, it is also a console warning |
 | `playbackerror` | `{ source, error }` | The browser blocked playback, for example unmuted autoplay |
 | `previewtiming` | `{ load, playback, shape, machine, trouble }` | How the composition loaded and played so far, at most once a second while it changes; numbers only, no content. See below |
+
+With no loading panel, `painted` can follow `assetsready` immediately. Use `player.assetsReady` or `player.painted` to read the current state if your listener is attached later. The events still fire with `assets-loading-ui="none"`.
 
 ### Preview timing
 
