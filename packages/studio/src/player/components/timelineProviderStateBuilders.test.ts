@@ -71,6 +71,11 @@ describe("buildTimelineMeta", () => {
     expect(meta.containerProps.className).not.toContain("ring");
   });
 
+  it("paints the scroll viewport with the app shell white", () => {
+    const meta = buildTimelineMeta(inputs());
+    expect(meta.viewportProps.className).toContain("bg-bg-0");
+  });
+
   it("uses the label-column inset only in label mode", () => {
     const fit = buildTimelineMeta(inputs());
     const labels = buildTimelineMeta(

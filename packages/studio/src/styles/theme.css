@@ -14,7 +14,7 @@
   --color-bg-1: var(--color-bg-0);
   --color-bg-2: var(--color-surface);
   --color-input: light-dark(oklch(1 0 70), oklch(0.25 0.007 70));
-  --color-surface: light-dark(oklch(0.987 0.005 70), oklch(0.265 0.007 70));
+  --color-surface: light-dark(#ffffff, oklch(0.265 0.007 70));
   --color-surface-alt: var(--color-surface);
   /* Menus, popovers and tooltips. */
   --color-raised: light-dark(oklch(1 0 70), oklch(0.295 0.007 70));
@@ -98,9 +98,9 @@
   --timeline-shell-bg: var(--color-surface);
   --timeline-shell-border: var(--color-border);
   --timeline-ruler-border: color-mix(in oklab, var(--color-text-0) 16%, transparent);
-  --timeline-row-bg: light-dark(oklch(0.997 0.002 70), oklch(0.275 0.007 70));
+  --timeline-row-bg: light-dark(#ffffff, oklch(0.275 0.007 70));
   --timeline-row-border: color-mix(in oklab, var(--color-text-0) 6%, transparent);
-  --timeline-gutter-bg: light-dark(oklch(0.967 0.005 70), oklch(0.253 0.007 70));
+  --timeline-gutter-bg: light-dark(#ffffff, oklch(0.253 0.007 70));
   --timeline-gutter-border: color-mix(in oklab, var(--color-text-0) 10%, transparent);
   --timeline-text-primary: var(--color-text-0);
   --timeline-text-secondary: var(--color-text-2);

@@ -77,7 +77,7 @@ export function buildTimelineMeta({
 }: TimelineMetaBuilderInputs): TimelineMeta {
   const { labelMode, zoomMode, contentOrigin, ...viewportProps } = viewport;
   const containerClassName = `relative border-t select-none h-full overflow-hidden ${container.isDragOver ? container.accentClass : ""} ${container.activeTool === "razor" ? "cursor-crosshair" : "cursor-default data-[shift-held]:cursor-crosshair"}`;
-  const viewportClassName = `${zoomMode === "fit" ? "overflow-x-hidden" : "overflow-x-auto"} overflow-y-auto h-full outline-hidden`;
+  const viewportClassName = `${zoomMode === "fit" ? "overflow-x-hidden" : "overflow-x-auto"} overflow-y-auto h-full bg-bg-0 outline-hidden`;
   return {
     emptyState,
     containerProps: {
