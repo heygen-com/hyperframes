@@ -170,6 +170,31 @@ describe("auth/resolver", () => {
     },
   );
 
+  // fails without the fix: a CLI started by another CLI ranked the inherited project key as the shell's own
+  it("ranks a project .env key inherited from the CLI that started this one below the saved key", async () => {
+    process.env.HEYGEN_API_KEY = "inherited-project-key";
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const project = await projectEnvKey("inherited-project-key");
+      expect(await resolveCredential()).toEqual({
+        type: "api_key",
+        key: "inherited-project-key",
+        source: "env",
+      });
+      expect(stderr.mock.calls.map(([line]) => String(line))).toEqual([
+        `[hyperframes] Using HEYGEN_API_KEY from this folder's .env (${join(project, ".env")}): uploads and renders go to that key's HeyGen account.\n`,
+      ]);
+      await writeStore({ api_key: "file-key" });
+      expect(await resolveCredential()).toEqual({
+        type: "api_key",
+        key: "file-key",
+        source: "file_json",
+      });
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
   it.each([
     ["HEYGEN_API_KEY", "HYPERFRAMES_API_KEY", "env_alias"],
     ["HYPERFRAMES_API_KEY", "HEYGEN_API_KEY", "env"],
