@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { timelineElementsChanged } from "./timelinePlayerSync";
+import { keepUnchangedElements, timelineElementsChanged } from "./timelinePlayerSync";
 
 describe("timelineElementsChanged", () => {
   const clip = { id: "v", tag: "video", start: 0, duration: 4, track: 1 };
@@ -57,5 +57,28 @@ describe("timelineElementsChanged", () => {
     const row = { id: "t", tag: "h1", start: 0, duration: 2, track: 0, text: { value: "Old" } };
     expect(timelineElementsChanged([row], [{ ...row, text: { value: "Old" } }])).toBe(false);
     expect(timelineElementsChanged([row], [{ ...row, text: { value: "New" } }])).toBe(true);
+  });
+});
+
+describe("keepUnchangedElements", () => {
+  const a = { id: "a", tag: "div", start: 0, duration: 2, track: 0, text: "one" };
+  const b = { id: "b", tag: "div", start: 2, duration: 2, track: 0, text: "two" };
+  const c = { id: "c", tag: "div", start: 4, duration: 2, track: 0, text: "three" };
+
+  it("keeps the prior object for every clip read again unchanged, and only the edited one is new", () => {
+    const edited = { ...b, start: 3 };
+    const kept = keepUnchangedElements([a, b, c], [{ ...a }, edited, { ...c }]);
+    expect(kept[0]).toBe(a);
+    expect(kept[1]).toBe(edited);
+    expect(kept[2]).toBe(c);
+  });
+
+  it("matches clips by key, so a reorder or a new clip keeps the rest", () => {
+    const d = { id: "d", tag: "div", start: 6, duration: 2, track: 0 };
+    const kept = keepUnchangedElements([a, b, c], [{ ...c }, { ...a }, d]);
+    expect(kept).toEqual([c, a, d]);
+    expect(kept[0]).toBe(c);
+    expect(kept[1]).toBe(a);
+    expect(kept[2]).toBe(d);
   });
 });

@@ -1616,7 +1616,7 @@ class HyperframesPlayer extends HTMLElement {
   private _onStaticComposition({ durationSeconds, compositionSize }: StaticComposition) {
     // An open frame's own poll reads the same thing.
     if (this._ready || this._getSameOriginIframeDocument()) return;
-    this.probe.stop();
+    if (!this.probe.showBeforeRuntimeUnlessBroken()) return;
     this._setDuration(durationSeconds);
     if (compositionSize) this._setCompositionSize(compositionSize.width, compositionSize.height);
     this._ready = true;
@@ -2060,3 +2060,4 @@ export { HyperframesPlayer };
 export { formatTime, formatSpeed, SPEED_PRESETS } from "./controls.js";
 export type { ControlsCallbacks, ControlsOptions } from "./controls.js";
 export type { ShaderLoadingMode } from "./shader-options.js";
+export type { PreviewTiming } from "@hyperframes/core";

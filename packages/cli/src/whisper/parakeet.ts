@@ -132,6 +132,16 @@ export function mergeWindowsToWords(windows: SherpaWindow[]): Word[] {
   });
 }
 
+const PEAK_PARAKEET_HEARS = 0.25;
+
+export function raiseQuietAudio(samples: Float32Array): void {
+  let peak = 0;
+  for (const sample of samples) peak = Math.max(peak, Math.abs(sample));
+  if (peak === 0 || peak >= PEAK_PARAKEET_HEARS) return;
+  const gain = PEAK_PARAKEET_HEARS / peak;
+  for (let i = 0; i < samples.length; i++) samples[i]! *= gain;
+}
+
 function meanEnergy(samples: Float32Array, from: number, to: number): number {
   let energy = 0;
   for (let i = from; i < to; i++) energy += samples[i]! * samples[i]!;

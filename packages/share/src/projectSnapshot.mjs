@@ -210,5 +210,5 @@ const snapshotRelativePath = (dir, full) => path.relative(dir, full).replaceAll(
 /** @param {string} dir @param {string} full @param {(path: string) => boolean} ignored */
 function excludedFromSnapshot(dir, full, ignored) {
   const relative = snapshotRelativePath(dir, full);
-  return isOutsideFilm(relative) || ignored(relative);
+  return path.basename(full).includes("\\") || isOutsideFilm(relative) || ignored(relative);
 }

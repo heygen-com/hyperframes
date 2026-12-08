@@ -15,6 +15,7 @@ import { readNodeRequestBody } from "./vite.request-body.js";
 import { bindNodeRequestSignal } from "./vite.request-signal.js";
 import { type FSWatcher, watch } from "chokidar";
 import { createProjectSignatureCache, createViteAdapter } from "./vite.adapter";
+import { closeSharedBrowser } from "./vite.browser";
 import { previewConfigPayload } from "./vite.preview-config";
 import { loadStudioServerDevModule } from "./vite.studio-server-module";
 import type { openProjectHistory, StudioApiOptions } from "@hyperframes/studio-server";
@@ -374,7 +375,10 @@ export function devProjectApi(): Plugin {
         });
       });
     },
-    closeBundle: () => watching?.close(),
+    async closeBundle() {
+      watching?.close();
+      await closeSharedBrowser();
+    },
   };
 }
 
@@ -393,6 +397,7 @@ export default defineConfig({
       // undefined — every composition containing a <canvas> then throws inside
       // openComposition and silently loses its SDK session. See the stub.
       canvas: resolve(__dirname, "src/shims/canvasBrowserStub.js"),
+      "@hyperframes/player/load-limit": resolve(__dirname, "../player/src/load-limit.ts"),
       "@hyperframes/player": resolve(__dirname, "../player/src/hyperframes-player.ts"),
       // Studio serves the runtime itself, so the player it bundles carries no second copy.
       "@hyperframes/core/runtime-script": resolve(

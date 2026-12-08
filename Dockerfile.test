@@ -150,6 +150,8 @@ RUN bun run --filter @hyperframes/core build:hyperframes-runtime:modular
 # Nothing above reads these, so they land after the core build to keep it cached.
 COPY packages/engine/ packages/engine/
 COPY packages/producer/ packages/producer/
+# --mode=lambda-local runs the Lambda handler from its source.
+COPY packages/aws-lambda/ packages/aws-lambda/
 
 WORKDIR /app/packages/producer
 

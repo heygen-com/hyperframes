@@ -29,11 +29,11 @@ npm install -g hyperframes
 | Look at it, or share it  | [`share`](#share), [`preview`](#preview), [`present`](#present-and-play), [`play`](#present-and-play), [`publish`](#publish), [`open`](#open-and-catch-up), [`catch-up`](#open-and-catch-up)                                                        |
 | Find problems            | [`lint`](#lint), [`check`](#check), [`snapshot`](#snapshot), [`keyframes`](#keyframes), [`compare`](#compare-and-grade-compare), [`grade-compare`](#compare-and-grade-compare)                                                   |
 | Rebuild a video          | [`reverse`](#reverse), [`measure`](#measure), [`diff`](#diff)                                                                                                                                                                     |
-| Edit from the terminal   | [`timeline`](#timeline), [`history`](#history)                                                                                                                                                                                   |
+| Edit from the terminal   | [`timeline`](#timeline), [`history`](#history), [`auto`](#auto)                                                                                                                                                                  |
 | Make a file              | [`render`](#render), [`benchmark`](#benchmark)                                                                                                                                                                                   |
 | Render somewhere else    | [`cloud`](#hyperframes-cloud), [`lambda`](#hyperframes-lambda), [`cloudrun`](#hyperframes-cloudrun)                                                                                                                              |
 | Fix your setup           | [`doctor`](#doctor), [`browser`](#browser), [`update`](#update), [`upgrade`](#upgrade), [`docs`](#docs), [`info`](#info-and-compositions), [`compositions`](#info-and-compositions), [`clean`](#clean)                                                                   |
-| Connect other tools      | [`auth`](#hyperframes-auth), [`billing`](#billing), [`templates`](#templates), [`skills`](#skills), [`usage`](#usage), [`figma`](#figma-and-events), [`events`](#figma-and-events), [`telemetry`](#telemetry), [`feedback`](#feedback)                                                                            |
+| Connect other tools      | [`auth`](#hyperframes-auth), [`billing`](#billing), [`templates`](#templates), [`skills`](#skills), [`usage`](#usage), [`figma`](#figma-and-events), [`events`](#figma-and-events), [`telemetry`](#telemetry), [`memory`](#memory), [`feedback`](#feedback)                                                                            |
 
 `validate`, `inspect`, and `layout` still work but are
 [deprecated](#deprecated-validate-inspect-and-layout). Use `check` instead.
@@ -285,8 +285,11 @@ locked-down production renders, compile Tailwind to CSS and link the stylesheet.
 
 Every new project gets an `AGENTS.md` and an identical `CLAUDE.md`: they tell a
 coding agent what HyperFrames is and which commands preview, check, snapshot and
-render the video. After scaffolding, `init` checks and installs the core AI
-skills from the current GitHub source. See [`skills`](#skills).
+render the video. After scaffolding, `init` checks and installs any missing
+core AI skills from the current GitHub source. They install globally, into
+`~/.claude/skills` and `~/.agents/skills`, so every project on the machine uses
+them, even one with its own `hyperframes` dependency; pass `--skip-skills` to
+leave them alone. See [`skills`](#skills).
 
 ### `add`
 
@@ -582,20 +585,24 @@ cues with no internal spaces — single-word or CJK captions.
 
 ### `models`
 
-List or download on-device models. Only asked-for installs happen; nothing downloads
-on first use.
+List every on-device model, the command that uses it, and whether it is downloaded;
+or install Parakeet, which only downloads when asked.
 
 ```bash
-npx hyperframes models list                      # Parakeet and any downloaded whisper models
-npx hyperframes models list --json               # { ok, models: [{ engine, model, installed, runner, path }] }
+npx hyperframes models list                      # every on-device model, its command, and its state
+npx hyperframes models list --json               # { ok, models: [{ engine, model, usedBy, installed, runner, path, unsupported }] }
 npx hyperframes models install parakeet          # progress on stderr
 npx hyperframes models install parakeet --json   # one JSON result
 ```
 
-`list` reports Parakeet as installed only when `transcribe` would use it, through
-the CLI's own runtime or `parakeet-mlx` (`runner`), and gives the reason when this
-machine cannot run it. Whisper models appear once
-`transcribe` has downloaded them.
+`engine` is `parakeet` or `whisper` (`transcribe`), `kokoro` (`tts`), `u2net`
+(`remove-background`), `bge` (`catalog search`), `mediapipe` (`measure hands`) or
+`opencv` (`measure face`); `usedBy` names that command. `list` reports Parakeet as
+installed only when `transcribe` would use it, through the CLI's own runtime or
+`parakeet-mlx` (`runner`), and gives the reason when this machine cannot run it
+(`unsupported`). Whisper models appear once `transcribe` has downloaded them. The
+other models download on their command's first run; `list` counts one as installed
+when each of its cached files is present at its pinned size.
 
 `parakeet` installs the sherpa-onnx runtime from npm and NVIDIA's Parakeet TDT
 0.6B v3 speech model (int8, about 640 MB, CC-BY-4.0) into
@@ -857,7 +864,7 @@ bundled sounds are missing; HeyGen problems are listed with a fix but do not fai
 
 `media-use` sends usage events — the media type, which source won, and
 whether it reused a file, never your intent text or paths — and honors the same
-opt-outs as [`telemetry`](#telemetry). They are anonymous until you sign in to
+opt-outs as [`telemetry`](#telemetry). They are pseudonymous (a random id) until you sign in to
 HeyGen; after that they are linked to your account, as described under
 [`telemetry`](#telemetry).
 
@@ -1167,7 +1174,7 @@ npx hyperframes preview --list           # every running preview
 | Flag                                 | Description                                                                                               |
 | ------------------------------------ | --------------------------------------------------------------------------------------------------------- |
 | `--port`                             | Server port (default 3002)                                                                                |
-| `--open` / `--no-open`               | Open a browser, or leave it closed                                                                        |
+| `--open` / `--no-open`               | Open Studio in the browser, or leave it closed (default: see below)                                      |
 | `--background`                       | Keep an embedded preview running after the command exits                                                  |
 | `--foreground`                       | Keep the preview attached even when the shell is non-interactive                                          |
 | `--json`                             | Emit one versioned JSON result for managed start, status, stop, list, and kill-all operations              |
@@ -1183,7 +1190,14 @@ exits straight after.
 Bare `preview` chooses the safest lifecycle for its caller: it stays in the
 foreground in a human interactive terminal, while a non-interactive or agent
 shell starts a managed background preview. Re-running the command for the same
-project reuses the healthy preview. Every start or status result includes the
+project reuses the healthy preview.
+
+A terminal preview opens Studio in your browser every time. A background
+preview opens it only the first time for a project folder on this machine, so
+an agent restarting the preview does not keep pulling a window to the front;
+after that it prints the link. `--open` or `--browser-path` opens it anyway,
+`--no-open` never does, and the `--json` start result reports `browserOpened`.
+The folders already opened are kept in `~/.hyperframes/studio-opened.json`. Every start or status result includes the
 exact Studio project URL as well as the underlying server URL, so agents can
 hand off the intended project without guessing from the port.
 
@@ -1737,6 +1751,12 @@ Each snapshot is a 1920×1080 PNG taken by bundling the project, serving it,
 launching headless Chrome, and seeking. Useful for visual verification while
 an agent builds, for example a [product or website video](/guides/product-launch-video).
 
+On Windows with Smart App Control (or an App Control policy) on, Windows can refuse to load the
+unsigned native library of [sharp](https://sharp.pixelplumbing.com/), which `snapshot` uses for its
+contact sheets. The frame PNGs are still written. The contact sheet and the `--against` pair sheets
+are skipped with a warning that names App Control. Smart App Control can't allow a single file, and
+signing the library is up to sharp.
+
 ### `keyframes`
 
 Show the GSAP, CSS, and Anime.js keyframes actually detected in a composition —
@@ -1762,6 +1782,11 @@ npx hyperframes keyframes [dir] --selector "#card" --shot card-motion.png
 
 Use `--ghost` for motion that happens *inside* a canvas, where the marker onion
 has nothing to draw.
+
+A file's GSAP timelines are read up to a limit: at most 64 per file, fewer when
+the script is very large, and loops and helpers are expanded only up to a fixed
+size per file. Each composition the limit cuts short gets a line such as
+`6 timelines not fully read`, and a `timelinesNotFullyRead` count in `--json`.
 
 With a single `.html` file, `--shot` serves only the files that file's markup,
 stylesheets and sub-compositions name in its own folder, and only the types a
@@ -1817,7 +1842,10 @@ All three still run, and all three print a deprecation line on stderr and set
 `_meta.deprecated: true` in `--json` output. `validate` was the runtime-only
 browser check; `inspect` (and its alias `layout`) was the layout sweep and
 motion-sidecar pass. [`check`](#check) does everything they did, in one browser
-session, and it is where new work should go. Their flags are unchanged — run
+session, and it is where new work should go. `validate` grades contrast the way
+`check` does: text that fails WCAG AA at two or more sampled times in the same
+composition is an error and exits 1; a failure at a single moment stays a warning.
+Pass `--no-contrast` to skip the audit. Their flags are unchanged — run
 `npx hyperframes inspect --help` if you are maintaining automation that still
 calls them.
 
@@ -2065,6 +2093,82 @@ Folders are not affected. A project from `hyperframes init` keeps its compositio
 scripts editable. Once a `package.json` adds its own scripts, an entry point or
 dependencies, edit that project's scripts in your editor.
 
+### `auto`
+
+Puts effects and captions across a talking-head clip, chosen for what is said
+and shown. Every effect is written into `index.html` as a live composition over
+the clip; nothing is rendered. Render when you want a file.
+
+```bash
+npx hyperframes auto run clip.mp4 --library .hyperframes/effects --json
+npx hyperframes auto run clip.mp4 --library .hyperframes/effects --style cobalt --note "keep it calm"
+```
+
+The clip is checked the way `check` and `snapshot` check a video: a regular file
+inside the project, not a private one, that reads as media. Auto refuses any
+other clip before it decodes or sends anything.
+
+`--library` is a folder of effects (each with `effect.json`, `SKILL.md` and
+`template/`), with `looks/`, `styles/` and, for `--style <id>`, a preset at
+`presets/<id>/`. `run` reads the clip on your machine (words, stills, the
+head, shots, and the hands only where a chosen effect follows them), asks
+HeyGen's Auto service to choose and fit the effects, and sends the seconds that
+need you cut out to HeyGen. Each effect's layout is checked in a headless page
+and put right in code where it can be. Then each effect is fitted in a short
+loop, up to four rounds or a minute: the model edits its page, looks at frames
+of the film with what code measured in them, and says when it is done, or takes
+the effect off and its seconds are filled. A last step in code keeps words
+inside their box and the frame and takes off what is still wrong. `--no-look`
+skips the loop and asks the fit again for what the layout check finds. It uses your HeyGen login, like the other
+cloud commands, and spends credits on your plan.
+
+With `--json`, `run` prints one event per line:
+
+| Event | When |
+| --- | --- |
+| `{"type":"step","step":"read" \| "plan" \| "place" \| "cutouts" \| "layout" \| "look","message":"…"}` | a stage begins |
+| `{"type":"layers","captions":N,"effects":[{"id","effect","start","end","live"}]}` | `index.html` changed |
+| `{"type":"done","captions":N,"effects":[…],"left_out":[{"id","effect","start","end","reason"}],"run_id":"…","library_version":"…","library_serial":N}` | all cut-outs are back and the run is over; the library's version and serial come from `manifest.json` at its root, null without one |
+| `{"type":"error","code":"insufficient_credits" \| "refused" \| …,"message":"…"}` | the run stopped |
+| `{"type":"beat","seconds":N}` | every 10 s while the run goes on |
+
+The same run in steps, each offline, its input and output files in one work
+folder, for a server that makes the model calls itself. The work folder is
+inside the project; Auto refuses one outside it on every system. A step run from
+a folder that does not hold the work folder needs `--project <dir>`:
+
+| Step | Reads | Writes |
+| --- | --- | --- |
+| `auto read <clip> --library <dir> [--style <id>] [--note <text>] --out .hyperframes/auto/` | the project | `plan-ask.json` |
+| `auto parts --plan .hyperframes/auto/plan.json --work .hyperframes/auto/ [--project <dir>] [--library <dir>]` | the plan answer | `fit-ask-<k>.json`, or `refused` with the reason |
+| `auto place --fit .hyperframes/auto/fit-<k>.json --work .hyperframes/auto/ [--last] [--project <dir>] [--library <dir>]` | one fit answer | effects in `index.html`; `cutouts: [{id, source}]` |
+| `auto cutout --id <id> --file <webm> --work .hyperframes/auto/ [--project <dir>] [--library <dir>]` | a cut-out of `source` | that effect in `index.html` |
+| `auto layout --work .hyperframes/auto/ [--no-look] [--project <dir>] [--library <dir>]` | the project | layout put right in code; with `--no-look`, `layout-ask-<id>.json`, placed with `place --again <id>`, then `layout --recheck` |
+| `auto look --work .hyperframes/auto/ [--project <dir>] [--library <dir>]` | the project | `look-ask.json`: one look call per fitted effect, also `look-ask-<id>.json`; answers go in `look.json` as `{"<id>": answer}` |
+| `auto faults --work .hyperframes/auto/ [--project <dir>] [--library <dir>]` | `look.json` | the look's edits made, checked once more, what is still wrong taken off; `looked.json` |
+| `auto finish --work .hyperframes/auto/ [--project <dir>] [--library <dir>]` | `look.json`, if `faults` was not run | the `done` event |
+
+Each step prints one JSON object: `{"ok":true,…}`, or
+`{"ok":false,"refused":"…"}` when the model's answer is wrong in a way the next
+question should be told. `--last` takes an answer that would be refused, when
+it came from the last model there is.
+
+A step after `read` takes the project and the library from `--project` and
+`--library` when given. Without `--project` it uses the project `read`
+recorded only when the work folder is that project's `.hyperframes/auto`.
+Without `--library` it uses the recorded library only when it is a real folder
+inside the project. Otherwise the step stops and asks for the flag, since a
+work folder that came with someone else's project could name any folder.
+
+The same steps also ship as one bundled file, `auto-steps.mjs`, run as
+`node auto-steps.mjs <step> [flags]`. It starts a HyperFrames CLI for
+snapshots, transcripts and cut-outs. `HF_AUTO_CLI` names that CLI as an
+absolute path (a `.js` file runs under the same Node) or as a program name.
+Without it, the bundle uses `hyperframes`. A program name is looked up only in
+absolute `PATH` folders outside the project. The CLI must lie outside the
+project and work folders, and a `.cmd` or `.bat` file is refused. When no CLI
+qualifies, the step stops with a message instead of starting one by bare name.
+
 ## Render to a file
 
 ### `render`
@@ -2097,7 +2201,7 @@ The flags that come up most:
 | `--format`          | `mp4`                         | `mp4`, `webm`, `mov`, `gif`, `png-sequence`, or `hls`. WebM and MOV carry transparency; `png-sequence` writes RGBA frames to a directory; `hls` writes a VOD playlist directory. |
 | `--fps, -f`         | root `data-fps`, otherwise 30 | 1–240, or an ffmpeg rational like `30000/1001` for 29.97                                                                                            |
 | `--quality, -q`     | `looks`                       | `draft`, `looks` (CRF 16, default), `delivery` (= `high`), `standard`, or `high`. MOV always uses the fixed alpha-preserving ProRes 4444 profile. |
-| `--resolution`      | the composition's size        | Render to a preset via Chrome's `deviceScaleFactor`, including `landscape-1440p`, `portrait-1440p`, `square-1440p` (aliases `1440p`, `qhd`). Aspect ratio must match; upscaling requires an integer multiple. 720p→1440p and 4K→1440p work; 1080p→1440p is refused. Not with `--hdr`. See [4K rendering](/guides/4k-rendering). |
+| `--resolution`      | the composition's size        | Render to a preset via Chrome's `deviceScaleFactor`, including `landscape-1440p`, `portrait-1440p`, `square-1440p` (aliases `1440p`, `qhd`). Aspect ratio must match; any scale works, so 720p, 1080p and 4K all render to 1440p. Not with `--hdr`. See [4K rendering](/guides/4k-rendering). |
 | `--docker`          | off                           | Render inside Docker for [deterministic output](/concepts/determinism)                                                                             |
 | `--variables`       | —                             | JSON object merged over the composition's `data-composition-variables` defaults                                                                    |
 | `--variables-file`  | —                             | Read those overrides from a JSON file instead                                                                                                     |
@@ -2146,6 +2250,12 @@ How it uses the machine, and when it gives up:
 | `--quiet`                                                | off                                        | Less output                                                                                                        |
 | `--skill`                                                | —                                          | Record which authoring workflow started this render, in usage telemetry                                            |
 
+Source video is decoded on the processor, except on macOS, where VideoToolbox
+decodes it when FFmpeg has it. On Linux with an NVIDIA GPU,
+`PRODUCER_LINUX_NVDEC=true` decodes SDR sources without alpha with CUDA (`-hwaccel
+cuda`), when FFmpeg lists it. A source whose CUDA decode fails is decoded again on
+the processor.
+
 A local render brings in images, video, audio, fonts and CSS that the project
 references from outside its folder. It leaves out scripts from outside the
 folder, warning with each one's name, because a script runs in the render's
@@ -2183,7 +2293,12 @@ browser, packages and helpers each account runs. HyperFrames never
 runs a cached one that another account can write: it installs its own copy,
 under `~/.cache/hyperframes` when another account can write the cache folder
 itself (a shared folder such as `/tmp` included), and stops with an error rather
-than install into a folder inside it that another account owns. A render whose process died frees its slot on its own. `--workers` is
+than install into a folder inside it that another account owns. The same rule covers what it
+trusts from the cache: cached registry manifests, the on-device search model and catalog
+vectors, the file lists of pulled templates, cloud-render asset links and prepared GIF videos are
+only read from and written to folders no other account can change, so a shared cache folder is
+passed over for a per-user one. When no private folder exists, on-device search says which folder
+another account can change and stays off. A render whose process died frees its slot on its own. `--workers` is
 unaffected: it sets the parallelism inside the one render that runs.
 
 Low-memory detection reads **host** RAM, not cgroup or container limits, so
@@ -2245,14 +2360,22 @@ minute at 1080p30. Streaming is the default for single-worker mp4/mov renders
 **at any duration**: the old four-minute ceiling guarded an FFmpeg timeout that
 is now per-frame rather than whole-render, so it no longer applies.
 
-Multi-worker mp4/mov renders also stream where capture runs BeginFrame — Linux
-on the bundled `chrome-headless-shell`, at DPR 1, with no forced screenshot. On
-macOS and Windows, multi-worker capture is screenshot-based and still writes
+Multi-worker mp4/mov renders also stream where capture runs BeginFrame on Linux:
+the bundled `chrome-headless-shell`, at DPR 1, with no forced screenshot. Elsewhere,
+Windows with BeginFrame turned on included, multi-worker capture still writes
 frames to disk unless you opt in with `HF_CAPTURE_PARALLEL_STREAM=true`. That
 path now retries a stalled worker pool or a mid-stream encoder exit on a fresh
 screenshot session, dropping an interleaved render to one worker, instead of
 failing the render; it stays opt-in until its error rate matches the disk
 path's.
+
+On Windows, `PRODUCER_WINDOWS_BEGINFRAME=true` asks for BeginFrame capture with the
+bundled `chrome-headless-shell`, as on Linux. It is opt-in while it is measured on
+more GPUs and drivers. A render checks BeginFrame when the browser starts and falls
+back to screenshot capture if the browser refuses to start with it or the check
+fails, and the render summary names the path used. Supersampled renders and
+sub-frame motion blur capture by screenshot either way. A distributed render's
+plan records the setting, so every worker captures the same way.
 
 Renders still land on the disk path when the output is `png-sequence` or `gif`,
 when HDR or shader-transition layering is in play, and when streaming is
@@ -2266,9 +2389,10 @@ stores frames too: free disk, render to mp4, or undo the switch.
 | Environment variable                             | Default | Effect                                                                                  |
 | ------------------------------------------------ | ------- | ----------------------------------------------------------------------------------------- |
 | `PRODUCER_ENABLE_STREAMING_ENCODE`               | `true`  | `false` sends every render to the disk path                                             |
-| `HF_CAPTURE_PARALLEL_STREAM`                     | on for BeginFrame | `true` also streams multi-worker screenshot capture; `false` disables the router entirely |
+| `HF_CAPTURE_PARALLEL_STREAM`                     | on for Linux BeginFrame | `true` also streams other multi-worker capture; `false` disables the router entirely |
 | `PRODUCER_STREAMING_ENCODE_DURATION_CAP_ENABLED` | `false` | `true` restores the duration ceiling below                                              |
-| `PRODUCER_STREAMING_ENCODE_MAX_DURATION_SECONDS` | `240`   | The ceiling's value; inert unless the flag above is `true`, including the `0` ("never") setting |
+| `PRODUCER_WINDOWS_BEGINFRAME`                    | `false` | `true` asks for BeginFrame capture on Windows, with screenshot capture as the fallback   |
+| `PRODUCER_STREAMING_ENCODE_MAX_DURATION_SECONDS` | `240`   | The ceiling's value; inert unless `PRODUCER_STREAMING_ENCODE_DURATION_CAP_ENABLED` is `true`, including the `0` ("never") setting |
 
 #### Segmented capture
 
@@ -2279,9 +2403,17 @@ against a single-encoder streaming render, and buys three things:
 - Scratch is encoded video rather than raw frames, at any duration.
 - The browser restarts at segment boundaries, so a session never accumulates
   the tens of thousands of frames where Chrome starts losing its target.
-- A crash costs one segment. `--resume` re-runs the render and reuses the
-  segments a previous attempt finished, after re-validating each one; a
-  resumed render is byte-identical to an uninterrupted one.
+- A crash usually costs one segment. `--resume` re-runs the render and reuses
+  the segments a previous attempt finished, after re-validating each one. A
+  resumed render matches an uninterrupted one in the same capture mode. When
+  the earlier attempt fell back to screenshot capture, the resume continues in
+  screenshot mode, so its frames can differ from a fresh render that keeps
+  drawElement or BeginFrame capture. A resume reuses
+  segments only when it can tell, before capturing, which capture mode the run
+  will use. When it can't, it captures every segment again, and so does each
+  later resume that can't tell. That happens while drawElement setup waits
+  for the capture stage, when the probe page leaves some frames to screenshot
+  capture, and in a screenshot render under `HF_FORCE_DRAWELEMENT`.
 
 Segments live in the local HyperFrames cache under `segments/<project-key>/<plan-hash>/`.
 Run `--resume` from the same project location with the same render settings.
@@ -2399,8 +2531,8 @@ npx hyperframes benchmark [dir]
 ```
 
 It runs several configurations — varying fps, quality, and worker count — and
-compares time and file size. `--runs` sets runs per configuration (1–20,
-default 3); `--json` prints the results as JSON.
+compares time and file size. `--runs` sets runs per configuration (a whole
+number from 1 to 20, default 3); `--json` prints the results as JSON.
 
 ## Keep the environment healthy
 
@@ -2427,7 +2559,7 @@ hyperframes doctor
   ✓ Node.js          v22.x (linux x64)
   ✓ FFmpeg            7.x
   ✓ FFprobe           7.x
-  ✓ Chrome            (system or cached)
+  ✓ Chrome            cache: ~/.cache/hyperframes/chrome/…/chrome-headless-shell
   ✓ Docker            24.x
   ✓ Docker running    Running
 
@@ -2448,8 +2580,12 @@ a long render can fill the drive from there. Move it with that variable or
 
 **Gating CI on it.** `doctor --json` always exits 0 when it ran successfully —
 the command worked, whatever it found. Environment health lives in the payload's
-`ok` field, so a new CLI release (which flips the version row to not-ok) can
-never break your pipeline. Gate on the payload:
+`ok` field, so a new CLI release can never break your pipeline. `ok` covers the
+required checks only: the optional rows (the version check, whisper-cpp, the
+local TTS and BGM models, the optional `onnxruntime-node` and `@google/genai`
+packages, Docker) carry `optional: true`, print `!` instead of
+`✗` when unmet, and are named in the payload's `warnings` list. Gate on the
+payload:
 
 ```bash
 hyperframes doctor --json | jq -e '.ok' > /dev/null || handle_failure
@@ -2467,15 +2603,19 @@ Find and remove what HyperFrames left on disk.
 npx hyperframes clean --dry-run   # list it, remove nothing
 npx hyperframes clean
 npx hyperframes clean --snapshots # also remove snapshots and saved check reports
+npx hyperframes clean --global    # also sweep machine-wide caches
 npx hyperframes clean --json
 ```
 
-It looks in the current project (not its subfolders) and every project the Studio history knows, and removes:
+By default it looks only in the current project (the one holding the current folder, not its subfolders) and that project's own history, and removes:
 
 - frames and staging folders left by renders that were killed or crashed (a render that is still running keeps its own);
-- work folders of `--debug` renders nothing has written to for six hours;
-- the history of projects that no longer exist;
-- extracted video frames and video proxies nobody has used for an hour (they rebuild on demand).
+- video proxies nobody has used for an hour (they rebuild on demand);
+- video and audio copies older versions left in the project's history.
+
+`--global` also sweeps outside the project: the same leftovers and proxies in every project the Studio history knows, abandoned renders in the temp folder, work folders of `--debug` renders nothing has written to for six hours, the history of projects that no longer exist, and extracted video frames nobody has used for an hour. Each row in the report says whether it came from the project or the global sweep.
+
+When `render` stops on a volume with less than 1 GB free and the extracted-frame cache sits on that volume, the message gives the cache's size and path and points at `clean`.
 
 `snapshots/` folders and the saved snapshots and check reports under `.hyperframes/artifacts/` are listed as also reclaimable and removed only with `--snapshots`. Rendered outputs, source
 files, the browser download and models are never touched.
@@ -2602,12 +2742,13 @@ npx hyperframes docs [topic]
 ```
 
 Topics: `data-attributes`, `examples`, `rendering`, `gsap`, `troubleshooting`,
-`compositions`, `motion-blur`. Run it bare to list them.
+`compositions`, `motion-blur`. Run it bare to list them. An unknown topic
+prints the available topics to stderr and exits with code 2.
 
 ### `feedback`
 
 Send feedback about how it went. It rides the same usage telemetry, so it is
-anonymous until you sign in to HeyGen and linked to your account after that. An
+pseudonymous (a random id) until you sign in to HeyGen and linked to your account after that. An
 app that launches the CLI can also attach your email (below).
 
 ```bash
@@ -2680,12 +2821,12 @@ or invitee addresses. The local Studio's and `hyperframes share`'s Upgrade to Pr
 link a visit came from. A click records intent, not a successful permission change or purchase.
 They follow the same telemetry opt-outs.
 
-Nothing personally identifying is collected until you sign in. **Signed-in usage
+Until you sign in, usage is tied to a random install id, not a name or email. **Signed-in usage
 is not anonymous.** When you run `hyperframes auth login`, your usage is linked
 to your HeyGen account from then on: it is keyed on an id derived from your
 HeyGen username (the same id the HyperFrames web app and Desktop use), and your
 account email and username are stored with it. While you are signed in, every
-event carries that id and your username. Anonymous usage from before the first
+event carries that id and your username. Usage from before the first
 sign-in is merged in, unless an older CLI version had already linked the install
 to your email; that earlier history stays on its own profile. `media-use` links the same way when it finds a
 signed-in HeyGen account. Nothing else personal is added, and the opt-outs below
@@ -2701,6 +2842,25 @@ installs, and an install that reports nothing cannot be compared against
 anything. Every route counts — `telemetry disable`,
 `HYPERFRAMES_NO_TELEMETRY=1`, `DO_NOT_TRACK=1`, and dev builds. See
 [Canary rollouts](/contributing/canary-rollouts).
+
+### `memory`
+
+```bash
+npx hyperframes memory                                    # list what is remembered
+npx hyperframes memory add "Never open Studio in my browser"
+npx hyperframes memory remove 2
+npx hyperframes memory --json
+```
+
+Preferences you want every agent to keep, on every project on this machine, in
+your own words. The HyperFrames skills read the list before they start and add
+to it when you state a lasting preference ("always 9:16", "captions in
+Chinese", "don't open my browser"), so you say it once rather than once per
+project or chat. Items are numbered; `remove <n>` forgets one. The list is kept
+in `~/.hyperframes/memory.json` (or under `HYPERFRAMES_CONFIG_DIR`), never sent
+anywhere, and each item is at most 500 characters. `--json` returns `{ ok,
+path, items }` for `list`, `{ ok, added, item }` for `add` (`added: false` when
+the same words are already there), and `{ ok, removed }` for `remove`.
 
 ### `skills`
 
@@ -2738,6 +2898,11 @@ version (`v<version>`), and `check` compares against that same tag, so the skill
 match the CLI that runs them; a development build uses `main`. It links the global
 bundles into whichever compatible agents it finds. After scaffolding, `init`
 installs the core set if it is missing. It never refreshes or removes a skill you already have; run `skills update` for that.
+
+The install runs `npx` from your home directory, never from the project or the temp
+folder. On POSIX systems the home directory must belong to the effective user and allow
+writes only by its owner, as for CLI updates. When it is missing or another account can
+write it, `skills` and `skills update` stop with that reason, and `init` skips the skills.
 
 #### `fatal: active post-checkout hook found during git clone`
 
@@ -2843,14 +3008,18 @@ npx hyperframes billing add-credits --needed 180
 Pulls a style template into the project's `templates/<slug>/`, for a HyperFrames
 Pro account: `collage-explainer`, `finance-explainer`, `animated-science-explainer`,
 `3d-brand-explainer` or `3d-true-crime`. A pull costs no credits, and a template already there is left alone.
+`templates list` prints the templates this CLI can pull and their download sizes; it reads them from the CLI itself, so
+it works offline and without signing in.
 
 ```bash
+npx hyperframes templates list
 npx hyperframes templates pull collage-explainer
 ```
 
-| Flag    | Description                                     |
-| ------- | ----------------------------------------------- |
-| `--dir` | Project folder (default: the current folder)    |
+| Flag     | Description                                     |
+| -------- | ----------------------------------------------- |
+| `--dir`  | Project folder (default: the current folder)    |
+| `--json` | With `list`: print one JSON result              |
 
 ### `figma` and `events`
 
@@ -2861,7 +3030,7 @@ and `component` (import an editable component). Run it bare for usage. See
 
 `npx hyperframes events` lets an installed workflow skill emit a usage event
 (`--skill`, `--event`, `--outcome`). Like the rest of [`telemetry`](#telemetry),
-it is anonymous until you sign in. Nothing calls it by hand.
+it is pseudonymous until you sign in. Nothing calls it by hand.
 
 ## hyperframes auth
 
@@ -3008,6 +3177,12 @@ long source fits. Media inside sub-compositions, looping clips, clips with
 `data-var-src` and files a script names keep their full length. A file no
 plain string names, such as one a script builds a path to or one picked through
 `--variables`, stays in the zip, as do animated GIFs inside sub-compositions.
+
+Under `--json`, each re-encode prints its progress on stderr as
+`{"event":"reencode_progress","file":…,"percent":…,"done_seconds":…,"total_seconds":…}`,
+once per whole percent, so a wrapper can tell a long encode from a stalled one. When the
+file's length cannot be read, `percent` and `total_seconds` are `null` and a line comes
+about once a second.
 
 The zip has to come in under 200 MB — the direct-upload cap — or the command
 stops before uploading it and names the largest files left. Use `--dry-run`

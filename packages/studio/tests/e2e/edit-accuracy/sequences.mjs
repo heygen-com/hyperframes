@@ -602,6 +602,9 @@ async function measureSequence({ spec, dir, files, evidence }, session, control,
   await shoot("committed");
   const committedFiles = readFiles(dir, files);
   evidence.files = committedFiles;
+  evidence.dragMisses = state.drags.flatMap(({ drive }, i) =>
+    drive.miss ? [{ drag: i, ...drive.miss }] : [],
+  );
 
   // The groups the history took, against the steps: each gesture one group, each undo the newest.
   const groups = historyGroups(await Promise.all(history.replies));

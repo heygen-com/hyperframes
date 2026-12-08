@@ -193,10 +193,18 @@ const planResult = await planV2(
   "/tmp/plan-v2",
 );
 
-const chunk = await renderChunkV2("/tmp/plan-v2", 0, "/tmp/chunks/0.mp4");
+const chunks = [
+  await renderChunkV2("/tmp/plan-v2", 0, "/tmp/chunks/0.mp4"),
+  await renderChunkV2("/tmp/plan-v2", 1, "/tmp/chunks/1.mp4"),
+];
 
-// Controller-side: stitch chunks into the final deliverable.
-await assembleV2("/tmp/plan-v2", ["/tmp/chunks/0.mp4", "/tmp/chunks/1.mp4"], "/tmp/output.mp4");
+// Controller-side: stitch chunks into the final deliverable. With the chunks' capture modes,
+// assemble refuses unless every chunk reports one supported mode and all are the same; with their
+// launch modes too, the chunks that report one must have launched their browsers the same way.
+await assembleV2("/tmp/plan-v2", ["/tmp/chunks/0.mp4", "/tmp/chunks/1.mp4"], "/tmp/output.mp4", {
+  chunkCaptureModes: chunks.map((chunk) => chunk.captureMode),
+  chunkLaunchModes: chunks.map((chunk) => chunk.launchCaptureMode),
+});
 ```
 
 Cloud adapters should use `planV2WithPublisher()` so artifacts publish

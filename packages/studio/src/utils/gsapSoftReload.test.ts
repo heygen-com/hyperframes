@@ -1,4 +1,3 @@
-// fallow-ignore-file code-duplication
 // @vitest-environment happy-dom
 
 import { patchRuntimeTweenInPlace } from "../hooks/gsapRuntimePatch";
