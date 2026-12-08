@@ -56,7 +56,7 @@ export function pushWorkerDedupPerfs(
   }
 }
 
-type WorkerModes = Pick<WorkerResult, "captureMode" | "frameCaptureMode">;
+type WorkerModes = Pick<WorkerResult, "captureMode" | "frameCaptureMode" | "launchCaptureMode">;
 
 /** One capture attempt's modes: of every session that initialised, and of the frames the attempt kept. */
 export class ObservedCaptureModes {
@@ -87,11 +87,12 @@ export class ObservedCaptureModes {
     if (Array.isArray(source)) {
       for (const result of source as ReadonlyArray<WorkerModes>) {
         this.session(result.captureMode);
-        this.frame(result.frameCaptureMode);
+        this.frame(result.frameCaptureMode, result.launchCaptureMode);
       }
     } else if (source instanceof CaptureFailure) {
       for (const mode of source.sessionModes) this.session(mode);
       for (const mode of source.frameModes) this.frame(mode);
+      for (const mode of source.launchModes) this.launches.add(mode);
     }
   }
 }

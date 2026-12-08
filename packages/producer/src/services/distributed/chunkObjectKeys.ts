@@ -82,6 +82,7 @@ export interface ChunkReceiptFields {
   Attempt?: string;
   /** Effective engine mode after browser probing. */
   CaptureMode: CaptureMode;
+  LaunchCaptureMode?: CaptureMode | null;
   ChunkRecordVersion: number;
 }
 
@@ -97,6 +98,7 @@ function isCurrentReceipt(r: Record<string, unknown>, index: number): boolean {
   return (
     r.ChunkRecordVersion === CHUNK_RECORD_VERSION &&
     isCaptureMode(r.CaptureMode) &&
+    (r.LaunchCaptureMode == null || isCaptureMode(r.LaunchCaptureMode)) &&
     r.ChunkIndex === index &&
     attemptOk
   );

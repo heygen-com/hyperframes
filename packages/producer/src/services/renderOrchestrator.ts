@@ -2758,6 +2758,8 @@ export function shouldRetryViaPinnedFallback(args: {
   isDeRendererStall?: boolean;
   /** The producer's no-progress watchdog tripped around a sequential capture call. */
   isSequentialCaptureStall?: boolean;
+  /** The watchdog tripped on a page whose own script never returned: every session stalls the same way. */
+  isPageScriptBusy?: boolean;
   /**
    * The parallel streaming stage's watchdog tripped. Routing-independent
    * like the sequential stall: on the non-drawElement router (default
@@ -2778,7 +2780,7 @@ export function shouldRetryViaPinnedFallback(args: {
   /** The failed attempt captured through BeginFrame; screenshot is the baseline for any failure there. */
   isBeginFrameCapture?: boolean;
 }): boolean {
-  if (args.isCancellation || args.isEncoderInterrupted) return false;
+  if (args.isCancellation || args.isEncoderInterrupted || args.isPageScriptBusy) return false;
   if (args.isVerifyError || args.isDeCaptureError) return true;
   if (args.isBeginFrameCapture === true) return true;
   if (args.isDeRendererStall === true || args.isSequentialCaptureStall === true) return true;
@@ -2803,6 +2805,13 @@ export function isDeRendererStallError(err: unknown): boolean {
  * wraps its typed cause in CaptureStageError, so match both the inner name and
  * the stable, mode-bearing outer message.
  */
+export function isPageScriptBusyError(err: unknown): boolean {
+  return (
+    err instanceof Error &&
+    /^\[Render\] The composition's script kept the page busy/.test(err.message)
+  );
+}
+
 export function isSequentialCaptureStallError(err: unknown): boolean {
   if (!(err instanceof Error)) return false;
   return (
@@ -5797,6 +5806,7 @@ async function executeRenderPipeline(input: {
               deParallelRouter,
               isDeRendererStall: isDeStall,
               isSequentialCaptureStall: isSequentialStall,
+              isPageScriptBusy: isPageScriptBusyError(err),
               isParallelCaptureStall: isParallelStall,
               isEncoderDeath,
               isTransientCaptureError: isTransientBrowserError(err),

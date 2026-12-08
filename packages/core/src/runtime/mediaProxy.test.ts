@@ -156,6 +156,44 @@ function cleanUp(): void {
 
 afterEach(cleanUp);
 
+// fails without the fix: an <audio> on a video file streamed the whole file, picture included, for its sound.
+describe("an <audio> on a video file", () => {
+  const TALK = { width: 1080, height: 1920, bitDepth: 8, bitrate: 7_000_000, hasAudio: true };
+  afterEach(() => {
+    delete (window as { __HF_MEDIA_SOURCE_FACTS__?: unknown }).__HF_MEDIA_SOURCE_FACTS__;
+  });
+
+  it("plays the file's sound-only copy once it is served", async () => {
+    window.__HF_MEDIA_SOURCE_FACTS__ = { "/talk.mp4": TALK };
+    const el = createAudio("/talk.mp4");
+
+    maybeProxyProactively(el);
+    await settle();
+
+    expect([proxyVariant(el), el.load]).toEqual(["audio", expect.any(Function)]);
+    expect(el.load).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves a sound file, a video with no sound, and an export on their own file", async () => {
+    window.__HF_MEDIA_SOURCE_FACTS__ = {
+      "/talk.mp4": TALK,
+      "/broll.mp4": { ...TALK, hasAudio: false },
+    };
+    const song = createAudio("/song.mp3");
+    const silent = createAudio("/broll.mp4");
+
+    maybeProxyProactively(song);
+    maybeProxyProactively(silent);
+    (window as { __HF_EXPORT_RENDER_SEEK_CONFIG?: unknown }).__HF_EXPORT_RENDER_SEEK_CONFIG = {};
+    const exported = createAudio("/talk.mp4");
+    maybeProxyProactively(exported);
+    await settle();
+
+    expect([song, silent, exported].map(proxyVariant)).toEqual([null, null, null]);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
 describe("maybeProxyProactively", () => {
   it("rewrites src and calls load() before first load for a hostile, undecodable asset", async () => {
     window.__HF_MEDIA_CODEC_MAP__ = { "/video.mp4": HEVC_ENTRY };

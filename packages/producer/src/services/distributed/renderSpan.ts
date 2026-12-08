@@ -98,6 +98,7 @@ export async function renderSpan(
     ) as ChunkSliceJson[];
     const parts: string[] = [];
     const partModes: string[] = [];
+    const partLaunchModes: (string | undefined)[] = [];
     for (const slice of slices) {
       const range = {
         startFrame: Math.max(slice.startFrame, startFrame),
@@ -106,12 +107,15 @@ export async function renderSpan(
       if (range.endFrame <= range.startFrame) continue;
       throwIfAborted(config.abortSignal);
       const part = join(partsDir, `part-${String(parts.length).padStart(4, "0")}.mp4`);
-      const { captureMode } = await renderChunk(planDir, slice.index, part, { frameRange: range });
+      const { captureMode, launchCaptureMode } = await renderChunk(planDir, slice.index, part, {
+        frameRange: range,
+      });
       parts.push(part);
       partModes.push(captureMode);
+      partLaunchModes.push(launchCaptureMode);
     }
     throwIfAborted(config.abortSignal);
-    assertChunksShareCaptureMode(partModes, parts.length);
+    assertChunksShareCaptureMode(partModes, parts.length, { launchModes: partLaunchModes });
     await writeStitchedMp4(parts, outputPath, undefined, config.abortSignal).catch((error) => {
       throwIfAborted(config.abortSignal);
       throw error;
