@@ -121,6 +121,37 @@ describe("the page Auto saves is judged as a browser reads it", () => {
     expect(handlers(page)).toEqual([]);
   });
 
+  // Each fails without the fix: parse5 drops a tag inside <select> that Chrome 135+ builds, and keeps the content of
+  // noscript, noembed and noframes as text that DOMParser (scripting off) and linkedom build as elements.
+  it.each([
+    ["an image with a handler inside a select", "<select><img src=x onerror=go()></select>"],
+    [
+      "an image with a handler inside an option",
+      "<select><option>a<img src=x onerror=go()></option></select>",
+    ],
+    [
+      "a stylesheet link inside a select",
+      '<select><link rel="stylesheet" href="https://elsewhere.test/a.css"></select>',
+    ],
+    ["an image with a handler inside noscript", "<noscript><img src=x onerror=go()></noscript>"],
+    [
+      "a style importing another site inside noscript",
+      "<noscript><style>@import url(https://elsewhere.test/a.css);</style></noscript>",
+    ],
+    ["an image with a handler inside noembed", "<noembed><img src=x onerror=go()></noembed>"],
+    [
+      "a stylesheet link inside noframes",
+      '<noframes><link rel="stylesheet" href="https://elsewhere.test/a.css"></noframes>',
+    ],
+  ])("refuses %s, at the edit and at the save", (_name, now) => {
+    expect(() => applied(TEMPLATE, [{ old: "</h1>", new: `</h1>${now}` }])).toThrow(Refused);
+    expect(() =>
+      saved(
+        compose({ ...card, template: `${TEMPLATE.replace("</h1>", `</h1>${now}`)}` }, clip).html,
+      ),
+    ).toThrow(Refused);
+  });
+
   it("saves an edit to what the page shows", () => {
     const page = saved(edited('<p class="sub">A second line</p>'));
     expect(page).toContain("A second line");
