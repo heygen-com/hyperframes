@@ -61,12 +61,9 @@ export const pickedMoments = async (work: Work): Promise<Moment[]> => {
   }
 };
 
-/** Auto's refusal of a clip nobody speaks in. Its effects act out what is said and its captions are the words, so
- * such a clip ran to the end and gave back nothing; it is turned back before any model is asked. */
 export const NO_SPEECH =
   "No speech was found in this clip. AutoEdits adds effects and captions to someone talking, so it needs a clip where a person speaks.";
 
-/** A style preset's graphics are chosen from the stills, so only its run goes on with no words. */
 async function refuseUnspoken(work: Work): Promise<void> {
   if (!work.preset && (await work.words()).length === 0) refuse(NO_SPEECH);
 }
