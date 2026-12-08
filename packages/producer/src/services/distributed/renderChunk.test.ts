@@ -264,8 +264,10 @@ describe("renderChunk()", () => {
       expect(["beginframe", "screenshot", "drawelement"]).toContain(a.captureMode);
       expect(b.captureMode).toBe(a.captureMode);
       expect(a.captureStageMs + a.encodeStageMs).toBeLessThanOrEqual(a.durationMs);
+      expect(["beginframe", "screenshot", "drawelement"]).toContain(a.launchCaptureMode);
       const perf = JSON.parse(readFileSync(a.perfPath, "utf-8"));
       expect(perf.captureMode).toBe(a.captureMode);
+      expect(perf.launchCaptureMode).toBe(a.launchCaptureMode);
       for (const key of [
         "planHashMs",
         "sessionBootMs",
