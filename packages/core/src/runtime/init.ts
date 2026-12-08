@@ -40,6 +40,8 @@ import {
   watchMediaFetches,
 } from "./playbackHealth";
 import { noteTroubleTick, watchMediaErrors } from "./previewTrouble";
+import { noteSetupStart, noteTimingTick } from "./previewTiming";
+import { sourceFactsOfSrc } from "./mediaSourceLookup";
 import { hasFrozenPicture } from "./frozenPicture";
 import { createPreviewSeek } from "./previewSeek";
 import { createPausedVideoFrames, releasePausedVideoFrame } from "./pausedVideoFrames";
@@ -239,6 +241,7 @@ import { quantizeTimeToFrame } from "../inline-scripts/parityContract";
 import { createManualEditGestureWatch } from "./manualEditGestureWatch";
 import type {
   HeldSeek,
+  PreviewShape,
   RuntimeDeterministicAdapter,
   RuntimeJson,
   RuntimeSeekOptions,
@@ -583,6 +586,7 @@ function loadPreviewImagesIn(root: Element): void {
 }
 
 export function initSandboxRuntimeModular(): void {
+  noteSetupStart(performance.now());
   const state = createRuntimeState();
   let previewSeek: ReturnType<typeof createPreviewSeek> | undefined;
   const pausedFrames = createPausedVideoFrames();
@@ -4989,6 +4993,24 @@ export function initSandboxRuntimeModular(): void {
 
   // Preview only: scenes away from the playhead were parked at boot; the window mounts and retires them as it moves.
   let windowScenes = windowedScenes();
+  /** The project's size now: one reading for the preview's facts and its timing. */
+  function previewShape(): PreviewShape {
+    const media = Array.from(document.querySelectorAll<HTMLMediaElement>("video, audio"));
+    const sizes = new Map<string, number>();
+    for (const el of media) {
+      const src = unproxiedSrc(el);
+      const bytes = src === null ? undefined : sourceFactsOfSrc(src)?.bytes;
+      if (src !== null && bytes !== undefined) sizes.set(src, bytes);
+    }
+    return {
+      durationSeconds: clock.getDuration(),
+      scenes: windowScenes.length,
+      elements: (document.body ?? document.documentElement)?.querySelectorAll("*").length ?? 0,
+      media: media.length,
+      scripts: document.scripts.length,
+      mediaBytes: [...sizes.values()].reduce((sum, bytes) => sum + bytes, 0),
+    };
+  }
   const parkedNames = new Set(
     Array.from(document.querySelectorAll(`[${STUDIO_PREVIEW_PARKED_SCENE_ATTR}]`), (el) =>
       el.getAttribute(SCENE_PART_ATTR),
@@ -6605,6 +6627,18 @@ export function initSandboxRuntimeModular(): void {
           heldReason,
           soundElsewhere: (el) => webAudio.ownsElement(el) || claimedByParent(el),
         });
+        noteTimingTick({
+          nowMs,
+          filmTime: t,
+          playing,
+          hidden: document.visibilityState === "hidden",
+          timelineReady: state.capturedTimeline !== null && state.capturedTimeline !== undefined,
+          picturesShown: mediaClipsInWindow.every(
+            ({ el }) =>
+              el.tagName !== "VIDEO" || el.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA,
+          ),
+          shape: previewShape,
+        });
       }
       // During a paused Studio manual-edit drag, the draft writer owns the
       // gestured element's transform (e.g. gsap.set for x/y). Re-seeking the
@@ -7044,10 +7078,9 @@ export function initSandboxRuntimeModular(): void {
         source: "hf-preview",
         type: "preview-facts",
         facts: {
-          sceneCount: windowScenes.length,
-          mountedElementCount:
-            (document.body ?? document.documentElement)?.querySelectorAll("*").length ?? 0,
-          durationSeconds: clock.getDuration(),
+          sceneCount: previewShape().scenes,
+          mountedElementCount: previewShape().elements,
+          durationSeconds: previewShape().durationSeconds,
           videos: describeVideoSources(),
           lighterAt: lighterLevels(),
           copiesReady: copiesReady(),

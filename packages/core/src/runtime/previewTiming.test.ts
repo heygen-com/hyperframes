@@ -1,0 +1,134 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { postRuntimeMessage } from "./bridge";
+import {
+  noteSetupStart,
+  noteTimingTick,
+  PREVIEW_TIMING,
+  previewTiming,
+  resetPreviewTiming,
+  type TimingTick,
+} from "./previewTiming";
+import { resetPreviewTrouble } from "./previewTrouble";
+import type { PreviewShape } from "./types";
+
+vi.mock("./bridge", () => ({ postRuntimeMessage: vi.fn() }));
+
+const SHAPE: PreviewShape = {
+  durationSeconds: 30,
+  scenes: 3,
+  elements: 120,
+  media: 2,
+  scripts: 4,
+  mediaBytes: 5_000_000,
+};
+
+const tick = (over: Partial<TimingTick>): TimingTick => ({
+  nowMs: 0,
+  filmTime: 0,
+  playing: false,
+  hidden: false,
+  timelineReady: true,
+  picturesShown: true,
+  shape: () => SHAPE,
+  ...over,
+});
+
+/** Plays from film time `from` at wall `at` for `ms` in `stepMs` ticks; the film stands still when `still`. */
+function play(at: number, from: number, ms: number, { stepMs = 16, still = false } = {}) {
+  for (let t = 0; t <= ms; t += stepMs)
+    noteTimingTick(
+      tick({ nowMs: at + t, filmTime: still ? from : from + t / 1000, playing: true }),
+    );
+}
+
+beforeEach(() => {
+  resetPreviewTiming();
+  resetPreviewTrouble();
+  vi.useFakeTimers();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe("preview timing", () => {
+  it("marks setup, the timeline, the first frame shown and the first frame playing, each once", () => {
+    noteSetupStart(10);
+    noteSetupStart(99);
+    noteTimingTick(tick({ nowMs: 100, timelineReady: false }));
+    noteTimingTick(tick({ nowMs: 200, picturesShown: false }));
+    noteTimingTick(tick({ nowMs: 300 }));
+    noteTimingTick(tick({ nowMs: 400, playing: true }));
+    noteTimingTick(tick({ nowMs: 500, playing: true, filmTime: 0.1 }));
+    noteTimingTick(tick({ nowMs: 900, playing: true, filmTime: 0.5 }));
+    expect(previewTiming().load).toMatchObject({
+      setupStartMs: 10,
+      timelineMs: 200,
+      firstFrameMs: 300,
+      firstPlayingMs: 500,
+    });
+  });
+
+  it("counts played and wall time while playing, and frames over 50 ms as long, never a slept or hidden page", () => {
+    play(0, 0, 1000);
+    noteTimingTick(tick({ nowMs: 1080, filmTime: 1.08, playing: true }));
+    noteTimingTick(tick({ nowMs: 5000, filmTime: 5, playing: true }));
+    for (let t = 16; t <= 600; t += 16)
+      noteTimingTick(
+        tick({ nowMs: 5000 + t, filmTime: 5 + t / 1000, playing: true, hidden: true }),
+      );
+    const { playback } = previewTiming();
+    expect(playback.wallS).toBeCloseTo(1.1, 1);
+    expect(playback.playedS).toBeCloseTo(1.1, 1);
+    expect(playback.longFrames).toBe(1);
+  });
+
+  it("counts the playhead standing still for half a second or more while playing as a hold, with its time", () => {
+    play(0, 0, 200);
+    play(216, 0.2, PREVIEW_TIMING.holdAfterMs - 200, { still: true });
+    play(532, 0.21, 200);
+    expect(previewTiming().playback.holds).toBe(0);
+    play(748, 0.42, 800, { still: true });
+    play(1564, 0.43, 100);
+    expect(previewTiming().playback).toMatchObject({ holds: 1, heldS: 0.8 });
+  });
+
+  it("reads the requests and bytes fetched, and the time requests queued outside DNS and connecting", () => {
+    const entry = (over: Partial<PerformanceResourceTiming>) =>
+      ({
+        initiatorType: "script",
+        transferSize: 1000,
+        startTime: 0,
+        domainLookupStart: 0,
+        connectEnd: 0,
+        requestStart: 0,
+        ...over,
+      }) as PerformanceResourceTiming;
+    vi.spyOn(performance, "getEntriesByType").mockImplementation((type) =>
+      type === "resource"
+        ? [
+            entry({ startTime: 10, domainLookupStart: 12, connectEnd: 40, requestStart: 140 }),
+            entry({ initiatorType: "video", transferSize: 50_000, startTime: 0, requestStart: 20 }),
+            entry({ initiatorType: "audio", transferSize: 7_000, requestStart: 0 }),
+          ]
+        : [],
+    );
+    expect(previewTiming().load.fetch).toEqual({
+      requests: 3,
+      bytes: 58_000,
+      queuedMs: 122,
+    });
+  });
+
+  it("posts one preview-timing message a second while things change, with the project's shape and the trouble counts", () => {
+    noteTimingTick(tick({ nowMs: 100 }));
+    play(200, 0, 300);
+    expect(postRuntimeMessage).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(PREVIEW_TIMING.reportEveryMs);
+    expect(postRuntimeMessage).toHaveBeenCalledTimes(1);
+    const [message] = vi.mocked(postRuntimeMessage).mock.calls[0] as [any];
+    expect(message).toMatchObject({ source: "hf-preview", type: "preview-timing" });
+    expect(message.timing.shape).toEqual(SHAPE);
+    expect(message.timing.trouble).toMatchObject({ stuckMs: 0, blankMs: 0 });
+  });
+});
