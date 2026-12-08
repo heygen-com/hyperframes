@@ -21,6 +21,15 @@ interface SpeechRecognitionLike {
   onresult: ((event: SpeechRecognitionEventLike) => void) | null;
 }
 
+/** The speech engine takes one language. That language is the browser's, not a fixed English tag. */
+export function speechLanguage(languages: readonly string[], documentLang: string): string {
+  for (const tag of languages) {
+    const trimmed = tag.trim();
+    if (trimmed) return trimmed;
+  }
+  return documentLang.trim();
+}
+
 function recognitionCtor(): (new () => SpeechRecognitionLike) | null {
   const speech = window as typeof window & {
     SpeechRecognition?: new () => SpeechRecognitionLike;
@@ -51,7 +60,8 @@ export function useAgentSpeech(options: {
     const Ctor = recognitionCtor();
     if (!Ctor) return;
     const recognition = new Ctor();
-    recognition.lang = "en-US";
+    const lang = speechLanguage(navigator.languages, document.documentElement.lang);
+    if (lang) recognition.lang = lang;
     recognition.continuous = false;
     recognition.interimResults = true;
     recognition.onstart = () => {
