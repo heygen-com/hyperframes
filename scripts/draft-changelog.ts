@@ -1,7 +1,7 @@
 #!/usr/bin/env tsx
 
 import { execFileSync } from "child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
+import { mkdirSync, readFileSync, writeFileSync } from "fs";
 import { join } from "path";
 import { pathToFileURL } from "url";
 import {
@@ -177,8 +177,13 @@ export function withSectionInEntry(changelog: string, version: string, section: 
 function backfillRelease(base: Baseline) {
   const version = base.label.replace(/^v/, "");
   const notesPath = join(ROOT, "releases", `v${version}.md`);
-  if (!existsSync(notesPath)) return;
-  const notes = readFileSync(notesPath, "utf-8");
+  let notes: string;
+  try {
+    notes = readFileSync(notesPath, "utf-8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
   const late = lateCommits(base.ref, notes);
   if (late.length === 0) return;
   writeFileSync(
