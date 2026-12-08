@@ -95,7 +95,6 @@ export interface CaptureHdrStageInput {
   projectDir: string;
   compiledDir: string;
   framesDir: string;
-  /** Opaque PNGs of every frame, drawn for the frames with no transition instead of capturing them again. */
   precapturedFramesDir?: string;
   videoOnlyPath: string;
 

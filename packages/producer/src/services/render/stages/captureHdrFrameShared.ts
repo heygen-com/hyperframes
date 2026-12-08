@@ -283,7 +283,6 @@ export async function seekInjectAndQueryStacking(
   return timeHdrPhaseAsync(hdrPerf, stackingKey, () => queryElementStacking(page, nativeHdrIds));
 }
 
-/** Window frame `index` with no transition into `canvas`: from its precaptured PNG when there is one. */
 export async function drawNormalFrame(
   ctx: HdrCompositeContext,
   canvas: Buffer,
@@ -292,7 +291,6 @@ export async function drawNormalFrame(
   stacking: () => Promise<ElementStackingInfo[]>,
 ): Promise<void> {
   clearLayeredCanvas(canvas, alpha);
-  // The precaptured frames are opaque, so they stand in only for a canvas with no alpha plane.
   if (!alpha && drawPrecapturedFrame(ctx, frames.index, canvas)) return;
   const stackingInfo = await stacking();
   await timeHdrPhaseAsync(ctx.hdrPerf, "normalCompositeMs", () =>
