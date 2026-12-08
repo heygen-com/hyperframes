@@ -109,11 +109,12 @@ export function resolveDockerPlatform(
   return arch === "arm64" ? "linux/arm64" : "linux/amd64";
 }
 
-/** Engine settings with no CLI flag, passed through to the in-container engine as set on the host. */
+/** Engine env settings passed through to the in-container engine as set on the host; an explicit CLI flag still wins. */
 const FORWARDED_ENGINE_ENV = [
   "PRODUCER_RESTRICT_PAGE_NETWORK",
   "PRODUCER_NON_PUBLIC_CIDRS",
   "PRODUCER_VP9_DEADLINE",
+  "PRODUCER_VP9_CPU_USED",
 ];
 
 function forwardedEngineEnvArgs(env: Readonly<Record<string, string | undefined>>): string[] {
