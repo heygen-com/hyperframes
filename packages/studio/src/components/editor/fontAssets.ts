@@ -12,6 +12,17 @@ const FONT_EXT_RE = /\.(eot|otf|ttc|ttf|woff2?)$/i;
 const FONT_STYLE_SUFFIX_RE =
   /\s+(thin|extralight|extra light|light|regular|roman|medium|semibold|semi bold|bold|extrabold|extra bold|black|italic|oblique|variable)$/i;
 
+export function primaryFontFamilyToken(value: string): string {
+  const first = value.trimStart().match(/^(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:\\.|[^,\\])+)/);
+  return first?.[0].trim() ?? "";
+}
+
+export function primaryFontFamilyValue(value: string): string {
+  return primaryFontFamilyToken(value)
+    .replace(/^(["'])(.*)\1$/, "$2")
+    .replace(/\\(["'\\,])/g, "$1");
+}
+
 export function fontFamilyFromAssetPath(path: string): string {
   const fileName = decodeURIComponent(path.split(/[\\/]/).pop() ?? path).replace(FONT_EXT_RE, "");
   let family = fileName

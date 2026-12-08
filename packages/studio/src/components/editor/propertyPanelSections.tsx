@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { Plus, Type } from "../../icons/SystemIcons";
 import { isTextEditableSelection, type DomEditSelection } from "./domEditing";
-import type { ImportedFontAsset } from "./fontAssets";
+import { primaryFontFamilyToken, type ImportedFontAsset } from "./fontAssets";
 import { FIELD, LABEL, normalizeTextMetricValue, RESPONSIVE_GRID } from "./propertyPanelHelpers";
 import { MetricField, Section, SelectField } from "./propertyPanelPrimitives";
 import { ColorField } from "./propertyPanelColor";
@@ -51,11 +51,11 @@ export const WEIGHT_LABELS: Record<string, string> = {
 export function detectAvailableWeights(fontFamily: string): string[] {
   const fonts = document.fonts;
   if (!fonts) return ALL_WEIGHTS;
-  const family = fontFamily.split(",")[0]?.trim().replace(/['"]/g, "");
+  const family = primaryFontFamilyToken(fontFamily);
   if (!family) return ALL_WEIGHTS;
   const available: string[] = [];
   for (const w of ALL_WEIGHTS) {
-    if (fonts.check(`${w} 16px "${family}"`)) available.push(w);
+    if (fonts.check(`${w} 16px ${family}`)) available.push(w);
   }
   return available.length > 0 ? available : ALL_WEIGHTS;
 }
