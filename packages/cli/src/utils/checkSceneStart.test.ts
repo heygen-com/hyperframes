@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   SCENE_START_WINDOW_MS,
+  CHECK_RUNTIME_SOURCE,
   SLOW_SCENE_START_MS,
   slowSceneStartMessage,
   slowSceneStarts,
@@ -11,9 +12,9 @@ import {
 
 const PAGE = "http://127.0.0.1:4000/";
 const scenes = [
-  { id: "intro", start: 0, end: 3 },
-  { id: "middle", start: 3, end: 6 },
-  { id: "outro", start: 6, end: 9 },
+  { id: "intro", label: "intro", start: 0, end: 3 },
+  { id: "middle", label: "middle", start: 3, end: 6 },
+  { id: "outro", label: "outro", start: 6, end: 9 },
 ];
 const own = (
   start: number,
@@ -34,6 +35,7 @@ const page = (over: Partial<PageSceneStarts>): PageSceneStarts => ({
   scenes,
   renderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M4 Pro)",
   usesWebgl: true,
+  readyAt: 0,
   ...over,
 });
 
@@ -68,10 +70,55 @@ describe("slowSceneStarts", () => {
     const slow = slowSceneStarts([
       page({
         seeks: [{ time: 4, at: 0 }],
-        scripts: [own(10, 900, `${PAGE}runtime.js`), own(20, 900, "pptr:evaluate;seek")],
+        scripts: [
+          own(10, 900, `${PAGE}${CHECK_RUNTIME_SOURCE}`),
+          own(20, 900, "pptr:evaluate;seek"),
+        ],
       }),
     ]);
     expect(slow).toEqual([]);
+  });
+
+  it("counts nothing before the page was ready, so setup built at load and registered with buildReady stays quiet", () => {
+    const loadTime = page({
+      seeks: [
+        { time: 0, at: 50 },
+        { time: 0, at: 1100 },
+      ],
+      scripts: [own(60, 900, PAGE, "buildOnce")],
+      readyAt: 1000,
+    });
+    expect(slowSceneStarts([loadTime])).toEqual([]);
+    expect(slowSceneStarts([{ ...loadTime, readyAt: null }])).toEqual([]);
+  });
+
+  it("charges a scene for a script its seek landed inside, as Chrome files a listener's work under the task that seeked", () => {
+    const [slow] = slowSceneStarts([
+      page({ seeks: [{ time: 4, at: 77 }], scripts: [own(64.5, 600, PAGE, "")] }),
+    ]);
+    expect(slow).toMatchObject({ scene: { id: "middle" }, ownMs: 600 });
+  });
+
+  it("keeps two scenes with one label apart and names them by the label", () => {
+    const twins = [
+      { id: "s1", label: "Chart", start: 0, end: 3 },
+      { id: "s2", label: "Chart", start: 3, end: 6 },
+    ];
+    const slow = slowSceneStarts([
+      page({
+        scenes: twins,
+        seeks: [
+          { time: 1, at: 0 },
+          { time: 4, at: 3000 },
+        ],
+        scripts: [own(10, 400), own(3010, 500)],
+      }),
+    ]);
+    expect(slow.map((s) => [s.scene.id, s.ownMs])).toEqual([
+      ["s1", 400],
+      ["s2", 500],
+    ]);
+    expect(slowSceneStartMessage(slow[0]!).message).toContain('Scene "Chart"');
   });
 
   it("reads only a scene's first seek: coming back to a built scene costs nothing new", () => {
@@ -90,8 +137,8 @@ describe("slowSceneStarts", () => {
 
   it("gives an overlap's cost to the scene starting at that seek, not the one already playing", () => {
     const overlapping = [
-      { id: "opening", start: 0, end: 6 },
-      { id: "chart", start: 4, end: 30 },
+      { id: "opening", label: "opening", start: 0, end: 6 },
+      { id: "chart", label: "chart", start: 4, end: 30 },
     ];
     const slow = slowSceneStarts([
       page({ scenes: overlapping, seeks: [{ time: 5, at: 0 }], scripts: [own(10, 800)] }),

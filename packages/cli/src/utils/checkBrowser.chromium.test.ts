@@ -4,7 +4,13 @@ import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { measuredInMotion, readContrastMotion } from "./contrastMotion.js";
 import { collectSeekClock, createPageDriver } from "./checkBrowser.js";
-import { bufferLongFramesInPage, type PageSceneStarts } from "./checkSceneStart.js";
+import {
+  bufferLongFramesInPage,
+  markSceneStartsReadyInPage,
+  slowSceneStarts,
+  withNamedRuntime,
+  type PageSceneStarts,
+} from "./checkSceneStart.js";
 
 const executablePath = process.env.PUPPETEER_EXECUTABLE_PATH;
 
@@ -211,6 +217,58 @@ describe.runIf(executablePath)("bufferLongFramesInPage in Chromium", () => {
     const boot = read.scripts.find((script) => script.ms >= 200);
     expect(boot?.name).toBe("bootScene");
     expect(boot?.start).toBeGreaterThanOrEqual(read.seeks[0]?.at ?? Infinity);
+    await page.close();
+  });
+
+  it("blames only a scene's own start: not setup built at load, not the runtime's work after a seek", async () => {
+    const page = await browser.newPage();
+    await page.evaluateOnNewDocument(bufferLongFramesInPage, 100);
+    const busy = "const until = performance.now() + 400; while (performance.now() < until);";
+    const runtime = `<script data-hyperframes-preview-runtime="1">
+      addEventListener("hf-seek", () => setTimeout(function mountScene() { ${busy} }));
+      setTimeout(() => dispatchEvent(new CustomEvent("hf-seek", { detail: { time: 0 } })));
+    </script>`;
+    const composition = `<script>
+      setTimeout(function buildOnce() { ${busy} });
+      addEventListener("hf-seek", (e) => {
+        if (e.detail.time >= 3) setTimeout(function bootChart() { ${busy} });
+      });
+    </script>`;
+    await page.goto(
+      `data:text/html,${encodeURIComponent(withNamedRuntime(runtime + composition))}`,
+    );
+    const until = (name: string) =>
+      page.waitForFunction(
+        (n) =>
+          (Reflect.get(window, "__hfSceneStarts") as PageSceneStarts).scripts.some(
+            (script) => script.name === n,
+          ),
+        {},
+        name,
+      );
+    await until("buildOnce");
+    await page.evaluate(markSceneStartsReadyInPage);
+    await page.evaluate(() => dispatchEvent(new CustomEvent("hf-seek", { detail: { time: 1 } })));
+    await page.evaluate(() => dispatchEvent(new CustomEvent("hf-seek", { detail: { time: 4 } })));
+    await until("bootChart");
+    const read = (await page.evaluate(() => Reflect.get(window, "__hfSceneStarts"))) as Pick<
+      PageSceneStarts,
+      "seeks" | "scripts" | "usesWebgl" | "readyAt"
+    >;
+    const slow = slowSceneStarts([
+      {
+        ...read,
+        pageUrl: page.url(),
+        renderer: "",
+        scenes: [
+          { id: "a", label: "a", start: 0, end: 3 },
+          { id: "b", label: "b", start: 3, end: 6 },
+        ],
+      },
+    ]);
+    expect(slow.map((s) => [s.scene.id, s.heaviest])).toEqual([
+      ["b", "its inline script (bootChart)"],
+    ]);
     await page.close();
   });
 });

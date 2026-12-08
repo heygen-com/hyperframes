@@ -1,3 +1,5 @@
+import { RUNTIME_BOOTSTRAP_ATTR } from "@hyperframes/core/compiler/html-document";
+
 /**
  * Main-thread time a scene's own scripts may take when a seek first enters it. Past it a preview stalls visibly at
  * that scene's start: 300 ms is about the longest a viewer waits on a frozen picture before it reads as stuck.
@@ -6,6 +8,8 @@ export const SLOW_SCENE_START_MS = 300;
 /** How long after a scene's first seek its scripts count as its start; later work is drawing the check asked for. */
 export const SCENE_START_WINDOW_MS = 2000;
 export const LONG_FRAME_BUFFER = 4000;
+/** The name the check page gives its inlined runtime, so its work is never charged to a scene. */
+export const CHECK_RUNTIME_SOURCE = "hyperframe.runtime.js";
 const SOFTWARE_GRAPHICS = /swiftshader|llvmpipe|softpipe|software/i;
 
 export interface FrameScript {
@@ -21,6 +25,7 @@ export interface PageSeek {
 }
 export interface SceneWindow {
   id: string;
+  label: string;
   start: number;
   end: number;
 }
@@ -32,11 +37,20 @@ export interface PageSceneStarts {
   renderer: string;
   /** The composition asked for a WebGL context: its scene starts then depend on the GPU. */
   usesWebgl: boolean;
+  /** When the check began seeking, past load and buildReady; null when it never did. */
+  readyAt: number | null;
 }
 export interface SlowSceneStart {
   scene: SceneWindow;
   ownMs: number;
   heaviest: string;
+}
+
+const INLINE_RUNTIME = new RegExp(`(<script ${RUNTIME_BOOTSTRAP_ATTR}="1">[\\s\\S]*?)(</script>)`);
+
+/** Names the inlined runtime, so Chrome never files its work under the page's own inline scripts. */
+export function withNamedRuntime(html: string): string {
+  return html.replace(INLINE_RUNTIME, `$1\n//# sourceURL=${CHECK_RUNTIME_SOURCE}\n$2`);
 }
 
 /** In the page, before it loads: every seek the runtime announces, and every script of every long animation frame. */
@@ -50,7 +64,7 @@ export function bufferLongFramesInPage(max: number): void {
   };
   const seeks: PageSeek[] = [];
   const scripts: FrameScript[] = [];
-  const read = { seeks, scripts, usesWebgl: false };
+  const read = { seeks, scripts, usesWebgl: false, readyAt: null };
   Object.assign(window, { __hfSceneStarts: read });
   const getContext = HTMLCanvasElement.prototype.getContext;
   HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, ...args: unknown[]) {
@@ -82,13 +96,19 @@ export function bufferLongFramesInPage(max: number): void {
   }
 }
 
+/** In the page, once it is ready: scene starts count from here. */
+export function markSceneStartsReadyInPage(): void {
+  const read = Reflect.get(window, "__hfSceneStarts") as { readyAt: number | null } | undefined;
+  if (read) read.readyAt ??= performance.now();
+}
+
 /** In the page: the scenes the runtime lists in its clip manifest, by their placed timing. */
 export function sceneWindowsInPage(): SceneWindow[] {
   type Scene = { id: string; label?: string; start: number; duration: number };
   const manifest = Reflect.get(window, "__clipManifest") as { scenes?: Scene[] } | undefined;
   return (manifest?.scenes ?? []).flatMap(({ id, label, start, duration }) =>
     Number.isFinite(start) && Number.isFinite(duration) && duration > 0
-      ? [{ id: label || id, start, end: start + duration }]
+      ? [{ id, label: label || id, start, end: start + duration }]
       : [],
   );
 }
@@ -110,7 +130,7 @@ function isOwnScript(script: FrameScript, pageUrl: string): boolean {
   if (!script.url) return true;
   try {
     const url = new URL(script.url, pageUrl);
-    return !(url.origin === new URL(pageUrl).origin && url.pathname === "/runtime.js");
+    return !url.pathname.endsWith(`/${CHECK_RUNTIME_SOURCE}`);
   } catch {
     return true;
   }
@@ -122,8 +142,8 @@ function scriptLabel(script: FrameScript, pageUrl: string): string {
     : "its inline script";
   try {
     const url = new URL(script.url, pageUrl);
-    if (script.url && url.href !== new URL(pageUrl).href)
-      where = decodeURIComponent(url.pathname.split("/").pop() || url.host);
+    const file = decodeURIComponent(url.pathname.split("/").pop() || url.host);
+    if (script.url && url.href !== new URL(pageUrl).href && file) where = file;
   } catch {
     where = script.url;
   }
@@ -151,11 +171,12 @@ function seekBefore(seeks: PageSeek[], at: number): number {
   return index;
 }
 
-/** On one page: each scene a seek first entered, and its own scripts' time, by script, in its start window. */
+/** On one page, once ready: each scene a seek first entered, and its scripts' time up to its start window's end. */
 function sceneStartCosts(
   page: PageSceneStarts,
 ): Array<{ scene: SceneWindow; tally: Map<string, number> }> {
-  const seeks = [...page.seeks].sort((a, b) => a.at - b.at);
+  const readyAt = page.readyAt ?? Infinity;
+  const seeks = page.seeks.filter((seek) => seek.at >= readyAt).sort((a, b) => a.at - b.at);
   const entered = new Set<string>();
   const costs = seeks.map((seek) => ({
     scene: enteredScene(page.scenes, entered, seek.time),
@@ -163,7 +184,7 @@ function sceneStartCosts(
     tally: new Map<string, number>(),
   }));
   for (const script of page.scripts) {
-    const cost = costs[seekBefore(seeks, script.start)];
+    const cost = costs[seekBefore(seeks, script.start + script.ms)];
     if (!cost?.scene || script.start >= cost.until || !isOwnScript(script, page.pageUrl)) continue;
     const label = scriptLabel(script, page.pageUrl);
     cost.tally.set(label, (cost.tally.get(label) ?? 0) + script.ms);
@@ -190,7 +211,7 @@ export function slowSceneStarts(pages: PageSceneStarts[]): SlowSceneStart[] {
 export function slowSceneStartMessage(slow: SlowSceneStart): { message: string; fixHint: string } {
   const seconds = (slow.ownMs / 1000).toFixed(1);
   return {
-    message: `Scene "${slow.scene.id}" blocks the page for ${seconds} s when it starts, mostly in ${slow.heaviest}, so the preview freezes there.`,
+    message: `Scene "${slow.scene.label}" blocks the page for ${seconds} s when it starts, mostly in ${slow.heaviest}, so the preview freezes there.`,
     fixHint:
       "Do heavy setup (3D scenes, shader compiles, textures, simulations) once at load, register it with window.__hf.buildReady, and reuse it when the scene starts.",
   };

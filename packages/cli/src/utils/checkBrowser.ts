@@ -118,11 +118,13 @@ import type { ProjectDir } from "./project.js";
 import {
   bufferLongFramesInPage,
   LONG_FRAME_BUFFER,
+  markSceneStartsReadyInPage,
   rendererInPage,
   sceneWindowsInPage,
   unvisitedSceneStarts,
   slowSceneStartMessage,
   slowSceneStarts,
+  withNamedRuntime,
   type PageSceneStarts,
 } from "./checkSceneStart.js";
 
@@ -433,7 +435,7 @@ function proxyFailedDraft(message: string): RuntimeDraft {
 
 async function loadCheckHtmlWithDeferredMedia(dir: string): Promise<string> {
   const { bundleWithLocalizedFonts } = await import("./bundleWithLocalizedFonts.js");
-  return withCapturePreviewMark(await bundleWithLocalizedFonts(dir));
+  return withCapturePreviewMark(withNamedRuntime(await bundleWithLocalizedFonts(dir)));
 }
 
 function withCapturePreviewMark(html: string): string {
@@ -1221,7 +1223,10 @@ export function createPageDriver(
 ): CheckAuditDriver {
   const framesDiffer = createFrameComparer();
   return failWhenPageDies(page, {
-    initialize: (contrast) => injectAuditScripts(page, contrast),
+    initialize: async (contrast) => {
+      await page.evaluate(markSceneStartsReadyInPage);
+      return injectAuditScripts(page, contrast);
+    },
     markSamples: (phase) => {
       if (!sampleLog) return;
       if (phase === "drop") sampleLog.start = sampleLog.end = Number.POSITIVE_INFINITY;
@@ -1269,7 +1274,7 @@ export function createPageDriver(
           () =>
             Reflect.get(window, "__hfSceneStarts") as Pick<
               PageSceneStarts,
-              "seeks" | "scripts" | "usesWebgl"
+              "seeks" | "scripts" | "usesWebgl" | "readyAt"
             >,
         );
       const scenes = await page.evaluate(sceneWindowsInPage);
