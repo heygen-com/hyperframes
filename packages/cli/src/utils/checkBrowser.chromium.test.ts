@@ -228,8 +228,9 @@ describe.runIf(executablePath)("bufferLongFramesInPage in Chromium", () => {
       addEventListener("hf-seek", () => setTimeout(function mountScene() { ${busy} }));
       setTimeout(() => dispatchEvent(new CustomEvent("hf-seek", { detail: { time: 0 } })));
     </script>`;
+    // Chrome can leave out a long frame that runs before the page's first frame, so setup starts after it.
     const composition = `<script>
-      setTimeout(function buildOnce() { ${busy} });
+      requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(function buildOnce() { ${busy} })));
       addEventListener("hf-seek", (e) => {
         if (e.detail.time >= 3) setTimeout(function bootChart() { ${busy} });
       });
