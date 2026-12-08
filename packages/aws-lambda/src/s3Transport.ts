@@ -24,6 +24,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   renameSync,
   type ReadStream,
@@ -185,6 +186,7 @@ export async function uploadFileToS3(
   localPath: string,
   uri: string,
   contentType?: string,
+  { createOnly = false }: { createOnly?: boolean } = {},
 ): Promise<void> {
   if (!existsSync(localPath)) {
     throw new Error(`[s3Transport] upload source missing: ${localPath}`);
@@ -192,11 +194,8 @@ export async function uploadFileToS3(
   const { bucket, key } = parseS3Uri(uri);
   const size = statSync(localPath).size;
   if (size > limits.singlePut) {
-    await uploadFileInParts(client, localPath, size, {
-      Bucket: bucket,
-      Key: key,
-      ContentType: contentType,
-    });
+    const create = { Bucket: bucket, Key: key, ContentType: contentType };
+    await uploadFileInParts(client, localPath, size, create, undefined, createOnly);
     return;
   }
   await sendFileBody(localPath, undefined, (body) =>
@@ -207,6 +206,7 @@ export async function uploadFileToS3(
         Body: body,
         ContentType: contentType,
         ContentLength: size,
+        IfNoneMatch: createOnly ? "*" : undefined,
       }),
     ),
   );
@@ -337,6 +337,7 @@ async function uploadFileInParts(
   size: number,
   create: CreateMultipartUploadCommandInput & { Bucket: string; Key: string },
   expectedSha256?: string,
+  createOnly = false,
 ): Promise<void> {
   const partBytes = Math.max(limits.minPart, Math.ceil(size / MAX_PARTS));
   const sendParts = async (target: MultipartTarget): Promise<CompletedPart[]> => {
@@ -382,7 +383,7 @@ async function uploadFileInParts(
       ChecksumAlgorithm: "SHA256",
     },
     sendParts,
-    { ifNoneMatch: expectedSha256 ? "*" : undefined, objectSize: size },
+    { ifNoneMatch: expectedSha256 || createOnly ? "*" : undefined, objectSize: size },
   );
 }
 
@@ -432,7 +433,11 @@ async function sendFileBody<T>(
   send: (body: ReadStream) => Promise<T>,
 ): Promise<T> {
   for (let attempt = 1; ; attempt++) {
-    const body = createReadStream(path, range && { start: range.start, end: range.end - 1 });
+    const openedBeforeSend = openSync(path, "r");
+    const body = createReadStream(path, {
+      fd: openedBeforeSend,
+      ...(range && { start: range.start, end: range.end - 1 }),
+    });
     try {
       return await send(body);
     } catch (error) {
@@ -662,7 +667,7 @@ export function isS3NotFound(error: unknown): boolean {
   );
 }
 
-function isS3PreconditionFailed(error: unknown): boolean {
+export function isS3PreconditionFailed(error: unknown): boolean {
   if (!isRecord(error)) return false;
   const metadata = isRecord(error.$metadata) ? error.$metadata : undefined;
   return error.name === "PreconditionFailed" || metadata?.httpStatusCode === 412;
