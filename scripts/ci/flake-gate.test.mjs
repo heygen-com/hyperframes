@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { cpus } from "node:os";
 import test from "node:test";
 import {
   addsRetry,
+  burnerCount,
   command,
   runnerFor,
   runsFor,
@@ -68,3 +71,27 @@ test("reruns a producer file in its own lane, with the engine's pinned headless 
     undefined,
   );
 });
+
+const hasTaskset = process.platform === "linux" && spawnSync("taskset", ["-V"]).status === 0;
+
+test(
+  "starts one burner per CPU the process may use, not per host CPU",
+  { skip: !hasTaskset },
+  (t) => {
+    t.diagnostic(`host CPUs ${cpus().length}, burners ${burnerCount()}`);
+    const gate = new URL("./flake-gate.mjs", import.meta.url).href;
+    const run = spawnSync(
+      "taskset",
+      [
+        "-c",
+        "0",
+        process.execPath,
+        "-e",
+        `import(${JSON.stringify(gate)}).then((m) => console.log(m.burnerCount()))`,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(run.stderr, "");
+    assert.equal(run.stdout.trim(), "1");
+  },
+);

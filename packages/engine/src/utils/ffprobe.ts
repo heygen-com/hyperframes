@@ -10,7 +10,9 @@ import { fileURLToPath } from "node:url";
 import { parseSampleAspectRatio, redactTelemetryString, streamRotation } from "@hyperframes/core";
 import {
   alphaDecoderFor,
-  pixelFormatHasAlpha,
+  DECODED_PIX_FMT_ARGS,
+  decodedFrameHasAlpha,
+  decodeFirstFrameArgs,
   videoStreamHasAlpha,
 } from "@hyperframes/parsers/media-alpha";
 import {
@@ -967,10 +969,7 @@ export function displaySize(
 
 export { parseSampleAspectRatio };
 
-/**
- * Whether the first frame decoded with `decoder` (alpha-aware) has an alpha pixel format; undefined on any
- * failure. ffprobe cannot pick a decoder, so ffmpeg writes the frame as rawvideo, which keeps its pix_fmt.
- */
+/** Whether the first frame decoded with `decoder` (alpha-aware) has an alpha plane; undefined on any failure. */
 export async function probeDecodedAlphaPlane(
   filePath: string,
   decoder: string,
@@ -980,38 +979,10 @@ export async function probeDecodedAlphaPlane(
   try {
     probeDir = mkdtempSync(join(tmpdir(), "hf-decoded-alpha-"));
     const framePath = join(probeDir, "frame.nut");
-    const decoded = await runFfmpeg(
-      [
-        "-v",
-        "error",
-        ...urlInputArgs(filePath),
-        "-c:v",
-        decoder,
-        "-i",
-        filePath,
-        "-frames:v",
-        "1",
-        "-vf",
-        "scale=8:8",
-        "-c:v",
-        "rawvideo",
-        "-f",
-        "nut",
-        framePath,
-      ],
-      { timeout: 30_000, signal },
-    );
+    const args = decodeFirstFrameArgs(filePath, decoder, framePath, urlInputArgs(filePath));
+    const decoded = await runFfmpeg(args, { timeout: 30_000, signal });
     if (!decoded.success) return undefined;
-    const stdout = await runFfprobe(framePath, [
-      "-select_streams",
-      "v:0",
-      "-show_entries",
-      "stream=pix_fmt",
-      "-of",
-      "json",
-    ]);
-    const pixFmt = (JSON.parse(stdout) as FFProbeOutput).streams?.[0]?.pix_fmt;
-    return pixFmt ? pixelFormatHasAlpha(pixFmt) : undefined;
+    return decodedFrameHasAlpha(await runFfprobe(framePath, [...DECODED_PIX_FMT_ARGS]));
   } catch {
     return undefined;
   } finally {

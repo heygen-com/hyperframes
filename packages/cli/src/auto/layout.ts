@@ -25,7 +25,10 @@ import {
   styleFaces,
 } from "./captions.js";
 import { type Clip, clipReadArgs, cutOf, exec, keptCutout, ownStills, span } from "./clip.js";
-import { compose } from "./compose.js";
+import { type ComposeClip, compose } from "./compose.js";
+import { HtmlReadUnlikeBrowserError } from "@hyperframes/parsers/linkedom";
+import { reachAdded } from "./editReach.js";
+import { Refused } from "./refused.js";
 import { defaultsOf } from "./defaults.js";
 import { livePage } from "./fit.js";
 import { ownFonts } from "./layoutCode.js";
@@ -37,7 +40,7 @@ import { CAPTIONS_SHOWN } from "./captionsShown.js";
 import { editedPage } from "./editFit.js";
 import { PAGE_LEFT } from "./pageText.js";
 import { saidOff, saidShown, wordsOnScreen } from "./saidShown.js";
-import { OWN_STILLS } from "./library.js";
+import { type Effect, OWN_STILLS } from "./library.js";
 import { measured, ride } from "./motion.js";
 import type { Placed } from "./plan.js";
 import { MATTE, told } from "./placements.js";
@@ -128,6 +131,41 @@ export function ownCaptionsOff(params: JsonObject, template: string): JsonObject
 }
 
 // fallow-ignore-next-line complexity
+const composeClip = (p: Placed, clip: Clip) => ({
+  path: "clip.mp4",
+  seconds: round(p.end - p.start),
+  width: clip.width,
+  height: clip.height,
+  sourceIn: p.start,
+  ...(p.effect.slots.includes("main_matte") ? { matte: MATTE } : {}),
+});
+
+export function savedPage(
+  made: string,
+  effect: Effect,
+  clip: ComposeClip,
+  finish: (html: string) => string | null,
+): string {
+  const write = (html: string) => {
+    try {
+      return finish(html);
+    } catch (err) {
+      if (!(err instanceof HtmlReadUnlikeBrowserError)) throw err;
+      throw new Refused(`the saved page cannot be written as a browser reads it: ${err.message}`);
+    }
+  };
+  const page = write(made);
+  const ownPage = write(compose(effect, clip).html);
+  if (!page || !ownPage)
+    throw new Error(`${effect.id}'s page is not the shape a live composition takes`);
+  const added = reachAdded(ownPage, page);
+  if (added)
+    throw new Refused(
+      `the saved page would add ${added}, which the effect's own page does not have. Change only what it shows: words, numbers, colours, sizes, times and inline SVG.`,
+    );
+  return page;
+}
+
 async function composed(
   p: Placed,
   clip: Clip,
@@ -194,19 +232,7 @@ async function composed(
     params = fromMatte;
     followed = [...followed, ...said];
   }
-  const made = compose(
-    effect,
-    {
-      path: "clip.mp4",
-      seconds: round(p.end - p.start),
-      width: clip.width,
-      height: clip.height,
-      sourceIn: p.start,
-      ...(effect.slots.includes("main_matte") ? { matte: MATTE } : {}),
-    },
-    p.slots,
-    params,
-  );
+  const made = compose(effect, composeClip(p, clip), p.slots, params);
   await writeOver(join(folder, "index.html"), made.html);
   // The model edited the page's own words: what compose says of words left to set is the form's, not this page's.
   const notes = told(effect, made.notes).filter(
@@ -243,19 +269,20 @@ export async function madeLive(p: Placed, work: Work): Promise<Live> {
   const names = (await readdir(at, { withFileTypes: true }))
     .filter((one) => one.name !== "index.html")
     .map((one) => (one.isDirectory() ? `${one.name}/` : one.name));
-  const page = livePage(
-    withRules(
-      withBrandFaces(
-        await readFile(join(at, "index.html"), "utf8"),
-        [work.brand ? brandFaces(work.brand) : "", ownFaces].filter(Boolean).join("\n"),
+  const faces = [work.brand ? brandFaces(work.brand) : "", ownFaces].filter(Boolean).join("\n");
+  const rules = keptLayout(work).styled[p.id] ?? [];
+  const page = savedPage(
+    await readFile(join(at, "index.html"), "utf8"),
+    p.effect,
+    composeClip(p, clip),
+    (html) =>
+      livePage(
+        withRules(withBrandFaces(html, faces), rules),
+        `auto-${p.id}`,
+        `${FOLDER}/${p.id}`,
+        names,
       ),
-      keptLayout(work).styled[p.id] ?? [],
-    ),
-    `auto-${p.id}`,
-    `${FOLDER}/${p.id}`,
-    names,
   );
-  if (!page) throw new Error(`${p.effect.id}'s page is not the shape a live composition takes`);
   const project = work.state.project;
   const folder = join(folderIn(project, join(project, FOLDER)), p.id);
   await rm(folder, { recursive: true, force: true });
