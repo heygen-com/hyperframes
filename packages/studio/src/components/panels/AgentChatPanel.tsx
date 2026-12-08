@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useStudioShellContext } from "../../contexts/StudioContext";
+import { Settings } from "../../icons/SystemIcons";
 import { studioApiFetch } from "../../utils/studioApiFetch";
+import { Popover } from "../ui/Popover";
 import { readStudioToolSurface, subscribeStudioToolSurface } from "../../webmcp/studioToolSurface";
 import { createAgentFileClient } from "./agentFiles";
 import { runAgentTurn, type AgentChatMessage, type AgentToolSpec } from "./agentChatLoop";
@@ -395,21 +397,46 @@ export function AgentChatPanel({ reloadPreview }: { reloadPreview: () => void })
   const chat = useAgentConversation(reloadPreview);
   return (
     <div className="flex h-full flex-col gap-2 overflow-hidden p-3 text-[11px] text-neutral-300">
-      <p className="text-neutral-500">
-        Edits this project. The browser agent keeps the same studio tools.
-      </p>
-      <AgentSettingsForm
-        settings={settingsApi.settings}
-        models={settingsApi.models}
-        apiKey={settingsApi.apiKey}
-        error={settingsApi.settingsError}
-        onProvider={(provider) => settingsApi.setSettings((current) => ({ ...current, provider }))}
-        onBaseUrl={(baseUrl) => settingsApi.setSettings((current) => ({ ...current, baseUrl }))}
-        onModel={(model) => settingsApi.setSettings((current) => ({ ...current, model }))}
-        onApiKey={settingsApi.setApiKey}
-        onSave={() => void settingsApi.saveSettings()}
-        onLoadModels={() => void settingsApi.loadModels()}
-      />
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex min-w-0 flex-col gap-1">
+          <p className="text-neutral-500">
+            Edits this project. The browser agent keeps the same studio tools.
+          </p>
+          {settingsApi.settings.hasKey ? null : (
+            <p className="text-neutral-500">Open settings to add an API key.</p>
+          )}
+        </div>
+        <Popover
+          side="bottom"
+          align="end"
+          aria-label="Agent settings"
+          className="w-64"
+          trigger={
+            <button
+              type="button"
+              className="rounded p-1 hover:bg-white/10"
+              aria-label="Agent settings"
+            >
+              <Settings size={14} />
+            </button>
+          }
+        >
+          <AgentSettingsForm
+            settings={settingsApi.settings}
+            models={settingsApi.models}
+            apiKey={settingsApi.apiKey}
+            error={settingsApi.settingsError}
+            onProvider={(provider) =>
+              settingsApi.setSettings((current) => ({ ...current, provider }))
+            }
+            onBaseUrl={(baseUrl) => settingsApi.setSettings((current) => ({ ...current, baseUrl }))}
+            onModel={(model) => settingsApi.setSettings((current) => ({ ...current, model }))}
+            onApiKey={settingsApi.setApiKey}
+            onSave={() => void settingsApi.saveSettings()}
+            onLoadModels={() => void settingsApi.loadModels()}
+          />
+        </Popover>
+      </div>
       <AgentTranscript lines={chat.lines} />
       <form
         className="flex gap-2"
