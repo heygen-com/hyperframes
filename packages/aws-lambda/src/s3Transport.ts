@@ -433,10 +433,9 @@ async function sendFileBody<T>(
   send: (body: ReadStream) => Promise<T>,
 ): Promise<T> {
   for (let attempt = 1; ; attempt++) {
-    // Opened before the send, so a send refused unread leaves no pending open to fail once the file is gone.
-    const fd = openSync(path, "r");
+    const openedBeforeSend = openSync(path, "r");
     const body = createReadStream(path, {
-      fd,
+      fd: openedBeforeSend,
       ...(range && { start: range.start, end: range.end - 1 }),
     });
     try {
