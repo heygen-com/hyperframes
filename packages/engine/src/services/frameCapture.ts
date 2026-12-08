@@ -25,6 +25,7 @@ import { join } from "path";
 import { beginFrameRunsOn } from "./beginFramePlatform.js";
 import {
   COMPOSITION_SOURCE_URL,
+  HF_HELD_POSTER_ATTR,
   MEDIA_RENDER_ID_ATTR,
   quantizeSeekTime,
   quantizeTimeToFrame,
@@ -3149,7 +3150,7 @@ export async function applyVideoMetadataHints(
 
   // fallow-ignore-next-line complexity
   await page.evaluate(
-    async (metadataHints: CaptureVideoMetadataHint[]) => {
+    async (metadataHints: CaptureVideoMetadataHint[], heldPosterAttr: string) => {
       const posters = new Set<string>();
       for (const hint of metadataHints) {
         if (
@@ -3164,7 +3165,10 @@ export async function applyVideoMetadataHints(
 
         const video = (window.__hfMediaEl?.(hint.id) ??
           document.getElementById(hint.id)) as HTMLVideoElement | null;
-        if (!video || video.hasAttribute("poster")) continue;
+        if (!video) continue;
+        const authored = video.getAttribute("poster");
+        if (authored !== null && !video.hasAttribute(heldPosterAttr))
+          video.setAttribute(heldPosterAttr, authored);
 
         const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${hint.width}" height="${hint.height}"/>`;
         const intrinsicSizePoster = `data:image/svg+xml,${encodeURIComponent(svg)}`;
@@ -3180,6 +3184,7 @@ export async function applyVideoMetadataHints(
       );
     },
     [...hints],
+    HF_HELD_POSTER_ATTR,
   );
 }
 
