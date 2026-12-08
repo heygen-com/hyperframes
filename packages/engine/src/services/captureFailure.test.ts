@@ -140,6 +140,6 @@ describe("classifyCaptureFailure page errors", () => {
 
 describe("a page whose script never returns", () => {
   it("is the composition's failure, not the browser's", () => {
-    expect(classifyCaptureFailure(new PageScriptBusyError(90_000)).kind).toBe("authoring");
+    expect(classifyCaptureFailure(new PageScriptBusyError(45_000)).kind).toBe("authoring");
   });
 });

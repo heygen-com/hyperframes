@@ -1168,10 +1168,13 @@ describe("pageUnresponsiveTimeoutMs", () => {
     expect(resolveConfig().pageUnresponsiveTimeoutMs).toBe(0);
   });
 
-  it.each(["-5", "2.5"])("refuses %s from the environment, as config validation does", (value) => {
-    vi.stubEnv("PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS", value);
-    expect(() => resolveConfig()).toThrow(
-      "pageUnresponsiveTimeoutMs must be a finite integer >= 0",
-    );
-  });
+  it.each(["-5", "2.5", "abc", " ", "45"])(
+    "refuses %j from the environment, as config validation does",
+    (value) => {
+      vi.stubEnv("PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS", value);
+      expect(() => resolveConfig()).toThrow(
+        "pageUnresponsiveTimeoutMs must be 0 (off) or a whole number of ms >= 5000",
+      );
+    },
+  );
 });

@@ -296,6 +296,7 @@ export function raceAgainstStall<T>(
                 frameIndex,
                 totalFrames,
                 step: session.captureStep,
+                setting: "HF_DE_STALL_MS",
               }),
       );
     };

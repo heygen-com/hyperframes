@@ -1922,7 +1922,10 @@ async function constructCaptureSession(
   session.stopResponsivenessWatch = watchPageResponsive(page, {
     timeoutMs,
     onUnresponsive: () => {
-      session.pageUnresponsive = new PageScriptBusyError(timeoutMs, { step: session.captureStep });
+      session.pageUnresponsive = new PageScriptBusyError(timeoutMs, {
+        step: session.captureStep,
+        setting: "PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS",
+      });
       session.browserConsoleBuffer.push(
         `[Browser:UNRESPONSIVE] ${session.pageUnresponsive.message}`,
       );

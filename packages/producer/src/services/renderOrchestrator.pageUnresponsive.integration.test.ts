@@ -37,17 +37,22 @@ const WATCHDOG_MS = "5000";
 
 describe("the page watchdog's default", () => {
   it("fires before the capture stall window, whose parallel check retries the render", () => {
-    const saved = [process.env.HF_DE_STALL_MS, process.env.PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS];
-    delete process.env.HF_DE_STALL_MS;
-    delete process.env.PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS;
+    const names = [
+      "HF_DE_STALL_MS",
+      "HF_DE_PARALLEL_STALL_MS",
+      "PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS",
+    ];
+    const saved = names.map((name) => process.env[name]);
+    for (const name of names) delete process.env[name];
     try {
       // A ping is checked every 5 s, so the watchdog can fire up to 5 s past its limit.
       expect(resolveConfig().pageUnresponsiveTimeoutMs! + 5_000).toBeLessThan(
         resolveCaptureStallTimeoutMs(),
       );
     } finally {
-      if (saved[0] !== undefined) process.env.HF_DE_STALL_MS = saved[0];
-      if (saved[1] !== undefined) process.env.PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS = saved[1];
+      names.forEach((name, at) => {
+        if (saved[at] !== undefined) process.env[name] = saved[at];
+      });
     }
   });
 });

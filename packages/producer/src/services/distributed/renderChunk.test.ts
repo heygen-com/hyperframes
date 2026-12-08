@@ -747,7 +747,7 @@ describe("renderChunk() — a page whose main thread stops answering", () => {
     const blockedPlanDir = join(runRoot, "plan-blocked-page");
     mkdirSync(blockedPlanDir, { recursive: true });
     const before = process.env.PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS;
-    process.env.PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS = "3000";
+    process.env.PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS = "5000";
     try {
       await plan(
         blockedDir,
@@ -760,7 +760,7 @@ describe("renderChunk() — a page whose main thread stops answering", () => {
         (err: unknown) => err,
       );
       expect((error as Error | null)?.message).toContain(
-        "The composition's script kept the page busy for 3000ms",
+        "The composition's script kept the page busy for 5000ms",
       );
       expect(Date.now() - started).toBeLessThan(60_000);
     } finally {

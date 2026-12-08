@@ -2355,8 +2355,12 @@ does not.
   answers nothing for 45 s, its page is closed and the render fails once with
   "The composition's script kept the page busy", without a retry. Any single
   synchronous task longer than the limit (a very long seek, a huge layout) fails
-  the same way. Env: `PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS`, a whole number of
-  ms; 0 turns it off.
+  the same way. Env: `PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS`, 0 to turn it off
+  or a whole number of ms of at least 5000. The render fails without a retry
+  only while this limit stays under the capture stall window (`HF_DE_STALL_MS`,
+  60 s by default): set that window lower and a blocked page is retried once
+  before it fails. A BeginFrame render whose first frame never lands can also
+  retry before this limit.
 
 #### Long renders and the capture path
 

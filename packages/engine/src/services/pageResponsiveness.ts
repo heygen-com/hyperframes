@@ -5,7 +5,7 @@ import { createStallClock } from "../utils/stallClock.js";
 export class PageScriptBusyError extends Error {
   constructor(
     forMs: number,
-    at: { frameIndex?: number; totalFrames?: number; step?: string } = {},
+    at: { frameIndex?: number; totalFrames?: number; step?: string; setting?: string } = {},
   ) {
     const frame =
       at.frameIndex === undefined ? "" : `stuck at frame ${at.frameIndex}/${at.totalFrames}`;
@@ -13,8 +13,9 @@ export class PageScriptBusyError extends Error {
     const where = [frame, step].filter(Boolean).join(" ");
     super(
       `[Render] The composition's script kept the page busy for ${forMs}ms${where ? ` (${where})` : ""}. ` +
-        "Something on the page never returns, so the frame cannot be drawn: look for a loop that does not end in " +
-        "a timeline callback or update handler, or for many videos seeking at once.",
+        "Something on the page never returns, so it cannot be rendered: look for a loop that does not end in " +
+        "a timeline callback or update handler, or for many videos seeking at once." +
+        (at.setting ? ` ${at.setting} sets how long the page may stay busy.` : ""),
     );
     this.name = "PageScriptBusyError";
   }
@@ -30,7 +31,7 @@ export function sessionFailure(
 
 // Below the capture stall window (60 s), whose parallel check would retry the render first.
 export const DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS = 45_000;
-const PING_EVERY_MS = 5_000;
+export const PING_EVERY_MS = 5_000;
 
 /**
  * Pings the page's main thread on its own CDP session. An answer or an error (no context during a navigation)
