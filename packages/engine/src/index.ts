@@ -196,6 +196,7 @@ export {
   type CaptureFailureKind,
   type CaptureWorkerDiagnostic,
 } from "./services/captureFailure.js";
+export { PageScriptBusyError, sessionFailure } from "./services/pageResponsiveness.js";
 export {
   createChromeMemorySampler,
   type ChromeMemoryStats,

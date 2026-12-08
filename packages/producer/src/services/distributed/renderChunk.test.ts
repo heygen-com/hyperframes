@@ -760,7 +760,7 @@ describe("renderChunk() — a page whose main thread stops answering", () => {
         (err: unknown) => err,
       );
       expect((error as Error | null)?.message).toContain(
-        "The composition page stopped responding for 3 s",
+        "The composition's script kept the page busy for 3000ms",
       );
       expect(Date.now() - started).toBeLessThan(60_000);
     } finally {

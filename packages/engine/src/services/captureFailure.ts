@@ -74,7 +74,6 @@ const TRANSIENT_BROWSER_ERROR_PATTERNS = [
   /Composition has zero duration[\s\S]*Runtime ready: false/,
   /Composition setup did not finish/,
   /window\.__hf not ready after \d+ms/,
-  /The composition page stopped responding/,
   /net::ERR_INSUFFICIENT_RESOURCES/,
   TRANSIENT_SCREENSHOT_REFUSAL_PATTERN,
 ];

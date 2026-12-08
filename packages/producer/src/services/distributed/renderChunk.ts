@@ -1232,7 +1232,8 @@ export async function renderChunk(
       const precaptureOrNone = (): Promise<string | undefined> =>
         precaptureFrames().catch((error: unknown) => {
           const { kind } = classifyCaptureFailure(error);
-          if (kind === "cancelled" || kind === "memory_exhaustion") throw error;
+          if (kind === "cancelled" || kind === "memory_exhaustion" || kind === "authoring")
+            throw error;
           log.warn("[renderChunk] fast capture pass failed; capturing every frame layered", {
             chunkIndex,
             error: error instanceof Error ? error.message : String(error),

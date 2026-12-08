@@ -2806,10 +2806,10 @@ export function isDeRendererStallError(err: unknown): boolean {
  * the stable, mode-bearing outer message.
  */
 export function isPageScriptBusyError(err: unknown): boolean {
-  return (
-    err instanceof Error &&
-    /^\[Render\] The composition's script kept the page busy/.test(err.message)
-  );
+  for (let at = err, depth = 0; at instanceof Error && depth < 8; at = at.cause, depth++) {
+    if (/^\[Render\] The composition's script kept the page busy/.test(at.message)) return true;
+  }
+  return false;
 }
 
 export function isSequentialCaptureStallError(err: unknown): boolean {

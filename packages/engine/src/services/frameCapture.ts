@@ -42,7 +42,8 @@ import { readReferenceBackground } from "./referenceBackground.js";
 import { holdRenderFrameVideos } from "./renderFrameVideoHold.js";
 import {
   DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS,
-  PageUnresponsiveError,
+  PageScriptBusyError,
+  sessionFailure,
   watchPageResponsive,
 } from "./pageResponsiveness.js";
 import { asDrawElementCaptureFailure, DrawElementCaptureError } from "./drawElementCaptureError.js";
@@ -419,7 +420,7 @@ export interface CaptureSession {
   deFrameTimeouts?: number;
   captureStep?: CaptureStep;
   /** Set when the page's main thread stopped answering and the watchdog closed the page. */
-  pageUnresponsive?: PageUnresponsiveError;
+  pageUnresponsive?: PageScriptBusyError;
   stopResponsivenessWatch?: () => void;
   /**
    * drawElement init passed every gate but stopped before verification +
@@ -1921,7 +1922,7 @@ async function constructCaptureSession(
   session.stopResponsivenessWatch = watchPageResponsive(page, {
     timeoutMs,
     onUnresponsive: () => {
-      session.pageUnresponsive = new PageUnresponsiveError(timeoutMs);
+      session.pageUnresponsive = new PageScriptBusyError(timeoutMs, { step: session.captureStep });
       session.browserConsoleBuffer.push(
         `[Browser:UNRESPONSIVE] ${session.pageUnresponsive.message}`,
       );
@@ -3493,7 +3494,7 @@ export async function initializeSession(session: CaptureSession): Promise<void> 
   try {
     await initializeSessionPage(session);
   } catch (error) {
-    throw session.pageUnresponsive ?? error;
+    throw sessionFailure(session, error);
   }
 }
 

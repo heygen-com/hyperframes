@@ -1159,3 +1159,19 @@ describe("resolveRestrictPageNetwork", () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("PRODUCER_RESTRICT_PAGE_NETWORK"));
   });
 });
+
+describe("pageUnresponsiveTimeoutMs", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("takes a whole number of ms from the environment, 0 for off", () => {
+    vi.stubEnv("PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS", "0");
+    expect(resolveConfig().pageUnresponsiveTimeoutMs).toBe(0);
+  });
+
+  it.each(["-5", "2.5"])("refuses %s from the environment, as config validation does", (value) => {
+    vi.stubEnv("PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS", value);
+    expect(() => resolveConfig()).toThrow(
+      "pageUnresponsiveTimeoutMs must be a finite integer >= 0",
+    );
+  });
+});

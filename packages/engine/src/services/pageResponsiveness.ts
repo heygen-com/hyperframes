@@ -1,16 +1,34 @@
 import type { CDPSession, Page } from "puppeteer-core";
 
-export class PageUnresponsiveError extends Error {
-  constructor(readonly timeoutMs: number) {
+/** A page whose own script never returns stalls every session the same way, so it is not retried. */
+export class PageScriptBusyError extends Error {
+  constructor(
+    forMs: number,
+    at: { frameIndex?: number; totalFrames?: number; step?: string } = {},
+  ) {
+    const frame =
+      at.frameIndex === undefined ? "" : `stuck at frame ${at.frameIndex}/${at.totalFrames}`;
+    const step = at.step ? `while ${at.step}` : "";
+    const where = [frame, step].filter(Boolean).join(" ");
     super(
-      `The composition page stopped responding for ${Math.round(timeoutMs / 1000)} s: its main thread is blocked, ` +
-        "so its page was closed instead of waiting for the protocol timeout.",
+      `[Render] The composition's script kept the page busy for ${forMs}ms${where ? ` (${where})` : ""}. ` +
+        "A script on the page never returns, so the frame cannot be drawn: look for a loop that does not end in " +
+        "a timeline callback or update handler.",
     );
-    this.name = "PageUnresponsiveError";
+    this.name = "PageScriptBusyError";
   }
 }
 
-export const DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS = 30_000;
+/** The session's own verdict when the watchdog closed its page, else `error` (pending calls get "Target closed"). */
+export function sessionFailure(
+  session: { pageUnresponsive?: PageScriptBusyError } | null | undefined,
+  error: unknown,
+): unknown {
+  return session?.pageUnresponsive ?? error;
+}
+
+// Above the capture stall window (60 s), whose own busy-page check then names the frame first.
+export const DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS = 90_000;
 const PING_EVERY_MS = 5_000;
 
 /**

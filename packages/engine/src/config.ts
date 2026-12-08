@@ -120,7 +120,7 @@ export interface EngineConfig {
   forceScreenshotExplicitlyOptedOut?: boolean;
   /** How long a BeginFrame capture may take to draw its first frame before the render retries by screenshot. */
   beginFrameFirstFrameDeadlineMs?: number;
-  /** How long a capture page's main thread may go without answering before its browser is closed; 0 turns it off. */
+  /** How long a capture page's main thread may go without answering before the page is closed; 0 turns it off. */
   pageUnresponsiveTimeoutMs?: number;
   /**
    * Low-memory render profile. When `true`, the orchestrator collapses the
@@ -634,6 +634,11 @@ function validateEngineConfigScalars(config: Record<string, unknown>): void {
   if (config.beginFrameFirstFrameDeadlineMs !== undefined) {
     assertEngineConfigNumber(config, "beginFrameFirstFrameDeadlineMs", 1, true);
   }
+  assertPageUnresponsiveTimeout(config);
+}
+
+/** One rule for the config and its environment variable: a whole number of ms, 0 for off. */
+function assertPageUnresponsiveTimeout(config: Record<string, unknown>): void {
   if (config.pageUnresponsiveTimeoutMs !== undefined) {
     assertEngineConfigNumber(config, "pageUnresponsiveTimeoutMs", 0, true);
   }
@@ -1347,6 +1352,7 @@ export function resolveConfig(overrides?: Partial<EngineConfig>): EngineConfig {
     // the programmatic API or HF_PAGE_SIDE_COMPOSITING=false.
     merged.pageSideCompositingAutoDisabled = true;
   }
+  assertPageUnresponsiveTimeout(merged as unknown as Record<string, unknown>);
 
   return {
     ...merged,
