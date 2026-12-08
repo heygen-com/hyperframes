@@ -1,3 +1,4 @@
+import type { HeldReason } from "./previewTrouble";
 import { wallClearInterval, wallSetInterval, wallSetTimeout } from "./wallClock";
 import { runtimeLoad } from "./runtimeLoad";
 import { mediaElementTime } from "./mediaClock";
@@ -641,6 +642,10 @@ function emitUnavailableDiagnostic(
   // text so checkBrowser.ts's console scraper can match a token, not prose.
   console.info(`[hyperframes] ${DIAGNOSTIC_UNAVAILABLE_CODE}: "${asset}" (${reason}): ${note}`);
 }
+
+/** Why a due clip has no file: held for its lighter copy; null when it has its file. */
+export const heldReason = (el: HTMLMediaElement): HeldReason =>
+  heldForCopy.has(el) ? "copy" : null;
 
 /** Holds `el` with no src while its copy is made; false with no src to hold. Rules: README.md "Hold rules". */
 function holdForCopy(el: HTMLMediaElement, holdsCaptures = true): boolean {

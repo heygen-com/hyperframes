@@ -90,6 +90,10 @@ export type PreviewSourceFacts = {
   sampleAspectRatio?: number;
   rotation?: number;
   hasAlpha?: boolean;
+  /** The file has an audio track the browser can play. */
+  hasAudio?: boolean;
+  /** The file's size on disk. */
+  bytes?: number;
 };
 
 export const HEAVY_PIXEL_SHARE = 0.5;
