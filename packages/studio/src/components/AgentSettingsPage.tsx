@@ -56,7 +56,7 @@ function AgentSettingsForm({
   onSave,
 }: {
   settings: PublicSettings;
-  models: ModelChoice[];
+  models: ModelChoice[] | null;
   apiKey: string;
   error: string;
   onProvider: (provider: ProviderId) => void;
@@ -95,7 +95,6 @@ function AgentSettingsForm({
           />
         </label>
       ) : null}
-      <ModelField model={settings.model} models={models} onModel={onModel} />
       <label className="flex flex-col gap-1">
         API key
         <input
@@ -112,6 +111,7 @@ function AgentSettingsForm({
           Save
         </Button>
       </div>
+      {models ? <ModelField model={settings.model} models={models} onModel={onModel} /> : null}
       {error ? <p className="text-red-500">{error}</p> : null}
     </div>
   );
@@ -127,19 +127,6 @@ function ModelField({
   onModel: (model: string) => void;
 }) {
   const known = models.some((choice) => choice.id === model);
-  if (models.length === 0) {
-    return (
-      <label className="flex flex-col gap-1">
-        Model
-        <input
-          className="rounded border border-border-strong bg-bg-2 px-2 py-1"
-          value={model}
-          placeholder="Choose a model"
-          onChange={(event) => onModel(event.target.value)}
-        />
-      </label>
-    );
-  }
   return (
     <label className="flex flex-col gap-1">
       Model
@@ -181,7 +168,7 @@ function useAgentSettings() {
     hasKey: false,
   });
   const [apiKey, setApiKey] = useState("");
-  const [models, setModels] = useState<ModelChoice[]>([]);
+  const [models, setModels] = useState<ModelChoice[] | null>(null);
   const [settingsError, setSettingsError] = useState("");
 
   useEffect(() => {
@@ -213,6 +200,7 @@ function useAgentSettings() {
     if (!response.ok || !loaded) {
       const message =
         isRecord(payload) && typeof payload.error === "string" ? payload.error : "Could not save.";
+      setModels(null);
       setSettingsError(message);
       return;
     }
@@ -229,6 +217,7 @@ function useAgentSettings() {
         isRecord(payload) && typeof payload.error === "string"
           ? payload.error
           : "Could not load models. Type a model id instead.";
+      setModels(null);
       setSettingsError(message);
       return;
     }
@@ -236,7 +225,10 @@ function useAgentSettings() {
   };
 
   useEffect(() => {
-    if (settings.provider !== "openrouter" && !settings.hasKey) return;
+    if (!settings.hasKey) {
+      setModels(null);
+      return;
+    }
     if (settings.provider === "custom" && settings.baseUrl.trim() === "") return;
     const controller = new AbortController();
     void loadModels(controller.signal).catch(() => undefined);

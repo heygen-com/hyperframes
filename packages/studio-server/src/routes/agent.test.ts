@@ -75,8 +75,9 @@ describe("publicHttpsEndpoint", () => {
 describe("agent routes", () => {
   it("stores the key on disk and never returns it", async () => {
     const path = await settingsPath();
+    const fetchImpl: typeof fetch = async () => Response.json({ data: { label: "test" } });
     const api = new Hono();
-    registerAgentRoutes(api, { settingsPath: path });
+    registerAgentRoutes(api, { settingsPath: path, fetchImpl });
 
     const saved = await api.request("http://localhost/agent/settings", {
       method: "PUT",
@@ -122,6 +123,7 @@ describe("agent routes", () => {
         authorization: headers.get("authorization"),
         body: typeof init?.body === "string" ? JSON.parse(init.body) : null,
       });
+      if (url.endsWith("/key")) return Response.json({ data: { label: "test" } });
       if (url.endsWith("/models")) {
         return Response.json({ data: [{ id: "openai/gpt-4o-mini" }, { id: 3 }] });
       }
@@ -169,36 +171,40 @@ describe("agent routes", () => {
     expect(transcript).toContain('{\\"path\\":\\"index.html\\"}');
     expect(transcript).not.toContain("sk-test-secret");
     expect(seen.map((call) => call.url)).toEqual([
+      "https://openrouter.ai/api/v1/key",
+      "https://openrouter.ai/api/v1/key",
       "https://openrouter.ai/api/v1/models",
       "https://openrouter.ai/api/v1/chat/completions",
     ]);
     expect(seen.every((call) => call.authorization === "Bearer sk-test-secret")).toBe(true);
-    expect(seen[1]?.body).toMatchObject({
+    expect(seen[3]?.body).toMatchObject({
       model: "openai/gpt-4o-mini",
       stream: true,
       messages: [{ role: "user", content: "Edit the title" }],
     });
   });
 
-  it("lists OpenRouter models before a key is saved", async () => {
+  it("hides the model list and does not store a key the provider rejects", async () => {
     const path = await settingsPath();
-    const fetchImpl: typeof fetch = async () =>
-      Response.json({
-        data: [
-          { id: "openai/gpt-4o-mini", name: "GPT-4o mini" },
-          { id: "google/gemma-2-9b-it", name: "Gemma 2" },
-        ],
-      });
+    let called = false;
+    const fetchImpl: typeof fetch = async () => {
+      called = true;
+      return new Response("no", { status: 401 });
+    };
     const api = new Hono();
     registerAgentRoutes(api, { settingsPath: path, fetchImpl });
-    const models = await api.request("http://localhost/agent/models");
-    expect(models.status).toBe(200);
-    expect(await models.json()).toEqual({
-      models: [
-        { id: "google/gemma-2-9b-it", name: "Gemma 2" },
-        { id: "openai/gpt-4o-mini", name: "GPT-4o mini" },
-      ],
+    const listed = await api.request("http://localhost/agent/models");
+    expect(listed.status).toBe(400);
+    expect(called).toBe(false);
+
+    const saved = await api.request("http://localhost/agent/settings", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ provider: "openrouter", model: "", apiKey: "sk-bad" }),
     });
+    expect(saved.status).toBe(401);
+    expect(await saved.json()).toEqual({ error: "The API key was rejected." });
+    await expect(readFile(path, "utf8")).rejects.toThrow();
   });
 
   it("refuses a custom endpoint on a local host", async () => {
