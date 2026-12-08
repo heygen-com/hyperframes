@@ -219,6 +219,50 @@ describe("takeHistoryOwnership on a drive without hard links", () => {
   });
 });
 
+describe("takeHistoryOwnership after the evictor of a dead owner died too", () => {
+  const dead = ["2147483646", "2147483645"];
+  /** Records what each removed evict lock held; the first removal leaves another dead evictor's lock behind. */
+  function evictLockReappearsOnce(home: string): string[] {
+    const evictor = join(home, "owner.pid.evict");
+    const removed: string[] = [];
+    vi.mocked(rm).mockImplementation(async (path, options) => {
+      if (path === evictor && existsSync(evictor)) removed.push(readFileSync(evictor, "utf-8"));
+      await realRm(path, options);
+      if (path === evictor && removed.length === 1) writeFileSync(evictor, dead[1]!);
+    });
+    return removed;
+  }
+
+  // fails without the fix: removing a dead evictor's lock did not count as progress, so an open with no time left
+  // called the project busy, naming an owner that no longer ran.
+  it("takes over with no time to wait, retrying once per dead lock it removed", async () => {
+    const home = newHome();
+    writeFileSync(join(home, "owner.pid"), dead[0]!);
+    writeFileSync(join(home, "owner.pid.evict"), dead[0]!);
+    const removed = evictLockReappearsOnce(home);
+    const release = await takeHistoryOwnership(home, 0);
+    expect(readFileSync(join(home, "owner.pid"), "utf-8")).toBe(String(process.pid));
+    expect(removed).toEqual([dead[0], dead[1], String(process.pid)]);
+    await release();
+  });
+
+  it("waits instead of retrying at once when an evict lock goes away without this open removing it", async () => {
+    const home = newHome();
+    const evictor = join(home, "owner.pid.evict");
+    writeFileSync(join(home, "owner.pid"), dead[0]!);
+    writeFileSync(evictor, String(process.ppid));
+    let vanished = false;
+    vi.mocked(link).mockImplementation(async (from, to) => {
+      if (to !== evictor || vanished) return realLink(from, to);
+      vanished = true;
+      rmSync(evictor);
+      throw Object.assign(new Error("exists"), { code: "EEXIST" });
+    });
+    await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(HistoryBusyError);
+    expect(vanished).toBe(true);
+  });
+});
+
 const parentStart = await processStart(process.ppid);
 const ownStart = await processStart(process.pid);
 const initStart = await processStart(1);
