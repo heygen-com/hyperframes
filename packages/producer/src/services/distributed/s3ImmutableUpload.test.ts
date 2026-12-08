@@ -85,6 +85,21 @@ describe("putImmutableFile", () => {
     expect(sent.map((s) => s.command)).toEqual(["HeadObjectCommand"]);
   });
 
+  it.each([
+    ["a full-object checksum", { ChecksumSHA256: "c29tZS1wYXJ0cw==", ChecksumType: "FULL_OBJECT" }],
+    ["no checksum", {}],
+  ])("does not reuse an object past the single-put limit with %s", async (_, checksum) => {
+    const large = file(2000);
+    const { client } = fakeS3({
+      ContentLength: 2000,
+      Metadata: { sha256: large.sha256 },
+      ...checksum,
+    });
+    await expect(
+      putImmutableFile(client, large.path, "s3://render/plan/f", large.sha256),
+    ).rejects.toThrow(/PLAN_ARTIFACT_DIGEST_MISMATCH/);
+  });
+
   it("reuses an object S3 attests: its own SHA-256, or a multipart upload whose digest was checked", async () => {
     const small = file(100);
     const single = fakeS3({

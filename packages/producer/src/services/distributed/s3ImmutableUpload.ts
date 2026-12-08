@@ -69,8 +69,8 @@ export function formatS3Uri(loc: S3Location): string {
   return `s3://${loc.bucket}/${loc.key}`;
 }
 
-// S3 keeps only a checksum of part checksums for a multipart object; its uploader
-// checked the whole-file digest it records before completing (uploadFileInParts).
+// S3 keeps only a checksum of part checksums for a multipart object, so S3 does not attest its digest:
+// reuse rests on the uploader's recorded digest (uploadFileInParts hashes the file before completing).
 export function isDigestCheckedMultipart(
   head: HeadObjectCommandOutput,
   expectedSha256: string,
