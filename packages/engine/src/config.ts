@@ -9,6 +9,7 @@
 import { tmpdir } from "node:os";
 import { DISTRIBUTED_FPS, type DistributedFps } from "@hyperframes/core/distributed-fps";
 import { chromeMajorCeiling } from "./services/chromeHostCeiling.js";
+import { DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS } from "./services/pageResponsiveness.js";
 import { join } from "node:path";
 import {
   getSystemTotalMb,
@@ -119,6 +120,8 @@ export interface EngineConfig {
   forceScreenshotExplicitlyOptedOut?: boolean;
   /** How long a BeginFrame capture may take to draw its first frame before the render retries by screenshot. */
   beginFrameFirstFrameDeadlineMs?: number;
+  /** How long a capture page's main thread may go without answering before its browser is closed; 0 turns it off. */
+  pageUnresponsiveTimeoutMs?: number;
   /**
    * Low-memory render profile. When `true`, the orchestrator collapses the
    * pipeline to its cheapest shape on memory-constrained hosts: it skips the
@@ -508,6 +511,7 @@ const OPTIONAL_ENGINE_CONFIG_FIELDS = [
   "pageSideCompositingAutoDisabled",
   "forceScreenshotExplicitlyOptedOut",
   "beginFrameFirstFrameDeadlineMs",
+  "pageUnresponsiveTimeoutMs",
   "streamingEncodeAutoDisabledOnWin32Compound",
   "runtimeManifestPath",
   "extractCacheDir",
@@ -629,6 +633,9 @@ function validateEngineConfigScalars(config: Record<string, unknown>): void {
   }
   if (config.beginFrameFirstFrameDeadlineMs !== undefined) {
     assertEngineConfigNumber(config, "beginFrameFirstFrameDeadlineMs", 1, true);
+  }
+  if (config.pageUnresponsiveTimeoutMs !== undefined) {
+    assertEngineConfigNumber(config, "pageUnresponsiveTimeoutMs", 0, true);
   }
 }
 
@@ -1096,6 +1103,10 @@ export function resolveConfig(overrides?: Partial<EngineConfig>): EngineConfig {
     protocolTimeout: envNum(
       "PRODUCER_PUPPETEER_PROTOCOL_TIMEOUT_MS",
       DEFAULT_CONFIG.protocolTimeout,
+    ),
+    pageUnresponsiveTimeoutMs: envNum(
+      "PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS",
+      DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS,
     ),
     expectedChromiumMajor: env("PRODUCER_EXPECTED_CHROMIUM_MAJOR")
       ? Number(env("PRODUCER_EXPECTED_CHROMIUM_MAJOR"))

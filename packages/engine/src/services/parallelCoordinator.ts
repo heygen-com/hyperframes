@@ -1119,7 +1119,7 @@ async function executeWorkerTask(
       endFrame: task.endFrame,
       lines: diagnostics,
     };
-    const failure = classifyCaptureFailure(error, {
+    const failure = classifyCaptureFailure(session?.pageUnresponsive ?? error, {
       signal,
       workerDiagnostics: [workerDiagnostic],
       pageErrorLines: session ? pageErrorLinesOf(session) : undefined,

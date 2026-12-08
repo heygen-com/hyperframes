@@ -729,6 +729,47 @@ describe("renderChunk() — script failure", () => {
   }, 60_000);
 });
 
+describe("renderChunk() — a page whose main thread stops answering", () => {
+  it("fails the chunk in seconds, naming the blocked page, instead of waiting for the protocol timeout", async () => {
+    if (!hasChrome) {
+      console.warn(
+        "[renderChunk.test] skipping blocked-page test — chrome-headless-shell not available",
+      );
+      return;
+    }
+    const blockedDir = join(runRoot, "project-blocked-page");
+    mkdirSync(blockedDir, { recursive: true });
+    writeFileSync(
+      join(blockedDir, "index.html"),
+      FIXTURE_HTML.replace("</body>", "<script>for (;;) {}</script>\n</body>"),
+      "utf-8",
+    );
+    const blockedPlanDir = join(runRoot, "plan-blocked-page");
+    mkdirSync(blockedPlanDir, { recursive: true });
+    const before = process.env.PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS;
+    process.env.PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS = "3000";
+    try {
+      await plan(
+        blockedDir,
+        { fps: 30, width: 160, height: 120, format: "png-sequence" },
+        blockedPlanDir,
+      );
+      const started = Date.now();
+      const error = await renderChunk(blockedPlanDir, 0, join(runRoot, "chunk-blocked-page")).then(
+        () => null,
+        (err: unknown) => err,
+      );
+      expect((error as Error | null)?.message).toContain(
+        "The composition page stopped responding for 3 s",
+      );
+      expect(Date.now() - started).toBeLessThan(60_000);
+    } finally {
+      if (before === undefined) delete process.env.PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS;
+      else process.env.PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS = before;
+    }
+  }, 120_000);
+});
+
 describe("renderChunk() — a video the chunk does not show", () => {
   it("renders the same without the video's file, with no media warning", async () => {
     if (!hasChrome) {
