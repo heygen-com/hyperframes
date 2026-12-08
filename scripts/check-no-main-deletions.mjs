@@ -775,6 +775,14 @@ const PLAN_PARITY_HARNESS_FILES = [
 
 export const ALLOWED_DELETIONS = new Map([
   [
+    "packages/producer/tests/transparency-regression/meta.json",
+    "checked by src/transparency-test.ts, not the regression harness; its description is the folder's README.md so the harness and shard planner no longer see it as a fixture",
+  ],
+  [
+    "packages/producer/tests/transparency-regression-root-bg/meta.json",
+    "same as its sibling transparency-regression: not a harness fixture; its description is the folder's README.md",
+  ],
+  [
     "packages/cli/src/capture/fixtures/capture-fixture-key.pem",
     "owner-directed removal of committed plaintext key material; capture integration tests generate ephemeral TLS fixtures in memory",
   ],
@@ -2194,6 +2202,14 @@ export const ALLOWED_DELETIONS = new Map([
   [
     "packages/cli/src/media-use/lib/voice-provider.test.mjs",
     "media-use resolve makes HeyGen voice and video through `media-use generate` (lib/heygen-generate.mjs); the heygen-CLI providers and their tests have no callers left",
+  ],
+  [
+    "packages/engine/src/utils/alphaPlaneProbe.ts",
+    "fed only the render's 're-export it' warning, which fired on every opaque Chrome recording; the decoded alpha plane probe in ffprobe.ts decides alpha now",
+  ],
+  [
+    "packages/engine/src/utils/alphaPlaneProbe.test.ts",
+    "tests for alphaPlaneProbe.ts, removed with it",
   ],
 ]);
 

@@ -287,6 +287,7 @@ export function buildAuroraRing(
 ): AuroraController {
   const canvas = document.createElement("canvas");
   canvas.className = "hf-aurora-fill";
+  canvas.style.cssText = "position:absolute;inset:0;width:100%;height:100%";
   canvas.setAttribute("aria-hidden", "true");
   let ctx: CanvasRenderingContext2D | null = null;
   try {

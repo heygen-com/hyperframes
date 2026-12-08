@@ -11,6 +11,7 @@ import {
   withBrandFaces,
   withLogo,
 } from "./brand.js";
+import { styleFaces } from "./captions.js";
 import type { Style } from "./plan.js";
 
 // The kit's lines exactly as Desktop sent them for a run on a HeyGen kit.
@@ -204,8 +205,22 @@ describe("the plan's brand style", () => {
       paper: "#f6f5f1",
       ink: "#171717",
     });
-    expect(own?.captions.lead).toEqual({ font: "Inter", weight: 500, size: 56 });
+    expect(own?.captions.lead).toEqual({ font: "Inter", weight: 600, size: 56 });
     expect(own?.captions.key).toEqual({ font: "Inter", weight: 900, size: 90, colour: "accent" });
+  });
+
+  it("keeps the base face's weight with its font, so every caption font has a face", () => {
+    const own = ownStyle(
+      { captions: { lead: { weight: 500 }, key: { font: "Instrument Serif", weight: 700 } } },
+      brand(),
+      styles,
+    );
+    expect(own?.captions.lead?.weight).toBe(600);
+    expect(own?.captions.key?.weight).toBe(900);
+    expect(own?.faces.map(([family, weight]) => `${family} ${weight}`)).toEqual([
+      "Inter 600",
+      "Inter 900",
+    ]);
   });
 
   it("sets headings and captions in the brand's heading face when its file is here", () => {
@@ -234,6 +249,22 @@ describe("the plan's brand style", () => {
 });
 
 describe("effect pages", () => {
+  it("declare the style's heading and body fonts from the faces the styles ship, never a brand family", () => {
+    const editorial: Style = {
+      ...style("editorial", "#00c3ff"),
+      fonts: ["Instrument Serif", "Inter"],
+      faces: [
+        ["Inter", 500, "normal", "Inter-500.woff2"],
+        ["Instrument Serif", 400, "italic", "InstrumentSerif-400-italic.woff2"],
+      ],
+    };
+    const { css, files } = styleFaces(editorial, [...styles, editorial], new Set(["Inter"]));
+    expect(files).toEqual(["InstrumentSerif-400-italic.woff2"]);
+    expect(css).toBe(
+      '@font-face { font-family: "Instrument Serif"; font-style: italic; font-weight: 400; src: url("style-fonts/InstrumentSerif-400-italic.woff2") format("woff2"); font-display: block; }',
+    );
+  });
+
   it("declare the brand's fonts from the effect's folder, and only an image value for a logo takes it", () => {
     files("k/Sans-700.woff2", "k/mark.svg");
     const brand = brandOf(
