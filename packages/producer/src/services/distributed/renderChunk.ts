@@ -1393,8 +1393,8 @@ export async function renderChunk(
           fps: { num: plan.dimensions.fpsNum, den: plan.dimensions.fpsDen },
           timeoutMs: cfg.ffmpegProcessTimeout,
         });
-        rmSync(videoOnlyPath, { force: true });
-        rmSync(audioScratchPath, { force: true });
+        removeWorkDir(videoOnlyPath, log);
+        removeWorkDir(audioScratchPath, log);
       }
       encodeStageMs = Date.now() - encodeStarted;
     } finally {
