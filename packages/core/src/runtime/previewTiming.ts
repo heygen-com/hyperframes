@@ -1,6 +1,5 @@
 import { postRuntimeMessage } from "./bridge";
 import { previewTrouble } from "./previewTrouble";
-import { wallSetTimeout } from "./wallClock";
 import type { PreviewShape, PreviewTiming } from "./types";
 
 /** Every number of the rule lives here. */
@@ -36,7 +35,7 @@ let played = { filmS: 0, wallMs: 0, longFrames: 0, holds: 0, heldMs: 0 };
 let holdSince: number | null = null;
 let last: { nowMs: number; filmTime: number; playing: boolean } | null = null;
 let shape: (() => PreviewShape) | null = null;
-let timer: ReturnType<typeof setTimeout> | undefined;
+let postedAtMs = -Infinity;
 
 /** For tests: forget everything measured. */
 export function resetPreviewTiming(): void {
@@ -45,7 +44,7 @@ export function resetPreviewTiming(): void {
   holdSince = null;
   last = null;
   shape = null;
-  timer = undefined;
+  postedAtMs = -Infinity;
 }
 
 export function noteSetupStart(nowMs: number): void {
@@ -92,20 +91,18 @@ function noteHold(tick: TimingTick, before: { nowMs: number; filmTime: number })
   played.heldMs += heldMs;
 }
 
-/** Called once per transport tick, after the trouble tick. */
+/** Called once per transport tick, after the trouble tick. Posts with no timer of its own, so a paused preview's
+ * transport can park: a first at once, playback at most once a second, and once more when playback stops. */
 export function noteTimingTick(tick: TimingTick): void {
   shape = tick.shape;
-  const changed = markFirsts(tick) || notePlayed(tick);
+  const marked = markFirsts(tick);
+  const advanced = notePlayed(tick);
+  const stopped = last?.playing === true && !tick.playing;
   last = { nowMs: tick.nowMs, filmTime: tick.filmTime, playing: tick.playing };
-  if (changed) report();
-}
-
-function report(): void {
-  if (timer !== undefined) return;
-  timer = wallSetTimeout(() => {
-    timer = undefined;
-    postRuntimeMessage({ source: "hf-preview", type: "preview-timing", timing: previewTiming() });
-  }, PREVIEW_TIMING.reportEveryMs);
+  const due = advanced && tick.nowMs - postedAtMs >= PREVIEW_TIMING.reportEveryMs;
+  if (!marked && !stopped && !due) return;
+  postedAtMs = tick.nowMs;
+  postRuntimeMessage({ source: "hf-preview", type: "preview-timing", timing: previewTiming() });
 }
 
 /** Requests and bytes the page fetched, and the time requests waited before they were sent. A media element's stream

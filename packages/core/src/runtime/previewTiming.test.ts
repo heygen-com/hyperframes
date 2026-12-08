@@ -44,6 +44,7 @@ function play(at: number, from: number, ms: number, { stepMs = 16, still = false
 beforeEach(() => {
   resetPreviewTiming();
   resetPreviewTrouble();
+  vi.mocked(postRuntimeMessage).mockClear();
   vi.useFakeTimers();
 });
 afterEach(() => {
@@ -120,15 +121,20 @@ describe("preview timing", () => {
     });
   });
 
-  it("posts one preview-timing message a second while things change, with the project's shape and the trouble counts", () => {
+  it("posts a first at once, playback at most once a second and once more when it stops, with shape and trouble", () => {
     noteTimingTick(tick({ nowMs: 100 }));
-    play(200, 0, 300);
-    expect(postRuntimeMessage).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(PREVIEW_TIMING.reportEveryMs);
     expect(postRuntimeMessage).toHaveBeenCalledTimes(1);
-    const [message] = vi.mocked(postRuntimeMessage).mock.calls[0] as [any];
+    play(200, 0, 2400);
+    const whilePlaying = vi.mocked(postRuntimeMessage).mock.calls.length;
+    expect(whilePlaying).toBeGreaterThanOrEqual(3);
+    expect(whilePlaying).toBeLessThanOrEqual(4);
+    noteTimingTick(tick({ nowMs: 2700, filmTime: 2.4 }));
+    noteTimingTick(tick({ nowMs: 2800, filmTime: 2.4 }));
+    expect(postRuntimeMessage).toHaveBeenCalledTimes(whilePlaying + 1);
+    const [message] = vi.mocked(postRuntimeMessage).mock.calls.at(-1) as [any];
     expect(message).toMatchObject({ source: "hf-preview", type: "preview-timing" });
     expect(message.timing.shape).toEqual(SHAPE);
     expect(message.timing.trouble).toMatchObject({ stuckMs: 0, blankMs: 0 });
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
