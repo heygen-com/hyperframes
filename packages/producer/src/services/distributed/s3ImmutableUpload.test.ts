@@ -8,7 +8,7 @@ import { _setUploadLimitsForTests, putImmutableFile } from "./s3ImmutableUpload.
 
 type Sent = { command: string; input: Record<string, unknown> };
 
-function fakeS3(): { client: S3Client; sent: Sent[] } {
+function fakeS3(existing?: Record<string, unknown>): { client: S3Client; sent: Sent[] } {
   const sent: Sent[] = [];
   const send = async (command: {
     constructor: { name: string };
@@ -18,8 +18,10 @@ function fakeS3(): { client: S3Client; sent: Sent[] } {
     sent.push({ command: name, input: command.input });
     const body = command.input.Body as AsyncIterable<Buffer> | undefined;
     if (body) for await (const _chunk of body) void _chunk;
-    if (name === "HeadObjectCommand")
+    if (name === "HeadObjectCommand") {
+      if (existing) return existing;
       throw Object.assign(new Error("missing"), { name: "NotFound" });
+    }
     if (name === "CreateMultipartUploadCommand") return { UploadId: "upload-1" };
     if (name === "UploadPartCommand") return { ETag: `etag-${String(command.input.PartNumber)}` };
     return {};
@@ -68,6 +70,46 @@ describe("putImmutableFile", () => {
     const complete = sent.find((s) => s.command === "CompleteMultipartUploadCommand")?.input;
     expect(complete).toMatchObject({ IfNoneMatch: "*", MpuObjectSize: 2000 });
     expect(sent.some((s) => s.command === "PutObjectCommand")).toBe(false);
+  });
+
+  it("does not reuse an object whose digest metadata matches but whose S3 checksum does not", async () => {
+    const { path, sha256 } = file(100);
+    const { client, sent } = fakeS3({
+      ContentLength: 100,
+      Metadata: { sha256 },
+      ChecksumSHA256: createHash("sha256").update("other bytes").digest("base64"),
+    });
+    await expect(putImmutableFile(client, path, "s3://render/plan/c", sha256)).rejects.toThrow(
+      /PLAN_ARTIFACT_DIGEST_MISMATCH/,
+    );
+    expect(sent.map((s) => s.command)).toEqual(["HeadObjectCommand"]);
+  });
+
+  it("reuses an object S3 attests: its own SHA-256, or a multipart upload whose digest was checked", async () => {
+    const small = file(100);
+    const single = fakeS3({
+      ContentLength: 100,
+      Metadata: { sha256: small.sha256 },
+      ChecksumSHA256: Buffer.from(small.sha256, "hex").toString("base64"),
+    });
+    expect(
+      (await putImmutableFile(single.client, small.path, "s3://render/plan/d", small.sha256))
+        .outcome,
+    ).toBe("reused");
+    const large = file(2000);
+    const parts = fakeS3({
+      ContentLength: 2000,
+      Metadata: { sha256: large.sha256 },
+      ChecksumSHA256: "c29tZS1wYXJ0cw==-4",
+      ChecksumType: "COMPOSITE",
+    });
+    expect(
+      (await putImmutableFile(parts.client, large.path, "s3://render/plan/e", large.sha256))
+        .outcome,
+    ).toBe("reused");
+    expect([...single.sent, ...parts.sent].every((s) => s.command === "HeadObjectCommand")).toBe(
+      true,
+    );
   });
 
   it("sends a file within the limit as one encrypted, create-only, checksummed put", async () => {

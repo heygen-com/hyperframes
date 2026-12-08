@@ -454,6 +454,8 @@ describe("objects over the single-PUT limit", () => {
     s3.head = {
       ContentLength: bigSize,
       Metadata: { sha256: bigDigest },
+      ChecksumSHA256: "Y29tcG9zaXRl-2",
+      ChecksumType: "COMPOSITE",
       LastModified: new Date(Date.now() - CONTENT_STORE_REFRESH_AFTER_DAYS * 86_400_000),
     };
     await ensureContentStoreObject(s3.asClient(), "bucket", bigDigest, bigSize);
@@ -625,6 +627,7 @@ class ContentAddressedFakeS3 {
       return {
         ContentLength: object.bytes.length,
         Metadata: { sha256: object.sha256 },
+        ChecksumSHA256: createHash("sha256").update(object.bytes).digest("base64"),
         LastModified: object.lastModified,
       };
     }

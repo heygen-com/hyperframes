@@ -82,6 +82,11 @@ export function isDigestCheckedMultipart(
   );
 }
 
+export function holdsDigest(head: HeadObjectCommandOutput, expectedSha256: string): boolean {
+  const checksum = Buffer.from(expectedSha256, "hex").toString("base64");
+  return head.ChecksumSHA256 === checksum || isDigestCheckedMultipart(head, expectedSha256);
+}
+
 export interface ImmutableUploadOptions {
   contentType?: string;
   serverSideEncryption?: ServerSideEncryption;
@@ -345,7 +350,9 @@ export async function inspectContentAddressedObject(
     const existing = await client.send(
       new HeadObjectCommand({ Bucket: bucket, Key: key, ChecksumMode: "ENABLED" }),
     );
-    return existing.ContentLength === expectedSize && existing.Metadata?.sha256 === expectedSha256
+    return existing.ContentLength === expectedSize &&
+      existing.Metadata?.sha256 === expectedSha256 &&
+      holdsDigest(existing, expectedSha256)
       ? { state: "matching", lastModified: existing.LastModified }
       : { state: "conflict" };
   } catch (error) {
@@ -356,7 +363,7 @@ export async function inspectContentAddressedObject(
 
 export function throwImmutableObjectConflict(uri: string): never {
   const error = new Error(
-    `[s3Transport] PLAN_ARTIFACT_DIGEST_MISMATCH: immutable object ${uri} already exists with different digest metadata or size`,
+    `[s3Transport] PLAN_ARTIFACT_DIGEST_MISMATCH: immutable object ${uri} already exists with a different checksum, digest metadata or size`,
   );
   error.name = "PLAN_ARTIFACT_DIGEST_MISMATCH";
   throw error;
