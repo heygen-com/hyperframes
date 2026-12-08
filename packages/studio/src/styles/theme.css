@@ -98,7 +98,7 @@
   --timeline-shell-bg: var(--color-surface);
   --timeline-shell-border: var(--color-border);
   --timeline-ruler-border: color-mix(in oklab, var(--color-text-0) 16%, transparent);
-  --timeline-row-bg: light-dark(oklch(0.997 0.002 70), oklch(0.275 0.007 70));
+  --timeline-row-bg: light-dark(#ffffff, oklch(0.275 0.007 70));
   --timeline-row-border: color-mix(in oklab, var(--color-text-0) 6%, transparent);
   --timeline-gutter-bg: light-dark(#ffffff, oklch(0.253 0.007 70));
   --timeline-gutter-border: color-mix(in oklab, var(--color-text-0) 10%, transparent);
