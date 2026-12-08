@@ -227,7 +227,6 @@ export class Work {
     this.effectsKept ??= (async () => {
       const clip = await this.clip();
       const preset = this.preset;
-      // A kit's style is one video of its main channel: its captions run the clip, the whole kit's graphics go on it.
       const kit = preset !== null && kitOf(this.state.library) !== null;
       const from = kit || !preset ? this.state.library : preset.folder;
       const all = pool(from, clip, (await this.words()).length > 0);

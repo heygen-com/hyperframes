@@ -46,7 +46,6 @@ const KIND_OF = new Map(
   Object.entries(KINDS).flatMap(([kind, ids]) => ids.split(" ").map((id) => [id, kind] as const)),
 );
 let titlesMost = 1;
-/** The share of a plan's placements that may be titles: all of them, but in a channel kit (see pool). */
 export const titleShare = (): number => titlesMost;
 export const kindOf = (id: string): string => KIND_OF.get(id) ?? THINGS;
 export const isKind = (id: string, kind: string): boolean => KIND_OF.get(id) === kind;
@@ -143,7 +142,6 @@ const slotsOf = (template: string): string[] => [
   ...new Set([...tags(SLOT_TAG, template)].map((m) => m[1] ?? "")),
 ];
 
-/** The frame shape a clip is nearest to. */
 export function shapeOf(clip: { width: number; height: number }): Shape {
   const ratio = clip.height / clip.width;
   return (
@@ -165,7 +163,6 @@ export function pool(
   speech: boolean,
 ): Effect[] {
   const shape = shapeOf(clip);
-  // A kit library names each of its effects' kind itself: no list in code knows a reversed component's id.
   const kit = kitOf(library);
   for (const [id, kind] of Object.entries(kit?.kinds ?? {})) KIND_OF.set(id, kind);
   titlesMost = kit ? KIT_TITLE_SHARE : 1;

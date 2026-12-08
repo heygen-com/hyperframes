@@ -209,9 +209,6 @@ const SVG_NAMED = [
   "marker",
 ];
 
-/** A script for the end of a mounted page: the filters, gradients and masks its own script made get ids of this
- * placement, and what points at them follows. url(#id) is found in the whole document, so two placements of one
- * effect that each make "blur-0" would both draw with the first one's. */
 function ownSvgIds(id: string, rootId: string | null, authored: string[]): string {
   return `<script>(() => {
   const root = ${rootId ? `document.getElementById(${JSON.stringify(rootId)}) || ` : ""}document.querySelector('[data-composition-id="${id}"]');

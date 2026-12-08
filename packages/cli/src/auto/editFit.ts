@@ -3,11 +3,8 @@
 import { readFile } from "node:fs/promises";
 import { Script } from "node:vm";
 import { Refused } from "./refused.js";
-import { defaultsOf } from "./defaults.js";
 import { reachAdded } from "./editReach.js";
-import { sampleTexts } from "./fit.js";
 import { isObject, type Json, type JsonObject } from "./json.js";
-import { pageTexts } from "./pageText.js";
 import type { Placed } from "./plan.js";
 import { phrases, type Word } from "./words.js";
 import type { Work } from "./work.js";
@@ -28,7 +25,6 @@ export const SAID_LINE =
 
 const seconds = (value: number) => String(Math.round(value * 100) / 100);
 
-/** The words of these seconds, one phrase a line, timed from the effect's start. */
 export function wordsSaid(words: Word[], p: { start: number; end: number }): string {
   const inside = words.filter((w) => w.end > p.start && w.start < p.end);
   if (!inside.length) {
@@ -47,7 +43,6 @@ export interface EditContext {
   face: string;
   frame: { width: number; height: number };
   style: string | null;
-  /** The effect was made for a line of another video (a channel kit's), so its words are rewritten before it is given up. */
   lent?: boolean;
 }
 
@@ -79,7 +74,6 @@ export function editAgainAsk(p: Placed, context: EditContext, page: string, wron
 // fallow-ignore-next-line complexity
 export function editsOf(given: Json): Edit[] | typeof SKIP {
   if (typeof given === "string" && /^\W*SKIP\W*$/i.test(given.trim())) return SKIP;
-  // {"skip": true} or {"skip": "why"} is the same answer in JSON.
   if (isObject(given) && (given.skip === true || (typeof given.skip === "string" && given.skip)))
     return SKIP;
   if (isObject(given) && (given.done === true || given.ok === true)) return [];
@@ -101,7 +95,6 @@ const editList = (list: Json[]): Edit[] =>
     return { old: one.old, new: one.new };
   });
 
-/** What a fit answers for one effect: values for its row and edits to its page, both optional. */
 export interface FitAnswer {
   params: JsonObject | null;
   edits: Edit[];
@@ -181,22 +174,4 @@ export function brokenScripts(page: string): string[] {
 /** The page an effect plays: as the model edited it, or the template's own. */
 export async function editedPage(work: Work, p: Placed): Promise<string> {
   return work.has(editFile(p.id)) ? readFile(work.file(editFile(p.id)), "utf8") : p.effect.template;
-}
-
-const plain = (text: string) => text.toLowerCase().replace(/\s+/g, " ").trim();
-const SAMPLE_WORDS = 3;
-
-/** The template's own sentences, which the screen must not show: three words or more, none said in the clip. */
-// fallow-ignore-next-line unused-export
-export function samplesOf(template: string, said: string): string[] {
-  const heard = plain(said);
-  const all = [
-    ...pageTexts(template).map((one) => one.text),
-    ...sampleTexts(defaultsOf(template)).map(([, text]) => text),
-  ];
-  return [...new Set(all.map(plain))].filter(
-    (text) =>
-      text.split(" ").filter((word) => /\p{L}/u.test(word)).length >= SAMPLE_WORDS &&
-      !heard.includes(text),
-  );
 }

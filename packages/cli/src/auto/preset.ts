@@ -91,7 +91,6 @@ function rowFrom(given: JsonObject): PresetRow {
   };
 }
 
-/** A reversed pack's components by id, with their kind and what they show, from its catalog.json. */
 function packRows(folder: string): Map<string, JsonObject> {
   const file = join(folder, "catalog.json");
   if (!existsSync(file)) return new Map();
@@ -101,7 +100,6 @@ function packRows(folder: string): Map<string, JsonObject> {
   );
 }
 
-/** A reversed pack names its effects by id and keeps their kinds in its catalog; a preset row says both. */
 function rowsOf(folder: string, effects: Json | undefined): JsonObject[] {
   const listed = listOf(effects);
   if (listed.every(isObject)) return listed as JsonObject[];
@@ -114,7 +112,6 @@ function rowsOf(folder: string, effects: Json | undefined): JsonObject[] {
   });
 }
 
-// A reversed pack measures its pace as seconds between pictures; a talking head here takes a graphic every 3-5 s.
 const PACK_DEFAULTS = {
   graphics: [12, 20] as [number, number],
   alone: 5,
@@ -171,7 +168,6 @@ const coversOf = (preset: Preset, made: Placed[]): Cover[] =>
   made
     .map((p) => ({ ...p, row: rowOf(preset, p.effect.id) }))
     .filter((p) => p.row.kind === "cover");
-/** The covers, and the graphics over the speaker that show their own words: the running words stay off both. */
 const wordedOf = (preset: Preset, made: Placed[]): Cover[] =>
   made
     .map((p) => ({ ...p, row: rowOf(preset, p.effect.id) }))

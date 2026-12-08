@@ -77,7 +77,6 @@ export const selfCommand = (args: string[]): [string, string[]] => {
   return [command, [...lead, ...args]];
 };
 
-/** The CLI run as a child in the project, to its end; throws with its last words when it fails. */
 export const selfRun = (args: string[], cwd: string, timeout: number): Promise<void> =>
   new Promise((done, fail) => {
     const [command, lead] = selfCommand(args);

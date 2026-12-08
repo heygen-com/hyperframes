@@ -34,7 +34,16 @@ interface Begin {
 
 const onStatus = (message: string) => console.error(terminalText(message));
 
-/** The run's work: on a kit chosen from the channels when a folder of them is given, else on the library as it is. */
+const beginOf = (args: Record<string, unknown>, project: string, library: string): Begin => ({
+  dir: resolve(String(args.out ?? join(project, ".hyperframes", "auto"))),
+  project,
+  library,
+  clip: String(args.clip),
+  style: args.style ? String(args.style) : "",
+  channels: args.channels ? resolve(String(args.channels)) : "",
+  note: String(args.note ?? ""),
+});
+
 async function begun(given: Begin, asker: HttpAsker, json: boolean): Promise<Work> {
   const { dir, project, library, clip, style, channels, note } = given;
   const say = (line: object) => json && console.log(JSON.stringify(line));
@@ -99,7 +108,6 @@ export default defineCommand({
     },
     json: { type: "boolean", description: "One JSON event per line on stdout", default: false },
   },
-  // fallow-ignore-next-line complexity
   async run({ args }) {
     const json = Boolean(args.json);
     const project = resolve(String(args.project ?? "."));
@@ -127,19 +135,7 @@ export default defineCommand({
     let work: Work | null = null;
     try {
       const asker = new HttpAsker();
-      work = await begun(
-        {
-          dir: resolve(String(args.out ?? join(project, ".hyperframes", "auto"))),
-          project,
-          library,
-          clip: String(args.clip),
-          style: args.style ? String(args.style) : "",
-          channels: args.channels ? resolve(String(args.channels)) : "",
-          note: String(args.note ?? ""),
-        },
-        asker,
-        json,
-      );
+      work = await begun(beginOf(args, project, library), asker, json);
       await run(work, asker, tell, {
         note: String(args.note ?? ""),
         look: args.look !== false,

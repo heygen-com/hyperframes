@@ -338,7 +338,6 @@ export function titleRow(
       !isKind(effect.id, TITLES) ||
       used.has(effect.id) ||
       slots.length !== 1 ||
-      // A slot inside a list (`takes[].text`) is several lines: one line set by code leaves the template's own.
       slots[0]!.includes("[]") ||
       effect.max < READ_LEAST
     )

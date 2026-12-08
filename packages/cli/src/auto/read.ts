@@ -186,7 +186,6 @@ export async function readStep(
   return { ask: work.file("plan-ask.json"), seconds: clip.seconds };
 }
 
-/** What the plan is told of the channel kit the library holds, or nothing without one. */
 function kitLineOf(library: string): string {
   const kit = kitOf(library);
   if (!kit) return "";

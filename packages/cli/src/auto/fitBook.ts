@@ -137,8 +137,6 @@ export function picturesSaid(stills: string[] | null, from: number, look: boolea
 }
 
 /** Per effect, the facts its fit is given on its first ask, and the picture of its three stills (null when none was made). */
-/** What a fit is told about the template's own photos and clips: they show another creator's things, so it names new
- * ones for this line, generated from this clip's frame. */
 const picturesLine = (files: string[]) =>
   `The template's own pictures (${files.join(", ")}) show the original creator's things. For each one that shows a thing, a place, a person or an action, add "pictures": {"<file>": "<what it shows for this line, one sentence>"} to your answer beside "params": a new one is made from this clip's frame (this speaker, this room, or the thing or action said) and put in that file. A picture that only decorates (a texture, grain, paper, a light leak) is left out. If the effect needs a real product screenshot, a logo, an app screen, a website or a screen recording, skip it: those are never made up.`;
 
