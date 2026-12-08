@@ -59,3 +59,38 @@ it("reads a file with no tweens once: the parse endpoint answers from the file o
     vi.useRealTimers();
   }
 });
+
+it("keeps the animation list when a refetch parses to equal contents, and takes a changed one", async () => {
+  const cardTween = { ...dotTween, id: "card-in", targetSelector: "#card" } as GsapAnimation;
+  const pending: Array<(animations: GsapAnimation[]) => void> = [];
+  vi.mocked(fetchParsedAnimations).mockImplementation(
+    () => new Promise((resolve) => pending.push((animations) => resolve({ animations }))),
+  );
+  // Each response parses to fresh objects, as res.json() does.
+  const respond = (animations: GsapAnimation[]) =>
+    act(async () => pending.shift()?.(structuredClone(animations)));
+  const selection = { id: "card", sourceFile: "index.html" } as DomEditSelection;
+  let renders = 0;
+  let animations: GsapAnimation[] = [];
+  function Harness({ version }: { version: number }) {
+    renders++;
+    animations = useGsapAnimationsForElement("p", "index.html", selection, version).animations;
+    return null;
+  }
+  const root = mountReactHarness(<Harness version={0} />);
+  try {
+    await respond([cardTween]);
+    act(() => root.render(<Harness version={1} />));
+    const [rendersBefore, before] = [renders, animations];
+    await respond([cardTween]);
+    expect(renders).toBe(rendersBefore);
+    expect(animations).toBe(before);
+
+    act(() => root.render(<Harness version={2} />));
+    await respond([{ ...cardTween, duration: 2 }]);
+    expect(animations.map((animation) => animation.duration)).toEqual([2]);
+  } finally {
+    act(() => root.unmount());
+    vi.mocked(fetchParsedAnimations).mockReset();
+  }
+});

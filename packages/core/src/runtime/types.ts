@@ -358,6 +358,83 @@ export type RuntimePreviewHealthMessage = {
   health: PlaybackHealthReport | null;
 };
 
+export type PreviewSizeBuckets = {
+  under_100mb: number;
+  to_1gb: number;
+  to_4gb: number;
+  over_4gb: number;
+  unknown: number;
+};
+
+export type PreviewStuckCause = "copy" | "buffering" | "seeking" | "no_src" | "other";
+
+/** What went wrong in the preview while it played, counted since the page loaded. Numbers only. */
+export type PreviewTrouble = {
+  blankMs: number;
+  blankClips: number;
+  /** A clip whose file has sound, in its window while playing, with no file or paused. */
+  silentMs: number;
+  silentClips: number;
+  stuckEpisodes: number;
+  stuckMs: number;
+  stuckOn: Record<PreviewStuckCause, number>;
+  driftEpisodes: number;
+  driftMaxMs: number;
+  mediaErrors: { aborted: number; network: number; decode: number; unsupported: number };
+  copiesFailed: PreviewSizeBuckets;
+  /** A lighter copy given up: no longer wanted when it ended, or its clip's file changed while it was made. */
+  copiesAbandoned: PreviewSizeBuckets;
+  /** A lighter copy that was ready only after the playhead passed its clip. */
+  copiesLate: PreviewSizeBuckets;
+};
+
+export type RuntimePreviewTroubleMessage = {
+  source: "hf-preview";
+  type: "preview-trouble";
+  trouble: PreviewTrouble;
+};
+
+/** The project's size, beside its timing so a slow preview can be read against its shape. */
+export type PreviewShape = {
+  durationSeconds: number;
+  scenes: number;
+  elements: number;
+  media: number;
+  scripts: number;
+  /** Bytes on disk of its media files the host's facts know the size of. */
+  mediaBytes: number;
+};
+
+/** How long the preview took to load and how it played, since its page started. Numbers only. */
+export type PreviewTiming = {
+  load: {
+    fetch: { requests: number; bytes: number; queuedMs: number };
+    pageParseMs: number | null;
+    setupStartMs: number | null;
+    timelineMs: number | null;
+    firstFrameMs: number | null;
+    firstPlayingMs: number | null;
+  };
+  /** Holds: the playhead standing still 0.5 s or more while playing, whatever it waited on. */
+  playback: {
+    playedS: number;
+    wallS: number;
+    frames: number;
+    longFrames: number;
+    holds: number;
+    heldS: number;
+  };
+  shape: PreviewShape | null;
+  machine: { cores: number | null; memoryGb: number | null };
+  trouble: PreviewTrouble;
+};
+
+export type RuntimePreviewTimingMessage = {
+  source: "hf-preview";
+  type: "preview-timing";
+  timing: PreviewTiming;
+};
+
 export type RuntimePreviewFactsMessage = {
   source: "hf-preview";
   type: "preview-facts";
@@ -384,6 +461,8 @@ export type RuntimeOutboundMessage =
   | RuntimePreviewCopiesMessage
   | RuntimePreviewHealthMessage
   | RuntimePreviewFactsMessage
+  | RuntimePreviewTroubleMessage
+  | RuntimePreviewTimingMessage
   | RuntimeTimelineMessage
   | RuntimeDiagnosticMessage
   | RuntimePickerHoveredMessage

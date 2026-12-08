@@ -6,8 +6,9 @@
 the audio engine and `heygen-tts.mjs` need: they call HeyGen directly. `resolve`'s
 `--type voice` and `--type video` run `media-use generate` on that sign-in and spend
 HyperFrames credits (capped by `.hyperframes/credit-limit.json`); video needs the
-person's `--avatar-id` (Avatar 6, no default avatar). `resolve` shells the HeyGen CLI
-only for its catalog search, so for searches also
+person's `--avatar-id` (Avatar 6, no default avatar). `resolve` searches music and sound
+effects on that sign-in and shells the HeyGen CLI only for image and icon search (and for
+music and sound effects with no sign-in), so for those searches also
 install it through its [verified release instructions](https://developers.heygen.com/cli):
 
 ```bash
@@ -15,7 +16,7 @@ heygen update                  # requires v0.3.0+
 npx hyperframes auth login     # dedicated HyperFrames OAuth session
 ```
 
-HyperFrames owns the OAuth session in `~/.hyperframes/credentials` and supplies an access-only temporary credential to the HeyGen helper. Signing into `heygen` separately does not configure this path. The server decides subscription eligibility, free allowances and charges; an explicit API key uses API billing. **media-use requires heygen >= v0.3.0 uniformly.** Verify setup with:
+HyperFrames owns the OAuth session in `~/.hyperframes/credentials` and supplies an access-only temporary credential to the HeyGen helper. Signing into `heygen` separately does not configure this path. The server decides subscription eligibility, free allowances and charges; an explicit API key uses API billing. **Wherever media-use runs `heygen`, it needs v0.3.0 or later.** Verify setup with:
 
 ```bash
 npx hyperframes media-use resolve --doctor
@@ -36,10 +37,10 @@ message (for example "add a key in Settings > Account") as written.
 
 ## Providers
 
-HyperFrames selects the credential for its HeyGen media helpers. Install
-`heygen` and sign in with `hyperframes auth login` before resolving
-bgm/sfx/image/icon/voice/video; music and sound effects from
-a host app's own tools need none of it. To make something new on HeyGen, use
+HyperFrames selects the credential for its HeyGen media helpers. Sign in with
+`hyperframes auth login`: `resolve` then finds bgm and sfx on that sign-in
+alone. Image and icon search also need `heygen` installed, and so do bgm and
+sfx with no sign-in. A host app's own tools need none of it. To make something new on HeyGen, use
 `media-use generate` (`references/heygen.md`). `resolve` spec-checks
 AVAILABLE RAM for the local ladders inside the CLI (the image tiers are listed
 in `references/operations.md`).
@@ -92,19 +93,19 @@ HeyGen-only types, that means no fresh resolve.
 `resolve` auto-cascades; each provider shells one CLI. HeyGen is the
 HyperFrames-authenticated path for `resolve`'s bgm/sfx/image/icon catalog search, TTS
 (voice), and avatar video, so those need a HyperFrames login (and `heygen` installed
-for `resolve`). An installed local tool joins the cascade: `resolve` runs it on its
+for `resolve`'s image and icon search). An installed local tool joins the cascade: `resolve` runs it on its
 own when HeyGen has nothing (see Fallbacks above). Only `ffmpeg`/`ffprobe` are
 strictly required for the tool to run at all.
 
-| Tool               | Serves                                                                                     | Install                                                                                                                                                                                                                                                         |
-| ------------------ | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ffmpeg`/`ffprobe` | adopt probing, smart-grade signalstats, cut, duck bake, loudnorm                           | system package (`brew install ffmpeg`)                                                                                                                                                                                                                          |
-| `heygen`           | `resolve`'s catalog search (bgm/sfx/image/icon), voice and video; not `media-use generate` | install through [verified HeyGen release instructions](https://developers.heygen.com/cli), then `npx hyperframes auth login` (helper needs >= v0.3.0)                                                                                                           |
-| `mflux-generate`   | local image gen (FLUX), best-for-RAM                                                       | `uv venv ~/.venvs/mflux && VIRTUAL_ENV=~/.venvs/mflux uv pip install mflux==0.9.6`                                                                                                                                                                              |
-| `codex`            | image gen upsell (ChatGPT sub)                                                             | Codex CLI, logged in via ChatGPT (owns its own auth)                                                                                                                                                                                                            |
-| `parakeet-mlx`     | local transcription (default ASR, best) on Apple Silicon                                   | `uv venv ~/.venvs/parakeet && VIRTUAL_ENV=~/.venvs/parakeet uv pip install parakeet-mlx`                                                                                                                                                                        |
-| `ltx-2-mlx`        | local video gen                                                                            | `git clone https://github.com/dgrauet/ltx-2-mlx && cd ltx-2-mlx && uv sync --all-extras`                                                                                                                                                                        |
-| `npx hyperframes`  | Kokoro TTS (voice), Parakeet or whisper.cpp (transcribe), remove-background                | via the hyperframes CLI; Kokoro needs Python 3.10+ with `pip install kokoro-onnx soundfile`; Parakeet on macOS, Windows and glibc 2.32+ Linux: `npx hyperframes models install parakeet`; whisper.cpp is built on first use (Homebrew on macOS, else git+cmake) |
+| Tool               | Serves                                                                                   | Install                                                                                                                                                                                                                                                         |
+| ------------------ | ---------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ffmpeg`/`ffprobe` | adopt probing, smart-grade signalstats, cut, duck bake, loudnorm                         | system package (`brew install ffmpeg`)                                                                                                                                                                                                                          |
+| `heygen`           | `resolve`'s image/icon search (bgm/sfx with no sign-in), voice and video; not `generate` | install through [verified HeyGen release instructions](https://developers.heygen.com/cli), then `npx hyperframes auth login` (helper needs >= v0.3.0)                                                                                                           |
+| `mflux-generate`   | local image gen (FLUX), best-for-RAM                                                     | `uv venv ~/.venvs/mflux && VIRTUAL_ENV=~/.venvs/mflux uv pip install mflux==0.9.6`                                                                                                                                                                              |
+| `codex`            | image gen upsell (ChatGPT sub)                                                           | Codex CLI, logged in via ChatGPT (owns its own auth)                                                                                                                                                                                                            |
+| `parakeet-mlx`     | local transcription (default ASR, best) on Apple Silicon                                 | `uv venv ~/.venvs/parakeet && VIRTUAL_ENV=~/.venvs/parakeet uv pip install parakeet-mlx`                                                                                                                                                                        |
+| `ltx-2-mlx`        | local video gen                                                                          | `git clone https://github.com/dgrauet/ltx-2-mlx && cd ltx-2-mlx && uv sync --all-extras`                                                                                                                                                                        |
+| `npx hyperframes`  | Kokoro TTS (voice), Parakeet or whisper.cpp (transcribe), remove-background              | via the hyperframes CLI; Kokoro needs Python 3.10+ with `pip install kokoro-onnx soundfile`; Parakeet on macOS, Windows and glibc 2.32+ Linux: `npx hyperframes models install parakeet`; whisper.cpp is built on first use (Homebrew on macOS, else git+cmake) |
 
 The RAM-graded local-model shortlist + exact per-tier install/invoke lives in
 the CLI's bundled media-use engine, not in the standalone skill. Without a tool on PATH, its provider

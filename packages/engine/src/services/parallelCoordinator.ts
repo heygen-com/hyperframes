@@ -93,6 +93,8 @@ export interface WorkerResult {
   captureMode?: CaptureSession["captureMode"];
   /** Mode of the frames this worker kept; absent when none landed. */
   frameCaptureMode?: CaptureSession["captureMode"];
+  /** Mode this worker's browser launched in; a `drawelement` session drives BeginFrame only under `beginframe`. */
+  launchCaptureMode?: CaptureSession["launchCaptureMode"];
   error?: string;
   diagnostics?: string[];
   /** The worker session's `[Browser:PAGEERROR]` console lines, kept so the render's error count sees them. */
@@ -1000,6 +1002,7 @@ async function executeWorkerTask(
   let perf: CapturePerfSummary | undefined;
   let captureMode: CaptureSession["captureMode"] | undefined;
   let frameCaptureMode: CaptureSession["captureMode"] | undefined;
+  let launchCaptureMode: CaptureSession["launchCaptureMode"] | undefined;
 
   const needsSeparateBrowsers = shouldDisableBrowserPoolForParallelWorker({ parallel });
   const workerConfig: Partial<EngineConfig> | undefined = needsSeparateBrowsers
@@ -1061,6 +1064,7 @@ async function executeWorkerTask(
       }
       await initializeSession(activeSession);
       captureMode = activeSession.captureMode;
+      launchCaptureMode = activeSession.launchCaptureMode;
       await onLoaded?.(activeSession);
       await preparation?.prepare(activeSession, task.workerId);
       prepared = true;
@@ -1101,6 +1105,7 @@ async function executeWorkerTask(
       perf,
       captureMode,
       frameCaptureMode,
+      launchCaptureMode,
       pageErrorLines: pageErrorLinesOf(activeSession),
     };
   } catch (error) {
@@ -1130,6 +1135,7 @@ async function executeWorkerTask(
       perf,
       captureMode,
       frameCaptureMode,
+      launchCaptureMode,
       error: failure.message,
       diagnostics: diagnostics.length > 0 ? diagnostics : undefined,
       pageErrorLines: session ? pageErrorLinesOf(session) : undefined,
@@ -1590,6 +1596,9 @@ export async function executeParallelCapture(
       sessionModes: results.flatMap((result) => (result.captureMode ? [result.captureMode] : [])),
       frameModes: results.flatMap((result) =>
         result.frameCaptureMode ? [result.frameCaptureMode] : [],
+      ),
+      launchModes: results.flatMap((result) =>
+        result.launchCaptureMode ? [result.launchCaptureMode] : [],
       ),
     });
   }

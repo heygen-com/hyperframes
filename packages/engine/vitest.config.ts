@@ -4,6 +4,7 @@ import { defineConfig } from "vitest/config";
 // runner with the ffmpeg tests got starved past vitest's hook limit on 4-core Windows.
 export default defineConfig({
   test: {
+    setupFiles: ["../../scripts/vitest-file-tmp.mjs"],
     projects: [
       {
         extends: true,
