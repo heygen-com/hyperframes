@@ -115,6 +115,16 @@ import type {
   TextOverVideoCandidate,
 } from "./checkTypes.js";
 import type { ProjectDir } from "./project.js";
+import {
+  bufferLongFramesInPage,
+  LONG_FRAME_BUFFER,
+  rendererInPage,
+  sceneWindowsInPage,
+  unvisitedSceneStarts,
+  slowSceneStartMessage,
+  slowSceneStarts,
+  type PageSceneStarts,
+} from "./checkSceneStart.js";
 
 export const RENDER_READY_WARNING_SUFFIX = `the scene may still be building, so results can miss late content; raise --timeout (for example ${(DEFAULT_CONFIG.playerReadyTimeout * 2) / 1000}s)`;
 
@@ -474,7 +484,8 @@ export async function runBrowserCheck(
     samplingBrowserCount(options) > 1
       ? startHelperSession(html, server.url, options, deadline, project.dir)
       : undefined;
-  const helperOpen = helperSession?.opened;
+  let openedHelper: HelperSession | undefined;
+  const helperOpen = helperSession?.opened.then((helper) => (openedHelper = helper));
   const helpers = helperOpen?.then(
     (helper) => [helper.driver],
     () => [],
@@ -493,6 +504,7 @@ export async function runBrowserCheck(
       onBrowserReady: deadline?.start,
       beforeNavigate: async (page) => {
         wireRuntimeListeners(page, drafts, clock);
+        await page.evaluateOnNewDocument(bufferLongFramesInPage, LONG_FRAME_BUFFER);
         await deadline?.preparePage(page);
       },
       onLoaded: () => deadline?.enter("settle"),
@@ -537,6 +549,7 @@ export async function runBrowserCheck(
       deadline?.keepPartial,
       deadline?.signal,
     );
+    drafts.push(...(await slowSceneStartDrafts(driver, openedHelper?.driver)));
     helperSession?.stop();
     const helper = await helperOpen?.catch(() => undefined);
     const merged = helper ? mergeHelperDrafts(sampleLog, helper.sampleLog) : drafts;
@@ -652,6 +665,7 @@ async function openHelperSession(
     onBrowser: owner.onBrowser,
     beforeNavigate: async (page) => {
       wireRuntimeListeners(page, sampleLog.drafts, clock);
+      await page.evaluateOnNewDocument(bufferLongFramesInPage, LONG_FRAME_BUFFER);
       await deadline?.preparePage(page);
     },
   });
@@ -1147,6 +1161,37 @@ function wireNetworkListeners(page: Page, drafts: RuntimeDraft[], clock: Runtime
   });
 }
 
+const SCENE_START_READ_MS = 5000;
+
+/**
+ * The first page visits every scene no seek entered, then reads; a helper only reads, and a helper that no longer
+ * answers (stuck on a video request) gives no reading rather than holding the check.
+ */
+async function slowSceneStartDrafts(
+  first: CheckAuditDriver,
+  helper: CheckAuditDriver | undefined,
+): Promise<RuntimeDraft[]> {
+  const bounded = (driver: CheckAuditDriver | undefined) =>
+    new Promise<PageSceneStarts | undefined>((done) => {
+      const cap = setTimeout(() => done(undefined), SCENE_START_READ_MS);
+      void (driver?.readSceneStarts?.(false) ?? Promise.resolve(undefined))
+        .then(done, () => done(undefined))
+        .finally(() => clearTimeout(cap));
+    });
+  const reads = await Promise.all([
+    first.readSceneStarts?.(true).catch(() => undefined),
+    bounded(helper),
+  ]);
+  return slowSceneStarts(reads.filter((read): read is PageSceneStarts => read !== undefined)).map(
+    (slow) => ({
+      code: "slow_scene_start",
+      severity: "warning",
+      time: slow.scene.start,
+      ...slowSceneStartMessage(slow),
+    }),
+  );
+}
+
 function failWhenPageDies(page: Page, driver: CheckAuditDriver): CheckAuditDriver {
   const dead = new Promise<never>((_, reject) => {
     page.on("error", (error) =>
@@ -1218,6 +1263,23 @@ export function createPageDriver(
     captureFrame: (scope) => captureFrame(page, scope),
     framesDiffer: async (first, second) => framesDiffer(first, second),
     collectSeekClock: () => collectSeekClock(page),
+    readSceneStarts: async (visitUnseen): Promise<PageSceneStarts> => {
+      const read = () =>
+        page.evaluate(
+          () =>
+            Reflect.get(window, "__hfSceneStarts") as Pick<PageSceneStarts, "seeks" | "scripts">,
+        );
+      const scenes = await page.evaluate(sceneWindowsInPage);
+      if (visitUnseen)
+        for (const time of unvisitedSceneStarts(scenes, (await read()).seeks))
+          await seekCompositionTimeline(page, time, AUDIT_SEEK_OPTIONS);
+      return {
+        pageUrl: page.url(),
+        ...(await read()),
+        scenes,
+        renderer: await page.evaluate(rendererInPage),
+      };
+    },
     collectRotationSample: (time) => collectRotationSample(page, time),
     collectOffPivotRotationSample: (time) => collectOffPivotRotationSample(page, time),
     ...(projectDir === undefined
