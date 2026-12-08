@@ -1627,6 +1627,49 @@ describe("resolveProxy on a long source", () => {
     },
   );
 
+  // fails without the fix: an <audio> on a video file could only stream the whole file, picture bytes included.
+  it.skipIf(!realFfmpeg || !findFfBinary("ffprobe") || process.platform === "win32")(
+    "makes a sound-only copy of a video with sound: its sound track copied as it is, no picture",
+    async () => {
+      vi.resetModules();
+      vi.doUnmock("./mediaMetadata.js");
+      vi.doMock("@hyperframes/core/preview-proof", () => ({ previewToken: () => "a".repeat(64) }));
+      const { resolveProxy } = await import("./proxyTranscoder.js");
+      const projectDir = realpathSync(tmpProject());
+      const sourcePath = join(projectDir, "talk.mp4");
+      execFileSync(realFfmpeg!, [
+        ...["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:r=25:d=2"],
+        ...["-f", "lavfi", "-i", "sine=f=440:d=2"],
+        ...["-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", sourcePath],
+      ]);
+
+      const copyPath = await resolveProxy(projectDir, sourcePath, "audio");
+
+      const streams = execFileSync(
+        findFfBinary("ffprobe")!,
+        [
+          "-v",
+          "error",
+          "-show_entries",
+          "stream=codec_type,codec_name",
+          "-of",
+          "csv=p=0",
+          "--",
+          copyPath,
+        ],
+        { encoding: "utf8" },
+      ).trim();
+      expect(streams).toBe("aac,audio");
+      expect(copyPath.endsWith(".m4a")).toBe(true);
+      expect(statSync(copyPath).size).toBeLessThan(statSync(sourcePath).size / 4);
+      // The next ask finds it made: a request waits no time for a copy on disk.
+      await expect(
+        resolveProxy(projectDir, sourcePath, "audio", undefined, { waitMs: 0 }),
+      ).resolves.toBe(copyPath);
+    },
+    60_000,
+  );
+
   it.skipIf(!realFfmpeg || !findFfBinary("ffprobe") || process.platform === "win32")(
     "joins only its own pieces when a folder above the project has line breaks and list lines in its name",
     async () => {

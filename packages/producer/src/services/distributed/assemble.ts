@@ -147,6 +147,8 @@ export async function assemble(
     chunkCaptureModes?: readonly (string | null | undefined)[];
     /** Results from workers that predate the mode field: only the modes that were reported must agree. */
     allowUnreportedChunkModes?: boolean;
+    /** Each chunk's browser launch mode, checked with `chunkCaptureModes`; a chunk with none is not compared. */
+    chunkLaunchModes?: readonly (string | null | undefined)[];
   },
 ): Promise<AssembleResult> {
   const start = Date.now();
@@ -243,6 +245,8 @@ export function assertAssembleMayStart(
         abortSignal?: AbortSignal;
         chunkCaptureModes?: readonly (string | null | undefined)[];
         allowUnreportedChunkModes?: boolean;
+        chunkLaunchModes?: readonly (string | null | undefined)[];
+        logger?: ProducerLogger;
       }
     | undefined,
   chunkCount: number,
@@ -250,14 +254,27 @@ export function assertAssembleMayStart(
   options?.abortSignal?.throwIfAborted();
   assertChunksShareCaptureMode(options?.chunkCaptureModes, chunkCount, {
     allowUnreported: options?.allowUnreportedChunkModes,
+    launchModes: options?.chunkLaunchModes,
+    log: options?.logger,
   });
 }
 
-/** Given modes, every chunk has one supported mode and all are the same; no modes are not checked. */
+/**
+ * Given modes, every chunk has one supported mode and all are the same; no modes are not checked.
+ * Given launch modes too, the chunks that reported one launched in the same mode.
+ */
 export function assertChunksShareCaptureMode(
   modes: readonly (string | null | undefined)[] | undefined,
   chunkCount = modes?.length ?? 0,
-  { allowUnreported = false }: { allowUnreported?: boolean } = {},
+  {
+    allowUnreported = false,
+    launchModes,
+    log = defaultLogger,
+  }: {
+    allowUnreported?: boolean;
+    launchModes?: readonly (string | null | undefined)[];
+    log?: Pick<ProducerLogger, "warn">;
+  } = {},
 ): void {
   if (modes === undefined) return;
   const reported = [...new Set(modes.filter((mode) => typeof mode === "string"))];
@@ -273,6 +290,29 @@ export function assertChunksShareCaptureMode(
     }
   }
   if (reported.length > 1) throw new MixedCaptureModesError(reported);
+  if (launchModes) assertReportedLaunchModesAgree(launchModes, chunkCount, log);
+}
+
+function assertReportedLaunchModesAgree(
+  launchModes: readonly (string | null | undefined)[],
+  chunkCount: number,
+  log: Pick<ProducerLogger, "warn">,
+): void {
+  const reported = launchModes.filter((mode) => typeof mode === "string");
+  const unknown = chunkCount - reported.length;
+  if (unknown > 0) {
+    log.warn("[assemble] chunks without a browser launch mode are not compared on it", {
+      unknown,
+      chunks: chunkCount,
+    });
+  }
+  const launched = [...new Set(reported)];
+  if (launched.length > 1) {
+    throw new MixedCaptureModesError(
+      launched,
+      `chunks launched their browsers in different modes: ${launched.join(",")}`,
+    );
+  }
 }
 
 function readAssemblePlan(planDir: string, chunkPaths: AssembleChunkPaths): PlanJsonForAssemble {

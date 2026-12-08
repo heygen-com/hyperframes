@@ -6,6 +6,8 @@ import {
   addsRetry,
   burnerCount,
   command,
+  RERUN_BUDGET_MS,
+  rerun,
   runnerFor,
   runsFor,
   selectTestFiles,
@@ -42,6 +44,62 @@ test("picks the runner from the import and bounds runs by file count", () => {
   assert.equal(runsFor(3), 10);
   assert.equal(runsFor(20), 3);
   assert.equal(runsFor(100), 2);
+});
+
+test("reruns heavy render files a few times and stops each file at its share of the time", () => {
+  const minutes = {
+    "packages/aws-lambda/src/handler.test.ts": 0.2,
+    "packages/gcp-cloud-run/src/server.test.ts": 0.2,
+    "packages/producer/src/services/distributed/assemble.test.ts": 4,
+    "packages/producer/src/services/distributed/renderSpan.integration.test.ts": 6,
+  };
+  let clock = 0;
+  const runs = {};
+  const failures = rerun(Object.keys(minutes), {
+    now: () => clock,
+    prepare: (file) => () => {
+      clock += minutes[file] * 60_000;
+      runs[file] = (runs[file] ?? 0) + 1;
+      return { ok: true, output: "" };
+    },
+  });
+  assert.deepEqual(failures, []);
+  assert.ok(clock <= RERUN_BUDGET_MS + 6 * 60_000, `reruns took ${clock / 60_000} min`);
+  assert.equal(runs["packages/aws-lambda/src/handler.test.ts"], 10);
+  assert.ok(runs["packages/producer/src/services/distributed/assemble.test.ts"] <= 2);
+  assert.ok(runs["packages/producer/src/services/distributed/renderSpan.integration.test.ts"] >= 1);
+});
+
+test("stops slow files at their share of the time budget, each after one run at least", () => {
+  const files = [1, 2, 3, 4, 5].map((n) => `packages/engine/src/blur${n}.test.ts`);
+  let clock = 0;
+  const runs = {};
+  rerun(files, {
+    now: () => clock,
+    prepare: (file) => () => {
+      clock += 3 * 60_000;
+      runs[file] = (runs[file] ?? 0) + 1;
+      return { ok: true, output: "" };
+    },
+  });
+  assert.ok(clock <= RERUN_BUDGET_MS + 3 * 60_000, `reruns took ${clock / 60_000} min`);
+  for (const file of files) assert.ok(runs[file] >= 1 && runs[file] < 10, `${file}: ${runs[file]}`);
+});
+
+test("runs a file reached after the budget is spent once, and fails it if that run fails", () => {
+  const minutes = { "packages/engine/src/slow.test.ts": 45, "packages/engine/src/late.test.ts": 1 };
+  let clock = 0;
+  const runs = {};
+  const failures = rerun(Object.keys(minutes), {
+    now: () => clock,
+    prepare: (file) => () => {
+      clock += minutes[file] * 60_000;
+      runs[file] = (runs[file] ?? 0) + 1;
+      return { ok: !file.endsWith("late.test.ts"), output: "" };
+    },
+  });
+  assert.equal(runs["packages/engine/src/late.test.ts"], 1);
+  assert.deepEqual(failures, ["packages/engine/src/late.test.ts (fails in the gate, 1/1 failed)"]);
 });
 
 test("names a file that fails every run differently from a partial failure", () => {
