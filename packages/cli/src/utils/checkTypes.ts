@@ -1,6 +1,5 @@
 import type { CheckDeadline } from "./checkDeadline.js";
 import type { CheckProgress } from "./checkProgress.js";
-import type { FramePixels } from "./framePixels.js";
 import type { ProjectLintOptions, ProjectLintResult } from "./lintProject.js";
 import type { LayoutIssue, LayoutOverflow, LayoutRect } from "./layoutAudit.js";
 import type { Canvas, MotionFrame } from "./motionAudit.js";
@@ -276,8 +275,8 @@ export interface CraftFrame {
   painted: boolean;
   presence: number;
   coveredBy?: string;
-  /** A small screenshot, taken about once a second: what dead_stretch compares. */
-  picture?: FramePixels;
+  /** A small screenshot's brightness per pixel, taken about once a second, for dead_stretch. */
+  picture?: Uint8Array;
 }
 
 export interface CraftFilm {

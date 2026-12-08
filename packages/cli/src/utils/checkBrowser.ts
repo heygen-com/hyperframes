@@ -41,6 +41,7 @@ import { screenshotOnBlankPage } from "./blankPageShot.js";
 import {
   createFrameComparer,
   cropFrame,
+  brightness,
   framePixels,
   isOneColor,
   type FramePixels,
@@ -1242,7 +1243,7 @@ export function createPageDriver(
   });
 }
 
-const CRAFT_PICTURE_WIDTH = 480;
+const CRAFT_PICTURE_PIXELS = 480 * 270;
 
 async function collectCraftFrame(page: Page, time: number, picture: boolean): Promise<CraftFrame> {
   const raw = await page.evaluate((withCover: boolean) => {
@@ -1263,15 +1264,16 @@ async function collectCraftFrame(page: Page, time: number, picture: boolean): Pr
   };
 }
 
-async function craftPicture(page: Page): Promise<FramePixels> {
-  const { width, height } = page.viewport() ?? { width: CRAFT_PICTURE_WIDTH, height: 1 };
+async function craftPicture(page: Page): Promise<Uint8Array> {
+  const { width, height } = page.viewport() ?? { width: 1, height: 1 };
   const shot = await page.screenshot({
     encoding: "base64",
     type: "png",
     optimizeForSpeed: true,
-    clip: { x: 0, y: 0, width, height, scale: CRAFT_PICTURE_WIDTH / width },
+    captureBeyondViewport: false,
+    clip: { x: 0, y: 0, width, height, scale: Math.sqrt(CRAFT_PICTURE_PIXELS / (width * height)) },
   });
-  return framePixels(shot);
+  return brightness(framePixels(shot));
 }
 
 async function collectCraftFilm(page: Page): Promise<CraftFilm> {

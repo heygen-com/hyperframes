@@ -161,13 +161,10 @@ export function detectDeadStretches(frames: CraftFrame[], duration: number): Cra
     first = null;
   };
   for (const frame of frames) {
-    if (!frame.picture) continue;
-    const counts = !frame.held && frame.time < endCardStart;
-    if (
-      first?.picture &&
-      !frame.held &&
-      changedShare(first.picture, frame.picture) <= T.stillShare
-    ) {
+    if (frame.held) flush();
+    if (frame.held || !frame.picture) continue;
+    const counts = frame.time < endCardStart;
+    if (first?.picture && changedShare(first.picture, frame.picture) <= T.stillShare) {
       end = Math.min(frame.time, endCardStart);
       if (counts) continue;
     }

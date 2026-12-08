@@ -3760,7 +3760,7 @@ describe("check pipeline", () => {
     function craftFrame(time: number, picture = false): CraftFrame {
       const line = time >= 6.2 && time < 6.9;
       const still = time >= 7.5 && time <= 12.5;
-      const lit = still ? -1 : Math.round(time) % 2;
+      const lit = still ? -1 : Math.round(time / 1.125) % 2;
       return {
         time,
         parts: line
@@ -3783,15 +3783,7 @@ describe("check pipeline", () => {
         held: false,
         painted: time > 0,
         presence: time > 0 ? 1 : 0,
-        ...(picture
-          ? {
-              picture: {
-                width: 2,
-                height: 1,
-                data: Uint8Array.from({ length: 8 }, (_, at) => (at >> 2 === lit ? 255 : 0)),
-              },
-            }
-          : {}),
+        ...(picture ? { picture: Uint8Array.from([0, 1], (at) => (at === lit ? 255 : 0)) } : {}),
       };
     }
 
@@ -3891,6 +3883,17 @@ describe("check pipeline", () => {
       const line = report.craft.findings.find((finding) => finding.code === "line_unread");
 
       expect(line?.time).toBeCloseTo(10.1, 1);
+    });
+
+    it("takes its pictures just over a second apart, off the whole second", async () => {
+      const driver = craftDriver();
+      await runScenario(driver);
+      const pictured = vi
+        .mocked(driver.collectCraftFrame!)
+        .mock.calls.filter(([, picture]) => picture)
+        .map(([time]) => time);
+
+      expect(pictured.slice(0, 5)).toEqual([0, 1.125, 2.25, 3.375, 4.5]);
     });
 
     it("skips the section for --range checks and for drivers without a craft sampler", async () => {

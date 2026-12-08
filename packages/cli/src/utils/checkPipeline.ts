@@ -893,7 +893,8 @@ const CRAFT_SAMPLE_FPS = 8;
 const CRAFT_MAX_SAMPLES = 600;
 const CRAFT_BUDGET_MS = 90_000;
 const CRAFT_MAX_STRIDE = 12;
-const CRAFT_PICTURE_EVERY_SEC = 1;
+// Off the whole second, so a loop that repeats every second or half second is pictured at a new phase each time.
+const CRAFT_PICTURE_EVERY_SEC = 1.125;
 
 function craftStride(startedAt: number, sampled: number, remaining: number): number {
   const spent = performance.now() - startedAt;

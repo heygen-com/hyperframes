@@ -12,7 +12,6 @@ import {
   typeFloorPx,
   type BlockTrack,
 } from "./craftAudit.js";
-import type { FramePixels } from "./framePixels.js";
 import type { CraftFrame, CraftTextPart } from "./checkTypes.js";
 
 const CANVAS = { width: 1920, height: 1080 };
@@ -532,15 +531,11 @@ describe("trackBlocks", () => {
 });
 
 describe("dead_stretch", () => {
-  const WIDTH = 480;
-  const HEIGHT = 270;
-  const PIXELS = WIDTH * HEIGHT;
+  const PIXELS = 480 * 270;
 
   /** A dark frame with `share` of its pixels lit, from the top left. */
-  function picture(share: number): FramePixels {
-    const data = new Uint8Array(PIXELS * 4);
-    data.fill(255, 0, Math.round(PIXELS * share) * 4);
-    return { width: WIDTH, height: HEIGHT, data };
+  function picture(share: number): Uint8Array {
+    return new Uint8Array(PIXELS).fill(255, 0, Math.round(PIXELS * share));
   }
 
   /** One picture a second, as the pipeline takes them; the frames between carry none. */
@@ -603,6 +598,11 @@ describe("dead_stretch", () => {
 
   it("does not count a stretch where a data-hold element is on screen", () => {
     const held = (time: number) => time >= 7 && time < 13;
+    expect(detectDeadStretches(framesWith(20, movingOutside(7, 12), held), 20)).toEqual([]);
+  });
+
+  it("ends a stretch at a data-hold element shown between two pictures", () => {
+    const held = (time: number) => time === 9.5;
     expect(detectDeadStretches(framesWith(20, movingOutside(7, 12), held), 20)).toEqual([]);
   });
 
