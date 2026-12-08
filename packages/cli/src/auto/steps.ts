@@ -15,7 +15,7 @@ import {
   wordsSaid,
 } from "./editFit.js";
 import { answerWrong, filledRow, playedOut, rowMerged } from "./fitApply.js";
-import { loopAsk } from "./loopAsk.js";
+import { loopAsk, MOST_ROUNDS } from "./loopAsk.js";
 import { fitBookOf } from "./fitBook.js";
 import { withLogo } from "./brand.js";
 import { isObject, type Json, type JsonObject, jsonIn, listOf, objectOf } from "./json.js";
@@ -172,7 +172,16 @@ export async function fitAskOf(
   const ask: Ask = {
     job: "fit",
     parts: [
-      { text: loopAsk(p, book.text, p.effect.template) },
+      {
+        text: loopAsk(
+          p,
+          book.text,
+          p.effect.template,
+          [],
+          MOST_ROUNDS,
+          kitOf(work.state.library) !== null,
+        ),
+      },
       ...(book.image ? [await imagePart(book.image)] : []),
     ],
   };

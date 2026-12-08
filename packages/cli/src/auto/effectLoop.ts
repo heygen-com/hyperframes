@@ -11,6 +11,7 @@ import type { Captions } from "./layoutKept.js";
 import { type Edit, editedPage } from "./editFit.js";
 import { filledGaps } from "./gapFill.js";
 import { isObject, type Json, type JsonObject } from "./json.js";
+import { kitOf } from "./kit.js";
 import type { Finding } from "./layoutCheck.js";
 import { takenOff } from "./layoutCode.js";
 import {
@@ -289,6 +290,7 @@ export async function loopOn(
           page,
           latest ? [...history, `What the film shows now:\n${latest}`] : history,
           MOST_ROUNDS - round + 1,
+          kitOf(work.state.library) !== null,
         ),
       },
       ...(await Promise.all([...(book.image ? [book.image] : []), ...pictures].map(imagePart))),
