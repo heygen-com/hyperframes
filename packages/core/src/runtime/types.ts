@@ -358,7 +358,6 @@ export type RuntimePreviewHealthMessage = {
   health: PlaybackHealthReport | null;
 };
 
-/** Counts in closed buckets by the source file's size on disk. */
 export type PreviewSizeBuckets = {
   under_100mb: number;
   to_1gb: number;
@@ -367,25 +366,20 @@ export type PreviewSizeBuckets = {
   unknown: number;
 };
 
-/** What a playing clip waited on when the playhead stood still. */
 export type PreviewStuckCause = "copy" | "buffering" | "seeking" | "no_src" | "other";
 
 /** What went wrong in the preview while it played, counted since the page loaded. Numbers only. */
 export type PreviewTrouble = {
-  /** A video in its window with no file while playing: held for its lighter copy. */
   blankMs: number;
   blankClips: number;
   /** A clip whose file has sound, in its window while playing, with no file or paused. */
   silentMs: number;
   silentClips: number;
-  /** The playhead not moving for 2 s or more while playing, by what it waited on. */
   stuckEpisodes: number;
   stuckMs: number;
   stuckOn: Record<PreviewStuckCause, number>;
-  /** A playing video's picture more than 0.25 s from where the playhead puts it. */
   driftEpisodes: number;
   driftMaxMs: number;
-  /** A media element's error, by its MediaError code. */
   mediaErrors: { aborted: number; network: number; decode: number; unsupported: number };
   copiesFailed: PreviewSizeBuckets;
   /** A lighter copy given up: no longer wanted when it ended, or its clip's file changed while it was made. */

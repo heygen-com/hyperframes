@@ -208,7 +208,6 @@ export function parsePlaybackHealth(value: unknown): PlaybackHealth | null {
   };
 }
 
-/** Each of `keys` as a bounded count, or undefined when any is missing. */
 function countsOf<K extends string>(
   value: unknown,
   keys: readonly K[],

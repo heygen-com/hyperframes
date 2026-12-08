@@ -643,7 +643,6 @@ function emitUnavailableDiagnostic(
   console.info(`[hyperframes] ${DIAGNOSTIC_UNAVAILABLE_CODE}: "${asset}" (${reason}): ${note}`);
 }
 
-/** Why a due clip has no file: held for its lighter copy; null when it has its file. */
 export const heldReason = (el: HTMLMediaElement): HeldReason =>
   heldForCopy.has(el) ? "copy" : null;
 
