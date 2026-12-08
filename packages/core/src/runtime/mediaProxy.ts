@@ -1,3 +1,5 @@
+import { setRuntimeVolume } from "./runtimeVolume";
+import type { HeldReason } from "./previewTrouble";
 import { wallClearInterval, wallSetInterval, wallSetTimeout } from "./wallClock";
 import { runtimeLoad } from "./runtimeLoad";
 import { mediaElementTime } from "./mediaClock";
@@ -302,7 +304,7 @@ function swapWhenStill(el: HTMLMediaElement, swap: () => void): boolean {
     const { currentTime, muted, volume } = el;
     held.run();
     el.muted = muted;
-    el.volume = volume;
+    setRuntimeVolume(el, volume);
     if (currentTime > 0)
       el.addEventListener(
         "loadedmetadata",
@@ -641,6 +643,9 @@ function emitUnavailableDiagnostic(
   // text so checkBrowser.ts's console scraper can match a token, not prose.
   console.info(`[hyperframes] ${DIAGNOSTIC_UNAVAILABLE_CODE}: "${asset}" (${reason}): ${note}`);
 }
+
+export const heldReason = (el: HTMLMediaElement): HeldReason =>
+  heldForCopy.has(el) ? "copy" : null;
 
 /** Holds `el` with no src while its copy is made; false with no src to hold. Rules: README.md "Hold rules". */
 function holdForCopy(el: HTMLMediaElement, holdsCaptures = true): boolean {

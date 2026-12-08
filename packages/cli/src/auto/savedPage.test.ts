@@ -121,6 +121,71 @@ describe("the page Auto saves is judged as a browser reads it", () => {
     expect(handlers(page)).toEqual([]);
   });
 
+  // Each fails without the fix: parse5 drops a tag inside <select> that Chrome 135+ builds, and keeps the content of
+  // noscript, noembed and noframes as text that DOMParser (scripting off) and linkedom build as elements.
+  it.each([
+    ["an image with a handler inside a select", "<select><img src=x onerror=go()></select>"],
+    [
+      "an image with a handler inside an option",
+      "<select><option>a<img src=x onerror=go()></option></select>",
+    ],
+    [
+      "a stylesheet link inside a select",
+      '<select><link rel="stylesheet" href="https://elsewhere.test/a.css"></select>',
+    ],
+    ["an image with a handler inside noscript", "<noscript><img src=x onerror=go()></noscript>"],
+    [
+      "a style importing another site inside noscript",
+      "<noscript><style>@import url(https://elsewhere.test/a.css);</style></noscript>",
+    ],
+    ["an image with a handler inside noembed", "<noembed><img src=x onerror=go()></noembed>"],
+    [
+      "a stylesheet link inside noframes",
+      '<noframes><link rel="stylesheet" href="https://elsewhere.test/a.css"></noframes>',
+    ],
+    // A browser ends <![CDATA[ at its first > outside svg and math; linkedom reads to ]]> and hides what follows.
+    [
+      "a handler after a CDATA marker in a select",
+      "<select><![CDATA[ a ><img src=x onerror=go()> ]]></select>",
+    ],
+    [
+      "a handler after stacked CDATA markers",
+      "<select><option><![CDATA[<![CDATA[ ><img src=x onerror=go()> ]]></option></select>",
+    ],
+    [
+      "a handler after a CDATA marker holding -->",
+      "<select><![CDATA[ --> ><img src=x onerror=go()> ]]></select>",
+    ],
+    // HTML inside svg or math breaks out (p, b) or sits at an integration point (mtext, annotation-xml): HTML context.
+    [
+      "a CDATA marker in a p that breaks out of svg",
+      "<svg><p><![CDATA[ ><img src=x onerror=go()> ]]></p></svg>",
+    ],
+    [
+      "a CDATA marker in svg > p inside a select",
+      "<select><svg><p><![CDATA[ ><img src=x onerror=go()> ]]></p></svg></select>",
+    ],
+    [
+      "a CDATA marker in a b that breaks out of svg",
+      "<svg><b><![CDATA[ ><img src=x onerror=go()> ]]></b></svg>",
+    ],
+    [
+      "a CDATA marker in a div under math mtext",
+      "<math><mtext><div><![CDATA[ ><img src=x onerror=go()> ]]></div></mtext></math>",
+    ],
+    [
+      "a CDATA marker in a div under annotation-xml",
+      '<math><annotation-xml encoding="text/html"><div><![CDATA[ ><img src=x onerror=go()> ]]></div></annotation-xml></math>',
+    ],
+  ])("refuses %s, at the edit and at the save", (_name, now) => {
+    expect(() => applied(TEMPLATE, [{ old: "</h1>", new: `</h1>${now}` }])).toThrow(Refused);
+    expect(() =>
+      saved(
+        compose({ ...card, template: `${TEMPLATE.replace("</h1>", `</h1>${now}`)}` }, clip).html,
+      ),
+    ).toThrow(Refused);
+  });
+
   it("saves an edit to what the page shows", () => {
     const page = saved(edited('<p class="sub">A second line</p>'));
     expect(page).toContain("A second line");

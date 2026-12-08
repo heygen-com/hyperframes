@@ -90,6 +90,22 @@ describe("a frame Studio cannot read into", () => {
     expect(waitsOnServer(sealed, GRACE_MS)).toBe(false);
   });
 
+  // fails without the fix: a sealed player fetches its page itself and shows it inline, so its frame has no src while
+  // the server builds the page, and Studio never asked the host.
+  it("asks the host with the player's address while the player fetches the page itself", () => {
+    const probe = vi.fn(() => true);
+    onTestFinished(setPreviewPageAwaited(probe));
+    const player = document.createElement("hyperframes-player");
+    player.setAttribute("src", SRC);
+    const inner = player.attachShadow({ mode: "open" });
+    const fetching = opaque();
+    fetching.removeAttribute("src");
+    inner.append(fetching);
+
+    expect(waitsOnServer(fetching, GRACE_MS)).toBe(true);
+    expect(probe).toHaveBeenCalledWith(SRC, expect.any(Number));
+  });
+
   it("stops waiting at the server's page deadline even when the host says unanswered forever", () => {
     vi.useFakeTimers();
     onTestFinished(setPreviewPageAwaited(() => true));

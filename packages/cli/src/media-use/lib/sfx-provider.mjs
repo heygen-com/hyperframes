@@ -33,20 +33,24 @@ export const heygenSfxProvider = {
         ),
     });
     if (!results) return null;
-    const best = results[0];
-    return {
-      url: best.audio_url,
-      source: "search",
-      match: scoreMatch(best.score),
-      metadata: {
-        description: best.description || intent,
-        duration: best.duration || null,
-        provider: "heygen.audio.sounds",
-        provenance: { track_id: best.id, score: best.score, query: intent },
-      },
-    };
+    const [best, ...rest] = results.map((row) => soundResult(row, intent));
+    return { ...best, alternatives: rest };
   },
 };
+
+function soundResult(row, intent) {
+  return {
+    url: row.audio_url,
+    source: "search",
+    match: scoreMatch(row.score),
+    metadata: {
+      description: row.description || intent,
+      duration: row.duration || null,
+      provider: "heygen.audio.sounds",
+      provenance: { track_id: row.id, score: row.score, query: intent },
+    },
+  };
+}
 
 export const sfxProvider = {
   async search(intent) {

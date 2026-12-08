@@ -113,6 +113,26 @@ export function getCachedGpuEncoder(): Promise<GpuEncoder> {
   return cachedGpuEncoder;
 }
 
+// NVENC, AMF, Quick Sync and VA-API refuse larger H.264 frames ("Width 5760 exceeds 4096"); VideoToolbox does not.
+const HARDWARE_H264_SIDE = 4096;
+
+function gpuEncoderOpens(
+  encoder: ConcreteGpuEncoder,
+  frame: { codec?: string; width: number; height: number },
+): boolean {
+  if (encoder === "videotoolbox" || (frame.codec ?? "h264") !== "h264") return true;
+  return Math.max(frame.width, frame.height) <= HARDWARE_H264_SIDE;
+}
+
+/** A GPU render's encoder: none when this machine's cannot open its frames, so it encodes with libx264. */
+export async function gpuEncoderFor(
+  frame: { codec?: string; width: number; height: number },
+  cached: () => Promise<GpuEncoder> = getCachedGpuEncoder,
+): Promise<GpuEncoder> {
+  const encoder = await cached();
+  return encoder && gpuEncoderOpens(encoder, frame) ? encoder : null;
+}
+
 export function resetCachedGpuEncoder() {
   cachedGpuEncoder = undefined;
 }

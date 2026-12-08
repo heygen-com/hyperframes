@@ -28,7 +28,7 @@ import { dirname } from "path";
 
 import {
   type GpuEncoder,
-  getCachedGpuEncoder,
+  gpuEncoderFor,
   getCachedNvencPresets,
   getGpuEncoderName,
   buildVideoToolboxRateControlArgs,
@@ -191,6 +191,7 @@ export interface StreamingEncoderOptions {
   lockGopForChunkConcat?: boolean;
   /** Required when `lockGopForChunkConcat` is `true`. Frames per GOP. */
   gopSize?: number;
+  sceneCutKeyframes?: boolean;
   softwareEncoderThreads?: number;
   belowNormalPriority?: boolean;
 }
@@ -389,7 +390,8 @@ export function buildStreamingArgs(
       // Same closed-GOP lock as chunkEncoder.buildEncoderArgs, so the HLS
       // packager can cut `-c copy` segments on exact keyframe boundaries.
       const lockedGop = resolveLockedGopSize(options);
-      if (lockedGop !== null) appendLockedGopArgs(args, lockedGop);
+      const sceneCuts = options.sceneCutKeyframes === true;
+      if (lockedGop !== null) appendLockedGopArgs(args, lockedGop, sceneCuts);
 
       // Mirrors chunkEncoder: disable B-frames for h264 so PTS == DTS, no
       // negative DTS at stream start. Without this, files freeze on the
@@ -411,7 +413,8 @@ export function buildStreamingArgs(
         options.rawInputFormat && options.hdr
           ? getHdrEncoderColorParams(options.hdr.transfer).x265ColorParams
           : "colorprim=bt709:transfer=bt709:colormatrix=bt709";
-      const gopParams = lockedGop !== null ? `:${lockedGopCodecParams(codec, lockedGop)}` : "";
+      const gopParams =
+        lockedGop !== null ? `:${lockedGopCodecParams(codec, lockedGop, sceneCuts)}` : "";
       if (preset === "ultrafast") {
         args.push(xParamsFlag, `aq-mode=3:${colorParams}${gopParams}`);
       } else {
@@ -517,10 +520,7 @@ async function spawnStreamingEncoderOnce(
   signal?: AbortSignal,
   config?: Partial<Pick<EngineConfig, "ffmpegStreamingTimeout">>,
 ): Promise<StreamingEncoder> {
-  let gpuEncoder: GpuEncoder = null;
-  if (options.useGpu) {
-    gpuEncoder = await getCachedGpuEncoder();
-  }
+  const gpuEncoder = options.useGpu ? await gpuEncoderFor(options) : null;
 
   const nvencPresets = gpuEncoder === "nvenc" ? await getCachedNvencPresets() : undefined;
   const args = buildStreamingArgs(options, outputPath, gpuEncoder, nvencPresets);

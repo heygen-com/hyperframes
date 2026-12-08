@@ -101,6 +101,7 @@ export function ClipMenuAudioItems({
           await onSetElementAttributeQuiet(element, attr, value, "Duck under voice"),
         );
       },
+      projectId,
       onGroupClips && voiceGrouper(onGroupClips, sealedCopy),
     );
   };

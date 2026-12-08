@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/producer",
-  "version": "0.10.22",
+  "version": "0.10.24",
   "description": "HTML-to-video rendering engine using Chrome's BeginFrame API",
   "repository": {
     "type": "git",
@@ -28,6 +28,11 @@
       "bun": "./src/distributed.ts",
       "import": "./src/distributed.ts",
       "types": "./src/distributed.ts"
+    },
+    "./s3": {
+      "bun": "./src/s3.ts",
+      "import": "./src/s3.ts",
+      "types": "./src/s3.ts"
     }
   },
   "publishConfig": {
@@ -47,6 +52,11 @@
         "import": "./dist/distributed.js",
         "types": "./dist/distributed.d.ts",
         "default": "./dist/distributed.js"
+      },
+      "./s3": {
+        "import": "./dist/s3.js",
+        "types": "./dist/s3.d.ts",
+        "default": "./dist/s3.js"
       }
     },
     "registry": "https://registry.npmjs.org/"

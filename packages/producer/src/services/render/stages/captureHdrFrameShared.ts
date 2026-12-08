@@ -33,6 +33,8 @@ import {
   type TransitionRange,
   blitHdrImageLayer,
   blitHdrVideoLayer,
+  compositeHdrFrame,
+  drawPrecapturedFrame,
   selectDomLayerShowIds,
 } from "../../hdrCompositor.js";
 import { cleanupHdrVideoFrameSource } from "./captureHdrResources.js";
@@ -126,7 +128,7 @@ export function alphaPlaneFor(
   return alphaRgba ? new Uint16Array(width * height) : undefined;
 }
 
-export function clearLayeredCanvas(canvas: Buffer, alpha: AlphaPlane | undefined): void {
+function clearLayeredCanvas(canvas: Buffer, alpha: AlphaPlane | undefined): void {
   canvas.fill(0);
   alpha?.fill(0);
 }
@@ -279,6 +281,21 @@ export async function seekInjectAndQueryStacking(
 ): Promise<ElementStackingInfo[]> {
   await seekAndInject(page, time, beforeCaptureHook, hdrPerf, seekKey, injectKey);
   return timeHdrPhaseAsync(hdrPerf, stackingKey, () => queryElementStacking(page, nativeHdrIds));
+}
+
+export async function drawNormalFrame(
+  ctx: HdrCompositeContext,
+  canvas: Buffer,
+  alpha: AlphaPlane | undefined,
+  frames: { index: number; frame: number; time: number },
+  stacking: () => Promise<ElementStackingInfo[]>,
+): Promise<void> {
+  timeHdrPhase(ctx.hdrPerf, "canvasClearMs", () => clearLayeredCanvas(canvas, alpha));
+  if (!alpha && drawPrecapturedFrame(ctx, frames.index, canvas)) return;
+  const stackingInfo = await stacking();
+  await timeHdrPhaseAsync(ctx.hdrPerf, "normalCompositeMs", () =>
+    compositeHdrFrame(ctx, canvas, frames.time, stackingInfo, undefined, frames.frame, alpha),
+  );
 }
 
 // ─── Per-scene capture (shared by sequential transition + hybrid worker) ──

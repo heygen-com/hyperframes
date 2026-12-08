@@ -1,3 +1,4 @@
+import { setRuntimeVolume } from "./runtimeVolume";
 import { describe, it, expect, vi, afterEach, onTestFinished } from "vitest";
 import { mediaElementTime } from "./mediaClock";
 import {
@@ -1701,6 +1702,59 @@ describe("syncRuntimeMedia", () => {
 
     expect(onElementVolume.mock.calls.at(-2)).toEqual([clip.el, 0, 0.8, 1]);
     expect(onElementVolume.mock.calls.at(-1)).toEqual([clip.el, 0.4, 0.8, 1]);
+  });
+
+  describe("a script's volume write on an element preview plays through Web Audio", () => {
+    const tick = (clip: RuntimeMediaClip, routed: boolean) =>
+      syncRuntimeMedia({
+        clips: [clip],
+        timeSeconds: 1,
+        playing: true,
+        playbackRate: 1,
+        isWebAudioRouted: () => routed,
+      });
+    const warnings = () => vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    // Fails without the fix: the routed element ignored the script's volume and nothing said so.
+    it("is named once on a routed element", () => {
+      const warn = warnings();
+      const clip = createMockClip({ start: 0, end: 10 });
+      clip.el.id = "music";
+      tick(clip, true);
+      for (const volume of [0.3, 0.6]) {
+        clip.el.volume = volume;
+        tick(clip, true);
+      }
+      expect(warn.mock.calls).toEqual([
+        [
+          "[hyperframes] a script changed the volume of #music; preview plays it through Web Audio and ignores that",
+        ],
+      ]);
+      warn.mockRestore();
+    });
+
+    it("stays silent when the runtime itself wrote the volume, as scrubbing and the volume control do", () => {
+      const warn = warnings();
+      const clip = createMockClip({ start: 0, end: 10 });
+      tick(clip, true);
+      for (const volume of [0.2, 0.9]) {
+        setRuntimeVolume(clip.el, volume);
+        tick(clip, true);
+      }
+      expect(warn).not.toHaveBeenCalled();
+      warn.mockRestore();
+    });
+
+    it("stays silent on an element that is not routed, which follows the script", () => {
+      const warn = warnings();
+      const clip = createMockClip({ start: 0, end: 10 });
+      tick(clip, false);
+      clip.el.volume = 0.3;
+      tick(clip, false);
+      expect(clip.el.volume).toBeCloseTo(0.3, 5);
+      expect(warn).not.toHaveBeenCalled();
+      warn.mockRestore();
+    });
   });
 
   it("does not mistake routed upstream unity for an authored volume change", () => {
