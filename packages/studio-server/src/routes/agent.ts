@@ -49,6 +49,10 @@ export function registerAgentRoutes(api: Hono, options: AgentRouteOptions = {}):
     const current = await readAgentSettings(options.settingsPath);
     const merged = mergeAgentSettings(current, body);
     if (!merged.ok) return c.json({ error: merged.error }, 400);
+    if (isRecord(body) && typeof body.apiKey === "string" && body.apiKey !== "") {
+      const accepted = await providerAcceptsKey(merged.settings, fetchImpl, c.req.raw.signal);
+      if (!accepted.ok) return c.json({ error: accepted.error }, accepted.status);
+    }
     await writeAgentSettings(options.settingsPath, merged.settings);
     return c.json(toPublicSettings(merged.settings, true));
   });
@@ -56,11 +60,18 @@ export function registerAgentRoutes(api: Hono, options: AgentRouteOptions = {}):
   api.get("/agent/models", async (c) => {
     const ready = await catalogSettings(options.settingsPath);
     if (!ready.ok) return c.json({ error: ready.error }, ready.status);
+    if (ready.settings.provider === "openrouter") {
+      const accepted = await providerAcceptsKey(ready.settings, fetchImpl, c.req.raw.signal);
+      if (!accepted.ok) return c.json({ error: accepted.error }, accepted.status);
+    }
     const response = await fetchImpl(`${ready.endpoint}/models`, {
       method: "GET",
       headers: authHeaders(ready.settings),
       signal: c.req.raw.signal,
     });
+    if (response.status === 401 || response.status === 403) {
+      return c.json({ error: "The API key was rejected." }, 401);
+    }
     if (!response.ok) return c.json({ error: "The provider did not list models." }, 502);
     const payload: unknown = await response.json().catch(() => null);
     return c.json({ models: modelIds(payload) });
@@ -131,7 +142,7 @@ function authHeaders(settings: AgentSettings): Record<string, string> {
   return headers;
 }
 
-/** The model list does not require a model id. OpenRouter's catalog is public. */
+/** The model list needs a key, not a chosen model. The provider must accept that key. */
 async function catalogSettings(
   path: string | undefined,
 ): Promise<
@@ -139,13 +150,38 @@ async function catalogSettings(
   | { ok: false; error: string; status: 400 | 503 }
 > {
   if (!path) return { ok: false, error: "Agent settings are not configured.", status: 503 };
-  const settings = (await readAgentSettings(path)) ?? emptySettings();
-  if (settings.provider !== "openrouter" && !settings.apiKey) {
-    return { ok: false, error: "Add an API key in Settings.", status: 400 };
-  }
+  const settings = await readAgentSettings(path);
+  if (!settings?.apiKey) return { ok: false, error: "Add an API key in Settings.", status: 400 };
   const endpoint = resolveChatEndpoint(settings);
   if (!endpoint.ok) return { ok: false, error: endpoint.error, status: 400 };
   return { ok: true, settings, endpoint: endpoint.url };
+}
+
+async function providerAcceptsKey(
+  settings: AgentSettings,
+  fetchImpl: typeof fetch,
+  signal: AbortSignal,
+): Promise<{ ok: true } | { ok: false; error: string; status: 400 | 401 | 502 }> {
+  const endpoint = resolveChatEndpoint(settings);
+  if (!endpoint.ok) return { ok: false, error: endpoint.error, status: 400 };
+  const url = settings.provider === "openrouter" ? `${endpoint.url}/key` : `${endpoint.url}/models`;
+  let response: Response;
+  try {
+    response = await fetchImpl(url, {
+      method: "GET",
+      headers: authHeaders(settings),
+      signal,
+    });
+  } catch {
+    return { ok: false, error: "The provider could not be reached.", status: 502 };
+  }
+  if (response.status === 401 || response.status === 403) {
+    return { ok: false, error: "The API key was rejected.", status: 401 };
+  }
+  if (!response.ok) {
+    return { ok: false, error: "The provider did not accept the API key.", status: 502 };
+  }
+  return { ok: true };
 }
 
 function chatRequest(
