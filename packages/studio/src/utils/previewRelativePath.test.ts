@@ -12,6 +12,17 @@ describe("resolvePreviewRelative", () => {
     expect(resolvePreviewRelative(`${PREVIEW}/a.mp3`, "demo", ORIGIN)).toBe("a.mp3");
   });
 
+  // Fails without the fix: a sealed preview's media sit under `preview/~<token>/`, which the PCM route does not serve.
+  it("drops a sealed preview's frame token from the path", () => {
+    const token = "a".repeat(43);
+    expect(resolvePreviewRelative(`${PREVIEW}/~${token}/assets/voice.wav`, "demo", ORIGIN)).toBe(
+      "assets/voice.wav",
+    );
+    expect(resolvePreviewRelative(`${PREVIEW}/~short/voice.wav`, "demo", ORIGIN)).toBe(
+      "~short/voice.wav",
+    );
+  });
+
   it("refuses an off-origin URL that imitates the preview route", () => {
     expect(resolvePreviewRelative(`http://other.test${PREVIEW}/a.mp3`, "demo", ORIGIN)).toBeNull();
   });
