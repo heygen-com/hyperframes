@@ -132,6 +132,7 @@ function readReach(page: string): Reach {
   } catch (err) {
     throw new Refused(
       `the page cannot be read as a browser reads it: ${err instanceof Error ? err.message : String(err)}`,
+      "page_unreadable",
     );
   }
 }
