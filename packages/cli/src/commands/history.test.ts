@@ -624,6 +624,10 @@ describe("hyperframes history, refusals", () => {
     expect((await hf("undo", "--who", "claude")).code).toBe(0);
     writeFileSync(join(dir, ".hyperframes", "history-turns.json"), "");
     await turn("bob", "Retitle again", "index.html", "A3");
+    const map = join(dir, ".hyperframes", "history-turns.json");
+    // A moved folder's map no longer matches its seal; it still must not make claude's turn known.
+    const sealed = JSON.parse(readFileSync(map, "utf-8")) as { record: string; seal: string };
+    writeFileSync(map, JSON.stringify({ ...sealed, seal: "00" }));
 
     const again = await hf("undo", "--who", "claude");
     expect([again.code, again.err]).toEqual([

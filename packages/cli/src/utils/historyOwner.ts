@@ -226,15 +226,20 @@ interface LastTurns {
   othersUnknown?: true;
 }
 
-function namesIn(text: string): string[] | null {
+/** What a map this machine did not write still tells: the agents it names, all unknown now; unreadable, every one. */
+function unknownIn(text: string): LastTurns {
   try {
     const value: unknown = JSON.parse(text);
-    if (!isRecord(value)) return null;
-    const inner = typeof value.record === "string" ? JSON.parse(value.record) : value;
-    const turns = isRecord(inner) && isRecord(inner.turns) ? inner.turns : inner;
-    return isRecord(turns) ? Object.keys(turns) : null;
+    const inner: unknown =
+      isRecord(value) && typeof value.record === "string" ? JSON.parse(value.record) : value;
+    if (!isRecord(inner)) return { turns: {}, othersUnknown: true };
+    const turns = isRecord(inner.turns) ? inner.turns : inner;
+    return {
+      turns: Object.fromEntries(Object.keys(turns).map((name) => [name, null])),
+      ...(inner.othersUnknown === true && { othersUnknown: true }),
+    };
   } catch {
-    return null;
+    return { turns: {}, othersUnknown: true };
   }
 }
 
@@ -242,12 +247,7 @@ function namesIn(text: string): string[] | null {
 function readLastTurns(dir: string): LastTurns {
   const sealed = readSealed(dir, LAST_TURNS_FILE);
   if (!sealed) return { turns: {} };
-  if (!sealed.trusted) {
-    const names = namesIn(sealed.text);
-    return names
-      ? { turns: Object.fromEntries(names.map((name) => [name, null])) }
-      : { turns: {}, othersUnknown: true };
-  }
+  if (!sealed.trusted) return unknownIn(sealed.text);
   const { value } = sealed;
   if (!isRecord(value) || !isRecord(value.turns)) return { turns: {}, othersUnknown: true };
   const turns = Object.entries(value.turns).filter(([, parts]) => parts === null || isIds(parts));
