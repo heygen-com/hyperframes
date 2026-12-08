@@ -9,6 +9,19 @@ import {
   seedDomEditGroupWithSelection,
 } from "../utils/domEditHelpers";
 import { type DomEditSelection } from "../components/editor/domEditing";
+import { startOverlayRectsRead } from "../components/editor/previewOverlayRects";
+
+/** Asks the frame to measure a selection the moment it is committed, before the render that draws it. */
+const askForOverlayBoxes = (
+  iframe: HTMLIFrameElement | null,
+  selection: DomEditSelection | null,
+  group: DomEditSelection[],
+) =>
+  startOverlayRectsRead(iframe, {
+    selection: selection?.handle ?? null,
+    group: group.map((member) => member.handle ?? null),
+    hover: null,
+  });
 import {
   elementWithin,
   findPointerTarget,
@@ -182,6 +195,7 @@ export function useDomSelection({
       });
       domEditSelectionRef.current = nextSelection;
       domEditGroupSelectionsRef.current = nextGroup;
+      askForOverlayBoxes(previewIframeRef.current, nextSelection, nextGroup);
       setDomEditSelection(nextSelection);
       setDomEditGroupSelections(nextGroup);
 
@@ -210,7 +224,7 @@ export function useDomSelection({
 
       if (options?.announce !== false) announceTimelineSelection([], null);
     },
-    [announceTimelineSelection, setRightCollapsed, setRightPanelTab],
+    [announceTimelineSelection, previewIframeRef, setRightCollapsed, setRightPanelTab],
   );
 
   const clearDomSelection = useCallback(() => {
@@ -531,12 +545,13 @@ export function useDomSelection({
         !domEditSelectionsTargetSame(current, nextSelection);
       domEditSelectionRef.current = nextSelection;
       domEditGroupSelectionsRef.current = nextGroup;
+      askForOverlayBoxes(previewIframeRef.current, nextSelection, nextGroup);
       setDomEditSelection(nextSelection);
       setDomEditGroupSelections(nextGroup);
       announceTimelineSelection(nextGroup, nextSelection, true);
       return { changed, count: nextGroup.length };
     },
-    [applyDomSelection, announceTimelineSelection],
+    [applyDomSelection, announceTimelineSelection, previewIframeRef],
   );
 
   return {

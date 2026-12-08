@@ -101,6 +101,44 @@ export interface PreviewOverlayRects {
   hover: OverlayRect | null;
 }
 
+const overlayHandles = (targets: PreviewOverlayTargets) =>
+  [...new Set([targets.selection, targets.hover, ...targets.group])].filter(
+    (handle): handle is string => Boolean(handle),
+  );
+
+const readKeyOf = (targets: PreviewOverlayTargets) =>
+  `${targets.selection ?? ""}|${overlayHandles(targets).join(",")}`;
+
+// One per frame, dropped once taken, as `pendingProbes` holds its in-flight probe (previewChannel).
+const started = new WeakMap<
+  HTMLIFrameElement,
+  { key: string; reply: ReturnType<typeof previewGeometry> }
+>();
+
+/** Started before the render that draws the boxes, so the frame answers while the host is busy rendering. */
+export function startOverlayRectsRead(
+  iframe: HTMLIFrameElement | null,
+  targets: PreviewOverlayTargets,
+): void {
+  if (!iframe) return;
+  const handles = overlayHandles(targets);
+  if (!handles.length || handles.length > MAX_DESCRIBE_HANDLES) {
+    started.delete(iframe);
+    return;
+  }
+  started.set(iframe, {
+    key: readKeyOf(targets),
+    reply: previewGeometry(iframe, handles, targets.selection ?? undefined, "behind-drafts"),
+  });
+}
+
+function takeOverlayRectsRead(iframe: HTMLIFrameElement, targets: PreviewOverlayTargets) {
+  const held = started.get(iframe);
+  if (!held || held.key !== readKeyOf(targets)) return null;
+  started.delete(iframe);
+  return held.reply;
+}
+
 /** The rects `useDomEditOverlayRects` draws, in one geometry read; null when the frame cannot answer. */
 export async function measurePreviewOverlay(
   iframe: HTMLIFrameElement,
@@ -108,12 +146,11 @@ export async function measurePreviewOverlay(
   targets: PreviewOverlayTargets,
   priority: ReadPriority = "now",
 ): Promise<PreviewOverlayRects | null> {
-  const handles = [...new Set([targets.selection, targets.hover, ...targets.group])].filter(
-    (handle): handle is string => Boolean(handle),
-  );
+  const handles = overlayHandles(targets);
   // A selection with no handle is not in this frame; it draws nothing, as one not found there.
   const reply = handles.length
-    ? await previewGeometry(iframe, handles, targets.selection ?? undefined, priority)
+    ? await (takeOverlayRectsRead(iframe, targets) ??
+        previewGeometry(iframe, handles, targets.selection ?? undefined, priority))
     : { elements: [], children: null };
   const scale = reply && computeOverlayRootScale(overlayEl, iframe, null);
   if (!reply || !scale) return null;

@@ -4,8 +4,14 @@ import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 import { installReactActEnvironment, makeSelection } from "./domSelectionTestHarness";
+import { startOverlayRectsRead } from "../components/editor/previewOverlayRects";
 import { useDomSelection } from "./useDomSelection";
 import type { TimelineElement } from "../player";
+
+vi.mock("../components/editor/previewOverlayRects", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../components/editor/previewOverlayRects")>()),
+  startOverlayRectsRead: vi.fn(),
+}));
 
 installReactActEnvironment();
 
@@ -577,5 +583,89 @@ describe("useDomSelection subtract", () => {
     } finally {
       harness.cleanup();
     }
+  });
+});
+
+describe("useDomSelection asks the frame for the group's boxes as it sets them", () => {
+  const handled = (selection: ReturnType<typeof makeSelection>, handle: string) => ({
+    ...selection,
+    handle,
+  });
+
+  // fails without the fix: the boxes were only asked for once the overlay re-rendered, so on a preview Studio
+  // cannot script the group's outline waited a whole round trip to the frame after the set was already shown.
+  it("asks before the render that draws them commits", () => {
+    const card = makeSelection(
+      "Card",
+      Object.assign(document.createElement("div"), { id: "card" }),
+    );
+    const chip = makeSelection(
+      "Chip",
+      Object.assign(document.createElement("div"), { id: "chip" }),
+    );
+    document.body.append(card.element, chip.element);
+    const harness = renderHarness(
+      { activeCompPath: "index.html", projectId: "project-1", refreshKey: 0 },
+      {
+        timelineElements: [timelineElement("card"), timelineElement("chip")],
+        previewDoc: document.implementation.createHTMLDocument("film"),
+      },
+    );
+    const asked = vi.mocked(startOverlayRectsRead);
+    asked.mockClear();
+    let groupWhenAsked = -1;
+    asked.mockImplementation(() => {
+      groupWhenAsked = harness.current().domEditGroupSelections.length;
+    });
+
+    act(() =>
+      harness
+        .current()
+        .applyMarqueeSelection([handled(card, "h-card"), handled(chip, "h-chip")], "replace"),
+    );
+
+    expect(asked, "the frame is asked once for this set").toHaveBeenCalledTimes(1);
+    expect(asked.mock.calls[0]?.[1], "for the whole set, with no hover of its own").toEqual({
+      selection: "h-card",
+      group: ["h-card", "h-chip"],
+      hover: null,
+    });
+    expect(groupWhenAsked, "and asked before the group is committed").toBe(0);
+    expect(harness.current().domEditGroupSelections, "which it then is").toHaveLength(2);
+    harness.cleanup();
+  });
+
+  // The press that adds to a group with shift goes through applyDomSelection, not the marquee, and that is the
+  // one the group's outline waits on.
+  it("asks for the whole set when a second element is added to the group", () => {
+    const card = makeSelection(
+      "Card",
+      Object.assign(document.createElement("div"), { id: "card" }),
+    );
+    const chip = makeSelection(
+      "Chip",
+      Object.assign(document.createElement("div"), { id: "chip" }),
+    );
+    document.body.append(card.element, chip.element);
+    const harness = renderHarness(
+      { activeCompPath: "index.html", projectId: "project-1", refreshKey: 0 },
+      {
+        timelineElements: [timelineElement("card"), timelineElement("chip")],
+        previewDoc: document.implementation.createHTMLDocument("film"),
+      },
+    );
+    const asked = vi.mocked(startOverlayRectsRead);
+    asked.mockReset();
+
+    act(() => harness.current().applyDomSelection(handled(card, "h-card")));
+    act(() => harness.current().applyDomSelection(handled(chip, "h-chip"), { additive: true }));
+
+    expect(harness.current().domEditGroupSelections, "the group holds both").toHaveLength(2);
+    expect(asked.mock.lastCall?.[1], "and the read covers both, not just the new one").toEqual({
+      selection: "h-chip",
+      group: ["h-card", "h-chip"],
+      hover: null,
+    });
+    harness.cleanup();
   });
 });
