@@ -113,6 +113,29 @@ export function getCachedGpuEncoder(): Promise<GpuEncoder> {
   return cachedGpuEncoder;
 }
 
+/** The widest and tallest H.264 frame NVENC, AMF, Quick Sync and VA-API open: past it FFmpeg refuses the encoder
+ * ("Width 5760 exceeds 4096", AMF "Init() failed with error 5"). VideoToolbox on Apple Silicon opens larger ones. */
+const HARDWARE_H264_SIDE = 4096;
+
+/** Whether `encoder` opens a frame of this codec and size. */
+function gpuEncoderOpens(
+  encoder: ConcreteGpuEncoder,
+  frame: { codec?: string; width: number; height: number },
+): boolean {
+  if (encoder === "videotoolbox" || (frame.codec ?? "h264") !== "h264") return true;
+  return Math.max(frame.width, frame.height) <= HARDWARE_H264_SIDE;
+}
+
+/** The GPU encoder a render that asked for one runs on: none when this machine's cannot open its frames, so it
+ * encodes with the software encoder instead of failing. */
+export async function gpuEncoderFor(
+  frame: { codec?: string; width: number; height: number },
+  cached: () => Promise<GpuEncoder> = getCachedGpuEncoder,
+): Promise<GpuEncoder> {
+  const encoder = await cached();
+  return encoder && gpuEncoderOpens(encoder, frame) ? encoder : null;
+}
+
 export function resetCachedGpuEncoder() {
   cachedGpuEncoder = undefined;
 }

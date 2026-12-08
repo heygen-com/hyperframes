@@ -25,7 +25,7 @@ import { join, dirname, extname, resolve } from "path";
 import { DEFAULT_CONFIG, type EngineConfig } from "../config.js";
 import {
   type GpuEncoder,
-  getCachedGpuEncoder,
+  gpuEncoderFor,
   getCachedNvencPresets,
   getGpuEncoderName,
   buildVideoToolboxRateControlArgs,
@@ -600,10 +600,7 @@ export async function encodeFramesFromDir(
     };
   }
 
-  let gpuEncoder: GpuEncoder = null;
-  if (options.useGpu) {
-    gpuEncoder = await getCachedGpuEncoder();
-  }
+  const gpuEncoder = options.useGpu ? await gpuEncoderFor(options) : null;
 
   const inputPath = frameSequencePath(framesDir, framePattern);
   const inputArgs = ["-framerate", fpsToFfmpegArg(options.fps), "-i", inputPath];
@@ -784,8 +781,7 @@ export async function encodeFramesChunkedConcat(
       "-frames:v",
       String(framesInChunk),
     ];
-    let gpuEncoder: GpuEncoder = null;
-    if (options.useGpu) gpuEncoder = await getCachedGpuEncoder();
+    const gpuEncoder = options.useGpu ? await gpuEncoderFor(options) : null;
     const nvencPresets = gpuEncoder === "nvenc" ? await getCachedNvencPresets() : undefined;
     const args = buildEncoderArgs(options, inputArgs, chunkPath, gpuEncoder, nvencPresets);
     encoder ??= describeVideoEncoderArgs(args);

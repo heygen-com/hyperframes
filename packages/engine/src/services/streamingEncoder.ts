@@ -28,7 +28,7 @@ import { dirname } from "path";
 
 import {
   type GpuEncoder,
-  getCachedGpuEncoder,
+  gpuEncoderFor,
   getCachedNvencPresets,
   getGpuEncoderName,
   buildVideoToolboxRateControlArgs,
@@ -517,10 +517,7 @@ async function spawnStreamingEncoderOnce(
   signal?: AbortSignal,
   config?: Partial<Pick<EngineConfig, "ffmpegStreamingTimeout">>,
 ): Promise<StreamingEncoder> {
-  let gpuEncoder: GpuEncoder = null;
-  if (options.useGpu) {
-    gpuEncoder = await getCachedGpuEncoder();
-  }
+  const gpuEncoder = options.useGpu ? await gpuEncoderFor(options) : null;
 
   const nvencPresets = gpuEncoder === "nvenc" ? await getCachedNvencPresets() : undefined;
   const args = buildStreamingArgs(options, outputPath, gpuEncoder, nvencPresets);
