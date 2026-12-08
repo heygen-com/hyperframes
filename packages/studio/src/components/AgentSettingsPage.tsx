@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { X } from "@phosphor-icons/react";
 import { studioApiFetch } from "../utils/studioApiFetch";
-import { Button, IconButton, Select, fieldBase, fieldText } from "./ui";
+import { Button, IconButton, Select, cn, fieldBase, fieldText } from "./ui";
 import type { SelectOption } from "./ui";
 
 type ProviderId = "openrouter" | "nvidia" | "custom";
@@ -56,19 +56,78 @@ interface ModelChoice {
   name: string;
 }
 
-function modelSelectOptions(models: ModelChoice[], selected: string): SelectOption[] {
-  const options: SelectOption[] = [{ value: "", label: "Choose a model" }];
-  if (selected && !models.some((choice) => choice.id === selected)) {
-    options.push({ value: selected, label: selected });
-  }
-  for (const choice of models) {
-    options.push({ value: choice.id, label: choice.name });
-  }
-  return options;
-}
-
 function providerLabel(provider: ProviderId): string {
   return PROVIDERS.find((item) => item.id === provider)?.label ?? provider;
+}
+
+function filterModels(models: ModelChoice[], query: string): ModelChoice[] {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return models;
+  return models.filter(
+    (choice) =>
+      choice.name.toLowerCase().includes(needle) || choice.id.toLowerCase().includes(needle),
+  );
+}
+
+/** OpenRouter's catalog is hundreds of rows; a plain Select cannot scroll or search that list. */
+function ModelPicker({
+  models,
+  model,
+  onModelCommit,
+}: {
+  models: ModelChoice[];
+  model: string;
+  onModelCommit: (model: string) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const filtered = filterModels(models, query);
+  const selected = models.find((choice) => choice.id === model);
+  const hint = selected
+    ? `Selected: ${selected.name}`
+    : `${models.length} models. Type a name or id to filter.`;
+
+  return (
+    <SettingsField label="Model" hint={hint} htmlFor="agent-settings-model-search">
+      <BoxedTextInput
+        id="agent-settings-model-search"
+        value={query}
+        placeholder="Search models"
+        spellCheck={false}
+        onChange={setQuery}
+      />
+      <div
+        role="listbox"
+        aria-label="Models"
+        className="mt-1.5 max-h-56 overflow-y-auto rounded-md border border-border-input bg-surface"
+      >
+        {filtered.map((choice) => {
+          const active = choice.id === model;
+          return (
+            <button
+              key={choice.id}
+              type="button"
+              role="option"
+              aria-selected={active}
+              className={cn(
+                "flex w-full flex-col items-start gap-0.5 px-2.5 py-1.5 text-left",
+                "text-step-11 text-text-2 outline-hidden",
+                "hover:bg-hover hover:text-text-0",
+                "focus-visible:bg-hover focus-visible:text-text-0",
+                active && "bg-hover text-text-0",
+              )}
+              onClick={() => onModelCommit(choice.id)}
+            >
+              <span className="w-full truncate font-medium">{choice.name}</span>
+              <span className="w-full truncate text-step-10 text-text-4">{choice.id}</span>
+            </button>
+          );
+        })}
+        {filtered.length === 0 ? (
+          <p className="px-2.5 py-2 text-step-11 text-text-3">No models match.</p>
+        ) : null}
+      </div>
+    </SettingsField>
+  );
 }
 
 function SettingsField({
@@ -151,16 +210,7 @@ function ModelGate({
   onModelCommit: (model: string) => void;
 }) {
   if (models && models.length > 0) {
-    return (
-      <SettingsField label="Model" hint="Used for Agent chat requests.">
-        <Select
-          label="Model"
-          value={model}
-          options={modelSelectOptions(models, model)}
-          onCommit={onModelCommit}
-        />
-      </SettingsField>
-    );
+    return <ModelPicker models={models} model={model} onModelCommit={onModelCommit} />;
   }
   // An empty catalog still means the key was accepted; keep a typed id so chat can run.
   if (models) {
