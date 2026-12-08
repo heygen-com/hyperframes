@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { S3Client } from "@aws-sdk/client-s3";
@@ -8,7 +8,24 @@ import { _setUploadLimitsForTests, putImmutableFile } from "./s3ImmutableUpload.
 
 type Sent = { command: string; input: Record<string, unknown> };
 
-function fakeS3(existing?: Record<string, unknown>): { client: S3Client; sent: Sent[] } {
+type Part = { Size: number; ChecksumSHA256?: string };
+
+function partsPage(parts: Part[], marker: unknown) {
+  const from = Number(marker ?? 0);
+  const more = from + 2 < parts.length;
+  return {
+    ObjectParts: {
+      Parts: parts.slice(from, from + 2),
+      IsTruncated: more,
+      NextPartNumberMarker: more ? String(from + 2) : undefined,
+    },
+  };
+}
+
+function fakeS3(
+  existing?: Record<string, unknown>,
+  parts: Part[] = [],
+): { client: S3Client; sent: Sent[] } {
   const sent: Sent[] = [];
   const send = async (command: {
     constructor: { name: string };
@@ -22,6 +39,8 @@ function fakeS3(existing?: Record<string, unknown>): { client: S3Client; sent: S
       if (existing) return existing;
       throw Object.assign(new Error("missing"), { name: "NotFound" });
     }
+    if (name === "GetObjectAttributesCommand")
+      return partsPage(parts, command.input.PartNumberMarker);
     if (name === "CreateMultipartUploadCommand") return { UploadId: "upload-1" };
     if (name === "UploadPartCommand") return { ETag: `etag-${String(command.input.PartNumber)}` };
     return {};
@@ -42,7 +61,7 @@ describe("putImmutableFile", () => {
 
   function file(bytes: number): { path: string; sha256: string } {
     const path = join(dir, `artifact-${bytes}`);
-    const data = Buffer.alloc(bytes, 7);
+    const data = Buffer.from(Array.from({ length: bytes }, (_, i) => i % 251));
     writeFileSync(path, data);
     return { path, sha256: createHash("sha256").update(data).digest("hex") };
   }
@@ -85,6 +104,49 @@ describe("putImmutableFile", () => {
     expect(sent.map((s) => s.command)).toEqual(["HeadObjectCommand"]);
   });
 
+  function composite(sha256: string): Record<string, unknown> {
+    return {
+      ContentLength: 2000,
+      Metadata: { sha256 },
+      ChecksumSHA256: "c29tZS1wYXJ0cw==-4",
+      ChecksumType: "COMPOSITE",
+    };
+  }
+
+  function partsOf(path: string, partBytes: number): Part[] {
+    const data = readFileSync(path);
+    const parts: Part[] = [];
+    for (let at = 0; at < data.length; at += partBytes) {
+      const bytes = data.subarray(at, at + partBytes);
+      parts.push({
+        Size: bytes.length,
+        ChecksumSHA256: createHash("sha256").update(bytes).digest("base64"),
+      });
+    }
+    return parts;
+  }
+
+  it.each([
+    [
+      "one part's bytes differ",
+      (parts: Part[]) => parts.with(2, { ...parts[2]!, ChecksumSHA256: parts[0]!.ChecksumSHA256 }),
+    ],
+    ["a part has no checksum", (parts: Part[]) => parts.with(1, { Size: parts[1]!.Size })],
+    ["the parts stop short of the file", (parts: Part[]) => parts.slice(0, 3)],
+  ])(
+    "does not reuse a multipart object whose recorded digest matches when %s",
+    async (_, change) => {
+      const large = file(2000);
+      const { client, sent } = fakeS3(composite(large.sha256), change(partsOf(large.path, 512)));
+      await expect(
+        putImmutableFile(client, large.path, "s3://render/plan/g", large.sha256),
+      ).rejects.toThrow(/PLAN_ARTIFACT_DIGEST_MISMATCH/);
+      expect(
+        sent.some((s) => s.command === "PutObjectCommand" || s.command === "UploadPartCommand"),
+      ).toBe(false);
+    },
+  );
+
   it.each([
     ["a full-object checksum", { ChecksumSHA256: "c29tZS1wYXJ0cw==", ChecksumType: "FULL_OBJECT" }],
     ["no checksum", {}],
@@ -112,17 +174,13 @@ describe("putImmutableFile", () => {
         .outcome,
     ).toBe("reused");
     const large = file(2000);
-    const parts = fakeS3({
-      ContentLength: 2000,
-      Metadata: { sha256: large.sha256 },
-      ChecksumSHA256: "c29tZS1wYXJ0cw==-4",
-      ChecksumType: "COMPOSITE",
-    });
+    const parts = fakeS3(composite(large.sha256), partsOf(large.path, 512));
     expect(
       (await putImmutableFile(parts.client, large.path, "s3://render/plan/e", large.sha256))
         .outcome,
     ).toBe("reused");
-    expect([...single.sent, ...parts.sent].every((s) => s.command === "HeadObjectCommand")).toBe(
+    expect(parts.sent.filter((s) => s.command === "GetObjectAttributesCommand")).toHaveLength(2);
+    expect([...single.sent, ...parts.sent].every((s) => s.command !== "PutObjectCommand")).toBe(
       true,
     );
   });

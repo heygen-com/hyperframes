@@ -10,9 +10,11 @@ import {
   CompleteMultipartUploadCommand,
   type CompletedPart,
   CreateMultipartUploadCommand,
+  GetObjectAttributesCommand,
   type CreateMultipartUploadCommandInput,
   HeadObjectCommand,
   type HeadObjectCommandOutput,
+  type ObjectPart,
   PutObjectCommand,
   type S3Client,
   type ServerSideEncryption,
@@ -105,7 +107,7 @@ export async function putImmutableFile(
   }
   const { bucket, key } = parseS3Uri(uri);
   const size = statSync(localPath).size;
-  const existing = await inspectContentAddressedObject(client, bucket, key, size, expectedSha256);
+  const existing = await inspectLocalCopy(client, localPath, bucket, key, size, expectedSha256);
   if (existing.state === "matching")
     return { outcome: "reused", lastModified: existing.lastModified, size };
   if (existing.state === "conflict") throwImmutableObjectConflict(uri);
@@ -128,12 +130,72 @@ export async function putImmutableFile(
     return { outcome: "uploaded" };
   } catch (error) {
     if (!isS3PreconditionFailed(error)) throw error;
-    const raced = await inspectContentAddressedObject(client, bucket, key, size, expectedSha256);
+    const raced = await inspectLocalCopy(client, localPath, bucket, key, size, expectedSha256);
     if (raced.state === "matching") return { outcome: "reused" };
     if (raced.state === "conflict") throwImmutableObjectConflict(uri);
     // No winner left to verify: rethrow the service error so the orchestrator may retry.
     throw error;
   }
+}
+
+async function inspectLocalCopy(
+  client: S3Client,
+  localPath: string,
+  bucket: string,
+  key: string,
+  size: number,
+  sha256: string,
+): Promise<ContentAddressedObjectState> {
+  const state = await inspectContentAddressedObject(client, bucket, key, size, sha256);
+  if (state.state !== "matching" || size <= limits.singlePut) return state;
+  return (await partsMatchFile(client, bucket, key, localPath, size))
+    ? state
+    : { state: "conflict" };
+}
+
+// A multipart object's digest is not S3's to attest, but each part's SHA-256 is: hash the same ranges here.
+async function partsMatchFile(
+  client: S3Client,
+  bucket: string,
+  key: string,
+  localPath: string,
+  size: number,
+): Promise<boolean> {
+  let offset = 0;
+  for await (const part of listParts(client, bucket, key)) {
+    if (!part.Size || !part.ChecksumSHA256 || offset + part.Size > size) return false;
+    if ((await sha256OfRange(localPath, offset, part.Size)) !== part.ChecksumSHA256) return false;
+    offset += part.Size;
+  }
+  return offset === size;
+}
+
+async function* listParts(
+  client: S3Client,
+  bucket: string,
+  key: string,
+): AsyncGenerator<ObjectPart> {
+  let marker: string | undefined;
+  do {
+    const { ObjectParts: page } = await client.send(
+      new GetObjectAttributesCommand({
+        Bucket: bucket,
+        Key: key,
+        ObjectAttributes: ["ObjectParts"],
+        MaxParts: 1000,
+        PartNumberMarker: marker,
+      }),
+    );
+    yield* page?.Parts ?? [];
+    marker = page?.IsTruncated ? page.NextPartNumberMarker : undefined;
+  } while (marker !== undefined);
+}
+
+async function sha256OfRange(path: string, start: number, length: number): Promise<string> {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path, { start, end: start + length - 1 }))
+    hash.update(chunk);
+  return hash.digest("base64");
 }
 
 export async function putImmutableBody(
