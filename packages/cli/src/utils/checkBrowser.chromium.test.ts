@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { measuredInMotion, readContrastMotion } from "./contrastMotion.js";
 import { collectSeekClock, createPageDriver } from "./checkBrowser.js";
+import { bufferLongFramesInPage, type PageSceneStarts } from "./checkSceneStart.js";
 
 const executablePath = process.env.PUPPETEER_EXECUTABLE_PATH;
 
@@ -167,5 +168,49 @@ describe.runIf(executablePath)("collectSeekClock in Chromium", () => {
     } finally {
       await page.close();
     }
+  });
+});
+
+describe.runIf(executablePath)("bufferLongFramesInPage in Chromium", () => {
+  let browser: Browser;
+  beforeAll(async () => {
+    browser = await puppeteer.launch({ executablePath, args: ["--no-sandbox"] });
+  });
+  afterAll(async () => {
+    await browser?.close();
+  });
+
+  it("keeps the runtime's seeks, the long scripts after them and whether the page drew WebGL", async () => {
+    const page = await browser.newPage();
+    await page.evaluateOnNewDocument(bufferLongFramesInPage, 100);
+    // Work the page's own script schedules: Chrome names no script for code an evaluate defines.
+    const scene = `<script>
+      addEventListener("hf-seek", () => {
+        document.createElement("canvas").getContext("webgl");
+        setTimeout(function bootScene() {
+          const until = performance.now() + 250;
+          while (performance.now() < until);
+        });
+      });
+    </script>`;
+    await page.goto(`data:text/html,${encodeURIComponent(scene)}`);
+    await page.evaluate(() => dispatchEvent(new CustomEvent("hf-seek", { detail: { time: 4 } })));
+    const handle = await page.waitForFunction(() => {
+      const read = Reflect.get(window, "__hfSceneStarts") as Pick<
+        PageSceneStarts,
+        "seeks" | "scripts" | "usesWebgl"
+      >;
+      return read.scripts.some((script) => script.ms >= 200) && read;
+    });
+    const read = (await handle.jsonValue()) as Pick<
+      PageSceneStarts,
+      "seeks" | "scripts" | "usesWebgl"
+    >;
+    expect(read.seeks).toEqual([{ time: 4, at: expect.any(Number) }]);
+    expect(read.usesWebgl).toBe(true);
+    const boot = read.scripts.find((script) => script.ms >= 200);
+    expect(boot?.name).toBe("bootScene");
+    expect(boot?.start).toBeGreaterThanOrEqual(read.seeks[0]?.at ?? Infinity);
+    await page.close();
   });
 });
