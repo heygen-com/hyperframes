@@ -2,12 +2,14 @@
 import {
   lstat,
   mkdir,
-  readFile,
+  open,
+  realpath,
   writeFile,
   rename as renameFile,
   rm as remove,
 } from "node:fs/promises";
-import { basename, join, sep } from "node:path";
+import { constants } from "node:fs";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 
 /** @param {unknown} error */
@@ -81,13 +83,80 @@ export class SharingStateError extends Error {
   }
 }
 
+/** @param {string} path */
+async function entryAt(path) {
+  return lstat(path, { bigint: true }).catch((error) => {
+    if (errorCode(error) === "ENOENT") return null;
+    throw error;
+  });
+}
+
+/** @param {import("node:fs").BigIntStats} a @param {import("node:fs").BigIntStats} b */
+const sameEntry = (a, b) => a.dev === b.dev && a.ino === b.ino;
+
+/** @param {import("node:fs").BigIntStats} info */
+const isStateFile = (info) => info.isFile() && info.nlink === 1n;
+
+/** @param {string} path */
+async function readStateText(path) {
+  const folder = dirname(resolve(path));
+  // A project can be opened through an alias. Anchor its metadata to the resolved project.
+  const root = await realpath(dirname(folder)).catch((error) => {
+    if (errorCode(error) === "ENOENT") return null;
+    throw error;
+  });
+  if (root === null) return null;
+  const dir = join(root, basename(folder));
+  const directory = await entryAt(dir);
+  if (!directory) return null;
+  if (!directory.isDirectory()) throw new Error("Expected a metadata directory.");
+
+  const file = join(dir, basename(path));
+  const named = await entryAt(file);
+  const checkDirectory = async () => {
+    const current = await lstat(dir, { bigint: true });
+    if (
+      !current.isDirectory() ||
+      !sameEntry(directory, current) ||
+      relative(root, dirname(await realpath(dir))) !== ""
+    )
+      throw new Error("The metadata directory changed.");
+  };
+  if (!named) {
+    await checkDirectory();
+    return null;
+  }
+  return readStateFile(file, named, checkDirectory);
+}
+
+/** @param {string} file @param {import("node:fs").BigIntStats} named @param {() => Promise<void>} checkDirectory */
+async function readStateFile(file, named, checkDirectory) {
+  if (!isStateFile(named)) throw new Error("Expected a regular metadata file.");
+  const handle = await open(
+    file,
+    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+  );
+  try {
+    const opened = await handle.stat({ bigint: true });
+    if (!isStateFile(opened) || !sameEntry(named, opened))
+      throw new Error("The metadata file changed.");
+    await checkDirectory();
+    const current = await lstat(file, { bigint: true });
+    if (!isStateFile(current) || !sameEntry(opened, current))
+      throw new Error("The metadata file changed.");
+    return await handle.readFile("utf8");
+  } finally {
+    await handle.close();
+  }
+}
+
 /** @template T @param {string} path @param {T} fallback @returns {Promise<Record<string, unknown> | Exclude<T, object>>} */
 export async function readJsonOr(path, fallback) {
   try {
-    return JSON.parse(await readFile(path, "utf8"));
+    const text = await readStateText(path);
+    return text === null ? /** @type {Exclude<T, object>} */ (fallback) : JSON.parse(text);
   } catch (error) {
-    if (errorCode(error) !== "ENOENT") throw new SharingStateError(path, error);
-    return /** @type {Record<string, unknown> | Exclude<T, object>} */ (fallback);
+    throw new SharingStateError(path, error);
   }
 }
 
