@@ -3,7 +3,7 @@
 // contention and fails on any failed run. --list only prints the files and sets the `any` step output.
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
-import { cpus } from "node:os";
+import { availableParallelism } from "node:os";
 import { fileURLToPath } from "node:url";
 
 const TEST_FILE = /^packages\/[^/]+\/.+\.(test|spec)\.(ts|tsx|mjs)$/;
@@ -98,8 +98,12 @@ function isCollected(file) {
   return list.stdout.includes(rel);
 }
 
+export function burnerCount() {
+  return availableParallelism();
+}
+
 function startBurners() {
-  return Array.from({ length: cpus().length }, () =>
+  return Array.from({ length: burnerCount() }, () =>
     spawn(process.execPath, ["-e", "for(;;);"], { stdio: "ignore" }),
   );
 }

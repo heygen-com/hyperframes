@@ -1,6 +1,6 @@
 // An allow-list: an edit may add addresses on the page's own origin and, in scripts, names it declares in scope, names
 // the page already uses and members the page uses or a short list of tween and style words. Any other is refused.
-import { parseHTML } from "@hyperframes/parsers/linkedom";
+import { type DefaultTreeAdapterMap, parse } from "parse5";
 import {
   ADDRESS_ATTRS,
   addressesOf,
@@ -18,28 +18,52 @@ const kept = (tag: string, name: string) =>
   /^on|^srcdoc$/.test(name) ||
   (LOADERS.has(tag) && (ADDRESS_ATTRS.has(name) || name === "content"));
 
-function markupReach(el: Element, into: Reach): void {
-  const tag = el.localName.toLowerCase();
+type Node = DefaultTreeAdapterMap["node"];
+type El = DefaultTreeAdapterMap["element"];
+
+const isElement = (node: Node): node is El => "tagName" in node;
+
+const textOf = (el: El): string =>
+  el.childNodes
+    .map((node) =>
+      node.nodeName === "#text" && "value" in node
+        ? node.value
+        : isElement(node)
+          ? textOf(node)
+          : "",
+    )
+    .join("");
+
+function markupReach(el: El, into: Reach): void {
+  const tag = el.tagName.toLowerCase();
   if (LOADERS.has(tag)) bump(into.loaders, tag);
-  for (const raw of el.getAttributeNames()) {
-    const name = raw.toLowerCase();
-    const value = el.getAttribute(raw) ?? "";
-    if (kept(tag, name)) into.exact.add(`<${tag} ${name}="${value}">`);
-    for (const address of addressesOf(name, value)) offsiteInto(address, into);
+  for (const attr of el.attrs) {
+    const name = (attr.prefix ? `${attr.prefix}:${attr.name}` : attr.name).toLowerCase();
+    if (kept(tag, name)) into.exact.add(`<${tag} ${name}="${attr.value}">`);
+    for (const address of addressesOf(name, attr.value)) offsiteInto(address, into);
   }
-  if (tag === "style")
-    for (const one of textAddresses(el.textContent ?? "")) offsiteInto(one, into);
+  if (tag === "style") for (const one of textAddresses(textOf(el))) offsiteInto(one, into);
 }
 
-function elementsOf(html: string): Element[] {
+// Read with the HTML standard's own parser, so the elements judged are the ones a browser builds from these bytes.
+function elementsOf(html: string): El[] {
   const whole = /<html[\s>]/i.test(html)
     ? html
     : `<!doctype html><html><body>${html}</body></html>`;
-  const all = [...parseHTML(whole).document.querySelectorAll("*")];
-  const inside = all
-    .filter((el) => el.localName.toLowerCase() === "template")
-    .flatMap((el) => elementsOf(el.innerHTML));
-  return [...all, ...inside];
+  const all: El[] = [];
+  const walk = (node: Node): void => {
+    for (const child of "childNodes" in node ? node.childNodes : []) {
+      if (!isElement(child)) continue;
+      all.push(child);
+      walk(
+        child.nodeName === "template"
+          ? (child as DefaultTreeAdapterMap["template"]).content
+          : child,
+      );
+    }
+  };
+  walk(parse(whole));
+  return all;
 }
 
 function treeOf(code: string, into: Reach): Ast | null {
@@ -55,7 +79,7 @@ function reachOf(page: string): Reach {
   const trees: Ast[] = [];
   for (const el of elementsOf(page)) {
     markupReach(el, out);
-    const tree = el.localName.toLowerCase() === "script" ? treeOf(el.textContent ?? "", out) : null;
+    const tree = el.tagName.toLowerCase() === "script" ? treeOf(textOf(el), out) : null;
     if (tree) trees.push(tree);
   }
   const names = pageNames(trees);
