@@ -143,6 +143,19 @@ describe("the page Auto saves is judged as a browser reads it", () => {
       "a stylesheet link inside noframes",
       '<noframes><link rel="stylesheet" href="https://elsewhere.test/a.css"></noframes>',
     ],
+    // A browser ends <![CDATA[ at its first > outside svg and math; linkedom reads to ]]> and hides what follows.
+    [
+      "a handler after a CDATA marker in a select",
+      "<select><![CDATA[ a ><img src=x onerror=go()> ]]></select>",
+    ],
+    [
+      "a handler after stacked CDATA markers",
+      "<select><option><![CDATA[<![CDATA[ ><img src=x onerror=go()> ]]></option></select>",
+    ],
+    [
+      "a handler after a CDATA marker holding -->",
+      "<select><![CDATA[ --> ><img src=x onerror=go()> ]]></select>",
+    ],
   ])("refuses %s, at the edit and at the save", (_name, now) => {
     expect(() => applied(TEMPLATE, [{ old: "</h1>", new: `</h1>${now}` }])).toThrow(Refused);
     expect(() =>
