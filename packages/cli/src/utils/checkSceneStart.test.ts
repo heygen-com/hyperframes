@@ -12,7 +12,7 @@ import {
 const PAGE = "http://127.0.0.1:4000/";
 const scenes = [
   { id: "intro", start: 0, end: 3 },
-  { id: "tower", start: 3, end: 6 },
+  { id: "middle", start: 3, end: 6 },
   { id: "outro", start: 6, end: 9 },
 ];
 const own = (
@@ -51,7 +51,7 @@ describe("slowSceneStarts", () => {
     ]);
     expect(rest).toEqual([]);
     expect(slow).toMatchObject({
-      scene: { id: "tower" },
+      scene: { id: "middle" },
       ownMs: 700,
       heaviest: "engine.js (boot)",
     });
@@ -90,13 +90,13 @@ describe("slowSceneStarts", () => {
 
   it("gives an overlap's cost to the scene starting at that seek, not the one already playing", () => {
     const overlapping = [
-      { id: "office", start: 0, end: 5.8 },
-      { id: "tower", start: 4.2, end: 34 },
+      { id: "opening", start: 0, end: 6 },
+      { id: "chart", start: 4, end: 30 },
     ];
     const slow = slowSceneStarts([
       page({ scenes: overlapping, seeks: [{ time: 5, at: 0 }], scripts: [own(10, 800)] }),
     ]);
-    expect(slow.map((s) => s.scene.id)).toEqual(["tower"]);
+    expect(slow.map((s) => s.scene.id)).toEqual(["chart"]);
   });
 
   it("counts only what starts within the window after the seek, not drawing the check asks for later", () => {
@@ -144,7 +144,7 @@ describe("slowSceneStarts", () => {
       page({ seeks: [{ time: 4, at: 0 }], scripts: [own(10, 2200)] }),
     ]);
     expect(slowSceneStartMessage(slow!).message).toBe(
-      'Scene "tower" blocks the page for 2.2 s when it starts, mostly in engine.js (boot), so the preview freezes there.',
+      'Scene "middle" blocks the page for 2.2 s when it starts, mostly in engine.js (boot), so the preview freezes there.',
     );
   });
 });
