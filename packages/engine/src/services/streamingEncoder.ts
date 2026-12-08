@@ -180,7 +180,7 @@ export interface StreamingEncoderOptions {
   /** A source video ffmpeg composites under the piped RGBA frames; see `buildVideoLayerInput`. */
   videoLayer?: VideoLayerInput;
   /** When set, use rawvideo input instead of image2pipe. For HDR PQ-encoded frames. */
-  rawInputFormat?: "rgb48le";
+  rawInputFormat?: "rgb48le" | "rgba64le";
   /**
    * Force an IDR keyframe every `gopSize` frames. Set by the HLS format so
    * `-f hls -c copy` can cut segments on exact time boundaries — the segmenter

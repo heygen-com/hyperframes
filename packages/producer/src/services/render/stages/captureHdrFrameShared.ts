@@ -11,16 +11,21 @@
 
 import type { Fps } from "@hyperframes/core";
 import {
+  type AlphaPlane,
   type BeforeCaptureHook,
   type CaptureSession,
   type ElementStackingInfo,
+  alphaPlaneToGrey,
   applyDomLayerMask,
   blitRgba8OverRgb48le,
   captureAlphaPng,
   decodePng,
+  greyToAlphaPlane,
+  premultipliedToRgba64le,
   queryElementStacking,
   removeDomLayerMask,
 } from "@hyperframes/engine";
+import type { StreamingEncoder } from "@hyperframes/engine";
 import type { ProducerLogger } from "../../../logger.js";
 import {
   type HdrCompositeContext,
@@ -110,6 +115,125 @@ export interface LayeredTransitionBuffers {
   bufferA: Buffer;
   bufferB: Buffer;
   output: Buffer;
+  /** Only when the output keeps alpha. `grey` is the alpha blend's output. */
+  alpha?: { sceneA: AlphaPlane; sceneB: AlphaPlane; output: AlphaPlane; grey: Buffer };
+}
+
+/** A frame's alpha plane when the output keeps alpha (the encoder's rgba64le frame is set). */
+export function alphaPlaneFor(
+  alphaRgba: Buffer | undefined,
+  width: number,
+  height: number,
+): AlphaPlane | undefined {
+  return alphaRgba ? new Uint16Array(width * height) : undefined;
+}
+
+function clearLayeredCanvas(canvas: Buffer, alpha: AlphaPlane | undefined): void {
+  canvas.fill(0);
+  alpha?.fill(0);
+}
+
+/** Clears both scenes, with their alpha planes. */
+export function clearLayeredScenes(buffers: LayeredTransitionBuffers): void {
+  buffers.bufferA.fill(0);
+  buffers.bufferB.fill(0);
+  buffers.alpha?.sceneA.fill(0);
+  buffers.alpha?.sceneB.fill(0);
+}
+
+/** Each scene's colour buffer, alpha plane and element ids, in capture order. */
+export function layeredScenes(
+  buffers: LayeredTransitionBuffers,
+  sceneAIds: Set<string>,
+  sceneBIds: Set<string>,
+): [Buffer, AlphaPlane | undefined, Set<string>][] {
+  return [
+    [buffers.bufferA, buffers.alpha?.sceneA, sceneAIds],
+    [buffers.bufferB, buffers.alpha?.sceneB, sceneBIds],
+  ];
+}
+
+export function transitionOutputAlpha(buffers: LayeredTransitionBuffers): AlphaPlane | undefined {
+  return buffers.alpha?.output;
+}
+
+/** The encoder's alpha for a frame: none when the output is opaque. */
+export function layeredFrameAlpha(
+  plane: AlphaPlane | undefined,
+  rgba: Buffer | undefined,
+): { plane: AlphaPlane; rgba: Buffer } | undefined {
+  return plane && rgba ? { plane, rgba } : undefined;
+}
+
+/** A transition blend of A and B into `output`; a pooled blend hands back the buffers it moved. */
+export type LayeredBlend = (
+  bufferA: Buffer,
+  bufferB: Buffer,
+  output: Buffer,
+) => Promise<{ bufferA: Buffer; bufferB: Buffer; output: Buffer }>;
+
+/** Allocates a frame's buffers, with alpha planes when the output keeps alpha. */
+export function createLayeredTransitionBuffers(
+  width: number,
+  height: number,
+  keepsAlpha: boolean,
+): LayeredTransitionBuffers {
+  const bufSize = width * height * 6;
+  const buffers: LayeredTransitionBuffers = {
+    bufferA: Buffer.alloc(bufSize),
+    bufferB: Buffer.alloc(bufSize),
+    output: Buffer.alloc(bufSize),
+  };
+  if (keepsAlpha) {
+    const pixels = width * height;
+    buffers.alpha = {
+      sceneA: new Uint16Array(pixels),
+      sceneB: new Uint16Array(pixels),
+      output: new Uint16Array(pixels),
+      grey: Buffer.alloc(bufSize),
+    };
+  }
+  return buffers;
+}
+
+/**
+ * Blends both scenes' colour, then their alpha with the same transition. The scene buffers are
+ * free once the colour is blended, so they carry the alpha planes as grey.
+ */
+export async function blendLayeredTransition(
+  blend: LayeredBlend,
+  buffers: LayeredTransitionBuffers,
+  hdrPerf: HdrPerfCollector | undefined,
+): Promise<void> {
+  Object.assign(buffers, await blend(buffers.bufferA, buffers.bufferB, buffers.output));
+  const alpha = buffers.alpha;
+  if (!alpha) return;
+  const started = Date.now();
+  alphaPlaneToGrey(alpha.sceneA, buffers.bufferA);
+  alphaPlaneToGrey(alpha.sceneB, buffers.bufferB);
+  const moved = await blend(buffers.bufferA, buffers.bufferB, alpha.grey);
+  buffers.bufferA = moved.bufferA;
+  buffers.bufferB = moved.bufferB;
+  alpha.grey = moved.output;
+  const clamped = greyToAlphaPlane(alpha.grey, alpha.output, buffers.output);
+  if (hdrPerf) {
+    hdrPerf.alphaClampedChannels += clamped;
+    hdrPerf.timings.alphaBlendMs += Date.now() - started;
+  }
+}
+
+/** Writes a composited frame; with an alpha plane it goes to the encoder straight-alpha rgba64le. */
+export function writeLayeredFrame(
+  encoder: Pick<StreamingEncoder, "writeFrame">,
+  colour: Buffer,
+  alpha: { plane: AlphaPlane; rgba: Buffer } | undefined,
+  hdrPerf: HdrPerfCollector | undefined,
+): ReturnType<StreamingEncoder["writeFrame"]> {
+  if (!alpha) return encoder.writeFrame(colour);
+  timeHdrPhase(hdrPerf, "alphaEncodeMs", () =>
+    premultipliedToRgba64le(colour, alpha.plane, alpha.rgba),
+  );
+  return encoder.writeFrame(alpha.rgba);
 }
 
 // ─── Seek + inject + stacking query (shared across all three loop paths) ──
@@ -163,14 +287,16 @@ export async function seekInjectAndQueryStacking(
 export async function drawNormalFrame(
   ctx: HdrCompositeContext,
   canvas: Buffer,
+  alpha: AlphaPlane | undefined,
   frames: { index: number; frame: number; time: number },
   stacking: () => Promise<ElementStackingInfo[]>,
 ): Promise<void> {
-  canvas.fill(0);
-  if (drawPrecapturedFrame(ctx, frames.index, canvas)) return;
+  clearLayeredCanvas(canvas, alpha);
+  // The precaptured frames are opaque, so they stand in only for a canvas with no alpha plane.
+  if (!alpha && drawPrecapturedFrame(ctx, frames.index, canvas)) return;
   const stackingInfo = await stacking();
   await timeHdrPhaseAsync(ctx.hdrPerf, "normalCompositeMs", () =>
-    compositeHdrFrame(ctx, canvas, frames.time, stackingInfo, undefined, frames.frame),
+    compositeHdrFrame(ctx, canvas, frames.time, stackingInfo, undefined, frames.frame, alpha),
   );
 }
 
@@ -179,6 +305,7 @@ export async function drawNormalFrame(
 export interface CaptureSceneArgs {
   session: CaptureSession;
   sceneBuf: Buffer;
+  sceneAlpha?: AlphaPlane;
   sceneIds: Set<string>;
   stackingInfo: ElementStackingInfo[];
   time: number;
@@ -199,6 +326,7 @@ export async function captureSceneIntoBuffer(a: CaptureSceneArgs): Promise<void>
   const {
     session,
     sceneBuf,
+    sceneAlpha,
     sceneIds,
     stackingInfo,
     time,
@@ -236,6 +364,7 @@ export async function captureSceneIntoBuffer(a: CaptureSceneArgs): Promise<void>
         hdrCompositeCtx.imageTransfers.get(el.id),
         hdrTargetTransfer,
         hdrPerf,
+        sceneAlpha,
       );
     } else {
       await blitHdrVideoLayer(
@@ -251,6 +380,7 @@ export async function captureSceneIntoBuffer(a: CaptureSceneArgs): Promise<void>
         hdrCompositeCtx.videoTransfers.get(el.id),
         hdrTargetTransfer,
         hdrPerf,
+        sceneAlpha,
       );
     }
   }
@@ -272,7 +402,7 @@ export async function captureSceneIntoBuffer(a: CaptureSceneArgs): Promise<void>
   try {
     const { data: domRgba } = timeHdrPhase(hdrPerf, "domPngDecodeMs", () => decodePng(domPng));
     timeHdrPhase(hdrPerf, "domBlitMs", () =>
-      blitRgba8OverRgb48le(domRgba, sceneBuf, width, height, compositeTransfer),
+      blitRgba8OverRgb48le(domRgba, sceneBuf, width, height, compositeTransfer, sceneAlpha),
     );
   } catch (err) {
     log.warn("DOM layer decode/blit failed; skipping overlay for transition scene", {
@@ -340,16 +470,12 @@ export async function captureTransitionFrameOnWorker(
   );
   const sceneAIds = new Set(sceneElements[transition.fromScene] ?? []);
   const sceneBIds = new Set(sceneElements[transition.toScene] ?? []);
-  buffers.bufferA.fill(0);
-  buffers.bufferB.fill(0);
-  const sceneCaptures: [Buffer, Set<string>][] = [
-    [buffers.bufferA, sceneAIds],
-    [buffers.bufferB, sceneBIds],
-  ];
-  for (const [sceneBuf, sceneIds] of sceneCaptures) {
+  clearLayeredScenes(buffers);
+  for (const [sceneBuf, sceneAlpha, sceneIds] of layeredScenes(buffers, sceneAIds, sceneBIds)) {
     await captureSceneIntoBuffer({
       session,
       sceneBuf,
+      sceneAlpha,
       sceneIds,
       stackingInfo,
       time,
