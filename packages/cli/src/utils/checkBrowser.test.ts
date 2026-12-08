@@ -480,7 +480,7 @@ it("takes no contrast screenshot at a sample with no text to measure", async () 
 
   await runBrowserCheck(
     PROJECT,
-    { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true },
+    { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true, craft: false },
     { kind: "none" },
     runAuditGrid,
   );
@@ -514,7 +514,7 @@ it("measures text on its own opaque fill without a contrast screenshot", async (
 
   const result = await runBrowserCheck(
     PROJECT,
-    { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true },
+    { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true, craft: false },
     { kind: "none" },
     runAuditGrid,
   );
@@ -688,7 +688,7 @@ it.each([
 
     const result = await runBrowserCheck(
       PROJECT,
-      { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true, snapshots },
+      { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true, snapshots, craft: false },
       { kind: "none" },
       runAuditGrid,
     );
@@ -2120,7 +2120,9 @@ function fakePage() {
   return Object.assign(Object.create(null), {
     on: vi.fn(),
     viewport: () => ({ width: 640, height: 360 }),
-    screenshot: vi.fn(async () => "c3R1Yg=="),
+    screenshot: vi.fn(async (options?: { clip?: { scale?: number } }) =>
+      options?.clip?.scale ? WHITE_PNG : "c3R1Yg==",
+    ),
     addScriptTag: vi.fn(async ({ content }: { content: string }) => {
       window.eval(content);
     }),
