@@ -28,7 +28,6 @@
 import { AUDIBLE_VIDEO_QUALIFIER } from "../audibleVideo.js";
 
 export const MEDIA_RENDER_ID_ATTR = "data-hf-render-id";
-/** The poster the author gave a video the render draws from extracted frames, while a sized poster stands in. */
 export const HF_HELD_POSTER_ATTR = "data-hf-held-poster";
 
 /**

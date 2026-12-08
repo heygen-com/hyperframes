@@ -70,15 +70,19 @@ describe.skipIf(!hasBrowser)("applyVideoMetadataHints in Chrome", () => {
       ids.map((id) => ({ id, width: 640, height: 360 })),
     );
 
-    const seen = await page.evaluate((videoIds, attr) => {
-      return Object.fromEntries(
-        videoIds.map((id) => {
-          const video = document.getElementById(id)!;
-          const rect = video.getBoundingClientRect();
-          return [id, [`${rect.width}x${rect.height}`, video.getAttribute(attr)]];
-        }),
-      );
-    }, ids, HF_HELD_POSTER_ATTR);
+    const seen = await page.evaluate(
+      (videoIds, attr) => {
+        return Object.fromEntries(
+          videoIds.map((id) => {
+            const video = document.getElementById(id)!;
+            const rect = video.getBoundingClientRect();
+            return [id, [`${rect.width}x${rect.height}`, video.getAttribute(attr)]];
+          }),
+        );
+      },
+      ids,
+      HF_HELD_POSTER_ATTR,
+    );
     expect(seen).toEqual(
       Object.fromEntries(Object.entries(cases).map(([id, { box }]) => [id, [box, poster]])),
     );

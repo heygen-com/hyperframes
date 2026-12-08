@@ -866,15 +866,6 @@ export async function renderChunk(
     const shownFrames = planVideos
       ? shownPlanFrameIndexes(planVideos, chunkFrameNumbers, chunkFps)
       : new Map<string, Set<number>>();
-    // The browser cannot load a source read by URL; size its <video> from the plan instead.
-    const remoteVideoIds = new Set(
-      planVideos?.extracted
-        .filter(
-          (video) =>
-            video.deferredRange && Object.hasOwn(remoteSources, video.deferredRange.sourcePath),
-        )
-        .map((video) => video.videoId),
-    );
 
     // ── File server with the seeded-random shim ──
     // `Math.random` / `crypto.getRandomValues` are seeded from virtual
@@ -895,7 +886,7 @@ export async function renderChunk(
       encoder,
       videoCount: planVideos?.videos.length ?? 0,
       html: readFileSync(join(compiledDir, "index.html"), "utf-8"),
-      // The plan ships a deferred source only to chunks that show it; don't wait on the rest.
+      // Each is drawn from frames extracted here: none loads its media, so each is sized from the plan.
       skipReadinessVideoIds: deferredVideos.map((video) => video.videoId),
       videoMetadataHints: collectVideoMetadataHints(deferredVideos),
     });
