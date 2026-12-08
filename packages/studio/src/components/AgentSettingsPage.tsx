@@ -39,6 +39,11 @@ function readSettings(value: unknown): PublicSettings | null {
   };
 }
 
+interface ModelChoice {
+  id: string;
+  name: string;
+}
+
 function AgentSettingsForm({
   settings,
   models,
@@ -49,10 +54,9 @@ function AgentSettingsForm({
   onModel,
   onApiKey,
   onSave,
-  onLoadModels,
 }: {
   settings: PublicSettings;
-  models: string[];
+  models: ModelChoice[];
   apiKey: string;
   error: string;
   onProvider: (provider: ProviderId) => void;
@@ -60,7 +64,6 @@ function AgentSettingsForm({
   onModel: (model: string) => void;
   onApiKey: (apiKey: string) => void;
   onSave: () => void;
-  onLoadModels: () => void;
 }) {
   return (
     <div className="flex max-w-sm flex-col gap-3 text-step-12 text-text-1">
@@ -92,20 +95,7 @@ function AgentSettingsForm({
           />
         </label>
       ) : null}
-      <label className="flex flex-col gap-1">
-        Model
-        <input
-          className="rounded border border-border-strong bg-bg-2 px-2 py-1"
-          list="agent-models"
-          value={settings.model}
-          onChange={(event) => onModel(event.target.value)}
-        />
-        <datalist id="agent-models">
-          {models.map((model) => (
-            <option key={model} value={model} />
-          ))}
-        </datalist>
-      </label>
+      <ModelField model={settings.model} models={models} onModel={onModel} />
       <label className="flex flex-col gap-1">
         API key
         <input
@@ -121,13 +111,66 @@ function AgentSettingsForm({
         <Button type="button" variant="primary" onClick={onSave}>
           Save
         </Button>
-        <Button type="button" variant="secondary" onClick={onLoadModels}>
-          Load models
-        </Button>
       </div>
       {error ? <p className="text-red-500">{error}</p> : null}
     </div>
   );
+}
+
+function ModelField({
+  model,
+  models,
+  onModel,
+}: {
+  model: string;
+  models: ModelChoice[];
+  onModel: (model: string) => void;
+}) {
+  const known = models.some((choice) => choice.id === model);
+  if (models.length === 0) {
+    return (
+      <label className="flex flex-col gap-1">
+        Model
+        <input
+          className="rounded border border-border-strong bg-bg-2 px-2 py-1"
+          value={model}
+          placeholder="Choose a model"
+          onChange={(event) => onModel(event.target.value)}
+        />
+      </label>
+    );
+  }
+  return (
+    <label className="flex flex-col gap-1">
+      Model
+      <select
+        className="rounded border border-border-strong bg-bg-2 px-2 py-1"
+        value={model}
+        onChange={(event) => onModel(event.target.value)}
+      >
+        <option value="">Choose a model</option>
+        {model && !known ? <option value={model}>{model}</option> : null}
+        {models.map((choice) => (
+          <option key={choice.id} value={choice.id}>
+            {choice.name}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+function readModelChoices(payload: unknown): ModelChoice[] | null {
+  if (!isRecord(payload) || !Array.isArray(payload.models)) return null;
+  const models: ModelChoice[] = [];
+  for (const item of payload.models) {
+    if (!isRecord(item) || typeof item.id !== "string" || item.id === "") continue;
+    models.push({
+      id: item.id,
+      name: typeof item.name === "string" && item.name !== "" ? item.name : item.id,
+    });
+  }
+  return models;
 }
 
 function useAgentSettings() {
@@ -138,7 +181,7 @@ function useAgentSettings() {
     hasKey: false,
   });
   const [apiKey, setApiKey] = useState("");
-  const [models, setModels] = useState<string[]>([]);
+  const [models, setModels] = useState<ModelChoice[]>([]);
   const [settingsError, setSettingsError] = useState("");
 
   useEffect(() => {
@@ -177,11 +220,11 @@ function useAgentSettings() {
     setApiKey("");
   };
 
-  const loadModels = async () => {
-    setSettingsError("");
-    const response = await studioApiFetch("/api/agent/models");
+  const loadModels = async (signal?: AbortSignal) => {
+    const response = await studioApiFetch("/api/agent/models", { signal });
     const payload: unknown = await response.json().catch(() => null);
-    if (!response.ok || !isRecord(payload) || !Array.isArray(payload.models)) {
+    const choices = readModelChoices(payload);
+    if (!response.ok || !choices) {
       const message =
         isRecord(payload) && typeof payload.error === "string"
           ? payload.error
@@ -189,8 +232,16 @@ function useAgentSettings() {
       setSettingsError(message);
       return;
     }
-    setModels(payload.models.filter((model): model is string => typeof model === "string"));
+    setModels(choices);
   };
+
+  useEffect(() => {
+    if (settings.provider !== "openrouter" && !settings.hasKey) return;
+    if (settings.provider === "custom" && settings.baseUrl.trim() === "") return;
+    const controller = new AbortController();
+    void loadModels(controller.signal).catch(() => undefined);
+    return () => controller.abort();
+  }, [settings.provider, settings.hasKey, settings.baseUrl]);
 
   return {
     settings,
@@ -238,7 +289,6 @@ function SettingsPage({ onClose }: { onClose: () => void }) {
           onModel={(model) => settingsApi.setSettings((current) => ({ ...current, model }))}
           onApiKey={settingsApi.setApiKey}
           onSave={() => void settingsApi.saveSettings()}
-          onLoadModels={() => void settingsApi.loadModels()}
         />
       </div>
     </div>

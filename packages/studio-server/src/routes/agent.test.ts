@@ -145,7 +145,9 @@ describe("agent routes", () => {
     });
 
     const models = await api.request("http://localhost/agent/models");
-    expect(await models.json()).toEqual({ models: ["openai/gpt-4o-mini"] });
+    expect(await models.json()).toEqual({
+      models: [{ id: "openai/gpt-4o-mini", name: "openai/gpt-4o-mini" }],
+    });
 
     const chat = await api.request("http://localhost/agent/chat", {
       method: "POST",
@@ -175,6 +177,27 @@ describe("agent routes", () => {
       model: "openai/gpt-4o-mini",
       stream: true,
       messages: [{ role: "user", content: "Edit the title" }],
+    });
+  });
+
+  it("lists OpenRouter models before a key is saved", async () => {
+    const path = await settingsPath();
+    const fetchImpl: typeof fetch = async () =>
+      Response.json({
+        data: [
+          { id: "openai/gpt-4o-mini", name: "GPT-4o mini" },
+          { id: "google/gemma-2-9b-it", name: "Gemma 2" },
+        ],
+      });
+    const api = new Hono();
+    registerAgentRoutes(api, { settingsPath: path, fetchImpl });
+    const models = await api.request("http://localhost/agent/models");
+    expect(models.status).toBe(200);
+    expect(await models.json()).toEqual({
+      models: [
+        { id: "google/gemma-2-9b-it", name: "Gemma 2" },
+        { id: "openai/gpt-4o-mini", name: "GPT-4o mini" },
+      ],
     });
   });
 

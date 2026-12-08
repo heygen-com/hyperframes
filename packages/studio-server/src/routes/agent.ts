@@ -54,7 +54,7 @@ export function registerAgentRoutes(api: Hono, options: AgentRouteOptions = {}):
   });
 
   api.get("/agent/models", async (c) => {
-    const ready = await readySettings(options.settingsPath);
+    const ready = await catalogSettings(options.settingsPath);
     if (!ready.ok) return c.json({ error: ready.error }, ready.status);
     const response = await fetchImpl(`${ready.endpoint}/models`, {
       method: "GET",
@@ -122,12 +122,30 @@ async function readySettings(
 }
 
 function authHeaders(settings: AgentSettings): Record<string, string> {
-  const headers: Record<string, string> = { Authorization: `Bearer ${settings.apiKey}` };
+  const headers: Record<string, string> = {};
+  if (settings.apiKey) headers.Authorization = `Bearer ${settings.apiKey}`;
   if (settings.provider === "openrouter") {
     headers["HTTP-Referer"] = "http://localhost:5190";
     headers["X-Title"] = "HyperFrames Studio";
   }
   return headers;
+}
+
+/** The model list does not require a model id. OpenRouter's catalog is public. */
+async function catalogSettings(
+  path: string | undefined,
+): Promise<
+  | { ok: true; settings: AgentSettings; endpoint: string }
+  | { ok: false; error: string; status: 400 | 503 }
+> {
+  if (!path) return { ok: false, error: "Agent settings are not configured.", status: 503 };
+  const settings = (await readAgentSettings(path)) ?? emptySettings();
+  if (settings.provider !== "openrouter" && !settings.apiKey) {
+    return { ok: false, error: "Add an API key in Settings.", status: 400 };
+  }
+  const endpoint = resolveChatEndpoint(settings);
+  if (!endpoint.ok) return { ok: false, error: endpoint.error, status: 400 };
+  return { ok: true, settings, endpoint: endpoint.url };
 }
 
 function chatRequest(
@@ -167,15 +185,16 @@ function isToolDefinition(value: unknown): boolean {
   return typeof value.function.name === "string" && value.function.name.length > 0;
 }
 
-function modelIds(payload: unknown): string[] {
+function modelIds(payload: unknown): Array<{ id: string; name: string }> {
   if (!isRecord(payload) || !Array.isArray(payload.data)) return [];
-  const ids: string[] = [];
+  const models: Array<{ id: string; name: string }> = [];
   for (const item of payload.data) {
     if (!isRecord(item)) continue;
     const id = stringField(item, "id");
-    if (id) ids.push(id);
+    if (!id) continue;
+    models.push({ id, name: stringField(item, "name") || id });
   }
-  return ids;
+  return models.sort((left, right) => left.name.localeCompare(right.name));
 }
 
 function relayChat(body: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
