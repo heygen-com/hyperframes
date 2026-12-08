@@ -2323,6 +2323,32 @@ describe("preview quality: lighter copies of heavy files", () => {
       expect(heard).toBeCloseTo(8, 0);
     });
 
+    // fails without the fix: the pass skips a hidden clip before it reaches its sound, so the sound played on.
+    it("ends a held clip's sound when the clip is hidden", async () => {
+      vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+      const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+      const { a, b, soundStandInOf } = await twoHeldOnScreen();
+      const root = document.createElement("div");
+      Object.assign(root.dataset, { compositionId: "main", root: "true", duration: "10" });
+      for (const el of [a, b])
+        Object.assign(el.dataset, { start: "0", duration: "10", mediaStart: "0" });
+      document.body.append(root);
+      root.append(a, b);
+      window.__timelines = { main: createMockTimeline(10) };
+      const { initSandboxRuntimeModular } = await import("./init");
+      initSandboxRuntimeModular();
+      Object.defineProperty(b, "paused", { configurable: true, get: () => false });
+      window.__player!.seek(1);
+      const sound = soundStandInOf(b)!;
+
+      b.setAttribute("data-hidden", "");
+      window.__player!.pause();
+      window.__player!.seek(7);
+
+      expect([soundStandInOf(b), sound.hasAttribute("src")]).toEqual([undefined, false]);
+      expect(pause.mock.contexts).toContain(sound);
+    });
+
     // A clip routed through Web Audio keeps its element at full level and takes its data-volume downstream.
     it("plays a routed held clip's sound at its data-volume, not its element's full level", async () => {
       vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);

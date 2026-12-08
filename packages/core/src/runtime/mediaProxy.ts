@@ -694,10 +694,12 @@ export function soundStandInOf(el: HTMLMediaElement): HTMLAudioElement | undefin
   return soundStandIns.get(el);
 }
 
-/** Held for its copy, with no authored mute; a capture page never plays, so needs no sound. */
+/** Held for its copy, on the page and not hidden (the export drops a hidden clip), with no authored mute; a capture
+ * page never plays, so needs no sound. */
 function needsSound(el: HTMLMediaElement): boolean {
   return (
     el.isConnected &&
+    el.closest("[data-hidden]") === null &&
     el.tagName === "VIDEO" &&
     !el.defaultMuted &&
     heldForCopy.has(el) &&
@@ -733,7 +735,7 @@ function startSound(el: HTMLMediaElement, file: string): HTMLAudioElement {
   return sound;
 }
 
-export function endHeldSound(el: HTMLMediaElement): void {
+function endHeldSound(el: HTMLMediaElement): void {
   const sound = soundStandIns.get(el);
   if (!sound) return;
   soundStandIns.delete(el);
@@ -742,9 +744,10 @@ export function endHeldSound(el: HTMLMediaElement): void {
   sound.load();
 }
 
-/** A removed clip is never visited again, and its sound is in no document, so nothing else would stop it. */
-export function endDetachedSounds(): void {
-  for (const el of soundStandIns.keys()) if (!el.isConnected) endHeldSound(el);
+/** Once per pass: a removed or hidden clip is not visited by the pass, and its sound is in no document, so nothing
+ * else would stop it. */
+export function endUnheardSounds(): void {
+  for (const el of soundStandIns.keys()) if (!needsSound(el)) endHeldSound(el);
 }
 
 /** Each media tick re-decides a clip whose copy is still being made: the one on screen plays its own file, and every
