@@ -141,7 +141,7 @@ function borrowAsk(words: Word[], own: Component[], others: Component[]): Ask {
       .filter((c) => !isTitle(c))
       .map(row)
       .join("\n")}`,
-    `A good edit shows things, not only words: a card, a full-frame page, a chart, a counter, a split or a zoom on the lines that carry the clip. Go through the clip's lines. For each line that none of the graphics above can show as a picture, name the one graphic from the other channels below that does; its sample words and figures are rewritten to the line when it is used, so go by the kind of picture it is. At most ${MOST_BORROWED} in all, each for a different line and no two the same kind of picture; a line the graphics above already show borrows nothing. Answer only JSON, nothing else: {"borrow": [{"id": "<graphic id>", "line": "<the clip's words it is for>"}]}.`,
+    `A good edit shows things, not only words: a card, a full-frame page, a chart, a counter, a split or a zoom on the lines that carry the clip. Go through the clip's lines. For each line that none of the graphics above can show as a picture, name the one graphic from the other channels below that does; its sample words and figures are rewritten to the line when it is used, so go by the kind of picture it is, and name none whose picture is a photo, a screenshot or other footage: the clip has only its own. At most ${MOST_BORROWED} in all, each for a different line and no two the same kind of picture; a line the graphics above already show borrows nothing. Answer only JSON, nothing else: {"borrow": [{"id": "<graphic id>", "line": "<the clip's words it is for>"}]}.`,
     saidText(words),
     `The other channels' graphics:\n${others.map(row).join("\n")}`,
   ].join("\n\n");
@@ -171,6 +171,8 @@ const PLAN_KIND: Record<string, string> = {
   transition: "camera: the framing moves",
 };
 const THINGS = "things: a card, an app or an object in the shot";
+/** The base library's camera moves: they carry no look of their own, so every kit has them, and a gap is filled with one. */
+const MOVES = ["punch-in", "camcorder-zoom", "zoom-through-cut", "glass-panel"];
 
 export interface Chosen {
   kit: Kit;
@@ -261,6 +263,9 @@ export function kitLibrary(base: string, chosen: Chosen, into: string): string {
         JSON.stringify({ ...meta, what: c.shows || text(meta.why) }, null, 1),
       );
   }
+  for (const id of MOVES)
+    if (existsSync(join(base, id)) && !existsSync(join(into, id)))
+      cpSync(join(base, id), join(into, id), { recursive: true, dereference: true });
   writeFileSync(
     join(into, "manifest.json"),
     JSON.stringify({ version: `kit-${chosen.kit.main.id}+${chosen.kit.aux.id}` }),
@@ -308,8 +313,8 @@ export function kitText(kit: Kit | null): string {
     ? ` The ones marked [borrowed] were fetched from other channels for one line each and go only there: ${kit.borrowed.map((one) => `${one.id} for "${one.line}"`).join("; ")}.`
     : "";
   return [
-    `The effects below are not a general library: they are the graphics of one creator's channel, ${kit.main.name}, taken from that creator's own videos, with ${kit.aux.name}'s to fill in. The video should look as if ${kit.main.name} made it: of the placements not marked [borrowed], at least two of every three are marked [main]. Take one marked [second] only where no [main] effect shows what the line says.${lent}`,
+    `The effects below are not a general library: they are the graphics of one creator's channel, ${kit.main.name}, taken from that creator's own videos, with ${kit.aux.name}'s to fill in. The video should look as if ${kit.main.name} made it: of the placements marked [main] or [second], at least two of every three are marked [main]. Take one marked [second] only where no [main] effect shows what the line says. The camera moves with no mark belong to no channel and go anywhere.${lent}`,
     `The video already has its captions running under everything, so a title is for emphasis only: the hook, a key word, a number, a section's name. Choose at most three title effects for the whole clip, each for one such use, and bring the same one back every time that use comes: give every placement of one title effect the same "series" name (say "key words"), which is what lets it come back. At most one placement in three is a title.`,
-    `The things, takeovers and camera moves are what make the edit: at least half of the placements. Each was made for a line of its creator's video, and its words, figures and labels are rewritten to this clip's line when it is placed, so choose one by the kind of picture it is (a list page, a price card, a comparison, a counter, a split, a zoom), not by the creator's words in it. Points said one after another (first, second, third; step one, two, three) take one effect for all of them, as a series.`,
+    `The things, takeovers and camera moves are what make the edit: at least half of the placements. Each was made for a line of its creator's video, and its words, figures and labels are rewritten to this clip's line when it is placed, so choose one by the kind of picture it is (a list page, a price card, a comparison, a counter, a split, a zoom), not by the creator's words in it. The clip has only its own footage: an effect whose picture is a photo, a screenshot, a screen recording or other footage (a cutaway, a montage, a photo pile, a film card) cannot be made here and is not chosen; one drawn from words, numbers, icons and shapes, or made of the clip's own picture, can. Points said one after another (first, second, third; step one, two, three) take one effect for all of them, as a series.`,
   ].join(" ");
 }
