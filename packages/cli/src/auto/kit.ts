@@ -2,7 +2,7 @@
 // few components are borrowed from the other channels for lines neither can show as a picture. The kit is chosen for what the
 // clip says, then laid out as a library of only those effects, so every later step runs as on any library.
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { type Shape, fitsShape } from "./aspect.js";
 import { type Asker, asked } from "./ask.js";
 import { isObject, type Json, type JsonObject, listOf, objectOf } from "./json.js";
@@ -52,8 +52,6 @@ export interface Kit {
   aux: { id: string; name: string };
   borrowed: { id: string; channel: string; line: string }[];
   why: string;
-  /** The main channel's video whose captions and pace run over the whole clip, as a style of the kit's library. */
-  captions?: string;
   /** Each component's channel, and what it does to the picture in the plan's own kinds. */
   of: Record<string, string>;
   kinds: Record<string, string>;
@@ -134,7 +132,7 @@ function kitAsk(words: Word[], offered: { channel: Channel; fit: Component[] }[]
       .join("\n");
   });
   const said = [
-    `Every effect and caption on this clip will come from the videos of one creator channel, the main one, so the result looks like that creator made it. A second channel fills in what the main one has no graphic for. Choose both for this clip. Go by what the clip says and how (a pitch, tips in a list, a story, a tutorial, a rant) and by what each channel's graphics show: the main channel is the one whose graphics can show most of this clip's lines with the most visual punch (full-frame takeovers, cards, charts, counters, comparisons, big cut-out words, camera moves; plain running captions are only the base) and whose look suits the subject. Judge a channel by all its videos together, not by the one that looks most like this clip; the second covers lines the main cannot and looks close enough to sit beside it. Then name the one video of the main channel, by its name in [ ], whose captions (running words, key words, numbers) and pace this clip should run in from start to end: the one whose caption treatment hits hardest and suits this speaker and frame. Answer only JSON, nothing else: {"main": "<channel id>", "aux": "<channel id>", "captions": "<video name>", "why": "<one sentence>"}.`,
+    `Every effect and caption on this clip will come from the videos of one creator channel, the main one, so the result looks like that creator made it. A second channel fills in what the main one has no graphic for. Choose both for this clip. Go by what the clip says and how (a pitch, tips in a list, a story, a tutorial, a rant) and by what each channel's graphics show: the main channel is the one whose graphics can show most of this clip's lines with the most visual punch (full-frame takeovers, cards, charts, counters, comparisons, big cut-out words, camera moves; plain running captions are only the base) and whose look suits the subject. Judge a channel by all its videos together, not by the one that looks most like this clip; the second covers lines the main cannot and looks close enough to sit beside it. Answer only JSON, nothing else: {"main": "<channel id>", "aux": "<channel id>", "why": "<one sentence>"}.`,
     saidText(words),
     `The channels:\n\n${rows.join("\n\n")}`,
   ].join("\n\n");
@@ -199,8 +197,6 @@ export interface Chosen {
   kit: Kit;
   components: Component[];
   style: JsonObject | null;
-  /** The main channel's video whose captions run over the clip, and its reversed pack's folder. */
-  captions?: { id: string; folder: string } | null;
 }
 
 /** The kit for a clip: the two channels asked for, then what to borrow; a borrow that fails borrows nothing. */
@@ -219,18 +215,7 @@ export async function chooseKit(
     throw new Refused("Fewer than two channels have effects that fit this clip.");
   const ids = offered.map(({ channel }) => channel.id);
   const of = (id: string) => offered.find(({ channel }) => channel.id === id)!;
-  const pair = await ask("kit", kitAsk(words, offered), async (given) => {
-    const named = pairOf(given, ids);
-    const videos = captionVideos(of(named.main).channel);
-    if (!videos.size) return { ...named, captions: null };
-    const captions = text(objectOf(given).captions);
-    const folder = videos.get(captions);
-    if (!folder)
-      throw new Refused(
-        `"captions" is one of ${named.main}'s videos: ${[...videos.keys()].join(", ")}.`,
-      );
-    return { ...named, captions: { id: captions, folder } };
-  });
+  const pair = await ask("kit", kitAsk(words, offered), async (given) => pairOf(given, ids));
   const [main, aux] = [of(pair.main), of(pair.aux)];
   const own = [...main.fit, ...aux.fit];
   const others = channels
@@ -251,7 +236,6 @@ export async function chooseKit(
       aux: { id: aux.channel.id, name: aux.channel.name },
       borrowed: lent.map((one) => ({ id: one.id, channel: one.channel, line: one.line })),
       why: pair.why,
-      ...(pair.captions ? { captions: pair.captions.id } : {}),
       of: Object.fromEntries([
         ...main.fit.map((c) => [c.id, main.channel.id]),
         ...aux.fit.map((c) => [c.id, aux.channel.id]),
@@ -261,19 +245,7 @@ export async function chooseKit(
     },
     components,
     style: main.channel.style ?? aux.channel.style,
-    captions: pair.captions,
   };
-}
-
-/** A channel's videos whose reversed pack says how its captions run (preset.json), by name, with the pack's folder. */
-function captionVideos(channel: Channel): Map<string, string> {
-  const found = new Map<string, string>();
-  for (const c of channel.components) {
-    const folder = dirname(c.folder);
-    if (c.pack && !found.has(c.pack) && existsSync(join(folder, "preset.json")))
-      found.set(c.pack, folder);
-  }
-  return found;
 }
 
 /** The asker's question as chooseKit takes it: one job, asked again with the reason when its answer is refused. */
@@ -300,11 +272,6 @@ export function kitLibrary(base: string, chosen: Chosen, into: string): string {
       cpSync(file, join(into, "styles", "captions", "fonts", basename(file)));
     writeFileSync(join(into, "styles", "styles.json"), JSON.stringify([style], null, 1));
   }
-  if (chosen.captions)
-    cpSync(chosen.captions.folder, join(into, "presets", chosen.captions.id), {
-      recursive: true,
-      dereference: true,
-    });
   for (const c of chosen.components) {
     const folder = join(into, c.id);
     cpSync(c.folder, folder, { recursive: true, dereference: true });

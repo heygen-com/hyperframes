@@ -230,12 +230,7 @@ export class Work {
       const kit = preset !== null && kitOf(this.state.library) !== null;
       const from = kit || !preset ? this.state.library : preset.folder;
       const all = pool(from, clip, (await this.words()).length > 0);
-      return new Map(
-        all
-          .filter((e) => !preset || !isCaption(preset, e.id))
-          .filter((e) => !kit || e.meta.channel_kind !== "caption")
-          .map((e) => [e.id, e]),
-      );
+      return new Map(all.filter((e) => !preset || !isCaption(preset, e.id)).map((e) => [e.id, e]));
     })();
     this.effectsKept.catch(() => (this.effectsKept = null));
     return this.effectsKept;

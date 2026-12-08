@@ -37,12 +37,7 @@ export async function kitWork(given: {
   })().finally(() => first.close());
   await fetchChannels(given.channels, channels, chosen, given.onStatus);
   const library = kitLibrary(given.base, chosen, join(given.project, KIT_LIBRARY));
-  const style = chosen.captions?.id;
-  const work = await Work.create(
-    given.dir,
-    { ...state, library, ...(style ? { style } : {}) },
-    given.onStatus,
-  );
+  const work = await Work.create(given.dir, { ...state, library }, given.onStatus);
   await work.write(KIT_FILE, JSON.stringify(chosen.kit));
   return { work, kit: chosen.kit };
 }

@@ -1,6 +1,6 @@
 import type { Placed } from "./plan.js";
 
-export const MOST_ROUNDS = 2;
+export const MOST_ROUNDS = 4;
 
 export const seconds = (value: number) => String(Math.round(value * 100) / 100);
 
