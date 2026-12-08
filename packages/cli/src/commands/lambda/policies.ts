@@ -158,7 +158,7 @@ const REQUIRED_ACTIONS = {
     "s3:PutLifecycleConfiguration",
     "s3:PutPublicAccessBlock",
   ],
-  s3Object: ["s3:DeleteObject", "s3:GetObject", "s3:PutObject"],
+  s3Object: ["s3:DeleteObject", "s3:GetObject", "s3:GetObjectAttributes", "s3:PutObject"],
   states: [
     "states:CreateStateMachine",
     "states:DeleteStateMachine",

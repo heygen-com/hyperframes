@@ -53,6 +53,7 @@ Resources:
                   - s3:PutLifecycleConfiguration
                   - s3:DeleteObject
                   - s3:AbortMultipartUpload
+                  - s3:GetObjectAttributes
                 Resource:
                   - !Sub "arn:${AWS::Partition}:s3:::${RenderBucket}"
                   - !Sub "arn:${AWS::Partition}:s3:::${RenderBucket}/*"

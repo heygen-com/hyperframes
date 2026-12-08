@@ -454,6 +454,18 @@ describe("HyperframesRenderStack — snapshot", () => {
     expect(JSON.stringify(samProperties.Policies)).toContain("s3:AbortMultipartUpload");
   });
 
+  it("lets the render function list a stored object's parts to prove it before reuse", () => {
+    const cdkPolicies = JSON.stringify(SYNTHED.template.findResources("AWS::IAM::Policy"));
+    expect(cdkPolicies).toContain("s3:GetObject*");
+    const samFunction = requireRecordProperty(readSamResources(), "RenderFunction", "SAM function");
+    const samProperties = requireRecordProperty(
+      samFunction,
+      "Properties",
+      "SAM function properties",
+    );
+    expect(JSON.stringify(samProperties.Policies)).toContain("s3:GetObjectAttributes");
+  });
+
   it("keeps same-named Lambda tasks in different branches apart", () => {
     const task = (format: string) => ({
       Type: "Task",

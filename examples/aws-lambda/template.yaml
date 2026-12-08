@@ -189,7 +189,9 @@ Resources:
                 - !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${ProjectName}-render"
         - Statement:
             - Effect: Allow
-              Action: s3:AbortMultipartUpload
+              Action:
+                - s3:AbortMultipartUpload
+                - s3:GetObjectAttributes
               Resource: !Sub "arn:${AWS::Partition}:s3:::${RenderBucket}/*"
         # Plan sizes an unreserved render to the account's concurrency.
         - Statement:
