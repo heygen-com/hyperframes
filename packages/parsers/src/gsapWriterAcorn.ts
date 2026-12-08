@@ -2885,6 +2885,33 @@ function isForEachStatement(node: Node): boolean {
 }
 
 /** The nearest enclosing loop / forEach AST node (not just its byte range). */
+/**
+ * The call `unrollDynamicAnimations` rewrites for `animationId`. A call shared by several listed
+ * tweens qualifies only in a loop outside any function; a helper's copies need whole-timeline unroll.
+ */
+export function unrollTarget(
+  parsed: ParsedGsapAcornForWrite,
+  animationId: string,
+): ParsedGsapAcornForWrite["located"][number] | undefined {
+  const exact = parsed.located.find((l) => l.id === animationId);
+  if (exact) return exact;
+  const shared = parsed.located.find((l) => l.sharedIds?.includes(animationId));
+  if (!shared) return undefined;
+  const { ancestors } = shared.call;
+  const loop = findEnclosingLoopNode(ancestors);
+  if (!loop) return undefined;
+  const insideFunction = ancestors.slice(0, ancestors.indexOf(loop)).some(isFunctionNode);
+  return insideFunction ? undefined : shared;
+}
+
+function isFunctionNode(node: Node): boolean {
+  return (
+    node.type === "FunctionExpression" ||
+    node.type === "FunctionDeclaration" ||
+    node.type === "ArrowFunctionExpression"
+  );
+}
+
 function findEnclosingLoopNode(ancestors: Node[]): Node | null {
   for (let i = ancestors.length - 2; i >= 0; i--) {
     const node = ancestors[i];
@@ -3009,11 +3036,7 @@ function loopBodyRawStatements(loopNode: Node): Node[] {
 /** A node that re-binds `indexVar`: a re-declaration or a function param. */
 function rebindsIndex(node: Node, indexVar: string): boolean {
   if (node.type === "VariableDeclarator") return node.id?.name === indexVar;
-  if (
-    node.type === "FunctionExpression" ||
-    node.type === "FunctionDeclaration" ||
-    node.type === "ArrowFunctionExpression"
-  ) {
+  if (isFunctionNode(node)) {
     return (node.params ?? []).some((p: Node) => p?.name === indexVar);
   }
   return false;
@@ -3133,9 +3156,7 @@ export function unrollDynamicAnimations(
   if (elements.length === 0) return script;
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return script;
-  const target = parsed.located.find(
-    (l) => l.id === animationId || l.sharedIds?.includes(animationId),
-  );
+  const target = unrollTarget(parsed, animationId);
   if (!target) return script;
 
   const ms = new MagicString(script);

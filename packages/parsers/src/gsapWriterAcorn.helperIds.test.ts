@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseGsapScriptAcorn, parseGsapScriptAcornForWrite } from "./gsapParserAcorn.js";
+import { unrollComputedTimeline } from "./gsapUnroll.js";
 import { unrollDynamicAnimations, updateAnimationInScript } from "./gsapWriterAcorn.js";
 
 // The read parse inlines helpers and the write parse reads the source; a tween's id must be the same in both.
@@ -71,6 +72,44 @@ describe("tween ids for tweens a helper builds", () => {
     expect(parseGsapScriptAcornForWrite(out)!.located.map((l) => l.sharedIds)).toEqual([
       undefined,
       undefined,
+    ]);
+  });
+
+  it.each([
+    [
+      "a helper called twice",
+      `function show(p) {\n  tl.to("#a", { x: 100, duration: 1 }, p);\n}\nshow(1);\nshow(2);`,
+    ],
+    [
+      "a loop inside a helper called twice",
+      `function show(p) {\n  ["#a"].forEach(function (sel) {\n    tl.to(sel, { x: 100, duration: 1 }, p);\n  });\n}\nshow(1);\nshow(2);`,
+    ],
+  ])("leaves %s to whole-timeline unroll", (_label, helper) => {
+    const script = `${tl}${helper}`;
+    const elements = [
+      {
+        selector: "#a",
+        keyframes: [
+          { percentage: 0, properties: { x: 0 } },
+          { percentage: 100, properties: { x: 100 } },
+        ],
+      },
+    ];
+    for (const { id } of parseGsapScriptAcorn(script).animations) {
+      expect(unrollDynamicAnimations(script, id, elements)).toBe(script);
+    }
+  });
+
+  it("edits one copy of a helper called twice after whole-timeline unroll", () => {
+    const script = unrollComputedTimeline(
+      `${tl}function show(p) {\n  tl.to("#a", { x: 100, duration: 1 }, p);\n}\nshow(1);\nshow(2);`,
+    );
+    const ids = parseGsapScriptAcorn(script).animations.map((a) => a.id);
+    expect(ids).toEqual(["#a-to-1000-position", "#a-to-2000-position"]);
+    const out = updateAnimationInScript(script, ids[1]!, { duration: 3 });
+    expect(parseGsapScriptAcorn(out).animations.map((a) => [a.position, a.duration])).toEqual([
+      [1, 1],
+      [2, 3],
     ]);
   });
 

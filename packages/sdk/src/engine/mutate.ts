@@ -89,6 +89,7 @@ import {
   updateArcSegmentInScript,
   removeArcPathFromScript,
   unrollDynamicAnimations,
+  unrollTarget,
   clipQueryRoot,
   clipTweenMatcher,
   hasExplicitTime,
@@ -1785,14 +1786,14 @@ function locateGsapAnimation(parsed: ParsedDocument, animationId: string) {
 function gsapAnimationMissing(
   parsed: ParsedDocument,
   animationId: string,
-  { shared = "refuse" }: { shared?: "refuse" | "accept" } = {},
+  { forUnroll = false }: { forUnroll?: boolean } = {},
 ): CanResult | null {
   const slot = scriptHolding(parsed, animationId);
   if (slot.text === null) return gsapScriptMissing(slot);
-  const located = parseGsapScriptAcornForWrite(slot.text)?.located ?? [];
-  const sharedCall = located.some((l) => l.sharedIds?.includes(animationId));
-  if (sharedCall && shared === "accept") return null;
-  if (sharedCall)
+  const written = parseGsapScriptAcornForWrite(slot.text);
+  if (forUnroll && written && unrollTarget(written, animationId)) return null;
+  const located = written?.located ?? [];
+  if (located.some((l) => l.sharedIds?.includes(animationId)))
     return canErr(
       "E_TARGET_SHARED",
       `Animation "${animationId}" is made by code used more than once; edit it in the script.`,
@@ -2037,7 +2038,7 @@ export function validateOp(
       );
     case "unrollDynamicAnimations":
       return (
-        gsapAnimationMissing(parsed, op.animationId, { shared: "accept" }) ??
+        gsapAnimationMissing(parsed, op.animationId, { forUnroll: true }) ??
         (op.elements.length === 0
           ? canErr(
               "E_INVALID_ARGS",

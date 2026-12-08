@@ -130,13 +130,26 @@ window.__timelines["t"] = tl;`;
     }
   });
 
-  it("unrollDynamicAnimations → ok:true for a tween made by a helper called twice", () => {
+  it("unrollDynamicAnimations → ok:true for a loop's shared tween", () => {
+    const script = `var tl = gsap.timeline({ paused: true });
+["[data-hf-id=\\"hf-box\\"]", "#b"].forEach(function (sel) { tl.to(sel, { x: 100 }, 1); });
+window.__timelines["t"] = tl;`;
+    const r = validateOp(fresh(script), {
+      type: "unrollDynamicAnimations",
+      animationId: "#b-to-1000-position",
+      elements: [{ selector: "#b", keyframes: [] }],
+    });
+    expect(r.ok).toBe(true);
+  });
+
+  it("unrollDynamicAnimations → E_TARGET_SHARED for a tween made by a helper called twice", () => {
     const r = validateOp(fresh(helperScript("show(1);\nshow(2);")), {
       type: "unrollDynamicAnimations",
       animationId: helperTweenId(2),
       elements: [{ selector: '[data-hf-id="hf-box"]', keyframes: [] }],
     });
-    expect(r.ok).toBe(true);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.code).toBe("E_TARGET_SHARED");
   });
 
   it("addLabel → ok:true", () => {
