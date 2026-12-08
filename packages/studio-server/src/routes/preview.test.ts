@@ -1,4 +1,3 @@
-// fallow-ignore-file code-duplication
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
 import { parseHTML } from "linkedom";
@@ -461,9 +460,12 @@ describe("registerPreviewRoutes", () => {
       location: { href: "http://localhost/api/projects/demo/preview/", origin: "http://localhost" },
     };
     let raise: (event: object) => void = () => undefined;
-    new Function("window", "addEventListener", body)(
+    const posted: unknown[] = [];
+    new Function("window", "addEventListener", "parent", "document", body)(
       previewWindow,
       (_type: string, listener: typeof raise) => (raise = listener),
+      { postMessage: (message: unknown) => posted.push(message) },
+      { querySelector: () => null },
     );
     class Custom extends Error {}
     raise({
@@ -493,6 +495,14 @@ describe("registerPreviewRoutes", () => {
       { name: "ReferenceError", origin: "unknown" },
     ]);
     expect(JSON.stringify(previewWindow[STUDIO_PREVIEW_ERROR_KINDS])).not.toContain("secret");
+    // A parent that cannot read the page (a sealed preview) learns the same origins from its posts.
+    expect(posted.map((post) => (post as { origin: string }).origin)).toEqual([
+      "runtime",
+      "project",
+      "studio",
+      "unknown",
+      "unknown",
+    ]);
   });
 
   it("serves a later scene's image lazy, and captures every image eager under a capture-mode mark", async () => {
@@ -1802,7 +1812,13 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
       browserHostile: boolean;
       representativeMime: string | null;
       hasAlpha: boolean;
-      source?: { width: number; height: number; bitDepth: number; bitrate: number };
+      source?: {
+        width: number;
+        height: number;
+        bitDepth: number;
+        bitrate: number;
+        hasAudio?: boolean;
+      };
     } | null>;
   }): Promise<typeof import("./preview.js")> {
     vi.resetModules();
@@ -1867,21 +1883,6 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
           representativeMime: null,
           hasAlpha: false,
         })),
-      isProxyVariant: (value: string) => value === "h264" || value === "vp8",
-      isProxyVariantRequest: (value: string) =>
-        value === "auto" || value === "h264" || value === "vp8",
-      proxyVariantFor: (facts: { hasAlpha: boolean }) => (facts.hasAlpha ? "vp8" : "h264"),
-      resolveProxyVariantRequest: (
-        request: "auto" | "h264" | "vp8",
-        facts: { hasAlpha: boolean },
-      ) => {
-        const expected = facts.hasAlpha ? "vp8" : "h264";
-        return request === "auto" || request === expected ? expected : null;
-      },
-      PROXY_VARIANT_CONFIG: {
-        h264: { extension: ".mp4", contentType: "video/mp4" },
-        vp8: { extension: ".webm", contentType: "video/webm" },
-      },
     }));
     return import("./preview.js");
   }
@@ -1950,6 +1951,90 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
       }
     },
   );
+
+  describe("?hf-proxy=audio: a video file's sound track alone", () => {
+    const talkingHead = (hasAudio: boolean) => async () => ({
+      codecName: "h264",
+      browserHostile: false,
+      representativeMime: null,
+      hasAlpha: false,
+      source: { width: 1080, height: 1920, bitDepth: 8, bitrate: 7_000_000, hasAudio },
+    });
+
+    // fails without the fix: an <audio> on a video file could only stream the whole file, picture bytes included.
+    it("serves the sound-only copy of a playable video with sound, as audio, at no size", async () => {
+      const projectDir = createProjectDir();
+      writeFileSync(join(projectDir, "talk.mp4"), "original-bytes");
+      const resolveProxyMock = vi.fn(async () => {
+        const copyPath = join(projectDir, "talk.m4a");
+        writeFileSync(copyPath, "sound-bytes");
+        return copyPath;
+      });
+      const { registerPreviewRoutes: register } = await loadPreviewModule({
+        resolveProxyImpl: resolveProxyMock,
+        probeAssetCodecImpl: talkingHead(true),
+      });
+      const app = new Hono();
+      register(app, createAdapter(projectDir));
+
+      const res = await app.request(
+        "http://localhost/projects/demo/preview/talk.mp4?hf-proxy=audio",
+      );
+
+      expect([res.status, res.headers.get("Content-Type"), await res.text()]).toEqual([
+        200,
+        "audio/mp4",
+        "sound-bytes",
+      ]);
+      expect(resolveProxyMock).toHaveBeenCalledWith(
+        projectDir,
+        join(projectDir, "talk.mp4"),
+        "audio",
+        undefined,
+        { priority: false, waitMs: 0 },
+      );
+    });
+
+    it("asks for no copy of a video with no sound track", async () => {
+      const projectDir = createProjectDir();
+      writeFileSync(join(projectDir, "talk.mp4"), "original-bytes");
+      const resolveProxyMock = vi.fn(async () => join(projectDir, "never.m4a"));
+      const { registerPreviewRoutes: register } = await loadPreviewModule({
+        resolveProxyImpl: resolveProxyMock,
+        probeAssetCodecImpl: talkingHead(false),
+      });
+      const app = new Hono();
+      register(app, createAdapter(projectDir));
+
+      const res = await app.request(
+        "http://localhost/projects/demo/preview/talk.mp4?hf-proxy=audio",
+      );
+
+      expect(res.status).toBe(422);
+      expect(resolveProxyMock).not.toHaveBeenCalled();
+    });
+
+    it("has no size and no picture: a box or a still on it is not found", async () => {
+      const projectDir = createProjectDir();
+      writeFileSync(join(projectDir, "talk.mp4"), "original-bytes");
+      const resolveProxyMock = vi.fn(async () => join(projectDir, "never.m4a"));
+      const { registerPreviewRoutes: register } = await loadPreviewModule({
+        resolveProxyImpl: resolveProxyMock,
+        probeAssetCodecImpl: talkingHead(true),
+      });
+      const app = new Hono();
+      register(app, createAdapter(projectDir));
+      const base = "http://localhost/projects/demo/preview/talk.mp4?hf-proxy=audio";
+
+      const statuses = [
+        (await app.request(`${base}&hf-proxy-box=432x768`)).status,
+        (await app.request(`${base}&hf-proxy-still=1`)).status,
+      ];
+
+      expect(statuses).toEqual([404, 404]);
+      expect(resolveProxyMock).not.toHaveBeenCalled();
+    });
+  });
 
   describe("?hf-proxy=h264 on the static asset route", () => {
     it("serves proxy bytes with Accept-Ranges on a full request, and a 206 range slice on a Range request", async () => {
@@ -2043,6 +2128,44 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
         "h264",
         undefined,
         { priority: true, waitMs: 0 },
+      );
+    });
+
+    // fails without the fix: X-HF-Proxy-Priority only recognized bare "0"/"1" and dropped the playing signal.
+    it("forwards the playing flag from X-HF-Proxy-Priority to resolveProxy", async () => {
+      const projectDir = createProjectDir();
+      writeFileSync(join(projectDir, "clip.mp4"), "original-hevc-bytes");
+      const resolveProxyMock = vi.fn(async () => {
+        const proxyPath = join(projectDir, "proxy.mp4");
+        writeFileSync(proxyPath, "proxybytes");
+        return proxyPath;
+      });
+      const { registerPreviewRoutes: register } = await loadPreviewModule({
+        resolveProxyImpl: resolveProxyMock,
+      });
+      const app = new Hono();
+      register(app, createAdapter(projectDir));
+
+      await app.request("http://localhost/projects/demo/preview/clip.mp4?hf-proxy=h264", {
+        headers: { "X-HF-Proxy-Priority": "1;playing" },
+      });
+      expect(resolveProxyMock).toHaveBeenLastCalledWith(
+        projectDir,
+        join(projectDir, "clip.mp4"),
+        "h264",
+        undefined,
+        { priority: true, playing: true, waitMs: 0 },
+      );
+
+      await app.request("http://localhost/projects/demo/preview/clip.mp4?hf-proxy=h264", {
+        headers: { "X-HF-Proxy-Priority": "0;playing" },
+      });
+      expect(resolveProxyMock).toHaveBeenLastCalledWith(
+        projectDir,
+        join(projectDir, "clip.mp4"),
+        "h264",
+        undefined,
+        { background: true, playing: true, waitMs: 0 },
       );
     });
 

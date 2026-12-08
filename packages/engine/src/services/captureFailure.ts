@@ -21,6 +21,9 @@ export class CaptureFailure extends Error {
   readonly cause: unknown;
   readonly workerDiagnostics: readonly CaptureWorkerDiagnostic[];
   readonly pageErrorLines: readonly string[];
+  readonly sessionModes: readonly string[];
+  readonly frameModes: readonly string[];
+  readonly launchModes: readonly string[];
 
   constructor(input: {
     kind: CaptureFailureKind;
@@ -28,6 +31,9 @@ export class CaptureFailure extends Error {
     cause?: unknown;
     workerDiagnostics?: readonly CaptureWorkerDiagnostic[];
     pageErrorLines?: readonly string[];
+    sessionModes?: readonly string[];
+    frameModes?: readonly string[];
+    launchModes?: readonly string[];
   }) {
     super(input.message);
     this.name = "CaptureFailure";
@@ -39,9 +45,19 @@ export class CaptureFailure extends Error {
       ),
     );
     this.pageErrorLines = Object.freeze([...(input.pageErrorLines ?? [])]);
+    this.sessionModes = Object.freeze([...(input.sessionModes ?? [])]);
+    this.frameModes = Object.freeze([...(input.frameModes ?? [])]);
+    this.launchModes = Object.freeze([...(input.launchModes ?? [])]);
     if (input.cause instanceof Error && input.cause.stack) this.stack = input.cause.stack;
   }
 }
+
+// CDP can refuse a capture call outright with this exact wording; timed-out
+// variants of the same call hit PROTOCOL_TIMEOUT_PATTERNS, checked first.
+// Anchored to this literal reason (not just the CDP method) so an unrelated,
+// genuinely deterministic Page.captureScreenshot error isn't swept in too.
+const TRANSIENT_SCREENSHOT_REFUSAL_PATTERN =
+  /Protocol error \(Page\.captureScreenshot\): Unable to capture screenshot/i;
 
 const TRANSIENT_BROWSER_ERROR_PATTERNS = [
   /Navigating frame was detached/i,
@@ -59,11 +75,7 @@ const TRANSIENT_BROWSER_ERROR_PATTERNS = [
   /Composition setup did not finish/,
   /window\.__hf not ready after \d+ms/,
   /net::ERR_INSUFFICIENT_RESOURCES/,
-  // CDP can refuse a capture call outright with this exact wording; timed-out
-  // variants of the same call hit PROTOCOL_TIMEOUT_PATTERNS, checked first.
-  // Anchored to this literal reason (not just the CDP method) so an unrelated,
-  // genuinely deterministic Page.captureScreenshot error isn't swept in too.
-  /Protocol error \(Page\.captureScreenshot\): Unable to capture screenshot/i,
+  TRANSIENT_SCREENSHOT_REFUSAL_PATTERN,
 ];
 
 const PROTOCOL_TIMEOUT_PATTERNS = [
@@ -109,6 +121,7 @@ const AUTHORING_ERROR_PATTERNS = [
   /No root \[data-composition-id\]/i,
   /failed to parse/i,
   /unparseable/i,
+  /script kept the page busy/i,
 ];
 
 function messageOf(error: unknown): string {
@@ -211,6 +224,10 @@ export function classifyCaptureFailure(
 
 export function isTransientBrowserError(error: unknown): boolean {
   return classifyCaptureFailure(error).kind === "transient_browser";
+}
+
+export function isTransientScreenshotRefusal(error: unknown): boolean {
+  return TRANSIENT_SCREENSHOT_REFUSAL_PATTERN.test(messageOf(error));
 }
 
 export function isMemoryExhaustionError(error: unknown): boolean {

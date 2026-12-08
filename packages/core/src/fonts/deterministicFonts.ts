@@ -1285,21 +1285,21 @@ export class FontFetchUnavailableError extends FontFetchError {
 }
 
 export interface FontFetchRetryPolicy {
-  /** Total fetch attempts for one CSS or woff2 URL. Default: 2. */
+  /** Total fetch attempts for one CSS or woff2 URL. Default: 4. */
   maxAttempts: number;
   /** Timeout for each individual fetch attempt. Default: 8 seconds. */
   attemptTimeoutMs: number;
   /** Shared wall-clock budget for all Google Fonts requests in one compile. Default: 20 seconds. */
   maxElapsedMs: number;
-  /** Initial full-jitter backoff ceiling. Default: 250 ms. */
+  /** Initial full-jitter backoff ceiling. Default: 500 ms. */
   baseDelayMs: number;
 }
 
 const DEFAULT_FONT_FETCH_RETRY_POLICY: FontFetchRetryPolicy = {
-  maxAttempts: 2,
+  maxAttempts: 4,
   attemptTimeoutMs: 8_000,
   maxElapsedMs: 20_000,
-  baseDelayMs: 250,
+  baseDelayMs: 500,
 };
 
 /** Internal threading of the failClosed flag + fetch override through callers. */
@@ -1438,6 +1438,7 @@ async function runFontFetchAttempt<T>(
       const body = await readBody(response);
       return { completed: true, result: { ok: true, response, body } };
     }
+    options.diag.noteRefusal(response.status, response.headers);
     cancelResponseBody(response);
     return { completed: false, response, cause: { status: response.status } };
   } catch (error) {
@@ -2219,7 +2220,7 @@ export async function injectDeterministicFontFaces(
     extractGoogleFontsText(html),
   ).finally(() =>
     fetchOptions.log.info(
-      `[Compiler] font_resolution ${summarizeFontDiagnostics(diag.snapshot(), failClosedFontFetch ? "closed" : "open")}`,
+      `[Compiler] font_resolution ${summarizeFontDiagnostics(diag.snapshot(), failClosedFontFetch ? "closed" : "open", diag.refusalSummary())}`,
     ),
   );
   // An optional family that no source serves, or that stayed unavailable, is tolerated.

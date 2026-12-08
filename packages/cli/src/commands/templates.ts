@@ -24,16 +24,36 @@ import { resolveCloudAuthHeaders } from "../cloud/auth.js";
 import { billingBaseUrl } from "../heygen/plan.js";
 import { terminalText } from "@hyperframes/core";
 import { c } from "../ui/colors.js";
+import { formatBytes } from "../ui/format.js";
 import { failCommand } from "../utils/commandResult.js";
 import { printFailureLine } from "../utils/jsonError.js";
+import { withMeta } from "../utils/updateCheck.js";
 import { fetchExplained, NetworkFailure } from "../utils/networkFailure.js";
 import { defineCommand } from "../utils/defineCommand.js";
 import { projectConfigPath, seedProjectAuthoringSkill } from "../utils/projectConfig.js";
 import { trackSkillCommandRan } from "../telemetry/events.js";
 import { createStagingDir, replaceFileAtomically } from "@hyperframes/core/atomic-file";
-import { hyperframesCacheDir } from "@hyperframes/core/cache-dir";
+import {
+  ensurePrivateCacheDir,
+  foreignWritablePath,
+  trustedCacheRoot,
+} from "@hyperframes/core/cache-dir";
+import type { Example } from "./_examples.js";
 
 const STYLE_SAMPLING = "style-sampling";
+
+export const examples: Example[] = [
+  ["List the style templates this CLI can pull (works offline)", "hyperframes templates list"],
+  ["The same list as JSON", "hyperframes templates list --json"],
+  [
+    "Pull one into the current project (HyperFrames Pro)",
+    "hyperframes templates pull finance-explainer",
+  ],
+  [
+    "Pull one into another project folder",
+    "hyperframes templates pull 3d-true-crime --dir ./my-episode",
+  ],
+];
 
 export interface TemplatePack {
   /** The private bundle's id on the plan-gated route. */
@@ -290,8 +310,10 @@ export async function pullTemplate(slug: string, dir: string): Promise<string> {
 type KitEntry = { size: number; sha256: string } | "folder";
 type KitManifest = Map<string, KitEntry>;
 
-const manifestFile = (pack: TemplatePack) =>
-  hyperframesCacheDir("template-manifests", `${pack.sha256}.json`);
+const manifestFile = (pack: TemplatePack) => {
+  const root = trustedCacheRoot();
+  return { root, path: join(root, "template-manifests", `${pack.sha256}.json`) };
+};
 
 const isKitEntry = (value: unknown): value is KitEntry =>
   value === "folder" ||
@@ -307,8 +329,10 @@ const isManifestRow = (row: unknown): row is [string, KitEntry] =>
 
 /** The file list a verified download of `pack` unpacked to, kept in the user's cache, never in the project. */
 function readManifest(pack: TemplatePack): KitManifest | null {
+  const { root, path } = manifestFile(pack);
+  if (foreignWritablePath(path, root)) return null;
   try {
-    const rows: unknown = JSON.parse(readFileSync(manifestFile(pack), "utf8"));
+    const rows: unknown = JSON.parse(readFileSync(path, "utf8"));
     return Array.isArray(rows) && rows.every(isManifestRow) ? new Map(rows) : null;
   } catch {
     return null;
@@ -316,9 +340,10 @@ function readManifest(pack: TemplatePack): KitManifest | null {
 }
 
 function saveManifest(pack: TemplatePack, verified: KitManifest): void {
+  const { root, path } = manifestFile(pack);
   try {
-    mkdirSync(dirname(manifestFile(pack)), { recursive: true });
-    replaceFileAtomically(manifestFile(pack), JSON.stringify([...verified]));
+    ensurePrivateCacheDir(dirname(path), root);
+    replaceFileAtomically(path, JSON.stringify([...verified]));
   } catch {}
 }
 
@@ -390,39 +415,64 @@ export function tagStyleSamplingProject(dir: string, pulled: string): void {
   }
 }
 
-/** Downloads a style template for a HyperFrames Pro account. The server decides who may have it. */
+export function listTemplates(): { slug: string; bytes: number }[] {
+  return Object.entries(TEMPLATES)
+    .map(([slug, pack]) => ({ slug, bytes: pack.bytes }))
+    .sort((a, b) => a.slug.localeCompare(b.slug));
+}
+
+function printTemplates(json: boolean): void {
+  const templates = listTemplates();
+  if (json) {
+    console.log(JSON.stringify(withMeta({ ok: true, templates })));
+    return;
+  }
+  for (const { slug, bytes } of templates)
+    console.log(`${slug.padEnd(30)}${c.dim(formatBytes(bytes))}`);
+  console.log(
+    c.dim('Pull one with "hyperframes templates pull <slug>" (HyperFrames Pro, signed in).'),
+  );
+}
+
+async function runPull(slug: string, dir: string): Promise<void> {
+  try {
+    const path = await pullTemplate(slug, dir);
+    tagStyleSamplingProject(dir, path);
+    console.log(c.success(`✓ ${terminalText(path)}`));
+  } catch (error) {
+    if (!(error instanceof PullRefused || error instanceof NetworkFailure)) throw error;
+    printFailureLine((show) => c.error(show(error.message)));
+    if (error instanceof NetworkFailure) printFailureLine((show) => c.dim(show(error.hint)));
+    failCommand();
+  }
+}
+
+/** Lists the style templates, or downloads one for a HyperFrames Pro account. The server decides who may have it. */
 export default defineCommand({
   meta: {
     name: "templates",
-    description: "Pull a style template into this project (HyperFrames Pro)",
+    description: "List style templates, or pull one into this project (HyperFrames Pro)",
   },
   args: {
-    action: { type: "positional", description: "pull", required: true },
+    action: { type: "positional", description: "list or pull", required: true },
     slug: {
       type: "positional",
-      description: "The template's slug, from the style-sampling skill",
-      required: true,
+      description: "The template to pull, from `templates list`",
+      required: false,
     },
     dir: {
       type: "string",
       description: "Project folder (default: the current folder)",
     },
+    json: { type: "boolean", description: "list: print one JSON result", default: false },
   },
   async run({ args }) {
-    if (args.action !== "pull") {
-      console.error(c.error("Use `templates pull <slug>`."));
+    if (args.action === "list") return printTemplates(args.json === true);
+    if (args.action !== "pull" || !args.slug) {
+      console.error(c.error("Use `templates list` or `templates pull <slug>`."));
       failCommand();
       return;
     }
-    try {
-      const path = await pullTemplate(String(args.slug), args.dir ?? ".");
-      tagStyleSamplingProject(args.dir ?? ".", path);
-      console.log(c.success(`✓ ${terminalText(path)}`));
-    } catch (error) {
-      if (!(error instanceof PullRefused || error instanceof NetworkFailure)) throw error;
-      printFailureLine((show) => c.error(show(error.message)));
-      if (error instanceof NetworkFailure) printFailureLine((show) => c.dim(show(error.hint)));
-      failCommand();
-    }
+    await runPull(String(args.slug), args.dir ?? ".");
   },
 });

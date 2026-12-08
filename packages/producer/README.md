@@ -55,6 +55,14 @@ server never listens without a token. It listens on `127.0.0.1` unless you pass
 token yourself. `createProducerApp` without `authToken`, and `createRenderHandlers`
 always, check no caller: serve them only behind your own authentication.
 
+`startServer` also answers `GET /health` on a second port, `PRODUCER_HEALTH_PORT` (default
+`9848`), from its own thread, so a health probe is answered while a render keeps the main
+thread busy. That port listens on the same address as the server itself, so it is loopback
+only by default: a probe from another host needs `hostname` or `PRODUCER_HOST` set to an
+address that host can reach, which also needs a token. A connection there that does not send
+a whole request within a few seconds, or sits idle, is closed, and open connections are
+capped at 64. Set `PRODUCER_DISABLE_HEALTH_WORKER=1` to leave the second port closed.
+
 A request's `projectDir` must resolve, symlinks included, inside
 `projectsDir` (`PRODUCER_PROJECTS_DIR`, default: the working directory). Its `entryFile`
 must stay inside that project, and `outputPath` must be inside `rendersDir`
@@ -185,10 +193,18 @@ const planResult = await planV2(
   "/tmp/plan-v2",
 );
 
-const chunk = await renderChunkV2("/tmp/plan-v2", 0, "/tmp/chunks/0.mp4");
+const chunks = [
+  await renderChunkV2("/tmp/plan-v2", 0, "/tmp/chunks/0.mp4"),
+  await renderChunkV2("/tmp/plan-v2", 1, "/tmp/chunks/1.mp4"),
+];
 
-// Controller-side: stitch chunks into the final deliverable.
-await assembleV2("/tmp/plan-v2", ["/tmp/chunks/0.mp4", "/tmp/chunks/1.mp4"], "/tmp/output.mp4");
+// Controller-side: stitch chunks into the final deliverable. With the chunks' capture modes,
+// assemble refuses unless every chunk reports one supported mode and all are the same; with their
+// launch modes too, the chunks that report one must have launched their browsers the same way.
+await assembleV2("/tmp/plan-v2", ["/tmp/chunks/0.mp4", "/tmp/chunks/1.mp4"], "/tmp/output.mp4", {
+  chunkCaptureModes: chunks.map((chunk) => chunk.captureMode),
+  chunkLaunchModes: chunks.map((chunk) => chunk.launchCaptureMode),
+});
 ```
 
 Cloud adapters should use `planV2WithPublisher()` so artifacts publish

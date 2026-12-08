@@ -1,5 +1,4 @@
 // @vitest-environment node
-// fallow-ignore-file code-duplication
 import {
   appendFileSync,
   chmodSync,
@@ -1576,14 +1575,15 @@ describe("openProjectHistory", () => {
   });
 
   it("logs an agent window past its idle limit before a later Studio edit that claims its file", async () => {
-    const { history, write } = await project({ "index.html": "A" });
-    // The idle timer stays asleep (a laptop lid closed) while real time passes the limit.
+    let clock = 1_000;
+    const { history, write } = await project({ "index.html": "A" }, { now: () => clock });
+    // The idle timer stays asleep (a laptop lid closed) while history's clock passes the limit.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       const window = await history.beginWindow(agent, "Retitle", { idleMs: 50 });
       write("index.html", "A2");
       await history.claim(you, "Nothing", []); // a claim scans first: the agent's write is seen
-      for (const until = Date.now() + 150; Date.now() < until; );
+      clock += 150;
       write("index.html", "A3");
       await history.claim(you, "Dragged Title", ["index.html"], {
         overwrote: { "index.html": fileContentVersion("A2") },
@@ -1593,7 +1593,10 @@ describe("openProjectHistory", () => {
       vi.useRealTimers();
     }
 
-    expect(history.list().map((entry) => entry.label)).toEqual(["Retitle", "Dragged Title"]);
+    expect(history.list().map(({ label, endedAt }) => [label, endedAt])).toEqual([
+      ["Retitle", 1_000],
+      ["Dragged Title", 1_150],
+    ]);
   });
 
   it("counts a file time ahead of the scan as the scan's time, so it does not end an open turn", async () => {
@@ -1649,6 +1652,20 @@ describe("openProjectHistory", () => {
 
     writeFileSync(`${lock}.evict`, dead.stdout);
     expect((await open(projectDir, historyRoot, { ownerWaitMs: 200 })).projectId).toBe(
+      history.projectId,
+    );
+  });
+
+  // fails without the fix: removing a dead evictor's lock did not count as progress, so the open checked its deadline
+  // before trying again and called the project busy, naming an owner that no longer ran.
+  it("takes over from a dead owner whose evictor died too, with no time to wait", async () => {
+    const { history, projectDir, historyRoot } = await project({ "index.html": "v1" });
+    await history.close();
+    const lock = join(historyRoot, history.projectId, "owner.pid");
+    const dead = spawnSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"]);
+    writeFileSync(lock, dead.stdout);
+    writeFileSync(`${lock}.evict`, dead.stdout);
+    expect((await open(projectDir, historyRoot, { ownerWaitMs: 0 })).projectId).toBe(
       history.projectId,
     );
   });

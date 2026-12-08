@@ -7,11 +7,14 @@ type Player = HTMLElement & {
   ready: boolean;
   duration: number;
   iframeElement: HTMLIFrameElement;
+  probe: { markNavigation(): void };
   _onIframeLoad(): void;
 };
 
+const THROWN = "Uncaught ReferenceError: missingFunction is not defined";
+
 /** A player whose frame is sealed as the browser seals it: its window posts, its document can't be read. */
-function framedPlayer(sealed = true) {
+function framedPlayer(sealed = true, loaded = true) {
   const player = document.createElement("hyperframes-player") as Player;
   player.setAttribute("sandbox-origin", "");
   document.body.appendChild(player);
@@ -22,7 +25,7 @@ function framedPlayer(sealed = true) {
     events.push(`error ${(event as CustomEvent<{ message?: string }>).detail?.message}`),
   );
   player.addEventListener("ready", () => events.push("ready"));
-  player._onIframeLoad();
+  if (loaded) player._onIframeLoad();
   const post = (
     data: Record<string, unknown>,
     source: MessageEventSource | null = frame.contentWindow,
@@ -36,7 +39,8 @@ function framedPlayer(sealed = true) {
       source,
     );
   const postTimeline = () => post({ type: "timeline", durationInFrames: 180, durationSeconds: 6 });
-  return { player, events, postStatic, postTimeline };
+  const postError = (message: string) => post({ type: "preview-error", message });
+  return { player, events, postStatic, postTimeline, postError };
 }
 
 describe("a sealed film whose runtime boots late", () => {
@@ -62,6 +66,48 @@ describe("a sealed film whose runtime boots late", () => {
     postTimeline();
     expect(events).toEqual(["ready"]);
     expect(player.duration).toBe(6);
+  });
+
+  // fails without the fix: the static read made the player ready and ended its load, so the frame's own start-up
+  // error was never reported and a host waited out its whole deadline, where an unsealed player fails at load.
+  it("fails with the frame's error, never ready, when the page broke before its static read", () => {
+    const { player, events, postStatic, postError } = framedPlayer(true, false);
+    player.probe.markNavigation();
+    postError(THROWN);
+    postStatic();
+    player._onIframeLoad();
+    vi.advanceTimersByTime(LIMIT);
+    expect(events).toEqual([`error ${THROWN}`]);
+    expect(player.ready).toBe(false);
+  });
+
+  // fails without the fix: the static read stopped the poll the frame's load had just started, and nothing restarted
+  // it, so the player raised nothing and a host waited out its whole deadline.
+  it("fails with the frame's error when its static read arrives after its load, before the first poll", () => {
+    const { player, events, postStatic, postError } = framedPlayer(true, false);
+    player.probe.markNavigation();
+    postError(THROWN);
+    player._onIframeLoad();
+    postStatic();
+    vi.advanceTimersByTime(LIMIT);
+    expect(events).toEqual([`error ${THROWN}`]); // received []
+  });
+
+  it("fails with the frame's error when the page breaks after its static read, before its runtime reports", () => {
+    const { events, postStatic, postError, postTimeline } = framedPlayer();
+    postStatic();
+    postError(THROWN);
+    postTimeline();
+    postError("a later error");
+    expect(events).toEqual(["ready", `error ${THROWN}`]);
+  });
+
+  it("ignores an error once its runtime has reported, as an unsealed player does", () => {
+    const { events, postStatic, postError, postTimeline } = framedPlayer();
+    postStatic();
+    postTimeline();
+    postError(THROWN);
+    expect(events).toEqual(["ready"]);
   });
 
   it.each([

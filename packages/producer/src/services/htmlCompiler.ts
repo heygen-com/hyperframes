@@ -136,6 +136,7 @@ import {
   NotMediaPayloadError,
   parseMasterFxChain,
   probeMediaProfile,
+  resolveRestrictPageNetwork,
 } from "@hyperframes/engine";
 import {
   downloadToTemp,
@@ -1199,7 +1200,7 @@ async function parseSubCompositions(
  * Chromium's `load` event and `networkidle2` correctly track them, preventing
  * font-swap artifacts during frame capture.
  */
-function promoteCssImportsToLinkTags(html: string): string {
+function promoteCssImportsToLinkTags(html: string, budget: CompositionExpansionBudget): string {
   const { document } = parseHTML(html);
   const head = document.querySelector("head");
   if (!head) return html;
@@ -1210,18 +1211,16 @@ function promoteCssImportsToLinkTags(html: string): string {
 
   for (const styleEl of styleEls) {
     const original = styleEl.textContent || "";
-    let modified = original;
-    let match: RegExpExecArray | null;
-    importRe.lastIndex = 0;
-    while ((match = importRe.exec(original)) !== null) {
+    const rulesBetweenImports: string[] = [];
+    let keptTo = 0;
+    for (const match of original.matchAll(importRe)) {
       const url = match[1] ?? "";
       if (!url.startsWith("http://") && !url.startsWith("https://")) continue;
-      if (seenUrls.has(url)) {
-        modified = modified.replace(match[0], "");
-        continue;
-      }
+      rulesBetweenImports.push(original.slice(keptTo, match.index));
+      keptTo = match.index + match[0].length;
+      if (seenUrls.has(url)) continue;
       seenUrls.add(url);
-      modified = modified.replace(match[0], "");
+      budget.chargeElements(ENTRY_PAGE, 2);
 
       const preload = document.createElement("link");
       preload.setAttribute("rel", "preload");
@@ -1234,8 +1233,8 @@ function promoteCssImportsToLinkTags(html: string): string {
       link.setAttribute("href", url);
       head.appendChild(link);
     }
-    if (modified !== original) {
-      styleEl.textContent = modified;
+    if (keptTo > 0) {
+      styleEl.textContent = rulesBetweenImports.join("") + original.slice(keptTo);
     }
   }
 
@@ -1616,7 +1615,11 @@ function inlineSubCompositions(
 function ensureFullDocument(html: string): string {
   const trimmed = html.trim();
   if (/^<!DOCTYPE\s+html/i.test(trimmed) || /^<html/i.test(trimmed)) {
-    return html;
+    const { document } = parseHTML(html);
+    const root = document.documentElement;
+    if (document.querySelector("head") || root?.localName !== "html") return html;
+    root.prepend(document.createElement("head"));
+    return document.toString();
   }
   // Wrap fragment with a proper document including margin/padding reset.
   // Without this, Chrome applies default body { margin: 8px } which creates
@@ -1683,20 +1686,70 @@ function operatorGsapMirror(): string | undefined {
   }
 }
 
+/** The files `gsapCdnDist` names under a mirror: `gsap@<version>/dist/<file>.js`, nothing else. */
+const MIRROR_GSAP_FILE = /^gsap@\d+(?:\.\d+)*\/dist\/[A-Za-z0-9][\w-]*(?:\.[\w-]+)*\.js$/;
+
+/** Only a GSAP distribution file the compiler would itself name under the operator's mirror skips the address checks. */
+export function isOperatorMirrorGsapUrl(src: string, mirror: string | undefined): boolean {
+  if (!mirror || /[?#%\\]/.test(src) || !URL.canParse(src)) return false;
+  const url = new URL(src);
+  if (url.search || url.hash || !url.href.startsWith(mirror)) return false;
+  return MIRROR_GSAP_FILE.test(url.href.slice(mirror.length));
+}
+
+let warnedRestrictedMirror = false;
+
+/** On a restricted render network the mirror must pass the same public-address checks as any other script. */
+function mirrorExemptionAllowed(): boolean {
+  if (!resolveRestrictPageNetwork()) return true;
+  if (!warnedRestrictedMirror) {
+    warnedRestrictedMirror = true;
+    defaultLogger.warn(
+      "[Compiler] PRODUCER_RESTRICT_PAGE_NETWORK is on, so HYPERFRAMES_GSAP_BASE_URL is fetched only from a public HTTPS address.",
+    );
+  }
+  return false;
+}
+
+async function readCappedBody(response: Response, src: string): Promise<Uint8Array> {
+  const tooLarge = () => new Error(`Script over 16 MiB: ${src}`);
+  const declared = Number(response.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > MAX_SCRIPT_BYTES) {
+    await response.body?.cancel().catch(() => {});
+    throw tooLarge();
+  }
+  if (!response.body) return new Uint8Array();
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let received = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    received += value.byteLength;
+    if (received > MAX_SCRIPT_BYTES) {
+      await reader.cancel().catch(() => {});
+      throw tooLarge();
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks);
+}
+
 async function downloadScript(
   src: string,
   mirror: string | undefined,
   signal: AbortSignal,
 ): Promise<Uint8Array> {
-  if (mirror && new URL(src).href.startsWith(mirror)) {
-    const response = await fetch(src, {
+  if (isOperatorMirrorGsapUrl(src, mirror) && mirrorExemptionAllowed()) {
+    const response = await fetch(new URL(src).href, {
       redirect: "error",
       signal: AbortSignal.any([AbortSignal.timeout(15_000), signal]),
     });
-    if (!response.ok) throw new Error(`HTTP ${response.status} for ${src}`);
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.byteLength > MAX_SCRIPT_BYTES) throw new Error(`Script over 16 MiB: ${src}`);
-    return bytes;
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error(`HTTP ${response.status} for ${src}`);
+    }
+    return readCappedBody(response, src);
   }
   return fetchPublicHttpsBytes(src, { maxBytes: MAX_SCRIPT_BYTES, timeoutMs: 15_000, signal });
 }
@@ -2221,8 +2274,15 @@ function matchingBraces(css: string): Map<number, number> {
 }
 
 /** The address of a stylesheet link this compile inlines the font rules of, if it is one. */
-function remoteFontStylesheetHref(tag: string): string | undefined {
-  const href = /\bhref=["']([^"']+)["']/i.exec(tag)?.[1];
+const attributeInAnyCase = (el: Element, name: string) =>
+  [...el.attributes].find((attribute) => attribute.name.toLowerCase() === name)?.value;
+
+const WHERE_A_BROWSER_LOADS_NO_LINK = "noscript, iframe, noembed, noframes, plaintext, svg, math";
+
+function remoteFontStylesheetHref(link: Element): string | undefined {
+  if (attributeInAnyCase(link, "rel")?.toLowerCase() !== "stylesheet") return undefined;
+  if (link.closest(WHERE_A_BROWSER_LOADS_NO_LINK)) return undefined;
+  const href = attributeInAnyCase(link, "href");
   if (!href || !/^https?:\/\//i.test(href) || isGoogleFontsUrl(href)) return undefined;
   return href;
 }
@@ -2242,9 +2302,12 @@ async function inlineExternalFontStylesheets(
   budget = new CompositionExpansionBudget(),
   signal?: FetchSignal,
 ): Promise<string> {
+  if (!/<link\b/i.test(html)) return html;
+  const { document } = parseHTML(html);
+  const linkElements = [...document.querySelectorAll("link")];
   const hrefs = new Set<string>();
-  for (const { parts } of stylesheetLinkMatches(html)) {
-    const href = remoteFontStylesheetHref(parts[0]);
+  for (const link of linkElements) {
+    const href = remoteFontStylesheetHref(link);
     if (href) hrefs.add(href);
   }
   if (hrefs.size === 0) return html;
@@ -2261,7 +2324,7 @@ async function inlineExternalFontStylesheets(
     const fontFaceBlocks = css ? extractFontFaceBlocks(css) : [];
     if (fontFaceBlocks.length === 0) return;
     const fontCssWithLtAsCssEscape = fontFaceBlocks.join("\n").replace(/</g, "\\3c ");
-    const inlineStyle = `<style>/* Inlined external font stylesheet */\n${fontCssWithLtAsCssEscape}\n</style>`;
+    const inlineStyle = `/* Inlined external font stylesheet */\n${fontCssWithLtAsCssEscape}\n`;
     try {
       budget.chargeGenerated(REMOTE_STYLESHEETS, inlineStyle.length);
     } catch (error) {
@@ -2280,15 +2343,18 @@ async function inlineExternalFontStylesheets(
   if (stop.signal.aborted) throw stop.signal.reason;
 
   const placed = new Set<string>();
-  return replaceMatches(html, stylesheetLinkMatches(html), (tag) => {
-    const href = remoteFontStylesheetHref(tag);
+  for (const link of linkElements) {
+    const href = remoteFontStylesheetHref(link);
     const inlineStyle = href ? inlineByHref.get(href) : undefined;
-    if (!href || !inlineStyle) return tag;
+    if (!href || !inlineStyle) continue;
     // The first copy was charged when it arrived; each repeat adds the whole sheet again.
     if (placed.has(href)) budget.chargeGenerated(REMOTE_STYLESHEETS, inlineStyle.length);
     placed.add(href);
-    return inlineStyle;
-  });
+    const style = document.createElement("style");
+    style.textContent = inlineStyle;
+    link.replaceWith(style);
+  }
+  return placed.size === 0 ? html : document.toString();
 }
 
 // Families a linked project stylesheet declares with an @font-face file the project ships.
@@ -2843,7 +2909,7 @@ async function compileWithAssets(
     ]));
   // Remote font stylesheets join the page first, or the font check below cannot see them.
   const fontSheetHtml = await inlineExternalFontStylesheets(
-    promoteCssImportsToLinkTags(sanitizedHtml),
+    promoteCssImportsToLinkTags(sanitizedHtml, budget),
     budget,
     remoteFetches,
   );
@@ -2853,7 +2919,7 @@ async function compileWithAssets(
   );
 
   const coalescedHtml = await injectDeterministicFontFaces(normalizedFontHtml, {
-    logger: defaultLogger,
+    logger: options.log ?? defaultLogger,
     failClosedFontFetch: options.failClosedFontFetch === true,
     allowSystemFontCapture: options.allowSystemFontCapture,
     projectFontFamilies: projectStylesheetFontFamilies(fontSheetHtml, projectDir),
@@ -3305,23 +3371,22 @@ export async function discoverAudioVolumeAutomationFromTimeline(
           : Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "volume");
       const nativeVolumeGet = volumeDescriptor?.get;
       const nativeVolumeSet = volumeDescriptor?.set;
-      const withUnclampedVolume = <T>(el: HTMLMediaElement, probe: () => T): T => {
-        if (!nativeVolumeGet || !nativeVolumeSet) return probe();
+      const unclampVolume = (el: HTMLMediaElement): (() => void) => {
+        if (!nativeVolumeGet || !nativeVolumeSet) return () => {};
         let authored = Number(nativeVolumeGet.call(el));
         Object.defineProperty(el, "volume", {
           configurable: true,
           get: () => authored,
           set: (value: number) => {
-            authored = Number(value);
-            nativeVolumeSet.call(el, Math.max(0, Math.min(1, authored)));
+            const acceptedByTheBrowser = Number(value);
+            nativeVolumeSet.call(el, Math.max(0, Math.min(1, acceptedByTheBrowser)));
+            authored = acceptedByTheBrowser;
           },
         });
-        try {
-          return probe();
-        } finally {
+        return () => {
           delete (el as unknown as Record<"volume", unknown>).volume;
           nativeVolumeSet.call(el, Math.max(0, Math.min(1, authored)));
-        }
+        };
       };
       const timelines = (window as unknown as { __timelines?: Record<string, unknown> })
         .__timelines;
@@ -3347,54 +3412,104 @@ export async function discoverAudioVolumeAutomationFromTimeline(
         }
       };
 
+      type Keyframe = { time: number; volume: number };
+      type Sampled = {
+        id: string;
+        el: HTMLMediaElement;
+        sampleStart: number;
+        sampleEnd: number;
+        keyframes: Keyframe[];
+        previousSample?: Keyframe;
+      };
+      const sampled: Sampled[] = [];
       for (const { id, start, end } of clips) {
         const el =
           window.__hfMediaEl?.(id) ??
           document.getElementById(id) ??
           document.getElementById(id.replace(/-audio$/, ""));
         if (!(el instanceof HTMLAudioElement) && !(el instanceof HTMLVideoElement)) continue;
+        sampled.push({
+          id,
+          el,
+          sampleStart: Math.max(0, start),
+          sampleEnd: Math.min(duration, end),
+          keyframes: [],
+        });
+      }
 
-        const sampleStart = Math.max(0, start);
-        const sampleEnd = Math.min(duration, end);
-        const initialVolumeAttr = Number.parseFloat(el.dataset.volume ?? "");
-
-        const keyframes = withUnclampedVolume(el, () => {
-          if (Number.isFinite(initialVolumeAttr)) {
-            el.volume = clampGain(initialVolumeAttr);
+      const setAuthoredStartVolume = (clip: Sampled) => {
+        const initialVolumeAttr = Number.parseFloat(clip.el.dataset.volume ?? "");
+        if (Number.isFinite(initialVolumeAttr)) {
+          clip.el.volume = clampGain(initialVolumeAttr);
+        }
+      };
+      const record = (clip: Sampled, t: number) => {
+        const rawVolume = Number(clip.el.volume);
+        if (!Number.isFinite(rawVolume)) return;
+        const volume = clampGain(rawVolume);
+        const sample = {
+          time: Number(t.toFixed(6)),
+          volume: Number(volume.toFixed(6)),
+        };
+        const last = clip.keyframes.at(-1);
+        if (!last || Math.abs(last.volume - volume) > 0.0001) {
+          // Retain the preceding real sample when compression omitted a flat
+          // run. Continuous ramps already have that sample as their last
+          // keyframe, so their interpolation remains unchanged.
+          if (last && clip.previousSample && clip.previousSample.time > last.time) {
+            clip.keyframes.push(clip.previousSample);
           }
+          clip.keyframes.push(sample);
+        } else if (t === clip.sampleEnd && sample.time > last.time) {
+          clip.keyframes.push(sample);
+        }
+        clip.previousSample = sample;
+      };
 
-          const keyframes: { time: number; volume: number }[] = [];
-          let previousSample: { time: number; volume: number } | undefined;
+      const walkEveryClip = () => {
+        let timelineRestsAt = Number.NaN;
+        for (let first = 0; first < sampled.length; ) {
+          const lead = sampled[first]!;
+          const { sampleStart, sampleEnd } = lead;
+          const clipsSharingThisWalk = [lead];
+          const sharedWalkKeepsEveryKeyframe = timelineRestsAt === sampleEnd;
+          if (sharedWalkKeepsEveryKeyframe) {
+            for (let next = first + 1; next < sampled.length; next++) {
+              const clip = sampled[next]!;
+              if (clip.sampleStart !== sampleStart || clip.sampleEnd !== sampleEnd) break;
+              if (clipsSharingThisWalk.some((member) => member.el === clip.el)) break;
+              clipsSharingThisWalk.push(clip);
+            }
+          }
+          for (const clip of clipsSharingThisWalk) setAuthoredStartVolume(clip);
           for (let t = sampleStart; t <= sampleEnd + 0.000001; t = Math.min(sampleEnd, t + step)) {
             seekTl(t);
-            const rawVolume = Number(el.volume);
-            if (!Number.isFinite(rawVolume)) {
-              if (t === sampleEnd) break;
-              continue;
-            }
-            const volume = clampGain(rawVolume);
-            const sample = {
-              time: Number(t.toFixed(6)),
-              volume: Number(volume.toFixed(6)),
-            };
-            const last = keyframes.at(-1);
-            if (!last || Math.abs(last.volume - volume) > 0.0001) {
-              // Retain the preceding real sample when compression omitted a flat
-              // run. Continuous ramps already have that sample as their last
-              // keyframe, so their interpolation remains unchanged.
-              if (last && previousSample && previousSample.time > last.time) {
-                keyframes.push(previousSample);
-              }
-              keyframes.push(sample);
-            } else if (t === sampleEnd && sample.time > last.time) {
-              keyframes.push(sample);
-            }
-            previousSample = sample;
+            timelineRestsAt = t;
+            for (const clip of clipsSharingThisWalk) record(clip, t);
             if (t === sampleEnd) break;
           }
-          return keyframes;
-        });
+          first += clipsSharingThisWalk.length;
+        }
+      };
+      const everyProbedElement = new Set(sampled.map((clip) => clip.el));
+      const restoreVolumes: (() => void)[] = [];
+      const restoreFailures: unknown[] = [];
+      try {
+        for (const el of everyProbedElement) restoreVolumes.push(unclampVolume(el));
+        walkEveryClip();
+        seekTl(0);
+      } finally {
+        for (const restore of restoreVolumes) {
+          try {
+            restore();
+          } catch (error) {
+            restoreFailures.push(error);
+          }
+        }
+      }
+      if (restoreFailures.length > 0) throw restoreFailures[0];
 
+      for (const { id, el, keyframes } of sampled) {
         const staticAttr = Number.parseFloat(el.dataset.volume ?? "");
         const staticVolume = Number.isFinite(staticAttr) ? clampGain(staticAttr) : 1;
         const hasAutomation = keyframes.some(
@@ -3405,7 +3520,6 @@ export async function discoverAudioVolumeAutomationFromTimeline(
         }
       }
 
-      seekTl(0);
       return results;
     },
     { clips, duration: compositionDuration, step: sampleStep, maxGain: MAX_AUDIO_GAIN },

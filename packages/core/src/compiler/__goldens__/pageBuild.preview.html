@@ -437,7 +437,7 @@
     var byComp = window.__hfSceneAnimations;
     var globalTimeline = __hfBaseGsap && __hfBaseGsap.globalTimeline;
     if (!byComp || !globalTimeline || !__hfTimelineCompId) return run();
-    var before = globalTimeline.getChildren(false);
+    var before = new Set(globalTimeline.getChildren(false));
                                                                                         
     var autoRemove = globalTimeline.autoRemoveChildren;
     globalTimeline.autoRemoveChildren = false;
@@ -445,7 +445,7 @@
     globalTimeline.autoRemoveChildren = autoRemove;
     var recorded = (byComp[__hfTimelineCompId] = byComp[__hfTimelineCompId] || []);
     globalTimeline.getChildren(false).forEach(function(animation) {
-      if (before.indexOf(animation) >= 0) return;
+      if (before.has(animation)) return;
       recorded.push(animation);
                                                                                                                     
       if (autoRemove && !animation.getChildren && animation.totalProgress() === 1) globalTimeline.remove(animation);
@@ -770,7 +770,7 @@
     var byComp = window.__hfSceneAnimations;
     var globalTimeline = __hfBaseGsap && __hfBaseGsap.globalTimeline;
     if (!byComp || !globalTimeline || !__hfTimelineCompId) return run();
-    var before = globalTimeline.getChildren(false);
+    var before = new Set(globalTimeline.getChildren(false));
                                                                                         
     var autoRemove = globalTimeline.autoRemoveChildren;
     globalTimeline.autoRemoveChildren = false;
@@ -778,7 +778,7 @@
     globalTimeline.autoRemoveChildren = autoRemove;
     var recorded = (byComp[__hfTimelineCompId] = byComp[__hfTimelineCompId] || []);
     globalTimeline.getChildren(false).forEach(function(animation) {
-      if (before.indexOf(animation) >= 0) return;
+      if (before.has(animation)) return;
       recorded.push(animation);
                                                                                                                     
       if (autoRemove && !animation.getChildren && animation.totalProgress() === 1) globalTimeline.remove(animation);
@@ -1103,7 +1103,7 @@
     var byComp = window.__hfSceneAnimations;
     var globalTimeline = __hfBaseGsap && __hfBaseGsap.globalTimeline;
     if (!byComp || !globalTimeline || !__hfTimelineCompId) return run();
-    var before = globalTimeline.getChildren(false);
+    var before = new Set(globalTimeline.getChildren(false));
                                                                                         
     var autoRemove = globalTimeline.autoRemoveChildren;
     globalTimeline.autoRemoveChildren = false;
@@ -1111,7 +1111,7 @@
     globalTimeline.autoRemoveChildren = autoRemove;
     var recorded = (byComp[__hfTimelineCompId] = byComp[__hfTimelineCompId] || []);
     globalTimeline.getChildren(false).forEach(function(animation) {
-      if (before.indexOf(animation) >= 0) return;
+      if (before.has(animation)) return;
       recorded.push(animation);
                                                                                                                     
       if (autoRemove && !animation.getChildren && animation.totalProgress() === 1) globalTimeline.remove(animation);
