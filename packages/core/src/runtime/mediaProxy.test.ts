@@ -2251,8 +2251,8 @@ describe("preview quality: lighter copies of heavy files", () => {
       expect(soundStandInOf(b)).toBeUndefined();
     });
 
-    // A multi-GB original's copy can take minutes, and can fail: the sound plays the whole wait, and a failed copy hands
-    // the clip its own file, which then carries the sound.
+    // A multi-GB original's copy can take minutes, and can fail: the sound plays the whole wait, and a failed copy
+    // hands the clip its own file, which then carries the sound.
     it("keeps a big clip's sound through a long copy, and lets it go when a failed copy gives the file back", async () => {
       vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
       vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
