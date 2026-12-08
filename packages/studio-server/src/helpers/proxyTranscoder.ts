@@ -1157,6 +1157,50 @@ async function runFfmpeg(
   }
 }
 
+/** The sound track as it is, into an MP4 audio file: no decode, so seconds for a long file. A codec MP4 cannot
+ * hold fails the copy, and the clip keeps playing its own file. */
+async function copySoundTrack(
+  source: CheckedInput,
+  outputPath: string,
+  _chunks: ChunkFiles,
+  _variant: ProxyVariant,
+  _box: PreviewProxyBox | undefined,
+  limitSeconds: number | undefined,
+  signal: AbortSignal,
+  onProgress: (progress: ProxyProgress) => void,
+): Promise<void> {
+  const metadata = await probeMediaMetadata(
+    source.path,
+    boundProbeRunner(source),
+    signal,
+    source.head,
+  );
+  const ffmpegPath = findFfBinary("ffmpeg", { configuredMustExist: true });
+  if (!ffmpegPath) throw new FfmpegUnavailableError();
+  if (metadata.audioStream === undefined) throw new ProxyTranscodeError("no sound track", null, "");
+  const totalSeconds = copiedSeconds(metadata.durationSeconds, limitSeconds);
+  await withBoundInput(source, (inputPath, extraFd) =>
+    spawnFfmpeg(
+      ffmpegPath,
+      [
+        ...["-y", "-progress", "pipe:1", "-nostats"],
+        ...mediaInputArgs(inputPath),
+        ...["-i", inputPath, "-map", `0:a:${metadata.audioStream}`, "-vn"],
+        ...lengthArgs(limitSeconds),
+        ...["-c:a", "copy", "-movflags", "+faststart", "-f", "mp4"],
+        outputPath,
+      ],
+      TRANSCODE_STALL_MS,
+      signal,
+      (encodedSeconds) => onProgress({ doneSeconds: encodedSeconds, totalSeconds }),
+      false,
+      undefined,
+      extraFd,
+    ),
+  );
+  await source.stillChecked();
+}
+
 function besideAsTemp(path: string, extension = extname(path)): string {
   const copyName = basename(path, extname(path)).replace(/^\.tmp-[0-9a-f-]{36}-/, "");
   return join(dirname(path), `.tmp-${randomUUID()}-${copyName}${extension}`);
@@ -1449,7 +1493,7 @@ async function makeCopy(
       hold(target);
       pathsInUse.add(target);
       try {
-        await runFfmpeg(
+        await (variant === "audio" ? copySoundTrack : runFfmpeg)(
           {
             path: checkedPath,
             from: absoluteSourcePath,
