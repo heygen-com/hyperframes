@@ -102,6 +102,34 @@ describe("validateOp with GSAP script", () => {
     if (!r.ok) expect(r.code).toBe("E_TARGET_NOT_FOUND");
   });
 
+  const helperScript = (calls: string) => `var tl = gsap.timeline({ paused: true });
+function show(p) { tl.to("[data-hf-id=\\"hf-box\\"]", { x: 100 }, p); }
+${calls}
+window.__timelines["t"] = tl;`;
+  const helperTweenId = (seconds: number) => `[data-hf-id="hf-box"]-to-${seconds * 1000}-position`;
+
+  it("setGsapTween → ok:true for a tween a helper builds once", () => {
+    const r = validateOp(fresh(helperScript("show(2);")), {
+      type: "setGsapTween",
+      animationId: helperTweenId(2),
+      properties: { duration: 3 },
+    });
+    expect(r.ok).toBe(true);
+  });
+
+  it("setGsapTween → E_TARGET_SHARED for a tween made by a helper called twice", () => {
+    const r = validateOp(fresh(helperScript("show(1);\nshow(2);")), {
+      type: "setGsapTween",
+      animationId: helperTweenId(2),
+      properties: { duration: 3 },
+    });
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.code).toBe("E_TARGET_SHARED");
+      expect(r.message).toContain("made by code used more than once; edit it in the script");
+    }
+  });
+
   it("addLabel → ok:true", () => {
     expect(validateOp(fresh(), { type: "addLabel", name: "start", position: 0 }).ok).toBe(true);
   });

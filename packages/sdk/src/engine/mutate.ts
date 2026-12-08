@@ -1785,7 +1785,13 @@ function locateGsapAnimation(parsed: ParsedDocument, animationId: string) {
 function gsapAnimationMissing(parsed: ParsedDocument, animationId: string): CanResult | null {
   const slot = scriptHolding(parsed, animationId);
   if (slot.text === null) return gsapScriptMissing(slot);
-  return parseGsapScriptAcornForWrite(slot.text)?.located.some((l) => l.id === animationId)
+  const located = parseGsapScriptAcornForWrite(slot.text)?.located ?? [];
+  if (located.some((l) => l.sharedIds?.includes(animationId)))
+    return canErr(
+      "E_TARGET_SHARED",
+      `Animation "${animationId}" is made by code used more than once; edit it in the script.`,
+    );
+  return located.some((l) => l.id === animationId)
     ? null
     : canErr(
         "E_TARGET_NOT_FOUND",
