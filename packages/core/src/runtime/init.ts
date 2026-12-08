@@ -41,7 +41,7 @@ import {
   watchMediaFetches,
 } from "./playbackHealth";
 import { noteTroubleTick, watchMediaErrors } from "./previewTrouble";
-import { noteSetupStart, noteTimingTick } from "./previewTiming";
+import { noteSetupStart, noteTimingTick, sceneStartAt } from "./previewTiming";
 import { sourceFactsOfSrc } from "./mediaSourceLookup";
 import { hasFrozenPicture } from "./frozenPicture";
 import { createPreviewSeek } from "./previewSeek";
@@ -6638,6 +6638,7 @@ export function initSandboxRuntimeModular(): void {
             ({ el }) =>
               el.tagName !== "VIDEO" || el.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA,
           ),
+          sceneStart: sceneStartAt(window.__clipManifest?.scenes ?? [], t),
           shape: previewShape,
         });
       }
