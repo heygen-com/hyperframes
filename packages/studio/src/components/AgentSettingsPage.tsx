@@ -1,8 +1,10 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { X } from "@phosphor-icons/react";
 import { studioApiFetch } from "../utils/studioApiFetch";
-import { Button, IconButton, Select, fieldBase, fieldText } from "./ui";
+import { BoxedTextInput, ModelPicker, SettingsField } from "./AgentModelPicker";
+import type { ModelChoice } from "./AgentModelPicker";
+import { Button, IconButton, Select } from "./ui";
 import type { SelectOption } from "./ui";
 
 type ProviderId = "openrouter" | "nvidia" | "custom";
@@ -51,79 +53,8 @@ function payloadError(payload: unknown, fallback: string): string {
   return fallback;
 }
 
-interface ModelChoice {
-  id: string;
-  name: string;
-}
-
-function modelSelectOptions(models: ModelChoice[], selected: string): SelectOption[] {
-  const options: SelectOption[] = [{ value: "", label: "Choose a model" }];
-  if (selected && !models.some((choice) => choice.id === selected)) {
-    options.push({ value: selected, label: selected });
-  }
-  for (const choice of models) {
-    options.push({ value: choice.id, label: choice.name });
-  }
-  return options;
-}
-
 function providerLabel(provider: ProviderId): string {
   return PROVIDERS.find((item) => item.id === provider)?.label ?? provider;
-}
-
-function SettingsField({
-  label,
-  hint,
-  htmlFor,
-  children,
-}: {
-  label: string;
-  hint?: string;
-  htmlFor?: string;
-  children: ReactNode;
-}) {
-  return (
-    <div className="flex flex-col gap-1.5">
-      <div className="flex flex-col gap-0.5">
-        <label htmlFor={htmlFor} className="text-step-11 font-medium text-text-2">
-          {label}
-        </label>
-        {hint ? <p className="text-step-10 text-text-4">{hint}</p> : null}
-      </div>
-      {children}
-    </div>
-  );
-}
-
-function BoxedTextInput({
-  id,
-  value,
-  placeholder,
-  type = "text",
-  spellCheck,
-  onChange,
-}: {
-  id: string;
-  value: string;
-  placeholder: string;
-  type?: "text" | "password";
-  spellCheck?: boolean;
-  onChange: (value: string) => void;
-}) {
-  return (
-    <div className={fieldBase}>
-      <input
-        id={id}
-        className={fieldText}
-        type={type}
-        value={value}
-        placeholder={placeholder}
-        autoComplete="off"
-        spellCheck={spellCheck}
-        onChange={(event) => onChange(event.target.value)}
-      />
-    </div>
-  );
 }
 
 function KeyAcceptedBanner({ provider }: { provider: ProviderId }) {
@@ -151,16 +82,7 @@ function ModelGate({
   onModelCommit: (model: string) => void;
 }) {
   if (models && models.length > 0) {
-    return (
-      <SettingsField label="Model" hint="Used for Agent chat requests.">
-        <Select
-          label="Model"
-          value={model}
-          options={modelSelectOptions(models, model)}
-          onCommit={onModelCommit}
-        />
-      </SettingsField>
-    );
+    return <ModelPicker models={models} model={model} onModelCommit={onModelCommit} />;
   }
   // An empty catalog still means the key was accepted; keep a typed id so chat can run.
   if (models) {
@@ -306,6 +228,7 @@ function readModelChoices(payload: unknown): ModelChoice[] | null {
     models.push({
       id: item.id,
       name: typeof item.name === "string" && item.name !== "" ? item.name : item.id,
+      free: item.free === true,
     });
   }
   return models;

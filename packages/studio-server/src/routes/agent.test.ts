@@ -148,7 +148,7 @@ describe("agent routes", () => {
 
     const models = await api.request("http://localhost/agent/models");
     expect(await models.json()).toEqual({
-      models: [{ id: "openai/gpt-4o-mini", name: "openai/gpt-4o-mini" }],
+      models: [{ id: "openai/gpt-4o-mini", name: "openai/gpt-4o-mini", free: false }],
     });
 
     const chat = await api.request("http://localhost/agent/chat", {
@@ -205,6 +205,41 @@ describe("agent routes", () => {
     expect(saved.status).toBe(401);
     expect(await saved.json()).toEqual({ error: "The API key was rejected." });
     await expect(readFile(path, "utf8")).rejects.toThrow();
+  });
+
+  it("lists the provider catalog with free models first", async () => {
+    const path = await settingsPath();
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith("/key")) return Response.json({ data: { label: "test" } });
+      return Response.json({
+        data: [
+          {
+            id: "openai/gpt-4o",
+            name: "GPT-4o",
+            pricing: { prompt: "0.0000025", completion: "0.00001" },
+          },
+          { id: "meta/llama:free", name: "Llama" },
+          { id: "google/gemma", name: "Gemma", pricing: { prompt: "0", completion: "0" } },
+        ],
+      });
+    };
+    const api = new Hono();
+    registerAgentRoutes(api, { settingsPath: path, fetchImpl });
+    await api.request("http://localhost/agent/settings", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ provider: "openrouter", model: "", apiKey: "sk-test-secret" }),
+    });
+    const listed = await api.request("http://localhost/agent/models");
+    expect(listed.status).toBe(200);
+    expect(await listed.json()).toEqual({
+      models: [
+        { id: "google/gemma", name: "Gemma", free: true },
+        { id: "meta/llama:free", name: "Llama", free: true },
+        { id: "openai/gpt-4o", name: "GPT-4o", free: false },
+      ],
+    });
   });
 
   it("refuses a custom endpoint on a local host", async () => {

@@ -151,6 +151,7 @@ OpenAI-compatible HTTPS endpoint. The API key stays in `~/.hyperframes/agent-set
 on the machine running Studio and is never written into the repository or returned to the page.
 The provider, model, and key live on the Settings page opened from the top bar, beside Share, not in the chat.
 That page uses Studio form controls. The model menu appears after the provider accepts the API key.
+The list is that connector's live `GET /models` response. For OpenRouter that is `GET /api/v1/models`, the text and chat catalog from the quickstart. Free models are listed first. A saved id that the catalog no longer returns stays selectable.
 If the provider returns no models, type a model id and Save.
 
 The chat reads and writes project HTML through the existing file routes, so a saved edit refreshes the
