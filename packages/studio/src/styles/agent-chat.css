@@ -1,0 +1,127 @@
+/* Agent chat composer: pill shell, letter placeholder, expand row, mic pulse. */
+
+.hf-agent-composer {
+  min-height: 52px;
+  overflow: hidden;
+  border-radius: 28px;
+  background: var(--color-raised);
+  box-shadow: var(--shadow-menu);
+  transition: box-shadow 0.3s var(--ease-standard);
+}
+
+.hf-agent-composer[data-expanded] {
+  box-shadow: var(--shadow-popover);
+}
+
+.hf-agent-expand {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.35s var(--ease-out-quint);
+}
+
+.hf-agent-composer[data-expanded] .hf-agent-expand {
+  grid-template-rows: 1fr;
+}
+
+.hf-agent-expand-inner {
+  overflow: hidden;
+}
+
+.hf-agent-letter {
+  display: inline-block;
+  opacity: 0;
+  filter: blur(8px);
+  transform: translateY(8px);
+  transition:
+    opacity 0.25s ease,
+    filter 0.4s var(--ease-out-quint),
+    transform 0.45s var(--ease-out-quint);
+}
+
+.hf-agent-letter.enter {
+  opacity: 1;
+  filter: blur(0);
+  transform: translateY(0);
+}
+
+.hf-agent-letter.exit {
+  opacity: 0;
+  filter: blur(8px);
+  transform: translateY(-8px);
+}
+
+.hf-agent-deep-search {
+  width: 2.25rem;
+  padding-inline: 0.5rem;
+  overflow: hidden;
+  white-space: nowrap;
+  transition:
+    width 0.35s var(--ease-out-quint),
+    padding-inline 0.3s var(--ease-standard),
+    background-color 0.2s var(--ease-standard),
+    color 0.2s var(--ease-standard);
+}
+
+.hf-agent-deep-search .hf-agent-deep-search-label {
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.hf-agent-deep-search[aria-pressed="true"] {
+  width: 8.5rem;
+  padding-inline: 12px;
+}
+
+.hf-agent-deep-search[aria-pressed="true"] .hf-agent-deep-search-label {
+  opacity: 1;
+  transition: opacity 0.25s ease 0.08s;
+}
+
+.hf-agent-drop {
+  border: 2px dashed color-mix(in oklab, var(--color-accent) 55%, transparent);
+  background: color-mix(in oklab, var(--color-accent) 12%, var(--color-raised));
+}
+
+.hf-agent-thread {
+  scrollbar-width: thin;
+}
+
+@keyframes hf-agent-mic-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in oklab, var(--color-danger) 50%, transparent);
+  }
+  70% {
+    box-shadow: 0 0 0 8px transparent;
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.hf-agent-mic-recording {
+  color: var(--color-danger-ink);
+  background: color-mix(in oklab, var(--color-danger) 16%, transparent);
+  animation: hf-agent-mic-pulse 1.5s infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hf-agent-composer,
+  .hf-agent-expand,
+  .hf-agent-letter,
+  .hf-agent-deep-search,
+  .hf-agent-deep-search .hf-agent-deep-search-label {
+    transition: none;
+  }
+
+  .hf-agent-letter,
+  .hf-agent-letter.enter,
+  .hf-agent-letter.exit {
+    filter: none;
+    transform: none;
+    opacity: 1;
+  }
+
+  .hf-agent-mic-recording {
+    animation: none;
+  }
+}

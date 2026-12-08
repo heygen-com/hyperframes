@@ -8,6 +8,19 @@ const AGENT_SYSTEM_PROMPT = [
   "A write reloads the preview. If a write reports a version conflict, read the file again and do not overwrite it.",
 ].join(" ");
 
+export const THINK_INSTRUCTION = "Reason step by step about the edit before calling tools.";
+export const DEEP_SEARCH_INSTRUCTION =
+  "Search the project thoroughly: list files and read the composition before writing.";
+
+function agentSystemPrompt(modes?: { think?: boolean; deepSearch?: boolean }): string {
+  const extra = [
+    modes?.think ? THINK_INSTRUCTION : "",
+    modes?.deepSearch ? DEEP_SEARCH_INSTRUCTION : "",
+  ].filter((part) => part.length > 0);
+  if (extra.length === 0) return AGENT_SYSTEM_PROMPT;
+  return `${AGENT_SYSTEM_PROMPT} ${extra.join(" ")}`;
+}
+
 const AGENT_TOOL_ROUND_LIMIT = 8;
 /** `/agent/chat` rejects a payload longer than this, including the system message. */
 const AGENT_CHAT_MESSAGE_LIMIT = 80;
@@ -70,6 +83,7 @@ export interface AgentTurnInput {
   onDelta?: (text: string) => void;
   onTool?: (name: string, result: unknown) => void;
   signal?: AbortSignal;
+  modes?: { think?: boolean; deepSearch?: boolean };
 }
 
 const FILE_TOOLS: AgentToolSpec[] = [
@@ -193,7 +207,7 @@ export async function runAgentTurn(input: AgentTurnInput): Promise<{
 }> {
   const tools = toolSpecs(input.studioTools);
   const messages: AgentChatMessage[] = [
-    { role: "system", content: AGENT_SYSTEM_PROMPT },
+    { role: "system", content: agentSystemPrompt(input.modes) },
     ...input.history.filter((message) => message.role !== "system"),
     { role: "user", content: input.userText },
   ];

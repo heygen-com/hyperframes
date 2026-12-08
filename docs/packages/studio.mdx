@@ -154,10 +154,12 @@ That page uses Studio form controls. The model menu appears after the provider a
 The list is that connector's live `GET /models` response. For OpenRouter that is `GET /api/v1/models`, the text and chat catalog from the quickstart. Free models are listed first. The chosen model sits above the search, and choosing a row clears the search. A saved id that the catalog no longer returns stays selectable.
 If the provider returns no models, type a model id and Save.
 
-The chat reads and writes project HTML through the existing file routes, so a saved edit refreshes the
-preview. It also calls the same `studio_*` tools a browser agent already has (look, select, seek,
-inspect, text, style, transform, and animation). That browser registration is unchanged: a page agent
-can still use WebMCP, and the desktop Studio app is a separate product.
+The chat composer is a pill at the bottom of the Agent tab: attach, a cycling prompt, voice, and
+send. Focusing it reveals Think and Deep Search toggles for that turn. The chat reads and writes
+project HTML through the existing file routes, so a saved edit refreshes the preview. It also calls
+the same `studio_*` tools a browser agent already has (look, select, seek, inspect, text, style,
+transform, and animation). That browser registration is unchanged: a page agent can still use WebMCP,
+and the desktop Studio app is a separate product.
 
 A custom endpoint must be public `https`. Local, private, and link-local hosts are refused.
 
