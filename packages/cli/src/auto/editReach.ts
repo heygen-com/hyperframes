@@ -53,10 +53,16 @@ function markupReach(el: Built, into: Reach): void {
 const wholePage = (html: string) =>
   /<html[\s>]/i.test(html) ? html : `<!doctype html><html><body>${html}</body></html>`;
 
+const CDATA_IN_HTML =
+  "the page has a <![CDATA[ outside SVG and MathML, which readers end in different places";
+type Comment = DefaultTreeAdapterMap["commentNode"];
+
 function standardElements(whole: string): Built[] {
   const all: Built[] = [];
   const walk = (node: Node): void => {
     for (const child of "childNodes" in node ? node.childNodes : []) {
+      if (child.nodeName === "#comment" && (child as Comment).data.startsWith("[CDATA["))
+        throw new Refused(CDATA_IN_HTML);
       if (!isElement(child)) continue;
       all.push({
         tag: child.tagName.toLowerCase(),
