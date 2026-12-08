@@ -228,7 +228,6 @@ const MAX_TROUBLE = 1_000_000_000;
 const TROUBLE_COUNTS = [
   "blankMs",
   "blankClips",
-  "cappedMs",
   "silentMs",
   "silentClips",
   "stuckEpisodes",
@@ -236,7 +235,7 @@ const TROUBLE_COUNTS = [
   "driftEpisodes",
   "driftMaxMs",
 ] as const;
-const STUCK_CAUSES = ["copy", "capped", "buffering", "seeking", "no_src", "other"] as const;
+const STUCK_CAUSES = ["copy", "buffering", "seeking", "no_src", "other"] as const;
 const ERROR_NAMES = ["aborted", "network", "decode", "unsupported"] as const;
 const SIZES = ["under_100mb", "to_1gb", "to_4gb", "over_4gb", "unknown"] as const;
 

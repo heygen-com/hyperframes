@@ -232,12 +232,11 @@ describe("the preview's trouble report", () => {
   const trouble = {
     blankMs: 1200,
     blankClips: 2,
-    cappedMs: 0,
     silentMs: 900,
     silentClips: 1,
     stuckEpisodes: 1,
     stuckMs: 3100,
-    stuckOn: { copy: 1, capped: 0, buffering: 0, seeking: 0, no_src: 0, other: 0 },
+    stuckOn: { copy: 1, buffering: 0, seeking: 0, no_src: 0, other: 0 },
     driftEpisodes: 0,
     driftMaxMs: 0,
     mediaErrors: { aborted: 0, network: 0, decode: 1, unsupported: 0 },

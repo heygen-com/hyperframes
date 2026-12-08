@@ -21,8 +21,8 @@ export const PREVIEW_TROUBLE = {
   reportEveryMs: 1000,
 } as const;
 
-/** Why a clip has no file while it is due: held for its lighter copy, or waiting its turn under a cap. */
-export type HeldReason = "copy" | "capped" | null;
+/** Why a clip has no file while it is due: held for its lighter copy. */
+export type HeldReason = "copy" | null;
 
 export type TroubleTick = {
   nowMs: number;
@@ -51,12 +51,11 @@ const buckets = (): PreviewSizeBuckets => ({
 const fresh = (): PreviewTrouble => ({
   blankMs: 0,
   blankClips: 0,
-  cappedMs: 0,
   silentMs: 0,
   silentClips: 0,
   stuckEpisodes: 0,
   stuckMs: 0,
-  stuckOn: { copy: 0, capped: 0, buffering: 0, seeking: 0, no_src: 0, other: 0 },
+  stuckOn: { copy: 0, buffering: 0, seeking: 0, no_src: 0, other: 0 },
   driftEpisodes: 0,
   driftMaxMs: 0,
   mediaErrors: { aborted: 0, network: 0, decode: 0, unsupported: 0 },
@@ -155,14 +154,13 @@ function noteStuck(tick: TroubleTick, step: number): void {
 function noteClip(tick: TroubleTick, clip: RuntimeMediaClip, step: number): void {
   const held = tick.heldReason(clip.el);
   const { el } = clip;
-  if (isVideoElement(el) && held) noteBlank(el, held, step);
+  if (isVideoElement(el) && held) noteBlank(el, step);
   if ((held || el.paused) && hasSound(el) && !tick.soundElsewhere(el)) noteSilent(el, step);
   noteDrift(tick, clip, held);
 }
 
-function noteBlank(el: HTMLMediaElement, held: "copy" | "capped", step: number): void {
+function noteBlank(el: HTMLMediaElement, step: number): void {
   trouble.blankMs += step;
-  if (held === "capped") trouble.cappedMs += step;
   if (!blank.has(el)) trouble.blankClips += 1;
   blank.add(el);
 }

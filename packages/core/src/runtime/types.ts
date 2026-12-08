@@ -368,14 +368,13 @@ export type PreviewSizeBuckets = {
 };
 
 /** What a playing clip waited on when the playhead stood still. */
-export type PreviewStuckCause = "copy" | "capped" | "buffering" | "seeking" | "no_src" | "other";
+export type PreviewStuckCause = "copy" | "buffering" | "seeking" | "no_src" | "other";
 
 /** What went wrong in the preview while it played, counted since the page loaded. Numbers only. */
 export type PreviewTrouble = {
-  /** A video in its window with no file while playing: held for its lighter copy, or waiting its turn under a cap. */
+  /** A video in its window with no file while playing: held for its lighter copy. */
   blankMs: number;
   blankClips: number;
-  cappedMs: number;
   /** A clip whose file has sound, in its window while playing, with no file or paused. */
   silentMs: number;
   silentClips: number;

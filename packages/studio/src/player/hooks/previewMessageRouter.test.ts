@@ -141,12 +141,11 @@ describe("preview quality messages", () => {
     const trouble = {
       blankMs: 500,
       blankClips: 1,
-      cappedMs: 0,
       silentMs: 500,
       silentClips: 1,
       stuckEpisodes: 0,
       stuckMs: 0,
-      stuckOn: { copy: 0, capped: 0, buffering: 0, seeking: 0, no_src: 0, other: 0 },
+      stuckOn: { copy: 0, buffering: 0, seeking: 0, no_src: 0, other: 0 },
       driftEpisodes: 0,
       driftMaxMs: 0,
       mediaErrors: { aborted: 0, network: 0, decode: 0, unsupported: 0 },

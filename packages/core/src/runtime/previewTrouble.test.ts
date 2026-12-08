@@ -112,12 +112,6 @@ describe("preview trouble", () => {
     const trouble = previewTrouble();
     expect([trouble.blankClips, trouble.blankMs]).toEqual([2, 2000]);
     expect([trouble.silentClips, trouble.silentMs]).toEqual([1, 1000]);
-    expect(trouble.cappedMs).toBe(0);
-  });
-
-  it("counts a clip waiting its turn under a cap apart, so it is not read as a copy hold", () => {
-    play([clip("video", "/broll.mp4")], 0, 1000, { held: () => "capped" });
-    expect([previewTrouble().blankMs, previewTrouble().cappedMs]).toEqual([1000, 1000]);
   });
 
   it("counts a paused clip with sound as silent unless WebAudio or a parent plays it, and never one muted by its film", () => {
