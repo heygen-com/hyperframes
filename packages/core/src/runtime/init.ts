@@ -7073,20 +7073,22 @@ export function initSandboxRuntimeModular(): void {
     onAnnounceTimeline: () => {
       if (lastTimeline) postRuntimeMessage(timelineMessage(lastTimeline));
     },
-    onRequestPreviewFacts: () =>
+    onRequestPreviewFacts: () => {
+      const shape = previewShape();
       postRuntimeMessage({
         source: "hf-preview",
         type: "preview-facts",
         facts: {
-          sceneCount: previewShape().scenes,
-          mountedElementCount: previewShape().elements,
-          durationSeconds: previewShape().durationSeconds,
+          sceneCount: shape.scenes,
+          mountedElementCount: shape.elements,
+          durationSeconds: shape.durationSeconds,
           videos: describeVideoSources(),
           lighterAt: lighterLevels(),
           copiesReady: copiesReady(),
           frameShape: readPreviewFrameShape(),
         },
-      }),
+      });
+    },
     onSetPreviewQuality: (level) => {
       setPreviewQuality(level);
       setMotionBlurPreviewQuality(level);

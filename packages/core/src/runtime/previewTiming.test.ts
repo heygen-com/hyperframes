@@ -22,6 +22,8 @@ const SHAPE: PreviewShape = {
   mediaBytes: 5_000_000,
 };
 
+const readShape = vi.fn(() => SHAPE);
+
 const tick = (over: Partial<TimingTick>): TimingTick => ({
   nowMs: 0,
   filmTime: 0,
@@ -29,7 +31,7 @@ const tick = (over: Partial<TimingTick>): TimingTick => ({
   hidden: false,
   timelineReady: true,
   picturesShown: true,
-  shape: () => SHAPE,
+  shape: readShape,
   ...over,
 });
 
@@ -45,6 +47,7 @@ beforeEach(() => {
   resetPreviewTiming();
   resetPreviewTrouble();
   vi.mocked(postRuntimeMessage).mockClear();
+  readShape.mockClear();
   vi.useFakeTimers();
 });
 afterEach(() => {
@@ -70,7 +73,7 @@ describe("preview timing", () => {
     });
   });
 
-  it("counts played and wall time while playing, and frames over 50 ms as long, never a slept or hidden page", () => {
+  it("counts played and wall time and frames drawn while playing, frames over 50 ms as long, never a slept or hidden page", () => {
     play(0, 0, 1000);
     noteTimingTick(tick({ nowMs: 1080, filmTime: 1.08, playing: true }));
     noteTimingTick(tick({ nowMs: 5000, filmTime: 5, playing: true }));
@@ -82,6 +85,8 @@ describe("preview timing", () => {
     expect(playback.wallS).toBeCloseTo(1.1, 1);
     expect(playback.playedS).toBeCloseTo(1.1, 1);
     expect(playback.longFrames).toBe(1);
+    // 62 steps of 16 ms in the first second, then the 80 ms one; the slept gap and the hidden ticks draw none.
+    expect(playback.frames).toBe(63);
   });
 
   it("counts the playhead standing still for half a second or more while playing as a hold, with its time", () => {
@@ -136,5 +141,7 @@ describe("preview timing", () => {
     expect(message.timing.shape).toEqual(SHAPE);
     expect(message.timing.trouble).toMatchObject({ stuckMs: 0, blankMs: 0 });
     expect(vi.getTimerCount()).toBe(0);
+    // The page walk runs on the two firsts and the stop, never for the once-a-second playback posts.
+    expect(readShape).toHaveBeenCalledTimes(3);
   });
 });

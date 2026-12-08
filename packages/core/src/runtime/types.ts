@@ -416,7 +416,14 @@ export type PreviewTiming = {
     firstPlayingMs: number | null;
   };
   /** Holds: the playhead standing still 0.5 s or more while playing, whatever it waited on. */
-  playback: { playedS: number; wallS: number; longFrames: number; holds: number; heldS: number };
+  playback: {
+    playedS: number;
+    wallS: number;
+    frames: number;
+    longFrames: number;
+    holds: number;
+    heldS: number;
+  };
   shape: PreviewShape | null;
   machine: { cores: number | null; memoryGb: number | null };
   trouble: PreviewTrouble;

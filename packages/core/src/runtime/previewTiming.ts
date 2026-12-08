@@ -31,18 +31,21 @@ type Marks = {
 };
 
 let marks: Marks = {};
-let played = { filmS: 0, wallMs: 0, longFrames: 0, holds: 0, heldMs: 0 };
+let played = { filmS: 0, wallMs: 0, frames: 0, longFrames: 0, holds: 0, heldMs: 0 };
 let holdSince: number | null = null;
 let last: { nowMs: number; filmTime: number; playing: boolean } | null = null;
-let shape: (() => PreviewShape) | null = null;
+let readShape: (() => PreviewShape) | null = null;
+/** Read on each first and when playback stops; the once-a-second playback posts reuse it (it walks the page). */
+let shape: PreviewShape | null = null;
 let postedAtMs = -Infinity;
 
 /** For tests: forget everything measured. */
 export function resetPreviewTiming(): void {
   marks = {};
-  played = { filmS: 0, wallMs: 0, longFrames: 0, holds: 0, heldMs: 0 };
+  played = { filmS: 0, wallMs: 0, frames: 0, longFrames: 0, holds: 0, heldMs: 0 };
   holdSince = null;
   last = null;
+  readShape = null;
   shape = null;
   postedAtMs = -Infinity;
 }
@@ -73,6 +76,7 @@ function notePlayed(tick: TimingTick): boolean {
   const step = tick.nowMs - last.nowMs;
   if (step <= 0 || step > PREVIEW_TIMING.maxStepMs) return false;
   played.wallMs += step;
+  played.frames += 1;
   played.filmS += Math.max(0, tick.filmTime - last.filmTime);
   if (step > PREVIEW_TIMING.longFrameMs) played.longFrames += 1;
   noteHold(tick, last);
@@ -94,13 +98,14 @@ function noteHold(tick: TimingTick, before: { nowMs: number; filmTime: number })
 /** Called once per transport tick, after the trouble tick. Posts with no timer of its own, so a paused preview's
  * transport can park: a first at once, playback at most once a second, and once more when playback stops. */
 export function noteTimingTick(tick: TimingTick): void {
-  shape = tick.shape;
+  readShape = tick.shape;
   const marked = markFirsts(tick);
   const advanced = notePlayed(tick);
   const stopped = last?.playing === true && !tick.playing;
   last = { nowMs: tick.nowMs, filmTime: tick.filmTime, playing: tick.playing };
   const due = advanced && tick.nowMs - postedAtMs >= PREVIEW_TIMING.reportEveryMs;
   if (!marked && !stopped && !due) return;
+  if (marked || stopped || shape === null) shape = readShape();
   postedAtMs = tick.nowMs;
   postRuntimeMessage({ source: "hf-preview", type: "preview-timing", timing: previewTiming() });
 }
@@ -148,11 +153,12 @@ export function previewTiming(): PreviewTiming {
     playback: {
       playedS: Math.round(played.filmS * 10) / 10,
       wallS: Math.round(played.wallMs / 100) / 10,
+      frames: played.frames,
       longFrames: played.longFrames,
       holds: played.holds,
       heldS: Math.round(played.heldMs / 100) / 10,
     },
-    shape: shape?.() ?? null,
+    shape: shape ?? readShape?.() ?? null,
     machine: machine(),
     trouble: previewTrouble(),
   };
