@@ -21,8 +21,8 @@
 <p align="center">Write HTML. Render video. Built for agents.</p>
 
 <p align="center">
-  <a href="https://hyperframes.studio/agent?src=github-readme-top&utm_source=github&utm_medium=readme&utm_content=top"><b>Try HyperFrames Studio free in your browser</b></a> ·
-  <a href="https://hyperframes.studio/studio/download?src=github-readme-download-top&utm_source=github&utm_medium=readme&utm_content=download-top"><b>Download the app</b></a>
+  <a href="https://hyperframes.studio/agent?src=github-readme-top&utm_source=github&utm_medium=readme&utm_content=top"><img src="docs/readme/try-in-browser.svg" height="56" alt="Try it free in your browser"></a>&nbsp;&nbsp;
+  <a href="https://hyperframes.studio/studio/download?src=github-readme-download-top&utm_source=github&utm_medium=readme&utm_content=download-top"><img src="docs/readme/download-app.svg" height="56" alt="Download for Mac, Windows and Linux"></a>
 </p>
 
 <p align="center">
