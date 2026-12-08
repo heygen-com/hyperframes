@@ -1,3 +1,4 @@
+import { setRuntimeVolume } from "./runtimeVolume";
 import type { HeldReason } from "./previewTrouble";
 import { wallClearInterval, wallSetInterval, wallSetTimeout } from "./wallClock";
 import { runtimeLoad } from "./runtimeLoad";
@@ -303,7 +304,7 @@ function swapWhenStill(el: HTMLMediaElement, swap: () => void): boolean {
     const { currentTime, muted, volume } = el;
     held.run();
     el.muted = muted;
-    el.volume = volume;
+    setRuntimeVolume(el, volume);
     if (currentTime > 0)
       el.addEventListener(
         "loadedmetadata",
