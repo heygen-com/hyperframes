@@ -24,15 +24,8 @@ import {
  * for moving `outputPath` to its orchestration-level storage.
  */
 
-import {
-  cpSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  statSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { copyFile } from "node:fs/promises";
 import { localContainerInputArgs } from "@hyperframes/parsers/ff-binaries";
 import { basename, dirname, join } from "node:path";
 import {
@@ -67,7 +60,7 @@ import type { DistributedFormat } from "./shared.js";
 import { createStagingDir } from "@hyperframes/core/atomic-file";
 import { MixedCaptureModesError } from "../render/perfSummary.js";
 import { removeWorkDir } from "./removeWorkDir.js";
-import { assertChunkCount } from "./chunkObjectKeys.js";
+import { assertChunkCount, isCaptureMode } from "./chunkObjectKeys.js";
 
 /**
  * Result of {@link assemble}. `fileSize` reflects the final file on disk
@@ -152,19 +145,26 @@ export async function assemble(
      */
     cfr?: boolean;
     chunkCaptureModes?: readonly (string | null | undefined)[];
+    /** Results from workers that predate the mode field: only the modes that were reported must agree. */
+    allowUnreportedChunkModes?: boolean;
+    /** Each chunk's browser launch mode, checked with `chunkCaptureModes`; a chunk with none is not compared. */
+    chunkLaunchModes?: readonly (string | null | undefined)[];
   },
 ): Promise<AssembleResult> {
   const start = Date.now();
   const log = options?.logger ?? defaultLogger;
   const cfr = options?.cfr === true;
-  assertAssembleMayStart(options);
+  assertAssembleMayStart(options, chunkOutputs.length);
 
   const plan = readAssemblePlan(planDir, chunkOutputs);
   const chunkPaths = chunkOutputs.flat();
   if (plan.dimensions.format === "png-sequence") {
     // ── 2a. png-sequence: merge frame directories with global re-numbering
     return {
-      ...mergePngFrameDirs(chunkPaths, outputPath, plan.totalFrames, audioPath, start),
+      ...(await mergePngFrameDirs(chunkPaths, outputPath, plan.totalFrames, audioPath, start, {
+        signal: options?.abortSignal,
+        log,
+      })),
       ...referenceBackgroundResult(plan[REFERENCE_BACKGROUND_FIELD]),
     };
   }
@@ -239,19 +239,80 @@ export async function assemble(
 }
 
 /** A cancel comes first, then the chunks' modes; both before any plan or chunk is read. */
-export function assertAssembleMayStart(options?: {
-  abortSignal?: AbortSignal;
-  chunkCaptureModes?: readonly (string | null | undefined)[];
-}): void {
+export function assertAssembleMayStart(
+  options:
+    | {
+        abortSignal?: AbortSignal;
+        chunkCaptureModes?: readonly (string | null | undefined)[];
+        allowUnreportedChunkModes?: boolean;
+        chunkLaunchModes?: readonly (string | null | undefined)[];
+        logger?: ProducerLogger;
+      }
+    | undefined,
+  chunkCount: number,
+): void {
   options?.abortSignal?.throwIfAborted();
-  assertChunksShareCaptureMode(options?.chunkCaptureModes);
+  assertChunksShareCaptureMode(options?.chunkCaptureModes, chunkCount, {
+    allowUnreported: options?.allowUnreportedChunkModes,
+    launchModes: options?.chunkLaunchModes,
+    log: options?.logger,
+  });
 }
 
+/**
+ * Given modes, every chunk has one supported mode and all are the same; no modes are not checked.
+ * Given launch modes too, the chunks that reported one launched in the same mode.
+ */
 export function assertChunksShareCaptureMode(
-  modes: readonly (string | null | undefined)[] = [],
+  modes: readonly (string | null | undefined)[] | undefined,
+  chunkCount = modes?.length ?? 0,
+  {
+    allowUnreported = false,
+    launchModes,
+    log = defaultLogger,
+  }: {
+    allowUnreported?: boolean;
+    launchModes?: readonly (string | null | undefined)[];
+    log?: Pick<ProducerLogger, "warn">;
+  } = {},
 ): void {
-  const reported = new Set(modes.filter((mode) => typeof mode === "string"));
-  if (reported.size > 1) throw new MixedCaptureModesError([...reported]);
+  if (modes === undefined) return;
+  const reported = [...new Set(modes.filter((mode) => typeof mode === "string"))];
+  if (!allowUnreported) {
+    const unsupported = modes.findIndex((mode) => !isCaptureMode(mode));
+    if (modes.length !== chunkCount || unsupported !== -1) {
+      const which =
+        unsupported === -1 ? "" : `; chunk ${unsupported} reported ${modes[unsupported] ?? "none"}`;
+      throw new MixedCaptureModesError(
+        reported,
+        `assemble needs one supported capture mode per chunk: ${modes.length} mode(s) for ${chunkCount} chunks${which}`,
+      );
+    }
+  }
+  if (reported.length > 1) throw new MixedCaptureModesError(reported);
+  if (launchModes) assertReportedLaunchModesAgree(launchModes, chunkCount, log);
+}
+
+function assertReportedLaunchModesAgree(
+  launchModes: readonly (string | null | undefined)[],
+  chunkCount: number,
+  log: Pick<ProducerLogger, "warn">,
+): void {
+  const reported = launchModes.filter((mode) => typeof mode === "string");
+  const unknown = chunkCount - reported.length;
+  if (unknown > 0) {
+    log.warn("[assemble] chunks without a browser launch mode are not compared on it", {
+      unknown,
+      chunks: chunkCount,
+    });
+  }
+  const launched = [...new Set(reported)];
+  if (launched.length > 1) {
+    throw new MixedCaptureModesError(
+      launched,
+      `chunks launched their browsers in different modes: ${launched.join(",")}`,
+    );
+  }
 }
 
 function readAssemblePlan(planDir: string, chunkPaths: AssembleChunkPaths): PlanJsonForAssemble {
@@ -477,9 +538,14 @@ async function probeJoinedFrameInfo(
   videoPaths: readonly string[],
   ctx: JoinContext,
 ): Promise<ProbeVideoFrameInfo> {
-  const infos = await Promise.all(
+  const settled = await Promise.allSettled(
     videoPaths.map((path) => defaultProbeVideoFrameInfo(path, ctx.signal, containerOf(ctx.format))),
   );
+  ctx.signal?.throwIfAborted();
+  const infos = settled.map((probe) => {
+    if (probe.status === "rejected") throw probe.reason;
+    return probe.value;
+  });
   return {
     frameCount: infos.reduce((sum, info) => sum + info.frameCount, 0),
     fpsNum: ctx.fps.num,
@@ -578,16 +644,35 @@ function readCfrEncoder(planDir: string, format: DistributedFormat): CfrRateCont
  * filename so callers who need to re-mux later (After Effects, Nuke, ffmpeg
  * image2 + audio) can find it.
  */
-function mergePngFrameDirs(
+async function mergePngFrameDirs(
   chunkPaths: readonly string[],
   outputPath: string,
   totalFrames: number,
   audioPath: string | null,
   startTimeMs: number,
-): Omit<AssembleResult, typeof REFERENCE_BACKGROUND_FIELD> {
-  if (existsSync(outputPath)) rmSync(outputPath, { recursive: true, force: true });
-  mkdirSync(outputPath, { recursive: true });
+  { signal, log }: { signal: AbortSignal | undefined; log: ProducerLogger },
+): Promise<Omit<AssembleResult, typeof REFERENCE_BACKGROUND_FIELD>> {
+  mkdirSync(dirname(outputPath), { recursive: true });
+  const staging = createStagingDir(dirname(outputPath), `${basename(outputPath)}.assemble-work-`);
+  try {
+    const globalIdx = await copyPngFrames(chunkPaths, staging, audioPath, signal);
+    warnOnFrameCountMismatch(globalIdx, totalFrames);
+    signal?.throwIfAborted();
+    rmSync(outputPath, { recursive: true, force: true });
+    await publishUnlessCancelled(staging, outputPath, { signal });
+    return pngSequenceResult(outputPath, globalIdx, startTimeMs);
+  } finally {
+    removeWorkDir(staging, log);
+  }
+}
 
+/** One frame at a time, so a cancel stops the copy before the output is touched. */
+async function copyPngFrames(
+  chunkPaths: readonly string[],
+  staging: string,
+  audioPath: string | null,
+  signal: AbortSignal | undefined,
+): Promise<number> {
   let globalIdx = 0;
   for (const chunkDir of chunkPaths) {
     if (!statSync(chunkDir).isDirectory()) {
@@ -602,12 +687,22 @@ function mergePngFrameDirs(
       throw new Error(`[assemble] png-sequence chunk has no frames: ${chunkDir}`);
     }
     for (const frame of frames) {
-      const dst = join(outputPath, formatExportFrameName(globalIdx, "png"));
-      cpSync(join(chunkDir, frame), dst);
+      signal?.throwIfAborted();
+      await copyFile(join(chunkDir, frame), join(staging, formatExportFrameName(globalIdx, "png")));
       globalIdx += 1;
     }
   }
 
+  // Pad-or-trim is encoder-side (audio length normalization for muxed
+  // containers); png-sequence has no encoder, so we copy the audio
+  // verbatim. The sidecar matches the in-process png-sequence convention.
+  if (audioPath !== null && existsSync(audioPath)) {
+    await copyFile(audioPath, join(staging, MIXED_AUDIO_FILENAME));
+  }
+  return globalIdx;
+}
+
+function warnOnFrameCountMismatch(globalIdx: number, totalFrames: number): void {
   if (globalIdx !== totalFrames) {
     // Don't throw — surface as a warning. Some compositions report total
     // frame count via the duration math (`ceil(duration * fps)`) but the
@@ -619,15 +714,13 @@ function mergePngFrameDirs(
         `plan.totalFrames=${totalFrames}. Using on-disk count.`,
     );
   }
+}
 
-  // Pad-or-trim is encoder-side (audio length normalization for muxed
-  // containers); png-sequence has no encoder, so we copy the audio
-  // verbatim. The sidecar matches the in-process png-sequence convention.
-  if (audioPath !== null && existsSync(audioPath)) {
-    const sidecar = join(outputPath, MIXED_AUDIO_FILENAME);
-    cpSync(audioPath, sidecar);
-  }
-
+function pngSequenceResult(
+  outputPath: string,
+  globalIdx: number,
+  startTimeMs: number,
+): Omit<AssembleResult, typeof REFERENCE_BACKGROUND_FIELD> {
   let fileSize = 0;
   for (const name of readdirSync(outputPath)) {
     try {

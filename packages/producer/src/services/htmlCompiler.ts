@@ -3378,8 +3378,9 @@ export async function discoverAudioVolumeAutomationFromTimeline(
           configurable: true,
           get: () => authored,
           set: (value: number) => {
-            authored = Number(value);
-            nativeVolumeSet.call(el, Math.max(0, Math.min(1, authored)));
+            const acceptedByTheBrowser = Number(value);
+            nativeVolumeSet.call(el, Math.max(0, Math.min(1, acceptedByTheBrowser)));
+            authored = acceptedByTheBrowser;
           },
         });
         return () => {
@@ -3492,13 +3493,21 @@ export async function discoverAudioVolumeAutomationFromTimeline(
       };
       const everyProbedElement = new Set(sampled.map((clip) => clip.el));
       const restoreVolumes: (() => void)[] = [];
+      const restoreFailures: unknown[] = [];
       try {
         for (const el of everyProbedElement) restoreVolumes.push(unclampVolume(el));
         walkEveryClip();
         seekTl(0);
       } finally {
-        for (const restore of restoreVolumes) restore();
+        for (const restore of restoreVolumes) {
+          try {
+            restore();
+          } catch (error) {
+            restoreFailures.push(error);
+          }
+        }
       }
+      if (restoreFailures.length > 0) throw restoreFailures[0];
 
       for (const { id, el, keyframes } of sampled) {
         const staticAttr = Number.parseFloat(el.dataset.volume ?? "");

@@ -10,6 +10,7 @@ import { findTimelineElementInIframe } from "../../hooks/timelineEditingHelpers"
 import { committedClipPath } from "../../components/editor/committedClipPath";
 import { isAudibleVideoNode } from "../lib/timelineElementHelpers";
 import type { ClipToolState } from "./clipToolAttrs";
+import { keepIfUnchanged } from "../../utils/keepIfUnchanged";
 
 const WATCHED_ATTRS = [
   HF_AUDIO_FX_ATTR,
@@ -55,11 +56,6 @@ function toolStateFromElement(el: TimelineElement): ClipToolState {
     clipPath: el.clipPath ?? null,
     carve: el.carve ?? null,
   };
-}
-
-/** Inline style changes every frame under a tween; only a changed reading re-renders. */
-function keepIfUnchanged(prev: ClipToolState, next: ClipToolState): ClipToolState {
-  return JSON.stringify(prev) === JSON.stringify(next) ? prev : next;
 }
 
 /** A clip's tool attributes as the live preview node holds them, kept current as they change. */

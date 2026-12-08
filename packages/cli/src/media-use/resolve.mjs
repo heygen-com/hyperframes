@@ -370,6 +370,40 @@ function localizeImportedRecord(record, localPath) {
   return record;
 }
 
+/** The first match whose file downloads: a sound search hands over its other playable matches as `alternatives`. */
+async function freezeFirstDownloadable(projectDir, type, first) {
+  const candidates = [first, ...(first.alternatives ?? [])];
+  for (const [index, candidate] of candidates.entries()) {
+    try {
+      return {
+        searchResult: candidate,
+        reserved: await freezeIntoProject(projectDir, type, candidate),
+      };
+    } catch (error) {
+      if (!candidate.url || index === candidates.length - 1) throw error;
+      console.error(
+        terminalText(
+          `media-use: could not download ${candidate.url} (${error.message}); trying the next match`,
+        ),
+      );
+    }
+  }
+}
+
+function freezeIntoProject(projectDir, type, result) {
+  const ext = result.ext || extFromUrl(result.url || "") || defaultExt(type);
+  return withReservedFile(projectDir, type, ext, async (reservation) => {
+    if (result.localPath) {
+      freezeLocalFile(result.localPath, reservation.fullPath);
+    } else if (result.url) {
+      await freezeUrl(result.url, reservation.fullPath);
+    } else {
+      throw new Error("provider returned no url or localPath");
+    }
+    return reservation;
+  });
+}
+
 async function run() {
   // A forced provider bypasses reuse and pins the provider cascade; so does a variant,
   // since reuse is keyed on the intent and would hand back the default artwork.
@@ -583,22 +617,12 @@ async function run() {
   }
 
   // 5. freeze and register atomically.
-  const ext = searchResult.ext || extFromUrl(searchResult.url || "") || defaultExt(type);
   let reserved;
   try {
     // Before the reservation, so the id generate's dropped record held is free again.
     if (searchResult.localPath && searchResult.metadata?.provenance?.via === "media-use generate")
       forgetGenerateRecord(projectDir, searchResult.localPath);
-    reserved = await withReservedFile(projectDir, type, ext, async (reservation) => {
-      if (searchResult.localPath) {
-        freezeLocalFile(searchResult.localPath, reservation.fullPath);
-      } else if (searchResult.url) {
-        await freezeUrl(searchResult.url, reservation.fullPath);
-      } else {
-        throw new Error("provider returned no url or localPath");
-      }
-      return reservation;
-    });
+    ({ reserved, searchResult } = await freezeFirstDownloadable(projectDir, type, searchResult));
   } finally {
     // A local generator's private output folder is not needed once the file is in the project.
     if (searchResult.localPath) discardPrivateOutput(searchResult.localPath);
@@ -1118,6 +1142,18 @@ function runDoctor() {
     detail: bundledSfx.detail,
     fix: bundledSfx.fix,
   });
+  // Signed in, music and sound effects search HeyGen directly; the heygen CLI is then only for images and icons.
+  const method = heygenAuthMethod();
+  const signedIn = method !== null;
+  checks.push({
+    name: "HeyGen sound search",
+    ok: signedIn,
+    detail: signedIn
+      ? `music and sound effects search with your ${method === "oauth" ? "HyperFrames sign-in" : "HeyGen API key"}`
+      : "no HyperFrames sign-in: music and sound effects search goes through the heygen CLI",
+    fix: signedIn ? "" : HEYGEN_AUTH_COMMAND,
+  });
+  const cliChecksFrom = checks.length;
   const heygenVersionProbe = runCommand("heygen", ["--version"]);
   const heygenOnPath = heygenVersionProbe.status === 0;
   const heygenVersionText = commandText(heygenVersionProbe);
@@ -1185,6 +1221,8 @@ function runDoctor() {
 
     checks.push(heygenAuthCheck());
   }
+
+  if (signedIn) for (const check of checks.slice(cliChecksFrom)) check.optional = true;
 
   checks.push(ffDoctorCheck("ffmpeg", ffmpegBinary), ffDoctorCheck("ffprobe", ffprobeBinary));
 
@@ -1258,10 +1296,11 @@ function onPath(bin) {
 
 function printDoctor(checks) {
   const heygenChecks = new Set(["heygen on PATH", "heygen version", "heygen authenticated"]);
+  const signedIn = checks.find((check) => check.name === "HeyGen sound search")?.ok;
   for (const check of checks) {
     const prefix = check.ok ? "✓" : check.optional ? "-" : "✗";
     const freePath = heygenChecks.has(check.name)
-      ? " — HeyGen catalog search: music, sound effects, images, icons"
+      ? ` — HeyGen catalog search: ${signedIn ? "" : "music, sound effects, "}images, icons`
       : "";
     // Repairing a skill is the person's step, so that fix is addressed to them, not to the agent.
     const fix =

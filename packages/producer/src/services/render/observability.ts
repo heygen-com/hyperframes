@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { createStallClock } from "./stallClock.js";
 import { redactTelemetryString } from "@hyperframes/core";
-import { CaptureFailure } from "@hyperframes/engine";
+import { CaptureFailure, classifyCaptureFailure } from "@hyperframes/engine";
 import type { ProducerLogger } from "../../logger.js";
 import { normalizeErrorMessage } from "../../utils/errorMessage.js";
 
@@ -752,7 +752,12 @@ export async function observeRenderStage<T>(
     recorder.stageEnd(phase, startedAt, data);
     return result;
   } catch (caught) {
-    const error = stall?.stalledBy() ?? caught;
+    // A failure the composition caused explains its stall better than the stall does.
+    const stalled = stall?.stalledBy();
+    const error =
+      stalled !== undefined && classifyCaptureFailure(caught).kind !== "authoring"
+        ? stalled
+        : caught;
     clearHeartbeats();
     recorder.stageError(phase, startedAt, error, data);
     throw error;

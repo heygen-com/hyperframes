@@ -8,6 +8,7 @@
  * via Chrome's BeginFrame API or Page.captureScreenshot fallback.
  */
 
+import { gotoNamingWaits, sanitizeDiagnosticUrl } from "./navigationWaits.js";
 import {
   type Browser,
   type CDPSession,
@@ -75,7 +76,7 @@ import {
   type BrowserLease,
   type CaptureMode,
 } from "./browserManager.js";
-import { openPage } from "./openPage.js";
+import { openFilmPage } from "./openPage.js";
 import {
   boundedPageText,
   keptWithinBudget,
@@ -95,6 +96,7 @@ import {
   pageScreenshotCapture,
   sendCaptureScreenshot,
   initTransparentBackground,
+  initLayeredOpaqueBackground,
   capturesAlpha,
   shouldDefaultCaptureBeyondViewport,
 } from "./screenshotService.js";
@@ -736,28 +738,6 @@ async function recordSessionInitTelemetry(
       // absent instead of inventing an empty DOM.
       (telemetry.elementCount === undefined ? "" : ` elementCount=${telemetry.elementCount}`),
   );
-}
-
-export function sanitizeDiagnosticUrl(input: string): string {
-  if (!input) return "(empty)";
-  if (input.startsWith("data:")) return "data:<redacted>";
-  if (input.startsWith("blob:")) return "blob:<redacted>";
-
-  try {
-    const url = new URL(input);
-    url.username = "";
-    url.password = "";
-    url.search = "";
-    url.hash = "";
-    return url.toString();
-  } catch {
-    // A relative reference keeps its path only, and raw input never comes back.
-    try {
-      return new URL(input, "http://hyperframes.local").pathname;
-    } catch {
-      return input.split(/[?#]/, 1)[0] ?? "";
-    }
-  }
 }
 
 export function formatNavigationFailureDiagnostic(input: {
@@ -1405,6 +1385,8 @@ async function initDrawElementOrTransparentBackground(
       }
       await finalizeDrawElementInit(session, page, logInitPhase, { transparent, forceDE });
     }
+  } else if (session.options.layeredBackground) {
+    await initLayeredOpaqueBackground(session.page);
   } else if (capturesAlpha(session.options)) {
     const hideElementIds = session.options.hiddenElementIds ?? [];
     await initTransparentBackground(session.page, {
@@ -1769,7 +1751,7 @@ async function constructCaptureSession(
   } = input;
   const { browser, captureMode } = browserLease;
 
-  const page = await openPage(browser);
+  const page = await openFilmPage(browser);
   onPageCreated(page);
   // Cap the existing session's inspection buffer; new sessions have separate buffers.
   const frame = page.mainFrame();
@@ -3620,7 +3602,10 @@ export async function initializeSession(session: CaptureSession): Promise<void> 
     );
     logInitPhase("page.goto start");
     try {
-      await page.goto(url, { waitUntil: "domcontentloaded", timeout: pageNavigationTimeout });
+      await gotoNamingWaits(page, url, {
+        waitUntil: "domcontentloaded",
+        timeout: pageNavigationTimeout,
+      });
     } catch (error) {
       appendBrowserDiagnostic(
         session,
@@ -4651,7 +4636,7 @@ interface StaticVerificationDependencies {
  * are contained to this disposable page and cannot corrupt sequential capture.
  */
 export async function createStaticVerificationPage(session: CaptureSession): Promise<Page> {
-  const page = await openPage(session.browser);
+  const page = await openFilmPage(session.browser);
   const pageNavigationTimeout =
     session.config?.pageNavigationTimeout ?? DEFAULT_CONFIG.pageNavigationTimeout;
   const pageReadyTimeout = session.config?.playerReadyTimeout ?? DEFAULT_CONFIG.playerReadyTimeout;
@@ -4677,7 +4662,7 @@ export async function createStaticVerificationPage(session: CaptureSession): Pro
       height: session.options.height,
       deviceScaleFactor: session.options.deviceScaleFactor || 1,
     });
-    await page.goto(`${session.serverUrl}/index.html`, {
+    await gotoNamingWaits(page, `${session.serverUrl}/index.html`, {
       waitUntil: "domcontentloaded",
       timeout: pageNavigationTimeout,
     });
@@ -4698,7 +4683,8 @@ export async function createStaticVerificationPage(session: CaptureSession): Pro
       waitForFonts(page, pageReadyTimeout),
       waitForOptionalTailwindReady(page, pageReadyTimeout),
     ]);
-    if (capturesAlpha(session.options)) await initTransparentBackground(page);
+    if (session.options.layeredBackground) await initLayeredOpaqueBackground(page);
+    else if (capturesAlpha(session.options)) await initTransparentBackground(page);
     return page;
   } catch (error) {
     await page.close().catch(() => {});
@@ -6834,3 +6820,5 @@ export function getCapturePerfSummary(session: CaptureSession): CapturePerfSumma
 function quietRuntimeDetail(text: string): boolean {
   return process.env.HF_DEBUG_RENDER !== "1" && text.startsWith("[hyperframes] render runtime fps");
 }
+
+export { sanitizeDiagnosticUrl };
