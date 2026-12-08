@@ -294,16 +294,16 @@ Browse the catalog at [hyperframes.heygen.com/catalog](https://hyperframes.heyge
 
 HyperFrames is the open-source rendering engine, plus a growing set of tools around HTML-native video creation.
 
-| Piece                                                                                                                                         | Status              | What it does                                                                                     |
-| --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- | ------------------------------------------------------------------------------------------------ |
-| CLI                                                                                                                                           | Available           | Scaffold, preview, lint, inspect, and render local video projects                                |
-| Core / Engine / Producer                                                                                                                      | Available           | Parse compositions, drive headless Chrome, encode video, and mix audio                           |
-| Catalog                                                                                                                                       | Available           | Reusable blocks and components for transitions, overlays, captions, charts, maps, and effects    |
-| Agent skills                                                                                                                                  | Available           | Teach coding agents the video-production patterns that generic web docs miss                     |
-| Browser editor (`hyperframes preview`)                                                                                                        | Available, evolving | Preview and edit compositions in the browser: canvas, timeline, keyframes                        |
-| AWS Lambda rendering                                                                                                                          | Available           | Deploy a distributed render stack and drive renders from your laptop or CI                       |
+| Piece                                                                                                          | Status              | What it does                                                                                     |
+| -------------------------------------------------------------------------------------------------------------- | ------------------- | ------------------------------------------------------------------------------------------------ |
+| CLI                                                                                                            | Available           | Scaffold, preview, lint, inspect, and render local video projects                                |
+| Core / Engine / Producer                                                                                       | Available           | Parse compositions, drive headless Chrome, encode video, and mix audio                           |
+| Catalog                                                                                                        | Available           | Reusable blocks and components for transitions, overlays, captions, charts, maps, and effects    |
+| Agent skills                                                                                                   | Available           | Teach coding agents the video-production patterns that generic web docs miss                     |
+| Browser editor (`hyperframes preview`)                                                                         | Available, evolving | Preview and edit compositions in the browser: canvas, timeline, keyframes                        |
+| AWS Lambda rendering                                                                                           | Available           | Deploy a distributed render stack and drive renders from your laptop or CI                       |
 | [hyperframes.studio](https://hyperframes.studio/?utm_source=github&utm_medium=readme&utm_content=stack-studio) | Available           | HyperFrames Studio in your browser and as an app for Mac, Windows and Linux, plans and community |
-| [frame.md](https://hyperframes.studio/design?utm_source=github&utm_medium=readme&utm_content=stack-framemd)   | Available           | Invert your design system for the camera — a DESIGN.md superset an agent can compose video from  |
+| [frame.md](https://hyperframes.studio/design?utm_source=github&utm_medium=readme&utm_content=stack-framemd)    | Available           | Invert your design system for the camera — a DESIGN.md superset an agent can compose video from  |
 
 ## Packages
 
