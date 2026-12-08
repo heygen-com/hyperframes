@@ -113,7 +113,7 @@ const perClipWalk = ({ clips, duration, step, maxGain }: WalkInput) => {
 
 async function openFixture(
   browser: Browser,
-  tweens: Tween[],
+  tweens: Tween[] | string,
   clips: Clip[] = CLIPS,
   volumeAttr: Record<string, string> = VOLUME_ATTR,
 ): Promise<Page> {
@@ -128,10 +128,13 @@ async function openFixture(
     `<!doctype html><div data-composition-id="root" data-duration="${DURATION}">${audios}</div>`,
   );
   await page.addScriptTag({ path: GSAP_PATH });
-  await page.evaluate((list: Tween[]) => {
+  await page.evaluate((list: Tween[] | string) => {
     const gsap = (window as unknown as { gsap: any }).gsap;
-    const tl = gsap.timeline({ paused: true });
-    for (const [id, from, to, at, duration] of list) {
+    const tl =
+      typeof list === "string"
+        ? new Function("gsap", `return ${list}`)(gsap)
+        : gsap.timeline({ paused: true });
+    for (const [id, from, to, at, duration] of typeof list === "string" ? [] : list) {
       const target = { volume: to, duration, ease: "sine.inOut" };
       if (from === null) tl.to(`#${id}`, target, at);
       else tl.fromTo(`#${id}`, { volume: from }, target, at);
@@ -144,6 +147,10 @@ async function openFixture(
     };
     Object.assign(window, { __timelines: { root: tl }, __seeks: seeks });
   }, tweens);
+  // GSAP records some start values on the next frame; a render probes long after load.
+  await page.evaluate(
+    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+  );
   return page;
 }
 
@@ -157,6 +164,39 @@ const IDS = CLIPS.map((clip) => clip.id);
 // A walk of 0 to 4 or 2 to 6 is 122 seeks, one of 1 to 3 is 62, and one seek rewinds at the end.
 const SEEKS_BEFORE = 8 * 122 + 3 * 62 + 1;
 const SEEKS_AFTER = 6 * 122 + 2 * 62 + 1;
+
+const seededRandom = (seed: number) => () => {
+  seed = (seed * 1664525 + 1013904223) >>> 0;
+  return seed / 2 ** 32;
+};
+const GENERATED_WINDOWS: [number, number][] = [
+  [0, 4],
+  [0, 4],
+  [0, 4],
+  [0, 4],
+  [1, 3],
+  [2, 6],
+  [0, 6],
+  [7, 8],
+];
+// Two to six clips with windows that often repeat, some with a start volume, most with one tween.
+const generatedPage = (random: () => number) => {
+  const pick = <T>(list: T[]): T => list[Math.floor(random() * list.length)]!;
+  const clips: Clip[] = Array.from({ length: 2 + Math.floor(random() * 5) }, (_, index) => {
+    const [start, end] = pick(GENERATED_WINDOWS);
+    return { id: `c${index}`, start, end };
+  });
+  const attrs: Record<string, string> = {};
+  const tweens: Tween[] = [];
+  for (const { id } of clips) {
+    if (random() < 0.4) attrs[id] = pick(["0", "0.2", "0.5", "1", "1.4"]);
+    if (random() >= 0.7) continue;
+    const from = random() < 0.5 ? null : Number(random().toFixed(2));
+    const to = Number(random().toFixed(2));
+    tweens.push([id, from, to, pick([0, 0.5, 1, 2, 3.5]), pick([0.5, 1, 2])]);
+  }
+  return { clips, attrs, tweens };
+};
 
 const seekCount = (page: Page) =>
   page.evaluate(() => (window as unknown as { __seeks: { count: number } }).__seeks.count);
@@ -221,19 +261,195 @@ describe("audio volume sampling with clips that share a walk", () => {
     }
   }, 60_000);
 
-  it("still fails when a clip that walks alone meets another clip driven above full", async () => {
-    const tweens: Tween[] = [...TWEENS, ["still", null, 1.5, 0, 4]];
-    const before = await openFixture(browser, tweens);
-    const after = await openFixture(browser, tweens);
+  // Fails without the fix: the probe throws when the timeline writes a volume above 1 to a clip
+  // that is not walking, and the render fails with it.
+  it("samples a clip while the timeline drives another clip above full", async () => {
+    const alone: Clip[] = [{ id: "peaks", start: 0, end: 4 }];
+    const both: Clip[] = [{ id: "walks-first", start: 0, end: 4 }, ...alone];
+    const overshoot = `gsap.timeline({ paused: true }).fromTo("#peaks", { volume: 0.5 },
+      { volume: 0.9, duration: 2, ease: "back.out(4)" }, 0)`;
+    const reference = await openFixture(browser, overshoot, alone, {});
+    const page = await openFixture(browser, overshoot, both, {});
     try {
-      const outOfRange = /Failed to set the 'volume' property/;
-      await expect(before.evaluate(perClipWalk, WALK_INPUT)).rejects.toThrow(outOfRange);
-      await expect(
-        discoverAudioVolumeAutomationFromTimeline(after, IDS, DURATION, FPS),
-      ).rejects.toThrow(outOfRange);
+      const [expected] = await reference.evaluate(perClipWalk, { ...WALK_INPUT, clips: alone });
+      const actual = await discoverAudioVolumeAutomationFromTimeline(
+        page,
+        both.map((clip) => clip.id),
+        DURATION,
+        FPS,
+      );
+
+      expect(Math.max(...expected!.keyframes.map((keyframe) => keyframe.volume))).toBeGreaterThan(
+        1,
+      );
+      expect(actual).toEqual([expected]);
     } finally {
-      await before.close();
-      await after.close();
+      await reference.close();
+      await page.close();
     }
   }, 60_000);
+
+  // Fails without the fix: a probe that throws part way leaves the clips' volume shadowed.
+  it("puts every clip's volume back when the probe throws part way", async () => {
+    const clips: Clip[] = [
+      { id: "first", start: 0, end: 4 },
+      { id: "second", start: 0, end: 4 },
+      { id: "not-probed", start: 0, end: 4 },
+    ];
+    const page = await openFixture(browser, [["not-probed", null, 1.5, 2, 1]], clips, {});
+    try {
+      await expect(
+        discoverAudioVolumeAutomationFromTimeline(page, ["first", "second"], DURATION, FPS),
+      ).rejects.toThrow(/Failed to set the 'volume' property/);
+
+      const stillShadowed = await page.evaluate(() =>
+        [...document.querySelectorAll("audio")]
+          .filter((el) => Object.getOwnPropertyDescriptor(el, "volume"))
+          .map((el) => el.id),
+      );
+      expect(stillShadowed).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
+
+  // Fails without the fix: a clip that cannot take the stand-in leaves the clips before it shadowed.
+  it("puts the earlier clips' volume back when a later clip cannot be shadowed", async () => {
+    const clips: Clip[] = [
+      { id: "first", start: 0, end: 4 },
+      { id: "sealed", start: 0, end: 4 },
+    ];
+    const page = await openFixture(browser, [], clips, {});
+    try {
+      await page.evaluate(() => {
+        const sealed = document.getElementById("sealed");
+        if (sealed) Object.defineProperty(sealed, "volume", { value: 1, configurable: false });
+      });
+      await expect(
+        discoverAudioVolumeAutomationFromTimeline(page, ["first", "sealed"], DURATION, FPS),
+      ).rejects.toThrow(/Cannot redefine property/);
+
+      const firstStillShadowed = await page.evaluate(
+        () => Object.getOwnPropertyDescriptor(document.getElementById("first"), "volume") != null,
+      );
+      expect(firstStillShadowed).toBe(false);
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
+
+  const SAME_WINDOW: Clip[] = ["a", "b", "c"].map((id) => ({ id, start: 0, end: 4 }));
+  const stillShadowed = (page: Page) =>
+    page.evaluate(() =>
+      [...document.querySelectorAll("audio")]
+        .filter((el) => Object.getOwnPropertyDescriptor(el, "volume"))
+        .map((el) => el.id),
+    );
+
+  // Fails without the fix: the first clip's restore throws and the clips after it stay shadowed.
+  it("puts every clip's volume back when a page writes a non-number volume", async () => {
+    const timeline = `(() => {
+      const tl = gsap.timeline({ paused: true });
+      const wordBelowFull = (v) => (Number(v) > 0.9 ? v : "loud");
+      tl.to("#a", { volume: 0.5, duration: 1, modifiers: { volume: wordBelowFull } }, 1);
+      return tl;
+    })()`;
+    const page = await openFixture(browser, timeline, SAME_WINDOW, {});
+    try {
+      await expect(
+        discoverAudioVolumeAutomationFromTimeline(page, ["a", "b", "c"], DURATION, FPS),
+      ).rejects.toThrow(/non-finite/);
+      expect(await stillShadowed(page)).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
+
+  // Fails without the fix: one restore that throws stops the loop, and the last clip stays shadowed.
+  // Only #a is tweened, so the walk never writes b and the refusal is first met when b is put back.
+  it("puts every clip's volume back when one restore throws", async () => {
+    const timeline = `(() => {
+      const tl = gsap.timeline({ paused: true });
+      const thenRefuseB = (v) => { window.__refuseB = true; return v; };
+      tl.to("#a", { volume: 0.5, duration: 1, modifiers: { volume: thenRefuseB } }, 1);
+      return tl;
+    })()`;
+    const page = await openFixture(browser, timeline, SAME_WINDOW, {});
+    try {
+      await page.evaluate(() => {
+        const native = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "volume")!;
+        Object.defineProperty(HTMLMediaElement.prototype, "volume", {
+          ...native,
+          set(this: HTMLMediaElement, value: number) {
+            const refuse = (window as unknown as { __refuseB?: boolean }).__refuseB;
+            if (refuse && this.id === "b") throw new Error("b refuses its volume");
+            native.set!.call(this, value);
+          },
+        });
+      });
+      await expect(
+        discoverAudioVolumeAutomationFromTimeline(page, ["a", "b", "c"], DURATION, FPS),
+      ).rejects.toThrow(/b refuses its volume/);
+      expect(await stillShadowed(page)).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
+
+  // Fails without the fix: the stand-in keeps the refused value, and the probe throws at the end.
+  it("keeps a clip's volume when the page catches its own refused write", async () => {
+    const timeline = (badWrite: string) => `(() => {
+      const tl = gsap.timeline({ paused: true });
+      const withABadWrite = (v) => { try { ${badWrite} } catch {} return v; };
+      tl.to("#a", { volume: 0.4, duration: 1, modifiers: { volume: withABadWrite } }, 0);
+      return tl;
+    })()`;
+    const page = await openFixture(
+      browser,
+      timeline('document.getElementById("b").volume = "loud";'),
+      SAME_WINDOW,
+      {},
+    );
+    const withoutTheWrite = await openFixture(browser, timeline(""), SAME_WINDOW, {});
+    try {
+      const ids = ["a", "b", "c"];
+      const actual = await discoverAudioVolumeAutomationFromTimeline(page, ids, DURATION, FPS);
+      expect(actual).toEqual(
+        await discoverAudioVolumeAutomationFromTimeline(withoutTheWrite, ids, DURATION, FPS),
+      );
+      expect(actual.map((clip) => clip.id)).toEqual(["a"]);
+      expect(await stillShadowed(page)).toEqual([]);
+    } finally {
+      await withoutTheWrite.close();
+      await page.close();
+    }
+  }, 60_000);
+
+  it("gives the per-clip walk's keyframes on generated pages the per-clip walk can finish", async () => {
+    const random = seededRandom(20261207);
+    let sharedWalks = 0;
+    let compared = 0;
+    for (let pageIndex = 0; pageIndex < 60; pageIndex++) {
+      const { clips, attrs, tweens } = generatedPage(random);
+      const before = await openFixture(browser, tweens, clips, attrs);
+      const after = await openFixture(browser, tweens, clips, attrs);
+      try {
+        const ids = clips.map((clip) => clip.id);
+        const actual = await discoverAudioVolumeAutomationFromTimeline(after, ids, DURATION, FPS);
+        // A page the per-clip walk could not finish has nothing to compare with.
+        const expected = await before
+          .evaluate(perClipWalk, { ...WALK_INPUT, clips })
+          .catch(() => null);
+        if (!expected) continue;
+        compared += 1;
+        expect(actual, `page ${pageIndex}`).toEqual(expected);
+        if ((await seekCount(after)) < (await seekCount(before))) sharedWalks += 1;
+      } finally {
+        await before.close();
+        await after.close();
+      }
+    }
+    // The pages have to bite: these many share a walk, and the per-clip walk finished these many.
+    expect({ sharedWalks, compared }).toEqual({ sharedWalks: 11, compared: 57 });
+  }, 120_000);
 });

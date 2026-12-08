@@ -63,6 +63,7 @@
   "src/services/render/commitAfterValidate.integration.test.ts",
   "src/services/render/deliveryRender.integration.test.ts",
   "src/services/render/firstFrameStartingState.integration.test.ts",
+  "src/services/render/layeredAlpha.integration.test.ts",
   "src/services/render/hlsRender.integration.test.ts",
   "src/services/render/lateVisibleImageGrading.integration.test.ts",
   "src/services/render/motionBlurVideo.integration.test.ts",

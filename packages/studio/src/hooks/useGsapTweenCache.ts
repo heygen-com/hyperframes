@@ -21,6 +21,7 @@ import {
 import { fetchParsedAnimations, populateKeyframeCacheFromAst } from "./keyframeCacheAstLoad";
 import { getAnimationsForElement } from "./gsapElementMatch";
 import { frameDocument, useGsapSnapshotVersion } from "./gsapFrameSnapshot";
+import { keepIfUnchanged } from "../utils/keepIfUnchanged";
 
 // Re-exported so callers keep importing the GSAP cache surface from one module.
 export { resolveClipTimingBasis } from "./gsapShared";
@@ -59,7 +60,7 @@ export function useGsapAnimationsForElement(
     lastFetchKeyRef.current = fetchKey;
 
     if (!projectId) {
-      setAllAnimations([]);
+      setAllAnimations((prev) => keepIfUnchanged(prev, []));
       setMultipleTimelines(false);
       setUnsupportedTimelinePattern(false);
       return;
@@ -71,12 +72,12 @@ export function useGsapAnimationsForElement(
         return;
       }
       if (!parsed) {
-        setAllAnimations([]);
+        setAllAnimations((prev) => keepIfUnchanged(prev, []));
         setMultipleTimelines(false);
         setUnsupportedTimelinePattern(false);
         return;
       }
-      setAllAnimations(parsed.animations);
+      setAllAnimations((prev) => keepIfUnchanged(prev, parsed.animations));
       setMultipleTimelines(parsed.multipleTimelines === true);
       setUnsupportedTimelinePattern(parsed.unsupportedTimelinePattern === true);
     });

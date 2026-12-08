@@ -2195,6 +2195,14 @@ export const ALLOWED_DELETIONS = new Map([
     "packages/cli/src/media-use/lib/voice-provider.test.mjs",
     "media-use resolve makes HeyGen voice and video through `media-use generate` (lib/heygen-generate.mjs); the heygen-CLI providers and their tests have no callers left",
   ],
+  [
+    "packages/engine/src/utils/alphaPlaneProbe.ts",
+    "fed only the render's 're-export it' warning, which fired on every opaque Chrome recording; the decoded alpha plane probe in ffprobe.ts decides alpha now",
+  ],
+  [
+    "packages/engine/src/utils/alphaPlaneProbe.test.ts",
+    "tests for alphaPlaneProbe.ts, removed with it",
+  ],
 ]);
 
 export function parseBase(argv, fallback = "origin/main") {

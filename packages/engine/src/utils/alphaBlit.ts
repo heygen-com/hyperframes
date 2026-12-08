@@ -421,15 +421,38 @@ function getSrgbToSignalLut(transfer: "hlg" | "pq" | "srgb"): Uint16Array {
  * @param height    Canvas height in pixels
  * @param transfer  HDR transfer function — selects the correct sRGB→HDR LUT
  */
+/** A layered canvas's coverage, 0-65535 per pixel, beside its premultiplied rgb48le colour. */
+export type AlphaPlane = Uint16Array;
+
+/** "Over" for coverage: a layer covering `coverage` (0-1) of a pixel adds that much of what is left. */
+function coverPixel(alpha: AlphaPlane | undefined, pixel: number, coverage: number): void {
+  if (!alpha) return;
+  alpha[pixel] = Math.round(coverage * 65535 + (alpha[pixel] ?? 0) * (1 - coverage));
+}
+
+function coverFromRgba(alpha: AlphaPlane | undefined, rgba: Uint8Array): void {
+  if (!alpha) return;
+  for (let i = 0; i < alpha.length; i++) {
+    const a = rgba[i * 4 + 3] ?? 0;
+    if (a > 0) coverPixel(alpha, i, a / 255);
+  }
+}
+
+function coverRow(alpha: AlphaPlane | undefined, start: number, end: number): void {
+  alpha?.fill(65535, start, end);
+}
+
 export function blitRgba8OverRgb48le(
   domRgba: Uint8Array,
   canvas: Buffer,
   width: number,
   height: number,
   transfer: "hlg" | "pq" | "srgb" = "hlg",
+  alpha?: AlphaPlane,
 ): void {
   const pixelCount = width * height;
   const lut = getSrgbToSignalLut(transfer);
+  coverFromRgba(alpha, domRgba);
 
   for (let i = 0; i < pixelCount; i++) {
     const da = domRgba[i * 4 + 3] ?? 0;
@@ -528,6 +551,7 @@ export function blitRgb48leRegion(
   canvasHeight: number,
   opacity?: number,
   borderRadius?: [number, number, number, number],
+  alpha?: AlphaPlane,
 ): void {
   if (sw <= 0 || sh <= 0) return;
 
@@ -551,6 +575,8 @@ export function blitRgb48leRegion(
       const srcRowOff = ((srcOffsetY + y) * sw + srcOffsetX) * 6;
       const dstRowOff = ((y0 + y) * canvasWidth + x0) * 6;
       source.copy(canvas, dstRowOff, srcRowOff, srcRowOff + clippedW * 6);
+      const rowStart = (y0 + y) * canvasWidth + x0;
+      coverRow(alpha, rowStart, rowStart + clippedW);
     }
   } else if (!hasMask) {
     const invOp = 1 - op;
@@ -574,6 +600,7 @@ export function blitRgb48leRegion(
         canvas[dstOff + 3] = g >>> 8;
         canvas[dstOff + 4] = b & 0xff;
         canvas[dstOff + 5] = b >>> 8;
+        coverPixel(alpha, dstOff / 6, op);
 
         srcOff += 6;
         dstOff += 6;
@@ -591,6 +618,7 @@ export function blitRgb48leRegion(
 
         const srcOff = ((srcOffsetY + y) * sw + srcOffsetX + x) * 6;
         const dstOff = ((y0 + y) * canvasWidth + x0 + x) * 6;
+        coverPixel(alpha, dstOff / 6, Math.min(1, effectiveOp));
 
         if (effectiveOp >= 0.999) {
           source.copy(canvas, dstOff, srcOff, srcOff + 6);
@@ -636,6 +664,7 @@ export function blitRgb48leAffine(
   canvasH: number,
   opacity?: number,
   borderRadius?: [number, number, number, number],
+  alpha?: AlphaPlane,
 ): void {
   const a = matrix[0];
   const b = matrix[1];
@@ -742,6 +771,7 @@ export function blitRgb48leAffine(
         source.readUInt16LE(off11 + 4) * w11;
 
       const dstOff = (dy * canvasW + dx) * 6;
+      coverPixel(alpha, dy * canvasW + dx, Math.min(1, effectiveOp));
 
       if (effectiveOp >= 0.999) {
         canvas.writeUInt16LE(Math.round(sr), dstOff);
@@ -1117,5 +1147,53 @@ function warnIfZSignificant(parts: number[]): void {
         `Z translation (translateZ) is dropped by design and does not trigger this warning. ` +
         `This warning is emitted once per process.`,
     );
+  }
+}
+
+// ── Alpha plane through a transition and into the encoder ────────────────────
+
+/** Write the plane as grey rgb48le so a transition can move it with the colour. */
+export function alphaPlaneToGrey(alpha: AlphaPlane, grey: Buffer): void {
+  for (let i = 0; i < alpha.length; i++) {
+    const a = alpha[i] ?? 0;
+    grey.writeUInt16LE(a, i * 6);
+    grey.writeUInt16LE(a, i * 6 + 2);
+    grey.writeUInt16LE(a, i * 6 + 4);
+  }
+}
+
+/**
+ * Alpha is the max of the transitioned grey's channels: it covers each colour channel a channel
+ * split moved the same way. Colour above it (a non-linear effect) is clamped; returns the count.
+ */
+export function greyToAlphaPlane(grey: Buffer, alpha: AlphaPlane, colour: Buffer): number {
+  let clamped = 0;
+  for (let i = 0; i < alpha.length; i++) {
+    const a = Math.max(
+      grey.readUInt16LE(i * 6),
+      grey.readUInt16LE(i * 6 + 2),
+      grey.readUInt16LE(i * 6 + 4),
+    );
+    alpha[i] = a;
+    for (let c = 0; c < 6; c += 2) {
+      if (colour.readUInt16LE(i * 6 + c) > a) {
+        colour.writeUInt16LE(a, i * 6 + c);
+        clamped++;
+      }
+    }
+  }
+  return clamped;
+}
+
+/** Straight-alpha rgba64le for the encoder (ProRes 4444 and VP9 alpha take straight alpha). */
+export function premultipliedToRgba64le(colour: Buffer, alpha: AlphaPlane, out: Buffer): void {
+  for (let i = 0; i < alpha.length; i++) {
+    const a = alpha[i] ?? 0;
+    for (let c = 0; c < 3; c++) {
+      const v =
+        a === 0 ? 0 : Math.min(65535, Math.round((colour.readUInt16LE(i * 6 + c * 2) * 65535) / a));
+      out.writeUInt16LE(v, i * 8 + c * 2);
+    }
+    out.writeUInt16LE(a, i * 8 + 6);
   }
 }

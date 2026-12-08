@@ -17,7 +17,8 @@ import {
   type PreviewProxyBox,
   type PreviewSourceFacts,
 } from "@hyperframes/core";
-import { probeMediaMetadata, type FfprobeRunner } from "./mediaMetadata.js";
+import { alphaDecoderFor, videoHasAlpha } from "@hyperframes/parsers/media-alpha";
+import { probeDecodedAlphaPlane, probeMediaMetadata, type FfprobeRunner } from "./mediaMetadata.js";
 
 /**
  * One reusable answer to "what codec is this asset, and is it browser-hostile?",
@@ -256,7 +257,11 @@ async function probeCodecFacts(
   if (metadata.kind !== "video") return null;
   const codecName = metadata.color.codecName;
   if (!codecName) return null;
-  const hasAlpha = metadata.hasAlpha === true;
+  const decoder = alphaDecoderFor(codecName);
+  const decodedPlane = decoder
+    ? await probeDecodedAlphaPlane(filePath, decoder, runner)
+    : undefined;
+  const hasAlpha = videoHasAlpha(codecName, metadata.hasAlpha === true, decodedPlane);
   const toneMaps = !hasAlpha && (await toneMapsHdr(metadata.color.hdrTransfer));
   return codecFactsFor(codecName, hasAlpha, metadata.source, toneMaps, metadata.color.pixelFormat);
 }

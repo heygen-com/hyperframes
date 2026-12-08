@@ -3378,8 +3378,9 @@ export async function discoverAudioVolumeAutomationFromTimeline(
           configurable: true,
           get: () => authored,
           set: (value: number) => {
-            authored = Number(value);
-            nativeVolumeSet.call(el, Math.max(0, Math.min(1, authored)));
+            const acceptedByTheBrowser = Number(value);
+            nativeVolumeSet.call(el, Math.max(0, Math.min(1, acceptedByTheBrowser)));
+            authored = acceptedByTheBrowser;
           },
         });
         return () => {
@@ -3436,13 +3437,11 @@ export async function discoverAudioVolumeAutomationFromTimeline(
         });
       }
 
-      const startShadow = (clip: Sampled): (() => void) => {
-        const restore = unclampVolume(clip.el);
+      const setAuthoredStartVolume = (clip: Sampled) => {
         const initialVolumeAttr = Number.parseFloat(clip.el.dataset.volume ?? "");
         if (Number.isFinite(initialVolumeAttr)) {
           clip.el.volume = clampGain(initialVolumeAttr);
         }
-        return restore;
       };
       const record = (clip: Sampled, t: number) => {
         const rawVolume = Number(clip.el.volume);
@@ -3467,34 +3466,48 @@ export async function discoverAudioVolumeAutomationFromTimeline(
         clip.previousSample = sample;
       };
 
-      let timelineRestsAt = Number.NaN;
-      for (let first = 0; first < sampled.length; ) {
-        const lead = sampled[first]!;
-        const { sampleStart, sampleEnd } = lead;
-        const clipsSharingThisWalk = [lead];
-        const sharedWalkKeepsEveryKeyframe = timelineRestsAt === sampleEnd;
-        if (sharedWalkKeepsEveryKeyframe) {
-          for (let next = first + 1; next < sampled.length; next++) {
-            const clip = sampled[next]!;
-            if (clip.sampleStart !== sampleStart || clip.sampleEnd !== sampleEnd) break;
-            if (clipsSharingThisWalk.some((member) => member.el === clip.el)) break;
-            clipsSharingThisWalk.push(clip);
+      const walkEveryClip = () => {
+        let timelineRestsAt = Number.NaN;
+        for (let first = 0; first < sampled.length; ) {
+          const lead = sampled[first]!;
+          const { sampleStart, sampleEnd } = lead;
+          const clipsSharingThisWalk = [lead];
+          const sharedWalkKeepsEveryKeyframe = timelineRestsAt === sampleEnd;
+          if (sharedWalkKeepsEveryKeyframe) {
+            for (let next = first + 1; next < sampled.length; next++) {
+              const clip = sampled[next]!;
+              if (clip.sampleStart !== sampleStart || clip.sampleEnd !== sampleEnd) break;
+              if (clipsSharingThisWalk.some((member) => member.el === clip.el)) break;
+              clipsSharingThisWalk.push(clip);
+            }
           }
-        }
-        const restores: (() => void)[] = [];
-        try {
-          for (const clip of clipsSharingThisWalk) restores.push(startShadow(clip));
+          for (const clip of clipsSharingThisWalk) setAuthoredStartVolume(clip);
           for (let t = sampleStart; t <= sampleEnd + 0.000001; t = Math.min(sampleEnd, t + step)) {
             seekTl(t);
             timelineRestsAt = t;
             for (const clip of clipsSharingThisWalk) record(clip, t);
             if (t === sampleEnd) break;
           }
-        } finally {
-          for (const restore of restores) restore();
+          first += clipsSharingThisWalk.length;
         }
-        first += clipsSharingThisWalk.length;
+      };
+      const everyProbedElement = new Set(sampled.map((clip) => clip.el));
+      const restoreVolumes: (() => void)[] = [];
+      const restoreFailures: unknown[] = [];
+      try {
+        for (const el of everyProbedElement) restoreVolumes.push(unclampVolume(el));
+        walkEveryClip();
+        seekTl(0);
+      } finally {
+        for (const restore of restoreVolumes) {
+          try {
+            restore();
+          } catch (error) {
+            restoreFailures.push(error);
+          }
+        }
       }
+      if (restoreFailures.length > 0) throw restoreFailures[0];
 
       for (const { id, el, keyframes } of sampled) {
         const staticAttr = Number.parseFloat(el.dataset.volume ?? "");
@@ -3507,7 +3520,6 @@ export async function discoverAudioVolumeAutomationFromTimeline(
         }
       }
 
-      seekTl(0);
       return results;
     },
     { clips, duration: compositionDuration, step: sampleStep, maxGain: MAX_AUDIO_GAIN },
