@@ -106,13 +106,31 @@ for (const timing of ["before open", "after open", "every time"]) {
       t.mock.restoreAll();
       syncBuiltinESMExports();
     });
-    if (timing === "every time") {
-      await assert.rejects(readJsonRecord(file), SharingStateError);
-      assert.equal(saves, 3);
-      assert.equal(reads, 0);
-    } else {
-      assert.deepEqual(await readJsonRecord(file), { generation: 1 });
-      assert.equal(reads, 1);
-    }
+    assert.deepEqual(await readJsonRecord(file), { generation: timing === "before open" ? 1 : 0 });
+    assert.equal(saves, 1);
+    assert.equal(reads, 1);
+  });
+}
+
+for (const timing of ["before open", "after open", "with its directory"]) {
+  test(`a journal removed ${timing} returns the missing-record fallback`, async (t) => {
+    const { metadata } = await project(t);
+    await mkdir(metadata);
+    const file = join(await realpath(metadata), "review.switch.json");
+    await writeFile(file, "{}");
+    const originalOpen = fs.open;
+    t.mock.method(fs, "open", async (name, flags) => {
+      if (name === file && timing === "before open") await rm(file);
+      if (name === file && timing === "with its directory") await rm(metadata, { recursive: true });
+      const handle = await originalOpen(name, flags);
+      if (name === file && timing === "after open") await rm(file);
+      return handle;
+    });
+    syncBuiltinESMExports();
+    t.after(() => {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    });
+    assert.equal(await readJsonRecord(file), null);
   });
 }

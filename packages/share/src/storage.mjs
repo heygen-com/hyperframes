@@ -95,7 +95,8 @@ async function entryAt(path) {
 const sameEntry = (a, b) => a.dev === b.dev && a.ino === b.ino;
 
 /** @param {import("node:fs").BigIntStats} info */
-const isStateFile = (info) => info.isFile() && info.nlink === 1n;
+// A just-replaced regular file may already have lost its directory entry.
+const isStateFile = (info) => info.isFile() && info.nlink <= 1n;
 
 const STATE_READ_FLAGS =
   constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
@@ -115,7 +116,6 @@ async function readStateText(path) {
   if (!directory.isDirectory()) throw new Error("Expected a metadata directory.");
 
   const file = join(dir, basename(path));
-  const named = await entryAt(file);
   const checkDirectory = async () => {
     const current = await lstat(dir, { bigint: true });
     if (
@@ -125,41 +125,54 @@ async function readStateText(path) {
     )
       throw new Error("The metadata directory changed.");
   };
-  if (!named) {
-    await checkDirectory();
-    return null;
+  try {
+    return await readCurrentStateFile(file, checkDirectory);
+  } catch (error) {
+    if (errorCode(error) === "ENOENT" && !(await entryAt(dir))) return null;
+    throw error;
   }
-  return readCurrentStateFile(file, named, checkDirectory);
 }
 
-/** @param {string} file @param {import("node:fs").BigIntStats} first @param {() => Promise<void>} checkDirectory */
-async function readCurrentStateFile(file, first, checkDirectory) {
-  let named = first;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    if (attempt > 0) named = await lstat(file, { bigint: true });
-    const text = await readStateFile(file, named, checkDirectory);
-    if (text !== undefined) return text;
+/** @param {string} file @param {() => Promise<void>} checkDirectory */
+async function readCurrentStateFile(file, checkDirectory) {
+  for (const delay of [0, 0, 5, 25, 100]) {
+    if (delay) await new Promise((done) => setTimeout(done, delay));
+    const named = await entryAt(file);
+    await checkDirectory();
+    if (!named) return null;
+    if (!isStateFile(named)) throw new Error("Expected a regular metadata file.");
+    const handle = await open(file, STATE_READ_FLAGS).catch((error) => {
+      if (errorCode(error) === "ENOENT") return null;
+      throw error;
+    });
+    if (!handle) continue;
+    try {
+      const text = await readStateFile(handle, file, named, checkDirectory);
+      if (text !== undefined) return text;
+    } finally {
+      await handle.close();
+    }
+  }
+  if (!(await entryAt(file))) {
+    await checkDirectory();
+    return null;
   }
   throw new Error("The metadata file kept changing.");
 }
 
-/** @param {string} file @param {import("node:fs").BigIntStats} named @param {() => Promise<void>} checkDirectory */
-async function readStateFile(file, named, checkDirectory) {
-  if (!isStateFile(named)) throw new Error("Expected a regular metadata file.");
-  const handle = await open(file, STATE_READ_FLAGS);
-  try {
-    const opened = await handle.stat({ bigint: true });
-    if (!opened.isFile() || opened.nlink > 1n) throw new Error("Expected a regular metadata file.");
-    await checkDirectory();
-    const current = await lstat(file, { bigint: true });
-    if (!isStateFile(current)) throw new Error("Expected a regular metadata file.");
-    // An atomic save can unlink the opened record and put a new regular file in its place.
-    if (opened.nlink === 0n || !sameEntry(named, opened) || !sameEntry(opened, current))
-      return undefined;
-    return await handle.readFile("utf8");
-  } finally {
-    await handle.close();
-  }
+/** @param {import("node:fs/promises").FileHandle} handle @param {string} file
+ * @param {import("node:fs").BigIntStats} named @param {() => Promise<void>} checkDirectory */
+async function readStateFile(handle, file, named, checkDirectory) {
+  const opened = await handle.stat({ bigint: true });
+  const current = await entryAt(file);
+  await checkDirectory();
+  if (!isStateFile(opened)) throw new Error("Expected a regular metadata file.");
+  if (!current) return null;
+  if (!isStateFile(current)) throw new Error("Expected a regular metadata file.");
+  // An atomic save can replace the name on either side of open. Either matching lookup
+  // identifies the complete record held by this descriptor.
+  if (sameEntry(current, opened) || sameEntry(named, opened)) return handle.readFile("utf8");
+  return undefined;
 }
 
 /** @template T @param {string} path @param {T} fallback @returns {Promise<Record<string, unknown> | Exclude<T, object>>} */
