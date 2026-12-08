@@ -79,18 +79,24 @@ function markFirsts(tick: TimingTick): boolean {
 }
 
 function notePlayed(tick: TimingTick): boolean {
-  if (!last || !last.playing || !tick.playing || tick.hidden) return false;
+  if (!last || !last.playing || !tick.playing || tick.hidden) {
+    if (last) endHold(last.nowMs);
+    return false;
+  }
   const step = tick.nowMs - last.nowMs;
   if (step <= 0 || step > PREVIEW_TIMING.maxStepMs) return false;
-  played.wallMs += step;
-  played.frames += 1;
-  played.filmS += Math.max(0, tick.filmTime - last.filmTime);
-  if (step > PREVIEW_TIMING.longFrameMs) {
-    played.longFrames += 1;
-    if (tick.sceneStart !== null) sceneCount(tick.sceneStart).longFrames += 1;
-  }
+  noteFrame(tick, step, last.filmTime);
   noteHold(tick, last);
   return true;
+}
+
+function noteFrame(tick: TimingTick, step: number, filmTimeBefore: number): void {
+  played.wallMs += step;
+  played.frames += 1;
+  played.filmS += Math.max(0, tick.filmTime - filmTimeBefore);
+  if (step <= PREVIEW_TIMING.longFrameMs) return;
+  played.longFrames += 1;
+  if (tick.sceneStart !== null) sceneCount(tick.sceneStart).longFrames += 1;
 }
 
 function sceneCount(start: number): SceneCount {
@@ -105,7 +111,11 @@ function noteHold(tick: TimingTick, before: { nowMs: number; filmTime: number })
     holdSince ??= before.nowMs;
     return;
   }
-  const heldMs = holdSince === null ? 0 : tick.nowMs - holdSince;
+  endHold(tick.nowMs);
+}
+
+function endHold(atMs: number): void {
+  const heldMs = holdSince === null ? 0 : atMs - holdSince;
   holdSince = null;
   if (heldMs < PREVIEW_TIMING.holdAfterMs) return;
   played.holds += 1;

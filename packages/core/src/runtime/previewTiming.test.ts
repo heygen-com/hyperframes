@@ -106,6 +106,17 @@ describe("preview timing", () => {
     expect(previewTiming().playback).toMatchObject({ holds: 1, heldS: 0.8 });
   });
 
+  it("ends a hold where playback stopped, so time paused never counts as held", () => {
+    play(0, 0, 200, { sceneStart: 0 });
+    play(216, 0.2, 800, { still: true, sceneStart: 0 });
+    noteTimingTick(tick({ nowMs: 1032, filmTime: 0.2 }));
+    play(61_000, 25, 400, { sceneStart: 20 });
+
+    const { holds, heldS, worstScene } = previewTiming().playback;
+    expect({ holds, heldS }).toEqual({ holds: 1, heldS: 0.8 });
+    expect(worstScene).toMatchObject({ startS: 0, heldS: 0.8 });
+  });
+
   it("reads the requests and bytes fetched, and the time requests queued outside DNS and connecting", () => {
     const entry = (over: Partial<PerformanceResourceTiming>) =>
       ({
