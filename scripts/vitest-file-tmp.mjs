@@ -16,5 +16,10 @@ afterAll(() => {
     if (previous[i] === undefined) delete process.env[name];
     else process.env[name] = previous[i];
   });
-  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  } catch {
+    // A child still exiting can hold a file (EBUSY on Windows): try again when the worker exits, never fail the file.
+    process.once("exit", () => rmSync(dir, { recursive: true, force: true }));
+  }
 });

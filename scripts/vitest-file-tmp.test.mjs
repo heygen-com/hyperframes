@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -50,3 +58,47 @@ test("leaks", () => appendFileSync(${JSON.stringify(join(fixture, "leaked.txt"))
     rmSync(fixture, { recursive: true, force: true });
   }
 });
+
+// fails without the fix: on Windows a file a child still held made the removal throw EBUSY and failed the test file.
+test(
+  "a temp folder that cannot be removed when the file ends does not fail the file",
+  { skip: process.getuid?.() === 0 },
+  () => {
+    const outer = mkdtempSync(join(tmpdir(), "vitest-file-tmp-"));
+    const fixture = mkdtempSync(join(tmpdir(), "vitest-file-tmp-fixture-"));
+    const held = join(fixture, "held.txt");
+    try {
+      writeFileSync(
+        join(fixture, "held.test.mjs"),
+        `import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "vitest";
+test("holds", () => {
+  const dir = join(tmpdir(), "held");
+  mkdirSync(dir);
+  writeFileSync(join(dir, "file"), "");
+  chmodSync(dir, 0o500);
+  writeFileSync(${JSON.stringify(held)}, dir);
+});
+`,
+      );
+      writeFileSync(
+        join(fixture, "vitest.config.mjs"),
+        `export default { test: { include: ["*.test.mjs"], setupFiles: [${JSON.stringify(SETUP)}] } };\n`,
+      );
+      const env = { ...process.env, TMPDIR: outer, TEMP: outer, TMP: outer };
+      delete env.HF_TEST_TMP_BASE;
+      const run = spawnSync(process.execPath, [VITEST, "run", "--root", fixture], {
+        cwd: fixture,
+        env,
+        encoding: "utf8",
+      });
+      assert.equal(run.status, 0, run.stdout + run.stderr);
+    } finally {
+      if (existsSync(held)) chmodSync(readFileSync(held, "utf8"), 0o700);
+      rmSync(outer, { recursive: true, force: true });
+      rmSync(fixture, { recursive: true, force: true });
+    }
+  },
+);
