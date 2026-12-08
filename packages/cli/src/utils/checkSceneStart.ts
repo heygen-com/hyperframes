@@ -171,11 +171,8 @@ function sceneStartCosts(
   return costs.flatMap(({ scene, tally }) => (scene ? [{ scene, tally }] : []));
 }
 
-/**
- * Each scene's first seek on each page, and what the composition's own scripts cost in its start window. A scene
- * past {@link SLOW_SCENE_START_MS} on any page is slow to start; its heaviest script names the work. A WebGL
- * composition read on software graphics says nothing: there most scenes look slow that a real GPU starts at once.
- */
+/** A scene whose own scripts take over {@link SLOW_SCENE_START_MS} in its start window, on any page, at its worst.
+ * A WebGL composition read on software graphics says nothing: most scenes look slow there that a GPU starts at once. */
 export function slowSceneStarts(pages: PageSceneStarts[]): SlowSceneStart[] {
   const worst = new Map<string, SlowSceneStart>();
   for (const page of pages) {
