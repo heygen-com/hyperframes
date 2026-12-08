@@ -43,8 +43,10 @@ const closes: (() => Promise<void>)[] = [];
 afterEach(async () => {
   vi.mocked(fsp.writeFile).mockImplementation(realWriteFile);
   vi.mocked(fsp.open).mockImplementation(realOpen);
-  for (const close of closes.splice(0)) await close();
-  for (const dir of temps.splice(0)) rmSync(dir, { recursive: true, force: true });
+  // Taken before any await: a teardown that outlives its time limit must not end the next test's histories.
+  const [closing, dirs] = [closes.splice(0), temps.splice(0)];
+  for (const close of closing) await close();
+  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
 });
 
 function projectOf(count: number, tag: string): string {
@@ -292,31 +294,51 @@ describe("a project's first history copy", () => {
   });
 
   it("keeps a queued first copy waiting past its deadline while the copies ahead keep finishing", async () => {
-    // 45 reads of 100 ms through four slots: the last starts at 1,100 ms, queued past its 1,000 ms deadline.
-    const projectDir = projectOf(44, "progress");
+    // Nine reads through four slots on a clock only the test moves, 600 ms a round: the last read starts at 1,200 ms,
+    // queued past its 1,000 ms deadline but never 1,000 ms without a finished copy. No round runs to 1,600 ms.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    onTestFinished(() => void vi.useRealTimers());
+    const projectDir = projectOf(8, "progress");
+    const files = new Set(pathsOf(8).map((path) => join(projectDir, path)));
+    const reads: (() => void)[] = [];
     vi.mocked(fsp.open).mockImplementation(async (...args: Parameters<typeof realOpen>) => {
-      if (String(args[0]).startsWith(projectDir))
-        await new Promise((later) => setTimeout(later, 100));
+      if (files.has(String(args[0]))) await new Promise<void>((go) => reads.push(go));
       return realOpen(...args);
     });
     const historyRoot = tempDir("hf-first-copy-root-");
-    const history = await openProjectHistory({ projectDir, historyRoot, firstCopyFileMs: 1000 });
+    const opening = openProjectHistory({ projectDir, historyRoot, firstCopyFileMs: 1000 });
+    const rounds = [
+      [4, 600],
+      [4, 600],
+      [1, 0],
+    ] as const;
+    for (const [round, ms] of rounds) {
+      while (reads.length < round) await new Promise((next) => setImmediate(next));
+      await vi.advanceTimersByTimeAsync(ms);
+      for (const answer of reads.splice(0)) answer();
+    }
+    const history = await opening;
+    vi.useRealTimers();
     closes.push(() => history.close());
-    expect(Object.keys(history.peek(START) ?? {}).sort()).toEqual(pathsOf(44).sort());
+    expect(Object.keys(history.peek(START) ?? {}).sort()).toEqual(pathsOf(8).sort());
     expect(existsSync(join(homeIn(historyRoot), "adopting.json"))).toBe(false);
   });
 
   // fails without the fix: each finished first copy re-armed every queued copy's deadline, n * n timers for n files.
   it("sets a few timers per file, not per pair of files, when a project of many files opens", async () => {
-    const projectDir = projectOf(1000, "many");
+    const projectDir = projectOf(300, "many");
     const armed = vi.spyOn(globalThis, "setTimeout");
     const cleared = vi.spyOn(globalThis, "clearTimeout");
     onTestFinished(() => {
       armed.mockRestore();
       cleared.mockRestore();
     });
-    await open(projectDir, tempDir("hf-first-copy-root-"));
-    expect(armed.mock.calls.length + cleared.mock.calls.length).toBeLessThan(5 * 1001);
+    // A wait no busy machine reaches: every copy lands before the open returns, so none runs on after the test.
+    const historyRoot = tempDir("hf-first-copy-root-");
+    const history = await openProjectHistory({ projectDir, historyRoot, firstCopyFileMs: 60_000 });
+    await history.close();
+    expect(existsSync(join(homeIn(historyRoot), "adopting.json"))).toBe(false);
+    expect(armed.mock.calls.length + cleared.mock.calls.length).toBeLessThan(5 * 301);
   });
 
   it("arms no deadline for a read already owed when its slot comes", async () => {
