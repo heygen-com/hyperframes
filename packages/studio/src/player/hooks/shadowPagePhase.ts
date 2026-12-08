@@ -26,8 +26,15 @@ export function shadowPagePhase(iframe: HTMLIFrameElement | null): string {
   return "no-player";
 }
 
+function frameOrPlayerAddress(iframe: HTMLIFrameElement): string | null {
+  const root = iframe.getRootNode();
+  return (
+    iframe.getAttribute("src") ||
+    (root instanceof ShadowRoot ? root.host.getAttribute("src") : null)
+  );
+}
 const givenAddress = (iframe: HTMLIFrameElement | null) =>
-  !/^(about:blank)?$/.test(iframe?.getAttribute("src") ?? "");
+  !/^(about:blank)?$/.test((iframe && frameOrPlayerAddress(iframe)) ?? "");
 const frameAddedAt = new WeakMap<HTMLIFrameElement, number>();
 export const noteFrameAdded = (iframe: HTMLIFrameElement) => frameAddedAt.set(iframe, Date.now());
 
@@ -50,7 +57,7 @@ export function waitsOnServer(iframe: HTMLIFrameElement | null, graceMs: number)
     return false;
   if (!previewFrameOpaque(iframe)) return shadowPagePhase(iframe) === "blank";
   try {
-    return pageAwaited?.(iframe.getAttribute("src")!, since) === true;
+    return pageAwaited?.(frameOrPlayerAddress(iframe)!, since) === true;
   } catch {
     // expected: a host answer that throws counts as answered, so the reload keeps its own time limit
     return false;

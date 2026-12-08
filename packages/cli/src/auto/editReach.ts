@@ -1,5 +1,6 @@
 // An allow-list: an edit may add addresses on the page's own origin and, in scripts, names it declares in scope, names
 // the page already uses and members the page uses or a short list of tween and style words. Any other is refused.
+import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { type DefaultTreeAdapterMap, parse } from "parse5";
 import {
   ADDRESS_ATTRS,
@@ -34,27 +35,43 @@ const textOf = (el: El): string =>
     )
     .join("");
 
-function markupReach(el: El, into: Reach): void {
-  const tag = el.tagName.toLowerCase();
-  if (LOADERS.has(tag)) bump(into.loaders, tag);
-  for (const attr of el.attrs) {
-    const name = (attr.prefix ? `${attr.prefix}:${attr.name}` : attr.name).toLowerCase();
-    if (kept(tag, name)) into.exact.add(`<${tag} ${name}="${attr.value}">`);
-    for (const address of addressesOf(name, attr.value)) offsiteInto(address, into);
-  }
-  if (tag === "style") for (const one of textAddresses(textOf(el))) offsiteInto(one, into);
+interface Built {
+  tag: string;
+  attrs: [string, string][];
+  text: () => string;
 }
 
-// Read with the HTML standard's own parser, so the elements judged are the ones a browser builds from these bytes.
-function elementsOf(html: string): El[] {
-  const whole = /<html[\s>]/i.test(html)
-    ? html
-    : `<!doctype html><html><body>${html}</body></html>`;
-  const all: El[] = [];
+function markupReach(el: Built, into: Reach): void {
+  if (LOADERS.has(el.tag)) bump(into.loaders, el.tag);
+  for (const [name, value] of el.attrs) {
+    if (kept(el.tag, name)) into.exact.add(`<${el.tag} ${name}="${value}">`);
+    for (const address of addressesOf(name, value)) offsiteInto(address, into);
+  }
+  if (el.tag === "style") for (const one of textAddresses(el.text())) offsiteInto(one, into);
+}
+
+const wholePage = (html: string) =>
+  /<html[\s>]/i.test(html) ? html : `<!doctype html><html><body>${html}</body></html>`;
+
+const CDATA_IN_HTML =
+  "the page has a <![CDATA[ outside SVG and MathML, which readers end in different places";
+type Comment = DefaultTreeAdapterMap["commentNode"];
+
+function standardElements(whole: string): Built[] {
+  const all: Built[] = [];
   const walk = (node: Node): void => {
     for (const child of "childNodes" in node ? node.childNodes : []) {
+      if (child.nodeName === "#comment" && (child as Comment).data.startsWith("[CDATA["))
+        throw new Refused(CDATA_IN_HTML);
       if (!isElement(child)) continue;
-      all.push(child);
+      all.push({
+        tag: child.tagName.toLowerCase(),
+        attrs: child.attrs.map((a) => [
+          (a.prefix ? `${a.prefix}:${a.name}` : a.name).toLowerCase(),
+          a.value,
+        ]),
+        text: () => textOf(child),
+      });
       walk(
         child.nodeName === "template"
           ? (child as DefaultTreeAdapterMap["template"]).content
@@ -65,6 +82,28 @@ function elementsOf(html: string): El[] {
   walk(parse(whole));
   return all;
 }
+
+function linkedomElements(whole: string): Built[] {
+  const all: Built[] = [];
+  const walk = (root: ParentNode): void => {
+    for (const el of root.querySelectorAll("*")) {
+      all.push({
+        tag: el.localName.toLowerCase(),
+        attrs: [...el.attributes].map((a) => [a.name.toLowerCase(), a.value]),
+        text: () => el.textContent ?? "",
+      });
+      if (el.localName === "template") walk((el as HTMLTemplateElement).content);
+    }
+  };
+  walk(parseHTML(whole).document);
+  return all;
+}
+
+// Judge what any reader builds: linkedom keeps what parse5 drops (in <select>) and builds what it keeps as text.
+const elementsOf = (html: string): Built[] => {
+  const whole = wholePage(html);
+  return [...standardElements(whole), ...linkedomElements(whole)];
+};
 
 function treeOf(code: string, into: Reach): Ast | null {
   const tree = scriptTree(code);
@@ -79,7 +118,7 @@ function reachOf(page: string): Reach {
   const trees: Ast[] = [];
   for (const el of elementsOf(page)) {
     markupReach(el, out);
-    const tree = el.tagName.toLowerCase() === "script" ? treeOf(textOf(el), out) : null;
+    const tree = el.tag === "script" ? treeOf(el.text(), out) : null;
     if (tree) trees.push(tree);
   }
   const names = pageNames(trees);

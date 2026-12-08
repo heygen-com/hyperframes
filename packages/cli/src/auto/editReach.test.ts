@@ -289,11 +289,13 @@ describe("an edit changes what the page shows and nothing it can load or run", (
     expect(reachAdded(page, more)).toMatch(/onclick/);
   });
 
-  it("judges the elements a browser builds from markup inside svg text, as a browser builds them", () => {
+  it("refuses markup inside svg text, which the saved page could not be written as a browser reads it", () => {
     expect(edit("</div>", "<svg><style><img src=x onerror=go()></style></svg></div>")).toThrow(
       Refused,
     );
-    expect(edit("</div>", "<svg><style><img src=x></style></svg></div>")).not.toThrow();
+    expect(edit("</div>", "<svg><style><img src=x></style></svg></div>")).toThrow(
+      /read as a browser/,
+    );
   });
 
   it("what the page had already may be kept and moved", () => {

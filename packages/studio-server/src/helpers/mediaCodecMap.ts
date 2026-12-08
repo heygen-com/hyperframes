@@ -263,7 +263,22 @@ async function probeCodecFacts(
     : undefined;
   const hasAlpha = videoHasAlpha(codecName, metadata.hasAlpha === true, decodedPlane);
   const toneMaps = !hasAlpha && (await toneMapsHdr(metadata.color.hdrTransfer));
-  return codecFactsFor(codecName, hasAlpha, metadata.source, toneMaps, metadata.color.pixelFormat);
+  const source = metadata.source && withSoundAndSize(metadata.source, metadata.hasAudio, filePath);
+  return codecFactsFor(codecName, hasAlpha, source, toneMaps, metadata.color.pixelFormat);
+}
+
+/** The facts with whether the file has sound and its size on disk: what the preview's trouble counts read. */
+function withSoundAndSize(
+  source: PreviewSourceFacts,
+  hasAudio: boolean | undefined,
+  filePath: string,
+): PreviewSourceFacts {
+  const bytes = statSync(filePath, { throwIfNoEntry: false })?.size;
+  return {
+    ...source,
+    ...(hasAudio !== undefined && { hasAudio }),
+    ...(bytes !== undefined && { bytes }),
+  };
 }
 
 let warnedNoHdrFilters = false;

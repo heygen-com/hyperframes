@@ -30,9 +30,9 @@ describe("chunkBlendsShaderTransitions", () => {
 
 describe("chunksBlendShaderTransitions", () => {
   it.each([true, false])(
-    "gives single-pass's answer for an opaque film (shader transitions: %p)",
+    "gives single-pass's answer for every format (shader transitions: %p)",
     (hasShaderTransitions) => {
-      for (const format of ["mp4", "png-sequence"] as const) {
+      for (const format of ["mp4", "mov", "webm", "png-sequence"] as const) {
         expect(chunksBlendShaderTransitions({ hasShaderTransitions }, format)).toBe(
           shouldUseLayeredComposite({
             hasHdrContent: false,
@@ -44,10 +44,7 @@ describe("chunksBlendShaderTransitions", () => {
     },
   );
 
-  it.each(["mov", "webm"] as const)(
-    "keeps a %s film's alpha on the plain chunk path, since the blend drops it",
-    (format) => {
-      expect(chunksBlendShaderTransitions({ hasShaderTransitions: true }, format)).toBe(false);
-    },
-  );
+  it.each(["mov", "webm"] as const)("blends a transparent %s film's transitions too", (format) => {
+    expect(chunksBlendShaderTransitions({ hasShaderTransitions: true }, format)).toBe(true);
+  });
 });

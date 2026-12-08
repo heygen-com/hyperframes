@@ -548,6 +548,7 @@ globalThis.fetch = async (url, init) => {
     appendFileSync(${JSON.stringify(log)}, JSON.stringify({ url: u, auth: new Headers(init?.headers).get("authorization") }) + "\\n");
     return ${typeof sounds === "number" ? `new Response("", { status: ${sounds} })` : `Response.json({ data: ${JSON.stringify(sounds)} })`};
   }
+  if (u.startsWith("https://cdn.heygen.test/missing")) return new Response("", { status: 404 });
   if (u.startsWith("https://cdn.heygen.test/")) return new Response("ID3 catalog bytes");
   return real(url, init);
 };`;
@@ -632,6 +633,26 @@ test("music falls back to the heygen CLI when the signed-in search fails", () =>
     /HeyGen sound search with your sign-in failed .*; trying the heygen CLI/,
   );
   assert.equal(readFileSync(log, "utf8").trim().split("\n").length, 1);
+  cleanup();
+});
+
+test("music whose first sound fails to download uses the next sound the search found", () => {
+  setup();
+  const sounds = ["missing", "next"].map((id) => ({
+    id,
+    audio_url: `https://cdn.heygen.test/${id}.mp3`,
+    description: "calm piano",
+    score: 0.8,
+  }));
+  const result = spawnResolve(
+    ["--type", "bgm", "--intent", "calm piano", "--project", tmp, "--json"],
+    { env: signedInEnv(tmp), nodeArgs: heygenSoundsImport(sounds, join(tmp, "sounds.log")) },
+  );
+  assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+  const parsed = JSON.parse(result.stdout);
+  assert.equal(parsed.provenance.track_id, "next");
+  assert.equal(readFileSync(join(tmp, parsed.path), "utf8"), "ID3 catalog bytes");
+  assert.match(result.stderr, /could not download .*missing\.mp3.*; trying the next match/);
   cleanup();
 });
 
