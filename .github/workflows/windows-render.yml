@@ -6,7 +6,7 @@ permissions:
 env:
   HYPERFRAMES_NO_TELEMETRY: "1"
 
-# Throwaway probe: loops two tests that time out on Windows runners. Not for merge.
+# Throwaway probe: what holds the CPU when browser tests time out on Windows. Not for merge.
 on:
   workflow_dispatch:
 
@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1/3, 3/3]
+        runner: [a, b]
     steps:
       - name: Disable Windows Defender real-time monitoring and update its signatures now
         shell: pwsh
@@ -90,14 +90,31 @@ jobs:
         shell: pwsh
         run: node --import tsx packages/cli/scripts/prepare-process-test-browser.mjs
 
-      - name: Loop the real lane command for this shard
+      - name: Proxy settings Chrome reads
         shell: pwsh
-        timeout-minutes: 75
+        continue-on-error: true
+        run: |
+          netsh winhttp show proxy
+          Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' | Select-Object ProxyEnable, ProxyServer, AutoConfigURL, AutoDetect | Format-List
+
+      - name: Shard 3/3 once, sampling the busiest processes every 5 s
+        shell: pwsh
+        timeout-minutes: 30
         run: |
           $ErrorActionPreference = 'Continue'
-          for ($i = 1; $i -le 3; $i++) {
-            "::group::round $i"
-            ./scripts/ci/run-with-deadline.ps1 -Minutes 22 -Command 'bun run --filter @hyperframes/engine --filter @hyperframes/cli test -- --maxWorkers=2 --reporter=verbose --shard=${{ matrix.shard }}'
-            "PROBE-EXIT round $i shard ${{ matrix.shard }} = $LASTEXITCODE"
-            "::endgroup::"
+          $sampler = Start-Job -ScriptBlock {
+            $last = @{}
+            while ($true) {
+              $now = Get-Process | Where-Object { $_.CPU } | ForEach-Object {
+                $d = $_.CPU - ($last[$_.Id] ?? 0); $last[$_.Id] = $_.CPU
+                [pscustomobject]@{ n = $_.ProcessName; d = $d }
+              }
+              $top = $now | Sort-Object d -Descending | Select-Object -First 4 | ForEach-Object { "{0} {1:N1}s" -f $_.n, $_.d }
+              "PROBE-CPU $((Get-Date).ToUniversalTime().ToString('HH:mm:ss')) $($top -join ', ')"
+              Start-Sleep -Seconds 5
+            }
           }
+          ./scripts/ci/run-with-deadline.ps1 -Minutes 22 -Command 'bun run --filter @hyperframes/engine --filter @hyperframes/cli test -- --maxWorkers=2 --reporter=verbose --shard=3/3'
+          "PROBE-EXIT runner ${{ matrix.runner }} = $LASTEXITCODE"
+          Stop-Job $sampler
+          Receive-Job $sampler
