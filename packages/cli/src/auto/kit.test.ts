@@ -33,6 +33,7 @@ function component(id: string, kind: string, extra: Partial<Component> = {}): Co
     shows: `shows ${id}`,
     needs: [],
     aspect: ["9:16"],
+    running: false,
     ...extra,
   };
 }
@@ -64,11 +65,17 @@ describe("a run's channel kit", () => {
   });
 
   it("borrows only components that exist, each once, never more than the most", () => {
-    const others = ["x", "y", "z"].map((id) => component(id, "content"));
-    const named = { borrow: ["x", "x", "nope", "y", "z"].map((id) => ({ id, line: `for ${id}` })) };
+    const ids = Array.from({ length: MOST_BORROWED + 2 }, (_, k) => `x${k}`);
+    const others = ids.map((id) => component(id, "content"));
+    const named = { borrow: ["x0", "x0", "nope", ...ids].map((id) => ({ id, line: `for ${id}` })) };
     const lent = borrowedOf(named, others);
-    expect(lent.map((one) => one.id)).toEqual(["x", "y"]);
-    expect(lent).toHaveLength(MOST_BORROWED);
+    expect(lent.map((one) => one.id)).toEqual(ids.slice(0, MOST_BORROWED));
+  });
+
+  it("keeps a channel's running captions out of what a clip can use", () => {
+    const one = channel("r", 2);
+    one.components.push(component("r-running", "caption", { running: true }));
+    expect(fitting(one, "9:16", true).map((c) => c.id)).toEqual(["r-0", "r-1"]);
   });
 
   it("offers a clip only the components of its shape, and those that need no speech when it has none", () => {
@@ -102,8 +109,8 @@ describe("a run's channel kit", () => {
       },
     );
     expect(asked).toEqual(["kit", "borrow"]);
-    expect(chosen.kit.borrowed.map((one) => one.id)).toEqual(["c-1", "thin-1"]);
-    expect(chosen.components).toHaveLength(9 + 9 + MOST_BORROWED);
+    expect(chosen.kit.borrowed.map((one) => one.id)).toEqual(["c-1", "thin-1", "c-3"]);
+    expect(chosen.components).toHaveLength(9 + 9 + 3);
 
     const base = join(root, "base");
     mkdirSync(join(base, "styles", "captions", "fonts"), { recursive: true });

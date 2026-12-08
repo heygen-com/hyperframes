@@ -6,7 +6,7 @@ import { pageTexts, pageWordsLine } from "./pageText.js";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isObject, type Json, type JsonObject, listOf, objectOf } from "./json.js";
-import { kitOf } from "./kit.js";
+import { KIT_TITLE_SHARE, kitOf } from "./kit.js";
 import { onlyRealEntries } from "./output.js";
 import { SLOT_TAG, tags, TEXT_SLOT_TAG } from "./tags.js";
 
@@ -45,6 +45,9 @@ export const [TITLES, THINGS, TAKEOVERS] = Object.keys(KINDS) as [string, string
 const KIND_OF = new Map(
   Object.entries(KINDS).flatMap(([kind, ids]) => ids.split(" ").map((id) => [id, kind] as const)),
 );
+let titlesMost = 1;
+/** The share of a plan's placements that may be titles: all of them, but in a channel kit (see pool). */
+export const titleShare = (): number => titlesMost;
 export const kindOf = (id: string): string => KIND_OF.get(id) ?? THINGS;
 export const isKind = (id: string, kind: string): boolean => KIND_OF.get(id) === kind;
 
@@ -163,7 +166,9 @@ export function pool(
 ): Effect[] {
   const shape = shapeOf(clip);
   // A kit library names each of its effects' kind itself: no list in code knows a reversed component's id.
-  for (const [id, kind] of Object.entries(kitOf(library)?.kinds ?? {})) KIND_OF.set(id, kind);
+  const kit = kitOf(library);
+  for (const [id, kind] of Object.entries(kit?.kinds ?? {})) KIND_OF.set(id, kind);
+  titlesMost = kit ? KIT_TITLE_SHARE : 1;
   const found: Effect[] = [];
   for (const entry of readdirSync(library, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;

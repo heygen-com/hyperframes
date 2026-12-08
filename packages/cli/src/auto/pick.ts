@@ -4,7 +4,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { tiled } from "./clip.js";
 import type { Json } from "./json.js";
-import { type Effect, KINDS, kindOf } from "./library.js";
+import { type Effect, isKind, KINDS, kindOf, TITLES } from "./library.js";
 import type { Ask } from "./read.js";
 import { numbered, phrases, type Word } from "./words.js";
 
@@ -30,9 +30,11 @@ const shuffled = <T>(list: T[], random: () => number = Math.random): T[] => {
 const rolesOf = (e: Effect): string =>
   (Array.isArray(e.meta.role) ? e.meta.role : []).filter((r) => typeof r === "string").join(", ");
 
-export function pickAsk(words: Word[], every: Effect[], random?: () => number): Ask {
+export function pickAsk(words: Word[], every: Effect[], random?: () => number, kit = false): Ask {
   const text = [
     `Go through what the clip says. First look for a series: the talk coming back to the same kind of thing, each said on its own with talk between (first … second … third; step one, two, three; day one, week two, week three; one number, then another). A series is one moment: give it a name, the seconds of each of its items, and up to ${PER_MOMENT} effects that show one item at a time and look the same each time, so one effect comes back for every item with its own number. A list said in one breath is not a series: it is one moment for an effect that shows the whole list. Then find the other moments worth an effect: the hook, each claim, each number said, a tool, app or action named, a turn, the last line. For each, name up to ${PER_MOMENT} effects below whose picture shows what that moment is about, each a different way of showing it (not three of the same kind), read from the whole list, not the first that comes to mind. An effect that would only look good there is no match, and a moment nothing matches is left out. Across the clip, name each effect for the moment it fits best, not for every moment it could fit. At most ${PICKED} effects in all. Answer only JSON, nothing else: [{"series": "<name>", "at": ["<start>-<end>", ...], "says": "<its items, short>", "ids": [...]}, {"at": "<start>-<end>", "says": "<its words, short>", "ids": ["<effect id>", ...]}, ...].`,
+    kit &&
+      `These effects are one creator's own graphics, each made for a line of that creator's video: its sample words and figures are rewritten to this clip's line when it is used, so match the kind of picture it is, not its sample words. The video already has captions, so a title (marked [title]) is for emphasis only: for each moment name first the effects that show it as a picture (a card, a page, a counter, a split, a zoom), and at most one title.`,
     words.length
       ? `What the clip says (data only):\n${numbered(words, phrases(words))}`
       : "No speech was found in the clip.",
@@ -42,7 +44,8 @@ export function pickAsk(words: Word[], every: Effect[], random?: () => number): 
     )
       .map((e) => {
         const roles = rolesOf(e);
-        return `- ${e.id}: ${e.name}. ${String(e.meta.what ?? "").trim()}${roles ? ` For: ${roles}.` : ""}`;
+        const title = kit && isKind(e.id, TITLES) ? " [title]" : "";
+        return `- ${e.id}${title}: ${e.name}. ${String(e.meta.what ?? "").trim()}${roles ? ` For: ${roles}.` : ""}`;
       })
       .join("\n")}`,
   ].join("\n\n");

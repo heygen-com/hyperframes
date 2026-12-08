@@ -81,7 +81,7 @@ export async function readStep(
             (e) => fitsScene(e, scene) && (figures || !needsNumbers(e)),
           );
           await rm(work.file(PICKED_FILE), { force: true });
-          const ask = pickAsk(said, every);
+          const ask = pickAsk(said, every, undefined, kitOf(library) !== null);
           await work.write("pick-ask.json", JSON.stringify(ask));
           return work.timed("pick", () => pick(ask, every)).catch(() => null);
         })

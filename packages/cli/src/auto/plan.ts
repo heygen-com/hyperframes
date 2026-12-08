@@ -7,7 +7,7 @@ import { effectsCounted, mostFor, worthIn } from "./count.js";
 import { onGrid } from "./grid.js";
 import { nextPicks } from "./nextPick.js";
 import type { Moment } from "./pick.js";
-import { type Effect, isKind, TAKEOVERS } from "./library.js";
+import { type Effect, isKind, TAKEOVERS, TITLES, titleShare } from "./library.js";
 import { ridesFingers } from "./said.js";
 import { cutInside } from "./shots.js";
 import type { Word } from "./words.js";
@@ -286,6 +286,11 @@ export function mixed(
   if (takeovers.length > Math.ceil(made.length * TAKEOVER_SHARE))
     wrong.push(
       `${takeovers.length} of ${made.length} are takeovers (${takeovers.map((p) => p.effect.id).join(", ")}): keep ${Math.ceil(made.length * TAKEOVER_SHARE)}`,
+    );
+  const titles = made.filter((p) => isKind(p.effect.id, TITLES));
+  if (titles.length > Math.ceil(made.length * titleShare()))
+    wrong.push(
+      `${titles.length} of ${made.length} are titles (${titles.map((p) => p.effect.id).join(", ")}): keep ${Math.ceil(made.length * titleShare())}, the others a thing, a takeover or a camera move`,
     );
   for (const [from, to] of made.length ? holesIn(made, seconds).filter(fillable) : [])
     wrong.push(

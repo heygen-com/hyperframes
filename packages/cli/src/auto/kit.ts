@@ -1,5 +1,5 @@
-// A run's channel kit: the effects come from one creator channel (the main), a second one fills what it lacks, and at
-// most two components are borrowed from the other channels for lines neither can show. The kit is chosen for what the
+// A run's channel kit: the effects come from one creator channel (the main), a second one fills what it lacks, and a
+// few components are borrowed from the other channels for lines neither can show as a picture. The kit is chosen for what the
 // clip says, then laid out as a library of only those effects, so every later step runs as on any library.
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -12,7 +12,9 @@ import { numbered, phrases, type Word } from "./words.js";
 
 export const KIT_FILE = "kit.json";
 /** The most components taken from channels that are neither the main nor the second. */
-export const MOST_BORROWED = 2;
+export const MOST_BORROWED = 6;
+/** In a kit the captions already run under everything: this share of the placements, at most, are titles. */
+export const KIT_TITLE_SHARE = 1 / 3;
 /** A channel is offered only when this many of its components fit the clip. */
 const FEWEST_FIT = 8;
 const ASK_WITHIN_MS = 90_000;
@@ -25,6 +27,8 @@ export interface Component {
   shows: string;
   needs: string[];
   aspect: string[];
+  /** The channel's own captions, running under a whole video: they give the kit its caption style and are no effect. */
+  running: boolean;
 }
 
 export interface Channel {
@@ -73,6 +77,7 @@ export function channelsIn(dir: string): Channel[] {
           shows: text(one.shows),
           needs: texts(one.needs),
           aspect: texts(one.aspect),
+          running: one.running === true,
         })),
     }));
 }
@@ -80,10 +85,12 @@ export function channelsIn(dir: string): Channel[] {
 /** What a clip of this shape, with or without speech, can use of a channel. */
 export const fitting = (channel: Channel, shape: Shape, speech: boolean): Component[] =>
   channel.components.filter(
-    (c) => fitsShape(c.id, c.aspect, shape) && (speech || !c.needs.includes("speech")),
+    (c) =>
+      !c.running && fitsShape(c.id, c.aspect, shape) && (speech || !c.needs.includes("speech")),
   );
 
 const CARDS = new Set(["content", "cover", "overlay", "insert"]);
+const isTitle = (c: Component) => c.kind === "caption";
 const short = (said: string, most: number) => said.replace(/\s+/g, " ").trim().slice(0, most);
 const saidText = (words: Word[]) =>
   words.length
@@ -130,8 +137,11 @@ export function pairOf(given: Json, ids: string[]): { main: string; aux: string;
 function borrowAsk(words: Word[], own: Component[], others: Component[]): Ask {
   const row = (c: Component) => `- ${c.id}: ${short(c.shows || c.name, 130)}`;
   const said = [
-    `This clip's effects come from two creator channels. Their graphics:\n${own.map(row).join("\n")}`,
-    `Find the lines of the clip that say something specific none of those can show: a price, a place, a chat, a chart, a named app or thing. For at most ${MOST_BORROWED} such lines, name the one graphic from the other channels below that shows exactly that. A line the graphics above can show borrows nothing, and a graphic that would only look good is no reason: most clips borrow none or one. Answer only JSON, nothing else: {"borrow": [{"id": "<graphic id>", "line": "<the clip's words it is for>"}]}.`,
+    `This clip's effects come from two creator channels. Their graphics that are more than words on the shot:\n${own
+      .filter((c) => !isTitle(c))
+      .map(row)
+      .join("\n")}`,
+    `A good edit shows things, not only words: a card, a full-frame page, a chart, a counter, a split or a zoom on the lines that carry the clip. Go through the clip's lines. For each line that none of the graphics above can show as a picture, name the one graphic from the other channels below that does; its sample words and figures are rewritten to the line when it is used, so go by the kind of picture it is. At most ${MOST_BORROWED} in all, each for a different line and no two the same kind of picture; a line the graphics above already show borrows nothing. Answer only JSON, nothing else: {"borrow": [{"id": "<graphic id>", "line": "<the clip's words it is for>"}]}.`,
     saidText(words),
     `The other channels' graphics:\n${others.map(row).join("\n")}`,
   ].join("\n\n");
@@ -190,7 +200,7 @@ export async function chooseKit(
     .filter((c) => c.id !== pair.main && c.id !== pair.aux)
     .flatMap((c) =>
       fitting(c, clip.shape, clip.speech)
-        .filter((one) => CARDS.has(one.kind))
+        .filter((one) => !isTitle(one))
         .map((one) => ({ ...one, channel: c.id })),
     );
   const borrowed = await ask("borrow", borrowAsk(words, own, others), async (given) =>
@@ -297,5 +307,9 @@ export function kitText(kit: Kit | null): string {
   const lent = kit.borrowed.length
     ? ` The ones marked [borrowed] were fetched from other channels for one line each and go only there: ${kit.borrowed.map((one) => `${one.id} for "${one.line}"`).join("; ")}.`
     : "";
-  return `The effects below are not a general library: they are the graphics of one creator's channel, ${kit.main.name}, taken from that creator's own videos, with ${kit.aux.name}'s to fill in. The video should look as if ${kit.main.name} made it: most placements are marked [main], and at least two of every three. Take one marked [second] only where no [main] effect shows what the line says.${lent} Each effect was made for one kind of line in its creator's video: use it for that kind of line.`;
+  return [
+    `The effects below are not a general library: they are the graphics of one creator's channel, ${kit.main.name}, taken from that creator's own videos, with ${kit.aux.name}'s to fill in. The video should look as if ${kit.main.name} made it: of the placements not marked [borrowed], at least two of every three are marked [main]. Take one marked [second] only where no [main] effect shows what the line says.${lent}`,
+    `The video already has its captions running under everything, so a title is for emphasis only: the hook, a key word, a number, a section's name. Choose at most three title effects for the whole clip, each for one such use, and bring the same one back every time that use comes: give every placement of one title effect the same "series" name (say "key words"), which is what lets it come back. At most one placement in three is a title.`,
+    `The things, takeovers and camera moves are what make the edit: at least half of the placements. Each was made for a line of its creator's video, and its words, figures and labels are rewritten to this clip's line when it is placed, so choose one by the kind of picture it is (a list page, a price card, a comparison, a counter, a split, a zoom), not by the creator's words in it. Points said one after another (first, second, third; step one, two, three) take one effect for all of them, as a series.`,
+  ].join(" ");
 }

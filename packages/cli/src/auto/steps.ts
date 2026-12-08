@@ -19,6 +19,7 @@ import { loopAsk } from "./loopAsk.js";
 import { fitBookOf } from "./fitBook.js";
 import { withLogo } from "./brand.js";
 import { isObject, type Json, type JsonObject, jsonIn, listOf, objectOf } from "./json.js";
+import { kitOf } from "./kit.js";
 import type { Effect } from "./library.js";
 import { mostFor } from "./count.js";
 import { cutoutsPaced } from "./planFill.js";
@@ -198,6 +199,7 @@ export async function editContextOf(work: Work): Promise<(p: Placed) => Promise<
   const motion = await work.motion();
   const style = await work.style();
   const band = work.preset ? null : await captionBand(work);
+  const lent = kitOf(work.state.library) !== null;
   const worn = work.preset
     ? fitStyleText(work.preset)
     : style
@@ -208,6 +210,7 @@ export async function editContextOf(work: Work): Promise<(p: Placed) => Promise<
     face: faceSaid(faceIn(motion, clip, p.start, p.end)),
     frame: { width: clip.width, height: clip.height },
     style: worn,
+    lent,
   });
 }
 
