@@ -87,6 +87,8 @@ describe("createRenderWorkDir", () => {
       const writable = plant(`work-${JOB}-Ww0000`, dead);
       chmodSync(join(parent, writable), 0o777);
       expect(listAbandonedRenderDirs(parent)).toEqual([]);
+      chmodSync(join(parent, writable), 0o770);
+      expect(listAbandonedRenderDirs(parent)).toEqual([]);
       chmodSync(join(parent, writable), 0o700);
       const uid = process.getuid!();
       vi.spyOn(process, "getuid").mockReturnValue(uid + 1);
