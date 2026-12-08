@@ -25,8 +25,6 @@ function route(isPlaying: boolean) {
     processTimelineMessageRef: { current: vi.fn() },
     enrichMissingCompositionsRef: { current: enrich },
     lastTimelineMessageRef: { current: 0 },
-    getAdapter: () => null,
-    syncTimelineElements: vi.fn(),
   });
   handle(post({ source: "hf-preview", type: "state", isPlaying }));
   return enrich;
@@ -51,8 +49,6 @@ describe("preview state messages while a scrub posts them", () => {
         processTimelineMessageRef: { current: vi.fn() },
         enrichMissingCompositionsRef: { current: enrich },
         lastTimelineMessageRef: { current: 0 },
-        getAdapter: () => null,
-        syncTimelineElements: vi.fn(),
       });
       const state = () => handle(post({ source: "hf-preview", type: "state", isPlaying: false }));
       state();
@@ -77,8 +73,6 @@ describe("preview quality messages", () => {
       processTimelineMessageRef: { current: vi.fn() },
       enrichMissingCompositionsRef: { current: vi.fn() },
       lastTimelineMessageRef: { current: 0 },
-      getAdapter: () => null,
-      syncTimelineElements: vi.fn(),
     })(post(data));
   }
 
@@ -139,6 +133,34 @@ describe("preview quality messages", () => {
       facts: { ...facts, sceneCount: "2" },
     });
     expect(usePlayerStore.getState().previewFacts).toBeNull();
+  });
+
+  // fails without the fix: the runtime's trouble report had no route, so the counts never reached the store.
+  it("keeps the preview's trouble report, and drops one that is not counts", () => {
+    const sizes = { under_100mb: 0, to_1gb: 0, to_4gb: 1, over_4gb: 0, unknown: 0 };
+    const trouble = {
+      blankMs: 500,
+      blankClips: 1,
+      silentMs: 500,
+      silentClips: 1,
+      stuckEpisodes: 0,
+      stuckMs: 0,
+      stuckOn: { copy: 0, buffering: 0, seeking: 0, no_src: 0, other: 0 },
+      driftEpisodes: 0,
+      driftMaxMs: 0,
+      mediaErrors: { aborted: 0, network: 0, decode: 0, unsupported: 0 },
+      copiesFailed: sizes,
+      copiesAbandoned: sizes,
+      copiesLate: sizes,
+    };
+    routeMessage({ source: "hf-preview", type: "preview-trouble", trouble });
+    expect(usePlayerStore.getState().previewTrouble).toEqual(trouble);
+    routeMessage({
+      source: "hf-preview",
+      type: "preview-trouble",
+      trouble: { ...trouble, blankMs: "x" },
+    });
+    expect(usePlayerStore.getState().previewTrouble).toBeNull();
   });
 
   it("keeps each failed media load the preview reports, and ignores other diagnostics", () => {
@@ -213,8 +235,6 @@ describe("messages that do not come from the preview frame", () => {
       processTimelineMessageRef: { current: vi.fn() },
       enrichMissingCompositionsRef: { current: vi.fn() },
       lastTimelineMessageRef: { current: 0 },
-      getAdapter: () => null,
-      syncTimelineElements: vi.fn(),
     })(event);
     return usePlayerStore.getState().previewFacts;
   }

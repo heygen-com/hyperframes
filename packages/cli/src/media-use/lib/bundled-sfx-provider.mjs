@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { extname, isAbsolute, join, relative } from "node:path";
 import { rankMediaRows } from "./media-search.mjs";
 
@@ -68,10 +68,17 @@ export function inspectBundledSfxAssets(libraryDir = LIB_DIR) {
     if (!existsSync(assetPath)) return unhealthy(`asset not found: ${assetPath}`);
   }
 
+  // The count is the audio files on disk the manifest names, not every file in the folder
+  // (CREDITS.md and manifest.json are not sounds); a sound the manifest misses is never resolved.
+  const listed = new Set(entries.map(([, entry]) => entry.file));
+  const unlisted = readdirSync(libraryDir).filter(
+    (name) => AUDIO_FILE_NAME.test(name) && !listed.has(name),
+  );
+  const count = listed.size;
   return {
     ok: true,
-    count: entries.length,
-    detail: `${entries.length} bundled SFX asset${entries.length === 1 ? "" : "s"} available`,
+    count,
+    detail: `${count} bundled SFX asset${count === 1 ? "" : "s"} available${unlisted.length ? ` (${unlisted.length} more audio file${unlisted.length === 1 ? "" : "s"} in the folder not in its manifest)` : ""}`,
     fix: "",
   };
 }

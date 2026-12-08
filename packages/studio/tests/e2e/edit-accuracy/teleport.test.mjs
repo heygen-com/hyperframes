@@ -42,6 +42,18 @@ describe("scoreTeleport", () => {
       pass: true,
     });
   });
+  // fails without the fix: a sealed press anchored on Studio's outline, which sits off the element in both modes.
+  it("scores a press that waits with the pointer still like one that never waited", () => {
+    const sealed = drag.map((f, i) => (i < 2 ? { ...f, waitingQuad: box(0.2) } : f));
+    expect(scoreTeleport("move", sealed).max).toBe(scoreTeleport("move", drag).max);
+  });
+  // fails without the fix: a press that waited on Studio's save was scored from the stale element, not the box shown.
+  it("scores a press that waits on Studio from the box Studio shows", () => {
+    const waiting = drag.map((f, i) =>
+      i < 2 ? { ...f, quad: box(312), waitingQuad: f.quad, waitingOnSave: true } : f,
+    );
+    expect(scoreTeleport("move", waiting).max).toBe(scoreTeleport("move", drag).max);
+  });
   it("rejects a jumping outline while the element waits", () => {
     const jumped = waitingDrag.map((f, i) => (i === 4 ? { ...f, waitingQuad: box(f.t + 37) } : f));
     expect(scoreTeleport("move", [...jumped, frame(50, false)]).pass).toBe(false);
@@ -449,6 +461,26 @@ describe("frameSamplerScript in a sealed preview", () => {
     }
   });
 
+  // fails without the fix: each corner re-read the frame's box and every ancestor's transform, 8 reads a push.
+  it("reads the frame's geometry once for a push, however many corners it lifts", async () => {
+    const { iframe, on, asked, push, close } = sealedFrame([]);
+    const { rec, tick, settle, watching, move } = samplerFor(iframe, on);
+    try {
+      move(150);
+      await watching(asked);
+      push(1_000);
+      await settle();
+      let reads = 0;
+      const rect = iframe.getBoundingClientRect;
+      iframe.getBoundingClientRect = () => (reads++, rect());
+      tick();
+      expect(rec.samples.filter((s) => s.quad)).toHaveLength(1);
+      expect(reads).toBe(1);
+    } finally {
+      close();
+    }
+  });
+
   it("pairs each push with the pointer at its own stamp, not where the pointer is when it lands", async () => {
     const { iframe, on, asked, push, close } = sealedFrame([]);
     const { rec, tick, clock, settle, watching, move } = samplerFor(iframe, on);
@@ -470,6 +502,28 @@ describe("frameSamplerScript in a sealed preview", () => {
         [15, 150, 100],
         [25, 160, 110],
       ]);
+    } finally {
+      close();
+    }
+  });
+
+  it("pairs a push with the raw step the preview drew, before that step's pointermove", async () => {
+    const { iframe, on, asked, push, close } = sealedFrame([]);
+    const { rec, tick, clock, settle, watching, move } = samplerFor(iframe, on);
+    try {
+      await watching(asked);
+      clock.now = 10;
+      move(150);
+      clock.now = 20;
+      // Studio posts the step on pointerrawupdate; the coalesced pointermove comes after the paint.
+      on.pointerrawupdate?.({ isTrusted: true, clientX: 160, clientY: 225, buttons: 1 });
+      push(1_025, 10);
+      clock.now = 30;
+      move(160);
+      await settle();
+      tick();
+      const measured = rec.samples.filter((s) => s.quad);
+      expect(measured.map((s) => [s.t, s.pointer[0], s.quad[0][0]])).toEqual([[25, 160, 110]]);
     } finally {
       close();
     }
@@ -580,6 +634,7 @@ describe("frameSamplerScript in a sealed preview", () => {
       parentElement: null,
       getRootNode: () => ({}),
       getBoundingClientRect: () => ({ left: 0, top: 0, width: 1920, height: 1080 }),
+      getAttribute: () => "save",
     };
     try {
       move(150);

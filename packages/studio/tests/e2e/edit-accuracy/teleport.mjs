@@ -71,16 +71,20 @@ function styleBoxSize(s) {
   return [px(s.width) + edges("Left", "Right"), px(s.height) + edges("Top", "Bottom")];
 }
 
-/** A point in the viewport px of iframe `f`'s page, in the px of the page holding `f`. */
-function throughFrame(f, [x, y]) {
+/** Maps a point in the viewport px of iframe `f`'s page to the px of the page holding `f`, reading `f` once. */
+function throughFrame(f) {
   const fr = f.getBoundingClientRect();
   const fs = f.ownerDocument.defaultView.getComputedStyle(f);
   const [fw, fh] = boxSize(f);
-  const d = apply(linear(f), [
-    x + f.clientLeft + parseFloat(fs.paddingLeft) - fw / 2,
-    y + f.clientTop + parseFloat(fs.paddingTop) - fh / 2,
-  ]);
-  return [fr.left + fr.width / 2 + d[0], fr.top + fr.height / 2 + d[1]];
+  const m = linear(f);
+  const [ox, oy] = [
+    f.clientLeft + parseFloat(fs.paddingLeft) - fw / 2,
+    f.clientTop + parseFloat(fs.paddingTop) - fh / 2,
+  ];
+  return ([x, y]) => {
+    const d = apply(m, [x + ox, y + oy]);
+    return [fr.left + fr.width / 2 + d[0], fr.top + fr.height / 2 + d[1]];
+  };
 }
 
 /** The element's quad in top-frame px, crossing each iframe through its element's own transform. */
@@ -90,7 +94,7 @@ export function quadOf(el, top = el.ownerDocument.defaultView.top) {
   let m = linear(el);
   for (let win = el.ownerDocument.defaultView; win !== top; win = win.parent) {
     const f = win.frameElement;
-    c = throughFrame(f, c);
+    c = throughFrame(f)(c);
     m = mul(linear(f), m);
   }
   const [w, h] = boxSize(el);
@@ -121,7 +125,8 @@ function frameSampler() {
   window.__editBenchFrames = rec;
   // The clock each preview stamps its geometry pushes on: the same instant reads the same in every document.
   const clock = () => performance.timeOrigin + performance.now();
-  for (const type of ["pointerdown", "pointermove", "pointerup"])
+  // Studio may post a sealed step on pointerrawupdate, so the frame can paint it before its coalesced pointermove.
+  for (const type of ["pointerdown", "pointerrawupdate", "pointermove", "pointerup"])
     window.addEventListener(
       type,
       (e) => {
@@ -273,13 +278,17 @@ function frameSampler() {
     const waiting = document.querySelector("[data-dom-edit-press-waiting]");
     return {
       ...(outline && { outline: quadOf(outline) }),
-      ...(waiting && { waitingQuad: quadOf(waiting) }),
+      ...(waiting && {
+        waitingQuad: quadOf(waiting),
+        waitingOnSave: waiting.getAttribute("data-dom-edit-press-waiting") !== "frame",
+      }),
     };
   };
   // Each push becomes a sample paired with the pointer at the push's own stamp, so a late push is never scored
   // against a later pointer, and one from before this drag started is not this drag's.
   const sampleFrom = (f) => {
     const l = linkOf(f);
+    let through;
     for (const { at, elements } of l.pushes.splice(0)) {
       const [box, rootBox] = elements;
       if (!box || !rootBox) return void forget(l);
@@ -288,7 +297,7 @@ function frameSampler() {
       )
         continue;
       if (at < rec.since || at < shown.since) continue;
-      const lift = (b) => cornersOf(b).map((p) => throughFrame(f, p));
+      const lift = (b) => cornersOf(b).map((through ??= throughFrame(f)));
       const { pointer, down } = historyAt(at);
       rec.samples.push({
         t: at - performance.timeOrigin,
@@ -444,12 +453,24 @@ function trackers(gesture, first, p0) {
 
 const round = (v) => Math.round(v * 100) / 100;
 
+/** Until the pointer moves, a box waiting only on the frame's answer is Studio's resting outline: read the element. */
+function untilPointerMoves(frames) {
+  const [x, y] = frames[0]?.pointer ?? [];
+  const moved = frames.findIndex((f) => f.pointer[0] !== x || f.pointer[1] !== y);
+  const atRest = (i) => moved < 0 || i < moved;
+  return frames.map((f, i) =>
+    f.waitingQuad && !f.waitingOnSave && atRest(i) ? { ...f, waitingQuad: undefined } : f,
+  );
+}
+
 /** Fails a frame whose tracked point outran the pointer or left its path; after release, the release point. */
 // fallow-ignore-next-line complexity
 export function scoreTeleport(gesture, samples) {
-  const frames = samples
-    .filter((s) => s.quad && s.root && s.pointer)
-    .map((s) => ({ ...s, map: compositionMapper(s.root, COMPOSITION) }));
+  const frames = untilPointerMoves(
+    samples
+      .filter((s) => s.quad && s.root && s.pointer)
+      .map((s) => ({ ...s, map: compositionMapper(s.root, COMPOSITION) })),
+  );
   if (frames.length < 2) {
     const count = (f) => samples.filter(f).length;
     const failed = samples.find((s) => s.error)?.error;

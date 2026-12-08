@@ -8,10 +8,12 @@ import {
   existsSync,
   readdirSync,
   chmodSync,
+  realpathSync,
   symlinkSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
+import { pathToFileURL } from "node:url";
 import { createServer } from "node:http";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { appendRecord, findByPrompt, readManifest } from "./lib/manifest.mjs";
@@ -24,6 +26,10 @@ import { validateCubeFile } from "./lib/cube-validate.mjs";
 
 const REPO_ROOT = join(import.meta.dirname, "..", "..", "..", "..");
 const RESOLVE_CLI = join(import.meta.dirname, "resolve.mjs");
+// Appended to a spawned resolve's fetch stub: its media downloads reach the same stub.
+const ROUTE_DOWNLOADS = `
+const { mediaTransport } = await import(${JSON.stringify(pathToFileURL(join(import.meta.dirname, "lib", "media-fetch.mjs")).href)});
+mediaTransport.fetch = (url, init) => globalThis.fetch(url, init);`;
 // The "Test: skills" CI job has no ffmpeg on PATH (by design). The smart-grade
 // test shells to ffmpeg, so it's skipped there and runs where ffmpeg exists.
 const HAS_FFMPEG = spawnSync("ffmpeg", ["-version"], { stdio: "ignore" }).status === 0;
@@ -64,12 +70,28 @@ function makeRecord(overrides = {}) {
 // Run resolve.mjs with argv passed as a literal array (no shell). Each token is
 // a separate argv entry, so a value with spaces or shell metacharacters can't
 // break out — never build a command string and hand it to a shell.
+// The runner's own HeyGen credentials and endpoints never reach a case: each sets what it means to test.
+const HEYGEN_CREDENTIAL_ENV = [
+  "HEYGEN_API_KEY",
+  "HYPERFRAMES_API_KEY",
+  "HEYGEN_ACCESS_TOKEN",
+  "HEYGEN_API_BASE",
+  "HEYGEN_ALLOW_HTTP",
+  "HYPERFRAMES_CONFIG_DIR",
+  "HYPERFRAMES_MEDIA_CREDENTIAL",
+];
+function caseEnv(env) {
+  const base = { ...process.env, DO_NOT_TRACK: "1" };
+  for (const name of HEYGEN_CREDENTIAL_ENV) delete base[name];
+  return { ...base, ...env };
+}
+
 function runResolve(args, opts = {}) {
   const { env, ...rest } = opts;
   return execFileSync(process.execPath, [RESOLVE_CLI, ...args], {
     cwd: REPO_ROOT,
     encoding: "utf8",
-    env: { ...process.env, DO_NOT_TRACK: "1", ...env },
+    env: caseEnv(env),
     ...rest,
   });
 }
@@ -79,7 +101,7 @@ function spawnResolve(args, opts = {}) {
   return spawnSync(process.execPath, [...nodeArgs, RESOLVE_CLI, ...args], {
     cwd: REPO_ROOT,
     encoding: "utf8",
-    env: { ...process.env, DO_NOT_TRACK: "1", ...env },
+    env: caseEnv(env),
     ...rest,
   });
 }
@@ -89,7 +111,7 @@ function spawnResolveAsync(args, opts = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [...nodeArgs, RESOLVE_CLI, ...args], {
       cwd: REPO_ROOT,
-      env: { ...process.env, DO_NOT_TRACK: "1", ...env },
+      env: caseEnv(env),
       stdio: ["ignore", "pipe", "pipe"],
       ...rest,
     });
@@ -126,7 +148,7 @@ globalThis.fetch = async (url, init) => {
   if (u.startsWith("https://cdn.openverse.test/")) return new Response("ID3 openverse bytes");
   return real(url, init);
 };`;
-  return [`--import=data:text/javascript,${encodeURIComponent(stub)}`];
+  return [`--import=data:text/javascript,${encodeURIComponent(stub + ROUTE_DOWNLOADS)}`];
 }
 
 function makeFrame(dir, name, color) {
@@ -228,7 +250,7 @@ syncBuiltinESMExports();
 const prior = globalThis.fetch;
 globalThis.fetch = async (url, init) =>
   String(url).startsWith("https://cdn.openverse.test/") ? new Response("ID3 " + url) : prior(url, init);`;
-  return [`--import=data:text/javascript,${encodeURIComponent(stub)}`];
+  return [`--import=data:text/javascript,${encodeURIComponent(stub + ROUTE_DOWNLOADS)}`];
 }
 
 test("two SFX resolves at once each keep their Openverse credit line", async () => {
@@ -298,6 +320,29 @@ test("--doctor addresses the bundled SFX repair to the person", () => {
   });
   assert.match(result.stdout, /For the user: `npx hyperframes skills update media-use` repairs it/);
   assert.doesNotMatch(result.stdout, /fix: npx hyperframes skills/);
+  cleanup();
+});
+
+test("--doctor says signed-in music and sound effects need no heygen CLI, which then serves images and icons", () => {
+  setup();
+  const result = spawnResolve(["--doctor"], { env: signedInEnv(tmp) });
+  assert.match(result.stdout, /^✓ music and sound effects search with your HyperFrames sign-in$/m);
+  assert.match(
+    result.stdout,
+    /^- heygen not found — HeyGen catalog search: images, icons — fix: /m,
+  );
+  assert.doesNotMatch(result.stdout, /^✗ heygen/m);
+  const home = join(tmp, "signed-out");
+  mkdirSync(home);
+  const signedOut = spawnResolve(["--doctor"], { env: { HOME: home, PATH: home } });
+  assert.match(
+    signedOut.stdout,
+    /^✗ no HyperFrames sign-in: music and sound effects search goes through the heygen CLI — fix: hyperframes auth login$/m,
+  );
+  assert.match(
+    signedOut.stdout,
+    /^✗ heygen not found — HeyGen catalog search: music, sound effects, images, icons/m,
+  );
   cleanup();
 });
 
@@ -490,6 +535,190 @@ test("a project sound found by one shared word of its file name is flagged, not 
   assert.equal(parsed.match.low_confidence, true);
   assert.deepEqual(parsed.match.matched_words, ["sound"]);
   assert.match(result.stderr, /low-confidence match for "rubber stamp sound"/);
+  cleanup();
+});
+
+// Node args that answer HeyGen's sound search at its real address, logging the query and the sign-in it was sent with.
+function heygenSoundsImport(sounds, log) {
+  const stub = `const real = globalThis.fetch;
+const { appendFileSync } = await import("node:fs");
+globalThis.fetch = async (url, init) => {
+  const u = String(url);
+  if (u.startsWith("https://api.heygen.com/v3/audio/sounds")) {
+    appendFileSync(${JSON.stringify(log)}, JSON.stringify({ url: u, auth: new Headers(init?.headers).get("authorization") }) + "\\n");
+    return ${typeof sounds === "number" ? `new Response("", { status: ${sounds} })` : `Response.json({ data: ${JSON.stringify(sounds)} })`};
+  }
+  if (u.startsWith("https://cdn.heygen.test/missing")) return new Response("", { status: 404 });
+  if (u.startsWith("https://cdn.heygen.test/")) return new Response("ID3 catalog bytes");
+  return real(url, init);
+};`;
+  return [`--import=data:text/javascript,${encodeURIComponent(stub + ROUTE_DOWNLOADS)}`];
+}
+
+// A `hyperframes auth login` session, as the CLI saves it; no other HeyGen credential from the runner's shell.
+function signedInEnv(dir) {
+  const config = join(dir, ".hyperframes");
+  mkdirSync(config, { recursive: true });
+  const oauth = {
+    access_token: "signed-in-token",
+    client_id: "Zg3LF4FCLoeJoGs2YqMtZ17g",
+    token_endpoint: "https://api2.heygen.com/v1/oauth/token",
+    expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+  };
+  writeFileSync(join(config, "credentials"), JSON.stringify({ oauth }));
+  const unset = {
+    HEYGEN_API_KEY: "",
+    HYPERFRAMES_API_KEY: "",
+    HEYGEN_ACCESS_TOKEN: "",
+    HEYGEN_API_BASE: "",
+  };
+  return { HOME: dir, PATH: dir, HYPERFRAMES_CONFIG_DIR: config, ...unset };
+}
+
+test("music and sound effects resolve through the HyperFrames sign-in, without the heygen CLI", () => {
+  for (const [type, intent, searched] of [
+    ["bgm", "calm piano", "music"],
+    ["sfx", "rubber stamp", "sound_effects"],
+  ]) {
+    setup();
+    const log = join(tmp, "sounds.log");
+    const sound = {
+      id: "t1",
+      audio_url: `https://cdn.heygen.test/${type}.mp3`,
+      description: intent,
+      duration: 30,
+      score: 0.8,
+    };
+    const result = spawnResolve(["--type", type, "--intent", intent, "--project", tmp, "--json"], {
+      env: signedInEnv(tmp),
+      nodeArgs: heygenSoundsImport([sound], log),
+    });
+    assert.equal(result.status, 0, `${type}: ${result.stdout}${result.stderr}`);
+    assert.equal(JSON.parse(result.stdout).provenance.provider, "heygen.audio.sounds");
+    const [asked] = readFileSync(log, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    assert.equal(asked.auth, "Bearer signed-in-token");
+    assert.equal(new URL(asked.url).searchParams.get("type"), searched);
+    assert.equal(new URL(asked.url).searchParams.get("query"), intent);
+    cleanup();
+  }
+});
+
+test("music falls back to the heygen CLI when the signed-in search fails", () => {
+  setup();
+  const log = join(tmp, "sounds.log");
+  const sound = {
+    id: "c1",
+    audio_url: "https://cdn.heygen.test/cli.mp3",
+    description: "calm piano",
+    score: 0.8,
+  };
+  const env = {
+    ...signedInEnv(tmp),
+    PATH: writeFakeHeygen(`echo '${JSON.stringify({ data: [sound] })}'`),
+  };
+  const result = spawnResolve(
+    ["--type", "bgm", "--intent", "calm piano", "--project", tmp, "--json"],
+    {
+      env,
+      nodeArgs: heygenSoundsImport(500, log),
+    },
+  );
+  assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+  assert.equal(JSON.parse(result.stdout).provenance.provider, "heygen.audio.sounds");
+  assert.match(
+    result.stderr,
+    /HeyGen sound search with your sign-in failed .*; trying the heygen CLI/,
+  );
+  assert.equal(readFileSync(log, "utf8").trim().split("\n").length, 1);
+  cleanup();
+});
+
+test("music whose first sound fails to download uses the next sound the search found", () => {
+  setup();
+  const sounds = ["missing", "next"].map((id) => ({
+    id,
+    audio_url: `https://cdn.heygen.test/${id}.mp3`,
+    description: "calm piano",
+    score: 0.8,
+  }));
+  const result = spawnResolve(
+    ["--type", "bgm", "--intent", "calm piano", "--project", tmp, "--json"],
+    { env: signedInEnv(tmp), nodeArgs: heygenSoundsImport(sounds, join(tmp, "sounds.log")) },
+  );
+  assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+  const parsed = JSON.parse(result.stdout);
+  assert.equal(parsed.provenance.track_id, "next");
+  assert.equal(readFileSync(join(tmp, parsed.path), "utf8"), "ID3 catalog bytes");
+  assert.match(result.stderr, /could not download .*missing\.mp3.*; trying the next match/);
+  cleanup();
+});
+
+test("music whose sign-in HeyGen refuses, with no heygen CLI, says to sign in again", () => {
+  setup();
+  const result = spawnResolve(
+    ["--type", "bgm", "--intent", "calm piano", "--project", tmp, "--json"],
+    { env: signedInEnv(tmp), nodeArgs: heygenSoundsImport(401, join(tmp, "sounds.log")) },
+  );
+  assert.equal(result.status, 1, result.stderr);
+  const parsed = JSON.parse(result.stdout);
+  assert.equal(parsed.code, "heygen_signin_refused");
+  assert.equal(parsed.fix, "hyperframes auth login");
+  assert.match(parsed.error, /HTTP 401/);
+  cleanup();
+});
+
+test("music falls back to the heygen CLI when the signed-in search has no playable track", () => {
+  setup();
+  const cli = {
+    id: "c1",
+    audio_url: "https://cdn.heygen.test/cli.mp3",
+    description: "calm piano",
+    score: 0.8,
+  };
+  const result = spawnResolve(
+    ["--type", "bgm", "--intent", "calm piano", "--project", tmp, "--json"],
+    {
+      env: {
+        ...signedInEnv(tmp),
+        PATH: writeFakeHeygen(`echo '${JSON.stringify({ data: [cli] })}'`),
+      },
+      nodeArgs: heygenSoundsImport(
+        [{ id: "t1", description: "calm piano", score: 0.9 }],
+        join(tmp, "sounds.log"),
+      ),
+    },
+  );
+  assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+  assert.match(result.stderr, /no playable audio_url\); trying the heygen CLI/);
+  cleanup();
+});
+
+test("music falls back to the heygen CLI when the signed-in search's track URL has no host", () => {
+  setup();
+  const cli = {
+    id: "c1",
+    audio_url: "https://cdn.heygen.test/cli.mp3",
+    description: "calm piano",
+    score: 0.8,
+  };
+  const result = spawnResolve(
+    ["--type", "bgm", "--intent", "calm piano", "--project", tmp, "--json"],
+    {
+      env: {
+        ...signedInEnv(tmp),
+        PATH: writeFakeHeygen(`echo '${JSON.stringify({ data: [cli] })}'`),
+      },
+      nodeArgs: heygenSoundsImport(
+        [{ id: "t1", audio_url: "https://", description: "calm piano", score: 0.9 }],
+        join(tmp, "sounds.log"),
+      ),
+    },
+  );
+  assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+  assert.equal(JSON.parse(result.stdout).provenance.provider, "heygen.audio.sounds");
   cleanup();
 });
 
@@ -1922,7 +2151,7 @@ globalThis.fetch = async (url, init) => {
   if (u.includes("/public/icons/slack/")) return new Response("<svg xmlns='http://www.w3.org/2000/svg'/>");
   return real(url, init);
 };`;
-  const nodeArgs = [`--import=data:text/javascript,${encodeURIComponent(stub)}`];
+  const nodeArgs = [`--import=data:text/javascript,${encodeURIComponent(stub + ROUTE_DOWNLOADS)}`];
   const base = ["--type", "logo", "--intent", "Slack logo", "--entity", "Slack", "--json"];
   const variant = JSON.parse(
     spawnResolve([...base, "--variant", "wordmark", "--project", tmp], { nodeArgs }).stdout.trim(),
@@ -1981,4 +2210,321 @@ test("a local generator's private output folder is gone once the file is in the 
     [],
   );
   cleanup();
+});
+
+// --- HeyGen voice and avatar video go through the CLI's own `media-use generate` ---
+
+// A stand-in for the CLI the engine was started by: records its argv and folder, then answers like
+// `media-use generate --json` (writing the file at --out= when it succeeds).
+function fakeGenerateCli(answer, exitCode = 0, { printed } = {}) {
+  const entry = join(tmp, "fake-hyperframes.mjs");
+  const log = join(tmp, "generate-call.json");
+  writeFileSync(
+    entry,
+    'import { appendFileSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";\n' +
+      'import { relative } from "node:path";\n' +
+      "const args = process.argv.slice(2);\n" +
+      `writeFileSync(${JSON.stringify(log)}, JSON.stringify({ args, cwd: process.cwd() }));\n` +
+      `const answer = ${JSON.stringify(answer)};\n` +
+      'const out = args.find((a) => a.startsWith("--out="))?.slice(6);\n' +
+      "if (answer.ok) {\n" +
+      '  writeFileSync(out, "ID3 heygen bytes");\n' +
+      "  const project = realpathSync(process.cwd());\n" +
+      '  const path = relative(project, realpathSync(out)).split("\\\\").join("/");\n' +
+      "  mkdirSync(`${project}/.media`, { recursive: true });\n" +
+      '  const row = { id: "voice_001", type: "voice", path, source: "generated", description: "x" };\n' +
+      '  appendFileSync(`${project}/.media/manifest.jsonl`, JSON.stringify(row) + "\\n");\n' +
+      "}\n" +
+      (printed === undefined
+        ? 'console.log(JSON.stringify({ ...answer, out, ledger: "voice_001" }, null, 1));\n'
+        : `console.log(${JSON.stringify(printed)});\n`) +
+      `process.exit(${exitCode});\n`,
+  );
+  return { entry, log };
+}
+
+test("a HeyGen voice in resolve is made by the CLI's media-use generate, run in the project", () => {
+  setup();
+  const { entry, log } = fakeGenerateCli({
+    ok: true,
+    type: "voice",
+    job: "job-7",
+    route: "/v3/voices/speech",
+    voice: { voice_id: "v1" },
+  });
+  const result = spawnResolve(
+    [
+      "--type",
+      "voice",
+      "--intent",
+      "Hello there",
+      "--provider",
+      "heygen",
+      "--project",
+      tmp,
+      "--json",
+    ],
+    { env: { HOME: tmp, HYPERFRAMES_CLI_ENTRY: entry } },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  const parsed = JSON.parse(result.stdout);
+  assert.equal(parsed.provenance.provider, "heygen.tts");
+  assert.equal(parsed.provenance.job, "job-7");
+  assert.equal(parsed.provenance.via, "media-use generate");
+  assert.equal(readFileSync(join(tmp, parsed.path), "utf8"), "ID3 heygen bytes");
+  const call = JSON.parse(readFileSync(log, "utf8"));
+  assert.deepEqual(call.args.slice(0, 5), [
+    "media-use",
+    "generate",
+    "--type=voice",
+    "--script=Hello there",
+    "--voice=English",
+  ]);
+  assert.equal(call.args.at(-1), "--json");
+  assert.equal(realpathSync(call.cwd), realpathSync(tmp));
+  cleanup();
+});
+
+test("a HeyGen voice in resolve leaves one manifest record, for the file it put in the project", () => {
+  setup();
+  const { entry } = fakeGenerateCli({ ok: true, type: "voice", job: "job-8" });
+  const result = spawnResolve(
+    ["--type", "voice", "--intent", "Hi", "--provider", "heygen", "--project", tmp, "--json"],
+    { env: { HOME: tmp, HYPERFRAMES_CLI_ENTRY: entry } },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  const records = readManifest(tmp);
+  assert.equal(records.length, 1, JSON.stringify(records));
+  assert.equal(records[0].path, JSON.parse(result.stdout).path);
+  assert.equal(records[0].id, "voice_001", "the dropped record's id is used again");
+  assert.equal(existsSync(join(tmp, records[0].path)), true);
+  assert.doesNotMatch(readFileSync(join(tmp, ".media", "index.md"), "utf8"), /\.hyperframes/);
+  cleanup();
+});
+
+test("an unreadable generate answer is a HeyGen failure, not a free voice from the next provider", () => {
+  setup();
+  const { entry, log } = fakeGenerateCli({ ok: true }, 0, { printed: "garbled" });
+  const result = spawnResolve(["--type", "voice", "--intent", "Hi", "--project", tmp, "--json"], {
+    env: { HOME: tmp, HYPERFRAMES_CLI_ENTRY: entry },
+  });
+  assert.equal(result.status, 1, result.stderr);
+  const parsed = JSON.parse(result.stdout);
+  assert.equal(parsed.code, "heygen_generate_failed");
+  assert.match(parsed.error, /could not be read/);
+  assert.equal(JSON.parse(readFileSync(log, "utf8")).args[1], "generate", "no Kokoro run after it");
+  assert.deepEqual(readManifest(tmp), []);
+  cleanup();
+});
+
+test("a HeyGen billing refusal is resolve's one JSON answer, with generate's own words and fix", () => {
+  setup();
+  const error =
+    "out of HyperFrames credits (this step needs about 2 in total); nothing was charged. Run `npx hyperframes billing add-credits --needed 2 --skill media-use`: it opens the page and waits";
+  const { entry } = fakeGenerateCli(
+    { ok: false, error, fix: "Buy add-on credits: https://x.test" },
+    1,
+  );
+  const result = spawnResolve(
+    ["--type", "voice", "--intent", "Hello", "--provider", "heygen", "--project", tmp, "--json"],
+    { env: { HOME: tmp, HYPERFRAMES_CLI_ENTRY: entry } },
+  );
+  assert.equal(result.status, 1, result.stderr);
+  const lines = result.stdout.trim().split("\n");
+  assert.equal(lines.length, 1, "one JSON document");
+  const parsed = JSON.parse(lines[0]);
+  assert.equal(parsed.ok, false);
+  assert.equal(parsed.code, "heygen_generate_failed");
+  assert.equal(parsed.error, `HeyGen voice not made: ${error}`);
+  assert.equal(parsed.fix, "Buy add-on credits: https://x.test");
+  assert.deepEqual(readManifest(tmp), []);
+  cleanup();
+});
+
+test("HeyGen avatar video without --avatar-id spends nothing and says where the looks are", () => {
+  setup();
+  const { entry, log } = fakeGenerateCli({ ok: true });
+  const result = spawnResolve(
+    ["--type", "video", "--intent", "Hi", "--provider", "heygen", "--project", tmp, "--json"],
+    { env: { HOME: tmp, HYPERFRAMES_CLI_ENTRY: entry } },
+  );
+  assert.equal(result.status, 1, result.stderr);
+  const parsed = JSON.parse(result.stdout);
+  assert.match(parsed.fix, /--avatar-id/);
+  assert.match(parsed.fix, /media-use avatars/);
+  assert.equal(existsSync(log), false, "generate never ran");
+  cleanup();
+});
+
+test("a HeyGen sound at a nonsense query's score is flagged low confidence", () => {
+  setup();
+  const sound = { id: "s2", audio_url: "https://cdn.openverse.test/bloop.mp3", score: 0.58 };
+  const binDir = writeFakeHeygen(`echo '${JSON.stringify({ data: [sound] })}'`);
+  const result = spawnResolve(
+    ["--type", "sfx", "--intent", "xqzv blorptank", "--project", tmp, "--json"],
+    { env: { HOME: tmp, PATH: binDir }, nodeArgs: openverseImport([]) },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).match.low_confidence, true);
+  assert.match(result.stderr, /Listen to it before placing it/);
+  cleanup();
+});
+
+test("a low-confidence picture says to look at it, not listen", () => {
+  setup();
+  mkdirSync(join(tmp, "assets/images"), { recursive: true });
+  writeFileSync(join(tmp, "assets/images/red-square-photo.png"), "png");
+  const result = spawnResolve(
+    ["--type", "image", "--intent", "blue circle photo", "--project", tmp, "--json"],
+    { env: { HOME: tmp, PATH: tmp } },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).match.low_confidence, true);
+  assert.match(result.stderr, /Look at it before placing it/);
+  assert.doesNotMatch(result.stderr, /Listen/);
+  cleanup();
+});
+
+test("--from records the file's size and length, and the intent as its description", () => {
+  if (!HAS_FFMPEG) {
+    console.log("  (skipped: ffmpeg not on PATH)");
+    return;
+  }
+  setup();
+  const picture = makeFrame(tmp, "frame.png", "red");
+  const tone = join(tmp, "tone.mp3");
+  execFileSync("ffmpeg", [
+    "-loglevel",
+    "error",
+    "-f",
+    "lavfi",
+    "-i",
+    "sine=duration=1.5",
+    "-y",
+    tone,
+  ]);
+  const image = JSON.parse(
+    runResolve(["--from", picture, "--type", "image", "--project", tmp, "--json"]),
+  );
+  assert.equal(image.width, 64);
+  assert.equal(image.height, 64);
+  assert.equal(image.description, "frame.png");
+  assert.equal(image.provenance.provider, "local");
+  const sound = JSON.parse(
+    runResolve([
+      "--from",
+      tone,
+      "--type",
+      "sfx",
+      "--intent",
+      "test tone",
+      "--project",
+      tmp,
+      "--json",
+    ]),
+  );
+  assert.equal(sound.duration, 1.5);
+  assert.equal(sound.description, "test tone");
+  assert.equal(sound.provenance.prompt, "test tone");
+  cleanup();
+});
+
+test("--from a URL is recorded as a URL, with the picture's size", () => {
+  if (!HAS_FFMPEG) {
+    console.log("  (skipped: ffmpeg not on PATH)");
+    return;
+  }
+  setup();
+  const bytes = readFileSync(makeFrame(tmp, "remote.png", "blue")).toString("base64");
+  const stub = `const real = globalThis.fetch;
+globalThis.fetch = async (url, init) =>
+  String(url).startsWith("https://media.example.test/pic.png")
+    ? new Response(Buffer.from(${JSON.stringify(bytes)}, "base64"), { headers: { "content-type": "image/png" } })
+    : real(url, init);`;
+  const result = spawnResolve(
+    [
+      "--from",
+      "https://media.example.test/pic.png?x=1",
+      "--type",
+      "image",
+      "--project",
+      tmp,
+      "--json",
+    ],
+    { nodeArgs: [`--import=data:text/javascript,${encodeURIComponent(stub + ROUTE_DOWNLOADS)}`] },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  const parsed = JSON.parse(result.stdout);
+  assert.equal(parsed.provenance.provider, "url");
+  assert.equal(parsed.description, "pic.png");
+  assert.deepEqual([parsed.width, parsed.height], [64, 64]);
+  cleanup();
+});
+
+test("a colour word alone is a grade: teal builds a tinted LUT instead of missing", () => {
+  setup();
+  const parsed = JSON.parse(
+    runResolve(["--type", "grade", "--intent", "teal", "--local-only", "--project", tmp, "--json"]),
+  );
+  assert.equal(parsed.source, "generated");
+  assert.ok(parsed.provenance.params.splitTone);
+  cleanup();
+});
+
+test("--for measures the footage even when the grade comes from a cache", () => {
+  if (!HAS_FFMPEG) {
+    console.log("  (skipped: ffmpeg not on PATH)");
+    return;
+  }
+  setup();
+  const frame = makeFrame(tmp, "dark.png", "0x202020");
+  const grade = ["--type", "grade", "--intent", "teal", "--local-only", "--project", tmp, "--json"];
+  const first = JSON.parse(runResolve(grade));
+  const measured = JSON.parse(runResolve([...grade, "--for", frame], { stdio: "pipe" }));
+  assert.equal(measured._source, "cached");
+  assert.ok(measured.grading.adjust, "the cached grade carries this footage's adjust");
+  assert.equal(measured.grading.lut.src, first.grading.lut.src, "same look, same LUT");
+  assert.equal(measured.provenance.reused_from, first.id);
+
+  // A new project takes the look from the global cache, measured too.
+  const other = mkdtempSync(join(tmpdir(), "mu-resolve-other-"));
+  const reused = JSON.parse(
+    runResolve(
+      [
+        "--type",
+        "grade",
+        "--intent",
+        "teal",
+        "--local-only",
+        "--project",
+        other,
+        "--json",
+        "--for",
+        frame,
+      ],
+      { stdio: "pipe" },
+    ),
+  );
+  assert.equal(reused._source, "reused");
+  assert.ok(reused.grading.adjust);
+  rmSync(other, { recursive: true, force: true });
+  cleanup();
+});
+
+test("--doctor reports the local generators as optional, never failing on them", () => {
+  const result = spawnResolve(["--doctor", "--json"], { env: { PATH: "/nonexistent" } });
+  const parsed = JSON.parse(result.stdout.trim());
+  const optional = parsed.checks.filter((check) => check.optional);
+  assert.deepEqual(
+    optional.map((check) => check.name),
+    ["kokoro (local voice)", "mflux (local image)", "codex (image)", "ltx (local video)"],
+  );
+  for (const check of optional) assert.match(check.detail, /\(optional\)$/);
+  const required = parsed.checks.filter((check) => !check.optional);
+  assert.equal(
+    parsed.ok,
+    ["bundled SFX assets", "ffmpeg on PATH", "ffprobe on PATH"].every(
+      (name) => required.find((check) => check.name === name)?.ok,
+    ),
+  );
 });

@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/engine",
-  "version": "0.9.84",
+  "version": "0.10.24",
   "description": "Seekable web page to video rendering engine (Puppeteer + FFmpeg)",
   "repository": {
     "type": "git",
@@ -69,40 +69,49 @@
     "exports": {
       ".": {
         "import": "./dist/index.js",
-        "types": "./dist/index.d.ts"
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
       },
       "./alpha-blit": {
         "import": "./dist/utils/alphaBlit.js",
-        "types": "./dist/utils/alphaBlit.d.ts"
+        "types": "./dist/utils/alphaBlit.d.ts",
+        "default": "./dist/utils/alphaBlit.js"
       },
       "./chrome-host-ceiling": {
         "import": "./dist/services/chromeHostCeiling.js",
-        "types": "./dist/services/chromeHostCeiling.d.ts"
+        "types": "./dist/services/chromeHostCeiling.d.ts",
+        "default": "./dist/services/chromeHostCeiling.js"
       },
       "./chrome-startup": {
         "import": "./dist/services/chromeStartup.js",
-        "types": "./dist/services/chromeStartup.d.ts"
+        "types": "./dist/services/chromeStartup.d.ts",
+        "default": "./dist/services/chromeStartup.js"
       },
       "./system-memory": {
         "import": "./dist/services/systemMemory.js",
-        "types": "./dist/services/systemMemory.d.ts"
+        "types": "./dist/services/systemMemory.d.ts",
+        "default": "./dist/services/systemMemory.js"
       },
       "./wsl-host": {
         "import": "./dist/services/wslHost.js",
-        "types": "./dist/services/wslHost.d.ts"
+        "types": "./dist/services/wslHost.d.ts",
+        "default": "./dist/services/wslHost.js"
       },
       "./shader-transitions": {
         "import": "./dist/utils/shaderTransitions.js",
-        "types": "./dist/utils/shaderTransitions.d.ts"
+        "types": "./dist/utils/shaderTransitions.d.ts",
+        "default": "./dist/utils/shaderTransitions.js"
       },
       "./package.json": "./package.json",
       "./network-policy": {
         "import": "./dist/utils/networkPolicy.js",
-        "types": "./dist/utils/networkPolicy.d.ts"
+        "types": "./dist/utils/networkPolicy.d.ts",
+        "default": "./dist/utils/networkPolicy.js"
       },
       "./public-network": {
         "import": "./dist/services/publicNetwork/index.js",
-        "types": "./dist/services/publicNetwork/index.d.ts"
+        "types": "./dist/services/publicNetwork/index.d.ts",
+        "default": "./dist/services/publicNetwork/index.js"
       }
     },
     "main": "./dist/index.js",
@@ -117,11 +126,12 @@
     "@hono/node-server": "^2.1.6",
     "@hyperframes/core": "workspace:^",
     "@hyperframes/parsers": "workspace:^",
+    "@hyperframes/share": "workspace:^",
     "hono": "^4.13.16",
     "linkedom": "^0.18.12",
     "puppeteer": "~25.13.0",
     "puppeteer-core": "^25.13.0",
-    "undici": "7.30.1"
+    "undici": "8.13.0"
   },
   "devDependencies": {
     "@types/node": "^25.0.10",
@@ -131,6 +141,6 @@
     "vitest": "^4.1.12"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.19.0"
   }
 }

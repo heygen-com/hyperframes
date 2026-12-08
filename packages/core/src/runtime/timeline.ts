@@ -8,6 +8,8 @@ import type {
 import { transitionLabelsForDocument } from "./transitionLabels";
 import { unproxiedSrc } from "./proxySrc";
 import { stableClipId } from "./clipTree";
+import { CLIP_NODES } from "./clipNodes";
+import { isMountedCompositionRoot } from "./flattenedRoot";
 import { findRootCompositionElement, parseCompositionDimension } from "./compositionDimension";
 import {
   AUTHORED_DURATION_ATTR,
@@ -47,9 +49,16 @@ export function runtimeElementWindow(
   }
 
   const isMedia = tag === "video" || tag === "audio";
+  const inheritedHost =
+    (rawNode.hasAttribute("data-composition-id") ? rawNode.parentElement : rawNode)?.closest(
+      "[data-composition-id]",
+    ) ?? null;
+  const fallbackStart = inheritedHost
+    ? options.resolver.resolveStartForElement(inheritedHost, 0)
+    : 0;
   const start = isMedia
     ? options.resolver.resolveMediaStartForElement(rawNode)
-    : options.resolver.resolveStartForElement(rawNode, 0);
+    : options.resolver.resolveStartForElement(rawNode, fallbackStart);
   let duration = options.resolver.resolveDurationForElement(rawNode);
   const compId = rawNode.getAttribute("data-composition-id");
   if (compId) {
@@ -281,6 +290,15 @@ export function collectRuntimeTimelinePayload(params: {
     const duration = readTimelineDurationSeconds(timelineRegistry[compositionId]);
     return duration != null && duration > 0 ? duration : null;
   };
+  const ownTimelineLength = (compositionId: string): number | null => {
+    try {
+      const length = timelineRegistry[compositionId]?.duration?.();
+      return typeof length === "number" && Number.isFinite(length) ? length : null;
+    } catch (err) {
+      swallow("runtime.timeline.ownLength", err);
+      return null;
+    }
+  };
   const resolveMediaWindowEndSeconds = (): number | null => {
     const mediaNodes = Array.from(
       document.querySelectorAll("video[data-start], audio[data-start]"),
@@ -345,7 +363,8 @@ export function collectRuntimeTimelinePayload(params: {
   const mediaWindowDuration =
     mediaWindowEnd != null ? Math.max(0, mediaWindowEnd - Math.max(0, rootCompositionStart)) : null;
   const rootDurationFromTimeline = resolveTimelineDurationSeconds(rootCompositionId);
-  const rootDurationFromAttr = parseElementDurationAttr(root ?? document.body);
+  const rootDurationNode = root ?? document.body ?? document.documentElement;
+  const rootDurationFromAttr = rootDurationNode ? parseElementDurationAttr(rootDurationNode) : null;
   const compositionWindowEnd = maxDefinedNumber(
     ...compositionNodes
       .filter((node) => node !== root)
@@ -430,11 +449,10 @@ export function collectRuntimeTimelinePayload(params: {
   // as clips — they have no declared timing so the timeline can't show their
   // actual visibility window. They can still appear as scenes via the separate
   // scene collection below.
-  const CLIP_NODES = "[data-start], [data-track-index], [data-composition-id], video, audio, img";
   const nodes = Array.from(document.querySelectorAll(CLIP_NODES));
   let maxEnd = 0;
   const clipOf = (node: Element, i: number): RuntimeTimelineClip | null => {
-    if (node === root) return null;
+    if (node === root || isMountedCompositionRoot(node)) return null;
     if (["SCRIPT", "STYLE", "LINK", "META", "TEMPLATE", "NOSCRIPT"].includes(node.tagName))
       return null;
     const compositionContext = resolveNearestCompositionContext(node, root);
@@ -508,6 +526,7 @@ export function collectRuntimeTimelinePayload(params: {
       timelinePriority: parseNum(node.getAttribute("data-timeline-priority")),
       text: readSentTextLayer(node),
       transitionLabel: transitionLabels.get(node) ?? null,
+      timelineDuration: isNestedHost ? ownTimelineLength(nodeCompositionId) : null,
     };
   };
   const addClip = (clip: RuntimeTimelineClip) => {
@@ -640,6 +659,7 @@ export function collectRuntimeTimelinePayload(params: {
             timelinePriority: parseNum(el.getAttribute("data-timeline-priority")),
             text: readSentTextLayer(el),
             transitionLabel: transitionLabels.get(el) ?? null,
+            timelineDuration: null,
           });
           gsapClipIds.add(el.id);
         }
@@ -699,6 +719,7 @@ export function collectRuntimeTimelinePayload(params: {
         timelinePriority: parseNum(el.getAttribute("data-timeline-priority")),
         text: readSentTextLayer(el),
         transitionLabel: transitionLabels.get(el) ?? null,
+        timelineDuration: null,
       });
       gsapClipIds.add(el.id);
     }

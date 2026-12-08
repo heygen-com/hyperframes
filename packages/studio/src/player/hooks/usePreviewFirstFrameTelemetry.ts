@@ -4,7 +4,7 @@ import { readTimelineDurationFromDocument } from "../lib/timelineElementHelpers"
 import type { PreviewIframeSlot } from "./useTimelineSyncCallbacks";
 import { trackPreviewFirstFrame } from "../../telemetry/events";
 import { getBrowserSystemMeta } from "../../telemetry/system";
-import { previewDocumentCopy, previewFrameOpaque } from "../lib/previewChannel";
+import { previewFrameOpaque, readPreviewDocumentCopy } from "../lib/previewChannel";
 
 export function readPreviewComplexity(doc: Document | null | undefined): {
   clip_count: number;
@@ -47,7 +47,7 @@ export function usePreviewFirstFrameTelemetry(previewSlots: PreviewIframeSlot[])
           ...readPreviewComplexity(doc),
           studio_version: getBrowserSystemMeta().studio_version,
         });
-      if (previewFrameOpaque(iframe)) void previewDocumentCopy(iframe).then(report);
+      if (previewFrameOpaque(iframe)) void readPreviewDocumentCopy(iframe, report);
       else report(iframe.contentDocument);
     },
     [],

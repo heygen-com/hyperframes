@@ -31,6 +31,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
+  type CacheLease,
   type CaptureVideoMetadataHint,
   type EngineConfig,
   type ExtractionResult,
@@ -110,6 +111,7 @@ export interface ExtractVideosStageInput {
   urlByAbsentLocalPath?: ReadonlyMap<string, string>;
   audioDownloadDir?: string;
   onProgress?: ProgressCallback;
+  cacheLease?: CacheLease;
 }
 
 export interface ExtractVideosStageResult {
@@ -437,6 +439,7 @@ export async function runExtractVideosStage(
     urlByAbsentLocalPath,
     audioDownloadDir,
     skipFrameExtractionIds = [],
+    cacheLease,
   } = input;
 
   const stage2Start = Date.now();
@@ -588,6 +591,7 @@ export async function runExtractVideosStage(
         contentKeyedDirs: [join(compiledDir, REMOTE_MEDIA_SUBDIR)],
         urlByAbsentLocalPath,
         assetRoots,
+        cacheLease,
         onProgress: ({ planned = 0, done = 0 }) => {
           framesPlanned += planned;
           framesDone += done;

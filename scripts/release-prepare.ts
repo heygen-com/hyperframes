@@ -13,6 +13,7 @@ import {
   type InlineValueOption,
 } from "./cli-options.ts";
 import {
+  isPrerelease,
   missingChangelogArtifacts,
   releaseRequiresChangelog,
   unreviewedChangelogArtifacts,
@@ -58,6 +59,16 @@ const INLINE_VALUE_OPTIONS = [
 
 function main() {
   const options = parsePrepareOptions(process.argv.slice(2));
+
+  const inProgress = isPrerelease(options.version)
+    ? undefined
+    : findReleaseInProgress(options.version);
+  if (inProgress) {
+    fail(
+      `v${options.version} is already being released: ${inProgress}.\n` +
+        "Finish or close that release before preparing this version again.",
+    );
+  }
 
   if (!releaseRequiresChangelog(options)) {
     runSetVersion(options);
@@ -130,6 +141,37 @@ function finalizeOptions(parsed: MutablePrepareOptions): PrepareOptions {
     skipTag: parsed.skipTag,
     skipChangelogCheck: parsed.skipChangelogCheck,
   };
+}
+
+/** A stable release publishes only from a release/v<version> PR in this repo,
+ * so that branch on origin is a release already under way. */
+export function findReleaseInProgress(
+  version: string,
+  cwd: string = ROOT,
+  findOpenPr: (branch: string) => string | undefined = openPrUrl,
+): string | undefined {
+  const branch = `release/v${version}`;
+  const heads = execFileSync("git", ["ls-remote", "--heads", "origin", `refs/heads/${branch}`], {
+    cwd,
+    encoding: "utf-8",
+  });
+  if (!heads.trim()) return undefined;
+  const pr = findOpenPr(branch);
+  return pr ? `${branch} already has an open PR: ${pr}` : `origin already has ${branch}`;
+}
+
+function openPrUrl(branch: string): string | undefined {
+  try {
+    const url = execFileSync(
+      "gh",
+      ["pr", "list", "--head", branch, "--state", "open", "--json", "url", "--jq", ".[0].url"],
+      { cwd: ROOT, encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] },
+    );
+    return url.trim() || undefined;
+  } catch {
+    // Without gh the release still stops on the branch; only the PR link is missing.
+    return undefined;
+  }
 }
 
 export function resolveStableReleaseAction(state: {

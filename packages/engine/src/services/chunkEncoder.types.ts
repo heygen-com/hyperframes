@@ -1,5 +1,6 @@
 import type { HdrTransfer } from "../utils/hdr.js";
 import type { Fps } from "@hyperframes/core";
+import type { VideoEncoderSettings } from "./videoEncoderSettings.js";
 
 export interface EncoderOptions {
   /** Frame rate as an exact rational; see `Fps` in @hyperframes/core. */
@@ -45,6 +46,7 @@ export interface EncoderOptions {
    * concat-copy boundaries land on independently-decodable frames.
    */
   gopSize?: number;
+  sceneCutKeyframes?: boolean;
 }
 
 export interface EncodeResult {
@@ -56,6 +58,7 @@ export interface EncodeResult {
   error?: string;
   /** Stable machine-readable cause for failures safe to retry on a fresh host. */
   failureReason?: "external_interruption";
+  encoder?: VideoEncoderSettings;
 }
 
 export interface MuxResult {

@@ -3,8 +3,10 @@
 // a sealed frame on itself through the editing port.
 import { applyAuthoredInlineOpacity, readStampedAuthoredOpacity } from "../../colorGrading";
 import { recordLiveSet, swapWaiting } from "./softReload";
-import { drawDrafts } from "../editingDraft";
+import { drawDrafts, rebaseDrawnPosition } from "../editingDraft";
 import { markRestingScenesForRedraw } from "../sceneRest";
+import { redrawGsapTimelineAt } from "../adapters/gsap";
+import type { RuntimeTimelineLike } from "../types";
 import { parseDraftEnd, type EditingDraftEnd } from "../editingDraftEnd";
 
 export interface SetPatchProps {
@@ -200,6 +202,7 @@ export function applyGlobalSet(
   const numeric = finiteNumericProps(props);
   if (typeof target.gsap?.set !== "function" || !el || !numeric) return null;
   target.gsap.set(el, numeric);
+  rebaseDrawnPosition(el, numeric);
   recordLiveSet(el, numeric);
   return el;
 }
@@ -342,6 +345,15 @@ const renderedOnceReached = (tween: PatchableTween): boolean => {
   const reached = typeof now === "number" && now >= (tween.startTime?.() ?? 0);
   return !reached || Boolean((tween as GsapInitFlag)._initted);
 };
+
+function drawWhatTheSeekLeft(tweens: readonly PatchableTween[]): void {
+  for (const tween of tweens) {
+    const parent = tween.parent as RuntimeTimelineLike | undefined;
+    const time = parent?.totalTime?.();
+    if (parent && typeof time === "number" && !renderedOnceReached(tween))
+      redrawGsapTimelineAt(parent, time);
+  }
+}
 
 function timelinesAbove(tween: PatchableTween): object[] {
   const chain: object[] = [];
@@ -507,6 +519,7 @@ export function patchTweens({ patches, seek, endsDrafts }: PatchTweensParams): {
     const defer = !(seek && index === renderAt);
     return !patchTween(target, selector, change, undefined, defer, patchedTweens);
   });
+  if (seek) drawWhatTheSeekLeft(patchedTweens);
   const shown = !seek || patchedTweens.every(renderedOnceReached);
   const patched = missed === undefined && shown;
   if (patched && endsDrafts) drawDrafts(endsDrafts);
