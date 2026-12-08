@@ -32,7 +32,7 @@ const needsOf = (effect: Effect): string[] =>
   listOf(objectOf(effect.meta.footage).needs).map(String);
 
 /** The template's own words and where each is kept, for a fit to set. */
-function ownTexts(template: string): string {
+function ownTexts(template: string, madeNew: boolean): string {
   const found = sampleTexts(defaultsOf(template));
   const inPage = pageTexts(template)
     .map((one) => one.text.replace(/\s+/g, " ").trim())
@@ -42,7 +42,7 @@ function ownTexts(template: string): string {
   ].filter((name) => !/^(?:clip|matte|avatar|effect-avatar)\./i.test(name));
   if (!found.length && !inPage.length && !pictures.length) return "";
   return [
-    `Everything below is the template's sample, about someone else. None of it may reach the viewer: each word is replaced with this clip's words or emptied, each picture made new through "pictures" or removed.`,
+    `Everything below is the template's sample, about someone else. None of it may reach the viewer: each word is replaced with this clip's words or emptied, ${madeNew ? 'each picture made new through "pictures" or removed' : "each picture replaced with one that fits what is said (a simple inline SVG drawn for it) or removed"}.`,
     found.length
       ? `Its words in params (set every one to this clip's words, or "" where it shows none):\n${found
           .slice(0, 40)
@@ -137,10 +137,10 @@ export function picturesSaid(stills: string[] | null, from: number, look: boolea
     : `The picture is this effect in its own reference film: ${LOOK_SAID}`;
 }
 
-/** Per effect, the facts its fit is given on its first ask, and the picture of its three stills (null when none was made). */
-/** The template pictures a fit may have made new: a kit component's, never a library effect's. */
 const madeAnew = async (work: Work, p: Placed): Promise<string[]> =>
   work.state?.library && kitOf(work.state.library) ? templatePictures(p.effect.folder) : [];
+
+/** Per effect, the facts its fit is given on its first ask, and the picture of its three stills (null when none was made). */
 
 const picturesLine = (files: string[]) =>
   `The template's own pictures (${files.join(", ")}) show the original creator's things. For each one that shows a thing, a place, a person or an action, add "pictures": {"<file>": "<what it shows for this line, one sentence>"} to your answer beside "params": a new one is made from this clip's frame (this speaker, this room, or the thing or action said) and put in that file. A picture that only decorates (a texture, grain, paper, a light leak) is left out. If the effect needs a real product screenshot, a logo, an app screen, a website or a screen recording, skip it: those are never made up.`;
@@ -189,7 +189,7 @@ export async function fitBookOf(
       hands && handsSaid(hands, p),
       WITHOUT[p.effect.id],
       light,
-      ownTexts(p.effect.template),
+      ownTexts(p.effect.template, own.length > 0),
       own.length ? picturesLine(own) : null,
       occluderLine(p.effect),
       handbook(p.effect).replace(NOT_READ, ""),

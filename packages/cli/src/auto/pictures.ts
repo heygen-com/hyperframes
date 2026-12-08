@@ -2,6 +2,7 @@
 // what it shows}); each is generated on HeyGen from a frame of this clip, so it shows this speaker's world, cut to the
 // template file's size and laid over that file when the effect is written. Real things (a product's screenshot, a
 // logo, an app screen) are never generated: an effect that needs one is skipped by the fit.
+import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { extname, join, normalize, relative } from "node:path";
 import { clipReadArgs, exec, pictureInput } from "./clip.js";
@@ -87,7 +88,15 @@ async function madeOne(
   const still = `${base}.png`;
   const target = join(at, file);
   const asked = `${base}.said`;
-  if ((await readFile(asked, "utf8").catch(() => null)) === said) return;
+  const key = JSON.stringify({
+    said,
+    effect: p.effect.id,
+    size: [w, h],
+    frame: createHash("sha256")
+      .update(await readFile(frame))
+      .digest("hex"),
+  });
+  if ((await readFile(asked, "utf8").catch(() => null)) === key) return;
   await mkdir(join(at, "gen"), { recursive: true });
   const prompt = `${said}. The same person, look and room as the reference frame; a real photo, no text or logos in it.`;
   await generate(project, [
@@ -119,7 +128,7 @@ async function madeOne(
       target,
     ]);
   } else await exec("ffmpeg", ["-y", ...pictureInput(still), "-vf", fit, "-frames:v", "1", target]);
-  await writeFile(asked, said);
+  await writeFile(asked, key);
 }
 
 /** Every picture the fit asked for, made at once; throws when one cannot be, so the effect is skipped rather than shown

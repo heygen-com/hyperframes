@@ -199,11 +199,11 @@ const markupOf = (nodes: ChildNode[]) =>
 const COMMENT = 8;
 const isElement = (node: ChildNode): node is Element => node.nodeType === 1;
 
+const inScript = (value: unknown): string => JSON.stringify(value).replace(/</g, "\\u003c");
+
 /** A composed effect page as a composition the video's own page mounts: its id its own, its files found from the
  * project's folder, its values its own, nothing set on the page's document. Null when the page is not the templates'
  * shape. `names` are what lies in the effect's folder: files, and folders with a slash. */
-const inScript = (value: unknown): string => JSON.stringify(value).replace(/</g, "\\u003c");
-
 const SVG_NAMED = [
   "filter",
   "lineargradient",
