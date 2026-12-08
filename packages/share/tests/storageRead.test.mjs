@@ -1,5 +1,15 @@
 import assert from "node:assert/strict";
-import { link, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import fs, {
+  link,
+  mkdir,
+  mkdtemp,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -63,3 +73,46 @@ test("a review record with a second hard link is unreadable", async (t) => {
   await link(file, join(metadata, "second-name"));
   await assert.rejects(readJsonRecord(file), SharingStateError);
 });
+
+for (const timing of ["before open", "after open", "every time"]) {
+  test(`review state handles atomic replacement ${timing}`, async (t) => {
+    const { metadata } = await project(t);
+    await mkdir(metadata);
+    const file = join(await realpath(metadata), "review.json");
+    await writeFile(file, '{"generation":0}');
+    const originalOpen = fs.open;
+    let saves = 0;
+    let reads = 0;
+    const save = async () => {
+      const next = join(metadata, "next.json");
+      await writeFile(next, JSON.stringify({ generation: ++saves }));
+      await rename(next, file);
+    };
+    t.mock.method(fs, "open", async (name, flags) => {
+      if (name === file && timing === "before open" && !saves) await save();
+      const handle = await originalOpen(name, flags);
+      if (name === file) {
+        if (timing === "every time" || (timing === "after open" && !saves)) await save();
+        const read = handle.readFile.bind(handle);
+        handle.readFile = (...args) => {
+          reads++;
+          return read(...args);
+        };
+      }
+      return handle;
+    });
+    syncBuiltinESMExports();
+    t.after(() => {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    });
+    if (timing === "every time") {
+      await assert.rejects(readJsonRecord(file), SharingStateError);
+      assert.equal(saves, 3);
+      assert.equal(reads, 0);
+    } else {
+      assert.deepEqual(await readJsonRecord(file), { generation: 1 });
+      assert.equal(reads, 1);
+    }
+  });
+}

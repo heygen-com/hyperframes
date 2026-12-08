@@ -97,6 +97,9 @@ const sameEntry = (a, b) => a.dev === b.dev && a.ino === b.ino;
 /** @param {import("node:fs").BigIntStats} info */
 const isStateFile = (info) => info.isFile() && info.nlink === 1n;
 
+const STATE_READ_FLAGS =
+  constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+
 /** @param {string} path */
 async function readStateText(path) {
   const folder = dirname(resolve(path));
@@ -126,24 +129,33 @@ async function readStateText(path) {
     await checkDirectory();
     return null;
   }
-  return readStateFile(file, named, checkDirectory);
+  return readCurrentStateFile(file, named, checkDirectory);
+}
+
+/** @param {string} file @param {import("node:fs").BigIntStats} first @param {() => Promise<void>} checkDirectory */
+async function readCurrentStateFile(file, first, checkDirectory) {
+  let named = first;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt > 0) named = await lstat(file, { bigint: true });
+    const text = await readStateFile(file, named, checkDirectory);
+    if (text !== undefined) return text;
+  }
+  throw new Error("The metadata file kept changing.");
 }
 
 /** @param {string} file @param {import("node:fs").BigIntStats} named @param {() => Promise<void>} checkDirectory */
 async function readStateFile(file, named, checkDirectory) {
   if (!isStateFile(named)) throw new Error("Expected a regular metadata file.");
-  const handle = await open(
-    file,
-    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
-  );
+  const handle = await open(file, STATE_READ_FLAGS);
   try {
     const opened = await handle.stat({ bigint: true });
-    if (!isStateFile(opened) || !sameEntry(named, opened))
-      throw new Error("The metadata file changed.");
+    if (!opened.isFile() || opened.nlink > 1n) throw new Error("Expected a regular metadata file.");
     await checkDirectory();
     const current = await lstat(file, { bigint: true });
-    if (!isStateFile(current) || !sameEntry(opened, current))
-      throw new Error("The metadata file changed.");
+    if (!isStateFile(current)) throw new Error("Expected a regular metadata file.");
+    // An atomic save can unlink the opened record and put a new regular file in its place.
+    if (opened.nlink === 0n || !sameEntry(named, opened) || !sameEntry(opened, current))
+      return undefined;
     return await handle.readFile("utf8");
   } finally {
     await handle.close();
