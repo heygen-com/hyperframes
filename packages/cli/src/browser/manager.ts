@@ -488,6 +488,28 @@ export async function findBrowser(): Promise<BrowserResult | undefined> {
   return fromSystem;
 }
 
+function refuseMissingConfiguredBrowser(): void {
+  const configured = browserPathFromEnv();
+  if (configured && !existsSync(configured.path)) {
+    throw new Error(
+      `${configured.name} is set to ${configured.path}, which does not exist. Fix the path or unset it.`,
+    );
+  }
+}
+
+/**
+ * The browser `hyperframes render` would launch, found without downloading: the configured path, then our pinned
+ * cache (on Linux ARM64, system Chromium). Undefined means render downloads chrome-headless-shell first.
+ */
+export async function findRenderBrowser(): Promise<BrowserResult | undefined> {
+  refuseMissingConfiguredBrowser();
+  const fromEnv = findFromEnv();
+  if (fromEnv) return fromEnv;
+  const fromCache = await findFromHyperframesCache();
+  if (fromCache.result) return fromCache.result;
+  return isLinuxArm() ? findSystemBrowser() : undefined;
+}
+
 /**
  * On Linux ARM64, attempt to auto-install system Chromium if not found.
  * This makes `hyperframes render` work out-of-the-box on DGX Spark / GB10 / Jetson.
@@ -580,12 +602,7 @@ export async function ensureBrowser(options?: EnsureBrowserOptions): Promise<Bro
 async function ensureBrowserInCurrentProcess(
   options?: EnsureBrowserOptions,
 ): Promise<BrowserResult> {
-  const configured = browserPathFromEnv();
-  if (configured && !existsSync(configured.path)) {
-    throw new Error(
-      `${configured.name} is set to ${configured.path}, which does not exist. Fix the path or unset it.`,
-    );
-  }
+  refuseMissingConfiguredBrowser();
   const fromEnv = findFromEnv();
   if (fromEnv) return fromEnv;
 

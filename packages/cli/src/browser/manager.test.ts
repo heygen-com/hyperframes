@@ -1450,6 +1450,64 @@ describe("findBrowser — cache resolution", () => {
     );
   });
 
+  it("findRenderBrowser names a configured browser path that does not exist, as render does", async () => {
+    installFsMocks({ existing: new Set([SYSTEM_CHROME, HF_CACHE, HF_BINARY]) });
+    installPuppeteerBrowsersMock({
+      installedInHfCache: [
+        { browser: "chrome-headless-shell", executablePath: HF_BINARY, buildId: CHROME_VERSION },
+      ],
+    });
+    process.env["HYPERFRAMES_BROWSER_PATH"] = "/opt/typo/chrome";
+
+    const { findRenderBrowser } = await import("./manager.js");
+
+    await expect(findRenderBrowser()).rejects.toThrow(
+      "HYPERFRAMES_BROWSER_PATH is set to /opt/typo/chrome, which does not exist",
+    );
+  });
+
+  it("findRenderBrowser skips system Chrome and the puppeteer cache, which render never launches", async () => {
+    installFsMocks({
+      existing: new Set([SYSTEM_CHROME, PUPPETEER_CACHE, PUPPETEER_BINARY]),
+      dirs: { [PUPPETEER_CACHE]: [`linux-${CHROME_VERSION}`] },
+    });
+    installPuppeteerBrowsersMock();
+
+    const { findRenderBrowser } = await import("./manager.js");
+
+    await expect(findRenderBrowser()).resolves.toBeUndefined();
+  });
+
+  it("findRenderBrowser returns our pinned build when it is cached", async () => {
+    installFsMocks({ existing: new Set([SYSTEM_CHROME, HF_CACHE, HF_BINARY]) });
+    installPuppeteerBrowsersMock({
+      installedInHfCache: [
+        { browser: "chrome-headless-shell", executablePath: HF_BINARY, buildId: CHROME_VERSION },
+      ],
+    });
+
+    const { findRenderBrowser } = await import("./manager.js");
+
+    await expect(findRenderBrowser()).resolves.toEqual({
+      executablePath: HF_BINARY,
+      source: "cache",
+    });
+  });
+
+  it("findRenderBrowser takes system Chromium on Linux ARM64, where render installs no shell", async () => {
+    Object.defineProperty(process, "arch", { value: "arm64", configurable: true });
+    installFsMocks({ existing: new Set([SYSTEM_CHROME]) });
+    installPuppeteerBrowsersMock();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const { findRenderBrowser } = await import("./manager.js");
+
+    await expect(findRenderBrowser()).resolves.toEqual({
+      executablePath: SYSTEM_CHROME,
+      source: "system",
+    });
+  });
+
   it("retryOnStall gives up after one 75 s stall when attempts is 1, and retries to ~195 s when 3", async () => {
     vi.useFakeTimers();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
