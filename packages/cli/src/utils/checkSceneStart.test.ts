@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  SCENE_START_WINDOW_MS,
   SLOW_SCENE_START_MS,
   slowSceneStartMessage,
   slowSceneStarts,
@@ -32,6 +33,7 @@ const page = (over: Partial<PageSceneStarts>): PageSceneStarts => ({
   scripts: [],
   scenes,
   renderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M4 Pro)",
+  usesWebgl: true,
   ...over,
 });
 
@@ -97,6 +99,16 @@ describe("slowSceneStarts", () => {
     expect(slow.map((s) => s.scene.id)).toEqual(["tower"]);
   });
 
+  it("counts only what starts within the window after the seek, not drawing the check asks for later", () => {
+    const slow = slowSceneStarts([
+      page({
+        seeks: [{ time: 4, at: 0 }],
+        scripts: [own(100, 200), own(SCENE_START_WINDOW_MS + 500, 5000)],
+      }),
+    ]);
+    expect(slow).toEqual([]);
+  });
+
   it("reports a scene once, at its worst page", () => {
     const slow = slowSceneStarts([
       page({ seeks: [{ time: 4, at: 0 }], scripts: [own(10, 400)] }),
@@ -118,18 +130,21 @@ describe("slowSceneStarts", () => {
     expect(slow?.heaviest).toBe("its hf-seek listener (buildScene)");
   });
 
-  it("says when the reading came from software graphics", () => {
+  it("gives no reading for a WebGL composition when the check draws WebGL in software", () => {
+    const software = "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)))";
+    const read = { seeks: [{ time: 4, at: 0 }], scripts: [own(10, 2200)] };
+    expect(slowSceneStarts([page({ ...read, renderer: software, usesWebgl: true })])).toEqual([]);
+    expect(slowSceneStarts([page({ ...read, renderer: software, usesWebgl: false })])).toHaveLength(
+      1,
+    );
+  });
+
+  it("words the warning with the scene, the time and the script", () => {
     const [slow] = slowSceneStarts([
-      page({
-        renderer: "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)))",
-        seeks: [{ time: 4, at: 0 }],
-        scripts: [own(10, 2200)],
-      }),
+      page({ seeks: [{ time: 4, at: 0 }], scripts: [own(10, 2200)] }),
     ]);
-    expect(slow?.softwareGraphics).toBe(true);
     expect(slowSceneStartMessage(slow!).message).toBe(
-      'Scene "tower" blocks the page for 2.2 s when it starts, mostly in engine.js (boot), so the preview ' +
-        "freezes there. Measured with software graphics, so it may be slower here than on a real GPU.",
+      'Scene "tower" blocks the page for 2.2 s when it starts, mostly in engine.js (boot), so the preview freezes there.',
     );
   });
 });

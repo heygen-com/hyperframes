@@ -1267,7 +1267,10 @@ export function createPageDriver(
       const read = () =>
         page.evaluate(
           () =>
-            Reflect.get(window, "__hfSceneStarts") as Pick<PageSceneStarts, "seeks" | "scripts">,
+            Reflect.get(window, "__hfSceneStarts") as Pick<
+              PageSceneStarts,
+              "seeks" | "scripts" | "usesWebgl"
+            >,
         );
       const scenes = await page.evaluate(sceneWindowsInPage);
       if (visitUnseen)

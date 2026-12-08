@@ -3,10 +3,11 @@
  * that scene's start: 300 ms is about the longest a viewer waits on a frozen picture before it reads as stuck.
  */
 export const SLOW_SCENE_START_MS = 300;
+/** How long after a scene's first seek its scripts count as its start; later work is drawing the check asked for. */
+export const SCENE_START_WINDOW_MS = 2000;
 export const LONG_FRAME_BUFFER = 4000;
 const SOFTWARE_GRAPHICS = /swiftshader|llvmpipe|softpipe|software/i;
 
-/** A script that ran in a long animation frame, in the page's own clock. */
 export interface FrameScript {
   url: string;
   invoker: string;
@@ -14,7 +15,6 @@ export interface FrameScript {
   start: number;
   ms: number;
 }
-/** A seek the runtime announced (`hf-seek`), in the page's own clock. */
 export interface PageSeek {
   time: number;
   at: number;
@@ -30,12 +30,13 @@ export interface PageSceneStarts {
   scripts: FrameScript[];
   scenes: SceneWindow[];
   renderer: string;
+  /** The composition asked for a WebGL context: its scene starts then depend on the GPU. */
+  usesWebgl: boolean;
 }
 export interface SlowSceneStart {
   scene: SceneWindow;
   ownMs: number;
   heaviest: string;
-  softwareGraphics: boolean;
 }
 
 /** In the page, before it loads: every seek the runtime announces, and every script of every long animation frame. */
@@ -49,7 +50,13 @@ export function bufferLongFramesInPage(max: number): void {
   };
   const seeks: PageSeek[] = [];
   const scripts: FrameScript[] = [];
-  Object.assign(window, { __hfSceneStarts: { seeks, scripts } });
+  const read = { seeks, scripts, usesWebgl: false };
+  Object.assign(window, { __hfSceneStarts: read });
+  const getContext = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, ...args: unknown[]) {
+    if (/webgl/i.test(String(args[0]))) read.usesWebgl = true;
+    return Reflect.apply(getContext, this, args) as ReturnType<typeof getContext>;
+  } as typeof getContext;
   // Added before any composition script, so it runs first and a seek is logged before the work it starts.
   window.addEventListener("hf-seek", (event) => {
     const time = Number((event as CustomEvent<{ time?: unknown }>).detail?.time);
@@ -86,7 +93,6 @@ export function sceneWindowsInPage(): SceneWindow[] {
   );
 }
 
-/** In the page: what draws its WebGL, so a reading on software graphics says so. */
 export function rendererInPage(): string {
   try {
     const gl = document.createElement("canvas").getContext("webgl");
@@ -139,14 +145,13 @@ export function unvisitedSceneStarts(scenes: SceneWindow[], seeks: PageSeek[]): 
     .sort((a, b) => a - b);
 }
 
-/** The last seek at or before `at`, by the page clock; -1 when the script ran before any seek. */
 function seekBefore(seeks: PageSeek[], at: number): number {
   let index = seeks.length - 1;
   while (index >= 0 && (seeks[index]?.at ?? Infinity) > at) index -= 1;
   return index;
 }
 
-/** On one page: each scene a seek first entered, and its own scripts' time, by script, until the next seek. */
+/** On one page: each scene a seek first entered, and its own scripts' time, by script, in its start window. */
 function sceneStartCosts(
   page: PageSceneStarts,
 ): Array<{ scene: SceneWindow; tally: Map<string, number> }> {
@@ -154,11 +159,12 @@ function sceneStartCosts(
   const entered = new Set<string>();
   const costs = seeks.map((seek) => ({
     scene: enteredScene(page.scenes, entered, seek.time),
+    until: seek.at + SCENE_START_WINDOW_MS,
     tally: new Map<string, number>(),
   }));
   for (const script of page.scripts) {
     const cost = costs[seekBefore(seeks, script.start)];
-    if (!cost?.scene || !isOwnScript(script, page.pageUrl)) continue;
+    if (!cost?.scene || script.start >= cost.until || !isOwnScript(script, page.pageUrl)) continue;
     const label = scriptLabel(script, page.pageUrl);
     cost.tally.set(label, (cost.tally.get(label) ?? 0) + script.ms);
   }
@@ -166,18 +172,19 @@ function sceneStartCosts(
 }
 
 /**
- * Each scene's first seek on each page, and what the composition's own scripts cost until the next seek. A scene
- * past {@link SLOW_SCENE_START_MS} on any page is slow to start; its heaviest script names the work.
+ * Each scene's first seek on each page, and what the composition's own scripts cost in its start window. A scene
+ * past {@link SLOW_SCENE_START_MS} on any page is slow to start; its heaviest script names the work. A WebGL
+ * composition read on software graphics says nothing: there most scenes look slow that a real GPU starts at once.
  */
 export function slowSceneStarts(pages: PageSceneStarts[]): SlowSceneStart[] {
   const worst = new Map<string, SlowSceneStart>();
   for (const page of pages) {
+    if (page.usesWebgl && SOFTWARE_GRAPHICS.test(page.renderer)) continue;
     for (const { scene, tally } of sceneStartCosts(page)) {
       const ownMs = [...tally.values()].reduce((sum, ms) => sum + ms, 0);
       if (ownMs <= SLOW_SCENE_START_MS || ownMs <= (worst.get(scene.id)?.ownMs ?? 0)) continue;
       const heaviest = [...tally].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "";
-      const softwareGraphics = SOFTWARE_GRAPHICS.test(page.renderer);
-      worst.set(scene.id, { scene, ownMs, heaviest, softwareGraphics });
+      worst.set(scene.id, { scene, ownMs, heaviest });
     }
   }
   return [...worst.values()].sort((a, b) => a.scene.start - b.scene.start);
@@ -185,11 +192,8 @@ export function slowSceneStarts(pages: PageSceneStarts[]): SlowSceneStart[] {
 
 export function slowSceneStartMessage(slow: SlowSceneStart): { message: string; fixHint: string } {
   const seconds = (slow.ownMs / 1000).toFixed(1);
-  const software = slow.softwareGraphics
-    ? " Measured with software graphics, so it may be slower here than on a real GPU."
-    : "";
   return {
-    message: `Scene "${slow.scene.id}" blocks the page for ${seconds} s when it starts, mostly in ${slow.heaviest}, so the preview freezes there.${software}`,
+    message: `Scene "${slow.scene.id}" blocks the page for ${seconds} s when it starts, mostly in ${slow.heaviest}, so the preview freezes there.`,
     fixHint:
       "Do heavy setup (3D scenes, shader compiles, textures, simulations) once at load, register it with window.__hf.buildReady, and reuse it when the scene starts.",
   };
