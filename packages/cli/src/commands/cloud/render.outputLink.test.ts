@@ -1,11 +1,14 @@
 import { runCommand } from "citty";
 import { once } from "node:events";
 import {
+  closeSync,
+  constants,
   existsSync,
-  lstatSync,
+  fstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  openSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -126,8 +129,14 @@ describe.skipIf(process.platform === "win32")("cloud render with a link at the o
         if (target === "existing") expect(readFileSync(victim, "utf8")).toBe("keep me");
         else expect(existsSync(victim)).toBe(false);
         expect(readdirSync(outside)).toEqual(target === "existing" ? ["victim"] : []);
-        expect(lstatSync(output).isSymbolicLink()).toBe(false);
-        expect(readFileSync(output, "utf8")).toBe("rendered-video");
+        // O_NOFOLLOW fails on a link, so the checks and the read all see the same regular file.
+        const fd = openSync(output, constants.O_RDONLY | constants.O_NOFOLLOW);
+        try {
+          expect(fstatSync(fd).isFile()).toBe(true);
+          expect(readFileSync(fd, "utf8")).toBe("rendered-video");
+        } finally {
+          closeSync(fd);
+        }
       });
     }
   }
