@@ -13,7 +13,7 @@ import {
   VIDEO_EXTS,
 } from "./mediaExtensions.js";
 import { realFilePath } from "./safePath.js";
-import { realFilePathOff } from "./projectDisk.js";
+import { isPrivateProjectFileOff, realFilePathOff } from "./projectDisk.js";
 import { isWithinProjectRoot } from "@hyperframes/parsers/asset-resolution";
 import type { StudioApiAdapter } from "../types.js";
 
@@ -324,4 +324,23 @@ export async function servesProjectPath(
   if (real === "unresolvable" || (await outsideLinkRefusalOff(projectDir, path, real)))
     return false;
   return (await adapter.outsideAssetsAllowed?.(projectDir)) ?? true;
+}
+
+export async function servesProjectMedia(
+  adapter: Pick<StudioApiAdapter, "outsideAssetsAllowed">,
+  projectDir: string,
+  path: string,
+): Promise<boolean> {
+  return (
+    (await servesProjectPath(adapter, projectDir, path)) &&
+    !(await isPrivateProjectFileOff(projectDir, path))
+  );
+}
+
+export async function readsProjectMediaOff(projectDir: string, path: string): Promise<boolean> {
+  if (!isWithinProjectRoot(projectDir, path) || (await isPrivateProjectFileOff(projectDir, path)))
+    return false;
+  const real = await linkedOutsideOff(projectDir, path).catch(() => "unresolvable" as const);
+  if (real === null) return true;
+  return real !== "unresolvable" && !(await outsideLinkRefusalOff(projectDir, path, real));
 }

@@ -9,7 +9,7 @@ import { probeAudioTrack } from "../helpers/mediaMetadata.js";
 import { mediaInputArgs } from "../helpers/mediaExtensions.js";
 import { inAudioDecodeSlot } from "../helpers/audioDecodes.js";
 import { requestSubPath } from "../helpers/requestSubPath.js";
-import { servesProjectPath } from "../helpers/outsideFile.js";
+import { servesProjectMedia } from "../helpers/outsideFile.js";
 
 const RATES = new Set([48_000, 24_000]);
 
@@ -21,7 +21,7 @@ async function projectFile(
 ): Promise<string | null> {
   if (sub === null) return null;
   const path = resolve(dir, sub);
-  if (!(await servesProjectPath(adapter, dir, path))) return null;
+  if (!(await servesProjectMedia(adapter, dir, path))) return null;
   return (await stat(path).catch(() => null)) ? path : null;
 }
 

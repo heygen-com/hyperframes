@@ -7,6 +7,7 @@ import {
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -907,5 +908,28 @@ describe("HDR video previews through the SDR tone-mapped copy", () => {
     expect(facts?.browserHostile).toBe(false);
     expect(warn).toHaveBeenCalledOnce();
     expect(warn.mock.calls[0]![0]).toContain("libzimg");
+  });
+
+  // fails without the fix: a private video named in a composition was probed, and its facts were written into the page.
+  it("probes no private video a composition names, directly or through a link", async () => {
+    const project = tmpProject();
+    mkdirSync(join(project, ".git"));
+    writeFileSync(join(project, ".git", "secret.mp4"), "private video");
+    symlinkSync(join(project, ".git", "secret.mp4"), join(project, "alias.mp4"));
+    writeFileSync(join(project, "cam.mp4"), "fake video bytes");
+    const hevc = { codecName: "hevc", size: [3840, 2160] as [number, number] };
+    const scan = await scanProjectMedia(
+      project,
+      [{ html: videoHtml(".git/secret.mp4", "alias.mp4", "cam.mp4") }],
+      {
+        runner: makeRunner({
+          [join(project, ".git", "secret.mp4")]: hevc,
+          [join(project, "alias.mp4")]: hevc,
+          [join(project, "cam.mp4")]: hevc,
+        }),
+      },
+    );
+    expect(Object.keys(scan.sourceFacts)).toEqual(["/cam.mp4"]);
+    expect(Object.keys(scan.codecMap)).toEqual(["/cam.mp4"]);
   });
 });
