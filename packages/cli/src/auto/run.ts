@@ -60,8 +60,8 @@ export type Event =
   | { type: "beat"; seconds: number };
 
 const BEAT_MS = 10_000;
-// A late ask costs only its own effects, the plan is waited for; a fit or a look sends a whole page, so waits longer.
-const ASK_WITHIN_MS = { fit: 90_000, look: 90_000, other: 50_000 } as const;
+// The service gives up on an ask at 110 s: waiting past that keeps an answer a slow model still gives.
+const ASK_WITHIN_MS = { fit: 120_000, look: 120_000, other: 120_000 } as const;
 
 export interface RunOptions {
   note?: string;

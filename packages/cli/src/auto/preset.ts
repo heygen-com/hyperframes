@@ -91,11 +91,46 @@ function rowFrom(given: JsonObject): PresetRow {
   };
 }
 
+/** A reversed pack's components by id, with their kind and what they show, from its catalog.json. */
+function packRows(folder: string): Map<string, JsonObject> {
+  const file = join(folder, "catalog.json");
+  if (!existsSync(file)) return new Map();
+  const groups = listOf(objectOf(JSON.parse(readFileSync(file, "utf8"))).groups).filter(isObject);
+  return new Map(
+    groups.flatMap((g) => listOf(g.components).filter(isObject)).map((c) => [String(c.id), c]),
+  );
+}
+
+/** A reversed pack names its effects by id and keeps their kinds in its catalog; a preset row says both. */
+function rowsOf(folder: string, effects: Json | undefined): JsonObject[] {
+  const listed = listOf(effects);
+  if (listed.every(isObject)) return listed as JsonObject[];
+  const rows = packRows(folder);
+  return listed.map((one) => {
+    const id = String(isObject(one) ? one.id : one);
+    const row = rows.get(id) ?? {};
+    const kind = row.kind === "caption" ? "caption" : row.kind === "cover" ? "cover" : "overlay";
+    return { id, kind, ...(typeof row.essence === "string" ? { shows: row.essence } : {}) };
+  });
+}
+
+// A reversed pack measures its pace as seconds between pictures; a talking head here takes a graphic every 3-5 s.
+const PACK_DEFAULTS = {
+  graphics: [12, 20] as [number, number],
+  alone: 5,
+  short: "xl",
+  sits: "chest",
+};
+const PLAIN_DEFAULTS = { graphics: [6, 12] as [number, number], alone: 8, short: "", sits: "" };
+
 /** The preset at `folder`, or null when there is none. */
 export function presetAt(folder: string): Preset | null {
   const file = join(folder, "preset.json");
   if (!existsSync(file)) return null;
   const given = objectOf(JSON.parse(readFileSync(file, "utf8")));
+  const own = listOf(given.effects).some((one) => typeof one === "string")
+    ? PACK_DEFAULTS
+    : PLAIN_DEFAULTS;
   const pace = objectOf(given.pace);
   const captions = objectOf(given.captions);
   return {
@@ -104,20 +139,20 @@ export function presetAt(folder: string): Preset | null {
     look: String(given.look ?? ""),
     folder,
     pace: {
-      graphics_a_minute: pair(pace.graphics_a_minute) ?? [6, 12],
-      alone_most_s: Number(pace.alone_most_s ?? 8),
+      graphics_a_minute: pair(pace.graphics_a_minute) ?? own.graphics,
+      alone_most_s: Number(pace.alone_most_s ?? own.alone),
       cover_share_most: Number(pace.cover_share_most ?? 0.4),
       same_again_s: Number(pace.same_again_s ?? 5),
     },
     captions: {
       running: String(captions.running ?? ""),
       filler: String(captions.filler ?? "small"),
-      short: String(captions.short ?? ""),
-      sits: String(captions.sits ?? ""),
+      short: String(captions.short ?? own.short),
+      sits: String(captions.sits ?? own.sits),
       ...(isNumber(captions.below_chin) ? { below_chin: captions.below_chin } : {}),
       ...(captions.own_cues === true ? { own_cues: true } : {}),
     },
-    effects: listOf(given.effects).filter(isObject).map(rowFrom),
+    effects: rowsOf(folder, given.effects).map(rowFrom),
   };
 }
 
@@ -206,7 +241,7 @@ export function styleText(preset: Preset, style: string, input: StyleInput): str
     "The graphics, each with when to use it:",
     ...effects.map((e) => {
       const row = rowOf(preset, e.id);
-      return `- ${e.id} (${row.kind === "cover" ? "full cover" : "over the speaker"}, ${e.min} to ${e.max} s, usually ${e.usual}; shows ${row.shows}${row.own_words ? "; shows its own words" : ""}${row.most ? `; at most ${row.most} a video` : ""}${e.slots.includes("main_matte") ? "; needs the person cut out" : ""}). ${when(e)}`;
+      return `- ${e.id} (${row.kind === "cover" ? "full cover" : "over the speaker"}, ${e.min} to ${e.max} s, usually ${e.usual}; shows ${row.shows ?? String(e.meta.what ?? e.name)}${row.own_words ? "; shows its own words" : ""}${row.most ? `; at most ${row.most} a video` : ""}${e.slots.includes("main_matte") ? "; needs the person cut out" : ""}). ${when(e)}`;
     }),
     stills,
   ]

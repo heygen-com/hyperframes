@@ -109,8 +109,9 @@ describe("a run's channel kit", () => {
       },
     );
     expect(asked).toEqual(["kit", "borrow"]);
-    expect(chosen.kit.borrowed.map((one) => one.id)).toEqual(["c-1", "thin-1", "c-3"]);
-    expect(chosen.components).toHaveLength(9 + 9 + 3);
+    // At most two are borrowed, the first two named.
+    expect(chosen.kit.borrowed.map((one) => one.id)).toEqual(["c-1", "thin-1"]);
+    expect(chosen.components).toHaveLength(9 + 9 + 2);
 
     const base = join(root, "base");
     mkdirSync(join(base, "styles", "captions", "fonts"), { recursive: true });

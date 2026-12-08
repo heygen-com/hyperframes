@@ -120,11 +120,12 @@ export async function readStep(
     const note1 = note.trim()
       ? `\n\nWhat the person asks for, in their words; it comes before everything above:\n${note.trim()}`
       : "";
-    await work.write("start.md", text + note1);
+    const kitLine = kitLineOf(library);
+    await work.write("start.md", text + kitLine + note1);
     const sheets = [picture, join(preset.folder, "looks.jpg")].filter((file) => existsSync(file));
     const ask: Ask = {
       job: "plan",
-      parts: [{ text: text + note1 }, ...(await Promise.all(sheets.map(imagePart)))],
+      parts: [{ text: text + kitLine + note1 }, ...(await Promise.all(sheets.map(imagePart)))],
     };
     await work.write("plan-ask.json", JSON.stringify(ask));
     return { ask: work.file("plan-ask.json"), seconds: clip.seconds };
@@ -183,4 +184,11 @@ export async function readStep(
   };
   await work.write("plan-ask.json", JSON.stringify(ask));
   return { ask: work.file("plan-ask.json"), seconds: clip.seconds };
+}
+
+/** What the plan is told of the channel kit the library holds, or nothing without one. */
+function kitLineOf(library: string): string {
+  const kit = kitOf(library);
+  if (!kit) return "";
+  return `\n\nThe captions and pace are those of one video of ${kit.main.name}'s channel; the graphics come from all of that channel's videos, with a few of ${kit.aux.name}'s and at most two borrowed for one line each${kit.borrowed.length ? ` (${kit.borrowed.map((one) => `${one.id} for "${one.line}"`).join("; ")})` : ""}. Take the most striking graphics first (takeovers, cards, charts, counters, comparisons, big cut-out words, camera moves), one every three to five seconds, each used the way it is in its own video.`;
 }
