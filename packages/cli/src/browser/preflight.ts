@@ -5,6 +5,7 @@ import { findFfBinary } from "@hyperframes/parsers/ff-binaries";
 import {
   ensureBrowser,
   findRenderBrowser,
+  isLinuxArm,
   managedChromeVersion,
   type BrowserResult,
 } from "./manager.js";
@@ -363,11 +364,9 @@ async function checkExplicitChrome(
 async function lookupRenderBrowser(
   signal?: AbortSignal,
 ): Promise<{ info?: BrowserResult; failure?: string }> {
-  // A corrupt/partial browser cache (stub files where a version dir is
-  // expected, missing executable, malformed metadata) makes the lookup throw.
-  // That is the exact condition this check exists to report, so treat any
-  // failure as "Chrome not found" rather than letting it crash the caller
-  // (notably `doctor`, which is documented to exit 0 even when checks fail).
+  // A refusal (a missing configured path, a cache folder another account can
+  // write, a failed download) is what this check reports, so it never throws
+  // to the caller (notably `doctor`, documented to exit 0 when checks fail).
   try {
     const info = signal
       ? await ensureBrowser({ preferManagedChrome: true, signal })
@@ -406,7 +405,7 @@ async function checkChrome(
     title: "Chrome not found",
     code: "chrome_not_found",
     detail: failure,
-    hint: "Run: npx hyperframes browser ensure",
+    ...(signal ? { hint: "Run: npx hyperframes browser ensure" } : {}),
   };
 }
 
@@ -414,7 +413,9 @@ const renderDownloadsChrome = (): EnvironmentCheckOutcome => ({
   name: "Chrome",
   ok: true,
   level: "warn",
-  detail: `Not downloaded yet: render downloads chrome-headless-shell ${managedChromeVersion()} first.`,
+  detail: isLinuxArm()
+    ? "Not installed yet: render installs system Chromium with apt-get first."
+    : `Not downloaded yet: render downloads chrome-headless-shell ${managedChromeVersion()} first.`,
   hint: "Run: npx hyperframes browser ensure",
 });
 

@@ -277,7 +277,7 @@ describe("runEnvironmentChecks", () => {
     });
   });
 
-  it("reports Chrome as not found (no throw) when browser discovery throws on a corrupt cache", async () => {
+  it("reports Chrome as not found (no throw) when render's lookup refuses", async () => {
     const spy = vi.spyOn(manager, "findRenderBrowser").mockRejectedValue(
       Object.assign(new Error("ENOTDIR: not a directory, scandir 'chrome-headless-shell'"), {
         code: "ENOTDIR",
@@ -292,8 +292,8 @@ describe("runEnvironmentChecks", () => {
         title: "Chrome not found",
         code: "chrome_not_found",
         detail: "ENOTDIR: not a directory, scandir 'chrome-headless-shell'",
-        hint: "Run: npx hyperframes browser ensure",
       });
+      expect(result.outcomes.find((outcome) => outcome.name === "Chrome")?.hint).toBeUndefined();
       expect(result.browser).toBeUndefined();
     } finally {
       spy.mockRestore();

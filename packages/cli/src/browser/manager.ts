@@ -497,17 +497,25 @@ function refuseMissingConfiguredBrowser(): void {
   }
 }
 
-/**
- * The browser `hyperframes render` would launch, found without downloading: the configured path, then our pinned
- * cache (on Linux ARM64, system Chromium). Undefined means render downloads chrome-headless-shell first.
- */
-export async function findRenderBrowser(): Promise<BrowserResult | undefined> {
+/** What resolution finds before any download: a configured path (refused when missing), then the cache it trusts. */
+async function findBeforeDownload(options?: EnsureBrowserOptions): Promise<CacheLookupResult> {
   refuseMissingConfiguredBrowser();
   const fromEnv = findFromEnv();
-  if (fromEnv) return fromEnv;
-  const fromCache = await findFromHyperframesCache();
-  if (fromCache.result) return fromCache.result;
-  return isLinuxArm() ? findSystemBrowser() : undefined;
+  if (fromEnv) return { result: fromEnv };
+  if (options?.force) return {};
+  return options?.preferManagedChrome ? findFromHyperframesCache() : findFromCache();
+}
+
+/**
+ * The browser `hyperframes render` would launch, without downloading. Undefined means render downloads its pinned
+ * build first; it throws where render would refuse, including a cache folder that download may not write to.
+ */
+export async function findRenderBrowser(): Promise<BrowserResult | undefined> {
+  const found = await findBeforeDownload({ preferManagedChrome: true });
+  if (found.result) return found.result;
+  if (isLinuxArm()) return findBrowser();
+  assertPrivateCachePath(dirname(CACHE_ROOT_DIR), CACHE_ROOT_DIR);
+  return undefined;
 }
 
 /**
@@ -602,28 +610,19 @@ export async function ensureBrowser(options?: EnsureBrowserOptions): Promise<Bro
 async function ensureBrowserInCurrentProcess(
   options?: EnsureBrowserOptions,
 ): Promise<BrowserResult> {
-  refuseMissingConfiguredBrowser();
-  const fromEnv = findFromEnv();
-  if (fromEnv) return fromEnv;
-
-  if (!options?.force) {
-    const fromCache = await (options?.preferManagedChrome
-      ? findFromHyperframesCache()
-      : findFromCache());
-    if (fromCache.result) return fromCache.result;
-    if (fromCache.staleHyperframesCachePath) {
-      console.warn(
-        `[browser] Cached binary missing, not the pinned build, or writable by another account at ${terminalText(fromCache.staleHyperframesCachePath)} — re-downloading...`,
-      );
-      return withInstallLock(() => downloadBrowser(options));
-    }
-
-    if (!options?.preferManagedChrome) {
-      const fromSystem = findSystemBrowser();
-      if (fromSystem) {
-        warnSystemFallbackOnce(fromSystem.executablePath);
-        return fromSystem;
-      }
+  const found = await findBeforeDownload(options);
+  if (found.result) return found.result;
+  if (found.staleHyperframesCachePath) {
+    console.warn(
+      `[browser] Cached binary missing, not the pinned build, or writable by another account at ${terminalText(found.staleHyperframesCachePath)} — re-downloading...`,
+    );
+    return withInstallLock(() => downloadBrowser(options));
+  }
+  if (!options?.force && !options?.preferManagedChrome) {
+    const fromSystem = findSystemBrowser();
+    if (fromSystem) {
+      warnSystemFallbackOnce(fromSystem.executablePath);
+      return fromSystem;
     }
   }
 

@@ -388,6 +388,7 @@ describe("findBrowser — cache resolution", () => {
     vi.doUnmock("node:os");
     vi.doUnmock("node:child_process");
     vi.doUnmock("@puppeteer/browsers");
+    vi.doUnmock("@hyperframes/core/cache-dir");
   });
 
   it("resolves to the hyperframes-managed cache when puppeteer cache is empty", async () => {
@@ -1492,6 +1493,57 @@ describe("findBrowser — cache resolution", () => {
       executablePath: HF_BINARY,
       source: "cache",
     });
+  });
+
+  it.each([
+    { name: "our pinned build", env: undefined, existing: [SYSTEM_CHROME, HF_CACHE, HF_BINARY] },
+    {
+      name: "a configured path",
+      env: SYSTEM_CHROME,
+      existing: [SYSTEM_CHROME, HF_CACHE, HF_BINARY],
+    },
+    { name: "a missing configured path", env: "/opt/typo/chrome", existing: [SYSTEM_CHROME] },
+  ])(
+    "findRenderBrowser answers as render's own resolution does: $name",
+    async ({ env, existing }) => {
+      installFsMocks({ existing: new Set(existing) });
+      installPuppeteerBrowsersMock({
+        installedInHfCache: [
+          { browser: "chrome-headless-shell", executablePath: HF_BINARY, buildId: CHROME_VERSION },
+        ],
+      });
+      if (env) process.env["HYPERFRAMES_BROWSER_PATH"] = env;
+
+      const { ensureBrowser, findRenderBrowser } = await import("./manager.js");
+      const settle = (p: Promise<unknown>) =>
+        p.then(
+          (value) => ({ value }),
+          (error: Error) => ({ error: error.message }),
+        );
+
+      expect(await settle(findRenderBrowser())).toEqual(
+        await settle(ensureBrowser({ preferManagedChrome: true, onProgress: () => {} })),
+      );
+    },
+  );
+
+  it("findRenderBrowser refuses a cache folder render's download may not write to", async () => {
+    installFsMocks({ existing: new Set([SYSTEM_CHROME]) });
+    installPuppeteerBrowsersMock();
+    vi.doMock("@hyperframes/core/cache-dir", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("@hyperframes/core/cache-dir")>();
+      return {
+        ...actual,
+        assertPrivateCachePath: (path: string, root: string) => {
+          if (path === join(FAKE_HOME, ".cache")) throw new actual.CacheFolderNotPrivate(path);
+          return actual.assertPrivateCachePath(path, root);
+        },
+      };
+    });
+
+    const { findRenderBrowser } = await import("./manager.js");
+
+    await expect(findRenderBrowser()).rejects.toThrow("can be changed by another user account");
   });
 
   it("findRenderBrowser takes system Chromium on Linux ARM64, where render installs no shell", async () => {
