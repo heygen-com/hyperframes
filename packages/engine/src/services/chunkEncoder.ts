@@ -212,6 +212,7 @@ export { detectGpuEncoder, getCachedGpuEncoder, type GpuEncoder } from "../utils
 export interface LockedGopOptions {
   lockGopForChunkConcat?: boolean;
   gopSize?: number;
+  sceneCutKeyframes?: boolean;
 }
 
 /**
@@ -239,17 +240,10 @@ export function resolveLockedGopSize(options: LockedGopOptions): number | null {
  * `-f hls -c copy`. Without them the encoder picks its own keyframes and a
  * boundary may not land on an independently decodable IDR.
  */
-export function appendLockedGopArgs(args: string[], gopSize: number): void {
-  args.push(
-    "-g",
-    String(gopSize),
-    "-keyint_min",
-    String(gopSize),
-    "-sc_threshold",
-    "0",
-    "-force_key_frames",
-    `expr:eq(mod(n,${gopSize}),0)`,
-  );
+export function appendLockedGopArgs(args: string[], gopSize: number, sceneCuts = false): void {
+  if (!sceneCuts)
+    args.push("-g", String(gopSize), "-keyint_min", String(gopSize), "-sc_threshold", "0");
+  args.push("-force_key_frames", `expr:eq(mod(n,${gopSize}),0)`);
 }
 
 /**
@@ -257,7 +251,12 @@ export function appendLockedGopArgs(args: string[], gopSize: number): void {
  * the encoder itself — `-force_key_frames` alone still permits mini-GOPs with
  * open-GOP references. `repeat-headers=1` keeps each boundary self-contained.
  */
-export function lockedGopCodecParams(codec: "h264" | "h265", gopSize: number): string {
+export function lockedGopCodecParams(
+  codec: "h264" | "h265",
+  gopSize: number,
+  sceneCuts = false,
+): string {
+  if (sceneCuts) return "open-gop=0:repeat-headers=1";
   const shared = "scenecut=0:open-gop=0:repeat-headers=1";
   return codec === "h264" ? shared : `keyint=${gopSize}:min-keyint=${gopSize}:${shared}`;
 }
@@ -409,7 +408,8 @@ export function buildEncoderArgs(
       // ffmpeg-concat chunk files with `-c copy`. See `appendLockedGopArgs`.
       const gop = resolveLockedGopSize(options);
       const lockGop = gop !== null;
-      if (gop !== null) appendLockedGopArgs(args, gop);
+      const sceneCuts = options.sceneCutKeyframes === true;
+      if (gop !== null) appendLockedGopArgs(args, gop, sceneCuts);
 
       // Disable B-frames. Standard h264 with B-frames produces negative DTS
       // at the start of the stream (the first B-frame's decode order is
@@ -446,7 +446,7 @@ export function buildEncoderArgs(
         codec === "h265" && options.hdr
           ? getHdrEncoderColorParams(options.hdr.transfer).x265ColorParams
           : "colorprim=bt709:transfer=bt709:colormatrix=bt709";
-      const gopParams = gop !== null ? lockedGopCodecParams(codec, gop) : "";
+      const gopParams = gop !== null ? lockedGopCodecParams(codec, gop, sceneCuts) : "";
       const joinParams = (...parts: string[]): string =>
         parts.filter((p) => p.length > 0).join(":");
       if (preset === "ultrafast") {

@@ -95,6 +95,7 @@ export function runLayeredChunkCapture(input: {
           bufferSize: encode.bufferSize,
           lockGopForChunkConcat: encode.lockGopForChunkConcat === true,
           gopSize: encode.gopSize,
+          sceneCutKeyframes: encode.sceneCutKeyframes === true,
         },
         fileServer: input.fileServer,
         buildCaptureOptions: input.buildCaptureOptions,
