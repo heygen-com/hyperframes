@@ -57,7 +57,10 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
           chat.setFocused(true);
           chat.speech.toggle(props.value);
         }}
-        onStop={props.onStop}
+        onStop={() => {
+          chat.cancelSend();
+          props.onStop();
+        }}
         onFocus={() => chat.setFocused(true)}
       />
       <ComposerModes
@@ -66,7 +69,10 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
         deepSearch={props.deepSearch}
         onDeepSearch={props.onDeepSearch}
         canClear={props.canClear}
-        onClear={props.onClear}
+        onClear={() => {
+          chat.cancelSend();
+          props.onClear();
+        }}
       />
     </form>
   );

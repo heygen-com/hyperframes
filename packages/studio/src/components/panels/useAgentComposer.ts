@@ -20,6 +20,8 @@ export interface AgentChatComposerProps {
   canClear: boolean;
   onClear: () => void;
   onNotice: (message: string, tone?: "error" | "info") => void;
+  onBusy?: () => void;
+  onCancelled?: () => void;
 }
 
 function addFiles(current: File[], incoming: FileList | File[]): File[] {
@@ -52,23 +54,42 @@ export function sendTurn(input: {
   clearFiles: () => void;
   onEmpty: () => void;
   locked: { current: boolean };
+  cancelled: { current: boolean };
+  onBusy?: () => void;
+  onCancelled?: () => void;
 }): void {
   if (input.running || input.locked.current) return;
+  if (input.files.length === 0 && !joinPrompt(input.value, "")) {
+    input.onEmpty();
+    return;
+  }
   input.locked.current = true;
+  input.cancelled.current = false;
+  input.onBusy?.();
   if (input.recording) input.stopVoice();
+  let submitted = false;
   void attachmentPrompt(input.files)
     .then((attached) => {
+      if (input.cancelled.current) {
+        input.onCancelled?.();
+        return;
+      }
       const text = joinPrompt(input.value, attached);
       if (!text) {
         input.onEmpty();
+        input.onCancelled?.();
         return;
       }
       input.onSubmit(text, { think: input.think, deepSearch: input.deepSearch });
       input.onChange("");
       input.clearFiles();
+      submitted = true;
+    })
+    .catch(() => {
+      input.onCancelled?.();
     })
     .finally(() => {
-      input.locked.current = false;
+      if (!submitted) input.locked.current = false;
     });
 }
 
@@ -80,6 +101,7 @@ export function useAgentComposer(props: AgentChatComposerProps) {
   const [files, setFiles] = useState<File[]>([]);
   const [dropping, setDropping] = useState(false);
   const sendLock = useRef(false);
+  const sendCancelled = useRef(false);
   const speech = useAgentSpeech({ onTranscript: props.onChange, onNotice: props.onNotice });
   const busy =
     props.value.length > 0 ||
@@ -88,12 +110,19 @@ export function useAgentComposer(props: AgentChatComposerProps) {
     props.deepSearch ||
     speech.recording;
   useClickAway(root, () => setFocused(false));
+  useEffect(() => {
+    if (!props.running) sendLock.current = false;
+  }, [props.running]);
 
   const takeFiles = (list: FileList | File[] | null) => {
     if (!list || list.length === 0) return;
     setFiles((current) => addFiles(current, list));
     setFocused(true);
     props.onNotice(`${list.length === 1 ? "1 file" : `${list.length} files`} attached`);
+  };
+
+  const cancelSend = () => {
+    sendCancelled.current = true;
   };
 
   const onSubmit = (event: FormEvent) => {
@@ -114,6 +143,9 @@ export function useAgentComposer(props: AgentChatComposerProps) {
         field.current?.focus();
       },
       locked: sendLock,
+      cancelled: sendCancelled,
+      onBusy: props.onBusy,
+      onCancelled: props.onCancelled,
     });
   };
 
@@ -146,6 +178,7 @@ export function useAgentComposer(props: AgentChatComposerProps) {
     busy,
     takeFiles,
     onSubmit,
+    cancelSend,
     onDragOver,
     onDragLeave,
     onDrop,

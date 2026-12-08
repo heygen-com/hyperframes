@@ -87,7 +87,14 @@ export function registerAgentRoutes(api: Hono, options: AgentRouteOptions = {}):
     if (!request.ok) return c.json({ error: request.error }, 400);
     const upstream = await completeChat(ready, request, fetchImpl, c.req.raw.signal);
     if (!upstream.ok) return upstream.response;
-    return new Response(relayChat(upstream.body), {
+    const stream = relayChat(upstream.body);
+    const events = upstream.fallbackModel
+      ? prefixSse(stream, {
+          kind: "notice",
+          message: `Switched to ${upstream.fallbackModel} after a rate limit.`,
+        })
+      : stream;
+    return new Response(events, {
       headers: {
         "Content-Type": "text/event-stream",
         "Cache-Control": "no-store",
@@ -136,14 +143,17 @@ async function completeChat(
   request: ChatBody,
   fetchImpl: typeof fetch,
   signal: AbortSignal,
-): Promise<{ ok: true; body: ReadableStream<Uint8Array> } | { ok: false; response: Response }> {
+): Promise<
+  | { ok: true; body: ReadableStream<Uint8Array>; fallbackModel?: string }
+  | { ok: false; response: Response }
+> {
   const first = await postCompletion(ready, request, fetchImpl, signal);
   if (first.ok) return first;
   if (first.status === 429 && ready.settings.provider === "openrouter") {
     const models = await freeFallbackModels(ready, request.model, fetchImpl, signal);
     if (models.length > 0) {
       const second = await postCompletion(ready, request, fetchImpl, signal, models);
-      if (second.ok) return second;
+      if (second.ok) return { ...second, fallbackModel: models[0] };
       return { ok: false, response: providerFailure(second.status, second.detail) };
     }
   }
@@ -181,16 +191,13 @@ function completionPayload(
   models?: string[],
 ): Record<string, unknown> {
   const payload: Record<string, unknown> = {
-    model: request.model,
+    model: models && models.length > 0 ? (models[0] ?? request.model) : request.model,
     messages: request.messages,
     stream: true,
   };
   if (request.tools.length > 0) payload.tools = request.tools;
   if (settings.provider === "openrouter") payload.provider = { allow_fallbacks: true };
-  if (models && models.length > 0) {
-    payload.models = [request.model, ...models];
-    payload.route = "fallback";
-  }
+  if (models && models.length > 1) payload.models = models.slice(1);
   return payload;
 }
 
@@ -360,6 +367,29 @@ function priceIsZero(value: unknown): boolean {
   return Number.isFinite(parsed) && parsed === 0;
 }
 
+function prefixSse(
+  body: ReadableStream<Uint8Array>,
+  payload: Record<string, unknown>,
+): ReadableStream<Uint8Array> {
+  const notice = sse(payload);
+  return new ReadableStream({
+    async start(controller) {
+      const reader = body.getReader();
+      try {
+        controller.enqueue(notice);
+        for (;;) {
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          controller.enqueue(chunk.value);
+        }
+        controller.close();
+      } catch (error) {
+        controller.error(error);
+      }
+    },
+  });
+}
+
 function relayChat(body: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
   const content = { text: "" };
   const calls = new Map<number, ToolCallDraft>();
@@ -405,13 +435,9 @@ function applyDelta(
   calls: Map<number, ToolCallDraft>,
   controller: ReadableStreamDefaultController<Uint8Array>,
 ): void {
-  if (data === "" || data === "[DONE]") return;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(data);
-  } catch {
-    return;
-  }
+  const parsed = parseSseJson(data);
+  if (!parsed) return;
+  if (enqueueProviderError(parsed, controller)) return;
   const delta = firstDelta(parsed);
   if (!delta) return;
   const text = stringField(delta, "content");
@@ -421,6 +447,30 @@ function applyDelta(
   }
   if (!Array.isArray(delta.tool_calls)) return;
   delta.tool_calls.forEach((call, position) => mergeToolCall(call, position, calls));
+}
+
+function parseSseJson(data: string): Record<string, unknown> | null {
+  if (data === "" || data === "[DONE]") return null;
+  try {
+    const parsed: unknown = JSON.parse(data);
+    return isRecord(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function enqueueProviderError(
+  parsed: Record<string, unknown>,
+  controller: ReadableStreamDefaultController<Uint8Array>,
+): boolean {
+  if (!parsed.error) return false;
+  const record = isRecord(parsed.error) ? parsed.error : null;
+  const message =
+    record && typeof record.message === "string"
+      ? record.message.slice(0, 180)
+      : "The provider rejected the chat request.";
+  controller.enqueue(sse({ kind: "error", message }));
+  return true;
 }
 
 function firstDelta(payload: unknown): Record<string, unknown> | null {

@@ -62,6 +62,10 @@ function wroteFile(result: unknown): boolean {
   return isRecord(result) && result.ok === true;
 }
 
+function liveController(current: AbortController | null): AbortController {
+  return current && !current.signal.aborted ? current : new AbortController();
+}
+
 function toolSummary(result: unknown): string {
   if (!isRecord(result)) return "done";
   if (result.ok === false && typeof result.error === "string") return result.error;
@@ -104,6 +108,7 @@ async function deliverTurn(input: {
   reloadPreview: () => void;
   modes: AgentChatModes;
   isCurrent: () => boolean;
+  keepTurn: () => boolean;
 }): Promise<void> {
   const result = await runAgentTurn({
     history: input.history,
@@ -127,21 +132,25 @@ async function deliverTurn(input: {
       });
     },
     onTool: (name, toolResult) => {
+      // The write token suppresses the file watcher, so a write must refresh even after Stop.
+      if (name === "write_project_file" && wroteFile(toolResult)) input.reloadPreview();
       if (!input.isCurrent()) return;
       input.assistantId.current = null;
       input.pushLine("tool", `${name}: ${toolSummary(toolResult)}`);
-      // The write token suppresses the file watcher, so the preview needs its own refresh.
-      if (name === "write_project_file" && wroteFile(toolResult)) input.reloadPreview();
     },
-    complete: (messages, tools, onDelta) => completeChat(messages, tools, onDelta, input.signal),
+    complete: async (messages, tools, onDelta) => {
+      const completion = await completeChat(messages, tools, onDelta, input.signal);
+      if (completion.notice && input.isCurrent()) input.pushLine("tool", completion.notice);
+      return completion;
+    },
   });
-  if (!input.isCurrent()) return;
+  if (!input.keepTurn()) return;
   input.history.splice(
     0,
     input.history.length,
     ...result.messages.filter((message) => message.role !== "system"),
   );
-  if (result.stopped === "limit") {
+  if (result.stopped === "limit" && !input.signal.aborted) {
     input.pushLine("error", "Stopped after 8 tool rounds. Send another message to continue.");
   }
 }
@@ -177,8 +186,14 @@ function useAgentConversation(reloadPreview: () => void) {
   const assistantId = useRef<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const generation = useRef(0);
+  const inFlight = useRef(false);
 
   useEffect(() => () => abortRef.current?.abort(), []);
+
+  const armTurn = () => {
+    abortRef.current = liveController(abortRef.current);
+    setRunning(true);
+  };
 
   const pushLine = (
     role: TranscriptLine["role"],
@@ -191,14 +206,15 @@ function useAgentConversation(reloadPreview: () => void) {
   };
 
   const send = (userText: string, modes: AgentChatModes) => {
-    if (!userText || running) return;
+    if (!userText || inFlight.current) return;
+    inFlight.current = true;
     const id = generation.current + 1;
     generation.current = id;
     pushLine("user", userText, modes);
-    setRunning(true);
     assistantId.current = null;
-    const controller = new AbortController();
+    const controller = liveController(abortRef.current);
     abortRef.current = controller;
+    setRunning(true);
     const isCurrent = () => generation.current === id && !controller.signal.aborted;
     void deliverTurn({
       projectId,
@@ -213,13 +229,16 @@ function useAgentConversation(reloadPreview: () => void) {
       reloadPreview,
       modes,
       isCurrent,
+      keepTurn: () => generation.current === id,
     })
       .catch((error: unknown) => {
         if (!isCurrent()) return;
+        if (error instanceof DOMException && error.name === "AbortError") return;
         pushLine("error", error instanceof Error ? error.message : "The chat request failed.");
       })
       .finally(() => {
         if (generation.current !== id) return;
+        inFlight.current = false;
         setRunning(false);
         abortRef.current = null;
       });
@@ -227,6 +246,7 @@ function useAgentConversation(reloadPreview: () => void) {
 
   const clear = () => {
     generation.current += 1;
+    inFlight.current = false;
     abortRef.current?.abort();
     abortRef.current = null;
     history.current = [];
@@ -236,6 +256,12 @@ function useAgentConversation(reloadPreview: () => void) {
     setRunning(false);
   };
 
+  const idle = () => {
+    if (inFlight.current) return;
+    setRunning(false);
+    abortRef.current = null;
+  };
+
   return {
     draft,
     setDraft,
@@ -243,6 +269,8 @@ function useAgentConversation(reloadPreview: () => void) {
     running,
     send,
     stop: () => abortRef.current?.abort(),
+    armTurn,
+    idle,
     think,
     toggleThink: () => setThink((value) => !value),
     deepSearch,
@@ -269,6 +297,8 @@ export function AgentChatPanel({ reloadPreview }: { reloadPreview: () => void })
         onChange={chat.setDraft}
         onSubmit={chat.send}
         onStop={chat.stop}
+        onBusy={chat.armTurn}
+        onCancelled={chat.idle}
         running={chat.running}
         think={chat.think}
         onThink={chat.toggleThink}
