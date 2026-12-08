@@ -318,6 +318,12 @@
         "typescript": "^5.7.2",
         "vitest": "^4.1.12",
       },
+      "peerDependencies": {
+        "@aws-sdk/client-s3": "^3.1146.0",
+      },
+      "optionalPeers": [
+        "@aws-sdk/client-s3",
+      ],
     },
     "packages/sdk": {
       "name": "@hyperframes/sdk",
