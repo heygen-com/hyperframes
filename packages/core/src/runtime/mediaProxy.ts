@@ -1,3 +1,4 @@
+import type { HeldReason } from "./previewTrouble";
 import { wallClearInterval, wallSetInterval, wallSetTimeout } from "./wallClock";
 import { runtimeLoad } from "./runtimeLoad";
 import { mediaElementTime } from "./mediaClock";
@@ -643,6 +644,9 @@ function emitUnavailableDiagnostic(
   console.info(`[hyperframes] ${DIAGNOSTIC_UNAVAILABLE_CODE}: "${asset}" (${reason}): ${note}`);
 }
 
+export const heldReason = (el: HTMLMediaElement): HeldReason =>
+  heldForCopy.has(el) ? "copy" : null;
+
 /** Holds `el` with no src while its copy is made; false with no src to hold. Rules: README.md "Hold rules". */
 function holdForCopy(el: HTMLMediaElement, holdsCaptures = true): boolean {
   const authored = unproxiedSrc(el);
@@ -694,8 +698,10 @@ export function soundStandInOf(el: HTMLMediaElement): HTMLAudioElement | undefin
   return soundStandIns.get(el);
 }
 
-/** Held for its copy, on the page and not hidden (the export drops a hidden clip), with no authored mute; a capture
- * page never plays, so needs no sound. */
+export const playsHeldSound = (el: HTMLMediaElement): boolean =>
+  soundStandIns.get(el)?.paused === false;
+
+/** Held, on the page, not hidden (the export drops it), no authored mute, not on a capture page (never plays). */
 function needsSound(el: HTMLMediaElement): boolean {
   return (
     el.isConnected &&
@@ -744,8 +750,7 @@ function endHeldSound(el: HTMLMediaElement): void {
   sound.load();
 }
 
-/** Once per pass: a removed or hidden clip is not visited by the pass, and its sound is in no document, so nothing
- * else would stop it. */
+/** Once per pass: the pass skips removed and hidden clips, and a sound in no document is stopped by nothing else. */
 export function endUnheardSounds(): void {
   for (const el of soundStandIns.keys()) if (!needsSound(el)) endHeldSound(el);
 }

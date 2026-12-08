@@ -39,6 +39,7 @@ import {
   readPreviewFrameShape,
   watchMediaFetches,
 } from "./playbackHealth";
+import { noteTroubleTick, watchMediaErrors } from "./previewTrouble";
 import { hasFrozenPicture } from "./frozenPicture";
 import { createPreviewSeek } from "./previewSeek";
 import { createPausedVideoFrames, releasePausedVideoFrame } from "./pausedVideoFrames";
@@ -140,6 +141,8 @@ import {
   decideFileTurn,
   followHeldSound,
   endUnheardSounds,
+  playsHeldSound,
+  heldReason,
   playsItsFileUntilCopy,
   describeVideoSources,
   levelsWithLighterCopies,
@@ -4010,6 +4013,7 @@ export function initSandboxRuntimeModular(): void {
   });
   runtimeCleanupCallbacks.push(watchAudioLoadErrors(document));
   runtimeCleanupCallbacks.push(watchMediaFetches(document));
+  runtimeCleanupCallbacks.push(watchMediaErrors(document));
 
   let lastVisibilityPassSeconds: number | null = null;
   const syncMediaForCurrentState = (timingRevision?: number, onlyReloaded?: HTMLMediaElement) => {
@@ -6596,6 +6600,16 @@ export function initSandboxRuntimeModular(): void {
           layoutKey: `${window.innerWidth}x${window.innerHeight}@${window.devicePixelRatio}`,
           audio: audioEl ? { el: audioEl, time: audioEl.currentTime } : null,
           readMotionBlur: readMotionBlurSummary,
+        });
+        noteTroubleTick({
+          nowMs,
+          filmTime: t,
+          playing: playing || bufferingFor.length > 0,
+          clips: mediaClipsInWindow,
+          waitingOn: bufferingFor[0],
+          heldReason,
+          soundElsewhere: (el) =>
+            webAudio.ownsElement(el) || claimedByParent(el) || playsHeldSound(el),
         });
       }
       // During a paused Studio manual-edit drag, the draft writer owns the

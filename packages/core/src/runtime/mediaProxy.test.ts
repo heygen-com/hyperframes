@@ -2349,6 +2349,36 @@ describe("preview quality: lighter copies of heavy files", () => {
       expect(pause.mock.contexts).toContain(sound);
     });
 
+    // fails without the fix: the silent-clip count took a held clip playing its sound from its file for a silent one.
+    it("does not count a held clip as silent while its sound plays", async () => {
+      vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+      const { a, b, soundStandInOf } = await twoHeldOnScreen({ ...HEAVY, hasAudio: true });
+      const root = document.createElement("div");
+      Object.assign(root.dataset, { compositionId: "main", root: "true", duration: "10" });
+      for (const el of [a, b])
+        Object.assign(el.dataset, { start: "0", duration: "10", mediaStart: "0" });
+      document.body.append(root);
+      root.append(a, b);
+      window.__timelines = { main: createMockTimeline(10) };
+      const { initSandboxRuntimeModular } = await import("./init");
+      const { previewTrouble, resetPreviewTrouble } = await import("./previewTrouble");
+      initSandboxRuntimeModular();
+      for (const el of [a, b])
+        Object.defineProperty(el, "paused", { configurable: true, get: () => false });
+      window.__player!.seek(1);
+      expect(soundStandInOf(b)?.tagName).toBe("AUDIO");
+      for (const el of [a, b]) {
+        const sound = soundStandInOf(el);
+        if (sound) Object.defineProperty(sound, "paused", { configurable: true, get: () => false });
+      }
+      resetPreviewTrouble();
+
+      window.__player!.play();
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      expect(previewTrouble().silentClips).toBe(0);
+    });
+
     // A clip routed through Web Audio keeps its element at full level and takes its data-volume downstream.
     it("plays a routed held clip's sound at its data-volume, not its element's full level", async () => {
       vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);

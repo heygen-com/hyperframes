@@ -33,6 +33,7 @@ export function runLayeredChunkCapture(input: {
   workerCount: number;
   compiledDir: string;
   framesDir: string;
+  precapturedFramesDir?: string;
   encode: EncodeStageInput;
   fileServer: FileServerHandle;
   buildCaptureOptions: () => CaptureOptions;
@@ -66,6 +67,7 @@ export function runLayeredChunkCapture(input: {
         projectDir: input.compiledDir,
         compiledDir: input.compiledDir,
         framesDir: input.framesDir,
+        precapturedFramesDir: input.precapturedFramesDir,
         videoOnlyPath: encode.videoOnlyPath,
         width: encode.width,
         height: encode.height,

@@ -16,6 +16,7 @@
   "src/services/distributed/blurChunks.callbacks.integration.test.ts",
   "src/services/distributed/blurChunks.callbacksFilter.integration.test.ts",
   "src/services/distributed/blurChunks.configOff.integration.test.ts",
+  "src/services/distributed/chunkPrecapture.integration.test.ts",
   "src/services/distributed/blurChunks.heldCard.integration.test.ts",
   "src/services/distributed/blurChunks.heldCardFilter.integration.test.ts",
   "src/services/distributed/blurChunks.onceGuardLabel.integration.test.ts",
