@@ -4,7 +4,7 @@ interface SpeechResult {
   0: { transcript: string };
 }
 
-interface SpeechRecognitionEventLike {
+export interface SpeechRecognitionEventLike {
   resultIndex: number;
   results: ArrayLike<SpeechResult>;
 }
@@ -38,9 +38,10 @@ function recognitionCtor(): (new () => SpeechRecognitionLike) | null {
   return speech.SpeechRecognition ?? speech.webkitSpeechRecognition ?? null;
 }
 
-function collectedTranscript(event: SpeechRecognitionEventLike): string {
+/** Continuous recognition reports later phrases at resultIndex > 0; keep every phrase in this session. */
+export function collectedTranscript(event: SpeechRecognitionEventLike): string {
   let transcript = "";
-  for (let i = event.resultIndex; i < event.results.length; i += 1) {
+  for (let i = 0; i < event.results.length; i += 1) {
     transcript += event.results[i]?.[0]?.transcript ?? "";
   }
   return transcript;
