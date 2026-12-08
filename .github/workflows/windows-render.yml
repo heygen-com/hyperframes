@@ -32,7 +32,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.sha }}
+          # The merge-queue commit whose shard 3 failed pageDialogs 6/6 (run 48022830050), rerun outside the queue.
+          ref: d76c03230427b2db00c65154914532cab585c292
           # Only the engine-cli lanes read an LFS file (engine's ffprobe test parses a producer HDR PNG).
           lfs: true
 
