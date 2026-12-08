@@ -134,6 +134,35 @@ describe("a run's channel kit", () => {
     expect(kitText(null)).toBe("");
   });
 
+  it("lays out the main channel's caption video as the kit's style preset", async () => {
+    const pack = join(root, "packs", "scrubs");
+    const run = component("scrubs-stack", "caption", {
+      folder: join(pack, "scrubs-stack"),
+      pack: "scrubs",
+    });
+    mkdirSync(run.folder, { recursive: true });
+    writeFileSync(join(run.folder, "effect.json"), JSON.stringify({ id: run.id, name: run.id }));
+    writeFileSync(join(pack, "preset.json"), JSON.stringify({ id: "scrubs", effects: [] }));
+    const main = { ...channel("m", 9), components: [run, ...channel("m", 9).components] };
+    const chosen = await chooseKit(
+      [main, channel("n", 9)],
+      { shape: "9:16", speech: true },
+      [{ text: "hello", start: 0, end: 1 }],
+      async (label, _question, read) =>
+        read(
+          label === "kit" ? { main: "m", aux: "n", captions: "scrubs", why: "m" } : { borrow: [] },
+        ),
+    );
+    expect(chosen.captions).toEqual({ id: "scrubs", folder: pack });
+    const base = join(root, "base-captions");
+    mkdirSync(join(base, "styles"), { recursive: true });
+    writeFileSync(join(base, "styles", "styles.json"), "[]");
+    const library = kitLibrary(base, chosen, join(root, "project-captions", "effects-kit"));
+    expect(
+      JSON.parse(readFileSync(join(library, "presets", "scrubs", "preset.json"), "utf8")).id,
+    ).toBe("scrubs");
+  });
+
   it("goes on with nothing borrowed when the borrow call fails", async () => {
     const chosen = await chooseKit(
       [channel("a", 9), channel("b", 9)],

@@ -62,7 +62,7 @@ export function shownInPage(rootSelector: string): Shown {
 const plain = (text: string) => text.toLowerCase().replace(/\s+/g, " ").trim();
 
 export interface Heard {
-  /** The template's own sentences. */
+  /** The template's own sentences, as samplesOf gives them. */
   samples: string[];
   /** The figures said in the effect's seconds. */
   figures: Set<number>;

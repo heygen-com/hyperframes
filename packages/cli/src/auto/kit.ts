@@ -43,6 +43,7 @@ export interface Channel {
   style: JsonObject | null;
   /** The channel's videos, in the order of `looks`. */
   packs?: string[];
+  archive?: { url: string; sha256: string } | null;
   components: Component[];
 }
 
@@ -80,6 +81,9 @@ export function channelsIn(dir: string): Channel[] {
           }
         : null,
       packs: listOf(c.packs).map((one) => text(objectOf(one).id)),
+      archive: isObject(c.archive)
+        ? { url: text(c.archive.url), sha256: text(c.archive.sha256) }
+        : null,
       components: listOf(c.components)
         .filter(isObject)
         .map((one) => ({
@@ -296,6 +300,11 @@ export function kitLibrary(base: string, chosen: Chosen, into: string): string {
       cpSync(file, join(into, "styles", "captions", "fonts", basename(file)));
     writeFileSync(join(into, "styles", "styles.json"), JSON.stringify([style], null, 1));
   }
+  if (chosen.captions)
+    cpSync(chosen.captions.folder, join(into, "presets", chosen.captions.id), {
+      recursive: true,
+      dereference: true,
+    });
   for (const c of chosen.components) {
     const folder = join(into, c.id);
     cpSync(c.folder, folder, { recursive: true, dereference: true });

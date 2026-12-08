@@ -53,8 +53,7 @@ const texts = (value: unknown, out: string[] = []): string[] => {
 // ponytail: only photos and clips count; a .png is as often a texture as a photo, so it is let through.
 const PHOTO = /\.(jpe?g|webp|mp4|webm|mov)$/i;
 
-/** Why values still show the original creator's sample words or photos, or null when they are all this clip's own. A
- * sample of one word is let through, as often a button's own ("Follow") as a sample. */
+/** Why values still show the creator's sample words (one word is let through) or photos; null when all are this clip's. */
 export function samplesKept(
   params: unknown,
   defaults: unknown,
