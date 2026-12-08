@@ -41,7 +41,7 @@ import {
   watchMediaFetches,
 } from "./playbackHealth";
 import { noteTroubleTick, watchMediaErrors } from "./previewTrouble";
-import { noteSetupStart, noteTimingTick } from "./previewTiming";
+import { noteSetupStart, noteTimingTick, sceneStartAt } from "./previewTiming";
 import { sourceFactsOfSrc } from "./mediaSourceLookup";
 import { hasFrozenPicture } from "./frozenPicture";
 import { createPreviewSeek } from "./previewSeek";
@@ -6596,6 +6596,7 @@ export function initSandboxRuntimeModular(): void {
       state.currentTime = t;
       if (!window.__HF_EXPORT_RENDER_SEEK_CONFIG) {
         const nowMs = performance.now();
+        const playingOrWaiting = playingOrHeldForData();
         const holder =
           bufferingFor[0] ??
           mediaClipsInWindow.find(
@@ -6609,7 +6610,7 @@ export function initSandboxRuntimeModular(): void {
           filmTime: t,
           fps: state.canonicalFps,
           rate: state.playbackRate,
-          playing: playing || bufferingFor.length > 0,
+          playing: playingOrWaiting,
           hidden: document.visibilityState === "hidden",
           waiting: holder !== undefined,
           heldBy: holder ? heldByMedia(holder, nowMs) : null,
@@ -6622,7 +6623,7 @@ export function initSandboxRuntimeModular(): void {
         noteTroubleTick({
           nowMs,
           filmTime: t,
-          playing: playing || bufferingFor.length > 0,
+          playing: playingOrWaiting,
           clips: mediaClipsInWindow,
           waitingOn: bufferingFor[0],
           heldReason,
@@ -6631,13 +6632,16 @@ export function initSandboxRuntimeModular(): void {
         noteTimingTick({
           nowMs,
           filmTime: t,
-          playing,
+          playing: playingOrWaiting,
           hidden: document.visibilityState === "hidden",
           timelineReady: state.capturedTimeline !== null && state.capturedTimeline !== undefined,
           picturesShown: mediaClipsInWindow.every(
             ({ el }) =>
               el.tagName !== "VIDEO" || el.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA,
           ),
+          sceneStart: playingOrWaiting
+            ? sceneStartAt(window.__clipManifest?.scenes ?? [], t)
+            : null,
           shape: previewShape,
         });
       }

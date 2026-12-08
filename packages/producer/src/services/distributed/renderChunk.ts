@@ -1145,6 +1145,7 @@ export async function renderChunk(
         engineConfig: {
           ffmpegEncodeTimeout: cfg.ffmpegEncodeTimeout,
           vp9CpuUsed: resolveLockedVp9CpuUsed(encoder) ?? cfg.vp9CpuUsed,
+          vp9Deadline: cfg.vp9Deadline,
         },
         // Distributed chunks emit a single ffmpeg call per chunk; the
         // in-process per-chunk-within-chunk path would re-split our
@@ -1215,7 +1216,8 @@ export async function renderChunk(
       const precaptureOrNone = (): Promise<string | undefined> =>
         precaptureFrames().catch((error: unknown) => {
           const { kind } = classifyCaptureFailure(error);
-          if (kind === "cancelled" || kind === "memory_exhaustion") throw error;
+          if (kind === "cancelled" || kind === "memory_exhaustion" || kind === "authoring")
+            throw error;
           log.warn("[renderChunk] fast capture pass failed; capturing every frame layered", {
             chunkIndex,
             error: error instanceof Error ? error.message : String(error),
