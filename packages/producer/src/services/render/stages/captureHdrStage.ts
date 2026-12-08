@@ -291,7 +291,7 @@ export async function runCaptureHdrStage(
         ...deliveryEncoder,
         pixelFormat: preset.pixelFormat,
         hdr: preset.hdr,
-        rawInputFormat: "rgb48le",
+        rawInputFormat: plan.needsAlpha ? "rgba64le" : "rgb48le",
       },
       abortSignal,
       { ffmpegStreamingTimeout: 3_600_000 },
@@ -396,6 +396,7 @@ export async function runCaptureHdrStage(
         });
       }
 
+      const alphaRgba = plan.needsAlpha ? Buffer.alloc(width * height * 8) : undefined;
       if (useHybrid) {
         await runHybridLayeredFrameLoop({
           job,
@@ -410,6 +411,7 @@ export async function runCaptureHdrStage(
           hdrCompositeCtx,
           hdrPerf,
           hdrEncoder,
+          alphaRgba,
           domSession,
           fileServer,
           buildCaptureOptions,
@@ -436,6 +438,7 @@ export async function runCaptureHdrStage(
           hdrCompositeCtx,
           hdrPerf,
           hdrEncoder,
+          alphaRgba,
           domSession,
           transitionRanges,
           sceneElements,

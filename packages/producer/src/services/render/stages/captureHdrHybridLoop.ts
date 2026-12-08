@@ -48,13 +48,20 @@ import {
   createShaderTransitionWorkerPool,
 } from "../../shaderTransitionWorkerPool.js";
 import {
+  type LayeredBlend,
   type LayeredTransitionBuffers,
+  blendLayeredTransition,
   captureTransitionFrameOnWorker,
+  alphaPlaneFor,
+  clearLayeredCanvas,
+  createLayeredTransitionBuffers,
   distributeLayeredHybridFrameRanges,
   ensureFrameWritten,
   partitionTransitionFrames,
   seekInjectAndQueryStacking,
   transitionAtFrame,
+  transitionOutputAlpha,
+  writeLayeredFrame,
 } from "./captureHdrFrameShared.js";
 import { reportFrameProgress } from "../shared.js";
 import { windowStartFrame } from "../frameWindow.js";
@@ -72,6 +79,7 @@ export interface HybridLoopInput {
   hdrCompositeCtx: HdrCompositeContext;
   hdrPerf: HdrPerfCollector | undefined;
   hdrEncoder: StreamingEncoder;
+  alphaRgba?: Buffer;
   domSession: CaptureSession;
   fileServer: FileServerHandle;
   buildCaptureOptions: () => CaptureOptions;
@@ -100,6 +108,7 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
     hdrCompositeCtx,
     hdrPerf,
     hdrEncoder,
+    alphaRgba,
     domSession,
     fileServer,
     buildCaptureOptions,
@@ -149,6 +158,7 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
     }
 
     const workerCanvases: Buffer[] = sessions.map(() => Buffer.alloc(bufSize));
+    const workerAlphas = sessions.map(() => alphaPlaneFor(alphaRgba, width, height));
     // hf#732 PR 5: K-deep ring of transition buffer-triples per worker. The
     // ring lets capture-N+1 proceed on the DOM worker while the shader-blend
     // pool is still working on frames N-K+1..N. Without the ring (PR 4), each
@@ -172,11 +182,7 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
       if (!hasTransitions) return null;
       const ring: LayeredTransitionBuffers[] = [];
       for (let k = 0; k < TRANSITION_RING_DEPTH; k++) {
-        ring.push({
-          bufferA: Buffer.alloc(bufSize),
-          bufferB: Buffer.alloc(bufSize),
-          output: Buffer.alloc(bufSize),
-        });
+        ring.push(createLayeredTransitionBuffers(width, height, alphaRgba !== undefined));
       }
       return ring;
     });
@@ -195,10 +201,20 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
       if (failure) throw failure;
     };
 
-    const writeEncoded = async (frameIdx: number, buf: Buffer): Promise<void> => {
+    const writeEncoded = async (
+      frameIdx: number,
+      buf: Buffer,
+      plane: Uint16Array | undefined,
+    ): Promise<void> => {
       await reorderBuffer.waitForFrame(frameIdx);
       const writeStart = Date.now();
-      ensureFrameWritten(await hdrEncoder.writeFrame(buf), frameIdx, hdrEncoder);
+      // Frames reach here one at a time, in order, so they share the one rgba64le buffer.
+      const alpha = plane && alphaRgba ? { plane, rgba: alphaRgba } : undefined;
+      ensureFrameWritten(
+        await writeLayeredFrame(hdrEncoder, buf, alpha, hdrPerf),
+        frameIdx,
+        hdrEncoder,
+      );
       addHdrTiming(hdrPerf, "encoderWriteMs", writeStart);
       reorderBuffer.advanceTo(frameIdx + 1);
       framesWritten += 1;
@@ -282,38 +298,12 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
             // producer's Node-side layered pipeline runs the equivalent here
             // by routing the blend through `crossfade`.
             const shaderName = activeTransition.shader;
+            const blend = layeredBlendOf(poolRef, shaderName, width, height, progress);
             const dispatch: Promise<void> = (async () => {
-              if (poolRef && shaderName) {
-                const blendStart = Date.now();
-                const result = await poolRef.run({
-                  shader: shaderName,
-                  bufferA: buffers.bufferA,
-                  bufferB: buffers.bufferB,
-                  output: buffers.output,
-                  width,
-                  height,
-                  progress,
-                });
-                buffers.bufferA = result.bufferA;
-                buffers.bufferB = result.bufferB;
-                buffers.output = result.output;
-                addHdrTiming(hdrPerf, "transitionCompositeMs", blendStart);
-              } else {
-                const transitionFn: TransitionFn = shaderName
-                  ? (TRANSITIONS[shaderName] ?? crossfade)
-                  : crossfade;
-                const blendStart = Date.now();
-                transitionFn(
-                  buffers.bufferA,
-                  buffers.bufferB,
-                  buffers.output,
-                  width,
-                  height,
-                  progress,
-                );
-                addHdrTiming(hdrPerf, "transitionCompositeMs", blendStart);
-              }
-              await writeEncoded(frameIdx, buffers.output);
+              const blendStart = Date.now();
+              await blendLayeredTransition(blend, buffers, hdrPerf);
+              addHdrTiming(hdrPerf, "transitionCompositeMs", blendStart);
+              await writeEncoded(frameIdx, buffers.output, transitionOutputAlpha(buffers));
             })();
             ringInFlight[slot] = dispatch.then(() => undefined, fail);
           } else {
@@ -327,11 +317,19 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
               "frameInjectMs",
               "stackingQueryMs",
             );
-            canvas.fill(0);
+            clearLayeredCanvas(canvas, workerAlphas[w]);
             // Rebind ctx to this worker's session for per-layer captures
             const wctx: HdrCompositeContext = { ...hdrCompositeCtx, domSession: session };
             await timeHdrPhaseAsync(hdrPerf, "normalCompositeMs", () =>
-              compositeHdrFrame(wctx, canvas, time, stackingInfo, undefined, frame),
+              compositeHdrFrame(
+                wctx,
+                canvas,
+                time,
+                stackingInfo,
+                undefined,
+                frame,
+                workerAlphas[w],
+              ),
             );
             if (debugDumpEnabled && debugDumpDir && i % 30 === 0) {
               writeFileExclusiveSync(
@@ -339,7 +337,7 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
                 canvas,
               );
             }
-            await writeEncoded(i, canvas);
+            await writeEncoded(i, canvas, workerAlphas[w]);
           }
         }
       } catch (err) {
@@ -369,4 +367,25 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
       });
     }
   }
+}
+
+/** The transition's blend: on the worker pool when there is one and a named shader, else inline. */
+function layeredBlendOf(
+  pool: ShaderTransitionWorkerPool | null,
+  shaderName: string | undefined,
+  width: number,
+  height: number,
+  progress: number,
+): LayeredBlend {
+  if (pool && shaderName) {
+    return (bufferA, bufferB, output) =>
+      pool.run({ shader: shaderName, bufferA, bufferB, output, width, height, progress });
+  }
+  const transitionFn: TransitionFn = shaderName
+    ? (TRANSITIONS[shaderName] ?? crossfade)
+    : crossfade;
+  return async (bufferA, bufferB, output) => {
+    transitionFn(bufferA, bufferB, output, width, height, progress);
+    return { bufferA, bufferB, output };
+  };
 }

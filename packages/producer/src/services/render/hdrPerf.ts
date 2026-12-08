@@ -26,7 +26,9 @@ export type HdrPerfTimingKey =
   | "domScreenshotMs"
   | "domMaskRemoveMs"
   | "domPngDecodeMs"
-  | "domBlitMs";
+  | "domBlitMs"
+  | "alphaBlendMs"
+  | "alphaEncodeMs";
 
 export interface HdrPerfCollector {
   frames: number;
@@ -35,6 +37,7 @@ export interface HdrPerfCollector {
   domLayerCaptures: number;
   hdrVideoLayerBlits: number;
   hdrImageLayerBlits: number;
+  alphaClampedChannels: number;
   timings: Record<HdrPerfTimingKey, number>;
 }
 
@@ -45,6 +48,7 @@ export interface HdrPerfSummary {
   domLayerCaptures: number;
   hdrVideoLayerBlits: number;
   hdrImageLayerBlits: number;
+  alphaClampedChannels: number;
   timings: Record<string, number>;
   avgMs: Record<string, number>;
 }
@@ -57,6 +61,7 @@ export function createHdrPerfCollector(): HdrPerfCollector {
     domLayerCaptures: 0,
     hdrVideoLayerBlits: 0,
     hdrImageLayerBlits: 0,
+    alphaClampedChannels: 0,
     timings: {
       frameSeekMs: 0,
       frameInjectMs: 0,
@@ -77,6 +82,8 @@ export function createHdrPerfCollector(): HdrPerfCollector {
       domMaskRemoveMs: 0,
       domPngDecodeMs: 0,
       domBlitMs: 0,
+      alphaBlendMs: 0,
+      alphaEncodeMs: 0,
     },
   };
 }
@@ -126,6 +133,7 @@ export function finalizeHdrPerf(perf: HdrPerfCollector): HdrPerfSummary {
     "stackingQueryMs",
     "canvasClearMs",
     "encoderWriteMs",
+    "alphaEncodeMs",
   ];
   for (const key of perFrameKeys) avgMs[key] = averageTiming(perf.timings[key], perf.frames);
   avgMs.normalCompositeMs = averageTiming(perf.timings.normalCompositeMs, perf.normalFrames);
@@ -133,6 +141,7 @@ export function finalizeHdrPerf(perf: HdrPerfCollector): HdrPerfSummary {
     perf.timings.transitionCompositeMs,
     perf.transitionFrames,
   );
+  avgMs.alphaBlendMs = averageTiming(perf.timings.alphaBlendMs, perf.transitionFrames);
 
   const perDomLayerKeys: HdrPerfTimingKey[] = [
     "domLayerSeekMs",
@@ -168,6 +177,7 @@ export function finalizeHdrPerf(perf: HdrPerfCollector): HdrPerfSummary {
     domLayerCaptures: perf.domLayerCaptures,
     hdrVideoLayerBlits: perf.hdrVideoLayerBlits,
     hdrImageLayerBlits: perf.hdrImageLayerBlits,
+    alphaClampedChannels: perf.alphaClampedChannels,
     timings: { ...perf.timings },
     avgMs,
   };
