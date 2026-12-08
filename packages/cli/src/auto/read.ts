@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { BRAND_FILE, brandIn, brandOf, brandPlanText } from "./brand.js";
-import { between, readOnce, sheet } from "./clip.js";
+import { between, readOnce, refuse, sheet } from "./clip.js";
 import { type Effect, KINDS, kindOf, NEED_SAID, pool, when, WITHOUT } from "./library.js";
 import {
   inListOrder,
@@ -61,11 +61,22 @@ export const pickedMoments = async (work: Work): Promise<Moment[]> => {
   }
 };
 
+/** Auto's refusal of a clip nobody speaks in. Its effects act out what is said and its captions are the words, so
+ * such a clip ran to the end and gave back nothing; it is turned back before any model is asked. */
+export const NO_SPEECH =
+  "No speech was found in this clip. AutoEdits adds effects and captions to someone talking, so it needs a clip where a person speaks.";
+
+/** A style preset's graphics are chosen from the stills, so only its run goes on with no words. */
+async function refuseUnspoken(work: Work): Promise<void> {
+  if (!work.preset && (await work.words()).length === 0) refuse(NO_SPEECH);
+}
+
 export async function readStep(
   work: Work,
   given = "",
   pick?: Pick,
 ): Promise<{ ask: string; seconds: number }> {
+  await refuseUnspoken(work);
   const { rest: note, brand } = await brandRead(work, given);
   const clip = await work.clip();
   const picture = work.file("clip.jpg");
