@@ -7,7 +7,6 @@ import { type Kit, KIT_FILE, channelsIn, chooseKit, kitAsker, kitLibrary } from 
 import { shapeOf } from "./library.js";
 import { Work } from "./work.js";
 
-/** Where a project's kit library is laid out, beside the library the card placed. */
 const KIT_LIBRARY = join(".hyperframes", "effects-kit");
 
 export async function kitWork(given: {
