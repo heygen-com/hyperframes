@@ -418,4 +418,45 @@ describe("drafting from a checkout that is behind", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+  it("drafts as before when the last release has no notes file to add to", () => {
+    const dir = mkdtempSync(join(tmpdir(), "draft-changelog-"));
+    try {
+      const repo = join(dir, "repo");
+      git(dir, "init", "-b", "main", repo);
+      land(repo, "chore: release v0.0.1 (#0)");
+      git(repo, "tag", "v0.0.1");
+      land(repo, "fix: merged after the cut (#1)");
+      land(repo, "chore: release v0.0.2 (#2)");
+      git(repo, "tag", "v0.0.2");
+      land(repo, "feat: for the next release (#3)");
+      mkdirSync(join(repo, "docs"));
+      writeFileSync(
+        join(repo, "docs", "changelog.mdx"),
+        "{/* New release entries are prepended by `bun run changelog:draft <version> --write`. */}\n",
+      );
+      cpSync(join(import.meta.dirname, "."), join(repo, "scripts"), { recursive: true });
+      writeFileSync(join(repo, "package.json"), '{"type":"module"}');
+
+      execFileSync(
+        process.execPath,
+        [
+          "--import",
+          import.meta.resolve("tsx"),
+          "scripts/draft-changelog.ts",
+          "0.0.3",
+          "--to",
+          "HEAD",
+          "--write",
+        ],
+        { cwd: repo, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] },
+      );
+      assert.match(
+        readFileSync(join(repo, "releases", "v0.0.3.md"), "utf-8"),
+        /For the next release/,
+      );
+      assert.throws(() => readFileSync(join(repo, "releases", "v0.0.2.md")), { code: "ENOENT" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
