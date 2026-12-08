@@ -64,6 +64,8 @@ export function registerAgentRoutes(api: Hono, options: AgentRouteOptions = {}):
       const accepted = await providerAcceptsKey(ready.settings, fetchImpl, c.req.raw.signal);
       if (!accepted.ok) return c.json({ error: accepted.error }, accepted.status);
     }
+    // OpenRouter's quickstart: GET /api/v1/models is the text/chat catalog. Extra
+    // output_modalities would add image, audio, and video models this chat cannot call.
     const response = await fetchImpl(`${ready.endpoint}/models`, {
       method: "GET",
       headers: authHeaders(ready.settings),
@@ -221,16 +223,39 @@ function isToolDefinition(value: unknown): boolean {
   return typeof value.function.name === "string" && value.function.name.length > 0;
 }
 
-function modelIds(payload: unknown): Array<{ id: string; name: string }> {
+interface ListedModel {
+  id: string;
+  name: string;
+  free: boolean;
+}
+
+function modelIds(payload: unknown): ListedModel[] {
   if (!isRecord(payload) || !Array.isArray(payload.data)) return [];
-  const models: Array<{ id: string; name: string }> = [];
+  const models: ListedModel[] = [];
   for (const item of payload.data) {
     if (!isRecord(item)) continue;
     const id = stringField(item, "id");
     if (!id) continue;
-    models.push({ id, name: stringField(item, "name") || id });
+    models.push({ id, name: stringField(item, "name") || id, free: modelIsFree(item, id) });
   }
-  return models.sort((left, right) => left.name.localeCompare(right.name));
+  return models.sort((left, right) => {
+    if (left.free !== right.free) return left.free ? -1 : 1;
+    return left.name.localeCompare(right.name);
+  });
+}
+
+/** OpenRouter marks a free variant with `:free` or with zero prompt and completion prices. */
+function modelIsFree(item: Record<string, unknown>, id: string): boolean {
+  if (id.endsWith(":free")) return true;
+  if (!isRecord(item.pricing)) return false;
+  return priceIsZero(item.pricing.prompt) && priceIsZero(item.pricing.completion);
+}
+
+function priceIsZero(value: unknown): boolean {
+  if (typeof value === "number") return value === 0;
+  if (typeof value !== "string" || value.trim() === "") return false;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed === 0;
 }
 
 function relayChat(body: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
