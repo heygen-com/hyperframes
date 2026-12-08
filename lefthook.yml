@@ -35,9 +35,8 @@ pre-commit:
       # Unset git worktree env vars: fallow creates a temp worktree internally and
       # GIT_DIR/GIT_INDEX_FILE (set by git in worktree hook context) break that.
       # env -u is safe in non-worktree contexts (no-op when var is unset).
-      # fallow reuses one base-snapshot cache per checkout; `audit-cache prune` drops caches unused for a day,
-      # including those of removed checkouts. The commit gets the audit's own status.
-      run: env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE sh -c 'node_modules/.bin/fallow audit --base origin/main --fail-on-issues; status=$?; node_modules/.bin/fallow audit-cache prune --max-age-days 1 > /dev/null; exit $status'
+      # A merge commit is audited on its own diff, not on every file the merge brings in (see the script).
+      run: env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE node scripts/fallow-audit.mjs
     - name: cli-process-ownership
       glob: "packages/cli/src/**/*.ts"
       run: bun run check:cli-process-ownership
