@@ -113,7 +113,7 @@ async function readySettings(
   if (!path) return { ok: false, error: "Agent settings are not configured.", status: 503 };
   const settings = await readAgentSettings(path);
   if (!settings || !settings.apiKey) {
-    return { ok: false, error: "Add an API key in the Agent panel.", status: 400 };
+    return { ok: false, error: "Add an API key in Settings.", status: 400 };
   }
   if (!settings.model) return { ok: false, error: "Choose a model.", status: 400 };
   const endpoint = resolveChatEndpoint(settings);

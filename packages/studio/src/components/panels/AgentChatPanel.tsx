@@ -1,21 +1,10 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useStudioShellContext } from "../../contexts/StudioContext";
-import { Settings } from "../../icons/SystemIcons";
 import { studioApiFetch } from "../../utils/studioApiFetch";
-import { Popover } from "../ui/Popover";
 import { readStudioToolSurface, subscribeStudioToolSurface } from "../../webmcp/studioToolSurface";
 import { createAgentFileClient } from "./agentFiles";
 import { runAgentTurn, type AgentChatMessage, type AgentToolSpec } from "./agentChatLoop";
 import { readAgentSse } from "./agentStream";
-
-type ProviderId = "openrouter" | "nvidia" | "custom";
-
-interface PublicSettings {
-  provider: ProviderId;
-  model: string;
-  baseUrl: string;
-  hasKey: boolean;
-}
 
 interface TranscriptLine {
   id: number;
@@ -23,28 +12,8 @@ interface TranscriptLine {
   text: string;
 }
 
-const PROVIDERS: Array<{ id: ProviderId; label: string }> = [
-  { id: "openrouter", label: "OpenRouter" },
-  { id: "nvidia", label: "NVIDIA" },
-  { id: "custom", label: "OpenAI-compatible" },
-];
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isProvider(value: unknown): value is ProviderId {
-  return value === "openrouter" || value === "nvidia" || value === "custom";
-}
-
-function readSettings(value: unknown): PublicSettings | null {
-  if (!isRecord(value) || !isProvider(value.provider)) return null;
-  return {
-    provider: value.provider,
-    model: typeof value.model === "string" ? value.model : "",
-    baseUrl: typeof value.baseUrl === "string" ? value.baseUrl : "",
-    hasKey: value.hasKey === true,
-  };
 }
 
 function lineClass(role: TranscriptLine["role"]): string | undefined {
@@ -62,97 +31,6 @@ function AgentTranscript({ lines }: { lines: TranscriptLine[] }) {
           {line.text}
         </p>
       ))}
-    </div>
-  );
-}
-
-function AgentSettingsForm({
-  settings,
-  models,
-  apiKey,
-  error,
-  onProvider,
-  onBaseUrl,
-  onModel,
-  onApiKey,
-  onSave,
-  onLoadModels,
-}: {
-  settings: PublicSettings;
-  models: string[];
-  apiKey: string;
-  error: string;
-  onProvider: (provider: ProviderId) => void;
-  onBaseUrl: (baseUrl: string) => void;
-  onModel: (model: string) => void;
-  onApiKey: (apiKey: string) => void;
-  onSave: () => void;
-  onLoadModels: () => void;
-}) {
-  return (
-    <div className="flex flex-col gap-1.5 rounded border border-white/10 p-2">
-      <label className="flex flex-col gap-1">
-        Provider
-        <select
-          className="rounded bg-black/40 px-2 py-1"
-          value={settings.provider}
-          onChange={(event) => {
-            const provider = event.target.value;
-            if (isProvider(provider)) onProvider(provider);
-          }}
-        >
-          {PROVIDERS.map((provider) => (
-            <option key={provider.id} value={provider.id}>
-              {provider.label}
-            </option>
-          ))}
-        </select>
-      </label>
-      {settings.provider === "custom" ? (
-        <label className="flex flex-col gap-1">
-          Base URL
-          <input
-            className="rounded bg-black/40 px-2 py-1"
-            value={settings.baseUrl}
-            placeholder="https://api.example.com/v1"
-            onChange={(event) => onBaseUrl(event.target.value)}
-          />
-        </label>
-      ) : null}
-      <label className="flex flex-col gap-1">
-        Model
-        <input
-          className="rounded bg-black/40 px-2 py-1"
-          list="agent-models"
-          value={settings.model}
-          onChange={(event) => onModel(event.target.value)}
-        />
-        <datalist id="agent-models">
-          {models.map((model) => (
-            <option key={model} value={model} />
-          ))}
-        </datalist>
-      </label>
-      <label className="flex flex-col gap-1">
-        API key
-        <input
-          className="rounded bg-black/40 px-2 py-1"
-          type="password"
-          value={apiKey}
-          placeholder={settings.hasKey ? "Saved on this machine" : "Paste a key"}
-          autoComplete="off"
-          onChange={(event) => onApiKey(event.target.value)}
-        />
-      </label>
-      <div className="flex gap-2">
-        <button type="button" className="rounded bg-white/10 px-2 py-1" onClick={onSave}>
-          Save
-        </button>
-        <button type="button" className="rounded bg-white/10 px-2 py-1" onClick={onLoadModels}>
-          Load models
-        </button>
-      </div>
-      {error ? <p className="text-red-300">{error}</p> : null}
     </div>
   );
 }
@@ -253,80 +131,6 @@ function completeChat(
   }).then((response) => readAgentSse(response, onDelta));
 }
 
-function useAgentSettings() {
-  const [settings, setSettings] = useState<PublicSettings>({
-    provider: "openrouter",
-    model: "",
-    baseUrl: "",
-    hasKey: false,
-  });
-  const [apiKey, setApiKey] = useState("");
-  const [models, setModels] = useState<string[]>([]);
-  const [settingsError, setSettingsError] = useState("");
-
-  useEffect(() => {
-    const controller = new AbortController();
-    void studioApiFetch("/api/agent/settings", { signal: controller.signal })
-      .then(async (response) => readSettings(await response.json().catch(() => null)))
-      .then((loaded) => {
-        if (loaded) setSettings(loaded);
-      })
-      .catch(() => undefined);
-    return () => controller.abort();
-  }, []);
-
-  const saveSettings = async () => {
-    setSettingsError("");
-    const body: Record<string, string> = {
-      provider: settings.provider,
-      model: settings.model,
-      baseUrl: settings.baseUrl,
-    };
-    if (apiKey.trim()) body.apiKey = apiKey.trim();
-    const response = await studioApiFetch("/api/agent/settings", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    const payload: unknown = await response.json().catch(() => null);
-    const loaded = readSettings(payload);
-    if (!response.ok || !loaded) {
-      const message =
-        isRecord(payload) && typeof payload.error === "string" ? payload.error : "Could not save.";
-      setSettingsError(message);
-      return;
-    }
-    setSettings(loaded);
-    setApiKey("");
-  };
-
-  const loadModels = async () => {
-    setSettingsError("");
-    const response = await studioApiFetch("/api/agent/models");
-    const payload: unknown = await response.json().catch(() => null);
-    if (!response.ok || !isRecord(payload) || !Array.isArray(payload.models)) {
-      const message =
-        isRecord(payload) && typeof payload.error === "string"
-          ? payload.error
-          : "Could not load models. Type a model id instead.";
-      setSettingsError(message);
-      return;
-    }
-    setModels(payload.models.filter((model): model is string => typeof model === "string"));
-  };
-
-  return {
-    settings,
-    setSettings,
-    apiKey,
-    setApiKey,
-    models,
-    settingsError,
-    saveSettings,
-    loadModels,
-  };
-}
-
 function useAgentConversation(reloadPreview: () => void) {
   const { projectId } = useStudioShellContext();
   const studioTools = useSyncExternalStore(
@@ -393,50 +197,12 @@ function useAgentConversation(reloadPreview: () => void) {
 }
 
 export function AgentChatPanel({ reloadPreview }: { reloadPreview: () => void }) {
-  const settingsApi = useAgentSettings();
   const chat = useAgentConversation(reloadPreview);
   return (
     <div className="flex h-full flex-col gap-2 overflow-hidden p-3 text-[11px] text-neutral-300">
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex min-w-0 flex-col gap-1">
-          <p className="text-neutral-500">
-            Edits this project. The browser agent keeps the same studio tools.
-          </p>
-          {settingsApi.settings.hasKey ? null : (
-            <p className="text-neutral-500">Open settings to add an API key.</p>
-          )}
-        </div>
-        <Popover
-          side="bottom"
-          align="end"
-          aria-label="Agent settings"
-          className="w-64"
-          trigger={
-            <button
-              type="button"
-              className="rounded p-1 hover:bg-white/10"
-              aria-label="Agent settings"
-            >
-              <Settings size={14} />
-            </button>
-          }
-        >
-          <AgentSettingsForm
-            settings={settingsApi.settings}
-            models={settingsApi.models}
-            apiKey={settingsApi.apiKey}
-            error={settingsApi.settingsError}
-            onProvider={(provider) =>
-              settingsApi.setSettings((current) => ({ ...current, provider }))
-            }
-            onBaseUrl={(baseUrl) => settingsApi.setSettings((current) => ({ ...current, baseUrl }))}
-            onModel={(model) => settingsApi.setSettings((current) => ({ ...current, model }))}
-            onApiKey={settingsApi.setApiKey}
-            onSave={() => void settingsApi.saveSettings()}
-            onLoadModels={() => void settingsApi.loadModels()}
-          />
-        </Popover>
-      </div>
+      <p className="text-neutral-500">
+        Edits this project. The browser agent keeps the same studio tools.
+      </p>
       <AgentTranscript lines={chat.lines} />
       <form
         className="flex gap-2"

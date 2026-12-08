@@ -149,7 +149,7 @@ sources can take longer to seek, especially backward or across distant cuts.
 The browser editor's Agent tab sends the open project to OpenRouter, NVIDIA NIM, or any public
 OpenAI-compatible HTTPS endpoint. The API key stays in `packages/studio/data/agent-settings.json` on
 the machine running the dev server and is never written into the repository or returned to the page.
-The provider, model, and key live in the settings menu on that tab, not in the conversation.
+The provider, model, and key live on the Settings page opened from the top bar, beside Share, not in the chat.
 
 The chat reads and writes project HTML through the existing file routes, so a saved edit refreshes the
 preview. It also calls the same `studio_*` tools a browser agent already has (look, select, seek,
