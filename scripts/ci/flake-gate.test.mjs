@@ -86,6 +86,22 @@ test("stops slow files at their share of the time budget, each after one run at 
   for (const file of files) assert.ok(runs[file] >= 1 && runs[file] < 10, `${file}: ${runs[file]}`);
 });
 
+test("runs a file reached after the budget is spent once, and fails it if that run fails", () => {
+  const minutes = { "packages/engine/src/slow.test.ts": 45, "packages/engine/src/late.test.ts": 1 };
+  let clock = 0;
+  const runs = {};
+  const failures = rerun(Object.keys(minutes), {
+    now: () => clock,
+    prepare: (file) => () => {
+      clock += minutes[file] * 60_000;
+      runs[file] = (runs[file] ?? 0) + 1;
+      return { ok: !file.endsWith("late.test.ts"), output: "" };
+    },
+  });
+  assert.equal(runs["packages/engine/src/late.test.ts"], 1);
+  assert.deepEqual(failures, ["packages/engine/src/late.test.ts (fails in the gate, 1/1 failed)"]);
+});
+
 test("names a file that fails every run differently from a partial failure", () => {
   assert.equal(verdictFor(0, 10), "ok");
   assert.equal(verdictFor(3, 10), "flaky");
