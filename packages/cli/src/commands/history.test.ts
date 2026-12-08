@@ -601,7 +601,12 @@ describe("hyperframes history, refusals", () => {
     await turn("claude", "Renote", "notes.html", "N2");
     expect((await hf("undo", "--who", "claude")).code).toBe(0);
     const map = join(dir, ".hyperframes", "history-turns.json");
-    writeFileSync(map, (JSON.parse(readFileSync(map, "utf-8")) as { record: string }).record);
+    const { turns } = JSON.parse(
+      (JSON.parse(readFileSync(map, "utf-8")) as { record: string }).record,
+    ) as { turns: object };
+    writeFileSync(map, JSON.stringify(turns));
+    await turn("bob", "Retitle again", "index.html", "A3");
+    expect((await hf("undo", "--who", "bob")).code).toBe(0);
 
     const again = await hf("undo", "--who", "claude");
     expect([again.code, again.err]).toEqual([
@@ -609,6 +614,23 @@ describe("hyperframes history, refusals", () => {
       "claude's last turn is not known on this machine; undo an entry by its id",
     ]);
     expect([read("index.html"), read("notes.html")]).toEqual(["A2", "N"]);
+  });
+
+  it("undo --who reverts nothing while the last-turn map cannot be read", async () => {
+    const { dir, read, hf, turn } = project();
+    await hf();
+    await turn("claude", "Retitle", "index.html", "A2");
+    await turn("claude", "Renote", "notes.html", "N2");
+    expect((await hf("undo", "--who", "claude")).code).toBe(0);
+    writeFileSync(join(dir, ".hyperframes", "history-turns.json"), "");
+    await turn("bob", "Retitle again", "index.html", "A3");
+
+    const again = await hf("undo", "--who", "claude");
+    expect([again.code, again.err]).toEqual([
+      2,
+      "claude's last turn is not known on this machine; undo an entry by its id",
+    ]);
+    expect([read("index.html"), read("notes.html")]).toEqual(["A3", "N"]);
   });
 
   // fails without the fix: a begin that could not keep its marker left the preview's window open, so the person's

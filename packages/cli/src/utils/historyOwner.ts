@@ -26,7 +26,13 @@ import {
 } from "@hyperframes/studio-server/history";
 
 import { resolveProject } from "./project.js";
-import { readRecord, recordChangedAt, removeRecord, writeRecord } from "./projectRecords.js";
+import {
+  readRecord,
+  recordChangedAt,
+  recordKind,
+  removeRecord,
+  writeRecord,
+} from "./projectRecords.js";
 import { findPreviewServerForProject, studioApiUrl } from "./studioSelectionClient.js";
 
 export type { UndoMode };
@@ -154,6 +160,14 @@ function sealKey(create: boolean): Buffer | null {
   return readSealKey(path);
 }
 
+function sealKeyOrNull(): Buffer | null {
+  try {
+    return sealKey(true);
+  } catch {
+    return null;
+  }
+}
+
 function realDir(dir: string): string {
   try {
     return realpathSync(dir);
@@ -168,46 +182,37 @@ const sealOf = (key: Buffer, dir: string, name: string, record: string) =>
     .digest();
 
 function writeRecordOrRefuse(dir: string, name: string, data: string): void {
-  let key: Buffer | null = null;
-  try {
-    key = sealKey(true);
-  } catch {
-    // Refused below, the same as a record that could not be written.
-  }
+  const key = sealKeyOrNull();
   const sealed = key && { record: data, seal: sealOf(key, dir, name, data).toString("hex") };
   if (!sealed || !writeRecord(dir, name, JSON.stringify(sealed)))
     throw new Refusal(`Could not write ${join(dir, ".hyperframes", name)}.`);
 }
 
-const UNTRUSTED = Symbol("untrusted");
+type Sealed = { trusted: true; value: unknown } | { trusted: false; text: string } | null;
 
-/** A record this machine's history wrote for this folder, null when there is none, or UNTRUSTED for any other. */
-function readSealedRecord(dir: string, name: string): unknown {
-  let text: string;
-  try {
-    text = readRecord(dir, name, MAX_RECORD_BYTES);
-  } catch {
-    return UNTRUSTED;
-  }
-  if (!text) return null;
+/** A record this machine's history wrote for this folder (trusted), any other record there, or null for none. */
+function readSealed(dir: string, name: string): Sealed {
+  if (recordKind(dir, name) === "absent") return null;
+  const text = readRecord(dir, name, MAX_RECORD_BYTES);
   const key = sealKey(false);
-  if (!key) return UNTRUSTED;
   try {
     const { record, seal } = JSON.parse(text);
-    if (typeof record !== "string" || typeof seal !== "string") return UNTRUSTED;
-    const given = Buffer.from(seal, "hex");
-    const expected = sealOf(key, dir, name, record);
-    return given.length === expected.length && timingSafeEqual(given, expected)
-      ? JSON.parse(record)
-      : UNTRUSTED;
+    if (key && typeof record === "string" && typeof seal === "string") {
+      const given = Buffer.from(seal, "hex");
+      const expected = sealOf(key, dir, name, record);
+      if (given.length === expected.length && timingSafeEqual(given, expected))
+        return { trusted: true, value: JSON.parse(record) };
+    }
   } catch {
-    return UNTRUSTED;
+    return { trusted: false, text };
   }
+  return { trusted: false, text };
 }
 
 /** The open turn, or null; a marker with no last write time cannot say when the turn ended, so it has. */
 function readTurn(dir: string): Turn | null {
-  return parseTurn(readSealedRecord(dir, TURN_FILE));
+  const sealed = readSealed(dir, TURN_FILE);
+  return sealed?.trusted ? parseTurn(sealed.value) : null;
 }
 
 export function writeTurn(dir: string, turn: Turn | null): void {
@@ -215,22 +220,50 @@ export function writeTurn(dir: string, turn: Turn | null): void {
   writeRecordOrRefuse(dir, TURN_FILE, JSON.stringify({ ...turn, writtenAt: historyDeps.now() }));
 }
 
-/** Each agent's last ended turn, as the entries it filed; kept beside the marker, outside the history. */
-function readLastTurns(dir: string): Record<string, string[]> {
+/** Per agent, its last ended turn's entries, or null when only a map this machine did not write names it. */
+interface LastTurns {
+  turns: Record<string, string[] | null>;
+  othersUnknown?: true;
+}
+
+function namesIn(text: string): string[] | null {
   try {
-    const turns = readSealedRecord(dir, LAST_TURNS_FILE);
-    if (!turns || typeof turns !== "object") return {};
-    return Object.fromEntries(Object.entries(turns).filter(([, parts]) => isIds(parts)));
+    const value: unknown = JSON.parse(text);
+    if (!isRecord(value)) return null;
+    const inner = typeof value.record === "string" ? JSON.parse(value.record) : value;
+    const turns = isRecord(inner) && isRecord(inner.turns) ? inner.turns : inner;
+    return isRecord(turns) ? Object.keys(turns) : null;
   } catch {
-    return {};
+    return null;
   }
+}
+
+/** Each agent's last ended turn, as the entries it filed; kept beside the marker, outside the history. */
+function readLastTurns(dir: string): LastTurns {
+  const sealed = readSealed(dir, LAST_TURNS_FILE);
+  if (!sealed) return { turns: {} };
+  if (!sealed.trusted) {
+    const names = namesIn(sealed.text);
+    return names
+      ? { turns: Object.fromEntries(names.map((name) => [name, null])) }
+      : { turns: {}, othersUnknown: true };
+  }
+  const { value } = sealed;
+  if (!isRecord(value) || !isRecord(value.turns)) return { turns: {}, othersUnknown: true };
+  const turns = Object.entries(value.turns).filter(([, parts]) => parts === null || isIds(parts));
+  return {
+    turns: Object.fromEntries(turns) as LastTurns["turns"],
+    ...(value.othersUnknown === true && { othersUnknown: true }),
+  };
 }
 
 /** The entries of `name`'s last ended turn; null when `name` never ended a turn here. */
 export function lastTurnParts(dir: string, name: string): string[] | null {
-  if (readSealedRecord(dir, LAST_TURNS_FILE) === UNTRUSTED)
+  const { turns, othersUnknown } = readLastTurns(dir);
+  const parts = turns[name];
+  if (parts === null || (parts === undefined && othersUnknown))
     throw new Refusal(`${name}'s last turn is not known on this machine; undo an entry by its id`);
-  return readLastTurns(dir)[name] ?? null;
+  return parts ?? null;
 }
 
 type TurnKey = Pick<HistoryEntry, "who" | "label" | "startedAt">;
@@ -251,12 +284,10 @@ export async function endTurn(
   const cut = (await owner.list()).filter((other) => samePart(other, entry ?? turn));
   const own = entry ? [entry.id] : [];
   const parts = [...new Set([...turn.parts, ...cut.map((part) => part.id), ...own])];
+  const last = readLastTurns(dir);
   // Recorded before the marker goes, so a crash between the two never leaves the older turn as the last one.
-  writeRecordOrRefuse(
-    dir,
-    LAST_TURNS_FILE,
-    JSON.stringify({ ...readLastTurns(dir), [turn.who.name]: parts }),
-  );
+  const turns = { ...last.turns, [turn.who.name]: parts };
+  writeRecordOrRefuse(dir, LAST_TURNS_FILE, JSON.stringify({ ...last, turns }));
   writeTurn(dir, null);
   return { entry, parts };
 }
