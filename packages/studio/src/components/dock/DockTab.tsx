@@ -3,6 +3,7 @@ import {
   Aperture,
   BracketsCurly,
   ChartBarHorizontal,
+  ChatCircle,
   Code,
   FilmSlate,
   Image,
@@ -31,6 +32,7 @@ const TAB_ICONS: Record<PanelId, Icon> = {
   variables: BracketsCurly,
   slideshow: Presentation,
   motionBlur: Aperture,
+  agent: ChatCircle,
 };
 
 /**

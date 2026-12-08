@@ -19,7 +19,13 @@ import { installDockAccessibility } from "./dockAccessibility";
 import { DockStripActions } from "./DockStripActions";
 import { DockTab } from "./DockTab";
 import { installTabFill } from "./dockTabFill";
-import { addRegisteredPanel, applySideMinimums, buildEditLayout } from "./dockLayout";
+import {
+  addRegisteredPanel,
+  applySideMinimums,
+  buildEditLayout,
+  ensureRegisteredPanel,
+  revealAgentTab,
+} from "./dockLayout";
 import { DOCK_PANEL_COMPONENT, parseDockLayout } from "./dockLayoutSchema";
 import { useDockLayoutStore, type DockController, type DockSnapshot } from "./dockLayoutStore";
 import {
@@ -135,12 +141,14 @@ function restoreOrBuild(api: DockviewApi, projectId: string | null, options: Doc
   if (stored) {
     try {
       api.fromJSON(stored);
-      return;
     } catch {
       /* a layout the schema accepted but dockview cannot load: start over */
+      buildEditLayout(api, options.dockWidth(), options.panels);
     }
+  } else {
+    buildEditLayout(api, options.dockWidth(), options.panels);
   }
-  buildEditLayout(api, options.dockWidth(), options.panels);
+  if (options.panels.includes("agent")) ensureRegisteredPanel(api, "agent");
 }
 
 const windowWidth = () => window.innerWidth;
@@ -189,6 +197,8 @@ function Root({
       store.sync(snapshot(api));
       const pending = store.takePendingActivation();
       if (pending) api.getPanel(pending)?.api.setActive();
+      // After the URL tab is applied, pull a clipped Agent tab into view.
+      const revealTimer = setTimeout(() => revealAgentTab(api), 0);
 
       let timer: ReturnType<typeof setTimeout> | undefined;
       const persist = () => {
@@ -217,6 +227,7 @@ function Root({
         api.onDidLayoutChange(onDockChange),
       ];
       disposeRef.current = () => {
+        clearTimeout(revealTimer);
         clearTimeout(timer);
         for (const subscription of subscriptions) subscription.dispose();
         disposeAccessibility();

@@ -9,7 +9,7 @@ const MIN_SIDE_W = 200;
 const MIN_SIDE_W_FLOOR = 120;
 const DEFAULT_TIMELINE_H = 360;
 const DEFAULT_LEFT = ["compositions", "assets", "code", "catalog"] as const;
-const DEFAULT_RIGHT = ["design", "layers", "renders", "variables", "motionBlur"] as const;
+const DEFAULT_RIGHT = ["agent", "design", "layers", "renders", "variables", "motionBlur"] as const;
 
 /** Preferred side widths; when they overflow the preview's floor the right yields first, then the left. */
 export function defaultSideWidths(viewportWidth: number) {
@@ -67,6 +67,35 @@ function minimumSize(id: PanelId) {
   if (id === "preview") return { minimumWidth: MIN_PREVIEW_W, minimumHeight: MIN_PREVIEW_H };
   if (id === "timeline") return { minimumHeight: MIN_TIMELINE_H };
   return { minimumWidth: MIN_SIDE_W };
+}
+
+/**
+ * A saved layout can leave Agent as the last right-hand tab, past the clipped
+ * end of the strip. Park it beside Design and show it so the chat is on screen.
+ */
+export function revealAgentTab(api: DockviewApi) {
+  const agent = api.getPanel("agent");
+  const design = api.getPanel("design");
+  if (!agent || !design) return;
+  const index = agent.group.panels.findIndex((panel) => panel.id === "agent");
+  if (agent.group === design.group && index >= 0 && index <= 1) return;
+  agent.api.moveTo({ group: design.group, index: 1 });
+  agent.api.setActive();
+}
+
+/** Adds a missing panel beside its registered neighbor without taking the active tab. */
+export function ensureRegisteredPanel(api: DockviewApi, id: PanelId) {
+  if (api.getPanel(id)) return;
+  const active = api.activePanel?.id;
+  const near = PANEL_DEFINITIONS[id].reopen.near;
+  addRegisteredPanel(
+    api,
+    id,
+    api.getPanel(near)
+      ? { referencePanel: near, direction: PANEL_DEFINITIONS[id].reopen.direction }
+      : undefined,
+  );
+  if (active && isPanelId(active)) api.getPanel(active)?.api.setActive();
 }
 
 export function addRegisteredPanel(

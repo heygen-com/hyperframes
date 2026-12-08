@@ -6,6 +6,7 @@ import {
   applySideMinimums,
   buildEditLayout,
   defaultSideWidths,
+  revealAgentTab,
   sideMinimumWidth,
 } from "./dockLayout";
 import { mountBareDockview } from "./dockTestHarness";
@@ -130,5 +131,18 @@ describe("applySideMinimums", () => {
     preview.api.moveTo({ position: "right", group: api.getPanel("design")?.group });
     applySideMinimums(api, 560);
     expect(timeline.group.minimumWidth).toBe(120);
+  });
+
+  it("brings a trailing Agent tab forward and shows the chat", () => {
+    api.layout(1200, 700);
+    buildEditLayout(api, 1200);
+    const agent = api.getPanel("agent");
+    const design = api.getPanel("design");
+    if (!agent || !design) throw new Error("default layout is missing panels");
+    agent.api.moveTo({ group: design.group, index: design.group.panels.length });
+    revealAgentTab(api);
+    const index = design.group.panels.findIndex((panel) => panel.id === "agent");
+    expect(index).toBe(1);
+    expect(design.group.activePanel?.id).toBe("agent");
   });
 });

@@ -194,6 +194,7 @@ afterEach(async () => {
   server = undefined;
   delete process.env.HYPERFRAMES_FFMPEG_PATH;
   delete process.env.HYPERFRAMES_FFPROBE_PATH;
+  delete process.env.HYPERFRAMES_CONFIG_DIR;
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -210,6 +211,22 @@ describe("Studio thumbnail GPU capture plumbing", () => {
     expect(source).toContain("resolveLocalWebGpu(resolvedGpuMode, true)");
     expect(source).toContain("requiresWebGpu && session.softwareWebGpu");
     expect(source).toContain("await seekCompositionTimeline(page, opts.seekTime");
+  });
+});
+
+describe("createStudioServer agent settings", () => {
+  it("serves an empty key from the machine config directory", async () => {
+    process.env.HYPERFRAMES_CONFIG_DIR = tmpProject();
+    const projectDir = tmpProject();
+    writeFileSync(join(projectDir, "index.html"), "<html></html>");
+    server = createStudioServer({ projectDir });
+    const response = await server.app.request("/api/agent/settings");
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      provider: "openrouter",
+      hasKey: false,
+      configured: false,
+    });
   });
 });
 
