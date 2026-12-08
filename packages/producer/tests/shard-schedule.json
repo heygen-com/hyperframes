@@ -76,12 +76,13 @@
     "vignelli-stacking": 40,
     "webm-transparency": 60,
     "webm-vp9": 4,
-    "html-dir-rtl": 8
+    "html-dir-rtl": 8,
+    "css-import-scoping": 20,
+    "wysiwyg-subcomp-css": 15,
+    "css-var-fonts": 15
   },
   "excluded": {
     "chrome-screenshot-bottom-edge": "Was absent from the hand-written shard matrix, so it has never run in CI and its cost and pass state are unknown. Triage and either schedule it or record a real reason here.",
-    "css-import-scoping": "Rejected by the harness at load time (meta.json: maxAudioLagWindows must be >= 1), so it has never run despite looking scheduled-able. Fix the metadata, then schedule it.",
-    "css-var-fonts": "Rejected by the harness at load time (meta.json: minAudioCorrelation must be between 0 and 1), so it has never run despite looking scheduled-able. Fix the metadata, then schedule it.",
     "d3-adapter": "Was absent from the hand-written shard matrix, so it has never run in CI and its cost and pass state are unknown. Triage and either schedule it or record a real reason here.",
     "escape-hatch-fatal-fallback": "Was absent from the hand-written shard matrix, so it has never run in CI and its cost and pass state are unknown. Triage and either schedule it or record a real reason here.",
     "fast-capture-gsap": "Was absent from the hand-written shard matrix, so it has never run in CI and its cost and pass state are unknown. Triage and either schedule it or record a real reason here.",
@@ -102,16 +103,14 @@
     "three-boundary": "Was absent from the hand-written shard matrix, so it has never run in CI and its cost and pass state are unknown. Triage and either schedule it or record a real reason here.",
     "three-boundary-deferred": "Was absent from the hand-written shard matrix, so it has never run in CI and its cost and pass state are unknown. Triage and either schedule it or record a real reason here.",
     "timed-descendant-visibility": "Was absent from the hand-written shard matrix, so it has never run in CI and its cost and pass state are unknown. Triage and either schedule it or record a real reason here.",
-    "transparency-regression": "Not a harness fixture by design \u2014 its meta.json says it is exercised by `tsx src/transparency-test.ts`, which asserts a real alpha channel rather than comparing against a golden MP4.",
-    "transparency-regression-root-bg": "Not a harness fixture by design, same reason as its sibling `transparency-regression` \u2014 exercised by `tsx src/transparency-test.ts`, which asserts a real alpha channel rather than comparing against a golden MP4.",
     "video-hfid-no-id": "Was absent from the hand-written shard matrix, so it has never run in CI and its cost and pass state are unknown. Triage and either schedule it or record a real reason here.",
-    "webgl-video-texture-render-compat": "Was absent from the hand-written shard matrix, so it has never run in CI and its cost and pass state are unknown. Triage and either schedule it or record a real reason here.",
-    "wysiwyg-subcomp-css": "Rejected by the harness at load time (meta.json: maxAudioLagWindows must be >= 1), so it has never run despite looking scheduled-able. Fix the metadata, then schedule it."
+    "webgl-video-texture-render-compat": "Was absent from the hand-written shard matrix, so it has never run in CI and its cost and pass state are unknown. Triage and either schedule it or record a real reason here."
   },
   "distributed": {
     "style-15-prod": "Renders 12.4x faster chunked (1413s -> 114s at 4 CPUs) because in-process capture is pinned to one worker by the auto-worker derate. Passes the same golden at the same 30dB bar, 0/100 failed frames, psnr min 39.3 vs 40.1 in-process, so the sensitivity cost is 0.8dB.",
     "sub-composition-video": "Renders 12.1x faster chunked (1346s -> 111s at 4 CPUs). Slow in-process for a different reason to style-15-prod (video decode rather than feTurbulence), which is why chunking helps both. Passes the same golden, 0/100 failed.",
-    "shader-transition-chunks": "A chunk boundary inside a shader transition, plus a chunk with none: the chunked render must blend it as single-pass does (sdf-iris, worst frame 44.3 dB at 4 CPUs), and the plain chunk must still join the blended ones."
+    "shader-transition-chunks": "A chunk boundary inside a shader transition, plus a chunk with none: the chunked render must blend it as single-pass does (sdf-iris, worst frame 44.3 dB at 4 CPUs), and the plain chunk must still join the blended ones.",
+    "css-var-fonts": "Declares its fonts through CSS custom properties; the chunked render's fail-closed font fetch must resolve var() families, which only the distributed path exercises."
   },
   "lambdaLocal": {
     "vfr-screen-recording": "Plans, renders and assembles through the AWS Lambda handler and its S3 transport, so a break there fails CI. A short real screen recording, which also covers the plan's constant-rate copy of a variable-frame-rate video."
