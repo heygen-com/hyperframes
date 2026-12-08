@@ -291,6 +291,7 @@ export async function loopOn(
           latest ? [...history, `What the film shows now:\n${latest}`] : history,
           MOST_ROUNDS - round + 1,
           kitOf(work.state.library) !== null,
+          work.preset !== null,
         ),
       },
       ...(await Promise.all([...(book.image ? [book.image] : []), ...pictures].map(imagePart))),

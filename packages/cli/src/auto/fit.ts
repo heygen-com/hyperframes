@@ -224,7 +224,21 @@ export function livePage(html: string, id: string, folder: string, names: string
   }
   const own = `[data-composition-id="${id}"]`;
   const paths = names.map(escapeRe).join("|");
-  const page = [...styles, root.outerHTML, ...scripts]
+  // Mounted, the root's element keeps its id and loses its data: a script that reads them through a name
+  // (const frame = root.dataset) finds them there again.
+  const data = Object.fromEntries(
+    ["duration", "width", "height", "fps"].flatMap((name) => {
+      const value = root.getAttribute(`data-${name}`);
+      return value ? [[name, value]] : [];
+    }),
+  );
+  const rootId = root.getAttribute("id");
+  const restored = rootId
+    ? [
+        `<script>(() => { const root = document.getElementById(${JSON.stringify(rootId)}); if (root) for (const [name, value] of Object.entries(${JSON.stringify(data)})) root.dataset[name] ??= value; })();</script>`,
+      ]
+    : [];
+  const page = [...styles, root.outerHTML, ...restored, ...scripts]
     .join("\n")
     .replace(
       new RegExp(`data-composition-id=(["'])${original}\\1`, "g"),

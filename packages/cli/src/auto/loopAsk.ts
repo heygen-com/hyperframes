@@ -12,6 +12,8 @@ const LENT = `This effect was made for a line of another creator's video, and it
 
 /** The ask of one round: the goal, the facts (the effect's book: handbook, timed words, stills, head, light, its own
  * texts and where they sit in params, style), what has happened so far, and the page as it is now. */
+const STYLED = `This is one piece of a style: the plan put it on these seconds because the style's recipe calls for it here, so it is not skipped for being unlike a title. A piece that shows no words of its own (a camera move, a light, a transition) is judged by what its handbook says it does on this footage, not by words; give it the moves its handbook lists for a moment like this. A piece with words takes them from what is said in its seconds, as said. Its words must read on this footage: put a light line where the picture is dark enough for it (over the clothes at the chest when the wall is pale) and a line behind the head only where enough of it stays clear of the head to be read.`;
+
 export function loopAsk(
   p: Placed,
   facts: string,
@@ -19,18 +21,20 @@ export function loopAsk(
   history: string[] = [],
   left = MOST_ROUNDS,
   lent = false,
+  styled = false,
 ): string {
   return [
     `This effect ("${p.effect.name}") plays from ${seconds(p.start)} to ${seconds(p.end)} s of the clip, ${seconds(p.end - p.start)} s long; the file's timeline starts at 0 with it.`,
     GOAL,
     lent ? LENT : null,
+    styled ? STYLED : null,
     facts,
     CAPTIONS_SAID,
     `You work in rounds, one action a round; ${left === 1 ? "this is your last round" : `${left} rounds are left, this one included`}. Answer only one JSON object:
 {"params": {...}, "edits": [{"old": "...", "new": "..."}, ...]} : values for the effect's params as its handbook names them (values that follow the face or a hand are set by code from tracking), and/or edits to the file, applied in order, each "old" copied exactly from the file and found there once. Either may be left out. After your first answer you are shown how it plays.
 {"look": []} : the film again as it plays now, a frame every half second across the effect with its captions, the person and the effects beside it, and what code measures in each: where each line is and how readable, words on the captions, over the head or past the frame, black frames, how long each line stays against how long it takes to read, the template's own words and pictures still shown.
 {"done": true} : it looks right and striking as it is now: its words big and clear, nothing cramped or running into another, nothing crowded against the head or the frame's edge.
-{"skip": "why"} : ${lent ? "what it shows cannot be made from these words at all (it needs a photo, a screen recording or an app screen the clip does not have, or nothing is said here)" : "these words cannot carry this effect"}; it is taken off and its seconds are filled.
+{"skip": "why"} : ${styled ? "the frame cannot take it at all (it needs a picture the clip does not have, or there is no room for it anywhere)" : lent ? "what it shows cannot be made from these words at all (it needs a photo, a screen recording or an app screen the clip does not have, or nothing is said here)" : "these words cannot carry this effect"}; it is taken off and its seconds are filled.
 Any of these may also carry "captions", as above.`,
     history.length ? `So far:\n${history.join("\n")}` : null,
     `The file${history.length ? ", as it is now (params are applied when it is composed)" : ""}:\n${page}`,

@@ -180,6 +180,7 @@ export async function fitAskOf(
           [],
           MOST_ROUNDS,
           kitOf(work.state.library) !== null,
+          work.preset !== null,
         ),
       },
       ...(book.image ? [await imagePart(book.image)] : []),

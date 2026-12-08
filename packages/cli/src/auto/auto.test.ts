@@ -393,6 +393,17 @@ describe("livePage", () => {
     expect(live.indexOf('<filter id="f"')).toBeLessThan(live.indexOf("<p>hi</p>"));
   });
 
+  it("gives a root with an id its length and size back, for a script that reads them through a name", () => {
+    const named = `<!doctype html><html><head></head><body>
+<div id="root" data-composition-id="main" data-duration="2.5" data-fps="30"></div>
+<script>const frame = document.getElementById("root").dataset; window.__timelines["main"] = frame.fps;</script>
+</body></html>`;
+    const live = livePage(named, "auto-p2", "effects/p2", []) ?? "";
+    const restore = live.indexOf('Object.entries({"duration":"2.5","fps":"30"})');
+    expect(restore).toBeGreaterThan(-1);
+    expect(restore).toBeLessThan(live.indexOf("const frame"));
+  });
+
   it("is null for a page whose root is not the body's own", () => {
     expect(
       livePage("<body><main><div data-composition-id='x'></div></main></body>", "a", "f", []),
