@@ -291,8 +291,34 @@ interface Adoption {
 const FIRST_COPY_SLOTS_IN_PROCESS = 4;
 let firstCopiesRunning = 0;
 const firstCopiesWaiting: (() => void)[] = [];
+let lastFirstCopyAt = 0;
+/** Copies waiting for a slot, by wait length, oldest first with when each queued: one timer per wait length. */
+const queuedFirstCopies = new Map<
+  number,
+  { timer: NodeJS.Timeout; owes: Map<() => void, number> }
+>();
 
-const firstCopyProgress = new Set<() => void>();
+function oweQueuedPastWait(ms: number): void {
+  const queued = queuedFirstCopies.get(ms);
+  if (!queued) return;
+  for (const [owe, queuedAt] of queued.owes) {
+    const left = Math.max(queuedAt, lastFirstCopyAt) + ms - performance.now();
+    if (left > 0) {
+      queued.timer = setTimeout(oweQueuedPastWait, left, ms);
+      return;
+    }
+    queued.owes.delete(owe);
+    owe();
+  }
+  queuedFirstCopies.delete(ms);
+}
+
+function leaveFirstCopyQueue(ms: number, owe: () => void): void {
+  const queued = queuedFirstCopies.get(ms);
+  if (!queued?.owes.delete(owe) || queued.owes.size) return;
+  clearTimeout(queued.timer);
+  queuedFirstCopies.delete(ms);
+}
 
 async function inFirstCopySlot<T>(copy: () => Promise<T>): Promise<T> {
   if (firstCopiesRunning < FIRST_COPY_SLOTS_IN_PROCESS) firstCopiesRunning += 1;
@@ -303,31 +329,31 @@ async function inFirstCopySlot<T>(copy: () => Promise<T>): Promise<T> {
     const next = firstCopiesWaiting.shift();
     if (next) next();
     else firstCopiesRunning -= 1;
-    for (const restart of firstCopyProgress) restart();
+    lastFirstCopyAt = performance.now();
   }
 }
 
-/** Owed `ms` after its read starts; while queued, `ms` after the last first copy that finished. */
+/** Owed `ms` after its read starts; while queued, `ms` after it queued or the last first copy finished. */
 function firstCopyOrOwed(copy: () => Promise<Copied>, ms: number) {
   let timer: NodeJS.Timeout | undefined;
   let settled = false;
   let owe = () => {};
   const owed = new Promise<"changing">((resolve) => (owe = () => resolve("changing")));
-  const restart = () => {
-    clearTimeout(timer);
-    if (!settled) timer = setTimeout(owe, ms);
-  };
-  firstCopyProgress.add(restart);
-  restart();
+  const queued = queuedFirstCopies.get(ms);
+  if (queued) queued.owes.set(owe, performance.now());
+  else
+    queuedFirstCopies.set(ms, {
+      timer: setTimeout(oweQueuedPastWait, ms, ms),
+      owes: new Map([[owe, performance.now()]]),
+    });
   const work = inFirstCopySlot(() => {
-    firstCopyProgress.delete(restart);
-    restart();
+    leaveFirstCopyQueue(ms, owe);
+    if (!settled) timer = setTimeout(owe, ms);
     return copy();
   });
   const result = Promise.race([work, owed]).finally(() => {
     settled = true;
     clearTimeout(timer);
-    firstCopyProgress.delete(restart);
   });
   return { work, result };
 }

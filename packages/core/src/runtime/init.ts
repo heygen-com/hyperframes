@@ -2686,7 +2686,11 @@ export function initSandboxRuntimeModular(): void {
   const volumeKeyframeCache = new WeakMap<HTMLMediaElement, VolumeKeyframe[]>();
   const passMovers = (): (() => VolumeMovers) => {
     let movers: VolumeMovers | undefined;
-    return () => (movers ??= volumeMoversOf(state.capturedTimeline ?? {}));
+    return () =>
+      (movers ??= volumeMoversOf(
+        state.capturedTimeline ?? {},
+        document.querySelectorAll<HTMLMediaElement>("audio, video"),
+      ));
   };
 
   const scheduleMetadataDurationHydration = () => {
@@ -6885,7 +6889,7 @@ export function initSandboxRuntimeModular(): void {
   // a not-yet-initialized helper (the 'before initialization' TDZ this fixes).
   const scrubAudio = createScrubAudio({ lease: leasePausedMedia, release: releasePausedMedia });
   registerRuntimeCleanup(scrubAudio.stop);
-  setProxyPlayingReader(() => clock.isPlaying());
+  setProxyPlayingReader(playingOrHeldForData);
   registerRuntimeCleanup(() => setProxyPlayingReader(() => false));
   state.controlBridgeHandler = installRuntimeControlBridge({
     onPlay: (playSeq) => {

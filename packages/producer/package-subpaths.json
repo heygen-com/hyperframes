@@ -10,7 +10,7 @@
     "./server": {
       "source": "./src/server.ts",
       "runtime": "./dist/public-server.js",
-      "types": null,
+      "types": "./dist/server.d.ts",
       "environments": ["bun", "node"]
     },
     "./distributed": {

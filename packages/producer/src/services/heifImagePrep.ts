@@ -14,7 +14,13 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
-import { renameWithRetry, runFfmpeg, runFfprobe, urlInputArgs } from "@hyperframes/engine";
+import {
+  describeFfmpegFailure,
+  renameWithRetry,
+  runFfmpeg,
+  runFfprobe,
+  urlInputArgs,
+} from "@hyperframes/engine";
 import { readHeifPrimaryRotation } from "./heifRotation.js";
 import { withMediaProbeSlot } from "../utils/mediaProbeConcurrency.js";
 import {
@@ -36,17 +42,23 @@ const DATA_URL_RE = /^data:image\/(?:heic|heif)(?:-sequence)?;base64,(.*)$/is;
 
 export class HeifImageConversionError extends Error {
   readonly code = HEIF_IMAGE_CONVERSION_FAILED;
-  readonly owner = "user" as const;
-  readonly retryable = false as const;
+  readonly owner: "user" | "system";
+  readonly retryable: boolean;
 
-  constructor(label: string, reason: string) {
+  constructor(label: string, reason: string, interrupted = false) {
     super(
-      `Could not convert HEIC/HEIF image ${label} to JPEG: ${reason}. ` +
-        `Re-export the photo as JPEG or PNG and update its src.`,
+      interrupted
+        ? `Could not convert HEIC/HEIF image ${label} to JPEG in time: ${reason}.`
+        : `Could not convert HEIC/HEIF image ${label} to JPEG: ${reason}. ` +
+            `Re-export the photo as JPEG or PNG and update its src.`,
     );
     this.name = "HeifImageConversionError";
+    this.owner = interrupted ? "system" : "user";
+    this.retryable = interrupted;
   }
 }
+
+class HeifConversionInterrupted extends Error {}
 
 /** The host's ffmpeg or ffprobe cannot do the job; a different photo would not help. */
 export class HeifToolUnavailableError extends Error {
@@ -228,6 +240,12 @@ export async function convertHeifToJpeg(request: HeifTranscodeRequest): Promise<
   );
   if (!result.success) {
     if (request.signal?.aborted) throw abortError();
+    const reason = result.terminationReason;
+    if (reason === "inactivity" || reason === "deadline" || result.failureReason) {
+      throw new HeifConversionInterrupted(
+        describeFfmpegFailure(result, request.timeoutMs ?? DEFAULT_TIMEOUT_MS),
+      );
+    }
     throw (
       result.error ?? new Error(`ffmpeg exited ${result.exitCode}: ${result.stderr.slice(-300)}`)
     );
@@ -305,7 +323,11 @@ async function ensurePreparedJpeg(
       const reason = error instanceof Error ? error.message : String(error);
       throw TOOL_FAILURE_RE.test(reason)
         ? new HeifToolUnavailableError(source.label, reason)
-        : new HeifImageConversionError(source.label, reason);
+        : new HeifImageConversionError(
+            source.label,
+            reason,
+            error instanceof HeifConversionInterrupted,
+          );
     } finally {
       rmSync(tmpPath, { force: true });
       rmSync(inlinePath, { force: true });
