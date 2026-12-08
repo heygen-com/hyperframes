@@ -12,13 +12,6 @@ export function appendVp9CpuUsedArg(args: string[], value: number | undefined): 
   args.push("-cpu-used", String(normalizeVp9CpuUsed(value)));
 }
 
-/**
- * libvpx-vp9 `-deadline` choice. `auto` derives it from the quality preset
- * (`realtime` for draft, `good` otherwise); `good` and `realtime` pin it.
- *
- * Under `good`, libvpx clamps `-cpu-used` to 5, so `vp9CpuUsed` values of 6–8
- * only take effect with `realtime`.
- */
 export type Vp9DeadlineSetting = "auto" | "good" | "realtime";
 
 export const DEFAULT_VP9_DEADLINE: Vp9DeadlineSetting = "auto";

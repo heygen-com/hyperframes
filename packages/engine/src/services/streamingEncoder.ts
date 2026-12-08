@@ -174,7 +174,6 @@ export interface StreamingEncoderOptions {
   pixelFormat?: string;
   /** libvpx-vp9 -cpu-used value. Defaults to the engine VP9 setting. */
   vp9CpuUsed?: number;
-  /** libvpx-vp9 -deadline. `auto` or unset derives it from `preset`. */
   vp9Deadline?: Vp9DeadlineSetting;
   useGpu?: boolean;
   imageFormat?: "jpeg" | "png";
