@@ -1157,6 +1157,7 @@ export async function renderChunk(
         // round-trips losslessly.
         lockGopForChunkConcat: !isPngSequence,
         gopSize: chunkGopFrames(framesInChunk, encoder.keyframeIntervalFrames),
+        sceneCutKeyframes: encoder.keyframeIntervalFrames === undefined,
         maxBitrate: encoder.maxBitrate,
         bufferSize: encoder.bufferSize,
       };
