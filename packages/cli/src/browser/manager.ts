@@ -497,7 +497,6 @@ function refuseMissingConfiguredBrowser(): void {
   }
 }
 
-/** What resolution finds before any download: a configured path (refused when missing), then the cache it trusts. */
 async function findBeforeDownload(options?: EnsureBrowserOptions): Promise<CacheLookupResult> {
   refuseMissingConfiguredBrowser();
   const fromEnv = findFromEnv();
@@ -506,10 +505,7 @@ async function findBeforeDownload(options?: EnsureBrowserOptions): Promise<Cache
   return options?.preferManagedChrome ? findFromHyperframesCache() : findFromCache();
 }
 
-/**
- * The browser `hyperframes render` would launch, without downloading. Undefined means render downloads its pinned
- * build first; it throws where render would refuse, including a cache folder that download may not write to.
- */
+/** Render's browser without downloading: undefined means render downloads it first; throws where render refuses. */
 export async function findRenderBrowser(): Promise<BrowserResult | undefined> {
   const found = await findBeforeDownload({ preferManagedChrome: true });
   if (found.result) return found.result;
