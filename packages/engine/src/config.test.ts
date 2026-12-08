@@ -1042,6 +1042,13 @@ describe("validateEngineConfigSnapshot vp9Deadline", () => {
   });
 });
 
+describe("parseEngineConfigSnapshot vp9Deadline", () => {
+  it("parses a snapshot written before vp9Deadline existed, with the preset's deadline", () => {
+    const { vp9Deadline: _added, ...before } = resolveConfig();
+    expect(parseEngineConfigSnapshot(before).vp9Deadline).toBe("auto");
+  });
+});
+
 describe("captureOverrides", () => {
   afterEach(() => vi.unstubAllEnvs());
 

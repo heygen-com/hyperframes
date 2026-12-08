@@ -532,7 +532,10 @@ const OPTIONAL_ENGINE_CONFIG_FIELDS = [
 ] as const;
 
 // Added after the snapshot format shipped: a snapshot written before one gets its default.
-const LATER_ENGINE_CONFIG_DEFAULTS = { windowsBeginFrame: false } as const;
+const LATER_ENGINE_CONFIG_DEFAULTS = {
+  windowsBeginFrame: false,
+  vp9Deadline: DEFAULT_VP9_DEADLINE,
+} as const;
 
 const BOOLEAN_ENGINE_CONFIG_FIELDS = [
   "disableGpu",
