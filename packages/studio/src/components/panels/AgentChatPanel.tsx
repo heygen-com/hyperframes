@@ -103,6 +103,7 @@ async function deliverTurn(input: {
   nextId: { current: number };
   reloadPreview: () => void;
   modes: AgentChatModes;
+  isCurrent: () => boolean;
 }): Promise<void> {
   const result = await runAgentTurn({
     history: input.history,
@@ -112,6 +113,7 @@ async function deliverTurn(input: {
     signal: input.signal,
     modes: input.modes,
     onDelta: (text) => {
+      if (!input.isCurrent()) return;
       input.setLines((current) => {
         const appended = appendAssistantText(
           current,
@@ -125,6 +127,7 @@ async function deliverTurn(input: {
       });
     },
     onTool: (name, toolResult) => {
+      if (!input.isCurrent()) return;
       input.assistantId.current = null;
       input.pushLine("tool", `${name}: ${toolSummary(toolResult)}`);
       // The write token suppresses the file watcher, so the preview needs its own refresh.
@@ -132,6 +135,7 @@ async function deliverTurn(input: {
     },
     complete: (messages, tools, onDelta) => completeChat(messages, tools, onDelta, input.signal),
   });
+  if (!input.isCurrent()) return;
   input.history.splice(
     0,
     input.history.length,
@@ -172,6 +176,7 @@ function useAgentConversation(reloadPreview: () => void) {
   const nextId = useRef(1);
   const assistantId = useRef<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const generation = useRef(0);
 
   useEffect(() => () => abortRef.current?.abort(), []);
 
@@ -187,11 +192,14 @@ function useAgentConversation(reloadPreview: () => void) {
 
   const send = (userText: string, modes: AgentChatModes) => {
     if (!userText || running) return;
+    const id = generation.current + 1;
+    generation.current = id;
     pushLine("user", userText, modes);
     setRunning(true);
     assistantId.current = null;
     const controller = new AbortController();
     abortRef.current = controller;
+    const isCurrent = () => generation.current === id && !controller.signal.aborted;
     void deliverTurn({
       projectId,
       userText,
@@ -204,20 +212,23 @@ function useAgentConversation(reloadPreview: () => void) {
       nextId,
       reloadPreview,
       modes,
+      isCurrent,
     })
       .catch((error: unknown) => {
-        if (!controller.signal.aborted) {
-          pushLine("error", error instanceof Error ? error.message : "The chat request failed.");
-        }
+        if (!isCurrent()) return;
+        pushLine("error", error instanceof Error ? error.message : "The chat request failed.");
       })
       .finally(() => {
+        if (generation.current !== id) return;
         setRunning(false);
         abortRef.current = null;
       });
   };
 
   const clear = () => {
+    generation.current += 1;
     abortRef.current?.abort();
+    abortRef.current = null;
     history.current = [];
     assistantId.current = null;
     nextId.current = 1;

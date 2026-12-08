@@ -39,7 +39,7 @@ function useClickAway(root: RefObject<HTMLElement | null>, onAway: () => void) {
   }, [root]);
 }
 
-function sendTurn(input: {
+export function sendTurn(input: {
   running: boolean;
   recording: boolean;
   stopVoice: () => void;
@@ -51,19 +51,25 @@ function sendTurn(input: {
   onChange: (value: string) => void;
   clearFiles: () => void;
   onEmpty: () => void;
+  locked: { current: boolean };
 }): void {
-  if (input.running) return;
+  if (input.running || input.locked.current) return;
+  input.locked.current = true;
   if (input.recording) input.stopVoice();
-  void attachmentPrompt(input.files).then((attached) => {
-    const text = joinPrompt(input.value, attached);
-    if (!text) {
-      input.onEmpty();
-      return;
-    }
-    input.onSubmit(text, { think: input.think, deepSearch: input.deepSearch });
-    input.onChange("");
-    input.clearFiles();
-  });
+  void attachmentPrompt(input.files)
+    .then((attached) => {
+      const text = joinPrompt(input.value, attached);
+      if (!text) {
+        input.onEmpty();
+        return;
+      }
+      input.onSubmit(text, { think: input.think, deepSearch: input.deepSearch });
+      input.onChange("");
+      input.clearFiles();
+    })
+    .finally(() => {
+      input.locked.current = false;
+    });
 }
 
 export function useAgentComposer(props: AgentChatComposerProps) {
@@ -73,6 +79,7 @@ export function useAgentComposer(props: AgentChatComposerProps) {
   const [focused, setFocused] = useState(false);
   const [files, setFiles] = useState<File[]>([]);
   const [dropping, setDropping] = useState(false);
+  const sendLock = useRef(false);
   const speech = useAgentSpeech({ onTranscript: props.onChange, onNotice: props.onNotice });
   const busy =
     props.value.length > 0 ||
@@ -106,6 +113,7 @@ export function useAgentComposer(props: AgentChatComposerProps) {
         setFocused(true);
         field.current?.focus();
       },
+      locked: sendLock,
     });
   };
 
