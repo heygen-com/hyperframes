@@ -202,6 +202,7 @@ const lastOffset = new WeakMap<HTMLMediaElement, number>();
 // also covers play/pause and rate changes, a decrease here identifies an actual
 // backward transport seek within an audio clip.
 const lastRelativeTime = new WeakMap<HTMLMediaElement, number>();
+const playheadMix = new WeakMap<HTMLMediaElement, { rate: number; level: number }>();
 
 const strictDriftSamples = new WeakMap<HTMLMediaElement, number>();
 
@@ -323,6 +324,7 @@ export function evictMediaSyncState(el: HTMLMediaElement): void {
   lastMoved.delete(el);
   lastOffset.delete(el);
   lastRelativeTime.delete(el);
+  playheadMix.delete(el);
   strictDriftSamples.delete(el);
   seekLoadRetried.delete(el);
   lastRuntimeAppliedVolume.delete(el);
@@ -340,6 +342,11 @@ export function isActiveAtPlayhead(el: HTMLMediaElement): boolean {
 /** The source time the clip shows at the playhead, while it is inside its window. */
 export function sourceTimeAtPlayhead(el: HTMLMediaElement): number | undefined {
   return lastRelativeTime.get(el);
+}
+
+/** The clip's unsteered rate and the level it is heard at, `data-volume` included when Web Audio applies it. */
+export function mixAtPlayhead(el: HTMLMediaElement): { rate: number; level: number } | undefined {
+  return playheadMix.get(el);
 }
 
 /** Test-only seam: whether any per-source sync state is still tracked for `el`. */
@@ -707,6 +714,10 @@ export function syncRuntimeMedia(params: {
       }
       // Per-element rate × global transport rate
       const baseRate = rateAt(clipRate, params.timeSeconds - origin) * params.playbackRate;
+      playheadMix.set(el, {
+        rate: Math.max(MIN_NATIVE_PLAYBACK_RATE, baseRate),
+        level: clampVolume(effectiveVolume * preFxGain),
+      });
       // Too slow for the browser to play: kept paused and stepped onto the playhead by seeks.
       const playing = params.playing && baseRate >= MIN_NATIVE_PLAYBACK_RATE;
       // Drift correction — three tiers:

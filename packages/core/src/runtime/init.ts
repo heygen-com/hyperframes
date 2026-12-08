@@ -139,6 +139,7 @@ import {
   showStillWhenDue,
   decideFileTurn,
   followHeldSound,
+  endDetachedSounds,
   playsItsFileUntilCopy,
   describeVideoSources,
   levelsWithLighterCopies,
@@ -3574,6 +3575,7 @@ export function initSandboxRuntimeModular(): void {
       dataHiddenDisplayNodes.delete(node);
       if (nodeAffectsAudio(node)) hiddenAudioDirty = true;
     }
+    endDetachedSounds();
     for (const rawNode of visibilityNodes) {
       if (!isStylableElement(rawNode)) continue;
 
