@@ -1598,7 +1598,7 @@ export async function executeParallelCapture(
         result.frameCaptureMode ? [result.frameCaptureMode] : [],
       ),
       launchModes: results.flatMap((result) =>
-        result.launchCaptureMode ? [result.launchCaptureMode] : [],
+        result.frameCaptureMode && result.launchCaptureMode ? [result.launchCaptureMode] : [],
       ),
     });
   }
