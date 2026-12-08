@@ -73,6 +73,9 @@ import {
   completeDeferredDrawElementInit,
   initializeSession,
   prepareCaptureSessionForReuse,
+  PageScriptBusyError,
+  sessionFailure,
+  createStallClock,
 } from "@hyperframes/engine";
 import type { FileServerHandle } from "../../fileServer.js";
 import type { ProducerLogger } from "../../../logger.js";
@@ -84,7 +87,6 @@ import {
   pushWorkerPageErrors,
   withWorkerPageErrors,
 } from "../perfSummary.js";
-import { createStallClock } from "../stallClock.js";
 import type { OpenStallAttempt } from "../observability.js";
 import { spawnCaptureEncoder } from "./captureEncoder.js";
 import { ensureFrameWritten } from "./captureHdrFrameShared.js";
@@ -245,24 +247,6 @@ class SequentialCaptureStallError extends Error {
   }
 }
 
-// A page whose own script never returns stalls every session the same way, so it is not retried.
-class PageScriptBusyError extends Error {
-  constructor(
-    session: StalledSession,
-    stallTimeoutMs: number,
-    frameIndex: number,
-    totalFrames: number,
-  ) {
-    const step = session.captureStep ? ` while ${session.captureStep}` : "";
-    super(
-      `[Render] The composition's script kept the page busy for ${stallTimeoutMs}ms ` +
-        `(stuck at frame ${frameIndex}/${totalFrames}${step}). A script on the page never returns, ` +
-        "so the frame cannot be drawn: look for a loop that does not end in a timeline callback or update handler.",
-    );
-    this.name = "PageScriptBusyError";
-  }
-}
-
 export function raceAgainstStall<T>(
   promise: Promise<T>,
   deadlineMs: number,
@@ -308,7 +292,12 @@ export function raceAgainstStall<T>(
           ? abortError()
           : answered
             ? new SequentialCaptureStallError(session, stallTimeoutMs, frameIndex, totalFrames)
-            : new PageScriptBusyError(session, stallTimeoutMs, frameIndex, totalFrames),
+            : new PageScriptBusyError(stallTimeoutMs, {
+                frameIndex,
+                totalFrames,
+                step: session.captureStep,
+                setting: "HF_DE_STALL_MS",
+              }),
       );
     };
     signal?.addEventListener("abort", onAbort, { once: true });
@@ -1350,7 +1339,8 @@ export async function runCaptureStreamingStage(
           // This must mirror disk capture: catch wraps the original failure with
           // browser diagnostics, finally only handles cleanup.
           // fallow-ignore-next-line code-duplication
-        } catch (error) {
+        } catch (caught) {
+          const error = sessionFailure(session, caught);
           lastBrowserConsole = session.browserConsoleBuffer;
           if (!resumesAfterStall(error, abortSignal, resume, resumes)) {
             throw wrapCaptureStageError(error, lastBrowserConsole);

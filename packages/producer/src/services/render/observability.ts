@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
-import { createStallClock } from "./stallClock.js";
 import { redactTelemetryString } from "@hyperframes/core";
-import { CaptureFailure, classifyCaptureFailure } from "@hyperframes/engine";
+import { CaptureFailure, classifyCaptureFailure, createStallClock } from "@hyperframes/engine";
 import type { ProducerLogger } from "../../logger.js";
 import { normalizeErrorMessage } from "../../utils/errorMessage.js";
 

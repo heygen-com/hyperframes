@@ -9,6 +9,10 @@
 import { tmpdir } from "node:os";
 import { DISTRIBUTED_FPS, type DistributedFps } from "@hyperframes/core/distributed-fps";
 import { chromeMajorCeiling } from "./services/chromeHostCeiling.js";
+import {
+  DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS,
+  PING_EVERY_MS,
+} from "./services/pageResponsiveness.js";
 import { join } from "node:path";
 import {
   getSystemTotalMb,
@@ -125,6 +129,8 @@ export interface EngineConfig {
   forceScreenshotExplicitlyOptedOut?: boolean;
   /** How long a BeginFrame capture may take to draw its first frame before the render retries by screenshot. */
   beginFrameFirstFrameDeadlineMs?: number;
+  /** How long a capture page's main thread may go without answering before the page is closed; 0 turns it off. */
+  pageUnresponsiveTimeoutMs?: number;
   /**
    * Low-memory render profile. When `true`, the orchestrator collapses the
    * pipeline to its cheapest shape on memory-constrained hosts: it skips the
@@ -523,6 +529,7 @@ const OPTIONAL_ENGINE_CONFIG_FIELDS = [
   "pageSideCompositingAutoDisabled",
   "forceScreenshotExplicitlyOptedOut",
   "beginFrameFirstFrameDeadlineMs",
+  "pageUnresponsiveTimeoutMs",
   "streamingEncodeAutoDisabledOnWin32Compound",
   "runtimeManifestPath",
   "extractCacheDir",
@@ -648,6 +655,20 @@ function validateEngineConfigScalars(config: Record<string, unknown>): void {
   if (config.beginFrameFirstFrameDeadlineMs !== undefined) {
     assertEngineConfigNumber(config, "beginFrameFirstFrameDeadlineMs", 1, true);
   }
+  assertPageUnresponsiveTimeout(config);
+}
+
+/** One rule for the config and its environment variable: a whole number of ms, 0 for off. */
+function assertPageUnresponsiveTimeout(config: Record<string, unknown>): void {
+  const value = config.pageUnresponsiveTimeoutMs;
+  if (value === undefined) return;
+  // Under one ping interval the watchdog could not tell a busy page from a slow answer.
+  const offOrPingable = value === 0 || (typeof value === "number" && value >= PING_EVERY_MS);
+  if (Number.isInteger(value) && offOrPingable) return;
+  throw new Error(
+    `Engine config pageUnresponsiveTimeoutMs must be 0 (off) or a whole number of ms >= ${PING_EVERY_MS} ` +
+      `(env PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS), got ${String(value)}`,
+  );
 }
 
 function validateEngineConfigParallelism(config: Record<string, unknown>): void {
@@ -1068,6 +1089,11 @@ export function resolveConfig(overrides?: Partial<EngineConfig>): EngineConfig {
     const n = Number(raw);
     return Number.isFinite(n) ? n : fallback;
   };
+  // An unset variable takes the default; anything else must read as a number, which the config check then bounds.
+  const envStrictNum = (key: string, fallback: number): number => {
+    const raw = env(key);
+    return raw === undefined ? fallback : raw.trim() === "" ? Number.NaN : Number(raw);
+  };
   const envBool = (key: string, fallback: boolean): boolean => {
     const raw = env(key);
     if (raw === undefined) return fallback;
@@ -1121,6 +1147,10 @@ export function resolveConfig(overrides?: Partial<EngineConfig>): EngineConfig {
     protocolTimeout: envNum(
       "PRODUCER_PUPPETEER_PROTOCOL_TIMEOUT_MS",
       DEFAULT_CONFIG.protocolTimeout,
+    ),
+    pageUnresponsiveTimeoutMs: envStrictNum(
+      "PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS",
+      DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS,
     ),
     expectedChromiumMajor: env("PRODUCER_EXPECTED_CHROMIUM_MAJOR")
       ? Number(env("PRODUCER_EXPECTED_CHROMIUM_MAJOR"))
@@ -1362,6 +1392,7 @@ export function resolveConfig(overrides?: Partial<EngineConfig>): EngineConfig {
     // the programmatic API or HF_PAGE_SIDE_COMPOSITING=false.
     merged.pageSideCompositingAutoDisabled = true;
   }
+  assertPageUnresponsiveTimeout(merged as unknown as Record<string, unknown>);
 
   return {
     ...merged,

@@ -40,6 +40,12 @@ import {
 
 import { readReferenceBackground } from "./referenceBackground.js";
 import { holdRenderFrameVideos } from "./renderFrameVideoHold.js";
+import {
+  DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS,
+  PageScriptBusyError,
+  sessionFailure,
+  watchPageResponsive,
+} from "./pageResponsiveness.js";
 import { asDrawElementCaptureFailure, DrawElementCaptureError } from "./drawElementCaptureError.js";
 import { encodePng } from "../utils/alphaBlit.js";
 import {
@@ -413,6 +419,9 @@ export interface CaptureSession {
    */
   deFrameTimeouts?: number;
   captureStep?: CaptureStep;
+  /** Set when the page's main thread stopped answering and the watchdog closed the page. */
+  pageUnresponsive?: PageScriptBusyError;
+  stopResponsivenessWatch?: () => void;
   /**
    * drawElement init passed every gate but stopped before verification +
    * canvas injection: the session has no video-frame injector yet (probe
@@ -1874,7 +1883,7 @@ async function constructCaptureSession(
   // See `initializeSession()` below — it calls `initTransparentBackground` for
   // PNG captures after `page.goto(...)` and the `window.__hf` readiness poll.
 
-  return {
+  const session: CaptureSession = {
     browser,
     browserLease,
     page,
@@ -1909,6 +1918,21 @@ async function constructCaptureSession(
     beginFrameNoDamageCount: 0,
     config,
   };
+  const timeoutMs = config?.pageUnresponsiveTimeoutMs ?? DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS;
+  session.stopResponsivenessWatch = watchPageResponsive(page, {
+    timeoutMs,
+    onUnresponsive: () => {
+      session.pageUnresponsive = new PageScriptBusyError(timeoutMs, {
+        step: session.captureStep,
+        setting: "PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS",
+      });
+      session.browserConsoleBuffer.push(
+        `[Browser:UNRESPONSIVE] ${session.pageUnresponsive.message}`,
+      );
+      void page.close().catch(() => {});
+    },
+  });
+  return session;
 }
 
 /**
@@ -3468,7 +3492,16 @@ async function checkStrictVariables(session: CaptureSession): Promise<void> {
   session.strictVariablesChecked = true;
 }
 
+/** A page the watchdog closed fails with that reason, not the "Target closed" its pending calls get. */
 export async function initializeSession(session: CaptureSession): Promise<void> {
+  try {
+    await initializeSessionPage(session);
+  } catch (error) {
+    throw sessionFailure(session, error);
+  }
+}
+
+async function initializeSessionPage(session: CaptureSession): Promise<void> {
   const { page, serverUrl } = session;
 
   // Forward browser console to host. HyperFrames runtime logs get a dedicated
@@ -6450,6 +6483,7 @@ export async function discardWarmupCapture(
 }
 
 export async function closeCaptureSession(session: CaptureSession): Promise<void> {
+  session.stopResponsivenessWatch?.();
   if (session.chromeMemory) {
     session.chromeMemory.stop();
     // One last sample so the summary reflects the session's end state, not a

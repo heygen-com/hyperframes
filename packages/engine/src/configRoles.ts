@@ -50,6 +50,7 @@ export const ENGINE_CONFIG_ROLES = {
   browserTimeout: "host",
   protocolTimeout: "host",
   beginFrameFirstFrameDeadlineMs: "host",
+  pageUnresponsiveTimeoutMs: "host",
   ffmpegEncodeTimeout: "host",
   ffmpegProcessTimeout: "host",
   ffmpegStreamingTimeout: "host",
