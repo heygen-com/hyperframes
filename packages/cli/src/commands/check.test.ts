@@ -3757,8 +3757,10 @@ describe("check pipeline", () => {
 
   describe("craft warnings", () => {
     // A 20 s film: frame 0 empty, a 7-word line on screen 6.2–6.9 s, nothing moving 7.5–12.5 s, no sound.
-    function craftFrame(time: number): CraftFrame {
+    function craftFrame(time: number, picture = false): CraftFrame {
       const line = time >= 6.2 && time < 6.9;
+      const still = time >= 7.5 && time <= 12.5;
+      const lit = still ? -1 : Math.round(time) % 2;
       return {
         time,
         parts: line
@@ -3781,14 +3783,24 @@ describe("check pipeline", () => {
         held: false,
         painted: time > 0,
         presence: time > 0 ? 1 : 0,
-        signature: time >= 7.5 && time <= 12.5 ? "still" : `moving-${time}`,
+        ...(picture
+          ? {
+              picture: {
+                width: 2,
+                height: 1,
+                data: Uint8Array.from({ length: 8 }, (_, at) => (at >> 2 === lit ? 255 : 0)),
+              },
+            }
+          : {}),
       };
     }
 
     function craftDriver(overrides: Partial<CheckAuditDriver> = {}): CheckAuditDriver {
       return fakeDriver({
         getDuration: vi.fn(async () => 20),
-        collectCraftFrame: vi.fn(async (time: number) => craftFrame(time)),
+        collectCraftFrame: vi.fn(async (time: number, picture?: boolean) =>
+          craftFrame(time, picture),
+        ),
         collectCraftFilm: vi.fn(async () => ({ soundSources: 0, blankAllowed: false })),
         ...overrides,
       });
@@ -3872,7 +3884,7 @@ describe("check pipeline", () => {
           const frame = craftFrame(time);
           const line = time >= 10.1 && time < 10.3;
           const part = craftFrame(6.5).parts[0];
-          return { ...frame, parts: line && part ? [part] : [], signature: `moving-${time}` };
+          return { ...frame, parts: line && part ? [part] : [] };
         }),
       });
       const { report } = await runScenario(driver);
@@ -3892,10 +3904,9 @@ describe("check pipeline", () => {
     it("leaves stillness to sweep_static when the whole sweep is frozen", async () => {
       const driver = craftDriver({
         collectLayoutGeometry: vi.fn(async () => "frozen"),
-        collectCraftFrame: vi.fn(async (time: number) => ({
-          ...craftFrame(time),
-          signature: "still",
-        })),
+        collectCraftFrame: vi.fn(async (_time: number, picture?: boolean) =>
+          craftFrame(10, picture),
+        ),
       });
       const { report } = await runScenario(driver);
 

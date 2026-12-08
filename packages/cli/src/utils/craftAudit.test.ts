@@ -12,6 +12,7 @@ import {
   typeFloorPx,
   type BlockTrack,
 } from "./craftAudit.js";
+import type { FramePixels } from "./framePixels.js";
 import type { CraftFrame, CraftTextPart } from "./checkTypes.js";
 
 const CANVAS = { width: 1920, height: 1080 };
@@ -61,7 +62,6 @@ function frameAt(
     held: false,
     painted: true,
     presence: 1,
-    signature: `moving-${time}`,
     ...extra,
   };
 }
@@ -388,7 +388,6 @@ function rawFrame(time: number, parts: CraftTextPart[]): CraftFrame {
     held: false,
     painted: parts.length > 0,
     presence: parts.length > 0 ? 1 : 0,
-    signature: `f-${time}`,
   };
 }
 
@@ -533,47 +532,83 @@ describe("trackBlocks", () => {
 });
 
 describe("dead_stretch", () => {
-  const still = (from: number, to: number) => (time: number) =>
-    time >= from && time <= to ? "still" : `moving-${time}`;
+  const WIDTH = 480;
+  const HEIGHT = 270;
+  const PIXELS = WIDTH * HEIGHT;
 
+  /** A dark frame with `share` of its pixels lit, from the top left. */
+  function picture(share: number): FramePixels {
+    const data = new Uint8Array(PIXELS * 4);
+    data.fill(255, 0, Math.round(PIXELS * share) * 4);
+    return { width: WIDTH, height: HEIGHT, data };
+  }
+
+  /** One picture a second, as the pipeline takes them; the frames between carry none. */
   function framesWith(
     duration: number,
-    signature: (time: number) => string,
+    lit: (time: number) => number,
     held: (time: number) => boolean = () => false,
   ) {
     return grid(duration).map((time) =>
-      frameAt(time, [], { signature: signature(time), held: held(time) }),
+      frameAt(time, [], {
+        held: held(time),
+        ...(Number.isInteger(time) ? { picture: picture(lit(time)) } : {}),
+      }),
     );
   }
 
+  const moving = (time: number) => 0.2 + (time % 2) * 0.2;
+  const movingOutside = (from: number, to: number) => (time: number) =>
+    time >= from && time <= to ? 0 : moving(time);
+
   it("warns on 5 s of nothing changing mid-film", () => {
-    const findings = detectDeadStretches(framesWith(20, still(7.5, 12.5)), 20);
+    const findings = detectDeadStretches(framesWith(20, movingOutside(7, 12)), 20);
     expect(findings).toHaveLength(1);
-    expect(findings[0]).toMatchObject({ code: "dead_stretch", time: 7.5, until: 12.5 });
+    expect(findings[0]).toMatchObject({ code: "dead_stretch", time: 7, until: 12 });
     expect(findings[0]?.message).toContain("data-hold");
   });
 
-  it("does not warn on a 1.5 s landed title or a 3 s still end card", () => {
-    const signature = (time: number) =>
-      (time >= 2 && time <= 3.5) || time >= 17 ? "still" : `moving-${time}`;
-    expect(detectDeadStretches(framesWith(20, signature), 20)).toEqual([]);
+  // The measured film: content lands, then only an 8 px bar grows along the bottom (0.74% of the frame at full width).
+  it("warns when only a thin bar keeps growing under landed content", () => {
+    const bar = (time: number) =>
+      time >= 3 && time <= 10 ? (0.0074 * (time - 3)) / 7 : moving(time);
+    const findings = detectDeadStretches(framesWith(20, bar), 20);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({ time: 3, until: 10 });
+  });
+
+  // Measured on four delivered films: 0.25% flags none, 1% flags only the still one, 2% and 5% flag films that move.
+  it.each([
+    { share: 0.0025, still: true },
+    { share: 0.01, still: true },
+    { share: 0.02, still: false },
+    { share: 0.05, still: false },
+  ])("reads a stretch that drifts by $share of the frame as still: $still", ({ share, still }) => {
+    const drift = (time: number) =>
+      time >= 7 && time <= 12 ? ((time - 7) / 5) * share : moving(time);
+    expect(detectDeadStretches(framesWith(20, drift), 20)).toHaveLength(still ? 1 : 0);
+  });
+
+  it("does not warn on a 2 s landed title or a 3 s still end card", () => {
+    const lit = (time: number) => ((time >= 2 && time <= 4) || time >= 17 ? 0 : moving(time));
+    expect(detectDeadStretches(framesWith(20, lit), 20)).toEqual([]);
   });
 
   it("leaves the final 3 s out of a long still ending", () => {
-    expect(detectDeadStretches(framesWith(20, still(14, 20)), 20)).toEqual([]);
-    const findings = detectDeadStretches(framesWith(20, still(12.5, 20)), 20);
+    expect(detectDeadStretches(framesWith(20, movingOutside(14, 20)), 20)).toEqual([]);
+    const findings = detectDeadStretches(framesWith(20, movingOutside(12, 20)), 20);
     expect(findings).toHaveLength(1);
     expect(findings[0]?.until).toBe(17);
   });
 
   it("does not count a stretch where a data-hold element is on screen", () => {
     const held = (time: number) => time >= 7 && time < 13;
-    expect(detectDeadStretches(framesWith(20, still(7.5, 12.5), held), 20)).toEqual([]);
+    expect(detectDeadStretches(framesWith(20, movingOutside(7, 12), held), 20)).toEqual([]);
   });
 
   it("defers to sweep_static and keepsMoving when the pipeline says stillness is judged elsewhere", async () => {
     const result = await auditCraft({
-      frames: framesWith(20, still(7.5, 12.5)),
+      frames: framesWith(20, movingOutside(7, 12)),
       duration: 20,
       canvas: CANVAS,
       soundSources: 1,
@@ -659,9 +694,7 @@ describe("auditCraft", () => {
       { key: 2, text: "42% fewer meetings", from: 6.3, to: 12.8 },
       { key: 3, text: "Try it today", from: 13.2, to: 20 },
     ];
-    const signature = (time: number) =>
-      (time >= 1 && time <= 2.5) || time >= 17 ? "still" : `moving-${time}`;
-    const frames = grid(20).map((time) => frameAt(time, shown, { signature: signature(time) }));
+    const frames = grid(20).map((time) => frameAt(time, shown));
     const result = await auditCraft(
       {
         frames,

@@ -1,5 +1,6 @@
 import type { CheckDeadline } from "./checkDeadline.js";
 import type { CheckProgress } from "./checkProgress.js";
+import type { FramePixels } from "./framePixels.js";
 import type { ProjectLintOptions, ProjectLintResult } from "./lintProject.js";
 import type { LayoutIssue, LayoutOverflow, LayoutRect } from "./layoutAudit.js";
 import type { Canvas, MotionFrame } from "./motionAudit.js";
@@ -275,7 +276,8 @@ export interface CraftFrame {
   painted: boolean;
   presence: number;
   coveredBy?: string;
-  signature: string;
+  /** A small screenshot, taken about once a second: what dead_stretch compares. */
+  picture?: FramePixels;
 }
 
 export interface CraftFilm {
@@ -340,7 +342,7 @@ export interface CheckAuditDriver {
     skipInMotion?: boolean,
   ): Promise<ContrastCapture>;
   /** Craft section: text, stillness and paint at the current seek. A driver without it skips the section. */
-  collectCraftFrame?(time: number): Promise<CraftFrame>;
+  collectCraftFrame?(time: number, picture?: boolean): Promise<CraftFrame>;
   collectCraftFilm?(): Promise<CraftFilm>;
   stageIsEmpty?(captureOnceColourIsRead: () => Promise<string>): Promise<boolean>;
 }

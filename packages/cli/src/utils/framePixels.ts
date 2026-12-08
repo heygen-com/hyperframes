@@ -82,3 +82,17 @@ function pixelChanged(
   }
   return false;
 }
+
+const GREY_NOISE = 12;
+
+/** The share of pixels whose brightness differs between two frames by more than render noise; 1 when their sizes differ. */
+export function changedShare(first: FramePixels, second: FramePixels): number {
+  if (first.width !== second.width || first.height !== second.height) return 1;
+  const grey = (data: Uint8Array, at: number) =>
+    ((data[at] ?? 0) + (data[at + 1] ?? 0) + (data[at + 2] ?? 0)) / 3;
+  let changed = 0;
+  for (let at = 0; at < first.data.length; at += 4) {
+    if (Math.abs(grey(first.data, at) - grey(second.data, at)) > GREY_NOISE) changed += 1;
+  }
+  return changed / (first.data.length / 4);
+}

@@ -2,6 +2,7 @@ import { END_CARD_HOLD_SEC, type Canvas } from "./motionAudit.js";
 import { detectBlankSpans, type StageProbe } from "./blankSpan.js";
 import type { CheckBbox, CraftFinding, CraftFrame, CraftResult } from "./checkTypes.js";
 import { filmFinding, ZERO_BBOX } from "./craftFinding.js";
+import { changedShare } from "./framePixels.js";
 
 /**
  * Craft thresholds. Line holds follow the skills' target of 0.5 s + 0.3 s a word and warn
@@ -18,6 +19,7 @@ const CRAFT_THRESHOLDS = {
   holdFloorFraction: 0.75,
   finalLineFloorSec: 2,
   deadStretchSec: 3,
+  stillShare: 0.01,
   endCardSec: END_CARD_HOLD_SEC,
   typeFloorFraction: 0.026,
   typeFloorHoldSec: 0.5,
@@ -148,32 +150,32 @@ export function detectFilmSilent(duration: number, soundSources: number | null):
 
 // ---------- dead_stretch ----------
 
-/** Runs of identical liveness signatures longer than 3 s, outside the end card and data-hold. */
+/** Stretches longer than 3 s where at most 1% of the picture differs from the stretch's first picture, outside the end card and data-hold. */
 export function detectDeadStretches(frames: CraftFrame[], duration: number): CraftFinding[] {
   const endCardStart = duration - T.endCardSec;
   const findings: CraftFinding[] = [];
-  let start: number | null = null;
+  let first: CraftFrame | null = null;
   let end = 0;
   const flush = () => {
-    if (start !== null && end - start > T.deadStretchSec) findings.push(deadStretch(start, end));
-    start = null;
+    if (first && end - first.time > T.deadStretchSec) findings.push(deadStretch(first.time, end));
+    first = null;
   };
-  for (let index = 1; index < frames.length; index += 1) {
-    const before = frames[index - 1];
-    const after = frames[index];
-    if (!before || !after) continue;
-    const still =
-      before.signature !== "" &&
-      before.signature === after.signature &&
-      !before.held &&
-      !after.held &&
-      before.time < endCardStart;
-    if (!still) {
-      flush();
-      continue;
+  for (const frame of frames) {
+    if (!frame.picture) continue;
+    const counts = !frame.held && frame.time < endCardStart;
+    if (
+      first?.picture &&
+      !frame.held &&
+      changedShare(first.picture, frame.picture) <= T.stillShare
+    ) {
+      end = Math.min(frame.time, endCardStart);
+      if (counts) continue;
     }
-    start ??= before.time;
-    end = Math.min(after.time, endCardStart);
+    flush();
+    if (counts) {
+      first = frame;
+      end = frame.time;
+    }
   }
   flush();
   return findings;

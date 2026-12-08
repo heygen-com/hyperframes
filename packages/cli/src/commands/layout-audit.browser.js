@@ -3199,8 +3199,7 @@
 
   // Craft sampling for check's craft section (utils/craftAudit.ts judges it in Node). One call per seek:
   // every painted text element with its reading block, rendered font size and opacity; whether a data-hold
-  // element is on screen; whether anything besides the background paints; and the keepsMoving liveness
-  // signature from motion-signature.browser.js, so a still stretch here is the stillness motion_frozen sees.
+  // element is on screen; and whether anything besides the background paints.
   const craftKeys = new WeakMap();
   const craftAnchors = new WeakMap();
   let craftNextKey = 0;
@@ -3395,7 +3394,6 @@
     const holds = [root, ...Array.from(root.querySelectorAll("[data-hold]"))].filter((element) =>
       element.hasAttribute("data-hold"),
     );
-    const shared = window.__hyperframesMotionSignature;
     const presence = contentPresence(root, rootRect, parts);
     return {
       parts,
@@ -3403,9 +3401,6 @@
       painted: presence >= CRAFT_PAINTED_OPACITY,
       presence,
       coveredBy: cover ? cover.selector : null,
-      signature: shared
-        ? shared.compositionSignature(shared.compositionRoot(), { quantize: true })
-        : "",
     };
   };
 

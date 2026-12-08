@@ -822,7 +822,6 @@ describe.runIf(executablePath)("layout audit in Chromium", () => {
         await page.addScriptTag({ content: script });
         return await page.evaluate(() => ({
           frame: window.__hyperframesCraftSample(),
-          again: window.__hyperframesCraftSample(),
           film: window.__hyperframesCraftFilm(),
         }));
       } finally {
@@ -888,14 +887,12 @@ describe.runIf(executablePath)("layout audit in Chromium", () => {
       expect(frame.parts[0]?.fontPx).toBeCloseTo(20, 0);
     });
 
-    it("reports an empty frame, a held element and a stable signature", async () => {
+    it("reports an empty frame and a held element", async () => {
       const empty = await sample(
         `<h1 style="position:absolute;top:300px;opacity:0;font-size:96px">Not yet</h1><div style="position:absolute;inset:0;background:#111"></div>`,
       );
       expect(empty.frame.painted).toBe(false);
       expect(empty.frame.held).toBe(false);
-      expect(empty.frame.signature).not.toBe("");
-      expect(empty.again.signature).toBe(empty.frame.signature);
 
       const held = await sample(
         `<section data-hold style="position:absolute;inset:0"><svg width="200" height="200"><circle cx="100" cy="100" r="80" fill="#7dd3fc"/></svg></section>`,

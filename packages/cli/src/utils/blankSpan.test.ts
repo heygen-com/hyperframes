@@ -11,7 +11,7 @@ function frames(duration: number, painted: (time: number) => boolean): CraftFram
 }
 
 function frame(time: number, painted: boolean): CraftFrame {
-  return { time, parts: [], held: false, painted, presence: painted ? 1 : 0, signature: "" };
+  return { time, parts: [], held: false, painted, presence: painted ? 1 : 0 };
 }
 
 const fullContent = async (time: number) => frame(time, true);

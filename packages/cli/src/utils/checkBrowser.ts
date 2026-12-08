@@ -1229,7 +1229,7 @@ export function createPageDriver(
     anchorMotionIssues: (issues) => anchorLayoutIssues(page, issues),
     collectContrast: (time, annotations, skipInMotion) =>
       collectContrast(page, time, annotations, skipInMotion),
-    collectCraftFrame: (time) => collectCraftFrame(page, time),
+    collectCraftFrame: (time, picture) => collectCraftFrame(page, time, picture === true),
     collectCraftFilm: () => collectCraftFilm(page),
     stageIsEmpty: async (capture) => {
       const color = rgbaValue(
@@ -1242,7 +1242,9 @@ export function createPageDriver(
   });
 }
 
-async function collectCraftFrame(page: Page, time: number): Promise<CraftFrame> {
+const CRAFT_PICTURE_WIDTH = 480;
+
+async function collectCraftFrame(page: Page, time: number, picture: boolean): Promise<CraftFrame> {
   const raw = await page.evaluate((withCover: boolean) => {
     const sample = Reflect.get(window, "__hyperframesCraftSample");
     return typeof sample === "function" ? Reflect.apply(sample, window, [{ withCover }]) : null;
@@ -1257,8 +1259,19 @@ async function collectCraftFrame(page: Page, time: number): Promise<CraftFrame> 
     painted: booleanValue(record, "painted") ?? true,
     presence: numberValue(record, "presence") ?? 0,
     ...(coveredBy ? { coveredBy } : {}),
-    signature: stringValue(record, "signature") ?? "",
+    ...(picture ? { picture: await craftPicture(page) } : {}),
   };
+}
+
+async function craftPicture(page: Page): Promise<FramePixels> {
+  const { width, height } = page.viewport() ?? { width: CRAFT_PICTURE_WIDTH, height: 1 };
+  const shot = await page.screenshot({
+    encoding: "base64",
+    type: "png",
+    optimizeForSpeed: true,
+    clip: { x: 0, y: 0, width, height, scale: CRAFT_PICTURE_WIDTH / width },
+  });
+  return framePixels(shot);
 }
 
 async function collectCraftFilm(page: Page): Promise<CraftFilm> {

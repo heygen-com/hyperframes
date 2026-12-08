@@ -843,25 +843,7 @@ async function collectMotionOverlapSamples(
   const baseTimes = new Set(grid.layoutSamples);
   const shiftedTimes = await denseOverlapTimes(driver, grid, range);
   // Before the grid: a seek after it would overwrite the span the grid stamps on what its samples queue.
-  if (craft) {
-    const craftStart = performance.now();
-    // The render's last frame lands before the duration, where the runtime has already unmounted clips.
-    const craftTimes = buildCraftSampleTimes(grid.duration).filter((time) => time < grid.duration);
-    const last = craftTimes.length - 1;
-    for (let index = 0, sampled = 1; index <= last; sampled += 1) {
-      const time = craftTimes[index]!;
-      progress(`craft frame at ${time}s`);
-      await driver.seekGeometry(time, { draws: true });
-      collected.craftFrames.push(...(await collectCraftFrame(driver, time)));
-      progress();
-      report("craft", index + 1, craftTimes.length);
-      index =
-        index === last
-          ? last + 1
-          : Math.min(last, index + craftStride(craftStart, sampled, last - index));
-    }
-    collected.craftMs = Math.round(performance.now() - craftStart);
-  }
+  if (craft) await collectCraftFrames(driver, grid.duration, collected, progress, report);
   const overlapStart = performance.now();
   const probeHold = holdProber(driver, collected, range ? range[1] : grid.duration);
   const gridTimes = shiftedTimes.filter((t) => !baseTimes.has(t));
@@ -877,11 +859,41 @@ async function collectMotionOverlapSamples(
   collected.overlapMs = Math.round(performance.now() - overlapStart);
 }
 
+async function collectCraftFrames(
+  driver: CheckAuditDriver,
+  duration: number,
+  collected: GridSamples,
+  progress: (detail?: string) => void,
+  report: CheckProgress,
+): Promise<void> {
+  const craftStart = performance.now();
+  // The render's last frame lands before the duration, where the runtime has already unmounted clips.
+  const craftTimes = buildCraftSampleTimes(duration).filter((time) => time < duration);
+  const last = craftTimes.length - 1;
+  let pictured = Number.NEGATIVE_INFINITY;
+  for (let index = 0, sampled = 1; index <= last; sampled += 1) {
+    const time = craftTimes[index]!;
+    const picture = time - pictured >= CRAFT_PICTURE_EVERY_SEC - 1e-6;
+    if (picture) pictured = time;
+    progress(`craft frame at ${time}s`);
+    await driver.seekGeometry(time, { draws: true });
+    collected.craftFrames.push(...(await collectCraftFrame(driver, time, picture)));
+    progress();
+    report("craft", index + 1, craftTimes.length);
+    index =
+      index === last
+        ? last + 1
+        : Math.min(last, index + craftStride(craftStart, sampled, last - index));
+  }
+  collected.craftMs = Math.round(performance.now() - craftStart);
+}
+
 // Craft times how long a line shows, so it keeps 8 fps past the overlap pass's ceiling, up to ~75 s.
 const CRAFT_SAMPLE_FPS = 8;
 const CRAFT_MAX_SAMPLES = 600;
 const CRAFT_BUDGET_MS = 90_000;
 const CRAFT_MAX_STRIDE = 12;
+const CRAFT_PICTURE_EVERY_SEC = 1;
 
 function craftStride(startedAt: number, sampled: number, remaining: number): number {
   const spent = performance.now() - startedAt;
@@ -902,8 +914,12 @@ function buildCraftSampleTimes(duration: number): number[] {
   );
 }
 
-async function collectCraftFrame(driver: CheckAuditDriver, time: number): Promise<CraftFrame[]> {
-  return driver.collectCraftFrame ? [await driver.collectCraftFrame(time)] : [];
+async function collectCraftFrame(
+  driver: CheckAuditDriver,
+  time: number,
+  picture: boolean,
+): Promise<CraftFrame[]> {
+  return driver.collectCraftFrame ? [await driver.collectCraftFrame(time, picture)] : [];
 }
 
 // Frozen-sweep guard (#U10): compositions this short can legitimately hold a
