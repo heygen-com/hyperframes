@@ -419,6 +419,7 @@ describe("useTimelineDeleteOps: ripple undo label", () => {
     ],
     [423, "busy", "index.html is open in another program. Close it there, then try again."],
   ])("a delete the server refuses with %i names the file and why", async (status, why, words) => {
+    // fails without the fix: the refused delete passed only its words, so the host could not count why it failed.
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) =>
@@ -434,7 +435,19 @@ describe("useTimelineDeleteOps: ripple undo label", () => {
       await getHook().handleTimelineElementDelete(b);
     });
 
-    expect(showToast.mock.calls.map(([message]) => message)).toEqual([words]);
+    expect(showToast.mock.calls).toEqual([
+      [
+        words,
+        undefined,
+        {
+          operation: "delete",
+          error_class: "StudioSaveHttpError",
+          error_key: "held",
+          server_why: why,
+          block_reason: undefined,
+        },
+      ],
+    ]);
   });
 
   it("shows exactly one toast when a ripple fails to persist after a committed delete", async () => {

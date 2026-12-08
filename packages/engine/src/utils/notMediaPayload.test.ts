@@ -5,7 +5,9 @@ import {
   mkdirSync,
   mkdtempSync,
   openSync,
+  symlinkSync,
   truncateSync,
+  unlinkSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
@@ -412,6 +414,28 @@ describe("playlistLeavesItsFolder", () => {
   ])("keeps %s", async (_name, contents, beside) => {
     const list = withBeside(writeFixture("clip.m3u8", contents), ...beside);
     expect(await playlistLeavesItsFolder(list)).toBe(false);
+  });
+
+  it.skipIf(process.platform === "win32")("judges a segment by its real path", async () => {
+    const root = mkdtempSync(join(tmpdir(), "hf-playlist-real-"));
+    mkdirSync(join(root, "caf\u00e9"));
+    symlinkSync(join(root, "caf\u00e9"), join(root, "alias"));
+    const list = join(root, "alias", "clip.m3u8");
+    writeFileSync(list, hls("#EXTINF:1,", "seg.ts", "#EXTINF:1,", "other.ts"));
+    withBeside(list, "seg.ts", "other.ts");
+    expect(await playlistLeavesItsFolder(list)).toBe(false);
+
+    writeFileSync(join(root, "elsewhere.ts"), "media");
+    unlinkSync(join(root, "caf\u00e9", "other.ts"));
+    symlinkSync(join(root, "elsewhere.ts"), join(root, "caf\u00e9", "other.ts"));
+    expect(await playlistLeavesItsFolder(list)).toBe(true);
+
+    // The OS follows a link before it applies the ".." after it.
+    mkdirSync(join(root, "away", "sub"), { recursive: true });
+    writeFileSync(join(root, "away", "seg.ts"), "media");
+    symlinkSync(join(root, "away", "sub"), join(root, "caf\u00e9", "link"));
+    writeFileSync(list, hls("#EXTINF:1,", "link/../seg.ts"));
+    expect(await playlistLeavesItsFolder(list)).toBe(true);
   });
 });
 
