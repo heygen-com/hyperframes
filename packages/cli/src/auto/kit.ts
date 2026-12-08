@@ -2,7 +2,7 @@
 // few components are borrowed from the other channels for lines neither can show as a picture. The kit is chosen for what the
 // clip says, then laid out as a library of only those effects, so every later step runs as on any library.
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { type Shape, fitsShape } from "./aspect.js";
 import { type Asker, asked } from "./ask.js";
 import { isObject, type Json, type JsonObject, listOf, objectOf } from "./json.js";
@@ -55,6 +55,7 @@ export interface Kit {
 const text = (value: Json | undefined): string => (typeof value === "string" ? value : "");
 const texts = (value: Json | undefined): string[] => listOf(value).map(String);
 
+/** The channels of a folder's channels.json; component folders and font files may be given from that folder. */
 export function channelsIn(dir: string): Channel[] {
   const given = objectOf(JSON.parse(readFileSync(join(dir, "channels.json"), "utf8")));
   return listOf(given.channels)
@@ -66,12 +67,17 @@ export function channelsIn(dir: string): Channel[] {
       selectable: c.selectable === true,
       tags: texts(c.tags),
       looks: texts(c.looks),
-      style: isObject(c.style) ? c.style : null,
+      style: isObject(c.style)
+        ? {
+            ...c.style,
+            font_files: listOf(c.style.font_files).map((file) => resolve(dir, String(file))),
+          }
+        : null,
       components: listOf(c.components)
         .filter(isObject)
         .map((one) => ({
           id: text(one.id),
-          folder: text(one.folder),
+          folder: resolve(dir, text(one.folder)),
           kind: text(one.kind) || text(one.mode),
           name: text(one.name) || text(one.id),
           shows: text(one.shows),
