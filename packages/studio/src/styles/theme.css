@@ -10,7 +10,7 @@
    * keeps a dark scheme in both. Text clears 4.5:1 and icons 3:1 on every surface below. */
 
   /* Surfaces: the app shell first, menus and popovers last. */
-  --color-bg-0: light-dark(oklch(0.955 0.005 70), oklch(0.235 0.007 70));
+  --color-bg-0: light-dark(#ffffff, oklch(0.235 0.007 70));
   --color-bg-1: var(--color-bg-0);
   --color-bg-2: var(--color-surface);
   --color-input: light-dark(oklch(1 0 70), oklch(0.25 0.007 70));
