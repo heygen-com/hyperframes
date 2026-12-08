@@ -237,6 +237,9 @@ export class HyperframesRenderStack extends Construct {
       "PLAN_HASH_MISMATCH",
       "S3_URI_NOT_ALLOWED",
       "BROWSER_GPU_NOT_SOFTWARE",
+      "COMPOSITION_SETUP_REJECTED",
+      "RENDER_BLOCKED",
+      "COMPOSITION_SCRIPT_FAILED",
       "FONT_FETCH_FAILED",
       "PLAN_PROTOCOL_UNSUPPORTED",
       "PlanProtocolUnsupportedError",
@@ -258,6 +261,9 @@ export class HyperframesRenderStack extends Construct {
       "PLAN_HASH_MISMATCH",
       "S3_URI_NOT_ALLOWED",
       "BROWSER_GPU_NOT_SOFTWARE",
+      "COMPOSITION_SETUP_REJECTED",
+      "RENDER_BLOCKED",
+      "COMPOSITION_SCRIPT_FAILED",
       "PLAN_PROTOCOL_UNSUPPORTED",
       "PlanProtocolUnsupportedError",
       "PLAN_V2_INTEGRITY_UNRECOVERABLE",
@@ -497,6 +503,7 @@ export class HyperframesRenderStack extends Construct {
       resultSelector: { "Payload.$": "$.Payload" },
       resultPath: "$.VideoWorker",
     });
+    checkVideoWorker.addRetry({ errors: ["ChromeBinaryUnavailableError"], maxAttempts: 0 });
     checkVideoWorker.addRetry(THROTTLED_RETRY);
     checkVideoWorker.addRetry({
       errors: ["States.ALL"],

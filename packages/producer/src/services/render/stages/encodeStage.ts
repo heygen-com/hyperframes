@@ -45,6 +45,7 @@ import {
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
+  describeVideoEncoderArgs,
   encodeFramesChunkedConcat,
   encodeFramesFromDir,
   formatFfmpegError,
@@ -55,6 +56,7 @@ import {
   type EngineConfig,
   type EncodeResult,
   type LandedFrame,
+  type VideoEncoderSettings,
 } from "@hyperframes/engine";
 import { spawnCaptureEncoder } from "./captureEncoder.js";
 import {
@@ -139,6 +141,7 @@ export interface EncodeStageInput {
    * chunk's frame count for `renderChunk`, `hlsSegmentSeconds × fps` for HLS.
    */
   gopSize?: number;
+  sceneCutKeyframes?: boolean;
 }
 
 export type VideoEncodeInput = Omit<EncodeStageInput, "hasAudio" | "audioOutputPath">;
@@ -146,6 +149,7 @@ export type VideoEncodeInput = Omit<EncodeStageInput, "hasAudio" | "audioOutputP
 export interface EncodeStageResult {
   /** Wall-clock ms for the encode (or png-copy) phase. */
   encodeMs: number;
+  videoEncoder?: VideoEncoderSettings;
 }
 
 function resolveGifLoop(loop: number | undefined): number {
@@ -222,9 +226,10 @@ async function encodeGifFromDir(
     loop: input.loop,
     preserveAlpha: input.preserveAlpha,
   };
+  const encodeArgs = buildGifPaletteuseArgs(argsInput);
   try {
     const run = { signal: input.signal, timeout: input.timeout };
-    for (const args of [buildGifPalettegenArgs(argsInput), buildGifPaletteuseArgs(argsInput)]) {
+    for (const args of [buildGifPalettegenArgs(argsInput), encodeArgs]) {
       const result = await runFfmpeg(args, run);
       if (!result.success) {
         const error = formatFfmpegError(result.exitCode, result.stderr);
@@ -246,6 +251,7 @@ async function encodeGifFromDir(
       durationMs: Date.now() - startTime,
       framesEncoded: frameCount,
       fileSize,
+      encoder: describeVideoEncoderArgs(encodeArgs),
     };
   } finally {
     // The GIF palette is a temp file; remove it after success or any encode failure.
@@ -291,6 +297,7 @@ function videoEncoderOptions(input: VideoEncodeInput, engineCfg: Pick<EngineConf
     // renders leave both undefined → preserves the existing open-GOP output.
     lockGopForChunkConcat: input.lockGopForChunkConcat === true,
     gopSize: input.gopSize,
+    sceneCutKeyframes: input.sceneCutKeyframes === true,
   };
 }
 
@@ -413,7 +420,7 @@ export function encodeWhileCapturing(
       input.assertNotAborted();
       if (failure === undefined && result?.success) {
         encoded();
-        return { encodeMs: Date.now() - start };
+        return { encodeMs: Date.now() - start, videoEncoder: result.encoder };
       }
       input.log.warn(
         "[Render] Encoding while capturing failed; encoding the frames after capture",
@@ -512,7 +519,7 @@ export async function runEncodeStage(input: EncodeStageInput): Promise<EncodeSta
       throw encoderFailureError("Encoding failed", encodeResult);
     }
     encoded();
-    return { encodeMs: Date.now() - stage5Start };
+    return { encodeMs: Date.now() - stage5Start, videoEncoder: encodeResult.encoder };
   }
 
   // ── Stage 5: Encode ───────────────────────────────────────────────
@@ -548,5 +555,5 @@ export async function runEncodeStage(input: EncodeStageInput): Promise<EncodeSta
   }
   onFramesEncoded();
 
-  return { encodeMs: Date.now() - stage5Start };
+  return { encodeMs: Date.now() - stage5Start, videoEncoder: encodeResult.encoder };
 }

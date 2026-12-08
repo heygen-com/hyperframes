@@ -22,6 +22,7 @@ export { ShortcutsButton } from "./player/components/ShortcutsPanel";
 export { dispatchLinkShortcut } from "./hooks/linkShortcuts";
 export { onSealedCanvasCancel } from "./components/editor/useSealedCanvasKeys";
 export { onPreviewRequestMiss } from "./player/lib/previewChannel";
+export { setPreviewPageAwaited, type PreviewPageAwaited } from "./player/hooks/shadowPagePhase";
 export type { PreviewRequestMiss } from "./player/lib/previewChannel";
 export type { LinkShortcutCallbacks } from "./hooks/linkShortcuts";
 export type { ShortcutsButtonProps } from "./player/components/ShortcutsPanel";
@@ -48,12 +49,20 @@ export {
   liveTime,
   formatTime,
 } from "./player";
+export {
+  buildTimelineElementsFromClips,
+  clipTreeParentMap,
+  collectSubCompositionDomChildren,
+  syncManifestTimeline,
+} from "./player/hooks/timelineSyncHydration";
+export type { ClipManifestClip } from "./player/lib/playbackTypes";
+export type { DomClipChild } from "./player/store/playerStore";
 export { usePreviewIframeStore } from "./player/store/previewIframeStore";
 export {
   frameStyleValue,
   previewAuthoredStyles,
   previewComputedStylesOfEvery,
-  previewDocumentCopy,
+  readPreviewDocumentCopy,
   previewEditingClient,
   previewFontFaces,
   previewFrameOpaque,

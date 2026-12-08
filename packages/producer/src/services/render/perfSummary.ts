@@ -107,8 +107,11 @@ export function capturedBeyondViewport(
 
 /** Sessions of one output launched in different modes: one BeginFrame check failed and that session fell back alone. */
 export class MixedCaptureModesError extends Error {
-  constructor(readonly modes: readonly string[]) {
-    super(`capture sessions reported inconsistent modes: ${modes.join(",")}`);
+  constructor(
+    readonly modes: readonly string[],
+    message = `capture sessions reported inconsistent modes: ${modes.join(",")}`,
+  ) {
+    super(message);
     this.name = "MixedCaptureModesError";
   }
 }
@@ -472,6 +475,7 @@ export function buildRenderPerfSummary(input: {
   capturedModes?: ReadonlySet<string>;
   /** `cfg.disableGpu` — the hard `--disable-gpu` flag, for the `host` GPU picture. */
   gpuDisabled: boolean;
+  encoder: RenderPerfSummary["encoder"] | undefined;
 }): RenderPerfSummary {
   return {
     renderId: input.job.id,
@@ -482,6 +486,7 @@ export function buildRenderPerfSummary(input: {
     // back can read `job.config.fps`.
     fps: fpsToNumber(input.job.config.fps),
     quality: input.job.config.quality,
+    encoder: input.encoder,
     workers: input.workerCount,
     workerSizing: input.workerSizing,
     chunkedEncode: input.enableChunkedEncode,

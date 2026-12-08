@@ -1,5 +1,7 @@
+import type { HeldReason } from "./previewTrouble";
 import { wallClearInterval, wallSetInterval, wallSetTimeout } from "./wallClock";
 import { runtimeLoad } from "./runtimeLoad";
+import { mediaElementTime } from "./mediaClock";
 import { postRuntimeMessage } from "./bridge";
 import { swallow } from "./diagnostics";
 import {
@@ -41,15 +43,12 @@ import {
 import { waitForServedProxy } from "./proxyWait";
 import { registerSeekCompletion } from "./adapters/seek-dispatch";
 import {
-  formatPreviewProxyBox,
   isHeavyForPreview,
   isOversizedForPreview,
   isPreviewQuality,
   PREVIEW_QUALITY_LEVELS,
-  PREVIEW_PROXY_BOX_PARAM,
-  PREVIEW_PROXY_LIGHT_PARAM,
-  PREVIEW_PROXY_RETRY_PARAM,
   PREVIEW_PROXY_STILL_PARAM,
+  previewCopyAddress,
   quantizePreviewProxyBox,
   scalePreviewProxyBox,
   type PreviewProxyBox,
@@ -87,8 +86,6 @@ declare global {
   }
 }
 
-const PROXY_QUERY_PARAM = "hf-proxy";
-
 /** Fired whenever an element is swapped to its authoring proxy (any trigger). */
 const DIAGNOSTIC_FALLBACK_CODE = "runtime_media_proxy_fallback";
 /** Fired when the runtime detects an undecodable video but cannot (or already
@@ -118,7 +115,7 @@ let deferredDraining = false;
 let deferredDrainGen = 0;
 const backgroundLightJobs = new WeakSet<HTMLMediaElement>();
 
-/** Wires the preview playback clock into proxy polling so the server caps concurrency while playing. */
+/** Wires whether the preview plays (or waits on a clip to load) into proxy polling and copy swaps. */
 export function setProxyPlayingReader(read: () => boolean): void {
   isPreviewPlaying = read;
 }
@@ -285,6 +282,42 @@ function requestBox(
 
 /** Puts a video that only got a lighter copy back on its original. */
 function restoreOriginal(el: HTMLMediaElement): void {
+  if (!swapWhenStill(el, () => restoreOriginalNow(el))) restoreOriginalNow(el);
+}
+
+const heldSwaps = new WeakMap<HTMLMediaElement, { run: () => void; src: string | null }>();
+const HELD_SWAP_CHECK_MS = 250;
+
+/** A swap mid-play reloads the video from its start, out of step and silent until it catches up: put off until the
+ * film stops (true), it keeps the video's time, mute and volume. The newest swap per video wins. */
+function swapWhenStill(el: HTMLMediaElement, swap: () => void): boolean {
+  if (!isPreviewPlaying() || !el.isConnected || el.getAttribute("src") === null) return false;
+  const waiting = heldSwaps.has(el);
+  heldSwaps.set(el, { run: swap, src: el.getAttribute("src") });
+  if (waiting) return true;
+  const check = () => {
+    if (isPreviewPlaying() && el.isConnected) return void wallSetTimeout(check, HELD_SWAP_CHECK_MS);
+    const held = heldSwaps.get(el);
+    heldSwaps.delete(el);
+    if (!held || !el.isConnected || el.getAttribute("src") !== held.src) return;
+    const { currentTime, muted, volume } = el;
+    held.run();
+    el.muted = muted;
+    el.volume = volume;
+    if (currentTime > 0)
+      el.addEventListener(
+        "loadedmetadata",
+        () => {
+          if (el.currentTime < 0.05) el.currentTime = mediaElementTime(currentTime);
+        },
+        { once: true },
+      );
+  };
+  wallSetTimeout(check, HELD_SWAP_CHECK_MS);
+  return true;
+}
+
+function restoreOriginalNow(el: HTMLMediaElement): void {
   const original = swappedElements.get(el) ?? null;
   for (const state of [
     boxedElements,
@@ -364,6 +397,21 @@ function loadProxy(
   variant: string,
   box: PreviewProxyBox | null,
   light = false,
+): void {
+  // A codec copy the clip cannot play without swaps at once; only a clip already on a playable file waits.
+  const playable = light || isCopyAddress(el.getAttribute("src"));
+  if (playable && swapWhenStill(el, () => loadProxyNow(el, href, originalSrc, variant, box, light)))
+    return;
+  loadProxyNow(el, href, originalSrc, variant, box, light);
+}
+
+function loadProxyNow(
+  el: HTMLMediaElement,
+  href: string,
+  originalSrc: string,
+  variant: string,
+  box: PreviewProxyBox | null,
+  light: boolean,
 ): void {
   if (box) boxedElements.set(el, { originalSrc, variant, href, box, light });
   else boxedElements.delete(el);
@@ -552,12 +600,7 @@ function appendProxyParam(
   light = false,
   retry = false,
 ): string {
-  const url = new URL(src, document.baseURI);
-  url.searchParams.set(PROXY_QUERY_PARAM, variant);
-  if (box) url.searchParams.set(PREVIEW_PROXY_BOX_PARAM, formatPreviewProxyBox(box));
-  if (light && box) url.searchParams.set(PREVIEW_PROXY_LIGHT_PARAM, "1");
-  if (retry) url.searchParams.set(PREVIEW_PROXY_RETRY_PARAM, "1");
-  return url.href;
+  return previewCopyAddress(src, document.baseURI, { variant, box, light, retry });
 }
 
 type UnavailableReason =
@@ -599,6 +642,9 @@ function emitUnavailableDiagnostic(
   // text so checkBrowser.ts's console scraper can match a token, not prose.
   console.info(`[hyperframes] ${DIAGNOSTIC_UNAVAILABLE_CODE}: "${asset}" (${reason}): ${note}`);
 }
+
+export const heldReason = (el: HTMLMediaElement): HeldReason =>
+  heldForCopy.has(el) ? "copy" : null;
 
 /** Holds `el` with no src while its copy is made; false with no src to hold. Rules: README.md "Hold rules". */
 function holdForCopy(el: HTMLMediaElement, holdsCaptures = true): boolean {
@@ -734,6 +780,8 @@ async function makeCopy(el: HTMLMediaElement, job: CopyJob, scale: number | null
     box &&
     isOversizedForPreview(lightFacts, box) &&
     el !== playingItsFile &&
+    // Emptied mid-play, a clip that carries sound (no authored mute) is silent until its copy is served.
+    (!isPreviewPlaying() || el.defaultMuted) &&
     holdForCopy(el);
   const proxiedSrc = appendProxyParam(
     originalSrc,

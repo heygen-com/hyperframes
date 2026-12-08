@@ -3,7 +3,7 @@
 // contention and fails on any failed run. --list only prints the files and sets the `any` step output.
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
-import { cpus } from "node:os";
+import { availableParallelism } from "node:os";
 import { fileURLToPath } from "node:url";
 
 const TEST_FILE = /^packages\/[^/]+\/.+\.(test|spec)\.(ts|tsx|mjs)$/;
@@ -45,8 +45,28 @@ function git(...args) {
 }
 
 const MEDIA_USE = "packages/cli/src/media-use/";
+const PRODUCER = "packages/producer/";
 
-function command(file) {
+export function command(file) {
+  const spec = runnerCommand(file);
+  return file.startsWith(PRODUCER) ? inProducerLane(spec, file.slice(PRODUCER.length)) : spec;
+}
+
+// As packages/producer/scripts/run-test-lane.mjs runs it. An empty HYPERFRAMES_BROWSER_PATH leaves the engine its
+// pinned headless shell, which BeginFrame capture needs (chromeHostCeiling.ts browserPathFromEnv takes it first).
+function inProducerLane(spec, rel) {
+  const manifest = readFileSync(`${PRODUCER}scripts/integration-tests.json`, "utf8");
+  const lane = JSON.parse(manifest).includes(rel) ? "integration" : "unit";
+  const env = { ...spec.env, HYPERFRAMES_TEST_LANE: lane, HYPERFRAMES_BROWSER_PATH: "" };
+  if (lane === "integration") return { ...spec, env };
+  const noNetwork = "./scripts/no-network.mjs";
+  if (spec.cmd === "bun" && spec.args[0] === "test")
+    return { ...spec, env, args: ["test", "--preload", noNetwork, ...spec.args.slice(1)] };
+  const nodeOptions = `${process.env.NODE_OPTIONS ?? ""} --import ${noNetwork}`.trim();
+  return { ...spec, env: { ...env, NODE_OPTIONS: nodeOptions } };
+}
+
+function runnerCommand(file) {
   const [, pkg, rel] = file.match(/^(packages\/[^/]+)\/(.+)$/);
   const runner = runnerFor(readFileSync(file, "utf8"));
   if (runner === "bun") return { cwd: pkg, cmd: "bun", args: ["test", rel], env: {} };
@@ -78,8 +98,12 @@ function isCollected(file) {
   return list.stdout.includes(rel);
 }
 
+export function burnerCount() {
+  return availableParallelism();
+}
+
 function startBurners() {
-  return Array.from({ length: cpus().length }, () =>
+  return Array.from({ length: burnerCount() }, () =>
     spawn(process.execPath, ["-e", "for(;;);"], { stdio: "ignore" }),
   );
 }

@@ -224,6 +224,13 @@ export type RuntimeReadyMessage = {
   type: "ready";
 };
 
+/** How far start-up got, for a parent that cannot read the page's window flags. */
+export type RuntimePageStepMessage = {
+  source: "hf-preview";
+  type: "page-step";
+  step: "scripts-waiting" | "no-player" | "startup-error";
+};
+
 /** Posted once per runtime instance, after the first timeline message, when
  * the composition's media, images and fonts have settled (or timed out). It
  * lets a parent that cannot read the iframe (opaque origin) gate playback. */
@@ -351,6 +358,42 @@ export type RuntimePreviewHealthMessage = {
   health: PlaybackHealthReport | null;
 };
 
+export type PreviewSizeBuckets = {
+  under_100mb: number;
+  to_1gb: number;
+  to_4gb: number;
+  over_4gb: number;
+  unknown: number;
+};
+
+export type PreviewStuckCause = "copy" | "buffering" | "seeking" | "no_src" | "other";
+
+/** What went wrong in the preview while it played, counted since the page loaded. Numbers only. */
+export type PreviewTrouble = {
+  blankMs: number;
+  blankClips: number;
+  /** A clip whose file has sound, in its window while playing, with no file or paused. */
+  silentMs: number;
+  silentClips: number;
+  stuckEpisodes: number;
+  stuckMs: number;
+  stuckOn: Record<PreviewStuckCause, number>;
+  driftEpisodes: number;
+  driftMaxMs: number;
+  mediaErrors: { aborted: number; network: number; decode: number; unsupported: number };
+  copiesFailed: PreviewSizeBuckets;
+  /** A lighter copy given up: no longer wanted when it ended, or its clip's file changed while it was made. */
+  copiesAbandoned: PreviewSizeBuckets;
+  /** A lighter copy that was ready only after the playhead passed its clip. */
+  copiesLate: PreviewSizeBuckets;
+};
+
+export type RuntimePreviewTroubleMessage = {
+  source: "hf-preview";
+  type: "preview-trouble";
+  trouble: PreviewTrouble;
+};
+
 export type RuntimePreviewFactsMessage = {
   source: "hf-preview";
   type: "preview-facts";
@@ -377,6 +420,7 @@ export type RuntimeOutboundMessage =
   | RuntimePreviewCopiesMessage
   | RuntimePreviewHealthMessage
   | RuntimePreviewFactsMessage
+  | RuntimePreviewTroubleMessage
   | RuntimeTimelineMessage
   | RuntimeDiagnosticMessage
   | RuntimePickerHoveredMessage
@@ -389,6 +433,7 @@ export type RuntimeOutboundMessage =
   | RuntimeMediaAutoplayBlockedMessage
   | RuntimeParentCopiesMessage
   | RuntimeReadyMessage
+  | RuntimePageStepMessage
   | RuntimeAssetsReadyMessage
   | RuntimeDataErrorMessage
   | RuntimeDataAppliedMessage

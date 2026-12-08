@@ -150,6 +150,23 @@ describe.each([true, false])("benchmark (json=%s)", (json) => {
   });
 });
 
+it.each(["0", "21", "2.5", "2abc"])("rejects --runs %s before rendering", async (runs) => {
+  await expect(
+    runCommand(benchmark, { rawArgs: [projectDir, "--runs", runs] }),
+  ).rejects.toMatchObject({ result: { exitCode: 2, kind: "usage_error" } });
+  expect(producer.executeRenderJob).not.toHaveBeenCalled();
+});
+
+it("runs each configuration 3 times when --runs is omitted", async () => {
+  await runCommand(benchmark, { rawArgs: [projectDir] });
+  expect(producer.executeRenderJob).toHaveBeenCalledTimes(15);
+});
+
+it("accepts the upper bound of 20 runs", async () => {
+  await runCommand(benchmark, { rawArgs: [projectDir, "--runs", "20"] });
+  expect(producer.executeRenderJob).toHaveBeenCalledTimes(100);
+});
+
 // Windows refuses control characters in folder names.
 it.skipIf(process.platform === "win32")(
   "prints a folder name with control characters as visible escapes",

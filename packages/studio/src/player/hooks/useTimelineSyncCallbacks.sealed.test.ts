@@ -7,8 +7,9 @@ import { usePlayerStore, type TimelineElement } from "../store/playerStore";
 import type { PlaybackAdapter } from "../lib/playbackTypes";
 import { useTimelineSyncCallbacks } from "./useTimelineSyncCallbacks";
 import { sealedPreviewFrame } from "../lib/sealedPreviewFrame.test-helpers";
-import { previewClipParents, previewDocumentCopy } from "../lib/previewChannel";
+import { previewClipParents, readPreviewDocumentCopy } from "../lib/previewChannel";
 import { detachedFakeIframe } from "./timelinePlayerTestHarness";
+import { inOrder } from "../../hooks/sealedTimingQueue";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -221,7 +222,7 @@ it("drops a sealed load's reply that arrives after the next preview loaded", asy
   });
   load();
   // The channel answers in order: once a later request is back, the first load's reply has landed too.
-  await previewDocumentCopy(sealed);
+  await readPreviewDocumentCopy(sealed, () => {});
   await previewClipParents(sealed);
 
   expect(sync.mock.calls.flatMap(([rows]) => rows.map((row) => row.id))).not.toContain("stale");
@@ -304,7 +305,7 @@ it("keeps a newer clip list over a promotion's read that answers after it", asyn
   onTestFinished(() => delete (window as unknown as { __clipManifest?: unknown }).__clipManifest);
   const replies = heldReplies();
   const frame = sealedPreviewFrame({ wrapHandedOverPort: replies.wrap }).iframe;
-  await previewDocumentCopy(frame);
+  await readPreviewDocumentCopy(frame, () => {});
   const sync = vi.fn<(els: TimelineElement[], duration?: number) => void>();
   const shadow = processWith(frame, adapterOf(2), () => true, sync);
   const live = processWith(frame, adapterOf(2), undefined, sync);
@@ -316,7 +317,7 @@ it("keeps a newer clip list over a promotion's read that answers after it", asyn
   await vi.waitFor(() => expect(replies.held()).toBe(5));
   replies.releaseNewestFirst();
   await vi.waitFor(() => expect(sync).toHaveBeenCalled());
-  await previewDocumentCopy(frame);
+  await readPreviewDocumentCopy(frame, () => {});
 
   expect(rootRow(sync)).toEqual(["fresh@0+2"]);
 });
@@ -339,7 +340,7 @@ it("drops a reply from a frame once another is on screen, before that one loads"
 
   process({ clips: [{ ...boxClip, id: "stale" }], durationInFrames: 60 });
   iframeRef.current = detachedFakeIframe({ scrollTo() {} });
-  await previewDocumentCopy(replaced);
+  await readPreviewDocumentCopy(replaced, () => {});
   await previewClipParents(replaced);
 
   expect(sync).not.toHaveBeenCalled();
@@ -358,7 +359,7 @@ it("drops a sealed read the frame's own reload cut off", async () => {
   process({ clips: [boxClip], durationInFrames: 60 });
 
   await vi.waitFor(() => expect(sync).toHaveBeenCalled());
-  await previewDocumentCopy(sealed.iframe);
+  await readPreviewDocumentCopy(sealed.iframe, () => {});
   await previewClipParents(sealed.iframe);
   expect(sync.mock.calls.flatMap(([rows]) => rows.map((row) => row.key))).toEqual([
     "index.html#box",
@@ -395,7 +396,7 @@ it("drops a sealed read whose frame its player removed before the reply", async 
   onTestFinished(() => delete (window as unknown as { __clipManifest?: unknown }).__clipManifest);
   const replies = heldReplies();
   const promoted = sealedPreviewFrame({ wrapHandedOverPort: replies.wrap }).iframe;
-  await previewDocumentCopy(promoted);
+  await readPreviewDocumentCopy(promoted, () => {});
   const sync = vi.fn<(els: TimelineElement[], duration?: number) => void>();
   const shadow = processWith(
     promoted,
@@ -410,7 +411,7 @@ it("drops a sealed read whose frame its player removed before the reply", async 
   await vi.waitFor(() => expect(replies.held()).toBe(3));
   promoted.remove();
   replies.releaseNewestFirst();
-  await previewDocumentCopy(promoted);
+  await readPreviewDocumentCopy(promoted, () => {});
 
   expect(sync).not.toHaveBeenCalled();
 });
@@ -582,7 +583,7 @@ it("drops a read that waited out a scrub when the frame reloads before it starts
   sealed.reload();
   load();
   await vi.advanceTimersByTimeAsync(300);
-  await previewDocumentCopy(sealed.iframe);
+  await readPreviewDocumentCopy(sealed.iframe, () => {});
   await previewClipParents(sealed.iframe);
 
   expect(sync.mock.calls.flatMap(([rows]) => rows.map((row) => row.duration))).not.toContain(7);
@@ -607,4 +608,45 @@ it("still reads the newest timeline while messages keep coming faster than the w
   await vi.advanceTimersByTimeAsync(20);
 
   expect(sync.mock.calls.flatMap(([rows]) => rows.map((row) => row.duration))).toContain(7);
+});
+
+// fails without the fix: a manifest the frame sent before a queued move reached it put the clip back on the timeline.
+it("reads a sealed frame only after the timing writes queued before the read", async () => {
+  document.body.innerHTML = `<div data-composition-id="main" data-composition-file="index.html">
+    <div id="box" class="clip" data-start="2" data-duration="2"></div>
+  </div>`;
+  const win = window as unknown as { __clipManifest?: unknown };
+  win.__clipManifest = { clips: [{ ...boxClip, start: 2 }], durationInFrames: 120 };
+  onTestFinished(() => delete win.__clipManifest);
+  const iframe = sealedPreviewFrame().iframe;
+  const { sync, process } = processWith(iframe);
+  let finishMove = () => {};
+  const move = new Promise<void>((resolve) => (finishMove = resolve));
+  inOrder(iframe, () => move);
+
+  process({ clips: [{ ...boxClip, start: 0 }], durationInFrames: 120 });
+  finishMove();
+
+  await vi.waitFor(() => expect(sync.mock.calls.at(-1)?.[0][0]?.start).toBe(2));
+  expect(sync.mock.calls.map(([rows]) => rows[0]?.start)).not.toContain(0);
+});
+
+// fails without the fix: a read the frame sent just before a move was queued landed after it and put the clip back.
+it("drops a sealed read started before a timing write was queued", async () => {
+  document.body.innerHTML = `<div data-composition-id="main" data-composition-file="index.html">
+    <div id="box" class="clip" data-start="2" data-duration="2"></div>
+  </div>`;
+  const win = window as unknown as { __clipManifest?: unknown };
+  win.__clipManifest = { clips: [{ ...boxClip, start: 2 }], durationInFrames: 120 };
+  onTestFinished(() => delete win.__clipManifest);
+  const iframe = sealedPreviewFrame().iframe;
+  const { sync, process } = processWith(iframe);
+
+  process({ clips: [{ ...boxClip, start: 0 }], durationInFrames: 120 });
+  inOrder(iframe, async () => {});
+  process({ clips: [{ ...boxClip, start: 2 }], durationInFrames: 120 });
+
+  await vi.waitFor(() => expect(sync.mock.calls.at(-1)?.[0][0]?.start).toBe(2));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(sync.mock.calls.map(([rows]) => rows[0]?.start)).not.toContain(0);
 });

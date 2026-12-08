@@ -372,6 +372,15 @@ export async function initTransparentBackground(
   );
 }
 
+/** The layered compositor's view of the page (backgrounds cleared) over opaque black. */
+export async function initLayeredOpaqueBackground(page: Page): Promise<void> {
+  await initTransparentBackground(page, { clearCompositionRoot: true });
+  const client = await getCdpSession(page);
+  await client.send("Emulation.setDefaultBackgroundColorOverride", {
+    color: { r: 0, g: 0, b: 0, a: 1 },
+  });
+}
+
 /**
  * Capture a transparent-background PNG screenshot without setting the
  * background color override. Requires initTransparentBackground() to have

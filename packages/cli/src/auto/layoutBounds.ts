@@ -1,16 +1,10 @@
 // fallow-ignore-file code-duplication complexity
 // The last step for every effect: code shrinks words into their box, moves blocks back into the frame, takes back a move
 // onto other words, and reports what is still out or shows too briefly to read.
-import {
-  AUDIT_SEEK_OPTIONS,
-  openSettledCompositionPage,
-  seekCompositionTimeline,
-} from "../capture/captureCompositionFrame.js";
-import { bundleWithLocalizedFonts } from "../utils/bundleWithLocalizedFonts.js";
-import { serveStaticProjectHtml } from "../utils/staticProjectServer.js";
+import { AUDIT_SEEK_OPTIONS, seekCompositionTimeline } from "../capture/captureCompositionFrame.js";
 import { momentsOf } from "./layoutCheck.js";
+import { onOwnPage } from "./ownPage.js";
 
-const READY_MS = 45_000;
 const QUICK_SEEK = { ...AUDIT_SEEK_OPTIONS, waitForVideoFrames: false, waitForFontsMs: 0 };
 const SMALLEST = 0.5;
 const MARGIN = 0.05;
@@ -277,22 +271,17 @@ export async function fixedBounds(
   project: string,
   effects: { id: string; start: number; end: number }[],
 ): Promise<Bounded> {
-  const html = await bundleWithLocalizedFonts(project);
-  const server = await serveStaticProjectHtml(project, html, "Failed to bind the bounds check");
-  let browser: Awaited<ReturnType<typeof openSettledCompositionPage>>["browser"] | undefined;
-  const rules = new Map<string, string[]>();
-  const out = new Map<string, { text: string; px: number }>();
-  const crowded = new Map<string, string>();
-  const brief = new Map<string, number>();
-  try {
-    const session = await openSettledCompositionPage(html, server.url, {
-      renderReadyTimeoutMs: READY_MS,
-      renderReadyWarningSuffix: "",
+  return onOwnPage(project, { bind: "the bounds check", ready: "to measure" }, async (page) => {
+    const rules = new Map<string, string[]>();
+    const out = new Map<string, { text: string; px: number }>();
+    const crowded = new Map<string, string>();
+    const brief = new Map<string, number>();
+    const frame = await page.evaluate(() => {
+      const box = document.getElementById("auto-canvas");
+      const boxScale = box ? box.getBoundingClientRect().width / box.offsetWidth || 1 : 1;
+      return { width: innerWidth, height: innerHeight, boxScale };
     });
-    browser = session.browser;
-    if (session.renderReadyTimedOut) throw new Error("the page never became ready to measure");
-    const page = session.page;
-    const frame = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+    const inBox = (px: number) => px / (frame.boxScale || 1);
     const at = async (id: string, t: number) => {
       await seekCompositionTimeline(page, t, QUICK_SEEK);
       return page.evaluate(boundsInPage, `[data-composition-id="auto-${id}"]`);
@@ -378,7 +367,7 @@ export async function fixedBounds(
       const fonted = css.length;
       for (const [block, [scale, dx, dy]] of moves)
         css.push(
-          `${block} { translate: ${g(dx)}px ${g(dy)}px !important;${scale < 1 ? ` scale: ${g(scale)} !important; transform-box: fill-box; transform-origin: center;` : ""} }`,
+          `${block} { translate: ${g(inBox(dx))}px ${g(inBox(dy))}px !important;${scale < 1 ? ` scale: ${g(scale)} !important; transform-box: fill-box; transform-origin: center;` : ""} }`,
         );
       if (css.length) await inPage(one.id, css);
       // c) measured again with the rules in. A move that put words over other words, its own or another effect's on
@@ -412,8 +401,5 @@ export async function fixedBounds(
         brief.set(one.id, Math.round(shown * 100) / 100);
     }
     return { rules, out, crowded, brief };
-  } finally {
-    await browser?.close().catch(() => undefined);
-    await server.close().catch(() => undefined);
-  }
+  });
 }

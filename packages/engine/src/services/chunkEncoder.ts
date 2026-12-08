@@ -25,7 +25,7 @@ import { join, dirname, extname, resolve } from "path";
 import { DEFAULT_CONFIG, type EngineConfig } from "../config.js";
 import {
   type GpuEncoder,
-  getCachedGpuEncoder,
+  gpuEncoderFor,
   getCachedNvencPresets,
   getGpuEncoderName,
   buildVideoToolboxRateControlArgs,
@@ -53,7 +53,8 @@ import {
 import { extractAudioMetadata } from "../utils/ffprobe.js";
 import { type Fps, fpsToFfmpegArg, fpsToNumber } from "@hyperframes/core";
 import type { EncoderOptions, EncodeResult, MuxResult } from "./chunkEncoder.types.js";
-import { appendVp9CpuUsedArg } from "./vp9Options.js";
+import { appendVp9CpuUsedArg, vp9Deadline } from "./vp9Options.js";
+import { describeVideoEncoderArgs, type VideoEncoderSettings } from "./videoEncoderSettings.js";
 import { appendSoftwareEncoderThreadsArg } from "./softwareEncoderThreads.js";
 import { appendRenderProvenanceArgs } from "../utils/renderProvenance.js";
 import { createStagingDir, toWin32LongPath } from "@hyperframes/core/atomic-file";
@@ -211,6 +212,7 @@ export { detectGpuEncoder, getCachedGpuEncoder, type GpuEncoder } from "../utils
 export interface LockedGopOptions {
   lockGopForChunkConcat?: boolean;
   gopSize?: number;
+  sceneCutKeyframes?: boolean;
 }
 
 /**
@@ -238,17 +240,10 @@ export function resolveLockedGopSize(options: LockedGopOptions): number | null {
  * `-f hls -c copy`. Without them the encoder picks its own keyframes and a
  * boundary may not land on an independently decodable IDR.
  */
-export function appendLockedGopArgs(args: string[], gopSize: number): void {
-  args.push(
-    "-g",
-    String(gopSize),
-    "-keyint_min",
-    String(gopSize),
-    "-sc_threshold",
-    "0",
-    "-force_key_frames",
-    `expr:eq(mod(n,${gopSize}),0)`,
-  );
+export function appendLockedGopArgs(args: string[], gopSize: number, sceneCuts = false): void {
+  if (!sceneCuts)
+    args.push("-g", String(gopSize), "-keyint_min", String(gopSize), "-sc_threshold", "0");
+  args.push("-force_key_frames", `expr:eq(mod(n,${gopSize}),0)`);
 }
 
 /**
@@ -256,7 +251,12 @@ export function appendLockedGopArgs(args: string[], gopSize: number): void {
  * the encoder itself — `-force_key_frames` alone still permits mini-GOPs with
  * open-GOP references. `repeat-headers=1` keeps each boundary self-contained.
  */
-export function lockedGopCodecParams(codec: "h264" | "h265", gopSize: number): string {
+export function lockedGopCodecParams(
+  codec: "h264" | "h265",
+  gopSize: number,
+  sceneCuts = false,
+): string {
+  if (sceneCuts) return "open-gop=0:repeat-headers=1";
   const shared = "scenecut=0:open-gop=0:repeat-headers=1";
   return codec === "h264" ? shared : `keyint=${gopSize}:min-keyint=${gopSize}:${shared}`;
 }
@@ -408,7 +408,8 @@ export function buildEncoderArgs(
       // ffmpeg-concat chunk files with `-c copy`. See `appendLockedGopArgs`.
       const gop = resolveLockedGopSize(options);
       const lockGop = gop !== null;
-      if (gop !== null) appendLockedGopArgs(args, gop);
+      const sceneCuts = options.sceneCutKeyframes === true;
+      if (gop !== null) appendLockedGopArgs(args, gop, sceneCuts);
 
       // Disable B-frames. Standard h264 with B-frames produces negative DTS
       // at the start of the stream (the first B-frame's decode order is
@@ -445,7 +446,7 @@ export function buildEncoderArgs(
         codec === "h265" && options.hdr
           ? getHdrEncoderColorParams(options.hdr.transfer).x265ColorParams
           : "colorprim=bt709:transfer=bt709:colormatrix=bt709";
-      const gopParams = gop !== null ? lockedGopCodecParams(codec, gop) : "";
+      const gopParams = gop !== null ? lockedGopCodecParams(codec, gop, sceneCuts) : "";
       const joinParams = (...parts: string[]): string =>
         parts.filter((p) => p.length > 0).join(":");
       if (preset === "ultrafast") {
@@ -463,7 +464,7 @@ export function buildEncoderArgs(
     }
   } else if (codec === "vp9") {
     args.push("-c:v", "libvpx-vp9", "-b:v", bitrate || "0", "-crf", String(quality));
-    args.push("-deadline", preset === "ultrafast" ? "realtime" : "good");
+    args.push("-deadline", vp9Deadline(preset));
     args.push("-row-mt", "1");
     appendVp9CpuUsedArg(args, vp9CpuUsed);
     args.push("-vf", sdrFilterKeepingAlpha(pixelFormat));
@@ -599,10 +600,7 @@ export async function encodeFramesFromDir(
     };
   }
 
-  let gpuEncoder: GpuEncoder = null;
-  if (options.useGpu) {
-    gpuEncoder = await getCachedGpuEncoder();
-  }
+  const gpuEncoder = options.useGpu ? await gpuEncoderFor(options) : null;
 
   const inputPath = frameSequencePath(framesDir, framePattern);
   const inputArgs = ["-framerate", fpsToFfmpegArg(options.fps), "-i", inputPath];
@@ -651,6 +649,7 @@ export async function encodeFramesFromDir(
     durationMs: Date.now() - startTime,
     framesEncoded: frameCount,
     fileSize,
+    encoder: describeVideoEncoderArgs(args),
   };
 }
 
@@ -750,6 +749,7 @@ export async function encodeFramesChunkedConcat(
   // cleanup/debug policy, but never reuse another invocation's chunk files.
   const chunkDir = createStagingDir(dirname(outputPath), "chunk-encode-");
   const chunkPaths: string[] = [];
+  let encoder: VideoEncoderSettings | undefined;
 
   for (let i = 0; i < chunkCount; i++) {
     if (signal?.aborted) {
@@ -781,10 +781,10 @@ export async function encodeFramesChunkedConcat(
       "-frames:v",
       String(framesInChunk),
     ];
-    let gpuEncoder: GpuEncoder = null;
-    if (options.useGpu) gpuEncoder = await getCachedGpuEncoder();
+    const gpuEncoder = options.useGpu ? await gpuEncoderFor(options) : null;
     const nvencPresets = gpuEncoder === "nvenc" ? await getCachedNvencPresets() : undefined;
     const args = buildEncoderArgs(options, inputArgs, chunkPath, gpuEncoder, nvencPresets);
+    encoder ??= describeVideoEncoderArgs(args);
     const encodeTimeout = config?.ffmpegEncodeTimeout ?? DEFAULT_CONFIG.ffmpegEncodeTimeout;
     let framesRead = 0;
     const processResult = await runFfmpeg(args, {
@@ -847,6 +847,7 @@ export async function encodeFramesChunkedConcat(
     durationMs: Date.now() - start,
     framesEncoded: files.length,
     fileSize,
+    encoder,
   };
 }
 

@@ -187,6 +187,7 @@ export {
   applyVideoMetadataHints,
   readChromeCpuSeconds,
 } from "./services/frameCapture.js";
+export { answerPageDialogs } from "./services/openPage.js";
 export {
   CaptureFailure,
   classifyCaptureFailure,
@@ -221,6 +222,10 @@ export {
 } from "./services/screenshotService.js";
 
 // ── Encoding ───────────────────────────────────────────────────────────────────
+export {
+  describeVideoEncoderArgs,
+  type VideoEncoderSettings,
+} from "./services/videoEncoderSettings.js";
 export { concatListInputArgs, concatListText } from "@hyperframes/parsers/ff-binaries";
 export {
   buildEncoderArgs,
@@ -494,7 +499,7 @@ export {
   type RunFfmpegResult,
 } from "./utils/runFfmpeg.js";
 export { aacSegmentCount, encodeAac } from "./services/aacEncode.js";
-export { applyAudioFxChain } from "./services/audioFxRender.js";
+export { applyAudioFxChain, AudioFxRenderError } from "./services/audioFxRender.js";
 export {
   ManagedChildProcess,
   type ManagedChildProcessOptions,
@@ -516,6 +521,7 @@ export {
 } from "./utils/processTracker.js";
 export { renameWithRetry, renameWithRetryAsync } from "@hyperframes/core/rename-retry";
 export { removeScratch, collectScratchLeftovers } from "@hyperframes/core/remove-scratch";
+export { retrySpawnWhileLocked } from "./utils/spawnLockRetry.js";
 
 // drawElement self-verify comparison — shared by the streaming drain
 // (producer) and the parallel disk-path verify (parallelCoordinator).
@@ -527,6 +533,10 @@ export {
   blitRgba8OverRgb48le,
   blitRgb48leRegion,
   blitRgb48leAffine,
+  alphaPlaneToGrey,
+  greyToAlphaPlane,
+  premultipliedToRgba64le,
+  type AlphaPlane,
   parseTransformMatrix,
   roundedRectAlpha,
   resampleRgb48leObjectFit,

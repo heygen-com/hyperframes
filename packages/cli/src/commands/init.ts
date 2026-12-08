@@ -243,6 +243,15 @@ function isWebCompatible(meta: VideoMeta): boolean {
   return !browsersCannotDecode(meta.videoCodec.toLowerCase(), meta.pixelFormat);
 }
 
+// Only render needs FFmpeg, so without this an agent finds out at the last step.
+function missingRenderToolsWarning(): string | undefined {
+  const missing: string[] = [];
+  if (!findFFmpeg()) missing.push("FFmpeg");
+  if (!findFFprobe()) missing.push("FFprobe");
+  if (missing.length === 0) return undefined;
+  return `${missing.join(" and ")} not found: preview and check work, but render needs ${missing.length > 1 ? "both" : "it"}. Install: ${getFFmpegInstallHint()}`;
+}
+
 // hasFFmpeg is imported from whisper/manager.ts to avoid duplication
 
 export function transcodeToMp4(inputPath: string, outputPath: string): Promise<boolean> {
@@ -830,6 +839,11 @@ async function keepSkillsCurrent(destDir: string): Promise<void> {
       console.log(
         c.dim("Workflow skills not installed here are added on demand, when first used."),
       );
+      console.log(
+        c.dim(
+          "These skills are global: every project on this machine uses them. `init --skip-skills` (or HYPERFRAMES_SKIP_SKILLS=1) leaves skills alone.",
+        ),
+      );
     }
   } catch (err) {
     console.log(
@@ -912,7 +926,8 @@ export default defineCommand({
     },
     "skip-skills": {
       type: "boolean",
-      description: "Skip installing missing core AI skills (also HYPERFRAMES_SKIP_SKILLS=1)",
+      description:
+        "Leave AI skills alone. Without it, init installs missing core skills globally (~/.claude/skills, ~/.agents/skills), for every project. Also HYPERFRAMES_SKIP_SKILLS=1",
     },
     tailwind: {
       type: "boolean",
@@ -1125,6 +1140,9 @@ export default defineCommand({
         shownName === null
           ? c.accent(command)
           : `${c.accent(`cd ${shownName}`)} && ${c.accent(command)}`;
+      const renderToolsWarning = missingRenderToolsWarning();
+      if (renderToolsWarning) console.log(c.warn(terminalText(renderToolsWarning)));
+
       console.log();
       console.log(shownName === null ? "Get started, from the project folder:" : "Get started:");
       console.log();
@@ -1374,6 +1392,9 @@ export default defineCommand({
     if (!skipSkills) {
       await keepSkillsCurrent(destDir);
     }
+
+    const renderToolsWarning = missingRenderToolsWarning();
+    if (renderToolsWarning) clack.log.warn(terminalText(renderToolsWarning));
 
     // Auto-launch studio preview
     clack.log.info("Opening studio preview...");

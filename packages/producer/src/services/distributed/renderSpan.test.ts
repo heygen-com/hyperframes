@@ -1,5 +1,17 @@
-import { describe, expect, it } from "bun:test";
-import { RenderSpanUnsupportedError, spanFrameRange } from "./renderSpan.js";
+import { describe, expect, it, spyOn } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import * as mp4Stitch from "./mp4Stitch.js";
+import * as planModule from "./plan.js";
+import type { DistributedRenderConfig } from "./plan.js";
+import * as renderChunkModule from "./renderChunk.js";
+import {
+  renderSpan,
+  RenderSpanUnsupportedError,
+  spanFrameRange,
+  spanPlanConfig,
+} from "./renderSpan.js";
 
 describe("spanFrameRange", () => {
   it("is the frames the seconds cover, to the end when --end is absent", () => {
@@ -14,5 +26,69 @@ describe("spanFrameRange", () => {
   it("refuses a range with no frame, naming how long the film is", () => {
     expect(() => spanFrameRange(3, 4, 30, 90)).toThrow(RenderSpanUnsupportedError);
     expect(() => spanFrameRange(3, 4, 30, 90)).toThrow("90 frames at 30 fps (3s)");
+  });
+});
+
+describe("spanPlanConfig", () => {
+  it("lifts the Lambda plan cap and the font guards, keeping the rest of the config", () => {
+    const config: DistributedRenderConfig = {
+      fps: 30,
+      width: 320,
+      height: 240,
+      format: "mp4",
+      planDirSizeLimitBytes: 1024,
+      rejectOnSystemFonts: true,
+    };
+    expect(spanPlanConfig(config)).toMatchObject({
+      fps: 30,
+      width: 320,
+      height: 240,
+      format: "mp4",
+      rejectOnSystemFonts: false,
+      failClosedFontFetch: false,
+      planDirSizeLimitBytes: Number.MAX_SAFE_INTEGER,
+    });
+  });
+});
+
+describe("renderSpan capture modes", () => {
+  it("refuses parts captured in different modes before it stitches them", async () => {
+    const root = mkdtempSync(join(tmpdir(), "hf-span-modes-"));
+    const planned = spyOn(planModule, "plan").mockImplementation((async (
+      _project: string,
+      _config: unknown,
+      planDir: string,
+    ) => {
+      mkdirSync(join(planDir, "meta"), { recursive: true });
+      const chunks = [0, 1].map((index) => ({
+        index,
+        startFrame: index * 15,
+        endFrame: index * 15 + 15,
+      }));
+      writeFileSync(join(planDir, "meta", "chunks.json"), JSON.stringify(chunks));
+      return { totalFrames: 30 };
+    }) as unknown as typeof planModule.plan);
+    const modes = ["beginframe", "screenshot"];
+    const rendered = spyOn(renderChunkModule, "renderChunk").mockImplementation((async () => ({
+      captureMode: modes.shift(),
+    })) as unknown as typeof renderChunkModule.renderChunk);
+    const stitched = spyOn(mp4Stitch, "writeStitchedMp4").mockImplementation(async () => {});
+    try {
+      await expect(
+        renderSpan(
+          root,
+          { fps: 30, width: 160, height: 90, format: "mp4" },
+          { startSeconds: 0 },
+          join(root, "out.mp4"),
+        ),
+      ).rejects.toMatchObject({ name: "MixedCaptureModesError" });
+      expect(rendered).toHaveBeenCalledTimes(2);
+      expect(stitched).not.toHaveBeenCalled();
+    } finally {
+      planned.mockRestore();
+      rendered.mockRestore();
+      stitched.mockRestore();
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

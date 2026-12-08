@@ -4,6 +4,9 @@ export type {
   PlaybackHeldBy,
   PlaybackMotionBlurReport,
   PreviewFrameShape,
+  PreviewSizeBuckets,
+  PreviewStuckCause,
+  PreviewTrouble,
   RuntimeSeekOptions,
   RuntimeTimelineClipIdentity,
 } from "./runtime/types.js";

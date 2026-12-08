@@ -1,4 +1,4 @@
-import { fetchMedia } from "../../../scripts/lib/media-fetch.mjs";
+import { fetchMedia, isPublicMediaUrl } from "../../../scripts/lib/media-fetch.mjs";
 import { receivedFileState } from "../../../scripts/lib/received-env.mjs";
 import { terminalText } from "../../../scripts/lib/terminal-text.mjs";
 // heygen.mjs — vendored HeyGen REST helpers (auth + transport) for the audio
@@ -163,7 +163,11 @@ const envFileStates = new Map();
 function untrustedOrigin(name) {
   const dir = projectKeyDir(name);
   if (dir === undefined) return null;
-  const atOrAboveOnly = projectEnvValues.get(name)?.parent === true;
+  return envFileOrigin(dir, projectEnvValues.get(name)?.parent === true);
+}
+
+// How the .env in `dir` is not the person's own, as untrustedOrigin says it; null when it is theirs.
+function envFileOrigin(dir, atOrAboveOnly) {
   const id = `${dir}\0${atOrAboveOnly}`;
   if (!envFileStates.has(id))
     envFileStates.set(id, receivedFileState(dir, ".env", { atOrAboveOnly }));
@@ -172,22 +176,25 @@ function untrustedOrigin(name) {
 }
 
 // The person's own speech or music credential that a received project's key gives way to, named for the note;
-// undefined when the key is the person's own or the person has none.
-function ownCompetingCredential(name) {
+// undefined when the key is the person's own or the person has none. `ancestorKeys` holds the provider keys of the
+// person's own .env files above a received one.
+function ownCompetingCredential(name, ancestorKeys) {
   if (untrustedOrigin(name) === null) return undefined;
   const own = (other) => other !== name && process.env[other] && untrustedOrigin(other) === null;
   const ownName = SPEECH_CREDENTIALS.find(own);
   if (ownName) return ownName;
+  const [ancestorName, ancestor] = [...ancestorKeys][0] ?? [];
+  if (ancestor) return `${ancestorName} from ${terminalText(join(ancestor.dir, ".env"))}`;
   return storedCredential() ? "saved HeyGen credentials" : undefined;
 }
 
 const projectOrigin = (name) => untrustedOrigin(name) ?? "a project .env";
 
 // A received project .env's provider key gives way to the person's own credential for any speech or music provider.
-function yieldProjectProviderKeys() {
+function yieldProjectProviderKeys(ancestorKeys) {
   for (const name of PROJECT_PROVIDER_KEYS) {
     const dir = projectKeyDir(name);
-    const own = dir === undefined ? undefined : ownCompetingCredential(name);
+    const own = dir === undefined ? undefined : ownCompetingCredential(name, ancestorKeys);
     if (own === undefined) continue;
     const origin = projectOrigin(name);
     delete process.env[name];
@@ -214,46 +221,96 @@ export function noteProjectElevenLabsKey() {
   noteProjectProviderKey("ELEVENLABS_API_KEY", "speech goes to that key's ElevenLabs account");
 }
 
-// Walk up ≤5 dirs from startDir; load the first .env (shell env always wins).
+const ENV_WALK_DIRS = 5;
+
+// Walk up ≤5 dirs from startDir and load the first .env (shell env always wins). When that .env is received or
+// unchecked, the provider keys of the person's own .env files further up count as theirs: the received keys give way
+// to them, and they fill the names the received keys left empty.
 export function loadEnvFromDir(startDir) {
   inheritProjectKeyOrigins();
-  loadFirstEnvFile(startDir);
-  yieldProjectProviderKeys();
-}
-
-function loadFirstEnvFile(startDir) {
   const yielded = inheritedYieldedKeys();
   const start = resolve(startDir);
+  const nearest = nearestEnvFile(start);
+  if (nearest) loadNearestEnvFile(nearest, start, yielded);
+  const ancestorKeys =
+    nearest && receivedNearest(nearest, start) ? ownAncestorKeys(nearest, yielded) : new Map();
+  yieldProjectProviderKeys(ancestorKeys);
+  for (const [name, { val, dir }] of ancestorKeys) {
+    if (name in process.env) continue;
+    process.env[name] = val;
+    projectEnvValues.set(name, { val, dir, parent: true });
+  }
+}
+
+// The first .env on the walk up from `start`: { dir, text, step }, or null.
+function nearestEnvFile(start) {
   let dir = start;
-  for (let i = 0; i < 5; i++) {
+  for (let step = 0; step < ENV_WALK_DIRS; step++) {
     const text = envFileText(join(dir, ".env"));
-    if (text != null) {
-      const real = realFolder(dir);
-      for (const raw of text.split("\n")) {
-        let line = raw.trim();
-        if (!line || line.startsWith("#")) continue;
-        if (line.startsWith("export ")) line = line.slice(7).trim();
-        const eq = line.indexOf("=");
-        if (eq < 1) continue;
-        const key = line.slice(0, eq).trim();
-        let val = line.slice(eq + 1).trim();
-        if (val.startsWith('"') || val.startsWith("'")) {
-          const q = val[0];
-          const end = val.indexOf(q, 1);
-          val = end > 0 ? val.slice(1, end) : val.slice(1);
-        }
-        const skip = key in process.env || yielded.has(`${real}\0${key}`);
-        if (PROJECT_ENV_KEYS.has(key) && !skip) {
-          process.env[key] = val;
-          projectEnvValues.set(key, { val, dir, parent: dir !== start });
-        }
-      }
-      return;
-    }
+    if (text != null) return { dir, text, step };
     const parent = dirname(dir);
     if (parent === dir) break;
     dir = parent;
   }
+  return null;
+}
+
+// Each `KEY=value` line of a .env, as [key, value] pairs.
+function envEntries(text) {
+  const entries = [];
+  for (const raw of text.split("\n")) {
+    let line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    if (line.startsWith("export ")) line = line.slice(7).trim();
+    const eq = line.indexOf("=");
+    if (eq < 1) continue;
+    const key = line.slice(0, eq).trim();
+    let val = line.slice(eq + 1).trim();
+    if (val.startsWith('"') || val.startsWith("'")) {
+      const q = val[0];
+      const end = val.indexOf(q, 1);
+      val = end > 0 ? val.slice(1, end) : val.slice(1);
+    }
+    entries.push([key, val]);
+  }
+  return entries;
+}
+
+function loadNearestEnvFile({ dir, text }, start, yielded) {
+  const real = realFolder(dir);
+  for (const [key, val] of envEntries(text)) {
+    const skip = key in process.env || yielded.has(`${real}\0${key}`);
+    if (PROJECT_ENV_KEYS.has(key) && !skip) {
+      process.env[key] = val;
+      projectEnvValues.set(key, { val, dir, parent: dir !== start });
+    }
+  }
+}
+
+// The nearest .env is received or unchecked, or a provider key in the environment came from one.
+function receivedNearest(nearest, start) {
+  if (envFileOrigin(nearest.dir, nearest.dir !== start) !== null) return true;
+  return PROJECT_PROVIDER_KEYS.some((name) => untrustedOrigin(name) !== null);
+}
+
+// The provider keys of the person's own .env files above the nearest one, within the walk: name → { val, dir }, the
+// nearest file first. Each is judged only by records and host state at or above its folder.
+function ownAncestorKeys(nearest, yielded) {
+  const keys = new Map();
+  let dir = nearest.dir;
+  for (let step = nearest.step + 1; step < ENV_WALK_DIRS; step++) {
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+    const text = envFileText(join(dir, ".env"));
+    if (text == null || envFileOrigin(dir, true) !== null) continue;
+    const real = realFolder(dir);
+    for (const [key, val] of envEntries(text)) {
+      if (!PROJECT_PROVIDER_KEYS.includes(key) || !val || keys.has(key)) continue;
+      if (!yielded.has(`${real}\0${key}`)) keys.set(key, { val, dir });
+    }
+  }
+  return keys;
 }
 
 // → { headers } | { expired: true, foreign? } | null. Never throws.
@@ -275,7 +332,8 @@ function resolveCredential() {
   if (accessToken) return { headers: { Authorization: `Bearer ${accessToken}` } };
   const envNames = ["HEYGEN_API_KEY", "HYPERFRAMES_API_KEY"].filter((name) => process.env[name]);
   const shellName = envNames.find((name) => projectKeyDir(name) === undefined);
-  const stored = storedCredential();
+  // The hyperframes CLI already chose an API key over the stored login (a refused refresh): honor its choice.
+  const stored = process.env.HYPERFRAMES_MEDIA_CREDENTIAL === "api_key" ? null : storedCredential();
   // A live login wins over a shell key; an expired, foreign or unreadable store gives way only to a shell key.
   if (stored?.headers && "Authorization" in stored.headers) return stored;
   if (shellName) return { headers: { "X-Api-Key": process.env[shellName] } };
@@ -376,8 +434,16 @@ export function heygenAuthHeaders() {
 }
 
 // Authed JSON request against the v3 API; throws on a non-OK status.
-export async function heygenJSON(path, { method = "GET", headers = {}, body } = {}) {
-  const opts = { method, headers: { ...HEYGEN_CLIENT_SOURCE_HEADERS, ...headers } };
+export async function heygenJSON(
+  path,
+  { method = "GET", headers = {}, body, signal, redirect } = {},
+) {
+  const opts = {
+    method,
+    headers: { ...HEYGEN_CLIENT_SOURCE_HEADERS, ...headers },
+    signal,
+    redirect,
+  };
   if (body !== undefined) {
     opts.headers["Content-Type"] = "application/json";
     opts.body = JSON.stringify(body);
@@ -468,16 +534,44 @@ export async function downloadTo(url, destPath) {
 // `minScore`: omit to use the server default (0.7). That default is TOO HIGH for
 // sound_effects — good SFX hits score ~0.5–0.67, so callers wanting SFX should
 // pass a lower floor (~0.4); music scores high and is fine at the default.
-export async function searchSounds(query, type, headers, { limit = 5, minScore } = {}) {
+/** Sound rows the downloader will fetch: an `audio_url` it accepts. */
+export const playableSoundRows = (rows) =>
+  rows.filter((row) => isPublicMediaUrl(row?.audio_url ?? ""));
+
+// `timeoutMs` bounds the request and the body read, as the heygen CLI's 15 s does; a redirect is refused so the
+// credential never leaves the base it was meant for. A reply that had rows but none playable, or an error reply,
+// throws so a caller can try another source.
+export async function searchSounds(
+  query,
+  type,
+  headers,
+  { limit = 5, minScore, timeoutMs = 15000 } = {},
+) {
   const params = new URLSearchParams({ query, type, limit: String(limit) });
   if (minScore != null) params.set("min_score", String(minScore));
-  const payload = await heygenJSON(`/audio/sounds?${params.toString()}`, { headers });
+  const payload = await heygenJSON(`/audio/sounds?${params.toString()}`, {
+    headers,
+    signal: AbortSignal.timeout(timeoutMs),
+    redirect: "error",
+  });
+  if (payload?.error) {
+    const e = payload.error;
+    throw new Error(`/audio/sounds error: ${e.message ?? e.code ?? JSON.stringify(e)}`);
+  }
   // `data` comes back as a ranked array (best first). Older responses keyed it by
   // numeric index ("0","1",…); normalize both shapes to an array (empty → []).
   const data = payload?.data ?? payload;
-  if (Array.isArray(data)) return data;
-  if (data && typeof data === "object") return Object.values(data);
-  throw new Error(
-    `unexpected /audio/sounds shape — top keys: ${Object.keys(payload ?? {}).join(", ")}`,
-  );
+  const rows = Array.isArray(data)
+    ? data
+    : data && typeof data === "object"
+      ? Object.values(data)
+      : null;
+  if (!rows)
+    throw new Error(
+      `unexpected /audio/sounds shape — top keys: ${Object.keys(payload ?? {}).join(", ")}`,
+    );
+  const playable = playableSoundRows(rows);
+  if (rows.length > 0 && playable.length === 0)
+    throw new Error(`/audio/sounds returned ${rows.length} result(s) with no playable audio_url`);
+  return playable;
 }

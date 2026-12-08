@@ -959,6 +959,14 @@ export async function verifyDiskDrawElementSamples(
   }
 }
 
+function dropSetupRejectedCode(failure: unknown): void {
+  let seen = failure;
+  for (let depth = 0; depth < 5 && seen instanceof Error; depth++) {
+    if ("code" in seen && seen.code === "COMPOSITION_SETUP_REJECTED") seen.code = undefined;
+    seen = seen.cause;
+  }
+}
+
 // Inherited worker-lifecycle shape (session create → verify GPU → init →
 // capture → self-verify → perf, with a classifying catch + closing finally);
 // flagged only because the disk self-verify call shifted its line range into
@@ -1499,7 +1507,17 @@ export async function executeParallelCapture(
   // Worker 0 samples its memory before the pool is fitted, so the watch counts the browsers started, not asked for.
   let started = 0;
   const watchMemory = createCaptureMemoryWatch(onFailure, () => started);
-  const runTask = (task: WorkerTask, onLoaded?: (session: CaptureSession) => Promise<void>) => {
+  // A setup that already passed in one session of this render can pass again, so a later rejection is not final.
+  let aSessionWasReady = false;
+  const runTask = (task: WorkerTask, afterLoad?: (session: CaptureSession) => Promise<void>) => {
+    const onLoaded = async (session: CaptureSession) => {
+      aSessionWasReady = true;
+      await afterLoad?.(session);
+    };
+    const onFailure = (failure: CaptureFailure) => {
+      if (aSessionWasReady) dropSetupRejectedCode(failure);
+      failureHandler.onFailure(failure);
+    };
     started++;
     return executeWorkerTask(
       task,

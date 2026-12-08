@@ -27,19 +27,21 @@ const dropped = new Set<string>();
 const sourcesThisTabMovedOn = new Set<string>();
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
 let warned = false;
+const unsettledWrites = new Set<Promise<unknown>>();
 
 const available = () => typeof caches !== "undefined" && typeof crypto?.subtle !== "undefined";
 
 /** Disk is a shortcut, never a reason a thumbnail fails: a broken store says so once and is skipped. */
-async function quietly<T>(work: () => Promise<T>): Promise<T | undefined> {
-  if (!available()) return undefined;
-  try {
-    return await work();
-  } catch (error) {
+function quietly<T>(work: () => Promise<T>): Promise<T | undefined> {
+  if (!available()) return Promise.resolve(undefined);
+  const done = work().catch((error: unknown) => {
     if (!warned) console.warn("[Studio] timeline thumbnails stay in memory:", error);
     warned = true;
     return undefined;
-  }
+  });
+  unsettledWrites.add(done);
+  void done.finally(() => unsettledWrites.delete(done));
+  return done;
 }
 
 async function digest(text: string): Promise<string> {
@@ -93,15 +95,18 @@ function mergedIndex(): Index {
   return mine;
 }
 
+function saveIndex(): void {
+  clearTimeout(saveTimer);
+  saveTimer = undefined;
+  try {
+    localStorage.setItem(INDEX_KEY, JSON.stringify(mergedIndex()));
+  } catch {
+    // expected: storage refused; the caches still hold the frames, only their order of use is lost
+  }
+}
+
 function saveIndexSoon(): void {
-  saveTimer ??= setTimeout(() => {
-    saveTimer = undefined;
-    try {
-      localStorage.setItem(INDEX_KEY, JSON.stringify(mergedIndex()));
-    } catch {
-      // expected: storage refused; the caches still hold the frames, only their order of use is lost
-    }
-  }, 1000);
+  saveTimer ??= setTimeout(saveIndex, 1000);
 }
 
 function used(name: string, addedBytes = 0): void {
@@ -211,6 +216,11 @@ async function dropLeastUsed(budgetBytes: number): Promise<void> {
     total -= bytes;
   }
   saveIndexSoon();
+}
+
+export async function storedThumbnailsSettledForTests(): Promise<void> {
+  while (unsettledWrites.size > 0) await Promise.all(unsettledWrites);
+  if (saveTimer !== undefined) saveIndex();
 }
 
 /** Tests only: forget the in-memory index and any pending save. */

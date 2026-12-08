@@ -1,4 +1,3 @@
-// fallow-ignore-file code-duplication
 /**
  * buildStreamingArgs unit tests.
  *
@@ -679,6 +678,29 @@ describe("spawnStreamingEncoder lifecycle and cleanup", () => {
     vi.doUnmock("child_process");
     if (originalPath === undefined) delete process.env.PATH;
     else process.env.PATH = originalPath;
+  });
+
+  it("starts once the ffmpeg executable stops being locked (Windows spawn EBUSY)", async () => {
+    const { spawn: unlockedSpawn, calls } = createSpawnSpy();
+    let attempts = 0;
+    const spawn = (command: string, args: readonly string[]): FakeProc => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw Object.assign(new Error("spawn EBUSY"), { code: "EBUSY", syscall: "spawn" });
+      }
+      return unlockedSpawn(command, args);
+    };
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.resetModules();
+    vi.doMock("child_process", () => ({ spawn }));
+
+    const { spawnStreamingEncoder } = await import("./streamingEncoder.js");
+    const dir = mkdtempSync(join(tmpdir(), "se-locked-"));
+    await spawnStreamingEncoder(join(dir, "out.mp4"), baseOptions);
+
+    expect(attempts).toBe(2);
+    expect(calls).toHaveLength(1);
+    vi.restoreAllMocks();
   });
 
   it("returns a success result when ffmpeg exits cleanly after close()", async () => {
@@ -1450,5 +1472,28 @@ describe("buildStreamingArgs video layer", () => {
     expect(() => buildStreamingArgs({ ...withLayer, ...over }, "/tmp/out.mp4", "nvenc")).toThrow(
       /videoLayer needs/,
     );
+  });
+});
+
+describe("raw frames encoded as a chunk", () => {
+  const raw = { ...baseSdr, codec: "h264" as const, rawInputFormat: "rgb48le" as const };
+  const tags = (args: string[]) => [
+    args[args.indexOf("-sar") + 1],
+    args[args.indexOf("-chroma_sample_location") + 1],
+  ];
+
+  it("tags pixel aspect and chroma siting as the JPEG-frame chunks it joins", () => {
+    const args = buildStreamingArgs(
+      { ...raw, lockGopForChunkConcat: true, gopSize: 30 },
+      "/tmp/out.mp4",
+      null,
+    );
+    expect(tags(args)).toEqual(["1", "center"]);
+  });
+
+  it("leaves a single-pass raw-frame encode untagged", () => {
+    const args = buildStreamingArgs(raw, "/tmp/out.mp4", null);
+    expect(args).not.toContain("-sar");
+    expect(args).not.toContain("-chroma_sample_location");
   });
 });

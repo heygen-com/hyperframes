@@ -15,6 +15,48 @@ afterEach(() => {
 });
 
 describe("mediaUrlSourceOptions", () => {
+  it("waits out a 202 'copy being made' and hands the reader the answer served after it, never the 202", async () => {
+    vi.useFakeTimers();
+    const asked: (string | null)[] = [];
+    const answers = [
+      new Response("", { status: 202, headers: { "Retry-After": "1" } }),
+      new Response("", { status: 202, headers: { "Retry-After": "1" } }),
+      new Response("x", { status: 206, headers: { "Content-Range": "bytes 0-0/4" } }),
+      new Response("film", { status: 200 }),
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        asked.push(new Headers(init?.headers).get("Range"));
+        return answers.shift()!;
+      }),
+    );
+    const read = mediaUrlSourceOptions("thumbnail").fetchFn(URL_WITH_PATH);
+    await vi.advanceTimersByTimeAsync(5_000);
+    const response = await read;
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("film");
+    // The read, two one-byte asks while the copy is made, then the read again.
+    expect(asked).toEqual([null, "bytes=0-0", "bytes=0-0", null]);
+    vi.useRealTimers();
+  });
+
+  it("gives up on a copy still being made after 25 s, as a failed read of status 202", async () => {
+    vi.useFakeTimers();
+    const asks = vi.fn(
+      async () => new Response("", { status: 202, headers: { "Retry-After": "2" } }),
+    );
+    vi.stubGlobal("fetch", asks);
+    const read = mediaUrlSourceOptions("thumbnail").fetchFn(URL_WITH_PATH);
+    const failed = expect(read).rejects.toMatchObject({ name: "MediaFetchError", status: 202 });
+    await vi.advanceTimersByTimeAsync(26_000);
+    await failed;
+    // The read, then one ask every 2 s until the deadline.
+    expect(asks.mock.calls.length).toBeGreaterThanOrEqual(12);
+    expect(asks.mock.calls.length).toBeLessThanOrEqual(15);
+    vi.useRealTimers();
+  });
+
   it("turns a network failure into a typed error without the URL", async () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));
     const { fetchFn } = mediaUrlSourceOptions("probe");

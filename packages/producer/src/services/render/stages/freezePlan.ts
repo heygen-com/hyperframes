@@ -23,6 +23,7 @@ import {
   type ProresProfile,
 } from "@hyperframes/engine";
 import type { RenderRequestOptions } from "../../../renderRequest.js";
+import type { TransitionRange } from "../../hdrCompositor.js";
 import { PLAN_PROTOCOL_V1 } from "../../distributed/planProtocol.js";
 import {
   canonicalJsonStringify,
@@ -42,6 +43,7 @@ export interface LockedRenderConfig extends Pick<RenderRequestOptions, "pageMoti
   forceScreenshot: boolean;
   deviceScaleFactor: number;
   useLayeredHdrComposite: boolean;
+  transitionFrames?: Array<Pick<TransitionRange, "startFrame" | "endFrame">>;
   /** Hard-pinned to "software" in v1 distributed renders. */
   browserGpuMode: "software";
   warmupTicks: number;
@@ -77,6 +79,7 @@ export interface LockedRenderConfig extends Pick<RenderRequestOptions, "pageMoti
    */
   vp9CpuUsed?: number;
   windowsBeginFrame?: true;
+  setupChecked?: true;
   /** Every capture setting as the controller resolved it; workers take it whole. */
   capturePlan?: CapturePlan;
   useDrawElement?: boolean;

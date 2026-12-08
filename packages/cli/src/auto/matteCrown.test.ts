@@ -3,7 +3,8 @@ import { expect, it, vi } from "vitest";
 const calls = vi.hoisted(() => ({ args: [] as string[][] }));
 
 // 10 frames of a 90x90 alpha matte, a head from row 9 over columns 36-53.
-vi.mock("./clip.js", () => ({
+vi.mock("./clip.js", async (real) => ({
+  ...(await real<typeof import("./clip.js")>()),
   exec: vi.fn(async (_bin: string, args: string[]) => {
     calls.args.push(args);
     const frame = new Uint8Array(90 * 90);

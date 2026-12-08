@@ -28,6 +28,7 @@ vi.mock("../../player", async () => {
         onLoad?: () => void;
         onReadyToShowChange?: (ready: boolean) => void;
         suppressLoadingOverlay?: boolean;
+        readyWhileShaderWarms?: boolean;
         style?: React.CSSProperties;
         sandboxOrigin?: "opaque";
       },
@@ -42,6 +43,7 @@ vi.mock("../../player", async () => {
         ref: ref as React.ForwardedRef<HTMLDivElement>,
         "data-testid": "mock-player",
         "data-sandbox-origin": props.sandboxOrigin,
+        "data-ready-while-shader-warms": props.readyWhileShaderWarms,
         style: props.style,
       });
     }),
@@ -582,6 +584,20 @@ describe("NLEPreview", () => {
     expect(players[1].style.clipPath).toBe("inset(100%)");
     expect(players[1].style.visibility).toBe("hidden");
     expect(players[1].style.pointerEvents).toBe("none");
+    view.cleanup();
+  });
+
+  // fails without the fix: the reload's player held the old film until every shader transition had warmed.
+  it("lets only a reload's player show before its shader transitions warm", () => {
+    const view = renderPreview([
+      { gen: 0, role: "live" },
+      { gen: 1, role: "shadow", url: "/api/projects/p/preview?_t=1" },
+    ]);
+    const players = [...view.stage.querySelectorAll('[data-testid="mock-player"]')];
+    expect(players.map((p) => p.getAttribute("data-ready-while-shader-warms"))).toEqual([
+      null,
+      "true",
+    ]);
     view.cleanup();
   });
 

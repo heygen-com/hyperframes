@@ -29,11 +29,10 @@ import {
   assertChunksShareCaptureMode,
   assertPrefixFitsObjectKeys,
   CHUNK_RECORD_VERSION,
-  chunkObjectUri,
   chunkReceiptUris,
   chunkResultsMismatch,
-  newChunkAttempt,
   receiptCaptureMode,
+  uploadUnderNewChunkKey,
   type ChunkRenderer,
   type ChunkResult,
   listPlanV2ArtifactsForTarget,
@@ -67,6 +66,7 @@ import {
   tarDirectory,
   untarDirectory,
   uploadFileToGcs,
+  isGcsPreconditionFailed,
 } from "./gcsTransport.js";
 import { GcsPlanV2ArtifactPublisher } from "./gcsPlanV2Publisher.js";
 
@@ -191,7 +191,10 @@ function normalizeTerminalErrorName(error: unknown): void {
     candidate.code === "VIDEO_SOURCE_UNRENDERABLE" ||
     candidate.code === "VIDEO_EXTRACTION_FAILED" ||
     candidate.code === "INVALID_VIDEO_METADATA" ||
-    candidate.code === "CHUNK_EXCEEDS_WORKER_TIMEOUT"
+    candidate.code === "CHUNK_EXCEEDS_WORKER_TIMEOUT" ||
+    candidate.code === "COMPOSITION_SETUP_REJECTED" ||
+    candidate.code === "RENDER_BLOCKED" ||
+    candidate.code === "COMPOSITION_SCRIPT_FAILED"
   ) {
     candidate.name = candidate.code;
   }
@@ -392,14 +395,12 @@ async function handleRenderChunk(
     );
     const result = await primitive(planDir, event.ChunkIndex, chunkOutputBase);
     const captureMode = receiptCaptureMode(result.captureMode);
-    const attempt = newChunkAttempt();
-    const chunkUri = chunkObjectUri(
-      event.ChunkOutputGcsPrefix,
-      event.ChunkIndex,
-      attempt,
-      event.Format,
+    const source = await chunkUploadSource(result);
+    const { attempt, uri: chunkUri } = await uploadUnderNewChunkKey(
+      { prefix: event.ChunkOutputGcsPrefix, chunkIndex: event.ChunkIndex, format: event.Format },
+      (uri) => uploadFileToGcs(storage, source.path, uri, source.contentType, { createOnly: true }),
+      isGcsPreconditionFailed,
     );
-    await uploadChunkOutput(storage, result, chunkUri);
     return {
       Action: "renderChunk",
       ChunkGcsUri: chunkUri,
@@ -416,19 +417,14 @@ async function handleRenderChunk(
   }
 }
 
-async function uploadChunkOutput(
-  storage: Storage,
+async function chunkUploadSource(
   result: ChunkResult,
-  uri: string,
-): Promise<void> {
-  if (result.outputKind === "file") {
-    await uploadFileToGcs(storage, result.outputPath, uri);
-    return;
-  }
+): Promise<{ path: string; contentType?: string }> {
+  if (result.outputKind === "file") return { path: result.outputPath };
   // frame-dir: one tarball per chunk; assemble's png-sequence path untars it.
   const tarball = `${result.outputPath}.tar.gz`;
   await tarDirectory(result.outputPath, tarball);
-  await uploadFileToGcs(storage, tarball, uri, "application/gzip");
+  return { path: tarball, contentType: "application/gzip" };
 }
 
 // ── Assemble ────────────────────────────────────────────────────────────────
@@ -438,7 +434,7 @@ async function handleAssemble(
   event: ResolvedAssembleEvent,
   deps?: HandlerDeps,
 ): Promise<AssembleResultBody> {
-  assertChunksShareCaptureMode(event.ChunkCaptureModes);
+  assertChunksShareCaptureMode(event.ChunkCaptureModes, event.ChunkGcsUris.length);
   const started = Date.now();
   const storage = deps?.storage ?? getStorage();
   const primitive = deps?.primitives?.assemble ?? assemble;
@@ -459,6 +455,7 @@ async function handleAssemble(
         : join(work, `output${formatExtension(event.Format)}`);
     const result = await primitive(planDir, chunkPaths, audioPath, finalOutput, {
       cfr: event.Cfr === true,
+      chunkCaptureModes: event.ChunkCaptureModes,
     });
     if (event.Format === "png-sequence") {
       const tarball = `${finalOutput}.tar.gz`;
@@ -714,6 +711,9 @@ const NON_RETRYABLE_ERROR_NAMES = new Set([
   "VIDEO_SOURCE_UNRENDERABLE",
   "INVALID_VIDEO_METADATA",
   "CHUNK_EXCEEDS_WORKER_TIMEOUT",
+  "COMPOSITION_SETUP_REJECTED",
+  "RENDER_BLOCKED",
+  "COMPOSITION_SCRIPT_FAILED",
   "NOT_MEDIA_PAYLOAD",
   // Producer error class names (`.name`) + their string code aliases — the
   // class sets `.name` to the class name but wraps a `code`; cover both so a

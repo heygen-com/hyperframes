@@ -34,6 +34,7 @@
  */
 
 import { chunkGopFrames } from "../render/deliveryEncoder.js";
+import { type HdrPerfSummary, finalizeHdrPerf } from "../render/hdrPerf.js";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -59,14 +60,17 @@ import {
   mergeVideoShownBoxParts,
   type ParallelCaptureHooks,
   type ShownBoxPart,
+  beginFrameRunsOn,
   probeBeginFrameLiveness,
   readWebGlVendorInfoFromCanvas,
   resolveConfig,
   withCapturePlan,
+  type CaptureWarning,
   type ShownBox,
   cpuBudget,
 } from "@hyperframes/engine";
 import { defaultLogger } from "../../logger.js";
+import { settleSetupRejectedCode } from "../safeRenderErrorCode.js";
 import {
   applyRenderWarningPolicy,
   collectVideoMetadataHints,
@@ -94,7 +98,7 @@ import {
   type LockedRenderConfig,
   recomputePlanHashFromPlanDir,
 } from "../render/stages/freezePlan.js";
-import { sha256Hex } from "../render/stages/planHash.js";
+import { sha256File, sha256Hex } from "../render/stages/planHash.js";
 import { applyRuntimeEnvSnapshot } from "../render/runtimeEnvSnapshot.js";
 import {
   VIRTUAL_TIME_SHIM,
@@ -113,6 +117,7 @@ import {
   readFfmpegVersion,
 } from "./shared.js";
 import { effectiveChunkFrames } from "./chunkWeights.js";
+import { chunkBlendsShaderTransitions, runLayeredChunkCapture } from "./chunkLayeredCapture.js";
 import { chunkAudioSource, chunksWithSubRange, muxChunkWithAudio } from "./chunkAudio.js";
 import { DISTRIBUTED_RENDER_CAPABILITIES, readPlanProtocolV1 } from "./planProtocol.js";
 import { readValidatedPlanV2Materialization } from "./planV2.js";
@@ -574,17 +579,15 @@ export { readWebGlVendorInfoFromCanvas } from "@hyperframes/engine";
  * The fingerprint flows into the `ChunkResult.sha256` which adapters
  * compare across retries to enforce the byte-identical-retry contract.
  */
-function hashChunkOutput(outputPath: string, kind: "file" | "frame-dir"): string {
-  if (kind === "file") return sha256Hex(readFileSync(outputPath));
+export function hashChunkOutput(outputPath: string, kind: "file" | "frame-dir"): string {
+  if (kind === "file") return sha256File(outputPath);
   const entries = readdirSync(outputPath)
     .filter((name) => /\.(png|jpg|jpeg)$/i.test(name))
     .sort();
   // Hash the sorted (name, perFileSha) list. Encoded as null-separated
   // utf-8 to keep concatenation unambiguous if a frame name ever contains
   // an unusual character.
-  const lines = entries.map(
-    (name) => `${name}\0${sha256Hex(readFileSync(join(outputPath, name)))}`,
-  );
+  const lines = entries.map((name) => `${name}\0${sha256File(join(outputPath, name))}`);
   return sha256Hex(lines.join("\0"));
 }
 
@@ -800,6 +803,12 @@ export async function renderChunk(
   // `finally` so multi-chunk workers (Cloud Run Jobs, Temporal activity
   // worker) don't leak chunk N's env into chunk N+1.
   const envRestore = applyRuntimeEnvSnapshot(encoder.runtimeEnv);
+  let setupPassedEarlier = encoder.setupChecked === true;
+  const openVerifiedSession: typeof createVerifiedDistributedCaptureSession = async (...args) => {
+    const opened = await createVerifiedDistributedCaptureSession(...args);
+    setupPassedEarlier = true;
+    return opened;
+  };
 
   try {
     // Synthesize a RenderJob the existing stages can consume. The chunk's
@@ -915,6 +924,9 @@ export async function renderChunk(
     const capturePerfs: CapturePerfSummary[] = [];
     const observedModes = new ObservedCaptureModes();
     const captureAttempts: Parameters<typeof runCaptureStage>[0]["captureAttempts"] = [];
+    const blendWarnings: CaptureWarning[] = [];
+    let layeredPerf: HdrPerfSummary | undefined;
+    const blends = chunkBlendsShaderTransitions(encoder, range);
     let forceScreenshotForChunk = encoder.forceScreenshot;
     let shownBoxes: Map<string, ShownBox> | undefined;
     let extraction: Promise<unknown> | undefined;
@@ -945,22 +957,23 @@ export async function renderChunk(
         boxesMeasured();
         if (pass) log.info("[renderChunk] video boxes measured", { chunkIndex, ...pass });
       });
+      const rememberSetup: ParallelCaptureHooks["prepareSession"] = async () => {
+        setupPassedEarlier = true;
+      };
       const measureShare: ParallelCaptureHooks["prepareSession"] = async (session, worker) => {
+        setupPassedEarlier = true;
         if (sharedBoxes.settled()) return;
         const started = Date.now();
         const times = chunkFrameTimes.filter((_, i) => i % worker.workerCount === worker.workerId);
         const part = await measureVideoShownBoxPart(session.page, shownVideoIds, times);
         sharedBoxes.add(worker, part, { frames: times.length, durationMs: Date.now() - started });
       };
-      if (chunkWorkerCount === 1) {
+      if (blends) {
+        sharedBoxes.fullSize();
+      } else if (chunkWorkerCount === 1) {
         // The GL check reads the canvas, since chrome-headless-shell serves chrome://gpu empty.
         const bootStarted = Date.now();
-        session = await createVerifiedDistributedCaptureSession(
-          fileServer.url,
-          framesDir,
-          captureOptions,
-          cfg,
-        );
+        session = await openVerifiedSession(fileServer.url, framesDir, captureOptions, cfg);
         sessionBootMs = Date.now() - bootStarted;
         await measureBoxes(session.page);
         // `discardWarmupCapture` is intentionally NOT called: every frame
@@ -990,7 +1003,7 @@ export async function renderChunk(
             forceScreenshot: true,
             forceScreenshotExplicitlyOptedOut: false,
           };
-          session = await createVerifiedDistributedCaptureSession(
+          session = await openVerifiedSession(
             fileServer.url,
             framesDir,
             captureOptions,
@@ -1144,15 +1157,100 @@ export async function renderChunk(
         // round-trips losslessly.
         lockGopForChunkConcat: !isPngSequence,
         gopSize: chunkGopFrames(framesInChunk, encoder.keyframeIntervalFrames),
+        sceneCutKeyframes: encoder.keyframeIntervalFrames === undefined,
         maxBitrate: encoder.maxBitrate,
         bufferSize: encoder.bufferSize,
       };
       const captureStarted = Date.now();
+      // An opaque blending chunk captures every frame fast first; the layered stage then captures only transitions.
+      const precaptureFrames = async (): Promise<string | undefined> => {
+        const opaque = !encodeInput.needsAlpha && encoder.deviceScaleFactor === 1;
+        const screenshotOnly = forceScreenshotForChunk || cfg.forceScreenshot;
+        if (
+          !opaque ||
+          screenshotOnly ||
+          !beginFrameRunsOn(process.platform, cfg.windowsBeginFrame)
+        ) {
+          return undefined;
+        }
+        const plan = createCapturePlan({
+          workerCount: chunkWorkerCount,
+          forceScreenshot: false,
+          useStreamingEncode: false,
+          useLayeredComposite: false,
+          usePageSideCompositing: false,
+          hasHdrContent: false,
+          needsAlpha: false,
+        });
+        if (plan.kind !== "sdr_disk") return undefined;
+        const dir = join(workDir, "precaptured");
+        mkdirSync(dir, { recursive: true });
+        await runCaptureStage({
+          fileServer,
+          workDir,
+          framesDir: dir,
+          job,
+          totalFrames: framesInChunk,
+          cfg,
+          plan,
+          log,
+          probeSession: null,
+          captureAttempts: [],
+          dedupPerfs: [],
+          buildCaptureOptions: () => ({
+            ...captureOptions,
+            format: "png",
+            transparent: false,
+            layeredBackground: true,
+          }),
+          createRenderVideoFrameInjector: createChunkVideoFrameInjector,
+          abortSignal: undefined,
+          assertNotAborted: () => {},
+          frameRange: range,
+        });
+        return dir;
+      };
+      // The fast pass is only a speed-up: on its failure every frame takes the layered path, as before it existed.
+      const precaptureOrNone = (): Promise<string | undefined> =>
+        precaptureFrames().catch((error: unknown) => {
+          const { kind } = classifyCaptureFailure(error);
+          if (kind === "cancelled" || kind === "memory_exhaustion") throw error;
+          log.warn("[renderChunk] fast capture pass failed; capturing every frame layered", {
+            chunkIndex,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          rmSync(join(workDir, "precaptured"), { recursive: true, force: true });
+          return undefined;
+        });
+      const captureBlended = async (): Promise<CaptureMode> => {
+        const precapturedFramesDir = await precaptureOrNone();
+        const layered = await runLayeredChunkCapture({
+          precapturedFramesDir,
+          job,
+          cfg,
+          log,
+          range,
+          workerCount: chunkWorkerCount,
+          compiledDir,
+          framesDir,
+          encode: encodeInput,
+          fileServer,
+          buildCaptureOptions: () => captureOptions,
+          createVideoFrameInjector: createChunkVideoFrameInjector,
+          observation: chunkCaptureObservationData(chunkIndex, job),
+          pipelineStartMs: start,
+        });
+        blendWarnings.push(...layered.warnings);
+        if (layered.hdrPerf) layeredPerf = finalizeHdrPerf(layered.hdrPerf);
+        return "screenshot";
+      };
       captureMode = await runCaptureWithScreenshotFallback({
-        forceScreenshot: forceScreenshotForChunk,
+        // The layered path captures by screenshot only, so a blending chunk has nothing to fall back to.
+        forceScreenshot: blends || forceScreenshotForChunk,
         canRetry: () => verifyFailure === undefined,
         // fallow-ignore-next-line complexity
         run: async (forceScreenshot) => {
+          if (blends) return captureBlended();
           const captureCfg: EngineConfig =
             cfg.forceScreenshot === forceScreenshot
               ? cfg
@@ -1162,7 +1260,7 @@ export async function renderChunk(
                   forceScreenshotExplicitlyOptedOut: !forceScreenshot,
                 };
           if (chunkWorkerCount === 1 && session === null) {
-            session = await createVerifiedDistributedCaptureSession(
+            session = await openVerifiedSession(
               fileServer.url,
               framesDir,
               captureOptions,
@@ -1215,12 +1313,15 @@ export async function renderChunk(
                 abortSignal: undefined,
                 assertNotAborted: () => {},
                 frameRange: range,
-                onFrameLanded: (frame) => overlap.current?.onFrameLanded(frame),
+                onFrameLanded: (frame) => {
+                  setupPassedEarlier = true;
+                  overlap.current?.onFrameLanded(frame);
+                },
                 interleaveFrames: interleavesCapture(overlap.current !== null, options),
                 openAttempt,
                 verifyFirstSession:
                   forceScreenshot || !verifyInWorker ? undefined : verifyFirstWorker,
-                prepareSession: forceScreenshot || !verifyInWorker ? undefined : measureShare,
+                prepareSession: forceScreenshot || !verifyInWorker ? rememberSetup : measureShare,
                 onSessionUnprepared: () => sharedBoxes.fullSize(),
               }),
             { stall: frameStallRule(job, framesInChunk, undefined) },
@@ -1267,7 +1368,7 @@ export async function renderChunk(
       captureStageMs = Date.now() - captureStarted;
       applyRenderWarningPolicy(
         job,
-        capturePerfs.flatMap((perf) => perf.warnings ?? []),
+        [...capturePerfs.flatMap((perf) => perf.warnings ?? []), ...blendWarnings],
         log,
       );
       framesEncoded = framesInChunk;
@@ -1276,7 +1377,8 @@ export async function renderChunk(
       const encodeStarted = Date.now();
       const overlapped = overlap.current;
       overlap.current = null;
-      await (overlapped ? overlapped.finish() : runEncodeStage(encodeInput));
+      // The layered capture encoded the chunk as it went.
+      if (!blends) await (overlapped ? overlapped.finish() : runEncodeStage(encodeInput));
       if (encoder.chunksCarryAudio) {
         const audioScratchPath = `${outputChunkPath}.audio.m4a`;
         // A sub-range muxes the packets it owns as if it were a chunk of its own.
@@ -1292,8 +1394,8 @@ export async function renderChunk(
           fps: { num: plan.dimensions.fpsNum, den: plan.dimensions.fpsDen },
           timeoutMs: cfg.ffmpegProcessTimeout,
         });
-        rmSync(videoOnlyPath, { force: true });
-        rmSync(audioScratchPath, { force: true });
+        removeWorkDir(videoOnlyPath, log);
+        removeWorkDir(audioScratchPath, log);
       }
       encodeStageMs = Date.now() - encodeStarted;
     } finally {
@@ -1340,6 +1442,7 @@ export async function renderChunk(
       captureMode,
       // Device-pixel box each video's frames were extracted to cover; a video not listed kept full size.
       videoShownBoxes: Object.fromEntries(shownBoxes ?? []),
+      ...(layeredPerf ? { layeredPerf } : {}),
       sha256,
       outputKind,
       producerVersion: plan.producerVersion,
@@ -1379,6 +1482,8 @@ export async function renderChunk(
       captureMode,
       perfPath,
     };
+  } catch (error) {
+    throw settleSetupRejectedCode(error, setupPassedEarlier);
   } finally {
     // Restore the controller's runtime env even on the error path so the
     // next chunk on the same process boots from a clean env.
