@@ -138,6 +138,7 @@ import {
   standInCaptureStill,
   showStillWhenDue,
   decideFileTurn,
+  followHeldSound,
   playsItsFileUntilCopy,
   describeVideoSources,
   levelsWithLighterCopies,
@@ -3651,6 +3652,7 @@ export function initSandboxRuntimeModular(): void {
       if (isMediaElement(rawNode)) {
         standInCaptureStill(rawNode, isVisibleNow);
         showStillWhenDue(rawNode, isVisibleNow);
+        followHeldSound(rawNode);
       }
       if (!isMediaElement(rawNode) && !isImageElement(rawNode)) decidedTimedClip = true;
       if (isVideoElement(rawNode) || isImageElement(rawNode)) {
