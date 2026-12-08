@@ -97,3 +97,22 @@ export function createConsoleLogger(level: LogLevel = "info"): ProducerLogger {
 export const defaultLogger: ProducerLogger = createConsoleLogger(
   process.env.HF_DEBUG_RENDER === "1" ? "debug" : "info",
 );
+
+/** `log` with `fields` on every line; a line's own meta wins over them. */
+export function withLogFields(
+  log: ProducerLogger,
+  fields: Record<string, unknown>,
+): ProducerLogger {
+  const at =
+    (level: LogLevel) =>
+    (message: string, meta?: Record<string, unknown>): void =>
+      log[level](message, { ...fields, ...meta });
+  const bound: ProducerLogger = {
+    error: at("error"),
+    warn: at("warn"),
+    info: at("info"),
+    debug: at("debug"),
+  };
+  if (log.isLevelEnabled) bound.isLevelEnabled = (level) => log.isLevelEnabled?.(level) ?? true;
+  return bound;
+}

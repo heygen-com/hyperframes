@@ -382,6 +382,46 @@ describe("renderChunk()", () => {
   );
 });
 
+describe("renderChunk() — its log lines", () => {
+  // fails without the fix: chunk lines went to the default logger and named no chunk.
+  it("go to the caller's logger, each naming its chunk", async () => {
+    if (!hasChrome) {
+      console.warn("[renderChunk.test] skipping log test — chrome-headless-shell not available");
+      return;
+    }
+    const projectDir = join(runRoot, "project-logs");
+    mkdirSync(projectDir, { recursive: true });
+    writeFileSync(join(projectDir, "index.html"), FIXTURE_HTML, "utf-8");
+    const planDir = join(runRoot, "plan-logs");
+    await planV2(
+      projectDir,
+      { fps: 30, width: 160, height: 120, format: "png-sequence", chunkSize: 3 },
+      planDir,
+    );
+    const chunkDir = join(runRoot, "chunk1-logs");
+    materializePlanV2Target(planDir, { role: "chunk", chunkIndex: 1 }, chunkDir);
+    const lines: [string, Record<string, unknown> | undefined][] = [];
+    const record = (message: string, meta?: Record<string, unknown>) =>
+      void lines.push([message, meta]);
+    const logger = { error: record, warn: record, info: record, debug: record };
+    try {
+      await renderChunk(chunkDir, 1, join(runRoot, "chunk1-logs-out"), { logger });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (!HOST_CHROME_FAILURE_PATTERNS.test(message)) throw err;
+      console.warn(
+        "[renderChunk.test] skipping log test — host Chrome stack can't render:",
+        message.slice(0, 240),
+      );
+      return;
+    }
+    expect(lines.map(([message]) => message)).toContain("[renderChunk] capture sizing");
+    expect(lines.filter(([, meta]) => meta?.chunkIndex !== 1).map(([message]) => message)).toEqual(
+      [],
+    );
+  }, 120_000);
+});
+
 describe("renderChunk() — variables threading", () => {
   // 60s ceiling absorbs Chrome cold-start + 5-frame capture + ffmpeg encode
   // on slower CI workers.
