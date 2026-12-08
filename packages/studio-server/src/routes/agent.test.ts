@@ -242,6 +242,80 @@ describe("agent routes", () => {
     });
   });
 
+  it("retries a rate-limited OpenRouter model on another free model", async () => {
+    const path = await settingsPath();
+    const bodies: unknown[] = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/key")) return Response.json({ data: { label: "test" } });
+      if (url.endsWith("/models")) {
+        return Response.json({
+          data: [
+            { id: "google/gemma:free", name: "Gemma" },
+            { id: "meta/llama:free", name: "Llama" },
+          ],
+        });
+      }
+      bodies.push(typeof init?.body === "string" ? JSON.parse(init.body) : null);
+      if (bodies.length === 1) {
+        return Response.json(
+          { error: { message: "google/gemma:free is temporarily rate-limited upstream." } },
+          { status: 429 },
+        );
+      }
+      return sseResponse([
+        'data: {"choices":[{"delta":{"content":"ready"}}]}\n\n',
+        "data: [DONE]\n\n",
+      ]);
+    };
+    const api = new Hono();
+    registerAgentRoutes(api, { settingsPath: path, fetchImpl });
+    await api.request("http://localhost/agent/settings", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ provider: "openrouter", model: "google/gemma:free", apiKey: "sk" }),
+    });
+    const chat = await api.request("http://localhost/agent/chat", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ messages: [{ role: "user", content: "Say ready" }] }),
+    });
+    expect(chat.status).toBe(200);
+    expect(await chat.text()).toContain("ready");
+    expect(bodies[1]).toMatchObject({
+      model: "google/gemma:free",
+      models: ["google/gemma:free", "meta/llama:free"],
+      route: "fallback",
+    });
+  });
+
+  it("tells the chat when every free model is rate-limited", async () => {
+    const path = await settingsPath();
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith("/key")) return Response.json({ data: { label: "test" } });
+      if (url.endsWith("/models")) return Response.json({ data: [{ id: "google/gemma:free" }] });
+      return Response.json({ error: { message: "rate-limited" } }, { status: 429 });
+    };
+    const api = new Hono();
+    registerAgentRoutes(api, { settingsPath: path, fetchImpl });
+    await api.request("http://localhost/agent/settings", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ provider: "openrouter", model: "google/gemma:free", apiKey: "sk" }),
+    });
+    const chat = await api.request("http://localhost/agent/chat", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ messages: [{ role: "user", content: "Say ready" }] }),
+    });
+    expect(chat.status).toBe(429);
+    expect(await chat.json()).toEqual({
+      error:
+        "This model is rate-limited. Choose another model in Settings, or send again in a moment.",
+    });
+  });
+
   it("refuses a custom endpoint on a local host", async () => {
     const path = await settingsPath();
     const api = new Hono();
