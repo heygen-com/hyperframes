@@ -59,10 +59,10 @@ function providerLabel(provider: ProviderId): string {
 
 function KeyAcceptedBanner({ provider }: { provider: ProviderId }) {
   return (
-    <div className="flex items-center gap-2 rounded-lg border border-border bg-bg-1 px-3 py-2 text-step-11 text-text-2">
+    <p className="flex items-center gap-2 text-step-11 text-text-2">
       <span className="size-1.5 shrink-0 rounded-full bg-accent" aria-hidden="true" />
       Key accepted for {providerLabel(provider)}.
-    </div>
+    </p>
   );
 }
 
@@ -188,31 +188,34 @@ function AgentSettingsForm({
       ) : null}
 
       <SettingsField label="API key" hint={keyHint} htmlFor="agent-settings-api-key">
-        <BoxedTextInput
-          id="agent-settings-api-key"
-          type="password"
-          value={apiKey}
-          placeholder={settings.hasKey ? "••••••••••••" : "Paste a key"}
-          onChange={onApiKey}
-        />
+        <div className="flex items-center gap-2">
+          <div className="min-w-0 flex-1">
+            <BoxedTextInput
+              id="agent-settings-api-key"
+              type="password"
+              value={apiKey}
+              placeholder={settings.hasKey ? "••••••••••••" : "Paste a key"}
+              onChange={onApiKey}
+            />
+          </div>
+          <Button type="button" variant="primary" loading={saving} onClick={onSave}>
+            Save
+          </Button>
+          {savedNotice ? <p className="text-step-11 text-text-3">{savedNotice}</p> : null}
+        </div>
       </SettingsField>
 
       {settings.hasKey ? <KeyAcceptedBanner provider={settings.provider} /> : null}
 
-      <ModelGate
-        hasKey={settings.hasKey}
-        models={models}
-        modelsLoading={modelsLoading}
-        model={settings.model}
-        onModelChange={onModelChange}
-        onModelCommit={onModelCommit}
-      />
-
-      <div className="flex flex-wrap items-center gap-2 pt-1">
-        <Button type="button" variant="primary" loading={saving} onClick={onSave}>
-          Save
-        </Button>
-        {savedNotice ? <p className="text-step-11 text-text-3">{savedNotice}</p> : null}
+      <div className="border-t border-border pt-5">
+        <ModelGate
+          hasKey={settings.hasKey}
+          models={models}
+          modelsLoading={modelsLoading}
+          model={settings.model}
+          onModelChange={onModelChange}
+          onModelCommit={onModelCommit}
+        />
       </div>
 
       <SettingsError error={error} />
@@ -404,7 +407,7 @@ function SettingsPage({ onClose }: { onClose: () => void }) {
         />
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex w-full max-w-lg flex-col gap-6 px-6 py-10">
+        <div className="mx-auto flex w-full max-w-xl flex-col gap-6 px-6 py-10">
           <div className="flex flex-col gap-1.5">
             <h2 className="text-step-16 font-medium text-text-0">Agent</h2>
             <p className="text-step-12 text-text-3">

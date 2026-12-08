@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { Check } from "@phosphor-icons/react";
 import { cn, fieldBase, fieldText } from "./ui";
 
 export interface ModelChoice {
@@ -36,29 +37,40 @@ export function ModelPicker({
   const rest = filtered.filter((choice) => !choice.free);
   const selected = listed.find((choice) => choice.id === model);
   const hint = selected
-    ? `Selected: ${selected.name}`
+    ? "Search filters the catalog. The row above is the model the chat uses."
     : `${models.length} models from this connector. Free models are listed first.`;
+
+  const choose = (id: string) => {
+    setQuery("");
+    onModelCommit(id);
+  };
 
   return (
     <SettingsField label="Model" hint={hint} htmlFor="agent-settings-model-search">
+      {selected ? <SelectedModel choice={selected} /> : null}
       <BoxedTextInput
         id="agent-settings-model-search"
         value={query}
-        placeholder="Search models"
+        placeholder="Search by name or id"
         spellCheck={false}
         onChange={setQuery}
       />
       <div
         role="listbox"
         aria-label="Models"
-        className="mt-1.5 max-h-56 overflow-y-auto rounded-md border border-border-input bg-surface"
+        className="mt-1.5 max-h-72 overflow-y-auto rounded-md border border-border-input bg-bg-0"
       >
-        <ModelBand label="Free" models={free} selected={model} onModelCommit={onModelCommit} />
         <ModelBand
-          label="Other"
+          label={`Free · ${free.length}`}
+          models={free}
+          selected={model}
+          onModelCommit={choose}
+        />
+        <ModelBand
+          label={`Other · ${rest.length}`}
           models={rest}
           selected={model}
-          onModelCommit={onModelCommit}
+          onModelCommit={choose}
           showLabel={free.length > 0}
         />
         {filtered.length === 0 ? (
@@ -66,6 +78,18 @@ export function ModelPicker({
         ) : null}
       </div>
     </SettingsField>
+  );
+}
+
+function SelectedModel({ choice }: { choice: ModelChoice }) {
+  return (
+    <div className="mb-2 flex items-center gap-2 rounded-md border border-accent bg-hover px-2.5 py-2">
+      <Check size={14} weight="bold" className="shrink-0 text-accent" aria-hidden="true" />
+      <span className="min-w-0">
+        <span className="block truncate text-step-12 font-medium text-text-0">{choice.name}</span>
+        <span className="block truncate text-step-10 text-text-3">{choice.id}</span>
+      </span>
+    </div>
   );
 }
 
@@ -99,16 +123,21 @@ function ModelBand({
             role="option"
             aria-selected={active}
             className={cn(
-              "flex w-full flex-col items-start gap-0.5 px-2.5 py-1.5 text-left",
+              "flex w-full items-center gap-2 px-2.5 py-1.5 text-left",
               "text-step-11 text-text-2 outline-hidden",
               "hover:bg-hover hover:text-text-0",
               "focus-visible:bg-hover focus-visible:text-text-0",
-              active && "bg-hover text-text-0",
+              active && "border-l-2 border-accent bg-hover text-text-0",
             )}
             onClick={() => onModelCommit(choice.id)}
           >
-            <span className="w-full truncate font-medium">{choice.name}</span>
-            <span className="w-full truncate text-step-10 text-text-4">{choice.id}</span>
+            <span className="min-w-0 flex-1">
+              <span className="block w-full truncate font-medium">{choice.name}</span>
+              <span className="block w-full truncate text-step-10 text-text-4">{choice.id}</span>
+            </span>
+            {active ? (
+              <Check size={12} weight="bold" className="shrink-0 text-accent" aria-hidden="true" />
+            ) : null}
           </button>
         );
       })}
