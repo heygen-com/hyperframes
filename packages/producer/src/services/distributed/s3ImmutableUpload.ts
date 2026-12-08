@@ -3,7 +3,7 @@
  * PutObject up to S3's 5 GiB single-request limit and a checksummed multipart upload above it.
  */
 
-import { createReadStream, existsSync, type ReadStream, statSync } from "node:fs";
+import { createReadStream, existsSync, openSync, type ReadStream, statSync } from "node:fs";
 import { createHash, type Hash } from "node:crypto";
 import {
   AbortMultipartUploadCommand,
@@ -203,6 +203,7 @@ export async function uploadFileInParts(
   size: number,
   create: CreateMultipartUploadCommandInput & { Bucket: string; Key: string },
   expectedSha256?: string,
+  createOnly = false,
 ): Promise<void> {
   const partBytes = Math.max(limits.minPart, Math.ceil(size / MAX_PARTS));
   const sendParts = async (target: MultipartTarget): Promise<CompletedPart[]> => {
@@ -248,7 +249,7 @@ export async function uploadFileInParts(
       ChecksumAlgorithm: "SHA256",
     },
     sendParts,
-    { ifNoneMatch: expectedSha256 ? "*" : undefined, objectSize: size },
+    { ifNoneMatch: expectedSha256 || createOnly ? "*" : undefined, objectSize: size },
   );
 }
 
@@ -298,7 +299,11 @@ export async function sendFileBody<T>(
   send: (body: ReadStream) => Promise<T>,
 ): Promise<T> {
   for (let attempt = 1; ; attempt++) {
-    const body = createReadStream(path, range && { start: range.start, end: range.end - 1 });
+    const openedBeforeSend = openSync(path, "r");
+    const body = createReadStream(path, {
+      fd: openedBeforeSend,
+      ...(range && { start: range.start, end: range.end - 1 }),
+    });
     try {
       return await send(body);
     } catch (error) {

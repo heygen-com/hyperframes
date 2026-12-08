@@ -193,6 +193,7 @@ export {
   type ChunkReceiptFields,
   newChunkAttempt,
   receiptCaptureMode,
+  uploadUnderNewChunkKey,
 } from "./services/distributed/chunkObjectKeys.js";
 
 // ── Plan-time shared types from `freezePlan` ───────────────────────────────

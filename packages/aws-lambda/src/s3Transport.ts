@@ -70,6 +70,7 @@ export {
   _setUploadLimitsForTests,
   formatS3Uri,
   isS3NotFound,
+  isS3PreconditionFailed,
   MAX_SINGLE_PUT_BYTES,
   multipartUpload,
   type MultipartTarget,
@@ -151,6 +152,7 @@ export async function uploadFileToS3(
   localPath: string,
   uri: string,
   contentType?: string,
+  { createOnly = false }: { createOnly?: boolean } = {},
 ): Promise<void> {
   if (!existsSync(localPath)) {
     throw new Error(`[s3Transport] upload source missing: ${localPath}`);
@@ -158,11 +160,8 @@ export async function uploadFileToS3(
   const { bucket, key } = parseS3Uri(uri);
   const size = statSync(localPath).size;
   if (size > singlePutLimit()) {
-    await uploadFileInParts(client, localPath, size, {
-      Bucket: bucket,
-      Key: key,
-      ContentType: contentType,
-    });
+    const create = { Bucket: bucket, Key: key, ContentType: contentType };
+    await uploadFileInParts(client, localPath, size, create, undefined, createOnly);
     return;
   }
   await sendFileBody(localPath, undefined, (body) =>
@@ -173,6 +172,7 @@ export async function uploadFileToS3(
         Body: body,
         ContentType: contentType,
         ContentLength: size,
+        IfNoneMatch: createOnly ? "*" : undefined,
       }),
     ),
   );
