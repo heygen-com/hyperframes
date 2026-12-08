@@ -35,12 +35,8 @@ import {
 } from "@hyperframes/engine";
 import type { FileServerHandle } from "../../fileServer.js";
 import type { ProducerLogger } from "../../../logger.js";
-import {
-  type HdrCompositeContext,
-  type TransitionRange,
-  compositeHdrFrame,
-} from "../../hdrCompositor.js";
-import { type HdrPerfCollector, addHdrTiming, timeHdrPhaseAsync } from "../hdrPerf.js";
+import { type HdrCompositeContext, type TransitionRange } from "../../hdrCompositor.js";
+import { type HdrPerfCollector, addHdrTiming } from "../hdrPerf.js";
 import type { ProgressCallback, RenderJob } from "../../renderOrchestrator.js";
 import { writeFileExclusiveSync } from "../shared.js";
 import {
@@ -51,6 +47,7 @@ import {
   type LayeredTransitionBuffers,
   captureTransitionFrameOnWorker,
   distributeLayeredHybridFrameRanges,
+  drawNormalFrame,
   ensureFrameWritten,
   partitionTransitionFrames,
   seekInjectAndQueryStacking,
@@ -317,21 +314,19 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
             })();
             ringInFlight[slot] = dispatch.then(() => undefined, fail);
           } else {
-            const stackingInfo = await seekInjectAndQueryStacking(
-              session.page,
-              time,
-              session.onBeforeCapture,
-              nativeHdrIds,
-              hdrPerf,
-              "frameSeekMs",
-              "frameInjectMs",
-              "stackingQueryMs",
-            );
-            canvas.fill(0);
             // Rebind ctx to this worker's session for per-layer captures
             const wctx: HdrCompositeContext = { ...hdrCompositeCtx, domSession: session };
-            await timeHdrPhaseAsync(hdrPerf, "normalCompositeMs", () =>
-              compositeHdrFrame(wctx, canvas, time, stackingInfo, undefined, frame),
+            await drawNormalFrame(wctx, canvas, { index: i, frame, time }, () =>
+              seekInjectAndQueryStacking(
+                session.page,
+                time,
+                session.onBeforeCapture,
+                nativeHdrIds,
+                hdrPerf,
+                "frameSeekMs",
+                "frameInjectMs",
+                "stackingQueryMs",
+              ),
             );
             if (debugDumpEnabled && debugDumpDir && i % 30 === 0) {
               writeFileExclusiveSync(

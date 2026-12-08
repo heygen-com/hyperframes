@@ -34,6 +34,7 @@
  */
 
 import { chunkGopFrames } from "../render/deliveryEncoder.js";
+import { type HdrPerfSummary, finalizeHdrPerf } from "../render/hdrPerf.js";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -59,6 +60,7 @@ import {
   mergeVideoShownBoxParts,
   type ParallelCaptureHooks,
   type ShownBoxPart,
+  beginFrameRunsOn,
   probeBeginFrameLiveness,
   readWebGlVendorInfoFromCanvas,
   resolveConfig,
@@ -923,6 +925,7 @@ export async function renderChunk(
     const observedModes = new ObservedCaptureModes();
     const captureAttempts: Parameters<typeof runCaptureStage>[0]["captureAttempts"] = [];
     const blendWarnings: CaptureWarning[] = [];
+    let layeredPerf: HdrPerfSummary | undefined;
     const blends = chunkBlendsShaderTransitions(encoder, range);
     let forceScreenshotForChunk = encoder.forceScreenshot;
     let shownBoxes: Map<string, ShownBox> | undefined;
@@ -1158,8 +1161,58 @@ export async function renderChunk(
         bufferSize: encoder.bufferSize,
       };
       const captureStarted = Date.now();
+      // An opaque blending chunk captures every frame fast first; the layered stage then captures only transitions.
+      const precaptureFrames = async (): Promise<string | undefined> => {
+        const opaque = !encodeInput.needsAlpha && encoder.deviceScaleFactor === 1;
+        const screenshotOnly = forceScreenshotForChunk || cfg.forceScreenshot;
+        if (
+          !opaque ||
+          screenshotOnly ||
+          !beginFrameRunsOn(process.platform, cfg.windowsBeginFrame)
+        ) {
+          return undefined;
+        }
+        const plan = createCapturePlan({
+          workerCount: chunkWorkerCount,
+          forceScreenshot: false,
+          useStreamingEncode: false,
+          useLayeredComposite: false,
+          usePageSideCompositing: false,
+          hasHdrContent: false,
+          needsAlpha: false,
+        });
+        if (plan.kind !== "sdr_disk") return undefined;
+        const dir = join(workDir, "precaptured");
+        mkdirSync(dir, { recursive: true });
+        await runCaptureStage({
+          fileServer,
+          workDir,
+          framesDir: dir,
+          job,
+          totalFrames: framesInChunk,
+          cfg,
+          plan,
+          log,
+          probeSession: null,
+          captureAttempts: [],
+          dedupPerfs: [],
+          buildCaptureOptions: () => ({
+            ...captureOptions,
+            format: "png",
+            transparent: false,
+            layeredBackground: true,
+          }),
+          createRenderVideoFrameInjector: createChunkVideoFrameInjector,
+          abortSignal: undefined,
+          assertNotAborted: () => {},
+          frameRange: range,
+        });
+        return dir;
+      };
       const captureBlended = async (): Promise<CaptureMode> => {
+        const precapturedFramesDir = await precaptureFrames();
         const layered = await runLayeredChunkCapture({
+          precapturedFramesDir,
           job,
           cfg,
           log,
@@ -1175,6 +1228,7 @@ export async function renderChunk(
           pipelineStartMs: start,
         });
         blendWarnings.push(...layered.warnings);
+        if (layered.hdrPerf) layeredPerf = finalizeHdrPerf(layered.hdrPerf);
         return "screenshot";
       };
       captureMode = await runCaptureWithScreenshotFallback({
@@ -1375,6 +1429,7 @@ export async function renderChunk(
       captureMode,
       // Device-pixel box each video's frames were extracted to cover; a video not listed kept full size.
       videoShownBoxes: Object.fromEntries(shownBoxes ?? []),
+      ...(layeredPerf ? { layeredPerf } : {}),
       sha256,
       outputKind,
       producerVersion: plan.producerVersion,

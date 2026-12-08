@@ -28,6 +28,8 @@ import {
   type TransitionRange,
   blitHdrImageLayer,
   blitHdrVideoLayer,
+  compositeHdrFrame,
+  drawPrecapturedFrame,
   selectDomLayerShowIds,
 } from "../../hdrCompositor.js";
 import { cleanupHdrVideoFrameSource } from "./captureHdrResources.js";
@@ -155,6 +157,21 @@ export async function seekInjectAndQueryStacking(
 ): Promise<ElementStackingInfo[]> {
   await seekAndInject(page, time, beforeCaptureHook, hdrPerf, seekKey, injectKey);
   return timeHdrPhaseAsync(hdrPerf, stackingKey, () => queryElementStacking(page, nativeHdrIds));
+}
+
+/** Window frame `index` with no transition into `canvas`: from its precaptured PNG when there is one. */
+export async function drawNormalFrame(
+  ctx: HdrCompositeContext,
+  canvas: Buffer,
+  frames: { index: number; frame: number; time: number },
+  stacking: () => Promise<ElementStackingInfo[]>,
+): Promise<void> {
+  canvas.fill(0);
+  if (drawPrecapturedFrame(ctx, frames.index, canvas)) return;
+  const stackingInfo = await stacking();
+  await timeHdrPhaseAsync(ctx.hdrPerf, "normalCompositeMs", () =>
+    compositeHdrFrame(ctx, canvas, frames.time, stackingInfo, undefined, frames.frame),
+  );
 }
 
 // ─── Per-scene capture (shared by sequential transition + hybrid worker) ──

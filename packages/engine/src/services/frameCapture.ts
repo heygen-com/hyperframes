@@ -95,6 +95,7 @@ import {
   pageScreenshotCapture,
   sendCaptureScreenshot,
   initTransparentBackground,
+  initLayeredOpaqueBackground,
   capturesAlpha,
   shouldDefaultCaptureBeyondViewport,
 } from "./screenshotService.js";
@@ -1405,6 +1406,8 @@ async function initDrawElementOrTransparentBackground(
       }
       await finalizeDrawElementInit(session, page, logInitPhase, { transparent, forceDE });
     }
+  } else if (session.options.layeredBackground) {
+    await initLayeredOpaqueBackground(session.page);
   } else if (capturesAlpha(session.options)) {
     const hideElementIds = session.options.hiddenElementIds ?? [];
     await initTransparentBackground(session.page, {
@@ -4698,7 +4701,8 @@ export async function createStaticVerificationPage(session: CaptureSession): Pro
       waitForFonts(page, pageReadyTimeout),
       waitForOptionalTailwindReady(page, pageReadyTimeout),
     ]);
-    if (capturesAlpha(session.options)) await initTransparentBackground(page);
+    if (session.options.layeredBackground) await initLayeredOpaqueBackground(page);
+    else if (capturesAlpha(session.options)) await initTransparentBackground(page);
     return page;
   } catch (error) {
     await page.close().catch(() => {});

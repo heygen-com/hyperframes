@@ -95,6 +95,8 @@ export interface CaptureHdrStageInput {
   projectDir: string;
   compiledDir: string;
   framesDir: string;
+  /** Opaque PNGs of every frame, drawn for the frames with no transition instead of capturing them again. */
+  precapturedFramesDir?: string;
   videoOnlyPath: string;
 
   width: number;
@@ -151,6 +153,7 @@ export async function runCaptureHdrStage(
     projectDir,
     compiledDir,
     framesDir,
+    precapturedFramesDir,
     videoOnlyPath,
     width,
     height,
@@ -355,6 +358,7 @@ export async function runCaptureHdrStage(
       );
       const hdrCompositeCtx: HdrCompositeContext = {
         log,
+        precapturedFramesDir,
         domSession,
         beforeCaptureHook: domSession.onBeforeCapture,
         width,
