@@ -151,6 +151,20 @@ describe("resolveConfig", () => {
     expect((resolveConfig() as Record<string, unknown>).vp9CpuUsed).toBe(-8);
   });
 
+  it("defaults the VP9 deadline to the preset's choice", () => {
+    expect(resolveConfig().vp9Deadline).toBe("auto");
+  });
+
+  it("reads the VP9 deadline from env", () => {
+    setEnv("PRODUCER_VP9_DEADLINE", "realtime");
+    expect(resolveConfig().vp9Deadline).toBe("realtime");
+  });
+
+  it("falls back to the VP9 deadline default for invalid env values", () => {
+    setEnv("PRODUCER_VP9_DEADLINE", "best");
+    expect(resolveConfig().vp9Deadline).toBe("auto");
+  });
+
   it("treats non-'true' boolean env vars as false", () => {
     setEnv("PRODUCER_DISABLE_GPU", "yes");
 
@@ -1011,6 +1025,27 @@ describe("validateEngineConfigSnapshot fps", () => {
 
   it("rejects an fps outside the distributed set", () => {
     expect(() => validateEngineConfigSnapshot({ ...resolveConfig(), fps: 50 })).toThrow(/fps/);
+  });
+});
+
+describe("validateEngineConfigSnapshot vp9Deadline", () => {
+  it("accepts each VP9 deadline setting", () => {
+    for (const vp9Deadline of ["auto", "good", "realtime"] as const) {
+      expect(() => validateEngineConfigSnapshot({ ...resolveConfig(), vp9Deadline })).not.toThrow();
+    }
+  });
+
+  it("rejects an unknown VP9 deadline", () => {
+    expect(() => validateEngineConfigSnapshot({ ...resolveConfig(), vp9Deadline: "best" })).toThrow(
+      /vp9Deadline/,
+    );
+  });
+});
+
+describe("parseEngineConfigSnapshot vp9Deadline", () => {
+  it("parses a snapshot written before vp9Deadline existed, with the preset's deadline", () => {
+    const { vp9Deadline: _added, ...before } = resolveConfig();
+    expect(parseEngineConfigSnapshot(before).vp9Deadline).toBe("auto");
   });
 });
 

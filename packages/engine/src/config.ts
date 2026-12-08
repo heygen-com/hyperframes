@@ -15,7 +15,13 @@ import {
   isLowMemorySystem,
   LOW_MEMORY_TOTAL_MB_THRESHOLD,
 } from "./services/systemMemory.js";
-import { DEFAULT_VP9_CPU_USED, normalizeVp9CpuUsed } from "./services/vp9Options.js";
+import {
+  DEFAULT_VP9_CPU_USED,
+  DEFAULT_VP9_DEADLINE,
+  isVp9DeadlineSetting,
+  normalizeVp9CpuUsed,
+  type Vp9DeadlineSetting,
+} from "./services/vp9Options.js";
 
 /**
  * Full engine configuration. All fields are wired through the config
@@ -165,6 +171,14 @@ export interface EngineConfig {
    * larger quality/size tradeoff. FFmpeg accepts integer values from -8 to 8.
    */
   vp9CpuUsed: number;
+  /**
+   * libvpx-vp9 `-deadline`. `auto` (the default) derives it from the quality
+   * preset; `good` or `realtime` pins it for every WebM encode. libvpx clamps
+   * `vp9CpuUsed` to 5 under `good`, so faster settings need `realtime`.
+   *
+   * Env fallback: `PRODUCER_VP9_DEADLINE`.
+   */
+  vp9Deadline: Vp9DeadlineSetting;
   enableChunkedEncode: boolean;
   chunkSizeFrames: number;
   enableStreamingEncode: boolean;
@@ -474,6 +488,7 @@ export const DEFAULT_CONFIG: EngineConfig = {
   enablePageSideCompositing: true,
 
   vp9CpuUsed: DEFAULT_VP9_CPU_USED,
+  vp9Deadline: DEFAULT_VP9_DEADLINE,
   enableChunkedEncode: false,
   chunkSizeFrames: 360,
   enableStreamingEncode: true,
@@ -517,7 +532,10 @@ const OPTIONAL_ENGINE_CONFIG_FIELDS = [
 ] as const;
 
 // Added after the snapshot format shipped: a snapshot written before one gets its default.
-const LATER_ENGINE_CONFIG_DEFAULTS = { windowsBeginFrame: false } as const;
+const LATER_ENGINE_CONFIG_DEFAULTS = {
+  windowsBeginFrame: false,
+  vp9Deadline: DEFAULT_VP9_DEADLINE,
+} as const;
 
 const BOOLEAN_ENGINE_CONFIG_FIELDS = [
   "disableGpu",
@@ -655,6 +673,9 @@ function validateEngineConfigVp9(config: Record<string, unknown>): void {
     config.vp9CpuUsed > 8
   ) {
     throw new Error("Engine config vp9CpuUsed must be an integer in [-8, 8]");
+  }
+  if (!isVp9DeadlineSetting(config.vp9Deadline)) {
+    throw new Error('Engine config vp9Deadline must be "auto", "good" or "realtime"');
   }
 }
 
@@ -1057,6 +1078,10 @@ export function resolveConfig(overrides?: Partial<EngineConfig>): EngineConfig {
     if (raw === undefined || raw === "") return DEFAULT_CONFIG.vp9CpuUsed;
     return normalizeVp9CpuUsed(Number(raw));
   };
+  const envVp9Deadline = (): Vp9DeadlineSetting => {
+    const raw = env("PRODUCER_VP9_DEADLINE");
+    return isVp9DeadlineSetting(raw) ? raw : DEFAULT_CONFIG.vp9Deadline;
+  };
   const envBrowserGpuMode = (): EngineConfig["browserGpuMode"] => {
     const raw = env("PRODUCER_BROWSER_GPU_MODE");
     if (raw === "hardware" || raw === "software" || raw === "auto") return raw;
@@ -1121,6 +1146,7 @@ export function resolveConfig(overrides?: Partial<EngineConfig>): EngineConfig {
     ),
 
     vp9CpuUsed: envVp9CpuUsed(),
+    vp9Deadline: envVp9Deadline(),
     enableChunkedEncode: envBool(
       "PRODUCER_ENABLE_CHUNKED_ENCODE",
       DEFAULT_CONFIG.enableChunkedEncode,

@@ -97,6 +97,9 @@ export {
   MAX_VP9_CPU_USED,
   MIN_VP9_CPU_USED,
   normalizeVp9CpuUsed,
+  DEFAULT_VP9_DEADLINE,
+  isVp9DeadlineSetting,
+  type Vp9DeadlineSetting,
 } from "./services/vp9Options.js";
 export {
   getCgroupMemoryLimitMb,

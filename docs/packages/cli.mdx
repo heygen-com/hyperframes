@@ -2313,6 +2313,10 @@ that runs `hyperframes render --docker`, the CLI passes them into the container,
 so the render there refuses the same addresses a local render would. See
 [the producer docs](/packages/producer) for what the restriction allows.
 
+`--docker` also passes `PRODUCER_VP9_DEADLINE` and `PRODUCER_VP9_CPU_USED` from
+the shell into the container, so WebM renders there use the same libvpx-vp9
+settings as a local render. `--vp9-cpu-used` still wins over the env.
+
 Render Chrome keeps its sandbox on macOS, on Windows, and on Linux for a
 non-root user outside a container. It runs without one as root, in Docker,
 Podman or Kubernetes, on AWS Lambda and Cloud Run, and where Linux restricts

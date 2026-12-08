@@ -24,6 +24,7 @@ export const ENGINE_CONFIG_ROLES = {
   enablePageSideCompositing: "capture",
   pageSideCompositingAutoDisabled: "capture",
   vp9CpuUsed: "capture",
+  vp9Deadline: "capture",
   enableChunkedEncode: "capture",
   chunkSizeFrames: "capture",
   enableStreamingEncode: "capture",
