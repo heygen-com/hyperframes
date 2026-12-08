@@ -27,6 +27,10 @@ const PACKAGES_DIR = join(ROOT, "packages");
 const DEP_FIELDS = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
 const RUNTIME_IMPORT_EXTENSIONS = new Set([".js", ".mjs", ".cjs", ".json", ".wasm", ".node"]);
 const PACKED_JAVASCRIPT_FILE_PATTERN = /\.(?:js|mjs|cjs)$/;
+const PACKED_CSS_FILE_PATTERN = /\.css$/;
+// A stylesheet a host embeds must not fetch from another origin: hosts with a strict font or style policy
+// (Desktop's is `font-src 'self'`) refuse the request, and every load would call out to a server.
+const REMOTE_CSS_URL_PATTERN = /(?:url\(\s*["']?|@import\s+["'])((?:https?:)?\/\/[^"')\s]+)/gi;
 const SIZE_BUDGETS_FILE = "scripts/package-size-budgets.json";
 // A budget sits 5% above the measured size; a package that shrinks 15% below
 // its budget fails until the budget follows it down, so budgets only ratchet down.
@@ -236,6 +240,43 @@ export function listPackedJavaScriptImportIssues(filename, packedFiles) {
     });
 }
 
+export function listPackedRemoteCssUrls(filename, packedFiles) {
+  return [...packedFiles]
+    .filter((file) => PACKED_CSS_FILE_PATTERN.test(file))
+    .flatMap((file) => {
+      const source = readPackedFile(filename, file);
+      return [...source.matchAll(REMOTE_CSS_URL_PATTERN)].map(
+        (match) => `${file}:${lineNumberAt(source, match.index)} loads ${match[1]}`,
+      );
+    });
+}
+
+function verifyPackedCssUrls(workspace, filename, packedFiles) {
+  const remote = listPackedRemoteCssUrls(filename, packedFiles);
+  if (remote.length > 0) {
+    throw new Error(
+      `Packed CSS for ${workspace} loads files from another server; ship them in the package or drop them: ` +
+        remote.slice(0, 10).join(", "),
+    );
+  }
+}
+
+const PACKED_TEST_FILE_PATTERN = /(?:(?:^|\/)__tests__\/.*|\.test\.[^/]+)$/;
+
+export function listPackedTestFiles(packedFiles) {
+  return [...packedFiles].filter((file) => PACKED_TEST_FILE_PATTERN.test(file)).sort();
+}
+
+function verifyNoPackedTests(workspace, packedFiles) {
+  const tests = listPackedTestFiles(packedFiles);
+  if (tests.length > 0) {
+    throw new Error(
+      `Packed ${workspace} ships ${tests.length} test files; leave them out of its "files": ` +
+        tests.slice(0, 10).join(", "),
+    );
+  }
+}
+
 function verifyPackedJavaScriptImports(workspace, filename, packedFiles) {
   const importIssues = listPackedJavaScriptImportIssues(filename, packedFiles);
   if (importIssues.length > 0) {
@@ -316,6 +357,8 @@ function verifyPackedWorkspace(workspace, sourcePackage, filename) {
   assertNoWorkspaceRefs(workspace, packedPackage);
   verifyPackedEntrypoints(workspace, packedPackage, packedFiles);
   verifyPackedJavaScriptImports(workspace, filename, packedFiles);
+  verifyPackedCssUrls(workspace, filename, packedFiles);
+  verifyNoPackedTests(workspace, packedFiles);
 }
 
 export function packageExportSpecifier(packageName, exportKey) {
@@ -579,7 +622,7 @@ function measurePackedSize(filename) {
   };
 }
 
-export function listPackageSizeIssues(name, sizes, budget) {
+export function listPackageSizeIssues(name, sizes, budget, baseBudget) {
   const suggest = (bytes) => Math.ceil(bytes * SIZE_BUDGET_HEADROOM);
   if (!budget) {
     return [
@@ -592,7 +635,13 @@ export function listPackageSizeIssues(name, sizes, budget) {
     }
     if (sizes[kind] > budget[kind] * SIZE_BUDGET_TOLERANCE) {
       return [
-        `${name} ${kind} size ${sizes[kind]} bytes is over its budget of ${budget[kind]} by more than 1%. Keep source maps, tests and unused assets out of the tarball; raise the budget in ${SIZE_BUDGETS_FILE} only with the reason in the PR.`,
+        `${name} ${kind} size ${sizes[kind]} bytes is over its budget of ${budget[kind]} by more than 1%. Keep source maps, tests and unused assets out of the tarball; raise the budget to ${suggest(sizes[kind])} in ${SIZE_BUDGETS_FILE} only with the reason in the PR.`,
+      ];
+    }
+    const raised = baseBudget !== undefined && budget[kind] > (baseBudget?.[kind] ?? 0);
+    if (raised && budget[kind] < suggest(sizes[kind])) {
+      return [
+        `${name} ${kind} budget was raised to ${budget[kind]}, under its measured ${sizes[kind]} bytes plus 5%: raise it to ${suggest(sizes[kind])} in ${SIZE_BUDGETS_FILE} so the next change has room.`,
       ];
     }
     if (sizes[kind] < budget[kind] * SIZE_BUDGET_RATCHET) {
@@ -606,11 +655,15 @@ export function listPackageSizeIssues(name, sizes, budget) {
 
 function verifyPackageSizes(packedWorkspaces) {
   const budgets = JSON.parse(readFileSync(join(ROOT, SIZE_BUDGETS_FILE), "utf8"));
+  const baseFile = process.env.SIZE_BUDGETS_BASE_FILE;
+  const baseBudgets =
+    baseFile && existsSync(baseFile) ? JSON.parse(readFileSync(baseFile, "utf8")) : undefined;
   const issues = packedWorkspaces.flatMap(({ filename, packedPackage }) =>
     listPackageSizeIssues(
       packedPackage.name,
       measurePackedSize(filename),
       budgets[packedPackage.name],
+      baseBudgets && (baseBudgets[packedPackage.name] ?? null),
     ),
   );
   if (issues.length > 0) throw new Error(`Package size budgets:\n${issues.join("\n")}`);

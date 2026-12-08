@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { endsWithLineComment, stripJsCommentsInProcess } from "./stripJsComments";
 import {
   compositionStyle,
   cssStyleMergeKey,
@@ -17,6 +17,7 @@ import {
   planCompositionAssembly,
 } from "./compositionAssembly";
 import { SCENE_FONTS_ATTR, SCENE_PART_ATTR } from "../sceneParts";
+import { dropAuthoredCompositionFiles } from "../compositionSource";
 import { stripSdrPngColourTags } from "./pngColourTags";
 import {
   ensureExternalScriptTag,
@@ -71,7 +72,12 @@ import {
 import { validateHyperframeHtmlContract } from "./staticGuard";
 import { getHyperframeRuntimeScript } from "../generated/runtime-inline";
 import { readDeclaredDefaults } from "../runtime/getVariables";
-import { assertCompositionFileSize, CompositionExpansionBudget } from "./compositionSizeLimit";
+import {
+  assertCompositionFileSize,
+  CompositionExpansionBudget,
+  LOCAL_SCRIPTS,
+  LOCAL_STYLESHEETS,
+} from "./compositionSizeLimit";
 import {
   ensureExternalLinkTag,
   inlineSubCompositions,
@@ -87,7 +93,12 @@ import {
 } from "../safePath.js";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
 import { readTextFile } from "@hyperframes/parsers/asset-resolution";
-import { isHtmlTemplate, templateContent } from "@hyperframes/parsers/sub-composition-validity";
+import {
+  isHtmlTemplate,
+  resolveBundleSourceDir,
+  resolveBundleSubCompositionPath,
+  templateContent,
+} from "@hyperframes/parsers/sub-composition-validity";
 import { HF_COLOR_GRADING_ATTR } from "../colorGrading";
 import { assignMediaRenderIds } from "./mediaRenderIds";
 import { terminalText } from "../terminalText.js";
@@ -131,6 +142,7 @@ interface BundleReadScope {
   projectDir: string;
   privateFiles: BundlePrivateFiles;
   noteRead: (filePath: string) => void;
+  scripts: Map<string, string | null>;
 }
 
 const bundleReads = new AsyncLocalStorage<BundleReadScope>();
@@ -154,6 +166,13 @@ function safeReadFile(filePath: string): string | null {
   } catch {
     return null;
   }
+}
+
+function readScriptOnce(filePath: string): string | null {
+  const scripts = bundleReads.getStore()?.scripts;
+  if (!scripts) return safeReadFile(filePath);
+  if (!scripts.has(filePath)) scripts.set(filePath, safeReadFile(filePath));
+  return scripts.get(filePath) ?? null;
 }
 
 const CSS_PLACEHOLDER_RE = /\/\*__hf_(?:c|import_)\d+__\*\//g;
@@ -274,7 +293,10 @@ function inlineCssFile(
   cssFileDir: string,
   projectDir: string,
   activeImports: Set<string>,
+  budget: CompositionExpansionBudget,
 ): string {
+  // Charged per copy, before its imports are read: a file imported twice at every level doubles per level.
+  budget.chargeGenerated(LOCAL_STYLESHEETS, Buffer.byteLength(css));
   const { stripped: strippedCss, comments: placeholders } = withCommentsStripped(css);
   const withPlaceholders = replaceMatches(
     strippedCss,
@@ -290,7 +312,7 @@ function inlineCssFile(
       const content = safeReadFile(resolved);
       if (content == null) return full;
       activeImports.add(resolved);
-      const inlined = inlineCssFile(content, dirname(resolved), projectDir, activeImports);
+      const inlined = inlineCssFile(content, dirname(resolved), projectDir, activeImports, budget);
       activeImports.delete(resolved);
       const trimmedMedia = (mediaQuery || "").trim();
       const block = trimmedMedia ? `@media ${trimmedMedia} {\n${inlined}\n}\n` : inlined + "\n";
@@ -764,10 +786,10 @@ function pushRun<T>(runs: PartRun<T>[], scene: string | undefined, chunk: T): vo
   else runs.push({ scene, chunks: [chunk] });
 }
 
-async function coalesceHeadStylesAndBodyScripts(
+function coalesceHeadStylesAndBodyScripts(
   document: Document,
   provenance?: BundleOptions["scriptProvenance"],
-): Promise<void> {
+): void {
   const allHeadStyles = [...document.querySelectorAll("head style")];
   const isScenePart = (el: Element) => el.hasAttribute(SCENE_PART_ATTR);
   for (const run of allHeadStyles.length > 1 ? headStyleRuns(allHeadStyles, isScenePart) : []) {
@@ -787,13 +809,13 @@ async function coalesceHeadStylesAndBodyScripts(
     const mergedJs = joinJsChunks(members.map((el) => el.textContent || ""));
     if (mergedJs && !parsesAsScript(mergedJs)) {
       for (const el of members)
-        el.textContent = await inlineScriptSource(el.textContent || "", provenance);
+        el.textContent = inlineScriptSource(el.textContent || "", provenance);
       continue;
     }
     for (const el of members) el.remove();
     if (!mergedJs) continue;
     const inlineScript = document.createElement("script");
-    inlineScript.textContent = await inlineScriptSource(mergedJs, provenance);
+    inlineScript.textContent = inlineScriptSource(mergedJs, provenance);
     if (anchor) anchor.before(inlineScript);
     else document.body.appendChild(inlineScript);
   }
@@ -841,7 +863,9 @@ function joinJsChunks(chunks: string[]): string {
   return chunks
     .map((chunk) => chunk.trim())
     .filter((chunk) => chunk.length > 0)
-    .map((chunk) => (chunk.endsWith(";") ? chunk : chunk + "\n;"))
+    .map((chunk) =>
+      chunk.endsWith(";") ? chunk : chunk + (endsWithLineComment(chunk) ? "\n;" : ";"),
+    )
     .join("\n");
 }
 
@@ -856,37 +880,8 @@ export function parsesAsScript(source: string): boolean {
   }
 }
 
-async function stripJsCommentsParserSafe(
-  source: string,
-  provenance?: BundleOptions["scriptProvenance"],
-): Promise<string> {
-  if (!source) return source;
-  const { transform } = await import("esbuild");
-  try {
-    const result = await transform(source, {
-      loader: "js",
-      minify: false,
-      legalComments: "none",
-      ...(provenance
-        ? { sourcemap: "external" as const, sourcefile: "hf-authored-bundle.js" }
-        : {}),
-    });
-    if (provenance) {
-      const sourceURL = `hf-inspect-${createHash("sha256").update(source).digest("hex")}.js`;
-      provenance({ input: source, output: result.code.trim(), sourceMap: result.map, sourceURL });
-      return `${result.code.trim()}\n//# sourceURL=${sourceURL}`;
-    }
-    return result.code.trim();
-  } catch {
-    return source;
-  }
-}
-
-async function inlineScriptSource(
-  js: string,
-  provenance?: BundleOptions["scriptProvenance"],
-): Promise<string> {
-  return escapeInlineScriptSource(await stripJsCommentsParserSafe(js, provenance));
+function inlineScriptSource(js: string, provenance?: BundleOptions["scriptProvenance"]): string {
+  return escapeInlineScriptSource(stripJsCommentsInProcess(js, provenance));
 }
 
 export interface BundleScriptProvenance {
@@ -964,51 +959,104 @@ export type BundlePrivateFiles = "vcs-and-secrets" | "studio";
 
 type DeferredScriptChunk = string | (() => string);
 
-function preserveLocalScriptIntegrity(
+/** The page's script tags by `src`, collected at first use; a pin carried to a new spelling adds its tag. */
+function scriptTagsBySrc(doc: Document): () => Map<string, Element[]> {
+  let index: Map<string, Element[]> | undefined;
+  return () => {
+    if (index) return index;
+    index = new Map();
+    for (const el of doc.querySelectorAll("script[src]")) {
+      const src = el.getAttribute("src")?.trim() ?? "";
+      const tags = index.get(src);
+      if (tags) tags.push(el);
+      else index.set(src, [el]);
+    }
+    return index;
+  };
+}
+
+/** Whether a local script stays external because a tag pins its file; the page's pins are indexed once. */
+function localScriptPins(
   doc: Document,
-  src: string,
   resolvePath: (src: string) => string | null,
-): boolean {
-  const path = resolvePath(src);
-  if (!path) return false;
-  const pinned = [...doc.querySelectorAll("script[src][integrity]")].filter((el) => {
-    const candidate = el.getAttribute("src") || "";
-    return (
-      isRelativeUrl(candidate) &&
-      resolvePath(candidate) === path &&
-      el.getAttribute("integrity")?.trim()
-    );
-  });
-  for (const el of pinned) ensureExternalScriptTag(doc, src, readExternalScriptAttributes(el));
-  return pinned.length > 0;
+  tagsBySrc: () => Map<string, Element[]>,
+): (src: string) => boolean {
+  let pins: Map<string, Map<string, ExternalScriptAttributes>> | undefined;
+  const carried = new Set<string>();
+  return (src) => {
+    if (!pins) {
+      pins = new Map();
+      for (const el of doc.querySelectorAll("script[src][integrity]")) {
+        const candidate = el.getAttribute("src") || "";
+        if (!isRelativeUrl(candidate) || !el.getAttribute("integrity")?.trim()) continue;
+        const path = resolvePath(candidate);
+        if (!path) continue;
+        const attributes = readExternalScriptAttributes(el);
+        const key = JSON.stringify(attributes);
+        const byAttributes = pins.get(path) ?? new Map<string, ExternalScriptAttributes>();
+        byAttributes.delete(key);
+        pins.set(path, byAttributes.set(key, attributes));
+      }
+    }
+    const path = resolvePath(src);
+    const pinned = path ? pins.get(path) : undefined;
+    if (!pinned) return false;
+    if (!carried.has(src)) {
+      carried.add(src);
+      const index = tagsBySrc();
+      for (const attributes of pinned.values())
+        index.set(src, ensureExternalScriptTag(doc, src, attributes, index.get(src) ?? []));
+    }
+    return true;
+  };
+}
+
+interface SeenCompScripts {
+  srcs: Set<string>;
+  paths: Set<string>;
+  inlineFile: (src: string, js: string) => DeferredScriptChunk;
+}
+
+/**
+ * A local script file copied in for a composition. Charged when read, so many names for one file stop at
+ * the budget; given back if a pin keeps the file external.
+ */
+function inlinedScriptFile(
+  js: string,
+  keepsPinned: () => boolean,
+  budget: CompositionExpansionBudget,
+): DeferredScriptChunk {
+  const bytes = Buffer.byteLength(js);
+  budget.chargeGenerated(LOCAL_SCRIPTS, bytes);
+  return () => {
+    if (!keepsPinned()) return js;
+    budget.chargeGenerated(LOCAL_SCRIPTS, -bytes);
+    return "";
+  };
 }
 
 function hoistExternalScript(
   src: string,
   projectDir: string,
   doc: Document,
-  seenSrcs: Set<string>,
+  seen: SeenCompScripts,
   chunks: DeferredScriptChunk[],
   attributes: ExternalScriptAttributes,
 ): void {
   if (attributes.integrity?.trim()) {
     ensureExternalScriptTag(doc, src, attributes);
-    seenSrcs.add(src);
+    seen.srcs.add(src);
     return;
   }
-  if (seenSrcs.has(src)) return;
-  seenSrcs.add(src);
+  if (seen.srcs.has(src)) return;
+  seen.srcs.add(src);
   if (!isNonRelativeUrl(src) && !isAbsolute(src) && attributes.type !== "module") {
     const jsPath = resolveWithinProject(projectDir, decodedUrlPath(src));
-    const js = jsPath ? safeReadFile(jsPath) : null;
-    if (js != null) {
-      chunks.push(() =>
-        preserveLocalScriptIntegrity(doc, src, (value) =>
-          resolveWithinProject(projectDir, decodedUrlPath(value)),
-        )
-          ? ""
-          : js,
-      );
+    if (jsPath && seen.paths.has(jsPath)) return;
+    const js = jsPath ? readScriptOnce(jsPath) : null;
+    if (jsPath && js != null) {
+      seen.paths.add(jsPath);
+      chunks.push(seen.inlineFile(src, js));
       return;
     }
   }
@@ -1024,7 +1072,7 @@ function hoistCompositionScripts(
     runtimeScope: string | undefined;
     runtimeCompId: string | undefined;
     authoredRootId: string | undefined;
-    seenCompScriptSrcs: Set<string>;
+    seenCompScripts: SeenCompScripts;
     compScriptChunks: DeferredScriptChunk[];
     importMaps: ImportMap[];
     moduleScripts: string[];
@@ -1050,7 +1098,7 @@ function hoistCompositionScripts(
         externalSrc,
         opts.projectDir,
         opts.document,
-        opts.seenCompScriptSrcs,
+        opts.seenCompScripts,
         opts.compScriptChunks,
         readExternalScriptAttributes(scriptEl),
       );
@@ -1087,6 +1135,7 @@ export function bundleToSingleHtml(projectDir: string, options?: BundleOptions):
     projectDir,
     privateFiles: options?.privateFiles ?? "studio",
     noteRead,
+    scripts: new Map(),
   };
   return bundleReads.run(scope, () => bundleProject(projectDir, options));
 }
@@ -1114,7 +1163,8 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
   assertCompositionFileSize(indexPath, entryFile);
   const entryHtml = readTextFile(indexPath);
   const mountedShell = readMountedSceneShell(projectDir, entryFile, entryHtml);
-  const sourceDir = mountedShell ? projectDir : dirname(indexPath);
+  const sourceDirRel = resolveBundleSourceDir(entryFile, mountedShell !== null);
+  const sourceDir = sourceDirRel ? resolve(projectDir, sourceDirRel) : projectDir;
   // Every mount of a sub-composition asks again for each of its url()s; isSafePath realpaths the whole chain.
   const safePaths = new Map<string, boolean>();
   const isSafeProjectPath = (resolved: string): boolean => {
@@ -1168,6 +1218,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
     rebaseEntryAuthoredAssetPaths(document, sourceDir, projectDir);
   }
 
+  const budget = new CompositionExpansionBudget();
   for (const el of [...document.querySelectorAll('link[rel="stylesheet"]')]) {
     const href = el.getAttribute("href");
     if (!href || !isRelativeUrl(href) || cssStyleMergeKey(el) === undefined) continue;
@@ -1181,25 +1232,35 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
       const value = el.getAttribute(name);
       if (value !== null) style.setAttribute(name, value);
     }
-    style.textContent = inlineCssFile(css, dirname(cssPath), projectDir, new Set([cssPath]));
+    style.textContent = inlineCssFile(
+      css,
+      dirname(cssPath),
+      projectDir,
+      new Set([cssPath]),
+      budget,
+    );
     el.replaceWith(style);
   }
 
   // Read before sub-compositions add theirs: only the root's own scripts can reach into scenes.
   const rootScripts = options?.sceneParts
     ? [
-        ...document.querySelectorAll(`script:not([${RUNTIME_BOOTSTRAP_ATTR}])`),
-        ...[...document.querySelectorAll("template")].flatMap((t) => [
-          ...(templateContent(t)?.querySelectorAll("script") ?? []),
-        ]),
-      ].map((el) => {
-        const src = el.getAttribute("src");
-        const path = src && isRelativeUrl(src) ? resolveEntryUrl(src) : null;
-        const text = src ? (path && safeReadFile(path)) || "" : el.textContent || "";
-        return isLibraryCopy(text) ? "" : text;
-      })
+        ...new Set(
+          [
+            ...document.querySelectorAll(`script:not([${RUNTIME_BOOTSTRAP_ATTR}])`),
+            ...[...document.querySelectorAll("template")].flatMap((t) => [
+              ...(templateContent(t)?.querySelectorAll("script") ?? []),
+            ]),
+          ].map((el) => {
+            const src = el.getAttribute("src");
+            const path = src && isRelativeUrl(src) ? resolveEntryUrl(src) : null;
+            return src ? (path && readScriptOnce(path)) || "" : el.textContent || "";
+          }),
+        ),
+      ].map((text) => (isLibraryCopy(text) ? "" : text))
     : [];
 
+  dropAuthoredCompositionFiles(document);
   // Inline sub-compositions (via shared function)
   const trackedCompositionHosts = getBundledTrackedCompositionHosts(document);
   const hostIdentityByElement = assignBundledRuntimeCompositionIds(trackedCompositionHosts);
@@ -1207,11 +1268,10 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
     host.hasAttribute("data-composition-src"),
   );
   const sceneSources = new Map<string, string | null>();
-  const budget = new CompositionExpansionBudget();
   const subCompResult = inlineSubCompositions(document, subCompositionHosts, {
     resolveHtml: (srcPath: string) => {
-      if (!isRelativeUrl(srcPath)) return null;
-      const compPath = resolveEntryPath(srcPath);
+      const rel = resolveBundleSubCompositionPath(sourceDirRel, srcPath);
+      const compPath = rel ? resolveProjectPath(rel) : null;
       if (!compPath) return null;
       let source = sceneSources.get(compPath);
       if (source === undefined) {
@@ -1242,7 +1302,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
     tagScenes: options?.sceneParts === true,
     readProjectScript: (path: string) => {
       const resolved = isRelativeUrl(path) ? resolveEntryUrl(path) : null;
-      return resolved ? safeReadFile(resolved) : null;
+      return resolved ? readScriptOnce(resolved) : null;
     },
     readVariableDefaults: readDeclaredDefaults,
     parseHostVariables: parseHostVariableValues,
@@ -1268,11 +1328,25 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
   const compVariablesByComp: Record<string, Record<string, unknown>> = {
     ...subCompResult.variablesByComp,
   };
-  const seenCompScriptSrcs = new Set<string>();
-  const scenesBySrc = new Map<string, Set<string | undefined>>();
+  const pageScriptTags = scriptTagsBySrc(document);
+  const keepsEntryPinned = localScriptPins(document, resolveEntryUrl, pageScriptTags);
+  const keepsCompPinned = localScriptPins(
+    document,
+    (value) => resolveWithinProject(projectDir, decodedUrlPath(value)),
+    pageScriptTags,
+  );
+  const seenCompScripts: SeenCompScripts = {
+    srcs: new Set(),
+    paths: new Set(),
+    inlineFile: (src, js) => inlinedScriptFile(js, () => keepsCompPinned(src), budget),
+  };
+  const scriptFile = (src: string) => (isRelativeUrl(src) && resolveEntryUrl(src)) || src;
+  const scenesByFile = new Map<string, Set<string | undefined>>();
   for (const item of subCompResult.scriptItems)
-    if (item.kind !== "inline")
-      scenesBySrc.set(item.src, (scenesBySrc.get(item.src) ?? new Set()).add(item.scene));
+    if (item.kind !== "inline") {
+      const file = scriptFile(item.src);
+      scenesByFile.set(file, (scenesByFile.get(file) ?? new Set()).add(item.scene));
+    }
   for (const scriptItem of subCompResult.scriptItems) {
     if (scriptItem.kind === "inline") {
       pushRun(scriptRuns, scriptItem.scene, scriptItem.content);
@@ -1281,20 +1355,25 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
     const extSrc = scriptItem.src;
     if (scriptItem.integrity?.trim()) {
       ensureExternalScriptTag(document, extSrc, scriptItem);
-      seenCompScriptSrcs.add(extSrc);
+      seenCompScripts.srcs.add(extSrc);
       continue;
     }
-    if (seenCompScriptSrcs.has(extSrc)) continue;
-    seenCompScriptSrcs.add(extSrc);
+    if (seenCompScripts.srcs.has(extSrc)) continue;
+    seenCompScripts.srcs.add(extSrc);
     // Run once for the film when scenes share it: a scene mounts without the one that loaded it first.
-    const scene = (scenesBySrc.get(extSrc)?.size ?? 0) > 1 ? undefined : scriptItem.scene;
+    const scene =
+      (scenesByFile.get(scriptFile(extSrc))?.size ?? 0) > 1 ? undefined : scriptItem.scene;
     if (isRelativeUrl(extSrc) && scriptItem.type !== "module") {
       const jsPath = resolveEntryUrl(extSrc);
-      const js = jsPath ? safeReadFile(jsPath) : null;
-      if (js != null) {
-        const chunk = () =>
-          preserveLocalScriptIntegrity(document, extSrc, resolveEntryUrl) ? "" : js;
-        pushRun(scriptRuns, scene, chunk);
+      if (jsPath && seenCompScripts.paths.has(jsPath)) continue;
+      const js = jsPath ? readScriptOnce(jsPath) : null;
+      if (jsPath && js != null) {
+        seenCompScripts.paths.add(jsPath);
+        pushRun(
+          scriptRuns,
+          scene,
+          inlinedScriptFile(js, () => keepsEntryPinned(extSrc), budget),
+        );
         continue;
       }
     }
@@ -1379,7 +1458,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
           runtimeScope,
           runtimeCompId,
           authoredRootId: authoredRootId ?? undefined,
-          seenCompScriptSrcs,
+          seenCompScripts,
           compScriptChunks,
           importMaps: subCompResult.importMaps,
           moduleScripts: subCompResult.moduleScripts,
@@ -1416,7 +1495,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
           runtimeScope,
           runtimeCompId,
           authoredRootId: undefined,
-          seenCompScriptSrcs,
+          seenCompScripts,
           compScriptChunks,
           importMaps: subCompResult.importMaps,
           moduleScripts: subCompResult.moduleScripts,
@@ -1432,17 +1511,27 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
     templateEl.remove();
   }
 
+  // A file named by several regular (or nomodule) tags runs once, as a composition's scripts do: a copy per tag grew
+  // the page past memory. Data blocks each keep their text; every copy is charged to the page's budget.
+  const inlinedRootRuns = new Set<string>();
   for (const el of [...document.querySelectorAll("script[src]")]) {
     const src = el.getAttribute("src");
     if (!src || !isRelativeUrl(src)) continue;
-    if (preserveLocalScriptIntegrity(document, src, resolveEntryUrl)) continue;
+    if (keepsEntryPinned(src)) continue;
     // Module scripts can contain static imports whose resolution is relative
     // to the script URL. Folding their source into a classic inline script
     // both drops module semantics and changes the import base URL.
     if ((el.getAttribute("type") || "").trim().toLowerCase() === "module") continue;
     const jsPath = resolveEntryUrl(src);
-    const js = jsPath ? safeReadFile(jsPath) : null;
-    if (js == null) continue;
+    const run = isJavaScriptType(el) ? `${el.hasAttribute("nomodule")} ${jsPath}` : null;
+    if (jsPath && run !== null && inlinedRootRuns.has(run)) {
+      el.remove();
+      continue;
+    }
+    const js = jsPath ? readScriptOnce(jsPath) : null;
+    if (!jsPath || js == null) continue;
+    budget.chargeGenerated(LOCAL_SCRIPTS, Buffer.byteLength(js));
+    if (run !== null) inlinedRootRuns.add(run);
     el.setAttribute(INLINED_FILE_ATTR, src);
     el.removeAttribute("src");
     el.textContent = js;
@@ -1468,7 +1557,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
       const script = document.createElement("script");
       if (scene) script.setAttribute(SCENE_PART_ATTR, scene);
       script.textContent = skipsRunMerge
-        ? await inlineScriptSource(text, options?.scriptProvenance)
+        ? inlineScriptSource(text, options?.scriptProvenance)
         : text;
       document.body.appendChild(script);
     }
@@ -1479,11 +1568,11 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
 
   enforceCompositionPixelSizing(document);
   autoHealMissingCompositionIds(document);
-  await coalesceHeadStylesAndBodyScripts(document, options?.scriptProvenance);
+  coalesceHeadStylesAndBodyScripts(document, options?.scriptProvenance);
   for (const el of document.querySelectorAll(`script[${INLINED_FILE_ATTR}]`)) {
     const js = el.textContent ?? "";
     el.textContent = escapeInlineScriptSource(
-      isJavaScriptType(el) ? await stripJsCommentsParserSafe(js, options?.scriptProvenance) : js,
+      isJavaScriptType(el) ? stripJsCommentsInProcess(js, options?.scriptProvenance) : js,
     );
   }
   deferScriptsUntilFonts(document, (el) => el.hasAttribute(RUNTIME_BOOTSTRAP_ATTR));

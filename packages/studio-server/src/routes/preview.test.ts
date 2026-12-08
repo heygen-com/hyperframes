@@ -1,4 +1,3 @@
-// fallow-ignore-file code-duplication
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
 import { parseHTML } from "linkedom";
@@ -21,6 +20,7 @@ import { tmpdir } from "node:os";
 import { join, parse } from "node:path";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
 import {
+  CAPTURE_STILLS,
   STUDIO_PREVIEW_ERROR_KINDS,
   STUDIO_PREVIEW_ERRORS,
   STUDIO_PREVIEW_CAPTURE_MODE,
@@ -226,7 +226,10 @@ describe("registerPreviewRoutes", () => {
 
   it("encodes the project name in <base>, so a '#' or '\"' in it keeps assets in its own folder", async () => {
     const projectDir = createProjectDir();
-    writeFileSync(join(projectDir, "scene.html"), "<template><section></section></template>");
+    writeFileSync(
+      join(projectDir, "scene.html"),
+      '<template><section data-composition-id="scene"></section></template>',
+    );
     const app = new Hono();
     registerPreviewRoutes(app, createAdapter(projectDir));
     const baseOf = async (path: string) =>
@@ -457,9 +460,12 @@ describe("registerPreviewRoutes", () => {
       location: { href: "http://localhost/api/projects/demo/preview/", origin: "http://localhost" },
     };
     let raise: (event: object) => void = () => undefined;
-    new Function("window", "addEventListener", body)(
+    const posted: unknown[] = [];
+    new Function("window", "addEventListener", "parent", "document", body)(
       previewWindow,
       (_type: string, listener: typeof raise) => (raise = listener),
+      { postMessage: (message: unknown) => posted.push(message) },
+      { querySelector: () => null },
     );
     class Custom extends Error {}
     raise({
@@ -489,12 +495,20 @@ describe("registerPreviewRoutes", () => {
       { name: "ReferenceError", origin: "unknown" },
     ]);
     expect(JSON.stringify(previewWindow[STUDIO_PREVIEW_ERROR_KINDS])).not.toContain("secret");
+    // A parent that cannot read the page (a sealed preview) learns the same origins from its posts.
+    expect(posted.map((post) => (post as { origin: string }).origin)).toEqual([
+      "runtime",
+      "project",
+      "studio",
+      "unknown",
+      "unknown",
+    ]);
   });
 
   it("serves a later scene's image lazy, and captures every image eager under a capture-mode mark", async () => {
     const projectDir = createProjectDir();
     const later =
-      '<!DOCTYPE html><html><head></head><body><div data-start="5"><img src="b.png"></div></body></html>';
+      '<!DOCTYPE html><html><head></head><body><div data-composition-id="scene" data-start="5"><img src="b.png"></div></body></html>';
     writeFileSync(join(projectDir, "index.html"), later);
     writeFileSync(join(projectDir, "scene.html"), later);
     const app = new Hono();
@@ -512,6 +526,28 @@ describe("registerPreviewRoutes", () => {
       expect(preview, path).not.toContain(STUDIO_PREVIEW_CAPTURE_MODE);
       expect(capture, path).toContain("<script data-hf-gsap-fallback>");
     }
+  });
+
+  // fails without the fix: no page could say it was a one-shot capture, so every capture decoded its 4K originals.
+  it("marks a capture page that asked for stills, and no other page", async () => {
+    const projectDir = createProjectDir();
+    writeFileSync(
+      join(projectDir, "index.html"),
+      "<!DOCTYPE html><html><head></head><body></body></html>",
+    );
+    const app = new Hono();
+    registerPreviewRoutes(app, createAdapter(projectDir));
+    const page = async (query: string) =>
+      (await app.request(`http://localhost/projects/demo/preview${query}`)).text();
+    const mark = `<meta name="${CAPTURE_STILLS}">`;
+
+    const stills = await page(`?${PREVIEW_CAPTURE_PARAM}=1&${CAPTURE_STILLS}=1`);
+    const again = await page(`?${PREVIEW_CAPTURE_PARAM}=1&${CAPTURE_STILLS}=1`);
+    const capture = await page(`?${PREVIEW_CAPTURE_PARAM}=1`);
+    const preview = await page(`?${CAPTURE_STILLS}=1`);
+
+    expect([stills, again].map((html) => html.includes(mark))).toEqual([true, true]);
+    expect([capture, preview].map((html) => html.includes(CAPTURE_STILLS))).toEqual([false, false]);
   });
 
   it("injects Studio GSAP motion manifest runtime into project preview", async () => {
@@ -1351,7 +1387,7 @@ describe("hf-id surfacing in preview route", () => {
     );
     writeFileSync(
       files[1]!,
-      `<div class="clip" data-start="0" data-end="3"><img src="logo.png"></div>`,
+      `<div class="clip" data-composition-id="scene" data-start="0" data-end="3"><img src="logo.png"></div>`,
     );
     const snapshot = () => files.map((f) => [readFileSync(f, "utf-8"), statSync(f).mtimeMs]);
     const before = snapshot();
@@ -1370,7 +1406,7 @@ describe("hf-id surfacing in preview route", () => {
     const compPath = join(projectDir, "scene.html");
     writeFileSync(
       compPath,
-      `<div class="clip" data-start="0" data-end="3"><img src="assets/logo.png"></div>`,
+      `<div class="clip" data-composition-id="scene" data-start="0" data-end="3"><img src="assets/logo.png"></div>`,
     );
     const app = new Hono();
     const adapter = createAdapter(projectDir);
@@ -1453,8 +1489,14 @@ describe("hf-id surfacing in preview route", () => {
   it("returns ByteString-safe stable and distinct ETags for percent-encoded CJK sub-comp paths", async () => {
     const projectDir = createProjectDir();
     mkdirSync(join(projectDir, "compositions"));
-    writeFileSync(join(projectDir, "compositions/測試.html"), "<div>First</div>");
-    writeFileSync(join(projectDir, "compositions/別頁.html"), "<div>Second</div>");
+    writeFileSync(
+      join(projectDir, "compositions/測試.html"),
+      '<div data-composition-id="first">First</div>',
+    );
+    writeFileSync(
+      join(projectDir, "compositions/別頁.html"),
+      '<div data-composition-id="second">Second</div>',
+    );
     const app = new Hono();
     registerPreviewRoutes(
       app,
@@ -1482,7 +1524,7 @@ describe("hf-id surfacing in preview route", () => {
   it("sub-comp served ids equal the source's ids even when relative asset paths are rewritten", async () => {
     // Guards setTiming element_not_found: minting after the route rewrites src gives ids the source lacks.
     const projectDir = createProjectDir();
-    const raw = `<div class="clip" data-start="0" data-end="3"><img src="assets/logo.png"></div>`;
+    const raw = `<div class="clip" data-composition-id="scene" data-start="0" data-end="3"><img src="assets/logo.png"></div>`;
     writeFileSync(join(projectDir, "scene.html"), raw);
     const app = new Hono();
     registerPreviewRoutes(app, createAdapter(projectDir));
@@ -1604,6 +1646,34 @@ describe("preview ?variables= injection", () => {
     expect(injected?.[1]).not.toContain("</script>");
   });
 
+  it("serves every head script inside <head> when an attribute of <html> holds <head> text", async () => {
+    const projectDir = createProjectDir();
+    const app = new Hono();
+    registerPreviewRoutes(app, createAdapter(projectDir));
+    const label = '[{"label":"Page <head> and <header> text"}]';
+    writeFileSync(
+      join(projectDir, "index.html"),
+      `<!doctype html><html lang="en" data-composition-variables='${label}'><head><title>t</title></head><body><div data-composition-id="main" data-width="320" data-height="180"></div></body></html>`,
+    );
+
+    const values = { title: '" b="1', other: "' c='1" };
+    const res = await app.request(
+      `http://localhost/projects/demo/preview?variables=${encodeURIComponent(JSON.stringify(values))}`,
+    );
+    const { document } = parseHTML(await res.text());
+    const root = document.documentElement;
+    expect(root.getAttributeNames().filter((name) => name !== "style")).toEqual([
+      "lang",
+      "data-composition-variables",
+    ]);
+    expect(root.getAttribute("data-composition-variables")).toBe(label);
+    for (const attr of ["data-hf-preview-variables", "data-hf-gsap-fallback"]) {
+      const scripts = document.querySelectorAll(`script[${attr}]`);
+      expect(scripts, attr).toHaveLength(1);
+      expect(scripts[0]?.parentElement, attr).toBe(document.head);
+    }
+  });
+
   it("returns 400 for invalid JSON and non-object payloads", async () => {
     const projectDir = createProjectDir();
     const app = new Hono();
@@ -1637,7 +1707,7 @@ describe("preview ?variables= injection", () => {
     const projectDir = createProjectDir();
     writeFileSync(
       join(projectDir, "scene.html"),
-      "<!doctype html><html><head></head><body><div class='clip' data-start='0' data-duration='2'>Scene</div></body></html>",
+      "<!doctype html><html><head></head><body><div class='clip' data-composition-id='scene' data-start='0' data-duration='2'>Scene</div></body></html>",
     );
     const app = new Hono();
     registerPreviewRoutes(app, createAdapter(projectDir));
@@ -1659,7 +1729,7 @@ describe("sub-composition preview attribute integrity", () => {
     ]);
     writeFileSync(
       join(projectDir, "card.html"),
-      `<!doctype html><html data-composition-variables='${decls}'><head></head><body><div class="clip" data-start="0" data-duration="2">x</div></body></html>`,
+      `<!doctype html><html data-composition-variables='${decls}'><head></head><body><div class="clip" data-composition-id="scene" data-start="0" data-duration="2">x</div></body></html>`,
     );
     const app = new Hono();
     registerPreviewRoutes(app, createAdapter(projectDir));
@@ -1727,6 +1797,7 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
       absoluteSourcePath: string,
       variant?: "h264" | "vp8",
       box?: { width: number; height: number },
+      options?: { priority?: boolean; background?: boolean; waitMs?: number },
     ) => Promise<string>;
     resolveStillImpl?: (
       projectDir: string,
@@ -1741,11 +1812,17 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
       browserHostile: boolean;
       representativeMime: string | null;
       hasAlpha: boolean;
-      source?: { width: number; height: number; bitDepth: number; bitrate: number };
+      source?: {
+        width: number;
+        height: number;
+        bitDepth: number;
+        bitrate: number;
+        hasAudio?: boolean;
+      };
     } | null>;
   }): Promise<typeof import("./preview.js")> {
     vi.resetModules();
-    const resolveProxy =
+    const impl =
       opts.resolveProxyImpl ??
       (async () => {
         throw new FakeProxyTranscodeError(
@@ -1762,6 +1839,11 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
     } = await vi.importActual<typeof import("../helpers/proxyTranscoder.js")>(
       "../helpers/proxyTranscoder.js",
     );
+    const resolveProxy = (...args: Parameters<typeof impl>) => {
+      const waitMs = args[4]?.waitMs;
+      const copy = impl(...args);
+      return waitMs === undefined ? copy : waitForProxy(copy, waitMs);
+    };
     vi.doMock("../helpers/proxyTranscoder.js", () => ({
       resolveProxy,
       resolveStill:
@@ -1801,21 +1883,6 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
           representativeMime: null,
           hasAlpha: false,
         })),
-      isProxyVariant: (value: string) => value === "h264" || value === "vp8",
-      isProxyVariantRequest: (value: string) =>
-        value === "auto" || value === "h264" || value === "vp8",
-      proxyVariantFor: (facts: { hasAlpha: boolean }) => (facts.hasAlpha ? "vp8" : "h264"),
-      resolveProxyVariantRequest: (
-        request: "auto" | "h264" | "vp8",
-        facts: { hasAlpha: boolean },
-      ) => {
-        const expected = facts.hasAlpha ? "vp8" : "h264";
-        return request === "auto" || request === expected ? expected : null;
-      },
-      PROXY_VARIANT_CONFIG: {
-        h264: { extension: ".mp4", contentType: "video/mp4" },
-        vp8: { extension: ".webm", contentType: "video/webm" },
-      },
     }));
     return import("./preview.js");
   }
@@ -1885,6 +1952,90 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
     },
   );
 
+  describe("?hf-proxy=audio: a video file's sound track alone", () => {
+    const talkingHead = (hasAudio: boolean) => async () => ({
+      codecName: "h264",
+      browserHostile: false,
+      representativeMime: null,
+      hasAlpha: false,
+      source: { width: 1080, height: 1920, bitDepth: 8, bitrate: 7_000_000, hasAudio },
+    });
+
+    // fails without the fix: an <audio> on a video file could only stream the whole file, picture bytes included.
+    it("serves the sound-only copy of a playable video with sound, as audio, at no size", async () => {
+      const projectDir = createProjectDir();
+      writeFileSync(join(projectDir, "talk.mp4"), "original-bytes");
+      const resolveProxyMock = vi.fn(async () => {
+        const copyPath = join(projectDir, "talk.m4a");
+        writeFileSync(copyPath, "sound-bytes");
+        return copyPath;
+      });
+      const { registerPreviewRoutes: register } = await loadPreviewModule({
+        resolveProxyImpl: resolveProxyMock,
+        probeAssetCodecImpl: talkingHead(true),
+      });
+      const app = new Hono();
+      register(app, createAdapter(projectDir));
+
+      const res = await app.request(
+        "http://localhost/projects/demo/preview/talk.mp4?hf-proxy=audio",
+      );
+
+      expect([res.status, res.headers.get("Content-Type"), await res.text()]).toEqual([
+        200,
+        "audio/mp4",
+        "sound-bytes",
+      ]);
+      expect(resolveProxyMock).toHaveBeenCalledWith(
+        projectDir,
+        join(projectDir, "talk.mp4"),
+        "audio",
+        undefined,
+        { priority: false, waitMs: 0 },
+      );
+    });
+
+    it("asks for no copy of a video with no sound track", async () => {
+      const projectDir = createProjectDir();
+      writeFileSync(join(projectDir, "talk.mp4"), "original-bytes");
+      const resolveProxyMock = vi.fn(async () => join(projectDir, "never.m4a"));
+      const { registerPreviewRoutes: register } = await loadPreviewModule({
+        resolveProxyImpl: resolveProxyMock,
+        probeAssetCodecImpl: talkingHead(false),
+      });
+      const app = new Hono();
+      register(app, createAdapter(projectDir));
+
+      const res = await app.request(
+        "http://localhost/projects/demo/preview/talk.mp4?hf-proxy=audio",
+      );
+
+      expect(res.status).toBe(422);
+      expect(resolveProxyMock).not.toHaveBeenCalled();
+    });
+
+    it("has no size and no picture: a box or a still on it is not found", async () => {
+      const projectDir = createProjectDir();
+      writeFileSync(join(projectDir, "talk.mp4"), "original-bytes");
+      const resolveProxyMock = vi.fn(async () => join(projectDir, "never.m4a"));
+      const { registerPreviewRoutes: register } = await loadPreviewModule({
+        resolveProxyImpl: resolveProxyMock,
+        probeAssetCodecImpl: talkingHead(true),
+      });
+      const app = new Hono();
+      register(app, createAdapter(projectDir));
+      const base = "http://localhost/projects/demo/preview/talk.mp4?hf-proxy=audio";
+
+      const statuses = [
+        (await app.request(`${base}&hf-proxy-box=432x768`)).status,
+        (await app.request(`${base}&hf-proxy-still=1`)).status,
+      ];
+
+      expect(statuses).toEqual([404, 404]);
+      expect(resolveProxyMock).not.toHaveBeenCalled();
+    });
+  });
+
   describe("?hf-proxy=h264 on the static asset route", () => {
     it("serves proxy bytes with Accept-Ranges on a full request, and a 206 range slice on a Range request", async () => {
       const projectDir = createProjectDir();
@@ -1914,7 +2065,7 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
         join(projectDir, "clip.mp4"),
         "h264",
         undefined,
-        { priority: false },
+        { priority: false, waitMs: 0 },
       );
 
       const ranged = await app.request(
@@ -1950,7 +2101,7 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
         join(projectDir, "clip.mp4"),
         "h264",
         undefined,
-        { background: true },
+        { background: true, waitMs: 0 },
       );
     });
 
@@ -1976,7 +2127,45 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
         join(projectDir, "clip.mp4"),
         "h264",
         undefined,
-        { priority: true },
+        { priority: true, waitMs: 0 },
+      );
+    });
+
+    // fails without the fix: X-HF-Proxy-Priority only recognized bare "0"/"1" and dropped the playing signal.
+    it("forwards the playing flag from X-HF-Proxy-Priority to resolveProxy", async () => {
+      const projectDir = createProjectDir();
+      writeFileSync(join(projectDir, "clip.mp4"), "original-hevc-bytes");
+      const resolveProxyMock = vi.fn(async () => {
+        const proxyPath = join(projectDir, "proxy.mp4");
+        writeFileSync(proxyPath, "proxybytes");
+        return proxyPath;
+      });
+      const { registerPreviewRoutes: register } = await loadPreviewModule({
+        resolveProxyImpl: resolveProxyMock,
+      });
+      const app = new Hono();
+      register(app, createAdapter(projectDir));
+
+      await app.request("http://localhost/projects/demo/preview/clip.mp4?hf-proxy=h264", {
+        headers: { "X-HF-Proxy-Priority": "1;playing" },
+      });
+      expect(resolveProxyMock).toHaveBeenLastCalledWith(
+        projectDir,
+        join(projectDir, "clip.mp4"),
+        "h264",
+        undefined,
+        { priority: true, playing: true, waitMs: 0 },
+      );
+
+      await app.request("http://localhost/projects/demo/preview/clip.mp4?hf-proxy=h264", {
+        headers: { "X-HF-Proxy-Priority": "0;playing" },
+      });
+      expect(resolveProxyMock).toHaveBeenLastCalledWith(
+        projectDir,
+        join(projectDir, "clip.mp4"),
+        "h264",
+        undefined,
+        { background: true, playing: true, waitMs: 0 },
       );
     });
 
@@ -2235,7 +2424,7 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
         join(projectDir, "clip.mp4"),
         "h264",
         { width: 1448, height: 2048 },
-        { priority: false },
+        { priority: false, waitMs: 0 },
       );
       const full = await app.request(
         "http://localhost/projects/demo/preview/clip.mp4?hf-proxy=h264",
@@ -2245,7 +2434,7 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
         join(projectDir, "clip.mp4"),
         "h264",
         undefined,
-        { priority: false },
+        { priority: false, waitMs: 0 },
       );
       expect(sized.headers.get("ETag")).toBeTruthy();
       expect(sized.headers.get("ETag")).not.toBe(full.headers.get("ETag"));
@@ -2286,7 +2475,7 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
           join(projectDir, "clip.mp4"),
           "h264",
           { width: 724, height: 362 },
-          { priority: false },
+          { priority: false, waitMs: 0 },
         );
       });
 
@@ -2441,7 +2630,7 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
         join(projectDir, "clip.mov"),
         "vp8",
         undefined,
-        { priority: false },
+        { priority: false, waitMs: 0 },
       );
     });
 
@@ -2725,7 +2914,7 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
         join(projectDir, "assets", "shared", "clip.mov"),
         "h264",
         undefined,
-        { priority: false },
+        { priority: false, waitMs: 0 },
       );
     });
 
@@ -3303,7 +3492,7 @@ describe("GSAP mirror configuration", () => {
     async (mode) => {
       const projectDir = createProjectDir();
       const authored = "https://authored.example/gsap@3.14.2/dist/gsap.min.js";
-      const source = `<html><head><meta name="${metaName}" content="https://authored.example/npm"><script src="${authored}"></script></head><body><script>gsap.to("#card", { motionPath: {} });</script></body></html>`;
+      const source = `<html><head><meta name="${metaName}" content="https://authored.example/npm"><script src="${authored}"></script></head><body><div data-composition-id="main"></div><script>gsap.to("#card", { motionPath: {} });</script></body></html>`;
       writeFileSync(join(projectDir, "index.html"), source);
       writeFileSync(join(projectDir, "scene.html"), source);
       const app = appForMirror(projectDir, mirror, {
@@ -3347,7 +3536,10 @@ describe("GSAP mirror configuration", () => {
         ],
       }),
     );
-    writeFileSync(join(projectDir, "scene.html"), "<template><section>Scene</section></template>");
+    writeFileSync(
+      join(projectDir, "scene.html"),
+      '<template><section data-composition-id="scene">Scene</section></template>',
+    );
     const app = appForMirror(projectDir, mirror);
     const root = parseHTML(await (await app.request(previewUrl)).text()).document;
     const urls = [...root.querySelectorAll("script[src]")].map((script) =>
@@ -3369,7 +3561,7 @@ describe("GSAP mirror configuration", () => {
     "revalidates %s when the mirror setting changes",
     async (suffix) => {
       const projectDir = createProjectDir();
-      const source = `<html><head><script src="vendor/gsap.min.js"></script></head><body><script>gsap.to("#card", { motionPath: {} });</script></body></html>`;
+      const source = `<html><head><script src="vendor/gsap.min.js"></script></head><body><div data-composition-id="main"></div><script>gsap.to("#card", { motionPath: {} });</script></body></html>`;
       writeFileSync(join(projectDir, "index.html"), source);
       writeFileSync(join(projectDir, "scene.html"), source);
       const url = previewUrl + suffix;
@@ -3392,7 +3584,7 @@ describe("GSAP mirror configuration", () => {
     const plugin = "https://authored.example/MotionPathPlugin.min.js";
     writeFileSync(
       join(projectDir, "index.html"),
-      `<html><head><script src="${plugin}"></script></head><body><script>gsap.to("#card", { motionPath: {} });</script></body></html>`,
+      `<html><head><script src="${plugin}"></script></head><body><div data-composition-id="main"></div><script>gsap.to("#card", { motionPath: {} });</script></body></html>`,
     );
     const configured = await (await appForMirror(projectDir, mirror).request(previewUrl)).text();
     expect(
@@ -3420,7 +3612,10 @@ describe("GSAP mirror configuration", () => {
 
   it("invalidates root, subcomposition, and persistent preview caches when the mirror changes", async () => {
     const projectDir = createProjectDir();
-    writeFileSync(join(projectDir, "scene.html"), "<template><section>Scene</section></template>");
+    writeFileSync(
+      join(projectDir, "scene.html"),
+      '<template><section data-composition-id="scene">Scene</section></template>',
+    );
     const bundle = vi.fn(
       async () =>
         '<html><head></head><body><div data-hf-scene="a">Cached preview</div></body></html>',
@@ -3529,7 +3724,10 @@ describe("bundled GSAP local root", () => {
         ],
       }),
     );
-    writeFileSync(join(projectDir, "scene.html"), "<template><section>Scene</section></template>");
+    writeFileSync(
+      join(projectDir, "scene.html"),
+      '<template><section data-composition-id="scene">Scene</section></template>',
+    );
   }
 
   it("loads every GSAP dependency Studio adds from the host's bundled copy", async () => {
@@ -3553,7 +3751,7 @@ describe("bundled GSAP local root", () => {
 
     writeFileSync(
       join(projectDir, "index.html"),
-      `<html><head><script src="vendor/gsap.min.js"></script></head><body><script>gsap.to("#card", { motionPath: {} });</script></body></html>`,
+      `<html><head><script src="vendor/gsap.min.js"></script></head><body><div data-composition-id="main"></div><script>gsap.to("#card", { motionPath: {} });</script></body></html>`,
     );
     const withPath = await (await app.request(previewUrl)).text();
     expect(
@@ -3569,7 +3767,7 @@ describe("bundled GSAP local root", () => {
     const projectDir = createProjectDir();
     writeFileSync(
       join(projectDir, "index.html"),
-      `<html><head><script src="vendor/gsap@3.14.2/dist/gsap.min.js"></script></head><body><script>gsap.to("#card", { motionPath: {} });</script></body></html>`,
+      `<html><head><script src="vendor/gsap@3.14.2/dist/gsap.min.js"></script></head><body><div data-composition-id="main"></div><script>gsap.to("#card", { motionPath: {} });</script></body></html>`,
     );
     const html = await (await appForHost(projectDir).request(previewUrl)).text();
     expect(

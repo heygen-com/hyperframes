@@ -35,6 +35,7 @@ export {
   type PlanV2LambdaResult,
   type RenderChunkEvent,
   type RenderChunkLambdaResult,
+  type ChunkReceipt,
   type RenderChunkV2Event,
   type AssembleV2Event,
   type SerializableDistributedRenderConfig,

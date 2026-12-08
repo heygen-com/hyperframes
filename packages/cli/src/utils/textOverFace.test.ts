@@ -7,6 +7,7 @@ import { findFFprobe } from "../browser/ffmpeg.js";
 import type { CheckBbox, TextOverVideoCandidate } from "./checkTypes.js";
 import {
   FACE_COVER_REPORT,
+  MAX_FACE_TIMES,
   coveredShare,
   faceRectOnCanvas,
   findTextOverFace,
@@ -324,6 +325,32 @@ describe("findTextOverFace", () => {
     expect(issues).toHaveLength(1);
     expect(faceCheck).toEqual({ ran: true, candidates: 2, faces: 1, unreadVideos: 1 });
   });
+});
+
+it("reads at most 300 video times over all files, spread evenly, and says how many it left", async () => {
+  const stderr = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const asked: string[] = [];
+  const facesIn: FaceFinder = async (file, times) => {
+    asked.push(...times.map((time) => `${file} ${time}`));
+    return new Map(times.map((time) => [time, { frame: time, boxes: [] }]));
+  };
+  const candidates = Array.from({ length: 5000 }, (_, time) =>
+    candidate({
+      time,
+      video: { ...candidate().video, file: `/project/${time % 50}.mp4`, mediaTime: time },
+    }),
+  );
+  const { faceCheck } = await findTextOverFace(candidates, facesIn);
+  expect(MAX_FACE_TIMES).toBe(300);
+  expect(asked).toHaveLength(300);
+  const times = asked.map((entry) => Number(entry.split(" ")[1])).sort((a, b) => a - b);
+  expect(times[0]).toBe(0);
+  expect(times.at(-1)).toBeGreaterThan(4950);
+  expect(faceCheck).toEqual({ ran: true, candidates: 5000, faces: 0, unreadTimes: 4700 });
+  expect(stderr.mock.calls).toEqual([
+    ["[hyperframes] check: text over a face was not looked for at 4700 of 5000 video times"],
+  ]);
+  stderr.mockRestore();
 });
 
 describe("findTextOverFace on a shipped playlist", () => {

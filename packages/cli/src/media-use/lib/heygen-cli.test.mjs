@@ -267,7 +267,7 @@ test("flushHeygenFailureTracking waits for a pending report before resolving", a
     releaseTrack = resolve;
   });
 
-  // Mirrors the real call sites (voice-provider.mjs, heygen-search.mjs):
+  // Mirrors the real call sites (heygen-search.mjs):
   // fire-and-forget, the return value is never awaited by the caller.
   reportHeygenFailure({ code: "ENOENT" }, "heygen voice speech", () =>
     gate.then(() => {

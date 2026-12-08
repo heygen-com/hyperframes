@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -22,6 +23,7 @@ import {
   SCHEMA_PREFIX,
   cacheEntryDirName,
   computeCacheKey,
+  createCacheLease,
   ensureCacheEntryDir,
   gcExtractionCache,
   lookupCacheEntry,
@@ -37,6 +39,7 @@ import {
   type CacheKeyInput,
 } from "./extractionCache.js";
 import { defaultExtractCacheDir } from "../config.js";
+import { processOwnerRecord } from "../utils/processOwner.js";
 
 const keyFor = (videoPath: string, overrides: Partial<CacheKeyInput> = {}): CacheKeyInput => {
   const stat = readKeyStat(videoPath);
@@ -612,6 +615,108 @@ describe("gcExtractionCache", () => {
     gcExtractionCache(tmpRoot, { maxBytes: 1, minAgeMs: 60_000 });
 
     expect(existsSync(dependedOnDir)).toBe(true);
+  });
+});
+
+describe("cache lease", () => {
+  const HOUR = 60 * 60 * 1000;
+  const sweepAll = () => gcExtractionCache(tmpRoot, { maxBytes: 0, minAgeMs: HOUR });
+  let tmpRoot: string;
+
+  beforeEach(() => {
+    tmpRoot = mkdtempSync(join(tmpdir(), "hf-extract-cache-lease-test-"));
+  });
+
+  afterEach(() => {
+    rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  function agedEntry(name: string): string {
+    const dir = join(tmpRoot, `${SCHEMA_PREFIX}${name}`);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "frame_00001.jpg"), "frame", "utf-8");
+    markCacheEntryComplete({ dir, keyHash: name.padEnd(64, "0") });
+    const old = new Date(Date.now() - 2 * HOUR);
+    utimesSync(join(dir, COMPLETE_SENTINEL), old, old);
+    utimesSync(dir, old, old);
+    return dir;
+  }
+
+  it("keeps an entry a running render holds, however long ago it was last touched", () => {
+    const held = agedEntry("held");
+    const free = agedEntry("free");
+    const lease = createCacheLease();
+    lease.hold(held);
+
+    sweepAll();
+    expect(existsSync(join(held, "frame_00001.jpg"))).toBe(true);
+    expect(existsSync(free)).toBe(false);
+
+    lease.release();
+    expect(readdirSync(tmpRoot).some((name) => name.includes(".hold-"))).toBe(false);
+    sweepAll();
+    expect(existsSync(held)).toBe(false);
+  });
+
+  it("keeps a held partial directory past the aged-partial sweep", () => {
+    const partial = join(tmpRoot, `${SCHEMA_PREFIX}abc.partial-${process.pid}-deadbeef`);
+    mkdirSync(partial);
+    const old = new Date(Date.now() - 2 * HOUR);
+    utimesSync(partial, old, old);
+    const lease = createCacheLease();
+    lease.hold(partial);
+
+    sweepAll();
+    expect(existsSync(partial)).toBe(true);
+    lease.release();
+  });
+
+  it("keeps the hold while another render in the same process still holds the entry", () => {
+    const shared = agedEntry("shared");
+    const first = createCacheLease();
+    const second = createCacheLease();
+    first.hold(shared);
+    second.hold(shared);
+
+    first.release();
+    sweepAll();
+    expect(existsSync(shared)).toBe(true);
+
+    second.release();
+    sweepAll();
+    expect(existsSync(shared)).toBe(false);
+  });
+
+  it("takes no hold after the render released its lease", () => {
+    const late = agedEntry("late");
+    const lease = createCacheLease();
+    lease.release();
+    lease.hold(late);
+
+    expect(readdirSync(tmpRoot).some((name) => name.includes(".hold-"))).toBe(false);
+    sweepAll();
+    expect(existsSync(late)).toBe(false);
+  });
+
+  it("drops the hold of a process that has exited, and the entry with it", () => {
+    const orphaned = agedEntry("orphaned");
+    const exited = spawnSync(process.execPath, ["-e", ""]).pid;
+    const holdFile = `${orphaned}.hold-${exited}`;
+    writeFileSync(holdFile, JSON.stringify({ ...processOwnerRecord(), pid: exited }));
+
+    sweepAll();
+    expect(existsSync(orphaned)).toBe(false);
+    expect(existsSync(holdFile)).toBe(false);
+  });
+
+  it("leaves a hold it cannot read to the age guard alone", () => {
+    const unreadable = agedEntry("unreadable");
+    const holdFile = `${unreadable}.hold-1`;
+    writeFileSync(holdFile, "not json");
+
+    sweepAll();
+    expect(existsSync(unreadable)).toBe(false);
+    expect(existsSync(holdFile)).toBe(true);
   });
 });
 

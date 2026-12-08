@@ -1,4 +1,5 @@
 import { oneProcessOverPipe, resolveRestrictPageNetwork } from "@hyperframes/engine";
+import { ffmpegCwd } from "@hyperframes/parsers/ff-binaries";
 import { SEEK_SETTLES_BEFORE_PROTOCOL_TIMEOUT_MS } from "./captureTimeout.js";
 import {
   rethrowAfterBrowserCleanup,
@@ -7,7 +8,7 @@ import {
 } from "../browser/launch.js";
 import { spawn } from "node:child_process";
 import { terminalText } from "@hyperframes/core/terminal-text";
-import type { Browser, Page } from "puppeteer-core";
+import type { Browser, HTTPRequest, Page } from "puppeteer-core";
 import type { InProcessRequest, InProcessResponse } from "../utils/staticProjectServer.js";
 import { c } from "../ui/colors.js";
 import {
@@ -132,6 +133,7 @@ export interface OpenSettledCompositionPageOptions {
   onLoaded?: (page: Page) => void | Promise<void>;
   // Started before the project was bundled; used only if it was launched with the same arguments.
   prelaunched?: PrelaunchedBrowser;
+  requestAllowed?: (request: HTTPRequest) => boolean;
 }
 
 interface LaunchedBrowser {
@@ -256,7 +258,7 @@ async function waitForCompositionSettle(
 
   if (!runtimeReady) {
     console.warn(
-      `\n   ${c.warn("⚠")} Runtime did not become render-ready within ${options.renderReadyTimeoutMs}ms — ${options.renderReadyWarningSuffix}`,
+      `\n   ${c.warn("⚠")} Runtime did not become render-ready within ${options.renderReadyTimeoutMs}ms — ${terminalText(options.renderReadyWarningSuffix)}`,
     );
   }
 
@@ -271,9 +273,8 @@ async function waitForCompositionSettle(
   await waitForLateSubresources(page, options.lateSubresourceTimeoutMs ?? CAPTURE_SETTLE_MS);
   const { resolveConfig, waitForImagesReady } = await import("@hyperframes/engine");
   const imageTimeoutMs = resolveConfig().playerReadyTimeout;
-  await waitForImagesReady(page, imageTimeoutMs, (sources) =>
-    console.warn(unloadedImagesWarning(imageTimeoutMs, sources)),
-  );
+  const warn = (sources: string) => console.warn(unloadedImagesWarning(imageTimeoutMs, sources));
+  await waitForImagesReady(page, imageTimeoutMs, warn, (sources) => warn(sources.join(", ")));
   return runtimeReady;
 }
 
@@ -352,6 +353,7 @@ export async function openSettledCompositionPage(
     await page.evaluateOnNewDocument(forcePreservedDrawingBuffer);
     await page.evaluateOnNewDocument("window.__HF_REPLAY_SKIPPED_FRAMES = true");
     await page.setViewport(viewport);
+    if (options.requestAllowed) await guardRequests(page, options.requestAllowed, !answer);
     if (answer) await answerPageInProcess(page, url, answer);
     await options.beforeNavigate?.(page);
     await gotoWhenSent(page, url, pageNavigationTimeoutMs(options.navigationTimeoutMs));
@@ -419,7 +421,7 @@ async function launchCompositionBrowser(
     }
 
     console.warn(
-      `[hyperframes] Managed chrome-headless-shell crashed at launch; retrying once with system Chrome at ${systemBrowser.executablePath}.`,
+      `[hyperframes] Managed chrome-headless-shell crashed at launch; retrying once with system Chrome at ${terminalText(systemBrowser.executablePath)}.`,
     );
     try {
       chromeBrowser = await launch(systemBrowser.executablePath);
@@ -881,7 +883,7 @@ export async function runFfmpegOnce(
   timeoutMs: number,
 ): Promise<FfmpegRunResult> {
   return await new Promise((resolvePromise) => {
-    const ff = spawn(ffmpegPath, args, { windowsHide: true });
+    const ff = spawn(ffmpegPath, args, { windowsHide: true, cwd: ffmpegCwd() });
     let stderr = "";
     let timedOut = false;
     const timer = setTimeout(() => {
@@ -900,6 +902,20 @@ export async function runFfmpegOnce(
       clearTimeout(timer);
       resolvePromise({ code: null, stderr: "ffmpeg spawn failed", timedOut });
     });
+  });
+}
+
+/** A request `allowed` refuses is aborted before it leaves Chrome; with `goOn`, the rest go on as usual. */
+export async function guardRequests(
+  page: Page,
+  allowed: (request: HTTPRequest) => boolean,
+  goOn: boolean,
+): Promise<void> {
+  await page.setRequestInterception(true);
+  page.on("request", (request) => {
+    if (request.isInterceptResolutionHandled()) return;
+    if (!allowed(request)) return void request.abort("blockedbyclient").catch(() => {});
+    if (goOn) void request.continue().catch(() => {});
   });
 }
 

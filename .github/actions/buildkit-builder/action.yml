@@ -1,0 +1,45 @@
+name: Buildx builder on a cached BuildKit image
+description: >-
+  A docker-container Buildx builder on a pinned BuildKit image loaded from the Actions cache, so jobs
+  do not pull it from a registry. Builds pull docker.io images through mirror.gcr.io.
+
+runs:
+  using: composite
+  steps:
+    - id: restore
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ${{ runner.temp }}/buildkit.tar
+        key: buildkit-v0.35.1-baf6138eb8c3
+
+    - name: Load BuildKit, pulling it only on a cache miss
+      shell: bash
+      env:
+        SOURCE: mirror.gcr.io/moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+        LOCAL: localhost:1/moby/buildkit:v0.35.1
+        TAR: ${{ runner.temp }}/buildkit.tar
+        HIT: ${{ steps.restore.outputs.cache-hit }}
+      run: |
+        if [ "$HIT" = true ]; then
+          docker load -i "$TAR"
+        else
+          docker pull "$SOURCE"
+          docker tag "$SOURCE" "$LOCAL"
+          docker save -o "$TAR" "$LOCAL"
+        fi
+
+    # The key never changes, so once main has saved it no pull request misses and saves a copy.
+    - if: steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ${{ runner.temp }}/buildkit.tar
+        key: buildkit-v0.35.1-baf6138eb8c3
+
+    - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      with:
+        # Buildx tries a registry pull before using a local image. No registry serves localhost:1, so it
+        # uses the loaded copy at once.
+        driver-opts: image=localhost:1/moby/buildkit:v0.35.1
+        buildkitd-config-inline: |
+          [registry."docker.io"]
+            mirrors = ["mirror.gcr.io"]

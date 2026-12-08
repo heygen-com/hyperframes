@@ -2,6 +2,7 @@ import {
   createStudioSaveHttpError,
   heldFileWordsOf,
   StudioSaveHttpError,
+  StudioSaveNetworkError,
   trackStudioSaveFailure,
 } from "../utils/studioSaveDiagnostics";
 import { buildProjectApiPath } from "../utils/projectRouting";
@@ -97,19 +98,32 @@ function isAtomicElementPatchFile(value: unknown): value is AtomicElementPatchFi
   );
 }
 
+/** POST a patch request. One that never got an answer is a network failure, as the file writer's own fetch says
+ * (useProjectFileWriter), keeping the browser's message for the toast; an abort stays an abort. */
+async function postPatch(path: string, body: string): Promise<Response> {
+  try {
+    return await studioApiFetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...studioWriteHeaders() },
+      body,
+    });
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") throw error;
+    throw new StudioSaveNetworkError(error instanceof Error ? error.message : String(error), {
+      cause: error,
+    });
+  }
+}
+
 // This is the single client owner for dispatching and validating the aggregate
 // atomic endpoint. Splitting validation from the request would weaken that wire contract.
 // fallow-ignore-next-line complexity
 export async function patchElementBatches(projectId: string, batches: DomEditPatchBatch[]) {
   const body = JSON.stringify({ batches });
   try {
-    const response = await studioApiFetch(
+    const response = await postPatch(
       `/api/projects/${encodeURIComponent(projectId)}/file-mutations/patch-element-batches`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...studioWriteHeaders() },
-        body,
-      },
+      body,
     );
     if (!response.ok) {
       const rejection = await readErrorResponseBody(response);
@@ -184,16 +198,12 @@ export async function postPatchElement(
   body: unknown,
   showToast: ShowToast,
 ): Promise<PatchElementResponse> {
-  const response = await studioApiFetch(
+  const response = await postPatch(
     buildProjectApiPath(
       projectId,
       `/file-mutations/patch-element/${encodeURIComponent(targetPath)}`,
     ),
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...studioWriteHeaders() },
-      body: JSON.stringify(body),
-    },
+    JSON.stringify(body),
   );
   if (!response.ok) {
     const held = await heldFileWordsOf(response, targetPath);

@@ -9,6 +9,7 @@ import {
   type ExecutionsGetClientLike,
   getRenderProgress,
 } from "./getRenderProgress.js";
+import { computeRenderCost } from "./costAccounting.js";
 
 function fakeExecutions(record: ExecutionRecord): ExecutionsGetClientLike {
   return {
@@ -89,6 +90,65 @@ describe("getRenderProgress", () => {
       executions: fakeExecutions({ state: "FAILED", error: { payload, context: "renderChunk" } }),
     });
     expect(p.errors[0]?.error).toBe("PLAN_HASH_MISMATCH");
+  });
+
+  it.each([
+    [
+      "raised by the workflow",
+      { code: "VIDEO_WORKER_OUTDATED", message: "The render service runs an older build" },
+    ],
+    [
+      "raised inside the chunk fan-out",
+      {
+        message:
+          "UnhandledBranchError: One or more branches or iterations encountered an unhandled runtime error",
+        tags: ["UnhandledBranchError"],
+        branches: [
+          {
+            id: "3",
+            error: {
+              context: "chunkWorkerOutdated",
+              payload: JSON.stringify({ code: "VIDEO_WORKER_OUTDATED", message: "redeploy" }),
+            },
+          },
+        ],
+      },
+    ],
+  ])("names a version mismatch %s", async (_shape, error) => {
+    const p = await getRenderProgress({
+      executionName: "x",
+      executions: fakeExecutions({
+        state: "FAILED",
+        error: { payload: JSON.stringify(error), context: "renderChunks" },
+      }),
+    });
+    expect(p.errors[0]?.error).toBe("VIDEO_WORKER_OUTDATED");
+  });
+
+  it("prices the plan's and each chunk's version check only for records at the version that has them", async () => {
+    const workflowsUsd = async (count: number, version?: number) => {
+      const record = version === undefined ? {} : { ChunkRecordVersion: version };
+      const chunks = Array.from({ length: count }, () => ({
+        FramesEncoded: 1,
+        DurationMs: 1,
+        ...record,
+      }));
+      const p = await getRenderProgress({
+        executionName: "x",
+        executions: fakeExecutions({
+          state: "SUCCEEDED",
+          result: JSON.stringify({
+            Plan: { TotalFrames: count, DurationMs: 1, ...record },
+            Chunks: chunks,
+          }),
+        }),
+      });
+      return p.costs.breakdown.workflowsUsd;
+    };
+    const steps = (n: number) => computeRenderCost([], n).breakdown.workflowsUsd;
+    // The plan and each chunk's call, each chunk's version check, the plan's, and four control steps.
+    expect(await workflowsUsd(1000, 2)).toBe(steps(1 + 1000 * 2 + 1 + 4));
+    expect(await workflowsUsd(256)).toBe(steps(1 + 256 + 4));
   });
 
   it("maps CANCELLED", async () => {

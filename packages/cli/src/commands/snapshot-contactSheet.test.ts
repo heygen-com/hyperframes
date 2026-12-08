@@ -340,6 +340,7 @@ describe("snapshot contact sheet failures", () => {
 
   it("describes frames without resizing when sharp is absent and installs are off", async () => {
     vi.stubEnv("GEMINI_API_KEY", "test-key");
+    vi.stubEnv("HYPERFRAMES_GEMINI_MODEL", undefined);
     vi.stubEnv("HYPERFRAMES_NO_OPTIONAL_INSTALL", "sharp");
     const generateContent = vi.fn(async (_request: unknown) => ({ text: "a described frame" }));
     const loadSharp = vi.fn(async () => {
@@ -371,6 +372,10 @@ describe("snapshot contact sheet failures", () => {
       expect(generateContent).toHaveBeenCalledTimes(2);
       expect(JSON.stringify(generateContent.mock.calls[0]?.[0])).toContain(
         '"mimeType":"image/png"',
+      );
+      // The default is the stable model, not the preview id past its shutdown date (#9162).
+      expect(generateContent).toHaveBeenCalledWith(
+        expect.objectContaining({ model: "gemini-3.1-flash-lite" }),
       );
       expect(readFileSync(join(project, "snapshots", "descriptions.md"), "utf8")).toContain(
         "a described frame",

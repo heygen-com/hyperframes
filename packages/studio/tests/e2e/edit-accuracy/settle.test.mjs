@@ -12,6 +12,7 @@ import {
   seekBound,
   swapPending,
   unsettledBy,
+  waitingQuad,
 } from "./case.mjs";
 import { heldSize, keyedBy, restedFor, shownOnceRested } from "./sequences.mjs";
 
@@ -214,17 +215,19 @@ describe("seeking to the playhead after a reload", () => {
     }
   });
 
-  it("waits in the page for Studio to report the composition loaded, and names its last report if it never does", async () => {
+  it("waits in the page for Studio to report the composition loaded, and names its last report and what it shows if it never does", async () => {
     let loaded;
+    const shown = { failure: "Preview failed to load", players: [] };
+    const answers = [{ ok: true, duration: 0, playhead: 0, sceneStatus: "loading" }, shown];
     const page = {
       waitForFunction: async (fn) => {
         loaded = fn;
         throw new Error("Waiting failed: 90000ms exceeded");
       },
-      evaluate: async () => ({ ok: true, duration: 0, playhead: 0, sceneStatus: "loading" }),
+      evaluate: async () => answers.shift(),
     };
     await expect(openStudio({ page })).rejects.toThrow(
-      'studio never reported the composition loaded: last {"duration":0,"playhead":0,"scene":"loading"}',
+      'studio never reported the composition loaded: last {"duration":0,"playhead":0,"scene":"loading"}; shown {"failure":"Preview failed to load","players":[]}',
     );
     let duration = 0;
     globalThis.window = {};
@@ -277,6 +280,31 @@ describe("the box a press is measured against", () => {
     expect(shown.actual[0][0]).toBe(0);
   });
 
+  // fails without the fix: the press itself read the waiting outline, so a sealed press jumped 0.2 px.
+  it("reads the element at the press, before the pointer moves", async () => {
+    const shown = await measureShown(
+      { page: { $: async (selector) => (selector.includes('="frame"') ? null : marker([true])) } },
+      "move",
+      read,
+      async () => quad(260),
+      false,
+    );
+    expect(shown.m.visible[0][0]).toBe(0);
+  });
+
+  // fails without the fix: a press made while Studio saved read the element, still where the last save
+  // left it, 312 px from the box Studio draws at the pointer.
+  it("reads the waiting box at the press while it waits on a save", async () => {
+    const shown = await measureShown(
+      { page: { $: async () => marker([true]) } },
+      "move",
+      read,
+      async () => quad(260),
+      false,
+    );
+    expect(shown.m.visible[0][0]).toBe(260);
+  });
+
   it("reads the element when nothing waits", async () => {
     const shown = await measureShown({ page: page([]) }, "move", read, async () => quad(260));
     expect(shown.m.visible[0][0]).toBe(0);
@@ -287,6 +315,60 @@ describe("the box a press is measured against", () => {
       quad(260),
     );
     expect(shown.m.visible[0][0]).toBe(0);
+  });
+
+  // fails without the fix: a sealed fast-keys drag threw "element has no rendered box" when Studio
+  // remounted the selection box right after the replay, before the marker's box was read.
+  it("reads again when Studio took the waiting box out of the page before its box was read", async () => {
+    const gone = async () => {
+      throw new Error("element has no rendered box");
+    };
+    const shown = await measureShown({ page: page([marker([false])]) }, "move", read, gone);
+    expect(shown.m.visible[0][0]).toBe(0);
+  });
+
+  it("still fails when a waiting box in the page has no box", async () => {
+    const empty = async () => {
+      throw new Error("element has no rendered box");
+    };
+    await expect(
+      measureShown({ page: page([marker([true])]) }, "move", read, empty),
+    ).rejects.toThrow("element has no rendered box");
+  });
+
+  // The box as each read finds it: Studio's own check runs on it, in the page or out of it.
+  const box = (...states) => ({
+    evaluate: async (check) => {
+      const [isConnected, waiting] = states.shift() ?? [false, false];
+      return check({ isConnected, hasAttribute: () => waiting });
+    },
+    dispose: async () => {},
+  });
+  const gone = async () => {
+    throw new Error("element has no rendered box");
+  };
+  const map = { toComp: (p) => p };
+
+  it("does not take the quad of a box that left the page, still marked waiting, after it was read", async () => {
+    const shown = await measureShown({ page: page([box([false, true])]) }, "move", read, async () =>
+      quad(260),
+    );
+    expect(shown.m.visible[0][0]).toBe(0);
+  });
+
+  // fails without the fix: the read before the press threw when Studio remounted the waiting box first.
+  it("before the press, a waiting box that left the page is no waiting box", async () => {
+    expect(await waitingQuad(page([box([false, false])]), map, gone)).toBeNull();
+    expect(await waitingQuad(page([box([false, true])]), map, async () => quad(260))).toBeNull();
+  });
+
+  it("before the press, a waiting box in the page gives its quad, or fails when it has none", async () => {
+    expect((await waitingQuad(page([box([true, true])]), map, async () => quad(260)))[0][0]).toBe(
+      260,
+    );
+    await expect(waitingQuad(page([box([true, true])]), map, gone)).rejects.toThrow(
+      "element has no rendered box",
+    );
   });
 });
 

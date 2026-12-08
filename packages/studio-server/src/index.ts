@@ -16,7 +16,7 @@ export {
   STUDIO_SIGNATURE_MANIFEST_PATHS,
 } from "./helpers/projectSignature.js";
 export { compositionsAffectedBy } from "./helpers/compositionInputs.js";
-export { affectsPreview } from "./helpers/previewReads.js";
+export { affectsPreview, previewAffected } from "./helpers/previewReads.js";
 export * from "./history/index.js";
 export { cleanupProxyCache } from "./helpers/proxyCache.js";
 export { CACHE_DIR_NAME as PROXY_CACHE_DIR_NAME } from "./helpers/proxyTranscoder.js";
@@ -33,13 +33,17 @@ export type {
   StudioSelectionTextField,
 } from "./types.js";
 export { isSafePath, walkDir } from "./helpers/safePath.js";
+export type { RenderRange } from "./helpers/renderRange.js";
 export { stampProjectHfIds, stampProjectHfIdsAsync } from "./helpers/hfIdPersist.js";
 export {
   patchElementInHtml,
   splitElementInHtml,
+  splitElementInDocument,
   removeElementFromHtml,
+  removeElementsFromDocument,
   findTargetElement,
   parseSourceDocument,
+  serializeSourceDocument,
   dedupeClonedCompositionId,
   type PatchOperation,
   type SourceMutationTarget,
@@ -75,6 +79,7 @@ export {
 } from "./helpers/screenshotClip.js";
 export {
   thumbnailDeviceScaleFactor,
+  thumbnailLoadLimitMs,
   type ThumbnailOutputDimensions,
 } from "./helpers/thumbnailOutput.js";
 export {

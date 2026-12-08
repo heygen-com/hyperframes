@@ -2,7 +2,8 @@
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { PARITY_MODES as MODES, type ParityMode } from "../../tests/parityModes";
 import { useClipboard } from "./useClipboard";
 import { usePlayerStore, type TimelineElement } from "../player";
 import type { DomEditSelection } from "../components/editor/domEditing";
@@ -28,17 +29,27 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-/** A sealed preview of SAVED, with the runtime's hide on the clip, and the saved file served. */
+/** A frame Studio reads directly, empty. */
+function openFrame(): HTMLIFrameElement {
+  const iframe = document.createElement("iframe");
+  document.body.append(iframe);
+  return iframe;
+}
+
+/** A preview of SAVED, sealed unless `mode` says otherwise, with the runtime's hide on the clip and the file served. */
 function sealedClipboard(
   domSelection: DomEditSelection | null,
   scriptMade = "",
   saved = SAVED,
   otherFiles: Record<string, string> = {},
+  mode: ParityMode = "sealed",
 ) {
+  const iframe = mode === "sealed" ? sealedPreviewFrame().iframe : openFrame();
+  const page = iframe.contentDocument ?? document;
   const preview = new DOMParser().parseFromString(ensureHfIds(saved), "text/html");
-  document.body.innerHTML = preview.body.innerHTML;
-  document.querySelector("[data-composition-id]")!.insertAdjacentHTML("beforeend", scriptMade);
-  document.getElementById("title")!.style.cssText = "visibility: hidden; display: none";
+  page.body.innerHTML = preview.body.innerHTML;
+  page.querySelector("[data-composition-id]")!.insertAdjacentHTML("beforeend", scriptMade);
+  page.getElementById("title")!.style.cssText = "visibility: hidden; display: none";
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string) => {
@@ -48,7 +59,6 @@ function sealedClipboard(
       return new Response(JSON.stringify({ content: other ? otherFiles[other] : saved }));
     }),
   );
-  const { iframe } = sealedPreviewFrame();
   const writes: string[] = [];
   const deleted: string[] = [];
   const toasts: string[] = [];
@@ -107,38 +117,41 @@ function selectTitleClip() {
   selectClip("title");
 }
 
-it("duplicates a timeline clip from a sealed preview, as saved", async () => {
-  selectTitleClip();
-  const { clipboard, writes } = sealedClipboard(null);
-  expect(await clipboard().handleDuplicate()).toBe(true);
-  expect(writes[0]?.match(/>Title<\/h1>/g)).toHaveLength(2);
-  expect(writes[0]).not.toContain("display: none");
-});
+describe.each(MODES)("%s preview", (mode) => {
+  it("duplicates a timeline clip as saved", async () => {
+    selectTitleClip();
+    const { clipboard, writes } = sealedClipboard(null, "", SAVED, {}, mode);
+    expect(await clipboard().handleDuplicate()).toBe(true);
+    expect(writes[0]?.match(/>Title<\/h1>/g)).toHaveLength(2);
+    expect(writes[0]).not.toContain("display: none");
+  });
 
-it("copies a timeline clip from a sealed preview, as saved", async () => {
-  selectTitleClip();
-  const { clipboard, writes } = sealedClipboard(null);
-  expect(clipboard().handleCopy()).toBe(true);
-  await clipboard().handlePaste();
-  expect(writes[0]).toContain(">Title</h1>");
-  expect(writes[0]).not.toContain("display: none");
-});
+  it("copies a timeline clip as saved", async () => {
+    selectTitleClip();
+    const { clipboard, writes } = sealedClipboard(null, "", SAVED, {}, mode);
+    expect(clipboard().handleCopy()).toBe(true);
+    await clipboard().handlePaste();
+    expect(writes[0]?.match(/>Title<\/h1>/g)).toHaveLength(2);
+    expect(writes[0]).not.toContain("display: none");
+  });
 
-it("copies a canvas selection from a sealed preview, as saved", async () => {
-  const selection = {
-    id: "title",
-    selector: "#title",
-    sourceFile: "index.html",
-  } as DomEditSelection;
-  const { clipboard, writes } = sealedClipboard(selection);
-  expect(clipboard().handleCopy()).toBe(true);
-  await clipboard().handlePaste();
-  expect(writes[0]).toContain(">Title</h1>");
-  expect(writes[0]).not.toContain("display: none");
+  it("copies a canvas selection as saved", async () => {
+    const selection = {
+      id: "title",
+      selector: "#title",
+      sourceFile: "index.html",
+    } as DomEditSelection;
+    const { clipboard, writes } = sealedClipboard(selection, "", SAVED, {}, mode);
+    expect(clipboard().handleCopy()).toBe(true);
+    await clipboard().handlePaste();
+    expect(writes[0]?.match(/>Title<\/h1>/g)).toHaveLength(2);
+    expect(writes[0]).not.toContain("display: none");
+  });
 });
 
 // Elements the preview's own script made: not in the saved file, so a copy takes the preview's markup.
-const SCRIPT_MADE = [
+const READ_UNLIKE_BROWSER = /can't be read the way a browser reads them/;
+const SCRIPT_MADE: ReadonlyArray<readonly [string, boolean | RegExp]> = [
   ['<div id="made" class="clip" onclick="alert(1)">Made</div>', true],
   ['<a id="made" class="clip" href="javascript:alert(1)">Made</a>', true],
   ['<div id="made" class="clip"><script>alert(1)</script>Made</div>', true],
@@ -146,7 +159,7 @@ const SCRIPT_MADE = [
   // fails without the fix: inert in the check's scripting-off parse, live in a preview that runs scripts.
   [
     '<div id="made" class="clip"><noscript><p title="</noscript><img src=x onerror=alert(1)>"></p></noscript></div>',
-    true,
+    READ_UNLIKE_BROWSER,
   ],
   ['<div id="made" class="clip"><base href="https://elsewhere.example/"></div>', true],
   ['<div id="made" class="clip"><meta http-equiv="refresh" content="0;url=x"></div>', true],
@@ -156,7 +169,7 @@ const SCRIPT_MADE = [
   ],
   ['<div id="made" class="clip"><style>p{}</style><p>Made</p></div>', true],
   ['<video id="made" class="clip" src="clip.mp4" data-start="1" data-duration="2"></video>', false],
-] as const;
+];
 
 it("pastes a sealed preview's own element only when its markup runs no code", async () => {
   for (const [markup, refused] of SCRIPT_MADE) {
@@ -170,7 +183,7 @@ it("pastes a sealed preview's own element only when its markup runs no code", as
     await clipboard().handlePaste();
     if (refused) {
       expect(writes).toEqual([]);
-      expect(toasts.at(-1)).toMatch(/^Couldn't paste/);
+      expect(toasts.at(-1)).toMatch(refused === true ? /^Couldn't paste/ : refused);
     } else {
       expect(writes[0]).toContain('src="clip.mp4"');
     }
@@ -220,7 +233,8 @@ function handlersServed(written: string): string[] {
   );
 }
 
-// fails without the fix: a comment in an svg <title> passed the check, and the server's parser serves it as markup.
+// fails without the fix: a comment in an svg <title> passed the check, and the server's parser serves it as markup;
+// then the live copy still wrote the comment.
 it("writes nothing the server serves as running code, from the live copy or a saved one", async () => {
   const svg = "<svg><title><!-- </title><img src=x onerror=f()> --></title></svg>";
   const live = sealedClipboard(
@@ -229,7 +243,9 @@ it("writes nothing the server serves as running code, from the live copy or a sa
   );
   expect(live.clipboard().handleCopy()).toBe(true);
   await live.clipboard().handlePaste();
+  expect(live.writes.length).toBeGreaterThan(0);
   for (const file of live.writes) expect(handlersServed(file)).toEqual([]);
+  for (const file of live.writes) expect(file).not.toContain("<!--");
   act(() => root?.unmount());
   root = null;
 
@@ -245,7 +261,9 @@ it("writes nothing the server serves as running code, from the live copy or a sa
   );
   expect(saved.clipboard().handleCopy()).toBe(true);
   await saved.clipboard().handlePaste();
-  for (const file of saved.writes) expect(handlersServed(file)).toEqual([]);
+  // linkedom would end the title early in the saved file, so that file is refused before anything is read from it.
+  expect(saved.writes).toEqual([]);
+  expect(saved.toasts.join("\n")).toMatch(/can't be read the way a browser reads them/);
 });
 
 // fails without the fix: markup the copy found in another file was taken as saved and pasted unchecked.

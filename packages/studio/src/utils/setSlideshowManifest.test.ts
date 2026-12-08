@@ -54,7 +54,7 @@ describe("buildSlideshowIslandHtml", () => {
 });
 
 describe("persistSlideshowManifest — op construction", () => {
-  function makeDeps(writeProjectFile: ReturnType<typeof vi.fn>): CutoverDeps {
+  function makeDeps(writeProjectFile: CutoverDeps["writeProjectFile"]): CutoverDeps {
     return {
       editHistory: { recordEdit: vi.fn().mockResolvedValue(undefined) },
       writeProjectFile,

@@ -90,3 +90,25 @@ describe("createFileServer Host and framing", () => {
     expect(response.headers.get("x-frame-options")).toBe("SAMEORIGIN");
   });
 });
+
+describe("createFileServer render seek settings", () => {
+  it("serves the seek settings of the render's config, not of the process environment", async () => {
+    const projectDir = mkdtempSync(join(tmpdir(), "hf-file-server-seek-"));
+    writeFileSync(join(projectDir, "index.html"), "<!doctype html><html><body>page</body></html>");
+    const server = await createFileServer({
+      projectDir,
+      preHeadScripts: [],
+      headScripts: [],
+      captureOverrides: { strictBoundarySeek: true, seekStep: 0.01, seekOffsetFraction: 0.25 },
+    });
+    try {
+      const html = await (await fetch(`${server.url}/index.html`)).text();
+      expect(html).toContain('var __seekMode = "strict-boundary";');
+      expect(html).toContain("var __seekStep = 0.01;");
+      expect(html).toContain("var __seekOffsetFraction = 0.25;");
+    } finally {
+      server.close();
+      rmSync(projectDir, { recursive: true, force: true });
+    }
+  });
+});

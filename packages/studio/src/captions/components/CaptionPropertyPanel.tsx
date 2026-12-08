@@ -4,7 +4,14 @@ import { useCaptionStore } from "../store";
 import type { CaptionStyle } from "../types";
 import { CaptionAnimationPanel } from "./CaptionAnimationPanel";
 import { Section, Row, NumberField } from "./shared";
-import { findCaptionWord, frameWordTransform } from "./CaptionOverlayUtils";
+import {
+  findCaptionWord,
+  frameWordTransform,
+  getOrCreateWrapper,
+  getWordEl,
+  readGsapTransform,
+  writeTransform,
+} from "./CaptionOverlayUtils";
 
 /** True when the given style key differs across the selected segments. */
 function isMixedValue(
@@ -95,94 +102,24 @@ export const CaptionPropertyPanel = memo(function CaptionPropertyPanel({
         }
         return;
       }
-      let doc: Document | null = null;
-      try {
-        doc = iframe.contentDocument;
-      } catch {
+      const win = iframe.contentWindow;
+      if (!win) return;
+      const { x, y, scaleX, rotation } = updates;
+      if (x === undefined && y === undefined && scaleX === undefined && rotation === undefined)
         return;
-      }
-      if (!doc) return;
-
-      const groupEls = doc.querySelectorAll<HTMLElement>(".caption-group");
-
-      // Build list of word elements to update
-      const targetEls: HTMLElement[] = [];
       for (const segId of selectedSegmentIds) {
-        for (let gi = 0; gi < model.groupOrder.length; gi++) {
-          const group = model.groups.get(model.groupOrder[gi]);
-          if (!group) continue;
-          const wi = group.segmentIds.indexOf(segId);
-          if (wi < 0) continue;
-          const groupEl = groupEls[gi];
-          if (!groupEl) continue;
-          // Resolve word span, handling wrappers
-          const children = groupEl.children;
-          let idx = 0;
-          for (const child of children) {
-            const c = child as HTMLElement;
-            if (c.dataset.captionWrapper === "true") {
-              const inner = c.querySelector<HTMLElement>(":scope > span");
-              if (inner && idx === wi) {
-                targetEls.push(inner);
-                break;
-              }
-            } else if (c.tagName === "SPAN") {
-              if (idx === wi) {
-                targetEls.push(c);
-                break;
-              }
-            }
-            idx++;
-          }
-          break;
-        }
-      }
-
-      // Apply transform updates via gsap.set on the WRAPPER (not the word span)
-      const hasTransform =
-        updates.x !== undefined ||
-        updates.y !== undefined ||
-        updates.scaleX !== undefined ||
-        updates.scaleY !== undefined ||
-        updates.rotation !== undefined;
-
-      if (hasTransform) {
-        try {
-          const iframeGsap = (
-            iframeRef.current?.contentWindow as unknown as {
-              gsap?: {
-                set: (el: HTMLElement, props: Record<string, unknown>) => void;
-                getProperty: (el: HTMLElement, prop: string) => number;
-              };
-            }
-          )?.gsap;
-          if (iframeGsap) {
-            for (const el of targetEls) {
-              // Get or create wrapper
-              let wrapper = el.parentElement;
-              if (!wrapper || wrapper.dataset.captionWrapper !== "true") {
-                wrapper = doc.createElement("span") as HTMLElement;
-                wrapper.style.display = "inline-block";
-                wrapper.dataset.captionWrapper = "true";
-                el.parentNode?.insertBefore(wrapper, el);
-                wrapper.appendChild(el);
-              }
-              // Read current wrapper state and merge with updates
-              const curX = iframeGsap.getProperty(wrapper, "x") || 0;
-              const curY = iframeGsap.getProperty(wrapper, "y") || 0;
-              const curScale = iframeGsap.getProperty(wrapper, "scale") || 1;
-              const curRotation = iframeGsap.getProperty(wrapper, "rotation") || 0;
-              iframeGsap.set(wrapper, {
-                x: updates.x ?? curX,
-                y: updates.y ?? curY,
-                scale: updates.scaleX ?? curScale,
-                rotation: updates.rotation ?? curRotation,
-              });
-            }
-          }
-        } catch {
-          /* cross-origin */
-        }
+        const word = findCaptionWord(model, segId);
+        const el = word && getWordEl(iframe, word.group, word.word);
+        if (!el) continue;
+        const now = readGsapTransform(getOrCreateWrapper(el), win);
+        writeTransform(
+          el,
+          win,
+          x ?? now.x,
+          y ?? now.y,
+          scaleX ?? now.scale,
+          rotation ?? now.rotation,
+        );
       }
     },
     [iframeRef, model, selectedSegmentIds],

@@ -1,5 +1,7 @@
 import { ChildProcess } from "node:child_process";
 import {
+  absorbBrowserPipeErrors,
+  answerPageDialogs,
   inAgentSandbox,
   isOneProcessOverPipe,
   launchWithChromeSandboxFallback,
@@ -176,15 +178,20 @@ async function launchOwnedBrowser(
   const abort = new AbortController();
   const signal = options.signal ? AbortSignal.any([options.signal, abort.signal]) : abort.signal;
   const launch = untilLaunchOrAbort(
-    puppeteer.launch({
-      ...options,
-      args: withHyperframesBrowserMarker(options.args),
-      env: buildChromeLaunchEnv(options.env),
-      pipe: true,
-      signal,
-      handleSIGINT: false,
-      handleSIGTERM: false,
-    }),
+    puppeteer
+      .launch({
+        ...options,
+        args: withHyperframesBrowserMarker(options.args),
+        env: buildChromeLaunchEnv(options.env),
+        pipe: true,
+        signal,
+        handleSIGINT: false,
+        handleSIGTERM: false,
+      })
+      .then((launched) => {
+        absorbBrowserPipeErrors(launched);
+        return launched;
+      }),
     signal,
   );
   const limit = options.timeout ?? LAUNCH_TIMEOUT_MS;
@@ -207,7 +214,11 @@ async function launchOwnedBrowser(
     gracefulClose.set(browser, browser.close.bind(browser));
     browser.close = () => closeManagedBrowser(browser);
     const newPage = browser.newPage;
-    browser.newPage = async (...args) => closeOnRendererCrash(await newPage.apply(browser, args));
+    browser.newPage = async (...args) => {
+      const page = closeOnRendererCrash(await newPage.apply(browser, args));
+      answerPageDialogs(page);
+      return page;
+    };
     child.once("exit", () => {
       void watchdog?.release(true);
       browsers.delete(browser);

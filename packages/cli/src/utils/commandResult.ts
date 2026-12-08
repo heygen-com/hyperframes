@@ -12,7 +12,7 @@ let pendingResult: CommandResult = SUCCESS_RESULT;
 let rootExitRequester: ((exitCode: number) => void) | undefined;
 let rootExitCodeSanitizer: (() => void) | undefined;
 
-export const USAGE_EXIT_CODE = 2;
+const USAGE_EXIT_CODE = 2;
 
 export class CliUsageError extends Error {
   readonly result: CommandResult;
@@ -183,4 +183,25 @@ function isUnrefableTimer(
 export function scheduleCliExit(exitCode = 0): void {
   const timer = setTimeout(() => requestCliExit(exitCode), 100);
   if (isUnrefableTimer(timer)) timer.unref();
+}
+
+export function isCittyError(error: unknown, code: string): boolean {
+  return (
+    error instanceof Error &&
+    error.name === "CLIError" &&
+    (error as { code?: unknown }).code === code
+  );
+}
+
+const CITTY_USAGE_CODES = new Set(["EARG", "E_UNKNOWN_COMMAND", "E_NO_COMMAND"]);
+
+export function isCittyUsageError(error: unknown): boolean {
+  return [...CITTY_USAGE_CODES].some((code) => isCittyError(error, code));
+}
+
+export function commandResultForError(error: unknown): CommandResult {
+  if (error instanceof CliResultSignal) return error.result;
+  if (error instanceof CliUsageError || error instanceof CliRuntimeError) return error.result;
+  if (isCittyUsageError(error)) return { exitCode: USAGE_EXIT_CODE, kind: "usage_error" };
+  return { exitCode: 1, kind: "runtime_error" };
 }

@@ -1,13 +1,13 @@
 import { memo, type CSSProperties, type RefObject } from "react";
 import type { TimelineElement } from "../store/playerStore";
 import type { ThumbnailPriority } from "../lib/thumbnailScheduler";
-import { TimelineClip, clipZoomKey } from "./TimelineClip";
+import { TimelineClip, clipWidthPx, clipZoomKey } from "./TimelineClip";
 import { createClipGestureHandlers, type ClipGestureDeps } from "./timelineClipGestureHandlers";
 import { renderClipChildren } from "./timelineClipChildren";
 import type { TimelineEditCapabilities } from "./timelineEditCapabilities";
 import type { TrackVisualStyle } from "./timelineIcons";
 import { CLIP_Y } from "./timelineLayout";
-import type { TimelineTheme } from "./timelineTheme";
+import { clipWidthLadder, type TimelineTheme } from "./timelineTheme";
 import type { TimelineProps } from "./TimelineTypes";
 
 /** The lane's callbacks as of its last render, read when a clip is pressed rather than drawn. */
@@ -118,10 +118,14 @@ export const TimelineLaneClip = memo(function TimelineLaneClip({
         if (isComposition) actions.current.onDrillDown?.(el);
       }}
     >
-      {renderClipChildren(previewElement, clipStyle, renderClipContent, renderClipOverlay, {
-        priority,
-        rich,
-      })}
+      {renderClipChildren(
+        previewElement,
+        clipStyle,
+        renderClipContent,
+        renderClipOverlay,
+        { priority, rich },
+        clipWidthLadder(clipWidthPx(previewElement, pps)) === "bare",
+      )}
     </TimelineClip>
   );
 }, sameClip);

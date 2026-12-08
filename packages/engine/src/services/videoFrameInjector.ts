@@ -382,8 +382,71 @@ export async function measureVideoShownBoxRanges(
   videoIds: readonly string[],
   times: readonly number[],
 ): Promise<Map<string, ShownBoxRange>> {
-  if (videoIds.length === 0 || times.length === 0) return new Map();
-  const boxes = await page.evaluate(
+  const seen = await seekAndMeasureVideoBoxes(page, videoIds, times);
+  if (seen.everyFullSize) return new Map();
+  const fullSize = new Set(seen.fullSize);
+  return new Map(
+    seen.boxes
+      .filter(([id, box]) => !fullSize.has(id) && box.largest.width > 0 && box.largest.height > 0)
+      .map(([id, box]) => [id, { largest: box.largest, smallest: box.smallest ?? box.largest }]),
+  );
+}
+
+/** What one pass over some of a render's frames saw; `mergeVideoShownBoxParts` joins the passes. */
+export interface ShownBoxPart {
+  /** Each video's largest laid-out box over these frames, zero when it was never laid out. */
+  largest: [string, ShownBox][];
+  /** Videos that keep their full size. */
+  fullSize: string[];
+  /** A canvas could sample any video (or the page cannot be seeked), so every video keeps full size. */
+  everyFullSize: boolean;
+}
+
+/** As `measureVideoShownBoxes` for a share of the frames, so several pages can split one pass. */
+export async function measureVideoShownBoxPart(
+  page: Page,
+  videoIds: readonly string[],
+  times: readonly number[],
+): Promise<ShownBoxPart> {
+  const seen = await seekAndMeasureVideoBoxes(page, videoIds, times);
+  return {
+    largest: seen.boxes.map(([id, box]) => [id, box.largest]),
+    fullSize: seen.fullSize,
+    everyFullSize: seen.everyFullSize,
+  };
+}
+
+/** The boxes one pass over all the parts' frames would have measured. */
+export function mergeVideoShownBoxParts(parts: readonly ShownBoxPart[]): Map<string, ShownBox> {
+  const merged = new Map<string, ShownBox>();
+  if (parts.some((part) => part.everyFullSize)) return merged;
+  const fullSize = new Set(parts.flatMap((part) => part.fullSize));
+  for (const [id, box] of parts.flatMap((part) => part.largest)) {
+    if (fullSize.has(id)) continue;
+    const largest = merged.get(id) ?? { width: 0, height: 0 };
+    largest.width = Math.max(largest.width, box.width);
+    largest.height = Math.max(largest.height, box.height);
+    merged.set(id, largest);
+  }
+  for (const [id, box] of merged) if (box.width <= 0 || box.height <= 0) merged.delete(id);
+  return merged;
+}
+
+interface SeenVideoBoxes {
+  boxes: [string, { largest: ShownBox; smallest: ShownBox | null }][];
+  fullSize: string[];
+  everyFullSize: boolean;
+}
+
+async function seekAndMeasureVideoBoxes(
+  page: Page,
+  videoIds: readonly string[],
+  times: readonly number[],
+): Promise<SeenVideoBoxes> {
+  if (videoIds.length === 0 || times.length === 0) {
+    return { boxes: [], fullSize: [], everyFullSize: false };
+  }
+  return page.evaluate(
     async (
       ids: string[],
       seekTimes: number[],
@@ -393,7 +456,8 @@ export async function measureVideoShownBoxRanges(
       groupTag: string,
     ) => {
       const hf = (window as Window & { __hf?: { seek?: (t: number) => void } }).__hf;
-      if (typeof hf?.seek !== "function") return [];
+      const everyFullSize = { boxes: [], fullSize: [], everyFullSize: true };
+      if (typeof hf?.seek !== "function") return everyFullSize;
       const waitForSeek = (window as Window & { __hfWaitForSeekCompletion?: () => Promise<void> })
         .__hfWaitForSeekCompletion;
       const largest = new Map<string, ShownBox>();
@@ -443,15 +507,19 @@ export async function measureVideoShownBoxRanges(
         hf.seek(t);
         await waitForSeek?.();
         // A canvas could sample any video, so every video keeps full size.
-        if (pageHasCanvas()) return [];
+        if (pageHasCanvas()) return everyFullSize;
         for (const id of ids) measure(id);
       }
-      return Array.from(largest)
-        .filter(([id, box]) => !fullSize.has(id) && box.width > 0 && box.height > 0)
-        .map(([id, box]): [string, { largest: ShownBox; smallest: ShownBox }] => [
-          id,
-          { largest: box, smallest: smallest.get(id) ?? box },
-        ]);
+      return {
+        boxes: Array.from(largest).map(
+          ([id, box]): [string, { largest: ShownBox; smallest: ShownBox | null }] => [
+            id,
+            { largest: box, smallest: smallest.get(id) ?? null },
+          ],
+        ),
+        fullSize: Array.from(fullSize),
+        everyFullSize: false,
+      };
     },
     [...videoIds],
     [...times],
@@ -460,7 +528,6 @@ export async function measureVideoShownBoxRanges(
     HF_COLOR_GROUP_ATTR,
     HF_COLOR_GROUP_TAG,
   );
-  return new Map(boxes);
 }
 
 /**

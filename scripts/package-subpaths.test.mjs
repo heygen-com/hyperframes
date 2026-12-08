@@ -1,8 +1,14 @@
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
   descriptorFromManifest,
   exportsFromDescriptor,
+  listPublicWorkspacePackageDirs,
+  readPackageSubpaths,
   sourceAliasEntries,
 } from "./package-subpaths.mjs";
 
@@ -64,8 +70,12 @@ describe("package subpath contracts", () => {
         },
       },
       published: {
-        ".": { import: "./dist/index.js", types: "./dist/index.d.ts" },
-        "./browser": { import: "./dist/browser.js", types: "./dist/browser.d.ts" },
+        ".": { import: "./dist/index.js", types: "./dist/index.d.ts", default: "./dist/index.js" },
+        "./browser": {
+          import: "./dist/browser.js",
+          types: "./dist/browser.d.ts",
+          default: "./dist/browser.js",
+        },
         "./package.json": "./package.json",
         "./prebuilt": {
           types: "./dist/prebuilt.d.ts",
@@ -95,6 +105,38 @@ describe("package subpath contracts", () => {
       }).localNodeRuntime,
       true,
     );
+  });
+
+  it("publishes ESM entries that require-condition resolvers (Jest, require.resolve) can find", () => {
+    const root = mkdtempSync(join(tmpdir(), "subpaths-"));
+    try {
+      const pkgDir = join(root, "node_modules/@hyperframes/example");
+      mkdirSync(join(pkgDir, "dist"), { recursive: true });
+      writeFileSync(join(pkgDir, "dist/index.js"), "export {};\n");
+      writeFileSync(
+        join(pkgDir, "package.json"),
+        JSON.stringify({
+          name: "@hyperframes/example",
+          type: "module",
+          exports: exportsFromDescriptor(descriptor).published,
+        }),
+      );
+      const resolveFromRoot = createRequire(join(root, "consumer.js")).resolve;
+      assert.equal(resolveFromRoot("@hyperframes/example"), join(pkgDir, "dist/index.js"));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("gives every published ESM-only entry of every package a default condition", () => {
+    const missing = listPublicWorkspacePackageDirs().flatMap((dir) => {
+      const descriptor = readPackageSubpaths(dir);
+      return Object.entries(exportsFromDescriptor(descriptor).published)
+        .filter(([, target]) => typeof target === "object" && target.import && !target.require)
+        .filter(([, target]) => target.default !== target.import)
+        .map(([key]) => `${descriptor.package}${key.slice(1)}`);
+    });
+    assert.deepEqual(missing, []);
   });
 
   it("round-trips an existing dual manifest into a descriptor", () => {

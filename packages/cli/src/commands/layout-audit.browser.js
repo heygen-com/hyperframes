@@ -446,14 +446,15 @@
   }
 
   const MASK_PAINT_ALPHA = 0.35;
+  // Every colour function a computed style or gradient can hold; colorAlpha reads its alpha.
+  const COLOR_FN = "(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\\([^()]*\\)";
   let colorProbe;
 
   function colorAlphaOf(color) {
     colorProbe = colorProbe || document.createElement("canvas").getContext("2d");
     colorProbe.fillStyle = "#000";
     colorProbe.fillStyle = color;
-    const match = /rgba?\([^)]*,\s*([\d.]+)\)$/.exec(colorProbe.fillStyle);
-    return match ? Number.parseFloat(match[1]) : 1;
+    return colorAlpha(colorProbe.fillStyle);
   }
 
   // Gradient stops as [offset 0-1, alpha]; missing offsets are spread evenly, as the browser does.
@@ -610,11 +611,7 @@
 
   function hasPaint(style) {
     const backgroundColor = style.backgroundColor || "";
-    const hasBackground =
-      backgroundColor !== "" &&
-      backgroundColor !== "transparent" &&
-      !backgroundColor.endsWith(", 0)") &&
-      backgroundColor !== "rgba(0, 0, 0, 0)";
+    const hasBackground = !isTransparentColor(backgroundColor);
     const hasImage = style.backgroundImage && style.backgroundImage !== "none";
     const hasBorder =
       parsePx(style.borderTopWidth) +
@@ -935,27 +932,30 @@
     return false;
   }
 
+  // Read the alpha, never the text: an opaque colour whose last channel is 0 also ends in ", 0)".
   function isTransparentColor(color) {
-    return (
-      !color || color === "transparent" || color === "rgba(0, 0, 0, 0)" || color.endsWith(", 0)")
-    );
+    return !color || colorAlpha(color) === 0;
   }
 
-  function alphaFromParts(parts, index) {
-    if (parts.length <= index) return 1;
-    const raw = parts[index].trim();
-    return raw.endsWith("%") ? parsePx(raw) / 100 : parsePx(raw);
+  function alphaValue(raw) {
+    const value = raw.trim();
+    if (/^none$/i.test(value)) return 0;
+    const alpha = Number.parseFloat(value) / (value.endsWith("%") ? 100 : 1);
+    return Number.isFinite(alpha) ? alpha : 1;
   }
 
-  // Alpha of a CSS colour; 1 when no alpha component is present. Handles both
-  // legacy `rgba(r, g, b, a)` and modern `rgb(r g b / a)` syntaxes.
+  // Chromium retains these colour spaces in computed styles instead of converting them to RGB.
+  // Their alpha follows a slash; legacy rgba still puts it in the fourth comma-separated slot.
   function colorAlpha(color) {
-    const match = (color || "").match(/rgba?\(([^)]+)\)/);
-    if (!match) return 1;
-    const body = match[1];
-    return body.includes(",")
-      ? alphaFromParts(body.split(","), 3)
-      : alphaFromParts(body.split("/"), 1);
+    const value = (color || "").trim();
+    if (/^transparent$/i.test(value)) return 0;
+    const fn = new RegExp(COLOR_FN, "i").exec(value)?.[0];
+    if (!fn) return 1;
+    const open = fn.indexOf("(");
+    const [name, body] = [fn.slice(0, open), fn.slice(open + 1, -1)];
+    if (body.includes("/")) return alphaValue(body.slice(body.lastIndexOf("/") + 1));
+    const parts = body.split(",");
+    return parts.length === 4 && /^(rgb|hsl)a?$/i.test(name) ? alphaValue(parts[3]) : 1;
   }
 
   // A text block competes for space only when it is solid: watermark-style text
@@ -1161,7 +1161,9 @@
   function gradientStopCoverage(layer, backgroundSize) {
     if (!/radial-gradient/i.test(layer) || namesAColor(withoutScoredColors(layer))) return 1;
     const stops = [
-      ...layer.matchAll(/(#[0-9a-fA-F]{3,8}|rgba?\([^)]+\)|transparent)\s+([\d.]+)(px|%)/gi),
+      ...layer.matchAll(
+        new RegExp(`(#[0-9a-fA-F]{3,8}|${COLOR_FN}|transparent)\\s+([\\d.]+)(px|%)`, "gi"),
+      ),
     ];
     const tile = pxTile(backgroundSize);
     const reach = tile ? leadingOpaqueRadius(stops, tile) : null;
@@ -1227,13 +1229,15 @@
   }
 
   function gradientMaxAlpha(backgroundImage) {
-    // Any colour we cannot score (oklch/lab/named-colour fns/...) counts as opaque so real panels keep flagging.
+    // Any colour we cannot score (a named colour, an unknown function) counts as opaque so real panels keep flagging.
     const known = backgroundImage
       .replace(/(?:repeating-)?(?:linear|radial|conic)-gradient\(/gi, "(")
-      .replace(/rgba?\([^)]*\)/gi, "");
+      .replace(new RegExp(COLOR_FN, "gi"), "");
     if (/[a-z][a-z-]+\(/i.test(known)) return 1;
     if (namesAColor(known)) return 1;
-    const colors = backgroundImage.match(/rgba?\([^)]*\)|#[0-9a-fA-F]{3,8}\b|\btransparent\b/g);
+    const colors = backgroundImage.match(
+      new RegExp(`${COLOR_FN}|#[0-9a-fA-F]{3,8}\\b|\\btransparent\\b`, "gi"),
+    );
     if (!colors) return 1;
     let max = 0;
     for (const color of colors) {
@@ -1256,7 +1260,7 @@
   }
 
   function withoutScoredColors(layer) {
-    return layer.replace(/rgba?\([^)]*\)|#[0-9a-fA-F]{3,8}\b/g, " ");
+    return layer.replace(new RegExp(`${COLOR_FN}|#[0-9a-fA-F]{3,8}\\b`, "gi"), " ");
   }
 
   function namesAColor(known) {
@@ -1655,18 +1659,108 @@
     return !!allowed && !allowed.contains(element);
   }
 
+  // A hit test costs time in proportion to what is on screen, and most probes land where nothing
+  // could cover the text. Each audit files the elements `isOpaqueOccluder` could accept under the
+  // viewport cells their hittable box touches, so `occluderAt` skips the hit test everywhere else.
+  const HIT_CELL = 64;
+  let hitIndex = null;
+  const EMPTY_BOX = { left: 0, top: 0, right: -1, bottom: -1 };
+
+  // Null when the box can be hit outside its rect in ways not cheap to bound: shadow content,
+  // generated boxes and list markers, and SVG strokes past an overflow:visible root. A closed shadow
+  // root on a plain element is invisible to page script, so its host stays bounded by its own box.
+  function hitBounds(element, range) {
+    const style = getComputedStyle(element);
+    if (element.getClientRects().length === 0 && style.display !== "contents") return EMPTY_BOX;
+    if (!RASTER_TAGS.has(element.tagName) && !hasOpaqueBackground(style)) return EMPTY_BOX;
+    if (element.shadowRoot || element.localName.includes("-") || style.display === "list-item")
+      return null;
+    if (["::before", "::after"].some((p) => getComputedStyle(element, p).content !== "none"))
+      return null;
+    if (element instanceof SVGElement) {
+      let svg = element;
+      while (svg.ownerSVGElement) svg = svg.ownerSVGElement;
+      return getComputedStyle(svg).overflow === "visible"
+        ? null
+        : toRect(svg.getBoundingClientRect());
+    }
+    const box = toRect(element.getBoundingClientRect());
+    for (const node of directTextNodes(element)) {
+      range.selectNodeContents(node);
+      const text = range.getBoundingClientRect();
+      if (text.width === 0 && text.height === 0) continue;
+      box.left = Math.min(box.left, text.left);
+      box.top = Math.min(box.top, text.top);
+      box.right = Math.max(box.right, text.right);
+      box.bottom = Math.max(box.bottom, text.bottom);
+    }
+    return box;
+  }
+  // Every element in the document, not just the composition root: overlays on <body> occlude too.
+  function buildHitIndex() {
+    const cols = Math.ceil(window.innerWidth / HIT_CELL);
+    const rows = Math.ceil(window.innerHeight / HIT_CELL);
+    const cells = Array.from({ length: cols * rows }, () => []);
+    const unbounded = [];
+    const range = document.createRange();
+    for (const element of document.querySelectorAll("*")) {
+      const box = hitBounds(element, range);
+      if (!box) {
+        unbounded.push(element);
+        continue;
+      }
+      if (box === EMPTY_BOX) continue;
+      // One pixel of slack for subpixel edges.
+      const entry = {
+        element,
+        left: box.left - 1,
+        top: box.top - 1,
+        right: box.right + 1,
+        bottom: box.bottom + 1,
+      };
+      const lastCol = Math.min(cols - 1, Math.floor(entry.right / HIT_CELL));
+      const lastRow = Math.min(rows - 1, Math.floor(entry.bottom / HIT_CELL));
+      for (let row = Math.max(0, Math.floor(entry.top / HIT_CELL)); row <= lastRow; row++) {
+        for (let col = Math.max(0, Math.floor(entry.left / HIT_CELL)); col <= lastCol; col++) {
+          cells[row * cols + col].push(entry);
+        }
+      }
+    }
+    return { cols, rows, cells, unbounded };
+  }
+
+  function mayHitForeign(element, x, y) {
+    if (!hitIndex) return true;
+    const { cols, rows, cells, unbounded } = hitIndex;
+    const col = Math.floor(x / HIT_CELL);
+    const row = Math.floor(y / HIT_CELL);
+    if (col < 0 || row < 0 || col >= cols || row >= rows) return true;
+    if (unbounded.some((other) => isForeignElement(element, other))) return true;
+    return cells[row * cols + col].some(
+      (entry) =>
+        x >= entry.left &&
+        x <= entry.right &&
+        y >= entry.top &&
+        y <= entry.bottom &&
+        isForeignElement(element, entry.element),
+    );
+  }
+
   // The opaque element painted over (x, y), or null when the topmost element
   // there is related to the text, non-opaque, sharing a 3D context with it, or
   // part of a transient crossfade overlap.
   // fallow-ignore-next-line complexity
   function occluderAt(element, x, y, seenMattes) {
+    if (!mayHitForeign(element, x, y)) return null;
+    // The text, its ancestors, and its descendants end the stack walk before any foreign layer can count.
+    const topHit = document.elementFromPoint?.(x, y);
+    if (topHit && !isForeignElement(element, topHit)) return null;
+
     // Walk the paint-ordered stack: a transparent layer on top must not mask an opaque one below it.
     const stack =
       typeof document.elementsFromPoint === "function"
         ? document.elementsFromPoint(x, y)
-        : typeof document.elementFromPoint === "function"
-          ? [document.elementFromPoint(x, y)].filter(Boolean)
-          : [];
+        : [topHit];
     for (const hit of stack) {
       if (!isForeignElement(element, hit)) return null;
       // Pair-specific exemptions excuse this hit only; keep walking for deeper occluders.
@@ -2318,6 +2412,13 @@
     return false;
   }
 
+  // A shadow layer draws the glyph shapes in its own colour, so a visible one
+  // keeps transparent-fill text legible.
+  function textShadowPaints(textShadow) {
+    if (!textShadow || textShadow === "none") return false;
+    return splitTopLevelCommas(textShadow).some((layer) => colorAlpha(layer) > 0.05);
+  }
+
   // Text whose glyphs paint with an effectively transparent fill renders
   // invisibly even though the element, its box, opacity and color all read as
   // present — so geometry/occlusion/contrast audits miss it (contrast reads
@@ -2345,6 +2446,7 @@
       colorAlpha(cs.webkitTextStrokeColor) > 0.05
     )
       return null;
+    if (textShadowPaints(cs.textShadow)) return null;
     const clip = cs.webkitBackgroundClip || cs.backgroundClip || "";
     if (/text/i.test(clip)) {
       const bgImage = cs.backgroundImage || "none";
@@ -2419,7 +2521,8 @@
 
   // A gradient reads as content when any stop is solid; all-translucent stops are glows/vignettes.
   function gradientHasOpaqueStop(image) {
-    const colors = image.match(/rgba?\([^)]+\)|#[0-9a-f]{3,8}|\btransparent\b/gi) || [];
+    const colors =
+      image.match(new RegExp(`${COLOR_FN}|#[0-9a-f]{3,8}|\\btransparent\\b`, "gi")) || [];
     return colors.some((color) => !/^transparent$/i.test(color) && colorAlpha(color) >= 0.6);
   }
 
@@ -3041,6 +3144,7 @@
 
     const restoreHits = restoreHitTesting(root);
     try {
+      hitIndex = buildHitIndex();
       for (const element of elements) {
         if (!hasOwnTextCandidate(element)) continue;
         const clipped = clippedTextIssue(element, time, tolerance);
@@ -3059,6 +3163,7 @@
       const covered = canvasCoveredIssue(root, rootRect, elements, time);
       if (covered) issues.push(covered);
     } finally {
+      hitIndex = null;
       restoreHits();
     }
     markLostSiblingWords(matteResults);
@@ -3153,6 +3258,24 @@
     return current;
   }
 
+  // Nested elements readingBlock reads as lines of their own keep their words out of this line's.
+  function readingBlockText(block, root) {
+    const nodes = Array.from(block.childNodes);
+    const ownLine = (node) =>
+      node.nodeType === 1 && node.tagName !== "BR" && readingBlock(node, root) === node;
+    if (!nodes.some(ownLine)) return textContentFor(block, false);
+    return nodes
+      .map((node) => {
+        if (node.nodeType === 3) return node.textContent || "";
+        return node.nodeType !== 1 || node.tagName === "BR" || ownLine(node)
+          ? " "
+          : textContentFor(node, false);
+      })
+      .join("")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
   function scaleProperty(style) {
     const parts = (style.scale || "none")
       .split(/\s+/)
@@ -3215,17 +3338,19 @@
         restoreHits();
       }
     }
+    const blockTexts = new Map();
     return candidates
       .filter((candidate) => !clippedAway.has(candidate.element))
       .map(({ element, rect }) => {
         const block = readingBlock(element, root);
+        if (!blockTexts.has(block)) blockTexts.set(block, readingBlockText(block, root));
         return {
           key: craftKey(element),
           block: craftKey(block),
           ...craftAnchor(element),
           blockSelector: craftAnchor(block).selector,
           text: textContentFor(element, true),
-          blockText: textContentFor(block, false),
+          blockText: blockTexts.get(block),
           opacity: round(opacityChain(element)),
           fontPx: round(renderedFontPx(element, getComputedStyle(element))),
           rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
@@ -3234,24 +3359,29 @@
       });
   }
 
-  function isPaintedBox(element, rootRect) {
+  function boxOpacity(element, rootRect) {
     if (typeof element.checkVisibility === "function" && !element.checkVisibility(PAINT_OPTIONS)) {
-      return false;
+      return 0;
     }
     const style = getComputedStyle(element);
-    if (style.display === "none" || style.visibility === "hidden") return false;
-    if (opacityChain(element) < CRAFT_PAINTED_OPACITY) return false;
+    if (style.display === "none" || style.visibility === "hidden") return 0;
     const rect = element.getBoundingClientRect();
-    return rect.width >= 4 && rect.height >= 4 && intersectsRect(rect, rootRect);
+    if (rect.width < 4 || rect.height < 4 || !intersectsRect(rect, rootRect)) return 0;
+    return opacityChain(element);
   }
 
-  function paintsContent(root, rootRect, parts) {
-    if (parts.some((part) => part.opacity >= CRAFT_PAINTED_OPACITY)) return true;
+  function isPaintedBox(element, rootRect) {
+    return boxOpacity(element, rootRect) >= CRAFT_PAINTED_OPACITY;
+  }
+
+  // Opacity of the most opaque text or media on screen; content paints from CRAFT_PAINTED_OPACITY up.
+  function contentPresence(root, rootRect, parts) {
+    let presence = Math.max(0, ...parts.map((part) => part.opacity));
     for (const element of Array.from(root.querySelectorAll("img, video, canvas, svg"))) {
       if (element.parentElement?.closest("svg")) continue;
-      if (isPaintedBox(element, rootRect)) return true;
+      presence = Math.max(presence, boxOpacity(element, rootRect));
     }
-    return false;
+    return presence;
   }
 
   window.__hyperframesCraftSample = function collectCraftSample(options) {
@@ -3266,10 +3396,12 @@
       element.hasAttribute("data-hold"),
     );
     const shared = window.__hyperframesMotionSignature;
+    const presence = contentPresence(root, rootRect, parts);
     return {
       parts,
       held: holds.some((element) => isPaintedBox(element, rootRect)),
-      painted: paintsContent(root, rootRect, parts),
+      painted: presence >= CRAFT_PAINTED_OPACITY,
+      presence,
       coveredBy: cover ? cover.selector : null,
       signature: shared
         ? shared.compositionSignature(shared.compositionRoot(), { quantize: true })
@@ -3288,7 +3420,7 @@
         media.tagName.toUpperCase() === "AUDIO" || declared === null || declared === "true";
       if (audible) soundSources += 1;
     }
-    return { soundSources };
+    return { soundSources, blankAllowed: !!document.querySelector("[data-layout-allow-blank]") };
   };
 
   // The frozen-sweep fingerprint (window.__hyperframesLayoutGeometry, #U10 in

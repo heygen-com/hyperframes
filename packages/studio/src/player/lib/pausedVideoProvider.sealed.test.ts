@@ -50,12 +50,19 @@ it("a sealed frame's runtime decodes paused frames through Studio, which reads o
   const source = `${location.origin}/api/projects/p1/preview/~${TOKEN}/assets/a.mp4?hf-proxy=h264&other=1`;
   const video = document.createElement("video");
   const frames = await provider.decode(
-    [{ video, source, time: 0.5 }],
+    [{ video, source, time: 0.5, seekMode: "drag", maxWidth: 1024 }],
     new AbortController().signal,
   );
 
   expect(decoder.decode).toHaveBeenCalledWith(
-    [{ source: "/api/projects/p1/preview/assets/a.mp4?hf-proxy=h264", time: 0.5 }],
+    [
+      {
+        source: "/api/projects/p1/preview/assets/a.mp4?hf-proxy=h264",
+        time: 0.5,
+        seekMode: "drag",
+        maxWidth: 1024,
+      },
+    ],
     expect.any(AbortSignal),
   );
   expect(frames).toMatchObject([{ timestamp: 0.5, duration: 1 / 30, width: 4, height: 2 }]);

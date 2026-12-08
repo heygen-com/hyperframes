@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { copyFileSync, readdirSync, renameSync } from "node:fs";
+import { closeSync, copyFileSync, lstatSync, openSync, readdirSync, renameSync } from "node:fs";
 import { copyFile, rename } from "node:fs/promises";
+import { setTimeout as wait } from "node:timers/promises";
 import { removeScratch } from "./removeScratch.js";
 
 // Windows reports EPERM/EACCES/EBUSY while antivirus or a just-exited process holds the file (clears in ms; ~1.3 s of
@@ -53,7 +54,12 @@ function nextStep(
   platform: NodeJS.Platform,
   to: string,
 ) {
-  if (!isWindowsHold(error, platform) || isFilledFolder(to)) return "throw";
+  if (
+    !isWindowsHold(error, platform) ||
+    isFilledFolder(to) ||
+    isFileItsPermissionListForbidsWriting(to)
+  )
+    return "throw";
   if (attempt < BACKOFF_MS.length) return "wait";
   return options.copyFallback ? "copy" : "throw";
 }
@@ -61,6 +67,21 @@ function nextStep(
 function isFilledFolder(path: string): boolean {
   try {
     return readdirSync(path).length > 0;
+  } catch {
+    return false;
+  }
+}
+
+function isFileItsPermissionListForbidsWriting(path: string): boolean {
+  try {
+    closeSync(openSync(path, "r+", 0o600));
+    return false;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "EPERM" && code !== "EACCES") return false;
+  }
+  try {
+    return lstatSync(path).isFile();
   } catch {
     return false;
   }
@@ -101,6 +122,25 @@ export function renameWithRetry(
       }
       removeScratch(from);
       return;
+    }
+  }
+}
+
+export async function publishUnlessCancelled(
+  from: string,
+  to: string,
+  options: { signal?: AbortSignal; platform?: NodeJS.Platform; rename?: typeof renameSync } = {},
+): Promise<void> {
+  const doRename = options.rename ?? renameSync;
+  const platform = options.platform ?? process.platform;
+  for (let attempt = 0; ; attempt++) {
+    options.signal?.throwIfAborted();
+    try {
+      doRename(from, to);
+      return;
+    } catch (error) {
+      if (nextStep(error, attempt, {}, platform, to) !== "wait") throw error;
+      await wait(BACKOFF_MS[attempt], undefined, { signal: options.signal }).catch(() => {});
     }
   }
 }

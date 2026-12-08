@@ -23,6 +23,7 @@ vi.mock("./browserManager.js", async (importOriginal) => ({
         newPage: async () => ({
           mainFrame: () => ({}),
           on: () => {},
+          off: () => {},
           goto: async () => null,
           createCDPSession: async () => ({ on: () => {}, send: async () => ({}) }),
           evaluateOnNewDocument: async () => {},

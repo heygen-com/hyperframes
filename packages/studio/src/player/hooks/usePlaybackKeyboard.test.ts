@@ -1,5 +1,4 @@
 // @vitest-environment happy-dom
-// fallow-ignore-file code-duplication
 
 import React, { act, useEffect } from "react";
 import { createRoot } from "react-dom/client";
@@ -16,7 +15,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 afterEach(() => {
   setStudioKeys(null);
   document.body.innerHTML = "";
-  usePlayerStore.getState().reset();
+  usePlayerStore.setState(usePlayerStore.getInitialState());
   useLinkedClipPreferences.getState().setCompositionFps(30);
 });
 

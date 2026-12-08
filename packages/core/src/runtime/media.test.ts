@@ -1,4 +1,4 @@
-// fallow-ignore-file code-duplication
+import { setRuntimeVolume } from "./runtimeVolume";
 import { describe, it, expect, vi, afterEach, onTestFinished } from "vitest";
 import { mediaElementTime } from "./mediaClock";
 import {
@@ -92,6 +92,12 @@ describe("readElementPlaybackStart fallback", () => {
     el.setAttribute("data-media-start", media);
     expect(readElementPlaybackStart(el)).toBe(expected);
   });
+});
+
+// Seeks and starts in any test feed module-wide state the next test reads, in whatever order tests run.
+afterEach(() => {
+  resetSeekDispatchState();
+  resetVideoStartLatency();
 });
 
 describe("refreshRuntimeMediaCache", () => {
@@ -265,6 +271,7 @@ describe("resolveRuntimeMediaClipDuration", () => {
     expect(
       resolveRuntimeMediaClipDuration({
         isVideo: true,
+        loops: false,
         sourceDuration: 1,
         hostRemaining: 8,
         explicitDuration: 5,
@@ -278,6 +285,7 @@ describe("resolveRuntimeMediaClipDuration", () => {
     expect(
       resolveRuntimeMediaClipDuration({
         isVideo: true,
+        loops: true,
         sourceDuration: 1,
         hostRemaining: null,
         explicitDuration: 10,
@@ -285,10 +293,37 @@ describe("resolveRuntimeMediaClipDuration", () => {
     ).toBe(10);
   });
 
+  // fails without the fix: a looped 4 s sound in an 18 s slot ended at 4 s, so preview paused it after one pass.
+  it("fills an explicit slot for looping audio, pass after pass, as the render does", () => {
+    expect(
+      resolveRuntimeMediaClipDuration({
+        isVideo: false,
+        loops: true,
+        sourceDuration: 4,
+        hostRemaining: null,
+        explicitDuration: 18,
+      }),
+    ).toBe(18);
+  });
+
+  it("keeps looping audio inside its host window and to one pass without a slot", () => {
+    const loopingAudio = (hostRemaining: number | null, explicitDuration: number | null) =>
+      resolveRuntimeMediaClipDuration({
+        isVideo: false,
+        loops: true,
+        sourceDuration: 4,
+        hostRemaining,
+        explicitDuration,
+      });
+    expect(loopingAudio(10, 18)).toBe(10);
+    expect(loopingAudio(null, null)).toBe(4);
+  });
+
   it("keeps audio bounded by its playable source", () => {
     expect(
       resolveRuntimeMediaClipDuration({
         isVideo: false,
+        loops: false,
         sourceDuration: 1,
         hostRemaining: 8,
         explicitDuration: 5,
@@ -300,6 +335,7 @@ describe("resolveRuntimeMediaClipDuration", () => {
     expect(
       resolveRuntimeMediaClipDuration({
         isVideo: true,
+        loops: false,
         sourceDuration: 1,
         hostRemaining: 8,
         explicitDuration: null,
@@ -311,6 +347,7 @@ describe("resolveRuntimeMediaClipDuration", () => {
     expect(
       resolveRuntimeMediaClipDuration({
         isVideo: true,
+        loops: false,
         sourceDuration: 1,
         hostRemaining: null,
         explicitDuration: null,
@@ -322,6 +359,7 @@ describe("resolveRuntimeMediaClipDuration", () => {
     expect(
       resolveRuntimeMediaClipDuration({
         isVideo: true,
+        loops: false,
         sourceDuration: 0,
         hostRemaining: 8,
         explicitDuration: null,
@@ -759,8 +797,6 @@ describe("syncRuntimeMedia", () => {
   });
 
   describe("video seek completion", () => {
-    afterEach(() => resetSeekDispatchState());
-
     function seekColdVideo(): RuntimeMediaClip {
       const clip = createMockClip({ start: 7.1, end: 18.24 });
       Object.defineProperty(clip.el, "seeking", { value: true, configurable: true });
@@ -1668,6 +1704,59 @@ describe("syncRuntimeMedia", () => {
     expect(onElementVolume.mock.calls.at(-1)).toEqual([clip.el, 0.4, 0.8, 1]);
   });
 
+  describe("a script's volume write on an element preview plays through Web Audio", () => {
+    const tick = (clip: RuntimeMediaClip, routed: boolean) =>
+      syncRuntimeMedia({
+        clips: [clip],
+        timeSeconds: 1,
+        playing: true,
+        playbackRate: 1,
+        isWebAudioRouted: () => routed,
+      });
+    const warnings = () => vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    // Fails without the fix: the routed element ignored the script's volume and nothing said so.
+    it("is named once on a routed element", () => {
+      const warn = warnings();
+      const clip = createMockClip({ start: 0, end: 10 });
+      clip.el.id = "music";
+      tick(clip, true);
+      for (const volume of [0.3, 0.6]) {
+        clip.el.volume = volume;
+        tick(clip, true);
+      }
+      expect(warn.mock.calls).toEqual([
+        [
+          "[hyperframes] a script changed the volume of #music; preview plays it through Web Audio and ignores that",
+        ],
+      ]);
+      warn.mockRestore();
+    });
+
+    it("stays silent when the runtime itself wrote the volume, as scrubbing and the volume control do", () => {
+      const warn = warnings();
+      const clip = createMockClip({ start: 0, end: 10 });
+      tick(clip, true);
+      for (const volume of [0.2, 0.9]) {
+        setRuntimeVolume(clip.el, volume);
+        tick(clip, true);
+      }
+      expect(warn).not.toHaveBeenCalled();
+      warn.mockRestore();
+    });
+
+    it("stays silent on an element that is not routed, which follows the script", () => {
+      const warn = warnings();
+      const clip = createMockClip({ start: 0, end: 10 });
+      tick(clip, false);
+      clip.el.volume = 0.3;
+      tick(clip, false);
+      expect(clip.el.volume).toBeCloseTo(0.3, 5);
+      expect(warn).not.toHaveBeenCalled();
+      warn.mockRestore();
+    });
+  });
+
   it("does not mistake routed upstream unity for an authored volume change", () => {
     const clip = createMockClip({ start: 0, end: 10, volume: 0.8 });
     clip.el.volume = 1;
@@ -2003,6 +2092,63 @@ describe("syncRuntimeMedia", () => {
     // At t=7, relTime = 7, wraps to 7 % 3 = 1
     syncRuntimeMedia({ clips: [clip], timeSeconds: 7, playing: false, playbackRate: 1 });
     expect(clip.el.currentTime).toBe(mediaElementTime(1));
+  });
+
+  // fails without the fix: the lap read as 4 s of drift, so the playing sound was seeked back to 0 just as it
+  // looped itself, and Safari then held it at 0 for seconds.
+  it("lets a playing looped sound wrap on its own instead of seeking it a lap back", () => {
+    const clip = createMockClip(
+      { start: 2, end: 20, mediaStart: 0, loop: true, sourceDuration: 4 },
+      "audio",
+    );
+    Object.defineProperty(clip.el, "readyState", { value: 4, writable: true });
+    Object.defineProperty(clip.el, "paused", { value: false, writable: true, configurable: true });
+    let elementTime = 0;
+    const seeks: number[] = [];
+    Object.defineProperty(clip.el, "currentTime", {
+      configurable: true,
+      get: () => elementTime,
+      set: (value: number) => {
+        seeks.push(value);
+        elementTime = value;
+      },
+    });
+    for (let time = 5; time < 5.99; time += 0.016) {
+      elementTime = time - 2;
+      syncRuntimeMedia({ clips: [clip], timeSeconds: time, playing: true, playbackRate: 1 });
+    }
+    seeks.length = 0;
+    elementTime = 3.99; // still at its end; the playhead has wrapped to 0.02
+    syncRuntimeMedia({ clips: [clip], timeSeconds: 6.02, playing: true, playbackRate: 1 });
+    expect(seeks).toEqual([]);
+  });
+
+  it("seeks a trimmed looped sound back to its trim-in when the element wraps to the file's start", () => {
+    const clip = createMockClip(
+      { start: 0, end: 20, mediaStart: 2, loop: true, sourceDuration: 4 },
+      "audio",
+    );
+    Object.defineProperty(clip.el, "readyState", { value: 4, writable: true });
+    Object.defineProperty(clip.el, "paused", { value: false, writable: true, configurable: true });
+    let elementTime = 0;
+    const seeks: number[] = [];
+    Object.defineProperty(clip.el, "currentTime", {
+      configurable: true,
+      get: () => elementTime,
+      set: (value: number) => {
+        seeks.push(value);
+        elementTime = value;
+      },
+    });
+    for (let time = 1; time < 1.99; time += 0.016) {
+      elementTime = time + 2;
+      syncRuntimeMedia({ clips: [clip], timeSeconds: time, playing: true, playbackRate: 1 });
+    }
+    seeks.length = 0;
+    elementTime = 0.02; // a native loop restarts at 0, inside the trimmed head
+    syncRuntimeMedia({ clips: [clip], timeSeconds: 2.02, playing: true, playbackRate: 1 });
+    expect(seeks).toHaveLength(1);
+    expect(seeks[0]).toBeCloseTo(2.02, 3);
   });
 
   it("wraps loop with mediaStart offset", () => {
@@ -2412,8 +2558,6 @@ describe("syncRuntimeMedia", () => {
     });
 
     describe("start latency", () => {
-      afterEach(() => resetVideoStartLatency());
-
       // Plays `clip` at `playAt`, then has its element `lag` s behind the playhead at `sampleAt`.
       const startWithLag = (
         clip: RuntimeMediaClip,

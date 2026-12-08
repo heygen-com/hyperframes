@@ -120,7 +120,12 @@ describe("studio telemetry events", () => {
   });
 
   it.each([0, 10])("trackStudioFeedback preserves NPS boundary %i and its scale", (rating) => {
-    trackStudioFeedback({ rating });
+    trackStudioFeedback({
+      reason: "render_complete",
+      question: "detractor",
+      answer_kind: "typed",
+      rating,
+    });
 
     expect(trackEvent).toHaveBeenCalledWith(
       "studio_feedback",

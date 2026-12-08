@@ -4,12 +4,11 @@
 // block of frames and every block but the first starts mid-film. Needs Chrome + ffmpeg: integration lane.
 // The blur render suites share these helpers.
 
-import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { decodePng, distributeFrames, getFfmpegBinary, resolveConfig } from "@hyperframes/engine";
+import { decodePng, distributeFrames, resolveConfig } from "@hyperframes/engine";
 import {
   compareTiles,
   trailMask,
@@ -25,10 +24,7 @@ import {
   RENDER_OUTSIDE_MAX_MAE,
 } from "../../../../../engine/src/services/__fixtures__/motionBlur/thresholds.js";
 import { createRenderJob, executeRenderJob } from "../../renderOrchestrator.js";
-
-const FFMPEG = getFfmpegBinary();
-const HAS_FFMPEG = spawnSync(FFMPEG, ["-version"], { encoding: "utf-8" }).status === 0;
-const ON_CI = Boolean(process.env.CI);
+import { FFMPEG, HAS_FFMPEG, NO_FFMPEG } from "../../../__test_utils__/ffmpeg.js";
 
 const FPS = 30;
 const WORKERS = 4;
@@ -210,7 +206,7 @@ export function defineBlurRenderSuite(
   title: string,
   fixtureNames: readonly string[],
 ): void {
-  suite.skipIf(!HAS_FFMPEG && !ON_CI)(title, () => {
+  suite.skipIf(NO_FFMPEG)(title, () => {
     let priorFontconfig: string | undefined;
 
     beforeAll(() => {

@@ -1,7 +1,9 @@
 import { scanHtmlOpeningTags, decodeAuthoredAttribute } from "@hyperframes/parsers";
-import { statSync } from "node:fs";
+import { type BigIntStats, statSync } from "node:fs";
+import { sourceVersion } from "./proxyCacheKey.js";
 import { realpath } from "./safePath.js";
-import { sep } from "node:path";
+import { VIDEO_EXTS } from "./mediaExtensions.js";
+import { extname, sep } from "node:path";
 import { findFfBinary } from "@hyperframes/parsers/ff-binaries";
 import { ffmpegHasHdrFilters } from "./hdrFilters.js";
 import { rewriteAssetPath } from "@hyperframes/parsers/asset-paths";
@@ -16,7 +18,8 @@ import {
   type PreviewProxyBox,
   type PreviewSourceFacts,
 } from "@hyperframes/core";
-import { probeMediaMetadata, type FfprobeRunner } from "./mediaMetadata.js";
+import { alphaDecoderFor, videoHasAlpha } from "@hyperframes/parsers/media-alpha";
+import { probeDecodedAlphaPlane, probeMediaMetadata, type FfprobeRunner } from "./mediaMetadata.js";
 
 /**
  * One reusable answer to "what codec is this asset, and is it browser-hostile?",
@@ -36,6 +39,8 @@ export interface AssetCodecFacts {
   hasAlpha: boolean;
   /** Size, bit depth and bitrate, for deciding whether a playable file deserves a lighter copy. */
   source?: PreviewSourceFacts;
+  /** ffprobe's `pix_fmt`: H.264 plays in browsers only as 8-bit 4:2:0. */
+  pixelFormat?: string;
 }
 
 /** Server-root-relative URL pathname -> that asset's codec facts. */
@@ -82,17 +87,29 @@ const BROWSER_PLAYABLE_CODECS: ReadonlySet<string> = new Set(["h264", "vp8"]);
 
 const UNLISTED_HOSTILE: BrowserHostileCodec = { representativeMime: null, prewarm: true };
 
+/** The only H.264 pixel formats browsers decode: 8-bit 4:2:0. A 10-bit or 4:2:2/4:4:4 H.264 file shows blank. */
+const BROWSER_H264_PIXEL_FORMATS: ReadonlySet<string> = new Set(["yuv420p", "yuvj420p"]);
+
 /** `Object.hasOwn` rather than a bare index: a codec named `constructor` or
  * `toString` would otherwise resolve against `Object.prototype`. */
-function hostileCodecEntry(codecName: string): BrowserHostileCodec | undefined {
+function hostileCodecEntry(
+  codecName: string,
+  pixelFormat?: string,
+): BrowserHostileCodec | undefined {
   if (Object.hasOwn(BROWSER_HOSTILE_CODECS, codecName)) return BROWSER_HOSTILE_CODECS[codecName];
+  if (codecName === "h264" && pixelFormat && !BROWSER_H264_PIXEL_FORMATS.has(pixelFormat))
+    return UNLISTED_HOSTILE;
   return BROWSER_PLAYABLE_CODECS.has(codecName) ? undefined : UNLISTED_HOSTILE;
+}
+
+export function browsersCannotDecode(codecName: string, pixelFormat?: string): boolean {
+  return hostileCodecEntry(codecName, pixelFormat)?.prewarm === true;
 }
 
 /** The pre-warm gate: true only for codecs with no cross-platform browser
  * decode, so some client will ask. See `BrowserHostileCodec.prewarm`. */
 export function shouldPrewarmProxy(facts: AssetCodecFacts): boolean {
-  return hostileCodecEntry(facts.codecName)?.prewarm === true;
+  return browsersCannotDecode(facts.codecName, facts.pixelFormat);
 }
 
 // Per process, and deliberately in one unit — a call to `resolveProxy` — so
@@ -155,15 +172,17 @@ export function recordProxyRequest(): void {
   proxyDemand.proxyRequests++;
 }
 
-export type ProxyVariant = "h264" | "vp8";
+/** `audio`: a video file's sound track alone, for a sound-only use such as an `<audio>` on it. */
+export type ProxyVariant = "h264" | "vp8" | "audio";
 export type ProxyVariantRequest = ProxyVariant | "auto";
 
 export const PROXY_VARIANT_CONFIG: Record<
   ProxyVariant,
-  { extension: ".mp4" | ".webm"; contentType: "video/mp4" | "video/webm" }
+  { extension: ".mp4" | ".webm" | ".m4a"; contentType: "video/mp4" | "video/webm" | "audio/mp4" }
 > = {
   h264: { extension: ".mp4", contentType: "video/mp4" },
   vp8: { extension: ".webm", contentType: "video/webm" },
+  audio: { extension: ".m4a", contentType: "audio/mp4" },
 };
 
 export const PROXY_STILL_EXTENSION = ".jpg";
@@ -184,11 +203,12 @@ export function resolveProxyVariantRequest(
   request: ProxyVariantRequest,
   facts: AssetCodecFacts,
 ): ProxyVariant | null {
+  if (request === "audio") return "audio";
   const expected = proxyVariantFor(facts);
   return request === "auto" || request === expected ? expected : null;
 }
 
-export type MediaProxyIneligibilityReason = "browser_safe_codec" | "unknown_codec";
+export type MediaProxyIneligibilityReason = "browser_safe_codec" | "unknown_codec" | "no_sound";
 
 export type MediaProxyEligibility =
   | { eligible: true }
@@ -201,8 +221,12 @@ export type MediaProxyEligibility =
 export function decideMediaProxyEligibility(
   facts: AssetCodecFacts | null,
   lightBox?: PreviewProxyBox,
+  request?: ProxyVariantRequest,
 ): MediaProxyEligibility {
   if (!facts) return { eligible: false, reason: "unknown_codec" };
+  if (request === "audio") {
+    return facts.source?.hasAudio ? { eligible: true } : { eligible: false, reason: "no_sound" };
+  }
   if (facts.browserHostile) return { eligible: true };
   if (lightBox && facts.source && isHeavyForPreview(facts.source, lightBox)) {
     return { eligible: true };
@@ -215,8 +239,9 @@ function codecFactsFor(
   hasAlpha: boolean,
   source?: PreviewSourceFacts,
   toneMapsToSdr = false,
+  pixelFormat?: string,
 ): AssetCodecFacts {
-  const hostile = hostileCodecEntry(codecName);
+  const hostile = hostileCodecEntry(codecName, pixelFormat);
   return {
     codecName,
     browserHostile: hostile !== undefined || toneMapsToSdr,
@@ -224,6 +249,7 @@ function codecFactsFor(
     representativeMime: toneMapsToSdr ? null : (hostile?.representativeMime ?? null),
     hasAlpha,
     ...(source && { source }),
+    ...(pixelFormat && { pixelFormat }),
   };
 }
 
@@ -239,9 +265,28 @@ async function probeCodecFacts(
   if (metadata.kind !== "video") return null;
   const codecName = metadata.color.codecName;
   if (!codecName) return null;
-  const hasAlpha = metadata.hasAlpha === true;
+  const decoder = alphaDecoderFor(codecName);
+  const decodedPlane = decoder
+    ? await probeDecodedAlphaPlane(filePath, decoder, runner)
+    : undefined;
+  const hasAlpha = videoHasAlpha(codecName, metadata.hasAlpha === true, decodedPlane);
   const toneMaps = !hasAlpha && (await toneMapsHdr(metadata.color.hdrTransfer));
-  return codecFactsFor(codecName, hasAlpha, metadata.source, toneMaps);
+  const source = metadata.source && withSoundAndSize(metadata.source, metadata.hasAudio, filePath);
+  return codecFactsFor(codecName, hasAlpha, source, toneMaps, metadata.color.pixelFormat);
+}
+
+/** The facts with whether the file has sound and its size on disk: what the preview's trouble counts read. */
+function withSoundAndSize(
+  source: PreviewSourceFacts,
+  hasAudio: boolean | undefined,
+  filePath: string,
+): PreviewSourceFacts {
+  const bytes = statSync(filePath, { throwIfNoEntry: false })?.size;
+  return {
+    ...source,
+    ...(hasAudio !== undefined && { hasAudio }),
+    ...(bytes !== undefined && { bytes }),
+  };
 }
 
 let warnedNoHdrFilters = false;
@@ -263,12 +308,11 @@ async function toneMapsHdr(hdrTransfer: string | null): Promise<boolean> {
 interface CachedAssetProbe {
   /** The file a symlinked path pointed at, so retargeting the link is a miss. */
   target: string;
-  mtimeMs: number;
-  size: number;
+  version: string;
   facts: AssetCodecFacts | null;
 }
 
-/** Per (path, mtime) probe cache. Construct one per project/server lifetime
+/** Per (path, file version) probe cache. Construct one per project/server lifetime
  * and reuse it across scans; a fresh instance defeats the caching benefit. */
 export type MediaCodecProbeCache = Map<string, CachedAssetProbe>;
 
@@ -294,36 +338,35 @@ function rememberProbeResult(
   cache.set(filePath, result);
 }
 
+function fileState(path: string): { target: string; version: string } | null {
+  try {
+    return { target: realpath(path), version: sourceVersion(statSync(path, { bigint: true })) };
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Codec facts for one video, cached per path until its target, mtime or size changes; a hit skips
- * `runner`. Never throws: no video stream or a failed probe gives `null`, and a failed probe is not cached.
+ * Codec facts for one video, cached per path until its target or version changes; a hit skips `runner`. Never
+ * throws: no video stream, a failed probe or a file other than `checked` gives `null`; only a steady file is cached.
  */
 export async function probeAssetCodec(
   filePath: string,
   runner?: FfprobeRunner,
   cache: MediaCodecProbeCache = defaultProbeCache,
+  checked?: BigIntStats,
 ): Promise<AssetCodecFacts | null> {
-  let stat: ReturnType<typeof statSync>;
-  let target: string;
-  try {
-    stat = statSync(filePath);
-    target = realpath(filePath);
-  } catch {
-    return null;
-  }
+  const now = fileState(filePath);
+  if (!now || (checked && now.version !== sourceVersion(checked))) return null;
   const cached = cache.get(filePath);
-  if (
-    cached &&
-    cached.target === target &&
-    cached.mtimeMs === stat.mtimeMs &&
-    cached.size === stat.size
-  ) {
+  if (cached && cached.target === now.target && cached.version === now.version) {
     rememberProbeResult(cache, filePath, cached);
     return cached.facts;
   }
   const facts = await probeCodecFacts(filePath, runner);
   if (facts === undefined) return null;
-  rememberProbeResult(cache, filePath, { target, mtimeMs: stat.mtimeMs, size: stat.size, facts });
+  if (fileState(filePath)?.version !== now.version) return checked ? null : facts;
+  rememberProbeResult(cache, filePath, { ...now, facts });
   return facts;
 }
 
@@ -357,20 +400,22 @@ function resolveExistingLocalAsset(
   };
 }
 
+type LocalVideo = { pathname: string; shown: boolean };
+
 /**
- * Collects local `<video src>` references, resolved to their absolute path
- * and deduped by that path, keyed by the pinned root-relative URL pathname.
+ * Collects local `<video src>` references, and video files an `<audio>` plays (`shown: false`), resolved to their
+ * absolute path and deduped by that path, keyed by the pinned root-relative URL pathname.
  */
 // fallow-ignore-next-line complexity
 function collectLocalVideoAssets(
   projectDir: string,
   htmlSources: HtmlSourceLike[],
-): Map<string, string> {
-  const candidates = new Map<string, string>();
+): Map<string, LocalVideo> {
+  const candidates = new Map<string, LocalVideo>();
 
   for (const { html, compSrcPath } of htmlSources) {
     for (const tag of scanHtmlOpeningTags(html)) {
-      if (tag.name !== "video" || !tag.closed) continue;
+      if ((tag.name !== "video" && tag.name !== "audio") || !tag.closed) continue;
       const attribute = tag.attributes.find((attr) => attr.name === "src");
       if (attribute?.kind !== "value") continue;
       const rawSrc = decodeAuthoredAttribute(attribute.value);
@@ -379,9 +424,15 @@ function collectLocalVideoAssets(
       const src = cleanAssetUrl(rawSrc);
       if (!src || isRemoteOrInlineUrl(src)) continue;
       const rootRelativeSrc = compSrcPath ? rewriteAssetPath(compSrcPath, src) : src;
+      const shown = tag.name === "video";
+      if (!shown && !VIDEO_EXTS.has(extname(src).toLowerCase())) continue;
       const resolved = resolveExistingLocalAsset(projectDir, rootRelativeSrc);
       if (!resolved) continue;
-      candidates.set(resolved.resolvedPath, resolved.rootRelativePathname);
+      const seen = candidates.get(resolved.resolvedPath)?.shown ?? false;
+      candidates.set(resolved.resolvedPath, {
+        pathname: resolved.rootRelativePathname,
+        shown: shown || seen,
+      });
     }
   }
 
@@ -403,10 +454,10 @@ async function probeProjectAssets(
   projectDir: string,
   htmlSources: HtmlSourceLike[],
   options: ScanProjectMediaCodecMapOptions,
-): Promise<Array<[string, AssetCodecFacts | null]>> {
+): Promise<Array<[LocalVideo, AssetCodecFacts | null]>> {
   const candidates = collectLocalVideoAssets(projectDir, htmlSources);
   const cache = options.cache ?? defaultProbeCache;
-  const entries = [...candidates.entries()]; // [resolvedPath, rootRelativePathname]
+  const entries = [...candidates.entries()];
   const facts = new Array<AssetCodecFacts | null>(entries.length).fill(null);
   let nextIndex = 0;
   const workerCount = Math.min(PROBE_CONCURRENCY, entries.length);
@@ -420,7 +471,7 @@ async function probeProjectAssets(
       }
     }),
   );
-  return entries.map(([, pathname], index) => [pathname, facts[index] ?? null]);
+  return entries.map(([, video], index) => [video, facts[index] ?? null]);
 }
 
 /** What a scan of a project's local videos finds: the hostile ones for the proxy map, and every readable one's size. */
@@ -437,9 +488,18 @@ export async function scanProjectMedia(
   options: ScanProjectMediaCodecMapOptions = {},
 ): Promise<ProjectMediaScan> {
   const scan: ProjectMediaScan = { codecMap: {}, sourceFacts: {} };
-  for (const [pathname, facts] of await probeProjectAssets(projectDir, htmlSources, options)) {
-    if (facts?.browserHostile) scan.codecMap[pathname] = facts;
-    if (facts?.source) scan.sourceFacts[pathname] = { ...facts.source, codec: facts.codecName };
+  for (const [{ pathname, shown }, facts] of await probeProjectAssets(
+    projectDir,
+    htmlSources,
+    options,
+  )) {
+    if (shown && facts?.browserHostile) scan.codecMap[pathname] = facts;
+    if (facts?.source)
+      scan.sourceFacts[pathname] = {
+        ...facts.source,
+        codec: facts.codecName,
+        ...(facts.hasAlpha ? { hasAlpha: true } : {}),
+      };
   }
   return scan;
 }

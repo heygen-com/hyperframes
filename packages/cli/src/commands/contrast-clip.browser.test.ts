@@ -4,6 +4,8 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { openSettledCompositionPage } from "../capture/captureCompositionFrame.js";
+import { framePixels } from "../utils/framePixels.js";
+import { measureContrast, parseContrastCandidate, type TextRegion } from "./contrast-measure.js";
 
 // Text over a two-tone backdrop, away from the origin: reading a clipped shot at the wrong offset picks the other tone.
 const HTML = `<!doctype html><html><body style="margin:0">
@@ -54,17 +56,17 @@ it("measures the same contrast from a shot clipped to the text as from the full 
         omitBackground: true,
         ...(clipped ? { clip, captureBeyondViewport: false } : {}),
       });
-      const region = clipped ? { clip, frameWidth: 640, frameHeight: 360 } : null;
-      return page.evaluate(
-        (png: string, items: unknown[], at: unknown) =>
-          Reflect.apply(Reflect.get(window, "__contrastAuditFinish"), window, [png, 0, items, at]),
-        shot,
-        candidates,
-        region,
-      );
+      await page.evaluate("window.__contrastAuditRestoreIfPending()");
+      const region: TextRegion | undefined = clipped
+        ? { clip, frameWidth: 640, frameHeight: 360 }
+        : undefined;
+      return candidates.map((value) => {
+        const candidate = parseContrastCandidate(value);
+        return candidate && measureContrast(candidate, framePixels(shot), region);
+      });
     };
 
-    const full = (await measure(false)) as { bg: number[] }[];
+    const full = await measure(false);
     expect(full).toHaveLength(2);
     expect(full[0]?.bg).not.toEqual(full[1]?.bg);
     expect(await measure(true)).toEqual(full);

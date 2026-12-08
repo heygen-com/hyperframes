@@ -166,13 +166,19 @@ describe("checkOutputResolutionCompatibility", () => {
       },
     );
 
-    it("refuses 1920×1080 to landscape-1440p: 4/3 is not an integer scale factor", () => {
-      const result = checkOutputResolutionCompatibility({
-        compositionWidth: 1920,
-        compositionHeight: 1080,
-        outputResolution: "landscape-1440p",
-      });
-      expect(result.kind).toBe("non-integer-scale");
+    it.each([
+      [1920, 1080, "landscape-1440p"],
+      [1080, 1920, "portrait-1440p"],
+      [1080, 1080, "square-1440p"],
+      [1280, 720, "landscape"],
+    ] as const)("accepts %i×%i to %s at a scale that is not a whole number", (w, h, preset) => {
+      expect(
+        checkOutputResolutionCompatibility({
+          compositionWidth: w,
+          compositionHeight: h,
+          outputResolution: preset,
+        }),
+      ).toEqual({ ok: true });
     });
 
     it("keeps the 1440p tier when suggesting a swap for the wrong orientation", () => {
@@ -204,15 +210,14 @@ describe("checkOutputResolutionCompatibility", () => {
       expect(result.kind).toBe("aspect-mismatch");
     });
 
-    it("flags a non-integer scale factor for a same-aspect custom composition", () => {
+    it("accepts a same-aspect custom composition at any scale", () => {
       // 1000×1000 (square aspect) + square preset (1080×1080) → 1.08× DPR.
       const result = checkOutputResolutionCompatibility({
         compositionWidth: 1000,
         compositionHeight: 1000,
         outputResolution: "square",
       });
-      expect(result.ok).toBe(false);
-      expect(result.kind).toBe("non-integer-scale");
+      expect(result).toEqual({ ok: true });
     });
   });
 });

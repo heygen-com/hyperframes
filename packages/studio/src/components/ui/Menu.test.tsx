@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import React, { act, useState } from "react";
 import { compile } from "tailwindcss";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import { loadStylesheet, STYLES_DIR } from "../../styles/styleSources";
 import {
   ContextMenu,
@@ -383,6 +383,7 @@ describe("Escape goes to the topmost open layer", () => {
     const close = document.createElement("button");
     dialog.append(close);
     document.body.append(dialog);
+    onTestFinished(() => dialog.remove());
     act(() => close.focus());
     return close;
   }

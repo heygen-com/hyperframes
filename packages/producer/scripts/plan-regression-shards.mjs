@@ -110,6 +110,7 @@ export function planShards({
   const excluded = schedule.excluded ?? {};
   const distributed = schedule.distributed ?? {};
   const nightlyOnly = schedule.nightly ?? {};
+  const lambdaLocal = schedule.lambdaLocal ?? {};
   const resolvedShardCount = shardCount ?? schedule.shardCount ?? DEFAULT_SHARD_COUNT;
   const resolvedDistributedShardCount =
     schedule.distributedShardCount ?? DEFAULT_DISTRIBUTED_SHARD_COUNT;
@@ -154,12 +155,14 @@ export function planShards({
   // A distributed or nightly fixture must also be scheduled — those maps say
   // *how* or *when* to run it, not *whether*. Listing one that is excluded or
   // absent is a typo, and a silent one, since neither map adds to the shard set.
-  const misdeclared = [...Object.keys(distributed), ...Object.keys(nightlyOnly)].filter(
-    (name) => !(name in timings),
-  );
+  const misdeclared = [
+    ...Object.keys(distributed),
+    ...Object.keys(nightlyOnly),
+    ...Object.keys(lambdaLocal),
+  ].filter((name) => !(name in timings));
   if (misdeclared.length > 0) {
     throw new Error(
-      `Fixtures marked "distributed" or "nightly" are not scheduled: ${misdeclared.join(", ")}.\n` +
+      `Fixtures marked "distributed", "nightly" or "lambdaLocal" are not scheduled: ${misdeclared.join(", ")}.\n` +
         `Add each to "timings" in ${scheduleFile}, or drop it from that map.`,
     );
   }
@@ -185,6 +188,12 @@ export function planShards({
           mode: "distributed-simulated",
         }))
       : []),
+    // In addition to their own shard: one run through the AWS Lambda handler and its S3 transport.
+    ...packShards(
+      scheduled.filter((name) => name in lambdaLocal),
+      timings,
+      1,
+    ).map((bin) => ({ ...bin, mode: "lambda-local" })),
   ];
 
   return {

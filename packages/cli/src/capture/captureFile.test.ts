@@ -1,4 +1,4 @@
-import {
+import fs, {
   linkSync,
   lstatSync,
   mkdirSync,
@@ -9,14 +9,18 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { spawn } from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ensureCaptureDirSync, writeCaptureFileSync } from "./captureFile.js";
 
 const temporaryDirectories: string[] = [];
 
 afterEach(() => {
+  vi.restoreAllMocks();
+  syncBuiltinESMExports();
   for (const directory of temporaryDirectories.splice(0))
     rmSync(directory, { recursive: true, force: true });
 });
@@ -111,6 +115,44 @@ describe("writeCaptureFileSync", () => {
     expect(readFileSync(neighbour, "utf8")).toBe("someone else's file");
     expect(readdirSync(outputDir).sort()).toEqual([".capture-keep", "a.txt", "occupied"]);
   });
+
+  it("waits out Windows holding the file it saves over", () => {
+    const { outputDir } = scratch();
+    const target = join(outputDir, "asset.png");
+    writeFileSync(target, "the project's own picture");
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    const rename = fs.renameSync;
+    let refused = 0;
+    vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (refused++ === 0) throw Object.assign(new Error("EPERM: held"), { code: "EPERM" });
+      rename(from, to);
+    });
+    syncBuiltinESMExports();
+
+    writeCaptureFileSync(target, "frame");
+
+    expect(refused).toBe(2);
+    expect(readFileSync(target, "utf8")).toBe("frame");
+  });
+
+  it.runIf(process.platform === "win32")(
+    "saves over a file another process holds open for a moment",
+    async () => {
+      const { outputDir } = scratch();
+      const target = join(outputDir, "asset.png");
+      writeFileSync(target, "the project's own picture");
+      const holder = spawn(process.execPath, [
+        "-e",
+        `const fd=require("fs").openSync(${JSON.stringify(target)},"r");console.log("held");setTimeout(()=>require("fs").closeSync(fd),200)`,
+      ]);
+      await new Promise((held) => holder.stdout.once("data", held));
+
+      writeCaptureFileSync(target, "frame");
+
+      expect(readFileSync(target, "utf8")).toBe("frame");
+      await new Promise((exited) => holder.once("exit", exited));
+    },
+  );
 
   it("leaves no temporary file behind, even when the final rename fails", () => {
     const { outputDir } = scratch();

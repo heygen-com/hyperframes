@@ -39,6 +39,7 @@ const sharedOpts = {
     "@aws-sdk/s3-request-presigner",
     "@hyperframes/producer",
     "@hyperframes/producer/distributed",
+    "@hyperframes/producer/s3",
     "@sparticuz/chromium",
     "aws-cdk-lib",
     "constructs",

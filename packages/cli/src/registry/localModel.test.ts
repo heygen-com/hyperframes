@@ -50,6 +50,7 @@ const {
   recordLocalModelConsent,
   assumeLocalModelConsent,
 } = await import("./localModel.js");
+const realFs = await vi.importActual<typeof import("node:fs")>("node:fs");
 
 function returnMatchingDigests(rounds = 1): void {
   for (let round = 0; round < rounds; round += 1) {
@@ -134,30 +135,59 @@ describe("readiness", () => {
     expect(isLocalModelReady()).toBe(false);
   });
 
-  it("bounds each download and rejects a digest mismatch before reporting ready", async () => {
-    makeDownloadsAppearOnDisk();
-    digest.mockReturnValue("wrong");
+  describe("downloads", () => {
+    let scratch = "";
+    beforeEach(() => {
+      scratch = realFs.mkdtempSync(join(tmpdir(), "hf-model-cache-"));
+      realFs.mkdirSync(join(scratch, "cache", "models"), { recursive: true, mode: 0o700 });
+      vi.stubEnv("HYPERFRAMES_CACHE_DIR", join(scratch, "cache"));
+      vi.stubEnv("HOME", join(scratch, "home"));
+    });
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      realFs.rmSync(scratch, { recursive: true, force: true });
+    });
 
-    expect(await ensureLocalModel()).toBe(false);
-    expect(downloadFile).toHaveBeenCalledWith(
-      expect.stringContaining("model_quantized.onnx"),
-      localModelPath(),
-      { maxBytes: 34_014_426 },
+    it.runIf(process.platform !== "win32")(
+      "never downloads into a cache folder another account can write",
+      async () => {
+        const shared = join(scratch, "shared");
+        realFs.mkdirSync(join(shared, "cache", "models"), { recursive: true });
+        realFs.chmodSync(shared, 0o777);
+        vi.stubEnv("HYPERFRAMES_CACHE_DIR", join(shared, "cache"));
+        makeDownloadsAppearOnDisk();
+
+        await ensureLocalModel();
+        const targets = downloadFile.mock.calls.map(([, path]) => String(path));
+        expect(targets.filter((path) => path.startsWith(shared))).toEqual([]);
+      },
     );
-    expect(unlinkSync).toHaveBeenCalledWith(localModelPath());
-  });
 
-  it("accepts only two bounded downloads that match both pinned digests", async () => {
-    makeDownloadsAppearOnDisk();
-    returnMatchingDigests(2);
+    it("bounds each download and rejects a digest mismatch before reporting ready", async () => {
+      makeDownloadsAppearOnDisk();
+      digest.mockReturnValue("wrong");
 
-    expect(await ensureLocalModel()).toBe(true);
-    expect(downloadFile).toHaveBeenNthCalledWith(
-      2,
-      expect.stringContaining("tokenizer.json"),
-      localTokenizerPath(),
-      { maxBytes: 711_396 },
-    );
+      expect(await ensureLocalModel()).toBe(false);
+      expect(downloadFile).toHaveBeenCalledWith(
+        expect.stringContaining("model_quantized.onnx"),
+        localModelPath(),
+        { maxBytes: 34_014_426 },
+      );
+      expect(unlinkSync).toHaveBeenCalledWith(localModelPath());
+    });
+
+    it("accepts only two bounded downloads that match both pinned digests", async () => {
+      makeDownloadsAppearOnDisk();
+      returnMatchingDigests(2);
+
+      expect(await ensureLocalModel()).toBe(true);
+      expect(downloadFile).toHaveBeenNthCalledWith(
+        2,
+        expect.stringContaining("tokenizer.json"),
+        localTokenizerPath(),
+        { maxBytes: 711_396 },
+      );
+    });
   });
 });
 
@@ -174,6 +204,29 @@ describe("status", () => {
     returnMatchingDigests();
     expect(localModelStatus()).toEqual({ status: "ready" });
   });
+
+  it.runIf(process.platform !== "win32")(
+    "is unavailable, saying why, when the model folder can be changed by another account",
+    () => {
+      const home = realFs.mkdtempSync(join(tmpdir(), "hf-model-home-"));
+      realFs.mkdirSync(join(home, ".hyperframes", "models"), { recursive: true });
+      realFs.chmodSync(join(home, ".hyperframes"), 0o775);
+      vi.stubEnv("HOME", home);
+      try {
+        readConfig.mockReturnValue({ localEmbeddingEnabled: true });
+        existsSync.mockReturnValue(true);
+        returnMatchingDigests();
+        expect(isLocalModelReady()).toBe(false);
+        expect(localModelStatus()).toEqual({
+          status: "unavailable",
+          reason: expect.stringContaining("can be changed by another user account"),
+        });
+      } finally {
+        vi.unstubAllEnvs();
+        realFs.rmSync(home, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("is not-asked when never answered and nothing downloaded", () => {
     expect(localModelStatus()).toEqual({ status: "not-asked" });

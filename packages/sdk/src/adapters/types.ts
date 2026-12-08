@@ -29,6 +29,7 @@ export interface PersistAdapter {
   flush(): Promise<void>;
   listVersions(path: string): Promise<PersistVersionEntry[]>;
   loadFrom(path: string, versionKey: string): Promise<string | undefined>;
+  listFiles?(): Promise<string[]>;
   on(event: "persist:error", handler: (event: PersistErrorEvent) => void): () => void;
 }
 

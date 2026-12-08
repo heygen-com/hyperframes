@@ -14,6 +14,7 @@ const DEFAULT_KEEP_PER_FILE = 10;
 export interface BackupJournalResult {
   backupPath: string | null;
   error?: string;
+  cause?: unknown;
 }
 
 function timestampPrefix(): string {
@@ -66,7 +67,11 @@ export function snapshotBeforeWrite(
     ) {
       return { backupPath: null };
     }
-    return { backupPath: null, error: error instanceof Error ? error.message : String(error) };
+    return {
+      backupPath: null,
+      error: error instanceof Error ? error.message : String(error),
+      cause: error,
+    };
   }
 }
 

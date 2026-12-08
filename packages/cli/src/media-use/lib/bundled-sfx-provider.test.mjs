@@ -86,6 +86,29 @@ test("accepts a complete bundled SFX library", () => {
   }
 });
 
+test("counts the sounds on disk, not the folder's credits and manifest files", () => {
+  const libraryDir = mkdtempSync(join(tmpdir(), "media-use-sfx-count-"));
+  try {
+    writeFileSync(
+      join(libraryDir, "manifest.json"),
+      JSON.stringify({
+        whoosh: { file: "whoosh.mp3" },
+        pop: { file: "pop.mp3" },
+      }),
+    );
+    for (const name of ["whoosh.mp3", "pop.mp3", "CREDITS.md", "stray.mp3"])
+      writeFileSync(join(libraryDir, name), "x");
+    const health = inspectBundledSfxAssets(libraryDir);
+    assert.equal(health.count, 2);
+    assert.equal(
+      health.detail,
+      "2 bundled SFX assets available (1 more audio file in the folder not in its manifest)",
+    );
+  } finally {
+    rmSync(libraryDir, { recursive: true, force: true });
+  }
+});
+
 test("prefers an exact key over a longer key with the same words", async () => {
   const libraryDir = mkdtempSync(join(tmpdir(), "media-use-sfx-exact-key-"));
   try {

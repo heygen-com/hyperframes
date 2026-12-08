@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -188,6 +189,15 @@ describe("program entries", () => {
       readFileSync(join(cliRoot, entry), "utf8").includes('hideChildConsoles.js";'),
     );
     expect(programs).toContain("src/warmCheck.ts");
+    // Bundles built outside tsup by a script of their own are programs too: each one runs on its own.
+    const scripts = readdirSync(join(cliRoot, "scripts")).filter((name) => name.endsWith(".mjs"));
+    const bundled = scripts.flatMap((name) => [
+      ...readFileSync(join(cliRoot, "scripts", name), "utf8").matchAll(
+        /entryPoints: \[resolve\(CLI_ROOT, "(src\/[^"]+\.ts)"\)\]/g,
+      ),
+    ]);
+    expect(bundled.map((m) => m[1])).toContain("src/autoSteps.ts");
+    programs.push(...bundled.map((m) => m[1]!));
     const missing = programs.filter(
       (entry) => !readFileSync(join(cliRoot, entry), "utf8").includes('windowsExeSearch.js";'),
     );

@@ -1,6 +1,7 @@
 import type { EditContextTarget } from "./studioFileHistory";
-import { openComposition, type Composition } from "@hyperframes/sdk";
+import { openComposition, resolveLiveExternalRefs, type Composition } from "@hyperframes/sdk";
 import { hashContent, markSelfWrite } from "../hooks/sdkSelfWriteRegistry";
+import { studioApiFetch } from "./studioApiFetch";
 import { trackStudioEvent } from "./studioTelemetry";
 import { serializeStudioFileMutation } from "./studioFileMutationCoordinator";
 import type { StudioSdkOperationFamily } from "./sdkCutoverPolicy";
@@ -47,6 +48,7 @@ export interface CutoverDeps {
   refresh?: (after: string) => void;
   compositionPath?: string | null;
   readProjectFile?: (path: string) => Promise<string>;
+  listProjectFiles?: () => Promise<readonly string[]>;
   /**
    * Takes ownership only when it returns `published`. Rejection identifies
    * whether target-sensitive preview refresh is still safe. MUST NOT throw
@@ -168,14 +170,63 @@ function disposeCandidate(candidate: Composition | undefined, live: Composition)
   if (candidate && candidate !== live) candidate.dispose();
 }
 
-function createCandidateSession(
+export async function listStudioProjectFiles(projectId: string): Promise<string[]> {
+  const res = await studioApiFetch(`/api/projects/${encodeURIComponent(projectId)}`);
+  if (!res.ok) {
+    throw new Error(`Cannot read project files for ${projectId} (HTTP ${res.status})`);
+  }
+  const body = (await res.json()) as { files?: unknown };
+  if (!Array.isArray(body.files)) {
+    throw new Error(`Invalid project file listing for ${projectId}`);
+  }
+  return body.files
+    .map((entry) =>
+      typeof entry === "string"
+        ? entry
+        : entry && typeof entry === "object" && "path" in entry && typeof entry.path === "string"
+          ? entry.path
+          : null,
+    )
+    .filter((rel): rel is string => rel !== null);
+}
+
+async function readTransactionProjectFiles(
+  targetPath: string,
+  targetContent: string,
+  deps: CutoverDeps,
+): Promise<Map<string, string> | undefined> {
+  if (!deps.listProjectFiles || !deps.readProjectFile) return undefined;
+  const listed = await deps.listProjectFiles();
+  const files = new Map<string, string>([[targetPath, targetContent]]);
+  const htmlPaths = listed.filter((rel) => /\.html?$/i.test(rel) && rel !== targetPath);
+  await Promise.all(
+    htmlPaths.map(async (rel) => {
+      files.set(rel, await deps.readProjectFile!(rel));
+    }),
+  );
+  return files;
+}
+
+async function createCandidateSession(
   serializedBefore: string,
   live: Composition,
   deps: CutoverDeps,
+  targetPath: string,
 ): Promise<Composition> {
-  return deps.createCandidateSession
-    ? deps.createCandidateSession(serializedBefore, live)
-    : openComposition(serializedBefore, { history: false });
+  if (deps.createCandidateSession) return deps.createCandidateSession(serializedBefore, live);
+  const projectFiles = await readTransactionProjectFiles(targetPath, serializedBefore, deps);
+  if (projectFiles) {
+    return openComposition(serializedBefore, {
+      history: false,
+      persistPath: targetPath,
+      projectFiles,
+    });
+  }
+  const externalRefs = await resolveLiveExternalRefs(live, targetPath, serializedBefore);
+  return openComposition(serializedBefore, {
+    history: false,
+    ...(externalRefs ? { externalRefs } : {}),
+  });
 }
 
 function candidatePublisherAvailable(
@@ -188,6 +239,7 @@ function candidatePublisherAvailable(
 
 async function buildCandidateEdit(
   live: Composition,
+  targetPath: string,
   deps: CutoverDeps,
   mutate: (candidate: Composition) => void,
   sourceSnapshot?: string,
@@ -195,10 +247,11 @@ async function buildCandidateEdit(
   let candidate: Composition | undefined;
   try {
     const serializedBefore = sourceSnapshot ?? live.serialize();
-    candidate = await createCandidateSession(serializedBefore, live, deps);
+    candidate = await createCandidateSession(serializedBefore, live, deps, targetPath);
+    const candidateBefore = candidate !== live ? candidate.serialize() : null;
     candidate.batch(() => mutate(candidate!));
     const after = candidate.serialize();
-    if (after === serializedBefore) {
+    if (after === serializedBefore || (candidateBefore !== null && after === candidateBefore)) {
       disposeCandidate(candidate, live);
       return declinedCutover("no_change");
     }
@@ -351,7 +404,7 @@ export async function persistSdkCandidateMutation(
       // isolated consumers/tests). Production Studio supplies a reader so
       // queued edits always clone the latest durable source.
       const candidateSource = deps.readProjectFile ? onDiskBefore : sourceSnapshot;
-      const candidate = await buildCandidateEdit(live, deps, mutate, candidateSource);
+      const candidate = await buildCandidateEdit(live, targetPath, deps, mutate, candidateSource);
       if (isCutoverResult(candidate)) return candidate;
       return commitCandidateEdit(candidate, targetPath, onDiskBefore, deps, options);
     },

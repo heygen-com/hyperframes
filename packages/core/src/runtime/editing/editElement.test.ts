@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { handleFor } from "../editingHandles";
 import { editElement, MAX_EDIT_ENTRIES, MAX_EDIT_VALUE, parseEditElement } from "./editElement";
+import { endTextEdit, textEdit } from "./textEdit";
 
 afterEach(() => {
   document.body.innerHTML = "";
@@ -144,11 +145,63 @@ describe("edit-element", () => {
     expect(parseEditElement({ handle: HANDLE, styles: [], attributes: [], html: 1 })).toBeNull();
   });
 
+  it("puts markup back only over the markup it expects, and never under an open text edit", () => {
+    document.body.innerHTML = `<h1 id="t">Saved</h1>`;
+    const title = document.getElementById("t")!;
+    const handle = handleFor(title);
+    const putBack = (expect: string) =>
+      editElement({ handle, styles: [], attributes: [], html: "Before", expect }).applied;
+    const params = { handle: HANDLE, styles: [], attributes: [], html: "a", expect: "b" };
+    expect(parseEditElement(params)).toEqual(params);
+    expect(parseEditElement({ ...params, html: undefined })).toBeNull();
+    expect(putBack("Something else")).toBe(false);
+    expect(title.innerHTML).toBe("Saved");
+    textEdit({ handle, action: "start", caret: null }, new MessageChannel().port1, 1);
+    title.innerHTML = "A newer draft";
+    expect(putBack("A newer draft")).toBe(false);
+    expect(title.innerHTML).toBe("A newer draft");
+    endTextEdit();
+    expect(putBack("Saved")).toBe(true);
+    expect(title.innerHTML).toBe("Before");
+  });
+
   it("applies nothing for a handle the page no longer has", () => {
     expect(editElement({ handle: HANDLE, styles: [["color", "blue"]], attributes: [] })).toEqual({
       applied: false,
       styles: [],
       attributes: [],
     });
+  });
+});
+
+describe("edit-element timing past the root's end", () => {
+  const stage = () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-start="0" data-duration="4.1">
+        <div id="card-b" data-start="3.1" data-duration="1"></div>
+        <div id="scene" data-composition-id="scene" data-start="0" data-duration="2">
+          <div id="inner" data-start="0" data-duration="1"></div>
+        </div>
+      </div>`;
+    const byId = (id: string) => document.getElementById(id) as HTMLElement;
+    const retime = (id: string, attributes: [string, string][]) =>
+      editElement({ handle: handleFor(byId(id)), styles: [], attributes });
+    return { root: byId("root"), retime };
+  };
+
+  it("widens the root in the same step, so no timeline read sees the moved clip outside it", () => {
+    const { root, retime } = stage();
+    retime("card-b", [["data-start", "4.63"]]);
+    expect(root.getAttribute("data-duration")).toBe("5.63");
+    retime("card-b", [["data-duration", "2.5"]]);
+    expect(root.getAttribute("data-duration")).toBe("7.13");
+  });
+
+  it("never shortens the root, and leaves it alone for a clip inside a nested composition", () => {
+    const { root, retime } = stage();
+    retime("card-b", [["data-start", "0.5"]]);
+    expect(root.getAttribute("data-duration")).toBe("4.1");
+    retime("inner", [["data-start", "9"]]);
+    expect(root.getAttribute("data-duration")).toBe("4.1");
   });
 });

@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { runCommand } from "citty";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CliRuntimeError, consumeCommandResult } from "../utils/commandResult.js";
@@ -21,6 +24,40 @@ vi.mock("../whisper/parakeet.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../whisper/parakeet.js")>()),
   findParakeet,
 }));
+
+// The models other commands download on first use, cached under a temp folder the tests fill.
+const cache = vi.hoisted(() => ({ dir: "" }));
+const cached = (name: string, bytes: number) => ({ path: join(cache.dir, name), bytes });
+vi.mock("../tts/manager.js", () => ({
+  DEFAULT_MODEL: "kokoro-v1.0",
+  ttsModelFiles: () => [cached("tts/kokoro-v1.0.onnx", 4), cached("tts/voices-v1.0.bin", 2)],
+}));
+vi.mock("../background-removal/manager.js", () => ({
+  DEFAULT_MODEL: "u2net_human_seg",
+  modelFiles: () => [cached("cutout/u2net_human_seg.onnx", 3)],
+}));
+vi.mock("../registry/localModel.js", () => ({
+  LOCAL_MODEL_ID: "bge-small-en-v1.5",
+  LOCAL_MODEL_ARTIFACTS: [{ dest: () => join(cache.dir, "bge", "model.onnx"), bytes: 1 }],
+}));
+vi.mock("../measure/hands.js", () => ({
+  handModelFiles: () => [cached("mediapipe/hand_landmarker.task", 1)],
+}));
+vi.mock("../measure/opencv.js", () => ({
+  openCvFiles: () => [cached("opencv/opencv.js", 1)],
+}));
+
+afterEach(() => {
+  if (cache.dir) rmSync(cache.dir, { recursive: true, force: true });
+  cache.dir = "";
+});
+
+/** Write `name` under the test cache with `bytes` bytes. */
+function put(name: string, bytes: number): void {
+  const path = join(cache.dir, name);
+  mkdirSync(join(path, ".."), { recursive: true });
+  writeFileSync(path, "x".repeat(bytes));
+}
 
 // The command's Ctrl-C scope, driven by the test instead of a real signal.
 let cancel = new AbortController();
@@ -153,6 +190,7 @@ describe("models list", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    cache.dir = mkdtempSync(join(tmpdir(), "hf-models-"));
     consumeCommandResult();
     vi.spyOn(console, "log").mockImplementation(() => {});
     sherpa.sherpaUnsupportedReason.mockReturnValue(null);
@@ -169,31 +207,37 @@ describe("models list", () => {
   };
 
   it("parses `models list --json` without a model name and prints the inventory", async () => {
-    expect(await listJson()).toEqual({
-      ok: true,
-      models: [
-        {
-          engine: "parakeet",
-          model: "parakeet-tdt-0.6b-v3",
-          installed: true,
-          runner: "sherpa",
-          path: sherpa.PARAKEET_MODEL_DIR,
-        },
-        { engine: "whisper", model: "small.en", installed: true, path: smallEn.path },
-      ],
-    });
+    const { ok, models } = await listJson();
+    expect(ok).toBe(true);
+    expect(models.slice(0, 2)).toEqual([
+      {
+        engine: "parakeet",
+        model: "parakeet-tdt-0.6b-v3",
+        usedBy: "transcribe",
+        installed: true,
+        runner: "sherpa",
+        path: sherpa.PARAKEET_MODEL_DIR,
+      },
+      {
+        engine: "whisper",
+        model: "small.en",
+        usedBy: "transcribe",
+        installed: true,
+        path: smallEn.path,
+      },
+    ]);
   });
 
   it("reports Parakeet as not installed, with the reason, where this system cannot run it", async () => {
     sherpa.sherpaUnsupportedReason.mockReturnValue("Parakeet needs glibc 2.32 or newer.");
     manager.listWhisperModels.mockReturnValue([]);
-    expect((await listJson()).models).toEqual([
+    expect((await listJson()).models[0]).toEqual(
       expect.objectContaining({
         engine: "parakeet",
         installed: false,
         unsupported: "Parakeet needs glibc 2.32 or newer.",
       }),
-    ]);
+    );
     expect(sherpa.sherpaParakeetInstalled).not.toHaveBeenCalled();
   });
 
@@ -203,15 +247,54 @@ describe("models list", () => {
     expect((await listJson()).models[0]).toEqual({
       engine: "parakeet",
       model: "parakeet-tdt-0.6b-v3",
+      usedBy: "transcribe",
       installed: true,
       runner: "parakeet-mlx",
     });
+  });
+
+  // fails without the fix: only the speech models were listed, not Kokoro or the cutout model.
+  it("lists the models tts, remove-background, catalog search and measure download, with their state", async () => {
+    manager.listWhisperModels.mockReturnValue([]);
+    put("tts/kokoro-v1.0.onnx", 4);
+    put("tts/voices-v1.0.bin", 2);
+    put("cutout/u2net_human_seg.onnx", 2); // short: an interrupted download is not installed
+    put("bge/model.onnx", 1);
+    const rows = (await listJson()).models.slice(1);
+    expect(rows).toEqual([
+      {
+        engine: "kokoro",
+        model: "kokoro-v1.0",
+        usedBy: "tts",
+        installed: true,
+        path: join(cache.dir, "tts"),
+      },
+      {
+        engine: "u2net",
+        model: "u2net_human_seg",
+        usedBy: "remove-background",
+        installed: false,
+        path: join(cache.dir, "cutout"),
+      },
+      expect.objectContaining({ engine: "bge", usedBy: "catalog search", installed: true }),
+      expect.objectContaining({ engine: "mediapipe", usedBy: "measure hands", installed: false }),
+      expect.objectContaining({ engine: "opencv", usedBy: "measure face", installed: false }),
+    ]);
+  });
+
+  it("tells people which command downloads a model that is not there yet", async () => {
+    manager.listWhisperModels.mockReturnValue([]);
+    await runCommand(modelsCmd, { rawArgs: ["list"] });
+    const printed = vi.mocked(console.log).mock.calls.flat().join("\n");
+    expect(printed).toMatch(/kokoro-v1\.0\s+tts\s+not installed: downloads on the first tts/);
+    expect(printed).toContain("u2net_human_seg");
   });
 });
 
 describe("models list for people", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    cache.dir = mkdtempSync(join(tmpdir(), "hf-models-"));
     consumeCommandResult();
     sherpa.sherpaUnsupportedReason.mockReturnValue(null);
     sherpa.sherpaParakeetInstalled.mockReturnValue(true);

@@ -37,7 +37,8 @@ const copies = vi.hoisted(() => [] as Array<(doc: Document) => void>);
 vi.mock("./previewChannel", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./previewChannel")>()),
   previewFrameOpaque: (iframe: HTMLIFrameElement) => iframe.dataset.sealed === "true",
-  previewDocumentCopy: () => new Promise<Document>((resolve) => copies.push(resolve)),
+  readPreviewDocumentCopy: (_frame: HTMLIFrameElement, read: (doc: Document) => unknown) =>
+    new Promise((resolve) => copies.push((doc) => resolve(read(doc)))),
 }));
 
 function frame(sealed: boolean, doc?: Document): HTMLIFrameElement {
@@ -130,7 +131,7 @@ describe("syncStoredAutomationFromPreview", () => {
     usePlayerStore.setState({ elements: [el({ hfId: "hf-bgm" })] });
     const doc = document.implementation.createHTMLDocument("preview");
     doc.body.innerHTML =
-      '<div data-composition-id="strip" data-composition-src="compositions/strip.html">' +
+      '<div data-composition-id="strip" data-composition-src="compositions/strip.html" data-composition-file="compositions/strip.html">' +
       '<audio id="bgm" data-hf-id="hf-bgm"></audio></div><audio id="bgm" data-hf-id="hf-bgm"></audio>';
     doc.querySelectorAll("audio")[0]?.setAttribute("data-automation", TWO_POINTS);
     doc.querySelectorAll("audio")[1]?.setAttribute("data-automation", RESTORED);

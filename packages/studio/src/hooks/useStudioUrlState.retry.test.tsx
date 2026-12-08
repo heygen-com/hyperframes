@@ -5,6 +5,7 @@ import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DomEditSelection } from "../components/editor/domEditing";
 import { findSelectionElement } from "../components/editor/previewSelection";
+import { usePlayerStore } from "../player";
 import { mountReactHarness } from "./domSelectionTestHarness";
 import { useStudioUrlState } from "./useStudioUrlState";
 import type { StudioUrlSelectionState } from "../utils/studioUrlState";
@@ -137,5 +138,22 @@ describe("useStudioUrlState selection retry", () => {
     await flush();
     expect(memberTries).toBe(2);
     expect(applyMarqueeSelection).toHaveBeenCalledWith([built, built], "replace");
+  });
+});
+
+describe("useStudioUrlState and a link to another project", () => {
+  it("never writes the open project's state over the link while that link is still being checked", async () => {
+    find.mockResolvedValue(element);
+    root = mountReactHarness(<Harness />);
+    await flush();
+    expect(window.location.hash).toMatch(/^#project\/proj\?/);
+    await act(async () => {
+      window.history.replaceState(null, "", "#project/other");
+      // The open preview keeps moving while Studio checks the new project, which re-arms the hash sync.
+      usePlayerStore.setState({ currentTime: 1 });
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(window.location.hash).toBe("#project/other");
+    usePlayerStore.setState({ currentTime: 0 });
   });
 });

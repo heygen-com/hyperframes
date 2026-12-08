@@ -1,5 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -57,6 +67,46 @@ describe("fetchLocalVectors", () => {
             : new Float32Array(floats).buffer,
       })),
     );
+
+  it.runIf(process.platform !== "win32")(
+    "replaces a link at an output name instead of writing through it",
+    async () => {
+      const victim = join(dir, "victim.txt");
+      writeFileSync(victim, "keep");
+      symlinkSync(victim, join(dir, "local-vectors.json"));
+      servePair(["whip-pan"], LOCAL_MODEL_DIMENSIONS, LOCAL_MODEL_DIMENSIONS);
+
+      expect(await fetchLocalVectors("http://registry.test/", { directory: dir })).toBe(true);
+      expect(readFileSync(victim, "utf8")).toBe("keep");
+      expect(lstatSync(join(dir, "local-vectors.json")).isSymbolicLink()).toBe(false);
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "passes over a cache folder another account can write, for reads and for writes",
+    async () => {
+      const shared = join(dir, "shared");
+      const planted = join(shared, "cache", "catalog");
+      mkdirSync(planted, { recursive: true, mode: 0o700 });
+      writeFileSync(join(planted, "local-vectors.json"), JSON.stringify({ names: ["planted"] }));
+      writeFileSync(join(planted, "local-vectors.bin"), "");
+      chmodSync(shared, 0o777);
+      vi.stubEnv("HYPERFRAMES_CACHE_DIR", join(shared, "cache"));
+      vi.stubEnv("HOME", join(dir, "home"));
+      try {
+        expect(hasLocalVectors()).toBe(false);
+        servePair(["whip-pan"], LOCAL_MODEL_DIMENSIONS, LOCAL_MODEL_DIMENSIONS);
+        expect(await fetchLocalVectors("http://registry.test/")).toBe(true);
+        expect(existsSync(join(dir, "home", ".hyperframes", "catalog", "local-vectors.bin"))).toBe(
+          true,
+        );
+        expect(readFileSync(join(planted, "local-vectors.json"), "utf8")).toContain("planted");
+      } finally {
+        vi.unstubAllEnvs();
+        chmodSync(shared, 0o700);
+      }
+    },
+  );
 
   it("writes both files into the cache directory", async () => {
     servePair(["whip-pan"], LOCAL_MODEL_DIMENSIONS, LOCAL_MODEL_DIMENSIONS);

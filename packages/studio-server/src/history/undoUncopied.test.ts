@@ -140,7 +140,7 @@ describe("undoing a change that made or replaced media", () => {
     expect([existsSync(media), readFileSync(renamed).equals(bytes)]).toEqual([false, true]);
   });
 
-  it("does not fold the history away when the media it keeps is larger than the budget", async () => {
+  it("keeps the newest undoable version when one set-aside file exceeds the budget", async () => {
     const projectDir = tempDir("hf-undo-media-project-");
     const historyRoot = tempDir("hf-undo-media-root-");
     writeFileSync(join(projectDir, "index.html"), "A");
@@ -155,7 +155,44 @@ describe("undoing a change that made or replaced media", () => {
 
     expect(redone).toMatchObject({ ok: true });
     expect(readFileSync(media).equals(bytes)).toBe(true);
-    expect(history.list().length).toBeGreaterThanOrEqual(3);
+    expect(history.list().length).toBeGreaterThanOrEqual(2);
+  });
+
+  // fails without the fix: asideSizes was excluded from blobs.bytes(), so set-aside undo copies grew past budgetBytes.
+  it("counts set-aside undo copies in the project budget and drops older ones while keeping the newest", async () => {
+    const projectDir = tempDir("hf-undo-budget-project-");
+    const historyRoot = tempDir("hf-undo-budget-root-");
+    writeFileSync(join(projectDir, "index.html"), "A");
+    const history = await openProjectHistory({
+      projectDir,
+      historyRoot,
+      budgetBytes: 3 * MiB,
+      quietMs: 30,
+    });
+    cleanup.push(() => history.close());
+    const first = join(projectDir, "first.mp4");
+    const second = join(projectDir, "second.mp4");
+    const firstBytes = Buffer.alloc(2 * MiB, 11);
+    const secondBytes = Buffer.alloc(2 * MiB, 12);
+
+    const madeFirst = await change(history, "Place first", () => writeFileSync(first, firstBytes));
+    await history.undo(madeFirst.id, { who: you });
+    const madeSecond = await change(history, "Place second", () =>
+      writeFileSync(second, secondBytes),
+    );
+    const undoneSecond = await history.undo(madeSecond.id, { who: you });
+
+    const asideDir = join(historyRoot, history.projectId, "aside");
+    const asideFiles = readdirSync(asideDir, { recursive: true }).filter(
+      (entry) => typeof entry === "string" && entry.includes("/"),
+    );
+    expect(asideFiles).toHaveLength(1);
+
+    const redoneSecond = await history.undo(undoneSecond.ok ? undoneSecond.entry!.id : "", {
+      who: you,
+    });
+    expect(redoneSecond).toMatchObject({ ok: true });
+    expect(readFileSync(second).equals(secondBytes)).toBe(true);
   });
 });
 
@@ -208,12 +245,15 @@ describe("the set-aside store beside the blobs", () => {
     expect((await blobs.read(hash)).length).toBe(2 * MiB);
   });
 
-  it("counts for no bytes and no size until it is released", async () => {
+  it("counts set-aside bytes in bytes() until released, while size() stays copied-blob only", async () => {
     const { source, blobs, hash } = await stores();
     await blobs.keep("join.mp4", source, true);
 
-    expect([blobs.has(hash), blobs.bytes(), blobs.size(hash)]).toEqual([true, 0, 0]);
+    expect([blobs.has(hash), blobs.bytes(), blobs.size(hash)]).toEqual([true, 2 * MiB, 0]);
     expect(existsSync(source)).toBe(false);
+
+    await blobs.release([[hash, "join.mp4"]]);
+    expect([blobs.has(hash), blobs.bytes()]).toEqual([false, 0]);
   });
 
   it("leaves only the finished copy in the set-aside folder", async () => {

@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { HF_COLOR_GRADING_ATTR, serializeHfColorGrading } from "@hyperframes/core";
 import sharp from "sharp";
 import { describe, expect, it, vi } from "vitest";
@@ -12,6 +12,7 @@ import {
   loadReferenceFrame,
   parseGradeCompareArgs,
   parseGradesFile,
+  parseGradesJson,
   prepareGradeCompareTempProject,
   prependBaselineCell,
   resolveLutCells,
@@ -91,6 +92,21 @@ describe("parseGradesFile", () => {
   });
 });
 
+describe("parseGradesJson", () => {
+  it("parses inline grades JSON into labeled cells", () => {
+    expect(parseGradesJson('[{"label":"warm","grading":{"preset":"warm-daylight"}}]')).toEqual([
+      { label: "warm", grading: { preset: "warm-daylight" } },
+    ]);
+  });
+
+  it("names --grades when inline JSON is not an array", () => {
+    expect(() => parseGradesJson('{"label":"warm"}')).toThrow(
+      "--grades must be a JSON array of { label, grading } objects",
+    );
+    expect(() => parseGradesJson("[oops")).toThrow("Could not parse grades JSON");
+  });
+});
+
 describe("prependBaselineCell", () => {
   it("prepends an ungraded 'original' reference cell", () => {
     const candidates = resolveLutCells("/tmp/luts/film.cube");
@@ -120,6 +136,21 @@ describe("parseGradeCompareArgs", () => {
     expect(() =>
       parseGradeCompareArgs({ for: "frame.png", grades: "grades.json", luts: "a.cube" }),
     ).toThrow("Exactly one of --grades or --luts is required");
+  });
+
+  it("reads --grades as inline JSON when it starts with [ or {, otherwise as a path", () => {
+    const inline = '[{"label":"warm","grading":{"preset":"warm-daylight"}}]';
+    expect(parseGradeCompareArgs({ for: "frame.png", grades: inline }).source).toEqual({
+      kind: "gradesInline",
+      text: inline,
+    });
+    expect(
+      parseGradeCompareArgs({ for: "frame.png", grades: ' {"label":"x"}', project: "/p" }).source
+        .kind,
+    ).toBe("gradesInline");
+    expect(
+      parseGradeCompareArgs({ for: "frame.png", grades: "grades.json", project: "/p" }).source,
+    ).toEqual({ kind: "grades", path: resolve("/p", "grades.json") });
   });
 
   it.each([

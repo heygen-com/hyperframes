@@ -27,6 +27,8 @@ import {
   listBackgroundPreviewStatuses,
   previewSessionPath,
   readBackgroundPreviewStatus,
+  recordPreviewPort,
+  recordedPreviewPorts,
   startBackgroundPreview,
   stopBackgroundPreview,
   writePreviewSession,
@@ -55,6 +57,28 @@ function savePreviewSession(stateHome: string): void {
     stateHome,
   );
 }
+
+describe("recorded preview ports", () => {
+  it("reports the background session's port and a foreground preview's port", () => {
+    const stateHome = tempDir("hf-preview-ports-");
+    expect(recordedPreviewPorts(projectDir, stateHome)).toEqual([]);
+
+    savePreviewSession(stateHome);
+    const clear = recordPreviewPort(projectDir, 8080, stateHome);
+    expect(recordedPreviewPorts(projectDir, stateHome)).toEqual([3210, 8080]);
+
+    clear();
+    expect(recordedPreviewPorts(projectDir, stateHome)).toEqual([3210]);
+  });
+
+  it("leaves a newer preview's port record alone when an older one shuts down", () => {
+    const stateHome = tempDir("hf-preview-ports-");
+    const clearOld = recordPreviewPort(projectDir, 8080, stateHome);
+    recordPreviewPort(projectDir, 9090, stateHome);
+    clearOld();
+    expect(recordedPreviewPorts(projectDir, stateHome)).toEqual([9090]);
+  });
+});
 
 describe("preview status selection and logs", () => {
   const saved = {

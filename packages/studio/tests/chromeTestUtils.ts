@@ -4,11 +4,9 @@ import { inspect } from "node:util";
 import puppeteer, { TimeoutError, type Browser, type Page } from "puppeteer-core";
 import type { Plugin } from "esbuild";
 import { browserVersion, findSystemChrome } from "../vite.browser";
+import { LAUNCH_ATTEMPTS, LAUNCH_TIMEOUT_MS } from "./chromeLaunchBudget";
 
 const require = createRequire(import.meta.url);
-
-const LAUNCH_TIMEOUT_MS = 20_000;
-const LAUNCH_ATTEMPTS = 2;
 
 /** Headless Chrome with the e2e launcher's flags. A launch stuck past 20 s (seen on Windows runners)
  * is killed and tried once more. On Windows Puppeteer reports it as "already running", not a timeout. */

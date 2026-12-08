@@ -22,7 +22,6 @@ describe.skipIf(!hasBrowser)("drawElement self-verify arming", () => {
   let serverUrl: string;
   let served = HF_PAGE;
   const pages: Page[] = [];
-  const priorSamples = process.env.HF_DE_VERIFY;
 
   beforeAll(async () => {
     browser = await launchTestChrome(chromePath);
@@ -35,8 +34,6 @@ describe.skipIf(!hasBrowser)("drawElement self-verify arming", () => {
 
   afterEach(async () => {
     served = HF_PAGE;
-    if (priorSamples === undefined) delete process.env.HF_DE_VERIFY;
-    else process.env.HF_DE_VERIFY = priorSamples;
     await Promise.all(pages.splice(0).map((page) => page.close()));
   });
 
@@ -45,7 +42,7 @@ describe.skipIf(!hasBrowser)("drawElement self-verify arming", () => {
     await new Promise((resolve) => server.close(resolve));
   });
 
-  const arm = async (html = HF_PAGE) => {
+  const arm = async (html = HF_PAGE, verifySamples?: number) => {
     served = html;
     const page = await browser.newPage();
     pages.push(page);
@@ -64,6 +61,7 @@ describe.skipIf(!hasBrowser)("drawElement self-verify arming", () => {
         format: "jpeg",
         compositionDurationSeconds: 2,
       },
+      config: { captureOverrides: { verifySamples } },
     } as unknown as CaptureSession;
     await captureDeVerificationFrames(session, page, () => {});
     return session.deVerifyFrames;
@@ -80,13 +78,11 @@ describe.skipIf(!hasBrowser)("drawElement self-verify arming", () => {
   });
 
   it("honours the requested sample count", async () => {
-    process.env.HF_DE_VERIFY = "1";
-    expect([...((await arm())?.keys() ?? [])]).toEqual([57]);
+    expect([...((await arm(HF_PAGE, 1))?.keys() ?? [])]).toEqual([57]);
   });
 
   it("arms nothing when self-verify is turned off", async () => {
-    process.env.HF_DE_VERIFY = "0";
-    expect(await arm()).toBeUndefined();
+    expect(await arm(HF_PAGE, 0)).toBeUndefined();
   });
 
   it("moves a sample off a clip cut", async () => {

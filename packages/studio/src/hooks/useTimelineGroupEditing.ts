@@ -15,7 +15,6 @@ import {
   extendRootDurationIfNeeded,
   formatTimelineAttributeNumber,
   formatTimelineMediaOffset,
-  patchIframeDomTiming,
   persistTimelineBatchEdit,
   type PersistTimelineBatchChange,
   type RecordEditInput,
@@ -23,16 +22,24 @@ import {
 import { playbackStartAttributeForElement } from "../player/lib/timelineElementHelpers";
 import {
   captureDurationRollback,
+  patchIframeDomTiming,
+  syncPreviewContentDuration,
+} from "./previewTimingPatch";
+import {
   finishGroupTimingGsapFallback,
   timingGestureStep,
   sdkTimingGsapSync,
   readFileContent,
   scaleGsapMutation,
   shiftGsapMutation,
-  syncPreviewContentDuration,
 } from "./timelineTimingSync";
 import type { GsapMutationStatus } from "./gsapMutationClient";
-import { getStudioSaveErrorMessage, getStudioSaveErrorTone } from "../utils/studioSaveDiagnostics";
+import {
+  getStudioSaveErrorMessage,
+  getStudioSaveErrorTone,
+  toastFailure,
+  type StudioToastFailure,
+} from "../utils/studioSaveDiagnostics";
 import {
   enqueueTimelineEdit,
   refuseWithEarlier,
@@ -84,7 +91,7 @@ interface UseTimelineGroupEditingOptions {
   reloadPreview: () => void;
   sdkSession?: Composition | null;
   publishSdkSession?: PublishSdkSession;
-  showToast: (message: string, tone?: "error" | "info") => void;
+  showToast: (message: string, tone?: "error" | "info", failure?: StudioToastFailure) => void;
   writeProjectFile: (path: string, content: string, expectedContent?: string) => Promise<void>;
 }
 
@@ -368,7 +375,11 @@ export function useTimelineGroupEditing({
         if (options?.suppressFailureToast) {
           console.error("[Timeline] group move failed to persist", error);
         } else {
-          showToast(getStudioSaveErrorMessage(error), getStudioSaveErrorTone(error));
+          showToast(
+            getStudioSaveErrorMessage(error),
+            getStudioSaveErrorTone(error),
+            toastFailure("move", error),
+          );
         }
         throw error;
       });
@@ -483,7 +494,11 @@ export function useTimelineGroupEditing({
         // Failed persist: revert the optimistic duration readout + live root
         // alongside the gesture owner's store rollback.
         whileShown(editQueueRef, rollbackDuration);
-        showToast(getStudioSaveErrorMessage(error), getStudioSaveErrorTone(error));
+        showToast(
+          getStudioSaveErrorMessage(error),
+          getStudioSaveErrorTone(error),
+          toastFailure("resize", error),
+        );
         throw error;
       });
     },

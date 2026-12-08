@@ -6,6 +6,7 @@
  */
 import type {
   AbortAssetUploadResponse,
+  AvatarLookItem,
   BackgroundRemovalJob,
   CompleteAssetUploadRequest,
   CompleteAssetUploadResponse,
@@ -446,6 +447,34 @@ export class HyperframesCloudClient {
     return await this.request<VideoDetail>({
       method: "GET",
       path: `/v3/videos/${encodeURIComponent(args.video_id)}`,
+      signal: args.signal,
+    });
+  }
+
+  async listAvatarLooks(args: {
+    group_id?: string;
+    avatar_type?: "studio_avatar" | "digital_twin" | "photo_avatar";
+    ownership?: "public" | "private";
+    limit?: number;
+    token?: string;
+    signal?: AbortSignal;
+  }): Promise<{ data?: Array<AvatarLookItem>; has_more?: boolean; next_token?: string | null }> {
+    const query: Record<string, string | number | undefined> = {
+      group_id: args.group_id,
+      avatar_type: args.avatar_type,
+      ownership: args.ownership,
+      limit: args.limit,
+      token: args.token,
+    };
+    return await this.request<{
+      data?: Array<AvatarLookItem>;
+      has_more?: boolean;
+      next_token?: string | null;
+    }>({
+      method: "GET",
+      path: "/v3/avatars/looks",
+      query,
+      unwrapData: false,
       signal: args.signal,
     });
   }

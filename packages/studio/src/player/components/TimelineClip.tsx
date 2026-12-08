@@ -91,7 +91,8 @@ export const TimelineClip = memo(function TimelineClip({
   const isAudioClip = isAudioTimelineElement(el);
   const ladder = clipWidthLadder(widthPx);
   const showHandles = handleOpacity > 0.01 && (widthPx >= HANDLES_MIN_PX || isSelected);
-  const showLabel = !isAudioClip || ladder === "labeled";
+  const bare = ladder === "bare";
+  const showLabel = !bare && (!isAudioClip || ladder === "labeled");
   const showDefaultText = !hasCustomContent && ladder === "labeled";
   const startLabel = el.start.toFixed(1);
   const endLabel = (el.start + el.duration).toFixed(1);
@@ -107,7 +108,7 @@ export const TimelineClip = memo(function TimelineClip({
   } as CSSProperties;
   const linkColor = linkLabelColor(el.link);
   if (linkColor) Object.assign(themeVariables, { "--clip-link-color": linkColor });
-  const hasFades = (isAudioClip || Boolean(el.hasAudio)) && !isGestureActor;
+  const hasFades = (isAudioClip || Boolean(el.hasAudio)) && !isGestureActor && !bare;
   const fade = useClipFadeDraft(el);
   const badges =
     ladder === "labeled" && !isGestureActor ? (
@@ -246,7 +247,7 @@ export const TimelineClip = memo(function TimelineClip({
         </span>
       )}
       {isAudioClip && badges}
-      {!isGestureActor && el.syncOrigin && <OutOfSyncBadge el={el} />}
+      {!isGestureActor && !bare && el.syncOrigin && <OutOfSyncBadge el={el} />}
       {showDefaultText && (
         <span className="timeline-clip__timecode">
           {startLabel}-{endLabel}s

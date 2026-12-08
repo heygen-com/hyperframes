@@ -16,16 +16,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import {
-  decodePng,
-  getFfmpegBinary,
-  resolveConfig,
-  type MotionBlurOptions,
-} from "@hyperframes/engine";
+import { decodePng, resolveConfig, type MotionBlurOptions } from "@hyperframes/engine";
 import { createRenderJob, executeRenderJob } from "../renderOrchestrator.js";
-
-const FFMPEG = getFfmpegBinary();
-const HAS_FFMPEG = spawnSync(FFMPEG, ["-version"], { encoding: "utf-8" }).status === 0;
+import { FFMPEG, NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
 const WIDTH = 160;
 const HEIGHT = 90;
@@ -156,7 +149,7 @@ function rows(png: Buffer, top: number, bottom: number): Buffer {
   return Buffer.from(data.subarray(top * width * 4, bottom * width * 4));
 }
 
-describe.skipIf(!HAS_FFMPEG)("motion blur over video — real render (#5144)", () => {
+describe.skipIf(NO_FFMPEG)("motion blur over video — real render (#5144)", () => {
   let plain: Buffer[];
   let blurred: Buffer[];
   let blurredAgain: Buffer[];
@@ -273,7 +266,7 @@ describe.skipIf(!HAS_FFMPEG)("motion blur over video — real render (#5144)", (
   });
 });
 
-describe.skipIf(!HAS_FFMPEG)("a video held past its media end — real render (#4049)", () => {
+describe.skipIf(NO_FFMPEG)("a video held past its media end — real render (#4049)", () => {
   let heldDir: string;
   let plain: Buffer[];
   let blurred: Buffer[];

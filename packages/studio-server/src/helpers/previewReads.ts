@@ -1,7 +1,7 @@
 import { readlinkSync } from "node:fs";
 import { readlink } from "node:fs/promises";
 import { dirname, join, parse, relative, resolve } from "node:path";
-import { parseHTML } from "linkedom";
+import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { STUDIO_SIGNATURE_MANIFEST_PATHS } from "./projectSignature.js";
 import { realFilePath } from "./safePath.js";
 import { realFilePathOff } from "./projectDisk.js";
@@ -25,8 +25,6 @@ const builtProjects = new Set<string>();
 const projectKey = (projectDir: string) => pathKey(realFilePath(resolve(projectDir)));
 const inReal = (realProject: string, projectDir: string, path: string) =>
   join(realProject, relative(resolve(projectDir), resolve(projectDir, path)));
-const inRealProject = (projectDir: string, path: string) =>
-  inReal(realFilePath(resolve(projectDir)), projectDir, path);
 
 const readLink = (path: string): string | null => {
   try {
@@ -178,7 +176,14 @@ export function recordPreviewBuilt(projectDir: string): void {
 
 // Every write counts until this process built the preview; a folder event counts when a loaded file is inside it.
 export function affectsPreview(projectDir: string, changedPath: string): boolean {
-  const key = projectKey(projectDir);
-  if (!builtProjects.has(key)) return true;
-  return readsByProject.get(key)?.has(pathKey(inRealProject(projectDir, changedPath))) ?? false;
+  return previewAffected(projectDir, [changedPath]).length > 0;
+}
+
+export function previewAffected(projectDir: string, changedPaths: readonly string[]): string[] {
+  const realProject = realFilePath(resolve(projectDir));
+  const key = pathKey(realProject);
+  if (!builtProjects.has(key)) return [...changedPaths];
+  const reads = readsByProject.get(key);
+  if (!reads) return [];
+  return changedPaths.filter((path) => reads.has(pathKey(inReal(realProject, projectDir, path))));
 }

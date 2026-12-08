@@ -10,6 +10,7 @@ import {
   type RuntimeColorGradingStatus,
 } from "./useColorGradingController";
 import { useTrackDesignInput } from "../../contexts/DesignPanelInputContext";
+import { focusMovedIntoAFrameOnThePage } from "../../utils/focusMovedIntoAFrame";
 
 function StatusPill({ status }: { status: RuntimeColorGradingStatus }) {
   const dotClass =
@@ -80,11 +81,12 @@ function HoldBeforeButton({
       onHoldChange(false);
       window.removeEventListener("pointerup", release);
       window.removeEventListener("pointercancel", release);
-      window.removeEventListener("blur", release);
+      window.removeEventListener("blur", releaseOnBlur);
     };
+    const releaseOnBlur = () => !focusMovedIntoAFrameOnThePage() && release();
     window.addEventListener("pointerup", release);
     window.addEventListener("pointercancel", release);
-    window.addEventListener("blur", release);
+    window.addEventListener("blur", releaseOnBlur);
   };
   const stopHold = (event: ReactPointerEvent<HTMLButtonElement>) => {
     if (disabled) return;

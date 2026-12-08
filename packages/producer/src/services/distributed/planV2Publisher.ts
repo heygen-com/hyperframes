@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 import { PlanV2IntegrityError } from "./planV2Errors.js";
 import { assertPlanV2Sha256, planV2BlobPath } from "./planV2Layout.js";
 import { cannotHardLink, createStagingDir } from "@hyperframes/core/atomic-file";
+import { removeWorkDir } from "./removeWorkDir.js";
 
 export interface PlanV2PublishBlob {
   readonly sourcePath: string;
@@ -107,7 +108,7 @@ export class LocalPlanV2ArtifactPublisher implements PlanV2ArtifactPublisher {
       }
       renameWithRetry(temporaryPath, destinationPath);
     } finally {
-      rmSync(stagingDir, { recursive: true, force: true });
+      removeWorkDir(stagingDir);
     }
   }
 

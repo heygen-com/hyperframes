@@ -7,7 +7,7 @@
  * we only re-check the entrypoint composition here.
  */
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   buildRenderConfig,
   isMissingCloudRunAdapterError,
@@ -84,7 +84,11 @@ describe("Cloud Run adapter preflight", () => {
   });
 
   it("provides global and project-local install recovery commands", () => {
+    // Under `bunx`/`npx vitest` npm marks the run as exec, which picks the npx hint instead.
+    vi.stubEnv("npm_command", "");
+    vi.stubEnv("npm_execpath", "");
     const message = missingCloudRunAdapterMessage("deploy");
+    vi.unstubAllEnvs();
     expect(message).toContain("hyperframes cloudrun deploy");
     expect(message).toContain("npm install -g @hyperframes/gcp-cloud-run");
     expect(message).toContain("npm install @hyperframes/gcp-cloud-run");

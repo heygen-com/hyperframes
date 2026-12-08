@@ -38,4 +38,5 @@ export {
   revokeTokens,
   startAuthorizationCodeFlow,
   startDeviceAuthorizationFlow,
+  toStoredUserInfo,
 } from "./oauth.js";

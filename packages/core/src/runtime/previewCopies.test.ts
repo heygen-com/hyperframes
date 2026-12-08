@@ -3,13 +3,19 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("./bridge", () => ({ postRuntimeMessage: vi.fn() }));
 
 import { postRuntimeMessage } from "./bridge";
-import { copiesReady, noteCopy, setCopyReportingLevel } from "./previewCopies";
+import {
+  copiesReady,
+  dropCopy,
+  noteCopy,
+  resetCopyReporting,
+  setCopyReportingLevel,
+} from "./previewCopies";
 
 const posted = vi.mocked(postRuntimeMessage);
 const video = () => document.body.appendChild(document.createElement("video"));
 
 afterEach(() => {
-  setCopyReportingLevel(1);
+  resetCopyReporting();
   document.body.innerHTML = "";
   posted.mockClear();
 });
@@ -43,5 +49,23 @@ describe("copy reporting", () => {
     expect(posted).toHaveBeenLastCalledWith(
       expect.objectContaining({ copies: expect.objectContaining({ total: 1 }) }),
     );
+  });
+
+  // fails without the fix: dropCopy did not exist, so abandoned copies stayed "making" until pagehide.
+  it("removes a dropped copy and reports null once none remain", () => {
+    vi.useFakeTimers();
+    try {
+      setCopyReportingLevel(0.5);
+      const el = video();
+      noteCopy(el, "making", 0.25, true);
+      expect(copiesReady()).toBe(false);
+
+      vi.advanceTimersByTime(1000);
+      dropCopy(el);
+      expect(copiesReady()).toBe(true);
+      expect(posted).toHaveBeenLastCalledWith(expect.objectContaining({ copies: null }));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

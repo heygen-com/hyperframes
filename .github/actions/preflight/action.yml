@@ -14,7 +14,8 @@ runs:
       with:
         node-version: 22
 
-    - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+    - id: bun-cache
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
       with:
         path: ~/.bun/install/cache
         key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
@@ -27,7 +28,14 @@ runs:
     - shell: bash
       env:
         PUPPETEER_SKIP_DOWNLOAD: "true"
-      run: bun install --frozen-lockfile
+      run: bash scripts/ci/install-workspace-dependencies.sh
+
+    # The cache holds 10 GB and this entry is ~700 MB: a copy saved per pull request evicted the others.
+    - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bun-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ~/.bun/install/cache
+        key: ${{ steps.bun-cache.outputs.cache-primary-key }}
 
     - shell: bash
       run: bun run lint

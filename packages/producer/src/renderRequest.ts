@@ -5,6 +5,7 @@ import {
 import {
   PRORES_PROFILE_NAMES,
   isVideoFrameFormat,
+  parseEngineConfigSnapshot,
   resolveConfig,
   validateEngineConfigSnapshot,
   type EngineConfig,
@@ -20,6 +21,7 @@ import {
 } from "@hyperframes/core";
 import type { ProducerLogger } from "./logger.js";
 import type { RenderConfig } from "./services/renderOrchestrator.js";
+import type { RenderRange } from "./services/render/frameWindow.js";
 import type { DistributedRenderConfig } from "./services/distributed/plan.js";
 import {
   validateDistributedRenderConfig,
@@ -71,6 +73,7 @@ export interface RenderRequestOptions {
   hdrMode?: RenderConfig["hdrMode"];
   chromaSubsampling?: RenderConfig["chromaSubsampling"];
   pageMotionBlur?: RenderConfig["pageMotionBlur"];
+  range?: RenderRange;
   variables?: Record<string, unknown>;
   strictVariables?: boolean;
   expectedOutputDimensions?: ExpectedOutputDimensions;
@@ -217,6 +220,24 @@ function assertRequestOptionScalars(options: Record<string, unknown>): void {
   }
 }
 
+function isRenderRange(value: unknown): value is RenderRange {
+  if (!isPlainObject(value)) return false;
+  const seconds = (v: unknown) => typeof v === "number" && Number.isFinite(v) && v >= 0;
+  const { startSeconds, endSeconds } = value;
+  if (!seconds(startSeconds)) return false;
+  return (
+    endSeconds === undefined || (seconds(endSeconds) && Number(endSeconds) > Number(startSeconds))
+  );
+}
+
+function assertRequestRange(options: Record<string, unknown>): void {
+  if (options.range !== undefined && !isRenderRange(options.range)) {
+    throw new Error(
+      "Render request range must be { startSeconds, endSeconds? } in seconds, end after start",
+    );
+  }
+}
+
 function assertRequestOptionObjects(options: Record<string, unknown>): void {
   validateEngineConfigSnapshot(options.engineConfig);
   if (
@@ -247,6 +268,7 @@ function assertRequestOptions(options: unknown): asserts options is RenderReques
   }
   assertRequestOptionScalars(options);
   assertRequestOptionObjects(options);
+  assertRequestRange(options);
 }
 
 function assertNonEmptyPath(value: unknown, field: "projectDir" | "outputPath"): void {
@@ -273,7 +295,8 @@ function assertRenderRequest(value: unknown): asserts value is RenderRequest {
 export function parseRenderRequest(serialized: string | unknown): RenderRequest {
   const value = typeof serialized === "string" ? JSON.parse(serialized) : serialized;
   assertRenderRequest(value);
-  return value;
+  const engineConfig = parseEngineConfigSnapshot(value.options.engineConfig);
+  return { ...value, options: { ...value.options, engineConfig } };
 }
 
 export function serializeRenderRequest(request: RenderRequest): string {
@@ -326,6 +349,8 @@ export function distributedConfigFromRequest(
   const options = request.options;
   const distributed = options.distributed;
   if (!distributed) throw new Error("Render request is missing distributed options");
+  if (options.range)
+    throw new Error("A distributed render takes its range from renderSpan, not the request");
   // Both are in-process only, and the narrowing matters: `DistributedFormat`
   // does not carry either member, so `format: options.format` below only
   // typechecks once they are thrown out.
@@ -431,7 +456,9 @@ export function renderRequestFromDistributedConfig(input: {
   return createRenderRequest({
     projectDir: input.projectDir,
     outputPath: input.outputPath,
-    engineConfig: config.engineConfig ?? resolveConfig(),
+    engineConfig: config.engineConfig
+      ? parseEngineConfigSnapshot(config.engineConfig)
+      : resolveConfig(),
     options,
   });
 }

@@ -34,6 +34,7 @@ for (const stream of [process.stdout, process.stderr]) {
 // We emit the worker entry next to cli.js (see tsup.config.ts) and tell
 // the pool where to find it via the published env-var override.
 import "./utils/hideChildConsoles.js";
+import "./utils/envProxyFetch.js";
 import "./utils/windowsExeSearch.js";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -71,7 +72,9 @@ if (rootVersionRequested) {
 
 // The working directory is project data: load only the settings a project `.env` may supply,
 // before browser selection can observe the environment.
-const { loadProjectDotEnv, yieldReceivedProviderKeys } = await import("./utils/dotEnv.js");
+const { inheritProjectEnvOrigins, loadProjectDotEnv, yieldReceivedProviderKeys } =
+  await import("./utils/dotEnv.js");
+inheritProjectEnvOrigins();
 const captureEnv = argv[commandWordIndex(argv)] === "capture";
 if (!captureEnv || process.env.HYPERFRAMES_NO_CAPTURE_DOTENV !== "1") {
   const say = (line: string) => console.error(terminalText(line));
@@ -104,8 +107,10 @@ import {
   CliResultSignal,
   CliRuntimeError,
   CliUsageError,
-  USAGE_EXIT_CODE,
+  commandResultForError,
   consumeCommandResult,
+  isCittyError,
+  isCittyUsageError,
   endProcess,
   failureOrigin,
   outputWritten,
@@ -188,6 +193,7 @@ const commandLoaders = {
   skills: () => import("./commands/skills.js").then((m) => m.default),
   feedback: () => import("./commands/feedback.js").then((m) => m.default),
   telemetry: () => import("./commands/telemetry.js").then((m) => m.default),
+  memory: () => import("./commands/memory.js").then((m) => m.default),
   events: () => import("./commands/events.js").then((m) => m.default),
   validate: () => import("./commands/validate.js").then((m) => m.default),
   snapshot: () => import("./commands/snapshot.js").then((m) => m.default),
@@ -197,6 +203,7 @@ const commandLoaders = {
   compare: () => import("./commands/compare.js").then((m) => m.default),
   diff: () => import("./commands/diff.js").then((m) => m.default),
   measure: () => import("./commands/measure.js").then((m) => m.default),
+  auto: () => import("./commands/auto.js").then((m) => m.default),
   reverse: () => import("./commands/reverse.js").then((m) => m.default),
   billing: () => import("./commands/billing.js").then((m) => m.default),
   templates: () => import("./commands/templates.js").then((m) => m.default),
@@ -567,9 +574,6 @@ function exitAfterCliFailure(
 }
 
 process.on("uncaughtException", (error) => {
-  if ((error as NodeJS.ErrnoException).code === "EPIPE") {
-    handleStreamEpipe();
-  }
   // Post-artifact-validated shutdown throws must not turn a valid render
   // into an exit-1 "no final error message" failure. The render command
   // sets `renderSucceeded` right after the producer resolves and the
@@ -668,28 +672,6 @@ async function rejectUnknownTopLevelCommand(): Promise<void> {
     path: [],
     unknownSubcommand: word,
   });
-}
-
-function isCittyError(error: unknown, code: string): boolean {
-  return (
-    error instanceof Error &&
-    error.name === "CLIError" &&
-    (error as { code?: unknown }).code === code
-  );
-}
-
-// citty's own parse errors (missing argument, bad enum value, unknown or missing subcommand).
-const CITTY_USAGE_CODES = new Set(["EARG", "E_UNKNOWN_COMMAND", "E_NO_COMMAND"]);
-
-function isCittyUsageError(error: unknown): boolean {
-  return [...CITTY_USAGE_CODES].some((code) => isCittyError(error, code));
-}
-
-function commandResultForError(error: unknown): CommandResult {
-  if (error instanceof CliResultSignal) return error.result;
-  if (error instanceof CliUsageError || error instanceof CliRuntimeError) return error.result;
-  if (isCittyUsageError(error)) return { exitCode: USAGE_EXIT_CODE, kind: "usage_error" };
-  return { exitCode: 1, kind: "runtime_error" };
 }
 
 // Root-only command boundary; keeping every result path here prevents modules

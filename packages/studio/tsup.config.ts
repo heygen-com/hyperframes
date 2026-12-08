@@ -1,4 +1,5 @@
 import { defineConfig } from "tsup";
+import { TELEMETRY_OPT_OUT_DEFINE } from "./vite.telemetry";
 
 export default defineConfig({
   tsconfig: "tsconfig.lib.json",
@@ -6,6 +7,8 @@ export default defineConfig({
     index: "src/index.ts",
     ui: "src/ui.ts",
     player: "src/playerEntry.ts",
+    "timeline-model": "src/timelineModel.ts",
+    "captions-model": "src/captionsModel.ts",
     keys: "src/keys.ts",
     "styles/tailwind-preset": "src/styles/tailwind-preset.ts",
   },
@@ -13,6 +16,7 @@ export default defineConfig({
   dts: true,
   clean: false,
   splitting: true,
+  define: TELEMETRY_OPT_OUT_DEFINE,
   external: [
     "@codemirror/autocomplete",
     "@codemirror/commands",

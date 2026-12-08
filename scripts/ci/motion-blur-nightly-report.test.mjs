@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import test from "node:test";
 import { classify, workflowCommand } from "./motion-blur-nightly-report.mjs";
 
@@ -49,6 +49,10 @@ function night({
   mkdirSync(join(dir, "bin"));
   writeFileSync(join(dir, "bin", "gh"), STUB);
   chmodSync(join(dir, "bin", "gh"), 0o755);
+  // Stands in for a signed-in gh on PATH, which would open real issues.
+  mkdirSync(join(dir, "path"));
+  writeFileSync(join(dir, "path", "gh"), `#!/bin/sh\necho "$*" >> "$DECOY_LOG"\nexit 1\n`);
+  chmodSync(join(dir, "path", "gh"), 0o755);
   writeFileSync(join(dir, "titles.txt"), titles.map((t) => `${t}\n`).join(""));
   const summary = join(dir, "summary.md");
   const run = spawnSync(
@@ -65,13 +69,16 @@ function night({
       "https://example.test/run/1",
       "--summary",
       summary,
+      "--gh",
+      join(dir, "bin", "gh"),
       ...args,
     ],
     {
       encoding: "utf8",
       env: {
         ...process.env,
-        PATH: `${join(dir, "bin")}:${process.env.PATH}`,
+        PATH: `${join(dir, "path")}${delimiter}${process.env.PATH}`,
+        DECOY_LOG: join(dir, "decoy.log"),
         STUB_LOG: join(dir, "gh.log"),
         STUB_TITLES: join(dir, "titles.txt"),
         STUB_LIST_FAIL: listFails ? "1" : "",
@@ -95,6 +102,14 @@ const real = (seed, problems = ["outside the trail at 0.5: 3 bad tiles"], featur
   seed,
   features,
   problems,
+});
+
+test("issues go through the gh it is given, never a gh found on PATH", () => {
+  const n = night({ files: { "pin-1": [real(7)] } });
+  assert.equal(n.run.status, 0, n.run.stderr);
+  assert.equal(existsSync(join(n.dir, "decoy.log")), false);
+  assert.equal(n.creates.length, 1);
+  rmSync(n.dir, { recursive: true });
 });
 
 test("one issue per failing seed, titled by seed, with the flavours that failed", () => {

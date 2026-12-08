@@ -6,8 +6,58 @@ import {
   createDomEditLayerWalkCache,
   drainPendingLayerMutations,
 } from "./domEditLayerWalkCache";
-import { recomputeOffCanvasIndicators } from "./offCanvasIndicatorGeometry";
+import { previewFrameOpaque } from "../../player/lib/previewChannel";
+import { liveTime, usePlayerStore } from "../../player/store/playerStore";
+import { publishOffCanvasRects, recomputeOffCanvasIndicators } from "./offCanvasIndicatorGeometry";
+import { measurePreviewOffCanvas } from "./previewOffCanvas";
 import { requestOverlayFrames, subscribeOverlayFrame } from "./overlayFrameLoop";
+
+const SCRUB_SETTLE_MS = 180;
+
+function createPlaybackScrubGate(
+  onSettle: () => void,
+  markDirtyOnly: () => void,
+  onPlay: () => void,
+) {
+  let playing = usePlayerStore.getState().isPlaying;
+  let scrubUntil = Number.NEGATIVE_INFINITY;
+  let scrubTimer: ReturnType<typeof setTimeout> | null = null;
+  const clearTimer = () => {
+    if (scrubTimer !== null) {
+      clearTimeout(scrubTimer);
+      scrubTimer = null;
+    }
+  };
+  const unsubscribePlayer = usePlayerStore.subscribe((state) => {
+    if (state.isPlaying === playing) return;
+    playing = state.isPlaying;
+    clearTimer();
+    if (playing) {
+      onPlay();
+    } else {
+      scrubUntil = Number.NEGATIVE_INFINITY;
+      onSettle();
+    }
+  });
+  const unsubscribeLiveTime = liveTime.subscribe(() => {
+    if (playing) return;
+    scrubUntil = performance.now() + SCRUB_SETTLE_MS;
+    markDirtyOnly();
+    clearTimer();
+    scrubTimer = setTimeout(() => {
+      scrubTimer = null;
+      onSettle();
+    }, SCRUB_SETTLE_MS);
+  });
+  return {
+    isDeferred: (now: number) => playing || now < scrubUntil,
+    dispose: () => {
+      clearTimer();
+      unsubscribePlayer();
+      unsubscribeLiveTime();
+    },
+  };
+}
 
 interface OffCanvasIndicatorRefreshOptions {
   iframeRef: React.RefObject<HTMLIFrameElement | null>;
@@ -101,7 +151,33 @@ export function startOffCanvasIndicatorRefresh(
     options.observedDocRef.current = doc;
     options.sigRef.current = "";
   };
-  const update = () => {
+  let stopped = false;
+  let reading = false;
+  // A sealed frame reports no mutations, so each due frame reads the frame again, one read at a time.
+  const updateOverChannel = (iframe: HTMLIFrameElement, overlayEl: HTMLDivElement) => {
+    const now = performance.now();
+    if (reading || !rebuildDue(true, lastRecomputeAt, now)) return;
+    lastRecomputeAt = now;
+    reading = true;
+    const comp = options.compRectRef.current;
+    const path = options.activeCompositionPathRef.current;
+    void measurePreviewOffCanvas(iframe, overlayEl, comp, path, "behind-drafts")
+      .then((read) => {
+        if (!read || stopped || options.iframeRef.current !== iframe) return;
+        if (gate.isDeferred(performance.now())) return;
+        publishOffCanvasRects(
+          read.rects,
+          read.elements,
+          options.sigRef,
+          options.elementsRef,
+          options.setRects,
+        );
+      })
+      .finally(() => {
+        reading = false;
+      });
+  };
+  const updateFromDocument = () => {
     const iframe = options.iframeRef.current;
     const overlayEl = options.overlayRef.current;
     const doc = iframe?.contentDocument ?? null;
@@ -137,8 +213,34 @@ export function startOffCanvasIndicatorRefresh(
       walkCache,
     );
   };
+  const gate = createPlaybackScrubGate(
+    () => {
+      lastRecomputeAt = Number.NEGATIVE_INFINITY;
+      markDirty();
+    },
+    () => {
+      options.dirtyRef.current = true;
+    },
+    // Outlines drawn before Play would sit where the elements no longer are.
+    () => {
+      clearIndicators(options);
+      options.dirtyRef.current = true;
+    },
+  );
+  const update = () => {
+    if (gate.isDeferred(performance.now())) {
+      options.dirtyRef.current = true;
+      return;
+    }
+    const iframe = options.iframeRef.current;
+    const overlayEl = options.overlayRef.current;
+    if (iframe && overlayEl && previewFrameOpaque(iframe)) updateOverChannel(iframe, overlayEl);
+    else updateFromDocument();
+  };
   const unsubscribe = subscribeOverlayFrame(update);
   return () => {
+    stopped = true;
+    gate.dispose();
     unsubscribe();
     options.observerRef.current?.disconnect();
     options.observerRef.current = null;

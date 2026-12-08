@@ -64,6 +64,7 @@ afterAll(() => {
 
 interface SessionErrors {
   codes: string[];
+  scriptThrew: unknown[];
   scriptLoadFailures: string[];
   pageErrors: string[];
   vfxFailure?: string;
@@ -116,6 +117,7 @@ async function sessionErrors(
       codes: session.warnings
         .map((warning) => warning.code)
         .filter((code) => code.startsWith("sub_")),
+      scriptThrew: session.warnings.map((warning) => warning.details?.scriptThrew),
       scriptLoadFailures: session.scriptLoadFailures,
       pageErrors: session.pageErrors,
       vfxFailure: session.vfxFailure,
@@ -227,6 +229,19 @@ describe("which uncaught errors fail a timeline that never registers", () => {
   );
 
   // A load failure cuts the timeline wait short; a scene that threw may still register, so it must not.
+  it("reads a throw in a project where nothing failed to load as the script's own", async () => {
+    // No request the browser makes by itself may count as a failed load, or no throw would ever read as the script's own.
+    const files = { "index.html": composition("<script>null.timeline;</script>") };
+    expect((await sessionErrors(files)).scriptThrew).toEqual([true]);
+  }, 30_000);
+
+  it("does not read a throw as the script's own when the data it fetched did not come", async () => {
+    const script =
+      '<script>fetch("words.json").then(function (r) { if (!r.ok) throw new Error("no words"); });</script>';
+    const errors = await sessionErrors({ "index.html": composition(script) }, "no words");
+    expect(errors.scriptThrew).toEqual([false]);
+  }, 30_000);
+
   it("keeps a scene's throw after it registered as a page error, never a load failure", async () => {
     const register = (id: string) => `(window.__timelines = window.__timelines || {}).${id} = {};`;
     const files = {
