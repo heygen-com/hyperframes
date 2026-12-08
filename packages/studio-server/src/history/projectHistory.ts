@@ -868,7 +868,11 @@ class Engine {
   reopenClosedWindow(wentAheadOf: WentAhead["windows"]): void {
     const closed = this.options.closedWindow;
     if (!closed || this.log.entries.some((entry) => entry.id === closed.id)) return;
-    const { id, who, label, startedAt, lastWriteAt, idleMs } = closed;
+    const { id, who, label, idleMs } = closed;
+    if (who.kind !== "agent") return;
+    const notAheadOfNow = (time: number) => Math.min(time, this.now());
+    const startedAt = notAheadOfNow(closed.startedAt);
+    const lastWriteAt = notAheadOfNow(closed.lastWriteAt);
     const lastFileTime = closed.lastWriteFileTime;
     this.windows.push({
       id,
@@ -1603,7 +1607,10 @@ class Engine {
     this.holdUnseen(group);
     if (!group.changes.size && !this.keepsEmpty(extra)) return null;
     const pending = this.pendingEntry(group);
-    const endedAt = Math.max(pending.endedAt, this.log.entries.at(-1)?.endedAt ?? 0);
+    const endedAt = Math.max(
+      pending.endedAt,
+      Math.min(this.log.entries.at(-1)?.endedAt ?? 0, this.now()),
+    );
     const entry = keepTargetsOfItsFiles({ ...pending, endedAt, ...extra });
     this.log.entries.push(entry);
     try {
