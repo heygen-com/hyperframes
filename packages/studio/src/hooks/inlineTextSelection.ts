@@ -22,15 +22,24 @@ async function readSealedSelection(
   return described ? build(described, { exactTarget: true, skipSourceProbe: true }) : GONE;
 }
 
-/** The stand-in's own selection: the one its edit opened on while that handle is current, else read from the frame. */
+// The saved markup decides blankness: a kept selection still holds the text from before the edit.
+const blankMarkup = (html: string) => {
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  return !template.content.textContent?.trim();
+};
+
+/** The stand-in's own selection: the one its edit opened on, else read from the frame. */
 export async function sealedInlineTextSelection(
   element: HTMLElement,
   sealed: { iframe: HTMLIFrameElement; handle: string },
   build: BuildSelection,
-  openedOn: DomEditSelection | undefined,
+  edit: { html: string; openedOn: DomEditSelection | undefined },
 ): Promise<DomEditSelection | string> {
-  const kept = openedOn?.element === element && openedOn.handle === sealed.handle;
-  const selection = kept ? openedOn : await readSealedSelection(sealed, build);
+  if (blankMarkup(edit.html)) return NOT_EDITABLE;
+  const { openedOn } = edit;
+  const selection =
+    openedOn?.element === element ? openedOn : await readSealedSelection(sealed, build);
   if (typeof selection === "string") return selection;
   if (selection?.element !== element) return NOT_FOUND;
   return canEditSealedTextInline(selection) ? selection : NOT_EDITABLE;

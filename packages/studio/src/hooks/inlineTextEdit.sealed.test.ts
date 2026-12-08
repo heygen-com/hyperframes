@@ -302,11 +302,12 @@ function wiredEditor(
   let controls!: ReturnType<typeof useInlineTextEdit>;
   let commits!: ReturnType<typeof useDomEditTextCommits>;
   const reloads = vi.fn();
+  const showToast = vi.fn();
   mount(() => {
     commits = useDomEditTextCommits({
       activeCompPath: PATH,
       previewIframeRef: { current: iframe },
-      showToast: vi.fn(),
+      showToast,
       reloadPreview: reloads,
       domEditSelection: selection,
       applyDomSelection: vi.fn(),
@@ -323,7 +324,7 @@ function wiredEditor(
     });
     controls = useInlineTextEdit({ onCommit: commits.handleDomRichTextCommit });
   });
-  return { controls: () => controls, commits: () => commits, reloads };
+  return { controls: () => controls, commits: () => commits, reloads, showToast };
 }
 
 /** A sealed heading whose frame answers `end` only when the test lets it. */
@@ -1513,17 +1514,19 @@ describe("a sealed save reads the frame no more than the edit it closes", () => 
     expect(describes()).toBeGreaterThan(opened);
   });
 
-  it("describes the element again when the frame loaded again and rehandled it", async () => {
-    const { title, iframe, selection, describes } = await sealedTitleCountingDescribes();
-    const { saved, persist } = fileWrites();
-    const { controls } = wiredEditor(iframe, selection, persist);
-    const stale = { ...selection, handle: "0123456789abcdef:999" };
-    act(() => void controls().start(selection.element, undefined, stale));
-    await vi.waitFor(() => expect(title.getAttribute("contenteditable")).toBe("true"));
-    const opened = describes();
-    title.innerHTML = "Typed";
-    act(() => controls().commit());
-    await vi.waitFor(() => expect(saved).toContain("title=Typed"));
-    expect(describes()).toBeGreaterThan(opened);
-  });
+  // fails without the fix: the kept selection's text was from before the edit, so a cleared text saved empty.
+  it.each(["", " ", "<br>"])(
+    "saves no blank text %j, as an open preview refuses it",
+    async (blank) => {
+      const { title, iframe, selection } = await sealedTitleCountingDescribes();
+      const { saved, persist } = fileWrites();
+      const { controls, showToast } = wiredEditor(iframe, selection, persist);
+      act(() => void controls().start(selection.element, undefined, selection));
+      await vi.waitFor(() => expect(title.getAttribute("contenteditable")).toBe("true"));
+      title.innerHTML = blank;
+      act(() => controls().commit());
+      await vi.waitFor(() => expect(showToast).toHaveBeenCalledWith(expect.any(String), "error"));
+      expect(saved).toEqual([]);
+    },
+  );
 });

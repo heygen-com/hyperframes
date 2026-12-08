@@ -298,7 +298,10 @@ export function useDomEditTextCommits({
       };
       const doc = previewIframeRef.current?.contentDocument;
       const selection = sealed
-        ? await sealedInlineTextSelection(element, sealed, buildDomSelectionFromTarget, openedOn)
+        ? await sealedInlineTextSelection(element, sealed, buildDomSelectionFromTarget, {
+            html,
+            openedOn,
+          })
         : await liveInlineTextSelection(element, doc, buildDomSelectionFromTarget);
       if (typeof selection === "string") return refuse(selection);
       const claim = claimTextFor(
