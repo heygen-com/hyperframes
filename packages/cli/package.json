@@ -104,6 +104,22 @@
     "typescript": "^5.0.0",
     "vitest": "^4.1.12"
   },
+  "peerDependencies": {
+    "@hyperframes/aws-lambda": "workspace:*",
+    "@hyperframes/gcp-cloud-run": "workspace:*",
+    "puppeteer": "~25.13.0"
+  },
+  "peerDependenciesMeta": {
+    "@hyperframes/aws-lambda": {
+      "optional": true
+    },
+    "@hyperframes/gcp-cloud-run": {
+      "optional": true
+    },
+    "puppeteer": {
+      "optional": true
+    }
+  },
   "optionalDependencies": {
     "sharp": "^0.35.5"
   },
