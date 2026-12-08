@@ -69,6 +69,9 @@ function insideForeign(node: Node): boolean {
   return false;
 }
 
+const cdataMarkerOutsideForeign = (comment: Node) =>
+  comment.nodeValue?.startsWith("[CDATA[") === true && !insideForeign(comment);
+
 function readAsTextUnlikeBrowser(element: Element): boolean {
   const name = element.localName.toLowerCase();
   if (TEXT_UNTIL_ANY_END_TAG_IN_SCRIPTING_BROWSER.has(name))
@@ -97,8 +100,7 @@ function readsUnlikeBrowser(root: Document, html: string): boolean {
   while (comments.nextNode()) {
     const comment = comments.currentNode;
     if (comment.nodeValue?.includes(COMMENT_END_ONLY_BROWSERS_READ)) return true;
-    // linkedom reads <![CDATA[ to ]]> as a comment; outside svg and math a browser ends it at the first >.
-    if (comment.nodeValue?.startsWith("[CDATA[") && !insideForeign(comment)) return true;
+    if (cdataMarkerOutsideForeign(comment)) return true;
   }
   return false;
 }
