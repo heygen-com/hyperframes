@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 
 const { previewRequest } = vi.hoisted(() => ({ previewRequest: vi.fn() }));
 vi.mock("../player/lib/previewChannel", async (importOriginal) => ({
@@ -12,6 +12,7 @@ import type { TimelineElement } from "../player";
 import { holdScenesOf } from "./sceneHold";
 
 const iframe = document.createElement("iframe");
+beforeEach(() => previewRequest.mockReset());
 
 it("holds a sealed preview's scenes of an element through the frame, and waits until they are mounted", async () => {
   let answer: (value: unknown) => void = () => {};
@@ -35,7 +36,6 @@ it("holds a sealed preview's scenes of an element through the frame, and waits u
 });
 
 it("releases a sealed preview's held scenes when nothing is selected", () => {
-  previewRequest.mockReset();
   previewRequest.mockResolvedValue({ held: true });
   void holdScenesOf(iframe, null);
   expect(previewRequest).toHaveBeenCalledExactlyOnceWith(iframe, "hold-scenes", { names: [] });

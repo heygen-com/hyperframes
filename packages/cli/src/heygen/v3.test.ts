@@ -15,6 +15,7 @@ import type {
   CreateBackgroundRemovalRequest,
   CreateModelVideoRequest,
 } from "../cloud/_gen/types.js";
+import { Fix } from "../measure/media.js";
 import type { JobRoute } from "./v3.js";
 
 vi.mock("../cloud/auth.js", () => ({
@@ -65,6 +66,27 @@ describe("runJob", () => {
       "https://api.test/v3/models/videos/j1",
     ]);
     expect(new Headers(calls[0]!.init.headers).get("Idempotency-Key")).toBe("hf-key");
+  });
+
+  it.each([
+    [404, "not_found"],
+    [402, "hf_usage_exhausted"],
+    [402, "hf_subscription_required"],
+    [403, "api_key_required"],
+    [401, ""],
+  ])("never calls a started job uncharged when reading it answers %i %s", async (status, code) => {
+    const answers = [
+      reply(200, { data: { id: "j1", status: "pending" } }),
+      reply(status, { error: { code, message: "no" } }),
+    ];
+    vi.stubGlobal("fetch", async () => answers.shift()!);
+    const err = await runJob(X, {}, "k", { intervalMs: 1 }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Fix);
+    expect(err).not.toHaveProperty("status");
+    expect(`${err}`).toContain("j1 has started");
+    expect(`${err}`).not.toContain("nothing was charged");
+    expect((err as Fix).fix).toContain("it resumes the same job");
+    expect((err as Fix).fix.includes("auth login")).toBe(status === 401 || status === 403);
   });
 
   it("logs a job that is done at once one time, and a waited-for job at each end", async () => {
@@ -321,9 +343,14 @@ describe("runJob", () => {
     vi.stubGlobal("fetch", async () =>
       reply(402, { error: { code: "insufficient_credit", message: "no" } }),
     );
-    await expect(runJob(X, {}, "k")).rejects.toMatchObject({
-      fix: expect.stringContaining("add-on credits"),
+    const short = await runJob(X, {}, "k").catch((e: unknown) => e);
+    // The CLI's own billing commands, never a HeyGen web page.
+    expect(short).toMatchObject({
+      message: expect.stringContaining("nothing was charged"),
+      fix: expect.stringContaining("`npx hyperframes billing add-credits --skill media-use`"),
     });
+    expect((short as Fix).fix).toContain("`npx hyperframes billing subscribe --skill media-use`");
+    expect((short as Fix).fix).not.toContain("app.heygen.com");
     vi.stubGlobal("fetch", async () =>
       reply(402, { error: { code: "hf_subscription_required", message: "no plan" } }),
     );
@@ -708,6 +735,30 @@ describe("ownVoices", () => {
   it("refuses with the sign-in fix when the HyperFrames account cannot be reached, instead of listing anything", async () => {
     vi.stubGlobal("fetch", async () => reply(401, { message: "no" }));
     await expect(ownVoices(5)).rejects.toMatchObject({ fix: "npx hyperframes auth login" });
+  });
+  it("refuses a --limit past the 100 HeyGen lists at once, before asking (101 answers 400)", async () => {
+    const fetched = vi.fn(async () => reply(200, { data: [] }));
+    vi.stubGlobal("fetch", fetched);
+    for (const limit of [500, 101, 0, 2.5])
+      await expect(ownVoices(limit)).rejects.toMatchObject({
+        message: `--limit ${limit} is not a page HeyGen lists: it lists 1 to 100 voices at once`,
+        fix: "--limit 100",
+      });
+    expect(fetched).not.toHaveBeenCalled();
+    await ownVoices(100);
+    expect(fetched).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("refusal copy", () => {
+  it("api_key_required says nothing was charged and what the person can choose, the skill's words too", async () => {
+    vi.stubGlobal("fetch", async () => reply(403, { error: { code: "api_key_required" } }));
+    const err = await runJob(X, {}, "k-api").catch((e: unknown) => e);
+    expect(err).toMatchObject({
+      message:
+        "this HeyGen feature needs a HeyGen API key and is not available with a HyperFrames sign-in yet; nothing was charged",
+      fix: "continue without this step, or, only if the person chooses to pay with their own HeyGen API key: npx hyperframes auth logout, then npx hyperframes auth login --api-key, and run the same command again",
+    });
   });
 });
 

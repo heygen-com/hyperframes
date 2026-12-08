@@ -191,15 +191,19 @@ function onsetCurves({ fps, bands }: BandFrames): OnsetCurves {
   ).length;
   const broad = new Float64Array(bands.length);
   const low = new Float64Array(bands.length);
-  for (let f = 1; f < bands.length; f++) {
+  for (let f = 0; f < bands.length; f++) {
     const frame = bands[f]!;
-    const previous = bands[f - 1]!;
+    const previous = bands[f - 1];
     for (let b = 0; b < frame.length; b++) {
-      const rise = Math.max(0, frame[b]! - previous[b]!);
+      const rise = Math.max(0, frame[b]! - (previous?.[b] ?? 0));
       broad[f]! += rise;
       if (b < lowBands) low[f]! += rise;
     }
   }
+  const strongestAfterFirst = (curve: Float64Array) =>
+    curve.subarray(1).reduce((a, b) => Math.max(a, b), 0);
+  broad[0] = Math.min(broad[0]!, strongestAfterFirst(broad));
+  low[0] = Math.min(low[0]!, strongestAfterFirst(low));
   const radius = Math.round(0.4 * fps);
   return {
     fps,
@@ -347,13 +351,23 @@ function interpolate(xs: number[], ys: number[], x: number): number {
   return ys[ys.length - 1]!;
 }
 
+const START_GRID_TOLERANCE = 0.08;
+
+function onGridStart(frames: number[], periodAt: (frame: number) => number): number[] {
+  if (frames.length < 2 || frames[0]! > 1) return frames;
+  const gap = frames[1]! - frames[0]!;
+  return Math.abs(gap / periodAt(frames[0]!) - 1) <= START_GRID_TOLERANCE
+    ? frames
+    : frames.slice(1);
+}
+
 function* beatFrames(curve: Float64Array, fps: number, period: number) {
   const local = smoothed(curve, period);
   const periodAt = yield* localPeriods(curve, fps, period);
   const { score, back } = yield* cumulativeScore(local, periodAt);
   const beats: number[] = [];
   for (let i = lastBeat(score); i >= 0; i = back[i]!) beats.push(i);
-  return { frames: trimmed(beats.reverse(), local), local };
+  return { frames: onGridStart(trimmed(beats.reverse(), local), periodAt), local };
 }
 
 /** How much stronger the smoothed onsets are on the beats than on average, as a share: 0 is no stronger. */
@@ -473,7 +487,7 @@ function* rhythmOf(frames: BandFrames): Steps<Rhythm> {
   const { frames: beatList, local } = yield* beatFrames(curves.broad, curves.fps, period);
   const confidence = beatConfidence(clarity, onsetLift(beatList, local));
   if (beatList.length < 4 || confidence < STEADY_BEAT_CONFIDENCE) return noRhythm(confidence);
-  const times = beatList.map((f) => round(f / curves.fps + ONSET_LAG_SECONDS));
+  const times = beatList.map((f) => round(Math.max(0, (f || -1) / curves.fps + ONSET_LAG_SECONDS)));
   return { beats: { times, confidence }, downbeats: downbeatsOf(beatList, times, curves, frames) };
 }
 

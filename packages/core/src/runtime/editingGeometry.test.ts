@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { installMarkedEditingAgent } from "./editingAgent.test-helpers";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { offeredPort, installMarkedEditingAgent } from "./editingAgent.test-helpers";
 import {
   MAX_ELEMENT_VALUE,
   MAX_GEOMETRY_CHILDREN,
@@ -8,11 +8,14 @@ import {
   type EditingElementHit,
 } from "./editingPort";
 
-const CONNECT = { source: "hf-parent", type: "editing-connect", v: 1 };
-
 // jsdom has neither; the 2D slice of each is all the geometry reads.
 class FakeDOMMatrix {
   a = 1;
+  m13 = 0;
+  m23 = 0;
+  m14 = 0;
+  m24 = 0;
+  m44 = 1;
   b = 0;
   c = 0;
   d = 1;
@@ -81,14 +84,8 @@ describe("overlay geometry over the editing port", () => {
 
   beforeEach(() => {
     Object.assign(window, { DOMMatrix: FakeDOMMatrix, DOMPoint: FakeDOMPoint });
-    const iframe = document.createElement("iframe");
-    document.body.appendChild(iframe);
-    const parent = iframe.contentWindow!;
-    const handoff = vi.fn();
-    parent.postMessage = handoff as unknown as Window["postMessage"];
-    agent = installMarkedEditingAgent(parent);
-    window.dispatchEvent(new MessageEvent("message", { source: parent, data: CONNECT }));
-    port = (handoff.mock.calls[0]![2] as MessagePort[])[0]!;
+    agent = installMarkedEditingAgent();
+    port = offeredPort();
   });
   afterEach(() => {
     agent.dispose();

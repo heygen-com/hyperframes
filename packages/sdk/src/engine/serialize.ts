@@ -6,7 +6,7 @@
  */
 
 import {
-  findById,
+  findByExactScopedId,
   getElementStyles,
   setElementStyles,
   type KeptDelete,
@@ -37,9 +37,11 @@ function hiddenCopy(doc: Document, kept: KeptDelete): Element | null {
 
 /** Put the hidden copy back where the node was; null when an undo already made it live or its parent is gone. */
 function placeKeptDelete(doc: Document, kept: KeptDelete): Element | null {
-  if (kept.hfId && findById(doc, kept.hfId)) return null;
+  if (kept.hfId && findByExactScopedId(doc, kept.hfId)) return null;
   const node = hiddenCopy(doc, kept);
-  const parent = kept.parentId ? findById(doc, kept.parentId) : (doc.body as Element | null);
+  const parent = kept.parentId
+    ? findByExactScopedId(doc, kept.parentId)
+    : (doc.body as Element | null);
   if (!node || !parent) return null;
   parent.insertBefore(node, parent.children[kept.siblingIndex] ?? null);
   return node;

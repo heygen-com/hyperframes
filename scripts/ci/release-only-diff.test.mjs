@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { parse } from "yaml";
 import { classify } from "./release-only-diff.mjs";
 
 const SCRIPT = new URL("./release-only-diff.mjs", import.meta.url).pathname;
@@ -167,6 +168,22 @@ test("--verify passes once the notes link that commit", () => {
   assert.equal(run(root, "--verify").code, 0);
 });
 
+// fails without the fix: a PR merged after the cut failed the release in the queue, so it was recut.
+test("--verify --queue passes a release whose notes miss a commit merged after the cut", () => {
+  const { root } = repoWithLateCommit(() => NOTES("0.8.2", "Nothing listed."));
+  const result = run(root, "--verify", "--queue");
+  assert.equal(result.code, 0, result.stderr);
+});
+
+test("--verify --queue still refuses what the release itself owns", () => {
+  const { root } = repoWithLateCommit(
+    () => "<!-- TODO: write a 1-2 sentence release summary here. -->\n",
+  );
+  const result = run(root, "--verify", "--queue");
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /still has the generated TODO/);
+});
+
 test("commits that release notes leave out never count as missing", () => {
   const root = repo(bump("0.8.2"), (write, git) => {
     git("commit", "-q", "--allow-empty", "-m", "chore: release v0.8.1 (#1)");
@@ -243,6 +260,12 @@ test("--verify refuses a patch release that carries a breaking change", () => {
   assert.match(result.stderr, /Release it as v0\.9\.0/);
 });
 
+test("--verify --queue still refuses a patch release that carries a breaking change", () => {
+  const result = run(repoWithBreakingChange("0.8.2"), "--verify", "--queue");
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /too small a bump for a breaking change/);
+});
+
 test("--verify passes a breaking change released as the next minor below 1.0", () => {
   assert.equal(run(repoWithBreakingChange("0.9.0"), "--verify").code, 0);
 });
@@ -282,9 +305,32 @@ test("--verify refuses manifests that move from different versions", () => {
   assert.match(run(root, "--verify").stderr, /move from different versions: 0\.8\.1, 0\.8\.0/);
 });
 
+// fails without the fix: Release checks is not a required check, so the queue merged v0.9.82 and v0.9.83 while it
+// failed on notes that missed a PR merged after the cut.
+test("a release whose checks fail cannot merge: the required Build fails with them", () => {
+  const ci = parse(
+    readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8"),
+  );
+  const build = ci.jobs.build;
+  assert.equal(build.name, "Build");
+  assert.ok([build.needs].flat().includes("release-checks"), "Build waits for the release checks");
+  const gate = build.steps.find((step) =>
+    /needs\.release-checks\.result != 'success'/.test(step.if ?? ""),
+  );
+  assert.ok(gate, "Build has a step that fails when the release checks did not succeed");
+  assert.match(gate.if, /needs\.changes\.outputs\.release_diff == 'true'/);
+  assert.match(gate.run, /exit 1/);
+  assert.equal(build.steps.indexOf(gate), 1, "it fails before Build spends time building");
+});
+
 test("the merge queue runs the release checks on a release diff", () => {
   const ci = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
   assert.match(ci, /release-checks:[\s\S]*merge_group[\s\S]*release_diff/);
+  assert.match(
+    ci,
+    /release-only-diff\.mjs --verify \$\{\{ github\.event_name == 'merge_group' && '--queue' \|\| '' \}\}/,
+    "the queue checks only what the release owns",
+  );
 });
 
 // fails without the fix: a fix to an earlier release's notes counted as a release, so its checks wanted a bump.

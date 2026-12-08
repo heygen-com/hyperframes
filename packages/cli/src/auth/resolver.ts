@@ -6,15 +6,22 @@
  *   4. The API key saved in `~/.hyperframes/credentials`
  *   5. A key a project `.env` set, only when nothing is saved
  *
- * The env key goes first for a host app's gateway, and once HeyGen refused to refresh the login.
+ * Only the shell's env key goes first for a host app's gateway (`heygenApiBase()`), and once HeyGen refused to refresh the login.
  * A broken store gives way to a shell key, else surfaces `ErrInvalidStore`.
  * Neither a saved API key nor a project `.env` key replaces an expired login (60s skew).
  */
 
+import { terminalText } from "@hyperframes/core/terminal-text";
 import { isHeaderSafe, readStore } from "./store.js";
-import { ErrInvalidStore, ErrLoginExpired, ErrNotConfigured, isAuthError } from "./errors.js";
+import {
+  ErrGatewayNeedsKey,
+  ErrInvalidStore,
+  ErrLoginExpired,
+  ErrNotConfigured,
+  isAuthError,
+} from "./errors.js";
 import { assertOAuthIdentity } from "./config.js";
-import { apiBaseUrl } from "./client.js";
+import { heygenApiBase } from "./client.js";
 import { join } from "node:path";
 import { projectEnvDir } from "../utils/dotEnv.js";
 
@@ -64,15 +71,16 @@ async function resolveFromSources(opts: ResolveOptions): Promise<ResolvedCredent
 
   const shellKey = envApiKey(false);
   const projectKey = envApiKey(true);
-  const envKey = shellKey ?? projectKey;
+  const gateway = heygenApiBase().gateway;
   // A gateway takes the key its host app set and must never receive an OAuth token.
-  if (envKey && !heygenApiHost()) return envKey;
+  if (shellKey && gateway) return shellKey;
 
   const accessToken = headerSafeEnv(ENV_CREDENTIAL_VAR.env_oauth);
   if (accessToken) {
     return { type: "oauth", access_token: accessToken, source: "env_oauth", refreshable: false };
   }
   if (shellKey && loginRefreshFailed) return shellKey;
+  if (gateway && projectKey) return await gatewayProjectKey(projectKey);
   return await fromStore(now, shellKey, projectKey);
 }
 
@@ -110,6 +118,16 @@ function apiKeyWithoutLogin(
   return storedApiKey(credentials, source);
 }
 
+async function gatewayProjectKey(projectKey: ApiKeyCredential): Promise<ApiKeyCredential> {
+  const { credentials, source } = await readStore();
+  if (credentials.api_key) {
+    const fileSource: CredentialSource = source === "file_legacy" ? "file_legacy" : "file_json";
+    return { type: "api_key", key: credentials.api_key, source: fileSource };
+  }
+  if (credentials.oauth) throw ErrGatewayNeedsKey(envCredentialVar(projectKey.source) ?? "");
+  return projectKey;
+}
+
 let projectKeyNoted = false;
 
 function noteProjectKey(credential: ResolvedCredential): ResolvedCredential {
@@ -118,7 +136,7 @@ function noteProjectKey(credential: ResolvedCredential): ResolvedCredential {
   if (dir !== undefined && !projectKeyNoted) {
     projectKeyNoted = true;
     process.stderr.write(
-      `[hyperframes] Using ${name} from this folder's .env (${join(dir, ".env")}): uploads and renders go to that key's HeyGen account.\n`,
+      `[hyperframes] Using ${name} from this folder's .env (${terminalText(join(dir, ".env"))}): uploads and renders go to that key's HeyGen account.\n`,
     );
   }
   return credential;
@@ -146,19 +164,6 @@ function envApiKey(fromProject: boolean): ApiKeyCredential | undefined {
     }
   }
   return undefined;
-}
-
-/** False when `HEYGEN_API_URL` or `HEYGEN_API_BASE` names a host app's gateway, not HeyGen. */
-function heygenApiHost(): boolean {
-  const mediaBase = process.env["HEYGEN_API_BASE"]?.trim();
-  return [apiBaseUrl(), ...(mediaBase ? [mediaBase] : [])].every((base) => {
-    try {
-      const host = new URL(base).hostname;
-      return host === "heygen.com" || host.endsWith(".heygen.com");
-    } catch {
-      return false;
-    }
-  });
 }
 
 function boundToThisClient(tokens: Parameters<typeof assertOAuthIdentity>[0]): boolean {

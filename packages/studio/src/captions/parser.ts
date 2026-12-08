@@ -28,6 +28,41 @@ export interface TranscriptWord {
   end: number;
 }
 
+/** Where a clip plays its source: from `start` for `duration` seconds, from `mediaStart` into it, at `rate`. */
+export interface SourceWindow {
+  start: number;
+  duration: number;
+  mediaStart: number;
+  rate: number;
+}
+
+/**
+ * Moves words timed in their source's seconds to where that source plays, one window at a time. A word belongs to
+ * the window its middle falls in, is clipped to the window, and is scaled by its rate; words no window plays drop.
+ */
+export function projectTranscript(
+  words: readonly TranscriptWord[],
+  windows: readonly SourceWindow[],
+): TranscriptWord[] {
+  const ms = (seconds: number) => Math.round(seconds * 1000) / 1000;
+  return [...windows]
+    .sort((a, b) => a.start - b.start)
+    .flatMap(({ start, duration, mediaStart, rate }) => {
+      const mediaEnd = mediaStart + duration * rate;
+      const at = (sourceTime: number) => ms(start + (sourceTime - mediaStart) / rate);
+      return words
+        .filter((word) => {
+          const middle = (word.start + word.end) / 2;
+          return middle >= mediaStart && middle < mediaEnd;
+        })
+        .map((word) => ({
+          ...word,
+          start: at(Math.max(word.start, mediaStart)),
+          end: at(Math.min(word.end, mediaEnd)),
+        }));
+    });
+}
+
 export interface BuildOptions {
   width: number;
   height: number;

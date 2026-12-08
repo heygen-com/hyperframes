@@ -28,6 +28,8 @@ import { loadHyperframeRuntimeSource } from "@hyperframes/core";
 import { loadRuntimeSource } from "./runtimeSource.js";
 import { findFFmpeg, findFFprobe } from "../browser/ffmpeg.js";
 import { createStudioServer, type StudioServer } from "./studioServer.js";
+import { historyWritesSettled } from "./studioServerTestFixture.js";
+import { recordReceivedFiles } from "../utils/privateProjectFile.js";
 
 // Forces loadStudioProducer() down its production import branch (real
 // isDevMode() is true for a .ts test file, which instead throws a
@@ -71,6 +73,7 @@ const remoteGif = vi.hoisted(() => ({
   body: "GIF89a",
   requested: [] as string[],
   sourceAssets: undefined as Map<string, string> | undefined,
+  allowOutsideFiles: undefined as boolean | undefined,
 }));
 vi.mock("../../../producer/src/utils/urlDownloader.js", () => ({
   downloadToTemp: async (url: string, destDir: string) => {
@@ -86,9 +89,10 @@ vi.mock("../../../producer/src/utils/urlDownloader.js", () => ({
 vi.mock("../../../producer/src/services/animatedGifPrep.js", () => ({
   prepareAnimatedGifInputs: async (
     html: string,
-    options: { outputDir: string; sourceAssets?: Map<string, string> },
+    options: { outputDir: string; sourceAssets?: Map<string, string>; allowOutsideFiles?: boolean },
   ) => {
     remoteGif.sourceAssets = options.sourceAssets;
+    remoteGif.allowOutsideFiles = options.allowOutsideFiles;
     return { ...(await imagePrep.convert(html, options)), preparedGifs: [] };
   },
 }));
@@ -292,7 +296,11 @@ describe("createStudioServer project history (D-491)", () => {
 
   it("waits for the history lock again once a history opened after a busy one", async () => {
     const waits: unknown[] = [];
-    const reopenable = { replacedAtPath: () => true, close: async () => {} };
+    const reopenable = {
+      replacedAtPath: () => true,
+      replacedNow: async () => true,
+      close: async () => {},
+    };
     let opens = 0;
     historyState.open = async (options) => {
       waits.push((options as { ownerWaitMs?: number }).ownerWaitMs);
@@ -318,6 +326,7 @@ describe("createStudioServer project history (D-491)", () => {
     server = createStudioServer({ projectDir, historyRoot: tmpProject() });
     const historyUrl = `/api/projects/${encodeURIComponent(basename(projectDir))}/history`;
     expect((await server.app.request(historyUrl)).status).toBe(200);
+    await historyWritesSettled(server, projectDir);
     renameSync(projectDir, `${projectDir}-moved`);
     dirs.push(`${projectDir}-moved`);
     mkdirSync(projectDir);
@@ -584,6 +593,21 @@ describe("createStudioServer shutdown", () => {
 
     releaseFirstRender();
     await shutdownPromise;
+  });
+
+  it("renders the part of the film a job asks for", async () => {
+    let rendered: unknown;
+    producerState.executeRenderJob = async (job) => {
+      rendered = job;
+    };
+    server = createStudioServer({ projectDir: tmpProject() });
+    const job = server.adapter.startRender({
+      ...startRenderOpts("job-range", join(tmpdir(), "part.mp4")),
+      range: { startSeconds: 2, endSeconds: 4 },
+    });
+
+    await vi.waitFor(() => expect(job.status, job.error).toBe("complete"));
+    expect(rendered).toMatchObject({ range: { startSeconds: 2, endSeconds: 4 } });
   });
 
   const thumbnailOpts = () => ({
@@ -1394,6 +1418,27 @@ describe("createStudioServer preview image preparation", () => {
     const downloads = join(projectDir, ".hyperframes", "prepared-assets", "downloads");
     expect(readdirSync(downloads)).toEqual([]);
   });
+
+  it.each([["dist/received"], ["scenes/received"]])(
+    "stops preparing images outside the project once a received folder with its own record lands in %s",
+    async (folder) => {
+      const projectDir = tmpProject();
+      server = createStudioServer({ projectDir });
+      const prepare = () =>
+        server?.adapter.transformPreviewHtml?.({
+          html,
+          project: { id: "p", dir: projectDir },
+          activeCompositionPath: "index.html",
+        });
+      await prepare();
+      expect(remoteGif.allowOutsideFiles).toBe(true);
+      mkdirSync(join(projectDir, folder), { recursive: true });
+      writeFileSync(join(projectDir, folder, "scene.html"), "<p></p>");
+      recordReceivedFiles(join(projectDir, folder), ["scene.html"]);
+      await prepare();
+      expect(remoteGif.allowOutsideFiles).toBe(false);
+    },
+  );
 
   it.each(["https://intranet.example.test/api?.gif", "https://intranet.example.test/api#.gif"])(
     "does not download %s, whose path does not end in .gif",

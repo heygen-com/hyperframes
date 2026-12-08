@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
+  bundleCompareVariantHtml,
   buildCompareSuccessPayload,
   capCompareVariants,
   parseCompareArgs,
@@ -253,6 +254,25 @@ describe("prepareCompareVariantProjects", () => {
           { label: "other", inputPath: join(dir, "missing"), displayPath: "missing" },
         ]),
       ).toThrow(/not a composition input.*notes\.txt/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("bundleCompareVariantHtml", () => {
+  it("localizes a variant's fonts before capture, like snapshot and render", async () => {
+    const dir = tempDir();
+    try {
+      writeFileSync(
+        join(dir, "index.html"),
+        `<!doctype html><html><head><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=League+Gothic"></head><body><div data-composition-id="main" data-width="320" data-height="180" data-start="0" data-duration="1"><h1 style="font-family:'League Gothic'">Hi</h1></div><script>window.__timelines = {};</script></body></html>`,
+      );
+      const localize = vi.fn(async (html: string) => `${html}<!-- fonts localized -->`);
+      const html = await bundleCompareVariantHtml(dir, localize);
+      expect(localize).toHaveBeenCalledTimes(1);
+      expect(localize.mock.calls[0]?.[0]).toContain("League Gothic");
+      expect(html.endsWith("<!-- fonts localized -->")).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

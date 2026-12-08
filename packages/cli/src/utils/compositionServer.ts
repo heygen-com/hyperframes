@@ -8,11 +8,11 @@ import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { getMimeType, openRangeEnd, refuseServiceWorkerScripts } from "@hyperframes/studio-server";
 import { stripSdrPngColourTags } from "@hyperframes/core/compiler/png-colour-tags";
-import { injectTagsAtHeadStart } from "@hyperframes/core/compiler/html-document";
 import {
-  PREVIEW_FOR_ANOTHER_SITE_META,
-  dropServiceWorkers,
-} from "@hyperframes/core/studio-preview-mark";
+  injectTagsAtHeadStart,
+  markForAnotherSite,
+} from "@hyperframes/core/compiler/html-document";
+import { dropServiceWorkers } from "@hyperframes/core/studio-preview-mark";
 import {
   PREVIEW_ALLOWED_HOSTS_ENV,
   previewAllowedHostsFromEnv,
@@ -223,10 +223,7 @@ async function markDocumentForAnotherSite(c: Context): Promise<void> {
   const headers = new Headers(c.res.headers);
   headers.delete("content-length");
   headers.delete("etag");
-  const marked = injectTagsAtHeadStart(
-    await c.res.text(),
-    `<meta name="${PREVIEW_FOR_ANOTHER_SITE_META}">`,
-  );
+  const marked = markForAnotherSite(await c.res.text());
   c.res = undefined;
   c.res = new Response(marked, { status: 200, headers });
 }

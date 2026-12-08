@@ -226,6 +226,17 @@ describe("registry resolver", () => {
       );
     });
 
+    // fails without the fix: `init --example <typo>` listed every block and component too.
+    it("lists only the kinds of item the caller asked for", async () => {
+      const baseUrl = uniqueBaseUrl();
+      const error = await resolveItem("gama", { baseUrl, types: ["hyperframes:example"] }).catch(
+        (e: unknown) => e,
+      );
+      expect(error).toBeInstanceOf(Error);
+      expect(error instanceof Error && error.message).toMatch(/Available: alpha, beta$/);
+      expect(error instanceof Error && error.message).not.toContain("gamma");
+    });
+
     it("throws a clear message when the registry itself is unreachable", async () => {
       vi.stubGlobal(
         "fetch",
@@ -233,6 +244,20 @@ describe("registry resolver", () => {
       );
       const baseUrl = uniqueBaseUrl();
       await expect(resolveItem("alpha", { baseUrl })).rejects.toThrow(/unreachable/);
+    });
+
+    // fails without the fix: the reason was dropped and the message said it contacted a host it never reached
+    it("says why a registry on a private address was not read", async () => {
+      const fetch = vi.fn();
+      vi.stubGlobal("fetch", fetch);
+      const resolved = resolveItemWithDependencies("alpha", {
+        baseUrl: "https://127.0.0.1:9/registry",
+        publicOnly: true,
+      });
+      await expect(resolved).rejects.toThrow("127.0.0.1:9 is not a public address");
+      await expect(resolved).rejects.not.toThrow(/contacted/i);
+      await expect(resolved).rejects.not.toThrow(/capture/i);
+      expect(fetch).not.toHaveBeenCalled();
     });
 
     it("refuses an item that declares registryDependencies", async () => {

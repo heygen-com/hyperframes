@@ -58,4 +58,10 @@ describe("reclaimUncopiedBlobs", () => {
     expect(existsSync(text)).toBe(true);
     expect(await reclaimUncopiedBlobs(historyRoot)).toEqual([]);
   });
+
+  it("leaves histories outside the given ids alone", async () => {
+    const { historyRoot, copy } = await closedHistoryWithOldMediaCopy();
+    expect(await reclaimUncopiedBlobs(historyRoot, { ids: ["someone-else"] })).toEqual([]);
+    expect(existsSync(copy)).toBe(true);
+  });
 });

@@ -82,12 +82,6 @@ function expectSoftReloadedWith(
 }
 
 describe("applyPreviewSync", () => {
-  beforeEach(() => {
-    patchRuntimeTweenInPlace.mockReset();
-    applySoftReload.mockReset();
-    trackStudioEvent.mockReset();
-  });
-
   it("instantPatch + patch succeeds: skips both soft reload and full reload", () => {
     patchRuntimeTweenInPlace.mockReturnValue(true);
     const reloadPreview = vi.fn();
@@ -432,6 +426,18 @@ type HookApi = ReturnType<typeof useGsapScriptCommits>;
 
 let cleanup: (() => void) | null = null;
 
+beforeEach(() => {
+  patchRuntimeTweenInPlace.mockReset();
+  applySoftReload.mockReset();
+  trackStudioEvent.mockReset();
+  readNestedFiles.mockReset().mockReturnValue(null);
+});
+afterEach(() => {
+  cleanup?.();
+  cleanup = null;
+  vi.unstubAllGlobals();
+});
+
 function renderCommitHook(
   options: {
     writeProjectFile?: (path: string, content: string) => Promise<void>;
@@ -717,18 +723,6 @@ describe("runCommit — instantPatch wiring", () => {
     // The save's own revision, taken when its request went out.
     expectSoftReloadedWith(deps.reloadPreview, "AFTER", "BEFORE", expect.any(Number));
     expect(deps.reloadPreview).not.toHaveBeenCalled();
-  });
-
-  beforeEach(() => {
-    patchRuntimeTweenInPlace.mockReset();
-    applySoftReload.mockReset();
-    trackStudioEvent.mockReset();
-    readNestedFiles.mockReset().mockReturnValue(null);
-  });
-  afterEach(() => {
-    cleanup?.();
-    cleanup = null;
-    vi.unstubAllGlobals();
   });
 
   it.each([

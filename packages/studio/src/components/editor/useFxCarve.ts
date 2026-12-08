@@ -272,11 +272,11 @@ export function useFxCarve(
   const persistMeasuredCarve = async (
     measured: NonNullable<Awaited<ReturnType<typeof measureCarve>>>,
   ): Promise<void> => {
-    const { bands, carved, duck, voiceMix } = measured;
+    const { bands, carved, duck, voiceMix, sampleRate } = measured;
     const { next, carvedNodes, duckNode } = mintCarveNodes(chain, carved, duck);
     await onSetAttributeQuiet(HF_AUDIO_FX_ATTR, serializeAudioFxChain(next));
 
-    const lanes = carveLanes(carvedNodes, duckNode, duck, voiceMix, bands);
+    const lanes = carveLanes(carvedNodes, duckNode, duck, voiceMix, bands, sampleRate);
     const carriedOver = withoutCarveLanes(automation, chain);
     if (lanes.length > 0 || carriedOver.lanes.length !== automation.lanes.length) {
       writeAutomation({ version: 1, lanes: [...carriedOver.lanes, ...lanes] });
@@ -304,11 +304,17 @@ export function useFxCarve(
     if (voices.length === 0) return;
     setAnalysing(true);
     try {
-      const measured = await measureCarve(doc, voices, active.strength, {
-        src: element.element?.getAttribute("src"),
-        start: element.dataAttributes?.["start"],
-        clock: readClipClock((name) => element.dataAttributes?.[name.slice(5)]),
-      });
+      const measured = await measureCarve(
+        doc,
+        voices,
+        active.strength,
+        {
+          src: element.element?.getAttribute("src"),
+          start: element.dataAttributes?.["start"],
+          clock: readClipClock((name) => element.dataAttributes?.[name.slice(5)]),
+        },
+        usePlayerStore.getState().timelineProjectId,
+      );
       if (!measured) return;
       await persistMeasuredCarve(measured);
     } catch {

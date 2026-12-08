@@ -234,15 +234,45 @@ describe("buildDoctorReport", () => {
 
     // Top-level keys are exactly these — any accidental addition or rename
     // should force an explicit update to this test + PR review.
-    expect(Object.keys(report).sort()).toEqual(["_meta", "arch", "checks", "ok", "platform"]);
+    expect(Object.keys(report).sort()).toEqual([
+      "_meta",
+      "arch",
+      "checks",
+      "ok",
+      "platform",
+      "warnings",
+    ]);
   });
 
   it("reports ok=true when all checks pass", () => {
     expect(buildDoctorReport(OUTCOMES_ALL_OK).ok).toBe(true);
   });
 
-  it("reports ok=false when any check fails", () => {
+  it("reports ok=false when any required check fails", () => {
     expect(buildDoctorReport(OUTCOMES_WITH_FAILURE).ok).toBe(false);
+    expect(buildDoctorReport(OUTCOMES_WITH_FAILURE).warnings).toEqual([]);
+  });
+
+  // fails without the fix: an update available or Docker missing turned the whole report ok:false.
+  it("keeps ok=true when only optional checks fail, and names them in warnings", () => {
+    const report = buildDoctorReport([
+      { name: "Version", ok: false, detail: "0.4.4 → 0.4.5 available", optional: true },
+      { name: "Node.js", ok: true, detail: "v22.0.0 (darwin arm64)" },
+      { name: "Docker", ok: false, detail: "Not found", optional: true },
+      { name: "TTS (Kokoro)", ok: true, detail: "Kokoro deps installed", optional: true },
+    ]);
+    expect(report.ok).toBe(true);
+    expect(report.warnings).toEqual(["Version", "Docker"]);
+    expect(report.checks[2]).toMatchObject({ name: "Docker", optional: true });
+    expect("optional" in report.checks[1]!).toBe(false);
+  });
+
+  it("keeps optional on a check through redaction", () => {
+    const report = buildDoctorReport(
+      [{ name: "Docker", ok: false, detail: "Not found", optional: true }],
+      { redact: true },
+    );
+    expect(report.checks[0]?.optional).toBe(true);
   });
 
   it("preserves check order exactly as provided", () => {

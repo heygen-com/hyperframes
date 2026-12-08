@@ -82,7 +82,9 @@ function runStatus(json: boolean): void {
   // Machine-local safety state (no identity): survives a config wipe so a
   // tripped experiment circuit breaker stays tripped. Listed for transparency.
   console.log(`  ${c.dim("State:")}      ${c.accent(terminalText(STATE_PATH))}`);
-  console.log(`  ${c.dim("Tracked commands:")} ${c.bold(String(config.commandCount))}`);
+  console.log(
+    `  ${c.dim("Tracked commands:")} ${c.bold(terminalText(String(config.commandCount)))}`,
+  );
   console.log();
   console.log(`  ${c.dim("Disable:")}    ${c.accent("hyperframes telemetry disable")}`);
   console.log(
@@ -111,7 +113,7 @@ export default defineCommand({
       console.log(`
 ${c.bold("hyperframes telemetry")} ${c.dim("<subcommand>")}
 
-Manage usage data collection (anonymous until you sign in to HeyGen).
+Manage usage data collection (pseudonymous until you sign in to HeyGen).
 
 ${c.bold("SUBCOMMANDS:")}
   ${c.accent("status")}    ${c.dim("Show current telemetry status")}

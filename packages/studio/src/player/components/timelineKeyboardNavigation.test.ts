@@ -134,7 +134,7 @@ describe("buildTimelineLogicalRows", () => {
     ]);
   });
 
-  it("uses the selected keyframed clip as the sole expanded-lane owner", () => {
+  it("gives the selected keyframed clip every property row its track shows", () => {
     const other = clip("other", 1, 0, 4);
     const rows = model({
       tracks: [[1, [other, clip("active", 1, 10, 10)]]],
@@ -151,7 +151,24 @@ describe("buildTimelineLogicalRows", () => {
       ]),
     });
 
-    expect(rows.map((row) => row.propertyGroup).filter(Boolean)).toEqual(["visual"]);
+    const lanes = rows.filter((row) => row.propertyGroup);
+    expect(lanes.map((row) => row.propertyGroup)).toEqual(["visual", "position"]);
+    expect(lanes.every((row) => row.elementId === "other")).toBe(true);
+  });
+
+  it("places a sub-composition child's keyframes where its lanes draw them", () => {
+    // Host-absolute start 10, its own composition from 10: its tweens run on local time 0 to 10.
+    const child = { ...clip("active", 1, 10, 10), parentCompositionStart: 10 };
+    const rows = model({
+      tracks: [[1, [child]]],
+      displayTrackOrder: [1],
+      gsapAnimations: new Map([["active", [animation("position", "position", [0, 100], 0)]]]),
+    });
+
+    const position = rows.find((row) => row.propertyGroup === "position")!;
+    expect(
+      position.items.filter((item) => item.kind === "keyframe").map((item) => item.time),
+    ).toEqual([10, 20]);
   });
 });
 

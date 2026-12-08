@@ -15,6 +15,10 @@ vi.mock("../helpers/waveform.js", async (importOriginal) => ({
 const dirs: string[] = [];
 afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  // One test holds the decode open; each test starts with one that answers at once and has no calls.
+  vi.mocked(decodeAudioPeaks)
+    .mockReset()
+    .mockImplementation(async () => [0.3]);
 });
 
 describe("GET /projects/:id/waveform/*", () => {

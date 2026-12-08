@@ -11,7 +11,8 @@
     "baseUrl": ".",
     "paths": {
       "@hyperframes/producer": ["../producer/src/index.ts"],
-      "@hyperframes/producer/distributed": ["../producer/src/distributed.ts"]
+      "@hyperframes/producer/distributed": ["../producer/src/distributed.ts"],
+      "@hyperframes/producer/s3": ["../producer/src/s3.ts"]
     }
   },
   "include": ["src/**/*"],

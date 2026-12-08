@@ -48,7 +48,7 @@ export { isNewHostBoundary, bareId, resolveScoped, findById, escapeHfId } from "
 
 export { readVariableDefault } from "./engine/variableModel.js";
 
-export { openComposition } from "./session.js";
+export { openComposition, externalRefsOf, resolveLiveExternalRefs } from "./session.js";
 export type { OpenCompositionOptions } from "./session.js";
 
 export { createHistory } from "./history.js";

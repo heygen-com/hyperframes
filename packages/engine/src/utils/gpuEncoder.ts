@@ -10,6 +10,7 @@ import { spawn } from "child_process";
 import { getFfmpegBinary } from "./ffmpegBinaries.js";
 import { ManagedChildProcess } from "./managedChildProcess.js";
 import { trackChildProcess } from "./processTracker.js";
+import { retrySpawnWhileLocked } from "./spawnLockRetry.js";
 
 export type ConcreteGpuEncoder = "nvenc" | "videotoolbox" | "vaapi" | "qsv" | "amf";
 export type GpuEncoder = ConcreteGpuEncoder | null;
@@ -62,7 +63,17 @@ export async function selectUsableGpuEncoder(
 }
 
 /** ffmpeg's stdout, or null when it did not exit cleanly within the deadline. */
-async function ffmpegStdout(
+function ffmpegStdout(
+  args: string[],
+  deadlineMs: number,
+  terminationGraceMs?: number,
+): Promise<string | null> {
+  return retrySpawnWhileLocked(getFfmpegBinary(), () =>
+    ffmpegStdoutOnce(args, deadlineMs, terminationGraceMs),
+  );
+}
+
+async function ffmpegStdoutOnce(
   args: string[],
   deadlineMs: number,
   terminationGraceMs?: number,
@@ -94,8 +105,32 @@ export async function detectGpuEncoder(): Promise<GpuEncoder> {
 let cachedGpuEncoder: Promise<GpuEncoder> | undefined = undefined;
 
 export function getCachedGpuEncoder(): Promise<GpuEncoder> {
-  cachedGpuEncoder ??= detectGpuEncoder();
+  cachedGpuEncoder ??= detectGpuEncoder().catch((error: unknown) => {
+    // A lock that outlasted the retries says nothing about the GPU, so the next render asks again.
+    cachedGpuEncoder = undefined;
+    throw error;
+  });
   return cachedGpuEncoder;
+}
+
+// NVENC, AMF, Quick Sync and VA-API refuse larger H.264 frames ("Width 5760 exceeds 4096"); VideoToolbox does not.
+const HARDWARE_H264_SIDE = 4096;
+
+function gpuEncoderOpens(
+  encoder: ConcreteGpuEncoder,
+  frame: { codec?: string; width: number; height: number },
+): boolean {
+  if (encoder === "videotoolbox" || (frame.codec ?? "h264") !== "h264") return true;
+  return Math.max(frame.width, frame.height) <= HARDWARE_H264_SIDE;
+}
+
+/** A GPU render's encoder: none when this machine's cannot open its frames, so it encodes with libx264. */
+export async function gpuEncoderFor(
+  frame: { codec?: string; width: number; height: number },
+  cached: () => Promise<GpuEncoder> = getCachedGpuEncoder,
+): Promise<GpuEncoder> {
+  const encoder = await cached();
+  return encoder && gpuEncoderOpens(encoder, frame) ? encoder : null;
 }
 
 export function resetCachedGpuEncoder() {
@@ -189,7 +224,11 @@ export function getProbeArgs(encoder: ConcreteGpuEncoder): string[] {
   return args;
 }
 
-async function canUseGpuEncoder(encoder: ConcreteGpuEncoder): Promise<boolean> {
+function canUseGpuEncoder(encoder: ConcreteGpuEncoder): Promise<boolean> {
+  return retrySpawnWhileLocked(getFfmpegBinary(), () => canUseGpuEncoderOnce(encoder));
+}
+
+async function canUseGpuEncoderOnce(encoder: ConcreteGpuEncoder): Promise<boolean> {
   const ffmpeg = spawn(getFfmpegBinary(), getProbeArgs(encoder), {
     stdio: ["ignore", "ignore", "pipe"],
     windowsHide: true,

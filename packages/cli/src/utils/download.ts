@@ -1,7 +1,9 @@
 import {
   closeSync,
+  constants,
   createWriteStream,
   existsSync,
+  lstatSync,
   openSync,
   readdirSync,
   readFileSync,
@@ -159,6 +161,19 @@ function planResponse(res: IncomingMessage, offset: number): ResponsePlan {
   return { kind: "refuse", status };
 }
 
+const APPEND_FLAGS = constants.O_WRONLY | constants.O_APPEND | (constants.O_NOFOLLOW ?? 0);
+
+function openPartFile(path: string, append: boolean): number {
+  if (append) return openSync(path, APPEND_FLAGS);
+  removePartialFile(path);
+  return openSync(path, "wx");
+}
+
+function writeNewFile(path: string, content: string): void {
+  removePartialFile(path);
+  writeFileSync(path, content, { flag: "wx" });
+}
+
 /** Writes a response body to `tmp`, leaving `state.received` at the bytes that reached disk. */
 async function writeBody(
   res: IncomingMessage,
@@ -175,7 +190,7 @@ async function writeBody(
     state.onFreshBody?.(state.etag);
   }
   const meter = measureDownload(options, plan.start, plan.total);
-  const file = createWriteStream(tmp, { flags: plan.append ? "a" : "w" });
+  const file = createWriteStream(tmp, { fd: openPartFile(tmp, plan.append) });
   try {
     await pipeline(res, meter.stream, file);
   } catch (error) {
@@ -368,14 +383,15 @@ function discardPart(part: string): void {
 function openPart(url: string, dest: string): DownloadState {
   const part = `${dest}.part`;
   removeStrayPartials(dest);
-  const etag = resumableEtag(`${part}.json`, url);
+  const resumable = lstatSync(part, { throwIfNoEntry: false })?.isFile() === true;
+  const etag = resumable ? resumableEtag(`${part}.json`, url) : null;
   if (!etag) removePartialFile(part);
   return {
     received: etag ? fileSize(part) : 0,
     total: null,
     etag,
     onFreshBody: (fresh) => {
-      if (fresh) writeFileSync(`${part}.json`, JSON.stringify({ url, etag: fresh }));
+      if (fresh) writeNewFile(`${part}.json`, JSON.stringify({ url, etag: fresh }));
       else removePartialFile(`${part}.json`);
     },
   };

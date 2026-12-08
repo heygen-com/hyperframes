@@ -1,7 +1,7 @@
 /**
  * Worker-thread entry for the off-main-thread /health endpoint.
  *
- * Runs a minimal `node:http` server bound to `workerData.port` that answers
+ * Runs a minimal `node:http` server bound to `workerData.port` on `workerData.hostname` that answers
  * `GET /health` with `{ status, uptime, timestamp, thread: "worker" }`.
  *
  * Lifecycle:
@@ -22,13 +22,21 @@ import { parentPort, workerData } from "node:worker_threads";
 
 const startTime = Date.now();
 const port = Number(workerData?.port ?? 9848);
+const hostname =
+  typeof workerData?.hostname === "string" && workerData.hostname
+    ? workerData.hostname
+    : "127.0.0.1";
+const closeAfterMs = Number(workerData?.closeAfterMs) > 0 ? Number(workerData.closeAfterMs) : 5_000;
+const MAX_CONNECTIONS = 64;
 
 if (!parentPort) {
   // Defensive — this module is only meaningful inside a worker_thread.
   throw new Error("[healthWorkerThread] must run inside a worker_thread");
 }
 
-const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+// Node checks the header and request limits on this interval, so it has to be shorter than they are.
+const options = { connectionsCheckingInterval: Math.min(1_000, closeAfterMs) };
+const server = createServer(options, (req: IncomingMessage, res: ServerResponse) => {
   if (req.method === "GET" && (req.url === "/health" || req.url?.startsWith("/health?"))) {
     const body = JSON.stringify({
       status: "ok",
@@ -48,11 +56,13 @@ const server = createServer((req: IncomingMessage, res: ServerResponse) => {
   res.end("Not found");
 });
 
-// Disable timeouts — `/health` is a fast endpoint, but if the kernel is
-// slow to flush at process-tear-down time we'd rather respond than time out.
-server.keepAliveTimeout = 0;
-server.requestTimeout = 0;
-server.headersTimeout = 0;
+// `/health` answers at once, so a connection that has not sent a whole request within the limit, or sits idle after
+// one, is closed. Each open connection uses a descriptor of the process that renders.
+server.headersTimeout = closeAfterMs;
+server.requestTimeout = closeAfterMs;
+server.keepAliveTimeout = closeAfterMs;
+server.setTimeout(closeAfterMs * 2);
+server.maxConnections = MAX_CONNECTIONS;
 
 server.on("error", (err: NodeJS.ErrnoException) => {
   parentPort?.postMessage({
@@ -67,7 +77,7 @@ server.on("error", (err: NodeJS.ErrnoException) => {
   setTimeout(() => parentPort?.close(), 50);
 });
 
-server.listen(port, "0.0.0.0", () => {
+server.listen(port, hostname, () => {
   parentPort?.postMessage({ type: "listening", port });
 });
 

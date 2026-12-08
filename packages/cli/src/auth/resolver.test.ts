@@ -7,6 +7,8 @@ import { ErrApi, ErrLoginChanged, ErrRefreshFailed, isAuthError } from "./errors
 import { afterRefreshFailure, resolveCredential, tryResolveCredential } from "./resolver.js";
 import { writeStore as writeUnboundStore, type Credentials } from "./store.js";
 import { loadProjectDotEnv } from "../utils/dotEnv.js";
+import { buildAuthHeaders, heygenApiBase } from "./client.js";
+import { resolveCloudBaseUrl } from "../cloud/auth.js";
 
 async function writeStore(credentials: Credentials): Promise<void> {
   await writeUnboundStore({
@@ -203,6 +205,26 @@ describe("auth/resolver", () => {
     },
   );
 
+  // fails without the fix: the folder's path was printed as it is on disk
+  // Windows refuses control characters in folder names.
+  it.skipIf(process.platform === "win32")(
+    "shows control characters in the folder of a project .env key as text",
+    async () => {
+      const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+      try {
+        const project = await fs.mkdtemp(join(dir, "project\u0007-"));
+        await fs.writeFile(join(project, ".env"), "HEYGEN_API_KEY=odd-folder-key\n");
+        loadProjectDotEnv(project, process.env, () => {});
+        await resolveCredential();
+        const printed = stderr.mock.calls.map(([line]) => String(line)).join("");
+        expect(printed).toContain(`.env (${join(project, ".env").replace("\u0007", "\\x07")}):`);
+        expect(printed).not.toContain("\u0007");
+      } finally {
+        stderr.mockRestore();
+      }
+    },
+  );
+
   describe.each(PROJECT_KINDS)("a project .env key from %s", (_, record) => {
     it.each([
       ["expired without a refresh token", { access_token: "stale", expires_at: "2020-01-01Z" }],
@@ -248,11 +270,47 @@ describe("auth/resolver", () => {
     }
   });
 
-  it("gives a host app's gateway the project .env key when the host set none", async () => {
-    process.env["HEYGEN_API_URL"] = "http://127.0.0.1:4100";
-    await projectEnvKey("gateway-project-key");
-    await writeStore({ oauth: { access_token: "fresh-at", expires_at: inOneHour() } });
-    expect(await resolveCredential()).toMatchObject({ key: "gateway-project-key" });
+  describe.each([
+    ["HEYGEN_API_URL", "http://127.0.0.1:4100"],
+    ["HEYGEN_API_BASE", "https://gateway.example"],
+  ])("with %s naming a gateway", (variable, gatewayUrl) => {
+    beforeEach(() => {
+      process.env[variable] = gatewayUrl;
+    });
+
+    describe.each(PROJECT_KINDS)("and a project .env key from %s", (_, record) => {
+      it("uses the saved API key, not the project key", async () => {
+        await projectEnvKey(`gateway-key-${String(record)}`, record);
+        await writeStore({ api_key: "file-key" });
+        expect(await resolveCredential()).toEqual({
+          type: "api_key",
+          key: "file-key",
+          source: "file_json",
+        });
+      });
+
+      it("stops instead of using the project key or sending the saved login", async () => {
+        await projectEnvKey(`gateway-key-${String(record)}`, record);
+        await writeStore({ oauth: { access_token: "fresh-at", expires_at: inOneHour() } });
+        await expect(resolveCredential()).rejects.toMatchObject({ code: "GATEWAY_NEEDS_KEY" });
+      });
+
+      it("uses the project key when nothing is saved", async () => {
+        await projectEnvKey(`gateway-only-${String(record)}`, record);
+        expect(await resolveCredential()).toMatchObject({ key: `gateway-only-${String(record)}` });
+      });
+    });
+
+    it("keeps the shell's key first over a saved login", async () => {
+      process.env["HEYGEN_API_KEY"] = "shell-gateway-key";
+      await projectEnvKey("ignored-project-key", undefined, "HYPERFRAMES_API_KEY");
+      await writeStore({ oauth: { access_token: "fresh-at", expires_at: inOneHour() } });
+      expect(await resolveCredential()).toEqual({
+        type: "api_key",
+        key: "shell-gateway-key",
+        source: "env",
+      });
+    });
   });
 
   it("falls through to HYPERFRAMES_API_KEY", async () => {
@@ -402,5 +460,103 @@ describe("auth/resolver", () => {
       expect(r.access_token).toBe("at");
       expect(r.refreshable).toBe(false);
     }
+  });
+});
+
+// The credential and the base it is sent to come from one answer, so a host app's key never reaches HeyGen's own API
+// and a person's own sign-in never reaches a host app's gateway.
+describe("auth/resolver with heygenApiBase", () => {
+  let fixture: Awaited<ReturnType<typeof setupTempAuthEnv>>;
+  beforeEach(async () => {
+    fixture = await setupTempAuthEnv("hf-auth-base-");
+    await writeStore({
+      oauth: { access_token: "own-at", expires_at: new Date(Date.now() + 3_600_000).toISOString() },
+    });
+  });
+  afterEach(async () => {
+    vi.unstubAllGlobals();
+    await fixture.restore();
+  });
+
+  /** Where a v3 media call goes, and with which credential header. */
+  const sent = async () => {
+    const calls: { url: string; headers: Headers }[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      calls.push({ url, headers: new Headers(init.headers) });
+      return new Response(JSON.stringify({ data: [] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+    const { ownVoices } = await import("../heygen/v3.js");
+    await ownVoices(1);
+    const [call] = calls;
+    return {
+      origin: new URL(call!.url).origin,
+      key: call!.headers.get("x-api-key"),
+      bearer: call!.headers.get("authorization"),
+    };
+  };
+
+  it("with no env, sends the person's own sign-in to HeyGen", async () => {
+    expect(heygenApiBase()).toEqual({ url: "https://api.heygen.com", gateway: false });
+    expect(resolveCloudBaseUrl()).toBe("https://api.heygen.com");
+    expect(await sent()).toEqual({
+      origin: "https://api.heygen.com",
+      key: null,
+      bearer: "Bearer own-at",
+    });
+  });
+
+  it("with only HEYGEN_API_URL, sends there (a dev API keeps the sign-in)", async () => {
+    process.env["HEYGEN_API_URL"] = "https://api.dev.heygen.com/";
+    process.env["HEYGEN_API_KEY"] = "shell-key";
+    expect(heygenApiBase()).toEqual({ url: "https://api.dev.heygen.com", gateway: false });
+    expect(await sent()).toEqual({
+      origin: "https://api.dev.heygen.com",
+      key: null,
+      bearer: "Bearer own-at",
+    });
+  });
+
+  it("with only HEYGEN_API_BASE and the host's key, sends that key to the gateway, never to HeyGen", async () => {
+    process.env["HEYGEN_API_BASE"] = "http://127.0.0.1:4100/";
+    process.env["HEYGEN_API_KEY"] = "host-key";
+    expect(heygenApiBase()).toEqual({ url: "http://127.0.0.1:4100", gateway: true });
+    expect(resolveCloudBaseUrl()).toBe("http://127.0.0.1:4100");
+    expect(await resolveCredential()).toMatchObject({ type: "api_key", key: "host-key" });
+    expect(await sent()).toEqual({
+      origin: "http://127.0.0.1:4100",
+      key: "host-key",
+      bearer: null,
+    });
+  });
+
+  it("with HEYGEN_API_BASE but no host key, keeps the sign-in on HeyGen, never on the gateway", async () => {
+    process.env["HEYGEN_API_BASE"] = "http://127.0.0.1:4100";
+    expect(heygenApiBase()).toEqual({ url: "https://api.heygen.com", gateway: false });
+    expect(await sent()).toEqual({
+      origin: "https://api.heygen.com",
+      key: null,
+      bearer: "Bearer own-at",
+    });
+  });
+
+  it("with both, the host's gateway and key go together, whatever HEYGEN_API_URL names", async () => {
+    process.env["HEYGEN_API_URL"] = "https://api.dev.heygen.com";
+    process.env["HEYGEN_API_BASE"] = "https://gateway.example";
+    process.env["HYPERFRAMES_API_KEY"] = "host-key";
+    expect(heygenApiBase()).toEqual({ url: "https://gateway.example", gateway: true });
+    expect(await sent()).toEqual({
+      origin: "https://gateway.example",
+      key: "host-key",
+      bearer: null,
+    });
+    // A HeyGen host in HEYGEN_API_BASE is no gateway: HEYGEN_API_URL and the sign-in stay.
+    process.env["HEYGEN_API_BASE"] = "https://api-canary.heygen.com";
+    expect(heygenApiBase()).toEqual({ url: "https://api.dev.heygen.com", gateway: false });
+    expect(buildAuthHeaders(await resolveCredential())).toMatchObject({
+      authorization: "Bearer own-at",
+    });
   });
 });

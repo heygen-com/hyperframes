@@ -149,7 +149,7 @@ export function parseSubComposition(
     const visiting = new Set<Element>();
     timedEls.forEach((el) => {
       elementCount = Math.max(elementCount, timedEls.length);
-      const start = resolveReferencedStart(doc, el, startCache, visiting);
+      const start = resolveReferencedStart(searchDocument, el, startCache, visiting);
       const endAttr = el.getAttribute("data-end");
       const durAttr = el.getAttribute("data-duration");
 

@@ -5,6 +5,7 @@ import { redactTelemetryString } from "@hyperframes/core/telemetry-redaction";
 import type { SubTimelineWaitOutcome } from "@hyperframes/engine";
 import { FEEDBACK_RATING_SCALE } from "../utils/feedbackRating.js";
 import type { CatalogUsage } from "../utils/catalogUsage.js";
+import type { CheckoutFailure } from "../heygen/plan.js";
 import { flush, shouldTrack, trackEvent } from "./client.js";
 import { readConfig } from "./config.js";
 import { getPowerState } from "./system.js";
@@ -73,6 +74,7 @@ export interface RenderObservabilityTelemetryPayload {
   capturePageNavigationTimeoutMs?: number;
   capturePlayerReadyTimeoutMs?: number;
   captureTransientRetries?: number;
+  captureScreenshotRetries?: number;
   captureMemoryExhaustionDetected?: boolean;
   // Mirror of the DE inversion/router state on `RenderCaptureObservability` —
   // sourced from the live-mutated capture object rather than `perfSummary`,
@@ -164,6 +166,7 @@ function renderObservabilityEventProperties(props: RenderObservabilityTelemetryP
     capture_page_navigation_timeout_ms: props.capturePageNavigationTimeoutMs,
     capture_player_ready_timeout_ms: props.capturePlayerReadyTimeoutMs,
     capture_transient_retries: props.captureTransientRetries,
+    screenshot_retries: props.captureScreenshotRetries,
     capture_memory_exhaustion_detected: props.captureMemoryExhaustionDetected,
     de_worker_inversion: props.captureDeWorkerInversion,
     de_pre_inversion_workers: props.captureDePreInversionWorkers,
@@ -1057,9 +1060,7 @@ export function trackSkillCommandRan(props: {
 }
 
 // `billing` could not open a checkout. `reason` is the closed CheckoutFailure class, never the message.
-export function trackBillingCheckoutFailed(props: {
-  reason: "checkout_unavailable" | "checkout_network" | "checkout_rejected";
-}): void {
+export function trackBillingCheckoutFailed(props: { reason: CheckoutFailure }): void {
   trackEvent("cli_billing_checkout_failed", { reason: props.reason });
 }
 
@@ -1152,22 +1153,13 @@ export function trackRenderFeedback(props: {
 }
 
 /**
- * A catalog search that found nothing worth installing.
- *
- * This is the only path that ever sends a query anywhere, and it is a separate
- * deliberate command rather than something `catalog --query` does on its own:
- * plain search stays entirely local, which is what the CLI promises. The query
- * is the point of the report — it names a move the catalog does not have yet,
- * so the gaps can be read directly rather than guessed from install counts.
+ * A catalog search that found nothing worth installing, sent only by a deliberate
+ * `feedback --search-miss`. It names the move the catalog lacks, in the agent's words;
+ * the searched words stay on the machine.
  */
-export function trackCatalogSearchMiss(props: {
-  query: string;
-  wanted?: string;
-  tier?: string;
-}): void {
+export function trackCatalogSearchMiss(props: { wanted: string; tier?: string }): void {
   trackEvent("cli_catalog_search_miss", {
-    query: props.query,
-    ...(props.wanted ? { wanted: props.wanted } : {}),
+    wanted: props.wanted,
     ...(props.tier ? { tier: props.tier } : {}),
   });
 }

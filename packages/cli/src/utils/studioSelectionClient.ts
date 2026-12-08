@@ -6,7 +6,7 @@ import {
 import { existsSync, realpathSync } from "node:fs";
 import { connect } from "node:net";
 import { resolve } from "node:path";
-import { scanActiveServers, type ActiveServer } from "../server/portUtils.js";
+import { activeServerOnPort, scanActiveServers, type ActiveServer } from "../server/portUtils.js";
 import type {
   LintResult,
   ResolvedProject,
@@ -23,6 +23,8 @@ interface StudioProjectsResponse {
 
 interface FindPreviewServerOptions {
   preferredPort?: number;
+  recordedPorts?: readonly number[];
+  probe?: (port: number) => Promise<ActiveServer | null>;
 }
 
 export class AmbiguousPreviewServerError extends Error {
@@ -94,29 +96,62 @@ export async function fetchLoopback(url: string, init?: RequestInit): Promise<Re
   return fetch(url, init);
 }
 
+type LoopbackFetch = (url: string, init?: RequestInit) => Promise<Response>;
+
+async function addRecordedPortServers(
+  servers: ActiveServer[],
+  recordedPorts: readonly number[],
+  probe: NonNullable<FindPreviewServerOptions["probe"]>,
+): Promise<void> {
+  for (const port of recordedPorts) {
+    if (servers.some((server) => server.port === port)) continue;
+    const server = await probe(port).catch(() => null);
+    if (server) servers.push(server);
+  }
+}
+
+async function findServerOnPreferredPort(
+  preferredPort: number,
+  embeddedServers: ActiveServer[],
+  normalizedProjectDir: string,
+  fetchImpl: LoopbackFetch,
+): Promise<ActiveServer | null> {
+  const preferred = embeddedServers.find((server) => server.port === preferredPort);
+  if (preferred) return preferred;
+  const viteServer = await findViteStudioServerForProject(normalizedProjectDir, fetchImpl, [
+    preferredPort,
+  ]);
+  if (viteServer) return viteServer;
+  if (embeddedServers.length > 0) {
+    throw new PreviewServerPortMismatchError(preferredPort, embeddedServers);
+  }
+  return null;
+}
+
 export async function findPreviewServerForProject(
   projectDir: string,
   startPort = 3002,
   scan: (startPort?: number) => Promise<ActiveServer[]> = scanActiveServers,
-  fetchImpl: (url: string, init?: RequestInit) => Promise<Response> = fetchLoopback,
+  fetchImpl: LoopbackFetch = fetchLoopback,
   options: FindPreviewServerOptions = {},
 ): Promise<ActiveServer | null> {
   const normalizedProjectDir = normalizePath(projectDir);
   const servers = await scan(startPort);
+  await addRecordedPortServers(
+    servers,
+    options.recordedPorts ?? [],
+    options.probe ?? activeServerOnPort,
+  );
   const embeddedServers = servers.filter(
     (server) => server.proven && normalizePath(server.projectDir) === normalizedProjectDir,
   );
   if (options.preferredPort !== undefined) {
-    const preferred = embeddedServers.find((server) => server.port === options.preferredPort);
-    if (preferred) return preferred;
-    const viteServer = await findViteStudioServerForProject(normalizedProjectDir, fetchImpl, [
+    return findServerOnPreferredPort(
       options.preferredPort,
-    ]);
-    if (viteServer) return viteServer;
-    if (embeddedServers.length > 0) {
-      throw new PreviewServerPortMismatchError(options.preferredPort, embeddedServers);
-    }
-    return null;
+      embeddedServers,
+      normalizedProjectDir,
+      fetchImpl,
+    );
   }
   if (embeddedServers.length === 1) return embeddedServers[0]!;
   if (embeddedServers.length > 1) throw new AmbiguousPreviewServerError(embeddedServers);

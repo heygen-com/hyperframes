@@ -1,18 +1,28 @@
-// fallow-ignore-file code-duplication complexity
+// fallow-ignore-file complexity
 /**
  * Unit tests for the S3 URI parser + tar helpers. Real S3 network calls
  * are covered by the dispatch tests in `handler.test.ts` via a fake
  * S3Client; here we pin the lower-level helpers.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  truncateSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { once } from "node:events";
+import type { ReadStream } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CONTENT_STORE_REFRESH_AFTER_DAYS, contentStoreUri } from "./contentStore.js";
 import { HeadObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import {
+  _setUploadLimitsForTests,
   downloadS3ObjectToFileVerified,
   ensureContentStoreObject,
   MAX_SINGLE_PUT_BYTES,
@@ -74,6 +84,29 @@ describe("formatS3Uri", () => {
   it("round-trips with parseS3Uri", () => {
     const uri = "s3://my-bucket/path/to/object.zip";
     expect(formatS3Uri(parseS3Uri(uri))).toBe(uri);
+  });
+});
+
+describe("uploadFileToS3", () => {
+  it("a refused upload whose file is removed at once leaves no stream to fail later", async () => {
+    const path = join(scratchRoot, "refused-chunk.mp4");
+    writeFileSync(path, "chunk bytes");
+    let body: ReadStream | undefined;
+    const client = {
+      // S3 can refuse a create-only put before reading the body; the caller then removes its scratch file.
+      send: async (command: { input: { Body: ReadStream } }) => {
+        body = command.input.Body;
+        unlinkSync(path);
+        throw s3Error("PreconditionFailed", 412);
+      },
+    } as unknown as S3Client;
+    await expect(
+      uploadFileToS3(client, path, "s3://b/chunks/0000-x.mp4", undefined, { createOnly: true }),
+    ).rejects.toMatchObject({ name: "PreconditionFailed" });
+    const errors: unknown[] = [];
+    body!.on("error", (error) => errors.push(error));
+    if (!body!.closed) await once(body!, "close");
+    expect(errors).toEqual([]);
   });
 });
 
@@ -314,12 +347,28 @@ describe("single-PUT uploads", () => {
     ).rejects.toMatchObject({ name: "InvalidArgument" });
     expect(s3.putAttempts).toBe(1);
   });
+
+  it("uses S3's own 5 GB limit again once a test's smaller limits are cleared", async () => {
+    _setUploadLimitsForTests({ singlePut: 1024, minPart: 1024 });
+    _setUploadLimitsForTests(null);
+    const source = join(scratchRoot, "just-over-a-test-limit.bin");
+    writeFileSync(source, Buffer.alloc(1025));
+    const s3 = new ContentAddressedFakeS3();
+    await uploadFileToS3(s3.asClient(), source, "s3://bucket/chunks/1.mp4");
+    expect(s3.putAttempts).toBe(1);
+    expect(s3.objects.get("s3://bucket/chunks/1.mp4")?.bytes.length).toBe(1025);
+  });
 });
 
 describe("objects over the single-PUT limit", () => {
-  const bigSize = MAX_SINGLE_PUT_BYTES + 1;
+  // S3's limits scaled down, so these tests read a 1 MiB file and not a 5 GB one.
+  const TEST_LIMITS = { singlePut: 1024 * 1024, minPart: 64 * 1024 };
+  beforeEach(() => _setUploadLimitsForTests(TEST_LIMITS));
+  afterEach(() => _setUploadLimitsForTests(null));
+  const fakeS3 = () => new MultipartFakeS3(TEST_LIMITS.singlePut);
+  const bigSize = TEST_LIMITS.singlePut + 1;
   // sha256 of bigSize zero bytes, computed outside this code.
-  const bigDigest = "edcddf01fc829bf06be2b5393a9793cdd43598a0fd483c57f41a9b58183f6e33";
+  const bigDigest = "2cb74edba754a81d121c9db6833704a8e7d417e5b13d1a19f4a52f007d644264";
   function sparseFile(name: string): string {
     const path = join(scratchRoot, name);
     writeFileSync(path, "");
@@ -327,9 +376,10 @@ describe("objects over the single-PUT limit", () => {
     return path;
   }
 
-  it("stores a file over 5 GB in checked parts, created only if the key is free", async () => {
+  it("stores a file over the limit in checked parts, created only if the key is free", async () => {
     const source = sparseFile("big-upload.bin");
-    const s3 = new MultipartFakeS3();
+    const s3 = fakeS3();
+    s3.holdFirstPart = true;
     try {
       expect(await putContentStoreFile(s3.asClient(), source, "bucket", bigDigest)).toBe(
         "uploaded",
@@ -351,30 +401,26 @@ describe("objects over the single-PUT limit", () => {
     expect(s3.partSizes.length).toBeLessThanOrEqual(10_000);
     expect(s3.maxPartsInFlight).toBeGreaterThan(1);
     expect(s3.maxPartsInFlight).toBeLessThanOrEqual(8);
-  }, 120_000);
+  });
 
-  it.each(TRANSIENT_FAILURES)(
-    "resends a part from a fresh read after %s",
-    async (_, failure) => {
-      const source = sparseFile("big-retry.bin");
-      const s3 = new MultipartFakeS3();
-      s3.failNextPart = failure;
-      try {
-        expect(await putContentStoreFile(s3.asClient(), source, "bucket", bigDigest)).toBe(
-          "uploaded",
-        );
-      } finally {
-        rmSync(source);
-      }
-      expect(s3.partSizes.reduce((a, b) => a + b, 0)).toBe(bigSize);
-      expect(s3.calls.at(-1)).toMatchObject({ name: "CompleteMultipartUploadCommand" });
-    },
-    120_000,
-  );
+  it.each(TRANSIENT_FAILURES)("resends a part from a fresh read after %s", async (_, failure) => {
+    const source = sparseFile("big-retry.bin");
+    const s3 = fakeS3();
+    s3.failNextPart = failure;
+    try {
+      expect(await putContentStoreFile(s3.asClient(), source, "bucket", bigDigest)).toBe(
+        "uploaded",
+      );
+    } finally {
+      rmSync(source);
+    }
+    expect(s3.partSizes.reduce((a, b) => a + b, 0)).toBe(bigSize);
+    expect(s3.calls.at(-1)).toMatchObject({ name: "CompleteMultipartUploadCommand" });
+  });
 
   it("aborts instead of completing when the file no longer has the digest it was stored under", async () => {
     const source = sparseFile("big-changed.bin");
-    const s3 = new MultipartFakeS3();
+    const s3 = fakeS3();
     try {
       await expect(
         putContentStoreFile(s3.asClient(), source, "bucket", "0".repeat(64)),
@@ -385,20 +431,38 @@ describe("objects over the single-PUT limit", () => {
     const names = s3.calls.map((c) => c.name);
     expect(names).toContain("AbortMultipartUploadCommand");
     expect(names).not.toContain("CompleteMultipartUploadCommand");
-  }, 120_000);
+  });
 
-  it("refreshes an aging object over 5 GB by copying it onto itself in parts", async () => {
-    const s3 = new MultipartFakeS3();
+  it("uploads a plain file over the limit in parts", async () => {
+    const source = sparseFile("big-plain.bin");
+    const s3 = fakeS3();
+    try {
+      await uploadFileToS3(s3.asClient(), source, "s3://bucket/renders/out.mp4", "video/mp4");
+    } finally {
+      rmSync(source);
+    }
+    expect(s3.calls.map((c) => c.name)).not.toContain("PutObjectCommand");
+    expect(s3.calls[0]).toMatchObject({
+      name: "CreateMultipartUploadCommand",
+      input: { Key: "renders/out.mp4", ContentType: "video/mp4" },
+    });
+    expect(s3.partSizes.reduce((a, b) => a + b, 0)).toBe(bigSize);
+  });
+
+  it("refreshes an aging object over the limit by copying it onto itself in parts", async () => {
+    const s3 = fakeS3();
     s3.head = {
       ContentLength: bigSize,
       Metadata: { sha256: bigDigest },
+      ChecksumSHA256: "Y29tcG9zaXRl-2",
+      ChecksumType: "COMPOSITE",
       LastModified: new Date(Date.now() - CONTENT_STORE_REFRESH_AFTER_DAYS * 86_400_000),
     };
     await ensureContentStoreObject(s3.asClient(), "bucket", bigDigest, bigSize);
     const copies = s3.calls.filter((c) => c.name === "UploadPartCopyCommand");
     expect(copies.map((c) => c.input.CopySourceRange)).toEqual([
-      `bytes=0-${MAX_SINGLE_PUT_BYTES - 1}`,
-      `bytes=${MAX_SINGLE_PUT_BYTES}-${MAX_SINGLE_PUT_BYTES}`,
+      `bytes=0-${TEST_LIMITS.singlePut - 1}`,
+      `bytes=${TEST_LIMITS.singlePut}-${TEST_LIMITS.singlePut}`,
     ]);
     expect(s3.calls.at(-1)).toMatchObject({ name: "CompleteMultipartUploadCommand" });
     expect(s3.calls[1]).toMatchObject({ input: { Metadata: { sha256: bigDigest } } });
@@ -412,7 +476,7 @@ describe("objects over the single-PUT limit", () => {
       Metadata: { sha256: bigDigest },
     };
     const holding = (ContentLength: number) => {
-      const s3 = new MultipartFakeS3();
+      const s3 = fakeS3();
       s3.head = { ...head, ContentLength };
       return s3.asClient();
     };
@@ -432,7 +496,12 @@ class MultipartFakeS3 {
   head: Record<string, unknown> | undefined;
   failNextPart: Error | undefined;
   maxPartsInFlight = 0;
+  /** Holds the first part until a second is in flight, so overlap shows however fast the machine hashes. */
+  holdFirstPart = false;
   #inFlight = 0;
+  #secondPart: (() => void) | undefined;
+
+  constructor(readonly singlePutLimit = MAX_SINGLE_PUT_BYTES) {}
 
   asClient(): S3Client {
     const client = new S3Client({
@@ -458,17 +527,23 @@ class MultipartFakeS3 {
         $metadata: { httpStatusCode: 404 },
       });
     }
-    if (name === "PutObjectCommand" && Number(input.ContentLength) > MAX_SINGLE_PUT_BYTES) {
+    if (name === "PutObjectCommand" && Number(input.ContentLength) > this.singlePutLimit) {
       (Body as NodeJS.ReadableStream & { destroy(): void }).destroy();
       throw Object.assign(new Error("EntityTooLarge"), { name: "EntityTooLarge" });
     }
-    if (name === "CopyObjectCommand" && Number(this.head?.ContentLength) > MAX_SINGLE_PUT_BYTES) {
+    if (name === "CopyObjectCommand" && Number(this.head?.ContentLength) > this.singlePutLimit) {
       throw Object.assign(new Error("copy source too large"), { name: "InvalidRequest" });
     }
     if (name === "CreateMultipartUploadCommand") return { UploadId: "upload-1" };
     if (name === "UploadPartCommand") {
       this.maxPartsInFlight = Math.max(this.maxPartsInFlight, ++this.#inFlight);
       try {
+        if (this.holdFirstPart && this.#inFlight === 1) {
+          await new Promise<void>((go) => (this.#secondPart = go));
+        } else if (this.holdFirstPart) {
+          this.holdFirstPart = false;
+          this.#secondPart?.();
+        }
         const hash = createHash("sha256");
         let length = 0;
         for await (const chunk of Body as AsyncIterable<Buffer>) {
@@ -552,6 +627,7 @@ class ContentAddressedFakeS3 {
       return {
         ContentLength: object.bytes.length,
         Metadata: { sha256: object.sha256 },
+        ChecksumSHA256: createHash("sha256").update(object.bytes).digest("base64"),
         LastModified: object.lastModified,
       };
     }

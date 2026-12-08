@@ -11,7 +11,7 @@
  * `captureHdrResources.ts`.
  */
 
-import { readSync } from "fs";
+import { readFileSync, readSync } from "fs";
 import type { HdrFrameLease, HdrFrameWindows } from "./hdrFrameWindows.js";
 import { join } from "path";
 import {
@@ -20,6 +20,8 @@ import {
   type HdrTransfer,
   type ElementStackingInfo,
   type HfTransitionMeta,
+  type AlphaPlane,
+  TRANSITIONS,
   captureAlphaPng,
   applyDomLayerMask,
   removeDomLayerMask,
@@ -35,6 +37,7 @@ import {
 import type { ProducerLogger } from "../logger.js";
 import { type HdrImageTransferCache } from "./hdrImageTransferCache.js";
 import { writeFileExclusiveSync } from "./render/shared.js";
+import { formatCaptureFrameName } from "../utils/paths.js";
 import { type HdrPerfCollector, timeHdrPhase, timeHdrPhaseAsync } from "./render/hdrPerf.js";
 
 // ─── Diagnostic helpers ────────────────────────────────────────────────────
@@ -92,10 +95,70 @@ function resolveBlitOpacity(opacity: number): number | undefined {
  */
 export type HdrTransitionMeta = HfTransitionMeta;
 
+const isTime = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
+
+/**
+ * The page's `window.__hf.transitions`, kept only where it is well formed:
+ * finite non-negative `time` and `duration` and string scene ids. A `shader`
+ * that is not a string or not a registered transition is dropped, which gives
+ * the crossfade the layered path already uses for a transition with no shader.
+ */
+export function sanitizeTransitionMeta(
+  raw: unknown,
+  warn: (message: string, meta: Record<string, unknown>) => void,
+): HdrTransitionMeta[] {
+  if (!Array.isArray(raw)) return [];
+  const kept: HdrTransitionMeta[] = [];
+  for (const [index, entry] of raw.entries()) {
+    if (
+      typeof entry !== "object" ||
+      entry === null ||
+      !isTime(entry.time) ||
+      !isTime(entry.duration) ||
+      typeof entry.fromScene !== "string" ||
+      typeof entry.toScene !== "string"
+    ) {
+      warn("[Render] Ignoring malformed shader transition entry", { index });
+      continue;
+    }
+    const { shader } = entry;
+    const known = typeof shader === "string" && Object.hasOwn(TRANSITIONS, shader);
+    if (shader !== undefined && !known) {
+      warn("[Render] Unknown shader transition; using crossfade", { index });
+    }
+    kept.push({
+      time: entry.time,
+      duration: entry.duration,
+      ease: typeof entry.ease === "string" ? entry.ease : "",
+      fromScene: entry.fromScene,
+      toScene: entry.toScene,
+      ...(known ? { shader } : {}),
+    });
+  }
+  return kept;
+}
+
 /** Pre-computed frame range for an active transition. */
 export interface TransitionRange extends HdrTransitionMeta {
   startFrame: number;
   endFrame: number;
+}
+
+/** The page's shader transitions as film frame ranges, `endFrame` inclusive. */
+export async function readTransitionRanges(
+  page: CaptureSession["page"],
+  fps: number,
+  warn: (message: string, meta: Record<string, unknown>) => void,
+): Promise<TransitionRange[]> {
+  const meta = sanitizeTransitionMeta(
+    await page.evaluate((): unknown => window.__hf?.transitions ?? []),
+    warn,
+  );
+  return meta.map((t) => ({
+    ...t,
+    startFrame: Math.floor(t.time * fps),
+    endFrame: Math.ceil((t.time + t.duration) * fps),
+  }));
 }
 
 // ─── Video frame source ────────────────────────────────────────────────────
@@ -182,6 +245,7 @@ export async function blitHdrVideoLayer(
   sourceTransfer?: HdrTransfer,
   targetTransfer?: HdrTransfer,
   hdrPerf?: HdrPerfCollector,
+  alpha?: AlphaPlane,
 ): Promise<void> {
   const frameSource = hdrVideoFrameSources.get(el.id);
   const startTime = hdrStartTimes.get(el.id);
@@ -218,6 +282,7 @@ export async function blitHdrVideoLayer(
       sourceTransfer,
       targetTransfer,
       hdrPerf,
+      alpha,
     );
   } finally {
     lease.release();
@@ -236,6 +301,7 @@ function blitScratchFrameWithoutYielding(
   sourceTransfer: HdrTransfer | undefined,
   targetTransfer: HdrTransfer | undefined,
   hdrPerf: HdrPerfCollector | undefined,
+  alpha: AlphaPlane | undefined,
 ): void {
   try {
     const bytesRead = timeHdrPhase(hdrPerf, "hdrVideoReadDecodeMs", () =>
@@ -309,6 +375,7 @@ function blitScratchFrameWithoutYielding(
           height,
           resolveBlitOpacity(el.opacity),
           borderRadiusParam,
+          alpha,
         );
       } else if (clipped) {
         const croppedBuf = cropRgb48le(hdrRgb, srcW, srcH, blitSrcX, blitSrcY, blitW, blitH);
@@ -323,6 +390,7 @@ function blitScratchFrameWithoutYielding(
           height,
           resolveBlitOpacity(el.opacity),
           borderRadiusParam,
+          alpha,
         );
       } else {
         blitRgb48leRegion(
@@ -336,6 +404,7 @@ function blitScratchFrameWithoutYielding(
           height,
           resolveBlitOpacity(el.opacity),
           borderRadiusParam,
+          alpha,
         );
       }
     });
@@ -379,6 +448,7 @@ export function blitHdrImageLayer(
   sourceTransfer?: HdrTransfer,
   targetTransfer?: HdrTransfer,
   hdrPerf?: HdrPerfCollector,
+  alpha?: AlphaPlane,
 ): void {
   const buf = hdrImageBuffers.get(el.id);
   if (!buf || el.opacity <= 0) {
@@ -418,6 +488,7 @@ export function blitHdrImageLayer(
           height,
           resolveBlitOpacity(el.opacity),
           borderRadiusParam,
+          alpha,
         );
       } else {
         blitRgb48leRegion(
@@ -431,6 +502,7 @@ export function blitHdrImageLayer(
           height,
           resolveBlitOpacity(el.opacity),
           borderRadiusParam,
+          alpha,
         );
       }
     });
@@ -499,6 +571,29 @@ export interface HdrCompositeContext {
   debugDumpEnabled: boolean;
   debugDumpDir: string | null;
   hdrPerf?: HdrPerfCollector;
+  /** Opaque PNGs of the window's frames, captured as this compositor would draw a frame with no transition. */
+  precapturedFramesDir?: string;
+}
+
+/** Draws window frame `index` from its precaptured PNG; false when there is none to draw from. */
+export function drawPrecapturedFrame(
+  ctx: HdrCompositeContext,
+  index: number,
+  canvas: Buffer,
+): boolean {
+  if (!ctx.precapturedFramesDir) return false;
+  const dir = ctx.precapturedFramesDir;
+  timeHdrPhase(ctx.hdrPerf, "precapturedDrawMs", () => {
+    const png = decodePng(readFileSync(join(dir, formatCaptureFrameName(index, "png"))));
+    if (png.width !== ctx.width || png.height !== ctx.height) {
+      throw new Error(
+        `precaptured frame ${index} is ${png.width}x${png.height}, the canvas ${ctx.width}x${ctx.height}`,
+      );
+    }
+    blitRgba8OverRgb48le(png.data, canvas, ctx.width, ctx.height, ctx.compositeTransfer);
+  });
+  if (ctx.hdrPerf) ctx.hdrPerf.precapturedFrames += 1;
+  return true;
 }
 
 // ─── Per-frame compositor ──────────────────────────────────────────────────
@@ -538,6 +633,7 @@ export async function compositeHdrFrame(
   fullStacking: ElementStackingInfo[],
   elementFilter?: Set<string>,
   debugFrameIndex: number = -1,
+  alpha?: AlphaPlane,
 ): Promise<void> {
   const {
     log,
@@ -612,6 +708,7 @@ export async function compositeHdrFrame(
           imageTransfers.get(layer.element.id),
           hdrTargetTransfer,
           hdrPerf,
+          alpha,
         );
       } else {
         await blitHdrVideoLayer(
@@ -627,6 +724,7 @@ export async function compositeHdrFrame(
           videoTransfers.get(layer.element.id),
           hdrTargetTransfer,
           hdrPerf,
+          alpha,
         );
       }
       if (shouldLog) {
@@ -721,7 +819,7 @@ export async function compositeHdrFrame(
 
       // 4. Screenshot
       const domPng = await timeHdrPhaseAsync(hdrPerf, "domScreenshotMs", () =>
-        captureAlphaPng(domSession.page, width, height),
+        captureAlphaPng(domSession.page, width, height, domSession.options?.onScreenshotRetry),
       );
 
       // 5. Tear down the mask
@@ -734,7 +832,7 @@ export async function compositeHdrFrame(
         const before = shouldLog ? countNonZeroRgb48(canvas) : 0;
         const alphaPixels = shouldLog ? countNonZeroAlpha(domRgba) : 0;
         timeHdrPhase(hdrPerf, "domBlitMs", () =>
-          blitRgba8OverRgb48le(domRgba, canvas, width, height, compositeTransfer),
+          blitRgba8OverRgb48le(domRgba, canvas, width, height, compositeTransfer, alpha),
         );
         if (shouldLog && debugDumpDir) {
           const after = countNonZeroRgb48(canvas);

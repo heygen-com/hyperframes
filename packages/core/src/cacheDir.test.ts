@@ -86,6 +86,12 @@ describe.skipIf(process.platform === "win32")("foreignWritablePath", () => {
     expect(foreignWritablePath(binary, root)).toBeUndefined();
   });
 
+  // fails without the fix: a path under a file threw ENOTDIR from lstat instead of reading as not there.
+  it("reads a path under a file as not there, as a missing one is", () => {
+    expect(foreignWritablePath(join(binary, "models"), root)).toBeUndefined();
+    expect(foreignWritablePath(join(binary, "models", "model.onnx"), root)).toBeUndefined();
+  });
+
   it("rejects writable sibling libraries without changing their permissions", () => {
     const library = join(dirname(binary), "libEGL.so");
     writeFileSync(library, "library");

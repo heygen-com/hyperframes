@@ -1,5 +1,18 @@
 // Types
-export type { PlaybackHeldBy, RuntimeTimelineClipIdentity } from "./runtime/types.js";
+export type {
+  PlaybackHealthReport,
+  PlaybackHeldBy,
+  PlaybackMotionBlurReport,
+  PreviewFrameShape,
+  PreviewShape,
+  PreviewSizeBuckets,
+  PreviewStuckCause,
+  PreviewTiming,
+  PreviewTrouble,
+  RuntimeSeekOptions,
+  RuntimeTimelineClipIdentity,
+} from "./runtime/types.js";
+export type { HfMediaElement, HfProtocol, HfTransitionMeta } from "./runtime/hfProtocol.js";
 export type {
   ExecutionMode,
   Orientation,
@@ -300,6 +313,9 @@ export {
   PREVIEW_PROXY_BOX_PARAM,
   PREVIEW_PROXY_LIGHT_PARAM,
   PREVIEW_PROXY_PRIORITY_HEADER,
+  formatProxyPriorityHeader,
+  parseProxyPriorityHeader,
+  type ProxyPriorityHint,
   PREVIEW_PROXY_PROGRESS_HEADER,
   PREVIEW_PROXY_RETRY_PARAM,
   PREVIEW_PROXY_STILL_PARAM,

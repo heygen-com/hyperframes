@@ -16,6 +16,8 @@ export function serveWhileOpen(path: string, stream: ReadStream): ReadStream {
   return stream;
 }
 
+export const isServing = (path: string): boolean => serving.has(keyOf(path));
+
 // Windows refuses to replace a file while a read of it is open, and a loaded <video> keeps its read open.
 export async function stopServingAndClose(path: string): Promise<void> {
   const reads = [...(serving.get(keyOf(path)) ?? [])];

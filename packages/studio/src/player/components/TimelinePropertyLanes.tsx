@@ -1,19 +1,17 @@
-import {
-  useMemo,
-  type CSSProperties,
-  type MouseEvent as ReactMouseEvent,
-  type RefObject,
-} from "react";
+import { useMemo, type CSSProperties } from "react";
 import {
   classifyPropertyGroup,
   type GsapAnimation,
   type PropertyGroupName,
 } from "@hyperframes/core/gsap-parser";
-import { toClipKeyframes } from "../../hooks/gsapShared";
+import { clipTimingStart, toClipKeyframes } from "../../hooks/gsapShared";
+import type { TimelineElement } from "../store/playerStore";
+import { rowsAcrossTrack } from "./trackRows";
 import { synthesizeFlatTweenKeyframes } from "../../hooks/gsapTweenSynth";
 import { TimelineDiamondLane, type TimelineDiamondKeyframe } from "./TimelineClipDiamonds";
+import type { TimelineDiamondLaneProps } from "./timelineDiamondTypes";
+import type { TimelineLanesProps } from "./timelineLaneProps";
 import { LANE_H, getTimelineLaneTop } from "./timelineLayout";
-import type { TimelineKeyframeTarget } from "./timelineKeyframeIdentity";
 import { timelineLogicalRowCellId, timelinePropertyRowId } from "./timelineNavigationIdentity";
 
 export interface TimelinePropertyLanesProps {
@@ -22,7 +20,9 @@ export interface TimelinePropertyLanesProps {
    * `aria-controls` at the lanes a sighted user sees it reveal. Minted by
    * TimelineLanes, which owns both this subtree and the caret's.
    */
-  id: string;
+  id?: string;
+  /** The track's property rows, {@link trackPropertyGroups}: each lane is drawn in its group's row. Alone, its own. */
+  rows?: readonly PropertyGroupName[];
   animations: readonly GsapAnimation[];
   clipStart: number;
   clipDuration: number;
@@ -35,12 +35,32 @@ export interface TimelinePropertyLanesProps {
   elementId: string;
   selectedKeyframes: ReadonlySet<string>;
   rovingTargetId?: string | null;
-  onSelectSegment?: (target: TimelineKeyframeTarget) => void;
-  onClickKeyframe?: (target: TimelineKeyframeTarget) => void;
-  onShiftClickKeyframe?: (target: TimelineKeyframeTarget) => void;
-  onContextMenuKeyframe?: (e: ReactMouseEvent, target: TimelineKeyframeTarget) => void;
-  onMoveKeyframe?: (target: TimelineKeyframeTarget, toClipPercentage: number) => Promise<boolean>;
-  suppressClickRef?: RefObject<boolean>;
+  handlers: TimelineKeyframeHandlers;
+}
+
+type KeyframeHandlerName =
+  | "onSelectSegment"
+  | "onClickKeyframe"
+  | "onShiftClickKeyframe"
+  | "onContextMenuKeyframe"
+  | "onMoveKeyframe"
+  | "suppressClickRef";
+export type TimelineKeyframeHandlers = Pick<TimelineDiamondLaneProps, KeyframeHandlerName>;
+
+export function propertyLaneHandlers(
+  element: TimelineElement,
+  elementKey: string,
+  from: Pick<TimelineLanesProps, KeyframeHandlerName>,
+): TimelineKeyframeHandlers {
+  return {
+    onSelectSegment: (target) => from.onSelectSegment?.(elementKey, target),
+    onClickKeyframe: (target) => from.onClickKeyframe?.(element, target),
+    onShiftClickKeyframe: (target) => from.onShiftClickKeyframe?.(elementKey, target),
+    onContextMenuKeyframe: (e, target) => from.onContextMenuKeyframe?.(e, elementKey, target),
+    onMoveKeyframe: (target, toClipPercentage) =>
+      from.onMoveKeyframe?.(elementKey, target, toClipPercentage) ?? Promise.resolve(false),
+    suppressClickRef: from.suppressClickRef,
+  };
 }
 
 /**
@@ -184,8 +204,74 @@ export function getTimelinePropertyLanes(
   })).filter((lane) => lane.keyframes.length > 0);
 }
 
+export type TimelinePropertyLane = ReturnType<typeof getTimelinePropertyLanes>[number];
+
+/** The property rows an expanded track shows: one per group across all its clips, so a group's tweens sit in the same
+ *  row on every clip and the header names the row each is drawn in. */
+export function trackPropertyGroups(
+  elements: readonly TimelineElement[],
+  animationsOf: (element: TimelineElement) => readonly GsapAnimation[],
+): PropertyGroupName[] {
+  const rows = rowsAcrossTrack(elements, (element) =>
+    getTimelinePropertyLanes(animationsOf(element), clipTimingStart(element), element.duration).map(
+      (lane) => [lane.group, lane] as const,
+    ),
+  );
+  return [...rows.keys()];
+}
+
+/** {@link trackPropertyGroups} for every track, keyed by its track number. */
+export function trackPropertyRowsByTrack(
+  tracks: readonly (readonly [number, readonly TimelineElement[]])[],
+  animationsOf: (element: TimelineElement) => readonly GsapAnimation[],
+): Map<number, PropertyGroupName[]> {
+  return new Map(
+    tracks.map(([track, elements]) => [track, trackPropertyGroups(elements, animationsOf)]),
+  );
+}
+
+/** The caret's `aria-controls` names the active clip's lanes; a sibling's carry no id. */
+export const propertyLanesIdFor = (
+  lanesId: string,
+  elementKey: string,
+  ownerKey: string | undefined,
+) => (elementKey === ownerKey ? lanesId : undefined);
+
+const rowIndexOf = (
+  rows: readonly PropertyGroupName[] | undefined,
+  own: readonly { group: PropertyGroupName }[],
+  group: PropertyGroupName,
+) => (rows ?? own.map((lane) => lane.group)).indexOf(group);
+
+const laneCellId = (id: string | undefined, elementId: string, group: PropertyGroupName) =>
+  id ? timelineLogicalRowCellId(id, timelinePropertyRowId(elementId, group), "content") : undefined;
+
+/** One clip's lanes on the track's rows: a row it has no tween in gets an empty lane. */
+export function lanesOnTrackRows(
+  groups: readonly PropertyGroupName[],
+  lanes: readonly TimelinePropertyLane[],
+  elementAnimations: readonly GsapAnimation[],
+): TimelinePropertyLane[] {
+  const own = new Map(lanes.map((lane) => [lane.group, lane]));
+  return groups.map(
+    (group) => own.get(group) ?? { group, animations: [], elementAnimations, keyframes: [] },
+  );
+}
+
+/** A clip too narrow to hold a diamond, or with no length, draws no lanes. */
+const drawnLanes = (
+  animations: readonly GsapAnimation[],
+  clipStart: number,
+  clipDuration: number,
+  clipWidthPx: number,
+) =>
+  clipWidthPx < 20 || clipDuration <= 0
+    ? []
+    : getTimelinePropertyLanes(animations, clipStart, clipDuration);
+
 export function TimelinePropertyLanes({
   id,
+  rows,
   animations,
   clipStart,
   clipDuration,
@@ -198,21 +284,13 @@ export function TimelinePropertyLanes({
   elementId,
   selectedKeyframes,
   rovingTargetId = null,
-  onSelectSegment,
-  onClickKeyframe,
-  onShiftClickKeyframe,
-  onContextMenuKeyframe,
-  onMoveKeyframe,
-  suppressClickRef,
+  handlers,
 }: TimelinePropertyLanesProps) {
   // Memoized: TimelineDiamondLane is React.memo'd, and rebuilding the lanes (and
   // a fresh keyframesData literal per lane) on every render would re-render every
   // diamond in every expanded clip on each playhead tick.
   const lanes = useMemo(
-    () =>
-      clipWidthPx < 20 || clipDuration <= 0
-        ? []
-        : getTimelinePropertyLanes(animations, clipStart, clipDuration),
+    () => drawnLanes(animations, clipStart, clipDuration, clipWidthPx),
     [animations, clipStart, clipDuration, clipWidthPx],
   );
   const laneData = useMemo(
@@ -220,8 +298,9 @@ export function TimelinePropertyLanes({
       lanes.map((lane) => ({
         ...lane,
         keyframesData: { format: "percentage" as const, keyframes: lane.keyframes },
+        laneIndex: rowIndexOf(rows, lanes, lane.group),
       })),
-    [lanes],
+    [lanes, rows],
   );
 
   // One STATIC wrapper, never `relative`: a static box establishes no containing
@@ -231,10 +310,10 @@ export function TimelinePropertyLanes({
   // (collapsed layer), so `id` stays resolvable in both disclosure states.
   return (
     <div id={id}>
-      {laneData.map(({ group, keyframesData }, laneIndex) => (
+      {laneData.map(({ group, keyframesData, laneIndex }) => (
         <div
           key={group}
-          id={timelineLogicalRowCellId(id, timelinePropertyRowId(elementId, group), "content")}
+          id={laneCellId(id, elementId, group)}
           role="group"
           aria-label={`${group} keyframes`}
           data-property-group={group}
@@ -262,12 +341,7 @@ export function TimelinePropertyLanes({
             clipDuration={clipDuration}
             selectedKeyframes={selectedKeyframes}
             rovingTargetId={rovingTargetId}
-            onSelectSegment={onSelectSegment}
-            onClickKeyframe={onClickKeyframe}
-            onShiftClickKeyframe={onShiftClickKeyframe}
-            onContextMenuKeyframe={onContextMenuKeyframe}
-            onMoveKeyframe={onMoveKeyframe}
-            suppressClickRef={suppressClickRef}
+            {...handlers}
             groupAware
           />
         </div>

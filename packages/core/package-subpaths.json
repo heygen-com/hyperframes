@@ -86,6 +86,12 @@
       "types": "./dist/atomicFile.d.ts",
       "environments": ["bun", "node"]
     },
+    "./load-limit": {
+      "source": "./src/loadLimit.ts",
+      "runtime": "./dist/loadLimit.js",
+      "types": "./dist/loadLimit.d.ts",
+      "environments": ["browser", "bun", "node"]
+    },
     "./preview-proof": {
       "source": "./src/previewProof.ts",
       "runtime": "./dist/previewProof.js",
@@ -156,6 +162,18 @@
       "source": "./src/utils/richTextSanitize.ts",
       "runtime": "./dist/utils/richTextSanitize.js",
       "types": "./dist/utils/richTextSanitize.d.ts",
+      "environments": ["browser", "bun", "node"]
+    },
+    "./drawn-box": {
+      "source": "./src/runtime/drawnBox.ts",
+      "runtime": "./dist/runtime/drawnBox.js",
+      "types": "./dist/runtime/drawnBox.d.ts",
+      "environments": ["browser", "bun", "node"]
+    },
+    "./inline-text-style": {
+      "source": "./src/utils/inlineTextStyleRead.ts",
+      "runtime": "./dist/utils/inlineTextStyleRead.js",
+      "types": "./dist/utils/inlineTextStyleRead.d.ts",
       "environments": ["browser", "bun", "node"]
     },
     "./composition-contract": {
@@ -344,6 +362,12 @@
       "types": "./dist/mediaLink.d.ts",
       "environments": ["browser", "bun", "node"]
     },
+    "./clip-split": {
+      "source": "./src/clipSplit.ts",
+      "runtime": "./dist/clipSplit.js",
+      "types": "./dist/clipSplit.d.ts",
+      "environments": ["browser", "bun", "node"]
+    },
     "./audio-groups": {
       "source": "./src/audioGroups.ts",
       "runtime": "./dist/audioGroups.js",
@@ -384,6 +408,12 @@
       "source": "./src/audioFade.ts",
       "runtime": "./dist/audioFade.js",
       "types": "./dist/audioFade.d.ts",
+      "environments": ["browser", "bun", "node"]
+    },
+    "./audio-decode": {
+      "source": "./src/audioDecode.ts",
+      "runtime": "./dist/audioDecode.js",
+      "types": "./dist/audioDecode.d.ts",
       "environments": ["browser", "bun", "node"]
     },
     "./speed-ramp": {
@@ -518,6 +548,18 @@
       "types": "./dist/runtime/mediaSteer.d.ts",
       "environments": ["browser", "bun", "node"]
     },
+    "./runtime/web-audio-transport": {
+      "source": "./src/runtime/webAudioTransport.ts",
+      "runtime": "./dist/runtime/webAudioTransport.js",
+      "types": "./dist/runtime/webAudioTransport.d.ts",
+      "environments": ["browser"]
+    },
+    "./runtime/decodes-first": {
+      "source": "./src/runtime/decodesFirst.ts",
+      "runtime": "./dist/runtime/decodesFirst.js",
+      "types": "./dist/runtime/decodesFirst.d.ts",
+      "environments": ["browser"]
+    },
     "./runtime/clip-reveal": {
       "source": "./src/runtime/clipReveal.ts",
       "runtime": "./dist/runtime/clipReveal.js",
@@ -547,6 +589,12 @@
       "runtime": "./dist/compiler/compositionSizeLimit.js",
       "types": "./dist/compiler/compositionSizeLimit.d.ts",
       "environments": ["bun", "node"]
+    },
+    "./compiler/html-tokens": {
+      "source": "./src/compiler/htmlTokens.ts",
+      "runtime": "./dist/compiler/htmlTokens.js",
+      "types": "./dist/compiler/htmlTokens.d.ts",
+      "environments": ["browser", "bun", "node"]
     },
     "./compiler/html-document": {
       "source": "./src/compiler/htmlDocument.ts",

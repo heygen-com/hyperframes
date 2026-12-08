@@ -33,6 +33,19 @@ type RealGsap = {
   ticker: { sleep: () => void };
   getProperty: (target: Element, property: string) => unknown;
 };
+function loadVendoredGsap(): RealGsap {
+  const exports: { gsap?: RealGsap } = {};
+  const before = new Set(Object.getOwnPropertyNames(window));
+  // Its ticker takes the frame callback as it loads, and this file's runs at once: give it one that never ticks.
+  const frame = window.requestAnimationFrame;
+  window.requestAnimationFrame = () => 0;
+  new Function("exports", "module", readFileSync(vendoredGsap(), "utf8"))(exports, { exports });
+  window.requestAnimationFrame = frame;
+  // It also puts itself, its eases and plugins on window; a test installs it with vi.stubGlobal, which teardown undoes.
+  for (const key of Object.getOwnPropertyNames(window))
+    if (!before.has(key)) delete (window as unknown as Record<string, unknown>)[key];
+  return exports.gsap!;
+}
 
 type Tl = RuntimeTimelineLike & { kill: ReturnType<typeof vi.fn>; label: string };
 
@@ -220,6 +233,25 @@ describe("__hfSwapScenes", () => {
     delete window.__hfSceneAnimations;
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  // fails without the fix: no load said it, so a sealed Studio asked a swap of every one and waited for the refusal.
+  it("says in each timeline message whether this load can swap scenes", async () => {
+    const posted: Array<Record<string, unknown>> = [];
+    vi.spyOn(window.parent, "postMessage").mockImplementation((message: unknown) => {
+      if (typeof message === "object" && message !== null) posted.push(message as never);
+    });
+    const sceneSwap = () => posted.findLast((m) => m.type === "timeline")?.sceneSwap;
+    boot([A1, B], trackingRoot().root);
+    await tick();
+    expect(sceneSwap()).toBe(true);
+    window.__hfRuntimeTeardown?.();
+    posted.length = 0;
+    boot([A1, B], trackingRoot().root, (head) =>
+      head.replace(/<meta name="hf-scene-parts"[^>]*>/, ""),
+    );
+    await tick();
+    expect([sceneSwap(), typeof window.__hfSwapScenes]).toEqual([false, "undefined"]);
   });
 
   it("swaps only the edited scene: its DOM, style and timeline, keeping the time and the other scene", async () => {
@@ -1180,13 +1212,7 @@ describe("__hfSwapScenes", () => {
       asFresh,
     ],
   ])("a scene script with %s on %s", async (_, el, body, expected) => {
-    const exports: { gsap?: RealGsap } = {};
-    // Its ticker takes the frame callback as it loads, and this file's runs at once: give it one that never ticks.
-    const frame = window.requestAnimationFrame;
-    window.requestAnimationFrame = () => 0;
-    new Function("exports", "module", readFileSync(vendoredGsap(), "utf8"))(exports, { exports });
-    window.requestAnimationFrame = frame;
-    const gsap = exports.gsap!;
+    const gsap = loadVendoredGsap();
     vi.stubGlobal("gsap", gsap);
     quietMedia();
     const source = `const k = globalThis.document.querySelector(${JSON.stringify(el)});
@@ -1815,6 +1841,7 @@ describe("the preview's scene window", () => {
     document.body.innerHTML = "";
     delete window.__hfSceneAnimations;
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it("parks a scene away from the start, keeping its timing, and never runs its script", async () => {
@@ -1942,6 +1969,40 @@ describe("the preview's scene window", () => {
     await seekAndSettle(5);
     expect(sceneHost("s2").textContent).toBe("two");
     expect(sceneHost("s2").getAttribute("style")).not.toContain("display: none");
+  });
+
+  it("lays a parked scene out while its script runs, so a transform tween keeps the spaces between words", async () => {
+    const gsap = loadVendoredGsap();
+    vi.stubGlobal("gsap", gsap);
+    // As in a browser, nothing under display:none has an offset parent; jsdom gives none to anything.
+    vi.spyOn(HTMLElement.prototype, "offsetParent", "get").mockImplementation(
+      function (this: HTMLElement) {
+        const undisplayed = (el: Element | null): boolean =>
+          el !== null && (getComputedStyle(el).display === "none" || undisplayed(el.parentElement));
+        return undisplayed(this) ? null : this.parentElement;
+      },
+    );
+    const row =
+      '<div class="row"><span class="w"><span>a</span> <span>b</span></span> <span class="w">c</span></div>';
+    const laidOut: boolean[] = [];
+    vi.stubGlobal("__laidOut", laidOut);
+    // Under display:none, gsap measures each target from <html> and puts it back before its next element.
+    const script =
+      "if (window.__made) { var r = document.querySelector('.row');" +
+      "window.__laidOut.push(r.offsetParent !== null);" +
+      "gsap.fromTo('.w', { y: 10 }, { y: 0, duration: 1 }); }";
+    const leaf: Scene = { ...S2, body: row, script, extraAttrs: ' style="position: static"' };
+    bootWindowed([S0, S1, leaf], trackingRoot().root);
+    await tick();
+    expect(parked()).toEqual(["s2"]);
+    await seekAndSettle(5);
+    const words = sceneHost("s2").querySelector(".row")!;
+    expect(
+      [...words.childNodes].map((n) => (n.nodeType === Node.TEXT_NODE ? n.textContent : "w")),
+    ).toEqual(["w", " ", "w"]);
+    expect(words.textContent).toBe("a b c");
+    expect(laidOut).toEqual([true]);
+    gsap.ticker.sleep();
   });
 
   it("keeps a scene mounted whose script published its timeline under another id as well", async () => {

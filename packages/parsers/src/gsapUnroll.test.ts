@@ -251,4 +251,16 @@ function fade(sel, at) { ${body} }
 fade("#a", 1);`;
     expect(unrollComputedTimeline(script)).toBe(script);
   });
+
+  it("writes each pass's own tween id when a loop computes it", () => {
+    const unrolled = unrollComputedTimeline(`
+const tl = gsap.timeline({ paused: true });
+for (let i = 0; i < 2; i++) { tl.to("#x", { x: 100, id: "fade-" + i, duration: 0.5 }, i * 0.5); }
+`);
+    expect(unrolled).not.toContain("for (");
+    expect(parseGsapScriptAcorn(unrolled).animations.map((a) => a.extras?.id)).toEqual([
+      '__raw:"fade-0"',
+      '__raw:"fade-1"',
+    ]);
+  });
 });

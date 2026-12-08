@@ -1,5 +1,5 @@
 import { buildProjectApiPath } from "../../utils/projectRouting";
-import { fetchFrameToken } from "../../player/lib/frameToken";
+import { useFrameTokenedSrc } from "../../hooks/useFrameTokenedSrc";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useThumbnailLease } from "../../hooks/useThumbnailLease";
 import {
@@ -19,6 +19,7 @@ import { thumbnailRevisionOf } from "../../player/store/thumbnailSlice";
 import { encodePreviewPath } from "../../player/components/thumbnailUtils";
 import { TIMELINE_COMPOSITION_MIME } from "../../utils/timelineCompositionDrop";
 import { Tooltip } from "../ui/Tooltip";
+import { useDockLayoutStore } from "../dock/dockLayoutStore";
 
 interface CompositionsTabProps {
   projectId: string;
@@ -60,26 +61,6 @@ export function resolveCompositionPreviewScale(input: {
 
 function compositionPreviewUrl(projectId: string, comp: string): string {
   return buildProjectApiPath(projectId, `/preview/comp/${encodePreviewPath(comp)}`);
-}
-
-function framePreviewUrl(projectId: string, comp: string, frameToken: string | null): string {
-  const tokenPrefix = frameToken ? `/~${frameToken}` : "";
-  return buildProjectApiPath(projectId, `/preview${tokenPrefix}/comp/${encodePreviewPath(comp)}`);
-}
-
-function useFreshFrameToken(projectId: string, wanted: boolean): string | null | undefined {
-  const [known, setKnown] = useState<{ token: string | null } | undefined>(undefined);
-  useEffect(() => {
-    if (!wanted) return setKnown(undefined);
-    let live = true;
-    void fetchFrameToken(buildProjectApiPath(projectId, "/frame-token")).then(
-      (token) => live && setKnown({ token }),
-    );
-    return () => {
-      live = false;
-    };
-  }, [projectId, wanted]);
-  return known?.token;
 }
 
 export function compositionCardThumbnailUrl(
@@ -194,7 +175,7 @@ function CompCard({
     setLivePreviewLoaded(false);
   };
   const name = comp.replace(/^compositions\//, "").replace(/\.html$/, "");
-  const frameToken = useFreshFrameToken(projectId, hovered);
+  const { src: frameSrc } = useFrameTokenedSrc(compositionPreviewUrl(projectId, comp), hovered);
   const thumbnailUrl = compositionCardThumbnailUrl(projectId, comp, contentRevision);
   const [thumbnailBox, nearViewport] = useNearViewport<HTMLDivElement>();
   const timelineSessionEpoch = usePlayerStore((state) => state.timelineSessionEpoch);
@@ -308,10 +289,10 @@ function CompCard({
             }`}
           />
         )}
-        {hovered && frameToken !== undefined && (
+        {hovered && frameSrc && (
           <iframe
             ref={iframeRef}
-            src={framePreviewUrl(projectId, comp, frameToken)}
+            src={frameSrc}
             sandbox={OPAQUE_ORIGIN_SCRIPTS_ONLY_SANDBOX}
             className="absolute border-none pointer-events-none"
             style={{
@@ -409,6 +390,21 @@ function CompCard({
   );
 }
 
+function StarterScenesNudge({ sentence }: { sentence: string }) {
+  return (
+    <>
+      <p className="text-xs text-neutral-600 text-center">{sentence}</p>
+      <button
+        type="button"
+        onClick={() => useDockLayoutStore.getState().activatePanel("catalog")}
+        className="px-2.5 py-1 text-[11px] font-medium rounded-md bg-panel-input text-panel-text-3 hover:text-panel-text-1 active:scale-[0.98] transition-colors"
+      >
+        Browse starter scenes
+      </button>
+    </>
+  );
+}
+
 export const CompositionsTab = memo(function CompositionsTab({
   projectId,
   compositions,
@@ -424,8 +420,8 @@ export const CompositionsTab = memo(function CompositionsTab({
   const previewBooted = usePlayerStore((state) => state.previewBooted);
   if (compositions.length === 0) {
     return (
-      <div className="flex-1 flex items-center justify-center px-4">
-        <p className="text-xs text-neutral-600 text-center">No compositions found</p>
+      <div className="flex-1 flex flex-col items-center justify-center px-4 gap-2">
+        <StarterScenesNudge sentence="No compositions yet: a composition is an HTML scene in your project" />
       </div>
     );
   }
@@ -448,6 +444,11 @@ export const CompositionsTab = memo(function CompositionsTab({
           previewBooted={previewBooted}
         />
       ))}
+      {compositions.length === 1 && (
+        <div className="px-4 py-3 flex flex-col items-center gap-2 border-t border-neutral-800/60">
+          <StarterScenesNudge sentence="Only one composition so far: starter scenes are the fastest way to add more" />
+        </div>
+      )}
     </div>
   );
 });

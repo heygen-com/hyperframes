@@ -37,6 +37,6 @@ export default defineConfig({
         },
       },
     },
-    setupFiles: ["./src/slideshow/test-setup.ts"],
+    setupFiles: ["../../scripts/vitest-file-tmp.mjs", "./src/slideshow/test-setup.ts"],
   },
 });

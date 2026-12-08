@@ -26,6 +26,7 @@
 import { memo } from "react";
 import { createPortal } from "react-dom";
 import type { DomEditSelection } from "./domEditing";
+import { keyHint, useStudioKeys } from "../../player/components/studioShortcuts";
 import { useContextMenuDismiss } from "../../hooks/useContextMenuDismiss";
 import {
   isZOrderActionEnabled,
@@ -154,6 +155,7 @@ export const CanvasContextMenu = memo(function CanvasContextMenu({
   // a z-write reverts on reload and Delete silently no-ops. Hide the group
   // instead. If nothing is actionable (a legacy mount with no handlers at all),
   // don't render the menu — an empty menu is itself a dead-end.
+  const keys = useStudioKeys();
   const hasZActions = Boolean(onApplyZIndex);
   const hasDelete = Boolean(onDelete);
   const hasDivider = hasZActions && hasDelete;
@@ -264,7 +266,9 @@ export const CanvasContextMenu = memo(function CanvasContextMenu({
           }}
         >
           <span>Delete</span>
-          <span className="text-neutral-500 text-[10px] ml-3">⌫</span>
+          <span className="text-neutral-500 text-[10px] ml-3">
+            {keyHint("deleteSelectedAlt", keys)}
+          </span>
         </button>
       )}
     </div>,

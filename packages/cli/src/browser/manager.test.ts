@@ -1,4 +1,3 @@
-// fallow-ignore-file code-duplication
 /**
  * Browser-binary resolution tests for `findBrowser()`.
  *
@@ -7,10 +6,9 @@
  * suite guards against:
  *
  *   1. `chrome-headless-shell` is installed in the puppeteer cache (the
- *      directory the engine itself reads), but the CLI used to only scan its
- *      own `~/.cache/hyperframes/chrome` cache — leaving the engine without a
- *      headless-shell binary and silently disabling the BeginFrame capture
- *      path.
+ *      directory the engine itself reads), and the CLI must find it there, not
+ *      only in its own `~/.cache/hyperframes/chrome`, or the BeginFrame capture
+ *      path is silently disabled.
  *   2. The CLI falls back to system Chrome (`/usr/bin/google-chrome`) on
  *      Linux, which still launches successfully but has dropped
  *      `HeadlessExperimental.enable` — again disabling the BeginFrame path
@@ -390,6 +388,7 @@ describe("findBrowser — cache resolution", () => {
     vi.doUnmock("node:os");
     vi.doUnmock("node:child_process");
     vi.doUnmock("@puppeteer/browsers");
+    vi.doUnmock("@hyperframes/core/cache-dir");
   });
 
   it("resolves to the hyperframes-managed cache when puppeteer cache is empty", async () => {
@@ -1452,6 +1451,115 @@ describe("findBrowser — cache resolution", () => {
     );
   });
 
+  it("findRenderBrowser names a configured browser path that does not exist, as render does", async () => {
+    installFsMocks({ existing: new Set([SYSTEM_CHROME, HF_CACHE, HF_BINARY]) });
+    installPuppeteerBrowsersMock({
+      installedInHfCache: [
+        { browser: "chrome-headless-shell", executablePath: HF_BINARY, buildId: CHROME_VERSION },
+      ],
+    });
+    process.env["HYPERFRAMES_BROWSER_PATH"] = "/opt/typo/chrome";
+
+    const { findRenderBrowser } = await import("./manager.js");
+
+    await expect(findRenderBrowser()).rejects.toThrow(
+      "HYPERFRAMES_BROWSER_PATH is set to /opt/typo/chrome, which does not exist",
+    );
+  });
+
+  it("findRenderBrowser skips system Chrome and the puppeteer cache, which render never launches", async () => {
+    installFsMocks({
+      existing: new Set([SYSTEM_CHROME, PUPPETEER_CACHE, PUPPETEER_BINARY]),
+      dirs: { [PUPPETEER_CACHE]: [`linux-${CHROME_VERSION}`] },
+    });
+    installPuppeteerBrowsersMock();
+
+    const { findRenderBrowser } = await import("./manager.js");
+
+    await expect(findRenderBrowser()).resolves.toBeUndefined();
+  });
+
+  it("findRenderBrowser returns our pinned build when it is cached", async () => {
+    installFsMocks({ existing: new Set([SYSTEM_CHROME, HF_CACHE, HF_BINARY]) });
+    installPuppeteerBrowsersMock({
+      installedInHfCache: [
+        { browser: "chrome-headless-shell", executablePath: HF_BINARY, buildId: CHROME_VERSION },
+      ],
+    });
+
+    const { findRenderBrowser } = await import("./manager.js");
+
+    await expect(findRenderBrowser()).resolves.toEqual({
+      executablePath: HF_BINARY,
+      source: "cache",
+    });
+  });
+
+  it.each([
+    { name: "our pinned build", env: undefined, existing: [SYSTEM_CHROME, HF_CACHE, HF_BINARY] },
+    {
+      name: "a configured path",
+      env: SYSTEM_CHROME,
+      existing: [SYSTEM_CHROME, HF_CACHE, HF_BINARY],
+    },
+    { name: "a missing configured path", env: "/opt/typo/chrome", existing: [SYSTEM_CHROME] },
+  ])(
+    "findRenderBrowser answers as render's own resolution does: $name",
+    async ({ env, existing }) => {
+      installFsMocks({ existing: new Set(existing) });
+      installPuppeteerBrowsersMock({
+        installedInHfCache: [
+          { browser: "chrome-headless-shell", executablePath: HF_BINARY, buildId: CHROME_VERSION },
+        ],
+      });
+      if (env) process.env["HYPERFRAMES_BROWSER_PATH"] = env;
+
+      const { ensureBrowser, findRenderBrowser } = await import("./manager.js");
+      const settle = (p: Promise<unknown>) =>
+        p.then(
+          (value) => ({ value }),
+          (error: Error) => ({ error: error.message }),
+        );
+
+      expect(await settle(findRenderBrowser())).toEqual(
+        await settle(ensureBrowser({ preferManagedChrome: true, onProgress: () => {} })),
+      );
+    },
+  );
+
+  it("findRenderBrowser refuses a cache folder render's download may not write to", async () => {
+    installFsMocks({ existing: new Set([SYSTEM_CHROME]) });
+    installPuppeteerBrowsersMock();
+    vi.doMock("@hyperframes/core/cache-dir", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("@hyperframes/core/cache-dir")>();
+      return {
+        ...actual,
+        assertPrivateCachePath: (path: string, root: string) => {
+          if (path === join(FAKE_HOME, ".cache")) throw new actual.CacheFolderNotPrivate(path);
+          return actual.assertPrivateCachePath(path, root);
+        },
+      };
+    });
+
+    const { findRenderBrowser } = await import("./manager.js");
+
+    await expect(findRenderBrowser()).rejects.toThrow("can be changed by another user account");
+  });
+
+  it("findRenderBrowser takes system Chromium on Linux ARM64, where render installs no shell", async () => {
+    Object.defineProperty(process, "arch", { value: "arm64", configurable: true });
+    installFsMocks({ existing: new Set([SYSTEM_CHROME]) });
+    installPuppeteerBrowsersMock();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const { findRenderBrowser } = await import("./manager.js");
+
+    await expect(findRenderBrowser()).resolves.toEqual({
+      executablePath: SYSTEM_CHROME,
+      source: "system",
+    });
+  });
+
   it("retryOnStall gives up after one 75 s stall when attempts is 1, and retries to ~195 s when 3", async () => {
     vi.useFakeTimers();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -1809,6 +1917,7 @@ describe("downloadBrowser — install failure surfaces HYPERFRAMES_BROWSER_PATH 
       expect(caught.message).toContain(rawMsg);
       expect(caught.message).toContain("HYPERFRAMES_BROWSER_PATH");
       expect(caught.message).toContain("No Chrome or Chromium was found on this machine");
+      expect(caught.message).toContain("hyperframes doctor");
       expect(caught.message).not.toContain('export HYPERFRAMES_BROWSER_PATH="');
       expect(caught.message).not.toContain("set HYPERFRAMES_BROWSER_PATH=");
       expect(caught.cause).toBe(originalError);
@@ -2028,7 +2137,7 @@ describe("browser resolution on macOS 12 (Darwin < 22)", () => {
 
   it.each([
     { host: MAC_12, expected: OLD_BUILD },
-    { host: MAC_13, expected: "158.0.8127.36" },
+    { host: MAC_13, expected: "158.0.8127.88" },
   ])("downloads $expected on $host.release", async ({ host, expected }) => {
     installFsMocks({ existing: new Set(), osHost: host });
     const install = vi.fn(async () => ({ executablePath: MAC_HF_BINARY }));
@@ -2054,7 +2163,7 @@ describe("browser resolution on macOS 12 (Darwin < 22)", () => {
         {
           browser: "chrome-headless-shell",
           executablePath: MAC_HF_BINARY,
-          buildId: "158.0.8127.36",
+          buildId: "158.0.8127.88",
         },
       ],
     });
@@ -2090,10 +2199,10 @@ describe("browser resolution on macOS 12 (Darwin < 22)", () => {
     installFsMocks({
       existing: new Set([
         PUPPETEER_CACHE,
-        macPuppeteerBinary("mac-158.0.8127.36"),
+        macPuppeteerBinary("mac-158.0.8127.88"),
         macPuppeteerBinary("mac-150.0.7871.124"),
       ]),
-      dirs: { [PUPPETEER_CACHE]: ["mac-158.0.8127.36", "mac-150.0.7871.124"] },
+      dirs: { [PUPPETEER_CACHE]: ["mac-158.0.8127.88", "mac-150.0.7871.124"] },
       osHost: MAC_12,
     });
     installPuppeteerBrowsersMock({ browserPlatform: "mac" });
@@ -2109,17 +2218,17 @@ describe("browser resolution on macOS 12 (Darwin < 22)", () => {
     installFsMocks({
       existing: new Set([
         PUPPETEER_CACHE,
-        macPuppeteerBinary("mac-158.0.8127.36"),
+        macPuppeteerBinary("mac-158.0.8127.88"),
         macPuppeteerBinary("mac-150.0.7871.124"),
       ]),
-      dirs: { [PUPPETEER_CACHE]: ["mac-158.0.8127.36", "mac-150.0.7871.124"] },
+      dirs: { [PUPPETEER_CACHE]: ["mac-158.0.8127.88", "mac-150.0.7871.124"] },
       osHost: MAC_13,
     });
     installPuppeteerBrowsersMock({ browserPlatform: "mac" });
     const { findBrowser } = await import("./manager.js");
 
     await expect(findBrowser()).resolves.toEqual({
-      executablePath: macPuppeteerBinary("mac-158.0.8127.36"),
+      executablePath: macPuppeteerBinary("mac-158.0.8127.88"),
       source: "cache",
     });
   });

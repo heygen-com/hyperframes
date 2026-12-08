@@ -114,6 +114,7 @@ export async function uploadFileToGcs(
   localPath: string,
   uri: string,
   contentType?: string,
+  { createOnly = false }: { createOnly?: boolean } = {},
 ): Promise<void> {
   if (!existsSync(localPath)) {
     throw new Error(`[gcsTransport] upload source missing: ${localPath}`);
@@ -126,6 +127,7 @@ export async function uploadFileToGcs(
     // session start costs; GCS recommends resumable only past ~8 MB but our
     // chunks are reliably above that, so let the client pick by default.
     contentType,
+    ...(createOnly ? { preconditionOpts: { ifGenerationMatch: 0 } } : {}),
   });
 }
 
@@ -236,7 +238,7 @@ function throwDigestMismatch(detail: string): never {
   throw error;
 }
 
-function isGcsPreconditionFailed(error: unknown): boolean {
+export function isGcsPreconditionFailed(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   return (error as { code?: unknown }).code === 412;
 }

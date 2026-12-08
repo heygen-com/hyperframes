@@ -130,15 +130,14 @@ describe("volumeMoversOf", () => {
       ],
     });
     expect([...movers.elements]).toEqual([a]);
-    expect(movers.anySetter).toBe(false);
     expect(movers.unknown).toBe(false);
   });
 
-  it("marks a tweened setter on a plain object, and a timeline that cannot list its tweens", () => {
+  it("says unknown, so every element is swept, when a setter tween's timing or the tweens can't be read", () => {
     const gain = { set level(_v: number) {} };
     expect(
       volumeMoversOf({ getChildren: () => [{ targets: () => [gain], vars: { level: 0 } }] })
-        .anySetter,
+        .unknown,
     ).toBe(true);
     expect(volumeMoversOf({}).unknown).toBe(true);
     expect(
@@ -148,6 +147,145 @@ describe("volumeMoversOf", () => {
         },
       }).unknown,
     ).toBe(true);
+  });
+});
+
+describe("volumeMoversOf with a setter tween on a plain object", () => {
+  const media = (count: number) =>
+    Array.from({ length: count }, (_, index) => {
+      const audio = document.createElement("audio");
+      audio.id = `a${index}`;
+      document.body.append(audio);
+      return audio;
+    });
+
+  // Fails without the fix: any setter tween made every element sweep the whole timeline (#9602).
+  it("lists only the elements a setter writes, from 16 seeks of one 20 s tween", () => {
+    const [music, ...voices] = media(6);
+    let drawn = 0;
+    const clock = {
+      set t(_v: number) {
+        drawn += 1;
+      },
+    };
+    const fader = {
+      set level(v: number) {
+        music!.volume = v;
+      },
+    };
+    const timeline = gsap.timeline({ paused: true });
+    timeline.to(clock, { t: 20, duration: 20, ease: "none" }, 0);
+    timeline.fromTo(fader, { level: 1 }, { level: 0, duration: 20, ease: "none" }, 0);
+    const seek = vi.spyOn(timeline, "totalTime");
+
+    const movers = volumeMoversOf(timeline, [music!, ...voices]);
+
+    expect(movers.unknown).toBe(false);
+    expect([...movers.elements]).toEqual([music]);
+    expect(seek.mock.calls.filter((args) => args.length > 0)).toHaveLength(17);
+    expect(drawn).toBeLessThanOrEqual(17);
+    expect(Object.hasOwn(music!, "volume")).toBe(false);
+  });
+
+  // Fails without the fix: a nested timeline's time was taken as the root's, so a slowed one was sampled too early.
+  it.each([0.5, 1, 4])("finds a fader in a nested timeline played at %sx", (scale) => {
+    const [music] = media(1);
+    const fader = {
+      set level(v: number) {
+        music!.volume = v;
+      },
+    };
+    const root = gsap.timeline({ paused: true });
+    const outer = gsap.timeline();
+    const inner = gsap.timeline();
+    inner.fromTo(fader, { level: 1 }, { level: 0, duration: 1, ease: "none" }, 0);
+    outer.add(inner, 20);
+    outer.timeScale(scale);
+    root.add(outer, 0);
+    root.to({}, { duration: 100 }, 0);
+
+    expect([...volumeMoversOf(root, [music!]).elements]).toEqual([music]);
+  });
+
+  // Fails without the fix: a reversed timeline's negative time scale put every sample at 0, so the fader was missed.
+  it.each([
+    ["a reversed nested timeline", (outer: gsap.core.Timeline) => outer.reverse()],
+    ["a nested timeline made reversed", null],
+    ["a reversed tween", (_outer: gsap.core.Timeline, tween: gsap.core.Tween) => tween.reverse()],
+  ] as const)("sweeps a fader in %s", (_name, turn) => {
+    const [music] = media(1);
+    const fader = {
+      set level(v: number) {
+        music!.volume = v;
+      },
+    };
+    const root = gsap.timeline({ paused: true });
+    const outer = gsap.timeline(turn ? {} : { reversed: true });
+    outer.fromTo(fader, { level: 1 }, { level: 0, duration: 1, ease: "none" }, 0);
+    outer.to({}, { duration: 10 }, 0);
+    turn?.(outer, outer.getChildren()[0] as gsap.core.Tween);
+    root.add(outer, 0);
+    root.to({}, { duration: 100 }, 0);
+
+    const movers = volumeMoversOf(root, [music!]);
+    expect(movers.unknown || movers.elements.has(music)).toBe(true);
+  });
+
+  // Fails if each setter tween is rendered alone: the later tween records its start before the first has run.
+  it("leaves chained setter tweens on one object playing as before", () => {
+    const [audio] = media(1);
+    let z = 0;
+    const camera = {
+      get z() {
+        return z;
+      },
+      set z(v: number) {
+        z = v;
+      },
+    };
+    const timeline = gsap.timeline({ paused: true });
+    timeline.to(camera, { z: 10, duration: 1, ease: "none" }, 0);
+    timeline.to(camera, { z: 20, duration: 1, ease: "none" }, 1);
+    timeline.totalTime(0, true);
+
+    volumeMoversOf(timeline, [audio!]);
+
+    const played = [0, 0.5, 1, 1.5, 2].map((t) => {
+      timeline.totalTime(t, true);
+      return z;
+    });
+    expect(played).toEqual([0, 5, 10, 15, 20]);
+  });
+
+  it("puts the playhead and the paused state back, and fires no callback", () => {
+    const [audio] = media(1);
+    const onUpdate = vi.fn();
+    const timeline = gsap.timeline({ paused: true });
+    timeline.to({ set u(_v: number) {} }, { u: 1, duration: 4, onUpdate }, 0);
+    timeline.totalTime(1.25, true);
+    onUpdate.mockClear();
+
+    volumeMoversOf(timeline, [audio!]);
+
+    expect(timeline.totalTime()).toBe(1.25);
+    expect(timeline.paused()).toBe(true);
+    expect(onUpdate).not.toHaveBeenCalled();
+  });
+
+  it("seeks each time once, however many setter tweens share it, and never past 60 a second", () => {
+    const [audio] = media(1);
+    const timeline = gsap.timeline({ paused: true });
+    for (let i = 0; i < 200; i++) {
+      timeline.to({ set u(_v: number) {} }, { u: 1, duration: 0.5 + (i % 7) * 0.3 }, (i * 19) % 20);
+    }
+    const seek = vi.spyOn(timeline, "totalTime");
+
+    volumeMoversOf(timeline, [audio!]);
+
+    const seeks = seek.mock.calls.filter((args) => args.length > 0).map(([t]) => t as number);
+    expect(new Set(seeks.slice(0, -1)).size).toBe(seeks.length - 1);
+    expect(seeks.length - 1).toBeLessThanOrEqual(60 * timeline.duration() + 1);
+    expect(seeks.slice(0, -1)).toEqual([...seeks.slice(0, -1)].sort((a, b) => a - b));
   });
 });
 
@@ -272,6 +410,27 @@ describe("probeAndCacheElementVolume", () => {
     probeAndCacheElementVolume(audio, timeline, 25, new WeakMap());
 
     expect(seek.mock.calls.filter((args) => args.length > 0)).toHaveLength(0);
+  });
+
+  it("sweeps the whole timeline for an element when the tweens can't be listed", () => {
+    const audio = document.createElement("audio");
+    audio.dataset.start = "0";
+    audio.dataset.duration = "2";
+    audio.dataset.volume = "1";
+    document.body.append(audio);
+    const timeline = {
+      totalTime(next?: number) {
+        if (next !== undefined) audio.volume = next >= 1 ? 0 : 1;
+        return 0;
+      },
+    };
+    const cache = new WeakMap<HTMLMediaElement, { time: number; volume: number }[]>();
+
+    probeAndCacheElementVolume(audio, timeline, 2, cache);
+
+    expect(cache.get(audio)).toEqual(
+      expect.arrayContaining([expect.objectContaining({ volume: 0 })]),
+    );
   });
 
   it("samples a class instance whose volume setter writes the element", () => {

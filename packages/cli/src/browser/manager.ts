@@ -488,6 +488,32 @@ export async function findBrowser(): Promise<BrowserResult | undefined> {
   return fromSystem;
 }
 
+function refuseMissingConfiguredBrowser(): void {
+  const configured = browserPathFromEnv();
+  if (configured && !existsSync(configured.path)) {
+    throw new Error(
+      `${configured.name} is set to ${configured.path}, which does not exist. Fix the path or unset it.`,
+    );
+  }
+}
+
+async function findBeforeDownload(options?: EnsureBrowserOptions): Promise<CacheLookupResult> {
+  refuseMissingConfiguredBrowser();
+  const fromEnv = findFromEnv();
+  if (fromEnv) return { result: fromEnv };
+  if (options?.force) return {};
+  return options?.preferManagedChrome ? findFromHyperframesCache() : findFromCache();
+}
+
+/** Render's browser without downloading: undefined means render downloads it first; throws where render refuses. */
+export async function findRenderBrowser(): Promise<BrowserResult | undefined> {
+  const found = await findBeforeDownload({ preferManagedChrome: true });
+  if (found.result) return found.result;
+  if (isLinuxArm()) return findBrowser();
+  assertPrivateCachePath(dirname(CACHE_ROOT_DIR), CACHE_ROOT_DIR);
+  return undefined;
+}
+
 /**
  * On Linux ARM64, attempt to auto-install system Chromium if not found.
  * This makes `hyperframes render` work out-of-the-box on DGX Spark / GB10 / Jetson.
@@ -580,33 +606,19 @@ export async function ensureBrowser(options?: EnsureBrowserOptions): Promise<Bro
 async function ensureBrowserInCurrentProcess(
   options?: EnsureBrowserOptions,
 ): Promise<BrowserResult> {
-  const configured = browserPathFromEnv();
-  if (configured && !existsSync(configured.path)) {
-    throw new Error(
-      `${configured.name} is set to ${configured.path}, which does not exist. Fix the path or unset it.`,
+  const found = await findBeforeDownload(options);
+  if (found.result) return found.result;
+  if (found.staleHyperframesCachePath) {
+    console.warn(
+      `[browser] Cached binary missing, not the pinned build, or writable by another account at ${terminalText(found.staleHyperframesCachePath)} — re-downloading...`,
     );
+    return withInstallLock(() => downloadBrowser(options));
   }
-  const fromEnv = findFromEnv();
-  if (fromEnv) return fromEnv;
-
-  if (!options?.force) {
-    const fromCache = await (options?.preferManagedChrome
-      ? findFromHyperframesCache()
-      : findFromCache());
-    if (fromCache.result) return fromCache.result;
-    if (fromCache.staleHyperframesCachePath) {
-      console.warn(
-        `[browser] Cached binary missing, not the pinned build, or writable by another account at ${terminalText(fromCache.staleHyperframesCachePath)} — re-downloading...`,
-      );
-      return withInstallLock(() => downloadBrowser(options));
-    }
-
-    if (!options?.preferManagedChrome) {
-      const fromSystem = findSystemBrowser();
-      if (fromSystem) {
-        warnSystemFallbackOnce(fromSystem.executablePath);
-        return fromSystem;
-      }
+  if (!options?.force && !options?.preferManagedChrome) {
+    const fromSystem = findSystemBrowser();
+    if (fromSystem) {
+      warnSystemFallbackOnce(fromSystem.executablePath);
+      return fromSystem;
     }
   }
 
@@ -716,7 +728,8 @@ function wrapDownloadFailureWithBrowserPathHint(
       `  export HYPERFRAMES_BROWSER_PATH="${installed}"\n\n` +
       `Run \`hyperframes doctor\` to see which Chrome was found. Then re-run your command. `
     : `No Chrome or Chromium was found on this machine. Install Google Chrome, then set ` +
-      `HYPERFRAMES_BROWSER_PATH to its executable and re-run your command. `;
+      `HYPERFRAMES_BROWSER_PATH to its executable. Run \`hyperframes doctor\` to see which ` +
+      `Chrome was found. Then re-run your command. `;
   const message =
     `Failed to install chrome-headless-shell ${managedChromeVersion()}: ${original}${unzipErrors}\n\n` +
     pointAt +
