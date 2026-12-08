@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  DEEP_SEARCH_INSTRUCTION,
+  THINK_INSTRUCTION,
   runAgentTurn,
   type AgentCallableTool,
   type AgentChatMessage,
@@ -119,6 +121,29 @@ describe("runAgentTurn", () => {
     expect(followUp[0]?.content).toContain("Path must be a project text file.");
     expect(followUp[1]?.content).toContain("The file changed.");
     expect(followUp[1]?.content).toContain("<html>new</html>");
+  });
+});
+
+describe("runAgentTurn modes", () => {
+  it("adds Think and Deep Search instructions to the system message", async () => {
+    let system = "";
+    await runAgentTurn({
+      history: [],
+      userText: "Tighten the title",
+      modes: { think: true, deepSearch: true },
+      files: {
+        list: async () => [],
+        read: async () => ({ content: "", missing: true }),
+        write: async () => ({ ok: true }),
+      },
+      studioTools: [],
+      complete: async (messages) => {
+        system = typeof messages[0]?.content === "string" ? messages[0].content : "";
+        return completion("ok");
+      },
+    });
+    expect(system).toContain(THINK_INSTRUCTION);
+    expect(system).toContain(DEEP_SEARCH_INSTRUCTION);
   });
 });
 

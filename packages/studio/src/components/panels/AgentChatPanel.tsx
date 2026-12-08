@@ -5,31 +5,54 @@ import { readStudioToolSurface, subscribeStudioToolSurface } from "../../webmcp/
 import { createAgentFileClient } from "./agentFiles";
 import { runAgentTurn, type AgentChatMessage, type AgentToolSpec } from "./agentChatLoop";
 import { readAgentSse } from "./agentStream";
+import { AgentChatComposer, type AgentChatModes } from "./AgentChatComposer";
 
 interface TranscriptLine {
   id: number;
   role: "user" | "assistant" | "tool" | "error";
   text: string;
+  think?: boolean;
+  deepSearch?: boolean;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function lineClass(role: TranscriptLine["role"]): string | undefined {
-  if (role === "error") return "text-red-300";
-  if (role === "tool") return "text-neutral-500";
-  if (role === "user") return "text-neutral-100";
-  return undefined;
+function bubbleClass(role: TranscriptLine["role"]): string {
+  if (role === "user") {
+    return "self-end max-w-[82%] rounded-3xl rounded-br-md bg-text-0 px-3.5 py-2.5 text-step-12 text-bg-0";
+  }
+  if (role === "assistant") {
+    return "self-start max-w-[82%] rounded-3xl rounded-bl-md border border-border bg-surface px-3.5 py-2.5 text-step-12 text-text-0";
+  }
+  if (role === "error") {
+    return "self-start max-w-[82%] rounded-3xl border border-danger-ink/40 bg-danger/10 px-3.5 py-2.5 text-step-12 text-danger-ink";
+  }
+  return "self-start max-w-[82%] px-1 text-step-11 text-text-muted";
+}
+
+function ModeBadge({ label }: { label: string }) {
+  return (
+    <span className="inline-flex items-center rounded-full bg-bg-0/15 px-2 py-0.5 text-step-10">
+      {label}
+    </span>
+  );
 }
 
 function AgentTranscript({ lines }: { lines: TranscriptLine[] }) {
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
+    <div className="hf-agent-thread flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-1">
       {lines.map((line) => (
-        <p key={line.id} className={lineClass(line.role)}>
-          {line.text}
-        </p>
+        <div key={line.id} className={bubbleClass(line.role)}>
+          {line.role === "user" && (line.think || line.deepSearch) ? (
+            <div className="mb-1.5 flex flex-wrap gap-1">
+              {line.think ? <ModeBadge label="Think" /> : null}
+              {line.deepSearch ? <ModeBadge label="Deep Search" /> : null}
+            </div>
+          ) : null}
+          <p className="leading-relaxed wrap-anywhere whitespace-pre-wrap">{line.text}</p>
+        </div>
       ))}
     </div>
   );
@@ -79,6 +102,7 @@ async function deliverTurn(input: {
   assistantId: { current: number | null };
   nextId: { current: number };
   reloadPreview: () => void;
+  modes: AgentChatModes;
 }): Promise<void> {
   const result = await runAgentTurn({
     history: input.history,
@@ -86,6 +110,7 @@ async function deliverTurn(input: {
     files: createAgentFileClient(input.projectId),
     studioTools: input.studioTools,
     signal: input.signal,
+    modes: input.modes,
     onDelta: (text) => {
       input.setLines((current) => {
         const appended = appendAssistantText(
@@ -132,7 +157,7 @@ function completeChat(
 }
 
 function useAgentConversation(reloadPreview: () => void) {
-  const { projectId } = useStudioShellContext();
+  const { projectId, showToast } = useStudioShellContext();
   const studioTools = useSyncExternalStore(
     subscribeStudioToolSurface,
     readStudioToolSurface,
@@ -141,6 +166,8 @@ function useAgentConversation(reloadPreview: () => void) {
   const [draft, setDraft] = useState("");
   const [lines, setLines] = useState<TranscriptLine[]>([]);
   const [running, setRunning] = useState(false);
+  const [think, setThink] = useState(false);
+  const [deepSearch, setDeepSearch] = useState(false);
   const history = useRef<AgentChatMessage[]>([]);
   const nextId = useRef(1);
   const assistantId = useRef<number | null>(null);
@@ -148,17 +175,19 @@ function useAgentConversation(reloadPreview: () => void) {
 
   useEffect(() => () => abortRef.current?.abort(), []);
 
-  const pushLine = (role: TranscriptLine["role"], text: string) => {
+  const pushLine = (
+    role: TranscriptLine["role"],
+    text: string,
+    extra?: Pick<TranscriptLine, "think" | "deepSearch">,
+  ) => {
     const id = nextId.current;
     nextId.current += 1;
-    setLines((current) => [...current, { id, role, text }]);
+    setLines((current) => [...current, { id, role, text, ...extra }]);
   };
 
-  const send = () => {
-    const userText = draft.trim();
+  const send = (userText: string, modes: AgentChatModes) => {
     if (!userText || running) return;
-    setDraft("");
-    pushLine("user", userText);
+    pushLine("user", userText, modes);
     setRunning(true);
     assistantId.current = null;
     const controller = new AbortController();
@@ -174,6 +203,7 @@ function useAgentConversation(reloadPreview: () => void) {
       assistantId,
       nextId,
       reloadPreview,
+      modes,
     })
       .catch((error: unknown) => {
         if (!controller.signal.aborted) {
@@ -186,6 +216,15 @@ function useAgentConversation(reloadPreview: () => void) {
       });
   };
 
+  const clear = () => {
+    abortRef.current?.abort();
+    history.current = [];
+    assistantId.current = null;
+    nextId.current = 1;
+    setLines([]);
+    setRunning(false);
+  };
+
   return {
     draft,
     setDraft,
@@ -193,40 +232,41 @@ function useAgentConversation(reloadPreview: () => void) {
     running,
     send,
     stop: () => abortRef.current?.abort(),
+    think,
+    toggleThink: () => setThink((value) => !value),
+    deepSearch,
+    toggleDeepSearch: () => setDeepSearch((value) => !value),
+    clear,
+    showToast,
   };
 }
 
 export function AgentChatPanel({ reloadPreview }: { reloadPreview: () => void }) {
   const chat = useAgentConversation(reloadPreview);
   return (
-    <div className="flex h-full flex-col gap-2 overflow-hidden p-3 text-[11px] text-neutral-300">
-      <p className="text-neutral-500">
-        Edits this project. The browser agent keeps the same studio tools.
-      </p>
-      <AgentTranscript lines={chat.lines} />
-      <form
-        className="flex gap-2"
-        onSubmit={(event) => {
-          event.preventDefault();
-          chat.send();
-        }}
-      >
-        <input
-          className="min-w-0 flex-1 rounded bg-black/40 px-2 py-1"
-          value={chat.draft}
-          placeholder="Ask for an edit"
-          onChange={(event) => chat.setDraft(event.target.value)}
-        />
-        {chat.running ? (
-          <button type="button" className="rounded bg-white/10 px-2 py-1" onClick={chat.stop}>
-            Stop
-          </button>
-        ) : (
-          <button type="submit" className="rounded bg-white/10 px-2 py-1">
-            Send
-          </button>
-        )}
-      </form>
+    <div className="flex h-full flex-col gap-3 overflow-hidden p-3">
+      {chat.lines.length === 0 ? (
+        <p className="text-step-11 text-text-muted">
+          Edits this project. The browser agent keeps the same studio tools.
+        </p>
+      ) : (
+        <AgentTranscript lines={chat.lines} />
+      )}
+      {chat.lines.length === 0 ? <div className="min-h-0 flex-1" /> : null}
+      <AgentChatComposer
+        value={chat.draft}
+        onChange={chat.setDraft}
+        onSubmit={chat.send}
+        onStop={chat.stop}
+        running={chat.running}
+        think={chat.think}
+        onThink={chat.toggleThink}
+        deepSearch={chat.deepSearch}
+        onDeepSearch={chat.toggleDeepSearch}
+        canClear={chat.lines.length > 0}
+        onClear={chat.clear}
+        onNotice={chat.showToast}
+      />
     </div>
   );
 }

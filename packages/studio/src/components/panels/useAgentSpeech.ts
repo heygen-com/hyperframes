@@ -1,0 +1,107 @@
+import { useEffect, useRef, useState } from "react";
+
+interface SpeechResult {
+  0: { transcript: string };
+}
+
+interface SpeechRecognitionEventLike {
+  resultIndex: number;
+  results: ArrayLike<SpeechResult>;
+}
+
+interface SpeechRecognitionLike {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  start(): void;
+  stop(): void;
+  onstart: (() => void) | null;
+  onend: (() => void) | null;
+  onerror: ((event: { error: string }) => void) | null;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+}
+
+function recognitionCtor(): (new () => SpeechRecognitionLike) | null {
+  const speech = window as typeof window & {
+    SpeechRecognition?: new () => SpeechRecognitionLike;
+    webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+  };
+  return speech.SpeechRecognition ?? speech.webkitSpeechRecognition ?? null;
+}
+
+function collectedTranscript(event: SpeechRecognitionEventLike): string {
+  let transcript = "";
+  for (let i = event.resultIndex; i < event.results.length; i += 1) {
+    transcript += event.results[i]?.[0]?.transcript ?? "";
+  }
+  return transcript;
+}
+
+export function useAgentSpeech(options: {
+  onTranscript: (text: string) => void;
+  onNotice: (message: string, tone?: "error" | "info") => void;
+}): { recording: boolean; toggle: (current?: string) => void } {
+  const [recording, setRecording] = useState(false);
+  const engine = useRef<SpeechRecognitionLike | null>(null);
+  const prefix = useRef("");
+  const optionsRef = useRef(options);
+  optionsRef.current = options;
+
+  useEffect(() => {
+    const Ctor = recognitionCtor();
+    if (!Ctor) return;
+    const recognition = new Ctor();
+    recognition.lang = "en-US";
+    recognition.continuous = false;
+    recognition.interimResults = true;
+    recognition.onstart = () => {
+      setRecording(true);
+      optionsRef.current.onNotice("Listening…");
+    };
+    recognition.onresult = (event) => {
+      optionsRef.current.onTranscript(prefix.current + collectedTranscript(event));
+    };
+    recognition.onerror = (event) => {
+      setRecording(false);
+      const denied = event.error === "not-allowed";
+      optionsRef.current.onNotice(
+        denied ? "Microphone permission denied" : "Could not capture voice",
+        "error",
+      );
+    };
+    recognition.onend = () => setRecording(false);
+    engine.current = recognition;
+    return () => {
+      recognition.onstart = null;
+      recognition.onresult = null;
+      recognition.onerror = null;
+      recognition.onend = null;
+      recognition.stop();
+      engine.current = null;
+    };
+  }, []);
+
+  const toggle = (current = "") => {
+    const recognition = engine.current;
+    if (!recognition) {
+      optionsRef.current.onNotice("This browser cannot capture voice", "error");
+      return;
+    }
+    if (recording) {
+      recognition.stop();
+      return;
+    }
+    prefix.current = speechPrefix(current);
+    try {
+      recognition.start();
+    } catch {
+      recognition.stop();
+    }
+  };
+
+  return { recording, toggle };
+}
+
+function speechPrefix(current: string): string {
+  return current.trim() === "" ? "" : `${current} `;
+}
