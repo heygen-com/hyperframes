@@ -502,6 +502,50 @@ describe("assemble()", () => {
   );
 
   it.skipIf(NO_FFMPEG)(
+    "a joined-file probe that fails as a cancel lands reports the cancel after every probe ends",
+    async () => {
+      const { planDir, chunkPaths, audioPath } = buildAudioFixture();
+      const controller = new AbortController();
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => (release = resolve));
+      let calls = 0;
+      let slowProbesEnded = false;
+      const probe = spyOn(audioPadTrim, "defaultProbeVideoFrameInfo").mockImplementation(
+        async () => {
+          if (calls++ === 0) {
+            setImmediate(release);
+            controller.abort(new Error("render cancelled"));
+            throw new Error("probe failed");
+          }
+          await released;
+          slowProbesEnded = true;
+          return { frameCount: 30, fpsNum: 30, fpsDen: 1 };
+        },
+      );
+      // Only the joined-file probe decides when the stage ends; the real stage also probes the audio.
+      const stage = spyOn(audioPadTrim, "padOrTrimAudioToVideoFrameCount").mockImplementation(
+        async (input) => {
+          await input.probeVideoFrameInfo!(input.videoPath);
+          throw new Error("unreachable: a probe failed");
+        },
+      );
+      try {
+        const outcome = await assemble(planDir, chunkPaths, audioPath, join(planDir, "out.mp4"), {
+          abortSignal: controller.signal,
+        }).then(
+          () => ({ message: "joined", slowProbesEnded }),
+          (error: Error) => ({ message: error.message, slowProbesEnded }),
+        );
+        expect(outcome).toEqual({ message: "render cancelled", slowProbesEnded: true });
+      } finally {
+        probe.mockRestore();
+        stage.mockRestore();
+      }
+    },
+    TIMEOUT_MS,
+  );
+
+  it.skipIf(NO_FFMPEG)(
     "an audio mux stopped by a cancel reports the cancel, not a failed mux",
     async () => {
       const { planDir, chunkPaths, audioPath } = buildAudioFixture();
@@ -1086,6 +1130,42 @@ describe("assemble()", () => {
     },
     TIMEOUT_MS,
   );
+
+  it("a png-sequence join cancelled after it starts publishes nothing and keeps the earlier output", async () => {
+    const planDir = buildPlanDir(
+      "png-sequence",
+      [{ index: 0, startFrame: 0, endFrame: 2 }],
+      2,
+      false,
+    );
+    const chunkDir = join(planDir, "chunk-a");
+    mkdirSync(chunkDir);
+    for (const name of ["frame_000000.png", "frame_000001.png"])
+      writeFileSync(join(chunkDir, name), "png");
+    const outputDir = mkdtempSync(join(runRoot, "png-cancel-"));
+    const outputPath = join(outputDir, "merged");
+    mkdirSync(outputPath);
+    writeFileSync(join(outputPath, "frame_000001.png"), "finished render");
+    const controller = new AbortController();
+    // The cancel lands the moment the join has made its staging folder.
+    const realStaging = atomicFile.createStagingDir;
+    const staging = spyOn(atomicFile, "createStagingDir").mockImplementation((...args) => {
+      const dir = realStaging(...args);
+      controller.abort(new Error("render cancelled"));
+      return dir;
+    });
+    try {
+      await expect(
+        assemble(planDir, [chunkDir], null, outputPath, { abortSignal: controller.signal }),
+      ).rejects.toThrow("render cancelled");
+      expect(staging).toHaveBeenCalled();
+      expect(readdirSync(outputDir)).toEqual(["merged"]);
+      expect(readdirSync(outputPath)).toEqual(["frame_000001.png"]);
+      expect(readFileSync(join(outputPath, "frame_000001.png"), "utf8")).toBe("finished render");
+    } finally {
+      staging.mockRestore();
+    }
+  });
 
   it(
     "merges png-sequence chunk directories with continuous global numbering",
