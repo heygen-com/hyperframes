@@ -277,8 +277,8 @@ describe("runEnvironmentChecks", () => {
     });
   });
 
-  it("reports Chrome as not found (no throw) when browser discovery throws on a corrupt cache", async () => {
-    const spy = vi.spyOn(manager, "findBrowser").mockRejectedValue(
+  it("reports Chrome as not found (no throw) when render's lookup refuses", async () => {
+    const spy = vi.spyOn(manager, "findRenderBrowser").mockRejectedValue(
       Object.assign(new Error("ENOTDIR: not a directory, scandir 'chrome-headless-shell'"), {
         code: "ENOTDIR",
       }),
@@ -292,8 +292,8 @@ describe("runEnvironmentChecks", () => {
         title: "Chrome not found",
         code: "chrome_not_found",
         detail: "ENOTDIR: not a directory, scandir 'chrome-headless-shell'",
-        hint: "Run: npx hyperframes browser ensure",
       });
+      expect(result.outcomes.find((outcome) => outcome.name === "Chrome")?.hint).toBeUndefined();
       expect(result.browser).toBeUndefined();
     } finally {
       spy.mockRestore();
@@ -309,7 +309,7 @@ describe("runEnvironmentChecks", () => {
       if (args[0] === "--version") throw Object.assign(new Error("cannot execute"), failure);
       return Promise.resolve({ stdout: "ffmpeg version 7.1.1\n", stderr: "" });
     });
-    const findBrowser = vi.spyOn(manager, "findBrowser").mockResolvedValue({
+    const findBrowser = vi.spyOn(manager, "findRenderBrowser").mockResolvedValue({
       executablePath: process.execPath,
       source: "cache",
     });
@@ -331,6 +331,40 @@ describe("runEnvironmentChecks", () => {
       );
     } finally {
       findBrowser.mockRestore();
+    }
+  });
+
+  it("says render will download Chrome when render's own lookup finds none, never naming another Chrome", async () => {
+    const lookup = vi.spyOn(manager, "findRenderBrowser").mockResolvedValue(undefined);
+    try {
+      const result = await runEnvironmentChecks({ includeBrowser: true });
+
+      expect(result.outcomes.find((outcome) => outcome.name === "Chrome")).toEqual({
+        name: "Chrome",
+        ok: true,
+        level: "warn",
+        detail: `Not downloaded yet: render downloads chrome-headless-shell ${manager.managedChromeVersion()} first.`,
+        hint: "Run: npx hyperframes browser ensure",
+      });
+      expect(result.browser).toBeUndefined();
+    } finally {
+      lookup.mockRestore();
+    }
+  });
+
+  it("fails the Chrome check naming a configured browser path that does not exist", async () => {
+    vi.stubEnv("HYPERFRAMES_BROWSER_PATH", "/nope/chrome");
+    try {
+      const result = await runEnvironmentChecks({ includeBrowser: true });
+
+      expect(result.outcomes.find((outcome) => outcome.name === "Chrome")).toMatchObject({
+        ok: false,
+        code: "chrome_not_found",
+        detail:
+          "HYPERFRAMES_BROWSER_PATH is set to /nope/chrome, which does not exist. Fix the path or unset it.",
+      });
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 
@@ -363,7 +397,7 @@ describe("runEnvironmentChecks — Chrome shared libraries (Linux/WSL)", () => {
   });
 
   it("downgrades a found Chrome to a render-blocking error when libs are missing", async () => {
-    vi.spyOn(manager, "findBrowser").mockResolvedValue({
+    vi.spyOn(manager, "findRenderBrowser").mockResolvedValue({
       executablePath: process.execPath,
       source: "cache",
     });
@@ -398,7 +432,7 @@ describe("runEnvironmentChecks — Chrome shared libraries (Linux/WSL)", () => {
   });
 
   it("keeps Chrome ok when the shared-lib probe passes", async () => {
-    vi.spyOn(manager, "findBrowser").mockResolvedValue({
+    vi.spyOn(manager, "findRenderBrowser").mockResolvedValue({
       executablePath: process.execPath,
       source: "system",
     });
@@ -409,7 +443,7 @@ describe("runEnvironmentChecks — Chrome shared libraries (Linux/WSL)", () => {
   });
 
   it("keeps Chrome ok when the probe is inconclusive (no ldd)", async () => {
-    vi.spyOn(manager, "findBrowser").mockResolvedValue({
+    vi.spyOn(manager, "findRenderBrowser").mockResolvedValue({
       executablePath: process.execPath,
       source: "system",
     });
@@ -423,7 +457,7 @@ describe("runEnvironmentChecks — Chrome shared libraries (Linux/WSL)", () => {
   });
 
   it("resolveRenderBrowser returns the browser the render check found", async () => {
-    vi.spyOn(manager, "findBrowser").mockResolvedValue({
+    vi.spyOn(manager, "findRenderBrowser").mockResolvedValue({
       executablePath: process.execPath,
       source: "system",
     });
@@ -433,9 +467,9 @@ describe("runEnvironmentChecks — Chrome shared libraries (Linux/WSL)", () => {
   });
 
   it("resolveRenderBrowser refuses with the Chrome check's own message when none resolves", async () => {
-    vi.spyOn(manager, "findBrowser").mockResolvedValue(undefined);
+    vi.spyOn(manager, "findRenderBrowser").mockResolvedValue(undefined);
     await expect(resolveRenderBrowser()).rejects.toThrow(
-      /Chrome not found: Chrome Headless Shell is required.*npx hyperframes browser ensure/,
+      /Not downloaded yet: render downloads chrome-headless-shell.*npx hyperframes browser ensure/,
     );
   });
 });
