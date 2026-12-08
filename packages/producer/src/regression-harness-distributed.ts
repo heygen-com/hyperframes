@@ -199,14 +199,16 @@ export async function runDistributedSimulatedRender(
   // exercise the per-chunk activity itself.
   const chunkPaths: string[] = [];
   const chunkCaptureModes: string[] = [];
+  const chunkLaunchModes: (string | undefined)[] = [];
   for (let i = 0; i < planResult.chunkCount; i++) {
     const chunkPath =
       input.format === "png-sequence"
         ? join(chunksDir, `chunk-${String(i).padStart(4, "0")}`)
         : join(chunksDir, `chunk-${String(i).padStart(4, "0")}.${input.format}`);
-    const { captureMode } = await renderChunk(planDir, i, chunkPath);
+    const { captureMode, launchCaptureMode } = await renderChunk(planDir, i, chunkPath);
     chunkPaths.push(chunkPath);
     chunkCaptureModes.push(captureMode);
+    chunkLaunchModes.push(launchCaptureMode);
   }
 
   // Step C: assemble. The audio artifact only exists when the composition has
@@ -215,6 +217,7 @@ export async function runDistributedSimulatedRender(
   const audioForAssemble = existsSync(audioPath) ? audioPath : null;
   await assemble(planDir, chunkPaths, audioForAssemble, input.renderedOutputPath, {
     chunkCaptureModes,
+    chunkLaunchModes,
   });
 }
 

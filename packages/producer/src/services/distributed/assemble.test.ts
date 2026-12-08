@@ -366,6 +366,42 @@ describe("assertChunksShareCaptureMode", () => {
       }),
     ).toThrow(MixedCaptureModesError);
   });
+
+  const drawElement = ["drawelement", "drawelement", "drawelement"];
+  const warnings = () => {
+    const lines: unknown[] = [];
+    return { lines, log: { warn: (...args: unknown[]) => lines.push(args) } };
+  };
+
+  it("refuses drawelement chunks whose browsers launched in different modes", () => {
+    expect(() =>
+      assertChunksShareCaptureMode(drawElement, 3, {
+        launchModes: ["beginframe", "screenshot", "beginframe"],
+      }),
+    ).toThrow(/launched their browsers in different modes: beginframe,screenshot/);
+  });
+
+  it("compares only the chunks that report a launch mode, and logs once that some did not", () => {
+    const { lines, log } = warnings();
+    expect(() =>
+      assertChunksShareCaptureMode(drawElement, 3, {
+        launchModes: ["beginframe", null, undefined],
+        log,
+      }),
+    ).not.toThrow();
+    expect(lines).toEqual([
+      [
+        "[assemble] chunks without a browser launch mode are not compared on it",
+        { unknown: 2, chunks: 3 },
+      ],
+    ]);
+  });
+
+  it("checks no launch modes when no capture modes are given", () => {
+    expect(() =>
+      assertChunksShareCaptureMode(undefined, 2, { launchModes: ["beginframe", "screenshot"] }),
+    ).not.toThrow();
+  });
 });
 
 describe("assemble()", () => {
@@ -385,6 +421,15 @@ describe("assemble()", () => {
     await expect(
       assembleV2(join(runRoot, "no-plan-here"), ["a.mp4", "b.mp4"], join(runRoot, "never.mp4"), {
         chunkCaptureModes: ["beginframe", "screenshot"],
+      }),
+    ).rejects.toMatchObject({ name: "MixedCaptureModesError" });
+  });
+
+  it("refuses chunks launched in different modes through the v2 entry point before it reads the plan", async () => {
+    await expect(
+      assembleV2(join(runRoot, "no-plan-here"), ["a.mp4", "b.mp4"], join(runRoot, "never.mp4"), {
+        chunkCaptureModes: ["drawelement", "drawelement"],
+        chunkLaunchModes: ["beginframe", "screenshot"],
       }),
     ).rejects.toMatchObject({ name: "MixedCaptureModesError" });
   });
