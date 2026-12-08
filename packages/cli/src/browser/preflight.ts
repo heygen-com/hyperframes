@@ -360,7 +360,6 @@ async function checkExplicitChrome(
   };
 }
 
-/** Render's own browser: found or fetched with a signal (render), found only without one (doctor). */
 async function lookupRenderBrowser(
   signal?: AbortSignal,
 ): Promise<{ info?: BrowserResult; failure?: string }> {
