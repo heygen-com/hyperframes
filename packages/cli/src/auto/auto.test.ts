@@ -415,6 +415,16 @@ describe("livePage", () => {
     expect(live.slice(own)).toContain('"auto-p3-" + one.id');
   });
 
+  it("leaves a child clip's own length alone when the script sets it", () => {
+    const sets = `<!doctype html><html><head></head><body>
+<div id="root" data-composition-id="main" data-duration="2.81"><video id="v"></video></div>
+<script>const v = document.getElementById("v"); v.dataset.duration = Math.max(0.1, 2); window.__timelines["main"] = v.dataset.duration == 2;</script>
+</body></html>`;
+    const live = livePage(sets, "auto-p4", "effects/p4", []) ?? "";
+    expect(live).toContain("v.dataset.duration = Math.max(0.1, 2)");
+    expect(live).toContain("v.dataset.duration == 2");
+  });
+
   it("is null for a page whose root is not the body's own", () => {
     expect(
       livePage("<body><main><div data-composition-id='x'></div></main></body>", "a", "f", []),

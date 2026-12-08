@@ -289,9 +289,10 @@ export function livePage(html: string, id: string, folder: string, names: string
     .replace(new RegExp(`__timelines\\[(["'\`])${original}\\1\\]`, "g"), `__timelines[$1${id}$1]`)
     .replace(new RegExp(`__timelines\\.${original}\\b`, "g"), `__timelines[${JSON.stringify(id)}]`)
     .replaceAll("__EFFECT_PARAMS", `__EFFECT_PARAMS_${id.replace(/\W/g, "_")}`)
-    // Mounted, the root is no longer the element that says its size and length.
+    // Mounted, a root with no id to give its data back to no longer says its size and length. Reads only:
+    // `clip.dataset.duration = 2` sets a child's own length, and `(2.81) = 2` would stop the script.
     .replace(
-      /\b[A-Za-z_$][\w$]*\.dataset\.(duration|width|height)\b/g,
+      rootId ? /$^/ : /\b[A-Za-z_$][\w$]*\.dataset\.(duration|width|height)\b(?!\s*=(?!=))/g,
       (whole, name: string) => sizes.get(name) ?? whole,
     )
     .replaceAll("document.documentElement", `document.querySelector('${own}')`)
