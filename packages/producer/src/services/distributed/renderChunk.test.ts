@@ -1,9 +1,8 @@
-// fallow-ignore-file code-duplication complexity
+// fallow-ignore-file complexity
 /**
  * Unit tests for `services/distributed/renderChunk.ts`.
  *
- * The byte-identical-retry contract is the load-bearing
- * test here: rendering the same `(planDir, chunkIndex)` twice must produce
+ * The contract under test: rendering the same `(planDir, chunkIndex)` twice must produce
  * a byte-identical output file. Without this, Temporal/Step-Functions
  * retries can't safely overwrite a partial chunk — and the entire
  * fan-out activity has to fall back to "renderer doesn't retry".
@@ -23,6 +22,7 @@ import { effectiveChunkFrames } from "./chunkWeights.js";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   copyFileSync,
   cpSync,
   createReadStream,
@@ -1212,6 +1212,49 @@ describe("renderChunk() — frameRange", () => {
     },
     180_000,
   );
+
+  it("a chunk whose scratch files can't be removed after its audio mux still delivers", async () => {
+    if (!hasChrome) return;
+    const dir = join(runRoot, "held-scratch");
+    const project = join(dir, "project");
+    mkdirSync(project, { recursive: true });
+    run("ffmpeg", [
+      ...["-nostdin", "-v", "error", "-y", "-f", "lavfi"],
+      ...["-i", "aevalsrc=0.3*sin(2*PI*440*t):s=48000:d=0.3", "-c:a", "pcm_s16le"],
+      join(project, "tone.wav"),
+    ]);
+    writeFileSync(join(project, "index.html"), ANIMATED_HTML(0.3, true), "utf-8");
+    const planEnc = join(dir, "plan");
+    await plan(project, { fps: 30, width: 160, height: 120, format: "mp4" }, planEnc, {
+      chunksCarryAudio: true,
+    });
+    const chunkAudio = await import("./chunkAudio.js");
+    const realMux = chunkAudio.muxChunkWithAudio;
+    const held: string[] = [];
+    // After the mux the video-only scratch is a read-only folder: a removal fails, as a held file does on Windows.
+    mock.module("./chunkAudio.js", () => ({
+      ...chunkAudio,
+      muxChunkWithAudio: async (input: Parameters<typeof realMux>[0]) => {
+        await realMux(input);
+        rmSync(input.videoPath, { force: true });
+        mkdirSync(input.videoPath);
+        writeFileSync(join(input.videoPath, "held"), "");
+        chmodSync(input.videoPath, 0o500);
+        held.push(input.videoPath);
+      },
+    }));
+    try {
+      const result = await renderOrSkip("held scratch test", () =>
+        renderChunk(planEnc, 0, join(dir, "chunk-0.mp4")),
+      );
+      if (result === null) return;
+      expect(held).toHaveLength(1);
+      expect(statSync(result.outputPath).size).toBeGreaterThan(0);
+    } finally {
+      mock.module("./chunkAudio.js", () => ({ ...chunkAudio, muxChunkWithAudio: realMux }));
+      for (const path of held) chmodSync(path, 0o700);
+    }
+  }, 120_000);
 });
 
 describe("resolvePresetForLockedEncoder", () => {

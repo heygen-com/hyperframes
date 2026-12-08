@@ -1,4 +1,4 @@
-import type { Browser, Page } from "puppeteer-core";
+import type { Browser, Dialog, Page } from "puppeteer-core";
 
 const EXIT_STATUS_WAIT_MS = 500;
 
@@ -49,6 +49,29 @@ function waitForExitStatus(browser: Browser): Promise<ExitStatus | undefined> {
   });
 }
 
+const answeredPages = new WeakSet<object>();
+
+// Decided before any listener runs: Puppeteer drops a one-shot listener while it calls it.
+export function answerPageDialogs(page: Page): void {
+  if (answeredPages.has(page)) return;
+  answeredPages.add(page);
+  const emit = page.emit;
+  page.emit = function (this: Page, type, event) {
+    const declines = this === page && type === "dialog" && page.listenerCount("dialog") === 0;
+    try {
+      return emit.call(this, type, event);
+    } finally {
+      if (declines) declineDialog(event as Dialog);
+    }
+  } as Page["emit"];
+}
+
+function declineDialog(dialog: Dialog): void {
+  const asksToStay = dialog.type() === "beforeunload";
+  const answered = asksToStay ? dialog.accept() : dialog.dismiss();
+  answered.catch(() => undefined);
+}
+
 async function newLivePage(browser: Browser): Promise<Page | undefined> {
   const page = await browser.newPage();
   try {
@@ -67,4 +90,10 @@ export async function openPage(browser: Browser): Promise<Page> {
     (await newLivePage(browser)) ?? (browser.connected ? await newLivePage(browser) : undefined);
   if (page) return page;
   throw new PageTabLostError(browser, await waitForExitStatus(browser));
+}
+
+export async function openFilmPage(browser: Browser): Promise<Page> {
+  const page = await openPage(browser);
+  answerPageDialogs(page);
+  return page;
 }

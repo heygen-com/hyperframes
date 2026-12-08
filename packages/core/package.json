@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/core",
-  "version": "0.10.17",
+  "version": "0.10.24",
   "description": "",
   "repository": {
     "type": "git",
@@ -97,6 +97,12 @@
       "node": "./dist/atomicFile.js",
       "import": "./src/atomicFile.ts",
       "types": "./src/atomicFile.ts"
+    },
+    "./load-limit": {
+      "bun": "./src/loadLimit.ts",
+      "node": "./dist/loadLimit.js",
+      "import": "./src/loadLimit.ts",
+      "types": "./src/loadLimit.ts"
     },
     "./preview-proof": {
       "bun": "./src/previewProof.ts",
@@ -367,6 +373,12 @@
       "node": "./dist/mediaLink.js",
       "import": "./src/mediaLink.ts",
       "types": "./src/mediaLink.ts"
+    },
+    "./clip-split": {
+      "bun": "./src/clipSplit.ts",
+      "node": "./dist/clipSplit.js",
+      "import": "./src/clipSplit.ts",
+      "types": "./src/clipSplit.ts"
     },
     "./audio-groups": {
       "bun": "./src/audioGroups.ts",
@@ -831,6 +843,11 @@
         "types": "./dist/atomicFile.d.ts",
         "default": "./dist/atomicFile.js"
       },
+      "./load-limit": {
+        "import": "./dist/loadLimit.js",
+        "types": "./dist/loadLimit.d.ts",
+        "default": "./dist/loadLimit.js"
+      },
       "./preview-proof": {
         "import": "./dist/previewProof.js",
         "types": "./dist/previewProof.d.ts",
@@ -1055,6 +1072,11 @@
         "import": "./dist/mediaLink.js",
         "types": "./dist/mediaLink.d.ts",
         "default": "./dist/mediaLink.js"
+      },
+      "./clip-split": {
+        "import": "./dist/clipSplit.js",
+        "types": "./dist/clipSplit.d.ts",
+        "default": "./dist/clipSplit.js"
       },
       "./audio-groups": {
         "import": "./dist/audioGroups.js",

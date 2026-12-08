@@ -1713,6 +1713,28 @@ describe("buildEncoderArgs lockGopForChunkConcat", () => {
     );
   });
 
+  it("a chunk lock with scene cuts forces only the chunk-start keyframe and keeps the encoder's own", () => {
+    const lock = { lockGopForChunkConcat: true, gopSize: 450, sceneCutKeyframes: true };
+    const h264 = buildEncoderArgs(
+      { ...baseOptions, codec: "h264", ...lock },
+      ["-i", "in"],
+      "out.mp4",
+    );
+    expect(h264).toEqual(expect.arrayContaining(["-force_key_frames", "expr:eq(mod(n,450),0)"]));
+    for (const strict of ["-g", "-keyint_min", "-sc_threshold"]) expect(h264).not.toContain(strict);
+    const x264 = h264[h264.indexOf("-x264-params") + 1];
+    expect(x264).toContain("open-gop=0:repeat-headers=1");
+    expect(x264).not.toMatch(/keyint|scenecut=0/);
+    const h265 = buildEncoderArgs(
+      { ...baseOptions, codec: "h265", ...lock },
+      ["-i", "in"],
+      "out.mp4",
+    );
+    const x265 = h265[h265.indexOf("-x265-params") + 1];
+    expect(x265).toContain("open-gop=0:repeat-headers=1");
+    expect(x265).not.toMatch(/keyint|scenecut=0/);
+  });
+
   it("true is a no-op on ProRes (intra-only — no GOP forcing needed)", () => {
     const args = buildEncoderArgs(
       {

@@ -1,4 +1,3 @@
-// fallow-ignore-file code-duplication
 import { EventEmitter } from "events";
 import { spawnSync } from "child_process";
 import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "fs";
@@ -60,6 +59,12 @@ function buildMinimalPng(options?: {
     : buildPngWithChunks([ihdr, cicp, idat, iend]);
 }
 
+// A module a test mocks stays mocked until unmocked, so any later test that imports ffprobe.js would get it.
+afterEach(() => {
+  vi.resetModules();
+  for (const mod of ["child_process", "fs", "node:zlib"]) vi.doUnmock(mod);
+});
+
 describe("extractMediaMetadata", () => {
   it("reads HDR PNG cICP metadata when ffprobe color fields are absent", async () => {
     const fixturePath = resolve(
@@ -78,10 +83,6 @@ describe("extractMediaMetadata", () => {
 });
 
 describe("a phone clip's display size", () => {
-  afterEach(() => {
-    vi.resetModules();
-  });
-
   async function probed(stream: Record<string, unknown>) {
     const { spawn } = createSpawnSpy([
       {
@@ -135,10 +136,6 @@ describe("a phone clip's display size", () => {
 });
 
 describe("extractMediaMetadata nb_frames duration cross-check", () => {
-  afterEach(() => {
-    vi.resetModules();
-  });
-
   it("never reads a non-PNG video's bytes looking for PNG colour metadata", async () => {
     const { spawn } = createSpawnSpy([
       {
@@ -344,11 +341,6 @@ describe("extractPngMetadataFromBuffer", () => {
 });
 
 describe("probeMediaProfile", () => {
-  afterEach(() => {
-    vi.resetModules();
-    vi.doUnmock("child_process");
-  });
-
   it.each([
     { format_name: "tty", codec_name: "ansi" },
     { format_name: "bin", codec_name: "bintext" },
@@ -736,11 +728,6 @@ function createSpawnSpy(outcomes: SpawnOutcome[]): {
 }
 
 describe("media metadata cache invalidation", () => {
-  afterEach(() => {
-    vi.resetModules();
-    vi.doUnmock("child_process");
-  });
-
   it("refreshes video metadata after an in-place file change", async () => {
     const dir = mkdtempSync(resolve(tmpdir(), "hf-video-metadata-change-"));
     const file = resolve(dir, "video.mp4");
@@ -1005,8 +992,6 @@ describe("ffprobe missing-binary fallback", () => {
   }
 
   afterEach(() => {
-    vi.resetModules();
-    vi.doUnmock("child_process");
     if (originalFfprobePath === undefined) delete process.env.HYPERFRAMES_FFPROBE_PATH;
     else process.env.HYPERFRAMES_FFPROBE_PATH = originalFfprobePath;
     if (originalPath === undefined) delete process.env.PATH;
@@ -1627,11 +1612,6 @@ describe("ffprobe missing-binary fallback", () => {
 });
 
 describe("ffprobe option separator", () => {
-  afterEach(() => {
-    vi.resetModules();
-    vi.doUnmock("child_process");
-  });
-
   it("places -- before the file path so paths starting with - are not parsed as options", async () => {
     const { spawn, calls } = createSpawnSpy([
       {
@@ -1867,11 +1847,6 @@ describe("PNG chunk walk — integrity of the fallback itself", () => {
 });
 
 describe("crc32 works on every runtime the package declares", () => {
-  afterEach(() => {
-    vi.resetModules();
-    vi.doUnmock("node:zlib");
-  });
-
   /** Load ffprobe.ts as it would evaluate on Node 22.0/22.1. */
   async function loadWithoutNativeCrc32() {
     const actual = await vi.importActual<typeof import("node:zlib")>("node:zlib");
@@ -1908,11 +1883,6 @@ describe("crc32 works on every runtime the package declares", () => {
 });
 
 describe("audio duration decode probe never fails the call and needs no profile allowlist", () => {
-  afterEach(() => {
-    vi.resetModules();
-    vi.doUnmock("child_process");
-  });
-
   const aacStream = (profile?: string) =>
     JSON.stringify({
       streams: [
@@ -2094,11 +2064,6 @@ describe.skipIf(!HAS_FFPROBE)(
 );
 
 describe("final video frame timestamp probes", () => {
-  afterEach(() => {
-    vi.resetModules();
-    vi.doUnmock("child_process");
-  });
-
   it("normalizes absolute frame PTS by the selected video stream start", async () => {
     const { spawn, calls } = createSpawnSpy([
       {
@@ -2246,11 +2211,6 @@ describe("final video frame timestamp probes", () => {
 });
 
 describe("runFfprobe process and stream handling", () => {
-  afterEach(() => {
-    vi.resetModules();
-    vi.doUnmock("child_process");
-  });
-
   // Regression: `--` protects "-intro.mp4" but not a path of exactly "-",
   // which ffprobe rewrites to fd: AFTER option parsing and then reads stdin.
   // With stdin left as an unwritten pipe the probe hung for the full 30s
@@ -2316,7 +2276,7 @@ describe("runFfprobe process and stream handling", () => {
 
 describe.skipIf(!HAS_FFPROBE)("VP8/VP9 decoded alpha plane probe on real files", () => {
   let dir: string;
-  const encode = (name: string, args: string[]): string => {
+  const encode = (name: string, args: string[], color = "red@0.5"): string => {
     const out = join(dir, name);
     const res = spawnSync("ffmpeg", [
       "-v",
@@ -2324,7 +2284,7 @@ describe.skipIf(!HAS_FFPROBE)("VP8/VP9 decoded alpha plane probe on real files",
       "-f",
       "lavfi",
       "-i",
-      "color=c=red@0.5:s=64x64:d=1,format=rgba",
+      `color=c=${color}:s=64x64:d=1,format=rgba`,
       ...args,
       "-y",
       out,
@@ -2337,6 +2297,11 @@ describe.skipIf(!HAS_FFPROBE)("VP8/VP9 decoded alpha plane probe on real files",
   let opaqueVp9: string;
   let opaqueVp8: string;
   let mpeg4: string;
+  // Chrome's MediaRecorder writes alpha_mode=1 on every VP8/VP9 WebM, opaque or not.
+  const chromeTag = ["-metadata:s:v:0", "alpha_mode=1"];
+  let taggedOpaqueVp9: string;
+  let taggedOpaqueVp8: string;
+  let alphaStartingOpaque: string;
   beforeAll(() => {
     dir = mkdtempSync(join(tmpdir(), "hf-decoded-alpha-"));
     alpha = encode("alpha.webm", ["-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p"]);
@@ -2352,6 +2317,25 @@ describe.skipIf(!HAS_FFPROBE)("VP8/VP9 decoded alpha plane probe on real files",
     opaqueVp9 = encode("opaque-vp9.webm", ["-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p"]);
     opaqueVp8 = encode("opaque-vp8.webm", ["-c:v", "libvpx", "-pix_fmt", "yuv420p"]);
     mpeg4 = encode("opaque.mp4", ["-c:v", "mpeg4", "-pix_fmt", "yuv420p"]);
+    taggedOpaqueVp9 = encode("tagged-opaque-vp9.webm", [
+      "-c:v",
+      "libvpx-vp9",
+      "-pix_fmt",
+      "yuv420p",
+      ...chromeTag,
+    ]);
+    taggedOpaqueVp8 = encode("tagged-opaque-vp8.webm", [
+      "-c:v",
+      "libvpx",
+      "-pix_fmt",
+      "yuv420p",
+      ...chromeTag,
+    ]);
+    alphaStartingOpaque = encode(
+      "alpha-starting-opaque.webm",
+      ["-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p"],
+      "red",
+    );
   });
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -2364,19 +2348,35 @@ describe.skipIf(!HAS_FFPROBE)("VP8/VP9 decoded alpha plane probe on real files",
     expect(await probeDecodedAlphaPlane(join(dir, "missing.webm"), "libvpx-vp9")).toBeUndefined();
   });
 
-  it("extractMediaMetadata records alphaPlaneDecoded=false only for untagged VP8/VP9", async () => {
+  it("extractMediaMetadata records whether VP8/VP9 decodes an alpha plane, tagged or not", async () => {
     const { extractMediaMetadata } = await import("./ffprobe.js");
     const vp9 = await extractMediaMetadata(opaqueVp9);
     expect(vp9).toMatchObject({ videoCodec: "vp9", hasAlpha: false, alphaPlaneDecoded: false });
     const vp8 = await extractMediaMetadata(opaqueVp8);
     expect(vp8).toMatchObject({ videoCodec: "vp8", hasAlpha: false, alphaPlaneDecoded: false });
-    // Tagged alpha is already decided by hasAlpha, so it is not probed.
-    const tagged = await extractMediaMetadata(alpha);
-    expect(tagged.hasAlpha).toBe(true);
-    expect("alphaPlaneDecoded" in tagged).toBe(false);
+    expect(await extractMediaMetadata(alpha)).toMatchObject({
+      hasAlpha: true,
+      alphaPlaneDecoded: true,
+    });
     const other = await extractMediaMetadata(mpeg4);
     expect(other.videoCodec).toBe("mpeg4");
     expect("alphaPlaneDecoded" in other).toBe(false);
+  });
+
+  it("extracts a tagged VP8/VP9 clip as JPEG only when it decodes with no alpha plane", async () => {
+    const { extractMediaMetadata } = await import("./ffprobe.js");
+    const { resolveFrameFormat } = await import("../services/videoFrameExtractor.js");
+    const formatOf = async (file: string) => {
+      const meta = await extractMediaMetadata(file);
+      expect(meta.hasAlpha).toBe(true);
+      return resolveFrameFormat(meta);
+    };
+    expect(await formatOf(taggedOpaqueVp9)).toBe("jpg");
+    expect(await formatOf(taggedOpaqueVp8)).toBe("jpg");
+    expect(await formatOf(alpha)).toBe("png");
+    expect(await formatOf(alphaVp8)).toBe("png");
+    // Its first frames are fully opaque, but the alpha plane is there for the frames after them.
+    expect(await formatOf(alphaStartingOpaque)).toBe("png");
   });
 });
 

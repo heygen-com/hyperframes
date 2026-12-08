@@ -46,6 +46,7 @@ export interface EncoderOptions {
    * concat-copy boundaries land on independently-decodable frames.
    */
   gopSize?: number;
+  sceneCutKeyframes?: boolean;
 }
 
 export interface EncodeResult {

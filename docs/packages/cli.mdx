@@ -285,8 +285,11 @@ locked-down production renders, compile Tailwind to CSS and link the stylesheet.
 
 Every new project gets an `AGENTS.md` and an identical `CLAUDE.md`: they tell a
 coding agent what HyperFrames is and which commands preview, check, snapshot and
-render the video. After scaffolding, `init` checks and installs the core AI
-skills from the current GitHub source. See [`skills`](#skills).
+render the video. After scaffolding, `init` checks and installs any missing
+core AI skills from the current GitHub source. They install globally, into
+`~/.claude/skills` and `~/.agents/skills`, so every project on the machine uses
+them, even one with its own `hyperframes` dependency; pass `--skip-skills` to
+leave them alone. See [`skills`](#skills).
 
 ### `add`
 
@@ -861,7 +864,7 @@ bundled sounds are missing; HeyGen problems are listed with a fix but do not fai
 
 `media-use` sends usage events — the media type, which source won, and
 whether it reused a file, never your intent text or paths — and honors the same
-opt-outs as [`telemetry`](#telemetry). They are anonymous until you sign in to
+opt-outs as [`telemetry`](#telemetry). They are pseudonymous (a random id) until you sign in to
 HeyGen; after that they are linked to your account, as described under
 [`telemetry`](#telemetry).
 
@@ -1780,6 +1783,11 @@ npx hyperframes keyframes [dir] --selector "#card" --shot card-motion.png
 Use `--ghost` for motion that happens *inside* a canvas, where the marker onion
 has nothing to draw.
 
+A file's GSAP timelines are read up to a limit: at most 64 per file, fewer when
+the script is very large, and loops and helpers are expanded only up to a fixed
+size per file. Each composition the limit cuts short gets a line such as
+`6 timelines not fully read`, and a `timelinesNotFullyRead` count in `--json`.
+
 With a single `.html` file, `--shot` serves only the files that file's markup,
 stylesheets and sub-compositions name in its own folder, and only the types a
 composition loads. A scene that its project's `index.html` mounts is served from
@@ -2132,18 +2140,34 @@ a folder that does not hold the work folder needs `--project <dir>`:
 | Step | Reads | Writes |
 | --- | --- | --- |
 | `auto read <clip> --library <dir> [--style <id>] [--note <text>] --out .hyperframes/auto/` | the project | `plan-ask.json` |
-| `auto parts --plan .hyperframes/auto/plan.json --work .hyperframes/auto/` | the plan answer | `fit-ask-<k>.json`, or `refused` with the reason |
-| `auto place --fit .hyperframes/auto/fit-<k>.json --work .hyperframes/auto/ [--last]` | one fit answer | effects in `index.html`; `cutouts: [{id, source}]` |
-| `auto cutout --id <id> --file <webm> --work .hyperframes/auto/` | a cut-out of `source` | that effect in `index.html` |
-| `auto layout --work .hyperframes/auto/ [--no-look]` | the project | layout put right in code; with `--no-look`, `layout-ask-<id>.json`, placed with `place --again <id>`, then `layout --recheck` |
-| `auto look --work .hyperframes/auto/` | the project | `look-ask.json`: one look call per fitted effect, also `look-ask-<id>.json`; answers go in `look.json` as `{"<id>": answer}` |
-| `auto faults --work .hyperframes/auto/` | `look.json` | the look's edits made, checked once more, what is still wrong taken off; `looked.json` |
-| `auto finish --work .hyperframes/auto/` | `look.json`, if `faults` was not run | the `done` event |
+| `auto parts --plan .hyperframes/auto/plan.json --work .hyperframes/auto/ [--project <dir>] [--library <dir>]` | the plan answer | `fit-ask-<k>.json`, or `refused` with the reason |
+| `auto place --fit .hyperframes/auto/fit-<k>.json --work .hyperframes/auto/ [--last] [--project <dir>] [--library <dir>]` | one fit answer | effects in `index.html`; `cutouts: [{id, source}]` |
+| `auto cutout --id <id> --file <webm> --work .hyperframes/auto/ [--project <dir>] [--library <dir>]` | a cut-out of `source` | that effect in `index.html` |
+| `auto layout --work .hyperframes/auto/ [--no-look] [--project <dir>] [--library <dir>]` | the project | layout put right in code; with `--no-look`, `layout-ask-<id>.json`, placed with `place --again <id>`, then `layout --recheck` |
+| `auto look --work .hyperframes/auto/ [--project <dir>] [--library <dir>]` | the project | `look-ask.json`: one look call per fitted effect, also `look-ask-<id>.json`; answers go in `look.json` as `{"<id>": answer}` |
+| `auto faults --work .hyperframes/auto/ [--project <dir>] [--library <dir>]` | `look.json` | the look's edits made, checked once more, what is still wrong taken off; `looked.json` |
+| `auto finish --work .hyperframes/auto/ [--project <dir>] [--library <dir>]` | `look.json`, if `faults` was not run | the `done` event |
 
 Each step prints one JSON object: `{"ok":true,…}`, or
 `{"ok":false,"refused":"…"}` when the model's answer is wrong in a way the next
 question should be told. `--last` takes an answer that would be refused, when
 it came from the last model there is.
+
+A step after `read` takes the project and the library from `--project` and
+`--library` when given. Without `--project` it uses the project `read`
+recorded only when the work folder is that project's `.hyperframes/auto`.
+Without `--library` it uses the recorded library only when it is a real folder
+inside the project. Otherwise the step stops and asks for the flag, since a
+work folder that came with someone else's project could name any folder.
+
+The same steps also ship as one bundled file, `auto-steps.mjs`, run as
+`node auto-steps.mjs <step> [flags]`. It starts a HyperFrames CLI for
+snapshots, transcripts and cut-outs. `HF_AUTO_CLI` names that CLI as an
+absolute path (a `.js` file runs under the same Node) or as a program name.
+Without it, the bundle uses `hyperframes`. A program name is looked up only in
+absolute `PATH` folders outside the project. The CLI must lie outside the
+project and work folders, and a `.cmd` or `.bat` file is refused. When no CLI
+qualifies, the step stops with a message instead of starting one by bare name.
 
 ## Render to a file
 
@@ -2535,7 +2559,7 @@ hyperframes doctor
   ✓ Node.js          v22.x (linux x64)
   ✓ FFmpeg            7.x
   ✓ FFprobe           7.x
-  ✓ Chrome            (system or cached)
+  ✓ Chrome            cache: ~/.cache/hyperframes/chrome/…/chrome-headless-shell
   ✓ Docker            24.x
   ✓ Docker running    Running
 
@@ -2590,6 +2614,8 @@ By default it looks only in the current project (the one holding the current fol
 - video and audio copies older versions left in the project's history.
 
 `--global` also sweeps outside the project: the same leftovers and proxies in every project the Studio history knows, abandoned renders in the temp folder, work folders of `--debug` renders nothing has written to for six hours, the history of projects that no longer exist, and extracted video frames nobody has used for an hour. Each row in the report says whether it came from the project or the global sweep.
+
+When `render` stops on a volume with less than 1 GB free and the extracted-frame cache sits on that volume, the message gives the cache's size and path and points at `clean`.
 
 `snapshots/` folders and the saved snapshots and check reports under `.hyperframes/artifacts/` are listed as also reclaimable and removed only with `--snapshots`. Rendered outputs, source
 files, the browser download and models are never touched.
@@ -2716,12 +2742,13 @@ npx hyperframes docs [topic]
 ```
 
 Topics: `data-attributes`, `examples`, `rendering`, `gsap`, `troubleshooting`,
-`compositions`, `motion-blur`. Run it bare to list them.
+`compositions`, `motion-blur`. Run it bare to list them. An unknown topic
+prints the available topics to stderr and exits with code 2.
 
 ### `feedback`
 
 Send feedback about how it went. It rides the same usage telemetry, so it is
-anonymous until you sign in to HeyGen and linked to your account after that. An
+pseudonymous (a random id) until you sign in to HeyGen and linked to your account after that. An
 app that launches the CLI can also attach your email (below).
 
 ```bash
@@ -2794,12 +2821,12 @@ or invitee addresses. The local Studio's and `hyperframes share`'s Upgrade to Pr
 link a visit came from. A click records intent, not a successful permission change or purchase.
 They follow the same telemetry opt-outs.
 
-Nothing personally identifying is collected until you sign in. **Signed-in usage
+Until you sign in, usage is tied to a random install id, not a name or email. **Signed-in usage
 is not anonymous.** When you run `hyperframes auth login`, your usage is linked
 to your HeyGen account from then on: it is keyed on an id derived from your
 HeyGen username (the same id the HyperFrames web app and Desktop use), and your
 account email and username are stored with it. While you are signed in, every
-event carries that id and your username. Anonymous usage from before the first
+event carries that id and your username. Usage from before the first
 sign-in is merged in, unless an older CLI version had already linked the install
 to your email; that earlier history stays on its own profile. `media-use` links the same way when it finds a
 signed-in HeyGen account. Nothing else personal is added, and the opt-outs below
@@ -3003,7 +3030,7 @@ and `component` (import an editable component). Run it bare for usage. See
 
 `npx hyperframes events` lets an installed workflow skill emit a usage event
 (`--skill`, `--event`, `--outcome`). Like the rest of [`telemetry`](#telemetry),
-it is anonymous until you sign in. Nothing calls it by hand.
+it is pseudonymous until you sign in. Nothing calls it by hand.
 
 ## hyperframes auth
 
