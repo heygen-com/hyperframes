@@ -122,6 +122,11 @@ export interface CaptureOptions {
   fps: Fps;
   format?: "jpeg" | "png";
   transparent?: boolean;
+  /**
+   * Paint the page as the layered compositor sees it: html, body and the composition root
+   * cleared, over opaque black. An opaque capture then equals a layered composite of the frame.
+   */
+  layeredBackground?: boolean;
   hiddenElementIds?: string[];
   quality?: number;
   /**

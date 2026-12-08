@@ -75,7 +75,7 @@ import {
   type BrowserLease,
   type CaptureMode,
 } from "./browserManager.js";
-import { openPage } from "./openPage.js";
+import { openFilmPage } from "./openPage.js";
 import {
   boundedPageText,
   keptWithinBudget,
@@ -95,6 +95,7 @@ import {
   pageScreenshotCapture,
   sendCaptureScreenshot,
   initTransparentBackground,
+  initLayeredOpaqueBackground,
   capturesAlpha,
   shouldDefaultCaptureBeyondViewport,
 } from "./screenshotService.js";
@@ -1405,6 +1406,8 @@ async function initDrawElementOrTransparentBackground(
       }
       await finalizeDrawElementInit(session, page, logInitPhase, { transparent, forceDE });
     }
+  } else if (session.options.layeredBackground) {
+    await initLayeredOpaqueBackground(session.page);
   } else if (capturesAlpha(session.options)) {
     const hideElementIds = session.options.hiddenElementIds ?? [];
     await initTransparentBackground(session.page, {
@@ -1769,7 +1772,7 @@ async function constructCaptureSession(
   } = input;
   const { browser, captureMode } = browserLease;
 
-  const page = await openPage(browser);
+  const page = await openFilmPage(browser);
   onPageCreated(page);
   // Cap the existing session's inspection buffer; new sessions have separate buffers.
   const frame = page.mainFrame();
@@ -4651,7 +4654,7 @@ interface StaticVerificationDependencies {
  * are contained to this disposable page and cannot corrupt sequential capture.
  */
 export async function createStaticVerificationPage(session: CaptureSession): Promise<Page> {
-  const page = await openPage(session.browser);
+  const page = await openFilmPage(session.browser);
   const pageNavigationTimeout =
     session.config?.pageNavigationTimeout ?? DEFAULT_CONFIG.pageNavigationTimeout;
   const pageReadyTimeout = session.config?.playerReadyTimeout ?? DEFAULT_CONFIG.playerReadyTimeout;
@@ -4698,7 +4701,8 @@ export async function createStaticVerificationPage(session: CaptureSession): Pro
       waitForFonts(page, pageReadyTimeout),
       waitForOptionalTailwindReady(page, pageReadyTimeout),
     ]);
-    if (capturesAlpha(session.options)) await initTransparentBackground(page);
+    if (session.options.layeredBackground) await initLayeredOpaqueBackground(page);
+    else if (capturesAlpha(session.options)) await initTransparentBackground(page);
     return page;
   } catch (error) {
     await page.close().catch(() => {});

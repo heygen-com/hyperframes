@@ -17,7 +17,8 @@ import {
   type PreviewProxyBox,
   type PreviewSourceFacts,
 } from "@hyperframes/core";
-import { probeMediaMetadata, type FfprobeRunner } from "./mediaMetadata.js";
+import { alphaDecoderFor, videoHasAlpha } from "@hyperframes/parsers/media-alpha";
+import { probeDecodedAlphaPlane, probeMediaMetadata, type FfprobeRunner } from "./mediaMetadata.js";
 
 /**
  * One reusable answer to "what codec is this asset, and is it browser-hostile?",
@@ -256,9 +257,28 @@ async function probeCodecFacts(
   if (metadata.kind !== "video") return null;
   const codecName = metadata.color.codecName;
   if (!codecName) return null;
-  const hasAlpha = metadata.hasAlpha === true;
+  const decoder = alphaDecoderFor(codecName);
+  const decodedPlane = decoder
+    ? await probeDecodedAlphaPlane(filePath, decoder, runner)
+    : undefined;
+  const hasAlpha = videoHasAlpha(codecName, metadata.hasAlpha === true, decodedPlane);
   const toneMaps = !hasAlpha && (await toneMapsHdr(metadata.color.hdrTransfer));
-  return codecFactsFor(codecName, hasAlpha, metadata.source, toneMaps, metadata.color.pixelFormat);
+  const source = metadata.source && withSoundAndSize(metadata.source, metadata.hasAudio, filePath);
+  return codecFactsFor(codecName, hasAlpha, source, toneMaps, metadata.color.pixelFormat);
+}
+
+/** The facts with whether the file has sound and its size on disk: what the preview's trouble counts read. */
+function withSoundAndSize(
+  source: PreviewSourceFacts,
+  hasAudio: boolean | undefined,
+  filePath: string,
+): PreviewSourceFacts {
+  const bytes = statSync(filePath, { throwIfNoEntry: false })?.size;
+  return {
+    ...source,
+    ...(hasAudio !== undefined && { hasAudio }),
+    ...(bytes !== undefined && { bytes }),
+  };
 }
 
 let warnedNoHdrFilters = false;

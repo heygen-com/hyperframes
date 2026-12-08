@@ -294,7 +294,7 @@ jobs:
   release-checks:
     name: Release checks
     needs: changes
-    # The queue also runs this on a release, so a commit merged after the notes were drafted fails here.
+    # The queue runs it too, on what the release owns; commits merged after the cut join the notes at publish.
     if: ${{ (github.event_name == 'merge_group' && needs.changes.outputs.release_diff == 'true') || needs.changes.outputs.release_only == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 4
@@ -302,7 +302,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-      - run: node scripts/ci/release-only-diff.mjs --verify
+      - run: node scripts/ci/release-only-diff.mjs --verify ${{ github.event_name == 'merge_group' && '--queue' || '' }}
 
   gcp-beginframe-contract:
     name: GCP BeginFrame image contract
@@ -789,6 +789,9 @@ jobs:
           chrome: "true"
           engine: "true"
           headless-shell: "true"
+      # A producer file reruns in its own lane, which starts the engine's pinned shell (flake-gate.mjs inProducerLane).
+      - if: steps.plan.outputs.any == 'true'
+        run: bash scripts/ci/install-pinned-headless-shell.sh
       - if: steps.plan.outputs.any == 'true'
         env:
           HYPERFRAMES_BROWSER_PATH: ${{ steps.workspace.outputs.chrome-path }}

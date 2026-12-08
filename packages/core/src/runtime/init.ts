@@ -39,6 +39,7 @@ import {
   readPreviewFrameShape,
   watchMediaFetches,
 } from "./playbackHealth";
+import { noteTroubleTick, watchMediaErrors } from "./previewTrouble";
 import { hasFrozenPicture } from "./frozenPicture";
 import { createPreviewSeek } from "./previewSeek";
 import { createPausedVideoFrames, releasePausedVideoFrame } from "./pausedVideoFrames";
@@ -138,6 +139,7 @@ import {
   standInCaptureStill,
   showStillWhenDue,
   decideFileTurn,
+  heldReason,
   playsItsFileUntilCopy,
   describeVideoSources,
   levelsWithLighterCopies,
@@ -2686,7 +2688,11 @@ export function initSandboxRuntimeModular(): void {
   const volumeKeyframeCache = new WeakMap<HTMLMediaElement, VolumeKeyframe[]>();
   const passMovers = (): (() => VolumeMovers) => {
     let movers: VolumeMovers | undefined;
-    return () => (movers ??= volumeMoversOf(state.capturedTimeline ?? {}));
+    return () =>
+      (movers ??= volumeMoversOf(
+        state.capturedTimeline ?? {},
+        document.querySelectorAll<HTMLMediaElement>("audio, video"),
+      ));
   };
 
   const scheduleMetadataDurationHydration = () => {
@@ -4002,6 +4008,7 @@ export function initSandboxRuntimeModular(): void {
   });
   runtimeCleanupCallbacks.push(watchAudioLoadErrors(document));
   runtimeCleanupCallbacks.push(watchMediaFetches(document));
+  runtimeCleanupCallbacks.push(watchMediaErrors(document));
 
   let lastVisibilityPassSeconds: number | null = null;
   const syncMediaForCurrentState = (timingRevision?: number, onlyReloaded?: HTMLMediaElement) => {
@@ -6589,6 +6596,15 @@ export function initSandboxRuntimeModular(): void {
           audio: audioEl ? { el: audioEl, time: audioEl.currentTime } : null,
           readMotionBlur: readMotionBlurSummary,
         });
+        noteTroubleTick({
+          nowMs,
+          filmTime: t,
+          playing: playing || bufferingFor.length > 0,
+          clips: mediaClipsInWindow,
+          waitingOn: bufferingFor[0],
+          heldReason,
+          soundElsewhere: (el) => webAudio.ownsElement(el) || claimedByParent(el),
+        });
       }
       // During a paused Studio manual-edit drag, the draft writer owns the
       // gestured element's transform (e.g. gsap.set for x/y). Re-seeking the
@@ -6885,7 +6901,7 @@ export function initSandboxRuntimeModular(): void {
   // a not-yet-initialized helper (the 'before initialization' TDZ this fixes).
   const scrubAudio = createScrubAudio({ lease: leasePausedMedia, release: releasePausedMedia });
   registerRuntimeCleanup(scrubAudio.stop);
-  setProxyPlayingReader(() => clock.isPlaying());
+  setProxyPlayingReader(playingOrHeldForData);
   registerRuntimeCleanup(() => setProxyPlayingReader(() => false));
   state.controlBridgeHandler = installRuntimeControlBridge({
     onPlay: (playSeq) => {

@@ -26,15 +26,20 @@ export type HdrPerfTimingKey =
   | "domScreenshotMs"
   | "domMaskRemoveMs"
   | "domPngDecodeMs"
-  | "domBlitMs";
+  | "domBlitMs"
+  | "precapturedDrawMs"
+  | "alphaBlendMs"
+  | "alphaEncodeMs";
 
 export interface HdrPerfCollector {
   frames: number;
   normalFrames: number;
   transitionFrames: number;
   domLayerCaptures: number;
+  precapturedFrames: number;
   hdrVideoLayerBlits: number;
   hdrImageLayerBlits: number;
+  alphaClampedChannels: number;
   timings: Record<HdrPerfTimingKey, number>;
 }
 
@@ -43,8 +48,10 @@ export interface HdrPerfSummary {
   normalFrames: number;
   transitionFrames: number;
   domLayerCaptures: number;
+  precapturedFrames: number;
   hdrVideoLayerBlits: number;
   hdrImageLayerBlits: number;
+  alphaClampedChannels: number;
   timings: Record<string, number>;
   avgMs: Record<string, number>;
 }
@@ -55,8 +62,10 @@ export function createHdrPerfCollector(): HdrPerfCollector {
     normalFrames: 0,
     transitionFrames: 0,
     domLayerCaptures: 0,
+    precapturedFrames: 0,
     hdrVideoLayerBlits: 0,
     hdrImageLayerBlits: 0,
+    alphaClampedChannels: 0,
     timings: {
       frameSeekMs: 0,
       frameInjectMs: 0,
@@ -77,6 +86,9 @@ export function createHdrPerfCollector(): HdrPerfCollector {
       domMaskRemoveMs: 0,
       domPngDecodeMs: 0,
       domBlitMs: 0,
+      precapturedDrawMs: 0,
+      alphaBlendMs: 0,
+      alphaEncodeMs: 0,
     },
   };
 }
@@ -126,6 +138,7 @@ export function finalizeHdrPerf(perf: HdrPerfCollector): HdrPerfSummary {
     "stackingQueryMs",
     "canvasClearMs",
     "encoderWriteMs",
+    "alphaEncodeMs",
   ];
   for (const key of perFrameKeys) avgMs[key] = averageTiming(perf.timings[key], perf.frames);
   avgMs.normalCompositeMs = averageTiming(perf.timings.normalCompositeMs, perf.normalFrames);
@@ -133,6 +146,7 @@ export function finalizeHdrPerf(perf: HdrPerfCollector): HdrPerfSummary {
     perf.timings.transitionCompositeMs,
     perf.transitionFrames,
   );
+  avgMs.alphaBlendMs = averageTiming(perf.timings.alphaBlendMs, perf.transitionFrames);
 
   const perDomLayerKeys: HdrPerfTimingKey[] = [
     "domLayerSeekMs",
@@ -156,6 +170,8 @@ export function finalizeHdrPerf(perf: HdrPerfCollector): HdrPerfSummary {
     avgMs[key] = averageTiming(perf.timings[key], perf.hdrVideoLayerBlits);
   }
 
+  avgMs.precapturedDrawMs = averageTiming(perf.timings.precapturedDrawMs, perf.precapturedFrames);
+
   const perHdrImageKeys: HdrPerfTimingKey[] = ["hdrImageTransferMs", "hdrImageBlitMs"];
   for (const key of perHdrImageKeys) {
     avgMs[key] = averageTiming(perf.timings[key], perf.hdrImageLayerBlits);
@@ -166,8 +182,10 @@ export function finalizeHdrPerf(perf: HdrPerfCollector): HdrPerfSummary {
     normalFrames: perf.normalFrames,
     transitionFrames: perf.transitionFrames,
     domLayerCaptures: perf.domLayerCaptures,
+    precapturedFrames: perf.precapturedFrames,
     hdrVideoLayerBlits: perf.hdrVideoLayerBlits,
     hdrImageLayerBlits: perf.hdrImageLayerBlits,
+    alphaClampedChannels: perf.alphaClampedChannels,
     timings: { ...perf.timings },
     avgMs,
   };

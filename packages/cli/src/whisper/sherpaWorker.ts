@@ -3,6 +3,7 @@ import "../utils/windowsExeSearch.js";
 import { createRequire } from "node:module";
 import {
   droppedSpeechGaps,
+  raiseQuietAudio,
   silenceCuts,
   spliceGap,
   SHERPA_ERROR_PREFIX,
@@ -52,6 +53,7 @@ try {
   const sherpa = createRequire(import.meta.url)(runtimePath) as SherpaOnnx;
   const recognizer = new sherpa.OfflineRecognizer(config);
   const wave = readWav(wavPath);
+  raiseQuietAudio(wave.samples);
   const cuts = silenceCuts(wave.samples, wave.sampleRate);
   const windows: SherpaWindow[] = [];
   for (let k = 0; k + 1 < cuts.length; k++) {

@@ -141,6 +141,7 @@ export interface EncodeStageInput {
    * chunk's frame count for `renderChunk`, `hlsSegmentSeconds × fps` for HLS.
    */
   gopSize?: number;
+  sceneCutKeyframes?: boolean;
 }
 
 export type VideoEncodeInput = Omit<EncodeStageInput, "hasAudio" | "audioOutputPath">;
@@ -296,6 +297,7 @@ function videoEncoderOptions(input: VideoEncodeInput, engineCfg: Pick<EngineConf
     // renders leave both undefined → preserves the existing open-GOP output.
     lockGopForChunkConcat: input.lockGopForChunkConcat === true,
     gopSize: input.gopSize,
+    sceneCutKeyframes: input.sceneCutKeyframes === true,
   };
 }
 
