@@ -95,6 +95,7 @@ export interface CaptureHdrStageInput {
   projectDir: string;
   compiledDir: string;
   framesDir: string;
+  precapturedFramesDir?: string;
   videoOnlyPath: string;
 
   width: number;
@@ -151,6 +152,7 @@ export async function runCaptureHdrStage(
     projectDir,
     compiledDir,
     framesDir,
+    precapturedFramesDir,
     videoOnlyPath,
     width,
     height,
@@ -355,6 +357,7 @@ export async function runCaptureHdrStage(
       );
       const hdrCompositeCtx: HdrCompositeContext = {
         log,
+        precapturedFramesDir,
         domSession,
         beforeCaptureHook: domSession.onBeforeCapture,
         width,
