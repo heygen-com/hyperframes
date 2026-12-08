@@ -243,6 +243,81 @@ describe("useFileManager project ownership", () => {
   });
 });
 
+describe("useFileManager file selection", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function mountSelectionProbe(showToast = vi.fn()) {
+    const captured: { manager: ReturnType<typeof useFileManager> | null } = { manager: null };
+    function Probe() {
+      captured.manager = useTestFileManager("project-a", showToast);
+      return null;
+    }
+    return { captured, Probe, showToast };
+  }
+
+  it("shows the file clicked last when an earlier response lands after it", async () => {
+    let resolveA: ((value: Response) => void) | undefined;
+    const slowA = new Promise<Response>((resolve) => {
+      resolveA = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        url.endsWith("/files/a.css")
+          ? slowA
+          : Promise.resolve({
+              ok: true,
+              json: async () => ({ content: "B_CONTENT", version: "b-v1" }),
+            } as Response),
+      ),
+    );
+    const { captured, Probe } = mountSelectionProbe();
+    const root = createRoot(document.createElement("div"));
+    await act(async () => root.render(<Probe />));
+
+    await act(async () => captured.manager?.handleFileSelect("a.css"));
+    await act(async () => captured.manager?.handleFileSelect("b.css"));
+    await act(async () =>
+      resolveA?.({
+        ok: true,
+        json: async () => ({ content: "A_CONTENT", version: "a-v1" }),
+      } as Response),
+    );
+
+    expect(captured.manager?.editingFile).toEqual({ path: "b.css", content: "B_CONTENT" });
+    await act(async () => root.unmount());
+  });
+
+  it("does not toast a failed load that a later click replaced", async () => {
+    let rejectA: ((reason: Error) => void) | undefined;
+    const slowA = new Promise<Response>((_resolve, reject) => {
+      rejectA = reject;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        url.endsWith("/files/a.css")
+          ? slowA
+          : Promise.resolve({
+              ok: true,
+              json: async () => ({ content: "B_CONTENT", version: "b-v1" }),
+            } as Response),
+      ),
+    );
+    const { captured, Probe, showToast } = mountSelectionProbe();
+    const root = createRoot(document.createElement("div"));
+    await act(async () => root.render(<Probe />));
+
+    await act(async () => captured.manager?.handleFileSelect("a.css"));
+    await act(async () => captured.manager?.handleFileSelect("b.css"));
+    await act(async () => rejectA?.(new Error("Failed to load a.css")));
+
+    expect(showToast).not.toHaveBeenCalled();
+    expect(captured.manager?.editingFile).toEqual({ path: "b.css", content: "B_CONTENT" });
+    await act(async () => root.unmount());
+  });
+});
+
 describe("useFileManager uploads", () => {
   afterEach(() => vi.unstubAllGlobals());
 
