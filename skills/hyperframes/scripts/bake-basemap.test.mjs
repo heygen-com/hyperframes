@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -84,6 +85,54 @@ test("puppeteer-core in the person's home folder is the one a project-scoped ski
   stubPackage(join(home, "node_modules"), marker, "home");
   run();
   assert.deepEqual(loaded(), ["home"]);
+});
+
+test("puppeteer-core in a node_modules above the home folder is never loaded", (t) => {
+  const { base, marker, run, loaded } = setup(t, ".agents/skills");
+  // base is the home folder's parent: the stand-in for a shared folder such as the drive root.
+  stubPackage(join(base, "node_modules"), marker, "above home");
+  const result = run();
+  assert.deepEqual(loaded(), []);
+  if (globalCopy) return;
+  assert.equal(result.status, 1, result.stderr);
+});
+
+test("NODE_PATH is not read when looking for puppeteer-core", (t) => {
+  const { base, marker, run, loaded } = setup(t, ".agents/skills");
+  const shared = join(base, "shared");
+  stubPackage(shared, marker, "NODE_PATH");
+  const result = run({ NODE_PATH: shared });
+  assert.deepEqual(loaded(), []);
+  if (globalCopy) return;
+  assert.equal(result.status, 1, result.stderr);
+});
+
+test(
+  "puppeteer-core in a folder every account can write is refused",
+  { skip: process.platform === "win32" && "Windows reports no POSIX owner or mode" },
+  (t) => {
+    const { home, marker, run, loaded } = setup(t, ".agents/skills");
+    const folder = join(home, "node_modules");
+    stubPackage(folder, marker, "home");
+    chmodSync(folder, 0o777);
+    const result = run();
+    assert.deepEqual(loaded(), []);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /every account can write it/);
+  },
+);
+
+test("a package whose entry file lies outside its folder is refused", (t) => {
+  const { base, home, marker, run, loaded } = setup(t, ".agents/skills");
+  const dir = stubPackage(join(home, "node_modules"), marker, "home");
+  stubPackage(base, marker, "outside");
+  writeFileSync(
+    join(dir, "package.json"),
+    JSON.stringify({ name: "puppeteer-core", main: "../../../puppeteer-core/index.js" }),
+  );
+  const result = run();
+  assert.deepEqual(loaded(), []);
+  assert.match(result.stderr, /outside the folder it was found in/);
 });
 
 test("HYPERFRAMES_PUPPETEER_CORE loads the folder it names, and must be absolute", (t) => {
