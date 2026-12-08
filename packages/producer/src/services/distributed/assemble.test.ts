@@ -333,16 +333,38 @@ function diskKb(path: string): number {
 }
 
 describe("assertChunksShareCaptureMode", () => {
-  it("passes chunks that share a mode, ignoring chunks that reported none", () => {
-    expect(() =>
-      assertChunksShareCaptureMode(["beginframe", null, undefined, "beginframe"]),
-    ).not.toThrow();
+  it("passes one supported mode per chunk, all the same", () => {
+    expect(() => assertChunksShareCaptureMode(["drawelement", "drawelement"], 2)).not.toThrow();
+  });
+
+  it("checks nothing when no modes are given", () => {
+    expect(() => assertChunksShareCaptureMode(undefined, 2)).not.toThrow();
   });
 
   it("refuses chunks captured in different modes", () => {
-    expect(() => assertChunksShareCaptureMode(["beginframe", "screenshot"])).toThrow(
+    expect(() => assertChunksShareCaptureMode(["beginframe", "screenshot"], 2)).toThrow(
       MixedCaptureModesError,
     );
+  });
+
+  it.each([
+    ["a chunk that reported no mode", ["beginframe", null], 2, /chunk 1 reported none/],
+    ["fewer modes than chunks", ["beginframe"], 2, /1 mode\(s\) for 2 chunks/],
+    ["more modes than chunks", ["beginframe", "beginframe"], 1, /2 mode\(s\) for 1 chunks/],
+    ["a mode no worker captures in", ["bogus", "bogus"], 2, /chunk 0 reported bogus/],
+  ] as const)("refuses %s once modes are given", (_label, modes, count, message) => {
+    expect(() => assertChunksShareCaptureMode(modes, count)).toThrow(message);
+    expect(() => assertChunksShareCaptureMode(modes, count)).toThrow(MixedCaptureModesError);
+  });
+
+  it("keeps the old check for workers that predate the mode, when the caller opts out", () => {
+    const modes = ["beginframe", null, undefined, "beginframe"];
+    expect(() => assertChunksShareCaptureMode(modes, 4, { allowUnreported: true })).not.toThrow();
+    expect(() =>
+      assertChunksShareCaptureMode(["beginframe", null, "screenshot"], 3, {
+        allowUnreported: true,
+      }),
+    ).toThrow(MixedCaptureModesError);
   });
 });
 
@@ -382,6 +404,20 @@ describe("assemble()", () => {
         },
       ),
     ).rejects.toThrow("render cancelled");
+  });
+
+  it("refuses a mode list shorter than its chunks before it reads anything", async () => {
+    await expect(
+      assemble(
+        join(runRoot, "no-plan-here"),
+        ["a.mp4", "b.mp4"],
+        null,
+        join(runRoot, "never.mp4"),
+        {
+          chunkCaptureModes: ["beginframe"],
+        },
+      ),
+    ).rejects.toThrow(/1 mode\(s\) for 2 chunks/);
   });
 
   it("refuses chunks captured in different modes before it reads anything", async () => {

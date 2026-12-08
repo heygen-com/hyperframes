@@ -1429,6 +1429,9 @@ describe("handler dispatch", () => {
       await assemble(chunks, audioUri);
       expect(assembleMock).toHaveBeenCalledTimes(1);
       expect(audio).toBe("AAC-FROM-AUDIO-TASK");
+      expect(assembleMock.mock.calls[0]![4]).toMatchObject({
+        chunkCaptureModes: ["beginframe", "beginframe"],
+      });
     },
   );
 

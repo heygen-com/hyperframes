@@ -107,8 +107,11 @@ export function capturedBeyondViewport(
 
 /** Sessions of one output launched in different modes: one BeginFrame check failed and that session fell back alone. */
 export class MixedCaptureModesError extends Error {
-  constructor(readonly modes: readonly string[]) {
-    super(`capture sessions reported inconsistent modes: ${modes.join(",")}`);
+  constructor(
+    readonly modes: readonly string[],
+    message = `capture sessions reported inconsistent modes: ${modes.join(",")}`,
+  ) {
+    super(message);
     this.name = "MixedCaptureModesError";
   }
 }

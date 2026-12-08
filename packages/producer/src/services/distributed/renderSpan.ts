@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type { ChunkSliceJson } from "../render/stages/freezePlan.js";
+import { assertChunksShareCaptureMode } from "./assemble.js";
 import { writeStitchedMp4 } from "./mp4Stitch.js";
 import { plan, type DistributedRenderConfig } from "./plan.js";
 import { renderChunk } from "./renderChunk.js";
@@ -96,6 +97,7 @@ export async function renderSpan(
       readFileSync(join(planDir, "meta", "chunks.json"), "utf-8"),
     ) as ChunkSliceJson[];
     const parts: string[] = [];
+    const partModes: string[] = [];
     for (const slice of slices) {
       const range = {
         startFrame: Math.max(slice.startFrame, startFrame),
@@ -104,10 +106,12 @@ export async function renderSpan(
       if (range.endFrame <= range.startFrame) continue;
       throwIfAborted(config.abortSignal);
       const part = join(partsDir, `part-${String(parts.length).padStart(4, "0")}.mp4`);
-      await renderChunk(planDir, slice.index, part, { frameRange: range });
+      const { captureMode } = await renderChunk(planDir, slice.index, part, { frameRange: range });
       parts.push(part);
+      partModes.push(captureMode);
     }
     throwIfAborted(config.abortSignal);
+    assertChunksShareCaptureMode(partModes, parts.length);
     await writeStitchedMp4(parts, outputPath, undefined, config.abortSignal).catch((error) => {
       throwIfAborted(config.abortSignal);
       throw error;
