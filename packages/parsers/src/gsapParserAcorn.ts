@@ -1953,7 +1953,7 @@ export interface ParsedGsapAcornForWrite {
     id: string;
     call: TweenCallInfo;
     animation: GsapAnimation;
-    /** Read ids of the tweens this one call makes when it runs more than once; no edit reaches it by id. */
+    /** Read ids of the tweens this call makes when it runs more than once; list these, never `id`, which is private. */
     sharedIds?: string[];
   }>;
 }
@@ -2005,6 +2005,14 @@ export function parseGsapScriptAcornForWrite(script: string): ParsedGsapAcornFor
   }
 }
 
+/** The located tween an edit by `animationId` targets; a call shared by several tweens is never one. */
+export function locateTween(
+  parsed: ParsedGsapAcornForWrite | null | undefined,
+  animationId: string,
+): ParsedGsapAcornForWrite["located"][number] | undefined {
+  return parsed?.located.find((l) => l.id === animationId && !l.sharedIds);
+}
+
 /** The ids the read parse gives the tweens each source call makes. */
 const readIdsMemo = new Map<string, ReadonlyMap<number | undefined, readonly string[]>>();
 
@@ -2054,9 +2062,10 @@ function locateWithReadIds(
   if (readIds.length === 1)
     return { id: readIds[0]!, call, animation: { ...animation, id: readIds[0]! } };
   // NUL starts no selector, so a listed id never reaches a call the editor doesn't list as one tween.
-  const unlisted = listed.has(animation.id) ? `\u0000${animation.id}` : animation.id;
-  if (readIds.length > 1) return { id: unlisted, call, animation, sharedIds: [...readIds] };
-  return { id: unlisted, call, animation };
+  const id = listed.has(animation.id) ? `\u0000${animation.id}` : animation.id;
+  return readIds.length > 1
+    ? { id, call, animation, sharedIds: [...readIds] }
+    : { id, call, animation };
 }
 
 // ── Public API ────────────────────────────────────────────────────────────────

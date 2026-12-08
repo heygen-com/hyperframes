@@ -113,6 +113,16 @@ describe("tween ids for tweens a helper builds", () => {
     ]);
   });
 
+  it("edits and unrolls nothing through a shared call's own write id", () => {
+    const script = `${tl}function show(p) {\n  tl.to("#a", { x: 100, duration: 1 }, p);\n}\nshow(1);\nshow(2);`;
+    const own = parseGsapScriptAcornForWrite(script)!.located[0]!.id;
+    const elements = [{ selector: "#a", keyframes: [{ percentage: 100, properties: { x: 100 } }] }];
+    for (const id of ["#a-to-__raw:p-position", own]) {
+      expect(updateAnimationInScript(script, id, { duration: 7 })).toBe(script);
+      expect(unrollDynamicAnimations(script, id, elements)).toBe(script);
+    }
+  });
+
   it("gives every tween outside a helper the id the read parse gives it", () => {
     const script = `${tl}tl.to("#a", { x: 100 }, 0);\ntl.from("#b", { opacity: 0, stagger: 0.1 }, "+=0.5");\ntl.set("#c", { y: 4 }, 1);`;
     const read = parseGsapScriptAcorn(script).animations.map((a) => a.id);

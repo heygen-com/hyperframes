@@ -66,6 +66,7 @@ import { EDIT_BASE_X_ATTR, EDIT_BASE_Y_ATTR } from "@hyperframes/core/runtime/po
 import { readClipTiming, writeClipTiming } from "@hyperframes/core/composition-contract";
 import {
   extractGsapLabels,
+  locateTween,
   parseGsapScriptAcornForWrite,
 } from "@hyperframes/core/gsap-parser-acorn";
 import type { GsapAnimation } from "@hyperframes/core/gsap-parser";
@@ -1358,7 +1359,11 @@ const scriptOfSelector = (parsed: ParsedDocument, selector: string) =>
 
 const scriptHolding = (parsed: ParsedDocument, animationId: string) =>
   gsapScriptWhere(parsed.document, (script) =>
-    Boolean(parseGsapScriptAcornForWrite(script)?.located.some((l) => l.id === animationId)),
+    Boolean(
+      parseGsapScriptAcornForWrite(script)?.located.some(
+        (l) => l.id === animationId || l.sharedIds?.includes(animationId),
+      ),
+    ),
   );
 
 const scriptHoldingLabel = (parsed: ParsedDocument, name: string) =>
@@ -1641,7 +1646,7 @@ function resolveKeyframe(parsed: ParsedDocument, animationId: string, keyframeIn
   const script = slot.text;
   if (!script) return null;
   const parsedForWrite = parseGsapScriptAcornForWrite(script);
-  const located = parsedForWrite?.located.find((l) => l.id === animationId);
+  const located = locateTween(parsedForWrite, animationId);
   const kfs = located?.animation.keyframes?.keyframes;
   const kf = kfs?.[keyframeIndex];
   if (!kfs || !kf || keyframeIndex < 0) return null;
@@ -1720,7 +1725,7 @@ function handleRemoveGsapKeyframeByPercentage(
   const script = slot.text;
   if (!script) return EMPTY;
   const parsedForWrite = parseGsapScriptAcornForWrite(script);
-  const located = parsedForWrite?.located.find((l) => l.id === animationId);
+  const located = locateTween(parsedForWrite, animationId);
   const kfs = located?.animation.keyframes?.keyframes;
   if (!kfs) return EMPTY;
   // No-op on ambiguity: duplicate-percentage keyframes can't be disambiguated.
@@ -1775,7 +1780,7 @@ function gsapScriptMissing(slot: GsapScriptSlot): CanResult | null {
 function locateGsapAnimation(parsed: ParsedDocument, animationId: string) {
   const script = scriptHolding(parsed, animationId).text;
   if (!script) return undefined;
-  return parseGsapScriptAcornForWrite(script)?.located.find((l) => l.id === animationId);
+  return locateTween(parseGsapScriptAcornForWrite(script), animationId);
 }
 
 /**
@@ -1793,12 +1798,14 @@ function gsapAnimationMissing(
   const written = parseGsapScriptAcornForWrite(slot.text);
   if (forUnroll && written && unrollTarget(written, animationId)) return null;
   const located = written?.located ?? [];
-  if (located.some((l) => l.sharedIds?.includes(animationId)))
+  if (
+    located.some((l) => l.sharedIds && (l.id === animationId || l.sharedIds.includes(animationId)))
+  )
     return canErr(
       "E_TARGET_SHARED",
-      `Animation "${animationId}" is made by code used more than once; edit it in the script.`,
+      `Animation "${animationId}" is made by code that runs more than once (a helper or a loop); edit it in the script.`,
     );
-  return located.some((l) => l.id === animationId)
+  return locateTween(written, animationId)
     ? null
     : canErr(
         "E_TARGET_NOT_FOUND",

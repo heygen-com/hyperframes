@@ -126,7 +126,9 @@ window.__timelines["t"] = tl;`;
     expect(r.ok).toBe(false);
     if (!r.ok) {
       expect(r.code).toBe("E_TARGET_SHARED");
-      expect(r.message).toContain("made by code used more than once; edit it in the script");
+      expect(r.message).toContain(
+        "made by code that runs more than once (a helper or a loop); edit it in the script",
+      );
     }
   });
 
