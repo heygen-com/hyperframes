@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/core",
-  "version": "0.10.18",
+  "version": "0.10.22",
   "description": "",
   "repository": {
     "type": "git",
@@ -373,6 +373,12 @@
       "node": "./dist/mediaLink.js",
       "import": "./src/mediaLink.ts",
       "types": "./src/mediaLink.ts"
+    },
+    "./clip-split": {
+      "bun": "./src/clipSplit.ts",
+      "node": "./dist/clipSplit.js",
+      "import": "./src/clipSplit.ts",
+      "types": "./src/clipSplit.ts"
     },
     "./audio-groups": {
       "bun": "./src/audioGroups.ts",
@@ -1066,6 +1072,11 @@
         "import": "./dist/mediaLink.js",
         "types": "./dist/mediaLink.d.ts",
         "default": "./dist/mediaLink.js"
+      },
+      "./clip-split": {
+        "import": "./dist/clipSplit.js",
+        "types": "./dist/clipSplit.d.ts",
+        "default": "./dist/clipSplit.js"
       },
       "./audio-groups": {
         "import": "./dist/audioGroups.js",

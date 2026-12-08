@@ -1,4 +1,3 @@
-// fallow-ignore-file code-duplication
 import { describe, it, expect, vi, afterEach, onTestFinished } from "vitest";
 import { mediaElementTime } from "./mediaClock";
 import {
@@ -92,6 +91,12 @@ describe("readElementPlaybackStart fallback", () => {
     el.setAttribute("data-media-start", media);
     expect(readElementPlaybackStart(el)).toBe(expected);
   });
+});
+
+// Seeks and starts in any test feed module-wide state the next test reads, in whatever order tests run.
+afterEach(() => {
+  resetSeekDispatchState();
+  resetVideoStartLatency();
 });
 
 describe("refreshRuntimeMediaCache", () => {
@@ -791,8 +796,6 @@ describe("syncRuntimeMedia", () => {
   });
 
   describe("video seek completion", () => {
-    afterEach(() => resetSeekDispatchState());
-
     function seekColdVideo(): RuntimeMediaClip {
       const clip = createMockClip({ start: 7.1, end: 18.24 });
       Object.defineProperty(clip.el, "seeking", { value: true, configurable: true });
@@ -2501,8 +2504,6 @@ describe("syncRuntimeMedia", () => {
     });
 
     describe("start latency", () => {
-      afterEach(() => resetVideoStartLatency());
-
       // Plays `clip` at `playAt`, then has its element `lag` s behind the playhead at `sampleAt`.
       const startWithLag = (
         clip: RuntimeMediaClip,

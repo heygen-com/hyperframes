@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/producer",
-  "version": "0.10.18",
+  "version": "0.10.22",
   "description": "HTML-to-video rendering engine using Chrome's BeginFrame API",
   "repository": {
     "type": "git",
@@ -19,7 +19,11 @@
       "import": "./src/index.ts",
       "types": "./src/index.ts"
     },
-    "./server": "./src/server.ts",
+    "./server": {
+      "bun": "./src/server.ts",
+      "import": "./src/server.ts",
+      "types": "./src/server.ts"
+    },
     "./distributed": {
       "bun": "./src/distributed.ts",
       "import": "./src/distributed.ts",
@@ -34,7 +38,11 @@
         "types": "./dist/index.d.ts",
         "default": "./dist/index.js"
       },
-      "./server": "./dist/public-server.js",
+      "./server": {
+        "import": "./dist/public-server.js",
+        "types": "./dist/server.d.ts",
+        "default": "./dist/public-server.js"
+      },
       "./distributed": {
         "import": "./dist/distributed.js",
         "types": "./dist/distributed.d.ts",

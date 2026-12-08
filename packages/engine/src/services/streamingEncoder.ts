@@ -180,7 +180,7 @@ export interface StreamingEncoderOptions {
   /** A source video ffmpeg composites under the piped RGBA frames; see `buildVideoLayerInput`. */
   videoLayer?: VideoLayerInput;
   /** When set, use rawvideo input instead of image2pipe. For HDR PQ-encoded frames. */
-  rawInputFormat?: "rgb48le";
+  rawInputFormat?: "rgb48le" | "rgba64le";
   /**
    * Force an IDR keyframe every `gopSize` frames. Set by the HLS format so
    * `-f hls -c copy` can cut segments on exact time boundaries — the segmenter
@@ -321,6 +321,9 @@ export function buildStreamingArgs(
   // Otherwise, Chrome captures sRGB — tag as bt709.
   const hdrFrames = (codec === "h264" || codec === "h265") && options.rawInputFormat;
   args.push(...streamColourTagArgs(hdrFrames ? options.hdr : undefined));
+  if (hdrFrames && options.lockGopForChunkConcat) {
+    args.push("-sar", "1", "-chroma_sample_location", "center");
+  }
 
   if (codec === "h264" || codec === "h265") {
     if (shouldUseGpu) {

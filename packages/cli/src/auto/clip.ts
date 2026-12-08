@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
   copyFile,
+  lstat,
   mkdir,
   readdir,
   readFile,
@@ -22,7 +23,7 @@ import {
 import { isObject, listOf, objectOf, round } from "./json.js";
 import { lightGrid } from "./fit.js";
 import { loadTranscript } from "../whisper/normalize.js";
-import { copyOver, freshFolder, isOwnFile, makeFile } from "./output.js";
+import { copyOver, folderIn, freshFolder, isOwnFile, makeFile } from "./output.js";
 import { Refused } from "./refused.js";
 import type { Word } from "./words.js";
 
@@ -56,6 +57,43 @@ export function clipReadArgs(bin: "ffmpeg" | "ffprobe", path: string): string[] 
   const tool = bin === "ffmpeg" ? findFFmpeg() : findFFprobe();
   if (!tool) return refuse(`${bin} is not installed: Auto needs it`);
   return mediaInputArgs(tool, path, { playlists: true });
+}
+
+const localOnly = (formats: string) => [
+  "-protocol_whitelist",
+  "file",
+  "-format_whitelist",
+  formats,
+];
+const PICTURE_READ = localOnly("image2,jpeg_pipe,png_pipe,webp_pipe,bmp_pipe");
+const WEBM_READ = localOnly("matroska");
+export const pictureInput = (file: string) => [...PICTURE_READ, "-i", file];
+export const webmInput = (file: string) => [...WEBM_READ, "-i", file];
+
+export const smallerPicture = (from: string, file: string, longest: number, quality: number) =>
+  makeFile(file, (fresh) =>
+    exec("ffmpeg", [
+      ...["-v", "error", "-y", ...pictureInput(from)],
+      ...["-vf", `scale=w='trunc(min(1,${longest}/max(iw,ih))*iw/2)*2':h=-2`],
+      ...["-frames:v", "1", "-q:v", String(quality), fresh],
+    ]),
+  );
+
+export async function keptCutout(file: string): Promise<boolean> {
+  const seen = await lstat(file).catch(() => null);
+  if (!seen?.isFile() || seen.nlink !== 1) return false;
+  const told = await exec("ffprobe", [
+    "-v",
+    "error",
+    ...WEBM_READ,
+    "-show_entries",
+    "format=format_name",
+    "-of",
+    "csv=p=0",
+    "--",
+    file,
+  ]).catch(() => null);
+  return /matroska|webm/.test(told?.stdout.toString() ?? "");
 }
 
 export interface Clip {
@@ -212,8 +250,8 @@ async function framed(key: string, file: string, make: () => Promise<void>): Pro
   const kept = join(frameCache, `${key}.jpg`);
   if (isOwnFile(kept)) return copyOver(kept, file);
   await make();
-  await mkdir(frameCache, { recursive: true });
-  await copyFile(file, kept);
+  folderIn(dirname(frameCache), frameCache);
+  await makeFile(kept, (fresh) => copyFile(file, fresh));
 }
 
 export async function readOnce<T>(parts: unknown[], make: () => Promise<T>): Promise<T> {
@@ -221,8 +259,8 @@ export async function readOnce<T>(parts: unknown[], make: () => Promise<T>): Pro
   const kept = join(frameCache, `${keyOf(parts)}.json`);
   if (isOwnFile(kept)) return JSON.parse(await readFile(kept, "utf8")) as T;
   const made = await make();
-  await mkdir(frameCache, { recursive: true });
-  await writeFile(kept, JSON.stringify(made));
+  folderIn(dirname(frameCache), frameCache);
+  await makeFile(kept, (fresh) => writeFile(fresh, JSON.stringify(made)));
   return made;
 }
 
@@ -253,7 +291,7 @@ async function tiledNow(files: string[], file: string, columns: number): Promise
   );
   await makeFile(file, (fresh) =>
     exec("ffmpeg", [
-      ...["-v", "error", "-y", ...files.flatMap((each) => ["-i", each])],
+      ...["-v", "error", "-y", ...files.flatMap(pictureInput)],
       ...(files.length > 1
         ? [
             "-filter_complex",
@@ -527,19 +565,21 @@ const SENT_SOFTWARE = [[], ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "
 let sentHardware = process.platform === "darwin";
 
 /** `start` to `end` of a cut-out whose first frame is at `fileStart`, at the clip's frame rate, as its own file. */
+const cutPartTo = (file: string, fileStart: number, start: number, end: number, into: string) =>
+  exec("ffmpeg", [
+    ...["-v", "error", "-y", "-c:v", "libvpx-vp9"],
+    ...["-ss", String(round(start - fileStart, 3)), ...webmInput(file)],
+    ...["-t", String(round(end - start, 3)), "-r", String(FPS), "-an", "-c:v", "libvpx-vp9"],
+    ...["-pix_fmt", "yuva420p", "-b:v", "0", "-crf", "30", "-deadline", "realtime", into],
+  ]);
+
 export const cutPart = (
   file: string,
   fileStart: number,
   start: number,
   end: number,
   into: string,
-) =>
-  exec("ffmpeg", [
-    ...["-v", "error", "-y", "-c:v", "libvpx-vp9"],
-    ...["-ss", String(round(start - fileStart, 3)), "-i", file],
-    ...["-t", String(round(end - start, 3)), "-r", String(FPS), "-an", "-c:v", "libvpx-vp9"],
-    ...["-pix_fmt", "yuva420p", "-b:v", "0", "-crf", "30", "-deadline", "realtime", into],
-  ]);
+) => makeFile(into, (fresh) => cutPartTo(file, fileStart, start, end, fresh));
 
 /** The template's stills of other people become this clip's own, at the same size. */
 export async function ownStills(folder: string, clip: Clip): Promise<void> {
@@ -557,6 +597,7 @@ export async function ownStills(folder: string, clip: Clip): Promise<void> {
         await exec("ffprobe", [
           "-v",
           "error",
+          ...PICTURE_READ,
           "-show_entries",
           "stream=width,height",
           "-of",

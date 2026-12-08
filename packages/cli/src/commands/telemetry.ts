@@ -113,7 +113,7 @@ export default defineCommand({
       console.log(`
 ${c.bold("hyperframes telemetry")} ${c.dim("<subcommand>")}
 
-Manage usage data collection (anonymous until you sign in to HeyGen).
+Manage usage data collection (pseudonymous until you sign in to HeyGen).
 
 ${c.bold("SUBCOMMANDS:")}
   ${c.accent("status")}    ${c.dim("Show current telemetry status")}

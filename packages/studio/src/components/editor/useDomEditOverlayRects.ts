@@ -1,9 +1,9 @@
 /**
  * RAF-driven hook that tracks overlay, hover, and group rects from the iframe DOM.
  * Runs a requestAnimationFrame loop and writes React state only when rects change.
- * A frame Studio cannot script is measured over its channel instead, one read at a time.
+ * A frame Studio cannot script is measured over its channel, one read per pick, asked as the pick is set.
  */
-import { useRef, useState, type RefObject } from "react";
+import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { hugRectForElement } from "./domEditOverlayCrop";
 import { type DomEditSelection, findElementForSelection } from "./domEditing";
@@ -63,6 +63,20 @@ function childRectsEqual(a: OverlayRect[], b: OverlayRect[]): boolean {
   return true;
 }
 
+interface ShownSet {
+  sel: DomEditSelection | null;
+  group: DomEditSelection[];
+  hover: DomEditSelection | null;
+}
+
+// By members, not array: a parent may pass a fresh array with the same picks on every render.
+const samePick = (a: ShownSet, b: ShownSet) =>
+  a.sel === b.sel &&
+  a.group.length === b.group.length &&
+  a.group.every((member, i) => member === b.group[i]);
+
+const sameShownSet = (a: ShownSet, b: ShownSet) => samePick(a, b) && a.hover === b.hover;
+
 interface UseDomEditOverlayRectsOptions {
   iframeRef: RefObject<HTMLIFrameElement | null>;
   overlayRef: RefObject<HTMLDivElement | null>;
@@ -107,7 +121,8 @@ export function useDomEditOverlayRects({
   const resolvedHoverElementRef = useRef<{ key: string; element: HTMLElement } | null>(null);
   const resolvedGroupElementRef = useRef<Map<string, HTMLElement>>(new Map());
   const childRectsRef = useRef<OverlayRect[]>([]);
-  const channelReadRef = useRef(false);
+  const channelReadRef = useRef<ShownSet | null>(null);
+  const channelAskedRef = useRef<ShownSet | null>(null);
 
   const setOverlayRect = (next: OverlayRect | null) => {
     if (rectsEqual(overlayRectRef.current, next)) return;
@@ -167,13 +182,19 @@ export function useDomEditOverlayRects({
     return covered ? null : hoverSel;
   };
 
-  /** The opaque frame's rects, one geometry read in flight at a time; a stale answer is dropped. */
-  const updateOverChannel = (iframe: HTMLIFrameElement, overlayEl: HTMLDivElement) => {
-    if (channelReadRef.current) return;
-    const sel = selectionRef.current;
-    const group = groupSelectionsRef.current;
+  const shownNow = (): ShownSet => {
+    const [sel, group] = [selectionRef.current, groupSelectionsRef.current];
+    return { sel, group, hover: hoverShown(sel, group) };
+  };
+
+  const updateOverChannel = (
+    iframe: HTMLIFrameElement,
+    overlayEl: HTMLDivElement,
+    asked: ShownSet,
+  ) => {
+    channelAskedRef.current = asked;
+    const { sel, group, hover } = asked;
     const members = distinctGroup(group);
-    const hover = hoverShown(sel, group);
     const targets = {
       selection: sel?.handle ?? null,
       group: members.map(({ selection }) => selection.handle ?? null),
@@ -186,13 +207,10 @@ export function useDomEditOverlayRects({
       setHoverRect(null);
       return;
     }
-    channelReadRef.current = true;
+    channelReadRef.current = asked;
     void measurePreviewOverlay(iframe, overlayEl, targets, "behind-drafts")
       .then((rects) => {
-        const current =
-          selectionRef.current === sel &&
-          groupSelectionsRef.current === group &&
-          hoverShown(sel, group) === hover;
+        const current = sameShownSet(shownNow(), asked);
         if (!rects || !current || rafPausedRef.current || iframeRef.current !== iframe) return;
         const [shown, shownGroup] = [overlayRectRef.current, groupOverlayItemsRef.current];
         const measured = keepingPageBefore(iframe, rects, sel, shown, members, shownGroup);
@@ -209,9 +227,25 @@ export function useDomEditOverlayRects({
           frameFactsChanged("geometry");
       })
       .finally(() => {
-        channelReadRef.current = false;
+        if (channelReadRef.current === asked) channelReadRef.current = null;
       });
   };
+
+  const overChannel = () => {
+    const [iframe, overlayEl] = [iframeRef.current, overlayRef.current];
+    if (rafPausedRef.current || !iframe || !overlayEl || iframe.contentDocument) return false;
+    if (!previewFrameOpaque(iframe)) return false;
+    // One read in flight per pick; one for a pick that is gone is not waited on.
+    const [asked, out] = [shownNow(), channelReadRef.current];
+    if (!out || !samePick(out, asked)) updateOverChannel(iframe, overlayEl, asked);
+    return true;
+  };
+
+  // A pick set in this commit asks for its boxes now, ahead of the reads this commit's effects send.
+  useLayoutEffect(() => {
+    const last = channelAskedRef.current;
+    if (last && !samePick(last, shownNow())) overChannel();
+  });
 
   useMountEffect(() => {
     const clearAll = () => {
@@ -368,11 +402,7 @@ export function useDomEditOverlayRects({
     };
 
     const frame = () => {
-      const iframe = iframeRef.current;
-      const overlayEl = overlayRef.current;
-      const channel = !rafPausedRef.current && iframe && overlayEl && !iframe.contentDocument;
-      if (channel && previewFrameOpaque(iframe)) updateOverChannel(iframe, overlayEl);
-      else update();
+      if (!overChannel()) update();
     };
     return subscribeOverlayFrame(frame);
   });

@@ -16,6 +16,7 @@ import {
   findRoot,
   getElementStyles,
   getGsapScripts,
+  gsapScriptFor,
   getOwnText,
   isNewHostBoundary,
   querySelectorAllDeep,
@@ -198,7 +199,7 @@ function buildElement(
 
 // fallow-ignore-next-line complexity
 function extractGsapScript(doc: Document): string | null {
-  return getGsapScripts(doc)[0] ?? null;
+  return gsapScriptFor(doc, null).text;
 }
 
 function extractStyles(doc: Document): string | null {

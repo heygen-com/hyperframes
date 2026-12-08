@@ -1,6 +1,5 @@
 // These protocol rejection cases intentionally repeat the arrange/assert shape
 // so each malformed wire descriptor remains independently readable.
-// fallow-ignore-file code-duplication
 
 import { afterEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
