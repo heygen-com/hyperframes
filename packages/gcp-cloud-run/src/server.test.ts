@@ -239,12 +239,15 @@ describe("dispatch", () => {
         perfPath: `${outputBase}.perf.json`,
       };
     };
+    let assembledModes: unknown;
     const assemble = async (
       _planDir: string,
       _chunks: string[],
       audioPath: string | null,
       finalOutput: string,
+      options?: { chunkCaptureModes?: unknown },
     ): Promise<AssembleResult> => {
+      assembledModes = options?.chunkCaptureModes;
       expect(audioPath).not.toBeNull();
       expect(readFileSync(audioPath as string, "utf8")).toBe("AAC");
       writeFileSync(finalOutput, "v2-output");
@@ -329,6 +332,7 @@ describe("dispatch", () => {
     const downloads = gcs.ops.filter((op) => op.kind === "download").map((op) => op.uri);
     expect(downloads).toContain(audioUri);
     expect(downloads).toContain(chunk.ChunkGcsUri);
+    expect(assembledModes).toEqual([chunk.CaptureMode]);
   });
 
   it.each([

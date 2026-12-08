@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRenderJob, executeRenderJob, RenderCancelledError } from "../renderOrchestrator.js";
 import { renderSpan } from "./renderSpan.js";
+import * as renderChunkModule from "./renderChunk.js";
 
 const ROOT_HTML = `<!doctype html>
 <html><head><meta charset="utf-8">
@@ -97,6 +98,41 @@ describe("renderSpan", () => {
     expect(worstMatch).toBeLessThan(1.5);
     const oneFrameLate = span.map((frame, i) => meanDiff(frame, full[16 + i]!));
     expect(Math.min(...oneFrameLate)).toBeGreaterThan(worstMatch);
+  }, 240_000);
+
+  it("refuses parts captured in different modes, with no output written", async () => {
+    const real = renderChunkModule.renderChunk;
+    let parts = 0;
+    const relabelled = spyOn(renderChunkModule, "renderChunk").mockImplementation(
+      async (...args) => {
+        const result = await real(...args);
+        const other = result.captureMode === "screenshot" ? "beginframe" : "screenshot";
+        return parts++ === 1 ? { ...result, captureMode: other } : result;
+      },
+    );
+    const outputPath = join(root, "mixed.mp4");
+    try {
+      await expect(
+        renderSpan(
+          projectDir,
+          {
+            fps: 30,
+            width: 160,
+            height: 90,
+            format: "mp4",
+            quality: "draft",
+            hdrMode: "force-sdr",
+            chunkSize: 15,
+          },
+          { startSeconds: 0, endSeconds: 1 },
+          outputPath,
+        ),
+      ).rejects.toMatchObject({ name: "MixedCaptureModesError" });
+      expect(parts).toBe(2);
+      expect(existsSync(outputPath)).toBe(false);
+    } finally {
+      relabelled.mockRestore();
+    }
   }, 240_000);
 
   it("stops when it is cancelled after planning, with no output written", async () => {

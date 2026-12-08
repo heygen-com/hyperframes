@@ -692,7 +692,8 @@ async function handleAssemble(
   event: ResolvedAssembleEvent,
   deps?: HandlerDeps,
 ): Promise<AssembleLambdaResult> {
-  assertChunksShareCaptureMode(event.ChunkResults?.map((chunk) => chunk.CaptureMode));
+  const chunkCaptureModes = event.ChunkResults?.map((chunk) => chunk.CaptureMode);
+  assertChunksShareCaptureMode(chunkCaptureModes, event.ChunkS3Uris.length);
   const started = Date.now();
   const s3 = deps?.s3 ?? getS3Client();
   const primitive = deps?.primitives?.assemble ?? assemble;
@@ -730,6 +731,7 @@ async function handleAssemble(
         : join(work, `output${formatExtension(event.Format)}`);
     const result = await primitive(planDir, chunkPaths, audioPath, finalOutput, {
       cfr: event.Cfr === true,
+      chunkCaptureModes,
     });
     const uploadStarted = Date.now();
     if (event.Format === "png-sequence") {

@@ -441,7 +441,7 @@ async function handleAssemble(
   event: ResolvedAssembleEvent,
   deps?: HandlerDeps,
 ): Promise<AssembleResultBody> {
-  assertChunksShareCaptureMode(event.ChunkCaptureModes);
+  assertChunksShareCaptureMode(event.ChunkCaptureModes, event.ChunkGcsUris.length);
   const started = Date.now();
   const storage = deps?.storage ?? getStorage();
   const primitive = deps?.primitives?.assemble ?? assemble;
@@ -462,6 +462,7 @@ async function handleAssemble(
         : join(work, `output${formatExtension(event.Format)}`);
     const result = await primitive(planDir, chunkPaths, audioPath, finalOutput, {
       cfr: event.Cfr === true,
+      chunkCaptureModes: event.ChunkCaptureModes,
     });
     if (event.Format === "png-sequence") {
       const tarball = `${finalOutput}.tar.gz`;
