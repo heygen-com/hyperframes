@@ -281,12 +281,41 @@ describe("agent routes", () => {
       body: JSON.stringify({ messages: [{ role: "user", content: "Say ready" }] }),
     });
     expect(chat.status).toBe(200);
-    expect(await chat.text()).toContain("ready");
+    const body = await chat.text();
+    expect(body).toContain("ready");
+    expect(body).toContain("Switched to meta/llama:free after a rate limit.");
     expect(bodies[1]).toMatchObject({
-      model: "google/gemma:free",
-      models: ["google/gemma:free", "meta/llama:free"],
-      route: "fallback",
+      model: "meta/llama:free",
     });
+    expect(bodies[1]).not.toMatchObject({ model: "google/gemma:free" });
+    const retry = bodies[1] as { models?: unknown };
+    expect(retry.models).toBeUndefined();
+  });
+
+  it("turns an OpenRouter stream error into a chat error event", async () => {
+    const path = await settingsPath();
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith("/key")) return Response.json({ data: { label: "test" } });
+      return sseResponse([
+        'data: {"error":{"message":"Provider returned error"}}\n\n',
+        "data: [DONE]\n\n",
+      ]);
+    };
+    const api = new Hono();
+    registerAgentRoutes(api, { settingsPath: path, fetchImpl });
+    await api.request("http://localhost/agent/settings", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ provider: "openrouter", model: "google/gemma:free", apiKey: "sk" }),
+    });
+    const chat = await api.request("http://localhost/agent/chat", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ messages: [{ role: "user", content: "Say ready" }] }),
+    });
+    expect(chat.status).toBe(200);
+    expect(await chat.text()).toContain("Provider returned error");
   });
 
   it("tells the chat when every free model is rate-limited", async () => {

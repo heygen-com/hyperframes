@@ -51,6 +51,7 @@ export function useAgentSpeech(options: {
   onNotice: (message: string, tone?: "error" | "info") => void;
 }): { recording: boolean; toggle: (current?: string) => void } {
   const [recording, setRecording] = useState(false);
+  const recordingRef = useRef(false);
   const engine = useRef<SpeechRecognitionLike | null>(null);
   const prefix = useRef("");
   const optionsRef = useRef(options);
@@ -62,9 +63,10 @@ export function useAgentSpeech(options: {
     const recognition = new Ctor();
     const lang = speechLanguage(navigator.languages, document.documentElement.lang);
     if (lang) recognition.lang = lang;
-    recognition.continuous = false;
+    recognition.continuous = true;
     recognition.interimResults = true;
     recognition.onstart = () => {
+      recordingRef.current = true;
       setRecording(true);
       optionsRef.current.onNotice("Listening…");
     };
@@ -72,6 +74,7 @@ export function useAgentSpeech(options: {
       optionsRef.current.onTranscript(prefix.current + collectedTranscript(event));
     };
     recognition.onerror = (event) => {
+      recordingRef.current = false;
       setRecording(false);
       const denied = event.error === "not-allowed";
       optionsRef.current.onNotice(
@@ -79,7 +82,10 @@ export function useAgentSpeech(options: {
         "error",
       );
     };
-    recognition.onend = () => setRecording(false);
+    recognition.onend = () => {
+      recordingRef.current = false;
+      setRecording(false);
+    };
     engine.current = recognition;
     return () => {
       recognition.onstart = null;
@@ -97,14 +103,16 @@ export function useAgentSpeech(options: {
       optionsRef.current.onNotice("This browser cannot capture voice", "error");
       return;
     }
-    if (recording) {
+    if (recordingRef.current) {
       recognition.stop();
       return;
     }
     prefix.current = speechPrefix(current);
+    recordingRef.current = true;
     try {
       recognition.start();
     } catch {
+      recordingRef.current = false;
       recognition.stop();
     }
   };

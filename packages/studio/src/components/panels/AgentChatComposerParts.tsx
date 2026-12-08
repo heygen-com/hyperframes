@@ -158,7 +158,7 @@ export function ComposerBar({
       <Tooltip label={recording ? "Stop listening" : "Voice input"}>
         <button
           type="button"
-          aria-label="Voice input"
+          aria-label={recording ? "Stop listening" : "Voice input"}
           aria-pressed={recording}
           className={cn(
             "flex size-9 items-center justify-center rounded-full text-text-2 hover:bg-hover hover:text-text-0",

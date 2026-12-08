@@ -36,6 +36,7 @@ export interface AgentToolCall {
 export interface AgentCompletion {
   content: string;
   toolCalls: AgentToolCall[];
+  notice?: string;
 }
 
 export interface AgentChatMessage {
@@ -130,9 +131,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function safeProjectPath(value: unknown): string | null {
   if (typeof value !== "string") return null;
-  const path = value.replace(/\\/g, "/").replace(/^\/+/, "");
-  if (!path || path.split("/").includes("..") || path.includes("\0")) return null;
-  if (!/^[\w./-]+$/.test(path) || !TEXT_FILE.test(path)) return null;
+  const path = value.replace(/\\/g, "/").replace(/^\/+/, "").trim();
+  if (!path || path.includes("\0")) return null;
+  const parts = path.split("/");
+  if (parts.some((part) => part === "" || part === "." || part === "..")) return null;
+  if (!TEXT_FILE.test(path)) return null;
   return path;
 }
 
@@ -166,7 +169,9 @@ async function runFileTool(
   args: object,
   files: AgentFileClient,
 ): Promise<unknown | undefined> {
-  if (name === "list_project_files") return { ok: true, files: await files.list() };
+  if (name === "list_project_files") {
+    return { ok: true, files: (await files.list()).filter((path) => TEXT_FILE.test(path)) };
+  }
   if (name !== "read_project_file" && name !== "write_project_file") return undefined;
   const record = isRecord(args) ? args : {};
   const path = safeProjectPath(record.path);
@@ -215,34 +220,67 @@ export async function runAgentTurn(input: AgentTurnInput): Promise<{
   for (let round = 0; round < AGENT_TOOL_ROUND_LIMIT; round += 1) {
     if (input.signal?.aborted) break;
     trimChatMessages(messages);
-    const completion = await input.complete(messages, tools, (text) => input.onDelta?.(text));
+    const completion = await completeOrAbort(input, messages, tools);
+    if (completion === "aborted") break;
     assistantText += completion.content;
-    const toolCalls = completion.toolCalls.filter((call) => call.name);
-    messages.push({
-      role: "assistant",
-      content: completion.content || null,
-      ...(toolCalls.length > 0
-        ? {
-            tool_calls: toolCalls.map((call) => ({
-              id: call.id || call.name,
-              type: "function" as const,
-              function: { name: call.name, arguments: call.arguments },
-            })),
-          }
-        : {}),
-    });
+    const toolCalls = pushAssistant(messages, completion);
     if (toolCalls.length === 0) return { messages, assistantText, stopped: "done" };
-    for (const call of toolCalls) {
-      const result = await runTool(call, input.files, input.studioTools);
-      input.onTool?.(call.name, result);
-      messages.push({
-        role: "tool",
-        tool_call_id: call.id || call.name,
-        content: JSON.stringify(result),
-      });
-    }
+    await applyToolCalls(toolCalls, input, messages);
   }
-  return { messages, assistantText, stopped: "limit" };
+  return { messages, assistantText, stopped: input.signal?.aborted ? "done" : "limit" };
+}
+
+async function completeOrAbort(
+  input: AgentTurnInput,
+  messages: AgentChatMessage[],
+  tools: AgentToolSpec[],
+): Promise<AgentCompletion | "aborted"> {
+  try {
+    return await input.complete(messages, tools, (text) => input.onDelta?.(text));
+  } catch (error) {
+    if (input.signal?.aborted) return "aborted";
+    throw error;
+  }
+}
+
+function pushAssistant(messages: AgentChatMessage[], completion: AgentCompletion): AgentToolCall[] {
+  const toolCalls = completion.toolCalls.filter((call) => call.name);
+  messages.push({
+    role: "assistant",
+    content: completion.content || null,
+    ...(toolCalls.length > 0
+      ? {
+          tool_calls: toolCalls.map((call) => ({
+            id: call.id || call.name,
+            type: "function" as const,
+            function: { name: call.name, arguments: call.arguments },
+          })),
+        }
+      : {}),
+  });
+  return toolCalls;
+}
+
+async function applyToolCalls(
+  toolCalls: AgentToolCall[],
+  input: AgentTurnInput,
+  messages: AgentChatMessage[],
+): Promise<void> {
+  for (const call of toolCalls) {
+    const result = await runTool(call, input.files, input.studioTools);
+    input.onTool?.(call.name, result);
+    messages.push({
+      role: "tool",
+      tool_call_id: call.id || call.name,
+      content: JSON.stringify(result),
+    });
+  }
+}
+
+function dropOldestTurn(rest: AgentChatMessage[]): void {
+  if (rest.length === 0) return;
+  rest.shift();
+  while (rest.length > 0 && rest[0]?.role !== "user") rest.shift();
 }
 
 function trimChatMessages(messages: AgentChatMessage[]): void {
@@ -250,6 +288,11 @@ function trimChatMessages(messages: AgentChatMessage[]): void {
   const system = messages[0]?.role === "system" ? messages[0] : undefined;
   const rest = system ? messages.slice(1) : messages.slice();
   const room = AGENT_CHAT_MESSAGE_LIMIT - (system ? 1 : 0);
-  const kept = rest.slice(-room);
-  messages.splice(0, messages.length, ...(system ? [system, ...kept] : kept));
+  while (rest.length > room) dropOldestTurn(rest);
+  dropLeadingTools(rest);
+  messages.splice(0, messages.length, ...(system ? [system, ...rest] : rest));
+}
+
+function dropLeadingTools(rest: AgentChatMessage[]): void {
+  while (rest[0]?.role === "tool") rest.shift();
 }

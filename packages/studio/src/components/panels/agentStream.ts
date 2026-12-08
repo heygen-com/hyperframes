@@ -23,6 +23,7 @@ export async function readAgentSse(
   let content = "";
   let toolCalls: AgentToolCall[] = [];
   let failed: string | null = null;
+  let notice: string | undefined;
   const take = (line: string) => {
     const event = parseEvent(line);
     if (!event) return;
@@ -32,6 +33,8 @@ export async function readAgentSse(
     } else if (event.kind === "done") {
       content = event.content;
       toolCalls = event.toolCalls;
+    } else if (event.kind === "notice") {
+      notice = event.message;
     } else {
       failed = event.message;
     }
@@ -46,18 +49,19 @@ export async function readAgentSse(
   }
   if (pending.trim()) take(pending);
   if (failed) throw new Error(failed);
-  return { content, toolCalls };
+  return { content, toolCalls, ...(notice ? { notice } : {}) };
 }
 
 type AgentEvent =
   | { kind: "delta"; text: string }
   | { kind: "done"; content: string; toolCalls: AgentToolCall[] }
-  | { kind: "error"; message: string };
+  | { kind: "error"; message: string }
+  | { kind: "notice"; message: string };
 
 function parseEvent(line: string): AgentEvent | null {
   const payload = eventPayload(line);
   if (!payload) return null;
-  return deltaEvent(payload) ?? errorEvent(payload) ?? doneEvent(payload);
+  return deltaEvent(payload) ?? errorEvent(payload) ?? noticeEvent(payload) ?? doneEvent(payload);
 }
 
 function eventPayload(line: string): Record<string, unknown> | null {
@@ -79,6 +83,11 @@ function deltaEvent(payload: Record<string, unknown>): AgentEvent | null {
 function errorEvent(payload: Record<string, unknown>): AgentEvent | null {
   if (payload.kind !== "error" || typeof payload.message !== "string") return null;
   return { kind: "error", message: payload.message };
+}
+
+function noticeEvent(payload: Record<string, unknown>): AgentEvent | null {
+  if (payload.kind !== "notice" || typeof payload.message !== "string") return null;
+  return { kind: "notice", message: payload.message };
 }
 
 function doneEvent(payload: Record<string, unknown>): AgentEvent | null {
