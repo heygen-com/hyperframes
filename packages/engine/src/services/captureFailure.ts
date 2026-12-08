@@ -118,6 +118,7 @@ const AUTHORING_ERROR_PATTERNS = [
   /No root \[data-composition-id\]/i,
   /failed to parse/i,
   /unparseable/i,
+  /script kept the page busy/i,
 ];
 
 function messageOf(error: unknown): string {
