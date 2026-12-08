@@ -44,7 +44,7 @@ npx hyperframes preview --background  # agent-safe persistent Studio preview
 npx hyperframes preview --status      # verify the persistent preview is listening
 npx hyperframes preview --stop        # stop it when review is finished
 npx hyperframes memory --json         # what the person asked agents to remember, on every project
-npm run check        # lint + runtime + layout + motion + contrast (one command)
+npx hyperframes check  # lint + runtime + layout + motion + contrast (one command)
 npx hyperframes snapshot --at 1,3,5  # PNG frames at those seconds, to look at before rendering
 npm run render       # render to MP4
 npm run share        # share a rendered video for review and get a link
@@ -94,7 +94,7 @@ https://hyperframes.heygen.com/llms.txt
 After creating or editing any `.html` composition, **always** run the full check before considering the task complete:
 
 ```bash
-npm run check
+npx hyperframes check
 ```
 
 Fix all errors before presenting the result. Warnings should be reviewed before rendering.
