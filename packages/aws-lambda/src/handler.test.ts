@@ -109,7 +109,8 @@ class FakeS3Client {
       return {
         ContentLength: bytes.length,
         Metadata: this.metadata.get(uri),
-        ChecksumSHA256: this.checksums.get(uri),
+        ChecksumSHA256:
+          this.checksums.get(uri) ?? createHash("sha256").update(bytes).digest("base64"),
       };
     }
     const createOnly = (command as { input: { IfNoneMatch?: string } }).input.IfNoneMatch === "*";
