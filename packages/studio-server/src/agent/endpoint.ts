@@ -172,12 +172,26 @@ function blockedHost(hostname: string): boolean {
 }
 
 function blockedAddress(host: string): boolean {
+  const mapped = mappedIPv4(host);
+  if (mapped) return privateIPv4(mapped.a, mapped.b);
   const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
   if (!v4) return blockedIPv6(host);
   const parts = [v4[1], v4[2], v4[3], v4[4]].map((part) => Number(part));
   const [a, b] = parts;
   if (a === undefined || b === undefined || parts.some((part) => part > 255)) return true;
+  return privateIPv4(a, b);
+}
+
+function privateIPv4(a: number, b: number): boolean {
   return PRIVATE_V4.some((range) => a === range.a && b >= range.from && b <= range.to);
+}
+
+/** `::ffff:7f00:1` is the canonical form of `::ffff:127.0.0.1`. */
+function mappedIPv4(host: string): { a: number; b: number } | null {
+  const match = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(host);
+  if (!match?.[1] || !match[2]) return null;
+  const hi = Number.parseInt(match[1], 16);
+  return { a: hi >> 8, b: hi & 0xff };
 }
 
 function blockedIPv6(host: string): boolean {

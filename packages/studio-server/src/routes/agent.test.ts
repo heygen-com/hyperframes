@@ -42,6 +42,9 @@ describe("publicHttpsEndpoint", () => {
     "https://metadata.google.internal/",
     "https://user:secret@api.example.com/v1",
     "https://printer.local/v1",
+    "https://[::ffff:127.0.0.1]/v1",
+    "https://[::ffff:7f00:1]/v1",
+    "https://[0:0:0:0:0:ffff:10.1.2.3]/v1",
     "not a url",
   ])("refuses %s", (value) => {
     expect(publicHttpsEndpoint(value).ok).toBe(false);

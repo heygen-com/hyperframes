@@ -311,7 +311,7 @@ export const StudioRightPanels = memo(function StudioRightPanels({
         />
       </Dock.Panel>
       <Dock.Panel id="agent">
-        <AgentChatPanel />
+        <AgentChatPanel reloadPreview={reloadPreview} />
       </Dock.Panel>
       <Dock.Panel id="slideshow">
         <SlideshowPanel

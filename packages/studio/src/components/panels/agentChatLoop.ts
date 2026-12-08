@@ -9,6 +9,8 @@ const AGENT_SYSTEM_PROMPT = [
 ].join(" ");
 
 const AGENT_TOOL_ROUND_LIMIT = 8;
+/** `/agent/chat` rejects a payload longer than this, including the system message. */
+const AGENT_CHAT_MESSAGE_LIMIT = 80;
 
 const TEXT_FILE = /\.(html?|css|json|js|mjs|md)$/i;
 
@@ -198,6 +200,7 @@ export async function runAgentTurn(input: AgentTurnInput): Promise<{
   let assistantText = "";
   for (let round = 0; round < AGENT_TOOL_ROUND_LIMIT; round += 1) {
     if (input.signal?.aborted) break;
+    trimChatMessages(messages);
     const completion = await input.complete(messages, tools, (text) => input.onDelta?.(text));
     assistantText += completion.content;
     const toolCalls = completion.toolCalls.filter((call) => call.name);
@@ -226,4 +229,13 @@ export async function runAgentTurn(input: AgentTurnInput): Promise<{
     }
   }
   return { messages, assistantText, stopped: "limit" };
+}
+
+function trimChatMessages(messages: AgentChatMessage[]): void {
+  if (messages.length <= AGENT_CHAT_MESSAGE_LIMIT) return;
+  const system = messages[0]?.role === "system" ? messages[0] : undefined;
+  const rest = system ? messages.slice(1) : messages.slice();
+  const room = AGENT_CHAT_MESSAGE_LIMIT - (system ? 1 : 0);
+  const kept = rest.slice(-room);
+  messages.splice(0, messages.length, ...(system ? [system, ...kept] : kept));
 }

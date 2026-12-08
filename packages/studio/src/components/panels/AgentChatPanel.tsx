@@ -155,6 +155,10 @@ function AgentSettingsForm({
   );
 }
 
+function wroteFile(result: unknown): boolean {
+  return isRecord(result) && result.ok === true;
+}
+
 function toolSummary(result: unknown): string {
   if (!isRecord(result)) return "done";
   if (result.ok === false && typeof result.error === "string") return result.error;
@@ -194,6 +198,7 @@ async function deliverTurn(input: {
   setLines: (update: (lines: TranscriptLine[]) => TranscriptLine[]) => void;
   assistantId: { current: number | null };
   nextId: { current: number };
+  reloadPreview: () => void;
 }): Promise<void> {
   const result = await runAgentTurn({
     history: input.history,
@@ -217,6 +222,8 @@ async function deliverTurn(input: {
     onTool: (name, toolResult) => {
       input.assistantId.current = null;
       input.pushLine("tool", `${name}: ${toolSummary(toolResult)}`);
+      // The write token suppresses the file watcher, so the preview needs its own refresh.
+      if (name === "write_project_file" && wroteFile(toolResult)) input.reloadPreview();
     },
     complete: (messages, tools, onDelta) => completeChat(messages, tools, onDelta, input.signal),
   });
@@ -318,7 +325,7 @@ function useAgentSettings() {
   };
 }
 
-function useAgentConversation() {
+function useAgentConversation(reloadPreview: () => void) {
   const { projectId } = useStudioShellContext();
   const studioTools = useSyncExternalStore(
     subscribeStudioToolSurface,
@@ -360,6 +367,7 @@ function useAgentConversation() {
       setLines,
       assistantId,
       nextId,
+      reloadPreview,
     })
       .catch((error: unknown) => {
         if (!controller.signal.aborted) {
@@ -382,9 +390,9 @@ function useAgentConversation() {
   };
 }
 
-export function AgentChatPanel() {
+export function AgentChatPanel({ reloadPreview }: { reloadPreview: () => void }) {
   const settingsApi = useAgentSettings();
-  const chat = useAgentConversation();
+  const chat = useAgentConversation(reloadPreview);
   return (
     <div className="flex h-full flex-col gap-2 overflow-hidden p-3 text-[11px] text-neutral-300">
       <p className="text-neutral-500">

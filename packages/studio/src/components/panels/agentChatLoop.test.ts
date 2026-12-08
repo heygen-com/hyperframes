@@ -122,6 +122,35 @@ describe("runAgentTurn", () => {
   });
 });
 
+describe("runAgentTurn history", () => {
+  it("drops the oldest turns before the request passes the server limit", async () => {
+    const history = Array.from({ length: 120 }, (_, index) => ({
+      role: "user" as const,
+      content: `turn ${index}`,
+    }));
+    let sent = 0;
+    await runAgentTurn({
+      history,
+      userText: "continue",
+      files: {
+        list: async () => [],
+        read: async () => ({ content: "", missing: true }),
+        write: async () => ({ ok: true }),
+      },
+      studioTools: [],
+      complete: async (messages) => {
+        sent = messages.length;
+        expect(messages.length).toBeLessThanOrEqual(80);
+        expect(messages[0]?.role).toBe("system");
+        expect(messages[messages.length - 1]?.content).toBe("continue");
+        expect(messages.some((message) => message.content === "turn 0")).toBe(false);
+        return completion("ok");
+      },
+    });
+    expect(sent).toBe(80);
+  });
+});
+
 describe("readAgentSse", () => {
   it("assembles deltas and the final tool call", async () => {
     const encoder = new TextEncoder();
