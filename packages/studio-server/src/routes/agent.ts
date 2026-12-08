@@ -85,25 +85,8 @@ export function registerAgentRoutes(api: Hono, options: AgentRouteOptions = {}):
     const body: unknown = await c.req.json().catch(() => null);
     const request = chatRequest(body, ready.settings.model);
     if (!request.ok) return c.json({ error: request.error }, 400);
-    let upstream: Response;
-    try {
-      upstream = await fetchImpl(`${ready.endpoint}/chat/completions`, {
-        method: "POST",
-        headers: { ...authHeaders(ready.settings), "Content-Type": "application/json" },
-        body: JSON.stringify({
-          model: request.model,
-          messages: request.messages,
-          tools: request.tools,
-          stream: true,
-        }),
-        signal: c.req.raw.signal,
-      });
-    } catch {
-      return c.json({ error: "The provider could not be reached." }, 502);
-    }
-    if (!upstream.ok || !upstream.body) {
-      return c.json({ error: "The provider rejected the chat request." }, 502);
-    }
+    const upstream = await completeChat(ready, request, fetchImpl, c.req.raw.signal);
+    if (!upstream.ok) return upstream.response;
     return new Response(relayChat(upstream.body), {
       headers: {
         "Content-Type": "text/event-stream",
@@ -132,6 +115,125 @@ async function readySettings(
   const endpoint = resolveChatEndpoint(settings);
   if (!endpoint.ok) return { ok: false, error: endpoint.error, status: 400 };
   return { ok: true, settings, endpoint: endpoint.url };
+}
+
+const RATE_LIMIT_MESSAGE =
+  "This model is rate-limited. Choose another model in Settings, or send again in a moment.";
+
+interface ChatCall {
+  settings: AgentSettings;
+  endpoint: string;
+}
+
+interface ChatBody {
+  model: string;
+  messages: unknown[];
+  tools: unknown[];
+}
+
+async function completeChat(
+  ready: ChatCall,
+  request: ChatBody,
+  fetchImpl: typeof fetch,
+  signal: AbortSignal,
+): Promise<{ ok: true; body: ReadableStream<Uint8Array> } | { ok: false; response: Response }> {
+  const first = await postCompletion(ready, request, fetchImpl, signal);
+  if (first.ok) return first;
+  if (first.status === 429 && ready.settings.provider === "openrouter") {
+    const models = await freeFallbackModels(ready, request.model, fetchImpl, signal);
+    if (models.length > 0) {
+      const second = await postCompletion(ready, request, fetchImpl, signal, models);
+      if (second.ok) return second;
+      return { ok: false, response: providerFailure(second.status, second.detail) };
+    }
+  }
+  return { ok: false, response: providerFailure(first.status, first.detail) };
+}
+
+async function postCompletion(
+  ready: ChatCall,
+  request: ChatBody,
+  fetchImpl: typeof fetch,
+  signal: AbortSignal,
+  models?: string[],
+): Promise<
+  { ok: true; body: ReadableStream<Uint8Array> } | { ok: false; status: number; detail: string }
+> {
+  let upstream: Response;
+  try {
+    upstream = await fetchImpl(`${ready.endpoint}/chat/completions`, {
+      method: "POST",
+      headers: { ...authHeaders(ready.settings), "Content-Type": "application/json" },
+      body: JSON.stringify(completionPayload(ready.settings, request, models)),
+      signal,
+    });
+  } catch {
+    return { ok: false, status: 502, detail: "The provider could not be reached." };
+  }
+  if (upstream.ok && upstream.body) return { ok: true, body: upstream.body };
+  const detail = await providerDetail(upstream);
+  return { ok: false, status: upstream.status, detail };
+}
+
+function completionPayload(
+  settings: AgentSettings,
+  request: ChatBody,
+  models?: string[],
+): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    model: request.model,
+    messages: request.messages,
+    stream: true,
+  };
+  if (request.tools.length > 0) payload.tools = request.tools;
+  if (settings.provider === "openrouter") payload.provider = { allow_fallbacks: true };
+  if (models && models.length > 0) {
+    payload.models = [request.model, ...models];
+    payload.route = "fallback";
+  }
+  return payload;
+}
+
+async function freeFallbackModels(
+  ready: ChatCall,
+  current: string,
+  fetchImpl: typeof fetch,
+  signal: AbortSignal,
+): Promise<string[]> {
+  let response: Response;
+  try {
+    response = await fetchImpl(`${ready.endpoint}/models`, {
+      method: "GET",
+      headers: authHeaders(ready.settings),
+      signal,
+    });
+  } catch {
+    return [];
+  }
+  if (!response.ok) return [];
+  const payload: unknown = await response.json().catch(() => null);
+  return modelIds(payload)
+    .filter((model) => model.free && model.id !== current)
+    .slice(0, 2)
+    .map((model) => model.id);
+}
+
+function providerFailure(status: number, detail: string): Response {
+  const code = status === 401 || status === 403 ? 401 : status === 429 ? 429 : 502;
+  const error =
+    code === 401
+      ? "The API key was rejected."
+      : code === 429
+        ? RATE_LIMIT_MESSAGE
+        : detail || "The provider rejected the chat request.";
+  return Response.json({ error }, { status: code });
+}
+
+async function providerDetail(response: Response): Promise<string> {
+  const payload: unknown = await response.json().catch(() => null);
+  if (!isRecord(payload) || !isRecord(payload.error)) return "";
+  const message = payload.error.message;
+  return typeof message === "string" ? message.slice(0, 180) : "";
 }
 
 function authHeaders(settings: AgentSettings): Record<string, string> {
