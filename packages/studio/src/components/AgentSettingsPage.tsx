@@ -140,22 +140,42 @@ function ModelGate({
   models,
   modelsLoading,
   model,
-  onModel,
+  onModelChange,
+  onModelCommit,
 }: {
   hasKey: boolean;
   models: ModelChoice[] | null;
   modelsLoading: boolean;
   model: string;
-  onModel: (model: string) => void;
+  onModelChange: (model: string) => void;
+  onModelCommit: (model: string) => void;
 }) {
-  if (models) {
+  if (models && models.length > 0) {
     return (
       <SettingsField label="Model" hint="Used for Agent chat requests.">
         <Select
           label="Model"
           value={model}
           options={modelSelectOptions(models, model)}
-          onCommit={onModel}
+          onCommit={onModelCommit}
+        />
+      </SettingsField>
+    );
+  }
+  // An empty catalog still means the key was accepted; keep a typed id so chat can run.
+  if (models) {
+    return (
+      <SettingsField
+        label="Model"
+        hint="This provider returned no list. Type a model id, then Save."
+        htmlFor="agent-settings-model"
+      >
+        <BoxedTextInput
+          id="agent-settings-model"
+          value={model}
+          placeholder="provider/model-id"
+          spellCheck={false}
+          onChange={onModelChange}
         />
       </SettingsField>
     );
@@ -191,7 +211,8 @@ interface AgentSettingsFormProps {
   savedNotice: string;
   onProvider: (provider: ProviderId) => void;
   onBaseUrl: (baseUrl: string) => void;
-  onModel: (model: string) => void;
+  onModelChange: (model: string) => void;
+  onModelCommit: (model: string) => void;
   onApiKey: (apiKey: string) => void;
   onSave: () => void;
 }
@@ -206,7 +227,8 @@ function AgentSettingsForm({
   savedNotice,
   onProvider,
   onBaseUrl,
-  onModel,
+  onModelChange,
+  onModelCommit,
   onApiKey,
   onSave,
 }: AgentSettingsFormProps) {
@@ -260,7 +282,8 @@ function AgentSettingsForm({
         models={models}
         modelsLoading={modelsLoading}
         model={settings.model}
-        onModel={onModel}
+        onModelChange={onModelChange}
+        onModelCommit={onModelCommit}
       />
 
       <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -481,7 +504,10 @@ function SettingsPage({ onClose }: { onClose: () => void }) {
               onBaseUrl={(baseUrl) =>
                 settingsApi.setSettings((current) => ({ ...current, baseUrl }))
               }
-              onModel={(model) => {
+              onModelChange={(model) =>
+                settingsApi.setSettings((current) => ({ ...current, model }))
+              }
+              onModelCommit={(model) => {
                 settingsApi.setSettings((current) => ({ ...current, model }));
                 if (settingsApi.settings.hasKey) void settingsApi.saveSettings({ model });
               }}
