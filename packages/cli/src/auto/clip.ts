@@ -525,7 +525,7 @@ let hardware = process.platform === "darwin";
 
 const SENT_TAIL = 0.5;
 
-/** `start` to a little past `end` at 720 px short side for HeyGen's cut-out; its first frame is `start`, so no trim. */
+/** `start` to a little past `end` at 720 px short side, on cutOf's 30 fps grid: cut-out frame n is footage frame n. */
 export async function storedCut(
   p: { start: number; end: number },
   clip: Clip,
@@ -537,7 +537,7 @@ export async function storedCut(
         ...["-v", "error", "-y", ...(decode ?? []), "-ss", String(round(p.start, 3))],
         ...["-t", String(round(p.end + SENT_TAIL - p.start, 3))],
         ...[...clipReadArgs("ffmpeg", clip.path), "-i", clip.path],
-        ...["-map", "0:v:0", "-vf", SENT_SIZE, ...(codec ?? [])],
+        ...["-map", "0:v:0", "-vf", SENT_SIZE, "-r", String(FPS), ...(codec ?? [])],
         ...["-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart", part],
       ]),
     );
