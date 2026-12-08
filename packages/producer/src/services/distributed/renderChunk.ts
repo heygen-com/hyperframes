@@ -73,7 +73,7 @@ import { defaultLogger } from "../../logger.js";
 import { settleSetupRejectedCode } from "../safeRenderErrorCode.js";
 import {
   applyRenderWarningPolicy,
-  collectVideoMetadataHints,
+  heldVideoCaptureOptions,
   frameStallRule,
 } from "../renderOrchestrator.js";
 import {
@@ -862,7 +862,6 @@ export async function renderChunk(
 
     const chunkFrameNumbers = Array.from({ length: framesInChunk }, (_, i) => range.startFrame + i);
     const chunkFps = { num: plan.dimensions.fpsNum, den: plan.dimensions.fpsDen };
-    const deferredVideos = planVideos?.extracted.filter((video) => video.deferredRange) ?? [];
     const shownFrames = planVideos
       ? shownPlanFrameIndexes(planVideos, chunkFrameNumbers, chunkFps)
       : new Map<string, Set<number>>();
@@ -886,9 +885,8 @@ export async function renderChunk(
       encoder,
       videoCount: planVideos?.videos.length ?? 0,
       html: readFileSync(join(compiledDir, "index.html"), "utf-8"),
-      // Each is drawn from frames extracted here: none loads its media, so each is sized from the plan.
-      skipReadinessVideoIds: deferredVideos.map((video) => video.videoId),
-      videoMetadataHints: collectVideoMetadataHints(deferredVideos),
+      // Distributed renders are SDR only, so no video is kept for Chrome to paint natively.
+      ...heldVideoCaptureOptions(new Set(), planVideos?.extracted ?? []),
     });
     captureOptions.onStaticDedupActivity = () => noteCaptureActivity(job);
 

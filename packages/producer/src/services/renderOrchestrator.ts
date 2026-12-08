@@ -1077,6 +1077,17 @@ function hasUsableVideoDimensions(metadata: ExtractedVideoReadinessInput["metada
   );
 }
 
+/** Which videos a capture page holds (no media of its own, drawn from extracted frames) and the box each gets. */
+export function heldVideoCaptureOptions(
+  nativeHdrVideoIds: ReadonlySet<string>,
+  extractedVideos: readonly ExtractedVideoReadinessInput[],
+): { skipReadinessVideoIds: string[]; videoMetadataHints: CaptureVideoMetadataHint[] } {
+  return {
+    skipReadinessVideoIds: collectVideoReadinessSkipIds(nativeHdrVideoIds, extractedVideos),
+    videoMetadataHints: collectVideoMetadataHints(extractedVideos),
+  };
+}
+
 export function collectVideoMetadataHints(
   extractedVideos: readonly ExtractedVideoReadinessInput[],
 ): CaptureVideoMetadataHint[] {
