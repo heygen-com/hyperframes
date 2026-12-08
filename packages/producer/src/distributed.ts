@@ -213,28 +213,3 @@ export {
   MAX_DISTRIBUTED_DURATION_SECONDS,
   PlanValidationError,
 } from "./services/render/planValidation.js";
-
-// ── S3 writes shared by the adapters ───────────────────────────────────────
-export {
-  _setUploadLimitsForTests,
-  assertSha256,
-  type ContentAddressedObjectState,
-  formatS3Uri,
-  type ImmutableUploadOptions,
-  inspectContentAddressedObject,
-  isDigestCheckedMultipart,
-  isS3NotFound,
-  isS3PreconditionFailed,
-  MAX_SINGLE_PUT_BYTES,
-  multipartUpload,
-  type MultipartTarget,
-  parseS3Uri,
-  putImmutableBody,
-  putImmutableFile,
-  type S3Location,
-  sendFileBody,
-  sha256File,
-  singlePutLimit,
-  throwImmutableObjectConflict,
-  uploadFileInParts,
-} from "./services/distributed/s3ImmutableUpload.js";

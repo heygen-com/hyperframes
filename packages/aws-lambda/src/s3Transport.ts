@@ -57,7 +57,7 @@ import {
   singlePutLimit,
   throwImmutableObjectConflict,
   uploadFileInParts,
-} from "@hyperframes/producer/distributed";
+} from "@hyperframes/producer/s3";
 import * as tar from "tar";
 import {
   CONTENT_STORE_REFRESH_AFTER_DAYS,
@@ -76,7 +76,7 @@ export {
   parseS3Uri,
   type S3Location,
   sha256File,
-} from "@hyperframes/producer/distributed";
+} from "@hyperframes/producer/s3";
 
 /** Stream an S3 object to a local file path. Throws if the body is missing. */
 export async function downloadS3ObjectToFile(

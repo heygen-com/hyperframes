@@ -4,6 +4,7 @@ export const BUNDLES = [
   { entry: "src/index.ts", outfile: "dist/index.js" },
   { entry: "src/server.ts", outfile: "dist/public-server.js" },
   { entry: "src/distributed.ts", outfile: "dist/distributed.js" },
+  { entry: "src/s3.ts", outfile: "dist/s3.js" },
 ];
 // The bundles share their common code through chunks, kept beside them for the same lookups.
 export const CHUNK_NAMES = "chunk-[hash]";
