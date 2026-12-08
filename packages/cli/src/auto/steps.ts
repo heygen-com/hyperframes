@@ -15,10 +15,11 @@ import {
   wordsSaid,
 } from "./editFit.js";
 import { answerWrong, filledRow, playedOut, rowMerged } from "./fitApply.js";
-import { loopAsk } from "./loopAsk.js";
+import { loopAsk, MOST_ROUNDS } from "./loopAsk.js";
 import { fitBookOf } from "./fitBook.js";
 import { withLogo } from "./brand.js";
 import { isObject, type Json, type JsonObject, jsonIn, listOf, objectOf } from "./json.js";
+import { kitOf } from "./kit.js";
 import type { Effect } from "./library.js";
 import { mostFor } from "./count.js";
 import { cutoutsPaced } from "./planFill.js";
@@ -171,7 +172,17 @@ export async function fitAskOf(
   const ask: Ask = {
     job: "fit",
     parts: [
-      { text: loopAsk(p, book.text, p.effect.template) },
+      {
+        text: loopAsk(
+          p,
+          book.text,
+          p.effect.template,
+          [],
+          MOST_ROUNDS,
+          kitOf(work.state.library) !== null,
+          work.preset !== null,
+        ),
+      },
       ...(book.image ? [await imagePart(book.image)] : []),
     ],
   };
@@ -198,6 +209,7 @@ export async function editContextOf(work: Work): Promise<(p: Placed) => Promise<
   const motion = await work.motion();
   const style = await work.style();
   const band = work.preset ? null : await captionBand(work);
+  const lent = kitOf(work.state.library) !== null;
   const worn = work.preset
     ? fitStyleText(work.preset)
     : style
@@ -208,6 +220,7 @@ export async function editContextOf(work: Work): Promise<(p: Placed) => Promise<
     face: faceSaid(faceIn(motion, clip, p.start, p.end)),
     frame: { width: clip.width, height: clip.height },
     style: worn,
+    lent,
   });
 }
 

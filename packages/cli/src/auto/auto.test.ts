@@ -207,6 +207,28 @@ describe("captionLayers", () => {
     expect(layers.serif?.map((w) => w.text)).toEqual(["a", "b"]);
     expect(layers["run-word"]?.map((w) => w.text)).toEqual(["c"]);
   });
+
+  it("keeps the running words off a graphic over the speaker that shows its own words, and leaves the cues to a template that groups them itself", () => {
+    const pack: Preset = {
+      ...preset,
+      captions: { ...preset.captions, own_cues: true },
+      effects: [
+        { id: "run-word", kind: "caption" },
+        { id: "key-line", kind: "overlay", own_words: true },
+        { id: "pop", kind: "overlay" },
+      ],
+    };
+    const said = words(["a", "b", "c", "d"], 0, 1);
+    const layers = captionLayers(
+      pack,
+      [placed("pop", 0.9, 1.6), placed("key-line", 2.9, 3.6)],
+      [],
+      said,
+      5,
+    );
+    expect(layers["run-word"]?.map((w) => w.text)).toEqual(["a", "b", "c"]);
+    expect(layers["run-word"]?.every((w) => w.cue === undefined)).toBe(true);
+  });
 });
 
 describe("asked", () => {
@@ -369,6 +391,38 @@ describe("livePage", () => {
       live.indexOf('data-composition-id="auto-p1"'),
     );
     expect(live.indexOf('<filter id="f"')).toBeLessThan(live.indexOf("<p>hi</p>"));
+  });
+
+  it("gives a root with an id its length and size back, for a script that reads them through a name", () => {
+    const named = `<!doctype html><html><head></head><body>
+<div id="root" data-composition-id="main" data-duration="2.5" data-fps="30"></div>
+<script>const frame = document.getElementById("root").dataset; window.__timelines["main"] = frame.fps;</script>
+</body></html>`;
+    const live = livePage(named, "auto-p2", "effects/p2", []) ?? "";
+    const restore = live.indexOf('Object.entries({"duration":"2.5","fps":"30"})');
+    expect(restore).toBeGreaterThan(-1);
+    expect(restore).toBeLessThan(live.indexOf("const frame"));
+  });
+
+  it("ends with a script that gives the filters its own script made ids of this placement, not the authored ones", () => {
+    const made = `<!doctype html><html><head></head><body>
+<div id="root" data-composition-id="main"><svg><filter id="grain"></filter></svg></div>
+<script>window.__timelines["main"] = 1;</script>
+</body></html>`;
+    const live = livePage(made, "auto-p3", "effects/p3", []) ?? "";
+    const own = live.lastIndexOf("<script>");
+    expect(live.slice(own)).toContain('new Set(["grain"])');
+    expect(live.slice(own)).toContain('"auto-p3-" + one.id');
+  });
+
+  it("leaves a child clip's own length alone when the script sets it", () => {
+    const sets = `<!doctype html><html><head></head><body>
+<div id="root" data-composition-id="main" data-duration="2.81"><video id="v"></video></div>
+<script>const v = document.getElementById("v"); v.dataset.duration = Math.max(0.1, 2); window.__timelines["main"] = v.dataset.duration == 2;</script>
+</body></html>`;
+    const live = livePage(sets, "auto-p4", "effects/p4", []) ?? "";
+    expect(live).toContain("v.dataset.duration = Math.max(0.1, 2)");
+    expect(live).toContain("v.dataset.duration == 2");
   });
 
   it("is null for a page whose root is not the body's own", () => {

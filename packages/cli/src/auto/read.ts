@@ -4,6 +4,7 @@ import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { BRAND_FILE, brandIn, brandOf, brandPlanText } from "./brand.js";
 import { between, readOnce, sheet } from "./clip.js";
+import { kitOf, kitTag, kitText } from "./kit.js";
 import { type Effect, KINDS, kindOf, NEED_SAID, pool, when, WITHOUT } from "./library.js";
 import {
   inListOrder,
@@ -80,7 +81,7 @@ export async function readStep(
             (e) => fitsScene(e, scene) && (figures || !needsNumbers(e)),
           );
           await rm(work.file(PICKED_FILE), { force: true });
-          const ask = pickAsk(said, every);
+          const ask = pickAsk(said, every, undefined, kitOf(library) !== null, note);
           await work.write("pick-ask.json", JSON.stringify(ask));
           return work.timed("pick", () => pick(ask, every)).catch(() => null);
         })
@@ -119,11 +120,12 @@ export async function readStep(
     const note1 = note.trim()
       ? `\n\nWhat the person asks for, in their words; it comes before everything above:\n${note.trim()}`
       : "";
-    await work.write("start.md", text + note1);
+    const kitLine = kitLineOf(library);
+    await work.write("start.md", text + kitLine + note1);
     const sheets = [picture, join(preset.folder, "looks.jpg")].filter((file) => existsSync(file));
     const ask: Ask = {
       job: "plan",
-      parts: [{ text: text + note1 }, ...(await Promise.all(sheets.map(imagePart)))],
+      parts: [{ text: text + kitLine + note1 }, ...(await Promise.all(sheets.map(imagePart)))],
     };
     await work.write("plan-ask.json", JSON.stringify(ask));
     return { ask: work.file("plan-ask.json"), seconds: clip.seconds };
@@ -138,6 +140,7 @@ export async function readStep(
   const looks =
     (picked && (await pickedSheets(library, every, work.dir))) || librarySheets(library);
   const count = countFor(words, shots, clip.seconds);
+  const kit = kitOf(library);
   const text = [
     `Auto: effects across the whole of ${clip.src} (${clip.seconds} s, ${clip.width}x${clip.height}), chosen for the person.`,
     `About ${count} effects suit this clip, spread across it, a series counting as one however many items it has; they may not overlap. Take more, up to ${mostFor(clip.seconds)}, when more lines earn one. Where moments ask for more than that, leave out first a plain effect on a line that is not the point, then any plain one; keep the lines the video is most about and the striking effects. Up to ${MOST_CUTOUTS} may cut the person out (one inside the first ${OPENING_S} s is free): spend them, on the moments that matter most; where a moment's effects include one that cuts the person out and it shows what is said, take it over a card or a title. No stretch longer than ${EMPTY_SECONDS} s goes without one, and more than ${EMPTY_MOST} s is refused: where nothing said asks for an effect, a title on the key word or a zoom keeps it moving. They read best a second apart. The video is the whole clip, its sound unbroken, with each effect over its own seconds.`,
@@ -156,6 +159,7 @@ export async function readStep(
       ? `The clip cuts to another shot at ${shots.join(", ")} s: an effect stays inside one shot.`
       : "",
     `${faceSaid(faceIn(motion, clip, 0, clip.seconds)).replaceAll("these seconds", "the whole clip")} A title that hangs behind or above the head needs room above it or beside it.`,
+    kitText(kit),
     "The effects to choose from, each with when to use it. A gesture that is there makes an effect better; one that says how it works without a hand may be used without. One that needs a hand and does not say so goes only where the clip shows it.",
     ...Object.keys(KINDS).flatMap((kind) => [
       `## ${kind}`,
@@ -165,7 +169,7 @@ export async function readStep(
           const needs = e.needs
             .filter((need) => need !== "subject_mask")
             .flatMap((need) => (NEED_SAID[need] ? [NEED_SAID[need]] : []));
-          return `- ${e.id} (${e.min} to ${e.max} s, usually ${e.usual}): ${e.name}.${needsCutout(e) ? " Cuts the person out." : ""}${needs.length ? ` Needs ${needs.join(", ")}.` : ""}${WITHOUT[e.id] ? ` ${WITHOUT[e.id]}.` : ""} ${when(e)}`;
+          return `- ${e.id}${kitTag(kit, e.id)} (${e.min} to ${e.max} s, usually ${e.usual}): ${e.name}.${needsCutout(e) ? " Cuts the person out." : ""}${needs.length ? ` Needs ${needs.join(", ")}.` : ""}${WITHOUT[e.id] ? ` ${WITHOUT[e.id]}.` : ""} ${when(e)}`;
         }),
     ]),
     momentsText(picked ? await pickedMoments(work) : []),
@@ -180,4 +184,10 @@ export async function readStep(
   };
   await work.write("plan-ask.json", JSON.stringify(ask));
   return { ask: work.file("plan-ask.json"), seconds: clip.seconds };
+}
+
+function kitLineOf(library: string): string {
+  const kit = kitOf(library);
+  if (!kit) return "";
+  return `\n\nThe captions and pace are those of one video of ${kit.main.name}'s channel; the graphics come from all of that channel's videos, with a few of ${kit.aux.name}'s and at most two borrowed for one line each${kit.borrowed.length ? ` (${kit.borrowed.map((one) => `${one.id} for "${one.line}"`).join("; ")})` : ""}. Take the most striking graphics first (takeovers, cards, charts, counters, comparisons, big cut-out words, camera moves), one every three to five seconds, each used the way it is in its own video.`;
 }

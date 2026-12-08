@@ -27,6 +27,7 @@ import { isMotion, type Motion, readHeads, readMotion } from "./motion.js";
 import { BRAND_FILE, type Brand, brandOf, ownStyle } from "./brand.js";
 import { type Placed, type Style, stylesFrom } from "./plan.js";
 import { isCaption, type Preset, presetAt } from "./preset.js";
+import { kitOf } from "./kit.js";
 import type { Word } from "./words.js";
 
 // Stages that wait on a model's answer: a round whose only stages going are these can move no further on its own.
@@ -226,7 +227,9 @@ export class Work {
     this.effectsKept ??= (async () => {
       const clip = await this.clip();
       const preset = this.preset;
-      const all = pool(preset?.folder ?? this.state.library, clip, (await this.words()).length > 0);
+      const kit = preset !== null && kitOf(this.state.library) !== null;
+      const from = kit || !preset ? this.state.library : preset.folder;
+      const all = pool(from, clip, (await this.words()).length > 0);
       return new Map(all.filter((e) => !preset || !isCaption(preset, e.id)).map((e) => [e.id, e]));
     })();
     this.effectsKept.catch(() => (this.effectsKept = null));

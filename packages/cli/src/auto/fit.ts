@@ -119,7 +119,10 @@ export function inPlace(
     const home = homes[0]!;
     const there = out[home];
     if (there === null || (there !== undefined && !isObject(there))) continue;
-    out[home] = { ...(there ?? {}), ...(there?.[name] === undefined ? { [name]: value } : {}) };
+    out[home] = {
+      ...(there ?? {}),
+      ...(there?.[name] === undefined ? { [name]: value } : {}),
+    };
     delete out[name];
     delete left[name];
   }
@@ -196,9 +199,41 @@ const markupOf = (nodes: ChildNode[]) =>
 const COMMENT = 8;
 const isElement = (node: ChildNode): node is Element => node.nodeType === 1;
 
+const inScript = (value: unknown): string => JSON.stringify(value).replace(/</g, "\\u003c");
+
 /** A composed effect page as a composition the video's own page mounts: its id its own, its files found from the
  * project's folder, its values its own, nothing set on the page's document. Null when the page is not the templates'
  * shape. `names` are what lies in the effect's folder: files, and folders with a slash. */
+const SVG_NAMED = [
+  "filter",
+  "lineargradient",
+  "radialgradient",
+  "clippath",
+  "mask",
+  "pattern",
+  "marker",
+];
+
+function ownSvgIds(id: string, rootId: string | null, authored: string[]): string {
+  return `<script>(() => {
+  const root = ${rootId ? `document.getElementById(${inScript(rootId)}) || ` : ""}document.querySelector('[data-composition-id="${id}"]');
+  if (!root) return;
+  const authored = new Set(${inScript(authored)});
+  const kinds = new Set(${JSON.stringify(SVG_NAMED)});
+  const made = [...root.querySelectorAll("svg [id]")].filter((one) => kinds.has(one.tagName.toLowerCase()) && !authored.has(one.id));
+  if (!made.length) return;
+  const fresh = new Map(made.map((one) => [one.id, ${inScript(`${id}-`)} + one.id]));
+  for (const one of made) one.id = fresh.get(one.id);
+  const ref = /(url\\(\\s*["']?#|^#)([^"')\\s]+)/g;
+  for (const one of root.querySelectorAll("*"))
+    for (const attr of [...one.attributes]) {
+      if (!attr.value.includes("#")) continue;
+      const next = attr.value.replace(ref, (whole, open, name) => (fresh.has(name) ? open + fresh.get(name) : whole));
+      if (next !== attr.value) one.setAttribute(attr.name, next);
+    }
+})();</script>`;
+}
+
 export function livePage(html: string, id: string, folder: string, names: string[]): string | null {
   const { document } = parseHTML(html);
   const rootNode = document.querySelector("[data-composition-id]");
@@ -224,7 +259,22 @@ export function livePage(html: string, id: string, folder: string, names: string
   }
   const own = `[data-composition-id="${id}"]`;
   const paths = names.map(escapeRe).join("|");
-  const page = [...styles, root.outerHTML, ...scripts]
+  // Mounted, the root's element keeps its id and loses its data: a script that reads them through a name
+  // (const frame = root.dataset) finds them there again.
+  const data = Object.fromEntries(
+    ["duration", "width", "height", "fps"].flatMap((name) => {
+      const value = root.getAttribute(`data-${name}`);
+      return value ? [[name, value]] : [];
+    }),
+  );
+  const rootId = root.getAttribute("id");
+  const restored = rootId
+    ? [
+        `<script>(() => { const root = document.getElementById(${inScript(rootId)}); if (root) for (const [name, value] of Object.entries(${inScript(data)})) root.dataset[name] ??= value; })();</script>`,
+      ]
+    : [];
+  const authored = [...root.querySelectorAll("[id]")].map((one) => one.getAttribute("id") ?? "");
+  const page = [...styles, root.outerHTML, ...restored, ...scripts, ownSvgIds(id, rootId, authored)]
     .join("\n")
     .replace(
       new RegExp(`data-composition-id=(["'])${original}\\1`, "g"),
@@ -241,9 +291,10 @@ export function livePage(html: string, id: string, folder: string, names: string
     .replace(new RegExp(`__timelines\\[(["'\`])${original}\\1\\]`, "g"), `__timelines[$1${id}$1]`)
     .replace(new RegExp(`__timelines\\.${original}\\b`, "g"), `__timelines[${JSON.stringify(id)}]`)
     .replaceAll("__EFFECT_PARAMS", `__EFFECT_PARAMS_${id.replace(/\W/g, "_")}`)
-    // Mounted, the root is no longer the element that says its size and length.
+    // Mounted, a root with no id to give its data back to no longer says its size and length. Reads only:
+    // `clip.dataset.duration = 2` sets a child's own length, and `(2.81) = 2` would stop the script.
     .replace(
-      /\b[A-Za-z_$][\w$]*\.dataset\.(duration|width|height)\b/g,
+      rootId ? /$^/ : /\b[A-Za-z_$][\w$]*\.dataset\.(duration|width|height)\b(?!\s*=(?!=))/g,
       (whole, name: string) => sizes.get(name) ?? whole,
     )
     .replaceAll("document.documentElement", `document.querySelector('${own}')`)

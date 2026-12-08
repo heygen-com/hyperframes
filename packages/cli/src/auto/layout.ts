@@ -1,6 +1,6 @@
 // Effects and captions on the timeline: each effect composed on its own seconds of the clip and mounted live in the
 // project's index.html over the clip (nothing is rendered), the captions as one layer over all of it.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { readdir, readFile, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { brandFaces, brandFilesIn, withBrandFaces } from "./brand.js";
@@ -41,6 +41,7 @@ import { editedPage } from "./editFit.js";
 import { PAGE_LEFT } from "./pageText.js";
 import { saidOff, saidShown, wordsOnScreen } from "./saidShown.js";
 import { type Effect, OWN_STILLS } from "./library.js";
+import { picturesAt } from "./pictures.js";
 import { measured, ride } from "./motion.js";
 import type { Placed } from "./plan.js";
 import { MATTE, told } from "./placements.js";
@@ -96,6 +97,13 @@ async function written(p: Placed, clip: Clip, work: Work): Promise<string> {
   const at = join(folderIn(work.dir, join(work.dir, "made")), p.id);
   await rm(at, { recursive: true, force: true });
   await copyRealTree(join(p.effect.folder, "template"), at);
+  const made = picturesAt(work, p.id);
+  if (existsSync(made))
+    await copyRealTree(
+      made,
+      at,
+      (src) => src.startsWith(join(made, "gen")) || src === join(made, "frame.jpg"),
+    );
   if (OWN_STILLS.has(p.effect.id) || p.effect.meta.own_stills) await ownStills(at, clip);
   await copyOver(await cutOf(p, clip, work.dir), join(at, "clip.mp4"));
   if (p.effect.slots.includes("main_matte"))
@@ -393,6 +401,8 @@ async function laidPlanned(
   };
 }
 
+const round3 = (value: number) => Math.round(value * 1000) / 1000;
+
 /** The style's captions, one layer for each treatment across the whole clip, over the graphics. */
 async function laidCaptions(
   preset: Preset,
@@ -414,7 +424,9 @@ async function laidCaptions(
       outside(said, quiet),
     ]),
   );
-  const place = captionPlace(faceIn(motion, clip, 0, clip.seconds), clip);
+  const found = captionPlace(faceIn(motion, clip, 0, clip.seconds), clip);
+  const below = preset.captions.below_chin;
+  const place = below === undefined ? found : { ...found, y: round3(found.chin + below) };
   // A clip that cuts has another chin in each shot.
   const edges = [0, ...shots, clip.seconds];
   const chins = shots.length
@@ -426,11 +438,11 @@ async function laidCaptions(
   const rows: string[] = [];
   let count = 0;
   for (const { id } of preset.effects.filter((row) => layers[row.id])) {
-    const said = (layers[id] ?? []).map((w) =>
-      chins.length
-        ? { ...w, chin: chins.find((each) => Number(w.start) < each.to)?.chin ?? place.chin }
-        : w,
-    );
+    const said = (layers[id] ?? []).map((w) => {
+      if (!chins.length) return w;
+      const chin = chins.find((each) => Number(w.start) < each.to)?.chin ?? place.chin;
+      return { ...w, chin, ...(below === undefined ? {} : { y: round3(chin + below) }) };
+    });
     const template = join(preset.folder, id, "template");
     const page = await readFile(join(template, "index.html"), "utf8");
     const names = [

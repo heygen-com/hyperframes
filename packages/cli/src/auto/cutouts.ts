@@ -40,7 +40,7 @@ export function cutOutQueue(now = Date.now) {
 }
 
 /** The job's answer with every leg's time in ms: the cut and the trim here, and HeyGen's own legs as it told them. */
-export function timed(stdout: string, cut: number, trim: number): string {
+function timed(stdout: string, cut: number, trim: number): string {
   let said: Record<string, unknown> = {};
   try {
     const parsed: unknown = JSON.parse(stdout);
@@ -76,6 +76,18 @@ export const selfCommand = (args: string[]): [string, string[]] => {
     throw new Error(`the CLI is started only by absolute path, not ${command}`);
   return [command, [...lead, ...args]];
 };
+
+export const selfRun = (args: string[], cwd: string, timeout: number): Promise<void> =>
+  new Promise((done, fail) => {
+    const [command, lead] = selfCommand(args);
+    execFile(
+      command,
+      lead,
+      { cwd, env: projectEnvForChild(), maxBuffer: 16 * 1024 * 1024, timeout },
+      (err, _out, said) =>
+        err ? fail(new Error(`${err.message}\n${String(said).slice(-300)}`)) : done(),
+    );
+  });
 
 const TAKEN_MS = 25_000;
 const TAKEN_MB_MS = 1_000;

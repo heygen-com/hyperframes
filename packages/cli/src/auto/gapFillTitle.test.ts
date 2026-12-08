@@ -139,6 +139,15 @@ it("passes over a title whose one text slot its template keeps as a list", () =>
   );
 });
 
+it("passes over a title whose one text slot names an item of a list", () => {
+  const word = words[3]!;
+  const ladder = {
+    ...effect("ladder-label", ["takes[].text"]),
+    template: `<script>const DEFAULTS = { takes: [{ text: "the reference film's own line", start: 0 }] };</script>`,
+  } as Effect;
+  expect(titleRow(31.4, 46.5, word, words, [ladder], new Set())).toBeNull();
+});
+
 it("opens with a punch-in from the opening's own cut-out when the first effect is taken off", async () => {
   calls.live = [on("p2", 8.6, 20)];
   writeFileSync(join(dir, "cutout-0-8.webm"), "");

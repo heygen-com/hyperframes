@@ -338,6 +338,7 @@ export function titleRow(
       !isKind(effect.id, TITLES) ||
       used.has(effect.id) ||
       slots.length !== 1 ||
+      slots[0]!.includes("[]") ||
       effect.max < READ_LEAST
     )
       continue;

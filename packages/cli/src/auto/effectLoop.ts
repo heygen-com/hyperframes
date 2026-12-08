@@ -11,6 +11,7 @@ import type { Captions } from "./layoutKept.js";
 import { type Edit, editedPage } from "./editFit.js";
 import { filledGaps } from "./gapFill.js";
 import { isObject, type Json, type JsonObject } from "./json.js";
+import { kitOf } from "./kit.js";
 import type { Finding } from "./layoutCheck.js";
 import { takenOff } from "./layoutCode.js";
 import {
@@ -39,7 +40,7 @@ import type { Work } from "./work.js";
 import { OffOrigin } from "./sameOrigin.js";
 import { passedNow } from "./passedPages.js";
 
-const LOOP_MS = 60_000;
+const LOOP_MS = 120_000;
 /** A round is not begun with less time than this left. */
 const ROUND_LEAST_MS = 8_000;
 /** Looks running at once, each a browser: more only queue. */
@@ -289,6 +290,8 @@ export async function loopOn(
           page,
           latest ? [...history, `What the film shows now:\n${latest}`] : history,
           MOST_ROUNDS - round + 1,
+          kitOf(work.state.library) !== null,
+          work.preset !== null,
         ),
       },
       ...(await Promise.all([...(book.image ? [book.image] : []), ...pictures].map(imagePart))),

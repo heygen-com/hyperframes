@@ -3,11 +3,8 @@
 import { readFile } from "node:fs/promises";
 import { Script } from "node:vm";
 import { Refused } from "./refused.js";
-import { defaultsOf } from "./defaults.js";
 import { reachAdded } from "./editReach.js";
-import { sampleTexts } from "./fit.js";
 import { isObject, type Json, type JsonObject } from "./json.js";
-import { pageTexts } from "./pageText.js";
 import type { Placed } from "./plan.js";
 import { phrases, type Word } from "./words.js";
 import type { Work } from "./work.js";
@@ -28,7 +25,6 @@ export const SAID_LINE =
 
 const seconds = (value: number) => String(Math.round(value * 100) / 100);
 
-/** The words of these seconds, one phrase a line, timed from the effect's start. */
 export function wordsSaid(words: Word[], p: { start: number; end: number }): string {
   const inside = words.filter((w) => w.end > p.start && w.start < p.end);
   if (!inside.length) {
@@ -47,13 +43,18 @@ export interface EditContext {
   face: string;
   frame: { width: number; height: number };
   style: string | null;
+  lent?: boolean;
 }
 
 /** The one goal, the facts of these seconds, and the page. */
 function editAsk(p: Placed, context: EditContext, page: string): string {
   const length = seconds(p.end - p.start);
   return [
-    `This effect ("${p.effect.name}") plays from ${seconds(p.start)} to ${seconds(p.end)} s of the clip, ${length} s long; the file's timeline starts at 0 with it. The speaker says what is below in these seconds. Edit this file so it shows what they say: every word, every number and every picture on screen comes from these words (shortened if need be), none of the template's sample words, figures or pictures stays; a picture that does not fit what is said is replaced by a simple inline SVG icon drawn for it, or taken out when none can be drawn; all text stays inside its own box, and nothing covers the face. Any caption or subtitle bar the template carries for lines spoken is taken out: the video has its own captions. If the words of these seconds cannot carry this effect, answer only ${SKIP}.`,
+    `This effect ("${p.effect.name}") plays from ${seconds(p.start)} to ${seconds(p.end)} s of the clip, ${length} s long; the file's timeline starts at 0 with it. The speaker says what is below in these seconds. Edit this file so it shows what they say: every word, every number and every picture on screen comes from these words (shortened if need be), none of the template's sample words, figures or pictures stays; a picture that does not fit what is said is taken out; all text stays inside its own box, and nothing covers the face. Any caption or subtitle bar the template carries for lines spoken is taken out: the video has its own captions. ${
+      context.lent
+        ? `This effect was made for a line of another video: rewrite its words, figures and labels so they say this line (a list takes this line's items, a card this line's key words and its number). Answer only ${SKIP} when what it shows cannot be made from these words at all: it needs a real screenshot, logo, app screen or screen recording, or nothing is said in these seconds. A photo or clip of a thing, place or action is not a reason: name it in "pictures" and it is made new for this line.`
+        : `If the words of these seconds cannot carry this effect, answer only ${SKIP}.`
+    }`,
     `Otherwise answer only a JSON list of edits, [{"old": "...", "new": "..."}], applied in order: each "old" copied exactly from the file and found there once. Change only what must change; do not rewrite the file.`,
     `${SAID_LINE}\n${context.words}`,
     `The frame is ${context.frame.width}x${context.frame.height} px. ${context.face}`,
@@ -70,9 +71,9 @@ export function editAgainAsk(p: Placed, context: EditContext, page: string, wron
 }
 
 /** The answer's edits, or SKIP; an answer of any other shape is refused. */
+// fallow-ignore-next-line complexity
 export function editsOf(given: Json): Edit[] | typeof SKIP {
   if (typeof given === "string" && /^\W*SKIP\W*$/i.test(given.trim())) return SKIP;
-  // {"skip": true} or {"skip": "why"} is the same answer in JSON.
   if (isObject(given) && (given.skip === true || (typeof given.skip === "string" && given.skip)))
     return SKIP;
   if (isObject(given) && (given.done === true || given.ok === true)) return [];
@@ -94,13 +95,13 @@ const editList = (list: Json[]): Edit[] =>
     return { old: one.old, new: one.new };
   });
 
-/** What a fit answers for one effect: values for its row and edits to its page, both optional. */
 export interface FitAnswer {
   params: JsonObject | null;
   edits: Edit[];
 }
 
 /** The answer as values and edits: {"params", "edits"}, {"edit": [...]}, a list of edits, {"done": true} or SKIP. */
+// fallow-ignore-next-line complexity
 export function answerOf(given: Json): FitAnswer | typeof SKIP {
   if (typeof given === "string" && /^\W*SKIP\W*$/i.test(given.trim())) return SKIP;
   if (Array.isArray(given)) return { params: null, edits: editList(given) };
@@ -173,21 +174,4 @@ export function brokenScripts(page: string): string[] {
 /** The page an effect plays: as the model edited it, or the template's own. */
 export async function editedPage(work: Work, p: Placed): Promise<string> {
   return work.has(editFile(p.id)) ? readFile(work.file(editFile(p.id)), "utf8") : p.effect.template;
-}
-
-const plain = (text: string) => text.toLowerCase().replace(/\s+/g, " ").trim();
-const SAMPLE_WORDS = 3;
-
-/** The template's own sentences, which the screen must not show: three words or more, none said in the clip. */
-export function samplesOf(template: string, said: string): string[] {
-  const heard = plain(said);
-  const all = [
-    ...pageTexts(template).map((one) => one.text),
-    ...sampleTexts(defaultsOf(template)).map(([, text]) => text),
-  ];
-  return [...new Set(all.map(plain))].filter(
-    (text) =>
-      text.split(" ").filter((word) => /\p{L}/u.test(word)).length >= SAMPLE_WORDS &&
-      !heard.includes(text),
-  );
 }

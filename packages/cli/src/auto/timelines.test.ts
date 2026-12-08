@@ -2,6 +2,8 @@ import { runInNewContext } from "node:vm";
 import { expect, it } from "vitest";
 import { livePage } from "./fit.js";
 
+const NO_DOM = { getElementById: () => null, querySelector: () => null };
+
 const pageWith = (registers: string) => `<!doctype html><html><head></head><body>
 <div data-composition-id="main" data-duration="4"><p>hi</p></div>
 <script>const tl = {}; ${registers}</script>
@@ -22,7 +24,7 @@ it("keeps every effect's timeline in the registry, however its template register
   };
   for (const [id, registers] of Object.entries(templates)) {
     const live = livePage(pageWith(registers), id, `effects/${id}`, []) ?? "";
-    for (const script of scriptsOf(live)) runInNewContext(script, { window });
+    for (const script of scriptsOf(live)) runInNewContext(script, { window, document: NO_DOM });
   }
   expect(Object.keys(window.__timelines ?? {}).sort()).toEqual(["auto-p1", "auto-p2", "auto-p3"]);
 });
