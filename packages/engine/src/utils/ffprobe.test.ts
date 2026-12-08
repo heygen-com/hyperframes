@@ -2349,7 +2349,19 @@ describe.skipIf(!HAS_FFPROBE)("VP8/VP9 decoded alpha plane probe on real files",
   });
 
   it("extractMediaMetadata records whether VP8/VP9 decodes an alpha plane, tagged or not", async () => {
-    const { extractMediaMetadata } = await import("./ffprobe.js");
+    const t0 = performance.now();
+    const { extractMediaMetadata: real } = await import("./ffprobe.js");
+    console.log(`PROBE alpha import ${Math.round(performance.now() - t0)}ms`);
+    const extractMediaMetadata = async (file: string) => {
+      const t = performance.now();
+      try {
+        return await real(file);
+      } finally {
+        console.log(
+          `PROBE alpha ${file.split(/[\\/]/).pop()} ${Math.round(performance.now() - t)}ms`,
+        );
+      }
+    };
     const vp9 = await extractMediaMetadata(opaqueVp9);
     expect(vp9).toMatchObject({ videoCodec: "vp9", hasAlpha: false, alphaPlaneDecoded: false });
     const vp8 = await extractMediaMetadata(opaqueVp8);

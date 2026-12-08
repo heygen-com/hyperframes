@@ -13,7 +13,11 @@ on:
 jobs:
   probe:
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 110
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1/3, 3/3]
     steps:
       - name: Disable Windows Defender real-time monitoring and update its signatures now
         shell: pwsh
@@ -30,7 +34,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           # Only the engine-cli lanes read an LFS file (engine's ffprobe test parses a producer HDR PNG).
-          lfs: false
+          lfs: true
 
       # -----------------------------------------------------------------
       # Install FFmpeg so vitest suites that gate on `HAS_FFMPEG`
@@ -86,18 +90,14 @@ jobs:
         shell: pwsh
         run: node --import tsx packages/cli/scripts/prepare-process-test-browser.mjs
 
-      - name: Loop the two Windows timeouts, quiet then under CPU load
+      - name: Loop the real lane command for this shard
         shell: pwsh
-        timeout-minutes: 60
+        timeout-minutes: 75
         run: |
           $ErrorActionPreference = 'Continue'
-          "cpus=$([Environment]::ProcessorCount)"
-          function Round($tag) {
-            "::group::$tag ffprobe steps"; node scripts/probe/ffprobe-steps.mjs; "::endgroup::"
-            "::group::$tag ffprobe test"; bun run --cwd packages/engine test -- src/utils/ffprobe.test.ts -t "decoded alpha plane" --reporter=verbose; "PROBE-EXIT $tag ffprobe=$LASTEXITCODE"; "::endgroup::"
-            "::group::$tag localPage test"; bun run --cwd packages/cli test -- src/capture/localPage.browser.test.ts --reporter=verbose; "PROBE-EXIT $tag localPage=$LASTEXITCODE"; "::endgroup::"
+          for ($i = 1; $i -le 3; $i++) {
+            "::group::round $i"
+            ./scripts/ci/run-with-deadline.ps1 -Minutes 22 -Command 'bun run --filter @hyperframes/engine --filter @hyperframes/cli test -- --maxWorkers=2 --reporter=verbose --shard=${{ matrix.shard }}'
+            "PROBE-EXIT round $i shard ${{ matrix.shard }} = $LASTEXITCODE"
+            "::endgroup::"
           }
-          for ($i = 1; $i -le 3; $i++) { Round "quiet-$i" }
-          $burn = 1..3 | ForEach-Object { Start-Job { while ($true) { $x = 1 } } }
-          for ($i = 1; $i -le 6; $i++) { Round "load-$i" }
-          $burn | Stop-Job; $burn | Remove-Job
