@@ -102,6 +102,20 @@ describe("validateOp with GSAP script", () => {
     if (!r.ok) expect(r.code).toBe("E_TARGET_NOT_FOUND");
   });
 
+  it("asks to unroll before editing one of two instances of the same source tween", () => {
+    const script = `const tl = gsap.timeline();
+function show(p) { tl.to("#box", { x: 1 }, p); }
+show(2); show(2);`;
+    const parsed = fresh(script);
+    const op = { type: "removeGsapTween", animationId: "#box-to-2000-position" } as const;
+    expect(validateOp(parsed, op)).toMatchObject({
+      ok: false,
+      code: "E_SHARED_TWEEN",
+      hint: expect.stringContaining("Unroll"),
+    });
+    expect(applyOp(parsed, op).forward).toHaveLength(0);
+  });
+
   it("addLabel → ok:true", () => {
     expect(validateOp(fresh(), { type: "addLabel", name: "start", position: 0 }).ok).toBe(true);
   });

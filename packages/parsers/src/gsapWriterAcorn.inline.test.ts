@@ -130,3 +130,42 @@ window.__timelines["main"] = tl;`;
     expect(setB?.match(/immediateRender/g)).toHaveLength(1);
   });
 });
+
+describe("editing a tween from its displayed ID", () => {
+  const timeline = "const tl = gsap.timeline();";
+  const helper = 'function show(p) { tl.to("#a", { x: 100, duration: 1 }, p); }';
+
+  it("edits the authored call for one helper invocation", () => {
+    const script = [timeline, helper, "show(2);"].join("\n");
+    const [tween] = parseGsapScriptAcorn(script).animations;
+    expect(updateAnimationInScript(script, tween!.id, { duration: 4 })).toBe(
+      script.replace("duration: 1", "duration: 4"),
+    );
+  });
+
+  it("keeps the computed key and selects the right method in a chain", () => {
+    const script = [
+      timeline,
+      'function show(k) { tl.to("#a", { [k]: 0.35, y: 50, duration: 1 }, 0).to("#b", { x: 7, duration: 2 }, 0); }',
+      'show("x");',
+    ].join("\n");
+    const actual = parseGsapScriptAcorn(script).animations.map(({ id }) =>
+      updateAnimationInScript(script, id, { duration: 4 }),
+    );
+    expect(actual).toEqual([
+      script.replace("duration: 1", "duration: 4"),
+      script.replace("duration: 2", "duration: 4"),
+    ]);
+  });
+
+  it("keeps shared calls untouched and targets the literal tween with the same position", () => {
+    const literal = 'tl.to("#a", { x: 300, duration: 3 }, 2);';
+    const script = [timeline, helper, "show(2);", "show(2);", literal].join("\n");
+    const [first, second, direct] = parseGsapScriptAcorn(script).animations;
+    expect(removeAnimationFromScript(script, first!.id)).toBe(script);
+    expect(updateAnimationInScript(script, second!.id, { duration: 4 })).toBe(script);
+    expect(updateAnimationInScript(script, direct!.id, { duration: 4 })).toBe(
+      script.replace("duration: 3", "duration: 4"),
+    );
+  });
+});

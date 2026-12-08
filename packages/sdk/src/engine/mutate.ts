@@ -37,6 +37,7 @@ import {
   setOwnText,
   getSiblingIndex,
   gsapScriptFor,
+  getGsapScripts,
   gsapScriptWhere,
   querySelectorAllDeep,
   type GsapScriptSlot,
@@ -1784,14 +1785,27 @@ function locateGsapAnimation(parsed: ParsedDocument, animationId: string) {
  */
 function gsapAnimationMissing(parsed: ParsedDocument, animationId: string): CanResult | null {
   const slot = scriptHolding(parsed, animationId);
+  if (
+    slot.text &&
+    parseGsapScriptAcornForWrite(slot.text)?.located.some((l) => l.id === animationId)
+  )
+    return null;
+  if (
+    getGsapScripts(parsed.document).some((script) =>
+      parseGsapScriptAcornForWrite(script)?.sharedIds.has(animationId),
+    )
+  )
+    return canErr(
+      "E_SHARED_TWEEN",
+      `Animation "${animationId}" shares its source with other tween instances.`,
+      "Unroll the timeline before editing an individual instance.",
+    );
   if (slot.text === null) return gsapScriptMissing(slot);
-  return parseGsapScriptAcornForWrite(slot.text)?.located.some((l) => l.id === animationId)
-    ? null
-    : canErr(
-        "E_TARGET_NOT_FOUND",
-        `No GSAP animation found with id "${animationId}".`,
-        "Animation ids are positional and shift after edits. Re-read them from comp before dispatching.",
-      );
+  return canErr(
+    "E_TARGET_NOT_FOUND",
+    `No GSAP animation found with id "${animationId}".`,
+    "Animation ids are positional and shift after edits. Re-read them from comp before dispatching.",
+  );
 }
 
 /** Validate updateArcSegment: the tween must have an enabled arc with that segment. */

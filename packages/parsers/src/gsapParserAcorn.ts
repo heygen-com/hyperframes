@@ -1950,6 +1950,7 @@ export interface ParsedGsapAcornForWrite {
   hasTimeline: boolean;
   timelineDeclaration?: TimelineDetection["declaration"];
   located: Array<{ id: string; call: TweenCallInfo; animation: GsapAnimation }>;
+  sharedIds: Set<string>;
 }
 
 /**
@@ -1976,18 +1977,30 @@ export function parseGsapScriptAcornForWrite(script: string): ParsedGsapAcornFor
     );
     applyTimelineDefaults(rawAnims, detection.defaults);
     resolveTimelinePositions(rawAnims, collectAddLabelDefs(ast, ref, scope, calls));
-    const animations = assignStableIds(rawAnims);
-    const located = calls.map((call, i) => ({
-      id: animations[i]!.id,
-      call,
-      animation: animations[i]!,
-    }));
+    const read = readGsapScript(script, ast);
+    const displayedIds = new Set(read.parsed.animations.map((animation) => animation.id));
+    const sharedIds = new Set<string>();
+    const located = assignStableIds(rawAnims).map((animation, i) => {
+      const call = calls[i]!;
+      const offset = call.node.callee.property.start;
+      const ids = read.idsByMethodOffset.get(offset);
+      let id = animation.id;
+      if (ids?.length === 1) {
+        id = ids[0]!;
+      } else {
+        for (const sharedId of ids ?? []) sharedIds.add(sharedId);
+        // Unrolling still needs to address the authored call, separately from its displayed instances.
+        if (displayedIds.has(id)) id = `source:${offset}`;
+      }
+      return { id, call, animation: { ...animation, id } };
+    });
     return {
       ast,
       timelineVar,
       hasTimeline: detection.ref !== null,
       timelineDeclaration: detection.declaration,
       located,
+      sharedIds,
     };
   } catch {
     return null;
@@ -1998,7 +2011,11 @@ export function parseGsapScriptAcornForWrite(script: string): ParsedGsapAcornFor
 
 // Pure in `script`; a hit returns a copy, so one caller's edits never reach another's result.
 const PARSE_MEMO_ENTRIES = 4;
-const parseMemo = new Map<string, ParsedGsap>();
+interface ReadGsapScript {
+  parsed: ParsedGsap;
+  idsByMethodOffset: Map<number, string[]>;
+}
+const parseMemo = new Map<string, ReadGsapScript>();
 
 /**
  * Browser-safe equivalent of `parseGsapScript` (gsapParser.ts).
@@ -2017,16 +2034,20 @@ export function findTimelineScript<T extends { textContent: string | null }>(
 }
 
 export function parseGsapScriptAcorn(script: string): ParsedGsap {
-  const parsed = parseMemo.get(script) ?? parseGsapScriptAcornUncached(script);
+  return structuredClone(readGsapScript(script).parsed);
+}
+
+function readGsapScript(script: string, authoredAst?: acorn.Program): ReadGsapScript {
+  const parsed = parseMemo.get(script) ?? parseGsapScriptAcornUncached(script, authoredAst);
   parseMemo.delete(script);
   parseMemo.set(script, parsed);
   if (parseMemo.size > PARSE_MEMO_ENTRIES) parseMemo.delete(parseMemo.keys().next().value!);
-  return structuredClone(parsed);
+  return parsed;
 }
 
-function parseGsapScriptAcornUncached(script: string): ParsedGsap {
+function parseGsapScriptAcornUncached(script: string, authoredAst?: acorn.Program): ReadGsapScript {
   try {
-    const ast = parseProgram(script);
+    const ast = authoredAst ? { ...authoredAst } : parseProgram(script);
     const scope = collectScopeBindings(ast);
     const detection = findTimelineVar(ast, scope);
     const ref: TimelineRef = detection.ref ?? { kind: "identifier", name: "tl" };
@@ -2045,13 +2066,17 @@ function parseGsapScriptAcornUncached(script: string): ParsedGsap {
     }
     const identifierBindings = collectIdentifierBindingIndex(ast);
     const targetBindings = collectTargetBindings(ast, scope, identifierBindings);
-    const rawAnims = readTimelineAnimations(
-      { ast, script, scope, identifierBindings, targetBindings },
-      ref,
-      detection.defaults,
-      true,
-    );
+    const context = { ast, script, scope, identifierBindings, targetBindings };
+    const { calls, rawAnims } = readTimeline(context, ref, detection.defaults, true);
     const animations = assignStableIds(rawAnims);
+    const idsByMethodOffset = new Map<number, string[]>();
+    for (const [i, animation] of animations.entries()) {
+      // Chained calls share a start offset, but each method has its own token.
+      const offset = calls[i]!.node.callee.property.start;
+      const ids = idsByMethodOffset.get(offset);
+      if (ids) ids.push(animation.id);
+      else idsByMethodOffset.set(offset, [animation.id]);
+    }
 
     const declPattern =
       ref.kind === "identifier"
@@ -2078,9 +2103,12 @@ function parseGsapScriptAcornUncached(script: string): ParsedGsap {
     if (detection.timelineCount > 1) result.multipleTimelines = true;
     if (detection.timelineCount > 0 && detection.ref === null)
       result.unsupportedTimelinePattern = true;
-    return result;
+    return { parsed: result, idsByMethodOffset };
   } catch {
-    return { animations: [], timelineVar: "tl", preamble: "", postamble: "" };
+    return {
+      parsed: { animations: [], timelineVar: "tl", preamble: "", postamble: "" },
+      idsByMethodOffset: new Map(),
+    };
   }
 }
 
@@ -2099,6 +2127,15 @@ export function readTimelineAnimations(
   defaults: TimelineDefaults | undefined,
   withGlobalSets: boolean,
 ): Omit<GsapAnimation, "id">[] {
+  return readTimeline(context, ref, defaults, withGlobalSets).rawAnims;
+}
+
+function readTimeline(
+  context: ReadContext,
+  ref: TimelineRef,
+  defaults: TimelineDefaults | undefined,
+  withGlobalSets: boolean,
+) {
   const { ast, script, scope, identifierBindings, targetBindings } = context;
   const calls = findAllTweenCalls(ast, ref, scope, targetBindings).filter(
     (call) => withGlobalSets || !call.global,
@@ -2116,7 +2153,7 @@ export function readTimelineAnimations(
   // real per-element motion instead of a flat no-op. Done after positions so
   // duration is settled; before ids so the annotation is part of the id.
   annotateStaggeredCollections(rawAnims);
-  return rawAnims;
+  return { calls, rawAnims };
 }
 
 /** Source offset of the first timeline or standalone GSAP MotionPathPlugin tween. */
