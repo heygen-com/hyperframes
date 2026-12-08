@@ -1,6 +1,12 @@
 // `auto run`: the steps one after another in one process, the model calls made through the Auto service, every change to
 // the timeline told as it happens. The steps are the same functions the offline commands run.
-import { picturesIn, picturesMade } from "./pictures.js";
+import { picturesAt, picturesIn, picturesMade, templatePictures } from "./pictures.js";
+import { samplesKept } from "./signature.js";
+import { defaultsOf } from "./defaults.js";
+import { kitOf } from "./kit.js";
+import { Refused } from "./refused.js";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { readFile } from "node:fs/promises";
 import { type Asker, AskError, asked } from "./ask.js";
 import { Cutouts } from "./cutouts.js";
@@ -224,6 +230,16 @@ async function runSteps(
                     skip: `its pictures could not be made: ${err instanceof Error ? err.message.slice(-200) : err}`,
                   };
                 });
+              if ("apply" in action && own && kitOf(work.state.library)) {
+                const kept = samplesKept(
+                  action.apply.params,
+                  defaultsOf(own.effect.template),
+                  await templatePictures(own.effect.folder),
+                  (file) => existsSync(join(picturesAt(work, own.id), file)),
+                );
+                if (kept && !last) throw new Refused(kept);
+                if (kept) action = { skip: kept };
+              }
               const answer: Json =
                 "skip" in action
                   ? "SKIP"

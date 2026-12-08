@@ -13,7 +13,10 @@ import { latestTime, TIMED, valuesWrong } from "./paramCheck.js";
 import { onGrid } from "./grid.js";
 import { placements } from "./placements.js";
 import { kitOf } from "./kit.js";
-import { signatureTouched } from "./signature.js";
+import { samplesKept, signatureTouched } from "./signature.js";
+import { picturesAt, templatePictures } from "./pictures.js";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { textNulled } from "./textNull.js";
 import type { Work } from "./work.js";
 
@@ -199,7 +202,14 @@ export async function appliedAnswer(
   answer: FitAnswer,
 ): Promise<string | null> {
   if (work.state?.library && kitOf(work.state.library)) {
-    const touched = answer.edits.map(signatureTouched).find(Boolean);
+    const touched =
+      answer.edits.map(signatureTouched).find(Boolean) ??
+      samplesKept(
+        answer.params,
+        defaultsOf(p.effect.template),
+        await templatePictures(p.effect.folder),
+        (file) => existsSync(join(picturesAt(work, p.id), file)),
+      );
     if (touched) return touched;
   }
   const before = await editedPage(work, p);
