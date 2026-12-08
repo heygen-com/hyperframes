@@ -449,6 +449,7 @@ export interface ScanProjectMediaCodecMapOptions {
    * defaults to a shared module-level cache when omitted. */
   cache?: MediaCodecProbeCache;
   runner?: FfprobeRunner;
+  outsideAssetsAllowed?: () => boolean | Promise<boolean>;
 }
 
 async function probeProjectAssets(
@@ -458,7 +459,9 @@ async function probeProjectAssets(
 ): Promise<Array<[LocalVideo, AssetCodecFacts | null]>> {
   const candidates = collectLocalVideoAssets(projectDir, htmlSources);
   const paths = [...candidates.keys()];
-  const readable = await Promise.all(paths.map((path) => readsProjectMediaOff(projectDir, path)));
+  const readable = await Promise.all(
+    paths.map((path) => readsProjectMediaOff(projectDir, path, options.outsideAssetsAllowed)),
+  );
   for (const [at, path] of paths.entries()) if (!readable[at]) candidates.delete(path);
   const cache = options.cache ?? defaultProbeCache;
   const entries = [...candidates.entries()];

@@ -326,21 +326,27 @@ export async function servesProjectPath(
   return (await adapter.outsideAssetsAllowed?.(projectDir)) ?? true;
 }
 
-export async function servesProjectMedia(
-  adapter: Pick<StudioApiAdapter, "outsideAssetsAllowed">,
+export async function readsProjectMediaOff(
   projectDir: string,
   path: string,
+  outsideAllowed: () => boolean | Promise<boolean> = () => true,
 ): Promise<boolean> {
-  return (
-    (await servesProjectPath(adapter, projectDir, path)) &&
-    !(await isPrivateProjectFileOff(projectDir, path))
-  );
-}
-
-export async function readsProjectMediaOff(projectDir: string, path: string): Promise<boolean> {
   if (!isWithinProjectRoot(projectDir, path) || (await isPrivateProjectFileOff(projectDir, path)))
     return false;
   const real = await linkedOutsideOff(projectDir, path).catch(() => "unresolvable" as const);
   if (real === null) return true;
-  return real !== "unresolvable" && !(await outsideLinkRefusalOff(projectDir, path, real));
+  if (real === "unresolvable" || (await outsideLinkRefusalOff(projectDir, path, real)))
+    return false;
+  return outsideAllowed();
 }
+
+export const servesProjectMedia = (
+  adapter: Pick<StudioApiAdapter, "outsideAssetsAllowed">,
+  projectDir: string,
+  path: string,
+): Promise<boolean> =>
+  readsProjectMediaOff(
+    projectDir,
+    path,
+    async () => (await adapter.outsideAssetsAllowed?.(projectDir)) ?? true,
+  );

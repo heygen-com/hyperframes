@@ -932,4 +932,26 @@ describe("HDR video previews through the SDR tone-mapped copy", () => {
     expect(Object.keys(scan.sourceFacts)).toEqual(["/cam.mp4"]);
     expect(Object.keys(scan.codecMap)).toEqual(["/cam.mp4"]);
   });
+
+  // fails without the fix: the scan probed a linked outside video the host refuses, which the preview would not serve.
+  it("probes a linked outside video only where the host allows outside files", async () => {
+    const project = tmpProject();
+    const outside = tmpProject();
+    writeFileSync(join(outside, "clip.mp4"), "outside video");
+    symlinkSync(join(outside, "clip.mp4"), join(project, "clip.mp4"));
+    const runner = makeRunner({
+      [join(project, "clip.mp4")]: { codecName: "h264", size: [1920, 1080] },
+    });
+    const html = [{ html: videoHtml("clip.mp4") }];
+    const refused = await scanProjectMedia(project, html, {
+      runner,
+      outsideAssetsAllowed: () => false,
+    });
+    expect(refused.sourceFacts).toEqual({});
+    const allowed = await scanProjectMedia(project, html, {
+      runner,
+      outsideAssetsAllowed: () => true,
+    });
+    expect(Object.keys(allowed.sourceFacts)).toEqual(["/clip.mp4"]);
+  });
 });
