@@ -24,6 +24,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   renameSync,
   type ReadStream,
@@ -432,7 +433,12 @@ async function sendFileBody<T>(
   send: (body: ReadStream) => Promise<T>,
 ): Promise<T> {
   for (let attempt = 1; ; attempt++) {
-    const body = createReadStream(path, range && { start: range.start, end: range.end - 1 });
+    // Opened before the send, so a send refused unread leaves no pending open to fail once the file is gone.
+    const fd = openSync(path, "r");
+    const body = createReadStream(path, {
+      fd,
+      ...(range && { start: range.start, end: range.end - 1 }),
+    });
     try {
       return await send(body);
     } catch (error) {
