@@ -6,7 +6,6 @@ import {
   mkdirSync,
   readFileSync,
   realpathSync,
-  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -145,8 +144,10 @@ function sealKey(create: boolean): Buffer | null {
   writeFileSync(staged, randomBytes(SEAL_KEY_BYTES), { mode: 0o600 });
   try {
     linkSync(staged, path);
-  } catch {
-    if (!readSealKey(path)) renameSync(staged, path);
+  } catch (error) {
+    // A drive without hard links: create it in place; another run's key, once there, is never replaced.
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST")
+      writeFileSync(path, readFileSync(staged), { flag: "wx", mode: 0o600 });
   } finally {
     rmSync(staged, { force: true });
   }
@@ -178,20 +179,29 @@ function writeRecordOrRefuse(dir: string, name: string, data: string): void {
     throw new Refusal(`Could not write ${join(dir, ".hyperframes", name)}.`);
 }
 
-/** A record this machine's history wrote for this folder, or null: one the folder came with is not believed. */
+const UNTRUSTED = Symbol("untrusted");
+
+/** A record this machine's history wrote for this folder, null when there is none, or UNTRUSTED for any other. */
 function readSealedRecord(dir: string, name: string): unknown {
-  const key = sealKey(false);
-  if (!key) return null;
+  let text: string;
   try {
-    const { record, seal } = JSON.parse(readRecord(dir, name, MAX_RECORD_BYTES));
-    if (typeof record !== "string" || typeof seal !== "string") return null;
+    text = readRecord(dir, name, MAX_RECORD_BYTES);
+  } catch {
+    return UNTRUSTED;
+  }
+  if (!text) return null;
+  const key = sealKey(false);
+  if (!key) return UNTRUSTED;
+  try {
+    const { record, seal } = JSON.parse(text);
+    if (typeof record !== "string" || typeof seal !== "string") return UNTRUSTED;
     const given = Buffer.from(seal, "hex");
     const expected = sealOf(key, dir, name, record);
     return given.length === expected.length && timingSafeEqual(given, expected)
       ? JSON.parse(record)
-      : null;
+      : UNTRUSTED;
   } catch {
-    return null;
+    return UNTRUSTED;
   }
 }
 
@@ -218,6 +228,8 @@ function readLastTurns(dir: string): Record<string, string[]> {
 
 /** The entries of `name`'s last ended turn; null when `name` never ended a turn here. */
 export function lastTurnParts(dir: string, name: string): string[] | null {
+  if (readSealedRecord(dir, LAST_TURNS_FILE) === UNTRUSTED)
+    throw new Refusal(`${name}'s last turn is not known on this machine; undo an entry by its id`);
   return readLastTurns(dir)[name] ?? null;
 }
 

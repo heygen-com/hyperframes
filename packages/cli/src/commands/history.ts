@@ -502,15 +502,20 @@ export default defineCommand({
               args.label,
               args.exclusive && owner.via === "preview",
             );
-            writeTurn(projectDir, {
-              via: owner.via,
-              id,
-              who,
-              label: args.label,
-              startedAt,
-              lastWriteAt: startedAt,
-              parts: [],
-            });
+            try {
+              writeTurn(projectDir, {
+                via: owner.via,
+                id,
+                who,
+                label: args.label,
+                startedAt,
+                lastWriteAt: startedAt,
+                parts: [],
+              });
+            } catch (error) {
+              await owner.end(id).catch(() => null);
+              throw error;
+            }
             print(args.json, { entryId: id }, short(id));
           }),
       ),

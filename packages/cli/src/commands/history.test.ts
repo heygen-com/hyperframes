@@ -587,8 +587,47 @@ describe("hyperframes history, refusals", () => {
     expect(edit).toMatchObject({ who: { kind: "outside" } });
     writeFileSync(join(records, "history-turns.json"), JSON.stringify({ claude: [edit.id] }));
     const undo = await hf("undo", "--who", "claude");
-    expect([undo.code, undo.err]).toEqual([2, "claude has no entry still in effect"]);
+    expect([undo.code, undo.err]).toEqual([
+      2,
+      "claude's last turn is not known on this machine; undo an entry by its id",
+    ]);
     expect(read("index.html")).toBe("A2");
+  });
+
+  it("undo --who reverts nothing while the last-turn map is one an older CLI wrote", async () => {
+    const { dir, read, hf, turn } = project();
+    await hf();
+    await turn("claude", "Retitle", "index.html", "A2");
+    await turn("claude", "Renote", "notes.html", "N2");
+    expect((await hf("undo", "--who", "claude")).code).toBe(0);
+    const map = join(dir, ".hyperframes", "history-turns.json");
+    writeFileSync(map, (JSON.parse(readFileSync(map, "utf-8")) as { record: string }).record);
+
+    const again = await hf("undo", "--who", "claude");
+    expect([again.code, again.err]).toEqual([
+      2,
+      "claude's last turn is not known on this machine; undo an entry by its id",
+    ]);
+    expect([read("index.html"), read("notes.html")]).toEqual(["A2", "N"]);
+  });
+
+  // fails without the fix: a begin that could not keep its marker left the preview's window open, so the person's
+  // later edits went to an agent turn nothing could end.
+  it("a begin that cannot keep its turn marker leaves no turn open in the preview", async () => {
+    const { dir, write, hf } = project();
+    await hf();
+    const held = await preview(dir);
+    const blocked = join(tempDir("hf-history-blocked-"), "file");
+    writeFileSync(blocked, "");
+    historyDeps.historyRoot = join(blocked, "history");
+
+    expect((await hf("begin", "--who", "claude", "--label", "Retitle")).code).not.toBe(0);
+    write("index.html", "A2");
+    await held.checkpoint();
+    expect(held.list().at(-1)).toMatchObject({
+      who: { kind: "outside" },
+      files: [{ path: "index.html" }],
+    });
   });
 
   it("undo --who refuses once the agent's newest entry is already undone", async () => {
