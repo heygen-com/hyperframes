@@ -275,7 +275,6 @@ export interface CraftFrame {
   painted: boolean;
   presence: number;
   coveredBy?: string;
-  /** A small screenshot's brightness per pixel, taken about once a second, for dead_stretch. */
   picture?: Uint8Array;
 }
 

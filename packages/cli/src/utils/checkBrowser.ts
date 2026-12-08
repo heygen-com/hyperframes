@@ -1265,7 +1265,9 @@ async function collectCraftFrame(page: Page, time: number, picture: boolean): Pr
 }
 
 async function craftPicture(page: Page): Promise<Uint8Array> {
-  const { width, height } = page.viewport() ?? { width: 1, height: 1 };
+  const viewport = page.viewport();
+  if (!viewport) throw new Error("craft pictures need a page with a viewport");
+  const { width, height } = viewport;
   const shot = await page.screenshot({
     encoding: "base64",
     type: "png",
