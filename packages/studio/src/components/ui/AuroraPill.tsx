@@ -178,6 +178,14 @@ export const AuroraPill = forwardRef<HTMLButtonElement, AuroraPillProps>(functio
 ) {
   const innerRef = useRef<HTMLButtonElement | null>(null);
   const uid = `hf-trim-${useId().replace(/:/g, "")}`;
+  const disabled =
+    Boolean(rest.disabled) || rest["aria-disabled"] === true || rest["aria-disabled"] === "true";
+  const liveRef = useRef<{
+    aurora: ReturnType<typeof buildAuroraRing>;
+    onEnter: () => void;
+    onLeave: () => void;
+  } | null>(null);
+  const wasDisabled = useRef(false);
 
   const setRef = (node: HTMLButtonElement | null) => {
     innerRef.current = node;
@@ -247,7 +255,7 @@ export const AuroraPill = forwardRef<HTMLButtonElement, AuroraPillProps>(functio
     };
 
     const onEnter = () => {
-      if (still()) return;
+      if (still() || btn.disabled || btn.getAttribute("aria-disabled") === "true") return;
       window.clearInterval(timer);
       if (!size) buildChrome();
       const start = performance.now();
@@ -266,6 +274,7 @@ export const AuroraPill = forwardRef<HTMLButtonElement, AuroraPillProps>(functio
 
     btn.addEventListener("mouseenter", onEnter);
     btn.addEventListener("mouseleave", onLeave);
+    liveRef.current = { aurora, onEnter, onLeave };
     buildChrome();
     void document.fonts?.ready?.then(buildChrome);
 
@@ -281,11 +290,24 @@ export const AuroraPill = forwardRef<HTMLButtonElement, AuroraPillProps>(functio
       btn.removeEventListener("mouseleave", onLeave);
       btn.querySelectorAll(".hf-trim-edge, .hf-trim-wisps").forEach((el) => el.remove());
       aurora.destroy();
+      liveRef.current = null;
     };
   }, [uid]);
 
+  useEffect(() => {
+    const live = liveRef.current;
+    if (disabled) {
+      live?.aurora.seek(0);
+      live?.onLeave();
+    } else if (live && wasDisabled.current) {
+      live.aurora.play();
+      if (innerRef.current?.matches(":hover")) live.onEnter();
+    }
+    wasDisabled.current = disabled;
+  }, [disabled]);
+
   return (
-    <button ref={setRef} type={type} className={cn("hf-trim", className)} {...rest}>
+    <button ref={setRef} type={type} className={cn("hf-trim hf-aurora", className)} {...rest}>
       <span className="hf-trim-label">
         {children}
         {shine && (

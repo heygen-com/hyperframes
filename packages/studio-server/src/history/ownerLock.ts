@@ -182,15 +182,16 @@ async function releaseOwn(file: string): Promise<void> {
 }
 
 /**
- * Removes a dead owner's lock under an evict lock, re-reading the owner, so a live owner's lock survives. False when
- * another evictor holds it. ponytail: a crashed evictor's lock is cleared unguarded; racing that can give two owners.
+ * Removes a dead owner's lock under an evict lock, re-reading the owner so a live owner's lock survives. False only
+ * while a live evictor holds it. ponytail: a crashed evictor's lock is cleared unguarded; a race may give two owners.
  */
 async function evictDeadOwner(file: string): Promise<boolean> {
   const evictor = `${file}.evict`;
   if (!(await claim(evictor))) {
     const holder = await ownerOf(evictor);
-    if (holder !== null && (await deadHolder(evictor, holder))) await rm(evictor, { force: true });
-    return false;
+    if (holder === null || !(await deadHolder(evictor, holder))) return false;
+    await rm(evictor, { force: true });
+    return true;
   }
   try {
     const pid = await ownerOf(file);

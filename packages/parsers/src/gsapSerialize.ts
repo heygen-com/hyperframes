@@ -241,6 +241,7 @@ export interface SplitAnimationsOptions {
   splitTime: number;
   elementStart: number;
   elementDuration: number;
+  rightHalfSelector?: (tweenSelector: string) => string | null;
 }
 
 export interface SplitAnimationsResult {

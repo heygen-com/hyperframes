@@ -23,6 +23,26 @@ export function newChunkAttempt(): string {
   return randomBytes(4).toString("base64url");
 }
 
+const MAX_CHUNK_KEY_DRAWS = 3;
+
+/** `upload` is create-only, so no attempt replaces another's object; a taken key draws a new attempt id. */
+export async function uploadUnderNewChunkKey(
+  target: { prefix: string; chunkIndex: number; format: DistributedFormat },
+  upload: (uri: string) => Promise<void>,
+  isKeyTaken: (error: unknown) => boolean,
+): Promise<{ attempt: string; uri: string }> {
+  for (let draw = 1; ; draw++) {
+    const attempt = newChunkAttempt();
+    const uri = chunkObjectUri(target.prefix, target.chunkIndex, attempt, target.format);
+    try {
+      await upload(uri);
+      return { attempt, uri };
+    } catch (error) {
+      if (draw >= MAX_CHUNK_KEY_DRAWS || !isKeyTaken(error)) throw error;
+    }
+  }
+}
+
 /** The object one chunk attempt writes under a plan's output prefix. */
 export function chunkObjectUri(
   prefix: string,

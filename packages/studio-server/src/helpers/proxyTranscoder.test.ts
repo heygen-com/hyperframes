@@ -947,8 +947,24 @@ describe("resolveProxy on a source that changes", () => {
   });
 
   // fails without the fix: a job's claim lasted until a caller took its path, so with no taker it lasted forever.
+  // The 0 ms wait runs out only once the twin's job is held at its index write, so the job is always mid-way.
+  const held = { armed: false, reached: () => {}, release: () => {}, timers: { mockRestore() {} } };
+  const waitOnlyOnceHeld = () => {
+    held.armed = true;
+    const reached = new Promise<void>((done) => (held.reached = done));
+    const real = setTimeout;
+    held.timers = vi
+      .spyOn(globalThis, "setTimeout")
+      .mockImplementation(((fn, ms, ...args) =>
+        real(
+          ms === 0 ? () => void reached.then(() => fn(...args)) : fn,
+          ms,
+          ...args,
+        )) as typeof setTimeout);
+    return { waitMs: 0 };
+  };
   for (const [ending, setUp] of [
-    ["its caller stopped waiting", async () => ({ waitMs: 0 })],
+    ["its caller stopped waiting", async () => waitOnlyOnceHeld()],
     [
       "it failed after finding the copy",
       async (fastIndex: string) => (mkdirSync(join(fastIndex, "x"), { recursive: true }), {}),
@@ -956,7 +972,16 @@ describe("resolveProxy on a source that changes", () => {
   ] as const) {
     it(`a job's claims end with the job when ${ending}`, async () => {
       try {
-        const env = await loadSweeping(() => ({}));
+        const env = await loadSweeping((real) => ({
+          chmod: async (path, mode) => {
+            if (held.armed && String(path).includes(".fast-")) {
+              const released = new Promise<void>((done) => (held.release = done));
+              held.reached();
+              await released;
+            }
+            return real.chmod(path, mode);
+          },
+        }));
         const projectDir = tmpProject();
         const [made, twin] = [join(projectDir, "made.mov"), join(projectDir, "twin.mov")];
         writeFileSync(made, "same-bytes");
@@ -976,6 +1001,8 @@ describe("resolveProxy on a source that changes", () => {
           () => "served",
           () => "failed",
         );
+        held.armed = false;
+        held.release();
         await vi.waitFor(() => expect(existsSync(fastIndex) || settled === "failed").toBe(true));
         await flush();
         pastHandOutHolds();
@@ -985,6 +1012,7 @@ describe("resolveProxy on a source that changes", () => {
         expect(settled).toBe("failed");
         expect(existsSync(copy)).toBe(false);
       } finally {
+        held.timers.mockRestore();
         unmockSweeping();
       }
     });
@@ -1597,6 +1625,49 @@ describe("resolveProxy on a long source", () => {
       expect(joinCall.options?.cwd).toBe(dirname(await getProxyCachePath(projectDir, sourcePath)));
       expect(joinCall.args[joinCall.args.indexOf("-i") + 1]).toMatch(/^[^/\\]+\.txt$/);
     },
+  );
+
+  // fails without the fix: an <audio> on a video file could only stream the whole file, picture bytes included.
+  it.skipIf(!realFfmpeg || !findFfBinary("ffprobe") || process.platform === "win32")(
+    "makes a sound-only copy of a video with sound: its sound track copied as it is, no picture",
+    async () => {
+      vi.resetModules();
+      vi.doUnmock("./mediaMetadata.js");
+      vi.doMock("@hyperframes/core/preview-proof", () => ({ previewToken: () => "a".repeat(64) }));
+      const { resolveProxy } = await import("./proxyTranscoder.js");
+      const projectDir = realpathSync(tmpProject());
+      const sourcePath = join(projectDir, "talk.mp4");
+      execFileSync(realFfmpeg!, [
+        ...["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:r=25:d=2"],
+        ...["-f", "lavfi", "-i", "sine=f=440:d=2"],
+        ...["-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", sourcePath],
+      ]);
+
+      const copyPath = await resolveProxy(projectDir, sourcePath, "audio");
+
+      const streams = execFileSync(
+        findFfBinary("ffprobe")!,
+        [
+          "-v",
+          "error",
+          "-show_entries",
+          "stream=codec_type,codec_name",
+          "-of",
+          "csv=p=0",
+          "--",
+          copyPath,
+        ],
+        { encoding: "utf8" },
+      ).trim();
+      expect(streams).toBe("aac,audio");
+      expect(copyPath.endsWith(".m4a")).toBe(true);
+      expect(statSync(copyPath).size).toBeLessThan(statSync(sourcePath).size / 4);
+      // The next ask finds it made: a request waits no time for a copy on disk.
+      await expect(
+        resolveProxy(projectDir, sourcePath, "audio", undefined, { waitMs: 0 }),
+      ).resolves.toBe(copyPath);
+    },
+    60_000,
   );
 
   it.skipIf(!realFfmpeg || !findFfBinary("ffprobe") || process.platform === "win32")(

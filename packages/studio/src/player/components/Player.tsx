@@ -32,6 +32,7 @@ import {
 } from "../lib/frameToken";
 import { retirePreviewEditingClient, watchStudioNavigations } from "../lib/previewChannel";
 import { type AssetWaitState, waitForPreviewAssets } from "./previewAssetWait";
+import { getShaderTransitionLoading, isRecord, previewReadiness } from "./previewReadiness";
 import { afterRegistration } from "./playerModule";
 if (typeof window !== "undefined") installAcceleratedCanvasTracker();
 
@@ -41,6 +42,7 @@ interface PlayerProps {
   onLoad: () => void;
   /** Fires once the loaded document is painted and every loader (shader, assets) has cleared. */
   onReadyToShowChange?: (ready: boolean) => void;
+  readyWhileShaderWarms?: boolean;
   onPreviewError?: (message: string) => void;
   onCompositionLoadingChange?: (loading: boolean) => void;
   onPainted?: (details: { iframe: HTMLIFrameElement; startedAt: number; loadId: number }) => void;
@@ -61,19 +63,6 @@ interface HyperframesPlayerElement extends HTMLElement {
   iframeElement: HTMLIFrameElement;
   ready?: boolean;
   painted?: boolean;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-
-function getShaderTransitionLoading(event: Event): boolean | null {
-  if (!(event instanceof CustomEvent)) return null;
-  const detail: unknown = event.detail;
-  if (!isRecord(detail)) return null;
-  const state = detail.state;
-  if (!isRecord(state)) return null;
-  return state.loading === true && state.ready !== true;
 }
 
 const COMPOSITION_LOADING_OVERLAY_DELAY_MS = 400;
@@ -120,6 +109,7 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
       directUrl,
       onLoad,
       onReadyToShowChange,
+      readyWhileShaderWarms,
       onPreviewError,
       onCompositionLoadingChange,
       onPainted,
@@ -485,9 +475,15 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
       setAssetsLoading(false);
     };
 
-    const firstFrameShown =
-      loaded && painted && !compositionLoading && !shaderTransitionLoading && !previewError;
-    const readyToShow = firstFrameShown && !assetsLoading;
+    const { firstFrameShown, readyToShow } = previewReadiness({
+      loaded,
+      painted,
+      compositionLoading,
+      shaderTransitionLoading,
+      previewError,
+      assetsLoading,
+      readyWhileShaderWarms,
+    });
     // Work waiting on the boot starts at the first frame, while media still buffers.
     useEffect(() => {
       if (firstFrameShown) usePlayerStore.getState().markPreviewBooted();

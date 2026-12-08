@@ -187,6 +187,7 @@ export {
   applyVideoMetadataHints,
   readChromeCpuSeconds,
 } from "./services/frameCapture.js";
+export { answerPageDialogs } from "./services/openPage.js";
 export {
   CaptureFailure,
   classifyCaptureFailure,
@@ -532,6 +533,10 @@ export {
   blitRgba8OverRgb48le,
   blitRgb48leRegion,
   blitRgb48leAffine,
+  alphaPlaneToGrey,
+  greyToAlphaPlane,
+  premultipliedToRgba64le,
+  type AlphaPlane,
   parseTransformMatrix,
   roundedRectAlpha,
   resampleRgb48leObjectFit,

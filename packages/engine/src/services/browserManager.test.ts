@@ -1,4 +1,3 @@
-// fallow-ignore-file code-duplication
 import { _resetChromeSandboxFallbackForTests } from "@hyperframes/core/chrome-sandbox";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { EventEmitter } from "node:events";

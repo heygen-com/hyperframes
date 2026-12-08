@@ -1,4 +1,3 @@
-// fallow-ignore-file code-duplication
 import { afterAll, describe, expect, it, mock, vi } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

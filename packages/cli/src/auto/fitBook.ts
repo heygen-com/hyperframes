@@ -9,6 +9,7 @@ import { sampleTexts } from "./fit.js";
 import { type JsonObject, listOf, objectOf } from "./json.js";
 import { captionBand } from "./layout.js";
 import { type Effect, handbook, WITHOUT } from "./library.js";
+import { makeFile } from "./output.js";
 import { wantsHands } from "./motion.js";
 import { cutOutOf, type Placed, sheetText } from "./plan.js";
 import { roomOf } from "./parts.js";
@@ -115,7 +116,10 @@ async function besideLook(stills: string, look: string, file: string): Promise<s
 /** The stills with the reference on their right, the one there is alone, or none. */
 async function pictureOf(stills: string | null, look: string | null, file: string) {
   if (!stills || !look) return stills ?? look;
-  return besideLook(stills, look, file).catch(() => stills);
+  return makeFile(file, (fresh) => besideLook(stills, look, fresh)).then(
+    () => file,
+    () => stills,
+  );
 }
 
 const LOOK_SAID =

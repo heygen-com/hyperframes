@@ -387,3 +387,22 @@ describe("handleRuntimeMessage assets-ready", () => {
     expect(callbacks.onRuntimeAssetsReady).toHaveBeenCalledWith(true);
   });
 });
+
+describe("handleRuntimeMessage preview timing", () => {
+  const timingFrom = (frameWindow: Window, timing: unknown) =>
+    ({
+      source: frameWindow,
+      data: { source: "hf-preview", type: "preview-timing", timing },
+    }) as MessageEvent;
+
+  it("emits the runtime's timing as a previewtiming event, and nothing for a message with none", () => {
+    const frameWindow = {} as Window;
+    const callbacks = makeCallbacks();
+    const timing = { load: { firstPlayingMs: 820 }, playback: { holds: 1 } };
+    handleRuntimeMessage(timingFrom(frameWindow, timing), frameWindow, callbacks);
+    handleRuntimeMessage(timingFrom(frameWindow, null), frameWindow, callbacks);
+    expect(callbacks.dispatchEvent).toHaveBeenCalledTimes(1);
+    const [event] = vi.mocked(callbacks.dispatchEvent).mock.calls[0] as [CustomEvent];
+    expect([event.type, event.detail]).toEqual(["previewtiming", timing]);
+  });
+});

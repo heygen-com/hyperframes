@@ -28,7 +28,7 @@ import { dirname } from "path";
 
 import {
   type GpuEncoder,
-  getCachedGpuEncoder,
+  gpuEncoderFor,
   getCachedNvencPresets,
   getGpuEncoderName,
   buildVideoToolboxRateControlArgs,
@@ -180,7 +180,7 @@ export interface StreamingEncoderOptions {
   /** A source video ffmpeg composites under the piped RGBA frames; see `buildVideoLayerInput`. */
   videoLayer?: VideoLayerInput;
   /** When set, use rawvideo input instead of image2pipe. For HDR PQ-encoded frames. */
-  rawInputFormat?: "rgb48le";
+  rawInputFormat?: "rgb48le" | "rgba64le";
   /**
    * Force an IDR keyframe every `gopSize` frames. Set by the HLS format so
    * `-f hls -c copy` can cut segments on exact time boundaries — the segmenter
@@ -191,6 +191,7 @@ export interface StreamingEncoderOptions {
   lockGopForChunkConcat?: boolean;
   /** Required when `lockGopForChunkConcat` is `true`. Frames per GOP. */
   gopSize?: number;
+  sceneCutKeyframes?: boolean;
   softwareEncoderThreads?: number;
   belowNormalPriority?: boolean;
 }
@@ -321,6 +322,9 @@ export function buildStreamingArgs(
   // Otherwise, Chrome captures sRGB — tag as bt709.
   const hdrFrames = (codec === "h264" || codec === "h265") && options.rawInputFormat;
   args.push(...streamColourTagArgs(hdrFrames ? options.hdr : undefined));
+  if (hdrFrames && options.lockGopForChunkConcat) {
+    args.push("-sar", "1", "-chroma_sample_location", "center");
+  }
 
   if (codec === "h264" || codec === "h265") {
     if (shouldUseGpu) {
@@ -386,7 +390,8 @@ export function buildStreamingArgs(
       // Same closed-GOP lock as chunkEncoder.buildEncoderArgs, so the HLS
       // packager can cut `-c copy` segments on exact keyframe boundaries.
       const lockedGop = resolveLockedGopSize(options);
-      if (lockedGop !== null) appendLockedGopArgs(args, lockedGop);
+      const sceneCuts = options.sceneCutKeyframes === true;
+      if (lockedGop !== null) appendLockedGopArgs(args, lockedGop, sceneCuts);
 
       // Mirrors chunkEncoder: disable B-frames for h264 so PTS == DTS, no
       // negative DTS at stream start. Without this, files freeze on the
@@ -408,7 +413,8 @@ export function buildStreamingArgs(
         options.rawInputFormat && options.hdr
           ? getHdrEncoderColorParams(options.hdr.transfer).x265ColorParams
           : "colorprim=bt709:transfer=bt709:colormatrix=bt709";
-      const gopParams = lockedGop !== null ? `:${lockedGopCodecParams(codec, lockedGop)}` : "";
+      const gopParams =
+        lockedGop !== null ? `:${lockedGopCodecParams(codec, lockedGop, sceneCuts)}` : "";
       if (preset === "ultrafast") {
         args.push(xParamsFlag, `aq-mode=3:${colorParams}${gopParams}`);
       } else {
@@ -514,10 +520,7 @@ async function spawnStreamingEncoderOnce(
   signal?: AbortSignal,
   config?: Partial<Pick<EngineConfig, "ffmpegStreamingTimeout">>,
 ): Promise<StreamingEncoder> {
-  let gpuEncoder: GpuEncoder = null;
-  if (options.useGpu) {
-    gpuEncoder = await getCachedGpuEncoder();
-  }
+  const gpuEncoder = options.useGpu ? await gpuEncoderFor(options) : null;
 
   const nvencPresets = gpuEncoder === "nvenc" ? await getCachedNvencPresets() : undefined;
   const args = buildStreamingArgs(options, outputPath, gpuEncoder, nvencPresets);
