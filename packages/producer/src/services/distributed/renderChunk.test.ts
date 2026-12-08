@@ -787,6 +787,7 @@ describe("renderChunk() — a video the chunk does not show", () => {
 
     const warnings: unknown[] = [];
     const skipped: (readonly string[] | undefined)[] = [];
+    const hinted: (readonly string[] | undefined)[] = [];
     const originalWarn = defaultLogger.warn;
     const originalCreate = distributedCaptureSessionDependencies.createCaptureSession;
     defaultLogger.warn = (message, meta) => {
@@ -795,6 +796,7 @@ describe("renderChunk() — a video the chunk does not show", () => {
     };
     distributedCaptureSessionDependencies.createCaptureSession = ((...args) => {
       skipped.push(args[2].skipReadinessVideoIds);
+      hinted.push(args[2].videoMetadataHints?.map((hint) => hint.id));
       return originalCreate(...args);
     }) as typeof originalCreate;
     let a, b;
@@ -815,8 +817,13 @@ describe("renderChunk() — a video the chunk does not show", () => {
     }
 
     expect(JSON.stringify(warnings)).not.toContain("media_load_failed");
-    // Only the unshown video is skipped; the shown one keeps today's readiness wait.
-    expect(new Set(skipped.map(String))).toEqual(new Set(["short"]));
+    // Both are drawn from extracted frames, so neither loads its media; the shown one is sized from the plan.
+    expect(new Set(skipped.map((ids) => [...(ids ?? [])].sort().join()))).toEqual(
+      new Set(["long,short"]),
+    );
+    expect(new Set(hinted.map((ids) => [...(ids ?? [])].sort().join()))).toEqual(
+      new Set(["long,short"]),
+    );
     expect(a.sha256).toBe(b.sha256);
 
     // The shown video read by URL instead of from the plan renders the same chunk.

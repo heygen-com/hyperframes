@@ -896,14 +896,8 @@ export async function renderChunk(
       videoCount: planVideos?.videos.length ?? 0,
       html: readFileSync(join(compiledDir, "index.html"), "utf-8"),
       // The plan ships a deferred source only to chunks that show it; don't wait on the rest.
-      skipReadinessVideoIds: deferredVideos
-        .filter(
-          (video) => !shownFrames.get(video.videoId)?.size || remoteVideoIds.has(video.videoId),
-        )
-        .map((video) => video.videoId),
-      videoMetadataHints: collectVideoMetadataHints(
-        deferredVideos.filter((video) => remoteVideoIds.has(video.videoId)),
-      ),
+      skipReadinessVideoIds: deferredVideos.map((video) => video.videoId),
+      videoMetadataHints: collectVideoMetadataHints(deferredVideos),
     });
     captureOptions.onStaticDedupActivity = () => noteCaptureActivity(job);
 
