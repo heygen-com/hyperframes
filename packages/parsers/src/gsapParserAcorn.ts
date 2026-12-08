@@ -1984,8 +1984,14 @@ export function parseGsapScriptAcornForWrite(script: string): ParsedGsapAcornFor
     resolveTimelinePositions(rawAnims, collectAddLabelDefs(ast, ref, scope, calls));
     const animations = assignStableIds(rawAnims);
     const readIds = readIdsBySourceCall(script, structuredClone(ast));
+    const listed = new Set([...readIds.values()].flat());
     const located = calls.map((call, i) =>
-      locateWithReadIds(call, animations[i]!, readIds.get(call.node.callee?.property?.start) ?? []),
+      locateWithReadIds(
+        call,
+        animations[i]!,
+        readIds.get(call.node.callee?.property?.start) ?? [],
+        listed,
+      ),
     );
     return {
       ast,
@@ -2018,11 +2024,14 @@ function locateWithReadIds(
   call: TweenCallInfo,
   animation: GsapAnimation,
   readIds: string[],
+  listed: ReadonlySet<string>,
 ): ParsedGsapAcornForWrite["located"][number] {
   if (readIds.length === 1)
     return { id: readIds[0]!, call, animation: { ...animation, id: readIds[0]! } };
-  if (readIds.length > 1) return { id: animation.id, call, animation, sharedIds: readIds };
-  return { id: animation.id, call, animation };
+  // NUL starts no selector, so a listed id never reaches a call the editor doesn't list as one tween.
+  const unlisted = listed.has(animation.id) ? `\u0000${animation.id}` : animation.id;
+  if (readIds.length > 1) return { id: unlisted, call, animation, sharedIds: readIds };
+  return { id: unlisted, call, animation };
 }
 
 // ── Public API ────────────────────────────────────────────────────────────────

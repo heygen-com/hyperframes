@@ -3133,7 +3133,9 @@ export function unrollDynamicAnimations(
   if (elements.length === 0) return script;
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return script;
-  const target = parsed.located.find((l) => l.id === animationId);
+  const target = parsed.located.find(
+    (l) => l.id === animationId || l.sharedIds?.includes(animationId),
+  );
   if (!target) return script;
 
   const ms = new MagicString(script);

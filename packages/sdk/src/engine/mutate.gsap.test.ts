@@ -130,6 +130,15 @@ window.__timelines["t"] = tl;`;
     }
   });
 
+  it("unrollDynamicAnimations → ok:true for a tween made by a helper called twice", () => {
+    const r = validateOp(fresh(helperScript("show(1);\nshow(2);")), {
+      type: "unrollDynamicAnimations",
+      animationId: helperTweenId(2),
+      elements: [{ selector: '[data-hf-id="hf-box"]', keyframes: [] }],
+    });
+    expect(r.ok).toBe(true);
+  });
+
   it("addLabel → ok:true", () => {
     expect(validateOp(fresh(), { type: "addLabel", name: "start", position: 0 }).ok).toBe(true);
   });

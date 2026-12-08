@@ -1782,11 +1782,17 @@ function locateGsapAnimation(parsed: ParsedDocument, animationId: string) {
  * else null. Without this, can() returned ok for stale/positional ids that then
  * no-op'd at apply — the caller believed the edit would land.
  */
-function gsapAnimationMissing(parsed: ParsedDocument, animationId: string): CanResult | null {
+function gsapAnimationMissing(
+  parsed: ParsedDocument,
+  animationId: string,
+  { shared = "refuse" }: { shared?: "refuse" | "accept" } = {},
+): CanResult | null {
   const slot = scriptHolding(parsed, animationId);
   if (slot.text === null) return gsapScriptMissing(slot);
   const located = parseGsapScriptAcornForWrite(slot.text)?.located ?? [];
-  if (located.some((l) => l.sharedIds?.includes(animationId)))
+  const sharedCall = located.some((l) => l.sharedIds?.includes(animationId));
+  if (sharedCall && shared === "accept") return null;
+  if (sharedCall)
     return canErr(
       "E_TARGET_SHARED",
       `Animation "${animationId}" is made by code used more than once; edit it in the script.`,
@@ -2031,7 +2037,7 @@ export function validateOp(
       );
     case "unrollDynamicAnimations":
       return (
-        gsapAnimationMissing(parsed, op.animationId) ??
+        gsapAnimationMissing(parsed, op.animationId, { shared: "accept" }) ??
         (op.elements.length === 0
           ? canErr(
               "E_INVALID_ARGS",
