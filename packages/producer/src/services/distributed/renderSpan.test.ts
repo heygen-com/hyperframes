@@ -52,7 +52,16 @@ describe("spanPlanConfig", () => {
 });
 
 describe("renderSpan capture modes", () => {
-  it("refuses parts captured in different modes before it stitches them", async () => {
+  it.each([
+    ["captured in different modes", [{ captureMode: "beginframe" }, { captureMode: "screenshot" }]],
+    [
+      "launched in different modes",
+      [
+        { captureMode: "drawelement", launchCaptureMode: "beginframe" },
+        { captureMode: "drawelement", launchCaptureMode: "screenshot" },
+      ],
+    ],
+  ])("refuses parts %s before it stitches them", async (_label, results) => {
     const root = mkdtempSync(join(tmpdir(), "hf-span-modes-"));
     const planned = spyOn(planModule, "plan").mockImplementation((async (
       _project: string,
@@ -68,10 +77,9 @@ describe("renderSpan capture modes", () => {
       writeFileSync(join(planDir, "meta", "chunks.json"), JSON.stringify(chunks));
       return { totalFrames: 30 };
     }) as unknown as typeof planModule.plan);
-    const modes = ["beginframe", "screenshot"];
-    const rendered = spyOn(renderChunkModule, "renderChunk").mockImplementation((async () => ({
-      captureMode: modes.shift(),
-    })) as unknown as typeof renderChunkModule.renderChunk);
+    const queue = [...results];
+    const rendered = spyOn(renderChunkModule, "renderChunk").mockImplementation((async () =>
+      queue.shift()) as unknown as typeof renderChunkModule.renderChunk);
     const stitched = spyOn(mp4Stitch, "writeStitchedMp4").mockImplementation(async () => {});
     try {
       await expect(

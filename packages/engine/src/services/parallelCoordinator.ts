@@ -93,6 +93,8 @@ export interface WorkerResult {
   captureMode?: CaptureSession["captureMode"];
   /** Mode of the frames this worker kept; absent when none landed. */
   frameCaptureMode?: CaptureSession["captureMode"];
+  /** Mode this worker's browser launched in; a `drawelement` session drives BeginFrame only under `beginframe`. */
+  launchCaptureMode?: CaptureSession["launchCaptureMode"];
   error?: string;
   diagnostics?: string[];
   /** The worker session's `[Browser:PAGEERROR]` console lines, kept so the render's error count sees them. */
@@ -1000,6 +1002,7 @@ async function executeWorkerTask(
   let perf: CapturePerfSummary | undefined;
   let captureMode: CaptureSession["captureMode"] | undefined;
   let frameCaptureMode: CaptureSession["captureMode"] | undefined;
+  let launchCaptureMode: CaptureSession["launchCaptureMode"] | undefined;
 
   const needsSeparateBrowsers = shouldDisableBrowserPoolForParallelWorker({ parallel });
   const workerConfig: Partial<EngineConfig> | undefined = needsSeparateBrowsers
@@ -1024,8 +1027,12 @@ async function executeWorkerTask(
     canvasDrawElement,
     gpuBackend,
   });
-  const runPhase = <T>(phase: ParallelWorkerPhase, operation: () => Promise<T>): Promise<T> => {
-    const diagnostic = diagnosticFor(phase);
+  const runPhase = <T>(
+    phase: ParallelWorkerPhase,
+    operation: () => Promise<T>,
+    readStep?: () => string | undefined,
+  ): Promise<T> => {
+    const diagnostic = { ...diagnosticFor(phase), readStep };
     onWorkerPhase?.(diagnostic);
     return withParallelWorkerDeadline(operation(), diagnostic, phaseTimeoutMs, signal);
   };
@@ -1054,18 +1061,35 @@ async function executeWorkerTask(
       "browser_probe",
       async () => (await activeSession.browser?.version?.().catch(() => "unknown")) ?? "unknown",
     );
-    await runPhase("session_init", async () => {
-      // Worker-0-only SwiftShader assertion — see `shouldVerifyWorkerGpu` and #955.
-      if (shouldVerifyWorkerGpu(task.workerId, workerConfig)) {
-        await assertSwiftShader(activeSession.page, readWebGlVendorInfoFromCanvas);
-      }
-      await initializeSession(activeSession);
-      captureMode = activeSession.captureMode;
-      await onLoaded?.(activeSession);
-      await preparation?.prepare(activeSession, task.workerId);
-      prepared = true;
-      if (gate) await (task.workerId === 0 ? gate.verify(activeSession) : gate.wait());
-    });
+    let initStep: string | undefined;
+    await runPhase(
+      "session_init",
+      async () => {
+        // Worker-0-only SwiftShader assertion — see `shouldVerifyWorkerGpu` and #955.
+        if (shouldVerifyWorkerGpu(task.workerId, workerConfig)) {
+          initStep = "GPU check";
+          await assertSwiftShader(activeSession.page, readWebGlVendorInfoFromCanvas);
+        }
+        initStep = "page load";
+        await initializeSession(activeSession);
+        captureMode = activeSession.captureMode;
+        launchCaptureMode = activeSession.launchCaptureMode;
+        if (onLoaded) {
+          initStep = "memory fit";
+          await onLoaded(activeSession);
+        }
+        if (preparation) {
+          initStep = "session preparation";
+          await preparation.prepare(activeSession, task.workerId);
+        }
+        prepared = true;
+        if (gate) {
+          initStep = task.workerId === 0 ? "verify gate" : "waiting for worker 0's check";
+          await (task.workerId === 0 ? gate.verify(activeSession) : gate.wait());
+        }
+      },
+      () => initStep,
+    );
     canvasDrawElement = activeSession.captureMode === "drawelement";
     gpuBackend = activeSession.gpuRenderer ?? "unknown";
     logParDebug(
@@ -1101,6 +1125,7 @@ async function executeWorkerTask(
       perf,
       captureMode,
       frameCaptureMode,
+      launchCaptureMode,
       pageErrorLines: pageErrorLinesOf(activeSession),
     };
   } catch (error) {
@@ -1130,6 +1155,7 @@ async function executeWorkerTask(
       perf,
       captureMode,
       frameCaptureMode,
+      launchCaptureMode,
       error: failure.message,
       diagnostics: diagnostics.length > 0 ? diagnostics : undefined,
       pageErrorLines: session ? pageErrorLinesOf(session) : undefined,
@@ -1590,6 +1616,9 @@ export async function executeParallelCapture(
       sessionModes: results.flatMap((result) => (result.captureMode ? [result.captureMode] : [])),
       frameModes: results.flatMap((result) =>
         result.frameCaptureMode ? [result.frameCaptureMode] : [],
+      ),
+      launchModes: results.flatMap((result) =>
+        result.launchCaptureMode ? [result.launchCaptureMode] : [],
       ),
     });
   }

@@ -69,8 +69,8 @@ export function formatS3Uri(loc: S3Location): string {
   return `s3://${loc.bucket}/${loc.key}`;
 }
 
-// S3 keeps only a checksum of part checksums for a multipart object; its uploader
-// checked the whole-file digest it records before completing (uploadFileInParts).
+// S3 keeps only a checksum of part checksums for a multipart object, so S3 does not attest its digest:
+// reuse rests on the uploader's recorded digest (uploadFileInParts hashes the file before completing).
 export function isDigestCheckedMultipart(
   head: HeadObjectCommandOutput,
   expectedSha256: string,
@@ -80,6 +80,11 @@ export function isDigestCheckedMultipart(
     (head.ContentLength ?? 0) > limits.singlePut &&
     head.Metadata?.sha256 === expectedSha256
   );
+}
+
+export function holdsDigest(head: HeadObjectCommandOutput, expectedSha256: string): boolean {
+  const checksum = Buffer.from(expectedSha256, "hex").toString("base64");
+  return head.ChecksumSHA256 === checksum || isDigestCheckedMultipart(head, expectedSha256);
 }
 
 export interface ImmutableUploadOptions {
@@ -345,7 +350,9 @@ export async function inspectContentAddressedObject(
     const existing = await client.send(
       new HeadObjectCommand({ Bucket: bucket, Key: key, ChecksumMode: "ENABLED" }),
     );
-    return existing.ContentLength === expectedSize && existing.Metadata?.sha256 === expectedSha256
+    return existing.ContentLength === expectedSize &&
+      existing.Metadata?.sha256 === expectedSha256 &&
+      holdsDigest(existing, expectedSha256)
       ? { state: "matching", lastModified: existing.LastModified }
       : { state: "conflict" };
   } catch (error) {
@@ -356,7 +363,7 @@ export async function inspectContentAddressedObject(
 
 export function throwImmutableObjectConflict(uri: string): never {
   const error = new Error(
-    `[s3Transport] PLAN_ARTIFACT_DIGEST_MISMATCH: immutable object ${uri} already exists with different digest metadata or size`,
+    `[s3Transport] PLAN_ARTIFACT_DIGEST_MISMATCH: immutable object ${uri} already exists with a different checksum, digest metadata or size`,
   );
   error.name = "PLAN_ARTIFACT_DIGEST_MISMATCH";
   throw error;

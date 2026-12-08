@@ -5,6 +5,7 @@ export {
   type ContentAddressedObjectState,
   formatS3Uri,
   type ImmutableUploadOptions,
+  holdsDigest,
   inspectContentAddressedObject,
   isDigestCheckedMultipart,
   isS3NotFound,

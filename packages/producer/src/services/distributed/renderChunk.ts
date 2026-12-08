@@ -212,6 +212,11 @@ export interface ChunkResult {
    */
   captureMode?: CaptureMode;
   /**
+   * Mode the chunk's browsers launched in. A `drawelement` chunk drives the compositor with BeginFrame
+   * only when this is `beginframe`. Absent when no captured frame reported one.
+   */
+  launchCaptureMode?: CaptureMode;
+  /**
    * Path to a sidecar JSON containing per-chunk perf counters. Adapters
    * upload this alongside the chunk so per-chunk regressions are
    * inspectable without the workflow having to carry the payload.
@@ -394,6 +399,18 @@ export async function createVerifiedDistributedCaptureSession(
     await dependencies.closeCaptureSession(session).catch(() => {});
     throw error;
   }
+}
+
+/** The one mode the chunk's browsers launched in; none when no frame reported one. */
+export function observedChunkLaunchMode(launches: Iterable<string>): CaptureMode | undefined {
+  const modes = [...new Set(launches)];
+  if (modes.length > 1) {
+    throw new MixedCaptureModesError(
+      modes,
+      `capture browsers launched in different modes: ${modes.join(",")}`,
+    );
+  }
+  return modes.find(isCaptureMode);
 }
 
 export function observedChunkCaptureMode(captured: Iterable<string>): CaptureMode {
@@ -921,6 +938,7 @@ export async function renderChunk(
     let captureStageMs = 0;
     let encodeStageMs = 0;
     let captureMode: CaptureMode | undefined;
+    let launchCaptureMode: CaptureMode | undefined;
     const capturePerfs: CapturePerfSummary[] = [];
     const observedModes = new ObservedCaptureModes();
     const captureAttempts: Parameters<typeof runCaptureStage>[0]["captureAttempts"] = [];
@@ -1331,9 +1349,12 @@ export async function renderChunk(
             throw captureError;
           });
 
-          return observedChunkCaptureMode(observedModes.frames);
+          const effective = observedChunkCaptureMode(observedModes.frames);
+          launchCaptureMode = observedChunkLaunchMode(observedModes.launches);
+          return effective;
         },
         resetForScreenshotRetry: async () => {
+          launchCaptureMode = undefined;
           await overlap.current?.abort();
           overlap.current = null;
           // A mode switch is a whole-chunk retry. Do not allow successfully
@@ -1440,6 +1461,7 @@ export async function renderChunk(
       videoExtractMs,
       workers: chunkWorkerCount,
       captureMode,
+      launchCaptureMode,
       // Device-pixel box each video's frames were extracted to cover; a video not listed kept full size.
       videoShownBoxes: Object.fromEntries(shownBoxes ?? []),
       ...(layeredPerf ? { layeredPerf } : {}),
@@ -1480,6 +1502,7 @@ export async function renderChunk(
       encodeStageMs,
       workers: chunkWorkerCount,
       captureMode,
+      launchCaptureMode,
       perfPath,
     };
   } catch (error) {
