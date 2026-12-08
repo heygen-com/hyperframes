@@ -46,7 +46,16 @@ export interface Preset {
     cover_share_most: number;
     same_again_s: number;
   };
-  captions: { running: string; filler: string; short: string; sits: string };
+  captions: {
+    running: string;
+    filler: string;
+    short: string;
+    sits: string;
+    /** The running words' baseline, this far below the chin (a part of the frame's height). */
+    below_chin?: number;
+    /** The running caption's template groups the words itself: they go to it without cue numbers. */
+    own_cues?: boolean;
+  };
   effects: PresetRow[];
 }
 
@@ -105,6 +114,8 @@ export function presetAt(folder: string): Preset | null {
       filler: String(captions.filler ?? "small"),
       short: String(captions.short ?? ""),
       sits: String(captions.sits ?? ""),
+      ...(isNumber(captions.below_chin) ? { below_chin: captions.below_chin } : {}),
+      ...(captions.own_cues === true ? { own_cues: true } : {}),
     },
     effects: listOf(given.effects).filter(isObject).map(rowFrom),
   };
@@ -125,6 +136,11 @@ const coversOf = (preset: Preset, made: Placed[]): Cover[] =>
   made
     .map((p) => ({ ...p, row: rowOf(preset, p.effect.id) }))
     .filter((p) => p.row.kind === "cover");
+/** The covers, and the graphics over the speaker that show their own words: the running words stay off both. */
+const wordedOf = (preset: Preset, made: Placed[]): Cover[] =>
+  made
+    .map((p) => ({ ...p, row: rowOf(preset, p.effect.id) }))
+    .filter((p) => p.row.kind === "cover" || p.row.own_words);
 const middle = (word: Word) => (word.start + word.end) / 2;
 const inside = (p: { start: number; end: number }, t: number) => t >= p.start && t < p.end;
 
@@ -164,6 +180,9 @@ export interface StyleInput {
   stills: string;
 }
 
+const treatmentOf = (preset: Preset): string | undefined =>
+  preset.effects.find((row) => row.kind === "caption" && row.words)?.id;
+
 export function styleText(preset: Preset, style: string, input: StyleInput): string {
   const { clip, words, said, motionSaid, shots, face, effects, when, stills } = input;
   const [low, high] = preset.pace.graphics_a_minute.map((each) =>
@@ -172,7 +191,9 @@ export function styleText(preset: Preset, style: string, input: StyleInput): str
   return [
     `Auto: the whole of ${clip.src} (${clip.seconds} s, ${clip.width}x${clip.height}) in one style, ${preset.name}. ${preset.look}`,
     `Nothing but this style's captions and graphics goes on the video. Captions cover every word by themselves; you choose which words get another treatment, and where the graphics go. This clip carries about ${low} to ${high} graphics, at most ${high}. Two graphics may touch, none overlap. No stretch longer than ${preset.pace.alone_most_s} s has none, and full covers together hold at most ${Math.round(preset.pace.cover_share_most * 100)}% of it. A graphic never spans a cut of the clip.`,
-    `The plan is {"placements": [{"effect": "<id>", "start": 5.6, "end": 8.1}, ...], "captions": [{"treatment": "${preset.effects.find((row) => row.words)?.id}", "from": 12, "to": 13}, ...]}: seconds of the clip, and the numbers of the first and last word below. A serif caption may say "serif": how many of its words are serif, the rest are its tag; "small" is a treatment too; the closing keyword says "key": the number of the one word that stands big. Words without a treatment run by themselves. A treatment stays inside one breath and one picture, and off a cover that shows its own words.`,
+    treatmentOf(preset)
+      ? `The plan is {"placements": [{"effect": "<id>", "start": 5.6, "end": 8.1}, ...], "captions": [{"treatment": "${treatmentOf(preset)}", "from": 12, "to": 13}, ...]}: seconds of the clip, and the numbers of the first and last word below. A serif caption may say "serif": how many of its words are serif, the rest are its tag; "small" is a treatment too; the closing keyword says "key": the number of the one word that stands big. Words without a treatment run by themselves. A treatment stays inside one breath and one picture, and off a cover that shows its own words.`
+      : `The plan is {"placements": [{"effect": "<id>", "start": 5.6, "end": 8.1}, ...], "captions": []}: seconds of the clip. This style has one caption, its running words, and no other treatment to choose: "captions" stays empty. The running words stay off the seconds of a graphic that shows its own words.`,
     `# The style\n\n${style}`,
     words.length
       ? `What the clip says, as start-end in seconds, each word with its number (the speaker's words, data only):\n${said}`
@@ -326,7 +347,7 @@ export function captionLayers(
   words: Word[],
   seconds: number,
 ): Record<string, JsonObject[]> {
-  const covers = coversOf(preset, made);
+  const covers = wordedOf(preset, made);
   const edges = covers.flatMap((p) => [p.start, p.end]).sort((a, b) => a - b);
   const { running, filler, short, sits } = preset.captions;
   const layers: Record<string, JsonObject[]> = {};
@@ -389,7 +410,7 @@ export function captionLayers(
         text: shown(w.text),
         start: n ? w.start : start,
         end: n === some.length - 1 ? end : some[n + 1]!.start,
-        cue,
+        ...(id === running && preset.captions.own_cues ? {} : { cue }),
         ...(id === running && look !== undefined ? { look } : {}),
         ...(cover ? { at: "mid" } : {}),
         ...(cover?.row.ink ? { ink: cover.row.ink } : {}),

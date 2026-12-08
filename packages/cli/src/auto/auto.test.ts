@@ -207,6 +207,28 @@ describe("captionLayers", () => {
     expect(layers.serif?.map((w) => w.text)).toEqual(["a", "b"]);
     expect(layers["run-word"]?.map((w) => w.text)).toEqual(["c"]);
   });
+
+  it("keeps the running words off a graphic over the speaker that shows its own words, and leaves the cues to a template that groups them itself", () => {
+    const pack: Preset = {
+      ...preset,
+      captions: { ...preset.captions, own_cues: true },
+      effects: [
+        { id: "run-word", kind: "caption" },
+        { id: "key-line", kind: "overlay", own_words: true },
+        { id: "pop", kind: "overlay" },
+      ],
+    };
+    const said = words(["a", "b", "c", "d"], 0, 1);
+    const layers = captionLayers(
+      pack,
+      [placed("pop", 0.9, 1.6), placed("key-line", 2.9, 3.6)],
+      [],
+      said,
+      5,
+    );
+    expect(layers["run-word"]?.map((w) => w.text)).toEqual(["a", "b", "c"]);
+    expect(layers["run-word"]?.every((w) => w.cue === undefined)).toBe(true);
+  });
 });
 
 describe("asked", () => {

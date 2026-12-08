@@ -393,6 +393,8 @@ async function laidPlanned(
   };
 }
 
+const round3 = (value: number) => Math.round(value * 1000) / 1000;
+
 /** The style's captions, one layer for each treatment across the whole clip, over the graphics. */
 async function laidCaptions(
   preset: Preset,
@@ -414,7 +416,9 @@ async function laidCaptions(
       outside(said, quiet),
     ]),
   );
-  const place = captionPlace(faceIn(motion, clip, 0, clip.seconds), clip);
+  const found = captionPlace(faceIn(motion, clip, 0, clip.seconds), clip);
+  const below = preset.captions.below_chin;
+  const place = below === undefined ? found : { ...found, y: round3(found.chin + below) };
   // A clip that cuts has another chin in each shot.
   const edges = [0, ...shots, clip.seconds];
   const chins = shots.length
@@ -426,11 +430,11 @@ async function laidCaptions(
   const rows: string[] = [];
   let count = 0;
   for (const { id } of preset.effects.filter((row) => layers[row.id])) {
-    const said = (layers[id] ?? []).map((w) =>
-      chins.length
-        ? { ...w, chin: chins.find((each) => Number(w.start) < each.to)?.chin ?? place.chin }
-        : w,
-    );
+    const said = (layers[id] ?? []).map((w) => {
+      if (!chins.length) return w;
+      const chin = chins.find((each) => Number(w.start) < each.to)?.chin ?? place.chin;
+      return { ...w, chin, ...(below === undefined ? {} : { y: round3(chin + below) }) };
+    });
     const template = join(preset.folder, id, "template");
     const page = await readFile(join(template, "index.html"), "utf8");
     const names = [
