@@ -38,6 +38,7 @@ for (let i = 0; i < 3; i++) {
     "json",
     "-show_streams",
     "-show_format",
+    "--",
     webm,
   ]);
   const b = timed(`[${i}] ffmpeg decode first frame`, "ffmpeg", [
@@ -61,6 +62,7 @@ for (let i = 0; i < 3; i++) {
     "stream=pix_fmt",
     "-of",
     "json",
+    "--",
     frame,
   ]);
   console.log(`PROBE [${i}] one file total ${a + b + c}ms`);
