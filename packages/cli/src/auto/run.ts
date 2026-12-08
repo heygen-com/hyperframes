@@ -1,5 +1,6 @@
 // `auto run`: the steps one after another in one process, the model calls made through the Auto service, every change to
 // the timeline told as it happens. The steps are the same functions the offline commands run.
+import { picturesIn, picturesMade } from "./pictures.js";
 import { readFile } from "node:fs/promises";
 import { type Asker, AskError, asked } from "./ask.js";
 import { Cutouts } from "./cutouts.js";
@@ -214,8 +215,15 @@ async function runSteps(
             `fit ${k}`,
             ask,
             // fallow-ignore-next-line complexity
-            async (given, last) => {
-              const action = actionOf(given);
+            async (asked, last) => {
+              const { pictures, rest: given } = picturesIn(asked);
+              let action = actionOf(given);
+              if ("apply" in action && own && Object.keys(pictures).length)
+                await picturesMade(work, own, pictures).catch((err: unknown) => {
+                  action = {
+                    skip: `its pictures could not be made: ${err instanceof Error ? err.message.slice(-200) : err}`,
+                  };
+                });
               const answer: Json =
                 "skip" in action
                   ? "SKIP"

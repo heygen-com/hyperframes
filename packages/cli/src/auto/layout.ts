@@ -1,6 +1,6 @@
 // Effects and captions on the timeline: each effect composed on its own seconds of the clip and mounted live in the
 // project's index.html over the clip (nothing is rendered), the captions as one layer over all of it.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { readdir, readFile, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { brandFaces, brandFilesIn, withBrandFaces } from "./brand.js";
@@ -41,6 +41,7 @@ import { editedPage } from "./editFit.js";
 import { PAGE_LEFT } from "./pageText.js";
 import { saidOff, saidShown, wordsOnScreen } from "./saidShown.js";
 import { type Effect, OWN_STILLS } from "./library.js";
+import { picturesAt } from "./pictures.js";
 import { measured, ride } from "./motion.js";
 import type { Placed } from "./plan.js";
 import { MATTE, told } from "./placements.js";
@@ -96,6 +97,13 @@ async function written(p: Placed, clip: Clip, work: Work): Promise<string> {
   const at = join(folderIn(work.dir, join(work.dir, "made")), p.id);
   await rm(at, { recursive: true, force: true });
   await copyRealTree(join(p.effect.folder, "template"), at);
+  const made = picturesAt(work, p.id);
+  if (existsSync(made))
+    await copyRealTree(
+      made,
+      at,
+      (src) => src.startsWith(join(made, "gen")) || src === join(made, "frame.jpg"),
+    );
   if (OWN_STILLS.has(p.effect.id) || p.effect.meta.own_stills) await ownStills(at, clip);
   await copyOver(await cutOf(p, clip, work.dir), join(at, "clip.mp4"));
   if (p.effect.slots.includes("main_matte"))
