@@ -1,6 +1,6 @@
 import type { Placed } from "./plan.js";
 
-export const MOST_ROUNDS = 4;
+export const MOST_ROUNDS = 2;
 
 export const seconds = (value: number) => String(Math.round(value * 100) / 100);
 
@@ -8,7 +8,7 @@ const CAPTIONS_SAID = `The video has its own captions. Over this effect's second
 
 const GOAL = `Goal: this effect on this clip as good as in its own reference picture: it shows what the speaker says in these seconds, big, bold and clear enough to read at a glance on a phone, and as striking as the effect is made to be. Its handbook was written for its reference film, and this frame can differ (landscape, a head high in the frame, little wall above it): set sizes, places and line breaks for this frame as a designer would, using the free room around the person. Move or size the effect as a whole, with one transform on its outermost element: its parts are drawn to meet each other (what falls lands in its field, a line joins its cards), and moving some of them apart breaks it; words the person is cut out in front of may be large and pass behind the head, as the effect is made to. Never shrink the words or squeeze the effect into a gap to make it fit: lay it out again, or skip it when no layout of it can look right here.`;
 
-const LENT = `This effect was made for a line of another creator's video, and its file still holds that line's words, figures and labels: rewrite them so they say this line (a list takes this line's items, a card this line's key words and its number, a comparison this line's two sides), with none of the sample left. That its sample words are about something else is no reason to skip it.`;
+const LENT = `This effect was made for a line of another creator's video, and its file still holds that line's words, figures and labels: rewrite them so they say this line (a list takes this line's items, a card this line's key words and its number, a comparison this line's two sides), with none of the sample left. That its sample words are about something else is no reason to skip it. Each new text is about as long as the sample it replaces (as many words and lines): a line that cannot be said that short is cut to its key words. Keep the effect's look exactly as it is (its font, type size, boxes, motion, blur and glow): only words, numbers, colours and where it sits change. Colours are the film's one set (the brand kit's, else the main channel's), and a recolour keeps the effect's own way of using colour: a gradient stays a gradient of two of those colours, a glow stays a glow.`;
 
 /** The ask of one round: the goal, the facts (the effect's book: handbook, timed words, stills, head, light, its own
  * texts and where they sit in params, style), what has happened so far, and the page as it is now. */

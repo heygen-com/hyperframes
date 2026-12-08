@@ -29,13 +29,14 @@ interface Begin {
   clip: string;
   style: string;
   channels: string;
+  note: string;
 }
 
 const onStatus = (message: string) => console.error(terminalText(message));
 
 /** The run's work: on a kit chosen from the channels when a folder of them is given, else on the library as it is. */
 async function begun(given: Begin, asker: HttpAsker, json: boolean): Promise<Work> {
-  const { dir, project, library, clip, style, channels } = given;
+  const { dir, project, library, clip, style, channels, note } = given;
   const say = (line: object) => json && console.log(JSON.stringify(line));
   if (!channels)
     return Work.create(
@@ -53,6 +54,7 @@ async function begun(given: Begin, asker: HttpAsker, json: boolean): Promise<Wor
     runId: randomUUID(),
     asker,
     onStatus,
+    note,
   });
   say({ type: "kit", main: kit.main, aux: kit.aux, borrowed: kit.borrowed, why: kit.why });
   return work;
@@ -97,6 +99,7 @@ export default defineCommand({
     },
     json: { type: "boolean", description: "One JSON event per line on stdout", default: false },
   },
+  // fallow-ignore-next-line complexity
   async run({ args }) {
     const json = Boolean(args.json);
     const project = resolve(String(args.project ?? "."));
@@ -132,6 +135,7 @@ export default defineCommand({
           clip: String(args.clip),
           style: args.style ? String(args.style) : "",
           channels: args.channels ? resolve(String(args.channels)) : "",
+          note: String(args.note ?? ""),
         },
         asker,
         json,

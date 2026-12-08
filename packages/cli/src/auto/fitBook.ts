@@ -41,7 +41,7 @@ function ownTexts(template: string): string {
   ].filter((name) => !/^(?:clip|matte|avatar|effect-avatar)\./i.test(name));
   if (!found.length && !inPage.length && !pictures.length) return "";
   return [
-    `Everything below is the template's sample, about someone else. None of it may reach the viewer: each word is replaced with this clip's words or emptied, each picture replaced with one that fits what is said (a simple inline SVG drawn for it) or removed.`,
+    `Everything below is the template's sample, about someone else. None of it may reach the viewer: each word is replaced with this clip's words or emptied, each picture made new through "pictures" or removed.`,
     found.length
       ? `Its words in params (set every one to this clip's words, or "" where it shows none):\n${found
           .slice(0, 40)

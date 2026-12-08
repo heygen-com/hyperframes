@@ -109,14 +109,14 @@ function kitAsk(words: Word[], offered: { channel: Channel; fit: Component[] }[]
     return [
       `## ${channel.id} (${channel.name}; ${fit.length} graphics: ${[...counts].map(([k, n]) => `${n} ${k}`).join(", ")})`,
       `Tags: ${channel.tags.join(", ")}.`,
-      `Look: ${short(channel.looks[0] ?? "", 380)}`,
+      `Its videos: ${channel.looks.map((look) => short(look, 160)).join(" | ")}`,
       shown.length ? `Its graphics show: ${shown.join("; ")}.` : "",
     ]
       .filter(Boolean)
       .join("\n");
   });
   const said = [
-    `Every effect and caption on this clip will come from the videos of one creator channel, the main one, so the result looks like that creator made it. A second channel fills in what the main one has no graphic for. Choose both for this clip. Go by what the clip says and how (a pitch, tips in a list, a story, a tutorial, a rant) and by what each channel's graphics show: the main channel is the one whose graphics can show most of this clip's lines and whose look suits the subject; the second covers lines the main cannot and looks close enough to sit beside it. Answer only JSON, nothing else: {"main": "<channel id>", "aux": "<channel id>", "why": "<one sentence>"}.`,
+    `Every effect and caption on this clip will come from the videos of one creator channel, the main one, so the result looks like that creator made it. A second channel fills in what the main one has no graphic for. Choose both for this clip. Go by what the clip says and how (a pitch, tips in a list, a story, a tutorial, a rant) and by what each channel's graphics show: the main channel is the one whose graphics can show most of this clip's lines with the most visual punch (full-frame takeovers, cards, charts, counters, comparisons, big cut-out words, camera moves; plain running captions are only the base) and whose look suits the subject. Judge a channel by all its videos together, not by the one that looks most like this clip; the second covers lines the main cannot and looks close enough to sit beside it. Answer only JSON, nothing else: {"main": "<channel id>", "aux": "<channel id>", "why": "<one sentence>"}.`,
     saidText(words),
     `The channels:\n\n${rows.join("\n\n")}`,
   ].join("\n\n");
@@ -134,15 +134,18 @@ export function pairOf(given: Json, ids: string[]): { main: string; aux: string;
 }
 
 /** The question that looks, among the other channels' cards, for the lines the two chosen channels cannot show. */
-function borrowAsk(words: Word[], own: Component[], others: Component[]): Ask {
+function borrowAsk(words: Word[], own: Component[], others: Component[], note: string): Ask {
   const row = (c: Component) => `- ${c.id}: ${short(c.shows || c.name, 130)}`;
   const said = [
     `This clip's effects come from two creator channels. Their graphics that are more than words on the shot:\n${own
       .filter((c) => !isTitle(c))
       .map(row)
       .join("\n")}`,
-    `A good edit shows things, not only words: a card, a full-frame page, a chart, a counter, a split or a zoom on the lines that carry the clip. Go through the clip's lines. For each line that none of the graphics above can show as a picture, name the one graphic from the other channels below that does; its sample words and figures are rewritten to the line when it is used, so go by the kind of picture it is, and name none whose picture must be a real screenshot, logo, app screen, website or screen recording; one whose picture is a photo or a short clip of a thing, place or action can be named, since its pictures are made new for this clip. At most ${MOST_BORROWED} in all, each for a different line and no two the same kind of picture; a line the graphics above already show borrows nothing. Answer only JSON, nothing else: {"borrow": [{"id": "<graphic id>", "line": "<the clip's words it is for>"}]}.`,
+    `A good edit shows things, not only words: a card, a full-frame page, a chart, a counter, a split or a zoom on the lines that carry the clip. Go through the clip's lines. For each line that none of the graphics above can show as a picture, name the one graphic from the other channels below that does; its sample words and figures are rewritten to the line when it is used, so go by the kind of picture it is, and name none whose picture must be a real screenshot, logo, app screen, website or screen recording, and none whose picture is a photo or a short clip (a cutaway, a b-roll shot, a montage) unless the person asks for pictures or b-roll in their words below; its pictures are then made new for this clip. At most ${MOST_BORROWED} in all, each for a different line and no two the same kind of picture; a line the graphics above already show borrows nothing. Answer only JSON, nothing else: {"borrow": [{"id": "<graphic id>", "line": "<the clip's words it is for>"}]}.`,
     saidText(words),
+    note.trim()
+      ? `What the person asks for, in their words:\n${note.trim()}`
+      : "The person asked for nothing in particular.",
     `The other channels' graphics:\n${others.map(row).join("\n")}`,
   ].join("\n\n");
   return { job: "fit", parts: [{ text: said }] };
@@ -186,6 +189,7 @@ export async function chooseKit(
   clip: { shape: Shape; speech: boolean },
   words: Word[],
   ask: <T>(label: string, question: Ask, read: (given: Json) => Promise<T>) => Promise<T>,
+  note = "",
 ): Promise<Chosen> {
   const offered = channels
     .filter((c) => c.selectable)
@@ -205,7 +209,7 @@ export async function chooseKit(
         .filter((one) => !isTitle(one))
         .map((one) => ({ ...one, channel: c.id })),
     );
-  const borrowed = await ask("borrow", borrowAsk(words, own, others), async (given) =>
+  const borrowed = await ask("borrow", borrowAsk(words, own, others, note), async (given) =>
     borrowedOf(given, others),
   ).catch(() => []);
   const lent = borrowed.map((one) => ({ ...others.find((c) => c.id === one.id)!, line: one.line }));
@@ -313,8 +317,8 @@ export function kitText(kit: Kit | null): string {
     ? ` The ones marked [borrowed] were fetched from other channels for one line each and go only there: ${kit.borrowed.map((one) => `${one.id} for "${one.line}"`).join("; ")}.`
     : "";
   return [
-    `The effects below are not a general library: they are the graphics of one creator's channel, ${kit.main.name}, taken from that creator's own videos, with ${kit.aux.name}'s to fill in. The video should look as if ${kit.main.name} made it: of the placements marked [main] or [second], at least two of every three are marked [main]. Take one marked [second] only where no [main] effect shows what the line says. The camera moves with no mark belong to no channel and go anywhere.${lent}`,
+    `The effects below are not a general library: they are the graphics of one creator's channel, ${kit.main.name}, taken from that creator's own videos, with ${kit.aux.name}'s to fill in. The video should look as if ${kit.main.name} made it, drawing on all of that channel's videos, not copying the one most like this clip: take its most striking graphics first (takeovers, cards, charts, counters, comparisons, big cut-out words, camera moves), one every three to five seconds, with its plain captions only as the base. One set of colours for the whole film: the person's brand kit if they gave one, else ${kit.main.name}'s own; every effect, borrowed ones too, is recoloured to it. of the placements marked [main] or [second], at least two of every three are marked [main]. Take one marked [second] only where no [main] effect shows what the line says. The camera moves with no mark belong to no channel and go anywhere.${lent}`,
     `The video already has its captions running under everything, so a title is for emphasis only: the hook, a key word, a number, a section's name. Choose at most three title effects for the whole clip, each for one such use, and bring the same one back every time that use comes: give every placement of one title effect the same "series" name (say "key words"), which is what lets it come back. At most one placement in three is a title.`,
-    `The things, takeovers and camera moves are what make the edit: at least half of the placements. Each was made for a line of its creator's video, and its words, figures and labels are rewritten to this clip's line when it is placed, so choose one by the kind of picture it is (a list page, a price card, a comparison, a counter, a split, a zoom), not by the creator's words in it. An effect whose picture is a photo or a short clip (a cutaway, a b-roll shot, a montage, a photo pile, a film card) can be chosen: its pictures are made new for this clip from its own frame, showing this speaker and what they say, so use them for the lines a picture tells better than words. One whose picture must be a real product screenshot, logo, app screen, website or screen recording cannot be made here and is not chosen. Points said one after another (first, second, third; step one, two, three) take one effect for all of them, as a series.`,
+    `The things, takeovers and camera moves are what make the edit: at least half of the placements. Each was made for a line of its creator's video, and its words, figures and labels are rewritten to this clip's line when it is placed, so choose one by the kind of picture it is (a list page, a price card, a comparison, a counter, a split, a zoom), not by the creator's words in it. An effect whose picture is a photo or a short clip (a cutaway, a b-roll shot, a montage, a photo pile, a film card) is used as the main channel uses it: one marked [main] where that creator's own videos cut to such a picture, and one marked [second] or [borrowed] only when the person asks for pictures or b-roll; never added just to have pictures. Its pictures are made new for this clip from its own frame, showing this speaker and what they say. One whose picture must be a real product screenshot, logo, app screen, website or screen recording cannot be made here and is not chosen. Points said one after another (first, second, third; step one, two, three) take one effect for all of them, as a series.`,
   ].join(" ");
 }

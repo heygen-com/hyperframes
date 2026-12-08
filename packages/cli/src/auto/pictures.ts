@@ -2,21 +2,17 @@
 // what it shows}); each is generated on HeyGen from a frame of this clip, so it shows this speaker's world, cut to the
 // template file's size and laid over that file when the effect is written. Real things (a product's screenshot, a
 // logo, an app screen) are never generated: an effect that needs one is skipped by the fit.
-import { execFile } from "node:child_process";
 import { mkdir, readdir } from "node:fs/promises";
 import { extname, join, normalize, relative } from "node:path";
-import { promisify } from "node:util";
-import { exec } from "./clip.js";
-import { selfCommand } from "./cutouts.js";
+import { clipReadArgs, exec, pictureInput } from "./clip.js";
+import { selfRun } from "./cutouts.js";
 import { isObject, type Json } from "./json.js";
 import type { Placed } from "./plan.js";
 import type { Work } from "./work.js";
-import { projectEnvForChild } from "../utils/dotEnv.js";
 
 const IMAGE = new Set([".jpg", ".jpeg", ".png", ".webp"]);
 const VIDEO = new Set([".mp4", ".webm", ".mov"]);
 const RATIOS = ["1:1", "9:16", "16:9", "4:3", "3:4", "3:2", "2:3", "4:5", "5:4"];
-const run = promisify(execFile);
 
 /** The folder a placement's made pictures live in, under the work folder. */
 export const picturesAt = (work: Work, id: string): string => work.file(join("pictures", id));
@@ -59,21 +55,16 @@ async function sizeOf(file: string): Promise<[number, number]> {
     "stream=width,height",
     "-of",
     "csv=p=0",
+    ...clipReadArgs("ffprobe", file),
+    "--",
     file,
   ]);
   const [w, h] = stdout.toString().trim().split(",").map(Number);
   return w && h ? [w, h] : [1080, 1920];
 }
 
-async function generate(project: string, args: string[]): Promise<void> {
-  const [command, lead] = selfCommand(["media-use", "generate", ...args, "--json"]);
-  await run(command, lead, {
-    cwd: project,
-    env: projectEnvForChild(),
-    maxBuffer: 16 * 1024 * 1024,
-    timeout: 300_000,
-  });
-}
+const generate = (project: string, args: string[]): Promise<void> =>
+  selfRun(["media-use", "generate", ...args, "--json"], project, 300_000);
 
 /** One template file made new: an image from the clip's frame, a clip from that image; cut to the file's size. */
 async function madeOne(
@@ -109,8 +100,17 @@ async function madeOne(
       "--seconds=5",
       `--out=${relative(project, moving)}`,
     ]);
-    await exec("ffmpeg", ["-y", "-i", moving, "-vf", fit, "-an", target]);
-  } else await exec("ffmpeg", ["-y", "-i", still, "-vf", fit, "-frames:v", "1", target]);
+    await exec("ffmpeg", [
+      "-y",
+      ...clipReadArgs("ffmpeg", moving),
+      "-i",
+      moving,
+      "-vf",
+      fit,
+      "-an",
+      target,
+    ]);
+  } else await exec("ffmpeg", ["-y", ...pictureInput(still), "-vf", fit, "-frames:v", "1", target]);
 }
 
 /** Every picture the fit asked for, made at once; throws when one cannot be, so the effect is skipped rather than shown
@@ -133,6 +133,7 @@ export async function picturesMade(
     "-y",
     "-ss",
     String(mid),
+    ...clipReadArgs("ffmpeg", clip.path),
     "-i",
     clip.path,
     "-frames:v",

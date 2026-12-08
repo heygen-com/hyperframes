@@ -18,6 +18,8 @@ export async function kitWork(given: {
   runId: string;
   asker: Asker;
   onStatus?: (message: string) => void;
+  /** What the person asked for: only a request for pictures lets a photo or clip graphic be borrowed. */
+  note?: string;
 }): Promise<{ work: Work; kit: Kit }> {
   const state = { project: given.project, clip: given.clip, run_id: given.runId };
   const first = await Work.create(given.dir, { ...state, library: given.base }, given.onStatus);
@@ -28,6 +30,7 @@ export async function kitWork(given: {
       { shape: shapeOf(clip), speech: words.length > 0 },
       words,
       kitAsker(given.asker, given.runId, first.dir),
+      given.note ?? "",
     );
   })().finally(() => first.close());
   const library = kitLibrary(given.base, chosen, join(given.project, KIT_LIBRARY));

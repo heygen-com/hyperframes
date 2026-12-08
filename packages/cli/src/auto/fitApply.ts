@@ -12,6 +12,8 @@ import { closingOf, partsOfWork, roomOf } from "./parts.js";
 import { latestTime, TIMED, valuesWrong } from "./paramCheck.js";
 import { onGrid } from "./grid.js";
 import { placements } from "./placements.js";
+import { kitOf } from "./kit.js";
+import { signatureTouched } from "./signature.js";
 import { textNulled } from "./textNull.js";
 import type { Work } from "./work.js";
 
@@ -196,6 +198,10 @@ export async function appliedAnswer(
   p: Placed,
   answer: FitAnswer,
 ): Promise<string | null> {
+  if (work.state?.library && kitOf(work.state.library)) {
+    const touched = answer.edits.map(signatureTouched).find(Boolean);
+    if (touched) return touched;
+  }
   const before = await editedPage(work, p);
   let page: string;
   try {
