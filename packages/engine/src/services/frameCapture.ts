@@ -8,6 +8,7 @@
  * via Chrome's BeginFrame API or Page.captureScreenshot fallback.
  */
 
+import { gotoNamingWaits, sanitizeDiagnosticUrl } from "./navigationWaits.js";
 import {
   type Browser,
   type CDPSession,
@@ -737,28 +738,6 @@ async function recordSessionInitTelemetry(
       // absent instead of inventing an empty DOM.
       (telemetry.elementCount === undefined ? "" : ` elementCount=${telemetry.elementCount}`),
   );
-}
-
-export function sanitizeDiagnosticUrl(input: string): string {
-  if (!input) return "(empty)";
-  if (input.startsWith("data:")) return "data:<redacted>";
-  if (input.startsWith("blob:")) return "blob:<redacted>";
-
-  try {
-    const url = new URL(input);
-    url.username = "";
-    url.password = "";
-    url.search = "";
-    url.hash = "";
-    return url.toString();
-  } catch {
-    // A relative reference keeps its path only, and raw input never comes back.
-    try {
-      return new URL(input, "http://hyperframes.local").pathname;
-    } catch {
-      return input.split(/[?#]/, 1)[0] ?? "";
-    }
-  }
 }
 
 export function formatNavigationFailureDiagnostic(input: {
@@ -3623,7 +3602,10 @@ export async function initializeSession(session: CaptureSession): Promise<void> 
     );
     logInitPhase("page.goto start");
     try {
-      await page.goto(url, { waitUntil: "domcontentloaded", timeout: pageNavigationTimeout });
+      await gotoNamingWaits(page, url, {
+        waitUntil: "domcontentloaded",
+        timeout: pageNavigationTimeout,
+      });
     } catch (error) {
       appendBrowserDiagnostic(
         session,
@@ -4680,7 +4662,7 @@ export async function createStaticVerificationPage(session: CaptureSession): Pro
       height: session.options.height,
       deviceScaleFactor: session.options.deviceScaleFactor || 1,
     });
-    await page.goto(`${session.serverUrl}/index.html`, {
+    await gotoNamingWaits(page, `${session.serverUrl}/index.html`, {
       waitUntil: "domcontentloaded",
       timeout: pageNavigationTimeout,
     });
@@ -6838,3 +6820,5 @@ export function getCapturePerfSummary(session: CaptureSession): CapturePerfSumma
 function quietRuntimeDetail(text: string): boolean {
   return process.env.HF_DEBUG_RENDER !== "1" && text.startsWith("[hyperframes] render runtime fps");
 }
+
+export { sanitizeDiagnosticUrl };
