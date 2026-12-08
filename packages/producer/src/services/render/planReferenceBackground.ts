@@ -23,6 +23,7 @@ interface PlanReferenceInput {
   cfg: EngineConfig;
   options: CaptureOptions;
   log: ProducerLogger;
+  alsoRead?: (page: CaptureSession["page"]) => Promise<void>;
 }
 
 /** Optional evidence must not add capture capabilities to a browser-free planner. */
@@ -65,6 +66,11 @@ export async function readPlanReferenceBackground(
       '!!(window.__hf && typeof window.__hf.seek === "function" && window.__hf.duration > 0)',
       { timeout: input.cfg.playerReadyTimeout, polling: 100 },
     );
+    await input.alsoRead?.(page).catch((error: unknown) => {
+      input.log.warn("Plan page read failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
     return referenceBackgroundResult(await readReferenceBackground(page));
   } catch (error) {
     input.log.debug("Reference background unavailable", {

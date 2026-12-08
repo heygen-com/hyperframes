@@ -10,7 +10,9 @@ import { fileURLToPath } from "node:url";
 import { parseSampleAspectRatio, redactTelemetryString, streamRotation } from "@hyperframes/core";
 import {
   alphaDecoderFor,
-  pixelFormatHasAlpha,
+  DECODED_PIX_FMT_ARGS,
+  decodedFrameHasAlpha,
+  decodeFirstFrameArgs,
   videoStreamHasAlpha,
 } from "@hyperframes/parsers/media-alpha";
 import {
@@ -285,9 +287,9 @@ export interface VideoMetadata {
   hasAudio: boolean;
   /** True when r_frame_rate and avg_frame_rate differ significantly (>10%), indicating variable frame rate. */
   isVFR: boolean;
-  /** True when the stream carries an alpha channel. */
+  /** True when ffprobe reports alpha: an alpha pix_fmt, or VP8/VP9's alpha_mode tag, which is not proof of alpha. */
   hasAlpha: boolean;
-  /** VP8/VP9 without an alpha tag: whether a frame decoded with the alpha-aware decoder had an alpha plane.
+  /** VP8/VP9: whether a frame decoded with the alpha-aware decoder had an alpha plane, whatever the tag says.
    * Absent when not probed or the probe failed. */
   alphaPlaneDecoded?: boolean;
   /** Color space info from the video stream. Null if ffprobe didn't report it. */
@@ -967,10 +969,7 @@ export function displaySize(
 
 export { parseSampleAspectRatio };
 
-/**
- * Whether the first frame decoded with `decoder` (alpha-aware) has an alpha pixel format; undefined on any
- * failure. ffprobe cannot pick a decoder, so ffmpeg writes the frame as rawvideo, which keeps its pix_fmt.
- */
+/** Whether the first frame decoded with `decoder` (alpha-aware) has an alpha plane; undefined on any failure. */
 export async function probeDecodedAlphaPlane(
   filePath: string,
   decoder: string,
@@ -980,38 +979,10 @@ export async function probeDecodedAlphaPlane(
   try {
     probeDir = mkdtempSync(join(tmpdir(), "hf-decoded-alpha-"));
     const framePath = join(probeDir, "frame.nut");
-    const decoded = await runFfmpeg(
-      [
-        "-v",
-        "error",
-        ...urlInputArgs(filePath),
-        "-c:v",
-        decoder,
-        "-i",
-        filePath,
-        "-frames:v",
-        "1",
-        "-vf",
-        "scale=8:8",
-        "-c:v",
-        "rawvideo",
-        "-f",
-        "nut",
-        framePath,
-      ],
-      { timeout: 30_000, signal },
-    );
+    const args = decodeFirstFrameArgs(filePath, decoder, framePath, urlInputArgs(filePath));
+    const decoded = await runFfmpeg(args, { timeout: 30_000, signal });
     if (!decoded.success) return undefined;
-    const stdout = await runFfprobe(framePath, [
-      "-select_streams",
-      "v:0",
-      "-show_entries",
-      "stream=pix_fmt",
-      "-of",
-      "json",
-    ]);
-    const pixFmt = (JSON.parse(stdout) as FFProbeOutput).streams?.[0]?.pix_fmt;
-    return pixFmt ? pixelFormatHasAlpha(pixFmt) : undefined;
+    return decodedFrameHasAlpha(await runFfprobe(framePath, [...DECODED_PIX_FMT_ARGS]));
   } catch {
     return undefined;
   } finally {
@@ -1117,7 +1088,7 @@ export async function extractMediaMetadata(
     const pixelFormat = videoStream.pix_fmt || "";
     const sampleAspectRatio = parseSampleAspectRatio(videoStream.sample_aspect_ratio);
     const hasAlpha = videoStreamHasAlpha(videoStream);
-    const alphaDecoder = hasAlpha ? null : alphaDecoderFor(videoStream.codec_name);
+    const alphaDecoder = alphaDecoderFor(videoStream.codec_name);
     const alphaPlaneDecoded = alphaDecoder
       ? await probeDecodedAlphaPlane(filePath, alphaDecoder, signal)
       : undefined;

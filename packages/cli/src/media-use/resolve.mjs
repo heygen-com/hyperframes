@@ -370,6 +370,40 @@ function localizeImportedRecord(record, localPath) {
   return record;
 }
 
+/** The first match whose file downloads: a sound search hands over its other playable matches as `alternatives`. */
+async function freezeFirstDownloadable(projectDir, type, first) {
+  const candidates = [first, ...(first.alternatives ?? [])];
+  for (const [index, candidate] of candidates.entries()) {
+    try {
+      return {
+        searchResult: candidate,
+        reserved: await freezeIntoProject(projectDir, type, candidate),
+      };
+    } catch (error) {
+      if (!candidate.url || index === candidates.length - 1) throw error;
+      console.error(
+        terminalText(
+          `media-use: could not download ${candidate.url} (${error.message}); trying the next match`,
+        ),
+      );
+    }
+  }
+}
+
+function freezeIntoProject(projectDir, type, result) {
+  const ext = result.ext || extFromUrl(result.url || "") || defaultExt(type);
+  return withReservedFile(projectDir, type, ext, async (reservation) => {
+    if (result.localPath) {
+      freezeLocalFile(result.localPath, reservation.fullPath);
+    } else if (result.url) {
+      await freezeUrl(result.url, reservation.fullPath);
+    } else {
+      throw new Error("provider returned no url or localPath");
+    }
+    return reservation;
+  });
+}
+
 async function run() {
   // A forced provider bypasses reuse and pins the provider cascade; so does a variant,
   // since reuse is keyed on the intent and would hand back the default artwork.
@@ -583,22 +617,12 @@ async function run() {
   }
 
   // 5. freeze and register atomically.
-  const ext = searchResult.ext || extFromUrl(searchResult.url || "") || defaultExt(type);
   let reserved;
   try {
     // Before the reservation, so the id generate's dropped record held is free again.
     if (searchResult.localPath && searchResult.metadata?.provenance?.via === "media-use generate")
       forgetGenerateRecord(projectDir, searchResult.localPath);
-    reserved = await withReservedFile(projectDir, type, ext, async (reservation) => {
-      if (searchResult.localPath) {
-        freezeLocalFile(searchResult.localPath, reservation.fullPath);
-      } else if (searchResult.url) {
-        await freezeUrl(searchResult.url, reservation.fullPath);
-      } else {
-        throw new Error("provider returned no url or localPath");
-      }
-      return reservation;
-    });
+    ({ reserved, searchResult } = await freezeFirstDownloadable(projectDir, type, searchResult));
   } finally {
     // A local generator's private output folder is not needed once the file is in the project.
     if (searchResult.localPath) discardPrivateOutput(searchResult.localPath);

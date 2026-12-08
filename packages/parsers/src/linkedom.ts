@@ -49,24 +49,28 @@ const TEXT_UNTIL_ANY_END_TAG_IN_SCRIPTING_BROWSER = new Set([
 const COMMENT_END_ONLY_BROWSERS_READ = "--!>";
 const SHOW_COMMENT = 0x80;
 const CDATA = /<!\[CDATA\[[\s\S]*?\]\]>/g;
+const CDATA_START = "<![CDATA[";
 
 export class HtmlReadUnlikeBrowserError extends Error {
   constructor() {
     super(
-      "This HTML has tags or comments inside an SVG or MathML title, style, script, textarea or xmp element, an end tag inside a comment or attribute of a noscript, iframe, noembed or noframes element, or a comment holding --!>, which can't be read the way a browser reads them.",
+      "This HTML has tags or comments inside an SVG or MathML title, style, script, textarea or xmp element, an end tag inside a comment or attribute of a noscript, iframe, noembed or noframes element, a comment holding --!>, or a <![CDATA[ outside SVG and MathML, which can't be read the way a browser reads them.",
     );
     this.name = "HtmlReadUnlikeBrowserError";
   }
 }
 
-function insideForeign(element: Element): boolean {
-  for (let up = element.parentElement; up; up = up.parentElement) {
+function insideForeign(node: Node): boolean {
+  for (let up = node.parentElement; up; up = up.parentElement) {
     const name = up.localName.toLowerCase();
     if (BACK_TO_HTML.has(name)) return false;
     if (FOREIGN.has(name)) return true;
   }
   return false;
 }
+
+const cdataMarkerOutsideForeign = (comment: Node) =>
+  comment.nodeValue?.startsWith("[CDATA[") === true && !insideForeign(comment);
 
 function readAsTextUnlikeBrowser(element: Element): boolean {
   const name = element.localName.toLowerCase();
@@ -91,10 +95,13 @@ function nextInDocumentOrder(element: Element): Element | null {
 function readsUnlikeBrowser(root: Document, html: string): boolean {
   for (let element = root.firstElementChild; element; element = nextInDocumentOrder(element))
     if (readAsTextUnlikeBrowser(element)) return true;
-  if (!html.includes(COMMENT_END_ONLY_BROWSERS_READ)) return false;
+  if (!html.includes(COMMENT_END_ONLY_BROWSERS_READ) && !html.includes(CDATA_START)) return false;
   const comments = root.createTreeWalker(root, SHOW_COMMENT);
-  while (comments.nextNode())
-    if (comments.currentNode.nodeValue?.includes(COMMENT_END_ONLY_BROWSERS_READ)) return true;
+  while (comments.nextNode()) {
+    const comment = comments.currentNode;
+    if (comment.nodeValue?.includes(COMMENT_END_ONLY_BROWSERS_READ)) return true;
+    if (cdataMarkerOutsideForeign(comment)) return true;
+  }
   return false;
 }
 

@@ -1,5 +1,8 @@
+import { setRuntimeVolume } from "./runtimeVolume";
+import type { HeldReason } from "./previewTrouble";
 import { wallClearInterval, wallSetInterval, wallSetTimeout } from "./wallClock";
 import { runtimeLoad } from "./runtimeLoad";
+import { mediaElementTime } from "./mediaClock";
 import { postRuntimeMessage } from "./bridge";
 import { swallow } from "./diagnostics";
 import {
@@ -113,7 +116,7 @@ let deferredDraining = false;
 let deferredDrainGen = 0;
 const backgroundLightJobs = new WeakSet<HTMLMediaElement>();
 
-/** Wires the preview playback clock into proxy polling so the server caps concurrency while playing. */
+/** Wires whether the preview plays (or waits on a clip to load) into proxy polling and copy swaps. */
 export function setProxyPlayingReader(read: () => boolean): void {
   isPreviewPlaying = read;
 }
@@ -280,6 +283,42 @@ function requestBox(
 
 /** Puts a video that only got a lighter copy back on its original. */
 function restoreOriginal(el: HTMLMediaElement): void {
+  if (!swapWhenStill(el, () => restoreOriginalNow(el))) restoreOriginalNow(el);
+}
+
+const heldSwaps = new WeakMap<HTMLMediaElement, { run: () => void; src: string | null }>();
+const HELD_SWAP_CHECK_MS = 250;
+
+/** A swap mid-play reloads the video from its start, out of step and silent until it catches up: put off until the
+ * film stops (true), it keeps the video's time, mute and volume. The newest swap per video wins. */
+function swapWhenStill(el: HTMLMediaElement, swap: () => void): boolean {
+  if (!isPreviewPlaying() || !el.isConnected || el.getAttribute("src") === null) return false;
+  const waiting = heldSwaps.has(el);
+  heldSwaps.set(el, { run: swap, src: el.getAttribute("src") });
+  if (waiting) return true;
+  const check = () => {
+    if (isPreviewPlaying() && el.isConnected) return void wallSetTimeout(check, HELD_SWAP_CHECK_MS);
+    const held = heldSwaps.get(el);
+    heldSwaps.delete(el);
+    if (!held || !el.isConnected || el.getAttribute("src") !== held.src) return;
+    const { currentTime, muted, volume } = el;
+    held.run();
+    el.muted = muted;
+    setRuntimeVolume(el, volume);
+    if (currentTime > 0)
+      el.addEventListener(
+        "loadedmetadata",
+        () => {
+          if (el.currentTime < 0.05) el.currentTime = mediaElementTime(currentTime);
+        },
+        { once: true },
+      );
+  };
+  wallSetTimeout(check, HELD_SWAP_CHECK_MS);
+  return true;
+}
+
+function restoreOriginalNow(el: HTMLMediaElement): void {
   const original = swappedElements.get(el) ?? null;
   for (const state of [
     boxedElements,
@@ -359,6 +398,21 @@ function loadProxy(
   variant: string,
   box: PreviewProxyBox | null,
   light = false,
+): void {
+  // A codec copy the clip cannot play without swaps at once; only a clip already on a playable file waits.
+  const playable = light || isCopyAddress(el.getAttribute("src"));
+  if (playable && swapWhenStill(el, () => loadProxyNow(el, href, originalSrc, variant, box, light)))
+    return;
+  loadProxyNow(el, href, originalSrc, variant, box, light);
+}
+
+function loadProxyNow(
+  el: HTMLMediaElement,
+  href: string,
+  originalSrc: string,
+  variant: string,
+  box: PreviewProxyBox | null,
+  light: boolean,
 ): void {
   if (box) boxedElements.set(el, { originalSrc, variant, href, box, light });
   else boxedElements.delete(el);
@@ -590,6 +644,9 @@ function emitUnavailableDiagnostic(
   console.info(`[hyperframes] ${DIAGNOSTIC_UNAVAILABLE_CODE}: "${asset}" (${reason}): ${note}`);
 }
 
+export const heldReason = (el: HTMLMediaElement): HeldReason =>
+  heldForCopy.has(el) ? "copy" : null;
+
 /** Holds `el` with no src while its copy is made; false with no src to hold. Rules: README.md "Hold rules". */
 function holdForCopy(el: HTMLMediaElement, holdsCaptures = true): boolean {
   const authored = unproxiedSrc(el);
@@ -724,6 +781,8 @@ async function makeCopy(el: HTMLMediaElement, job: CopyJob, scale: number | null
     box &&
     isOversizedForPreview(lightFacts, box) &&
     el !== playingItsFile &&
+    // Emptied mid-play, a clip that carries sound (no authored mute) is silent until its copy is served.
+    (!isPreviewPlaying() || el.defaultMuted) &&
     holdForCopy(el);
   const proxiedSrc = appendProxyParam(
     originalSrc,
@@ -914,19 +973,34 @@ export function swapToProxy(
 /**
  * Proactive trigger: consult the codec map before an element's first
  * `load()` and swap ahead of time when the browser is known-unlikely to
- * decode it, avoiding an error flash. `<audio>` is never proxied (per the
- * plan's KTD — an HEVC container's AAC track demuxes fine regardless of the
- * browser's video codec support).
+ * decode it, avoiding an error flash. An `<audio>` is never swapped for its codec (an HEVC container's AAC track
+ * demuxes fine); on a video file it plays the sound-only copy.
  */
 export function maybeProxyProactively(el: HTMLMediaElement): void {
   if (isRenderMode(el)) return;
-  if (!isVideoElement(el)) return;
+  if (!isVideoElement(el)) return playSoundOnly(el);
   if (swappedElements.has(el)) return;
   const entry = codecEntryOf(el);
   const canPlay = entry?.representativeMime ? el.canPlayType(entry.representativeMime) : "";
   const playable = canPlay === "probably" || canPlay === "maybe";
   if (entry?.browserHostile && !playable) swapToProxy(el, entry, "proactive");
   else lightenIfHeavy(el, entry);
+}
+
+/** An `<audio>` on a video file with sound plays its sound-only copy once served, so the picture's bytes never load. */
+function playSoundOnly(el: HTMLMediaElement): void {
+  if (swappedElements.has(el) || proxyRequested.has(el) || !sourceFactsOf(el)?.hasAudio) return;
+  giveBackWhenDue(el);
+  const source = unproxiedSrc(el);
+  const originalSrc = currentSrcValue(el);
+  const href = appendProxyParam(originalSrc, "audio", null);
+  proxyRequested.set(el, el.getAttribute("src"));
+  const live = () => el.isConnected && unproxiedSrc(el) === source;
+  void waitForServedProxy(href, live).then((served) => {
+    if (!served || !live()) return void proxyRequested.delete(el);
+    swappedElements.set(el, source);
+    loadProxy(el, href, originalSrc, "audio", null, true);
+  });
 }
 
 function lightenIfHeavy(

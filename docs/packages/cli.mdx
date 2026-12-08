@@ -864,7 +864,7 @@ bundled sounds are missing; HeyGen problems are listed with a fix but do not fai
 
 `media-use` sends usage events — the media type, which source won, and
 whether it reused a file, never your intent text or paths — and honors the same
-opt-outs as [`telemetry`](#telemetry). They are anonymous until you sign in to
+opt-outs as [`telemetry`](#telemetry). They are pseudonymous (a random id) until you sign in to
 HeyGen; after that they are linked to your account, as described under
 [`telemetry`](#telemetry).
 
@@ -2559,7 +2559,7 @@ hyperframes doctor
   ✓ Node.js          v22.x (linux x64)
   ✓ FFmpeg            7.x
   ✓ FFprobe           7.x
-  ✓ Chrome            (system or cached)
+  ✓ Chrome            cache: ~/.cache/hyperframes/chrome/…/chrome-headless-shell
   ✓ Docker            24.x
   ✓ Docker running    Running
 
@@ -2748,7 +2748,7 @@ prints the available topics to stderr and exits with code 2.
 ### `feedback`
 
 Send feedback about how it went. It rides the same usage telemetry, so it is
-anonymous until you sign in to HeyGen and linked to your account after that. An
+pseudonymous (a random id) until you sign in to HeyGen and linked to your account after that. An
 app that launches the CLI can also attach your email (below).
 
 ```bash
@@ -2821,12 +2821,12 @@ or invitee addresses. The local Studio's and `hyperframes share`'s Upgrade to Pr
 link a visit came from. A click records intent, not a successful permission change or purchase.
 They follow the same telemetry opt-outs.
 
-Nothing personally identifying is collected until you sign in. **Signed-in usage
+Until you sign in, usage is tied to a random install id, not a name or email. **Signed-in usage
 is not anonymous.** When you run `hyperframes auth login`, your usage is linked
 to your HeyGen account from then on: it is keyed on an id derived from your
 HeyGen username (the same id the HyperFrames web app and Desktop use), and your
 account email and username are stored with it. While you are signed in, every
-event carries that id and your username. Anonymous usage from before the first
+event carries that id and your username. Usage from before the first
 sign-in is merged in, unless an older CLI version had already linked the install
 to your email; that earlier history stays on its own profile. `media-use` links the same way when it finds a
 signed-in HeyGen account. Nothing else personal is added, and the opt-outs below
@@ -3030,7 +3030,7 @@ and `component` (import an editable component). Run it bare for usage. See
 
 `npx hyperframes events` lets an installed workflow skill emit a usage event
 (`--skill`, `--event`, `--outcome`). Like the rest of [`telemetry`](#telemetry),
-it is anonymous until you sign in. Nothing calls it by hand.
+it is pseudonymous until you sign in. Nothing calls it by hand.
 
 ## hyperframes auth
 

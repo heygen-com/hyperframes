@@ -5,6 +5,7 @@ import {
   getCompiledGpuEncoders,
   getGpuEncoderName,
   getProbeArgs,
+  gpuEncoderFor,
   mapPresetForGpuEncoder,
   parseEncoderPresetNames,
   resetCachedGpuEncoder,
@@ -235,5 +236,26 @@ describe("parseEncoderPresetNames", () => {
 
   it("is empty for text with no -preset option", () => {
     expect(parseEncoderPresetNames("Codec 'h264_nvenc' is not recognized by FFmpeg.").size).toBe(0);
+  });
+});
+
+// fails without the fix: a 5760x1080 render with --gpu on an NVIDIA or AMD PC failed with
+// "[h264_nvenc] Width 5760 exceeds 4096" / "[h264_amf] encoder->Init() failed with error 5".
+describe("gpuEncoderFor", () => {
+  const wide = { codec: "h264", width: 5760, height: 1080 };
+  const on = (encoder: "nvenc" | "amf" | "qsv" | "vaapi" | "videotoolbox") => async () => encoder;
+
+  it("encodes an H.264 frame over 4096 a side in software on NVENC, AMF, Quick Sync and VA-API", async () => {
+    for (const encoder of ["nvenc", "amf", "qsv", "vaapi"] as const) {
+      expect(await gpuEncoderFor(wide, on(encoder))).toBe(null);
+      expect(await gpuEncoderFor({ ...wide, width: 1350, height: 5400 }, on(encoder))).toBe(null);
+    }
+  });
+
+  it("keeps the GPU at 4096 a side and below, for VideoToolbox at any size, and for HEVC", async () => {
+    expect(await gpuEncoderFor({ ...wide, width: 3840, height: 2160 }, on("nvenc"))).toBe("nvenc");
+    expect(await gpuEncoderFor({ ...wide, width: 4096, height: 4096 }, on("amf"))).toBe("amf");
+    expect(await gpuEncoderFor(wide, on("videotoolbox"))).toBe("videotoolbox");
+    expect(await gpuEncoderFor({ ...wide, codec: "h265" }, on("nvenc"))).toBe("nvenc");
   });
 });

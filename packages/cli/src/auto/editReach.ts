@@ -1,6 +1,7 @@
 // An allow-list: an edit may add addresses on the page's own origin and, in scripts, names it declares in scope, names
 // the page already uses and members the page uses or a short list of tween and style words. Any other is refused.
 import { parseHTML } from "@hyperframes/parsers/linkedom";
+import { type DefaultTreeAdapterMap, parse } from "parse5";
 import {
   ADDRESS_ATTRS,
   addressesOf,
@@ -18,29 +19,91 @@ const kept = (tag: string, name: string) =>
   /^on|^srcdoc$/.test(name) ||
   (LOADERS.has(tag) && (ADDRESS_ATTRS.has(name) || name === "content"));
 
-function markupReach(el: Element, into: Reach): void {
-  const tag = el.localName.toLowerCase();
-  if (LOADERS.has(tag)) bump(into.loaders, tag);
-  for (const raw of el.getAttributeNames()) {
-    const name = raw.toLowerCase();
-    const value = el.getAttribute(raw) ?? "";
-    if (kept(tag, name)) into.exact.add(`<${tag} ${name}="${value}">`);
-    for (const address of addressesOf(name, value)) offsiteInto(address, into);
-  }
-  if (tag === "style")
-    for (const one of textAddresses(el.textContent ?? "")) offsiteInto(one, into);
+type Node = DefaultTreeAdapterMap["node"];
+type El = DefaultTreeAdapterMap["element"];
+
+const isElement = (node: Node): node is El => "tagName" in node;
+
+const textOf = (el: El): string =>
+  el.childNodes
+    .map((node) =>
+      node.nodeName === "#text" && "value" in node
+        ? node.value
+        : isElement(node)
+          ? textOf(node)
+          : "",
+    )
+    .join("");
+
+interface Built {
+  tag: string;
+  attrs: [string, string][];
+  text: () => string;
 }
 
-function elementsOf(html: string): Element[] {
-  const whole = /<html[\s>]/i.test(html)
-    ? html
-    : `<!doctype html><html><body>${html}</body></html>`;
-  const all = [...parseHTML(whole).document.querySelectorAll("*")];
-  const inside = all
-    .filter((el) => el.localName.toLowerCase() === "template")
-    .flatMap((el) => elementsOf(el.innerHTML));
-  return [...all, ...inside];
+function markupReach(el: Built, into: Reach): void {
+  if (LOADERS.has(el.tag)) bump(into.loaders, el.tag);
+  for (const [name, value] of el.attrs) {
+    if (kept(el.tag, name)) into.exact.add(`<${el.tag} ${name}="${value}">`);
+    for (const address of addressesOf(name, value)) offsiteInto(address, into);
+  }
+  if (el.tag === "style") for (const one of textAddresses(el.text())) offsiteInto(one, into);
 }
+
+const wholePage = (html: string) =>
+  /<html[\s>]/i.test(html) ? html : `<!doctype html><html><body>${html}</body></html>`;
+
+const CDATA_IN_HTML =
+  "the page has a <![CDATA[ outside SVG and MathML, which readers end in different places";
+type Comment = DefaultTreeAdapterMap["commentNode"];
+
+function standardElements(whole: string): Built[] {
+  const all: Built[] = [];
+  const walk = (node: Node): void => {
+    for (const child of "childNodes" in node ? node.childNodes : []) {
+      if (child.nodeName === "#comment" && (child as Comment).data.startsWith("[CDATA["))
+        throw new Refused(CDATA_IN_HTML);
+      if (!isElement(child)) continue;
+      all.push({
+        tag: child.tagName.toLowerCase(),
+        attrs: child.attrs.map((a) => [
+          (a.prefix ? `${a.prefix}:${a.name}` : a.name).toLowerCase(),
+          a.value,
+        ]),
+        text: () => textOf(child),
+      });
+      walk(
+        child.nodeName === "template"
+          ? (child as DefaultTreeAdapterMap["template"]).content
+          : child,
+      );
+    }
+  };
+  walk(parse(whole));
+  return all;
+}
+
+function linkedomElements(whole: string): Built[] {
+  const all: Built[] = [];
+  const walk = (root: ParentNode): void => {
+    for (const el of root.querySelectorAll("*")) {
+      all.push({
+        tag: el.localName.toLowerCase(),
+        attrs: [...el.attributes].map((a) => [a.name.toLowerCase(), a.value]),
+        text: () => el.textContent ?? "",
+      });
+      if (el.localName === "template") walk((el as HTMLTemplateElement).content);
+    }
+  };
+  walk(parseHTML(whole).document);
+  return all;
+}
+
+// Judge what any reader builds: linkedom keeps what parse5 drops (in <select>) and builds what it keeps as text.
+const elementsOf = (html: string): Built[] => {
+  const whole = wholePage(html);
+  return [...standardElements(whole), ...linkedomElements(whole)];
+};
 
 function treeOf(code: string, into: Reach): Ast | null {
   const tree = scriptTree(code);
@@ -55,7 +118,7 @@ function reachOf(page: string): Reach {
   const trees: Ast[] = [];
   for (const el of elementsOf(page)) {
     markupReach(el, out);
-    const tree = el.localName.toLowerCase() === "script" ? treeOf(el.textContent ?? "", out) : null;
+    const tree = el.tag === "script" ? treeOf(el.text(), out) : null;
     if (tree) trees.push(tree);
   }
   const names = pageNames(trees);
