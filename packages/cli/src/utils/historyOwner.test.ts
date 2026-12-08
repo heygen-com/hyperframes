@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createServer, type Server } from "node:net";
@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { MAX_PORT_SCAN } from "../server/portUtils.js";
-import { endTurn, historyDeps, withOwner, type Turn } from "./historyOwner.js";
+import { endTurn, historyDeps, withOwner, writeTurn, type Turn } from "./historyOwner.js";
 
 function tempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -80,10 +80,7 @@ function projectWithMarker(id: string): string {
   writeFileSync(join(dir, "index.html"), "A");
   mkdirSync(join(dir, ".hyperframes"), { recursive: true });
   const marker = { via: "preview", id, who: { kind: "agent", name: "Agent" }, label: "Edit" };
-  writeFileSync(
-    join(dir, ".hyperframes", "history-turn.json"),
-    JSON.stringify({ ...marker, startedAt: 1, lastWriteAt: 2, parts: [] }),
-  );
+  writeTurn(dir, { ...marker, startedAt: 1, lastWriteAt: 2, parts: [] } as Turn);
   return dir;
 }
 
@@ -102,6 +99,24 @@ describe("history turn markers from the project folder", () => {
       expect(await withOwner(projectWithMarker(id), async (_owner, turn) => turn)).toBeNull();
     },
   );
+
+  // fails without the fix: any marker in the folder was believed, one copied from another folder or written elsewhere.
+  it("believes a marker only from this machine's history, and only in the folder it was written for", async () => {
+    const preview = await recordingPreview();
+    historyDeps.findServer = async () => ({ port: preview.port, projectName: "p" }) as never;
+    historyDeps.historyRoot = tempDir("hf-history-owner-root-");
+    const id = "7f3c2a1e-0b4d-4c8e-9a6f-2d1b3c4e5f63";
+    const dir = projectWithMarker(id);
+    const openTurn = (folder: string) => withOwner(folder, async (_owner, turn) => turn?.id);
+    expect(await openTurn(dir)).toBe(id);
+
+    const copy = tempDir("hf-history-marker-copy-");
+    cpSync(dir, copy, { recursive: true });
+    expect(await openTurn(copy)).toBeUndefined();
+
+    historyDeps.historyRoot = tempDir("hf-history-owner-other-root-");
+    expect(await openTurn(dir)).toBeUndefined();
+  });
 
   it("sends a turn id only as one encoded path segment of its own close route", async () => {
     const preview = await recordingPreview();

@@ -1,5 +1,15 @@
-import { randomUUID } from "node:crypto";
-import { accessSync, constants } from "node:fs";
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import {
+  accessSync,
+  constants,
+  linkSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join, resolve } from "node:path";
 import { terminalText } from "@hyperframes/core/terminal-text";
 import {
@@ -78,6 +88,8 @@ export class Refusal extends Error {}
 const TURN_FILE = "history-turn.json";
 const LAST_TURNS_FILE = "history-turns.json";
 const MAX_RECORD_BYTES = 1024 * 1024;
+const SEAL_KEY_FILE = ".turn-seal-key";
+const SEAL_KEY_BYTES = 32;
 
 const WHO_KINDS: readonly unknown[] = ["person", "agent", "outside"] satisfies HistoryWho["kind"][];
 const isId = (value: unknown): value is string => typeof value === "string" && isHistoryId(value);
@@ -102,7 +114,7 @@ function parseTurn(value: unknown): Turn | null {
   if (!isRecord(value) || !isTurnHead(value) || !hasTurnFields(value)) return null;
   const who = whoOf(value.who);
   const parts = value.parts ?? [];
-  if (!who || !isIds(parts)) return null;
+  if (who?.kind !== "agent" || !isIds(parts)) return null;
   const { via, id, label, startedAt, lastWriteAt } = value as Omit<Turn, "who" | "parts">;
   const writtenAt = typeof value.writtenAt === "number" ? value.writtenAt : undefined;
   return { via, id, who, label, startedAt, lastWriteAt, writtenAt, parts };
@@ -111,21 +123,81 @@ function parseTurn(value: unknown): Turn | null {
 function lastWriteFileTime(dir: string, turn: Turn): number | undefined {
   const markedAt = recordChangedAt(dir, TURN_FILE);
   if (turn.writtenAt === undefined || !markedAt) return undefined;
-  return markedAt - (turn.writtenAt - turn.lastWriteAt);
+  return markedAt - Math.max(0, turn.writtenAt - turn.lastWriteAt);
 }
 
-/** The open turn, or null; a marker with no last write time cannot say when the turn ended, so it has. */
-function readTurn(dir: string): Turn | null {
+function readSealKey(path: string): Buffer | null {
   try {
-    return parseTurn(JSON.parse(readRecord(dir, TURN_FILE, MAX_RECORD_BYTES)));
+    const key = readFileSync(path);
+    return key.length === SEAL_KEY_BYTES ? key : null;
   } catch {
     return null;
   }
 }
 
+/** This machine's key for the turn records: a project folder can carry them in, but only this history root signs. */
+function sealKey(create: boolean): Buffer | null {
+  const path = join(historyDeps.historyRoot, SEAL_KEY_FILE);
+  const key = readSealKey(path);
+  if (key || !create) return key;
+  mkdirSync(historyDeps.historyRoot, { recursive: true });
+  const staged = `${path}-${randomUUID()}`;
+  writeFileSync(staged, randomBytes(SEAL_KEY_BYTES), { mode: 0o600 });
+  try {
+    linkSync(staged, path);
+  } catch {
+    if (!readSealKey(path)) renameSync(staged, path);
+  } finally {
+    rmSync(staged, { force: true });
+  }
+  return readSealKey(path);
+}
+
+function realDir(dir: string): string {
+  try {
+    return realpathSync(dir);
+  } catch {
+    return resolve(dir);
+  }
+}
+
+const sealOf = (key: Buffer, dir: string, name: string, record: string) =>
+  createHmac("sha256", key)
+    .update(JSON.stringify([realDir(dir), name, record]))
+    .digest();
+
 function writeRecordOrRefuse(dir: string, name: string, data: string): void {
-  if (!writeRecord(dir, name, data))
+  let key: Buffer | null = null;
+  try {
+    key = sealKey(true);
+  } catch {
+    // Refused below, the same as a record that could not be written.
+  }
+  const sealed = key && { record: data, seal: sealOf(key, dir, name, data).toString("hex") };
+  if (!sealed || !writeRecord(dir, name, JSON.stringify(sealed)))
     throw new Refusal(`Could not write ${join(dir, ".hyperframes", name)}.`);
+}
+
+/** A record this machine's history wrote for this folder, or null: one the folder came with is not believed. */
+function readSealedRecord(dir: string, name: string): unknown {
+  const key = sealKey(false);
+  if (!key) return null;
+  try {
+    const { record, seal } = JSON.parse(readRecord(dir, name, MAX_RECORD_BYTES));
+    if (typeof record !== "string" || typeof seal !== "string") return null;
+    const given = Buffer.from(seal, "hex");
+    const expected = sealOf(key, dir, name, record);
+    return given.length === expected.length && timingSafeEqual(given, expected)
+      ? JSON.parse(record)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The open turn, or null; a marker with no last write time cannot say when the turn ended, so it has. */
+function readTurn(dir: string): Turn | null {
+  return parseTurn(readSealedRecord(dir, TURN_FILE));
 }
 
 export function writeTurn(dir: string, turn: Turn | null): void {
@@ -136,7 +208,7 @@ export function writeTurn(dir: string, turn: Turn | null): void {
 /** Each agent's last ended turn, as the entries it filed; kept beside the marker, outside the history. */
 function readLastTurns(dir: string): Record<string, string[]> {
   try {
-    const turns: unknown = JSON.parse(readRecord(dir, LAST_TURNS_FILE, MAX_RECORD_BYTES));
+    const turns = readSealedRecord(dir, LAST_TURNS_FILE);
     if (!turns || typeof turns !== "object") return {};
     return Object.fromEntries(Object.entries(turns).filter(([, parts]) => isIds(parts)));
   } catch {

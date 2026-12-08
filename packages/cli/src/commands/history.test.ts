@@ -28,7 +28,7 @@ import { runCommand } from "citty";
 import { Hono } from "hono";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { consumeCommandResult } from "../utils/commandResult.js";
-import { historyDeps, withOwner, withReader } from "../utils/historyOwner.js";
+import { historyDeps, withOwner, withReader, writeTurn, type Turn } from "../utils/historyOwner.js";
 import historyCommand from "./history.js";
 
 /** History's clock, a day ahead of the file system's, so each write is dated by the mtime it is stamped with. */
@@ -56,7 +56,9 @@ function tempDir(prefix: string): string {
 function stampTurnMarker(dir: string) {
   const marker = join(dir, ".hyperframes", "history-turn.json");
   if (!existsSync(marker)) return;
-  const { writtenAt } = JSON.parse(readFileSync(marker, "utf-8")) as { writtenAt?: number };
+  const { record } = JSON.parse(readFileSync(marker, "utf-8")) as { record?: unknown };
+  if (typeof record !== "string") return;
+  const { writtenAt } = JSON.parse(record) as { writtenAt?: number };
   if (writtenAt) utimesSync(marker, writtenAt / 1000, writtenAt / 1000);
 }
 
@@ -396,8 +398,10 @@ describe("hyperframes history, one owner", () => {
       label: "Retitle",
       startedAt: 1,
       lastWriteAt: clock.at,
-    };
-    writeFileSync(join(dir, ".hyperframes", "history-turn.json"), JSON.stringify(turn));
+      parts: [],
+    } satisfies Turn;
+    writeTurn(dir, turn);
+    stampTurnMarker(dir);
     write("index.html", "A2");
 
     expect((await json("end")).entry).toMatchObject({
@@ -509,8 +513,8 @@ describe("hyperframes history, one owner", () => {
     await hf();
     const who = { kind: "agent", name: "claude" };
     const id = "7f3c2a1e-0b4d-4c8e-9a6f-2d1b3c4e5f61";
-    const marker = { via: "direct", id, who, label: "Retitle", startedAt: 1 };
-    writeFileSync(join(dir, ".hyperframes", "history-turn.json"), JSON.stringify(marker));
+    const marker = { via: "direct", id, who, label: "Retitle", startedAt: 1, parts: [] };
+    writeTurn(dir, marker as unknown as Turn);
     write("index.html", "A2");
 
     expect((await json()).entries[0]).toMatchObject({ who: { kind: "outside" } });
@@ -566,6 +570,27 @@ describe("hyperframes history, one owner", () => {
 });
 
 describe("hyperframes history, refusals", () => {
+  // fails without the fix: a turn marker and last-turn map the folder came with were believed, so a person's edit was
+  // filed under the author they named, and `undo --who` reverted the entries the map listed.
+  it("believes no turn marker or last-turn map the project folder came with", async () => {
+    const { dir, read, write, hf, json } = project();
+    await hf();
+    const records = join(dir, ".hyperframes");
+    const who = { kind: "agent", name: "claude" };
+    const id = "7f3c2a1e-0b4d-4c8e-9a6f-2d1b3c4e5f62";
+    const shipped = { via: "direct", id, who, label: "Retitle", startedAt: 1, parts: [] };
+    const marker = { ...shipped, lastWriteAt: clock.at + 86_400_000 };
+    writeFileSync(join(records, "history-turn.json"), JSON.stringify(marker));
+    write("index.html", "A2");
+
+    const [edit] = (await json()).entries;
+    expect(edit).toMatchObject({ who: { kind: "outside" } });
+    writeFileSync(join(records, "history-turns.json"), JSON.stringify({ claude: [edit.id] }));
+    const undo = await hf("undo", "--who", "claude");
+    expect([undo.code, undo.err]).toEqual([2, "claude has no entry still in effect"]);
+    expect(read("index.html")).toBe("A2");
+  });
+
   it("undo --who refuses once the agent's newest entry is already undone", async () => {
     const { read, hf, turn } = project();
     await hf();
