@@ -1,9 +1,9 @@
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { Hono } from "hono";
-import { publicHttpsEndpoint } from "../agent/endpoint";
+import { defaultAgentSettingsPath, publicHttpsEndpoint } from "../agent/endpoint";
 import { registerAgentRoutes } from "./agent";
 
 const dirs: string[] = [];
@@ -30,6 +30,20 @@ function sseResponse(chunks: string[]): Response {
     { headers: { "content-type": "text/event-stream" } },
   );
 }
+
+describe("defaultAgentSettingsPath", () => {
+  it("uses HYPERFRAMES_CONFIG_DIR and otherwise the home config directory", () => {
+    const previous = process.env.HYPERFRAMES_CONFIG_DIR;
+    process.env.HYPERFRAMES_CONFIG_DIR = join(tmpdir(), "hf-config");
+    expect(defaultAgentSettingsPath()).toBe(
+      join(process.env.HYPERFRAMES_CONFIG_DIR, "agent-settings.json"),
+    );
+    delete process.env.HYPERFRAMES_CONFIG_DIR;
+    expect(defaultAgentSettingsPath()).toBe(join(homedir(), ".hyperframes", "agent-settings.json"));
+    if (previous === undefined) delete process.env.HYPERFRAMES_CONFIG_DIR;
+    else process.env.HYPERFRAMES_CONFIG_DIR = previous;
+  });
+});
 
 describe("publicHttpsEndpoint", () => {
   it.each([

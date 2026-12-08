@@ -1,5 +1,6 @@
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 
 const AGENT_PROVIDERS = ["openrouter", "nvidia", "custom"] as const;
 
@@ -19,6 +20,12 @@ export interface PublicAgentSettings {
   baseUrl: string;
   hasKey: boolean;
   configured: boolean;
+}
+
+/** Same directory as the CLI config (`HYPERFRAMES_CONFIG_DIR` or `~/.hyperframes`). */
+export function defaultAgentSettingsPath(): string {
+  const root = process.env["HYPERFRAMES_CONFIG_DIR"] || join(homedir(), ".hyperframes");
+  return join(root, "agent-settings.json");
 }
 
 const OPENROUTER_BASE = "https://openrouter.ai/api/v1";

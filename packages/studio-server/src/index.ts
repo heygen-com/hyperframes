@@ -1,4 +1,5 @@
 export { createStudioApi, type StudioApiOptions } from "./createStudioApi.js";
+export { defaultAgentSettingsPath } from "./agent/endpoint.js";
 export {
   refuseServiceWorkerScripts,
   serviceWorkerScriptFetch,

@@ -71,6 +71,7 @@ import { resolveRenderBrowser } from "../browser/preflight.js";
 import {
   createStudioManualEditsRenderBodyScript,
   createStudioApi,
+  defaultAgentSettingsPath,
   createProjectSignature,
   createBackgroundRemovalJob,
   identifyFileWrite,
@@ -1246,6 +1247,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
     sandboxThumbnailCaptures: true,
     sandboxDirectOpens: true,
     refuseOtherSitesPlainFileLoads: true,
+    agentSettingsPath: defaultAgentSettingsPath(),
   });
   app.all("/api/*", async (c) => {
     const url = new URL(c.req.url);

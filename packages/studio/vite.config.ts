@@ -27,6 +27,7 @@ import {
 } from "../studio-server/src/helpers/inertRefusal";
 import { devServesUrl } from "./vite.private-files";
 import { SAME_ORIGIN_FRAMING_HEADERS } from "../engine/src/utils/loopbackOnly";
+import { defaultAgentSettingsPath } from "../studio-server/src/agent/endpoint";
 import {
   hostHeaderAllowed,
   PREVIEW_ALLOWED_HOSTS_ENV,
@@ -222,7 +223,7 @@ export function devProjectApi(): Plugin {
             sandboxThumbnailCaptures: true,
             sandboxDirectOpens: true,
             refuseOtherSitesPlainFileLoads: true,
-            agentSettingsPath: resolve(__dirname, "data/agent-settings.json"),
+            agentSettingsPath: defaultAgentSettingsPath(),
           });
         }
         return _api;
