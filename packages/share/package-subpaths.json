@@ -121,6 +121,12 @@
       "types": "./dist/reviewVersionSentences.d.mts",
       "environments": ["bun", "node"]
     },
+    "./signInReturn.mjs": {
+      "source": "./src/signInReturn.mjs",
+      "runtime": "./src/signInReturn.mjs",
+      "types": "./dist/signInReturn.d.mts",
+      "environments": ["bun", "node"]
+    },
     "./signedInRequest.mjs": {
       "source": "./src/signedInRequest.mjs",
       "runtime": "./src/signedInRequest.mjs",

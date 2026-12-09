@@ -431,6 +431,7 @@ export {
 export {
   answerOwnLoopbackHostOnly,
   isOwnLoopbackHost,
+  refuseSignInReturns,
   SAME_ORIGIN_FRAMING_HEADERS,
 } from "./utils/loopbackOnly.js";
 

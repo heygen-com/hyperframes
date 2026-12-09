@@ -16,7 +16,7 @@ import { markForAnotherSite } from "@hyperframes/core/compiler/html-document";
 import { serviceWorkerScriptFetch } from "@hyperframes/core/studio-preview-mark";
 import { isPrivateFileUnder, isStudioPrivatePath } from "@hyperframes/core/safe-path";
 import { isWithinProjectRoot } from "@hyperframes/parsers/asset-resolution";
-import { answerOwnLoopbackHostOnly } from "../utils/loopbackOnly.js";
+import { answerOwnLoopbackHostOnly, refuseSignInReturns } from "../utils/loopbackOnly.js";
 
 const MIME_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -160,6 +160,7 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
   const bodyScripts = options.bodyScripts ?? [];
 
   const app = new Hono();
+  refuseSignInReturns(app);
   let listeningPort = -1;
   const boundToLoopbackOnly = ["127.0.0.1", "localhost", "::1"].includes(hostname);
   if (boundToLoopbackOnly) answerOwnLoopbackHostOnly(app, () => listeningPort);

@@ -7,6 +7,7 @@ import {
   type Dirent,
 } from "node:fs";
 import { writeCaptureFileSync } from "./captureFile.js";
+import { refusedSignInReturn } from "../utils/strayRequestRefusal.js";
 import { realpath, stat } from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
@@ -182,6 +183,7 @@ export async function startLocalPageServer(target: LocalCaptureTarget): Promise<
   const sockets = new Set<Socket>();
   let port = -1;
   const server = createServer((request, response) => {
+    if (refusedSignInReturn(request.url, response)) return;
     if (!isOwnLoopbackHost(request.headers.host, port)) return end(response, 403);
     const { "service-worker": serviceWorker, "sec-fetch-dest": fetchDest } = request.headers;
     if (serviceWorkerScriptFetch({ serviceWorker, fetchDest })) return end(response, 403);

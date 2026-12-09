@@ -1,35 +1,34 @@
+import type { ServerResponse } from "node:http";
 import type { Hono } from "hono";
+import {
+  carriesSignInReturn,
+  INERT_REFUSAL_BODY,
+  INERT_REFUSAL_HEADERS,
+  INERT_REFUSAL_STATUS,
+  inertRefusal,
+} from "@hyperframes/share/signInReturn.mjs";
 
 // Opaque origin, unframeable, opener dropped: same-origin project script cannot read a `?code=` return.
-const OAUTH_RETURN_PARAMS = ["code", "state"] as const;
-
-export const INERT_REFUSAL_HEADERS = {
-  "Content-Type": "text/plain; charset=utf-8",
-  "X-Content-Type-Options": "nosniff",
-  "Cache-Control": "no-store",
-  "Referrer-Policy": "no-referrer",
-  "Cross-Origin-Opener-Policy": "same-origin",
-  "Content-Security-Policy": "sandbox; default-src 'none'; frame-ancestors 'none'",
-  "X-Frame-Options": "DENY",
-} as const;
-
-function inertRefusal(): Response {
-  return new Response("Not found", { status: 404, headers: INERT_REFUSAL_HEADERS });
-}
-
-function carriesOAuthReturn(url: string): boolean {
-  const params = new URL(url).searchParams;
-  return OAUTH_RETURN_PARAMS.some((name) => params.has(name));
-}
+export { INERT_REFUSAL_HEADERS };
 
 /** Register before any other middleware: the refusal replaces whatever headers the others add. */
 export function refuseStrayRequestsInertly(app: Hono): void {
   app.use(async function refuseStrayRequest(c, next) {
-    if (carriesOAuthReturn(c.req.url)) return inertRefusal();
+    if (carriesSignInReturn(c.req.url)) return inertRefusal();
     await next();
     if (c.res.status !== 404) return;
     // Clear first: assigning over an existing response would carry its headers across.
     c.res = undefined;
     c.res = inertRefusal();
   });
+}
+
+export function refusedSignInReturn(
+  requestTarget: string | undefined,
+  res: ServerResponse,
+): boolean {
+  if (!carriesSignInReturn(requestTarget ?? "/")) return false;
+  res.writeHead(INERT_REFUSAL_STATUS, INERT_REFUSAL_HEADERS);
+  res.end(INERT_REFUSAL_BODY);
+  return true;
 }
