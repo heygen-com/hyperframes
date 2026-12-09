@@ -9,6 +9,7 @@ import {
   PREVIEW_EXPOSED_HEADERS,
   PROXY_WAIT_ALLOWED_HEADERS,
 } from "./captureLoads.js";
+import { namesPage } from "./requestIdentity.js";
 
 const ANY_FILE_THE_PREVIEW_SERVES = /./;
 const GRANTED_TYPES = new Map([
@@ -88,7 +89,7 @@ function withSeekReapplyArmedForAnyEdit(html: string): string {
 }
 
 async function underToken(res: Response, headers: Headers, projectId: string, token: string) {
-  if (res.status !== 200 || !headers.get("content-type")?.startsWith("text/html"))
+  if (res.status !== 200 || !namesPage(headers.get("content-type")))
     return new Response(res.body, { status: res.status, headers });
   const base = previewBase(projectId);
   headers.delete("content-length");

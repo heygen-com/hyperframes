@@ -18,6 +18,8 @@ import {
   previewAllowedHostsFromEnv,
   carriesFileNotPage,
   documentFromAnotherSite,
+  dropUnsent,
+  namesPage,
   fileLoadFromAnotherSite,
   proxyWorkFromAnotherSite,
   unlabelledFileLoadFromAnotherSite,
@@ -222,7 +224,7 @@ function withoutValidators(request: Request): Request {
 }
 
 async function markDocumentForAnotherSite(c: Context): Promise<void> {
-  if (c.res.status !== 200 || !c.res.headers.get("content-type")?.startsWith("text/html")) return;
+  if (c.res.status !== 200 || !namesPage(c.res.headers.get("content-type"))) return;
   const headers = new Headers(c.res.headers);
   headers.delete("content-length");
   headers.delete("etag");
@@ -248,7 +250,7 @@ export function sandboxForAnotherSite(app: Hono, path: string): void {
     if (anotherSite) c.req.raw = withoutValidators(c.req.raw);
     await next();
     if (unlabelledFileLoadFromAnotherSite(site) && carriesFileNotPage(c.res)) {
-      await c.res.body?.cancel();
+      dropUnsent(c.res);
       c.res = undefined;
       c.res = new Response("Forbidden: project file requested by another site", {
         status: 403,

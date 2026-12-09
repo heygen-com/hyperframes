@@ -154,8 +154,17 @@ export function unlabelledFileLoadFromAnotherSite(headers: {
   return headers.fetchSite === undefined && requestFromAnotherSite(headers);
 }
 
+export function namesPage(contentType: string | null | undefined): boolean {
+  if (!contentType || contentType.includes(",")) return false;
+  return contentType.split(";")[0]?.trim().toLowerCase() === "text/html";
+}
+
 export function carriesFileNotPage(res: Response): boolean {
-  return res.ok && !res.headers.get("content-type")?.startsWith("text/html");
+  return res.ok && !namesPage(res.headers.get("content-type"));
+}
+
+export function dropUnsent(res: Response): void {
+  void res.body?.cancel().catch(() => undefined);
 }
 
 export function proxyWorkFromAnotherSite(headers: {

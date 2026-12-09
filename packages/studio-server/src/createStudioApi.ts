@@ -32,6 +32,8 @@ import {
   PREVIEW_ALLOWED_HOSTS_ENV,
   carriesFileNotPage,
   documentFromAnotherSite,
+  dropUnsent,
+  namesPage,
   fileLoadFromAnotherSite,
   requestFromAnotherSite,
   proxyWorkFromAnotherSite,
@@ -75,7 +77,7 @@ const documentForAnotherSite = (c: Context) => documentFromAnotherSite(siteHeade
 const isThumbnailCapture = (c: Context) => c.req.query(PREVIEW_CAPTURE_PARAM) !== undefined;
 
 async function markPreviewForAnotherSite(c: Context) {
-  if (c.res.status !== 200 || !c.res.headers.get("content-type")?.startsWith("text/html")) return;
+  if (c.res.status !== 200 || !namesPage(c.res.headers.get("content-type"))) return;
   const headers = new Headers(c.res.headers);
   headers.delete("content-length");
   headers.delete("etag");
@@ -145,7 +147,7 @@ async function refusePlainFileLoadsForAnotherSite(c: Context, next: Next) {
     return c.json(FILE_FOR_ANOTHER_SITE, 403);
   await next();
   if (!unlabelledFileLoadFromAnotherSite(site) || !carriesFileNotPage(c.res)) return;
-  await c.res.body?.cancel();
+  dropUnsent(c.res);
   c.res = undefined;
   c.res = Response.json(FILE_FOR_ANOTHER_SITE, { status: 403 });
 }
