@@ -1201,10 +1201,7 @@ async function slowSceneStartDrafts(
   }));
 }
 
-/**
- * The suspect scene starts on a page of their own: each entered once, alone, and held for its whole start window, so
- * work it starts after a fetch or a decode is never charged to the next scene. Only when a scene is suspected.
- */
+/** The suspect scenes on a page of their own, each entered alone and held for its whole start window. */
 async function readSceneStartsAlone(
   html: string,
   url: string,
@@ -1243,8 +1240,7 @@ async function readSceneStartsAlone(
   }
 }
 
-/** The page's scene-start log, read once delayed start work after its last scene entry has had time to run. */
-async function readClosedSceneStarts(page: Page): Promise<PageSceneStarts> {
+async function readSceneStartsAfterDelayedWork(page: Page): Promise<PageSceneStarts> {
   const readAt = sceneStartsReadAt(await readPageSceneStarts(page));
   const now = await page.evaluate(() => performance.now());
   if (readAt !== null && readAt > now)
@@ -1256,7 +1252,6 @@ async function readClosedSceneStarts(page: Page): Promise<PageSceneStarts> {
   return readPageSceneStarts(page);
 }
 
-/** The page's scene-start log with what judging it needs. */
 async function readPageSceneStarts(page: Page): Promise<PageSceneStarts> {
   const read = await page.evaluate(
     () =>
@@ -1354,7 +1349,7 @@ export function createPageDriver(
         for (const time of unvisitedSceneStarts(scenes, seeks))
           await seekCompositionTimeline(page, time, AUDIT_SEEK_OPTIONS);
       }
-      return readClosedSceneStarts(page);
+      return readSceneStartsAfterDelayedWork(page);
     },
     collectRotationSample: (time) => collectRotationSample(page, time),
     collectOffPivotRotationSample: (time) => collectOffPivotRotationSample(page, time),
