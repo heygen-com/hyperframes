@@ -16,9 +16,11 @@ import { dropServiceWorkers } from "@hyperframes/core/studio-preview-mark";
 import {
   PREVIEW_ALLOWED_HOSTS_ENV,
   previewAllowedHostsFromEnv,
+  carriesFileNotPage,
   documentFromAnotherSite,
   fileLoadFromAnotherSite,
   proxyWorkFromAnotherSite,
+  unlabelledFileLoadFromAnotherSite,
   wildcardBindHostAllowed,
 } from "@hyperframes/studio-server/request-identity";
 import { SAME_ORIGIN_FRAMING_HEADERS } from "@hyperframes/engine";
@@ -245,6 +247,19 @@ export function sandboxForAnotherSite(app: Hono, path: string): void {
     const anotherSite = documentFromAnotherSite(site);
     if (anotherSite) c.req.raw = withoutValidators(c.req.raw);
     await next();
+    const unlabelledFileLoad = unlabelledFileLoadFromAnotherSite({
+      ...site,
+      accept: c.req.header("accept"),
+    });
+    if (unlabelledFileLoad && carriesFileNotPage(c.res)) {
+      await c.res.body?.cancel();
+      c.res = undefined;
+      c.res = new Response("Forbidden: project file requested by another site", {
+        status: 403,
+        headers: { Vary: "Sec-Fetch-Site, Sec-Fetch-Dest, Referer" },
+      });
+      return;
+    }
     c.header("Vary", "Sec-Fetch-Site, Sec-Fetch-Dest, Referer", { append: true });
     if (!anotherSite) return;
     c.header("Content-Security-Policy", "sandbox allow-scripts");

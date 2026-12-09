@@ -146,6 +146,20 @@ export function fileLoadFromAnotherSite(headers: {
   return !host || !refererNamesHost(headers.referer, host);
 }
 
+export function unlabelledFileLoadFromAnotherSite(headers: {
+  fetchSite?: string;
+  host?: string;
+  referer?: string;
+  accept?: string;
+}): boolean {
+  if (headers.fetchSite !== undefined || headers.accept?.includes("text/html")) return false;
+  return requestFromAnotherSite(headers);
+}
+
+export function carriesFileNotPage(res: Response): boolean {
+  return res.ok && !res.headers.get("content-type")?.startsWith("text/html");
+}
+
 export function proxyWorkFromAnotherSite(headers: {
   fetchSite?: string;
   host?: string;

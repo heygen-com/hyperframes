@@ -317,6 +317,45 @@ describe("a project file asked for on the plain path by another site", () => {
     const res = await load(api, { "sec-fetch-site": "cross-site", "sec-fetch-dest": "image" });
     expect(res.status).toBe(200);
   });
+
+  const lanFile = "http://192.168.1.20:3002/projects/demo/preview/icon.svg";
+
+  // fails without the fix: with no fetch metadata the file was served on a LAN address to a load no page of this server made
+  it.each([
+    ["no Referer", {}],
+    ["another site's Referer", { referer: "http://elsewhere.example/page.html" }],
+  ])("is refused on a LAN address with no fetch metadata and %s", async (_what, headers) => {
+    const res = await load(refusing, headers, lanFile);
+    expect(res.status).toBe(403);
+    expect(await res.text()).not.toContain("<svg");
+    expect(res.headers.get("vary")).toBe("Sec-Fetch-Site, Referer");
+    expect((await load(api, headers, lanFile)).status).toBe(200);
+  });
+
+  it("is served on a LAN address with no fetch metadata to a page this server answered", async () => {
+    const own = { referer: "http://192.168.1.20:3002/?project=demo" };
+    expect((await load(refusing, own, lanFile)).status).toBe(200);
+  });
+
+  it.each([
+    ["a page", {}, "page.html"],
+    ["a file a tab opened", { accept: "text/html,application/xhtml+xml,*/*;q=0.8" }, "icon.svg"],
+  ])(
+    "leaves %s on a LAN address with no fetch metadata sandboxed, not refused",
+    async (_w, h, f) => {
+      const res = await load(refusing, h, lanFile.replace("icon.svg", f));
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-security-policy")).toBe(SANDBOX);
+    },
+  );
+
+  it("is served under the project's token on a LAN address with no fetch metadata", async () => {
+    const framed = await refusing.request(lanFile.replace("icon.svg", "page.html"), {
+      headers: { "sec-fetch-site": "cross-site", "sec-fetch-dest": "iframe" },
+    });
+    const page = new URL(framed.headers.get("location")!, lanFile);
+    expect((await load(refusing, {}, new URL("icon.svg", page).href)).status).toBe(200);
+  });
 });
 
 describe("a token path whose token this server did not issue", () => {

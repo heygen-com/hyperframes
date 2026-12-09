@@ -116,6 +116,11 @@ const frameTokenLoads = new WeakSet<Request>();
 
 export const loadedThroughFrameToken = (request: Request) => frameTokenLoads.has(request);
 
+export function asSameFrameTokenLoad(from: Request, copy: Request): Request {
+  if (frameTokenLoads.has(from)) frameTokenLoads.add(copy);
+  return copy;
+}
+
 // Every opaque frame sends `Origin: null`, so the grant goes only to `preview/~<token>/` paths, which only the
 // Studio's own pages can learn. The token path serves the plain path's response, its document re-based under the token.
 export function serveTokenPreviewPaths(
