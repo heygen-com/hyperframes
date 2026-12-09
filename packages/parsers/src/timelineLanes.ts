@@ -22,7 +22,6 @@ export function isAudioClip(tag: string, src?: string | null): boolean {
   return Boolean(src && AUDIO_SOURCE_EXT_RE.test(src));
 }
 
-/** One clip as the timeline packs it into lanes (core's `packLanes` takes this shape). */
 export interface TimelineLaneClip {
   key: string;
   start: number;
@@ -31,8 +30,7 @@ export interface TimelineLaneClip {
   audio: boolean;
 }
 
-/** Whether a composition other than `root` holds `node`: the timeline shows such a clip inside its host's row. */
-function nested(node: Element, root: Element): boolean {
+function insideNestedComposition(node: Element, root: Element): boolean {
   for (let at = node.parentElement; at && at !== root; at = at.parentElement)
     if (at.hasAttribute("data-composition-id")) return true;
   return false;
@@ -44,7 +42,7 @@ export function laneClipsOf(root: Element): TimelineLaneClip[] {
   const nodes = Array.from(root.ownerDocument.querySelectorAll(CLIP_NODES));
   return nodes.flatMap((node, index) => {
     if (node === root || NON_RENDERED_TAGS.has(node.tagName.toLowerCase())) return [];
-    const clip = nested(node, root) ? null : laneClipOf(node, index);
+    const clip = insideNestedComposition(node, root) ? null : laneClipOf(node, index);
     return clip ? [clip] : [];
   });
 }

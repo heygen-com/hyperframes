@@ -56,7 +56,6 @@ export function trackKindOf(node: StructureNode): { kind: TrackKind; source: Tra
   if (explicit && TRACK_KINDS.includes(explicit))
     return { kind: explicit as TrackKind, source: "attribute" };
   const tag = node.tag.toLowerCase();
-  // Audio is what the timeline draws in its audio zone (isAudioClip), so the two never disagree.
   if (isAudioClip(tag)) return { kind: "audio", source: "tag" };
   if (isAudioClip("", node.attrs.src)) return { kind: "audio", source: "source-file" };
   if (tag === "video") return { kind: "video", source: "tag" };
