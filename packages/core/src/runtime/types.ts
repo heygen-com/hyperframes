@@ -423,6 +423,7 @@ export type PreviewTiming = {
     longFrames: number;
     holds: number;
     heldS: number;
+    worstScene?: { startS: number; holds: number; heldS: number; longFrames: number } | null;
   };
   shape: PreviewShape | null;
   machine: { cores: number | null; memoryGb: number | null };

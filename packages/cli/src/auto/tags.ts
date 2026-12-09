@@ -8,7 +8,6 @@ export const TEXT_SLOT_TAG = /<[^>]*data-slot="([^"]+)"[^>]*>/;
 // A layer that lasts the whole film: not the root and not footage, with a data-duration.
 export const LAYER_TAG =
   /<(?![^>]*data-composition-id)(?![^>]*data-footage-slot)[^>]*\sdata-duration="([^"]*)"[^>]*>/;
-export const CLIP_AUDIO_TAG = /<audio\b[^>]*\ssrc="([^"]*)"[^>]*>/;
 
 const TAG = /<[^<>]*>/g;
 const HELD_OPEN = /<!--|<(script|style)\b[^<>]*>/gi;
