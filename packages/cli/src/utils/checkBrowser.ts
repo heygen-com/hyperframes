@@ -545,7 +545,8 @@ export async function runBrowserCheck(
     const blur = await collectMotionBlurDrafts(page);
     drafts.push(...blur);
     const sampleLog = sampleWindow(drafts);
-    const driver = createPageDriver(page, clock, sampleLog, project.dir);
+    const settled = !session.renderReadyTimedOut;
+    const driver = createPageDriver(page, clock, sampleLog, project.dir, settled);
     const result = await runGrid(
       driver,
       options,
@@ -680,7 +681,13 @@ async function openHelperSession(
   });
   await waitForPreferredSeekTarget(session.page);
   return {
-    driver: createPageDriver(session.page, clock, sampleLog, projectDir),
+    driver: createPageDriver(
+      session.page,
+      clock,
+      sampleLog,
+      projectDir,
+      !session.renderReadyTimedOut,
+    ),
     sampleLog,
   };
 }
@@ -1295,11 +1302,12 @@ export function createPageDriver(
   clock: RuntimeClock = createRuntimeClock(),
   sampleLog?: SampleWindow,
   projectDir?: string,
+  buildsSettled = true,
 ): CheckAuditDriver {
   const framesDiffer = createFrameComparer();
   return failWhenPageDies(page, {
     initialize: async (contrast) => {
-      await page.evaluate(markSceneStartsReadyInPage);
+      if (buildsSettled) await page.evaluate(markSceneStartsReadyInPage);
       return injectAuditScripts(page, contrast);
     },
     markSamples: (phase) => {

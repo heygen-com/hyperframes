@@ -127,6 +127,20 @@ describe.runIf(executablePath)("collectSeekClock in Chromium", () => {
     await page.close();
   });
 
+  // fails without the fix: a page whose render-ready wait timed out was marked ready, so a build still running was
+  // charged to the scene its first seek entered.
+  it("counts no scene start on a page whose builds never settled", async () => {
+    page = await browser.newPage();
+    await page.evaluateOnNewDocument(bufferLongFramesInPage, 100);
+    await page.goto("data:text/html,<body>still building</body>");
+    await createPageDriver(page, undefined, undefined, undefined, false).initialize(false);
+    const read = await page.evaluate(
+      () => Reflect.get(window, "__hfSceneStarts") as PageSceneStarts,
+    );
+    expect(read.readyAt).toBeNull();
+    await page.close();
+  });
+
   it("skips a seek's WebGL draws unless the caller asks to paint them", async () => {
     page = await browser.newPage();
     await page.setContent(`<script>
