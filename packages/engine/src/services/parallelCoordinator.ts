@@ -50,6 +50,7 @@ import {
   isFatalCaptureFailure,
   type CaptureWorkerDiagnostic,
 } from "./captureFailure.js";
+import { sessionFailure, stalledSessionFailure } from "./pageResponsiveness.js";
 
 export interface WorkerTask {
   workerId: number;
@@ -1027,8 +1028,12 @@ async function executeWorkerTask(
     canvasDrawElement,
     gpuBackend,
   });
-  const runPhase = <T>(phase: ParallelWorkerPhase, operation: () => Promise<T>): Promise<T> => {
-    const diagnostic = diagnosticFor(phase);
+  const runPhase = <T>(
+    phase: ParallelWorkerPhase,
+    operation: () => Promise<T>,
+    readStep?: () => string | undefined,
+  ): Promise<T> => {
+    const diagnostic = { ...diagnosticFor(phase), readStep };
     onWorkerPhase?.(diagnostic);
     return withParallelWorkerDeadline(operation(), diagnostic, phaseTimeoutMs, signal);
   };
@@ -1057,19 +1062,35 @@ async function executeWorkerTask(
       "browser_probe",
       async () => (await activeSession.browser?.version?.().catch(() => "unknown")) ?? "unknown",
     );
-    await runPhase("session_init", async () => {
-      // Worker-0-only SwiftShader assertion — see `shouldVerifyWorkerGpu` and #955.
-      if (shouldVerifyWorkerGpu(task.workerId, workerConfig)) {
-        await assertSwiftShader(activeSession.page, readWebGlVendorInfoFromCanvas);
-      }
-      await initializeSession(activeSession);
-      captureMode = activeSession.captureMode;
-      launchCaptureMode = activeSession.launchCaptureMode;
-      await onLoaded?.(activeSession);
-      await preparation?.prepare(activeSession, task.workerId);
-      prepared = true;
-      if (gate) await (task.workerId === 0 ? gate.verify(activeSession) : gate.wait());
-    });
+    let initStep: string | undefined;
+    await runPhase(
+      "session_init",
+      async () => {
+        // Worker-0-only SwiftShader assertion — see `shouldVerifyWorkerGpu` and #955.
+        if (shouldVerifyWorkerGpu(task.workerId, workerConfig)) {
+          initStep = "GPU check";
+          await assertSwiftShader(activeSession.page, readWebGlVendorInfoFromCanvas);
+        }
+        initStep = "page load";
+        await initializeSession(activeSession);
+        captureMode = activeSession.captureMode;
+        launchCaptureMode = activeSession.launchCaptureMode;
+        if (onLoaded) {
+          initStep = "memory fit";
+          await onLoaded(activeSession);
+        }
+        if (preparation) {
+          initStep = "session preparation";
+          await preparation.prepare(activeSession, task.workerId);
+        }
+        prepared = true;
+        if (gate) {
+          initStep = task.workerId === 0 ? "verify gate" : "waiting for worker 0's check";
+          await (task.workerId === 0 ? gate.verify(activeSession) : gate.wait());
+        }
+      },
+      () => initStep,
+    );
     canvasDrawElement = activeSession.captureMode === "drawelement";
     gpuBackend = activeSession.gpuRenderer ?? "unknown";
     logParDebug(
@@ -1119,8 +1140,11 @@ async function executeWorkerTask(
       endFrame: task.endFrame,
       lines: diagnostics,
     };
-    const failure = classifyCaptureFailure(error, {
-      signal,
+    const verdict = signal?.aborted
+      ? await stalledSessionFailure(session, error, signal.reason)
+      : sessionFailure(session, error);
+    const failure = classifyCaptureFailure(verdict, {
+      signal: verdict === error ? signal : undefined,
       workerDiagnostics: [workerDiagnostic],
       pageErrorLines: session ? pageErrorLinesOf(session) : undefined,
     });
@@ -1598,7 +1622,7 @@ export async function executeParallelCapture(
         result.frameCaptureMode ? [result.frameCaptureMode] : [],
       ),
       launchModes: results.flatMap((result) =>
-        result.launchCaptureMode ? [result.launchCaptureMode] : [],
+        result.frameCaptureMode && result.launchCaptureMode ? [result.launchCaptureMode] : [],
       ),
     });
   }

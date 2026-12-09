@@ -1,6 +1,10 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { pageAddresses } from "./editReach.js";
 import { Refused } from "./refused.js";
-import { OffOrigin, originGuard } from "./sameOrigin.js";
+import { addressesKnown, OffOrigin, originGuard, useTemplates } from "./sameOrigin.js";
 
 const PAGE = `<!doctype html><html><head>
 <link href="https://fonts.googleapis.com/css2?family=Inter" rel="stylesheet" />
@@ -66,5 +70,42 @@ describe("the page asks Chrome only for its own origin and what it writes", () =
     const guard = originGuard(PAGE, AT);
     const err = new Error("the page never became ready");
     expect(guard.failed(err)).toBe(err);
+  });
+});
+
+describe("the addresses answered are the ones the pages had before any edit", () => {
+  const edited = PAGE.replace("</body>", '<img src="https://host/edited.png"></body>');
+
+  it("refuses an address the bundled page writes that the page before the edit did not", () => {
+    const guard = originGuard(edited, AT, pageAddresses(PAGE));
+    expect(guard.allowed(asked("https://host/edited.png"))).toBe(false);
+    expect(guard.allowed(asked(GSAP))).toBe(true);
+    expect(guard.check).toThrow(OffOrigin);
+  });
+
+  it("knows the project's own pages and the templates, not the effects saved from an answer", async () => {
+    const project = mkdtempSync(join(tmpdir(), "hf-known-"));
+    try {
+      mkdirSync(join(project, "compositions"));
+      writeFileSync(join(project, "index.html"), PAGE);
+      writeFileSync(join(project, "compositions", "auto-p30.html"), edited);
+      writeFileSync(
+        join(project, "compositions", "auto-captions.html"),
+        '<link rel="stylesheet" href="https://fonts.example.test/captions.css">',
+      );
+      expect(await addressesKnown(project)).toBeUndefined();
+      useTemplates(project, async () => ['<img src="https://cdn.example.test/template.png">']);
+      const known = (await addressesKnown(project)) ?? new Set<string>();
+      expect([...known].sort()).toEqual(
+        [
+          GSAP,
+          "https://cdn.example.test/template.png",
+          "https://fonts.example.test/captions.css",
+          "https://fonts.googleapis.com/css2?family=Inter",
+        ].sort(),
+      );
+    } finally {
+      rmSync(project, { recursive: true, force: true });
+    }
   });
 });

@@ -30,6 +30,7 @@ import {
   blitRgb48leRegion,
   groupIntoLayers,
   blitRgb48leAffine,
+  splitRgba64le,
   parseTransformMatrix,
   convertTransfer,
   isVideoHiddenBeforeStreamStart,
@@ -38,7 +39,12 @@ import type { ProducerLogger } from "../logger.js";
 import { type HdrImageTransferCache } from "./hdrImageTransferCache.js";
 import { writeFileExclusiveSync } from "./render/shared.js";
 import { formatCaptureFrameName } from "../utils/paths.js";
-import { type HdrPerfCollector, timeHdrPhase, timeHdrPhaseAsync } from "./render/hdrPerf.js";
+import {
+  type HdrPerfCollector,
+  type HdrPerfTimingKey,
+  timeHdrPhase,
+  timeHdrPhaseAsync,
+} from "./render/hdrPerf.js";
 
 // ─── Diagnostic helpers ────────────────────────────────────────────────────
 
@@ -188,6 +194,32 @@ function cropRgb48le(
   return dst;
 }
 
+/** The element's affine transform, if any, and its rounded corners, if any. */
+function blitGeometry(el: { transform: string; borderRadius: [number, number, number, number] }) {
+  const rawMatrix = parseTransformMatrix(el.transform);
+  const br = el.borderRadius;
+  return {
+    matrix: rawMatrix && isAffineMatrix(rawMatrix) ? rawMatrix : null,
+    borderRadiusParam: br[0] > 0 || br[1] > 0 || br[2] > 0 || br[3] > 0 ? br : undefined,
+  };
+}
+
+function cropAlphaPlane(
+  src: AlphaPlane,
+  srcW: number,
+  cropX: number,
+  cropY: number,
+  cropW: number,
+  cropH: number,
+): AlphaPlane {
+  const dst = new Uint16Array(cropW * cropH);
+  for (let row = 0; row < cropH; row++) {
+    const from = (cropY + row) * srcW + cropX;
+    dst.set(src.subarray(from, from + cropW), row * cropW);
+  }
+  return dst;
+}
+
 /**
  * Blit a single HDR video layer onto an rgb48le canvas.
  *
@@ -203,6 +235,8 @@ export interface HdrVideoFrameSource {
   frameSize: number;
   readonly frameCount: number;
   scratch: Buffer;
+  /** Set for a video with alpha: its frames are rgba64le, split into this colour and alpha before the blit. */
+  alpha?: { colour: Buffer; plane: AlphaPlane };
   /** The playable range is one source cycle and must wrap at its end. */
   loop?: boolean;
   mediaStart?: number;
@@ -308,7 +342,12 @@ function blitScratchFrameWithoutYielding(
       readSync(lease.fd, frameSource.scratch, 0, frameSource.frameSize, lease.offset),
     );
     if (bytesRead !== frameSource.frameSize) return;
-    const hdrRgb = frameSource.scratch;
+    let hdrRgb = frameSource.scratch;
+    if (frameSource.alpha) {
+      splitRgba64le(frameSource.scratch, frameSource.alpha.colour, frameSource.alpha.plane);
+      hdrRgb = frameSource.alpha.colour;
+    }
+    const sourceAlpha = frameSource.alpha?.plane;
     const srcW = frameSource.width;
     const srcH = frameSource.height;
 
@@ -319,12 +358,7 @@ function blitScratchFrameWithoutYielding(
       );
     }
 
-    const rawMatrix = parseTransformMatrix(el.transform);
-    const matrix = rawMatrix && isAffineMatrix(rawMatrix) ? rawMatrix : null;
-
-    const br = el.borderRadius;
-    const hasBorderRadius = br[0] > 0 || br[1] > 0 || br[2] > 0 || br[3] > 0;
-    const borderRadiusParam = hasBorderRadius ? br : undefined;
+    const { matrix, borderRadiusParam } = blitGeometry(el);
 
     let blitX = el.x;
     let blitY = el.y;
@@ -376,6 +410,7 @@ function blitScratchFrameWithoutYielding(
           resolveBlitOpacity(el.opacity),
           borderRadiusParam,
           alpha,
+          sourceAlpha,
         );
       } else if (clipped) {
         const croppedBuf = cropRgb48le(hdrRgb, srcW, srcH, blitSrcX, blitSrcY, blitW, blitH);
@@ -391,6 +426,7 @@ function blitScratchFrameWithoutYielding(
           resolveBlitOpacity(el.opacity),
           borderRadiusParam,
           alpha,
+          sourceAlpha && cropAlphaPlane(sourceAlpha, srcW, blitSrcX, blitSrcY, blitW, blitH),
         );
       } else {
         blitRgb48leRegion(
@@ -405,6 +441,7 @@ function blitScratchFrameWithoutYielding(
           resolveBlitOpacity(el.opacity),
           borderRadiusParam,
           alpha,
+          sourceAlpha,
         );
       }
     });
@@ -414,6 +451,25 @@ function blitScratchFrameWithoutYielding(
         error: err instanceof Error ? err.message : String(err),
       });
     }
+  }
+}
+
+/** Seek the page to `time` and run the optional before-capture hook. */
+export async function seekAndInject(
+  page: CaptureSession["page"],
+  time: number,
+  beforeCaptureHook: BeforeCaptureHook | null,
+  hdrPerf: HdrPerfCollector | undefined,
+  seekKey: HdrPerfTimingKey,
+  injectKey: HdrPerfTimingKey,
+): Promise<void> {
+  await timeHdrPhaseAsync(hdrPerf, seekKey, () =>
+    page.evaluate((t: number) => {
+      if (window.__hf && typeof window.__hf.seek === "function") window.__hf.seek(t);
+    }, time),
+  );
+  if (beforeCaptureHook) {
+    await timeHdrPhaseAsync(hdrPerf, injectKey, () => beforeCaptureHook(page, time));
   }
 }
 
@@ -469,12 +525,7 @@ export function blitHdrImageLayer(
         : buf.data,
     );
 
-    const rawMatrix = parseTransformMatrix(el.transform);
-    const matrix = rawMatrix && isAffineMatrix(rawMatrix) ? rawMatrix : null;
-
-    const br = el.borderRadius;
-    const hasBorderRadius = br[0] > 0 || br[1] > 0 || br[2] > 0 || br[3] > 0;
-    const borderRadiusParam = hasBorderRadius ? br : undefined;
+    const { matrix, borderRadiusParam } = blitGeometry(el);
 
     timeHdrPhase(hdrPerf, "hdrImageBlitMs", () => {
       if (matrix) {
@@ -799,18 +850,14 @@ export async function compositeHdrFrame(
       if (hdrPerf) hdrPerf.domLayerCaptures += 1;
 
       // 1. Seek GSAP to restore all animated properties from clean state
-      await timeHdrPhaseAsync(hdrPerf, "domLayerSeekMs", () =>
-        domSession.page.evaluate((t: number) => {
-          if (window.__hf && typeof window.__hf.seek === "function") window.__hf.seek(t);
-        }, time),
+      await seekAndInject(
+        domSession.page,
+        time,
+        beforeCaptureHook,
+        hdrPerf,
+        "domLayerSeekMs",
+        "domLayerInjectMs",
       );
-
-      // 2. Run frame injector to set correct SDR video visibility
-      if (beforeCaptureHook) {
-        await timeHdrPhaseAsync(hdrPerf, "domLayerInjectMs", () =>
-          beforeCaptureHook(domSession.page, time),
-        );
-      }
 
       // 3. Install the mask (mass-hide stylesheet + inline-hide non-layer ids)
       await timeHdrPhaseAsync(hdrPerf, "domMaskApplyMs", () =>

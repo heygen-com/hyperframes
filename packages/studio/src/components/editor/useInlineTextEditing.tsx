@@ -110,7 +110,8 @@ export function useInlineTextEditing(
     const selection = selectionRef.current;
     if (selection?.handle && selection.element === element)
       return (
-        canEditSealedTextInline(selection) && inlineText.start(element, compositionPoint(event))
+        canEditSealedTextInline(selection) &&
+        inlineText.start(element, compositionPoint(event), selection)
       );
     if (!canEditElementTextInline(element)) return false;
     // The caret opens where the press landed, which means mapping the point
@@ -124,7 +125,9 @@ export function useInlineTextEditing(
   const handleKeyDown = (event: KeyChord) => {
     if (!isPlainEnter(event) || inlineText.session) return false;
     const target = selectionRef.current;
-    return Boolean(target && canOpenTextInline(target) && inlineText.start(target.element));
+    return Boolean(
+      target && canOpenTextInline(target) && inlineText.start(target.element, undefined, target),
+    );
   };
   const handleKeyDownRef = useRef(handleKeyDown);
   handleKeyDownRef.current = handleKeyDown;

@@ -97,6 +97,9 @@ export {
   MAX_VP9_CPU_USED,
   MIN_VP9_CPU_USED,
   normalizeVp9CpuUsed,
+  DEFAULT_VP9_DEADLINE,
+  isVp9DeadlineSetting,
+  type Vp9DeadlineSetting,
 } from "./services/vp9Options.js";
 export {
   getCgroupMemoryLimitMb,
@@ -196,6 +199,12 @@ export {
   type CaptureFailureKind,
   type CaptureWorkerDiagnostic,
 } from "./services/captureFailure.js";
+export {
+  PageScriptBusyError,
+  isPageScriptBusyError,
+  sessionFailure,
+} from "./services/pageResponsiveness.js";
+export { createStallClock, type StallClock } from "./utils/stallClock.js";
 export {
   createChromeMemorySampler,
   type ChromeMemoryStats,
@@ -425,7 +434,9 @@ export {
 
 export {
   answerOwnLoopbackHostOnly,
+  answerPageLoadsFromOwnOriginOnly,
   isOwnLoopbackHost,
+  refuseSignInReturns,
   SAME_ORIGIN_FRAMING_HEADERS,
 } from "./utils/loopbackOnly.js";
 
@@ -536,6 +547,7 @@ export {
   alphaPlaneToGrey,
   greyToAlphaPlane,
   premultipliedToRgba64le,
+  splitRgba64le,
   type AlphaPlane,
   parseTransformMatrix,
   roundedRectAlpha,

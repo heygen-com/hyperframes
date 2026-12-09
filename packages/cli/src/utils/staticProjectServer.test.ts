@@ -927,6 +927,25 @@ describe("serveStaticProjectHtml page another site loads", () => {
     },
   );
 
+  // fails without the fix: project files were served to another site's script, style, image and media loads
+  it("refuses a project file to another site's sub-resource load and serves it to its own page", async () => {
+    const url = await serveProject();
+    writeFileSync(join(dir ?? "", "app.js"), "window.secret = 1;");
+    for (const dest of ["script", "style", "image", "video"]) {
+      for (const site of ["cross-site", "same-site"]) {
+        const foreign = await fetch(`${url}app.js`, {
+          headers: { "Sec-Fetch-Site": site, "Sec-Fetch-Dest": dest },
+        });
+        expect(foreign.status, `${site} ${dest}`).toBe(403);
+        expect(await foreign.text()).not.toContain("window.secret");
+      }
+      const own = await fetch(`${url}app.js`, {
+        headers: { "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": dest },
+      });
+      expect(await own.text()).toBe("window.secret = 1;");
+    }
+  });
+
   it.each(["none", "same-origin"])(
     "leaves the capture page unmarked for Sec-Fetch-Site %s",
     async (site) => {
@@ -947,7 +966,8 @@ describe("serveStaticProjectHtml page another site loads", () => {
     expect(bare.headers.get("content-security-policy")).toContain(SANDBOX);
     const own = await fetch(`${url}scene.html`, { headers: { Referer: url } });
     expect(await own.text()).not.toContain(MARK);
-    for (const res of [bare, own]) expect(res.headers.get("vary")).toBe("Sec-Fetch-Site, Referer");
+    for (const res of [bare, own])
+      expect(res.headers.get("vary")).toBe("Sec-Fetch-Site, Sec-Fetch-Dest, Referer");
   });
 });
 

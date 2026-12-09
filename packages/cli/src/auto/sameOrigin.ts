@@ -1,3 +1,5 @@
+import { readdir, readFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import type { HTTPRequest } from "puppeteer-core";
 import { pageAddresses } from "./editReach.js";
 import { Refused } from "./refused.js";
@@ -29,9 +31,45 @@ const keyOf = (address: string) => {
   }
 };
 
-export function originGuard(html: string, pageUrl: string): OriginGuard {
+interface Templates {
+  read: () => Promise<string[]>;
+  addresses?: Promise<string[]>;
+}
+
+const templatesOf = new Map<string, Templates>();
+
+export const useTemplates = (project: string, read: () => Promise<string[]>): void => {
+  templatesOf.set(resolve(project), { read });
+};
+
+const SAVED_EFFECT = /^auto-p\d+\.html$/;
+
+/** Off its own origin, what the project's pages and its effects' templates write before any edit. */
+export async function addressesKnown(project: string): Promise<Set<string> | undefined> {
+  const templates = templatesOf.get(resolve(project));
+  if (!templates) return undefined;
+  const addresses = (templates.addresses ??= templates
+    .read()
+    .then((pages) => pages.flatMap((page) => [...pageAddresses(page)])));
+  addresses.catch(() => (templates.addresses = undefined));
+  const folder = join(project, "compositions");
+  const names = await readdir(folder).catch((): string[] => []);
+  const own = [
+    join(project, "index.html"),
+    ...names
+      .filter((name) => name.endsWith(".html") && !SAVED_EFFECT.test(name))
+      .map((name) => join(folder, name)),
+  ];
+  const pages = await Promise.all(own.map((file) => readFile(file, "utf8").catch(() => "")));
+  return new Set([...(await addresses), ...pages.flatMap((page) => [...pageAddresses(page)])]);
+}
+
+export function originGuard(html: string, pageUrl: string, known?: Set<string>): OriginGuard {
   const origin = new URL(pageUrl).origin;
-  const written = new Set([...pageAddresses(html)].map(keyOf));
+  const before = known && new Set([...known].map(keyOf));
+  const written = new Set(
+    [...pageAddresses(html)].map(keyOf).filter((one) => !before || before.has(one)),
+  );
   const asked: string[] = [];
   const ownStylesheet = (url: URL) => url.origin === origin && /\.css$/i.test(url.pathname);
   const loadedByWritten = (request: Asked) => {
