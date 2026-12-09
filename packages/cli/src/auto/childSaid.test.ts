@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { childSaid, stderrTail } from "./childSaid.js";
+import { childSaid, FAILURE_PREFIX, failureLine, stderrTail } from "./childSaid.js";
 
 it("reads the error of a --json child's answer on stdout", () => {
   const stdout = '{\n  "ok": false,\n  "error": "No HeyGen credentials found",\n  "_meta": {}\n}\n';
@@ -29,4 +29,30 @@ it("falls back to the last line with words in it", () => {
 it("keeps the end of a long stderr", () => {
   const long = Array.from({ length: 50 }, (_, i) => `line ${i}`).join("\n");
   expect(stderrTail(long, 3)).toBe("line 47\nline 48\nline 49");
+});
+
+it("logs a failed cut-out as one line with the child's whole answer and stderr tail", () => {
+  const stdout = '{\n "ok": false,\n "error": "fetch failed",\n "_meta": {}\n}\n';
+  const line = failureLine("fx-3", stdout, "warn: slow\nTypeError: fetch failed\n", "failed", []);
+  expect(line.startsWith(FAILURE_PREFIX)).toBe(true);
+  expect(line).not.toContain("\n");
+  const logged = JSON.parse(line.slice(FAILURE_PREFIX.length));
+  expect(logged).toEqual({
+    id: "fx-3",
+    how: "failed",
+    said: "fetch failed",
+    stdout: stdout.trim(),
+    stderr: "warn: slow\nTypeError: fetch failed",
+  });
+});
+
+it("never logs the round's key or a presigned upload URL's signature", () => {
+  const key = "cap_live_0123456789abcdef";
+  const stdout = `{"ok": false, "error": "PUT https://bucket.s3.amazonaws.com/up/clip.mp4?X-Amz-Signature=abc&X-Amz-Credential=def refused"}`;
+  const stderr = `x-api-key: ${key}\n`;
+  const line = failureLine("fx-1", stdout, stderr, "failed", [key]);
+  expect(line).not.toContain(key);
+  expect(line).not.toContain("X-Amz-Signature");
+  expect(line).not.toContain("X-Amz-Credential");
+  expect(line).toContain("https://bucket.s3.amazonaws.com/up/clip.mp4?<redacted>");
 });

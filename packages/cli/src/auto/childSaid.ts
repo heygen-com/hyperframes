@@ -42,3 +42,45 @@ export function childSaid(stdout: string, stderr: string): string | null {
 export function stderrTail(stderr: string, lines = 20, chars = 2000): string {
   return stderr.trimEnd().split("\n").slice(-lines).join("\n").slice(-chars);
 }
+
+export const FAILURE_PREFIX = "hyperframes auto: cut-out failed ";
+const URL_QUERY = /(https?:\/\/[^\s"'\\?]+)\?[^\s"'\\]*/g;
+const REDACTED = "<redacted>";
+
+/** `text` with every given secret and every URL's query string (a presigned upload's signature) replaced. */
+export function redacted(text: string, secrets: readonly (string | undefined)[]): string {
+  const hidden = secrets.reduce<string>(
+    (kept, secret) => (secret && secret.length >= 8 ? kept.split(secret).join(REDACTED) : kept),
+    text,
+  );
+  return hidden.replace(URL_QUERY, `$1?${REDACTED}`);
+}
+
+/**
+ * One stderr line for the server's log about a failed cut-out child: its id, how it ended, what it said, and the end of
+ * its stdout (a `--json` child's whole answer) and stderr, with the round's key and any URL query hidden. One line, so a
+ * reader can pick it out of the run's stderr.
+ */
+export function failureLine(
+  id: string,
+  stdout: string,
+  stderr: string,
+  how: string,
+  secrets: readonly (string | undefined)[] = [
+    process.env.HEYGEN_API_KEY,
+    process.env.HYPERFRAMES_API_KEY,
+  ],
+  chars = 2000,
+): string {
+  const hide = (text: string) => redacted(text, secrets);
+  return (
+    FAILURE_PREFIX +
+    JSON.stringify({
+      id,
+      how,
+      said: hide(childSaid(stdout, stderr) ?? ""),
+      stdout: hide(stdout.trim().slice(-chars)),
+      stderr: hide(stderrTail(stderr, 20, chars)),
+    })
+  );
+}
