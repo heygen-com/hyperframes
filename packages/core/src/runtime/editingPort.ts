@@ -61,6 +61,7 @@ import {
   type LiveRetimeResult,
 } from "./editing/liveRetime";
 import type { RuntimeTimelineMessage } from "./types";
+import type { HitTestResult } from "./hitTest";
 import { wallClearTimeout, wallSetTimeout } from "./wallClock";
 import { parseCombo } from "../keyCombo";
 import {
@@ -269,6 +270,7 @@ export const EDITING_REQUEST_KINDS = [
   "authored-styles",
   "font-faces",
   "elements-at-point",
+  "hit-test",
   "pointer-targets",
   "describe",
   "ancestors",
@@ -417,6 +419,8 @@ export interface EditingRequests {
     params: { x: number; y: number };
     result: { elements: EditingElementHit[] };
   };
+  /** The SDK's hit-test at a viewport point (`hitTest.ts`): the nearest visible `[data-hf-id]` element, or null. */
+  "hit-test": { params: { x: number; y: number }; result: { hit: HitTestResult | null } };
   /** The pick at fractions `x`, `y` of the root's box, and the stack a press cycles, MAX_POINT_STACK. */
   "pointer-targets": {
     params: { x: number; y: number };
@@ -801,6 +805,7 @@ const PARAM_PARSERS: {
   },
   "font-faces": noParams,
   "elements-at-point": point,
+  "hit-test": point,
   "pointer-targets": point,
   describe: handleList,
   ancestors: handleList,

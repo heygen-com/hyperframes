@@ -26,7 +26,7 @@ export interface SealedPreviewOptions {
 }
 
 export interface SealedPreviewAdapter extends PreviewAdapter {
-  /** Writes `html` into the frame; settles once its page answers on the editing port, rejects if it offers none. */
+  /** Writes `html` into the frame; settles when its page answers or a later load replaces it, else rejects. */
   load(html: string): Promise<void>;
   pickAt(x: number, y: number): Promise<ElementAtPointResult | null>;
   /** Settles once the move is dispatched; rejects, with the element put back, when the dispatch throws. */
@@ -123,6 +123,7 @@ class SealedIframePreviewAdapter implements SealedPreviewAdapter {
     try {
       await client.ready;
     } catch {
+      if (this.client !== client) return;
       throw new Error(
         `The preview page did not open its editing channel; is the runtime served at ${runtimeUrl}?`,
       );
@@ -149,19 +150,7 @@ class SealedIframePreviewAdapter implements SealedPreviewAdapter {
   }
 
   async pickAt(x: number, y: number): Promise<ElementAtPointResult | null> {
-    const port = this.port();
-    const { elements } = await port.request("elements-at-point", { x, y });
-    if (elements.length === 0) return null;
-    const described = await port.request("describe", {
-      handles: elements.map((e) => e.handle),
-    });
-    for (const element of described.elements) {
-      const attributes = new Map(element?.attributes);
-      const id = attributes.get("data-hf-id");
-      if (id === undefined) continue;
-      return attributes.has("data-hf-root") ? null : { id, tag: element!.tag };
-    }
-    return null;
+    return (await this.port().request("hit-test", { x, y })).hit;
   }
 
   applyDraft(id: string, props: DraftProps): void {

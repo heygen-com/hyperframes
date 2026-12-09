@@ -339,7 +339,7 @@ The adapter to use by default. It writes the composition into a frame sandboxed 
 - `load(html)` writes the page, with the HyperFrames runtime loaded from `runtimeUrl` (the `@hyperframes/core/runtime` file, served where the frame can fetch it). It settles once the page answers.
 - `attachSync(comp)` loads the composition and reloads it after each change.
 - Hit-tests are asynchronous: call `pickAt(x, y)`. `elementAtPoint` throws, and `isProvablyEmptyAt` is not offered.
-- `pickAt` returns the topmost `[data-hf-id]` element; unlike the same-origin adapter it does not look through transparent image pixels or opacity-0 layers.
+- `pickAt` runs the same hit-test as the same-origin adapter's `elementAtPoint`, inside the frame: it looks through opacity-0 layers and transparent image pixels, and answers with the nearest `[data-hf-id]` ancestor.
 - `applyDraft`, `commitPreview` and `cancelPreview` work as below; `commitPreview` returns a promise that rejects if `dispatch` throws.
 - `dispose()` closes the channel.
 

@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { crc32, deflateSync } from "node:zlib";
 import { build } from "esbuild";
 import puppeteer, { type Browser, type Page } from "puppeteer-core";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -198,5 +199,105 @@ describe("sealed iframe preview adapter", () => {
     await expect
       .poll(() => page.evaluate(() => (window as any).sealed.pickAt(450, 150)), { timeout: 10_000 })
       .toEqual({ id: "box", tag: "div" });
+  });
+});
+
+/** A `width`×1 PNG whose left half is fully transparent and right half opaque red. */
+function halfClearPng(width: number): string {
+  const chunk = (type: string, data: Buffer) => {
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type, "latin1"), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(body));
+    return Buffer.concat([length, body, crc]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(1, 4);
+  header.set([8, 6, 0, 0, 0], 8);
+  const row = Buffer.alloc(1 + width * 4);
+  for (let x = width / 2; x < width; x++) row.set([255, 0, 0, 255], 1 + x * 4);
+  const png = Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk("IHDR", header),
+    chunk("IDAT", deflateSync(row)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+  return `data:image/png;base64,${png.toString("base64")}`;
+}
+
+const PARITY = `<!doctype html><html><head></head><body style="margin:0">
+<div data-composition-id="c" data-hf-id="root" data-hf-root style="position:relative;width:640px;height:360px">
+  <div data-hf-id="under" style="position:absolute;left:0;top:0;width:100px;height:100px;background:blue"></div>
+  <div data-hf-id="ghost" style="position:absolute;left:0;top:0;width:100px;height:100px;background:red;opacity:0"></div>
+  <div data-hf-id="parent" style="position:absolute;left:400px;top:100px;width:50px;height:50px">
+    <span style="position:absolute;left:100px;top:0;width:40px;height:40px;background:green"></span>
+  </div>
+  <div data-hf-id="back" style="position:absolute;left:200px;top:200px;width:100px;height:100px;background:gray"></div>
+  <img data-hf-id="half" src="${halfClearPng(100)}" style="position:absolute;left:200px;top:200px;width:100px;height:100px">
+</div></body></html>`;
+
+const PARITY_POINTS: Array<[x: number, y: number, expected: { id: string; tag: string } | null]> = [
+  [50, 50, { id: "under", tag: "div" }],
+  [520, 120, { id: "parent", tag: "div" }],
+  [220, 250, { id: "back", tag: "div" }],
+  [280, 250, { id: "half", tag: "img" }],
+  [600, 20, null],
+];
+
+describe("sealed iframe preview adapter, replaced loads", () => {
+  it("lets a load replaced by a later one settle without a warning", async () => {
+    const warnings: string[] = [];
+    page.on("console", (message) => {
+      if (message.type() === "warn") warnings.push(message.text());
+    });
+    await page.evaluate(async (html) => {
+      const { sealed, sdk } = window as any;
+      const comp = await sdk.openComposition(html);
+      sealed.attachSync(comp);
+      for (const left of ["300px", "350px", "400px"]) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        comp.setStyle("box", { left });
+      }
+    }, COMPOSITION);
+    await expect
+      .poll(() => page.evaluate(() => (window as any).sealed.pickAt(450, 150)), { timeout: 10_000 })
+      .toEqual({ id: "box", tag: "div" });
+    expect(warnings).toEqual([]);
+  });
+});
+
+describe("sealed and same-origin adapters pick alike", () => {
+  it("answers every point as the same-origin adapter does", async () => {
+    await page.evaluate(async (html) => {
+      const { sealed, sdk } = window as any;
+      await sealed.load(html);
+      const open = document.createElement("iframe");
+      open.style.cssText = "width:640px;height:360px;border:0";
+      document.body.append(open);
+      await new Promise((resolve) => {
+        open.addEventListener("load", resolve, { once: true });
+        open.srcdoc = html;
+      });
+      Object.assign(window, { sameOrigin: sdk.createIframePreviewAdapter(open) });
+    }, PARITY);
+    for (const frame of page.frames().filter((f) => f !== page.mainFrame())) {
+      await frame.waitForFunction(() => document.querySelector("img")?.complete === true);
+    }
+    const picks = await page.evaluate(async (points) => {
+      const { sealed, sameOrigin } = window as any;
+      const out = [];
+      for (const [x, y] of points) {
+        out.push({
+          sealed: await sealed.pickAt(x, y),
+          sameOrigin: sameOrigin.elementAtPoint(x, y),
+        });
+      }
+      return out;
+    }, PARITY_POINTS);
+    expect(picks).toEqual(
+      PARITY_POINTS.map(([, , expected]) => ({ sealed: expected, sameOrigin: expected })),
+    );
   });
 });
