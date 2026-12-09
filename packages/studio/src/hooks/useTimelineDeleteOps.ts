@@ -36,7 +36,11 @@ import {
   refuseWithEarlier,
   type TimelineEditQueue,
 } from "./timelineEditQueue";
-import { createStudioSaveHttpError } from "../utils/studioSaveDiagnostics";
+import {
+  createStudioSaveHttpError,
+  toastFailure,
+  type StudioToastFailure,
+} from "../utils/studioSaveDiagnostics";
 
 /** Apply already-resolved ripple changes to the surviving elements for the
  *  optimistic store update after a delete. Pure — no IO. */
@@ -69,7 +73,7 @@ function undoRippleShift(changes: TimelineGroupMoveChange[] | null, restore: Tim
 
 interface UseTimelineDeleteOpsOptions {
   activeCompPath: string | null;
-  showToast: (message: string, tone?: "error" | "info") => void;
+  showToast: (message: string, tone?: "error" | "info", failure?: StudioToastFailure) => void;
   writeProjectFile: (path: string, content: string, expectedContent?: string) => Promise<void>;
   recordEdit: (input: RecordEditInput) => Promise<void>;
   reloadPreview: () => void;
@@ -321,7 +325,7 @@ export function useTimelineDeleteOps({
       } catch (error) {
         onSettled?.(false);
         const message = error instanceof Error ? error.message : "Failed to delete timeline clip";
-        showToast(message);
+        showToast(message, undefined, toastFailure("delete", error));
       }
     },
     [

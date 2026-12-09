@@ -16,6 +16,7 @@ import {
   findRoot,
   getElementStyles,
   getGsapScripts,
+  gsapScriptFor,
   getOwnText,
   isNewHostBoundary,
   querySelectorAllDeep,
@@ -42,7 +43,9 @@ function parseLocatedCached(script: string): Array<{ id: string; selector: strin
   if (gsapLocatedCacheKey === script) return gsapLocatedCacheVal;
   const parsed = parseGsapScriptAcornForWrite(script);
   gsapLocatedCacheVal = parsed
-    ? parsed.located.map(({ id, animation }) => ({ id, selector: animation.targetSelector }))
+    ? parsed.located.flatMap(({ id, sharedIds, animation }) =>
+        (sharedIds ?? [id]).map((listed) => ({ id: listed, selector: animation.targetSelector })),
+      )
     : [];
   gsapLocatedCacheKey = script;
   return gsapLocatedCacheVal;
@@ -198,7 +201,7 @@ function buildElement(
 
 // fallow-ignore-next-line complexity
 function extractGsapScript(doc: Document): string | null {
-  return getGsapScripts(doc)[0] ?? null;
+  return gsapScriptFor(doc, null).text;
 }
 
 function extractStyles(doc: Document): string | null {

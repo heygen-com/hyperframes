@@ -1045,7 +1045,7 @@ export function registerPreviewRoutes(
     const lightRequested = c.req.query(PREVIEW_PROXY_LIGHT_PARAM) !== undefined;
     if (
       proxyBox === null ||
-      (proxyBox && proxyParam === undefined) ||
+      (proxyBox && (proxyParam === undefined || proxyParam === "audio")) ||
       (lightRequested && !proxyBox)
     ) {
       return c.text("not found", 404);
@@ -1060,7 +1060,11 @@ export function registerPreviewRoutes(
         return c.text("not found", 404);
       }
       const facts = await probeAssetCodec(file, undefined, mediaCodecProbeCache);
-      const eligibility = decideMediaProxyEligibility(facts, lightRequested ? proxyBox : undefined);
+      const eligibility = decideMediaProxyEligibility(
+        facts,
+        lightRequested ? proxyBox : undefined,
+        proxyParam,
+      );
       if (!eligibility.eligible) {
         return c.text(`media proxy unavailable: ${eligibility.reason}`, 422);
       }
@@ -1075,7 +1079,13 @@ export function registerPreviewRoutes(
     const stillParam = c.req.query(PREVIEW_PROXY_STILL_PARAM);
     if (stillParam !== undefined) {
       const at = Number(stillParam);
-      if (stillParam === "" || !Number.isFinite(at) || at < 0 || !proxyVariant) {
+      if (
+        stillParam === "" ||
+        !Number.isFinite(at) ||
+        at < 0 ||
+        !proxyVariant ||
+        proxyVariant === "audio"
+      ) {
         return c.text("not found", 404);
       }
       try {

@@ -327,12 +327,12 @@ export function uploadTimeoutMs(byteLength: number): number {
   );
 }
 
-// Folders the walk skips whole; a file the film names is judged by referencedFileLeftOut instead.
-// Anything a `.hyperframesignore` negation rule should be able to override (including dot-prefixed
-// paths; see projectIgnore) must go through the ignore matcher instead of
-// short-circuiting here.
+// Names the walk skips whole; a file the film names is judged by referencedFileLeftOut instead. A POSIX name
+// holding a backslash is one: its key would read it as "/" and climb out (Windows names never hold one).
+// Anything a `.hyperframesignore` negation should be able to override (dot-prefixed paths too; see
+// projectIgnore) must go through the ignore matcher instead of short-circuiting here.
 function shouldIgnoreSegment(segment: string): boolean {
-  return IGNORED_DIRS.has(segment) || IGNORED_FILES.has(segment);
+  return IGNORED_DIRS.has(segment) || IGNORED_FILES.has(segment) || segment.includes("\\");
 }
 
 const UNREADABLE_CODES = new Map<string, UnreadableCause>([

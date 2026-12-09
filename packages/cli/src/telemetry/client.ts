@@ -164,7 +164,7 @@ export function showTelemetryNotice(): boolean {
   // would corrupt the JSON envelope of the very first `check --json` etc.
   diag.notice();
   diag.notice(
-    `  ${c.dim("Hyperframes collects usage data to improve the tool, anonymous until you sign in.")}`,
+    `  ${c.dim("Hyperframes collects usage data to improve the tool, pseudonymous (a random id) until you sign in.")}`,
   );
   diag.notice(`  ${c.dim("File paths and composition content are never collected.")}`);
   diag.notice(

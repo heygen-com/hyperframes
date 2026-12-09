@@ -90,6 +90,8 @@ export type PreviewSourceFacts = {
   sampleAspectRatio?: number;
   rotation?: number;
   hasAlpha?: boolean;
+  hasAudio?: boolean;
+  bytes?: number;
 };
 
 export const HEAVY_PIXEL_SHARE = 0.5;

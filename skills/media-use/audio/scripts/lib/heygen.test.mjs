@@ -16,6 +16,7 @@ import {
   loadEnvFromDir,
   noteProjectElevenLabsKey,
   noteProjectProviderKey,
+  searchSounds,
 } from "./heygen.mjs";
 import { geminiAuth } from "./gemini-auth.mjs";
 import { pickProvider } from "./tts.mjs";
@@ -30,6 +31,7 @@ const HEYGEN_ENV = [
   "HYPERFRAMES_OAUTH_TOKEN_URL",
   "HEYGEN_API_BASE",
   "HEYGEN_ALLOW_HTTP",
+  "HYPERFRAMES_MEDIA_CREDENTIAL",
 ];
 
 // Runs fn with every HeyGen variable unset, then puts them back; an async fn restores once it settles.
@@ -1187,6 +1189,115 @@ test("a person's own project .env is loaded alone, without the parent .env", () 
       assert.deepEqual(heygenCredential(), { headers: { "X-Api-Key": "hg_project" } });
     } finally {
       rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+// A local catalog: `answer(req, res)` replies to each request; the HeyGen base points at it for the test.
+async function withCatalog(answer, fn) {
+  const server = createServer(answer);
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const { port } = /** @type {import("node:net").AddressInfo} */ (server.address());
+  try {
+    return await withCleanHeygenEnv(async () => {
+      process.env.HEYGEN_API_BASE = `http://127.0.0.1:${port}`;
+      process.env.HEYGEN_ALLOW_HTTP = "1";
+      return await fn(port);
+    });
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+}
+
+const KEY = { "X-Api-Key": "k" };
+const json = (body) => (req, res) =>
+  res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
+
+test("searchSounds gives up on a catalog that never answers, or stops mid-body, by its deadline", async () => {
+  await withCatalog(
+    () => {},
+    async () => {
+      const started = Date.now();
+      await assert.rejects(searchSounds("rain", "music", KEY, { timeoutMs: 200 }));
+      assert.ok(Date.now() - started < 5000);
+    },
+  );
+  await withCatalog(
+    (req, res) => res.writeHead(200, { "content-type": "application/json" }).write('{"data":['),
+    async () => {
+      await assert.rejects(searchSounds("rain", "music", KEY, { timeoutMs: 200 }));
+    },
+  );
+});
+
+test("searchSounds counts only rows with playable audio, and an error reply or no playable row is a failure", async () => {
+  const row = (url) => ({ name: "t", audio_url: url, duration: 3 });
+  await withCatalog(json({ data: [] }), async () => {
+    assert.deepEqual(await searchSounds("rain", "music", KEY), []);
+  });
+  await withCatalog(json({ data: { 0: row("https://cdn.heygen.test/a.mp3") } }), async () => {
+    assert.deepEqual(await searchSounds("rain", "music", KEY), [
+      row("https://cdn.heygen.test/a.mp3"),
+    ]);
+  });
+  await withCatalog(
+    json({ data: [row(""), row("https://cdn.heygen.test/b.mp3"), { name: "no url" }] }),
+    async () => {
+      assert.deepEqual(await searchSounds("rain", "music", KEY), [
+        row("https://cdn.heygen.test/b.mp3"),
+      ]);
+    },
+  );
+  for (const body of [
+    { error: { code: "internal_error", message: "try again" } },
+    { data: [{ name: "no url" }, row("file:///etc/passwd")] },
+    { data: [row("https://")] },
+  ])
+    await withCatalog(json(body), async () => {
+      await assert.rejects(searchSounds("rain", "music", KEY));
+    });
+});
+
+test("searchSounds never follows a redirect with the person's credential", async () => {
+  let followed = false;
+  await withCatalog(
+    (req, res) => {
+      if (req.url.startsWith("/elsewhere")) {
+        followed = true;
+        return json({ data: [] })(req, res);
+      }
+      res.writeHead(302, { location: "/elsewhere" }).end();
+    },
+    async () => {
+      await assert.rejects(searchSounds("rain", "music", KEY));
+    },
+  );
+  assert.equal(followed, false);
+});
+
+test("an API key the hyperframes CLI chose wins over a live login it set aside", () => {
+  withCleanHeygenEnv(() => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-cli-choice-"));
+    try {
+      process.env.HYPERFRAMES_CONFIG_DIR = dir;
+      process.env.HEYGEN_API_KEY = "hg_chosen";
+      writeFileSync(
+        join(dir, "credentials"),
+        JSON.stringify({
+          oauth: {
+            client_id: "Zg3LF4FCLoeJoGs2YqMtZ17g",
+            token_endpoint: "https://api2.heygen.com/v1/oauth/token",
+            access_token: "at_set_aside",
+            expires_at: "2099-01-01T00:00:00Z",
+          },
+        }),
+      );
+      assert.deepEqual(heygenCredential(), { headers: { Authorization: "Bearer at_set_aside" } });
+      process.env.HYPERFRAMES_MEDIA_CREDENTIAL = "api_key";
+      assert.deepEqual(heygenCredential(), { headers: { "X-Api-Key": "hg_chosen" } });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

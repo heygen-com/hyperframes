@@ -109,6 +109,7 @@
         "gsap-3.14.2": "npm:gsap@3.14.2",
         "linkedom": "^0.18.12",
         "onnxruntime-node": "1.21.1",
+        "parse5": "8.0.1",
         "picocolors": "^1.1.1",
         "selfsigned": "5.5.0",
         "tsup": "^8.0.0",

@@ -1,4 +1,3 @@
-// fallow-ignore-file code-duplication
 import { afterEach, beforeAll, beforeEach, describe, expect, it, mock } from "bun:test";
 import { createHash } from "node:crypto";
 import {
@@ -3174,6 +3173,64 @@ describe("discoverAudioVolumeAutomationFromTimeline", () => {
       ]);
       expect(seekCalls.length).toBeGreaterThan(0);
       expect(seekCalls.every((call) => call.suppressEvents === true)).toBe(true);
+    } finally {
+      globalThis.window = previousWindow;
+      globalThis.document = previousDocument;
+      globalThis.HTMLAudioElement = previousAudioElement;
+      globalThis.HTMLVideoElement = previousVideoElement;
+    }
+  });
+
+  // Fails without the fix: every clip walks the timeline alone, so eight clips cost eight walks.
+  it("walks the timeline twice for clips that share one window", async () => {
+    class TestAudioElement {
+      dataset = { start: "0", duration: "2", volume: "1" };
+      volume = 1;
+      constructor(public id: string) {}
+    }
+    class TestVideoElement {}
+
+    const ids = Array.from({ length: 8 }, (_, index) => `clip-${index}`);
+    const elements = new Map(ids.map((id) => [id, new TestAudioElement(id)]));
+    let seeks = 0;
+    const previousWindow = globalThis.window;
+    const previousDocument = globalThis.document;
+    const previousAudioElement = globalThis.HTMLAudioElement;
+    const previousVideoElement = globalThis.HTMLVideoElement;
+
+    globalThis.window = {
+      __timelines: {
+        root: {
+          totalTime: (time: number) => {
+            seeks += 1;
+            for (const el of elements.values()) el.volume = time < 1 ? 1 : 0.5;
+          },
+        },
+      },
+    } as any;
+    globalThis.document = {
+      querySelector: () => ({ getAttribute: () => "root" }),
+      getElementById: (id: string) => elements.get(id) ?? null,
+    } as any;
+    globalThis.HTMLAudioElement = TestAudioElement as any;
+    globalThis.HTMLVideoElement = TestVideoElement as any;
+
+    try {
+      const page = {
+        evaluate: async (fn: (arg: unknown) => unknown, arg: unknown) => fn(arg),
+      } as any;
+
+      const [alone] = await discoverAudioVolumeAutomationFromTimeline(page, ["clip-0"], 2, 10);
+      const rewind = 1;
+      const seeksPerWalk = seeks - rewind;
+      seeks = 0;
+
+      const all = await discoverAudioVolumeAutomationFromTimeline(page, ids, 2, 10);
+
+      expect(seeksPerWalk).toBeGreaterThan(1);
+      expect(seeks).toBe(2 * seeksPerWalk + rewind);
+      expect(all.map((entry) => entry.id)).toEqual(ids);
+      for (const entry of all) expect(entry.keyframes).toEqual(alone!.keyframes);
     } finally {
       globalThis.window = previousWindow;
       globalThis.document = previousDocument;

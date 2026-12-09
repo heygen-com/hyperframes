@@ -25,7 +25,7 @@ it("runs the CLI's own transcribe on HeyGen's speech model, writing into the fol
     `import { writeFileSync } from "node:fs";
 writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd() }));`,
   );
-  useCli(process.execPath, [child]);
+  useCli(() => [process.execPath, [child]]);
   const clip = join(project, "uploads", "clip.mp4");
 
   await transcribe(project, clip, into);

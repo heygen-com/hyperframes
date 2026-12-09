@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CaptureFailure, classifyCaptureFailure, isFatalCaptureFailure } from "./captureFailure.js";
+import { PageScriptBusyError } from "./pageResponsiveness.js";
 
 describe("classifyCaptureFailure", () => {
   it.each([
@@ -134,5 +135,11 @@ describe("classifyCaptureFailure page errors", () => {
     });
     const failure = classifyCaptureFailure(original, { workerDiagnostics: [] });
     expect(failure.pageErrorLines).toEqual(["[Browser:PAGEERROR] script threw"]);
+  });
+});
+
+describe("a page whose script never returns", () => {
+  it("is the composition's failure, not the browser's", () => {
+    expect(classifyCaptureFailure(new PageScriptBusyError(45_000)).kind).toBe("authoring");
   });
 });

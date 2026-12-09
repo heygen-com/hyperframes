@@ -491,6 +491,78 @@ describe("TimelineLanes disclosure target", () => {
   });
 });
 
+describe("TimelineLanes property rows on a shared track", () => {
+  const scaleTween = (id: string): GsapAnimation => ({
+    ...positionTween(id),
+    id: `${id}-scale`,
+    propertyGroup: "scale",
+    keyframes: {
+      format: "percentage",
+      keyframes: [
+        { percentage: 0, properties: { scale: 1 } },
+        { percentage: 100, properties: { scale: 1.2 } },
+      ],
+    },
+  });
+  const ELEMENTS = [element("a", TRACK_A), { ...element("b", TRACK_A), start: 2 }];
+  const ANIMATIONS = new Map([
+    ["a", [positionTween("a")]],
+    ["b", [scaleTween("b"), positionTween("b")]],
+  ]);
+  const top = (el: Element | null) => (el as HTMLElement | null)?.style.top ?? null;
+  const headerRow = (host: HTMLElement, group: string) =>
+    host.querySelector(`[data-timeline-focus-id][data-property-group="${group}"]`);
+  const clipLane = (host: HTMLElement, id: string, group: string) =>
+    host.querySelector(
+      `[data-timeline-property-lane][data-timeline-element-id="${id}"][data-property-group="${group}"]`,
+    );
+
+  it("draws every clip's tweens in the row the header names for their property", () => {
+    const view = renderLanes({
+      elements: ELEMENTS,
+      animations: ANIMATIONS,
+      expandedClipIds: ["b"],
+    });
+    for (const group of ["position", "scale"]) {
+      expect(top(clipLane(view.host, "b", group))).toBe(top(headerRow(view.host, group)));
+    }
+    expect(top(clipLane(view.host, "a", "position"))).toBe(top(headerRow(view.host, "position")));
+    act(() => view.root.unmount());
+  });
+
+  it("names a row a sibling animates even while the selected clip has no tween in it", () => {
+    const view = renderLanes({
+      elements: ELEMENTS,
+      animations: ANIMATIONS,
+      expandedClipIds: ["a"],
+      selectedElementIds: new Set(["a"]),
+    });
+    expect(headerRow(view.host, "scale")).not.toBeNull();
+    expect(top(clipLane(view.host, "b", "scale"))).toBe(top(headerRow(view.host, "scale")));
+    act(() => view.root.unmount());
+  });
+
+  it("keeps the diamonds on the bar of a clip with no tween to draw in the track's rows", () => {
+    const keyframeCache = new Map([
+      [
+        "a",
+        { format: "percentage" as const, keyframes: [{ percentage: 50, properties: { x: 10 } }] },
+      ],
+    ]);
+    const view = renderLanes({
+      elements: ELEMENTS,
+      animations: new Map([["b", [scaleTween("b")]]]),
+      keyframeCache,
+      expandedClipIds: ["b"],
+    });
+    const onBar = [...view.host.querySelectorAll('button[aria-label*="keyframe at"]')].filter(
+      (diamond) => !diamond.closest("[data-timeline-property-lane]"),
+    );
+    expect(onBar.length).toBeGreaterThan(0);
+    act(() => view.root.unmount());
+  });
+});
+
 describe("TimelineLanes selection", () => {
   it("keeps a selected clip selected when it is clicked again", () => {
     const selected = element("clip-a", TRACK_A);
