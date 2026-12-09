@@ -95,6 +95,27 @@ describe("collectRuntimeTimelinePayload", () => {
       [null, "hf-2"],
       [null, null],
     ]);
+    // A host keeps these only for clips in the main file: one composition above them, the root.
+    expect(result.clips.map((clip) => clip.compositionAncestors)).toEqual([
+      ["main"],
+      ["main"],
+      ["main"],
+    ]);
+  });
+
+  it("names a clip inside a sub-composition with that composition among its ancestors", () => {
+    const root = document.createElement("div");
+    root.setAttribute("data-composition-id", "main");
+    root.setAttribute("data-duration", "10");
+    document.body.appendChild(root);
+    root.innerHTML =
+      '<div id="scene-host" data-composition-id="scene" data-start="0" data-duration="5">' +
+      '<h1 id="title" data-start="0" data-duration="3"></h1></div>';
+
+    const nested = collectRuntimeTimelinePayload(defaultParams).clips.find(
+      (c) => c.domId === "title",
+    );
+    expect(nested?.compositionAncestors).toEqual(["main", "scene"]);
   });
 
   // Regression: the authored data-track-index must round-trip verbatim, even
