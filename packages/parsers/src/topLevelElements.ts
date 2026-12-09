@@ -1,4 +1,4 @@
-import { isAudioClip } from "./timelineLanes.js";
+import { isAudioClip, MEDIA_TAGS, NON_RENDERED_TAGS } from "./timelineLanes.js";
 
 /** Structural view of a markup node; lint (source tags) and Studio (DOM) adapt to it. */
 export type StructureNode<N = unknown> = {
@@ -15,8 +15,6 @@ export type TrackKindSource =
   | "legacy-captions"
   | "sub-composition";
 
-const NON_RENDERED_TAGS = new Set(["script", "style", "template", "noscript", "link", "meta"]);
-const MEDIA_TAGS = new Set(["video", "audio", "img"]);
 const TRACK_KINDS: readonly string[] = ["video", "audio", "captions", "graphics"];
 
 export function isSubCompositionHost(node: StructureNode): boolean {

@@ -181,6 +181,25 @@ describe("collectRuntimeTimelinePayload", () => {
     expect(lanes.map(([key]) => [key, runtime.get(key as string)])).toEqual(lanes);
   });
 
+  it("agrees with laneClipsOf on clips with no duration and on starts that name another clip", () => {
+    const root = document.createElement("div");
+    root.setAttribute("data-composition-id", "main");
+    root.setAttribute("data-duration", "10");
+    root.innerHTML = `
+      <div id="a" data-start="0" data-duration="4" data-track-index="0"></div>
+      <p id="untimed" data-start="1">x</p>
+      <p id="trackonly" data-track-index="5">y</p>
+      <div id="b" data-start="a" data-duration="1" data-track-index="0"></div>
+      <div id="c" data-start="a + 1" data-duration="1" data-track-index="0"></div>`;
+    document.body.appendChild(root);
+
+    const rows = (clips: { id: string | null; key?: string; track: number; start: number }[]) =>
+      clips.map((clip) => [clip.id ?? clip.key, clip.track, clip.start]);
+    const runtime = rows(collectRuntimeTimelinePayload(defaultParams).clips);
+    const lanes = rows(laneClipsOf(root).map((clip) => ({ ...clip, id: clip.key })));
+    expect(lanes).toEqual(runtime);
+  });
+
   it("names both clips of a GSAP transition on the clip message, for a preview that cannot read the page", () => {
     const root = document.createElement("div");
     root.setAttribute("data-composition-id", "main");

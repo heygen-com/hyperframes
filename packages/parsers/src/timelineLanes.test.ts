@@ -32,16 +32,33 @@ describe("laneClipsOf", () => {
     expect(laneClipsOf(film(inner)).map(({ key }) => key)).toEqual(["inner"]);
   });
 
-  it("drops a clip with no duration, but lets media and a nested composition without one run to the end", () => {
+  it("runs a clip with no duration to the end of the window, as the runtime draws it", () => {
     const lanes = laneClipsOf(
       film(
-        `<p id="untimed" data-start="1">x</p><audio id="music" src="song.mp3" data-start="0"></audio>` +
-          `<div id="sub" data-composition-id="sub" data-start="2"></div>`,
+        `<p id="untimed" data-start="1">x</p><p id="trackonly" data-track-index="5">y</p>` +
+          `<audio id="music" src="song.mp3" data-start="0"></audio><div id="sub" data-composition-id="sub" data-start="2"></div>`,
       ),
     );
-    expect(lanes.map(({ key, duration }) => [key, duration])).toEqual([
-      ["music", Number.POSITIVE_INFINITY],
-      ["sub", Number.POSITIVE_INFINITY],
+    expect(lanes.map(({ key, start, duration }) => [key, start, duration])).toEqual([
+      ["untimed", 1, 9],
+      ["trackonly", 0, 10],
+      ["music", 0, Number.POSITIVE_INFINITY],
+      ["sub", 2, Number.POSITIVE_INFINITY],
+    ]);
+  });
+
+  it("starts a clip that names another after that clip's end, and lets an unknown name cover the window", () => {
+    const lanes = laneClipsOf(
+      film(
+        `<div id="a" data-start="0" data-duration="4"></div><div id="b" data-start="a" data-duration="1"></div>` +
+          `<div id="c" data-start="a + 1" data-duration="1"></div><div id="d" data-start="nope" data-duration="1"></div>`,
+      ),
+    );
+    expect(lanes.map(({ key, start, duration }) => [key, start, duration])).toEqual([
+      ["a", 0, 4],
+      ["b", 4, 1],
+      ["c", 5, 1],
+      ["d", 0, Number.POSITIVE_INFINITY],
     ]);
   });
 
