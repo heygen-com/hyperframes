@@ -63,6 +63,7 @@ export const ENGINE_CONFIG_ROLES = {
   extractCacheMaxBytes: "host",
   verifyRuntime: "host",
   streamingEncodeAutoDisabledOnWin32Compound: "host",
+  allowNoWebGlFallback: "host",
   audioGain: "host",
   debug: "host",
 } as const satisfies { readonly [K in keyof EngineConfig]-?: ConfigRole };

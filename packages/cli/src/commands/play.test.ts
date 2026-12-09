@@ -630,6 +630,31 @@ describe("a project file another site loads as a sub-resource", () => {
       expect(await lan.text()).toBe(FILES[name]);
     }
   });
+
+  // fails without the fix: with no fetch metadata the file was served on a LAN address to a load no page of this server made
+  it("is refused on a LAN address with no fetch metadata unless a page of this server asked", async () => {
+    const app = await setup();
+    const lan = "http://192.168.1.20:3003/composition";
+    for (const [name, body] of Object.entries(FILES)) {
+      for (const Referer of ["", "http://elsewhere.example/page.html"]) {
+        const headers: Record<string, string> = Referer ? { Referer } : {};
+        for (const base of [lan, "http://0.0.0.0:3003/composition"]) {
+          const res = await app.request(`${base}/${name}`, { headers });
+          expect(res.status, `${base}/${name}`).toBe(403);
+          expect(await res.text()).not.toContain(body);
+        }
+      }
+    }
+    const part = await app.request(`${lan}/clip.mp4`, { headers: { Range: "bytes=0-4" } });
+    expect(part.status).toBe(403);
+    const local = await app.request("http://localhost:3003/composition/app.js");
+    expect(await local.text()).toBe(FILES["app.js"]);
+    const opened = await app.request(`${lan}/logo.png`, {
+      headers: { Accept: "text/html,application/xhtml+xml,*/*;q=0.8" },
+    });
+    expect(opened.status).toBe(403);
+    expect(await opened.text()).not.toContain(FILES["logo.png"]);
+  });
 });
 
 // Windows refuses control characters in folder names.

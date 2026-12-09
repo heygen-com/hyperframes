@@ -1283,6 +1283,15 @@ setting `preview` uses:
 HYPERFRAMES_PREVIEW_ALLOWED_HOSTS=demo.tunnels.example hyperframes present
 ```
 
+On a host that is not loopback, a request that carries no fetch metadata gets a
+project file that is not a page only when its `Referer` names this server. A
+browser sends no fetch metadata over plain HTTP to a LAN address, so there the
+file is served to this server's own pages, and its address opened directly or
+fetched by another tool gets a 403. A file load that sends no `Referer`, for
+example from a page or an element under a `no-referrer` policy, gets a 403 on
+such an address as well; it works on `localhost`. `preview` applies the same rule to a
+project's plain preview paths.
+
 Any path they have no page for, and any address carrying a `code` or `state`
 parameter, gets a plain-text `Not found` that cannot be framed or scripted, so a
 sign-in that returns to their port leaves nothing the project's own script can read.

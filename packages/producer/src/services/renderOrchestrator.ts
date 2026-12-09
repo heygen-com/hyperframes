@@ -152,7 +152,7 @@ import {
   HF_PAGE_SIDE_COMPOSITING_STUB,
   VIRTUAL_TIME_SHIM,
 } from "./fileServer.js";
-import { defaultLogger, type ProducerLogger } from "../logger.js";
+import { defaultLogger, logErrorStack, type ProducerLogger } from "../logger.js";
 import {
   outputNeedsAlpha,
   outputSupportsPageSideShaderCompositing,
@@ -3352,7 +3352,12 @@ async function executeRenderPipeline(input: {
   let hdrPerf: HdrPerfCollector | undefined;
   const perfOutputPath = join(workDir, "perf-summary.json");
   const given = job.config.producerConfig ?? resolveConfig();
-  const cfg = { ...given, captureOverrides: resolveCaptureOverrides(given.captureOverrides) };
+  const cfg = {
+    ...given,
+    captureOverrides: resolveCaptureOverrides(given.captureOverrides),
+    // In-process only: distributed chunks build their own config and keep refusing a browser with no WebGL.
+    allowNoWebGlFallback: true,
+  };
   // Read before any gate or fallback changes the config: the segment cache keys on what was asked for.
   const requestedCaptureConfig = segmentCaptureConfig(cfg, job.config);
   const observability = new RenderObservabilityRecorder({
@@ -6528,6 +6533,7 @@ async function executeRenderPipeline(input: {
     );
     await eventPublisher.flush();
 
+    logErrorStack(log, "[Render] Failure stack", error);
     log.info("[Render] Failure summary", {
       failedStage,
       error: errorMessage,

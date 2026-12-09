@@ -36,10 +36,11 @@ import { afterStudioPendingEdits, isStudioEditSaving } from "../../utils/studioP
 import { usePlayerStore } from "../store/playerStore";
 import { READY_TIMEOUT_CAUSE, useShadowReloadRetry } from "./useShadowReloadRetry";
 import { hostStepWithin } from "./hostStepWithin";
+import { stageUnseen } from "./stageUnseen";
 
 // One wait budget for a shadow: the player's 8s asset cap plus its 0.42s loader fade
 // leaves about 6.5s for the document load and runtime boot. Nothing shorter may fail the swap.
-// Spent only while frames are drawn (readiness needs them); a hidden tab or a covered Linux window draws none.
+// Spent only while frames are drawn (readiness needs them); a hidden tab or stage, or covered Linux window, draws none.
 export const SHADOW_READY_TIMEOUT_MS = 15_000;
 // A busy machine can need more than one budget; the shadow keeps loading for this many before it is dropped.
 export const SHADOW_READY_BUDGETS = 3;
@@ -427,6 +428,11 @@ export function useShadowPreviewReload({
           logReload("shadow-starved", { gen });
           return;
         }
+        if (stageUnseen(iframeRef.current)) {
+          logReload("shadow-unseen", { gen });
+          armReadyTimerRef.current(gen);
+          return;
+        }
         const frame = shadowIframeRef.current;
         if (frame && !frame.isConnected) {
           shadowFrameLeftPageRef.current = true;
@@ -447,7 +453,7 @@ export function useShadowPreviewReload({
         failShadow(gen, READY_TIMEOUT_CAUSE);
       }, SHADOW_READY_TIMEOUT_MS);
     },
-    [failShadow],
+    [failShadow, iframeRef],
   );
   const armReadyTimerRef = useRef(armReadyTimer);
   armReadyTimerRef.current = armReadyTimer;
