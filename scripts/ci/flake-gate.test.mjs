@@ -153,3 +153,21 @@ test(
     assert.equal(run.stdout.trim(), "1");
   },
 );
+
+const GATE = new URL("./flake-gate.mjs", import.meta.url).pathname;
+const gate = (...args) => spawnSync(process.execPath, [GATE, ...args], { encoding: "utf8" });
+
+test("prints its usage for --help and exits 0", () => {
+  const run = gate("--help");
+  assert.equal(run.status, 0);
+  assert.match(run.stdout, /^usage: flake-gate\.mjs --base <sha> \[--list\]/m);
+});
+
+test("refuses an unknown flag or a missing --base with its usage, exit 2, and runs no git", () => {
+  for (const args of [["--bogus"], [], ["--list"], ["--base"]]) {
+    const run = gate(...args);
+    assert.equal(run.status, 2, `args ${JSON.stringify(args)}`);
+    assert.match(run.stderr, /usage: flake-gate\.mjs --base <sha> \[--list\]/);
+    assert.doesNotMatch(run.stderr, /bad revision|git diff/);
+  }
+});

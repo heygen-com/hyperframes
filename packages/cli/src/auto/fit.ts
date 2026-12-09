@@ -185,16 +185,93 @@ export function lightGrid(grey: Uint8Array, px: number, wide: number, high: numb
 
 const GSAP = /gsap(?:\.min)?\.js$/;
 const escapeRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-const markupOf = (nodes: ChildNode[]) =>
-  nodes
-    .map((node) =>
-      node.nodeType === COMMENT ? "" : isElement(node) ? node.outerHTML : (node.textContent ?? ""),
-    )
-    .join("")
-    .trim();
 const COMMENT = 8;
-const isElement = (node: ChildNode): node is Element => node.nodeType === 1;
+
+interface Mount {
+  id: string;
+  original: string;
+  sizes: Map<string, string>;
+  folder: string;
+  paths: RegExp | null;
+}
+
+const idIn = (text: string, m: Mount) =>
+  text.replace(
+    new RegExp(`data-composition-id=(["'])${escapeRe(m.original)}\\1`, "g"),
+    (_, quote: string) => `data-composition-id=${quote}${m.id}${quote}`,
+  );
+
+const pathsIn = (text: string, m: Mount) =>
+  m.paths
+    ? text.replace(m.paths, (_, open: string, name: string) => `${open}${m.folder}/${name}`)
+    : text;
+
+function scriptIn(code: string, m: Mount): string {
+  const original = escapeRe(m.original);
+  const own = `[data-composition-id="${m.id}"]`;
+  const named = JSON.stringify(m.id);
+  return pathsIn(
+    idIn(code, m)
+      .replace(
+        new RegExp(
+          `__timelines\\s*=\\s*\\{\\s*(["'\`]?)${original}\\1\\s*:\\s*([\\w$.]+)\\s*,?\\s*\\}`,
+          "g",
+        ),
+        (_, _quote: string, value: string) =>
+          `__timelines = window.__timelines || {}; window.__timelines[${named}] = ${value}`,
+      )
+      .replace(
+        new RegExp(`__timelines\\[(["'\`])${original}\\1\\]`, "g"),
+        (_, quote: string) => `__timelines[${quote}${m.id}${quote}]`,
+      )
+      .replace(new RegExp(`__timelines\\.${original}\\b`, "g"), () => `__timelines[${named}]`)
+      .replaceAll("__EFFECT_PARAMS", `__EFFECT_PARAMS_${m.id.replace(/\W/g, "_")}`)
+      // Mounted, the root is no longer the element that says its size and length.
+      .replace(
+        /\b[A-Za-z_$][\w$]*\.dataset\.(duration|width|height)\b/g,
+        (whole, name: string) => m.sizes.get(name) ?? whole,
+      )
+      .replaceAll("document.documentElement", `document.querySelector('${own}')`)
+      .replaceAll("document.body", `document.querySelector('${own}')`),
+    m,
+  );
+}
+
+/** Each element's own values mounted: the root's id, and the effect's files found from the project's folder. */
+function valuesIn(all: Element[], m: Mount): void {
+  for (const el of all)
+    for (const { name, value } of [...el.attributes]) {
+      const now = name === "data-composition-id" && value === m.original ? m.id : pathsIn(value, m);
+      if (now !== value) el.setAttribute(name, now);
+    }
+}
+
+function mountOf(root: Element, id: string, folder: string, names: string[]): Mount {
+  const sizes = new Map<string, string>();
+  for (const name of ["duration", "width", "height"]) {
+    const value = root.getAttribute(`data-${name}`) ?? "";
+    if (/^[\d.]+$/.test(value)) sizes.set(name, `(${value})`);
+  }
+  return {
+    id,
+    original: root.getAttribute("data-composition-id") ?? "",
+    sizes,
+    folder,
+    paths: names.length
+      ? new RegExp(`(^|["'\`(])(?:\\./)?(${names.map(escapeRe).join("|")})`, "g")
+      : null,
+  };
+}
+
+// A script in a comment, the templates' own example, is not one: only elements are taken.
+function scriptsTaken(document: Document): Element[] {
+  const scripts: Element[] = [];
+  for (const script of [...document.querySelectorAll("script")]) {
+    if (!GSAP.test(script.getAttribute("src") ?? "")) scripts.push(script);
+    script.remove();
+  }
+  return scripts;
+}
 
 /** A composed effect page as a composition the video's own page mounts: its id its own, its files found from the
  * project's folder, its values its own, nothing set on the page's document. Null when the page is not the templates'
@@ -204,53 +281,19 @@ export function livePage(html: string, id: string, folder: string, names: string
   const rootNode = document.querySelector("[data-composition-id]");
   if (!rootNode || rootNode.parentElement !== document.body) return null;
   const root: Element = rootNode;
-  // A script in a comment, the templates' own example, is not one: only elements are taken.
-  const scripts: string[] = [];
-  for (const script of [...document.querySelectorAll("script")]) {
-    if (!GSAP.test(script.getAttribute("src") ?? "")) scripts.push(script.outerHTML);
-    script.remove();
-  }
-  const styles = [...document.head.querySelectorAll("style")].map((style) => style.outerHTML);
-  // What stands beside the root, an svg's filters, goes inside: only the root is mounted.
-  const siblings = [...document.body.childNodes];
-  const at = siblings.indexOf(root);
-  const beside = markupOf(siblings.slice(0, at)) + markupOf(siblings.slice(at + 1));
-  root.innerHTML = beside + root.innerHTML;
-  const original = escapeRe(root.getAttribute("data-composition-id") ?? "");
-  const sizes = new Map<string, string>();
-  for (const name of ["duration", "width", "height"]) {
-    const value = root.getAttribute(`data-${name}`) ?? "";
-    if (/^[\d.]+$/.test(value)) sizes.set(name, `(${value})`);
-  }
-  const own = `[data-composition-id="${id}"]`;
-  const paths = names.map(escapeRe).join("|");
-  const page = [...styles, root.outerHTML, ...scripts]
-    .join("\n")
-    .replace(
-      new RegExp(`data-composition-id=(["'])${original}\\1`, "g"),
-      `data-composition-id=$1${id}$1`,
-    )
-    .replace(
-      new RegExp(
-        `__timelines\\s*=\\s*\\{\\s*(["'\`]?)${original}\\1\\s*:\\s*([\\w$.]+)\\s*,?\\s*\\}`,
-        "g",
-      ),
-      (_, _quote: string, value: string) =>
-        `__timelines = window.__timelines || {}; window.__timelines[${JSON.stringify(id)}] = ${value}`,
-    )
-    .replace(new RegExp(`__timelines\\[(["'\`])${original}\\1\\]`, "g"), `__timelines[$1${id}$1]`)
-    .replace(new RegExp(`__timelines\\.${original}\\b`, "g"), `__timelines[${JSON.stringify(id)}]`)
-    .replaceAll("__EFFECT_PARAMS", `__EFFECT_PARAMS_${id.replace(/\W/g, "_")}`)
-    // Mounted, the root is no longer the element that says its size and length.
-    .replace(
-      /\b[A-Za-z_$][\w$]*\.dataset\.(duration|width|height)\b/g,
-      (whole, name: string) => sizes.get(name) ?? whole,
-    )
-    .replaceAll("document.documentElement", `document.querySelector('${own}')`)
-    .replaceAll("document.body", `document.querySelector('${own}')`)
-    .replace(
-      paths ? new RegExp(`(["'\`(])(?:\\./)?(${paths})`, "g") : /$^/,
-      (_, open: string, name: string) => `${open}${folder}/${name}`,
-    );
+  const m = mountOf(root, id, folder, names);
+  const scripts = scriptsTaken(document);
+  for (const script of scripts) script.textContent = scriptIn(script.textContent ?? "", m);
+  for (const style of document.querySelectorAll("style"))
+    style.textContent = pathsIn(idIn(style.textContent ?? "", m), m);
+  const styles = [...document.head.querySelectorAll("style")];
+  // What stands beside the root, an svg's filters, goes inside as it is: only the root is mounted.
+  const beside = [...document.body.childNodes].filter(
+    (node) => node !== root && node.nodeType !== COMMENT,
+  );
+  root.prepend(...beside);
+  const kept = [...styles, root, ...scripts];
+  valuesIn([...kept, ...root.querySelectorAll("*")], m);
+  const page = kept.map((el) => el.outerHTML).join("\n");
   return `<!doctype html>\n<html>\n<head><meta charset="UTF-8" /></head>\n<body>\n<template>\n${page}\n</template>\n</body>\n</html>\n`;
 }
