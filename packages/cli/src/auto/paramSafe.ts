@@ -1,8 +1,9 @@
 // What a model's values may carry into a page: addresses only the template's own values hold, no names that set a
-// handler, markup or an address, no CSS function in a custom property that can load a file, and no quote with an "="
-// after it. Markup in a value is cut down to formatting before it is written.
+// handler, markup or an address, no CSS function in a custom property that can load a file, and no text that ends a
+// quoted attribute and sets another, alone or with the value written next to it. Markup is cut down to formatting.
 import { type DefaultTreeAdapterMap, parseFragment } from "parse5";
 import { emptyReach, offsiteInto, SETS_MARKUP_OR_ADDRESS, textAddresses } from "./editAddress.js";
+import { NOT_HANDLERS } from "./editPieces.js";
 import { isObject, type Json, type JsonObject } from "./json.js";
 import { escapeHtml } from "./tags.js";
 
@@ -62,11 +63,19 @@ const quoteThenEquals = (text: string): boolean => {
   return at >= 0 && text.includes("=", at) && !MARKUP.test(text);
 };
 
+const handler = (name: string) => /^on[a-z]+$/i.test(name) && !NOT_HANDLERS.has(name.toLowerCase());
+
+const nameAtEnd = (text: string): string | undefined => {
+  const at = text.search(/["']/);
+  if (at < 0 || MARKUP.test(text)) return undefined;
+  return /(?:^|[\s/"'])([^\s/"'=]+)\s*$/.exec(text.slice(at + 1))?.[1];
+};
+
 const curled = (text: string) => text.replaceAll('"', "\u201d").replaceAll("'", "\u2019");
 
 function inertText(text: string): string {
   if (MARKUP.test(text)) return written(parseFragment(text).childNodes);
-  return quoteThenEquals(text) ? curled(text) : text;
+  return quoteThenEquals(text) || handler(nameAtEnd(text) ?? "") ? curled(text) : text;
 }
 
 /** A value with every text in it, names included, cut down to formatting. */
@@ -89,6 +98,24 @@ function offsiteIn(value: Json, into = emptyReach()): Set<string> {
 const QUOTE_WHY =
   'has a quote with an "=" after it, which in the markup a template builds ends a quoted attribute and sets another: write quotes as \u201c \u201d or \u2019, or leave out the "="';
 
+const SETTING = /(?:^|[\s/"'])([^\s/"'=]+)\s*=/g;
+
+function attributeWhy(text: string): string | undefined {
+  if (quoteThenEquals(text)) return QUOTE_WHY;
+  const last = nameAtEnd(text);
+  if (last && handler(last))
+    return `ends in "${last}" after a quote, which in the markup a template builds can end a quoted attribute and name a handler that the next value sets: write quotes as \u201c \u201d or \u2019, or end with other words`;
+  const shown = inertText(text);
+  if (/^\s*=/.test(shown))
+    return 'starts with "=", which in the markup a template builds can set an attribute the value before it names: leave out the leading "="';
+  const set = [...shown.matchAll(SETTING)]
+    .map((match) => match[1] ?? "")
+    .find((name) => handler(name) || SET_BY_NAME.has(name.toLowerCase()));
+  if (set)
+    return `has "${set}=", which in the markup a template builds sets that attribute once a quote in the value before it ends the one it is in: reword it`;
+  return undefined;
+}
+
 function textWrong(value: string, key: string, path: string, own: Set<string>): string[] {
   const out: string[] = [];
   const far = [...offsiteIn(value)].find((href) => !own.has(href));
@@ -96,7 +123,8 @@ function textWrong(value: string, key: string, path: string, own: Set<string>): 
     out.push(
       `${path} holds an address off the page's own origin (${far.slice(0, 120)}): give a file in the project or the template's own address`,
     );
-  if (quoteThenEquals(value)) out.push(`${path} ${QUOTE_WHY}`);
+  const why = attributeWhy(value);
+  if (why) out.push(`${path} ${why}`);
   if (key.startsWith("--") && cssLoads(value))
     out.push(
       `${path} is a CSS custom property whose value calls a function that can load a file: give a colour, length, number or gradient`,
@@ -121,7 +149,8 @@ function unsafeKeys(
       out.push(
         `${where} is named like a handler, markup or an address, and the template's own values have no such name`,
       );
-    if (quoteThenEquals(name)) out.push(`the name ${where} ${QUOTE_WHY}`);
+    const why = attributeWhy(name);
+    if (why) out.push(`the name ${where} ${why}`);
     unsafeIn(theirs[name], one ?? null, [name, where], own, out);
   }
 }

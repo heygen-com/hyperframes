@@ -63,11 +63,11 @@ describe.runIf(executablePath)("what a page's scripts add to it as Chrome plays 
     server?.close();
   });
 
-  const played = async (name: string): Promise<unknown> => {
+  const played = async (name: string, noted = true): Promise<unknown> => {
     const tab = await browser.newPage();
     try {
       await installPageFunctionGuard(tab);
-      await noteAddedIn(tab);
+      if (noted) await noteAddedIn(tab);
       await tab.goto(`${host}/${name}`, { waitUntil: "load" });
       if (name === "later")
         await tab.waitForFunction(() => document.querySelector("img")?.hasAttribute("onclick"));
@@ -99,4 +99,10 @@ describe.runIf(executablePath)("what a page's scripts add to it as Chrome plays 
       expect(String(err)).toMatch(why);
     },
   );
+
+  it("refuses a page whose record of what it made is missing", async () => {
+    const err = await played("own", false);
+    expect(err).toBeInstanceOf(AddedInPlay);
+    expect(String(err)).toMatch(/gave no record of what it made/);
+  });
 });

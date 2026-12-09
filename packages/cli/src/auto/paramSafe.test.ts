@@ -175,3 +175,67 @@ describe("a value cannot end the quoted attribute a template writes it into", ()
     expect(writtenParams(compose(cardEffect, clip, {}, given).html)).toMatchObject(given);
   });
 });
+
+// Two values written into one quoted attribute, single-quoted with a space between them and double-quoted with none.
+function pair(P: Record<string, string>): string {
+  return `<img alt='${P.name} ${P.role}' src="assets/pic.png"><b title="${P.name}${P.role}">x</b>`;
+}
+const PAIR_DEFAULTS = { name: "Mia", role: "host" };
+const PAIR = CARD.replace(JSON.stringify(CARD_DEFAULTS), JSON.stringify(PAIR_DEFAULTS)).replace(
+  card.toString(),
+  pair.toString(),
+);
+const pairEffect: Effect = { ...effect, id: "pair", template: PAIR };
+const pairWrong = (params: JsonObject) => answerWrong(row, params, PAIR, PAIR);
+
+describe("two values written into one quoted attribute cannot set an attribute between them", () => {
+  it("builds markup that gains a handler from such a pair when nothing stops it", () => {
+    expect(tagsIn(pair({ name: "x' onerror", role: "=go()//" }))).toContain("@onerror");
+    expect(tagsIn(pair({ name: 'x"', role: " onerror=go()//" }))).toContain("@onerror");
+  });
+
+  it.each<[string, JsonObject, RegExp]>([
+    [
+      "a handler name after a closing quote",
+      { name: "x' onerror" },
+      /ends in "onerror" after a quote/,
+    ],
+    [
+      "the same after a slash, in capitals",
+      { name: 'x"/ONERROR ' },
+      /ends in "ONERROR" after a quote/,
+    ],
+    ["the same right after the quote", { name: "x'onload" }, /ends in "onload" after a quote/],
+    ["an equals sign that starts the value", { role: "=go()//" }, /role starts with "="/],
+    ["the same after spaces", { role: "  = go()" }, /role starts with "="/],
+    [
+      "the same once markup is cut down",
+      { role: "<script></script>=go()" },
+      /role starts with "="/,
+    ],
+    ["a handler set after a lone quote", { role: " onerror=go()//" }, /role has "onerror="/],
+    ["an address set the same way", { role: "/src=assets/x.png" }, /role has "src="/],
+    ["the same left after markup is cut down", { role: "<i>a</i> onclick=go()" }, /has "onclick="/],
+    ["a name of a value", { "x' onclick": "y" }, /the name x' onclick ends in "onclick"/],
+  ])("refuses %s, with a reason the model hears", (_, params, why) => {
+    expect(pairWrong(params).join("; ")).toMatch(why);
+  });
+
+  it.each<[string, JsonObject]>([
+    ["apostrophes before ordinary words", { name: "Mia's", role: "the host's pick" }],
+    ["quotes around words", { name: 'the "best"', role: "deal" }],
+    ["words that start with on", { name: "We're online", role: "it's ongoing" }],
+    ["attribute names that set nothing", { name: "Tom's style", role: "Lights, camera, 'action'" }],
+    ["equals signs inside the text", { name: "2+2=4", role: "x = y, it's maths" }],
+    ["a file path", { role: "assets/Mia's frame.png" }],
+  ])("keeps %s", (_, params) => {
+    expect(pairWrong(params)).toEqual([]);
+  });
+
+  it("writes a handler name after a quote with curled quotes, so the pair gains no attribute", () => {
+    const given = { name: "x' onerror", role: "=go()//" };
+    const written = writtenParams(compose(pairEffect, clip, {}, given).html);
+    expect(written.name).toBe("x\u2019 onerror");
+    expect(tagsIn(pair(written as Record<string, string>))).toEqual(tagsIn(pair(PAIR_DEFAULTS)));
+  });
+});
