@@ -43,6 +43,12 @@
       "types": "./dist/index.d.mts",
       "environments": ["bun", "node"]
     },
+    "./ownOriginPageLoad.mjs": {
+      "source": "./src/ownOriginPageLoad.mjs",
+      "runtime": "./src/ownOriginPageLoad.mjs",
+      "types": "./dist/ownOriginPageLoad.d.mts",
+      "environments": ["bun", "node"]
+    },
     "./projectLock.mjs": {
       "source": "./src/projectLock.mjs",
       "runtime": "./src/projectLock.mjs",

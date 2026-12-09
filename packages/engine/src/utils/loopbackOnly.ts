@@ -1,4 +1,5 @@
 import type { Hono } from "hono";
+import { isPageType, pageLoadFromAnotherOrigin } from "@hyperframes/share/ownOriginPageLoad.mjs";
 import { carriesSignInReturn, inertRefusal } from "@hyperframes/share/signInReturn.mjs";
 
 /** A page cannot forge Host, so a site that rebinds its own name to 127.0.0.1 is refused here. */
@@ -23,8 +24,34 @@ export function answerOwnLoopbackHostOnly(app: Hono, boundPort: () => number): v
   });
 }
 
-export function refuseSignInReturns(app: Hono): void {
+/** Register first: the refusal replaces whatever headers later middleware adds. `warn` gets one line per refusal, path only. */
+export function refuseSignInReturns(app: Hono, warn: (line: string) => void = () => {}): void {
   app.use(async function refuseSignInReturn(c, next) {
-    return carriesSignInReturn(c.req.url) ? inertRefusal() : next();
+    if (!carriesSignInReturn(c.req.url)) return next();
+    warn(`Refused ${c.req.path}: the query carries sign-in return parameters`);
+    return inertRefusal();
+  });
+}
+
+export function answerPageLoadsFromOwnOriginOnly(
+  app: Hono,
+  warn: (line: string) => void = () => {},
+): void {
+  app.use(async function refusePageLoadFromAnotherOrigin(c, next) {
+    const verdict = pageLoadFromAnotherOrigin({
+      fetchSite: c.req.header("sec-fetch-site"),
+      fetchDest: c.req.header("sec-fetch-dest"),
+      host: c.req.header("host"),
+      origin: c.req.header("origin"),
+      referer: c.req.header("referer"),
+    });
+    if (verdict === "serve") return next();
+    if (verdict === "refuse-if-page") {
+      await next();
+      if (!isPageType(c.res.headers.get("content-type"))) return;
+    }
+    warn(`Refused ${c.req.path}: page load started by another origin`);
+    c.res = undefined;
+    c.res = inertRefusal();
   });
 }

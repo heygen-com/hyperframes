@@ -7,7 +7,10 @@ import {
   type Dirent,
 } from "node:fs";
 import { writeCaptureFileSync } from "./captureFile.js";
-import { refusedSignInReturn } from "../utils/strayRequestRefusal.js";
+import {
+  refusedPageLoadFromAnotherOrigin,
+  refusedSignInReturn,
+} from "../utils/strayRequestRefusal.js";
 import { realpath, stat } from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
@@ -192,6 +195,7 @@ export async function startLocalPageServer(target: LocalCaptureTarget): Promise<
       const pathname = new URL(request.url ?? "/", "http://local").pathname;
       const file = await servedFile(target.root, pathname);
       if (!file) return end(response, 404);
+      if (refusedPageLoadFromAnotherOrigin(request, response, contentType(file))) return;
       response.writeHead(200, { ...typeHeaders(file), "Cache-Control": "no-store" });
       if (request.method === "HEAD") return response.end();
       const stream = createReadStream(file);

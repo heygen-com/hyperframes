@@ -430,6 +430,7 @@ export {
 
 export {
   answerOwnLoopbackHostOnly,
+  answerPageLoadsFromOwnOriginOnly,
   isOwnLoopbackHost,
   refuseSignInReturns,
   SAME_ORIGIN_FRAMING_HEADERS,

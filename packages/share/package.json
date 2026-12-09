@@ -43,6 +43,11 @@
       "types": "./dist/index.d.mts",
       "default": "./src/index.mjs"
     },
+    "./ownOriginPageLoad.mjs": {
+      "import": "./src/ownOriginPageLoad.mjs",
+      "types": "./dist/ownOriginPageLoad.d.mts",
+      "default": "./src/ownOriginPageLoad.mjs"
+    },
     "./projectLock.mjs": {
       "import": "./src/projectLock.mjs",
       "types": "./dist/projectLock.d.mts",
