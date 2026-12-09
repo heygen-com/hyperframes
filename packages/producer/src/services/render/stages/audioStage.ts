@@ -33,7 +33,7 @@ import {
 } from "@hyperframes/engine";
 import { audioWorkDir, type CompositionMetadata } from "../shared.js";
 import { mediaAssetRoots } from "../../assetMediaType.js";
-import type { ProducerLogger } from "../../../logger.js";
+import { logErrorStack, type ProducerLogger } from "../../../logger.js";
 import { encoderFailureError } from "../encoderInterruption.js";
 import { limitDeliveryPeaks } from "../audioDeliveryLimit.js";
 import { constrainAacTruePeak } from "../audioPadTrim.js";
@@ -195,6 +195,18 @@ function rejectedMixFailure(err: unknown, detail: string): AudioProcessingFailur
   };
 }
 
+function logAudioFailure(log: ProducerLogger | undefined, failure: AudioProcessingFailure): void {
+  log?.warn("Audio track failed", {
+    elementId: failure.elementId,
+    stage: failure.stage,
+    reason: failure.reason,
+    owner: failure.owner,
+    retryable: failure.retryable,
+    detail: failure.detail,
+  });
+  if (failure.cause !== undefined) logErrorStack(log, "Audio track failed", failure.cause);
+}
+
 async function mixAudioForDelivery(
   input: AudioStageInput,
   duration: number,
@@ -256,6 +268,7 @@ async function mixAudioForDelivery(
       // An abort is the caller's own signal and must keep its own shape.
       assertNotAborted();
       const detail = err instanceof Error ? err.message : String(err);
+      logErrorStack(log, "Audio mix failed", err);
       return {
         audioOutputPath,
         hasAudio: false,
@@ -280,16 +293,7 @@ async function mixAudioForDelivery(
       // and it was going nowhere: the render printed the warning code and
       // dropped everything that said why, so an audio failure could only be
       // diagnosed by re-running the mixer by hand outside the pipeline.
-      for (const failure of audioResult.failures ?? []) {
-        log?.warn("Audio track failed", {
-          elementId: failure.elementId,
-          stage: failure.stage,
-          reason: failure.reason,
-          owner: failure.owner,
-          retryable: failure.retryable,
-          detail: failure.detail,
-        });
-      }
+      for (const failure of audioResult.failures ?? []) logAudioFailure(log, failure);
     }
   }
 

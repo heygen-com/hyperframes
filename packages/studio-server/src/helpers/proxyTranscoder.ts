@@ -69,7 +69,7 @@ import {
  * dropped from the queue or its ffmpeg is killed.
  */
 
-export const PROXY_PARAMS_VERSION = "v8";
+export const PROXY_PARAMS_VERSION = "v9";
 const STILL_ENCODING = "jpeg-matrix";
 
 export const CACHE_DIR_NAME = ".transcode-cache";
@@ -868,7 +868,7 @@ async function keptPieces(
 const removeAll = (paths: string[]) => Promise.all(paths.map((path) => rm(path, { force: true })));
 
 const KEYFRAME_EVERY_SECOND_ARGS = ["-force_key_frames", "expr:gte(t,n_forced*1)"];
-// Fixed recipe; changing either array means bumping PROXY_PARAMS_VERSION.
+// Fixed recipe (a change bumps PROXY_PARAMS_VERSION); passthrough stops mp4 repeating frames up to 1000 a second.
 const H264_ARGS = [
   "-c:v",
   "libx264",
@@ -886,6 +886,8 @@ const H264_ARGS = [
   "18",
   "-preset",
   "veryfast",
+  "-fps_mode",
+  "passthrough",
   "-c:a",
   "aac",
   "-movflags",

@@ -35,6 +35,7 @@ import {
   blitHdrVideoLayer,
   compositeHdrFrame,
   drawPrecapturedFrame,
+  seekAndInject,
   selectDomLayerShowIds,
 } from "../../hdrCompositor.js";
 import { cleanupHdrVideoFrameSource } from "./captureHdrResources.js";
@@ -237,30 +238,6 @@ export function writeLayeredFrame(
 }
 
 // ─── Seek + inject + stacking query (shared across all three loop paths) ──
-
-/**
- * Seek the page to `time` and run the optional before-capture hook.
- * Used by `captureSceneIntoBuffer` which receives stacking info from
- * its caller, and by `seekInjectAndQueryStacking` which appends a
- * stacking query.
- */
-async function seekAndInject(
-  page: CaptureSession["page"],
-  time: number,
-  beforeCaptureHook: BeforeCaptureHook | null,
-  hdrPerf: HdrPerfCollector | undefined,
-  seekKey: HdrPerfTimingKey,
-  injectKey: HdrPerfTimingKey,
-): Promise<void> {
-  await timeHdrPhaseAsync(hdrPerf, seekKey, () =>
-    page.evaluate((t: number) => {
-      if (window.__hf && typeof window.__hf.seek === "function") window.__hf.seek(t);
-    }, time),
-  );
-  if (beforeCaptureHook) {
-    await timeHdrPhaseAsync(hdrPerf, injectKey, () => beforeCaptureHook(page, time));
-  }
-}
 
 /**
  * Seek the page to `time`, run the optional before-capture hook, then

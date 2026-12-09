@@ -50,6 +50,7 @@ import {
   isFatalCaptureFailure,
   type CaptureWorkerDiagnostic,
 } from "./captureFailure.js";
+import { sessionFailure, stalledSessionFailure } from "./pageResponsiveness.js";
 
 export interface WorkerTask {
   workerId: number;
@@ -1139,8 +1140,11 @@ async function executeWorkerTask(
       endFrame: task.endFrame,
       lines: diagnostics,
     };
-    const failure = classifyCaptureFailure(error, {
-      signal,
+    const verdict = signal?.aborted
+      ? await stalledSessionFailure(session, error, signal.reason)
+      : sessionFailure(session, error);
+    const failure = classifyCaptureFailure(verdict, {
+      signal: verdict === error ? signal : undefined,
       workerDiagnostics: [workerDiagnostic],
       pageErrorLines: session ? pageErrorLinesOf(session) : undefined,
     });
@@ -1618,7 +1622,7 @@ export async function executeParallelCapture(
         result.frameCaptureMode ? [result.frameCaptureMode] : [],
       ),
       launchModes: results.flatMap((result) =>
-        result.launchCaptureMode ? [result.launchCaptureMode] : [],
+        result.frameCaptureMode && result.launchCaptureMode ? [result.launchCaptureMode] : [],
       ),
     });
   }
