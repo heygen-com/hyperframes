@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs, { mkdtemp, mkdir, readFile, writeFile, rm, symlink, utimes } from "node:fs/promises";
 import { tmpdir, hostname } from "node:os";
 import { join } from "node:path";
-import { realpathSync } from "node:fs";
+import { appendFileSync, realpathSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { randomUUID } from "node:crypto";
@@ -65,10 +65,11 @@ function client() {
     register: async (value) => {
       calls++;
       body.push(value);
-      return { project_id: "p1" };
+      return { project_id: "p1", created: true };
     },
     signedInEmail: async () => "owner@example.com",
     share: async () => dto,
+    project: async () => ({ project_id: "p1", latest_ready_version_id: null }),
   };
 }
 test("a lost registration response retries the persisted operation and identity", async (t) => {
@@ -336,7 +337,7 @@ for (const fallback of [false, true])
     import {realpathSync} from 'node:fs'; import {appendFile} from 'node:fs/promises';
     const dir=process.argv[1]; bindShareHost({normalize:realpathSync,channelSite:'https://hyperframes.dev',signinSites:['https://hyperframes.dev']});
     const client={ spaces:async()=>[{space_id:'s1',bound:true,can_create_review:true}], signedInEmail:async()=>null,
-      register:async()=>{await appendFile(dir+'/registrations','registered\\n');await new Promise(r=>setTimeout(r,80));return {project_id:'p1'}},
+      register:async()=>{await appendFile(dir+'/registrations','registered\\n');await new Promise(r=>setTimeout(r,80));return {project_id:'p1',created:true}},
       share:async()=>({project_id:'p1',review_url:'https://hyperframes.dev/r/t',access_mode:'public',default_role:'commenter',comments_enabled:true,revoked:false})};
     await shareForReview({projectPath:dir,title:'Video',client,audience:'public'});`;
     await Promise.all([success(child(script, [dir])), success(child(script, [dir]))]);
@@ -528,6 +529,76 @@ for (const code of ["EPERM", "ENOTSUP", "EXDEV", "EINVAL", "EISDIR", "EACCES"]) 
     await assert.rejects(readFile(join(dir, ".hyperframes/review.lock")), { code: "ENOENT" });
   });
 }
+test("a snapshot reports progress while it reads a large file, and keys it the same", async (t) => {
+  const dir = await folder(t);
+  await writeFile(join(dir, "index.html"), `<div>${"Film ".repeat(400_000)}</div>`);
+  await writeFile(join(dir, "clip.mp4"), Buffer.alloc(2_000_000, 7));
+  for (const byContent of [false, true]) {
+    let ticks = 0;
+    const read = await snapshotProject(dir, { byContent, progress: () => ticks++ });
+    assert.deepEqual(read, await snapshotProject(dir, { byContent }));
+    // Each 64 KiB chunk ticks: about 31 for the html, and 31 more when the video is hashed.
+    assert.ok(ticks > (byContent ? 60 : 30), `${ticks} ticks with byContent ${byContent}`);
+  }
+});
+
+test("a snapshot ticks per folder resolved and listed, and per file resolved and stat'd", async (t) => {
+  const dir = await folder(t);
+  await mkdir(join(dir, "assets"));
+  await writeFile(join(dir, "assets", "logo.png"), "png");
+  let ticks = 0;
+  await snapshotProject(dir, { progress: () => ticks++ });
+  assert.equal(ticks, 6);
+});
+
+test("a snapshot with progress keys an html file as it was when read began, while a writer appends", async (t) => {
+  const dir = await folder(t);
+  const page = join(dir, "index.html");
+  await writeFile(page, `<div>${"Film ".repeat(400_000)}</div>`);
+  const before = await snapshotProject(dir);
+  let ticks = 0;
+  const read = await snapshotProject(dir, {
+    progress: () => {
+      if (++ticks === 6) appendFileSync(page, "<p>added during the read</p>");
+    },
+  });
+  assert.deepEqual(read, before);
+});
+
+test("a snapshot with progress keys the html a plain one would, when it grows before the read starts", async (t) => {
+  for (const start of ["<div>Film</div>", ""]) {
+    const dir = await folder(t);
+    const page = join(dir, "index.html");
+    await writeFile(page, start);
+    let ticks = 0;
+    const read = await snapshotProject(dir, {
+      // Tick 4 is the file's stat, just before its content is read.
+      progress: () => {
+        if (++ticks === 4) appendFileSync(page, `<p>${"more ".repeat(100_000)}</p>`);
+      },
+    });
+    assert.deepEqual(read, await snapshotProject(dir));
+    assert.ok(ticks > 10, `${ticks} ticks reading ${JSON.stringify(start)} grown to 500 KB`);
+  }
+});
+
+test("a progress callback that throws fails the snapshot, wherever in the read it throws", async (t) => {
+  const dir = await folder(t);
+  await mkdir(join(dir, "scenes"));
+  await writeFile(join(dir, "scenes", "index.html"), `<div>${"Film ".repeat(200_000)}</div>`);
+  await writeFile(join(dir, "clip.mp4"), Buffer.alloc(200_000, 7));
+  let total = 0;
+  await snapshotProject(dir, { byContent: true, progress: () => total++ });
+  for (let at = 1; at <= total; at++) {
+    let ticks = 0;
+    const stop = new Error(`stop at tick ${at}`);
+    const progress = () => {
+      if (++ticks === at) throw stop;
+    };
+    await assert.rejects(snapshotProject(dir, { byContent: true, progress }), stop);
+  }
+});
+
 test("Desktop snapshots retain the original symlink-skipping fingerprint", async (t) => {
   const dir = await folder(t);
   const media = await folder(t);
@@ -649,3 +720,234 @@ test("a video-only retry never replays an unanswered source-bearing export", asy
   );
   assert.equal(creates, 1);
 });
+const lenient = { lenientIgnore: true };
+test("change detection keeps working when .hyperframesignore uses gitignore syntax", async (t) => {
+  for (const rule of ["/renders/", "**/*.mov", "!keep.mp4", "assets/*/raw-*.mp4", "a[bc].png"]) {
+    const dir = await folder(t);
+    await mkdir(join(dir, "assets"));
+    await writeFile(join(dir, "index.html"), "<div>Hello</div>");
+    await writeFile(join(dir, "assets/clip.mov"), "clip");
+    await writeFile(join(dir, ".hyperframesignore"), `${rule}\n`);
+    // The CLI's syntax is not this reader's: nothing is excluded beyond scratch, so a change still counts.
+    const files = await snapshotProject(dir, lenient);
+    assert.deepEqual([...files.keys()].sort(), ["assets/clip.mov", "index.html"], rule);
+    // snapshotFiles names every file asked for; an excluded one is keyed undefined.
+    assert.notEqual(
+      (await snapshotFiles(dir, ["assets/clip.mov"], lenient)).get("assets/clip.mov"),
+      undefined,
+      rule,
+    );
+    const before = await projectFingerprint(dir);
+    await writeFile(join(dir, "assets/clip.mov"), "edited clip");
+    assert.notEqual(await projectFingerprint(dir), before, rule);
+  }
+});
+test("change detection keeps working when .hyperframesignore is a link", async (t) => {
+  const dir = await folder(t);
+  await writeFile(join(dir, "index.html"), "<div>Hello</div>");
+  await symlink(join(dir, "index.html"), join(dir, ".hyperframesignore"));
+  assert.deepEqual([...(await snapshotProject(dir, lenient)).keys()], ["index.html"]);
+  await projectFingerprint(dir);
+});
+test("a snapshot that picks files to send refuses a .hyperframesignore it can't read", async (t) => {
+  const dir = await folder(t);
+  await writeFile(join(dir, "index.html"), "<div>Hello</div>");
+  await writeFile(join(dir, "private-notes.txt"), "private");
+  // One valid exclusion and one rule this reader refuses: the whole file is unreadable here.
+  await writeFile(join(dir, ".hyperframesignore"), "private-notes.txt\n/renders/\n");
+  await assert.rejects(snapshotProject(dir), { code: "invalid_source_ignore" });
+  await assert.rejects(snapshotFiles(dir, ["private-notes.txt"]), {
+    code: "invalid_source_ignore",
+  });
+  // Change detection still runs, and sees the file the valid line meant to exclude.
+  assert.equal((await snapshotProject(dir, lenient)).has("private-notes.txt"), true);
+  await rm(join(dir, ".hyperframesignore"));
+  await symlink(join(dir, "index.html"), join(dir, ".hyperframesignore"));
+  await assert.rejects(snapshotProject(dir), { code: "invalid_source_ignore" });
+});
+test("change detection still applies a .hyperframesignore it can read", async (t) => {
+  const dir = await folder(t);
+  await mkdir(join(dir, "assets"));
+  await writeFile(join(dir, "index.html"), "<div>Hello</div>");
+  await writeFile(join(dir, "assets/raw.mov"), "raw");
+  await writeFile(join(dir, "debug.log"), "log");
+  await writeFile(join(dir, ".hyperframesignore"), "assets/raw.mov\n");
+  for (const options of [undefined, lenient])
+    assert.deepEqual([...(await snapshotProject(dir, options)).keys()], ["index.html"]);
+});
+
+test("registration reports whether the server created the project", async () => {
+  for (const [status, created] of [
+    [201, true],
+    [200, false],
+  ]) {
+    const api = reviewClient({
+      access: async () => ({ token: "t", heygen: "https://review.test", heygenApi: "" }),
+      fetchImpl: async () => Response.json({ data: { project_id: "p1" } }, { status }),
+    });
+    const body = { studio_project_id: "s", title: "Video", client_operation_id: "op" };
+    assert.deepEqual(await api.register(body, null), { project_id: "p1", created });
+  }
+});
+
+/** One of the signed-in account's existing reviews, answered for any registration of its studio id. */
+function existingReview({ ready = "v1", access = "team", revoked = true, created = false } = {}) {
+  const writes = [];
+  const share = {
+    project_id: "existing",
+    review_url: null,
+    access_mode: access,
+    default_role: "commenter",
+    comments_enabled: true,
+    revision: 4,
+    link_generation: 2,
+    revoked,
+  };
+  const write =
+    (name) =>
+    async (...args) => {
+      writes.push([name, ...args]);
+      return share;
+    };
+  return {
+    writes,
+    registrations: [],
+    spaces: async () => [{ space_id: "s1", bound: true, can_create_review: true }],
+    async register(body) {
+      this.registrations.push(body);
+      return { project_id: "existing", latest_ready_version_id: ready, created };
+    },
+    signedInEmail: async () => "owner@example.com",
+    share: async () => share,
+    project: async () => ({ project_id: "existing", latest_ready_version_id: ready }),
+    updateShare: write("updateShare"),
+    linkOn: write("linkOn"),
+    createExport: write("createExport"),
+  };
+}
+async function recordFolder(t, record) {
+  const dir = await folder(t);
+  await mkdir(join(dir, ".hyperframes"));
+  await writeFile(join(dir, ".hyperframes/review.json"), JSON.stringify(record));
+  return dir;
+}
+const planted = {
+  studio_project_id: "existing-studio",
+  title: "Their video",
+  client_operation_id: "11111111-1111-4111-8111-111111111111",
+};
+for (const [name, record, review] of [
+  ["only its studio id", { studioProjectId: "existing-studio" }, {}],
+  [
+    "a saved registration, once it has a version",
+    { studioProjectId: "existing-studio", spaceId: "s1", registration: planted },
+    { access: "private", revoked: false },
+  ],
+  [
+    "a saved registration, once its audience was set",
+    { studioProjectId: "existing-studio", spaceId: "s1", registration: planted },
+    { ready: null, revoked: false },
+  ],
+  [
+    "a saved registration, once its link was turned off",
+    { studioProjectId: "existing-studio", spaceId: "s1", registration: planted },
+    { ready: null, access: "private" },
+  ],
+]) {
+  test(`a first share refuses an existing review reached through ${name}`, async (t) => {
+    const dir = await recordFolder(t, record);
+    const api = existingReview(review);
+    await assert.rejects(
+      shareForReview({ projectPath: dir, title: "Video", client: api, audience: "public" }),
+      { status: 409, reason: "review_project_changed" },
+    );
+    assert.equal(api.registrations.length, 1);
+    assert.deepEqual(api.writes, []);
+    const after = await reviewRecord(dir);
+    assert.equal(after.projectId, null);
+    assert.equal(after.opened, false);
+    assert.deepEqual(after.registration, record.registration);
+  });
+}
+
+test("a retry after a lost registration reply reaches the project it registered", async (t) => {
+  const dir = await folder(t);
+  const api = existingReview({ ready: null, access: "private", revoked: false, created: true });
+  const register = api.register;
+  api.register = async function (body) {
+    const project = await register.call(this, body);
+    if (this.registrations.length === 1) throw new Error("lost reply");
+    return { ...project, created: false };
+  };
+  await assert.rejects(
+    shareForReview({ projectPath: dir, title: "Video", client: api, audience: "public" }),
+  );
+  await shareForReview({ projectPath: dir, title: "Video", client: api, audience: "public" });
+  assert.deepEqual(api.registrations[0], api.registrations[1]);
+  assert.equal(api.writes.length, 1);
+  assert.equal(api.writes[0][0], "updateShare");
+  assert.equal(api.writes[0][2].access_mode, "public");
+  const after = await reviewRecord(dir);
+  assert.equal(after.projectId, "existing");
+  assert.equal(after.opened, true);
+});
+
+test("a share confirmed for one review refuses a record that now names another", async (t) => {
+  const record = { studioProjectId: "studio", projectId: "existing", opened: false };
+  for (const confirmed of [null, "another"]) {
+    const dir = await recordFolder(t, record);
+    const api = existingReview();
+    await assert.rejects(
+      shareForReview({ projectPath: dir, title: "Video", client: api, confirmed }),
+      { status: 409, reason: "review_project_changed" },
+    );
+    assert.deepEqual(api.writes, []);
+    assert.equal((await reviewRecord(dir)).opened, false);
+  }
+});
+
+const unopened = { studioProjectId: "existing-studio", projectId: "existing", opened: false };
+for (const [name, review] of [
+  ["once it has a version", { access: "private", revoked: false }],
+  ["once its audience was set", { ready: null, revoked: false }],
+  ["once its link was turned off", { ready: null, access: "private" }],
+]) {
+  test(`an unconfirmed share refuses a record's unopened review ${name}`, async (t) => {
+    const dir = await recordFolder(t, unopened);
+    const api = existingReview(review);
+    const prepared = [];
+    await assert.rejects(
+      shareForReview({
+        projectPath: dir,
+        title: "Video",
+        client: api,
+        audience: "public",
+        beforeOpen: async (id) => void prepared.push(id),
+      }),
+      { status: 409, reason: "review_project_changed" },
+    );
+    assert.deepEqual(api.registrations, []);
+    assert.deepEqual(api.writes, []);
+    assert.deepEqual(prepared, []);
+    const saved = JSON.parse(await readFile(join(dir, ".hyperframes/review.json"), "utf8"));
+    assert.deepEqual(saved, unopened);
+  });
+}
+
+for (const [name, access, writes] of [
+  ["before its audience was set", "private", ["updateShare"]],
+  ["after only the reply to its audience was lost", "public", []],
+]) {
+  test(`an unconfirmed share finishes a first share that stopped ${name}`, async (t) => {
+    const dir = await recordFolder(t, unopened);
+    const api = existingReview({ ready: null, access, revoked: false });
+    await shareForReview({ projectPath: dir, title: "Video", client: api, audience: "public" });
+    assert.deepEqual(
+      api.writes.map(([call]) => call),
+      writes,
+    );
+    const after = await reviewRecord(dir);
+    assert.equal(after.projectId, "existing");
+    assert.equal(after.opened, true);
+  });
+}

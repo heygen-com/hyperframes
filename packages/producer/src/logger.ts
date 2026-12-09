@@ -1,7 +1,7 @@
 /**
  * Pluggable Producer Logger
  *
- * Lightweight pluggable logger with zero dependencies.
+ * Lightweight pluggable logger.
  * Default implementation writes to console with level filtering.
  *
  * All levels write to stderr (console.error/console.warn), never stdout —
@@ -13,6 +13,9 @@
  * Users can provide their own logger (e.g. Winston, Pino) by
  * implementing the ProducerLogger interface.
  */
+
+import { inspect } from "node:util";
+import { redactUrlQueryStrings, terminalText } from "@hyperframes/core";
 
 export type LogLevel = "error" | "warn" | "info" | "debug";
 
@@ -62,27 +65,27 @@ export function createConsoleLogger(level: LogLevel = "info"): ProducerLogger {
   const shouldLog = (msgLevel: LogLevel): boolean => LOG_LEVEL_PRIORITY[msgLevel] <= threshold;
 
   const formatMeta = (meta?: Record<string, unknown>): string =>
-    meta ? ` ${JSON.stringify(meta)}` : "";
+    meta ? ` ${terminalText(JSON.stringify(meta))}` : "";
 
   return {
     error(message, meta) {
       if (shouldLog("error")) {
-        console.error(`[ERROR] ${message}${formatMeta(meta)}`);
+        console.error(`[ERROR] ${terminalText(message)}${formatMeta(meta)}`);
       }
     },
     warn(message, meta) {
       if (shouldLog("warn")) {
-        console.warn(`[WARN] ${message}${formatMeta(meta)}`);
+        console.warn(`[WARN] ${terminalText(message)}${formatMeta(meta)}`);
       }
     },
     info(message, meta) {
       if (shouldLog("info")) {
-        console.error(`[INFO] ${message}${formatMeta(meta)}`);
+        console.error(`[INFO] ${terminalText(message)}${formatMeta(meta)}`);
       }
     },
     debug(message, meta) {
       if (shouldLog("debug")) {
-        console.error(`[DEBUG] ${message}${formatMeta(meta)}`);
+        console.error(`[DEBUG] ${terminalText(message)}${formatMeta(meta)}`);
       }
     },
     isLevelEnabled(msgLevel) {
@@ -95,3 +98,31 @@ export function createConsoleLogger(level: LogLevel = "info"): ProducerLogger {
 export const defaultLogger: ProducerLogger = createConsoleLogger(
   process.env.HF_DEBUG_RENDER === "1" ? "debug" : "info",
 );
+
+/** `log` with `fields` on every line; a line's own meta wins over them. */
+export function withLogFields(
+  log: ProducerLogger,
+  fields: Record<string, unknown>,
+): ProducerLogger {
+  const at =
+    (level: LogLevel) =>
+    (message: string, meta?: Record<string, unknown>): void =>
+      log[level](message, { ...fields, ...meta });
+  const bound: ProducerLogger = {
+    error: at("error"),
+    warn: at("warn"),
+    info: at("info"),
+    debug: at("debug"),
+  };
+  if (log.isLevelEnabled) bound.isLevelEnabled = (level) => log.isLevelEnabled?.(level) ?? true;
+  return bound;
+}
+
+/** Logs `error`'s stack and cause chain at debug level, which a warning's one-line message leaves out. */
+export function logErrorStack(
+  log: ProducerLogger | undefined,
+  message: string,
+  error: unknown,
+): void {
+  log?.debug(message, { stack: redactUrlQueryStrings(inspect(error, { depth: 5 })) });
+}

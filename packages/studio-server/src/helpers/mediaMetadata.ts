@@ -1,16 +1,27 @@
 import { execFile } from "node:child_process";
-import { extname } from "node:path";
+import { createReadStream } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { extname, join } from "node:path";
 import {
   firstFrameColourArgs,
   keyframeTransferArgs,
   parseFirstFrameColour,
   readsKeyframeTransfers,
   parseKeyframeTransfers,
+  parseSampleAspectRatio,
+  streamRotation,
   type PreviewSourceFacts,
   type ToneMapFrameColour,
 } from "@hyperframes/core";
 import { findFfBinary } from "@hyperframes/parsers/ff-binaries";
-import { videoStreamHasAlpha } from "@hyperframes/parsers/media-alpha";
+import { mediaInputArgs, NOT_MEDIA, startsAsMediaPlaylist } from "./mediaExtensions.js";
+import {
+  DECODED_PIX_FMT_ARGS,
+  decodedFrameHasAlpha,
+  decodeFirstFrameArgs,
+  videoStreamHasAlpha,
+} from "@hyperframes/parsers/media-alpha";
 import { decodableAudioStream, type FfprobeStreamCodec } from "@hyperframes/parsers/media-streams";
 
 export interface FfprobeRunResult {
@@ -28,7 +39,7 @@ export interface FfprobeRunResult {
 export type FfprobeRunner = (
   command: string,
   args: string[],
-  options?: { timeout?: number; maxBuffer?: number },
+  options?: { timeout?: number; maxBuffer?: number; signal?: AbortSignal },
 ) => FfprobeRunResult | Promise<FfprobeRunResult>;
 
 /** Default runner: genuinely async (`execFile`), unlike the previous
@@ -39,7 +50,12 @@ const execFileRunner: FfprobeRunner = (command, args, options) =>
     execFile(
       command,
       args,
-      { timeout: options?.timeout, maxBuffer: options?.maxBuffer, windowsHide: true },
+      {
+        timeout: options?.timeout,
+        maxBuffer: options?.maxBuffer,
+        signal: options?.signal,
+        windowsHide: true,
+      },
       (error, stdout, stderr) => {
         if (error && error.code === "ENOENT") {
           resolvePromise({ status: null, stdout: "", stderr: "", error });
@@ -103,8 +119,10 @@ interface FfprobeStream {
   bit_rate?: string;
   r_frame_rate?: string;
   avg_frame_rate?: string;
+  sample_aspect_ratio?: string;
   disposition?: Record<string, number | undefined>;
   tags?: Record<string, string | undefined>;
+  side_data_list?: { rotation?: number | string }[];
 }
 
 const VIDEO_EXT = new Set([
@@ -195,21 +213,32 @@ export async function probeFirstFrameColour(
   filePath: string,
   codec?: string,
   runner: FfprobeRunner = execFileRunner,
+  signal?: AbortSignal,
 ): Promise<ToneMapFrameColour> {
   const ffmpegPath =
     findFfBinary("ffmpeg", { configuredMustExist: true }) ??
     (runner === execFileRunner ? undefined : "ffmpeg");
   if (!ffmpegPath) return {};
-  const result = await runner(ffmpegPath, firstFrameColourArgs(filePath), {
-    timeout: 15_000,
-    maxBuffer: 1024 * 1024,
-  });
+  const result = await runner(
+    ffmpegPath,
+    [...mediaInputArgs(filePath), ...firstFrameColourArgs(filePath)],
+    {
+      timeout: 15_000,
+      maxBuffer: 1024 * 1024,
+      signal,
+    },
+  );
   const first = result.status === 0 ? parseFirstFrameColour(String(result.stderr)) : {};
-  if (result.status !== 0 || !readsKeyframeTransfers(first)) return first;
-  const keyframes = await runner(ffmpegPath, keyframeTransferArgs(filePath, codec), {
-    timeout: 30_000,
-    maxBuffer: 8 * 1024 * 1024,
-  });
+  if (result.status !== 0 || !readsKeyframeTransfers(first) || signal?.aborted) return first;
+  const keyframes = await runner(
+    ffmpegPath,
+    [...mediaInputArgs(filePath), ...keyframeTransferArgs(filePath, codec)],
+    {
+      timeout: 30_000,
+      maxBuffer: 8 * 1024 * 1024,
+      signal,
+    },
+  );
   const keyframeTransfers =
     keyframes.status === 0 ? parseKeyframeTransfers(String(keyframes.stderr)) : [];
   return { ...first, keyframeTransfers };
@@ -220,6 +249,17 @@ function bitDepthOf(stream: FfprobeStream): number {
   if (Number.isFinite(raw) && raw > 0) return raw;
   const suffixed = /(\d{1,3})(?:le|be)$/.exec(stream.pix_fmt ?? "");
   return suffixed ? Number(suffixed[1]) : 8;
+}
+
+function shownAs(
+  stream: FfprobeStream,
+): Pick<PreviewSourceFacts, "sampleAspectRatio" | "rotation"> {
+  const sampleAspectRatio = parseSampleAspectRatio(stream.sample_aspect_ratio);
+  const rotation = streamRotation(stream);
+  return {
+    ...(sampleAspectRatio === undefined ? {} : { sampleAspectRatio }),
+    ...(rotation === undefined ? {} : { rotation }),
+  };
 }
 
 function sourceFactsOf(
@@ -238,6 +278,7 @@ function sourceFactsOf(
   return {
     width: stream.width,
     height: stream.height,
+    ...shownAs(stream),
     bitDepth: bitDepthOf(stream),
     bitrate: Number.isFinite(bitrate) ? bitrate : 0,
     ...(nominal > 0
@@ -289,11 +330,24 @@ function metadataFromProbe(kind: MediaMetadata["kind"], parsed: ProbeOutput): Me
   return metadata;
 }
 
+async function readsAsMediaPlaylist(filePath: string): Promise<boolean> {
+  try {
+    const chunks: Buffer[] = [];
+    for await (const chunk of createReadStream(filePath, { start: 0, end: 63 })) {
+      chunks.push(chunk as Buffer);
+    }
+    return startsAsMediaPlaylist(Buffer.concat(chunks));
+  } catch {
+    return false;
+  }
+}
+
 /** The audio track ffmpeg can decode in a file, with its channel count; null when it has none. */
 export async function probeAudioTrack(
   filePath: string,
   runner: FfprobeRunner = execFileRunner,
 ): Promise<{ stream: number; channels: number } | null> {
+  if (await readsAsMediaPlaylist(filePath)) return null;
   const ffprobePath =
     findFfBinary("ffprobe", { configuredMustExist: true }) ??
     (runner === execFileRunner ? undefined : "ffprobe");
@@ -301,8 +355,17 @@ export async function probeAudioTrack(
   const result = await runner(
     ffprobePath,
     [
-      ...["-v", "error", "-select_streams", "a"],
-      ...["-show_entries", "stream=codec_type,codec_name,channels", "-of", "json", "--", filePath],
+      "-v",
+      "error",
+      "-select_streams",
+      "a",
+      "-show_entries",
+      "stream=codec_type,codec_name,channels",
+      "-of",
+      "json",
+      ...mediaInputArgs(filePath),
+      "--",
+      filePath,
     ],
     { timeout: 30_000 },
   );
@@ -313,13 +376,47 @@ export async function probeAudioTrack(
   return stream === null ? null : { stream, channels: streams[stream]?.channels ?? 0 };
 }
 
+/** Whether the first frame decoded with `decoder` (alpha-aware) has an alpha plane; undefined on any failure. */
+export async function probeDecodedAlphaPlane(
+  filePath: string,
+  decoder: string,
+  runner: FfprobeRunner = execFileRunner,
+): Promise<boolean | undefined> {
+  const injected = runner !== execFileRunner;
+  const ffmpegPath =
+    findFfBinary("ffmpeg", { configuredMustExist: true }) ?? (injected ? "ffmpeg" : undefined);
+  const ffprobePath =
+    findFfBinary("ffprobe", { configuredMustExist: true }) ?? (injected ? "ffprobe" : undefined);
+  if (!ffmpegPath || !ffprobePath) return undefined;
+  let dir: string | undefined;
+  try {
+    dir = await mkdtemp(join(tmpdir(), "hf-decoded-alpha-"));
+    const framePath = join(dir, "frame.nut");
+    const args = decodeFirstFrameArgs(filePath, decoder, framePath, mediaInputArgs(filePath));
+    if ((await runner(ffmpegPath, args, { timeout: 30_000 })).status !== 0) return undefined;
+    const probed = await runner(ffprobePath, [...DECODED_PIX_FMT_ARGS, framePath], {
+      timeout: 15_000,
+    });
+    return probed.status === 0 ? decodedFrameHasAlpha(String(probed.stdout)) : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    if (dir) await rm(dir, { recursive: true, force: true });
+  }
+}
+
 export async function probeMediaMetadata(
   filePath: string,
   runner: FfprobeRunner = execFileRunner,
+  signal?: AbortSignal,
+  head?: Buffer,
 ): Promise<MediaMetadata> {
   const kind = inferKindFromPath(filePath);
   if (kind === "audio" || kind === "unknown") {
     return { kind, color: classifyMediaColor(null) };
+  }
+  if (head !== undefined ? startsAsMediaPlaylist(head) : await readsAsMediaPlaylist(filePath)) {
+    return { kind, color: classifyMediaColor(null), probeError: NOT_MEDIA };
   }
 
   // The default runner degrades a missing ffprobe to "unavailable" without
@@ -337,13 +434,14 @@ export async function probeMediaMetadata(
       "-v",
       "error",
       "-show_entries",
-      "stream=codec_type,codec_name,profile,pix_fmt,color_space,color_transfer,color_primaries,bits_per_raw_sample,width,height,bit_rate,r_frame_rate,avg_frame_rate:stream_disposition:stream_tags=alpha_mode:format=duration,bit_rate",
+      "stream=codec_type,codec_name,profile,pix_fmt,color_space,color_transfer,color_primaries,bits_per_raw_sample,width,height,sample_aspect_ratio,bit_rate,r_frame_rate,avg_frame_rate:stream_disposition:stream_tags=alpha_mode,rotate:stream_side_data_list:format=duration,bit_rate",
       "-of",
       "json",
+      ...mediaInputArgs(filePath),
       "--",
       filePath,
     ],
-    { timeout: 15_000, maxBuffer: 1024 * 1024 },
+    { timeout: 15_000, maxBuffer: 1024 * 1024, signal },
   );
 
   if (result.error?.code === "ENOENT") {

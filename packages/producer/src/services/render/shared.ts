@@ -10,20 +10,13 @@
  * backwards compatibility with existing test files and external callers.
  */
 
-import {
-  copyFileSync,
-  cpSync,
-  existsSync,
-  mkdirSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { cpSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import {
   CANVAS_DIMENSIONS,
   checkOutputResolutionCompatibility,
   type CanvasResolution,
+  terminalText,
 } from "@hyperframes/core";
 import {
   mediaIdPathSegment,
@@ -31,11 +24,13 @@ import {
   type ExtractedFrames,
   type ImageElement,
   type ParallelProgress,
+  type ParallelWorkerPhaseDiagnostic,
   type VideoElement,
 } from "@hyperframes/engine";
 import type { CompiledComposition } from "../htmlCompiler.js";
 import { defaultLogger, type ProducerLogger } from "../../logger.js";
 import { isPathInside } from "../../utils/paths.js";
+import { placeExternalAsset } from "./placeExternalAsset.js";
 import type {
   ProgressCallback,
   RenderJob,
@@ -60,6 +55,10 @@ export interface CompositionMetadata {
  * slightly different `end` / `mediaStart` / `volume` than the compiled
  * HTML and we want to ignore sub-millisecond float noise.
  */
+export function audioWorkDir(workDir: string): string {
+  return join(workDir, "audio-work");
+}
+
 export const BROWSER_MEDIA_EPSILON = 0.0001;
 
 /**
@@ -107,16 +106,13 @@ export function projectBrowserEndToCompositionTimeline(
  * `deviceScaleFactor`. The composition's intrinsic dimensions stay the
  * page-layout viewport; the screenshot lands at output dims via DPR.
  *
- * Upsampling must be by a whole number — fractional DPRs above 1 introduce
- * visible aliasing and we'd rather fail loudly than produce a blurry
- * 4K render. A smaller preset (720p, 480p) takes a DPR under 1, so Chrome
- * rasterizes straight at the smaller size.
+ * Any scale factor works: a larger preset (1920×1080 to 2560×1440 is 4/3) or
+ * a smaller one (720p, 480p) is rasterized by Chrome straight at its size.
  *
  * Throws on:
  *   - HDR + outputResolution (HDR compositor processes raw pixel buffers
  *     at composition dimensions and would need parallel scaling).
  *   - Aspect-ratio mismatch (e.g. landscape composition → portrait-4k).
- *   - Non-integer upsampling ratio.
  */
 export function resolveDeviceScaleFactor(input: {
   compositionWidth: number;
@@ -164,7 +160,7 @@ export function writeCompiledArtifacts(
   for (const [srcPath, html] of compiled.subCompositions) {
     const outPath = join(compileDir, srcPath);
     if (!isPathInside(outPath, compileDir)) {
-      console.warn(`[Render] Skipping sub-composition with unsafe path: ${srcPath}`);
+      console.warn(`[Render] Skipping sub-composition with unsafe path: ${terminalText(srcPath)}`);
       continue;
     }
     mkdirSync(dirname(outPath), { recursive: true });
@@ -179,11 +175,13 @@ export function writeCompiledArtifacts(
   for (const [relativePath, absolutePath] of compiled.externalAssets) {
     const outPath = resolve(join(compileDir, relativePath));
     if (!isPathInside(outPath, compileDir)) {
-      console.warn(`[Render] Skipping external asset with unsafe path: ${relativePath}`);
+      console.warn(
+        `[Render] Skipping external asset with unsafe path: ${terminalText(relativePath)}`,
+      );
       continue;
     }
     mkdirSync(dirname(outPath), { recursive: true });
-    copyFileSync(absolutePath, outPath);
+    placeExternalAsset(absolutePath, outPath, join(workDir, "downloads"));
   }
 
   if (includeSummary) {
@@ -372,6 +370,34 @@ export function reportEncodeProgress(
   );
 }
 
+export const AUDIO_STAGE = "Processing audio tracks";
+const AUDIO_WAIT_REPORT_MS = 5_000;
+
+/** Once capture waits on the audio mix: a line at most every 5 s in which an FFmpeg of the mix wrote more, so whoever
+ * watches the render for silence hears it working, and a mix that writes nothing stays silent. */
+export function audioWaitReporter(job: RenderJob, onProgress: ProgressCallback | undefined) {
+  let waiting = false;
+  let reportedAt = -Infinity;
+  return {
+    progressed(): void {
+      const now = Date.now();
+      if (!waiting || now - reportedAt < AUDIO_WAIT_REPORT_MS) return;
+      reportedAt = now;
+      updateJobStatus(job, job.status, AUDIO_STAGE, job.progress, onProgress, {
+        code: "process_audio",
+      });
+    },
+    async wait<T>(audio: Promise<T>): Promise<T> {
+      waiting = true;
+      try {
+        return await audio;
+      } finally {
+        waiting = false;
+      }
+    },
+  };
+}
+
 const lastAssembleReportAt = new WeakMap<RenderJob, number>();
 
 /** Seconds of the final file written, 90% to 99%: only a complete file reaches 100. */
@@ -395,27 +421,31 @@ export function reportAssembleProgress(
   );
 }
 
-const workerPhasesByJob = new WeakMap<object, Map<number, string>>();
+const workerPhasesByJob = new WeakMap<object, Map<number, ParallelWorkerPhaseDiagnostic>>();
 
 export function forgetWorkerPhases(job: object): void {
   workerPhasesByJob.delete(job);
 }
 
-const staticDedupActivityByJob = new WeakMap<object, number>();
+const captureActivityByJob = new WeakMap<object, number>();
 
-/** Counts a render's still-frame check screenshots; the capture stall watcher reads it as activity. */
-export function noteStaticDedupActivity(job: object): void {
-  staticDedupActivityByJob.set(job, (staticDedupActivityByJob.get(job) ?? 0) + 1);
+/** Counts capture work between frames (still checks, a chunk's video frames); the stall watcher reads it. */
+export function noteCaptureActivity(job: object): void {
+  captureActivityByJob.set(job, (captureActivityByJob.get(job) ?? 0) + 1);
 }
 
-export function staticDedupActivity(job: object): number {
-  return staticDedupActivityByJob.get(job) ?? 0;
+export function captureActivity(job: object): number {
+  return captureActivityByJob.get(job) ?? 0;
 }
 
 export function describeWorkerPhases(job: object): string | undefined {
   const phases = workerPhasesByJob.get(job);
   if (!phases?.size) return undefined;
-  return `Last phase per worker: ${[...phases].map(([id, phase]) => `worker ${id} ${phase}`).join(", ")}.`;
+  const named = [...phases].map(([id, { phase, readStep }]) => {
+    const step = readStep?.();
+    return `worker ${id} ${phase}${step ? ` (${step})` : ""}`;
+  });
+  return `Last phase per worker: ${named.join(", ")}.`;
 }
 
 /** Browser warm-up before the first frame, from the parallel workers' phase events. */
@@ -426,12 +456,13 @@ export function reportWorkerStartup(
 ): void {
   const phase = progress.latestWorkerPhase;
   if (!phase) return;
-  const phases = workerPhasesByJob.get(job) ?? new Map<number, string>();
+  const phases = workerPhasesByJob.get(job) ?? new Map<number, ParallelWorkerPhaseDiagnostic>();
   workerPhasesByJob.set(job, phases);
-  phases.set(phase.workerId, phase.phase);
+  phases.set(phase.workerId, phase);
   // ponytail: ids past a smaller retry's worker count are stale, so they are not counted
   const ready = [...phases].filter(
-    ([id, p]) => id < progress.activeWorkers && (p === "frame_capture" || p === "frame_encode"),
+    ([id, { phase: p }]) =>
+      id < progress.activeWorkers && (p === "frame_capture" || p === "frame_encode"),
   ).length;
   reportThrottled(
     lastStartupReportAt,
@@ -471,7 +502,10 @@ export function createCompiledFrameSrcResolver(
   };
 }
 
-type MaterializedExtractedFrames = Pick<ExtractedFrames, "videoId" | "outputDir" | "framePaths">;
+type MaterializedExtractedFrames = Pick<
+  ExtractedFrames,
+  "videoId" | "outputDir" | "framePaths" | "deferredRange"
+>;
 
 type MaterializePathModule = {
   resolve: (...segments: string[]) => string;
@@ -691,9 +725,15 @@ export function materializeExtractedFramesForCompiledDir(
 
   for (const ext of extracted) {
     const resolvedOut = pathModule.resolve(ext.outputDir);
-    if (isPathInside(resolvedOut, resolvedCompiledDir, { pathModule })) continue;
-
     const linkPath = pathModule.join(compiledFrameRoot, mediaIdPathSegment(ext.videoId));
+    if (resolvedOut === linkPath) continue;
+    if (ext.deferredRange) {
+      // Its frames are extracted later into this folder, with its own shown size.
+      fileSystem.mkdirSync(linkPath, { recursive: true });
+      ext.outputDir = linkPath;
+      continue;
+    }
+
     if (!fileSystem.existsSync(linkPath)) {
       fileSystem.mkdirSync(pathModule.dirname(linkPath), { recursive: true });
       stageExtractedFrameDir(

@@ -140,6 +140,7 @@ export interface RunDistributedSimulatedInput {
   maxParallelChunks?: number;
   /** Forwarded to `plan()` and re-applied by `renderChunk()` at boot. */
   variables?: Record<string, unknown>;
+  allowOutsideProjectAssets?: boolean;
 }
 
 /**
@@ -190,26 +191,34 @@ export async function runDistributedSimulatedRender(
       variables: input.variables,
     },
     planDir,
+    { allowOutsideProjectAssets: input.allowOutsideProjectAssets },
   );
 
   // Step B: render every chunk. Sequential to keep the harness predictable —
   // adapters in production are free to fan out; this code path's job is to
   // exercise the per-chunk activity itself.
   const chunkPaths: string[] = [];
+  const chunkCaptureModes: string[] = [];
+  const chunkLaunchModes: (string | undefined)[] = [];
   for (let i = 0; i < planResult.chunkCount; i++) {
     const chunkPath =
       input.format === "png-sequence"
         ? join(chunksDir, `chunk-${String(i).padStart(4, "0")}`)
         : join(chunksDir, `chunk-${String(i).padStart(4, "0")}.${input.format}`);
-    await renderChunk(planDir, i, chunkPath);
+    const { captureMode, launchCaptureMode } = await renderChunk(planDir, i, chunkPath);
     chunkPaths.push(chunkPath);
+    chunkCaptureModes.push(captureMode);
+    chunkLaunchModes.push(launchCaptureMode);
   }
 
   // Step C: assemble. The audio artifact only exists when the composition has
   // audio — pass null otherwise so `assemble()` doesn't try to mux silence.
   const audioPath = join(planDir, PLAN_AUDIO_RELATIVE_PATH);
   const audioForAssemble = existsSync(audioPath) ? audioPath : null;
-  await assemble(planDir, chunkPaths, audioForAssemble, input.renderedOutputPath);
+  await assemble(planDir, chunkPaths, audioForAssemble, input.renderedOutputPath, {
+    chunkCaptureModes,
+    chunkLaunchModes,
+  });
 }
 
 /**

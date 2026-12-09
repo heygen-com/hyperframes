@@ -1,12 +1,14 @@
+import { HF_HELD_POSTER_ATTR } from "../compiler/mediaRenderIds.js";
+
 /** Media elements swapped to their proxy, each with the src attribute it had before the swap. */
 export const swappedElements = new WeakMap<Element, string | null>();
 
 /** Media elements the runtime opened at their in-point: the src the author wrote, the one written in its
  * place (null while the clip is held with no src until it is due), and whether it is held again when idle. */
-const openedAtInPoint = new WeakMap<
-  Element,
-  { authored: string; written: string | null; holdsWhenIdle: boolean }
->();
+type InPointRecord = { authored: string; written: string | null; holdsWhenIdle: boolean };
+const openedAtInPoint = new WeakMap<Element, InPointRecord>();
+export const inPointOf = (el: Element) => openedAtInPoint.get(el);
+export const heldForCopy = new WeakMap<Element, InPointRecord | undefined>();
 
 export function recordOpenedAtInPoint(
   el: Element,
@@ -46,7 +48,8 @@ export function unproxiedSrc(el: Element): string | null {
 export const heldPosters = new WeakMap<Element, { poster: string | null; since: number }>();
 
 export function unheldPoster(el: Element): string | null {
-  return heldPosters.has(el) ? (heldPosters.get(el)?.poster ?? null) : el.getAttribute("poster");
+  if (heldPosters.has(el)) return heldPosters.get(el)?.poster ?? null;
+  return el.getAttribute(HF_HELD_POSTER_ATTR) ?? el.getAttribute("poster");
 }
 
 const STILL_STANDS_IN_MS = 2000;

@@ -1,8 +1,13 @@
 export { createStudioApi, type StudioApiOptions } from "./createStudioApi.js";
 export {
+  refuseServiceWorkerScripts,
+  serviceWorkerScriptFetch,
+} from "./helpers/serviceWorkerScripts.js";
+export {
   PREVIEW_ALLOWED_HOSTS_ENV,
   previewAllowedHostsFromEnv,
 } from "./helpers/requestIdentity.js";
+export { carriesOAuthReturn, inertRefusal, refuseOAuthReturn } from "./helpers/inertRefusal.js";
 export { MAX_UPLOAD_BYTES } from "./routes/files.js";
 export {
   createProjectSignature,
@@ -11,12 +16,14 @@ export {
   STUDIO_SIGNATURE_MANIFEST_PATHS,
 } from "./helpers/projectSignature.js";
 export { compositionsAffectedBy } from "./helpers/compositionInputs.js";
-export { affectsPreview } from "./helpers/previewReads.js";
+export { affectsPreview, previewAffected } from "./helpers/previewReads.js";
 export * from "./history/index.js";
 export { cleanupProxyCache } from "./helpers/proxyCache.js";
 export { CACHE_DIR_NAME as PROXY_CACHE_DIR_NAME } from "./helpers/proxyTranscoder.js";
 export type {
   StudioApiAdapter,
+  StudioRefusal,
+  StudioRefusalWhy,
   ResolvedProject,
   RenderJobState,
   MediaProcessingJobState,
@@ -26,13 +33,17 @@ export type {
   StudioSelectionTextField,
 } from "./types.js";
 export { isSafePath, walkDir } from "./helpers/safePath.js";
+export type { RenderRange } from "./helpers/renderRange.js";
 export { stampProjectHfIds, stampProjectHfIdsAsync } from "./helpers/hfIdPersist.js";
 export {
   patchElementInHtml,
   splitElementInHtml,
+  splitElementInDocument,
   removeElementFromHtml,
+  removeElementsFromDocument,
   findTargetElement,
   parseSourceDocument,
+  serializeSourceDocument,
   dedupeClonedCompositionId,
   type PatchOperation,
   type SourceMutationTarget,
@@ -64,9 +75,11 @@ export {
   clearElementScreenshotIsolation,
   getElementScreenshotClip,
   type ScreenshotClip,
+  thumbnailSeekReadyInBrowser,
 } from "./helpers/screenshotClip.js";
 export {
   thumbnailDeviceScaleFactor,
+  thumbnailLoadLimitMs,
   type ThumbnailOutputDimensions,
 } from "./helpers/thumbnailOutput.js";
 export {

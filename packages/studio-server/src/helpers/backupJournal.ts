@@ -14,6 +14,7 @@ const DEFAULT_KEEP_PER_FILE = 10;
 export interface BackupJournalResult {
   backupPath: string | null;
   error?: string;
+  cause?: unknown;
 }
 
 function timestampPrefix(): string {
@@ -50,6 +51,8 @@ export function snapshotBeforeWrite(
       pathKey.length <= 200
         ? pathKey
         : `sha256~${createHash("sha256").update(relativePath).digest("hex")}`;
+    const [newest] = backupsNewestFirst(backupDir, [pathKey, backupKey]);
+    if (newest && readFileSync(newest).equals(content)) return { backupPath: newest };
     const backupPath = nextBackupPath(backupDir, backupKey);
     writeFileSync(backupPath, content, { flag: "wx" });
     pruneBackups(backupDir, [pathKey, backupKey], options.keepPerFile ?? DEFAULT_KEEP_PER_FILE);
@@ -64,7 +67,11 @@ export function snapshotBeforeWrite(
     ) {
       return { backupPath: null };
     }
-    return { backupPath: null, error: error instanceof Error ? error.message : String(error) };
+    return {
+      backupPath: null,
+      error: error instanceof Error ? error.message : String(error),
+      cause: error,
+    };
   }
 }
 
@@ -86,17 +93,17 @@ function nextBackupPath(backupDir: string, backupKey: string): string {
   }
 }
 
-function pruneBackups(backupDir: string, backupKeys: string[], keepPerFile: number): void {
-  const keep = Math.max(1, Math.floor(keepPerFile));
+function backupsNewestFirst(backupDir: string, backupKeys: string[]): string[] {
   const suffix = new RegExp(`-(?:${backupKeys.join("|")})(?:-\\d+)?$`);
-  const matches = readdirSync(backupDir)
+  return readdirSync(backupDir)
     .filter((name) => suffix.test(name))
     .map((name) => join(backupDir, name))
-    .sort((a, b) => {
-      return b.localeCompare(a);
-    });
+    .sort((a, b) => b.localeCompare(a));
+}
 
-  for (const file of matches.slice(keep)) {
+function pruneBackups(backupDir: string, backupKeys: string[], keepPerFile: number): void {
+  const keep = Math.max(1, Math.floor(keepPerFile));
+  for (const file of backupsNewestFirst(backupDir, backupKeys).slice(keep)) {
     try {
       unlinkSync(file);
     } catch {

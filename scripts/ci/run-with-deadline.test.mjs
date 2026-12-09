@@ -1,0 +1,67 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+
+const script = join(import.meta.dirname, "run-with-deadline.ps1");
+const onWindows = { skip: process.platform !== "win32" && "Get-NetTCPConnection is Windows-only" };
+
+// A step is one native command, as CI's are; the wrapper redirects that command's output into its log.
+// `busy` spends the gap on the CPU instead of waiting it out.
+function runStep(lines, code, gapMs = 0, busy = false) {
+  const dir = mkdtempSync(join(tmpdir(), "deadline-"));
+  const step = join(dir, "step.mjs");
+  const rest = `for (const line of lines.slice(1)) console.log(line); process.exit(${code});`;
+  writeFileSync(
+    step,
+    `const lines = ${JSON.stringify(lines)};
+console.log(lines[0]);
+${busy ? `const end = Date.now() + ${gapMs}; while (Date.now() < end); ${rest}` : `setTimeout(() => { ${rest} }, ${gapMs});`}`,
+  );
+  return spawnSync(
+    "pwsh",
+    ["-NoProfile", "-File", script, "-Minutes", "1", "-Command", `node '${step}'`],
+    { encoding: "utf8", env: { ...process.env, RUNNER_TEMP: dir } },
+  );
+}
+
+const DUMP = "ran out of socket buffers";
+const STATE_LINE = /^\s*\d+ (Listen|Established|TimeWait|CloseWait|Bound|SynSent|FinWait2)\s*$/m;
+
+test(
+  "a step whose output says ENOBUFS gets the runner's TCP counts once and still fails",
+  onWindows,
+  () => {
+    const step = runStep(["connect ENOBUFS 127.0.0.1:1", "net::ERR_NO_BUFFER_SPACE"], 3, 3000);
+    assert.notEqual(step.status, 0, step.stderr);
+    assert.equal(step.stdout.split(DUMP).length - 1, 1, step.stdout);
+    assert.match(step.stdout, STATE_LINE);
+  },
+);
+
+test("a step that never says so gets no socket counts", onWindows, () => {
+  const step = runStep(["all fine"], 0);
+  assert.equal(step.status, 0, step.stderr);
+  assert.ok(!step.stdout.includes(DUMP), step.stdout);
+});
+
+// A test that times out on a Windows runner (5 in a week, a different test each time) has no clue why on its own.
+const CPU = "CPU before a failing test";
+test(
+  "a failing test gets the runner's busiest processes from the samples before it",
+  onWindows,
+  () => {
+    const step = runStep(["start", " \u00d7 unit src/slow.test.ts > stalls 5010ms"], 1, 7000, true);
+    assert.notEqual(step.status, 0, step.stderr);
+    assert.ok(step.stdout.includes(CPU), step.stdout);
+    assert.match(step.stdout, /^\d\d:\d\d:\d\dZ total \d+% of \d+ cores: .*\bnode \d+ \d+%/m);
+  },
+);
+
+test("a step with no failing test keeps no CPU samples", onWindows, () => {
+  const step = runStep(["all fine", " \u2713 unit src/fast.test.ts > passes 3ms"], 0, 7000, true);
+  assert.equal(step.status, 0, step.stderr);
+  assert.ok(!step.stdout.includes(CPU), step.stdout);
+});

@@ -1,4 +1,3 @@
-// fallow-ignore-file code-duplication
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mediaElementTime } from "@hyperframes/core/runtime/media-clock";
 import { handleRuntimeMessage } from "../runtime-message-handler.js";
@@ -569,6 +568,7 @@ describe("handleRuntimeMessage scenes seam", () => {
       setCompositionSize: () => {},
       sendControl: () => {},
       getIframeDoc: () => null,
+      getCompositionUrl: () => null,
       onRuntimeReady: () => {},
       onRuntimeTimelineReady: () => {},
       setScenes,

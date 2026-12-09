@@ -1,10 +1,11 @@
 import type { RuntimeJson, RuntimeOutboundMessage, RuntimePickerElementInfo } from "./types";
-import { PREVIEW_VIDEO_FRAME_ATTR } from "../studioPreviewMark";
+import { PREVIEW_VIDEO_FRAME_ATTR, previewElementSourceFile } from "../studioPreviewMark";
 import { COLOR_GRADING_SOURCE_HIDDEN_ATTR } from "../colorGrading";
 import { swallow } from "./diagnostics";
 import { isElementNode } from "./domRealm";
 import { unproxiedSrc } from "./proxySrc";
 import { createDrawnProbe } from "./pickerDrawn";
+import { buildElementLabel } from "./elementLabel";
 
 type PickerModuleDeps = {
   postMessage: (payload: RuntimeOutboundMessage) => void;
@@ -248,25 +249,6 @@ export function createPickerModule(deps: PickerModuleDeps): PickerModule {
     return tag;
   }
 
-  function buildElementLabel(el: Element): string {
-    const tag = el.tagName.toLowerCase();
-    const text = (el.textContent ?? "").trim().replace(/\s+/g, " ");
-    const trimLabel = (value: string, maxChars: number) => {
-      const chars = Array.from(value);
-      return chars.length > maxChars ? `${chars.slice(0, maxChars - 1).join("")}…` : value;
-    };
-    const heading = /^h[1-6]$/.test(tag);
-    if (heading || tag === "p" || tag === "span" || tag === "div")
-      return text.length > 0 ? trimLabel(text, 56) : heading ? "Heading" : "Text";
-    if (tag === "img") return "Image";
-    if (tag === "video") return "Video";
-    if (tag === "audio") return "Audio";
-    if (tag === "svg") return "Shape";
-    if (el.getAttribute("data-composition-src")) return "Composition";
-    if (tag === "section") return "Section";
-    return `${tag.charAt(0).toUpperCase()}${tag.slice(1)}`;
-  }
-
   function getPickCandidatesFromPoint(clientX: number, clientY: number, limit?: number): Element[] {
     const maxCandidates = typeof limit === "number" && limit > 0 ? limit : 8;
     let raw: Element[] = [];
@@ -314,7 +296,16 @@ export function createPickerModule(deps: PickerModuleDeps): PickerModule {
       textContent: el.textContent ? el.textContent.trim().slice(0, 200) : null,
       src: unproxiedSrc(el) || el.getAttribute("data-composition-src") || null,
       dataAttributes,
+      sourceFile: previewElementSourceFile(el) ?? null,
+      animatedByGsap: isAnimatedByGsap(el),
     };
+  }
+
+  function isAnimatedByGsap(el: Element): boolean {
+    const view = el.ownerDocument.defaultView as
+      | (Window & { gsap?: { getTweensOf?: (target: Element) => unknown[] } })
+      | null;
+    return (view?.gsap?.getTweensOf?.(el)?.length ?? 0) > 0;
   }
 
   function getPickInfosFromPoint(

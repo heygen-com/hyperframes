@@ -1,5 +1,7 @@
 import type { HdrTransfer } from "../utils/hdr.js";
 import type { Fps } from "@hyperframes/core";
+import type { VideoEncoderSettings } from "./videoEncoderSettings.js";
+import type { Vp9DeadlineSetting } from "./vp9Options.js";
 
 export interface EncoderOptions {
   /** Frame rate as an exact rational; see `Fps` in @hyperframes/core. */
@@ -15,6 +17,7 @@ export interface EncoderOptions {
   pixelFormat?: string;
   /** libvpx-vp9 -cpu-used value. Defaults to the engine VP9 setting. */
   vp9CpuUsed?: number;
+  vp9Deadline?: Vp9DeadlineSetting;
   useGpu?: boolean;
   hdr?: { transfer: HdrTransfer };
   /**
@@ -37,12 +40,15 @@ export interface EncoderOptions {
    * for compression and break concat-copy seams.
    */
   lockGopForChunkConcat?: boolean;
+  softwareEncoderThreads?: number;
+
   /**
    * Required when `lockGopForChunkConcat` is `true`. Number of frames per
    * GOP — set to `chunkSize` so every chunk starts on an IDR keyframe and
    * concat-copy boundaries land on independently-decodable frames.
    */
   gopSize?: number;
+  sceneCutKeyframes?: boolean;
 }
 
 export interface EncodeResult {
@@ -54,6 +60,7 @@ export interface EncodeResult {
   error?: string;
   /** Stable machine-readable cause for failures safe to retry on a fresh host. */
   failureReason?: "external_interruption";
+  encoder?: VideoEncoderSettings;
 }
 
 export interface MuxResult {

@@ -16,6 +16,8 @@ export interface LocalShareState {
   state: "not_shared" | "link_off" | "ready" | "processing" | "failed" | "unavailable";
   url: string | null;
   manageUrl: string;
+  reviewId: string | null;
+  reviewTitle: string | null;
   changed: boolean | null;
   hasReadyVersion?: boolean;
   failure?: string | null;
@@ -37,12 +39,18 @@ export interface LocalShareSnapshot {
   job: LocalShareJob | null;
 }
 export type LocalShareAction = {
-  action: "share" | "update" | "access" | "off" | "on" | "login";
+  action: "share" | "update" | "access" | "off" | "on" | "login" | "sync";
   audience?: LocalShareAudience;
   space?: string;
   videoOnly?: boolean;
-  includeSource?: boolean;
+  expectedReferencedHiddenDigest?: string;
+  confirmedReview?: string | null;
 };
 export type LocalShareInteraction =
   | { event: "share_opened"; link: "none" | "live" | "changed" }
-  | { event: "share_link_copied"; via: "copy" };
+  | { event: "share_link_copied"; via: "copy" }
+  | { event: "share_upgrade_clicked"; reason: "project_limit" | "sharing_permissions" }
+  | { event: "share_audience_selected"; audience: LocalShareAudience }
+  | { event: "share_source_toggled"; enabled: boolean }
+  | { event: "share_navigation_clicked"; destination: "manage" | "shared_page" }
+  | { event: "share_action_clicked"; action: LocalShareAction["action"] };

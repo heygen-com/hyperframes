@@ -3,11 +3,13 @@ import type {
   LocalShareAction,
   LocalShareAudience,
   LocalShareJob,
+  LocalShareInteraction,
   LocalShareSnapshot,
 } from "@hyperframes/studio-server";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { LocalShareError, shareAction, shareJob, shareSnapshot } from "./localShareClient";
 import { shareInteraction } from "./localShareTelemetry";
+import { shareConfirmMessage } from "./shareConfirm";
 const STEP_LABELS: Record<string, string> = {
   preparing: "Preparing your video…",
   signing_in: "Finish signing in in your browser…",
@@ -103,9 +105,14 @@ export function useQuickShare(token: string, beforeShare?: () => Promise<void>) 
       if (timer.current) clearTimeout(timer.current);
     };
   });
-  async function run(action: LocalShareAction) {
+  async function run(request: LocalShareAction) {
+    const action = working.current ? null : confirmAction(request);
+    if (action) await start(action);
+  }
+  async function start(action: LocalShareAction) {
     const signal = lifetime.current?.signal;
     if (!signal || signal.aborted || working.current) return;
+    track({ event: "share_action_clicked", action: action.action });
     setWorking(true);
     setError(null);
     setErrorCode(null);
@@ -113,11 +120,16 @@ export function useQuickShare(token: string, beforeShare?: () => Promise<void>) 
     setNotice("");
     setProgress("Preparing share…");
     try {
-      if (["share", "update"].includes(action.action)) await beforeShare?.();
+      if (["share", "update", "sync"].includes(action.action)) await beforeShare?.();
       if (!signal.aborted) await poll(await shareAction(token, action, signal), signal);
     } catch (cause) {
       await recoverActionFailure(cause, signal);
     }
+  }
+  function confirmAction(request: LocalShareAction): LocalShareAction | null {
+    if (request.action === "login") return request;
+    if (!snapshot || !window.confirm(shareConfirmMessage(request, snapshot, spaceId))) return null;
+    return { ...request, confirmedReview: snapshot.share.reviewId };
   }
   async function recoverActionFailure(cause: unknown, signal: AbortSignal) {
     if (
@@ -134,7 +146,8 @@ export function useQuickShare(token: string, beforeShare?: () => Promise<void>) 
       return;
     }
     setProgress("");
-    const recovered = await refresh(signal, true);
+    const moved = cause instanceof LocalShareError && cause.code === "share_target_changed";
+    const recovered = await refresh(signal, !moved);
     if (recovered && !signal.aborted) {
       setError(failure(cause));
       setErrorCode(cause instanceof LocalShareError ? cause.code : null);
@@ -176,10 +189,15 @@ export function useQuickShare(token: string, beforeShare?: () => Promise<void>) 
       setError("Couldn’t copy. Open the shared page and copy its address.");
     }
   }
+  const track = (event: LocalShareInteraction) => shareInteraction(token, event);
   return {
+    track,
     snapshot,
     audience,
-    setAudience,
+    setAudience: (value: LocalShareAudience) => {
+      setAudience(value);
+      track({ event: "share_audience_selected", audience: value });
+    },
     spaceId,
     busy,
     error,
@@ -191,10 +209,7 @@ export function useQuickShare(token: string, beforeShare?: () => Promise<void>) 
     copy,
   };
 }
-export type QuickShareModel = ReturnType<typeof useQuickShare> & {
-  includeSource: boolean;
-  setIncludeSource: (value: boolean) => void;
-};
+export type QuickShareModel = ReturnType<typeof useQuickShare>;
 
 function completionNotice(job: LocalShareJob) {
   if (job.state !== "done") return "";

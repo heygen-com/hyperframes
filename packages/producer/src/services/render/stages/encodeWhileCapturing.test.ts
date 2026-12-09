@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { getPriority, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { getFfmpegBinary } from "@hyperframes/engine";
@@ -83,6 +83,20 @@ function makeInput(root: string, framesDir: string, videoOnlyName: string): Enco
   };
 }
 
+/** Linux only: the pid of the ffmpeg whose command line names `outputPath`. */
+function ffmpegWriting(outputPath: string): number | undefined {
+  for (const entry of readdirSync("/proc")) {
+    if (!/^\d+$/.test(entry)) continue;
+    try {
+      const args = readFileSync(`/proc/${entry}/cmdline`, "utf8").split("\0");
+      if (args.includes(outputPath)) return Number(entry);
+    } catch {
+      // the process exited between readdir and read
+    }
+  }
+  return undefined;
+}
+
 async function until(condition: () => boolean) {
   const deadline = Date.now() + 20_000;
   while (!condition()) {
@@ -148,6 +162,25 @@ describe("encodeWhileCapturing", () => {
     await runEncodeStage(makeInput(root, framesDir, "after.mp4"));
     expect(sha(join(root, "overlap.mp4"))).toBe(sha(join(root, "after.mp4")));
   });
+
+  // Relative to this process, the capture's stand-in: a runner already below normal still checks the step.
+  it.runIf(process.platform === "linux" && getPriority() < 19)(
+    "runs its encoder below the capture's priority",
+    async () => {
+      const capture = getPriority();
+      const { root, framesDir, landed } = captureToWorkerDirs();
+      const input = makeInput(root, framesDir, "overlap.mp4");
+      const overlap = encodeWhileCapturing(input, FRAMES);
+      overlap.onFrameLanded(landed[0]!);
+      await until(() => overlap.framesFed === 1);
+      // A frame can sit in the pipe before the forked child has started ffmpeg, so wait until it shows.
+      let pid: number | undefined;
+      await until(() => (pid = ffmpegWriting(input.videoOnlyPath)) !== undefined);
+      const priority = getPriority(pid!);
+      await overlap.abort();
+      expect(priority).toBeGreaterThan(capture);
+    },
+  );
 
   it("abort stops an encoder still waiting on frames", async () => {
     const { root, framesDir, landed } = captureToWorkerDirs();

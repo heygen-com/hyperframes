@@ -85,7 +85,7 @@ describe("deploySite", () => {
     expect(handle.projectGcsUri).toBe("gs://b/sites/my-git-sha/project.tar.gz");
   });
 
-  it("packs a symlinked project and its symlinked files as content", async () => {
+  it("packs a symlinked project, and its files linked in from outside only when included", async () => {
     const gcs = new FakeGcs();
     const scratch = mkdtempSync(join(tmpdir(), "hf-site-scratch-"));
     tmpDirs.push(scratch);
@@ -93,15 +93,60 @@ describe("deploySite", () => {
     writeFileSync(join(scratch, "logo.txt"), "logo");
     symlinkSync(join(scratch, "logo.txt"), join(real, "logo.txt"));
     symlinkSync(real, join(scratch, "fx"));
-    const handle = await deploySite({
-      projectDir: join(scratch, "fx"),
-      bucketName: "b",
-      storage: asStorage(gcs),
+    async function packed(includeOutsideFiles: boolean): Promise<string[]> {
+      const handle = await deploySite({
+        projectDir: join(scratch, "fx"),
+        bucketName: "b",
+        includeOutsideFiles,
+        storage: asStorage(gcs),
+      });
+      const file = join(scratch, "uploaded.tar.gz");
+      writeFileSync(file, gcs.objects.get(handle.projectGcsUri) ?? "");
+      const entries: string[] = [];
+      await tar.list({ file, onReadEntry: (entry) => entries.push(`${entry.type} ${entry.path}`) });
+      return entries;
+    }
+    expect(await packed(false)).toEqual(["File index.html"]);
+    expect(await packed(true)).toEqual(["File index.html", "File logo.txt"]);
+  });
+
+  describe("with bucketProjectId", () => {
+    const site = (gcs: FakeGcs, bucketName = "b") =>
+      deploySite({
+        projectDir: mkProject("<html>owned</html>"),
+        bucketName,
+        bucketProjectId: "mine",
+        storage: asStorage(gcs),
+      });
+    const touched = (gcs: FakeGcs) => gcs.ops.filter((o) => o.kind !== "listBuckets");
+
+    it("uploads when the bucket is in that project", async () => {
+      const gcs = new FakeGcs();
+      gcs.bucketsByProject.set("mine", ["b-other", "b"]);
+      expect((await site(gcs)).uploaded).toBe(true);
     });
-    const file = join(scratch, "uploaded.tar.gz");
-    writeFileSync(file, gcs.objects.get(handle.projectGcsUri) ?? "");
-    const entries: string[] = [];
-    await tar.list({ file, onReadEntry: (entry) => entries.push(`${entry.type} ${entry.path}`) });
-    expect(entries).toEqual(["File index.html", "File logo.txt"]);
+
+    it("refuses before any read or upload when the bucket is not in that project", async () => {
+      const gcs = new FakeGcs();
+      gcs.bucketsByProject.set("mine", ["b-other"]);
+      gcs.bucketsByProject.set("theirs", ["b"]);
+      await expect(site(gcs)).rejects.toThrow('bucket "b" is not in project "mine"');
+      expect(touched(gcs)).toEqual([]);
+    });
+
+    it("refuses when a bucket of that project only starts with the name", async () => {
+      const gcs = new FakeGcs();
+      gcs.bucketsByProject.set("mine", ["b-other"]);
+      await expect(site(gcs, "b-")).rejects.toThrow("is not in project");
+      expect(touched(gcs)).toEqual([]);
+    });
+
+    it("refuses when the project's buckets cannot be listed", async () => {
+      const gcs = new FakeGcs();
+      gcs.bucketsByProject.set("mine", ["b"]);
+      gcs.listBucketsError = new Error("403 storage.buckets.list denied");
+      await expect(site(gcs)).rejects.toThrow(/could not list the buckets of project "mine".*403/);
+      expect(touched(gcs)).toEqual([]);
+    });
   });
 });

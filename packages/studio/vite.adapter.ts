@@ -14,7 +14,7 @@ import type { ViteDevServer } from "vite";
 import {
   type ResolvedProject,
   type RenderJobState,
-  type StudioApiAdapter,
+  type PreviewApiAdapter,
   type BackgroundRemovalRender,
   createBackgroundRemovalJob,
   createProjectSignature,
@@ -120,7 +120,7 @@ export function createViteAdapter(
     openHistory?: typeof openProjectHistory;
     onResolveProject?: (project: ResolvedProject) => void;
   } = {},
-): StudioApiAdapter {
+) {
   const histories = historyCache((projectDir) =>
     openHistory({ projectDir, historyRoot }).catch((error: unknown) => {
       console.warn(`[studio] Project history is off for ${basename(projectDir)}: ${String(error)}`);
@@ -133,24 +133,7 @@ export function createViteAdapter(
   // Commits any open edit when the dev server stops, so it keeps its label.
   server.httpServer?.on("close", () => void histories.closeAll());
   let _bundler: ((dir: string, options?: BundleOptions) => Promise<string>) | null = null;
-  let _producerModuleLoader:
-    | (() => Promise<{
-        createRenderJob: (config: {
-          fps: 24 | 30 | 60;
-          quality: "draft" | "standard" | "high";
-          format: string;
-          renderBodyScripts?: string[];
-          outputResolution?: "landscape" | "portrait" | "landscape-4k" | "portrait-4k";
-          variables?: Record<string, unknown>;
-        }) => unknown;
-        executeRenderJob: (
-          job: unknown,
-          projectDir: string,
-          outputPath: string,
-          onProgress?: (job: { progress: number; currentStage?: string }) => void,
-        ) => Promise<void>;
-      }>)
-    | null = null;
+  let _producerModuleLoader: (() => Promise<typeof import("@hyperframes/producer")>) | null = null;
 
   const getBundler = async () => {
     if (!_bundler) {
@@ -163,6 +146,19 @@ export function createViteAdapter(
       }
     }
     return _bundler;
+  };
+
+  // The CLI's received-project rule, loaded from source: this adapter only runs in a source checkout.
+  const outsideAssetsAllowed = async (projectDir: string, entryFile: string | undefined) => {
+    const mod = await server.ssrLoadModule(
+      resolve(__dirname, "../cli/src/utils/receivedRender.ts"),
+    );
+    const decide: unknown = mod.outsideAssetsAllowed;
+    if (typeof decide !== "function")
+      throw new Error("receivedRender.ts has no outsideAssetsAllowed");
+    return (
+      decide(projectDir, entryFile, (line: string) => console.warn(`[studio] ${line}`)) === true
+    );
   };
 
   const getProducerModule = async () => {
@@ -349,6 +345,10 @@ export function createViteAdapter(
             if (systemChrome) process.env.PRODUCER_HEADLESS_SHELL_PATH = systemChrome;
           }
           const { createRenderJob, executeRenderJob } = await getProducerModule();
+          const allowOutsideProjectAssets = await outsideAssetsAllowed(
+            opts.project.dir,
+            opts.composition,
+          );
           const renderBodyScripts = createStudioDevRenderBodyScripts(opts.project.dir);
           const job = createRenderJob({
             fps: opts.fps,
@@ -359,9 +359,11 @@ export function createViteAdapter(
             outputResolution: opts.outputResolution,
             ...(opts.composition ? { entryFile: opts.composition } : {}),
             ...(opts.variables ? { variables: opts.variables } : {}),
+            ...(opts.range ? { range: opts.range } : {}),
             ...encoderJobOptions(opts),
             ...(opts.useGpu ? { useGpu: true } : {}),
             ...(opts.pageMotionBlur ? { pageMotionBlur: opts.pageMotionBlur } : {}),
+            allowOutsideProjectAssets,
           });
           const onProgress = (j: { progress: number; currentStage?: string }) => {
             state.progress = j.progress;
@@ -460,5 +462,5 @@ export function createViteAdapter(
       }
       return items;
     },
-  };
+  } satisfies PreviewApiAdapter;
 }

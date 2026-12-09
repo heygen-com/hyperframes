@@ -112,6 +112,7 @@ export type CapturePlanFailure =
       diskFallbackAvailable?: boolean;
     }>
   | Readonly<{ kind: "draw_element_capture" }>
+  | Readonly<{ kind: "mixed_capture_modes" }>
   | Readonly<{ kind: "capture_failure"; memoryExhaustion: boolean }>;
 
 /**
@@ -229,7 +230,9 @@ function replanSegmentedAfterFailure(
   failure: CapturePlanFailure,
 ): CapturePlan {
   const keepSegmenting =
-    failure.kind === "draw_element_verification" || failure.kind === "draw_element_capture";
+    failure.kind === "draw_element_verification" ||
+    failure.kind === "draw_element_capture" ||
+    failure.kind === "mixed_capture_modes";
   return createCapturePlan({
     ...plan,
     forceScreenshot: plan.forceScreenshot || keepSegmenting || failure.kind === "capture_failure",
@@ -239,6 +242,11 @@ function replanSegmentedAfterFailure(
     forceParallelStream: false,
     routing: revertedRouting(plan.routing),
   });
+}
+
+/** The plan a segmented render's screenshot retry runs, and a resume of that retry's segments. */
+export function segmentedScreenshotRetryPlan(plan: SdrSegmentedCapturePlan): CapturePlan {
+  return replanSegmentedAfterFailure(plan, { kind: "draw_element_capture" });
 }
 
 export function replanAfterFailure(plan: CapturePlan, failure: CapturePlanFailure): CapturePlan {

@@ -11,6 +11,7 @@ import { processCompositionAudio } from "./audioMixer.js";
 
 vi.mock("node:os", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:os")>()),
+  availableParallelism: () => 8,
   cpus: () =>
     Array.from({ length: 8 }, () => ({}) as ReturnType<typeof import("node:os").cpus>[number]),
 }));
@@ -34,20 +35,13 @@ async function streamBody(
   res.end();
 }
 
-// A range server like S3's (ffmpeg asks for `bytes=<start>-`). With `cut`, the first read starting
-// at `cut.from` or later (past the probes' header reads) stops at `cut.at`, and every later request
-// is refused, as for a link that just expired. With `served`, each answer is capped at SERVED_RANGE_BYTES:
-// an open-ended answer is written into the kernel's socket buffers long before the client closes it, so
-// the count would measure buffering, which varies with load, not what the client read.
+// A range server like S3's. With `cut`, the link dies at `cut.at`: every answer starting before it stops
+// there and drops the connection. With `served`, each answer is capped at SERVED_RANGE_BYTES, since an
+// open-ended answer fills the socket buffers before the client closes it and the count would measure
+// buffering, which varies with load, not what the client read.
 const SERVED_RANGE_BYTES = 1_048_576;
-function serve(
-  body: Buffer,
-  cut?: { from: number; at: number },
-  served?: { bytes: number },
-): Promise<Server> {
-  let refusing = false;
+function serve(body: Buffer, cut?: { at: number }, served?: { bytes: number }): Promise<Server> {
   const server = createServer(async (req, res) => {
-    if (refusing) return void res.writeHead(403).end("Request has expired");
     const start = Number(/bytes=(\d+)-/.exec(req.headers.range ?? "")?.[1] ?? 0);
     const end = served ? Math.min(body.length, start + SERVED_RANGE_BYTES) : body.length;
     res.writeHead(206, {
@@ -56,9 +50,7 @@ function serve(
       "Content-Range": `bytes ${start}-${end - 1}/${body.length}`,
       "Content-Type": "audio/wav",
     });
-    const cutHere = cut !== undefined && start >= cut.from && start < cut.at;
-    if (!cutHere) return streamBody(res, body, start, end, served);
-    refusing = true;
+    if (cut === undefined || start >= cut.at) return streamBody(res, body, start, end, served);
     res.write(body.subarray(start, cut.at), () => res.destroy());
   });
   return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server)));
@@ -148,7 +140,8 @@ describe.skipIf(!HAS_FFMPEG)("audio cut from a cloud-held file's URL", { timeout
 
   it("fails the track when the read is cut mid-span, instead of padding it with silence", async () => {
     // The clip reads source seconds 2 to 12; the link fails at second 6.
-    server = await serve(makeVoice(), { from: BYTES_PER_SECOND, at: 6 * BYTES_PER_SECOND });
+    const cut = { at: 6 * BYTES_PER_SECOND };
+    server = await serve(makeVoice(), cut);
 
     const result = await mixFromUrl();
 
@@ -162,7 +155,36 @@ describe.skipIf(!HAS_FFMPEG)("audio cut from a cloud-held file's URL", { timeout
         retryable: true,
       }),
     ]);
+    expect(result.failures?.[0]?.detail).toContain(`Stream ends prematurely at ${cut.at}`);
   });
+
+  it.each([
+    { answer: "503", lengthKnown: true },
+    { answer: "503", lengthKnown: false },
+    { answer: "a dropped connection", lengthKnown: true },
+    { answer: "a dropped connection", lengthKnown: false },
+  ])(
+    "keeps a track retryable when its URL answers $answer (length known: $lengthKnown)",
+    async ({ answer, lengthKnown }) => {
+      server = createServer((_req, res) => {
+        if (answer === "503") res.writeHead(503).end();
+        else res.destroy();
+      });
+      await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
+
+      const result = await mixFromUrl({
+        name: "voice.wav",
+        type: "audio",
+        mediaStart: 2,
+        end: lengthKnown ? 10 : 0,
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.failures?.length).toBeGreaterThan(0);
+      for (const failure of result.failures ?? [])
+        expect(failure.retryable, failure.reason).toBe(true);
+    },
+  );
 
   it("mixes a video whose audio track ends before its picture", async () => {
     const video = makeMedia("take.mp4", [
@@ -241,6 +263,60 @@ describe.skipIf(!HAS_FFMPEG)("audio cut from a cloud-held file's URL", { timeout
     } finally {
       await new Promise((resolve) => sidecarServer.close(resolve));
     }
+  });
+
+  // A clip with no length makes the mixer probe its source first.
+  const probeFirst = (src: string, urls = new Map<string, string>()) =>
+    processCompositionAudio(
+      [{ id: "clip", src, start: 0, end: 0, mediaStart: 0, layer: 0, volume: 1, type: "audio" }],
+      join(dir, "project"),
+      join(dir, "work"),
+      join(dir, "out.m4a"),
+      10,
+      abort.signal,
+      { urlByAbsentLocalPath: urls },
+    );
+
+  it("retries a cloud-held file whose index could not be read, instead of calling it bad media", async () => {
+    // No faststart: the index sits at the end, and every read reaching it gets a 503.
+    const voice = makeMedia("voice.m4a", [
+      ...["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=20"],
+      ...["-c:a", "aac", "-f", "mp4"],
+    ]);
+    const indexAt = voice.lastIndexOf("moov") - 4;
+    expect(indexAt).toBeGreaterThan(voice.length / 2);
+    server = createServer((req, res) => {
+      const start = Number(/bytes=(\d+)-/.exec(req.headers.range ?? "")?.[1] ?? 0);
+      if (start >= indexAt) return void res.writeHead(503).end();
+      res.writeHead(206, {
+        "Accept-Ranges": "bytes",
+        "Content-Length": voice.length - start,
+        "Content-Range": `bytes ${start}-${voice.length - 1}/${voice.length}`,
+      });
+      void streamBody(res, voice, start, voice.length);
+    });
+    await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+
+    const result = await probeFirst(
+      "takes/voice.m4a",
+      new Map([[join(dir, "project", "takes", "voice.m4a"), `http://127.0.0.1:${port}/voice.m4a`]]),
+    );
+
+    expect(result.failures).toEqual([
+      expect.objectContaining({ stage: "probe", reason: "download_failed", retryable: true }),
+    ]);
+  });
+
+  it("keeps a corrupt local file final", async () => {
+    mkdirSync(join(dir, "project"), { recursive: true });
+    writeFileSync(join(dir, "project", "broken.mp4"), Buffer.alloc(64 * 1024, 7));
+
+    const result = await probeFirst("broken.mp4");
+
+    expect(result.failures).toEqual([
+      expect.objectContaining({ stage: "probe", reason: "invalid_media", retryable: false }),
+    ]);
   });
 
   it("reads many clips of one URL at once, since the wait is on the network and not the CPU", async () => {

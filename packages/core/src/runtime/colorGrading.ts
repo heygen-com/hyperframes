@@ -1,5 +1,12 @@
 import { wallClearTimeout, wallSetTimeout } from "./wallClock";
+import { registerSeekCompletion } from "./adapters/seek-dispatch";
 import { PREVIEW_SEEK_HOLD_ATTR } from "../studioPreviewMark";
+import type {
+  RuntimeColorGradingApi,
+  RuntimeColorGradingPreviewBatch,
+  RuntimeColorGradingPreviewCandidate,
+  RuntimeColorGradingStatus,
+} from "./colorGradingApi";
 import {
   HF_COLOR_GRADING_ADJUST_KEYS,
   HF_COLOR_GRADING_ANIMATABLE_PROPERTIES,
@@ -45,7 +52,7 @@ import {
 } from "../colorLuts";
 import { copyMediaVisualStyles } from "../inline-scripts/parityContract";
 import { readVariablesForElement } from "./variableScope";
-import { mediaElementTime } from "./mediaClock";
+import { isWebKit, mediaElementTime } from "./mediaClock";
 import { swallow } from "./diagnostics";
 import { createRecordFilter } from "./mutationRecords";
 import { findInjectedRenderFrame } from "./renderFrameSibling";
@@ -232,12 +239,11 @@ interface ColorGradingEntry extends ColorGradingRenderer {
   touchedParent: HTMLElement | null;
   parentInlinePosition: string | null;
   sourceHidden: boolean;
-  borderlessFrame: HTMLElement | null;
-  sourceInlineOpacity: string | null;
-  sourceInlineOpacityPriority: string;
+  hiddenFrame: HTMLElement | null;
   sourceOpacityForCanvas: string;
   sourceVisibleForCanvas: boolean;
   hasDrawn: boolean;
+  seeksAwaitingDraw: Array<() => void>;
   contextLost: boolean;
   grainSeed: number;
   destroyed: boolean;
@@ -246,53 +252,6 @@ interface ColorGradingEntry extends ColorGradingRenderer {
 interface ColorGradingPreviewRenderer extends ColorGradingRenderer {
   lut: RuntimeLutTexture | null;
 }
-
-export interface RuntimeColorGradingPreviewCandidate {
-  id: string;
-  grading: unknown;
-}
-
-export interface RuntimeColorGradingPreviewBatch {
-  width: number;
-  height: number;
-  images: Array<{ id: string; dataUrl: string | null; error?: string }>;
-}
-
-export interface RuntimeColorGradingApi {
-  refresh: () => number;
-  redraw: () => number;
-  redrawAnimated: () => number;
-  waitForActiveLuts: () => Promise<number>;
-  setGrading: (
-    target: HfColorGradingTarget | string | null | undefined,
-    rawGrading: unknown,
-  ) => boolean;
-  setCompare: (
-    target: HfColorGradingTarget | string | null | undefined,
-    rawCompare: unknown,
-  ) => boolean;
-  setSourceVisibility: (target: Element, visible: boolean) => boolean;
-  isGraded: (target: Element) => boolean;
-  getStatus: (
-    target: HfColorGradingTarget | string | null | undefined,
-  ) => RuntimeColorGradingStatus;
-  renderPreviews: (
-    target: HfColorGradingTarget | string | null | undefined,
-    candidates: readonly RuntimeColorGradingPreviewCandidate[],
-    options?: { maxDimension?: number; useMediaTime?: boolean },
-  ) => Promise<RuntimeColorGradingPreviewBatch | null>;
-  startPreviewPlayback: (
-    target: HfColorGradingTarget | string | null | undefined,
-  ) => (() => void) | null;
-  destroy: () => void;
-}
-
-export type RuntimeColorGradingStatus =
-  | { state: "missing"; message: string }
-  | { state: "inactive"; message: string }
-  | { state: "pending"; message: string }
-  | { state: "active"; message: string }
-  | { state: "unavailable"; message: string };
 
 type WindowWithColorGrading = Window & {
   __player?: {
@@ -2213,36 +2172,51 @@ function adoptContext(
   else drawEntry(entry);
 }
 
-function hideFrameBorder(entry: ColorGradingEntry, frame: HTMLElement): void {
-  if (entry.borderlessFrame !== frame) restoreFrameBorder(entry);
-  entry.borderlessFrame = frame;
-  frame.style.borderStyle = "none";
+const HIDE_STYLE_ATTR = "data-hf-color-grading-hide";
+
+// A hidden source keeps its own opacity, which the canvas copies, and its hit area, so a click still picks it.
+function hideFromView(element: HTMLElement): void {
+  const doc = element.ownerDocument;
+  if (!doc.querySelector(`style[${HIDE_STYLE_ATTR}]`)) {
+    const style = doc.createElement("style");
+    style.setAttribute(HIDE_STYLE_ATTR, "");
+    style.textContent = `[${COLOR_GRADING_SOURCE_HIDDEN_ATTR}] { filter: opacity(0) !important; }`;
+    (doc.head ?? doc.documentElement).appendChild(style);
+  }
+  element.setAttribute(COLOR_GRADING_SOURCE_HIDDEN_ATTR, "true");
 }
 
-function restoreFrameBorder(entry: ColorGradingEntry): void {
-  const frame = entry.borderlessFrame;
-  if (!frame) return;
-  entry.borderlessFrame = null;
-  frame.style.borderStyle = window.getComputedStyle(entry.element).borderStyle;
+/** The filter the page gives `element`, read with grading's hide lifted for that one synchronous read. */
+function ownFilter(element: HTMLElement): string {
+  const sheet = element.ownerDocument.querySelector<HTMLStyleElement>(
+    `style[${HIDE_STYLE_ATTR}]`,
+  )?.sheet;
+  if (!sheet || !element.hasAttribute(COLOR_GRADING_SOURCE_HIDDEN_ATTR)) {
+    return window.getComputedStyle(element).filter;
+  }
+  sheet.disabled = true;
+  try {
+    return window.getComputedStyle(element).filter;
+  } finally {
+    sheet.disabled = false;
+  }
+}
+
+function hideFrame(entry: ColorGradingEntry, frame: HTMLElement): void {
+  if (entry.hiddenFrame !== frame) restoreFrame(entry);
+  entry.hiddenFrame = frame;
+  hideFromView(frame);
+}
+
+function restoreFrame(entry: ColorGradingEntry): void {
+  entry.hiddenFrame?.removeAttribute(COLOR_GRADING_SOURCE_HIDDEN_ATTR);
+  entry.hiddenFrame = null;
 }
 
 function restoreSourceElement(entry: ColorGradingEntry): void {
-  restoreFrameBorder(entry);
+  restoreFrame(entry);
   if (!entry.sourceHidden) return;
   entry.element.removeAttribute(COLOR_GRADING_SOURCE_HIDDEN_ATTR);
-  const opacity = entry.element.style.getPropertyValue("opacity");
-  const priority = entry.element.style.getPropertyPriority("opacity");
-  if (opacity === "0" && priority === "important") {
-    if (entry.sourceInlineOpacity === null) {
-      entry.element.style.removeProperty("opacity");
-    } else {
-      entry.element.style.setProperty(
-        "opacity",
-        entry.sourceInlineOpacity,
-        entry.sourceInlineOpacityPriority,
-      );
-    }
-  }
   entry.sourceHidden = false;
 }
 
@@ -2934,6 +2908,7 @@ function updateCanvasLayout(
 
   const computed = window.getComputedStyle(styleSource);
   copyMediaVisualStyles(canvas.style, computed);
+  canvas.style.filter = ownFilter(element);
   canvas.style.borderStyle = "none";
   canvas.style.pointerEvents = "none";
   canvas.style.position = "absolute";
@@ -3244,24 +3219,7 @@ function applyUniforms(
 }
 
 function hideSourceElement(entry: ColorGradingEntry): void {
-  if (!entry.sourceHidden) {
-    // Prefer the parse-time authored capture: by the time the first hide runs,
-    // the inline opacity is usually an animation-engine transient (a from()
-    // tween's 0 at playhead 0), and restoring THAT when grading is removed
-    // would leave the element invisible. Fall back to the live inline value
-    // for documents loaded without the capture installed.
-    // `null` = never captured; "" = captured, authored none (store as null).
-    const authored = entry.element.getAttribute(COLOR_GRADING_AUTHORED_OPACITY_ATTR);
-    if (authored !== null) {
-      entry.sourceInlineOpacity = authored === "" ? null : authored;
-      entry.sourceInlineOpacityPriority = "";
-    } else {
-      entry.sourceInlineOpacity = entry.element.style.getPropertyValue("opacity") || null;
-      entry.sourceInlineOpacityPriority = entry.element.style.getPropertyPriority("opacity");
-    }
-  }
-  entry.element.setAttribute(COLOR_GRADING_SOURCE_HIDDEN_ATTR, "true");
-  entry.element.style.setProperty("opacity", "0", "important");
+  hideFromView(entry.element);
   entry.sourceHidden = true;
 }
 
@@ -3434,50 +3392,18 @@ function drawableFrame(entry: ColorGradingEntry): DrawableFrame | null {
   return size ? { source, pixels, size } : null;
 }
 
-function restoreAuthoredOpacity(entry: ColorGradingEntry): void {
-  if (entry.sourceInlineOpacity === null) {
-    entry.element.style.removeProperty("opacity");
-    return;
-  }
-  entry.element.style.setProperty(
-    "opacity",
-    entry.sourceInlineOpacity,
-    entry.sourceInlineOpacityPriority || "",
-  );
-}
-
-function isHiddenByColorGrading(entry: ColorGradingEntry): boolean {
-  const { style } = entry.element;
-  return (
-    entry.sourceHidden &&
-    style.getPropertyValue("opacity") === "0" &&
-    style.getPropertyPriority("opacity") === "important"
-  );
-}
-
 function syncSourceAppearance(
   entry: ColorGradingEntry,
   source: TexImageSource,
   injectedFrameSource: boolean,
 ): void {
-  const hiddenByColorGrading = isHiddenByColorGrading(entry);
   const sourceVisibility = entry.element.style.getPropertyValue("visibility");
-  // When color grading hid the source (opacity:0 !important), temporarily
-  // restore the authored inline opacity so getComputedStyle reflects the CSS
-  // animation's current value instead of our own hide. Without this, a CSS
-  // entrance animation (opacity: 0→1) freezes at its first-frame value for
-  // the entire render because the !important blocks all animation effects on
-  // the property (#3329). The restore–read–rehide is synchronous, so no
-  // repaint occurs between the style writes.
-  const restoresOpacity = hiddenByColorGrading && !injectedFrameSource;
-  if (restoresOpacity) restoreAuthoredOpacity(entry);
   const computed = window.getComputedStyle(
     injectedFrameSource ? (source as HTMLImageElement) : entry.element,
   );
   // Grading never writes `visibility`, so the source's computed visibility
   // always tracks the clip window and has to be re-read every frame.
   entry.sourceOpacityForCanvas = computed.opacity || "1";
-  if (restoresOpacity) entry.element.style.setProperty("opacity", "0", "important");
   entry.sourceVisibleForCanvas =
     (injectedFrameSource || sourceVisibility !== "hidden") && computed.visibility !== "hidden";
 }
@@ -3560,6 +3486,12 @@ function placeCanvas(
   return { layout, uv };
 }
 
+function markDrawn(entry: ColorGradingEntry): void {
+  entry.hasDrawn = true;
+  entry.drawError = null;
+  releaseSeeks(entry);
+}
+
 function drawEntry(entry: ColorGradingEntry): boolean {
   if (entry.destroyed || entry.contextLost) return false;
   const frame = drawableFrame(entry);
@@ -3568,21 +3500,31 @@ function drawEntry(entry: ColorGradingEntry): boolean {
   const injectedFrameSource = isRenderFrameImage(source);
   if (injectedFrameSource) keepCanvasAboveSource(entry, source);
   syncSourceAppearance(entry, source, injectedFrameSource);
+  if (!entry.sourceVisibleForCanvas) {
+    entry.canvas.style.visibility = "hidden";
+    releaseSeeks(entry);
+    return false;
+  }
   const placed = placeCanvas(entry, source, sourceSize);
   if (!placed) return false;
   const { layout, uv } = placed;
   try {
     renderGradedFrame(entry, pixels, layout, uv);
     hideSourceElement(entry);
-    if (injectedFrameSource) hideFrameBorder(entry, source);
-    entry.hasDrawn = true;
-    entry.drawError = null;
+    if (injectedFrameSource) hideFrame(entry, source);
+    markDrawn(entry);
     return true;
   } catch (err) {
-    entry.drawError = err instanceof Error ? err.message : "Shader draw failed";
-    swallow("runtime.colorGrading.drawEntry", err);
+    failDraw(entry, err);
     return false;
   }
+}
+
+function failDraw(entry: ColorGradingEntry, err: unknown): void {
+  entry.drawError = err instanceof Error ? err.message : "Shader draw failed";
+  entry.canvas.style.display = "none";
+  restoreSourceElement(entry);
+  swallow("runtime.colorGrading.drawEntry", err);
 }
 
 function previewDimensions(
@@ -3817,6 +3759,8 @@ function installEntryListeners(entry: ColorGradingEntry): void {
   addListener(entry, entry.element, "loadedmetadata", redraw);
   addListener(entry, entry.element, "loadeddata", redrawOnPresentedFrame);
   addListener(entry, entry.element, "seeked", redrawOnPresentedFrame);
+  addListener(entry, entry.element, "error", () => releaseSeeks(entry));
+  addListener(entry, entry.element, "emptied", () => releaseSeeks(entry));
   addListener(entry, entry.element, "timeupdate", redraw);
   addListener(entry, window, "resize", redraw);
   if (isVideoElement(entry.element)) {
@@ -3855,9 +3799,32 @@ function installEntryListeners(entry: ColorGradingEntry): void {
   }
 }
 
+const SEEK_DRAW_LIMIT_MS = 2_000;
+
+function nextDraw(entry: ColorGradingEntry): Promise<void> {
+  return new Promise((resolve) => {
+    const release = () => {
+      wallClearTimeout(timer);
+      const at = entry.seeksAwaitingDraw.indexOf(release);
+      if (at >= 0) entry.seeksAwaitingDraw.splice(at, 1);
+      resolve();
+    };
+    const timer = wallSetTimeout(release, SEEK_DRAW_LIMIT_MS);
+    entry.seeksAwaitingDraw.push(release);
+  });
+}
+
+const releaseSeeks = (entry: ColorGradingEntry) => {
+  for (const release of entry.seeksAwaitingDraw.splice(0)) release();
+};
+
+const canDraw = (video: HTMLVideoElement) =>
+  !video.error && video.readyState >= HTMLMediaElement.HAVE_METADATA && video.videoWidth > 0;
+
 function detachEntry(entry: ColorGradingEntry): ColorGradingRenderer | null {
   if (entry.destroyed) return null;
   entry.destroyed = true;
+  releaseSeeks(entry);
   cancelScheduledFrame(entry);
   entry.resizeObserver?.disconnect();
   for (const cleanup of entry.cleanup) cleanup();
@@ -3977,7 +3944,35 @@ export function createColorGradingRuntime(pausedMediaLease?: {
     refresh();
   };
 
+  const ownContextRenderer = (element: ColorGradingMediaElement): ColorGradingRenderer | null => {
+    const canvas = document.createElement("canvas");
+    const gl = canvas.getContext("webgl", { alpha: true, premultipliedAlpha: false });
+    const program = gl && createProgramResources(gl);
+    if (!gl || !program) {
+      gl?.getExtension("WEBGL_lose_context")?.loseContext();
+      return null;
+    }
+    canvas.addEventListener("webglcontextlost", () => {
+      const idle = idleRenderers.findIndex((renderer) => renderer.canvas === canvas);
+      if (idle >= 0) idleRenderers.splice(idle, 1);
+      const entry = trackedEntries().find((tracked) => tracked.canvas === canvas);
+      if (!entry) return;
+      entry.contextLost = true;
+      removeElement(entry.element);
+    });
+    return {
+      canvas: attachCanvas(canvas, element),
+      glCanvas: canvas,
+      gl,
+      program,
+      effectTargets: null,
+      kuwaharaTargets: null,
+      effectError: null,
+    };
+  };
+
   const newRenderer = (element: ColorGradingMediaElement): ColorGradingRenderer | null => {
+    if (isWebKit()) return ownContextRenderer(element);
     const context = sharedContext();
     const program = context && createProgramResources(context.gl);
     if (!context || !program) return null;
@@ -4034,12 +4029,11 @@ export function createColorGradingRuntime(pausedMediaLease?: {
       touchedParent: null,
       parentInlinePosition: null,
       sourceHidden: false,
-      borderlessFrame: null,
-      sourceInlineOpacity: null,
-      sourceInlineOpacityPriority: "",
+      hiddenFrame: null,
       sourceOpacityForCanvas: window.getComputedStyle(element).opacity || "1",
       sourceVisibleForCanvas: window.getComputedStyle(element).visibility !== "hidden",
       hasDrawn: false,
+      seeksAwaitingDraw: [],
       contextLost: false,
       grainSeed: seedForElement(element),
       destroyed: false,
@@ -4083,7 +4077,7 @@ export function createColorGradingRuntime(pausedMediaLease?: {
     const renderer = detachEntry(entry);
     if (renderer) {
       if (entry.contextLost || idleRenderers.length >= MAX_IDLE_COLOR_GRADING_RENDERERS) {
-        destroyProgramResources(renderer);
+        destroyProgramResources(renderer, renderer.glCanvas === renderer.canvas);
       } else {
         idleRenderers.push(renderer);
       }
@@ -4146,6 +4140,13 @@ export function createColorGradingRuntime(pausedMediaLease?: {
       if (drawEntry(entry)) drawn += 1;
     }
     return drawn;
+  };
+
+  const holdSeekUntilDrawn = (): void => {
+    const videos = trackedEntries().filter(
+      (entry) => isVideoElement(entry.element) && canDraw(entry.element),
+    );
+    if (videos.length) registerSeekCompletion(Promise.all(videos.map(nextDraw)), "video-frame");
   };
 
   const waitForActiveLuts = async (): Promise<number> => {
@@ -4308,7 +4309,8 @@ export function createColorGradingRuntime(pausedMediaLease?: {
     observer = null;
     for (const element of trackedElements) removeElement(element);
     hiddenAtRefresh.clear();
-    for (const renderer of idleRenderers) destroyProgramResources(renderer);
+    for (const renderer of idleRenderers)
+      destroyProgramResources(renderer, renderer.glCanvas === renderer.canvas);
     idleRenderers.length = 0;
     shared?.gl.getExtension("WEBGL_lose_context")?.loseContext();
     shared = null;
@@ -4339,6 +4341,7 @@ export function createColorGradingRuntime(pausedMediaLease?: {
     refresh,
     redraw,
     redrawAnimated,
+    holdSeekUntilDrawn,
     waitForActiveLuts,
     setGrading,
     setCompare,

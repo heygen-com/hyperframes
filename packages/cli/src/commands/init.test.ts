@@ -32,9 +32,9 @@ const tailwindScript =
 // (package.json scripts), so assuming it's on PATH is safe.
 function runInit(
   args: string[],
-  opts: { skillsEnvOptOut?: boolean } = {},
+  opts: { skillsEnvOptOut?: boolean; env?: Record<string, string> } = {},
 ): { status: number; stdout: string; stderr: string } {
-  const env = { ...process.env, HYPERFRAMES_SKIP_SKILLS: "1" } as Record<
+  const env = { ...process.env, HYPERFRAMES_SKIP_SKILLS: "1", ...opts.env } as Record<
     string,
     string | undefined
   >;
@@ -60,9 +60,9 @@ function expectScaffoldedScripts(target: string): void {
     dev: "npx --yes hyperframes preview",
     check: "npx --yes hyperframes check",
     render: "npx --yes hyperframes render",
-    publish: "npx --yes hyperframes publish",
+    share: "npx --yes hyperframes share",
   });
-  expect(Object.keys(pkg.scripts ?? {}).sort()).toEqual(["check", "dev", "publish", "render"]);
+  expect(Object.keys(pkg.scripts ?? {}).sort()).toEqual(["check", "dev", "render", "share"]);
 }
 
 describe("hyperframes init flag rename", () => {
@@ -90,6 +90,30 @@ describe("hyperframes init flag rename", () => {
       expect(html).toMatch(/#root\s*\{[^}]*width:\s*100%/);
       expect(html).not.toContain("window.__timelines = window.__timelines || {}");
       expectScaffoldedScripts(target);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("warns at the end of init when FFmpeg and FFprobe cannot be found", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-init-test-"));
+    try {
+      const missing = runInit([join(dir, "missing"), "--non-interactive"], {
+        env: {
+          HYPERFRAMES_FFMPEG_PATH: join(dir, "no-ffmpeg"),
+          HYPERFRAMES_FFPROBE_PATH: join(dir, "no-ffprobe"),
+        },
+      });
+      expect(missing.status).toBe(0);
+      expect(missing.stdout).toContain("FFmpeg and FFprobe not found");
+      expect(missing.stdout).toContain("render needs both");
+
+      // Overrides only have to exist to count as found, so the test does not depend on a real install.
+      const found = runInit([join(dir, "found"), "--non-interactive"], {
+        env: { HYPERFRAMES_FFMPEG_PATH: cliEntry, HYPERFRAMES_FFPROBE_PATH: cliEntry },
+      });
+      expect(found.status).toBe(0);
+      expect(found.stdout).not.toContain("not found");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -383,6 +407,7 @@ describe("hyperframes init flag rename", () => {
     try {
       const res = runInit([target, "--non-interactive", "--skip-transcribe", "--audio", audio]);
       expect(res.status).toBe(0);
+      expect(res.stdout.startsWith("Audio: track.wav\nCreated ")).toBe(true);
       const html = readFileSync(join(target, "index.html"), "utf-8");
       expect(html).toMatch(/<audio\b[^>]*src="track\.wav"/);
       expect(html).not.toMatch(/<video\b/);
@@ -564,6 +589,196 @@ describe("hyperframes init flag rename", () => {
     }
   });
 
+  // fails without the fix: the next steps printed `cd` with a path that is not the folder's.
+  it.skipIf(process.platform === "win32")(
+    "prints the next steps as bare commands for a folder whose name cannot be typed back",
+    () => {
+      const dir = mkdtempSync(join(tmpdir(), "hf-init-test-"));
+      const target = join(dir, "my\nfilm");
+      try {
+        const res = runInit([target, "--example", "blank", "--non-interactive", "--skip-skills"]);
+        expect(res.status).toBe(0);
+        expect(existsSync(join(target, "index.html"))).toBe(true);
+        expect(res.stdout).toContain("Get started, from the project folder:\n");
+        for (const step of ["dev", "check", "render"])
+          expect(res.stdout).toContain(`\n     npm run ${step}\n`);
+        expect(res.stdout).not.toMatch(/\bcd |&&/);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("prints next steps a shell runs as written for a name with a space", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-init-test-"));
+    const target = join(dir, "my film");
+    try {
+      const res = runInit([target, "--example", "blank", "--non-interactive", "--skip-skills"]);
+      expect(res.status).toBe(0);
+      expect(res.stdout).toContain(`cd "${target}" && npm run dev`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // fails without the fix: the example command carried the values as shown, which is not what was typed.
+  it.each([
+    ["--template", "--example <example>"],
+    ["-V", "--video <file>"],
+  ])(
+    "%s prints an example with placeholders for values that cannot be typed back",
+    (flag, shown) => {
+      const bell = String.fromCharCode(7);
+      const res = runInit([
+        `pro${bell}j`,
+        flag,
+        `bl${bell}ank`,
+        "--non-interactive",
+        "--skip-skills",
+      ]);
+      expect(res.status).toBe(2);
+      expect(res.stderr).toContain(`npx hyperframes init <name> ${shown}`);
+      expect(res.stderr).not.toContain(bell);
+      expect(res.stderr).not.toContain("\\x07");
+    },
+  );
+
+  // One row per init failure line that names something the caller typed.
+  describe("a failure line shows the value as text", () => {
+    type Row = {
+      name: string;
+      args: string[];
+      before?: (dir: string) => void;
+      after?: (dir: string) => void;
+      shown?: string;
+      exit: number;
+      stderr?: string;
+      stdout?: string;
+      // Windows refuses control characters in folder names; root ignores folder permissions.
+      skip?: boolean;
+    };
+    const posixOnly = process.platform === "win32";
+    const rows: Row[] = [
+      {
+        name: "the renamed --template flag",
+        args: ["proj", "--template", "bl\u0007a\nnk  "],
+        shown: "--example <example>",
+        exit: 2,
+        stderr:
+          "The --template flag was renamed to --example. Example:\n  npx hyperframes init proj --example <example>\n",
+      },
+      {
+        name: "the renamed -V flag",
+        args: ["proj", "-V", "cl\u0007i\np.mp4  "],
+        shown: "--video <file>",
+        exit: 2,
+        stderr:
+          "The -V short flag no longer maps to --video. Use --video (or -v). Example:\n  npx hyperframes init proj --video <file>\n",
+      },
+      {
+        name: "a refused --resolution",
+        args: ["proj", "--resolution", "b\u0007a\nd  "],
+        shown: 'Invalid --resolution: "b\\x07a\nd  "',
+        exit: 2,
+      },
+      {
+        name: "a folder that is not empty",
+        args: ["fu\u0007l\nl  "],
+        before: (dir) => {
+          mkdirSync(join(dir, "fu\u0007l\nl  "));
+          writeFileSync(join(dir, "fu\u0007l\nl  ", "notes.txt"), "");
+        },
+        shown: "fu\\x07l\nl  ",
+        exit: 1,
+        skip: posixOnly,
+      },
+      {
+        name: "a missing --video",
+        args: ["proj", "--video", "cl\u0007i\np.mp4  "],
+        shown: "Video file not found: cl\\x07i\np.mp4  ",
+        exit: 1,
+      },
+      {
+        name: "a missing --audio",
+        args: ["proj", "--audio", "so\u0007n\ng.mp3  "],
+        shown: "Audio file not found: so\\x07n\ng.mp3  ",
+        exit: 1,
+      },
+      {
+        name: "an example that cannot be written",
+        args: ["lo\u0007cked", "--audio", "lo\u0007cked/a.wav", "--skip-transcribe"],
+        before: (dir) => {
+          mkdirSync(join(dir, "lo\u0007cked"));
+          writeFileSync(join(dir, "lo\u0007cked", "a.wav"), "");
+          chmodSync(join(dir, "lo\u0007cked"), 0o555);
+        },
+        after: (dir) => chmodSync(join(dir, "lo\u0007cked"), 0o755),
+        shown: 'Failed to scaffold example "from-file": ',
+        exit: 1,
+        skip: posixOnly || process.getuid?.() === 0,
+      },
+      {
+        name: "a finished project, whose status line still comes first",
+        args: ["done", "--audio", "a.wav", "--skip-transcribe"],
+        before: (dir) => writeFileSync(join(dir, "a.wav"), ""),
+        stdout: "Audio: a.wav\nCreated done/\n",
+        exit: 0,
+      },
+      {
+        name: "the renamed --template flag with values the shell would split",
+        args: ["my film", "--template", "two words"],
+        exit: 2,
+        stderr:
+          'The --template flag was renamed to --example. Example:\n  npx hyperframes init "my film" --example "two words"\n',
+      },
+      {
+        name: "the renamed -V flag with a value in two words",
+        args: ["proj", "-V", "two words.mp4"],
+        exit: 2,
+        stderr:
+          'The -V short flag no longer maps to --video. Use --video (or -v). Example:\n  npx hyperframes init proj --video "two words.mp4"\n',
+      },
+    ];
+
+    it.each(rows.filter((row) => !row.skip))("$name", (row) => {
+      const dir = mkdtempSync(join(tmpdir(), "hf-init-test-"));
+      row.before?.(dir);
+      try {
+        const res = spawnSync("bun", ["run", cliEntry, "init", ...row.args, "--non-interactive"], {
+          cwd: dir,
+          encoding: "utf-8",
+          timeout: 30_000,
+          env: { ...process.env, HYPERFRAMES_SKIP_SKILLS: "1" },
+        });
+        expect(res.status).toBe(row.exit);
+        if (row.stdout !== undefined) return expect(res.stdout.startsWith(row.stdout)).toBe(true);
+        expect(res.stderr).toContain(row.shown ?? "");
+        expect(res.stderr).not.toContain("\u0007");
+        if (row.stderr !== undefined) expect(res.stderr).toBe(row.stderr);
+      } finally {
+        row.after?.(dir);
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    // A failure line added with a bare console.error would skip the helper the rows above rely on.
+    it("leaves console.error in init to the lines that name nothing the caller typed", () => {
+      const bare = [...initSource.matchAll(/console\.error\(([\s\S]*?)\);\n/g)].map((m) => m[1]);
+      expect(bare).toEqual([
+        "c.error(tooLong)",
+        'c.error("Cannot use --video and --audio together")',
+        'c.dim("Use --example blank for offline use.")',
+      ]);
+    });
+  });
+
+  it("refuses --json after the command name, before any value is read", () => {
+    const res = runInit(["proj", "--resolution", "bad", "--non-interactive", "--json"]);
+    expect(res.status).toBe(2);
+    const body = JSON.parse(res.stdout.trim()) as { ok: boolean; error: { code: string } };
+    expect(body).toMatchObject({ ok: false, error: { code: "json_unsupported" } });
+  });
+
   it("--template prints a rename hint and exits 2", () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-init-test-"));
     const target = join(dir, "proj");
@@ -571,7 +786,7 @@ describe("hyperframes init flag rename", () => {
       const res = runInit([target, "--template", "blank", "--non-interactive", "--skip-skills"]);
       expect(res.status).toBe(2);
       expect(res.stderr).toContain("--template flag was renamed to --example");
-      expect(res.stderr).toContain(`--example "blank"`);
+      expect(res.stderr).toContain("--example blank");
       expect(existsSync(target)).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -803,7 +1018,8 @@ describe("transcodeToMp4", () => {
       const ffmpeg = join(dir, "ffmpeg");
       const output = join(dir, "out.mp4");
       // Blocking writes, like ffmpeg's own log: 1 MB stalls on a pipe nobody reads.
-      const script = `const fs = require("node:fs");
+      const script = `if (process.argv.includes("-demuxers")) process.exit(0);
+const fs = require("node:fs");
 const line = Buffer.alloc(1024, "x");
 for (let i = 0; i < 1024; i++) fs.writeSync(2, line);
 fs.writeFileSync(process.argv.at(-1), "");`;
