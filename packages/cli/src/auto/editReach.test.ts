@@ -289,8 +289,13 @@ describe("an edit changes what the page shows and nothing it can load or run", (
     expect(reachAdded(page, more)).toMatch(/onclick/);
   });
 
-  it("a page the parser reads unlike a browser is refused", () => {
-    expect(edit("</div>", "<svg><style><img src=x></style></svg></div>")).toThrow(Refused);
+  it("refuses markup inside svg text, which the saved page could not be written as a browser reads it", () => {
+    expect(edit("</div>", "<svg><style><img src=x onerror=go()></style></svg></div>")).toThrow(
+      Refused,
+    );
+    expect(edit("</div>", "<svg><style><img src=x></style></svg></div>")).toThrow(
+      /read as a browser/,
+    );
   });
 
   it("what the page had already may be kept and moved", () => {

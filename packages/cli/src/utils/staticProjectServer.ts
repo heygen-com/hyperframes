@@ -33,6 +33,7 @@ import {
 } from "@hyperframes/studio-server";
 import {
   documentFromAnotherSite,
+  fileLoadFromAnotherSite,
   proxyWorkFromAnotherSite,
 } from "@hyperframes/studio-server/request-identity";
 import { findStageProxyBox } from "./compositionViewport.js";
@@ -370,13 +371,22 @@ function proxyRequestedByAnotherSite(req: IncomingMessage): boolean {
   });
 }
 
+function fileLoadedByAnotherSite(req: IncomingMessage): boolean {
+  return fileLoadFromAnotherSite({
+    fetchSite: req.headers["sec-fetch-site"] as string | undefined,
+    fetchDest: req.headers["sec-fetch-dest"] as string | undefined,
+    host: req.headers.host,
+    referer: req.headers.referer,
+  });
+}
+
 function loadedByAnotherSite(req: IncomingMessage, res: ServerResponse): boolean {
   const anotherSite = documentFromAnotherSite({
     fetchSite: req.headers["sec-fetch-site"] as string | undefined,
     host: req.headers.host,
     referer: req.headers.referer,
   });
-  res.setHeader("Vary", "Sec-Fetch-Site, Referer");
+  res.setHeader("Vary", "Sec-Fetch-Site, Sec-Fetch-Dest, Referer");
   if (anotherSite) {
     const policies = [res.getHeader("Content-Security-Policy"), "sandbox allow-scripts"];
     res.setHeader("Content-Security-Policy", policies.filter((p) => p !== undefined).map(String));
@@ -443,6 +453,11 @@ export async function serveStaticProjectHtml(
       res.setHeader(name, value);
     }
     const anotherSite = loadedByAnotherSite(req, res);
+    if (fileLoadedByAnotherSite(req)) {
+      res.writeHead(403, { "Content-Type": "text/plain" });
+      res.end("Forbidden: project file requested by another site");
+      return;
+    }
     const url = req.url ?? "/";
     if (url === "/" || url === "/index.html") {
       res.writeHead(200, { "Content-Type": getMimeType("index.html") });

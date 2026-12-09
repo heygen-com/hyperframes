@@ -9,6 +9,158 @@ Recent HyperFrames releases, including user-facing features, fixes, and migratio
 {/* New release entries are prepended by `bun run changelog:draft <version> --write`. */}
 
 <Update
+  label="HyperFrames v0.10.25"
+  description="Released - 2026-12-08"
+  tags={["Release", "Changelog", "Chrome", "Producer"]}
+>
+`hyperframes auto` cut-outs now line up with the footage frame for frame. Playlist entries reached through links stay inside the playlist folder, and stalled renders and timed-out page loads say what they were waiting on.
+
+## Features
+
+- **Player:** A previewtiming event reports how the preview loaded and played ([b9aca3361e](https://github.com/heygen-com/hyperframes/commit/b9aca3361e18e150f57eb7069c4d59f91d49e436), [#9667](https://github.com/heygen-com/hyperframes/pull/9667)).
+
+## Fixes
+
+- **Producer:** A stalled render names the startup step each browser is stuck in ([44ea2cb85e](https://github.com/heygen-com/hyperframes/commit/44ea2cb85e5aef984404ef515ac8e98895430f49), [#9683](https://github.com/heygen-com/hyperframes/pull/9683)).
+- **Engine:** Keep playlist entries inside the playlist folder after links are followed ([a8c4cb17f2](https://github.com/heygen-com/hyperframes/commit/a8c4cb17f2162654fb0544414f7b59bb34b371e0), [#9675](https://github.com/heygen-com/hyperframes/pull/9675)).
+- **CLI:** Auto's cut-outs line up with the footage frame for frame ([ca7744fd14](https://github.com/heygen-com/hyperframes/commit/ca7744fd14c3d2ac246f9ddfa6e3e2c6af0df9ef), [#9662](https://github.com/heygen-com/hyperframes/pull/9662)).
+- **Producer:** Reuse a stored object only when S3's own checksum is its digest ([2da7ec8861](https://github.com/heygen-com/hyperframes/commit/2da7ec8861266a9007a1616c3d5342c2a9bd3c49), [#9680](https://github.com/heygen-com/hyperframes/pull/9680)).
+- **Engine:** A page load that times out names the requests it waited on and the last page event ([c66c3e8247](https://github.com/heygen-com/hyperframes/commit/c66c3e82474065a4c150fa12be00712320cbc9d3), [#9685](https://github.com/heygen-com/hyperframes/pull/9685)).
+- **Distributed:** The Lambda and Cloud Run adapters carry each chunk's launch mode to assemble ([06ddfa1432](https://github.com/heygen-com/hyperframes/commit/06ddfa1432984cdbea29dd24d0b8bc5f6887088a), [#9682](https://github.com/heygen-com/hyperframes/pull/9682)).
+- **Distributed:** Each chunk reports the mode its browsers launched in, and assemble compares it ([c340be0ef6](https://github.com/heygen-com/hyperframes/commit/c340be0ef605c5a8728f536a015609d98f4b09bb), [#9681](https://github.com/heygen-com/hyperframes/pull/9681)).
+- **Ci:** The flake gate finishes within its job when a PR touches slow render tests ([96ba692434](https://github.com/heygen-com/hyperframes/commit/96ba6924347b0d8c6505f109ee94a1bcbe97d5eb), [#9677](https://github.com/heygen-com/hyperframes/pull/9677)).
+- **Release:** A release can be prepared when the previous one has late commits to list ([bc6640f61d](https://github.com/heygen-com/hyperframes/commit/bc6640f61d264c01ae9d66c3c7b6cab4a6d6f926), [#9679](https://github.com/heygen-com/hyperframes/pull/9679)).
+- **Parsers:** A tween a helper builds has one id for reading and editing ([c614db8948](https://github.com/heygen-com/hyperframes/commit/c614db8948375b386a6de14a2a57f6488eb2bc77), [#9670](https://github.com/heygen-com/hyperframes/pull/9670)).
+- **Producer:** A page whose script never returns fails once instead of retrying the stall ([f16534972f](https://github.com/heygen-com/hyperframes/commit/f16534972f507231713dce7f5bd05fa4d97cf02a), [#9673](https://github.com/heygen-com/hyperframes/pull/9673)).
+
+## Performance
+
+- **Studio:** An \<audio\> on a video file plays its sound-only copy, not the whole video ([679fd0de9d](https://github.com/heygen-com/hyperframes/commit/679fd0de9d41ae8d9d5def1753b4a635d54912c5), [#9657](https://github.com/heygen-com/hyperframes/pull/9657)).
+
+## Docs & Examples
+
+- **Changelog:** Weekly digest 2026-11-30-2026-12-07 ([09d6dfa285](https://github.com/heygen-com/hyperframes/commit/09d6dfa28567871135db8f44ad3acf1f5bb30e2a), [#9625](https://github.com/heygen-com/hyperframes/pull/9625)).
+
+## Internal
+
+- **Chrome:** Pin chrome-headless-shell 158.0.8127.107 wherever the repo installs it ([6a327d4d34](https://github.com/heygen-com/hyperframes/commit/6a327d4d347ff062c87df100e78fe2c8135ea453), [#9692](https://github.com/heygen-com/hyperframes/pull/9692)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.24...v0.10.25).
+</Update>
+
+<Update
+  label="HyperFrames v0.10.24"
+  description="Released - 2026-12-08"
+  tags={["Release", "Core", "Parsers", "Distributed"]}
+>
+A GPU render wider or taller than 4096 pixels now encodes in software instead of failing. `hyperframes auto` refuses one more kind of edit that browsers read differently, and preview says when it ignores a script's volume change.
+
+## Features
+
+- **Producer:** Renders share one S3 upload of a file that does not change, and the upload can ask for server-side encryption ([7ccc5ff387](https://github.com/heygen-com/hyperframes/commit/7ccc5ff387f3aa4062d47617db2604c1cfc01264), [#9663](https://github.com/heygen-com/hyperframes/pull/9663)).
+
+## Fixes
+
+- **Core:** Preview warns once when a script changes the volume of a clip it plays through Web Audio, which ignores that change ([bdf2ba171c](https://github.com/heygen-com/hyperframes/commit/bdf2ba171cc42682e67011c1a1175d779388dbf0), [#9671](https://github.com/heygen-com/hyperframes/pull/9671)).
+- **Parsers:** A `<![CDATA[` marker outside SVG and MathML is refused, because browsers and the page reader end it in different places ([0f0263712d](https://github.com/heygen-com/hyperframes/commit/0f0263712d4f5318db251eb34461d4d13033dcd5), [#9666](https://github.com/heygen-com/hyperframes/pull/9666)).
+- **Distributed:** Assemble checks one known mode per chunk when modes are given ([8977c6a4a0](https://github.com/heygen-com/hyperframes/commit/8977c6a4a042014858e5be1b9527839444510a37), [#9665](https://github.com/heygen-com/hyperframes/pull/9665)).
+- **Studio:** A sealed preview reload waits while its player is still fetching the page ([5597146878](https://github.com/heygen-com/hyperframes/commit/55971468785f961b2250e977b4ed085505ba2264), [#9669](https://github.com/heygen-com/hyperframes/pull/9669)).
+- **Engine:** A GPU render wider or taller than 4096 pixels encodes with libx264 instead of failing ([9c395a4082](https://github.com/heygen-com/hyperframes/commit/9c395a4082cb82929c0be4ac2087ca18c12c97a6), [#9664](https://github.com/heygen-com/hyperframes/pull/9664)).
+- **Distributed:** A chunk upload never replaces another attempt's object ([0326fa2925](https://github.com/heygen-com/hyperframes/commit/0326fa292563e12bb7e46366e57dd266e75ca6ae), [#9659](https://github.com/heygen-com/hyperframes/pull/9659)).
+- **Producer:** A chunked mp4 keeps a keyframe at each scene change, as a single-pass render does ([4ecf3adc85](https://github.com/heygen-com/hyperframes/commit/4ecf3adc85db19f1e461baf79b9cab1e3967f9c2), [#9660](https://github.com/heygen-com/hyperframes/pull/9660)).
+- **CLI:** Music and sound effects use the next match when a download fails ([5740353986](https://github.com/heygen-com/hyperframes/commit/5740353986a68cdd236783815f363c09fa76afb6), [#9656](https://github.com/heygen-com/hyperframes/pull/9656)).
+
+## Internal
+
+- **Producer:** The regression harness fails on an invalid fixture meta.json instead of skipping it ([0ca48e252e](https://github.com/heygen-com/hyperframes/commit/0ca48e252e077cdbb271d2dbd5d4d7e1001ecf5c), [#9661](https://github.com/heygen-com/hyperframes/pull/9661)).
+## Also in this release
+
+- **README:** Offer Studio in the browser at the top, next to the app download ([b6495fcd61](https://github.com/heygen-com/hyperframes/commit/b6495fcd612ee03abf1a36be2a292fc78fac3e9b), [#9644](https://github.com/heygen-com/hyperframes/pull/9644)).
+
+</Update>
+
+<Update
+  label="HyperFrames v0.10.23"
+  description="Released - 2026-12-08"
+  tags={["Release", "CLI", "Producer", "Engine"]}
+>
+`hyperframes auto` refuses more edits that would add something to load or run, and Studio's audio tools read only the open project's files. Shader transitions render faster and keep their transparency.
+
+## Features
+
+- **Core:** Preview counts blank, silent and stuck playback, drift, media errors and late copies ([df14ef905f](https://github.com/heygen-com/hyperframes/commit/df14ef905fb6d2d28290c4ee2ac449a21c68bd19), [#9648](https://github.com/heygen-com/hyperframes/pull/9648)).
+
+## Fixes
+
+- **CLI:** `hyperframes auto` also refuses an edit that adds something to load or run inside a `<select>`, `<noscript>`, `<noembed>` or `<noframes>` ([2e73d3acad](https://github.com/heygen-com/hyperframes/commit/2e73d3acadbdd9d9b3ab8c76e4bc3291fca9e935), [#9652](https://github.com/heygen-com/hyperframes/pull/9652)).
+- **Studio:** Audio tools such as Duck under voice and Normalize read only the open project's own files, and work again in a sealed preview ([0283df418d](https://github.com/heygen-com/hyperframes/commit/0283df418df5bda90829465926e1a513f89bca48), [#9650](https://github.com/heygen-com/hyperframes/pull/9650)).
+- **CLI:** `hyperframes publish` leaves out a file whose name holds a backslash, as sharing already does ([0283df418d](https://github.com/heygen-com/hyperframes/commit/0283df418df5bda90829465926e1a513f89bca48), [#9650](https://github.com/heygen-com/hyperframes/pull/9650)).
+- **Engine:** A render keeps going when its page opens a dialog ([f8775318ff](https://github.com/heygen-com/hyperframes/commit/f8775318ff6bc24befb4353a0cacbf5a6bd7a94e), [#9152](https://github.com/heygen-com/hyperframes/pull/9152)).
+- **CLI:** `hyperframes doctor` checks the Chrome that `render` will launch ([fdbe6dad66](https://github.com/heygen-com/hyperframes/commit/fdbe6dad66531556934390c624dd8061f003b5ce), [#9641](https://github.com/heygen-com/hyperframes/pull/9641)).
+- **Producer:** A transparent export keeps its transparency through a shader transition ([f3a21b0c02](https://github.com/heygen-com/hyperframes/commit/f3a21b0c02845041707f64eb7f0fd16bbbc008b8), [#9633](https://github.com/heygen-com/hyperframes/pull/9633)).
+
+## Performance
+
+- **Producer:** A chunk with a shader transition screenshots only its transition frames ([aedaefd301](https://github.com/heygen-com/hyperframes/commit/aedaefd301586abdf2d0e7aafe7ef761e819f189), [#9647](https://github.com/heygen-com/hyperframes/pull/9647)).
+- **Studio Server:** A project with many files opens without re-arming every file's timer ([a9aa449d2e](https://github.com/heygen-com/hyperframes/commit/a9aa449d2ead2ae2935269637b23c60ad0874e45), [#9640](https://github.com/heygen-com/hyperframes/pull/9640)).
+
+## Internal
+
+- **Release:** The next release adds late commits to the previous notes ([7ae262dfaf](https://github.com/heygen-com/hyperframes/commit/7ae262dfaf848a52af5fb070fa01ae5f2ccb6d55), [#9646](https://github.com/heygen-com/hyperframes/pull/9646)).
+- **CI:** A PR merged after a release is cut no longer blocks it in the queue ([f0008bf06d](https://github.com/heygen-com/hyperframes/commit/f0008bf06db34d460b964b5a83d985bcf5334ebe), [#9643](https://github.com/heygen-com/hyperframes/pull/9643)).
+- **Tests:** Every vitest file gets a temp folder that is removed when it ends ([b573c1c4d9](https://github.com/heygen-com/hyperframes/commit/b573c1c4d9aedfe83fc40dcdbf963b02d6d846e7), [#9653](https://github.com/heygen-com/hyperframes/pull/9653)).
+
+## Also in this release
+
+- **Distributed:** A cancelled join reports the cancel, and scratch cleanup never fails a chunk ([98f2a0b6b6](https://github.com/heygen-com/hyperframes/commit/98f2a0b6b6f99c15a097d3c8f2ff5c116ed20af4), [#9655](https://github.com/heygen-com/hyperframes/pull/9655)).
+- **CLI:** Warn at init when ffmpeg is missing and give macos a non-homebrew route ([f01574af38](https://github.com/heygen-com/hyperframes/commit/f01574af38ce6321dd3db20793a03d7c12ef104b), [#7142](https://github.com/heygen-com/hyperframes/pull/7142)).
+- **Skills:** Check render tools with doctor before design work ([b217470812](https://github.com/heygen-com/hyperframes/commit/b217470812fb7109f6db9fdfc363e92a8f0de737), [#7208](https://github.com/heygen-com/hyperframes/pull/7208)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.22...v0.10.23).
+</Update>
+
+<Update
+  label="HyperFrames v0.10.22"
+  description="Released - 2026-12-08"
+  tags={["Release", "Producer", "Studio", "CLI"]}
+>
+Chunked renders blend shader transitions as single-pass renders do, and a render reads a timeline's labels, vars and data as preview does. Studio says why a failed timeline edit failed, and preview no longer samples every clip's volume when one tween writes it.
+
+## Fixes
+
+- **Producer:** A chunked render blends shader transitions as a single-pass render does ([3bf33d1a00](https://github.com/heygen-com/hyperframes/commit/3bf33d1a00fc930ce8a8079c1b6603c4bb67838a), [#9628](https://github.com/heygen-com/hyperframes/pull/9628)).
+- **Studio:** A failed timeline move, trim or delete tells the host why ([2cdcab67a7](https://github.com/heygen-com/hyperframes/commit/2cdcab67a72befc063e7e274b904d9e984851ded), [#9635](https://github.com/heygen-com/hyperframes/pull/9635)).
+- **CLI:** `hyperframes auto` checks the page it saves the way a browser reads it, and refuses one that adds something new to load or run ([2ac7081325](https://github.com/heygen-com/hyperframes/commit/2ac7081325205dd7ac864ac6be9dce5fa80e6535), [#9637](https://github.com/heygen-com/hyperframes/pull/9637)).
+- **Studio:** Reloading a preview that can't be read yet waits while its server builds the page ([95a0f17a2d](https://github.com/heygen-com/hyperframes/commit/95a0f17a2d1ec40ab06098facd1d8d8c83545890), [#9634](https://github.com/heygen-com/hyperframes/pull/9634)).
+- **Producer:** Typed imports of @hyperframes/producer/server work in TypeScript projects ([4660566526](https://github.com/heygen-com/hyperframes/commit/46605665261b3f7a005749ea3147ae5f6ba01c4a), [#9631](https://github.com/heygen-com/hyperframes/pull/9631)).
+- **Studio:** Waveform, peaks and loudness requests stay inside the project's route ([61bc3520a4](https://github.com/heygen-com/hyperframes/commit/61bc3520a4f4969e858c80228a3723b253bd712f), [#9627](https://github.com/heygen-com/hyperframes/pull/9627)).
+- **Producer:** A HEIC conversion that runs out of time can be retried, and does not blame the photo ([8eebcda185](https://github.com/heygen-com/hyperframes/commit/8eebcda185d6679e10a0e1f6551baa77f6355205), [#9626](https://github.com/heygen-com/hyperframes/pull/9626)).
+- **Studio Server:** A project's history opens again after the processes holding it have stopped ([4ebbe83769](https://github.com/heygen-com/hyperframes/commit/4ebbe83769dbb000e8343d904bf5c8675f87646c), [#9623](https://github.com/heygen-com/hyperframes/pull/9623)).
+- **Producer:** A render reads a timeline's labels, vars, data and parent as preview does ([25a5525296](https://github.com/heygen-com/hyperframes/commit/25a552529637616faa34874e0c5585c9913a33f7), [#9620](https://github.com/heygen-com/hyperframes/pull/9620)).
+- **Studio Server:** An opaque Chrome recording gets an H.264 preview copy, and a transparent VP9 stays VP9 ([15f5bd057c](https://github.com/heygen-com/hyperframes/commit/15f5bd057c01597b12b0a0c95575942aa4416943), [#9621](https://github.com/heygen-com/hyperframes/pull/9621)).
+- **Core:** A playing clip keeps its file and its sound while its lighter copy is made ([ae6131617f](https://github.com/heygen-com/hyperframes/commit/ae6131617f67d47f5d1e3fe229b241d61846fa23), [#9622](https://github.com/heygen-com/hyperframes/pull/9622)).
+
+## Performance
+
+- **Core:** Preview samples a clip's volume only where a timeline tween writes it, instead of sweeping every clip ([b192ca30bc](https://github.com/heygen-com/hyperframes/commit/b192ca30bc081c0d4bd922034245da7330822b58), [#9636](https://github.com/heygen-com/hyperframes/pull/9636)).
+
+## Docs & Examples
+
+- **Skills:** `skills update` keeps Antigravity's global skills folder in sync ([76014856b9](https://github.com/heygen-com/hyperframes/commit/76014856b9ffd466f5daf7b3c40a652eddf29df2), [#9275](https://github.com/heygen-com/hyperframes/pull/9275)).
+
+## Internal
+
+- **Core:** Media tests pass in any order ([faffd28a1b](https://github.com/heygen-com/hyperframes/commit/faffd28a1b595d8c4cac93fddc6541742045ec3a), [#9639](https://github.com/heygen-com/hyperframes/pull/9639)).
+- **CI:** The motion blur nightly report tests never open real issues ([66ee1275cf](https://github.com/heygen-com/hyperframes/commit/66ee1275cf9fa26d70d82cbf57eefeefe21c6567), [#9638](https://github.com/heygen-com/hyperframes/pull/9638)).
+- **CI:** The flake gate starts one CPU burner per core it may use, not per host core ([514360d1b0](https://github.com/heygen-com/hyperframes/commit/514360d1b0da3004fd376d9f8adc2a1029311571), [#9630](https://github.com/heygen-com/hyperframes/pull/9630)).
+- **Studio:** Test when a reload under the shader card may show ([a14bd5265a](https://github.com/heygen-com/hyperframes/commit/a14bd5265a3f8e76f3a7eebde7eff979661536e2), [#9629](https://github.com/heygen-com/hyperframes/pull/9629)).
+- **Skills:** Lint skill-root paths and skill names in skill docs ([ecff8af6d3](https://github.com/heygen-com/hyperframes/commit/ecff8af6d307eb643e28b4e83c9a7e395c76b340), [#7435](https://github.com/heygen-com/hyperframes/pull/7435)).
+- **Tests:** Drop duplication suppressions the linter never reads in test files ([5e20fe4d8e](https://github.com/heygen-com/hyperframes/commit/5e20fe4d8ee5528cc573ed642182671419cf2ba7), [#9567](https://github.com/heygen-com/hyperframes/pull/9567)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.21...v0.10.22).
+</Update>
+
+<Update
   label="HyperFrames v0.10.21"
   description="Released - 2026-12-07"
   tags={["Release", "Producer", "AWS Lambda", "CLI"]}

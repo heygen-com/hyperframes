@@ -29,11 +29,10 @@ import {
   assertChunksShareCaptureMode,
   assertPrefixFitsObjectKeys,
   CHUNK_RECORD_VERSION,
-  chunkObjectUri,
   chunkReceiptUris,
   chunkResultsMismatch,
-  newChunkAttempt,
   receiptCaptureMode,
+  uploadUnderNewChunkKey,
   type ChunkRenderer,
   type ChunkResult,
   listPlanV2ArtifactsForTarget,
@@ -67,6 +66,7 @@ import {
   tarDirectory,
   untarDirectory,
   uploadFileToGcs,
+  isGcsPreconditionFailed,
 } from "./gcsTransport.js";
 import { GcsPlanV2ArtifactPublisher } from "./gcsPlanV2Publisher.js";
 
@@ -395,14 +395,12 @@ async function handleRenderChunk(
     );
     const result = await primitive(planDir, event.ChunkIndex, chunkOutputBase);
     const captureMode = receiptCaptureMode(result.captureMode);
-    const attempt = newChunkAttempt();
-    const chunkUri = chunkObjectUri(
-      event.ChunkOutputGcsPrefix,
-      event.ChunkIndex,
-      attempt,
-      event.Format,
+    const source = await chunkUploadSource(result);
+    const { attempt, uri: chunkUri } = await uploadUnderNewChunkKey(
+      { prefix: event.ChunkOutputGcsPrefix, chunkIndex: event.ChunkIndex, format: event.Format },
+      (uri) => uploadFileToGcs(storage, source.path, uri, source.contentType, { createOnly: true }),
+      isGcsPreconditionFailed,
     );
-    await uploadChunkOutput(storage, result, chunkUri);
     return {
       Action: "renderChunk",
       ChunkGcsUri: chunkUri,
@@ -411,6 +409,7 @@ async function handleRenderChunk(
       Sha256: result.sha256,
       FramesEncoded: result.framesEncoded,
       CaptureMode: captureMode,
+      LaunchCaptureMode: result.launchCaptureMode ?? null,
       DurationMs: Date.now() - started,
       ChunkRecordVersion: CHUNK_RECORD_VERSION,
     };
@@ -419,19 +418,14 @@ async function handleRenderChunk(
   }
 }
 
-async function uploadChunkOutput(
-  storage: Storage,
+async function chunkUploadSource(
   result: ChunkResult,
-  uri: string,
-): Promise<void> {
-  if (result.outputKind === "file") {
-    await uploadFileToGcs(storage, result.outputPath, uri);
-    return;
-  }
+): Promise<{ path: string; contentType?: string }> {
+  if (result.outputKind === "file") return { path: result.outputPath };
   // frame-dir: one tarball per chunk; assemble's png-sequence path untars it.
   const tarball = `${result.outputPath}.tar.gz`;
   await tarDirectory(result.outputPath, tarball);
-  await uploadFileToGcs(storage, tarball, uri, "application/gzip");
+  return { path: tarball, contentType: "application/gzip" };
 }
 
 // ── Assemble ────────────────────────────────────────────────────────────────
@@ -441,7 +435,10 @@ async function handleAssemble(
   event: ResolvedAssembleEvent,
   deps?: HandlerDeps,
 ): Promise<AssembleResultBody> {
-  assertChunksShareCaptureMode(event.ChunkCaptureModes);
+  const chunkLaunchModes = event.ChunkResults.map((chunk) => chunk.LaunchCaptureMode);
+  assertChunksShareCaptureMode(event.ChunkCaptureModes, event.ChunkGcsUris.length, {
+    launchModes: chunkLaunchModes,
+  });
   const started = Date.now();
   const storage = deps?.storage ?? getStorage();
   const primitive = deps?.primitives?.assemble ?? assemble;
@@ -462,6 +459,8 @@ async function handleAssemble(
         : join(work, `output${formatExtension(event.Format)}`);
     const result = await primitive(planDir, chunkPaths, audioPath, finalOutput, {
       cfr: event.Cfr === true,
+      chunkCaptureModes: event.ChunkCaptureModes,
+      chunkLaunchModes,
     });
     if (event.Format === "png-sequence") {
       const tarball = `${finalOutput}.tar.gz`;

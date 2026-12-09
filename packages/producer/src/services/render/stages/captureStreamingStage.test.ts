@@ -432,7 +432,7 @@ mock.module("../../renderOrchestrator.js", () => ({
 mock.module("../../hdrCompositor.js", () => ({
   closeHdrVideoFrameSource: () => {},
   resolveCompositeTransfer: () => "srgb",
-  sanitizeTransitionMeta: (raw: unknown) => (Array.isArray(raw) ? raw : []),
+  readTransitionRanges: async () => [],
 }));
 
 mock.module("./captureHdrResources.js", () => ({

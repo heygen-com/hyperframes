@@ -35,6 +35,7 @@ import {
   type StreamingEncoder,
   type StreamingEncoderResult,
   type VideoEncoderSettings,
+  sessionFailure,
 } from "@hyperframes/engine";
 import type { ObservedCaptureModes } from "../perfSummary.js";
 import type { FileServerHandle } from "../../fileServer.js";
@@ -641,7 +642,13 @@ async function runOneSegment(
     addSegmentEncode(run.totals, await captureSegment(worker.ctx, segment));
   } catch (err) {
     if (err instanceof SegmentEncoderSpawnError) return onSegmentSpawnFailure(run, err, segment);
-    await retryAfterTargetLoss(run, worker, err, segment, segmentPath);
+    await retryAfterTargetLoss(
+      run,
+      worker,
+      sessionFailure(worker.ctx.session, err),
+      segment,
+      segmentPath,
+    );
   }
   worker.sessionSegments += 1;
   return "done";

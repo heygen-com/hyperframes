@@ -9,7 +9,7 @@ import { brandNote } from "./brandFolder.js";
 import { isObject, type JsonObject, objectOf } from "./json.js";
 import { Mailbox, MailboxAsker } from "./mailbox.js";
 import { copyOver, copyOwn, workFolderIn, writeOver } from "./output.js";
-import { Refused } from "./refused.js";
+import { Refused, refusalOf } from "./refused.js";
 import { type Event, run } from "./run.js";
 import { Work } from "./work.js";
 import type { Layers } from "./steps.js";
@@ -129,6 +129,7 @@ async function runIdIn(dir: string, project: string): Promise<string> {
   )
     throw new Refused(
       `${dir} is not a folder Auto made for this project; give --work a new folder.`,
+      "work_folder",
     );
   return String(objectOf(state).run_id);
 }
@@ -148,7 +149,10 @@ async function begin(args: NextArgs, project: string, dir: string): Promise<void
       (name) => SETUP.has(name) || (name !== "state.json" && bareOf(name) === "state.json"),
     );
   if (left.length && !cutShort)
-    throw new Refused(`${dir} holds files Auto did not make; give --work a new folder.`);
+    throw new Refused(
+      `${dir} holds files Auto did not make; give --work a new folder.`,
+      "work_folder",
+    );
   for (const name of left) await rm(join(dir, name), { recursive: true, force: true });
   await begun(args, project, dir).catch(async (err: unknown) => {
     if (!had) await rm(dir, { recursive: true, force: true });
@@ -228,6 +232,7 @@ export async function nextRound(args: NextArgs, emit: (event: Event) => void): P
       code:
         err instanceof AskError ? err.code : err instanceof Refused ? "refused" : "runtime_error",
       message: (err instanceof Error ? err.message : String(err)).slice(0, 600),
+      ...refusalOf(err),
     }),
   );
   try {

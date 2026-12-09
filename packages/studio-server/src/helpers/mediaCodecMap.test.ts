@@ -41,7 +41,13 @@ type FakeStream = {
   size?: [number, number];
   bitRate?: string;
   colorTransfer?: string;
+  /** The file also has an audio track. */
+  audio?: boolean;
 };
+
+const AUDIO_STREAM = { codec_type: "audio", codec_name: "aac", channels: 2 };
+const streamsOf = (entry: FakeStream | undefined) =>
+  entry ? [ffprobeStreamOf(entry), ...(entry.audio ? [AUDIO_STREAM] : [])] : [];
 
 function ffprobeStreamOf(stream: FakeStream) {
   return {
@@ -79,8 +85,7 @@ function makeRunner(codecByPath: Record<string, string | FakeStream>): FfprobeRu
       const source = decodedFrames.get(filePath);
       return answer([{ pix_fmt: source && (source.decodedPixFmt ?? source.pixFmt ?? "yuv420p") }]);
     }
-    const entry = entryOf(filePath);
-    return answer(entry ? [ffprobeStreamOf(entry)] : []);
+    return answer(streamsOf(entryOf(filePath)));
   };
 }
 
@@ -555,7 +560,14 @@ describe("a lighter copy of a file Chrome can play", () => {
       }),
     );
 
-    expect(facts?.source).toEqual({ width: 3840, height: 2160, bitDepth: 10, bitrate: 60_000_000 });
+    expect(facts?.source).toEqual({
+      width: 3840,
+      height: 2160,
+      bitDepth: 10,
+      bitrate: 60_000_000,
+      hasAudio: false,
+      bytes: "fake video bytes".length,
+    });
   });
 
   it("scans the sizes of the playable videos too, while the codec map keeps only the hostile ones", async () => {
@@ -574,6 +586,55 @@ describe("a lighter copy of a file Chrome can play", () => {
     expect(Object.keys(scan.sourceFacts).sort()).toEqual(["/broll.mov", "/cam.mp4"]);
     expect(scan.sourceFacts["/cam.mp4"]?.codec).toBe("h264");
     expect(scan.sourceFacts["/broll.mov"]?.codec).toBe("hevc");
+  });
+
+  // fails without the fix: the preview could not tell a held video with sound from one without, so its silence count
+  // read every held clip as muted, and it had no file size to bucket a failed lighter copy by.
+  it("says which videos have sound and how big each file is", async () => {
+    const project = tmpProject();
+    writeFileSync(join(project, "talk.mp4"), "a".repeat(2048));
+    writeFileSync(join(project, "broll.mp4"), "b".repeat(512));
+
+    const scan = await scanProjectMedia(project, [{ html: videoHtml("talk.mp4", "broll.mp4") }], {
+      runner: makeRunner({
+        [join(project, "talk.mp4")]: { codecName: "h264", size: [1920, 1080], audio: true },
+        [join(project, "broll.mp4")]: { codecName: "h264", size: [1920, 1080] },
+      }),
+    });
+
+    expect(
+      ["/talk.mp4", "/broll.mp4"].map((path) => [
+        scan.sourceFacts[path]?.hasAudio,
+        scan.sourceFacts[path]?.bytes,
+      ]),
+    ).toEqual([
+      [true, 2048],
+      [false, 512],
+    ]);
+  });
+
+  // fails without the fix: a video file used only by an <audio> was never scanned, so the page could not tell that
+  // the <audio> streamed a picture it never shows.
+  it("says which files an <audio> plays are videos with sound, and lists none of them as copies to make", async () => {
+    const project = tmpProject();
+    writeFileSync(join(project, "talk.mov"), "fake video bytes");
+    writeFileSync(join(project, "music.mp3"), "fake audio bytes");
+    const probed: string[] = [];
+    const runner = makeRunner({
+      [join(project, "talk.mov")]: { codecName: "hevc", size: [1080, 1920], audio: true },
+    });
+
+    const scan = await scanProjectMedia(
+      project,
+      [{ html: '<audio src="talk.mov"></audio><audio src="music.mp3"></audio>' }],
+      { runner: (...args) => (probed.push(String(args.at(-1))), runner(...args)) },
+    );
+
+    expect([scan.sourceFacts["/talk.mov"]?.hasAudio, scan.codecMap["/talk.mov"]]).toEqual([
+      true,
+      undefined,
+    ]);
+    expect(probed.some((path) => path.endsWith("music.mp3"))).toBe(false);
   });
 
   // fails without the fix: a page knew a file was see-through only from the codec map, which lists the files a browser

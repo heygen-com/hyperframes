@@ -25,6 +25,7 @@ import {
   tweenMethodCode,
 } from "./gsapSerialize.js";
 import {
+  locateTween,
   parseGsapScriptAcornForWrite,
   type ParsedGsapAcornForWrite,
   type TweenCallInfo,
@@ -384,7 +385,7 @@ export function updateAnimationInScript(
   if (!Object.keys(updates).length) return script;
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return script;
-  const target = parsed.located.find((l) => l.id === animationId);
+  const target = locateTween(parsed, animationId);
   if (!target || (updates.properties && target.animation.hasUnresolvedKeyframes)) return script;
 
   const ms = new MagicString(script);
@@ -918,7 +919,7 @@ function fullyRemovedStatement(
 export function removeAnimationFromScript(script: string, animationId: string): string {
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return script;
-  const target = parsed.located.find((l) => l.id === animationId);
+  const target = locateTween(parsed, animationId);
   if (!target) return script;
 
   const ms = new MagicString(script);
@@ -1245,7 +1246,7 @@ function updateMotionPathPosition(
 
 function updateTweenEase(script: string, animationId: string, ease: string): string | undefined {
   const reparsed = parseGsapScriptAcornForWrite(script);
-  const target = reparsed?.located.find((entry) => entry.id === animationId);
+  const target = locateTween(reparsed, animationId);
   if (!target) return undefined;
   const ms = new MagicString(script);
   upsertProp(ms, target.call.varsArg, "ease", ease);
@@ -1303,7 +1304,7 @@ export function updateKeyframeInScript(
 ): string {
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return script;
-  const target = parsed.located.find((l) => l.id === animationId);
+  const target = locateTween(parsed, animationId);
   if (!target || target.animation.hasUnresolvedKeyframes) return script;
 
   const kfPropNode = findPropertyNode(target.call.varsArg, "keyframes");
@@ -1421,9 +1422,7 @@ function locateWithKeyframes(
   // Converting from()/fromTo() to to() rewrites the content-derived id; match
   // recast's locateAnimationWithFallback by remapping the method segment.
   const convertedId = animationId.replace(/-from-|-fromTo-/, "-to-");
-  const target =
-    parsed.located.find((l) => l.id === animationId) ??
-    parsed.located.find((l) => l.id === convertedId);
+  const target = locateTween(parsed, animationId) ?? locateTween(parsed, convertedId);
   if (!target || target.animation.hasUnresolvedKeyframes) return null;
   const kfPropNode = findPropertyNode(target.call.varsArg, "keyframes");
   if (!kfPropNode || kfPropNode.value?.type !== "ObjectExpression") return null;
@@ -1471,7 +1470,7 @@ function ensureKeyframesNode(
   if (direct) return direct;
 
   const parsed = parseGsapScriptAcornForWrite(script);
-  const target = parsed?.located.find((l) => l.id === animationId);
+  const target = locateTween(parsed, animationId);
   if (!target || target.animation.hasUnresolvedKeyframes) return null;
 
   // Array-form keyframes → normalize to object form, then re-locate.
@@ -1652,7 +1651,7 @@ export function removeKeyframeFromScript(
 ): string {
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return script;
-  const target = parsed.located.find((l) => l.id === animationId);
+  const target = locateTween(parsed, animationId);
   if (!target || target.animation.hasUnresolvedKeyframes) return script;
 
   const kfPropNode = findPropertyNode(target.call.varsArg, "keyframes");
@@ -1805,7 +1804,7 @@ export function removePropertyFromAnimation(
 ): string {
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return script;
-  const target = parsed.located.find((l) => l.id === animationId);
+  const target = locateTween(parsed, animationId);
   if (!target) return script;
   const { call } = target;
   const objNode = from ? (call.method === "fromTo" ? call.fromArg : null) : call.varsArg;
@@ -1827,7 +1826,7 @@ export function removePropertyFromAnimation(
 export function removeAllKeyframesFromScript(script: string, animationId: string): string {
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return script;
-  const target = parsed.located.find((l) => l.id === animationId);
+  const target = locateTween(parsed, animationId);
   if (!target) return script;
   const kfs = target.animation.keyframes?.keyframes;
   if (!kfs || kfs.length === 0) return script;
@@ -1924,7 +1923,7 @@ export function convertToKeyframesFromScript(
 ): string {
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return script;
-  const target = parsed.located.find((l) => l.id === animationId);
+  const target = locateTween(parsed, animationId);
   if (!target) return script;
   const { animation, call } = target;
   if (authorsKeyframes(animation)) return script;
@@ -2016,7 +2015,7 @@ export function materializeKeyframesFromScript(
   if (keyframes.length === 0) return script;
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return script;
-  const target = parsed.located.find((l) => l.id === animationId);
+  const target = locateTween(parsed, animationId);
   if (!target) return script;
 
   const { call } = target;
@@ -2072,7 +2071,7 @@ export function replaceTweenWithKeyframesInScript(
   },
 ): string | null {
   const parsed = parseGsapScriptAcornForWrite(script);
-  const target = parsed?.located.find((l) => l.id === animationId);
+  const target = locateTween(parsed, animationId);
   const call = target?.call;
   if (!target || call?.varsArg?.type !== "ObjectExpression") return null;
   const { animation } = target;
@@ -2261,7 +2260,7 @@ export function splitIntoPropertyGroupsFromScript(
 ): { script: string; ids: string[] } {
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return { script, ids: [animationId] };
-  const target = parsed.located.find((l) => l.id === animationId);
+  const target = locateTween(parsed, animationId);
   if (!target) return { script, ids: [animationId] };
   const { animation } = target;
   if (animation.hasUnresolvedKeyframes) return { script, ids: [animationId] };
@@ -2511,7 +2510,7 @@ export function setArcPathInScript(
 ): string {
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return script;
-  const target = parsed.located.find((l) => l.id === animationId);
+  const target = locateTween(parsed, animationId);
   if (!target) return script;
   const ms = new MagicString(script);
   const handled = config.enabled
@@ -2528,7 +2527,7 @@ export function updateArcSegmentInScript(
 ): string {
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return script;
-  const target = parsed.located.find((l) => l.id === animationId);
+  const target = locateTween(parsed, animationId);
   if (!target) return script;
 
   const { call, animation } = target;
@@ -2583,7 +2582,7 @@ export function updateMotionPathPointInScript(
   point: { x: number; y: number },
 ): string {
   const parsed = parseGsapScriptAcornForWrite(script);
-  const target = parsed?.located.find((entry) => entry.id === animationId);
+  const target = locateTween(parsed, animationId);
   if (!target?.animation.arcPath?.enabled) return script;
   const waypoints = extractArcWaypoints(target.animation);
   if (waypoints.length < 2 || pointIndex < 0 || pointIndex >= waypoints.length) return script;
@@ -2604,7 +2603,7 @@ export function addMotionPathPointInScript(
   point: { x: number; y: number },
 ): string {
   const parsed = parseGsapScriptAcornForWrite(script);
-  const target = parsed?.located.find((entry) => entry.id === animationId);
+  const target = locateTween(parsed, animationId);
   const arc = target?.animation.arcPath;
   if (!target || !arc?.enabled || hasCubicSegments(arc.segments)) return script;
   const waypoints = extractArcWaypoints(target.animation);
@@ -2621,7 +2620,7 @@ export function removeMotionPathPointInScript(
   index: number,
 ): string {
   const parsed = parseGsapScriptAcornForWrite(script);
-  const target = parsed?.located.find((entry) => entry.id === animationId);
+  const target = locateTween(parsed, animationId);
   const arc = target?.animation.arcPath;
   if (!target || !arc?.enabled || hasCubicSegments(arc.segments)) return script;
   const waypoints = extractArcWaypoints(target.animation);
@@ -2884,6 +2883,35 @@ function isForEachStatement(node: Node): boolean {
   );
 }
 
+/**
+ * The call `unrollDynamicAnimations` rewrites for `animationId`. A call shared by several listed
+ * tweens qualifies only in a loop outside any function; a helper's copies need whole-timeline unroll.
+ */
+export function unrollTarget(
+  parsed: ParsedGsapAcornForWrite,
+  animationId: string,
+): ParsedGsapAcornForWrite["located"][number] | undefined {
+  const exact = locateTween(parsed, animationId);
+  if (exact) return exact;
+  const shared = parsed.located.find(
+    (l) => l.sharedIds && (l.id === animationId || l.sharedIds.includes(animationId)),
+  );
+  if (!shared) return undefined;
+  const { ancestors } = shared.call;
+  const loop = findEnclosingLoopNode(ancestors);
+  if (!loop) return undefined;
+  const insideFunction = ancestors.slice(0, ancestors.indexOf(loop)).some(isFunctionNode);
+  return insideFunction ? undefined : shared;
+}
+
+function isFunctionNode(node: Node): boolean {
+  return (
+    node.type === "FunctionExpression" ||
+    node.type === "FunctionDeclaration" ||
+    node.type === "ArrowFunctionExpression"
+  );
+}
+
 /** The nearest enclosing loop / forEach AST node (not just its byte range). */
 function findEnclosingLoopNode(ancestors: Node[]): Node | null {
   for (let i = ancestors.length - 2; i >= 0; i--) {
@@ -3009,11 +3037,7 @@ function loopBodyRawStatements(loopNode: Node): Node[] {
 /** A node that re-binds `indexVar`: a re-declaration or a function param. */
 function rebindsIndex(node: Node, indexVar: string): boolean {
   if (node.type === "VariableDeclarator") return node.id?.name === indexVar;
-  if (
-    node.type === "FunctionExpression" ||
-    node.type === "FunctionDeclaration" ||
-    node.type === "ArrowFunctionExpression"
-  ) {
+  if (isFunctionNode(node)) {
     return (node.params ?? []).some((p: Node) => p?.name === indexVar);
   }
   return false;
@@ -3133,7 +3157,7 @@ export function unrollDynamicAnimations(
   if (elements.length === 0) return script;
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return script;
-  const target = parsed.located.find((l) => l.id === animationId);
+  const target = unrollTarget(parsed, animationId);
   if (!target) return script;
 
   const ms = new MagicString(script);

@@ -97,6 +97,9 @@ export {
   MAX_VP9_CPU_USED,
   MIN_VP9_CPU_USED,
   normalizeVp9CpuUsed,
+  DEFAULT_VP9_DEADLINE,
+  isVp9DeadlineSetting,
+  type Vp9DeadlineSetting,
 } from "./services/vp9Options.js";
 export {
   getCgroupMemoryLimitMb,
@@ -187,6 +190,7 @@ export {
   applyVideoMetadataHints,
   readChromeCpuSeconds,
 } from "./services/frameCapture.js";
+export { answerPageDialogs } from "./services/openPage.js";
 export {
   CaptureFailure,
   classifyCaptureFailure,
@@ -195,6 +199,8 @@ export {
   type CaptureFailureKind,
   type CaptureWorkerDiagnostic,
 } from "./services/captureFailure.js";
+export { PageScriptBusyError, sessionFailure } from "./services/pageResponsiveness.js";
+export { createStallClock, type StallClock } from "./utils/stallClock.js";
 export {
   createChromeMemorySampler,
   type ChromeMemoryStats,
@@ -532,6 +538,10 @@ export {
   blitRgba8OverRgb48le,
   blitRgb48leRegion,
   blitRgb48leAffine,
+  alphaPlaneToGrey,
+  greyToAlphaPlane,
+  premultipliedToRgba64le,
+  type AlphaPlane,
   parseTransformMatrix,
   roundedRectAlpha,
   resampleRgb48leObjectFit,

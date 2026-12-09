@@ -287,6 +287,12 @@ describe("buildStreamingArgs", () => {
 
       expect(args[args.indexOf("-cpu-used") + 1]).toBe("2");
     });
+
+    it("uses the realtime deadline when the engine config asks for it", () => {
+      const args = buildStreamingArgs({ ...baseVp9, vp9Deadline: "realtime" }, "/tmp/out.webm");
+
+      expect(args[args.indexOf("-deadline") + 1]).toBe("realtime");
+    });
   });
 
   it.each([
@@ -1472,5 +1478,28 @@ describe("buildStreamingArgs video layer", () => {
     expect(() => buildStreamingArgs({ ...withLayer, ...over }, "/tmp/out.mp4", "nvenc")).toThrow(
       /videoLayer needs/,
     );
+  });
+});
+
+describe("raw frames encoded as a chunk", () => {
+  const raw = { ...baseSdr, codec: "h264" as const, rawInputFormat: "rgb48le" as const };
+  const tags = (args: string[]) => [
+    args[args.indexOf("-sar") + 1],
+    args[args.indexOf("-chroma_sample_location") + 1],
+  ];
+
+  it("tags pixel aspect and chroma siting as the JPEG-frame chunks it joins", () => {
+    const args = buildStreamingArgs(
+      { ...raw, lockGopForChunkConcat: true, gopSize: 30 },
+      "/tmp/out.mp4",
+      null,
+    );
+    expect(tags(args)).toEqual(["1", "center"]);
+  });
+
+  it("leaves a single-pass raw-frame encode untagged", () => {
+    const args = buildStreamingArgs(raw, "/tmp/out.mp4", null);
+    expect(args).not.toContain("-sar");
+    expect(args).not.toContain("-chroma_sample_location");
   });
 });

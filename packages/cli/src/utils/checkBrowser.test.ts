@@ -2153,6 +2153,7 @@ it("reports a GIF the page set after load, once, including one set during sampli
 function fakePage() {
   return Object.assign(Object.create(null), {
     on: vi.fn(),
+    evaluateOnNewDocument: vi.fn(async () => undefined),
     viewport: () => ({ width: 640, height: 360 }),
     screenshot: vi.fn(async () => "c3R1Yg=="),
     addScriptTag: vi.fn(async ({ content }: { content: string }) => {

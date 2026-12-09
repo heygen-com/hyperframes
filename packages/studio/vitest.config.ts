@@ -9,6 +9,7 @@ export default mergeConfig(
   defineConfig({
     esbuild: { define: { "import.meta.hot": "undefined" } },
     test: {
+      setupFiles: ["../../scripts/vitest-file-tmp.mjs"],
       sequence: { sequencer: BrowserTimeSequencer },
       projects: [
         {

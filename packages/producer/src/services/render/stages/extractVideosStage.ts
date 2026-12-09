@@ -64,11 +64,7 @@ import {
   videoAudioId,
   type ShownBox,
 } from "@hyperframes/engine";
-import {
-  collectVideoMetadataHints,
-  collectVideoReadinessSkipIds,
-  type RenderJob,
-} from "../../renderOrchestrator.js";
+import { heldVideoCaptureOptions, type RenderJob } from "../../renderOrchestrator.js";
 import {
   materializeExtractedFramesForCompiledDir,
   reportExtractProgress,
@@ -619,11 +615,10 @@ export async function runExtractVideosStage(
         resolveRenderFpsConfig(job.config.fps).value,
       );
     }
-    videoReadinessSkipIds = collectVideoReadinessSkipIds(
+    ({ skipReadinessVideoIds: videoReadinessSkipIds, videoMetadataHints } = heldVideoCaptureOptions(
       nativeHdrVideoIds,
       extractionResult.extracted,
-    );
-    videoMetadataHints = collectVideoMetadataHints(extractionResult.extracted);
+    ));
 
     appendAutoDetectedVideoAudio(composition, extractionResult.extracted);
   }

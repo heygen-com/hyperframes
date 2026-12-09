@@ -1077,6 +1077,17 @@ function hasUsableVideoDimensions(metadata: ExtractedVideoReadinessInput["metada
   );
 }
 
+/** Which videos a capture page holds (no media of its own, drawn from extracted frames) and the box each gets. */
+export function heldVideoCaptureOptions(
+  nativeHdrVideoIds: ReadonlySet<string>,
+  extractedVideos: readonly ExtractedVideoReadinessInput[],
+): { skipReadinessVideoIds: string[]; videoMetadataHints: CaptureVideoMetadataHint[] } {
+  return {
+    skipReadinessVideoIds: collectVideoReadinessSkipIds(nativeHdrVideoIds, extractedVideos),
+    videoMetadataHints: collectVideoMetadataHints(extractedVideos),
+  };
+}
+
 export function collectVideoMetadataHints(
   extractedVideos: readonly ExtractedVideoReadinessInput[],
 ): CaptureVideoMetadataHint[] {
@@ -2758,6 +2769,8 @@ export function shouldRetryViaPinnedFallback(args: {
   isDeRendererStall?: boolean;
   /** The producer's no-progress watchdog tripped around a sequential capture call. */
   isSequentialCaptureStall?: boolean;
+  /** The watchdog tripped on a page whose own script never returned: every session stalls the same way. */
+  isPageScriptBusy?: boolean;
   /**
    * The parallel streaming stage's watchdog tripped. Routing-independent
    * like the sequential stall: on the non-drawElement router (default
@@ -2778,7 +2791,7 @@ export function shouldRetryViaPinnedFallback(args: {
   /** The failed attempt captured through BeginFrame; screenshot is the baseline for any failure there. */
   isBeginFrameCapture?: boolean;
 }): boolean {
-  if (args.isCancellation || args.isEncoderInterrupted) return false;
+  if (args.isCancellation || args.isEncoderInterrupted || args.isPageScriptBusy) return false;
   if (args.isVerifyError || args.isDeCaptureError) return true;
   if (args.isBeginFrameCapture === true) return true;
   if (args.isDeRendererStall === true || args.isSequentialCaptureStall === true) return true;
@@ -2803,6 +2816,13 @@ export function isDeRendererStallError(err: unknown): boolean {
  * wraps its typed cause in CaptureStageError, so match both the inner name and
  * the stable, mode-bearing outer message.
  */
+export function isPageScriptBusyError(err: unknown): boolean {
+  for (let at = err, depth = 0; at instanceof Error && depth < 8; at = at.cause, depth++) {
+    if (/^\[Render\] The composition's script kept the page busy/.test(at.message)) return true;
+  }
+  return false;
+}
+
 export function isSequentialCaptureStallError(err: unknown): boolean {
   if (!(err instanceof Error)) return false;
   return (
@@ -5563,6 +5583,7 @@ async function executeRenderPipeline(input: {
                   bitrate: effectiveBitrate,
                   pixelFormat: preset.pixelFormat,
                   vp9CpuUsed: cfg.vp9CpuUsed,
+                  vp9Deadline: cfg.vp9Deadline,
                   useGpu: job.config.useGpu,
                   imageFormat: segmentImageFormat,
                   hdr: preset.hdr,
@@ -5736,6 +5757,7 @@ async function executeRenderPipeline(input: {
                   bitrate: effectiveBitrate,
                   pixelFormat: preset.pixelFormat,
                   vp9CpuUsed: cfg.vp9CpuUsed,
+                  vp9Deadline: cfg.vp9Deadline,
                   useGpu: job.config.useGpu,
                   imageFormat: captureOptions.format || "jpeg",
                   ...(videoLayer ? { videoLayer: videoLayer.layer } : {}),
@@ -5797,6 +5819,7 @@ async function executeRenderPipeline(input: {
               deParallelRouter,
               isDeRendererStall: isDeStall,
               isSequentialCaptureStall: isSequentialStall,
+              isPageScriptBusy: isPageScriptBusyError(err),
               isParallelCaptureStall: isParallelStall,
               isEncoderDeath,
               isTransientCaptureError: isTransientBrowserError(err),
