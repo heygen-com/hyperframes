@@ -519,19 +519,25 @@ function makerForms(call: Call, into: Reach): void {
   }
 }
 
+const builtArg = (arg: unknown, scopes: Set<string>[]): arg is Ast =>
+  isAst(arg) && foldText(arg, scopes) === null;
+
 function markupForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]): void {
   for (const at of pageMakers.markup.callees.get(call.callee) ?? []) {
     const arg = call.unknown ? node : call.args[at];
-    if (isAst(arg) && foldText(arg, scopes) === null) pin(into, MARKUP_BUILT, arg);
+    if (builtArg(arg, scopes)) pin(into, MARKUP_BUILT, arg);
   }
 }
 
+const tweenVarsOf = (call: Call) =>
+  (TWEENS.has(call.name) ? call.args : []).filter(
+    (one): one is Ast => isAst(one) && one.type === "ObjectExpression",
+  );
+
 // gsap reads a function among a tween's own keys as a callback, never as an attribute.
 function tweenVars(call: Call): void {
-  if (!TWEENS.has(call.name)) return;
-  for (const arg of call.args)
-    if (isAst(arg) && arg.type === "ObjectExpression")
-      for (const one of arg.properties as Ast[]) CALLBACKS.add(one);
+  for (const vars of tweenVarsOf(call))
+    for (const one of vars.properties as Ast[]) CALLBACKS.add(one);
 }
 
 const onCall: Handler = (node, into, scopes) => {
