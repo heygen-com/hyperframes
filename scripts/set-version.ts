@@ -19,6 +19,7 @@ import { join, posix } from "path";
 import { execFileSync } from "child_process";
 import { pathToFileURL } from "url";
 import { CLI_SEMVER_PATTERN } from "./cli-options.ts";
+import { RELEASE_NOTES } from "./ci/release-only-diff.mjs";
 
 const PACKAGES = [
   "packages/share",
@@ -140,11 +141,17 @@ function createReleaseCommitAndTag(version: string, skipMonotonicityCheck: boole
   }
 
   const allowedPaths = releaseAllowedPaths(version);
-  assertNoUnexpectedChanges(collectChangedPaths(), allowedPaths);
+  const changedPaths = collectChangedPaths();
+  assertNoUnexpectedChanges(changedPaths, allowedPaths);
 
   // Pass git arguments as an array (execFileSync, no shell) so the interpolated
   // version and paths can never be interpreted as shell commands.
-  const pathsToAdd = allowedPaths.filter((path) => existsSync(join(ROOT, path)));
+  const pathsToAdd = [
+    ...new Set([
+      ...allowedPaths.filter((path) => existsSync(join(ROOT, path))),
+      ...changedPaths.filter((path) => RELEASE_NOTES.test(path)),
+    ]),
+  ];
   execFileSync("git", ["add", ...pathsToAdd], { cwd: ROOT, stdio: "inherit" });
   execFileSync("git", ["commit", "-m", `chore: release v${version}`], {
     cwd: ROOT,
@@ -351,7 +358,7 @@ export function splitNulList(output: string): string[] {
 
 export function findUnexpectedChanges(changedPaths: string[], allowedPaths: string[]): string[] {
   const allowed = new Set(allowedPaths);
-  return changedPaths.filter((path) => !allowed.has(path));
+  return changedPaths.filter((path) => !allowed.has(path) && !RELEASE_NOTES.test(path));
 }
 
 function assertNoUnexpectedChanges(changedPaths: string[], allowedPaths: string[]) {

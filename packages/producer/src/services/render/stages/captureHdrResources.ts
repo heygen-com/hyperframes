@@ -16,6 +16,7 @@
  * exist, leaving the caller with empty maps that the hot loop tolerates.
  */
 
+import { alphaDecoderFor, videoHasAlpha } from "@hyperframes/parsers/media-alpha";
 import { mkdirSync, readFileSync, rmSync, statSync, statfsSync } from "node:fs";
 import {
   type CaptureSession,
@@ -454,7 +455,7 @@ export async function extractHdrVideoFrames(args: {
     );
     extractionWindows.set(videoId, { window, metadata });
     prep.hdrVideoStartTimes.set(videoId, window.compositionStart);
-    const frameSize = dims.width * dims.height * 6;
+    const frameSize = dims.width * dims.height * hdrBytesPerPixel(metadata);
     const frames = window.finalFrameOnly ? 1 : Math.ceil(window.durationSeconds * fps);
     scratchBytes +=
       Math.min(frames, maxResident * hdrWindowFrames(frameSize, windowBytes)) * frameSize;
@@ -476,7 +477,10 @@ export async function extractHdrVideoFrames(args: {
       const frameDir = createStagingDir(framesDir, `hdr_${tempDirSafePrefix(videoId)}-`);
       createdFrameDirs.add(frameDir);
       const dims = prep.hdrExtractionDims.get(videoId) ?? { width, height };
-      const frameSize = dims.width * dims.height * 6;
+      const hasAlpha = hdrHasAlpha(metadata);
+      // VP8/VP9 keep alpha in a side plane only their libvpx decoders read; ProRes 4444's own decoder reads it.
+      const decoder = hasAlpha ? alphaDecoderFor(metadata.videoCodec) : null;
+      const frameSize = dims.width * dims.height * hdrBytesPerPixel(metadata);
       const extractionMediaStart = window.extractionMediaStart ?? window.mediaStart;
       const ffmpegSeek = ffmpegSeekSeconds(metadata, extractionMediaStart);
       const scale = `scale=${dims.width}:${dims.height}:force_original_aspect_ratio=increase,crop=${dims.width}:${dims.height}`;
@@ -500,6 +504,7 @@ export async function extractHdrVideoFrames(args: {
               // return zero frames for valid unindexed/negative-base transports.
               [
                 ...urlInputArgs(srcPath),
+                ...(decoder ? ["-c:v", decoder] : []),
                 "-i",
                 srcPath,
                 "-ss",
@@ -518,9 +523,18 @@ export async function extractHdrVideoFrames(args: {
                 firstFrame: spec.firstFrame,
                 frames: spec.frames,
                 scale,
+                decoder,
               });
           const result = await runFfmpegImpl(
-            [...ffmpegArgs, "-pix_fmt", "rgb48le", "-f", "rawvideo", "-y", spec.path],
+            [
+              ...ffmpegArgs,
+              "-pix_fmt",
+              hasAlpha ? "rgba64le" : "rgb48le",
+              "-f",
+              "rawvideo",
+              "-y",
+              spec.path,
+            ],
             { signal: abortSignal },
           );
           if (!result.success) {
@@ -561,6 +575,12 @@ export async function extractHdrVideoFrames(args: {
           return held.totalFrames;
         },
         scratch: Buffer.allocUnsafe(frameSize),
+        ...(hasAlpha && {
+          alpha: {
+            colour: Buffer.allocUnsafe(dims.width * dims.height * 6),
+            plane: new Uint16Array(dims.width * dims.height),
+          },
+        }),
         loop: video.loop,
         mediaStart: extractionMediaStart,
         videoStartSeconds: videoStartOnMediaTimeline(metadata),
@@ -594,6 +614,7 @@ function hdrWindowFfmpegArgs(a: {
   firstFrame: number;
   frames: number;
   scale: string;
+  decoder: string | null;
 }): string[] {
   const unit = Math.ceil(a.fps);
   const seekFrame = a.firstFrame < unit ? 0 : (Math.floor(a.firstFrame / unit) - 1) * unit;
@@ -602,10 +623,17 @@ function hdrWindowFfmpegArgs(a: {
   if (trim > 0) filters.push(`trim=start_frame=${trim}`);
   return [
     ...urlInputArgs(a.srcPath),
-    ...["-ss", (a.ffmpegSeek + seekFrame / a.fps).toFixed(6), "-i", a.srcPath],
+    ...["-ss", (a.ffmpegSeek + seekFrame / a.fps).toFixed(6)],
+    ...(a.decoder ? ["-c:v", a.decoder] : []),
+    ...["-i", a.srcPath],
     ...["-vf", filters.join(","), "-frames:v", String(a.frames), "-fps_mode", "passthrough"],
   ];
 }
+
+const hdrHasAlpha = (metadata: VideoMetadata) =>
+  videoHasAlpha(metadata.videoCodec, metadata.hasAlpha, metadata.alphaPlaneDecoded);
+
+const hdrBytesPerPixel = (metadata: VideoMetadata) => (hdrHasAlpha(metadata) ? 8 : 6);
 
 function holdFirstFrameUntilStreamStarts(
   windows: HdrFrameWindows,

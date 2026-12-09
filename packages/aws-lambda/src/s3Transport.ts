@@ -44,8 +44,8 @@ import {
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import {
   assertSha256,
+  holdsDigest,
   inspectContentAddressedObject,
-  isDigestCheckedMultipart,
   isS3NotFound,
   isS3PreconditionFailed,
   multipartUpload,
@@ -131,10 +131,7 @@ export async function presignVerifiedS3GetUrl(
   const head = await client.send(
     new HeadObjectCommand({ Bucket: bucket, Key: key, ChecksumMode: "ENABLED" }),
   );
-  const expectedChecksum = Buffer.from(expectedSha256, "hex").toString("base64");
-  const attested =
-    head.ChecksumSHA256 === expectedChecksum || isDigestCheckedMultipart(head, expectedSha256);
-  if (!attested || head.ContentLength !== expectedSize) {
+  if (!holdsDigest(head, expectedSha256) || head.ContentLength !== expectedSize) {
     const error = new Error(
       `[s3Transport] PLAN_ARTIFACT_DIGEST_MISMATCH: ${uri} expected ${expectedSha256} (${expectedSize} bytes), S3 holds checksum ${String(head.ChecksumSHA256)} (${String(head.ContentLength)} bytes)`,
     );

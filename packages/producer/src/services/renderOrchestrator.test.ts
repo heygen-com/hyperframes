@@ -10,6 +10,7 @@ import type {
 } from "@hyperframes/engine";
 import {
   CaptureFailure,
+  classifyCaptureFailure,
   DEFAULT_CONFIG,
   DrawElementCaptureError,
   executeParallelCapture,
@@ -17,6 +18,7 @@ import {
   readCaptureOverrides,
 } from "@hyperframes/engine";
 import type { CompiledComposition } from "./htmlCompiler.js";
+import { CaptureStageError } from "./render/captureStageError.js";
 
 // Replace only the two engine functions the adaptive-retry loop uses to touch
 // disk; everything else (distributeFrames, types, etc.) stays real so the loop
@@ -49,6 +51,7 @@ import {
   resetCaptureAttemptProgress,
   shouldRetryViaPinnedFallback,
   isDeRendererStallError,
+  isPageScriptBusyError,
   isSequentialCaptureStallError,
   isParallelCaptureStallError,
   isParallelStreamForced,
@@ -4153,6 +4156,28 @@ describe("sequential capture stall recovery", () => {
       ),
     ).toBe(true);
     expect(isSequentialCaptureStallError(new Error("ordinary screenshot failure"))).toBe(false);
+  });
+
+  it("does not retry a page whose own script never returned, on any route or capture mode", () => {
+    const busy = new CaptureStageError({
+      cause: new Error(
+        "[Render] The composition's script kept the page busy for 60000ms (stuck at frame 60/180).",
+      ),
+      browserConsole: [],
+    });
+    expect(isPageScriptBusyError(busy)).toBe(true);
+    expect(classifyCaptureFailure(busy).kind).toBe("authoring");
+    expect(
+      shouldRetryViaPinnedFallback({
+        isVerifyError: false,
+        isCancellation: false,
+        isEncoderInterrupted: false,
+        deWorkerInversion: "inverted",
+        deParallelRouter: "routed",
+        isBeginFrameCapture: true,
+        isPageScriptBusy: true,
+      }),
+    ).toBe(false);
   });
 });
 

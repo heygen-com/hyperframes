@@ -287,6 +287,12 @@ describe("buildStreamingArgs", () => {
 
       expect(args[args.indexOf("-cpu-used") + 1]).toBe("2");
     });
+
+    it("uses the realtime deadline when the engine config asks for it", () => {
+      const args = buildStreamingArgs({ ...baseVp9, vp9Deadline: "realtime" }, "/tmp/out.webm");
+
+      expect(args[args.indexOf("-deadline") + 1]).toBe("realtime");
+    });
   });
 
   it.each([

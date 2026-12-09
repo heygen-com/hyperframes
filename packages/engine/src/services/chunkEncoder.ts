@@ -313,6 +313,7 @@ export function buildEncoderArgs(
     bitrate,
     pixelFormat = "yuv420p",
     vp9CpuUsed,
+    vp9Deadline: vp9DeadlineSetting,
     useGpu = false,
   } = options;
 
@@ -464,7 +465,7 @@ export function buildEncoderArgs(
     }
   } else if (codec === "vp9") {
     args.push("-c:v", "libvpx-vp9", "-b:v", bitrate || "0", "-crf", String(quality));
-    args.push("-deadline", vp9Deadline(preset));
+    args.push("-deadline", vp9Deadline(preset, vp9DeadlineSetting));
     args.push("-row-mt", "1");
     appendVp9CpuUsedArg(args, vp9CpuUsed);
     args.push("-vf", sdrFilterKeepingAlpha(pixelFormat));

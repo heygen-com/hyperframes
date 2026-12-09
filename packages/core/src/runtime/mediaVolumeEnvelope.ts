@@ -1,3 +1,4 @@
+import { setRuntimeVolume } from "./runtimeVolume";
 import type { RuntimeTimelineChildLike, RuntimeTimelineLike } from "./types";
 import { clampAudioGain, withUnclampedVolume } from "../audioGain.js";
 import { parseStrictFiniteTimingNumber } from "./playbackRate";
@@ -178,7 +179,7 @@ function probeKeyframesInWindow(
   const keyframes: VolumeKeyframe[] = withUnclampedVolume(el, () => {
     // Reset to data-volume so GSAP captures the correct FROM value. Above
     // unity that only survives because the shadow accessor is installed.
-    el.volume = staticVolume;
+    setRuntimeVolume(el, staticVolume);
 
     const samples: VolumeKeyframe[] = [];
     let previousSample: VolumeKeyframe | undefined;

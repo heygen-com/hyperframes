@@ -1812,7 +1812,13 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
       browserHostile: boolean;
       representativeMime: string | null;
       hasAlpha: boolean;
-      source?: { width: number; height: number; bitDepth: number; bitrate: number };
+      source?: {
+        width: number;
+        height: number;
+        bitDepth: number;
+        bitrate: number;
+        hasAudio?: boolean;
+      };
     } | null>;
   }): Promise<typeof import("./preview.js")> {
     vi.resetModules();
@@ -1877,21 +1883,6 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
           representativeMime: null,
           hasAlpha: false,
         })),
-      isProxyVariant: (value: string) => value === "h264" || value === "vp8",
-      isProxyVariantRequest: (value: string) =>
-        value === "auto" || value === "h264" || value === "vp8",
-      proxyVariantFor: (facts: { hasAlpha: boolean }) => (facts.hasAlpha ? "vp8" : "h264"),
-      resolveProxyVariantRequest: (
-        request: "auto" | "h264" | "vp8",
-        facts: { hasAlpha: boolean },
-      ) => {
-        const expected = facts.hasAlpha ? "vp8" : "h264";
-        return request === "auto" || request === expected ? expected : null;
-      },
-      PROXY_VARIANT_CONFIG: {
-        h264: { extension: ".mp4", contentType: "video/mp4" },
-        vp8: { extension: ".webm", contentType: "video/webm" },
-      },
     }));
     return import("./preview.js");
   }
@@ -1960,6 +1951,90 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
       }
     },
   );
+
+  describe("?hf-proxy=audio: a video file's sound track alone", () => {
+    const talkingHead = (hasAudio: boolean) => async () => ({
+      codecName: "h264",
+      browserHostile: false,
+      representativeMime: null,
+      hasAlpha: false,
+      source: { width: 1080, height: 1920, bitDepth: 8, bitrate: 7_000_000, hasAudio },
+    });
+
+    // fails without the fix: an <audio> on a video file could only stream the whole file, picture bytes included.
+    it("serves the sound-only copy of a playable video with sound, as audio, at no size", async () => {
+      const projectDir = createProjectDir();
+      writeFileSync(join(projectDir, "talk.mp4"), "original-bytes");
+      const resolveProxyMock = vi.fn(async () => {
+        const copyPath = join(projectDir, "talk.m4a");
+        writeFileSync(copyPath, "sound-bytes");
+        return copyPath;
+      });
+      const { registerPreviewRoutes: register } = await loadPreviewModule({
+        resolveProxyImpl: resolveProxyMock,
+        probeAssetCodecImpl: talkingHead(true),
+      });
+      const app = new Hono();
+      register(app, createAdapter(projectDir));
+
+      const res = await app.request(
+        "http://localhost/projects/demo/preview/talk.mp4?hf-proxy=audio",
+      );
+
+      expect([res.status, res.headers.get("Content-Type"), await res.text()]).toEqual([
+        200,
+        "audio/mp4",
+        "sound-bytes",
+      ]);
+      expect(resolveProxyMock).toHaveBeenCalledWith(
+        projectDir,
+        join(projectDir, "talk.mp4"),
+        "audio",
+        undefined,
+        { priority: false, waitMs: 0 },
+      );
+    });
+
+    it("asks for no copy of a video with no sound track", async () => {
+      const projectDir = createProjectDir();
+      writeFileSync(join(projectDir, "talk.mp4"), "original-bytes");
+      const resolveProxyMock = vi.fn(async () => join(projectDir, "never.m4a"));
+      const { registerPreviewRoutes: register } = await loadPreviewModule({
+        resolveProxyImpl: resolveProxyMock,
+        probeAssetCodecImpl: talkingHead(false),
+      });
+      const app = new Hono();
+      register(app, createAdapter(projectDir));
+
+      const res = await app.request(
+        "http://localhost/projects/demo/preview/talk.mp4?hf-proxy=audio",
+      );
+
+      expect(res.status).toBe(422);
+      expect(resolveProxyMock).not.toHaveBeenCalled();
+    });
+
+    it("has no size and no picture: a box or a still on it is not found", async () => {
+      const projectDir = createProjectDir();
+      writeFileSync(join(projectDir, "talk.mp4"), "original-bytes");
+      const resolveProxyMock = vi.fn(async () => join(projectDir, "never.m4a"));
+      const { registerPreviewRoutes: register } = await loadPreviewModule({
+        resolveProxyImpl: resolveProxyMock,
+        probeAssetCodecImpl: talkingHead(true),
+      });
+      const app = new Hono();
+      register(app, createAdapter(projectDir));
+      const base = "http://localhost/projects/demo/preview/talk.mp4?hf-proxy=audio";
+
+      const statuses = [
+        (await app.request(`${base}&hf-proxy-box=432x768`)).status,
+        (await app.request(`${base}&hf-proxy-still=1`)).status,
+      ];
+
+      expect(statuses).toEqual([404, 404]);
+      expect(resolveProxyMock).not.toHaveBeenCalled();
+    });
+  });
 
   describe("?hf-proxy=h264 on the static asset route", () => {
     it("serves proxy bytes with Accept-Ranges on a full request, and a 206 range slice on a Range request", async () => {

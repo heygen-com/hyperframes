@@ -1949,7 +1949,13 @@ export interface ParsedGsapAcornForWrite {
   timelineVar: string;
   hasTimeline: boolean;
   timelineDeclaration?: TimelineDetection["declaration"];
-  located: Array<{ id: string; call: TweenCallInfo; animation: GsapAnimation }>;
+  located: Array<{
+    id: string;
+    call: TweenCallInfo;
+    animation: GsapAnimation;
+    /** Read ids of the tweens this call makes when it runs more than once; list these, never `id`, which is private. */
+    sharedIds?: string[];
+  }>;
 }
 
 /**
@@ -1977,11 +1983,16 @@ export function parseGsapScriptAcornForWrite(script: string): ParsedGsapAcornFor
     applyTimelineDefaults(rawAnims, detection.defaults);
     resolveTimelinePositions(rawAnims, collectAddLabelDefs(ast, ref, scope, calls));
     const animations = assignStableIds(rawAnims);
-    const located = calls.map((call, i) => ({
-      id: animations[i]!.id,
-      call,
-      animation: animations[i]!,
-    }));
+    const readIds = calls.length ? readIdsBySourceCall(script, ast) : new Map();
+    const listed = new Set([...readIds.values()].flat());
+    const located = calls.map((call, i) =>
+      locateWithReadIds(
+        call,
+        animations[i]!,
+        readIds.get(call.node.callee?.property?.start) ?? [],
+        listed,
+      ),
+    );
     return {
       ast,
       timelineVar,
@@ -1992,6 +2003,69 @@ export function parseGsapScriptAcornForWrite(script: string): ParsedGsapAcornFor
   } catch {
     return null;
   }
+}
+
+/** The located tween an edit by `animationId` targets; a call shared by several tweens is never one. */
+export function locateTween(
+  parsed: ParsedGsapAcornForWrite | null | undefined,
+  animationId: string,
+): ParsedGsapAcornForWrite["located"][number] | undefined {
+  return parsed?.located.find((l) => l.id === animationId && !l.sharedIds);
+}
+
+/** The ids the read parse gives the tweens each source call makes. */
+const readIdsMemo = new Map<string, ReadonlyMap<number | undefined, readonly string[]>>();
+
+function readIdsBySourceCall(
+  script: string,
+  ast: any,
+): ReadonlyMap<number | undefined, readonly string[]> {
+  return rememberReadIds(script, readIdsMemo.get(script) ?? computeReadIds(script, ast));
+}
+
+function rememberReadIds(
+  script: string,
+  byCall: ReadonlyMap<number | undefined, readonly string[]>,
+): ReadonlyMap<number | undefined, readonly string[]> {
+  readIdsMemo.delete(script);
+  readIdsMemo.set(script, byCall);
+  if (readIdsMemo.size > PARSE_MEMO_ENTRIES) readIdsMemo.delete(readIdsMemo.keys().next().value!);
+  return byCall;
+}
+
+function computeReadIds(script: string, ast: any): Map<number | undefined, string[]> {
+  try {
+    return idsBySourceCall(readModel(script, structuredClone(ast)));
+  } catch {
+    // A script the read parse rejects lists no tweens, so no read id can reach the write parse's.
+    return new Map();
+  }
+}
+
+function idsBySourceCall({
+  animations,
+  sourceCalls,
+}: ReadModel): Map<number | undefined, string[]> {
+  const byCall = new Map<number | undefined, string[]>();
+  animations.forEach((animation, i) => {
+    byCall.set(sourceCalls[i], [...(byCall.get(sourceCalls[i]) ?? []), animation.id]);
+  });
+  return byCall;
+}
+
+function locateWithReadIds(
+  call: TweenCallInfo,
+  animation: GsapAnimation,
+  readIds: readonly string[],
+  listed: ReadonlySet<string>,
+): ParsedGsapAcornForWrite["located"][number] {
+  if (readIds.length === 1)
+    return { id: readIds[0]!, call, animation: { ...animation, id: readIds[0]! } };
+  // NUL starts no selector, so a listed id never reaches a call the editor doesn't list as one tween.
+  const id = listed.has(animation.id) ? `\u0000${animation.id}` : animation.id;
+  return readIds.length > 1
+    ? { id, call, animation, sharedIds: [...readIds] }
+    : { id, call, animation };
 }
 
 // ── Public API ────────────────────────────────────────────────────────────────
@@ -2024,35 +2098,45 @@ export function parseGsapScriptAcorn(script: string): ParsedGsap {
   return structuredClone(parsed);
 }
 
+interface ReadModel {
+  animations: GsapAnimation[];
+  /** Source offset of the call each animation came from; an inlined helper's copies keep their call's offset. */
+  sourceCalls: Array<number | undefined>;
+  detection: TimelineDetection;
+  ref: TimelineRef;
+  timelineVar: string;
+}
+
+function readModel(script: string, ast: any = parseProgram(script)): ReadModel {
+  const scope = collectScopeBindings(ast);
+  const detection = findTimelineVar(ast, scope);
+  const ref: TimelineRef = detection.ref ?? { kind: "identifier", name: "tl" };
+  const timelineVar = timelineRootSource(ref, script);
+  // Helpers and bounded loops expand so their tweens read at true positions; member timelines have none.
+  if (ref.kind === "identifier") {
+    try {
+      inlineComputedTimelines(ast, timelineVar, (node) => resolveNode(node, scope));
+    } catch {
+      /* fall back to current behavior */
+    }
+  }
+  const identifierBindings = collectIdentifierBindingIndex(ast);
+  const targetBindings = collectTargetBindings(ast, scope, identifierBindings);
+  const { anims, calls } = readTimelineTweens(
+    { ast, script, scope, identifierBindings, targetBindings },
+    ref,
+    detection.defaults,
+    true,
+  );
+  const sourceCalls = calls.map((call) => call.node.callee?.property?.start);
+  return { animations: assignStableIds(anims), sourceCalls, detection, ref, timelineVar };
+}
+
 function parseGsapScriptAcornUncached(script: string): ParsedGsap {
   try {
-    const ast = parseProgram(script);
-    const scope = collectScopeBindings(ast);
-    const detection = findTimelineVar(ast, scope);
-    const ref: TimelineRef = detection.ref ?? { kind: "identifier", name: "tl" };
-    const timelineVar = timelineRootSource(ref, script);
-    // Expand helper-built / bounded-loop timelines before analysis so their
-    // tweens resolve at true positions (read path only — the write path keeps
-    // original source nodes). Degrades to the un-inlined AST on any failure.
-    // Only identifier timelines use the helper-built pattern; inline member
-    // timelines have nothing to inline, so skip to avoid mis-rooting on member refs.
-    if (ref.kind === "identifier") {
-      try {
-        inlineComputedTimelines(ast, timelineVar, (node) => resolveNode(node, scope));
-      } catch {
-        /* fall back to current behavior */
-      }
-    }
-    const identifierBindings = collectIdentifierBindingIndex(ast);
-    const targetBindings = collectTargetBindings(ast, scope, identifierBindings);
-    const rawAnims = readTimelineAnimations(
-      { ast, script, scope, identifierBindings, targetBindings },
-      ref,
-      detection.defaults,
-      true,
-    );
-    const animations = assignStableIds(rawAnims);
-
+    const model = readModel(script);
+    rememberReadIds(script, idsBySourceCall(model));
+    const { animations, detection, ref, timelineVar } = model;
     const declPattern =
       ref.kind === "identifier"
         ? `(?:const|let|var)\\s+${timelineVar}\\s*=\\s*gsap\\.timeline\\s*\\([^)]*\\)\\s*;?`
@@ -2099,6 +2183,15 @@ export function readTimelineAnimations(
   defaults: TimelineDefaults | undefined,
   withGlobalSets: boolean,
 ): Omit<GsapAnimation, "id">[] {
+  return readTimelineTweens(context, ref, defaults, withGlobalSets).anims;
+}
+
+function readTimelineTweens(
+  context: ReadContext,
+  ref: TimelineRef,
+  defaults: TimelineDefaults | undefined,
+  withGlobalSets: boolean,
+): { anims: Omit<GsapAnimation, "id">[]; calls: TweenCallInfo[] } {
   const { ast, script, scope, identifierBindings, targetBindings } = context;
   const calls = findAllTweenCalls(ast, ref, scope, targetBindings).filter(
     (call) => withGlobalSets || !call.global,
@@ -2116,7 +2209,7 @@ export function readTimelineAnimations(
   // real per-element motion instead of a flat no-op. Done after positions so
   // duration is settled; before ids so the annotation is part of the id.
   annotateStaggeredCollections(rawAnims);
-  return rawAnims;
+  return { anims: rawAnims, calls };
 }
 
 /** Source offset of the first timeline or standalone GSAP MotionPathPlugin tween. */

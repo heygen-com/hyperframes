@@ -4,8 +4,10 @@ export type {
   PlaybackHeldBy,
   PlaybackMotionBlurReport,
   PreviewFrameShape,
+  PreviewShape,
   PreviewSizeBuckets,
   PreviewStuckCause,
+  PreviewTiming,
   PreviewTrouble,
   RuntimeSeekOptions,
   RuntimeTimelineClipIdentity,
@@ -69,6 +71,13 @@ export type {
   AuthoredTimingWindow,
 } from "./runtime/authoredTiming.js";
 export { resolveAuthoredTimingWindow } from "./runtime/authoredTiming.js";
+export {
+  GIF_VIDEO_ATTR,
+  RUNTIME_GIF_UNREADABLE_PREFIX,
+  markAuthoredGifs,
+  runtimeGifCheckMessage,
+} from "./runtime/runtimeGif.js";
+export type { RuntimeGifFinding } from "./runtime/runtimeGif.js";
 
 export {
   CANVAS_DIMENSIONS,
@@ -168,6 +177,7 @@ export {
 
 export {
   AUDIO_GROUP_RENDER_ID_ATTR,
+  HF_HELD_POSTER_ATTR,
   MEDIA_RENDER_ID_ATTR,
   assignMediaRenderIds,
 } from "./compiler/mediaRenderIds";

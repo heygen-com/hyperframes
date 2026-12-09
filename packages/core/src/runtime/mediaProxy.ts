@@ -1,3 +1,4 @@
+import { setRuntimeVolume } from "./runtimeVolume";
 import type { HeldReason } from "./previewTrouble";
 import { wallClearInterval, wallSetInterval, wallSetTimeout } from "./wallClock";
 import { runtimeLoad } from "./runtimeLoad";
@@ -303,7 +304,7 @@ function swapWhenStill(el: HTMLMediaElement, swap: () => void): boolean {
     const { currentTime, muted, volume } = el;
     held.run();
     el.muted = muted;
-    el.volume = volume;
+    setRuntimeVolume(el, volume);
     if (currentTime > 0)
       el.addEventListener(
         "loadedmetadata",
@@ -972,19 +973,34 @@ export function swapToProxy(
 /**
  * Proactive trigger: consult the codec map before an element's first
  * `load()` and swap ahead of time when the browser is known-unlikely to
- * decode it, avoiding an error flash. `<audio>` is never proxied (per the
- * plan's KTD — an HEVC container's AAC track demuxes fine regardless of the
- * browser's video codec support).
+ * decode it, avoiding an error flash. An `<audio>` is never swapped for its codec (an HEVC container's AAC track
+ * demuxes fine); on a video file it plays the sound-only copy.
  */
 export function maybeProxyProactively(el: HTMLMediaElement): void {
   if (isRenderMode(el)) return;
-  if (!isVideoElement(el)) return;
+  if (!isVideoElement(el)) return playSoundOnly(el);
   if (swappedElements.has(el)) return;
   const entry = codecEntryOf(el);
   const canPlay = entry?.representativeMime ? el.canPlayType(entry.representativeMime) : "";
   const playable = canPlay === "probably" || canPlay === "maybe";
   if (entry?.browserHostile && !playable) swapToProxy(el, entry, "proactive");
   else lightenIfHeavy(el, entry);
+}
+
+/** An `<audio>` on a video file with sound plays its sound-only copy once served, so the picture's bytes never load. */
+function playSoundOnly(el: HTMLMediaElement): void {
+  if (swappedElements.has(el) || proxyRequested.has(el) || !sourceFactsOf(el)?.hasAudio) return;
+  giveBackWhenDue(el);
+  const source = unproxiedSrc(el);
+  const originalSrc = currentSrcValue(el);
+  const href = appendProxyParam(originalSrc, "audio", null);
+  proxyRequested.set(el, el.getAttribute("src"));
+  const live = () => el.isConnected && unproxiedSrc(el) === source;
+  void waitForServedProxy(href, live).then((served) => {
+    if (!served || !live()) return void proxyRequested.delete(el);
+    swappedElements.set(el, source);
+    loadProxy(el, href, originalSrc, "audio", null, true);
+  });
 }
 
 function lightenIfHeavy(
