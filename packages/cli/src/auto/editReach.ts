@@ -12,7 +12,10 @@ import {
   type Reach,
   textAddresses,
 } from "./editAddress.js";
-import { type Ast, pageNames, scriptAdded, scriptReach, scriptTree } from "./editScript.js";
+import { makersOf } from "./editMakers.js";
+import { textPiece } from "./editPieces.js";
+import type { Ast } from "./editScope.js";
+import { scriptAdded, scriptReach, scriptTree } from "./editScript.js";
 import { Refused } from "./refused.js";
 
 const kept = (tag: string, name: string) =>
@@ -36,10 +39,17 @@ const textOf = (el: El): string =>
     )
     .join("");
 
+const ownText = (el: El): string =>
+  el.childNodes
+    .map((node) => (node.nodeName === "#text" && "value" in node ? node.value : ""))
+    .join("");
+
 interface Built {
   tag: string;
   attrs: [string, string][];
   text: () => string;
+  /** Its own text, without its children's. */
+  own: () => string;
 }
 
 const readAgainAsAnother = (value: string): boolean => {
@@ -48,14 +58,29 @@ const readAgainAsAnother = (value: string): boolean => {
   return !(el && "attrs" in el && el.attrs[0]?.value === value);
 };
 
-function markupReach(el: Built, into: Reach): void {
-  if (LOADERS.has(el.tag)) bump(into.loaders, el.tag);
+// What the page shows, read back by a script, becomes markup once written as markup: a tag the reader decodes from
+// &lt; is a tag there, and a piece of one may be joined to another.
+function shownInto(text: string, into: Reach): void {
+  if (/<[a-z!?/]/i.test(text)) into.markup.push(text);
+  if (textPiece(text)) into.exact.add(`text: ${text}`);
+}
+
+function attrsReach(el: Built, into: Reach): void {
   for (const [name, value] of el.attrs) {
     if (kept(el.tag, name)) into.exact.add(`<${el.tag} ${name}="${value}">`);
     if (readAgainAsAnother(value)) into.reread.add(`<${el.tag} ${name}="${value}">`);
     for (const address of addressesOf(name, value)) offsiteInto(address, into);
+    shownInto(value, into);
   }
+}
+
+const NOT_SHOWN = new Set(["script", "style"]);
+
+function markupReach(el: Built, into: Reach): void {
+  if (LOADERS.has(el.tag)) bump(into.loaders, el.tag);
+  attrsReach(el, into);
   if (el.tag === "style") for (const one of textAddresses(el.text())) offsiteInto(one, into);
+  if (!NOT_SHOWN.has(el.tag)) shownInto(el.own(), into);
 }
 
 const wholePage = (html: string) =>
@@ -79,6 +104,7 @@ function standardElements(whole: string): Built[] {
           a.value,
         ]),
         text: () => textOf(child),
+        own: () => ownText(child),
       });
       walk(
         child.nodeName === "template"
@@ -99,6 +125,8 @@ function linkedomElements(whole: string): Built[] {
         tag: el.localName.toLowerCase(),
         attrs: [...el.attributes].map((a) => [a.name.toLowerCase(), a.value]),
         text: () => el.textContent ?? "",
+        own: () =>
+          [...el.childNodes].map((node) => (node.nodeType === 3 ? node.textContent : "")).join(""),
       });
       if (el.localName === "template") walk((el as HTMLTemplateElement).content);
     }
@@ -178,8 +206,8 @@ function reachOf(page: string): Reach {
     const script = el.tag === "script" ? scriptOf(el, out) : null;
     if (script) scripts.push(script);
   }
-  const names = pageNames(scripts.map((one) => one.tree));
-  for (const one of scripts) scriptReach(one.tree, one.code, names, out);
+  const makers = makersOf(scripts.map((one) => one.tree));
+  for (const one of scripts) scriptReach(one.tree, one.code, out, makers);
   for (const markup of out.markup.splice(0))
     for (const el of elementsOf(markup)) markupReach(el, out);
   const built = emptyReach();
