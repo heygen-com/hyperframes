@@ -41,6 +41,7 @@
   "src/services/fileServer.file-race.test.ts",
   "src/services/fileServer.host.test.ts",
   "src/services/fileServer.listenError.test.ts",
+  "src/services/fileServer.pageLoads.test.ts",
   "src/services/outsideProjectAssets.test.ts",
   "src/services/compileInWorker.test.ts",
   "src/services/healthWorker.test.ts",

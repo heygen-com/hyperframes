@@ -39,7 +39,7 @@ import {
 import { findStageProxyBox } from "./compositionViewport.js";
 import { resolveAutoProxy } from "./projectConfig.js";
 import { savedThisRun } from "./savedThisRun.js";
-import { refusedSignInReturn } from "./strayRequestRefusal.js";
+import { refusedPageLoadFromAnotherOrigin, refusedSignInReturn } from "./strayRequestRefusal.js";
 import { injectMediaCodecMap } from "./compositionServer.js";
 import {
   resolveProxy,
@@ -381,6 +381,9 @@ function fileLoadedByAnotherSite(req: IncomingMessage): boolean {
   });
 }
 
+/** A framed load by another site keeps its sandboxed answer below; a top-level one has nothing to hold it. */
+const TOP_LEVEL_LOADS = ["document"];
+
 function loadedByAnotherSite(req: IncomingMessage, res: ServerResponse): boolean {
   const anotherSite = documentFromAnotherSite({
     fetchSite: req.headers["sec-fetch-site"] as string | undefined,
@@ -462,6 +465,7 @@ export async function serveStaticProjectHtml(
     }
     const url = req.url ?? "/";
     if (url === "/" || url === "/index.html") {
+      if (refusedPageLoadFromAnotherOrigin(req, res, "text/html", TOP_LEVEL_LOADS)) return;
       res.writeHead(200, { "Content-Type": getMimeType("index.html") });
       res.end(anotherSite ? markedHtml : servedHtml);
       return;
@@ -511,6 +515,8 @@ export async function serveStaticProjectHtml(
             return false;
           });
         } else {
+          const type = getMimeType(filePath);
+          if (refusedPageLoadFromAnotherOrigin(req, res, type, TOP_LEVEL_LOADS)) return;
           serveProjectFile(filePath, req.headers.range, anotherSite, res);
         }
         return;
