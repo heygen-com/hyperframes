@@ -91,6 +91,7 @@ describe("an edit to a script reaches nothing the script could not reach before"
       'subs[0].innerHTML = "<i></i>"',
     ],
     ["innerHTML given another value", 'root.innerHTML = "<i></i>"', "root.innerHTML = P.title"],
+    ["a custom property built in code", ...before('tl.set(root, { "--bg": P.title + "x" });')],
     [
       "Object.assign pointed at an element",
       "Object.assign({}, DEFAULTS",
@@ -99,6 +100,11 @@ describe("an edit to a script reaches nothing the script could not reach before"
   ])("refuses %s", (_, old, now) => {
     expect(PAGE.split(old)).toHaveLength(2);
     expect(edit(old, now)).toThrow(Refused);
+  });
+
+  it("refuses a built style value pointed at another value", () => {
+    const page = PAGE.replace(AT, () => `  root.style.backgroundImage = P.gap + "px";\n${AT}`);
+    expect(() => applied(page, [{ old: 'P.gap + "px"', new: 'P.title + "px"' }])).toThrow(Refused);
   });
 
   it("refuses an address joined in code, and does not count it among the page's own", () => {

@@ -32,6 +32,21 @@ export const ADDRESS_ATTRS = new Set([
   "icon",
 ]);
 export const LIST_ATTRS = new Set(["srcset", "imagesrcset", "ping", "archive"]);
+export const SETS_MARKUP_OR_ADDRESS = [
+  "innerHTML",
+  "outerHTML",
+  "insertAdjacentHTML",
+  "setHTMLUnsafe",
+  "createContextualFragment",
+  "srcdoc",
+  "cssText",
+  "src",
+  "href",
+  "srcset",
+  "xlink:href",
+  "action",
+  "formaction",
+];
 const DESCRIPTOR = /^\d*\.?\d+[wxh]$/i;
 
 export interface Reach {

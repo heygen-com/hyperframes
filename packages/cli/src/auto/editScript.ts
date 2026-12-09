@@ -9,6 +9,7 @@ import {
   LOADERS,
   offsiteInto,
   type Reach,
+  SETS_MARKUP_OR_ADDRESS,
   textAddresses,
 } from "./editAddress.js";
 
@@ -25,24 +26,24 @@ const SAFE_GLOBALS = words(
     "gsap document requestAnimationFrame cancelAnimationFrame arguments",
 );
 const MEMBER_DENY = words(
-  "innerHTML outerHTML insertAdjacentHTML srcdoc setAttribute setAttributeNS setAttributeNode write writeln open " +
+  "setAttribute setAttributeNS setAttributeNode write writeln open " +
     "fetch sendBeacon importScripts eval Function constructor prototype __proto__ defaultView location cookie " +
     "domain navigator XMLHttpRequest WebSocket EventSource Worker SharedWorker serviceWorker postMessage " +
-    "createContextualFragment DOMParser parseFromString setHTMLUnsafe Reflect Proxy getOwnPropertyDescriptor " +
-    "defineProperty opener cssText setProperty attributeStyleMap insertRule attributes getNamedItem " +
+    "DOMParser parseFromString Reflect Proxy getOwnPropertyDescriptor " +
+    "defineProperty opener setProperty attributeStyleMap insertRule attributes getNamedItem " +
     "adoptedStyleSheets submit requestSubmit click setTimeout setInterval " +
     CHANNELS,
 );
-for (const name of [...ADDRESS_ATTRS, ...LIST_ATTRS]) if (name !== "data") MEMBER_DENY.add(name);
+for (const name of [...SETS_MARKUP_OR_ADDRESS, ...ADDRESS_ATTRS, ...LIST_ATTRS])
+  if (name !== "data") MEMBER_DENY.add(name);
 const ATTR_DENY = new Set([...MEMBER_DENY].map((name) => name.toLowerCase()));
 const NAME_TEXT = words(
-  "innerHTML outerHTML insertAdjacentHTML setHTMLUnsafe createContextualFragment cssText constructor prototype " +
-    "__proto__ eval Function fetch importScripts XMLHttpRequest WebSocket EventSource Worker SharedWorker " +
-    "defaultView contentWindow opener sendBeacon postMessage setTimeout setInterval Reflect Proxy globalThis " +
-    "setAttribute setAttributeNS insertRule " +
+  "constructor prototype __proto__ eval Function fetch importScripts XMLHttpRequest WebSocket EventSource " +
+    "Worker SharedWorker defaultView contentWindow opener sendBeacon postMessage setTimeout setInterval Reflect " +
+    "Proxy globalThis setAttribute setAttributeNS insertRule " +
     CHANNELS,
 );
-const ATTR_TEXT = words("src href srcset srcdoc formaction xlink:href");
+const SET_TEXT = new Set(SETS_MARKUP_OR_ADDRESS.map((name) => name.toLowerCase()));
 const NOT_HANDLERS = words(
   "one ones once only onto online onset onsets onward onwards ongoing onion onions",
 );
@@ -192,7 +193,6 @@ const nameOf = (node: unknown): string | null =>
         ? String(node.value)
         : null;
 
-const isPlain = (node: unknown) => isAst(node) && node.type === "Literal";
 const isFunction = (node: unknown) => isAst(node) && node.type.endsWith("FunctionExpression");
 
 function calledName(callee: unknown): string | null {
@@ -299,7 +299,7 @@ const handlerText = (text: string) =>
 function textInto(text: string, into: Reach): void {
   for (const one of textAddresses(text)) offsiteInto(one, into);
   if (/<[a-z!?/]/i.test(text)) into.markup.push(text);
-  if (NAME_TEXT.has(text) || ATTR_TEXT.has(text.toLowerCase()) || handlerText(text))
+  if (NAME_TEXT.has(text) || SET_TEXT.has(text.toLowerCase()) || handlerText(text))
     bump(into.forms, `the name "${text}" written as text`);
 }
 
@@ -312,9 +312,17 @@ function builtText(text: string, into: Reach): void {
   into.builtMarkup.push(...found.markup);
 }
 
-const styleBuilt = (name: string | null, value: unknown, into: Reach) => {
-  if (STYLE_ADDRESS.test(name ?? "") && !isPlain(value)) bump(into.forms, STYLE_BUILT);
-};
+const styleName = (name: string) => name.startsWith("--") || STYLE_ADDRESS.test(name);
+
+function styleBuilt(
+  name: string,
+  node: Ast,
+  value: unknown,
+  into: Reach,
+  scopes: Set<string>[],
+): void {
+  if (styleName(name) && foldText(value, scopes) === null) pin(into, STYLE_BUILT, node);
+}
 
 const onIdentifier: Handler = (node, into, scopes) => {
   const name = String(node.name);
@@ -355,7 +363,7 @@ const onAssignment: Handler = (node, into, scopes) => {
     return [];
   }
   const name = nameOf(left.property) ?? "";
-  styleBuilt(name, node.right, into);
+  styleBuilt(name, node, node.right, into, scopes);
   if (foldText(node.right, scopes) !== null) return [];
   if (pinnedName(name)) pin(into, DENIED_USE, node);
   else if (TEXT_SETTERS.has(name)) pin(into, TEXT_BUILT, node);
@@ -417,7 +425,7 @@ const onKey: Handler = (node, into, scopes) => {
   const name = nameOf(node.key) ?? "";
   bump(into.keys, name);
   if (node.type !== "Property") return ["key"];
-  styleBuilt(name, node.value, into);
+  styleBuilt(name, node, node.value, into, scopes);
   if (name === "attr") attrsInto(node.value, into);
   if (foldText(node.value, scopes) !== null) return ["key"];
   if (pinnedName(name)) pin(into, DENIED_USE, node);

@@ -2,13 +2,15 @@
 // handler, markup or an address, and no CSS function in a custom property that can load a file. Markup in a value is
 // cut down to formatting before it is written.
 import { type DefaultTreeAdapterMap, parseFragment } from "parse5";
-import { emptyReach, offsiteInto, textAddresses } from "./editAddress.js";
+import { emptyReach, offsiteInto, SETS_MARKUP_OR_ADDRESS, textAddresses } from "./editAddress.js";
 import { isObject, type Json, type JsonObject } from "./json.js";
 import { escapeHtml } from "./tags.js";
 
 const words = (text: string) => new Set(text.split(" "));
-const SET_BY_NAME = words(
-  "innerhtml outerhtml srcdoc src href xlink:href srcset action formaction style csstext textcontent innertext",
+const SET_BY_NAME = new Set(
+  [...SETS_MARKUP_OR_ADDRESS, "style", "textContent", "innerText"].map((name) =>
+    name.toLowerCase(),
+  ),
 );
 const CSS_FUNCTIONS = words(
   "rgb rgba hsl hsla hwb lab lch oklab oklch color color-mix light-dark calc min max clamp round mod rem abs sign " +
