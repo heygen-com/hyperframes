@@ -897,7 +897,7 @@ const CORES = availableParallelism();
 const PLAYING_TRANSCODES = CORES >= 8 ? 2 : 1;
 const MAX_ENCODE_THREADS = boundedEnvInteger(
   "HYPERFRAMES_PROXY_THREADS",
-  Math.max(1, Math.min(4, Math.floor(CORES / 2))),
+  Math.max(1, Math.floor(CORES / 2)),
   1,
   16,
 );

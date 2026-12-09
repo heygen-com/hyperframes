@@ -1920,7 +1920,7 @@ describe("resolveProxy on a long source", () => {
     expect(calls).toHaveLength(side);
     for (const call of calls) {
       expect(call.args[call.args.indexOf("-threads") + 1]).toBe(
-        String(Math.min(4, Math.floor(cores / workers))),
+        String(Math.max(1, Math.min(Math.floor(cores / 2), Math.floor(cores / workers)))),
       );
     }
     calls[0]!.proc.stdout.emit("data", Buffer.from("out_time_us=4000000\n"));
@@ -2154,7 +2154,7 @@ describe("resolveProxy", () => {
     expect(args).not.toContain("-row-mt");
     expect(args).toContain("-cpu-used");
     expect(args[args.indexOf("-threads") + 1]).toBe(
-      String(Math.max(1, Math.min(4, Math.floor(availableParallelism() / 2)))),
+      String(Math.max(1, Math.floor(availableParallelism() / 2))),
     );
     expect(args).not.toContain("-movflags");
     expect(args).not.toContain("+faststart");
@@ -2184,9 +2184,16 @@ describe("resolveProxy", () => {
 
   // fails without the fix: libx264 had no -threads cap, foreground encodes ran at normal OS priority,
   // and playback did not cap concurrent proxy transcodes to one at a time.
-  it("caps libx264 threads on every h264 proxy encode so a copy leaves cores free for playback", async () => {
+  // fails without the fix: a copy used at most 4 threads however many cores the machine had.
+  it.each([
+    [4, "2"],
+    [16, "8"],
+  ])("gives each h264 proxy encode half of %i cores", async (cores, threads) => {
     const { spawn, calls } = createSpawnSpy();
-    const { resolveProxy } = await loadModule(spawn, FFMPEG_PATH);
+    coresForNextLoad = cores;
+    const { resolveProxy } = await loadModule(spawn, FFMPEG_PATH).finally(() => {
+      coresForNextLoad = undefined;
+    });
     const projectDir = tmpProject();
     const sourcePath = join(projectDir, "clip.mov");
     writeFileSync(sourcePath, "source-bytes");
@@ -2195,10 +2202,7 @@ describe("resolveProxy", () => {
     await flush();
 
     const args = calls[0]!.args;
-    expect(args).toContain("-threads");
-    expect(args[args.indexOf("-threads") + 1]).toBe(
-      String(Math.max(1, Math.min(4, Math.floor(availableParallelism() / 2)))),
-    );
+    expect(args[args.indexOf("-threads") + 1]).toBe(threads);
     succeed(calls[0]!);
     await result;
   });
