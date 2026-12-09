@@ -2067,6 +2067,7 @@ describe("resolveProxy", () => {
     expect(call.args).toContain("18");
     expect(call.args).toContain("-preset");
     expect(call.args).toContain("veryfast");
+    expect(call.args[call.args.indexOf("-fps_mode") + 1]).toBe("passthrough");
     expect(call.args).toContain("-movflags");
     expect(call.args).toContain("+faststart");
     expect(call.args).toContain("-c:a");
