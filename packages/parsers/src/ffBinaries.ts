@@ -60,7 +60,6 @@ function chooseBestPathCandidate(
   return (
     normalized.find((candidate) => candidateFileName(candidate) === `${name}.exe`) ??
     normalized.find((candidate) => candidateFileName(candidate) === name) ??
-    normalized.find((candidate) => !candidateFileName(candidate).match(/\.(cmd|bat)$/i)) ??
     normalized[0]
   );
 }
@@ -117,7 +116,7 @@ function scanPath(name: FfBinaryName): string | undefined {
   const searchDirs = trustedPathDirs();
   if (searchDirs.length === 0) return undefined;
 
-  const extensions = process.platform === "win32" ? [".exe", ".com", ""] : [""];
+  const extensions = process.platform === "win32" ? [".exe", ".com"] : [""];
   const candidates: string[] = [];
   for (const dir of searchDirs) {
     for (const ext of extensions) {
