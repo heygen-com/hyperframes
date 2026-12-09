@@ -129,7 +129,10 @@ describe("the page Auto saves is the page the edit check read", () => {
 });
 
 describe("code's layout rules are CSS inside the style and nothing else", () => {
-  const page = compose(card, clip).html;
+  const page = compose(
+    { ...card, template: TEMPLATE.replace("</h1>", "</h1><style>#title { zoom: 1; }</style>") },
+    clip,
+  ).html;
   const counts = (html: string) =>
     ["script", "style", "link", "img"].map((tag) => tagsOf(html, tag).length);
 
@@ -139,6 +142,7 @@ describe("code's layout rules are CSS inside the style and nothing else", () => 
     "#t { background: url(//host/x.png); }",
     "#t { translate: 1px 2px; } @import '//host/x.css'; #u { zoom: 1; }",
     "#t { zoom: 0.8 }\n</style><img src=x onerror=go()>",
+    '[a="\\</style "] > b[c="\\<img src=x onerror=go() "] > i { zoom: 1; }',
   ])("leaves out %s", (rule) => {
     expect(withRules(page, [rule])).toBe(page);
   });

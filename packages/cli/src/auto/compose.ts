@@ -3,6 +3,7 @@
 // the text slots filled, and the sound clips placed. No I/O: what a page is given can be read and tested as text.
 import { type DefaultTreeAdapterMap, parse } from "parse5";
 import { PAGE_LEFT, pageLeft, pageTexts, pageWordsSet } from "./pageText.js";
+import { cssLoads, inertValues } from "./paramSafe.js";
 import { g, isObject, type Json, type JsonObject, objectOf, round } from "./json.js";
 import { composeSeconds, type Effect, leftoverText, pyDumps } from "./library.js";
 import { inFrames } from "./frames.js";
@@ -118,6 +119,7 @@ function propertiesSet(page: string, params: JsonObject): string {
       typeof pair[1] === "string" &&
       PLAIN_CSS_VALUE.test(pair[1]) &&
       !pair[1].includes("/*") &&
+      !cssLoads(pair[1]) &&
       closed(pair[1]),
   );
   if (!set.length) return page;
@@ -295,7 +297,7 @@ export function compose(
     page = sounds.placed(page, sounds.clips(soundRules, values, clip.seconds));
   else if (soundRules)
     notes.push("the sound clips are as your patches left them: they do not follow the values");
-  const written = pyDumps(values).replaceAll("<", "\\u003c");
+  const written = pyDumps(inertValues(values)).replaceAll("<", "\\u003c");
   const head = tags(HEAD_TAG, page).next().value;
   if (!head) throw new ComposeError(`${effect.id} has no <head> to write its values into.`);
   page = `${page.slice(0, head.end)}\n    <script>window.__EFFECT_PARAMS = ${written};</script>${page.slice(head.end)}`;
