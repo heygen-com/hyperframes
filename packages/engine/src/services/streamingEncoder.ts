@@ -51,7 +51,7 @@ import {
 import { DEFAULT_CONFIG, type EngineConfig } from "../config.js";
 import { fpsToFfmpegArg, fpsToNumber, type Fps } from "@hyperframes/core";
 import type { VideoLayerInput } from "./videoFrameExtractor.js";
-import { appendVp9CpuUsedArg, vp9Deadline } from "./vp9Options.js";
+import { appendVp9CpuUsedArg, vp9Deadline, type Vp9DeadlineSetting } from "./vp9Options.js";
 import { describeVideoEncoderArgs, type VideoEncoderSettings } from "./videoEncoderSettings.js";
 import { appendSoftwareEncoderThreadsArg } from "./softwareEncoderThreads.js";
 import { appendRenderProvenanceArgs } from "../utils/renderProvenance.js";
@@ -174,6 +174,7 @@ export interface StreamingEncoderOptions {
   pixelFormat?: string;
   /** libvpx-vp9 -cpu-used value. Defaults to the engine VP9 setting. */
   vp9CpuUsed?: number;
+  vp9Deadline?: Vp9DeadlineSetting;
   useGpu?: boolean;
   imageFormat?: "jpeg" | "png";
   hdr?: { transfer: import("../utils/hdr.js").HdrTransfer };
@@ -253,6 +254,7 @@ export function buildStreamingArgs(
     bitrate,
     pixelFormat = "yuv420p",
     vp9CpuUsed,
+    vp9Deadline: vp9DeadlineSetting,
     useGpu = false,
     imageFormat = "jpeg",
   } = options;
@@ -427,7 +429,7 @@ export function buildStreamingArgs(
     }
   } else if (codec === "vp9") {
     args.push("-c:v", "libvpx-vp9", "-b:v", bitrate || "0", "-crf", String(quality));
-    args.push("-deadline", vp9Deadline(preset));
+    args.push("-deadline", vp9Deadline(preset, vp9DeadlineSetting));
     args.push("-row-mt", "1");
     appendVp9CpuUsedArg(args, vp9CpuUsed);
     args.push("-vf", sdrFilterKeepingAlpha(pixelFormat));

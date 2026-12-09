@@ -62,7 +62,9 @@ describe.skipIf(NO_FFMPEG || !beginFrameRunsOn(process.platform, false))(
 
     it("screenshots its transition frames and draws the rest from the fast pass", async () => {
       const chunkPath = join(root, "chunk-0.mp4");
-      await renderChunk(planDir, 0, chunkPath);
+      const result = await renderChunk(planDir, 0, chunkPath);
+      // The layered path launches its browsers in screenshot mode only.
+      expect(result).toMatchObject({ captureMode: "screenshot", launchCaptureMode: "screenshot" });
 
       const layeredPerf = layeredPerfOf(chunkPath);
       expect(layeredPerf).toMatchObject({

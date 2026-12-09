@@ -72,6 +72,7 @@ let server: Server;
 let stalledPath: string | null = null;
 let onStalled = () => {};
 let stemCalls = 0;
+let assetPending = 0;
 let stemRequest: unknown = null;
 const stemKeys: unknown[] = [];
 const stemFiles: Record<string, string> = {};
@@ -96,9 +97,15 @@ const routes = new Map<string, (reply: Reply, req: IncomingMessage, bytes: Buffe
     "POST /v3/assets/episode/complete": (reply) => reply(200, { data: { asset_id: "episode" } }),
     "POST /v3/audio/stems": (reply, req, bytes) => {
       expect(req.headers["x-api-key"]).toBe("test-key");
+      stemKeys.push(req.headers["idempotency-key"]);
+      if (assetPending > 0) {
+        assetPending--;
+        return reply(404, {
+          error: { code: "asset_not_found", message: "`audio`: asset not found." },
+        });
+      }
       stemCalls++;
       stemRequest = JSON.parse(bytes.toString());
-      stemKeys.push(req.headers["idempotency-key"]);
       if (stemCalls === 1)
         return reply(409, { error: { code: "request_in_progress", message: "Retry shortly." } });
       reply(200, {
@@ -202,6 +209,8 @@ describe.skipIf(!ffmpeg)("readAudio", () => {
     stemFiles["../../escape"] = stemFiles.bass;
     const path = wav("episode.wav", 8, (t) => voiced(t) + boom(t) + bed(t));
     vi.stubEnv("HEYGEN_API_KEY", "test-key");
+    // The upload is still being processed at the first ask: the route answers 404 until it is ready.
+    assetPending = 1;
     const cacheDir = join(dir, "cache-stems");
     // A voice-free mix that arrived with the project is cleared by the fetch, never reported as the mix.
     const plantedDir = join(
@@ -216,8 +225,8 @@ describe.skipIf(!ffmpeg)("readAudio", () => {
       quality: "best",
     });
     expect(stemRequest).toEqual({ version: 1, audio: { type: "asset_id", asset_id: "episode" } });
-    expect(stemKeys).toHaveLength(2);
-    expect(stemKeys[1]).toBe(stemKeys[0]);
+    expect(stemKeys).toHaveLength(3);
+    expect(new Set(stemKeys).size).toBe(1);
     expect(analysis).toMatchObject({
       separation: "stems",
       stems: ["vocals", "piano"].map((name) => ({

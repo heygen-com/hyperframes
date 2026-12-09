@@ -744,7 +744,11 @@ export function fill(
     else if (shape === "away") made = tracked.pose ? away(tracked) : null;
     else if (shape === "window") {
       made = faceWindow(tracked.faces, rule, aspect);
-      if (!made) throw new Refused(`${name} frames the face in a window, and ${why(tracked, of)}`);
+      if (!made)
+        throw new Refused(
+          `${name} frames the face in a window, and ${why(tracked, of)}`,
+          "no_face",
+        );
     } else if (shape === "peak") {
       const tapped = peakAt(tracked, of);
       made = tapped ? tapped[0] : null;
