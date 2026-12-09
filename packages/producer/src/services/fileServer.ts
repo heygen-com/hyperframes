@@ -13,6 +13,7 @@ import { Hono } from "hono";
 import { serve } from "@hono/node-server";
 import {
   answerOwnLoopbackHostOnly,
+  refuseSignInReturns,
   boundedPageText,
   CAPTURE_OVERRIDE_DEFAULTS,
   settleOnBrowserSafePort,
@@ -828,6 +829,7 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
   const outsidePolicy = { includeScripts: includeOutsideScripts };
   let listeningPort = -1;
 
+  refuseSignInReturns(app);
   app.use(async function loadEachFileOnlyAsItsNamedType(c, next) {
     await next();
     c.res.headers.set("X-Content-Type-Options", "nosniff");

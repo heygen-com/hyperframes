@@ -108,6 +108,11 @@
       "types": "./dist/reviewVersionSentences.d.mts",
       "default": "./src/reviewVersionSentences.mjs"
     },
+    "./signInReturn.mjs": {
+      "import": "./src/signInReturn.mjs",
+      "types": "./dist/signInReturn.d.mts",
+      "default": "./src/signInReturn.mjs"
+    },
     "./signedInRequest.mjs": {
       "import": "./src/signedInRequest.mjs",
       "types": "./dist/signedInRequest.d.mts",

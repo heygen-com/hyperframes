@@ -10,6 +10,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ensureBrowser } from "../browser/manager.js";
 import { buildPlayApp } from "./play.js";
 import { buildPresentApp } from "./present.js";
+import { createFileServer as createEngineFileServer } from "@hyperframes/engine";
+import { createFileServer as createProducerFileServer } from "@hyperframes/producer";
+import { resolveLocalCaptureTarget, startLocalPageServer } from "../capture/localPage.js";
+import { serveStaticProjectHtml } from "../utils/staticProjectServer.js";
 
 // HeyGen's sign-in sends a CLI sign-in code back to any local port, and the play and present pages
 // share their origin with the composition frame (the player's default), so anything those
@@ -40,12 +44,16 @@ async function serve(app: Hono): Promise<string> {
   return `http://127.0.0.1:${await listen(server, "127.0.0.1")}`;
 }
 
-async function readReturnAddress(origin: string): Promise<Record<string, string>> {
-  const back = `${origin}/oauth/callback?code=SECRET&state=s`;
+async function readReturnAddress(
+  origin: string,
+  home = "/",
+  returnPath = "/oauth/callback",
+): Promise<Record<string, string>> {
+  const back = `${origin}${returnPath}?code=SECRET&state=s`;
   const viaAuthorize = await redirector(back);
   const page = await browser.newPage();
   try {
-    await page.goto(`${origin}/`);
+    await page.goto(`${origin}${home}`);
     expect(await page.evaluate(() => location.origin)).toBe(origin);
     return await page.evaluate(
       async (back, viaAuthorize) => {
@@ -141,4 +149,47 @@ describe("an OAuth return that lands on the server's port", () => {
     );
     expect(await readReturnAddress(origin)).toEqual(expected);
   }, 30_000);
+
+  // Fails without the fix: on main every probe reads `…/index.html?code=SECRET&state=s`.
+  it.each<[string, () => Promise<{ origin: string; close: () => unknown }>]>([
+    [
+      "render (producer)",
+      async () => {
+        const server = await createProducerFileServer({ projectDir: dir });
+        return { origin: new URL(server.url).origin, close: () => server.close() };
+      },
+    ],
+    [
+      "render (engine)",
+      async () => {
+        const server = await createEngineFileServer({ projectDir: dir });
+        return { origin: new URL(server.url).origin, close: () => server.close() };
+      },
+    ],
+    [
+      "check",
+      async () => {
+        const server = await serveStaticProjectHtml(dir, "<html><body></body></html>");
+        return { origin: new URL(server.url).origin, close: () => server.close() };
+      },
+    ],
+    [
+      "capture",
+      async () => {
+        const server = await startLocalPageServer(resolveLocalCaptureTarget(project().indexPath));
+        return { origin: server.origin, close: () => server.close() };
+      },
+    ],
+  ])(
+    "cannot be read from a project page on the %s file server",
+    async (_name, start) => {
+      const { origin, close } = await start();
+      try {
+        expect(await readReturnAddress(origin, "/index.html", "/index.html")).toEqual(expected);
+      } finally {
+        await close();
+      }
+    },
+    30_000,
+  );
 });

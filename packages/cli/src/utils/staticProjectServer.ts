@@ -39,6 +39,7 @@ import {
 import { findStageProxyBox } from "./compositionViewport.js";
 import { resolveAutoProxy } from "./projectConfig.js";
 import { savedThisRun } from "./savedThisRun.js";
+import { refusedSignInReturn } from "./strayRequestRefusal.js";
 import { injectMediaCodecMap } from "./compositionServer.js";
 import {
   resolveProxy,
@@ -439,6 +440,7 @@ export async function serveStaticProjectHtml(
 
   // fallow-ignore-next-line complexity
   const server = createServer(async (req, res) => {
+    if (refusedSignInReturn(req.url, res)) return;
     res.setHeader("X-Content-Type-Options", "nosniff");
     const workerScript = serviceWorkerScriptFetch({
       serviceWorker: req.headers["service-worker"] as string | undefined,
