@@ -14,10 +14,12 @@ const parsed = (text: string): unknown => {
 };
 
 function jsonError(stdout: string): string | null {
-  const answer = parsed(stdout.trim());
+  const lines = stdout.split("\n");
+  const first = lines.findIndex((line) => line.startsWith("{"));
+  const answer = first < 0 ? null : parsed(lines.slice(first).join("\n").trim());
   if (!isRecord(answer) || answer.ok !== false) return null;
   const { error } = answer;
-  const message = isRecord(error) ? error.message : error;
+  const message = isRecord(error) ? (error.message ?? error.code) : error;
   return typeof message === "string" ? message.trim() || null : null;
 }
 

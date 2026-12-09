@@ -25,3 +25,11 @@ it("falls back to the last line with words in it", () => {
   expect(childSaid("partial\n}\n", "")).toBe("partial");
   expect(childSaid("", "}\n")).toBeNull();
 });
+
+it("reads a --json answer that follows a progress line, and an error with only a code", () => {
+  const stdout = 'uploading...\n{\n  "ok": false,\n  "error": "quota spent",\n  "_meta": {}\n}\n';
+  expect(childSaid(stdout, "")).toBe("quota spent");
+  expect(childSaid('{"ok": false, "error": {"code": "NO_CREDENTIALS"}}', "")).toBe(
+    "NO_CREDENTIALS",
+  );
+});

@@ -178,6 +178,12 @@ function roundEnd(
   return { ended, stop: () => clearInterval(look) };
 }
 
+export const roundOptions = (note: unknown, mailbox: Mailbox) => ({
+  note: String(note ?? ""),
+  layoutCheck: true,
+  mailbox,
+});
+
 /** One round, told as events and ended with the line the server acts on; one that stays goes on as needs are answered. */
 export async function nextRound(args: NextArgs, emit: (event: Event) => void): Promise<Line> {
   const project = resolve(args.project ?? ".");
@@ -210,11 +216,12 @@ export async function nextRound(args: NextArgs, emit: (event: Event) => void): P
   // Desktop; its cut-outs and render wait on the server.
   const direct = process.env.HF_AUTO_API_URL ? new HttpAsker() : null;
   const ran = (async (): Promise<Line> => {
-    const done = await run(work, new MailboxAsker(mailbox, direct), told, {
-      note: String(input.note ?? ""),
-      layoutCheck: true,
-      mailbox,
-    });
+    const done = await run(
+      work,
+      new MailboxAsker(mailbox, direct),
+      told,
+      roundOptions(input.note, mailbox),
+    );
     const rendered = await mailbox.need("render", "final", { project: "." });
     const failed = isObject(rendered.error) ? objectOf(rendered.error) : null;
     return {
