@@ -8,9 +8,9 @@
  * tar-pack a planDir back out.
  *
  * Tar (not zip) for planDir transit:
- *   - planDirs contain symlinks (extract stage materializes them but the
- *     compiled/ subtree may include linked assets); tar preserves them, zip
- *     does not.
+ *   - planDirs can hold links: hard links are unpacked as separate copies,
+ *     and symbolic links are left out, since they could point anywhere on
+ *     the machine.
  *   - We use the `tar` npm package (pure JS over `node:zlib`) — AWS
  *     Lambda's `nodejs:22` base image ships neither `tar` nor `unzip` in
  *     `/usr/bin`, so a system-binary tar would ENOENT in the actual
@@ -386,6 +386,11 @@ const UNPACKED_ENTRY_TYPES: ReadonlySet<string> = new Set([
   "Link",
 ]);
 
+function warnArchiveEntry(code: string, message: string, data: Record<string, unknown>): void {
+  const path = (data.entry as { path?: string } | undefined)?.path ?? "?";
+  console.warn(`[s3Transport] archive entry ${path}: ${message} (${code})`);
+}
+
 function hardLinkedFiles(dir: string, found: string[] = []): string[] {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const path = join(dir, entry.name);
@@ -439,6 +444,7 @@ export async function untarDirectory(tarballPath: string, destDir: string): Prom
       sawHardLink ||= entry.type === "Link";
       return true;
     },
+    onwarn: warnArchiveEntry,
   });
   if (sawHardLink) copyHardLinkedFiles(destDir);
 }

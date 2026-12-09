@@ -83,6 +83,8 @@ export type RuntimeStateMessage = {
 
 export type RuntimeTimelineClipIdentity = {
   id: string | null;
+  domId?: string | null;
+  hfId?: string | null;
   label: string;
   start: number;
   duration: number;

@@ -423,6 +423,7 @@ export {
   assertSwiftShader,
   readWebGlVendorInfo,
   SwiftShaderAssertionError,
+  NoWebGlContextError,
   BROWSER_GPU_NOT_SOFTWARE,
 } from "./utils/assertSwiftShader.js";
 
@@ -547,6 +548,7 @@ export {
   alphaPlaneToGrey,
   greyToAlphaPlane,
   premultipliedToRgba64le,
+  splitRgba64le,
   type AlphaPlane,
   parseTransformMatrix,
   roundedRectAlpha,

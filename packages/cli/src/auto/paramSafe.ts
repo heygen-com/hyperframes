@@ -1,0 +1,149 @@
+// What a model's values may carry into a page: addresses only the template's own values hold, no names that set a
+// handler, markup or an address, no CSS function in a custom property that can load a file, and no quote with an "="
+// after it. Markup in a value is cut down to formatting before it is written.
+import { type DefaultTreeAdapterMap, parseFragment } from "parse5";
+import { emptyReach, offsiteInto, SETS_MARKUP_OR_ADDRESS, textAddresses } from "./editAddress.js";
+import { isObject, type Json, type JsonObject } from "./json.js";
+import { escapeHtml } from "./tags.js";
+
+const words = (text: string) => new Set(text.split(" "));
+const SET_BY_NAME = new Set(
+  [...SETS_MARKUP_OR_ADDRESS, "style", "textContent", "innerText"].map((name) =>
+    name.toLowerCase(),
+  ),
+);
+const CSS_FUNCTIONS = words(
+  "rgb rgba hsl hsla hwb lab lch oklab oklch color color-mix light-dark calc min max clamp round mod rem abs sign " +
+    "sin cos tan asin acos atan atan2 pow sqrt hypot log exp var env linear-gradient radial-gradient " +
+    "conic-gradient repeating-linear-gradient repeating-radial-gradient repeating-conic-gradient cubic-bezier " +
+    "steps linear translate translatex translatey translatez translate3d scale scalex scaley scalez scale3d rotate " +
+    "rotatex rotatey rotatez rotate3d skew skewx skewy matrix matrix3d perspective blur brightness contrast " +
+    "drop-shadow grayscale hue-rotate invert opacity saturate sepia inset circle ellipse polygon rect xywh minmax " +
+    "repeat fit-content",
+);
+const FORMATTING = words("b strong i em u s br span small sub sup mark");
+const DROPPED = words(
+  "script style template textarea title xmp iframe noembed noframes noscript plaintext select svg math",
+);
+
+function cssFunctions(value: string): string[] {
+  const out: string[] = [];
+  for (let at = value.indexOf("("); at >= 0; at = value.indexOf("(", at + 1)) {
+    let end = at;
+    while (end > 0 && /\s/.test(value[end - 1] ?? "")) end -= 1;
+    let start = end;
+    while (start > 0 && /[\w-]/.test(value[start - 1] ?? "")) start -= 1;
+    out.push(value.slice(start, end).toLowerCase());
+  }
+  return out;
+}
+
+/** Whether a CSS value calls a function other than colour, maths, gradient, transform and filter ones. */
+export const cssLoads = (value: string): boolean =>
+  /[\\@]/.test(value) || cssFunctions(value).some((name) => name && !CSS_FUNCTIONS.has(name));
+
+type Node = DefaultTreeAdapterMap["node"];
+
+const written = (nodes: Node[]): string =>
+  nodes
+    .map((node) => {
+      if (node.nodeName === "#text" && "value" in node) return escapeHtml(node.value);
+      if (!("tagName" in node) || DROPPED.has(node.tagName)) return "";
+      const inner = written(node.childNodes);
+      if (!FORMATTING.has(node.tagName)) return inner;
+      return node.tagName === "br" ? "<br>" : `<${node.tagName}>${inner}</${node.tagName}>`;
+    })
+    .join("");
+
+const MARKUP = /<[a-z!?/]/i;
+
+const quoteThenEquals = (text: string): boolean => {
+  const at = text.search(/["']/);
+  return at >= 0 && text.includes("=", at) && !MARKUP.test(text);
+};
+
+const curled = (text: string) => text.replaceAll('"', "\u201d").replaceAll("'", "\u2019");
+
+function inertText(text: string): string {
+  if (MARKUP.test(text)) return written(parseFragment(text).childNodes);
+  return quoteThenEquals(text) ? curled(text) : text;
+}
+
+/** A value with every text in it, names included, cut down to formatting. */
+export function inertValues(value: Json): Json {
+  if (typeof value === "string") return inertText(value);
+  if (Array.isArray(value)) return value.map(inertValues);
+  if (!isObject(value)) return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, one]) => [inertText(key), inertValues(one ?? null)]),
+  );
+}
+
+function offsiteIn(value: Json, into = emptyReach()): Set<string> {
+  if (typeof value === "string") for (const one of textAddresses(value)) offsiteInto(one, into);
+  else if (Array.isArray(value)) for (const one of value) offsiteIn(one, into);
+  else if (isObject(value)) for (const one of Object.values(value)) offsiteIn(one ?? null, into);
+  return into.offsite;
+}
+
+const QUOTE_WHY =
+  'has a quote with an "=" after it, which in the markup a template builds ends a quoted attribute and sets another: write quotes as \u201c \u201d or \u2019, or leave out the "="';
+
+function textWrong(value: string, key: string, path: string, own: Set<string>): string[] {
+  const out: string[] = [];
+  const far = [...offsiteIn(value)].find((href) => !own.has(href));
+  if (far)
+    out.push(
+      `${path} holds an address off the page's own origin (${far.slice(0, 120)}): give a file in the project or the template's own address`,
+    );
+  if (quoteThenEquals(value)) out.push(`${path} ${QUOTE_WHY}`);
+  if (key.startsWith("--") && cssLoads(value))
+    out.push(
+      `${path} is a CSS custom property whose value calls a function that can load a file: give a colour, length, number or gradient`,
+    );
+  return out;
+}
+
+const strangeName = (theirs: JsonObject, name: string) =>
+  !Object.hasOwn(theirs, name) && (/^on[a-z]/i.test(name) || SET_BY_NAME.has(name.toLowerCase()));
+
+function unsafeKeys(
+  mine: Json | undefined,
+  value: JsonObject,
+  path: string,
+  own: Set<string>,
+  out: string[],
+): void {
+  const theirs: JsonObject = isObject(mine) ? mine : {};
+  for (const [name, one] of Object.entries(value)) {
+    const where = path ? `${path}.${name}` : name;
+    if (strangeName(theirs, name))
+      out.push(
+        `${where} is named like a handler, markup or an address, and the template's own values have no such name`,
+      );
+    if (quoteThenEquals(name)) out.push(`the name ${where} ${QUOTE_WHY}`);
+    unsafeIn(theirs[name], one ?? null, [name, where], own, out);
+  }
+}
+
+function unsafeIn(
+  mine: Json | undefined,
+  value: Json,
+  at: [string, string],
+  own: Set<string>,
+  out: string[],
+): void {
+  const [key, path] = at;
+  if (typeof value === "string") out.push(...textWrong(value, key, path, own));
+  else if (Array.isArray(value)) {
+    const first = Array.isArray(mine) ? mine[0] : undefined;
+    value.forEach((one, k) => unsafeIn(first, one, [key, `${path}[${k}]`], own, out));
+  } else if (isObject(value)) unsafeKeys(mine, value, path, own, out);
+}
+
+/** Why values given to a template could add an address, a handler or a loading style to its page. */
+export function valuesUnsafe(defaults: JsonObject | null, given: JsonObject): string[] {
+  const out: string[] = [];
+  unsafeIn(defaults ?? {}, given, ["", ""], offsiteIn(defaults ?? {}), out);
+  return out;
+}

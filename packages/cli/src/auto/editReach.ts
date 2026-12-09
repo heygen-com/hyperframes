@@ -1,7 +1,7 @@
 // An allow-list: an edit may add addresses on the page's own origin and, in scripts, names it declares in scope, names
 // the page already uses and members the page uses or a short list of tween and style words. Any other is refused.
 import { parseHTML } from "@hyperframes/parsers/linkedom";
-import { type DefaultTreeAdapterMap, parse } from "parse5";
+import { type DefaultTreeAdapterMap, parse, parseFragment } from "parse5";
 import {
   ADDRESS_ATTRS,
   addressesOf,
@@ -12,11 +12,15 @@ import {
   type Reach,
   textAddresses,
 } from "./editAddress.js";
-import { type Ast, pageNames, scriptAdded, scriptReach, scriptTree } from "./editScript.js";
+import { makersOf } from "./editMakers.js";
+import { textPiece } from "./editPieces.js";
+import type { Ast } from "./editScope.js";
+import { scriptAdded, scriptReach, scriptTree } from "./editScript.js";
 import { Refused } from "./refused.js";
 
 const kept = (tag: string, name: string) =>
   /^on|^srcdoc$/.test(name) ||
+  (tag === "script" && /^(type|language|nomodule)$/.test(name)) ||
   (LOADERS.has(tag) && (ADDRESS_ATTRS.has(name) || name === "content"));
 
 type Node = DefaultTreeAdapterMap["node"];
@@ -35,20 +39,58 @@ const textOf = (el: El): string =>
     )
     .join("");
 
+const ownText = (el: El): string =>
+  el.childNodes
+    .map((node) => (node.nodeName === "#text" && "value" in node ? node.value : ""))
+    .join("");
+
 interface Built {
   tag: string;
   attrs: [string, string][];
   text: () => string;
+  own: () => string;
 }
 
-function markupReach(el: Built, into: Reach): void {
-  if (LOADERS.has(el.tag)) bump(into.loaders, el.tag);
+const readAgainAsAnother = (value: string): boolean => {
+  if (!value.includes("&")) return false;
+  const [el] = parseFragment(`<b x="${value.replaceAll('"', "&quot;")}">`).childNodes;
+  return !(el && "attrs" in el && el.attrs[0]?.value === value);
+};
+
+const WRITES_MARKUP =
+  /innerHTML|outerHTML|insertAdjacentHTML|setHTMLUnsafe|parseHTMLUnsafe|createContextualFragment|parseFromString|srcdoc|\bwrite(?:ln)?\b/i;
+
+function shownInto(text: string, into: Reach): void {
+  if (/<[a-z!?/]/i.test(text)) into.markup.push(text);
+  if (textPiece(text)) into.exact.add(`text: ${text}`);
+}
+
+const NOT_SHOWN = new Set(["script", "style"]);
+
+function readBackInto(el: Built, into: Reach): void {
+  for (const [, value] of el.attrs) shownInto(value, into);
+  if (!NOT_SHOWN.has(el.tag)) shownInto(el.own(), into);
+}
+
+function attrsReach(el: Built, into: Reach): void {
   for (const [name, value] of el.attrs) {
     if (kept(el.tag, name)) into.exact.add(`<${el.tag} ${name}="${value}">`);
+    if (readAgainAsAnother(value)) into.reread.add(`<${el.tag} ${name}="${value}">`);
     for (const address of addressesOf(name, value)) offsiteInto(address, into);
   }
-  if (el.tag === "style") for (const one of textAddresses(el.text())) offsiteInto(one, into);
 }
+
+function markupReach(el: Built, into: Reach, shown: Reach): void {
+  if (LOADERS.has(el.tag)) bump(into.loaders, el.tag);
+  attrsReach(el, into);
+  if (el.tag === "style") for (const one of textAddresses(el.text())) offsiteInto(one, into);
+  readBackInto(el, shown);
+}
+
+const markupInto = (list: string[], into: Reach, shown: Reach) => {
+  for (const markup of list.splice(0))
+    for (const el of elementsOf(markup)) markupReach(el, into, shown);
+};
 
 const wholePage = (html: string) =>
   /<html[\s>]/i.test(html) ? html : `<!doctype html><html><body>${html}</body></html>`;
@@ -71,6 +113,7 @@ function standardElements(whole: string): Built[] {
           a.value,
         ]),
         text: () => textOf(child),
+        own: () => ownText(child),
       });
       walk(
         child.nodeName === "template"
@@ -91,6 +134,8 @@ function linkedomElements(whole: string): Built[] {
         tag: el.localName.toLowerCase(),
         attrs: [...el.attributes].map((a) => [a.name.toLowerCase(), a.value]),
         text: () => el.textContent ?? "",
+        own: () =>
+          [...el.childNodes].map((node) => (node.nodeType === 3 ? node.textContent : "")).join(""),
       });
       if (el.localName === "template") walk((el as HTMLTemplateElement).content);
     }
@@ -105,28 +150,104 @@ const elementsOf = (html: string): Built[] => {
   return [...standardElements(whole), ...linkedomElements(whole)];
 };
 
-function treeOf(code: string, into: Reach): Ast | null {
-  const tree = scriptTree(code);
-  if (tree) return tree;
-  into.exact.add(`<script>${code}</script>`);
+const JS_TYPES = new Set(
+  [
+    "application/ecmascript application/javascript application/x-ecmascript application/x-javascript",
+    "text/ecmascript text/javascript text/javascript1.0 text/javascript1.1 text/javascript1.2",
+    "text/javascript1.3 text/javascript1.4 text/javascript1.5 text/jscript text/livescript",
+    "text/x-ecmascript text/x-javascript",
+  ]
+    .join(" ")
+    .split(" "),
+);
+
+/** How a browser runs a script element: by its type, or its language when it has no type. */
+const OTHER_KINDS = new Map<string, "module" | "rules">([
+  ["module", "module"],
+  ["importmap", "rules"],
+  ["speculationrules", "rules"],
+]);
+
+const attrOf = (attrs: [string, string][], name: string) =>
+  attrs.find(([one]) => one === name)?.[1];
+
+function scriptKind(attrs: [string, string][]): "script" | "module" | "rules" | "data" {
+  const language = attrOf(attrs, "language");
+  const said = (attrOf(attrs, "type") ?? (language ? `text/${language}` : "")).trim().toLowerCase();
+  if (!said || JS_TYPES.has(said)) return "script";
+  return OTHER_KINDS.get(said) ?? "data";
+}
+
+function closesComment(code: string): boolean {
+  for (let at = code.indexOf("-->"); at >= 0; at = code.indexOf("-->", at + 1)) {
+    const from = Math.max(
+      ...["\n", "\r", "\u2028", "\u2029"].map((end) => code.lastIndexOf(end, at)),
+    );
+    const before = code.slice(from + 1, at).trim();
+    if (!before || before.endsWith("*/")) return true;
+  }
+  return false;
+}
+
+interface Script {
+  tree: Ast;
+  code: string;
+}
+
+function scriptOf(el: Built, into: Reach): Script | null {
+  const code = el.text();
+  const kind = scriptKind(el.attrs);
+  if (kind !== "data" && kind !== "rules") {
+    const tree = scriptTree(code, kind);
+    const exact = !tree || code.includes("<!--") || closesComment(code);
+    if (exact) into.exact.add(`<script ${kind}>${code}</script>`);
+    if (tree) return { tree, code };
+  } else if (kind === "rules") into.exact.add(`<script ${kind}>${code}</script>`);
   for (const one of textAddresses(code)) offsiteInto(one, into);
   return null;
 }
 
-function reachOf(page: string): Reach {
-  const out = emptyReach();
-  const trees: Ast[] = [];
-  for (const el of elementsOf(page)) {
-    markupReach(el, out);
-    const tree = el.tag === "script" ? treeOf(el.text(), out) : null;
-    if (tree) trees.push(tree);
+function scriptsOf(elements: Built[], into: Reach): Script[] {
+  const out: Script[] = [];
+  for (const el of elements) {
+    const script = el.tag === "script" ? scriptOf(el, into) : null;
+    if (script) out.push(script);
   }
-  const names = pageNames(trees);
-  for (const tree of trees) scriptReach(tree, names, out);
   return out;
 }
 
-function readReach(page: string): Reach {
+interface PageReach {
+  reach: Reach;
+  shown: Reach;
+  writesMarkup: boolean;
+}
+
+function reachOf(page: string): PageReach {
+  const out = emptyReach();
+  const shown = emptyReach();
+  const elements = elementsOf(page);
+  const scripts = scriptsOf(elements, out);
+  for (const el of elements) markupReach(el, out, shown);
+  const makers = makersOf(scripts.map((one) => one.tree));
+  for (const one of scripts) scriptReach(one.tree, one.code, out, makers);
+  markupInto(out.markup, out, shown);
+  markupInto(shown.markup, shown, shown);
+  const built = emptyReach();
+  markupInto(out.builtMarkup, built, built);
+  builtInto(built, out);
+  const writesMarkup = scripts.some((one) => WRITES_MARKUP.test(one.code));
+  return { reach: out, shown, writesMarkup };
+}
+
+function builtInto(from: Reach, into: Reach): void {
+  for (const [tag, count] of from.loaders)
+    into.loaders.set(tag, (into.loaders.get(tag) ?? 0) + count);
+  for (const one of from.exact) into.exact.add(one);
+  for (const one of from.reread) into.reread.add(one);
+  for (const one of from.offsite) into.built.add(one);
+}
+
+function readReach(page: string): PageReach {
   try {
     return reachOf(page);
   } catch (err) {
@@ -150,7 +271,7 @@ const outsideComments = (html: string) =>
  * refuses the page. */
 export function pageAddresses(page: string): Set<string> {
   try {
-    return reachOf(page).offsite;
+    return reachOf(page).reach.offsite;
   } catch {
     const out = emptyReach();
     for (const one of textAddresses(outsideComments(page))) offsiteInto(one, out);
@@ -164,15 +285,30 @@ const grown = (before: Map<string, number>, after: Map<string, number>) =>
 const added = (before: Set<string>, after: Set<string>) =>
   [...after].find((one) => !before.has(one));
 
-/** What `after` can load or run that `before` could not, or null. */
-export function reachAdded(before: string, after: string): string | null {
+const judged = (page: PageReach, readBack: boolean): Reach => {
+  if (readBack) builtInto(page.shown, page.reach);
+  return page.reach;
+};
+
+function readPages(before: string, after: string): [Reach, Reach] {
   const was = readReach(before);
   const now = readReach(after);
+  const readBack = was.writesMarkup || now.writesMarkup;
+  return [judged(was, readBack), judged(now, readBack)];
+}
+
+/** What `after` can load or run that `before` could not, or null. */
+export function reachAdded(before: string, after: string): string | null {
+  const [was, now] = readPages(before, after);
   const loader = grown(was.loaders, now.loaders);
   if (loader) return `a <${loader}> element`;
-  const address = added(was.offsite, now.offsite);
+  const address =
+    added(was.offsite, now.offsite) ?? added(new Set([...was.offsite, ...was.built]), now.built);
   if (address) return `an address off the page's own origin (${address.slice(0, 120)})`;
   const exact = added(was.exact, now.exact);
   if (exact) return `a handler, source or script the page did not have (${exact.slice(0, 120)})`;
+  const reread = added(was.reread, now.reread);
+  if (reread)
+    return `a value that still holds a character reference once read, so it reads as another value when read again (${reread.slice(0, 120)})`;
   return scriptAdded(was, now);
 }
