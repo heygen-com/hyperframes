@@ -31,7 +31,8 @@ const input = () => ({
   workDir: "/work",
   cfg: resolveConfig(),
   options: { width: 320, height: 240, fps: { num: 30, den: 1 } },
-  compiled: { videos: [{ id: "clip", src: "clip.mp4" }] as never[], html: "<video id=clip>" },
+  compositionVideos: [{ id: "clip", src: "clip.mp4" }] as never[],
+  html: "<video id=clip>",
   log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 });
 

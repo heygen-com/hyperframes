@@ -49,7 +49,8 @@ describe.skipIf(!chromePath)("reference readiness with parked animation frames",
         workDir: "/work",
         cfg: resolveConfig({ playerReadyTimeout: 750 }),
         options: { width: 320, height: 240, fps: { num: 30, den: 1 } },
-        compiled: { videos: [], html: "" },
+        compositionVideos: [],
+        html: "",
         log: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
       });
       expect(result).toEqual({ reference_background: { kind: "solid", rgb: [10, 46, 138] } });
