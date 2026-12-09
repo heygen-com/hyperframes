@@ -206,6 +206,7 @@ import {
 } from "./positionEdits";
 import { stillStandsIn, unheldPoster, unproxiedSrc } from "./proxySrc";
 import { applyVariableBindings, unproxiedMediaSrc } from "./applyVariableBindings";
+import { holdRenderUntilRuntimeGifsAreRead, scriptSetGifs } from "./runtimeGif";
 import { createColorGradingRuntime } from "./colorGrading";
 import type { RuntimeColorGradingApi } from "./colorGradingApi";
 import { COLOR_GRADING_AUTHORED_OPACITY_ATTR } from "../colorGrading";
@@ -701,6 +702,12 @@ export function initSandboxRuntimeModular(): void {
   let webAudioOpened: boolean | null = null;
   const openWebAudio = () => (webAudioOpened ??= webAudio.open());
   window.__hf = window.__hf || {};
+  const listRuntimeGifs = () => scriptSetGifs(document);
+  window.__hfRuntimeGifs = listRuntimeGifs;
+  runtimeCleanupCallbacks.push(() => {
+    if (window.__hfRuntimeGifs === listRuntimeGifs) delete window.__hfRuntimeGifs;
+  });
+  holdRenderUntilRuntimeGifsAreRead(listRuntimeGifs);
   /** Hidden by an ancestor, or by the BUS this clip belongs to. The bus is
    *  never an ancestor — membership is on the member's `data-audio-group` — so
    *  `closest()` alone could not see a muted group, which the render drops. */

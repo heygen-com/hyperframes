@@ -2116,6 +2116,40 @@ function fakeBrowser(onBoxes: (boxes: { label: string }[]) => void) {
   return { blank, newPage: async () => blank };
 }
 
+// Fails without the fix: check passed a page whose script set an animated GIF the render then played wrong.
+it("reports a GIF the page set after load, once, including one set during sampling", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  mountCanvasFixture(`<img id="pic" src="still.png" />`);
+  const page = fakePage();
+  installSessionMock(page);
+  const animated = { selector: "#pic", src: "bar.gif", read: "animated" };
+  const unreadable = { selector: "#far", src: "https://elsewhere.test/a.gif", read: "unreadable" };
+  const answers = [[unreadable], [unreadable, animated]];
+  Object.assign(window, { __hfRuntimeGifs: async () => answers.shift() ?? [] });
+
+  const result = await runBrowserCheck(
+    PROJECT,
+    { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: false, frameCheck: {} },
+    { kind: "none" },
+    runAuditGrid,
+  );
+
+  const gifs = result.runtimeFindings.filter((finding) => finding.code === "runtime_animated_gif");
+  expect(gifs.map(({ severity, message }) => ({ severity, message }))).toEqual([
+    {
+      severity: "warning",
+      message:
+        "#far shows https://elsewhere.test/a.gif, a GIF set by a script or a variable that this page cannot read, so check cannot tell whether it animates. If it does, it will not follow the timeline: put https://elsewhere.test/a.gif in the src attribute of this <img> in the HTML, or use a still image.",
+    },
+    {
+      severity: "error",
+      message:
+        "#pic shows bar.gif, an animated GIF set by a script or a variable, so it cannot follow the timeline. Put bar.gif in the src attribute of this <img> in the HTML, or use a still image.",
+    },
+  ]);
+  delete (window as { __hfRuntimeGifs?: unknown }).__hfRuntimeGifs;
+});
+
 function fakePage() {
   return Object.assign(Object.create(null), {
     on: vi.fn(),

@@ -119,6 +119,8 @@ describe("compileForRender animated GIF inputs", () => {
     expect(video?.getAttribute("data-hf-prepared-gif")).toBe("true");
     expect(video?.getAttribute("data-end")).toBe("3");
     expect(src).toMatch(/^_animated_gif\/hfgif-v1-/);
+    expect(video?.getAttribute("data-hf-gif-src")).toBe("reaction.gif");
+    expect(video?.getAttribute("data-hf-gif-video")).toBe(src);
     expect(compiled.videos.some((entry) => entry.id === "reaction")).toBe(true);
     expect(compiled.images.some((entry) => entry.id === "reaction")).toBe(false);
     expect(compiled.externalAssets.has(src)).toBe(true);
