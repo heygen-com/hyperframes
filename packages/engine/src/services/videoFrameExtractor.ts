@@ -1291,10 +1291,14 @@ function videoFilterChain(
         ]
       : [];
   if (input.sdrToHdrTransfer) {
-    // Fps sampling runs before the colorspace remap so only kept frames are converted. The
-    // remap is pointwise, so the result is identical either way for the SDR inputs it applies
-    // to (it never meets nv12, which is HDR-only); revisit if the two ever combine.
-    tail.push(SDR_TO_HDR_COLORSPACE_FILTER);
+    // Fps sampling runs first so only kept frames are converted; the remap is pointwise (and never meets the
+    // HDR-only nv12). colorspace takes no alpha format, so an alpha source's alpha goes round it and is merged back.
+    tail.push(
+      videoHasAlpha(metadata.videoCodec, metadata.hasAlpha, metadata.alphaPlaneDecoded)
+        ? `split[colour][alpha];[colour]${SDR_TO_HDR_COLORSPACE_FILTER}[converted];` +
+            "[alpha]format=yuva420p,alphaextract[matte];[converted][matte]alphamerge"
+        : SDR_TO_HDR_COLORSPACE_FILTER,
+    );
   }
   if (toneMapFrom) {
     tail.push(hdrToSdrToneMapFilter(metadata.colorSpace ?? {}, toneMapFrom));
