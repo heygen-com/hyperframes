@@ -961,6 +961,20 @@ describe("shadow reload readiness and failure", () => {
     unmount(root);
   });
 
+  it("does not spend the budget while another panel covers the stage", () => {
+    vi.useFakeTimers();
+    const onPreviewReloadFailed = vi.fn();
+    const { root } = beginReload({ onPreviewReloadFailed });
+    const panel = document.body.appendChild(document.createElement("aside"));
+    const covered = vi.spyOn(document, "elementFromPoint").mockReturnValue(panel);
+
+    act(() => void vi.advanceTimersByTime(FULL_WAIT_MS * 2));
+    expect(onPreviewReloadFailed).not.toHaveBeenCalled();
+    covered.mockRestore();
+    panel.remove();
+    unmount(root);
+  });
+
   it("spends its budgets once a hidden stage shows, then fails a shadow that stays silent", () => {
     vi.useFakeTimers();
     vi.spyOn(console, "error").mockImplementation(() => {});
