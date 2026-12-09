@@ -141,6 +141,10 @@ describe("a page's own element-making helper is judged by the tags it is given",
       ...added('const msg = "Hello";\n  put(svg, msg);'),
     ],
     ["a list of words and numbers", ...added('list(svg, ["Step", 2, { label: "Done" }]);')],
+    [
+      "a choice of words held in a constant and handed to the helper",
+      ...added('const msg = svg ? "Hello" : "Hi";\n  put(svg, msg);'),
+    ],
   ])("keeps %s", (_, old, now) => {
     expect(edit(old, now)()).toContain(now);
     expect(saved(old, now)()).toContain(now.split("\n").at(-1));
@@ -161,6 +165,13 @@ describe("a markup helper already in the page is followed to its write however i
     ["a key held in a constant", 'const key = "innerHTML";\n    el[key] = html;'],
     ["an array pattern", "[el.innerHTML] = [html];"],
     ["a loop", "for (el.innerHTML of [html]);"],
+    ["a key held in a variable", 'let key = "innerHTML";\n    el[key] = html;'],
+    ["a method name held in a variable", 'let name = "setHTMLUnsafe";\n    el[name](html);'],
+    ["a destructured key", 'const { key } = { key: "innerHTML" };\n    el[key] = html;'],
+    ["a function it returns from", "const get = () => html;\n    el.innerHTML = get();"],
+    ["an object's method", "const box = { get: () => html };\n    el.innerHTML = box.get();"],
+    ["a property of window", "window.__h = html;\n    el.innerHTML = window.__h;"],
+    ["a property of this", "this.h = html;\n    el.innerHTML = this.h;"],
   ];
   const helper = (body: string) => `function via(el, html) {\n    ${body}\n  }`;
   const JOINED = `${EQ}via(svg, eq.repeat(0) + "<" + "img src" + eq + "x o" + "nerror" + eq + "tl.play()>");`;
@@ -169,6 +180,11 @@ describe("a markup helper already in the page is followed to its write however i
   it.each([
     ...ROUTES.map(([name, body]) => [name, helper(body)]),
     ["its arguments", "function via(el) {\n    el.innerHTML = arguments[1];\n  }"],
+    [
+      "a property of window that another function writes out",
+      "function via(el, html) {\n    window.__h = html;\n    show(el);\n  }\n" +
+        "  function show(el) {\n    el.innerHTML = window.__h;\n  }",
+    ],
   ])("refuses markup joined at run time and handed to the helper through %s", (_, fn) => {
     const [old, now] = added(JOINED);
     expect(edit(old, now, page(fn))).toThrow(Refused);
