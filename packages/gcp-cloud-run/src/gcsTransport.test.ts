@@ -3,7 +3,7 @@
  * download/upload bridge over the `FakeGcs` double.
  */
 
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import {
   existsSync,
   linkSync,
@@ -38,7 +38,7 @@ const tmpDirs: string[] = [];
 /** A gzipped tar written byte by byte, so it can hold entries a tar writer refuses to make. */
 function craftTarball(
   path: string,
-  entries: { name: string; type: "0" | "1" | "5"; body?: string; link?: string }[],
+  entries: { name: string; type: "0" | "1" | "5" | "x"; body?: string; link?: string }[],
 ) {
   const blocks: Buffer[] = [];
   for (const entry of entries) {
@@ -171,18 +171,25 @@ describe("tarDirectory / untarDirectory", () => {
 
   it("untar refuses entries that would leave the project folder", async () => {
     const work = mkTmp("hf-tar-outside-folder-");
+    const warn = spyOn(console, "warn").mockImplementation(() => undefined);
     const tarball = join(work, "outside.tar.gz");
     craftTarball(tarball, [
       { name: "index.html", type: "0", body: "<p>" },
       { name: "../above.txt", type: "0", body: "OUT" },
       { name: "up", type: "1", link: "../outside.txt" },
       { name: "root", type: "1", link: "/etc/hostname" },
+      { name: "/abs.txt", type: "0", body: "kept inside" },
+      { name: "PaxHeader", type: "x", body: "19 path=../pax.txt\n" },
+      { name: "placeholder.txt", type: "0", body: "OUT" },
     ]);
 
     const dest = join(work, "extracted");
     await untarDirectory(tarball, dest);
     expect(readdirSync(work).sort()).toEqual(["extracted", "outside.tar.gz"]);
-    expect(readdirSync(dest)).toEqual(["index.html"]);
+    expect(readdirSync(dest).sort()).toEqual(["abs.txt", "index.html"]);
+    const warned = warn.mock.calls.map((call) => String(call[0])).join("\n");
+    for (const name of ["../above.txt", "up", "../pax.txt"]) expect(warned).toContain(name);
+    warn.mockRestore();
   });
 
   it("untar unpacks hard links whose names are near the filesystem limit", async () => {
