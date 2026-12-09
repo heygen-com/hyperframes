@@ -154,6 +154,19 @@ window.__timelines["t"] = tl;`;
     if (!r.ok) expect(r.code).toBe("E_TARGET_SHARED");
   });
 
+  it("unrollDynamicAnimations → E_TARGET_CHAINED for a loop tween with a tween chained to it", () => {
+    const script = `var tl = gsap.timeline({ paused: true });
+["[data-hf-id=\\"hf-box\\"]", "#b"].forEach(function (sel) { tl.to(sel, { x: 100 }, 1).to("#c", { y: 5 }, 2); });
+window.__timelines["t"] = tl;`;
+    const r = validateOp(fresh(script), {
+      type: "unrollDynamicAnimations",
+      animationId: "#b-to-1000-position",
+      elements: [{ selector: "#b", keyframes: [] }],
+    });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.code).toBe("E_TARGET_CHAINED");
+  });
+
   it("addLabel → ok:true", () => {
     expect(validateOp(fresh(), { type: "addLabel", name: "start", position: 0 }).ok).toBe(true);
   });

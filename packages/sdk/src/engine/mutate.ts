@@ -91,6 +91,7 @@ import {
   removeArcPathFromScript,
   unrollDynamicAnimations,
   unrollTarget,
+  isStandaloneTweenCall,
   clipQueryRoot,
   clipTweenMatcher,
   hasExplicitTime,
@@ -1796,7 +1797,14 @@ function gsapAnimationMissing(
   const slot = scriptHolding(parsed, animationId);
   if (slot.text === null) return gsapScriptMissing(slot);
   const written = parseGsapScriptAcornForWrite(slot.text);
-  if (forUnroll && written && unrollTarget(written, animationId)) return null;
+  const unrolled = forUnroll && written ? unrollTarget(written, animationId) : undefined;
+  if (unrolled && isStandaloneTweenCall(unrolled.call)) return null;
+  if (unrolled)
+    return canErr(
+      "E_TARGET_CHAINED",
+      `Animation "${animationId}" shares its statement with other code, such as a tween chained to it; unrolling it would delete that code.`,
+      "Split the chain into separate statements in the script, then unroll.",
+    );
   const located = written?.located ?? [];
   if (
     located.some((l) => l.sharedIds && (l.id === animationId || l.sharedIds.includes(animationId)))

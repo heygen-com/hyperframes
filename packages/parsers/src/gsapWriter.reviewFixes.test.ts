@@ -17,7 +17,7 @@ import {
   updateAnimationInScript,
   convertToKeyframesFromScript,
 } from "./gsapWriterAcorn.js";
-import { parseGsapScriptAcornForWrite } from "./gsapParserAcorn.js";
+import { parseGsapScriptAcorn, parseGsapScriptAcornForWrite } from "./gsapParserAcorn.js";
 
 // ── #2 — findKfPropByPct must hit the CLOSEST keyframe, not first-within-2% ──
 
@@ -156,6 +156,64 @@ function parses(src: string): boolean {
     return false;
   }
 }
+
+describe("unrollDynamicAnimations leaves a call chained to other code as written", () => {
+  const ELEMENTS = [
+    {
+      selector: "#a",
+      keyframes: [
+        { percentage: 0, properties: { opacity: 0 } },
+        { percentage: 100, properties: { opacity: 1 } },
+      ],
+    },
+    {
+      selector: "#b",
+      keyframes: [
+        { percentage: 0, properties: { opacity: 0 } },
+        { percentage: 100, properties: { opacity: 1 } },
+      ],
+    },
+  ];
+  const targetOf = (script: string) =>
+    parseGsapScriptAcorn(script).animations.find((a) => a.targetSelector !== "#sib")!.id;
+
+  it.each([
+    [
+      "a loop tween with a sibling chained after it",
+      `const tl = gsap.timeline({ paused: true });
+const items = ["#a", "#b"];
+for (let i = 0; i < items.length; i++) {
+  tl.to(items[i], { opacity: 1, duration: 1 }, 0).to("#sib", { x: 100, ["onComplete"]: () => {} }, ">");
+}`,
+    ],
+    [
+      "a loop tween chained after a sibling",
+      `const tl = gsap.timeline({ paused: true });
+["#a", "#b"].forEach((sel) => tl.to("#sib", { x: 100 }, 0).to(sel, { opacity: 1, duration: 1 }, ">"));`,
+    ],
+    [
+      "a class-selector tween with a sibling chained after it",
+      `const tl = gsap.timeline({ paused: true });
+tl.to(".dot", { opacity: 1, duration: 1 }, 0).to("#sib", { x: 100 }, ">");`,
+    ],
+    [
+      "a tween whose result is kept",
+      `const tl = gsap.timeline({ paused: true });
+const fade = tl.to(".dot", { opacity: 1, duration: 1 }, 0);`,
+    ],
+  ])("%s", (_label, script) => {
+    expect(unrollDynamicAnimations(script, targetOf(script), ELEMENTS)).toBe(script);
+  });
+
+  it("still unrolls a forEach arrow whose whole body is the tween", () => {
+    const script = `const tl = gsap.timeline({ paused: true });
+["#a", "#b"].forEach((sel) => tl.to(sel, { opacity: 1, duration: 1 }, 0));`;
+    const out = unrollDynamicAnimations(script, targetOf(script), ELEMENTS);
+    expect(out).not.toContain("forEach");
+    expect(out).toContain('tl.to("#a"');
+    expect(out).toContain('tl.to("#b"');
+  });
+});
 
 describe("R3 — unroll refuses (no-ops) when siblings can't be safely reproduced", () => {
   // R2 carried a forEach WITH a sibling tl.set to the blanket overwrite, which

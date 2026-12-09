@@ -3406,10 +3406,21 @@ export function splitIntoPropertyGroups(
   return { script: result, ids: newIds };
 }
 
+/** `body` is the tween call alone, or a statement or block holding only that call. */
+function holdsOnlyCall(body: AstNode | undefined, call: AstNode): boolean {
+  if (body === call) return true;
+  if (body?.type === "ExpressionStatement") return body.expression === call;
+  return (
+    body?.type === "BlockStatement" && body.body.length === 1 && holdsOnlyCall(body.body[0], call)
+  );
+}
+
 /**
  * Replace a dynamic loop that generates multiple tween calls with individual
  * static `tl.to()` calls — one per element. Finds the loop containing the
- * animation and replaces the entire loop body with unrolled static calls.
+ * animation and replaces the entire loop body with unrolled static calls, so
+ * it leaves the script as written when the loop runs anything else, or the
+ * call is chained to another (`tl.to(a).to(b)`): those would be deleted.
  */
 export function unrollDynamicAnimations(
   script: string,
@@ -3477,7 +3488,14 @@ export function unrollDynamicAnimations(
 
   const replacement = calls.join("\n  ");
 
+  const call = loc.target.call.node;
+  if (call.callee?.object?.type === "CallExpression") return script;
   if (loopNode) {
+    const loopBody =
+      loopNode.type === "ExpressionStatement"
+        ? loopNode.expression.arguments?.[0]?.body
+        : loopNode.body;
+    if (!holdsOnlyCall(loopBody, call)) return script;
     // Replace the entire loop with the unrolled calls
     const start = loopNode.start ?? loopNode.range?.[0];
     const end = loopNode.end ?? loopNode.range?.[1];

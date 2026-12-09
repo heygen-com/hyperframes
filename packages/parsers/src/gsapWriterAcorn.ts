@@ -3022,6 +3022,18 @@ function buildUnrollCallForElement(
   return `${timelineVar}.to(${scriptJson(el.selector)}, { keyframes: ${kfCode}, duration: ${duration}, ease: ${valueToCode(ease)} }, ${posCode});`;
 }
 
+/**
+ * The tween call is its whole statement, or a `forEach` arrow's whole body. Unroll replaces that statement
+ * (or the loop around it), so a call chained to the target (`tl.to(a).to(b)`) or one that uses its result
+ * would be deleted with it.
+ */
+export function isStandaloneTweenCall(call: TweenCallInfo): boolean {
+  if (call.node?.callee?.object?.type === "CallExpression") return false;
+  const parent = call.ancestors[call.ancestors.length - 2];
+  if (parent?.type === "ExpressionStatement") return true;
+  return parent?.type === "ArrowFunctionExpression" && parent.body === call.node;
+}
+
 /** Sentinel: the unroll cannot safely reproduce the loop body — caller no-ops. */
 const REFUSE_UNROLL = Symbol("refuse-unroll");
 
@@ -3158,7 +3170,7 @@ export function unrollDynamicAnimations(
   const parsed = parseGsapScriptAcornForWrite(script);
   if (!parsed) return script;
   const target = unrollTarget(parsed, animationId);
-  if (!target) return script;
+  if (!target || !isStandaloneTweenCall(target.call)) return script;
 
   const ms = new MagicString(script);
   const loopNode = findEnclosingLoopNode(target.call.ancestors);
