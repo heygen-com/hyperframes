@@ -14,7 +14,8 @@
  * implementing the ProducerLogger interface.
  */
 
-import { terminalText } from "@hyperframes/core";
+import { inspect } from "node:util";
+import { redactUrlQueryStrings, terminalText } from "@hyperframes/core";
 
 export type LogLevel = "error" | "warn" | "info" | "debug";
 
@@ -97,3 +98,12 @@ export function createConsoleLogger(level: LogLevel = "info"): ProducerLogger {
 export const defaultLogger: ProducerLogger = createConsoleLogger(
   process.env.HF_DEBUG_RENDER === "1" ? "debug" : "info",
 );
+
+/** Logs `error`'s stack and cause chain at debug level, which a warning's one-line message leaves out. */
+export function logErrorStack(
+  log: ProducerLogger | undefined,
+  message: string,
+  error: unknown,
+): void {
+  log?.debug(message, { stack: redactUrlQueryStrings(inspect(error, { depth: 5 })) });
+}

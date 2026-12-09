@@ -152,7 +152,7 @@ import {
   HF_PAGE_SIDE_COMPOSITING_STUB,
   VIRTUAL_TIME_SHIM,
 } from "./fileServer.js";
-import { defaultLogger, type ProducerLogger } from "../logger.js";
+import { defaultLogger, logErrorStack, type ProducerLogger } from "../logger.js";
 import {
   outputNeedsAlpha,
   outputSupportsPageSideShaderCompositing,
@@ -6528,6 +6528,7 @@ async function executeRenderPipeline(input: {
     );
     await eventPublisher.flush();
 
+    logErrorStack(log, "[Render] Failure stack", error);
     log.info("[Render] Failure summary", {
       failedStage,
       error: errorMessage,
