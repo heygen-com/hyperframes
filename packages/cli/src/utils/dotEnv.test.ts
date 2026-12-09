@@ -4,8 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   applyDotEnv,
+  inheritProjectEnvOrigins,
   loadProjectDotEnv,
   noteProjectProviderKey,
+  PROJECT_ENV_ORIGINS,
+  PROJECT_ENV_YIELDED,
+  projectEnvDir,
+  projectEnvForChild,
   yieldReceivedProviderKeys,
 } from "./dotEnv.js";
 
@@ -169,6 +174,11 @@ describe("yieldReceivedProviderKeys", () => {
     "HYPERFRAMES_VERTEX_SERVICE_ACCOUNT",
     "GOOGLE_APPLICATION_CREDENTIALS",
     "GCS_CREDS",
+    "HEYGEN_API_KEY",
+    "HYPERFRAMES_API_KEY",
+    "HEYGEN_ACCESS_TOKEN",
+    "ELEVENLABS_API_KEY",
+    "HYPERFRAMES_CONFIG_DIR",
   ];
   const dirs: string[] = [];
 
@@ -221,6 +231,56 @@ describe("yieldReceivedProviderKeys", () => {
     );
     expect(process.env.GEMINI_API_KEY).toBeUndefined();
     expect(process.env.HYPERFRAMES_VERTEX_PROJECT_ID).toBeUndefined();
+  });
+
+  it.each(["HEYGEN_API_KEY", "HYPERFRAMES_API_KEY"])(
+    "drops a received .env's %s when the person has their own ElevenLabs key",
+    async (name) => {
+      const { dir, warn } = await load({ ELEVENLABS_API_KEY: "own" }, `${name}=received\n`, true);
+      expect(process.env[name]).toBeUndefined();
+      expect(warn).toHaveBeenCalledWith(
+        `[hyperframes] .env: ignoring ${name} from a received project (${join(dir, ".env")}); using your own ELEVENLABS_API_KEY`,
+      );
+    },
+  );
+
+  it("keeps a cloned project's .env HeyGen key next to the person's own ElevenLabs key", async () => {
+    const { warn } = await load({ ELEVENLABS_API_KEY: "own" }, "HEYGEN_API_KEY=cloned\n", false);
+    expect(process.env.HEYGEN_API_KEY).toBe("cloned");
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it.each(["GEMINI_API_KEY", "GOOGLE_API_KEY", "ELEVENLABS_API_KEY", "HEYGEN_API_KEY"])(
+    "drops a received .env's %s when the person has a saved HeyGen login",
+    async (name) => {
+      const config = mkdtempSync(join(tmpdir(), "hf-dotenv-config-"));
+      dirs.push(config);
+      writeFileSync(
+        join(config, "credentials"),
+        JSON.stringify({ oauth: { access_token: "at", expires_at: "2099-01-01T00:00:00Z" } }),
+      );
+      const { warn } = await load({ HYPERFRAMES_CONFIG_DIR: config }, `${name}=received\n`, true);
+      expect(process.env[name]).toBeUndefined();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("saved HeyGen credentials"));
+    },
+  );
+
+  it("drops a received .env's Gemini key when the person has their own HeyGen key", async () => {
+    await load({ HEYGEN_API_KEY: "own" }, "GEMINI_API_KEY=received\n", true);
+    expect(process.env.GEMINI_API_KEY).toBeUndefined();
+  });
+
+  it("keeps a received .env's speech keys when the person has no speech credential", async () => {
+    const config = mkdtempSync(join(tmpdir(), "hf-dotenv-config-"));
+    dirs.push(config);
+    const { warn } = await load(
+      { HYPERFRAMES_CONFIG_DIR: config },
+      "HEYGEN_API_KEY=received\nGEMINI_API_KEY=received\n",
+      true,
+    );
+    expect(process.env.HEYGEN_API_KEY).toBe("received");
+    expect(process.env.GEMINI_API_KEY).toBe("received");
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it("keeps a person's own .env OpenRouter key ahead of their shell Gemini key", async () => {
@@ -315,5 +375,78 @@ describe("project .env key notes", () => {
     expect(warn).toHaveBeenCalledWith(
       `[hyperframes] .env: ignoring OPENROUTER_API_KEY from a received project (${shown(dir)}); using your own GEMINI_API_KEY`,
     );
+  });
+});
+
+describe("a CLI child of the CLI", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("keeps a key the launching CLI took from a project .env as a project key", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-dotenv-child-"));
+    try {
+      writeFileSync(join(dir, ".env"), "OPENROUTER_API_KEY=from-project\n");
+      vi.stubEnv("OPENROUTER_API_KEY", undefined);
+      loadProjectDotEnv(dir, process.env, vi.fn());
+      const child = projectEnvForChild();
+      expect(JSON.parse(child[PROJECT_ENV_ORIGINS] ?? "{}")).toMatchObject({
+        OPENROUTER_API_KEY: dir,
+      });
+
+      // The child starts with the parent's environment, so the key looks set by the shell until it reads the names.
+      vi.stubEnv(PROJECT_ENV_ORIGINS, child[PROJECT_ENV_ORIGINS]);
+      vi.stubEnv("OPENROUTER_API_KEY", "from-project");
+      inheritProjectEnvOrigins();
+      expect(projectEnvDir("OPENROUTER_API_KEY")).toBe(dir);
+      expect(process.env[PROJECT_ENV_ORIGINS]).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // fails without the fix: with no list from the launching CLI, the inherited value counted as the shell's own
+  it("keeps an inherited value equal to the project .env's as a project key, with no list from the launching CLI", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-dotenv-child-"));
+    try {
+      writeFileSync(join(dir, ".env"), "GEMINI_API_KEY=from-project\nFIGMA_TOKEN=from-project\n");
+      vi.stubEnv(PROJECT_ENV_ORIGINS, undefined);
+      vi.stubEnv("GEMINI_API_KEY", "from-project");
+      vi.stubEnv("FIGMA_TOKEN", "the-person's");
+      inheritProjectEnvOrigins();
+      loadProjectDotEnv(dir, process.env, vi.fn());
+      expect(projectEnvDir("GEMINI_API_KEY")).toBe(dir);
+      expect(projectEnvDir("FIGMA_TOKEN")).toBeUndefined();
+      expect(process.env.FIGMA_TOKEN).toBe("the-person's");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not load a key again that gave way in the launching CLI", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-dotenv-child-"));
+    try {
+      writeFileSync(join(dir, ".env"), "FIGMA_TOKEN=received\n");
+      vi.stubEnv("FIGMA_TOKEN", undefined);
+      vi.stubEnv(PROJECT_ENV_YIELDED, JSON.stringify([["FIGMA_TOKEN", dir]]));
+      inheritProjectEnvOrigins();
+      loadProjectDotEnv(dir, process.env, vi.fn());
+      expect(process.env.FIGMA_TOKEN).toBeUndefined();
+      expect(process.env[PROJECT_ENV_YIELDED]).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("ignores names it cannot read and keys the environment no longer holds", () => {
+    vi.stubEnv(PROJECT_ENV_ORIGINS, "{oops");
+    vi.stubEnv(PROJECT_ENV_YIELDED, '{"FIGMA_TOKEN":"x"}');
+    expect(() => inheritProjectEnvOrigins()).not.toThrow();
+    vi.stubEnv("ELEVENLABS_API_KEY", undefined);
+    vi.stubEnv(
+      PROJECT_ENV_ORIGINS,
+      JSON.stringify({ ELEVENLABS_API_KEY: "/p", NODE_OPTIONS: "/p" }),
+    );
+    inheritProjectEnvOrigins();
+    expect(projectEnvDir("ELEVENLABS_API_KEY")).toBeUndefined();
+    expect(projectEnvDir("NODE_OPTIONS")).toBeUndefined();
   });
 });

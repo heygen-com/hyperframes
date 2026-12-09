@@ -28,6 +28,7 @@ import {
 import type { IframeWindow, PlaybackAdapter } from "../lib/playbackTypes";
 import { setPreviewReloading } from "../previewReloading";
 import { previewFrameOpaque, previewSeekPainted } from "../lib/previewChannel";
+import { previewFirstErrorFrom } from "../lib/bridgePlayback";
 import { studioFileRevision } from "../../utils/studioFileVersion";
 import { previewLoadShows } from "../../utils/sealedPreviewLedger";
 import { announcePreviewPromoted } from "../sceneSwap";
@@ -35,10 +36,11 @@ import { afterStudioPendingEdits, isStudioEditSaving } from "../../utils/studioP
 import { usePlayerStore } from "../store/playerStore";
 import { READY_TIMEOUT_CAUSE, useShadowReloadRetry } from "./useShadowReloadRetry";
 import { hostStepWithin } from "./hostStepWithin";
+import { stageUnseen } from "./stageUnseen";
 
 // One wait budget for a shadow: the player's 8s asset cap plus its 0.42s loader fade
 // leaves about 6.5s for the document load and runtime boot. Nothing shorter may fail the swap.
-// Spent only while frames are drawn (readiness needs them); a hidden tab or a covered Linux window draws none.
+// Spent only while frames are drawn (readiness needs them); a hidden tab or stage, or covered Linux window, draws none.
 export const SHADOW_READY_TIMEOUT_MS = 15_000;
 // A busy machine can need more than one budget; the shadow keeps loading for this many before it is dropped.
 export const SHADOW_READY_BUDGETS = 3;
@@ -73,13 +75,14 @@ function restoreSeekPainted(iframe: HTMLIFrameElement | null): Promise<void> | u
 }
 
 function firstErrorFrom(iframe: HTMLIFrameElement | null): string {
-  if (!iframe?.contentDocument) return "";
-  const kinds = (iframe.contentWindow as Record<string, unknown> | null)?.[
-    STUDIO_PREVIEW_ERROR_KINDS
-  ];
-  const origin = Array.isArray(kinds)
-    ? (kinds[0] as { origin?: unknown } | undefined)?.origin
-    : null;
+  let origin: unknown = null;
+  if (iframe && previewFrameOpaque(iframe)) origin = previewFirstErrorFrom(iframe);
+  else if (iframe?.contentDocument) {
+    const kinds = (iframe.contentWindow as Record<string, unknown> | null)?.[
+      STUDIO_PREVIEW_ERROR_KINDS
+    ];
+    origin = Array.isArray(kinds) ? (kinds[0] as { origin?: unknown } | undefined)?.origin : null;
+  }
   return typeof origin === "string" ? ` Its first page error came from: ${origin}.` : "";
 }
 
@@ -211,18 +214,15 @@ export function useShadowPreviewReload({
       if (gen !== shadowGenRef.current) return;
       const shadow = shadowIframeRef.current;
       const sealed = shadow !== null && previewFrameOpaque(shadow);
-      const waitingFor =
-        !sealed && !shadowPlayerReachable(shadow)
-          ? "the page and its runtime to load"
-          : pendingCommitRef.current?.gen === gen
-            ? "its loaders to clear"
-            : acceptedTimelineGenRef.current === gen
-              ? "its restore seek to paint"
-              : sealed
-                ? "its runtime to report a timeline"
-                : "its timeline to be ready";
-      const got = sealed ? " Its page had got to: sealed." : pageGotTo(shadow);
-      const errorFrom = sealed ? "" : firstErrorFrom(shadow);
+      const waitingFor = !shadowPlayerReachable(shadow)
+        ? "the page and its runtime to load"
+        : pendingCommitRef.current?.gen === gen
+          ? "its loaders to clear"
+          : acceptedTimelineGenRef.current === gen
+            ? "its restore seek to paint"
+            : "its timeline to be ready";
+      const got = pageGotTo(shadow);
+      const errorFrom = firstErrorFrom(shadow);
       const retryAfterMs = sealed ? undefined : pageRetryAfterMs(shadow);
       shadowGenRef.current += 1;
       const failedGen = shadowGenRef.current;
@@ -428,6 +428,11 @@ export function useShadowPreviewReload({
           logReload("shadow-starved", { gen });
           return;
         }
+        if (stageUnseen(iframeRef.current)) {
+          logReload("shadow-unseen", { gen });
+          armReadyTimerRef.current(gen);
+          return;
+        }
         const frame = shadowIframeRef.current;
         if (frame && !frame.isConnected) {
           shadowFrameLeftPageRef.current = true;
@@ -448,7 +453,7 @@ export function useShadowPreviewReload({
         failShadow(gen, READY_TIMEOUT_CAUSE);
       }, SHADOW_READY_TIMEOUT_MS);
     },
-    [failShadow],
+    [failShadow, iframeRef],
   );
   const armReadyTimerRef = useRef(armReadyTimer);
   armReadyTimerRef.current = armReadyTimer;

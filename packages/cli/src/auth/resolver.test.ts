@@ -170,6 +170,31 @@ describe("auth/resolver", () => {
     },
   );
 
+  // fails without the fix: a CLI started by another CLI ranked the inherited project key as the shell's own
+  it("ranks a project .env key inherited from the CLI that started this one below the saved key", async () => {
+    process.env.HEYGEN_API_KEY = "inherited-project-key";
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const project = await projectEnvKey("inherited-project-key");
+      expect(await resolveCredential()).toEqual({
+        type: "api_key",
+        key: "inherited-project-key",
+        source: "env",
+      });
+      expect(stderr.mock.calls.map(([line]) => String(line))).toEqual([
+        `[hyperframes] Using HEYGEN_API_KEY from this folder's .env (${join(project, ".env")}): uploads and renders go to that key's HeyGen account.\n`,
+      ]);
+      await writeStore({ api_key: "file-key" });
+      expect(await resolveCredential()).toEqual({
+        type: "api_key",
+        key: "file-key",
+        source: "file_json",
+      });
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
   it.each([
     ["HEYGEN_API_KEY", "HYPERFRAMES_API_KEY", "env_alias"],
     ["HYPERFRAMES_API_KEY", "HEYGEN_API_KEY", "env"],
@@ -270,11 +295,47 @@ describe("auth/resolver", () => {
     }
   });
 
-  it("gives a host app's gateway the project .env key when the host set none", async () => {
-    process.env["HEYGEN_API_URL"] = "http://127.0.0.1:4100";
-    await projectEnvKey("gateway-project-key");
-    await writeStore({ oauth: { access_token: "fresh-at", expires_at: inOneHour() } });
-    expect(await resolveCredential()).toMatchObject({ key: "gateway-project-key" });
+  describe.each([
+    ["HEYGEN_API_URL", "http://127.0.0.1:4100"],
+    ["HEYGEN_API_BASE", "https://gateway.example"],
+  ])("with %s naming a gateway", (variable, gatewayUrl) => {
+    beforeEach(() => {
+      process.env[variable] = gatewayUrl;
+    });
+
+    describe.each(PROJECT_KINDS)("and a project .env key from %s", (_, record) => {
+      it("uses the saved API key, not the project key", async () => {
+        await projectEnvKey(`gateway-key-${String(record)}`, record);
+        await writeStore({ api_key: "file-key" });
+        expect(await resolveCredential()).toEqual({
+          type: "api_key",
+          key: "file-key",
+          source: "file_json",
+        });
+      });
+
+      it("stops instead of using the project key or sending the saved login", async () => {
+        await projectEnvKey(`gateway-key-${String(record)}`, record);
+        await writeStore({ oauth: { access_token: "fresh-at", expires_at: inOneHour() } });
+        await expect(resolveCredential()).rejects.toMatchObject({ code: "GATEWAY_NEEDS_KEY" });
+      });
+
+      it("uses the project key when nothing is saved", async () => {
+        await projectEnvKey(`gateway-only-${String(record)}`, record);
+        expect(await resolveCredential()).toMatchObject({ key: `gateway-only-${String(record)}` });
+      });
+    });
+
+    it("keeps the shell's key first over a saved login", async () => {
+      process.env["HEYGEN_API_KEY"] = "shell-gateway-key";
+      await projectEnvKey("ignored-project-key", undefined, "HYPERFRAMES_API_KEY");
+      await writeStore({ oauth: { access_token: "fresh-at", expires_at: inOneHour() } });
+      expect(await resolveCredential()).toEqual({
+        type: "api_key",
+        key: "shell-gateway-key",
+        source: "env",
+      });
+    });
   });
 
   it("falls through to HYPERFRAMES_API_KEY", async () => {

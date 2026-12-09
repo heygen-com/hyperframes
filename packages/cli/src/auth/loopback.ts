@@ -65,12 +65,14 @@ export interface LoopbackHandle {
 
 const CALLBACK_PATH = "/oauth/callback";
 const START_PATH = "/oauth/start";
+const START_KEY = "key";
 
 /** One sign-in: what the listener expects, and which browser it has marked. */
 interface SignIn {
   state: string;
   redirectUri: string;
   signInPage: string;
+  startKey: string;
   cookie: string;
   started: boolean;
 }
@@ -96,6 +98,7 @@ export async function startLoopback(opts: LoopbackOptions): Promise<LoopbackHand
     state: opts.state,
     redirectUri: "",
     signInPage: "",
+    startKey: randomBytes(32).toString("hex"),
     cookie: "",
     started: false,
   };
@@ -113,7 +116,7 @@ export async function startLoopback(opts: LoopbackOptions): Promise<LoopbackHand
   signIn.cookie = `hf_sign_in_${address.port}=${randomBytes(32).toString("hex")}`;
   const startUrl = (signInPage: string): string => {
     signIn.signInPage = signInPage;
-    return `${origin}${START_PATH}`;
+    return `${origin}${START_PATH}?${START_KEY}=${signIn.startKey}`;
   };
 
   let closed = false;
@@ -169,7 +172,9 @@ function handleRequest(
   }
 
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
-  if (url.pathname === START_PATH && signIn.signInPage) {
+  const startKey = url.pathname === START_PATH ? url.searchParams.get(START_KEY) : null;
+  const opensStartPage = !!startKey && stateMatches(startKey, signIn.startKey);
+  if (opensStartPage && signIn.signInPage) {
     startSignIn(req, res, signIn, rejectResult);
     return;
   }
@@ -214,8 +219,7 @@ function handleRequest(
 }
 
 /**
- * The first browser to open the start page is marked and sent on to the sign-in page, and may open it
- * again. A second browser ends the sign-in: the listener cannot tell which of the two is the person.
+ * Marks the first browser to open the start page and sends it on; a second one ends the sign-in.
  */
 function startSignIn(
   req: IncomingMessage,

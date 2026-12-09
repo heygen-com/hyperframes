@@ -2,7 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { parseMasterFxChain, type AudioElement, type VideoElement } from "@hyperframes/engine";
+import {
+  AudioFxRenderError,
+  parseMasterFxChain,
+  type AudioElement,
+  type VideoElement,
+} from "@hyperframes/engine";
 
 const { processCompositionAudioMock, constrainAacTruePeakMock } = vi.hoisted(() => ({
   processCompositionAudioMock: vi.fn(),
@@ -14,7 +19,10 @@ const { processCompositionAudioMock, constrainAacTruePeakMock } = vi.hoisted(() 
 }));
 
 vi.mock("../audioPadTrim.js", () => ({ constrainAacTruePeak: constrainAacTruePeakMock }));
-const limitDeliveryPeaksMock = vi.hoisted(() => vi.fn(async () => ({ success: true })));
+import type { limitDeliveryPeaks } from "../audioDeliveryLimit.js";
+const limitDeliveryPeaksMock = vi.hoisted(() =>
+  vi.fn<typeof limitDeliveryPeaks>(async () => ({ success: true })),
+);
 vi.mock("../audioDeliveryLimit.js", () => ({ limitDeliveryPeaks: limitDeliveryPeaksMock }));
 
 vi.mock("@hyperframes/engine", async (importOriginal) => {
@@ -86,6 +94,24 @@ describe("runAudioStage", () => {
     expect(limitDeliveryPeaksMock.mock.invocationCallOrder[0]).toBeLessThan(
       constrainAacTruePeakMock.mock.invocationCallOrder[0] as number,
     );
+  });
+
+  it("forwards limitDeliveryPeaks measuredPeakDbfs to constrainAacTruePeak and marks audioPeakVerified", async () => {
+    processCompositionAudioMock.mockResolvedValueOnce({ success: true, tracksProcessed: 1 });
+    limitDeliveryPeaksMock.mockResolvedValueOnce({
+      success: true,
+      measuredPeakDbfs: -1.35,
+    });
+
+    const result = await runAudioStage(makeInput());
+
+    expect(constrainAacTruePeakMock).toHaveBeenCalledWith(
+      expect.objectContaining({ initialTruePeakDbfs: -1.35 }),
+    );
+    expect(result.audioPeakVerified).toBe(true);
+
+    const silent = await runAudioStage(makeInput({ audios: [] }));
+    expect(silent.audioPeakVerified).toBeUndefined();
   });
 
   it("keeps PCM through the encoded peak check and removes it afterwards", async () => {
@@ -378,7 +404,11 @@ describe("runAudioStage", () => {
     processCompositionAudioMock.mockRejectedValue(
       new Error("Audio FX failed for track bgm: browser launch failed"),
     );
-    const result = await runAudioStage(makeInput());
+    const debug = vi.fn();
+    const result = await runAudioStage(makeInput({ log: { debug } as never }));
+    expect(debug).toHaveBeenCalledWith("Audio mix failed", {
+      stack: expect.stringMatching(/^Error: Audio FX failed for track bgm.*\n\s+at /),
+    });
     expect(result.hasAudio).toBe(false);
     expect(result.audioError).toMatch(/Audio FX failed for track bgm/);
     // And it is classified. This used to come back undefined, so the warning
@@ -390,10 +420,57 @@ describe("runAudioStage", () => {
         stage: "internal",
         reason: "internal",
         owner: "system",
-        retryable: false,
+        retryable: true,
         detail: "Audio FX failed for track bgm: browser launch failed",
       },
     ]);
+  });
+
+  it("writes a failed track's stack to the debug log and keeps its warning as it was", async () => {
+    function probeThatThrows(): Error {
+      return new Error("ffprobe went wrong");
+    }
+    processCompositionAudioMock.mockResolvedValue({
+      success: false,
+      error: "1 audio track failed",
+      failures: [
+        {
+          stage: "probe",
+          reason: "probe_failed",
+          owner: "system",
+          retryable: true,
+          elementId: "a1",
+          detail: "Audio probe failed for element a1: ffprobe went wrong",
+          cause: probeThatThrows(),
+        },
+      ],
+    });
+    const warn = vi.fn();
+    const debug = vi.fn();
+    await runAudioStage(makeInput({ log: { info: vi.fn(), warn, debug } as never }));
+    expect(warn).toHaveBeenCalledWith("Audio track failed", {
+      elementId: "a1",
+      stage: "probe",
+      reason: "probe_failed",
+      owner: "system",
+      retryable: true,
+      detail: "Audio probe failed for element a1: ffprobe went wrong",
+    });
+    expect(debug).toHaveBeenCalledWith("Audio track failed", {
+      stack: expect.stringMatching(/Error: ffprobe went wrong\n\s+at probeThatThrows/),
+    });
+  });
+
+  it.each([
+    {
+      thrown: new AudioFxRenderError("Audio FX failed for track bgm: browser crashed"),
+      retryable: true,
+    },
+    { thrown: new AudioFxRenderError("Not a WAV file: bgm.wav", false), retryable: false },
+  ])("keeps an FX rejection's own retry class: $thrown.message", async ({ thrown, retryable }) => {
+    processCompositionAudioMock.mockRejectedValue(thrown);
+    const result = await runAudioStage(makeInput());
+    expect(result.audioFailures?.[0]?.retryable).toBe(retryable);
   });
 
   it("bounds the synthesised failure's detail", async () => {

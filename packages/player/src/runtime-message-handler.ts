@@ -115,6 +115,13 @@ export function handleRuntimeMessage(
     return;
   }
 
+  if (data["type"] === "preview-timing") {
+    const timing = data["timing"];
+    if (timing && typeof timing === "object")
+      callbacks.dispatchEvent(new CustomEvent("previewtiming", { detail: timing }));
+    return;
+  }
+
   if (data["type"] === STATIC_COMPOSITION) {
     const read = parseStaticComposition(data);
     if (read) callbacks.onStaticComposition?.(read);

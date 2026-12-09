@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/producer",
-  "version": "0.10.10",
+  "version": "0.10.28",
   "description": "HTML-to-video rendering engine using Chrome's BeginFrame API",
   "repository": {
     "type": "git",
@@ -19,11 +19,20 @@
       "import": "./src/index.ts",
       "types": "./src/index.ts"
     },
-    "./server": "./src/server.ts",
+    "./server": {
+      "bun": "./src/server.ts",
+      "import": "./src/server.ts",
+      "types": "./src/server.ts"
+    },
     "./distributed": {
       "bun": "./src/distributed.ts",
       "import": "./src/distributed.ts",
       "types": "./src/distributed.ts"
+    },
+    "./s3": {
+      "bun": "./src/s3.ts",
+      "import": "./src/s3.ts",
+      "types": "./src/s3.ts"
     }
   },
   "publishConfig": {
@@ -31,12 +40,23 @@
     "exports": {
       ".": {
         "import": "./dist/index.js",
-        "types": "./dist/index.d.ts"
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
       },
-      "./server": "./dist/public-server.js",
+      "./server": {
+        "import": "./dist/public-server.js",
+        "types": "./dist/server.d.ts",
+        "default": "./dist/public-server.js"
+      },
       "./distributed": {
         "import": "./dist/distributed.js",
-        "types": "./dist/distributed.d.ts"
+        "types": "./dist/distributed.d.ts",
+        "default": "./dist/distributed.js"
+      },
+      "./s3": {
+        "import": "./dist/s3.js",
+        "types": "./dist/s3.d.ts",
+        "default": "./dist/s3.js"
       }
     },
     "registry": "https://registry.npmjs.org/"
@@ -88,6 +108,8 @@
     "puppeteer-core": "^25.13.0"
   },
   "devDependencies": {
+    "@aws-sdk/client-s3": "^3.1146.0",
+    "@aws-sdk/s3-request-presigner": "3.1146.0",
     "@hyperframes/aws-lambda": "workspace:*",
     "@types/node": "^25.0.10",
     "@webgpu/types": "^0.1.69",

@@ -27,13 +27,17 @@ import {
   resolveDeVerifyMinDb,
   shouldDisableBrowserPoolForParallelWorker,
   type BeforeCaptureHook,
+  type CaptureMode,
   type CaptureOptions,
   type CapturePerfSummary,
   type CaptureSession,
   type EngineConfig,
   type StreamingEncoder,
   type StreamingEncoderResult,
+  type VideoEncoderSettings,
+  sessionFailure,
 } from "@hyperframes/engine";
+import type { ObservedCaptureModes } from "../perfSummary.js";
 import type { FileServerHandle } from "../../fileServer.js";
 import type { ProducerLogger } from "../../../logger.js";
 import type { ProgressCallback, RenderJob } from "../../renderOrchestrator.js";
@@ -45,7 +49,8 @@ import type { SdrSegmentedCapturePlan } from "../capturePlan.js";
 import { planSegments, segmentOutputPath, type SegmentSlice } from "../segmentPlan.js";
 import type { SegmentVideoFrames, SegmentWorkerFrames } from "../segmentVideoFrames.js";
 import { createSegmentQueue } from "../segmentQueue.js";
-import { hashSegmentFile } from "../segmentManifest.js";
+import { hashSegmentFile, segmentModeKey, type SegmentModes } from "../segmentManifest.js";
+import { MixedCaptureModesError } from "../perfSummary.js";
 import { isTargetLossError } from "../segmentRecycle.js";
 import {
   OPENING_CAPTURE_SESSION,
@@ -94,11 +99,19 @@ export interface CaptureSegmentedStageInput {
   onProgress?: ProgressCallback;
   /** Mutated in place, same contract as the streaming stage. */
   dedupPerfs: CapturePerfSummary[];
+  observedModes?: ObservedCaptureModes;
   segmentFrames: number;
   /** Stable directory for segments; defaults to `${workDir}/segments`. */
   segmentDir?: string;
   /** Indices the caller already validated as reusable (Phase 2b resume). */
   completedSegments?: ReadonlySet<number>;
+  /** The modes of the segments in `completedSegments`, which all share one. */
+  resumedModes?: SegmentModes;
+  /** Checkpoints of unknown mode: `resolve` gets the first session's modes and returns the ones to skip. */
+  resumeCandidates?: {
+    indices: ReadonlySet<number>;
+    resolve: (modes: SegmentModes) => ReadonlySet<number>;
+  };
   /** Called after each segment closes, so the caller can persist a manifest. */
   onSegmentComplete?: (entry: {
     index: number;
@@ -107,6 +120,8 @@ export interface CaptureSegmentedStageInput {
     path: string;
     bytes: number;
     sha256: string;
+    captureMode: CaptureMode;
+    launchCaptureMode: CaptureMode;
   }) => void;
   /** Parallel capture sessions pulling from one segment queue. Default 1. */
   workerCount?: number;
@@ -136,6 +151,7 @@ export type CaptureSegmentedStageResult =
       success: true;
       encodeMs: number;
       encoderDrainWaitMs?: number;
+      videoEncoder: VideoEncoderSettings | undefined;
       probeSession: null;
       lastBrowserConsole: string[];
       workerCount: number;
@@ -179,6 +195,7 @@ class SegmentEncoderSpawnError extends Error {
 
 interface SegmentCaptureContext {
   session: CaptureSession;
+  observedModes?: ObservedCaptureModes;
   frames?: SegmentWorkerFrames;
   job: RenderJob;
   cfg: EngineConfig;
@@ -299,6 +316,7 @@ async function captureSegmentToEncoder(
     if (!encodeResult.success) {
       throw encoderFailureError(`Segment ${segment.index} encode failed`, encodeResult);
     }
+    ctx.observedModes?.frame(ctx.session.captureMode, ctx.session.launchCaptureMode);
     ctx.onSegmentComplete?.({
       index: segment.index,
       startFrame: segment.startFrame,
@@ -308,6 +326,8 @@ async function captureSegmentToEncoder(
       // finished; absent only in unit tests, whose fake encoder writes none.
       bytes: existsSync(segmentPath) ? statSync(segmentPath).size : 0,
       sha256: existsSync(segmentPath) ? await hashSegmentFile(segmentPath) : "",
+      captureMode: ctx.session.captureMode,
+      launchCaptureMode: ctx.session.launchCaptureMode,
     });
     return encodeResult;
   } finally {
@@ -331,6 +351,11 @@ const DEFAULT_DEPS: SegmentedStageDeps = {
   removeFile: (path) => rmSync(path, { force: true }),
 };
 
+/** Whether segmented capture can use the probe; a probe that leaves frames to screenshot is closed instead. */
+export function probeCapturesSegments(probe: CaptureSession): boolean {
+  return !probe.deRiskFrames?.size;
+}
+
 /**
  * Default factory: the probe session is consumed by the first call, every
  * later one opens a fresh browser. Initialization happens here so a recycled
@@ -340,8 +365,7 @@ function defaultSessionFactory(input: CaptureSegmentedStageInput): SessionFactor
   let probeSession = input.probeSession;
   return {
     create: async (injector = input.createRenderVideoFrameInjector) => {
-      const probeCannotCaptureEveryFrame = Boolean(probeSession?.deRiskFrames?.size);
-      if (probeSession && probeCannotCaptureEveryFrame) {
+      if (probeSession && !probeCapturesSegments(probeSession)) {
         await closeCaptureSession(probeSession).catch(() => {});
         probeSession = null;
       }
@@ -457,6 +481,7 @@ interface SegmentWorker {
 interface SegmentTotals {
   encodeMs: number;
   encoderDrainWaitMs: number;
+  videoEncoder?: VideoEncoderSettings;
   segmentRetries: number;
   browserRecycles: number;
 }
@@ -474,18 +499,22 @@ interface SegmentRun {
   recycleEvery: number;
   /** One for all workers, so only the first create() takes the probe session. */
   sessionFactory: SessionFactory;
+  capturedModes: Set<string>;
 }
 
 async function createSegmentWorker(run: SegmentRun, id: number): Promise<SegmentWorker> {
   const { input, deps } = run;
   const factory = input.sessionFactoryForWorker?.(id) ?? run.sessionFactory;
   const frames = input.segmentVideoFrames?.forWorker();
+  const session = await factory.create(frames && (() => frames.hook));
+  input.observedModes?.session(session.captureMode);
   return {
     id,
     factory,
     sessionSegments: 0,
     ctx: {
-      session: await factory.create(frames && (() => frames.hook)),
+      session,
+      observedModes: input.observedModes,
       frames,
       job: input.job,
       cfg: input.cfg,
@@ -498,11 +527,14 @@ async function createSegmentWorker(run: SegmentRun, id: number): Promise<Segment
       captureFrame: deps.captureFrame,
       stallTimeoutMs: resolveCaptureStallTimeoutMs(),
       log: input.log,
-      verifyMinDb: resolveDeVerifyMinDb(),
+      verifyMinDb: resolveDeVerifyMinDb(input.cfg.captureOverrides?.verifyMinDb),
       abortSignal: input.abortSignal,
       assertNotAborted: input.assertNotAborted,
       onProgress: input.onProgress,
-      onSegmentComplete: input.onSegmentComplete,
+      onSegmentComplete: (entry) => {
+        run.capturedModes.add(segmentModeKey(entry));
+        input.onSegmentComplete?.(entry);
+      },
     },
   };
 }
@@ -531,6 +563,7 @@ async function recycleWorkerSession(
   await run.deps.closeSession(worker.ctx.session);
   const { frames } = worker.ctx;
   worker.ctx.session = await worker.factory.create(frames && (() => frames.hook));
+  run.input.observedModes?.session(worker.ctx.session.captureMode);
   worker.sessionSegments = 0;
   if (why === "cadence") run.totals.browserRecycles += 1;
   run.input.log.info(`[Render] segment browser recycled (${why})`, {
@@ -594,6 +627,7 @@ async function retryAfterTargetLoss(
 function addSegmentEncode(totals: SegmentTotals, result: StreamingEncoderResult): void {
   totals.encodeMs += result.durationMs;
   totals.encoderDrainWaitMs += result.drainWaitMs ?? 0;
+  totals.videoEncoder ??= result.encoder;
 }
 
 async function runOneSegment(
@@ -613,10 +647,51 @@ async function runOneSegment(
     addSegmentEncode(run.totals, await captureSegment(worker.ctx, segment));
   } catch (err) {
     if (err instanceof SegmentEncoderSpawnError) return onSegmentSpawnFailure(run, err, segment);
-    await retryAfterTargetLoss(run, worker, err, segment, segmentPath);
+    await retryAfterTargetLoss(
+      run,
+      worker,
+      sessionFailure(worker.ctx.session, err),
+      segment,
+      segmentPath,
+    );
   }
   worker.sessionSegments += 1;
   return "done";
+}
+
+/** Skips the checkpoints the caller keeps for this session's modes; they count toward the output's mode. */
+function resolveResumeCandidates(run: SegmentRun, workers: SegmentWorker[]): ReadonlySet<number> {
+  const candidates = run.input.resumeCandidates;
+  const [first] = workers;
+  const launchCaptureMode = first?.ctx.session.launchCaptureMode;
+  if (!candidates?.indices.size || !first || !launchCaptureMode) return new Set();
+  const modes = { captureMode: first.ctx.session.captureMode, launchCaptureMode };
+  const kept = candidates.resolve(modes);
+  for (const index of kept) run.input.log.info("[Render] segment skipped (resume)", { index });
+  if (kept.size > 0) {
+    for (const worker of workers) worker.ctx.skipped += kept.size;
+    run.capturedModes.add(segmentModeKey(modes));
+    run.input.observedModes?.frame(modes.captureMode, modes.launchCaptureMode);
+  }
+  return kept;
+}
+
+function queueAfterResume(
+  run: SegmentRun,
+  workers: SegmentWorker[],
+  pending: readonly SegmentSlice[],
+  queue: ReturnType<typeof createSegmentQueue>,
+): ReturnType<typeof createSegmentQueue> {
+  const resumed = resolveResumeCandidates(run, workers);
+  if (resumed.size === 0) return queue;
+  run.pending = pending.filter((segment) => !resumed.has(segment.index));
+  return createSegmentQueue(run.pending);
+}
+
+function assertOneCaptureMode(run: SegmentRun): void {
+  const modes = new Set(run.capturedModes);
+  if (run.skipSize > 0 && run.input.resumedModes) modes.add(segmentModeKey(run.input.resumedModes));
+  if (modes.size > 1) throw new MixedCaptureModesError([...modes]);
 }
 
 /**
@@ -642,6 +717,7 @@ async function concatResumedRun(
   return {
     success: true,
     encodeMs: 0,
+    videoEncoder: undefined,
     probeSession: null,
     lastBrowserConsole: [],
     workerCount: run.workerCount,
@@ -675,8 +751,15 @@ export async function runCaptureSegmentedStage(
     workerCount: Math.max(1, input.workerCount ?? 1),
     recycleEvery: input.browserRecycleEverySegments ?? 0,
     sessionFactory: input.sessionFactory ?? defaultSessionFactory(input),
+    capturedModes: new Set(),
   };
-  const queue = createSegmentQueue(pending);
+  // Resumed segments are part of the output, so their mode labels it as fresh frames do.
+  if (skip.size > 0 && input.resumedModes)
+    input.observedModes?.frame(
+      input.resumedModes.captureMode,
+      input.resumedModes.launchCaptureMode,
+    );
+  let queue = createSegmentQueue(pending);
   // Built from the plan, not from completion order: workers finish out of
   // order, so the concat list must not depend on who finished when.
   const segmentPaths = segments.map((s) => segmentOutputPath(segmentDir, s.index));
@@ -704,6 +787,7 @@ export async function runCaptureSegmentedStage(
   try {
     assertNotAborted();
     await openSegmentWorkersTogether(run, workers);
+    queue = queueAfterResume(run, workers, pending, queue);
     // allSettled, not all: closing a session out from under a worker that is
     // still capturing orphans its ffmpeg and races the CDP connection, so
     // every worker has to stop before the finally runs. The first error is
@@ -722,6 +806,7 @@ export async function runCaptureSegmentedStage(
   }
 
   if (fellBackToStreaming) return { success: false };
+  assertOneCaptureMode(run);
 
   await concatSegments(
     deps.concat,
@@ -736,6 +821,7 @@ export async function runCaptureSegmentedStage(
     success: true,
     encodeMs: run.totals.encodeMs,
     encoderDrainWaitMs: run.totals.encoderDrainWaitMs,
+    videoEncoder: run.totals.videoEncoder,
     probeSession: null,
     lastBrowserConsole,
     workerCount: run.workerCount,

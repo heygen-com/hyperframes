@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
 import AdmZip from "adm-zip";
-import type { Ignore } from "ignore";
+import ignore, { type Ignore } from "ignore";
 import { projectIgnore } from "@hyperframes/lint";
 import { isNonRelativeUrl, isPathInside, rewriteSrcsetUrls, terminalText } from "@hyperframes/core";
 import { cssUrlMatches, replaceMatches } from "@hyperframes/parsers/css-url-scans";
@@ -53,6 +53,11 @@ import { namesAnotherNetworkRoot } from "@hyperframes/parsers/asset-resolution";
 
 const IGNORED_DIRS = new Set([".git", "node_modules", "dist", ".next", "coverage"]);
 const IGNORED_FILES = new Set([".DS_Store", "Thumbs.db"]);
+const AGENT_INSTRUCTION_FILES = ["/AGENTS.md", "/CLAUDE.md", "/GEMINI.md"];
+
+function publishIgnore(projectDir: string): Ignore {
+  return ignore().add(AGENT_INSTRUCTION_FILES).add(projectIgnore(projectDir));
+}
 const PUBLISH_CONTENT_TYPE = "application/zip";
 const PUBLISH_METADATA_TIMEOUT_MS = 30_000;
 const PUBLISH_UPLOAD_MIN_TIMEOUT_MS = 120_000;
@@ -322,12 +327,12 @@ export function uploadTimeoutMs(byteLength: number): number {
   );
 }
 
-// Folders the walk skips whole; a file the film names is judged by referencedFileLeftOut instead.
-// Anything a `.hyperframesignore` negation rule should be able to override (including dot-prefixed
-// paths; see projectIgnore) must go through the ignore matcher instead of
-// short-circuiting here.
+// Names the walk skips whole; a file the film names is judged by referencedFileLeftOut instead. A POSIX name
+// holding a backslash is one: its key would read it as "/" and climb out (Windows names never hold one).
+// Anything a `.hyperframesignore` negation should be able to override (dot-prefixed paths too; see
+// projectIgnore) must go through the ignore matcher instead of short-circuiting here.
 function shouldIgnoreSegment(segment: string): boolean {
-  return IGNORED_DIRS.has(segment) || IGNORED_FILES.has(segment);
+  return IGNORED_DIRS.has(segment) || IGNORED_FILES.has(segment) || segment.includes("\\");
 }
 
 const UNREADABLE_CODES = new Map<string, UnreadableCause>([
@@ -1089,7 +1094,7 @@ export function stagePublishFiles(
     absProjectDir,
     absProjectDir,
     filePaths,
-    projectIgnore(absProjectDir),
+    publishIgnore(absProjectDir),
     unreadable,
   );
   if (!filePaths.includes("index.html") && !unreadable.has("index.html")) {

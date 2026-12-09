@@ -25,7 +25,7 @@ import { isHtmlElement, isImageElement, isMediaElement } from "@hyperframes/core
 import { elementVolume } from "./storedVolume";
 import { HF_COLOR_GRADING_ATTR } from "@hyperframes/core/color-grading";
 import { HF_AUDIO_CARVE_ATTR } from "@hyperframes/core/audio-carve";
-import { committedClipPath } from "../../components/editor/cropPresetStore";
+import { committedClipPath } from "../../components/editor/committedClipPath";
 import {
   type AttrReader,
   clampPlaybackRate,
@@ -428,12 +428,14 @@ export function runtimeAudioId(element: { domId?: string | null }): string | nul
  */
 export function deriveTimelineStoreKey(params: {
   domId?: string;
+  hfId?: string;
   selector?: string;
   selectorIndex?: number;
   sourceFile?: string;
 }): string | undefined {
-  if (!params.domId && !params.selector) return undefined;
-  return buildTimelineElementKey({ id: "", fallbackIndex: 0, ...params });
+  const domId = params.domId || params.hfId;
+  if (!domId && !params.selector) return undefined;
+  return buildTimelineElementKey({ id: "", fallbackIndex: 0, ...params, domId });
 }
 
 /**

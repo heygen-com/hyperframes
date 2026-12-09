@@ -79,6 +79,8 @@ import {
   PreviewPortUnavailableError,
   listBackgroundPreviewStatuses,
   readBackgroundPreviewStatus,
+  recordPreviewPort,
+  recordedPreviewPorts,
   startBackgroundPreview,
   stopBackgroundPreview,
 } from "./previewLifecycle.js";
@@ -999,13 +1001,10 @@ async function printCurrentSelection(
   } = await import("../utils/studioSelectionClient.js");
   let server: Awaited<ReturnType<typeof findPreviewServerForProject>>;
   try {
-    server = await findPreviewServerForProject(
-      projectDir,
-      startPort,
-      undefined,
-      undefined,
-      preferredPort === undefined ? undefined : { preferredPort },
-    );
+    server = await findPreviewServerForProject(projectDir, startPort, undefined, undefined, {
+      ...(preferredPort === undefined ? {} : { preferredPort }),
+      recordedPorts: recordedPreviewPorts(projectDir),
+    });
   } catch (err) {
     if (err instanceof AmbiguousPreviewServerError) {
       printSelectionFailure("ambiguous-preview-server", err.message, json);
@@ -1121,13 +1120,10 @@ async function printCurrentContext(
   } = await import("../utils/studioSelectionClient.js");
   let server: Awaited<ReturnType<typeof findPreviewServerForProject>>;
   try {
-    server = await findPreviewServerForProject(
-      projectDir,
-      startPort,
-      undefined,
-      undefined,
-      options.preferredPort === undefined ? undefined : { preferredPort: options.preferredPort },
-    );
+    server = await findPreviewServerForProject(projectDir, startPort, undefined, undefined, {
+      ...(options.preferredPort === undefined ? {} : { preferredPort: options.preferredPort }),
+      recordedPorts: recordedPreviewPorts(projectDir),
+    });
   } catch (err) {
     if (err instanceof AmbiguousPreviewServerError) {
       printSelectionFailure("ambiguous-preview-server", err.message, options.json);
@@ -1758,6 +1754,7 @@ export async function runEmbeddedMode(
   }
 
   const url = `http://localhost:${result.port}`;
+  const clearPortRecord = recordPreviewPort(dir, result.port);
   listening =
     originForListeningAddress(
       result.server.address(),
@@ -1813,6 +1810,7 @@ export async function runEmbeddedMode(
       if (shuttingDown) return;
       shuttingDown = true;
       rl?.close();
+      clearPortRecord();
       reportPreviewShutdown(Boolean(options?.json));
 
       // Hard deadline: if cleanup hangs (e.g. dead Chrome never responds to
@@ -1839,7 +1837,9 @@ export async function runEmbeddedMode(
     import("@hyperframes/engine")
       .then(({ killTrackedProcesses }) => {
         process.once("exit", () => {
-          if (!shuttingDown) killTrackedProcesses();
+          if (shuttingDown) return;
+          clearPortRecord();
+          killTrackedProcesses();
         });
       })
       .catch(() => {});

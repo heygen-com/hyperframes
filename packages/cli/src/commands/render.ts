@@ -419,7 +419,7 @@ export default defineCommand({
     resolution: {
       type: "string",
       description:
-        "Output resolution preset: landscape (1920x1080), portrait (1080x1920), landscape-4k (3840x2160), portrait-4k (2160x3840), square (1080x1080), square-4k (2160x2160), landscape-1440p (2560x1440), portrait-1440p (1440x2560), square-1440p (1440x1440). Aliases: 1080p, 4k, uhd, 1440p, qhd, 1080p-square, square-1080p, 4k-square, 1440p-portrait, 1440p-square. The composition is unchanged — Chrome renders at higher DPR (deviceScaleFactor) so the captured screenshot lands at the requested dimensions. Aspect ratio must match the composition; upscaling requires an integer multiple. Not yet supported with --hdr.",
+        "Output resolution preset: landscape (1920x1080), portrait (1080x1920), landscape-4k (3840x2160), portrait-4k (2160x3840), square (1080x1080), square-4k (2160x2160), landscape-1440p (2560x1440), portrait-1440p (1440x2560), square-1440p (1440x1440). Aliases: 1080p, 4k, uhd, 1440p, qhd, 1080p-square, square-1080p, 4k-square, 1440p-portrait, 1440p-square. The composition is unchanged — Chrome renders at higher DPR (deviceScaleFactor) so the captured screenshot lands at the requested dimensions. Aspect ratio must match the composition; any scale works (1080p to 1440p is 4/3). Not yet supported with --hdr.",
     },
     "page-side-compositing": {
       type: "boolean",
@@ -1304,16 +1304,13 @@ async function executeLocalRender(
     );
   } catch (error: unknown) {
     maybeConsumeDeParallelRouterTrial(deParallelRouterActive, job, options.quiet);
-    // The render container sets `ENV CONTAINER=true`; suggesting `--docker`
-    // from inside it is a misdirection (heygen-com/hyperframes#3370).
-    const inContainer = process.env.CONTAINER === "true";
     handleRenderError(
       error,
       options,
       startTime,
       cpu,
       false,
-      inContainer ? "" : "Try --docker for containerized rendering",
+      localRenderFailureHint(cancellation.signal.aborted),
       job.failedStage,
       job,
     );
@@ -1372,7 +1369,7 @@ async function executeLocalRender(
   }
   if (options.exitAfterComplete && !options.embedded) scheduleCliExit();
   const durationMs = job.perfSummary
-    ? Math.round(job.perfSummary.compositionDurationSeconds * 1000)
+    ? Math.round(renderedDurationSeconds(job.perfSummary) * 1000)
     : undefined;
   const outcome =
     job.outcome === "completed_with_warnings" ? "completed_with_warnings" : "completed";
@@ -1908,6 +1905,13 @@ export function chromeLaunchFailure(
   return windows
     ? { title: "Render failed — chrome-headless-shell crashed at launch", remediation: windows }
     : null;
+}
+
+// A cancelled render has nothing to retry in a container, and inside the render
+// container (`ENV CONTAINER=true`) the hint misleads (heygen-com/hyperframes#3370).
+function localRenderFailureHint(cancelled: boolean): string {
+  if (cancelled || process.env.CONTAINER === "true") return "";
+  return "Try --docker for containerized rendering";
 }
 
 function handleRenderError(

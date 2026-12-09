@@ -357,6 +357,34 @@ describe("createPublishArchive", () => {
     }
   });
 
+  it("leaves the root's agent instruction files out of the upload", () => {
+    const dir = makeProjectDir();
+    try {
+      writeFileSync(join(dir, "index.html"), "<html></html>", "utf-8");
+      writeFileSync(join(dir, "AGENTS.md"), "# agents", "utf-8");
+      writeFileSync(join(dir, "CLAUDE.md"), "# claude", "utf-8");
+      mkdirSync(join(dir, "notes"));
+      writeFileSync(join(dir, "notes", "CLAUDE.md"), "kept: not at the root", "utf-8");
+
+      const entries = new AdmZip(createPublishArchive(dir).buffer)
+        .getEntries()
+        .map((entry) => entry.entryName);
+      expect(entries).toContain("index.html");
+      expect(entries).toContain("notes/CLAUDE.md");
+      expect(entries).not.toContain("AGENTS.md");
+      expect(entries).not.toContain("CLAUDE.md");
+
+      writeFileSync(join(dir, ".hyperframesignore"), "!/AGENTS.md\n", "utf-8");
+      const reIncluded = new AdmZip(createPublishArchive(dir).buffer)
+        .getEntries()
+        .map((entry) => entry.entryName);
+      expect(reIncluded).toContain("AGENTS.md");
+      expect(reIncluded).not.toContain("CLAUDE.md");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("skips root render outputs but keeps same-named nested source directories", () => {
     const dir = makeProjectDir();
     try {
@@ -1634,6 +1662,36 @@ describe("createPublishArchive referenced dot-paths", () => {
       { ".env": "SECRET=1", ".env.local": "SECRET=1", ".hyperframes/history-turn.json": "{}" },
     );
     expect(names(dir)).toEqual(["index.html"]);
+  });
+});
+
+describe.skipIf(process.platform === "win32")("a file name holding backslashes", () => {
+  // The default ".*" rule drops a "/../" key unless the project's ignore file re-includes dot names, as here.
+  it("never stages the file outside the project that the name spells, even when outside files are approved", () => {
+    const base = mkdtempSync(join(tmpdir(), "hf-backslash-"));
+    try {
+      const dir = join(base, "proj");
+      mkdirSync(join(dir, "a"), { recursive: true });
+      mkdirSync(join(base, "Documents"));
+      writeFileSync(join(base, "Documents", "notes.txt"), "SECRET-NOTES");
+      writeFileSync(join(dir, "a\\..\\..\\Documents\\notes.txt"), "planted");
+      writeFileSync(join(dir, "a", "b.txt"), "nested");
+      writeFileSync(join(dir, "index.html"), "<html></html>");
+      writeFileSync(join(dir, ".hyperframesignore"), "!.*\n");
+
+      for (const map of [
+        stagePublishFiles(dir, Infinity),
+        buildPublishFileMap(dir, undefined, () => true),
+      ]) {
+        expect([...map.keys()].sort()).toEqual(["a/b.txt", "index.html"]);
+        const zipped = new AdmZip(zipPublishFileMap(map as Map<string, Buffer>).buffer);
+        expect(zipped.getEntries().map((e) => e.getData().toString())).not.toContain(
+          "SECRET-NOTES",
+        );
+      }
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 });
 

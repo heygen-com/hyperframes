@@ -3,7 +3,7 @@
 // rather than paying twice; a failed job is asked again. Every job is logged to .hyperframes/heygen-jobs.jsonl.
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { configDir } from "../auth/paths.js";
 import { AuthClient, buildAuthHeaders } from "../auth/client.js";
 import { resolveCredential } from "../auth/resolver.js";
@@ -11,7 +11,7 @@ import { refreshIfNeeded, resolveCloudAuthHeaders, resolveCloudBaseUrl } from ".
 import { HyperframesApiError, HyperframesCloudClient } from "../cloud/_gen/client.js";
 import { Fix } from "../measure/media.js";
 import { appendRecord } from "../utils/projectRecords.js";
-import { creditLimit } from "../media-use/lib/credit-limit.mjs";
+import { strictestLimit } from "../media-use/lib/credit-limit.mjs";
 import { goneNote, ledgerScope, noteOwn, spentIn } from "./jobLedger.js";
 import { cliCheckoutLink, pageUrl } from "./plan.js";
 
@@ -54,9 +54,10 @@ export function idempotencyKey(route: string, parts: readonly (string | Buffer)[
   return `hf-${h.digest("hex").slice(0, 40)}`;
 }
 
-class Refused extends Fix {
+export class Refused extends Fix {
   status = 0;
   code = "";
+  heygenSaid = "";
 }
 
 /** Refusals that say nothing about the job: a lost answer may have started it, so a retry keeps its key. */
@@ -235,6 +236,7 @@ async function call(
     const refused = await refusal(err.status, err.raw, estimate);
     refused.status = err.status;
     refused.code = codeOf(err.raw);
+    refused.heygenSaid = String(errorOf(err.raw).message ?? "");
     throw refused;
   }
   if (data == null) throw new Fix(`HeyGen answered ${route} with no readable answer`, resume);
@@ -253,6 +255,7 @@ export interface JobLog {
   projectDir?: string;
   /** What the job is for, in a few words. */
   what: string;
+  outputFolder?: string;
 }
 
 const JOB_LOG = "heygen-jobs.jsonl";
@@ -300,7 +303,7 @@ function withinLimit(
   vendorPriced?: boolean,
 ): boolean {
   if (!limitLog?.projectDir) return false;
-  const limit = creditLimit(limitLog.projectDir);
+  const limit = strictestLimit(limitLog.projectDir, limitLog.outputFolder);
   if (limit === undefined) return false;
   const spent = spentIn(limitLog.projectDir, at);
   if ((spent.own.get(sent) ?? 0) > 0) return false;
@@ -488,28 +491,38 @@ export async function senderScope(): Promise<string | null> {
   return (await jobSender()).scope;
 }
 
-const picksFile = (projectDir: string | null) =>
-  projectDir
-    ? join(projectDir, ".hyperframes", "heygen-jobs.jsonl")
-    : join(configDir(), "heygen-voice-picks.jsonl");
+const accountPicksFile = () => join(configDir(), "heygen-voice-picks.jsonl");
 
-/** The voice a request named by language was first given, so a re-run sends the same body and key. */
+const pickPerProjectFolder = (projectDir: string | null, request: string): string =>
+  (projectDir && ledgerScope(request, projectDir)) || request;
+
+function pickRow(line: string): unknown {
+  try {
+    return JSON.parse(line);
+  } catch {
+    return null;
+  }
+}
+
+/** The voice a request named by language was first given; a project's own job log, shared with it, is never asked. */
 export function keptVoice(projectDir: string | null, request: string): Voice | undefined {
-  const file = picksFile(projectDir);
+  const file = accountPicksFile();
   if (!existsSync(file)) return undefined;
+  const place = pickPerProjectFolder(projectDir, request);
   for (const line of readFileSync(file, "utf8").split("\n")) {
-    const entry: unknown = line ? JSON.parse(line) : null;
-    if (isRecord(entry) && entry.voice_pick === request && isVoice(entry.voice)) return entry.voice;
+    const entry = line ? pickRow(line) : null;
+    if (isRecord(entry) && entry.voice_pick === place && isVoice(entry.voice)) return entry.voice;
   }
   return undefined;
 }
 
 export function keepVoice(projectDir: string | null, request: string, voice: Voice): void {
-  if (projectDir) return appendJobLog(projectDir, { voice_pick: request, voice });
-  const file = picksFile(projectDir);
-  mkdirSync(dirname(file), { recursive: true });
-  appendFileSync(
-    file,
-    `${JSON.stringify({ at: new Date().toISOString(), voice_pick: request, voice })}\n`,
-  );
+  if (projectDir) appendJobLog(projectDir, { voice_pick: request, voice });
+  const row = {
+    at: new Date().toISOString(),
+    voice_pick: pickPerProjectFolder(projectDir, request),
+    voice,
+  };
+  mkdirSync(configDir(), { recursive: true, mode: 0o700 });
+  appendFileSync(accountPicksFile(), `${JSON.stringify(row)}\n`, { mode: 0o600 });
 }

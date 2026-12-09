@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { plainSelector } from "../auto/layoutKept.js";
 import { measureContrast, parseContrastCandidate } from "./contrast-measure.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -85,6 +86,30 @@ describe("layout-audit.browser", () => {
     const issues = runAudit();
 
     expect(issues[0]?.selector).toBe('[data-layout-name="headline"]');
+  });
+
+  it("writes a data-attribute name holding markup, quotes, backslashes and line breaks only as CSS escapes", () => {
+    document.body.innerHTML = `
+      <div data-composition-id="main" data-width="640" data-height="360">
+        <div id="bubble"><div data-layout-name="headline">Quarterly plan overflow</div></div>
+      </div>
+    `;
+    const named = document.querySelector("[data-layout-name]");
+    named?.setAttribute("data-layout-name", '</style><script>go()</script>"\\\n{x}');
+
+    installGeometry({
+      root: rect({ left: 0, top: 0, width: 640, height: 360 }),
+      bubble: rect({ left: 80, top: 120, width: 400, height: 120 }),
+      headline: rect({ left: 96, top: 138, width: 1539, height: 56 }),
+      text: rect({ left: 96, top: 138, width: 1539, height: 56 }),
+    });
+
+    installAuditScript();
+
+    const selector = runAudit()[0]?.selector ?? "";
+    expect(selector).not.toMatch(/[<\n{}]|style>|script>/);
+    expect(plainSelector(selector)).toBe(true);
+    expect(document.querySelector(selector)).toBe(named);
   });
 
   it("flags nowrap text wider than a container that does not clip", () => {
@@ -2947,6 +2972,55 @@ describe("contrast-audit.browser background sampling", () => {
     });
   });
 
+  it("keeps the stroke a keyword inherits from its outlined caption", async () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="640" data-height="360">
+        <div id="caption">Its own <em id="keyword">nukes?</em></div>
+      </div>
+    `;
+    const caption = document.getElementById("caption")!;
+    const keyword = document.getElementById("keyword")!;
+    // happy-dom drops -webkit-text-stroke-color, so watch the caption's hide; the keyword inherits it.
+    const captionStyle = vi.spyOn(caption.style, "setProperty");
+    const strokeColorOf = () =>
+      captionStyle.mock.calls.some(([name]) => name === "-webkit-text-stroke-color")
+        ? "rgba(0, 0, 0, 0)"
+        : "rgb(0, 0, 0)";
+    vi.spyOn(window, "getComputedStyle").mockImplementation(
+      (element) =>
+        ({
+          display: "block",
+          visibility: "visible",
+          opacity: "1",
+          color: element === keyword ? "rgb(255, 210, 31)" : "rgb(255, 255, 255)",
+          webkitTextStrokeWidth: "12px",
+          webkitTextStrokeColor: strokeColorOf(),
+          fontSize: "88px",
+          fontWeight: "700",
+          clipPath: "none",
+        }) as unknown as CSSStyleDeclaration,
+    );
+    vi.spyOn(caption, "getBoundingClientRect").mockReturnValue(
+      rect({ left: 40, top: 100, width: 560, height: 90 }),
+    );
+    vi.spyOn(keyword, "getBoundingClientRect").mockReturnValue(
+      rect({ left: 330, top: 100, width: 270, height: 90 }),
+    );
+    (document as unknown as { elementFromPoint: () => Element | null }).elementFromPoint = () =>
+      null;
+
+    installContrastScript(
+      pixelsWithRegion({ left: 0, top: 0, width: 640, height: 360 }, [235, 194, 40], [0, 0, 0]),
+    );
+
+    const result = await runContrastAudit();
+    expect(result.find((entry) => entry.selector === "#keyword")).toMatchObject({
+      fg: "rgb(0,0,0)",
+      bg: "rgb(235,194,40)",
+      wcagAA: true,
+    });
+  });
+
   it("uses an element's own opaque background instead of the panel pixels around a circular avatar", async () => {
     document.body.innerHTML = `
       <div id="root" data-composition-id="main" data-width="640" data-height="360">
@@ -4010,6 +4084,57 @@ function installConnectorGeometry(translate: CtmTranslate, root: ParentNode = do
     }
   }
 }
+
+describe("layout-audit.browser craft sampling", () => {
+  function craftParts(): Array<{ text: string; blockText: string }> {
+    const sample = (
+      window as unknown as {
+        __hyperframesCraftSample: () => { parts: Array<{ text: string; blockText: string }> };
+      }
+    ).__hyperframesCraftSample;
+    return sample().parts.map(({ text, blockText }) => ({ text, blockText }));
+  }
+
+  // fails without the fix: the outer line read "설계자 코드는 코덱스", so the nested line was reported twice.
+  it("keeps a nested line's words out of the line around it", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="640" data-height="360">
+        <div id="card">설계자 <div id="sub">코드는 코덱스</div></div>
+      </div>`;
+    installGeometry({
+      root: rect({ left: 0, top: 0, width: 640, height: 360 }),
+      card: rect({ left: 40, top: 40, width: 400, height: 160 }),
+      sub: rect({ left: 40, top: 120, width: 400, height: 80 }),
+      text: rect({ left: 40, top: 40, width: 300, height: 72 }),
+    });
+    installAuditScript();
+
+    expect(craftParts()).toEqual([
+      { text: "설계자", blockText: "설계자" },
+      { text: "코드는 코덱스", blockText: "코드는 코덱스" },
+    ]);
+  });
+
+  it("still reads inline word spans as one line", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="640" data-height="360">
+        <p id="cap"><span id="w1">만오천 원</span> <span id="w2">정도</span> 받은 것 같아요</p>
+      </div>`;
+    installGeometry(
+      {
+        root: rect({ left: 0, top: 0, width: 640, height: 360 }),
+        cap: rect({ left: 40, top: 200, width: 500, height: 120 }),
+        text: rect({ left: 40, top: 200, width: 400, height: 60 }),
+      },
+      { w1: { display: "inline" }, w2: { display: "inline" } },
+    );
+    installAuditScript();
+
+    expect(new Set(craftParts().map((part) => part.blockText))).toEqual(
+      new Set(["만오천 원 정도 받은 것 같아요"]),
+    );
+  });
+});
 
 function installAuditScript(): void {
   window.eval(script);

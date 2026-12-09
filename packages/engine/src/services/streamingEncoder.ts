@@ -28,7 +28,7 @@ import { dirname } from "path";
 
 import {
   type GpuEncoder,
-  getCachedGpuEncoder,
+  gpuEncoderFor,
   getCachedNvencPresets,
   getGpuEncoderName,
   buildVideoToolboxRateControlArgs,
@@ -40,16 +40,19 @@ import {
   isExternalFfmpegInterruption,
 } from "../utils/runFfmpeg.js";
 import { getFfmpegBinary } from "../utils/ffmpegBinaries.js";
-import { getHdrEncoderColorParams, hdrFrameTagsFilter } from "../utils/hdr.js";
+import { getHdrEncoderColorParams, hdrFrameTagsFilter, streamColourTagArgs } from "../utils/hdr.js";
+import { retrySpawnWhileLocked } from "../utils/spawnLockRetry.js";
 import { withEvenDimensionPad } from "../utils/evenDimensions.js";
 import {
   SDR_CAPTURE_TO_BT709_FILTER,
   SDR_RGB_TO_TAGGED_BT709_FILTER,
+  sdrFilterKeepingAlpha,
 } from "../utils/sdrCaptureColor.js";
 import { DEFAULT_CONFIG, type EngineConfig } from "../config.js";
 import { fpsToFfmpegArg, fpsToNumber, type Fps } from "@hyperframes/core";
 import type { VideoLayerInput } from "./videoFrameExtractor.js";
-import { appendVp9CpuUsedArg } from "./vp9Options.js";
+import { appendVp9CpuUsedArg, vp9Deadline, type Vp9DeadlineSetting } from "./vp9Options.js";
+import { describeVideoEncoderArgs, type VideoEncoderSettings } from "./videoEncoderSettings.js";
 import { appendSoftwareEncoderThreadsArg } from "./softwareEncoderThreads.js";
 import { appendRenderProvenanceArgs } from "../utils/renderProvenance.js";
 
@@ -171,13 +174,14 @@ export interface StreamingEncoderOptions {
   pixelFormat?: string;
   /** libvpx-vp9 -cpu-used value. Defaults to the engine VP9 setting. */
   vp9CpuUsed?: number;
+  vp9Deadline?: Vp9DeadlineSetting;
   useGpu?: boolean;
   imageFormat?: "jpeg" | "png";
   hdr?: { transfer: import("../utils/hdr.js").HdrTransfer };
   /** A source video ffmpeg composites under the piped RGBA frames; see `buildVideoLayerInput`. */
   videoLayer?: VideoLayerInput;
   /** When set, use rawvideo input instead of image2pipe. For HDR PQ-encoded frames. */
-  rawInputFormat?: "rgb48le";
+  rawInputFormat?: "rgb48le" | "rgba64le";
   /**
    * Force an IDR keyframe every `gopSize` frames. Set by the HLS format so
    * `-f hls -c copy` can cut segments on exact time boundaries — the segmenter
@@ -188,6 +192,7 @@ export interface StreamingEncoderOptions {
   lockGopForChunkConcat?: boolean;
   /** Required when `lockGopForChunkConcat` is `true`. Frames per GOP. */
   gopSize?: number;
+  sceneCutKeyframes?: boolean;
   softwareEncoderThreads?: number;
   belowNormalPriority?: boolean;
 }
@@ -201,6 +206,7 @@ export interface StreamingEncoderResult {
   failureReason?: "external_interruption";
   /** Total time `writeFrame` waited for FFmpeg to drain its stdin pipe. */
   drainWaitMs?: number;
+  encoder?: VideoEncoderSettings;
 }
 
 export interface StreamingEncoder {
@@ -248,6 +254,7 @@ export function buildStreamingArgs(
     bitrate,
     pixelFormat = "yuv420p",
     vp9CpuUsed,
+    vp9Deadline: vp9DeadlineSetting,
     useGpu = false,
     imageFormat = "jpeg",
   } = options;
@@ -310,6 +317,16 @@ export function buildStreamingArgs(
     throw new Error("videoLayer needs software h264/h265 and PNG frames");
   }
   appendRateCapArgs(args, options);
+
+  // Color space metadata.
+  // When rawInputFormat is set, data comes from the WebGPU HDR pipeline
+  // (PQ-encoded) — tag with bt2020/PQ truthfully.
+  // Otherwise, Chrome captures sRGB — tag as bt709.
+  const hdrFrames = (codec === "h264" || codec === "h265") && options.rawInputFormat;
+  args.push(...streamColourTagArgs(hdrFrames ? options.hdr : undefined));
+  if (hdrFrames && options.lockGopForChunkConcat) {
+    args.push("-sar", "1", "-chroma_sample_location", "center");
+  }
 
   if (codec === "h264" || codec === "h265") {
     if (shouldUseGpu) {
@@ -375,7 +392,8 @@ export function buildStreamingArgs(
       // Same closed-GOP lock as chunkEncoder.buildEncoderArgs, so the HLS
       // packager can cut `-c copy` segments on exact keyframe boundaries.
       const lockedGop = resolveLockedGopSize(options);
-      if (lockedGop !== null) appendLockedGopArgs(args, lockedGop);
+      const sceneCuts = options.sceneCutKeyframes === true;
+      if (lockedGop !== null) appendLockedGopArgs(args, lockedGop, sceneCuts);
 
       // Mirrors chunkEncoder: disable B-frames for h264 so PTS == DTS, no
       // negative DTS at stream start. Without this, files freeze on the
@@ -397,7 +415,8 @@ export function buildStreamingArgs(
         options.rawInputFormat && options.hdr
           ? getHdrEncoderColorParams(options.hdr.transfer).x265ColorParams
           : "colorprim=bt709:transfer=bt709:colormatrix=bt709";
-      const gopParams = lockedGop !== null ? `:${lockedGopCodecParams(codec, lockedGop)}` : "";
+      const gopParams =
+        lockedGop !== null ? `:${lockedGopCodecParams(codec, lockedGop, sceneCuts)}` : "";
       if (preset === "ultrafast") {
         args.push(xParamsFlag, `aq-mode=3:${colorParams}${gopParams}`);
       } else {
@@ -410,9 +429,10 @@ export function buildStreamingArgs(
     }
   } else if (codec === "vp9") {
     args.push("-c:v", "libvpx-vp9", "-b:v", bitrate || "0", "-crf", String(quality));
-    args.push("-deadline", preset === "ultrafast" ? "realtime" : "good");
+    args.push("-deadline", vp9Deadline(preset, vp9DeadlineSetting));
     args.push("-row-mt", "1");
     appendVp9CpuUsedArg(args, vp9CpuUsed);
+    args.push("-vf", sdrFilterKeepingAlpha(pixelFormat));
     if (pixelFormat === "yuva420p") {
       args.push("-auto-alt-ref", "0");
       args.push("-metadata:s:v:0", "alpha_mode=1");
@@ -425,35 +445,7 @@ export function buildStreamingArgs(
     return [...args, "-y", outputPath];
   }
 
-  // Color space metadata.
-  // When rawInputFormat is set, data comes from the WebGPU HDR pipeline
-  // (PQ-encoded) — tag with bt2020/PQ truthfully.
-  // Otherwise, Chrome captures sRGB — tag as bt709.
   if (codec === "h264" || codec === "h265") {
-    if (options.rawInputFormat && options.hdr) {
-      args.push(
-        "-colorspace:v",
-        "bt2020nc",
-        "-color_primaries:v",
-        "bt2020",
-        "-color_trc:v",
-        options.hdr.transfer === "pq" ? "smpte2084" : "arib-std-b67",
-        "-color_range",
-        "tv",
-      );
-    } else {
-      args.push(
-        "-colorspace:v",
-        "bt709",
-        "-color_primaries:v",
-        "bt709",
-        "-color_trc:v",
-        "bt709",
-        "-color_range",
-        "tv",
-      );
-    }
-
     // Raw HDR input (from WebGPU pipeline) is already PQ-encoded and is only tagged; SDR is
     // converted: raw sRGB or Chrome's BT.601 JPEG screenshots to tagged BT.709 limited range.
     const frameFilter =
@@ -513,16 +505,24 @@ export function buildStreamingArgs(
 /**
  * Spawn a streaming FFmpeg encoder that accepts frame buffers on stdin.
  */
-export async function spawnStreamingEncoder(
+export function spawnStreamingEncoder(
   outputPath: string,
   options: StreamingEncoderOptions,
   signal?: AbortSignal,
   config?: Partial<Pick<EngineConfig, "ffmpegStreamingTimeout">>,
 ): Promise<StreamingEncoder> {
-  let gpuEncoder: GpuEncoder = null;
-  if (options.useGpu) {
-    gpuEncoder = await getCachedGpuEncoder();
-  }
+  return retrySpawnWhileLocked(getFfmpegBinary(), () =>
+    spawnStreamingEncoderOnce(outputPath, options, signal, config),
+  );
+}
+
+async function spawnStreamingEncoderOnce(
+  outputPath: string,
+  options: StreamingEncoderOptions,
+  signal?: AbortSignal,
+  config?: Partial<Pick<EngineConfig, "ffmpegStreamingTimeout">>,
+): Promise<StreamingEncoder> {
+  const gpuEncoder = options.useGpu ? await gpuEncoderFor(options) : null;
 
   const nvencPresets = gpuEncoder === "nvenc" ? await getCachedNvencPresets() : undefined;
   const args = buildStreamingArgs(options, outputPath, gpuEncoder, nvencPresets);
@@ -769,7 +769,13 @@ export function spawnFfmpegStream(
 
       const fileSize = existsSync(outputPath) ? statSync(outputPath).size : 0;
 
-      return { success: true, durationMs, fileSize, drainWaitMs };
+      return {
+        success: true,
+        durationMs,
+        fileSize,
+        drainWaitMs,
+        encoder: describeVideoEncoderArgs(args),
+      };
     },
 
     getExitStatus: () => exitStatus,
