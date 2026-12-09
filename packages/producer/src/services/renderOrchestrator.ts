@@ -213,7 +213,7 @@ import {
   startRenderEtaGuard,
 } from "./render/renderEtaGuard.js";
 import { checkPageNeverReady } from "./render/pageNeverReady.js";
-import { liftWrappedRenderErrorCode } from "./safeRenderErrorCode.js";
+import { settleSetupRejectedCode } from "./safeRenderErrorCode.js";
 import { resolveSegmentFrames } from "./render/segmentPlan.js";
 import { extractAllDeferredFrames } from "./render/deferredVideoFrames.js";
 import { measureLocalShownBoxes, oversizedVideos } from "./render/videoShownBoxes.js";
@@ -3335,6 +3335,7 @@ async function executeRenderPipeline(input: {
   ]);
   let fileServer: FileServerHandle | null = null;
   let probeSession: CaptureSession | null = null;
+  let probeOpenedComposition = false;
   let lastBrowserConsole: string[] = [];
   // Composition dimensions captured for the error path (OOM guidance). Assigned
   // once the composition metadata / frame count are resolved inside the try.
@@ -3712,6 +3713,7 @@ async function executeRenderPipeline(input: {
     compositionHash = computeCompositionObservabilityHash(compiled.html);
     fileServer = probeResult.fileServer;
     probeSession = probeResult.probeSession;
+    probeOpenedComposition = probeSession !== null;
     job.strictVariablesChecked = probeResult.strictVariablesChecked;
     lastBrowserConsole = probeResult.lastBrowserConsole;
     let resolvedCaptureBeyondViewport = probeSession?.options.captureBeyondViewport;
@@ -6398,11 +6400,12 @@ async function executeRenderPipeline(input: {
     });
     const escapedRejection =
       executionSignal.reason instanceof EscapedRejectionError ? executionSignal.reason : undefined;
-    const error = liftWrappedRenderErrorCode(
+    const error = settleSetupRejectedCode(
       surfaceScriptFailure(
         tooSlowError ?? audioFailure ?? escapedRejection ?? pageNeverReady ?? caught,
         job,
       ),
+      probeOpenedComposition || (job.framesRendered ?? 0) > 0,
     );
     if (
       !tooSlowError &&
