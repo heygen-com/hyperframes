@@ -29,6 +29,7 @@ import {
   readdirSync,
   renameSync,
   rmSync,
+  statfsSync,
   statSync,
   constants as fsConstants,
 } from "node:fs";
@@ -273,6 +274,24 @@ const UNPACKED_ENTRY_TYPES: ReadonlySet<string> = new Set([
   "Link",
 ]);
 
+const UNPACK_LIMIT_ENV = "HYPERFRAMES_MAX_PROJECT_UNPACK_BYTES";
+
+/** The most bytes a project archive may unpack to: the env override, else the free space where it lands. */
+function unpackLimit(destDir: string): number {
+  const set = process.env[UNPACK_LIMIT_ENV];
+  if (!set) {
+    const { bavail, bsize } = statfsSync(destDir);
+    return bavail * bsize;
+  }
+  const bytes = Number(set);
+  if (!Number.isSafeInteger(bytes) || bytes <= 0) {
+    throw new Error(
+      `[gcsTransport] ${UNPACK_LIMIT_ENV} must be a whole number of bytes above 0, got "${set}"`,
+    );
+  }
+  return bytes;
+}
+
 function warnArchiveEntry(code: string, message: string, data: Record<string, unknown>): void {
   const path = (data.entry as { path?: string } | undefined)?.path ?? "?";
   console.warn(`[gcsTransport] archive entry ${path}: ${message} (${code})`);
@@ -322,6 +341,8 @@ export async function untarDirectory(tarballPath: string, destDir: string): Prom
     rmSync(destDir, { recursive: true, force: true });
   }
   mkdirSync(destDir, { recursive: true });
+  const limit = unpackLimit(destDir);
+  let unpacked = 0;
   let sawHardLink = false;
   await tar.extract({
     file: tarballPath,
@@ -329,8 +350,15 @@ export async function untarDirectory(tarballPath: string, destDir: string): Prom
     filter: (_path, entry) => {
       if (!("type" in entry) || !UNPACKED_ENTRY_TYPES.has(entry.type)) return false;
       sawHardLink ||= entry.type === "Link";
+      unpacked += entry.size;
+      if (unpacked > limit) {
+        throw new Error(
+          `[gcsTransport] project archive unpacks past ${limit} bytes (${unpacked} so far); set ${UNPACK_LIMIT_ENV} to raise it`,
+        );
+      }
       return true;
     },
+    maxDecompressionRatio: Infinity,
     onwarn: warnArchiveEntry,
   });
   if (sawHardLink) copyHardLinkedFiles(destDir);
