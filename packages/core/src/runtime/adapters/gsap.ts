@@ -287,12 +287,13 @@ function framesSkippedSinceLastSeek(
   return [...replay].sort((x, y) => y - x).map((back) => t - back / fps);
 }
 
-function rewoundStartsCrossed(timeline: RuntimeTimelineLike, from: number, to: number): number[] {
-  if (!(to > from)) return [];
+function rewoundStartsCrossed(timeline: RuntimeTimelineLike, to: number): number[] {
   const tweens = (timeline.getChildren?.(true, true, false) ?? []) as (GsapPlaced &
     GsapAnimation)[];
-  const starts = tweens
-    .filter((tween) => tween._startAt && tween.vars?.immediateRender === false)
+  const rewound = tweens.filter((tween) => tween._startAt && tween.vars?.immediateRender === false);
+  if (rewound.length === 0) return [];
+  const from = Number(timeline.totalTime?.());
+  const starts = rewound
     .map((tween) => startOnOwner(tween, timeline) ?? Number.NaN)
     .filter((start) => start > from && start <= to);
   return [...new Set(starts)].sort((a, b) => a - b);
@@ -303,7 +304,7 @@ function replayRewoundStarts(
   t: number,
   suppressEvents: boolean,
 ): void {
-  for (const start of rewoundStartsCrossed(timeline, Number(timeline.totalTime?.()), t)) {
+  for (const start of rewoundStartsCrossed(timeline, t)) {
     timeline.totalTime?.(start, suppressEvents);
     primeTweensStartingAt(timeline.getChildren?.(false, true, true) ?? [], start, REDRAW_STEP);
   }
