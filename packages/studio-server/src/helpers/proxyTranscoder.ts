@@ -894,7 +894,6 @@ const H264_ARGS = [
   "+faststart",
 ];
 const CORES = availableParallelism();
-/** While the preview plays: one copy at a time, two where 8 or more cores leave room for playback. */
 const PLAYING_TRANSCODES = CORES >= 8 ? 2 : 1;
 const MAX_ENCODE_THREADS = boundedEnvInteger(
   "HYPERFRAMES_PROXY_THREADS",
