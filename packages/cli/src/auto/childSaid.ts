@@ -11,8 +11,9 @@ const messageOf = (error: unknown): string | null => {
 };
 
 function jsonError(stdout: string): string | null {
-  const text = stdout.trim();
-  if (!text.startsWith("{")) return null;
+  const start = stdout.search(/^\{/m);
+  if (start < 0) return null;
+  const text = stdout.slice(start).trim();
   try {
     const answer: unknown = JSON.parse(text);
     return isRecord(answer) && answer.ok === false ? messageOf(answer.error) : null;

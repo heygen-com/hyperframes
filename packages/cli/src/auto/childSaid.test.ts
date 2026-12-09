@@ -7,6 +7,11 @@ it("reads the error of a --json child's answer on stdout", () => {
   expect(childSaid('{"ok": false, "error": {"message": "quota spent"}}', "")).toBe("quota spent");
 });
 
+it("reads the JSON answer after a progress line on stdout", () => {
+  const stdout = 'Uploading clip...\n{\n  "ok": false,\n  "error": "quota spent",\n  "v": 1\n}\n';
+  expect(childSaid(stdout, "")).toBe("quota spent");
+});
+
 it("names a crashed child's error line, not the brace that ends its dump", () => {
   const stderr = [
     "node:internal/modules/cjs/loader:1228",
