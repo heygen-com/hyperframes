@@ -7,6 +7,7 @@ import { collectSeekClock, createPageDriver } from "./checkBrowser.js";
 import {
   bufferLongFramesInPage,
   markSceneStartsReadyInPage,
+  rendererInPage,
   slowSceneStarts,
   withNamedRuntime,
   type PageSceneStarts,
@@ -217,6 +218,22 @@ describe.runIf(executablePath)("bufferLongFramesInPage in Chromium", () => {
     const boot = read.scripts.find((script) => script.ms >= 200);
     expect(boot?.name).toBe("bootScene");
     expect(boot?.start).toBeGreaterThanOrEqual(read.seeks[0]?.at ?? Infinity);
+    await page.close();
+  });
+
+  // fails without the fix: the check's own renderer probe made every page read as WebGL, so on software graphics a
+  // page with no WebGL at all was skipped and its slow scene starts went unreported.
+  it("reads WebGL use from the composition only, never from the check's renderer probe", async () => {
+    const page = await browser.newPage();
+    await page.evaluateOnNewDocument(bufferLongFramesInPage, 100);
+    await page.goto("data:text/html,<body>no graphics</body>");
+    const uses = () =>
+      page.evaluate(() => (Reflect.get(window, "__hfSceneStarts") as PageSceneStarts).usesWebgl);
+    await page.evaluate(rendererInPage);
+    expect(await uses()).toBe(false);
+    await page.evaluate(() => document.createElement("canvas").getContext("webgl"));
+    await page.evaluate(rendererInPage);
+    expect(await uses()).toBe(true);
     await page.close();
   });
 

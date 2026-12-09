@@ -3,6 +3,10 @@ import {
   SCENE_START_WINDOW_MS,
   CHECK_RUNTIME_SOURCE,
   SLOW_SCENE_START_MS,
+  DELAYED_START_MS,
+  judgeSceneStarts,
+  sceneStartsReadAt,
+  sceneStartSuspects,
   slowSceneStartMessage,
   slowSceneStarts,
   unvisitedSceneStarts,
@@ -200,4 +204,100 @@ describe("unvisitedSceneStarts", () => {
   it("lists the start of every scene no seek landed in, in order", () => {
     expect(unvisitedSceneStarts(scenes, [{ time: 4, at: 0 }])).toEqual([0, 6]);
   });
+});
+
+describe("judgeSceneStarts", () => {
+  // The check seeks every ~100 ms: here it entered outro 120 ms after middle, before middle's delayed start work ran.
+  const crowded = page({
+    seeks: [
+      { time: 3.5, at: 0 },
+      { time: 6.5, at: 120 },
+    ],
+    scripts: [own(150, 600, `${PAGE}assets/engine.js`, "bootMiddle")],
+  });
+  const alone = page({
+    seeks: [
+      { time: 3, at: 0 },
+      { time: 6, at: SCENE_START_WINDOW_MS },
+    ],
+    scripts: [own(150, 600, `${PAGE}assets/engine.js`, "bootMiddle")],
+  });
+
+  // fails without the fix: start work delayed past the next scene's seek was charged to that next scene.
+  it("reads every scene that could be slow again on its own, so delayed start work is charged to its own scene", async () => {
+    const asked: number[][] = [];
+    const slow = await judgeSceneStarts([crowded], async (starts) => (asked.push(starts), alone));
+    expect(asked).toEqual([[3, 6]]);
+    expect(slow.map((s) => [s.scene.id, s.heaviest])).toEqual([
+      ["middle", "engine.js (bootMiddle)"],
+    ]);
+  });
+
+  it("asks for no second read when no scene could be slow, and keeps the first read when the second fails", async () => {
+    let asked = 0;
+    const quiet = page({ seeks: [{ time: 3.5, at: 0 }], scripts: [own(150, SLOW_SCENE_START_MS)] });
+    expect(await judgeSceneStarts([quiet], async () => (asked++, alone))).toEqual([]);
+    expect(asked).toBe(0);
+    const kept = await judgeSceneStarts([crowded], async () => undefined);
+    expect(kept.map((s) => s.scene.id)).toEqual(slowSceneStarts([crowded]).map((s) => s.scene.id));
+    expect(kept).toHaveLength(1);
+  });
+});
+
+describe("sceneStartSuspects", () => {
+  it("names each scene whose window could hold the work, and none for work under the bar", () => {
+    expect(
+      sceneStartSuspects([
+        page({
+          seeks: [
+            { time: 3.5, at: 0 },
+            { time: 6.5, at: 120 },
+          ],
+          scripts: [own(150, 600)],
+        }),
+      ]),
+    ).toEqual([3, 6]);
+    expect(
+      sceneStartSuspects([page({ seeks: [{ time: 3.5, at: 0 }], scripts: [own(150, 200)] })]),
+    ).toEqual([]);
+  });
+});
+
+// fails without the fix: a seek that entered no scene (a runtime re-seeking while paused) took the work after it.
+it("charges start work past a re-seek that entered no scene to the scene the last entry started", () => {
+  const [slow] = slowSceneStarts([
+    page({
+      seeks: [
+        { time: 3.5, at: 0 },
+        { time: 3.5, at: 250 },
+      ],
+      scripts: [own(300, 600)],
+    }),
+  ]);
+  expect(slow).toMatchObject({ scene: { id: "middle" }, ownMs: 600 });
+});
+
+// fails without the fix: a runtime loaded by URL was charged to the scene its seek entered.
+it("never charges a scene for the runtime when the page loads it by URL", () => {
+  const runtimeUrl = `${PAGE}vendor/hf-runtime.min.js`;
+  const read = page({
+    seeks: [{ time: 3.5, at: 0 }],
+    scripts: [own(10, 600, runtimeUrl, "seek")],
+    runtimeUrl,
+  });
+  expect(slowSceneStarts([read])).toEqual([]);
+  expect(sceneStartSuspects([read])).toEqual([]);
+});
+
+// fails without the fix: the check read the page right after its last seek, before start work that waited on a fetch.
+it("reads a page's scene starts a short wait past its last scene entry, and at once with none", () => {
+  const read = page({
+    seeks: [
+      { time: 3.5, at: 100 },
+      { time: 6.5, at: 220 },
+      { time: 7, at: 300 },
+    ],
+  });
+  expect(sceneStartsReadAt(read)).toBe(220 + DELAYED_START_MS);
+  expect(sceneStartsReadAt(page({ seeks: [] }))).toBeNull();
 });
