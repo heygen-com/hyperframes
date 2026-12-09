@@ -125,6 +125,44 @@ it("builds only the reviewed whisper.cpp commit", async () => {
   }
 });
 
+it("runs the clone, the pin check and both cmake steps with none of the caller's git variables", async () => {
+  const cache = mkdtempSync(join(tmpdir(), "hf-whisper-cache-"));
+  vi.stubEnv("HYPERFRAMES_CACHE_DIR", cache);
+  vi.stubEnv("GIT_DIR", "/elsewhere/.git");
+  vi.stubEnv("GIT_WORK_TREE", "/elsewhere");
+  vi.stubEnv("GIT_CONFIG_COUNT", "1");
+  vi.stubEnv("GIT_CONFIG_KEY_0", "core.fsmonitor");
+  vi.stubEnv("GIT_CONFIG_VALUE_0", "/elsewhere/run-me");
+  vi.stubEnv("GIT_EXEC_PATH", "/elsewhere/libexec");
+  vi.resetModules();
+  const { ensureWhisper: ensure } = await import("./manager.js");
+  pathWith("git", "cmake");
+  calls.exec.mockImplementation((command: string, args: string[]) =>
+    isTool(command, "git") && args[0] === "rev-parse"
+      ? "d1be6fde11ac6e0407606b4e42fe72d34add8037\n"
+      : "",
+  );
+  try {
+    await expect(ensure()).rejects.toThrow(/whisper-cli not found/);
+    const build = calls.exec.mock.calls.filter(
+      ([command, args]) =>
+        (isTool(command, "git") && ["clone", "rev-parse"].includes(args[0])) ||
+        isTool(command, "cmake"),
+    );
+    expect(
+      build.map(([command, args]) => `${isTool(command, "git") ? "git" : "cmake"} ${args[0]}`),
+    ).toEqual(["git clone", "git rev-parse", "cmake -B", "cmake --build"]);
+    for (const [, , options] of build) {
+      const gitNames = Object.keys((options as { env: NodeJS.ProcessEnv }).env).filter((name) =>
+        /^GIT_/i.test(name),
+      );
+      expect(gitNames.sort()).toEqual(["GIT_CEILING_DIRECTORIES", "GIT_TERMINAL_PROMPT"]);
+    }
+  } finally {
+    rmSync(cache, { recursive: true, force: true });
+  }
+});
+
 it.skipIf(process.platform === "win32")(
   "installs with the brew the trusted lookup approved, by its path",
   async () => {

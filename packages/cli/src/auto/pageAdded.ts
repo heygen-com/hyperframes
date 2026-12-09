@@ -92,7 +92,10 @@ export async function addedInPlay(
     (name: string) => (window as unknown as Record<string, (() => string[]) | undefined>)[name]?.(),
     NOTED,
   );
-  if (!Array.isArray(notes)) return;
+  if (!Array.isArray(notes))
+    throw new AddedInPlay(
+      "the page gave no record of what it made as it played, so the page is not kept",
+    );
   const text = own.join("\n");
   const found = notes.map((note) => unwritten(String(note), text, has)).find(Boolean);
   if (found)
