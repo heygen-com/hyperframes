@@ -1,11 +1,9 @@
-import { readFile } from "node:fs/promises";
 import type { Page } from "puppeteer-core";
 import { join } from "node:path";
 import {
   AUDIT_SEEK_OPTIONS,
   SCREENSHOT_SEEK_OPTIONS,
   type PrelaunchedBrowser,
-  prelaunchCompositionBrowser,
   seekCompositionTimeline,
 } from "../capture/captureCompositionFrame.js";
 import { createPageDriver } from "../utils/checkBrowser.js";
@@ -15,6 +13,7 @@ import type { AnchoredLayoutIssue } from "../utils/checkTypes.js";
 import type { LayoutOverflow } from "../utils/layoutAudit.js";
 import { round } from "./json.js";
 import { type FramedAt, framesInPage } from "./layoutFrame.js";
+import { plainSelector } from "./layoutKept.js";
 import { type Overlap, overlapsInPage } from "./layoutOverlap.js";
 import { spillsInPage } from "./layoutSpill.js";
 import { type Heard, shownInPage, shownWrong } from "./layoutShown.js";
@@ -135,6 +134,42 @@ interface Look {
 /** Whether the effect's words were on screen at each moment it was looked at. */
 type Words = Map<string, { has: boolean; looked: number[]; shown: number[] }>;
 
+async function heldFrames(
+  page: Page,
+  one: Moment,
+  at: number,
+  shots: string,
+  frames: FramedAt[],
+): Promise<void> {
+  await writeOver(
+    join(shots, `${one.id}.held.jpg`),
+    await page.screenshot({ type: "jpeg", quality: 70 }),
+  );
+  const framed = await page.evaluate(framesInPage, `[data-composition-id="auto-${one.id}"]`);
+  if (framed.length) frames.push({ id: one.id, at, start: one.start, framed });
+}
+
+async function foundAt(
+  page: Page,
+  driver: PageDriver,
+  one: Moment,
+  at: number,
+  painted: Set<string>,
+): Promise<Finding[]> {
+  const found = findingsOf(one.id, at, await driver.collectLayout(at, TOLERANCE), one.matte);
+  if (one.heard) found.push(...(await shownFindings(page, one, at, painted)));
+  found.push(...spillFindings(one.id, at, await page.evaluate(spillsInPage, SPILL_TOLERANCE)));
+  if (!LAYERED.has(one.effect ?? ""))
+    found.push(
+      ...overlapFindings(
+        one.id,
+        at,
+        await page.evaluate(overlapsInPage, one.id, OVERLAP, OVERLAP_GAP),
+      ),
+    );
+  return found;
+}
+
 async function lookAt(
   page: Page,
   driver: PageDriver,
@@ -153,28 +188,9 @@ async function lookAt(
     picture ? SCREENSHOT_SEEK_OPTIONS : one.matte ? AUDIT_SEEK_OPTIONS : QUICK_SEEK,
   );
   if (picture) await pictured(page, one.id, shots);
-  if (held)
-    await writeOver(
-      join(shots, `${one.id}.held.jpg`),
-      await page.screenshot({ type: "jpeg", quality: 70 }),
-    );
-  if (held) {
-    const framed = await page.evaluate(framesInPage, `[data-composition-id="auto-${one.id}"]`);
-    if (framed.length) frames.push({ id: one.id, at, start: one.start, framed });
-  }
+  if (held) await heldFrames(page, one, at, shots, frames);
   noted(words, one.id, at, await page.evaluate(wordsInPage, one.id));
-  const found = findingsOf(one.id, at, await driver.collectLayout(at, TOLERANCE), one.matte);
-  if (one.heard) found.push(...(await shownFindings(page, one, at, painted)));
-  found.push(...spillFindings(one.id, at, await page.evaluate(spillsInPage, SPILL_TOLERANCE)));
-  if (!LAYERED.has(one.effect ?? ""))
-    found.push(
-      ...overlapFindings(
-        one.id,
-        at,
-        await page.evaluate(overlapsInPage, one.id, OVERLAP, OVERLAP_GAP),
-      ),
-    );
-  return found;
+  return foundAt(page, driver, one, at, painted);
 }
 
 function noted(words: Words, id: string, at: number, now: WordsShown): void {
@@ -299,7 +315,7 @@ const effectOf = (file: string | undefined) => /auto-(p\d+)\.html$/.exec(file ??
 const isCaptions = (file: string | undefined) =>
   /compositions\/auto-/.test(file ?? "") && !effectOf(file);
 const localTo = (selector: string | undefined) =>
-  selector && !selector.startsWith("#auto-") ? selector : undefined;
+  selector && !selector.startsWith("#auto-") && plainSelector(selector) ? selector : undefined;
 
 // fallow-ignore-next-line complexity
 export function findingsOf(
@@ -395,11 +411,6 @@ async function pictured(page: Page, id: string, shots: string): Promise<void> {
   );
   await shot(`${id}.was.jpg`);
   await page.evaluate((mark: string) => document.getElementById(mark)?.remove(), BARE);
-}
-
-/** Starts the browser a check will want, while the run waits on something else. */
-export async function browserFor(project: string): Promise<PrelaunchedBrowser> {
-  return prelaunchCompositionBrowser(await readFile(join(project, "index.html"), "utf8"));
 }
 
 /** Each effect's layout at the moment it is fully in: one page, one seek per effect, no contrast or motion checks. */

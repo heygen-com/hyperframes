@@ -50,6 +50,7 @@ import {
   getEncoderPreset,
   initTransparentBackground,
   initializeSession,
+  sessionFailure,
 } from "@hyperframes/engine";
 import { spawnCaptureEncoder } from "./captureEncoder.js";
 import { fpsToNumber } from "@hyperframes/core";
@@ -478,7 +479,7 @@ export async function runCaptureHdrStage(
     videoEncoder = hdrEncodeResult.encoder;
   } catch (error) {
     lastBrowserConsole = domSession.browserConsoleBuffer;
-    throw wrapCaptureStageError(error, lastBrowserConsole);
+    throw wrapCaptureStageError(sessionFailure(domSession, error), lastBrowserConsole);
   } finally {
     if (hdrEncoder && !hdrEncoderClosed) {
       try {

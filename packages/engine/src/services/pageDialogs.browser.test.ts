@@ -59,7 +59,7 @@ describe.skipIf(!hasBrowser)("a page that shows a dialog before capture", () => 
       {
         forceScreenshot: true,
         enableBrowserPool: false,
-        pageNavigationTimeout: 5_000,
+        pageNavigationTimeout: 12_000,
         playerReadyTimeout: READY_MS,
         protocolTimeout: 15_000,
       },

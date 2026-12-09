@@ -1321,7 +1321,7 @@ function resolveHeadlessShellAs(
   const savedEnv = { ...process.env };
   const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
   const arch = Object.getOwnPropertyDescriptor(process, "arch")!;
-  const pins = PINNED_SHELL_DIGESTS["158.0.8127.88"] as string[];
+  const pins = PINNED_SHELL_DIGESTS["158.0.8127.107"] as string[];
   const pinCount = pins.length;
   try {
     const { PUPPETEER_EXECUTABLE_PATH: _runnerBrowser, ...rest } = env;
@@ -1685,7 +1685,7 @@ describe("resolveHeadlessShellPath", () => {
           ".cache",
           ...cache,
           "chrome-headless-shell",
-          "linux-158.0.8127.88",
+          "linux-158.0.8127.107",
         );
         mkdirSync(join(folder, "chrome-headless-shell-linux64"), { recursive: true });
         writeFileSync(
@@ -1757,7 +1757,7 @@ describe("resolveHeadlessShellPath", () => {
         );
       mkdirSync(shell("153.0.7990.1"), { recursive: true });
       for (const [version, content] of [
-        ["158.0.8127.88", ""],
+        ["158.0.8127.107", ""],
         ["150.0.7871.124", "shell"],
       ]) {
         mkdirSync(join(shell(version), ".."), { recursive: true });

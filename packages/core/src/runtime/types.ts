@@ -83,6 +83,8 @@ export type RuntimeStateMessage = {
 
 export type RuntimeTimelineClipIdentity = {
   id: string | null;
+  domId?: string | null;
+  hfId?: string | null;
   label: string;
   start: number;
   duration: number;
@@ -423,6 +425,7 @@ export type PreviewTiming = {
     longFrames: number;
     holds: number;
     heldS: number;
+    worstScene?: { startS: number; holds: number; heldS: number; longFrames: number } | null;
   };
   shape: PreviewShape | null;
   machine: { cores: number | null; memoryGb: number | null };

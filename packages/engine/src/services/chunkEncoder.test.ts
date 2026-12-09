@@ -1636,6 +1636,34 @@ describe("buildEncoderArgs lockGopForChunkConcat", () => {
     expect(args[args.indexOf("-cpu-used") + 1]).toBe("6");
   });
 
+  it("uses the realtime deadline when the engine config asks for it", () => {
+    const args = buildEncoderArgs(
+      {
+        ...baseOptions,
+        codec: "vp9",
+        preset: "good",
+        quality: 23,
+        vp9Deadline: "realtime",
+        vp9CpuUsed: 6,
+      },
+      inputArgs,
+      "out.webm",
+    );
+
+    expect(args[args.indexOf("-deadline") + 1]).toBe("realtime");
+    expect(args[args.indexOf("-cpu-used") + 1]).toBe("6");
+  });
+
+  it("keeps the preset's deadline when the engine config says auto", () => {
+    const args = buildEncoderArgs(
+      { ...baseOptions, codec: "vp9", preset: "good", quality: 23, vp9Deadline: "auto" },
+      inputArgs,
+      "out.webm",
+    );
+
+    expect(args[args.indexOf("-deadline") + 1]).toBe("good");
+  });
+
   it("true with alpha pixel format keeps alpha metadata and emits -auto-alt-ref once", () => {
     // Regression: alpha + closed-GOP must NOT double-push `-auto-alt-ref 0`.
     // Both paths want it disabled; the encoder branch emits it exactly once.
