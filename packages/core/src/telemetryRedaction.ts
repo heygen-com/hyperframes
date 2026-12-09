@@ -11,7 +11,7 @@ function truncateTelemetryString(value: string, maxLength: number): string {
 export function redactUrlQueryStrings(value: string): string {
   return value
     .replace(/\b(https?:\/\/[^\s?]+)\?[^\s]*/g, "$1?…")
-    .replace(/((?:X-(?:Amz|Goog)-[\w-]*|Signature)=)[^&\s]*/gi, "$1…");
+    .replace(/((?:(?<![\w-])X-(?:Amz|Goog)-[\w-]*|Signature)=)[^&\s]*/gi, "$1…");
 }
 
 /**

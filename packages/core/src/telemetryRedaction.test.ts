@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { redactKnownPaths, redactTelemetryString } from "./telemetryRedaction.js";
+import {
+  redactKnownPaths,
+  redactTelemetryString,
+  redactUrlQueryStrings,
+} from "./telemetryRedaction.js";
 
 describe("redactTelemetryString", () => {
   it("redacts macOS, Linux, Windows, file URLs, and URL query strings", () => {
@@ -232,4 +236,24 @@ describe("redactKnownPaths", () => {
   it.each([undefined, null, 42, {}])("returns a string for the non-string input %s", (value) => {
     expect(() => redactKnownPaths(value as unknown as string, ["/tmp/x.mp4"])).not.toThrow();
   });
+});
+
+describe("redactUrlQueryStrings", () => {
+  it.each([
+    ["https://b.example/k?X-Amz-Signature=abc&X-Amz-Credential=def", "https://b.example/k?…"],
+    ["X-Amz-Credential=AKIA/2026 x", "X-Amz-Credential=… x"],
+    ["&X-Goog-Signature=zz&next=1", "&X-Goog-Signature=…&next=1"],
+    ["'X-Amz-Date=20261209'", "'X-Amz-Date=…"],
+    ["(x-goog-expires=600)", "(x-goog-expires=…"],
+    ["token Signature=abc123", "token Signature=…"],
+    ["fooX-Amz-Signature=abc", "fooX-Amz-Signature=…"],
+  ])("strips signing values from %s", (input, output) => {
+    expect(redactUrlQueryStrings(input)).toBe(output);
+  });
+
+  it("reads a megabyte of text with no spaces in time proportional to its length", () => {
+    const run = "X-Amz-".repeat(170_000);
+    expect(redactUrlQueryStrings(run)).toBe(run);
+    expect(redactUrlQueryStrings(`${run}=v`)).toBe(`${run}=…`);
+  }, 2_000);
 });
