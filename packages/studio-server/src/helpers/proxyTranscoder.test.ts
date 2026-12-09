@@ -1683,6 +1683,57 @@ describe("resolveProxy on a long source", () => {
     60_000,
   );
 
+  // fails without the fix: a 1920x1080 stage asks for size step 2048x1218, and a 1080p clip was copied full size twice.
+  it.skipIf(!realFfmpeg || !findFfBinary("ffprobe") || process.platform === "win32")(
+    "a size step the clip already fits uses its full-size copy, turned clips included, and a smaller step its own",
+    async () => {
+      vi.resetModules();
+      vi.doUnmock("./mediaMetadata.js");
+      vi.doMock("@hyperframes/core/preview-proof", () => ({ previewToken: () => "a".repeat(64) }));
+      const { resolveProxy } = await import("./proxyTranscoder.js");
+      const projectDir = realpathSync(tmpProject());
+      const wide = join(projectDir, "wide.mp4");
+      const turned = join(projectDir, "turned.mp4");
+      execFileSync(realFfmpeg!, [
+        ...["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=10:d=1"],
+        ...["-c:v", "libx264", "-pix_fmt", "yuv420p", wide],
+      ]);
+      execFileSync(realFfmpeg!, [
+        "-v",
+        "error",
+        "-display_rotation:v:0",
+        "90",
+        "-i",
+        wide,
+        "-c",
+        "copy",
+        turned,
+      ]);
+      const copies = () =>
+        readdirSync(join(projectDir, ".transcode-cache")).filter((name) =>
+          /^[0-9a-f]{64}\.mp4$/.test(name),
+        );
+
+      const full = await resolveProxy(projectDir, wide, "h264");
+      await expect(
+        resolveProxy(projectDir, wide, "h264", { width: 724, height: 430 }),
+      ).resolves.toBe(full);
+      // Upright the turned clip is 360x640: a 362x256 step passes its width, so ffmpeg makes it full size.
+      const turnedFull = await resolveProxy(projectDir, turned, "h264", {
+        width: 362,
+        height: 256,
+      });
+      await expect(resolveProxy(projectDir, turned, "h264")).resolves.toBe(turnedFull);
+      expect(copies()).toHaveLength(2);
+
+      await expect(
+        resolveProxy(projectDir, wide, "h264", { width: 256, height: 256 }),
+      ).resolves.not.toBe(full);
+      expect(copies()).toHaveLength(3);
+    },
+    60_000,
+  );
+
   it.skipIf(!realFfmpeg || !findFfBinary("ffprobe") || process.platform === "win32")(
     "joins only its own pieces when a folder above the project has line breaks and list lines in its name",
     async () => {
@@ -2797,9 +2848,9 @@ describe("resolveProxy", () => {
         height: 2048,
       });
       expect(size(roomy)).toBe("1080,1920");
-      const full = await resolveProxy(projectDir, sourcePath);
-      expect(size(full)).toBe("1080,1920");
-      expect(new Set([boxed, roomy, full]).size).toBe(3);
+      // A box the source fits makes the full-size copy, so it is that one file.
+      await expect(resolveProxy(projectDir, sourcePath)).resolves.toBe(roomy);
+      expect(boxed).not.toBe(roomy);
     },
     60_000,
   );
