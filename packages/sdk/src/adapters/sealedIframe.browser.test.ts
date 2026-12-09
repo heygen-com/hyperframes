@@ -154,6 +154,32 @@ describe("sealed iframe preview adapter", () => {
     expect(await frameTranslate()).toBe("none");
   });
 
+  it("drags on a reloaded page after a reload cut a drag off", async () => {
+    const rejections = await page.evaluate(async (html) => {
+      const { sealed } = window as any;
+      let rejected = 0;
+      window.addEventListener("unhandledrejection", () => rejected++);
+      sealed.applyDraft("box", { dx: 40, dy: -5 });
+      await sealed.load(html);
+      sealed.applyDraft("box", { dx: 7, dy: 3 });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      return rejected;
+    }, COMPOSITION);
+    expect(rejections).toBe(0);
+    await expect.poll(frameTranslate).toBe("7px 3px");
+  });
+
+  it("reports a draft the frame refuses", async () => {
+    const rejections = await page.evaluate(async () => {
+      let rejected = 0;
+      window.addEventListener("unhandledrejection", () => rejected++);
+      (window as any).sealed.applyDraft("box", { dx: Number.NaN, dy: 0 });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      return rejected;
+    });
+    expect(rejections).toBe(1);
+  });
+
   it("puts a cancelled drag back without a move", async () => {
     await page.evaluate(() => (window as any).sealed.applyDraft("box", { dx: 40, dy: -5 }));
     await expect.poll(frameTranslate).toBe("40px -5px");

@@ -7,6 +7,7 @@ import {
 } from "@hyperframes/core/compiler/html-document";
 import {
   createEditingPortClient,
+  EditingPortError,
   offeredEditingPort,
   type EditingElementHandle,
   type EditingPortClient,
@@ -32,6 +33,11 @@ export interface SealedPreviewAdapter extends PreviewAdapter {
   commitPreview(): Promise<void>;
   /** Closes the editing port and stops following the composition. */
   dispose(): void;
+}
+
+/** A request cut off by a reload: the page it drew on is gone, so there is nothing to report. */
+function unlessReloaded(err: unknown): void {
+  if (!(err instanceof EditingPortError && err.code === "disposed")) throw err;
 }
 
 type Drag = {
@@ -129,9 +135,12 @@ class SealedIframePreviewAdapter implements SealedPreviewAdapter {
     return this.client;
   }
 
-  private async handleOf(id: string): Promise<EditingElementHandle | null> {
+  private async handleOf(
+    port: EditingPortClient,
+    id: string,
+  ): Promise<EditingElementHandle | null> {
     const selector = `[data-hf-id="${id.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"]`;
-    const { matches } = await this.port().request("query", { selector });
+    const { matches } = await port.request("query", { selector });
     return matches[0]?.handle ?? null;
   }
 
@@ -161,13 +170,13 @@ class SealedIframePreviewAdapter implements SealedPreviewAdapter {
     const dy = props.dy ?? 0;
     void this.queue(async () => {
       if (this.drag && this.drag.id !== id) await this.end("restore");
-      const handle = this.drag?.handle ?? (await this.handleOf(id));
+      const handle = this.drag?.handle ?? (await this.handleOf(port, id));
       if (!handle) return;
       const reply = await port.request("draft", {
         drafts: [{ handle, translate: { x: dx, y: dy }, size: null }],
       });
       this.drag = { id, handle, draft: reply.drafts[handle] ?? null, dx, dy };
-    });
+    }).catch(unlessReloaded);
   }
 
   private async end(end: "keep" | "restore"): Promise<void> {
