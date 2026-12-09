@@ -30,7 +30,7 @@ interface PlanReferenceInput {
   alsoRead?: (page: CaptureSession["page"]) => Promise<void>;
 }
 
-/** Optional evidence must not add capture capabilities to a browser-free planner. */
+/** Optional evidence: no capture capabilities for a browser-free planner; local video sizes are probed to hold them. */
 export async function readPlanReferenceBackground(
   input: PlanReferenceInput,
 ): Promise<ReferenceBackgroundResult> {

@@ -32,7 +32,7 @@ const input = () => ({
   cfg: resolveConfig(),
   options: { width: 320, height: 240, fps: { num: 30, den: 1 } },
   compositionVideos: [{ id: "clip", src: "clip.mp4" }] as never[],
-  html: "<video id=clip>",
+  html: '<video id="clip" src="clip.mp4"></video><video id="dropped" src="../outside.mp4"></video>',
   log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 });
 
@@ -50,7 +50,7 @@ beforeEach(() => {
 });
 
 describe("optional plan reference read", () => {
-  it("holds the videos the probe page would hold, so many clips cannot stop the page answering", async () => {
+  it("holds the composition's videos as the probe page would, never one it dropped", async () => {
     const held = {
       skipReadinessVideoIds: ["clip"],
       videoMetadataHints: [{ id: "clip", width: 1920, height: 1080 }],
@@ -59,7 +59,7 @@ describe("optional plan reference read", () => {
     await readPlanReferenceBackground(input());
     expect(state.hold).toHaveBeenCalledWith(
       [{ id: "clip", src: "clip.mp4" }],
-      "<video id=clip>",
+      expect.stringContaining('id="dropped"'),
       "/project",
       "/work/compiled",
     );
