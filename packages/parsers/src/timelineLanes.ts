@@ -14,7 +14,7 @@ export const NON_RENDERED_TAGS = new Set([
 ]);
 export const MEDIA_TAGS = new Set(["video", "audio", "img"]);
 const AUDIO_TIMELINE_TAGS = new Set(["audio", "music", "sfx", "sound", "narration"]);
-const AUDIO_SOURCE_EXT_RE = /\.(aac|flac|m4a|mp3|ogg|opus|wav)(?:[?#].*)?$/i;
+const AUDIO_SOURCE_EXT_RE = /\.(?:aac|flac|m4a|mp3|ogg|opus|wav)(?:[?#]|$)/i;
 
 /** A clip's authored track (`data-track-index`, else legacy `data-track`), 0 included; `fallback` when none parses. */
 export function authoredTrack(raw: string | null | undefined, fallback: number): number {
