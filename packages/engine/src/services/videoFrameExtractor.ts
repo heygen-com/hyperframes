@@ -388,8 +388,13 @@ async function hdrToSdrTransformKey(): Promise<string> {
   return HDR_TO_SDR_VIDEOTOOLBOX_TRANSFORM_KEY;
 }
 
-function sdrToHdrTransformKey(transfer: HdrTransfer): string {
-  return `sdr2hdr-${transfer}`;
+/** A source with alpha takes the alpha route round the SDR-to-HDR remap, so its frames are cached apart. */
+function sdrToHdrKeepsAlpha(metadata: VideoMetadata): boolean {
+  return videoHasAlpha(metadata.videoCodec, metadata.hasAlpha, metadata.alphaPlaneDecoded);
+}
+
+function sdrToHdrTransformKey(transfer: HdrTransfer, metadata: VideoMetadata): string {
+  return `sdr2hdr-${transfer}${sdrToHdrKeepsAlpha(metadata) ? "-alpha" : ""}`;
 }
 
 /**
@@ -1291,10 +1296,10 @@ function videoFilterChain(
         ]
       : [];
   if (input.sdrToHdrTransfer) {
-    // Fps sampling runs first so only kept frames are converted; the remap is pointwise (and never meets the
-    // HDR-only nv12). colorspace takes no alpha format, so an alpha source's alpha goes round it and is merged back.
+    // Fps sampling runs first so only kept frames are converted (a pointwise remap, never on nv12). colorspace takes
+    // no alpha, so an alpha source's alpha goes round it; alphamerge is 8-bit, so its colour lands 8-bit, like JPEGs.
     tail.push(
-      videoHasAlpha(metadata.videoCodec, metadata.hasAlpha, metadata.alphaPlaneDecoded)
+      sdrToHdrKeepsAlpha(metadata)
         ? `split[colour][alpha];[colour]${SDR_TO_HDR_COLORSPACE_FILTER}[converted];` +
             "[alpha]format=yuva420p,alphaextract[matte];[converted][matte]alphamerge"
         : SDR_TO_HDR_COLORSPACE_FILTER,
@@ -2709,7 +2714,9 @@ export async function extractAllVideoFrames(
       : undefined;
     if (contentSha256 === null) return { work };
     const transformParts = [
-      work.sdrToHdrTransfer ? sdrToHdrTransformKey(work.sdrToHdrTransfer) : undefined,
+      work.sdrToHdrTransfer
+        ? sdrToHdrTransformKey(work.sdrToHdrTransfer, work.metadata)
+        : undefined,
       work.hdrToSdrTransformKey,
       work.finalFrameOnly ? "final-frame" : undefined,
       shownBoxKey(options.shownBoxes?.get(work.video.id) ?? options.shownBox),
