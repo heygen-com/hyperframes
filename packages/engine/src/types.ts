@@ -113,7 +113,6 @@ export interface CaptureOptions {
    */
   onMemorySample?: (stats: ChromeMemoryStats) => void;
   onScreenshotRetry?: () => void;
-  /** Called once per page whose composition setup passed (`window.__hf` ready). */
   onSetupPassed?: () => void;
   /**
    * Frame rate as an exact rational. Integer fps is `{ num: 30, den: 1 }`;
