@@ -132,6 +132,9 @@ packages/studio/data/
 !.claude/skills/oversized-cursor
 
 .agents/*
+!.agents/plugins
+.agents/plugins/*
+!.agents/plugins/marketplace.json
 !.agents/skills
 .agents/skills/*
 !.agents/skills/README.md

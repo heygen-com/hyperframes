@@ -36,6 +36,7 @@
     "category": "Creativity",
     "capabilities": ["Read", "Write"],
     "websiteURL": "https://hyperframes.heygen.com",
+    "supportURL": "https://discord.gg/fzbdWyjphr",
     "defaultPrompt": [
       "Turn this website into a 20-second product promo",
       "Create an animated title card with kinetic type",

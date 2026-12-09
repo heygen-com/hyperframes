@@ -224,7 +224,8 @@ function options() {
 }
 
 function main() {
-  const { base, list } = options();
+  const { base: named, list } = options();
+  const base = git("merge-base", named, "HEAD").trim();
   const files = selectTestFiles(git("diff", "-M", "--name-status", base, "HEAD", "--", "packages"));
   rejectRetries(base);
   if (list) return printList(files);
