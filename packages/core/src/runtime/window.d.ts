@@ -136,13 +136,15 @@ declare global {
     };
     THREE?: ThreeLike;
     /**
-     * Global Anime.js v4 namespace (set by the UMD or IIFE bundle).
-     * Register returned instances on `window.__hfAnime`; v4 has no
-     * `anime.running` auto-discovery registry.
+     * Global Anime.js v4 or v5 namespace (set by the UMD or IIFE bundle).
+     * Register returned instances on `window.__hfAnime`; neither major has
+     * an `anime.running` auto-discovery registry.
      */
     anime?: {
       animate?: (targets: unknown, params?: unknown) => unknown;
       createTimeline?: (params?: unknown) => unknown;
+      /** Package version; exported from v5 on. */
+      version?: string;
       /** Legacy v3 registry retained for backward-compatible discovery. */
       running?: unknown[];
     };

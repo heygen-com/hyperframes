@@ -11,8 +11,8 @@
  * merges chunk frame directories with no re-encode, so per-frame byte
  * equality is exactly pixel equality.
  *
- * For each first-party adapter (GSAP, Anime.js, Three.js, Lottie, CSS,
- * WAAPI), `tests/distributed/<adapter>-boundary/src/index.html` is a
+ * For each first-party adapter (GSAP, Anime.js v4 and v5, Three.js, Lottie,
+ * CSS, WAAPI), `tests/distributed/<adapter>-boundary/src/index.html` is a
  * 60-frame composition that drives the adapter through its registered seek
  * hook. The fixtures intentionally lack a `meta.json` so they're invisible
  * to the regression harness; this test owns them. On hosts whose
@@ -33,7 +33,7 @@ import { renderChunk } from "./renderChunk.js";
 // Per-adapter fixture directories under `packages/producer/tests/distributed/`.
 // Each must hold `src/index.html`; this test owns the planning + render +
 // assemble pipeline so no `output/` baseline is required.
-const ADAPTERS = ["gsap", "anime", "three", "lottie", "css", "waapi"] as const;
+const ADAPTERS = ["gsap", "anime", "anime-v5", "three", "lottie", "css", "waapi"] as const;
 
 // Every adapter fixture is a 2-second composition at 30fps. Pin the absolute
 // count so a regression that produces fewer frames in both runs (e.g. a
@@ -179,6 +179,16 @@ describe("per-adapter chunk-boundary byte equality", () => {
             );
           }
         }
+        // Equal renders prove nothing if nothing moves: an adapter whose
+        // seek stopped reaching the library gives the same still image in
+        // both runs. The frames opening the chunks must not all be the same.
+        // Some may match: the Three.js cube looks the same after a quarter turn.
+        const seamFrames = [0, 15, 30, 45].map((i) => {
+          const name = framesOne[i];
+          if (name === undefined) throw new Error(`${adapter}: missing frame ${i}`);
+          return readFileSync(join(outOne, name)).toString("base64");
+        });
+        expect(new Set(seamFrames).size).toBeGreaterThan(1);
       },
       TIMEOUT_MS,
     );

@@ -20,8 +20,10 @@ HyperFrames seeks each frame on its own, so motion must be a function of time, n
 | CSS `@keyframes`             | Simple loops and decoration       | Found automatically; finite iterations, `animation-fill-mode: both`, `data-start` on the element |
 | WAAPI                        | Native keyframes                  | `element.animate(…, { fill: "both" })` then `pause()`; times are document time, so use `delay`   |
 | Lottie / dotLottie           | After Effects exports, characters | `autoplay: false`, always set `loop`, push the instance to `window.__hfLottie`                   |
-| anime.js v4                  | Existing anime code               | `autoplay: false`, push to `window.__hfAnime`, `anime.createSeededRandom`                        |
+| anime.js v4 / v5             | Existing anime code               | `autoplay: false`, push to `window.__hfAnime`, `anime.createSeededRandom`                        |
 | Three.js, WebGPU, p5, canvas | 3D and generative                 | Draw from `e.detail.time` in an `hf-seek` listener; set `data-duration` on the root              |
+
+anime.js: `seek` drops the delay an instance's targets share, so put start times in timeline positions (stagger steps still apply); keep one property of one element in one timeline (v4 and v5 resolve two instances differently); keep the default millisecond `engine.timeUnit`; seed `irregular()` on v5 and avoid it on v4. Load `dist/bundles/anime.umd.min.js`; v5 has no `lib/`.
 
 A WAAPI animation already running when the runtime finds it is anchored at composition 0, and a `currentTime` set on it before then is not kept. Start it later with `delay`; a paused animation keeps the `currentTime` you set.
 
