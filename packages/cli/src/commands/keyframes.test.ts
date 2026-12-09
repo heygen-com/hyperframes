@@ -445,6 +445,32 @@ describe("keyframes runtime surfacing", () => {
     expect(anime[0]!.durations).toContain(900);
   });
 
+  it("surfaces a standalone anime.animate() call with its target", () => {
+    const html = wrap(`
+      const fade = anime.animate(".chip", { opacity: [0, 1], duration: 600, autoplay: false });
+      window.__hfAnime = window.__hfAnime || [];
+      window.__hfAnime.push(fade);
+    `);
+    const { anime } = surfaceComposition(html, "index.html", "index.html");
+    expect(anime).toHaveLength(1);
+    expect(anime[0]!.kind).toBe("animation");
+    expect(anime[0]!.registered).toBe(true);
+    expect(anime[0]!.targets).toEqual([".chip"]);
+    expect(anime[0]!.durations).toContain(600);
+  });
+
+  it("counts a timeline and a standalone anime.animate() in one script once each", () => {
+    const html = wrap(`
+      const tl = anime.createTimeline({ autoplay: false });
+      tl.add(".chip", { translateX: [0, 240], duration: 900 });
+      const fade = anime.animate(".badge", { opacity: [0, 1], duration: 600, autoplay: false });
+      window.__hfAnime = [tl, fade];
+    `);
+    const { anime } = surfaceComposition(html, "index.html", "index.html");
+    expect(anime.map((entry) => entry.kind)).toEqual(["timeline", "animation"]);
+    expect(anime[0]!.targets).toEqual([".chip", ".badge"]);
+  });
+
   it("uses CSS and Anime targets as onion-shot candidates", () => {
     const cssHtml = `<!doctype html><html><head><style>
       .dot { animation: rise 1200ms ease-out both; }

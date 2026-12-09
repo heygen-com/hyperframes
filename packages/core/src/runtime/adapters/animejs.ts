@@ -4,48 +4,12 @@ import { swallow } from "../diagnostics";
 /**
  * anime.js adapter for HyperFrames
  *
- * Supports anime.js v4+ (the `.seek(timeMs)` API).
+ * Supports anime.js v4 and v5: both seek through the same `.seek(timeMs)` call, and
+ * `animejs.versions.test.ts` checks the adapter against real 4.5 and 5.0 builds.
  *
- * ## Usage in a composition
- *
- * The v4 global `anime` is a namespace object, not a callable — `anime.animate()`,
- * `anime.createTimeline()`. v3's `anime({ targets })` form does not exist in v4.
- * (4.1+ also moved the bundles from `lib/` to `dist/bundles/`.)
- *
- * ```html
- * <script src="https://cdn.jsdelivr.net/npm/animejs@4.5.0/dist/bundles/anime.umd.min.js"></script>
- * <script>
- *   const anim = anime.animate('.box', {
- *     x: 250,
- *     rotate: '1turn',
- *     duration: 2000,
- *     ease: 'outExpo',
- *     autoplay: false,
- *   });
- *   window.__hfAnime = window.__hfAnime || [];
- *   window.__hfAnime.push(anim);
- * </script>
- * ```
- *
- * Timelines work the same way — note `add(targets, params, position)`:
- *
- * ```html
- * <script>
- *   const tl = anime.createTimeline({ autoplay: false });
- *   tl.add('.a', { opacity: [0, 1], duration: 500 })
- *     .add('.b', { y: [-40, 0], duration: 400 });
- *   window.__hfAnime = window.__hfAnime || [];
- *   window.__hfAnime.push(tl);
- * </script>
- * ```
- *
- * Multiple instances are supported — all are seeked in sync.
- *
- * ## Auto-discovery (v3 only — inert on v4)
- *
- * `discover()` checks `anime.running`, which v4 no longer exports, so it always
- * returns empty against a v4 build. Compositions MUST push every instance onto
- * `window.__hfAnime` themselves; an unregistered instance is never seeked.
+ * Compositions MUST push every instance onto `window.__hfAnime`; an unregistered instance is
+ * never seeked. `discover()` reads `anime.running`, which only v3 exported.
+ * Usage and authoring rules: docs/concepts/frame-adapters.mdx.
  */
 export function createAnimeJsAdapter(): RuntimeDeterministicAdapter {
   return {

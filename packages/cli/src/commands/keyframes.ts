@@ -571,17 +571,17 @@ function valuesFromProperty(
 
 function animeAddTargets(script: string): string[] {
   const values: string[] = [];
-  const re = /\.add\s*\(\s*(["'`])([^"'`]+)\1/g;
+  const re = /(?:\.add|\banime\.animate)\s*\(\s*(["'`])([^"'`]+)\1/g;
   let match: RegExpExecArray | null;
   while ((match = re.exec(script))) values.push(match[2]!);
   return values;
 }
 
 function surfaceAnime(script: string): SurfacedAnimeAnimation[] {
-  if (!/\banime\s*(?:\.(?:timeline|createTimeline))?\s*\(/.test(script)) return [];
+  if (!/\banime\s*(?:\.(?:timeline|createTimeline|animate))?\s*\(/.test(script)) return [];
   const registered = /__hfAnime[\s\S]*?\.push\s*\(/.test(script) || /__hfAnime\s*=/.test(script);
   const timelineCount = (script.match(/\banime\.(?:timeline|createTimeline)\s*\(/g) ?? []).length;
-  const animationCount = (script.match(/\banime\s*\(/g) ?? []).length;
+  const animationCount = (script.match(/\banime(?:\.animate)?\s*\(/g) ?? []).length;
   const targets = [
     ...valuesFromProperty(script, "targets").filter(
       (value): value is string => typeof value === "string",

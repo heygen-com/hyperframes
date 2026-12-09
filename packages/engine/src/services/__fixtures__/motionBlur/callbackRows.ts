@@ -166,7 +166,7 @@ export const GSAP_ROWS: Row[] = [
 ];
 
 // A stand-in shaped like adapters/animejs.ts: seek(ms) runs whatever the page wrote, whether or not
-// the caller asked to suppress events. Anime.js itself is not installed in this repo.
+// the caller asked to suppress events. Anime.js is installed only in packages/core, for its adapter tests.
 export const ONCE_ONLY_ADAPTER: Row = {
   id: "x",
   name: "non-GSAP adapter's once-only completion writes DOM",
