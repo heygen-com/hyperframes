@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { MAX_DATA_VOLUME } from "@hyperframes/lint";
 import {
   AUDIO_GAIN_FADER_MAX,
   formatAudioGain,
@@ -67,5 +68,11 @@ describe("audio gain fader", () => {
       expect(formatAudioGain(0.5)).toBe("0.5");
       expect(formatAudioGain(99)).toBe(formatAudioGain(MAX_AUDIO_GAIN));
     });
+  });
+});
+
+describe("lint's data-volume ceiling", () => {
+  it("is the clamp ceiling as Studio's fader writes it", () => {
+    expect(MAX_DATA_VOLUME).toBe(Number(formatAudioGain(MAX_AUDIO_GAIN)));
   });
 });

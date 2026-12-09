@@ -941,6 +941,45 @@ describe("media_variable_src_no_fallback", () => {
   });
 });
 
+describe("media_invalid_data_volume", () => {
+  const withVolume = (tag: string, volume: string) => `<!DOCTYPE html><html><body>
+    <div id="root" data-composition-id="main" data-start="0" data-width="1920" data-height="1080" data-duration="10">
+      <${tag} id="clip" src="a.wav" data-start="0" data-duration="10" data-volume="${volume}"></${tag}>
+    </div>
+  </body></html>`;
+  const finding = async (tag: string, volume: string) =>
+    (await lintHyperframeHtml(withVolume(tag, volume))).findings.find(
+      (f) => f.code === "media_invalid_data_volume",
+    );
+
+  it.each([
+    ["80", "is outside the supported range", "plays at 3.98 (+12.0 dB)"],
+    ["-1", "is outside the supported range", "plays at 0 (silence)"],
+    ["loud", "is not a number", "plays at 1 (0 dB)"],
+    ["80%", "is not a number", "plays at 3.98 (+12.0 dB)"],
+    [" ", "is not a number", "plays at 1 (0 dB)"],
+    ["Infinity", "is outside the supported range", "plays at 1 (0 dB)"],
+  ])("warns on %j and says what the clip plays at", async (volume, problem, plays) => {
+    const found = await finding("audio", volume);
+    expect(found?.severity).toBe("warning");
+    expect(found?.elementId).toBe("clip");
+    expect(found?.message).toContain(problem);
+    expect(found?.message).toContain(plays);
+  });
+
+  it.each(["0", "1", "3.98", "3.981072", "0.5", "3e-2"])("accepts %j", async (volume) => {
+    expect(await finding("audio", volume)).toBeUndefined();
+  });
+
+  it.each(["video", "hf-audio-group"])("checks <%s> too", async (tag) => {
+    expect(await finding(tag, "80")).toBeDefined();
+  });
+
+  it("leaves data-volume on other elements alone", async () => {
+    expect(await finding("div", "80")).toBeUndefined();
+  });
+});
+
 describe("audio_volume_tween_overrides_gain", () => {
   const withScript = (audioAttrs: string, script: string) => `<!DOCTYPE html><html><body>
     <div id="root" data-composition-id="main" data-start="0" data-width="1920" data-height="1080" data-duration="10">

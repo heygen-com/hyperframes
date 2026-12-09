@@ -877,6 +877,9 @@ export const mediaRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = 
 
   // audio_volume_tween_overrides_gain
   findVolumeTweenOverridesGainFindings,
+
+  // media_invalid_data_volume
+  findInvalidDataVolumeFindings,
   // audio_carve_ungrouped_sources
   findCarveUngroupedSourcesFindings,
 
@@ -936,6 +939,50 @@ function findVolumeTweenOverridesGainFindings(ctx: LintContext): HyperframeLintF
           ? 'This clip is authored silent (`data-volume="0"`). To keep it silent, drop the volume tween; to let the tween carry the level, set `data-volume="1"` and choose its absolute volume targets deliberately. '
           : `Keep the level you set: use an absolute gain for each level the tween should reach. Use \`volume: ${volume}\` where it should reach this clip's authored level; keep \`volume: 0\` at endpoints intended to be silent. `) +
         "If the level is in doubt, measure the rendered file with `hyperframes audio render.mp4` (replace render.mp4 with your output file) before changing it.",
+      snippet: truncateSnippet(tag.raw),
+    });
+  }
+  return findings;
+}
+
+/**
+ * The `data-volume` ceiling, +12 dB, as Studio's fader writes it. Core clamps at `MAX_AUDIO_GAIN`, which this
+ * package cannot import; `packages/core/src/audioGain.test.ts` keeps the two in step.
+ */
+export const MAX_DATA_VOLUME = 3.981072;
+
+function gainText(gain: number): string {
+  if (gain === 0) return "0 (silence)";
+  const db = 20 * Math.log10(gain);
+  const dbText = Math.abs(db) < 0.05 ? "0 dB" : `${db > 0 ? "+" : ""}${db.toFixed(1)} dB`;
+  return `${Number(gain.toFixed(2))} (${dbText})`;
+}
+
+/**
+ * The runtime reads `data-volume` with `parseFloat`, clamps it to 0..+12 dB and falls back to 1 when nothing
+ * parses, so `"80"` (meant as a percent) plays at +12 dB and `"loud"` at the source level, with no sign of either.
+ */
+function findInvalidDataVolumeFindings(ctx: LintContext): HyperframeLintFinding[] {
+  const findings: HyperframeLintFinding[] = [];
+  for (const tag of ctx.tags) {
+    if (tag.name !== "video" && tag.name !== "audio" && tag.name !== "hf-audio-group") continue;
+    const raw = readAttr(tag.raw, "data-volume");
+    if (raw === null) continue;
+    const value = raw.trim() === "" ? Number.NaN : Number(raw);
+    if (value >= 0 && value <= MAX_DATA_VOLUME) continue;
+    const parsed = Number.parseFloat(raw);
+    const plays = Number.isFinite(parsed) ? Math.max(0, Math.min(MAX_DATA_VOLUME, parsed)) : 1;
+    const id = readAttr(tag.raw, "id");
+    const problem = Number.isNaN(value)
+      ? "is not a number"
+      : "is outside the supported range of 0 to 3.98 (+12 dB)";
+    findings.push({
+      code: "media_invalid_data_volume",
+      severity: "warning",
+      message: `${id ? `#${id}` : `<${tag.name}>`} has data-volume="${raw}", which ${problem}, so it plays at ${gainText(plays)}.`,
+      elementId: id || undefined,
+      fixHint:
+        'Write a linear gain from 0 (silence) to 3.98 (+12 dB), where 1 is the source level. For a percentage, divide by 100: 80% is `data-volume="0.8"`.',
       snippet: truncateSnippet(tag.raw),
     });
   }
