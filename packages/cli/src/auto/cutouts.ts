@@ -40,7 +40,7 @@ export function cutOutQueue(now = Date.now) {
 }
 
 /** The job's answer with every leg's time in ms: the cut and the trim here, and HeyGen's own legs as it told them. */
-export function timed(stdout: string, cut: number, trim: number): string {
+function timed(stdout: string, cut: number, trim: number): string {
   let said: Record<string, unknown> = {};
   try {
     const parsed: unknown = JSON.parse(stdout);

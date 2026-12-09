@@ -68,23 +68,13 @@ export class Mailbox {
     budget?: { job: string; ms: number },
     made?: () => Promise<JsonObject>,
   ): Promise<JsonObject> {
-    const base = `${kind}-${slug(label)}`;
-    const n = (this.seen.get(base) ?? 0) + 1;
-    this.seen.set(base, n);
-    const id = n === 1 ? base : `${base}-${n}`;
+    const id = this.nextId(kind, label);
     moved();
     const answer = join(this.dir, "answers", `${id}.json`);
     if (existsSync(answer)) return answerIn(id, answer);
-    // A job's time runs over all its attempts, as Desktop's does: each need is given what is left of it.
-    const within = budget ? budget.ms - (Date.now() - (await this.since(budget.job))) : null;
-    if (within !== null && within <= 0) throw lateFor(budget);
+    const within = await this.timeLeft(budget);
     // Made here rather than by the server, and kept as its answer, so a later round reads it back like any other.
-    if (made) {
-      const given = await busyWith(made);
-      await mkdir(join(this.dir, "answers"), { recursive: true });
-      await writeOver(answer, JSON.stringify(given));
-      return given;
-    }
+    if (made) return this.keep(answer, made);
     const need = {
       id,
       kind,
@@ -101,6 +91,28 @@ export class Mailbox {
       answer,
       within === null ? null : { at: Date.now() + within, budget },
     );
+  }
+
+  private nextId(kind: NeedKind, label: string): string {
+    const base = `${kind}-${slug(label)}`;
+    const n = (this.seen.get(base) ?? 0) + 1;
+    this.seen.set(base, n);
+    return n === 1 ? base : `${base}-${n}`;
+  }
+
+  /** A job's time runs over all its attempts, as Desktop's does: each need is given what is left of it. */
+  private async timeLeft(budget?: { job: string; ms: number }): Promise<number | null> {
+    if (!budget) return null;
+    const within = budget.ms - (Date.now() - (await this.since(budget.job)));
+    if (within <= 0) throw lateFor(budget);
+    return within;
+  }
+
+  private async keep(answer: string, made: () => Promise<JsonObject>): Promise<JsonObject> {
+    const given = await busyWith(made);
+    await mkdir(join(this.dir, "answers"), { recursive: true });
+    await writeOver(answer, JSON.stringify(given));
+    return given;
   }
 
   private async answerWhenWritten(
