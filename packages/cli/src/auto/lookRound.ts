@@ -95,14 +95,14 @@ function lookAnswerOf(given: Json): Edit[] | typeof OK {
     try {
       parsed = jsonIn(given);
     } catch {
-      throw new Refused(wrong);
+      throw new Refused(wrong, "bad_answer");
     }
-    if (typeof parsed === "string") throw new Refused(wrong);
+    if (typeof parsed === "string") throw new Refused(wrong, "bad_answer");
     return lookAnswerOf(parsed);
   }
   if (isObject(given) && (given.ok === true || given.fault === null)) return OK;
   const edits = editsOf(given);
-  if (edits === SKIP) throw new Refused(wrong);
+  if (edits === SKIP) throw new Refused(wrong, "bad_answer");
   return edits.length ? edits : OK;
 }
 

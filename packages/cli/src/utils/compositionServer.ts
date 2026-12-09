@@ -17,6 +17,7 @@ import {
   PREVIEW_ALLOWED_HOSTS_ENV,
   previewAllowedHostsFromEnv,
   documentFromAnotherSite,
+  fileLoadFromAnotherSite,
   proxyWorkFromAnotherSite,
   wildcardBindHostAllowed,
 } from "@hyperframes/studio-server/request-identity";
@@ -228,18 +229,23 @@ async function markDocumentForAnotherSite(c: Context): Promise<void> {
   c.res = new Response(marked, { status: 200, headers });
 }
 
-/** Files under `path` that another site loads come back sandboxed, and documents marked so their runtime offers that site no editing port. */
+/** Files under `path` that another site loads as a page come back sandboxed and marked so their runtime offers it no editing port; as a script, style, image or media they are refused. */
 export function sandboxForAnotherSite(app: Hono, path: string): void {
   app.use(path, refuseServiceWorkerScripts);
   app.use(path, async function sandboxAnotherSiteLoad(c, next) {
-    const anotherSite = documentFromAnotherSite({
+    const site = {
       fetchSite: c.req.header("sec-fetch-site"),
       host: c.req.header("host") ?? new URL(c.req.url).host,
       referer: c.req.header("referer"),
-    });
+    };
+    if (fileLoadFromAnotherSite({ ...site, fetchDest: c.req.header("sec-fetch-dest") })) {
+      c.header("Vary", "Sec-Fetch-Site, Sec-Fetch-Dest, Referer", { append: true });
+      return c.text("Forbidden: project file requested by another site", 403);
+    }
+    const anotherSite = documentFromAnotherSite(site);
     if (anotherSite) c.req.raw = withoutValidators(c.req.raw);
     await next();
-    c.header("Vary", "Sec-Fetch-Site, Referer", { append: true });
+    c.header("Vary", "Sec-Fetch-Site, Sec-Fetch-Dest, Referer", { append: true });
     if (!anotherSite) return;
     c.header("Content-Security-Policy", "sandbox allow-scripts");
     await markDocumentForAnotherSite(c);

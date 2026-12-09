@@ -32,30 +32,53 @@ export const ADDRESS_ATTRS = new Set([
   "icon",
 ]);
 export const LIST_ATTRS = new Set(["srcset", "imagesrcset", "ping", "archive"]);
+export const SETS_MARKUP_OR_ADDRESS = [
+  "innerHTML",
+  "outerHTML",
+  "insertAdjacentHTML",
+  "setHTMLUnsafe",
+  "createContextualFragment",
+  "srcdoc",
+  "cssText",
+  "src",
+  "href",
+  "srcset",
+  "xlink:href",
+  "action",
+  "formaction",
+];
 const DESCRIPTOR = /^\d*\.?\d+[wxh]$/i;
 
 export interface Reach {
   loaders: Map<string, number>;
   exact: Set<string>;
+  reread: Set<string>;
   offsite: Set<string>;
+  built: Set<string>;
   names: Map<string, number>;
   members: Map<string, number>;
   globals: Map<string, number>;
   keys: Map<string, number>;
   attrs: Map<string, number>;
   forms: Map<string, number>;
+  markup: string[];
+  builtMarkup: string[];
 }
 
 export const emptyReach = (): Reach => ({
   loaders: new Map(),
   exact: new Set(),
+  reread: new Set(),
   offsite: new Set(),
+  built: new Set(),
   names: new Map(),
   members: new Map(),
   globals: new Map(),
   keys: new Map(),
   attrs: new Map(),
   forms: new Map(),
+  markup: [],
+  builtMarkup: [],
 });
 
 export const bump = (counts: Map<string, number>, key: string) =>

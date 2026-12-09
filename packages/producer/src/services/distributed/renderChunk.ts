@@ -73,7 +73,7 @@ import { defaultLogger, type ProducerLogger, withLogFields } from "../../logger.
 import { settleSetupRejectedCode } from "../safeRenderErrorCode.js";
 import {
   applyRenderWarningPolicy,
-  collectVideoMetadataHints,
+  heldVideoCaptureOptions,
   frameStallRule,
 } from "../renderOrchestrator.js";
 import {
@@ -863,19 +863,9 @@ export async function renderChunk(
 
     const chunkFrameNumbers = Array.from({ length: framesInChunk }, (_, i) => range.startFrame + i);
     const chunkFps = { num: plan.dimensions.fpsNum, den: plan.dimensions.fpsDen };
-    const deferredVideos = planVideos?.extracted.filter((video) => video.deferredRange) ?? [];
     const shownFrames = planVideos
       ? shownPlanFrameIndexes(planVideos, chunkFrameNumbers, chunkFps)
       : new Map<string, Set<number>>();
-    // The browser cannot load a source read by URL; size its <video> from the plan instead.
-    const remoteVideoIds = new Set(
-      planVideos?.extracted
-        .filter(
-          (video) =>
-            video.deferredRange && Object.hasOwn(remoteSources, video.deferredRange.sourcePath),
-        )
-        .map((video) => video.videoId),
-    );
 
     // ── File server with the seeded-random shim ──
     // `Math.random` / `crypto.getRandomValues` are seeded from virtual
@@ -896,15 +886,8 @@ export async function renderChunk(
       encoder,
       videoCount: planVideos?.videos.length ?? 0,
       html: readFileSync(join(compiledDir, "index.html"), "utf-8"),
-      // The plan ships a deferred source only to chunks that show it; don't wait on the rest.
-      skipReadinessVideoIds: deferredVideos
-        .filter(
-          (video) => !shownFrames.get(video.videoId)?.size || remoteVideoIds.has(video.videoId),
-        )
-        .map((video) => video.videoId),
-      videoMetadataHints: collectVideoMetadataHints(
-        deferredVideos.filter((video) => remoteVideoIds.has(video.videoId)),
-      ),
+      // Distributed renders are SDR only, so no video is kept for Chrome to paint natively.
+      ...heldVideoCaptureOptions(new Set(), planVideos?.extracted ?? []),
     });
     captureOptions.onStaticDedupActivity = () => noteCaptureActivity(job);
 
@@ -1163,6 +1146,7 @@ export async function renderChunk(
         engineConfig: {
           ffmpegEncodeTimeout: cfg.ffmpegEncodeTimeout,
           vp9CpuUsed: resolveLockedVp9CpuUsed(encoder) ?? cfg.vp9CpuUsed,
+          vp9Deadline: cfg.vp9Deadline,
         },
         // Distributed chunks emit a single ffmpeg call per chunk; the
         // in-process per-chunk-within-chunk path would re-split our
@@ -1233,7 +1217,8 @@ export async function renderChunk(
       const precaptureOrNone = (): Promise<string | undefined> =>
         precaptureFrames().catch((error: unknown) => {
           const { kind } = classifyCaptureFailure(error);
-          if (kind === "cancelled" || kind === "memory_exhaustion") throw error;
+          if (kind === "cancelled" || kind === "memory_exhaustion" || kind === "authoring")
+            throw error;
           log.warn("[renderChunk] fast capture pass failed; capturing every frame layered", {
             chunkIndex,
             error: error instanceof Error ? error.message : String(error),
@@ -1261,6 +1246,7 @@ export async function renderChunk(
         });
         blendWarnings.push(...layered.warnings);
         if (layered.hdrPerf) layeredPerf = finalizeHdrPerf(layered.hdrPerf);
+        launchCaptureMode = "screenshot";
         return "screenshot";
       };
       captureMode = await runCaptureWithScreenshotFallback({
@@ -1355,7 +1341,6 @@ export async function renderChunk(
           return effective;
         },
         resetForScreenshotRetry: async () => {
-          launchCaptureMode = undefined;
           await overlap.current?.abort();
           overlap.current = null;
           // A mode switch is a whole-chunk retry. Do not allow successfully

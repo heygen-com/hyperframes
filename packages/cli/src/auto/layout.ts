@@ -2,7 +2,7 @@
 // project's index.html over the clip (nothing is rendered), the captions as one layer over all of it.
 import { readFileSync } from "node:fs";
 import { readdir, readFile, rm } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { brandFaces, brandFilesIn, withBrandFaces } from "./brand.js";
 import {
   copyOver,
@@ -38,6 +38,7 @@ import { captionLayers, captionPicks, type Preset } from "./preset.js";
 import { findLast } from "./json.js";
 import { CAPTIONS_SHOWN } from "./captionsShown.js";
 import { editedPage } from "./editFit.js";
+import { fontIn, fontUrls } from "./fontFile.js";
 import { PAGE_LEFT } from "./pageText.js";
 import { saidOff, saidShown, wordsOnScreen } from "./saidShown.js";
 import { type Effect, OWN_STILLS } from "./library.js";
@@ -249,7 +250,7 @@ async function styleFacesIn(at: string, work: Work): Promise<string> {
   const { css, files } = styleFaces(style, await work.styles(), brand);
   const from = join(work.state.library, "styles", "captions", "fonts");
   for (const file of files)
-    await copyOver(join(from, file), join(folderIn(at, join(at, STYLE_FONTS)), file));
+    await copyOver(fontIn(from, file), join(folderIn(at, join(at, STYLE_FONTS)), file));
   return css;
 }
 
@@ -361,16 +362,13 @@ async function laidPlanned(
   );
   if (!groups.length) return { rows: [], count: 0 };
   const from = join(work.state.library, "styles", "captions");
-  const fonts = new Map(
-    await Promise.all(
-      style.faces.map(
-        async ([, , , name]) =>
-          [
-            name,
-            `data:font/woff2;base64,${(await readFile(resolve(from, "fonts", name))).toString("base64")}`,
-          ] as const,
-      ),
-    ),
+  const brandFiles = new Set(work.brand?.fonts.map((face) => face.file));
+  const fonts = await fontUrls(
+    style.faces.map(([, , , name]) => name),
+    (name) =>
+      brandFiles.has(name)
+        ? fontIn(dirname(name), basename(name))
+        : fontIn(join(from, "fonts"), name),
   );
   const template = facesIn(await readFile(join(from, "index.html"), "utf8"), style);
   const src = "compositions/auto-captions.html";
@@ -436,17 +434,7 @@ async function laidCaptions(
     const names = [
       ...new Set([...page.matchAll(/url\("fonts\/([^"]+)"\)/g)].map((m) => m[1] ?? "")),
     ];
-    const fonts = new Map(
-      await Promise.all(
-        names.map(
-          async (name) =>
-            [
-              name,
-              `data:font/woff2;base64,${(await readFile(join(template, "fonts", name))).toString("base64")}`,
-            ] as const,
-        ),
-      ),
-    );
+    const fonts = await fontUrls(names, (name) => fontIn(join(template, "fonts"), name));
     const src = `compositions/auto-${id}.html`;
     await writeProjectFile(
       work.state.project,

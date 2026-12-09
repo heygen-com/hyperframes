@@ -74,6 +74,25 @@ describe("a deck document another site loads", () => {
   });
 });
 
+describe("a deck file another site loads as a sub-resource", () => {
+  // fails without the fix: the file was served to another site's script, style, image and media loads
+  it("is refused to a cross-site load and still served to the presenter page", async () => {
+    const app = await presentApp();
+    writeFileSync(join(dir ?? "", "deck.js"), "window.notes = 1;");
+    for (const dest of ["script", "style", "image", "video"]) {
+      const foreign = await app.request("/composition/deck.js", {
+        headers: { "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Dest": dest },
+      });
+      expect(foreign.status, dest).toBe(403);
+      expect(await foreign.text()).not.toContain("window.notes");
+      const own = await app.request("/composition/deck.js", {
+        headers: { "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": dest },
+      });
+      expect(await own.text()).toBe("window.notes = 1;");
+    }
+  });
+});
+
 describe("pages the present server answers", () => {
   it.each(["/", "/composition/index.html"])(
     "may be framed only by its own pages: %s",

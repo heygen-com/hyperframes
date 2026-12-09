@@ -73,6 +73,10 @@ import {
   completeDeferredDrawElementInit,
   initializeSession,
   prepareCaptureSessionForReuse,
+  PageScriptBusyError,
+  sessionFailure,
+  createStallClock,
+  isPageScriptBusyError,
 } from "@hyperframes/engine";
 import type { FileServerHandle } from "../../fileServer.js";
 import type { ProducerLogger } from "../../../logger.js";
@@ -84,7 +88,6 @@ import {
   pushWorkerPageErrors,
   withWorkerPageErrors,
 } from "../perfSummary.js";
-import { createStallClock } from "../stallClock.js";
 import type { OpenStallAttempt } from "../observability.js";
 import { spawnCaptureEncoder } from "./captureEncoder.js";
 import { ensureFrameWritten } from "./captureHdrFrameShared.js";
@@ -128,6 +131,7 @@ function poolFailure(error: unknown, probeSession: CaptureSession | null) {
 
 class ParallelCaptureStallError extends Error {
   readonly variant: "drain" | "pool";
+  readonly stallMs: number;
 
   constructor(args: {
     variant: "drain" | "pool";
@@ -148,6 +152,7 @@ class ParallelCaptureStallError extends Error {
     );
     this.name = "ParallelCaptureStallError";
     this.variant = args.variant;
+    this.stallMs = args.stallTimeoutMs;
   }
 }
 
@@ -245,24 +250,6 @@ class SequentialCaptureStallError extends Error {
   }
 }
 
-// A page whose own script never returns stalls every session the same way, so it is not retried.
-class PageScriptBusyError extends Error {
-  constructor(
-    session: StalledSession,
-    stallTimeoutMs: number,
-    frameIndex: number,
-    totalFrames: number,
-  ) {
-    const step = session.captureStep ? ` while ${session.captureStep}` : "";
-    super(
-      `[Render] The composition's script kept the page busy for ${stallTimeoutMs}ms ` +
-        `(stuck at frame ${frameIndex}/${totalFrames}${step}). A script on the page never returns, ` +
-        "so the frame cannot be drawn: look for a loop that does not end in a timeline callback or update handler.",
-    );
-    this.name = "PageScriptBusyError";
-  }
-}
-
 export function raceAgainstStall<T>(
   promise: Promise<T>,
   deadlineMs: number,
@@ -308,7 +295,12 @@ export function raceAgainstStall<T>(
           ? abortError()
           : answered
             ? new SequentialCaptureStallError(session, stallTimeoutMs, frameIndex, totalFrames)
-            : new PageScriptBusyError(session, stallTimeoutMs, frameIndex, totalFrames),
+            : new PageScriptBusyError(stallTimeoutMs, {
+                frameIndex,
+                totalFrames,
+                step: session.captureStep,
+                setting: "HF_DE_STALL_MS",
+              }),
       );
     };
     signal?.addEventListener("abort", onAbort, { once: true });
@@ -1037,7 +1029,7 @@ export async function runCaptureStreamingStage(
             phaseSummary: phaseSummary(),
           });
           parallelReorder.abort(stallErr);
-          stallController.abort();
+          stallController.abort(stallErr);
         };
         const pollMs = Math.min(budget(), DE_STALL_POLL_MS);
         const stallTimer = setInterval(() => {
@@ -1110,6 +1102,9 @@ export async function runCaptureStreamingStage(
           );
         } catch (err) {
           input.observedModes?.addPool(err);
+          // A stall check that found a worker's page not answering stops on the page's verdict, not a resume.
+          if (stalled && abortSignal?.aborted !== true && isPageScriptBusyError(err))
+            throw poolFailure(err, probeSession);
           // A wedged worker loses nothing already written: fresh workers continue from the first
           // unwritten frame. A stall before any new frame landed falls through.
           if (
@@ -1156,8 +1151,7 @@ export async function runCaptureStreamingStage(
           // orchestrator's verify-retry handler recognizes it — the worker pool
           // flattens worker errors into a plain message string.
           if (parallelDrainError) throw poolFailure(parallelDrainError, probeSession);
-          // A watchdog trip rejects the pool with a generic string; replace it with the typed stall
-          // error.
+          // A watchdog trip rejects the pool with a generic string; replace it with the typed stall error.
           if (stalled && abortSignal?.aborted !== true) {
             throw new ParallelCaptureStallError({
               variant: "pool",
@@ -1350,7 +1344,8 @@ export async function runCaptureStreamingStage(
           // This must mirror disk capture: catch wraps the original failure with
           // browser diagnostics, finally only handles cleanup.
           // fallow-ignore-next-line code-duplication
-        } catch (error) {
+        } catch (caught) {
+          const error = sessionFailure(session, caught);
           lastBrowserConsole = session.browserConsoleBuffer;
           if (!resumesAfterStall(error, abortSignal, resume, resumes)) {
             throw wrapCaptureStageError(error, lastBrowserConsole);
