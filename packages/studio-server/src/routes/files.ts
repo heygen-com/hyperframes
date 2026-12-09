@@ -20,7 +20,7 @@ import {
   realpathSync,
   type Dirent,
 } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { open, readFile, type FileHandle } from "node:fs/promises";
 import { resolve, dirname, join } from "node:path";
 import type { StudioApiAdapter } from "../types.js";
 import { isAudioFile } from "../helpers/mime.js";
@@ -2582,9 +2582,9 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     // Opened once and checked/read through the same descriptor, not the path,
     // so a directory-for-file swap (or anything else) between the check below
     // and the read can't land a stale answer — both act on the identical inode.
-    let fd: number;
+    let file: FileHandle;
     try {
-      fd = await retryWindowsHold(() => openSync(res.absPath, "r"));
+      file = await retryWindowsHold(() => open(res.absPath, "r"));
     } catch (error) {
       const held = heldFileAnswer(c, error);
       if (held) return held;
@@ -2608,7 +2608,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
       // Hono answers as a plain-text 500. The caller already handles a 404
       // with `why`; this reports the same shape instead of an opaque server
       // error for something that is not one.
-      const stat = fstatSync(fd);
+      const stat = await file.stat();
       if (!stat.isFile()) {
         return c.json({ error: "not found", why: "not_a_file" }, 404);
       }
@@ -2616,7 +2616,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
         return c.json({ error: "too large to read as text", why: "too_large" }, 413);
       }
 
-      const content = readFileSync(fd);
+      const content = await file.readFile();
       const version = fileContentVersion(content);
       c.header("ETag", version);
       if (content.subarray(0, GIT_BINARY_SNIFF_BYTES).includes(0)) {
@@ -2633,7 +2633,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
         missing: false,
       });
     } finally {
-      closeSync(fd);
+      await file.close();
     }
   });
 
