@@ -23,7 +23,6 @@ export function resolveNearestHfElement(
 
 /** The first pixel's alpha reaches `threshold` (1 by default, so a=0 is a miss). */
 export function alphaIsOpaque(imageData: ImageData, threshold = 1): boolean {
-  // ImageData.data is [R, G, B, A, R, G, B, A, ...]
   const alpha = imageData.data[3] ?? 0;
   return alpha >= threshold;
 }
@@ -37,7 +36,6 @@ export function mapPointToImagePixel(
   objectPosition: string,
   point: { x: number; y: number },
 ): { px: number; py: number } | null {
-  // Local coords within the CSS box
   const lx = point.x - rect.left;
   const ly = point.y - rect.top;
 
@@ -45,8 +43,6 @@ export function mapPointToImagePixel(
 
   const fit = objectFit || "fill";
 
-  // For fill (or unrecognized values): the natural image is stretched to the
-  // box; direct linear mapping.
   if (fit !== "cover" && fit !== "contain" && fit !== "none") {
     if (rect.width === 0 || rect.height === 0) return null;
     const px = Math.floor((lx / rect.width) * natural.width);
@@ -54,7 +50,6 @@ export function mapPointToImagePixel(
     return { px: clamp(px, 0, natural.width - 1), py: clamp(py, 0, natural.height - 1) };
   }
 
-  // For none: image is drawn at its natural size; no scaling.
   if (fit === "none") {
     const pos = parseObjectPosition(objectPosition, rect, natural);
     const ox = pos.x;
@@ -65,8 +60,6 @@ export function mapPointToImagePixel(
     return { px, py };
   }
 
-  // cover: scale uniformly so the image covers the box; may clip edges.
-  // contain: scale uniformly so the image fits within the box; may letterbox.
   if (natural.width === 0 || natural.height === 0) return null;
   const scaleX = rect.width / natural.width;
   const scaleY = rect.height / natural.height;
@@ -80,11 +73,9 @@ export function mapPointToImagePixel(
     height: renderedH,
   });
 
-  // Offset of the rendered image's top-left within the CSS box
   const imgLeft = pos.x;
   const imgTop = pos.y;
 
-  // Local coords relative to the rendered image's top-left
   const rx = lx - imgLeft;
   const ry = ly - imgTop;
 
@@ -106,8 +97,6 @@ function parseObjectPosition(
   const raw = (objectPosition || "50% 50%").trim();
   const parts = raw.split(/\s+/);
 
-  // Resolve a single token into a pixel offset along the given axis.
-  // `available` is the "slack" (box dimension - content dimension).
   // fallow-ignore-next-line complexity
   function resolveToken(token: string, available: number): number {
     if (token === "left" || token === "top") return 0;
@@ -121,7 +110,6 @@ function parseObjectPosition(
       const px = parseFloat(token);
       return isNaN(px) ? available / 2 : px;
     }
-    // Bare number — treat as px
     const n = parseFloat(token);
     return isNaN(n) ? available / 2 : n;
   }
@@ -134,15 +122,13 @@ function parseObjectPosition(
 
   if (parts.length === 1) {
     const tokenX = parts[0] ?? "50%";
-    // Single value: if it's a vertical keyword the x defaults to center
     if (isVert(tokenX)) {
       return { x: availX / 2, y: resolveToken(tokenX, availY) };
     }
     return { x: resolveToken(tokenX, availX), y: availY / 2 };
   }
 
-  // Keyword pairs may be given vertical-first ("bottom left"); normalize so the
-  // first token addresses the x-axis and the second the y-axis.
+  // Keyword pairs may come vertical-first ("bottom left"): make the first token the x-axis one.
   let xToken = parts[0] ?? "50%";
   let yToken = parts[1] ?? "50%";
   if (isVert(xToken) || isHoriz(yToken)) {
@@ -191,9 +177,7 @@ const _warnedTaintSrcs = new Set<string>();
 function warnTaintOnce(src: string): void {
   if (_warnedTaintSrcs.has(src)) return;
   _warnedTaintSrcs.add(src);
-  // Visibility for the silent-failure path: a cross-origin / uncorsed image
-  // taints the canvas, so alpha hit-test is unavailable and we fall back to
-  // opaque. Without this, the fall-back is invisible ("hit-test feels wrong").
+  // A tainted canvas leaves the image read as opaque; say so once, or the hit-test just feels wrong.
   console.warn(
     `[hyperframes] image-alpha hit-test unavailable for cross-origin/tainted image; treating as opaque: ${src}`,
   );
@@ -227,24 +211,17 @@ export function imageAlphaOpaqueAt(
    *  rendered image). Lets callers tell a measured answer from a fail-safe assumption. */
   probe?: { sampled: boolean },
 ): boolean {
-  // Not loaded yet — treat as opaque (safe fallback)
   if (img.naturalWidth === 0 || img.naturalHeight === 0) return true;
 
   const src = img.currentSrc || img.src;
   if (!src) return true;
 
-  // CSS rotation/skew on the image or an ancestor breaks the axis-aligned
-  // rect→natural-pixel mapping below (getBoundingClientRect returns the AABB),
-  // so we'd sample the wrong pixel. Fail safe to opaque rather than guess.
-  // Full transform-inverse mapping is phase 2.
+  // A rotation or skew breaks the axis-aligned mapping below: opaque rather than the wrong pixel.
   if (hasRotationOrSkew(img, win)) return true;
 
-  // Pathological-size guard: don't allocate a huge canvas for one hit-test.
   if (img.naturalWidth * img.naturalHeight > _MAX_ALPHA_TEST_PIXELS) return true;
 
-  // object-fit/object-position lay the image out within the CONTENT box, not
-  // the border box that getBoundingClientRect() returns. Inset by border +
-  // padding so the mapping is correct for an <img> that has a border or padding.
+  // object-fit lays the image out in the content box; getBoundingClientRect gives the border box.
   const rect = img.getBoundingClientRect();
   const style = win.getComputedStyle(img);
   const borderL = parseFloat(style.borderLeftWidth) || 0;
@@ -271,26 +248,20 @@ export function imageAlphaOpaqueAt(
     { x: clientX, y: clientY },
   );
 
-  // Point is outside the rendered image area — not this image's pixel.
-  // Continue the z-stack (return false = miss on this element). Geometric certainty,
-  // so it counts as sampled.
+  // The point misses the drawn image: certain, so it counts as sampled.
   if (mapped === null) {
     if (probe) probe.sampled = true;
     return false;
   }
 
-  // Retrieve or build the offscreen canvas. Key on src + natural dimensions: a
-  // srcset/responsive layout can serve the same URL at a different natural size,
-  // and keying on src alone would reuse a canvas drawn at the prior dimensions.
+  // Keyed by size too: a srcset can serve one URL at another natural size.
   const cacheKey = `${src}@${img.naturalWidth}x${img.naturalHeight}`;
   let canvas: OffscreenCanvas | null | undefined = _imgCanvasCache.get(cacheKey);
   if (canvas === undefined) {
-    // First time: draw to an offscreen canvas and cache.
     try {
       const oc = new OffscreenCanvas(img.naturalWidth, img.naturalHeight);
       const ctx = oc.getContext("2d");
       if (!ctx) {
-        // OffscreenCanvas 2D unavailable — treat as opaque.
         cacheCanvas(cacheKey, null);
         return true;
       }
@@ -298,36 +269,28 @@ export function imageAlphaOpaqueAt(
       cacheCanvas(cacheKey, oc);
       canvas = oc;
     } catch {
-      // SecurityError from tainted canvas — record null and fall back opaque.
       warnTaintOnce(src);
       cacheCanvas(cacheKey, null);
       return true;
     }
   }
 
-  // null means we already know this src is tainted — treat as opaque.
   if (canvas === null) return true;
 
   try {
     const ctx = canvas.getContext("2d");
     if (!ctx) return true;
-    // The mapped-pixel read also surfaces lazy canvas taint (SecurityError),
-    // so no separate taint probe is needed.
     const data = ctx.getImageData(mapped.px, mapped.py, 1, 1);
     if (probe) probe.sampled = true;
     return alphaIsOpaque(data);
   } catch {
-    // Taint discovered on getImageData — update cache and fall back opaque.
     warnTaintOnce(src);
     cacheCanvas(cacheKey, null);
     return true;
   }
 }
 
-/**
- * The hit-test z-stack at (x, y): the full elementsFromPoint stack, or a
- * single-element fallback for hosts that lack elementsFromPoint.
- */
+/** The elementsFromPoint stack at (x, y), or the single top element where a host lacks it. */
 function hitStack(doc: Document, x: number, y: number): Element[] {
   if (typeof doc.elementsFromPoint === "function") return doc.elementsFromPoint(x, y);
   const top = doc.elementFromPoint(x, y);
@@ -347,7 +310,6 @@ export function hitTestAt(
     if (win.HTMLImageElement && candidate instanceof win.HTMLImageElement) {
       if (!imageAlphaOpaqueAt(candidate, x, y, win)) continue;
     }
-    // The candidate's ancestor chain is already known visible, so the resolver needs no second walk.
     const result = resolveNearestHfElement(candidate, () => true);
     if (result !== null) return result;
   }

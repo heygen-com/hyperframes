@@ -419,7 +419,6 @@ export interface EditingRequests {
     params: { x: number; y: number };
     result: { elements: EditingElementHit[] };
   };
-  /** The SDK's hit-test at a viewport point (`hitTest.ts`): the nearest visible `[data-hf-id]` element, or null. */
   "hit-test": { params: { x: number; y: number }; result: { hit: HitTestResult | null } };
   /** The pick at fractions `x`, `y` of the root's box, and the stack a press cycles, MAX_POINT_STACK. */
   "pointer-targets": {
