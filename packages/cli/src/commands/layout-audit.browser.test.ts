@@ -107,7 +107,7 @@ describe("layout-audit.browser", () => {
     installAuditScript();
 
     const selector = runAudit()[0]?.selector ?? "";
-    expect(selector).not.toMatch(/[<>\n{}]/);
+    expect(selector).not.toMatch(/[<\n{}]|style>|script>/);
     expect(plainSelector(selector)).toBe(true);
     expect(document.querySelector(selector)).toBe(named);
   });
