@@ -398,6 +398,12 @@
       "import": "./src/clipFacts.ts",
       "types": "./src/clipFacts.ts"
     },
+    "./timeline-lanes": {
+      "bun": "./src/timelineLanes.ts",
+      "node": "./dist/timelineLanes.js",
+      "import": "./src/timelineLanes.ts",
+      "types": "./src/timelineLanes.ts"
+    },
     "./audible-video": {
       "bun": "./src/audibleVideo.ts",
       "node": "./dist/audibleVideo.js",
@@ -1092,6 +1098,11 @@
         "import": "./dist/clipFacts.js",
         "types": "./dist/clipFacts.d.ts",
         "default": "./dist/clipFacts.js"
+      },
+      "./timeline-lanes": {
+        "import": "./dist/timelineLanes.js",
+        "types": "./dist/timelineLanes.d.ts",
+        "default": "./dist/timelineLanes.js"
       },
       "./audible-video": {
         "import": "./dist/audibleVideo.js",
