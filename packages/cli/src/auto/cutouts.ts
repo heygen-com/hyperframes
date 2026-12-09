@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { type Clip, cutPart, span, storedCut } from "./clip.js";
 import { folderIn, writeOver } from "./output.js";
 import { busyWith, failureIn, type Mailbox } from "./mailbox.js";
+import { childSaid, stderrTail } from "./childSaid.js";
 
 export const CUTOUT_WAIT_MS = 60_000;
 
@@ -174,11 +175,12 @@ export class Cutouts {
             this.sending.delete(p.id);
             this.queue.gone(p.id, !silent && !tooLong);
             const said =
-              String(errText || stdout || "")
-                .trim()
-                .split("\n")
-                .filter(Boolean)
-                .at(-1) ?? "the cut-out command failed";
+              childSaid(String(stdout ?? ""), String(errText ?? "")) ??
+              "the cut-out command failed";
+            if (err && errText)
+              process.stderr.write(
+                `hyperframes auto: cut-out ${p.id} failed; its stderr ends:\n${stderrTail(String(errText))}\n`,
+              );
             if (err)
               fail(
                 new Error(
