@@ -8,7 +8,7 @@ const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 const guidance = [
   {
-    path: "packages/core/src/runtime/adapters/animejs.ts",
+    path: "docs/concepts/frame-adapters.mdx",
     required: ["anime.animate", "anime.createTimeline"],
   },
 ];
