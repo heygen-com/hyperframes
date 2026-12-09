@@ -4,7 +4,11 @@ export default defineConfig({
   test: {
     include: ["src/**/*.test.ts"],
     environment: "jsdom",
-    setupFiles: ["./vitest.setup.ts", "./vitest.mediaHeader.ts"],
+    setupFiles: [
+      "../../scripts/vitest-file-tmp.mjs",
+      "./vitest.setup.ts",
+      "./vitest.mediaHeader.ts",
+    ],
     coverage: {
       provider: "v8",
       include: ["src/runtime/**/*.ts"],

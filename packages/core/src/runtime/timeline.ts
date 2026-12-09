@@ -7,7 +7,7 @@ import type {
 } from "./types";
 import { transitionLabelsForDocument } from "./transitionLabels";
 import { unproxiedSrc } from "./proxySrc";
-import { stableClipId } from "./clipTree";
+import { clipOwnIds, stableClipId } from "./clipTree";
 import { CLIP_NODES } from "./clipNodes";
 import { isMountedCompositionRoot } from "./flattenedRoot";
 import { findRootCompositionElement, parseCompositionDimension } from "./compositionDimension";
@@ -49,9 +49,16 @@ export function runtimeElementWindow(
   }
 
   const isMedia = tag === "video" || tag === "audio";
+  const inheritedHost =
+    (rawNode.hasAttribute("data-composition-id") ? rawNode.parentElement : rawNode)?.closest(
+      "[data-composition-id]",
+    ) ?? null;
+  const fallbackStart = inheritedHost
+    ? options.resolver.resolveStartForElement(inheritedHost, 0)
+    : 0;
   const start = isMedia
     ? options.resolver.resolveMediaStartForElement(rawNode)
-    : options.resolver.resolveStartForElement(rawNode, 0);
+    : options.resolver.resolveStartForElement(rawNode, fallbackStart);
   let duration = options.resolver.resolveDurationForElement(rawNode);
   const compId = rawNode.getAttribute("data-composition-id");
   if (compId) {
@@ -497,6 +504,7 @@ export function collectRuntimeTimelinePayload(params: {
               : "element";
     return {
       id: stableClipId(node) ?? nodeCompositionId ?? null,
+      ...clipOwnIds(node),
       label: buildTimelineClipLabel(node, kind, clips.length),
       start,
       duration,
@@ -626,6 +634,7 @@ export function collectRuntimeTimelinePayload(params: {
           maxEnd = Math.max(maxEnd, range.start + clampedDuration);
           clips.push({
             id: el.id,
+            ...clipOwnIds(el),
             label:
               el.getAttribute("data-timeline-label") ??
               el.getAttribute("data-label") ??
@@ -686,6 +695,7 @@ export function collectRuntimeTimelinePayload(params: {
       maxEnd = Math.max(maxEnd, clampedDuration);
       clips.push({
         id: el.id,
+        ...clipOwnIds(el),
         label:
           el.getAttribute("data-timeline-label") ??
           el.getAttribute("data-label") ??

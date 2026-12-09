@@ -17,6 +17,7 @@ import {
   listPackageSizeIssues,
   listPackedJavaScriptImportIssues,
   listPackedRemoteCssUrls,
+  listPackedTestFiles,
   packageExportSpecifier,
   renderBrowserConsumer,
   renderTypeConsumer,
@@ -209,6 +210,20 @@ describe("packed manifest verifier", () => {
     );
   });
 
+  // fails without the fix: ./server shipped without types, so a TypeScript consumer of it got TS2305
+  it("typechecks every export of the published producer, the server included", () => {
+    const pkg = JSON.parse(
+      readFileSync(new URL("../packages/producer/package.json", import.meta.url), "utf8"),
+    );
+    const contracts = listPackedExportContracts([
+      { packedPackage: { name: pkg.name, exports: pkg.publishConfig.exports } },
+    ]);
+    assert.deepEqual(
+      contracts.filter((contract) => !contract.typechecked).map((contract) => contract.specifier),
+      [],
+    );
+  });
+
   it("uses descriptor environments to separate Node and browser promises", () => {
     assert.deepEqual(
       listPackedExportContracts([
@@ -266,6 +281,23 @@ describe("packed manifest verifier", () => {
     );
   });
   // fails without the fix: a packed stylesheet could load fonts from a CDN that strict hosts refuse.
+  it("names every test file a tarball would ship", () => {
+    const files = new Set([
+      "dist/index.js",
+      "terraform/workflow.test.ts",
+      "src/a/Dock.test.tsx",
+      "src/__tests__/fixture.json",
+      "src/testing.ts",
+      "src/contest.ts",
+      "dist/latest.js",
+    ]);
+    assert.deepEqual(listPackedTestFiles(files), [
+      "src/__tests__/fixture.json",
+      "src/a/Dock.test.tsx",
+      "terraform/workflow.test.ts",
+    ]);
+  });
+
   it("reports packed CSS that loads a file from another server", () => {
     withPackedFiles(
       {

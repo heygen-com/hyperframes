@@ -9,13 +9,23 @@
 import { tmpdir } from "node:os";
 import { DISTRIBUTED_FPS, type DistributedFps } from "@hyperframes/core/distributed-fps";
 import { chromeMajorCeiling } from "./services/chromeHostCeiling.js";
+import {
+  DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS,
+  PING_EVERY_MS,
+} from "./services/pageResponsiveness.js";
 import { join } from "node:path";
 import {
   getSystemTotalMb,
   isLowMemorySystem,
   LOW_MEMORY_TOTAL_MB_THRESHOLD,
 } from "./services/systemMemory.js";
-import { DEFAULT_VP9_CPU_USED, normalizeVp9CpuUsed } from "./services/vp9Options.js";
+import {
+  DEFAULT_VP9_CPU_USED,
+  DEFAULT_VP9_DEADLINE,
+  isVp9DeadlineSetting,
+  normalizeVp9CpuUsed,
+  type Vp9DeadlineSetting,
+} from "./services/vp9Options.js";
 
 /**
  * Full engine configuration. All fields are wired through the config
@@ -119,6 +129,8 @@ export interface EngineConfig {
   forceScreenshotExplicitlyOptedOut?: boolean;
   /** How long a BeginFrame capture may take to draw its first frame before the render retries by screenshot. */
   beginFrameFirstFrameDeadlineMs?: number;
+  /** How long a capture page's main thread may go without answering before the page is closed; 0 turns it off. */
+  pageUnresponsiveTimeoutMs?: number;
   /**
    * Low-memory render profile. When `true`, the orchestrator collapses the
    * pipeline to its cheapest shape on memory-constrained hosts: it skips the
@@ -165,6 +177,14 @@ export interface EngineConfig {
    * larger quality/size tradeoff. FFmpeg accepts integer values from -8 to 8.
    */
   vp9CpuUsed: number;
+  /**
+   * libvpx-vp9 `-deadline`. `auto` (the default) derives it from the quality
+   * preset; `good` or `realtime` pins it for every WebM encode. libvpx clamps
+   * `vp9CpuUsed` to 5 under `good`, so faster settings need `realtime`.
+   *
+   * Env fallback: `PRODUCER_VP9_DEADLINE`.
+   */
+  vp9Deadline: Vp9DeadlineSetting;
   enableChunkedEncode: boolean;
   chunkSizeFrames: number;
   enableStreamingEncode: boolean;
@@ -286,8 +306,161 @@ export interface EngineConfig {
    */
   extractCacheMaxBytes: number;
 
+  /** Capture switches that were read where used; each can change pixels. Unset keeps the engine's default. */
+  captureOverrides?: CaptureOverrides;
+
   // ── Debug ────────────────────────────────────────────────────────────
   debug: boolean;
+}
+
+export interface CaptureOverrides {
+  forceDrawElement?: boolean;
+  /** drawElement asked for outright, which keeps it for compositions the default would route away. */
+  drawElementOptIn?: boolean;
+  cssEffects?: boolean;
+  intervalScreenshots?: boolean;
+  intervalFraction?: number;
+  boundaryScreenshots?: boolean;
+  rootProps?: boolean;
+  threeD?: boolean;
+  ancestorBackground?: boolean;
+  staticDedupSamples?: number;
+  staticDedupVerify?: boolean;
+  verifySamples?: number;
+  verifyMinDb?: number;
+  shortBandRoute?: boolean;
+  strictBoundarySeek?: boolean;
+  seekStep?: number;
+  seekOffsetFraction?: number;
+  deParallelRouter?: boolean;
+  captureParallelStream?: boolean;
+  deSingleMinFrames?: number;
+  segmentedCapture?: boolean;
+  segmentedMinSeconds?: number;
+  shortBandMinFrames?: number;
+  shortBandMaxElements?: number;
+}
+
+const CAPTURE_OVERRIDE_ENV: Record<keyof CaptureOverrides, string> = {
+  forceDrawElement: "HF_FORCE_DRAWELEMENT",
+  drawElementOptIn: "PRODUCER_EXPERIMENTAL_FAST_CAPTURE",
+  cssEffects: "HF_FAST_CAPTURE_CSSFX",
+  intervalScreenshots: "HF_FAST_CAPTURE_INTERVAL_SS",
+  intervalFraction: "HF_FAST_CAPTURE_INTERVAL_FRACTION",
+  boundaryScreenshots: "HF_FAST_CAPTURE_BOUNDARY_SS",
+  rootProps: "HF_FAST_CAPTURE_ROOT_PROPS",
+  threeD: "HF_FAST_CAPTURE_3D",
+  ancestorBackground: "HF_FAST_CAPTURE_ANCESTOR_BG",
+  staticDedupSamples: "HF_STATIC_DEDUP_SAMPLES",
+  staticDedupVerify: "HF_STATIC_DEDUP_VERIFY",
+  verifySamples: "HF_DE_VERIFY",
+  verifyMinDb: "HF_DE_VERIFY_MIN_DB",
+  shortBandRoute: "HF_DE_SHORT_BAND_ROUTE",
+  strictBoundarySeek: "PRODUCER_RUNTIME_RENDER_SEEK_MODE",
+  seekStep: "PRODUCER_RENDER_SEEK_STEP",
+  seekOffsetFraction: "PRODUCER_RUNTIME_RENDER_SEEK_OFFSET_FRACTION",
+  deParallelRouter: "HF_DE_PARALLEL_ROUTER",
+  captureParallelStream: "HF_CAPTURE_PARALLEL_STREAM",
+  deSingleMinFrames: "HF_DE_SINGLE_MIN_FRAMES",
+  segmentedCapture: "HF_SEGMENTED_CAPTURE",
+  segmentedMinSeconds: "HF_SEGMENTED_MIN_SECONDS",
+  shortBandMinFrames: "HF_DE_SHORT_MIN_FRAMES",
+  shortBandMaxElements: "HF_DE_SHORT_MAX_ELEMENTS",
+};
+
+/** The value that turns a switch on, where it isn't "true". */
+const CAPTURE_OVERRIDE_ON: Partial<Record<keyof CaptureOverrides, string>> = {
+  forceDrawElement: "1",
+  strictBoundarySeek: "strict-boundary",
+};
+
+const NUMERIC_CAPTURE_OVERRIDES = new Set<string>([
+  "intervalFraction",
+  "staticDedupSamples",
+  "verifySamples",
+  "verifyMinDb",
+  "seekStep",
+  "seekOffsetFraction",
+  "deSingleMinFrames",
+  "segmentedMinSeconds",
+  "shortBandMinFrames",
+  "shortBandMaxElements",
+]);
+
+const isOffSpelling = (raw: string): boolean => ["false", "0", "off", "no"].includes(raw);
+
+/** Capture-routing switches: any off spelling turns one off, and each reads other values as it always has. */
+const ROUTING_OVERRIDE_PARSE: Partial<
+  Record<keyof CaptureOverrides, (raw: string) => boolean | undefined>
+> = {
+  deParallelRouter: (raw) => !isOffSpelling(raw),
+  captureParallelStream: (raw) => !isOffSpelling(raw),
+  segmentedCapture: (raw) => (isOffSpelling(raw) ? false : raw === "true" ? true : undefined),
+};
+
+/** Defaults later code would otherwise reach for; resolution writes them so nothing rereads the environment. */
+export const CAPTURE_OVERRIDE_DEFAULTS = {
+  verifyMinDb: 32,
+  strictBoundarySeek: false,
+  seekStep: 1 / 120,
+  seekOffsetFraction: 0.5,
+} as const satisfies CaptureOverrides;
+
+/** One switch's value from its environment text, or undefined when the text doesn't set it. */
+function parseCaptureSwitch(
+  key: keyof CaptureOverrides,
+  raw: string,
+): number | boolean | undefined {
+  const routing = ROUTING_OVERRIDE_PARSE[key];
+  if (routing) return routing(raw.trim().toLowerCase());
+  if (NUMERIC_CAPTURE_OVERRIDES.has(key))
+    return Number.isFinite(Number(raw)) ? Number(raw) : undefined;
+  if (raw === (CAPTURE_OVERRIDE_ON[key] ?? "true")) return true;
+  return raw === "false" ? false : undefined;
+}
+
+function captureOverridesFromEnv(env: (key: string) => string | undefined): CaptureOverrides {
+  const entries = Object.entries(CAPTURE_OVERRIDE_ENV).flatMap(([key, name]) => {
+    const raw = env(name);
+    if (raw === undefined || raw.trim() === "") return [];
+    const value = parseCaptureSwitch(key as keyof CaptureOverrides, raw);
+    return value === undefined ? [] : [[key, value] as const];
+  });
+  return Object.fromEntries(entries);
+}
+
+/** The capture switches an environment sets, read the way resolveConfig reads them, defaults written in. */
+export function readCaptureOverrides(
+  env: Readonly<Record<string, string | undefined>>,
+): CaptureOverrides {
+  return captureOverridesFor(undefined, (key) => env[key]);
+}
+
+/** A caller's capture switches laid over the environment's, with every default the render depends on written in. */
+export function resolveCaptureOverrides(given?: CaptureOverrides): CaptureOverrides {
+  return captureOverridesFor({ captureOverrides: given }, (key) => process.env[key]);
+}
+
+/** Resolved or locked switches with the defaults written in; capture code uses this and never reads the environment. */
+export function withCaptureDefaults(given?: CaptureOverrides): CaptureOverrides {
+  return captureOverridesFor({ captureOverrides: given }, () => undefined);
+}
+
+function captureOverridesFor(
+  config: Pick<EngineConfig, "captureOverrides"> | undefined,
+  env: (key: string) => string | undefined,
+): CaptureOverrides {
+  const given = Object.entries(config?.captureOverrides ?? {}).filter(
+    ([, value]) => value !== undefined,
+  );
+  const chosen: CaptureOverrides = {
+    ...captureOverridesFromEnv(env),
+    ...Object.fromEntries(given),
+  };
+  const defaults = Object.entries(CAPTURE_OVERRIDE_DEFAULTS).filter(
+    ([key]) => chosen[key as keyof CaptureOverrides] === undefined,
+  );
+  return { ...chosen, ...Object.fromEntries(defaults) };
 }
 
 /** Default configuration — sensible for Hyperframes compositions. */
@@ -321,6 +494,7 @@ export const DEFAULT_CONFIG: EngineConfig = {
   enablePageSideCompositing: true,
 
   vp9CpuUsed: DEFAULT_VP9_CPU_USED,
+  vp9Deadline: DEFAULT_VP9_DEADLINE,
   enableChunkedEncode: false,
   chunkSizeFrames: 360,
   enableStreamingEncode: true,
@@ -355,15 +529,20 @@ const OPTIONAL_ENGINE_CONFIG_FIELDS = [
   "pageSideCompositingAutoDisabled",
   "forceScreenshotExplicitlyOptedOut",
   "beginFrameFirstFrameDeadlineMs",
+  "pageUnresponsiveTimeoutMs",
   "streamingEncodeAutoDisabledOnWin32Compound",
   "runtimeManifestPath",
   "extractCacheDir",
   "gpuChoiceFile",
   "hyperframesVersion",
+  "captureOverrides",
 ] as const;
 
 // Added after the snapshot format shipped: a snapshot written before one gets its default.
-const LATER_ENGINE_CONFIG_DEFAULTS = { windowsBeginFrame: false } as const;
+const LATER_ENGINE_CONFIG_DEFAULTS = {
+  windowsBeginFrame: false,
+  vp9Deadline: DEFAULT_VP9_DEADLINE,
+} as const;
 
 const BOOLEAN_ENGINE_CONFIG_FIELDS = [
   "disableGpu",
@@ -476,6 +655,20 @@ function validateEngineConfigScalars(config: Record<string, unknown>): void {
   if (config.beginFrameFirstFrameDeadlineMs !== undefined) {
     assertEngineConfigNumber(config, "beginFrameFirstFrameDeadlineMs", 1, true);
   }
+  assertPageUnresponsiveTimeout(config);
+}
+
+/** One rule for the config and its environment variable: a whole number of ms, 0 for off. */
+function assertPageUnresponsiveTimeout(config: Record<string, unknown>): void {
+  const value = config.pageUnresponsiveTimeoutMs;
+  if (value === undefined) return;
+  // Under one ping interval the watchdog could not tell a busy page from a slow answer.
+  const offOrPingable = value === 0 || (typeof value === "number" && value >= PING_EVERY_MS);
+  if (Number.isInteger(value) && offOrPingable) return;
+  throw new Error(
+    `Engine config pageUnresponsiveTimeoutMs must be 0 (off) or a whole number of ms >= ${PING_EVERY_MS} ` +
+      `(env PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS), got ${String(value)}`,
+  );
 }
 
 function validateEngineConfigParallelism(config: Record<string, unknown>): void {
@@ -501,6 +694,9 @@ function validateEngineConfigVp9(config: Record<string, unknown>): void {
     config.vp9CpuUsed > 8
   ) {
     throw new Error("Engine config vp9CpuUsed must be an integer in [-8, 8]");
+  }
+  if (!isVp9DeadlineSetting(config.vp9Deadline)) {
+    throw new Error('Engine config vp9Deadline must be "auto", "good" or "realtime"');
   }
 }
 
@@ -528,7 +724,23 @@ function validateEngineConfigHdr(config: Record<string, unknown>): void {
   }
 }
 
+function validateCaptureOverrides(value: unknown): void {
+  if (value === undefined) return;
+  if (!isPlainObject(value))
+    throw new Error("Engine config captureOverrides must be a plain object");
+  for (const [key, setting] of Object.entries(value)) {
+    if (!(key in CAPTURE_OVERRIDE_ENV)) {
+      throw new Error(`Engine config captureOverrides has an unknown setting ${key}`);
+    }
+    const valid = NUMERIC_CAPTURE_OVERRIDES.has(key)
+      ? Number.isFinite(setting)
+      : typeof setting === "boolean";
+    if (!valid) throw new Error(`Engine config captureOverrides.${key} has the wrong type`);
+  }
+}
+
 function validateOptionalEngineConfigFields(config: Record<string, unknown>): void {
+  validateCaptureOverrides(config.captureOverrides);
   for (const field of [
     "chromePath",
     "runtimeManifestPath",
@@ -877,6 +1089,11 @@ export function resolveConfig(overrides?: Partial<EngineConfig>): EngineConfig {
     const n = Number(raw);
     return Number.isFinite(n) ? n : fallback;
   };
+  // An unset variable takes the default; anything else must read as a number, which the config check then bounds.
+  const envStrictNum = (key: string, fallback: number): number => {
+    const raw = env(key);
+    return raw === undefined ? fallback : raw.trim() === "" ? Number.NaN : Number(raw);
+  };
   const envBool = (key: string, fallback: boolean): boolean => {
     const raw = env(key);
     if (raw === undefined) return fallback;
@@ -886,6 +1103,10 @@ export function resolveConfig(overrides?: Partial<EngineConfig>): EngineConfig {
     const raw = env("PRODUCER_VP9_CPU_USED");
     if (raw === undefined || raw === "") return DEFAULT_CONFIG.vp9CpuUsed;
     return normalizeVp9CpuUsed(Number(raw));
+  };
+  const envVp9Deadline = (): Vp9DeadlineSetting => {
+    const raw = env("PRODUCER_VP9_DEADLINE");
+    return isVp9DeadlineSetting(raw) ? raw : DEFAULT_CONFIG.vp9Deadline;
   };
   const envBrowserGpuMode = (): EngineConfig["browserGpuMode"] => {
     const raw = env("PRODUCER_BROWSER_GPU_MODE");
@@ -927,6 +1148,10 @@ export function resolveConfig(overrides?: Partial<EngineConfig>): EngineConfig {
       "PRODUCER_PUPPETEER_PROTOCOL_TIMEOUT_MS",
       DEFAULT_CONFIG.protocolTimeout,
     ),
+    pageUnresponsiveTimeoutMs: envStrictNum(
+      "PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS",
+      DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS,
+    ),
     expectedChromiumMajor: env("PRODUCER_EXPECTED_CHROMIUM_MAJOR")
       ? Number(env("PRODUCER_EXPECTED_CHROMIUM_MAJOR"))
       : undefined,
@@ -951,6 +1176,7 @@ export function resolveConfig(overrides?: Partial<EngineConfig>): EngineConfig {
     ),
 
     vp9CpuUsed: envVp9CpuUsed(),
+    vp9Deadline: envVp9Deadline(),
     enableChunkedEncode: envBool(
       "PRODUCER_ENABLE_CHUNKED_ENCODE",
       DEFAULT_CONFIG.enableChunkedEncode,
@@ -1025,6 +1251,7 @@ export function resolveConfig(overrides?: Partial<EngineConfig>): EngineConfig {
     ...DEFAULT_CONFIG,
     ...cleanEnv,
     ...overrides,
+    captureOverrides: captureOverridesFor(overrides, env),
   };
 
   // Default-on drawElement is clamped to hosts where it can actually engage
@@ -1165,6 +1392,7 @@ export function resolveConfig(overrides?: Partial<EngineConfig>): EngineConfig {
     // the programmatic API or HF_PAGE_SIDE_COMPOSITING=false.
     merged.pageSideCompositingAutoDisabled = true;
   }
+  assertPageUnresponsiveTimeout(merged as unknown as Record<string, unknown>);
 
   return {
     ...merged,

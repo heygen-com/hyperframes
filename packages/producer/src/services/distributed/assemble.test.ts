@@ -16,6 +16,8 @@
 
 import { spawnSync } from "node:child_process";
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
+import * as atomicFile from "@hyperframes/core/atomic-file";
+import * as engine from "@hyperframes/engine";
 import {
   existsSync,
   mkdirSync,
@@ -40,7 +42,14 @@ import {
 import * as audioPadTrim from "../render/audioPadTrim.js";
 import { padOrTrimAudioToVideoFrameCount } from "../render/audioPadTrim.js";
 import type { ChunkSliceJson } from "../render/stages/freezePlan.js";
-import { assemble, cfrEncodeArgs, cfrRateControlArgs } from "./assemble.js";
+import {
+  assemble,
+  assertChunksShareCaptureMode,
+  cfrEncodeArgs,
+  cfrRateControlArgs,
+} from "./assemble.js";
+import { assembleV2 } from "./planV2Execution.js";
+import { MixedCaptureModesError } from "../render/perfSummary.js";
 import type { DistributedFormat } from "./shared.js";
 import { FFMPEG, FFPROBE, NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
@@ -323,8 +332,323 @@ function diskKb(path: string): number {
   return Number(spawnSync("du", ["-sk", path]).stdout.toString().split("\t")[0]);
 }
 
+describe("assertChunksShareCaptureMode", () => {
+  it("passes one supported mode per chunk, all the same", () => {
+    expect(() => assertChunksShareCaptureMode(["drawelement", "drawelement"], 2)).not.toThrow();
+  });
+
+  it("checks nothing when no modes are given", () => {
+    expect(() => assertChunksShareCaptureMode(undefined, 2)).not.toThrow();
+  });
+
+  it("refuses chunks captured in different modes", () => {
+    expect(() => assertChunksShareCaptureMode(["beginframe", "screenshot"], 2)).toThrow(
+      MixedCaptureModesError,
+    );
+  });
+
+  it.each([
+    ["a chunk that reported no mode", ["beginframe", null], 2, /chunk 1 reported none/],
+    ["fewer modes than chunks", ["beginframe"], 2, /1 mode\(s\) for 2 chunks/],
+    ["more modes than chunks", ["beginframe", "beginframe"], 1, /2 mode\(s\) for 1 chunks/],
+    ["a mode no worker captures in", ["bogus", "bogus"], 2, /chunk 0 reported bogus/],
+  ] as const)("refuses %s once modes are given", (_label, modes, count, message) => {
+    expect(() => assertChunksShareCaptureMode(modes, count)).toThrow(message);
+    expect(() => assertChunksShareCaptureMode(modes, count)).toThrow(MixedCaptureModesError);
+  });
+
+  it("keeps the old check for workers that predate the mode, when the caller opts out", () => {
+    const modes = ["beginframe", null, undefined, "beginframe"];
+    expect(() => assertChunksShareCaptureMode(modes, 4, { allowUnreported: true })).not.toThrow();
+    expect(() =>
+      assertChunksShareCaptureMode(["beginframe", null, "screenshot"], 3, {
+        allowUnreported: true,
+      }),
+    ).toThrow(MixedCaptureModesError);
+  });
+
+  const drawElement = ["drawelement", "drawelement", "drawelement"];
+  const warnings = () => {
+    const lines: unknown[] = [];
+    return { lines, log: { warn: (...args: unknown[]) => lines.push(args) } };
+  };
+
+  it("refuses drawelement chunks whose browsers launched in different modes", () => {
+    expect(() =>
+      assertChunksShareCaptureMode(drawElement, 3, {
+        launchModes: ["beginframe", "screenshot", "beginframe"],
+      }),
+    ).toThrow(/launched their browsers in different modes: beginframe,screenshot/);
+  });
+
+  it("compares only the chunks that report a launch mode, and logs once that some did not", () => {
+    const { lines, log } = warnings();
+    expect(() =>
+      assertChunksShareCaptureMode(drawElement, 3, {
+        launchModes: ["beginframe", null, undefined],
+        log,
+      }),
+    ).not.toThrow();
+    expect(lines).toEqual([
+      [
+        "[assemble] chunks without a browser launch mode are not compared on it",
+        { unknown: 2, chunks: 3 },
+      ],
+    ]);
+  });
+
+  it("checks no launch modes when no capture modes are given", () => {
+    expect(() =>
+      assertChunksShareCaptureMode(undefined, 2, { launchModes: ["beginframe", "screenshot"] }),
+    ).not.toThrow();
+  });
+});
+
 describe("assemble()", () => {
   const TIMEOUT_MS = 30_000;
+
+  it("reports a cancel through the v2 entry point before it reads the plan", async () => {
+    const controller = new AbortController();
+    controller.abort(new Error("render cancelled"));
+    await expect(
+      assembleV2(join(runRoot, "no-plan-here"), ["a.mp4"], join(runRoot, "never.mp4"), {
+        abortSignal: controller.signal,
+      }),
+    ).rejects.toThrow("render cancelled");
+  });
+
+  it("refuses mixed chunk modes through the v2 entry point before it reads the plan", async () => {
+    await expect(
+      assembleV2(join(runRoot, "no-plan-here"), ["a.mp4", "b.mp4"], join(runRoot, "never.mp4"), {
+        chunkCaptureModes: ["beginframe", "screenshot"],
+      }),
+    ).rejects.toMatchObject({ name: "MixedCaptureModesError" });
+  });
+
+  it("refuses chunks launched in different modes through the v2 entry point before it reads the plan", async () => {
+    await expect(
+      assembleV2(join(runRoot, "no-plan-here"), ["a.mp4", "b.mp4"], join(runRoot, "never.mp4"), {
+        chunkCaptureModes: ["drawelement", "drawelement"],
+        chunkLaunchModes: ["beginframe", "screenshot"],
+      }),
+    ).rejects.toMatchObject({ name: "MixedCaptureModesError" });
+  });
+
+  it("reports a cancel that came first, not the chunks' mixed modes", async () => {
+    const controller = new AbortController();
+    controller.abort(new Error("render cancelled"));
+    await expect(
+      assemble(
+        join(runRoot, "no-plan-here"),
+        ["a.mp4", "b.mp4"],
+        null,
+        join(runRoot, "never.mp4"),
+        {
+          chunkCaptureModes: ["beginframe", "screenshot"],
+          abortSignal: controller.signal,
+        },
+      ),
+    ).rejects.toThrow("render cancelled");
+  });
+
+  it("refuses a mode list shorter than its chunks before it reads anything", async () => {
+    await expect(
+      assemble(
+        join(runRoot, "no-plan-here"),
+        ["a.mp4", "b.mp4"],
+        null,
+        join(runRoot, "never.mp4"),
+        {
+          chunkCaptureModes: ["beginframe"],
+        },
+      ),
+    ).rejects.toThrow(/1 mode\(s\) for 2 chunks/);
+  });
+
+  it("refuses chunks captured in different modes before it reads anything", async () => {
+    const missingPlanDir = join(runRoot, "no-plan-here");
+    await expect(
+      assemble(missingPlanDir, ["a.mp4", "b.mp4"], null, join(runRoot, "never.mp4"), {
+        chunkCaptureModes: ["beginframe", "screenshot"],
+      }),
+    ).rejects.toThrow(MixedCaptureModesError);
+  });
+
+  it.skipIf(NO_FFMPEG)(
+    "a join cancelled while its stitched mp4 is staged publishes nothing and reports the cancel",
+    async () => {
+      const chunks: ChunkSliceJson[] = [0, 1].map((index) => ({
+        index,
+        startFrame: index * 5,
+        endFrame: index * 5 + 5,
+      }));
+      const planDir = buildPlanDir("mp4", chunks, 10, true);
+      writeFileSync(
+        join(planDir, "meta", "encoder.json"),
+        JSON.stringify({ encoder: "libx264-software", chunksCarryAudio: true }),
+      );
+      const paths = chunks.map(({ index }) => join(planDir, `chunk-${index}.mp4`));
+      for (const path of paths) makeMp4Chunk(path, 5);
+      const outputDir = mkdtempSync(join(runRoot, "stitch-cancel-"));
+      writeFileSync(join(outputDir, "output.mp4"), "finished render");
+      const controller = new AbortController();
+      // The cancel lands the moment the stitch has made its staging folder.
+      const realStaging = atomicFile.createStagingDir;
+      const staging = spyOn(atomicFile, "createStagingDir").mockImplementation((...args) => {
+        const dir = realStaging(...args);
+        controller.abort(new Error("render cancelled"));
+        return dir;
+      });
+      try {
+        await expect(
+          assemble(planDir, paths, null, join(outputDir, "output.mp4"), {
+            abortSignal: controller.signal,
+          }),
+        ).rejects.toThrow("render cancelled");
+        expect(staging).toHaveBeenCalled();
+        expect(readdirSync(outputDir)).toEqual(["output.mp4"]);
+        expect(readFileSync(join(outputDir, "output.mp4"), "utf8")).toBe("finished render");
+      } finally {
+        staging.mockRestore();
+      }
+    },
+    TIMEOUT_MS,
+  );
+
+  it.skipIf(NO_FFMPEG)(
+    "a join cancelled as its last ffmpeg write ends publishes nothing and reports the cancel",
+    async () => {
+      const chunks: ChunkSliceJson[] = [0, 1].map((index) => ({
+        index,
+        startFrame: index * 5,
+        endFrame: index * 5 + 5,
+      }));
+      const planDir = buildPlanDir("webm", chunks, 10, false);
+      const paths = chunks.map(({ index }) => join(planDir, `chunk-${index}.webm`));
+      for (const path of paths) makeTaggedChunk(path, 5, "webm");
+      const outputDir = mkdtempSync(join(runRoot, "join-cancel-"));
+      const outputPath = join(outputDir, "output.webm");
+      writeFileSync(outputPath, "finished render");
+      const controller = new AbortController();
+      const realRun = engine.runFfmpeg;
+      const run = spyOn(engine, "runFfmpeg").mockImplementation(async (...args) => {
+        const result = await realRun(...args);
+        if (args[0].at(-1)?.includes(".assemble-work-"))
+          controller.abort(new Error("render cancelled"));
+        return result;
+      });
+      try {
+        await expect(
+          assemble(planDir, paths, null, outputPath, { abortSignal: controller.signal }),
+        ).rejects.toThrow("render cancelled");
+        expect(controller.signal.aborted).toBe(true);
+        expect(readdirSync(outputDir)).toEqual(["output.webm"]);
+        expect(readFileSync(outputPath, "utf8")).toBe("finished render");
+      } finally {
+        run.mockRestore();
+      }
+    },
+    TIMEOUT_MS,
+  );
+
+  it.skipIf(NO_FFMPEG)(
+    "an ffmpeg join stopped by a cancel reports the cancel, not a failed join",
+    async () => {
+      const chunks: ChunkSliceJson[] = [0, 1].map((index) => ({
+        index,
+        startFrame: index * 5,
+        endFrame: index * 5 + 5,
+      }));
+      const planDir = buildPlanDir("webm", chunks, 10, false);
+      const paths = chunks.map(({ index }) => join(planDir, `chunk-${index}.webm`));
+      for (const path of paths) makeTaggedChunk(path, 5, "webm");
+      const controller = new AbortController();
+      const realRun = engine.runFfmpeg;
+      const run = spyOn(engine, "runFfmpeg").mockImplementation(async (...args) => {
+        if (args[0].at(-1)?.includes(".assemble-work-"))
+          controller.abort(new Error("render cancelled"));
+        return realRun(...args);
+      });
+      try {
+        await expect(
+          assemble(planDir, paths, null, join(planDir, "output.webm"), {
+            abortSignal: controller.signal,
+          }),
+        ).rejects.toThrow("render cancelled");
+      } finally {
+        run.mockRestore();
+      }
+    },
+    TIMEOUT_MS,
+  );
+
+  it.skipIf(NO_FFMPEG)(
+    "a joined-file probe that fails as a cancel lands reports the cancel after every probe ends",
+    async () => {
+      const { planDir, chunkPaths, audioPath } = buildAudioFixture();
+      const controller = new AbortController();
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => (release = resolve));
+      let calls = 0;
+      let slowProbesEnded = false;
+      const probe = spyOn(audioPadTrim, "defaultProbeVideoFrameInfo").mockImplementation(
+        async () => {
+          if (calls++ === 0) {
+            setImmediate(release);
+            controller.abort(new Error("render cancelled"));
+            throw new Error("probe failed");
+          }
+          await released;
+          slowProbesEnded = true;
+          return { frameCount: 30, fpsNum: 30, fpsDen: 1 };
+        },
+      );
+      // Only the joined-file probe decides when the stage ends; the real stage also probes the audio.
+      const stage = spyOn(audioPadTrim, "padOrTrimAudioToVideoFrameCount").mockImplementation(
+        async (input) => {
+          await input.probeVideoFrameInfo!(input.videoPath);
+          throw new Error("unreachable: a probe failed");
+        },
+      );
+      try {
+        const outcome = await assemble(planDir, chunkPaths, audioPath, join(planDir, "out.mp4"), {
+          abortSignal: controller.signal,
+        }).then(
+          () => ({ message: "joined", slowProbesEnded }),
+          (error: Error) => ({ message: error.message, slowProbesEnded }),
+        );
+        expect(outcome).toEqual({ message: "render cancelled", slowProbesEnded: true });
+      } finally {
+        probe.mockRestore();
+        stage.mockRestore();
+      }
+    },
+    TIMEOUT_MS,
+  );
+
+  it.skipIf(NO_FFMPEG)(
+    "an audio mux stopped by a cancel reports the cancel, not a failed mux",
+    async () => {
+      const { planDir, chunkPaths, audioPath } = buildAudioFixture();
+      const controller = new AbortController();
+      const realMux = engine.muxVideoWithAudio;
+      const mux = spyOn(engine, "muxVideoWithAudio").mockImplementation(async (...args) => {
+        controller.abort(new Error("render cancelled"));
+        return realMux(...args);
+      });
+      try {
+        await expect(
+          assemble(planDir, chunkPaths, audioPath, join(planDir, "output.mp4"), {
+            abortSignal: controller.signal,
+          }),
+        ).rejects.toThrow("render cancelled");
+        expect(mux).toHaveBeenCalled();
+      } finally {
+        mux.mockRestore();
+      }
+    },
+    TIMEOUT_MS,
+  );
 
   it.skipIf(NO_FFMPEG)("rejects a WAV file in place of the planned M4A sidecar", async () => {
     const { planDir, chunkPaths, audioPath } = buildAudioFixture();
@@ -888,6 +1212,42 @@ describe("assemble()", () => {
     TIMEOUT_MS,
   );
 
+  it("a png-sequence join cancelled after it starts publishes nothing and keeps the earlier output", async () => {
+    const planDir = buildPlanDir(
+      "png-sequence",
+      [{ index: 0, startFrame: 0, endFrame: 2 }],
+      2,
+      false,
+    );
+    const chunkDir = join(planDir, "chunk-a");
+    mkdirSync(chunkDir);
+    for (const name of ["frame_000000.png", "frame_000001.png"])
+      writeFileSync(join(chunkDir, name), "png");
+    const outputDir = mkdtempSync(join(runRoot, "png-cancel-"));
+    const outputPath = join(outputDir, "merged");
+    mkdirSync(outputPath);
+    writeFileSync(join(outputPath, "frame_000001.png"), "finished render");
+    const controller = new AbortController();
+    // The cancel lands the moment the join has made its staging folder.
+    const realStaging = atomicFile.createStagingDir;
+    const staging = spyOn(atomicFile, "createStagingDir").mockImplementation((...args) => {
+      const dir = realStaging(...args);
+      controller.abort(new Error("render cancelled"));
+      return dir;
+    });
+    try {
+      await expect(
+        assemble(planDir, [chunkDir], null, outputPath, { abortSignal: controller.signal }),
+      ).rejects.toThrow("render cancelled");
+      expect(staging).toHaveBeenCalled();
+      expect(readdirSync(outputDir)).toEqual(["merged"]);
+      expect(readdirSync(outputPath)).toEqual(["frame_000001.png"]);
+      expect(readFileSync(join(outputPath, "frame_000001.png"), "utf8")).toBe("finished render");
+    } finally {
+      staging.mockRestore();
+    }
+  });
+
   it(
     "merges png-sequence chunk directories with continuous global numbering",
     () => {
@@ -1199,7 +1559,7 @@ describe("assemble()", () => {
     TIMEOUT_MS,
   );
 
-  it("rejects when chunkPaths.length does not match chunks.json length", async () => {
+  it("rejects, as a chunk results mismatch, chunk paths that don't cover every planned chunk", async () => {
     const chunks: ChunkSliceJson[] = [
       { index: 0, startFrame: 0, endFrame: 5 },
       { index: 1, startFrame: 5, endFrame: 10 },
@@ -1212,7 +1572,8 @@ describe("assemble()", () => {
       caught = err;
     }
     expect(caught).toBeDefined();
-    expect((caught as Error).message).toContain("does not match");
+    expect((caught as Error).message).toBe("assemble got 1 chunks for a plan of 2");
+    expect((caught as Error).name).toBe("CHUNK_RESULTS_MISMATCH");
   });
 
   it("rejects a planDir missing plan.json", async () => {

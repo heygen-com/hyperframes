@@ -470,7 +470,7 @@ jobs:
           mv dist/hyperframes-lambda-video-arm64.oci.tar dist/hyperframes-lambda-video-arm64.sha256 release-bundle/assets/
           mv dist/hyperframes-agent-plugin.zip dist/hyperframes-agent-plugin.sha256 dist/hyperframes-agent-plugin.json release-bundle/plugin/
           if [ -f "releases/v${VERSION}.md" ]; then
-            cp "releases/v${VERSION}.md" release-bundle/notes.md
+            bun scripts/release-notes-bundle.ts "${VERSION}" release-bundle/notes.md
           fi
 
       # Never overwritten: a release-bundle another job uploaded first fails the release here.

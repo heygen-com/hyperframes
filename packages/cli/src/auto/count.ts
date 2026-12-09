@@ -1,16 +1,16 @@
-// How many effects a clip carries, and how many of them wait on a cut-out. Six or seven a minute reads as busy without
-// crowding; quick talk and shot cuts carry more, one long sentence fewer. The cut-outs go to HeyGen all at once and come
+// How many effects a clip carries, and how many of them wait on a cut-out. About fifteen a minute, one every four
+// seconds, keeps the clip moving; quick talk and shot cuts carry more, one long sentence fewer. The cut-outs go to HeyGen all at once and come
 // back together (two in 31 s on case2), so where they fall in the clip does not matter; how many go at once is capped.
 import { type JsonObject } from "./json.js";
 import type { Effect } from "./library.js";
 import type { Word } from "./words.js";
 
-const A_MINUTE = { least: 5, usual: 6.5, most: 8 } as const;
+const A_MINUTE = { least: 12, usual: 15, most: 20 } as const;
 const QUICK_WORDS_A_SECOND = 2.5;
 const SENTENCE_PAUSE = 0.8;
 const LONG_SENTENCE = 8;
 const CUTS_A_MINUTE = 4;
-const SWING = 0.75;
+const SWING = 1.75;
 /** The most effects of one run that each wait on their own cut-out from HeyGen, all asked at once. */
 export const MOST_CUTOUTS = 4;
 const PUNCH = "punch-in";
@@ -63,12 +63,21 @@ function rateFor(words: Word[], shots: number[], seconds: number): number {
 export const countFor = (words: Word[], shots: number[], seconds: number): number =>
   forSeconds(rateFor(words, shots, seconds), seconds);
 export const mostFor = (seconds: number): number => forSeconds(A_MINUTE.most, seconds);
+export const effectsCounted = (rows: { series?: unknown }[]): number =>
+  rows.filter((r) => !r.series).length + new Set(rows.map((r) => r.series).filter(Boolean)).size;
 export const leastFor = (seconds: number): number => forSeconds(A_MINUTE.least, seconds);
 
 export const needsCutout = (effect: Effect | undefined): boolean =>
   !!effect?.slots.includes("main_matte");
 
-/** The rows with at most `MOST_CUTOUTS` effects needing a cut-out, the earliest kept; what goes is returned, to fill. */
+/** What a row is worth keeping when there are too many: on a line the video is about, then striking (a cut-out). */
+export const worthIn =
+  (allowed: Map<string, Effect>) =>
+  (row: JsonObject): number =>
+    (row.point === true ? 2 : 0) +
+    (row.effect !== PUNCH && needsCutout(allowed.get(String(row.effect))) ? 1 : 0);
+
+/** The rows with at most `MOST_CUTOUTS` effects needing a cut-out, the most worth kept; what goes is returned, to fill. */
 export function cutoutsSpaced(
   rows: JsonObject[],
   allowed: Map<string, Effect>,
@@ -76,10 +85,12 @@ export function cutoutsSpaced(
   const ranked = rows
     .filter((r) => needsCutout(allowed.get(String(r.effect))))
     .sort((a, b) => Number(a.start) - Number(b.start));
-  // The plan's own effects take the cut-outs before a punch-in the plan was filled with.
+  const worth = worthIn(allowed);
   const kept = new Set(
     [...ranked]
-      .sort((a, b) => Number(a.effect === "punch-in") - Number(b.effect === "punch-in"))
+      .sort(
+        (a, b) => Number(a.effect === PUNCH) - Number(b.effect === PUNCH) || worth(b) - worth(a),
+      )
       .slice(0, MOST_CUTOUTS),
   );
   const gone = ranked.filter((r) => !kept.has(r));

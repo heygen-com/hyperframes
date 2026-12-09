@@ -104,6 +104,7 @@ export interface CaptureOptions {
   compositionDurationSeconds?: number;
   /** The composition declares `data-requires-webgpu`; skips createCaptureSession's own fetch. */
   requiresWebGpu?: boolean;
+  injectsVideoFrames?: boolean;
   /**
    * Live Chrome memory samples during capture (browser/renderer RSS peaks,
    * last total, GPU process presence). Invoked from an unref'd interval; must
@@ -121,6 +122,11 @@ export interface CaptureOptions {
   fps: Fps;
   format?: "jpeg" | "png";
   transparent?: boolean;
+  /**
+   * Paint the page as the layered compositor sees it: html, body and the composition root
+   * cleared, over opaque black. An opaque capture then equals a layered composite of the frame.
+   */
+  layeredBackground?: boolean;
   hiddenElementIds?: string[];
   quality?: number;
   /**

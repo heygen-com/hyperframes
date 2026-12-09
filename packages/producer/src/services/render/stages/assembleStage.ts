@@ -34,8 +34,9 @@ export interface AssembleStageInput {
   job: RenderJob;
   /** Encoded video produced by `encodeStage` or `captureStreamingStage`. */
   videoOnlyPath: string;
-  /** Mixed audio path (only read when `hasAudio` is true). */
+  /** Mixed audio path (only read when `hasAudio` is true); `audioPeakVerified` skips copy re-probe. */
   audioOutputPath: string;
+  audioPeakVerified?: boolean;
   audioPcmPath?: string;
   /** Final on-disk output. A directory when `format` is `"hls"`. */
   outputPath: string;
@@ -118,6 +119,7 @@ async function assembleOutput(
       videoPath: videoOnlyPath,
       audioPath: audioOutputPath,
       sourcePath: input.audioPcmPath,
+      inputPeakVerified: input.audioPeakVerified,
       outputPath: normalizedAudioPath,
       signal: abortSignal,
       timeoutMs: ffmpegProcessTimeout,

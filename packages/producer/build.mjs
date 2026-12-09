@@ -9,7 +9,7 @@ import { build } from "esbuild";
 import { mkdirSync, rmSync } from "fs";
 import { resolve, dirname } from "path";
 import { fileURLToPath } from "url";
-import { BUNDLES, WORKERS } from "./buildEntries.mjs";
+import { BUNDLES, CHUNK_NAMES, WORKERS } from "./buildEntries.mjs";
 import { rewriteRelativeImportExtensions } from "../../scripts/rewrite-relative-import-extensions.mjs";
 
 rmSync("dist", { recursive: true, force: true });
@@ -28,11 +28,19 @@ const sharedOpts = {
   minify: false,
 };
 
-await Promise.all(
-  [...BUNDLES, ...WORKERS].map(({ entry, outfile }) =>
-    build({ ...sharedOpts, entryPoints: [entry], outfile }),
-  ),
-);
+await Promise.all([
+  build({
+    ...sharedOpts,
+    entryPoints: BUNDLES.map(({ entry, outfile }) => ({
+      in: entry,
+      out: outfile.slice(0, -".js".length),
+    })),
+    outdir: ".",
+    splitting: true,
+    chunkNames: `dist/${CHUNK_NAMES}`,
+  }),
+  ...WORKERS.map(({ entry, outfile }) => build({ ...sharedOpts, entryPoints: [entry], outfile })),
+]);
 
 // Copy core runtime artifacts so the producer can find them at dist/
 import { copyFileSync, existsSync, readFileSync } from "fs";

@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 
 // A run's credit limit: the person's named total, in `.hyperframes/credit-limit.json` as {"credits": N}.
 // What is spent is read back from the job log (`.hyperframes/heygen-jobs.jsonl`): the last credits a job key logged.
@@ -14,6 +14,16 @@ export function creditLimit(projectDir) {
   if (!Number.isFinite(credits) || credits < 0)
     throw new Error(`${projectDir}/.hyperframes/credit-limit.json needs {"credits": <number>}`);
   return credits;
+}
+
+/** The smallest limit set in the project or in any folder from it down to `folder`, or undefined when none is. */
+export function strictestLimit(projectDir, folder = projectDir) {
+  const rel = relative(projectDir, folder);
+  const inside = rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+  const folders = [projectDir];
+  for (const part of inside ? rel.split(sep) : []) folders.push(join(folders.at(-1), part));
+  const set = folders.map(creditLimit).filter((limit) => limit !== undefined);
+  return set.length ? Math.min(...set) : undefined;
 }
 
 /** Credits already committed by jobs in this project, and what each job key holds. A logged amount that is not a

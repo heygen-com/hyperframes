@@ -11,6 +11,10 @@ export const examples: Example[] = [
     "hyperframes auto next clip.mp4 --work=.hyperframes/auto --library=effects --run-id=7f3c --transcript=clip.transcript.json",
   ],
   ["Each round after it", "hyperframes auto next --work=.hyperframes/auto"],
+  [
+    "A round that goes on as the server answers, until the run is done",
+    "hyperframes auto next --work=.hyperframes/auto --stay",
+  ],
 ];
 
 export default defineCommand({
@@ -30,7 +34,11 @@ export default defineCommand({
       description: "The run's work folder, relative to the project (required)",
     },
     project: projectArg,
-    library: { type: "string", description: "The effects library folder (first round only)" },
+    library: {
+      type: "string",
+      description:
+        "The effects library folder (first round; again on each later round when it is outside the project)",
+    },
     "run-id": {
       type: "string",
       description: "The run's id; a new one starts the work folder again (first round only)",
@@ -45,6 +53,12 @@ export default defineCommand({
       description: "What the person asks for, in their own words (first round only)",
     },
     brand: { type: "string", description: "The project's brand kit folder (first round only)" },
+    stay: {
+      type: "boolean",
+      description:
+        "Stay in the round while the run waits: each need's answer is read from mailbox/answers/<id>.json once the server writes it, and the round ends on done, an error or --until-ms",
+      default: false,
+    },
     "until-ms": {
       type: "string",
       description: "End the round with `continue` after this many milliseconds",
@@ -69,6 +83,7 @@ export default defineCommand({
           note: args.note,
           brand: args.brand,
           ...(until > 0 ? { untilMs: until } : {}),
+          stay: args.stay === true,
         },
         (event) => console.log(JSON.stringify(event)),
       );

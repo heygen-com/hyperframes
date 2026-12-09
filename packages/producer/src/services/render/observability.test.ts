@@ -316,6 +316,33 @@ describe("RenderObservabilityRecorder", () => {
     vi.useRealTimers();
   });
 
+  it("reports a page whose script never returned as itself when the stage stall tripped first", async () => {
+    vi.useFakeTimers();
+    const recorder = new RenderObservabilityRecorder({
+      pipelineStartMs: Date.now(),
+      log: makeLog(),
+      renderJobId: "render-page-busy",
+    });
+    let fail: (error: Error) => void = () => {};
+    const stage = observeRenderStage(
+      recorder,
+      "capture_streaming",
+      undefined,
+      (openAttempt) => {
+        openAttempt();
+        return new Promise<void>((_, reject) => (fail = reject));
+      },
+      { stall: { progress: () => 0, noProgressMs: 10_000, firstProgressMs: 10_000 } },
+    );
+    const caught = stage.catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(12_000);
+    const busy =
+      "[Render] The composition's script kept the page busy for 10000ms (stuck at frame 60/180).";
+    fail(new Error(busy));
+    expect(((await caught) as Error).message).toBe(busy);
+    vi.useRealTimers();
+  });
+
   // fails without the fix: after one stall and fresh progress, the next quiet window failed the stage outright.
   it("gives a stage whose frames landed again after a stall its full two windows once more", async () => {
     vi.useFakeTimers();

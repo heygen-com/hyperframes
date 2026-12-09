@@ -1,13 +1,14 @@
 // Effects and captions on the timeline: each effect composed on its own seconds of the clip and mounted live in the
 // project's index.html over the clip (nothing is rendered), the captions as one layer over all of it.
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { readdir, readFile, rm } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { brandFaces, brandFilesIn, withBrandFaces } from "./brand.js";
 import {
   copyOver,
   copyRealTree,
   folderIn,
+  isOwnFile,
   makeFile,
   writeOver,
   writeProjectFile,
@@ -20,9 +21,14 @@ import {
   captionY,
   facesIn,
   looksOf,
+  STYLE_FONTS,
+  styleFaces,
 } from "./captions.js";
-import { type Clip, cutOf, exec, ownStills, span } from "./clip.js";
-import { compose } from "./compose.js";
+import { type Clip, clipReadArgs, cutOf, exec, keptCutout, ownStills, span } from "./clip.js";
+import { type ComposeClip, compose } from "./compose.js";
+import { HtmlReadUnlikeBrowserError } from "@hyperframes/parsers/linkedom";
+import { reachAdded } from "./editReach.js";
+import { Refused } from "./refused.js";
 import { defaultsOf } from "./defaults.js";
 import { livePage } from "./fit.js";
 import { ownFonts } from "./layoutCode.js";
@@ -32,9 +38,10 @@ import { captionLayers, captionPicks, type Preset } from "./preset.js";
 import { findLast } from "./json.js";
 import { CAPTIONS_SHOWN } from "./captionsShown.js";
 import { editedPage } from "./editFit.js";
+import { fontIn, fontUrls } from "./fontFile.js";
 import { PAGE_LEFT } from "./pageText.js";
 import { saidOff, saidShown, wordsOnScreen } from "./saidShown.js";
-import { FILLS, isKind, OWN_STILLS, THINGS, TITLES } from "./library.js";
+import { type Effect, OWN_STILLS } from "./library.js";
 import { measured, ride } from "./motion.js";
 import type { Placed } from "./plan.js";
 import { MATTE, told } from "./placements.js";
@@ -64,7 +71,7 @@ export const cutoutAt = (work: Work, p: { start: number; end: number }): string 
 /** Until its cut-out comes, an effect that wants one is measured over a cut-out with no one in it: nothing in front. */
 async function standIn(work: Work, p: Placed, clip: Clip): Promise<string> {
   const file = work.file(`stand-in-${span(p)}.webm`);
-  if (existsSync(file)) return file;
+  if (await keptCutout(file)) return file;
   await makeFile(file, (fresh) =>
     exec("ffmpeg", [
       ...["-v", "error", "-y", "-f", "lavfi"],
@@ -94,7 +101,7 @@ async function written(p: Placed, clip: Clip, work: Work): Promise<string> {
   await copyOver(await cutOf(p, clip, work.dir), join(at, "clip.mp4"));
   if (p.effect.slots.includes("main_matte"))
     await copyOver(
-      existsSync(cutoutAt(work, p)) ? cutoutAt(work, p) : await standIn(work, p, clip),
+      (await keptCutout(cutoutAt(work, p))) ? cutoutAt(work, p) : await standIn(work, p, clip),
       join(at, MATTE),
     );
   if (work.brand) await brandFilesIn(at, p.params, work.brand);
@@ -116,12 +123,48 @@ async function trackedFor(
 }
 
 /** A template's own caption track (a "captions" switch, or burned-in words) is off: the video has its own captions. */
-function ownCaptionsOff(params: JsonObject, template: string): JsonObject {
+export function ownCaptionsOff(params: JsonObject, template: string): JsonObject {
   const defaults = defaultsOf(template) ?? {};
   const out = { ...params };
   if (typeof defaults.captions === "boolean") out.captions = false;
-  if (Array.isArray(defaults.words) && /burned-in captions/i.test(template)) out.words = [];
+  if (/burned-in captions/i.test(template)) out.words = [];
   return out;
+}
+
+// fallow-ignore-next-line complexity
+const composeClip = (p: Placed, clip: Clip) => ({
+  path: "clip.mp4",
+  seconds: round(p.end - p.start),
+  width: clip.width,
+  height: clip.height,
+  sourceIn: p.start,
+  ...(p.effect.slots.includes("main_matte") ? { matte: MATTE } : {}),
+});
+
+export function savedPage(
+  made: string,
+  effect: Effect,
+  clip: ComposeClip,
+  finish: (html: string) => string | null,
+): string {
+  const write = (html: string) => {
+    try {
+      return finish(html);
+    } catch (err) {
+      if (!(err instanceof HtmlReadUnlikeBrowserError)) throw err;
+      throw new Refused(`the saved page cannot be written as a browser reads it: ${err.message}`);
+    }
+  };
+  const page = write(made);
+  const ownPage = write(compose(effect, clip).html);
+  if (!page || !ownPage)
+    throw new Error(`${effect.id}'s page is not the shape a live composition takes`);
+  const added = reachAdded(ownPage, page);
+  if (added)
+    throw new Refused(
+      `the saved page would add ${added}, which the effect's own page does not have. Change only what it shows: words, numbers, colours, sizes, times and inline SVG.`,
+    );
+  return page;
 }
 
 async function composed(
@@ -159,6 +202,7 @@ async function composed(
           "-y",
           "-ss",
           String(round(p.start + cut[0])),
+          ...clipReadArgs("ffmpeg", clip.path),
           "-i",
           clip.path,
           "-frames:v",
@@ -182,26 +226,14 @@ async function composed(
       effect.meta,
       params,
       join(folder, MATTE),
-      existsSync(cutoutAt(work, p)),
+      hasCutout(work, p),
       round(p.end - p.start),
       clip.height / clip.width,
     );
     params = fromMatte;
     followed = [...followed, ...said];
   }
-  const made = compose(
-    effect,
-    {
-      path: "clip.mp4",
-      seconds: round(p.end - p.start),
-      width: clip.width,
-      height: clip.height,
-      sourceIn: p.start,
-      ...(effect.slots.includes("main_matte") ? { matte: MATTE } : {}),
-    },
-    p.slots,
-    params,
-  );
+  const made = compose(effect, composeClip(p, clip), p.slots, params);
   await writeOver(join(folder, "index.html"), made.html);
   // The model edited the page's own words: what compose says of words left to set is the form's, not this page's.
   const notes = told(effect, made.notes).filter(
@@ -209,6 +241,17 @@ async function composed(
   );
   const said = saidShown(wordsOnScreen(made.html, made.params), await work.words(), p);
   return [...ridden, ...followed, ...notes, ...(said ? [said] : [])];
+}
+
+async function styleFacesIn(at: string, work: Work): Promise<string> {
+  const style = await work.style();
+  if (!style) return "";
+  const brand = new Set(work.brand?.fonts.map((face) => face.family));
+  const { css, files } = styleFaces(style, await work.styles(), brand);
+  const from = join(work.state.library, "styles", "captions", "fonts");
+  for (const file of files)
+    await copyOver(fontIn(from, file), join(folderIn(at, join(at, STYLE_FONTS)), file));
+  return css;
 }
 
 export interface Live {
@@ -223,22 +266,24 @@ export async function madeLive(p: Placed, work: Work): Promise<Live> {
   const at = await work.timed(`write ${p.id}`, () => written(p, clip, work));
   const edited = await editedPage(work, p);
   const notes = await work.timed(`compose ${p.id}`, () => composed(p, clip, work, at, edited));
+  const ownFaces = await styleFacesIn(at, work);
   const names = (await readdir(at, { withFileTypes: true }))
     .filter((one) => one.name !== "index.html")
     .map((one) => (one.isDirectory() ? `${one.name}/` : one.name));
-  const page = livePage(
-    withRules(
-      withBrandFaces(
-        await readFile(join(at, "index.html"), "utf8"),
-        work.brand ? brandFaces(work.brand) : "",
+  const faces = [work.brand ? brandFaces(work.brand) : "", ownFaces].filter(Boolean).join("\n");
+  const rules = keptLayout(work).styled[p.id] ?? [];
+  const page = savedPage(
+    await readFile(join(at, "index.html"), "utf8"),
+    p.effect,
+    composeClip(p, clip),
+    (html) =>
+      livePage(
+        withRules(withBrandFaces(html, faces), rules),
+        `auto-${p.id}`,
+        `${FOLDER}/${p.id}`,
+        names,
       ),
-      keptLayout(work).styled[p.id] ?? [],
-    ),
-    `auto-${p.id}`,
-    `${FOLDER}/${p.id}`,
-    names,
   );
-  if (!page) throw new Error(`${p.effect.id}'s page is not the shape a live composition takes`);
   const project = work.state.project;
   const folder = join(folderIn(project, join(project, FOLDER)), p.id);
   await rm(folder, { recursive: true, force: true });
@@ -317,16 +362,13 @@ async function laidPlanned(
   );
   if (!groups.length) return { rows: [], count: 0 };
   const from = join(work.state.library, "styles", "captions");
-  const fonts = new Map(
-    await Promise.all(
-      style.faces.map(
-        async ([, , , name]) =>
-          [
-            name,
-            `data:font/woff2;base64,${(await readFile(resolve(from, "fonts", name))).toString("base64")}`,
-          ] as const,
-      ),
-    ),
+  const brandFiles = new Set(work.brand?.fonts.map((face) => face.file));
+  const fonts = await fontUrls(
+    style.faces.map(([, , , name]) => name),
+    (name) =>
+      brandFiles.has(name)
+        ? fontIn(dirname(name), basename(name))
+        : fontIn(join(from, "fonts"), name),
   );
   const template = facesIn(await readFile(join(from, "index.html"), "utf8"), style);
   const src = "compositions/auto-captions.html";
@@ -392,17 +434,7 @@ async function laidCaptions(
     const names = [
       ...new Set([...page.matchAll(/url\("fonts\/([^"]+)"\)/g)].map((m) => m[1] ?? "")),
     ];
-    const fonts = new Map(
-      await Promise.all(
-        names.map(
-          async (name) =>
-            [
-              name,
-              `data:font/woff2;base64,${(await readFile(join(template, "fonts", name))).toString("base64")}`,
-            ] as const,
-        ),
-      ),
-    );
+    const fonts = await fontUrls(names, (name) => fontIn(join(template, "fonts"), name));
     const src = `compositions/auto-${id}.html`;
     await writeProjectFile(
       work.state.project,
@@ -477,6 +509,28 @@ export async function layLive(given: Live[], all: Placed[], work: Work): Promise
   return captions.count;
 }
 
+function canvasOf(page: string): { width: number; height: number } | null {
+  const root = /<[a-z]+\b[^>]*\sdata-composition-id="[^"]*"[^>]*>/i.exec(page)?.[0] ?? "";
+  const width = Number(/\sdata-width="([\d.]+)"/.exec(root)?.[1]);
+  const height = Number(/\sdata-height="([\d.]+)"/.exec(root)?.[1]);
+  return width > 0 && height > 0 ? { width, height } : null;
+}
+
+export function onCanvas(
+  rows: string[],
+  clip: { width: number; height: number },
+  page: string,
+): string[] {
+  const canvas = canvasOf(page);
+  if (!canvas || (canvas.width === clip.width && canvas.height === clip.height)) return rows;
+  const scale = Math.max(canvas.width / clip.width, canvas.height / clip.height);
+  return [
+    `      <div id="auto-canvas" style="position: absolute; left: 50%; top: 50%; width: ${clip.width}px; height: ${clip.height}px; transform: translate(-50%, -50%) scale(${String(round(scale, 4))}); transform-origin: 50% 50%">`,
+    ...rows,
+    "      </div>",
+  ];
+}
+
 /** Rows over the clip in index.html, and the fade each effect leaves with, in the place of what was there. */
 async function laidRows(
   rows: string[],
@@ -488,7 +542,7 @@ async function laidRows(
   page = page.replace(new RegExp(`\\s*${OPEN}[\\s\\S]*?${CLOSE}`), "");
   page = page.replace(new RegExp(`^.*${TWEENS.replaceAll("*", "\\*")}.*\\n`, "gm"), "");
   const at = page.indexOf("</video>", page.indexOf(clip.tag)) + "</video>".length;
-  page = `${page.slice(0, at)}\n      ${OPEN}\n${rows.join("\n")}\n      ${CLOSE}${page.slice(at)}`;
+  page = `${page.slice(0, at)}\n      ${OPEN}\n${onCanvas(rows, clip, page).join("\n")}\n      ${CLOSE}${page.slice(at)}`;
   // What an effect still shows at its last moment fades into the clip under it.
   const fades = made
     .map(
@@ -509,8 +563,4 @@ export async function captionBand(work: Work): Promise<[number, number] | null> 
   );
 }
 
-/** Effects beside the face (titles and things that do not fill the frame): the ones that may cover it by mistake. */
-export const besideFace = (p: Placed): boolean =>
-  (isKind(p.effect.id, TITLES) || isKind(p.effect.id, THINGS)) && !FILLS.has(p.effect.id);
-
-export const hasCutout = (work: Work, p: Placed): boolean => existsSync(cutoutAt(work, p));
+export const hasCutout = (work: Work, p: Placed): boolean => isOwnFile(cutoutAt(work, p));

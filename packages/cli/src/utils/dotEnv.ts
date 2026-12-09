@@ -97,13 +97,35 @@ export function applyDotEnv(
     const [key, value] = entry;
     if (!key || key.toUpperCase() === FEEDBACK_EMAIL_ENV) continue;
     if (allowed !== undefined && !allowed.has(key)) ignored.push(key);
-    else if (!alreadySetOrYielded(env, key, sourceDir)) {
-      env[key] = value;
-      if (sourceDir !== undefined && env === process.env)
-        projectEnvValues.set(key, { value, sourceDir });
-    }
+    else setFromDotEnv(env, key, value, sourceDir);
   }
   return ignored;
+}
+
+function setFromDotEnv(
+  env: NodeJS.ProcessEnv,
+  key: string,
+  value: string,
+  sourceDir: string | undefined,
+): void {
+  if (!alreadySetOrYielded(env, key, sourceDir)) env[key] = value;
+  else if (!inheritedFromSameDotEnv(env, key, value, sourceDir)) return;
+  if (sourceDir !== undefined && env === process.env)
+    projectEnvValues.set(key, { value, sourceDir });
+}
+
+function inheritedFromSameDotEnv(
+  env: NodeJS.ProcessEnv,
+  key: string,
+  value: string,
+  sourceDir: string | undefined,
+): boolean {
+  return (
+    sourceDir !== undefined &&
+    env[key] === value &&
+    projectEnvDir(key) === undefined &&
+    !yieldedKeys.has(keyId(sourceDir, key))
+  );
 }
 
 function alreadySetOrYielded(env: NodeJS.ProcessEnv, key: string, sourceDir?: string): boolean {
@@ -248,6 +270,46 @@ export function projectEnvOrigins(): Record<string, string> {
       return dir === undefined ? [] : [[name, dir]];
     }),
   );
+}
+
+export function projectEnvForChild(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const child = { ...env };
+  delete child[PROJECT_ENV_ORIGINS];
+  delete child[PROJECT_ENV_YIELDED];
+  const origins = projectEnvOrigins();
+  const yielded = projectEnvYielded();
+  if (Object.keys(origins).length > 0) child[PROJECT_ENV_ORIGINS] = JSON.stringify(origins);
+  if (yielded.length > 0) child[PROJECT_ENV_YIELDED] = JSON.stringify(yielded);
+  return child;
+}
+
+function parsedEnv(name: string): unknown {
+  try {
+    return JSON.parse(process.env[name] || "null");
+  } catch {
+    return null;
+  }
+}
+
+/** Keeps a launching CLI's project `.env` keys as project keys and its given-way keys unloaded; run before loading `.env`. */
+export function inheritProjectEnvOrigins(): void {
+  const origins = parsedEnv(PROJECT_ENV_ORIGINS);
+  const yielded = parsedEnv(PROJECT_ENV_YIELDED);
+  delete process.env[PROJECT_ENV_ORIGINS];
+  delete process.env[PROJECT_ENV_YIELDED];
+  if (origins && typeof origins === "object" && !Array.isArray(origins)) {
+    for (const name of PROJECT_ENV_KEYS) {
+      const sourceDir: unknown = (origins as Record<string, unknown>)[name];
+      const value = process.env[name];
+      if (typeof sourceDir === "string" && value !== undefined)
+        projectEnvValues.set(name, { value, sourceDir });
+    }
+  }
+  if (!Array.isArray(yielded)) return;
+  for (const entry of yielded) {
+    if (Array.isArray(entry) && typeof entry[0] === "string" && typeof entry[1] === "string")
+      yieldedKeys.add(keyId(entry[1], entry[0]));
+  }
 }
 
 export function loadProjectDotEnv(

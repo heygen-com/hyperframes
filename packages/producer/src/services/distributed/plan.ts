@@ -5,7 +5,7 @@ import {
   createReferenceBackgroundRecorder,
   type ReferenceBackgroundResult,
 } from "@hyperframes/engine";
-import { audioFailureDiagnostics } from "@hyperframes/engine";
+import { audioFailureDiagnostics, type CaptureSession } from "@hyperframes/engine";
 /**
  * Activity A of the distributed render pipeline.
  *
@@ -59,6 +59,8 @@ import {
   keyframeIntervalToGopSize,
   normalizeVp9CpuUsed,
   resolveConfig,
+  resolveCaptureOverrides,
+  capturePlanOf,
   type AudioProcessingFailure,
   declareContentAddressedUrl,
   renameWithRetry,
@@ -73,6 +75,7 @@ import {
 } from "../renderOrchestrator.js";
 import { closeFileServerSafely } from "../fileServer.js";
 import { measurePlanSecondsPerFrame } from "./planFrameCost.js";
+import { settleSetupRejectedCode } from "../safeRenderErrorCode.js";
 import {
   buildWeightedChunkSlices,
   planFrameWeights,
@@ -127,6 +130,9 @@ import {
   type PlanSizeBreakdown,
   type PlanSizeRootKind,
 } from "./planSize.js";
+import { removeWorkDir } from "./removeWorkDir.js";
+import type { CompiledComposition } from "../htmlCompiler.js";
+import { readTransitionRanges, shouldUseLayeredComposite } from "../hdrCompositor.js";
 
 /**
  * Caller-supplied configuration for a distributed render. `fps`, `width`,
@@ -961,12 +967,15 @@ function buildLockedRenderConfig(input: {
   forceScreenshot: boolean;
   deviceScaleFactor: number;
   ffmpegVersion: string;
-  engineConfig: Pick<EngineConfig, "vp9CpuUsed" | "windowsBeginFrame">;
+  engineConfig: EngineConfig;
   effectiveChunkSize: number;
   chunkCount: number;
   runtimeEnv: Record<string, string>;
   chunksCarryAudio: boolean;
   separateAudio: boolean;
+  setupChecked: boolean;
+  blendsShaderTransitions: boolean;
+  transitionFrames: LockedRenderConfig["transitionFrames"];
 }): LockedRenderConfig {
   const { config, forceScreenshot, deviceScaleFactor, ffmpegVersion } = input;
   const { encoder, pixelFormat, preset } = resolveEncoderTriple(config);
@@ -976,10 +985,16 @@ function buildLockedRenderConfig(input: {
       : {};
   return {
     ...(input.engineConfig.windowsBeginFrame && { windowsBeginFrame: true }),
+    ...(input.setupChecked && { setupChecked: true }),
+    capturePlan: capturePlanOf(input.engineConfig),
     captureMode: forceScreenshot ? "screenshot" : "beginframe",
     forceScreenshot,
     deviceScaleFactor,
-    useLayeredHdrComposite: false,
+    useLayeredHdrComposite: input.blendsShaderTransitions,
+    ...(input.blendsShaderTransitions &&
+      input.transitionFrames && {
+        transitionFrames: input.transitionFrames,
+      }),
     browserGpuMode: "software",
     // Match `LOCKED_WARMUP_TICKS` in `frameCapture.ts` — kept as a literal so
     // a worker that ships a different value will trip `PLAN_HASH_MISMATCH`
@@ -1016,6 +1031,18 @@ function buildLockedRenderConfig(input: {
     ...(input.chunksCarryAudio ? { chunksCarryAudio: true } : {}),
     ...(input.separateAudio ? { separateAudio: true } : {}),
   };
+}
+
+/** Chunks blend shader transitions on the layered path when single-pass would. */
+export function chunksBlendShaderTransitions(
+  compiled: Pick<CompiledComposition, "hasShaderTransitions">,
+  format: DistributedRenderConfig["format"],
+): boolean {
+  return shouldUseLayeredComposite({
+    hasHdrContent: false,
+    hasShaderTransitions: compiled.hasShaderTransitions,
+    isPngSequence: format === "png-sequence",
+  });
 }
 
 /** Only mp4 without `cfr` can skip the assemble-time join; `cfr` re-encodes the joined video. */
@@ -1107,8 +1134,10 @@ function resolveNonMp4EncoderTriple(
 
 /** Test-visible construction of the engine config used by distributed planning. */
 export function resolveDistributedEngineConfig(config: DistributedRenderConfig): EngineConfig {
+  const given = config.producerConfig ?? config.engineConfig ?? resolveConfig();
   return {
-    ...(config.producerConfig ?? config.engineConfig ?? resolveConfig()),
+    ...given,
+    captureOverrides: resolveCaptureOverrides(given.captureOverrides),
     browserGpuMode: "software",
     forceScreenshot: false,
     // Distributed rendering deliberately opts into deterministic BeginFrame
@@ -1414,6 +1443,24 @@ async function compilePlanComposition(
     subTimelineWaitMemo: {},
   });
   logPlanStage(log, "probe", stageStarted);
+  const setupChecked = probeResult.probeSession !== null;
+  const blendsShaderTransitions = chunksBlendShaderTransitions(probeResult.compiled, config.format);
+  // Left unset when no page could be read: every chunk then blends.
+  let transitionFrames: LockedRenderConfig["transitionFrames"];
+  const readTransitionFrames = async (page: CaptureSession["page"]) => {
+    try {
+      const ranges = await readTransitionRanges(
+        page,
+        fpsToNumber(job.config.fps),
+        (message, meta) => log.warn(message, meta),
+      );
+      transitionFrames = ranges.map(({ startFrame, endFrame }) => ({ startFrame, endFrame }));
+    } catch (error) {
+      log.warn("[plan] shader transitions unreadable; every chunk blends", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
   if (!probeResult.probeSession) {
     stageStarted = Date.now();
     Object.assign(
@@ -1423,7 +1470,10 @@ async function compilePlanComposition(
         workDir,
         cfg,
         log,
+        compositionVideos: composition.videos,
+        html: probeResult.compiled.html,
         options: { width, height, fps: job.config.fps, variables: job.config.variables },
+        ...(blendsShaderTransitions && { alsoRead: readTransitionFrames }),
       }),
     );
     assertNotAborted();
@@ -1439,6 +1489,9 @@ async function compilePlanComposition(
     totalFrames,
     fps: fpsToNumber(job.config.fps),
   });
+  if (blendsShaderTransitions && probeResult.probeSession) {
+    await readTransitionFrames(probeResult.probeSession.page);
+  }
   if (probeResult.fileServer) closeFileServerSafely(probeResult.fileServer, "plan", log);
   if (probeResult.probeSession) {
     // Close inside a try/catch — leaking a Chrome process here would mask
@@ -1475,6 +1528,9 @@ async function compilePlanComposition(
     width,
     height,
     totalFrames,
+    setupChecked,
+    blendsShaderTransitions,
+    transitionFrames,
   };
 }
 
@@ -1552,6 +1608,7 @@ export async function buildLocalExecutionPlan(
     width,
     height,
     totalFrames,
+    setupChecked,
   } = c;
 
   // ── Chunking decisions ── (before extraction so an impossible plan fails fast; graded
@@ -1705,7 +1762,9 @@ export async function buildLocalExecutionPlan(
   ]);
   if (audioOutcome.status === "rejected") throw audioOutcome.reason;
   if (overlapOutcome.status === "rejected") throw overlapOutcome.reason;
-  if (frameCostOutcome.status === "rejected") throw frameCostOutcome.reason;
+  if (frameCostOutcome.status === "rejected") {
+    throw settleSetupRejectedCode(frameCostOutcome.reason, setupChecked);
+  }
   if (frameCostOutcome.value !== undefined) {
     log.info("[plan] measured frame cost", { secondsPerFrame: frameCostOutcome.value });
     maxParallel = resolveMaxParallelChunks(
@@ -1773,6 +1832,9 @@ export async function buildLocalExecutionPlan(
     runtimeEnv,
     chunksCarryAudio,
     separateAudio,
+    setupChecked: setupChecked || frameCostOutcome.value !== undefined,
+    blendsShaderTransitions: c.blendsShaderTransitions,
+    transitionFrames: c.transitionFrames,
   });
 
   // ── Freeze the plan ──
@@ -1807,14 +1869,7 @@ export async function buildLocalExecutionPlan(
   //       with `.plan-work/` already gone (the controller can also
   //       prune before transit), so their recomputed hash would not
   //       match if .plan-work/* were included on the controller side.
-  try {
-    rmSync(workDir, { recursive: true, force: true });
-  } catch (err) {
-    log.warn("[plan] failed to remove temp work dir", {
-      workDir,
-      error: err instanceof Error ? err.message : String(err),
-    });
-  }
+  rmSync(workDir, { recursive: true, force: true });
 
   // A caller may reuse an existing planDir. freezePlan overwrites these four
   // files, so remove stale versions before the preliminary measurement; the
@@ -1915,7 +1970,7 @@ export async function buildPlanAudio(
     renameWithRetry(mixed.audioOutputPath, outputPath);
     return { hasAudio: true };
   } finally {
-    rmSync(c.workDir, { recursive: true, force: true });
+    removeWorkDir(c.workDir, c.log);
   }
 }
 
