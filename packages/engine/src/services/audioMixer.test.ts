@@ -357,7 +357,8 @@ describe("processCompositionAudio", () => {
     const workDir = mkdtempSync(join(tmpdir(), "hf-audio-work-"));
     tempDirs.push(baseDir, workDir);
     writeFileSync(join(baseDir, "voice.wav"), "stub");
-    extractAudioMetadataMock.mockRejectedValueOnce(new Error(expected.message));
+    const thrown = new Error(expected.message);
+    extractAudioMetadataMock.mockRejectedValueOnce(thrown);
 
     const result = await processCompositionAudio(
       [
@@ -384,6 +385,7 @@ describe("processCompositionAudio", () => {
         reason: expected.reason,
         owner: expected.owner,
         retryable: expected.retryable,
+        cause: thrown,
       }),
     ]);
   });
