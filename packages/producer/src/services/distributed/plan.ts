@@ -1470,6 +1470,7 @@ async function compilePlanComposition(
         workDir,
         cfg,
         log,
+        compiled: probeResult.compiled,
         options: { width, height, fps: job.config.fps, variables: job.config.variables },
         ...(blendsShaderTransitions && { alsoRead: readTransitionFrames }),
       }),

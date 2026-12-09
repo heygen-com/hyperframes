@@ -16,12 +16,15 @@ import {
   VIRTUAL_TIME_SHIM,
 } from "../fileServer.js";
 import type { ProducerLogger } from "../../logger.js";
+import type { CompiledComposition } from "../htmlCompiler.js";
+import { probeVideoHold } from "./stages/probeStage.js";
 
 interface PlanReferenceInput {
   projectDir: string;
   workDir: string;
   cfg: EngineConfig;
   options: CaptureOptions;
+  compiled: Pick<CompiledComposition, "videos" | "html">;
   log: ProducerLogger;
   alsoRead?: (page: CaptureSession["page"]) => Promise<void>;
 }
@@ -46,6 +49,12 @@ export async function readPlanReferenceBackground(
       join(input.workDir, "reference"),
       {
         ...input.options,
+        ...(await probeVideoHold(
+          input.compiled.videos,
+          input.compiled.html,
+          input.projectDir,
+          join(input.workDir, "compiled"),
+        )),
         requiresWebGpu: false,
       },
       null,
