@@ -27,6 +27,7 @@ import { isMotion, type Motion, readHeads, readMotion } from "./motion.js";
 import { BRAND_FILE, type Brand, brandOf, ownStyle } from "./brand.js";
 import { type Placed, type Style, stylesFrom } from "./plan.js";
 import { isCaption, type Preset, presetAt } from "./preset.js";
+import { useTemplates } from "./sameOrigin.js";
 import type { Word } from "./words.js";
 
 // Stages that wait on a model's answer: a round whose only stages going are these can move no further on its own.
@@ -61,6 +62,9 @@ export class Work {
     readonly onStatus: (message: string) => void = () => {},
   ) {
     useProjectFolders(state.project, dir);
+    useTemplates(state.project, async () =>
+      [...(await this.effects()).values()].map((one) => one.template),
+    );
   }
 
   static async create(

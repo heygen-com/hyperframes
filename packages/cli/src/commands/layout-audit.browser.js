@@ -58,8 +58,14 @@
     return value.replace(/[^a-zA-Z0-9_-]/g, "\\$&");
   }
 
+  // Hex escapes keep the value inert where the selector is later written into a style element.
   function escapeAttr(value) {
-    return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    return value
+      .replace(/[\\"]/g, "\\$&")
+      .replace(
+        /[^\x20-\x7e\u0080-\uffff]|[<>{}]/g,
+        (char) => `\\${char.charCodeAt(0).toString(16)} `,
+      );
   }
 
   function selectorFor(element) {
@@ -76,19 +82,19 @@
           : "data-start";
       const attrSelector = `[${attr}="${escapeAttr(dataName)}"]`;
       if (document.querySelectorAll(attrSelector).length === 1) return attrSelector;
-      return `${element.tagName.toLowerCase()}${attrSelector}`;
+      return `${escapeCss(element.tagName.toLowerCase())}${attrSelector}`;
     }
     const classes = Array.from(element.classList).slice(0, 2);
     if (classes.length > 0) {
-      return `${element.tagName.toLowerCase()}.${classes.map(escapeCss).join(".")}`;
+      return `${escapeCss(element.tagName.toLowerCase())}.${classes.map(escapeCss).join(".")}`;
     }
     const parent = element.parentElement;
-    if (!parent) return element.tagName.toLowerCase();
+    if (!parent) return escapeCss(element.tagName.toLowerCase());
     const siblings = Array.from(parent.children).filter(
       (child) => child.tagName === element.tagName,
     );
     const index = siblings.indexOf(element) + 1;
-    return `${selectorFor(parent)} > ${element.tagName.toLowerCase()}:nth-of-type(${index})`;
+    return `${selectorFor(parent)} > ${escapeCss(element.tagName.toLowerCase())}:nth-of-type(${index})`;
   }
 
   function uniqueSelectorFor(subject) {
@@ -105,7 +111,7 @@
       (child) => child.tagName === element.tagName,
     );
     const index = siblings.indexOf(element) + 1;
-    return `${uniqueSelectorFor(parent)} > ${element.tagName.toLowerCase()}:nth-of-type(${index})`;
+    return `${uniqueSelectorFor(parent)} > ${escapeCss(element.tagName.toLowerCase())}:nth-of-type(${index})`;
   }
 
   // Color grading paints an <img>/<video> into a canvas the runtime inserts right after it; that canvas answers

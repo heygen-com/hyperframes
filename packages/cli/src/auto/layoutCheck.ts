@@ -15,6 +15,7 @@ import type { AnchoredLayoutIssue } from "../utils/checkTypes.js";
 import type { LayoutOverflow } from "../utils/layoutAudit.js";
 import { round } from "./json.js";
 import { type FramedAt, framesInPage } from "./layoutFrame.js";
+import { plainSelector } from "./layoutKept.js";
 import { type Overlap, overlapsInPage } from "./layoutOverlap.js";
 import { spillsInPage } from "./layoutSpill.js";
 import { type Heard, shownInPage, shownWrong } from "./layoutShown.js";
@@ -299,7 +300,7 @@ const effectOf = (file: string | undefined) => /auto-(p\d+)\.html$/.exec(file ??
 const isCaptions = (file: string | undefined) =>
   /compositions\/auto-/.test(file ?? "") && !effectOf(file);
 const localTo = (selector: string | undefined) =>
-  selector && !selector.startsWith("#auto-") ? selector : undefined;
+  selector && !selector.startsWith("#auto-") && plainSelector(selector) ? selector : undefined;
 
 // fallow-ignore-next-line complexity
 export function findingsOf(
