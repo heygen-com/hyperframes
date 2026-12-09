@@ -109,13 +109,11 @@ const overlayHandles = (targets: PreviewOverlayTargets) =>
 const readKeyOf = (targets: PreviewOverlayTargets) =>
   `${targets.selection ?? ""}|${overlayHandles(targets).join(",")}`;
 
-// One per frame, dropped once taken, as `pendingProbes` holds its in-flight probe (previewChannel).
 const started = new WeakMap<
   HTMLIFrameElement,
   { key: string; reply: ReturnType<typeof previewGeometry> }
 >();
 
-/** Started before the render that draws the boxes, so the frame answers while the host is busy rendering. */
 export function startOverlayRectsRead(
   iframe: HTMLIFrameElement | null,
   targets: PreviewOverlayTargets,
@@ -132,11 +130,12 @@ export function startOverlayRectsRead(
   });
 }
 
+// Spent by the first pass after it, matching or not, so it can never answer a later selection.
 function takeOverlayRectsRead(iframe: HTMLIFrameElement, targets: PreviewOverlayTargets) {
   const held = started.get(iframe);
-  if (!held || held.key !== readKeyOf(targets)) return null;
+  if (!held) return null;
   started.delete(iframe);
-  return held.reply;
+  return held.key === readKeyOf(targets) ? held.reply : null;
 }
 
 /** The rects `useDomEditOverlayRects` draws, in one geometry read; null when the frame cannot answer. */

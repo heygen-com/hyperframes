@@ -84,6 +84,19 @@ it("uses a started read once; a second pass asks for itself", async () => {
   expect(geometry, "the held answer is spent").toHaveBeenCalledTimes(2);
 });
 
+it("is spent by the first pass after it is started, even one it does not match", async () => {
+  startOverlayRectsRead(iframe, targets("a", ["a", "b"]));
+  expect(geometry).toHaveBeenCalledTimes(1);
+
+  // A hover during the commit's own pass makes the set differ, so that pass asks for its own.
+  await measure(targets("a", ["a", "b"], "c"));
+  expect(geometry).toHaveBeenCalledTimes(2);
+
+  // The hover is gone, but the started read is older than whatever has happened since: ask fresh.
+  await measure(targets("a", ["a", "b"]));
+  expect(geometry, "the matching pass must not take the stale read").toHaveBeenCalledTimes(3);
+});
+
 it("never uses a read started for an earlier selection", async () => {
   startOverlayRectsRead(iframe, targets("a", ["a", "b"]));
   startOverlayRectsRead(iframe, targets("c", ["c"]));

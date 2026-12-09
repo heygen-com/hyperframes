@@ -10,18 +10,6 @@ import {
 } from "../utils/domEditHelpers";
 import { type DomEditSelection } from "../components/editor/domEditing";
 import { startOverlayRectsRead } from "../components/editor/previewOverlayRects";
-
-/** Asks the frame to measure a selection the moment it is committed, before the render that draws it. */
-const askForOverlayBoxes = (
-  iframe: HTMLIFrameElement | null,
-  selection: DomEditSelection | null,
-  group: DomEditSelection[],
-) =>
-  startOverlayRectsRead(iframe, {
-    selection: selection?.handle ?? null,
-    group: group.map((member) => member.handle ?? null),
-    hover: null,
-  });
 import {
   elementWithin,
   findPointerTarget,
@@ -51,6 +39,18 @@ export type {
   UseDomSelectionParams,
   UseDomSelectionReturn,
 } from "./useDomSelectionTypes";
+
+/** Asks the frame to measure a selection the moment it is committed, before the render that draws it. */
+const askForOverlayBoxes = (
+  iframe: HTMLIFrameElement | null,
+  selection: DomEditSelection | null,
+  group: DomEditSelection[],
+) =>
+  startOverlayRectsRead(iframe, {
+    selection: selection?.handle ?? null,
+    group: group.map((member) => member.handle ?? null),
+    hover: null,
+  });
 
 /** A refreshed group lands only when it found someone and the user has not picked another meanwhile. */
 function groupStillLive(
