@@ -126,6 +126,13 @@ import {
 } from '@hyperframes/parsers';
 ```
 
+A `motionPath.path` is read only when every point is a plain `{ x, y }` object
+with numbers the parser can resolve. A path holding any other point (an
+identifier such as `ending`, a spread, a computed key or a runtime value) is
+reported with `hasUnresolvedKeyframes` and no `arcPath`, and the motion-path
+writers leave it as written: they rebuild the whole path, so a partial read
+would drop that point.
+
 ### GSAP Constants
 
 ```typescript

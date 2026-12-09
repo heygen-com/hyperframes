@@ -76,7 +76,10 @@ export interface GsapAnimation {
   keyframes?: GsapKeyframesData;
   /** Arc motion path config — present when the tween uses motionPath for curved position interpolation. */
   arcPath?: ArcPathConfig;
-  /** True when the tween has a `keyframes` property that couldn't be statically resolved (dynamic). */
+  /**
+   * True when the tween has a `keyframes` property, or a `motionPath.path` point, that couldn't be
+   * statically resolved (dynamic). Writers refuse to rebuild what they could not read in full.
+   */
   hasUnresolvedKeyframes?: boolean;
   hasUnresolvedVars?: boolean;
   /** True when the tween's target selector couldn't be statically resolved (dynamic). */
@@ -193,6 +196,35 @@ export interface MotionPathShape {
  * the AST parser (coords from literal nodes) and the runtime scanner (coords
  * from a live `vars.motionPath`), so both produce identical arc config.
  */
+/**
+ * Returned for a `motionPath.path` array holding a point the parsers cannot read as plain `{ x, y }`
+ * numbers (an identifier, a spread, a computed key, an unresolved coordinate). A writer rebuilds the
+ * whole path from the points it read, so a partial path would drop that point from the saved script.
+ */
+export const UNREADABLE_MOTION_PATH = "unreadable" as const;
+
+/** An object literal whose only members are plain `x` and `y` keys. */
+export function isPlainWaypointNode(
+  node: { type?: string; properties?: unknown[] } | null,
+): boolean {
+  if (node?.type !== "ObjectExpression") return false;
+  return (node.properties ?? []).every((prop) => {
+    const p = prop as {
+      type?: string;
+      computed?: boolean;
+      method?: boolean;
+      key?: { name?: string; value?: unknown };
+    };
+    const key = p.key?.name ?? p.key?.value;
+    return (
+      (p.type === "Property" || p.type === "ObjectProperty") &&
+      !p.computed &&
+      !p.method &&
+      (key === "x" || key === "y")
+    );
+  });
+}
+
 export function buildArcPath(
   coords: Array<{ x: number; y: number }>,
   curviness: number,

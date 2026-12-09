@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import * as acornWriter from "./gsapWriterAcorn.js";
 import {
   addMotionPathPointInScript as addAcorn,
   addMotionPathToScript as addPathAcorn,
@@ -6,6 +7,7 @@ import {
   syncPositionHoldsBeforeKeyframes as syncAcorn,
   updateMotionPathPointInScript as updateAcorn,
 } from "./gsapWriterAcorn.js";
+import * as recastWriter from "./gsapParser.js";
 import {
   addMotionPathPointInScript as addRecast,
   addMotionPathToScript as addPathRecast,
@@ -77,5 +79,68 @@ describe("Acorn motion-path writer parity", () => {
     expect(motionModel(acorn)).toEqual(motionModel(recast));
     expect(acorn).toContain('data: "hf-hold"');
     expect(syncAcorn(acorn)).toBe(acorn);
+  });
+});
+
+describe("a motion path with a point the parsers cannot read", () => {
+  const withLastPoint = (point: string, before = "") => `const tl = gsap.timeline({ paused: true });
+const ending = { x: 250, y: 50 };
+const k = "x";
+${before}tl.to("#box", { motionPath: { path: [{ x: 0, y: 0 }, { x: 100, y: 40 }, ${point}], curviness: 1 }, duration: 1 }, 0);
+window.__timelines = { main: tl };`;
+  const scripts = [
+    ["an identifier", withLastPoint("ending")],
+    ["a computed key", withLastPoint("{ x: 100, y: 50, [k]: 250 }")],
+    ["an array spread", withLastPoint("...[ending]")],
+    [
+      "an unresolved coordinate",
+      withLastPoint("{ x: W / 2, y: 50 }", "const W = window.innerWidth;\n"),
+    ],
+  ] as const;
+  const writers = [
+    ["Acorn", acornWriter, (script: string) => parseGsapScriptAcorn(script).animations[0]!],
+    [
+      "Recast",
+      recastWriter,
+      (script: string) => recastWriter.parseGsapScript(script).animations[0]!,
+    ],
+  ] as const;
+
+  describe.each(writers)("%s", (_name, writer, parse) => {
+    it.each(scripts)(
+      "reads a path with %s as unresolved, not as a shorter path",
+      (_label, script) => {
+        const animation = parse(script);
+        expect(animation.hasUnresolvedKeyframes).toBe(true);
+        expect(animation.arcPath).toBeUndefined();
+      },
+    );
+
+    it.each(scripts)(
+      "keeps a path with %s as written when another point moves",
+      (_label, script) => {
+        const id = parse(script).id;
+        expect(writer.updateMotionPathPointInScript(script, id, 0, { x: 10, y: 10 })).toBe(script);
+        expect(writer.addMotionPathPointInScript(script, id, 1, { x: 5, y: 5 })).toBe(script);
+        expect(writer.removeMotionPathPointInScript(script, id, 1)).toBe(script);
+        expect(writer.updateArcSegmentInScript(script, id, 0, { curviness: 2 })).toBe(script);
+        expect(writer.updateKeyframeInScript(script, id, 0, { x: 3, y: 3 })).toBe(script);
+      },
+    );
+
+    it("keeps the path when the arc is turned off or on", () => {
+      const script = scripts[0][1];
+      const id = parse(script).id;
+      const off = { enabled: false, autoRotate: false, segments: [] };
+      expect(writer.setArcPathInScript(script, id, off)).toBe(script);
+      expect(writer.setArcPathInScript(script, id, { ...off, enabled: true })).toBe(script);
+    });
+
+    it("still edits the tween's other settings", () => {
+      const script = scripts[0][1];
+      const updated = writer.updateAnimationInScript(script, parse(script).id, { duration: 2 });
+      expect(updated).toContain("{ x: 100, y: 40 }, ending]");
+      expect(updated).toContain("duration: 2");
+    });
   });
 });
