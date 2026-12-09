@@ -247,11 +247,7 @@ export function sandboxForAnotherSite(app: Hono, path: string): void {
     const anotherSite = documentFromAnotherSite(site);
     if (anotherSite) c.req.raw = withoutValidators(c.req.raw);
     await next();
-    const unlabelledFileLoad = unlabelledFileLoadFromAnotherSite({
-      ...site,
-      accept: c.req.header("accept"),
-    });
-    if (unlabelledFileLoad && carriesFileNotPage(c.res)) {
+    if (unlabelledFileLoadFromAnotherSite(site) && carriesFileNotPage(c.res)) {
       await c.res.body?.cancel();
       c.res = undefined;
       c.res = new Response("Forbidden: project file requested by another site", {

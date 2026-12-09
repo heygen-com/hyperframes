@@ -337,17 +337,11 @@ describe("a project file asked for on the plain path by another site", () => {
     expect((await load(refusing, own, lanFile)).status).toBe(200);
   });
 
-  it.each([
-    ["a page", {}, "page.html"],
-    ["a file a tab opened", { accept: "text/html,application/xhtml+xml,*/*;q=0.8" }, "icon.svg"],
-  ])(
-    "leaves %s on a LAN address with no fetch metadata sandboxed, not refused",
-    async (_w, h, f) => {
-      const res = await load(refusing, h, lanFile.replace("icon.svg", f));
-      expect(res.status).toBe(200);
-      expect(res.headers.get("content-security-policy")).toBe(SANDBOX);
-    },
-  );
+  it("leaves a page on a LAN address with no fetch metadata sandboxed, not refused", async () => {
+    const res = await load(refusing, {}, lanFile.replace("icon.svg", "page.html"));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-security-policy")).toBe(SANDBOX);
+  });
 
   it("is served under the project's token on a LAN address with no fetch metadata", async () => {
     const framed = await refusing.request(lanFile.replace("icon.svg", "page.html"), {

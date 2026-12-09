@@ -150,10 +150,8 @@ export function unlabelledFileLoadFromAnotherSite(headers: {
   fetchSite?: string;
   host?: string;
   referer?: string;
-  accept?: string;
 }): boolean {
-  if (headers.fetchSite !== undefined || headers.accept?.includes("text/html")) return false;
-  return requestFromAnotherSite(headers);
+  return headers.fetchSite === undefined && requestFromAnotherSite(headers);
 }
 
 export function carriesFileNotPage(res: Response): boolean {

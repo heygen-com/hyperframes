@@ -144,8 +144,7 @@ async function refusePlainFileLoadsForAnotherSite(c: Context, next: Next) {
   if (fileLoadFromAnotherSite({ ...site, fetchDest: c.req.header("sec-fetch-dest") }))
     return c.json(FILE_FOR_ANOTHER_SITE, 403);
   await next();
-  const unlabelled = unlabelledFileLoadFromAnotherSite({ ...site, accept: c.req.header("accept") });
-  if (!unlabelled || !carriesFileNotPage(c.res)) return;
+  if (!unlabelledFileLoadFromAnotherSite(site) || !carriesFileNotPage(c.res)) return;
   await c.res.body?.cancel();
   c.res = undefined;
   c.res = Response.json(FILE_FOR_ANOTHER_SITE, { status: 403 });

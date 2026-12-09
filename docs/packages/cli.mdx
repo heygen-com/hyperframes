@@ -1274,9 +1274,11 @@ editor, just playback. Same flags, `--port` defaults to 3003, plus `--proxy` /
 
 Both listen on every network interface, so a phone or another computer on your
 network can open them at this machine's LAN address or `.local` name. On such an
-address over plain HTTP, a project file that is not a page is served to this
-server's own pages and to a tab opened on it; any other load of it gets a 403.
-They
+address over plain HTTP, a project file that is not a page is served only to
+this server's own pages: any other request for it, a file's address opened
+directly or fetched by another tool included, gets a 403 unless it sends a
+`Referer` naming this server. `preview` does the same for a project's preview
+files when it is opened on a LAN address. They
 answer `localhost`, loopback addresses, and this machine's own addresses and
 names. Any other host name, such as a tunnel, Codespaces or a reverse proxy,
 gets a 403 until you name it in `HYPERFRAMES_PREVIEW_ALLOWED_HOSTS`, the same

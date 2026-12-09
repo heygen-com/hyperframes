@@ -652,8 +652,7 @@ describe("a project file another site loads as a sub-resource", () => {
     const opened = await app.request(`${lan}/logo.png`, {
       headers: { Accept: "text/html,application/xhtml+xml,*/*;q=0.8" },
     });
-    expect(await opened.text()).toBe(FILES["logo.png"]);
-    expect(opened.headers.get("Content-Security-Policy")).toBe("sandbox allow-scripts");
+    expect(opened.status).toBe(403);
   });
 });
 
