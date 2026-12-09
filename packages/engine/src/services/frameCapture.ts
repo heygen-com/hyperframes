@@ -5732,6 +5732,7 @@ async function captureFrameSurface(
 function finalizeSessionInit(session: CaptureSession): void {
   session.motionBlur = resolveSessionMotionBlur(session);
   session.isInitialized = true;
+  session.options.onSetupPassed?.();
   startChromeMemorySampler(session);
 }
 
