@@ -1,4 +1,5 @@
 // fallow-ignore-file code-duplication complexity
+import { setRuntimeVolume } from "./runtimeVolume";
 import { rememberSourceLength, sourceLengthOf } from "./sourceLength";
 import { restSceneAt, sceneRestingAt, takeSceneRedrawDue } from "./sceneRest";
 import { wallClearTimeout, wallSetTimeout } from "./wallClock";
@@ -40,6 +41,8 @@ import {
   watchMediaFetches,
 } from "./playbackHealth";
 import { noteTroubleTick, watchMediaErrors } from "./previewTrouble";
+import { noteSetupStart, noteTimingTick, sceneStartAt } from "./previewTiming";
+import { sourceFactsOfSrc } from "./mediaSourceLookup";
 import { hasFrozenPicture } from "./frozenPicture";
 import { createPreviewSeek } from "./previewSeek";
 import { createPausedVideoFrames, releasePausedVideoFrame } from "./pausedVideoFrames";
@@ -239,6 +242,7 @@ import { quantizeTimeToFrame } from "../inline-scripts/parityContract";
 import { createManualEditGestureWatch } from "./manualEditGestureWatch";
 import type {
   HeldSeek,
+  PreviewShape,
   RuntimeDeterministicAdapter,
   RuntimeJson,
   RuntimeSeekOptions,
@@ -583,6 +587,7 @@ function loadPreviewImagesIn(root: Element): void {
 }
 
 export function initSandboxRuntimeModular(): void {
+  noteSetupStart(performance.now());
   const state = createRuntimeState();
   let previewSeek: ReturnType<typeof createPreviewSeek> | undefined;
   const pausedFrames = createPausedVideoFrames();
@@ -2885,7 +2890,7 @@ export function initSandboxRuntimeModular(): void {
       if (metadataBoundMedia.has(mediaEl)) continue;
       metadataBoundMedia.add(mediaEl);
       const volume = authoredMediaVolume(mediaEl);
-      if (volume !== null) mediaEl.volume = volume;
+      if (volume !== null) setRuntimeVolume(mediaEl, volume);
       mediaEl.addEventListener("loadedmetadata", scheduleMetadataDurationHydration);
       mediaEl.addEventListener("durationchange", scheduleMetadataDurationHydration);
       // Web Audio eligibility, reported at DISCOVERY rather than only at
@@ -3674,7 +3679,7 @@ export function initSandboxRuntimeModular(): void {
     if ((hiddenAudioDirty || groupNeedsCapture) && clock.isPlaying()) {
       webAudio.stopAll();
       for (const el of webAudioMediaIn(document)) {
-        if (isSilencedByHidden(el)) el.volume = 0;
+        if (isSilencedByHidden(el)) setRuntimeVolume(el, 0);
       }
       scheduleWebAudioForActiveClips();
     }
@@ -4531,7 +4536,7 @@ export function initSandboxRuntimeModular(): void {
       forgetPositionEdit(kept as HTMLElement);
       // Properties no attribute shows, as a load sets them.
       const media = kept as HTMLMediaElement;
-      media.volume = authoredMediaVolume(media) ?? 1;
+      setRuntimeVolume(media, authoredMediaVolume(media) ?? 1);
       media.muted = state.bridgeMuted || state.mediaOutputMuted || media.defaultMuted;
       media.defaultPlaybackRate = 1;
       media.playbackRate = state.playbackRate;
@@ -4989,6 +4994,24 @@ export function initSandboxRuntimeModular(): void {
 
   // Preview only: scenes away from the playhead were parked at boot; the window mounts and retires them as it moves.
   let windowScenes = windowedScenes();
+  /** The project's size now: one reading for the preview's facts and its timing. */
+  function previewShape(): PreviewShape {
+    const media = Array.from(document.querySelectorAll<HTMLMediaElement>("video, audio"));
+    const sizes = new Map<string, number>();
+    for (const el of media) {
+      const src = unproxiedSrc(el);
+      const bytes = src === null ? undefined : sourceFactsOfSrc(src)?.bytes;
+      if (src !== null && bytes !== undefined) sizes.set(src, bytes);
+    }
+    return {
+      durationSeconds: clock.getDuration(),
+      scenes: windowScenes.length,
+      elements: (document.body ?? document.documentElement)?.querySelectorAll("*").length ?? 0,
+      media: media.length,
+      scripts: document.scripts.length,
+      mediaBytes: [...sizes.values()].reduce((sum, bytes) => sum + bytes, 0),
+    };
+  }
   const parkedNames = new Set(
     Array.from(document.querySelectorAll(`[${STUDIO_PREVIEW_PARKED_SCENE_ATTR}]`), (el) =>
       el.getAttribute(SCENE_PART_ATTR),
@@ -6573,6 +6596,7 @@ export function initSandboxRuntimeModular(): void {
       state.currentTime = t;
       if (!window.__HF_EXPORT_RENDER_SEEK_CONFIG) {
         const nowMs = performance.now();
+        const playingOrWaiting = playingOrHeldForData();
         const holder =
           bufferingFor[0] ??
           mediaClipsInWindow.find(
@@ -6586,7 +6610,7 @@ export function initSandboxRuntimeModular(): void {
           filmTime: t,
           fps: state.canonicalFps,
           rate: state.playbackRate,
-          playing: playing || bufferingFor.length > 0,
+          playing: playingOrWaiting,
           hidden: document.visibilityState === "hidden",
           waiting: holder !== undefined,
           heldBy: holder ? heldByMedia(holder, nowMs) : null,
@@ -6599,11 +6623,26 @@ export function initSandboxRuntimeModular(): void {
         noteTroubleTick({
           nowMs,
           filmTime: t,
-          playing: playing || bufferingFor.length > 0,
+          playing: playingOrWaiting,
           clips: mediaClipsInWindow,
           waitingOn: bufferingFor[0],
           heldReason,
           soundElsewhere: (el) => webAudio.ownsElement(el) || claimedByParent(el),
+        });
+        noteTimingTick({
+          nowMs,
+          filmTime: t,
+          playing: playingOrWaiting,
+          hidden: document.visibilityState === "hidden",
+          timelineReady: state.capturedTimeline !== null && state.capturedTimeline !== undefined,
+          picturesShown: mediaClipsInWindow.every(
+            ({ el }) =>
+              el.tagName !== "VIDEO" || el.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA,
+          ),
+          sceneStart: playingOrWaiting
+            ? sceneStartAt(window.__clipManifest?.scenes ?? [], t)
+            : null,
+          shape: previewShape,
         });
       }
       // During a paused Studio manual-edit drag, the draft writer owns the
@@ -6959,7 +6998,7 @@ export function initSandboxRuntimeModular(): void {
         // Through `clampNativeMediaVolume` rather than an inline clamp: that
         // helper exists in `audioGain.ts` for exactly this bound and is what
         // `withUnclampedVolume` uses, so the two cannot drift.
-        el.volume = clampNativeMediaVolume(clipVolume * volume);
+        setRuntimeVolume(el, clampNativeMediaVolume(clipVolume * volume));
       }
     },
     onSetMediaOutputMuted: (muted) => {
@@ -7039,21 +7078,22 @@ export function initSandboxRuntimeModular(): void {
     onAnnounceTimeline: () => {
       if (lastTimeline) postRuntimeMessage(timelineMessage(lastTimeline));
     },
-    onRequestPreviewFacts: () =>
+    onRequestPreviewFacts: () => {
+      const shape = previewShape();
       postRuntimeMessage({
         source: "hf-preview",
         type: "preview-facts",
         facts: {
-          sceneCount: windowScenes.length,
-          mountedElementCount:
-            (document.body ?? document.documentElement)?.querySelectorAll("*").length ?? 0,
-          durationSeconds: clock.getDuration(),
+          sceneCount: shape.scenes,
+          mountedElementCount: shape.elements,
+          durationSeconds: shape.durationSeconds,
           videos: describeVideoSources(),
           lighterAt: lighterLevels(),
           copiesReady: copiesReady(),
           frameShape: readPreviewFrameShape(),
         },
-      }),
+      });
+    },
     onSetPreviewQuality: (level) => {
       setPreviewQuality(level);
       setMotionBlurPreviewQuality(level);

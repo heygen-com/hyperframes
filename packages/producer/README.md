@@ -121,7 +121,7 @@ await executeRenderJob(job, "./my-project", "./output.webm");
 
 The producer captures Chrome screenshots with the page background forced transparent (`html, body, [data-composition-id] { background: transparent !important }`) and the CDP default background override set to RGBA 0,0,0,0. The captured PNGs carry a real alpha channel and that channel is preserved end-to-end:
 
-- VP9 (`webm`) is encoded with `-pix_fmt yuva420p`, `-auto-alt-ref 0`, `-cpu-used 4` by default, and `alpha_mode=1` metadata. Tune the speed/quality tradeoff with `PRODUCER_VP9_CPU_USED` (`-8` to `8`) or local CLI `--vp9-cpu-used`.
+- VP9 (`webm`) is encoded with `-pix_fmt yuva420p`, `-auto-alt-ref 0`, `-cpu-used 4` by default, and `alpha_mode=1` metadata. Tune the speed/quality tradeoff with `PRODUCER_VP9_CPU_USED` (`-8` to `8`) or local CLI `--vp9-cpu-used`. libvpx caps `-cpu-used` at 5 under `-deadline good`, so speeds above 5 need `PRODUCER_VP9_DEADLINE=realtime` (`auto`, the default, uses `realtime` only for the draft presets). `hyperframes render --docker` forwards both `PRODUCER_VP9_DEADLINE` and `PRODUCER_VP9_CPU_USED` from the host; `--vp9-cpu-used` still wins over the env.
 - ProRes 4444 (`mov`) uses `-pix_fmt yuva444p10le` and carries a separate alpha plane. Chrome's RGBA capture, including alpha, is 8 bits per channel; the 10-bit pixel format adds no capture precision.
 - PNG sequences are written without re-encoding (zero-padded `frame_NNNNNN.png`).
 
@@ -193,10 +193,18 @@ const planResult = await planV2(
   "/tmp/plan-v2",
 );
 
-const chunk = await renderChunkV2("/tmp/plan-v2", 0, "/tmp/chunks/0.mp4");
+const chunks = [
+  await renderChunkV2("/tmp/plan-v2", 0, "/tmp/chunks/0.mp4"),
+  await renderChunkV2("/tmp/plan-v2", 1, "/tmp/chunks/1.mp4"),
+];
 
-// Controller-side: stitch chunks into the final deliverable.
-await assembleV2("/tmp/plan-v2", ["/tmp/chunks/0.mp4", "/tmp/chunks/1.mp4"], "/tmp/output.mp4");
+// Controller-side: stitch chunks into the final deliverable. With the chunks' capture modes,
+// assemble refuses unless every chunk reports one supported mode and all are the same; with their
+// launch modes too, the chunks that report one must have launched their browsers the same way.
+await assembleV2("/tmp/plan-v2", ["/tmp/chunks/0.mp4", "/tmp/chunks/1.mp4"], "/tmp/output.mp4", {
+  chunkCaptureModes: chunks.map((chunk) => chunk.captureMode),
+  chunkLaunchModes: chunks.map((chunk) => chunk.launchCaptureMode),
+});
 ```
 
 Cloud adapters should use `planV2WithPublisher()` so artifacts publish

@@ -4,8 +4,10 @@ export type {
   PlaybackHeldBy,
   PlaybackMotionBlurReport,
   PreviewFrameShape,
+  PreviewShape,
   PreviewSizeBuckets,
   PreviewStuckCause,
+  PreviewTiming,
   PreviewTrouble,
   RuntimeSeekOptions,
   RuntimeTimelineClipIdentity,
@@ -168,6 +170,7 @@ export {
 
 export {
   AUDIO_GROUP_RENDER_ID_ATTR,
+  HF_HELD_POSTER_ATTR,
   MEDIA_RENDER_ID_ATTR,
   assignMediaRenderIds,
 } from "./compiler/mediaRenderIds";

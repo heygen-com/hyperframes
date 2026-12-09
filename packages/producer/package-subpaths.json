@@ -18,6 +18,12 @@
       "runtime": "./dist/distributed.js",
       "types": "./dist/distributed.d.ts",
       "environments": ["bun", "node"]
+    },
+    "./s3": {
+      "source": "./src/s3.ts",
+      "runtime": "./dist/s3.js",
+      "types": "./dist/s3.d.ts",
+      "environments": ["bun", "node"]
     }
   }
 }

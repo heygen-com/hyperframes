@@ -85,7 +85,10 @@ export class Work {
     const at = resolve(workFolder(project ?? process.cwd(), dir, { byCurrentFolder: !project }));
     const stateFile = ownOrMissing(join(at, "state.json"));
     const given = await readJson(stateFile).catch(() =>
-      refuse(`${dir} is not an Auto work folder: run \`hyperframes auto read\` first.`),
+      refuse(
+        `${dir} is not an Auto work folder: run \`hyperframes auto read\` first.`,
+        "work_folder",
+      ),
     );
     const state = objectOf(given);
     const root = project === undefined ? keptProject(at, state.project) : resolve(project);
@@ -216,6 +219,7 @@ export class Work {
       if (style && !this.presetKept)
         throw new Refused(
           `There is no style ${style} in the library: ${join(this.state.library, "presets", style, "preset.json")} is not there.`,
+          "no_style",
         );
     }
     return this.presetKept;

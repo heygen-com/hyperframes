@@ -32,6 +32,7 @@ import {
   type PlanV2WithPublisherOptions,
 } from "@hyperframes/producer/distributed";
 import { publishPlanV2FromExecutionPlan } from "../../producer/src/services/distributed/planV2.js";
+import * as chunkObjectKeys from "../../producer/src/services/distributed/chunkObjectKeys.js";
 import { recomputePlanHashFromPlanDir } from "../../producer/src/services/render/stages/freezePlan.js";
 import type {
   AssembleEvent,
@@ -108,8 +109,20 @@ class FakeS3Client {
       return {
         ContentLength: bytes.length,
         Metadata: this.metadata.get(uri),
-        ChecksumSHA256: this.checksums.get(uri),
+        ChecksumSHA256:
+          this.checksums.get(uri) ?? createHash("sha256").update(bytes).digest("base64"),
       };
+    }
+    const createOnly = (command as { input: { IfNoneMatch?: string } }).input.IfNoneMatch === "*";
+    if (createOnly && this.objects.has(uri)) {
+      const error = new Error(
+        "At least one of the pre-conditions you specified did not hold",
+      ) as Error & {
+        $metadata: { httpStatusCode: number };
+      };
+      error.name = "PreconditionFailed";
+      error.$metadata = { httpStatusCode: 412 };
+      throw error;
     }
     if (cmdName === "PutObjectCommand") {
       // Buffer the body so we can record how many bytes were uploaded; the
@@ -513,6 +526,84 @@ describe("handler dispatch", () => {
     expect(s3.objects.get(retry.ChunkS3Uri)?.toString()).toBe("beginframe bytes");
   });
 
+  it("two attempts of one chunk that draw the same attempt id each keep their own bytes", async () => {
+    const tmpRoot = makeTmpRoot();
+    const s3 = new FakeS3Client();
+    s3.objects.set("s3://bucket/project.tar.gz", await makeMinimalProjectTar());
+    let renders = 0;
+    const deps = {
+      s3: s3 as unknown as import("@aws-sdk/client-s3").S3Client,
+      primitives: {
+        planV2WithPublisher: (async (
+          _dir: string,
+          _config: unknown,
+          publisher: PlanV2ArtifactPublisher,
+        ) => {
+          const v1Dir = join(tmpRoot, "v1");
+          makeMinimalV1PlanDir(v1Dir, false);
+          return publishPlanV2FromExecutionPlan(v1Dir, publisher);
+        }) as unknown as typeof import("@hyperframes/producer/distributed").planV2WithPublisher,
+        renderChunk: (async (_planDir: string, _index: number, outputPath: string) => {
+          writeFileSync(outputPath, `attempt ${++renders} bytes`);
+          return {
+            outputPath,
+            outputKind: "file",
+            framesEncoded: 30,
+            sha256: "b".repeat(64),
+            durationMs: 1,
+            planHashMs: 0,
+            sessionBootMs: 0,
+            captureStageMs: 1,
+            encodeStageMs: 0,
+            workers: 1,
+            captureMode: "screenshot",
+            perfPath: `${outputPath}.perf.json`,
+          };
+        }) as unknown as typeof import("@hyperframes/producer/distributed").renderChunk,
+      },
+      tmpRoot,
+      skipChromeResolution: true,
+    };
+    const planned = await handler(
+      {
+        Action: "plan",
+        ProjectS3Uri: "s3://bucket/project.tar.gz",
+        PlanOutputS3Prefix: "s3://bucket/renders/same-id/",
+        Config: { fps: 30, width: 640, height: 360, format: "mp4" },
+      },
+      deps,
+    );
+    if (!("PlanProtocol" in planned) || planned.PlanProtocol !== "v2")
+      throw new Error("expected v2");
+    const chunkEvent = {
+      Action: "renderChunk" as const,
+      PlanV2ManifestS3Uri: planned.PlanV2ManifestS3Uri,
+      PlanV2ArtifactS3Prefix: planned.PlanV2ArtifactS3Prefix,
+      PlanHash: planned.PlanHash,
+      ChunkIndex: 0,
+      ChunkOutputS3Prefix: "s3://bucket/renders/same-id/",
+      Format: "mp4" as const,
+    };
+    // The first two ids drawn are equal, as two 32-bit draws can be.
+    const ids = ["same", "same"];
+    const real = chunkObjectKeys.newChunkAttempt;
+    const drawn = spyOn(chunkObjectKeys, "newChunkAttempt").mockImplementation(
+      () => ids.shift() ?? real(),
+    );
+    try {
+      const first = await handler(chunkEvent, deps);
+      const second = await handler(chunkEvent, deps);
+      if (first.Action !== "renderChunk" || second.Action !== "renderChunk")
+        throw new Error("expected chunk results");
+      expect(second.ChunkS3Uri).not.toBe(first.ChunkS3Uri);
+      expect(s3.objects.get(first.ChunkS3Uri)?.toString()).toBe("attempt 1 bytes");
+      expect(s3.objects.get(second.ChunkS3Uri)?.toString()).toBe("attempt 2 bytes");
+      expect(second.ChunkS3Uri).toContain(`-${second.Attempt}.mp4`);
+    } finally {
+      drawn.mockRestore();
+    }
+  });
+
   it("refuses, before uploading it, a chunk whose renderer reports no capture mode", async () => {
     const tmpRoot = makeTmpRoot();
     const s3 = new FakeS3Client();
@@ -611,6 +702,7 @@ describe("handler dispatch", () => {
           encodeStageMs: 0,
           workers: 1,
           captureMode: "beginframe",
+          launchCaptureMode: "beginframe",
           perfPath: `${outputPath}.perf.json`,
         };
       },
@@ -621,6 +713,7 @@ describe("handler dispatch", () => {
         _chunks: readonly string[],
         audioPath: string | null,
         outputPath: string,
+        _options?: unknown,
       ): Promise<AssembleResult> => {
         expect(audioPath).not.toBeNull();
         expect(readFileSync(audioPath as string, "utf-8")).toBe("AAC");
@@ -695,6 +788,7 @@ describe("handler dispatch", () => {
     );
     if (chunk.Action !== "renderChunk") throw new Error("expected chunk result");
     expect(chunk.CaptureMode).toBe("beginframe");
+    expect(chunk.LaunchCaptureMode).toBe("beginframe");
     const audioDigest = createHash("sha256").update("AAC").digest("hex");
     const audioUri = `${planned.PlanV2ArtifactS3Prefix}/${audioDigest.slice(0, 2)}/${audioDigest}`;
     expect(s3.ops.slice(beforeChunk).some((operation) => operation.uri === audioUri)).toBe(false);
@@ -715,6 +809,7 @@ describe("handler dispatch", () => {
     expect(
       s3.ops.some((operation) => operation.kind === "download" && operation.uri === audioUri),
     ).toBe(true);
+    expect(assembleMock.mock.calls[0]![4]).toMatchObject({ chunkLaunchModes: ["beginframe"] });
   });
 
   it("hands a chunk its deferred video as a pre-signed URL and downloads the rest", async () => {
@@ -918,6 +1013,7 @@ describe("handler dispatch", () => {
         ChunkIndex?: number;
         Attempt?: string;
         CaptureMode?: "beginframe" | "screenshot" | "drawelement";
+        LaunchCaptureMode?: "beginframe" | "screenshot" | "drawelement" | null;
         ChunkRecordVersion?: number;
       }[],
       chunkOutputS3Prefix?: string,
@@ -987,6 +1083,51 @@ describe("handler dispatch", () => {
     ];
     await expect(assemble(chunks, null, results)).rejects.toMatchObject({
       name: "MixedCaptureModesError",
+    });
+    expect(assembleMock).not.toHaveBeenCalled();
+    expect(s3.ops.length).toBe(opsBefore);
+  });
+
+  it("refuses, without reading a chunk, drawelement chunks whose browsers launched in different modes", async () => {
+    const { s3, assembleMock, assemble } = await planStitched(2);
+    const opsBefore = s3.ops.length;
+    const chunks = [
+      "s3://bucket/renders/f/chunks/0000.mp4",
+      "s3://bucket/renders/f/chunks/0001.mp4",
+    ];
+    const results = [
+      {
+        ChunkS3Uri: chunks[0],
+        CaptureMode: "drawelement" as const,
+        LaunchCaptureMode: "beginframe" as const,
+      },
+      {
+        ChunkS3Uri: chunks[1],
+        CaptureMode: "drawelement" as const,
+        LaunchCaptureMode: "screenshot" as const,
+      },
+    ];
+    await expect(assemble(chunks, null, results)).rejects.toMatchObject({
+      name: "MixedCaptureModesError",
+    });
+    expect(assembleMock).not.toHaveBeenCalled();
+    expect(s3.ops.length).toBe(opsBefore);
+  });
+
+  it("refuses, without reading a chunk, a current chunk record with an unknown launch mode", async () => {
+    const { s3, assembleMock, assemble } = await planStitched(2);
+    const opsBefore = s3.ops.length;
+    const chunks = [
+      "s3://bucket/renders/f/chunks/0000.mp4",
+      "s3://bucket/renders/f/chunks/0001.mp4",
+    ];
+    const records = chunks.map((ChunkS3Uri) => ({
+      ChunkS3Uri,
+      CaptureMode: "drawelement" as const,
+      LaunchCaptureMode: "gpu" as unknown as "beginframe",
+    }));
+    await expect(assemble(chunks, null, records)).rejects.toMatchObject({
+      name: "CHUNK_RESULTS_MISMATCH",
     });
     expect(assembleMock).not.toHaveBeenCalled();
     expect(s3.ops.length).toBe(opsBefore);
@@ -1339,6 +1480,9 @@ describe("handler dispatch", () => {
       await assemble(chunks, audioUri);
       expect(assembleMock).toHaveBeenCalledTimes(1);
       expect(audio).toBe("AAC-FROM-AUDIO-TASK");
+      expect(assembleMock.mock.calls[0]![4]).toMatchObject({
+        chunkCaptureModes: ["beginframe", "beginframe"],
+      });
     },
   );
 

@@ -73,7 +73,7 @@ import { defaultLogger } from "../../logger.js";
 import { settleSetupRejectedCode } from "../safeRenderErrorCode.js";
 import {
   applyRenderWarningPolicy,
-  collectVideoMetadataHints,
+  heldVideoCaptureOptions,
   frameStallRule,
 } from "../renderOrchestrator.js";
 import {
@@ -211,6 +211,11 @@ export interface ChunkResult {
    * without inventing an observed mode that may be false.
    */
   captureMode?: CaptureMode;
+  /**
+   * Mode the chunk's browsers launched in. A `drawelement` chunk drives the compositor with BeginFrame
+   * only when this is `beginframe`. Absent when no captured frame reported one.
+   */
+  launchCaptureMode?: CaptureMode;
   /**
    * Path to a sidecar JSON containing per-chunk perf counters. Adapters
    * upload this alongside the chunk so per-chunk regressions are
@@ -394,6 +399,18 @@ export async function createVerifiedDistributedCaptureSession(
     await dependencies.closeCaptureSession(session).catch(() => {});
     throw error;
   }
+}
+
+/** The one mode the chunk's browsers launched in; none when no frame reported one. */
+export function observedChunkLaunchMode(launches: Iterable<string>): CaptureMode | undefined {
+  const modes = [...new Set(launches)];
+  if (modes.length > 1) {
+    throw new MixedCaptureModesError(
+      modes,
+      `capture browsers launched in different modes: ${modes.join(",")}`,
+    );
+  }
+  return modes.find(isCaptureMode);
 }
 
 export function observedChunkCaptureMode(captured: Iterable<string>): CaptureMode {
@@ -845,19 +862,9 @@ export async function renderChunk(
 
     const chunkFrameNumbers = Array.from({ length: framesInChunk }, (_, i) => range.startFrame + i);
     const chunkFps = { num: plan.dimensions.fpsNum, den: plan.dimensions.fpsDen };
-    const deferredVideos = planVideos?.extracted.filter((video) => video.deferredRange) ?? [];
     const shownFrames = planVideos
       ? shownPlanFrameIndexes(planVideos, chunkFrameNumbers, chunkFps)
       : new Map<string, Set<number>>();
-    // The browser cannot load a source read by URL; size its <video> from the plan instead.
-    const remoteVideoIds = new Set(
-      planVideos?.extracted
-        .filter(
-          (video) =>
-            video.deferredRange && Object.hasOwn(remoteSources, video.deferredRange.sourcePath),
-        )
-        .map((video) => video.videoId),
-    );
 
     // ── File server with the seeded-random shim ──
     // `Math.random` / `crypto.getRandomValues` are seeded from virtual
@@ -878,15 +885,8 @@ export async function renderChunk(
       encoder,
       videoCount: planVideos?.videos.length ?? 0,
       html: readFileSync(join(compiledDir, "index.html"), "utf-8"),
-      // The plan ships a deferred source only to chunks that show it; don't wait on the rest.
-      skipReadinessVideoIds: deferredVideos
-        .filter(
-          (video) => !shownFrames.get(video.videoId)?.size || remoteVideoIds.has(video.videoId),
-        )
-        .map((video) => video.videoId),
-      videoMetadataHints: collectVideoMetadataHints(
-        deferredVideos.filter((video) => remoteVideoIds.has(video.videoId)),
-      ),
+      // Distributed renders are SDR only, so no video is kept for Chrome to paint natively.
+      ...heldVideoCaptureOptions(new Set(), planVideos?.extracted ?? []),
     });
     captureOptions.onStaticDedupActivity = () => noteCaptureActivity(job);
 
@@ -921,6 +921,7 @@ export async function renderChunk(
     let captureStageMs = 0;
     let encodeStageMs = 0;
     let captureMode: CaptureMode | undefined;
+    let launchCaptureMode: CaptureMode | undefined;
     const capturePerfs: CapturePerfSummary[] = [];
     const observedModes = new ObservedCaptureModes();
     const captureAttempts: Parameters<typeof runCaptureStage>[0]["captureAttempts"] = [];
@@ -1144,6 +1145,7 @@ export async function renderChunk(
         engineConfig: {
           ffmpegEncodeTimeout: cfg.ffmpegEncodeTimeout,
           vp9CpuUsed: resolveLockedVp9CpuUsed(encoder) ?? cfg.vp9CpuUsed,
+          vp9Deadline: cfg.vp9Deadline,
         },
         // Distributed chunks emit a single ffmpeg call per chunk; the
         // in-process per-chunk-within-chunk path would re-split our
@@ -1157,6 +1159,7 @@ export async function renderChunk(
         // round-trips losslessly.
         lockGopForChunkConcat: !isPngSequence,
         gopSize: chunkGopFrames(framesInChunk, encoder.keyframeIntervalFrames),
+        sceneCutKeyframes: encoder.keyframeIntervalFrames === undefined,
         maxBitrate: encoder.maxBitrate,
         bufferSize: encoder.bufferSize,
       };
@@ -1213,7 +1216,8 @@ export async function renderChunk(
       const precaptureOrNone = (): Promise<string | undefined> =>
         precaptureFrames().catch((error: unknown) => {
           const { kind } = classifyCaptureFailure(error);
-          if (kind === "cancelled" || kind === "memory_exhaustion") throw error;
+          if (kind === "cancelled" || kind === "memory_exhaustion" || kind === "authoring")
+            throw error;
           log.warn("[renderChunk] fast capture pass failed; capturing every frame layered", {
             chunkIndex,
             error: error instanceof Error ? error.message : String(error),
@@ -1330,9 +1334,12 @@ export async function renderChunk(
             throw captureError;
           });
 
-          return observedChunkCaptureMode(observedModes.frames);
+          const effective = observedChunkCaptureMode(observedModes.frames);
+          launchCaptureMode = observedChunkLaunchMode(observedModes.launches);
+          return effective;
         },
         resetForScreenshotRetry: async () => {
+          launchCaptureMode = undefined;
           await overlap.current?.abort();
           overlap.current = null;
           // A mode switch is a whole-chunk retry. Do not allow successfully
@@ -1393,8 +1400,8 @@ export async function renderChunk(
           fps: { num: plan.dimensions.fpsNum, den: plan.dimensions.fpsDen },
           timeoutMs: cfg.ffmpegProcessTimeout,
         });
-        rmSync(videoOnlyPath, { force: true });
-        rmSync(audioScratchPath, { force: true });
+        removeWorkDir(videoOnlyPath, log);
+        removeWorkDir(audioScratchPath, log);
       }
       encodeStageMs = Date.now() - encodeStarted;
     } finally {
@@ -1439,6 +1446,7 @@ export async function renderChunk(
       videoExtractMs,
       workers: chunkWorkerCount,
       captureMode,
+      launchCaptureMode,
       // Device-pixel box each video's frames were extracted to cover; a video not listed kept full size.
       videoShownBoxes: Object.fromEntries(shownBoxes ?? []),
       ...(layeredPerf ? { layeredPerf } : {}),
@@ -1479,6 +1487,7 @@ export async function renderChunk(
       encodeStageMs,
       workers: chunkWorkerCount,
       captureMode,
+      launchCaptureMode,
       perfPath,
     };
   } catch (error) {

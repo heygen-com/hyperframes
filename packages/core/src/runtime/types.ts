@@ -394,6 +394,48 @@ export type RuntimePreviewTroubleMessage = {
   trouble: PreviewTrouble;
 };
 
+/** The project's size, beside its timing so a slow preview can be read against its shape. */
+export type PreviewShape = {
+  durationSeconds: number;
+  scenes: number;
+  elements: number;
+  media: number;
+  scripts: number;
+  /** Bytes on disk of its media files the host's facts know the size of. */
+  mediaBytes: number;
+};
+
+/** How long the preview took to load and how it played, since its page started. Numbers only. */
+export type PreviewTiming = {
+  load: {
+    fetch: { requests: number; bytes: number; queuedMs: number };
+    pageParseMs: number | null;
+    setupStartMs: number | null;
+    timelineMs: number | null;
+    firstFrameMs: number | null;
+    firstPlayingMs: number | null;
+  };
+  /** Holds: the playhead standing still 0.5 s or more while playing, whatever it waited on. */
+  playback: {
+    playedS: number;
+    wallS: number;
+    frames: number;
+    longFrames: number;
+    holds: number;
+    heldS: number;
+    worstScene?: { startS: number; holds: number; heldS: number; longFrames: number } | null;
+  };
+  shape: PreviewShape | null;
+  machine: { cores: number | null; memoryGb: number | null };
+  trouble: PreviewTrouble;
+};
+
+export type RuntimePreviewTimingMessage = {
+  source: "hf-preview";
+  type: "preview-timing";
+  timing: PreviewTiming;
+};
+
 export type RuntimePreviewFactsMessage = {
   source: "hf-preview";
   type: "preview-facts";
@@ -421,6 +463,7 @@ export type RuntimeOutboundMessage =
   | RuntimePreviewHealthMessage
   | RuntimePreviewFactsMessage
   | RuntimePreviewTroubleMessage
+  | RuntimePreviewTimingMessage
   | RuntimeTimelineMessage
   | RuntimeDiagnosticMessage
   | RuntimePickerHoveredMessage
