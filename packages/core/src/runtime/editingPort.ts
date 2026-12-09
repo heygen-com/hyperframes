@@ -254,7 +254,6 @@ export const EDITING_CONNECT = "editing-connect";
 /** Frame to parent, on the window, once per page as the runtime loads: carries its port in the transfer list. */
 export const EDITING_PORT = "editing-port";
 
-/** The runtime's port when `event` is its `editing-port` offer, else null; the offer's `doc` names the page. */
 export function offeredEditingPort(event: MessageEvent<unknown>): MessagePort | null {
   const data = event.data as { source?: unknown; type?: unknown; v?: unknown } | null;
   if (data?.source !== "hf-preview" || data.type !== EDITING_PORT) return null;
