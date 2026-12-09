@@ -9,9 +9,8 @@ export interface HdrDroppedEffect {
 }
 
 /**
- * The HDR composite layers native HDR video frames itself, so effects on the video's pixels are lost:
- * its own or a wrapper's filter, mask and clip, and an overlapping element's backdrop-filter or blend
- * mode. Read at the page's first state only.
+ * Effects the HDR composite loses on HDR video: its own or a wrapper's filter, mask and clip, and an
+ * overlapping element's backdrop-filter or blend mode. Read at the page's first state only.
  */
 export async function findHdrDroppedEffects(
   page: Page,
