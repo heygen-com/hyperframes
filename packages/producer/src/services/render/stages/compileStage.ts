@@ -35,15 +35,17 @@
  *     same behavior as before this PR.
  */
 
+import { requireOutputDimensions } from "../outputDimensions.js";
 import { existsSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { escapesAssetRoot } from "../../../utils/paths.js";
-import type { ChromaSubsampling, EngineConfig } from "@hyperframes/engine";
+import { privateCacheRoot, type ChromaSubsampling, type EngineConfig } from "@hyperframes/engine";
 import { suggestMatchingPreset, type CanvasResolution } from "@hyperframes/core";
 import { extractStandaloneEntryFromIndex, isTemplateEntry } from "@hyperframes/core/compiler";
 import { readTextFile } from "@hyperframes/parsers/asset-resolution";
+import { assertCompositionFileSize } from "@hyperframes/core/compiler";
 import type { CompiledComposition } from "../../htmlCompiler.js";
-import { compileForRender } from "../../htmlCompiler.js";
+import { compileForRenderInWorker } from "../../compileInWorker.js";
 import type { ProducerLogger } from "../../../logger.js";
 import {
   applyRenderModeHints,
@@ -56,6 +58,15 @@ import {
   dropMediaOutsideProject,
   preflightCompositionAssetMediaTypes,
 } from "../../assetMediaType.js";
+
+function animatedGifCacheDir(extractCacheDir: string | undefined): string | undefined {
+  try {
+    const root = extractCacheDir && privateCacheRoot(resolve(extractCacheDir));
+    return root ? join(root, "animated-gif") : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export interface CompileStageInput {
   projectDir: string;
@@ -176,6 +187,7 @@ export function resolveEntryHtmlPath(input: {
         `Entry file "${relative(projectDir, path)}" leads outside the project folder`,
       );
     }
+    assertCompositionFileSize(path, relative(projectDir, path));
     return readTextFile(path);
   };
   const htmlPath = join(projectDir, entryFile);
@@ -241,20 +253,24 @@ export async function runCompileStage(input: CompileStageInput): Promise<Compile
   const assetRoot = job.config.allowOutsideProjectAssets ? undefined : projectDir;
   const htmlPath = resolveEntryHtmlPath({ projectDir, workDir, entryFile, log, assetRoot });
   const compileStart = Date.now();
-  const compiled = await compileForRender(projectDir, htmlPath, join(workDir, "downloads"), {
-    log,
-    failClosedFontFetch: failClosedFontFetch === true,
-    allowSystemFontCapture,
-    abortSignal,
-    variables: input.variables,
-    urlByAbsentLocalPath: input.urlByAbsentLocalPath,
-    pageMotionBlur: input.pageMotionBlur,
-    animatedGifCacheDir: cfg.extractCacheDir
-      ? join(cfg.extractCacheDir, "animated-gif")
-      : undefined,
-    ffmpegProcessTimeout: cfg.ffmpegProcessTimeout,
-    allowOutsideProjectAssets: job.config.allowOutsideProjectAssets,
-  });
+  const compiled = await compileForRenderInWorker(
+    projectDir,
+    htmlPath,
+    join(workDir, "downloads"),
+    {
+      log,
+      failClosedFontFetch: failClosedFontFetch === true,
+      allowSystemFontCapture,
+      abortSignal,
+      variables: input.variables,
+      urlByAbsentLocalPath: input.urlByAbsentLocalPath,
+      pageMotionBlur: input.pageMotionBlur,
+      animatedGifCacheDir: animatedGifCacheDir(cfg.extractCacheDir),
+      ffmpegProcessTimeout: cfg.ffmpegProcessTimeout,
+      allowOutsideProjectAssets: job.config.allowOutsideProjectAssets,
+      includeOutsideScripts: job.config.includeOutsideScripts,
+    },
+  );
   assertNotAborted();
   const compileOnlyMs = Date.now() - compileStart;
   // Fold three signals into a single capture-mode decision: caller's
@@ -271,13 +287,7 @@ export async function runCompileStage(input: CompileStageInput): Promise<Compile
   // fast capture is on. Render-mode hints (e.g. raw requestAnimationFrame)
   // still force screenshot below — those are correctness routings that
   // drawElement must honor.
-  // The fast-capture video gate was REMOVED here once Chrome 151 fixed crbug
-  // 521861819. It keyed on compiled.videos.length > 0 as a proxy for the
-  // word-by-word caption opacity pattern (drawElementImage dropped the promoted
-  // opacity layers mid-fade, ~12 dB). On the 151 pinned floor, video + nested-fade
-  // comps render correctly on the drawElement path (verified PSNR=inf vs baseline);
-  // see docs/fast-capture-limitations.md Lim 2.
-  // Fast-capture 3D-transform gate, same shape as the video gate above.
+  // Fast-capture 3D-transform gate.
   // drawElementImage paints CSS 3D rendering contexts incorrectly:
   // backface-visibility:hidden is ignored (mid-flip elements capture their
   // mirrored backface), siblings of the 3D context can drop out, and the
@@ -291,7 +301,7 @@ export async function runCompileStage(input: CompileStageInput): Promise<Compile
   let deCompileGate: string | undefined;
   if (
     cfg.useDrawElement &&
-    process.env.HF_FAST_CAPTURE_3D !== "true" &&
+    cfg.captureOverrides?.threeD !== true &&
     compiled.usesThreeDTransforms
   ) {
     cfg.useDrawElement = false;
@@ -313,7 +323,7 @@ export async function runCompileStage(input: CompileStageInput): Promise<Compile
   // for R&D.
   if (
     cfg.useDrawElement &&
-    process.env.HF_FAST_CAPTURE_ANCESTOR_BG !== "true" &&
+    cfg.captureOverrides?.ancestorBackground !== true &&
     compiled.hasAncestorBackgroundImage
   ) {
     cfg.useDrawElement = false;
@@ -331,7 +341,7 @@ export async function runCompileStage(input: CompileStageInput): Promise<Compile
   // drawElement opt-in keeps the old preference.
   if (
     cfg.useDrawElement &&
-    process.env.PRODUCER_EXPERIMENTAL_FAST_CAPTURE !== "true" &&
+    cfg.captureOverrides?.drawElementOptIn !== true &&
     compiled.hasShaderTransitions
   ) {
     cfg.useDrawElement = false;
@@ -408,6 +418,8 @@ export async function runCompileStage(input: CompileStageInput): Promise<Compile
   });
   const outputWidth = Math.round(width * deviceScaleFactor);
   const outputHeight = Math.round(height * deviceScaleFactor);
+  requireOutputDimensions(job.config.expectedOutputDimensions, outputWidth, outputHeight);
+  if (job.config.expectedOutputDimensions !== undefined) job.outputDimensionsChecked = true;
   if (deviceScaleFactor !== 1) {
     log.info("Scaling composition via deviceScaleFactor", {
       compositionWidth: width,

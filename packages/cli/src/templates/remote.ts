@@ -5,7 +5,8 @@
 
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { installItem, listRegistryItems, loadAllItems } from "../registry/index.js";
+import { terminalText } from "@hyperframes/core";
+import { installItem } from "../registry/index.js";
 import { resolveItemWithDependencies } from "../registry/resolver.js";
 import { gateRegistryItemsCompatibility } from "../registry/compatibility.js";
 
@@ -14,29 +15,6 @@ import { gateRegistryItemsCompatibility } from "../registry/compatibility.js";
 // sync with any future move prevents silent breakage of installed CLIs.
 export const TEMPLATES_DIR = "registry/examples";
 export const MANIFEST_FILENAME = "templates.json";
-
-export interface RemoteTemplateInfo {
-  id: string;
-  label: string;
-  hint: string;
-  bundled: boolean;
-}
-
-/**
- * List available remote templates — kept for backwards compat with external
- * imports. Internally, `resolveTemplateList` in generators.ts is what init.ts
- * uses, and it goes through the registry resolver directly.
- */
-export async function listRemoteTemplates(): Promise<RemoteTemplateInfo[]> {
-  const entries = await listRegistryItems({ type: "hyperframes:example" });
-  const items = await loadAllItems(entries);
-  return items.map((item) => ({
-    id: item.name,
-    label: item.title,
-    hint: item.description,
-    bundled: false,
-  }));
-}
 
 /**
  * Download a template into destDir. Delegates to the registry installer.
@@ -50,10 +28,10 @@ export async function listRemoteTemplates(): Promise<RemoteTemplateInfo[]> {
  * aborts before a single file is written.
  */
 export async function fetchRemoteTemplate(templateId: string, destDir: string): Promise<void> {
-  const items = await resolveItemWithDependencies(templateId);
+  const items = await resolveItemWithDependencies(templateId, { types: ["hyperframes:example"] });
   const warnings = gateRegistryItemsCompatibility(items);
   for (const warning of warnings) {
-    process.stderr.write(`hyperframes:registry ${warning}\n`);
+    process.stderr.write(`hyperframes:registry ${terminalText(warning)}\n`);
   }
   for (const item of items) {
     await installItem(item, { destDir });

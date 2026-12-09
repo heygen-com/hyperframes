@@ -77,6 +77,7 @@ describe("runAssembleStage audio duration parity", () => {
     expect(padOrTrimAudioMock).toHaveBeenCalledWith({
       videoPath: "/tmp/video-only.mp4",
       audioPath: "/tmp/audio.m4a",
+      inputPeakVerified: undefined,
       outputPath: "/tmp/audio.duration-normalized.m4a",
       signal: undefined,
       timeoutMs: 1_234_000,
@@ -92,13 +93,16 @@ describe("runAssembleStage audio duration parity", () => {
     );
   });
 
-  it("normalizes from the PCM the audio stage kept, not from its AAC", async () => {
-    await runAssembleStage(makeInput({ audioPcmPath: "/tmp/audio-source.wav" }));
+  it("normalizes from the PCM the audio stage kept, and forwards audioPeakVerified only when supplied", async () => {
+    await runAssembleStage(
+      makeInput({ audioPcmPath: "/tmp/audio-source.wav", audioPeakVerified: true }),
+    );
 
     expect(padOrTrimAudioMock).toHaveBeenCalledWith(
       expect.objectContaining({
         audioPath: "/tmp/audio.m4a",
         sourcePath: "/tmp/audio-source.wav",
+        inputPeakVerified: true,
       }),
     );
   });
@@ -122,6 +126,7 @@ describe("runAssembleStage audio duration parity", () => {
     expect(padOrTrimAudioMock).toHaveBeenCalledWith({
       videoPath: "/tmp/video-only.mp4",
       audioPath: "/tmp/audio.m4a",
+      inputPeakVerified: undefined,
       outputPath: "/tmp/audio.duration-normalized.m4a",
       signal: undefined,
       timeoutMs: 1_234_000,
@@ -229,6 +234,7 @@ describe("runAssembleStage HLS packaging", () => {
     expect(padOrTrimAudioMock).toHaveBeenCalledWith({
       videoPath: "/tmp/video-only.mp4",
       audioPath: "/tmp/audio.m4a",
+      inputPeakVerified: undefined,
       outputPath: "/tmp/audio.duration-normalized.m4a",
       signal: undefined,
       timeoutMs: 1_234_000,

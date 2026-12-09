@@ -58,9 +58,23 @@ export type {
 
 // ── Configuration ──────────────────────────────────────────────────────────────
 export {
+  capturePlanOf,
+  ENGINE_CONFIG_ROLES,
+  isKeyedSetting,
+  withCapturePlan,
+  type CapturePlan,
+  type ConfigRole,
+} from "./configRoles.js";
+export {
   resolveConfig,
+  resolveCaptureOverrides,
+  withCaptureDefaults,
+  readCaptureOverrides,
+  CAPTURE_OVERRIDE_DEFAULTS,
   resolvePageNavigationTimeout,
+  resolveRestrictPageNetwork,
   validateEngineConfigSnapshot,
+  parseEngineConfigSnapshot,
   DEFAULT_CONFIG,
   scaleProtocolTimeoutForComposition,
   shouldClampToScreenshotForConcreteGpu,
@@ -69,6 +83,7 @@ export {
   resolveExtractCacheDir,
   defaultExtractCacheDir,
   EXTRACT_CACHE_DIR_DISABLED_ALIASES,
+  type CaptureOverrides,
   type EngineConfig,
   type ExtractCacheDirResolution,
 } from "./config.js";
@@ -76,17 +91,22 @@ export {
   SDR_RGB_TO_BT709_FILTER,
   SDR_RGB_TO_TAGGED_BT709_FILTER,
 } from "./utils/sdrCaptureColor.js";
+export { beginFrameRunsOn } from "./services/beginFramePlatform.js";
 export {
   DEFAULT_VP9_CPU_USED,
   MAX_VP9_CPU_USED,
   MIN_VP9_CPU_USED,
   normalizeVp9CpuUsed,
+  DEFAULT_VP9_DEADLINE,
+  isVp9DeadlineSetting,
+  type Vp9DeadlineSetting,
 } from "./services/vp9Options.js";
 export {
   getCgroupMemoryLimitMb,
   getSystemTotalMb,
   hostCpuCount,
   usableCpuCount,
+  cpuBudget,
   isLowMemorySystem,
   LOW_MEMORY_TOTAL_MB_THRESHOLD,
 } from "./services/systemMemory.js";
@@ -94,6 +114,7 @@ export {
 // ── Browser management ─────────────────────────────────────────────────────────
 export { chromeMajorCeiling } from "./services/chromeHostCeiling.js";
 export {
+  absorbBrowserPipeErrors,
   acquireBrowser,
   setHostHandlesSigint,
   releaseBrowser,
@@ -101,7 +122,9 @@ export {
   closeBrowserPool,
   resolveHeadlessShellPath,
   resolveBrowserGpuMode,
+  probedHardwareGpu,
   buildChromeArgs,
+  DISABLE_FRAME_RATE_LIMIT_FLAG,
   compositionRequiresWebGpu,
   assertWebGpuAdapterAvailable,
   usesSoftwareWebGpu,
@@ -136,6 +159,7 @@ export {
   captureFrameToBuffer,
   captureFrameToBufferPipelined,
   captureFramesBatchPipelined,
+  clearStaticDedupAnchor,
   DrawElementVerificationError,
   isDrawElementVerificationError,
   getDrawElementVerificationDetails,
@@ -159,18 +183,28 @@ export {
   type StaticVerificationOutcome,
   VfxFailureError,
   ImageMissingFromFrameError,
+  PageNotReadyError,
   waitForImagesReady,
   evaluateHfDiagnostic,
   buildZeroDurationDiagnostic,
   applyVideoMetadataHints,
+  readChromeCpuSeconds,
 } from "./services/frameCapture.js";
+export { answerPageDialogs } from "./services/openPage.js";
 export {
   CaptureFailure,
   classifyCaptureFailure,
   isFatalCaptureFailure,
+  isTransientScreenshotRefusal,
   type CaptureFailureKind,
   type CaptureWorkerDiagnostic,
 } from "./services/captureFailure.js";
+export {
+  PageScriptBusyError,
+  isPageScriptBusyError,
+  sessionFailure,
+} from "./services/pageResponsiveness.js";
+export { createStallClock, type StallClock } from "./utils/stallClock.js";
 export {
   createChromeMemorySampler,
   type ChromeMemoryStats,
@@ -198,9 +232,15 @@ export {
 
 // ── Encoding ───────────────────────────────────────────────────────────────────
 export {
+  describeVideoEncoderArgs,
+  type VideoEncoderSettings,
+} from "./services/videoEncoderSettings.js";
+export { concatListInputArgs, concatListText } from "@hyperframes/parsers/ff-binaries";
+export {
   buildEncoderArgs,
   encodeFramesFromDir,
   buildConcatArgs,
+  writeVideoConcatList,
   concatVideoFiles,
   encodeFramesChunkedConcat,
   muxVideoWithAudio,
@@ -300,7 +340,14 @@ export {
 } from "./services/videoFrameExtractor.js";
 export { qualifyVideoLayer } from "./services/videoLayerPassthrough.js";
 export { isSelfOrAncestorHidden } from "./services/mediaHidden.js";
-export { directorySizeBytes, gcExtractionCache } from "./services/extractionCache.js";
+export {
+  createCacheLease,
+  directorySizeBytes,
+  gcExtractionCache,
+  privateCacheRoot,
+  type CacheLease,
+} from "./services/extractionCache.js";
+export { ownerRecordState, processOwnerRecord, type OwnerRecord } from "./utils/processOwner.js";
 
 export {
   resolveReferencedStart,
@@ -320,6 +367,7 @@ export {
 } from "./services/audioMixer.js";
 export { audioFailureDiagnostics } from "./services/audioFailureDiagnostic.js";
 export { cloneCaptureWarning, cloneCaptureWarnings } from "./services/captureWarning.js";
+export { boundedPageText, retainCapturePerf } from "./services/pageTextBounds.js";
 export type {
   AudioElement,
   AudioFailureReason,
@@ -334,6 +382,7 @@ export type {
 
 // ── Parallel rendering ─────────────────────────────────────────────────────────
 export {
+  captureMemoryRetryWorkers,
   calculateOptimalWorkers,
   computeWorkerSizing,
   selectVerifySampleIndicesForTask,
@@ -350,6 +399,7 @@ export {
   type WorkerSizingBound,
   type WorkerSizingConfig,
   type LandedFrame,
+  type ParallelCaptureHooks,
   type ParallelProgress,
   type ParallelWorkerPhaseDiagnostic,
 } from "./services/parallelCoordinator.js";
@@ -382,7 +432,16 @@ export {
   settleOnBrowserSafePort,
 } from "./utils/browserSafePort.js";
 
+export {
+  answerOwnLoopbackHostOnly,
+  answerPageLoadsFromOwnOriginOnly,
+  isOwnLoopbackHost,
+  refuseSignInReturns,
+  SAME_ORIGIN_FRAMING_HEADERS,
+} from "./utils/loopbackOnly.js";
+
 export { readWebGlVendorInfoFromCanvas } from "./utils/readWebGlVendorInfoFromCanvas.js";
+export { createConcurrencyLimit } from "./utils/concurrencyLimit.js";
 
 export {
   extractMediaMetadata,
@@ -395,6 +454,7 @@ export {
   PROBE_FACTS_VERSION,
   buildProbeFactsText,
   probeMediaProfile,
+  isStructurallyIncompletePngError,
   runFfprobe,
   analyzeKeyframeIntervals,
   type VideoMetadata,
@@ -402,6 +462,8 @@ export {
   type MediaProbeProfile,
   type KeyframeAnalysis,
 } from "./utils/ffprobe.js";
+
+export { urlInputArgs, withPublicOnlyProxy } from "./utils/urlInput.js";
 
 export { mediaIdPathSegment } from "./utils/mediaPathSegment.js";
 
@@ -411,6 +473,7 @@ export {
   assertMediaPayload,
   playlistLeavesItsFolder,
   fingerprintElementId,
+  isNotImagePayload,
   isNotMediaPayload,
 } from "./utils/notMediaPayload.js";
 
@@ -422,6 +485,7 @@ export {
   fetchPublicHttpsText,
   isHttpUrl,
   safeDownloadUrlIdentity,
+  isUrlNotPermittedError,
   writeUrlDownloadTelemetry,
   type SafeDownloadUrlIdentity,
   type UrlDownloadOptions,
@@ -430,7 +494,15 @@ export {
 } from "./utils/urlDownloader.js";
 export { isBlockedNetworkHost } from "./utils/networkPolicy.js";
 export {
+  assetRootsRefusal,
+  isInsideAssetRoots,
+  isPrivateUnderAssetRoots,
+} from "./utils/assetRoots.js";
+export { onRenderRefusal } from "./services/publicNetwork/captureProxy.js";
+export type { RefusedHostClass } from "./services/publicNetwork/publicNetwork.js";
+export {
   runFfmpeg,
+  withFfmpegProgress,
   formatFfmpegError,
   describeFfmpegFailure,
   isExternalFfmpegInterruption,
@@ -438,7 +510,7 @@ export {
   type RunFfmpegResult,
 } from "./utils/runFfmpeg.js";
 export { aacSegmentCount, encodeAac } from "./services/aacEncode.js";
-export { applyAudioFxChain } from "./services/audioFxRender.js";
+export { applyAudioFxChain, AudioFxRenderError } from "./services/audioFxRender.js";
 export {
   ManagedChildProcess,
   type ManagedChildProcessOptions,
@@ -453,9 +525,14 @@ export {
   FFPROBE_PATH_ENV,
 } from "./utils/ffmpegBinaries.js";
 
-export { trackChildProcess, killTrackedProcesses } from "./utils/processTracker.js";
+export {
+  trackChildProcess,
+  killTrackedProcesses,
+  onTrackedChildProcess,
+} from "./utils/processTracker.js";
 export { renameWithRetry, renameWithRetryAsync } from "@hyperframes/core/rename-retry";
 export { removeScratch, collectScratchLeftovers } from "@hyperframes/core/remove-scratch";
+export { retrySpawnWhileLocked } from "./utils/spawnLockRetry.js";
 
 // drawElement self-verify comparison — shared by the streaming drain
 // (producer) and the parallel disk-path verify (parallelCoordinator).
@@ -467,6 +544,11 @@ export {
   blitRgba8OverRgb48le,
   blitRgb48leRegion,
   blitRgb48leAffine,
+  alphaPlaneToGrey,
+  greyToAlphaPlane,
+  premultipliedToRgba64le,
+  splitRgba64le,
+  type AlphaPlane,
   parseTransformMatrix,
   roundedRectAlpha,
   resampleRgb48leObjectFit,
@@ -515,6 +597,9 @@ export {
   queryElementStacking,
   measureVideoShownBoxes,
   measureVideoShownBoxRanges,
+  measureVideoShownBoxPart,
+  mergeVideoShownBoxParts,
+  type ShownBoxPart,
   type ShownBox,
   type ShownBoxRange,
   type VideoElementBounds,
@@ -563,7 +648,12 @@ export {
   pipeLaunchClosedOnMac,
   sandboxDeniedRemediation,
 } from "./services/sandboxLaunch.js";
-export { launchWithChromeSandboxFallback } from "./services/chromeSandbox.js";
+export {
+  chromeSandboxArgs,
+  chromeSandboxEnabled,
+  launchWithChromeSandboxFallback,
+  type ChromeSandboxHost,
+} from "@hyperframes/core/chrome-sandbox";
 export {
   VariablesInvalidError,
   type VariablesIssue,

@@ -16,6 +16,7 @@
  * exist, leaving the caller with empty maps that the hot loop tolerates.
  */
 
+import { alphaDecoderFor, videoHasAlpha } from "@hyperframes/parsers/media-alpha";
 import { mkdirSync, readFileSync, rmSync, statSync, statfsSync } from "node:fs";
 import {
   type CaptureSession,
@@ -31,6 +32,7 @@ import {
   resolveVideoExtractionWindow,
   runFfmpeg,
   type TimelineExtractionWindow,
+  urlInputArgs,
   type VideoMetadata,
   videoStartOnMediaTimeline,
 } from "@hyperframes/engine";
@@ -383,7 +385,15 @@ async function probeFirstTick(
   runFfmpegImpl: typeof runFfmpeg,
   abortSignal: AbortSignal | undefined,
 ): Promise<number> {
-  const args = ["-ss", String(mediaStart), "-i", srcPath, "-frames:v", "1"];
+  const args = [
+    ...urlInputArgs(srcPath),
+    "-ss",
+    String(mediaStart),
+    "-i",
+    srcPath,
+    "-frames:v",
+    "1",
+  ];
   const result = await runFfmpegImpl([...args, ...["-vf", "showinfo", "-f", "null", "-"]], {
     signal: abortSignal,
   });
@@ -445,7 +455,7 @@ export async function extractHdrVideoFrames(args: {
     );
     extractionWindows.set(videoId, { window, metadata });
     prep.hdrVideoStartTimes.set(videoId, window.compositionStart);
-    const frameSize = dims.width * dims.height * 6;
+    const frameSize = dims.width * dims.height * hdrBytesPerPixel(metadata);
     const frames = window.finalFrameOnly ? 1 : Math.ceil(window.durationSeconds * fps);
     scratchBytes +=
       Math.min(frames, maxResident * hdrWindowFrames(frameSize, windowBytes)) * frameSize;
@@ -467,7 +477,10 @@ export async function extractHdrVideoFrames(args: {
       const frameDir = createStagingDir(framesDir, `hdr_${tempDirSafePrefix(videoId)}-`);
       createdFrameDirs.add(frameDir);
       const dims = prep.hdrExtractionDims.get(videoId) ?? { width, height };
-      const frameSize = dims.width * dims.height * 6;
+      const hasAlpha = hdrHasAlpha(metadata);
+      // VP8/VP9 keep alpha in a side plane only their libvpx decoders read; ProRes 4444's own decoder reads it.
+      const decoder = hasAlpha ? alphaDecoderFor(metadata.videoCodec) : null;
+      const frameSize = dims.width * dims.height * hdrBytesPerPixel(metadata);
       const extractionMediaStart = window.extractionMediaStart ?? window.mediaStart;
       const ffmpegSeek = ffmpegSeekSeconds(metadata, extractionMediaStart);
       const scale = `scale=${dims.width}:${dims.height}:force_original_aspect_ratio=increase,crop=${dims.width}:${dims.height}`;
@@ -490,6 +503,8 @@ export async function extractHdrVideoFrames(args: {
             ? // Decode before seeking for the one-frame path. Input-side seeking can
               // return zero frames for valid unindexed/negative-base transports.
               [
+                ...urlInputArgs(srcPath),
+                ...(decoder ? ["-c:v", decoder] : []),
                 "-i",
                 srcPath,
                 "-ss",
@@ -508,9 +523,18 @@ export async function extractHdrVideoFrames(args: {
                 firstFrame: spec.firstFrame,
                 frames: spec.frames,
                 scale,
+                decoder,
               });
           const result = await runFfmpegImpl(
-            [...ffmpegArgs, "-pix_fmt", "rgb48le", "-f", "rawvideo", "-y", spec.path],
+            [
+              ...ffmpegArgs,
+              "-pix_fmt",
+              hasAlpha ? "rgba64le" : "rgb48le",
+              "-f",
+              "rawvideo",
+              "-y",
+              spec.path,
+            ],
             { signal: abortSignal },
           );
           if (!result.success) {
@@ -551,6 +575,12 @@ export async function extractHdrVideoFrames(args: {
           return held.totalFrames;
         },
         scratch: Buffer.allocUnsafe(frameSize),
+        ...(hasAlpha && {
+          alpha: {
+            colour: Buffer.allocUnsafe(dims.width * dims.height * 6),
+            plane: new Uint16Array(dims.width * dims.height),
+          },
+        }),
         loop: video.loop,
         mediaStart: extractionMediaStart,
         videoStartSeconds: videoStartOnMediaTimeline(metadata),
@@ -584,6 +614,7 @@ function hdrWindowFfmpegArgs(a: {
   firstFrame: number;
   frames: number;
   scale: string;
+  decoder: string | null;
 }): string[] {
   const unit = Math.ceil(a.fps);
   const seekFrame = a.firstFrame < unit ? 0 : (Math.floor(a.firstFrame / unit) - 1) * unit;
@@ -591,10 +622,18 @@ function hdrWindowFfmpegArgs(a: {
   const filters = [`fps=${a.fpsArg}:start_time=${(a.firstTick / a.fps).toFixed(6)}`, a.scale];
   if (trim > 0) filters.push(`trim=start_frame=${trim}`);
   return [
-    ...["-ss", (a.ffmpegSeek + seekFrame / a.fps).toFixed(6), "-i", a.srcPath],
+    ...urlInputArgs(a.srcPath),
+    ...["-ss", (a.ffmpegSeek + seekFrame / a.fps).toFixed(6)],
+    ...(a.decoder ? ["-c:v", a.decoder] : []),
+    ...["-i", a.srcPath],
     ...["-vf", filters.join(","), "-frames:v", String(a.frames), "-fps_mode", "passthrough"],
   ];
 }
+
+const hdrHasAlpha = (metadata: VideoMetadata) =>
+  videoHasAlpha(metadata.videoCodec, metadata.hasAlpha, metadata.alphaPlaneDecoded);
+
+const hdrBytesPerPixel = (metadata: VideoMetadata) => (hdrHasAlpha(metadata) ? 8 : 6);
 
 function holdFirstFrameUntilStreamStarts(
   windows: HdrFrameWindows,
@@ -609,60 +648,95 @@ function holdFirstFrameUntilStreamStarts(
   };
 }
 
+/** Shrinks the box uniformly so page CSS alone cannot size a buffer larger than the frame. */
+export function fitHdrImageLayoutToFrame(
+  layout: { width: number; height: number },
+  frameWidth: number,
+  frameHeight: number,
+): { width: number; height: number } {
+  const scale = Math.min(1, frameWidth / layout.width, frameHeight / layout.height);
+  if (scale === 1) return layout;
+  return {
+    width: Math.max(1, Math.floor(layout.width * scale)),
+    height: Math.max(1, Math.floor(layout.height * scale)),
+  };
+}
+
+export interface HdrImageDecodeResult {
+  buffers: Map<string, HdrImageBuffer>;
+  releaseReservation: () => void;
+}
+
 /**
  * Decode each HDR image into an rgb48le buffer, resampling to the element's
- * layout box if known. Failures abort the render to avoid shipping missing
- * layers (the hot loop has no fallback for a missing HDR layer that the
- * composition expects to see).
+ * layout box (fitted inside the output frame) if known. Every buffer is counted
+ * against the HDR extraction budget until the caller releases the reservation.
+ * Failures abort the render to avoid shipping missing layers (the hot loop has
+ * no fallback for a missing HDR layer that the composition expects to see).
  */
 export function decodeHdrImageBuffers(args: {
   log: ProducerLogger;
   hdrImageSrcPaths: Map<string, string>;
   prep: HdrResourcePrep;
   hdrDiagnostics: HdrDiagnostics;
-}): Map<string, HdrImageBuffer> {
-  const { log, hdrImageSrcPaths, prep, hdrDiagnostics } = args;
+  width: number;
+  height: number;
+}): HdrImageDecodeResult {
+  const { log, hdrImageSrcPaths, prep, hdrDiagnostics, width, height } = args;
+  const budgetBytes = resolveHdrExtractionBudgetBytes(process.env[HDR_EXTRACTION_MAX_BYTES_ENV]);
+  const releases: Array<() => void> = [];
+  const releaseReservation = () => {
+    for (const release of releases.splice(0)) release();
+  };
   const out = new Map<string, HdrImageBuffer>();
   for (const [imageId, srcPath] of hdrImageSrcPaths) {
     try {
       const decoded = decodePngToRgb48le(readFileSync(srcPath));
+      const releaseDecoded = reserveHdrExtractionBytes(decoded.data.length, budgetBytes);
       const layout = prep.hdrExtractionDims.get(imageId);
-      const fitInfo = prep.hdrImageFitInfo.get(imageId);
-      if (layout && (layout.width !== decoded.width || layout.height !== decoded.height)) {
-        const fit = normalizeObjectFit(fitInfo?.fit);
+      if (!layout || (layout.width === decoded.width && layout.height === decoded.height)) {
+        releases.push(releaseDecoded);
+        out.set(imageId, decoded);
+        continue;
+      }
+      const target = fitHdrImageLayoutToFrame(layout, width, height);
+      if (target !== layout) {
+        log.warn("HDR image layout box is larger than the output frame; drawing it smaller", {
+          imageId,
+          layout: `${layout.width}x${layout.height}`,
+          drawn: `${target.width}x${target.height}`,
+        });
+      }
+      try {
+        releases.push(reserveHdrExtractionBytes(target.width * target.height * 6, budgetBytes));
+        const fitInfo = prep.hdrImageFitInfo.get(imageId);
         const resampled = resampleRgb48leObjectFit(
           decoded.data,
           decoded.width,
           decoded.height,
-          layout.width,
-          layout.height,
-          fit,
+          target.width,
+          target.height,
+          normalizeObjectFit(fitInfo?.fit),
           fitInfo?.position,
         );
-        out.set(imageId, {
-          data: resampled,
-          width: layout.width,
-          height: layout.height,
-        });
-      } else {
-        out.set(imageId, {
-          data: Buffer.from(decoded.data),
-          width: decoded.width,
-          height: decoded.height,
-        });
+        out.set(imageId, { data: resampled, width: target.width, height: target.height });
+      } finally {
+        releaseDecoded();
       }
     } catch (err) {
+      releaseReservation();
       hdrDiagnostics.imageDecodeFailures += 1;
+      const message = err instanceof Error ? err.message : String(err);
       log.error("HDR image decode failed; aborting render", {
         imageId,
         srcPath,
-        error: err instanceof Error ? err.message : String(err),
+        error: message,
       });
       throw new Error(
-        `HDR image decode failed for image "${imageId}". ` +
+        `HDR image decode failed for image "${imageId}": ${message}. ` +
           `Aborting render to avoid shipping missing HDR image layers.`,
       );
     }
   }
-  return out;
+  return { buffers: out, releaseReservation };
 }

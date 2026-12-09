@@ -17,7 +17,7 @@ import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Storage } from "@google-cloud/storage";
-import { hashProjectDir, listSiteFiles } from "@hyperframes/producer/distributed";
+import { hashProjectDir, listSiteFilesForUpload } from "@hyperframes/producer/distributed";
 import { formatGcsUri, tarDirectory, uploadFileToGcs } from "../gcsTransport.js";
 
 /** Options for {@link deploySite}. */
@@ -32,6 +32,10 @@ export interface DeploySiteOptions {
    * the hash of the project tree picks it.
    */
   siteId?: string;
+  /** When set, the upload is refused unless `bucketName` is a bucket of this GCP project. */
+  bucketProjectId?: string;
+  onNotice?: (message: string) => void;
+  includeOutsideFiles?: boolean;
   /** Injection seam for tests. Production callers leave unset. */
   storage?: Storage;
 }
@@ -65,11 +69,14 @@ export async function deploySite(opts: DeploySiteOptions): Promise<SiteHandle> {
     throw new Error(`[deploySite] projectDir is not a directory: ${opts.projectDir}`);
   }
 
-  const files = listSiteFiles(opts.projectDir);
+  const storage = opts.storage ?? new Storage();
+  if (opts.bucketProjectId) {
+    await assertBucketInProject(storage, opts.bucketName, opts.bucketProjectId);
+  }
+  const files = listSiteFilesForUpload(opts.projectDir, opts.onNotice, opts.includeOutsideFiles);
   const siteId = opts.siteId ?? hashProjectDir(opts.projectDir, files);
   const key = `sites/${siteId}/project.tar.gz`;
   const projectGcsUri = formatGcsUri({ bucket: opts.bucketName, key });
-  const storage = opts.storage ?? new Storage();
   const file = storage.bucket(opts.bucketName).file(key);
 
   // Existence short-circuit. Adopters re-rendering the same project on a
@@ -103,6 +110,25 @@ export async function deploySite(opts: DeploySiteOptions): Promise<SiteHandle> {
     };
   } finally {
     rmSync(workdir, { recursive: true, force: true });
+  }
+}
+
+async function assertBucketInProject(
+  storage: Pick<Storage, "getBuckets">,
+  bucketName: string,
+  projectId: string,
+): Promise<void> {
+  let buckets: { name: string }[];
+  try {
+    [buckets] = await storage.getBuckets({ project: projectId, prefix: bucketName });
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `[deploySite] could not list the buckets of project "${projectId}" (needs storage.buckets.list): ${reason}`,
+    );
+  }
+  if (!buckets.some((bucket) => bucket.name === bucketName)) {
+    throw new Error(`[deploySite] bucket "${bucketName}" is not in project "${projectId}"`);
   }
 }
 

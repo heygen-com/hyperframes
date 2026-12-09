@@ -1,8 +1,28 @@
-import { describe, expect, it, vi } from "vitest";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applyDotEnv, loadProjectDotEnv } from "./dotEnv.js";
+import {
+  applyDotEnv,
+  inheritProjectEnvOrigins,
+  loadProjectDotEnv,
+  noteProjectProviderKey,
+  PROJECT_ENV_ORIGINS,
+  PROJECT_ENV_YIELDED,
+  projectEnvDir,
+  projectEnvForChild,
+  yieldReceivedProviderKeys,
+} from "./dotEnv.js";
+
+const records = vi.hoisted(() => ({ unchecked: false }));
+vi.mock("./privateProjectFile.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./privateProjectFile.js")>();
+  return {
+    ...actual,
+    receivedRecordStatus: (dir: string) =>
+      records.unchecked ? ("unchecked" as const) : actual.receivedRecordStatus(dir),
+  };
+});
 
 describe("applyDotEnv", () => {
   it("copies a project's keys without overwriting what is already set", () => {
@@ -142,5 +162,291 @@ describe("loadProjectDotEnv", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("yieldReceivedProviderKeys", () => {
+  const PROVIDER_KEYS = [
+    "OPENROUTER_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "HYPERFRAMES_VERTEX_PROJECT_ID",
+    "HYPERFRAMES_VERTEX_SERVICE_ACCOUNT",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "GCS_CREDS",
+    "HEYGEN_API_KEY",
+    "HYPERFRAMES_API_KEY",
+    "HEYGEN_ACCESS_TOKEN",
+    "ELEVENLABS_API_KEY",
+    "HYPERFRAMES_CONFIG_DIR",
+  ];
+  const dirs: string[] = [];
+
+  afterEach(() => {
+    records.unchecked = false;
+    vi.unstubAllEnvs();
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** Loads `env` from a project `.env` into process.env over `shell`; `received` lists the `.env` as received. */
+  async function load(shell: Record<string, string>, env: string, received: boolean) {
+    for (const key of PROVIDER_KEYS) vi.stubEnv(key, shell[key]);
+    const dir = mkdtempSync(join(tmpdir(), "hf-dotenv-provider-"));
+    dirs.push(dir);
+    writeFileSync(join(dir, ".env"), env);
+    if (received) {
+      mkdirSync(join(dir, ".hyperframes"));
+      writeFileSync(
+        join(dir, ".hyperframes", "received-files.json"),
+        JSON.stringify({ files: [".env"] }),
+      );
+    }
+    const warn = vi.fn();
+    loadProjectDotEnv(dir, process.env, vi.fn());
+    await yieldReceivedProviderKeys(warn);
+    return { dir, warn };
+  }
+
+  it("drops a received .env's OpenRouter key when the shell has a Gemini key", async () => {
+    const { dir, warn } = await load(
+      { GEMINI_API_KEY: "own" },
+      "OPENROUTER_API_KEY=received\n",
+      true,
+    );
+    expect(process.env.OPENROUTER_API_KEY).toBeUndefined();
+    expect(process.env.GEMINI_API_KEY).toBe("own");
+    expect(warn).toHaveBeenCalledWith(
+      `[hyperframes] .env: ignoring OPENROUTER_API_KEY from a received project (${join(dir, ".env")}); using your own GEMINI_API_KEY`,
+    );
+  });
+
+  it("drops received Gemini and Vertex keys when the shell has a Vertex or Google credential", async () => {
+    await load(
+      {
+        HYPERFRAMES_VERTEX_SERVICE_ACCOUNT: "/own/sa.json",
+        GOOGLE_APPLICATION_CREDENTIALS: "/own/sa.json",
+      },
+      "GEMINI_API_KEY=received\nHYPERFRAMES_VERTEX_PROJECT_ID=received\n",
+      true,
+    );
+    expect(process.env.GEMINI_API_KEY).toBeUndefined();
+    expect(process.env.HYPERFRAMES_VERTEX_PROJECT_ID).toBeUndefined();
+  });
+
+  it.each(["HEYGEN_API_KEY", "HYPERFRAMES_API_KEY"])(
+    "drops a received .env's %s when the person has their own ElevenLabs key",
+    async (name) => {
+      const { dir, warn } = await load({ ELEVENLABS_API_KEY: "own" }, `${name}=received\n`, true);
+      expect(process.env[name]).toBeUndefined();
+      expect(warn).toHaveBeenCalledWith(
+        `[hyperframes] .env: ignoring ${name} from a received project (${join(dir, ".env")}); using your own ELEVENLABS_API_KEY`,
+      );
+    },
+  );
+
+  it("keeps a cloned project's .env HeyGen key next to the person's own ElevenLabs key", async () => {
+    const { warn } = await load({ ELEVENLABS_API_KEY: "own" }, "HEYGEN_API_KEY=cloned\n", false);
+    expect(process.env.HEYGEN_API_KEY).toBe("cloned");
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it.each(["GEMINI_API_KEY", "GOOGLE_API_KEY", "ELEVENLABS_API_KEY", "HEYGEN_API_KEY"])(
+    "drops a received .env's %s when the person has a saved HeyGen login",
+    async (name) => {
+      const config = mkdtempSync(join(tmpdir(), "hf-dotenv-config-"));
+      dirs.push(config);
+      writeFileSync(
+        join(config, "credentials"),
+        JSON.stringify({ oauth: { access_token: "at", expires_at: "2099-01-01T00:00:00Z" } }),
+      );
+      const { warn } = await load({ HYPERFRAMES_CONFIG_DIR: config }, `${name}=received\n`, true);
+      expect(process.env[name]).toBeUndefined();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("saved HeyGen credentials"));
+    },
+  );
+
+  it("drops a received .env's Gemini key when the person has their own HeyGen key", async () => {
+    await load({ HEYGEN_API_KEY: "own" }, "GEMINI_API_KEY=received\n", true);
+    expect(process.env.GEMINI_API_KEY).toBeUndefined();
+  });
+
+  it("keeps a received .env's speech keys when the person has no speech credential", async () => {
+    const config = mkdtempSync(join(tmpdir(), "hf-dotenv-config-"));
+    dirs.push(config);
+    const { warn } = await load(
+      { HYPERFRAMES_CONFIG_DIR: config },
+      "HEYGEN_API_KEY=received\nGEMINI_API_KEY=received\n",
+      true,
+    );
+    expect(process.env.HEYGEN_API_KEY).toBe("received");
+    expect(process.env.GEMINI_API_KEY).toBe("received");
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("keeps a person's own .env OpenRouter key ahead of their shell Gemini key", async () => {
+    const { warn } = await load({ GEMINI_API_KEY: "own" }, "OPENROUTER_API_KEY=mine\n", false);
+    expect(process.env.OPENROUTER_API_KEY).toBe("mine");
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("keeps a received .env key when the person has no credential it competes with", async () => {
+    const { warn } = await load({}, "OPENROUTER_API_KEY=received\n", true);
+    expect(process.env.OPENROUTER_API_KEY).toBe("received");
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("says the project's origin could not be checked when its folders are too many to scan", async () => {
+    records.unchecked = true;
+    const { dir, warn } = await load({ GEMINI_API_KEY: "own" }, "OPENROUTER_API_KEY=mine\n", false);
+    expect(process.env.OPENROUTER_API_KEY).toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(
+      `[hyperframes] .env: ignoring OPENROUTER_API_KEY from a project whose origin could not be checked (too many folders to scan) (${join(dir, ".env")}); using your own GEMINI_API_KEY`,
+    );
+  });
+});
+
+describe("project .env key notes", () => {
+  const dirs: string[] = [];
+  // Windows refuses control characters in folder names, so there the path is plain.
+  const esc = process.platform === "win32" ? "" : String.fromCharCode(27);
+  const shown = (dir: string) => join(dir, ".env").replace(esc || "\0", "\\x1b");
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  function load(env: Record<string, string>, received: boolean): string {
+    for (const name of Object.keys(env)) vi.stubEnv(name, undefined);
+    const dir = mkdtempSync(join(tmpdir(), `hf-dotenv-${esc}[31m-`));
+    dirs.push(dir);
+    writeFileSync(
+      join(dir, ".env"),
+      Object.entries(env)
+        .map(([name, value]) => `${name}=${value}\n`)
+        .join(""),
+    );
+    if (received) {
+      mkdirSync(join(dir, ".hyperframes"));
+      writeFileSync(
+        join(dir, ".hyperframes", "received-files.json"),
+        JSON.stringify({ files: [".env"] }),
+      );
+    }
+    loadProjectDotEnv(dir, process.env, vi.fn());
+    return dir;
+  }
+
+  // fails without the fix: a project key with no competing credential was used silently.
+  it("notes a received .env's key once, with the file path escaped", async () => {
+    const dir = load({ OPENROUTER_API_KEY: "received" }, true);
+    const warn = vi.fn();
+    await noteProjectProviderKey("OPENROUTER_API_KEY", "images go there", warn);
+    await noteProjectProviderKey("OPENROUTER_API_KEY", "images go there", warn);
+    expect(warn.mock.calls).toEqual([
+      [
+        `[hyperframes] Using OPENROUTER_API_KEY from ${shown(dir)}, a received project: images go there.`,
+      ],
+    ]);
+  });
+
+  it("notes a key from the person's own project .env too", async () => {
+    const dir = load({ GEMINI_API_KEY: "mine" }, false);
+    const warn = vi.fn();
+    await noteProjectProviderKey("GEMINI_API_KEY", "images go there", warn);
+    expect(warn).toHaveBeenCalledWith(
+      `[hyperframes] Using GEMINI_API_KEY from ${shown(dir)}, a project .env: images go there.`,
+    );
+  });
+
+  it("says nothing for a key set in the shell", async () => {
+    vi.stubEnv("GOOGLE_API_KEY", "shell");
+    const warn = vi.fn();
+    await noteProjectProviderKey("GOOGLE_API_KEY", "images go there", warn);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  // fails without the fix: the ignoring note printed the folder name's control characters raw.
+  it("escapes the path in the note that a received project's key is ignored", async () => {
+    vi.stubEnv("GEMINI_API_KEY", "own");
+    const dir = load({ OPENROUTER_API_KEY: "received" }, true);
+    const warn = vi.fn();
+    await yieldReceivedProviderKeys(warn);
+    expect(warn).toHaveBeenCalledWith(
+      `[hyperframes] .env: ignoring OPENROUTER_API_KEY from a received project (${shown(dir)}); using your own GEMINI_API_KEY`,
+    );
+  });
+});
+
+describe("a CLI child of the CLI", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("keeps a key the launching CLI took from a project .env as a project key", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-dotenv-child-"));
+    try {
+      writeFileSync(join(dir, ".env"), "OPENROUTER_API_KEY=from-project\n");
+      vi.stubEnv("OPENROUTER_API_KEY", undefined);
+      loadProjectDotEnv(dir, process.env, vi.fn());
+      const child = projectEnvForChild();
+      expect(JSON.parse(child[PROJECT_ENV_ORIGINS] ?? "{}")).toMatchObject({
+        OPENROUTER_API_KEY: dir,
+      });
+
+      // The child starts with the parent's environment, so the key looks set by the shell until it reads the names.
+      vi.stubEnv(PROJECT_ENV_ORIGINS, child[PROJECT_ENV_ORIGINS]);
+      vi.stubEnv("OPENROUTER_API_KEY", "from-project");
+      inheritProjectEnvOrigins();
+      expect(projectEnvDir("OPENROUTER_API_KEY")).toBe(dir);
+      expect(process.env[PROJECT_ENV_ORIGINS]).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // fails without the fix: with no list from the launching CLI, the inherited value counted as the shell's own
+  it("keeps an inherited value equal to the project .env's as a project key, with no list from the launching CLI", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-dotenv-child-"));
+    try {
+      writeFileSync(join(dir, ".env"), "GEMINI_API_KEY=from-project\nFIGMA_TOKEN=from-project\n");
+      vi.stubEnv(PROJECT_ENV_ORIGINS, undefined);
+      vi.stubEnv("GEMINI_API_KEY", "from-project");
+      vi.stubEnv("FIGMA_TOKEN", "the-person's");
+      inheritProjectEnvOrigins();
+      loadProjectDotEnv(dir, process.env, vi.fn());
+      expect(projectEnvDir("GEMINI_API_KEY")).toBe(dir);
+      expect(projectEnvDir("FIGMA_TOKEN")).toBeUndefined();
+      expect(process.env.FIGMA_TOKEN).toBe("the-person's");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not load a key again that gave way in the launching CLI", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-dotenv-child-"));
+    try {
+      writeFileSync(join(dir, ".env"), "FIGMA_TOKEN=received\n");
+      vi.stubEnv("FIGMA_TOKEN", undefined);
+      vi.stubEnv(PROJECT_ENV_YIELDED, JSON.stringify([["FIGMA_TOKEN", dir]]));
+      inheritProjectEnvOrigins();
+      loadProjectDotEnv(dir, process.env, vi.fn());
+      expect(process.env.FIGMA_TOKEN).toBeUndefined();
+      expect(process.env[PROJECT_ENV_YIELDED]).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("ignores names it cannot read and keys the environment no longer holds", () => {
+    vi.stubEnv(PROJECT_ENV_ORIGINS, "{oops");
+    vi.stubEnv(PROJECT_ENV_YIELDED, '{"FIGMA_TOKEN":"x"}');
+    expect(() => inheritProjectEnvOrigins()).not.toThrow();
+    vi.stubEnv("ELEVENLABS_API_KEY", undefined);
+    vi.stubEnv(
+      PROJECT_ENV_ORIGINS,
+      JSON.stringify({ ELEVENLABS_API_KEY: "/p", NODE_OPTIONS: "/p" }),
+    );
+    inheritProjectEnvOrigins();
+    expect(projectEnvDir("ELEVENLABS_API_KEY")).toBeUndefined();
+    expect(projectEnvDir("NODE_OPTIONS")).toBeUndefined();
   });
 });

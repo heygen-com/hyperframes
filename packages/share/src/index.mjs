@@ -87,4 +87,6 @@ export {
   createProjectShareSourceStore,
 } from "./shareSources.mjs";
 
-export { SourceIgnoreError } from "./sourceIgnore.mjs";
+export { readSourceIgnore, SourceIgnoreError } from "./sourceIgnore.mjs";
+
+export { sourceReconnect } from "./sources/reconnect.mjs";

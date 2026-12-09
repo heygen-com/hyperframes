@@ -2,7 +2,13 @@ import { existsSync } from "node:fs";
 import { platform } from "node:os";
 import { buildChromeLaunchEnv } from "@hyperframes/core/chrome-env";
 import { findFfBinary } from "@hyperframes/parsers/ff-binaries";
-import { ensureBrowser, findBrowser, type BrowserResult } from "./manager.js";
+import {
+  ensureBrowser,
+  findRenderBrowser,
+  isLinuxArm,
+  managedChromeVersion,
+  type BrowserResult,
+} from "./manager.js";
 import { describeBrowserInstall, type BrowserInstallFacts } from "./installFacts.js";
 import {
   FFMPEG_PATH_ENV,
@@ -19,6 +25,7 @@ import {
 import { getFreeDiskMb } from "../telemetry/system.js";
 import { runCancellableProcess } from "../utils/cancellableProcess.js";
 import { normalizeErrorMessage } from "../utils/errorMessage.js";
+import { processReadArgs } from "../utils/windowsProcesses.js";
 
 export type EnvironmentCheckLevel = "ok" | "warn" | "error";
 
@@ -28,6 +35,7 @@ export interface EnvironmentCheckOutcome {
   detail: string;
   level: EnvironmentCheckLevel;
   title?: string;
+  code?: string;
   hint?: string;
   path?: string;
   /** Major version parsed from the tool's own `-version`/`--version` output, when available. */
@@ -126,6 +134,7 @@ async function checkFFmpeg(signal?: AbortSignal): Promise<EnvironmentCheckOutcom
       ok: false,
       level: "error",
       title: "FFmpeg not found",
+      code: "ffmpeg_not_found",
       detail: missingConfigured,
       hint: getFFmpegInstallHint(),
     };
@@ -163,6 +172,7 @@ async function checkFFmpeg(signal?: AbortSignal): Promise<EnvironmentCheckOutcom
     ok: false,
     level: "error",
     title: "FFmpeg not found",
+    code: "ffmpeg_not_found",
     // Second sentence dropped: "the render cannot proceed" is already said by
     // the error this accompanies, and in Studio by the disabled Export button.
     detail: "FFmpeg is required to encode video.",
@@ -178,6 +188,7 @@ async function checkFFprobe(signal?: AbortSignal): Promise<EnvironmentCheckOutco
       ok: false,
       level: "error",
       title: "FFprobe not found",
+      code: "ffprobe_not_found",
       detail: missingConfigured,
       hint: getFFmpegInstallHint(),
     };
@@ -194,6 +205,7 @@ async function checkFFprobe(signal?: AbortSignal): Promise<EnvironmentCheckOutco
     ok: false,
     level: "error",
     title: "FFprobe not found",
+    code: "ffprobe_not_found",
     detail:
       "FFprobe is required to probe media assets. It ships with FFmpeg but was not found on PATH.",
     hint: getFFmpegInstallHint(),
@@ -276,18 +288,8 @@ async function windowsChromeVersionMajor(
   try {
     const { stdout } = await runCancellableProcess(
       "powershell.exe",
-      [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        "(Get-Item -LiteralPath $env:HF_CHROME).VersionInfo.ProductVersion",
-      ],
-      {
-        signal,
-        timeoutMs: 10_000,
-        maxBufferBytes: 4 * 1024,
-        env: { ...process.env, HF_CHROME: executablePath },
-      },
+      processReadArgs("version", executablePath),
+      { signal, timeoutMs: 10_000, maxBufferBytes: 4 * 1024 },
     );
     return extractMajorVersion(stdout);
   } catch {
@@ -331,50 +333,57 @@ async function chromeLaunchOutcome(
   }
 }
 
+async function checkExplicitChrome(
+  browserPath: string,
+  signal?: AbortSignal,
+): Promise<EnvironmentCheckOutcome> {
+  if (existsSync(browserPath)) {
+    return chromeLaunchOutcome(
+      browserPath,
+      {
+        name: "Chrome",
+        ok: true,
+        level: "ok",
+        detail: `explicit: ${browserPath}`,
+        path: browserPath,
+      },
+      signal,
+    );
+  }
+  return {
+    name: "Chrome",
+    ok: false,
+    level: "error",
+    title: "Chrome not found",
+    code: "chrome_not_found",
+    detail: `Chrome binary not found at "${browserPath}".`,
+    hint: "Run: npx hyperframes browser ensure",
+  };
+}
+
+async function lookupRenderBrowser(
+  signal?: AbortSignal,
+): Promise<{ info?: BrowserResult; failure?: string }> {
+  // A refusal (a missing configured path, a cache folder another account can
+  // write, a failed download) is what this check reports, so it never throws
+  // to the caller (notably `doctor`, documented to exit 0 when checks fail).
+  try {
+    const info = signal
+      ? await ensureBrowser({ preferManagedChrome: true, signal })
+      : await findRenderBrowser();
+    return { info };
+  } catch (error) {
+    if (signal?.aborted) signal.throwIfAborted();
+    return { failure: normalizeErrorMessage(error) };
+  }
+}
+
 async function checkChrome(
   browserPath?: string,
   signal?: AbortSignal,
 ): Promise<EnvironmentCheckOutcome> {
-  if (browserPath) {
-    if (existsSync(browserPath)) {
-      return chromeLaunchOutcome(
-        browserPath,
-        {
-          name: "Chrome",
-          ok: true,
-          level: "ok",
-          detail: `explicit: ${browserPath}`,
-          path: browserPath,
-        },
-        signal,
-      );
-    }
-    return {
-      name: "Chrome",
-      ok: false,
-      level: "error",
-      title: "Chrome not found",
-      detail: `Chrome binary not found at "${browserPath}".`,
-      hint: "Run: npx hyperframes browser ensure",
-    };
-  }
-
-  // A corrupt/partial browser cache (stub files where a version dir is
-  // expected, missing executable, malformed metadata) makes findBrowser throw.
-  // That is the exact condition this check exists to report, so treat any
-  // failure as "Chrome not found" rather than letting it crash the caller
-  // (notably `doctor`, which is documented to exit 0 even when checks fail).
-  let info: Awaited<ReturnType<typeof findBrowser>>;
-  let failure: string | undefined;
-  try {
-    info = signal
-      ? await ensureBrowser({ preferManagedChrome: true, signal })
-      : await findBrowser();
-  } catch (error) {
-    if (signal?.aborted) signal.throwIfAborted();
-    info = undefined;
-    failure = normalizeErrorMessage(error);
-  }
+  if (browserPath) return checkExplicitChrome(browserPath, signal);
+  const { info, failure } = await lookupRenderBrowser(signal);
   if (info) {
     return chromeLaunchOutcome(
       info.executablePath,
@@ -388,16 +397,27 @@ async function checkChrome(
       signal,
     );
   }
-
+  if (failure === undefined) return renderDownloadsChrome();
   return {
     name: "Chrome",
     ok: false,
     level: "error",
     title: "Chrome not found",
-    detail: failure ?? "Chrome Headless Shell is required for local rendering.",
-    hint: "Run: npx hyperframes browser ensure",
+    code: "chrome_not_found",
+    detail: failure,
+    ...(signal ? { hint: "Run: npx hyperframes browser ensure" } : {}),
   };
 }
+
+const renderDownloadsChrome = (): EnvironmentCheckOutcome => ({
+  name: "Chrome",
+  ok: true,
+  level: "warn",
+  detail: isLinuxArm()
+    ? "Not installed yet: render installs system Chromium with apt-get first."
+    : `Not downloaded yet: render downloads chrome-headless-shell ${managedChromeVersion()} first.`,
+  hint: "Run: npx hyperframes browser ensure",
+});
 
 /** Resolves the render browser the way `hyperframes render` does; a refusal carries the check's own message. */
 export async function resolveRenderBrowser(signal?: AbortSignal): Promise<BrowserResult> {

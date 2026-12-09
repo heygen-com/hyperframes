@@ -82,6 +82,26 @@ describe("rhythm", () => {
     ).toBeGreaterThan(0.9);
   });
 
+  // fails without the fix: the first frame had no rise, so a hit at 0 s was never a beat.
+  it("reports the beat at 0 s of a track that starts on the beat", () => {
+    const truth = grid(0, 0.5, 19.5);
+    const { beats } = rhythm(drums(truth, 4, 20));
+    expect(beats.times[0]).toBeLessThanOrEqual(0.01);
+    expect(recall(beats.times, truth)).toBe(1);
+    expect(tempoOf(beats.times).value).toBe(120);
+  });
+
+  it("does not call the sound starting at 0 s a beat when the first hit is off that grid", () => {
+    const truth = grid(0.4, 0.5, 19.5);
+    const track = drums(truth, 4, 20);
+    const bed = track.channels[0]!;
+    const noise = random(11);
+    for (let i = 0; i < bed.length; i++) bed[i]! += 0.05 * noise();
+    const { beats } = rhythm(track);
+    expect(beats.times[0]).toBeCloseTo(0.4, 1);
+    expect(recall(beats.times, truth)).toBeGreaterThan(0.95);
+  });
+
   it("follows a tempo that changes partway through", () => {
     const truth = [...grid(0.25, 0.6, 15), ...grid(15.25, 0.45, 30)];
     const { beats } = rhythm(drums(truth, 4, 30));

@@ -10,6 +10,11 @@ import { chunkCrc32 } from "./crc32.js";
 
 // ── PNG decoder ───────────────────────────────────────────────────────────────
 
+/** Ceiling for user-supplied rgb48le images and their resampled layout buffers. */
+export const MAX_RGB48LE_PIXELS = 8192 * 8192;
+/** Chrome caps screenshots at 16384 px per side, so `decodePng` never needs more. */
+const MAX_SCREENSHOT_PIXELS = 16384 * 16384;
+
 function paeth(a: number, b: number, c: number): number {
   const p = a + b - c;
   const pa = Math.abs(p - a);
@@ -18,6 +23,46 @@ function paeth(a: number, b: number, c: number): number {
   if (pa <= pb && pa <= pc) return a;
   if (pb <= pc) return b;
   return c;
+}
+
+/** Checks the IHDR size before any allocation and inflates exactly the bytes it declares. */
+function inflateScanlines(
+  idatChunks: Buffer[],
+  header: { width: number; height: number; bitDepth: number; colorType: number },
+  caller: string,
+  maxPixels: number,
+): { decompressed: Buffer; bpp: number; stride: number } {
+  const { width, height, bitDepth, colorType } = header;
+  if (bitDepth !== 8 && bitDepth !== 16) {
+    throw new Error(`${caller}: unsupported bit depth ${bitDepth} (expected 8 or 16)`);
+  }
+  if (width === 0 || height === 0 || width * height > maxPixels) {
+    throw new Error(
+      `${caller}: ${width}x${height} PNG is outside the supported size (max ${maxPixels} pixels)`,
+    );
+  }
+
+  // Bytes per pixel: channels x bytes-per-channel
+  const channels = colorType === 6 ? 4 : 3;
+  const bpp = channels * (bitDepth / 8);
+  const stride = width * bpp;
+  const expectedLength = height * (stride + 1);
+
+  let decompressed: Buffer;
+  try {
+    decompressed = inflateSync(Buffer.concat(idatChunks), { maxOutputLength: expectedLength });
+  } catch (err) {
+    throw new Error(
+      `${caller}: image data does not inflate to ${expectedLength} bytes for ${width}x${height}`,
+      { cause: err },
+    );
+  }
+  if (decompressed.length !== expectedLength) {
+    throw new Error(
+      `${caller}: image data inflates to ${decompressed.length} bytes, expected ${expectedLength}`,
+    );
+  }
+  return { decompressed, bpp, stride };
 }
 
 /**
@@ -32,6 +77,7 @@ function paeth(a: number, b: number, c: number): number {
 function decodePngRaw(
   buf: Buffer,
   caller: string,
+  maxPixels: number,
 ): { width: number; height: number; bitDepth: number; colorType: number; rawPixels: Buffer } {
   // Verify PNG signature
   if (
@@ -89,13 +135,12 @@ function decodePngRaw(
     );
   }
 
-  // Bytes per pixel: channels x bytes-per-channel
-  const channels = colorType === 6 ? 4 : 3;
-  const bpp = channels * (bitDepth / 8);
-  const stride = width * bpp;
-
-  const compressed = Buffer.concat(idatChunks);
-  const decompressed = inflateSync(compressed);
+  const { decompressed, bpp, stride } = inflateScanlines(
+    idatChunks,
+    { width, height, bitDepth, colorType },
+    caller,
+    maxPixels,
+  );
 
   // Reconstruct filtered rows into a flat pixel buffer (no filter bytes)
   const rawPixels = Buffer.allocUnsafe(height * stride);
@@ -158,7 +203,11 @@ function decodePngRaw(
  * Returns a Uint8Array of width*height*4 bytes in RGBA order.
  */
 export function decodePng(buf: Buffer): { width: number; height: number; data: Uint8Array } {
-  const { width, height, bitDepth, colorType, rawPixels } = decodePngRaw(buf, "decodePng");
+  const { width, height, bitDepth, colorType, rawPixels } = decodePngRaw(
+    buf,
+    "decodePng",
+    MAX_SCREENSHOT_PIXELS,
+  );
 
   if (bitDepth !== 8) {
     throw new Error(`decodePng: unsupported bit depth ${bitDepth} (expected 8)`);
@@ -244,7 +293,11 @@ export function encodePng(width: number, height: number, rgba: Uint8Array): Buff
  * Supports colorType 2 (RGB) and 6 (RGBA) at 16-bit depth, non-interlaced.
  */
 export function decodePngToRgb48le(buf: Buffer): { width: number; height: number; data: Buffer } {
-  const { width, height, bitDepth, colorType, rawPixels } = decodePngRaw(buf, "decodePngToRgb48le");
+  const { width, height, bitDepth, colorType, rawPixels } = decodePngRaw(
+    buf,
+    "decodePngToRgb48le",
+    MAX_RGB48LE_PIXELS,
+  );
 
   if (bitDepth !== 16) {
     throw new Error(`decodePngToRgb48le: unsupported bit depth ${bitDepth} (expected 16)`);
@@ -368,15 +421,38 @@ function getSrgbToSignalLut(transfer: "hlg" | "pq" | "srgb"): Uint16Array {
  * @param height    Canvas height in pixels
  * @param transfer  HDR transfer function — selects the correct sRGB→HDR LUT
  */
+/** A layered canvas's coverage, 0-65535 per pixel, beside its premultiplied rgb48le colour. */
+export type AlphaPlane = Uint16Array;
+
+/** "Over" for coverage: a layer covering `coverage` (0-1) of a pixel adds that much of what is left. */
+function coverPixel(alpha: AlphaPlane | undefined, pixel: number, coverage: number): void {
+  if (!alpha) return;
+  alpha[pixel] = Math.round(coverage * 65535 + (alpha[pixel] ?? 0) * (1 - coverage));
+}
+
+function coverFromRgba(alpha: AlphaPlane | undefined, rgba: Uint8Array): void {
+  if (!alpha) return;
+  for (let i = 0; i < alpha.length; i++) {
+    const a = rgba[i * 4 + 3] ?? 0;
+    if (a > 0) coverPixel(alpha, i, a / 255);
+  }
+}
+
+function coverRow(alpha: AlphaPlane | undefined, start: number, end: number): void {
+  alpha?.fill(65535, start, end);
+}
+
 export function blitRgba8OverRgb48le(
   domRgba: Uint8Array,
   canvas: Buffer,
   width: number,
   height: number,
   transfer: "hlg" | "pq" | "srgb" = "hlg",
+  alpha?: AlphaPlane,
 ): void {
   const pixelCount = width * height;
   const lut = getSrgbToSignalLut(transfer);
+  coverFromRgba(alpha, domRgba);
 
   for (let i = 0; i < pixelCount; i++) {
     const da = domRgba[i * 4 + 3] ?? 0;
@@ -464,6 +540,78 @@ export function roundedRectAlpha(
  * @param canvasHeight Canvas height in pixels (used to clip the destination region)
  * @param opacity      Optional opacity 0.0–1.0 (default 1.0 = fully opaque copy)
  */
+/** The share of a source pixel that lands: opacity, its rounded-corner mask and its own alpha; 0 skips it. */
+function sourceCoverage(
+  op: number,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  borderRadius: [number, number, number, number] | undefined,
+  sourceAlpha: AlphaPlane | undefined,
+): number {
+  const mask = borderRadius ? roundedRectAlpha(x, y, w, h, borderRadius) : 1;
+  const own = sourceAlpha ? (sourceAlpha[y * w + x] ?? 0) / 65535 : 1;
+  return mask <= 0 ? 0 : op * mask * own;
+}
+
+/** Weighs four bilinear taps by their alpha so a transparent neighbour's colour never fringes an edge; returns the
+ * covered share (1 with no alpha) and leaves the taps summing to 1. */
+function weighByAlpha(
+  taps: Float64Array,
+  sourceAlpha: AlphaPlane | undefined,
+  i00: number,
+  i10: number,
+  i01: number,
+  i11: number,
+): number {
+  if (!sourceAlpha) return 1;
+  taps[0] = taps[0]! * ((sourceAlpha[i00] ?? 0) / 65535);
+  taps[1] = taps[1]! * ((sourceAlpha[i10] ?? 0) / 65535);
+  taps[2] = taps[2]! * ((sourceAlpha[i01] ?? 0) / 65535);
+  taps[3] = taps[3]! * ((sourceAlpha[i11] ?? 0) / 65535);
+  const coverage = taps[0]! + taps[1]! + taps[2]! + taps[3]!;
+  if (coverage > 0) for (let i = 0; i < 4; i++) taps[i] = taps[i]! / coverage;
+  return coverage;
+}
+
+/** One rgb48le channel (byte offset `channel` in the pixel) sampled from four pixels by their weights. */
+function bilinear(
+  source: Buffer,
+  off00: number,
+  off10: number,
+  off01: number,
+  off11: number,
+  w00: number,
+  w10: number,
+  w01: number,
+  w11: number,
+  channel: number,
+): number {
+  return (
+    source.readUInt16LE(off00 + channel) * w00 +
+    source.readUInt16LE(off10 + channel) * w10 +
+    source.readUInt16LE(off01 + channel) * w01 +
+    source.readUInt16LE(off11 + channel) * w11
+  );
+}
+
+/** Writes `op` of an rgb48le colour over the canvas pixel at `dstOff`. */
+function blendRgb48Pixel(
+  canvas: Buffer,
+  dstOff: number,
+  r: number,
+  g: number,
+  b: number,
+  op: number,
+) {
+  const keep = op >= 0.999 ? 0 : 1 - op;
+  const mix = 1 - keep;
+  canvas.writeUInt16LE(Math.round(r * mix + canvas.readUInt16LE(dstOff) * keep), dstOff);
+  canvas.writeUInt16LE(Math.round(g * mix + canvas.readUInt16LE(dstOff + 2) * keep), dstOff + 2);
+  canvas.writeUInt16LE(Math.round(b * mix + canvas.readUInt16LE(dstOff + 4) * keep), dstOff + 4);
+}
+
 export function blitRgb48leRegion(
   canvas: Buffer,
   source: Buffer,
@@ -475,6 +623,8 @@ export function blitRgb48leRegion(
   canvasHeight: number,
   opacity?: number,
   borderRadius?: [number, number, number, number],
+  alpha?: AlphaPlane,
+  sourceAlpha?: AlphaPlane,
 ): void {
   if (sw <= 0 || sh <= 0) return;
 
@@ -492,14 +642,17 @@ export function blitRgb48leRegion(
   const srcOffsetY = y0 - dy;
 
   const hasMask = borderRadius !== undefined;
+  const perPixel = hasMask || sourceAlpha !== undefined;
 
-  if (op >= 0.999 && !hasMask) {
+  if (op >= 0.999 && !perPixel) {
     for (let y = 0; y < y1 - y0; y++) {
       const srcRowOff = ((srcOffsetY + y) * sw + srcOffsetX) * 6;
       const dstRowOff = ((y0 + y) * canvasWidth + x0) * 6;
       source.copy(canvas, dstRowOff, srcRowOff, srcRowOff + clippedW * 6);
+      const rowStart = (y0 + y) * canvasWidth + x0;
+      coverRow(alpha, rowStart, rowStart + clippedW);
     }
-  } else if (!hasMask) {
+  } else if (!perPixel) {
     const invOp = 1 - op;
     for (let y = 0; y < y1 - y0; y++) {
       let srcOff = ((srcOffsetY + y) * sw + srcOffsetX) * 6;
@@ -521,6 +674,7 @@ export function blitRgb48leRegion(
         canvas[dstOff + 3] = g >>> 8;
         canvas[dstOff + 4] = b & 0xff;
         canvas[dstOff + 5] = b >>> 8;
+        coverPixel(alpha, dstOff / 6, op);
 
         srcOff += 6;
         dstOff += 6;
@@ -529,30 +683,29 @@ export function blitRgb48leRegion(
   } else {
     for (let y = 0; y < y1 - y0; y++) {
       for (let x = 0; x < clippedW; x++) {
-        let effectiveOp = op;
-        if (hasMask) {
-          const ma = roundedRectAlpha(srcOffsetX + x, srcOffsetY + y, sw, sh, borderRadius);
-          if (ma <= 0) continue;
-          effectiveOp *= ma;
-        }
+        const effectiveOp = sourceCoverage(
+          op,
+          srcOffsetX + x,
+          srcOffsetY + y,
+          sw,
+          sh,
+          borderRadius,
+          sourceAlpha,
+        );
+        if (effectiveOp <= 0) continue;
 
         const srcOff = ((srcOffsetY + y) * sw + srcOffsetX + x) * 6;
         const dstOff = ((y0 + y) * canvasWidth + x0 + x) * 6;
+        coverPixel(alpha, dstOff / 6, Math.min(1, effectiveOp));
 
-        if (effectiveOp >= 0.999) {
-          source.copy(canvas, dstOff, srcOff, srcOff + 6);
-        } else {
-          const invEff = 1 - effectiveOp;
-          const sr = source.readUInt16LE(srcOff);
-          const sg = source.readUInt16LE(srcOff + 2);
-          const sb = source.readUInt16LE(srcOff + 4);
-          const dr = canvas.readUInt16LE(dstOff);
-          const dg = canvas.readUInt16LE(dstOff + 2);
-          const db = canvas.readUInt16LE(dstOff + 4);
-          canvas.writeUInt16LE(Math.round(sr * effectiveOp + dr * invEff), dstOff);
-          canvas.writeUInt16LE(Math.round(sg * effectiveOp + dg * invEff), dstOff + 2);
-          canvas.writeUInt16LE(Math.round(sb * effectiveOp + db * invEff), dstOff + 4);
-        }
+        blendRgb48Pixel(
+          canvas,
+          dstOff,
+          source.readUInt16LE(srcOff),
+          source.readUInt16LE(srcOff + 2),
+          source.readUInt16LE(srcOff + 4),
+          effectiveOp,
+        );
       }
     }
   }
@@ -583,6 +736,8 @@ export function blitRgb48leAffine(
   canvasH: number,
   opacity?: number,
   borderRadius?: [number, number, number, number],
+  alpha?: AlphaPlane,
+  sourceAlpha?: AlphaPlane,
 ): void {
   const a = matrix[0];
   const b = matrix[1];
@@ -615,6 +770,7 @@ export function blitRgb48leAffine(
   if (op <= 0) return;
 
   const hasMask = borderRadius !== undefined;
+  const taps = new Float64Array(4);
 
   // Compute bounding box of transformed source on canvas
   const corners = [
@@ -667,42 +823,33 @@ export function blitRgb48leAffine(
       const off01 = (y1 * srcW + x0) * 6;
       const off11 = (y1 * srcW + x1) * 6;
 
-      const w00 = (1 - fx) * (1 - fy);
-      const w10 = fx * (1 - fy);
-      const w01 = (1 - fx) * fy;
-      const w11 = fx * fy;
+      taps[0] = (1 - fx) * (1 - fy);
+      taps[1] = fx * (1 - fy);
+      taps[2] = (1 - fx) * fy;
+      taps[3] = fx * fy;
+      const coverage = weighByAlpha(
+        taps,
+        sourceAlpha,
+        y0 * srcW + x0,
+        y0 * srcW + x1,
+        y1 * srcW + x0,
+        y1 * srcW + x1,
+      );
+      if (coverage <= 0) continue;
+      effectiveOp *= coverage;
+      const w00 = taps[0]!;
+      const w10 = taps[1]!;
+      const w01 = taps[2]!;
+      const w11 = taps[3]!;
 
-      const sr =
-        source.readUInt16LE(off00) * w00 +
-        source.readUInt16LE(off10) * w10 +
-        source.readUInt16LE(off01) * w01 +
-        source.readUInt16LE(off11) * w11;
-      const sg =
-        source.readUInt16LE(off00 + 2) * w00 +
-        source.readUInt16LE(off10 + 2) * w10 +
-        source.readUInt16LE(off01 + 2) * w01 +
-        source.readUInt16LE(off11 + 2) * w11;
-      const sb =
-        source.readUInt16LE(off00 + 4) * w00 +
-        source.readUInt16LE(off10 + 4) * w10 +
-        source.readUInt16LE(off01 + 4) * w01 +
-        source.readUInt16LE(off11 + 4) * w11;
+      const sr = bilinear(source, off00, off10, off01, off11, w00, w10, w01, w11, 0);
+      const sg = bilinear(source, off00, off10, off01, off11, w00, w10, w01, w11, 2);
+      const sb = bilinear(source, off00, off10, off01, off11, w00, w10, w01, w11, 4);
 
       const dstOff = (dy * canvasW + dx) * 6;
+      coverPixel(alpha, dy * canvasW + dx, Math.min(1, effectiveOp));
 
-      if (effectiveOp >= 0.999) {
-        canvas.writeUInt16LE(Math.round(sr), dstOff);
-        canvas.writeUInt16LE(Math.round(sg), dstOff + 2);
-        canvas.writeUInt16LE(Math.round(sb), dstOff + 4);
-      } else {
-        const invEff = 1 - effectiveOp;
-        const dr = canvas.readUInt16LE(dstOff);
-        const dg = canvas.readUInt16LE(dstOff + 2);
-        const db = canvas.readUInt16LE(dstOff + 4);
-        canvas.writeUInt16LE(Math.round(sr * effectiveOp + dr * invEff), dstOff);
-        canvas.writeUInt16LE(Math.round(sg * effectiveOp + dg * invEff), dstOff + 2);
-        canvas.writeUInt16LE(Math.round(sb * effectiveOp + db * invEff), dstOff + 4);
-      }
+      blendRgb48Pixel(canvas, dstOff, sr, sg, sb, effectiveOp);
     }
   }
 }
@@ -840,6 +987,11 @@ export function resampleRgb48leObjectFit(
   if (fit === "fill" && srcW === dstW && srcH === dstH) {
     return source;
   }
+  if (dstW * dstH > MAX_RGB48LE_PIXELS) {
+    throw new Error(
+      `resampleRgb48leObjectFit: ${dstW}x${dstH} target exceeds the ${MAX_RGB48LE_PIXELS}-pixel limit`,
+    );
+  }
 
   const pos = parseObjectPosition(objectPosition);
   const rect = computeObjectFitRect(srcW, srcH, dstW, dstH, fit, pos);
@@ -888,21 +1040,9 @@ export function resampleRgb48leObjectFit(
       const w01 = ifx * fy;
       const w11 = fx * fy;
 
-      const r =
-        source.readUInt16LE(off00) * w00 +
-        source.readUInt16LE(off10) * w10 +
-        source.readUInt16LE(off01) * w01 +
-        source.readUInt16LE(off11) * w11;
-      const g =
-        source.readUInt16LE(off00 + 2) * w00 +
-        source.readUInt16LE(off10 + 2) * w10 +
-        source.readUInt16LE(off01 + 2) * w01 +
-        source.readUInt16LE(off11 + 2) * w11;
-      const b =
-        source.readUInt16LE(off00 + 4) * w00 +
-        source.readUInt16LE(off10 + 4) * w10 +
-        source.readUInt16LE(off01 + 4) * w01 +
-        source.readUInt16LE(off11 + 4) * w11;
+      const r = bilinear(source, off00, off10, off01, off11, w00, w10, w01, w11, 0);
+      const g = bilinear(source, off00, off10, off01, off11, w00, w10, w01, w11, 2);
+      const b = bilinear(source, off00, off10, off01, off11, w00, w10, w01, w11, 4);
 
       const dstOff = rowOff + dx * 6;
       dst.writeUInt16LE(Math.round(r), dstOff);
@@ -1059,5 +1199,61 @@ function warnIfZSignificant(parts: number[]): void {
         `Z translation (translateZ) is dropped by design and does not trigger this warning. ` +
         `This warning is emitted once per process.`,
     );
+  }
+}
+
+// ── Alpha plane through a transition and into the encoder ────────────────────
+
+/** Write the plane as grey rgb48le so a transition can move it with the colour. */
+export function alphaPlaneToGrey(alpha: AlphaPlane, grey: Buffer): void {
+  for (let i = 0; i < alpha.length; i++) {
+    const a = alpha[i] ?? 0;
+    grey.writeUInt16LE(a, i * 6);
+    grey.writeUInt16LE(a, i * 6 + 2);
+    grey.writeUInt16LE(a, i * 6 + 4);
+  }
+}
+
+/**
+ * Alpha is the max of the transitioned grey's channels: it covers each colour channel a channel
+ * split moved the same way. Colour above it (a non-linear effect) is clamped; returns the count.
+ */
+export function greyToAlphaPlane(grey: Buffer, alpha: AlphaPlane, colour: Buffer): number {
+  let clamped = 0;
+  for (let i = 0; i < alpha.length; i++) {
+    const a = Math.max(
+      grey.readUInt16LE(i * 6),
+      grey.readUInt16LE(i * 6 + 2),
+      grey.readUInt16LE(i * 6 + 4),
+    );
+    alpha[i] = a;
+    for (let c = 0; c < 6; c += 2) {
+      if (colour.readUInt16LE(i * 6 + c) > a) {
+        colour.writeUInt16LE(a, i * 6 + c);
+        clamped++;
+      }
+    }
+  }
+  return clamped;
+}
+
+/** Splits an rgba64le frame into rgb48le colour and its alpha plane. */
+export function splitRgba64le(rgba: Buffer, colour: Buffer, alpha: AlphaPlane): void {
+  for (let i = 0; i < alpha.length; i++) {
+    rgba.copy(colour, i * 6, i * 8, i * 8 + 6);
+    alpha[i] = rgba.readUInt16LE(i * 8 + 6);
+  }
+}
+
+/** Straight-alpha rgba64le for the encoder (ProRes 4444 and VP9 alpha take straight alpha). */
+export function premultipliedToRgba64le(colour: Buffer, alpha: AlphaPlane, out: Buffer): void {
+  for (let i = 0; i < alpha.length; i++) {
+    const a = alpha[i] ?? 0;
+    for (let c = 0; c < 3; c++) {
+      const v =
+        a === 0 ? 0 : Math.min(65535, Math.round((colour.readUInt16LE(i * 6 + c * 2) * 65535) / a));
+      out.writeUInt16LE(v, i * 8 + c * 2);
+    }
+    out.writeUInt16LE(a, i * 8 + 6);
   }
 }

@@ -19,6 +19,7 @@
  * can stretch the terminal packet in the final MP4.
  */
 
+import { ffmpegCwd, localContainerInputArgs } from "@hyperframes/parsers/ff-binaries";
 import { spawn } from "node:child_process";
 import { dirname, join } from "node:path";
 import {
@@ -30,10 +31,12 @@ import {
   ManagedChildProcess,
   removeScratch,
   renameWithRetry,
+  retrySpawnWhileLocked,
   runFfmpeg,
   trackChildProcess,
   type AudioMetadata,
   type RunFfmpegResult,
+  withPublicOnlyProxy,
 } from "@hyperframes/engine";
 import { redactKnownPaths, redactTelemetryString } from "@hyperframes/core";
 import { measureTruePeakDbfs } from "./audioTruePeak.js";
@@ -72,6 +75,7 @@ export interface AudioProbeInfo {
 }
 
 export interface PadTrimAudioInput {
+  audioContainer?: "mov";
   /** Path to the assembled video. Used to derive `frameCount / fps`. */
   videoPath: string;
   /** Path to the pre-mixed audio (typically `<planDir>/audio.m4a`). */
@@ -80,6 +84,8 @@ export interface PadTrimAudioInput {
   outputPath: string;
   /** The PCM `audioPath` was encoded from: a pad, trim or peak correction encodes it instead of decoding the AAC. */
   sourcePath?: string;
+  /** True when `audioPath`'s `0:a:0` stream already passed peak guarding; skips copy re-probe. */
+  inputPeakVerified?: boolean;
   signal?: AbortSignal;
   /** Deadline for each ffmpeg process; defaults to the engine's `ffmpegProcessTimeout`. */
   timeoutMs?: number;
@@ -162,13 +168,20 @@ export function buildPadTrimAudioPlan(
   outputPath: string,
   sourceDurationSeconds: number,
   targetDurationSeconds: number,
+  options?: { mapFirstAudioStream?: boolean },
 ): PadTrimAudioPlan {
   const delta = targetDurationSeconds - sourceDurationSeconds;
   const targetSec = formatSeconds(targetDurationSeconds);
   if (Math.abs(delta) < AUDIO_DURATION_TOLERANCE_SECONDS) {
+    const mapArgs = options?.mapFirstAudioStream ? ["-map", "0:a:0"] : [];
     return {
       operation: "copy",
-      steps: [{ kind: "copy", args: ["-i", audioPath, "-c:a", "copy", "-y", outputPath] }],
+      steps: [
+        {
+          kind: "copy",
+          args: ["-i", audioPath, ...mapArgs, "-c:a", "copy", "-y", outputPath],
+        },
+      ],
       cleanupPaths: [],
     };
   }
@@ -235,11 +248,16 @@ export async function padOrTrimAudioToVideoFrameCount(
   const probeVideo =
     input.probeVideoFrameInfo ??
     ((videoPath: string) => defaultProbeVideoFrameInfo(videoPath, input.signal));
-  const probeAudio = input.probeAudioInfo ?? defaultProbeAudioInfo;
+  const probeAudio =
+    input.probeAudioInfo ??
+    ((path: string, signal?: AbortSignal) =>
+      defaultProbeAudioInfo(path, signal, input.audioContainer));
   const timeoutMs = input.timeoutMs ?? DEFAULT_CONFIG.ffmpegProcessTimeout;
   const runner =
     input.runFfmpeg ?? ((args: string[]) => defaultRunFfmpeg(args, timeoutMs, input.signal));
-  const encode = input.encodeAac ?? defaultAacEncoder(timeoutMs, input.signal, input.sourcePath);
+  const encode =
+    input.encodeAac ??
+    defaultAacEncoder(timeoutMs, input.signal, input.sourcePath, input.audioContainer);
   // Injected runners usually do not materialize media. Tests that exercise
   // peak correction opt in with a matching probe; production always uses the
   // real post-codec measurement.
@@ -306,13 +324,14 @@ export async function padOrTrimAudioToVideoFrameCount(
     input.outputPath,
     audioInfo.durationSeconds,
     targetDurationSeconds,
+    { mapFirstAudioStream: input.inputPeakVerified === true },
   );
 
   try {
     for (const step of plan.steps) {
       const ffmpegResult =
         step.kind === "copy"
-          ? await runner(step.args)
+          ? await runner([...localContainerInputArgs(input.audioContainer), ...step.args])
           : await encode(
               input.sourcePath ?? input.audioPath,
               input.outputPath,
@@ -347,7 +366,7 @@ export async function padOrTrimAudioToVideoFrameCount(
   }
 
   let loweredDb = 0;
-  if (probeTruePeak) {
+  if (probeTruePeak && !(plan.operation === "copy" && input.inputPeakVerified)) {
     const correction = await enforceAacTruePeak({
       audioPath: input.outputPath,
       sourcePath: input.sourcePath,
@@ -381,12 +400,14 @@ export async function padOrTrimAudioToVideoFrameCount(
 
 /**
  * The true-peak half of {@link padOrTrimAudioToVideoFrameCount}, for AAC already encoded at its
- * exact length: measures once and re-encodes only when the peak is over the ceiling.
+ * exact length: measures unless `initialTruePeakDbfs` is given, and re-encodes only if over ceiling.
  */
 export async function constrainAacTruePeak(input: {
   audioPath: string;
   /** The PCM `audioPath` was encoded from: a correction re-encodes it instead of decoding the AAC. */
   sourcePath?: string;
+  /** True peak of the exact file at `audioPath`, from `measureTruePeakDbfs`. */
+  initialTruePeakDbfs?: number;
   targetDurationSeconds: number;
   signal?: AbortSignal;
   timeoutMs?: number;
@@ -404,6 +425,7 @@ export async function constrainAacTruePeak(input: {
   return enforceAacTruePeak({
     audioPath: input.audioPath,
     sourcePath: input.sourcePath,
+    initialTruePeakDbfs: input.initialTruePeakDbfs,
     targetDurationSeconds: input.targetDurationSeconds,
     signal: input.signal,
     probeTruePeak:
@@ -431,6 +453,7 @@ type SourceRewriter = (
 interface EnforceAacTruePeakInput {
   audioPath: string;
   sourcePath?: string;
+  initialTruePeakDbfs?: number;
   targetDurationSeconds: number;
   signal?: AbortSignal;
   probeTruePeak: (audioPath: string, signal?: AbortSignal) => Promise<number>;
@@ -465,6 +488,12 @@ async function enforceAacTruePeak(input: EnforceAacTruePeakInput): Promise<{
   loweredDb?: number;
   sourceStale?: true;
 }> {
+  if (
+    input.initialTruePeakDbfs !== undefined &&
+    input.initialTruePeakDbfs <= AAC_DELIVERY_TRUE_PEAK_DBFS
+  ) {
+    return { success: true };
+  }
   let scratchDir: string | undefined;
   try {
     scratchDir = createStagingDir(dirname(input.audioPath), ".true-peak-");
@@ -474,7 +503,10 @@ async function enforceAacTruePeak(input: EnforceAacTruePeakInput): Promise<{
     let sourcePeakDbfs: number | undefined;
     let measuredPath = input.audioPath;
     for (let pass = 0; pass <= MAX_TRUE_PEAK_CORRECTION_PASSES; pass += 1) {
-      const truePeakDbfs = await input.probeTruePeak(measuredPath, input.signal);
+      const truePeakDbfs =
+        pass === 0 && input.initialTruePeakDbfs !== undefined
+          ? input.initialTruePeakDbfs
+          : await input.probeTruePeak(measuredPath, input.signal);
       measurements.push(
         `pass ${pass}: ${truePeakDbfs.toFixed(3)} dBFS at ${attenuationDb.toFixed(3)} dB attenuation`,
       );
@@ -568,11 +600,13 @@ interface FfprobeOutput {
 export async function defaultProbeVideoFrameInfo(
   videoPath: string,
   signal?: AbortSignal,
+  container?: "mov" | "matroska",
 ): Promise<ProbeVideoFrameInfo> {
   // Try the container header (`nb_frames`) first — single moov atom read,
   // no decode. Closed-GOP, B-frame-free streams (the only ones we'll ever
   // ask to pad/trim) reliably set it. Fall back to `-count_packets` which
   // walks the packet stream when the header doesn't carry the count.
+  const inputArgs = localContainerInputArgs(container);
   const fastInfo = await runFfprobeJson<FfprobeOutput>(
     [
       "-v",
@@ -583,6 +617,7 @@ export async function defaultProbeVideoFrameInfo(
       "stream=nb_frames,r_frame_rate",
       "-of",
       "json",
+      ...inputArgs,
       "--",
       videoPath,
     ],
@@ -604,6 +639,7 @@ export async function defaultProbeVideoFrameInfo(
       "stream=nb_read_packets,r_frame_rate",
       "-of",
       "json",
+      ...inputArgs,
       "--",
       videoPath,
     ],
@@ -631,10 +667,11 @@ function parseFrameRate(rate: string): { fpsNum: number; fpsDen: number } {
 async function defaultProbeAudioInfo(
   audioPath: string,
   signal?: AbortSignal,
+  inputContainer?: "mov",
 ): Promise<AudioProbeInfo> {
   // The shared ffprobe wrapper corrects for a lying container duration so
   // every consumer sees the same VBR-safe metadata while preserving cancellation.
-  const metadata: AudioMetadata = await extractAudioMetadata(audioPath, { signal });
+  const metadata: AudioMetadata = await extractAudioMetadata(audioPath, { signal, inputContainer });
   return {
     durationSeconds: metadata.durationSeconds,
     sampleRate: metadata.sampleRate,
@@ -655,12 +692,13 @@ function defaultAacEncoder(
   timeoutMs: number,
   signal?: AbortSignal,
   pcmSourcePath?: string,
+  inputContainer?: "mov",
 ): AacEncoder {
   return async (inputPath, outputPath, durationSeconds, filter) => {
     // Each segment decodes its input from the start: cheap from PCM, a second lossy pass from AAC.
     const options = pcmSourcePath
       ? { signal, timeout: timeoutMs, filter }
-      : { signal, timeout: timeoutMs, filter, segments: 1 };
+      : { signal, timeout: timeoutMs, filter, segments: 1, inputContainer };
     return toStepResult(
       await encodeAac(pcmSourcePath ?? inputPath, outputPath, durationSeconds, options),
       timeoutMs,
@@ -679,15 +717,38 @@ function toStepResult(result: RunFfmpegResult, timeoutMs: number): StepResult {
 
 // ── ffprobe JSON runner (shared between fast/slow video probe paths) ─────
 
-export async function runFfprobeJson<T>(args: string[], signal?: AbortSignal): Promise<T> {
+export function runFfprobeJson<T>(args: string[], signal?: AbortSignal): Promise<T> {
+  return retrySpawnWhileLocked(getFfprobeBinary(), () => runFfprobeJsonOnce<T>(args, signal));
+}
+
+async function runFfprobeJsonOnce<T>(args: string[], signal?: AbortSignal): Promise<T> {
   // Callers bake the input path into `args` (terminated with "--"), so this
   // helper cannot add the terminator itself — assert they did rather than
   // let a dash-prefixed path silently reach ffprobe as an option.
   if (!args.includes("--")) {
     throw new Error('[audioPadTrim] ffprobe args must terminate options with "--".');
   }
+  signal?.throwIfAborted();
+  // With a restricted page network, a URL input not declared by the render reaches only public hosts.
+  const proxying = withPublicOnlyProxy(args, [args.indexOf("--") + 1]);
+  const routed = proxying && (await proxying);
+  try {
+    signal?.throwIfAborted();
+    return await spawnFfprobeJson<T>(routed?.args ?? args, routed?.env, signal);
+  } finally {
+    await routed?.close();
+  }
+}
+
+async function spawnFfprobeJson<T>(
+  args: string[],
+  env: NodeJS.ProcessEnv | undefined,
+  signal?: AbortSignal,
+): Promise<T> {
   const proc = spawn(getFfprobeBinary(), args, {
+    ...(env && { env }),
     stdio: ["ignore", "pipe", "pipe"],
+    cwd: ffmpegCwd(),
     windowsHide: true,
   });
   trackChildProcess(proc);
@@ -700,6 +761,7 @@ export async function runFfprobeJson<T>(args: string[], signal?: AbortSignal): P
     deadlineAtMs: Date.now() + 30_000,
   });
   const outcome = await managed.wait();
+  signal?.throwIfAborted();
   if (outcome.reason === "spawn_error") {
     if ((outcome.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
       throw new Error("[audioPadTrim] ffprobe not found. Please install FFmpeg.");

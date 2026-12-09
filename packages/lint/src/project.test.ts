@@ -308,6 +308,13 @@ describe("missing_or_empty_sub_composition", () => {
     expect(finding?.message).toContain("does not exist");
   });
 
+  it("errors on a source longer than any file path, before resolving it", async () => {
+    const src = "a/".repeat(20_000) + "scene.html";
+    const { finding } = await lintSubComp(src);
+    expect(finding?.message).toContain("longer than any file path can be");
+    expect(finding?.message.length).toBeLessThan(400);
+  });
+
   it("errors, instead of crashing, when the referenced sub-composition is a folder", async () => {
     const project = makeProject(htmlWithSubComp("compositions/scene-title"), {});
     mkdirSync(join(project, "compositions", "scene-title"));
@@ -548,6 +555,25 @@ describe("texture_mask_asset_not_found declarations", () => {
       expect(findings[0]?.message).not.toContain("example.png");
     },
   );
+
+  it("reads long runs of unclosed urls in valid and malformed stylesheets in linear time", async () => {
+    // A linear scan lints these stylesheets in about 0.1 s on a laptop. A quadratic one takes
+    // over 10 s, because it reads to the end of broken.css after each unclosed url(. The cap
+    // leaves room for slow shared CI runners.
+    const links =
+      '<link rel="stylesheet" href="nested.css"><link rel="stylesheet" href="broken.css">';
+    const project = makeProject(validHtml().replace("<body>", `<head>${links}</head><body>`));
+    writeFileSync(
+      join(project, "nested.css"),
+      `a{background:${"url(".repeat(40_000)}${")".repeat(40_000)}}`,
+    );
+    writeFileSync(join(project, "broken.css"), `a{${"mask-image:url(".repeat(30_000)}`);
+
+    const started = performance.now();
+    await lintProject(project);
+
+    expect(performance.now() - started).toBeLessThan(4000);
+  }, 60_000);
 });
 
 describe("template shell style sources", () => {
@@ -943,7 +969,10 @@ describe("hevc_preview_codec", () => {
     const findings = await hevcFindings(project);
 
     expect(findings).toHaveLength(1);
-    expect(mockExecFile).toHaveBeenCalledTimes(1);
+    const codecProbes = mockExecFile.mock.calls.filter(([, args]) =>
+      args?.includes("stream=codec_name"),
+    );
+    expect(codecProbes).toHaveLength(1);
   });
 });
 
@@ -1047,6 +1076,58 @@ describe("video_media_start_at_or_past_eof", () => {
     mockDurationProbe(2);
 
     expect(await mediaStartFindings(project)).toEqual([]);
+  });
+
+  async function outlastsFindings(project: string): Promise<HyperframeLintFinding[]> {
+    const { results } = await lintProject(project);
+    return results
+      .flatMap((entry) => entry.result.findings)
+      .filter((finding) => finding.code === "video_slot_outlasts_source");
+  }
+
+  it("warns when a slot outlasts the source it plays from the start", async () => {
+    const { project } = videoProject(
+      '<video id="clip" src="clip.mp4" data-start="0" data-duration="9.019" muted></video>',
+    );
+    mockDurationProbe(1.9);
+
+    const findings = await outlastsFindings(project);
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({
+      severity: "warning",
+      file: "index.html",
+      elementId: "clip",
+    });
+    expect(findings[0]?.message).toContain("runs out after 1.9s of its 9.02s slot");
+    expect(findings[0]?.message).toContain("holds its final frame for the last 7.12s");
+    expect(findings[0]?.fixHint).toContain("Shorten data-duration to 1.9s");
+  });
+
+  it("counts data-media-start and data-playback-rate against the source", async () => {
+    const { project } = videoProject(`
+      <video id="late" src="clip.mp4" data-start="0" data-duration="4" data-media-start="3" muted></video>
+      <video id="fast" src="clip.mp4" data-start="0" data-duration="4" data-playback-rate="2" muted></video>
+      <video id="fits" src="clip.mp4" data-start="0" data-duration="3" data-playback-rate="2" muted></video>
+    `);
+    mockDurationProbe(6);
+
+    const ids = (await outlastsFindings(project)).map((finding) => finding.elementId);
+
+    expect(ids).toEqual(["late", "fast"]);
+  });
+
+  it("stays quiet for a hold inside rounding, a loop, a rate lane, or a start past EOF", async () => {
+    const { project } = videoProject(`
+      <video src="clip.mp4" data-start="0" data-duration="2.05" muted></video>
+      <video src="clip.mp4" data-start="0" data-duration="9" loop muted></video>
+      <video src="clip.mp4" data-start="0" data-duration="9" data-automation='{"lanes":[{"target":"rate","points":[[0,1],[1,0.5]]}]}' muted></video>
+      <video src="clip.mp4" data-start="0" data-duration="9" data-media-start="3" muted></video>
+    `);
+    mockDurationProbe(2);
+
+    expect(await outlastsFindings(project)).toEqual([]);
+    expect(await mediaStartFindings(project)).toHaveLength(1);
   });
 });
 
@@ -1658,6 +1739,69 @@ describe("references that leave the project", () => {
       ),
     );
     expect(JSON.stringify(await findingsOf(project))).not.toContain("TOP-SECRET-VALUE");
+  });
+});
+
+describe("linked private project files", () => {
+  const PRIVATE = [".env", ".npmrc", ".git/config", "cert.pem", ".hyperframes/app-history.jsonl"];
+
+  it.each(PRIVATE)("never quotes %s, whatever kind of link names it", async (path) => {
+    const project = makeProject("");
+    mkdirSync(dirname(join(project, path)), { recursive: true });
+    writeFileSync(join(project, path), "TOP-SECRET-VALUE not json {#main{}");
+    writeFileSync(
+      join(project, "index.html"),
+      validHtml().replace(
+        "</body>",
+        `<script type="importmap" src="${path}"></script>\n<link rel="stylesheet" href="${path}">\n` +
+          `<script src="${path}"></script>\n<div data-composition-src="${path}"></div>\n</body>`,
+      ),
+    );
+    expect(JSON.stringify(await lintProject(project))).not.toContain("TOP-SECRET-VALUE");
+  });
+
+  // The kind check alone lets these through: they are JSON, as an import map is.
+  it.each([".git/m.json", ".mcp.json", ".hyperframes/share.json"])(
+    "never reads %s as an import map",
+    async (path) => {
+      const project = makeProject("");
+      mkdirSync(dirname(join(project, path)), { recursive: true });
+      writeFileSync(join(project, path), "TOP-SECRET-VALUE not json");
+      writeFileSync(
+        join(project, "index.html"),
+        validHtml().replace("</body>", `<script type="importmap" src="${path}"></script></body>`),
+      );
+      expect(JSON.stringify(await lintProject(project))).not.toContain("TOP-SECRET-VALUE");
+    },
+  );
+
+  it("lints no composition in a hidden folder, and refuses a private entry", async () => {
+    const project = makeProject(validHtml(), {
+      ".cache/stale.html": "<div>TOP-SECRET-VALUE</div>",
+    });
+    expect(
+      JSON.stringify(await lintProject(project, undefined, {}, { includeUnmounted: true })),
+    ).not.toContain(".cache");
+    await expect(
+      lintProject(project, join(project, "compositions/.cache/stale.html")),
+    ).rejects.toThrow("private project file");
+  });
+
+  it("reads a linked file only when it is the kind its link names", async () => {
+    const project = makeProject("");
+    writeFileSync(join(project, "notes.txt"), "TOP-SECRET-VALUE not json {#main{}");
+    writeFileSync(join(project, "map.json"), "TOP-SECRET-MAP not json");
+    writeFileSync(
+      join(project, "index.html"),
+      validHtml().replace(
+        "</body>",
+        `<link rel="stylesheet" href="notes.txt">\n<script type="importmap" src="notes.txt"></script>\n` +
+          `<script type="importmap" src="map.json"></script>\n</body>`,
+      ),
+    );
+    const linted = JSON.stringify(await lintProject(project));
+    expect(linted).not.toContain("TOP-SECRET-VALUE");
+    expect(linted, "an import map file is still checked").toContain("TOP-SECRET-MAP");
   });
 });
 

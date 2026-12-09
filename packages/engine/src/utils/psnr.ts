@@ -3,7 +3,9 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { CAPTURE_OVERRIDE_DEFAULTS } from "../config.js";
 import { getFfmpegBinary } from "./ffmpegBinaries.js";
+import { retrySpawnWhileLocked } from "./spawnLockRetry.js";
 
 /**
  * PSNR (average, dB) between two same-dimension encoded images via ffmpeg.
@@ -21,10 +23,12 @@ export async function psnrDb(a: Buffer, b: Buffer): Promise<number> {
     const pa = join(dir, "a.jpg");
     const pb = join(dir, "b.jpg");
     await Promise.all([writeFile(pa, a), writeFile(pb, b)]);
-    const { stderr } = await execFileP(
-      getFfmpegBinary(),
-      ["-hide_banner", "-i", pa, "-i", pb, "-lavfi", "psnr", "-f", "null", "-"],
-      { maxBuffer: 4 * 1024 * 1024, windowsHide: true },
+    const binary = getFfmpegBinary();
+    const { stderr } = await retrySpawnWhileLocked(binary, () =>
+      execFileP(binary, ["-hide_banner", "-i", pa, "-i", pb, "-lavfi", "psnr", "-f", "null", "-"], {
+        maxBuffer: 4 * 1024 * 1024,
+        windowsHide: true,
+      }),
     );
     const m = /average:(inf|[\d.]+)/.exec(stderr);
     if (!m) throw new Error(`psnr parse failed: ${stderr.slice(-300)}`);
@@ -35,11 +39,12 @@ export async function psnrDb(a: Buffer, b: Buffer): Promise<number> {
 }
 
 /**
- * The drawElement self-verify PSNR floor (dB). HF_DE_VERIFY_MIN_DB overrides,
- * clamped to [10, 60]; out-of-range or unset falls back to 32 — the threshold
- * every prior eval used to separate real compositor damage from encoder noise.
+ * The drawElement self-verify PSNR floor (dB) for a resolved config's floor. A floor within [10, 60] applies;
+ * out of range or unset is 32, which separates real compositor damage from encoder noise.
  */
-export function resolveDeVerifyMinDb(): number {
-  const raw = Number(process.env.HF_DE_VERIFY_MIN_DB ?? "32");
-  return Number.isFinite(raw) && raw >= 10 && raw <= 60 ? raw : 32;
+export function resolveDeVerifyMinDb(requested?: number): number {
+  const raw = requested ?? CAPTURE_OVERRIDE_DEFAULTS.verifyMinDb;
+  return Number.isFinite(raw) && raw >= 10 && raw <= 60
+    ? raw
+    : CAPTURE_OVERRIDE_DEFAULTS.verifyMinDb;
 }

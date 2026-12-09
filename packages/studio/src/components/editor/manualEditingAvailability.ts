@@ -86,4 +86,11 @@ export const STUDIO_API_SAME_ORIGIN_CREDENTIALS = resolveStudioBooleanEnvFlag(
   false,
 );
 
+// On: the preview runs on an opaque origin. A build sets VITE_STUDIO_OPAQUE_PREVIEW_ENABLED=0 to opt out.
+export const STUDIO_OPAQUE_PREVIEW_ENABLED = resolveStudioBooleanEnvFlag(
+  env,
+  ["VITE_STUDIO_OPAQUE_PREVIEW_ENABLED"],
+  true,
+);
+
 import { resolveEnabledSdkFamilies } from "../../utils/sdkCutoverPolicy";

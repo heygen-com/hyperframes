@@ -50,10 +50,14 @@ export interface RenderToCloudRunOptions {
   projectDir?: string;
   /** Re-use an existing `deploySite` upload (skips tar+GCS upload). */
   siteHandle?: SiteHandle;
+  /** Passed to {@link deploySite} when this call uploads the project, with its left-out notices. */
+  includeOutsideFiles?: boolean;
+  onNotice?: (message: string) => void;
   /** Validated `SerializableDistributedRenderConfig` (no logger / abortSignal). */
   config: SerializableDistributedRenderConfig;
   /** GCS bucket from the Terraform output (`render_bucket_name`). */
   bucketName: string;
+  bucketProjectId?: string;
   /** GCP project id hosting the workflow. */
   projectId: string;
   /** Workflow location, e.g. `us-central1`. */
@@ -146,6 +150,9 @@ export async function renderToCloudRun(opts: RenderToCloudRunOptions): Promise<R
     (await deploySite({
       projectDir: opts.projectDir as string,
       bucketName: opts.bucketName,
+      bucketProjectId: opts.bucketProjectId,
+      onNotice: opts.onNotice,
+      includeOutsideFiles: opts.includeOutsideFiles,
       storage: opts.storage,
     }));
 

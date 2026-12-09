@@ -340,6 +340,7 @@ describe("snapshot contact sheet failures", () => {
 
   it("describes frames without resizing when sharp is absent and installs are off", async () => {
     vi.stubEnv("GEMINI_API_KEY", "test-key");
+    vi.stubEnv("HYPERFRAMES_GEMINI_MODEL", undefined);
     vi.stubEnv("HYPERFRAMES_NO_OPTIONAL_INSTALL", "sharp");
     const generateContent = vi.fn(async (_request: unknown) => ({ text: "a described frame" }));
     const loadSharp = vi.fn(async () => {
@@ -372,10 +373,49 @@ describe("snapshot contact sheet failures", () => {
       expect(JSON.stringify(generateContent.mock.calls[0]?.[0])).toContain(
         '"mimeType":"image/png"',
       );
+      // The default is the stable model, not the preview id past its shutdown date (#9162).
+      expect(generateContent).toHaveBeenCalledWith(
+        expect.objectContaining({ model: "gemini-3.1-flash-lite" }),
+      );
       expect(readFileSync(join(project, "snapshots", "descriptions.md"), "utf8")).toContain(
         "a described frame",
       );
       expect(loadSharp).not.toHaveBeenCalledWith("--describe");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  // fails without the fix: a project .env's Gemini key described frames with no note.
+  it("notes once that --describe sends frames with a project .env's Gemini key", async () => {
+    vi.stubEnv("GEMINI_API_KEY", undefined);
+    vi.stubEnv("GOOGLE_API_KEY", undefined);
+    writeFileSync(join(project, ".env"), "GEMINI_API_KEY=project-key\n");
+    const generateContent = vi.fn(async (_request: unknown) => ({ text: "a described frame" }));
+    vi.doMock("../utils/optionalPackages.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("../utils/optionalPackages.js")>()),
+      loadInstalledSharp: () => null,
+      loadOptionalPackage: async () => ({
+        GoogleGenAI: class {
+          models = { generateContent };
+        },
+      }),
+    }));
+    const { loadProjectDotEnv } = await import("../utils/dotEnv.js");
+    loadProjectDotEnv(project, process.env, () => {});
+    const { default: command } = await import("./snapshot.js");
+
+    try {
+      await runCommand(command, {
+        rawArgs: [project, ...["--at", "0.5,1", "--no-end", "--describe", "true"]],
+      });
+
+      expect(generateContent).toHaveBeenCalledTimes(2);
+      expect(errorsBesideProgress()).toEqual([
+        [
+          `[hyperframes] Using GEMINI_API_KEY from ${join(project, ".env")}, a project .env: frames go to that key's Gemini account.`,
+        ],
+      ]);
     } finally {
       vi.unstubAllEnvs();
     }
