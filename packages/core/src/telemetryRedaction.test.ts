@@ -247,13 +247,30 @@ describe("redactUrlQueryStrings", () => {
     ["(x-goog-expires=600)", "(x-goog-expires=…"],
     ["token Signature=abc123", "token Signature=…"],
     ["fooX-Amz-Signature=abc", "fooX-Amz-Signature=…"],
+    ["http://a/http://b?x y", "http://a/http://b?… y"],
+    ["see (https://a.b/c?d=e) and https://f.g/h?i", "see (https://a.b/c?… and https://f.g/h?…"],
   ])("strips signing values from %s", (input, output) => {
     expect(redactUrlQueryStrings(input)).toBe(output);
   });
 
-  it("reads a megabyte of text with no spaces in time proportional to its length", () => {
+  it("leaves a signing parameter name glued to the word before it", () => {
+    expect(redactUrlQueryStrings("fooX-Amz-Credential=v")).toBe("fooX-Amz-Credential=v");
+  });
+
+  it.each(["X-Amz-", "http://", "https://a.b/"])(
+    "reads a megabyte of %s with no spaces in time proportional to its length",
+    (unit) => {
+      const run = unit.repeat(Math.ceil(1_000_000 / unit.length));
+      expect(redactUrlQueryStrings(run)).toBe(run);
+    },
+    2_000,
+  );
+
+  it("still strips what follows a megabyte run", () => {
     const run = "X-Amz-".repeat(170_000);
-    expect(redactUrlQueryStrings(run)).toBe(run);
     expect(redactUrlQueryStrings(`${run}=v`)).toBe(`${run}=…`);
+    expect(redactUrlQueryStrings(`${"http://".repeat(140_000)}?q`)).toBe(
+      `${"http://".repeat(140_000)}?…`,
+    );
   }, 2_000);
 });
