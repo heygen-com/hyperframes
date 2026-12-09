@@ -704,13 +704,9 @@ async function collectContrastCandidates(fixture: string): Promise<CheckAnchor[]
   } as unknown as CanvasRenderingContext2D);
 
   const page = fakePage();
-  // Contrast measurement decodes the shot in Node now, so the stub must be a
-  // real PNG like the round-trip tests above use.
   page.screenshot = vi.fn(async () => WHITE_PNG);
   installSessionMock(page);
 
-  // The in-page finish hook these tests used to intercept is gone: contrast
-  // measurement moved to Node, so the candidates come back on the result.
   const result = await runBrowserCheck(
     PROJECT,
     { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true },
