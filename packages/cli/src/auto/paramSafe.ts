@@ -87,6 +87,27 @@ function textWrong(value: string, key: string, path: string, own: Set<string>): 
   return out;
 }
 
+const strangeName = (theirs: JsonObject, name: string) =>
+  !Object.hasOwn(theirs, name) && (/^on[a-z]/i.test(name) || SET_BY_NAME.has(name.toLowerCase()));
+
+function unsafeKeys(
+  mine: Json | undefined,
+  value: JsonObject,
+  path: string,
+  own: Set<string>,
+  out: string[],
+): void {
+  const theirs: JsonObject = isObject(mine) ? mine : {};
+  for (const [name, one] of Object.entries(value)) {
+    const where = path ? `${path}.${name}` : name;
+    if (strangeName(theirs, name))
+      out.push(
+        `${where} is named like a handler, markup or an address, and the template's own values have no such name`,
+      );
+    unsafeIn(theirs[name], one ?? null, [name, where], own, out);
+  }
+}
+
 function unsafeIn(
   mine: Json | undefined,
   value: Json,
@@ -99,20 +120,7 @@ function unsafeIn(
   else if (Array.isArray(value)) {
     const first = Array.isArray(mine) ? mine[0] : undefined;
     value.forEach((one, k) => unsafeIn(first, one, [key, `${path}[${k}]`], own, out));
-  } else if (isObject(value)) {
-    const theirs = isObject(mine) ? mine : {};
-    for (const [name, one] of Object.entries(value)) {
-      const where = path ? `${path}.${name}` : name;
-      if (
-        !Object.hasOwn(theirs, name) &&
-        (/^on[a-z]/i.test(name) || SET_BY_NAME.has(name.toLowerCase()))
-      )
-        out.push(
-          `${where} is named like a handler, markup or an address, and the template's own values have no such name`,
-        );
-      unsafeIn(theirs[name], one ?? null, [name, where], own, out);
-    }
-  }
+  } else if (isObject(value)) unsafeKeys(mine, value, path, own, out);
 }
 
 /** Why values given to a template could add an address, a handler or a loading style to its page. */

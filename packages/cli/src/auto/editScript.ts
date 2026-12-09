@@ -52,6 +52,7 @@ const TEXT_CALLS = words("append prepend before after replaceChildren replaceWit
 const MADE_NODES = words("createElement createElementNS createTextNode cloneNode");
 const NUMBER_CALLS = words("Number parseInt parseFloat");
 const NUMBER_OPS = words("- * / % ** | & ^ << >> >>>");
+const NUMBER_METHODS = words("toFixed toPrecision");
 const ATTR_SETTERS = words("setAttribute setAttributeNS setProperty");
 const handlerName = (name: string) => /^on[a-z]/.test(name);
 const pinnedName = (name: string) =>
@@ -214,28 +215,51 @@ function madeTag(node: Ast, called: string): boolean {
   return !LOADERS.has(local) && local !== "style";
 }
 
-function numeric(node: unknown, scopes: Set<string>[]): boolean {
-  if (!isAst(node)) return false;
-  if (node.type === "Literal") return typeof node.value === "number";
-  if (node.type === "UpdateExpression") return true;
-  if (node.type === "UnaryExpression") return ["-", "+", "~"].includes(String(node.operator));
-  if (node.type === "ConditionalExpression")
-    return numeric(node.consequent, scopes) && numeric(node.alternate, scopes);
-  if (node.type === "BinaryExpression")
-    return (
-      NUMBER_OPS.has(String(node.operator)) ||
-      (node.operator === "+" && numeric(node.left, scopes) && numeric(node.right, scopes))
-    );
-  if (node.type !== "CallExpression") return false;
+type Test = (node: Ast, scopes: Set<string>[]) => boolean;
+
+const numericCall: Test = (node, scopes) => {
   const callee = node.callee as Ast;
   if (callee.type === "Identifier")
     return NUMBER_CALLS.has(String(callee.name)) && isGlobal(callee, String(callee.name), scopes);
   if (callee.type !== "MemberExpression" || callee.computed) return false;
-  const name = nameOf(callee.property) ?? "";
   return (
     isGlobal(callee.object, "Math", scopes) ||
-    ((name === "toFixed" || name === "toPrecision") && numeric(callee.object, scopes))
+    (NUMBER_METHODS.has(nameOf(callee.property) ?? "") && numeric(callee.object, scopes))
   );
+};
+
+const NUMERIC = new Map<string, Test>([
+  ["Literal", (node) => typeof node.value === "number"],
+  ["UpdateExpression", () => true],
+  ["UnaryExpression", (node) => ["-", "+", "~"].includes(String(node.operator))],
+  [
+    "ConditionalExpression",
+    (node, scopes) => numeric(node.consequent, scopes) && numeric(node.alternate, scopes),
+  ],
+  [
+    "BinaryExpression",
+    (node, scopes) =>
+      NUMBER_OPS.has(String(node.operator)) ||
+      (node.operator === "+" && numeric(node.left, scopes) && numeric(node.right, scopes)),
+  ],
+  ["CallExpression", numericCall],
+]);
+
+function numeric(node: unknown, scopes: Set<string>[]): boolean {
+  return isAst(node) && (NUMERIC.get(node.type)?.(node, scopes) ?? false);
+}
+
+function foldSum(node: Ast, scopes: Set<string>[]): string | null {
+  const [left, right] = [foldText(node.left, scopes), foldText(node.right, scopes)];
+  return left === null || right === null ? null : left + right;
+}
+
+function foldTemplate(node: Ast, scopes: Set<string>[]): string | null {
+  const parts = (node.expressions as unknown[]).map((one) => foldText(one, scopes));
+  if (parts.some((one) => one === null)) return null;
+  return (node.quasis as Ast[])
+    .map((one, k) => String((one.value as { cooked?: unknown }).cooked ?? "") + (parts[k] ?? ""))
+    .join("");
 }
 
 /** The text an expression builds from literals and numbers alone ("0" for a number), or null. */
@@ -243,16 +267,8 @@ function foldText(node: unknown, scopes: Set<string>[]): string | null {
   if (!isAst(node)) return null;
   if (numeric(node, scopes)) return "0";
   if (node.type === "Literal") return String(node.value);
-  if (node.type === "BinaryExpression" && node.operator === "+") {
-    const [left, right] = [foldText(node.left, scopes), foldText(node.right, scopes)];
-    return left === null || right === null ? null : left + right;
-  }
-  if (node.type !== "TemplateLiteral") return null;
-  const parts = (node.expressions as unknown[]).map((one) => foldText(one, scopes));
-  if (parts.some((one) => one === null)) return null;
-  return (node.quasis as Ast[])
-    .map((one, k) => String((one.value as { cooked?: unknown }).cooked ?? "") + (parts[k] ?? ""))
-    .join("");
+  if (node.type === "BinaryExpression" && node.operator === "+") return foldSum(node, scopes);
+  return node.type === "TemplateLiteral" ? foldTemplate(node, scopes) : null;
 }
 
 const madeNode = (node: unknown) =>
@@ -340,21 +356,39 @@ const reflective = (object: unknown, name: string, scopes: Set<string>[]) =>
   (isGlobal(object, "Object", scopes) && !SAFE_OBJECT.has(name)) ||
   (isGlobal(object, "JSON", scopes) && name === "parse");
 
+const isWindow = (node: unknown, scopes: Set<string>[]): boolean => {
+  if (!isAst(node)) return false;
+  if (node.type === "ThisExpression") return true;
+  if (node.type === "Identifier")
+    return WINDOWS.has(String(node.name)) && !scopes.some((one) => one.has(String(node.name)));
+  return (
+    node.type === "MemberExpression" &&
+    !node.computed &&
+    WINDOW_MEMBERS.has(nameOf(node.property) ?? "")
+  );
+};
+
+const onIndex: Handler = (node, into, scopes) => {
+  const key = node.property as Ast;
+  const index = key.type === "Literal" && typeof key.value === "number";
+  if (!index || isWindow(node.object, scopes)) pin(into, COMPUTED, node);
+  return [];
+};
+
+function memberForms(node: Ast, name: string, into: Reach, scopes: Set<string>[]): void {
+  if (isWindow(node.object, scopes)) bump(into.globals, name);
+  if (WINDOW_MEMBERS.has(name) && !HELD.has(node)) bump(into.forms, WINDOW_VALUE);
+  if (MEMBER_DENY.has(name) || reflective(node.object, name, scopes)) pin(into, DENIED_USE, node);
+}
+
 const onMember: Handler = (node, into, scopes) => {
-  if (node.computed) {
-    const key = node.property as Ast;
-    if (!(key.type === "Literal" && typeof key.value === "number") || isWindow(node.object, scopes))
-      pin(into, COMPUTED, node);
-    return [];
-  }
+  if (node.computed) return onIndex(node, into, scopes);
   const property = node.property as Ast;
   if (property.type === "PrivateIdentifier") return ["property"];
   const name = nameOf(property) ?? "";
   HELD.add(node.object as Ast);
   bump(into.members, name);
-  if (isWindow(node.object, scopes)) bump(into.globals, name);
-  if (WINDOW_MEMBERS.has(name) && !HELD.has(node)) bump(into.forms, WINDOW_VALUE);
-  if (MEMBER_DENY.has(name) || reflective(node.object, name, scopes)) pin(into, DENIED_USE, node);
+  memberForms(node, name, into, scopes);
   return ["property"];
 };
 
@@ -393,36 +427,37 @@ const onPattern: Handler = (node, into, scopes) => {
   return null;
 };
 
+function literalName(arg: unknown): string | null {
+  const value = isAst(arg) && arg.type === "Literal" ? arg.value : null;
+  return typeof value === "string" ? value.toLowerCase() : null;
+}
+
+const riskyAttr = (called: string, name: string) =>
+  called === "setProperty"
+    ? name.startsWith("--") || STYLE_ADDRESS.test(name.replaceAll("-", ""))
+    : ATTR_DENY.has(name) || name.startsWith("on") || URL_ATTRS.has(name);
+
 function attrSet(node: Ast, called: string, into: Reach, scopes: Set<string>[]): void {
   const args = node.arguments as unknown[];
   const at = called === "setAttributeNS" ? 1 : 0;
-  const named = args[at];
-  const value = isAst(named) && named.type === "Literal" ? named.value : null;
-  const name = typeof value === "string" ? value.toLowerCase() : null;
+  const name = literalName(args[at]);
   if (name !== null && called !== "setProperty") bump(into.attrs, name);
-  const risky =
-    name === null ||
-    (called === "setProperty"
-      ? name.startsWith("--") || STYLE_ADDRESS.test(name.replaceAll("-", ""))
-      : ATTR_DENY.has(name) || name.startsWith("on") || URL_ATTRS.has(name));
-  if (risky && (name === null || foldText(args[at + 1], scopes) === null))
+  if (name === null || (riskyAttr(called, name) && foldText(args[at + 1], scopes) === null))
     pin(into, ATTR_BUILT, node);
 }
 
+const textBuilt = (node: Ast, called: string, scopes: Set<string>[]) =>
+  TEXT_CALLS.has(called) &&
+  (node.arguments as unknown[]).some((one) => !madeNode(one) && foldText(one, scopes) === null);
+
 function callForms(node: Ast, called: string, into: Reach, scopes: Set<string>[]): void {
   const callee = node.callee as Ast;
-  const args = node.arguments as unknown[];
-  if (callee.type === "MemberExpression" && reflective(callee.object, called, scopes))
-    pin(into, REFLECT, node);
-  if (callee.type === "MemberExpression" && callee.computed) pin(into, COMPUTED, node);
+  const member = callee.type === "MemberExpression";
+  if (member && reflective(callee.object, called, scopes)) pin(into, REFLECT, node);
+  if (member && callee.computed) pin(into, COMPUTED, node);
   if (ATTR_SETTERS.has(called)) attrSet(node, called, into, scopes);
-  else if (
-    TEXT_CALLS.has(called) &&
-    args.some((one) => !madeNode(one) && foldText(one, scopes) === null)
-  )
-    pin(into, TEXT_BUILT, node);
-  else if (MEMBER_DENY.has(called) && callee.type === "MemberExpression")
-    pin(into, DENIED_USE, node);
+  else if (textBuilt(node, called, scopes)) pin(into, TEXT_BUILT, node);
+  else if (member && MEMBER_DENY.has(called)) pin(into, DENIED_USE, node);
 }
 
 const onCall: Handler = (node, into, scopes) => {

@@ -125,13 +125,20 @@ const JS_TYPES = new Set(
 );
 
 /** How a browser runs a script element: by its type, or its language when it has no type. */
+const OTHER_KINDS = new Map<string, "module" | "rules">([
+  ["module", "module"],
+  ["importmap", "rules"],
+  ["speculationrules", "rules"],
+]);
+
+const attrOf = (attrs: [string, string][], name: string) =>
+  attrs.find(([one]) => one === name)?.[1];
+
 function scriptKind(attrs: [string, string][]): "script" | "module" | "rules" | "data" {
-  const type = attrs.find(([name]) => name === "type")?.[1];
-  const language = attrs.find(([name]) => name === "language")?.[1];
-  const said = (type ?? (language ? `text/${language}` : "")).trim().toLowerCase();
+  const language = attrOf(attrs, "language");
+  const said = (attrOf(attrs, "type") ?? (language ? `text/${language}` : "")).trim().toLowerCase();
   if (!said || JS_TYPES.has(said)) return "script";
-  if (said === "module") return "module";
-  return said === "importmap" || said === "speculationrules" ? "rules" : "data";
+  return OTHER_KINDS.get(said) ?? "data";
 }
 
 function closesComment(code: string): boolean {
