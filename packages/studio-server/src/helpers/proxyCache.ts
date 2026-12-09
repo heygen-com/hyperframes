@@ -190,7 +190,6 @@ function unlinkUnlessHeld(path: string): Outcome {
     unlinkSync(path);
     return "removed";
   } catch (error) {
-    // A copy the system won't let go of yet (open elsewhere, on Windows) is kept for the next sweep.
     if (HELD_CODES.has((error as NodeJS.ErrnoException).code ?? "")) return "kept";
     missingAsUndefined(error);
     return "gone";
