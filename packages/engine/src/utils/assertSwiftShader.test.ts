@@ -11,6 +11,7 @@ import { describe, expect, it } from "vitest";
 import type { Page } from "puppeteer-core";
 import {
   BROWSER_GPU_NOT_SOFTWARE,
+  NoWebGlContextError,
   SwiftShaderAssertionError,
   assertSwiftShader,
 } from "./assertSwiftShader.js";
@@ -85,8 +86,18 @@ describe("assertSwiftShader", () => {
     } catch (err) {
       caught = err;
     }
+    expect(caught).toBeInstanceOf(NoWebGlContextError);
     expect(caught).toBeInstanceOf(SwiftShaderAssertionError);
     expect((caught as SwiftShaderAssertionError).code).toBe(BROWSER_GPU_NOT_SOFTWARE);
+  });
+
+  it("names only the no-WebGL case: a real non-SwiftShader backend is not NoWebGlContextError", async () => {
+    const caught = await assertSwiftShader(stubPage, async () => ({
+      vendor: "Google Inc. (Intel)",
+      renderer: "",
+    })).catch((err: unknown) => err);
+    expect(caught).toBeInstanceOf(SwiftShaderAssertionError);
+    expect(caught).not.toBeInstanceOf(NoWebGlContextError);
   });
 
   it("propagates errors from the info reader without wrapping", async () => {

@@ -423,6 +423,7 @@ export {
   assertSwiftShader,
   readWebGlVendorInfo,
   SwiftShaderAssertionError,
+  NoWebGlContextError,
   BROWSER_GPU_NOT_SOFTWARE,
 } from "./utils/assertSwiftShader.js";
 
