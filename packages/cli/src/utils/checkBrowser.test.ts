@@ -35,6 +35,7 @@ import { framePixels } from "./framePixels.js";
 import { closeManagedBrowser } from "../browser/launch.js";
 import { serveStaticProjectHtml } from "./staticProjectServer.js";
 import type { ProjectDir } from "./project.js";
+import type { CheckAnchor } from "./checkTypes.js";
 
 const solidPng = (channel: number) =>
   encodePng(
@@ -651,7 +652,7 @@ it("keeps the time it sampled whatever time the page gives a contrast candidate"
   );
 });
 
-async function collectContrastCandidates(fixture: string): Promise<Array<Record<string, unknown>>> {
+async function collectContrastCandidates(fixture: string): Promise<CheckAnchor[]> {
   vi.spyOn(Date, "now").mockReturnValue(100);
   mountCanvasFixture(fixture);
   const root = document.querySelector("[data-composition-id]");
@@ -679,8 +680,8 @@ async function collectContrastCandidates(fixture: string): Promise<Array<Record<
   );
 
   // happy-dom can't decode PNGs: stub Image (sync onload) and the canvas 2D
-  // context the way the round-trip test above does, so the REAL
-  // __contrastAuditFinish runs its sampling path end to end.
+  // context the way the round-trip test above does, so the real contrast
+  // sampling path runs end to end.
   class MockImage {
     onload: (() => void) | null = null;
     onerror: (() => void) | null = null;
@@ -702,46 +703,28 @@ async function collectContrastCandidates(fixture: string): Promise<Array<Record<
     },
   } as unknown as CanvasRenderingContext2D);
 
-  const received: Array<Record<string, unknown>> = [];
   const page = fakePage();
-  const injectScript = page.addScriptTag;
-  page.addScriptTag = vi.fn(async (arg: { content: string }) => {
-    await injectScript(arg);
-    const w = window as unknown as {
-      __contrastAuditFinish?: ((...args: unknown[]) => Promise<unknown>) & { wrapped?: boolean };
-    };
-    const finish = w.__contrastAuditFinish;
-    if (finish && !finish.wrapped) {
-      const wrapper = Object.assign(
-        async (...args: unknown[]) => {
-          const candidates = args[2];
-          if (Array.isArray(candidates)) {
-            received.push(...(candidates as Array<Record<string, unknown>>));
-          }
-          return finish(...args);
-        },
-        { wrapped: true },
-      );
-      w.__contrastAuditFinish = wrapper;
-    }
-  });
-  page.screenshot = vi.fn(async () => "c3R1Yg==");
+  // Contrast measurement decodes the shot in Node now, so the stub must be a
+  // real PNG like the round-trip tests above use.
+  page.screenshot = vi.fn(async () => WHITE_PNG);
   installSessionMock(page);
 
-  await runBrowserCheck(
+  // The in-page finish hook these tests used to intercept is gone: contrast
+  // measurement moved to Node, so the candidates come back on the result.
+  const result = await runBrowserCheck(
     PROJECT,
     { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true },
     { kind: "none" },
     runAuditGrid,
   );
-  return received;
+  return result.contrastCandidates;
 }
 
 it("anchors a contrast finding at the nearest ancestor with an id", async () => {
   const received = await collectContrastCandidates(`
       <div id="root"><div><div>First line</div><div>Second line</div></div></div>
   `);
-  const selectors = received.map((candidate) => candidate.selector as string);
+  const selectors = received.map((candidate) => candidate.selector);
   expect(selectors).toContain("#root > div > div:nth-of-type(1)");
   expect(selectors).toContain("#root > div > div:nth-of-type(2)");
 });
@@ -752,7 +735,7 @@ it("falls back to the body-rooted path when the id anchor is ambiguous", async (
       <div id="root"><div><div>First B</div><div>Second B</div></div></div>
   `);
   const selectors = received
-    .map((candidate) => candidate.selector as string)
+    .map((candidate) => candidate.selector)
     .filter((selector) => /div:nth-of-type\([12]\)$/.test(selector));
   expect(selectors).toHaveLength(4);
   for (const selector of selectors) {
