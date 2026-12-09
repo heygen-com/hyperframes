@@ -353,6 +353,64 @@ describe("a project file asked for on the plain path by another site", () => {
   });
 });
 
+// fails without the fix: another site's <object> or <embed> load of a file that is not a page was sent to the token path and served
+describe("a project file another site embeds on the plain path", () => {
+  const refusing = createStudioApi(adapter, { refuseOtherSitesPlainFileLoads: true });
+  const base = "http://localhost/projects/demo/preview/";
+  const embeds = ["object", "embed"].flatMap((dest) =>
+    ["cross-site", "same-site"].map((site) => [dest, site] as const),
+  );
+  const embed = (app: typeof api, name: string, dest: string, site: string) =>
+    app.request(base + name, { headers: { "sec-fetch-site": site, "sec-fetch-dest": dest } });
+
+  it.each(embeds)("is refused as %s from a %s page", async (dest, site) => {
+    const res = await embed(refusing, "icon.svg", dest, site);
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ why: "another_site" });
+    expect(res.headers.get("location")).toBeNull();
+    expect(res.headers.get("cache-control")).toBe("no-store");
+  });
+
+  it.each(embeds)("still goes under the token when it is a page: %s, %s", async (dest, site) => {
+    const res = await embed(refusing, "page.html", dest, site);
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toMatch(/~[\w-]{43}\/page\.html$/);
+    expect(await res.text()).toBe("");
+    const page = await refusing.request(new URL(res.headers.get("location")!, base + "page.html"), {
+      headers: { "sec-fetch-site": site, "sec-fetch-dest": dest },
+    });
+    expect(page.status).toBe(200);
+    expect(page.headers.get("content-security-policy")).toBe(SANDBOX);
+  });
+
+  it.each(["object", "embed", "image"])(
+    "is served under the token to the page's own %s load",
+    async (dest) => {
+      const framed = await embed(refusing, "page.html", "iframe", "cross-site");
+      const page = new URL(framed.headers.get("location")!, base + "page.html");
+      const res = await refusing.request(new URL("icon.svg", page), {
+        headers: { "sec-fetch-site": "cross-site", "sec-fetch-dest": dest },
+      });
+      expect(res.status).toBe(200);
+      expect(await res.text()).toContain("<svg");
+    },
+  );
+
+  it("is served to a page this server answered, and by a host that does not ask", async () => {
+    const own = await followed(refusing, base + "icon.svg", {
+      "sec-fetch-site": "cross-site",
+      "sec-fetch-dest": "object",
+      referer: base + "page.html",
+    });
+    expect(own.status).toBe(200);
+    const res = await followed(api, base + "icon.svg", {
+      "sec-fetch-site": "cross-site",
+      "sec-fetch-dest": "object",
+    });
+    expect(res.status).toBe(200);
+  });
+});
+
 describe("a token path whose token this server did not issue", () => {
   const stale = `/projects/demo/preview/~${"a".repeat(43)}`;
   const ask = (path: string, headers: Record<string, string>) =>

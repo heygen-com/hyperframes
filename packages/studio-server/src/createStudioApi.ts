@@ -33,6 +33,7 @@ import {
   carriesFileNotPage,
   documentFromAnotherSite,
   dropUnsent,
+  embeddedLoadFromAnotherSite,
   namesPage,
   fileLoadFromAnotherSite,
   requestFromAnotherSite,
@@ -122,23 +123,42 @@ const sandboxPreviewForAnotherSiteOrCapture =
     if (asker.anotherSite) await markPreviewForAnotherSite(c);
   };
 
+const FILE_FOR_ANOTHER_SITE = {
+  error: "forbidden: preview file requested by another site",
+  why: "another_site",
+};
+const NEVER_STORED = { Vary: "Sec-Fetch-Site, Referer", "Cache-Control": "no-store" };
+
+async function sendUnderToken(c: Context, next: Next, tokenPath: string, refusesFiles: boolean) {
+  const fetchDest = c.req.header("sec-fetch-dest");
+  if (!refusesFiles || !embeddedLoadFromAnotherSite({ ...siteHeaders(c), fetchDest })) {
+    c.header("Vary", "Sec-Fetch-Site, Referer");
+    c.header("Cache-Control", "no-store");
+    return c.redirect(tokenPath, 302);
+  }
+  await next();
+  const file = carriesFileNotPage(c.res);
+  dropUnsent(c.res);
+  c.res = undefined;
+  c.res = file
+    ? Response.json(FILE_FOR_ANOTHER_SITE, { status: 403, headers: NEVER_STORED })
+    : new Response(null, { status: 302, headers: { ...NEVER_STORED, Location: tokenPath } });
+}
+
 const sendSandboxedPagesWhereTheirLoadsAreGranted =
-  (sandboxing: PreviewSandboxing, tokenFor: (id: string) => Promise<string | undefined>) =>
+  (
+    sandboxing: PreviewSandboxing,
+    tokenFor: (id: string) => Promise<string | undefined>,
+    refusesFiles: boolean,
+  ) =>
   async (c: Context, next: Next) => {
     const navigates = PAGE_DESTS.has(c.req.header("sec-fetch-dest") ?? "");
     if (c.req.method !== "GET" || loadedThroughFrameToken(c.req.raw) || !navigates) return next();
     if (!previewAsker(c, sandboxing).anotherSite) return next();
     const token = await tokenFor(c.req.param("id") ?? "");
     if (!token) return next();
-    c.header("Vary", "Sec-Fetch-Site, Referer");
-    c.header("Cache-Control", "no-store");
-    return c.redirect(relativeTokenPath(new URL(c.req.url), token), 302);
+    return sendUnderToken(c, next, relativeTokenPath(new URL(c.req.url), token), refusesFiles);
   };
-
-const FILE_FOR_ANOTHER_SITE = {
-  error: "forbidden: preview file requested by another site",
-  why: "another_site",
-};
 
 async function refusePlainFileLoadsForAnotherSite(c: Context, next: Next) {
   if (loadedThroughFrameToken(c.req.raw)) return next();
@@ -244,7 +264,11 @@ export function createStudioApi(adapter: StudioApiAdapter, options: StudioApiOpt
   api.use("/projects/:id/preview/*", refuseProxyWorkForAnotherSite);
   api.use(
     "/projects/:id/preview/*",
-    sendSandboxedPagesWhereTheirLoadsAreGranted(sandboxing, tokenForProject),
+    sendSandboxedPagesWhereTheirLoadsAreGranted(
+      sandboxing,
+      tokenForProject,
+      options.refuseOtherSitesPlainFileLoads ?? false,
+    ),
   );
   api.use("/projects/:id/preview/*", sandboxPreviewForAnotherSiteOrCapture(sandboxing));
   if (options.refuseOtherSitesPlainFileLoads)
