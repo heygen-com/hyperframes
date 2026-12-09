@@ -55,7 +55,6 @@ export function stableClipId(el: Element): string | null {
   return (el as HTMLElement).id || el.getAttribute("data-hf-id") || null;
 }
 
-/** The element's own id and data-hf-id, each null when it has none. */
 export const clipOwnIds = (el: Element) => ({
   domId: (el as HTMLElement).id || null,
   hfId: el.getAttribute("data-hf-id") || null,
