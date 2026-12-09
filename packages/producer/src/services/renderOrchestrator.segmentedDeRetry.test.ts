@@ -625,7 +625,7 @@ it("never continues an explicitly forced screenshot render as the retry of an un
   ).toEqual([{ forceScreenshot: false, completedSegments: 0 }]);
 });
 
-it("resumes nothing under the drawElement override, since the browser decides its capture mode", async () => {
+it("continues an interrupted retry under the drawElement override, keeping its checkpoints until its mode is known", async () => {
   vi.stubEnv("HF_FORCE_DRAWELEMENT", "1");
   const shared = freshDirs();
   state.failures = [
@@ -634,13 +634,16 @@ it("resumes nothing under the drawElement override, since the browser decides it
   ];
   await expect(render(true, shared)).rejects.toThrow();
   state.attempts = [];
+  state.stageModes = { captureMode: "drawelement", launchCaptureMode: "screenshot" };
   await expect(render(true, shared)).rejects.toThrow(RETRY_REACHED);
   expect(
-    state.attempts.map(({ forceScreenshot, completedSegments }) => ({
+    state.attempts.map(({ forceScreenshot, completedSegments, candidates, keptByStage }) => ({
       forceScreenshot,
       completedSegments,
+      candidates,
+      keptByStage,
     })),
-  ).toEqual([{ forceScreenshot: false, completedSegments: 0 }]);
+  ).toEqual([{ forceScreenshot: true, completedSegments: 0, candidates: 1, keptByStage: 1 }]);
 });
 
 it("continues a screenshot retry when a BeginFrame stall moves the resume onto screenshot", async () => {

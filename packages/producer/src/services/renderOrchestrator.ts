@@ -5569,15 +5569,17 @@ async function executeRenderPipeline(input: {
           capturePlan = plan;
           syncCapturePlan();
         };
-        // An interrupted screenshot retry left its own checkpoints: continue that retry, not the first plan.
+        // An interrupted screenshot retry left checkpoints (candidates under forced drawElement): continue it.
         if (!capturePlan.forceScreenshot && job.config.resumeSegments) {
           await openSegmentCache(true);
-          if (completedSegments.size > 0) {
+          if (completedSegments.size > 0 || candidateSegments.size > 0) {
             await switchToScreenshotRetry(segmentedScreenshotRetryPlan(capturePlan));
             updateCaptureObservability({ forceScreenshot: capturePlan.forceScreenshot });
           }
         }
-        if (completedSegments.size === 0) await openSegmentCache(capturePlan.forceScreenshot);
+        if (completedSegments.size === 0 && candidateSegments.size === 0) {
+          await openSegmentCache(capturePlan.forceScreenshot);
+        }
         const invokeSegmented = () => {
           if (capturePlan.kind !== "sdr_segmented") {
             throw new Error(`Cannot invoke segmented stage with ${capturePlan.kind} plan`);
