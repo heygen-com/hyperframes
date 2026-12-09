@@ -9,16 +9,17 @@ const WORDS = /[A-Za-z0-9]/;
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+const messageOf = (error: unknown): string | null => {
+  const text = isRecord(error) ? error.message : error;
+  return typeof text === "string" ? text.trim() || null : null;
+};
+
 function jsonError(stdout: string): string | null {
   const text = stdout.trim();
   if (!text.startsWith("{")) return null;
   try {
     const answer: unknown = JSON.parse(text);
-    if (!isRecord(answer) || answer.ok !== false) return null;
-    const error = answer.error;
-    if (typeof error === "string") return error.trim() || null;
-    if (isRecord(error) && typeof error.message === "string") return error.message.trim() || null;
-    return null;
+    return isRecord(answer) && answer.ok === false ? messageOf(answer.error) : null;
   } catch {
     return null;
   }
