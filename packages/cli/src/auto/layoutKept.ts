@@ -88,31 +88,30 @@ function stringEnd(text: string, at: number): number {
   return -1;
 }
 
+function tokenEnd(text: string, at: number): number {
+  const char = text[at] ?? "";
+  if (char === "\\") return NEWLINE.test(text[at + 1] ?? "\n") ? -1 : at + 2;
+  if (char === '"') return stringEnd(text, at);
+  return SELECTOR_CHAR.test(char) ? at + 1 : -1;
+}
+
+const DEPTH: Record<string, number> = { "(": 1, "[": 1, ")": -1, "]": -1 };
+
 /** Names, ids, classes, quoted attribute values and combinators only: nothing that ends a rule, string or style. */
 export function plainSelector(selector: string): boolean {
   let depth = 0;
   for (let k = 0; k < selector.length; ) {
-    const char = selector[k] ?? "";
-    if (char === "\\") {
-      if (NEWLINE.test(selector[k + 1] ?? "\n")) return false;
-      k += 2;
-      continue;
-    }
-    if (char === '"') {
-      k = stringEnd(selector, k);
-      if (k < 0) return false;
-      continue;
-    }
-    if (!SELECTOR_CHAR.test(char)) return false;
-    depth += char === "(" || char === "[" ? 1 : char === ")" || char === "]" ? -1 : 0;
+    const next = tokenEnd(selector, k);
+    if (next < 0) return false;
+    if (next === k + 1) depth += DEPTH[selector[k] ?? ""] ?? 0;
     if (depth < 0) return false;
-    k += 1;
+    k = next;
   }
   return depth === 0 && selector.trim() !== "";
 }
 
 /** A rule code writes: a plain selector and declarations of plain values, `#x { zoom: 0.8; }`. */
-export function fixRule(rule: string): boolean {
+function fixRule(rule: string): boolean {
   const open = rule.indexOf("{");
   const body = rule.trimEnd();
   if (open < 0 || !body.endsWith("}")) return false;

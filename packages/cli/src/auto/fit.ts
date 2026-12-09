@@ -246,20 +246,13 @@ function valuesIn(all: Element[], m: Mount): void {
     }
 }
 
-/** A composed effect page as a composition the video's own page mounts: its id its own, its files found from the
- * project's folder, its values its own, nothing set on the page's document. Null when the page is not the templates'
- * shape. `names` are what lies in the effect's folder: files, and folders with a slash. */
-export function livePage(html: string, id: string, folder: string, names: string[]): string | null {
-  const { document } = parseHTML(html);
-  const rootNode = document.querySelector("[data-composition-id]");
-  if (!rootNode || rootNode.parentElement !== document.body) return null;
-  const root: Element = rootNode;
+function mountOf(root: Element, id: string, folder: string, names: string[]): Mount {
   const sizes = new Map<string, string>();
   for (const name of ["duration", "width", "height"]) {
     const value = root.getAttribute(`data-${name}`) ?? "";
     if (/^[\d.]+$/.test(value)) sizes.set(name, `(${value})`);
   }
-  const m: Mount = {
+  return {
     id,
     original: root.getAttribute("data-composition-id") ?? "",
     sizes,
@@ -268,12 +261,28 @@ export function livePage(html: string, id: string, folder: string, names: string
       ? new RegExp(`(^|["'\`(])(?:\\./)?(${names.map(escapeRe).join("|")})`, "g")
       : null,
   };
-  // A script in a comment, the templates' own example, is not one: only elements are taken.
+}
+
+// A script in a comment, the templates' own example, is not one: only elements are taken.
+function scriptsTaken(document: Document): Element[] {
   const scripts: Element[] = [];
   for (const script of [...document.querySelectorAll("script")]) {
     if (!GSAP.test(script.getAttribute("src") ?? "")) scripts.push(script);
     script.remove();
   }
+  return scripts;
+}
+
+/** A composed effect page as a composition the video's own page mounts: its id its own, its files found from the
+ * project's folder, its values its own, nothing set on the page's document. Null when the page is not the templates'
+ * shape. `names` are what lies in the effect's folder: files, and folders with a slash. */
+export function livePage(html: string, id: string, folder: string, names: string[]): string | null {
+  const { document } = parseHTML(html);
+  const rootNode = document.querySelector("[data-composition-id]");
+  if (!rootNode || rootNode.parentElement !== document.body) return null;
+  const root: Element = rootNode;
+  const m = mountOf(root, id, folder, names);
+  const scripts = scriptsTaken(document);
   for (const script of scripts) script.textContent = scriptIn(script.textContent ?? "", m);
   for (const style of document.querySelectorAll("style"))
     style.textContent = pathsIn(idIn(style.textContent ?? "", m), m);

@@ -19,7 +19,7 @@ import {
   TEXT_SLOT_TAG,
 } from "./tags.js";
 
-export class ComposeError extends Error {}
+class ComposeError extends Error {}
 
 const MAX_GIVEN_CHARS = 256_000;
 const MAX_TEXT_SLOTS = 64;
@@ -57,21 +57,23 @@ function setAttr(tag: string, name: string, value: string | number): string {
 
 type Parent = DefaultTreeAdapterMap["parentNode"];
 type Template = DefaultTreeAdapterMap["template"];
+type El = DefaultTreeAdapterMap["element"];
+
+function emptyAudioSpan(el: El, page: string, path: string): [number, number] | null {
+  const at = el.sourceCodeLocation;
+  if (el.tagName !== "audio" || !at?.startTag || !at.endTag) return null;
+  if (!el.attrs.some((a) => a.name === "src" && a.value === path)) return null;
+  if (page.slice(at.startTag.endOffset, at.endTag.startOffset).trim()) return null;
+  return [at.startTag.startOffset, at.endTag.endOffset];
+}
 
 function emptyAudioSpansOf(page: string, path: string): [number, number][] {
   const out: [number, number][] = [];
   const walk = (node: Parent): void => {
     for (const child of node.childNodes) {
       if (!("tagName" in child)) continue;
-      const at = child.sourceCodeLocation;
-      if (
-        child.tagName === "audio" &&
-        child.attrs.some((a) => a.name === "src" && a.value === path) &&
-        at?.startTag &&
-        at.endTag &&
-        !page.slice(at.startTag.endOffset, at.endTag.startOffset).trim()
-      )
-        out.push([at.startTag.startOffset, at.endTag.endOffset]);
+      const span = emptyAudioSpan(child, page, path);
+      if (span) out.push(span);
       walk(child.tagName === "template" ? (child as Template).content : child);
     }
   };

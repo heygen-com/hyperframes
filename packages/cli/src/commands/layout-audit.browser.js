@@ -68,6 +68,14 @@
       );
   }
 
+  function matchCount(selector) {
+    try {
+      return document.querySelectorAll(selector).length;
+    } catch {
+      return 0;
+    }
+  }
+
   function selectorFor(element) {
     if (element.id) return `#${escapeCss(element.id)}`;
     const dataName =
@@ -81,7 +89,7 @@
           ? "data-composition-id"
           : "data-start";
       const attrSelector = `[${attr}="${escapeAttr(dataName)}"]`;
-      if (document.querySelectorAll(attrSelector).length === 1) return attrSelector;
+      if (matchCount(attrSelector) === 1) return attrSelector;
       return `${escapeCss(element.tagName.toLowerCase())}${attrSelector}`;
     }
     const classes = Array.from(element.classList).slice(0, 2);
@@ -100,11 +108,7 @@
   function uniqueSelectorFor(subject) {
     const element = authoredElement(subject);
     const preferred = selectorFor(element);
-    try {
-      if (document.querySelectorAll(preferred).length === 1) return preferred;
-    } catch {
-      // Fall through to a structural selector.
-    }
+    if (matchCount(preferred) === 1) return preferred;
     const parent = element.parentElement;
     if (!parent) return preferred;
     const siblings = Array.from(parent.children).filter(

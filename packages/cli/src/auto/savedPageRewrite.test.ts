@@ -68,7 +68,7 @@ describe("the page Auto saves is the page the edit check read", () => {
   it.each([2, 3, 4])(
     "refuses an address off the page's origin written %i references deep",
     (depth) => {
-      const slash = "&#47;".replace("&", "&" + "amp;".repeat(depth - 1));
+      const slash = `&${"amp;".repeat(depth - 1)}#47;`;
       expect(() =>
         saved(composedWith("</h1>", `</h1><img id="pic" src="${slash}${slash}host/x.png">`)),
       ).toThrow(Refused);
