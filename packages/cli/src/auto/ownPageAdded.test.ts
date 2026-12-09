@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 
 const chrome = vi.hoisted(() => ({
-  notes: [] as string[],
+  notes: [] as string[] | undefined,
   installed: [] as unknown[],
 }));
 
@@ -56,6 +56,12 @@ it("keeps a page that gained only what its template writes", async () => {
   useTemplates("/project-b", async () => [TEMPLATE]);
   chrome.notes = ["at http://127.0.0.1:1/pic.png"];
   await expect(onOwnPage("/project-b", opening, async () => "looked")).resolves.toBe("looked");
+});
+
+it("refuses a page that gave no record of what it made as it played", async () => {
+  useTemplates("/project-d", async () => [TEMPLATE]);
+  chrome.notes = undefined;
+  await expect(onOwnPage("/project-d", opening, async () => "looked")).rejects.toThrow(AddedInPlay);
 });
 
 it("notes nothing for a project whose effects' templates it was not given", async () => {
