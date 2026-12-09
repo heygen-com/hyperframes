@@ -1,8 +1,9 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { keptAcrossRounds, nextRound } from "./next.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { Mailbox } from "./mailbox.js";
+import { keptAcrossRounds, nextRound, roundOptions } from "./next.js";
 
 describe("keptAcrossRounds", () => {
   it("keeps the run's inputs, the mailbox and what is made from the clip alone", () => {
@@ -241,5 +242,20 @@ describe("nextRound's work folder", () => {
       /not a folder Auto made/,
     );
     expect(filesOf(join(at, "assets"))).toEqual(["a.png", "state.json"]);
+  });
+});
+
+describe("roundOptions", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("sends a round's cut-outs to the server's mailbox even when the run asks the Auto service itself", () => {
+    vi.stubEnv("HF_AUTO_API_URL", "https://gw.test/v1/hf-gateway");
+    const root = mkdtempSync(join(tmpdir(), "hf-next-opts-"));
+    try {
+      const mailbox = new Mailbox(join(root, "mailbox"), root, false);
+      expect(roundOptions(undefined, mailbox)).toEqual({ note: "", layoutCheck: true, mailbox });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
