@@ -62,7 +62,8 @@ import {
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { runWithConcurrencyLimit } from "../utils/concurrency.js";
 
-const execFileAsync = promisify(execFile);
+const runFile = promisify(execFile);
+const execFileAsync = (file: string, args: string[]) => runFile(file, args, { windowsHide: true });
 
 /** Staged media this big stays on disk until it uploads; an entry GIF this big becomes a video first. */
 export const OFFLOAD_MIN_BYTES = 5 * 1024 * 1024;

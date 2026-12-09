@@ -157,6 +157,7 @@ function probeText(ffprobePath: string, args: string[]): string {
       encoding: "utf-8",
       timeout: 10_000,
       stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
     });
   } catch (err) {
     const said = String((err as { stderr?: unknown }).stderr ?? "").trim();
@@ -699,7 +700,12 @@ async function runWhisper(
     const child = execFile(
       executable,
       args,
-      { timeout: options.timeoutMs, signal: options.signal, maxBuffer: 256 * 1024 * 1024 },
+      {
+        timeout: options.timeoutMs,
+        signal: options.signal,
+        maxBuffer: 256 * 1024 * 1024,
+        windowsHide: true,
+      },
       (err, _out, errText) => {
         if (!err) return resolve();
         // execFileSync named its own timeout ETIMEDOUT; execFile only marks the child killed.
@@ -731,6 +737,7 @@ function whisperVersion(executable: string): string {
       encoding: "utf-8",
       stdio: ["ignore", "pipe", "pipe"],
       timeout: 5000,
+      windowsHide: true,
     });
     return /version:?\s*(\S+)/i.exec(said)?.[1] ?? "unknown version";
   } catch {

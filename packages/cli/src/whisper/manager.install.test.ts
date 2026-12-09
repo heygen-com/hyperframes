@@ -125,6 +125,24 @@ it("builds only the reviewed whisper.cpp commit", async () => {
   }
 });
 
+it("runs git with its console hidden while fetching whisper.cpp", async () => {
+  const cache = mkdtempSync(join(tmpdir(), "hf-whisper-cache-"));
+  temps.push(cache);
+  vi.stubEnv("HYPERFRAMES_CACHE_DIR", cache);
+  vi.resetModules();
+  const { ensureWhisper: ensure } = await import("./manager.js");
+  pathWith("git", "cmake");
+  calls.exec.mockImplementation((command: string, args: string[]) =>
+    isTool(command, "git") && args[0] === "rev-parse" ? "0123456789abcdef\n" : "",
+  );
+  await expect(ensure()).rejects.toThrow();
+  const git = calls.exec.mock.calls.filter(([command]) => isTool(command, "git"));
+  expect(git.map(([, args]) => args[0])).toEqual(["clone", "rev-parse"]);
+  for (const [, , options] of git) {
+    expect(options).toEqual(expect.objectContaining({ windowsHide: true }));
+  }
+});
+
 it.skipIf(process.platform === "win32")(
   "installs with the brew the trusted lookup approved, by its path",
   async () => {
