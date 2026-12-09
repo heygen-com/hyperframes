@@ -13,7 +13,14 @@ import {
   textAddresses,
 } from "./editAddress.js";
 import { constantTag, CREATES, type Makers, makersOf, tagTexts } from "./editMakers.js";
-import { eventAttribute, NOT_HANDLERS, scriptPiece, textPiece, words } from "./editPieces.js";
+import {
+  eventAttribute,
+  NOT_HANDLERS,
+  scriptPiece,
+  strayBracket,
+  textPiece,
+  words,
+} from "./editPieces.js";
 import {
   type Ast,
   type Call,
@@ -233,12 +240,14 @@ function namedText(text: string, into: Reach): void {
     bump(into.forms, `the name "${text}" written as text`);
 }
 
+const pieceInto = (text: string, into: Reach) =>
+  bump(into.forms, `${PIECE} (${JSON.stringify(text)})`);
+
 function textInto(text: string, into: Reach): void {
   for (const one of textAddresses(text)) offsiteInto(one, into);
   if (/<[a-z!?/]/i.test(text)) into.markup.push(text);
   namedText(text, into);
-  if ((values ? textPiece : scriptPiece)(text))
-    bump(into.forms, `${PIECE} (${JSON.stringify(text)})`);
+  if ((values ? textPiece : scriptPiece)(text)) pieceInto(text, into);
 }
 
 // What text joined in code reaches is counted apart: the page writes none of its addresses.
@@ -251,7 +260,7 @@ function builtText(text: string, into: Reach): void {
 }
 
 function commentInto(text: string, into: Reach): void {
-  if (textPiece(text)) bump(into.forms, `${PIECE} (${JSON.stringify(text)})`);
+  if (textPiece(text)) pieceInto(text, into);
   if (/<[a-z!?/]/i.test(text)) into.builtMarkup.push(text);
 }
 
@@ -519,14 +528,40 @@ function makerForms(call: Call, into: Reach): void {
   }
 }
 
-const builtArg = (arg: unknown, scopes: Set<string>[]): arg is Ast =>
-  isAst(arg) && foldText(arg, scopes) === null;
+const joined = (parts: (string[] | null)[]): string[] | null =>
+  parts.every((one): one is string[] => one !== null) ? parts.flat() : null;
+
+const entryPieces = (one: Ast, scopes: Set<string>[]): string[] | null =>
+  one.type === "Property" && !one.computed
+    ? joined([[nameOf(one.key) ?? ""], piecesOf(one.value, scopes)])
+    : null;
+
+type Parts = (node: Ast, scopes: Set<string>[]) => (string[] | null)[];
+
+const PIECES: Record<string, Parts> = {
+  ArrayExpression: (node, scopes) =>
+    (node.elements as unknown[]).map((one) => piecesOf(one, scopes)),
+  ObjectExpression: (node, scopes) =>
+    (node.properties as Ast[]).map((one) => entryPieces(one, scopes)),
+};
+const NO_PIECES: Parts = () => [null];
+
+function piecesOf(node: unknown, scopes: Set<string>[]): string[] | null {
+  if (!isAst(node)) return null;
+  const text = foldText(node, scopes);
+  return text === null ? joined((PIECES[node.type] ?? NO_PIECES)(node, scopes)) : [text];
+}
+
+function markupArg(arg: unknown, into: Reach, scopes: Set<string>[]): void {
+  if (!isAst(arg)) return;
+  const pieces = piecesOf(pageMakers.consts.get(arg) ?? arg, scopes);
+  if (!pieces) pin(into, MARKUP_BUILT, arg);
+  else for (const one of pieces.filter(strayBracket)) pieceInto(one, into);
+}
 
 function markupForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]): void {
-  for (const at of pageMakers.markup.callees.get(call.callee) ?? []) {
-    const arg = call.unknown ? node : call.args[at];
-    if (builtArg(arg, scopes)) pin(into, MARKUP_BUILT, arg);
-  }
+  for (const at of pageMakers.markup.callees.get(call.callee) ?? [])
+    markupArg(call.unknown ? node : call.args[at], into, scopes);
 }
 
 const tweenVarsOf = (call: Call) =>
