@@ -201,6 +201,9 @@ function parseOpenAI(data: Record<string, unknown>): Word[] {
     .filter((w) => w.text.length > 0);
 }
 
+// A cue can contain both a formatting tag and a comparison such as "2 < 3 and 5 > 4".
+const SRT_MARKUP = /<!--[\s\S]*?-->|<\/?[a-z][\w:-]*(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/gi;
+
 function parseSrt(content: string): Word[] {
   // SRT doesn't have word-level timestamps — parse as phrase-level entries.
   // Each cue becomes one "word" entry (the full phrase).
@@ -219,7 +222,7 @@ function parseSrt(content: string): Word[] {
     const text = lines
       .slice(lines.indexOf(timeLine) + 1)
       .join(" ")
-      .replace(/<[^>]+>/g, "") // strip HTML tags
+      .replace(SRT_MARKUP, "")
       .trim();
     if (!text) continue;
 
