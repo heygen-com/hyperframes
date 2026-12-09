@@ -1,7 +1,7 @@
 // An allow-list: an edit may add addresses on the page's own origin and, in scripts, names it declares in scope, names
 // the page already uses and members the page uses or a short list of tween and style words. Any other is refused.
 import { parseHTML } from "@hyperframes/parsers/linkedom";
-import { type DefaultTreeAdapterMap, parse } from "parse5";
+import { type DefaultTreeAdapterMap, parse, parseFragment } from "parse5";
 import {
   ADDRESS_ATTRS,
   addressesOf,
@@ -41,10 +41,17 @@ interface Built {
   text: () => string;
 }
 
+const readAgainAsAnother = (value: string): boolean => {
+  if (!value.includes("&")) return false;
+  const [el] = parseFragment(`<b x="${value.replaceAll('"', "&quot;")}">`).childNodes;
+  return !(el && "attrs" in el && el.attrs[0]?.value === value);
+};
+
 function markupReach(el: Built, into: Reach): void {
   if (LOADERS.has(el.tag)) bump(into.loaders, el.tag);
   for (const [name, value] of el.attrs) {
     if (kept(el.tag, name)) into.exact.add(`<${el.tag} ${name}="${value}">`);
+    if (readAgainAsAnother(value)) into.reread.add(`<${el.tag} ${name}="${value}">`);
     for (const address of addressesOf(name, value)) offsiteInto(address, into);
   }
   if (el.tag === "style") for (const one of textAddresses(el.text())) offsiteInto(one, into);
@@ -174,5 +181,8 @@ export function reachAdded(before: string, after: string): string | null {
   if (address) return `an address off the page's own origin (${address.slice(0, 120)})`;
   const exact = added(was.exact, now.exact);
   if (exact) return `a handler, source or script the page did not have (${exact.slice(0, 120)})`;
+  const reread = added(was.reread, now.reread);
+  if (reread)
+    return `a value that still holds a character reference once read, so it reads as another value when read again (${reread.slice(0, 120)})`;
   return scriptAdded(was, now);
 }

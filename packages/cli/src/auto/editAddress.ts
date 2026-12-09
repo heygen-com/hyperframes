@@ -37,6 +37,7 @@ const DESCRIPTOR = /^\d*\.?\d+[wxh]$/i;
 export interface Reach {
   loaders: Map<string, number>;
   exact: Set<string>;
+  reread: Set<string>;
   offsite: Set<string>;
   names: Map<string, number>;
   members: Map<string, number>;
@@ -49,6 +50,7 @@ export interface Reach {
 export const emptyReach = (): Reach => ({
   loaders: new Map(),
   exact: new Set(),
+  reread: new Set(),
   offsite: new Set(),
   names: new Map(),
   members: new Map(),

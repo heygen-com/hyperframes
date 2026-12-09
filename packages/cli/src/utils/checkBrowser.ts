@@ -2222,7 +2222,7 @@ async function prepareContrast(page: Page, time: number): Promise<unknown[]> {
         current && current !== document.body;
         current = current.parentElement
       ) {
-        const tag = current.tagName.toLowerCase();
+        const tag = escape(current.tagName.toLowerCase());
         const siblings = current.parentElement
           ? Array.from(current.parentElement.children).filter(
               (item) => item.tagName === current?.tagName,
