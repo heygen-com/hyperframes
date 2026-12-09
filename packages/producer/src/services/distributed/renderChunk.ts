@@ -1245,6 +1245,7 @@ export async function renderChunk(
         });
         blendWarnings.push(...layered.warnings);
         if (layered.hdrPerf) layeredPerf = finalizeHdrPerf(layered.hdrPerf);
+        launchCaptureMode = "screenshot";
         return "screenshot";
       };
       captureMode = await runCaptureWithScreenshotFallback({
@@ -1339,7 +1340,6 @@ export async function renderChunk(
           return effective;
         },
         resetForScreenshotRetry: async () => {
-          launchCaptureMode = undefined;
           await overlap.current?.abort();
           overlap.current = null;
           // A mode switch is a whole-chunk retry. Do not allow successfully
