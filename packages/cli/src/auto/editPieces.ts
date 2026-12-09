@@ -26,7 +26,6 @@ const OPEN_TAG = /<[a-z!?/][^<>]*$/i;
 const NAMED = /(?:^|[^\w$-])(on[a-z]+)(\s*=)?/gi;
 const SRCDOC = /(?:^|[^\w$-])srcdoc\b/i;
 
-/** An event handler attribute's name, in lower case. */
 export const eventAttribute = (name: string): boolean =>
   name.startsWith("on") && EVENTS.has(name.slice(2));
 
@@ -36,16 +35,14 @@ const handlerIn = (text: string) =>
     return set ? !NOT_HANDLERS.has(lower) : eventAttribute(lower);
   });
 
-/** Text that could become a tag or a handler once joined with other text: a tag left open, a handler's name, or the
- * attribute that holds a page. */
-export const textPiece = (text: string): boolean =>
-  OPEN_TAG.test(text.replace(COMPLETE_TAG, "")) || handlerIn(text) || SRCDOC.test(text);
+const outsideTags = (text: string) => text.replace(COMPLETE_TAG, " ");
 
-// A handler split across pieces still needs its `=`. One after an operator (gsap's "+=1") or inside a selector's
-// brackets ('[data-x="1"]') would join the attribute's name instead, which then is no handler's.
+export const textPiece = (text: string): boolean =>
+  OPEN_TAG.test(outsideTags(text)) || handlerIn(text) || SRCDOC.test(text);
+
+// An `=` after an operator (gsap's "+=1") or inside a selector's brackets ('[data-x="1"]') names no attribute.
 const SETS = /(?:^|[^+\-*/%])=/;
 const SELECTOR = /\[[^[\]<>]*\]/g;
 
-/** A string in a script, which may be joined inside a tag: an `=` outside a whole tag counts too. */
 export const scriptPiece = (text: string): boolean =>
-  textPiece(text) || SETS.test(text.replace(COMPLETE_TAG, "").replace(SELECTOR, ""));
+  textPiece(text) || SETS.test(outsideTags(text).replace(SELECTOR, " "));

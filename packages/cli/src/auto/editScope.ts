@@ -109,24 +109,31 @@ export interface Call {
   unknown: boolean;
 }
 
+const FORWARDS = new Set<string | null>(["call", "apply"]);
+
+const callOf = (callee: Ast, args: unknown[] | null): Call => ({
+  callee,
+  name: calledName(callee) ?? "",
+  args: args ?? [],
+  unknown: args === null,
+});
+
+function forwardedArgs(how: string | null, args: unknown[]): unknown[] | null {
+  if (how === "call") return args.slice(1);
+  const list = args[1];
+  return isAst(list) && list.type === "ArrayExpression" ? (list.elements as unknown[]) : null;
+}
+
 function forwarded(node: Ast): Call | null {
   const callee = node.callee as Ast;
-  const how = callee.type === "MemberExpression" && !callee.computed ? nameOf(callee.property) : "";
+  const how = calledName(callee);
   const target = callee.object;
-  if ((how !== "call" && how !== "apply") || !isAst(target) || target.type === "Super") return null;
-  const args = node.arguments as unknown[];
-  const list = args[1];
-  const written = how === "call" || (isAst(list) && list.type === "ArrayExpression");
-  const passed =
-    how === "call" ? args.slice(1) : written ? ((list as Ast).elements as unknown[]) : [];
-  return { callee: target, name: calledName(target) ?? "", args: passed, unknown: !written };
+  if (!FORWARDS.has(how) || !isAst(target) || target.type === "Super") return null;
+  return callOf(target, forwardedArgs(how, node.arguments as unknown[]));
 }
 
 export function effectiveCall(node: Ast): Call {
-  const callee = node.callee as Ast;
-  const args = node.arguments as unknown[];
-  const plain = { callee, name: calledName(callee) ?? "", args, unknown: false };
-  const call = forwarded(node) ?? plain;
+  const call = forwarded(node) ?? callOf(node.callee as Ast, node.arguments as unknown[]);
   const spread = call.args.some((one) => isAst(one) && one.type === "SpreadElement");
   return spread ? { ...call, unknown: true } : call;
 }

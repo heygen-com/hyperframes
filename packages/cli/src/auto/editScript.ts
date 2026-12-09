@@ -1,6 +1,5 @@
-// Script names resolve by scope: a declaration covers only the uses inside its own function or block, and each script
-// is a scope of its own, as the runtime runs each in a function. Globals such as Object or console count as new names
-// unless the page already uses them.
+// Script names resolve by scope: a declaration covers its own function or block, and each script is a function of
+// its own at run time. Globals such as Object or console count as new names unless the page already uses them.
 import { parse } from "acorn";
 import {
   ADDRESS_ATTRS,
@@ -223,11 +222,9 @@ const PIECE = "part of a tag written as text";
 
 // Nodes read through a dot (window.x): every other use of the window or of Object hands the object itself on.
 const HELD = new WeakSet<object>();
-// Callees: a member such as root.append counts as held when it is read but not called.
 const CALLED = new WeakSet<object>();
 let source = "";
 let pageMakers: Makers = makersOf([]);
-// The values script holds words to show, which may hold quotes and "=": only a tag or a handler counts there.
 let values = false;
 
 const pin = (into: Reach, label: string, node: Ast) =>
@@ -258,7 +255,6 @@ function builtText(text: string, into: Reach): void {
   into.builtMarkup.push(...found.markup);
 }
 
-// A function's source, comments and all, can be read as text.
 function commentInto(text: string, into: Reach): void {
   if (textPiece(text)) bump(into.forms, `${PIECE} (${JSON.stringify(text)})`);
   if (/<[a-z!?/]/i.test(text)) into.builtMarkup.push(text);
@@ -330,7 +326,6 @@ const NAMED_AS: Record<string, Named> = {
     !node.computed && isWindow(node.object, scopes) && names.has(nameOf(node.property) ?? ""),
 };
 
-/** `Math` where no declaration covers it, or `window.Math`. */
 const globalNamed = (node: unknown, names: Set<string>, scopes: Set<string>[]) =>
   isAst(node) && (NAMED_AS[node.type]?.(node, names, scopes) ?? false);
 
@@ -344,7 +339,6 @@ function attrInto(one: Ast, node: Ast, into: Reach): void {
   else if (!one.computed) bump(into.attrs, (nameOf(one.key) ?? "").toLowerCase());
 }
 
-/** gsap's `attr` sets each key as an attribute, so its keys are counted as attributes and must be written out. */
 function attrValue(name: string, value: unknown, node: Ast, into: Reach): void {
   if (name !== "attr") return;
   if (!isAst(value) || value.type !== "ObjectExpression") return void pin(into, ATTR_LIST, node);
@@ -369,7 +363,6 @@ function memberWrite(
   if (foldText(value, scopes) === null) builtValue(name, whole, into, TEXT_SETTERS);
 }
 
-/** Judges a write to `target`, given the value written, or null where a pattern or a loop hides it. */
 type Write = (target: Ast, value: unknown, whole: Ast, into: Reach, scopes: Set<string>[]) => void;
 
 const WRITES: Record<string, Write> = {
@@ -447,8 +440,7 @@ const onMember: Handler = (node, into, scopes) => {
   return ["property"];
 };
 
-// gsap and the page's own helpers set each key of an attribute list with setAttribute, which lower-cases an HTML
-// attribute's name: "ONLOAD" sets onload. A function as the value is a callback, as in gsap's onRepeat.
+// setAttribute lower-cases an HTML attribute's name ("ONLOAD" sets onload); a function as the value is a callback.
 const variantKey = (name: string) => {
   const lower = name.toLowerCase();
   return (
@@ -525,7 +517,6 @@ function callForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]): v
   else if (member && MEMBER_DENY.has(call.name)) pin(into, DENIED_USE, node);
 }
 
-/** A call to one of the page's element-making functions, judged by the tags it passes. */
 function makerForms(call: Call, into: Reach): void {
   for (const at of pageMakers.callees.get(call.callee) ?? []) {
     const tag = call.args[at];
@@ -590,8 +581,7 @@ function scriptWalk(node: Ast, scopes: Set<string>[], into: Reach): void {
   if (except) for (const child of childrenOf(node, except)) scriptWalk(child, inner, into);
 }
 
-/** The script's tree in the goal a browser runs it in, with its comments' text, or null when it does not parse
- * there. */
+/** The script's tree in the goal a browser runs it in, with its comments, or null when it does not parse there. */
 export function scriptTree(code: string, goal: "script" | "module"): Ast | null {
   const comments: string[] = [];
   try {
@@ -608,7 +598,6 @@ export function scriptTree(code: string, goal: "script" | "module"): Ast | null 
   }
 }
 
-/** A classic script's top-level names are the window's in a page that runs it as it is. */
 function classicForms(tree: Ast, into: Reach): void {
   const lexical = lexicalIn(tree.body as unknown[]);
   const vars = [...varsIn(tree, new Set())].filter((name) => !lexical.includes(name));
@@ -619,7 +608,6 @@ function classicForms(tree: Ast, into: Reach): void {
 
 const commentsOf = (tree: Ast) => (tree.comments as string[] | undefined) ?? [];
 
-/** What one script reaches; `makers` is read across all the page's scripts, as one script calls another's. */
 export function scriptReach(
   tree: Ast,
   code: string,
