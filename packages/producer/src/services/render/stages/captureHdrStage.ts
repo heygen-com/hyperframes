@@ -57,6 +57,7 @@ import { fpsToNumber } from "@hyperframes/core";
 import type { FileServerHandle } from "../../fileServer.js";
 import type { ProducerLogger } from "../../../logger.js";
 import { createHdrImageTransferCache } from "../../hdrImageTransferCache.js";
+import { findHdrDroppedEffects, hdrDroppedEffectsWarning } from "../hdrDroppedEffects.js";
 import {
   type HdrCompositeContext,
   type HdrVideoFrameSource,
@@ -239,10 +240,14 @@ export async function runCaptureHdrStage(
   let releaseHdrExtractionReservation: (() => void) | null = null;
   let releaseHdrImageReservation: (() => void) | null = null;
   const hdrVideoFrameSources = new Map<string, HdrVideoFrameSource>();
+  let droppedEffects: CaptureWarning | null = null;
   try {
     await withinInitBudget(initializeSession(domSession), domSession);
     assertNotAborted();
     lastBrowserConsole = domSession.browserConsoleBuffer;
+    droppedEffects = hdrDroppedEffectsWarning(
+      await findHdrDroppedEffects(domSession.page, [...nativeHdrVideoIds]),
+    );
     await initTransparentBackground(domSession.page, { clearCompositionRoot: true });
 
     // ── Scene detection for shader transitions ──────────────────────────
@@ -514,6 +519,9 @@ export async function runCaptureHdrStage(
     encodeMs,
     encoderDrainWaitMs,
     videoEncoder,
-    warnings: cloneCaptureWarnings(domSession.warnings),
+    warnings: [
+      ...cloneCaptureWarnings(domSession.warnings),
+      ...(droppedEffects ? [droppedEffects] : []),
+    ],
   };
 }

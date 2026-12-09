@@ -54,7 +54,8 @@ export type CaptureWarningCode =
   | "sub_timeline_script_failure"
   | "script_error_isolated"
   | "vfx_failure"
-  | "live_map_detected";
+  | "live_map_detected"
+  | "hdr_effect_dropped";
 
 /** Structured correctness warning produced while preparing a capture session. */
 export interface CaptureWarning {
