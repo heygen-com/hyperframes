@@ -46,10 +46,9 @@ export function wordsOf(job: Record<string, unknown>) {
   );
 }
 
-// HeyGen refuses a clip whose audio is silent with a 400 and these words; that clip has no speech, not a failure.
-const SILENT = "The audio is silent, so there is nothing to transcribe.";
-const isSilent = (err: unknown) =>
-  err instanceof Refused && err.status === 400 && err.said === SILENT;
+const HEYGEN_SAYS_SILENT = "The audio is silent, so there is nothing to transcribe.";
+const silentClip = (err: unknown) =>
+  err instanceof Refused && err.status === 400 && err.heygenSaid === HEYGEN_SAYS_SILENT;
 
 export async function transcribeWithHeygen(
   inputPath: string,
@@ -94,7 +93,7 @@ export async function transcribeWithHeygen(
         timeoutMs: 10 * 60_000,
       },
     ).catch((err: unknown) => {
-      if (isSilent(err)) return {};
+      if (silentClip(err)) return {};
       throw err;
     });
     const words = wordsOf(job);
