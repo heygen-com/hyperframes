@@ -921,6 +921,9 @@ export class RenderQualityError extends Error {
 
 const MIN_CPUS_TO_CAPTURE_DURING_MIX = 4;
 
+// Known limits of a render path: always reported, never a strict failure, since the output is what it was before.
+const ADVISORY_WARNING_CODES: ReadonlySet<CaptureWarning["code"]> = new Set(["hdr_effect_dropped"]);
+
 export function applyRenderWarningPolicy(
   job: RenderJob,
   captureWarnings: readonly CaptureWarning[],
@@ -967,7 +970,10 @@ export function applyRenderWarningPolicy(
   const hasScriptOrVfxFailure = job.warnings.some(
     (warning) => warning.code === "sub_timeline_script_failure" || warning.code === "vfx_failure",
   );
-  if (strictness === "strict" || hasAudioProcessingFailure || hasScriptOrVfxFailure) {
+  const strictFailure =
+    strictness === "strict" &&
+    job.warnings.some((warning) => !ADVISORY_WARNING_CODES.has(warning.code));
+  if (strictFailure || hasAudioProcessingFailure || hasScriptOrVfxFailure) {
     throw new RenderQualityError(job.warnings);
   }
 }

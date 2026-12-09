@@ -10,7 +10,7 @@ export interface HdrDroppedEffect {
 
 /**
  * Effects the HDR composite loses on HDR video: its own or a wrapper's filter, mask and clip, and an
- * overlapping element's backdrop-filter or blend mode. Read at the page's first state only.
+ * overlapping element's backdrop-filter or blend mode. Call it with the page at the videos' start time.
  */
 export async function findHdrDroppedEffects(
   page: Page,
@@ -24,6 +24,7 @@ export async function findHdrDroppedEffects(
         webkitMaskImage?: string;
         webkitBackdropFilter?: string;
       };
+      // The top-level composition only; HDR video inside a nested composition frame is not read.
       const root = document.querySelector("[data-composition-id]");
       const name = (el: Element) => (el.id ? `#${el.id}` : el.tagName.toLowerCase());
       const isSet = (value: string | undefined, unset: string) => Boolean(value) && value !== unset;
@@ -90,6 +91,6 @@ export function hdrDroppedEffectsWarning(
     message:
       `The HDR render draws HDR video frames itself and does not apply these CSS effects to them: ` +
       `${[...new Set(lines)].join("; ")}. Render with --sdr to keep them.`,
-    details: { sources: [...new Set(found.map((f) => `${f.effect}:${f.element}`))] },
+    details: { sources: [...new Set(found.map((f) => `${f.effect}:${f.element}@${f.hdrVideo}`))] },
   };
 }
