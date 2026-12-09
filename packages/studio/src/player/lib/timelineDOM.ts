@@ -104,6 +104,11 @@ export function createTimelineElementFromManifestClip(params: {
     selectorIndex =
       doc && selector ? getTimelineElementSelectorIndex(doc, hostEl, selector) : undefined;
     sourceFile = getTimelineElementSourceFile(hostEl);
+  } else {
+    // No page to read (a sealed frame whose copy did not come): the runtime names the element itself.
+    domId = clip.domId ?? undefined;
+    hfId = clip.hfId ?? undefined;
+    selector = domId ? `#${CSS.escape(domId)}` : undefined;
   }
 
   const identity = buildTimelineElementIdentity({

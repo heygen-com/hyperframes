@@ -83,6 +83,9 @@ export type RuntimeStateMessage = {
 
 export type RuntimeTimelineClipIdentity = {
   id: string | null;
+  /** The element's own id and data-hf-id, so a host that cannot read the page can still name it (sealed preview). */
+  domId?: string | null;
+  hfId?: string | null;
   label: string;
   start: number;
   duration: number;

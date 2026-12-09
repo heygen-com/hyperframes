@@ -77,6 +77,26 @@ describe("collectRuntimeTimelinePayload", () => {
     expect(result.clips[0].id).toBe("hf-headline");
   });
 
+  // fails without the fix: a clip's id or data-hf-id reached a host only through a page it could read, so a sealed
+  // preview whose page copy did not come had rows no edit could find in the file.
+  it("names each clip's own id and data-hf-id, apart, for a host that cannot read the page", () => {
+    const root = document.createElement("div");
+    root.setAttribute("data-composition-id", "main");
+    root.setAttribute("data-duration", "10");
+    document.body.appendChild(root);
+    root.innerHTML =
+      '<h1 id="title" data-hf-id="hf-1" data-start="0" data-duration="3"></h1>' +
+      '<p data-hf-id="hf-2" data-start="1" data-duration="3"></p>' +
+      '<p class="clip" data-start="2" data-duration="3"></p>';
+
+    const result = collectRuntimeTimelinePayload(defaultParams);
+    expect(result.clips.map(({ domId, hfId }) => [domId, hfId])).toEqual([
+      ["title", "hf-1"],
+      [null, "hf-2"],
+      [null, null],
+    ]);
+  });
+
   // Regression: the authored data-track-index must round-trip verbatim, even
   // when clips of DIFFERENT kinds (video vs element) share a track. The old
   // mixed-kind renumber split them onto separate tracks, which made the

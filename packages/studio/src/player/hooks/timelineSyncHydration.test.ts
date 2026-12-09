@@ -1,7 +1,9 @@
 // @vitest-environment happy-dom
 
 import { describe, expect, it, vi } from "vitest";
+import { buildPatchTarget } from "../../hooks/timelineEditingHelpers";
 import {
+  buildTimelineElementsFromClips,
   collectSubCompositionDomChildren,
   collectSubCompositionHostState,
   hydrateTimelineFromPreview,
@@ -205,5 +207,29 @@ describe("syncAdapterDuration", () => {
     syncAdapterDuration(adapter(9000), setDuration);
     syncAdapterDuration(adapter(9000), setDuration, 44.5);
     expect(setDuration).not.toHaveBeenCalled();
+  });
+});
+
+describe("buildTimelineElementsFromClips", () => {
+  // fails without the fix: a sealed film whose page copy did not come built every row with no id, so a track's Hide or
+  // Mute, or any edit, threw "Timeline element title is missing a patchable target".
+  it("keeps the runtime's own id and hf-id for each clip when it has no page to read them from", () => {
+    const rows = buildTimelineElementsFromClips(
+      [
+        clip({ id: "title", domId: "title", hfId: null }),
+        clip({ id: "hf-7", domId: null, hfId: "hf-7", track: 1 }),
+      ],
+      null,
+    );
+    expect(rows.map(buildPatchTarget)).toEqual([
+      { id: "title", hfId: undefined, selector: "#title", selectorIndex: undefined },
+      { hfId: "hf-7", selector: undefined, selectorIndex: undefined },
+    ]);
+  });
+
+  it("leaves a clip the runtime named nothing for without a target, as before", () => {
+    expect(
+      buildPatchTarget(buildTimelineElementsFromClips([clip({ id: null })], null)[0]!),
+    ).toBeNull();
   });
 });
