@@ -45,6 +45,7 @@ export interface Reach {
   keys: Map<string, number>;
   attrs: Map<string, number>;
   forms: Map<string, number>;
+  markup: string[];
 }
 
 export const emptyReach = (): Reach => ({
@@ -58,6 +59,7 @@ export const emptyReach = (): Reach => ({
   keys: new Map(),
   attrs: new Map(),
   forms: new Map(),
+  markup: [],
 });
 
 export const bump = (counts: Map<string, number>, key: string) =>

@@ -17,6 +17,7 @@ import { Refused } from "./refused.js";
 
 const kept = (tag: string, name: string) =>
   /^on|^srcdoc$/.test(name) ||
+  (tag === "script" && /^(type|language|nomodule)$/.test(name)) ||
   (LOADERS.has(tag) && (ADDRESS_ATTRS.has(name) || name === "content"));
 
 type Node = DefaultTreeAdapterMap["node"];
@@ -112,24 +113,68 @@ const elementsOf = (html: string): Built[] => {
   return [...standardElements(whole), ...linkedomElements(whole)];
 };
 
-function treeOf(code: string, into: Reach): Ast | null {
-  const tree = scriptTree(code);
-  if (tree) return tree;
-  into.exact.add(`<script>${code}</script>`);
+const JS_TYPES = new Set(
+  [
+    "application/ecmascript application/javascript application/x-ecmascript application/x-javascript",
+    "text/ecmascript text/javascript text/javascript1.0 text/javascript1.1 text/javascript1.2",
+    "text/javascript1.3 text/javascript1.4 text/javascript1.5 text/jscript text/livescript",
+    "text/x-ecmascript text/x-javascript",
+  ]
+    .join(" ")
+    .split(" "),
+);
+
+/** How a browser runs a script element: by its type, or its language when it has no type. */
+function scriptKind(attrs: [string, string][]): "script" | "module" | "rules" | "data" {
+  const type = attrs.find(([name]) => name === "type")?.[1];
+  const language = attrs.find(([name]) => name === "language")?.[1];
+  const said = (type ?? (language ? `text/${language}` : "")).trim().toLowerCase();
+  if (!said || JS_TYPES.has(said)) return "script";
+  if (said === "module") return "module";
+  return said === "importmap" || said === "speculationrules" ? "rules" : "data";
+}
+
+function closesComment(code: string): boolean {
+  for (let at = code.indexOf("-->"); at >= 0; at = code.indexOf("-->", at + 1)) {
+    const from = Math.max(
+      ...["\n", "\r", "\u2028", "\u2029"].map((end) => code.lastIndexOf(end, at)),
+    );
+    const before = code.slice(from + 1, at).trim();
+    if (!before || before.endsWith("*/")) return true;
+  }
+  return false;
+}
+
+interface Script {
+  tree: Ast;
+  code: string;
+}
+
+function scriptOf(el: Built, into: Reach): Script | null {
+  const code = el.text();
+  const kind = scriptKind(el.attrs);
+  if (kind !== "data" && kind !== "rules") {
+    const tree = scriptTree(code, kind);
+    const exact = !tree || code.includes("<!--") || closesComment(code);
+    if (exact) into.exact.add(`<script ${kind}>${code}</script>`);
+    if (tree) return { tree, code };
+  } else if (kind === "rules") into.exact.add(`<script ${kind}>${code}</script>`);
   for (const one of textAddresses(code)) offsiteInto(one, into);
   return null;
 }
 
 function reachOf(page: string): Reach {
   const out = emptyReach();
-  const trees: Ast[] = [];
+  const scripts: Script[] = [];
   for (const el of elementsOf(page)) {
     markupReach(el, out);
-    const tree = el.tag === "script" ? treeOf(el.text(), out) : null;
-    if (tree) trees.push(tree);
+    const script = el.tag === "script" ? scriptOf(el, out) : null;
+    if (script) scripts.push(script);
   }
-  const names = pageNames(trees);
-  for (const tree of trees) scriptReach(tree, names, out);
+  const names = pageNames(scripts.map((one) => one.tree));
+  for (const one of scripts) scriptReach(one.tree, one.code, names, out);
+  for (const markup of out.markup.splice(0))
+    for (const el of elementsOf(markup)) markupReach(el, out);
   return out;
 }
 
