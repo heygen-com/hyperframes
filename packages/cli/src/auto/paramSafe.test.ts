@@ -170,9 +170,12 @@ describe("a value cannot end the quoted attribute a template writes it into", ()
     expect(tagsIn(card(written as Record<string, string>))).toEqual(tagsIn(card(CARD_DEFAULTS)));
   });
 
-  it("writes ordinary quotes as given", () => {
+  it("writes the quotes of ordinary words and paths curled, which read the same", () => {
     const given = { label: 'it\'s the "best" deal', photo: "assets/Mia's frame.png" };
-    expect(writtenParams(compose(cardEffect, clip, {}, given).html)).toMatchObject(given);
+    expect(writtenParams(compose(cardEffect, clip, {}, given).html)).toMatchObject({
+      label: "it\u2019s the \u201cbest\u201d deal",
+      photo: "assets/Mia\u2019s frame.png",
+    });
   });
 });
 
@@ -188,10 +191,11 @@ const PAIR = CARD.replace(JSON.stringify(CARD_DEFAULTS), JSON.stringify(PAIR_DEF
 const pairEffect: Effect = { ...effect, id: "pair", template: PAIR };
 const pairWrong = (params: JsonObject) => answerWrong(row, params, PAIR, PAIR);
 
-describe("two values written into one quoted attribute cannot set an attribute between them", () => {
+describe("values written next to each other in one quoted attribute", () => {
   it("builds markup that gains a handler from such a pair when nothing stops it", () => {
     expect(tagsIn(pair({ name: "x' onerror", role: "=go()//" }))).toContain("@onerror");
     expect(tagsIn(pair({ name: 'x"', role: " onerror=go()//" }))).toContain("@onerror");
+    expect(tagsIn(pair({ name: 'x" o', role: "nerror=go()//" }))).toContain("@onerror");
   });
 
   it.each<[string, JsonObject, RegExp]>([
@@ -228,6 +232,14 @@ describe("two values written into one quoted attribute cannot set an attribute b
     ["attribute names that set nothing", { name: "Tom's style", role: "Lights, camera, 'action'" }],
     ["equals signs inside the text", { name: "2+2=4", role: "x = y, it's maths" }],
     ["a file path", { role: "assets/Mia's frame.png" }],
+    ["an apostrophe and an equals sign in the other value", { name: "Mia's", role: "2+2=4" }],
+    ["an apostrophe before a value that starts with on", { name: "Mia's", role: "on stage" }],
+    [
+      "an apostrophe before a value ending in onstage",
+      { name: "it's live", role: "See you onstage" },
+    ],
+    ["apostrophes in both values", { name: "Mia's", role: "Tom's" }],
+    ["a font stack before words", { name: "'Inter Tight', sans-serif", role: "Big sale" }],
   ])("keeps %s", (_, params) => {
     expect(pairWrong(params)).toEqual([]);
   });
@@ -237,5 +249,69 @@ describe("two values written into one quoted attribute cannot set an attribute b
     const written = writtenParams(compose(pairEffect, clip, {}, given).html);
     expect(written.name).toBe("x\u2019 onerror");
     expect(tagsIn(pair(written as Record<string, string>))).toEqual(tagsIn(pair(PAIR_DEFAULTS)));
+  });
+});
+
+// Four values written into one double-quoted attribute with nothing between them, and into a single-quoted one with
+// spaces, next to a font list and font axes in a style attribute.
+function quad(P: Record<string, string>): string {
+  return (
+    `<b title="${P.a}${P.b}${P.c}${P.d}">x</b><img alt='${P.a} ${P.b} ${P.c} ${P.d}' src="assets/pic.png">` +
+    `<i style="font-family:${P.font};font-variation-settings:${P.axes}">y</i>`
+  );
+}
+const QUAD_DEFAULTS = { a: "A", b: "B", c: "C", d: "D", font: "'Inter Tight'", axes: "'opsz' 144" };
+const QUAD = CARD.replace(JSON.stringify(CARD_DEFAULTS), JSON.stringify(QUAD_DEFAULTS)).replace(
+  card.toString(),
+  quad.toString(),
+);
+const quadEffect: Effect = { ...effect, id: "quad", template: QUAD };
+const quadWritten = (given: JsonObject) => ({
+  ...QUAD_DEFAULTS,
+  ...(writtenParams(compose(quadEffect, clip, {}, given).html) as Record<string, string>),
+});
+
+describe("values written into one attribute cannot end it, however many there are", () => {
+  it.each<[string, Record<string, string>, string]>([
+    ["a handler name split across two", { a: 'x" o', b: "nerror=go()//" }, "@onerror"],
+    ["a markup name split across two", { a: 'x" sr', b: "cdoc=y" }, "@srcdoc"],
+    ["a handler name in the second of three", { a: 'x"', b: "on", c: "error=go()//" }, "@onerror"],
+    ["a handler name split three ways", { a: 'x" o', b: "n", c: "error=go()//" }, "@onerror"],
+    ["a handler name split four ways", { a: 'x"', b: "o", c: "n", d: "error=go()//" }, "@onerror"],
+    ["the single-quoted copy, with spaces", { a: "x'", b: "onerror", c: "=go()//" }, "@onerror"],
+    ["a font list in a text slot", { a: "'Inter', serif", b: "onerror=go()//" }, "@onerror"],
+    [
+      "a font list with the other quote mark",
+      { font: '"X", serif', axes: " onerror=go()//" },
+      "@onerror",
+    ],
+  ])("writes %s with curled quotes, so the page gains no attribute", (_, given, gained) => {
+    expect(tagsIn(quad({ ...QUAD_DEFAULTS, ...given }))).toContain(gained);
+    expect(tagsIn(quad(quadWritten(given)))).toEqual(tagsIn(quad(QUAD_DEFAULTS)));
+  });
+
+  it.each<[string, Record<string, string>]>([
+    ["a font list in the font slot", { font: "'Inter Tight', Arial, sans-serif" }],
+    ["a single quoted family", { font: "'Newsreader'" }],
+    ["font axes in the axes slot", { axes: "'opsz' 72, 'SOFT' 100, 'WONK' 0" }],
+  ])("writes %s as given, as its slot's own value has those quotes", (_, given) => {
+    expect(quadWritten(given)).toMatchObject(given);
+  });
+
+  it.each<[string, Record<string, string>, Record<string, string>]>([
+    ["an apostrophe", { a: "you're" }, { a: "you\u2019re" }],
+    ["quoted words", { a: '"keyp"' }, { a: "\u201ckeyp\u201d" }],
+    [
+      "a font list ending in a name that is not a family",
+      { font: "'X', o" },
+      { font: "\u2018X\u2019, o" },
+    ],
+    [
+      "axes with a mark the slot's own value does not use",
+      { axes: '"opsz" 72' },
+      { axes: "\u201copsz\u201d 72" },
+    ],
+  ])("writes %s curled", (_, given, written) => {
+    expect(quadWritten(given)).toMatchObject(written);
   });
 });
