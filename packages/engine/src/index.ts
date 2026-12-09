@@ -547,6 +547,7 @@ export {
   alphaPlaneToGrey,
   greyToAlphaPlane,
   premultipliedToRgba64le,
+  splitRgba64le,
   type AlphaPlane,
   parseTransformMatrix,
   roundedRectAlpha,
