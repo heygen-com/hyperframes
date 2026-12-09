@@ -385,7 +385,7 @@ export function clearPlaybackThrottleForTest(): void {
 }
 
 const hasRoom = (job: ProxyJob) =>
-  (isPlaybackActive() ? activeTranscodes < 1 : activeTranscodes < MAX_CONCURRENT_TRANSCODES) ||
+  activeTranscodes < (isPlaybackActive() ? PLAYING_TRANSCODES : MAX_CONCURRENT_TRANSCODES) ||
   (job.priority && activePriority === 0);
 
 function takeSlot(job: ProxyJob): void {
@@ -894,6 +894,7 @@ const H264_ARGS = [
   "+faststart",
 ];
 const CORES = availableParallelism();
+const PLAYING_TRANSCODES = CORES >= 8 ? 2 : 1;
 const MAX_ENCODE_THREADS = boundedEnvInteger(
   "HYPERFRAMES_PROXY_THREADS",
   Math.max(1, Math.min(4, Math.floor(CORES / 2))),

@@ -213,7 +213,7 @@ import {
   startRenderEtaGuard,
 } from "./render/renderEtaGuard.js";
 import { checkPageNeverReady } from "./render/pageNeverReady.js";
-import { liftWrappedRenderErrorCode } from "./safeRenderErrorCode.js";
+import { settleSetupRejectedCode } from "./safeRenderErrorCode.js";
 import { resolveSegmentFrames } from "./render/segmentPlan.js";
 import { extractAllDeferredFrames } from "./render/deferredVideoFrames.js";
 import { measureLocalShownBoxes, oversizedVideos } from "./render/videoShownBoxes.js";
@@ -3335,6 +3335,10 @@ async function executeRenderPipeline(input: {
   ]);
   let fileServer: FileServerHandle | null = null;
   let probeSession: CaptureSession | null = null;
+  let setupPassed = false;
+  const onSetupPassed = () => {
+    setupPassed = true;
+  };
   let lastBrowserConsole: string[] = [];
   // Composition dimensions captured for the error path (OOM guidance). Assigned
   // once the composition metadata / frame count are resolved inside the try.
@@ -3352,7 +3356,12 @@ async function executeRenderPipeline(input: {
   let hdrPerf: HdrPerfCollector | undefined;
   const perfOutputPath = join(workDir, "perf-summary.json");
   const given = job.config.producerConfig ?? resolveConfig();
-  const cfg = { ...given, captureOverrides: resolveCaptureOverrides(given.captureOverrides) };
+  const cfg = {
+    ...given,
+    captureOverrides: resolveCaptureOverrides(given.captureOverrides),
+    // In-process only: distributed chunks build their own config and keep refusing a browser with no WebGL.
+    allowNoWebGlFallback: true,
+  };
   // Read before any gate or fallback changes the config: the segment cache keys on what was asked for.
   const requestedCaptureConfig = segmentCaptureConfig(cfg, job.config);
   const observability = new RenderObservabilityRecorder({
@@ -3702,6 +3711,7 @@ async function executeRenderPipeline(input: {
           subTimelineWaitMemo,
           staticDedupMemo,
           recordReferenceBackground,
+          onSetupPassed,
         }),
       // Browser probe is pre-capture; report `browser calibrating` so a
       // slow probe (~64s SwiftShader warm-up on Windows was the reported
@@ -4104,6 +4114,7 @@ async function executeRenderPipeline(input: {
       log.info("[Render] Capture: png (chromaSubsampling 444, lossless)");
     }
     const captureOptions: CaptureOptions = {
+      onSetupPassed,
       width,
       height,
       fps: job.config.fps,
@@ -6398,11 +6409,12 @@ async function executeRenderPipeline(input: {
     });
     const escapedRejection =
       executionSignal.reason instanceof EscapedRejectionError ? executionSignal.reason : undefined;
-    const error = liftWrappedRenderErrorCode(
+    const error = settleSetupRejectedCode(
       surfaceScriptFailure(
         tooSlowError ?? audioFailure ?? escapedRejection ?? pageNeverReady ?? caught,
         job,
       ),
+      setupPassed,
     );
     if (
       !tooSlowError &&
