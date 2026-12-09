@@ -110,7 +110,7 @@
     },
     "./signInReturn.mjs": {
       "import": "./src/signInReturn.mjs",
-      "types": "./dist/signInReturn.d.mts",
+      "types": "./src/signInReturn.d.mts",
       "default": "./src/signInReturn.mjs"
     },
     "./signedInRequest.mjs": {
