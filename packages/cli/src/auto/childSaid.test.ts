@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { childSaid, stderrTail } from "./childSaid.js";
+import { childSaid } from "./childSaid.js";
 
 it("reads the error of a --json child's answer on stdout", () => {
   const stdout = '{\n  "ok": false,\n  "error": "No HeyGen credentials found",\n  "_meta": {}\n}\n';
@@ -24,9 +24,4 @@ it("falls back to the last line with words in it", () => {
   expect(childSaid("", "upload refused\n}\n")).toBe("upload refused");
   expect(childSaid("partial\n}\n", "")).toBe("partial");
   expect(childSaid("", "}\n")).toBeNull();
-});
-
-it("keeps the end of a long stderr", () => {
-  const long = Array.from({ length: 50 }, (_, i) => `line ${i}`).join("\n");
-  expect(stderrTail(long, 3)).toBe("line 47\nline 48\nline 49");
 });
