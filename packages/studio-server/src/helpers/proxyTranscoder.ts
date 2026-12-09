@@ -251,7 +251,6 @@ async function canonicalizeProxySource(
   return { projectDir: real, sourcePath };
 }
 
-/** A box the upright source already fits copies it full size (see proxyScaleSize), so it names the unsized copy. */
 async function shrinkingBox(
   sourcePath: string,
   box: PreviewProxyBox | undefined,
