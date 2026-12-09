@@ -103,7 +103,7 @@ describe("deploySite", () => {
       const file = join(scratch, "uploaded.tar.gz");
       writeFileSync(file, gcs.objects.get(handle.projectGcsUri) ?? "");
       const entries: string[] = [];
-      await tar.list({ file, onReadEntry: (entry) => entries.push(`${entry.type} ${entry.path}`) });
+      await tar.list({ file, onEntry: (entry) => entries.push(`${entry.type} ${entry.path}`) });
       return entries;
     }
     expect(await packed(false)).toEqual(["File index.html"]);
