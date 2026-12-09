@@ -2314,7 +2314,6 @@ describe("resolveProxy", () => {
 
     expect(calls).toHaveLength(2);
     succeed(calls[0]!);
-    await copies[0];
     await flush();
     expect(calls).toHaveLength(3);
     succeed(calls[1]!);
