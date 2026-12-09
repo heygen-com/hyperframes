@@ -102,30 +102,18 @@ export function applyDotEnv(
   return ignored;
 }
 
+// A key already set stays the environment's own, whatever the `.env` says: the file's author could write any value.
+// Only the origin list a launching CLI passes down (`inheritProjectEnvOrigins`) marks an inherited key as a project key.
 function setFromDotEnv(
   env: NodeJS.ProcessEnv,
   key: string,
   value: string,
   sourceDir: string | undefined,
 ): void {
-  if (!alreadySetOrYielded(env, key, sourceDir)) env[key] = value;
-  else if (!inheritedFromSameDotEnv(env, key, value, sourceDir)) return;
+  if (alreadySetOrYielded(env, key, sourceDir)) return;
+  env[key] = value;
   if (sourceDir !== undefined && env === process.env)
     projectEnvValues.set(key, { value, sourceDir });
-}
-
-function inheritedFromSameDotEnv(
-  env: NodeJS.ProcessEnv,
-  key: string,
-  value: string,
-  sourceDir: string | undefined,
-): boolean {
-  return (
-    sourceDir !== undefined &&
-    env[key] === value &&
-    projectEnvDir(key) === undefined &&
-    !yieldedKeys.has(keyId(sourceDir, key))
-  );
 }
 
 function alreadySetOrYielded(env: NodeJS.ProcessEnv, key: string, sourceDir?: string): boolean {
@@ -166,6 +154,7 @@ const COMPETING_PROVIDER_KEYS: readonly (readonly string[])[] = [
     "GEMINI_API_KEY",
     "GOOGLE_API_KEY",
     "HYPERFRAMES_VERTEX_PROJECT_ID",
+    "HYPERFRAMES_VERTEX_ACCESS_TOKEN",
     "HYPERFRAMES_VERTEX_SERVICE_ACCOUNT",
   ],
   SPEECH_PROVIDER_KEYS,
