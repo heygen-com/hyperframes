@@ -196,9 +196,7 @@ export async function nextRound(args: NextArgs, emit: (event: Event) => void): P
   const input = objectOf(JSON.parse(await readFile(join(dir, INPUT), "utf8")));
   keepFramesIn(join(dir, FRAMES));
   const mailbox = new Mailbox(join(dir, MAILBOX), project, args.stay === true);
-  const library = args.library
-    ? resolve(args.library)
-    : String(objectOf(jsonIn(join(dir, "state.json"))).library);
+  const library = args.library ? resolve(args.library) : undefined;
   const work = await Work.open(dir, () => {}, project, library);
   let layers: Layers | null = null;
   let step: string | null = null;

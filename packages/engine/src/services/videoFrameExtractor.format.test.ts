@@ -692,6 +692,32 @@ describe.skipIf(!HAS_FFMPEG)("video frame extraction format", () => {
     expect(pngChunkTypes(result.framePaths.get(0)!)).not.toContain("sRGB");
   }, 60_000);
 
+  it("keeps a transparent video's alpha through the SDR-to-HDR colour conversion", async () => {
+    const outputDir = join(FIXTURE_DIR, "out-sdr-to-hdr-alpha");
+    mkdirSync(outputDir, { recursive: true });
+    const clip = join(FIXTURE_DIR, "half-transparent.webm");
+    const made = spawnSync("ffmpeg", [
+      ...["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=red:s=64x32:r=10:d=1"],
+      ...["-vf", "format=yuva420p,geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='255*lt(X,32)'"],
+      ...["-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p", "-b:v", "0", "-crf", "20", clip],
+    ]);
+    expect(made.status, made.stderr.toString()).toBe(0);
+
+    const result = await extractVideoFramesRange(clip, "sdr-to-hdr-alpha", 0, 1, {
+      fps: 1,
+      outputDir,
+      format: "png",
+      sdrToHdrTransfer: "hlg",
+    });
+
+    const alphaAt = (x: number) =>
+      spawnSync("ffmpeg", [
+        ...["-v", "error", "-i", result.framePaths.get(0)!],
+        ...["-vf", `crop=1:1:${x}:16,format=rgba`, "-f", "rawvideo", "-"],
+      ]).stdout[3];
+    expect([alphaAt(8), alphaAt(56)]).toEqual([255, 0]);
+  }, 60_000);
+
   it("extracts each video at its own shown box, and caches halved frames apart from full ones", async () => {
     const cacheDir = mkdtempSync(join(tmpdir(), "hf-extract-shown-cache-"));
     const size = (path: string) =>
