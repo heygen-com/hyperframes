@@ -182,15 +182,22 @@ function removeIfStillFree(
   const now = statSync(entry.path, { throwIfNoEntry: false });
   if (!now) return "gone";
   if (!sameFile(now, entry) || !isFree(entry, ownership)) return "kept";
-  if (dryRun) return "removed";
+  return dryRun ? "removed" : unlinkUnlessHeld(entry.path);
+}
+
+function unlinkUnlessHeld(path: string): Outcome {
   try {
-    unlinkSync(entry.path);
+    unlinkSync(path);
     return "removed";
   } catch (error) {
+    // A copy the system won't let go of yet (open elsewhere, on Windows) is kept for the next sweep.
+    if (HELD_CODES.has((error as NodeJS.ErrnoException).code ?? "")) return "kept";
     missingAsUndefined(error);
     return "gone";
   }
 }
+
+const HELD_CODES: ReadonlySet<string> = new Set(["EPERM", "EBUSY", "EACCES"]);
 
 async function evictCacheEntries(
   entries: CacheEntry[],
