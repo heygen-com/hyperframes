@@ -1295,7 +1295,8 @@ project's plain preview paths.
 A page of another site that loads a project file through `<object>` or `<embed>`
 gets it only when the file is a page, which is served sandboxed. Any other file
 gets a 403 there, on `localhost` too, as it does for a script, style, image or
-media load.
+media load. `preview` refuses the same loads on a project's plain preview
+paths.
 
 Any path they have no page for, and any address carrying a `code` or `state`
 parameter, gets a plain-text `Not found` that cannot be framed or scripted, so a

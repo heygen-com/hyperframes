@@ -131,18 +131,13 @@ const NEVER_STORED = { Vary: "Sec-Fetch-Site, Referer", "Cache-Control": "no-sto
 
 async function sendUnderToken(c: Context, next: Next, tokenPath: string, refusesFiles: boolean) {
   const fetchDest = c.req.header("sec-fetch-dest");
-  if (!refusesFiles || !embeddedLoadFromAnotherSite({ ...siteHeaders(c), fetchDest })) {
-    c.header("Vary", "Sec-Fetch-Site, Referer");
-    c.header("Cache-Control", "no-store");
-    return c.redirect(tokenPath, 302);
+  if (refusesFiles && embeddedLoadFromAnotherSite({ ...siteHeaders(c), fetchDest })) {
+    await next();
+    if (!c.res.ok || !namesPage(c.res.headers.get("content-type"))) return;
+    dropUnsent(c.res);
   }
-  await next();
-  const file = carriesFileNotPage(c.res);
-  dropUnsent(c.res);
   c.res = undefined;
-  c.res = file
-    ? Response.json(FILE_FOR_ANOTHER_SITE, { status: 403, headers: NEVER_STORED })
-    : new Response(null, { status: 302, headers: { ...NEVER_STORED, Location: tokenPath } });
+  c.res = new Response(null, { status: 302, headers: { ...NEVER_STORED, Location: tokenPath } });
 }
 
 const sendSandboxedPagesWhereTheirLoadsAreGranted =
@@ -162,14 +157,18 @@ const sendSandboxedPagesWhereTheirLoadsAreGranted =
 
 async function refusePlainFileLoadsForAnotherSite(c: Context, next: Next) {
   if (loadedThroughFrameToken(c.req.raw)) return next();
-  const site = siteHeaders(c);
-  if (fileLoadFromAnotherSite({ ...site, fetchDest: c.req.header("sec-fetch-dest") }))
-    return c.json(FILE_FOR_ANOTHER_SITE, 403);
+  const asked = { ...siteHeaders(c), fetchDest: c.req.header("sec-fetch-dest") };
+  if (fileLoadFromAnotherSite(asked)) return c.json(FILE_FOR_ANOTHER_SITE, 403);
   await next();
-  if (!unlabelledFileLoadFromAnotherSite(site) || !carriesFileNotPage(c.res)) return;
+  c.header("Vary", "Sec-Fetch-Dest", { append: true });
+  const embedded = embeddedLoadFromAnotherSite(asked);
+  if (!(embedded || unlabelledFileLoadFromAnotherSite(asked)) || !carriesFileNotPage(c.res)) return;
   dropUnsent(c.res);
   c.res = undefined;
-  c.res = Response.json(FILE_FOR_ANOTHER_SITE, { status: 403 });
+  c.res = Response.json(FILE_FOR_ANOTHER_SITE, {
+    status: 403,
+    headers: embedded ? { Vary: "Sec-Fetch-Dest", "Cache-Control": "no-store" } : {},
+  });
 }
 
 async function refuseProxyWorkForAnotherSite(c: Context, next: Next) {

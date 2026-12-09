@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterAll, describe, expect, it } from "vitest";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createStudioApi } from "../createStudioApi";
@@ -408,6 +408,88 @@ describe("a project file another site embeds on the plain path", () => {
       "sec-fetch-dest": "object",
     });
     expect(res.status).toBe(200);
+  });
+});
+
+describe("what the last plain-path guard answers to another site's embed", () => {
+  const refusing = createStudioApi(adapter, { refuseOtherSitesPlainFileLoads: true });
+  const base = "http://localhost/projects/demo/preview/";
+  const ask = (app: typeof api, name: string, init: RequestInit = {}) =>
+    app.request(base + name, {
+      ...init,
+      headers: { "sec-fetch-site": "cross-site", "sec-fetch-dest": "object", ...init.headers },
+    });
+  const vary = (res: Response) => res.headers.get("vary")?.split(/,\s*/) ?? [];
+
+  it("refuses the file when the redirect step has no token", async () => {
+    let asked = 0;
+    const tokenless = createStudioApi(
+      {
+        ...adapter,
+        resolveProject: async (id: string) => {
+          if (asked++ === 0) throw new Error("not now");
+          return { id, dir: projectDir };
+        },
+      },
+      { refuseOtherSitesPlainFileLoads: true },
+    );
+    const file = await ask(tokenless, "icon.svg");
+    expect(file.status).toBe(403);
+    expect(await file.json()).toMatchObject({ why: "another_site" });
+    asked = 0;
+    const page = await ask(tokenless, "page.html");
+    expect(page.status).toBe(200);
+    expect(page.headers.get("content-security-policy")).toBe(SANDBOX);
+  });
+
+  it("refuses the file to HEAD, and a part of it", async () => {
+    const head = await ask(refusing, "icon.svg", { method: "HEAD" });
+    expect(head.status).toBe(403);
+    const part = await ask(refusing, "icon.svg", { headers: { range: "bytes=0-3" } });
+    expect(part.status).toBe(403);
+    expect(part.headers.get("content-range")).toBeNull();
+  });
+
+  it("keeps a downstream error's status and headers", async () => {
+    const missing = await ask(refusing, "missing.svg");
+    expect(missing.status).toBe(404);
+    expect(missing.headers.get("location")).toBeNull();
+    const size = (await (await get("/projects/demo/preview/icon.svg")).text()).length;
+    const past = await ask(refusing, "icon.svg", { headers: { range: `bytes=${size + 9}-` } });
+    expect(past.status).toBe(416);
+    expect(past.headers.get("content-range")).toBe(`bytes */${size}`);
+    expect(past.headers.get("location")).toBeNull();
+  });
+
+  it("sends a page under the token with none of the page's own headers", async () => {
+    const res = await ask(refusing, "page.html");
+    expect(res.status).toBe(302);
+    expect(await res.text()).toBe("");
+    expect([...res.headers.keys()].sort()).toEqual(["cache-control", "location", "vary"]);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(res.headers.get("location")).toMatch(/~[\w-]{43}\/page\.html$/);
+  });
+
+  it("names Sec-Fetch-Dest in Vary on what it refuses and on what it passes", async () => {
+    expect(vary(await ask(refusing, "icon.svg")).sort()).toEqual([
+      "Referer",
+      "Sec-Fetch-Dest",
+      "Sec-Fetch-Site",
+    ]);
+    expect(vary(await ask(refusing, "missing.svg"))).toContain("Sec-Fetch-Dest");
+    const own = await refusing.request(base + "icon.svg", {
+      headers: { "sec-fetch-site": "same-origin", "sec-fetch-dest": "image" },
+    });
+    expect(own.status).toBe(200);
+    expect(vary(own)).toContain("Sec-Fetch-Dest");
+  });
+
+  it("gives no pass to a path that only looks like a token path", async () => {
+    const res = await ask(refusing, `~${"a".repeat(43)}/icon.svg`);
+    expect(res.status).toBe(404);
+    mkdirSync(join(projectDir, "~notes"), { recursive: true });
+    writeFileSync(join(projectDir, "~notes", "icon.svg"), "<svg/>");
+    expect((await ask(refusing, "~notes/icon.svg")).status).toBe(403);
   });
 });
 
