@@ -50,10 +50,10 @@ function Write-CpuSample {
     foreach ($p in Get-Process) { if ($null -ne $p.CPU) { $used[$p.Id] = @($p.ProcessName, $p.CPU) } }
     if ($script:cpuAt) {
       $span = ($now - $script:cpuAt).TotalSeconds * [Environment]::ProcessorCount
+      # A process new since the last sample spent all its CPU inside this one: a test's own ffmpeg or browser.
       $busy = foreach ($id in $used.Keys) {
-        if ($script:cpuBefore.ContainsKey($id)) {
-          [pscustomobject]@{ Name = $used[$id][0]; Id = $id; Seconds = $used[$id][1] - $script:cpuBefore[$id][1] }
-        }
+        $before = if ($script:cpuBefore.ContainsKey($id)) { $script:cpuBefore[$id][1] } else { 0 }
+        [pscustomobject]@{ Name = $used[$id][0]; Id = $id; Seconds = $used[$id][1] - $before }
       }
       $total = [int](100 * ($busy | Measure-Object Seconds -Sum).Sum / $span)
       $top = $busy | Sort-Object Seconds -Descending | Select-Object -First 5 |
