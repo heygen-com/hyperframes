@@ -40,8 +40,7 @@ import { stageUnseen } from "./stageUnseen";
 
 // One wait budget for a shadow: the player's 8s asset cap plus its 0.42s loader fade
 // leaves about 6.5s for the document load and runtime boot. Nothing shorter may fail the swap.
-// Spent only while frames are drawn (readiness needs them); a hidden tab, a hidden stage or a covered Linux window
-// draws none.
+// Spent only while frames are drawn (readiness needs them); a hidden tab or stage, or covered Linux window, draws none.
 export const SHADOW_READY_TIMEOUT_MS = 15_000;
 // A busy machine can need more than one budget; the shadow keeps loading for this many before it is dropped.
 export const SHADOW_READY_BUDGETS = 3;
