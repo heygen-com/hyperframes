@@ -54,6 +54,7 @@ import type {
 } from "./types.js";
 import type { EditOp, Composition } from "../types.js";
 import { applyPatchesToDocument, applyOverrideSet } from "../engine/apply-patches.js";
+import { createPreviewSelection } from "./selection.js";
 
 // ─── Pure resolver (testable without a browser) ───────────────────────────────
 
@@ -797,14 +798,11 @@ function hitStack(doc: Document, x: number, y: number): Element[] {
   return top ? [top] : [];
 }
 
-type SelectionHandler = (ids: string[]) => void;
-
 class IframePreviewAdapter implements PreviewAdapter {
   private readonly iframe: HTMLIFrameElement;
   private readonly _dispatch: ((op: EditOp) => void) | undefined;
 
-  private _selection: string[] = [];
-  private _handlers: SelectionHandler[] = [];
+  private readonly _selection = createPreviewSelection();
 
   /** Tracked id and element for the in-progress drag. */
   private _draftId: string | null = null;
@@ -875,6 +873,10 @@ class IframePreviewAdapter implements PreviewAdapter {
     }
 
     return null;
+  }
+
+  pickAt(x: number, y: number): Promise<ElementAtPointResult | null> {
+    return Promise.resolve(this.elementAtPoint(x, y));
   }
 
   /**
@@ -1063,26 +1065,11 @@ class IframePreviewAdapter implements PreviewAdapter {
   // Selection -----------------------------------------------------------------
 
   select(ids: string[], opts?: { additive?: boolean }): void {
-    if (opts?.additive) {
-      const merged = new Set([...this._selection, ...ids]);
-      this._selection = [...merged];
-    } else {
-      this._selection = [...ids];
-    }
-    this._emit();
+    this._selection.select(ids, opts);
   }
 
-  on(event: "selection", handler: SelectionHandler): () => void {
-    if (event !== "selection") return () => {};
-    this._handlers.push(handler);
-    return () => {
-      this._handlers = this._handlers.filter((h) => h !== handler);
-    };
-  }
-
-  private _emit(): void {
-    const ids = [...this._selection];
-    for (const h of this._handlers) h(ids);
+  on(event: "selection", handler: (ids: string[]) => void): () => void {
+    return this._selection.on(event, handler);
   }
 
   /**
