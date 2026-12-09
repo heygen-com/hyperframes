@@ -1,8 +1,4 @@
-/**
- * What a failed child CLI said, in one line. A `--json` child answers `{"ok": false, "error": ...}` on stdout; a child that
- * crashed prints a stack, often with an object dump, whose last line is a bare `}`. So: the JSON error first, then the
- * last error line of stderr, then its last line with words in it, then stdout's.
- */
+/** What a failed child said in one line: its JSON error, else stderr's last error line, else the last line with words. */
 const ERROR_LINE = /^(?:[A-Z][A-Za-z]*)?Error(?: \[[A-Z0-9_]+\])?:\s*\S/;
 const WORDS = /[A-Za-z0-9]/;
 
@@ -39,7 +35,6 @@ export function childSaid(stdout: string, stderr: string): string | null {
   return errorLine ?? errLines.at(-1) ?? linesOf(stdout).at(-1) ?? null;
 }
 
-/** The end of a child's stderr, for the log: at most `lines` lines and `chars` characters. */
 export function stderrTail(stderr: string, lines = 20, chars = 2000): string {
   return stderr.trimEnd().split("\n").slice(-lines).join("\n").slice(-chars);
 }

@@ -41,7 +41,6 @@ export function cutOutQueue(now = Date.now) {
   };
 }
 
-/** Why a failed cut-out child failed, at most 300 characters; its stderr's end goes to this run's stderr. */
 function failureSaid(id: string, stdout: string, errText: string): string {
   if (errText)
     process.stderr.write(
