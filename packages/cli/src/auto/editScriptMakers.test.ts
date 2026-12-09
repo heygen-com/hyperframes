@@ -1,0 +1,212 @@
+import { describe, expect, it } from "vitest";
+import { compose } from "./compose.js";
+import { applied } from "./editFit.js";
+import { reachAdded } from "./editReach.js";
+import { livePage } from "./fit.js";
+import { savedPage } from "./layout.js";
+import type { Effect } from "./library.js";
+import { Refused } from "./refused.js";
+
+const AT = '  mk(svg, "circle", { cx: 50, cy: 50, r: 40 });';
+
+const TEMPLATE = `<!doctype html>
+<html><head><style>h1{ color:#fff }</style></head><body>
+<div data-composition-id="main" data-width="1080" data-height="1920" data-duration="3">
+<video data-footage-slot="main" src="clip.mp4" muted></video>
+<h1 id="title">Sample title</h1>
+<svg id="dial" viewBox="0 0 100 100"></svg>
+</div>
+<script>
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.getElementById("dial");
+  const mk = (parent, tag, a) => {
+    const e = document.createElementNS(NS, tag);
+    for (const k in a) e.setAttribute(k, a[k]);
+    parent.appendChild(e);
+    return e;
+  };
+  const put = (el, html) => {
+    el.innerHTML = html;
+  };
+  const say = (el, words) => put(el, "<i>" + words + "</i>");
+${AT}
+  put(document.getElementById("title"), "<b>Sample</b> line");
+  const tl = gsap.timeline({ paused: true });
+  tl.to("#title", { y: 40, duration: 1 });
+  window.__timelines = window.__timelines || {};
+  window.__timelines.main = tl;
+</script>
+</body></html>`;
+
+const card: Effect = {
+  id: "card",
+  name: "Card",
+  folder: "",
+  meta: { duration_s: { min: 1, max: 4 } },
+  skill: "",
+  template: TEMPLATE,
+  slots: ["main"],
+  needs: [],
+  min: 1,
+  usual: 2,
+  max: 4,
+};
+const clip = { path: "clip.mp4", seconds: 2, width: 1080, height: 1920, sourceIn: 0 };
+const finish = (html: string) => livePage(html, "auto-card", "auto/card", []);
+
+const edit = (old: string, now: string) => () => applied(TEMPLATE, [{ old, new: now }]);
+const saved = (old: string, now: string) => () =>
+  savedPage(
+    compose({ ...card, template: TEMPLATE.replace(old, () => now) }, clip).html,
+    card,
+    clip,
+    finish,
+  );
+const added = (line: string) => [AT, `${AT}\n  ${line}`] as const;
+const EQ = 'const eq = "+=".slice(1);\n  ';
+
+describe("a page's own element-making helper is judged by the tags it is given", () => {
+  // Each fails without the fix: the helper's one createElementNS was all the check counted.
+  it.each([
+    ["a script made by the helper", ...added('mk(svg, "script", {}).textContent = "go()";')],
+    [
+      "a script made by the helper reached through call",
+      ...added('mk.call(null, svg, "script", {}).textContent = "go()";'),
+    ],
+    [
+      "the helper held as a value",
+      ...added('const make = mk;\n  make(svg, "script", {}).textContent = "go()";'),
+    ],
+    [
+      "markup in pieces handed to a helper that sets innerHTML",
+      '"<b>Sample</b> line"',
+      '["<img src=x o", "nerror=go()>"].join("")',
+    ],
+    [
+      "markup joined at run time and handed to that helper",
+      ...added(
+        `${EQ}put(svg, eq.repeat(0) + "<" + "img src" + eq + "x o" + "nerror" + eq + "tl.play()>");`,
+      ),
+    ],
+    [
+      "markup joined from a list and handed to that helper",
+      ...added(`${EQ}put(svg, ["<", "img src", eq, "x o", "nerror", eq, "tl.play()>"].join(""));`),
+    ],
+    [
+      "markup joined in a template string and handed to that helper",
+      ...added(EQ + 'put(svg, `${eq.repeat(0)}<${"img src"}${eq}x o${"nerror"}${eq}tl.play()>`);'),
+    ],
+    [
+      "markup joined at run time and handed on through a second helper",
+      ...added(
+        `${EQ}say(svg, eq.repeat(0) + "<" + "img src" + eq + "x o" + "nerror" + eq + "tl.play()>");`,
+      ),
+    ],
+  ])("refuses %s, at the edit and at the save", (_, old, now) => {
+    expect(TEMPLATE.split(old)).toHaveLength(2);
+    expect(edit(old, now)).toThrow(Refused);
+    expect(saved(old, now)).toThrow(Refused);
+  });
+
+  it.each([
+    ["a line made by the helper", ...added('mk(svg, "line", { x1: 0, y1: 0, x2: 10, y2: 10 });')],
+    ["another circle", "cx: 50, cy: 50, r: 40", "cx: 40, cy: 60, r: 20"],
+    ["new words for the helper", '"<b>Sample</b> line"', '"<b>Your</b> words"'],
+    [
+      "the helper called again with markup written out",
+      ...added('put(document.getElementById("title"), "<b>Sample</b> line");'),
+    ],
+    ["new words through the second helper", ...added('say(svg, "Your words");')],
+  ])("keeps %s", (_, old, now) => {
+    expect(edit(old, now)()).toContain(now);
+    expect(saved(old, now)()).toContain(now.split("\n").at(-1));
+  });
+});
+
+describe("an attribute list's keys are judged as the attributes they set", () => {
+  // Each fails without the fix: setAttribute lower-cases an HTML attribute's name (ONLOAD).
+  it.each([
+    [
+      "an upper-case handler held in a variable",
+      'const a = { ONLOAD: "go()" };\n  tl.set("#title", { attr: a });',
+    ],
+    [
+      "an upper-case source and handler held in a variable",
+      'const a = { SRC: "missing.png", ONERROR: "go()" };\n  tl.set("#title", { attr: a });',
+    ],
+    [
+      "attributes chosen by a condition",
+      'tl.set("#title", { attr: tl ? { ONLOAD: "go()" } : {} });',
+    ],
+    [
+      "attributes spread from another list",
+      'const extra = { ONLOAD: "go()" };\n  tl.set("#title", { attr: { ...extra } });',
+    ],
+    ["an upper-case handler handed to the page's helper", 'mk(svg, "circle", { ONLOAD: "go()" });'],
+    [
+      "an upper-case handler as a function handed to the page's helper",
+      'mk(svg, "circle", { ONLOAD: () => "tl.play()" });',
+    ],
+  ])("refuses %s, at the edit and at the save", (_, line) => {
+    const [old, now] = added(line);
+    expect(edit(old, now)).toThrow(Refused);
+    expect(saved(old, now)).toThrow(Refused);
+  });
+
+  it.each([
+    [
+      "a callback beside an attribute",
+      'tl.to("#title", { attr: { x: 5 }, onComplete: () => tl.pause() });',
+    ],
+    ["a lower-case attribute list", 'tl.set("#title", { attr: { class: "big" } });'],
+    [
+      "a tween's repeat callback",
+      'tl.to("#title", { y: 20, duration: 1, onRepeat: () => tl.pause() });',
+    ],
+  ])("keeps %s", (_, line) => {
+    const [old, now] = added(line);
+    expect(edit(old, now)()).toContain(line);
+    expect(saved(old, now)()).toContain(line);
+  });
+});
+
+describe("the values a page is given are judged as text it may join", () => {
+  const page = (title: unknown) => `<!doctype html><html><body>
+<div id="root" data-composition-id="card" data-start="0" data-duration="4"></div>
+<script>window.__EFFECT_PARAMS = ${JSON.stringify({ title })};</script>
+<script>
+  const P = window.__EFFECT_PARAMS;
+  document.getElementById("root").innerHTML = [].concat(P.title).join("");
+</script>
+</body></html>`;
+
+  it("refuses markup in pieces among the values", () => {
+    expect(reachAdded(page("Sample title"), page(["<img src=x o", "nerror=go()>"]))).not.toBeNull();
+  });
+
+  it("keeps words with an equals sign and a quote", () => {
+    expect(reachAdded(page("Sample title"), page('Revenue = 2 > 1, "up"'))).toBeNull();
+  });
+});
+
+describe("a chain of helpers is followed once per helper", () => {
+  const chain = (tag: string) => {
+    const fns = Array.from({ length: 1000 }, (_, k) =>
+      k === 999
+        ? `function f${k}(t) { return document.createElementNS(NS, t); }`
+        : `function f${k}(t) { return f${k + 1}(t); }`,
+    );
+    return `<!doctype html><html><body>
+<div id="root" data-composition-id="card" data-start="0" data-duration="4"><svg id="dial"></svg></div>
+<script>
+const NS = "http://www.w3.org/2000/svg";
+${fns.join("\n")}
+document.getElementById("dial").appendChild(f0("${tag}"));
+</script>
+</body></html>`;
+  };
+
+  it("refuses a script tag at the head of a thousand helpers", { timeout: 20_000 }, () => {
+    expect(reachAdded(chain("circle"), chain("script"))).not.toBeNull();
+  });
+});
