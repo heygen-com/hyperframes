@@ -76,6 +76,8 @@ import {
   PageScriptBusyError,
   sessionFailure,
   createStallClock,
+  isPageScriptBusyError,
+  PAGE_ANSWER_MS,
 } from "@hyperframes/engine";
 import type { FileServerHandle } from "../../fileServer.js";
 import type { ProducerLogger } from "../../../logger.js";
@@ -203,7 +205,6 @@ export type StalledSession = {
 };
 
 /** How long a stalled page has to answer a trivial script before its own script counts as the stall. */
-const PAGE_ANSWER_MS = 2_000;
 
 export const OPENING_CAPTURE_SESSION: StalledSession = {
   captureMode: "screenshot",
@@ -1099,6 +1100,9 @@ export async function runCaptureStreamingStage(
           );
         } catch (err) {
           input.observedModes?.addPool(err);
+          // A stall check that found a worker's page not answering stops on the page's verdict, not a resume.
+          if (stalled && abortSignal?.aborted !== true && isPageScriptBusyError(err))
+            throw poolFailure(err, probeSession);
           // A wedged worker loses nothing already written: fresh workers continue from the first
           // unwritten frame. A stall before any new frame landed falls through.
           if (
@@ -1145,8 +1149,7 @@ export async function runCaptureStreamingStage(
           // orchestrator's verify-retry handler recognizes it — the worker pool
           // flattens worker errors into a plain message string.
           if (parallelDrainError) throw poolFailure(parallelDrainError, probeSession);
-          // A watchdog trip rejects the pool with a generic string; replace it with the typed stall
-          // error.
+          // A watchdog trip rejects the pool with a generic string; replace it with the typed stall error.
           if (stalled && abortSignal?.aborted !== true) {
             throw new ParallelCaptureStallError({
               variant: "pool",

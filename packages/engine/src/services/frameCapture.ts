@@ -423,6 +423,7 @@ export interface CaptureSession {
   /** Set when the page's main thread stopped answering and the watchdog closed the page. */
   pageUnresponsive?: PageScriptBusyError;
   stopResponsivenessWatch?: () => void;
+  pageSilence?: () => Promise<number>;
   /**
    * drawElement init passed every gate but stopped before verification +
    * canvas injection: the session has no video-frame injector yet (probe
@@ -1920,7 +1921,7 @@ async function constructCaptureSession(
     config,
   };
   const timeoutMs = config?.pageUnresponsiveTimeoutMs ?? DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS;
-  session.stopResponsivenessWatch = watchPageResponsive(page, {
+  const watch = watchPageResponsive(page, {
     timeoutMs,
     onUnresponsive: () => {
       session.pageUnresponsive = new PageScriptBusyError(timeoutMs, {
@@ -1933,6 +1934,8 @@ async function constructCaptureSession(
       void page.close().catch(() => {});
     },
   });
+  session.stopResponsivenessWatch = watch.stop;
+  session.pageSilence = watch.silence;
   return session;
 }
 

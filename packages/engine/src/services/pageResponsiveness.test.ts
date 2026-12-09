@@ -41,7 +41,7 @@ describe("watchPageResponsive", () => {
     for (const answer of ["answers", "errors"] as const) {
       const { page, send } = pageThat(answer);
       const onUnresponsive = vi.fn();
-      const stop = watchPageResponsive(page, { timeoutMs: 30_000, onUnresponsive });
+      const { stop } = watchPageResponsive(page, { timeoutMs: 30_000, onUnresponsive });
       await vi.advanceTimersByTimeAsync(120_000);
       expect(onUnresponsive).not.toHaveBeenCalled();
       expect(send.mock.calls.length).toBeGreaterThan(10);
@@ -64,12 +64,30 @@ describe("watchPageResponsive", () => {
   it("stops pinging once stopped, and a limit of 0 turns it off", async () => {
     const { page, send } = pageThat("never");
     const onUnresponsive = vi.fn();
-    watchPageResponsive(page, { timeoutMs: 30_000, onUnresponsive })();
+    watchPageResponsive(page, { timeoutMs: 30_000, onUnresponsive }).stop();
     const off = pageThat("never");
     watchPageResponsive(off.page, { timeoutMs: 0, onUnresponsive });
     await vi.advanceTimersByTimeAsync(120_000);
     expect(onUnresponsive).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
     expect(off.send).not.toHaveBeenCalled();
+  });
+
+  it("says how long the page has left a ping unanswered, asking it once when none is out", async () => {
+    for (const [answer, silent] of [
+      ["never", true],
+      ["answers", false],
+      ["errors", false],
+    ] as const) {
+      const { page } = pageThat(answer);
+      const watch = watchPageResponsive(page, { timeoutMs: 30_000, onUnresponsive: vi.fn() });
+      await vi.advanceTimersByTimeAsync(0);
+      const told = watch.silence();
+      await vi.advanceTimersByTimeAsync(2_000);
+      const ms = await told;
+      if (silent) expect(ms).toBeGreaterThanOrEqual(2_000);
+      else expect(ms).toBe(0);
+      watch.stop();
+    }
   });
 });

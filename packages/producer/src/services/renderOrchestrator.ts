@@ -4,6 +4,7 @@ import {
   audioFailureDiagnostics,
   cpuBudget,
   type VideoEncoderSettings,
+  isPageScriptBusyError,
 } from "@hyperframes/engine";
 // fallow-ignore-file unused-type circular-dependency code-duplication complexity
 /**
@@ -1584,9 +1585,13 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
       missingRanges = remaining;
       attempt++;
     } catch (caught) {
-      // A stalled attempt fails like the per-call protocol timeout it stands in for.
+      // A stalled attempt fails like the per-call protocol timeout it stands in for, unless the composition caused it.
       const error =
-        attemptSignal?.aborted && !options.abortSignal?.aborted ? attemptSignal.reason : caught;
+        attemptSignal?.aborted &&
+        !options.abortSignal?.aborted &&
+        classifyCaptureFailure(caught).kind !== "authoring"
+          ? attemptSignal.reason
+          : caught;
       const failure = classifyCaptureFailure(error, { signal: options.abortSignal });
       // A cancelled render tears the browser down, which surfaces as a
       // transient-looking `Target closed`. Rethrow immediately so cancellation
@@ -2816,12 +2821,7 @@ export function isDeRendererStallError(err: unknown): boolean {
  * wraps its typed cause in CaptureStageError, so match both the inner name and
  * the stable, mode-bearing outer message.
  */
-export function isPageScriptBusyError(err: unknown): boolean {
-  for (let at = err, depth = 0; at instanceof Error && depth < 8; at = at.cause, depth++) {
-    if (/^\[Render\] The composition's script kept the page busy/.test(at.message)) return true;
-  }
-  return false;
-}
+export { isPageScriptBusyError };
 
 export function isSequentialCaptureStallError(err: unknown): boolean {
   if (!(err instanceof Error)) return false;
