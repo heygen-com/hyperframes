@@ -12,7 +12,7 @@ import {
   SETS_MARKUP_OR_ADDRESS,
   textAddresses,
 } from "./editAddress.js";
-import { constantTag, CREATES, type Makers, makersOf, tagTexts } from "./editMakers.js";
+import { constantTag, CREATES, type Makers, makersOf, NUMBER_OPS, tagTexts } from "./editMakers.js";
 import {
   eventAttribute,
   NOT_HANDLERS,
@@ -31,6 +31,7 @@ import {
   isFunction,
   lexicalIn,
   nameOf,
+  patternLeaves,
   scopeOf,
   varsIn,
 } from "./editScope.js";
@@ -73,7 +74,6 @@ const HELD_CALLS = new Set([...TEXT_CALLS, "createElement", "createElementNS"]);
 const MADE_NODES = words("createElement createElementNS createTextNode cloneNode");
 const NUMBER_CALLS = words("Number parseInt parseFloat");
 const NUMBER_HELPERS = words("Math Number parseInt parseFloat");
-const NUMBER_OPS = words("- * / % ** | & ^ << >> >>>");
 const NUMBER_METHODS = words("toFixed toPrecision");
 const ATTR_SETTERS = words("setAttribute setAttributeNS setProperty");
 const TWEENS = words("to from fromTo set timeline");
@@ -377,17 +377,6 @@ const WRITES: Record<string, Write> = {
   },
   MemberExpression: (target, value, whole, into, scopes) =>
     target.computed ? pin(into, COMPUTED, whole) : memberWrite(target, value, whole, into, scopes),
-  ObjectPattern: (target, _value, whole, into, scopes) => {
-    for (const one of target.properties as Ast[])
-      writeTarget(one.type === "Property" ? one.value : one, null, whole, into, scopes);
-  },
-  ArrayPattern: (target, _value, whole, into, scopes) => {
-    for (const one of target.elements as unknown[]) writeTarget(one, null, whole, into, scopes);
-  },
-  AssignmentPattern: (target, _value, whole, into, scopes) =>
-    writeTarget(target.left, null, whole, into, scopes),
-  RestElement: (target, _value, whole, into, scopes) =>
-    writeTarget(target.argument, null, whole, into, scopes),
 };
 
 function writeTarget(
@@ -397,7 +386,8 @@ function writeTarget(
   into: Reach,
   scopes: Set<string>[],
 ): void {
-  if (isAst(target)) WRITES[target.type]?.(target, value, whole, into, scopes);
+  for (const one of patternLeaves(target))
+    WRITES[one.type]?.(one, one === target ? value : null, whole, into, scopes);
 }
 
 const onAssignment: Handler = (node, into, scopes) => {
@@ -543,6 +533,10 @@ const PIECES: Record<string, Parts> = {
     (node.elements as unknown[]).map((one) => piecesOf(one, scopes)),
   ObjectExpression: (node, scopes) =>
     (node.properties as Ast[]).map((one) => entryPieces(one, scopes)),
+  ConditionalExpression: (node, scopes) => [
+    piecesOf(node.consequent, scopes),
+    piecesOf(node.alternate, scopes),
+  ],
 };
 const NO_PIECES: Parts = () => [null];
 
