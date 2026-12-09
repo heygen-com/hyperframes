@@ -381,7 +381,6 @@ function fileLoadedByAnotherSite(req: IncomingMessage): boolean {
   });
 }
 
-/** A framed load by another site keeps its sandboxed answer below; a top-level one has nothing to hold it. */
 const TOP_LEVEL_LOADS = ["document"];
 
 function loadedByAnotherSite(req: IncomingMessage, res: ServerResponse): boolean {

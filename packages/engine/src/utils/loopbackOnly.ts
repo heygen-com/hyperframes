@@ -33,7 +33,6 @@ export function refuseSignInReturns(app: Hono, warn: (line: string) => void = ()
   });
 }
 
-/** These servers exist for the capture browser's own loads, so a page load another origin started gets the same refusal. */
 export function answerPageLoadsFromOwnOriginOnly(
   app: Hono,
   warn: (line: string) => void = () => {},
@@ -52,7 +51,6 @@ export function answerPageLoadsFromOwnOriginOnly(
       if (!isPageType(c.res.headers.get("content-type"))) return;
     }
     warn(`Refused ${c.req.path}: page load started by another origin`);
-    // Clear first: assigning over an existing response would carry its headers across.
     c.res = undefined;
     c.res = inertRefusal();
   });
