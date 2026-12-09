@@ -964,7 +964,8 @@ describe("shadow reload readiness and failure", () => {
   it("does not spend the budget while another panel covers the stage", () => {
     vi.useFakeTimers();
     const onPreviewReloadFailed = vi.fn();
-    const { root } = beginReload({ onPreviewReloadFailed });
+    const { live, root } = beginReload({ onPreviewReloadFailed });
+    live.getBoundingClientRect = () => new DOMRect(0, 0, 640, 360);
     const panel = document.body.appendChild(document.createElement("aside"));
     const covered = vi.spyOn(document, "elementFromPoint").mockReturnValue(panel);
 
@@ -972,6 +973,31 @@ describe("shadow reload readiness and failure", () => {
     expect(onPreviewReloadFailed).not.toHaveBeenCalled();
     covered.mockRestore();
     panel.remove();
+    unmount(root);
+  });
+
+  // Zoomed in and panned toward an edge, the stage's own centre lies past the pane, over a neighbouring panel, while
+  // the stage still fills the pane: that is a seen stage, so a silent reload still gives up.
+  it("still gives up on a silent reload when a zoomed stage's centre lies past the pane", () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const onPreviewReloadFailed = vi.fn();
+    const { live, root } = beginReload({ onPreviewReloadFailed });
+    const pane = document.body.appendChild(document.createElement("div"));
+    pane.setAttribute("aria-label", "Composition preview");
+    pane.append(live);
+    const sidebar = document.body.appendChild(document.createElement("aside"));
+    pane.getBoundingClientRect = () => new DOMRect(0, 0, 800, 800);
+    live.getBoundingClientRect = () => new DOMRect(-700, -500, 3200, 1800);
+    const sample = vi
+      .spyOn(document, "elementFromPoint")
+      .mockImplementation((x) => (x > 800 ? sidebar : live));
+
+    act(() => void vi.advanceTimersByTime(FULL_WAIT_MS));
+    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"));
+    sample.mockRestore();
+    pane.remove();
+    sidebar.remove();
     unmount(root);
   });
 
