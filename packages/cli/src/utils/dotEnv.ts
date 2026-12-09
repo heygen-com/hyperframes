@@ -81,9 +81,8 @@ function logicalLines(content: string): string[] {
   return lines;
 }
 
-// Never over a key already set, and never the feedback email in any letter case (Windows env names are case-blind):
-// only the launching app may attach it, and an agent can write a project `.env`.
-// An optional exact-name allowlist narrows callers that load less-trusted project settings.
+// Never over a key already set, which stays the environment's own, nor the feedback email in any letter case: only the
+// launching app may attach it, and an agent can write a project `.env`. An optional allowlist narrows less-trusted callers.
 export function applyDotEnv(
   content: string,
   env: NodeJS.ProcessEnv,
@@ -102,8 +101,6 @@ export function applyDotEnv(
   return ignored;
 }
 
-// A key already set stays the environment's own, whatever the `.env` says: the file's author could write any value.
-// Only the origin list a launching CLI passes down (`inheritProjectEnvOrigins`) marks an inherited key as a project key.
 function setFromDotEnv(
   env: NodeJS.ProcessEnv,
   key: string,
