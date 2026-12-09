@@ -6,7 +6,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { resolveConfig } from "@hyperframes/engine";
 import { createRenderJob, executeRenderJob } from "../renderOrchestrator.js";
 import { extractSafeRenderErrorMetadata } from "../../server.js";
@@ -61,6 +61,19 @@ async function renderFailure(dir: string, workers: number): Promise<unknown> {
   throw new Error("expected the render to fail");
 }
 
+/** The `code` of the error and of each cause under it. */
+function causeCodes(error: unknown): unknown[] {
+  const codes: unknown[] = [];
+  for (
+    let seen = error, depth = 0;
+    seen instanceof Error && depth < 6;
+    seen = seen.cause, depth++
+  ) {
+    codes.push((seen as { code?: unknown }).code);
+  }
+  return codes;
+}
+
 let root: string;
 // Answers "pass" to the first page that asks and "reject" to every later one.
 let setupAnswers: Server;
@@ -73,6 +86,10 @@ beforeAll(async () => {
     response.end(asked++ === 0 ? "pass" : "reject");
   });
   await new Promise<void>((done) => setupAnswers.listen(0, "127.0.0.1", done));
+});
+
+beforeEach(() => {
+  asked = 0;
 });
 
 afterAll(async () => {
@@ -96,21 +113,29 @@ describe.skipIf(NO_FFMPEG)("a one-pass render whose composition rejects its own 
     });
   }, 120_000);
 
-  it("leaves a rejection after the probe passed the setup open to a retry", async () => {
-    const { port } = setupAnswers.address() as AddressInfo;
-    asked = 0;
-    const dir = film(
-      join(root, "after-probe"),
-      `const ask = new XMLHttpRequest();
+  // No root duration: the probe's page passes. A declared duration skips the probe: a capture worker's page passes.
+  it.each([
+    ["the probe", "after-probe", true],
+    ["a capture worker", "after-worker", false],
+  ])(
+    "leaves a rejection after %s passed the setup open to a retry",
+    async (_page, name, probed) => {
+      const { port } = setupAnswers.address() as AddressInfo;
+      const dir = film(
+        join(root, name),
+        `const ask = new XMLHttpRequest();
     ask.open("GET", "http://127.0.0.1:${port}/setup", false);
     ask.send();
     const scene = ask.responseText === "pass" ? Promise.resolve() : Promise.reject(new Error("no scene"));`,
-      true,
-    );
-    const error = await renderFailure(dir, 2);
-    expect((error as Error).message).toContain("no scene");
-    // The probe's page passed; the capture workers' pages rejected.
-    expect(asked).toBeGreaterThan(1);
-    expect(extractSafeRenderErrorMetadata(error)).toBeUndefined();
-  }, 120_000);
+        probed,
+      );
+      const error = await renderFailure(dir, 2);
+      expect((error as Error).message).toContain("no scene");
+      // One page passed; the capture workers' pages rejected.
+      expect(asked).toBeGreaterThan(1);
+      expect(extractSafeRenderErrorMetadata(error)).toBeUndefined();
+      expect(causeCodes(error)).not.toContain("COMPOSITION_SETUP_REJECTED");
+    },
+    120_000,
+  );
 });

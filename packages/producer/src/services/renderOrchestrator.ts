@@ -3335,7 +3335,10 @@ async function executeRenderPipeline(input: {
   ]);
   let fileServer: FileServerHandle | null = null;
   let probeSession: CaptureSession | null = null;
-  let probeOpenedComposition = false;
+  let setupPassed = false;
+  const onSetupPassed = () => {
+    setupPassed = true;
+  };
   let lastBrowserConsole: string[] = [];
   // Composition dimensions captured for the error path (OOM guidance). Assigned
   // once the composition metadata / frame count are resolved inside the try.
@@ -3703,6 +3706,7 @@ async function executeRenderPipeline(input: {
           subTimelineWaitMemo,
           staticDedupMemo,
           recordReferenceBackground,
+          onSetupPassed,
         }),
       // Browser probe is pre-capture; report `browser calibrating` so a
       // slow probe (~64s SwiftShader warm-up on Windows was the reported
@@ -3713,7 +3717,6 @@ async function executeRenderPipeline(input: {
     compositionHash = computeCompositionObservabilityHash(compiled.html);
     fileServer = probeResult.fileServer;
     probeSession = probeResult.probeSession;
-    probeOpenedComposition = probeSession !== null;
     job.strictVariablesChecked = probeResult.strictVariablesChecked;
     lastBrowserConsole = probeResult.lastBrowserConsole;
     let resolvedCaptureBeyondViewport = probeSession?.options.captureBeyondViewport;
@@ -4106,6 +4109,7 @@ async function executeRenderPipeline(input: {
       log.info("[Render] Capture: png (chromaSubsampling 444, lossless)");
     }
     const captureOptions: CaptureOptions = {
+      onSetupPassed,
       width,
       height,
       fps: job.config.fps,
@@ -6405,7 +6409,7 @@ async function executeRenderPipeline(input: {
         tooSlowError ?? audioFailure ?? escapedRejection ?? pageNeverReady ?? caught,
         job,
       ),
-      probeOpenedComposition || (job.framesRendered ?? 0) > 0,
+      setupPassed,
     );
     if (
       !tooSlowError &&
