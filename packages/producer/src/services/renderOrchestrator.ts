@@ -5528,7 +5528,11 @@ async function executeRenderPipeline(input: {
         const keepCandidatesFor = (modes: SegmentModes): ReadonlySet<number> => {
           const matches = (entry: SegmentModes) => segmentModeKey(entry) === segmentModeKey(modes);
           for (const entry of segmentManifest.completed) {
-            if (candidateSegments.has(entry.index) && !matches(entry))
+            if (
+              candidateSegments.has(entry.index) &&
+              !matches(entry) &&
+              dirname(entry.path) === segmentDir
+            )
               rmSync(entry.path, { force: true });
           }
           segmentManifest.completed = segmentManifest.completed.filter(

@@ -515,6 +515,20 @@ describe("runCaptureSegmentedStage", () => {
     expect(result).toEqual({ success: false });
   });
 
+  it("can fall back when the first segment left to capture fails to spawn after a resume kept a checkpoint", async () => {
+    const spawnEncoder = mock(async () => {
+      throw new Error("ffmpeg missing");
+    });
+    const result = await runCaptureSegmentedStage({
+      ...fakeStageInput({ totalFrames: 6 }),
+      segmentFrames: 3,
+      segmentDir: join(fixtureRoot, "stable3"),
+      resumeCandidates: { indices: new Set([0]), resolve: () => new Set([0]) },
+      deps: { spawnEncoder },
+    });
+    expect(result).toEqual({ success: false });
+  });
+
   /** Runs the stage on a fake clock, a second at a time, until it settles or 30 minutes pass. */
   const settleOnFakeClock = async (run: Promise<unknown>) => {
     const state = { done: false, error: undefined as unknown, elapsedMs: 0 };

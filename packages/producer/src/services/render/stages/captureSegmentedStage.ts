@@ -676,9 +676,9 @@ function queueAfterResume(
   queue: ReturnType<typeof createSegmentQueue>,
 ): ReturnType<typeof createSegmentQueue> {
   const resumed = resolveResumeCandidates(run, workers);
-  return resumed.size > 0
-    ? createSegmentQueue(pending.filter((segment) => !resumed.has(segment.index)))
-    : queue;
+  if (resumed.size === 0) return queue;
+  run.pending = pending.filter((segment) => !resumed.has(segment.index));
+  return createSegmentQueue(run.pending);
 }
 
 function assertOneCaptureMode(run: SegmentRun): void {
