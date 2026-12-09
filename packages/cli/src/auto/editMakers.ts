@@ -1,9 +1,9 @@
-// Functions that make an element from a tag they are given: `(tag, attrs, parent) => document.createElementNS(NS,
-// tag)` and any function that passes its own parameter on to one. Each call to such a function is judged by the tag it
-// passes. A script that makes an element from a tag no parameter carries, or holds such a function as a value, is judged
-// whole.
+// Functions that pass a parameter on to where it becomes a tag (createElement's argument) or markup (innerHTML's
+// value), directly or through another such function. Each call to one is judged by what it passes there. A script that
+// makes an element from a tag no parameter carries, or holds such a function as a value, is judged whole.
 import {
   type Ast,
+  boundBy,
   type Call,
   childrenOf,
   effectiveCall,
@@ -13,13 +13,17 @@ import {
   scopeOf,
 } from "./editScope.js";
 
-export interface Makers {
-  /** Callees of calls to such functions, with the indexes of the arguments that become a tag. */
+export interface Flow {
+  /** Callees of calls to such functions, with the indexes of the arguments that reach a tag or markup. */
   callees: WeakMap<Ast, number[]>;
-  /** The functions themselves. */
   fns: WeakSet<Ast>;
-  /** Scripts whose tags cannot be followed. */
+  /** Scripts whose flow cannot be followed. */
   opaque: WeakSet<Ast>;
+}
+
+export interface Makers {
+  tags: Flow;
+  markup: Flow;
 }
 
 interface Frame {
@@ -28,21 +32,65 @@ interface Frame {
   fns: Map<string, Ast>;
 }
 
+interface Site {
+  call: Call;
+  fns: Ast[];
+  frames: Frame[];
+  tree: Ast;
+}
+
+type Follow = (value: unknown, frames: Frame[], tree: Ast, kind: Kind) => void;
+
+interface Kind {
+  index: Map<Ast, number[]>;
+  queue: [Ast, number][];
+  /** Functions whose parameter inside a pattern or a rest reaches markup, which no argument can be matched to. */
+  hidden: [Ast, Ast][];
+  out: Flow;
+  follow: Follow;
+  /** Whether a marked function bound to no name makes its script opaque. */
+  unnamed: boolean;
+}
+
+interface Held {
+  fns: Ast[];
+  tree: Ast;
+}
+
 interface Scan {
   tree: Ast;
-  index: Map<Ast, number[]>;
   byName: Map<string, Ast[]>;
   bound: WeakSet<Ast>;
   called: WeakSet<Ast>;
-  seen: Ast[];
-  out: Makers;
-  final: boolean;
+  callers: Map<Ast, Site[]>;
+  sites: Site[];
+  held: Held[];
+  seen: [Ast, Ast][];
+  tags: Kind;
+  markup: Kind;
 }
 
-const CREATES = new Map([
+export const CREATES = new Map([
   ["createElement", 0],
   ["createElementNS", 1],
 ]);
+const MARKUP_PROPS = new Set(["innerHTML", "outerHTML", "srcdoc"]);
+const first = (args: unknown[]) => [args[0]];
+const MARKUP_ARGS = new Map<string, (args: unknown[]) => unknown[]>([
+  ["insertAdjacentHTML", (args) => [args[1]]],
+  ["setHTMLUnsafe", first],
+  ["parseHTMLUnsafe", first],
+  ["createContextualFragment", first],
+  ["parseFromString", first],
+  ["write", (args) => args],
+  ["writeln", (args) => args],
+]);
+
+function addTo<K, V>(map: Map<K, V[]>, key: K, value: V): void {
+  const list = map.get(key);
+  if (list) list.push(value);
+  else map.set(key, [value]);
+}
 
 const isFnNode = (value: unknown): value is Ast => isAst(value) && isFunctionNode(value);
 
@@ -92,14 +140,17 @@ function resolve(name: string, frames: Frame[]): Ast | null | undefined {
 
 const boundName = (param: Ast) => nameOf(param.type === "AssignmentPattern" ? param.left : param);
 
+const frameOf = (name: string, frames: Frame[]) =>
+  [...frames].reverse().find((one) => one.names.has(name));
+
 function paramAt(name: string, frames: Frame[]): [Ast, number] | null {
-  const frame = [...frames].reverse().find((one) => one.names.has(name));
+  const frame = frameOf(name, frames);
   if (!frame || !isFunctionNode(frame.node)) return null;
   const at = (frame.node.params as Ast[]).findIndex((one) => boundName(one) === name);
   return at < 0 ? null : [frame.node, at];
 }
 
-const indexesOf = (fns: Ast[], scan: Scan) => fns.flatMap((fn) => scan.index.get(fn) ?? []);
+const indexesOf = (fns: Ast[], kind: Kind) => fns.flatMap((fn) => kind.index.get(fn) ?? []);
 
 /** The functions a call or a name may reach: the one its scope binds, or, when no scope declares it, any the page
  * names so. */
@@ -133,39 +184,89 @@ const TEXTS: Record<string, (node: Ast) => string[]> = {
 export const tagTexts = (node: unknown): string[] =>
   isAst(node) ? (TEXTS[node.type]?.(node) ?? []) : [];
 
-function mark(scan: Scan, fn: Ast, at: number): void {
-  const now = scan.index.get(fn) ?? [];
-  if (!now.includes(at)) scan.index.set(fn, [...now, at]);
+function mark(kind: Kind, fn: Ast, at: number): void {
+  const now = kind.index.get(fn) ?? [];
+  if (now.includes(at)) return;
+  kind.index.set(fn, [...now, at]);
+  kind.queue.push([fn, at]);
 }
 
-function tagFrom(tag: unknown, frames: Frame[], scan: Scan): void {
+const tagFrom: Follow = (tag, frames, tree, kind) => {
   if (constantTag(tag)) return;
   const param = isAst(tag) && tag.type === "Identifier" ? paramAt(String(tag.name), frames) : null;
-  if (param) mark(scan, ...param);
-  else scan.out.opaque.add(scan.tree);
+  if (param) mark(kind, ...param);
+  else kind.out.opaque.add(tree);
+};
+
+const patternParam = (name: string, frame: Frame) =>
+  isFunctionNode(frame.node) && (frame.node.params as unknown[]).flatMap(boundBy).includes(name);
+
+function markupName(name: string, frames: Frame[], tree: Ast, kind: Kind): void {
+  const param = paramAt(name, frames);
+  if (param) return mark(kind, ...param);
+  const frame = frameOf(name, frames);
+  if (frame && patternParam(name, frame)) kind.hidden.push([frame.node, tree]);
 }
 
-function targetsOf(call: Call, frames: Frame[], scan: Scan): number[] {
-  const made = call.callee.type === "MemberExpression" ? CREATES.get(call.name) : undefined;
-  if (made !== undefined) return [made];
-  const targets = indexesOf(fnsNamed(call.callee, call.name, frames, scan), scan);
-  if (scan.final && targets.length) scan.out.callees.set(call.callee, targets);
-  return targets;
+function namesIn(node: unknown, frames: Frame[], visit: (name: string, at: Frame[]) => void): void {
+  if (!isAst(node)) return;
+  const names = scopeOf(node);
+  const inner = names ? [...frames, { node, names, fns: new Map<string, Ast>() }] : frames;
+  if (node.type === "Identifier") visit(String(node.name), inner);
+  for (const child of childrenOf(node, skipped(node))) namesIn(child, inner, visit);
+}
+
+const markupFrom: Follow = (value, frames, tree, kind) => {
+  if (value === null) kind.out.opaque.add(tree);
+  namesIn(value, frames, (name, at) => markupName(name, at, tree, kind));
+};
+
+function markupArgs(call: Call): unknown[] {
+  const pick = call.callee.type === "MemberExpression" ? MARKUP_ARGS.get(call.name) : undefined;
+  if (!pick) return [];
+  return call.unknown ? [null] : pick(call.args);
+}
+
+function tagSink(call: Call, frames: Frame[], scan: Scan): void {
+  const at = call.callee.type === "MemberExpression" ? CREATES.get(call.name) : undefined;
+  if (at !== undefined) tagFrom(call.unknown ? null : call.args[at], frames, scan.tree, scan.tags);
 }
 
 function onCall(node: Ast, frames: Frame[], scan: Scan): void {
   const call = effectiveCall(node);
   scan.called.add(node.callee as Ast).add(call.callee);
-  for (const at of targetsOf(call, frames, scan))
-    tagFrom(call.unknown ? null : call.args[at], frames, scan);
+  const site = {
+    call,
+    fns: fnsNamed(call.callee, call.name, frames, scan),
+    frames,
+    tree: scan.tree,
+  };
+  scan.sites.push(site);
+  for (const fn of site.fns) addTo(scan.callers, fn, site);
+  tagSink(call, frames, scan);
+  for (const one of markupArgs(call)) markupFrom(one, frames, scan.tree, scan.markup);
+}
+
+const markupKey = (key: unknown, computed: unknown) =>
+  !computed && MARKUP_PROPS.has(nameOf(key) ?? "");
+
+function onAssign(node: Ast, frames: Frame[], scan: Scan): void {
+  const left = node.left as Ast;
+  scan.called.add(left);
+  if (left.type === "MemberExpression" && markupKey(left.property, left.computed))
+    markupFrom(node.right, frames, scan.tree, scan.markup);
+}
+
+function onKey(node: Ast, frames: Frame[], scan: Scan): void {
+  if (markupKey(node.key, node.computed)) markupFrom(node.value, frames, scan.tree, scan.markup);
 }
 
 function heldInto(node: Ast, fns: Ast[], scan: Scan): void {
-  if (!scan.called.has(node) && indexesOf(fns, scan).length) scan.out.opaque.add(scan.tree);
+  if (!scan.called.has(node) && fns.length) scan.held.push({ fns, tree: scan.tree });
 }
 
 function readAs(node: Ast, name: string, scan: Scan): void {
-  if (CREATES.has(name) && !scan.called.has(node)) scan.out.opaque.add(scan.tree);
+  if (CREATES.has(name) && !scan.called.has(node)) scan.tags.out.opaque.add(scan.tree);
   heldInto(node, scan.byName.get(name) ?? [], scan);
 }
 
@@ -182,7 +283,7 @@ function onPattern(node: Ast, scan: Scan): void {
 }
 
 type Visit = (node: Ast, frames: Frame[], scan: Scan) => void;
-const seenFn: Visit = (node, _, scan) => void scan.seen.push(node);
+const seenFn: Visit = (node, _, scan) => void scan.seen.push([node, scan.tree]);
 
 const VISITS: Record<string, Visit> = {
   CallExpression: onCall,
@@ -190,7 +291,8 @@ const VISITS: Record<string, Visit> = {
     heldInto(node, fnsNamed(node, String(node.name), frames, scan), scan),
   MemberExpression: (node, _, scan) => onProperty(node, scan),
   ObjectPattern: (node, _, scan) => onPattern(node, scan),
-  AssignmentExpression: (node, _, scan) => void scan.called.add(node.left as Ast),
+  AssignmentExpression: onAssign,
+  Property: onKey,
   FunctionDeclaration: seenFn,
   FunctionExpression: seenFn,
   ArrowFunctionExpression: seenFn,
@@ -229,7 +331,7 @@ function walk(node: Ast, frames: Frame[], scan: Scan): void {
 function nameFunction(name: string, value: unknown, scan: Scan): void {
   if (!isFnNode(value)) return;
   scan.bound.add(value);
-  if (name) scan.byName.set(name, [...(scan.byName.get(name) ?? []), value]);
+  if (name) addTo(scan.byName, name, value);
 }
 
 const propertyName = (member: Ast) => (member.computed ? "" : (nameOf(member.property) ?? ""));
@@ -264,39 +366,72 @@ function namesOf(trees: Ast[], scan: Scan): void {
   }
 }
 
-function scanAll(trees: Ast[], scan: Scan): void {
-  for (const tree of trees) {
-    scan.tree = tree;
-    scan.seen = [];
-    walk(tree, [], scan);
-    if (scan.seen.some((fn) => scan.index.has(fn) && !scan.bound.has(fn)))
-      scan.out.opaque.add(tree);
+const argAt = (site: Site, at: number) => (site.call.unknown ? null : site.call.args[at]);
+
+function follow(kind: Kind, scan: Scan): void {
+  for (let next = kind.queue.pop(); next; next = kind.queue.pop()) {
+    const [fn, at] = next;
+    for (const site of scan.callers.get(fn) ?? [])
+      kind.follow(argAt(site, at), site.frames, site.tree, kind);
   }
 }
 
-const sizeOf = (index: Map<Ast, number[]>) =>
-  [...index.values()].reduce((sum, one) => sum + one.length, 0);
+function calleesInto(kind: Kind, scan: Scan): void {
+  for (const site of scan.sites) {
+    const targets = indexesOf(site.fns, kind);
+    if (targets.length) kind.out.callees.set(site.call.callee, targets);
+  }
+  for (const fn of kind.index.keys()) kind.out.fns.add(fn);
+}
 
-/** The page's element-making functions and the calls that reach them, across all its scripts. */
+function unnamedInto(kind: Kind, scan: Scan): void {
+  for (const [fn, tree] of scan.seen)
+    if (kind.index.has(fn) && !scan.bound.has(fn)) kind.out.opaque.add(tree);
+}
+
+function heldOpaque(kind: Kind, scan: Scan): void {
+  for (const one of scan.held) if (indexesOf(one.fns, kind).length) kind.out.opaque.add(one.tree);
+  for (const [fn, tree] of kind.hidden) if (scan.bound.has(fn)) kind.out.opaque.add(tree);
+}
+
+function opaqueInto(kind: Kind, scan: Scan): void {
+  heldOpaque(kind, scan);
+  if (kind.unnamed) unnamedInto(kind, scan);
+}
+
+const kindOf = (follow: Follow, unnamed: boolean): Kind => ({
+  index: new Map(),
+  queue: [],
+  hidden: [],
+  out: { callees: new WeakMap(), fns: new WeakSet(), opaque: new WeakSet() },
+  follow,
+  unnamed,
+});
+
+/** The page's tag- and markup-passing functions and the calls that reach them, across all its scripts. Each function
+ * is followed once, from the calls that reach it. */
 export function makersOf(trees: Ast[]): Makers {
-  const out: Makers = { callees: new WeakMap(), fns: new WeakSet(), opaque: new WeakSet() };
   const scan: Scan = {
     tree: trees[0] as Ast,
-    index: new Map(),
     byName: new Map(),
     bound: new WeakSet(),
     called: new WeakSet(),
+    callers: new Map(),
+    sites: [],
+    held: [],
     seen: [],
-    out,
-    final: false,
+    tags: kindOf(tagFrom, true),
+    markup: kindOf(markupFrom, false),
   };
   namesOf(trees, scan);
-  for (let size = -1; size !== sizeOf(scan.index); ) {
-    size = sizeOf(scan.index);
-    scanAll(trees, scan);
+  for (const tree of trees) {
+    scan.tree = tree;
+    walk(tree, [], scan);
   }
-  scan.final = true;
-  scanAll(trees, scan);
-  for (const fn of scan.index.keys()) out.fns.add(fn);
-  return out;
+  for (const kind of [scan.tags, scan.markup]) {
+    follow(kind, scan);
+    calleesInto(kind, scan);
+    opaqueInto(kind, scan);
+  }
+  return { tags: scan.tags.out, markup: scan.markup.out };
 }

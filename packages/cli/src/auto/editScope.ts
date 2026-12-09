@@ -15,7 +15,7 @@ export const childrenOf = (node: Ast, except: string[] = []): Ast[] =>
     .flatMap(([, value]) => (Array.isArray(value) ? value : [value]))
     .filter(isAst);
 
-function boundBy(node: unknown): string[] {
+export function boundBy(node: unknown): string[] {
   if (!isAst(node)) return [];
   if (node.type === "Identifier") return [String(node.name)];
   if (node.type === "ObjectPattern")

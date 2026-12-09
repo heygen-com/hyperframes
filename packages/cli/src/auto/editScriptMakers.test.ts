@@ -28,6 +28,7 @@ const TEMPLATE = `<!doctype html>
   const put = (el, html) => {
     el.innerHTML = html;
   };
+  const say = (el, words) => put(el, "<i>" + words + "</i>");
 ${AT}
   put(document.getElementById("title"), "<b>Sample</b> line");
   const tl = gsap.timeline({ paused: true });
@@ -62,6 +63,7 @@ const saved = (old: string, now: string) => () =>
     finish,
   );
 const added = (line: string) => [AT, `${AT}\n  ${line}`] as const;
+const EQ = 'const eq = "+=".slice(1);\n  ';
 
 describe("a page's own element-making helper is judged by the tags it is given", () => {
   // Each fails without the fix: the helper's one createElementNS was all the check counted.
@@ -80,6 +82,26 @@ describe("a page's own element-making helper is judged by the tags it is given",
       '"<b>Sample</b> line"',
       '["<img src=x o", "nerror=go()>"].join("")',
     ],
+    [
+      "markup joined at run time and handed to that helper",
+      ...added(
+        `${EQ}put(svg, eq.repeat(0) + "<" + "img src" + eq + "x o" + "nerror" + eq + "tl.play()>");`,
+      ),
+    ],
+    [
+      "markup joined from a list and handed to that helper",
+      ...added(`${EQ}put(svg, ["<", "img src", eq, "x o", "nerror", eq, "tl.play()>"].join(""));`),
+    ],
+    [
+      "markup joined in a template string and handed to that helper",
+      ...added(EQ + 'put(svg, `${eq.repeat(0)}<${"img src"}${eq}x o${"nerror"}${eq}tl.play()>`);'),
+    ],
+    [
+      "markup joined at run time and handed on through a second helper",
+      ...added(
+        `${EQ}say(svg, eq.repeat(0) + "<" + "img src" + eq + "x o" + "nerror" + eq + "tl.play()>");`,
+      ),
+    ],
   ])("refuses %s, at the edit and at the save", (_, old, now) => {
     expect(TEMPLATE.split(old)).toHaveLength(2);
     expect(edit(old, now)).toThrow(Refused);
@@ -90,6 +112,11 @@ describe("a page's own element-making helper is judged by the tags it is given",
     ["a line made by the helper", ...added('mk(svg, "line", { x1: 0, y1: 0, x2: 10, y2: 10 });')],
     ["another circle", "cx: 50, cy: 50, r: 40", "cx: 40, cy: 60, r: 20"],
     ["new words for the helper", '"<b>Sample</b> line"', '"<b>Your</b> words"'],
+    [
+      "the helper called again with markup written out",
+      ...added('put(document.getElementById("title"), "<b>Sample</b> line");'),
+    ],
+    ["new words through the second helper", ...added('say(svg, "Your words");')],
   ])("keeps %s", (_, old, now) => {
     expect(edit(old, now)()).toContain(now);
     expect(saved(old, now)()).toContain(now.split("\n").at(-1));
@@ -116,6 +143,10 @@ describe("an attribute list's keys are judged as the attributes they set", () =>
       'const extra = { ONLOAD: "go()" };\n  tl.set("#title", { attr: { ...extra } });',
     ],
     ["an upper-case handler handed to the page's helper", 'mk(svg, "circle", { ONLOAD: "go()" });'],
+    [
+      "an upper-case handler as a function handed to the page's helper",
+      'mk(svg, "circle", { ONLOAD: () => "tl.play()" });',
+    ],
   ])("refuses %s, at the edit and at the save", (_, line) => {
     const [old, now] = added(line);
     expect(edit(old, now)).toThrow(Refused);
@@ -128,6 +159,10 @@ describe("an attribute list's keys are judged as the attributes they set", () =>
       'tl.to("#title", { attr: { x: 5 }, onComplete: () => tl.pause() });',
     ],
     ["a lower-case attribute list", 'tl.set("#title", { attr: { class: "big" } });'],
+    [
+      "a tween's repeat callback",
+      'tl.to("#title", { y: 20, duration: 1, onRepeat: () => tl.pause() });',
+    ],
   ])("keeps %s", (_, line) => {
     const [old, now] = added(line);
     expect(edit(old, now)()).toContain(line);
@@ -151,5 +186,27 @@ describe("the values a page is given are judged as text it may join", () => {
 
   it("keeps words with an equals sign and a quote", () => {
     expect(reachAdded(page("Sample title"), page('Revenue = 2 > 1, "up"'))).toBeNull();
+  });
+});
+
+describe("a chain of helpers is followed once per helper", () => {
+  const chain = (tag: string) => {
+    const fns = Array.from({ length: 1000 }, (_, k) =>
+      k === 999
+        ? `function f${k}(t) { return document.createElementNS(NS, t); }`
+        : `function f${k}(t) { return f${k + 1}(t); }`,
+    );
+    return `<!doctype html><html><body>
+<div id="root" data-composition-id="card" data-start="0" data-duration="4"><svg id="dial"></svg></div>
+<script>
+const NS = "http://www.w3.org/2000/svg";
+${fns.join("\n")}
+document.getElementById("dial").appendChild(f0("${tag}"));
+</script>
+</body></html>`;
+  };
+
+  it("refuses a script tag at the head of a thousand helpers", { timeout: 20_000 }, () => {
+    expect(reachAdded(chain("circle"), chain("script"))).not.toBeNull();
   });
 });

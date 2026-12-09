@@ -12,8 +12,8 @@ import {
   SETS_MARKUP_OR_ADDRESS,
   textAddresses,
 } from "./editAddress.js";
-import { constantTag, type Makers, makersOf, tagTexts } from "./editMakers.js";
-import { eventAttribute, scriptPiece, textPiece } from "./editPieces.js";
+import { constantTag, CREATES, type Makers, makersOf, tagTexts } from "./editMakers.js";
+import { eventAttribute, NOT_HANDLERS, scriptPiece, textPiece, words } from "./editPieces.js";
 import {
   type Ast,
   type Call,
@@ -28,7 +28,6 @@ import {
   varsIn,
 } from "./editScope.js";
 
-const words = (text: string) => new Set(text.split(" "));
 const CHANNELS =
   "RTCPeerConnection webkitRTCPeerConnection RTCDataChannel WebTransport WebSocketStream";
 const DANGER = words(
@@ -59,9 +58,6 @@ const NAME_TEXT = words(
     CHANNELS,
 );
 const SET_TEXT = new Set(SETS_MARKUP_OR_ADDRESS.map((name) => name.toLowerCase()));
-const NOT_HANDLERS = words(
-  "one ones once only onto online onset onsets onward onwards ongoing onion onions",
-);
 const SAFE_OBJECT = words("keys freeze isFrozen is");
 const TEXT_SETTERS = words("textContent innerText outerText nodeValue data text");
 const TEXT_KEYS = words("textContent innerText");
@@ -73,6 +69,7 @@ const NUMBER_HELPERS = words("Math Number parseInt parseFloat");
 const NUMBER_OPS = words("- * / % ** | & ^ << >> >>>");
 const NUMBER_METHODS = words("toFixed toPrecision");
 const ATTR_SETTERS = words("setAttribute setAttributeNS setProperty");
+const TWEENS = words("to from fromTo set timeline");
 const handlerName = (name: string) => /^on[a-z]/.test(name);
 const pinnedName = (name: string) =>
   MEMBER_DENY.has(name) || (handlerName(name) && !NOT_HANDLERS.has(name.toLowerCase()));
@@ -113,10 +110,6 @@ const HELD_GLOBALS = words("Object Math");
 const STYLE_ADDRESS =
   /^(?!.*color$).*(image|mask|background|cursor|shape|liststyle)|^(content|style)$/i;
 const TIMERS = new Set(["setTimeout", "setInterval"]);
-const CREATES = new Map([
-  ["createElement", 0],
-  ["createElementNS", 1],
-]);
 const LOADS_CODE = [
   "ImportExpression",
   "ImportDeclaration",
@@ -214,7 +207,8 @@ const ATTR_BUILT = "an attribute set from a name or value built in code";
 const ATTR_LIST = "attributes not written out as a list of their own";
 const MADE = "an element made from a loading, style or computed tag";
 const MAKER = "a function that makes an element from the tag it is given";
-const OPAQUE = "a script that makes elements from tags it does not write out";
+const OPAQUE = "a script whose tags or markup cannot be followed to where they are written";
+const MARKUP_BUILT = "markup built in code handed to a function that writes it as markup";
 const HELD_CALL = "a call held as a value";
 const HELPER_SET = "a number helper or a global replaced";
 const VARIANT = "a key an attribute reads in lower case";
@@ -223,6 +217,7 @@ const PIECE = "part of a tag written as text";
 // Nodes read through a dot (window.x): every other use of the window or of Object hands the object itself on.
 const HELD = new WeakSet<object>();
 const CALLED = new WeakSet<object>();
+const CALLBACKS = new WeakSet<object>();
 let source = "";
 let pageMakers: Makers = makersOf([]);
 let values = false;
@@ -440,7 +435,7 @@ const onMember: Handler = (node, into, scopes) => {
   return ["property"];
 };
 
-// setAttribute lower-cases an HTML attribute's name ("ONLOAD" sets onload); a function as the value is a callback.
+// setAttribute lower-cases an HTML attribute's name: "ONLOAD" sets onload.
 const variantKey = (name: string) => {
   const lower = name.toLowerCase();
   return (
@@ -448,8 +443,8 @@ const variantKey = (name: string) => {
   );
 };
 
-const plainFunction = (node: Ast) =>
-  node.type === "Property" && node.kind === "init" && !node.method && isFunction(node.value);
+const callbackKey = (node: Ast) =>
+  CALLBACKS.has(node) && node.kind === "init" && !node.method && isFunction(node.value);
 
 function valueForms(name: string, node: Ast, into: Reach, scopes: Set<string>[]): void {
   styleBuilt(name, node, node.value, into, scopes);
@@ -466,7 +461,7 @@ const onKey: Handler = (node, into, scopes) => {
   const name = nameOf(key) ?? "";
   if (key.type === "Literal" && typeof key.value === "string") textInto(key.value, into);
   bump(into.keys, name);
-  if (variantKey(name) && !plainFunction(node)) pin(into, VARIANT, node);
+  if (variantKey(name) && !callbackKey(node)) pin(into, VARIANT, node);
   if (node.type === "Property") valueForms(name, node, into, scopes);
   return ["key"];
 };
@@ -518,10 +513,25 @@ function callForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]): v
 }
 
 function makerForms(call: Call, into: Reach): void {
-  for (const at of pageMakers.callees.get(call.callee) ?? []) {
+  for (const at of pageMakers.tags.callees.get(call.callee) ?? []) {
     const tag = call.args[at];
     if (constantTag(tag) && tagTexts(tag).some(loadsOrStyles)) bump(into.forms, MADE);
   }
+}
+
+function markupForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]): void {
+  for (const at of pageMakers.markup.callees.get(call.callee) ?? []) {
+    const arg = call.unknown ? node : call.args[at];
+    if (isAst(arg) && foldText(arg, scopes) === null) pin(into, MARKUP_BUILT, arg);
+  }
+}
+
+// gsap reads a function among a tween's own keys as a callback, never as an attribute.
+function tweenVars(call: Call): void {
+  if (!TWEENS.has(call.name)) return;
+  for (const arg of call.args)
+    if (isAst(arg) && arg.type === "ObjectExpression")
+      for (const one of arg.properties as Ast[]) CALLBACKS.add(one);
 }
 
 const onCall: Handler = (node, into, scopes) => {
@@ -529,6 +539,8 @@ const onCall: Handler = (node, into, scopes) => {
   CALLED.add(node.callee as Ast).add(call.callee);
   if (!madeTag(call)) bump(into.forms, MADE);
   makerForms(call, into);
+  markupForms(node, call, into, scopes);
+  tweenVars(call);
   callForms(node, call, into, scopes);
   if (!TIMERS.has(call.name) || !isFunction(call.args[0])) return [];
   const callee = node.callee as Ast;
@@ -537,7 +549,7 @@ const onCall: Handler = (node, into, scopes) => {
 };
 
 const onFunction: Handler = (node, into) => {
-  if (pageMakers.fns.has(node)) pin(into, MAKER, node);
+  if (pageMakers.tags.fns.has(node)) pin(into, MAKER, node);
   return [];
 };
 
@@ -617,7 +629,7 @@ export function scriptReach(
   source = code;
   pageMakers = makers;
   values = (tree.body as unknown[]).length === 1 && /^\s*window\.__EFFECT_PARAMS\w*\s*=/.test(code);
-  if (makers.opaque.has(tree)) pin(into, OPAQUE, tree);
+  if (makers.tags.opaque.has(tree) || makers.markup.opaque.has(tree)) pin(into, OPAQUE, tree);
   for (const text of commentsOf(tree)) commentInto(text, into);
   if (tree.sourceType !== "module") classicForms(tree, into);
   scriptWalk(tree, [], into);

@@ -1,6 +1,6 @@
 // Markup a script puts together at run time is made of pieces: a tag left open in one string and closed by another, or
 // a handler name that a later piece gives a value. A piece is judged on its own text, whatever it is joined with.
-const words = (text: string) => new Set(text.split(" "));
+export const words = (text: string) => new Set(text.split(" "));
 const EVENTS = words(
   "abort afterprint animationcancel animationend animationiteration animationstart auxclick beforecopy beforecut " +
     "beforeinput beforematch beforepaste beforeprint beforetoggle beforeunload begin blur cancel canplay " +
@@ -18,7 +18,7 @@ const EVENTS = words(
     "volumechange waiting webkitanimationend webkitanimationiteration webkitanimationstart webkittransitionend " +
     "wheel zoom",
 );
-const NOT_HANDLERS = words(
+export const NOT_HANDLERS = words(
   "one ones once only onto online onset onsets onward onwards ongoing onion onions",
 );
 const COMPLETE_TAG = /<[a-z!?/][^<>]*>/gi;
