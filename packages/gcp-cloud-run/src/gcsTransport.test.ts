@@ -18,7 +18,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import * as tar from "tar";
+import { gzipSync } from "node:zlib";
+import { createSync, listSync } from "tar";
 import { asStorage, FakeGcs } from "./__fixtures__/fakeGcs.js";
 import {
   downloadGcsObjectToFile,
@@ -33,6 +34,32 @@ import {
 } from "./gcsTransport.js";
 
 const tmpDirs: string[] = [];
+
+/** A gzipped tar written byte by byte, so it can hold entries a tar writer refuses to make. */
+function craftTarball(
+  path: string,
+  entries: { name: string; type: "0" | "1" | "5"; body?: string; link?: string }[],
+) {
+  const blocks: Buffer[] = [];
+  for (const entry of entries) {
+    const body = Buffer.from(entry.body ?? "");
+    const header = Buffer.alloc(512);
+    header.write(entry.name, 0);
+    header.write(entry.type === "5" ? "0000755" : "0000644", 100);
+    header.write("0000000", 108);
+    header.write("0000000", 116);
+    header.write(body.length.toString(8).padStart(11, "0"), 124);
+    header.write("00000000000", 136);
+    header.write("        ", 148);
+    header.write(entry.type, 156);
+    header.write(entry.link ?? "", 157);
+    header.write("ustar\u000000", 257);
+    const sum = header.reduce((total, byte) => total + byte, 0);
+    header.write(`${sum.toString(8).padStart(6, "0")}\u0000 `, 148);
+    blocks.push(header, body, Buffer.alloc((512 - (body.length % 512)) % 512));
+  }
+  writeFileSync(path, gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)])));
+}
 function mkTmp(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   tmpDirs.push(dir);
@@ -113,18 +140,49 @@ describe("tarDirectory / untarDirectory", () => {
     const work = mkTmp("hf-tar-work3-");
     const tarball = join(work, "links.tar");
     // Packed without following links, so the archive holds the links themselves.
-    tar.create({ file: tarball, cwd: src, sync: true }, ["."]);
+    createSync({ file: tarball, cwd: src }, ["."]);
 
     const dest = join(work, "extracted");
     await untarDirectory(tarball, dest);
     const types: string[] = [];
-    tar.list({ file: tarball, sync: true, onReadEntry: (entry) => types.push(entry.type) });
+    listSync({ file: tarball, onEntry: (entry) => types.push(entry.type) });
     expect(types).toEqual(expect.arrayContaining(["Link", "SymbolicLink"]));
     expect(readdirSync(dest).sort()).toEqual(["a.txt", "b.txt"]);
     for (const name of ["a.txt", "b.txt"]) {
       expect(readFileSync(join(dest, name), "utf8")).toBe("shared");
       expect(lstatSync(join(dest, name)).nlink).toBe(1);
     }
+  });
+
+  it("untar finishes on an archive whose hard link names a folder above it, and leaves the link out", async () => {
+    const work = mkTmp("hf-tar-parent-link-");
+    const tarball = join(work, "parent-link.tar.gz");
+    craftTarball(tarball, [
+      { name: "a/", type: "5" },
+      { name: "a/b", type: "1", link: "a" },
+      { name: "index.html", type: "0", body: "<p>" },
+    ]);
+
+    const dest = join(work, "extracted");
+    await untarDirectory(tarball, dest);
+    expect(readdirSync(dest).sort()).toEqual(["a", "index.html"]);
+    expect(readdirSync(join(dest, "a"))).toEqual([]);
+  }, 15_000);
+
+  it("untar refuses entries that would leave the project folder", async () => {
+    const work = mkTmp("hf-tar-outside-folder-");
+    const tarball = join(work, "outside.tar.gz");
+    craftTarball(tarball, [
+      { name: "index.html", type: "0", body: "<p>" },
+      { name: "../above.txt", type: "0", body: "OUT" },
+      { name: "up", type: "1", link: "../outside.txt" },
+      { name: "root", type: "1", link: "/etc/hostname" },
+    ]);
+
+    const dest = join(work, "extracted");
+    await untarDirectory(tarball, dest);
+    expect(readdirSync(work).sort()).toEqual(["extracted", "outside.tar.gz"]);
+    expect(readdirSync(dest)).toEqual(["index.html"]);
   });
 
   it("untar unpacks hard links whose names are near the filesystem limit", async () => {
@@ -135,7 +193,7 @@ describe("tarDirectory / untarDirectory", () => {
     linkSync(join(src, first), join(src, second));
     const work = mkTmp("hf-tar-work4-");
     const tarball = join(work, "long.tar");
-    tar.create({ file: tarball, cwd: src, sync: true }, ["."]);
+    createSync({ file: tarball, cwd: src }, ["."]);
 
     const dest = join(work, "extracted");
     await untarDirectory(tarball, dest);
