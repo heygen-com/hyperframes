@@ -475,6 +475,14 @@ the `/hyperframes` skill uses it when a real product has to appear on screen. Dy
 partial results, so read `dropped`, the warnings, and the contact sheets before
 you build.
 
+Lottie animations are saved under `assets/lottie/` as plain keyframe data:
+expressions and the addresses of outside image, audio, data and font files are
+left out, and embedded images stay. Segment files (an animation split across
+several files) are not captured, and a data file is saved empty. An animation
+that relied on those can look different from the site's. Play captured
+animations with the light build of lottie-web, or, when one uses layer effects,
+with the full build and `rendererSettings: { runExpressions: false }`.
+
 Each warning, and the reason on a `Capture failed:` line, is printed on one
 line: a line break inside the text is shown as `\x0a` instead of starting a new
 terminal line. `--json` output is unchanged and carries the full text. The
@@ -1274,6 +1282,15 @@ setting `preview` uses:
 ```bash
 HYPERFRAMES_PREVIEW_ALLOWED_HOSTS=demo.tunnels.example hyperframes present
 ```
+
+On a host that is not loopback, a request that carries no fetch metadata gets a
+project file that is not a page only when its `Referer` names this server. A
+browser sends no fetch metadata over plain HTTP to a LAN address, so there the
+file is served to this server's own pages, and its address opened directly or
+fetched by another tool gets a 403. A file load that sends no `Referer`, for
+example from a page or an element under a `no-referrer` policy, gets a 403 on
+such an address as well; it works on `localhost`. `preview` applies the same rule to a
+project's plain preview paths.
 
 Any path they have no page for, and any address carrying a `code` or `state`
 parameter, gets a plain-text `Not found` that cannot be framed or scripted, so a
@@ -2313,6 +2330,10 @@ that runs `hyperframes render --docker`, the CLI passes them into the container,
 so the render there refuses the same addresses a local render would. See
 [the producer docs](/packages/producer) for what the restriction allows.
 
+`--docker` also passes `PRODUCER_VP9_DEADLINE` and `PRODUCER_VP9_CPU_USED` from
+the shell into the container, so WebM renders there use the same libvpx-vp9
+settings as a local render. `--vp9-cpu-used` still wins over the env.
+
 Render Chrome keeps its sandbox on macOS, on Windows, and on Linux for a
 non-root user outside a container. It runs without one as root, in Docker,
 Podman or Kubernetes, on AWS Lambda and Cloud Run, and where Linux restricts
@@ -2351,6 +2372,16 @@ does not.
   auto-scales with output pixel area, capped at 30 minutes; an explicit value
   becomes a floor and disables that scaling below it. Env:
   `PRODUCER_PUPPETEER_PROTOCOL_TIMEOUT_MS`.
+- **The page's script never returned.** When a capture page's main thread
+  answers nothing for 45 s, its page is closed and the render fails once with
+  "The composition's script kept the page busy", without a retry. Any single
+  synchronous task longer than the limit (a very long seek, a huge layout) fails
+  the same way. Env: `PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS`, 0 to turn it off
+  or a whole number of ms of at least 5000. The render fails without a retry
+  only while this limit stays under the capture stall window (`HF_DE_STALL_MS`,
+  60 s by default): set that window lower and a blocked page is retried once
+  before it fails. A BeginFrame render whose first frame never lands can also
+  retry before this limit.
 
 #### Long renders and the capture path
 
@@ -3626,7 +3657,8 @@ their flags:
 - `render-batch <projectDir>` fans out from a JSONL file.
 - `progress <executionName>` prints progress and cost — coarse while running,
   exact on success.
-- `destroy` runs `terraform destroy` and force-destroys the render bucket.
+- `destroy` runs `terraform destroy`, force-destroys the render bucket and
+  removes the saved stack record.
 
 Pick `cloudrun` when your backend and storage already live on GCP. The render
 primitives are identical; only the storage (GCS), compute (Cloud Run), and

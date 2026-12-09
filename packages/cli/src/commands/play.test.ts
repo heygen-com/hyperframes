@@ -577,7 +577,83 @@ describe("a composition document another site loads", () => {
       headers: { Referer: `${local}/` },
     });
     expect(await own.text()).not.toContain(MARK);
-    for (const res of [bare, own]) expect(res.headers.get("Vary")).toBe("Sec-Fetch-Site, Referer");
+    for (const res of [bare, own])
+      expect(res.headers.get("Vary")).toBe("Sec-Fetch-Site, Sec-Fetch-Dest, Referer");
+  });
+});
+
+describe("a project file another site loads as a sub-resource", () => {
+  const FILES = {
+    "app.js": "window.secret = 1;",
+    "style.css": "body{}",
+    "logo.png": "png-bytes",
+    "clip.mp4": "video-bytes",
+  };
+  const LOADS = [
+    ["app.js", "script"],
+    ["style.css", "style"],
+    ["logo.png", "image"],
+    ["clip.mp4", "video"],
+    ["clip.mp4", "audio"],
+  ] as const;
+
+  async function setup() {
+    const project = tmpProject();
+    for (const [name, body] of Object.entries(FILES)) writeFileSync(join(project.dir, name), body);
+    return buildApp(project, false);
+  }
+
+  // fails without the fix: the file was served to another site's script, style, image and media loads
+  it("is refused to a cross-site or same-site load", async () => {
+    const app = await setup();
+    for (const site of ["cross-site", "same-site"]) {
+      for (const [name, dest] of LOADS) {
+        const res = await app.request(`http://localhost:3003/composition/${name}`, {
+          headers: { "Sec-Fetch-Site": site, "Sec-Fetch-Dest": dest },
+        });
+        expect(res.status, `${site} ${dest}`).toBe(403);
+        expect(await res.text()).not.toContain(FILES[name]);
+      }
+    }
+  });
+
+  it("is still served to the play page itself and to a LAN load with no fetch metadata", async () => {
+    const app = await setup();
+    for (const [name, dest] of LOADS) {
+      const own = await app.request(`http://localhost:3003/composition/${name}`, {
+        headers: { "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": dest },
+      });
+      expect(await own.text()).toBe(FILES[name]);
+      const lan = await app.request(`http://192.168.1.20:3003/composition/${name}`, {
+        headers: { Referer: "http://192.168.1.20:3003/" },
+      });
+      expect(await lan.text()).toBe(FILES[name]);
+    }
+  });
+
+  // fails without the fix: with no fetch metadata the file was served on a LAN address to a load no page of this server made
+  it("is refused on a LAN address with no fetch metadata unless a page of this server asked", async () => {
+    const app = await setup();
+    const lan = "http://192.168.1.20:3003/composition";
+    for (const [name, body] of Object.entries(FILES)) {
+      for (const Referer of ["", "http://elsewhere.example/page.html"]) {
+        const headers: Record<string, string> = Referer ? { Referer } : {};
+        for (const base of [lan, "http://0.0.0.0:3003/composition"]) {
+          const res = await app.request(`${base}/${name}`, { headers });
+          expect(res.status, `${base}/${name}`).toBe(403);
+          expect(await res.text()).not.toContain(body);
+        }
+      }
+    }
+    const part = await app.request(`${lan}/clip.mp4`, { headers: { Range: "bytes=0-4" } });
+    expect(part.status).toBe(403);
+    const local = await app.request("http://localhost:3003/composition/app.js");
+    expect(await local.text()).toBe(FILES["app.js"]);
+    const opened = await app.request(`${lan}/logo.png`, {
+      headers: { Accept: "text/html,application/xhtml+xml,*/*;q=0.8" },
+    });
+    expect(opened.status).toBe(403);
+    expect(await opened.text()).not.toContain(FILES["logo.png"]);
   });
 });
 

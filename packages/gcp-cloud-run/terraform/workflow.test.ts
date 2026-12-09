@@ -99,6 +99,7 @@ describe("Cloud Workflows Plan v2 orchestration", () => {
       "ChunkRecordVersion",
       "DurationMs",
       "FramesEncoded",
+      "LaunchCaptureMode",
     ]);
     expect(requestBody("assemble")).toMatchObject({
       ChunkResults: "${chunkResults}",
@@ -117,6 +118,7 @@ describe("Cloud Workflows Plan v2 orchestration", () => {
       Sha256: "e".repeat(64),
       FramesEncoded: 240,
       CaptureMode: "beginframe",
+      LaunchCaptureMode: "beginframe",
       DurationMs: 123_456,
       ChunkRecordVersion: CHUNK_RECORD_VERSION,
     });

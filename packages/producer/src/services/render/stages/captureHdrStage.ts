@@ -50,6 +50,7 @@ import {
   getEncoderPreset,
   initTransparentBackground,
   initializeSession,
+  sessionFailure,
 } from "@hyperframes/engine";
 import { spawnCaptureEncoder } from "./captureEncoder.js";
 import { fpsToNumber } from "@hyperframes/core";
@@ -95,6 +96,7 @@ export interface CaptureHdrStageInput {
   projectDir: string;
   compiledDir: string;
   framesDir: string;
+  precapturedFramesDir?: string;
   videoOnlyPath: string;
 
   width: number;
@@ -151,6 +153,7 @@ export async function runCaptureHdrStage(
     projectDir,
     compiledDir,
     framesDir,
+    precapturedFramesDir,
     videoOnlyPath,
     width,
     height,
@@ -355,6 +358,7 @@ export async function runCaptureHdrStage(
       );
       const hdrCompositeCtx: HdrCompositeContext = {
         log,
+        precapturedFramesDir,
         domSession,
         beforeCaptureHook: domSession.onBeforeCapture,
         width,
@@ -475,7 +479,7 @@ export async function runCaptureHdrStage(
     videoEncoder = hdrEncodeResult.encoder;
   } catch (error) {
     lastBrowserConsole = domSession.browserConsoleBuffer;
-    throw wrapCaptureStageError(error, lastBrowserConsole);
+    throw wrapCaptureStageError(sessionFailure(domSession, error), lastBrowserConsole);
   } finally {
     if (hdrEncoder && !hdrEncoderClosed) {
       try {

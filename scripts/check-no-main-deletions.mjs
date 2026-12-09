@@ -737,6 +737,9 @@ const RETIRED_ROUTING_FILES = [
   "skills/hyperframes/references/workflow-catalog.md",
 ];
 
+const AGENT_COMMIT_HOOK_REASON =
+  "held only an agent hook that built, linted and typechecked before each commit; lefthook lints and typechecks every commit, and CI builds";
+
 const FALLOW_PRUNE_REASON =
   "fallow 3 reuses one audit snapshot per checkout and the hook prunes with `fallow audit-cache prune`, replacing this script";
 
@@ -774,6 +777,14 @@ const PLAN_PARITY_HARNESS_FILES = [
 ];
 
 export const ALLOWED_DELETIONS = new Map([
+  [
+    "packages/producer/tests/transparency-regression/meta.json",
+    "checked by src/transparency-test.ts, not the regression harness; its description is the folder's README.md so the harness and shard planner no longer see it as a fixture",
+  ],
+  [
+    "packages/producer/tests/transparency-regression-root-bg/meta.json",
+    "same as its sibling transparency-regression: not a harness fixture; its description is the folder's README.md",
+  ],
   [
     "packages/cli/src/capture/fixtures/capture-fixture-key.pem",
     "owner-directed removal of committed plaintext key material; capture integration tests generate ephemeral TLS fixtures in memory",
@@ -2203,6 +2214,8 @@ export const ALLOWED_DELETIONS = new Map([
     "packages/engine/src/utils/alphaPlaneProbe.test.ts",
     "tests for alphaPlaneProbe.ts, removed with it",
   ],
+  [".claude/settings.json", AGENT_COMMIT_HOOK_REASON],
+  [".codex/hooks.json", AGENT_COMMIT_HOOK_REASON],
 ]);
 
 export function parseBase(argv, fallback = "origin/main") {

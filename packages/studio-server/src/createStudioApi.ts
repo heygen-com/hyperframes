@@ -30,11 +30,15 @@ import { folderGoneOff } from "./helpers/projectDisk.js";
 import {
   PAGE_DESTS,
   PREVIEW_ALLOWED_HOSTS_ENV,
+  carriesFileNotPage,
   documentFromAnotherSite,
+  dropUnsent,
+  namesPage,
   fileLoadFromAnotherSite,
   requestFromAnotherSite,
   proxyWorkFromAnotherSite,
   requestHost,
+  unlabelledFileLoadFromAnotherSite,
   sameOriginPost,
 } from "./helpers/requestIdentity.js";
 import { refuseServiceWorkerScripts } from "./helpers/serviceWorkerScripts.js";
@@ -42,6 +46,7 @@ import { previewErrorPage, retryAfterSeconds } from "./helpers/previewErrorPage.
 import type { CaptureSandboxOption } from "./helpers/captureLoads.js";
 import {
   createFrameTokens,
+  asSameFrameTokenLoad,
   loadedThroughFrameToken,
   serveTokenPreviewPaths,
   relativeTokenPath,
@@ -72,7 +77,7 @@ const documentForAnotherSite = (c: Context) => documentFromAnotherSite(siteHeade
 const isThumbnailCapture = (c: Context) => c.req.query(PREVIEW_CAPTURE_PARAM) !== undefined;
 
 async function markPreviewForAnotherSite(c: Context) {
-  if (c.res.status !== 200 || !c.res.headers.get("content-type")?.startsWith("text/html")) return;
+  if (c.res.status !== 200 || !namesPage(c.res.headers.get("content-type"))) return;
   const headers = new Headers(c.res.headers);
   headers.delete("content-length");
   headers.delete("etag");
@@ -107,7 +112,8 @@ const loadsAsPage = (c: Context) => {
 const sandboxPreviewForAnotherSiteOrCapture =
   (sandboxing: PreviewSandboxing) => async (c: Context, next: Next) => {
     const asker = previewAsker(c, sandboxing);
-    if (asker.anotherSite && loadsAsPage(c)) c.req.raw = withoutValidators(c.req.raw);
+    if (asker.anotherSite && loadsAsPage(c))
+      c.req.raw = asSameFrameTokenLoad(c.req.raw, withoutValidators(c.req.raw));
     await next();
     c.header("Vary", "Sec-Fetch-Site, Referer", { append: true });
     if (asker.anotherSite || asker.capture)
@@ -129,16 +135,21 @@ const sendSandboxedPagesWhereTheirLoadsAreGranted =
     return c.redirect(relativeTokenPath(new URL(c.req.url), token), 302);
   };
 
+const FILE_FOR_ANOTHER_SITE = {
+  error: "forbidden: preview file requested by another site",
+  why: "another_site",
+};
+
 async function refusePlainFileLoadsForAnotherSite(c: Context, next: Next) {
-  const fromAnotherSite = fileLoadFromAnotherSite({
-    ...siteHeaders(c),
-    fetchDest: c.req.header("sec-fetch-dest"),
-  });
-  if (!fromAnotherSite || loadedThroughFrameToken(c.req.raw)) return next();
-  return c.json(
-    { error: "forbidden: preview file requested by another site", why: "another_site" },
-    403,
-  );
+  if (loadedThroughFrameToken(c.req.raw)) return next();
+  const site = siteHeaders(c);
+  if (fileLoadFromAnotherSite({ ...site, fetchDest: c.req.header("sec-fetch-dest") }))
+    return c.json(FILE_FOR_ANOTHER_SITE, 403);
+  await next();
+  if (!unlabelledFileLoadFromAnotherSite(site) || !carriesFileNotPage(c.res)) return;
+  dropUnsent(c.res);
+  c.res = undefined;
+  c.res = Response.json(FILE_FOR_ANOTHER_SITE, { status: 403 });
 }
 
 async function refuseProxyWorkForAnotherSite(c: Context, next: Next) {

@@ -20,11 +20,7 @@ import {
   crossfade,
 } from "@hyperframes/engine";
 import type { ProducerLogger } from "../../../logger.js";
-import {
-  type HdrCompositeContext,
-  type TransitionRange,
-  compositeHdrFrame,
-} from "../../hdrCompositor.js";
+import { type HdrCompositeContext, type TransitionRange } from "../../hdrCompositor.js";
 import {
   type HdrPerfCollector,
   addHdrTiming,
@@ -37,11 +33,11 @@ import {
   captureSceneIntoBuffer,
   cleanupEndedHdrVideos,
   cleanupHdrVideosEndedBefore,
+  drawNormalFrame,
   transitionAtFrame,
   ensureFrameWritten,
   type LayeredTransitionBuffers,
   blendLayeredTransition,
-  clearLayeredCanvas,
   clearLayeredScenes,
   createLayeredTransitionBuffers,
   alphaPlaneFor,
@@ -219,17 +215,12 @@ export async function runSequentialLayeredFrameLoop(input: SequentialLoopInput):
       );
     } else {
       if (hdrPerf) hdrPerf.normalFrames += 1;
-      timeHdrPhase(hdrPerf, "canvasClearMs", () => clearLayeredCanvas(normalCanvas, normalAlpha));
-      await timeHdrPhaseAsync(hdrPerf, "normalCompositeMs", () =>
-        compositeHdrFrame(
-          hdrCompositeCtx,
-          normalCanvas,
-          time,
-          stackingInfo,
-          undefined,
-          frame,
-          normalAlpha,
-        ),
+      await drawNormalFrame(
+        hdrCompositeCtx,
+        normalCanvas,
+        normalAlpha,
+        { index: i, frame, time },
+        async () => stackingInfo,
       );
       if (debugDumpEnabled && debugDumpDir && i % 30 === 0) {
         writeFileExclusiveSync(

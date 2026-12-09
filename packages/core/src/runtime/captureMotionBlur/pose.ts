@@ -198,14 +198,20 @@ export function autoTaps(
   return tapsFromReads(reads, Math.min(max, Math.max(min, Math.ceil(travel / spacing))));
 }
 
-/** About one tap per `spacing` px of travel (no visible steps), at least 2, at most all. */
-export function thinTaps(taps: Affine[], travel: number, spacing = 1.5): Affine[] {
-  const n = Math.min(taps.length, Math.max(2, Math.ceil(travel / spacing)));
+/** Taps that leave no visible steps along `travel` px: about one per `spacing` px, at least 2. */
+export const tapsForTravel = (travel: number, spacing = 1.5): number =>
+  Math.max(2, Math.ceil(travel / spacing));
+
+export function pickTaps<T>(taps: T[], n: number): T[] {
   if (n >= taps.length) return taps;
   return Array.from({ length: n }, (_, i) => {
     const k = Math.round(((i + 0.5) / n) * taps.length - 0.5);
-    return taps[k] as Affine;
+    return taps[k] as T;
   });
+}
+
+export function thinTaps(taps: Affine[], travel: number, spacing = 1.5): Affine[] {
+  return pickTaps(taps, tapsForTravel(travel, spacing));
 }
 
 /**

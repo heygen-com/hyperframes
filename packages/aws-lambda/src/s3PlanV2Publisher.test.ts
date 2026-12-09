@@ -50,6 +50,7 @@ class FakeS3 {
       return {
         ContentLength: object.bytes.length,
         Metadata: { sha256: object.sha256 },
+        ChecksumSHA256: createHash("sha256").update(object.bytes).digest("base64"),
       };
     }
     if (value.constructor.name === "PutObjectCommand") {

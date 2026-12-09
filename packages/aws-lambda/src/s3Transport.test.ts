@@ -7,7 +7,16 @@
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  truncateSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { once } from "node:events";
+import type { ReadStream } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CONTENT_STORE_REFRESH_AFTER_DAYS, contentStoreUri } from "./contentStore.js";
@@ -75,6 +84,29 @@ describe("formatS3Uri", () => {
   it("round-trips with parseS3Uri", () => {
     const uri = "s3://my-bucket/path/to/object.zip";
     expect(formatS3Uri(parseS3Uri(uri))).toBe(uri);
+  });
+});
+
+describe("uploadFileToS3", () => {
+  it("a refused upload whose file is removed at once leaves no stream to fail later", async () => {
+    const path = join(scratchRoot, "refused-chunk.mp4");
+    writeFileSync(path, "chunk bytes");
+    let body: ReadStream | undefined;
+    const client = {
+      // S3 can refuse a create-only put before reading the body; the caller then removes its scratch file.
+      send: async (command: { input: { Body: ReadStream } }) => {
+        body = command.input.Body;
+        unlinkSync(path);
+        throw s3Error("PreconditionFailed", 412);
+      },
+    } as unknown as S3Client;
+    await expect(
+      uploadFileToS3(client, path, "s3://b/chunks/0000-x.mp4", undefined, { createOnly: true }),
+    ).rejects.toMatchObject({ name: "PreconditionFailed" });
+    const errors: unknown[] = [];
+    body!.on("error", (error) => errors.push(error));
+    if (!body!.closed) await once(body!, "close");
+    expect(errors).toEqual([]);
   });
 });
 
@@ -422,6 +454,8 @@ describe("objects over the single-PUT limit", () => {
     s3.head = {
       ContentLength: bigSize,
       Metadata: { sha256: bigDigest },
+      ChecksumSHA256: "Y29tcG9zaXRl-2",
+      ChecksumType: "COMPOSITE",
       LastModified: new Date(Date.now() - CONTENT_STORE_REFRESH_AFTER_DAYS * 86_400_000),
     };
     await ensureContentStoreObject(s3.asClient(), "bucket", bigDigest, bigSize);
@@ -593,6 +627,7 @@ class ContentAddressedFakeS3 {
       return {
         ContentLength: object.bytes.length,
         Metadata: { sha256: object.sha256 },
+        ChecksumSHA256: createHash("sha256").update(object.bytes).digest("base64"),
         LastModified: object.lastModified,
       };
     }

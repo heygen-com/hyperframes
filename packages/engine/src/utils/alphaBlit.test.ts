@@ -1459,3 +1459,72 @@ describe("resampleRgb48leObjectFit", () => {
     expect(Buffer.compare(containOut, sdOut)).toBe(0);
   });
 });
+
+describe("HDR blits of a source with its own alpha", () => {
+  const rgb48 = (pixels: number[][]) => {
+    const buf = Buffer.alloc(pixels.length * 6);
+    pixels.forEach(([r, g, b], i) => {
+      buf.writeUInt16LE(r!, i * 6);
+      buf.writeUInt16LE(g!, i * 6 + 2);
+      buf.writeUInt16LE(b!, i * 6 + 4);
+    });
+    return buf;
+  };
+  const red = (buf: Buffer, i: number) => buf.readUInt16LE(i * 6);
+
+  it("region: leaves the canvas where the source is transparent and blends where it is partly", () => {
+    const canvas = rgb48([
+      [1000, 0, 0],
+      [1000, 0, 0],
+      [1000, 0, 0],
+    ]);
+    const source = rgb48([
+      [60000, 0, 0],
+      [60000, 0, 0],
+      [60000, 0, 0],
+    ]);
+    const coverage = new Uint16Array(3);
+    blitRgb48leRegion(
+      canvas,
+      source,
+      0,
+      0,
+      3,
+      1,
+      3,
+      1,
+      1,
+      undefined,
+      coverage,
+      Uint16Array.of(0, 65535, 32768),
+    );
+    expect([red(canvas, 0), red(canvas, 1)]).toEqual([1000, 60000]);
+    expect(red(canvas, 2)).toBeCloseTo(30500, -2);
+    expect([...coverage].map((a) => Math.round(a / 655.35))).toEqual([0, 100, 50]);
+  });
+
+  it("affine: a transparent neighbour's colour never fringes an opaque edge", () => {
+    const canvas = rgb48([
+      [1000, 0, 0],
+      [1000, 0, 0],
+    ]);
+    const source = rgb48([
+      [60000, 0, 0],
+      [0, 0, 0],
+    ]);
+    blitRgb48leAffine(
+      canvas,
+      source,
+      [1, 0, 0, 1, 0.5, 0],
+      2,
+      1,
+      2,
+      1,
+      1,
+      undefined,
+      undefined,
+      Uint16Array.of(65535, 0),
+    );
+    expect(red(canvas, 1)).toBeCloseTo(30500, -2);
+  });
+});

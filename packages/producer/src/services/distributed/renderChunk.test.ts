@@ -22,6 +22,7 @@ import { effectiveChunkFrames } from "./chunkWeights.js";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   copyFileSync,
   cpSync,
   createReadStream,
@@ -263,8 +264,10 @@ describe("renderChunk()", () => {
       expect(["beginframe", "screenshot", "drawelement"]).toContain(a.captureMode);
       expect(b.captureMode).toBe(a.captureMode);
       expect(a.captureStageMs + a.encodeStageMs).toBeLessThanOrEqual(a.durationMs);
+      expect(["beginframe", "screenshot", "drawelement"]).toContain(a.launchCaptureMode);
       const perf = JSON.parse(readFileSync(a.perfPath, "utf-8"));
       expect(perf.captureMode).toBe(a.captureMode);
+      expect(perf.launchCaptureMode).toBe(a.launchCaptureMode);
       for (const key of [
         "planHashMs",
         "sessionBootMs",
@@ -377,6 +380,46 @@ describe("renderChunk()", () => {
     },
     TIMEOUT_MS,
   );
+});
+
+describe("renderChunk() — its log lines", () => {
+  // fails without the fix: chunk lines went to the default logger and named no chunk.
+  it("go to the caller's logger, each naming its chunk", async () => {
+    if (!hasChrome) {
+      console.warn("[renderChunk.test] skipping log test — chrome-headless-shell not available");
+      return;
+    }
+    const projectDir = join(runRoot, "project-logs");
+    mkdirSync(projectDir, { recursive: true });
+    writeFileSync(join(projectDir, "index.html"), FIXTURE_HTML, "utf-8");
+    const planDir = join(runRoot, "plan-logs");
+    await planV2(
+      projectDir,
+      { fps: 30, width: 160, height: 120, format: "png-sequence", chunkSize: 3 },
+      planDir,
+    );
+    const chunkDir = join(runRoot, "chunk1-logs");
+    materializePlanV2Target(planDir, { role: "chunk", chunkIndex: 1 }, chunkDir);
+    const lines: [string, Record<string, unknown> | undefined][] = [];
+    const record = (message: string, meta?: Record<string, unknown>) =>
+      void lines.push([message, meta]);
+    const logger = { error: record, warn: record, info: record, debug: record };
+    try {
+      await renderChunk(chunkDir, 1, join(runRoot, "chunk1-logs-out"), { logger });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (!HOST_CHROME_FAILURE_PATTERNS.test(message)) throw err;
+      console.warn(
+        "[renderChunk.test] skipping log test — host Chrome stack can't render:",
+        message.slice(0, 240),
+      );
+      return;
+    }
+    expect(lines.map(([message]) => message)).toContain("[renderChunk] capture sizing");
+    expect(lines.filter(([, meta]) => meta?.chunkIndex !== 1).map(([message]) => message)).toEqual(
+      [],
+    );
+  }, 120_000);
 });
 
 describe("renderChunk() — variables threading", () => {
@@ -726,6 +769,47 @@ describe("renderChunk() — script failure", () => {
   }, 60_000);
 });
 
+describe("renderChunk() — a page whose main thread stops answering", () => {
+  it("fails the chunk in seconds, naming the blocked page, instead of waiting for the protocol timeout", async () => {
+    if (!hasChrome) {
+      console.warn(
+        "[renderChunk.test] skipping blocked-page test — chrome-headless-shell not available",
+      );
+      return;
+    }
+    const blockedDir = join(runRoot, "project-blocked-page");
+    mkdirSync(blockedDir, { recursive: true });
+    writeFileSync(
+      join(blockedDir, "index.html"),
+      FIXTURE_HTML.replace("</body>", "<script>for (;;) {}</script>\n</body>"),
+      "utf-8",
+    );
+    const blockedPlanDir = join(runRoot, "plan-blocked-page");
+    mkdirSync(blockedPlanDir, { recursive: true });
+    const before = process.env.PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS;
+    process.env.PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS = "5000";
+    try {
+      await plan(
+        blockedDir,
+        { fps: 30, width: 160, height: 120, format: "png-sequence" },
+        blockedPlanDir,
+      );
+      const started = Date.now();
+      const error = await renderChunk(blockedPlanDir, 0, join(runRoot, "chunk-blocked-page")).then(
+        () => null,
+        (err: unknown) => err,
+      );
+      expect((error as Error | null)?.message).toContain(
+        "The composition's script kept the page busy for 5000ms",
+      );
+      expect(Date.now() - started).toBeLessThan(60_000);
+    } finally {
+      if (before === undefined) delete process.env.PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS;
+      else process.env.PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS = before;
+    }
+  }, 120_000);
+});
+
 describe("renderChunk() — a video the chunk does not show", () => {
   it("renders the same without the video's file, with no media warning", async () => {
     if (!hasChrome) {
@@ -784,6 +868,7 @@ describe("renderChunk() — a video the chunk does not show", () => {
 
     const warnings: unknown[] = [];
     const skipped: (readonly string[] | undefined)[] = [];
+    const hinted: (readonly string[] | undefined)[] = [];
     const originalWarn = defaultLogger.warn;
     const originalCreate = distributedCaptureSessionDependencies.createCaptureSession;
     defaultLogger.warn = (message, meta) => {
@@ -792,6 +877,7 @@ describe("renderChunk() — a video the chunk does not show", () => {
     };
     distributedCaptureSessionDependencies.createCaptureSession = ((...args) => {
       skipped.push(args[2].skipReadinessVideoIds);
+      hinted.push(args[2].videoMetadataHints?.map((hint) => hint.id));
       return originalCreate(...args);
     }) as typeof originalCreate;
     let a, b;
@@ -812,8 +898,13 @@ describe("renderChunk() — a video the chunk does not show", () => {
     }
 
     expect(JSON.stringify(warnings)).not.toContain("media_load_failed");
-    // Only the unshown video is skipped; the shown one keeps today's readiness wait.
-    expect(new Set(skipped.map(String))).toEqual(new Set(["short"]));
+    // Both are drawn from extracted frames, so neither loads its media; the shown one is sized from the plan.
+    expect(new Set(skipped.map((ids) => [...(ids ?? [])].sort().join()))).toEqual(
+      new Set(["long,short"]),
+    );
+    expect(new Set(hinted.map((ids) => [...(ids ?? [])].sort().join()))).toEqual(
+      new Set(["long,short"]),
+    );
     expect(a.sha256).toBe(b.sha256);
 
     // The shown video read by URL instead of from the plan renders the same chunk.
@@ -1211,6 +1302,49 @@ describe("renderChunk() — frameRange", () => {
     },
     180_000,
   );
+
+  it("a chunk whose scratch files can't be removed after its audio mux still delivers", async () => {
+    if (!hasChrome) return;
+    const dir = join(runRoot, "held-scratch");
+    const project = join(dir, "project");
+    mkdirSync(project, { recursive: true });
+    run("ffmpeg", [
+      ...["-nostdin", "-v", "error", "-y", "-f", "lavfi"],
+      ...["-i", "aevalsrc=0.3*sin(2*PI*440*t):s=48000:d=0.3", "-c:a", "pcm_s16le"],
+      join(project, "tone.wav"),
+    ]);
+    writeFileSync(join(project, "index.html"), ANIMATED_HTML(0.3, true), "utf-8");
+    const planEnc = join(dir, "plan");
+    await plan(project, { fps: 30, width: 160, height: 120, format: "mp4" }, planEnc, {
+      chunksCarryAudio: true,
+    });
+    const chunkAudio = await import("./chunkAudio.js");
+    const realMux = chunkAudio.muxChunkWithAudio;
+    const held: string[] = [];
+    // After the mux the video-only scratch is a read-only folder: a removal fails, as a held file does on Windows.
+    mock.module("./chunkAudio.js", () => ({
+      ...chunkAudio,
+      muxChunkWithAudio: async (input: Parameters<typeof realMux>[0]) => {
+        await realMux(input);
+        rmSync(input.videoPath, { force: true });
+        mkdirSync(input.videoPath);
+        writeFileSync(join(input.videoPath, "held"), "");
+        chmodSync(input.videoPath, 0o500);
+        held.push(input.videoPath);
+      },
+    }));
+    try {
+      const result = await renderOrSkip("held scratch test", () =>
+        renderChunk(planEnc, 0, join(dir, "chunk-0.mp4")),
+      );
+      if (result === null) return;
+      expect(held).toHaveLength(1);
+      expect(statSync(result.outputPath).size).toBeGreaterThan(0);
+    } finally {
+      mock.module("./chunkAudio.js", () => ({ ...chunkAudio, muxChunkWithAudio: realMux }));
+      for (const path of held) chmodSync(path, 0o700);
+    }
+  }, 120_000);
 });
 
 describe("resolvePresetForLockedEncoder", () => {
