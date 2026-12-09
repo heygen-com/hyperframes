@@ -29,24 +29,58 @@ export function sessionFailure(
   return session?.pageUnresponsive ?? error;
 }
 
-// Below the capture stall window (60 s), whose parallel check would retry the render first.
+export function isPageScriptBusyError(err: unknown): boolean {
+  for (let at = err, depth = 0; at instanceof Error && depth < 8; at = at.cause, depth++) {
+    if (/^\[Render\] The composition's script kept the page busy/.test(at.message)) return true;
+  }
+  return false;
+}
+
+/** `sessionFailure` after a stall check's stop (it has `stallMs`): a page silent a whole ping interval is at fault. */
+export async function stalledSessionFailure(
+  session:
+    | {
+        pageUnresponsive?: PageScriptBusyError;
+        pageSilence?: () => Promise<number>;
+        captureStep?: string;
+      }
+    | null
+    | undefined,
+  error: unknown,
+  stop: unknown,
+): Promise<unknown> {
+  const stallMs = (stop as { stallMs?: unknown } | null | undefined)?.stallMs;
+  if (session?.pageUnresponsive || !session?.pageSilence || typeof stallMs !== "number") {
+    return sessionFailure(session, error);
+  }
+  const silentMs = await session.pageSilence();
+  return silentMs > 0
+    ? new PageScriptBusyError(Math.max(silentMs, stallMs), {
+        step: session.captureStep,
+        setting: "HF_DE_STALL_MS",
+      })
+    : error;
+}
+
+// Below the capture stall window (60 s), so the watchdog names a page that never answers first.
 export const DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS = 45_000;
 export const PING_EVERY_MS = 5_000;
 
 /**
  * Pings the page's main thread on its own CDP session. An answer or an error (no context during a navigation)
- * means the thread is free; no answer for `timeoutMs` calls `onUnresponsive` once. Returns the stop function.
+ * means the thread is free; no answer for `timeoutMs` calls `onUnresponsive` once. `silence` says how long the page
+ * has left a ping unanswered, asking it once when none is out; 0 means it answered within one ping interval.
  */
 export function watchPageResponsive(
   page: Pick<Page, "createCDPSession">,
   options: { timeoutMs: number; pingEveryMs?: number; onUnresponsive: () => void },
-): () => void {
+): { stop: () => void; silence: () => Promise<number> } {
   const { timeoutMs, onUnresponsive } = options;
-  if (!(timeoutMs > 0)) return () => {};
+  if (!(timeoutMs > 0)) return { stop: () => {}, silence: async () => 0 };
   const pingEveryMs = Math.min(options.pingEveryMs ?? PING_EVERY_MS, timeoutMs);
   let client: CDPSession | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
-  let pinging = false;
+  let pinging: Promise<void> | null = null;
   const clock = createStallClock();
   let stopped = false;
   const stop = () => {
@@ -62,12 +96,30 @@ export function watchPageResponsive(
       onUnresponsive();
       return;
     }
-    pinging = true;
+    ping(session);
+  };
+  const ping = (session: CDPSession) => {
     clock.reset();
-    void session
+    pinging = session
       .send("Runtime.evaluate", { expression: "0", returnByValue: true })
-      .catch(() => {})
-      .finally(() => (pinging = false));
+      .then(
+        () => {},
+        () => {},
+      )
+      .finally(() => (pinging = null));
+  };
+  const silence = async (): Promise<number> => {
+    // A short real wait reads an answer already on the socket first, so Node's own lag never counts as the page's.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    if (!client || stopped) return 0;
+    if (!pinging) ping(client);
+    const out = clock.idle(pingEveryMs);
+    if (out >= pingEveryMs) return out;
+    const answered = await Promise.race([
+      pinging!.then(() => true),
+      new Promise<false>((resolve) => setTimeout(() => resolve(false), pingEveryMs - out)),
+    ]);
+    return answered ? 0 : clock.idle(pingEveryMs);
   };
   // Nothing is timed until the session attaches: a page that can't be attached to is never called unresponsive.
   void Promise.resolve()
@@ -84,5 +136,5 @@ export function watchPageResponsive(
       },
       () => {},
     );
-  return stop;
+  return { stop, silence };
 }

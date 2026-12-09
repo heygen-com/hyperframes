@@ -36,7 +36,7 @@ const STALL_MS = "20000";
 const WATCHDOG_MS = "5000";
 
 describe("the page watchdog's default", () => {
-  it("fires before the capture stall window, whose parallel check retries the render", () => {
+  it("fires before the capture stall window ends", () => {
     const names = [
       "HF_DE_STALL_MS",
       "HF_DE_PARALLEL_STALL_MS",
@@ -65,11 +65,14 @@ describe.skipIf(NO_FFMPEG)("a render whose timeline callback never returns", () 
   afterAll(() => rmSync(root, { recursive: true, force: true }));
 
   const warnings: string[] = [];
-  async function renderWith(workers: number): Promise<{ error: unknown; ms: number }> {
+  async function renderWith(
+    workers: number,
+    limits = { stall: STALL_MS, watchdog: WATCHDOG_MS },
+  ): Promise<{ error: unknown; ms: number }> {
     warnings.length = 0;
     const saved = [process.env.HF_DE_STALL_MS, process.env.PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS];
-    process.env.HF_DE_STALL_MS = STALL_MS;
-    process.env.PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS = WATCHDOG_MS;
+    process.env.HF_DE_STALL_MS = limits.stall;
+    process.env.PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS = limits.watchdog;
     const started = Date.now();
     try {
       const job = createRenderJob({
@@ -107,4 +110,15 @@ describe.skipIf(NO_FFMPEG)("a render whose timeline callback never returns", () 
       expect(warnings.filter((message) => /re-rendering|retrying/.test(message))).toEqual([]);
     }, 120_000);
   }
+
+  // A stall window under the watchdog, as BeginFrame's first-frame deadline sets: the stall check names the page.
+  it("fails once as the page's script when the stall check trips before the watchdog", async () => {
+    const { error, ms } = await renderWith(2, { stall: "5000", watchdog: "30000" });
+    expect(isPageScriptBusyError(error)).toBe(true);
+    expect(classifyCaptureFailure(error).kind).toBe("authoring");
+    expect(warnings.filter((message) => /re-rendering|retrying|timed out/.test(message))).toEqual(
+      [],
+    );
+    expect(ms).toBeLessThan(30_000);
+  }, 120_000);
 });

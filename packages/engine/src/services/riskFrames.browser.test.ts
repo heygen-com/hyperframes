@@ -31,7 +31,7 @@ describe.skipIf(!hasBrowser)("the effect scan in Chrome", () => {
         };
       });
       let unresponsive = false;
-      const stop = watchPageResponsive(page, {
+      const { stop } = watchPageResponsive(page, {
         timeoutMs: 3_000,
         pingEveryMs: 500,
         onUnresponsive: () => void (unresponsive = true),

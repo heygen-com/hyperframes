@@ -199,7 +199,11 @@ export {
   type CaptureFailureKind,
   type CaptureWorkerDiagnostic,
 } from "./services/captureFailure.js";
-export { PageScriptBusyError, sessionFailure } from "./services/pageResponsiveness.js";
+export {
+  PageScriptBusyError,
+  isPageScriptBusyError,
+  sessionFailure,
+} from "./services/pageResponsiveness.js";
 export { createStallClock, type StallClock } from "./utils/stallClock.js";
 export {
   createChromeMemorySampler,

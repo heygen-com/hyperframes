@@ -76,6 +76,7 @@ import {
   PageScriptBusyError,
   sessionFailure,
   createStallClock,
+  isPageScriptBusyError,
 } from "@hyperframes/engine";
 import type { FileServerHandle } from "../../fileServer.js";
 import type { ProducerLogger } from "../../../logger.js";
@@ -130,6 +131,7 @@ function poolFailure(error: unknown, probeSession: CaptureSession | null) {
 
 class ParallelCaptureStallError extends Error {
   readonly variant: "drain" | "pool";
+  readonly stallMs: number;
 
   constructor(args: {
     variant: "drain" | "pool";
@@ -150,6 +152,7 @@ class ParallelCaptureStallError extends Error {
     );
     this.name = "ParallelCaptureStallError";
     this.variant = args.variant;
+    this.stallMs = args.stallTimeoutMs;
   }
 }
 
@@ -1026,7 +1029,7 @@ export async function runCaptureStreamingStage(
             phaseSummary: phaseSummary(),
           });
           parallelReorder.abort(stallErr);
-          stallController.abort();
+          stallController.abort(stallErr);
         };
         const pollMs = Math.min(budget(), DE_STALL_POLL_MS);
         const stallTimer = setInterval(() => {
@@ -1099,6 +1102,9 @@ export async function runCaptureStreamingStage(
           );
         } catch (err) {
           input.observedModes?.addPool(err);
+          // A stall check that found a worker's page not answering stops on the page's verdict, not a resume.
+          if (stalled && abortSignal?.aborted !== true && isPageScriptBusyError(err))
+            throw poolFailure(err, probeSession);
           // A wedged worker loses nothing already written: fresh workers continue from the first
           // unwritten frame. A stall before any new frame landed falls through.
           if (
@@ -1145,8 +1151,7 @@ export async function runCaptureStreamingStage(
           // orchestrator's verify-retry handler recognizes it — the worker pool
           // flattens worker errors into a plain message string.
           if (parallelDrainError) throw poolFailure(parallelDrainError, probeSession);
-          // A watchdog trip rejects the pool with a generic string; replace it with the typed stall
-          // error.
+          // A watchdog trip rejects the pool with a generic string; replace it with the typed stall error.
           if (stalled && abortSignal?.aborted !== true) {
             throw new ParallelCaptureStallError({
               variant: "pool",
