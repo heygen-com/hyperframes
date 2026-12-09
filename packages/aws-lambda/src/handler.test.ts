@@ -109,7 +109,8 @@ class FakeS3Client {
       return {
         ContentLength: bytes.length,
         Metadata: this.metadata.get(uri),
-        ChecksumSHA256: this.checksums.get(uri),
+        ChecksumSHA256:
+          this.checksums.get(uri) ?? createHash("sha256").update(bytes).digest("base64"),
       };
     }
     const createOnly = (command as { input: { IfNoneMatch?: string } }).input.IfNoneMatch === "*";
@@ -701,6 +702,7 @@ describe("handler dispatch", () => {
           encodeStageMs: 0,
           workers: 1,
           captureMode: "beginframe",
+          launchCaptureMode: "beginframe",
           perfPath: `${outputPath}.perf.json`,
         };
       },
@@ -711,6 +713,7 @@ describe("handler dispatch", () => {
         _chunks: readonly string[],
         audioPath: string | null,
         outputPath: string,
+        _options?: unknown,
       ): Promise<AssembleResult> => {
         expect(audioPath).not.toBeNull();
         expect(readFileSync(audioPath as string, "utf-8")).toBe("AAC");
@@ -785,6 +788,7 @@ describe("handler dispatch", () => {
     );
     if (chunk.Action !== "renderChunk") throw new Error("expected chunk result");
     expect(chunk.CaptureMode).toBe("beginframe");
+    expect(chunk.LaunchCaptureMode).toBe("beginframe");
     const audioDigest = createHash("sha256").update("AAC").digest("hex");
     const audioUri = `${planned.PlanV2ArtifactS3Prefix}/${audioDigest.slice(0, 2)}/${audioDigest}`;
     expect(s3.ops.slice(beforeChunk).some((operation) => operation.uri === audioUri)).toBe(false);
@@ -805,6 +809,7 @@ describe("handler dispatch", () => {
     expect(
       s3.ops.some((operation) => operation.kind === "download" && operation.uri === audioUri),
     ).toBe(true);
+    expect(assembleMock.mock.calls[0]![4]).toMatchObject({ chunkLaunchModes: ["beginframe"] });
   });
 
   it("hands a chunk its deferred video as a pre-signed URL and downloads the rest", async () => {
@@ -1008,6 +1013,7 @@ describe("handler dispatch", () => {
         ChunkIndex?: number;
         Attempt?: string;
         CaptureMode?: "beginframe" | "screenshot" | "drawelement";
+        LaunchCaptureMode?: "beginframe" | "screenshot" | "drawelement" | null;
         ChunkRecordVersion?: number;
       }[],
       chunkOutputS3Prefix?: string,
@@ -1077,6 +1083,51 @@ describe("handler dispatch", () => {
     ];
     await expect(assemble(chunks, null, results)).rejects.toMatchObject({
       name: "MixedCaptureModesError",
+    });
+    expect(assembleMock).not.toHaveBeenCalled();
+    expect(s3.ops.length).toBe(opsBefore);
+  });
+
+  it("refuses, without reading a chunk, drawelement chunks whose browsers launched in different modes", async () => {
+    const { s3, assembleMock, assemble } = await planStitched(2);
+    const opsBefore = s3.ops.length;
+    const chunks = [
+      "s3://bucket/renders/f/chunks/0000.mp4",
+      "s3://bucket/renders/f/chunks/0001.mp4",
+    ];
+    const results = [
+      {
+        ChunkS3Uri: chunks[0],
+        CaptureMode: "drawelement" as const,
+        LaunchCaptureMode: "beginframe" as const,
+      },
+      {
+        ChunkS3Uri: chunks[1],
+        CaptureMode: "drawelement" as const,
+        LaunchCaptureMode: "screenshot" as const,
+      },
+    ];
+    await expect(assemble(chunks, null, results)).rejects.toMatchObject({
+      name: "MixedCaptureModesError",
+    });
+    expect(assembleMock).not.toHaveBeenCalled();
+    expect(s3.ops.length).toBe(opsBefore);
+  });
+
+  it("refuses, without reading a chunk, a current chunk record with an unknown launch mode", async () => {
+    const { s3, assembleMock, assemble } = await planStitched(2);
+    const opsBefore = s3.ops.length;
+    const chunks = [
+      "s3://bucket/renders/f/chunks/0000.mp4",
+      "s3://bucket/renders/f/chunks/0001.mp4",
+    ];
+    const records = chunks.map((ChunkS3Uri) => ({
+      ChunkS3Uri,
+      CaptureMode: "drawelement" as const,
+      LaunchCaptureMode: "gpu" as unknown as "beginframe",
+    }));
+    await expect(assemble(chunks, null, records)).rejects.toMatchObject({
+      name: "CHUNK_RESULTS_MISMATCH",
     });
     expect(assembleMock).not.toHaveBeenCalled();
     expect(s3.ops.length).toBe(opsBefore);

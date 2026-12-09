@@ -231,6 +231,7 @@ describe("dispatch", () => {
         framesEncoded: 30,
         sha256: "b".repeat(64),
         captureMode: "beginframe",
+        launchCaptureMode: "beginframe",
         durationMs: 0,
         planHashMs: 0,
         sessionBootMs: 0,
@@ -241,14 +242,16 @@ describe("dispatch", () => {
       };
     };
     let assembledModes: unknown;
+    let assembledLaunchModes: unknown;
     const assemble = async (
       _planDir: string,
       _chunks: string[],
       audioPath: string | null,
       finalOutput: string,
-      options?: { chunkCaptureModes?: unknown },
+      options?: { chunkCaptureModes?: unknown; chunkLaunchModes?: unknown },
     ): Promise<AssembleResult> => {
       assembledModes = options?.chunkCaptureModes;
+      assembledLaunchModes = options?.chunkLaunchModes;
       expect(audioPath).not.toBeNull();
       expect(readFileSync(audioPath as string, "utf8")).toBe("AAC");
       writeFileSync(finalOutput, "v2-output");
@@ -320,6 +323,7 @@ describe("dispatch", () => {
             ChunkIndex: chunk.ChunkIndex,
             Attempt: chunk.Attempt,
             CaptureMode: chunk.CaptureMode,
+            LaunchCaptureMode: chunk.LaunchCaptureMode,
             ChunkRecordVersion: chunk.ChunkRecordVersion,
           },
         ],
@@ -334,6 +338,8 @@ describe("dispatch", () => {
     expect(downloads).toContain(audioUri);
     expect(downloads).toContain(chunk.ChunkGcsUri);
     expect(assembledModes).toEqual([chunk.CaptureMode]);
+    expect(chunk.LaunchCaptureMode).toBe("beginframe");
+    expect(assembledLaunchModes).toEqual(["beginframe"]);
   });
 
   it.each([
@@ -831,7 +837,10 @@ describe("createApp HTTP mapping", () => {
     expect(await res.json()).toMatchObject({ error: "PLAN_PROTOCOL_UNSUPPORTED" });
   });
 
-  it("refuses, without retry, to assemble chunks captured in different modes", async () => {
+  it.each([
+    ["captured in different modes", ["beginframe", "screenshot"], [undefined, undefined]],
+    ["launched in different modes", ["drawelement", "drawelement"], ["beginframe", "screenshot"]],
+  ] as const)("refuses, without retry, to assemble chunks %s", async (_label, modes, launches) => {
     const gcs = new FakeGcs();
     const res = await createApp(depsWith(gcs)).request("/", {
       method: "POST",
@@ -842,10 +851,11 @@ describe("createApp HTTP mapping", () => {
         PlanV2ManifestGcsUri: "gs://b/renders/r1/v2/manifest.json",
         PlanV2ArtifactGcsPrefix: "gs://b/renders/r1/v2/artifacts/sha256",
         PlanHash: PLAN_HASH,
-        ChunkResults: (["beginframe", "screenshot"] as const).map((CaptureMode, ChunkIndex) => ({
+        ChunkResults: modes.map((CaptureMode, ChunkIndex) => ({
           ChunkIndex,
           Attempt: "AbCdEf",
           CaptureMode,
+          LaunchCaptureMode: launches[ChunkIndex],
           ChunkRecordVersion: CHUNK_RECORD_VERSION,
         })),
         ChunkOutputGcsPrefix: "gs://b/renders/r1",

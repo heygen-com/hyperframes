@@ -8,6 +8,7 @@
  * `deploySite`'s `finally` block has rmSync'd it.
  */
 
+import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import type { S3Client } from "@aws-sdk/client-s3";
@@ -83,7 +84,12 @@ export class FakeS3 {
 
   private head(id: string): unknown {
     if (this.existing.has(id)) {
-      return { ContentLength: this.bodies.get(id)?.length, Metadata: this.metadata.get(id) };
+      const body = this.bodies.get(id);
+      return {
+        ContentLength: body?.length,
+        Metadata: this.metadata.get(id),
+        ChecksumSHA256: body && createHash("sha256").update(body).digest("base64"),
+      };
     }
     throw notFound("NotFound");
   }

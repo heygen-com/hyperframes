@@ -409,6 +409,7 @@ async function handleRenderChunk(
       Sha256: result.sha256,
       FramesEncoded: result.framesEncoded,
       CaptureMode: captureMode,
+      LaunchCaptureMode: result.launchCaptureMode ?? null,
       DurationMs: Date.now() - started,
       ChunkRecordVersion: CHUNK_RECORD_VERSION,
     };
@@ -434,7 +435,10 @@ async function handleAssemble(
   event: ResolvedAssembleEvent,
   deps?: HandlerDeps,
 ): Promise<AssembleResultBody> {
-  assertChunksShareCaptureMode(event.ChunkCaptureModes, event.ChunkGcsUris.length);
+  const chunkLaunchModes = event.ChunkResults.map((chunk) => chunk.LaunchCaptureMode);
+  assertChunksShareCaptureMode(event.ChunkCaptureModes, event.ChunkGcsUris.length, {
+    launchModes: chunkLaunchModes,
+  });
   const started = Date.now();
   const storage = deps?.storage ?? getStorage();
   const primitive = deps?.primitives?.assemble ?? assemble;
@@ -456,6 +460,7 @@ async function handleAssemble(
     const result = await primitive(planDir, chunkPaths, audioPath, finalOutput, {
       cfr: event.Cfr === true,
       chunkCaptureModes: event.ChunkCaptureModes,
+      chunkLaunchModes,
     });
     if (event.Format === "png-sequence") {
       const tarball = `${finalOutput}.tar.gz`;

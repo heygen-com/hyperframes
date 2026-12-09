@@ -121,7 +121,6 @@ packages/studio/data/
 # packaging notes.
 
 .claude/*
-!.claude/settings.json
 !.claude/skills
 .claude/skills/*
 !.claude/skills/README.md

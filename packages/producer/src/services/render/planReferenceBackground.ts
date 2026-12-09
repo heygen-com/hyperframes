@@ -16,17 +16,21 @@ import {
   VIRTUAL_TIME_SHIM,
 } from "../fileServer.js";
 import type { ProducerLogger } from "../../logger.js";
+import type { CompositionMetadata } from "./shared.js";
+import { probeVideoHold } from "./stages/probeStage.js";
 
 interface PlanReferenceInput {
   projectDir: string;
   workDir: string;
   cfg: EngineConfig;
   options: CaptureOptions;
+  compositionVideos: CompositionMetadata["videos"];
+  html: string;
   log: ProducerLogger;
   alsoRead?: (page: CaptureSession["page"]) => Promise<void>;
 }
 
-/** Optional evidence must not add capture capabilities to a browser-free planner. */
+/** Optional evidence: no capture capabilities for a browser-free planner; local video sizes are probed to hold them. */
 export async function readPlanReferenceBackground(
   input: PlanReferenceInput,
 ): Promise<ReferenceBackgroundResult> {
@@ -46,6 +50,12 @@ export async function readPlanReferenceBackground(
       join(input.workDir, "reference"),
       {
         ...input.options,
+        ...(await probeVideoHold(
+          input.compositionVideos,
+          input.html,
+          input.projectDir,
+          join(input.workDir, "compiled"),
+        )),
         requiresWebGpu: false,
       },
       null,
