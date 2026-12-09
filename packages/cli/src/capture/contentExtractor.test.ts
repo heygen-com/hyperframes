@@ -135,6 +135,31 @@ describe("captionImagesWithGemini — OpenRouter provider", () => {
     expect(image?.image_url?.url).toMatch(/^data:image\/png;base64,/);
   });
 
+  it("defaults OpenRouter captioning to google/gemini-3.5-flash-lite", async () => {
+    const dir = makeProjectWithImages();
+    dirs.push(dir);
+    vi.stubEnv("OPENROUTER_API_KEY", "or-test-key");
+    vi.stubEnv("HYPERFRAMES_OPENROUTER_MODEL", undefined);
+
+    let capturedInit: RequestInit | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        capturedInit = init;
+        return new Response(JSON.stringify({ choices: [{ message: { content: "A caption." } }] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }),
+    );
+
+    const captions = await captionImagesWithGemini(dir, () => {}, []);
+
+    expect(captions).toEqual({ "hero.png": "A caption." });
+    const body = JSON.parse(typeof capturedInit?.body === "string" ? capturedInit.body : "{}");
+    expect(body.model).toBe("google/gemini-3.5-flash-lite");
+  });
+
   it("degrades gracefully (no throw, no captions) when OpenRouter returns a non-OK status", async () => {
     const dir = makeProjectWithImages();
     dirs.push(dir);
@@ -630,6 +655,7 @@ describe("captionImagesWithGemini — Vertex AI provider", () => {
     vi.stubEnv("OPENROUTER_API_KEY", "");
     vi.stubEnv("HYPERFRAMES_VERTEX_PROJECT_ID", "prefab-kit-000000");
     vi.stubEnv("HYPERFRAMES_VERTEX_SERVICE_ACCOUNT", SERVICE_ACCOUNT);
+    vi.stubEnv("HYPERFRAMES_VERTEX_LOCATION", undefined);
   }
 
   it("prefers a service account over a bare API key, and authenticates against the project", async () => {
@@ -657,7 +683,8 @@ describe("captionImagesWithGemini — Vertex AI provider", () => {
     expect(clientOptions[0]).toMatchObject({
       vertexai: true,
       project: "prefab-kit-000000",
-      location: "us-central1",
+      // Vertex publishes gemini-3.5-flash-lite on global, us, and eu only, not us-central1.
+      location: "global",
       googleAuthOptions: { credentials: JSON.parse(SERVICE_ACCOUNT) },
     });
     expect(clientOptions[0]).not.toHaveProperty("apiKey");
@@ -830,7 +857,6 @@ describe("captionImagesWithGemini — Vertex AI provider", () => {
 
     expect(generateContentMock).toHaveBeenCalledTimes(1);
     expect(thinkingConfig).toEqual({ thinkingBudget: 0 });
-    // Vertex publishes a different model set than the Gemini API, so the default differs.
     expect(model).toBe("gemini-3.5-flash-lite");
   });
 
@@ -919,6 +945,7 @@ describe("captionImagesWithGemini — Vertex AI provider", () => {
     vi.stubEnv("HYPERFRAMES_VERTEX_PROJECT_ID", "prefab-kit-000000");
     vi.stubEnv("HYPERFRAMES_VERTEX_SERVICE_ACCOUNT", "");
     vi.stubEnv("HYPERFRAMES_VERTEX_ACCESS_TOKEN", "ya29.synthetic-token");
+    vi.stubEnv("HYPERFRAMES_VERTEX_LOCATION", undefined);
     generateContentMock.mockResolvedValue({ text: "A dark blue product screenshot." });
 
     const captions = await captionImagesWithGemini(dir, () => {}, []);
@@ -928,7 +955,8 @@ describe("captionImagesWithGemini — Vertex AI provider", () => {
     expect(clientOptions[0]).toMatchObject({
       vertexai: true,
       project: "prefab-kit-000000",
-      location: "us-central1",
+      // Vertex publishes gemini-3.5-flash-lite on global, us, and eu only, not us-central1.
+      location: "global",
     });
     const auth = (clientOptions[0] as { googleAuthOptions: Record<string, unknown> })
       .googleAuthOptions;
