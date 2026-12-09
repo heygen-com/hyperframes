@@ -1,3 +1,4 @@
+import { authoredTrack } from "@hyperframes/parsers/timeline-lanes";
 import { sourceLengthOf } from "./sourceLength";
 import type {
   RuntimeTimelineClip,
@@ -154,16 +155,12 @@ function maxDefinedNumber(...values: Array<number | null>): number | null {
   return Math.max(...finite);
 }
 
-/**
- * Parse an authored track attribute, honoring 0 (a valid top-lane index).
- * `parseInt(...) || fallback` silently replaced authored track 0 with the
- * synthetic fallback, so track-0 clips drifted to the bottom of the timeline.
- */
+/** An element's authored track, else `fallback` (parsers' authoredTrack, which laneClipsOf shares). */
 export function parseAuthoredTrack(el: Element, fallback: number): number {
-  const raw = el.getAttribute("data-track-index") ?? el.getAttribute("data-track");
-  if (raw == null) return fallback;
-  const parsed = Number.parseInt(raw, 10);
-  return Number.isFinite(parsed) ? parsed : fallback;
+  return authoredTrack(
+    el.getAttribute("data-track-index") ?? el.getAttribute("data-track"),
+    fallback,
+  );
 }
 
 function toAbsoluteAssetUrl(rawValue: string | null | undefined): string | null {
