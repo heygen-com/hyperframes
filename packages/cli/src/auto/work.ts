@@ -1,7 +1,7 @@
 // A run's work folder: what each step reads of the steps before it. Every step is a command of its own (the server runs
 // them one at a time, with the model calls in between), so what they share is written here, never held in memory.
 import { execFile } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { mkdir, readFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -21,6 +21,7 @@ import {
   writeOver,
 } from "./output.js";
 import { Refused } from "./refused.js";
+import { fileBelow } from "./fileBelow.js";
 import { type Json, type JsonObject, listOf, objectOf, readJson, round } from "./json.js";
 import { type Effect, type LibraryVersion, libraryVersion, pool } from "./library.js";
 import { isMotion, type Motion, readHeads, readMotion } from "./motion.js";
@@ -110,6 +111,10 @@ export class Work {
   }
 
   file(name: string): string {
+    if (!fileBelow(this.dir, name))
+      throw new Refused(
+        `${JSON.stringify(name)} is not a file inside the work folder ${this.dir}.`,
+      );
     return join(this.dir, name);
   }
 
@@ -323,6 +328,10 @@ function keptLibrary(project: string, named: Json | undefined): string {
     );
   const library = resolve(project, named);
   refuseLinksBelow(project, library);
+  if (!statSync(library, { throwIfNoEntry: false })?.isDirectory())
+    throw new Error(
+      "the library in the work folder's state.json is not a folder; give the library with --library",
+    );
   return library;
 }
 
