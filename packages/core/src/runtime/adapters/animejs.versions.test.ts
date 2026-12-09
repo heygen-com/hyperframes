@@ -270,10 +270,22 @@ describe("where the two majors differ", () => {
     });
   });
 
-  it("5.0 irregular() with a seed draws the same steps on every call", () => {
-    const first = anime5.irregular(12, 1.5, 7);
-    const second = anime5.irregular(12, 1.5, 7);
-    for (const t of [0.25, 0.5, 0.75]) expect(second(t)).toBe(first(t));
+  it("5.0 irregular() with a seed renders the same frames twice, and another seed renders others", () => {
+    const render = (seed: number) => {
+      const box = { x: 0 };
+      const seek = register(
+        anime5.animate(box, {
+          x: 100,
+          duration: 1000,
+          ease: anime5.irregular(12, 1.5, seed),
+          autoplay: false,
+        }),
+      );
+      return sweep(seek, frames(31), () => round(box.x));
+    };
+    const first = render(7);
+    expect(render(7)).toEqual(first);
+    expect(render(8)).not.toEqual(first);
   });
 });
 

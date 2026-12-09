@@ -577,7 +577,6 @@ function animeAddTargets(script: string): string[] {
   return values;
 }
 
-// v3: anime({ targets }) and anime.timeline(); v4 and v5: anime.animate(targets, params) and anime.createTimeline().
 function surfaceAnime(script: string): SurfacedAnimeAnimation[] {
   if (!/\banime\s*(?:\.(?:timeline|createTimeline|animate))?\s*\(/.test(script)) return [];
   const registered = /__hfAnime[\s\S]*?\.push\s*\(/.test(script) || /__hfAnime\s*=/.test(script);

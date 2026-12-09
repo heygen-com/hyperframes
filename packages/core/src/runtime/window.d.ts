@@ -143,8 +143,6 @@ declare global {
     anime?: {
       animate?: (targets: unknown, params?: unknown) => unknown;
       createTimeline?: (params?: unknown) => unknown;
-      /** Package version; exported from v5 on. */
-      version?: string;
       /** Legacy v3 registry retained for backward-compatible discovery. */
       running?: unknown[];
     };
