@@ -114,6 +114,12 @@ even when the arrays have different lengths. For example,
 and `opacity: 1` at 100%. Unrolling a helper into editable tweens keeps those
 positions.
 
+Unrolling (`unrollComputedTimeline`, behind Studio's "Unroll to edit") leaves a
+helper call or loop as authored when one of its tweens keeps a value as source
+that reads the helper's or loop's own variable, such as `repeat` after
+`const repeat = n - 1`. A literal tween at the top level cannot see that
+variable, so rewriting the call would save a script that throws.
+
 High-level serialize / validate / keyframe-conversion helpers are on the main entry:
 
 ```typescript

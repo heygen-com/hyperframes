@@ -88,9 +88,57 @@ function isComputed(anim: GsapAnimation): boolean {
   return anim.provenance?.kind === "helper" || anim.provenance?.kind === "loop";
 }
 
-/** Top-level statements of the parsed program. */
-function topLevelStatements(script: string): Node[] {
-  return acorn.parse(script, { ecmaVersion: "latest", sourceType: "script" }).body ?? [];
+function parseProgram(script: string): Node {
+  return acorn.parse(script, { ecmaVersion: "latest", sourceType: "script" });
+}
+
+function patternNames(pattern: Node): string[] {
+  switch (pattern?.type) {
+    case "Identifier":
+      return [pattern.name];
+    case "ObjectPattern":
+      return pattern.properties.flatMap((p: Node) =>
+        patternNames(p.type === "RestElement" ? p.argument : p.value),
+      );
+    case "ArrayPattern":
+      return pattern.elements.flatMap(patternNames);
+    case "AssignmentPattern":
+      return patternNames(pattern.left);
+    case "RestElement":
+      return patternNames(pattern.argument);
+    default:
+      return [];
+  }
+}
+
+/** Names bound inside a function, loop or block: a literal tween written at the top level cannot see them. */
+function nestedBindings(program: Node): Set<string> {
+  const topLevel = new Set<Node>(program.body);
+  const names = new Set<string>();
+  const add = (pattern: Node) => patternNames(pattern).forEach((n) => names.add(n));
+  acornWalk.full(program, (n: Node) => {
+    if (isFunctionNode(n)) n.params.forEach(add);
+    if (n.type === "FunctionDeclaration" && !topLevel.has(n)) add(n.id);
+    if (n.type === "VariableDeclaration" && !topLevel.has(n)) {
+      n.declarations.forEach((d: Node) => add(d.id));
+    }
+    if (n.type === "CatchClause") add(n.param);
+  });
+  return names;
+}
+
+/** Source text the parser kept as written (`__raw:`) because it could not resolve the value. */
+function rawSources(value: unknown): string[] {
+  if (typeof value === "string") return value.startsWith("__raw:") ? [value.slice(6)] : [];
+  if (value && typeof value === "object") return Object.values(value).flatMap(rawSources);
+  return [];
+}
+
+/** A value kept as source that names a helper's or loop's own variable, which is gone once the call is a literal. */
+function readsNestedBinding(anim: GsapAnimation, nested: Set<string>): boolean {
+  return rawSources([anim.properties, anim.fromProperties, anim.extras, anim.keyframes]).some(
+    (src) => [...nested].some((name) => mentionsIdentifier(src, name)),
+  );
 }
 
 /** The top-level statement whose source span contains [start, end], or null. */
@@ -200,6 +248,7 @@ function bodyOf(stmt: Node, helpers: Map<string, Node[]>): Node[] | null {
 interface UnrollScope {
   timelineVar: string;
   helpers: Map<string, Node[]>;
+  nestedNames: Set<string>;
 }
 
 /** True when running `stmts` only adds tweens to the timeline, so replacing them with literals drops nothing. */
@@ -231,7 +280,10 @@ function declaredFunctions(stmt: Node): Array<[string, Node[]]> {
 const collectHelperBodies = (statements: Node[]): Map<string, Node[]> =>
   new Map(statements.flatMap(declaredFunctions));
 
-/** Left as authored when literal tweens can't encode the timing or keyframes, or it does more than add tweens. */
+/**
+ * Left as authored when literal tweens can't encode the timing, keyframes or a value that reads a helper's own
+ * variable, or it does more than add tweens.
+ */
 function dropStatementsUnsafeToUnroll(
   byStatement: Map<Node, GsapAnimation[]>,
   ctx: UnrollScope,
@@ -242,7 +294,8 @@ function dropStatementsUnsafeToUnroll(
         a.durationUnresolved ||
         a.resolvedStart === undefined ||
         a.hasUnresolvedSelector ||
-        a.hasUnresolvedKeyframes,
+        a.hasUnresolvedKeyframes ||
+        readsNestedBinding(a, ctx.nestedNames),
     );
     const bodyStmts = unknownTiming ? null : bodyOf(stmt, ctx.helpers);
     if (bodyStmts === null || !onlyAddsTweens(bodyStmts, ctx)) byStatement.delete(stmt);
@@ -275,13 +328,15 @@ export function unrollComputedTimeline(script: string): string {
   const computed = parsed.animations.filter((a) => isComputed(a) && a.provenance?.sourceRange);
   if (computed.length === 0) return script;
 
-  const statements = topLevelStatements(script);
+  const program = parseProgram(script);
+  const statements: Node[] = program.body;
   const grouped = groupByTopLevelStatement(computed, statements);
   if (!grouped) return script;
   const { byStatement, helperNames } = grouped;
   dropStatementsUnsafeToUnroll(byStatement, {
     timelineVar: parsed.timelineVar,
     helpers: collectHelperBodies(statements),
+    nestedNames: nestedBindings(program),
   });
   if (byStatement.size === 0) return script;
 

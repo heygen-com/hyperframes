@@ -235,6 +235,48 @@ for (let i = 0; i < 2; i++) { tl.to("#x", { duration: 1, keyframes: [{ x: 0 }, {
     expect(unrollComputedTimeline(script)).toBe(script);
   });
 
+  it.each([
+    [
+      "a helper's local repeat",
+      `function pulse(sel, at, n) {
+  const repeat = n - 1;
+  tl.to(sel, { scale: 1.2, duration: 0.5, repeat, yoyo: true }, at);
+}
+pulse("#a", 0, 3);`,
+    ],
+    [
+      "a forEach callback's local repeat",
+      `["#a", "#b"].forEach((sel, i) => {
+  const repeat = i + 1;
+  tl.to(sel, { scale: 1.2, duration: 0.5, repeat, yoyo: true }, i);
+});`,
+    ],
+    [
+      "a helper's local property value",
+      `function slide(sel, at, n) {
+  const dx = n * 2;
+  tl.to(sel, { x: dx, duration: 0.5 }, at);
+}
+slide("#a", 0, 3);`,
+    ],
+  ])("leaves the call as authored when a tween keeps %s as source", (_label, body) => {
+    const script = `const tl = gsap.timeline({ paused: true });\n${body}`;
+    expect(unrollComputedTimeline(script)).toBe(script);
+  });
+
+  it("still unrolls a tween whose value reads a top-level variable", () => {
+    const script = `const tl = gsap.timeline({ paused: true });
+const base = 2;
+function pulse(sel, at) {
+  tl.to(sel, { scale: 1.2, duration: 0.5, repeat: base - 1 }, at);
+}
+pulse("#a", 0);`;
+    const unrolled = unrollComputedTimeline(script);
+    expect(unrolled).not.toContain("function pulse");
+    expect(unrolled).toContain("const base = 2;");
+    expect(unrolled).toContain('tl.to("#a", { scale: 1.2, duration: 0.5, repeat: 1 }, 0);');
+  });
+
   it("leaves a loop as authored when its body sets state outside the timeline", () => {
     const script = `const tl = gsap.timeline();
 for (let i = 0; i < 2; i++) { gsap.set("#x", { opacity: 0 }); tl.to("#x", { opacity: 1, duration: 1 }, i); }`;
