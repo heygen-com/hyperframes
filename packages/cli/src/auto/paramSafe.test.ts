@@ -1,4 +1,4 @@
-import { parseFragment } from "parse5";
+import { type DefaultTreeAdapterMap, parseFragment } from "parse5";
 import { describe, expect, it } from "vitest";
 import { compose } from "./compose.js";
 import { reachAdded } from "./editReach.js";
@@ -43,12 +43,13 @@ const writtenParams = (page: string): JsonObject =>
 
 const tagsIn = (html: string): string[] => {
   const out: string[] = [];
-  const walk = (nodes: ReturnType<typeof parseFragment>["childNodes"]): void => {
-    for (const node of nodes)
-      if ("tagName" in node) {
-        out.push(node.tagName, ...node.attrs.map((a) => `@${a.name}`));
-        walk(node.childNodes);
-      }
+  const walk = (nodes: DefaultTreeAdapterMap["childNode"][]): void => {
+    for (const node of nodes) {
+      if (!("tagName" in node)) continue;
+      const el = node as DefaultTreeAdapterMap["element"];
+      out.push(el.tagName, ...el.attrs.map((a) => `@${a.name}`));
+      walk(el.childNodes);
+    }
   };
   walk(parseFragment(html).childNodes);
   return out;

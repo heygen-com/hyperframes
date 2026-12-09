@@ -4,6 +4,7 @@ import { parse } from "acorn";
 import {
   ADDRESS_ATTRS,
   bump,
+  emptyReach,
   LIST_ATTRS,
   LOADERS,
   offsiteInto,
@@ -302,6 +303,15 @@ function textInto(text: string, into: Reach): void {
     bump(into.forms, `the name "${text}" written as text`);
 }
 
+// What text joined in code reaches is counted apart: the page writes none of its addresses.
+function builtText(text: string, into: Reach): void {
+  const found = emptyReach();
+  textInto(text, found);
+  for (const one of found.offsite) into.built.add(one);
+  for (const [form] of found.forms) bump(into.forms, form);
+  into.builtMarkup.push(...found.markup);
+}
+
 const styleBuilt = (name: string | null, value: unknown, into: Reach) => {
   if (STYLE_ADDRESS.test(name ?? "") && !isPlain(value)) bump(into.forms, STYLE_BUILT);
 };
@@ -333,7 +343,7 @@ const onTemplate: Handler = (node, into) => {
 const onFolded: Handler = (node, into, scopes) => {
   const text =
     node.type === "TemplateLiteral" || node.operator === "+" ? foldText(node, scopes) : null;
-  if (text !== null) textInto(text, into);
+  if (text !== null) builtText(text, into);
   return [];
 };
 

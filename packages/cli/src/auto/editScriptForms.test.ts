@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { applied } from "./editFit.js";
-import { reachAdded } from "./editReach.js";
+import { pageAddresses, reachAdded } from "./editReach.js";
 import { Refused } from "./refused.js";
 
 const PAGE = `<!doctype html>
@@ -99,6 +99,15 @@ describe("an edit to a script reaches nothing the script could not reach before"
   ])("refuses %s", (_, old, now) => {
     expect(PAGE.split(old)).toHaveLength(2);
     expect(edit(old, now)).toThrow(Refused);
+  });
+
+  it("refuses an address joined in code, and does not count it among the page's own", () => {
+    const page = PAGE.replace(
+      AT,
+      () => `  tl.to(".sub", { x: "https:/" + "/elsewhere.example/x.png" });\n${AT}`,
+    );
+    expect([...pageAddresses(page)]).toEqual([]);
+    expect(reachAdded(PAGE, page)).toMatch(/off the page's own origin/);
   });
 
   it.each([

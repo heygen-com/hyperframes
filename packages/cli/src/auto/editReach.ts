@@ -182,7 +182,19 @@ function reachOf(page: string): Reach {
   for (const one of scripts) scriptReach(one.tree, one.code, names, out);
   for (const markup of out.markup.splice(0))
     for (const el of elementsOf(markup)) markupReach(el, out);
+  const built = emptyReach();
+  for (const markup of out.builtMarkup.splice(0))
+    for (const el of elementsOf(markup)) markupReach(el, built);
+  builtInto(built, out);
   return out;
+}
+
+function builtInto(from: Reach, into: Reach): void {
+  for (const [tag, count] of from.loaders)
+    into.loaders.set(tag, (into.loaders.get(tag) ?? 0) + count);
+  for (const one of from.exact) into.exact.add(one);
+  for (const one of from.reread) into.reread.add(one);
+  for (const one of from.offsite) into.built.add(one);
 }
 
 function readReach(page: string): Reach {
@@ -229,7 +241,8 @@ export function reachAdded(before: string, after: string): string | null {
   const now = readReach(after);
   const loader = grown(was.loaders, now.loaders);
   if (loader) return `a <${loader}> element`;
-  const address = added(was.offsite, now.offsite);
+  const address =
+    added(was.offsite, now.offsite) ?? added(new Set([...was.offsite, ...was.built]), now.built);
   if (address) return `an address off the page's own origin (${address.slice(0, 120)})`;
   const exact = added(was.exact, now.exact);
   if (exact) return `a handler, source or script the page did not have (${exact.slice(0, 120)})`;
