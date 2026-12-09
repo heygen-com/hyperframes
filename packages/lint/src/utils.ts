@@ -4,6 +4,7 @@
 import { Parser } from "htmlparser2";
 import { parse, type CallExpression, type Comment, type Program } from "acorn";
 import { base, recursive, simple } from "acorn-walk";
+import { readClipTiming } from "@hyperframes/parsers/composition-contract";
 
 export type OpenTag = {
   raw: string;
@@ -43,7 +44,6 @@ export const TIMELINE_REGISTRY_ASSIGN_PATTERN =
 // callers only `.test()` this pattern.
 export const WINDOW_TIMELINE_ASSIGN_PATTERN =
   /window\.__timelines(?:\[\s*(?:["']([^"']+)["']|[A-Za-z_$][\w$.]*)\s*\]|\.\s*([A-Za-z_$][\w$]*))\s*=\s*([A-Za-z_$][\w$]*)/i;
-export const INVALID_SCRIPT_CLOSE_PATTERN = /<script[^>]*>[\s\S]*?<\s*\/\s*script(?!>)/i;
 
 const TIMELINE_REGISTRY_KEY_PATTERN =
   /window\.__timelines(?:\[\s*["']([^"']+)["']\s*\]|\.\s*([A-Za-z_$][\w$]*))\s*(?:\?\?|\|\||&&)?=/g;
@@ -224,6 +224,28 @@ export function readAttr(tagSource: string, attr: string): string | null {
   return readAttributeValue(tagSource, attr, false) || null;
 }
 
+const tagAttributes = new WeakMap<OpenTag, Map<string, string>>();
+
+/** `readAttr` for a parsed tag, parsing the tag once: rules ask every tag again for each script. */
+export function readTagAttr(tag: OpenTag, attr: string): string | null {
+  let attributes = tagAttributes.get(tag);
+  if (!attributes) {
+    const found = new Map<string, string>();
+    const parser = new Parser(
+      {
+        onattribute(name, value) {
+          const key = name.toLowerCase();
+          if (!found.has(key)) found.set(key, value);
+        },
+      },
+      { decodeEntities: false, lowerCaseAttributeNames: false, lowerCaseTags: true },
+    );
+    parser.end(tag.raw);
+    tagAttributes.set(tag, (attributes = found));
+  }
+  return attributes.get(attr.toLowerCase()) || null;
+}
+
 export function hasAttrName(tagSource: string, attr: string): boolean {
   return readDecodedAttr(tagSource, attr) !== null;
 }
@@ -240,11 +262,12 @@ export function isAudibleVideoTag(tagSource: string): boolean {
 }
 
 export function mediaTimeWindow(tagSource: string): { start: number; end: number } | null {
-  const start = Number(readAttr(tagSource, "data-start"));
-  const duration = Number(readAttr(tagSource, "data-duration"));
   if (!readAttr(tagSource, "data-start") || !readAttr(tagSource, "data-duration")) return null;
-  if (!Number.isFinite(start) || !Number.isFinite(duration)) return null;
-  return { start, end: start + duration };
+  const timing = readClipTiming({
+    getAttribute: (name) => readAttr(tagSource, name),
+  });
+  if (timing.start === null || timing.duration === null) return null;
+  return { start: timing.start, end: timing.start + timing.duration };
 }
 
 export function mediaWindowsOverlap(
@@ -560,18 +583,19 @@ export function stripJsComments(source: string): string {
   return scanJsComments(source).out;
 }
 
-// A GreenSock banner, or the producer's inlined-source comment when its URL path is an npm gsap dist file.
-function isGsapLibraryComment(comment: Comment): boolean {
+// A GreenSock or Three.js license banner, or the producer's inlined-source comment for an npm gsap dist file.
+function isLibraryBanner(comment: Comment): boolean {
   if (comment.type !== "Block") return false;
   const { value } = comment;
   const src = /^\s*inlined:\s*(\S+)\s*$/.exec(value)?.[1]?.split(/[?#]/)[0];
   return (
     (value.startsWith("!") && /\bGreenSock\b/.test(value)) ||
+    (/@license\b/.test(value) && /\bThree\.js Authors\b/.test(value)) ||
     (src !== undefined && /(?:^|\/)gsap(?:@[^/]+)?\/dist\/[^/]+\.js$/.test(src))
   );
 }
 
-/** GSAP's UMD wrapper `function (g, f) { ...define.amd... }(this, function (e) {...})`, AMD in its own body. */
+/** A library's UMD wrapper `function (g, f) { ...define.amd... }(this, function (e) {...})`, AMD in its own body. */
 function isUmdWrapperCall(call: CallExpression): boolean {
   const [scope, factory] = call.arguments;
   if (
@@ -600,7 +624,7 @@ function isUmdWrapperCall(call: CallExpression): boolean {
 }
 
 /**
- * A GSAP banner belongs only to the wrapper right after it. A banner inside a factory exempts nothing:
+ * A library banner belongs only to the wrapper right after it. A banner inside a factory exempts nothing:
  * a bundler (Rollup ESM to UMD) puts it in the same factory as author code.
  */
 function bannerOwner(
@@ -616,12 +640,12 @@ function bannerOwner(
     if (!comment) break;
     next = comment.end;
   }
-  return wrappers.find((call) => call.start === next);
+  return wrappers.find((call) => call.start >= banner.end && call.start <= next);
 }
 
-/** Offsets of inlined GSAP library code: the UMD wrapper call each GSAP banner belongs to. */
-function findInlinedGsapLibrarySpans(source: string): Array<[number, number]> {
-  if (!/GreenSock|inlined:/.test(source)) return [];
+/** Offsets of inlined library code (GSAP, Three.js): the UMD wrapper call each banner belongs to. */
+function findInlinedLibrarySpans(source: string): Array<[number, number]> {
+  if (!/GreenSock|inlined:|Three\.js Authors/.test(source)) return [];
   const comments: Comment[] = [];
   let program: Program;
   try {
@@ -634,7 +658,7 @@ function findInlinedGsapLibrarySpans(source: string): Array<[number, number]> {
   } catch {
     return [];
   }
-  const banners = comments.filter(isGsapLibraryComment);
+  const banners = comments.filter(isLibraryBanner);
   const wrappers: CallExpression[] = [];
   simple(program, {
     CallExpression(call) {
@@ -650,9 +674,9 @@ function findInlinedGsapLibrarySpans(source: string): Array<[number, number]> {
   return [...owners].map((call): [number, number] => [call.start, call.end]);
 }
 
-export function blankInlinedGsapLibrary(source: string): string {
+export function blankInlinedLibraries(source: string): string {
   let out = source;
-  for (const [start, end] of findInlinedGsapLibrarySpans(source)) {
+  for (const [start, end] of findInlinedLibrarySpans(source)) {
     out = out.slice(0, start) + " ".repeat(end - start) + out.slice(end);
   }
   return out;

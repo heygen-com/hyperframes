@@ -24,20 +24,15 @@ import {
  * for moving `outputPath` to its orchestration-level storage.
  */
 
-import {
-  cpSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { copyFile } from "node:fs/promises";
+import { localContainerInputArgs } from "@hyperframes/parsers/ff-binaries";
 import { basename, dirname, join } from "node:path";
 import {
   appendRateCapArgs,
+  writeVideoConcatList,
   appendRenderProvenanceArgs,
+  concatListInputArgs,
   describeFfmpegFailure,
   getEncoderPreset,
   MIXED_AUDIO_FILENAME,
@@ -45,8 +40,8 @@ import {
   resolveConfig,
   runFfmpeg,
   appendSoftwareEncoderThreadsArg,
-  renameWithRetry,
 } from "@hyperframes/engine";
+import { publishUnlessCancelled } from "@hyperframes/core/rename-retry";
 import { fpsToFfmpegArg } from "@hyperframes/core";
 import { defaultLogger, type ProducerLogger } from "../../logger.js";
 import { formatExportFrameName } from "../../utils/paths.js";
@@ -54,6 +49,7 @@ import {
   defaultProbeVideoFrameInfo,
   padOrTrimAudioToVideoFrameCount,
   type ProbeVideoFrameInfo,
+  runFfprobeJson,
 } from "../render/audioPadTrim.js";
 import { encoderFailureError } from "../render/encoderInterruption.js";
 import type { ChunkSliceJson, LockedRenderConfig } from "../render/stages/freezePlan.js";
@@ -62,6 +58,9 @@ import { writeStitchedMp4 } from "./mp4Stitch.js";
 import { validatePlanV2MaterializedTarget } from "./planV2.js";
 import type { DistributedFormat } from "./shared.js";
 import { createStagingDir } from "@hyperframes/core/atomic-file";
+import { MixedCaptureModesError } from "../render/perfSummary.js";
+import { removeWorkDir } from "./removeWorkDir.js";
+import { assertChunkCount, isCaptureMode } from "./chunkObjectKeys.js";
 
 /**
  * Result of {@link assemble}. `fileSize` reflects the final file on disk
@@ -145,25 +144,40 @@ export async function assemble(
      * stream-copy paths don't exhibit the same avg-frame-rate drift.
      */
     cfr?: boolean;
+    chunkCaptureModes?: readonly (string | null | undefined)[];
+    /** Results from workers that predate the mode field: only the modes that were reported must agree. */
+    allowUnreportedChunkModes?: boolean;
+    /** Each chunk's browser launch mode, checked with `chunkCaptureModes`; a chunk with none is not compared. */
+    chunkLaunchModes?: readonly (string | null | undefined)[];
   },
 ): Promise<AssembleResult> {
   const start = Date.now();
   const log = options?.logger ?? defaultLogger;
   const cfr = options?.cfr === true;
+  assertAssembleMayStart(options, chunkOutputs.length);
 
   const plan = readAssemblePlan(planDir, chunkOutputs);
   const chunkPaths = chunkOutputs.flat();
   if (plan.dimensions.format === "png-sequence") {
     // ── 2a. png-sequence: merge frame directories with global re-numbering
     return {
-      ...mergePngFrameDirs(chunkPaths, outputPath, plan.totalFrames, audioPath, start),
+      ...(await mergePngFrameDirs(chunkPaths, outputPath, plan.totalFrames, audioPath, start, {
+        signal: options?.abortSignal,
+        log,
+      })),
       ...referenceBackgroundResult(plan[REFERENCE_BACKGROUND_FIELD]),
     };
   }
 
   if (chunksAreStitchedMp4(planDir, cfr)) {
     const separateAudio = stitchesSeparateAudio(planDir) && audioPath !== null;
-    await writeStitchedMp4(chunkPaths, outputPath, separateAudio ? audioPath : undefined);
+    await assertChunksShareColour(chunkPaths, "mov", options?.abortSignal);
+    await writeStitchedMp4(
+      chunkPaths,
+      outputPath,
+      separateAudio ? audioPath : undefined,
+      options?.abortSignal,
+    );
     return {
       ...referenceBackgroundResult(plan[REFERENCE_BACKGROUND_FIELD]),
       outputPath,
@@ -199,25 +213,19 @@ export async function assemble(
   };
 
   try {
+    await assertChunksShareColour(chunkPaths, containerOf(ctx.format), ctx.signal);
     const videoSources = cfrEncoder ? [await reencodeCfr(ctx, chunkPaths, cfrEncoder)] : chunkPaths;
     const finalPath = join(workDir, `output.${format}`);
     const audio = audioPath !== null && existsSync(audioPath) ? audioPath : null;
     await writeJoined(ctx, videoSources, audio, finalPath);
-    renameWithRetry(finalPath, outputPath);
+    await publishUnlessCancelled(finalPath, outputPath, { signal: ctx.signal });
     log.info("[assemble] stage timings", {
       ...stageMs,
       chunks: chunkPaths.length,
       totalMs: Date.now() - start,
     });
   } finally {
-    try {
-      rmSync(workDir, { recursive: true, force: true });
-    } catch (err) {
-      log.warn("[assemble] failed to remove work dir", {
-        workDir,
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
+    removeWorkDir(workDir, log);
   }
 
   const fileSize = existsSync(outputPath) ? statSync(outputPath).size : 0;
@@ -228,6 +236,83 @@ export async function assemble(
     framesEncoded: plan.totalFrames,
     fileSize,
   };
+}
+
+/** A cancel comes first, then the chunks' modes; both before any plan or chunk is read. */
+export function assertAssembleMayStart(
+  options:
+    | {
+        abortSignal?: AbortSignal;
+        chunkCaptureModes?: readonly (string | null | undefined)[];
+        allowUnreportedChunkModes?: boolean;
+        chunkLaunchModes?: readonly (string | null | undefined)[];
+        logger?: ProducerLogger;
+      }
+    | undefined,
+  chunkCount: number,
+): void {
+  options?.abortSignal?.throwIfAborted();
+  assertChunksShareCaptureMode(options?.chunkCaptureModes, chunkCount, {
+    allowUnreported: options?.allowUnreportedChunkModes,
+    launchModes: options?.chunkLaunchModes,
+    log: options?.logger,
+  });
+}
+
+/**
+ * Given modes, every chunk has one supported mode and all are the same; no modes are not checked.
+ * Given launch modes too, the chunks that reported one launched in the same mode.
+ */
+export function assertChunksShareCaptureMode(
+  modes: readonly (string | null | undefined)[] | undefined,
+  chunkCount = modes?.length ?? 0,
+  {
+    allowUnreported = false,
+    launchModes,
+    log = defaultLogger,
+  }: {
+    allowUnreported?: boolean;
+    launchModes?: readonly (string | null | undefined)[];
+    log?: Pick<ProducerLogger, "warn">;
+  } = {},
+): void {
+  if (modes === undefined) return;
+  const reported = [...new Set(modes.filter((mode) => typeof mode === "string"))];
+  if (!allowUnreported) {
+    const unsupported = modes.findIndex((mode) => !isCaptureMode(mode));
+    if (modes.length !== chunkCount || unsupported !== -1) {
+      const which =
+        unsupported === -1 ? "" : `; chunk ${unsupported} reported ${modes[unsupported] ?? "none"}`;
+      throw new MixedCaptureModesError(
+        reported,
+        `assemble needs one supported capture mode per chunk: ${modes.length} mode(s) for ${chunkCount} chunks${which}`,
+      );
+    }
+  }
+  if (reported.length > 1) throw new MixedCaptureModesError(reported);
+  if (launchModes) assertReportedLaunchModesAgree(launchModes, chunkCount, log);
+}
+
+function assertReportedLaunchModesAgree(
+  launchModes: readonly (string | null | undefined)[],
+  chunkCount: number,
+  log: Pick<ProducerLogger, "warn">,
+): void {
+  const reported = launchModes.filter((mode) => typeof mode === "string");
+  const unknown = chunkCount - reported.length;
+  if (unknown > 0) {
+    log.warn("[assemble] chunks without a browser launch mode are not compared on it", {
+      unknown,
+      chunks: chunkCount,
+    });
+  }
+  const launched = [...new Set(reported)];
+  if (launched.length > 1) {
+    throw new MixedCaptureModesError(
+      launched,
+      `chunks launched their browsers in different modes: ${launched.join(",")}`,
+    );
+  }
 }
 
 function readAssemblePlan(planDir: string, chunkPaths: AssembleChunkPaths): PlanJsonForAssemble {
@@ -244,13 +329,7 @@ function readAssemblePlan(planDir: string, chunkPaths: AssembleChunkPaths): Plan
     throw new Error(`[assemble] planDir missing meta/chunks.json: ${chunksJsonPath}`);
   }
   const chunks = JSON.parse(readFileSync(chunksJsonPath, "utf-8")) as ChunkSliceJson[];
-  if (chunkPaths.length !== chunks.length) {
-    throw new Error(
-      `[assemble] chunkPaths length (${chunkPaths.length}) does not match ` +
-        `chunks.json length (${chunks.length}). Adapters must pass one path ` +
-        `per chunk, ordered by index.`,
-    );
-  }
+  assertChunkCount(chunkPaths.length, chunks.length);
   for (const [index, entry] of chunkPaths.entries()) {
     if (typeof entry !== "string" && entry.length === 0) {
       throw new Error(`[assemble] chunk ${index} has an empty list of parts`);
@@ -280,8 +359,8 @@ interface JoinContext {
 // container), so a single file is read directly; every write also sets output `-r`.
 function videoInputArgs(ctx: JoinContext, videoSources: readonly string[]): string[] {
   return videoSources.length === 1
-    ? ["-i", videoSources[0]!]
-    : concatDemuxerInput(videoSources, ctx.workDir, ctx.fpsArg);
+    ? [...localContainerInputArgs(containerOf(ctx.format)), "-i", videoSources[0]!]
+    : ["-r", ctx.fpsArg, ...concatListInputArgs(writeVideoConcatList(ctx.workDir, videoSources))];
 }
 
 export function cfrEncodeArgs(
@@ -352,15 +431,16 @@ async function writeJoined(
   const padTrimResult = await ctx.timed("audioMs", () =>
     padOrTrimAudioToVideoFrameCount({
       videoPath: videoSources[0]!,
-      probeVideoFrameInfo: () => probeJoinedFrameInfo(videoSources, ctx.fps, ctx.signal),
+      probeVideoFrameInfo: () => probeJoinedFrameInfo(videoSources, ctx),
       audioPath,
+      audioContainer: "mov",
       outputPath: paddedAudioPath,
       signal: ctx.signal,
       timeoutMs: ctx.timeout,
     }),
   );
   if (!padTrimResult.success) {
-    throw encoderFailureError("[assemble] audio pad/trim failed", padTrimResult);
+    throw cancelOrStageFailure(ctx.signal, "[assemble] audio pad/trim failed", padTrimResult);
   }
   ctx.log.info("[assemble] audio normalized for mux", {
     operation: padTrimResult.operation,
@@ -375,6 +455,7 @@ async function writeJoined(
       ctx.signal,
       {
         audioCodec: "aac",
+        audioContainer: "mov",
         ffmpegProcessTimeout: ctx.timeout,
         videoInputArgs: videoInputArgs(ctx, videoSources),
       },
@@ -382,36 +463,93 @@ async function writeJoined(
     ),
   );
   if (!muxResult.success) {
-    throw encoderFailureError("[assemble] audio mux failed", muxResult);
+    throw cancelOrStageFailure(ctx.signal, "[assemble] audio mux failed", muxResult);
   }
 }
 
-/** Concat-demuxer input args; `-r` keeps the demuxer from PTS-averaging the rate. */
-function concatDemuxerInput(
+const COLOUR_FIELDS = ["color_space", "color_transfer", "color_primaries", "color_range"];
+const COLOUR_PROBES_AT_ONCE = 4;
+
+const containerOf = (format: DistributedFormat) => (format === "webm" ? "matroska" : "mov");
+
+/** One chunk's stream colour tags, read through the same local-container boundary as the join. */
+async function chunkColour(path: string, container: "mov" | "matroska", signal?: AbortSignal) {
+  const entries = `stream=${COLOUR_FIELDS.join(",")}`;
+  const args = ["-v", "error", "-select_streams", "v:0", "-show_entries", entries, "-of", "json"];
+  args.push(...localContainerInputArgs(container), "--", path);
+  const probe = await runFfprobeJson<{ streams?: Record<string, string>[] }>(args, signal);
+  const stream = probe.streams?.[0];
+  if (!stream) throw new Error("it has no video stream");
+  return COLOUR_FIELDS.map((field) => stream[field] ?? "unknown").join(",");
+}
+
+type ChunkColour = { colour: string } | { error: unknown };
+
+/** The lowest read chunk that can't be joined: one whose colour can't be read, or that differs from chunk 0's. Chunks
+ * start in order and every started read settles first, so the one reported is the lowest of all. */
+function firstColourProblem(read: readonly (ChunkColour | undefined)[]): Error | null {
+  const first = read[0];
+  for (const [index, chunk] of read.entries()) {
+    if (chunk === undefined) continue;
+    if ("error" in chunk) {
+      const cause = chunk.error instanceof Error ? chunk.error.message : String(chunk.error);
+      return new Error(`[assemble] could not read chunk ${index}'s colour tags: ${cause}`, {
+        cause: chunk.error,
+      });
+    }
+    if (first && "colour" in first && chunk.colour !== first.colour) {
+      return new Error(
+        `[assemble] chunk ${index} is colour-tagged ${chunk.colour} but chunk 0 is ${first.colour}; ` +
+          "its worker runs another HyperFrames version. Render every chunk with the plan's version.",
+      );
+    }
+  }
+  return null;
+}
+
+/** A join keeps one chunk's colour tags for all, so chunks tagged differently would shift colour at the seam.
+ * Chunks are read in order, a few at a time, and no more start once any finished one proves a problem. */
+async function assertChunksShareColour(
   chunkPaths: readonly string[],
-  workDir: string,
-  fpsArg: string,
-): string[] {
-  // ffmpeg's concat list escapes a single quote as `'\''`.
-  const listPath = join(workDir, "concat-list.txt");
-  const body = chunkPaths.map((path) => `file '${path.replace(/'/g, "'\\''")}'`).join("\n");
-  writeFileSync(listPath, `${body}\n`, "utf-8");
-  return ["-r", fpsArg, "-f", "concat", "-safe", "0", "-i", listPath];
+  container: "mov" | "matroska",
+  signal?: AbortSignal,
+): Promise<void> {
+  const read: (ChunkColour | undefined)[] = new Array(chunkPaths.length);
+  let next = 0;
+  const reader = async () => {
+    while (next < chunkPaths.length && !firstColourProblem(read)) {
+      signal?.throwIfAborted();
+      const index = next++;
+      read[index] = await chunkColour(chunkPaths[index]!, container, signal).then(
+        (colour) => ({ colour }),
+        (error: unknown) => ({ error }),
+      );
+    }
+  };
+  const readers = Math.min(COLOUR_PROBES_AT_ONCE, chunkPaths.length);
+  await Promise.allSettled(Array.from({ length: readers }, reader));
+  signal?.throwIfAborted();
+  const problem = firstColourProblem(read);
+  if (problem) throw problem;
 }
 
 /** What a probe of the joined file would report: the chunks' frames at the plan's rate. */
 async function probeJoinedFrameInfo(
   videoPaths: readonly string[],
-  fps: { num: number; den: number },
-  signal: AbortSignal | undefined,
+  ctx: JoinContext,
 ): Promise<ProbeVideoFrameInfo> {
-  const infos = await Promise.all(
-    videoPaths.map((path) => defaultProbeVideoFrameInfo(path, signal)),
+  const settled = await Promise.allSettled(
+    videoPaths.map((path) => defaultProbeVideoFrameInfo(path, ctx.signal, containerOf(ctx.format))),
   );
+  ctx.signal?.throwIfAborted();
+  const infos = settled.map((probe) => {
+    if (probe.status === "rejected") throw probe.reason;
+    return probe.value;
+  });
   return {
     frameCount: infos.reduce((sum, info) => sum + info.frameCount, 0),
-    fpsNum: fps.num,
-    fpsDen: fps.den,
+    fpsNum: ctx.fps.num,
+    fpsDen: ctx.fps.den,
   };
 }
 
@@ -423,11 +561,19 @@ async function runAssembleFfmpeg(
 ): Promise<void> {
   const result = await runFfmpeg(args, { signal, timeout });
   if (!result.success) {
-    throw encoderFailureError(`[assemble] ffmpeg ${step} failed`, {
+    throw cancelOrStageFailure(signal, `[assemble] ffmpeg ${step} failed`, {
       error: describeFfmpegFailure(result, timeout),
       failureReason: result.failureReason,
     });
   }
+}
+
+function cancelOrStageFailure(
+  signal: AbortSignal | undefined,
+  ...failure: Parameters<typeof encoderFailureError>
+): Error {
+  signal?.throwIfAborted();
+  return encoderFailureError(...failure);
 }
 
 /** Mp4 chunks carrying audio, or with it as a separate file, stitch under one index like S3's. */
@@ -498,16 +644,35 @@ function readCfrEncoder(planDir: string, format: DistributedFormat): CfrRateCont
  * filename so callers who need to re-mux later (After Effects, Nuke, ffmpeg
  * image2 + audio) can find it.
  */
-function mergePngFrameDirs(
+async function mergePngFrameDirs(
   chunkPaths: readonly string[],
   outputPath: string,
   totalFrames: number,
   audioPath: string | null,
   startTimeMs: number,
-): Omit<AssembleResult, typeof REFERENCE_BACKGROUND_FIELD> {
-  if (existsSync(outputPath)) rmSync(outputPath, { recursive: true, force: true });
-  mkdirSync(outputPath, { recursive: true });
+  { signal, log }: { signal: AbortSignal | undefined; log: ProducerLogger },
+): Promise<Omit<AssembleResult, typeof REFERENCE_BACKGROUND_FIELD>> {
+  mkdirSync(dirname(outputPath), { recursive: true });
+  const staging = createStagingDir(dirname(outputPath), `${basename(outputPath)}.assemble-work-`);
+  try {
+    const globalIdx = await copyPngFrames(chunkPaths, staging, audioPath, signal);
+    warnOnFrameCountMismatch(globalIdx, totalFrames);
+    signal?.throwIfAborted();
+    rmSync(outputPath, { recursive: true, force: true });
+    await publishUnlessCancelled(staging, outputPath, { signal });
+    return pngSequenceResult(outputPath, globalIdx, startTimeMs);
+  } finally {
+    removeWorkDir(staging, log);
+  }
+}
 
+/** One frame at a time, so a cancel stops the copy before the output is touched. */
+async function copyPngFrames(
+  chunkPaths: readonly string[],
+  staging: string,
+  audioPath: string | null,
+  signal: AbortSignal | undefined,
+): Promise<number> {
   let globalIdx = 0;
   for (const chunkDir of chunkPaths) {
     if (!statSync(chunkDir).isDirectory()) {
@@ -522,12 +687,22 @@ function mergePngFrameDirs(
       throw new Error(`[assemble] png-sequence chunk has no frames: ${chunkDir}`);
     }
     for (const frame of frames) {
-      const dst = join(outputPath, formatExportFrameName(globalIdx, "png"));
-      cpSync(join(chunkDir, frame), dst);
+      signal?.throwIfAborted();
+      await copyFile(join(chunkDir, frame), join(staging, formatExportFrameName(globalIdx, "png")));
       globalIdx += 1;
     }
   }
 
+  // Pad-or-trim is encoder-side (audio length normalization for muxed
+  // containers); png-sequence has no encoder, so we copy the audio
+  // verbatim. The sidecar matches the in-process png-sequence convention.
+  if (audioPath !== null && existsSync(audioPath)) {
+    await copyFile(audioPath, join(staging, MIXED_AUDIO_FILENAME));
+  }
+  return globalIdx;
+}
+
+function warnOnFrameCountMismatch(globalIdx: number, totalFrames: number): void {
   if (globalIdx !== totalFrames) {
     // Don't throw — surface as a warning. Some compositions report total
     // frame count via the duration math (`ceil(duration * fps)`) but the
@@ -539,15 +714,13 @@ function mergePngFrameDirs(
         `plan.totalFrames=${totalFrames}. Using on-disk count.`,
     );
   }
+}
 
-  // Pad-or-trim is encoder-side (audio length normalization for muxed
-  // containers); png-sequence has no encoder, so we copy the audio
-  // verbatim. The sidecar matches the in-process png-sequence convention.
-  if (audioPath !== null && existsSync(audioPath)) {
-    const sidecar = join(outputPath, MIXED_AUDIO_FILENAME);
-    cpSync(audioPath, sidecar);
-  }
-
+function pngSequenceResult(
+  outputPath: string,
+  globalIdx: number,
+  startTimeMs: number,
+): Omit<AssembleResult, typeof REFERENCE_BACKGROUND_FIELD> {
   let fileSize = 0;
   for (const name of readdirSync(outputPath)) {
     try {

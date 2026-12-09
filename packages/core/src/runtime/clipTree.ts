@@ -10,6 +10,7 @@
  * absolute start) when a caller needs them.
  */
 
+import { sourceLengthOf } from "./sourceLength";
 import type { RuntimeTimelineLike } from "./types";
 import {
   parseStrictFiniteTimingNumber,
@@ -54,6 +55,11 @@ export function stableClipId(el: Element): string | null {
   return (el as HTMLElement).id || el.getAttribute("data-hf-id") || null;
 }
 
+export const clipOwnIds = (el: Element) => ({
+  domId: (el as HTMLElement).id || null,
+  hfId: el.getAttribute("data-hf-id") || null,
+});
+
 interface StartResolverLike {
   resolveStartForElement: (element: Element, fallback?: number) => number;
 }
@@ -74,8 +80,8 @@ function durationFromTimeline(
 
 function durationFromMedia(el: Element): number | null {
   if (isMediaElement(el)) {
-    return Number.isFinite(el.duration)
-      ? resolveNaturalMediaTimelineDuration(el, el.duration)
+    return Number.isFinite(sourceLengthOf(el))
+      ? resolveNaturalMediaTimelineDuration(el, sourceLengthOf(el))
       : null;
   }
   return resolveTimedImageDurationSeconds(el);

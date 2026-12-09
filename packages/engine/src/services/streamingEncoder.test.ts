@@ -1,4 +1,3 @@
-// fallow-ignore-file code-duplication
 /**
  * buildStreamingArgs unit tests.
  *
@@ -288,6 +287,24 @@ describe("buildStreamingArgs", () => {
 
       expect(args[args.indexOf("-cpu-used") + 1]).toBe("2");
     });
+
+    it("uses the realtime deadline when the engine config asks for it", () => {
+      const args = buildStreamingArgs({ ...baseVp9, vp9Deadline: "realtime" }, "/tmp/out.webm");
+
+      expect(args[args.indexOf("-deadline") + 1]).toBe("realtime");
+    });
+  });
+
+  it.each([
+    ["alpha", "yuva420p", SDR_RGB_TO_TAGGED_BT709_FILTER],
+    ["opaque", "yuv420p", SDR_CAPTURE_TO_BT709_FILTER],
+  ])("tags %s WebM BT.709 and converts its frames to it", (_name, pixelFormat, filter) => {
+    const args = buildStreamingArgs({ ...baseVp9, pixelFormat }, "/tmp/out.webm");
+
+    expect(args[args.indexOf("-vf") + 1]).toBe(filter);
+    for (const flag of ["-colorspace:v", "-color_primaries:v", "-color_trc:v"])
+      expect(args[args.indexOf(flag) + 1]).toBe("bt709");
+    expect(args[args.indexOf("-color_range") + 1]).toBe("tv");
   });
 
   describe("fps rational forwarding", () => {
@@ -667,6 +684,29 @@ describe("spawnStreamingEncoder lifecycle and cleanup", () => {
     vi.doUnmock("child_process");
     if (originalPath === undefined) delete process.env.PATH;
     else process.env.PATH = originalPath;
+  });
+
+  it("starts once the ffmpeg executable stops being locked (Windows spawn EBUSY)", async () => {
+    const { spawn: unlockedSpawn, calls } = createSpawnSpy();
+    let attempts = 0;
+    const spawn = (command: string, args: readonly string[]): FakeProc => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw Object.assign(new Error("spawn EBUSY"), { code: "EBUSY", syscall: "spawn" });
+      }
+      return unlockedSpawn(command, args);
+    };
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.resetModules();
+    vi.doMock("child_process", () => ({ spawn }));
+
+    const { spawnStreamingEncoder } = await import("./streamingEncoder.js");
+    const dir = mkdtempSync(join(tmpdir(), "se-locked-"));
+    await spawnStreamingEncoder(join(dir, "out.mp4"), baseOptions);
+
+    expect(attempts).toBe(2);
+    expect(calls).toHaveLength(1);
+    vi.restoreAllMocks();
   });
 
   it("returns a success result when ffmpeg exits cleanly after close()", async () => {
@@ -1296,17 +1336,22 @@ describe.skipIf(spawnSync("ffmpeg", ["-version"]).status !== 0)(
       }
     };
     const tiny = { width: 64, height: 16 };
+    const REAL_ENCODE_TIMEOUT_MS = 30_000;
 
     it.each([
       ["captured frames", {}],
       ["raw RGB frames", { rawInputFormat: "rgb48le" as const }],
-    ])("tags BT.709 on %s, so an encoder that reads only them tags the stream", (_, extra) => {
-      const args = buildStreamingArgs({ ...baseSdr, ...tiny, ...extra }, "o.mp4");
+    ])(
+      "tags BT.709 on %s, so an encoder that reads only them tags the stream",
+      (_, extra) => {
+        const args = buildStreamingArgs({ ...baseSdr, ...tiny, ...extra }, "o.mp4");
 
-      expect(streamTagsThrough(args, ["-c:v", "libx264", "-preset", "ultrafast"])).toBe(
-        "bt709,bt709,bt709",
-      );
-    });
+        expect(streamTagsThrough(args, ["-c:v", "libx264", "-preset", "ultrafast"])).toBe(
+          "bt709,bt709,bt709",
+        );
+      },
+      REAL_ENCODE_TIMEOUT_MS,
+    );
 
     it.each([
       [baseHdrPq, "smpte2084", null],
@@ -1327,6 +1372,7 @@ describe.skipIf(spawnSync("ffmpeg", ["-version"]).status !== 0)(
 
         expect(streamTagsThrough(args, x265)).toBe(`bt2020nc,${trc},bt2020`);
       },
+      REAL_ENCODE_TIMEOUT_MS,
     );
   },
 );
@@ -1432,5 +1478,28 @@ describe("buildStreamingArgs video layer", () => {
     expect(() => buildStreamingArgs({ ...withLayer, ...over }, "/tmp/out.mp4", "nvenc")).toThrow(
       /videoLayer needs/,
     );
+  });
+});
+
+describe("raw frames encoded as a chunk", () => {
+  const raw = { ...baseSdr, codec: "h264" as const, rawInputFormat: "rgb48le" as const };
+  const tags = (args: string[]) => [
+    args[args.indexOf("-sar") + 1],
+    args[args.indexOf("-chroma_sample_location") + 1],
+  ];
+
+  it("tags pixel aspect and chroma siting as the JPEG-frame chunks it joins", () => {
+    const args = buildStreamingArgs(
+      { ...raw, lockGopForChunkConcat: true, gopSize: 30 },
+      "/tmp/out.mp4",
+      null,
+    );
+    expect(tags(args)).toEqual(["1", "center"]);
+  });
+
+  it("leaves a single-pass raw-frame encode untagged", () => {
+    const args = buildStreamingArgs(raw, "/tmp/out.mp4", null);
+    expect(args).not.toContain("-sar");
+    expect(args).not.toContain("-chroma_sample_location");
   });
 });

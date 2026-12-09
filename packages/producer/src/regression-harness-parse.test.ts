@@ -9,7 +9,7 @@ import { describe, expect, it } from "bun:test";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createRegressionTempRoot, parseArgs } from "./regression-harness.js";
+import { createRegressionTempRoot, discoverTestSuites, parseArgs } from "./regression-harness.js";
 
 // parseArgs reads from index 2 onwards (node + script name are argv[0..1]).
 const withProgram = (rest: string[]): string[] => ["node", "regression-harness.ts", ...rest];
@@ -78,6 +78,29 @@ describe("regression temporary roots", () => {
       expect(readFileSync(sentinel, "utf8")).toBe("unrelated data");
     } finally {
       rmSync(parent, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("discoverTestSuites() — an invalid meta.json", () => {
+  it("fails naming the fixture instead of skipping it", () => {
+    const testsDir = mkdtempSync(join(tmpdir(), "hf-harness-meta-"));
+    try {
+      mkdirSync(join(testsDir, "broken", "src"), { recursive: true });
+      writeFileSync(join(testsDir, "broken", "src", "index.html"), "<div></div>");
+      writeFileSync(
+        join(testsDir, "broken", "meta.json"),
+        JSON.stringify({
+          name: "broken",
+          description: "",
+          tags: [],
+          minPsnr: 30,
+          maxFrameFailures: 0,
+        }),
+      );
+      expect(() => discoverTestSuites(testsDir, [])).toThrow(/broken: invalid meta.json/);
+    } finally {
+      rmSync(testsDir, { recursive: true, force: true });
     }
   });
 });

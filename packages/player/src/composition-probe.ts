@@ -4,13 +4,18 @@
  *
  * The probe interval polls every 200 ms until one of:
  *   - An adapter or the document resolves with a positive duration, or
- *   - 40 attempts (~8 s) expire without a result, unless the host owns the deadline.
+ *   - this system's `loadLimitMs` passes (reported once; polling goes on), unless the host owns the deadline.
  *
  * The `CompositionProbe` class owns the interval; the caller must call
  * `stop()` on disconnect or src change.
  */
 
-import { readStaticCompositionMeta } from "@hyperframes/core/runtime/composition-length";
+import { loadLimitMs } from "./load-limit.js";
+import {
+  readCompositionSizeFromDocument,
+  readStaticCompositionMeta,
+} from "@hyperframes/core/runtime/composition-length";
+import { RUNTIME_BOOTSTRAP_ATTR } from "@hyperframes/core/compiler/html-tokens";
 import { STUDIO_PREVIEW_ERRORS } from "@hyperframes/core/studio-preview-mark";
 import { shouldInjectRuntime } from "./shouldInjectRuntime.js";
 import {
@@ -22,6 +27,14 @@ import {
 } from "./timeline-adapters.js";
 
 import { RUNTIME_CDN_URL, runtimeCdnUrlForVersion } from "./runtime-url.js";
+
+const ANOTHER_SITE_FIX =
+  "A player can't add the HyperFrames runtime to a composition from another site: include the runtime script in it.";
+
+export function timelineNotFound(limitMs: number, runtimeOutOfReach = false): string {
+  const message = `Composition timeline not found after ${limitMs / 1000}s`;
+  return runtimeOutOfReach ? `${message}. ${ANOTHER_SITE_FIX}` : message;
+}
 
 export { runtimeCdnUrlForVersion };
 
@@ -39,6 +52,7 @@ export interface ProbeCallbacks {
   onRuntimeInjected?: () => void;
   resolveRuntimeUrl?: () => string;
   hostOwnsDeadline?: () => boolean;
+  runtimeOutOfReach?: () => boolean;
 }
 
 /**
@@ -55,41 +69,111 @@ export function readPositiveDimension(value: string | null): number | null {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
 }
 
-export function readCompositionSizeFromDocument(
-  doc: Document | null | undefined,
-): { width: number; height: number } | null {
-  const root =
-    doc?.querySelector("[data-composition-id][data-width][data-height]") ??
-    doc?.querySelector("[data-width][data-height]");
-  if (!root) return null;
-  const width = readPositiveDimension(root.getAttribute("data-width"));
-  const height = readPositiveDimension(root.getAttribute("data-height"));
-  return width !== null && height !== null ? { width, height } : null;
-}
+export { loadLimitMs, readCompositionSizeFromDocument };
+
+const POLL_MS = 200;
+const LATE_POLL_MS = 1_000;
 
 type ProbeOutcome =
   | { kind: "ready"; result: ProbeResult }
   | { kind: "error"; message: string }
   | null;
 
+const AUTHOR_ERROR_MAX_LENGTH = 1000;
+
 function firstAuthorError(errors: unknown): string | null {
   if (!Array.isArray(errors)) return null;
-  return (
-    errors.find(
-      (value): value is string =>
-        typeof value === "string" && value.trim() !== "" && value !== "[object Event]",
-    ) ?? null
+  const found = errors.find(
+    (value): value is string =>
+      typeof value === "string" && value.trim() !== "" && value !== "[object Event]",
   );
+  return found === undefined ? null : found.slice(0, AUTHOR_ERROR_MAX_LENGTH);
 }
 
 export class CompositionProbe {
   private _interval: ReturnType<typeof setInterval> | null = null;
   private _runtimeInjected = false;
   private _runtimeScript: HTMLScriptElement | null = null;
-  private _failure: { document: Document | null } | null = null;
+  private _failure: { document: Document | null; deadline: boolean } | null = null;
+  private _startedAt = performance.now();
+  private _limitMs = loadLimitMs();
+  private _navigationPending = false;
+  private _timedFromNavigation = false;
+  private _beforeLoadTimer: ReturnType<typeof setTimeout> | null = null;
+  private _limitReportedBeforeLoad = false;
+  private _preparedDocumentUnwritten = false;
+  private _frameError: string | null = null;
+  private _awaitingRuntime = false;
 
   get failed(): boolean {
-    return this._failure !== null && this._failure.document === this._iframe.contentDocument;
+    if (this._failure === null || this._failure.deadline) return false;
+    return this._failure.document === this._iframe.contentDocument;
+  }
+
+  /** Since the host navigated the frame to this document; null for one the frame opened itself. */
+  elapsedMs(): number | null {
+    return this._timedFromNavigation ? performance.now() - this._startedAt : null;
+  }
+
+  /** The host is navigating the frame: its next document's load is timed from now. */
+  markNavigation(): void {
+    this._startedAt = performance.now();
+    this._limitMs = loadLimitMs();
+    this._navigationPending = true;
+    this._timedFromNavigation = true;
+    this._frameError = null;
+    this._awaitingRuntime = false;
+    this._endPreparation();
+    this._beforeLoadTimer = setTimeout(() => this._reportLimitBeforeLoad(), this._limitMs);
+  }
+
+  reportFrameError(value: unknown): void {
+    const watching = this._interval !== null || this._awaitingRuntime;
+    if (this._frameError !== null || (!this._navigationPending && !watching)) return;
+    this._frameError = firstAuthorError([value]);
+    if (this._frameError !== null && watching)
+      this._settle({ kind: "error", message: this._frameError });
+  }
+
+  showBeforeRuntimeUnlessBroken(): boolean {
+    if (this._frameError !== null) return false;
+    this.stop();
+    this._awaitingRuntime = true;
+    return true;
+  }
+
+  markPreparation(): void {
+    this.markNavigation();
+    this._preparedDocumentUnwritten = true;
+  }
+
+  frameWritten(): void {
+    this._preparedDocumentUnwritten = false;
+  }
+
+  endNavigation(): void {
+    this._navigationPending = false;
+    this._endPreparation();
+  }
+
+  private _endPreparation(): void {
+    if (this._beforeLoadTimer !== null) clearTimeout(this._beforeLoadTimer);
+    this._beforeLoadTimer = null;
+    this._limitReportedBeforeLoad = false;
+    this._preparedDocumentUnwritten = false;
+  }
+
+  private _reportLimitBeforeLoad(): void {
+    this._beforeLoadTimer = null;
+    if (!this._navigationPending || this._callbacks.hostOwnsDeadline?.()) return;
+    this._limitReportedBeforeLoad = true;
+    this._callbacks.onError(
+      timelineNotFound(this._limitMs, this._callbacks.runtimeOutOfReach?.() === true),
+    );
+  }
+
+  get limitMs(): number {
+    return this._limitMs;
   }
 
   constructor(
@@ -107,35 +191,56 @@ export class CompositionProbe {
     this.stop();
     this._failure = null;
     this._runtimeInjected = false;
+    if (this._preparedDocumentUnwritten) return;
+    if (!this._navigationPending) {
+      this._startedAt = performance.now();
+      this._limitMs = loadLimitMs();
+      this._timedFromNavigation = false;
+    }
+    this._navigationPending = false;
     let attempts = 0;
+    let limitReached = this._limitReportedBeforeLoad;
+    this._endPreparation();
 
-    this._interval = setInterval(() => {
+    const tick = () => {
       attempts++;
-      let outcome: ProbeOutcome = null;
-      try {
-        outcome = this._poll(attempts);
-      } catch (error) {
-        if (!(error instanceof DOMException && error.name === "SecurityError")) {
-          outcome = {
-            kind: "error",
-            message: error instanceof Error ? error.message : String(error),
-          };
-        }
-      }
-      outcome ??= this._deadlineOutcome(attempts);
-      if (outcome) {
-        this.stop();
-        if (outcome.kind === "error") {
-          this._failure = { document: this._iframe.contentDocument };
-          this._callbacks.onError(outcome.message);
-        } else this._callbacks.onReady(outcome.result);
-      }
-    }, 200);
+      const outcome = this._readOutcomeAcrossOrigins(attempts);
+      if (outcome) return this._settle(outcome);
+      if (limitReached || performance.now() - this._startedAt < this._limitMs) return;
+      limitReached = true;
+      if (!this._callbacks.hostOwnsDeadline?.()) this._failAtLimit(tick);
+    };
+    this._interval = setInterval(tick, POLL_MS);
   }
 
-  private _deadlineOutcome(attempts: number): ProbeOutcome {
-    if (attempts < 40 || this._callbacks.hostOwnsDeadline?.()) return null;
-    return { kind: "error", message: "Composition timeline not found after 8s" };
+  private _readOutcomeAcrossOrigins(attempts: number): ProbeOutcome {
+    if (this._frameError !== null) return { kind: "error", message: this._frameError };
+    try {
+      return this._poll(attempts);
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "SecurityError") return null;
+      return { kind: "error", message: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  private _settle(outcome: NonNullable<ProbeOutcome>): void {
+    this.stop();
+    this._frameError = null;
+    if (outcome.kind === "ready") {
+      this._callbacks.onReady(outcome.result);
+      return;
+    }
+    this._failure = { document: this._iframe.contentDocument, deadline: false };
+    this._callbacks.onError(outcome.message);
+  }
+
+  private _failAtLimit(tick: () => void): void {
+    if (this._interval) clearInterval(this._interval);
+    this._interval = setInterval(tick, LATE_POLL_MS);
+    this._failure = { document: this._iframe.contentDocument, deadline: true };
+    this._callbacks.onError(
+      timelineNotFound(this._limitMs, this._callbacks.runtimeOutOfReach?.() === true),
+    );
   }
 
   private _poll(attempts: number): ProbeOutcome {
@@ -146,19 +251,22 @@ export class CompositionProbe {
     const doc = this._iframe.contentDocument;
     const timelines = Reflect.get(win, "__timelines");
     const hasRuntime = this.hasRuntimeBridge(win);
+    const runtimeInjectedOrLinked =
+      this._runtimeInjected || !!doc?.querySelector(`script[${RUNTIME_BOOTSTRAP_ATTR}]`);
     if (
       shouldInjectRuntime({
         hasRuntime,
         hasTimelines: isObjectRecord(timelines) && Object.keys(timelines).length > 0,
         hasNestedCompositions: !!doc?.querySelector("[data-composition-src]"),
-        runtimeInjected: this._runtimeInjected,
+        hasTimedMedia: !!doc?.querySelector("audio[data-start], video[data-start]"),
+        runtimeInjected: runtimeInjectedOrLinked,
         attempts,
       })
     ) {
       this._injectRuntime();
       return null;
     }
-    if (this._runtimeInjected && !hasRuntime) return null;
+    if (runtimeInjectedOrLinked && !hasRuntime) return null;
     const result = this._resolveReadyResult(win, doc);
     return result ? { kind: "ready", result } : null;
   }
@@ -181,12 +289,17 @@ export class CompositionProbe {
     };
   }
 
+  latchUntilNextLoad(): void {
+    if (this._failure) this._failure.deadline = false;
+  }
+
   stop(): void {
     if (this._runtimeScript) {
       this._runtimeScript.onerror = null;
       this._runtimeScript = null;
     }
     if (!this.failed) this._failure = null;
+    this._awaitingRuntime = false;
     if (this._interval !== null) {
       clearInterval(this._interval);
       this._interval = null;
@@ -227,7 +340,7 @@ export class CompositionProbe {
       script.onerror = () => {
         if (this._runtimeScript !== script || this._iframe.contentDocument !== doc) return;
         this.stop();
-        this._failure = { document: doc };
+        this._failure = { document: doc, deadline: false };
         this._callbacks.onError("HyperFrames runtime failed to load from " + script.src);
       };
       (doc.head || doc.documentElement).appendChild(script);

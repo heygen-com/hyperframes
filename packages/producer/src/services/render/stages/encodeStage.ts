@@ -45,6 +45,7 @@ import {
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
+  describeVideoEncoderArgs,
   encodeFramesChunkedConcat,
   encodeFramesFromDir,
   formatFfmpegError,
@@ -52,11 +53,12 @@ import {
   MIXED_AUDIO_FILENAME,
   resolveConfig,
   runFfmpeg,
-  spawnStreamingEncoder,
   type EngineConfig,
   type EncodeResult,
   type LandedFrame,
+  type VideoEncoderSettings,
 } from "@hyperframes/engine";
+import { spawnCaptureEncoder } from "./captureEncoder.js";
 import {
   clearGifFramesBeforeNext,
   gifClearsAfterLeavingFrameInPlace,
@@ -117,7 +119,7 @@ export interface EncodeStageInput {
   enableChunkedEncode: boolean;
   chunkedEncodeSize: number;
   /** Already-resolved engine config from the orchestrator; direct callers fall back below. */
-  engineConfig?: Pick<EngineConfig, "ffmpegEncodeTimeout" | "vp9CpuUsed"> &
+  engineConfig?: Pick<EngineConfig, "ffmpegEncodeTimeout" | "vp9CpuUsed" | "vp9Deadline"> &
     Partial<Pick<EngineConfig, "ffmpegStreamingTimeout">>;
   abortSignal: AbortSignal | undefined;
   assertNotAborted: () => void;
@@ -139,11 +141,15 @@ export interface EncodeStageInput {
    * chunk's frame count for `renderChunk`, `hlsSegmentSeconds × fps` for HLS.
    */
   gopSize?: number;
+  sceneCutKeyframes?: boolean;
 }
+
+export type VideoEncodeInput = Omit<EncodeStageInput, "hasAudio" | "audioOutputPath">;
 
 export interface EncodeStageResult {
   /** Wall-clock ms for the encode (or png-copy) phase. */
   encodeMs: number;
+  videoEncoder?: VideoEncoderSettings;
 }
 
 function resolveGifLoop(loop: number | undefined): number {
@@ -220,9 +226,10 @@ async function encodeGifFromDir(
     loop: input.loop,
     preserveAlpha: input.preserveAlpha,
   };
+  const encodeArgs = buildGifPaletteuseArgs(argsInput);
   try {
     const run = { signal: input.signal, timeout: input.timeout };
-    for (const args of [buildGifPalettegenArgs(argsInput), buildGifPaletteuseArgs(argsInput)]) {
+    for (const args of [buildGifPalettegenArgs(argsInput), encodeArgs]) {
       const result = await runFfmpeg(args, run);
       if (!result.success) {
         const error = formatFfmpegError(result.exitCode, result.stderr);
@@ -244,6 +251,7 @@ async function encodeGifFromDir(
       durationMs: Date.now() - startTime,
       framesEncoded: frameCount,
       fileSize,
+      encoder: describeVideoEncoderArgs(encodeArgs),
     };
   } finally {
     // The GIF palette is a temp file; remove it after success or any encode failure.
@@ -264,11 +272,14 @@ function startEncodeProgress(
   return (frames = total) => reportEncodeProgress(job, frames, total, onProgress, 75);
 }
 
-function resolveEngineConfig(input: EncodeStageInput) {
+function resolveEngineConfig(input: VideoEncodeInput) {
   return input.engineConfig ?? input.job.config.producerConfig ?? resolveConfig();
 }
 
-function videoEncoderOptions(input: EncodeStageInput, engineCfg: Pick<EngineConfig, "vp9CpuUsed">) {
+function videoEncoderOptions(
+  input: VideoEncodeInput,
+  engineCfg: Pick<EngineConfig, "vp9CpuUsed" | "vp9Deadline">,
+) {
   const { job, preset } = input;
   return {
     fps: job.config.fps,
@@ -282,6 +293,7 @@ function videoEncoderOptions(input: EncodeStageInput, engineCfg: Pick<EngineConf
     bufferSize: input.bufferSize,
     pixelFormat: preset.pixelFormat,
     vp9CpuUsed: engineCfg.vp9CpuUsed,
+    vp9Deadline: engineCfg.vp9Deadline,
     useGpu: job.config.useGpu,
     hdr: preset.hdr,
     // Distributed chunk renders pass these so the encoder writes closed-GOP
@@ -289,6 +301,7 @@ function videoEncoderOptions(input: EncodeStageInput, engineCfg: Pick<EngineConf
     // renders leave both undefined → preserves the existing open-GOP output.
     lockGopForChunkConcat: input.lockGopForChunkConcat === true,
     gopSize: input.gopSize,
+    sceneCutKeyframes: input.sceneCutKeyframes === true,
   };
 }
 
@@ -297,7 +310,7 @@ function videoEncoderOptions(input: EncodeStageInput, engineCfg: Pick<EngineConf
  * arguments. Needs a core the capture workers leave free.
  */
 export function canEncodeWhileCapturing(
-  input: EncodeStageInput,
+  input: VideoEncodeInput,
   workerCount: number,
   cpuCount: number,
 ): boolean {
@@ -341,7 +354,7 @@ async function readLandedFrame(workerPath: string | undefined, mergedPath: strin
  * On failure `finish` re-runs `runEncodeStage` on the same frames.
  */
 export function encodeWhileCapturing(
-  input: EncodeStageInput,
+  input: VideoEncodeInput,
   totalFrames: number,
 ): EncodeWhileCapturing {
   const engineCfg = resolveEngineConfig(input);
@@ -360,9 +373,12 @@ export function encodeWhileCapturing(
   signal.addEventListener("abort", nudge, { once: true });
   let reportFed = null as ((frames?: number) => void) | null;
 
-  const encoder = spawnStreamingEncoder(
+  const encoder = spawnCaptureEncoder(
     input.videoOnlyPath,
-    { ...videoEncoderOptions(input, engineCfg), imageFormat: "jpeg" },
+    {
+      ...videoEncoderOptions(input, engineCfg),
+      imageFormat: "jpeg",
+    },
     signal,
     engineCfg,
   );
@@ -408,7 +424,7 @@ export function encodeWhileCapturing(
       input.assertNotAborted();
       if (failure === undefined && result?.success) {
         encoded();
-        return { encodeMs: Date.now() - start };
+        return { encodeMs: Date.now() - start, videoEncoder: result.encoder };
       }
       input.log.warn(
         "[Render] Encoding while capturing failed; encoding the frames after capture",
@@ -416,7 +432,7 @@ export function encodeWhileCapturing(
           error: String(failure ?? result?.error),
         },
       );
-      return runEncodeStage(input);
+      return runEncodeStage({ ...input, hasAudio: false });
     },
     abort: async () => {
       stop.abort();
@@ -507,7 +523,7 @@ export async function runEncodeStage(input: EncodeStageInput): Promise<EncodeSta
       throw encoderFailureError("Encoding failed", encodeResult);
     }
     encoded();
-    return { encodeMs: Date.now() - stage5Start };
+    return { encodeMs: Date.now() - stage5Start, videoEncoder: encodeResult.encoder };
   }
 
   // ── Stage 5: Encode ───────────────────────────────────────────────
@@ -543,5 +559,5 @@ export async function runEncodeStage(input: EncodeStageInput): Promise<EncodeSta
   }
   onFramesEncoded();
 
-  return { encodeMs: Date.now() - stage5Start };
+  return { encodeMs: Date.now() - stage5Start, videoEncoder: encodeResult.encoder };
 }

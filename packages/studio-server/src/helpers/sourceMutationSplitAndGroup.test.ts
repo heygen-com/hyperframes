@@ -1,5 +1,5 @@
-// fallow-ignore-file code-duplication
 import { parseHTML } from "linkedom";
+import postcss from "postcss";
 import { describe, expect, it } from "vitest";
 import { readMediaOffsetSeconds } from "@hyperframes/parsers/media-duration";
 import {
@@ -97,6 +97,13 @@ describe("splitElementInHtml", () => {
     expect(result.html).toContain("background: red");
     const cssMatches = result.html.match(/#box-split\s*\{/g);
     expect(cssMatches?.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("writes a new id into the stylesheet only as one escaped id selector", () => {
+    const result = splitElementInHtml(source, { id: "box" }, 3, "x{} body { display: none } #q");
+    const css = parseHTML(result.html).document.querySelector("style")!.textContent!;
+    const selectors = postcss.parse(css).nodes.map((rule) => (rule as postcss.Rule).selector);
+    expect(selectors).toEqual(["#box", String.raw`#x\{\}\ body\ \{\ display\:\ none\ \}\ \#q`]);
   });
 
   it("deduplicates IDs when the requested newId already exists", () => {
@@ -377,6 +384,18 @@ describe("wrapElementsInHtml / unwrapElementsFromHtml", () => {
     ]);
   });
 
+  it.each(["script", "style"])("never wraps a <%s> into a group", (tag) => {
+    const raw = `<${tag} id="raw">.raw{}</${tag}>`;
+    const source = FIXTURE.replace("</div></body>", `${raw}</div></body>`);
+    const alone = wrapElementsInHtml(source, [{ id: "raw" }], "Group 1", BBOX, []);
+    expect(alone.matched).toBe(false);
+    expect(alone.html).toBe(source);
+    const mixed = wrapElementsInHtml(source, [{ id: "title" }, { id: "raw" }], "Group 1", BBOX, []);
+    const group = parseHTML(mixed.html).document.querySelector("[data-hf-group]");
+    expect(Array.from(group?.children ?? []).map((child) => child.id)).toEqual(["title"]);
+    expect(mixed.html).toContain(raw);
+  });
+
   it("wraps members in a data-hf-group div, preserving order and rebasing left/top", () => {
     const { html, matched, groupId } = wrapElementsInHtml(
       FIXTURE,
@@ -634,5 +653,46 @@ describe("splitElementInHtml — a cut the file's own timing does not allow", ()
     ],
   ])("leaves the file as it was for a cut %s", (_name, at, range) => {
     expect(splitElementInHtml(clip, { id: "a" }, at, "a-split", range)).toEqual(untouched);
+  });
+});
+
+describe("splitElementInHtml — the right half is whole", () => {
+  const page = (body: string) =>
+    `<html><body><div data-composition-id="root">${body}</div></body></html>`;
+
+  it("renames every id inside the right half", () => {
+    const { html } = splitElementInHtml(
+      page(`<div id="card" data-start="0" data-duration="4"><h1 id="title">Hi</h1></div>`),
+      { id: "card" },
+      2,
+      null,
+    );
+    expect(html.match(/id="title"/g)).toHaveLength(1);
+  });
+
+  it("keeps a copied rule inside its @media", () => {
+    const { html } = splitElementInHtml(
+      page(`<style>@media (min-width: 1px) { #a { opacity: 0.5; } }</style>
+<div id="a" data-start="0" data-duration="4">A</div>`),
+      { id: "a" },
+      2,
+      null,
+    );
+    const css = parseHTML(html).document.querySelector("style")!.textContent!;
+    const media = postcss.parse(css).first as postcss.AtRule;
+    expect(media.nodes.map((rule) => (rule as postcss.Rule).selector)).toEqual(["#a", "#a-split"]);
+  });
+
+  it("hands the right half the tweens on its children after the cut", () => {
+    const { html } = splitElementInHtml(
+      page(`<div id="t" data-start="0" data-duration="4"><span class="w">Hi</span></div>
+<script>var tl = gsap.timeline({ paused: true });
+tl.to("#t .w", { x: 100, duration: 0.5 }, 3);
+window.__timelines = { root: tl };</script>`),
+      { id: "t" },
+      2,
+      null,
+    );
+    expect(html).toContain('"#t-split .w"');
   });
 });

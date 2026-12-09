@@ -25,10 +25,7 @@
 
 import { CANVAS_DIMENSIONS, VALID_CANVAS_RESOLUTIONS, type CanvasResolution } from "./types.js";
 
-export type OutputResolutionIssueKind =
-  | "hdr-incompatible"
-  | "aspect-mismatch"
-  | "non-integer-scale";
+export type OutputResolutionIssueKind = "hdr-incompatible" | "aspect-mismatch";
 
 export interface OutputResolutionCompatibility {
   ok: boolean;
@@ -161,28 +158,12 @@ export function checkOutputResolutionCompatibility(input: {
     };
   }
 
+  // Chrome lays the page out at composition size and rasterizes it at the preset's, by any scale factor
+  // (1920×1080 to 2560×1440 is 4/3). A larger preset matches the aspect exactly, so it lands on whole pixels.
   const target = CANVAS_DIMENSIONS[outputResolution];
   if (!fitsAspect(target, compositionWidth, compositionHeight)) {
     return buildAspectMismatch(compositionWidth, compositionHeight, outputResolution, target);
   }
-
-  // A smaller preset renders at a device scale factor under 1: Chrome lays the
-  // page out at composition size and rasterizes it straight at the preset's.
-  const widthRatio = target.width / compositionWidth;
-  if (widthRatio < 1) return OK;
-
-  if (!Number.isInteger(widthRatio)) {
-    return {
-      ok: false,
-      kind: "non-integer-scale",
-      message:
-        `outputResolution ${outputResolution} requires a non-integer ` +
-        `device scale factor (${widthRatio}×) to upsample from ` +
-        `${compositionWidth}×${compositionHeight}. ` +
-        `Pick a preset that's an integer multiple, or rescale the composition.`,
-    };
-  }
-
   return OK;
 }
 
@@ -192,7 +173,7 @@ export type OutputSizeResolution =
 
 /**
  * The preset a requested pixel size stands for on a composition: none when it is the composition's own size,
- * else the preset of exactly that size when it is a whole-number multiple (3840×2160 on 1920×1080 is scale 2).
+ * else the preset of exactly that size when it has the composition's aspect (2560×1440 on 1920×1080).
  */
 export function outputResolutionForSize(input: {
   compositionWidth: number;
@@ -205,19 +186,17 @@ export function outputResolutionForSize(input: {
     return { ok: true, outputResolution: undefined };
   }
   const composition = `${compositionWidth}×${compositionHeight}`;
-  const scale = width / compositionWidth;
   if (width < compositionWidth || height < compositionHeight) {
     return {
       ok: false,
-      message: `${width}×${height} is smaller than the composition (${composition}). Use the composition's size, or a whole-number multiple of it.`,
+      message: `${width}×${height} is smaller than the composition (${composition}). Use the composition's size, or a larger preset size of the same aspect.`,
     };
   }
   const preset = VALID_CANVAS_RESOLUTIONS.find(
     (name) => CANVAS_DIMENSIONS[name].width === width && CANVAS_DIMENSIONS[name].height === height,
   );
   if (
-    !Number.isInteger(scale) ||
-    height !== compositionHeight * scale ||
+    width * compositionHeight !== height * compositionWidth ||
     !preset ||
     !checkOutputResolutionCompatibility({
       compositionWidth,
@@ -227,7 +206,7 @@ export function outputResolutionForSize(input: {
   ) {
     return {
       ok: false,
-      message: `${width}×${height} is not a whole-number multiple of the composition (${composition}) at a supported size. Use ${composition}, or a multiple such as ${compositionWidth * 2}×${compositionHeight * 2} when that is a preset size (${VALID_CANVAS_RESOLUTIONS.map((name) => `${CANVAS_DIMENSIONS[name].width}×${CANVAS_DIMENSIONS[name].height}`).join(", ")}).`,
+      message: `${width}×${height} is not a preset size with the composition's aspect (${composition}). Use ${composition}, or a preset size of the same aspect (${VALID_CANVAS_RESOLUTIONS.map((name) => `${CANVAS_DIMENSIONS[name].width}×${CANVAS_DIMENSIONS[name].height}`).join(", ")}).`,
     };
   }
   return { ok: true, outputResolution: preset };

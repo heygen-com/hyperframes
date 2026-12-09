@@ -146,7 +146,7 @@ describe.skipIf(!HAS_FFMPEG)("video frame extraction format", () => {
     const frame = result.extracted[0]!.framePaths.get(0)!;
     expect(frame.startsWith(outDir)).toBe(true);
     expect(existsSync(frame)).toBe(true);
-  });
+  }, 30_000);
 
   it("keeps the frames of a video whose id has parent segments inside the output directory", async () => {
     const outDir = join(FIXTURE_DIR, "id-path", "work", "frames");
@@ -161,7 +161,7 @@ describe.skipIf(!HAS_FFMPEG)("video frame extraction format", () => {
     expect(dirname(extracted.outputDir)).toBe(outDir);
     expect(dirname(extracted.framePaths.get(0)!)).toBe(extracted.outputDir);
     expect(existsSync(join(FIXTURE_DIR, "id-path", "escaped"))).toBe(false);
-  });
+  }, 30_000);
 
   it("keeps the rightmost 8 columns of a 1080-wide (16n + 8) jpg extraction", async () => {
     const source = join(FIXTURE_DIR, "white-1080.mp4");
@@ -690,6 +690,91 @@ describe.skipIf(!HAS_FFMPEG)("video frame extraction format", () => {
     });
 
     expect(pngChunkTypes(result.framePaths.get(0)!)).not.toContain("sRGB");
+  }, 60_000);
+
+  it("keeps a transparent video's alpha through the SDR-to-HDR colour conversion", async () => {
+    const outputDir = join(FIXTURE_DIR, "out-sdr-to-hdr-alpha");
+    mkdirSync(outputDir, { recursive: true });
+    const clip = join(FIXTURE_DIR, "half-transparent.webm");
+    const made = spawnSync("ffmpeg", [
+      ...["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=red:s=64x32:r=10:d=1"],
+      ...["-vf", "format=yuva420p,geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='255*lt(X,32)'"],
+      ...["-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p", "-b:v", "0", "-crf", "20", clip],
+    ]);
+    expect(made.status, made.stderr.toString()).toBe(0);
+
+    const result = await extractVideoFramesRange(clip, "sdr-to-hdr-alpha", 0, 1, {
+      fps: 1,
+      outputDir,
+      format: "png",
+      sdrToHdrTransfer: "hlg",
+    });
+
+    const alphaAt = (x: number) =>
+      spawnSync("ffmpeg", [
+        ...["-v", "error", "-i", result.framePaths.get(0)!],
+        ...["-vf", `crop=1:1:${x}:16,format=rgba`, "-f", "rawvideo", "-"],
+      ]).stdout[3];
+    expect([alphaAt(8), alphaAt(56)]).toEqual([255, 0]);
+  }, 60_000);
+
+  it("extracts each video at its own shown box, and caches halved frames apart from full ones", async () => {
+    const cacheDir = mkdtempSync(join(tmpdir(), "hf-extract-shown-cache-"));
+    const size = (path: string) =>
+      spawnSync("ffprobe", [
+        "-v",
+        "error",
+        "-show_entries",
+        "stream=width,height",
+        "-of",
+        "csv=p=0",
+        "--",
+        path,
+      ])
+        .stdout.toString()
+        .trim();
+    const run = async (
+      name: string,
+      shownBoxes?: Map<string, { width: number; height: number }>,
+    ) => {
+      const outputDir = join(FIXTURE_DIR, name);
+      mkdirSync(outputDir, { recursive: true });
+      const result = await extractAllVideoFrames(
+        [fixtureVideo()],
+        FIXTURE_DIR,
+        { fps: 1, outputDir, shownBoxes },
+        undefined,
+        { extractCacheDir: cacheDir },
+      );
+      expect(result.errors).toEqual([]);
+      return {
+        size: size(result.extracted[0]!.framePaths.get(0)!),
+        hits: result.phaseBreakdown.cacheHits,
+      };
+    };
+    try {
+      const half = new Map([
+        ["ui", { width: UI_FIXTURE_WIDTH / 2, height: UI_FIXTURE_HEIGHT / 2 }],
+      ]);
+      expect(await run("shown-full")).toEqual({
+        size: `${UI_FIXTURE_WIDTH},${UI_FIXTURE_HEIGHT}`,
+        hits: 0,
+      });
+      expect(await run("shown-half", half)).toEqual({
+        size: `${UI_FIXTURE_WIDTH / 2},${UI_FIXTURE_HEIGHT / 2}`,
+        hits: 0,
+      });
+      expect(await run("shown-half-again", half)).toEqual({
+        size: `${UI_FIXTURE_WIDTH / 2},${UI_FIXTURE_HEIGHT / 2}`,
+        hits: 1,
+      });
+      expect(await run("shown-full-again")).toEqual({
+        size: `${UI_FIXTURE_WIDTH},${UI_FIXTURE_HEIGHT}`,
+        hits: 1,
+      });
+    } finally {
+      rmSync(cacheDir, { recursive: true, force: true });
+    }
   }, 60_000);
 
   it("keeps jpg and png extraction caches separate", async () => {

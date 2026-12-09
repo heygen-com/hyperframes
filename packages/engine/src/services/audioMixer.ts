@@ -1,10 +1,11 @@
 // fallow-ignore-file complexity code-duplication
+import { usableCpuCount } from "./systemMemory.js";
 import { isSelfOrAncestorHidden, memberGroupKey, isMemberGroupHidden } from "./mediaHidden.js";
 import { closeSync, existsSync, mkdirSync, openSync, rmSync, writeFileSync } from "fs";
 import { renameWithRetry } from "@hyperframes/core/rename-retry";
 import { removeScratch } from "@hyperframes/core/remove-scratch";
 import { join, dirname, isAbsolute, relative } from "path";
-import { parseHTML } from "linkedom";
+import { parseHTML } from "@hyperframes/parsers/linkedom";
 import {
   extractAudioMetadata,
   ffmpegSeekSeconds,
@@ -12,6 +13,7 @@ import {
   type AudioMetadata,
 } from "../utils/ffprobe.js";
 import { isNotMediaPayload } from "../utils/notMediaPayload.js";
+import { assetRootsRefusal } from "../utils/assetRoots.js";
 import { urlInputArgs } from "../utils/urlInput.js";
 import { clampAudioGain, clipGain } from "@hyperframes/core/audio-gain";
 import { clampFadesToDuration, readElementFades } from "@hyperframes/core/audio-fade";
@@ -23,7 +25,6 @@ import {
 } from "../utils/urlDownloader.js";
 import { DEFAULT_CONFIG, type EngineConfig } from "../config.js";
 import { describeFfmpegFailure, runFfmpeg, type RunFfmpegResult } from "../utils/runFfmpeg.js";
-import { cpus } from "node:os";
 import { createConcurrencyLimit } from "../utils/concurrencyLimit.js";
 import { encodeAac } from "./aacEncode.js";
 import { audioSubprocessEvidence } from "./audioFailureDiagnostic.js";
@@ -69,6 +70,7 @@ import {
   sourceTimeAt,
   timeAtSourceTime,
   type RateSpec,
+  terminalText,
 } from "@hyperframes/core";
 import { readMasterFxChain, resolveAudioGroups } from "@hyperframes/core/audio-groups";
 import { applyAudioFxChain, AudioFxRenderError } from "./audioFxRender.js";
@@ -210,7 +212,7 @@ function legacyFilterScriptOptionIsUnsupported(stderr: string): boolean {
  * than a piecewise-linear volume envelope needs.
  */
 // Caps the ffmpeg runs that prepare clips; all of a long mix's clips at once starved the host (200 clips, 200 ffmpeg).
-const inPrepareSlot = createConcurrencyLimit(Math.max(2, Math.floor(cpus().length / 2)));
+const inPrepareSlot = createConcurrencyLimit(Math.max(2, Math.floor(usableCpuCount() / 2)));
 // A clip read from a URL spends its time waiting on the network, so it needs no CPU-sized limit.
 const inRemotePrepareSlot = createConcurrencyLimit(16);
 
@@ -228,6 +230,7 @@ const VOLUME_SIMPLIFY_EPSILON = 0.005;
 // `-ac 2` uses FFmpeg's default mono-to-stereo rematrix, which attenuates a
 // mono source by 3 dB. Explicitly map front-center into both stereo channels;
 // native stereo sources have FL/FR and pass through unchanged.
+const FFMPEG_EXIT_ENOSPC = 228;
 const STEREO_CHANNEL_FILTER = "pan=stereo|FL=FL+FC|FR=FR+FC";
 
 /**
@@ -358,7 +361,7 @@ export function buildFadeFilters(
   return stages.length ? `,${stages.join(",")}` : "";
 }
 
-/** One track: trim, volume, afade, delay. Legacy and group mixes also pad each branch. */
+/** apad needs asetpts before atrim or FFmpeg 5-8.0 moves delayed audio to t=0. */
 export function buildTrackInputFilter(
   track: Pick<AudioTrack, "start" | "end" | "fadeIn" | "fadeOut" | "tailSeconds">,
   index: number,
@@ -414,7 +417,19 @@ function boundedDetail(message: string, maxLength = 2_000): string {
     : `${redacted.slice(0, head)}…${redacted.slice(-(maxLength - head - 1))}`;
 }
 
-function probeFailure(message: string, elementId: string): AudioProcessingFailure {
+/** Bad media is proven only by bytes we hold: a link that failed to read looks like bad media to ffmpeg. */
+function asLinkReadFailure(failure: AudioProcessingFailure): AudioProcessingFailure {
+  return failure.reason === "invalid_media" || failure.reason === "ffmpeg_failed"
+    ? { ...failure, reason: "download_failed", owner: "system", retryable: true }
+    : failure;
+}
+
+function probeFailure(
+  error: unknown,
+  elementId: string,
+  readsUrl: boolean,
+): AudioProcessingFailure {
+  const message = error instanceof Error ? error.message : String(error);
   const unavailable = /(?:not found|ENOENT|spawn)/i.test(message);
   const cancelled = /(?:aborted|AbortError|cancelled|canceled)/i.test(message);
   const timedOut = /(?:timed?\s*out|timeout|deadline|inactivity)/i.test(message);
@@ -422,7 +437,7 @@ function probeFailure(message: string, elementId: string): AudioProcessingFailur
     /(?:invalid data found|could not find codec parameters|moov atom not found|no audio stream)/i.test(
       message,
     );
-  return {
+  const failure: AudioProcessingFailure = {
     stage: "probe",
     reason: cancelled
       ? "cancelled"
@@ -434,10 +449,12 @@ function probeFailure(message: string, elementId: string): AudioProcessingFailur
             ? "ffmpeg_timeout"
             : "probe_failed",
     owner: cancelled || invalidMedia ? "user" : "system",
-    retryable: !cancelled && !invalidMedia && (unavailable || timedOut),
+    retryable: !cancelled && !invalidMedia,
     elementId,
     detail: boundedDetail(`Audio probe failed for element ${elementId}: ${message}`),
+    cause: error,
   };
+  return readsUrl ? asLinkReadFailure(failure) : failure;
 }
 
 function downloadFailure(error: unknown, elementId: string): AudioProcessingFailure {
@@ -459,6 +476,7 @@ function downloadFailure(error: unknown, elementId: string): AudioProcessingFail
     retryable,
     elementId,
     detail: boundedDetail(`Download failed for audio element ${elementId}: ${message}`),
+    cause: error,
   };
 }
 
@@ -471,7 +489,9 @@ function ffmpegFailure(
   const stderr = result.stderr ?? "";
   let reason: AudioProcessingFailure["reason"] = "ffmpeg_failed";
   let owner: AudioProcessingFailure["owner"] = "system";
-  let retryable = false;
+  const diskFull =
+    result.exitCode === FFMPEG_EXIT_ENOSPC || /No space left on device/i.test(stderr);
+  let retryable = !diskFull;
 
   if (result.failureReason === "external_interruption") {
     reason = "external_interruption";
@@ -479,6 +499,7 @@ function ffmpegFailure(
   } else if (result.terminationReason === "abort") {
     reason = "cancelled";
     owner = "user";
+    retryable = false;
   } else if (result.terminationReason === "inactivity") {
     reason = "ffmpeg_timeout";
     retryable = true;
@@ -489,12 +510,14 @@ function ffmpegFailure(
     /(?:unrecognized option|option (?:was )?not found|no option name near)/i.test(stderr)
   ) {
     reason = "ffmpeg_unsupported";
+    retryable = false;
   } else if (
     (stage === "extract" || stage === "prepare") &&
     /(?:invalid data found|could not find codec parameters|moov atom not found)/i.test(stderr)
   ) {
     reason = "invalid_media";
     owner = "user";
+    retryable = false;
   }
 
   return {
@@ -836,12 +859,8 @@ async function extractAudioSegment(
       failure,
     };
   }
-  let failure = result.success ? undefined : ffmpegFailure(stage, result, ffmpegProcessTimeout);
-  const probedLinkFailedToRead =
-    readsUrl && (failure?.reason === "invalid_media" || failure?.reason === "ffmpeg_failed");
-  if (failure && probedLinkFailedToRead) {
-    failure = { ...failure, reason: "download_failed", owner: "system", retryable: true };
-  }
+  const failed = result.success ? undefined : ffmpegFailure(stage, result, ffmpegProcessTimeout);
+  const failure = failed && readsUrl ? asLinkReadFailure(failed) : failed;
   return {
     success: result.success,
     outputPath,
@@ -1369,6 +1388,7 @@ async function mixThroughFloatSum(
   signal?: AbortSignal,
   config?: Partial<Pick<EngineConfig, "ffmpegProcessTimeout" | "audioGain">> & {
     keepEncoderInputAt?: string;
+    window?: { startSeconds: number; durationSeconds: number };
   },
 ): Promise<MixResult> {
   const sumPath = join(workDir, "master-sum.wav");
@@ -1386,10 +1406,47 @@ async function mixThroughFloatSum(
       ).path
     : sumPath;
   const encodeStart = Date.now();
-  const encoded = await encodeAac(encoderInput, outputPath, totalDuration, {
-    signal,
-    timeout: config?.ffmpegProcessTimeout ?? DEFAULT_CONFIG.ffmpegProcessTimeout,
-  });
+  const timeout = config?.ffmpegProcessTimeout ?? DEFAULT_CONFIG.ffmpegProcessTimeout;
+  const window = config?.window;
+  const deliveryInput = window ? join(workDir, "window.wav") : encoderInput;
+  if (window) {
+    const length = formatFilterNumber(window.durationSeconds);
+    const trimmed = await runFfmpeg(
+      [
+        "-i",
+        encoderInput,
+        "-af",
+        `atrim=start=${formatFilterNumber(window.startSeconds)}:duration=${length},asetpts=PTS-STARTPTS,apad,atrim=0:${length}`,
+        "-acodec",
+        "pcm_f32le",
+        "-ar",
+        "48000",
+        "-y",
+        deliveryInput,
+      ],
+      { signal, timeout },
+    );
+    if (!trimmed.success) {
+      const failure = ffmpegFailure("mix", trimmed, timeout);
+      return {
+        success: false,
+        outputPath,
+        durationMs: sum.durationMs + trimmed.durationMs,
+        tracksProcessed: 0,
+        error: failure.detail,
+        failures: [failure],
+      };
+    }
+  }
+  const encoded = await encodeAac(
+    deliveryInput,
+    outputPath,
+    window?.durationSeconds ?? totalDuration,
+    {
+      signal,
+      timeout,
+    },
+  );
   if (!encoded.success) {
     const failure = ffmpegFailure(
       "mix",
@@ -1406,7 +1463,7 @@ async function mixThroughFloatSum(
     };
   }
   if (config?.keepEncoderInputAt)
-    renameWithRetry(encoderInput, config.keepEncoderInputAt, { copyFallback: true });
+    renameWithRetry(deliveryInput, config.keepEncoderInputAt, { copyFallback: true });
   return {
     ...sum,
     outputPath,
@@ -1432,6 +1489,10 @@ export async function processCompositionAudio(
     urlByAbsentLocalPath?: ReadonlyMap<string, string>;
     audioSidecarUrlByLocalPath?: ReadonlyMap<string, string>;
     keepEncoderInputAt?: string;
+    /** Folders a local source must be in; one outside them, or private there, is never opened. Unset allows any folder. */
+    assetRoots?: readonly string[];
+    /** Deliver only this part of the mix; the whole film is mixed first so effect tails cross into it. */
+    window?: { startSeconds: number; durationSeconds: number };
   },
   compiledDir?: string,
 ): Promise<MixResult> {
@@ -1496,6 +1557,21 @@ export async function processCompositionAudio(
               audioSidecarUrl = config?.audioSidecarUrlByLocalPath?.get(srcPath);
               srcPath = remoteUrl;
               readInPlace = true;
+            } else {
+              const refusal = config?.assetRoots
+                ? assetRootsRefusal(srcPath, config.assetRoots)
+                : null;
+              if (refusal) {
+                failures.push({
+                  stage: "source",
+                  reason: "source_not_found",
+                  owner: "user",
+                  retryable: false,
+                  elementId: element.id,
+                  detail: boundedDetail(`Audio element ${element.id} source is ${refusal}`),
+                });
+                return;
+              }
             }
           }
 
@@ -1549,7 +1625,9 @@ export async function processCompositionAudio(
           // Fallback: if no duration was specified, probe the actual file
           if (element.end - element.start <= 0) {
             console.warn(
-              `[audioMixer] ${element.id} has no data-duration or data-end; its length is unknown, so it plays to the end of its source`,
+              terminalText(
+                `[audioMixer] ${element.id} has no data-duration or data-end; its length is unknown, so it plays to the end of its source`,
+              ),
             );
             let metadata;
             try {
@@ -1558,9 +1636,7 @@ export async function processCompositionAudio(
                 readInPlace ? { signal: effectiveSignal } : undefined,
               );
             } catch (err: unknown) {
-              failures.push(
-                probeFailure(err instanceof Error ? err.message : String(err), element.id),
-              );
+              failures.push(probeFailure(err, element.id, isHttpUrl(srcPath)));
               return;
             }
             const effectiveDuration = timeAtSourceTime(
@@ -1595,7 +1671,7 @@ export async function processCompositionAudio(
                       stage: "extract",
                       reason: "ffmpeg_failed",
                       owner: "system",
-                      retryable: false,
+                      retryable: true,
                       elementId: element.id,
                       detail: boundedDetail(`Audio extract failed for element ${element.id}`),
                     },
@@ -1625,7 +1701,7 @@ export async function processCompositionAudio(
                       stage: "prepare",
                       reason: "ffmpeg_failed",
                       owner: "system",
-                      retryable: false,
+                      retryable: true,
                       elementId: element.id,
                       detail: boundedDetail(`Audio prepare failed for element ${element.id}`),
                     },
@@ -1721,7 +1797,7 @@ export async function processCompositionAudio(
             stage: "internal",
             reason: "internal",
             owner: "system",
-            retryable: false,
+            retryable: true,
             elementId: element.id,
             detail: boundedDetail(
               `Audio processing failed for element ${element.id}: ${
@@ -1925,7 +2001,7 @@ export async function processCompositionAudio(
         stage: "mix",
         reason: "internal",
         owner: "system",
-        retryable: false,
+        retryable: true,
         elementId: groupId,
         detail: boundedDetail(
           `Audio processing failed for group ${groupId}: ${
