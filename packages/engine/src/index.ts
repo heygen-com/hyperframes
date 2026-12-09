@@ -200,7 +200,6 @@ export {
   type CaptureWorkerDiagnostic,
 } from "./services/captureFailure.js";
 export {
-  PAGE_ANSWER_MS,
   PageScriptBusyError,
   isPageScriptBusyError,
   sessionFailure,

@@ -631,6 +631,7 @@ export class RenderStageStalledError extends CaptureFailure {
   readonly code = "RENDER_STAGE_STALLED";
   readonly owner = "system" as const;
   readonly retryable = false as const;
+  readonly stallMs: number;
 
   constructor(phase: string, silentMs: number, progress: number, detail?: string) {
     super({
@@ -638,6 +639,7 @@ export class RenderStageStalledError extends CaptureFailure {
       message: `[Render] ${phase} stalled: no progress for ${silentMs}ms (stuck at ${progress}).${detail ? ` ${detail}` : ""}`,
     });
     this.name = "RenderStageStalledError";
+    this.stallMs = silentMs;
   }
 }
 

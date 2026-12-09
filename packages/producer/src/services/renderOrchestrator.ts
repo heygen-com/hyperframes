@@ -2774,7 +2774,7 @@ export function shouldRetryViaPinnedFallback(args: {
   isDeRendererStall?: boolean;
   /** The producer's no-progress watchdog tripped around a sequential capture call. */
   isSequentialCaptureStall?: boolean;
-  /** The watchdog tripped on a page whose own script never returned: every session stalls the same way. */
+  /** A page whose own script never returned, named by the watchdog or a stall check: every session stalls alike. */
   isPageScriptBusy?: boolean;
   /**
    * The parallel streaming stage's watchdog tripped. Routing-independent

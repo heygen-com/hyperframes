@@ -36,7 +36,7 @@ const STALL_MS = "20000";
 const WATCHDOG_MS = "5000";
 
 describe("the page watchdog's default", () => {
-  it("fires before the capture stall window, whose parallel check retries the render", () => {
+  it("fires before the capture stall window ends", () => {
     const names = [
       "HF_DE_STALL_MS",
       "HF_DE_PARALLEL_STALL_MS",

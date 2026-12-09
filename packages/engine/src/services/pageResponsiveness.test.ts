@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Page } from "puppeteer-core";
-import { watchPageResponsive } from "./pageResponsiveness.js";
+import { stalledSessionFailure, watchPageResponsive } from "./pageResponsiveness.js";
 
 type Answer = "never" | "answers" | "errors";
 
@@ -73,7 +73,7 @@ describe("watchPageResponsive", () => {
     expect(off.send).not.toHaveBeenCalled();
   });
 
-  it("says how long the page has left a ping unanswered, asking it once when none is out", async () => {
+  it("says how long the page has left a ping unanswered for a whole ping interval, asking once if none is out", async () => {
     for (const [answer, silent] of [
       ["never", true],
       ["answers", false],
@@ -83,11 +83,53 @@ describe("watchPageResponsive", () => {
       const watch = watchPageResponsive(page, { timeoutMs: 30_000, onUnresponsive: vi.fn() });
       await vi.advanceTimersByTimeAsync(0);
       const told = watch.silence();
-      await vi.advanceTimersByTimeAsync(2_000);
+      await vi.advanceTimersByTimeAsync(5_100);
       const ms = await told;
-      if (silent) expect(ms).toBeGreaterThanOrEqual(2_000);
+      if (silent) expect(ms).toBeGreaterThanOrEqual(5_000);
       else expect(ms).toBe(0);
       watch.stop();
     }
+  });
+});
+
+describe("a page asked whether it answers after a stall check stops it", () => {
+  it("is not called silent when only Node was busy and the page's answer is waiting to be read", async () => {
+    const sent: number[] = [];
+    const send = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          sent.push(Date.now());
+          setTimeout(() => resolve({ result: { value: 0 } }), 10);
+        }),
+    );
+    const page = { createCDPSession: async () => ({ send, detach: vi.fn(async () => {}) }) };
+    const watch = watchPageResponsive(page as unknown as Pick<Page, "createCDPSession">, {
+      timeoutMs: 30_000,
+      pingEveryMs: 100,
+      onUnresponsive: vi.fn(),
+    });
+    while (sent.length === 0) await new Promise((resolve) => setTimeout(resolve, 5));
+    const blockedUntil = Date.now() + 2_200;
+    while (Date.now() < blockedUntil);
+    expect(await watch.silence()).toBe(0);
+    watch.stop();
+  });
+
+  it("keeps a cancel's own error, however long the page has been silent", async () => {
+    const error = new Error("Parallel worker cancelled");
+    const session = { pageSilence: async () => 9_000, captureStep: "seeking the timeline" };
+    expect(
+      await stalledSessionFailure(session, error, new DOMException("stop", "AbortError")),
+    ).toBe(error);
+  });
+
+  it("names the stall window, its setting and the step when the page stays silent", async () => {
+    const session = { pageSilence: async () => 5_100, captureStep: "seeking the timeline" };
+    const verdict = await stalledSessionFailure(session, new Error("cancelled"), {
+      stallMs: 20_000,
+    });
+    expect(String((verdict as Error).message)).toMatch(
+      /kept the page busy for 20000ms \(while seeking the timeline\).*HF_DE_STALL_MS/,
+    );
   });
 });

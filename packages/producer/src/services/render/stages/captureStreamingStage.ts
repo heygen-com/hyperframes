@@ -77,7 +77,6 @@ import {
   sessionFailure,
   createStallClock,
   isPageScriptBusyError,
-  PAGE_ANSWER_MS,
 } from "@hyperframes/engine";
 import type { FileServerHandle } from "../../fileServer.js";
 import type { ProducerLogger } from "../../../logger.js";
@@ -132,6 +131,7 @@ function poolFailure(error: unknown, probeSession: CaptureSession | null) {
 
 class ParallelCaptureStallError extends Error {
   readonly variant: "drain" | "pool";
+  readonly stallMs: number;
 
   constructor(args: {
     variant: "drain" | "pool";
@@ -152,6 +152,7 @@ class ParallelCaptureStallError extends Error {
     );
     this.name = "ParallelCaptureStallError";
     this.variant = args.variant;
+    this.stallMs = args.stallTimeoutMs;
   }
 }
 
@@ -205,6 +206,7 @@ export type StalledSession = {
 };
 
 /** How long a stalled page has to answer a trivial script before its own script counts as the stall. */
+const PAGE_ANSWER_MS = 2_000;
 
 export const OPENING_CAPTURE_SESSION: StalledSession = {
   captureMode: "screenshot",
@@ -1027,7 +1029,7 @@ export async function runCaptureStreamingStage(
             phaseSummary: phaseSummary(),
           });
           parallelReorder.abort(stallErr);
-          stallController.abort();
+          stallController.abort(stallErr);
         };
         const pollMs = Math.min(budget(), DE_STALL_POLL_MS);
         const stallTimer = setInterval(() => {

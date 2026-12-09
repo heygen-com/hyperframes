@@ -1141,7 +1141,7 @@ async function executeWorkerTask(
       lines: diagnostics,
     };
     const verdict = signal?.aborted
-      ? await stalledSessionFailure(session, error)
+      ? await stalledSessionFailure(session, error, signal.reason)
       : sessionFailure(session, error);
     const failure = classifyCaptureFailure(verdict, {
       signal: verdict === error ? signal : undefined,

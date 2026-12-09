@@ -36,10 +36,7 @@ export function isPageScriptBusyError(err: unknown): boolean {
   return false;
 }
 
-/** How long a page may leave a ping unanswered before a stall is called its script's, not the session's. */
-export const PAGE_ANSWER_MS = 2_000;
-
-/** `sessionFailure` for a session a stall check stopped: a page that does not answer is its script's fault. */
+/** `sessionFailure` after a stall check's stop (it has `stallMs`): a page silent a whole ping interval is at fault. */
 export async function stalledSessionFailure(
   session:
     | {
@@ -50,22 +47,29 @@ export async function stalledSessionFailure(
     | null
     | undefined,
   error: unknown,
+  stop: unknown,
 ): Promise<unknown> {
-  if (session?.pageUnresponsive || !session?.pageSilence) return sessionFailure(session, error);
+  const stallMs = (stop as { stallMs?: unknown } | null | undefined)?.stallMs;
+  if (session?.pageUnresponsive || !session?.pageSilence || typeof stallMs !== "number") {
+    return sessionFailure(session, error);
+  }
   const silentMs = await session.pageSilence();
-  return silentMs >= PAGE_ANSWER_MS
-    ? new PageScriptBusyError(silentMs, { step: session.captureStep })
+  return silentMs > 0
+    ? new PageScriptBusyError(Math.max(silentMs, stallMs), {
+        step: session.captureStep,
+        setting: "HF_DE_STALL_MS",
+      })
     : error;
 }
 
-// Below the capture stall window (60 s), whose parallel check would retry the render first.
+// Below the capture stall window (60 s), so the watchdog names a page that never answers first.
 export const DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS = 45_000;
 export const PING_EVERY_MS = 5_000;
 
 /**
  * Pings the page's main thread on its own CDP session. An answer or an error (no context during a navigation)
  * means the thread is free; no answer for `timeoutMs` calls `onUnresponsive` once. `silence` says how long the page
- * has left a ping unanswered, asking it once when none is out; 0 means it answered within {@link PAGE_ANSWER_MS}.
+ * has left a ping unanswered, asking it once when none is out; 0 means it answered within one ping interval.
  */
 export function watchPageResponsive(
   page: Pick<Page, "createCDPSession">,
@@ -77,7 +81,6 @@ export function watchPageResponsive(
   let client: CDPSession | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
   let pinging: Promise<void> | null = null;
-  let pingSentAt = 0;
   const clock = createStallClock();
   let stopped = false;
   const stop = () => {
@@ -97,7 +100,6 @@ export function watchPageResponsive(
   };
   const ping = (session: CDPSession) => {
     clock.reset();
-    pingSentAt = Date.now();
     pinging = session
       .send("Runtime.evaluate", { expression: "0", returnByValue: true })
       .then(
@@ -107,15 +109,17 @@ export function watchPageResponsive(
       .finally(() => (pinging = null));
   };
   const silence = async (): Promise<number> => {
+    // A short real wait reads an answer already on the socket first, so Node's own lag never counts as the page's.
+    await new Promise((resolve) => setTimeout(resolve, 20));
     if (!client || stopped) return 0;
     if (!pinging) ping(client);
-    const out = Date.now() - pingSentAt;
-    if (out >= PAGE_ANSWER_MS) return out;
+    const out = clock.idle(pingEveryMs);
+    if (out >= pingEveryMs) return out;
     const answered = await Promise.race([
       pinging!.then(() => true),
-      new Promise<false>((resolve) => setTimeout(() => resolve(false), PAGE_ANSWER_MS - out)),
+      new Promise<false>((resolve) => setTimeout(() => resolve(false), pingEveryMs - out)),
     ]);
-    return answered ? 0 : Date.now() - pingSentAt;
+    return answered ? 0 : clock.idle(pingEveryMs);
   };
   // Nothing is timed until the session attaches: a page that can't be attached to is never called unresponsive.
   void Promise.resolve()
