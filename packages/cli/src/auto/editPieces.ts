@@ -37,6 +37,8 @@ const handlerIn = (text: string) =>
 
 const outsideTags = (text: string) => text.replace(COMPLETE_TAG, " ");
 
+export const strayBracket = (text: string): boolean => /[<>]/.test(outsideTags(text));
+
 export const textPiece = (text: string): boolean =>
   OPEN_TAG.test(outsideTags(text)) || handlerIn(text) || SRCDOC.test(text);
 
