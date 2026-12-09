@@ -31,9 +31,8 @@ import { isPlainFile, isPlainName, isRealFolder, makeRealFolder } from "../cache
 /**
  * Upload 192 kb/s stereo MP3 through the service origin's direct-upload routes, then POST
  * `{ version: 1, audio: { type: "asset_id", asset_id } }` with one Idempotency-Key.
- * A completed response wraps StemsJob in `data`. Retry 404 `asset_not_found` for up to a minute while the
- * upload is still being processed, and 409 `request_in_progress` or a dropped
- * connection with the same key and body; other HTTP errors carry `{ error: { code, message } }`.
+ * A completed response wraps StemsJob in `data`. Retry 409 `request_in_progress`, a dropped connection, or a
+ * 404 `asset_not_found` in the first minute with the same key and body; other errors carry `{ error: { code, message } }`.
  * A complete separation contains vocals, drums, bass, guitar, piano and other.
  */
 interface StemsJob {
@@ -48,7 +47,6 @@ const KEY_ENV = "HYPERFRAMES_AUDIO_API_KEY";
 const TIMEOUT_ENV = "HYPERFRAMES_AUDIO_STEMS_TIMEOUT_MS";
 const DEFAULT_TIMEOUT_MS = 30 * 60_000;
 const RETRY_MS = 5000;
-/** How long a just-uploaded asset may read as not found while HeyGen processes it, and how often it is asked again. */
 const ASSET_WAIT_MS = 60_000;
 const ASSET_RETRY_MS = 2000;
 const DONE = "stems.json";
@@ -143,7 +141,6 @@ export function cachedStems(dir: string): Record<string, string> | null {
   return Object.fromEntries(STEM_NAMES.map((name) => [name, join(dir, names[name]!)]));
 }
 
-/** A refusal the same request is sent again after, `ms` later. */
 class Retry extends Error {
   constructor(readonly ms: number) {
     super("retry");
@@ -156,8 +153,6 @@ const dropped = (error: unknown) =>
   error instanceof TypeError &&
   DROPPED.has((error.cause as { code?: string } | undefined)?.code ?? "");
 
-/** How long to wait before asking again: a job still running, or, while `waiting`, an upload HeyGen has not
- * processed yet (404 `asset_not_found`). Null for any other answer. */
 async function retryAfter(response: Response, waiting: boolean): Promise<number | null> {
   if (response.ok) return null;
   const body = (await response
