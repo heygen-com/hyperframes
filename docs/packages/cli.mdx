@@ -1273,12 +1273,7 @@ editor, just playback. Same flags, `--port` defaults to 3003, plus `--proxy` /
 `--no-proxy`.
 
 Both listen on every network interface, so a phone or another computer on your
-network can open them at this machine's LAN address or `.local` name. On such an
-address over plain HTTP, a project file that is not a page is served only to
-this server's own pages: any other request for it, a file's address opened
-directly or fetched by another tool included, gets a 403 unless it sends a
-`Referer` naming this server. `preview` does the same for a project's preview
-files when it is opened on a LAN address. They
+network can open them at this machine's LAN address or `.local` name. They
 answer `localhost`, loopback addresses, and this machine's own addresses and
 names. Any other host name, such as a tunnel, Codespaces or a reverse proxy,
 gets a 403 until you name it in `HYPERFRAMES_PREVIEW_ALLOWED_HOSTS`, the same
@@ -1287,6 +1282,13 @@ setting `preview` uses:
 ```bash
 HYPERFRAMES_PREVIEW_ALLOWED_HOSTS=demo.tunnels.example hyperframes present
 ```
+
+On a host that is not loopback, a request that carries no fetch metadata gets a
+project file that is not a page only when its `Referer` names this server. A
+browser sends no fetch metadata over plain HTTP to a LAN address, so there the
+file is served to this server's own pages, and its address opened directly or
+fetched by another tool gets a 403. `preview` applies the same rule to a
+project's plain preview paths.
 
 Any path they have no page for, and any address carrying a `code` or `state`
 parameter, gets a plain-text `Not found` that cannot be framed or scripted, so a

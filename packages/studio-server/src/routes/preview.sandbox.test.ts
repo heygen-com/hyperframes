@@ -324,6 +324,7 @@ describe("a project file asked for on the plain path by another site", () => {
   it.each([
     ["no Referer", {}],
     ["another site's Referer", { referer: "http://elsewhere.example/page.html" }],
+    ["an Accept that names a page", { accept: "text/html,application/xhtml+xml,*/*;q=0.8" }],
   ])("is refused on a LAN address with no fetch metadata and %s", async (_what, headers) => {
     const res = await load(refusing, headers, lanFile);
     expect(res.status).toBe(403);

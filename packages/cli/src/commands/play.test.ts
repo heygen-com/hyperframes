@@ -653,6 +653,7 @@ describe("a project file another site loads as a sub-resource", () => {
       headers: { Accept: "text/html,application/xhtml+xml,*/*;q=0.8" },
     });
     expect(opened.status).toBe(403);
+    expect(await opened.text()).not.toContain(FILES["logo.png"]);
   });
 });
 
