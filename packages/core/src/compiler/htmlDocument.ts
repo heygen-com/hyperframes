@@ -1,5 +1,5 @@
 import { acceleratedCanvasTrackerSource } from "../pageMotionBlur.js";
-import { PREVIEW_FOR_ANOTHER_SITE_META } from "../studioPreviewMark.js";
+import { PREVIEW_DOCUMENT_HANDOFF, PREVIEW_FOR_ANOTHER_SITE_META } from "../studioPreviewMark.js";
 import { findSceneTemplate, templateContent } from "@hyperframes/parsers/sub-composition-validity";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
 import {
@@ -510,4 +510,69 @@ export function injectScriptsIntoHtml(
   }
 
   return html;
+}
+
+export const previewRuntimeTag = (runtimeUrl: string) =>
+  `<script ${RUNTIME_BOOTSTRAP_ATTR}="1" src="${runtimeUrl}"></script>`;
+
+/** Preview hooks must install before authored head scripts register media consumers. */
+export function withPreviewRuntime(html: string, runtimeUrl: string): string {
+  return insertRuntimeTag(stripEmbeddedRuntimeScripts(html), previewRuntimeTag(runtimeUrl), true);
+}
+
+// An event handler on any tag before the runtime can run while the runtime's own file is still on its way.
+const HANDLER_ATTR = /[\s"'/]on[a-z]+\s*=/i;
+// A CSP meta tag could block our inline handoff/wipe scripts while letting external composition scripts read them.
+const CSP_META_ATTR =
+  /[\s"'/]http-equiv\s*=\s*(?:"[^"]*(?:content-security-policy|&#)[^"]*"|'[^']*(?:content-security-policy|&#)[^']*'|[^\s>]*(?:content-security-policy|&#)[^\s>]*)/i;
+
+const jsString = (value: string) =>
+  JSON.stringify(value)
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/\//g, "\\u002f")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+
+function handoffScript(secret: string): string {
+  const key = jsString(PREVIEW_DOCUMENT_HANDOFF);
+  return `<script>(function(s){var c=document.currentScript;if(c)c.remove();var k=${key};Object.defineProperty(window,k,{configurable:true,value:function(){var v=s;s=null;delete window[k];return v}})})(${jsString(secret)})</script>`;
+}
+
+function wipeScript(): string {
+  const key = jsString(PREVIEW_DOCUMENT_HANDOFF);
+  return `<script>(function(){var c=document.currentScript;if(c)c.remove();var k=${key},t=window[k];if(typeof t==="function")t();delete window[k]})()</script>`;
+}
+
+function hasCspMeta(html: string): boolean {
+  for (const tag of tagsOutsideCommentsAndRawText(html)) {
+    if (
+      !tag.closing &&
+      tag.lowercaseName === "meta" &&
+      CSP_META_ATTR.test(html.slice(tag.start, tag.endAfterBracket))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function findRuntimeSpan(html: string, head: number, runtimeTag: string) {
+  const start = html.indexOf(runtimeTag);
+  const onlyCopyAnywhere = start === html.lastIndexOf(runtimeTag);
+  if (start < head || !onlyCopyAnywhere) return null;
+  for (const tag of tagsOutsideCommentsAndRawText(html)) {
+    if (tag.closing) continue;
+    if (tag.start === start) return { start, end: start + runtimeTag.length };
+    if (HANDLER_ATTR.test(html.slice(tag.start, tag.endAfterBracket))) return null;
+  }
+  return null;
+}
+
+export function withDocumentSecret(html: string, secret: string, runtimeUrl: string): string {
+  const head = headContentStart(html);
+  if (HANDLER_ATTR.test(html.slice(0, head)) || hasCspMeta(html)) return html;
+  const span = findRuntimeSpan(html, head, previewRuntimeTag(runtimeUrl));
+  if (!span) return html;
+  return `${html.slice(0, span.start)}${handoffScript(secret)}${html.slice(span.start, span.end)}${wipeScript()}${html.slice(span.end)}`;
 }
