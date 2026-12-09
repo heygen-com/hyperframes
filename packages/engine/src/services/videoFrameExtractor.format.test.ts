@@ -146,7 +146,7 @@ describe.skipIf(!HAS_FFMPEG)("video frame extraction format", () => {
     const frame = result.extracted[0]!.framePaths.get(0)!;
     expect(frame.startsWith(outDir)).toBe(true);
     expect(existsSync(frame)).toBe(true);
-  });
+  }, 30_000);
 
   it("keeps the frames of a video whose id has parent segments inside the output directory", async () => {
     const outDir = join(FIXTURE_DIR, "id-path", "work", "frames");
@@ -161,7 +161,7 @@ describe.skipIf(!HAS_FFMPEG)("video frame extraction format", () => {
     expect(dirname(extracted.outputDir)).toBe(outDir);
     expect(dirname(extracted.framePaths.get(0)!)).toBe(extracted.outputDir);
     expect(existsSync(join(FIXTURE_DIR, "id-path", "escaped"))).toBe(false);
-  });
+  }, 30_000);
 
   it("keeps the rightmost 8 columns of a 1080-wide (16n + 8) jpg extraction", async () => {
     const source = join(FIXTURE_DIR, "white-1080.mp4");

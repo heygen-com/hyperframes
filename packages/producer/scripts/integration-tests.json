@@ -18,6 +18,8 @@
   "src/services/distributed/blurChunks.configOff.integration.test.ts",
   "src/services/distributed/chunkPrecapture.integration.test.ts",
   "src/services/render/stages/captureStreamingStage.pageBusy.integration.test.ts",
+  "src/services/distributed/posterVideo.integration.test.ts",
+  "src/services/renderOrchestrator.pageUnresponsive.integration.test.ts",
   "src/services/distributed/blurChunks.heldCard.integration.test.ts",
   "src/services/distributed/blurChunks.heldCardFilter.integration.test.ts",
   "src/services/distributed/blurChunks.onceGuardLabel.integration.test.ts",
