@@ -14,7 +14,7 @@ import { join, resolve, win32 } from "node:path";
 import { isHyperframesProject } from "@hyperframes/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readSeen } from "./appHistory.js";
-import { loadProjectDotEnv } from "./dotEnv.js";
+import { loadProjectDotEnv, PROJECT_ENV_KEYS, PROJECT_ENV_ORIGINS } from "./dotEnv.js";
 import {
   AGENT_HANDOFF_FILE,
   agentSession,
@@ -366,6 +366,37 @@ describe("openInDesktop on Linux", () => {
       } finally {
         if (before === undefined) delete process.env.HEYGEN_API_KEY;
         else process.env.HEYGEN_API_KEY = before;
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  // fails without the fix: a CLI started by another CLI took the inherited project values for the shell's own
+  it.skipIf(process.platform === "win32")(
+    "starts the app without project .env values this process inherited from the CLI that started it",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "open-env-inherited-"));
+      const seen = join(dir, "seen");
+      const app = join(dir, "HyperFrames.AppImage");
+      const keys = PROJECT_ENV_KEYS;
+      writeFileSync(app, `#!/bin/sh\nenv > ${JSON.stringify(seen)}\n`);
+      chmodSync(app, 0o755);
+      writeFileSync(join(dir, ".env"), keys.map((name) => `${name}=inherited-${name}`).join("\n"));
+      // The parent CLI loaded the .env and passed its environment on whole, with no list of where values came from.
+      for (const name of keys) vi.stubEnv(name, `inherited-${name}`);
+      vi.stubEnv("ELEVENLABS_API_KEY", "the-person's");
+      vi.stubEnv(PROJECT_ENV_ORIGINS, undefined);
+      loadProjectDotEnv(dir, process.env, () => {});
+      const files = { [launcher("HyperFrames")]: JSON.stringify({ appImage: app }) };
+      try {
+        expect(openInDesktop(FILM, { ...LINUX, read: (p) => files[p] ?? null })).toMatchObject({
+          opened: true,
+        });
+        await vi.waitFor(() => expect(readFileSync(seen, "utf8")).toContain("ELEVENLABS_API_KEY="));
+        const started = readFileSync(seen, "utf8");
+        expect(started).toContain("ELEVENLABS_API_KEY=the-person's");
+        for (const name of keys) expect(started).not.toContain(`inherited-${name}`);
+      } finally {
         rmSync(dir, { recursive: true, force: true });
       }
     },

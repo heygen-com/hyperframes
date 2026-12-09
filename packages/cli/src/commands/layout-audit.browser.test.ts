@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { plainSelector } from "../auto/layoutKept.js";
 import { measureContrast, parseContrastCandidate } from "./contrast-measure.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -85,6 +86,30 @@ describe("layout-audit.browser", () => {
     const issues = runAudit();
 
     expect(issues[0]?.selector).toBe('[data-layout-name="headline"]');
+  });
+
+  it("writes a data-attribute name holding markup, quotes, backslashes and line breaks only as CSS escapes", () => {
+    document.body.innerHTML = `
+      <div data-composition-id="main" data-width="640" data-height="360">
+        <div id="bubble"><div data-layout-name="headline">Quarterly plan overflow</div></div>
+      </div>
+    `;
+    const named = document.querySelector("[data-layout-name]");
+    named?.setAttribute("data-layout-name", '</style><script>go()</script>"\\\n{x}');
+
+    installGeometry({
+      root: rect({ left: 0, top: 0, width: 640, height: 360 }),
+      bubble: rect({ left: 80, top: 120, width: 400, height: 120 }),
+      headline: rect({ left: 96, top: 138, width: 1539, height: 56 }),
+      text: rect({ left: 96, top: 138, width: 1539, height: 56 }),
+    });
+
+    installAuditScript();
+
+    const selector = runAudit()[0]?.selector ?? "";
+    expect(selector).not.toMatch(/[<\n{}]|style>|script>/);
+    expect(plainSelector(selector)).toBe(true);
+    expect(document.querySelector(selector)).toBe(named);
   });
 
   it("flags nowrap text wider than a container that does not clip", () => {

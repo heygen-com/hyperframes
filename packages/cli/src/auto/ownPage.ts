@@ -5,7 +5,7 @@ import {
 } from "../capture/captureCompositionFrame.js";
 import { bundleWithLocalizedFonts } from "../utils/bundleWithLocalizedFonts.js";
 import { serveStaticProjectHtml } from "../utils/staticProjectServer.js";
-import { originGuard } from "./sameOrigin.js";
+import { addressesKnown, originGuard } from "./sameOrigin.js";
 
 const READY_MS = 45_000;
 
@@ -17,16 +17,17 @@ export interface Opening {
 }
 
 /** The project bundled, served and settled in Chrome, which answers only its own origin and the addresses the page
- * writes: a request for anything else refuses what `use` made of it. */
+ * wrote before any edit: a request for anything else refuses what `use` made of it. */
 export async function onOwnPage<T>(
   project: string,
   opening: Opening,
   use: (page: Page, bundledAt: number) => Promise<T>,
 ): Promise<T> {
+  const known = await addressesKnown(project);
   const html = await bundleWithLocalizedFonts(project);
   const bundledAt = Date.now();
   const server = await serveStaticProjectHtml(project, html, `Failed to bind ${opening.bind}`);
-  const guard = originGuard(html, server.url);
+  const guard = originGuard(html, server.url, known);
   let browser: Browser | undefined;
   try {
     const session = await openSettledCompositionPage(html, server.url, {

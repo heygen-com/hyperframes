@@ -6,6 +6,7 @@ import {
   PREVIEW_TIMING,
   previewTiming,
   resetPreviewTiming,
+  sceneStartAt,
   type TimingTick,
 } from "./previewTiming";
 import { resetPreviewTrouble } from "./previewTrouble";
@@ -31,15 +32,21 @@ const tick = (over: Partial<TimingTick>): TimingTick => ({
   hidden: false,
   timelineReady: true,
   picturesShown: true,
+  sceneStart: null,
   shape: readShape,
   ...over,
 });
 
 /** Plays from film time `from` at wall `at` for `ms` in `stepMs` ticks; the film stands still when `still`. */
-function play(at: number, from: number, ms: number, { stepMs = 16, still = false } = {}) {
+function play(
+  at: number,
+  from: number,
+  ms: number,
+  { stepMs = 16, still = false, sceneStart = null as number | null } = {},
+) {
   for (let t = 0; t <= ms; t += stepMs)
     noteTimingTick(
-      tick({ nowMs: at + t, filmTime: still ? from : from + t / 1000, playing: true }),
+      tick({ nowMs: at + t, filmTime: still ? from : from + t / 1000, playing: true, sceneStart }),
     );
 }
 
@@ -99,6 +106,17 @@ describe("preview timing", () => {
     expect(previewTiming().playback).toMatchObject({ holds: 1, heldS: 0.8 });
   });
 
+  it("ends a hold where playback stopped, so time paused never counts as held", () => {
+    play(0, 0, 200, { sceneStart: 0 });
+    play(216, 0.2, 800, { still: true, sceneStart: 0 });
+    noteTimingTick(tick({ nowMs: 1032, filmTime: 0.2 }));
+    play(61_000, 25, 400, { sceneStart: 20 });
+
+    const { holds, heldS, worstScene } = previewTiming().playback;
+    expect({ holds, heldS }).toEqual({ holds: 1, heldS: 0.8 });
+    expect(worstScene).toMatchObject({ startS: 0, heldS: 0.8 });
+  });
+
   it("reads the requests and bytes fetched, and the time requests queued outside DNS and connecting", () => {
     const entry = (over: Partial<PerformanceResourceTiming>) =>
       ({
@@ -143,5 +161,38 @@ describe("preview timing", () => {
     expect(vi.getTimerCount()).toBe(0);
     // The page walk runs on the two firsts and the stop, never for the once-a-second playback posts.
     expect(readShape).toHaveBeenCalledTimes(3);
+  });
+
+  it("names the scene that held and dropped frames most, by its start, numbers only", () => {
+    play(0, 0, 1000, { sceneStart: 0 });
+    play(1000, 10, 700, { still: true, sceneStart: 10 });
+    play(1700, 10, 400, { stepMs: 80, sceneStart: 10 });
+    play(2200, 20, 160, { stepMs: 80, sceneStart: 20 });
+    expect(previewTiming().playback.worstScene).toEqual({
+      startS: 10,
+      holds: 1,
+      heldS: 0.8,
+      longFrames: 5,
+    });
+  });
+
+  it("names no scene when none held or dropped a frame, or the film has no scenes", () => {
+    play(0, 0, 1000, { sceneStart: 0 });
+    expect(previewTiming().playback.worstScene).toBeNull();
+    play(1000, 1, 700, { still: true });
+    expect(previewTiming().playback.worstScene).toBeNull();
+  });
+});
+
+describe("sceneStartAt", () => {
+  it("is the start of the scene covering the time, the later one where two overlap, and null outside them", () => {
+    const scenes = [
+      { start: 0, duration: 6 },
+      { start: 4, duration: 26 },
+    ];
+    expect(sceneStartAt(scenes, 2)).toBe(0);
+    expect(sceneStartAt(scenes, 5)).toBe(4);
+    expect(sceneStartAt(scenes, 30)).toBeNull();
+    expect(sceneStartAt([], 1)).toBeNull();
   });
 });

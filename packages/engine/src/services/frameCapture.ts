@@ -25,6 +25,7 @@ import { join } from "path";
 import { beginFrameRunsOn } from "./beginFramePlatform.js";
 import {
   COMPOSITION_SOURCE_URL,
+  HF_HELD_POSTER_ATTR,
   MEDIA_RENDER_ID_ATTR,
   quantizeSeekTime,
   quantizeTimeToFrame,
@@ -34,12 +35,19 @@ import {
   AUTHORED_SOURCE_END,
   RUNTIME_BOOTSTRAP_ATTR,
   SCENE_CALLBACK_ERROR_PREFIX,
+  RUNTIME_GIF_UNREADABLE_PREFIX,
   type RawAuthoredTiming,
   terminalText,
 } from "@hyperframes/core";
 
 import { readReferenceBackground } from "./referenceBackground.js";
 import { holdRenderFrameVideos } from "./renderFrameVideoHold.js";
+import {
+  DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS,
+  PageScriptBusyError,
+  sessionFailure,
+  watchPageResponsive,
+} from "./pageResponsiveness.js";
 import { asDrawElementCaptureFailure, DrawElementCaptureError } from "./drawElementCaptureError.js";
 import { encodePng } from "../utils/alphaBlit.js";
 import {
@@ -413,6 +421,10 @@ export interface CaptureSession {
    */
   deFrameTimeouts?: number;
   captureStep?: CaptureStep;
+  /** Set when the page's main thread stopped answering and the watchdog closed the page. */
+  pageUnresponsive?: PageScriptBusyError;
+  stopResponsivenessWatch?: () => void;
+  pageSilence?: () => Promise<number>;
   /**
    * drawElement init passed every gate but stopped before verification +
    * canvas injection: the session has no video-frame injector yet (probe
@@ -1874,7 +1886,7 @@ async function constructCaptureSession(
   // See `initializeSession()` below — it calls `initTransparentBackground` for
   // PNG captures after `page.goto(...)` and the `window.__hf` readiness poll.
 
-  return {
+  const session: CaptureSession = {
     browser,
     browserLease,
     page,
@@ -1909,6 +1921,23 @@ async function constructCaptureSession(
     beginFrameNoDamageCount: 0,
     config,
   };
+  const timeoutMs = config?.pageUnresponsiveTimeoutMs ?? DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS;
+  const watch = watchPageResponsive(page, {
+    timeoutMs,
+    onUnresponsive: () => {
+      session.pageUnresponsive = new PageScriptBusyError(timeoutMs, {
+        step: session.captureStep,
+        setting: "PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS",
+      });
+      session.browserConsoleBuffer.push(
+        `[Browser:UNRESPONSIVE] ${session.pageUnresponsive.message}`,
+      );
+      void page.close().catch(() => {});
+    },
+  });
+  session.stopResponsivenessWatch = watch.stop;
+  session.pageSilence = watch.silence;
+  return session;
 }
 
 /**
@@ -3125,7 +3154,7 @@ export async function applyVideoMetadataHints(
 
   // fallow-ignore-next-line complexity
   await page.evaluate(
-    async (metadataHints: CaptureVideoMetadataHint[]) => {
+    async (metadataHints: CaptureVideoMetadataHint[], heldPosterAttr: string) => {
       const posters = new Set<string>();
       for (const hint of metadataHints) {
         if (
@@ -3140,7 +3169,10 @@ export async function applyVideoMetadataHints(
 
         const video = (window.__hfMediaEl?.(hint.id) ??
           document.getElementById(hint.id)) as HTMLVideoElement | null;
-        if (!video || video.hasAttribute("poster")) continue;
+        if (!video) continue;
+        const authored = video.getAttribute("poster");
+        if (authored !== null && !video.hasAttribute(heldPosterAttr))
+          video.setAttribute(heldPosterAttr, authored);
 
         const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${hint.width}" height="${hint.height}"/>`;
         const intrinsicSizePoster = `data:image/svg+xml,${encodeURIComponent(svg)}`;
@@ -3156,6 +3188,7 @@ export async function applyVideoMetadataHints(
       );
     },
     [...hints],
+    HF_HELD_POSTER_ATTR,
   );
 }
 
@@ -3236,9 +3269,11 @@ function recordConsoleScriptError(session: CaptureSession, detail: string | null
   recordCaptureWarnings(session, [{ code: "vfx_failure", message, details: { sources: [error] } }]);
 }
 
+const ONCE_PER_RENDER = [SCENE_CALLBACK_ERROR_PREFIX, RUNTIME_GIF_UNREADABLE_PREFIX];
+
 // Every worker page hits the same scene callback error; the render log names it once.
 function loggedEarlierInRender(session: CaptureSession, text: string): boolean {
-  if (!text.startsWith(SCENE_CALLBACK_ERROR_PREFIX)) return false;
+  if (!ONCE_PER_RENDER.some((prefix) => text.startsWith(prefix))) return false;
   const logged = (session.subTimelineWaitMemo.loggedSceneCallbackErrors ??= []);
   const kept = boundedPageText(text);
   if (logged.includes(kept) || logged.length >= PAGE_LIST_MAX) return true;
@@ -3468,7 +3503,16 @@ async function checkStrictVariables(session: CaptureSession): Promise<void> {
   session.strictVariablesChecked = true;
 }
 
+/** A page the watchdog closed fails with that reason, not the "Target closed" its pending calls get. */
 export async function initializeSession(session: CaptureSession): Promise<void> {
+  try {
+    await initializeSessionPage(session);
+  } catch (error) {
+    throw sessionFailure(session, error);
+  }
+}
+
+async function initializeSessionPage(session: CaptureSession): Promise<void> {
   const { page, serverUrl } = session;
 
   // Forward browser console to host. HyperFrames runtime logs get a dedicated
@@ -6450,6 +6494,7 @@ export async function discardWarmupCapture(
 }
 
 export async function closeCaptureSession(session: CaptureSession): Promise<void> {
+  session.stopResponsivenessWatch?.();
   if (session.chromeMemory) {
     session.chromeMemory.stop();
     // One last sample so the summary reflects the session's end state, not a
