@@ -107,6 +107,11 @@ export interface CaptureSegmentedStageInput {
   completedSegments?: ReadonlySet<number>;
   /** The modes of the segments in `completedSegments`, which all share one. */
   resumedModes?: SegmentModes;
+  /** Checkpoints of unknown mode: `resolve` gets the first session's modes and returns the ones to skip. */
+  resumeCandidates?: {
+    indices: ReadonlySet<number>;
+    resolve: (modes: SegmentModes) => ReadonlySet<number>;
+  };
   /** Called after each segment closes, so the caller can persist a manifest. */
   onSegmentComplete?: (entry: {
     index: number;
@@ -654,6 +659,35 @@ async function runOneSegment(
   return "done";
 }
 
+/** Skips the checkpoints the caller keeps for this session's modes; they count toward the output's mode. */
+function resolveResumeCandidates(run: SegmentRun, workers: SegmentWorker[]): ReadonlySet<number> {
+  const candidates = run.input.resumeCandidates;
+  const [first] = workers;
+  const launchCaptureMode = first?.ctx.session.launchCaptureMode;
+  if (!candidates?.indices.size || !first || !launchCaptureMode) return new Set();
+  const modes = { captureMode: first.ctx.session.captureMode, launchCaptureMode };
+  const kept = candidates.resolve(modes);
+  for (const index of kept) run.input.log.info("[Render] segment skipped (resume)", { index });
+  if (kept.size > 0) {
+    for (const worker of workers) worker.ctx.skipped += kept.size;
+    run.capturedModes.add(segmentModeKey(modes));
+    run.input.observedModes?.frame(modes.captureMode, modes.launchCaptureMode);
+  }
+  return kept;
+}
+
+function queueAfterResume(
+  run: SegmentRun,
+  workers: SegmentWorker[],
+  pending: readonly SegmentSlice[],
+  queue: ReturnType<typeof createSegmentQueue>,
+): ReturnType<typeof createSegmentQueue> {
+  const resumed = resolveResumeCandidates(run, workers);
+  if (resumed.size === 0) return queue;
+  run.pending = pending.filter((segment) => !resumed.has(segment.index));
+  return createSegmentQueue(run.pending);
+}
+
 function assertOneCaptureMode(run: SegmentRun): void {
   const modes = new Set(run.capturedModes);
   if (run.skipSize > 0 && run.input.resumedModes) modes.add(segmentModeKey(run.input.resumedModes));
@@ -725,7 +759,7 @@ export async function runCaptureSegmentedStage(
       input.resumedModes.captureMode,
       input.resumedModes.launchCaptureMode,
     );
-  const queue = createSegmentQueue(pending);
+  let queue = createSegmentQueue(pending);
   // Built from the plan, not from completion order: workers finish out of
   // order, so the concat list must not depend on who finished when.
   const segmentPaths = segments.map((s) => segmentOutputPath(segmentDir, s.index));
@@ -753,6 +787,7 @@ export async function runCaptureSegmentedStage(
   try {
     assertNotAborted();
     await openSegmentWorkersTogether(run, workers);
+    queue = queueAfterResume(run, workers, pending, queue);
     // allSettled, not all: closing a session out from under a worker that is
     // still capturing orphans its ffmpeg and races the CDP connection, so
     // every worker has to stop before the finally runs. The first error is

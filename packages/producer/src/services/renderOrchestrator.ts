@@ -5468,6 +5468,8 @@ async function executeRenderPipeline(input: {
         });
         let segmentManifest = emptySegmentManifest();
         let completedSegments: ReadonlySet<number> = new Set<number>();
+        // Valid checkpoints kept until the stage's first session says which modes this run captures in.
+        let candidateSegments: ReadonlySet<number> = new Set<number>();
         // Forced: screenshot, unless the drawElement override lets the browser pick. Else only a finished probe knows.
         const modesToRun = (forcedScreenshot: boolean): SegmentModes | undefined => {
           if (forcedScreenshot) {
@@ -5490,6 +5492,7 @@ async function executeRenderPipeline(input: {
           segmentDir = openSegmentRun(segmentCacheDir);
           segmentManifest = emptySegmentManifest();
           completedSegments = new Set<number>();
+          candidateSegments = new Set<number>();
           const check = {
             expectedHash: segmentPlanHash,
             totalFrames,
@@ -5511,24 +5514,49 @@ async function executeRenderPipeline(input: {
             segmentManifest.completed = existing.completed.filter(
               (entry) =>
                 completedSegments.has(entry.index) &&
-                toRun !== undefined &&
-                segmentModeKey(entry) === segmentModeKey(toRun),
+                (toRun === undefined || segmentModeKey(entry) === segmentModeKey(toRun)),
             );
-            completedSegments = new Set(segmentManifest.completed.map((entry) => entry.index));
+            const kept = new Set(segmentManifest.completed.map((entry) => entry.index));
+            completedSegments = toRun === undefined ? new Set<number>() : kept;
+            candidateSegments = toRun === undefined ? kept : new Set<number>();
             for (const { index, path } of existing.completed) {
-              if (!completedSegments.has(index) && dirname(path) === segmentDir) {
+              if (!kept.has(index) && dirname(path) === segmentDir) {
                 rmSync(path, { force: true });
               }
             }
             log.info(`[Render] resuming: ${completedSegments.size} segments complete`, {
               segmentDir,
+              ...(candidateSegments.size > 0 && { awaitingCaptureMode: candidateSegments.size }),
             });
             // Published before any ended run's folder is reclaimed, so the cache always names files that exist.
-            if (completedSegments.size > 0) {
+            if (kept.size > 0) {
               writeSegmentManifest(segmentCacheDir, segmentManifest, manifestKey);
             }
           }
           reclaimEndedSegmentRuns(segmentCacheDir);
+        };
+        /** Keeps the candidates captured in `modes`; the others leave the manifest and the disk. */
+        const keepCandidatesFor = (modes: SegmentModes): ReadonlySet<number> => {
+          const matches = (entry: SegmentModes) => segmentModeKey(entry) === segmentModeKey(modes);
+          for (const entry of segmentManifest.completed) {
+            if (
+              candidateSegments.has(entry.index) &&
+              !matches(entry) &&
+              dirname(entry.path) === segmentDir
+            )
+              rmSync(entry.path, { force: true });
+          }
+          segmentManifest.completed = segmentManifest.completed.filter(
+            (entry) => !candidateSegments.has(entry.index) || matches(entry),
+          );
+          writeSegmentManifest(segmentCacheDir, segmentManifest, manifestKey);
+          const kept = new Set(
+            segmentManifest.completed
+              .filter((entry) => candidateSegments.has(entry.index))
+              .map((entry) => entry.index),
+          );
+          candidateSegments = new Set<number>();
+          return kept;
         };
         /** The retry captures on fresh screenshot sessions, so the drawElement probe never captures for it. */
         const switchToScreenshotRetry = async (plan: CapturePlan): Promise<void> => {
@@ -5603,7 +5631,11 @@ async function executeRenderPipeline(input: {
                 workerCount: segmentedPlan.workerCount,
                 browserRecycleEverySegments: resolveSegmentBrowserRecycle(process.env),
                 completedSegments,
-                resumedModes: segmentManifest.completed[0],
+                resumedModes: completedSegments.size > 0 ? segmentManifest.completed[0] : undefined,
+                resumeCandidates:
+                  candidateSegments.size > 0
+                    ? { indices: candidateSegments, resolve: keepCandidatesFor }
+                    : undefined,
                 onSegmentComplete: (entry) => {
                   segmentManifest.completed = [
                     ...segmentManifest.completed.filter((e) => e.index !== entry.index),
