@@ -23,6 +23,7 @@ export class CaptureFailure extends Error {
   readonly pageErrorLines: readonly string[];
   readonly sessionModes: readonly string[];
   readonly frameModes: readonly string[];
+  readonly launchModes: readonly string[];
 
   constructor(input: {
     kind: CaptureFailureKind;
@@ -32,6 +33,7 @@ export class CaptureFailure extends Error {
     pageErrorLines?: readonly string[];
     sessionModes?: readonly string[];
     frameModes?: readonly string[];
+    launchModes?: readonly string[];
   }) {
     super(input.message);
     this.name = "CaptureFailure";
@@ -45,6 +47,7 @@ export class CaptureFailure extends Error {
     this.pageErrorLines = Object.freeze([...(input.pageErrorLines ?? [])]);
     this.sessionModes = Object.freeze([...(input.sessionModes ?? [])]);
     this.frameModes = Object.freeze([...(input.frameModes ?? [])]);
+    this.launchModes = Object.freeze([...(input.launchModes ?? [])]);
     if (input.cause instanceof Error && input.cause.stack) this.stack = input.cause.stack;
   }
 }
@@ -118,6 +121,7 @@ const AUTHORING_ERROR_PATTERNS = [
   /No root \[data-composition-id\]/i,
   /failed to parse/i,
   /unparseable/i,
+  /script kept the page busy/i,
 ];
 
 function messageOf(error: unknown): string {

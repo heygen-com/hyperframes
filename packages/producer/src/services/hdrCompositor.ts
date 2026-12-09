@@ -11,7 +11,7 @@
  * `captureHdrResources.ts`.
  */
 
-import { readSync } from "fs";
+import { readFileSync, readSync } from "fs";
 import type { HdrFrameLease, HdrFrameWindows } from "./hdrFrameWindows.js";
 import { join } from "path";
 import {
@@ -37,6 +37,7 @@ import {
 import type { ProducerLogger } from "../logger.js";
 import { type HdrImageTransferCache } from "./hdrImageTransferCache.js";
 import { writeFileExclusiveSync } from "./render/shared.js";
+import { formatCaptureFrameName } from "../utils/paths.js";
 import { type HdrPerfCollector, timeHdrPhase, timeHdrPhaseAsync } from "./render/hdrPerf.js";
 
 // ─── Diagnostic helpers ────────────────────────────────────────────────────
@@ -570,6 +571,29 @@ export interface HdrCompositeContext {
   debugDumpEnabled: boolean;
   debugDumpDir: string | null;
   hdrPerf?: HdrPerfCollector;
+  /** Opaque PNGs of the window's frames, captured as this compositor would draw a frame with no transition. */
+  precapturedFramesDir?: string;
+}
+
+/** Draws window frame `index` from its precaptured PNG; false when there is none to draw from. */
+export function drawPrecapturedFrame(
+  ctx: HdrCompositeContext,
+  index: number,
+  canvas: Buffer,
+): boolean {
+  if (!ctx.precapturedFramesDir) return false;
+  const dir = ctx.precapturedFramesDir;
+  timeHdrPhase(ctx.hdrPerf, "precapturedDrawMs", () => {
+    const png = decodePng(readFileSync(join(dir, formatCaptureFrameName(index, "png"))));
+    if (png.width !== ctx.width || png.height !== ctx.height) {
+      throw new Error(
+        `precaptured frame ${index} is ${png.width}x${png.height}, the canvas ${ctx.width}x${ctx.height}`,
+      );
+    }
+    blitRgba8OverRgb48le(png.data, canvas, ctx.width, ctx.height, ctx.compositeTransfer);
+  });
+  if (ctx.hdrPerf) ctx.hdrPerf.precapturedFrames += 1;
+  return true;
 }
 
 // ─── Per-frame compositor ──────────────────────────────────────────────────

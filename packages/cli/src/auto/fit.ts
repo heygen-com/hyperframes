@@ -74,7 +74,7 @@ function placeOf(name: string, defaults: JsonObject): string[] {
     const has = Array.isArray(was)
       ? /^\d+$/.test(key) && Number(key) < was.length
       : isObject(was) && Object.hasOwn(was, key);
-    if (!has) throw new Refused(`"${name}" is not a value this effect has`);
+    if (!has) throw new Refused(`"${name}" is not a value this effect has`, "bad_answer");
     was = (was as Record<string, Json>)[key];
   }
   return path;

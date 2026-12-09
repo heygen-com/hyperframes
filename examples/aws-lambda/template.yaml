@@ -556,6 +556,16 @@ Resources:
                                   NumericEquals: 2
                                 - Variable: $.Payload.CaptureMode
                                   IsPresent: true
+                                - Variable: $.Payload.LaunchCaptureMode
+                                  IsPresent: true
+                              Next: ChunkRecordWithLaunchMode
+                            - And:
+                                - Variable: $.Payload.ChunkRecordVersion
+                                  IsPresent: true
+                                - Variable: $.Payload.ChunkRecordVersion
+                                  NumericEquals: 2
+                                - Variable: $.Payload.CaptureMode
+                                  IsPresent: true
                               Next: ChunkRecord
                             - And:
                                 - Variable: $.Payload.ChunkRecordVersion
@@ -573,6 +583,18 @@ Resources:
                             FramesEncoded.$: "$.Payload.FramesEncoded"
                             DurationMs.$: "$.Payload.DurationMs"
                             ChunkRecordVersion.$: "$.Payload.ChunkRecordVersion"
+                          End: true
+                        # A worker from before launch modes sends none; its record goes through ChunkRecord.
+                        ChunkRecordWithLaunchMode:
+                          Type: Pass
+                          Parameters:
+                            ChunkIndex.$: "$.Payload.ChunkIndex"
+                            Attempt.$: "$.Payload.Attempt"
+                            CaptureMode.$: "$.Payload.CaptureMode"
+                            FramesEncoded.$: "$.Payload.FramesEncoded"
+                            DurationMs.$: "$.Payload.DurationMs"
+                            ChunkRecordVersion.$: "$.Payload.ChunkRecordVersion"
+                            LaunchCaptureMode.$: "$.Payload.LaunchCaptureMode"
                           End: true
                         ChunkRecordWithoutMode:
                           Type: Fail

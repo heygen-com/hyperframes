@@ -4,6 +4,7 @@ import {
   audioFailureDiagnostics,
   cpuBudget,
   type VideoEncoderSettings,
+  isPageScriptBusyError,
 } from "@hyperframes/engine";
 // fallow-ignore-file unused-type circular-dependency code-duplication complexity
 /**
@@ -1077,6 +1078,17 @@ function hasUsableVideoDimensions(metadata: ExtractedVideoReadinessInput["metada
   );
 }
 
+/** Which videos a capture page holds (no media of its own, drawn from extracted frames) and the box each gets. */
+export function heldVideoCaptureOptions(
+  nativeHdrVideoIds: ReadonlySet<string>,
+  extractedVideos: readonly ExtractedVideoReadinessInput[],
+): { skipReadinessVideoIds: string[]; videoMetadataHints: CaptureVideoMetadataHint[] } {
+  return {
+    skipReadinessVideoIds: collectVideoReadinessSkipIds(nativeHdrVideoIds, extractedVideos),
+    videoMetadataHints: collectVideoMetadataHints(extractedVideos),
+  };
+}
+
 export function collectVideoMetadataHints(
   extractedVideos: readonly ExtractedVideoReadinessInput[],
 ): CaptureVideoMetadataHint[] {
@@ -1573,9 +1585,13 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
       missingRanges = remaining;
       attempt++;
     } catch (caught) {
-      // A stalled attempt fails like the per-call protocol timeout it stands in for.
+      // A stalled attempt fails like the per-call protocol timeout it stands in for, unless the composition caused it.
       const error =
-        attemptSignal?.aborted && !options.abortSignal?.aborted ? attemptSignal.reason : caught;
+        attemptSignal?.aborted &&
+        !options.abortSignal?.aborted &&
+        classifyCaptureFailure(caught).kind !== "authoring"
+          ? attemptSignal.reason
+          : caught;
       const failure = classifyCaptureFailure(error, { signal: options.abortSignal });
       // A cancelled render tears the browser down, which surfaces as a
       // transient-looking `Target closed`. Rethrow immediately so cancellation
@@ -2758,6 +2774,8 @@ export function shouldRetryViaPinnedFallback(args: {
   isDeRendererStall?: boolean;
   /** The producer's no-progress watchdog tripped around a sequential capture call. */
   isSequentialCaptureStall?: boolean;
+  /** A page whose own script never returned, named by the watchdog or a stall check: every session stalls alike. */
+  isPageScriptBusy?: boolean;
   /**
    * The parallel streaming stage's watchdog tripped. Routing-independent
    * like the sequential stall: on the non-drawElement router (default
@@ -2778,7 +2796,7 @@ export function shouldRetryViaPinnedFallback(args: {
   /** The failed attempt captured through BeginFrame; screenshot is the baseline for any failure there. */
   isBeginFrameCapture?: boolean;
 }): boolean {
-  if (args.isCancellation || args.isEncoderInterrupted) return false;
+  if (args.isCancellation || args.isEncoderInterrupted || args.isPageScriptBusy) return false;
   if (args.isVerifyError || args.isDeCaptureError) return true;
   if (args.isBeginFrameCapture === true) return true;
   if (args.isDeRendererStall === true || args.isSequentialCaptureStall === true) return true;
@@ -2803,6 +2821,8 @@ export function isDeRendererStallError(err: unknown): boolean {
  * wraps its typed cause in CaptureStageError, so match both the inner name and
  * the stable, mode-bearing outer message.
  */
+export { isPageScriptBusyError };
+
 export function isSequentialCaptureStallError(err: unknown): boolean {
   if (!(err instanceof Error)) return false;
   return (
@@ -5448,6 +5468,8 @@ async function executeRenderPipeline(input: {
         });
         let segmentManifest = emptySegmentManifest();
         let completedSegments: ReadonlySet<number> = new Set<number>();
+        // Valid checkpoints kept until the stage's first session says which modes this run captures in.
+        let candidateSegments: ReadonlySet<number> = new Set<number>();
         // Forced: screenshot, unless the drawElement override lets the browser pick. Else only a finished probe knows.
         const modesToRun = (forcedScreenshot: boolean): SegmentModes | undefined => {
           if (forcedScreenshot) {
@@ -5470,6 +5492,7 @@ async function executeRenderPipeline(input: {
           segmentDir = openSegmentRun(segmentCacheDir);
           segmentManifest = emptySegmentManifest();
           completedSegments = new Set<number>();
+          candidateSegments = new Set<number>();
           const check = {
             expectedHash: segmentPlanHash,
             totalFrames,
@@ -5491,24 +5514,49 @@ async function executeRenderPipeline(input: {
             segmentManifest.completed = existing.completed.filter(
               (entry) =>
                 completedSegments.has(entry.index) &&
-                toRun !== undefined &&
-                segmentModeKey(entry) === segmentModeKey(toRun),
+                (toRun === undefined || segmentModeKey(entry) === segmentModeKey(toRun)),
             );
-            completedSegments = new Set(segmentManifest.completed.map((entry) => entry.index));
+            const kept = new Set(segmentManifest.completed.map((entry) => entry.index));
+            completedSegments = toRun === undefined ? new Set<number>() : kept;
+            candidateSegments = toRun === undefined ? kept : new Set<number>();
             for (const { index, path } of existing.completed) {
-              if (!completedSegments.has(index) && dirname(path) === segmentDir) {
+              if (!kept.has(index) && dirname(path) === segmentDir) {
                 rmSync(path, { force: true });
               }
             }
             log.info(`[Render] resuming: ${completedSegments.size} segments complete`, {
               segmentDir,
+              ...(candidateSegments.size > 0 && { awaitingCaptureMode: candidateSegments.size }),
             });
             // Published before any ended run's folder is reclaimed, so the cache always names files that exist.
-            if (completedSegments.size > 0) {
+            if (kept.size > 0) {
               writeSegmentManifest(segmentCacheDir, segmentManifest, manifestKey);
             }
           }
           reclaimEndedSegmentRuns(segmentCacheDir);
+        };
+        /** Keeps the candidates captured in `modes`; the others leave the manifest and the disk. */
+        const keepCandidatesFor = (modes: SegmentModes): ReadonlySet<number> => {
+          const matches = (entry: SegmentModes) => segmentModeKey(entry) === segmentModeKey(modes);
+          for (const entry of segmentManifest.completed) {
+            if (
+              candidateSegments.has(entry.index) &&
+              !matches(entry) &&
+              dirname(entry.path) === segmentDir
+            )
+              rmSync(entry.path, { force: true });
+          }
+          segmentManifest.completed = segmentManifest.completed.filter(
+            (entry) => !candidateSegments.has(entry.index) || matches(entry),
+          );
+          writeSegmentManifest(segmentCacheDir, segmentManifest, manifestKey);
+          const kept = new Set(
+            segmentManifest.completed
+              .filter((entry) => candidateSegments.has(entry.index))
+              .map((entry) => entry.index),
+          );
+          candidateSegments = new Set<number>();
+          return kept;
         };
         /** The retry captures on fresh screenshot sessions, so the drawElement probe never captures for it. */
         const switchToScreenshotRetry = async (plan: CapturePlan): Promise<void> => {
@@ -5563,6 +5611,7 @@ async function executeRenderPipeline(input: {
                   bitrate: effectiveBitrate,
                   pixelFormat: preset.pixelFormat,
                   vp9CpuUsed: cfg.vp9CpuUsed,
+                  vp9Deadline: cfg.vp9Deadline,
                   useGpu: job.config.useGpu,
                   imageFormat: segmentImageFormat,
                   hdr: preset.hdr,
@@ -5582,7 +5631,11 @@ async function executeRenderPipeline(input: {
                 workerCount: segmentedPlan.workerCount,
                 browserRecycleEverySegments: resolveSegmentBrowserRecycle(process.env),
                 completedSegments,
-                resumedModes: segmentManifest.completed[0],
+                resumedModes: completedSegments.size > 0 ? segmentManifest.completed[0] : undefined,
+                resumeCandidates:
+                  candidateSegments.size > 0
+                    ? { indices: candidateSegments, resolve: keepCandidatesFor }
+                    : undefined,
                 onSegmentComplete: (entry) => {
                   segmentManifest.completed = [
                     ...segmentManifest.completed.filter((e) => e.index !== entry.index),
@@ -5736,6 +5789,7 @@ async function executeRenderPipeline(input: {
                   bitrate: effectiveBitrate,
                   pixelFormat: preset.pixelFormat,
                   vp9CpuUsed: cfg.vp9CpuUsed,
+                  vp9Deadline: cfg.vp9Deadline,
                   useGpu: job.config.useGpu,
                   imageFormat: captureOptions.format || "jpeg",
                   ...(videoLayer ? { videoLayer: videoLayer.layer } : {}),
@@ -5797,6 +5851,7 @@ async function executeRenderPipeline(input: {
               deParallelRouter,
               isDeRendererStall: isDeStall,
               isSequentialCaptureStall: isSequentialStall,
+              isPageScriptBusy: isPageScriptBusyError(err),
               isParallelCaptureStall: isParallelStall,
               isEncoderDeath,
               isTransientCaptureError: isTransientBrowserError(err),

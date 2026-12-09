@@ -30,10 +30,15 @@ export function runnerFor(source) {
   return /\bfrom\s+["']node:test["']/.test(source) ? "node" : "vitest";
 }
 
-// Fixed by file count, never by elapsed time: about 60 runs in total, between 2 and 10 per file.
-export function runsFor(fileCount) {
-  return Math.min(10, Math.max(2, Math.floor(60 / fileCount)));
+// About 60 runs in total, between 2 and 10 per file; a render or browser integration file reruns at most twice.
+export function runsFor(fileCount, integration = false) {
+  const runs = Math.min(10, Math.max(2, Math.floor(60 / fileCount)));
+  return integration ? Math.min(runs, INTEGRATION_RUNS) : runs;
 }
+
+const INTEGRATION_RUNS = 2;
+// The job's 60 minutes less its setup; each file gets an equal share of what is left, and always one run.
+export const RERUN_BUDGET_MS = 40 * 60_000;
 
 // A run that hangs is a failing run, not a reason to wait for the job limit.
 const RUN_TIMEOUT_MS = 120_000;
@@ -55,8 +60,7 @@ export function command(file) {
 // As packages/producer/scripts/run-test-lane.mjs runs it. An empty HYPERFRAMES_BROWSER_PATH leaves the engine its
 // pinned headless shell, which BeginFrame capture needs (chromeHostCeiling.ts browserPathFromEnv takes it first).
 function inProducerLane(spec, rel) {
-  const manifest = readFileSync(`${PRODUCER}scripts/integration-tests.json`, "utf8");
-  const lane = JSON.parse(manifest).includes(rel) ? "integration" : "unit";
+  const lane = isProducerIntegration(rel) ? "integration" : "unit";
   const env = { ...spec.env, HYPERFRAMES_TEST_LANE: lane, HYPERFRAMES_BROWSER_PATH: "" };
   if (lane === "integration") return { ...spec, env };
   const noNetwork = "./scripts/no-network.mjs";
@@ -64,6 +68,17 @@ function inProducerLane(spec, rel) {
     return { ...spec, env, args: ["test", "--preload", noNetwork, ...spec.args.slice(1)] };
   const nodeOptions = `${process.env.NODE_OPTIONS ?? ""} --import ${noNetwork}`.trim();
   return { ...spec, env: { ...env, NODE_OPTIONS: nodeOptions } };
+}
+
+function isProducerIntegration(rel) {
+  return JSON.parse(readFileSync(`${PRODUCER}scripts/integration-tests.json`, "utf8")).includes(
+    rel,
+  );
+}
+
+export function isIntegration(file) {
+  if (/\.integration\.(test|spec)\./.test(file)) return true;
+  return file.startsWith(PRODUCER) && isProducerIntegration(file.slice(PRODUCER.length));
 }
 
 function runnerCommand(file) {
@@ -134,33 +149,40 @@ const CONFIG_AND_TESTS = [
   "vitest.workspace.*",
 ];
 
-function runFile(file, runs) {
+function prepareFile(file) {
   const spec = command(file);
   if (spec.vitest && !isCollected(file)) {
     console.log(`skipped: ${file}: not collected by the package's vitest config`);
-    return [];
+    return null;
   }
-  let failed = 0;
-  for (let i = 1; i <= runs; i++) {
-    const { ok, output } = runOnce(spec);
-    if (ok) continue;
-    failed++;
-    console.log(`::group::${file} run ${i}/${runs} failed\n${output}\n::endgroup::`);
-  }
-  const verdict = verdictFor(failed, runs);
-  console.log(`${verdict}: ${file}: ${runs - failed}/${runs} passed`);
-  return failed === 0 ? [] : [`${file} (${verdict}, ${failed}/${runs} failed)`];
+  return () => runOnce(spec);
 }
 
-function rerun(files) {
-  const runs = runsFor(files.length);
-  console.log(`Re-running ${files.length} test file(s) ${runs} times each under CPU contention`);
-  const burners = startBurners();
-  try {
-    return files.flatMap((file) => runFile(file, runs));
-  } finally {
-    for (const b of burners) b.kill();
+function runFile(file, runs, deadline, attempt, now) {
+  let failed = 0;
+  let ran = 0;
+  while (ran < runs && (ran === 0 || now() < deadline)) {
+    ran++;
+    const { ok, output } = attempt();
+    if (ok) continue;
+    failed++;
+    console.log(`::group::${file} run ${ran}/${runs} failed\n${output}\n::endgroup::`);
   }
+  const cut = ran < runs ? `, stopped at its share of the time budget` : "";
+  const verdict = verdictFor(failed, ran);
+  console.log(`${verdict}: ${file}: ${ran - failed}/${ran} passed${cut}`);
+  return failed === 0 ? [] : [`${file} (${verdict}, ${failed}/${ran} failed)`];
+}
+
+export function rerun(files, { prepare = prepareFile, now = Date.now } = {}) {
+  console.log(`Re-running ${files.length} test file(s) under CPU contention`);
+  const start = now();
+  return files.flatMap((file, i) => {
+    const attempt = prepare(file);
+    if (!attempt) return [];
+    const share = (RERUN_BUDGET_MS - (now() - start)) / (files.length - i);
+    return runFile(file, runsFor(files.length, isIntegration(file)), now() + share, attempt, now);
+  });
 }
 
 function fail(message) {
@@ -183,7 +205,13 @@ function main() {
   const files = selectTestFiles(git("diff", "-M", "--name-status", base, "HEAD", "--", "packages"));
   rejectRetries(base);
   if (process.argv.includes("--list")) return printList(files);
-  const failures = rerun(files);
+  const burners = startBurners();
+  let failures;
+  try {
+    failures = rerun(files);
+  } finally {
+    for (const b of burners) b.kill();
+  }
   if (failures.length > 0) fail(`Failing tests: ${failures.join(", ")}`);
 }
 

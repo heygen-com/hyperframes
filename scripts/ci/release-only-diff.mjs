@@ -10,7 +10,7 @@ import { pathToFileURL } from "node:url";
 import { releaseVersionOf, skipsChangelog } from "../changelog-skip.mjs";
 
 const MANIFESTS = new Set(["package.json", "plugin.json", "gemini-extension.json"]);
-const RELEASE_NOTES = /^releases\/v\d+\.\d+\.\d+[^/]*\.md$/;
+export const RELEASE_NOTES = /^releases\/v\d+\.\d+\.\d+[^/]*\.md$/;
 const CHANGELOG = "docs/changelog.mdx";
 const UNREVIEWED = ["<!-- TODO: write a 1-2 sentence release summary here. -->", "<!-- Style bar:"];
 

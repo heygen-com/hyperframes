@@ -1,3 +1,5 @@
+import { HF_HELD_POSTER_ATTR } from "../compiler/mediaRenderIds.js";
+
 /** Media elements swapped to their proxy, each with the src attribute it had before the swap. */
 export const swappedElements = new WeakMap<Element, string | null>();
 
@@ -46,7 +48,8 @@ export function unproxiedSrc(el: Element): string | null {
 export const heldPosters = new WeakMap<Element, { poster: string | null; since: number }>();
 
 export function unheldPoster(el: Element): string | null {
-  return heldPosters.has(el) ? (heldPosters.get(el)?.poster ?? null) : el.getAttribute("poster");
+  if (heldPosters.has(el)) return heldPosters.get(el)?.poster ?? null;
+  return el.getAttribute(HF_HELD_POSTER_ATTR) ?? el.getAttribute("poster");
 }
 
 const STILL_STANDS_IN_MS = 2000;

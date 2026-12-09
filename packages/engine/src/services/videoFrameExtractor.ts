@@ -1414,7 +1414,14 @@ async function streamCopyWithRebuiltSeekIndex(
       ],
       { signal, timeout },
     );
-    kept = result.success && existsSync(path) && statSync(path).size < limit;
+    kept =
+      result.success &&
+      existsSync(path) &&
+      statSync(path).size < limit &&
+      (await extractMediaMetadata(path, { signal }).then(
+        () => true,
+        () => false,
+      ));
     return kept ? { dir, path } : undefined;
   } finally {
     if (!kept) rmSync(dir, { recursive: true, force: true });
