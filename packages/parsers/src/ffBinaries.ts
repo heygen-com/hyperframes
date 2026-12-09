@@ -117,9 +117,6 @@ function scanPath(name: FfBinaryName): string | undefined {
   const searchDirs = trustedPathDirs();
   if (searchDirs.length === 0) return undefined;
 
-  // Only extensions the OS runs as a native executable. A PATHEXT script
-  // (.bat, .cmd, .js, ...) is a wrapper around some other program, so taking
-  // it as ffprobe runs that program with ffprobe's arguments instead.
   const extensions = process.platform === "win32" ? [".exe", ".com", ""] : [""];
   const candidates: string[] = [];
   for (const dir of searchDirs) {
