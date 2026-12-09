@@ -895,11 +895,12 @@ const H264_ARGS = [
 ];
 const CORES = availableParallelism();
 const PLAYING_TRANSCODES = CORES >= 8 ? 2 : 1;
+const THREADS_CEILING = 16;
 const MAX_ENCODE_THREADS = boundedEnvInteger(
   "HYPERFRAMES_PROXY_THREADS",
-  Math.max(1, Math.floor(CORES / 2)),
+  Math.max(1, Math.min(THREADS_CEILING, Math.floor(CORES / 2))),
   1,
-  16,
+  THREADS_CEILING,
 );
 
 /** Caps ffmpeg encode threads for every proxy caller so playback keeps cores free. */
