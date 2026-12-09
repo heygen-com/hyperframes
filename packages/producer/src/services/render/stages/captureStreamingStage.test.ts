@@ -1,4 +1,3 @@
-// fallow-ignore-file code-duplication
 import { afterAll, beforeEach, describe, expect, it, mock, setSystemTime, vi } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,6 +7,10 @@ const fixtureRoot = mkdtempSync(join(tmpdir(), "hf-stage-test-"));
 const framesDir = join(fixtureRoot, "frames");
 afterAll(() => rmSync(fixtureRoot, { recursive: true, force: true }));
 import { CaptureFailure } from "@hyperframes/engine";
+import {
+  isPageScriptBusyError,
+  PageScriptBusyError,
+} from "../../../../../engine/src/services/pageResponsiveness.js";
 import { CaptureStageError, getCaptureStageBrowserConsole } from "../captureStageError.js";
 import { createCapturePlan } from "../capturePlan.js";
 import { ObservedCaptureModes } from "../perfSummary.js";
@@ -36,6 +39,7 @@ const spawnStreamingEncoder = mock(async () => ({
 let failCaptureFrameToBuffer = false;
 let failInitializeSession = false;
 let hangParallelUntilAbort = false;
+let hangAbortCause: Error | undefined;
 // Parallel capture that writes this many frames, then wedges until aborted: on its first attempt,
 // or a list with each attempt's count (an attempt past the list completes).
 let stallParallelAfterFrames: number | number[] | null = null;
@@ -194,7 +198,12 @@ const poolError = (stop: { pool?: Error }) =>
 // Simulates a wedged worker: no further progress, then the pool's generic rejection once aborted.
 function rejectWhenAborted(signal: AbortSignal | undefined): Promise<void> {
   return new Promise<void>((_resolve, reject) => {
-    const fail = () => reject(new Error("[Parallel] Capture failed: aborted"));
+    const fail = () =>
+      reject(
+        new Error(`[Parallel] Capture failed: ${hangAbortCause?.message ?? "aborted"}`, {
+          cause: hangAbortCause,
+        }),
+      );
     if (signal?.aborted) return fail();
     signal?.addEventListener("abort", fail, { once: true });
   });
@@ -227,6 +236,7 @@ function fakeSession(screenshot: boolean) {
 }
 
 mock.module("@hyperframes/engine", () => ({
+  isPageScriptBusyError,
   calculateOptimalWorkers: () => 1,
   psnrDb: async (frame: Buffer, truth: Buffer) => {
     psnrCalls.push(Number(truth.toString().split("-")[1]));
@@ -433,7 +443,7 @@ mock.module("../../renderOrchestrator.js", () => ({
 mock.module("../../hdrCompositor.js", () => ({
   closeHdrVideoFrameSource: () => {},
   resolveCompositeTransfer: () => "srgb",
-  sanitizeTransitionMeta: (raw: unknown) => (Array.isArray(raw) ? raw : []),
+  readTransitionRanges: async () => [],
 }));
 
 mock.module("./captureHdrResources.js", () => ({
@@ -651,6 +661,31 @@ describe("runCaptureStreamingStage", () => {
     expect((caught as Error).message).toContain("Chrome/152.0.7977.30");
     // Parent signal never fired, so the orchestrator won't read this as a cancel.
     expect(input.abortSignal).toBeUndefined();
+  });
+
+  it("fails on the page's verdict, not a retryable stall, when a stalled worker's page stopped answering", async () => {
+    hangParallelUntilAbort = true;
+    hangAbortCause = new PageScriptBusyError(2_100, { step: "seeking the timeline" });
+    const prev = process.env.HF_DE_STALL_MS;
+    process.env.HF_DE_STALL_MS = "50";
+    const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+    const baseInput = createInput({ forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 });
+    const caught = await runCaptureStreamingStage({
+      ...baseInput,
+      totalFrames: 100,
+      plan: { ...baseInput.plan, workerCount: 2, forceParallelStream: true },
+      parallelCaptureLabel: "screenshot",
+    }).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    hangParallelUntilAbort = false;
+    hangAbortCause = undefined;
+    if (prev === undefined) delete process.env.HF_DE_STALL_MS;
+    else process.env.HF_DE_STALL_MS = prev;
+
+    expect((caught as Error).name).not.toBe("ParallelCaptureStallError");
+    expect((caught as Error).message).toContain("kept the page busy");
   });
 
   describe("a system sleep during capture", () => {

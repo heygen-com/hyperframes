@@ -403,6 +403,24 @@ describe("a CLI child of the CLI", () => {
     }
   });
 
+  // fails without the fix: with no list from the launching CLI, the inherited value counted as the shell's own
+  it("keeps an inherited value equal to the project .env's as a project key, with no list from the launching CLI", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-dotenv-child-"));
+    try {
+      writeFileSync(join(dir, ".env"), "GEMINI_API_KEY=from-project\nFIGMA_TOKEN=from-project\n");
+      vi.stubEnv(PROJECT_ENV_ORIGINS, undefined);
+      vi.stubEnv("GEMINI_API_KEY", "from-project");
+      vi.stubEnv("FIGMA_TOKEN", "the-person's");
+      inheritProjectEnvOrigins();
+      loadProjectDotEnv(dir, process.env, vi.fn());
+      expect(projectEnvDir("GEMINI_API_KEY")).toBe(dir);
+      expect(projectEnvDir("FIGMA_TOKEN")).toBeUndefined();
+      expect(process.env.FIGMA_TOKEN).toBe("the-person's");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("does not load a key again that gave way in the launching CLI", () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-dotenv-child-"));
     try {

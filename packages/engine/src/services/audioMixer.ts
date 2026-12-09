@@ -425,10 +425,11 @@ function asLinkReadFailure(failure: AudioProcessingFailure): AudioProcessingFail
 }
 
 function probeFailure(
-  message: string,
+  error: unknown,
   elementId: string,
   readsUrl: boolean,
 ): AudioProcessingFailure {
+  const message = error instanceof Error ? error.message : String(error);
   const unavailable = /(?:not found|ENOENT|spawn)/i.test(message);
   const cancelled = /(?:aborted|AbortError|cancelled|canceled)/i.test(message);
   const timedOut = /(?:timed?\s*out|timeout|deadline|inactivity)/i.test(message);
@@ -451,6 +452,7 @@ function probeFailure(
     retryable: !cancelled && !invalidMedia,
     elementId,
     detail: boundedDetail(`Audio probe failed for element ${elementId}: ${message}`),
+    cause: error,
   };
   return readsUrl ? asLinkReadFailure(failure) : failure;
 }
@@ -474,6 +476,7 @@ function downloadFailure(error: unknown, elementId: string): AudioProcessingFail
     retryable,
     elementId,
     detail: boundedDetail(`Download failed for audio element ${elementId}: ${message}`),
+    cause: error,
   };
 }
 
@@ -1633,13 +1636,7 @@ export async function processCompositionAudio(
                 readInPlace ? { signal: effectiveSignal } : undefined,
               );
             } catch (err: unknown) {
-              failures.push(
-                probeFailure(
-                  err instanceof Error ? err.message : String(err),
-                  element.id,
-                  isHttpUrl(srcPath),
-                ),
-              );
+              failures.push(probeFailure(err, element.id, isHttpUrl(srcPath)));
               return;
             }
             const effectiveDuration = timeAtSourceTime(

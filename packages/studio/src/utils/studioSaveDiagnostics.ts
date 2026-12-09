@@ -231,7 +231,7 @@ export function studioSaveErrorCodes(error: unknown): StudioSaveErrorCodes {
 }
 
 export type StudioToastFailure = {
-  operation: "razor" | "delete" | "element";
+  operation: "razor" | "delete" | "element" | "move" | "resize";
 } & StudioSaveErrorCodes;
 
 export const toastFailure = (

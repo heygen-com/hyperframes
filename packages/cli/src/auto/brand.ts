@@ -135,11 +135,12 @@ function closest(brand: Brand, styles: Style[]): Style | null {
 function lookOf(given: Json, base: JsonObject, brand: Brand): JsonObject {
   const look = objectOf(given);
   const out: JsonObject = { ...base };
-  for (const key of ["weight", "size", "wide", "track"]) {
+  const font = families(brand).has(text(look.font)) ? text(look.font) : null;
+  for (const key of font ? ["weight", "size", "wide", "track"] : ["size", "wide", "track"]) {
     const value = look[key];
     if (typeof value === "number" && Number.isFinite(value)) out[key] = value;
   }
-  if (families(brand).has(text(look.font))) out.font = text(look.font);
+  if (font) out.font = font;
   if (typeof look.colour === "string" && COLOURS.includes(look.colour)) out.colour = look.colour;
   return out;
 }

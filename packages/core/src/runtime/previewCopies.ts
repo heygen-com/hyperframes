@@ -1,5 +1,6 @@
 import { wallClearTimeout, wallSetTimeout } from "./wallClock";
 import { postRuntimeMessage } from "./bridge";
+import { noteCopyEnd, noteCopyStarted } from "./previewTrouble";
 
 type CopyState = {
   state: "making" | "ready" | "failed";
@@ -80,12 +81,15 @@ export function noteCopy(
   progress: number | null = null,
   light = true,
 ): void {
+  if (state === "making") noteCopyStarted(el);
+  else noteCopyEnd(el, state);
   if (light && !reporting) return;
   copies.set(el, { state, progress, light });
   scheduleReport();
 }
 
 export function dropCopy(el: HTMLMediaElement): void {
+  noteCopyEnd(el, "dropped");
   if (!copies.delete(el)) return;
   scheduleReport();
 }

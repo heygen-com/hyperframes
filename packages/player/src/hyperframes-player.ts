@@ -2060,3 +2060,4 @@ export { HyperframesPlayer };
 export { formatTime, formatSpeed, SPEED_PRESETS } from "./controls.js";
 export type { ControlsCallbacks, ControlsOptions } from "./controls.js";
 export type { ShaderLoadingMode } from "./shader-options.js";
+export type { PreviewTiming } from "@hyperframes/core";
