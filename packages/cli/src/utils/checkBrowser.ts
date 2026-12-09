@@ -115,6 +115,23 @@ import type {
   TextOverVideoCandidate,
 } from "./checkTypes.js";
 import type { ProjectDir } from "./project.js";
+import { RUNTIME_BOOTSTRAP_ATTR } from "@hyperframes/core/compiler/html-document";
+import {
+  bufferLongFramesInPage,
+  DELAYED_START_MS,
+  judgeSceneStarts,
+  LONG_FRAME_BUFFER,
+  markSceneStartsReadyInPage,
+  rendererInPage,
+  runtimeUrlInPage,
+  SCENE_START_WINDOW_MS,
+  sceneWindowsInPage,
+  sceneStartsReadAt,
+  unvisitedSceneStarts,
+  slowSceneStartMessage,
+  withNamedRuntime,
+  type PageSceneStarts,
+} from "./checkSceneStart.js";
 
 export const RENDER_READY_WARNING_SUFFIX = `the scene may still be building, so results can miss late content; raise --timeout (for example ${(DEFAULT_CONFIG.playerReadyTimeout * 2) / 1000}s)`;
 
@@ -423,7 +440,7 @@ function proxyFailedDraft(message: string): RuntimeDraft {
 
 async function loadCheckHtmlWithDeferredMedia(dir: string): Promise<string> {
   const { bundleWithLocalizedFonts } = await import("./bundleWithLocalizedFonts.js");
-  return withCapturePreviewMark(await bundleWithLocalizedFonts(dir));
+  return withCapturePreviewMark(withNamedRuntime(await bundleWithLocalizedFonts(dir)));
 }
 
 function withCapturePreviewMark(html: string): string {
@@ -474,7 +491,8 @@ export async function runBrowserCheck(
     samplingBrowserCount(options) > 1
       ? startHelperSession(html, server.url, options, deadline, project.dir)
       : undefined;
-  const helperOpen = helperSession?.opened;
+  let openedHelper: HelperSession | undefined;
+  const helperOpen = helperSession?.opened.then((helper) => (openedHelper = helper));
   const helpers = helperOpen?.then(
     (helper) => [helper.driver],
     () => [],
@@ -493,6 +511,7 @@ export async function runBrowserCheck(
       onBrowserReady: deadline?.start,
       beforeNavigate: async (page) => {
         wireRuntimeListeners(page, drafts, clock);
+        await page.evaluateOnNewDocument(bufferLongFramesInPage, LONG_FRAME_BUFFER);
         await deadline?.preparePage(page);
       },
       onLoaded: () => deadline?.enter("settle"),
@@ -526,7 +545,8 @@ export async function runBrowserCheck(
     const blur = await collectMotionBlurDrafts(page);
     drafts.push(...blur);
     const sampleLog = sampleWindow(drafts);
-    const driver = createPageDriver(page, clock, sampleLog, project.dir);
+    const settled = !session.renderReadyTimedOut;
+    const driver = createPageDriver(page, clock, sampleLog, project.dir, settled);
     const result = await runGrid(
       driver,
       options,
@@ -537,6 +557,9 @@ export async function runBrowserCheck(
       deadline?.keepPartial,
       deadline?.signal,
     );
+    const readAlone = (starts: number[]) =>
+      readSceneStartsAlone(html, server.url, options, deadline, starts);
+    drafts.push(...(await slowSceneStartDrafts(driver, openedHelper?.driver, readAlone)));
     helperSession?.stop();
     const helper = await helperOpen?.catch(() => undefined);
     const merged = helper ? mergeHelperDrafts(sampleLog, helper.sampleLog) : drafts;
@@ -652,12 +675,19 @@ async function openHelperSession(
     onBrowser: owner.onBrowser,
     beforeNavigate: async (page) => {
       wireRuntimeListeners(page, sampleLog.drafts, clock);
+      await page.evaluateOnNewDocument(bufferLongFramesInPage, LONG_FRAME_BUFFER);
       await deadline?.preparePage(page);
     },
   });
   await waitForPreferredSeekTarget(session.page);
   return {
-    driver: createPageDriver(session.page, clock, sampleLog, projectDir),
+    driver: createPageDriver(
+      session.page,
+      clock,
+      sampleLog,
+      projectDir,
+      !session.renderReadyTimedOut,
+    ),
     sampleLog,
   };
 }
@@ -1147,6 +1177,105 @@ function wireNetworkListeners(page: Page, drafts: RuntimeDraft[], clock: Runtime
   });
 }
 
+const SCENE_START_READ_MS = 5000;
+
+/**
+ * The first page visits every scene no seek entered, then reads; a helper only reads, and a helper that no longer
+ * answers (stuck on a video request) gives no reading rather than holding the check.
+ */
+async function slowSceneStartDrafts(
+  first: CheckAuditDriver,
+  helper: CheckAuditDriver | undefined,
+  readAlone: (starts: number[]) => Promise<PageSceneStarts | undefined>,
+): Promise<RuntimeDraft[]> {
+  const bounded = (driver: CheckAuditDriver | undefined) =>
+    new Promise<PageSceneStarts | undefined>((done) => {
+      const cap = setTimeout(() => done(undefined), SCENE_START_READ_MS);
+      void (driver?.readSceneStarts?.(false) ?? Promise.resolve(undefined))
+        .then(done, () => done(undefined))
+        .finally(() => clearTimeout(cap));
+    });
+  const reads = await Promise.all([
+    first.readSceneStarts?.(true).catch(() => undefined),
+    bounded(helper),
+  ]);
+  const read = reads.filter((each): each is PageSceneStarts => each !== undefined);
+  return (await judgeSceneStarts(read, readAlone)).map((slow) => ({
+    code: "slow_scene_start",
+    severity: "warning",
+    time: slow.scene.start,
+    ...slowSceneStartMessage(slow),
+  }));
+}
+
+/** The suspect scenes on a page of their own, each entered alone and held for its whole start window. */
+async function readSceneStartsAlone(
+  html: string,
+  url: string,
+  options: CheckOptions,
+  deadline: CheckDeadline | undefined,
+  starts: number[],
+): Promise<PageSceneStarts | undefined> {
+  let browser: Browser | undefined;
+  try {
+    const session = await openSettledCompositionPage(html, url, {
+      navigationTimeoutMs: options.timeout,
+      renderReadyTimeoutMs: options.timeout,
+      renderReadyWarningSuffix: RENDER_READY_WARNING_SUFFIX,
+      browserGpuMode: options.browserGpuMode ?? resolveCliChromeGpuMode(),
+      signal: deadline?.signal,
+      onBrowser: (launched) => {
+        browser = launched;
+        deadline?.ownBrowser(launched);
+      },
+      beforeNavigate: async (page) => {
+        await page.evaluateOnNewDocument(bufferLongFramesInPage, LONG_FRAME_BUFFER);
+        await deadline?.preparePage(page);
+      },
+    });
+    if (session.renderReadyTimedOut) return undefined;
+    const page = session.page;
+    await waitForPreferredSeekTarget(page);
+    await page.evaluate(markSceneStartsReadyInPage);
+    for (const time of starts) {
+      await seekCompositionTimeline(page, time, AUDIT_SEEK_OPTIONS);
+      await new Promise((done) => setTimeout(done, SCENE_START_WINDOW_MS));
+    }
+    return await readPageSceneStarts(page);
+  } finally {
+    if (browser) await closeManagedBrowser(browser).catch(() => undefined);
+  }
+}
+
+async function readSceneStartsAfterDelayedWork(page: Page): Promise<PageSceneStarts> {
+  const readAt = sceneStartsReadAt(await readPageSceneStarts(page));
+  const now = await page.evaluate(() => performance.now());
+  if (readAt !== null && readAt > now)
+    await new Promise((done) => setTimeout(done, Math.min(readAt - now, DELAYED_START_MS)));
+  // A long frame is reported once it ends: one more frame, then a task, lets a frame running at readAt report.
+  await page.evaluate(
+    () => new Promise((done) => requestAnimationFrame(() => setTimeout(done, 0))),
+  );
+  return readPageSceneStarts(page);
+}
+
+async function readPageSceneStarts(page: Page): Promise<PageSceneStarts> {
+  const read = await page.evaluate(
+    () =>
+      Reflect.get(window, "__hfSceneStarts") as Pick<
+        PageSceneStarts,
+        "seeks" | "scripts" | "usesWebgl" | "readyAt"
+      >,
+  );
+  return {
+    pageUrl: page.url(),
+    ...read,
+    scenes: await page.evaluate(sceneWindowsInPage),
+    renderer: await page.evaluate(rendererInPage),
+    runtimeUrl: await page.evaluate(runtimeUrlInPage, RUNTIME_BOOTSTRAP_ATTR),
+  };
+}
+
 function failWhenPageDies(page: Page, driver: CheckAuditDriver): CheckAuditDriver {
   const dead = new Promise<never>((_, reject) => {
     page.on("error", (error) =>
@@ -1173,10 +1302,14 @@ export function createPageDriver(
   clock: RuntimeClock = createRuntimeClock(),
   sampleLog?: SampleWindow,
   projectDir?: string,
+  buildsSettled = true,
 ): CheckAuditDriver {
   const framesDiffer = createFrameComparer();
   return failWhenPageDies(page, {
-    initialize: (contrast) => injectAuditScripts(page, contrast),
+    initialize: async (contrast) => {
+      if (buildsSettled) await page.evaluate(markSceneStartsReadyInPage);
+      return injectAuditScripts(page, contrast);
+    },
     markSamples: (phase) => {
       if (!sampleLog) return;
       if (phase === "drop") sampleLog.start = sampleLog.end = Number.POSITIVE_INFINITY;
@@ -1218,6 +1351,14 @@ export function createPageDriver(
     captureFrame: (scope) => captureFrame(page, scope),
     framesDiffer: async (first, second) => framesDiffer(first, second),
     collectSeekClock: () => collectSeekClock(page),
+    readSceneStarts: async (visitUnseen): Promise<PageSceneStarts> => {
+      if (visitUnseen) {
+        const { seeks, scenes } = await readPageSceneStarts(page);
+        for (const time of unvisitedSceneStarts(scenes, seeks))
+          await seekCompositionTimeline(page, time, AUDIT_SEEK_OPTIONS);
+      }
+      return readSceneStartsAfterDelayedWork(page);
+    },
     collectRotationSample: (time) => collectRotationSample(page, time),
     collectOffPivotRotationSample: (time) => collectOffPivotRotationSample(page, time),
     ...(projectDir === undefined
