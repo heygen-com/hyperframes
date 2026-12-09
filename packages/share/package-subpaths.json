@@ -124,7 +124,7 @@
     "./signInReturn.mjs": {
       "source": "./src/signInReturn.mjs",
       "runtime": "./src/signInReturn.mjs",
-      "types": "./src/signInReturn.d.mts",
+      "types": "./dist/signInReturn.d.mts",
       "environments": ["bun", "node"]
     },
     "./signedInRequest.mjs": {
