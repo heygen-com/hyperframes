@@ -59,7 +59,6 @@ export interface HdrResourcePrep {
   hdrVideoIds: string[];
   hdrVideoSrcPaths: Map<string, string>;
   hdrVideoStartTimes: Map<string, number>;
-  /** CSS effects the composite will not draw on HDR video, read at each video's start time. */
   hdrDroppedEffects: HdrDroppedEffect[];
   hdrImageStartTimes: Map<string, number>;
   hdrExtractionDims: Map<string, { width: number; height: number }>;
