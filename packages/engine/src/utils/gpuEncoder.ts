@@ -113,28 +113,42 @@ export function getCachedGpuEncoder(): Promise<GpuEncoder> {
   return cachedGpuEncoder;
 }
 
-// NVENC, AMF, Quick Sync and VA-API refuse larger H.264 frames ("Width 5760 exceeds 4096"); VideoToolbox does not.
-const HARDWARE_H264_SIDE = 4096;
+type Opens = (encoder: ConcreteGpuEncoder, args: string[]) => Promise<boolean>;
 
-function gpuEncoderOpens(
-  encoder: ConcreteGpuEncoder,
-  frame: { codec?: string; width: number; height: number },
-): boolean {
-  if (encoder === "videotoolbox" || (frame.codec ?? "h264") !== "h264") return true;
-  return Math.max(frame.width, frame.height) <= HARDWARE_H264_SIDE;
-}
+/** Each encoder, codec and size already tried: a GPU encoder that opens 320x240 may still refuse a render's frame
+ * (NVENC "Width 5760 exceeds 4096", AMF "encoder->Init() failed" at 2160x3840), and which sizes depends on the card. */
+const opensAtSize = new Map<string, Promise<boolean>>();
 
-/** A GPU render's encoder: none when this machine's cannot open its frames, so it encodes with libx264. */
+/** A GPU render's encoder: none when this machine's will not open its frames, so it encodes with libx264. */
 export async function gpuEncoderFor(
   frame: { codec?: string; width: number; height: number },
   cached: () => Promise<GpuEncoder> = getCachedGpuEncoder,
+  opens: Opens = canOpen,
 ): Promise<GpuEncoder> {
   const encoder = await cached();
-  return encoder && gpuEncoderOpens(encoder, frame) ? encoder : null;
+  const codec = frame.codec ?? "h264";
+  if (!encoder || (codec !== "h264" && codec !== "h265")) return encoder;
+  // The encoders pad an odd side up to even before encoding.
+  const size = {
+    width: frame.width + (frame.width % 2),
+    height: frame.height + (frame.height % 2),
+  };
+  const key = `${encoder}:${codec}:${size.width}x${size.height}`;
+  let opened = opensAtSize.get(key);
+  if (!opened) {
+    opened = opens(encoder, getProbeArgs(encoder, size, codec)).catch(() => false);
+    opensAtSize.set(key, opened);
+  }
+  if (await opened) return encoder;
+  console.warn(
+    `[gpuEncoder] ${getGpuEncoderName(encoder, codec)} did not open ${size.width}x${size.height}; encoding with ${getGpuEncoderName(null, codec)}`,
+  );
+  return null;
 }
 
 export function resetCachedGpuEncoder() {
   cachedGpuEncoder = undefined;
+  opensAtSize.clear();
 }
 
 export function getGpuEncoderName(encoder: GpuEncoder, codec: "h264" | "h265"): string {
@@ -185,7 +199,11 @@ export function buildVideoToolboxRateControlArgs(input: {
 const GPU_PROBE_WIDTH = 320;
 const GPU_PROBE_HEIGHT = 240;
 
-export function getProbeArgs(encoder: ConcreteGpuEncoder): string[] {
+export function getProbeArgs(
+  encoder: ConcreteGpuEncoder,
+  size = { width: GPU_PROBE_WIDTH, height: GPU_PROBE_HEIGHT },
+  codec: "h264" | "h265" = "h264",
+): string[] {
   const args = [
     "-hide_banner",
     "-loglevel",
@@ -193,7 +211,7 @@ export function getProbeArgs(encoder: ConcreteGpuEncoder): string[] {
     "-f",
     "lavfi",
     "-i",
-    `color=size=${GPU_PROBE_WIDTH}x${GPU_PROBE_HEIGHT}:rate=1:duration=1`,
+    `color=size=${size.width}x${size.height}:rate=1:duration=1`,
     "-frames:v",
     "1",
     "-an",
@@ -203,13 +221,13 @@ export function getProbeArgs(encoder: ConcreteGpuEncoder): string[] {
     args.push("-vaapi_device", "/dev/dri/renderD128", "-vf", "format=nv12,hwupload");
   }
 
-  args.push("-c:v", getGpuEncoderName(encoder, "h264"));
+  args.push("-c:v", getGpuEncoderName(encoder, codec));
 
   if (encoder === "videotoolbox") {
     args.push(
       ...buildVideoToolboxRateControlArgs({
-        width: GPU_PROBE_WIDTH,
-        height: GPU_PROBE_HEIGHT,
+        width: size.width,
+        height: size.height,
         fps: 1,
         quality: 23,
       }),
@@ -219,17 +237,23 @@ export function getProbeArgs(encoder: ConcreteGpuEncoder): string[] {
   if (encoder === "amf") {
     args.push("-rc", "cqp", "-qp_i", "28", "-qp_p", "28");
   }
+  // As the encoders ask (streamingEncoder, chunkEncoder): no B-frames for H.264 off VideoToolbox.
+  if (codec === "h264" && encoder !== "videotoolbox") args.push("-bf", "0");
 
   args.push("-f", "null", "-");
   return args;
 }
 
 function canUseGpuEncoder(encoder: ConcreteGpuEncoder): Promise<boolean> {
-  return retrySpawnWhileLocked(getFfmpegBinary(), () => canUseGpuEncoderOnce(encoder));
+  return canOpen(encoder, getProbeArgs(encoder));
 }
 
-async function canUseGpuEncoderOnce(encoder: ConcreteGpuEncoder): Promise<boolean> {
-  const ffmpeg = spawn(getFfmpegBinary(), getProbeArgs(encoder), {
+function canOpen(encoder: ConcreteGpuEncoder, args: string[]): Promise<boolean> {
+  return retrySpawnWhileLocked(getFfmpegBinary(), () => canOpenOnce(encoder, args));
+}
+
+async function canOpenOnce(encoder: ConcreteGpuEncoder, args: string[]): Promise<boolean> {
+  const ffmpeg = spawn(getFfmpegBinary(), args, {
     stdio: ["ignore", "ignore", "pipe"],
     windowsHide: true,
   });
