@@ -3482,7 +3482,7 @@ And these drive `render` and `render-batch`:
 | `--execution-name`      | `hf-render-<uuid>`                  | Step Functions execution name                                                                                     |
 | `--output-key`          | `renders/<exec>/output.<ext>`       | Final output S3 key                                                                                               |
 | `--batch`               | —                                   | JSONL batch file for `render-batch`                                                                               |
-| `--max-concurrent`      | `50`                                | In-flight Step Functions executions for `render-batch`                                                            |
+| `--max-concurrent`      | `50`                                | Concurrent launch requests from `render-batch`                                                                    |
 | `--dry-run`             | off                                 | For `render-batch`: print the manifest without calling AWS                                                        |
 | `--wait`                | off                                 | Block until the render finishes, streaming per-chunk progress                                                     |
 | `--wait-interval-ms`    | `5000`                              | Poll cadence while `--wait` is set                                                                                |
@@ -3580,12 +3580,11 @@ Poll each one with `hyperframes lambda progress <renderId>`, or use the returned
 committing to N billable executions — every entry comes back as
 `status: "would-invoke"`.
 
-`--max-concurrent` (default 50) caps `StartExecution` calls, so a 10,000-entry
-batch does not try to spawn 10,000 executions and trip your account limits. It
-is orchestrator-side only, and cannot enforce your account's Lambda concurrency
-quota — pick a value from that quota and the reserved concurrency you set at
-`lambda deploy --concurrency=<N>`. It is not `--max-parallel-chunks`, which caps
-chunks inside one render. Without a reserved concurrency every render in the
+`--max-concurrent` (default 50) limits simultaneous render launch requests.
+Once Step Functions returns an execution ARN, the batch command can start the
+next row while the earlier render is still running. The number of active
+renders can therefore exceed this setting. Use `--max-parallel-chunks` to
+limit chunk workers within one render. Without a reserved concurrency every render in the
 batch sizes itself to the whole account, so reserve one before a large batch.
 
 ### `lambda progress <renderId | executionArn>`

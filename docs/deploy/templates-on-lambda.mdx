@@ -165,7 +165,9 @@ Three settings control different layers:
 | -------------------------------------- | ------------------------------------------------------------------- |
 | `lambda deploy --concurrency`          | Maximum concurrent invocations for the deployed Lambda function     |
 | `lambda render --max-parallel-chunks`  | Maximum chunk workers used by one render                            |
-| `lambda render-batch --max-concurrent` | Maximum render executions started concurrently by the batch command |
+| `lambda render-batch --max-concurrent` | Simultaneous render launch requests from the batch command          |
+
+A launch slot frees up when Step Functions acknowledges the request. Earlier renders can still be running when the next launch starts.
 
 Start conservatively and measure a real composition before increasing them.
 
