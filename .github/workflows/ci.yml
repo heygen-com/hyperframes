@@ -692,24 +692,39 @@ jobs:
         with:
           edit-accuracy-gates: ${{ runner.temp }}/edit-accuracy-gates
 
-  test-runtime:
-    name: Test (runtime)
+  test-core:
+    name: Test (core)
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    # core + engine take 8-10 min (2026-11-12); a 10 min limit cancelled runs as they finished.
-    timeout-minutes: 15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          lfs: true
+      - uses: ./.github/actions/setup-test-workspace
+      - run: bun run --filter '@hyperframes/core' test
+        # Date reads ten years ahead (scripts/test-clock-ahead.mjs): a date-dependent test fails in its own PR.
+        env:
+          NODE_OPTIONS: --import ${{ github.workspace }}/scripts/test-clock-ahead.mjs
+
+  test-engine:
+    name: Test (engine ${{ matrix.shard }}/2)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           lfs: true
       - uses: ./.github/actions/setup-test-workspace
       - run: bash scripts/ci/install-pinned-headless-shell.sh
-      - run: bun run --filter '@hyperframes/core' test
-        # Date reads ten years ahead (scripts/test-clock-ahead.mjs): a date-dependent test fails in its own PR.
-        env:
-          NODE_OPTIONS: --import ${{ github.workspace }}/scripts/test-clock-ahead.mjs
-      - run: bun run --filter '@hyperframes/engine' test
+      - run: bun run --filter '@hyperframes/engine' test --shard=${{ matrix.shard }}/2
 
   test-cli:
     name: Test (cli ${{ matrix.shard }}/3)
@@ -805,7 +820,8 @@ jobs:
         changes,
         producer-source-tests,
         test-studio,
-        test-runtime,
+        test-core,
+        test-engine,
         test-cli,
         test-support,
         test-skills,
@@ -827,10 +843,10 @@ jobs:
           echo "::error::Producer unit/integration tests did not succeed."
           exit 1
       - name: Require package test shards
-        if: needs.changes.outputs.code == 'true' && (needs.test-studio.result != 'success' || needs.test-runtime.result != 'success' || needs.test-cli.result != 'success' || needs.test-support.result != 'success')
+        if: needs.changes.outputs.code == 'true' && (needs.test-studio.result != 'success' || needs.test-core.result != 'success' || needs.test-engine.result != 'success' || needs.test-cli.result != 'success' || needs.test-support.result != 'success')
         run: |
           echo "::error::A package test shard did not succeed."
-          echo "studio=${{ needs.test-studio.result }} runtime=${{ needs.test-runtime.result }} cli=${{ needs.test-cli.result }} support=${{ needs.test-support.result }}"
+          echo "studio=${{ needs.test-studio.result }} core=${{ needs.test-core.result }} engine=${{ needs.test-engine.result }} cli=${{ needs.test-cli.result }} support=${{ needs.test-support.result }}"
           exit 1
       - name: Require skills tests
         if: needs.changes.outputs.skills == 'true' && needs.test-skills.result != 'success'
@@ -839,15 +855,30 @@ jobs:
           exit 1
 
   producer-source-tests:
-    name: "Producer: ${{ matrix.lane }} tests"
+    name: "Producer: ${{ matrix.name }} tests"
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 12
     strategy:
       fail-fast: false
       matrix:
-        lane: [unit, integration]
+        include:
+          - name: unit
+            lane: unit
+            shard: 1/1
+          - name: integration 1/4
+            lane: integration
+            shard: 1/4
+          - name: integration 2/4
+            lane: integration
+            shard: 2/4
+          - name: integration 3/4
+            lane: integration
+            shard: 3/4
+          - name: integration 4/4
+            lane: integration
+            shard: 4/4
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -860,12 +891,22 @@ jobs:
       - name: Install FFmpeg
         uses: ./.github/actions/install-ffmpeg-linux
       - uses: ./.github/actions/prepare-ffmpeg-bin
+      # Read-only restore; preflight saves on main pushes so PR shards never evict the shared cache.
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
       - run: bash scripts/ci/install-workspace-dependencies.sh
       - run: bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
       - run: bun run --cwd packages/core build
       - run: bun run --filter @hyperframes/engine build
-      - run: bash scripts/ci/install-pinned-headless-shell.sh
+      - if: matrix.lane == 'integration'
+        run: bash scripts/ci/install-pinned-headless-shell.sh
       - run: bun run producer:test:${{ matrix.lane }}
+        env:
+          HYPERFRAMES_TEST_SHARD: ${{ matrix.shard }}
 
   # Tests under skills/**/*.test.mjs are bare `node --test` files with only
   # `node:` built-in imports. They aren't part of any workspace package, and

@@ -31,6 +31,13 @@ runs:
       uses: browser-actions/setup-chrome@c785b87e244131f27c9f19c1a33e2ead956ab7ce # v1
       with:
         chrome-version: stable
+    # Read-only restore; preflight saves on main pushes so PR shards never evict the shared cache.
+    - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ~/.bun/install/cache
+        key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+        restore-keys: |
+          bun-${{ runner.os }}-
     - shell: bash
       run: bash scripts/ci/install-workspace-dependencies.sh
     - id: shell
