@@ -65,6 +65,7 @@ import {
   createOrderedFrameDrainQueue,
   distributeFrames,
   distributeFramesInterleaved,
+  resolveInterleaveBlockSize,
   executeParallelCapture,
   getCapturePerfSummary,
   retainCapturePerf,
@@ -961,9 +962,19 @@ export async function runCaptureStreamingStage(
       let memoryRetryUsed = false;
       let workerResults: Awaited<ReturnType<typeof executeParallelCapture>>;
       for (;;) {
+        const remainingFrames = totalFrames - resumeFrom;
+        const blockSize = deParallelStream
+          ? resolveInterleaveBlockSize(remainingFrames, workerCount)
+          : 1;
         const tasks = deParallelStream
-          ? distributeFramesInterleaved(totalFrames - resumeFrom, workerCount, workDir, resumeFrom)
-          : distributeFrames(totalFrames - resumeFrom, workerCount, workDir, resumeFrom);
+          ? distributeFramesInterleaved(
+              remainingFrames,
+              workerCount,
+              workDir,
+              resumeFrom,
+              blockSize,
+            )
+          : distributeFrames(remainingFrames, workerCount, workDir, resumeFrom);
         // The first guard or write failure aborts the drain queue so parked peers reject, not
         // deadlock.
         let parallelDrainError: Error | null = null;
@@ -976,7 +987,7 @@ export async function runCaptureStreamingStage(
         const parallelQueue = createOrderedFrameDrainQueue({
           startFrame: resumeFrom,
           endFrame: totalFrames,
-          maxBufferedFrames: Math.max(workerCount * 4, 16),
+          maxBufferedFrames: Math.max(workerCount * blockSize * 2, workerCount * 4, 16),
           maxBufferedBytes: 64 * 1024 * 1024,
           writeFrame: async (frameIndex, buffer) => {
             ensureFrameWritten(await currentEncoder.writeFrame(buffer), frameIndex, currentEncoder);
