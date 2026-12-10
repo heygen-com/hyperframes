@@ -586,6 +586,19 @@ export function injectStudioPreviewAugmentations(
   return studioMotion ? injectStudioMotionScript(withPlugin, studioMotion.script) : withPlugin;
 }
 
+/** Work the page can go without: past the deadline, `without` stands in for it. */
+function orPastDeadline<T>(
+  work: Promise<T>,
+  deadline: number,
+  compPath: string,
+  without: T,
+): Promise<T> {
+  return withinDeadline(work, deadline, compPath).catch((error) => {
+    if (error instanceof SubCompositionDeadlineError) return without;
+    throw error;
+  });
+}
+
 async function transformPreviewHtml(
   html: string,
   adapter: StudioApiAdapter,
@@ -771,10 +784,9 @@ export function registerPreviewRoutes(
 
       // The passes that parse the page run on the build worker (a capture page builds while a film plays); the
       // host's transform and the media probes stay here.
-      const transformed = await transformPreviewHtml(
-        bundled,
-        adapter,
-        project,
+      const transformed = await withinDeadline(
+        transformPreviewHtml(bundled, adapter, project, mainCompositionPath),
+        rootDeadline,
         mainCompositionPath,
       );
       const options = {
@@ -801,12 +813,16 @@ export function registerPreviewRoutes(
         rootDeadline,
         mainCompositionPath,
       );
-      bundled = await injectMediaCodecMap(
-        bundled,
-        adapter,
-        project.dir,
+      bundled = await withinDeadline(
+        injectMediaCodecMap(
+          bundled,
+          adapter,
+          project.dir,
+          mainCompositionPath,
+          mediaCodecProbeCache,
+        ),
+        rootDeadline,
         mainCompositionPath,
-        mediaCodecProbeCache,
       );
       const ignore = [`meta[name="${PROJECT_SIGNATURE_META}"]`];
       bundled = await runOffThread(
@@ -814,7 +830,9 @@ export function registerPreviewRoutes(
         rootDeadline,
         mainCompositionPath,
       );
-      if ((await createProjectSignatureAsync(project.dir)) === signature) {
+      // Only decides whether to keep the page: a walk that never returns must not hold it back.
+      const now = createProjectSignatureAsync(project.dir);
+      if ((await orPastDeadline(now, rootDeadline, mainCompositionPath, null)) === signature) {
         rememberPreview(builtKey, bundled);
         if (!capture) adapter.previewDocuments?.write(builtKey, bundled);
       }
@@ -831,11 +849,12 @@ export function registerPreviewRoutes(
           withPreviewBase(unbuiltMainHtml(fallback.html), project.id),
           adapter.runtimeUrl,
         );
-        const fallbackPage = await transformPreviewHtml(
-          fallbackHtml,
-          adapter,
-          project,
+        const deadline = performance.now() + SUB_COMPOSITION_DEADLINE_MS;
+        const fallbackPage = await orPastDeadline(
+          transformPreviewHtml(fallbackHtml, adapter, project, fallback.compositionPath),
+          deadline,
           fallback.compositionPath,
+          fallbackHtml,
         );
         let fallbackAugmented = injectStudioPreviewAugmentations(
           fallbackPage,
@@ -854,12 +873,17 @@ export function registerPreviewRoutes(
         if (previewVariables) {
           fallbackAugmented = injectPreviewVariables(fallbackAugmented, previewVariables);
         }
-        fallbackAugmented = await injectMediaCodecMap(
-          fallbackAugmented,
-          adapter,
-          project.dir,
+        fallbackAugmented = await orPastDeadline(
+          injectMediaCodecMap(
+            fallbackAugmented,
+            adapter,
+            project.dir,
+            fallback.compositionPath,
+            mediaCodecProbeCache,
+          ),
+          deadline,
           fallback.compositionPath,
-          mediaCodecProbeCache,
+          fallbackAugmented,
         );
         return fallbackAugmented;
       }
