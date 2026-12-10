@@ -98,6 +98,15 @@ ${cards.join("\n")}
 }
 
 const FACE_URL = "https://fonts.gstatic.com/s/fixtureslab/v1/latin.woff2";
+const FIXTURE_SLAB_WOFF2 = (() => {
+  const payload = Buffer.from("FIXTURE_SLAB");
+  const buf = Buffer.alloc(48 + payload.length);
+  buf.writeUInt32BE(0x774f4632, 0);
+  buf.writeUInt32BE(0x00010000, 4);
+  buf.writeUInt32BE(buf.length, 8);
+  payload.copy(buf, 48);
+  return buf;
+})();
 const fontsFromGoogle = (async (input: unknown) => {
   const url = String(input);
   if (url.includes("css2"))
@@ -105,7 +114,7 @@ const fontsFromGoogle = (async (input: unknown) => {
       `@font-face { font-family: 'Fixture Slab'; font-style: normal; font-weight: 400; src: url(${FACE_URL}) format('woff2'); unicode-range: U+0000-00FF; }`,
       { status: 200 },
     );
-  if (url === FACE_URL) return new Response("FIXTURE_SLAB", { status: 200 });
+  if (url === FACE_URL) return new Response(FIXTURE_SLAB_WOFF2, { status: 200 });
   return new Response("", { status: 404 });
 }) as unknown as typeof fetch;
 const offline = vi.fn(async (input: unknown): Promise<Response> => {
