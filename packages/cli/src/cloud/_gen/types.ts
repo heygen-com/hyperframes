@@ -245,7 +245,7 @@ export interface CreateSpeechV3Request {
     | CartesiaEngineSettings
     | MockingbirdEngineSettings
     | null;
-  engine?: "heygen_voice" | "starfish" | "orca" | "elevenlabs" | "elevenlabs_v3" | null;
+  engine?: "heygen_voice" | "starfish" | "orca" | "elevenlabs" | null;
   settings?: ElevenLabsSpeechSettings | null;
   brand_glossary_id?: string | null;
   output_format?: CreateSpeechV3OutputFormat | null;
@@ -500,6 +500,7 @@ export type ImageCreateRequest =
   | GptImage26FlareRequest
   | NanoBanana2Request
   | NanoBanana21Request
+  | NanoBanana3Request
   | MinimaxH3ImageRequest
   | MinimaxH3Image4kRequest
   | Ideogram46Request;
@@ -656,6 +657,14 @@ export interface NanoBanana21Request {
 
 export interface NanoBanana2Request {
   model: "nano-banana-2";
+  prompt: string;
+  num_images?: number;
+  aspect_ratio?: "1:1" | "16:9" | "9:16" | "4:3" | "3:4" | "3:2" | "2:3" | "21:9" | null;
+  reference_images?: Array<AssetUrl | AssetId | AssetBase64>;
+}
+
+export interface NanoBanana3Request {
+  model: "nano-banana-3";
   prompt: string;
   num_images?: number;
   aspect_ratio?: "1:1" | "16:9" | "9:16" | "4:3" | "3:4" | "3:2" | "2:3" | "21:9" | null;

@@ -4415,7 +4415,8 @@ describe("shouldStreamParallelCapture (non-DE parallel streaming router)", () =>
     expect(shouldStreamParallelCapture({ ...eligible, useDrawElement: true })).toBe(false);
   });
 
-  it("only applies to mp4", () => {
+  it("routes mp4 and mov, and excludes webm and png-sequence", () => {
+    expect(shouldStreamParallelCapture({ ...eligible, outputFormat: "mov" })).toBe(true);
     expect(shouldStreamParallelCapture({ ...eligible, outputFormat: "webm" })).toBe(false);
     expect(shouldStreamParallelCapture({ ...eligible, outputFormat: "png-sequence" })).toBe(false);
   });
@@ -4815,5 +4816,19 @@ describe("applyRenderWarningPolicy", () => {
       details: { sources: ["runtime-error:vfx: #host: unknown effect"] },
     };
     expect(() => applyRenderWarningPolicy(job, [vfx])).toThrow(RenderQualityError);
+  });
+
+  it("keeps a strict render whose only warning is an HDR effect it cannot draw, and fails it on any other", () => {
+    const dropped = {
+      code: "hdr_effect_dropped" as const,
+      message: "The HDR render does not apply: filter on #footage",
+      details: { sources: ["filter:#footage@#footage"] },
+    };
+    const timeout = { code: "media_readiness_timeout" as const, message: "A video never loaded" };
+    const strict = () => createRenderJob({ fps: 30, quality: "standard", strictness: "strict" });
+    expect(() => applyRenderWarningPolicy(strict(), [dropped])).not.toThrow();
+    expect(() => applyRenderWarningPolicy(strict(), [dropped, timeout])).toThrow(
+      RenderQualityError,
+    );
   });
 });

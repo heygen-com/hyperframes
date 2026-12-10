@@ -1,7 +1,7 @@
 {
   "name": "hyperframes",
   "description": "Write HTML, render video. Compositions, Tailwind v4 styles, GSAP and runtime adapter animations, captions, voiceovers, audio-reactive visuals, and website capture for HyperFrames.",
-  "version": "0.10.28",
+  "version": "0.10.31",
   "author": {
     "name": "HeyGen",
     "email": "hyperframes@heygen.com",
@@ -36,6 +36,7 @@
     "category": "Creativity",
     "capabilities": ["Read", "Write"],
     "websiteURL": "https://hyperframes.heygen.com",
+    "supportURL": "https://discord.gg/fzbdWyjphr",
     "defaultPrompt": [
       "Turn this website into a 20-second product promo",
       "Create an animated title card with kinetic type",
