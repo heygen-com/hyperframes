@@ -39,25 +39,24 @@ export async function readOwnWorld(page: Page, expression: string): Promise<unkn
   return answer && !answer.exceptionDetails ? answer.result.value : undefined;
 }
 
-const authorRoots = (node: Protocol.DOM.Node): number =>
+type RootType = Protocol.DOM.ShadowRootType;
+
+const rootsUnder = (node: Protocol.DOM.Node): RootType[] =>
   [
     ...(node.shadowRoots ?? []),
     ...(node.children ?? []),
     ...(node.contentDocument ? [node.contentDocument] : []),
-  ].reduce(
-    (sum, inner) =>
-      sum +
-      authorRoots(inner) +
-      (inner.shadowRootType && inner.shadowRootType !== "user-agent" ? 1 : 0),
-    0,
-  );
+  ].flatMap((inner) => [
+    ...(inner.shadowRootType ? [inner.shadowRootType] : []),
+    ...rootsUnder(inner),
+  ]);
 
-/** The shadow roots, open or closed, that the page's documents hold now; undefined when Chrome cannot say. */
-export async function shadowRootsIn(page: Page): Promise<number | undefined> {
+/** The kind of each shadow root the page's documents hold now, Chrome's own included; undefined when Chrome cannot say. */
+export async function shadowRootsIn(page: Page): Promise<RootType[] | undefined> {
   const world = worlds.get(page);
   const tree = await world?.session
     .send("DOM.getDocument", { depth: -1, pierce: true })
     .catch(() => undefined);
   await world?.session.send("DOM.disable").catch(() => undefined);
-  return tree && authorRoots(tree.root);
+  return tree && rootsUnder(tree.root);
 }

@@ -225,12 +225,16 @@ export async function addedInPlay(
 ): Promise<void> {
   const notes = await readOwnWorld(page, `globalThis[${JSON.stringify(NOTED)}]?.()`);
   const roots = Array.isArray(notes) ? await shadowRootsIn(page) : undefined;
-  if (!Array.isArray(notes) || roots === undefined)
+  if (!Array.isArray(notes) || !roots)
     throw new AddedInPlay(
       "the page gave no record of what it made as it played, so the page is not kept",
     );
+  if (roots.includes("closed"))
+    throw new AddedInPlay(
+      "the page holds a closed shadow root, whose contents the record cannot read, so the page is not kept",
+    );
   const text = own.join("\n");
-  if (roots) notes.push("shadow root");
+  if (roots.includes("open")) notes.push("shadow root");
   const found = notes.map((note) => unwritten(String(note), text, has, served)).find(Boolean);
   if (found)
     throw new AddedInPlay(

@@ -62,8 +62,10 @@ const PLAYS: Record<string, string> = {
   framedCode: `const s = document.createElement("script");
   s.text = ["window.__ra", "n = 1"].join("");
   document.getElementById("card").attachShadow({ mode: "open" }).append(s);`,
+  openValue: `document.getElementById("card").attachShadow({ mode: "open" }).innerHTML = P.label;`,
+  closedValue: `document.getElementById("card").attachShadow({ mode: "closed" }).innerHTML = P.label;`,
 };
-const WRITES_ITS_PLAY = new Set(["framed", "framedCode"]);
+const WRITES_ITS_PLAY = new Set(["framed", "framedCode", "openValue", "closedValue"]);
 
 const page = (values: Record<string, string>, plays = "") => `<!doctype html><html><head>
 <script>window.__EFFECT_PARAMS = ${JSON.stringify(values).replaceAll("<", "\\u003c")};</script></head><body>
@@ -78,7 +80,7 @@ const page = (values: Record<string, string>, plays = "") => `<!doctype html><ht
 </script></body></html>`;
 const served = (name: string) => page(PAGES[name] ?? {}, PLAYS[name] ?? "");
 const OWN = page({});
-const ownOf = (name: string) => (WRITES_ITS_PLAY.has(name) ? served(name) : OWN);
+const ownOf = (name: string) => (WRITES_ITS_PLAY.has(name) ? page({}, PLAYS[name]) : OWN);
 
 const PAGES: Record<string, Record<string, string>> = {
   own: {},
@@ -88,6 +90,8 @@ const PAGES: Record<string, Record<string, string>> = {
   address: { link: "https://elsewhere.example/page" },
   script: { link: "javascript:go()" },
   later: { later: "OnClick" },
+  openValue: { label: '<img src="missing.png" onerror="window.__ran = 3">' },
+  closedValue: { label: '<img src="missing.png" onerror="window.__ran = 3">' },
 };
 
 const listening = (server: Server) =>
@@ -151,9 +155,11 @@ describe.runIf(executablePath)("what a page's scripts add to it as Chrome plays 
     ["scheme", /the address http:\/\/elsewhere\.example\/x\.png/],
     ["replaced", /an onclick handler/],
     ["shadowed", /a shadow root/],
-    ["closed", /a shadow root/],
+    ["closed", /a closed shadow root/],
     ["gone", /a shadow root/],
     ["framedCode", /a <script> with code the page was not served with/],
+    ["openValue", /an onerror handler/],
+    ["closedValue", /a closed shadow root, whose contents the record cannot read/],
   ])(
     "refuses the %s a value brings, so the effect comes out as for an address off the origin",
     async (name, why) => {

@@ -2,7 +2,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 
 const chrome = vi.hoisted(() => ({
   notes: [] as string[] | undefined,
-  roots: 0 as number | undefined,
+  roots: [] as string[] | undefined,
   installed: [] as string[],
   served: "<html><body><script>card.go();</script></body></html>",
 }));
@@ -52,7 +52,7 @@ const opening = { bind: "the test", ready: "to test" };
 
 beforeEach(() => {
   chrome.notes = [];
-  chrome.roots = 0;
+  chrome.roots = [];
   chrome.installed = [];
 });
 
@@ -78,7 +78,7 @@ it("refuses a page that gave no record of what it made as it played", async () =
 
 it("refuses a page that holds a shadow root its pages do not make", async () => {
   useTemplates("/project-g", async () => [TEMPLATE]);
-  chrome.roots = 1;
+  chrome.roots = ["open"];
   await expect(onOwnPage("/project-g", opening, async () => "looked")).rejects.toThrow(
     /a shadow root/,
   );
@@ -86,10 +86,26 @@ it("refuses a page that holds a shadow root its pages do not make", async () => 
 
 it("keeps a shadow root that the effect's template makes", async () => {
   useTemplates("/project-h", async () => [
+    `${TEMPLATE}<script>card.attachShadow({ mode: "open" });</script>`,
+  ]);
+  chrome.roots = ["open", "user-agent"];
+  await expect(onOwnPage("/project-h", opening, async () => "looked")).resolves.toBe("looked");
+});
+
+it("refuses a closed shadow root even when the effect's template makes it", async () => {
+  useTemplates("/project-j", async () => [
     `${TEMPLATE}<script>card.attachShadow({ mode: "closed" });</script>`,
   ]);
-  chrome.roots = 1;
-  await expect(onOwnPage("/project-h", opening, async () => "looked")).resolves.toBe("looked");
+  chrome.roots = ["closed"];
+  await expect(onOwnPage("/project-j", opening, async () => "looked")).rejects.toThrow(
+    /a closed shadow root, whose contents the record cannot read/,
+  );
+});
+
+it("keeps a page whose only shadow roots are Chrome's own", async () => {
+  useTemplates("/project-k", async () => [TEMPLATE]);
+  chrome.roots = ["user-agent"];
+  await expect(onOwnPage("/project-k", opening, async () => "looked")).resolves.toBe("looked");
 });
 
 it("refuses a page whose shadow roots Chrome could not list", async () => {
