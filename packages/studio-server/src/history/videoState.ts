@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { readFile, rename, stat } from "node:fs/promises";
+import { readFile, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { replaceFileAtomicallyAsync } from "@hyperframes/core/atomic-file";
 import { terminalText } from "@hyperframes/core/terminal-text";
@@ -132,9 +132,8 @@ async function readValidBackup(dir: string): Promise<VideoState | null> {
   }
   try {
     return parseVideoState(text);
-  } catch (error) {
-    if (error instanceof SyntaxError) return null;
-    throw error;
+  } catch {
+    return null;
   }
 }
 
@@ -143,7 +142,8 @@ async function readState(dir: string): Promise<VideoState> {
   try {
     text = await readFile(statePath(dir), "utf8");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return emptyState();
+    if ((error as NodeJS.ErrnoException).code === "ENOENT")
+      return (await readValidBackup(dir)) ?? emptyState();
     throw error;
   }
   try {
@@ -156,49 +156,90 @@ async function readState(dir: string): Promise<VideoState> {
 
 const STATE_WAIT_MS = 5000;
 
+type RecoveryKind = "missing-backup" | "corrupt-backup" | "corrupt-empty" | null;
+
 async function readStateForRewrite(
   dir: string,
   path: string,
-): Promise<{ state: VideoState; previousGoodText: string | null }> {
-  let text: string;
+): Promise<{
+  state: VideoState;
+  previousGoodText: string | null;
+  damagedRaw: Buffer | null;
+  recovery: RecoveryKind;
+}> {
+  let raw: Buffer;
   try {
-    text = await readFile(path, "utf8");
+    raw = await readFile(path);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT")
-      return { state: emptyState(), previousGoodText: null };
-    throw error;
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    const restored = await readValidBackup(dir);
+    return {
+      state: restored ?? emptyState(),
+      previousGoodText: null,
+      damagedRaw: null,
+      recovery: restored ? "missing-backup" : null,
+    };
   }
+  const text = raw.toString("utf8");
   try {
-    return { state: parseVideoState(text), previousGoodText: text };
+    return {
+      state: parseVideoState(text),
+      previousGoodText: text,
+      damagedRaw: null,
+      recovery: null,
+    };
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error;
-    const damaged = `${path}.invalid-${randomUUID()}`;
-    await rename(path, damaged);
     const restored = await readValidBackup(dir);
-    if (restored) {
-      console.warn(
-        terminalText(
-          `[hyperframes] video-state.json was unreadable; kept damaged copy at ${damaged} and restored from video-state.json.bak`,
-        ),
-      );
-      return { state: restored, previousGoodText: null };
-    }
+    return {
+      state: restored ?? emptyState(),
+      previousGoodText: null,
+      damagedRaw: raw,
+      recovery: restored ? "corrupt-backup" : "corrupt-empty",
+    };
+  }
+}
+
+async function recordRecovery(
+  path: string,
+  damagedRaw: Buffer | null,
+  recovery: RecoveryKind,
+): Promise<void> {
+  if (!recovery) return;
+  if (recovery === "missing-backup") {
     console.warn(
       terminalText(
-        `[hyperframes] video-state.json was unreadable; kept damaged copy at ${damaged} and started fresh (no valid backup)`,
+        "[hyperframes] video-state.json was missing; restored from video-state.json.bak",
       ),
     );
-    return { state: emptyState(), previousGoodText: null };
+    return;
   }
+  const damaged = `${path}.invalid-${randomUUID()}`;
+  let kept = `kept damaged copy at ${damaged}`;
+  if (damagedRaw !== null) {
+    try {
+      await writeFile(damaged, damagedRaw, { flag: "wx", mode: 0o644 });
+    } catch {
+      kept = `could not keep damaged copy at ${damaged}`;
+    }
+  }
+  const outcome =
+    recovery === "corrupt-backup"
+      ? "restored from video-state.json.bak"
+      : "started fresh (no valid backup)";
+  console.warn(
+    terminalText(`[hyperframes] video-state.json was unreadable; ${kept} and ${outcome}`),
+  );
 }
 
 async function rewriteState(dir: string, update: (state: VideoState) => void): Promise<void> {
   const path = statePath(dir);
   const bak = backupPath(dir);
-  const { state, previousGoodText } = await readStateForRewrite(dir, path);
+  const { state, previousGoodText, damagedRaw, recovery } = await readStateForRewrite(dir, path);
   update(state);
   if (previousGoodText !== null) await replaceFileAtomicallyAsync(bak, previousGoodText, 0o644);
   await replaceFileAtomicallyAsync(path, JSON.stringify(state, null, 2) + "\n", 0o644);
+  await recordRecovery(path, damagedRaw, recovery);
 }
 
 async function updateState(dir: string, update: (state: VideoState) => void): Promise<void> {

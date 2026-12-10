@@ -44,12 +44,14 @@ describe("the check cache", () => {
     expect(readCachedPass(project, "other")).toBeUndefined();
   });
 
-  it("ignores video-state.json.bak when computing the check cache key", () => {
+  it("ignores video-state backup, invalid copies, and atomic temp siblings in the check cache key", () => {
     const project = temp("hf-check-cache-bak-");
     mkdirSync(join(project, ".hyperframes"), { recursive: true });
     writeFileSync(join(project, "index.html"), "<html></html>");
     const before = checkCacheKey(project, BASE_OPTIONS, "0.10.32", "chrome-test");
     writeFileSync(join(project, ".hyperframes", "video-state.json.bak"), '{"version":1}');
+    writeFileSync(join(project, ".hyperframes", "video-state.json.invalid-1234"), "{bad");
+    writeFileSync(join(project, ".hyperframes", "video-state.json.bak.hf1a2b3c.tmp"), "{}");
     const after = checkCacheKey(project, BASE_OPTIONS, "0.10.32", "chrome-test");
     expect(before).toBeDefined();
     expect(after).toBe(before);

@@ -23,6 +23,8 @@ interface AsyncAtomicFileSystem {
   unlink: typeof fsp.unlink;
 }
 
+const IGNORED_FILE_SYNC_CODES = new Set(["EINVAL", "ENOTSUP", "EOPNOTSUPP", "EROFS"]);
+
 const IGNORED_DIR_SYNC_CODES = new Set([
   "EINVAL",
   "EBADF",
@@ -79,18 +81,24 @@ function traceWrite(filePath: string, content: string | Uint8Array): void {
   );
 }
 
-/** Replace a file only after the complete sibling temp file is written. No mode: the default one. */
+/** Replace a file after writing its temp sibling; pass `{ durable: true }` to fsync synchronously. */
 export function replaceFileAtomically(
   filePath: string,
   content: string | Uint8Array,
   mode?: number,
   operations: SiblingFileSystem & Pick<typeof fs, "renameSync"> = fs,
+  options?: { durable?: boolean },
 ): void {
   traceWrite(filePath, content);
   refuseReadOnly(filePath);
   // Node fs.rename uses libuv uv_fs_rename; win32 calls MoveFileExW with MOVEFILE_REPLACE_EXISTING.
-  publishSibling(filePath, content, mode, operations, (tempPath) =>
-    renameWithRetry(tempPath, filePath, { rename: operations.renameSync }),
+  publishSibling(
+    filePath,
+    content,
+    mode,
+    operations,
+    (tempPath) => renameWithRetry(tempPath, filePath, { rename: operations.renameSync }),
+    options?.durable === true,
   );
 }
 
@@ -132,7 +140,7 @@ async function writeTempSiblingAsync(
     let open = true;
     try {
       await handle.writeFile(content, "utf-8");
-      await handle.sync();
+      await syncHandleAsync(handle);
       open = false;
       await handle.close();
       return tempPath;
@@ -141,6 +149,18 @@ async function writeTempSiblingAsync(
       await operations.unlink(tempPath).catch(() => undefined);
       throw error;
     }
+  }
+}
+
+function throwUnlessIgnoredFileSync(error: unknown): void {
+  if (!IGNORED_FILE_SYNC_CODES.has(errorCode(error))) throw error;
+}
+
+async function syncHandleAsync(handle: AsyncFileHandleLike): Promise<void> {
+  try {
+    await handle.sync();
+  } catch (error) {
+    throwUnlessIgnoredFileSync(error);
   }
 }
 
@@ -221,7 +241,6 @@ function createDirectly(
   let open = true;
   try {
     operations.writeFileSync(fd, content);
-    operations.fsyncSync?.(fd);
     open = false;
     operations.closeSync(fd);
   } catch (error) {
@@ -267,8 +286,9 @@ function publishSibling(
   mode: number | undefined,
   operations: SiblingFileSystem,
   publish: (tempPath: string) => void,
+  durable = false,
 ): void {
-  const tempPath = writeTempSibling(filePath, content, mode, operations);
+  const tempPath = writeTempSibling(filePath, content, mode, operations, durable);
   try {
     if (mode !== undefined) operations.chmodSync(tempPath, mode);
     publish(tempPath);
@@ -280,7 +300,7 @@ function publishSibling(
     }
     throw error;
   }
-  syncParentDir(dirname(filePath), operations);
+  if (durable) syncParentDir(dirname(filePath), operations);
 }
 
 /** A new temp file beside `filePath`; a name another writer already holds is never touched. */
@@ -289,11 +309,12 @@ function writeTempSibling(
   content: string | Uint8Array,
   mode: number | undefined,
   operations: SiblingFileSystem,
+  durable: boolean,
 ): string {
   for (let attempt = 1; ; attempt++) {
     const tempPath = atomicTempPath(filePath);
     try {
-      writeAndSyncTempSibling(tempPath, content, mode, operations);
+      writeTempSiblingOnce(tempPath, content, mode, operations, durable);
       return tempPath;
     } catch (error) {
       if (errorCode(error) === "EEXIST") {
@@ -318,14 +339,15 @@ function closeQuietly(fd: number, closeSync: typeof fs.closeSync): void {
   }
 }
 
-function writeAndSyncTempSibling(
+function writeTempSiblingOnce(
   tempPath: string,
   content: string | Uint8Array,
   mode: number | undefined,
   operations: SiblingFileSystem,
+  durable: boolean,
 ): void {
   const { openSync, fsyncSync, closeSync } = operations;
-  if (!openSync || !fsyncSync || !closeSync) {
+  if (!durable || !openSync || !fsyncSync || !closeSync) {
     operations.writeFileSync(tempPath, content, { encoding: "utf-8", mode, flag: "wx" });
     return;
   }
@@ -333,7 +355,11 @@ function writeAndSyncTempSibling(
   let open = true;
   try {
     operations.writeFileSync(fd, content, { encoding: "utf-8" });
-    fsyncSync(fd);
+    try {
+      fsyncSync(fd);
+    } catch (error) {
+      throwUnlessIgnoredFileSync(error);
+    }
     open = false;
     closeSync(fd);
   } catch (error) {
