@@ -1,6 +1,21 @@
 /** Query parameter carrying the largest box, in device pixels, a preview shows a proxied video at. */
 export const PREVIEW_PROXY_BOX_PARAM = "hf-proxy-box";
 
+export const PREVIEW_ASSET_REVISION_PARAM = "hf-rev";
+
+export function withoutAssetRevision(url: string): string {
+  if (!url.includes(`${PREVIEW_ASSET_REVISION_PARAM}=`)) return url;
+  const query = url.indexOf("?");
+  if (query < 0) return url;
+  const hash = url.indexOf("#", query);
+  const tail = hash < 0 ? "" : url.slice(hash);
+  const kept = url
+    .slice(query + 1, hash < 0 ? undefined : hash)
+    .split("&")
+    .filter((pair) => pair !== "" && pair.split("=")[0] !== PREVIEW_ASSET_REVISION_PARAM);
+  return `${url.slice(0, query)}${kept.length > 0 ? `?${kept.join("&")}` : ""}${tail}`;
+}
+
 export const PREVIEW_PROXY_LIGHT_PARAM = "hf-proxy-light";
 
 export const PREVIEW_PROXY_RETRY_PARAM = "hf-proxy-retry";

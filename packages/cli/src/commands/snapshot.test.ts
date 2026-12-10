@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
@@ -90,6 +90,12 @@ import snapshotCommand, {
   tailFrameTime,
 } from "./snapshot.js";
 import type { PlannedFrame } from "./snapshotFrameBank.js";
+import {
+  durationlessTimes,
+  entryPath,
+  resolveSnapshotTarget,
+  snapshotProjectRoot,
+} from "./snapshotEntry.js";
 
 describe("formatSnapshotTimestamp", () => {
   it.each([
@@ -212,12 +218,11 @@ describe("snapshot lint preflight", () => {
     }
   }
 
-  it("does not suggest a directory for a standalone file that is not index.html", async () => {
+  it("suggests snapshotting a standalone file that is not index.html directly", async () => {
     const output = await runEntryMismatch("compositions/card.html");
 
-    expect(output).toContain("compositions/card.html");
-    expect(output).not.toContain("hyperframes snapshot <project>/compositions");
-    expect(output).toContain("snapshot accepts project directories, not individual HTML files");
+    expect(output).toContain("hyperframes snapshot <project>/compositions/card.html");
+    expect(output).not.toContain("assets are self-contained under that directory");
   });
 
   it("suggests the reported index.html directory with the re-rooting caveat", async () => {
@@ -225,6 +230,184 @@ describe("snapshot lint preflight", () => {
 
     expect(output).toContain("hyperframes snapshot <project>/compositions");
     expect(output).toContain("assets are self-contained under that directory");
+  });
+});
+
+describe("snapshot of a single HTML file", () => {
+  function tree(files: Record<string, string>): string {
+    const root = mkdtempSync(join(tmpdir(), "hf-snapshot-entry-"));
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), text);
+    }
+    return root;
+  }
+
+  it("roots a file at the nearest ancestor project and keeps the file as the entry", () => {
+    const root = tree({
+      "p/index.html": "<html></html>",
+      "p/boards/a/board.html": "<html></html>",
+    });
+    try {
+      const target = resolveSnapshotTarget(join(root, "p/boards/a/board.html"));
+      expect(target.project.dir).toBe(join(root, "p"));
+      expect(target.entryFile).toBe(join(root, "p/boards/a/board.html"));
+      expect(entryPath(target.project.dir, target.entryFile!)).toBe("boards/a/board.html");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("treats the project's own index.html like the folder", () => {
+    const root = tree({ "p/index.html": "<html></html>" });
+    try {
+      const target = resolveSnapshotTarget(join(root, "p/index.html"));
+      expect(target).toEqual({ project: expect.objectContaining({ dir: join(root, "p") }) });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each([".git", "hyperframes.json"])(
+    "stops the upward walk at %s instead of an unrelated parent index.html",
+    (marker) => {
+      const root = tree({
+        "index.html": "<html></html>",
+        [`repo/${marker}`]: "{}",
+        "repo/boards/board.html": "<html></html>",
+      });
+      try {
+        const expected = marker === ".git" ? join(root, "repo/boards") : join(root, "repo");
+        expect(snapshotProjectRoot(join(root, "repo/boards/board.html"))).toBe(expected);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("rejects a file that is not HTML as a usage error", () => {
+    const root = tree({ "notes.txt": "x" });
+    try {
+      expect(() => resolveSnapshotTarget(join(root, "notes.txt"))).toThrow(
+        expect.objectContaining({ name: "CliUsageError" }),
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("captures a static page once at 0s, but never a composition or a timed mode", () => {
+    expect(durationlessTimes(0, true, {})).toEqual([0]);
+    expect(durationlessTimes(0, false, {})).toBeUndefined();
+    expect(durationlessTimes(12, true, {})).toBeUndefined();
+    expect(durationlessTimes(0, true, { at: [2] })).toBeUndefined();
+    expect(durationlessTimes(0, true, { range: [0, 1] })).toBeUndefined();
+    expect(durationlessTimes(0, true, { composition: "intro" })).toBeUndefined();
+    expect(durationlessTimes(0, true, { review: true })).toBeUndefined();
+  });
+
+  async function runBoard(root: string, file: string, staticPage: boolean, output?: string) {
+    const evaluate = vi
+      .fn()
+      .mockResolvedValueOnce({ loaded: [], errored: [], unused: [] })
+      .mockResolvedValueOnce(0)
+      .mockResolvedValueOnce(staticPage)
+      .mockResolvedValue(true);
+    snapshotState.openSettledPage.mockResolvedValueOnce({
+      browser: { close: vi.fn(async () => undefined) },
+      page: { evaluate },
+      renderReadyTimedOut: false,
+    });
+    const lines: string[] = [];
+    const keep = (...parts: unknown[]) => void lines.push(parts.map(String).join(" "));
+    const log = vi.spyOn(console, "log").mockImplementation(keep);
+    const error = vi.spyOn(console, "error").mockImplementation(keep);
+    try {
+      await expect(
+        snapshotCommand.run?.({
+          args: { dir: join(root, file), ...(output ? { output } : {}) },
+        } as never),
+      ).rejects.toBeDefined();
+    } finally {
+      log.mockRestore();
+      error.mockRestore();
+    }
+    return lines.join("\n");
+  }
+
+  it("fails a composition root that lost its duration instead of shooting 0s", async () => {
+    const root = tree({
+      "index.html": "<html></html>",
+      "boards/broken.html": `<html><body><div data-composition-id="b"></div></body></html>`,
+    });
+    snapshotState.seek.mockClear();
+    try {
+      const output = await runBoard(root, "boards/broken.html", false, join(root, "out"));
+      expect(snapshotState.seek).not.toHaveBeenCalled();
+      expect(output).toContain("Could not determine composition duration");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("gives two boards in one project separate default run folders", async () => {
+    const root = tree({
+      "index.html": "<html></html>",
+      "boards/a.html": "<html><body>A</body></html>",
+      "boards/b.html": "<html><body>B</body></html>",
+    });
+    snapshotState.seek.mockClear();
+    try {
+      await runBoard(root, "boards/a.html", true);
+      await runBoard(root, "boards/b.html", true);
+      const runs = readdirSync(join(root, ".hyperframes/artifacts/snapshots"));
+      expect(new Set(runs).size).toBe(2);
+      expect(snapshotState.seek).toHaveBeenCalledTimes(2);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("bundles and seeks the board file, writing to its own run folder", async () => {
+    const root = tree({
+      "index.html": `<html><body><div data-composition-id="main" data-width="1920" data-height="1080" data-start="0" data-duration="10"></div></body></html>`,
+      "boards/plan.html": `<html><body><h1>Plan</h1></body></html>`,
+    });
+    const evaluate = vi
+      .fn()
+      .mockResolvedValueOnce({ loaded: [], errored: [], unused: [] })
+      .mockResolvedValueOnce(0)
+      .mockResolvedValueOnce(true)
+      .mockResolvedValue(true);
+    snapshotState.openSettledPage.mockResolvedValueOnce({
+      browser: { close: vi.fn(async () => undefined) },
+      page: { evaluate },
+      renderReadyTimedOut: false,
+    });
+    snapshotState.openSettledPage.mockClear();
+    snapshotState.seek.mockClear();
+    const lines: string[] = [];
+    const log = vi.spyOn(console, "log").mockImplementation((...parts: unknown[]) => {
+      lines.push(parts.map(String).join(" "));
+    });
+    try {
+      await expect(
+        snapshotCommand.run?.({
+          args: { dir: join(root, "boards/plan.html"), output: join(root, "out") },
+        } as never),
+      ).rejects.toBeDefined();
+      expect(snapshotState.openSettledPage).toHaveBeenCalledWith(
+        expect.stringContaining("<h1>Plan</h1>"),
+        expect.anything(),
+        expect.anything(),
+      );
+      expect(snapshotState.seek).toHaveBeenCalledWith(expect.anything(), 0, expect.anything());
+      expect(snapshotState.seek).toHaveBeenCalledTimes(1);
+      expect(lines.join("\n")).toContain("/boards/plan.html");
+    } finally {
+      log.mockRestore();
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 
