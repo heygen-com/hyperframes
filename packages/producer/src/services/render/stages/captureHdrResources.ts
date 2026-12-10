@@ -492,6 +492,63 @@ async function planHdrVideoExtractions(args: {
   return { planned, scratchBytes };
 }
 
+class CollateralHdrAbortError extends Error {
+  constructor() {
+    super("HDR extraction cancelled by sibling failure");
+  }
+}
+
+function ffmpegThreadArgs(threads: number | undefined): string[] {
+  return threads !== undefined
+    ? ["-filter_threads", String(threads), "-threads", String(threads)]
+    : [];
+}
+
+function buildHdrWindowExtractArgs(args: {
+  srcPath: string;
+  ffmpegSeek: number;
+  fps: number;
+  fpsArg: string;
+  firstTick: number;
+  firstFrame: number;
+  frames: number;
+  scale: string;
+  decoder: string | null;
+  finalFrameOnly: boolean;
+  hasAlpha: boolean;
+  ffmpegThreads: number | undefined;
+  outPath: string;
+}): string[] {
+  const baseArgs = args.finalFrameOnly
+    ? [
+        ...ffmpegThreadArgs(args.ffmpegThreads),
+        ...urlInputArgs(args.srcPath),
+        ...(args.decoder ? ["-c:v", args.decoder] : []),
+        "-i",
+        args.srcPath,
+        "-ss",
+        String(Math.max(0, args.ffmpegSeek)),
+        "-frames:v",
+        "1",
+        "-vf",
+        args.scale,
+      ]
+    : hdrWindowFfmpegArgs(args);
+  return [
+    ...baseArgs,
+    "-pix_fmt",
+    args.hasAlpha ? "rgba64le" : "rgb48le",
+    "-f",
+    "rawvideo",
+    "-y",
+    args.outPath,
+  ];
+}
+
+function throwIfCollateralAbort(isCollateralAbort: () => boolean): void {
+  if (isCollateralAbort()) throw new CollateralHdrAbortError();
+}
+
 async function extractSingleHdrVideoSource(args: {
   entry: PlannedHdrVideoExtraction;
   framesDir: string;
@@ -499,8 +556,9 @@ async function extractSingleHdrVideoSource(args: {
   fpsArg: string;
   maxResident: number;
   windowBytes: number;
-  ffmpegThreads: number;
+  getFfmpegThreads: () => number | undefined;
   getSignal: () => AbortSignal | undefined;
+  isCollateralAbort: () => boolean;
   hdrDiagnostics: HdrDiagnostics;
   log: ProducerLogger;
   runFfmpegImpl: typeof runFfmpeg;
@@ -514,8 +572,9 @@ async function extractSingleHdrVideoSource(args: {
     fpsArg,
     maxResident,
     windowBytes,
-    ffmpegThreads,
+    getFfmpegThreads,
     getSignal,
+    isCollateralAbort,
     hdrDiagnostics,
     log,
     runFfmpegImpl,
@@ -535,6 +594,7 @@ async function extractSingleHdrVideoSource(args: {
   const firstTick = window.finalFrameOnly
     ? 0
     : await probeFirstTick(srcPath, ffmpegSeek, fps, runFfmpegImpl, getSignal());
+  throwIfCollateralAbort(isCollateralAbort);
   const totalFrames = window.finalFrameOnly
     ? 1
     : Math.max(1, Math.ceil(window.durationSeconds * fps - firstTick - 1e-9)) + Number(video.loop);
@@ -546,50 +606,24 @@ async function extractSingleHdrVideoSource(args: {
     windowFrames,
     maxResident,
     extract: async (spec) => {
-      const ffmpegArgs = window.finalFrameOnly
-        ? // Decode before seeking for the one-frame path. Input-side seeking can
-          // return zero frames for valid unindexed/negative-base transports.
-          [
-            "-threads",
-            String(ffmpegThreads),
-            ...urlInputArgs(srcPath),
-            ...(decoder ? ["-c:v", decoder] : []),
-            "-i",
-            srcPath,
-            "-ss",
-            String(Math.max(0, ffmpegSeek)),
-            "-frames:v",
-            "1",
-            "-filter_threads",
-            String(ffmpegThreads),
-            "-vf",
-            scale,
-          ]
-        : hdrWindowFfmpegArgs({
-            srcPath,
-            ffmpegSeek,
-            fps,
-            fpsArg,
-            firstTick,
-            firstFrame: spec.firstFrame,
-            frames: spec.frames,
-            scale,
-            decoder,
-            ffmpegThreads,
-          });
-      const result = await runFfmpegImpl(
-        [
-          ...ffmpegArgs,
-          "-pix_fmt",
-          hasAlpha ? "rgba64le" : "rgb48le",
-          "-f",
-          "rawvideo",
-          "-y",
-          spec.path,
-        ],
-        { signal: getSignal() },
-      );
+      const ffmpegArgs = buildHdrWindowExtractArgs({
+        srcPath,
+        ffmpegSeek,
+        fps,
+        fpsArg,
+        firstTick,
+        firstFrame: spec.firstFrame,
+        frames: spec.frames,
+        scale,
+        decoder,
+        finalFrameOnly: Boolean(window.finalFrameOnly),
+        hasAlpha,
+        ffmpegThreads: getFfmpegThreads(),
+        outPath: spec.path,
+      });
+      const result = await runFfmpegImpl(ffmpegArgs, { signal: getSignal() });
       if (!result.success) {
+        throwIfCollateralAbort(isCollateralAbort);
         onFailure();
         hdrDiagnostics.videoExtractionFailures += 1;
         log.error("HDR frame extraction failed; aborting render", {
@@ -609,6 +643,7 @@ async function extractSingleHdrVideoSource(args: {
   // The first window is extracted now so a bad source fails before capture starts.
   const first = await windows.lease(0);
   if (!first) {
+    throwIfCollateralAbort(isCollateralAbort);
     onFailure();
     hdrDiagnostics.videoExtractionFailures += 1;
     throw new Error(
@@ -646,18 +681,26 @@ function collectSettledHdrSources(
   settled: readonly PromiseSettledResult<HdrVideoFrameSource>[],
   out: Map<string, HdrVideoFrameSource>,
 ): void {
-  let firstError: unknown;
-  let hasError = false;
+  let primaryError: unknown;
+  let hasPrimary = false;
+  let collateralError: unknown;
+  let hasCollateral = false;
   for (let i = 0; i < settled.length; i += 1) {
     const result = settled[i]!;
     if (result.status === "fulfilled") {
       out.set(planned[i]!.videoId, result.value);
-    } else if (!hasError) {
-      hasError = true;
-      firstError = result.reason;
+    } else if (result.reason instanceof CollateralHdrAbortError) {
+      if (!hasCollateral) {
+        hasCollateral = true;
+        collateralError = result.reason;
+      }
+    } else if (!hasPrimary) {
+      hasPrimary = true;
+      primaryError = result.reason;
     }
   }
-  if (hasError) throw firstError;
+  if (hasPrimary) throw primaryError;
+  if (hasCollateral) throw collateralError;
 }
 
 function cleanupFailedHdrExtractions(
@@ -752,7 +795,14 @@ export async function extractHdrVideoFrames(args: {
   const ffmpegThreads = Math.max(1, Math.floor(cpuCount / activeWorkers));
   const { controller: internalController, unlink } = linkAbortController(abortSignal);
   let initialExtractionDone = false;
+  let siblingFailed = false;
   const getSignal = () => (initialExtractionDone ? abortSignal : internalController.signal);
+  const getFfmpegThreads = () => (initialExtractionDone ? undefined : ffmpegThreads);
+  const isCollateralAbort = () => siblingFailed && !abortSignal?.aborted;
+  const onFailure = () => {
+    siblingFailed = true;
+    internalController.abort();
+  };
   try {
     const settled = await Promise.allSettled(
       planned.map((entry) =>
@@ -764,13 +814,14 @@ export async function extractHdrVideoFrames(args: {
             fpsArg,
             maxResident,
             windowBytes,
-            ffmpegThreads,
+            getFfmpegThreads,
             getSignal,
+            isCollateralAbort,
             hdrDiagnostics,
             log,
             runFfmpegImpl,
             createdFrameDirs,
-            onFailure: () => internalController.abort(),
+            onFailure,
           }),
         ),
       ),
@@ -801,7 +852,7 @@ function hdrWindowFfmpegArgs(a: {
   frames: number;
   scale: string;
   decoder: string | null;
-  ffmpegThreads: number;
+  ffmpegThreads: number | undefined;
 }): string[] {
   const unit = Math.ceil(a.fps);
   const seekFrame = a.firstFrame < unit ? 0 : (Math.floor(a.firstFrame / unit) - 1) * unit;
@@ -809,13 +860,11 @@ function hdrWindowFfmpegArgs(a: {
   const filters = [`fps=${a.fpsArg}:start_time=${(a.firstTick / a.fps).toFixed(6)}`, a.scale];
   if (trim > 0) filters.push(`trim=start_frame=${trim}`);
   return [
-    "-threads",
-    String(a.ffmpegThreads),
+    ...ffmpegThreadArgs(a.ffmpegThreads),
     ...urlInputArgs(a.srcPath),
     ...["-ss", (a.ffmpegSeek + seekFrame / a.fps).toFixed(6)],
     ...(a.decoder ? ["-c:v", a.decoder] : []),
     ...["-i", a.srcPath],
-    ...["-filter_threads", String(a.ffmpegThreads)],
     ...["-vf", filters.join(","), "-frames:v", String(a.frames), "-fps_mode", "passthrough"],
   ];
 }
