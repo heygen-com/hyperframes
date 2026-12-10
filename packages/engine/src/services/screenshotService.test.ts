@@ -803,6 +803,23 @@ describe("video-frame injection respects ancestor visibility", () => {
     expect(seededImg.style.visibility).toBe("hidden");
   });
 
+  it("injectVideoFramesBatch's own visibility sync hides the <img> for ancestor-hidden actives", async () => {
+    const { teardown, setup } = withGlobals(setupHostHiddenScenario({ visibility: "hidden" }));
+    const seededImg = setup.document.createElement("img");
+    seededImg.classList.add("__render_frame__");
+    seededImg.style.visibility = "visible";
+    setup.video.parentNode?.insertBefore(seededImg, setup.video.nextSibling);
+
+    try {
+      // No frame updates, so only the sync that rides along with injection can hide it.
+      await injectVideoFramesBatch(passthroughPage(), [], [], { syncActiveVideoIds: ["pip"] });
+    } finally {
+      teardown();
+    }
+
+    expect(seededImg.style.visibility).toBe("hidden");
+  });
+
   it("preserves display:none on an inactive in-flow video so its sibling keeps the same box", async () => {
     const { teardown, setup } = withGlobals(setupHostHiddenScenario({}));
     setup.video.style.display = "none";

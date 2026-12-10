@@ -2399,9 +2399,6 @@ fails, and the render summary names the path used. Supersampled renders and
 sub-frame motion blur capture by screenshot either way. A distributed render's
 plan records the setting, so every worker captures the same way.
 
-On Windows, hardware GPU capture asks Chrome for the high-performance GPU, so a
-laptop with two GPUs uses the dedicated one.
-
 Renders still land on the disk path when the output is `png-sequence` or `gif`,
 when HDR or shader-transition layering is in play, and when streaming is
 switched off. If a render fails preflight asking for tens of GB of temporary

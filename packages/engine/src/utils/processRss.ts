@@ -15,25 +15,14 @@ const KB_PER_MB = 1024;
 const WINDOWS_TASKLIST_CACHE_TTL_MS = 500;
 
 const defaultReadFile: ReadFileLike = (path) => readFile(path, "utf8");
-const trustedBinaryCache = new Map<string, string | null>();
 let windowsTasklistCache: { expiresAt: number; pending: Promise<string> } | null = null;
-
-/** Test-only: clear the coalesced Windows tasklist snapshot cache. */
-export function _resetWindowsTasklistCacheForTests(): void {
-  windowsTasklistCache = null;
-}
 
 function defaultExec(): ExecFileLike {
   // promisify lazily so vitest module mocks of child_process still take effect
   // (same reason psnr.ts does this).
   const execFileP = promisify(execFile);
   return async (file, args) => {
-    const cacheKey = `${process.env.PATH ?? ""}\0${file}`;
-    let binary = trustedBinaryCache.get(cacheKey);
-    if (binary === undefined) {
-      binary = findTrustedExecutable(file) ?? null;
-      trustedBinaryCache.set(cacheKey, binary);
-    }
+    const binary = findTrustedExecutable(file);
     if (!binary) throw new Error(`${file} is not in a trusted PATH folder`);
     const { stdout } = await execFileP(binary, [...args], { windowsHide: true, timeout: 5_000 });
     return { stdout: String(stdout) };

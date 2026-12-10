@@ -188,10 +188,12 @@ export type BeforeCaptureHook = ((
 /** The per-frame wait a capture is in, worded for the stall error a user reads. */
 type CaptureStep =
   | "seeking the timeline"
+  | "seeking the timeline or decoding CSS background images"
+  | "seeking the timeline, decoding CSS background images, or waiting for seek handlers or color-grading LUTs"
   | "decoding CSS background images"
   | "injecting video frames"
-  | "waiting for page seek handlers"
-  | "loading color-grading LUTs"
+  | "injecting video frames, or waiting for seek handlers or color-grading LUTs"
+  | "waiting for page seek handlers or color-grading LUTs"
   | "compositing the page"
   | "capturing the frame"
   | "waiting for a late image";
@@ -4133,22 +4135,21 @@ async function prepareFrameForCapture(
   );
 
   const seekStart = Date.now();
-  session.captureStep = "seeking the timeline";
   let hasPendingComposite = false;
   let seekFinalizedInSeek = false;
   if (session.lateImages?.size) {
+    session.captureStep = "seeking the timeline";
     hasPendingComposite = await seekPageTimeline(page, quantizedTime, seekOptions);
     await waitForShownLateImages(session, frameIndex);
     session.captureStep = "decoding CSS background images";
     // Mocked pages answer evaluate() with undefined, so tolerate a missing list.
     recordBackgroundDecodeTimeouts(session, await decodeDynamicCssBackgroundImages(page));
   } else {
-    const prep = await seekAndDecodeFrame(
-      page,
-      quantizedTime,
-      seekOptions,
-      !session.onBeforeCapture,
-    );
+    const finalizeInSeek = !session.onBeforeCapture;
+    session.captureStep = finalizeInSeek
+      ? "seeking the timeline, decoding CSS background images, or waiting for seek handlers or color-grading LUTs"
+      : "seeking the timeline or decoding CSS background images";
+    const prep = await seekAndDecodeFrame(page, quantizedTime, seekOptions, finalizeInSeek);
     hasPendingComposite = prep?.hasPendingComposite ?? false;
     if (prep?.needsDecoderInstall) {
       session.captureStep = "decoding CSS background images";
@@ -4167,13 +4168,15 @@ async function prepareFrameForCapture(
   // replacements for <video> elements.
   const beforeCaptureStart = Date.now();
   if (session.onBeforeCapture) {
-    session.captureStep = "injecting video frames";
+    session.captureStep = session.onBeforeCapture.finalizesSeek
+      ? "injecting video frames, or waiting for seek handlers or color-grading LUTs"
+      : "injecting video frames";
     await session.onBeforeCapture(page, quantizedTime, heldVideoTime);
   }
   const seekAlreadyFinalized =
     seekFinalizedInSeek || session.onBeforeCapture?.finalizesSeek === true;
   if (!seekAlreadyFinalized) {
-    session.captureStep = "waiting for page seek handlers";
+    session.captureStep = "waiting for page seek handlers or color-grading LUTs";
     await waitForPendingSeekCompletion(page);
   }
   const beforeCaptureMs = Date.now() - beforeCaptureStart;
