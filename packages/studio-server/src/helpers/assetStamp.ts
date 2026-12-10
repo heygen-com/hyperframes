@@ -5,12 +5,11 @@ import { mapStartTagsAndStyles } from "@hyperframes/core/compiler/html-document"
 import { fileStatStamp } from "./fileVersion.js";
 import { isWithinProjectRoot } from "@hyperframes/parsers/asset-resolution";
 
-// Not href: an <a> and the page's own <base> are not assets, and findStartTags does not say which tag this is.
+// No href: a link and the page's own <base> are not assets. <a> and <base> stay whole, as withRootPathsRelative.
 const PATH_ATTR = /(\s(?:src|poster|xlink:href)\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi;
 const CSS_URL = /(\burl\(\s*)(["']?)([^"')\s]+)\2/gi;
 
-/** Whether the URL resolves against the preview's <base>; an absolute, data: or blob: URL and a fragment do not. */
-const underPreviewBase = (url: string) =>
+const resolvesAgainstPreviewBase = (url: string) =>
   url !== "" && !/^(?:[a-z][a-z0-9+.-]*:|\/\/|#|\?)/i.test(url);
 
 function stampOf(
@@ -22,18 +21,12 @@ function stampOf(
   if (!path) return null;
   let stamp = cache.get(path);
   if (stamp === undefined) {
-    let decoded = path;
     try {
-      decoded = decodeURIComponent(path);
-    } catch {
-      // expected: a URL the page authored with a stray percent is read as written
-    }
-    const file = resolve(projectDir, decoded);
-    try {
+      const file = resolve(projectDir, decodeURIComponent(path));
       const stat = isWithinProjectRoot(projectDir, file) ? statSync(file) : null;
       stamp = stat?.isFile() ? fileStatStamp(stat) : null;
     } catch {
-      // expected: a URL that names no file on disk carries no stamp
+      // expected: a URL naming no file, or carrying no valid encoding, gets no stamp
       stamp = null;
     }
     cache.set(path, stamp);
@@ -41,13 +34,11 @@ function stampOf(
   return stamp;
 }
 
-/** `html` with every asset URL carrying its file's current stat stamp, so a file rewritten on disk is drawn from
- * its new address and an unchanged one keeps the address it already loaded. Deliberately not settledFileTag: that
- * is null for three seconds after a change, which is exactly when a rewritten asset must get a new address. */
+/** Not settledFileTag: that is null for three seconds after the very change that needs a new address. */
 export function withAssetStamps(html: string, projectDir: string): string {
   const cache = new Map<string, string | null>();
   const stamped = (url: string) => {
-    if (!underPreviewBase(url)) return null;
+    if (!resolvesAgainstPreviewBase(url)) return null;
     const stamp = stampOf(projectDir, url, cache);
     if (stamp === null) return null;
     const join = url.includes("?") ? "&" : "?";

@@ -72,7 +72,6 @@ function finish({
 /** The root page under its base and runtime, with the files it names. */
 function base({ html, projectId, projectDir, runtimeUrl }: BaseJob) {
   const based = withPreviewRuntime(withPreviewBase(html, projectId), runtimeUrl);
-  // Stamped after the base, so every asset URL is already project-relative and resolves against projectDir.
   const references = [...previewReferences(based)];
   return { html: withAssetStamps(based, projectDir), references };
 }
