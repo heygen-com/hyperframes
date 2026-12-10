@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { type Clip, cutPart, span, storedCut } from "./clip.js";
 import { folderIn, writeOver } from "./output.js";
 import { busyWith, failureIn, type Mailbox } from "./mailbox.js";
+import { childSaid } from "./childSaid.js";
 
 export const CUTOUT_WAIT_MS = 60_000;
 
@@ -39,7 +40,7 @@ export function cutOutQueue(now = Date.now) {
 }
 
 /** The job's answer with every leg's time in ms: the cut and the trim here, and HeyGen's own legs as it told them. */
-export function timed(stdout: string, cut: number, trim: number): string {
+function timed(stdout: string, cut: number, trim: number): string {
   let said: Record<string, unknown> = {};
   try {
     const parsed: unknown = JSON.parse(stdout);
@@ -174,11 +175,8 @@ export class Cutouts {
             this.sending.delete(p.id);
             this.queue.gone(p.id, !silent && !tooLong);
             const said =
-              String(errText || stdout || "")
-                .trim()
-                .split("\n")
-                .filter(Boolean)
-                .at(-1) ?? "the cut-out command failed";
+              childSaid(String(stdout ?? ""), String(errText ?? "")) ??
+              "the cut-out command failed";
             if (err)
               fail(
                 new Error(
