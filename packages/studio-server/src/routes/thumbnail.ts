@@ -6,12 +6,11 @@ import {
   openSync,
   readFileSync,
   readdirSync,
-  renameSync,
   rmSync,
   statSync,
   unlinkSync,
-  writeFileSync,
 } from "node:fs";
+import { rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import type { StudioApiAdapter } from "../types.js";
@@ -88,13 +87,13 @@ export function pruneThumbnailCache(
   }
 }
 
-function writeThumbnailAtomically(path: string, buffer: Buffer): void {
+async function writeThumbnailAtomically(path: string, buffer: Buffer): Promise<void> {
   const temporaryPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
   try {
-    writeFileSync(temporaryPath, buffer, { flag: "wx" });
-    renameSync(temporaryPath, path);
+    await writeFile(temporaryPath, buffer, { flag: "wx" });
+    await rename(temporaryPath, path);
   } finally {
-    rmSync(temporaryPath, { force: true });
+    await rm(temporaryPath, { force: true });
   }
 }
 
@@ -286,7 +285,7 @@ export function registerThumbnailRoutes(
           }
           if (!isLinkFreeWithinProject(project.dir, cacheDir)) return generated;
           mkdirWithinProject(project.dir, cacheDir);
-          writeThumbnailAtomically(cachePath, generated);
+          await writeThumbnailAtomically(cachePath, generated);
           return generated;
         },
       );

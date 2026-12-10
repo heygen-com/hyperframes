@@ -735,6 +735,28 @@ describe("convertTransfer", () => {
     convertTransfer(buf, "hlg", "pq");
     expect(buf.readUInt16LE(0)).not.toBe(before);
   });
+
+  it("aligned Uint16Array fast paths match unaligned fallback bit-for-bit", () => {
+    const src = Buffer.alloc(64 * 2);
+    for (let i = 0; i < 64; i++) src.writeUInt16LE((i * 1023) & 65535, i * 2);
+    const makeUnaligned = (b: Buffer) => {
+      const backed = Buffer.alloc(b.length + 1);
+      b.copy(backed, 1);
+      return backed.subarray(1);
+    };
+    for (const run of [
+      (b: Buffer) => hdrToLinear(b, "pq"),
+      (b: Buffer) => linearToHdr(b, "hlg"),
+      (b: Buffer) => convertTransfer(b, "hlg", "pq"),
+      (b: Buffer) => convertTransfer(b, "pq", "hlg"),
+    ]) {
+      const aligned = Buffer.from(src);
+      const unaligned = makeUnaligned(src);
+      run(aligned);
+      run(unaligned);
+      expect(aligned.equals(unaligned)).toBe(true);
+    }
+  });
 });
 
 describe("TRANSITIONS lookup", () => {
