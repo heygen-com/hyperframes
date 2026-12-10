@@ -34,6 +34,7 @@ export interface BaseJob {
   kind: "base";
   html: string;
   projectId: string;
+  projectDir: string;
   runtimeUrl: string;
 }
 
