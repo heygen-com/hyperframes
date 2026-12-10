@@ -218,15 +218,111 @@ describe("video state", () => {
   it("repairs malformed derived state without losing committed history", async () => {
     const f = await fixture();
     await f.edit("first");
+    rmSync(join(f.projectDir, ".hyperframes/video-state.json.bak"), { force: true });
     writeFileSync(join(f.projectDir, ".hyperframes/video-state.json"), "{bad");
-    // The next change rewrites it: a flush that finds nothing leaves the file alone.
-    const revision = await f.edit("second");
-    expect(read(f.projectDir).currentRevision).toBe(revision);
-    expect(
-      readdirSync(join(f.projectDir, ".hyperframes")).some((name) =>
-        name.startsWith("video-state.json.invalid-"),
-      ),
-    ).toBe(true);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      // The next change rewrites it: a flush that finds nothing leaves the file alone.
+      const revision = await f.edit("second");
+      expect(read(f.projectDir).currentRevision).toBe(revision);
+      expect(
+        readdirSync(join(f.projectDir, ".hyperframes")).some((name) =>
+          name.startsWith("video-state.json.invalid-"),
+        ),
+      ).toBe(true);
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("restores artifacts, renders and revisions from video-state.json.bak after a NUL-byte torn write", async () => {
+    const f = await fixture();
+    const revision = await f.edit("first");
+    const capture = await beginArtifactCapture(f.projectDir);
+    const image = join(f.projectDir, ".hyperframes/frame.png");
+    const report = join(f.projectDir, ".hyperframes/check.json");
+    writeFileSync(image, "png");
+    writeFileSync(report, "{}");
+    await recordArtifact(f.projectDir, capture, {
+      kind: "snapshot",
+      id: "s1",
+      time: 3,
+      scope: "full",
+      image,
+    });
+    await recordArtifact(f.projectDir, capture, {
+      kind: "check",
+      id: "c1",
+      scope: "project",
+      report,
+    });
+    // The backup now holds the valid snapshot state; write a second check so backup holds c1 too.
+    const report2 = join(f.projectDir, ".hyperframes/check-2.json");
+    writeFileSync(report2, '{"ok":true}');
+    await recordArtifact(f.projectDir, capture, {
+      kind: "check",
+      id: "c2",
+      scope: "project",
+      report: report2,
+    });
+
+    // Simulate a hard power loss leaving NUL bytes in video-state.json.
+    const stateFile = join(f.projectDir, ".hyperframes/video-state.json");
+    writeFileSync(stateFile, Buffer.alloc(4096, 0));
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      // Read-only capture still sees the recovered revision from .bak instead of throwing SyntaxError.
+      const recoveredCapture = await beginArtifactCapture(f.projectDir);
+      expect(recoveredCapture.revision).toBe(revision);
+
+      // Next update moves the NUL file aside, restores from .bak, logs loudly, and preserves prior records.
+      const image2 = join(f.projectDir, ".hyperframes/frame-2.png");
+      writeFileSync(image2, "png2");
+      await recordArtifact(f.projectDir, recoveredCapture, {
+        kind: "snapshot",
+        id: "s2",
+        time: 5,
+        scope: "full",
+        image: image2,
+      });
+
+      const restored = read(f.projectDir);
+      expect(restored.snapshots.revisions[revision].map((x) => x.id)).toEqual(["s1", "s2"]);
+      expect(restored.checks.revisions[revision].map((x) => x.id)).toEqual(["c1"]);
+      expect(restored.currentRevision).toBe(revision);
+      expect(
+        readdirSync(join(f.projectDir, ".hyperframes")).some((name) =>
+          name.startsWith("video-state.json.invalid-"),
+        ),
+      ).toBe(true);
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("rejects a state backup symlink outside the project", async () => {
+    const f = await fixture();
+    await f.edit("first");
+    const outsideDir = mkdtempSync(join(tmpdir(), "hf-state-bak-outside-"));
+    const outside = join(outsideDir, "video-state.json.bak");
+    cleanups.unshift(async () => {
+      rmSync(outsideDir, { recursive: true, force: true });
+    });
+    writeFileSync(outside, "untouched");
+    const bak = join(f.projectDir, ".hyperframes/video-state.json.bak");
+    rmSync(bak, { force: true });
+    symlinkSync(outside, bak);
+    const out = join(f.projectDir, "out.mp4");
+    writeFileSync(out, "video");
+    await expect(recordRenderSuccess(f.projectDir, out)).rejects.toThrow("inside the project");
+    expect(readFileSync(outside, "utf8")).toBe("untouched");
+    // Recovery on a corrupt main file also refuses a backup symlink outside the project.
+    writeFileSync(join(f.projectDir, ".hyperframes/video-state.json"), "{bad");
+    await expect(beginArtifactCapture(f.projectDir)).rejects.toThrow("inside the project");
+    expect(readFileSync(outside, "utf8")).toBe("untouched");
   });
 
   it("rejects a state file symlink outside the project", async () => {

@@ -3,6 +3,7 @@ import { createReadStream } from "node:fs";
 import { readFile, rename, stat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { replaceFileAtomicallyAsync } from "@hyperframes/core/atomic-file";
+import { terminalText } from "@hyperframes/core/terminal-text";
 import { pinProjectRecord } from "../helpers/safePath.js";
 import { listProjectFilesAsync } from "../helpers/projectSignature.js";
 import { readId } from "./historyId.js";
@@ -91,6 +92,13 @@ function statePath(dir: string): string {
   if (!path) throw new Error("Video state must stay inside the project.");
   return path;
 }
+
+function backupPath(dir: string): string {
+  const path = pinProjectRecord(dir, ".hyperframes/video-state.json.bak");
+  if (!path) throw new Error("Video state backup must stay inside the project.");
+  return path;
+}
+
 const collection = (): ArtifactCollection => ({ latest: null, revisions: {}, unversioned: [] });
 const emptyState = (): VideoState => ({
   version: 1,
@@ -103,6 +111,33 @@ const emptyState = (): VideoState => ({
   snapshots: collection(),
 });
 
+function parseVideoState(text: string): VideoState {
+  const parsed: unknown = JSON.parse(text);
+  if (!parsed || typeof parsed !== "object")
+    throw new SyntaxError("Video state must be an object.");
+  const state = parsed as VideoState;
+  if (state.version !== 1 || !state.checks || !state.snapshots || !state.revisions || !state.files)
+    throw new Error("Unsupported video-state schema.");
+  return state;
+}
+
+async function readValidBackup(dir: string): Promise<VideoState | null> {
+  const path = backupPath(dir);
+  let text: string;
+  try {
+    text = await readFile(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+  try {
+    return parseVideoState(text);
+  } catch (error) {
+    if (error instanceof SyntaxError) return null;
+    throw error;
+  }
+}
+
 async function readState(dir: string): Promise<VideoState> {
   let text: string;
   try {
@@ -111,25 +146,59 @@ async function readState(dir: string): Promise<VideoState> {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return emptyState();
     throw error;
   }
-  const state: VideoState = JSON.parse(text);
-  if (state.version !== 1 || !state.checks || !state.snapshots || !state.revisions || !state.files)
-    throw new Error("Unsupported video-state schema.");
-  return state;
+  try {
+    return parseVideoState(text);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    return (await readValidBackup(dir)) ?? emptyState();
+  }
 }
 
 const STATE_WAIT_MS = 5000;
 
-async function rewriteState(dir: string, update: (state: VideoState) => void): Promise<void> {
-  let state: VideoState;
+async function readStateForRewrite(
+  dir: string,
+  path: string,
+): Promise<{ state: VideoState; previousGoodText: string | null }> {
+  let text: string;
   try {
-    state = await readState(dir);
+    text = await readFile(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT")
+      return { state: emptyState(), previousGoodText: null };
+    throw error;
+  }
+  try {
+    return { state: parseVideoState(text), previousGoodText: text };
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error;
-    await rename(statePath(dir), `${statePath(dir)}.invalid-${randomUUID()}`);
-    state = emptyState();
+    const damaged = `${path}.invalid-${randomUUID()}`;
+    await rename(path, damaged);
+    const restored = await readValidBackup(dir);
+    if (restored) {
+      console.warn(
+        terminalText(
+          `[hyperframes] video-state.json was unreadable; kept damaged copy at ${damaged} and restored from video-state.json.bak`,
+        ),
+      );
+      return { state: restored, previousGoodText: null };
+    }
+    console.warn(
+      terminalText(
+        `[hyperframes] video-state.json was unreadable; kept damaged copy at ${damaged} and started fresh (no valid backup)`,
+      ),
+    );
+    return { state: emptyState(), previousGoodText: null };
   }
+}
+
+async function rewriteState(dir: string, update: (state: VideoState) => void): Promise<void> {
+  const path = statePath(dir);
+  const bak = backupPath(dir);
+  const { state, previousGoodText } = await readStateForRewrite(dir, path);
   update(state);
-  await replaceFileAtomicallyAsync(statePath(dir), JSON.stringify(state, null, 2) + "\n", 0o644);
+  if (previousGoodText !== null) await replaceFileAtomicallyAsync(bak, previousGoodText, 0o644);
+  await replaceFileAtomicallyAsync(path, JSON.stringify(state, null, 2) + "\n", 0o644);
 }
 
 async function updateState(dir: string, update: (state: VideoState) => void): Promise<void> {

@@ -12,6 +12,7 @@ const TOOL_OWNED = new Set([
   "cache",
   "history-id",
   "video-state.json",
+  "video-state.json.bak",
   "video-state-lock",
   "project.lock",
 ]);
