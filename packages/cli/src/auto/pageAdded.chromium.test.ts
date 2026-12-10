@@ -43,7 +43,27 @@ const PLAYS: Record<string, string> = {
   document.querySelector("img").setAttribute("onclick", "go()");`,
   reopened: `if (!location.search) setTimeout(() => location.replace("?again"), 50);
   else document.querySelector("img").setAttribute("onclick", "go()");`,
+  shadowed: `const s = document.createElement("script");
+  s.text = ["window.__ra", "n = 1"].join("");
+  document.getElementById("card").attachShadow({ mode: "open" }).append(s);`,
+  closed: `const i = document.createElement("img");
+  i.setAttribute("on" + "error", "window.__ran = 2");
+  i.src = "missing.png";
+  document.getElementById("card").attachShadow({ mode: "closed" }).append(i);`,
+  gone: `const h = document.createElement("div");
+  document.body.append(h);
+  queueMicrotask(() => {
+    const s = document.createElement("script");
+    s.text = ["window.__ra", "n = 1"].join("");
+    h.attachShadow({ mode: "open" }).append(s);
+    h.remove();
+  });`,
+  framed: `document.getElementById("card").attachShadow({ mode: "open" }).innerHTML = "<b>own</b>";`,
+  framedCode: `const s = document.createElement("script");
+  s.text = ["window.__ra", "n = 1"].join("");
+  document.getElementById("card").attachShadow({ mode: "open" }).append(s);`,
 };
+const WRITES_ITS_PLAY = new Set(["framed", "framedCode"]);
 
 const page = (values: Record<string, string>, plays = "") => `<!doctype html><html><head>
 <script>window.__EFFECT_PARAMS = ${JSON.stringify(values).replaceAll("<", "\\u003c")};</script></head><body>
@@ -58,6 +78,7 @@ const page = (values: Record<string, string>, plays = "") => `<!doctype html><ht
 </script></body></html>`;
 const served = (name: string) => page(PAGES[name] ?? {}, PLAYS[name] ?? "");
 const OWN = page({});
+const ownOf = (name: string) => (WRITES_ITS_PLAY.has(name) ? served(name) : OWN);
 
 const PAGES: Record<string, Record<string, string>> = {
   own: {},
@@ -104,7 +125,7 @@ describe.runIf(executablePath)("what a page's scripts add to it as Chrome plays 
       if (name === "later" || name === "reopened")
         await tab.waitForFunction(() => document.querySelector("img")?.hasAttribute("onclick"));
       const has = originGuard(OWN, `${host}/`).has;
-      return await addedInPlay(tab, [OWN], has, servedIn(served(name))).then(
+      return await addedInPlay(tab, [ownOf(name)], has, servedIn(served(name))).then(
         () => null,
         (err: unknown) => err,
       );
@@ -113,7 +134,7 @@ describe.runIf(executablePath)("what a page's scripts add to it as Chrome plays 
     }
   };
 
-  it.each(["own", "plain"])("keeps the %s values' page", async (name) => {
+  it.each(["own", "plain", "framed"])("keeps the %s values' page", async (name) => {
     expect(await played(name)).toBeNull();
   });
 
@@ -129,6 +150,10 @@ describe.runIf(executablePath)("what a page's scripts add to it as Chrome plays 
     ["refresh", /a <meta http-equiv> directive refresh 600/],
     ["scheme", /the address http:\/\/elsewhere\.example\/x\.png/],
     ["replaced", /an onclick handler/],
+    ["shadowed", /a shadow root/],
+    ["closed", /a shadow root/],
+    ["gone", /a shadow root/],
+    ["framedCode", /a <script> with code the page was not served with/],
   ])(
     "refuses the %s a value brings, so the effect comes out as for an address off the origin",
     async (name, why) => {

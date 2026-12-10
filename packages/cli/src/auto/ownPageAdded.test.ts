@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 
 const chrome = vi.hoisted(() => ({
   notes: [] as string[] | undefined,
+  roots: 0 as number | undefined,
   installed: [] as string[],
   served: "<html><body><script>card.go();</script></body></html>",
 }));
@@ -11,6 +12,7 @@ vi.mock("./playWorld.js", () => ({
     async (_page: unknown, source: string) => void chrome.installed.push(source),
   ),
   readOwnWorld: vi.fn(async () => chrome.notes),
+  shadowRootsIn: vi.fn(async () => chrome.roots),
 }));
 
 vi.mock("../capture/captureCompositionFrame.js", () => {
@@ -50,6 +52,7 @@ const opening = { bind: "the test", ready: "to test" };
 
 beforeEach(() => {
   chrome.notes = [];
+  chrome.roots = 0;
   chrome.installed = [];
 });
 
@@ -71,6 +74,30 @@ it("refuses a page that gave no record of what it made as it played", async () =
   useTemplates("/project-d", async () => [TEMPLATE]);
   chrome.notes = undefined;
   await expect(onOwnPage("/project-d", opening, async () => "looked")).rejects.toThrow(AddedInPlay);
+});
+
+it("refuses a page that holds a shadow root its pages do not make", async () => {
+  useTemplates("/project-g", async () => [TEMPLATE]);
+  chrome.roots = 1;
+  await expect(onOwnPage("/project-g", opening, async () => "looked")).rejects.toThrow(
+    /a shadow root/,
+  );
+});
+
+it("keeps a shadow root that the effect's template makes", async () => {
+  useTemplates("/project-h", async () => [
+    `${TEMPLATE}<script>card.attachShadow({ mode: "closed" });</script>`,
+  ]);
+  chrome.roots = 1;
+  await expect(onOwnPage("/project-h", opening, async () => "looked")).resolves.toBe("looked");
+});
+
+it("refuses a page whose shadow roots Chrome could not list", async () => {
+  useTemplates("/project-i", async () => [TEMPLATE]);
+  chrome.roots = undefined;
+  await expect(onOwnPage("/project-i", opening, async () => "looked")).rejects.toThrow(
+    /gave no record of what it made/,
+  );
 });
 
 it("refuses code a page ran that it was not served with", async () => {
