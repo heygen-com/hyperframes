@@ -44,6 +44,19 @@ describe("parseTimelineImport", () => {
     expect(tl.transitions).toEqual([]);
   });
 
+  it("refuses a written end that contradicts start + duration", () => {
+    const clip = { id: "c", kind: "video", start: 5, duration: 2, end: 1, src: "c.mp4" };
+    const result = parseTimelineImport({ ...base, clips: [clip] });
+    expect(result).toEqual({ ok: false, error: "clips[0].end must equal start + duration" });
+  });
+
+  it("sizes the timeline from start + duration, not a written end", () => {
+    const clip = { id: "c", kind: "video", start: 0, duration: 2, end: 2 + 1e-7, src: "c.mp4" };
+    const tl = parsed({ ...base, clips: [clip] });
+    expect(tl.clips[0]!.end).toBe(2);
+    expect(tl.duration).toBe(2);
+  });
+
   it.each([
     [{ ...base, schema: "hyperframes-timeline/2" }, "unsupported schema"],
     [{ ...base, fps: { num: 24, den: 0 } }, "fps"],

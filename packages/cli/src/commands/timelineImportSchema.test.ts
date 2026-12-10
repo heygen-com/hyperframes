@@ -73,7 +73,10 @@ const EVERY_TIMELINE_FIELD: Required<ImportTimeline> & { $schema: string } = {
   height: 1080,
   duration: 6,
   mediaRoot: "/unpacked",
-  clips: [EVERY_CLIP_FIELD, { ...EVERY_CLIP_FIELD, id: "c2-demo", start: 2, sequence: null }],
+  clips: [
+    EVERY_CLIP_FIELD,
+    { ...EVERY_CLIP_FIELD, id: "c2-demo", start: 2, end: 4, sequence: null },
+  ],
   transitions: [EVERY_TRANSITION_FIELD],
   warnings: ["clip off is disabled (skipped)"],
 };
@@ -145,6 +148,8 @@ describe("the schema and the parser agree", () => {
     ["null volume and speed", withClip({ volume: null, playbackRate: null })],
     ["a null label", withClip({ label: null })],
     ["an image clip", withClip({ kind: "image" })],
+    ["a written end that matches", withClip({ end: 2 })],
+    ["a written end off by float rounding", withClip({ start: 0.1, duration: 0.2, end: 0.3 })],
     ["a null sequence", withClip({ sequence: null })],
     ["a sequence on a video clip", withClip({ sequence: EVERY_SEQUENCE_FIELD })],
     [
@@ -190,6 +195,7 @@ describe("the schema and the parser agree", () => {
     ["a negative volume", withClip({ volume: -1 })],
     ["a zero speed", withClip({ playbackRate: 0 })],
     ["a string label", withClip({ label: 7 })],
+    ["a string end", withClip({ end: "2" })],
     ["hasAudio as a string", withClip({ hasAudio: "true" })],
     ["freeze as a number", withClip({ freeze: 1 })],
     ["a sequence on an audio clip", withClip({ kind: "audio", sequence: EVERY_SEQUENCE_FIELD })],
@@ -258,9 +264,21 @@ describe("the schema and the parser agree", () => {
       }
     });
 
+    it("a written end that contradicts start + duration", () => {
+      for (const clip of [
+        { start: 0, duration: 2, end: 100 },
+        { start: 5, duration: 2, end: 1 },
+        { start: 0, duration: 2, end: 2.00001 },
+      ]) {
+        expect(bySchema(withClip(clip))).toBe(true);
+        expect(byParser(withClip(clip))).toBe(false);
+      }
+    });
+
     it("says so in the schema's description", () => {
       const text = String(schema.description);
       expect(text).toContain("unique");
+      expect(text).toContain("`start + duration`");
       expect(text).toContain("1 to 240");
     });
   });

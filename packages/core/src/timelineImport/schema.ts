@@ -2,10 +2,9 @@ import type { ClipFact } from "../clipFacts.js";
 import { parseFps, type Fps } from "../fps.js";
 
 /**
- * A flat editing timeline that a converter writes and `hyperframes init --timeline` reads. Each
- * clip is a `ClipFact`, the same per-clip shape `hyperframes timeline --json` prints, plus the
- * source in-point. The format knows nothing of any editor's own: whatever a converter reads, it
- * writes this. The published JSON Schema is `schemas/timeline-import.json`.
+ * A flat editing timeline that a converter writes and `hyperframes init --timeline` reads. Each clip
+ * is a `ClipFact` (as `hyperframes timeline --json` prints) plus its source in-point. Published
+ * JSON Schema: `schemas/timeline-import.json`.
  */
 export const TIMELINE_IMPORT_SCHEMA = "hyperframes-timeline/1";
 
@@ -31,9 +30,8 @@ export interface ImportClip extends Pick<
   /** Media location as written by the source timeline; the importer maps it into `assets/`. */
   src: string;
   /**
-   * Where the clip's first frame sits on its source's own clock, in seconds: the file's start
-   * timecode for a file that carries one, seconds into the file for one that does not.
-   * `init` subtracts the file's own start timecode.
+   * Seconds on the source's own clock where the clip's first frame sits: from the file's start
+   * timecode when it carries one, else from the top of the file.
    */
   mediaStart: number;
   /**
@@ -87,6 +85,7 @@ const isRec = (v: unknown): v is Rec => typeof v === "object" && v !== null && !
 const isStr = (v: unknown): v is string => typeof v === "string";
 const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const isKind = (v: unknown): v is ImportClipKind => v === "video" || v === "audio" || v === "image";
+const END_TOLERANCE = 1e-6;
 
 function nullableNum(v: unknown): number | null | undefined {
   if (v === undefined || v === null) return null;
@@ -134,7 +133,9 @@ function parseClip(raw: unknown, index: number): ImportClip | string {
   ) {
     return `${at}.trackIndex must be an integer >= 0`;
   }
-  if (end !== undefined && !isNum(end)) return `${at}.end must be a number`;
+  if (end !== undefined && (!isNum(end) || Math.abs(end - (start + duration)) > END_TOLERANCE)) {
+    return `${at}.end must equal start + duration`;
+  }
   for (const flag of ["hasAudio", "freeze"] as const) {
     if (raw[flag] !== undefined && typeof raw[flag] !== "boolean") {
       return `${at}.${flag} must be true or false`;
@@ -153,7 +154,7 @@ function parseClip(raw: unknown, index: number): ImportClip | string {
     kind,
     start,
     duration,
-    end: isNum(end) ? end : start + duration,
+    end: start + duration,
     trackIndex: isNum(trackIndex) ? trackIndex : 0,
     src,
     mediaStart: isNum(mediaStart) ? mediaStart : 0,

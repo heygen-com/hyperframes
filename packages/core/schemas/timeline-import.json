@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hyperframes.heygen.com/schema/timeline-import.json",
   "title": "Hyperframes Timeline Import",
-  "description": "A flat editing timeline that `hyperframes init --timeline` reads and lays out as a composition. It is written by a converter: a program that reads an editor's own timeline format and writes this file (the /import-timeline skill ships one). Times are seconds. Rules a JSON Schema cannot state, which `hyperframes init --timeline` enforces: clip ids are unique, `fps` is within the supported range (1 to 240 frames per second), and every transition names clips that exist (a transition whose clip was dropped is ignored).",
+  "description": "A flat editing timeline that `hyperframes init --timeline` reads and lays out as a composition. It is written by a converter: a program that reads an editor's own timeline format and writes this file (the /import-timeline skill ships one). Times are seconds. Rules a JSON Schema cannot state, which `hyperframes init --timeline` enforces: clip ids are unique, a clip's `end` (when written) equals `start + duration` to within a microsecond, `fps` is within the supported range (1 to 240 frames per second), and every transition names clips that exist (a transition whose clip was dropped is ignored).",
   "type": "object",
   "required": ["schema", "fps", "clips"],
   "properties": {
@@ -98,7 +98,7 @@
         },
         "end": {
           "type": "number",
-          "description": "`start + duration`. Optional; derived when absent."
+          "description": "`start + duration`, to within a microsecond; any other value is refused. Optional; derived when absent."
         },
         "trackIndex": {
           "type": "integer",
@@ -230,7 +230,7 @@
         "duration": {
           "type": "number",
           "minimum": 0,
-          "description": "Total length. Used, split evenly around the cut, only when neither offset is given."
+          "description": "Total length. Used, split evenly around the cut, only when neither offset is given; when offsets are given it is recomputed as `inOffset + outOffset` and a written value is ignored."
         },
         "kind": {
           "type": "string",
