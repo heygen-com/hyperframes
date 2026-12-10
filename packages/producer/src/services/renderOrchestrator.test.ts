@@ -4415,7 +4415,8 @@ describe("shouldStreamParallelCapture (non-DE parallel streaming router)", () =>
     expect(shouldStreamParallelCapture({ ...eligible, useDrawElement: true })).toBe(false);
   });
 
-  it("only applies to mp4", () => {
+  it("routes mp4 and mov, and excludes webm and png-sequence", () => {
+    expect(shouldStreamParallelCapture({ ...eligible, outputFormat: "mov" })).toBe(true);
     expect(shouldStreamParallelCapture({ ...eligible, outputFormat: "webm" })).toBe(false);
     expect(shouldStreamParallelCapture({ ...eligible, outputFormat: "png-sequence" })).toBe(false);
   });

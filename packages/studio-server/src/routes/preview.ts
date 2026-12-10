@@ -755,7 +755,13 @@ export function registerPreviewRoutes(
       }
       // <base> and root paths under it, before the runtime adds the server's own root path
       const based = await runOffThread(
-        { kind: "base", html: bundled, projectId: project.id, runtimeUrl: adapter.runtimeUrl },
+        {
+          kind: "base",
+          html: bundled,
+          projectId: project.id,
+          projectDir: project.dir,
+          runtimeUrl: adapter.runtimeUrl,
+        },
         rootDeadline,
         mainCompositionPath,
       );

@@ -2,6 +2,7 @@ import { scanHtmlOpeningTags, decodeAuthoredAttribute } from "@hyperframes/parse
 import { type BigIntStats, statSync } from "node:fs";
 import { sourceVersion } from "./proxyCacheKey.js";
 import { realpath } from "./safePath.js";
+import { readsProjectMediaOff } from "./outsideFile.js";
 import { VIDEO_EXTS } from "./mediaExtensions.js";
 import { extname, sep } from "node:path";
 import { findFfBinary } from "@hyperframes/parsers/ff-binaries";
@@ -448,6 +449,7 @@ export interface ScanProjectMediaCodecMapOptions {
    * defaults to a shared module-level cache when omitted. */
   cache?: MediaCodecProbeCache;
   runner?: FfprobeRunner;
+  outsideAssetsAllowed?: () => boolean | Promise<boolean>;
 }
 
 async function probeProjectAssets(
@@ -456,6 +458,11 @@ async function probeProjectAssets(
   options: ScanProjectMediaCodecMapOptions,
 ): Promise<Array<[LocalVideo, AssetCodecFacts | null]>> {
   const candidates = collectLocalVideoAssets(projectDir, htmlSources);
+  const paths = [...candidates.keys()];
+  const readable = await Promise.all(
+    paths.map((path) => readsProjectMediaOff(projectDir, path, options.outsideAssetsAllowed)),
+  );
+  for (const [at, path] of paths.entries()) if (!readable[at]) candidates.delete(path);
   const cache = options.cache ?? defaultProbeCache;
   const entries = [...candidates.entries()];
   const facts = new Array<AssetCodecFacts | null>(entries.length).fill(null);

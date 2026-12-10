@@ -12,8 +12,9 @@ const JOINED = [
   "\\uFE70-\\uFEFF",
 ].join("");
 const HAS_JOINED_LETTER = new RegExp(`[${JOINED}]`);
+const ATTRIBUTES_AFTER_A_SPACE_OR_SLASH = "(?:[\\s/][^>]*)?";
 const LETTER_PER_ELEMENT = new RegExp(
-  `>\\s*[${JOINED}]\\s*</[a-z][\\w-]*>\\s*<[a-z][\\w-]*[^>]*>\\s*[${JOINED}]\\s*<`,
+  `>\\s*[${JOINED}]\\s*</[a-z][\\w-]*>\\s*<[a-z][\\w-]*${ATTRIBUTES_AFTER_A_SPACE_OR_SLASH}>\\s*[${JOINED}]\\s*<`,
   "i",
 );
 const SPLITS_INTO_LETTERS = [
