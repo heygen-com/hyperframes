@@ -1035,7 +1035,6 @@ async function captureSnapshotsFrom(
     /** Progress lines; `--json` sends them to stderr so stdout stays one envelope. */
     log?: (message: string) => void;
     record?: boolean;
-    /** Absolute path of the page to capture instead of the project's index.html. */
     entryFile?: string;
   },
 ): Promise<CapturedSnapshots> {
@@ -1155,7 +1154,6 @@ async function captureSnapshotsFrom(
         return 0;
       });
 
-      // The injected runtime always defines __player, so only an authored composition root marks a timed page.
       const staticPage =
         duration <= 0 &&
         (await page.evaluate(() => !document.querySelector("[data-composition-id]")));
