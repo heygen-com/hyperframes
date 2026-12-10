@@ -2223,8 +2223,6 @@ function hasActiveElementAnimation(element: HTMLElement): boolean {
   return element.getAnimations().some((animation) => animation.playState !== "finished");
 }
 
-// Avoid toggling the hide stylesheet on steady frames, which forces a document-wide
-// style recalc and reports compositor damage on unchanged BeginFrame captures.
 function readOwnFilter(entry: ColorGradingEntry): string {
   const { element } = entry;
   if (hasActiveElementAnimation(element)) {
