@@ -1001,7 +1001,7 @@ async function executeWorkerTask(
   signal?: AbortSignal,
   onFrameCaptured?: (workerId: number, frameIndex: number, landedFrame?: LandedFrame) => void,
   onFrameBuffer?: (frameIndex: number, buffer: Buffer, session: CaptureSession) => Promise<void>,
-  config?: Partial<EngineConfig>,
+  config?: Partial<EngineConfig> & { swiftShaderWorkerCount?: number },
   parallel?: boolean,
   onFailure?: (failure: CaptureFailure) => void,
   onWorkerPhase?: (diagnostic: ParallelWorkerPhaseDiagnostic) => void,
@@ -1025,9 +1025,8 @@ async function executeWorkerTask(
   let launchCaptureMode: CaptureSession["launchCaptureMode"] | undefined;
 
   const needsSeparateBrowsers = shouldDisableBrowserPoolForParallelWorker({ parallel });
-  const workerConfig: Partial<EngineConfig> | undefined = needsSeparateBrowsers
-    ? { ...config, enableBrowserPool: false }
-    : config;
+  const workerConfig: (Partial<EngineConfig> & { swiftShaderWorkerCount?: number }) | undefined =
+    needsSeparateBrowsers ? { ...config, enableBrowserPool: false } : config;
   const phaseTimeoutMs = resolveParallelWorkerTimeoutMs(
     Boolean(parallel && onFrameBuffer && workerConfig?.useDrawElement),
   );
@@ -1582,7 +1581,7 @@ export async function executeParallelCapture(
       workerSignal,
       onFrameCaptured,
       onFrameBuffer,
-      config,
+      { ...config, swiftShaderWorkerCount: tasks.length },
       parallel,
       onFailure,
       onWorkerPhase,

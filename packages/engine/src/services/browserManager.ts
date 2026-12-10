@@ -64,6 +64,11 @@ export type {
   BrowserPoolState,
   CaptureMode,
 } from "./browserLeasePool.js";
+import {
+  prepareSwiftShaderLaunchExecutable,
+  swiftShaderThreadsForArgs,
+  usesSwiftShaderArgs,
+} from "./swiftShaderThreads.js";
 import { foreignWritablePath, trustedCacheRoot } from "@hyperframes/core/cache-dir";
 import { findTrustedExecutable } from "@hyperframes/parsers/ff-binaries";
 
@@ -697,10 +702,9 @@ const VULKAN_VARS_THAT_OVERRIDE_SWIFTSHADER = [
 function launchEnv(fingerprint: Readonly<BrowserLaunchFingerprint>): NodeJS.ProcessEnv {
   if (fingerprint.withoutWaylandDisplay) return buildChromeLaunchEnv(envWithoutWaylandDisplay());
   const env = buildChromeLaunchEnv();
-  const swiftShader = fingerprint.args.some(
-    (arg) => arg === "--use-angle=swiftshader" || arg === "--use-vulkan=swiftshader",
-  );
-  if (swiftShader) for (const name of VULKAN_VARS_THAT_OVERRIDE_SWIFTSHADER) delete env[name];
+  if (usesSwiftShaderArgs(fingerprint.args)) {
+    for (const name of VULKAN_VARS_THAT_OVERRIDE_SWIFTSHADER) delete env[name];
+  }
   return env;
 }
 
@@ -877,7 +881,12 @@ type BrowserLaunchConfig = Partial<
     EngineConfig,
     "browserTimeout" | "protocolTimeout" | "chromePath" | "forceScreenshot" | "windowsBeginFrame"
   >
-> & { withoutWaylandDisplay?: boolean; pageServerUrl?: string; signal?: AbortSignal };
+> & {
+  withoutWaylandDisplay?: boolean;
+  pageServerUrl?: string;
+  signal?: AbortSignal;
+  swiftShaderWorkerCount?: number;
+};
 
 function createBrowserLaunchFingerprint(
   chromeArgs: string[],
@@ -904,6 +913,10 @@ function createBrowserLaunchFingerprint(
     beginFrameControlEnabled
       ? "beginframe"
       : "screenshot";
+  const swiftShaderThreads = swiftShaderThreadsForArgs(
+    chromeArgs,
+    launchConfig.swiftShaderWorkerCount,
+  );
   return {
     args: chromeArgs,
     executablePath: headlessShell,
@@ -911,6 +924,7 @@ function createBrowserLaunchFingerprint(
     browserTimeoutMs: launchConfig.browserTimeout,
     protocolTimeoutMs: launchConfig.protocolTimeout,
     requestedCaptureMode,
+    swiftShaderThreads,
     publicOnly: resolveRestrictPageNetwork()
       ? {
           pageServerHost:
@@ -986,6 +1000,10 @@ async function launchBrowser(
     ? await publicOnlyNetwork(fingerprint.publicOnly.pageServerHost)
     : undefined;
   const browserArgs = network ? [...fingerprint.args, ...network.args] : fingerprint.args;
+  const launchExecutablePath = prepareSwiftShaderLaunchExecutable(
+    fingerprint.executablePath,
+    fingerprint.swiftShaderThreads,
+  );
   const launch = (args: readonly string[]) => {
     throwIfAborted();
     let attempted = args;
@@ -998,7 +1016,7 @@ async function launchBrowser(
         args: withHyperframesBrowserMarker(launchArgs),
         defaultViewport: null,
         userDataDir: network?.userDataDir,
-        executablePath: fingerprint.executablePath,
+        executablePath: launchExecutablePath,
         env,
         timeout: fingerprint.browserTimeoutMs,
         protocolTimeout: fingerprint.protocolTimeoutMs,

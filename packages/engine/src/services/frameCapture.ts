@@ -1573,7 +1573,7 @@ export async function createCaptureSession(
   outputDir: string,
   options: CaptureOptions,
   onBeforeCapture: BeforeCaptureHook | null = null,
-  config?: Partial<EngineConfig> & { signal?: AbortSignal },
+  config?: Partial<EngineConfig> & { signal?: AbortSignal; swiftShaderWorkerCount?: number },
 ): Promise<CaptureSession> {
   throwIfCaptureAborted(config?.signal);
   config = { ...config, captureOverrides: withCaptureDefaults(config?.captureOverrides) };

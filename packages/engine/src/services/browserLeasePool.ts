@@ -10,6 +10,7 @@ export interface BrowserLaunchFingerprint {
   readonly browserTimeoutMs: number;
   readonly protocolTimeoutMs: number;
   readonly requestedCaptureMode: CaptureMode;
+  readonly swiftShaderThreads?: number;
   readonly publicOnly?: { readonly pageServerHost?: string };
 }
 
@@ -69,6 +70,7 @@ function fingerprintKey(fingerprint: Readonly<BrowserLaunchFingerprint>): string
     fingerprint.browserTimeoutMs,
     fingerprint.protocolTimeoutMs,
     fingerprint.requestedCaptureMode,
+    fingerprint.swiftShaderThreads ?? null,
     fingerprint.publicOnly ?? null,
   ]);
 }
