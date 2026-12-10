@@ -128,6 +128,21 @@ describe("a name the page uses as its own local does not stand for the window's"
   });
 });
 
+describe("a function the browser keeps inside its block", () => {
+  const holding = (block: string) =>
+    PAGE.replace(AT, () => `  function g(u) {\n    ${block}\n    return u;\n  }\n${AT}`);
+
+  // Each fails without the fix: the block's function was read as the whole function's, so the new call was taken
+  // for it and not for the window's fetch.
+  it.each([
+    ["an async function", "{ async function fetch() {} }"],
+    ["a generator", "{ function* fetch() {} }"],
+    ["a function under a block's own let", "{ let fetch = 1; { function fetch() {} } }"],
+  ])("refuses a new call to the window's fetch beside %s of that name", (_, block) => {
+    expect(edit("return u;", "return fetch(u);", holding(block))).toThrow(Refused);
+  });
+});
+
 describe("each element made, window held and code loaded is kept as the page writes it", () => {
   const withLine = (line: string) => PAGE.replace(AT, () => `  ${line}\n${AT}`);
 

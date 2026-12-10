@@ -42,13 +42,29 @@ const varDeclared = (node: Ast): string[] =>
 
 const opensVars = (node: Ast) => isFunctionNode(node) || node.type === "StaticBlock";
 
-export function varsIn(node: Ast, into: Set<string>, hoistBlockFunctions = false): Set<string> {
+const plainFunction = (node: Ast) =>
+  node.type === "FunctionDeclaration" && !node.async && !node.generator;
+
+interface Declared {
+  vars: Set<string>;
+  functions: Set<string>;
+  lexical: Set<string>;
+}
+
+function declaredBelow(node: Ast, found: Declared): void {
   for (const child of childrenOf(node)) {
-    for (const name of varDeclared(child)) into.add(name);
-    if (hoistBlockFunctions && child.type === "FunctionDeclaration")
-      for (const name of boundBy(child.id)) into.add(name);
-    if (!opensVars(child)) varsIn(child, into, hoistBlockFunctions);
+    for (const name of varDeclared(child)) found.vars.add(name);
+    if (plainFunction(child)) for (const name of boundBy(child.id)) found.functions.add(name);
+    else for (const name of lexicalIn([child])) found.lexical.add(name);
+    if (!opensVars(child)) declaredBelow(child, found);
   }
+}
+
+export function varsIn(node: Ast, into: Set<string>, hoistBlockFunctions = false): Set<string> {
+  const found: Declared = { vars: into, functions: new Set(), lexical: new Set() };
+  declaredBelow(node, found);
+  if (hoistBlockFunctions)
+    for (const name of found.functions) if (!found.lexical.has(name)) into.add(name);
   return into;
 }
 
