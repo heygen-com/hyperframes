@@ -49,7 +49,7 @@
     "build:fonts": "node scripts/build-fonts.mjs",
     "build:runtime": "tsx scripts/build-runtime.ts",
     "build:copy": "node scripts/build-copy.mjs",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "node ../../node_modules/typescript-native/bin/tsc --rootDir ../.. --noEmit",
     "gen:skills-manifest": "tsx scripts/gen-skills-manifest.ts",
     "pin:chrome": "bun scripts/pin-chrome.ts",
     "gen:agent-dirs": "tsx scripts/sync-agent-dirs.ts",

@@ -96,8 +96,8 @@
     "build": "tsc && node ../../scripts/rewrite-relative-import-extensions.mjs dist",
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc --noEmit",
-    "typecheck:examples": "tsc --noEmit -p tsconfig.check.json"
+    "typecheck": "node ../../node_modules/typescript-native/bin/tsc --noEmit",
+    "typecheck:examples": "node ../../node_modules/typescript-native/bin/tsc --noEmit -p tsconfig.check.json"
   },
   "dependencies": {
     "@hyperframes/core": "workspace:*",

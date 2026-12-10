@@ -56,7 +56,7 @@
   "scripts": {
     "build": "node build.mjs",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "node ../../node_modules/typescript-native/bin/tsc --noEmit",
     "serve": "bun run build && bun src/server.ts",
     "test:egress": "bun tests/egress.ts",
     "test:service-worker": "bun tests/serviceWorker.ts",

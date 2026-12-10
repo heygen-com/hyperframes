@@ -70,7 +70,7 @@
     "build": "node build.mjs",
     "start": "bun dist/server.js",
     "test": "bun test",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "node ../../node_modules/typescript-native/bin/tsc --noEmit"
   },
   "dependencies": {
     "@google-cloud/storage": "^7.14.0",
