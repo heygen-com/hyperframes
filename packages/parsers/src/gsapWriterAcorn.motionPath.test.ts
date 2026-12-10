@@ -91,6 +91,7 @@ window.__timelines = { main: tl };`;
   const scripts = [
     ["an identifier", withLastPoint("ending")],
     ["a computed key", withLastPoint("{ x: 100, y: 50, [k]: 250 }")],
+    ["a key other than x and y", withLastPoint("{ x: 250, y: 50, rotation: 90 }")],
     ["an array spread", withLastPoint("...[ending]")],
     [
       "an unresolved coordinate",
