@@ -1,7 +1,7 @@
 // fallow-ignore-file code-duplication complexity
 import { ffmpegCwd, localContainerInputArgs } from "@hyperframes/parsers/ff-binaries";
 import { spawn } from "child_process";
-import { createReadStream, mkdtempSync, readFileSync, rmSync, statSync } from "fs";
+import { closeSync, createReadStream, mkdtempSync, openSync, readSync, rmSync, statSync } from "fs";
 import { chunkCrc32 } from "./crc32.js";
 import { StringDecoder } from "node:string_decoder";
 import { tmpdir } from "os";
@@ -782,18 +782,35 @@ export async function probeMediaProfile(
   }
 }
 
+const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+const IMAGE_HEADER_PROBE_BYTES = 16 * 1024;
+const MAX_PNG_PRE_IDAT_BYTES = 2 * 1024 * 1024;
+
+function isPngSignature(buf: Buffer, len = buf.length): boolean {
+  return len >= 8 && buf.subarray(0, 8).equals(PNG_SIGNATURE);
+}
+
+function decodeCicpColorSpace(chunkData: Buffer): VideoColorSpace {
+  const primariesCode = chunkData[0] ?? 0;
+  const transferCode = chunkData[1] ?? 0;
+  const matrixCode = chunkData[2] ?? 0;
+  return {
+    colorPrimaries:
+      primariesCode === 9 ? "bt2020" : primariesCode === 1 ? "bt709" : `unknown-${primariesCode}`,
+    colorTransfer:
+      transferCode === 16
+        ? "smpte2084"
+        : transferCode === 18
+          ? "arib-std-b67"
+          : transferCode === 1
+            ? "bt709"
+            : `unknown-${transferCode}`,
+    colorSpace: matrixCode === 9 ? "bt2020nc" : matrixCode === 0 ? "gbr" : `unknown-${matrixCode}`,
+  };
+}
+
 export function extractPngMetadataFromBuffer(buf: Buffer): StillImageMetadata | null {
-  if (
-    buf.length < 8 ||
-    buf[0] !== 137 ||
-    buf[1] !== 80 ||
-    buf[2] !== 78 ||
-    buf[3] !== 71 ||
-    buf[4] !== 13 ||
-    buf[5] !== 10 ||
-    buf[6] !== 26 ||
-    buf[7] !== 10
-  ) {
+  if (!isPngSignature(buf)) {
     return null;
   }
 
@@ -802,9 +819,14 @@ export function extractPngMetadataFromBuffer(buf: Buffer): StillImageMetadata | 
   let seenIdat = false;
   let colorSpaceFromCicp: VideoColorSpace | null = null;
   let pos = 8;
-  while (pos + 12 <= buf.length) {
+  while (pos + 8 <= buf.length) {
     const chunkLen = buf.readUInt32BE(pos);
     const chunkType = buf.toString("ascii", pos + 4, pos + 8);
+    // Stop at image data once dimensions are known; cICP cannot follow it.
+    if (chunkType === "IDAT") {
+      if (width > 0 && height > 0) break;
+      seenIdat = true;
+    }
     if (pos + 12 + chunkLen > buf.length) return null;
     const chunkData = buf.subarray(pos + 8, pos + 8 + chunkLen);
     const chunkCrc = buf.readUInt32BE(pos + 8 + chunkLen);
@@ -820,33 +842,8 @@ export function extractPngMetadataFromBuffer(buf: Buffer): StillImageMetadata | 
       height = buf.readUInt32BE(pos + 12);
     }
 
-    if (chunkType === "IDAT") {
-      seenIdat = true;
-    }
-
     if (chunkType === "cICP" && chunkLen === 4 && !seenIdat) {
-      const primariesCode = chunkData[0] ?? 0;
-      const transferCode = chunkData[1] ?? 0;
-      const matrixCode = chunkData[2] ?? 0;
-
-      colorSpaceFromCicp = {
-        colorPrimaries:
-          primariesCode === 9
-            ? "bt2020"
-            : primariesCode === 1
-              ? "bt709"
-              : `unknown-${primariesCode}`,
-        colorTransfer:
-          transferCode === 16
-            ? "smpte2084"
-            : transferCode === 18
-              ? "arib-std-b67"
-              : transferCode === 1
-                ? "bt709"
-                : `unknown-${transferCode}`,
-        colorSpace:
-          matrixCode === 9 ? "bt2020nc" : matrixCode === 0 ? "gbr" : `unknown-${matrixCode}`,
-      };
+      colorSpaceFromCicp = decodeCicpColorSpace(chunkData);
     }
 
     // Everything this parser extracts has been found, so stop walking.
@@ -866,11 +863,120 @@ export function extractPngMetadataFromBuffer(buf: Buffer): StillImageMetadata | 
   return width > 0 && height > 0 ? { width, height, colorSpace: colorSpaceFromCicp } : null;
 }
 
-function extractStillImageMetadata(filePath: string): StillImageMetadata | null {
+function readPngHeaderMetadataFromFd(
+  fd: number,
+  initial: Buffer,
+  initialLen: number,
+): StillImageMetadata | null {
+  if (!isPngSignature(initial, initialLen)) return null;
+  let buf = initial.subarray(0, initialLen);
+  let fileOffset = initialLen;
+  let pos = 8;
+  while (pos + 8 <= buf.length) {
+    const chunkLen = buf.readUInt32BE(pos);
+    const chunkType = buf.toString("ascii", pos + 4, pos + 8);
+    if (chunkType === "IDAT" || chunkType === "IEND") {
+      return extractPngMetadataFromBuffer(buf);
+    }
+    const nextPos = pos + 12 + chunkLen;
+    if (nextPos > MAX_PNG_PRE_IDAT_BYTES) return null;
+    while (buf.length < nextPos + 8) {
+      const want = Math.min(
+        MAX_PNG_PRE_IDAT_BYTES - buf.length,
+        Math.max(IMAGE_HEADER_PROBE_BYTES, nextPos + 8 - buf.length),
+      );
+      if (want <= 0) break;
+      const chunk = Buffer.allocUnsafe(want);
+      const read = readSync(fd, chunk, 0, want, fileOffset);
+      if (read <= 0) break;
+      fileOffset += read;
+      buf = Buffer.concat([buf, chunk.subarray(0, read)]);
+    }
+    if (buf.length < nextPos) return null;
+    pos = nextPos;
+  }
+  return extractPngMetadataFromBuffer(buf);
+}
+
+function isKnownSdrNonPngHeader(buf: Buffer, len: number): boolean {
+  if (len >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return true; // JPEG
+  if (len >= 6) {
+    const head6 = buf.toString("ascii", 0, 6);
+    if (head6 === "GIF87a" || head6 === "GIF89a") return true;
+  }
+  if (
+    len >= 12 &&
+    buf.toString("ascii", 0, 4) === "RIFF" &&
+    buf.toString("ascii", 8, 12) === "WEBP"
+  ) {
+    return true;
+  }
+  if (len >= 26 && buf[0] === 0x42 && buf[1] === 0x4d) return true; // BMP
+  if (len >= 6 && buf[0] === 0 && buf[1] === 0 && (buf[2] === 1 || buf[2] === 2) && buf[3] === 0) {
+    return true; // ICO / CUR
+  }
+  // SVG text header (optional UTF-8 BOM + whitespace + <svg or <?xml ... <svg)
+  const text = buf
+    .toString("utf8", 0, Math.min(len, 1024))
+    .replace(/^\uFEFF/, "")
+    .trimStart();
+  if (/^<svg[\s>]/i.test(text) || (/^<\?xml[\s?]/i.test(text) && /<svg[\s>]/i.test(text))) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Fast header-only HDR color-space check for still images. Handles PNG (pre-IDAT cICP)
+ * and known SDR-only raster/vector formats without spawning ffprobe or reading pixel data.
+ */
+export function probeImageColorSpaceFast(
+  filePath: string,
+): { handled: true; colorSpace: VideoColorSpace | null } | { handled: false } {
+  let fd: number | undefined;
   try {
-    return extractPngMetadataFromBuffer(readFileSync(filePath));
+    fd = openSync(filePath, "r");
+    const header = Buffer.allocUnsafe(IMAGE_HEADER_PROBE_BYTES);
+    const len = readSync(fd, header, 0, header.length, 0);
+    if (len < 6) return { handled: false };
+    if (isPngSignature(header, len)) {
+      const meta = readPngHeaderMetadataFromFd(fd, header, len);
+      return meta ? { handled: true, colorSpace: meta.colorSpace } : { handled: false };
+    }
+    if (isKnownSdrNonPngHeader(header, len)) {
+      return { handled: true, colorSpace: null };
+    }
+    return { handled: false };
+  } catch {
+    return { handled: false };
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+function extractStillImageMetadata(filePath: string): StillImageMetadata | null {
+  let fd: number | undefined;
+  try {
+    fd = openSync(filePath, "r");
+    const header = Buffer.allocUnsafe(IMAGE_HEADER_PROBE_BYTES);
+    const len = readSync(fd, header, 0, header.length, 0);
+    return readPngHeaderMetadataFromFd(fd, header, len);
   } catch {
     return null;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
   }
 }
 
