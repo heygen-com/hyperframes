@@ -101,7 +101,6 @@ function projectHolding(file: string): string {
   }
 }
 
-/** The nearest folder from file's own up holding index.html or hyperframes.json; the walk ends after a folder with .git, before home unless home is file's own folder, and at the filesystem root, giving file's own folder. */
 export function projectRootForFile(file: string, home: string = homedir()): string {
   const own = dirname(file);
   for (let dir = own; dir !== home || dir === own; dir = dirname(dir)) {
