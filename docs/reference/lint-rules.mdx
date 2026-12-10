@@ -204,6 +204,12 @@ Source: `packages/lint/src/rules/composition.ts`.
 
 **Fix:** Remove the `<template>` wrapper and serve the composition as a real document.
 
+### `timer_in_composition`
+
+**Warning.** A composition script calls `setTimeout` or `setInterval`. Timers run on wall-clock time, not the GSAP timeline, so in a render the callback fires at an unpredictable frame or not at all. Registry blocks are exempt.
+
+**Fix:** Put timed changes on the GSAP timeline (`tl.call(fn, null, t)`, `tl.set`, tweens). A timer is only safe for load-time setup that finishes before the timeline is built.
+
 ### `subcomposition_blanks_before_host`
 
 **Warning.** A mounted sub-composition is blank for part of its host's window because its own `data-duration` is shorter than the slot it fills.
