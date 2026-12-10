@@ -57,6 +57,7 @@ import {
   type IssuedDeviceAuthorization,
   type UserInfo,
 } from "../../auth/index.js";
+import type { OAuthTokens } from "../../auth/store.js";
 import { telemetryIdentity } from "../../auth/telemetryIdentity.js";
 import { c } from "../../ui/colors.js";
 import { terminalLines, terminalText } from "@hyperframes/core";
@@ -97,72 +98,40 @@ export default defineCommand({
     }
     // No browser of the person's can reach a loopback callback here, so a device code is the only way in.
     if (args.device || isRemoteOrHeadless()) {
-      await runDeviceLogin();
+      await runDeviceLogin(Boolean(args.device));
       return;
     }
     await runOAuthLogin();
   },
 });
 
-function assertDeviceFlowAllowed(): void {
+function assertDeviceFlowAllowed(deviceFlag: boolean): void {
   if (isCI()) {
+    const what = deviceFlag ? "`--device`" : "Sign-in";
     console.error(
       c.error(
-        "`--device` needs a person to approve it and is disabled in CI. Use an API key or workload credential for automation.",
+        `${what} needs a person to approve it and is disabled in CI. Use an API key or workload credential for automation.`,
       ),
     );
     failUsage();
   }
 }
 
-async function runDeviceLogin(): Promise<void> {
-  assertDeviceFlowAllowed();
+async function runDeviceLogin(deviceFlag: boolean): Promise<void> {
+  assertDeviceFlowAllowed(deviceFlag);
   assertOAuthConfiguredOrExit();
   const { trackAuthLoginStarted, trackAuthLoginCompleted, trackAuthLoginFailed, identifyUser } =
     await import("../../telemetry/index.js");
   trackAuthLoginStarted("device");
 
-  // A managed sandbox kills this process when the model's turn ends, before the person can approve,
-  // so the code is handed off and redeemed by the next `auth login`.
-  const handOff = isManagedCloudSandbox();
-  const fail = async (err: unknown): Promise<never> => {
-    await clearPendingDeviceLogin();
-    const message = (err as Error).message || "Device authorization failed.";
-    trackAuthLoginFailed("device", /expired/i.test(message) ? "flow_timeout" : "flow_error");
-    console.error(c.error(terminalLines(message)));
-    if (/expired|denied/i.test(message))
-      console.error("Run `hyperframes auth login` again for a new code.");
-    return failCommand();
-  };
-
-  let tokens;
+  let tokens: OAuthTokens | null;
   try {
-    const pending = await readPendingDeviceLogin();
-    if (pending) {
-      console.log(
-        `Finishing sign-in with code ${c.bold(terminalText(pending.userCode))}. Waiting for approval…`,
-      );
-      tokens = await pollIssuedDeviceAuthorization(pending);
-    } else if (handOff) {
-      const issued = await issueDeviceAuthorization();
-      printDeviceChallenge(issued);
-      await savePendingDeviceLogin(issued);
-      return;
-    } else {
-      tokens = await startDeviceAuthorizationFlow({
-        onChallenge: ({ verificationUri, verificationUriComplete, userCode }) => {
-          console.log(
-            `Open ${c.accent(terminalText(verificationUriComplete ?? verificationUri))} in a browser.`,
-          );
-          if (!verificationUriComplete)
-            console.log(`Enter code ${c.bold(terminalText(userCode))}.`);
-          console.log(c.dim("Waiting for approval…"));
-        },
-      });
-    }
+    tokens = await deviceTokens();
   } catch (err) {
-    return await fail(err);
+    trackAuthLoginFailed("device", await reportDeviceFailure(err));
+    return failCommand();
   }
+  if (!tokens) return;
   await clearPendingDeviceLogin();
 
   let user: UserInfo;
@@ -197,6 +166,42 @@ async function runDeviceLogin(): Promise<void> {
   trackAuthLoginCompleted("device", who?.distinctId);
   const identity = userDisplayName(toStoredUserInfo(user)) ?? "(unknown user)";
   console.log(c.success(`✓ Signed in as ${terminalText(identity)}.`));
+}
+
+/** Keeps a saved code that may still be approved; drops one that expired or was denied. */
+async function reportDeviceFailure(err: unknown): Promise<"flow_timeout" | "flow_error"> {
+  const message = (err as Error).message || "Device authorization failed.";
+  if (/expired|denied/i.test(message)) await clearPendingDeviceLogin();
+  console.error(c.error(terminalLines(message)));
+  if (isAuthError(err) && err.hint) console.error(terminalLines(err.hint));
+  return /expired/i.test(message) ? "flow_timeout" : "flow_error";
+}
+
+/** Null when the code was handed off: a managed sandbox kills this process when the model's turn ends, so the next `auth login` redeems it. */
+async function deviceTokens(): Promise<OAuthTokens | null> {
+  const pending = await readPendingDeviceLogin();
+  if (pending) {
+    const link = terminalText(pending.verificationUriComplete ?? pending.verificationUri);
+    console.log(
+      `Finishing sign-in with code ${c.bold(terminalText(pending.userCode))} (${c.accent(link)}). Waiting for approval…`,
+    );
+    return pollIssuedDeviceAuthorization(pending);
+  }
+  if (isManagedCloudSandbox()) {
+    const issued = await issueDeviceAuthorization();
+    await savePendingDeviceLogin(issued);
+    printDeviceChallenge(issued);
+    return null;
+  }
+  return startDeviceAuthorizationFlow({
+    onChallenge: ({ verificationUri, verificationUriComplete, userCode }) => {
+      console.log(
+        `Open ${c.accent(terminalText(verificationUriComplete ?? verificationUri))} in a browser.`,
+      );
+      if (!verificationUriComplete) console.log(`Enter code ${c.bold(terminalText(userCode))}.`);
+      console.log(c.dim("Waiting for approval…"));
+    },
+  });
 }
 
 function printDeviceChallenge(issued: IssuedDeviceAuthorization): void {

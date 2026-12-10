@@ -392,6 +392,29 @@ describe("auth login", () => {
     expect(deviceAuth.issue).toHaveBeenCalledOnce();
   });
 
+  it("keeps a handed-off code after a dropped request, and shows its link again", async () => {
+    process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
+    await runCommand({});
+    deviceAuth.poll.mockRejectedValueOnce(
+      new Error("Device authorization failed: authorization server request timed out"),
+    );
+    await expect(runCommand({})).rejects.toThrow();
+    const printed = vi.mocked(console.log).mock.calls.flat().join("\n");
+    expect(printed).toContain("Finishing sign-in with code WXYZ-6789");
+    expect(printed).toContain("oauth/device?user_code=WXYZ-6789");
+    await expect(fs.stat(join(dir, "device-login.json"))).resolves.toBeTruthy();
+  });
+
+  it("drops a handed-off code that was denied", async () => {
+    process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
+    await runCommand({});
+    deviceAuth.poll.mockRejectedValueOnce(
+      new Error("Device authorization failed: access was denied"),
+    );
+    await expect(runCommand({})).rejects.toThrow();
+    await expect(fs.stat(join(dir, "device-login.json"))).rejects.toThrow();
+  });
+
   it("lets a coding agent on this machine open the browser sign-in without a terminal", async () => {
     process.env["CLAUDE_CODE_CHILD_SESSION"] = "1";
     Object.defineProperty(process.stdout, "isTTY", { configurable: true, value: undefined });
@@ -562,6 +585,15 @@ describe("auth login", () => {
     expect(telemetry.trackAuthLoginFailed).toHaveBeenCalledWith("oauth", "aborted");
     expect(exit).toHaveBeenCalledWith(130);
     expect(process.listeners("SIGINT")).toEqual(before);
+  });
+
+  it("names sign-in, not a flag nobody passed, when CI refuses a remote device login", async () => {
+    process.env["CI"] = "true";
+    process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
+    await expect(runCommand({})).rejects.toThrow(/Invalid command usage/);
+    const said = vi.mocked(console.error).mock.calls.flat().join("\n");
+    expect(said).toContain("Sign-in needs a person");
+    expect(said).not.toContain("--device");
   });
 
   it("refuses device authorization in CI", async () => {
