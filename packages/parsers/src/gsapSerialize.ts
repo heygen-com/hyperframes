@@ -727,3 +727,9 @@ export function buildMotionPathObjectCode(config: {
   const curvPart = curviness !== 1 ? `, curviness: ${curviness}` : "";
   return `{ path: [${pathEntries.join(", ")}]${curvPart}${arSuffix} }`;
 }
+
+export const STUDIO_HOLD_MARKER = "hf-hold";
+
+export function isStudioHoldSet(anim: GsapAnimation): boolean {
+  return anim.method === "set" && anim.properties?.data === STUDIO_HOLD_MARKER;
+}
