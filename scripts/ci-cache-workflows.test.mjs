@@ -59,16 +59,33 @@ test("only a push to main saves Bun's package cache", () => {
       .map((step) => ({ file, step })),
   );
   const savers = steps.filter(({ step }) => !step.uses?.startsWith("actions/cache/restore@"));
-  assert.deepEqual(savers.map(({ file }) => file).sort(), [
-    "actions/preflight",
-    "windows-render.yml",
-  ]);
+  assert.deepEqual(savers.map(({ file }) => file).sort(), ["actions/preflight"]);
   for (const { file, step } of savers) {
     assert.match(
       step.if,
       /github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/,
       `${file} must save Bun's package cache only on pushes to main`,
     );
+  }
+});
+
+// fails without the fix: MSYS2 tar.exe took 54-113s extracting 530 MB on C:, slower than same-drive D:.
+test("windows-render skips Actions Bun cache tarballs and installs into a same-drive cache", () => {
+  const doc = load(join(workflowsDir, "windows-render.yml"));
+  const windowsJobs = Object.values(doc.jobs ?? {}).filter((job) =>
+    String(job["runs-on"] ?? "").includes("windows"),
+  );
+  assert.ok(windowsJobs.length >= 2, "expected render and test Windows jobs");
+  for (const job of windowsJobs) {
+    const steps = job.steps ?? [];
+    const bunCacheSteps = steps.filter((step) =>
+      String(step.with?.path ?? "").includes(".bun/install/cache"),
+    );
+    assert.deepEqual(bunCacheSteps, [], "Windows jobs must not restore/save ~/.bun/install/cache");
+    const install = steps.find((step) => /\bbun install\b/.test(String(step.run ?? "")));
+    assert.ok(install, "expected a bun install step");
+    assert.match(String(install.run), /--ignore-scripts/);
+    assert.match(String(install.run), /--cache-dir\s+"\$env:RUNNER_TEMP\\bun-cache"/);
   }
 });
 
