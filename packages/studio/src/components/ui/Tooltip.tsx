@@ -15,7 +15,6 @@ import {
 import { cn } from "./cn";
 import { floatingMotion, POPUP_LAYER } from "./Menu";
 
-/** Default hover delay in ms before opening a tooltip. */
 export const TOOLTIP_HOVER_DELAY_MS = 400;
 
 interface TooltipProps {
@@ -30,11 +29,8 @@ interface TooltipProps {
   lines?: number;
   /** A shortcut such as `keyHint(...)` returns, drawn as key chips after the label and read after it. */
   shortcut?: string;
-  /** Controlled open state. */
   open?: boolean;
-  /** Controlled open-change handler (for example, dismissing on Escape). */
   onOpenChange?: (open: boolean) => void;
-  /** External positioning anchor; skips the Trigger wrapper span so the child keeps its exact DOM parent. */
   anchor?: Element | null | (() => Element | null);
 }
 
