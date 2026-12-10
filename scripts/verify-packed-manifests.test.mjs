@@ -19,6 +19,7 @@ import {
   listPackedRemoteCssUrls,
   listPackedTestFiles,
   packageExportSpecifier,
+  readPackedTarball,
   renderBrowserConsumer,
   renderTypeConsumer,
   verifyCliLicense,
@@ -603,5 +604,50 @@ describe("keepPackedTarballs", () => {
     assert.deepEqual(readdirSync(to), ["a-1.0.0.tgz"]);
     assert.equal(readFileSync(join(to, "a-1.0.0.tgz"), "utf8"), "a");
     rmSync(from, { recursive: true, force: true });
+  });
+});
+
+// fails without the fix: verify-packed-manifests spawned tar -xOf per packed JS/CSS file instead of one pass.
+describe("readPackedTarball", () => {
+  it("matches tar -tf and tar -xOf unpacked size including long paths and UTF-8 JS/CSS", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hyperframes-tar-reader-"));
+    try {
+      const pkg = join(dir, "package");
+      const deep = "dist/" + "nested-segment-".repeat(8) + "café-entry.mjs";
+      const files = {
+        "package.json": JSON.stringify({ name: "@hyperframes/test", version: "1.0.0" }),
+        [deep]: 'export const label = "café";\n',
+        "dist/style.css": '.x { content: "ok"; }\n',
+        "assets/blob.bin": Buffer.from([0, 1, 2, 255, 128, 64]),
+      };
+      for (const [rel, body] of Object.entries(files)) {
+        const abs = join(pkg, rel);
+        mkdirSync(dirname(abs), { recursive: true });
+        writeFileSync(abs, body);
+      }
+      for (const format of ["gnu", "posix"]) {
+        const tarball = join(dir, `pkg-${format}.tgz`);
+        execFileSync("tar", [`--format=${format}`, "-czf", tarball, "-C", dir, "package"]);
+
+        const archive = readPackedTarball(tarball);
+        const expectedFiles = new Set(
+          execFileSync("tar", ["-tf", tarball], { encoding: "utf8" })
+            .split("\n")
+            .filter(Boolean)
+            .map((p) => p.replace(/^package\//, ""))
+            .filter(Boolean),
+        );
+        const expectedUnpacked = execFileSync("tar", ["-xOf", tarball]).length;
+
+        assert.deepEqual(archive.files, expectedFiles);
+        assert.equal(archive.unpacked, expectedUnpacked);
+        assert.equal(archive.contents.get(deep), files[deep]);
+        assert.equal(archive.contents.get("dist/style.css"), files["dist/style.css"]);
+        assert.equal(archive.contents.get("package.json"), files["package.json"]);
+        assert.equal(archive.contents.has("assets/blob.bin"), false);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
