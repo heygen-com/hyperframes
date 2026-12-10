@@ -494,7 +494,6 @@ jobs:
       - run: bash scripts/ci/install-workspace-dependencies.sh
       - run: bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
       - run: bun run --cwd packages/core build
-      - run: bun run --cwd packages/core build:hyperframes-runtime
       - name: Keep catalog source PRs source-only
         if: github.event_name == 'pull_request'
         run: node scripts/check-catalog-source-pr.mjs origin/main
@@ -601,8 +600,6 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          lfs: true
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -625,15 +622,18 @@ jobs:
           echo "::error::Detect changes did not succeed (it also rejects large binaries outside LFS); see its log. This required check cannot pass."
           exit 1
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          lfs: true
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
       - uses: ./.github/actions/prepare-ffmpeg-bin
       - run: bash scripts/ci/install-workspace-dependencies.sh
-      - run: bun run build
+      - name: Build generated and declaration prerequisites
+        run: |
+          bun run --cwd packages/core build:hyperframes-runtime
+          bun run --cwd packages/core build:audio-fx-runtime
+          bun run --filter '@hyperframes/{parsers,lint,share}' build
+          bun run --filter @hyperframes/inspector build
       - run: bun run --filter '*' typecheck
       - run: bun run typecheck:scripts
 
@@ -1095,7 +1095,6 @@ jobs:
       # export condition (dist).
       - run: bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
       - run: bun run --cwd packages/core build
-      - run: bun run --cwd packages/core build:hyperframes-runtime
       - name: Start studio and check for runtime errors
         run: |
           # Start the studio Vite dev server (fast — no bundle step)
@@ -1139,7 +1138,6 @@ jobs:
       # resolves the workspace packages through their "node" export condition.
       - run: bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
       - run: bun run --cwd packages/core build
-      - run: bun run --cwd packages/core build:hyperframes-runtime
       - name: Set up the Chrome build the work-count ceilings were measured on
         # The ceilings are counted on one Chrome build, so a Chrome release cannot move them.
         # Bump this with the ceilings in packages/studio/tests/e2e/perf-ceilings.json, never alone.
@@ -1181,7 +1179,6 @@ jobs:
           bash scripts/ci/install-workspace-dependencies.sh
           bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
           bun run --cwd packages/core build
-          bun run --cwd packages/core build:hyperframes-runtime
           # The same projects as the head's server, so neither side serves more than the other.
           cp -R "$GITHUB_WORKSPACE/packages/studio/data" packages/studio/data
       - name: Read the base branch's work-count ceilings

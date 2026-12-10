@@ -44,8 +44,6 @@ runs:
       run: bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
     - shell: bash
       run: bun run --cwd packages/core build
-    - shell: bash
-      run: bun run --cwd packages/core build:hyperframes-runtime
     - if: inputs.engine == 'true'
       shell: bash
       run: bun run --filter @hyperframes/engine build
