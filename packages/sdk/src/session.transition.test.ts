@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { parseMutable } from "./engine/model.js";
 import { openComposition } from "./index.js";
 
 const HTML = `
@@ -102,7 +103,10 @@ window.__timelines["main"] = tl;</script>
 </div>`.trim();
 
 const sceneScripts = (html: string) => {
-  const all = Array.from(html.matchAll(/<script>([\s\S]*?)<\/script>/g), (m) => m[1] ?? "");
+  const all = Array.from(
+    parseMutable(html).document.querySelectorAll("script"),
+    (el) => el.textContent ?? "",
+  );
   return {
     scene: all.find((s) => s.includes('"scene"'))!,
     main: all.find((s) => s.includes('"main"'))!,
