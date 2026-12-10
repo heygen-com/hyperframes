@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { onOwnPage } from "./ownPage.js";
 import { AddedInPlay } from "./pageAdded.js";
+import { pagePolicy, withPagePolicy } from "./pagePolicy.js";
 import { useTemplates } from "./sameOrigin.js";
 
 const executablePath = process.env.PUPPETEER_EXECUTABLE_PATH;
@@ -51,6 +52,29 @@ describe.runIf(executablePath)("a bundled project played in Chrome for the check
       return page.evaluate(() => Reflect.get(window, "__moduleRan"));
     });
     expect(looked).toBe(true);
+  }, 90_000);
+
+  it("plays a page that carries the policy Auto writes, with the runtime's and the check's own code", async () => {
+    const dir = project("");
+    writeFileSync(join(dir, "index.html"), await withPagePolicy(index("")));
+    const looked = await onOwnPage(dir, opening, async (page) => {
+      await page.addScriptTag({ content: "window.__audit = 1;" });
+      return page.evaluate(() => {
+        const timelines = Reflect.get(window, "__timelines") as Record<
+          string,
+          { seek(at: number): void }
+        >;
+        timelines.main?.seek(0.5);
+        return {
+          module: Reflect.get(window, "__moduleRan"),
+          audit: Reflect.get(window, "__audit"),
+          policy: document.querySelector("meta[http-equiv]")?.getAttribute("content"),
+          moved: getComputedStyle(document.getElementById("title")!).transform,
+        };
+      });
+    });
+    expect(looked).toMatchObject({ module: true, audit: 1, policy: pagePolicy() });
+    expect(looked.moved).not.toBe("none");
   }, 90_000);
 
   it("refuses a page whose own script runs code it builds as it plays", async () => {
