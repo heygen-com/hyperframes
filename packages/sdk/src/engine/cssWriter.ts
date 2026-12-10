@@ -151,36 +151,3 @@ export function upsertCssRule(
   const sep = css.length > 0 && !css.endsWith("\n") ? "\n" : "";
   return css + sep + newRuleText + "\n";
 }
-
-/** A selector list's members, split at the commas outside parentheses and brackets. */
-function selectorList(selector: string): string[] {
-  const parts: string[] = [];
-  let depth = 0;
-  let start = 0;
-  for (let i = 0; i < selector.length; i++) {
-    const ch = selector[i];
-    if (ch === "(" || ch === "[") depth++;
-    else if (ch === ")" || ch === "]") depth--;
-    else if (ch === "," && depth === 0) {
-      parts.push(selector.slice(start, i).trim());
-      start = i + 1;
-    }
-  }
-  return [...parts, selector.slice(start).trim()];
-}
-
-/** Copies every rule naming `#fromId` with `#toId` in its place, so a clone styled by its id looks the same. */
-export function duplicateIdRules(css: string, fromId: string, toId: string): string {
-  const id = new RegExp(`#${fromId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`, "g");
-  const copies = parseCssRules(css).flatMap((rule) => {
-    // Only the list members naming the id: `#a, #b {}` copies as `#a-split {}`, leaving #b's own order alone.
-    const renamed = selectorList(rule.selector).flatMap((part) => {
-      const next = part.replace(id, `#${toId}`);
-      return next === part ? [] : [next];
-    });
-    return renamed.length === 0 ? [] : [`${renamed.join(", ")} {${rule.body}}`];
-  });
-  if (copies.length === 0) return css;
-  const sep = css.length > 0 && !css.endsWith("\n") ? "\n" : "";
-  return `${css}${sep}${copies.join("\n")}\n`;
-}

@@ -58,8 +58,22 @@
     return value.replace(/[^a-zA-Z0-9_-]/g, "\\$&");
   }
 
+  // Hex escapes keep the value inert where the selector is later written into a style element.
   function escapeAttr(value) {
-    return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    return value
+      .replace(/[\\"]/g, "\\$&")
+      .replace(
+        /[^\x20-\x7e\u0080-\uffff]|[<>{}]/g,
+        (char) => `\\${char.charCodeAt(0).toString(16)} `,
+      );
+  }
+
+  function matchCount(selector) {
+    try {
+      return document.querySelectorAll(selector).length;
+    } catch {
+      return 0;
+    }
   }
 
   function selectorFor(element) {
@@ -75,37 +89,33 @@
           ? "data-composition-id"
           : "data-start";
       const attrSelector = `[${attr}="${escapeAttr(dataName)}"]`;
-      if (document.querySelectorAll(attrSelector).length === 1) return attrSelector;
-      return `${element.tagName.toLowerCase()}${attrSelector}`;
+      if (matchCount(attrSelector) === 1) return attrSelector;
+      return `${escapeCss(element.tagName.toLowerCase())}${attrSelector}`;
     }
     const classes = Array.from(element.classList).slice(0, 2);
     if (classes.length > 0) {
-      return `${element.tagName.toLowerCase()}.${classes.map(escapeCss).join(".")}`;
+      return `${escapeCss(element.tagName.toLowerCase())}.${classes.map(escapeCss).join(".")}`;
     }
     const parent = element.parentElement;
-    if (!parent) return element.tagName.toLowerCase();
+    if (!parent) return escapeCss(element.tagName.toLowerCase());
     const siblings = Array.from(parent.children).filter(
       (child) => child.tagName === element.tagName,
     );
     const index = siblings.indexOf(element) + 1;
-    return `${selectorFor(parent)} > ${element.tagName.toLowerCase()}:nth-of-type(${index})`;
+    return `${selectorFor(parent)} > ${escapeCss(element.tagName.toLowerCase())}:nth-of-type(${index})`;
   }
 
   function uniqueSelectorFor(subject) {
     const element = authoredElement(subject);
     const preferred = selectorFor(element);
-    try {
-      if (document.querySelectorAll(preferred).length === 1) return preferred;
-    } catch {
-      // Fall through to a structural selector.
-    }
+    if (matchCount(preferred) === 1) return preferred;
     const parent = element.parentElement;
     if (!parent) return preferred;
     const siblings = Array.from(parent.children).filter(
       (child) => child.tagName === element.tagName,
     );
     const index = siblings.indexOf(element) + 1;
-    return `${uniqueSelectorFor(parent)} > ${element.tagName.toLowerCase()}:nth-of-type(${index})`;
+    return `${uniqueSelectorFor(parent)} > ${escapeCss(element.tagName.toLowerCase())}:nth-of-type(${index})`;
   }
 
   // Color grading paints an <img>/<video> into a canvas the runtime inserts right after it; that canvas answers
@@ -3258,6 +3268,24 @@
     return current;
   }
 
+  // Nested elements readingBlock reads as lines of their own keep their words out of this line's.
+  function readingBlockText(block, root) {
+    const nodes = Array.from(block.childNodes);
+    const ownLine = (node) =>
+      node.nodeType === 1 && node.tagName !== "BR" && readingBlock(node, root) === node;
+    if (!nodes.some(ownLine)) return textContentFor(block, false);
+    return nodes
+      .map((node) => {
+        if (node.nodeType === 3) return node.textContent || "";
+        return node.nodeType !== 1 || node.tagName === "BR" || ownLine(node)
+          ? " "
+          : textContentFor(node, false);
+      })
+      .join("")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
   function scaleProperty(style) {
     const parts = (style.scale || "none")
       .split(/\s+/)
@@ -3320,17 +3348,19 @@
         restoreHits();
       }
     }
+    const blockTexts = new Map();
     return candidates
       .filter((candidate) => !clippedAway.has(candidate.element))
       .map(({ element, rect }) => {
         const block = readingBlock(element, root);
+        if (!blockTexts.has(block)) blockTexts.set(block, readingBlockText(block, root));
         return {
           key: craftKey(element),
           block: craftKey(block),
           ...craftAnchor(element),
           blockSelector: craftAnchor(block).selector,
           text: textContentFor(element, true),
-          blockText: textContentFor(block, false),
+          blockText: blockTexts.get(block),
           opacity: round(opacityChain(element)),
           fontPx: round(renderedFontPx(element, getComputedStyle(element))),
           rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },

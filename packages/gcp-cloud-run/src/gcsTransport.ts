@@ -8,9 +8,9 @@
  * tar-extract a planDir back out.
  *
  * Tar (not zip) for planDir transit:
- *   - planDirs contain symlinks (the extract stage materializes them but
- *     the compiled/ subtree may include linked assets); tar preserves them,
- *     zip does not.
+ *   - planDirs can hold links: hard links are unpacked as separate copies,
+ *     and symbolic links are left out, since they could point anywhere on
+ *     the machine.
  *   - We use the `tar` npm package (pure JS over `node:zlib`) so the
  *     archive format doesn't depend on a system `tar`/`unzip` being present
  *     in the container image.
@@ -29,6 +29,7 @@ import {
   readdirSync,
   renameSync,
   rmSync,
+  statfsSync,
   statSync,
   constants as fsConstants,
 } from "node:fs";
@@ -114,6 +115,7 @@ export async function uploadFileToGcs(
   localPath: string,
   uri: string,
   contentType?: string,
+  { createOnly = false }: { createOnly?: boolean } = {},
 ): Promise<void> {
   if (!existsSync(localPath)) {
     throw new Error(`[gcsTransport] upload source missing: ${localPath}`);
@@ -126,6 +128,7 @@ export async function uploadFileToGcs(
     // session start costs; GCS recommends resumable only past ~8 MB but our
     // chunks are reliably above that, so let the client pick by default.
     contentType,
+    ...(createOnly ? { preconditionOpts: { ifGenerationMatch: 0 } } : {}),
   });
 }
 
@@ -236,7 +239,7 @@ function throwDigestMismatch(detail: string): never {
   throw error;
 }
 
-function isGcsPreconditionFailed(error: unknown): boolean {
+export function isGcsPreconditionFailed(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   return (error as { code?: unknown }).code === 412;
 }
@@ -270,6 +273,29 @@ const UNPACKED_ENTRY_TYPES: ReadonlySet<string> = new Set([
   "Directory",
   "Link",
 ]);
+
+const UNPACK_LIMIT_ENV = "HYPERFRAMES_MAX_PROJECT_UNPACK_BYTES";
+
+/** The most bytes a project archive may unpack to: the env override, else the free space where it lands. */
+function unpackLimit(destDir: string): number {
+  const set = process.env[UNPACK_LIMIT_ENV];
+  if (!set) {
+    const { bavail, bsize } = statfsSync(destDir);
+    return bavail * bsize;
+  }
+  const bytes = Number(set);
+  if (!Number.isSafeInteger(bytes) || bytes <= 0) {
+    throw new Error(
+      `[gcsTransport] ${UNPACK_LIMIT_ENV} must be a whole number of bytes above 0, got "${set}"`,
+    );
+  }
+  return bytes;
+}
+
+function warnArchiveEntry(code: string, message: string, data: Record<string, unknown>): void {
+  const path = (data.entry as { path?: string } | undefined)?.path ?? "?";
+  console.warn(`[gcsTransport] archive entry ${path}: ${message} (${code})`);
+}
 
 function hardLinkedFiles(dir: string, found: string[] = []): string[] {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -315,6 +341,8 @@ export async function untarDirectory(tarballPath: string, destDir: string): Prom
     rmSync(destDir, { recursive: true, force: true });
   }
   mkdirSync(destDir, { recursive: true });
+  const limit = unpackLimit(destDir);
+  let unpacked = 0;
   let sawHardLink = false;
   await tar.extract({
     file: tarballPath,
@@ -322,8 +350,16 @@ export async function untarDirectory(tarballPath: string, destDir: string): Prom
     filter: (_path, entry) => {
       if (!("type" in entry) || !UNPACKED_ENTRY_TYPES.has(entry.type)) return false;
       sawHardLink ||= entry.type === "Link";
+      unpacked += entry.size;
+      if (unpacked > limit) {
+        throw new Error(
+          `[gcsTransport] project archive unpacks past ${limit} bytes (${unpacked} so far); set ${UNPACK_LIMIT_ENV} to raise it`,
+        );
+      }
       return true;
     },
+    maxDecompressionRatio: Infinity,
+    onwarn: warnArchiveEntry,
   });
   if (sawHardLink) copyHardLinkedFiles(destDir);
 }

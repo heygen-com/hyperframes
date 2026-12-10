@@ -143,6 +143,28 @@ describe("media-use authentication", () => {
     });
   });
 
+  it("names the credential it chose, so the media engine never reads a login it set aside", async () => {
+    process.env["HYPERFRAMES_MEDIA_CREDENTIAL"] = "api_key";
+    await persistFreshOAuth({ access_token: "hf-access", refresh_token: "hf-refresh" });
+    await withMediaAuthEnvironment(async (env) => {
+      expect(env.HYPERFRAMES_MEDIA_CREDENTIAL).toBe("oauth");
+    });
+    await persistFreshOAuth({
+      access_token: "refreshable",
+      refresh_token: "hf-refresh",
+      expires_at: new Date(Date.now() + 60 * 1000).toISOString(),
+    });
+    process.env["HEYGEN_API_KEY"] = "env-key";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("invalid_grant", { status: 400 })),
+    );
+    await withMediaAuthEnvironment(async (env) => {
+      expect(env.HEYGEN_API_KEY).toBe("env-key");
+      expect(env.HYPERFRAMES_MEDIA_CREDENTIAL).toBe("api_key");
+    });
+  });
+
   it("still fails when the login cannot be refreshed and no env key is set", async () => {
     await persistFreshOAuth({
       access_token: "expired",

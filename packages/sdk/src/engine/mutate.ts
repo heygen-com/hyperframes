@@ -21,7 +21,6 @@ import type { ParsedDocument } from "./model.js";
 import { MEDIA_LINK_ATTR, linkScopeOf } from "@hyperframes/core/media-link";
 import {
   holdsCompositionRoot,
-  mountsComposition,
   type HoldsCompositionRootOptions,
 } from "@hyperframes/parsers/sub-composition-validity";
 import { idsToUnlink, linkedPartnerIds } from "./linkedTiming.js";
@@ -37,9 +36,11 @@ import {
   getOwnText,
   setOwnText,
   getSiblingIndex,
-  getGsapScript,
-  findGsapScriptElement,
-  setGsapScript,
+  gsapScriptFor,
+  gsapScriptWhere,
+  gsapScriptPathOf,
+  querySelectorAllDeep,
+  type GsapScriptSlot,
   getStyleSheet,
   setStyleSheet,
 } from "./model.js";
@@ -53,7 +54,6 @@ import {
   variablePath,
   variableDeclPath,
   metaPath,
-  gsapScriptPath,
   styleSheetPath,
   scalarChange,
   scalarDelete,
@@ -61,16 +61,20 @@ import {
   patchAdd,
   patchRemove,
 } from "./patches.js";
-import { duplicateIdRules, upsertCssRule } from "./cssWriter.js";
+import { upsertCssRule } from "./cssWriter.js";
 import { mintHfId, EXCLUDED_TAGS, isNonContentElement } from "@hyperframes/core/hf-ids";
 import { EDIT_BASE_X_ATTR, EDIT_BASE_Y_ATTR } from "@hyperframes/core/runtime/position-edits";
+import { applySplit, nextUniqueId, planSplit, type SplitPlan } from "@hyperframes/core/clip-split";
 import {
   readClipTiming,
   SPLIT_BOUNDARY_EPSILON_S,
   writeClipTiming,
 } from "@hyperframes/core/composition-contract";
-import { readMediaOffsetSeconds, readPlaybackRate } from "@hyperframes/parsers/media-duration";
-import { parseGsapScriptAcornForWrite } from "@hyperframes/core/gsap-parser-acorn";
+import {
+  extractGsapLabels,
+  locateTween,
+  parseGsapScriptAcornForWrite,
+} from "@hyperframes/core/gsap-parser-acorn";
 import type { GsapAnimation } from "@hyperframes/core/gsap-parser";
 import {
   addAnimationToScript,
@@ -93,6 +97,7 @@ import {
   updateArcSegmentInScript,
   removeArcPathFromScript,
   unrollDynamicAnimations,
+  unrollTarget,
   clipQueryRoot,
   clipTweenMatcher,
   hasExplicitTime,
@@ -233,30 +238,40 @@ function applyGsapKeyframeOp(parsed: ParsedDocument, op: EditOp): MutationResult
   }
 }
 
+type ArcOp = Extract<
+  EditOp,
+  { type: "setArcPath" | "updateArcSegment" | "removeArcPath" | "unrollDynamicAnimations" }
+>;
+const ARC_OPS: ReadonlySet<EditOp["type"]> = new Set([
+  "setArcPath",
+  "updateArcSegment",
+  "removeArcPath",
+  "unrollDynamicAnimations",
+]);
+const isArcOp = (op: EditOp): op is ArcOp => ARC_OPS.has(op.type);
+
 function applyArcPathOp(parsed: ParsedDocument, op: EditOp): MutationResult | undefined {
-  const s = getGsapScript(parsed.document) ?? "";
+  if (!isArcOp(op)) return undefined;
+  const slot = scriptHolding(parsed, op.animationId);
+  const s = slot.text ?? "";
   switch (op.type) {
     case "setArcPath": {
       const cfg = {
         ...op.config,
         segments: op.config.segments.map((seg) => ({ ...seg, curviness: seg.curviness ?? 1 })),
       };
-      return handleArcPathScript(parsed, s, setArcPathInScript(s, op.animationId, cfg));
+      return handleArcPathScript(slot, s, setArcPathInScript(s, op.animationId, cfg));
     }
     case "updateArcSegment":
       return handleArcPathScript(
-        parsed,
+        slot,
         s,
         updateArcSegmentInScript(s, op.animationId, op.segmentIndex, op.update),
       );
     case "removeArcPath":
-      return handleArcPathScript(parsed, s, removeArcPathFromScript(s, op.animationId));
+      return handleArcPathScript(slot, s, removeArcPathFromScript(s, op.animationId));
     case "unrollDynamicAnimations":
-      return handleArcPathScript(
-        parsed,
-        s,
-        unrollDynamicAnimations(s, op.animationId, op.elements),
-      );
+      return handleArcPathScript(slot, s, unrollDynamicAnimations(s, op.animationId, op.elements));
     default:
       return undefined;
   }
@@ -408,7 +423,27 @@ function partnerDuration(
   return (edit.start ?? grabbedStart) + edit.duration - partnerStart;
 }
 
-// fallow-ignore-next-line complexity
+/** The ops that add, remove, split, freeze or reorder elements; undefined for any other op. */
+function applyElementOp(
+  parsed: ParsedDocument,
+  op: EditOp,
+  externalRefs?: HoldsCompositionRootOptions,
+): MutationResult | undefined {
+  switch (op.type) {
+    case "removeElement":
+      return handleRemoveElement(parsed, targets(op.target), externalRefs);
+    case "addElement":
+      return handleAddElement(parsed, op.parent, op.index, op.html);
+    case "splitElement":
+      return handleSplitElement(parsed, op.target, op.at);
+    case "freezeFrame":
+      return handleFreezeFrame(parsed, op);
+    case "reorderElements":
+      return handleReorderElements(parsed, op.entries);
+  }
+  return undefined;
+}
+
 export function applyOp(
   parsed: ParsedDocument,
   op: EditOp,
@@ -416,6 +451,8 @@ export function applyOp(
 ): MutationResult {
   const gsap = applyGsapOp(parsed, op);
   if (gsap !== undefined) return gsap;
+  const element = applyElementOp(parsed, op, externalRefs);
+  if (element !== undefined) return element;
   switch (op.type) {
     case "setStyle":
       return handleSetStyle(parsed, targets(op.target), op.styles);
@@ -429,16 +466,6 @@ export function applyOp(
       return handleSetHold(parsed, targets(op.target), op.hold);
     case "moveElement":
       return handleMoveElement(parsed, targets(op.target), op.x, op.y);
-    case "removeElement":
-      return handleRemoveElement(parsed, targets(op.target), externalRefs);
-    case "addElement":
-      return handleAddElement(parsed, op.parent, op.index, op.html);
-    case "splitElement":
-      return handleSplitElement(parsed, op.target, op.at);
-    case "freezeFrame":
-      return handleFreezeFrame(parsed, op);
-    case "reorderElements":
-      return handleReorderElements(parsed, op.entries);
     case "setCompositionMetadata":
       return handleSetCompositionMetadata(parsed, op);
     case "setVariableValue":
@@ -679,17 +706,13 @@ function handleSetTiming(
 ): MutationResult {
   const result: MutationResult = { forward: [], inverse: [] };
 
-  // Parse GSAP script once; updateAnimationInScript re-parses internally per call but
-  // we avoid re-fetching the script element on every iteration.
-  const origScript = getGsapScript(parsed.document);
-  const parsedGsap = origScript ? parseGsapScriptAcornForWrite(origScript) : null;
-  const scriptElement = findGsapScriptElement(parsed.document);
-  const clipRoot = scriptElement ? clipQueryRoot(scriptElement) : parsed.document;
-  let currentScript = origScript;
+  const scripts = scriptEdits(parsed);
 
   for (const id of ids) {
     const el = resolveEditable(parsed.document, id);
     if (!el) continue;
+    const edit = scripts.of(el);
+    const clipRoot = edit?.slot.element ? clipQueryRoot(edit.slot.element) : parsed.document;
 
     const oldTiming = readClipTiming(el);
     const oldStart = oldTiming.start;
@@ -716,7 +739,7 @@ function handleSetTiming(
       ],
       clipRoot,
     );
-    if (parsedGsap && currentScript) {
+    if (edit?.parsed) {
       // A missing data-start means an implicit start of 0 (matching the server
       // shiftGsapPositions path); a malformed attr parses to NaN. Sanitize to a
       // finite number so a start-less/blank clip still shifts and never feeds
@@ -734,7 +757,7 @@ function handleSetTiming(
           ? newDuration / oldDuration
           : 1;
       const remapStart = startChanged && newStart !== null ? newStart : oldStartNum;
-      for (const { id: animId, animation } of parsedGsap.located) {
+      for (const { id: animId, animation } of edit.parsed.located) {
         if (!carries(animation)) continue;
         // Skip tweens whose position is a label or relative string ("+=0.5",
         // "<", ">"): relative positions already track their neighbours, and a
@@ -755,19 +778,12 @@ function handleSetTiming(
           updates.duration = Math.max(0.001, Math.round(animation.duration * ratio * 1000) / 1000);
         }
         if (Object.keys(updates).length === 0) continue;
-        currentScript = updateAnimationInScript(currentScript, animId, updates);
+        edit.after = updateAnimationInScript(edit.after, animId, updates);
       }
     }
   }
 
-  // Flush accumulated GSAP script changes as a single patch pair.
-  // fallow-ignore-next-line code-duplication
-  if (origScript && currentScript && currentScript !== origScript) {
-    setGsapScript(parsed.document, currentScript);
-    const gsapResult = gsapScriptChange(origScript, currentScript);
-    result.forward.push(...gsapResult.forward);
-    result.inverse.push(...gsapResult.inverse);
-  }
+  scripts.flush(result);
 
   return result;
 }
@@ -816,12 +832,12 @@ function handleRemoveElement(
   externalRefs?: HoldsCompositionRootOptions,
 ): MutationResult {
   const result: MutationResult = { forward: [], inverse: [] };
-  const origScript = getGsapScript(parsed.document);
-  let currentScript = origScript;
+  const scripts = scriptEdits(parsed);
 
   for (const id of ids) {
     const el = resolveRemovable(parsed.document, id, externalRefs);
     if (!el) continue;
+    const edit = scripts.of(el);
     const parentEl = el.parentElement;
     const parentId = parentEl ? scopedIdForElement(parentEl) : null;
     const siblingIndex = getSiblingIndex(el);
@@ -837,20 +853,14 @@ function handleRemoveElement(
     result.forward.push(patchRemove(path));
     result.inverse.push(patchAdd(path, { html, parentId, siblingIndex }));
 
-    if (currentScript) {
+    if (edit) {
       for (const subtreeId of subtreeIds) {
-        currentScript = cascadeRemoveAnimations(currentScript, subtreeId);
+        edit.after = cascadeRemoveAnimations(edit.after, subtreeId);
       }
     }
   }
 
-  // fallow-ignore-next-line code-duplication
-  if (origScript && currentScript && currentScript !== origScript) {
-    setGsapScript(parsed.document, currentScript);
-    const gsapResult = gsapScriptChange(origScript, currentScript);
-    result.forward.push(...gsapResult.forward);
-    result.inverse.push(...gsapResult.inverse);
-  }
+  scripts.flush(result);
 
   return result;
 }
@@ -954,145 +964,100 @@ function handleAddElement(
   };
 }
 
-/** Why `el` is never split by itself: a linked clip's partners would stay whole, and a relative start has no cut. */
+/** Why `el` is never split by itself: a linked clip's partners would stay whole. */
 const isLinked = (node: Element) => Boolean(node.getAttribute(MEDIA_LINK_ATTR));
 
-function splitRefusal(id: HfId, el: Element): string | null {
+function linkedRefusal(id: HfId, el: Element): string | null {
   if (isLinked(el)) return `"${id}" is linked to other clips; unlink it before splitting it alone.`;
   // A composition scopes its children's links, so each half keeps its own group; any other wrapper's halves share one.
   const holdsLinked = Array.from(el.querySelectorAll(`[${MEDIA_LINK_ATTR}]`)).some(isLinked);
-  if (holdsLinked && !el.hasAttribute("data-composition-id"))
-    return `"${id}" holds linked clips; unlink them before splitting it.`;
-  if (readClipTiming(el).startExpression?.kind === "reference")
-    return `"${id}" starts relative to another element; give it a start in seconds to split it.`;
-  return null;
+  return holdsLinked && !el.hasAttribute("data-composition-id")
+    ? `"${id}" holds linked clips; unlink them before splitting it.`
+    : null;
 }
 
-/** The element to cut and its window, or why `at` can't split it. */
-function planSplit(
-  document: Document,
-  id: HfId,
-  at: number,
-): { el: Element; start: number; duration: number } | string {
+/** The cut core's split would make, or why there is none. */
+function planElementSplit(document: Document, id: HfId, at: number): SplitPlan | string {
   const el = resolveEditable(document, id);
   if (!el?.parentElement) return `Element not found: "${id}".`;
-  const refusal = splitRefusal(id, el);
+  const refusal = linkedRefusal(id, el);
   if (refusal) return refusal;
+  const plan = planSplit(el, at);
+  if (!("refusal" in plan)) return plan;
   const { start, duration } = readClipTiming(el);
-  if (start === null || duration === null || !(duration > 0))
-    return `"${id}" has no timing to split.`;
-  const inside =
-    at >= start + SPLIT_BOUNDARY_EPSILON_S && at <= start + duration - SPLIT_BOUNDARY_EPSILON_S;
-  return inside
-    ? { el, start, duration }
-    : `${at} s is not inside "${id}" (${start} s to ${start + duration} s).`;
-}
-
-/** The attribute holding where in its media an element starts playing, as Studio's split writes it. */
-function mediaStartAttribute(el: Element): string | null {
-  if (el.hasAttribute("data-playback-start")) return "data-playback-start";
-  if (el.hasAttribute("data-media-start")) return "data-media-start";
-  if (el.matches("[data-composition-src], [data-composition-id]")) return "data-playback-start";
-  return el.matches("audio, video") ? "data-media-start" : null;
-}
-
-/** The right half plays on from where the left half stops; the left half gets an explicit in-point if it had none. */
-function startRightHalfLater(
-  parsed: ParsedDocument,
-  id: HfId,
-  el: Element,
-  clone: Element,
-  left: number,
-): MutationResult {
-  const attr = mediaStartAttribute(el);
-  if (!attr) return EMPTY;
-  const read = (name: string) => el.getAttribute(name);
-  const offset = readMediaOffsetSeconds(read);
-  const roundMs = (seconds: number) => String(Math.round(seconds * 1000) / 1000);
-  clone.setAttribute(attr, roundMs(offset + left * readPlaybackRate(read)));
-  return el.hasAttribute(attr) ? EMPTY : handleSetAttribute(parsed, [id], attr, roundMs(offset));
-}
-
-/** Copies the stylesheet rules naming `#fromId` to `#toId`, as one stylesheet patch. */
-function copyIdStyles(parsed: ParsedDocument, fromId: string, toId: string): MutationResult {
-  const oldCss = getStyleSheet(parsed.document);
-  const newCss = duplicateIdRules(oldCss, fromId, toId);
-  if (newCss === oldCss) return EMPTY;
-  setStyleSheet(parsed.document, newCss);
-  const path = styleSheetPath();
   return {
-    forward: [{ op: "replace", path, value: newCss }],
-    inverse: [{ op: "replace", path, value: oldCss }],
-  };
+    "reference-without-range": `"${id}" starts relative to another element; give it a start in seconds to split it.`,
+    "no-duration": `"${id}" has no timing to split.`,
+    "outside-clip": `${at} s is not inside "${id}" (${start} s to ${(start ?? 0) + (duration ?? 0)} s).`,
+  }[plan.refusal];
 }
 
-function uniqueDomId(document: Document, base: string): string {
-  let id = base;
-  for (let n = 2; document.getElementById(id); n++) id = `${base}-${n}`;
-  return id;
-}
+const attributesOf = (el: Element) => new Map(Array.from(el.attributes, (a) => [a.name, a.value]));
 
-/** An inline sub-composition's copy defines a composition of its own; a mount of another one keeps its id. */
-function renameCopiedComposition(document: Document, el: Element, clone: Element): void {
-  const compositionId = el.getAttribute("data-composition-id");
-  if (!compositionId || mountsComposition(document, el, compositionId)) return;
-  const taken = new Set(
-    Array.from(document.querySelectorAll("[data-composition-id]"), (node) =>
-      node.getAttribute("data-composition-id"),
-    ),
-  );
-  let next = `${compositionId}-split`;
-  for (let n = 2; taken.has(next); n++) next = `${compositionId}-split-${n}`;
-  clone.setAttribute("data-composition-id", next);
-}
-
-/**
- * The left half keeps the element; a clone after it becomes the right half, starting at `at` and as far into its
- * media as the left half plays (rate included). Rules styling the element by id are copied to the clone's new id.
- */
-function handleSplitElement(parsed: ParsedDocument, id: HfId, at: number): MutationResult {
-  const plan = planSplit(parsed.document, id, at);
-  if (typeof plan === "string") return EMPTY;
-  const { el, start, duration } = plan;
-  const roundMs = (seconds: number) => Math.round(seconds * 1000) / 1000;
-  const cut = roundMs(at);
-  const left = roundMs(cut - start);
-  const clone = el.cloneNode(true) as Element;
-  for (const node of [clone, ...clone.querySelectorAll("[data-hf-id]")])
-    node.removeAttribute("data-hf-id");
-  const domId = el.getAttribute("id");
-  const cloneDomId = domId ? uniqueDomId(parsed.document, `${domId}-split`) : null;
-  if (cloneDomId) clone.setAttribute("id", cloneDomId);
-  renameCopiedComposition(parsed.document, el, clone);
-  writeClipTiming(clone, { start: cut, duration: roundMs(duration - left) });
-  let result = startRightHalfLater(parsed, id, el, clone, left);
-  const parent = el.parentElement!;
-  const index = Array.from(parent.children).indexOf(el) + 1;
-  const added = handleAddElement(parsed, scopedIdForElement(parent), index, clone.outerHTML);
-  result = concatResults(
-    concatResults(result, writeTimingAttributes(id, el, { duration: left })),
-    added,
-  );
-  if (domId && cloneDomId) {
-    result = concatResults(result, copyIdStyles(parsed, domId, cloneDomId));
-    result = concatResults(
-      result,
-      handleSplitAnimations(parsed, {
-        type: "splitAnimations",
-        originalId: domId,
-        newId: cloneDomId,
-        splitTime: cut,
-        elementStart: start,
-        elementDuration: duration,
-      }),
-    );
+/** Attribute patches for what changed on `el` since `before`. */
+function attributeChanges(el: Element, before: Map<string, string>): MutationResult {
+  const id = el.getAttribute("data-hf-id");
+  const result: MutationResult = { forward: [], inverse: [] };
+  if (!id) return result;
+  for (const name of new Set([...before.keys(), ...Array.from(el.attributes, (a) => a.name)])) {
+    const was = before.get(name);
+    const now = el.getAttribute(name);
+    if (was === now || (was === undefined && now === null)) continue;
+    const path = attrPath(id, name);
+    if (now === null) {
+      result.forward.push(patchRemove(path));
+      result.inverse.push(patchAdd(path, was));
+    } else {
+      const change = scalarChange(path, was, now);
+      result.forward.push(change.forward);
+      result.inverse.push(change.inverse);
+    }
   }
-  return { ...result, meta: added.meta };
+  return result;
+}
+
+/** Core's split, recorded as patches: the left half's attributes, the copy, and each rewritten style and script. */
+function handleSplitElement(parsed: ParsedDocument, id: HfId, at: number): MutationResult {
+  const plan = planElementSplit(parsed.document, id, at);
+  if (typeof plan === "string") return EMPTY;
+  const touched = [...new Set([plan.el, plan.timed])].map((node) => ({
+    node,
+    before: attributesOf(node),
+  }));
+  const done = applySplit(parsed.document, plan);
+  let result = touched.reduce(
+    (sum, { node, before }) => concatResults(sum, attributeChanges(node, before)),
+    EMPTY as MutationResult,
+  );
+  const copyId = done.rightHalf.getAttribute("data-hf-id")!;
+  const parent = done.rightHalf.parentElement!;
+  result = concatResults(result, {
+    forward: [
+      patchAdd(elementPath(copyId), {
+        html: done.rightHalf.outerHTML,
+        parentId: scopedIdForElement(parent),
+        siblingIndex: Array.from(parent.children).indexOf(done.rightHalf),
+      }),
+    ],
+    inverse: [patchRemove(elementPath(copyId))],
+  });
+  const styles = Array.from(parsed.document.querySelectorAll("style"));
+  for (const { element, before } of done.rewritten) {
+    const path =
+      element.tagName.toLowerCase() === "style"
+        ? styleSheetPath(styles.indexOf(element as HTMLStyleElement))
+        : gsapScriptPathOf(parsed.document, element);
+    result = concatResults(result, {
+      forward: [{ op: "replace", path, value: element.textContent ?? "" }],
+      inverse: [{ op: "replace", path, value: before }],
+    });
+  }
+  return { ...result, meta: { newId: copyId } };
 }
 
 /** Why a moment can't be frozen, or null when it can. */
 function freezeRefusal(document: Document, id: HfId, at: number, hold: number): string | null {
-  const plan = planSplit(document, id, at);
+  const plan = planElementSplit(document, id, at);
   if (typeof plan === "string") return plan;
   return hold > 0 ? null : "The hold must be longer than 0 s.";
 }
@@ -1119,7 +1084,7 @@ function shiftTrack(
 
 function stillOf(document: Document, video: Element, op: Extract<EditOp, { type: "freezeFrame" }>) {
   const img = document.createElement("img");
-  img.setAttribute("id", uniqueDomId(document, `${video.getAttribute("id") || "clip"}-freeze`));
+  img.setAttribute("id", nextUniqueId(document, `${video.getAttribute("id") || "clip"}-freeze`));
   for (const name of ["class", "style", "data-color-grading", "data-color-group"]) {
     const value = video.getAttribute(name);
     if (value !== null) img.setAttribute(name, value);
@@ -1502,7 +1467,8 @@ function handleAddWithKeyframes(
   parsed: ParsedDocument,
   op: Extract<EditOp, { type: "addWithKeyframes" }>,
 ): MutationResult {
-  const script = getGsapScript(parsed.document);
+  const slot = scriptOfSelector(parsed, op.targetSelector);
+  const script = slot.text;
   if (!script) throw new Error("No GSAP script block found in the composition.");
   // Dispatch skips validateOp — re-enforce the empty-keyframes guard here so we
   // never emit a degenerate `keyframes: {}` tween.
@@ -1516,15 +1482,15 @@ function handleAddWithKeyframes(
     op.ease,
   );
   if (!animationId) return EMPTY;
-  setGsapScript(parsed.document, newScript);
-  return { ...gsapScriptChange(script, newScript), meta: { animationId } };
+  return { ...writeScript(slot, script, newScript), meta: { animationId } };
 }
 
 function handleReplaceWithKeyframes(
   parsed: ParsedDocument,
   op: Extract<EditOp, { type: "replaceWithKeyframes" }>,
 ): MutationResult {
-  const script = getGsapScript(parsed.document);
+  const slot = scriptHolding(parsed, op.animationId);
+  const script = slot.text;
   if (!script) throw new Error("No GSAP script block found in the composition.");
   if (op.keyframes.length === 0) return EMPTY;
   // #11: tween IDs are position-derived and re-point after any structural edit,
@@ -1536,7 +1502,7 @@ function handleReplaceWithKeyframes(
   if (!located || located.animation.targetSelector !== op.targetSelector) return EMPTY;
   // Step 1: remove the existing tween. Position-derived IDs renumber, so the
   // inverse patch restores the full GSAP script rather than trying to re-insert
-  // by ID (handled by the coarse gsapScriptChange patch pair).
+  // by ID (handled by the coarse writeScript patch pair).
   const afterRemove = removeAnimationFromScript(script, op.animationId);
   // Defense in depth: if the id resolved to nothing the script is unchanged —
   // bail rather than degrade the replace into a plain add (duplicate tween).
@@ -1551,8 +1517,7 @@ function handleReplaceWithKeyframes(
     op.ease,
   );
   if (!animationId) return EMPTY;
-  setGsapScript(parsed.document, newScript);
-  return { ...gsapScriptChange(script, newScript), meta: { animationId } };
+  return { ...writeScript(slot, script, newScript), meta: { animationId } };
 }
 
 // ─── setClassStyle handler ────────────────────────────────────────────────────
@@ -1577,13 +1542,73 @@ function handleSetClassStyle(
 
 // ─── GSAP script patch helpers ───────────────────────────────────────────────
 
-function gsapScriptChange(oldScript: string, newScript: string): MutationResult {
-  const path = gsapScriptPath();
+/** Writes `newScript` into the slot's composition and records the patch pair that undoes it. */
+function writeScript(slot: GsapScriptSlot, oldScript: string, newScript: string): MutationResult {
+  slot.write(newScript);
   return {
-    forward: [{ op: "replace", path, value: newScript }],
-    inverse: [{ op: "replace", path, value: oldScript }],
+    forward: [{ op: "replace", path: slot.path, value: newScript }],
+    inverse: [{ op: "replace", path: slot.path, value: oldScript }],
   };
 }
+
+/** The script of the composition that the element `id` belongs to. */
+const scriptOfElement = (parsed: ParsedDocument, id: string) =>
+  gsapScriptFor(parsed.document, resolveScoped(parsed.document, id));
+
+/** The script of the composition that the first element `selector` matches belongs to. */
+const scriptOfSelector = (parsed: ParsedDocument, selector: string) =>
+  gsapScriptFor(parsed.document, querySelectorAllDeep(parsed.document, selector)[0] ?? null);
+
+const scriptHolding = (parsed: ParsedDocument, animationId: string) =>
+  gsapScriptWhere(parsed.document, (script) =>
+    Boolean(
+      parseGsapScriptAcornForWrite(script)?.located.some(
+        (l) => l.id === animationId || l.sharedIds?.includes(animationId),
+      ),
+    ),
+  );
+
+const scriptHoldingLabel = (parsed: ParsedDocument, name: string) =>
+  gsapScriptWhere(parsed.document, (script) =>
+    extractGsapLabels(script).some((l) => l.name === name),
+  );
+
+const topLevelScript = (parsed: ParsedDocument) => gsapScriptFor(parsed.document, null);
+
+/** The scripts an op edits, one per composition, each read once and written back once with its own patch pair. */
+function scriptEdits(parsed: ParsedDocument) {
+  const open = new Map<
+    string,
+    { slot: GsapScriptSlot; before: string; after: string; parsed: ParsedGsapForWrite }
+  >();
+  return {
+    of(el: Element) {
+      const slot = gsapScriptFor(parsed.document, el);
+      if (slot.text === null) return null;
+      let edit = open.get(slot.path);
+      if (!edit) {
+        edit = {
+          slot,
+          before: slot.text,
+          after: slot.text,
+          parsed: parseGsapScriptAcornForWrite(slot.text),
+        };
+        open.set(slot.path, edit);
+      }
+      return edit;
+    },
+    flush(result: MutationResult) {
+      for (const { slot, before, after } of open.values()) {
+        if (after === before) continue;
+        const change = writeScript(slot, before, after);
+        result.forward.push(...change.forward);
+        result.inverse.push(...change.inverse);
+      }
+    },
+  };
+}
+
+type ParsedGsapForWrite = ReturnType<typeof parseGsapScriptAcornForWrite>;
 
 // ─── Phase 3b handlers ───────────────────────────────────────────────────────
 
@@ -1618,7 +1643,8 @@ function handleAddGsapTween(
   target: HfId,
   tween: GsapTweenSpec,
 ): MutationResult {
-  const script = getGsapScript(parsed.document);
+  const slot = scriptOfElement(parsed, target);
+  const script = slot.text;
   if (!script) throw new Error("No GSAP script block found in the composition.");
 
   const extras: Record<string, unknown> = {};
@@ -1650,8 +1676,7 @@ function handleAddGsapTween(
 
   const { script: newScript, id: animationId } = addAnimationToScript(script, animation);
   if (!animationId) return EMPTY;
-  setGsapScript(parsed.document, newScript);
-  return { ...gsapScriptChange(script, newScript), meta: { animationId } };
+  return { ...writeScript(slot, script, newScript), meta: { animationId } };
 }
 
 // fallow-ignore-next-line complexity
@@ -1660,7 +1685,8 @@ function handleSetGsapTween(
   animationId: string,
   properties: Partial<GsapTweenSpec>,
 ): MutationResult {
-  const script = getGsapScript(parsed.document);
+  const slot = scriptHolding(parsed, animationId);
+  const script = slot.text;
   if (!script) throw new Error("No GSAP script block found in the composition.");
 
   const updates: Partial<GsapAnimation> = {};
@@ -1681,8 +1707,7 @@ function handleSetGsapTween(
 
   const newScript = updateAnimationInScript(script, animationId, updates);
   if (newScript === script) return EMPTY;
-  setGsapScript(parsed.document, newScript);
-  return gsapScriptChange(script, newScript);
+  return writeScript(slot, script, newScript);
 }
 
 function handleRemoveGsapProperty(
@@ -1691,30 +1716,30 @@ function handleRemoveGsapProperty(
   property: string,
   from: boolean | undefined,
 ): MutationResult {
-  const script = getGsapScript(parsed.document);
+  const slot = scriptHolding(parsed, animationId);
+  const script = slot.text;
   if (!script) return EMPTY;
   const newScript = removePropertyFromAnimation(script, animationId, property, from ?? false);
   if (newScript === script) return EMPTY;
-  setGsapScript(parsed.document, newScript);
-  return gsapScriptChange(script, newScript);
+  return writeScript(slot, script, newScript);
 }
 
 function handleRemoveGsapTween(parsed: ParsedDocument, animationId: string): MutationResult {
-  const script = getGsapScript(parsed.document);
+  const slot = scriptHolding(parsed, animationId);
+  const script = slot.text;
   if (!script) throw new Error("No GSAP script block found in the composition.");
   const newScript = removeAnimationFromScript(script, animationId);
   if (newScript === script) return EMPTY;
-  setGsapScript(parsed.document, newScript);
-  return gsapScriptChange(script, newScript);
+  return writeScript(slot, script, newScript);
 }
 
 function handleRemoveAllKeyframes(parsed: ParsedDocument, animationId: string): MutationResult {
-  const script = getGsapScript(parsed.document);
+  const slot = scriptHolding(parsed, animationId);
+  const script = slot.text;
   if (!script) return EMPTY;
   const newScript = removeAllKeyframesFromScript(script, animationId);
   if (newScript === script) return EMPTY;
-  setGsapScript(parsed.document, newScript);
-  return gsapScriptChange(script, newScript);
+  return writeScript(slot, script, newScript);
 }
 
 function handleConvertToKeyframes(
@@ -1722,12 +1747,12 @@ function handleConvertToKeyframes(
   animationId: string,
   resolvedFromValues?: Record<string, number | string>,
 ): MutationResult {
-  const script = getGsapScript(parsed.document);
+  const slot = scriptHolding(parsed, animationId);
+  const script = slot.text;
   if (!script) return EMPTY;
   const newScript = convertToKeyframesFromScript(script, animationId, resolvedFromValues);
   if (newScript === script) return EMPTY;
-  setGsapScript(parsed.document, newScript);
-  return gsapScriptChange(script, newScript);
+  return writeScript(slot, script, newScript);
 }
 
 function handleMaterializeKeyframes(
@@ -1741,7 +1766,8 @@ function handleMaterializeKeyframes(
   easeEach?: string,
   resolvedSelector?: string,
 ): MutationResult {
-  const script = getGsapScript(parsed.document);
+  const slot = scriptHolding(parsed, animationId);
+  const script = slot.text;
   if (!script) return EMPTY;
   const newScript = materializeKeyframesFromScript(
     script,
@@ -1751,27 +1777,27 @@ function handleMaterializeKeyframes(
     resolvedSelector,
   );
   if (newScript === script) return EMPTY;
-  setGsapScript(parsed.document, newScript);
-  return gsapScriptChange(script, newScript);
+  return writeScript(slot, script, newScript);
 }
 
 function handleSplitIntoPropertyGroups(
   parsed: ParsedDocument,
   animationId: string,
 ): MutationResult {
-  const script = getGsapScript(parsed.document);
+  const slot = scriptHolding(parsed, animationId);
+  const script = slot.text;
   if (!script) return EMPTY;
   const { script: newScript } = splitIntoPropertyGroupsFromScript(script, animationId);
   if (newScript === script) return EMPTY;
-  setGsapScript(parsed.document, newScript);
-  return gsapScriptChange(script, newScript);
+  return writeScript(slot, script, newScript);
 }
 
 function handleSplitAnimations(
   parsed: ParsedDocument,
   op: Extract<EditOp, { type: "splitAnimations" }>,
 ): MutationResult {
-  const script = getGsapScript(parsed.document);
+  const slot = scriptOfElement(parsed, op.originalId);
+  const script = slot.text;
   if (!script) return EMPTY;
   const { script: newScript } = splitAnimationsInScript(script, {
     originalId: op.originalId,
@@ -1782,23 +1808,21 @@ function handleSplitAnimations(
   });
   if (newScript === script) return EMPTY;
   // As Studio's split route does: a keyframed move handed to the copy needs its own hold before it starts.
-  const held = syncPositionHoldsBeforeKeyframes(newScript, script);
-  setGsapScript(parsed.document, held);
-  return gsapScriptChange(script, held);
+  return writeScript(slot, script, syncPositionHoldsBeforeKeyframes(newScript, script));
 }
 
 function handleArcPathScript(
-  parsed: ParsedDocument,
+  slot: GsapScriptSlot,
   oldScript: string,
   newScript: string,
 ): MutationResult {
   if (newScript === oldScript) return EMPTY;
-  setGsapScript(parsed.document, newScript);
-  return gsapScriptChange(oldScript, newScript);
+  return writeScript(slot, oldScript, newScript);
 }
 
 function handleDeleteAllForSelector(parsed: ParsedDocument, selector: string): MutationResult {
-  const script = getGsapScript(parsed.document);
+  const slot = scriptOfSelector(parsed, selector);
+  const script = slot.text;
   if (!script) return EMPTY;
   const parsedForWrite = parseGsapScriptAcornForWrite(script);
   if (!parsedForWrite) return EMPTY;
@@ -1815,21 +1839,21 @@ function handleDeleteAllForSelector(parsed: ParsedDocument, selector: string): M
     newScript = removeAnimationFromScript(newScript, m.id);
   }
   if (newScript === script) return EMPTY;
-  setGsapScript(parsed.document, newScript);
   // ponytail: skips stripStudioEditsFromTarget (data-hf-studio-path-offset cleanup) —
   // studio path offset is cosmetic once all animations are gone; session reloads after write
-  return gsapScriptChange(script, newScript);
+  return writeScript(slot, script, newScript);
 }
 
 function resolveKeyframe(parsed: ParsedDocument, animationId: string, keyframeIndex: number) {
-  const script = getGsapScript(parsed.document);
+  const slot = scriptHolding(parsed, animationId);
+  const script = slot.text;
   if (!script) return null;
   const parsedForWrite = parseGsapScriptAcornForWrite(script);
-  const located = parsedForWrite?.located.find((l) => l.id === animationId);
+  const located = locateTween(parsedForWrite, animationId);
   const kfs = located?.animation.keyframes?.keyframes;
   const kf = kfs?.[keyframeIndex];
   if (!kfs || !kf || keyframeIndex < 0) return null;
-  return { script, kf, kfs };
+  return { slot, script, kf, kfs };
 }
 
 // fallow-ignore-next-line complexity
@@ -1843,7 +1867,7 @@ function handleSetGsapKeyframe(
 ): MutationResult {
   const resolved = resolveKeyframe(parsed, animationId, keyframeIndex);
   if (!resolved) return EMPTY;
-  const { script, kf: existingKf } = resolved;
+  const { slot, script, kf: existingKf } = resolved;
   const currentPct = existingKf.percentage;
   const targetPct = position ?? currentPct;
   const props: Record<string, number | string> = value
@@ -1870,8 +1894,7 @@ function handleSetGsapKeyframe(
   }
 
   if (newScript === script) return EMPTY;
-  setGsapScript(parsed.document, newScript);
-  return gsapScriptChange(script, newScript);
+  return writeScript(slot, script, newScript);
 }
 
 function handleAddGsapKeyframe(
@@ -1880,7 +1903,8 @@ function handleAddGsapKeyframe(
   percentage: number,
   value: Record<string, unknown>,
 ): MutationResult {
-  const script = getGsapScript(parsed.document);
+  const slot = scriptHolding(parsed, animationId);
+  const script = slot.text;
   if (!script) throw new Error("No GSAP script block found in the composition.");
   const props = value as Record<string, number | string>;
   const newScript = addKeyframeToScript(
@@ -1892,8 +1916,7 @@ function handleAddGsapKeyframe(
     deriveKeyframeBackfillDefaults(props),
   );
   if (newScript === script) return EMPTY;
-  setGsapScript(parsed.document, newScript);
-  return gsapScriptChange(script, newScript);
+  return writeScript(slot, script, newScript);
 }
 
 function handleRemoveGsapKeyframeByPercentage(
@@ -1901,10 +1924,11 @@ function handleRemoveGsapKeyframeByPercentage(
   animationId: string,
   percentage: number,
 ): MutationResult {
-  const script = getGsapScript(parsed.document);
+  const slot = scriptHolding(parsed, animationId);
+  const script = slot.text;
   if (!script) return EMPTY;
   const parsedForWrite = parseGsapScriptAcornForWrite(script);
-  const located = parsedForWrite?.located.find((l) => l.id === animationId);
+  const located = locateTween(parsedForWrite, animationId);
   const kfs = located?.animation.keyframes?.keyframes;
   if (!kfs) return EMPTY;
   // No-op on ambiguity: duplicate-percentage keyframes can't be disambiguated.
@@ -1915,26 +1939,25 @@ function handleRemoveGsapKeyframeByPercentage(
   const pct = sole.percentage;
   const newScript = removeKeyframeFromScript(script, animationId, pct);
   if (newScript === script) return EMPTY;
-  setGsapScript(parsed.document, newScript);
-  return gsapScriptChange(script, newScript);
+  return writeScript(slot, script, newScript);
 }
 
 function handleAddLabel(parsed: ParsedDocument, name: string, position: number): MutationResult {
-  const script = getGsapScript(parsed.document);
+  const slot = topLevelScript(parsed);
+  const script = slot.text;
   if (!script) return EMPTY;
   const newScript = addLabelToScript(script, name, position);
   if (newScript === script) return EMPTY;
-  setGsapScript(parsed.document, newScript);
-  return gsapScriptChange(script, newScript);
+  return writeScript(slot, script, newScript);
 }
 
 function handleRemoveLabel(parsed: ParsedDocument, name: string): MutationResult {
-  const script = getGsapScript(parsed.document);
+  const slot = scriptHoldingLabel(parsed, name);
+  const script = slot.text;
   if (!script) return EMPTY;
   const newScript = removeLabelFromScript(script, name);
   if (newScript === script) return EMPTY;
-  setGsapScript(parsed.document, newScript);
-  return gsapScriptChange(script, newScript);
+  return writeScript(slot, script, newScript);
 }
 
 // ─── Validation (can(op)) ────────────────────────────────────────────────────
@@ -1946,8 +1969,8 @@ function canErr(code: string, message: string, hint?: string): CanResult {
 }
 
 /** E_NO_GSAP_SCRIPT CanResult when the composition has no GSAP script, else null. */
-function gsapScriptMissing(parsed: ParsedDocument): CanResult | null {
-  return getGsapScript(parsed.document) === null
+function gsapScriptMissing(slot: GsapScriptSlot): CanResult | null {
+  return slot.text === null
     ? canErr(
         "E_NO_GSAP_SCRIPT",
         "No GSAP script block found in the composition.",
@@ -1958,9 +1981,9 @@ function gsapScriptMissing(parsed: ParsedDocument): CanResult | null {
 
 /** The located GSAP animation for `animationId`, or undefined. */
 function locateGsapAnimation(parsed: ParsedDocument, animationId: string) {
-  const script = getGsapScript(parsed.document);
+  const script = scriptHolding(parsed, animationId).text;
   if (!script) return undefined;
-  return parseGsapScriptAcornForWrite(script)?.located.find((l) => l.id === animationId);
+  return locateTween(parseGsapScriptAcornForWrite(script), animationId);
 }
 
 /**
@@ -1968,9 +1991,24 @@ function locateGsapAnimation(parsed: ParsedDocument, animationId: string) {
  * else null. Without this, can() returned ok for stale/positional ids that then
  * no-op'd at apply — the caller believed the edit would land.
  */
-function gsapAnimationMissing(parsed: ParsedDocument, animationId: string): CanResult | null {
-  if (getGsapScript(parsed.document) === null) return null; // reported by gsapScriptMissing
-  return locateGsapAnimation(parsed, animationId)
+function gsapAnimationMissing(
+  parsed: ParsedDocument,
+  animationId: string,
+  { forUnroll = false }: { forUnroll?: boolean } = {},
+): CanResult | null {
+  const slot = scriptHolding(parsed, animationId);
+  if (slot.text === null) return gsapScriptMissing(slot);
+  const written = parseGsapScriptAcornForWrite(slot.text);
+  if (forUnroll && written && unrollTarget(written, animationId)) return null;
+  const located = written?.located ?? [];
+  if (
+    located.some((l) => l.sharedIds && (l.id === animationId || l.sharedIds.includes(animationId)))
+  )
+    return canErr(
+      "E_TARGET_SHARED",
+      `Animation "${animationId}" is made by code that runs more than once (a helper or a loop); edit it in the script.`,
+    );
+  return locateTween(written, animationId)
     ? null
     : canErr(
         "E_TARGET_NOT_FOUND",
@@ -2045,7 +2083,7 @@ export function validateOp(
       return refusal ? canErr("E_INVALID_ARGS", refusal) : CAN_OK;
     }
     case "splitElement": {
-      const plan = planSplit(parsed.document, op.target, op.at);
+      const plan = planElementSplit(parsed.document, op.target, op.at);
       return typeof plan === "string" ? canErr("E_INVALID_ARGS", plan) : CAN_OK;
     }
     case "addElement": {
@@ -2156,7 +2194,9 @@ export function validateOp(
           `Element not found: ${op.target}.`,
           "Verify the id against comp.getElements() or comp.find().",
         );
-      const script = getGsapScript(parsed.document);
+      const script = (
+        op.type === "addGsapTween" ? scriptOfElement(parsed, op.target) : topLevelScript(parsed)
+      ).text;
       if (!script)
         return canErr(
           "E_NO_GSAP_SCRIPT",
@@ -2183,20 +2223,18 @@ export function validateOp(
     case "splitIntoPropertyGroups":
     case "setArcPath":
     case "removeArcPath":
-      return gsapScriptMissing(parsed) ?? gsapAnimationMissing(parsed, op.animationId) ?? CAN_OK;
+      return gsapAnimationMissing(parsed, op.animationId) ?? CAN_OK;
     case "updateArcSegment":
-      return (
-        gsapScriptMissing(parsed) ??
-        gsapAnimationMissing(parsed, op.animationId) ??
-        validateArcSegment(parsed, op)
-      );
+      return gsapAnimationMissing(parsed, op.animationId) ?? validateArcSegment(parsed, op);
     case "splitAnimations":
+      return gsapScriptMissing(scriptOfElement(parsed, op.originalId)) ?? CAN_OK;
     case "deleteAllForSelector":
+      return gsapScriptMissing(scriptOfSelector(parsed, op.selector)) ?? CAN_OK;
     case "removeLabel":
-      return gsapScriptMissing(parsed) ?? CAN_OK;
+      return gsapScriptMissing(scriptHoldingLabel(parsed, op.name)) ?? CAN_OK;
     case "addWithKeyframes":
       return (
-        gsapScriptMissing(parsed) ??
+        gsapScriptMissing(scriptOfSelector(parsed, op.targetSelector)) ??
         (op.keyframes.length === 0
           ? canErr(
               "E_INVALID_ARGS",
@@ -2207,7 +2245,6 @@ export function validateOp(
       );
     case "replaceWithKeyframes":
       return (
-        gsapScriptMissing(parsed) ??
         gsapAnimationMissing(parsed, op.animationId) ??
         (op.keyframes.length === 0
           ? canErr(
@@ -2219,8 +2256,7 @@ export function validateOp(
       );
     case "unrollDynamicAnimations":
       return (
-        gsapScriptMissing(parsed) ??
-        gsapAnimationMissing(parsed, op.animationId) ??
+        gsapAnimationMissing(parsed, op.animationId, { forUnroll: true }) ??
         (op.elements.length === 0
           ? canErr(
               "E_INVALID_ARGS",
@@ -2231,7 +2267,6 @@ export function validateOp(
       );
     case "materializeKeyframes":
       return (
-        gsapScriptMissing(parsed) ??
         gsapAnimationMissing(parsed, op.animationId) ??
         (op.keyframes.length === 0
           ? canErr(

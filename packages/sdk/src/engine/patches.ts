@@ -11,8 +11,8 @@
  *   /variables/{variableId}                 ← declaration's default value
  *   /variableDeclarations/{variableId}      ← whole declaration object
  *   /metadata/{width|height|duration}
- *   /script/gsap                            ← GSAP inline script textContent
- *   /style/css                              ← <style> element textContent
+ *   /script/gsap[/{hostHfId}]               ← a composition's GSAP script textContent (no id: top level)
+ *   /style/css[/{n}]                        ← the nth <style> element's textContent (no n: the first)
  *
  * Override-set key mapping:
  *   /elements/hf-x/inlineStyles/fontSize    → "hf-x.style.fontSize"
@@ -86,12 +86,12 @@ export function metaPath(field: "width" | "height" | "duration"): string {
   return `/metadata/${field}`;
 }
 
-export function gsapScriptPath(): string {
-  return "/script/gsap";
+export function gsapScriptPath(compositionId: string | null = null): string {
+  return compositionId === null ? "/script/gsap" : `/script/gsap/${compositionId}`;
 }
 
-export function styleSheetPath(): string {
-  return "/style/css";
+export function styleSheetPath(index = 0): string {
+  return index === 0 ? "/style/css" : `/style/css/${index}`;
 }
 
 // ─── Override-set key mapping ─────────────────────────────────────────────────
@@ -139,11 +139,15 @@ export function pathToKey(path: string): string | null {
   const metaMatch = /^\/metadata\/(.+)$/.exec(path);
   if (metaMatch) return `meta.${metaMatch[1]}`;
 
-  // /script/gsap → "script.gsap"
+  // /script/gsap → "script.gsap", /script/gsap/{id} → "script.gsap.{id}"
   if (path === "/script/gsap") return "script.gsap";
+  const scriptMatch = /^\/script\/gsap\/(.+)$/.exec(path);
+  if (scriptMatch) return `script.gsap.${scriptMatch[1]}`;
 
   // /style/css → "style.css"
   if (path === "/style/css") return "style.css";
+  const sheetMatch = /^\/style\/css\/(\d+)$/.exec(path);
+  if (sheetMatch) return `style.css.${sheetMatch[1]}`;
 
   return null;
 }
@@ -194,7 +198,11 @@ export function keyToPath(key: string): string | null {
   if (meta) return metaPath(meta[1] as "width" | "height" | "duration");
 
   if (key === "script.gsap") return gsapScriptPath();
+  const script = /^script\.gsap\.(.+)$/.exec(key);
+  if (script) return gsapScriptPath(script[1]);
   if (key === "style.css") return styleSheetPath();
+  const style = /^style\.css\.(\d+)$/.exec(key);
+  if (style) return styleSheetPath(Number(style[1]));
 
   // Existing namespaces keep precedence over the dotted-ID fallback.
   return elementKeyToPath(key, true) ?? elementPath(key);

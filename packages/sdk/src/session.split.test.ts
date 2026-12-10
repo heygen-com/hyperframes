@@ -133,9 +133,8 @@ window.__timelines = { stage: tl };</script>
     const css = comp.serialize().match(/<style>([\s\S]*?)<\/style>/)?.[1] ?? "";
     expect(css).toBe(`@keyframes spin { from { opacity: 0; } to { opacity: 1; } }
 #a, #b { color: red; }
-#b { color: blue; }
 #a-split { color: red; }
-`);
+#b { color: blue; }`);
     comp.dispose();
   });
 

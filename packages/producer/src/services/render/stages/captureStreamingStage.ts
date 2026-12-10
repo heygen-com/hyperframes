@@ -73,6 +73,10 @@ import {
   completeDeferredDrawElementInit,
   initializeSession,
   prepareCaptureSessionForReuse,
+  PageScriptBusyError,
+  sessionFailure,
+  createStallClock,
+  isPageScriptBusyError,
 } from "@hyperframes/engine";
 import type { FileServerHandle } from "../../fileServer.js";
 import type { ProducerLogger } from "../../../logger.js";
@@ -84,7 +88,6 @@ import {
   pushWorkerPageErrors,
   withWorkerPageErrors,
 } from "../perfSummary.js";
-import { createStallClock } from "../stallClock.js";
 import type { OpenStallAttempt } from "../observability.js";
 import { spawnCaptureEncoder } from "./captureEncoder.js";
 import { ensureFrameWritten } from "./captureHdrFrameShared.js";
@@ -128,6 +131,7 @@ function poolFailure(error: unknown, probeSession: CaptureSession | null) {
 
 class ParallelCaptureStallError extends Error {
   readonly variant: "drain" | "pool";
+  readonly stallMs: number;
 
   constructor(args: {
     variant: "drain" | "pool";
@@ -148,6 +152,7 @@ class ParallelCaptureStallError extends Error {
     );
     this.name = "ParallelCaptureStallError";
     this.variant = args.variant;
+    this.stallMs = args.stallTimeoutMs;
   }
 }
 
@@ -194,7 +199,14 @@ function captureModeLabel(mode: CaptureSession["captureMode"]): string {
   return "screenshot";
 }
 
-export type StalledSession = { captureMode: CaptureSession["captureMode"]; captureStep?: string };
+export type StalledSession = {
+  captureMode: CaptureSession["captureMode"];
+  captureStep?: string;
+  page?: Pick<CaptureSession["page"], "evaluate">;
+};
+
+/** How long a stalled page has to answer a trivial script before its own script counts as the stall. */
+const PAGE_ANSWER_MS = 2_000;
 
 export const OPENING_CAPTURE_SESSION: StalledSession = {
   captureMode: "screenshot",
@@ -277,24 +289,50 @@ export function raceAgainstStall<T>(
       if (settled) return;
       settled = true;
       cleanup();
+      const { session, stallTimeoutMs, frameIndex, totalFrames } = input;
       reject(
         signal?.aborted
           ? abortError()
-          : new SequentialCaptureStallError(
-              input.session,
-              input.stallTimeoutMs,
-              input.frameIndex,
-              input.totalFrames,
-            ),
+          : answered
+            ? new SequentialCaptureStallError(session, stallTimeoutMs, frameIndex, totalFrames)
+            : new PageScriptBusyError(stallTimeoutMs, {
+                frameIndex,
+                totalFrames,
+                step: session.captureStep,
+                setting: "HF_DE_STALL_MS",
+              }),
       );
     };
     signal?.addEventListener("abort", onAbort, { once: true });
     const deadline = Math.max(0, deadlineMs);
-    let wait = Math.min(deadline, DE_STALL_POLL_MS);
+    // The page is asked PAGE_ANSWER_MS before the deadline, so the stall is named on time.
+    const askAt = input.session.page
+      ? Math.max(0, deadline - PAGE_ANSWER_MS)
+      : Number.POSITIVE_INFINITY;
+    let answered = !input.session.page;
+    let asked = false;
+    let askedAt = Number.POSITIVE_INFINITY;
+    const ask = () => {
+      asked = true;
+      askedAt = performance.now();
+      const done = () => void (answered = true);
+      input.session.page?.evaluate(() => true).then(done, done);
+    };
+    const nextWait = (idle: number) =>
+      Math.min((asked ? deadline : Math.min(askAt, deadline)) - idle, DE_STALL_POLL_MS);
+    if (askAt === 0) ask();
+    let wait = nextWait(0);
     const look = () => {
       const idle = clock.idle(wait);
-      if (idle >= deadline) return trip();
-      wait = Math.min(deadline - idle, DE_STALL_POLL_MS);
+      if (!asked && idle >= askAt) ask();
+      if (idle >= deadline) {
+        // A page asked late still gets its full PAGE_ANSWER_MS before it is called busy.
+        const left = answered ? 0 : PAGE_ANSWER_MS - (performance.now() - askedAt);
+        if (left <= 0) return trip();
+        timer = setTimeout(trip, left);
+        return;
+      }
+      wait = nextWait(idle);
       timer = setTimeout(look, wait);
     };
     timer = setTimeout(look, wait);
@@ -991,7 +1029,7 @@ export async function runCaptureStreamingStage(
             phaseSummary: phaseSummary(),
           });
           parallelReorder.abort(stallErr);
-          stallController.abort();
+          stallController.abort(stallErr);
         };
         const pollMs = Math.min(budget(), DE_STALL_POLL_MS);
         const stallTimer = setInterval(() => {
@@ -1064,6 +1102,9 @@ export async function runCaptureStreamingStage(
           );
         } catch (err) {
           input.observedModes?.addPool(err);
+          // A stall check that found a worker's page not answering stops on the page's verdict, not a resume.
+          if (stalled && abortSignal?.aborted !== true && isPageScriptBusyError(err))
+            throw poolFailure(err, probeSession);
           // A wedged worker loses nothing already written: fresh workers continue from the first
           // unwritten frame. A stall before any new frame landed falls through.
           if (
@@ -1110,8 +1151,7 @@ export async function runCaptureStreamingStage(
           // orchestrator's verify-retry handler recognizes it — the worker pool
           // flattens worker errors into a plain message string.
           if (parallelDrainError) throw poolFailure(parallelDrainError, probeSession);
-          // A watchdog trip rejects the pool with a generic string; replace it with the typed stall
-          // error.
+          // A watchdog trip rejects the pool with a generic string; replace it with the typed stall error.
           if (stalled && abortSignal?.aborted !== true) {
             throw new ParallelCaptureStallError({
               variant: "pool",
@@ -1304,7 +1344,8 @@ export async function runCaptureStreamingStage(
           // This must mirror disk capture: catch wraps the original failure with
           // browser diagnostics, finally only handles cleanup.
           // fallow-ignore-next-line code-duplication
-        } catch (error) {
+        } catch (caught) {
+          const error = sessionFailure(session, caught);
           lastBrowserConsole = session.browserConsoleBuffer;
           if (!resumesAfterStall(error, abortSignal, resume, resumes)) {
             throw wrapCaptureStageError(error, lastBrowserConsole);

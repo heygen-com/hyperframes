@@ -6,7 +6,7 @@ const browserMocks = vi.hoisted(() => {
   const page = {
     createCDPSession: vi.fn(async () => cdp),
     setViewport: vi.fn(async () => {}),
-    goto: vi.fn(async () => {}),
+    goto: vi.fn(async (_url: string, _opts?: { timeout?: number }) => {}),
     evaluate: vi.fn(async () => undefined),
     waitForFunction: vi.fn(async () => undefined),
     addScriptTag: vi.fn(async () => undefined),
@@ -31,7 +31,7 @@ vi.mock("node:child_process", async (original) => ({
   execFileSync: browserMocks.versionProbe,
 }));
 
-import { thumbnailSeekReadyInBrowser } from "@hyperframes/studio-server";
+import { thumbnailLoadLimitMs, thumbnailSeekReadyInBrowser } from "@hyperframes/studio-server";
 import {
   closeSharedBrowser,
   findSystemChrome,
@@ -105,6 +105,23 @@ describe("generateThumbnail", () => {
     expect(browserMocks.sharedBrowser.close).toHaveBeenCalledTimes(1);
     await expect(generateThumbnail(options())).resolves.toEqual(Buffer.from("thumbnail"));
     expect(browserMocks.launch).toHaveBeenCalledTimes(2);
+  });
+
+  // fails without the fix: the page had 10 s to load, so a scene slower than that on a busy machine got no thumbnail.
+  it("waits for a preview page as long as the player would before giving up its thumbnail", async () => {
+    browserMocks.page.goto.mockImplementationOnce(
+      async (_url: string, opts?: { timeout?: number }) => {
+        // A page that takes 11 s to load on this machine: any deadline under that times the navigation out.
+        if ((opts?.timeout ?? 30_000) < 11_000)
+          throw new Error("Navigation timeout of 10000 ms exceeded");
+      },
+    );
+
+    await expect(generateThumbnail(options())).resolves.toEqual(Buffer.from("thumbnail"));
+    expect(browserMocks.page.goto).toHaveBeenCalledWith(
+      "http://localhost/preview",
+      expect.objectContaining({ timeout: thumbnailLoadLimitMs() }),
+    );
   });
 
   it("closes a browser that is still launching when the server closes", async () => {

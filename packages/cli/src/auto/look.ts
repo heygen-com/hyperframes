@@ -1,5 +1,5 @@
 // The face check's measure, what is taken off, and step finish: the run's account. The look itself is lookRound.ts.
-import { type Clip, exec } from "./clip.js";
+import { type Clip, exec, pictureInput } from "./clip.js";
 import { type Json, objectOf, round } from "./json.js";
 import { captionsMeasured } from "./captionsShown.js";
 import { flooredGaps } from "./gapFill.js";
@@ -28,8 +28,7 @@ export async function coveredIn(
       await exec("ffmpeg", [
         "-v",
         "error",
-        "-i",
-        file,
+        ...pictureInput(file),
         "-frames:v",
         "1",
         "-vf",

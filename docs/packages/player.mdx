@@ -147,6 +147,25 @@ player.addEventListener("timeupdate", (event) => {
 | `scenes`       | `{ scenes }`      | The runtime reported its scene list                          |
 | `error`        | `{ message }`     | Load or runtime error, or no timeline within the load limit (Windows 90 s, Linux 30 s, other systems 120 s). The player keeps listening, so a timeline that comes later still fires `ready`. A video adds its `MediaError` `code`. With no listener and no `onerror`, it is also a console warning |
 | `playbackerror` | `{ source, error }` | The browser blocked playback, for example unmuted autoplay |
+| `previewtiming` | `{ load, playback, shape, machine, trouble }` | How the composition loaded and played so far, at most once a second while it changes; numbers only, no content. See below |
+
+### Preview timing
+
+`previewtiming` lets a host measure how fast previews load and how smoothly they play, for example the 50th and 90th percentile across its users. Times are milliseconds from the start of the composition's page. Its `detail` is typed as `PreviewTiming`, exported from `@hyperframes/player`.
+
+- `load`: `fetch` (`requests`, `bytes`, and `queuedMs`, the time requests waited before they were sent, outside DNS and connecting), `pageParseMs`, `setupStartMs`, `timelineMs`, `firstFrameMs` (every video in view had a picture) and `firstPlayingMs` (the playhead first moved while playing). A mark not reached yet is `null`.
+- `playback`: `playedS` and `wallS` (composition and real time while playing or waiting on media, and visible), `frames` (frames drawn then, so `frames / wallS` is the session's frame rate), `longFrames` (frames over 50 ms), `holds` and `heldS` (the playhead standing still 0.5 s or more while playing, whatever it waited on, media included; a pause ends a hold), and `worstScene`: the scene that held longest (then had the most frames over 50 ms), as `{ startS, holds, heldS, longFrames }` with its start in seconds, or `null` when no scene held or ran a long frame. Scenes are the film's sub-compositions other than captions and ambient layers, so a film with none always reports `null`. They are told apart by their start, so two that start together count as one; a long frame at a cut counts for the scene it cuts to; on a full tie, the scene that had trouble first wins.
+- `shape`: `durationSeconds`, `scenes`, `elements`, `media`, `scripts` and `mediaBytes` (the size of the media files whose size is known).
+- `machine`: `cores` and `memoryGb`, `null` where the browser does not say.
+- `trouble`: blank, silent and stuck playback, picture drift, media errors and lighter copies that failed, were given up or were late.
+
+`fetch` comes from the browser's resource timing: a cross-origin file served without `Timing-Allow-Origin` counts its request but not its bytes, and a video or audio stream is not listed while it plays, so count media bytes where they are served.
+
+```js
+player.addEventListener("previewtiming", ({ detail }) => {
+  if (detail.load.firstPlayingMs !== null) report(detail);
+});
+```
 
 ## Custom icons and loading mark
 

@@ -34,7 +34,7 @@ import { psnrDb, resolveDeVerifyMinDb } from "../utils/psnr.js";
 // outweigh more parallelism. Raised 10 -> 24 in hf#732 so 32-96+ core hosts can use their cores.
 import { ABSOLUTE_MAX_WORKERS } from "../utils/workerLimits.js";
 import { DEFAULT_CONFIG, type EngineConfig } from "../config.js";
-import { assertSwiftShader } from "../utils/assertSwiftShader.js";
+import { assertSwiftShader, NoWebGlContextError } from "../utils/assertSwiftShader.js";
 import { readWebGlVendorInfoFromCanvas } from "../utils/readWebGlVendorInfoFromCanvas.js";
 import { resolveHeadlessShellPath } from "./browserManager.js";
 import {
@@ -50,6 +50,7 @@ import {
   isFatalCaptureFailure,
   type CaptureWorkerDiagnostic,
 } from "./captureFailure.js";
+import { sessionFailure, stalledSessionFailure } from "./pageResponsiveness.js";
 
 export interface WorkerTask {
   workerId: number;
@@ -93,6 +94,8 @@ export interface WorkerResult {
   captureMode?: CaptureSession["captureMode"];
   /** Mode of the frames this worker kept; absent when none landed. */
   frameCaptureMode?: CaptureSession["captureMode"];
+  /** Mode this worker's browser launched in; a `drawelement` session drives BeginFrame only under `beginframe`. */
+  launchCaptureMode?: CaptureSession["launchCaptureMode"];
   error?: string;
   diagnostics?: string[];
   /** The worker session's `[Browser:PAGEERROR]` console lines, kept so the render's error count sees them. */
@@ -596,6 +599,24 @@ export function shouldVerifyWorkerGpu(workerId: number, config?: Partial<EngineC
   return config?.browserGpuMode === "software" && workerId === 0;
 }
 
+/** Worker 0's GPU check. With no WebGL context at all, a local render captures on one worker instead of refusing. */
+async function verifyWorkerGpu(
+  page: CaptureSession["page"],
+  config: Partial<EngineConfig> | undefined,
+  dropToOneWorker: (() => boolean) | undefined,
+): Promise<void> {
+  try {
+    await assertSwiftShader(page, readWebGlVendorInfoFromCanvas);
+  } catch (error) {
+    const fallBack =
+      error instanceof NoWebGlContextError &&
+      config?.allowNoWebGlFallback === true &&
+      dropToOneWorker?.() === true;
+    if (!fallBack) throw error;
+    console.warn("[Parallel] Chrome has no WebGL context; capturing on one worker");
+  }
+}
+
 /**
  * Race a single in-flight capture call against `signal` actually firing.
  *
@@ -989,6 +1010,7 @@ async function executeWorkerTask(
   onLoaded?: (session: CaptureSession) => Promise<void>,
   preparation?: SessionPreparation,
   onCaptureEnded?: () => void,
+  dropToOneWorker?: () => boolean,
 ): Promise<WorkerResult> {
   const startTime = Date.now();
   let framesCaptured = 0;
@@ -1000,6 +1022,7 @@ async function executeWorkerTask(
   let perf: CapturePerfSummary | undefined;
   let captureMode: CaptureSession["captureMode"] | undefined;
   let frameCaptureMode: CaptureSession["captureMode"] | undefined;
+  let launchCaptureMode: CaptureSession["launchCaptureMode"] | undefined;
 
   const needsSeparateBrowsers = shouldDisableBrowserPoolForParallelWorker({ parallel });
   const workerConfig: Partial<EngineConfig> | undefined = needsSeparateBrowsers
@@ -1024,8 +1047,12 @@ async function executeWorkerTask(
     canvasDrawElement,
     gpuBackend,
   });
-  const runPhase = <T>(phase: ParallelWorkerPhase, operation: () => Promise<T>): Promise<T> => {
-    const diagnostic = diagnosticFor(phase);
+  const runPhase = <T>(
+    phase: ParallelWorkerPhase,
+    operation: () => Promise<T>,
+    readStep?: () => string | undefined,
+  ): Promise<T> => {
+    const diagnostic = { ...diagnosticFor(phase), readStep };
     onWorkerPhase?.(diagnostic);
     return withParallelWorkerDeadline(operation(), diagnostic, phaseTimeoutMs, signal);
   };
@@ -1054,18 +1081,35 @@ async function executeWorkerTask(
       "browser_probe",
       async () => (await activeSession.browser?.version?.().catch(() => "unknown")) ?? "unknown",
     );
-    await runPhase("session_init", async () => {
-      // Worker-0-only SwiftShader assertion — see `shouldVerifyWorkerGpu` and #955.
-      if (shouldVerifyWorkerGpu(task.workerId, workerConfig)) {
-        await assertSwiftShader(activeSession.page, readWebGlVendorInfoFromCanvas);
-      }
-      await initializeSession(activeSession);
-      captureMode = activeSession.captureMode;
-      await onLoaded?.(activeSession);
-      await preparation?.prepare(activeSession, task.workerId);
-      prepared = true;
-      if (gate) await (task.workerId === 0 ? gate.verify(activeSession) : gate.wait());
-    });
+    let initStep: string | undefined;
+    await runPhase(
+      "session_init",
+      async () => {
+        // Worker-0-only SwiftShader assertion — see `shouldVerifyWorkerGpu` and #955.
+        if (shouldVerifyWorkerGpu(task.workerId, workerConfig)) {
+          initStep = "GPU check";
+          await verifyWorkerGpu(activeSession.page, workerConfig, dropToOneWorker);
+        }
+        initStep = "page load";
+        await initializeSession(activeSession);
+        captureMode = activeSession.captureMode;
+        launchCaptureMode = activeSession.launchCaptureMode;
+        if (onLoaded) {
+          initStep = "memory fit";
+          await onLoaded(activeSession);
+        }
+        if (preparation) {
+          initStep = "session preparation";
+          await preparation.prepare(activeSession, task.workerId);
+        }
+        prepared = true;
+        if (gate) {
+          initStep = task.workerId === 0 ? "verify gate" : "waiting for worker 0's check";
+          await (task.workerId === 0 ? gate.verify(activeSession) : gate.wait());
+        }
+      },
+      () => initStep,
+    );
     canvasDrawElement = activeSession.captureMode === "drawelement";
     gpuBackend = activeSession.gpuRenderer ?? "unknown";
     logParDebug(
@@ -1101,6 +1145,7 @@ async function executeWorkerTask(
       perf,
       captureMode,
       frameCaptureMode,
+      launchCaptureMode,
       pageErrorLines: pageErrorLinesOf(activeSession),
     };
   } catch (error) {
@@ -1114,8 +1159,11 @@ async function executeWorkerTask(
       endFrame: task.endFrame,
       lines: diagnostics,
     };
-    const failure = classifyCaptureFailure(error, {
-      signal,
+    const verdict = signal?.aborted
+      ? await stalledSessionFailure(session, error, signal.reason)
+      : sessionFailure(session, error);
+    const failure = classifyCaptureFailure(verdict, {
+      signal: verdict === error ? signal : undefined,
       workerDiagnostics: [workerDiagnostic],
       pageErrorLines: session ? pageErrorLinesOf(session) : undefined,
     });
@@ -1130,6 +1178,7 @@ async function executeWorkerTask(
       perf,
       captureMode,
       frameCaptureMode,
+      launchCaptureMode,
       error: failure.message,
       diagnostics: diagnostics.length > 0 ? diagnostics : undefined,
       pageErrorLines: session ? pageErrorLinesOf(session) : undefined,
@@ -1542,6 +1591,8 @@ export async function executeParallelCapture(
       onLoaded,
       preparation,
       () => watchMemory.release(task.workerId),
+      // Worker 0 checks the GPU before its peers launch, so the pool can still shrink.
+      () => tasks.length === 1 || shrinkTasks(tasks, 1),
     ).then((result) =>
       result.perf ? { ...result, perf: retainCapturePerf(collected, result.perf) } : result,
     );
@@ -1590,6 +1641,9 @@ export async function executeParallelCapture(
       sessionModes: results.flatMap((result) => (result.captureMode ? [result.captureMode] : [])),
       frameModes: results.flatMap((result) =>
         result.frameCaptureMode ? [result.frameCaptureMode] : [],
+      ),
+      launchModes: results.flatMap((result) =>
+        result.frameCaptureMode && result.launchCaptureMode ? [result.launchCaptureMode] : [],
       ),
     });
   }
