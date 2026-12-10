@@ -119,4 +119,11 @@ describe("laneClipsOfHtml", () => {
     ]);
     expect(laneClipsOfHtml("<html><body><p>no film</p></body></html>")).toEqual([]);
   });
+
+  it("reads the runtime's page root (data-root), so a composition before it is one row beside main's clips", () => {
+    const card = `<div id="card" data-composition-id="card" data-duration="3">${clip("c", 0, 4)}</div>`;
+    const main = `<div id="main" data-composition-id="main" data-root="true" data-duration="10">${clip("a", 0, 0)}${clip("b", 0, 1)}</div>`;
+    const html = `<!doctype html><html><body>${card}${main}</body></html>`;
+    expect(laneClipsOfHtml(html).map(({ key }) => key)).toEqual(["card", "a", "b"]);
+  });
 });
