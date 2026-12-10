@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync, statSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readTrackedPaths } from "./check-tracked-artifacts.mjs";
@@ -54,24 +54,27 @@ export function readCandidatePaths(cwd = process.cwd()) {
   return result.stdout.split("\0").filter(Boolean);
 }
 
+function readBoundedFile(full) {
+  let fd;
+  try {
+    fd = openSync(full, "r");
+    const size = fstatSync(fd).size;
+    if (size === 0 || size > MAX_SCANNED_BYTES) return null;
+    return readFileSync(fd);
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
 export function checkCommittedKeys(cwd = process.cwd(), paths = readCandidatePaths(cwd)) {
   const hits = [];
   for (const path of paths) {
-    const full = resolve(cwd, path);
-    let size;
-    try {
-      size = statSync(full).size;
-    } catch {
+    const buffer = readBoundedFile(resolve(cwd, path));
+    if (!buffer || !KEY_PREFIXES.some((prefix) => buffer.includes(prefix)) || buffer.includes(0)) {
       continue;
     }
-    if (size === 0 || size > MAX_SCANNED_BYTES) continue;
-    let buffer;
-    try {
-      buffer = readFileSync(full);
-    } catch {
-      continue;
-    }
-    if (!KEY_PREFIXES.some((prefix) => buffer.includes(prefix)) || buffer.includes(0)) continue;
     const text = buffer.toString("utf8");
     for (const index of findKeyShapedValues(text)) hits.push(`${path}:${lineOf(text, index)}`);
   }
