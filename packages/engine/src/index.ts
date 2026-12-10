@@ -449,6 +449,7 @@ export { createConcurrencyLimit } from "./utils/concurrencyLimit.js";
 
 export {
   extractMediaMetadata,
+  probeImageColorSpaceFast,
   displaySize,
   extractVideoMetadata,
   extractFinalVideoFrameTimestamp,

@@ -705,24 +705,39 @@ jobs:
         with:
           edit-accuracy-gates: ${{ runner.temp }}/edit-accuracy-gates
 
-  test-runtime:
-    name: Test (runtime)
+  test-core:
+    name: Test (core)
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    # core + engine take 8-10 min (2026-11-12); a 10 min limit cancelled runs as they finished.
-    timeout-minutes: 15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          lfs: true
+      - uses: ./.github/actions/setup-test-workspace
+      - run: bun run --filter '@hyperframes/core' test
+        # Date reads ten years ahead (scripts/test-clock-ahead.mjs): a date-dependent test fails in its own PR.
+        env:
+          NODE_OPTIONS: --import ${{ github.workspace }}/scripts/test-clock-ahead.mjs
+
+  test-engine:
+    name: Test (engine ${{ matrix.shard }}/2)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           lfs: true
       - uses: ./.github/actions/setup-test-workspace
       - run: bash scripts/ci/install-pinned-headless-shell.sh
-      - run: bun run --filter '@hyperframes/core' test
-        # Date reads ten years ahead (scripts/test-clock-ahead.mjs): a date-dependent test fails in its own PR.
-        env:
-          NODE_OPTIONS: --import ${{ github.workspace }}/scripts/test-clock-ahead.mjs
-      - run: bun run --filter '@hyperframes/engine' test
+      - run: bun run --filter '@hyperframes/engine' test --shard=${{ matrix.shard }}/2
 
   test-cli:
     name: Test (cli ${{ matrix.shard }}/3)
@@ -830,7 +845,8 @@ jobs:
         changes,
         producer-source-tests,
         test-studio,
-        test-runtime,
+        test-core,
+        test-engine,
         test-cli,
         test-support,
         test-support-servers,
@@ -853,10 +869,10 @@ jobs:
           echo "::error::Producer unit/integration tests did not succeed."
           exit 1
       - name: Require package test shards
-        if: needs.changes.outputs.code == 'true' && (needs.test-studio.result != 'success' || needs.test-runtime.result != 'success' || needs.test-cli.result != 'success' || needs.test-support.result != 'success' || needs.test-support-servers.result != 'success')
+        if: needs.changes.outputs.code == 'true' && (needs.test-studio.result != 'success' || needs.test-core.result != 'success' || needs.test-engine.result != 'success' || needs.test-cli.result != 'success' || needs.test-support.result != 'success' || needs.test-support-servers.result != 'success')
         run: |
           echo "::error::A package test shard did not succeed."
-          echo "studio=${{ needs.test-studio.result }} runtime=${{ needs.test-runtime.result }} cli=${{ needs.test-cli.result }} support=${{ needs.test-support.result }} servers=${{ needs.test-support-servers.result }}"
+          echo "studio=${{ needs.test-studio.result }} core=${{ needs.test-core.result }} engine=${{ needs.test-engine.result }} cli=${{ needs.test-cli.result }} support=${{ needs.test-support.result }} servers=${{ needs.test-support-servers.result }}"
           exit 1
       - name: Require skills tests
         if: needs.changes.outputs.skills == 'true' && needs.test-skills.result != 'success'
