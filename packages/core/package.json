@@ -398,6 +398,18 @@
       "import": "./src/clipFacts.ts",
       "types": "./src/clipFacts.ts"
     },
+    "./timeline-lanes": {
+      "bun": "./src/timelineLanes.ts",
+      "node": "./dist/timelineLanes.js",
+      "import": "./src/timelineLanes.ts",
+      "types": "./src/timelineLanes.ts"
+    },
+    "./timeline-lanes-html": {
+      "bun": "./src/timelineLanesHtml.ts",
+      "node": "./dist/timelineLanesHtml.js",
+      "import": "./src/timelineLanesHtml.ts",
+      "types": "./src/timelineLanesHtml.ts"
+    },
     "./audible-video": {
       "bun": "./src/audibleVideo.ts",
       "node": "./dist/audibleVideo.js",
@@ -1098,6 +1110,16 @@
         "import": "./dist/clipFacts.js",
         "types": "./dist/clipFacts.d.ts",
         "default": "./dist/clipFacts.js"
+      },
+      "./timeline-lanes": {
+        "import": "./dist/timelineLanes.js",
+        "types": "./dist/timelineLanes.d.ts",
+        "default": "./dist/timelineLanes.js"
+      },
+      "./timeline-lanes-html": {
+        "import": "./dist/timelineLanesHtml.js",
+        "types": "./dist/timelineLanesHtml.d.ts",
+        "default": "./dist/timelineLanesHtml.js"
       },
       "./audible-video": {
         "import": "./dist/audibleVideo.js",
