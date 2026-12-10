@@ -698,6 +698,26 @@ async function runPreviewStep<T>(
   }
 }
 
+async function injectMediaCodecMapWithinDeadline(
+  html: string,
+  adapter: PreviewApiAdapter,
+  projectDir: string,
+  compPath: string,
+  probeCache: ReturnType<typeof resolvePreviewMediaCodecProbeCache>,
+  deadline: number,
+): Promise<string> {
+  try {
+    return await withinDeadline(
+      injectMediaCodecMap(html, adapter, projectDir, compPath, probeCache),
+      deadline,
+      compPath,
+    );
+  } catch (error) {
+    if (error instanceof SubCompositionDeadlineError) return html;
+    throw error;
+  }
+}
+
 async function signatureMatchesWithinDeadline(
   projectDir: string,
   signature: string,
@@ -885,16 +905,13 @@ export function registerPreviewRoutes(
         "media-probe",
         Buffer.byteLength(bundled),
         () =>
-          withinDeadline(
-            injectMediaCodecMap(
-              bundled!,
-              adapter,
-              project.dir,
-              mainCompositionPath,
-              mediaCodecProbeCache,
-            ),
-            rootDeadline,
+          injectMediaCodecMapWithinDeadline(
+            bundled!,
+            adapter,
+            project.dir,
             mainCompositionPath,
+            mediaCodecProbeCache,
+            rootDeadline,
           ),
       );
       const ignore = [`meta[name="${PROJECT_SIGNATURE_META}"]`];
@@ -910,7 +927,6 @@ export function registerPreviewRoutes(
       }
       return { html: bundled, timings };
     } catch (error) {
-      if (error instanceof SubCompositionDeadlineError) throw error;
       if (isCompositionTooLargeError(error))
         return { html: previewRefusalPage(error.message, adapter.runtimeUrl), timings };
       console.warn("[Studio] preview build failed, building from the saved file:", error);
@@ -958,16 +974,13 @@ export function registerPreviewRoutes(
           "media-probe",
           Buffer.byteLength(fallbackAugmented),
           () =>
-            withinDeadline(
-              injectMediaCodecMap(
-                fallbackAugmented,
-                adapter,
-                project.dir,
-                fallback.compositionPath,
-                mediaCodecProbeCache,
-              ),
-              rootDeadline,
+            injectMediaCodecMapWithinDeadline(
+              fallbackAugmented,
+              adapter,
+              project.dir,
               fallback.compositionPath,
+              mediaCodecProbeCache,
+              rootDeadline,
             ),
         );
         return { html: fallbackAugmented, timings };

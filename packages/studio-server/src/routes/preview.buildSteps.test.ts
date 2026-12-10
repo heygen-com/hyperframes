@@ -127,7 +127,7 @@ describe("root and sub-composition preview build steps and deadlines", () => {
     }
   }, 60_000);
 
-  it("refuses a root preview with 503 when media-probe exceeds the page deadline", async () => {
+  it("stops waiting on media-probe at the page deadline and serves the preview without hanging", async () => {
     const steps: Array<{ step: PreviewBuildStep; bytes: number | null; active?: boolean }> = [];
     const api = createStudioApi(makeAdapter({ steps }), { rootPreviewDeadlineMs: 500 });
     holds.mediaProbe = true;
@@ -136,10 +136,12 @@ describe("root and sub-composition preview build steps and deadlines", () => {
     const res = await api.request("http://localhost/projects/demo/preview");
     const elapsed = performance.now() - started;
 
-    expect(res.status).toBe(503);
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain("Hi");
     expect(elapsed).toBeLessThan(4_000);
-    expect(steps.map((s) => s.step)).toEqual(["base", "path-check", "finish", "media-probe"]);
+    expect(steps.map((s) => s.step)).toContain("media-probe");
     expect(steps.every((s) => !s.active)).toBe(true);
+    expect(res.headers.get("server-timing")).toMatch(/\bmedia-probe;dur=\d+\.\d/);
   }, 30_000);
 
   it("stops waiting on post-signature at the page deadline and serves the built page uncached", async () => {
