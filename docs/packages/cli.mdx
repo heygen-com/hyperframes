@@ -1741,7 +1741,7 @@ Each sub-composition may reuse a local video ID such as `clip`. Snapshots keep e
 scene's footage separate without requiring you to rename those IDs across files.
 
 ```bash
-npx hyperframes snapshot my-project --at 2.9,10.4,18.7
+npx hyperframes snapshot my-project --at 2.9,10.4,18.7 --no-end
 npx hyperframes snapshot my-project --frames 10
 npx hyperframes snapshot my-project --zoom '#headline'
 npx hyperframes snapshot my-project --at 1.5,4.3 --against ref.mp4
@@ -1777,9 +1777,10 @@ npx hyperframes snapshot my-project/boards/plan.html
 | `--timeout`             | Ms to wait for the runtime (default 5000)                                                                                                                           |
 | `--browser-gpu`, `--proxy` | Same meaning as on [`check`](#check)                                                                                                                             |
 
-Each snapshot is a 1920×1080 PNG taken by bundling the project, serving it,
-launching headless Chrome, and seeking. Useful for visual verification while
-an agent builds, for example a [product or website video](/guides/product-launch-video).
+Full-frame PNGs use the composition’s declared width and height, capped at 4096 pixels
+per side. If either dimension is missing or invalid, the viewport defaults to 1920×1080.
+The CLI bundles the project, serves it, launches headless Chrome, and seeks to each time.
+Useful for visual verification while an agent builds, for example a [product or website video](/guides/product-launch-video).
 
 On Windows with Smart App Control (or an App Control policy) on, Windows can refuse to load the
 unsigned native library of [sharp](https://sharp.pixelplumbing.com/), which `snapshot` uses for its
