@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
-import { createStallClock } from "./stallClock.js";
 import { redactTelemetryString } from "@hyperframes/core";
-import { CaptureFailure } from "@hyperframes/engine";
+import { CaptureFailure, classifyCaptureFailure, createStallClock } from "@hyperframes/engine";
 import type { ProducerLogger } from "../../logger.js";
 import { normalizeErrorMessage } from "../../utils/errorMessage.js";
 
@@ -632,6 +631,7 @@ export class RenderStageStalledError extends CaptureFailure {
   readonly code = "RENDER_STAGE_STALLED";
   readonly owner = "system" as const;
   readonly retryable = false as const;
+  readonly stallMs: number;
 
   constructor(phase: string, silentMs: number, progress: number, detail?: string) {
     super({
@@ -639,6 +639,7 @@ export class RenderStageStalledError extends CaptureFailure {
       message: `[Render] ${phase} stalled: no progress for ${silentMs}ms (stuck at ${progress}).${detail ? ` ${detail}` : ""}`,
     });
     this.name = "RenderStageStalledError";
+    this.stallMs = silentMs;
   }
 }
 
@@ -752,7 +753,12 @@ export async function observeRenderStage<T>(
     recorder.stageEnd(phase, startedAt, data);
     return result;
   } catch (caught) {
-    const error = stall?.stalledBy() ?? caught;
+    // A failure the composition caused explains its stall better than the stall does.
+    const stalled = stall?.stalledBy();
+    const error =
+      stalled !== undefined && classifyCaptureFailure(caught).kind !== "authoring"
+        ? stalled
+        : caught;
     clearHeartbeats();
     recorder.stageError(phase, startedAt, error, data);
     throw error;

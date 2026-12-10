@@ -23,10 +23,9 @@ import {
   assertPrefixFitsObjectKeys,
   audioObjectUri,
   CHUNK_RECORD_VERSION,
-  chunkObjectUri,
   chunkReceiptUris,
-  newChunkAttempt,
   receiptCaptureMode,
+  uploadUnderNewChunkKey,
   buildPlanAudio,
   chunksAreStitchedMp4,
   plansSeparateAudio,
@@ -76,6 +75,7 @@ import {
   tarDirectory,
   untarDirectory,
   uploadFileToS3,
+  isS3PreconditionFailed,
 } from "./s3Transport.js";
 import { S3PlanV2ArtifactPublisher } from "./s3PlanV2Publisher.js";
 import { downloadSiteFiles, isSiteManifestUri } from "./siteManifest.js";
@@ -635,14 +635,12 @@ async function handleRenderChunk(
       ...chunkStageTimings(result, primitiveStarted - started, chromeMs),
     });
     const captureMode = receiptCaptureMode(result.captureMode);
-    const attempt = newChunkAttempt();
-    const chunkUri = chunkObjectUri(
-      event.ChunkOutputS3Prefix,
-      event.ChunkIndex,
-      attempt,
-      event.Format,
+    const source = await chunkUploadSource(result);
+    const { attempt, uri: chunkUri } = await uploadUnderNewChunkKey(
+      { prefix: event.ChunkOutputS3Prefix, chunkIndex: event.ChunkIndex, format: event.Format },
+      (uri) => uploadFileToS3(s3, source.path, uri, source.contentType, { createOnly: true }),
+      isS3PreconditionFailed,
     );
-    await uploadChunkOutput(s3, result, chunkUri);
     return {
       Action: "renderChunk",
       ChunkS3Uri: chunkUri,
@@ -651,6 +649,7 @@ async function handleRenderChunk(
       Sha256: result.sha256,
       FramesEncoded: result.framesEncoded,
       CaptureMode: captureMode,
+      LaunchCaptureMode: result.launchCaptureMode ?? null,
       DurationMs: Date.now() - started,
       ChunkRecordVersion: CHUNK_RECORD_VERSION,
     };
@@ -672,15 +671,14 @@ function chunkStageTimings(result: ChunkResult, setupMs: number, chromeMs: numbe
   };
 }
 
-async function uploadChunkOutput(s3: S3Client, result: ChunkResult, uri: string): Promise<void> {
-  if (result.outputKind === "file") {
-    await uploadFileToS3(s3, result.outputPath, uri);
-    return;
-  }
+async function chunkUploadSource(
+  result: ChunkResult,
+): Promise<{ path: string; contentType?: string }> {
+  if (result.outputKind === "file") return { path: result.outputPath };
   // frame-dir: one tarball per chunk; assemble's png-sequence path untars it.
   const tarball = `${result.outputPath}.tar.gz`;
   await tarDirectory(result.outputPath, tarball);
-  await uploadFileToS3(s3, tarball, uri, "application/gzip");
+  return { path: tarball, contentType: "application/gzip" };
 }
 
 // ── Assemble ────────────────────────────────────────────────────────────────
@@ -692,7 +690,11 @@ async function handleAssemble(
   event: ResolvedAssembleEvent,
   deps?: HandlerDeps,
 ): Promise<AssembleLambdaResult> {
-  assertChunksShareCaptureMode(event.ChunkResults?.map((chunk) => chunk.CaptureMode));
+  const chunkCaptureModes = event.ChunkResults?.map((chunk) => chunk.CaptureMode);
+  const chunkLaunchModes = event.ChunkResults?.map((chunk) => chunk.LaunchCaptureMode);
+  assertChunksShareCaptureMode(chunkCaptureModes, event.ChunkS3Uris.length, {
+    launchModes: chunkLaunchModes,
+  });
   const started = Date.now();
   const s3 = deps?.s3 ?? getS3Client();
   const primitive = deps?.primitives?.assemble ?? assemble;
@@ -730,6 +732,8 @@ async function handleAssemble(
         : join(work, `output${formatExtension(event.Format)}`);
     const result = await primitive(planDir, chunkPaths, audioPath, finalOutput, {
       cfr: event.Cfr === true,
+      chunkCaptureModes,
+      chunkLaunchModes,
     });
     const uploadStarted = Date.now();
     if (event.Format === "png-sequence") {

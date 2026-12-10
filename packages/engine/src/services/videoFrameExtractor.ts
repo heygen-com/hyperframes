@@ -17,7 +17,7 @@ import { HF_COLOR_GRADING_ATTR } from "@hyperframes/core";
 import { isPathInside } from "@hyperframes/parsers/asset-paths";
 import { resolveProjectRelativeSrc } from "@hyperframes/parsers/asset-resolution";
 import { assetRootsRefusal } from "../utils/assetRoots.js";
-import { alphaDecoderFor } from "@hyperframes/parsers/media-alpha";
+import { alphaDecoderFor, videoHasAlpha } from "@hyperframes/parsers/media-alpha";
 import { untaggedVideoMatrix } from "@hyperframes/parsers/media-streams";
 import {
   MEDIA_RENDER_ID_ATTR,
@@ -67,7 +67,6 @@ import {
   type MediaProbeCacheEntry,
   type VideoMetadata,
 } from "../utils/ffprobe.js";
-import { inputAlphaOpaqueWarning, probeInputAlphaPlane } from "../utils/alphaPlaneProbe.js";
 import {
   redactUrlQueriesInError,
   selfContainedFormatArgs,
@@ -389,8 +388,13 @@ async function hdrToSdrTransformKey(): Promise<string> {
   return HDR_TO_SDR_VIDEOTOOLBOX_TRANSFORM_KEY;
 }
 
-function sdrToHdrTransformKey(transfer: HdrTransfer): string {
-  return `sdr2hdr-${transfer}`;
+/** A source with alpha takes the alpha route round the SDR-to-HDR remap, so its frames are cached apart. */
+function sdrToHdrKeepsAlpha(metadata: VideoMetadata): boolean {
+  return videoHasAlpha(metadata.videoCodec, metadata.hasAlpha, metadata.alphaPlaneDecoded);
+}
+
+function sdrToHdrTransformKey(transfer: HdrTransfer, metadata: VideoMetadata): string {
+  return `sdr2hdr-${transfer}${sdrToHdrKeepsAlpha(metadata) ? "-alpha" : ""}`;
 }
 
 /**
@@ -1292,10 +1296,14 @@ function videoFilterChain(
         ]
       : [];
   if (input.sdrToHdrTransfer) {
-    // Fps sampling runs before the colorspace remap so only kept frames are converted. The
-    // remap is pointwise, so the result is identical either way for the SDR inputs it applies
-    // to (it never meets nv12, which is HDR-only); revisit if the two ever combine.
-    tail.push(SDR_TO_HDR_COLORSPACE_FILTER);
+    // Fps sampling runs first so only kept frames are converted (a pointwise remap, never on nv12). colorspace takes
+    // no alpha, so an alpha source's alpha goes round it; alphamerge is 8-bit, so its colour lands 8-bit, like JPEGs.
+    tail.push(
+      sdrToHdrKeepsAlpha(metadata)
+        ? `split[colour][alpha];[colour]${SDR_TO_HDR_COLORSPACE_FILTER}[converted];` +
+            "[alpha]format=yuva420p,alphaextract[matte];[converted][matte]alphamerge"
+        : SDR_TO_HDR_COLORSPACE_FILTER,
+    );
   }
   if (toneMapFrom) {
     tail.push(hdrToSdrToneMapFilter(metadata.colorSpace ?? {}, toneMapFrom));
@@ -1415,7 +1423,14 @@ async function streamCopyWithRebuiltSeekIndex(
       ],
       { signal, timeout },
     );
-    kept = result.success && existsSync(path) && statSync(path).size < limit;
+    kept =
+      result.success &&
+      existsSync(path) &&
+      statSync(path).size < limit &&
+      (await extractMediaMetadata(path, { signal }).then(
+        () => true,
+        () => false,
+      ));
     return kept ? { dir, path } : undefined;
   } finally {
     if (!kept) rmSync(dir, { recursive: true, force: true });
@@ -2106,8 +2121,6 @@ export function resolveVideoExtractionDuration(
 
 /** Codecs whose bitstream can carry alpha: decoded with the alpha-aware decoder whether or not a tag says so. */
 const ALPHA_CAPABLE_CODECS = new Set(["vp9", "vp8", "prores"]);
-/** Alpha can hide from ffprobe: PNG unless a decoded frame had no alpha; ProRes alpha shows in pix_fmt. */
-const SIDECAR_ALPHA_CODECS = new Set(["vp9", "vp8"]);
 
 export function codecMayHaveAlpha(codec: string | undefined): boolean {
   return ALPHA_CAPABLE_CODECS.has((codec ?? "").toLowerCase());
@@ -2121,8 +2134,8 @@ export function resolveFrameFormat(
   metadata: VideoMetadata,
   requested?: VideoFrameFormat,
 ): CacheFrameFormat {
-  const sidecar = SIDECAR_ALPHA_CODECS.has((metadata.videoCodec ?? "").toLowerCase());
-  if (metadata.hasAlpha || (sidecar && metadata.alphaPlaneDecoded !== false)) return "png";
+  if (videoHasAlpha(metadata.videoCodec, metadata.hasAlpha, metadata.alphaPlaneDecoded))
+    return "png";
   if (requested === "png" || requested === "jpg") return requested;
   return "jpg";
 }
@@ -2538,23 +2551,6 @@ export async function extractAllVideoFrames(
   const sdrToHdrTransfers: Array<HdrTransfer | undefined> = resolvedVideos.map(() => undefined);
   breakdown.hdrProbeMs = Date.now() - phase2ProbeStart;
 
-  // Warning only: an opaque video used as a full-frame background is legitimate.
-  const alphaWarnedSrcs = new Set<string>();
-  if (resolvedVideos.length > 0) {
-    await Promise.all(
-      resolvedVideos.map(async ({ video, videoPath }, index) => {
-        if (signal?.aborted) return;
-        const metadata = videoMetadata[index];
-        if (!metadata?.hasAlpha || !codecMayHaveAlpha(metadata.videoCodec)) return;
-        if (alphaWarnedSrcs.has(video.src)) return;
-        alphaWarnedSrcs.add(video.src);
-        const decoder = decoderForCodec(metadata.videoCodec);
-        if ((await probeInputAlphaPlane(videoPath, decoder, signal)) !== true) return;
-        process.stderr.write(inputAlphaOpaqueWarning(video.src));
-      }),
-    );
-  }
-
   const hdrPreflightStart = Date.now();
   const hdrInfo = analyzeCompositionHdr(videoColorSpaces);
   // Track entries the HDR preflight validated as non-extractable so they can
@@ -2718,7 +2714,9 @@ export async function extractAllVideoFrames(
       : undefined;
     if (contentSha256 === null) return { work };
     const transformParts = [
-      work.sdrToHdrTransfer ? sdrToHdrTransformKey(work.sdrToHdrTransfer) : undefined,
+      work.sdrToHdrTransfer
+        ? sdrToHdrTransformKey(work.sdrToHdrTransfer, work.metadata)
+        : undefined,
       work.hdrToSdrTransformKey,
       work.finalFrameOnly ? "final-frame" : undefined,
       shownBoxKey(options.shownBoxes?.get(work.video.id) ?? options.shownBox),

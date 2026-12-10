@@ -404,7 +404,11 @@ describe("runAudioStage", () => {
     processCompositionAudioMock.mockRejectedValue(
       new Error("Audio FX failed for track bgm: browser launch failed"),
     );
-    const result = await runAudioStage(makeInput());
+    const debug = vi.fn();
+    const result = await runAudioStage(makeInput({ log: { debug } as never }));
+    expect(debug).toHaveBeenCalledWith("Audio mix failed", {
+      stack: expect.stringMatching(/^Error: Audio FX failed for track bgm.*\n\s+at /),
+    });
     expect(result.hasAudio).toBe(false);
     expect(result.audioError).toMatch(/Audio FX failed for track bgm/);
     // And it is classified. This used to come back undefined, so the warning
@@ -420,6 +424,41 @@ describe("runAudioStage", () => {
         detail: "Audio FX failed for track bgm: browser launch failed",
       },
     ]);
+  });
+
+  it("writes a failed track's stack to the debug log and keeps its warning as it was", async () => {
+    function probeThatThrows(): Error {
+      return new Error("ffprobe went wrong");
+    }
+    processCompositionAudioMock.mockResolvedValue({
+      success: false,
+      error: "1 audio track failed",
+      failures: [
+        {
+          stage: "probe",
+          reason: "probe_failed",
+          owner: "system",
+          retryable: true,
+          elementId: "a1",
+          detail: "Audio probe failed for element a1: ffprobe went wrong",
+          cause: probeThatThrows(),
+        },
+      ],
+    });
+    const warn = vi.fn();
+    const debug = vi.fn();
+    await runAudioStage(makeInput({ log: { info: vi.fn(), warn, debug } as never }));
+    expect(warn).toHaveBeenCalledWith("Audio track failed", {
+      elementId: "a1",
+      stage: "probe",
+      reason: "probe_failed",
+      owner: "system",
+      retryable: true,
+      detail: "Audio probe failed for element a1: ffprobe went wrong",
+    });
+    expect(debug).toHaveBeenCalledWith("Audio track failed", {
+      stack: expect.stringMatching(/Error: ffprobe went wrong\n\s+at probeThatThrows/),
+    });
   });
 
   it.each([

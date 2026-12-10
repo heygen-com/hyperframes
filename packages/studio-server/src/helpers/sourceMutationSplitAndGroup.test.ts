@@ -1,4 +1,3 @@
-// fallow-ignore-file code-duplication
 import { parseHTML } from "linkedom";
 import postcss from "postcss";
 import { describe, expect, it } from "vitest";
@@ -654,5 +653,46 @@ describe("splitElementInHtml — a cut the file's own timing does not allow", ()
     ],
   ])("leaves the file as it was for a cut %s", (_name, at, range) => {
     expect(splitElementInHtml(clip, { id: "a" }, at, "a-split", range)).toEqual(untouched);
+  });
+});
+
+describe("splitElementInHtml — the right half is whole", () => {
+  const page = (body: string) =>
+    `<html><body><div data-composition-id="root">${body}</div></body></html>`;
+
+  it("renames every id inside the right half", () => {
+    const { html } = splitElementInHtml(
+      page(`<div id="card" data-start="0" data-duration="4"><h1 id="title">Hi</h1></div>`),
+      { id: "card" },
+      2,
+      null,
+    );
+    expect(html.match(/id="title"/g)).toHaveLength(1);
+  });
+
+  it("keeps a copied rule inside its @media", () => {
+    const { html } = splitElementInHtml(
+      page(`<style>@media (min-width: 1px) { #a { opacity: 0.5; } }</style>
+<div id="a" data-start="0" data-duration="4">A</div>`),
+      { id: "a" },
+      2,
+      null,
+    );
+    const css = parseHTML(html).document.querySelector("style")!.textContent!;
+    const media = postcss.parse(css).first as postcss.AtRule;
+    expect(media.nodes.map((rule) => (rule as postcss.Rule).selector)).toEqual(["#a", "#a-split"]);
+  });
+
+  it("hands the right half the tweens on its children after the cut", () => {
+    const { html } = splitElementInHtml(
+      page(`<div id="t" data-start="0" data-duration="4"><span class="w">Hi</span></div>
+<script>var tl = gsap.timeline({ paused: true });
+tl.to("#t .w", { x: 100, duration: 0.5 }, 3);
+window.__timelines = { root: tl };</script>`),
+      { id: "t" },
+      2,
+      null,
+    );
+    expect(html).toContain('"#t-split .w"');
   });
 });

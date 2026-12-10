@@ -109,6 +109,8 @@ function targetHasNoStableIdentity(selector: string, identity?: string): boolean
   );
 }
 
+const targetKey = (win: GsapWindow): string => win.targetIdentity ?? win.targetSelector;
+
 // ── GSAP parsing utilities ─────────────────────────────────────────────────
 
 /** Strip a `__raw:` prefix the parser adds to unresolvable values. */
@@ -151,21 +153,37 @@ function synthesizeWindowRaw(
   return `${timelineVar}.${anim.method}("${anim.targetSelector}", { ${entries.join(", ")} }, ${pos})`;
 }
 
+const GSAP_CACHE_LIMIT = 256;
+const parsedGsapScriptCache = new Map<string, LintParsedGsap>();
 const gsapWindowsCache = new Map<string, GsapWindow[]>();
+
+function setBoundedCache<V>(cache: Map<string, V>, key: string, value: V): V {
+  if (cache.size >= GSAP_CACHE_LIMIT) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, value);
+  return value;
+}
+
+async function cachedParseGsapScript(scriptContent: string): Promise<LintParsedGsap> {
+  const cached = parsedGsapScriptCache.get(scriptContent);
+  if (cached) return cached;
+  const parseGsapScript = await loadParseGsapScript();
+  return setBoundedCache(parsedGsapScriptCache, scriptContent, parseGsapScript(scriptContent));
+}
 
 async function cachedExtractGsapWindows(scriptContent: string): Promise<GsapWindow[]> {
   const cached = gsapWindowsCache.get(scriptContent);
   if (cached) return cached;
   const windows = await extractGsapWindows(scriptContent);
-  gsapWindowsCache.set(scriptContent, windows);
-  return windows;
+  return setBoundedCache(gsapWindowsCache, scriptContent, windows);
 }
 
 // fallow-ignore-next-line complexity
 async function extractGsapWindows(script: string): Promise<GsapWindow[]> {
   if (!/gsap\.timeline/.test(script)) return [];
-  const parseGsapScript = await loadParseGsapScript();
-  const parsed = parseGsapScript(script);
+  const parsed = await cachedParseGsapScript(script);
   if (parsed.animations.length === 0) return [];
 
   const windows: GsapWindow[] = [];
@@ -661,7 +679,11 @@ const TRANSFORM_INVARIANT_READ =
 const CALLBACK_MEASUREMENT_PATTERN =
   /\.(?:getBoundingClientRect|getTotalLength|getBBox)\s*\(|\bgetComputedStyle\s*\(|\.(?:offsetWidth|offsetHeight|clientWidth|clientHeight)\b/;
 
+const tagsByTokenCache = new WeakMap<OpenTag[], Map<string, OpenTag[]>>();
+
 function indexTagsByToken(tags: OpenTag[]): Map<string, OpenTag[]> {
+  const cached = tagsByTokenCache.get(tags);
+  if (cached) return cached;
   const tagsByToken = new Map<string, OpenTag[]>();
   const addToken = (token: string, tag: OpenTag): void => {
     const list = tagsByToken.get(token);
@@ -669,11 +691,12 @@ function indexTagsByToken(tags: OpenTag[]): Map<string, OpenTag[]> {
     else tagsByToken.set(token, [tag]);
   };
   for (const tag of tags) {
-    const id = readAttr(tag.raw, "id");
+    const id = readTagAttr(tag, "id");
     if (id) addToken(`#${id}`, tag);
-    for (const cls of readAttr(tag.raw, "class")?.split(/\s+/).filter(Boolean) ?? [])
+    for (const cls of readTagAttr(tag, "class")?.split(/\s+/).filter(Boolean) ?? [])
       addToken(`.${cls}`, tag);
   }
+  tagsByTokenCache.set(tags, tagsByToken);
   return tagsByToken;
 }
 
@@ -1251,10 +1274,11 @@ export const gsapRules: LintRule<LintContext>[] = [
           win.immediateRender === "unread"
         )
           continue;
-        if (win.targetSelector === UNRESOLVED_TARGET) continue;
-        const windows = fromToWindowsBySelector.get(win.targetSelector) ?? [];
+        if (targetHasNoStableIdentity(win.targetSelector, win.targetIdentity)) continue;
+        const target = targetKey(win);
+        const windows = fromToWindowsBySelector.get(target) ?? [];
         windows.push(win);
-        fromToWindowsBySelector.set(win.targetSelector, windows);
+        fromToWindowsBySelector.set(target, windows);
       }
 
       const repeatedFromToGroups = [...fromToWindowsBySelector.values()].filter(
@@ -1272,7 +1296,7 @@ export const gsapRules: LintRule<LintContext>[] = [
             (candidate) =>
               candidate.method === "set" &&
               !candidate.global &&
-              candidate.targetSelector === selector &&
+              targetKey(candidate) === targetKey(firstFromTo) &&
               candidate.position <= firstFromToPosition,
           );
         if (hasTimelineBaseline) continue;
@@ -1597,12 +1621,23 @@ export const gsapRules: LintRule<LintContext>[] = [
     const canInheritPluginFromHost =
       options.isSubComposition || rawSource.trimStart().toLowerCase().startsWith("<template");
     if (canInheritPluginFromHost) return [];
+    if (
+      !scripts.some(
+        (script) =>
+          script.content.includes("motionPath") ||
+          script.content.includes("\\u") ||
+          script.content.includes("\\x"),
+      )
+    ) {
+      return [];
+    }
 
     const gsapScriptMotionPathFirstUseIndex = await loadGsapScriptMotionPathFirstUseIndex();
     const motionPathUseIndices = scripts.map((script) =>
       gsapScriptMotionPathFirstUseIndex(script.content),
     );
     const firstMotionPathScriptIndex = motionPathUseIndices.findIndex((index) => index !== null);
+    if (firstMotionPathScriptIndex < 0) return [];
     const firstMotionPathUseIndex = motionPathUseIndices[firstMotionPathScriptIndex] ?? null;
     const firstUseScript = scripts[firstMotionPathScriptIndex];
     const executionMode = (attrs: string): "blocking" | "defer" | "module" | "async" => {
@@ -2003,10 +2038,6 @@ export const gsapRules: LintRule<LintContext>[] = [
     // they are never html-in-canvas-exempt. (width/height are deliberately omitted: they
     // have legitimate animated uses — progress bars, reveals — and would over-report.)
     const REFLOW_PROPS = ["letterSpacing", "wordSpacing", "fontSize"];
-    // Resolve the parser once, above the loop (the other async rules in this file do the
-    // same); the dynamic-import cache makes per-iteration calls equivalent, but hoisting
-    // keeps the placement from reading as load-bearing.
-    const parseGsapScript = await loadParseGsapScript();
     for (const script of scripts) {
       if (!/gsap\.timeline/.test(script.content)) continue;
 
@@ -2020,7 +2051,7 @@ export const gsapRules: LintRule<LintContext>[] = [
       // those would let real stutter-prone tweens escape. The parser also gives real AST
       // keys, so a nested `{}` value (an onComplete body, modifiers) and a layout-prop
       // name appearing inside a string value can't be misread — both hazards of a raw scan.
-      const parsed = parseGsapScript(script.content);
+      const parsed = await cachedParseGsapScript(script.content);
       const calls: GsapTransformCall[] = [
         ...parsed.animations.map((anim) => ({
           method: anim.method,
@@ -2220,10 +2251,9 @@ export const gsapRules: LintRule<LintContext>[] = [
   // VALUE is hazardous.
   async ({ scripts }) => {
     const findings: HyperframeLintFinding[] = [];
-    const parseGsapScript = await loadParseGsapScript();
     for (const script of scripts) {
       if (!/gsap\.timeline/.test(script.content)) continue;
-      const parsed = parseGsapScript(script.content);
+      const parsed = await cachedParseGsapScript(script.content);
       for (const anim of parsed.animations) {
         const raw = synthesizeWindowRaw(parsed.timelineVar, anim);
         const entries = [

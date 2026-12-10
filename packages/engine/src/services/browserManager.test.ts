@@ -1,4 +1,3 @@
-// fallow-ignore-file code-duplication
 import { _resetChromeSandboxFallbackForTests } from "@hyperframes/core/chrome-sandbox";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { EventEmitter } from "node:events";
@@ -1322,7 +1321,7 @@ function resolveHeadlessShellAs(
   const savedEnv = { ...process.env };
   const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
   const arch = Object.getOwnPropertyDescriptor(process, "arch")!;
-  const pins = PINNED_SHELL_DIGESTS["158.0.8127.88"] as string[];
+  const pins = PINNED_SHELL_DIGESTS["158.0.8127.107"] as string[];
   const pinCount = pins.length;
   try {
     const { PUPPETEER_EXECUTABLE_PATH: _runnerBrowser, ...rest } = env;
@@ -1686,7 +1685,7 @@ describe("resolveHeadlessShellPath", () => {
           ".cache",
           ...cache,
           "chrome-headless-shell",
-          "linux-158.0.8127.88",
+          "linux-158.0.8127.107",
         );
         mkdirSync(join(folder, "chrome-headless-shell-linux64"), { recursive: true });
         writeFileSync(
@@ -1758,7 +1757,7 @@ describe("resolveHeadlessShellPath", () => {
         );
       mkdirSync(shell("153.0.7990.1"), { recursive: true });
       for (const [version, content] of [
-        ["158.0.8127.88", ""],
+        ["158.0.8127.107", ""],
         ["150.0.7871.124", "shell"],
       ]) {
         mkdirSync(join(shell(version), ".."), { recursive: true });
@@ -2297,6 +2296,39 @@ describe.runIf(process.platform === "linux")("BeginFrame launch on a slow first 
 
     await expect(pending).rejects.toThrow("render cancelled");
     expect(launch).toHaveBeenCalledTimes(1);
+  });
+
+  it("caches verified BeginFrame probes per browser/args fingerprint and skips re-probing parallel workers", async () => {
+    _resetBrowserPoolForTests();
+    let probePages = 0;
+    const makeBrowser = (version: string) => ({
+      ...base,
+      version: vi.fn().mockResolvedValue(version),
+      newPage: vi.fn().mockImplementation(async () => {
+        probePages++;
+        return healthyPage();
+      }),
+    });
+    const launch = vi
+      .fn()
+      .mockResolvedValueOnce(makeBrowser("HeadlessChrome/158.0.0.0"))
+      .mockResolvedValueOnce(makeBrowser("HeadlessChrome/158.0.0.0"))
+      .mockResolvedValueOnce(makeBrowser("HeadlessChrome/160.0.0.0"));
+    _setPuppeteerForTests({ launch } as unknown as PuppeteerNode);
+
+    const w0 = await acquireBrowser(BEGINFRAME_ARGS, BEGINFRAME_CONFIG);
+    expect(w0.captureMode).toBe("beginframe");
+    expect(probePages).toBe(1);
+
+    // Same browser version and launch args skips redundant BeginFrame probe page.
+    const w1 = await acquireBrowser(BEGINFRAME_ARGS, BEGINFRAME_CONFIG);
+    expect(w1.captureMode).toBe("beginframe");
+    expect(probePages).toBe(1);
+
+    // Different browser version re-probes instead of reusing the cached entry.
+    const w2 = await acquireBrowser(BEGINFRAME_ARGS, BEGINFRAME_CONFIG);
+    expect(w2.captureMode).toBe("beginframe");
+    expect(probePages).toBe(2);
   });
 });
 

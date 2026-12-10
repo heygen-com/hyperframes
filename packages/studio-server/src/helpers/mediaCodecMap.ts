@@ -2,7 +2,9 @@ import { scanHtmlOpeningTags, decodeAuthoredAttribute } from "@hyperframes/parse
 import { type BigIntStats, statSync } from "node:fs";
 import { sourceVersion } from "./proxyCacheKey.js";
 import { realpath } from "./safePath.js";
-import { sep } from "node:path";
+import { readsProjectMediaOff } from "./outsideFile.js";
+import { VIDEO_EXTS } from "./mediaExtensions.js";
+import { extname, sep } from "node:path";
 import { findFfBinary } from "@hyperframes/parsers/ff-binaries";
 import { ffmpegHasHdrFilters } from "./hdrFilters.js";
 import { rewriteAssetPath } from "@hyperframes/parsers/asset-paths";
@@ -17,7 +19,8 @@ import {
   type PreviewProxyBox,
   type PreviewSourceFacts,
 } from "@hyperframes/core";
-import { probeMediaMetadata, type FfprobeRunner } from "./mediaMetadata.js";
+import { alphaDecoderFor, videoHasAlpha } from "@hyperframes/parsers/media-alpha";
+import { probeDecodedAlphaPlane, probeMediaMetadata, type FfprobeRunner } from "./mediaMetadata.js";
 
 /**
  * One reusable answer to "what codec is this asset, and is it browser-hostile?",
@@ -170,15 +173,17 @@ export function recordProxyRequest(): void {
   proxyDemand.proxyRequests++;
 }
 
-export type ProxyVariant = "h264" | "vp8";
+/** `audio`: a video file's sound track alone, for a sound-only use such as an `<audio>` on it. */
+export type ProxyVariant = "h264" | "vp8" | "audio";
 export type ProxyVariantRequest = ProxyVariant | "auto";
 
 export const PROXY_VARIANT_CONFIG: Record<
   ProxyVariant,
-  { extension: ".mp4" | ".webm"; contentType: "video/mp4" | "video/webm" }
+  { extension: ".mp4" | ".webm" | ".m4a"; contentType: "video/mp4" | "video/webm" | "audio/mp4" }
 > = {
   h264: { extension: ".mp4", contentType: "video/mp4" },
   vp8: { extension: ".webm", contentType: "video/webm" },
+  audio: { extension: ".m4a", contentType: "audio/mp4" },
 };
 
 export const PROXY_STILL_EXTENSION = ".jpg";
@@ -199,11 +204,12 @@ export function resolveProxyVariantRequest(
   request: ProxyVariantRequest,
   facts: AssetCodecFacts,
 ): ProxyVariant | null {
+  if (request === "audio") return "audio";
   const expected = proxyVariantFor(facts);
   return request === "auto" || request === expected ? expected : null;
 }
 
-export type MediaProxyIneligibilityReason = "browser_safe_codec" | "unknown_codec";
+export type MediaProxyIneligibilityReason = "browser_safe_codec" | "unknown_codec" | "no_sound";
 
 export type MediaProxyEligibility =
   | { eligible: true }
@@ -216,8 +222,12 @@ export type MediaProxyEligibility =
 export function decideMediaProxyEligibility(
   facts: AssetCodecFacts | null,
   lightBox?: PreviewProxyBox,
+  request?: ProxyVariantRequest,
 ): MediaProxyEligibility {
   if (!facts) return { eligible: false, reason: "unknown_codec" };
+  if (request === "audio") {
+    return facts.source?.hasAudio ? { eligible: true } : { eligible: false, reason: "no_sound" };
+  }
   if (facts.browserHostile) return { eligible: true };
   if (lightBox && facts.source && isHeavyForPreview(facts.source, lightBox)) {
     return { eligible: true };
@@ -244,21 +254,45 @@ function codecFactsFor(
   };
 }
 
-/** `undefined` when ffprobe itself failed: no answer about the file, so nothing to cache. */
+/** A file ffprobe ran on and could not read: asked again only after UNREADABLE_RETRY_MS. */
+const UNREADABLE = Symbol("unreadable");
+const UNREADABLE_RETRY_MS = 60_000;
+
+/** `undefined` when ffprobe itself is missing: no answer about the file, so nothing to cache. */
 async function probeCodecFacts(
   filePath: string,
   runner?: FfprobeRunner,
-): Promise<AssetCodecFacts | null | undefined> {
+): Promise<AssetCodecFacts | null | typeof UNREADABLE | undefined> {
   const metadata = runner
     ? await probeMediaMetadata(filePath, runner)
     : await probeMediaMetadata(filePath);
-  if (metadata.probeError) return undefined;
+  if (metadata.probeError === "ffprobe unavailable") return undefined;
+  if (metadata.probeError) return UNREADABLE;
   if (metadata.kind !== "video") return null;
   const codecName = metadata.color.codecName;
   if (!codecName) return null;
-  const hasAlpha = metadata.hasAlpha === true;
+  const decoder = alphaDecoderFor(codecName);
+  const decodedPlane = decoder
+    ? await probeDecodedAlphaPlane(filePath, decoder, runner)
+    : undefined;
+  const hasAlpha = videoHasAlpha(codecName, metadata.hasAlpha === true, decodedPlane);
   const toneMaps = !hasAlpha && (await toneMapsHdr(metadata.color.hdrTransfer));
-  return codecFactsFor(codecName, hasAlpha, metadata.source, toneMaps, metadata.color.pixelFormat);
+  const source = metadata.source && withSoundAndSize(metadata.source, metadata.hasAudio, filePath);
+  return codecFactsFor(codecName, hasAlpha, source, toneMaps, metadata.color.pixelFormat);
+}
+
+/** The facts with whether the file has sound and its size on disk: what the preview's trouble counts read. */
+function withSoundAndSize(
+  source: PreviewSourceFacts,
+  hasAudio: boolean | undefined,
+  filePath: string,
+): PreviewSourceFacts {
+  const bytes = statSync(filePath, { throwIfNoEntry: false })?.size;
+  return {
+    ...source,
+    ...(hasAudio !== undefined && { hasAudio }),
+    ...(bytes !== undefined && { bytes }),
+  };
 }
 
 let warnedNoHdrFilters = false;
@@ -282,6 +316,7 @@ interface CachedAssetProbe {
   target: string;
   version: string;
   facts: AssetCodecFacts | null;
+  retryAt?: number;
 }
 
 /** Per (path, file version) probe cache. Construct one per project/server lifetime
@@ -331,14 +366,21 @@ export async function probeAssetCodec(
   const now = fileState(filePath);
   if (!now || (checked && now.version !== sourceVersion(checked))) return null;
   const cached = cache.get(filePath);
-  if (cached && cached.target === now.target && cached.version === now.version) {
+  if (
+    cached &&
+    cached.target === now.target &&
+    cached.version === now.version &&
+    (cached.retryAt ?? Infinity) > Date.now()
+  ) {
     rememberProbeResult(cache, filePath, cached);
     return cached.facts;
   }
-  const facts = await probeCodecFacts(filePath, runner);
-  if (facts === undefined) return null;
+  const probed = await probeCodecFacts(filePath, runner);
+  if (probed === undefined) return null;
+  const facts = probed === UNREADABLE ? null : probed;
   if (fileState(filePath)?.version !== now.version) return checked ? null : facts;
-  rememberProbeResult(cache, filePath, { ...now, facts });
+  const retryAt = probed === UNREADABLE ? Date.now() + UNREADABLE_RETRY_MS : undefined;
+  rememberProbeResult(cache, filePath, { ...now, facts, ...(retryAt && { retryAt }) });
   return facts;
 }
 
@@ -372,20 +414,22 @@ function resolveExistingLocalAsset(
   };
 }
 
+type LocalVideo = { pathname: string; shown: boolean };
+
 /**
- * Collects local `<video src>` references, resolved to their absolute path
- * and deduped by that path, keyed by the pinned root-relative URL pathname.
+ * Collects local `<video src>` references, and video files an `<audio>` plays (`shown: false`), resolved to their
+ * absolute path and deduped by that path, keyed by the pinned root-relative URL pathname.
  */
 // fallow-ignore-next-line complexity
 function collectLocalVideoAssets(
   projectDir: string,
   htmlSources: HtmlSourceLike[],
-): Map<string, string> {
-  const candidates = new Map<string, string>();
+): Map<string, LocalVideo> {
+  const candidates = new Map<string, LocalVideo>();
 
   for (const { html, compSrcPath } of htmlSources) {
     for (const tag of scanHtmlOpeningTags(html)) {
-      if (tag.name !== "video" || !tag.closed) continue;
+      if ((tag.name !== "video" && tag.name !== "audio") || !tag.closed) continue;
       const attribute = tag.attributes.find((attr) => attr.name === "src");
       if (attribute?.kind !== "value") continue;
       const rawSrc = decodeAuthoredAttribute(attribute.value);
@@ -394,9 +438,15 @@ function collectLocalVideoAssets(
       const src = cleanAssetUrl(rawSrc);
       if (!src || isRemoteOrInlineUrl(src)) continue;
       const rootRelativeSrc = compSrcPath ? rewriteAssetPath(compSrcPath, src) : src;
+      const shown = tag.name === "video";
+      if (!shown && !VIDEO_EXTS.has(extname(src).toLowerCase())) continue;
       const resolved = resolveExistingLocalAsset(projectDir, rootRelativeSrc);
       if (!resolved) continue;
-      candidates.set(resolved.resolvedPath, resolved.rootRelativePathname);
+      const seen = candidates.get(resolved.resolvedPath)?.shown ?? false;
+      candidates.set(resolved.resolvedPath, {
+        pathname: resolved.rootRelativePathname,
+        shown: shown || seen,
+      });
     }
   }
 
@@ -412,16 +462,22 @@ export interface ScanProjectMediaCodecMapOptions {
    * defaults to a shared module-level cache when omitted. */
   cache?: MediaCodecProbeCache;
   runner?: FfprobeRunner;
+  outsideAssetsAllowed?: () => boolean | Promise<boolean>;
 }
 
 async function probeProjectAssets(
   projectDir: string,
   htmlSources: HtmlSourceLike[],
   options: ScanProjectMediaCodecMapOptions,
-): Promise<Array<[string, AssetCodecFacts | null]>> {
+): Promise<Array<[LocalVideo, AssetCodecFacts | null]>> {
   const candidates = collectLocalVideoAssets(projectDir, htmlSources);
+  const paths = [...candidates.keys()];
+  const readable = await Promise.all(
+    paths.map((path) => readsProjectMediaOff(projectDir, path, options.outsideAssetsAllowed)),
+  );
+  for (const [at, path] of paths.entries()) if (!readable[at]) candidates.delete(path);
   const cache = options.cache ?? defaultProbeCache;
-  const entries = [...candidates.entries()]; // [resolvedPath, rootRelativePathname]
+  const entries = [...candidates.entries()];
   const facts = new Array<AssetCodecFacts | null>(entries.length).fill(null);
   let nextIndex = 0;
   const workerCount = Math.min(PROBE_CONCURRENCY, entries.length);
@@ -435,7 +491,7 @@ async function probeProjectAssets(
       }
     }),
   );
-  return entries.map(([, pathname], index) => [pathname, facts[index] ?? null]);
+  return entries.map(([, video], index) => [video, facts[index] ?? null]);
 }
 
 /** What a scan of a project's local videos finds: the hostile ones for the proxy map, and every readable one's size. */
@@ -452,8 +508,12 @@ export async function scanProjectMedia(
   options: ScanProjectMediaCodecMapOptions = {},
 ): Promise<ProjectMediaScan> {
   const scan: ProjectMediaScan = { codecMap: {}, sourceFacts: {} };
-  for (const [pathname, facts] of await probeProjectAssets(projectDir, htmlSources, options)) {
-    if (facts?.browserHostile) scan.codecMap[pathname] = facts;
+  for (const [{ pathname, shown }, facts] of await probeProjectAssets(
+    projectDir,
+    htmlSources,
+    options,
+  )) {
+    if (shown && facts?.browserHostile) scan.codecMap[pathname] = facts;
     if (facts?.source)
       scan.sourceFacts[pathname] = {
         ...facts.source,

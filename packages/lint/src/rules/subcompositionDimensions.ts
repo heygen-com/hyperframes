@@ -11,6 +11,7 @@ import {
 } from "acorn";
 import { simple } from "acorn-walk";
 import type { HyperframeLintFinding, LintContext } from "../context";
+import { elementSelectors, isKeyframesRule } from "../cssRules";
 import { readAttr, readDecodedAttr, truncateSnippet } from "../utils";
 
 function positiveDimension(raw: string | null): number | null {
@@ -66,16 +67,6 @@ function changesMountLayout(property: string, rawValue: string, width: number, h
   return rule ? rule(value, width, height) : OTHER_LAYOUT.test(name);
 }
 
-/** A nested rule's selectors as written out in full: `&` is its parent, and no `&` means a descendant. */
-function resolvedSelectors(rule: postcss.Rule): string[] {
-  if (rule.parent?.type !== "rule") return rule.selectors;
-  return resolvedSelectors(rule.parent as postcss.Rule).flatMap((parent) =>
-    rule.selectors.map((own) =>
-      own.includes("&") ? own.replaceAll("&", parent) : `${parent} ${own}`,
-    ),
-  );
-}
-
 function hasLayoutOverride(
   element: Element,
   width: number,
@@ -90,9 +81,7 @@ function hasLayoutOverride(
     parseCss(`mount { ${element.getAttribute("style") ?? ""} }`).walkDecls(inspect);
     for (const style of styles) {
       style.walkRules((rule) => {
-        if (rule.parent?.type === "atrule" && /(?:^|-)keyframes$/i.test(rule.parent.name)) {
-          return;
-        }
+        if (isKeyframesRule(rule)) return;
         let overridesLayout = false;
         rule.walkDecls((declaration) => {
           if (changesMountLayout(declaration.prop, declaration.value, width, height)) {
@@ -100,9 +89,7 @@ function hasLayoutOverride(
           }
         });
         if (!overridesLayout) return;
-        const selectors = resolvedSelectors(rule).filter(
-          (selector) => !/::|:(?:before|after|first-letter|first-line)\b/i.test(selector),
-        );
+        const selectors = elementSelectors(rule);
         if (selectors.some((selector) => element.matches(selector))) changed = true;
       });
     }

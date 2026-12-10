@@ -41,7 +41,7 @@ export async function assembleV2(
   outputPath: string,
   options?: Parameters<typeof assemble>[4],
 ): Promise<AssembleResult> {
-  assertAssembleMayStart(options);
+  assertAssembleMayStart(options, chunkPaths.length);
   const workRoot = mkdtempSync(join(tmpdir(), "hf-plan-v2-assembler-"));
   const materializedPlanDir = join(workRoot, "plan");
   try {

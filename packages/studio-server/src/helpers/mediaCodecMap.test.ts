@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { execFileSync } from "node:child_process";
+import { findFfBinary } from "@hyperframes/parsers/ff-binaries";
 import {
   mkdirSync,
   mkdtempSync,
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -30,40 +33,60 @@ import {
 // test independent of whether the host actually has ffprobe installed).
 const FAKE_FFPROBE_PATH = process.execPath;
 
-function makeRunner(
-  codecByPath: Record<
-    string,
-    | string
-    | {
-        codecName: string;
-        pixFmt?: string;
-        tags?: Record<string, string>;
-        size?: [number, number];
-        bitRate?: string;
-        colorTransfer?: string;
-      }
-  >,
-): FfprobeRunner {
+type FakeStream = {
+  codecName: string;
+  pixFmt?: string;
+  /** pix_fmt of the first frame the alpha-aware decoder gives: the stream's own, else yuv420p, by default. */
+  decodedPixFmt?: string;
+  tags?: Record<string, string>;
+  size?: [number, number];
+  bitRate?: string;
+  colorTransfer?: string;
+  /** The file also has an audio track. */
+  audio?: boolean;
+};
+
+const AUDIO_STREAM = { codec_type: "audio", codec_name: "aac", channels: 2 };
+const streamsOf = (entry: FakeStream | undefined) =>
+  entry ? [ffprobeStreamOf(entry), ...(entry.audio ? [AUDIO_STREAM] : [])] : [];
+
+function ffprobeStreamOf(stream: FakeStream) {
+  return {
+    codec_type: "video",
+    codec_name: stream.codecName,
+    pix_fmt: stream.pixFmt,
+    tags: stream.tags,
+    width: stream.size?.[0],
+    height: stream.size?.[1],
+    bit_rate: stream.bitRate,
+    color_transfer: stream.colorTransfer,
+    color_primaries: stream.colorTransfer ? "bt2020" : undefined,
+  };
+}
+
+const answer = (streams: object[]) => ({
+  status: 0,
+  stdout: JSON.stringify({ streams }),
+  stderr: "",
+});
+
+function makeRunner(codecByPath: Record<string, string | FakeStream>): FfprobeRunner {
+  const entryOf = (path: string): FakeStream | undefined => {
+    const entry = codecByPath[path];
+    return typeof entry === "string" ? { codecName: entry } : entry;
+  };
+  const decodedFrames = new Map<string, FakeStream | undefined>();
   return (_command, args) => {
     const filePath = args[args.length - 1] ?? "";
-    const entry = codecByPath[filePath];
-    const normalized = typeof entry === "string" ? { codecName: entry } : entry;
-    const streams = normalized
-      ? [
-          {
-            codec_type: "video",
-            codec_name: normalized.codecName,
-            pix_fmt: normalized.pixFmt,
-            tags: normalized.tags,
-            width: normalized.size?.[0],
-            height: normalized.size?.[1],
-            bit_rate: normalized.bitRate,
-            color_transfer: normalized.colorTransfer,
-            color_primaries: normalized.colorTransfer ? "bt2020" : undefined,
-          },
-        ]
-      : [];
-    return { status: 0, stdout: JSON.stringify({ streams }), stderr: "" };
+    if (args.includes("nut")) {
+      decodedFrames.set(filePath, entryOf(args[args.indexOf("-i") + 1] ?? ""));
+      return answer([]);
+    }
+    if (decodedFrames.has(filePath)) {
+      const source = decodedFrames.get(filePath);
+      return answer([{ pix_fmt: source && (source.decodedPixFmt ?? source.pixFmt ?? "yuv420p") }]);
+    }
+    return answer(streamsOf(entryOf(filePath)));
   };
 }
 
@@ -110,6 +133,26 @@ afterEach(() => {
 });
 
 describe("probeAssetCodec", () => {
+  // fails without the fix: a preview-copy lookup ran ffprobe again on an unreadable clip for every size it tried.
+  it("asks ffprobe once about a file it cannot read, and again a minute later", async () => {
+    const project = tmpProject();
+    const videoPath = join(project, "clip.mp4");
+    writeFileSync(videoPath, "not a video");
+    const cache = createMediaCodecProbeCache();
+    const { runner, calls } = countingRunner(() => ({ status: 1, stdout: "", stderr: "" }));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      await expect(probeAssetCodec(videoPath, runner, cache)).resolves.toBeNull();
+      await expect(probeAssetCodec(videoPath, runner, cache)).resolves.toBeNull();
+      expect(calls()).toBe(1);
+      vi.advanceTimersByTime(60_000);
+      await expect(probeAssetCodec(videoPath, runner, cache)).resolves.toBeNull();
+      expect(calls()).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("reports an HEVC asset as browser-hostile with the pinned representative mime", async () => {
     const project = tmpProject();
     const videoPath = join(project, "clip.mp4");
@@ -237,11 +280,16 @@ describe("probeAssetCodec", () => {
     const videoPath = join(project, "cutout.webm");
     writeFileSync(videoPath, "fake video bytes");
 
-    // What ffprobe prints for a libvpx-vp9 yuva420p encode.
+    // What ffprobe prints for a libvpx-vp9 yuva420p encode, and what libvpx-vp9 decodes its first frame to.
     const facts = await probeAssetCodec(
       videoPath,
       makeRunner({
-        [videoPath]: { codecName: "vp9", pixFmt: "yuv420p", tags: { ALPHA_MODE: "1" } },
+        [videoPath]: {
+          codecName: "vp9",
+          pixFmt: "yuv420p",
+          tags: { ALPHA_MODE: "1" },
+          decodedPixFmt: "yuva420p",
+        },
       }),
     );
 
@@ -269,6 +317,83 @@ describe("probeAssetCodec", () => {
     const facts = await probeAssetCodec(videoPath, makeRunner({ [videoPath]: "hevc" }), cache);
 
     expect(facts?.codecName).toBe("hevc");
+  });
+});
+
+// fails without the fix: Studio took alpha from the VP8/VP9 tag alone, so every Chrome recording (tagged
+// alpha_mode=1, opaque) got the slow VP8 proxy, and a transparent VP9 without the tag got an H.264 one.
+describe("a VP8/VP9 clip's alpha comes from its decoded first frame, not its tag", () => {
+  const probe = async (stream: { tags?: Record<string, string>; decodedPixFmt?: string }) => {
+    const videoPath = join(tmpProject(), "recording.webm");
+    writeFileSync(videoPath, "fake video bytes");
+    const facts = await probeAssetCodec(
+      videoPath,
+      makeRunner({ [videoPath]: { codecName: "vp9", pixFmt: "yuv420p", ...stream } }),
+    );
+    return proxyVariantFor(facts!);
+  };
+
+  it("gives an opaque Chrome recording, tagged alpha, the H.264 proxy", async () => {
+    expect(await probe({ tags: { alpha_mode: "1" }, decodedPixFmt: "yuv420p" })).toBe("h264");
+  });
+
+  it("gives a transparent VP9 without the tag the VP8 proxy, which keeps its alpha", async () => {
+    expect(await probe({ decodedPixFmt: "yuva420p" })).toBe("vp8");
+  });
+
+  it("counts a first frame that could not be decoded as alpha", async () => {
+    const videoPath = join(tmpProject(), "unreadable.webm");
+    writeFileSync(videoPath, "fake video bytes");
+    const answers = makeRunner({ [videoPath]: "vp9" });
+    const decodeFails: FfprobeRunner = (command, args, options) =>
+      args.includes("nut")
+        ? { status: 1, stdout: "", stderr: "" }
+        : answers(command, args, options);
+    expect((await probeAssetCodec(videoPath, decodeFails))?.hasAlpha).toBe(true);
+  });
+
+  it.skipIf(!findFfBinary("ffmpeg") || !findFfBinary("ffprobe"))("reads real files", async () => {
+    delete process.env.HYPERFRAMES_FFPROBE_PATH;
+    const dir = tmpProject();
+    const encode = (name: string, args: string[], color: string) => {
+      const out = join(dir, name);
+      const source = `color=c=${color}:s=64x64:d=1,format=rgba`;
+      execFileSync(findFfBinary("ffmpeg")!, [
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        source,
+        ...args,
+        out,
+      ]);
+      return out;
+    };
+    const vp9 = ["-c:v", "libvpx-vp9"];
+    const chromeRecording = encode(
+      "chrome.webm",
+      [...vp9, "-pix_fmt", "yuv420p", "-metadata:s:v:0", "alpha_mode=1"],
+      "red",
+    );
+    const transparent = encode("glass.webm", [...vp9, "-pix_fmt", "yuva420p"], "red@0.5");
+    const untagged = join(dir, "untagged.webm");
+    execFileSync(findFfBinary("ffmpeg")!, [
+      ...[
+        "-v",
+        "error",
+        "-i",
+        transparent,
+        "-c",
+        "copy",
+        "-metadata:s:v:0",
+        "alpha_mode=",
+        untagged,
+      ],
+    ]);
+    expect((await probeAssetCodec(chromeRecording))?.hasAlpha).toBe(false);
+    expect((await probeAssetCodec(transparent))?.hasAlpha).toBe(true);
+    expect((await probeAssetCodec(untagged))?.hasAlpha).toBe(true);
   });
 });
 
@@ -456,7 +581,14 @@ describe("a lighter copy of a file Chrome can play", () => {
       }),
     );
 
-    expect(facts?.source).toEqual({ width: 3840, height: 2160, bitDepth: 10, bitrate: 60_000_000 });
+    expect(facts?.source).toEqual({
+      width: 3840,
+      height: 2160,
+      bitDepth: 10,
+      bitrate: 60_000_000,
+      hasAudio: false,
+      bytes: "fake video bytes".length,
+    });
   });
 
   it("scans the sizes of the playable videos too, while the codec map keeps only the hostile ones", async () => {
@@ -477,6 +609,55 @@ describe("a lighter copy of a file Chrome can play", () => {
     expect(scan.sourceFacts["/broll.mov"]?.codec).toBe("hevc");
   });
 
+  // fails without the fix: the preview could not tell a held video with sound from one without, so its silence count
+  // read every held clip as muted, and it had no file size to bucket a failed lighter copy by.
+  it("says which videos have sound and how big each file is", async () => {
+    const project = tmpProject();
+    writeFileSync(join(project, "talk.mp4"), "a".repeat(2048));
+    writeFileSync(join(project, "broll.mp4"), "b".repeat(512));
+
+    const scan = await scanProjectMedia(project, [{ html: videoHtml("talk.mp4", "broll.mp4") }], {
+      runner: makeRunner({
+        [join(project, "talk.mp4")]: { codecName: "h264", size: [1920, 1080], audio: true },
+        [join(project, "broll.mp4")]: { codecName: "h264", size: [1920, 1080] },
+      }),
+    });
+
+    expect(
+      ["/talk.mp4", "/broll.mp4"].map((path) => [
+        scan.sourceFacts[path]?.hasAudio,
+        scan.sourceFacts[path]?.bytes,
+      ]),
+    ).toEqual([
+      [true, 2048],
+      [false, 512],
+    ]);
+  });
+
+  // fails without the fix: a video file used only by an <audio> was never scanned, so the page could not tell that
+  // the <audio> streamed a picture it never shows.
+  it("says which files an <audio> plays are videos with sound, and lists none of them as copies to make", async () => {
+    const project = tmpProject();
+    writeFileSync(join(project, "talk.mov"), "fake video bytes");
+    writeFileSync(join(project, "music.mp3"), "fake audio bytes");
+    const probed: string[] = [];
+    const runner = makeRunner({
+      [join(project, "talk.mov")]: { codecName: "hevc", size: [1080, 1920], audio: true },
+    });
+
+    const scan = await scanProjectMedia(
+      project,
+      [{ html: '<audio src="talk.mov"></audio><audio src="music.mp3"></audio>' }],
+      { runner: (...args) => (probed.push(String(args.at(-1))), runner(...args)) },
+    );
+
+    expect([scan.sourceFacts["/talk.mov"]?.hasAudio, scan.codecMap["/talk.mov"]]).toEqual([
+      true,
+      undefined,
+    ]);
+    expect(probed.some((path) => path.endsWith("music.mp3"))).toBe(false);
+  });
+
   // fails without the fix: a page knew a file was see-through only from the codec map, which lists the files a browser
   // cannot play, so a playable alpha WebM looked opaque and a capture swapped it for an opaque JPEG.
   it("says which playable videos carry alpha", async () => {
@@ -491,6 +672,7 @@ describe("a lighter copy of a file Chrome can play", () => {
           codecName: "vp9",
           size: [3840, 2160],
           tags: { ALPHA_MODE: "1" },
+          decodedPixFmt: "yuva420p",
         },
       }),
     });
@@ -746,5 +928,50 @@ describe("HDR video previews through the SDR tone-mapped copy", () => {
     expect(facts?.browserHostile).toBe(false);
     expect(warn).toHaveBeenCalledOnce();
     expect(warn.mock.calls[0]![0]).toContain("libzimg");
+  });
+
+  // fails without the fix: a private video named in a composition was probed, and its facts were written into the page.
+  it("probes no private video a composition names, directly or through a link", async () => {
+    const project = tmpProject();
+    mkdirSync(join(project, ".git"));
+    writeFileSync(join(project, ".git", "secret.mp4"), "private video");
+    symlinkSync(join(project, ".git", "secret.mp4"), join(project, "alias.mp4"));
+    writeFileSync(join(project, "cam.mp4"), "fake video bytes");
+    const hevc = { codecName: "hevc", size: [3840, 2160] as [number, number] };
+    const scan = await scanProjectMedia(
+      project,
+      [{ html: videoHtml(".git/secret.mp4", "alias.mp4", "cam.mp4") }],
+      {
+        runner: makeRunner({
+          [join(project, ".git", "secret.mp4")]: hevc,
+          [join(project, "alias.mp4")]: hevc,
+          [join(project, "cam.mp4")]: hevc,
+        }),
+      },
+    );
+    expect(Object.keys(scan.sourceFacts)).toEqual(["/cam.mp4"]);
+    expect(Object.keys(scan.codecMap)).toEqual(["/cam.mp4"]);
+  });
+
+  // fails without the fix: the scan probed a linked outside video the host refuses, which the preview would not serve.
+  it("probes a linked outside video only where the host allows outside files", async () => {
+    const project = tmpProject();
+    const outside = tmpProject();
+    writeFileSync(join(outside, "clip.mp4"), "outside video");
+    symlinkSync(join(outside, "clip.mp4"), join(project, "clip.mp4"));
+    const runner = makeRunner({
+      [join(project, "clip.mp4")]: { codecName: "h264", size: [1920, 1080] },
+    });
+    const html = [{ html: videoHtml("clip.mp4") }];
+    const refused = await scanProjectMedia(project, html, {
+      runner,
+      outsideAssetsAllowed: () => false,
+    });
+    expect(refused.sourceFacts).toEqual({});
+    const allowed = await scanProjectMedia(project, html, {
+      runner,
+      outsideAssetsAllowed: () => true,
+    });
+    expect(Object.keys(allowed.sourceFacts)).toEqual(["/clip.mp4"]);
   });
 });

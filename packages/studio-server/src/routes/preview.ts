@@ -13,8 +13,6 @@ import {
   INLINED_FILE_ATTR,
   RUNTIME_BOOTSTRAP_ATTR,
   insertBeforeCloseTag,
-  insertRuntimeTag,
-  stripEmbeddedRuntimeScripts,
   type BundleOptions,
 } from "@hyperframes/core/compiler";
 import {
@@ -51,6 +49,8 @@ import {
   findStartTags,
   headContentStart,
   injectTagsAtHeadStart,
+  withDocumentSecret,
+  withPreviewRuntime,
 } from "@hyperframes/core/compiler/html-document";
 import { hasAuthoredCode } from "../helpers/authoredCode.js";
 import { THUMBNAIL_NO_AUTHORED_CODE_META } from "../helpers/screenshotClip.js";
@@ -131,13 +131,12 @@ import {
   type PreviewApiAdapter,
 } from "../helpers/mediaProxyPreview.js";
 import { requestSubPath } from "../helpers/requestSubPath.js";
-import { previewRefusalPage, previewRuntimeTag } from "../helpers/previewErrorPage.js";
+import { previewRefusalPage } from "../helpers/previewErrorPage.js";
 import {
   createPreviewDocumentTickets,
   frameDocumentLoad,
   loadAskedByStudio,
   PREVIEW_DOCUMENT_PARAM,
-  withDocumentSecret,
 } from "../helpers/previewDocumentTickets.js";
 import { isCompositionTooLargeError } from "@hyperframes/core/compiler/composition-size-limit";
 import { lazyPreviewImages } from "../helpers/lazyPreviewImages.js";
@@ -200,11 +199,6 @@ function parseStudioMotionManifestContent(content: string): {
   } catch {
     return { hasMotion: false, hasCustomEase: false };
   }
-}
-
-/** Preview hooks must install before authored head scripts register media consumers. */
-export function withPreviewRuntime(html: string, runtimeUrl: string): string {
-  return insertRuntimeTag(stripEmbeddedRuntimeScripts(html), previewRuntimeTag(runtimeUrl), true);
 }
 
 function injectScriptTagIntoHead(html: string, scriptTag: string): string {
@@ -761,7 +755,13 @@ export function registerPreviewRoutes(
       }
       // <base> and root paths under it, before the runtime adds the server's own root path
       const based = await runOffThread(
-        { kind: "base", html: bundled, projectId: project.id, runtimeUrl: adapter.runtimeUrl },
+        {
+          kind: "base",
+          html: bundled,
+          projectId: project.id,
+          projectDir: project.dir,
+          runtimeUrl: adapter.runtimeUrl,
+        },
         rootDeadline,
         mainCompositionPath,
       );
@@ -1045,7 +1045,7 @@ export function registerPreviewRoutes(
     const lightRequested = c.req.query(PREVIEW_PROXY_LIGHT_PARAM) !== undefined;
     if (
       proxyBox === null ||
-      (proxyBox && proxyParam === undefined) ||
+      (proxyBox && (proxyParam === undefined || proxyParam === "audio")) ||
       (lightRequested && !proxyBox)
     ) {
       return c.text("not found", 404);
@@ -1060,7 +1060,11 @@ export function registerPreviewRoutes(
         return c.text("not found", 404);
       }
       const facts = await probeAssetCodec(file, undefined, mediaCodecProbeCache);
-      const eligibility = decideMediaProxyEligibility(facts, lightRequested ? proxyBox : undefined);
+      const eligibility = decideMediaProxyEligibility(
+        facts,
+        lightRequested ? proxyBox : undefined,
+        proxyParam,
+      );
       if (!eligibility.eligible) {
         return c.text(`media proxy unavailable: ${eligibility.reason}`, 422);
       }
@@ -1075,7 +1079,13 @@ export function registerPreviewRoutes(
     const stillParam = c.req.query(PREVIEW_PROXY_STILL_PARAM);
     if (stillParam !== undefined) {
       const at = Number(stillParam);
-      if (stillParam === "" || !Number.isFinite(at) || at < 0 || !proxyVariant) {
+      if (
+        stillParam === "" ||
+        !Number.isFinite(at) ||
+        at < 0 ||
+        !proxyVariant ||
+        proxyVariant === "audio"
+      ) {
         return c.text("not found", 404);
       }
       try {

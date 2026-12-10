@@ -475,6 +475,14 @@ the `/hyperframes` skill uses it when a real product has to appear on screen. Dy
 partial results, so read `dropped`, the warnings, and the contact sheets before
 you build.
 
+Lottie animations are saved under `assets/lottie/` as plain keyframe data:
+expressions and the addresses of outside image, audio, data and font files are
+left out, and embedded images stay. Segment files (an animation split across
+several files) are not captured, and a data file is saved empty. An animation
+that relied on those can look different from the site's. Play captured
+animations with the light build of lottie-web, or, when one uses layer effects,
+with the full build and `rendererSettings: { runExpressions: false }`.
+
 Each warning, and the reason on a `Capture failed:` line, is printed on one
 line: a line break inside the text is shown as `\x0a` instead of starting a new
 terminal line. `--json` output is unchanged and carries the full text. The
@@ -864,7 +872,7 @@ bundled sounds are missing; HeyGen problems are listed with a fix but do not fai
 
 `media-use` sends usage events — the media type, which source won, and
 whether it reused a file, never your intent text or paths — and honors the same
-opt-outs as [`telemetry`](#telemetry). They are anonymous until you sign in to
+opt-outs as [`telemetry`](#telemetry). They are pseudonymous (a random id) until you sign in to
 HeyGen; after that they are linked to your account, as described under
 [`telemetry`](#telemetry).
 
@@ -1274,6 +1282,21 @@ setting `preview` uses:
 ```bash
 HYPERFRAMES_PREVIEW_ALLOWED_HOSTS=demo.tunnels.example hyperframes present
 ```
+
+On a host that is not loopback, a request that carries no fetch metadata gets a
+project file that is not a page only when its `Referer` names this server. A
+browser sends no fetch metadata over plain HTTP to a LAN address, so there the
+file is served to this server's own pages, and its address opened directly or
+fetched by another tool gets a 403. A file load that sends no `Referer`, for
+example from a page or an element under a `no-referrer` policy, gets a 403 on
+such an address as well; it works on `localhost`. `preview` applies the same rule to a
+project's plain preview paths.
+
+A page of another site that loads a project file through `<object>` or `<embed>`
+gets it only when the file is a page, which is served sandboxed. Any other file
+gets a 403 there, on `localhost` too, as it does for a script, style, image or
+media load. `preview` refuses the same loads on a project's plain preview
+paths.
 
 Any path they have no page for, and any address carrying a `code` or `state`
 parameter, gets a plain-text `Not found` that cannot be framed or scripted, so a
@@ -1708,6 +1731,19 @@ nothing reports `motion_selector_missing` rather than quietly passing.
 
 Capture specific frames as PNGs, without waiting for a full render.
 
+Pass a project folder or a single HTML file. A file is captured in the project
+it belongs to: the nearest folder above it that holds `index.html` or
+`hyperframes.json`, never past a `.git` folder, or else the file's own folder.
+A static page with no `data-composition-id` root, such as a board, gives one
+frame at 0 s unless you pass `--at`. A composition without a duration still fails.
+
+With a single `.html` file, `snapshot` serves only the files that file's markup,
+stylesheets and sub-compositions name in its own folder, and only the types a
+composition loads. A scene that its project's `index.html` mounts is served from
+the project instead. Files the page builds names for in script are not served,
+and the command prints a line naming any file it left out. Pass the project
+folder to keep everything.
+
 Each sub-composition may reuse a local video ID such as `clip`. Snapshots keep each
 scene's footage separate without requiring you to rename those IDs across files.
 
@@ -1717,6 +1753,7 @@ npx hyperframes snapshot my-project --frames 10
 npx hyperframes snapshot my-project --zoom '#headline'
 npx hyperframes snapshot my-project --at 1.5,4.3 --against ref.mp4
 npx hyperframes snapshot my-project --review --json
+npx hyperframes snapshot my-project/boards/plan.html
 ```
 
 ```
@@ -1782,6 +1819,11 @@ npx hyperframes keyframes [dir] --selector "#card" --shot card-motion.png
 
 Use `--ghost` for motion that happens *inside* a canvas, where the marker onion
 has nothing to draw.
+
+A file's GSAP timelines are read up to a limit: at most 64 per file, fewer when
+the script is very large, and loops and helpers are expanded only up to a fixed
+size per file. Each composition the limit cuts short gets a line such as
+`6 timelines not fully read`, and a `timelinesNotFullyRead` count in `--json`.
 
 With a single `.html` file, `--shot` serves only the files that file's markup,
 stylesheets and sub-compositions name in its own folder, and only the types a
@@ -2135,18 +2177,34 @@ a folder that does not hold the work folder needs `--project <dir>`:
 | Step | Reads | Writes |
 | --- | --- | --- |
 | `auto read <clip> --library <dir> [--style <id>] [--note <text>] --out .hyperframes/auto/` | the project | `plan-ask.json` |
-| `auto parts --plan .hyperframes/auto/plan.json --work .hyperframes/auto/` | the plan answer | `fit-ask-<k>.json`, or `refused` with the reason |
-| `auto place --fit .hyperframes/auto/fit-<k>.json --work .hyperframes/auto/ [--last]` | one fit answer | effects in `index.html`; `cutouts: [{id, source}]` |
-| `auto cutout --id <id> --file <webm> --work .hyperframes/auto/` | a cut-out of `source` | that effect in `index.html` |
-| `auto layout --work .hyperframes/auto/ [--no-look]` | the project | layout put right in code; with `--no-look`, `layout-ask-<id>.json`, placed with `place --again <id>`, then `layout --recheck` |
-| `auto look --work .hyperframes/auto/` | the project | `look-ask.json`: one look call per fitted effect, also `look-ask-<id>.json`; answers go in `look.json` as `{"<id>": answer}` |
-| `auto faults --work .hyperframes/auto/` | `look.json` | the look's edits made, checked once more, what is still wrong taken off; `looked.json` |
-| `auto finish --work .hyperframes/auto/` | `look.json`, if `faults` was not run | the `done` event |
+| `auto parts --plan .hyperframes/auto/plan.json --work .hyperframes/auto/ [--project <dir>] [--library <dir>]` | the plan answer | `fit-ask-<k>.json`, or `refused` with the reason |
+| `auto place --fit .hyperframes/auto/fit-<k>.json --work .hyperframes/auto/ [--last] [--project <dir>] [--library <dir>]` | one fit answer | effects in `index.html`; `cutouts: [{id, source}]` |
+| `auto cutout --id <id> --file <webm> --work .hyperframes/auto/ [--project <dir>] [--library <dir>]` | a cut-out of `source` | that effect in `index.html` |
+| `auto layout --work .hyperframes/auto/ [--no-look] [--project <dir>] [--library <dir>]` | the project | layout put right in code; with `--no-look`, `layout-ask-<id>.json`, placed with `place --again <id>`, then `layout --recheck` |
+| `auto look --work .hyperframes/auto/ [--project <dir>] [--library <dir>]` | the project | `look-ask.json`: one look call per fitted effect, also `look-ask-<id>.json`; answers go in `look.json` as `{"<id>": answer}` |
+| `auto faults --work .hyperframes/auto/ [--project <dir>] [--library <dir>]` | `look.json` | the look's edits made, checked once more, what is still wrong taken off; `looked.json` |
+| `auto finish --work .hyperframes/auto/ [--project <dir>] [--library <dir>]` | `look.json`, if `faults` was not run | the `done` event |
 
 Each step prints one JSON object: `{"ok":true,…}`, or
 `{"ok":false,"refused":"…"}` when the model's answer is wrong in a way the next
 question should be told. `--last` takes an answer that would be refused, when
 it came from the last model there is.
+
+A step after `read` takes the project and the library from `--project` and
+`--library` when given. Without `--project` it uses the project `read`
+recorded only when the work folder is that project's `.hyperframes/auto`.
+Without `--library` it uses the recorded library only when it is a real folder
+inside the project. Otherwise the step stops and asks for the flag, since a
+work folder that came with someone else's project could name any folder.
+
+The same steps also ship as one bundled file, `auto-steps.mjs`, run as
+`node auto-steps.mjs <step> [flags]`. It starts a HyperFrames CLI for
+snapshots, transcripts and cut-outs. `HF_AUTO_CLI` names that CLI as an
+absolute path (a `.js` file runs under the same Node) or as a program name.
+Without it, the bundle uses `hyperframes`. A program name is looked up only in
+absolute `PATH` folders outside the project. The CLI must lie outside the
+project and work folders, and a `.cmd` or `.bat` file is refused. When no CLI
+qualifies, the step stops with a message instead of starting one by bare name.
 
 ## Render to a file
 
@@ -2177,9 +2235,9 @@ The flags that come up most:
 | ------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--output, -o`      | `renders/<project>_<YYYY-MM-DD>_<HH-MM-SS>.<ext>` | Output file path                                                                                                                                  |
 | `--composition, -c` | `index.html`                  | Render a different composition file. Sub-compositions using `<template>` wrappers must be referenced from `index.html` via `data-composition-src`. |
-| `--format`          | `mp4`                         | `mp4`, `webm`, `mov`, `gif`, `png-sequence`, or `hls`. WebM and MOV carry transparency; `png-sequence` writes RGBA frames to a directory; `hls` writes a VOD playlist directory. |
+| `--format`          | `mp4`                         | `mp4`, `webm`, `mov`, `gif`, `png-sequence`, or `hls`. WebM and the default MOV profile preserve transparency; `png-sequence` writes RGBA frames to a directory; `hls` writes a VOD playlist directory. |
 | `--fps, -f`         | root `data-fps`, otherwise 30 | 1–240, or an ffmpeg rational like `30000/1001` for 29.97                                                                                            |
-| `--quality, -q`     | `looks`                       | `draft`, `looks` (CRF 16, default), `delivery` (= `high`), `standard`, or `high`. MOV always uses the fixed alpha-preserving ProRes 4444 profile. |
+| `--quality, -q`     | `looks`                       | `draft`, `looks` (CRF 16, default), `delivery` (= `high`), `standard`, or `high`. For MOV, choose the ProRes profile with `--prores-profile`. |
 | `--resolution`      | the composition's size        | Render to a preset via Chrome's `deviceScaleFactor`, including `landscape-1440p`, `portrait-1440p`, `square-1440p` (aliases `1440p`, `qhd`). Aspect ratio must match; any scale works, so 720p, 1080p and 4K all render to 1440p. Not with `--hdr`. See [4K rendering](/guides/4k-rendering). |
 | `--docker`          | off                           | Render inside Docker for [deterministic output](/concepts/determinism)                                                                             |
 | `--variables`       | —                             | JSON object merged over the composition's `data-composition-variables` defaults                                                                    |
@@ -2193,6 +2251,7 @@ Quality and file size:
 | ---------------------- | --------------- | -------------------------------------------------------------------------------------------------------- |
 | `--crf`                | from `--quality`| Override MP4/WebM encoder CRF, 0–51. Lower is better quality. Not with `--video-bitrate`; rejected for MOV. |
 | `--video-bitrate`      | from `--quality`| Target MP4/WebM bitrate, e.g. `10M` or `5000k`. Not with `--crf`; rejected for MOV.                       |
+| `--prores-profile`     | `4444`          | MOV only. `4444` keeps transparency. The 4:2:2 profiles (`hq`, `422`, `lt`, `proxy`) have no alpha channel; transparent areas render black. |
 | `--keyframe-interval`  | encoder default | MP4 only. A keyframe at least every N seconds, e.g. `2`, so a player can seek or switch rendition at that spacing. |
 | `--start`, `--end`    | whole film      | Render only the seconds between them, in any format, as a clip that starts at 0 with that part's audio. |
 | `--max-bitrate`        | uncapped        | MP4 only. Peak video bitrate cap, e.g. `8M`, held alongside the `--crf` or `--quality` target rather than replacing it. |
@@ -2292,6 +2351,10 @@ that runs `hyperframes render --docker`, the CLI passes them into the container,
 so the render there refuses the same addresses a local render would. See
 [the producer docs](/packages/producer) for what the restriction allows.
 
+`--docker` also passes `PRODUCER_VP9_DEADLINE` and `PRODUCER_VP9_CPU_USED` from
+the shell into the container, so WebM renders there use the same libvpx-vp9
+settings as a local render. `--vp9-cpu-used` still wins over the env.
+
 Render Chrome keeps its sandbox on macOS, on Windows, and on Linux for a
 non-root user outside a container. It runs without one as root, in Docker,
 Podman or Kubernetes, on AWS Lambda and Cloud Run, and where Linux restricts
@@ -2330,6 +2393,16 @@ does not.
   auto-scales with output pixel area, capped at 30 minutes; an explicit value
   becomes a floor and disables that scaling below it. Env:
   `PRODUCER_PUPPETEER_PROTOCOL_TIMEOUT_MS`.
+- **The page's script never returned.** When a capture page's main thread
+  answers nothing for 45 s, its page is closed and the render fails once with
+  "The composition's script kept the page busy", without a retry. Any single
+  synchronous task longer than the limit (a very long seek, a huge layout) fails
+  the same way. Env: `PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS`, 0 to turn it off
+  or a whole number of ms of at least 5000. The render fails without a retry
+  only while this limit stays under the capture stall window (`HF_DE_STALL_MS`,
+  60 s by default): set that window lower and a blocked page is retried once
+  before it fails. A BeginFrame render whose first frame never lands can also
+  retry before this limit.
 
 #### Long renders and the capture path
 
@@ -2538,7 +2611,7 @@ hyperframes doctor
   ✓ Node.js          v22.x (linux x64)
   ✓ FFmpeg            7.x
   ✓ FFprobe           7.x
-  ✓ Chrome            (system or cached)
+  ✓ Chrome            cache: ~/.cache/hyperframes/chrome/…/chrome-headless-shell
   ✓ Docker            24.x
   ✓ Docker running    Running
 
@@ -2727,7 +2800,7 @@ prints the available topics to stderr and exits with code 2.
 ### `feedback`
 
 Send feedback about how it went. It rides the same usage telemetry, so it is
-anonymous until you sign in to HeyGen and linked to your account after that. An
+pseudonymous (a random id) until you sign in to HeyGen and linked to your account after that. An
 app that launches the CLI can also attach your email (below).
 
 ```bash
@@ -2800,12 +2873,12 @@ or invitee addresses. The local Studio's and `hyperframes share`'s Upgrade to Pr
 link a visit came from. A click records intent, not a successful permission change or purchase.
 They follow the same telemetry opt-outs.
 
-Nothing personally identifying is collected until you sign in. **Signed-in usage
+Until you sign in, usage is tied to a random install id, not a name or email. **Signed-in usage
 is not anonymous.** When you run `hyperframes auth login`, your usage is linked
 to your HeyGen account from then on: it is keyed on an id derived from your
 HeyGen username (the same id the HyperFrames web app and Desktop use), and your
 account email and username are stored with it. While you are signed in, every
-event carries that id and your username. Anonymous usage from before the first
+event carries that id and your username. Usage from before the first
 sign-in is merged in, unless an older CLI version had already linked the install
 to your email; that earlier history stays on its own profile. `media-use` links the same way when it finds a
 signed-in HeyGen account. Nothing else personal is added, and the opt-outs below
@@ -3009,7 +3082,7 @@ and `component` (import an editable component). Run it bare for usage. See
 
 `npx hyperframes events` lets an installed workflow skill emit a usage event
 (`--skill`, `--event`, `--outcome`). Like the rest of [`telemetry`](#telemetry),
-it is anonymous until you sign in. Nothing calls it by hand.
+it is pseudonymous until you sign in. Nothing calls it by hand.
 
 ## hyperframes auth
 
@@ -3605,7 +3678,8 @@ their flags:
 - `render-batch <projectDir>` fans out from a JSONL file.
 - `progress <executionName>` prints progress and cost — coarse while running,
   exact on success.
-- `destroy` runs `terraform destroy` and force-destroys the render bucket.
+- `destroy` runs `terraform destroy`, force-destroys the render bucket and
+  removes the saved stack record.
 
 Pick `cloudrun` when your backend and storage already live on GCP. The render
 primitives are identical; only the storage (GCS), compute (Cloud Run), and

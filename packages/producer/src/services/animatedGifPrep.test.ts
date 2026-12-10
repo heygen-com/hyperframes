@@ -404,7 +404,8 @@ describe("prepareAnimatedGifInputs", () => {
       expect(resolveLocalImageSourcePath(src, options)).toBeNull();
     }
     const contained = await prepareAnimatedGifInputs(html, options);
-    expect(contained.html).toBe(html);
+    expect(contained.preparedGifs).toHaveLength(0);
+    expect(contained.html).not.toContain("<video");
     expect(calls).toHaveLength(0);
 
     const trusted = await prepareAnimatedGifInputs(html, { ...options, allowOutsideFiles: true });

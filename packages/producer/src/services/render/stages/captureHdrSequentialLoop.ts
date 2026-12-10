@@ -20,11 +20,7 @@ import {
   crossfade,
 } from "@hyperframes/engine";
 import type { ProducerLogger } from "../../../logger.js";
-import {
-  type HdrCompositeContext,
-  type TransitionRange,
-  compositeHdrFrame,
-} from "../../hdrCompositor.js";
+import { type HdrCompositeContext, type TransitionRange } from "../../hdrCompositor.js";
 import {
   type HdrPerfCollector,
   addHdrTiming,
@@ -37,10 +33,19 @@ import {
   captureSceneIntoBuffer,
   cleanupEndedHdrVideos,
   cleanupHdrVideosEndedBefore,
+  drawNormalFrame,
   transitionAtFrame,
   ensureFrameWritten,
   type LayeredTransitionBuffers,
+  blendLayeredTransition,
+  clearLayeredScenes,
+  createLayeredTransitionBuffers,
+  alphaPlaneFor,
+  layeredFrameAlpha,
+  layeredScenes,
+  transitionOutputAlpha,
   seekInjectAndQueryStacking,
+  writeLayeredFrame,
 } from "./captureHdrFrameShared.js";
 import { reportFrameProgress } from "../shared.js";
 import { windowStartFrame } from "../frameWindow.js";
@@ -52,15 +57,14 @@ export interface SequentialLoopInput {
   height: number;
   totalFrames: number;
   nativeHdrIds: Set<string>;
-  nativeHdrImageIds: Set<string>;
   hdrCompositeCtx: HdrCompositeContext;
   hdrPerf: HdrPerfCollector | undefined;
   hdrEncoder: StreamingEncoder;
+  alphaRgba?: Buffer;
   domSession: CaptureSession;
   transitionRanges: TransitionRange[];
   sceneElements: Record<string, string[]>;
   compositeTransfer: "srgb" | "pq" | "hlg";
-  hdrTargetTransfer: "pq" | "hlg" | undefined;
   hdrVideoEndTimes: Map<string, number>;
   cleanedUpVideos: Set<string>;
   hdrVideoFrameSources: Map<string, import("../../hdrCompositor.js").HdrVideoFrameSource>;
@@ -78,15 +82,14 @@ export async function runSequentialLayeredFrameLoop(input: SequentialLoopInput):
     height,
     totalFrames,
     nativeHdrIds,
-    nativeHdrImageIds,
     hdrCompositeCtx,
     hdrPerf,
     hdrEncoder,
+    alphaRgba,
     domSession,
     transitionRanges,
     sceneElements,
     compositeTransfer,
-    hdrTargetTransfer,
     hdrVideoEndTimes,
     cleanedUpVideos,
     hdrVideoFrameSources,
@@ -99,13 +102,10 @@ export async function runSequentialLayeredFrameLoop(input: SequentialLoopInput):
   const bufSize = width * height * 6;
   const hasTransitions = transitionRanges.length > 0;
   const transitionBuffers: LayeredTransitionBuffers | null = hasTransitions
-    ? {
-        bufferA: Buffer.alloc(bufSize),
-        bufferB: Buffer.alloc(bufSize),
-        output: Buffer.alloc(bufSize),
-      }
+    ? createLayeredTransitionBuffers(width, height, alphaRgba !== undefined)
     : null;
   const normalCanvas = Buffer.alloc(bufSize);
+  const normalAlpha = alphaPlaneFor(alphaRgba, width, height);
 
   const firstFrame = windowStartFrame(job.frameWindow);
   cleanupHdrVideosEndedBefore(firstFrame, job.config.fps, transitionRanges, {
@@ -121,6 +121,7 @@ export async function runSequentialLayeredFrameLoop(input: SequentialLoopInput):
     const time = (frame * job.config.fps.den) / job.config.fps.num;
     if (hdrPerf) hdrPerf.frames += 1;
 
+    const activeTransition = transitionAtFrame(transitionRanges, frame);
     const stackingInfo = await seekInjectAndQueryStacking(
       domSession.page,
       time,
@@ -130,8 +131,8 @@ export async function runSequentialLayeredFrameLoop(input: SequentialLoopInput):
       "frameSeekMs",
       "frameInjectMs",
       "stackingQueryMs",
+      activeTransition,
     );
-    const activeTransition = transitionAtFrame(transitionRanges, frame);
 
     if (i % 30 === 0 && (log.isLevelEnabled?.("debug") ?? true)) {
       const hdrEl = stackingInfo.find((e) => e.isHdr);
@@ -155,30 +156,28 @@ export async function runSequentialLayeredFrameLoop(input: SequentialLoopInput):
       const sceneAIds = new Set(sceneElements[activeTransition.fromScene] ?? []);
       const sceneBIds = new Set(sceneElements[activeTransition.toScene] ?? []);
       timeHdrPhase(hdrPerf, "canvasClearMs", () => {
-        transitionBuffers.bufferA.fill(0);
-        transitionBuffers.bufferB.fill(0);
+        clearLayeredScenes(transitionBuffers);
       });
 
-      const sceneCaptures: [Buffer, Set<string>][] = [
-        [transitionBuffers.bufferA, sceneAIds],
-        [transitionBuffers.bufferB, sceneBIds],
-      ];
-      for (const [sceneBuf, sceneIds] of sceneCaptures) {
+      for (const [sceneBuf, sceneAlpha, sceneIds] of layeredScenes(
+        transitionBuffers,
+        sceneAIds,
+        sceneBIds,
+      )) {
         assertNotAborted();
         await captureSceneIntoBuffer({
           session: domSession,
           sceneBuf,
+          sceneAlpha,
           sceneIds,
           stackingInfo,
           time,
           width,
           height,
           nativeHdrIds,
-          nativeHdrImageIds,
           beforeCaptureHook,
           hdrCompositeCtx,
           compositeTransfer,
-          hdrTargetTransfer,
           hdrPerf,
           log,
           frameIdx: frame,
@@ -192,23 +191,31 @@ export async function runSequentialLayeredFrameLoop(input: SequentialLoopInput):
       const transitionFn: TransitionFn = shaderName
         ? (TRANSITIONS[shaderName] ?? crossfade)
         : crossfade;
-      transitionFn(
-        transitionBuffers.bufferA,
-        transitionBuffers.bufferB,
-        transitionBuffers.output,
-        width,
-        height,
-        progress,
+      await blendLayeredTransition(
+        async (bufferA, bufferB, output) => {
+          transitionFn(bufferA, bufferB, output, width, height, progress);
+          return { bufferA, bufferB, output };
+        },
+        transitionBuffers,
+        hdrPerf,
       );
       addHdrTiming(hdrPerf, "transitionCompositeMs", transitionTimingStart);
+      const written = layeredFrameAlpha(transitionOutputAlpha(transitionBuffers), alphaRgba);
       await timeHdrPhaseAsync(hdrPerf, "encoderWriteMs", async () =>
-        ensureFrameWritten(await hdrEncoder.writeFrame(transitionBuffers.output), i, hdrEncoder),
+        ensureFrameWritten(
+          await writeLayeredFrame(hdrEncoder, transitionBuffers.output, written, hdrPerf),
+          i,
+          hdrEncoder,
+        ),
       );
     } else {
       if (hdrPerf) hdrPerf.normalFrames += 1;
-      timeHdrPhase(hdrPerf, "canvasClearMs", () => normalCanvas.fill(0));
-      await timeHdrPhaseAsync(hdrPerf, "normalCompositeMs", () =>
-        compositeHdrFrame(hdrCompositeCtx, normalCanvas, time, stackingInfo, undefined, frame),
+      await drawNormalFrame(
+        hdrCompositeCtx,
+        normalCanvas,
+        normalAlpha,
+        { index: i, frame, time },
+        async () => stackingInfo,
       );
       if (debugDumpEnabled && debugDumpDir && i % 30 === 0) {
         writeFileExclusiveSync(
@@ -217,7 +224,16 @@ export async function runSequentialLayeredFrameLoop(input: SequentialLoopInput):
         );
       }
       await timeHdrPhaseAsync(hdrPerf, "encoderWriteMs", async () =>
-        ensureFrameWritten(await hdrEncoder.writeFrame(normalCanvas), i, hdrEncoder),
+        ensureFrameWritten(
+          await writeLayeredFrame(
+            hdrEncoder,
+            normalCanvas,
+            layeredFrameAlpha(normalAlpha, alphaRgba),
+            hdrPerf,
+          ),
+          i,
+          hdrEncoder,
+        ),
       );
     }
 
