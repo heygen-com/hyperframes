@@ -364,7 +364,7 @@ interface BeginFrameProbeResult {
 
 class BeginFrameProbeTimeout extends Error {}
 
-const BEGINFRAME_PROBE_TIMEOUT_MS = 2000;
+const BEGINFRAME_PROBE_TIMEOUT_MS = 5000;
 const BEGINFRAME_PROBE_RETRY_TIMEOUT_MS = 8000;
 const BEGINFRAME_PROBE_CLEANUP_TIMEOUT_MS = 250;
 

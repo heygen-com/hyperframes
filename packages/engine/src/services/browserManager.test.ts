@@ -92,7 +92,7 @@ describe("BeginFrame capability probe", () => {
     expect(result.supported).toBe(true);
     expect(goto).toHaveBeenCalledWith(expect.stringContaining("hf-beginframe-probe"), {
       waitUntil: "domcontentloaded",
-      timeout: 2000,
+      timeout: 5000,
     });
     expect(send.mock.calls.map(([method]) => method)).toEqual([
       "HeadlessExperimental.enable",
@@ -2139,7 +2139,7 @@ describe("browser pool", () => {
         const acquired = acquireBrowser(["--no-sandbox", "--enable-begin-frame-control"], {
           enableBrowserPool: false,
         });
-        await vi.advanceTimersByTimeAsync(3_000);
+        await vi.advanceTimersByTimeAsync(6_000);
         const lease = await acquired;
 
         expect(lease.captureMode).toBe("beginframe");
@@ -2190,8 +2190,37 @@ describe.runIf(process.platform === "linux")("BeginFrame launch on a slow first 
 
   afterEach(async () => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
     await drainBrowserPool();
     _setPuppeteerForTests(undefined);
+  });
+
+  it("succeeds on launch #1 when a cold-start BeginFrame probe finishes in 3s", async () => {
+    _resetBrowserPoolForTests();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const coldPage = {
+      ...healthyPage(),
+      goto: vi.fn().mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            setTimeout(resolve, 3000);
+          }),
+      ),
+    };
+    const launch = vi.fn().mockResolvedValue({
+      ...base,
+      newPage: vi.fn().mockResolvedValue(coldPage),
+    });
+    _setPuppeteerForTests({ launch } as unknown as PuppeteerNode);
+
+    vi.useFakeTimers();
+    const pending = acquireBrowser(BEGINFRAME_ARGS, BEGINFRAME_CONFIG);
+    await vi.advanceTimersByTimeAsync(3500);
+    const result = await pending;
+
+    expect(result.captureMode).toBe("beginframe");
+    expect(launch).toHaveBeenCalledTimes(1);
   });
 
   it("probes again on a fresh launch instead of falling back to screenshot capture", async () => {
@@ -2207,7 +2236,7 @@ describe.runIf(process.platform === "linux")("BeginFrame launch on a slow first 
 
     vi.useFakeTimers();
     const pending = acquireBrowser(BEGINFRAME_ARGS, BEGINFRAME_CONFIG);
-    await vi.advanceTimersByTimeAsync(3000);
+    await vi.advanceTimersByTimeAsync(6000);
     const result = await pending;
 
     expect(result.captureMode).toBe("beginframe");
@@ -2226,7 +2255,7 @@ describe.runIf(process.platform === "linux")("BeginFrame launch on a slow first 
 
     vi.useFakeTimers();
     const pending = acquireBrowser(BEGINFRAME_ARGS, BEGINFRAME_CONFIG);
-    await vi.advanceTimersByTimeAsync(12000);
+    await vi.advanceTimersByTimeAsync(15000);
     const result = await pending;
 
     expect(result.captureMode).toBe("screenshot");
