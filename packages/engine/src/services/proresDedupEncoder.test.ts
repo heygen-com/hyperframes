@@ -65,6 +65,7 @@ function probeVideoStream(movPath: string): Record<string, unknown> {
       "stream=codec_name,codec_tag_string,pix_fmt,r_frame_rate,nb_read_frames,color_primaries,color_transfer,color_space",
       "-of",
       "json",
+      "--",
       movPath,
     ],
     { encoding: "utf8" },
