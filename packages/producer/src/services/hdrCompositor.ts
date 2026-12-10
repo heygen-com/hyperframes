@@ -502,7 +502,7 @@ export interface HdrImageBuffer {
  * Image-equivalent of `blitHdrVideoLayer` — the buffer is pre-decoded and
  * static, so there's no time-based frame lookup or per-frame PNG read.
  */
-export function blitHdrImageLayer(
+function blitHdrImageLayer(
   canvas: Buffer,
   el: ElementStackingInfo,
   hdrImageBuffers: Map<string, HdrImageBuffer>,
@@ -657,7 +657,7 @@ export function drawPrecapturedFrame(
 }
 
 /** What Chrome shows of an HDR video with a clip-path or mask: its stand-in image alone, read as an alpha plane. */
-export async function captureHdrCoverage(
+async function captureHdrCoverage(
   at: {
     session: CaptureSession;
     beforeCaptureHook: BeforeCaptureHook | null;
