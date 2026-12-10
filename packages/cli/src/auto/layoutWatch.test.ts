@@ -209,6 +209,18 @@ it("stops the run on an account error from the fit, instead of taking the effect
   expect(calls.dropped).toEqual([]);
 });
 
+it("hands a page that asks off its origin to the gate, instead of noting it as not checked", async () => {
+  const { OffOrigin } = await import("./sameOrigin.js");
+  const { checkLayout } = await import("./layoutCheck.js");
+  vi.mocked(checkLayout).mockRejectedValueOnce(
+    new OffOrigin("the page asked for http://127.0.0.2/x, so the edit is not kept"),
+  );
+  const watch = new LayoutWatch(workAt(dir), null);
+  watch.look(["p1"]);
+  await expect(watch.done()).rejects.toBeInstanceOf(OffOrigin);
+  expect(calls.dropped).toEqual([]);
+});
+
 const over = (id: string, move?: { x: number; y: number }): Finding => ({
   id,
   at: 2,

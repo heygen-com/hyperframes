@@ -2,12 +2,14 @@
 // `media-use generate --type cutout` on the person's plan. One that HeyGen never takes, or that waits far longer than the
 // others took, is stopped, so a run is never held up by one job.
 import { type ChildProcess, execFile } from "node:child_process";
-import { copyFile, mkdir, rename, rm, stat } from "node:fs/promises";
+import { rename, rm, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { type Clip, cutPart, keptCutout, span, storedCut } from "./clip.js";
 import { folderIn, writeOver } from "./output.js";
 import { busyWith, failureIn, type Mailbox } from "./mailbox.js";
 import { projectEnvForChild } from "../utils/dotEnv.js";
+import { childSaid, stderrTail } from "./childSaid.js";
+import { terminalLines, terminalText } from "../media-use/lib/terminal-text.mjs";
 
 export const CUTOUT_WAIT_MS = 60_000;
 
@@ -39,8 +41,16 @@ export function cutOutQueue(now = Date.now) {
   };
 }
 
+function failureSaid(id: string, stdout: string, errText: string): string {
+  if (errText)
+    process.stderr.write(
+      `hyperframes auto: cut-out ${terminalText(id)} failed; its stderr ends:\n${terminalLines(stderrTail(errText))}\n`,
+    );
+  return (childSaid(stdout, errText) ?? "the cut-out command failed").slice(-300);
+}
+
 /** The job's answer with every leg's time in ms: the cut and the trim here, and HeyGen's own legs as it told them. */
-export function timed(stdout: string, cut: number, trim: number): string {
+function timed(stdout: string, cut: number, trim: number): string {
   let said: Record<string, unknown> = {};
   try {
     const parsed: unknown = JSON.parse(stdout);
@@ -181,23 +191,18 @@ export class Cutouts {
             clearInterval(look);
             this.sending.delete(p.id);
             this.queue.gone(p.id, !silent && !tooLong);
-            const said =
-              String(errText || stdout || "")
-                .trim()
-                .split("\n")
-                .filter(Boolean)
-                .at(-1) ?? "the cut-out command failed";
-            if (err)
+            if (err) {
+              const said = failureSaid(p.id, String(stdout ?? ""), String(errText ?? ""));
               fail(
                 new Error(
                   silent
                     ? "HeyGen never took it"
                     : tooLong
                       ? "it waited far longer than the others"
-                      : said.slice(-300),
+                      : said,
                 ),
               );
-            else done(stdout);
+            } else done(stdout);
           },
         );
         this.children.add(child);
@@ -240,7 +245,7 @@ export class Cutouts {
   private async fromServer(p: Seconds, at: string, kept: string): Promise<string> {
     // Outside the job's folder, which each round empties before it cuts the seconds again.
     const made = join(this.mailbox!.dir, "made", `${p.id}-${span(p)}.webm`);
-    await mkdir(dirname(made), { recursive: true });
+    folderIn(dirname(this.mailbox!.dir), dirname(made));
     const answer = await this.mailbox!.need("cutout", p.id, {
       input: this.mailbox!.inProject(join(at, "clip.mp4")),
       out: this.mailbox!.inProject(made),
@@ -252,7 +257,7 @@ export class Cutouts {
     const failed = failureIn(answer);
     if (failed) throw failed;
     await writeOver(join(at, "job.json"), JSON.stringify(answer));
-    await copyFile(made, kept);
+    await this.mailbox!.takeMade(made, kept);
     return kept;
   }
 }

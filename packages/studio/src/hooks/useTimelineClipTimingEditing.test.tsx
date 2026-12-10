@@ -12,6 +12,7 @@ import {
   type TimelineEditQueue,
 } from "./timelineEditQueue";
 import { LANE_OVERLAP_NOTICE } from "../player/components/timelineCollision";
+import { StudioSaveHttpError } from "../utils/studioSaveDiagnostics";
 import { useTimelineClipTimingEditing } from "./useTimelineClipTimingEditing";
 import { installReactActEnvironment, mountReactHarness } from "./domSelectionTestHarness";
 
@@ -128,7 +129,9 @@ describe.each<[string, CutoverResult]>([
     await expect(drag).rejects.toThrow(LANE_OVERLAP_NOTICE);
     expect(sdkWrites).not.toHaveBeenCalled();
     expect(fileWrites).not.toHaveBeenCalled();
-    expect(showToast.mock.calls).toEqual([[LANE_OVERLAP_NOTICE, "info"]]);
+    expect(showToast.mock.calls).toEqual([
+      [LANE_OVERLAP_NOTICE, "info", expect.objectContaining({ operation: "move" })],
+    ]);
   });
 
   it("keeps a single-clip drag that stays clear of a restored clip", async () => {
@@ -176,5 +179,41 @@ describe("a single-clip trim queued before a project switch", () => {
     await expect(sdkDeps?.readProjectFile?.("index.html")).resolves.toBe("old:index.html");
     expect(gsapSyncs.mock.calls.map(([sync]) => sync.projectId)).toEqual(["old"]);
     act(() => root.unmount());
+  });
+});
+
+// fails without the fix: a refused move or trim passed only its words, so the host could not count why it failed.
+describe("a refused move or trim tells the host why, as closed codes", () => {
+  afterEach(() => vi.clearAllMocks());
+
+  it.each(["move", "resize"] as const)("%s", async (operation) => {
+    sdkWrites.mockResolvedValue({ status: "declined", reason: "feature_disabled" });
+    fileWrites.mockRejectedValueOnce(
+      new StudioSaveHttpError("index.html is open elsewhere", 423, { why: "busy" }),
+    );
+    usePlayerStore.getState().setElements([clipB]);
+    const { getHook, showToast, unmount } = mountClipTiming();
+    await act(async () => {
+      const edit =
+        operation === "move"
+          ? getHook().handleTimelineElementMove(clipB, { start: 5, track: 0 })
+          : getHook().handleTimelineElementResize(clipB, { start: 2, duration: 3 });
+      await edit?.catch(() => undefined);
+    });
+    expect(showToast.mock.calls).toEqual([
+      [
+        expect.any(String),
+        "error",
+        {
+          operation,
+          error_class: "StudioSaveHttpError",
+          error_key: "http",
+          server_why: "busy",
+          block_reason: undefined,
+        },
+      ],
+    ]);
+    unmount();
+    usePlayerStore.getState().setElements([]);
   });
 });

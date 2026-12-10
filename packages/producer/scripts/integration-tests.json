@@ -16,6 +16,10 @@
   "src/services/distributed/blurChunks.callbacks.integration.test.ts",
   "src/services/distributed/blurChunks.callbacksFilter.integration.test.ts",
   "src/services/distributed/blurChunks.configOff.integration.test.ts",
+  "src/services/distributed/chunkPrecapture.integration.test.ts",
+  "src/services/render/stages/captureStreamingStage.pageBusy.integration.test.ts",
+  "src/services/distributed/posterVideo.integration.test.ts",
+  "src/services/renderOrchestrator.pageUnresponsive.integration.test.ts",
   "src/services/distributed/blurChunks.heldCard.integration.test.ts",
   "src/services/distributed/blurChunks.heldCardFilter.integration.test.ts",
   "src/services/distributed/blurChunks.onceGuardLabel.integration.test.ts",
@@ -37,6 +41,7 @@
   "src/services/fileServer.file-race.test.ts",
   "src/services/fileServer.host.test.ts",
   "src/services/fileServer.listenError.test.ts",
+  "src/services/fileServer.pageLoads.test.ts",
   "src/services/outsideProjectAssets.test.ts",
   "src/services/compileInWorker.test.ts",
   "src/services/healthWorker.test.ts",
@@ -63,6 +68,10 @@
   "src/services/render/commitAfterValidate.integration.test.ts",
   "src/services/render/deliveryRender.integration.test.ts",
   "src/services/render/firstFrameStartingState.integration.test.ts",
+  "src/services/render/layeredAlpha.integration.test.ts",
+  "src/services/render/setupRejected.integration.test.ts",
+  "src/services/render/hdrAlphaVideo.integration.test.ts",
+  "src/services/render/hdrDroppedEffects.integration.test.ts",
   "src/services/render/hlsRender.integration.test.ts",
   "src/services/render/lateVisibleImageGrading.integration.test.ts",
   "src/services/render/motionBlurVideo.integration.test.ts",
@@ -88,5 +97,7 @@
   "src/services/render/stages/runtimeAudio.integration.test.ts",
   "src/services/render/stages/videoAudioProbe.test.ts",
   "src/services/render/videoShownBoxes.integration.test.ts",
-  "src/services/render/captureEncoderPriority.integration.test.ts"
+  "src/services/render/runtimeGif.integration.test.ts",
+  "src/services/render/captureEncoderPriority.integration.test.ts",
+  "src/services/render/framesGoneBeforeMux.integration.test.ts"
 ]

@@ -49,7 +49,12 @@ import {
   writeCopyIndex,
 } from "./proxyCacheKey.js";
 import { acquireCopyLock, CopyLockStalledError } from "./proxyLock.js";
-import { PROXY_STILL_EXTENSION, PROXY_VARIANT_CONFIG, type ProxyVariant } from "./mediaCodecMap.js";
+import {
+  PROXY_STILL_EXTENSION,
+  PROXY_VARIANT_CONFIG,
+  probeAssetCodec,
+  type ProxyVariant,
+} from "./mediaCodecMap.js";
 import {
   isProjectCacheFile,
   isProjectCacheFileAsync,
@@ -69,7 +74,7 @@ import {
  * dropped from the queue or its ffmpeg is killed.
  */
 
-export const PROXY_PARAMS_VERSION = "v8";
+export const PROXY_PARAMS_VERSION = "v9";
 const STILL_ENCODING = "jpeg-matrix";
 
 export const CACHE_DIR_NAME = ".transcode-cache";
@@ -246,6 +251,19 @@ async function canonicalizeProxySource(
   return { projectDir: real, sourcePath };
 }
 
+async function shrinkingBox(
+  sourcePath: string,
+  box: PreviewProxyBox | undefined,
+): Promise<PreviewProxyBox | undefined> {
+  const size = box && (await probeAssetCodec(sourcePath))?.source;
+  if (!box || !size) return box;
+  const [width, height] =
+    Math.abs(size.rotation ?? 0) % 180 === 90
+      ? [size.height, size.width]
+      : [size.width, size.height];
+  return Math.max(box.width / width, box.height / height) >= 1 ? undefined : box;
+}
+
 /** The copy for this source: the one at its fast name, the one its fast index names, or that fast name when none is. */
 async function getCanonicalProxyCachePath(
   source: CanonicalProxySource,
@@ -259,7 +277,7 @@ async function getCanonicalProxyCachePath(
     checked,
     PROXY_PARAMS_VERSION,
     keyVariant(variant, limitSeconds),
-    box,
+    await shrinkingBox(source.sourcePath, box),
   );
   const made = join(
     source.projectDir,
@@ -385,7 +403,7 @@ export function clearPlaybackThrottleForTest(): void {
 }
 
 const hasRoom = (job: ProxyJob) =>
-  (isPlaybackActive() ? activeTranscodes < 1 : activeTranscodes < MAX_CONCURRENT_TRANSCODES) ||
+  activeTranscodes < (isPlaybackActive() ? PLAYING_TRANSCODES : MAX_CONCURRENT_TRANSCODES) ||
   (job.priority && activePriority === 0);
 
 function takeSlot(job: ProxyJob): void {
@@ -868,7 +886,7 @@ async function keptPieces(
 const removeAll = (paths: string[]) => Promise.all(paths.map((path) => rm(path, { force: true })));
 
 const KEYFRAME_EVERY_SECOND_ARGS = ["-force_key_frames", "expr:gte(t,n_forced*1)"];
-// Fixed recipe; changing either array means bumping PROXY_PARAMS_VERSION.
+// Fixed recipe (a change bumps PROXY_PARAMS_VERSION); passthrough stops mp4 repeating frames up to 1000 a second.
 const H264_ARGS = [
   "-c:v",
   "libx264",
@@ -886,17 +904,21 @@ const H264_ARGS = [
   "18",
   "-preset",
   "veryfast",
+  "-fps_mode",
+  "passthrough",
   "-c:a",
   "aac",
   "-movflags",
   "+faststart",
 ];
 const CORES = availableParallelism();
+const PLAYING_TRANSCODES = CORES >= 8 ? 2 : 1;
+const THREADS_CEILING = 16;
 const MAX_ENCODE_THREADS = boundedEnvInteger(
   "HYPERFRAMES_PROXY_THREADS",
-  Math.max(1, Math.min(4, Math.floor(CORES / 2))),
+  Math.max(1, Math.min(THREADS_CEILING, Math.floor(CORES / 2))),
   1,
-  16,
+  THREADS_CEILING,
 );
 
 /** Caps ffmpeg encode threads for every proxy caller so playback keeps cores free. */
@@ -1155,6 +1177,50 @@ async function runFfmpeg(
   } catch (err) {
     throw await withSource(err, () => describeSource(source.from, metadata));
   }
+}
+
+/** The sound track as it is, into an MP4 audio file: no decode, so seconds for a long file. A codec MP4 cannot
+ * hold fails the copy, and the clip keeps playing its own file. */
+async function copySoundTrack(
+  source: CheckedInput,
+  outputPath: string,
+  _chunks: ChunkFiles,
+  _variant: ProxyVariant,
+  _box: PreviewProxyBox | undefined,
+  limitSeconds: number | undefined,
+  signal: AbortSignal,
+  onProgress: (progress: ProxyProgress) => void,
+): Promise<void> {
+  const metadata = await probeMediaMetadata(
+    source.path,
+    boundProbeRunner(source),
+    signal,
+    source.head,
+  );
+  const ffmpegPath = findFfBinary("ffmpeg", { configuredMustExist: true });
+  if (!ffmpegPath) throw new FfmpegUnavailableError();
+  if (metadata.audioStream === undefined) throw new ProxyTranscodeError("no sound track", null, "");
+  const totalSeconds = copiedSeconds(metadata.durationSeconds, limitSeconds);
+  await withBoundInput(source, (inputPath, extraFd) =>
+    spawnFfmpeg(
+      ffmpegPath,
+      [
+        ...["-y", "-progress", "pipe:1", "-nostats"],
+        ...mediaInputArgs(inputPath),
+        ...["-i", inputPath, "-map", `0:a:${metadata.audioStream}`, "-vn"],
+        ...lengthArgs(limitSeconds),
+        ...["-c:a", "copy", "-movflags", "+faststart", "-f", "mp4"],
+        outputPath,
+      ],
+      TRANSCODE_STALL_MS,
+      signal,
+      (encodedSeconds) => onProgress({ doneSeconds: encodedSeconds, totalSeconds }),
+      false,
+      undefined,
+      extraFd,
+    ),
+  );
+  await source.stillChecked();
 }
 
 function besideAsTemp(path: string, extension = extname(path)): string {
@@ -1449,7 +1515,7 @@ async function makeCopy(
       hold(target);
       pathsInUse.add(target);
       try {
-        await runFfmpeg(
+        await (variant === "audio" ? copySoundTrack : runFfmpeg)(
           {
             path: checkedPath,
             from: absoluteSourcePath,
@@ -1574,11 +1640,12 @@ async function lookUpCopy(
     source.sourcePath,
     options.checkedSource && sourceVersion(options.checkedSource),
   );
+  const copyBox = await shrinkingBox(source.sourcePath, box);
   const cachePath = await getCanonicalProxyCachePath(
     source,
     version,
     variant,
-    box,
+    copyBox,
     options.limitSeconds,
   );
   const cached = await claimIfMade(source.projectDir, cachePath);
@@ -1588,7 +1655,7 @@ async function lookUpCopy(
     cached?.();
     throw error;
   }
-  return { source, version, cachePath, cached };
+  return { source, version, cachePath, cached, copyBox };
 }
 
 const askOrder = new Map<string, Promise<unknown>>();
@@ -1708,7 +1775,7 @@ async function findProxy(
 ): Promise<string> {
   options.signal?.throwIfAborted();
   if (options.playing) notePlaybackActive();
-  const { source, version, cachePath, cached } = await reachQueueInAskOrder(
+  const { source, version, cachePath, cached, copyBox } = await reachQueueInAskOrder(
     projectDir,
     lookUpCopy(projectDir, absoluteSourcePath, variant, box, options),
   );
@@ -1718,7 +1785,7 @@ async function findProxy(
   throwIfFailedRecently(cachePath);
 
   const entry =
-    inFlight.get(cachePath) ?? startProxyJob(source, version, cachePath, variant, box, options);
+    inFlight.get(cachePath) ?? startProxyJob(source, version, cachePath, variant, copyBox, options);
   if (options.priority) prioritize(entry.job);
   const joined = joinJob(entry.promise, entry.job, options.signal);
   if (options.onProgress) followProgress(entry.job, joined, options.onProgress);

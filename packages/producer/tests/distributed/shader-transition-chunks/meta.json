@@ -1,0 +1,16 @@
+{
+  "name": "Distributed: shader transition across chunks",
+  "description": "90-frame composition (3s @ 30fps) with one sdf-iris shader transition over frames 22-48. chunkSize=30 makes three chunks: the transition starts in chunk 0 and ends in chunk 1, and chunk 2 holds none. The chunked render must blend the transition as the single-pass render does (the golden), and chunk 2 must still take the plain capture path and join the blended chunks with concat-copy.",
+  "tags": ["distributed", "mp4", "shader"],
+
+  "minPsnr": 35,
+  "maxFrameFailures": 0,
+
+  "minAudioCorrelation": 0,
+  "maxAudioLagWindows": 1,
+
+  "renderConfig": {
+    "fps": 30,
+    "chunkSize": 30
+  }
+}

@@ -1,3 +1,4 @@
+import { laneClipsOf } from "@hyperframes/parsers/timeline-lanes";
 import { DEFAULT_IMAGE_TIMELINE_DURATION_SECONDS } from "@hyperframes/parsers/media-duration";
 import { describe, it, expect, afterEach } from "vitest";
 import {
@@ -77,6 +78,47 @@ describe("collectRuntimeTimelinePayload", () => {
     expect(result.clips[0].id).toBe("hf-headline");
   });
 
+  // fails without the fix: a clip's id or data-hf-id reached a host only through a page it could read, so a sealed
+  // preview whose page copy did not come had rows no edit could find in the file.
+  it("names each clip's own id and data-hf-id, apart, for a host that cannot read the page", () => {
+    const root = document.createElement("div");
+    root.setAttribute("data-composition-id", "main");
+    root.setAttribute("data-duration", "10");
+    document.body.appendChild(root);
+    root.innerHTML =
+      '<h1 id="title" data-hf-id="hf-1" data-start="0" data-duration="3"></h1>' +
+      '<p data-hf-id="hf-2" data-start="1" data-duration="3"></p>' +
+      '<p class="clip" data-start="2" data-duration="3"></p>';
+
+    const result = collectRuntimeTimelinePayload(defaultParams);
+    expect(result.clips.map(({ domId, hfId }) => [domId, hfId])).toEqual([
+      ["title", "hf-1"],
+      [null, "hf-2"],
+      [null, null],
+    ]);
+    // A host keeps these only for clips in the main file: one composition above them, the root.
+    expect(result.clips.map((clip) => clip.compositionAncestors)).toEqual([
+      ["main"],
+      ["main"],
+      ["main"],
+    ]);
+  });
+
+  it("names a clip inside a sub-composition with that composition among its ancestors", () => {
+    const root = document.createElement("div");
+    root.setAttribute("data-composition-id", "main");
+    root.setAttribute("data-duration", "10");
+    document.body.appendChild(root);
+    root.innerHTML =
+      '<div id="scene-host" data-composition-id="scene" data-start="0" data-duration="5">' +
+      '<h1 id="title" data-start="0" data-duration="3"></h1></div>';
+
+    const nested = collectRuntimeTimelinePayload(defaultParams).clips.find(
+      (c) => c.domId === "title",
+    );
+    expect(nested?.compositionAncestors).toEqual(["main", "scene"]);
+  });
+
   // Regression: the authored data-track-index must round-trip verbatim, even
   // when clips of DIFFERENT kinds (video vs element) share a track. The old
   // mixed-kind renumber split them onto separate tracks, which made the
@@ -113,6 +155,49 @@ describe("collectRuntimeTimelinePayload", () => {
     expect(trackOf("clip-video")).toBe(1);
     expect(trackOf("clip-caption")).toBe(1);
     expect(trackOf("clip-other")).toBe(2);
+  });
+
+  it("gives an untracked clip the track laneClipsOf gives it, so a count made without a DOM matches the rows drawn", () => {
+    const root = document.createElement("div");
+    root.setAttribute("data-composition-id", "main");
+    root.setAttribute("data-duration", "10");
+    root.innerHTML = `
+      <div id="first" data-start="0" data-duration="4" data-track-index="0"></div>
+      <div id="second" data-start="5" data-duration="4"></div>
+      <div id="inner" data-composition-id="inner" data-start="0" data-duration="8" data-track-index="1">
+        <div id="n0" data-start="0" data-duration="4" data-track-index="0"></div>
+      </div>`;
+    document.body.appendChild(root);
+
+    const runtime = new Map(
+      collectRuntimeTimelinePayload(defaultParams).clips.map((clip) => [clip.id, clip.track]),
+    );
+    const lanes = laneClipsOf(root).map(({ key, track }) => [key, track]);
+    expect(lanes).toEqual([
+      ["first", 0],
+      ["second", 2],
+      ["inner", 1],
+    ]);
+    expect(lanes.map(([key]) => [key, runtime.get(key as string)])).toEqual(lanes);
+  });
+
+  it("agrees with laneClipsOf on clips with no duration and on starts that name another clip", () => {
+    const root = document.createElement("div");
+    root.setAttribute("data-composition-id", "main");
+    root.setAttribute("data-duration", "10");
+    root.innerHTML = `
+      <div id="a" data-start="0" data-duration="4" data-track-index="0"></div>
+      <p id="untimed" data-start="1">x</p>
+      <p id="trackonly" data-track-index="5">y</p>
+      <div id="b" data-start="a" data-duration="1" data-track-index="0"></div>
+      <div id="c" data-start="a + 1" data-duration="1" data-track-index="0"></div>`;
+    document.body.appendChild(root);
+
+    const rows = (clips: { id: string | null; key?: string; track: number; start: number }[]) =>
+      clips.map((clip) => [clip.id ?? clip.key, clip.track, clip.start]);
+    const runtime = rows(collectRuntimeTimelinePayload(defaultParams).clips);
+    const lanes = rows(laneClipsOf(root).map((clip) => ({ ...clip, id: clip.key })));
+    expect(lanes).toEqual(runtime);
   });
 
   it("names both clips of a GSAP transition on the clip message, for a preview that cannot read the page", () => {

@@ -1636,6 +1636,34 @@ describe("buildEncoderArgs lockGopForChunkConcat", () => {
     expect(args[args.indexOf("-cpu-used") + 1]).toBe("6");
   });
 
+  it("uses the realtime deadline when the engine config asks for it", () => {
+    const args = buildEncoderArgs(
+      {
+        ...baseOptions,
+        codec: "vp9",
+        preset: "good",
+        quality: 23,
+        vp9Deadline: "realtime",
+        vp9CpuUsed: 6,
+      },
+      inputArgs,
+      "out.webm",
+    );
+
+    expect(args[args.indexOf("-deadline") + 1]).toBe("realtime");
+    expect(args[args.indexOf("-cpu-used") + 1]).toBe("6");
+  });
+
+  it("keeps the preset's deadline when the engine config says auto", () => {
+    const args = buildEncoderArgs(
+      { ...baseOptions, codec: "vp9", preset: "good", quality: 23, vp9Deadline: "auto" },
+      inputArgs,
+      "out.webm",
+    );
+
+    expect(args[args.indexOf("-deadline") + 1]).toBe("good");
+  });
+
   it("true with alpha pixel format keeps alpha metadata and emits -auto-alt-ref once", () => {
     // Regression: alpha + closed-GOP must NOT double-push `-auto-alt-ref 0`.
     // Both paths want it disabled; the encoder branch emits it exactly once.
@@ -1711,6 +1739,28 @@ describe("buildEncoderArgs lockGopForChunkConcat", () => {
     expect(lockedGopCodecParams("h265", 120)).toBe(
       "keyint=120:min-keyint=120:scenecut=0:open-gop=0:repeat-headers=1",
     );
+  });
+
+  it("a chunk lock with scene cuts forces only the chunk-start keyframe and keeps the encoder's own", () => {
+    const lock = { lockGopForChunkConcat: true, gopSize: 450, sceneCutKeyframes: true };
+    const h264 = buildEncoderArgs(
+      { ...baseOptions, codec: "h264", ...lock },
+      ["-i", "in"],
+      "out.mp4",
+    );
+    expect(h264).toEqual(expect.arrayContaining(["-force_key_frames", "expr:eq(mod(n,450),0)"]));
+    for (const strict of ["-g", "-keyint_min", "-sc_threshold"]) expect(h264).not.toContain(strict);
+    const x264 = h264[h264.indexOf("-x264-params") + 1];
+    expect(x264).toContain("open-gop=0:repeat-headers=1");
+    expect(x264).not.toMatch(/keyint|scenecut=0/);
+    const h265 = buildEncoderArgs(
+      { ...baseOptions, codec: "h265", ...lock },
+      ["-i", "in"],
+      "out.mp4",
+    );
+    const x265 = h265[h265.indexOf("-x265-params") + 1];
+    expect(x265).toContain("open-gop=0:repeat-headers=1");
+    expect(x265).not.toMatch(/keyint|scenecut=0/);
   });
 
   it("true is a no-op on ProRes (intra-only — no GOP forcing needed)", () => {
