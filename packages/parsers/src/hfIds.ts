@@ -59,7 +59,9 @@ function opensHeadThenBody(html: string, tags: StartTag[], body: number): boolea
 }
 
 function closesHead(html: string, last: StartTag, body: StartTag): boolean {
-  const from = RAW_TEXT.has(last.name) ? rawTextEnd(html, last.name, last.bracket) : last.bracket;
+  const from = RAW_TEXT_END_RE.has(last.name)
+    ? rawTextEnd(html, last.name, last.bracket)
+    : last.bracket;
   const between = html.slice(from, html.lastIndexOf("<", body.nameEnd));
   const marks = between.matchAll(/<!--[\s\S]*?-->|<\/head\s*>/gi);
   return from >= 0 && [...marks].some((mark) => !mark[0].startsWith("<!--"));
@@ -195,10 +197,15 @@ function collectInDocumentOrder(el: Element, out: Element[]): void {
   for (const child of getChildElements(el)) collectInDocumentOrder(child, out);
 }
 
-const RAW_TEXT = new Set(["script", "style", "textarea", "title", "xmp", "noembed", "noframes"]);
-const RAW_TEXT_END_RE: Record<string, RegExp> = Object.fromEntries(
-  [...RAW_TEXT].map((tag) => [tag, new RegExp(`</${tag}(?=[\\s/>]|$)`, "gi")]),
-);
+const RAW_TEXT_END_RE = new Map<string, RegExp>([
+  ["script", /<\/script(?=[\s/>]|$)/gi],
+  ["style", /<\/style(?=[\s/>]|$)/gi],
+  ["textarea", /<\/textarea(?=[\s/>]|$)/gi],
+  ["title", /<\/title(?=[\s/>]|$)/gi],
+  ["xmp", /<\/xmp(?=[\s/>]|$)/gi],
+  ["noembed", /<\/noembed(?=[\s/>]|$)/gi],
+  ["noframes", /<\/noframes(?=[\s/>]|$)/gi],
+]);
 const IMPLIED = new Set(["html", "head", "body", "tbody"]);
 
 type StartTag = { name: string; nameEnd: number; bracket: number };
@@ -232,14 +239,15 @@ function startTags(html: string): StartTag[] | null {
     if (end < 0) return null;
     const tag = html.slice(i + 1, nameEnd).toLowerCase();
     tags.push({ name: tag, nameEnd, bracket: end });
-    const after = RAW_TEXT.has(tag) ? rawTextEnd(html, tag, end) : end;
+    const after = RAW_TEXT_END_RE.has(tag) ? rawTextEnd(html, tag, end) : end;
     i = after < 0 ? -1 : html.indexOf("<", after + 1);
   }
   return tags;
 }
 
 function rawTextEnd(html: string, tag: string, from: number): number {
-  const endTag = RAW_TEXT_END_RE[tag] ?? new RegExp(`</${tag}(?=[\\s/>]|$)`, "gi");
+  const endTag = RAW_TEXT_END_RE.get(tag);
+  if (!endTag) return -1;
   endTag.lastIndex = from;
   return endTag.exec(html)?.index ?? -1;
 }
