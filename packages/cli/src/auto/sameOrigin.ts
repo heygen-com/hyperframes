@@ -11,6 +11,7 @@ type Asked = Pick<HTTPRequest, "url" | "initiator" | "redirectChain">;
 
 export interface OriginGuard {
   allowed: (request: Asked) => boolean;
+  has: (href: string) => boolean;
   check: () => void;
   failed: (err: unknown) => unknown;
 }
@@ -44,14 +45,7 @@ export const useTemplates = (project: string, read: () => Promise<string[]>): vo
 
 const SAVED_EFFECT = /^auto-p\d+\.html$/;
 
-/** Off its own origin, what the project's pages and its effects' templates write before any edit. */
-export async function addressesKnown(project: string): Promise<Set<string> | undefined> {
-  const templates = templatesOf.get(resolve(project));
-  if (!templates) return undefined;
-  const addresses = (templates.addresses ??= templates
-    .read()
-    .then((pages) => pages.flatMap((page) => [...pageAddresses(page)])));
-  addresses.catch(() => (templates.addresses = undefined));
+async function ownPages(project: string): Promise<string[]> {
   const folder = join(project, "compositions");
   const names = await readdir(folder).catch((): string[] => []);
   const own = [
@@ -60,8 +54,25 @@ export async function addressesKnown(project: string): Promise<Set<string> | und
       .filter((name) => name.endsWith(".html") && !SAVED_EFFECT.test(name))
       .map((name) => join(folder, name)),
   ];
-  const pages = await Promise.all(own.map((file) => readFile(file, "utf8").catch(() => "")));
+  return Promise.all(own.map((file) => readFile(file, "utf8").catch(() => "")));
+}
+
+/** Off its own origin, what the project's pages and its effects' templates write before any edit. */
+export async function addressesKnown(project: string): Promise<Set<string> | undefined> {
+  const templates = templatesOf.get(resolve(project));
+  if (!templates) return undefined;
+  const addresses = (templates.addresses ??= templates
+    .read()
+    .then((pages) => pages.flatMap((page) => [...pageAddresses(page)])));
+  addresses.catch(() => (templates.addresses = undefined));
+  const pages = await ownPages(project);
   return new Set([...(await addresses), ...pages.flatMap((page) => [...pageAddresses(page)])]);
+}
+
+export async function pagesKnown(project: string): Promise<string[] | undefined> {
+  const templates = templatesOf.get(resolve(project));
+  if (!templates) return undefined;
+  return [...(await templates.read()), ...(await ownPages(project))];
 }
 
 export function originGuard(html: string, pageUrl: string, known?: Set<string>): OriginGuard {
@@ -81,6 +92,18 @@ export function originGuard(html: string, pageUrl: string, known?: Set<string>):
   /** A library the page writes (GSAP from a CDN, a font sheet) loads its own parts; those count as written too. */
   const writtenByLibrary = (href: string) => written.add(keyOf(href)).size > 0;
   const first = (request: Asked) => request.redirectChain()[0]?.url() ?? request.url();
+  const has = (href: string) => {
+    if (!URL.canParse(href)) return false;
+    const url = new URL(href);
+    const whole = keyOf(url.href);
+    url.hash = "";
+    return (
+      url.origin === origin ||
+      ["data:", "about:", "blob:"].includes(url.protocol) ||
+      written.has(whole) ||
+      written.has(keyOf(url.href))
+    );
+  };
   const allowed = (request: Asked) => {
     const url = new URL(request.url());
     if (url.origin === origin || ["data:", "about:"].includes(url.protocol)) return true;
@@ -99,6 +122,7 @@ export function originGuard(html: string, pageUrl: string, known?: Set<string>):
   };
   return {
     allowed,
+    has,
     check: () => {
       const refused = refusal();
       if (refused) throw refused;

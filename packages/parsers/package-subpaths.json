@@ -182,6 +182,18 @@
       "types": "./dist/timeSpans.d.ts",
       "environments": ["browser", "bun", "node"]
     },
+    "./timeline-lanes": {
+      "source": "./src/timelineLanes.ts",
+      "runtime": "./dist/timelineLanes.js",
+      "types": "./dist/timelineLanes.d.ts",
+      "environments": ["browser", "bun", "node"]
+    },
+    "./timeline-lanes-html": {
+      "source": "./src/timelineLanesHtml.ts",
+      "runtime": "./dist/timelineLanesHtml.js",
+      "types": "./dist/timelineLanesHtml.d.ts",
+      "environments": ["browser", "bun", "node"]
+    },
     "./media-timing": {
       "source": "./src/mediaTiming.ts",
       "runtime": "./dist/mediaTiming.js",

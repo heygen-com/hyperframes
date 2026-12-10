@@ -1561,3 +1561,57 @@ describe("HDR blits of a source with its own alpha", () => {
     expect(red(canvas, 1)).toBeCloseTo(30500, -2);
   });
 });
+
+describe("HDR blits through a mask in canvas space", () => {
+  const solid = (count: number, red: number) => {
+    const buf = Buffer.alloc(count * 6);
+    for (let i = 0; i < count; i++) buf.writeUInt16LE(red, i * 6);
+    return buf;
+  };
+  const reds = (buf: Buffer) =>
+    Array.from({ length: buf.length / 6 }, (_, i) => buf.readUInt16LE(i * 6));
+  const mask = Uint16Array.of(65535, 0, 32768);
+
+  it("region: shows the source where the mask is opaque, the canvas where it is clear, a blend between", () => {
+    const canvas = solid(3, 1000);
+    blitRgb48leRegion(
+      canvas,
+      solid(3, 60000),
+      0,
+      0,
+      3,
+      1,
+      3,
+      1,
+      1,
+      undefined,
+      undefined,
+      undefined,
+      mask,
+    );
+    const [shown, hidden, half] = reds(canvas);
+    expect([shown, hidden]).toEqual([60000, 1000]);
+    expect(half).toBeCloseTo(30500, -2);
+  });
+
+  it("affine: the mask is read at the canvas pixel the source lands on", () => {
+    const canvas = solid(3, 1000);
+    blitRgb48leAffine(
+      canvas,
+      solid(3, 60000),
+      [1, 0, 0, 1, 0, 0],
+      3,
+      1,
+      3,
+      1,
+      1,
+      undefined,
+      undefined,
+      undefined,
+      mask,
+    );
+    const [shown, hidden, half] = reds(canvas);
+    expect([shown, hidden]).toEqual([60000, 1000]);
+    expect(half).toBeCloseTo(30500, -2);
+  });
+});

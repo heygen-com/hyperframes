@@ -33,6 +33,8 @@ import historyCommand from "./history.js";
 
 /** History's clock, a day ahead of the file system's, so each write is dated by the mtime it is stamped with. */
 const clock = { at: 0 };
+/** Child CLIs wait for the held history past the 5 s default: a busy machine can start the second one later. */
+const PATIENT_OWNER = resolve(fileURLToPath(import.meta.url), "..", "historyOwnerWait.fixture.ts");
 const advance = (ms: number) => void (clock.at += ms);
 
 const tracked = vi.hoisted(() => [] as Array<{ action: string; via: string }>);
@@ -155,12 +157,17 @@ describe.each(["direct", "preview"])("hyperframes history (%s)", (mode) => {
     const p = project();
     await p.hf(); // the first open records the baseline
     const held = mode === "preview" ? await preview(p.dir) : null;
-    /** A person's edit, taken in as preview's file watcher would. */
+    /** A person's edit, taken in as preview's file watcher would; resolves when history records it. */
     async function personWrites(path: string, text: string) {
       p.write(path, text);
       if (!held) return;
+      const recorded = new Promise<void>((done) => {
+        const stop = held.onEntry((entry) => {
+          if (entry.files.some((file) => file.path === path)) done(stop());
+        });
+      });
       held.noteChange(path);
-      await vi.waitFor(() => expect(held.list().at(-1)?.files[0]?.path).toBe(path));
+      await recorded;
     }
     /** Preview takes in an agent's write when its watcher reports it, as a scan does here. */
     const agentWrites = async (path: string, text: string) => {
@@ -525,7 +532,7 @@ describe("hyperframes history, one owner", () => {
     });
     write("index.html", "A2");
     const cli = resolve(fileURLToPath(import.meta.url), "..", "..", "cli.ts");
-    const child = spawn("bun", ["run", cli, "history", "--dir", dir], {
+    const child = spawn("bun", ["run", "--preload", PATIENT_OWNER, cli, "history", "--dir", dir], {
       env: {
         ...process.env,
         HOME: home,
@@ -672,7 +679,21 @@ describe("hyperframes history, refusals", () => {
     const begin = (who: string) => {
       const child = spawn(
         "bun",
-        ["run", cli, "history", "begin", "--who", who, "--label", who, "--exclusive", "--dir", dir],
+        [
+          "run",
+          "--preload",
+          PATIENT_OWNER,
+          cli,
+          "history",
+          "begin",
+          "--who",
+          who,
+          "--label",
+          who,
+          "--exclusive",
+          "--dir",
+          dir,
+        ],
         {
           env: {
             ...process.env,

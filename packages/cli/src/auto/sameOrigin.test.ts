@@ -109,3 +109,23 @@ describe("the addresses answered are the ones the pages had before any edit", ()
     }
   });
 });
+
+describe("the addresses a page holds as it plays", () => {
+  it.each([
+    ["its own server", `${AT}assets/clip.mp4`],
+    ["its own server, at a time", `${AT}assets/clip.mp4#t=2`],
+    ["a blob", `blob:${AT}1f2e`],
+    ["the script it writes", GSAP],
+    ["the script it writes, at a fragment", `${GSAP}#t=2`],
+  ])("keeps %s", (_, href) => {
+    expect(originGuard(PAGE, AT).has(href)).toBe(true);
+  });
+
+  it.each([
+    ["another host", "https://host/x.png"],
+    ["a script address", "javascript:go()"],
+    ["no address at all", "http://["],
+  ])("does not keep %s", (_, href) => {
+    expect(originGuard(PAGE, AT).has(href)).toBe(false);
+  });
+});
