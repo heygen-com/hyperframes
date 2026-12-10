@@ -622,6 +622,22 @@ describe("hyperframes history, refusals", () => {
     expect([read("index.html"), read("notes.html")]).toEqual(["A2", "N"]);
   });
 
+  it("undo --who reverts nothing while the kept last-turn map cannot be read", async () => {
+    const { dir, read, hf, turn } = project();
+    await hf();
+    await turn("claude", "Retitle", "index.html", "A2");
+    await turn("claude", "Renote", "notes.html", "N2");
+    expect((await hf("undo", "--who", "claude")).code).toBe(0);
+    writeFileSync(keptLastTurns(dir), "{");
+
+    const again = await hf("undo", "--who", "claude");
+    expect([again.code, again.err]).toEqual([
+      2,
+      "claude's last turn is not known on this machine; undo an entry by its id",
+    ]);
+    expect([read("index.html"), read("notes.html")]).toEqual(["A2", "N"]);
+  });
+
   it("undo --who reverts nothing while the last-turn map cannot be read", async () => {
     const { dir, read, hf, turn } = project();
     await hf();

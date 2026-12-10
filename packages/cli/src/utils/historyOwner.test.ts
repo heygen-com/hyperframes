@@ -135,6 +135,20 @@ describe("history turn markers from the project folder", () => {
     expect(await openTurn(dir)).toBeUndefined();
   });
 
+  it("believes no turn in a copied folder, also once a direct open has taken the copy in", async () => {
+    historyDeps.historyRoot = tempDir("hf-history-owner-root-");
+    const dir = await projectWithMarker("7f3c2a1e-0b4d-4c8e-9a6f-2d1b3c4e5f65");
+    const copy = tempDir("hf-history-marker-copy-");
+    cpSync(dir, copy, { recursive: true });
+    const historyId = readFileSync(join(dir, ".hyperframes", "history-id"), "utf-8").trim();
+    rmSync(join(historyDeps.historyRoot, historyId, "project.json"));
+    historyDeps.findServer = async () => null;
+    const openTurn = (folder: string) => withOwner(folder, async (_owner, turn) => turn?.id);
+
+    expect(await openTurn(copy)).toBeUndefined();
+    expect(await openTurn(copy)).toBeUndefined();
+  });
+
   it("sends a turn id only as one encoded path segment of its own close route", async () => {
     const preview = await recordingPreview();
     historyDeps.findServer = async () => ({ port: preview.port, projectName: "p" }) as never;

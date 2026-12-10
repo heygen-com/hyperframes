@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { accessSync, constants, rmSync } from "node:fs";
+import { accessSync, constants, rmSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { terminalText } from "@hyperframes/core/terminal-text";
@@ -129,14 +129,27 @@ function lastWriteFileTime(dir: string, turn: Turn): number | undefined {
 /** This project's history folder on this machine; null until this machine's history was recorded for this folder. */
 const turnHome = (dir: string) => recordedHistoryDir(dir, historyDeps.historyRoot);
 
+/** A record kept with the history: undefined when there is none, null when it cannot be read. */
 function readKept(home: string | null, name: string): unknown {
-  if (!home) return null;
+  if (!home) return undefined;
   try {
     return JSON.parse(readPlainFile(join(home, name), MAX_RECORD_BYTES));
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? undefined : null;
+  }
+}
+
+function folderOf(dir: string): string | null {
+  try {
+    const { ino, birthtimeMs } = statSync(resolve(dir));
+    return `${ino}:${birthtimeMs}`;
   } catch {
     return null;
   }
 }
+
+const keptFor = (dir: string, value: unknown) =>
+  isRecord(value) && value.folder !== undefined && value.folder === folderOf(dir);
 
 function keptIn(home: string | null, name: string, data: string): boolean {
   if (!home) return false;
@@ -161,10 +174,13 @@ function writeRecordOrRefuse(dir: string, name: string, data: string): void {
 }
 
 /** The open turn, or null; a marker with no last write time cannot say when the turn ended, so it has. */
-const readTurnAt = (home: string | null) => parseTurn(readKept(home, KEPT_TURN));
+function readTurnAt(home: string | null, dir: string): Turn | null {
+  const kept = readKept(home, KEPT_TURN);
+  return keptFor(dir, kept) ? parseTurn(kept) : null;
+}
 
 async function readTurn(dir: string): Promise<Turn | null> {
-  return readTurnAt(await turnHome(dir));
+  return readTurnAt(await turnHome(dir), dir);
 }
 
 export async function writeTurn(dir: string, turn: Turn | null): Promise<void> {
@@ -173,7 +189,8 @@ export async function writeTurn(dir: string, turn: Turn | null): Promise<void> {
     if (home) rmSync(join(home, KEPT_TURN), { force: true });
     return void removeRecord(dir, TURN_FILE);
   }
-  keep(home, KEPT_TURN, JSON.stringify({ ...turn, writtenAt: historyDeps.now() }));
+  const folder = folderOf(dir);
+  keep(home, KEPT_TURN, JSON.stringify({ ...turn, writtenAt: historyDeps.now(), folder }));
   try {
     writeRecordOrRefuse(dir, TURN_FILE, "{}\n");
   } catch (error) {
@@ -198,9 +215,11 @@ function unknownIn(text: string): LastTurns {
   }
 }
 
-function keptLastTurns(home: string | null): LastTurns {
+function keptLastTurns(home: string | null, dir: string): LastTurns {
   const value = readKept(home, KEPT_LAST_TURNS);
-  if (!isRecord(value) || !isRecord(value.turns)) return { turns: {} };
+  if (value === undefined) return { turns: {} };
+  if (!keptFor(dir, value) || !isRecord(value) || !isRecord(value.turns))
+    return { turns: {}, othersUnknown: true };
   const turns = Object.entries(value.turns).filter(([, parts]) => parts === null || isIds(parts));
   return {
     turns: Object.fromEntries(turns) as LastTurns["turns"],
@@ -210,7 +229,7 @@ function keptLastTurns(home: string | null): LastTurns {
 
 /** Each agent's last ended turn, as the entries it filed; an older version's map in the project only adds unknowns. */
 function readLastTurns(dir: string, home: string | null): LastTurns {
-  const kept = keptLastTurns(home);
+  const kept = keptLastTurns(home, dir);
   if (recordKind(dir, OLDER_LAST_TURNS_FILE) === "absent") return kept;
   const older = unknownIn(readRecord(dir, OLDER_LAST_TURNS_FILE, MAX_RECORD_BYTES));
   return {
@@ -250,7 +269,7 @@ export async function endTurn(
   const last = readLastTurns(dir, home);
   // Recorded before the marker goes, so a crash between the two never leaves the older turn as the last one.
   const turns = { ...last.turns, [turn.who.name]: parts };
-  keep(home, KEPT_LAST_TURNS, JSON.stringify({ ...last, turns }));
+  keep(home, KEPT_LAST_TURNS, JSON.stringify({ ...last, turns, folder: folderOf(dir) }));
   removeRecord(dir, OLDER_LAST_TURNS_FILE);
   await writeTurn(dir, null);
   return { entry, parts };
@@ -327,7 +346,7 @@ async function directOwner(
     pruneGoneProjectsBudgetMs: 1000,
     ownerWaitMs,
     closedWindowAfterOwnership: () => {
-      turn = readTurnAt(home);
+      turn = readTurnAt(home, projectDir);
       return turn
         ? {
             id: turn.id,
