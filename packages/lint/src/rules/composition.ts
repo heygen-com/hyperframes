@@ -1168,6 +1168,7 @@ export const compositionRules: Array<(ctx: LintContext) => HyperframeLintFinding
   ({ scripts }) => {
     const findings: HyperframeLintFinding[] = [];
     for (const script of scripts) {
+      if (!script.content.includes("querySelector")) continue;
       const templateLiteralSelectorPattern =
         /(?:querySelector|querySelectorAll)\s*\(\s*`[^`]*\$\{[^}]+\}[^`]*`\s*\)/g;
       const scanned = stripJsCode(script.content);
@@ -1373,6 +1374,7 @@ export const compositionRules: Array<(ctx: LintContext) => HyperframeLintFinding
     if (isRegistrySourceFile(options.filePath) || isRegistryInstalledFile(rawSource)) return [];
     const findings: HyperframeLintFinding[] = [];
     for (const script of scripts) {
+      if (!script.content.includes("requestAnimationFrame")) continue;
       const stripped = stripJsCode(blankInlinedLibraries(script.content));
       if (/requestAnimationFrame\s*\(/.test(stripped)) {
         findings.push({
@@ -1394,6 +1396,9 @@ export const compositionRules: Array<(ctx: LintContext) => HyperframeLintFinding
     if (isRegistrySourceFile(options.filePath) || isRegistryInstalledFile(rawSource)) return [];
     const findings: HyperframeLintFinding[] = [];
     for (const script of scripts) {
+      if (!script.content.includes("setTimeout") && !script.content.includes("setInterval")) {
+        continue;
+      }
       const match = TIMER_CALL_PATTERN.exec(stripJsCode(blankInlinedLibraries(script.content)));
       if (!match) continue;
       findings.push({
@@ -2003,6 +2008,7 @@ export const compositionRules: Array<(ctx: LintContext) => HyperframeLintFinding
 
   // multiple_scene_templates: the renderer takes the first scene template of a file with no live root.
   ({ rawSource }) => {
+    if (!/<template\b/i.test(rawSource)) return [];
     const { document } = parseHTML(rawSource);
     if (document.querySelector("[data-composition-id]")) return [];
     const templates = Array.from(document.querySelectorAll("template")).filter(isHtmlTemplate);
