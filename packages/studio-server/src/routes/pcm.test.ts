@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { clearFfBinaryLookupCache, findFfBinary } from "@hyperframes/parsers/ff-binaries";
 import { registerPcmRoutes } from "./pcm";
 import { stubAdapter } from "./stubAdapter.test-helpers";
+import { withPrivateFilesAndStudioPreparedFile } from "./privateMedia.test-helpers";
 
 const ffmpeg = findFfBinary("ffmpeg");
 const dirs: string[] = [];
@@ -103,5 +104,17 @@ describe("GET /projects/:id/pcm/*", () => {
     expect((await app.request("http://localhost/projects/p/pcm/gone.wav?rate=48000")).status).toBe(
       404,
     );
+  });
+
+  // fails without the fix: a private file was probed, so it answered 422 "no audio stream" where a missing one answers
+  // 404, which told a project's script that the private path exists.
+  it("answers a private file exactly as a missing one", async () => {
+    const { app, dir } = project();
+    const missing = await app.request("http://localhost/projects/p/pcm/nothing.wav?rate=48000");
+    const missingBody = await missing.json();
+    for (const path of await withPrivateFilesAndStudioPreparedFile(dir)) {
+      const res = await app.request(`http://localhost/projects/p/pcm/${path}?rate=48000`);
+      expect([res.status, await res.json()], path).toEqual([missing.status, missingBody]);
+    }
   });
 });
