@@ -6,9 +6,10 @@ import { spawnSync } from "node:child_process";
 import {
   extractAllVideoFrames,
   extractVideoFramesRange,
+  sdrJpegBt601FullRangeFilter,
   type VideoElement,
 } from "./videoFrameExtractor.js";
-import { extractVideoMetadata } from "../utils/ffprobe.js";
+import { extractVideoMetadata, type VideoMetadata } from "../utils/ffprobe.js";
 import { runFfmpeg } from "../utils/runFfmpeg.js";
 
 // Pass-through, so a test can tell whether extraction ran ffmpeg.
@@ -856,4 +857,55 @@ describe.skipIf(!HAS_FFMPEG)("video frame extraction format", () => {
       first.totalFrames,
     );
   }, 60_000);
+
+  describe("sdrJpegBt601FullRangeFilter", () => {
+    const baseMeta = (overrides: Partial<VideoMetadata> = {}): VideoMetadata => ({
+      durationSeconds: 10,
+      videoStreamDurationSeconds: 10,
+      width: 1920,
+      height: 1080,
+      fps: 30,
+      videoCodec: "h264",
+      hasAudio: false,
+      isVFR: false,
+      hasAlpha: false,
+      colorSpace: { colorSpace: "bt709", colorPrimaries: "bt709", colorTransfer: "bt709" },
+      colorRange: "tv",
+      pixelFormat: "yuv420p",
+      ...overrides,
+    });
+
+    it("uses slice-threaded fast colorspace conversion for 8-bit planar SDR YUV sources", () => {
+      expect(sdrJpegBt601FullRangeFilter(baseMeta())).toBe(
+        "colorspace=ispace=bt709:iprimaries=bt709:itrc=iec61966-2-1:irange=tv:space=bt470bg:primaries=bt709:trc=iec61966-2-1:range=pc:fast=1,format=yuv420p",
+      );
+      expect(
+        sdrJpegBt601FullRangeFilter(
+          baseMeta({ colorSpace: null, height: 480, colorRange: undefined }),
+        ),
+      ).toBe(
+        "colorspace=ispace=smpte170m:iprimaries=bt709:itrc=iec61966-2-1:space=bt470bg:primaries=bt709:trc=iec61966-2-1:range=pc:fast=1,format=yuv420p",
+      );
+      expect(
+        sdrJpegBt601FullRangeFilter(baseMeta({ pixelFormat: "yuvj420p", colorRange: undefined })),
+      ).toContain(":irange=pc:");
+    });
+
+    it("falls back to gbrp conversion for hwaccel, HDR tone-map, non-planar, or unsupported matrices", () => {
+      for (const filter of [
+        sdrJpegBt601FullRangeFilter(baseMeta(), { hwaccelActive: true }),
+        sdrJpegBt601FullRangeFilter(baseMeta(), { toneMappedToSdr: true }),
+        sdrJpegBt601FullRangeFilter(baseMeta({ pixelFormat: "rgb24" })),
+        sdrJpegBt601FullRangeFilter(baseMeta({ pixelFormat: "yuv420p10le" })),
+        sdrJpegBt601FullRangeFilter(baseMeta({ pixelFormat: undefined })),
+        sdrJpegBt601FullRangeFilter(
+          baseMeta({
+            colorSpace: { colorSpace: "gbr", colorPrimaries: "bt709", colorTransfer: "bt709" },
+          }),
+        ),
+      ]) {
+        expect(filter).toContain("format=gbrp");
+      }
+    });
+  });
 });

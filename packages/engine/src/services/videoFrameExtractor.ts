@@ -369,6 +369,39 @@ function halveToCoverScaleFilter(box: { width: number; height: number }): string
 const SDR_JPEG_AS_BT601_FULL_RANGE_FILTER =
   "scale=flags=neighbor+accurate_rnd,format=gbrp,scale=out_color_matrix=bt601:out_range=pc:flags=neighbor,format=yuv420p";
 
+const FAST_SDR_JPEG_PIX_FMTS = new Set([
+  "yuv420p",
+  "yuvj420p",
+  "yuv422p",
+  "yuvj422p",
+  "yuv444p",
+  "yuvj444p",
+]);
+const FAST_SDR_JPEG_MATRICES = new Set(["bt709", "bt470bg", "smpte170m", "fcc", "smpte240m"]);
+
+/** Slice-threaded YUV matrix/range conversion for 8-bit planar SDR sources; falls back to gbrp otherwise. */
+export function sdrJpegBt601FullRangeFilter(
+  metadata: VideoMetadata,
+  options: { toneMappedToSdr?: boolean; hwaccelActive?: boolean } = {},
+): string {
+  if (options.toneMappedToSdr || options.hwaccelActive) return SDR_JPEG_AS_BT601_FULL_RANGE_FILTER;
+  const pixFmt = metadata.pixelFormat;
+  if (!pixFmt || !FAST_SDR_JPEG_PIX_FMTS.has(pixFmt)) return SDR_JPEG_AS_BT601_FULL_RANGE_FILTER;
+  const rawMatrix = metadata.colorSpace?.colorSpace;
+  const matrix =
+    rawMatrix && rawMatrix !== "unknown"
+      ? rawMatrix
+      : untaggedVideoMatrix(metadata.videoCodec, metadata.height);
+  if (!FAST_SDR_JPEG_MATRICES.has(matrix)) return SDR_JPEG_AS_BT601_FULL_RANGE_FILTER;
+  const irange =
+    metadata.colorRange === "pc" || pixFmt.startsWith("yuvj")
+      ? ":irange=pc"
+      : metadata.colorRange === "tv"
+        ? ":irange=tv"
+        : "";
+  return `colorspace=ispace=${matrix}:iprimaries=bt709:itrc=iec61966-2-1${irange}:space=bt470bg:primaries=bt709:trc=iec61966-2-1:range=pc:fast=1,format=yuv420p`;
+}
+
 let warnedMissingZscale = false;
 
 async function toneMapsWithZscale(): Promise<boolean> {
@@ -1263,6 +1296,7 @@ interface VideoFilterChainInput {
   isHdr: boolean;
   sdrToHdrTransfer?: ExtractionOptions["sdrToHdrTransfer"];
   shownBox?: ExtractionOptions["shownBox"];
+  hwaccelActive?: boolean;
 }
 
 /** The one place that decides which source frame a slot shows and how its colour is converted. */
@@ -1312,7 +1346,12 @@ function videoFilterChain(
     tail.push(...sdrCanvasColourFilters(metadata, toneMappedToSdr));
     if (format === "jpg") {
       if (input.shownBox) tail.push(halveToCoverScaleFilter(input.shownBox));
-      tail.push(SDR_JPEG_AS_BT601_FULL_RANGE_FILTER);
+      tail.push(
+        sdrJpegBt601FullRangeFilter(metadata, {
+          toneMappedToSdr,
+          hwaccelActive: input.hwaccelActive,
+        }),
+      );
     }
   }
   return (seek, decodeFrom) => [...head, ...sampling(seek, decodeFrom), ...tail];
@@ -1551,27 +1590,12 @@ async function extractVideoFramesRangeUnredacted(
   const frameColour = toneMappedToSdr
     ? await readFirstFrameColour(videoPath, metadata.videoCodec)
     : undefined;
-  const filtersFor = videoFilterChain({
-    metadata,
-    format,
-    ffmpegFps,
-    sampleAtOutputFps,
-    keepsHdrForChrome,
-    toneMapFrom: frameColour,
-    isHdr,
-    sdrToHdrTransfer: options.sdrToHdrTransfer,
-    shownBox: options.shownBox,
-  });
   const encodeArgs = ["-q:v", format === "jpg" ? String(Math.ceil((100 - quality) / 3)) : "0"];
   // Render-scoped temp frames are read once; level 1 measured 3-5x faster for ~14% larger files.
   if (format === "png") encodeArgs.push("-compression_level", "1");
   encodeArgs.push("-y", outputPattern);
 
   const runOptions = { signal, timeout: ffmpegProcessTimeout };
-  const filterArgsFor = (seek: number, decodeFrom = seek): string[] => {
-    const filters = filtersFor(seek, decodeFrom);
-    return filters.length > 0 ? ["-vf", filters.join(",")] : [];
-  };
   const segmentFrames = Math.round(EXTRACTION_SEGMENT_SECONDS * fps);
   const windowFrames = extractionFrameCountForDuration(duration, normalizedFps, metadata.isVFR);
   const framesBeforeSourceEnd = extractionFrameCountForDuration(
@@ -1582,8 +1606,24 @@ async function extractVideoFramesRangeUnredacted(
   const totalFrames = metadata.isVFR ? windowFrames : Math.min(windowFrames, framesBeforeSourceEnd);
   // A `-t` window ends at the nearest slot; segments read a frame past and keep exactly their own.
   // A decimal rate counts zero frames here and keeps the `-t` window.
-  const extract = (hwaccel: string[]) =>
-    sampleAtOutputFps && (options.frameRanges || totalFrames > 0)
+  const extract = (hwaccel: string[]) => {
+    const filtersFor = videoFilterChain({
+      metadata,
+      format,
+      ffmpegFps,
+      sampleAtOutputFps,
+      keepsHdrForChrome,
+      toneMapFrom: frameColour,
+      isHdr,
+      sdrToHdrTransfer: options.sdrToHdrTransfer,
+      shownBox: options.shownBox,
+      hwaccelActive: hwaccel.length > 0,
+    });
+    const filterArgsFor = (seek: number, decodeFrom = seek): string[] => {
+      const filters = filtersFor(seek, decodeFrom);
+      return filters.length > 0 ? ["-vf", filters.join(",")] : [];
+    };
+    return sampleAtOutputFps && (options.frameRanges || totalFrames > 0)
       ? runSegmentedExtraction({
           decodeArgs: [...hwaccel, ...decodeArgs],
           filterAndEncodeArgs: (seek, decodeFrom) => [
@@ -1623,6 +1663,7 @@ async function extractVideoFramesRangeUnredacted(
             },
           );
         }, signal);
+  };
   options.onProgress?.({
     planned: options.frameRanges
       ? options.frameRanges.reduce((sum, range) => sum + range.frames, 0)
