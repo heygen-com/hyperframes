@@ -1350,24 +1350,115 @@ describe("createColorGradingRuntime", () => {
 
     const uploadsBefore = texImage2DCalls.length;
     expect(runtime.redraw()).toBe(1);
+    // The showing shot already rendered this exact image + grade, so redraw skips re-uploading it.
+    expect(texImage2DCalls.length - uploadsBefore).toBe(0);
+    // Changing the showing shot's grade uploads only that shot, never the hidden ones.
+    const lastImg = scenes.at(-1)!.querySelector("img")!;
+    lastImg.style.setProperty("--hf-color-grading-exposure", "0.25");
+    expect(runtime.redraw()).toBe(1);
     expect(texImage2DCalls.length - uploadsBefore).toBe(1);
     for (const scene of scenes.slice(0, -1)) {
       const canvas = scene.querySelector<HTMLCanvasElement>("[data-hf-color-grading-canvas]");
       expect(canvas?.style.visibility).toBe("hidden");
     }
 
-    // A shot that shows again draws graded again.
+    // A shot that shows again reuses its rendered graded canvas without re-uploading.
     const [first, , , last] = scenes;
     first!.style.visibility = "visible";
     last!.style.visibility = "hidden";
     const uploadsBack = texImage2DCalls.length;
     expect(runtime.redraw()).toBe(1);
-    expect(texImage2DCalls.length - uploadsBack).toBe(1);
+    expect(texImage2DCalls.length - uploadsBack).toBe(0);
     const canvas = first!.querySelector<HTMLCanvasElement>("[data-hf-color-grading-canvas]");
     expect(canvas?.style.visibility).toBe("visible");
     expect(first!.querySelector("img")?.getAttribute(COLOR_GRADING_SOURCE_HIDDEN_ATTR)).toBe(
       "true",
     );
+  });
+
+  it("skips redundant WebGL uploads for unchanged graded images and invalidates on change", async () => {
+    const image = makeDrawableImage();
+    image.src = "https://example.test/shot0.png";
+    document.body.appendChild(image);
+    runtime = createColorGradingRuntime();
+    const afterInit = texImage2DCalls.length;
+    expect(afterInit).toBeGreaterThan(0);
+
+    // Repeat redraw and waitForActiveLuts with no change do zero uploads.
+    expect(runtime.redraw()).toBe(1);
+    await runtime.waitForActiveLuts();
+    expect(texImage2DCalls.length).toBe(afterInit);
+
+    // Changing grading invalidates and uploads once.
+    image.style.setProperty("--hf-color-grading-exposure", "0.5");
+    expect(runtime.redraw()).toBe(1);
+    expect(texImage2DCalls.length).toBe(afterInit + 1);
+    expect(runtime.redraw()).toBe(1);
+    expect(texImage2DCalls.length).toBe(afterInit + 1);
+
+    // Changing image src or firing load invalidates and uploads.
+    image.src = "https://example.test/shot1.png";
+    expect(runtime.redraw()).toBe(1);
+    expect(texImage2DCalls.length).toBe(afterInit + 2);
+    image.dispatchEvent(new Event("load"));
+    expect(texImage2DCalls.length).toBe(afterInit + 3);
+  });
+
+  it("redraws time-dependent effects when time advances, while skipping duplicate same-frame draws", async () => {
+    let time = 0;
+    (window as Window & { __player?: { getTime?: () => number } }).__player = {
+      getTime: () => time,
+    };
+    const image = makeDrawableImage();
+    image.src = "https://example.test/grain.png";
+    image.setAttribute(HF_COLOR_GRADING_ATTR, serializeHfColorGrading({ details: { grain: 0.4 } }));
+    document.body.appendChild(image);
+    runtime = createColorGradingRuntime();
+    const afterInit = texImage2DCalls.length;
+
+    // Duplicate same-frame draw (e.g. waitForActiveLuts after seek) skips upload.
+    await runtime.waitForActiveLuts();
+    expect(texImage2DCalls.length).toBe(afterInit);
+
+    // Advancing frame time changes grainSeed, triggering a fresh upload.
+    time = 1 / 30;
+    expect(runtime.redraw()).toBe(1);
+    expect(texImage2DCalls.length).toBe(afterInit + 1);
+    delete (window as Window & { __player?: { getTime?: () => number } }).__player;
+  });
+
+  it("skips duplicate draws for the same injected video render frame and redraws when the frame src changes", async () => {
+    const { video } = startRuntimeWithVideo();
+    const frame = document.createElement("img");
+    frame.id = `__render_frame_${video.id}__`;
+    frame.className = "__render_frame__";
+    frame.src = "https://example.test/__hyperframes_video_frames__/0";
+    Object.defineProperty(frame, "complete", { value: true, configurable: true });
+    Object.defineProperty(frame, "naturalWidth", { value: 640, configurable: true });
+    Object.defineProperty(frame, "naturalHeight", { value: 360, configurable: true });
+    video.after(frame);
+
+    expect(runtime?.redraw()).toBe(1);
+    const afterFirstFrame = texImage2DCalls.length;
+
+    // waitForActiveLuts on the same frame skips redundant upload.
+    await runtime?.waitForActiveLuts();
+    expect(texImage2DCalls.length).toBe(afterFirstFrame);
+
+    // Next injected video frame URL uploads once.
+    frame.src = "https://example.test/__hyperframes_video_frames__/1";
+    expect(runtime?.redraw()).toBe(1);
+    expect(texImage2DCalls.length).toBe(afterFirstFrame + 1);
+  });
+
+  it("never skips redraws for animated GIF images", () => {
+    const image = makeDrawableImage();
+    image.src = "https://example.test/loop.gif";
+    document.body.appendChild(image);
+    runtime = createColorGradingRuntime();
+    const afterInit = texImage2DCalls.length;
+    expect(runtime.redraw()).toBe(1);
+    expect(texImage2DCalls.length).toBe(afterInit + 1);
   });
 
   it.each([

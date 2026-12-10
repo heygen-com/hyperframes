@@ -223,6 +223,11 @@ interface ColorGradingRenderer extends EffectRenderState {
   glCanvas: HTMLCanvasElement;
 }
 
+interface LastColorGradingRender {
+  pixels: HTMLImageElement;
+  key: string;
+}
+
 interface ColorGradingEntry extends ColorGradingRenderer {
   element: ColorGradingMediaElement;
   grading: ResolvedHfColorGrading;
@@ -231,6 +236,7 @@ interface ColorGradingEntry extends ColorGradingRenderer {
   lutLoadingSrc: string | null;
   lutError: string | null;
   drawError: string | null;
+  lastRender: LastColorGradingRender | null;
   source: EntrySource;
   animationFrame: number | null;
   videoFrameHandle: number | null;
@@ -2166,6 +2172,7 @@ function adoptContext(
   entry: ColorGradingEntry,
   context: { canvas: HTMLCanvasElement; gl: WebGLRenderingContext },
 ): void {
+  entry.lastRender = null;
   entry.contextLost = !moveToContext(entry, context);
   entry.drawError = entry.contextLost ? "WebGL context rebuild failed" : null;
   if (entry.contextLost) restoreSourceElement(entry);
@@ -2898,6 +2905,12 @@ function fitToGpuLimits(width: number, height: number): { width: number; height:
   return scale < 1 ? fitted : { width: Math.round(width), height: Math.round(height) };
 }
 
+function setStyleProp(style: CSSStyleDeclaration, prop: string, value: string): void {
+  if (style.getPropertyValue(prop) !== value) {
+    style.setProperty(prop, value);
+  }
+}
+
 function updateCanvasLayout(
   entry: ColorGradingEntry,
   styleSource: HTMLElement,
@@ -2908,20 +2921,20 @@ function updateCanvasLayout(
 
   const computed = window.getComputedStyle(styleSource);
   copyMediaVisualStyles(canvas.style, computed);
-  canvas.style.filter = ownFilter(element);
-  canvas.style.borderStyle = "none";
-  canvas.style.pointerEvents = "none";
-  canvas.style.position = "absolute";
-  canvas.style.inset = "auto";
-  canvas.style.left = `${element.offsetLeft}px`;
-  canvas.style.top = `${element.offsetTop}px`;
-  canvas.style.right = "auto";
-  canvas.style.bottom = "auto";
-  canvas.style.width = `${element.offsetWidth}px`;
-  canvas.style.height = `${element.offsetHeight}px`;
-  canvas.style.display = "block";
-  canvas.style.opacity = entry.sourceOpacityForCanvas;
-  canvas.style.visibility = entry.sourceVisibleForCanvas ? "visible" : "hidden";
+  setStyleProp(canvas.style, "filter", ownFilter(element));
+  setStyleProp(canvas.style, "border-style", "none");
+  setStyleProp(canvas.style, "pointer-events", "none");
+  setStyleProp(canvas.style, "position", "absolute");
+  setStyleProp(canvas.style, "inset", "auto");
+  setStyleProp(canvas.style, "left", `${element.offsetLeft}px`);
+  setStyleProp(canvas.style, "top", `${element.offsetTop}px`);
+  setStyleProp(canvas.style, "right", "auto");
+  setStyleProp(canvas.style, "bottom", "auto");
+  setStyleProp(canvas.style, "width", `${element.offsetWidth}px`);
+  setStyleProp(canvas.style, "height", `${element.offsetHeight}px`);
+  setStyleProp(canvas.style, "display", "block");
+  setStyleProp(canvas.style, "opacity", entry.sourceOpacityForCanvas);
+  setStyleProp(canvas.style, "visibility", entry.sourceVisibleForCanvas ? "visible" : "hidden");
 
   const rect = element.getBoundingClientRect();
   const cssWidth = resolvedLayoutSize(element.offsetWidth, rect.width);
@@ -3415,6 +3428,85 @@ function canonicalFrameTime(element: ColorGradingMediaElement): number {
   return isVideoElement(element) ? Math.max(0, element.currentTime) : 0;
 }
 
+const ANIMATED_GIF_SRC = /\.gif(?:[?#]|$)|^data:image\/gif/i;
+
+function gradeUsesGrainSeed(grading: ResolvedHfColorGrading): boolean {
+  return grading.details.grain > 0 || grading.effects.filmArtifacts > 0;
+}
+
+function gradeUsesEffectTime(grading: ResolvedHfColorGrading): boolean {
+  return (
+    grading.effects.tapeDamage > 0 ||
+    grading.effects.digitalGlitch > 0 ||
+    (grading.effects.crosshatch > 0 && grading.effects.crosshatchWave > 0)
+  );
+}
+
+function lutKeyPart(
+  lut: RuntimeLutTexture | null,
+): readonly [string, number, number, number] | null {
+  return lut ? [lut.src, lut.size, lut.textureWidth, lut.textureHeight] : null;
+}
+
+function compareKeyPart(
+  compare: RuntimeColorGradingCompareState,
+): readonly [number, number, number] | false {
+  return compare.enabled ? [compare.position, compare.softness, compare.lineWidth] : false;
+}
+
+function computeImageRenderKey(
+  entry: ColorGradingEntry,
+  pixels: DrawableFrame["pixels"],
+  layout: { width: number; height: number },
+  uv: ReturnType<typeof calculateObjectFitUv>,
+  grading: ResolvedHfColorGrading,
+  lut: RuntimeLutTexture | null,
+  frameTime: number,
+  grainSeed: number,
+): string | null {
+  if (entry.glCanvas === entry.canvas || !isImageElement(pixels) || drawsGated()) return null;
+  const src = pixels.currentSrc || pixels.src || "";
+  if (ANIMATED_GIF_SRC.test(src)) return null;
+  return JSON.stringify([
+    src,
+    pixels.naturalWidth,
+    pixels.naturalHeight,
+    layout.width,
+    layout.height,
+    uv.scaleX,
+    uv.scaleY,
+    uv.offsetX,
+    uv.offsetY,
+    grading,
+    lutKeyPart(lut),
+    compareKeyPart(entry.compare),
+    gradeUsesGrainSeed(grading) ? grainSeed : null,
+    gradeUsesEffectTime(grading) ? frameTime : null,
+  ]);
+}
+
+function matchesLastRender(
+  entry: ColorGradingEntry,
+  pixels: DrawableFrame["pixels"],
+  renderKey: string | null,
+): boolean {
+  return (
+    renderKey !== null &&
+    entry.hasDrawn &&
+    entry.lastRender?.pixels === pixels &&
+    entry.lastRender.key === renderKey
+  );
+}
+
+function rememberLastRender(
+  entry: ColorGradingEntry,
+  pixels: DrawableFrame["pixels"],
+  renderKey: string | null,
+): void {
+  entry.lastRender =
+    renderKey !== null && isImageElement(pixels) ? { pixels, key: renderKey } : null;
+}
+
 function renderGradedFrame(
   entry: ColorGradingEntry,
   pixels: DrawableFrame["pixels"],
@@ -3422,9 +3514,23 @@ function renderGradedFrame(
   uv: ReturnType<typeof calculateObjectFitUv>,
 ): void {
   const { gl, program } = entry;
-  fitSharedCanvas(entry, layout);
   const grading = readAnimatedGrading(entry);
   const lut = ensureEntryLut(entry);
+  const frameTime = canonicalFrameTime(entry.element);
+  const grainSeed = entry.grainSeed + Math.floor(frameTime * 60);
+  const renderKey = computeImageRenderKey(
+    entry,
+    pixels,
+    layout,
+    uv,
+    grading,
+    lut,
+    frameTime,
+    grainSeed,
+  );
+  if (matchesLastRender(entry, pixels, renderKey)) return;
+
+  fitSharedCanvas(entry, layout);
   // Browser media elements are top-left oriented; WebGL texture coordinates
   // are bottom-left oriented unless the upload is flipped.
   uploadSourceTexture(gl, program.texture, pixels);
@@ -3437,8 +3543,6 @@ function renderGradedFrame(
   gl.viewport(0, 0, layout.width, layout.height);
   const shader = useMainShader(gl, program, grading, entry.compare);
   bindProgramTextures(gl, program, prepared);
-  const frameTime = canonicalFrameTime(entry.element);
-  const grainSeed = entry.grainSeed + Math.floor(frameTime * 60);
   applyUniforms(
     gl,
     program,
@@ -3461,6 +3565,7 @@ function renderGradedFrame(
     throw new Error("The GPU's drawing buffer is smaller than the grading canvas");
   }
   presentEntry(entry, layout);
+  rememberLastRender(entry, pixels, renderKey);
 }
 
 function placeCanvas(
@@ -3521,6 +3626,7 @@ function drawEntry(entry: ColorGradingEntry): boolean {
 }
 
 function failDraw(entry: ColorGradingEntry, err: unknown): void {
+  entry.lastRender = null;
   entry.drawError = err instanceof Error ? err.message : "Shader draw failed";
   entry.canvas.style.display = "none";
   restoreSourceElement(entry);
@@ -3755,7 +3861,11 @@ function installEntryListeners(entry: ColorGradingEntry): void {
     drawEntry(entry);
     scheduleVideoDraw(entry);
   };
-  addListener(entry, entry.element, "load", redraw);
+  const redrawOnLoad = () => {
+    entry.lastRender = null;
+    drawEntry(entry);
+  };
+  addListener(entry, entry.element, "load", redrawOnLoad);
   addListener(entry, entry.element, "loadedmetadata", redraw);
   addListener(entry, entry.element, "loadeddata", redrawOnPresentedFrame);
   addListener(entry, entry.element, "seeked", redrawOnPresentedFrame);
@@ -3903,6 +4013,7 @@ export function createColorGradingRuntime(pausedMediaLease?: {
       event.preventDefault();
       idleRenderers.length = 0;
       for (const entry of trackedEntries()) {
+        entry.lastRender = null;
         entry.contextLost = true;
         entry.drawError = "WebGL context lost";
         entry.canvas.style.display = "none";
@@ -3914,6 +4025,7 @@ export function createColorGradingRuntime(pausedMediaLease?: {
       if (shared?.canvas !== canvas) return;
       wallClearTimeout(rebuildTimer);
       for (const entry of trackedEntries()) {
+        entry.lastRender = null;
         entry.contextLost = !replaceProgramResources(entry);
         entry.drawError = entry.contextLost ? "WebGL context restore failed" : null;
         if (entry.contextLost) restoreSourceElement(entry);
@@ -4018,6 +4130,7 @@ export function createColorGradingRuntime(pausedMediaLease?: {
       lutLoadingSrc: null,
       lutError: null,
       drawError: null,
+      lastRender: null,
       effectTargets: null,
       kuwaharaTargets: null,
       effectError: null,
