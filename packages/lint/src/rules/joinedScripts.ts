@@ -12,8 +12,10 @@ const JOINED = [
   "\\uFE70-\\uFEFF",
 ].join("");
 const HAS_JOINED_LETTER = new RegExp(`[${JOINED}]`);
+// Attributes start after whitespace or "/", which a tag name cannot hold: no two adjacent runs take the same
+// character, so a long tag name is scanned once, not once per split point.
 const LETTER_PER_ELEMENT = new RegExp(
-  `>\\s*[${JOINED}]\\s*</[a-z][\\w-]*>\\s*<[a-z][\\w-]*[^>]*>\\s*[${JOINED}]\\s*<`,
+  `>\\s*[${JOINED}]\\s*</[a-z][\\w-]*>\\s*<[a-z][\\w-]*(?:[\\s/][^>]*)?>\\s*[${JOINED}]\\s*<`,
   "i",
 );
 const SPLITS_INTO_LETTERS = [
