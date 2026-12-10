@@ -1,7 +1,6 @@
 import {
   existsSync,
   linkSync,
-  mkdtempSync,
   readdirSync,
   realpathSync,
   rmSync,
@@ -10,6 +9,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { createStagingDir } from "@hyperframes/core/atomic-file";
 import { trustedCacheRoot } from "@hyperframes/core/cache-dir";
 import { cpuBudget, hostCpuCount } from "./systemMemory.js";
 
@@ -108,7 +108,7 @@ function tryCreateShimInParent(
   if (!existsSync(parent)) return undefined;
   let shimDir: string | undefined;
   try {
-    shimDir = mkdtempSync(join(parent, "hf-swiftshader-"));
+    shimDir = createStagingDir(parent, "hf-swiftshader-");
     const shimExe = populateShimDir(shimDir, realDir, realExe, exeName, threadCount);
     registerExitCleanup();
     createdShimDirs.add(shimDir);
