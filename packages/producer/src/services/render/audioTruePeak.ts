@@ -80,11 +80,28 @@ async function scanTruePeak(
  */
 export async function measureTruePeakDbfs(
   audioPath: string,
-  options: { timeoutMs: number; signal?: AbortSignal },
+  options: {
+    timeoutMs: number;
+    signal?: AbortSignal;
+    knownDurationSeconds?: number;
+    knownSampleRate?: number;
+  },
 ): Promise<number> {
-  const { timeoutMs, signal } = options;
+  const { timeoutMs, signal, knownDurationSeconds, knownSampleRate } = options;
   const wholeFile = async () => (await scanTruePeak(audioPath, "", timeoutMs, signal)).peak;
-  const { durationSeconds, sampleRate } = await extractAudioMetadata(audioPath, { signal });
+  if (
+    knownDurationSeconds !== undefined &&
+    Number.isFinite(knownDurationSeconds) &&
+    aacSegmentCount(knownDurationSeconds) === 1
+  ) {
+    return wholeFile();
+  }
+  const { durationSeconds, sampleRate } =
+    knownDurationSeconds !== undefined &&
+    Number.isFinite(knownDurationSeconds) &&
+    knownSampleRate !== undefined
+      ? { durationSeconds: knownDurationSeconds, sampleRate: knownSampleRate }
+      : await extractAudioMetadata(audioPath, { signal });
   // ebur128 resamples any other rate to 48 kHz, which would move samples near each cut.
   // It logs one peak per 100 ms block; its 4x oversampler reads 15 samples back, 16 ahead.
   const block = 4800;

@@ -52,7 +52,13 @@ export async function limitDeliveryPeaks(
 }> {
   const { audioPath, sourcePath, signal, timeoutMs } = input;
   if (!deps.sourceExists(sourcePath)) return { success: true };
-  const peak = await deps.measure(audioPath, { timeoutMs, signal });
+  const measureOpts = {
+    timeoutMs,
+    signal,
+    knownDurationSeconds: input.targetDurationSeconds,
+    knownSampleRate: 48_000,
+  };
+  const peak = await deps.measure(audioPath, measureOpts);
   if (peak <= AAC_DELIVERY_TRUE_PEAK_DBFS) {
     return { success: true, measuredPeakDbfs: peak };
   }
@@ -115,5 +121,12 @@ async function limitPass(
       },
     };
   }
-  return { peak: await deps.measure(audioPath, { timeoutMs, signal }) };
+  return {
+    peak: await deps.measure(audioPath, {
+      timeoutMs,
+      signal,
+      knownDurationSeconds: input.targetDurationSeconds,
+      knownSampleRate: 48_000,
+    }),
+  };
 }

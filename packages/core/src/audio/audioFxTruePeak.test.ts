@@ -353,4 +353,14 @@ describe("hf-truepeak", () => {
       50 + truePeakLatencySamples(3, SR),
     );
   });
+
+  // fails without the fix if quiet-window skipping does not reset when ceiling is lowered mid-stream.
+  it("re-checks the history window immediately when ceiling is lowered on a previously quiet signal", () => {
+    const p = makeProcessor("hf-truepeak", { ceiling: 0, lookahead: 3, release: 80 });
+    const moderate = sine(SR / 4, 0.5, 0.1, Math.PI / 4);
+    run(p, [moderate]);
+    p.port.postMessage({ ceiling: -12 });
+    const [limited] = run(p, [moderate]);
+    expect(truePeakDb(limited as Float32Array)).toBeLessThanOrEqual(-12 + TOLERANCE_DB);
+  });
 });

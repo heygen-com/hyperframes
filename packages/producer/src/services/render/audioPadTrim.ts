@@ -430,7 +430,13 @@ export async function constrainAacTruePeak(input: {
     signal: input.signal,
     probeTruePeak:
       input.probeTruePeakDbfs ??
-      ((audioPath, signal) => measureTruePeakDbfs(audioPath, { timeoutMs, signal })),
+      ((audioPath, signal) =>
+        measureTruePeakDbfs(audioPath, {
+          timeoutMs,
+          signal,
+          knownDurationSeconds: input.targetDurationSeconds,
+          knownSampleRate: 48_000,
+        })),
     encode: input.encodeAac ?? defaultAacEncoder(timeoutMs, input.signal, input.sourcePath),
     rewriteSource:
       input.rewriteSource ??

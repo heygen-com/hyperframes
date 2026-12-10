@@ -86,6 +86,32 @@ describe("measureTruePeakDbfs against ffmpeg's stderr", () => {
     await expect(measureTruePeakDbfs("in.m4a", { timeoutMs: 1000 })).rejects.toThrow();
     expect(others.map((signal) => signal?.aborted)).toEqual([true, true]);
   });
+
+  // fails without the fix: measureTruePeakDbfs always spawned ffprobe even when duration and 48 kHz rate were known.
+  it("skips ffprobe metadata extraction when duration and 48 kHz rate are already known", async () => {
+    vi.mocked(extractAudioMetadata).mockClear();
+    vi.mocked(runFfmpeg).mockResolvedValue(ran(true, `${FRAME}\n${SUMMARY}`));
+
+    expect(
+      await measureTruePeakDbfs("short.m4a", {
+        timeoutMs: 1000,
+        knownDurationSeconds: 15,
+      }),
+    ).toBe(-3);
+    expect(vi.mocked(extractAudioMetadata)).not.toHaveBeenCalled();
+    expect(scanFilters()).toEqual(["ebur128=peak=true"]);
+
+    vi.mocked(runFfmpeg).mockClear();
+    expect(
+      await measureTruePeakDbfs("long.m4a", {
+        timeoutMs: 1000,
+        knownDurationSeconds: 180,
+        knownSampleRate: 48_000,
+      }),
+    ).toBe(-3);
+    expect(vi.mocked(extractAudioMetadata)).not.toHaveBeenCalled();
+    expect(scanFilters()).toHaveLength(3);
+  });
 });
 
 describe("a local render's audio pad/trim", () => {

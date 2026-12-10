@@ -23,7 +23,7 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { endianness, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { getAudioFxRuntimeScript } from "@hyperframes/core/audio-fx-runtime";
@@ -207,7 +207,24 @@ function wavHeader(bytes: number, sampleRate: number, channels: number, float: b
   return buf;
 }
 
+const IS_LITTLE_ENDIAN = endianness() === "LE";
+
+function encodeInt16LE(samples: Float32Array): Buffer {
+  const n = samples.length;
+  const pcm = new Int16Array(n);
+  for (let i = 0; i < n; i++) {
+    const v = samples[i]!;
+    pcm[i] = Math.round((v < -1 ? -1 : v > 1 ? 1 : v) * 32767);
+  }
+  return Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+}
+
 function encodeSamples(samples: Float32Array, float: boolean): Buffer {
+  if (IS_LITTLE_ENDIAN) {
+    return float
+      ? Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength)
+      : encodeInt16LE(samples);
+  }
   const n = samples.length;
   const buf = Buffer.alloc(n * (float ? 4 : 2));
   for (let i = 0; i < n; i++) {
@@ -248,7 +265,7 @@ export function writeWav(
   float = false,
 ): void {
   const body = encodeSamples(samples, float);
-  const buf = Buffer.concat([wavHeader(body.length, sampleRate, channels, float), body]);
+  const header = wavHeader(body.length, sampleRate, channels, float);
   // lgtm[js/insecure-temporary-file] — `path` is always inside a directory the
   // caller made with `mkdtempSync`, never a name assembled directly under
   // `tmpdir()`. Both routes here are covered: the browser host page writes into
@@ -260,13 +277,28 @@ export function writeWav(
   // symlinked by another user — which is the attack this rule is about. CodeQL
   // flags it because the dataflow reaches `tmpdir()` without seeing the mkdtemp
   // in between.
-  writeFileSync(path, buf);
+  const fd = openSync(path, "w");
+  try {
+    writeSync(fd, header);
+    if (body.length > 0) writeSync(fd, body);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** Split an interleaved buffer into one array per channel, keeping stereo width as preview does. */
 function deinterleave(samples: Float32Array, channels: number): Float32Array[] {
   if (channels <= 1) return [samples];
   const frames = Math.floor(samples.length / channels);
+  if (channels === 2) {
+    const left = new Float32Array(frames);
+    const right = new Float32Array(frames);
+    for (let i = 0, j = 0; i < frames; i++, j += 2) {
+      left[i] = samples[j]!;
+      right[i] = samples[j + 1]!;
+    }
+    return [left, right];
+  }
   const out = Array.from({ length: channels }, () => new Float32Array(frames));
   for (let i = 0; i < frames; i++) {
     for (let c = 0; c < channels; c++) {
@@ -280,6 +312,16 @@ function deinterleave(samples: Float32Array, channels: number): Float32Array[] {
 function interleave(planes: readonly Float32Array[]): Float32Array {
   if (planes.length === 1) return planes[0] as Float32Array;
   const frames = planes[0]?.length ?? 0;
+  if (planes.length === 2) {
+    const left = planes[0]!;
+    const right = planes[1]!;
+    const out = new Float32Array(frames * 2);
+    for (let i = 0, j = 0; i < frames; i++, j += 2) {
+      out[j] = left[i]!;
+      out[j + 1] = right[i]!;
+    }
+    return out;
+  }
   const out = new Float32Array(frames * planes.length);
   for (let i = 0; i < frames; i++) {
     for (let c = 0; c < planes.length; c++) {
