@@ -638,17 +638,33 @@ export interface ElementStackingInfo {
  * can determine z-ordering between DOM content and HDR video/image elements.
  *
  * @param nativeHdrIds Combined set of HDR-tagged element IDs (videos AND images).
+ * @param extraIds Ids of elements to list as well when they carry no `data-start`,
+ *   such as the scenes a shader transition names. Each element is listed once.
  */
 export async function queryElementStacking(
   page: Page,
   nativeHdrIds: Set<string>,
+  extraIds: readonly string[] = [],
 ): Promise<ElementStackingInfo[]> {
   const hdrIds = Array.from(nativeHdrIds);
   return page.evaluate(
     // fallow-ignore-next-line complexity
-    (hdrIdList: string[], prefix: string, suffix: string): ElementStackingInfo[] => {
+    (
+      hdrIdList: string[],
+      prefix: string,
+      suffix: string,
+      extraIdList: readonly string[],
+    ): ElementStackingInfo[] => {
       const hdrSet = new Set(hdrIdList);
-      const elements = document.querySelectorAll("[data-start]");
+      const elements = Array.from(document.querySelectorAll("[data-start]"));
+      const listed = new Set(elements);
+      for (const extraId of extraIdList) {
+        const extra = document.getElementById(extraId);
+        if (extra && !listed.has(extra)) {
+          listed.add(extra);
+          elements.push(extra);
+        }
+      }
       const results: ElementStackingInfo[] = [];
 
       // Walk up the DOM to find the effective z-index from the nearest
@@ -939,5 +955,6 @@ export async function queryElementStacking(
     hdrIds,
     RENDER_FRAME_ID_PREFIX,
     RENDER_FRAME_ID_SUFFIX,
+    extraIds,
   );
 }
