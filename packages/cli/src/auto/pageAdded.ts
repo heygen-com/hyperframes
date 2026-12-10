@@ -4,7 +4,7 @@
 import { type DefaultTreeAdapterMap, parse } from "parse5";
 import type { Page } from "puppeteer-core";
 import { ADDRESS_ATTRS, LIST_ATTRS, LOADERS } from "./editAddress.js";
-import { readOwnWorld, runInOwnWorld } from "./playWorld.js";
+import { readOwnWorld, runInOwnWorld, shadowRootsIn } from "./playWorld.js";
 import { OffOrigin } from "./sameOrigin.js";
 
 const NOTED = "__hyperframesAdded";
@@ -15,8 +15,8 @@ export class AddedInPlay extends OffOrigin {}
 
 /**
  * Runs in the page's own world for the record before its scripts. Each note is `on <name>`, `tag <name>`,
- * `at <address>`, `script <code>` or `meta <http-equiv> <content>`. Code is noted each time a script holds it,
- * so code a script ran and then dropped is noted too.
+ * `at <address>`, `script <code>`, `meta <http-equiv> <content>` or `shadow root`. Code is noted each time a script
+ * holds it, so code a script ran and then dropped is noted too; an open shadow root is watched like the document.
  */
 export function noteAdded(
   name: string,
@@ -28,6 +28,14 @@ export function noteAdded(
   const loader = new Set(loaders);
   const [one, many] = [new Set(single), new Set(lists)];
   const wasInScript = new WeakSet<Node>();
+  const roots = new WeakSet<ShadowRoot>();
+  const options = {
+    subtree: true,
+    childList: true,
+    attributes: true,
+    characterData: true,
+    characterDataOldValue: true,
+  };
   const watched = (key: string) => key.startsWith("on") || one.has(key) || many.has(key);
   const at = (value: string) => {
     const read = value.replace(/[\t\n\r]/g, "").replace(/^[\p{Cc} ]+/u, "");
@@ -57,7 +65,21 @@ export function noteAdded(
     if (equiv !== null)
       noted.add(`meta ${equiv.trim().toLowerCase()} ${el.getAttribute("content") ?? ""}`);
   };
+  const shadow = (el: Element) => {
+    const root = el.shadowRoot;
+    if (!root || roots.has(root)) return;
+    roots.add(root);
+    noted.add("shadow root");
+    observer.observe(root, options);
+    for (const child of Array.from(root.children)) added(child);
+  };
+  const hosts = (node: Node) => {
+    if (node.nodeType !== 1) return;
+    shadow(node as Element);
+    for (const inner of Array.from((node as Element).querySelectorAll("*"))) shadow(inner);
+  };
   const element = (el: Element) => {
+    shadow(el);
     if (loader.has(el.localName)) noted.add(`tag ${el.localName}`);
     if (el.localName === "script") script(el);
     if (el.localName === "meta") meta(el);
@@ -93,21 +115,21 @@ export function noteAdded(
       }
       script(record.target as Element);
     }
+    record.removedNodes.forEach(hosts);
     record.addedNodes.forEach(added);
   };
-  new MutationObserver((records) => {
+  const observer = new MutationObserver((records) => {
     for (const record of records)
       if (record.type === "attributes") attributeChanged(record);
       else if (record.type === "characterData") textChanged(record);
       else childrenChanged(record);
-  }).observe(document, {
-    subtree: true,
-    childList: true,
-    attributes: true,
-    characterData: true,
-    characterDataOldValue: true,
   });
-  Object.defineProperty(globalThis, name, { value: () => [...noted] });
+  observer.observe(document, options);
+  const now = () => {
+    if (document.documentElement) hosts(document.documentElement);
+    return [...noted];
+  };
+  Object.defineProperty(globalThis, name, { value: now });
 }
 
 const NAMED = "self.__name = self.__name || ((fn) => fn);";
@@ -162,6 +184,20 @@ function unwrittenTag(kind: string, value: string, own: string): string | null |
     return new RegExp(`<${name}\\b|["'\`]${name}["'\`]`, "i").test(own)
       ? null
       : `a <${value}> element`;
+  if (kind === "shadow") return /attachShadow|shadowrootmode/i.test(own) ? null : "a shadow root";
+  return undefined;
+}
+
+function unwrittenCode(kind: string, value: string, served: Served): string | null | undefined {
+  // A prefix, because Chrome may note a served script before all of its code has arrived.
+  if (kind === "script")
+    return !value || served.scripts.some((code) => code.startsWith(value))
+      ? null
+      : "a <script> with code the page was not served with";
+  if (kind === "meta")
+    return served.metas.includes(value)
+      ? null
+      : `a <meta http-equiv> directive ${value.slice(0, 80)}`;
   return undefined;
 }
 
@@ -175,14 +211,8 @@ function unwritten(
   const [kind, value] = [note.slice(0, space), note.slice(space + 1)];
   const tag = unwrittenTag(kind, value, own);
   if (tag !== undefined) return tag;
-  if (kind === "script")
-    return !value || served.scripts.some((code) => code.startsWith(value))
-      ? null
-      : "a <script> with code the page was not served with";
-  if (kind === "meta")
-    return served.metas.includes(value)
-      ? null
-      : `a <meta http-equiv> directive ${value.slice(0, 80)}`;
+  const code = unwrittenCode(kind, value, served);
+  if (code !== undefined) return code;
   return kind !== "at" || has(value) ? null : `the address ${value.slice(0, 120)}`;
 }
 
@@ -194,11 +224,17 @@ export async function addedInPlay(
   served: Served,
 ): Promise<void> {
   const notes = await readOwnWorld(page, `globalThis[${JSON.stringify(NOTED)}]?.()`);
-  if (!Array.isArray(notes))
+  const roots = Array.isArray(notes) ? await shadowRootsIn(page) : undefined;
+  if (!Array.isArray(notes) || !roots)
     throw new AddedInPlay(
       "the page gave no record of what it made as it played, so the page is not kept",
     );
+  if (roots.includes("closed"))
+    throw new AddedInPlay(
+      "the page holds a closed shadow root, whose contents the record cannot read, so the page is not kept",
+    );
   const text = own.join("\n");
+  if (roots.includes("open")) notes.push("shadow root");
   const found = notes.map((note) => unwritten(String(note), text, has, served)).find(Boolean);
   if (found)
     throw new AddedInPlay(
