@@ -715,6 +715,65 @@ describe("extractHdrVideoFrames", () => {
       rmSync(framesDir, { recursive: true, force: true });
     }
   });
+
+  it("probes and extracts multiple HDR videos concurrently, forwards abortSignal, and bounds FFmpeg threads", async () => {
+    const framesDir = mkdtempSync(join(tmpdir(), "hf-hdr-parallel-"));
+    const videos = [hdrVideo("clip-a"), hdrVideo("clip-b"), hdrVideo("clip-c")];
+    const fixture = hdrExtractionFixture(videos, framesDir);
+    const controller = new AbortController();
+    const receivedSignals: Array<AbortSignal | undefined> = [];
+    let metaInFlight = 0;
+    let metaMaxInFlight = 0;
+    let extractInFlight = 0;
+    let extractMaxInFlight = 0;
+    const extractCalls: string[][] = [];
+
+    try {
+      const extracted = await extractHdrVideoFrames({
+        ...fixture,
+        abortSignal: controller.signal,
+        extractMediaMetadataImpl: async (_src, options) => {
+          receivedSignals.push(options?.signal);
+          metaInFlight += 1;
+          metaMaxInFlight = Math.max(metaMaxInFlight, metaInFlight);
+          await Promise.resolve();
+          metaInFlight -= 1;
+          return videoMetadata(120);
+        },
+        runFfmpegImpl: async (args) => {
+          if (args.at(-1) === "-") {
+            await Promise.resolve();
+            return { ...ffmpegResult(true), stderr: "pts_time:0.000000" };
+          }
+          extractCalls.push(args);
+          extractInFlight += 1;
+          extractMaxInFlight = Math.max(extractMaxInFlight, extractInFlight);
+          await Promise.resolve();
+          extractInFlight -= 1;
+          const rawPath = args.at(-1)!;
+          writeFileSync(rawPath, Buffer.alloc(4 * 6));
+          return ffmpegResult(true);
+        },
+      });
+      try {
+        expect(metaMaxInFlight).toBeGreaterThanOrEqual(2);
+        expect(extractMaxInFlight).toBeGreaterThanOrEqual(2);
+        expect(receivedSignals).toEqual([controller.signal, controller.signal, controller.signal]);
+        expect([...extracted.sources.keys()]).toEqual(["clip-a", "clip-b", "clip-c"]);
+        expect(extractCalls).toHaveLength(3);
+        for (const args of extractCalls) {
+          const inputIdx = args.indexOf("-i");
+          expect(args.slice(0, inputIdx)).toContain("-threads");
+          expect(args).toContain("-filter_threads");
+        }
+      } finally {
+        for (const source of extracted.sources.values()) cleanupHdrVideoFrameSource(source);
+        extracted.releaseReservation();
+      }
+    } finally {
+      rmSync(framesDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("cleanupHdrVideoFrameSource", () => {
