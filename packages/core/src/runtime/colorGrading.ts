@@ -1,3 +1,4 @@
+import { createStillImageTracker, type StillImageTracker } from "./imageStillness";
 import { wallClearTimeout, wallSetTimeout } from "./wallClock";
 import { registerSeekCompletion } from "./adapters/seek-dispatch";
 import { PREVIEW_SEEK_HOLD_ATTR } from "../studioPreviewMark";
@@ -237,6 +238,7 @@ interface ColorGradingEntry extends ColorGradingRenderer {
   lutError: string | null;
   drawError: string | null;
   lastRender: LastColorGradingRender | null;
+  stillImages: StillImageTracker;
   source: EntrySource;
   animationFrame: number | null;
   videoFrameHandle: number | null;
@@ -3428,8 +3430,6 @@ function canonicalFrameTime(element: ColorGradingMediaElement): number {
   return isVideoElement(element) ? Math.max(0, element.currentTime) : 0;
 }
 
-const ANIMATED_GIF_SRC = /\.gif(?:[?#]|$)|^data:image\/gif/i;
-
 function gradeUsesGrainSeed(grading: ResolvedHfColorGrading): boolean {
   return grading.details.grain > 0 || grading.effects.filmArtifacts > 0;
 }
@@ -3454,6 +3454,16 @@ function compareKeyPart(
   return compare.enabled ? [compare.position, compare.softness, compare.lineWidth] : false;
 }
 
+function cacheableImageSrc(
+  entry: ColorGradingEntry,
+  pixels: DrawableFrame["pixels"],
+): string | null {
+  if (entry.glCanvas === entry.canvas || !isImageElement(pixels) || drawsGated()) return null;
+  const src = pixels.currentSrc || pixels.src || "";
+  if (isRenderFrameImage(pixels)) return src;
+  return entry.stillImages.check(src) === "still" ? src : null;
+}
+
 function computeImageRenderKey(
   entry: ColorGradingEntry,
   pixels: DrawableFrame["pixels"],
@@ -3464,13 +3474,13 @@ function computeImageRenderKey(
   frameTime: number,
   grainSeed: number,
 ): string | null {
-  if (entry.glCanvas === entry.canvas || !isImageElement(pixels) || drawsGated()) return null;
-  const src = pixels.currentSrc || pixels.src || "";
-  if (ANIMATED_GIF_SRC.test(src)) return null;
+  const src = cacheableImageSrc(entry, pixels);
+  if (src === null) return null;
+  const img = pixels as HTMLImageElement;
   return JSON.stringify([
     src,
-    pixels.naturalWidth,
-    pixels.naturalHeight,
+    img.naturalWidth,
+    img.naturalHeight,
     layout.width,
     layout.height,
     uv.scaleX,
@@ -3863,6 +3873,10 @@ function installEntryListeners(entry: ColorGradingEntry): void {
   };
   const redrawOnLoad = () => {
     entry.lastRender = null;
+    if (isImageElement(entry.element)) {
+      const src = entry.element.currentSrc || entry.element.src || "";
+      if (src) entry.stillImages.check(src);
+    }
     drawEntry(entry);
   };
   addListener(entry, entry.element, "load", redrawOnLoad);
@@ -3995,6 +4009,7 @@ export function createColorGradingRuntime(pausedMediaLease?: {
   const trackedElements = new Set<ColorGradingMediaElement>();
   const hiddenAtRefresh = new Set<ColorGradingMediaElement>();
   const idleRenderers: ColorGradingRenderer[] = [];
+  const stillImages = createStillImageTracker();
   let observer: MutationObserver | null = null;
   let previewRenderer: ColorGradingPreviewRenderer | null = null;
   let previewQueue = Promise.resolve();
@@ -4131,6 +4146,7 @@ export function createColorGradingRuntime(pausedMediaLease?: {
       lutError: null,
       drawError: null,
       lastRender: null,
+      stillImages,
       effectTargets: null,
       kuwaharaTargets: null,
       effectError: null,
@@ -4214,6 +4230,10 @@ export function createColorGradingRuntime(pausedMediaLease?: {
         } else {
           removeElement(node);
           hiddenAtRefresh.add(node);
+          if (isImageElement(node)) {
+            const src = node.currentSrc || node.src || "";
+            if (src) stillImages.check(src);
+          }
         }
       } else {
         removeElement(node);
@@ -4417,6 +4437,7 @@ export function createColorGradingRuntime(pausedMediaLease?: {
   const destroy = (): void => {
     if (destroyed) return;
     destroyed = true;
+    stillImages.dispose();
     wallClearTimeout(rebuildTimer);
     observer?.disconnect();
     observer = null;

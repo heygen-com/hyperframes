@@ -1350,25 +1350,19 @@ describe("createColorGradingRuntime", () => {
 
     const uploadsBefore = texImage2DCalls.length;
     expect(runtime.redraw()).toBe(1);
-    // The showing shot already rendered this exact image + grade, so redraw skips re-uploading it.
-    expect(texImage2DCalls.length - uploadsBefore).toBe(0);
-    // Changing the showing shot's grade uploads only that shot, never the hidden ones.
-    const lastImg = scenes.at(-1)!.querySelector("img")!;
-    lastImg.style.setProperty("--hf-color-grading-exposure", "0.25");
-    expect(runtime.redraw()).toBe(1);
     expect(texImage2DCalls.length - uploadsBefore).toBe(1);
     for (const scene of scenes.slice(0, -1)) {
       const canvas = scene.querySelector<HTMLCanvasElement>("[data-hf-color-grading-canvas]");
       expect(canvas?.style.visibility).toBe("hidden");
     }
 
-    // A shot that shows again reuses its rendered graded canvas without re-uploading.
+    // A shot that shows again draws graded again.
     const [first, , , last] = scenes;
     first!.style.visibility = "visible";
     last!.style.visibility = "hidden";
     const uploadsBack = texImage2DCalls.length;
     expect(runtime.redraw()).toBe(1);
-    expect(texImage2DCalls.length - uploadsBack).toBe(0);
+    expect(texImage2DCalls.length - uploadsBack).toBe(1);
     const canvas = first!.querySelector<HTMLCanvasElement>("[data-hf-color-grading-canvas]");
     expect(canvas?.style.visibility).toBe("visible");
     expect(first!.querySelector("img")?.getAttribute(COLOR_GRADING_SOURCE_HIDDEN_ATTR)).toBe(
@@ -1376,9 +1370,14 @@ describe("createColorGradingRuntime", () => {
     );
   });
 
-  it("skips redundant WebGL uploads for unchanged graded images and invalidates on change", async () => {
+  const STILL_PNG_DATA_URI =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  const STILL_JPEG_DATA_URI =
+    "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/aAAgBAQABPxA=";
+
+  it("skips redundant WebGL uploads for confirmed still images and invalidates on change", async () => {
     const image = makeDrawableImage();
-    image.src = "https://example.test/shot0.png";
+    image.src = STILL_PNG_DATA_URI;
     document.body.appendChild(image);
     runtime = createColorGradingRuntime();
     const afterInit = texImage2DCalls.length;
@@ -1397,7 +1396,7 @@ describe("createColorGradingRuntime", () => {
     expect(texImage2DCalls.length).toBe(afterInit + 1);
 
     // Changing image src or firing load invalidates and uploads.
-    image.src = "https://example.test/shot1.png";
+    image.src = STILL_JPEG_DATA_URI;
     expect(runtime.redraw()).toBe(1);
     expect(texImage2DCalls.length).toBe(afterInit + 2);
     image.dispatchEvent(new Event("load"));
@@ -1410,7 +1409,7 @@ describe("createColorGradingRuntime", () => {
       getTime: () => time,
     };
     const image = makeDrawableImage();
-    image.src = "https://example.test/grain.png";
+    image.src = STILL_PNG_DATA_URI;
     image.setAttribute(HF_COLOR_GRADING_ATTR, serializeHfColorGrading({ details: { grain: 0.4 } }));
     document.body.appendChild(image);
     runtime = createColorGradingRuntime();
@@ -1451,14 +1450,75 @@ describe("createColorGradingRuntime", () => {
     expect(texImage2DCalls.length).toBe(afterFirstFrame + 1);
   });
 
-  it("never skips redraws for animated GIF images", () => {
+  it("never skips redraws for an animated WebP image", () => {
+    const animatedWebp = Uint8Array.from([
+      // RIFF <size> WEBP
+      0x52, 0x49, 0x46, 0x46, 0x4a, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50,
+      // VP8X (10 bytes, flags = 0x02 animation)
+      0x56, 0x50, 0x38, 0x58, 0x0a, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+      0x00, 0x00, 0x00,
+      // ANIM (6 bytes)
+      0x41, 0x4e, 0x49, 0x4d, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+      // ANMF #1 (16 bytes header)
+      0x41, 0x4e, 0x4d, 0x46, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x0a, 0x00, 0x00, 0x00,
+      // ANMF #2 (16 bytes header)
+      0x41, 0x4e, 0x4d, 0x46, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x0a, 0x00, 0x00, 0x00,
+    ]);
     const image = makeDrawableImage();
-    image.src = "https://example.test/loop.gif";
+    image.src = `data:image/webp;base64,${Buffer.from(animatedWebp).toString("base64")}`;
     document.body.appendChild(image);
     runtime = createColorGradingRuntime();
     const afterInit = texImage2DCalls.length;
     expect(runtime.redraw()).toBe(1);
     expect(texImage2DCalls.length).toBe(afterInit + 1);
+  });
+
+  it("decides animation from decoded frame count on extensionless URLs, not the URL", async () => {
+    const opaqueBytes = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    let decodedFrames = 3;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: true,
+        headers: new Headers({ "content-type": "application/octet-stream" }),
+        arrayBuffer: async () => opaqueBytes.buffer.slice(0),
+      })),
+    );
+    class FakeImageDecoder {
+      static isTypeSupported = vi.fn(async () => true);
+      tracks = {
+        ready: Promise.resolve(),
+        selectedTrack: { frameCount: decodedFrames },
+      };
+      close = vi.fn();
+    }
+    vi.stubGlobal("ImageDecoder", FakeImageDecoder);
+
+    const animated = makeDrawableImage();
+    animated.src = "https://example.test/media/asset-no-ext-animated";
+    document.body.appendChild(animated);
+    runtime = createColorGradingRuntime();
+    await vi.waitFor(() => {
+      expect(FakeImageDecoder.isTypeSupported).toHaveBeenCalledTimes(1);
+    });
+    const afterAnimatedProbe = texImage2DCalls.length;
+    expect(runtime.redraw()).toBe(1);
+    expect(runtime.redraw()).toBe(1);
+    expect(texImage2DCalls.length).toBe(afterAnimatedProbe + 2);
+
+    // Same extensionless URL shape with frameCount === 1 caches once decoded.
+    decodedFrames = 1;
+    animated.src = "https://example.test/media/asset-no-ext-still";
+    expect(runtime.redraw()).toBe(1);
+    await vi.waitFor(() => {
+      expect(FakeImageDecoder.isTypeSupported).toHaveBeenCalledTimes(2);
+    });
+    expect(runtime.redraw()).toBe(1);
+    const afterStillSeed = texImage2DCalls.length;
+    expect(runtime.redraw()).toBe(1);
+    expect(texImage2DCalls.length).toBe(afterStillSeed);
   });
 
   it.each([
