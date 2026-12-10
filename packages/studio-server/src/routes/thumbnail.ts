@@ -32,31 +32,38 @@ const THUMBNAIL_CACHE_MAX_BYTES = 512 * 1024 * 1024;
 const THUMBNAIL_CACHE_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 const PRUNE_STAT_CONCURRENCY = 16;
 const prunedCacheDirs = new Set<string>();
-const activePrunes = new Map<string, Promise<void>>();
+const activePrunes = new Map<string, { run: Promise<void>; protectedPaths: Set<string> }>();
 
 type CachedThumbStat = { path: string; bytes: number; mtimeMs: number };
+
+async function runWithConcurrency<T>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  if (items.length === 0) return;
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      await worker(items[next++]!);
+    }
+  });
+  await Promise.all(workers);
+}
 
 async function statCacheEntries(cacheDir: string, entries: Dirent[]): Promise<CachedThumbStat[]> {
   const filePaths = entries
     .filter((entry) => entry.isFile())
     .map((entry) => join(cacheDir, entry.name));
   const stats: CachedThumbStat[] = [];
-  let next = 0;
-  const workers = Array.from(
-    { length: Math.min(PRUNE_STAT_CONCURRENCY, filePaths.length) },
-    async () => {
-      while (next < filePaths.length) {
-        const path = filePaths[next++]!;
-        try {
-          const info = await stat(path);
-          stats.push({ path, bytes: info.size, mtimeMs: info.mtimeMs });
-        } catch {
-          // File removed concurrently.
-        }
-      }
-    },
-  );
-  await Promise.all(workers);
+  await runWithConcurrency(filePaths, PRUNE_STAT_CONCURRENCY, async (path) => {
+    try {
+      const info = await stat(path);
+      stats.push({ path, bytes: info.size, mtimeMs: info.mtimeMs });
+    } catch {
+      // File removed concurrently.
+    }
+  });
   return stats;
 }
 
@@ -83,9 +90,10 @@ export async function pruneThumbnailCache(
       retained.push(file);
     }
   }
-  if (expired.length > 0) {
-    await Promise.all(expired.map((path) => rm(path, { force: true })));
-  }
+  await runWithConcurrency(expired, PRUNE_STAT_CONCURRENCY, async (path) => {
+    if (protectedPaths.has(path)) return;
+    await rm(path, { force: true });
+  });
 
   let bytes = retained.reduce((total, file) => total + file.bytes, 0);
   const overflow: string[] = [];
@@ -95,15 +103,12 @@ export async function pruneThumbnailCache(
     overflow.push(file.path);
     bytes -= file.bytes;
   }
-  if (overflow.length > 0) {
-    await Promise.all(
-      overflow.map((path) =>
-        unlink(path).catch(() => {
-          // Another request may have pruned the same file.
-        }),
-      ),
-    );
-  }
+  await runWithConcurrency(overflow, PRUNE_STAT_CONCURRENCY, async (path) => {
+    if (protectedPaths.has(path)) return;
+    await unlink(path).catch(() => {
+      // Another request may have pruned the same file.
+    });
+  });
 }
 
 function coalescePruneThumbnailCache(
@@ -111,12 +116,20 @@ function coalescePruneThumbnailCache(
   protectedPaths: ReadonlySet<string>,
 ): Promise<void> {
   const existing = activePrunes.get(cacheDir);
-  if (existing) return existing;
-  const run = pruneThumbnailCache(cacheDir, protectedPaths).finally(() => {
-    if (activePrunes.get(cacheDir) === run) activePrunes.delete(cacheDir);
+  if (existing) {
+    for (const path of protectedPaths) existing.protectedPaths.add(path);
+    return existing.run;
+  }
+  const mergedProtected = new Set(protectedPaths);
+  const entry = {
+    protectedPaths: mergedProtected,
+    run: Promise.resolve(),
+  };
+  entry.run = pruneThumbnailCache(cacheDir, mergedProtected).finally(() => {
+    if (activePrunes.get(cacheDir) === entry) activePrunes.delete(cacheDir);
   });
-  activePrunes.set(cacheDir, run);
-  return run;
+  activePrunes.set(cacheDir, entry);
+  return entry.run;
 }
 
 async function writeThumbnailAtomically(path: string, buffer: Buffer): Promise<void> {

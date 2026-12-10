@@ -380,7 +380,7 @@ export async function walkDirAsync(dir: string, prefix = ""): Promise<string[]> 
     pump();
   });
 
-  return files;
+  return files.sort();
 }
 
 async function readWalkNode(

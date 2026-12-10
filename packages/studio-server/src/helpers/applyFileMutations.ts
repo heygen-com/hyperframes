@@ -39,19 +39,20 @@ export function applyFileMutations(
     if (!isSafePath(projectDir, mutation.absPath))
       throw new FileOutsideProjectError(mutation.sourceFile);
   const prepared = mutations.map((mutation) => {
-    const current = readFileSync(mutation.absPath, "utf-8");
+    const rawCurrent = readFileSync(mutation.absPath);
+    const current = rawCurrent.toString("utf-8");
     const entry = {
       ...mutation,
       before: mutation.before ?? current,
     };
     assertExpectedVersion(entry, current);
-    return { entry, current };
+    return { entry, rawCurrent, current };
   });
   const results: AppliedFileMutation[] = [];
   const attempted: AttemptedMutation[] = [];
   try {
     for (let i = 0; i < prepared.length; i++) {
-      const { entry, current } = prepared[i]!;
+      const { entry, rawCurrent, current } = prepared[i]!;
       results.push(
         applyOneMutation(
           projectDir,
@@ -59,7 +60,7 @@ export function applyFileMutations(
           requestToken,
           writeFile,
           attempted,
-          i === 0 ? current : undefined,
+          i === 0 ? { raw: rawCurrent, text: current } : undefined,
         ),
       );
     }
@@ -105,9 +106,10 @@ function applyOneMutation(
   requestToken: string | undefined,
   writeFile: WriteFile,
   attempted: AttemptedMutation[],
-  prefetchedCurrent?: string,
+  prefetchedCurrent?: { raw: Buffer; text: string },
 ): AppliedFileMutation {
-  const current = prefetchedCurrent ?? readFileSync(mutation.absPath, "utf-8");
+  const rawCurrent = prefetchedCurrent ? prefetchedCurrent.raw : readFileSync(mutation.absPath);
+  const current = prefetchedCurrent ? prefetchedCurrent.text : rawCurrent.toString("utf-8");
   if (prefetchedCurrent === undefined) assertExpectedVersion(mutation, current);
   if (mutation.after === mutation.before) {
     return {
@@ -120,7 +122,7 @@ function applyOneMutation(
     };
   }
   const backup = snapshotBeforeWrite(projectDir, mutation.absPath, {
-    content: Buffer.from(current, "utf-8"),
+    content: rawCurrent,
   });
   if (backup.error) throw new Error(`backup failed: ${backup.error}`);
   assertExpectedVersion(mutation, readFileSync(mutation.absPath, "utf-8"));

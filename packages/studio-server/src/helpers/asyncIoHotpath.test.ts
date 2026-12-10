@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -70,7 +70,7 @@ describe("studio-server async I/O and save hot path", () => {
     fsSpies.readdirMaxInFlight = 0;
     const files = await walkDirAsync(root);
 
-    expect(files.sort()).toEqual([
+    expect(files).toEqual([
       "dir-0/scene.html",
       "dir-1/scene.html",
       "dir-2/scene.html",
@@ -113,5 +113,23 @@ describe("studio-server async I/O and save hot path", () => {
     expect(applied?.changed).toBe(true);
     // Initial read (shared with prepared + first mutation) + pre-write staleness check.
     expect(fsSpies.readFileSyncCalls).toBe(2);
+  });
+
+  it("preserves non-UTF-8 raw bytes in backup snapshots during applyFileMutations", () => {
+    const projectDir = mkdtempSync(join(tmpdir(), "hf-mutate-latin1-"));
+    tempDirs.push(projectDir);
+    const file = join(projectDir, "index.html");
+    const latin1Bytes = Buffer.from([
+      0x3c, 0x70, 0x3e, 0x63, 0x61, 0x66, 0xe9, 0x3c, 0x2f, 0x70, 0x3e,
+    ]);
+    writeFileSync(file, latin1Bytes);
+
+    const [applied] = applyFileMutations(projectDir, [
+      { sourceFile: "index.html", absPath: file, after: "<p>updated</p>" },
+    ]);
+    expect(applied?.changed).toBe(true);
+    expect(applied?.backupPath).toBeTruthy();
+    const backedUp = readFileSync(join(projectDir, applied!.backupPath!));
+    expect(backedUp.equals(latin1Bytes)).toBe(true);
   });
 });

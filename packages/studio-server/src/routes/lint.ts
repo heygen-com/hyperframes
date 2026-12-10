@@ -74,10 +74,14 @@ async function lintProjectDir(
   projectDir: string,
   signal: AbortSignal,
 ): Promise<LintFinding[]> {
-  const [allFiles, projectLint] = await Promise.all([
+  const [walkResult, projectResult] = await Promise.allSettled([
     walkDirAsync(projectDir),
     collectProjectFindings(adapter, projectDir, signal),
   ]);
+  if (walkResult.status === "rejected") throw walkResult.reason;
+  if (projectResult.status === "rejected") throw projectResult.reason;
+  const allFiles = walkResult.value;
+  const projectLint = projectResult.value;
   const htmlFiles = allFiles.filter((f) => f.endsWith(".html") && !isInHiddenOrVendorDir(f));
   const extraFindings = await lintUncoveredHtml(
     adapter,
