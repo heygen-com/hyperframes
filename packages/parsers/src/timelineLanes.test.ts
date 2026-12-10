@@ -1,6 +1,7 @@
 import { parseHTML } from "linkedom";
 import { describe, expect, it } from "vitest";
 import { authoredTrack, isAudioClip, laneClipsOf } from "./timelineLanes.js";
+import { laneClipsOfHtml } from "./timelineLanesHtml.js";
 
 const rootOf = (body: string) => {
   const { document } = parseHTML(`<html><body>${body}</body></html>`);
@@ -94,5 +95,28 @@ describe("authoredTrack and isAudioClip", () => {
     expect(isAudioClip("narration")).toBe(true);
     expect(isAudioClip(" MUSIC ")).toBe(true);
     expect(isAudioClip("div", "image.png")).toBe(false);
+  });
+});
+
+describe("laneClipsOfHtml", () => {
+  const page = (clips: string) =>
+    `<!doctype html><html><head><style>p { color: red }</style></head><body>` +
+    `<div id="main" data-composition-id="main" data-duration="10">${clips}</div></body></html>`;
+
+  it("reads a whole page's root rows as laneClipsOf does: untracked clips each on their own track", () => {
+    const html = page(clip("title", 0, 0) + clip("note", 4) + clip("credit", 8));
+    expect(laneClipsOfHtml(html).map(({ key, track }) => [key, track])).toEqual([
+      ["title", 0],
+      ["note", 2],
+      ["credit", 3],
+    ]);
+  });
+
+  it("keeps a nested composition to one row, and finds no rows in a page with no composition", () => {
+    const inner = `<div id="scene" data-composition-id="scene" data-start="0" data-duration="6" data-track-index="2">${clip("n0", 0, 0)}${clip("n1", 0, 1)}${clip("n2", 0, 3)}</div>`;
+    expect(laneClipsOfHtml(page(clip("title", 0, 0) + inner)).map(({ track }) => track)).toEqual([
+      0, 2,
+    ]);
+    expect(laneClipsOfHtml("<html><body><p>no film</p></body></html>")).toEqual([]);
   });
 });
