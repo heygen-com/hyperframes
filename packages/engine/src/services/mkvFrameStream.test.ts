@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -87,6 +87,7 @@ function packetCount(filePath: string): number {
       "stream=nb_read_packets",
       "-of",
       "csv=p=0",
+      "--",
       filePath,
     ],
     { encoding: "utf-8" },
@@ -159,7 +160,7 @@ describe("mkvFrameStream", () => {
           codec: "h264" as const,
           preset: "ultrafast",
           quality: 23,
-          softwareEncoderThreads: 2,
+          softwareEncoderThreads: 1,
         };
         const baseEnc = await spawnStreamingEncoder(basePath, { ...common, dedupFrames: false });
         const dedupEnc = await spawnStreamingEncoder(dedupPath, { ...common, dedupFrames: true });
@@ -173,6 +174,7 @@ describe("mkvFrameStream", () => {
         expect(packetCount(dedupPath)).toBe(sequence.length);
         expect(packetCount(dedupPath)).toBe(packetCount(basePath));
         expect(decodedVideoMd5(dedupPath)).toBe(decodedVideoMd5(basePath));
+        expect(readFileSync(dedupPath).equals(readFileSync(basePath))).toBe(true);
       }
     },
     30_000,

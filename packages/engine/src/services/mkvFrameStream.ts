@@ -185,6 +185,8 @@ export function buildMkvStreamHeader(config: MkvFrameDedupConfig, firstFrame?: B
     ebmlElement([0x73, 0xc5], ebmlUint(1)),
     ebmlElement([0x83], ebmlUint(1)),
     ebmlElement([0x23, 0xe3, 0x83], ebmlUint(defaultDurationNs)),
+    // Override Matroska's implicit "eng" default so muxed containers match image2/image2pipe byte-for-byte.
+    ebmlElement([0x22, 0xb5, 0x9c], Buffer.from("und")),
     ebmlElement([0x86], Buffer.from(codecId)),
   ];
   if (config.imageFormat === "png") {
