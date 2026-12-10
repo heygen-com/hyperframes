@@ -1,0 +1,73 @@
+---
+title: "Sign in with your company's SSO"
+sidebarTitle: "SSO sign-in"
+description: "Sign in to HyperFrames through your company's identity provider over SAML 2.0, in the Studio app and in the browser, and see what a workspace needs before SSO works."
+---
+
+If your company signs people in to its tools through an identity provider, your HyperFrames workspace can use the same
+sign-in. You type your work email, your identity provider checks who you are, and you land in HyperFrames without a
+HyperFrames password.
+
+This works in the Studio app and in the browser. Both open the same sign-in screen, so there is nothing to set up on
+your computer.
+
+## When to use it
+
+Use SSO when a workspace admin has already turned it on for your workspace. Until then, sign in the usual way: SSO
+sits beside the other ways to sign in, and choosing it for an email that has no workspace SSO simply finds nothing.
+
+## Sign in
+
+<Steps>
+  <Step title="Open the sign-in screen">
+    In the browser, go to the sign-in page. In the Studio app, choose **Continue with HeyGen**; the app opens the same
+    screen in your browser and hands you back when you are done.
+  </Step>
+  <Step title="Choose Use SSO">
+    **Use SSO** is below the other ways to sign in.
+  </Step>
+  <Step title="Type your work email and choose Sign in with SSO">
+    Use the address your company gave you. The email domain is what finds your workspace, so a personal address will
+    not.
+  </Step>
+  <Step title="Pick your workspace">
+    One workspace shows as your email domain. If two companies use the same domain, both are named, so pick yours.
+  </Step>
+  <Step title="Finish at your identity provider">
+    Your provider signs you in, then sends you back. In the Studio app you return to the app; in the browser you land
+    in HyperFrames.
+  </Step>
+</Steps>
+
+If your provider already has you signed in, the middle of this takes no clicks and you come straight back.
+
+## What a workspace needs first
+
+SSO belongs to a workspace, not to a person. Before anyone can use it, the workspace needs two things:
+
+- **A verified email domain.** The workspace proves it owns the domain by adding a DNS TXT record the setup shows you.
+  Only a verified domain finds the workspace at sign-in.
+- **An identity provider connected.** The workspace sets up its provider through a hosted setup screen and exchanges
+  the SAML details with it.
+
+Both belong to the top-level workspace, and both are the job of a workspace owner. A personal workspace cannot use
+SSO; only a team workspace can.
+
+Today a HyperFrames team workspace arranges this with HeyGen. Self-serve setup, where an owner of a HyperFrames team
+workspace on a paid plan does both steps from the workspace's own settings, is being added.
+
+## When it does not work
+
+- **"This email can't sign in with this workspace's SSO."** The email domain is not verified for that workspace. A
+  workspace owner can check which domains are verified.
+- **"You don't have access to this workspace yet."** The workspace only admits people an admin has invited. Ask an
+  admin to invite you, then sign in again.
+- **Nothing found for your email.** Either the workspace has no SSO yet, or its domain is not verified. Sign in the
+  usual way in the meantime.
+
+More sign-in problems are in [Troubleshooting](/help).
+
+## Related topics
+
+- [Install the Studio app](/studio-app/index)
+- [Troubleshooting](/help)

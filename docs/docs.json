@@ -164,6 +164,7 @@
                 "group": "Studio app",
                 "pages": [
                   "studio-app/index",
+                  "studio-app/sso",
                   "studio-app/first-video",
                   "studio-app/existing-project",
                   "studio-app/reference-video",
