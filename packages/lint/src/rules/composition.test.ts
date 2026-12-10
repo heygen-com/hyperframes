@@ -1029,6 +1029,8 @@ ${Array.from({ length: 10 }, (_, i) => `    <div class="clip" data-start="${i}" 
       "const id = setInterval(tick, 100);",
       "window.setTimeout(reveal, 500);",
       "globalThis.setInterval (tick, 16);",
+      "window?.setTimeout(reveal, 500);",
+      "setTimeout?.(reveal, 500);",
     ])("warns on %s", async (call) => {
       expect((await timerFinding(compositionWithScript(call)))?.severity).toBe("warning");
     });
@@ -1041,6 +1043,23 @@ ${Array.from({ length: 10 }, (_, i) => `    <div class="clip" data-start="${i}" 
       "mySetTimeout(reveal);",
     ])("does not warn on %s", async (code) => {
       expect(await timerFinding(compositionWithScript(code))).toBeUndefined();
+    });
+
+    it("reports the line of the timer call", async () => {
+      const finding = await timerFinding(
+        compositionWithScript("const a = 1;\nsetTimeout(reveal, 500);"),
+      );
+      const html = compositionWithScript("const a = 1;\nsetTimeout(reveal, 500);");
+      expect(finding?.line).toBe(html.split("\n").findIndex((l) => l.startsWith("setTimeout")) + 1);
+    });
+
+    it("does not warn on a timer inside an inlined GSAP library", async () => {
+      const gsapUmd =
+        '!function(t,e){"object"==typeof exports&&"undefined"!=typeof module?e(exports):' +
+        '"function"==typeof define&&define.amd?define(["exports"],e):e((t=t||self).window=t.window||{})}' +
+        '(this,function(e){"use strict";function f(){setTimeout(function(){},1)}});';
+      const library = `/*! GSAP 3.14.2 | @license Copyright 2025, GreenSock. All rights reserved. */\n${gsapUmd}`;
+      expect(await timerFinding(compositionWithScript(library))).toBeUndefined();
     });
 
     it("does not warn on registry block sources or installed registry items", async () => {
