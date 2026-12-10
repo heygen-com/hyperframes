@@ -586,7 +586,6 @@ export function injectStudioPreviewAugmentations(
   return studioMotion ? injectStudioMotionScript(withPlugin, studioMotion.script) : withPlugin;
 }
 
-/** Work the page can go without: past the deadline, `without` stands in for it. */
 function orPastDeadline<T>(
   work: Promise<T>,
   deadline: number,
@@ -830,7 +829,6 @@ export function registerPreviewRoutes(
         rootDeadline,
         mainCompositionPath,
       );
-      // Only decides whether to keep the page: a walk that never returns must not hold it back.
       const now = createProjectSignatureAsync(project.dir);
       if ((await orPastDeadline(now, rootDeadline, mainCompositionPath, null)) === signature) {
         rememberPreview(builtKey, bundled);
