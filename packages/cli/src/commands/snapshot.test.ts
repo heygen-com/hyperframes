@@ -90,12 +90,7 @@ import snapshotCommand, {
   tailFrameTime,
 } from "./snapshot.js";
 import type { PlannedFrame } from "./snapshotFrameBank.js";
-import {
-  durationlessTimes,
-  entryPath,
-  resolveSnapshotTarget,
-  snapshotProjectRoot,
-} from "./snapshotEntry.js";
+import { durationlessTimes, entryPath, resolveSnapshotTarget } from "./snapshotEntry.js";
 
 describe("formatSnapshotTimestamp", () => {
   it.each([
@@ -278,7 +273,9 @@ describe("snapshot of a single HTML file", () => {
       });
       try {
         const expected = marker === ".git" ? join(root, "repo/boards") : join(root, "repo");
-        expect(snapshotProjectRoot(join(root, "repo/boards/board.html"))).toBe(expected);
+        expect(resolveSnapshotTarget(join(root, "repo/boards/board.html")).project.dir).toBe(
+          expected,
+        );
       } finally {
         rmSync(root, { recursive: true, force: true });
       }

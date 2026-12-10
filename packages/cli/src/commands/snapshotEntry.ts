@@ -1,23 +1,12 @@
-import { existsSync, statSync } from "node:fs";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { statSync } from "node:fs";
+import { basename, relative, resolve, sep } from "node:path";
 import { CliUsageError } from "../utils/commandResult.js";
-import { resolveProject, type ProjectDir } from "../utils/project.js";
+import { projectRootForFile, resolveProject, type ProjectDir } from "../utils/project.js";
 
 export interface SnapshotTarget {
   project: ProjectDir;
   /** Absolute path of the page to capture when it is not the project's index.html. */
   entryFile?: string;
-}
-
-/** The nearest folder above file holding index.html or hyperframes.json, never past a .git; else file's own folder. */
-export function snapshotProjectRoot(file: string): string {
-  const own = dirname(file);
-  for (let dir = own; ; dir = dirname(dir)) {
-    if (existsSync(join(dir, "index.html")) || existsSync(join(dir, "hyperframes.json"))) {
-      return dir;
-    }
-    if (existsSync(join(dir, ".git")) || dirname(dir) === dir) return own;
-  }
 }
 
 export function resolveSnapshotTarget(arg: string | undefined): SnapshotTarget {
@@ -30,7 +19,7 @@ export function resolveSnapshotTarget(arg: string | undefined): SnapshotTarget {
       `${basename(file)} is not an HTML file; pass a project folder or an .html file`,
     );
   }
-  const project = resolveProject(snapshotProjectRoot(file), { requireIndex: false });
+  const project = resolveProject(projectRootForFile(file), { requireIndex: false });
   return file === project.indexPath ? { project } : { project, entryFile: file };
 }
 
