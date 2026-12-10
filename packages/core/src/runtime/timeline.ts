@@ -1,3 +1,4 @@
+import { authoredTrack } from "@hyperframes/parsers/timeline-lanes";
 import { sourceLengthOf } from "./sourceLength";
 import type {
   RuntimeTimelineClip,
@@ -7,7 +8,7 @@ import type {
 } from "./types";
 import { transitionLabelsForDocument } from "./transitionLabels";
 import { unproxiedSrc } from "./proxySrc";
-import { stableClipId } from "./clipTree";
+import { clipOwnIds, stableClipId } from "./clipTree";
 import { CLIP_NODES } from "./clipNodes";
 import { isMountedCompositionRoot } from "./flattenedRoot";
 import { findRootCompositionElement, parseCompositionDimension } from "./compositionDimension";
@@ -154,16 +155,12 @@ function maxDefinedNumber(...values: Array<number | null>): number | null {
   return Math.max(...finite);
 }
 
-/**
- * Parse an authored track attribute, honoring 0 (a valid top-lane index).
- * `parseInt(...) || fallback` silently replaced authored track 0 with the
- * synthetic fallback, so track-0 clips drifted to the bottom of the timeline.
- */
+/** An element's authored track, else `fallback` (parsers' authoredTrack, which laneClipsOf shares). */
 export function parseAuthoredTrack(el: Element, fallback: number): number {
-  const raw = el.getAttribute("data-track-index") ?? el.getAttribute("data-track");
-  if (raw == null) return fallback;
-  const parsed = Number.parseInt(raw, 10);
-  return Number.isFinite(parsed) ? parsed : fallback;
+  return authoredTrack(
+    el.getAttribute("data-track-index") ?? el.getAttribute("data-track"),
+    fallback,
+  );
 }
 
 function toAbsoluteAssetUrl(rawValue: string | null | undefined): string | null {
@@ -504,6 +501,7 @@ export function collectRuntimeTimelinePayload(params: {
               : "element";
     return {
       id: stableClipId(node) ?? nodeCompositionId ?? null,
+      ...clipOwnIds(node),
       label: buildTimelineClipLabel(node, kind, clips.length),
       start,
       duration,
@@ -633,6 +631,7 @@ export function collectRuntimeTimelinePayload(params: {
           maxEnd = Math.max(maxEnd, range.start + clampedDuration);
           clips.push({
             id: el.id,
+            ...clipOwnIds(el),
             label:
               el.getAttribute("data-timeline-label") ??
               el.getAttribute("data-label") ??
@@ -693,6 +692,7 @@ export function collectRuntimeTimelinePayload(params: {
       maxEnd = Math.max(maxEnd, clampedDuration);
       clips.push({
         id: el.id,
+        ...clipOwnIds(el),
         label:
           el.getAttribute("data-timeline-label") ??
           el.getAttribute("data-label") ??

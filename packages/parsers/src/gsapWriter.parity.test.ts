@@ -487,22 +487,11 @@ describe("parity: splitIntoPropertyGroupsFromScript (recast vs acorn)", () => {
   });
 });
 
-// ── splitAnimationsInScript parity ────────────────────────────────────────────
-
-function animShapesOf(script: string) {
-  return parseGsapScript(script).animations.map((a) => ({
-    method: a.method,
-    selector: a.targetSelector,
-    properties: a.properties,
-    fromProperties: a.fromProperties,
-    duration: a.duration,
-    position: a.position,
-  }));
-}
+// ── splitAnimationsInScript ────────────────────────────────────────────
 
 const SPLIT_ANIM_CASES: Array<{ name: string; script: string; opts: SplitAnimationsOptions }> = [
   {
-    name: "all tweens before split — retargets none",
+    name: "a tween before the cut",
     script: `
       const tl = gsap.timeline({ paused: true });
       tl.to("#hero", { x: 100, duration: 1 }, 0);
@@ -516,7 +505,7 @@ const SPLIT_ANIM_CASES: Array<{ name: string; script: string; opts: SplitAnimati
     },
   },
   {
-    name: "tween entirely after split — retargeted to newId",
+    name: "a tween after the cut",
     script: `
       const tl = gsap.timeline({ paused: true });
       tl.to("#hero", { opacity: 0, duration: 0.5 }, 3);
@@ -530,7 +519,7 @@ const SPLIT_ANIM_CASES: Array<{ name: string; script: string; opts: SplitAnimati
     },
   },
   {
-    name: "tween spanning split — truncated first half + fromTo second half",
+    name: "a tween across the cut",
     script: `
       const tl = gsap.timeline({ paused: true });
       tl.to("#hero", { x: 200, duration: 4 }, 0);
@@ -545,20 +534,25 @@ const SPLIT_ANIM_CASES: Array<{ name: string; script: string; opts: SplitAnimati
   },
 ];
 
-describe("parity: splitAnimationsInScript (recast vs acorn)", () => {
-  for (const { name, script, opts } of SPLIT_ANIM_CASES) {
-    it(name, () => {
-      const { script: recastOut } = splitAnimsRecast(script, opts);
-      const { script: acornOut } = splitAnimsAcorn(script, opts);
-      const sortByPos = (arr: ReturnType<typeof animShapesOf>) =>
-        arr.slice().sort((a, b) => {
-          const pa = typeof a.position === "number" ? a.position : 0;
-          const pb = typeof b.position === "number" ? b.position : 0;
-          return pa - pb || (a.selector ?? "").localeCompare(b.selector ?? "");
-        });
-      expect(sortByPos(animShapesOf(acornOut))).toEqual(sortByPos(animShapesOf(recastOut)));
-    });
-  }
+describe("splitAnimationsInScript hands the right half an exact copy of its timeline", () => {
+  const [before, after, spanning] = SPLIT_ANIM_CASES;
+  it("copies a tween that ends before the cut, keeping the original", () => {
+    const { script } = splitAnimsAcorn(before!.script, before!.opts);
+    expect(script).toContain('tl.to("#hero", { x: 100, duration: 1 }, 0)');
+    expect(script).toContain('tl.to("#hero-2", { x: 100, duration: 1 }, 0)');
+  });
+
+  it("copies a tween that starts after the cut, keeping the original", () => {
+    const { script } = splitAnimsAcorn(after!.script, after!.opts);
+    expect(script).toContain('tl.to("#hero", { opacity: 0, duration: 0.5 }, 3)');
+    expect(script).toContain('tl.to("#hero-2", { opacity: 0, duration: 0.5 }, 3)');
+  });
+
+  it("copies a tween across the cut with its own timing, never cut in two", () => {
+    const { script } = splitAnimsAcorn(spanning!.script, spanning!.opts);
+    expect(script).toContain('tl.to("#hero", { x: 200, duration: 4 }, 0)');
+    expect(script).toContain('tl.to("#hero-2", { x: 200, duration: 4 }, 0)');
+  });
 
   it("no-op when originalId not found in script", () => {
     const script = SPLIT_ANIM_CASES[0]!.script;
@@ -596,7 +590,12 @@ tl.to("#a", { duration: 2, keyframes: ${keyframes} }, 0);`;
         expect(parseGsapScriptAcorn(script).animations[0]!.hasUnresolvedKeyframes).toBe(true);
         const result = split(script, { ...opts, splitTime: 1 });
         expect(result.script).toContain(`tl.to("#a", { duration: 2, keyframes: ${keyframes} }, 0)`);
-        expect(result.skippedSelectors).toContain("#a (keyframes spanning split)");
+        if (writer === "recast")
+          expect(result.skippedSelectors).toContain("#a (keyframes spanning split)");
+        else
+          expect(result.script).toContain(
+            `tl.to("#a-2", { duration: 2, keyframes: ${keyframes} }, 0)`,
+          );
       });
 
       it(`${writer}: moves ${shape} after the split whole`, () => {
@@ -626,12 +625,17 @@ tl.to("#a", { opacity: 1, x: 5, duration: 1, keyframes: ${keyframes} }, 0);`;
       ["acorn", splitAnimsAcorn],
     ] as const) {
       if (writer === "recast" && keyframes !== "steps()") continue;
-      it(`${writer}: a split after ${shape} reports that the new clip's start is unknown`, () => {
+      it(`${writer}: a split after ${shape} carries its state to the right half`, () => {
         const result = split(`${script}\ntl.to("#a", { duration: 2, x: 200 }, 1);`, {
           ...opts,
           splitTime: 2,
         });
-        expect(result.skippedSelectors).toContain("#a (unreadable keyframes before split)");
+        if (writer === "recast")
+          expect(result.skippedSelectors).toContain("#a (unreadable keyframes before split)");
+        else
+          expect(result.script).toContain(
+            `tl.to("#a-2", { opacity: 1, x: 5, duration: 1, keyframes: ${keyframes} }, 0)`,
+          );
       });
     }
 
@@ -669,12 +673,17 @@ tl.to("#a", { duration: 1, keyframes: ${keyframes} }, 0);`;
   it.each([
     ["recast", splitAnimsRecast],
     ["acorn", splitAnimsAcorn],
-  ] as const)("%s: a split across unreadable keyframes writes no start value", (_writer, split) => {
+  ] as const)("%s: a split across unreadable keyframes writes no start value", (writer, split) => {
     const script = `const tl = gsap.timeline({ paused: true });
 tl.to("#a", { opacity: 0.5, duration: 2, keyframes: steps() }, 0);`;
     const result = split(script, { ...opts, splitTime: 1 });
-    expect(result.script).not.toContain('"#a-2"');
-    expect(result.skippedSelectors).toContain("#a (keyframes spanning split)");
+    expect(result.script).not.toMatch(/set\("#a-2"/);
+    if (writer === "recast")
+      expect(result.skippedSelectors).toContain("#a (keyframes spanning split)");
+    else
+      expect(result.script).toContain(
+        'tl.to("#a-2", { opacity: 0.5, duration: 2, keyframes: steps() }, 0)',
+      );
   });
 
   it("treats keyframes with a computed percentage key as unreadable", () => {
@@ -2219,6 +2228,33 @@ tl.to("#el", { y: 50, duration: 1 }, "+=0.5");`;
 
   it("no-op when newDuration <= 0", () => {
     expect(scaleAcorn(POSITIONS_MULTI, "#hero", 0, 1, 2, 0)).toBe(POSITIONS_MULTI);
+  });
+});
+
+describe("retimeClipTweensInScript moves a tween placed at a label with its clip", () => {
+  it.each([
+    ['"end"', '"end+=2"'],
+    ['"end-=1"', '"end+=1"'],
+    ['"end-=2"', '"end"'],
+  ])("shifts %s by 2 s to %s", (from, to) => {
+    const script = `const tl = gsap.timeline({ paused: true });
+tl.addLabel("end", 5);
+tl.to("#v", { opacity: 0, duration: 1 }, ${from});`;
+    const { script: out } = retimeClipTweensInScript(script, [
+      { kind: "shift", targetSelector: "#v", delta: 2 },
+    ]);
+    expect(out).toContain(`tl.to("#v", { opacity: 0, duration: 1 }, ${to})`);
+  });
+
+  it("leaves a position relative to the tween before it", () => {
+    const script = `const tl = gsap.timeline({ paused: true });
+tl.to("#v", { x: 1, duration: 1 }, 1);
+tl.to("#v", { opacity: 0, duration: 1 }, "+=1");`;
+    const { script: out } = retimeClipTweensInScript(script, [
+      { kind: "shift", targetSelector: "#v", delta: 2 },
+    ]);
+    expect(out).toContain('tl.to("#v", { opacity: 0, duration: 1 }, "+=1")');
+    expect(out).toContain('tl.to("#v", { x: 1, duration: 1 }, 3)');
   });
 });
 

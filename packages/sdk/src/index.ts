@@ -71,3 +71,5 @@ export type {
 export { createMemoryAdapter } from "./adapters/memory.js";
 export { createHeadlessAdapter } from "./adapters/headless.js";
 export { createIframePreviewAdapter, resolveNearestHfElement } from "./adapters/iframe.js";
+export { createSealedIframePreviewAdapter } from "./adapters/sealedIframe.js";
+export type { SealedPreviewAdapter, SealedPreviewOptions } from "./adapters/sealedIframe.js";

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join, win32 } from "node:path";
+import { join, posix, win32 } from "node:path";
 import { tmpdir } from "node:os";
 import type {
   CaptureOptions,
@@ -10,6 +10,7 @@ import type {
 } from "@hyperframes/engine";
 import {
   CaptureFailure,
+  classifyCaptureFailure,
   DEFAULT_CONFIG,
   DrawElementCaptureError,
   executeParallelCapture,
@@ -17,6 +18,7 @@ import {
   readCaptureOverrides,
 } from "@hyperframes/engine";
 import type { CompiledComposition } from "./htmlCompiler.js";
+import { CaptureStageError } from "./render/captureStageError.js";
 
 // Replace only the two engine functions the adaptive-retry loop uses to touch
 // disk; everything else (distributeFrames, types, etc.) stays real so the loop
@@ -49,6 +51,7 @@ import {
   resetCaptureAttemptProgress,
   shouldRetryViaPinnedFallback,
   isDeRendererStallError,
+  isPageScriptBusyError,
   isSequentialCaptureStallError,
   isParallelCaptureStallError,
   isParallelStreamForced,
@@ -1184,6 +1187,71 @@ describe("materializeExtractedFramesForCompiledDir", () => {
 
     expect(extracted.outputDir).toBe(outputDir);
     expect(extracted.framePaths.get(0)).toBe(framePath);
+  });
+
+  it("gives a clip that shares another clip's extraction its own frames folder", () => {
+    // Two clips with the same source window are extracted once; the second
+    // comes back pointing at the first one's folder inside compiledDir.
+    const compiledDir = posix.resolve("/plan/compiled");
+    const leaderDir = posix.join(compiledDir, "__hyperframes_video_frames", "clip-a");
+    const follower = {
+      videoId: "clip-b",
+      outputDir: leaderDir,
+      framePaths: new Map([[0, posix.join(leaderDir, "frame_00001.jpg")]]),
+    };
+    const copies: Array<{ src: string; dest: string }> = [];
+
+    materializeExtractedFramesForCompiledDir([follower], compiledDir, {
+      pathModule: posix,
+      fileSystem: {
+        existsSync: () => false,
+        mkdirSync: () => undefined,
+        symlinkSync: () => {
+          throw new Error("copy path should not invoke symlinkSync");
+        },
+        cpSync: (src, dest) => {
+          copies.push({ src, dest });
+        },
+      },
+      materializeSymlinks: true,
+    });
+
+    const ownDir = posix.join(compiledDir, "__hyperframes_video_frames", "clip-b");
+    expect(copies).toEqual([{ src: leaderDir, dest: ownDir }]);
+    expect(follower.outputDir).toBe(ownDir);
+    expect(follower.framePaths.get(0)).toBe(posix.join(ownDir, "frame_00001.jpg"));
+  });
+
+  it("gives a deferred clip that shares another clip's window an empty folder of its own", () => {
+    const compiledDir = posix.resolve("/plan/compiled");
+    const leaderDir = posix.join(compiledDir, "__hyperframes_video_frames", "clip-a");
+    const follower = {
+      videoId: "clip-b",
+      outputDir: leaderDir,
+      framePaths: new Map<number, string>(),
+      deferredRange: { startTime: 0, durationSeconds: 2, format: "jpg" as const },
+    };
+    const made: string[] = [];
+
+    materializeExtractedFramesForCompiledDir([follower], compiledDir, {
+      pathModule: posix,
+      fileSystem: {
+        existsSync: () => false,
+        mkdirSync: (path) => {
+          made.push(path);
+        },
+        symlinkSync: () => {
+          throw new Error("a deferred clip must not link to another clip's folder");
+        },
+        cpSync: () => {
+          throw new Error("a deferred clip must not copy another clip's folder");
+        },
+      },
+    });
+
+    const ownDir = posix.join(compiledDir, "__hyperframes_video_frames", "clip-b");
+    expect(made).toEqual([ownDir]);
+    expect(follower.outputDir).toBe(ownDir);
   });
 
   // fallow-ignore-next-line code-duplication
@@ -4089,6 +4157,28 @@ describe("sequential capture stall recovery", () => {
     ).toBe(true);
     expect(isSequentialCaptureStallError(new Error("ordinary screenshot failure"))).toBe(false);
   });
+
+  it("does not retry a page whose own script never returned, on any route or capture mode", () => {
+    const busy = new CaptureStageError({
+      cause: new Error(
+        "[Render] The composition's script kept the page busy for 60000ms (stuck at frame 60/180).",
+      ),
+      browserConsole: [],
+    });
+    expect(isPageScriptBusyError(busy)).toBe(true);
+    expect(classifyCaptureFailure(busy).kind).toBe("authoring");
+    expect(
+      shouldRetryViaPinnedFallback({
+        isVerifyError: false,
+        isCancellation: false,
+        isEncoderInterrupted: false,
+        deWorkerInversion: "inverted",
+        deParallelRouter: "routed",
+        isBeginFrameCapture: true,
+        isPageScriptBusy: true,
+      }),
+    ).toBe(false);
+  });
 });
 
 describe("resolveParallelCaptureMode", () => {
@@ -4725,5 +4815,19 @@ describe("applyRenderWarningPolicy", () => {
       details: { sources: ["runtime-error:vfx: #host: unknown effect"] },
     };
     expect(() => applyRenderWarningPolicy(job, [vfx])).toThrow(RenderQualityError);
+  });
+
+  it("keeps a strict render whose only warning is an HDR effect it cannot draw, and fails it on any other", () => {
+    const dropped = {
+      code: "hdr_effect_dropped" as const,
+      message: "The HDR render does not apply: filter on #footage",
+      details: { sources: ["filter:#footage@#footage"] },
+    };
+    const timeout = { code: "media_readiness_timeout" as const, message: "A video never loaded" };
+    const strict = () => createRenderJob({ fps: 30, quality: "standard", strictness: "strict" });
+    expect(() => applyRenderWarningPolicy(strict(), [dropped])).not.toThrow();
+    expect(() => applyRenderWarningPolicy(strict(), [dropped, timeout])).toThrow(
+      RenderQualityError,
+    );
   });
 });

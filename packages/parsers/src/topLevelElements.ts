@@ -1,3 +1,5 @@
+import { isAudioClip, MEDIA_TAGS, NON_RENDERED_TAGS } from "./timelineLanes.js";
+
 /** Structural view of a markup node; lint (source tags) and Studio (DOM) adapt to it. */
 export type StructureNode<N = unknown> = {
   tag: string;
@@ -6,10 +8,13 @@ export type StructureNode<N = unknown> = {
 };
 
 export type TrackKind = "video" | "audio" | "captions" | "graphics";
-export type TrackKindSource = "attribute" | "tag" | "legacy-captions" | "sub-composition";
+export type TrackKindSource =
+  | "attribute"
+  | "tag"
+  | "source-file"
+  | "legacy-captions"
+  | "sub-composition";
 
-const NON_RENDERED_TAGS = new Set(["script", "style", "template", "noscript", "link", "meta"]);
-const MEDIA_TAGS = new Set(["video", "audio", "img"]);
 const TRACK_KINDS: readonly string[] = ["video", "audio", "captions", "graphics"];
 
 export function isSubCompositionHost(node: StructureNode): boolean {
@@ -49,7 +54,9 @@ export function trackKindOf(node: StructureNode): { kind: TrackKind; source: Tra
   if (explicit && TRACK_KINDS.includes(explicit))
     return { kind: explicit as TrackKind, source: "attribute" };
   const tag = node.tag.toLowerCase();
-  if (tag === "video" || tag === "audio") return { kind: tag, source: "tag" };
+  if (isAudioClip(tag)) return { kind: "audio", source: "tag" };
+  if (isAudioClip("", node.attrs.src)) return { kind: "audio", source: "source-file" };
+  if (tag === "video") return { kind: "video", source: "tag" };
   if (isSubCompositionHost(node)) {
     const legacy =
       node.attrs["data-composition-id"] === "captions" ||

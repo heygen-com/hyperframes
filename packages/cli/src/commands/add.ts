@@ -157,10 +157,18 @@ export function componentMount(html: string): { id: string; duration?: string } 
   return { id, ...(duration ? { duration } : {}) };
 }
 
+function timelineNote(html: string): string {
+  const marker = html.indexOf("Timeline integration:");
+  if (marker < 0) return "";
+  const lineEnd = html.indexOf("\n", marker);
+  if (lineEnd < 0) return "";
+  const noteEnd = html.indexOf("-->", lineEnd + 1);
+  return noteEnd < 0 ? "" : html.slice(lineEnd + 1, noteEnd);
+}
+
 /** The timeline lines a paste component documents in its "Timeline integration" note. */
 export function timelineIntegrationLines(html: string): string[] {
-  const note = /Timeline integration:[^\n]*\n([\s\S]*?)-->/.exec(html)?.[1] ?? "";
-  return note
+  return timelineNote(html)
     .split("\n")
     .map((line) => line.trim())
     .filter(Boolean);

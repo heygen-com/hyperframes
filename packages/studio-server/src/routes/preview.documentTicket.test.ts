@@ -6,11 +6,8 @@ import { join } from "node:path";
 import { parseHTML } from "linkedom";
 import { PREVIEW_DOCUMENT_HANDOFF } from "@hyperframes/core/studio-preview-mark";
 import { createStudioApi } from "../createStudioApi";
-import {
-  createPreviewDocumentTickets,
-  withDocumentSecret,
-} from "../helpers/previewDocumentTickets";
-import { previewRuntimeTag } from "../helpers/previewErrorPage";
+import { previewRuntimeTag, withDocumentSecret } from "@hyperframes/core/compiler/html-document";
+import { createPreviewDocumentTickets } from "../helpers/previewDocumentTickets";
 import type { StudioApiAdapter } from "../types";
 
 const root = mkdtempSync(join(tmpdir(), "hf-preview-document-ticket-"));

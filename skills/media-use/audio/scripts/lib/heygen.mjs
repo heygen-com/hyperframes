@@ -1,4 +1,4 @@
-import { fetchMedia } from "../../../scripts/lib/media-fetch.mjs";
+import { fetchMedia, isPublicMediaUrl } from "../../../scripts/lib/media-fetch.mjs";
 import { receivedFileState } from "../../../scripts/lib/received-env.mjs";
 import { terminalText } from "../../../scripts/lib/terminal-text.mjs";
 // heygen.mjs — vendored HeyGen REST helpers (auth + transport) for the audio
@@ -332,7 +332,8 @@ function resolveCredential() {
   if (accessToken) return { headers: { Authorization: `Bearer ${accessToken}` } };
   const envNames = ["HEYGEN_API_KEY", "HYPERFRAMES_API_KEY"].filter((name) => process.env[name]);
   const shellName = envNames.find((name) => projectKeyDir(name) === undefined);
-  const stored = storedCredential();
+  // The hyperframes CLI already chose an API key over the stored login (a refused refresh): honor its choice.
+  const stored = process.env.HYPERFRAMES_MEDIA_CREDENTIAL === "api_key" ? null : storedCredential();
   // A live login wins over a shell key; an expired, foreign or unreadable store gives way only to a shell key.
   if (stored?.headers && "Authorization" in stored.headers) return stored;
   if (shellName) return { headers: { "X-Api-Key": process.env[shellName] } };
@@ -433,8 +434,16 @@ export function heygenAuthHeaders() {
 }
 
 // Authed JSON request against the v3 API; throws on a non-OK status.
-export async function heygenJSON(path, { method = "GET", headers = {}, body } = {}) {
-  const opts = { method, headers: { ...HEYGEN_CLIENT_SOURCE_HEADERS, ...headers } };
+export async function heygenJSON(
+  path,
+  { method = "GET", headers = {}, body, signal, redirect } = {},
+) {
+  const opts = {
+    method,
+    headers: { ...HEYGEN_CLIENT_SOURCE_HEADERS, ...headers },
+    signal,
+    redirect,
+  };
   if (body !== undefined) {
     opts.headers["Content-Type"] = "application/json";
     opts.body = JSON.stringify(body);
@@ -525,16 +534,44 @@ export async function downloadTo(url, destPath) {
 // `minScore`: omit to use the server default (0.7). That default is TOO HIGH for
 // sound_effects — good SFX hits score ~0.5–0.67, so callers wanting SFX should
 // pass a lower floor (~0.4); music scores high and is fine at the default.
-export async function searchSounds(query, type, headers, { limit = 5, minScore } = {}) {
+/** Sound rows the downloader will fetch: an `audio_url` it accepts. */
+export const playableSoundRows = (rows) =>
+  rows.filter((row) => isPublicMediaUrl(row?.audio_url ?? ""));
+
+// `timeoutMs` bounds the request and the body read, as the heygen CLI's 15 s does; a redirect is refused so the
+// credential never leaves the base it was meant for. A reply that had rows but none playable, or an error reply,
+// throws so a caller can try another source.
+export async function searchSounds(
+  query,
+  type,
+  headers,
+  { limit = 5, minScore, timeoutMs = 15000 } = {},
+) {
   const params = new URLSearchParams({ query, type, limit: String(limit) });
   if (minScore != null) params.set("min_score", String(minScore));
-  const payload = await heygenJSON(`/audio/sounds?${params.toString()}`, { headers });
+  const payload = await heygenJSON(`/audio/sounds?${params.toString()}`, {
+    headers,
+    signal: AbortSignal.timeout(timeoutMs),
+    redirect: "error",
+  });
+  if (payload?.error) {
+    const e = payload.error;
+    throw new Error(`/audio/sounds error: ${e.message ?? e.code ?? JSON.stringify(e)}`);
+  }
   // `data` comes back as a ranked array (best first). Older responses keyed it by
   // numeric index ("0","1",…); normalize both shapes to an array (empty → []).
   const data = payload?.data ?? payload;
-  if (Array.isArray(data)) return data;
-  if (data && typeof data === "object") return Object.values(data);
-  throw new Error(
-    `unexpected /audio/sounds shape — top keys: ${Object.keys(payload ?? {}).join(", ")}`,
-  );
+  const rows = Array.isArray(data)
+    ? data
+    : data && typeof data === "object"
+      ? Object.values(data)
+      : null;
+  if (!rows)
+    throw new Error(
+      `unexpected /audio/sounds shape — top keys: ${Object.keys(payload ?? {}).join(", ")}`,
+    );
+  const playable = playableSoundRows(rows);
+  if (rows.length > 0 && playable.length === 0)
+    throw new Error(`/audio/sounds returned ${rows.length} result(s) with no playable audio_url`);
+  return playable;
 }

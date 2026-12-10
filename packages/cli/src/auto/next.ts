@@ -1,6 +1,6 @@
 // `auto next`: one round of a run in a sandbox with no network: the whole run() again over what was kept and
 // what the server answered, ended when nothing can move without a new answer, saying what it waits on.
-import { copyFile, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { AskError } from "./ask.js";
@@ -8,8 +8,8 @@ import { keepFramesIn } from "./clip.js";
 import { brandNote } from "./brandFolder.js";
 import { isObject, type JsonObject, objectOf } from "./json.js";
 import { Mailbox, MailboxAsker } from "./mailbox.js";
-import { workFolderIn } from "./output.js";
-import { Refused } from "./refused.js";
+import { copyOver, copyOwn, workFolderIn, writeOver } from "./output.js";
+import { Refused, refusalOf } from "./refused.js";
 import { type Event, run } from "./run.js";
 import { Work } from "./work.js";
 import type { Layers } from "./steps.js";
@@ -53,9 +53,9 @@ async function begun(args: NextArgs, project: string, dir: string): Promise<void
     throw new Refused("the first round of `auto next` needs the clip, --library and --run-id");
   await mkdir(dir, { recursive: true });
   // The input first, naming the project, and the state last: a setup cut short between them is provably Auto's.
-  await writeFile(join(dir, INPUT), JSON.stringify({ note: noteOf(project, args), project }));
+  await writeOver(join(dir, INPUT), JSON.stringify({ note: noteOf(project, args), project }));
   await transcriptIn(project, dir, args.transcript);
-  await copyFile(join(project, "index.html"), join(dir, BASE_PAGE));
+  await copyOver(join(project, "index.html"), join(dir, BASE_PAGE));
   const work = await Work.create(
     dir,
     { project, library: resolve(args.library), clip: args.clip, run_id: args.runId },
@@ -67,8 +67,8 @@ async function begun(args: NextArgs, project: string, dir: string): Promise<void
 // No transcript is a clip with no speech: the run goes on without words, as it cannot transcribe here.
 const transcriptIn = (project: string, dir: string, given: string | undefined) =>
   given
-    ? copyFile(resolve(project, given), join(dir, "transcript.json"))
-    : writeFile(join(dir, "transcript.json"), '{"words":[]}');
+    ? copyOver(resolve(project, given), join(dir, "transcript.json"))
+    : writeOver(join(dir, "transcript.json"), '{"words":[]}');
 
 /** What the person asked for, and the brand kit's lines when the project has a kit. */
 function noteOf(project: string, args: NextArgs): string {
@@ -78,7 +78,7 @@ function noteOf(project: string, args: NextArgs): string {
 
 /** The folder as the first round left it, with what the server answered since. */
 async function reset(project: string, dir: string): Promise<void> {
-  await copyFile(join(dir, BASE_PAGE), join(project, "index.html"));
+  await copyOwn(join(dir, BASE_PAGE), join(project, "index.html"));
   for (const name of await readdir(dir))
     if (!keptAcrossRounds(name)) await rm(join(dir, name), { recursive: true, force: true });
 }
@@ -95,7 +95,7 @@ const OWN = new RegExp(
     String.raw`start\.md|clip\.jpg|scan|made|snapshots|shots|(?:layout|loop|look|review|caption)-shots`,
     String.raw`(?:auto-plan|fit|fit-ask)-\d+\.json|(?:plan|looks-picked)-\d+\.jpg|${P}(?:-look)?\.jpg`,
     String.raw`(?:book|layout|layout-ask|look|look-ask|again|again-ask)-${P}\.json|review-ask-\d+-${P}\.json`,
-    String.raw`edit-${P}\.html|src-${P}\.mp4|cut-out-${P}|stand-in-${N}-${N}\.webm`,
+    String.raw`(?:edit-${P}\.html|passed-${P}\.json)|src-${P}\.mp4|cut-out-${P}|stand-in-${N}-${N}\.webm`,
   ].join("|")})$`,
 );
 
@@ -129,6 +129,7 @@ async function runIdIn(dir: string, project: string): Promise<string> {
   )
     throw new Refused(
       `${dir} is not a folder Auto made for this project; give --work a new folder.`,
+      "work_folder",
     );
   return String(objectOf(state).run_id);
 }
@@ -148,7 +149,10 @@ async function begin(args: NextArgs, project: string, dir: string): Promise<void
       (name) => SETUP.has(name) || (name !== "state.json" && bareOf(name) === "state.json"),
     );
   if (left.length && !cutShort)
-    throw new Refused(`${dir} holds files Auto did not make; give --work a new folder.`);
+    throw new Refused(
+      `${dir} holds files Auto did not make; give --work a new folder.`,
+      "work_folder",
+    );
   for (const name of left) await rm(join(dir, name), { recursive: true, force: true });
   await begun(args, project, dir).catch(async (err: unknown) => {
     if (!had) await rm(dir, { recursive: true, force: true });
@@ -192,7 +196,8 @@ export async function nextRound(args: NextArgs, emit: (event: Event) => void): P
   const input = objectOf(JSON.parse(await readFile(join(dir, INPUT), "utf8")));
   keepFramesIn(join(dir, FRAMES));
   const mailbox = new Mailbox(join(dir, MAILBOX), project, args.stay === true);
-  const work = await Work.open(dir, () => {}, project);
+  const library = args.library ? resolve(args.library) : undefined;
+  const work = await Work.open(dir, () => {}, project, library);
   let layers: Layers | null = null;
   let step: string | null = null;
   const told = (event: Event) => {
@@ -225,6 +230,7 @@ export async function nextRound(args: NextArgs, emit: (event: Event) => void): P
       code:
         err instanceof AskError ? err.code : err instanceof Refused ? "refused" : "runtime_error",
       message: (err instanceof Error ? err.message : String(err)).slice(0, 600),
+      ...refusalOf(err),
     }),
   );
   try {

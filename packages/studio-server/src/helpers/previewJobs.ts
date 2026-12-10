@@ -4,11 +4,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { addScenePartsManifest } from "@hyperframes/core/compiler";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
-import {
-  injectStudioPreviewAugmentations,
-  withPreviewBase,
-  withPreviewRuntime,
-} from "../routes/preview.js";
+import { withPreviewRuntime } from "@hyperframes/core/compiler/html-document";
+import { injectStudioPreviewAugmentations, withPreviewBase } from "../routes/preview.js";
 import { previewReferences } from "./previewReads.js";
 import { injectPreviewVariables } from "./previewVariables.js";
 import { withRootImportMap } from "./rootImportMap.js";

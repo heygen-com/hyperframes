@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { BRAND_FILE, brandIn, brandOf, brandPlanText } from "./brand.js";
-import { between, readOnce, sheet } from "./clip.js";
+import { between, readOnce, refuse, sheet } from "./clip.js";
 import { type Effect, KINDS, kindOf, NEED_SAID, pool, when, WITHOUT } from "./library.js";
 import {
   inListOrder,
@@ -61,11 +61,19 @@ export const pickedMoments = async (work: Work): Promise<Moment[]> => {
   }
 };
 
+export const NO_SPEECH =
+  "No speech was found in this clip. AutoEdits adds effects and captions to someone talking, so it needs a clip where a person speaks.";
+
+async function refuseUnspoken(work: Work): Promise<void> {
+  if (!work.preset && (await work.words()).length === 0) refuse(NO_SPEECH);
+}
+
 export async function readStep(
   work: Work,
   given = "",
   pick?: Pick,
 ): Promise<{ ask: string; seconds: number }> {
+  await refuseUnspoken(work);
   const { rest: note, brand } = await brandRead(work, given);
   const clip = await work.clip();
   const picture = work.file("clip.jpg");
