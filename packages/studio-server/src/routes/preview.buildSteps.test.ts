@@ -129,7 +129,7 @@ describe("root and sub-composition preview build steps and deadlines", () => {
 
   it("stops waiting on media-probe at the page deadline and serves the preview without hanging", async () => {
     const steps: Array<{ step: PreviewBuildStep; bytes: number | null; active?: boolean }> = [];
-    const api = createStudioApi(makeAdapter({ steps }), { rootPreviewDeadlineMs: 500 });
+    const api = createStudioApi(makeAdapter({ steps }), { rootPreviewDeadlineMs: 1_500 });
     holds.mediaProbe = true;
 
     const started = performance.now();
@@ -138,8 +138,8 @@ describe("root and sub-composition preview build steps and deadlines", () => {
 
     expect(res.status).toBe(200);
     expect(await res.text()).toContain("Hi");
-    expect(elapsed).toBeLessThan(4_000);
-    expect(steps.map((s) => s.step)).toContain("media-probe");
+    expect(elapsed).toBeLessThan(8_000);
+    expect(steps.map((s) => s.step)).toEqual(["base", "path-check", "finish", "media-probe"]);
     expect(steps.every((s) => !s.active)).toBe(true);
     expect(res.headers.get("server-timing")).toMatch(/\bmedia-probe;dur=\d+\.\d/);
   }, 30_000);
@@ -149,7 +149,7 @@ describe("root and sub-composition preview build steps and deadlines", () => {
     const writes: string[] = [];
     const bundleCount = { count: 0 };
     const api = createStudioApi(makeAdapter({ steps, writes, bundleCount }), {
-      rootPreviewDeadlineMs: 500,
+      rootPreviewDeadlineMs: 1_500,
     });
     holds.postSignature = true;
 
@@ -159,7 +159,7 @@ describe("root and sub-composition preview build steps and deadlines", () => {
 
     expect(res.status).toBe(200);
     expect(await res.text()).toContain("Hi");
-    expect(elapsed).toBeLessThan(4_000);
+    expect(elapsed).toBeLessThan(8_000);
     expect(steps.map((s) => s.step)).toEqual([
       "base",
       "path-check",

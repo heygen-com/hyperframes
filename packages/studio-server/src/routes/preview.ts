@@ -705,15 +705,18 @@ async function injectMediaCodecMapWithinDeadline(
   compPath: string,
   probeCache: ReturnType<typeof resolvePreviewMediaCodecProbeCache>,
   deadline: number,
-): Promise<string> {
+): Promise<{ html: string; timedOut: boolean }> {
   try {
-    return await withinDeadline(
-      injectMediaCodecMap(html, adapter, projectDir, compPath, probeCache),
-      deadline,
-      compPath,
-    );
+    return {
+      html: await withinDeadline(
+        injectMediaCodecMap(html, adapter, projectDir, compPath, probeCache),
+        deadline,
+        compPath,
+      ),
+      timedOut: false,
+    };
   } catch (error) {
-    if (error instanceof SubCompositionDeadlineError) return html;
+    if (error instanceof SubCompositionDeadlineError) return { html, timedOut: true };
     throw error;
   }
 }
@@ -899,7 +902,7 @@ export function registerPreviewRoutes(
             mainCompositionPath,
           ),
       );
-      bundled = await runPreviewStep(
+      const probed = await runPreviewStep(
         adapter,
         timings,
         "media-probe",
@@ -914,13 +917,23 @@ export function registerPreviewRoutes(
             rootDeadline,
           ),
       );
-      const ignore = [`meta[name="${PROJECT_SIGNATURE_META}"]`];
-      bundled = await runPreviewStep(adapter, timings, "parts", Buffer.byteLength(bundled), () =>
-        runOffThread({ kind: "parts", html: bundled!, ignore }, rootDeadline, mainCompositionPath),
-      );
-      const unchanged = await runPreviewStep(adapter, timings, "post-signature", null, () =>
-        signatureMatchesWithinDeadline(project.dir, signature, rootDeadline, mainCompositionPath),
-      );
+      bundled = probed.html;
+      if (!probed.timedOut && performance.now() < rootDeadline) {
+        const ignore = [`meta[name="${PROJECT_SIGNATURE_META}"]`];
+        bundled = await runPreviewStep(adapter, timings, "parts", Buffer.byteLength(bundled), () =>
+          runOffThread(
+            { kind: "parts", html: bundled!, ignore },
+            rootDeadline,
+            mainCompositionPath,
+          ),
+        );
+      }
+      const unchanged =
+        !probed.timedOut &&
+        performance.now() < rootDeadline &&
+        (await runPreviewStep(adapter, timings, "post-signature", null, () =>
+          signatureMatchesWithinDeadline(project.dir, signature, rootDeadline, mainCompositionPath),
+        ));
       if (unchanged) {
         rememberPreview(builtKey, bundled);
         if (!capture) adapter.previewDocuments?.write(builtKey, bundled);
@@ -968,7 +981,7 @@ export function registerPreviewRoutes(
         if (previewVariables) {
           fallbackAugmented = injectPreviewVariables(fallbackAugmented, previewVariables);
         }
-        fallbackAugmented = await runPreviewStep(
+        const fallbackProbed = await runPreviewStep(
           adapter,
           timings,
           "media-probe",
@@ -983,7 +996,7 @@ export function registerPreviewRoutes(
               rootDeadline,
             ),
         );
-        return { html: fallbackAugmented, timings };
+        return { html: fallbackProbed.html, timings };
       }
       return null;
     }
