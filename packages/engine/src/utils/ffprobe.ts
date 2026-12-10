@@ -1,7 +1,17 @@
 // fallow-ignore-file code-duplication complexity
 import { ffmpegCwd, localContainerInputArgs } from "@hyperframes/parsers/ff-binaries";
 import { spawn } from "child_process";
-import { closeSync, createReadStream, mkdtempSync, openSync, readSync, rmSync, statSync } from "fs";
+import {
+  closeSync,
+  constants as fsConstants,
+  createReadStream,
+  fstatSync,
+  mkdtempSync,
+  openSync,
+  readSync,
+  rmSync,
+  statSync,
+} from "fs";
 import { chunkCrc32 } from "./crc32.js";
 import { StringDecoder } from "node:string_decoder";
 import { tmpdir } from "os";
@@ -926,6 +936,29 @@ function isKnownSdrNonPngHeader(buf: Buffer, len: number): boolean {
   return false;
 }
 
+const READ_ONLY_REGULAR_FLAGS = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0);
+
+function openRegularReadOnly(filePath: string): number | undefined {
+  let fd: number | undefined;
+  try {
+    fd = openSync(filePath, READ_ONLY_REGULAR_FLAGS);
+    if (!fstatSync(fd).isFile()) {
+      closeSync(fd);
+      return undefined;
+    }
+    return fd;
+  } catch {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+    return undefined;
+  }
+}
+
 /**
  * Fast header-only HDR color-space check for still images. Handles PNG (pre-IDAT cICP)
  * and known SDR-only raster/vector formats without spawning ffprobe or reading pixel data.
@@ -933,9 +966,9 @@ function isKnownSdrNonPngHeader(buf: Buffer, len: number): boolean {
 export function probeImageColorSpaceFast(
   filePath: string,
 ): { handled: true; colorSpace: VideoColorSpace | null } | { handled: false } {
-  let fd: number | undefined;
+  const fd = openRegularReadOnly(filePath);
+  if (fd === undefined) return { handled: false };
   try {
-    fd = openSync(filePath, "r");
     const header = Buffer.allocUnsafe(IMAGE_HEADER_PROBE_BYTES);
     const len = readSync(fd, header, 0, header.length, 0);
     if (len < 6) return { handled: false };
@@ -950,32 +983,28 @@ export function probeImageColorSpaceFast(
   } catch {
     return { handled: false };
   } finally {
-    if (fd !== undefined) {
-      try {
-        closeSync(fd);
-      } catch {
-        // ignore
-      }
+    try {
+      closeSync(fd);
+    } catch {
+      // ignore
     }
   }
 }
 
 function extractStillImageMetadata(filePath: string): StillImageMetadata | null {
-  let fd: number | undefined;
+  const fd = openRegularReadOnly(filePath);
+  if (fd === undefined) return null;
   try {
-    fd = openSync(filePath, "r");
     const header = Buffer.allocUnsafe(IMAGE_HEADER_PROBE_BYTES);
     const len = readSync(fd, header, 0, header.length, 0);
     return readPngHeaderMetadataFromFd(fd, header, len);
   } catch {
     return null;
   } finally {
-    if (fd !== undefined) {
-      try {
-        closeSync(fd);
-      } catch {
-        // ignore
-      }
+    try {
+      closeSync(fd);
+    } catch {
+      // ignore
     }
   }
 }
