@@ -102,6 +102,15 @@ export const nestedKey = (name: string): boolean =>
 
 export const styleSink = (name: string): boolean => !TWEEN_KEYS.has(name) && !quietCss(name);
 
+/** Methods that never load what they are given: drawing on a canvas, formatting a number, reading an attribute. */
+const QUIET_METHODS = words(
+  "fillText strokeText measureText fillRect strokeRect clearRect rect roundRect beginPath closePath moveTo " +
+    "lineTo arc arcTo ellipse bezierCurveTo quadraticCurveTo stroke clip save restore translate rotate scale " +
+    "setTransform resetTransform setLineDash createLinearGradient createRadialGradient createConicGradient " +
+    "addColorStop getContext getAttribute hasAttribute removeAttribute addEventListener removeEventListener " +
+    "toLocaleString toLocaleDateString toLocaleTimeString toPrecision localeCompare lookAt",
+);
+
 /** Globals whose methods and constructors take values, not addresses. */
 const QUIET_CALLS = words(
   "Math Number String Boolean Array JSON Date Object Symbol console gsap parseFloat parseInt isNaN isFinite " +
@@ -196,10 +205,12 @@ const quietRoot = (callee: Ast) => {
   return root.type === "Identifier" && QUIET_CALLS.has(String(root.name));
 };
 
+const knownMethod = (name: string) => MEMBER_WORDS.has(name) || QUIET_METHODS.has(name);
+
 const OUTSIDE: Record<string, (call: Call) => boolean> = {
   Identifier: (call) => !QUIET_CALLS.has(call.name),
   MemberExpression: (call) =>
-    !call.callee.computed && !MEMBER_WORDS.has(call.name) && !quietRoot(call.callee),
+    !call.callee.computed && !knownMethod(call.name) && !quietRoot(call.callee),
 };
 
 /** Whether a call goes into code the page does not show: a method the check does not know, off anything but a known

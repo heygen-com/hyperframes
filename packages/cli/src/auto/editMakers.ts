@@ -370,10 +370,21 @@ const followedRead = (node: Ast): boolean =>
   READ_ROOTS.has(node.type) ||
   (node.type === "MemberExpression" && isAst(node.object) && followedRead(node.object));
 
+// What decides a value without being part of it: a choice's test, an index, a number's or a comparison's operands.
+const UNCARRIED: Record<string, (node: Ast) => string[] | null> = {
+  ConditionalExpression: () => ["test"],
+  MemberExpression: () => ["property"],
+  BinaryExpression: (node) => (node.operator === "+" ? [] : null),
+  UnaryExpression: () => null,
+  UpdateExpression: () => null,
+};
+
+const uncarried = (node: Ast) => UNCARRIED[node.type]?.(node) ?? [];
+
 function reachData(value: Ast, kind: Kind): void {
   const parts = PARTS[value.type];
   if (parts) for (const one of parts(value)) reach(one, kind);
-  else if (!followedRead(value)) kind.out.reached.add(value);
+  else if (!followedRead(value) && uncarried(value)) kind.out.reached.add(value);
 }
 
 function reach(value: unknown, kind: Kind): void {
@@ -467,10 +478,11 @@ const framesIn = (node: Ast, frames: Frame[]) => {
 };
 
 function namesInto(value: unknown, frames: Frame[], trace: Trace): void {
-  if (!isAst(value)) return;
+  const unread = isAst(value) ? uncarried(value) : null;
+  if (!isAst(value) || !unread) return;
   const inner = framesIn(value, frames);
   READS[value.type]?.(value, inner, trace);
-  for (const child of childrenOf(value, skipped(value)))
+  for (const child of childrenOf(value, [...skipped(value), ...unread]))
     if (value.type === "CallExpression" || !isFunctionNode(child)) namesInto(child, inner, trace);
 }
 
