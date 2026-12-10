@@ -59,9 +59,7 @@ interface WavData {
 }
 
 /**
- * Minimal reader for the WAVs the mixer produces upstream. Handles 16-bit PCM
- * and 32-bit float, the two formats the trim/extract steps emit; anything else
- * is refused rather than silently misread as noise.
+ * Reads 16-bit PCM and 32-bit float WAVs and rejects unsupported formats.
  */
 /** Walk the chunks for the format and the payload, in whatever order they sit. */
 function readWavChunks(buf: Buffer): {
@@ -220,21 +218,9 @@ function encodeSamples(samples: Float32Array, float: boolean): Buffer {
 }
 
 /**
- * Write interleaved samples, preserving the channel count.
- *
- * 16-bit by default rather than the float32 this used to emit: the very next
- * step in the mixer bakes the volume envelope into the samples, and that baker
- * accepted only 16-bit PCM. Emitting float meant enabling any effect silently
- * downgraded a track's volume automation to the ffmpeg expression path, which is
- * capped at 32 straight segments — so a curved envelope was quantised and a
- * dense one could fall back to rendering at base volume.
- *
- * `float` opts back out, for the ONE input that needs it: a group sub-mix. Its
- * members sum at unity, so the sum can legitimately exceed full scale, and the
- * group's fader is applied downstream — clamping here handed that headroom back
- * one step before the thing that was going to reduce it, which is the same bug
- * the float intermediate exists to avoid. Safe now only because the envelope
- * baker reads float too; before that it was not.
+ * Write interleaved samples, preserving the channel count. Prepared clips and
+ * group sub-mixes pass their float format through so downstream gains can reduce
+ * peaks above full scale without inheriting clipping distortion.
  */
 export function writeWav(
   path: string,
@@ -518,13 +504,8 @@ type AudioFxEnvelope = {
  * downstream — `outputWav` when the chain did something, `inputWav` untouched
  * when the chain was empty — plus whether the volume envelope was baked here.
  *
- * The envelope is applied to the float samples the chain produced, BEFORE
- * `writeWav` quantises them. Leaving it to the mixer's second pass meant a
- * chain that overshoots full scale was destructively clipped to ±1 and only
- * then ducked, so a track the lane pulls 12 dB down still rendered the
- * distortion — which preview, working in float throughout, never had.
- * `writeWav`'s clamp stays: it is the correct last resort for a signal that is
- * still hot after the duck.
+ * Apply the track envelope to the processed float samples before writing the output.
+ * Float WAVs retain peaks above full scale for downstream gain stages.
  *
  * Failure is fatal to the caller rather than a soft per-track warning: quietly
  * rendering the dry signal ships a mix that sounds plausible and is not what
@@ -608,8 +589,6 @@ export async function applyAudioFxChain(
       // a bake that never happened.
       const gainAt = envelopeWalkerFor(options.envelope);
       if (gainAt) applyEnvelopeToPlanes(outPlanes, input.sampleRate, gainAt);
-      // Same format in as out: a float input is a group sub-mix whose headroom
-      // must survive to its fader (see writeWav).
       writeWav(outputWav, interleave(outPlanes), input.sampleRate, outPlanes.length, input.float);
       return { path: outputWav, envelopeBaked: gainAt !== null };
     } finally {
