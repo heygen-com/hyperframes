@@ -4415,10 +4415,11 @@ describe("shouldStreamParallelCapture (non-DE parallel streaming router)", () =>
     expect(shouldStreamParallelCapture({ ...eligible, useDrawElement: true })).toBe(false);
   });
 
-  it("routes mp4 and mov, and excludes webm and png-sequence", () => {
+  it("routes mp4, mov, and webm, and excludes png-sequence and gif", () => {
     expect(shouldStreamParallelCapture({ ...eligible, outputFormat: "mov" })).toBe(true);
-    expect(shouldStreamParallelCapture({ ...eligible, outputFormat: "webm" })).toBe(false);
+    expect(shouldStreamParallelCapture({ ...eligible, outputFormat: "webm" })).toBe(true);
     expect(shouldStreamParallelCapture({ ...eligible, outputFormat: "png-sequence" })).toBe(false);
+    expect(shouldStreamParallelCapture({ ...eligible, outputFormat: "gif" })).toBe(false);
   });
 
   it("respects the streaming-encode config/duration gates", () => {
