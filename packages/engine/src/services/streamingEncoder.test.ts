@@ -21,6 +21,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   buildStreamingArgs,
   createFrameReorderBuffer,
+  createOrderedFrameDrainQueue,
   type StreamingEncoderOptions,
 } from "./streamingEncoder.js";
 import { DEFAULT_HDR10_MASTERING } from "../utils/hdr.js";
@@ -1501,5 +1502,173 @@ describe("raw frames encoded as a chunk", () => {
     const args = buildStreamingArgs(raw, "/tmp/out.mp4", null);
     expect(args).not.toContain("-sar");
     expect(args).not.toContain("-chroma_sample_location");
+  });
+});
+
+describe("createOrderedFrameDrainQueue", () => {
+  const deferred = () => {
+    let resolve!: () => void;
+    let reject!: (err: Error) => void;
+    const promise = new Promise<void>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  };
+
+  it("decouples out-of-order producers from slow sequential writes and preserves frame order", async () => {
+    const written: number[] = [];
+    const gates = Array.from({ length: 4 }, () => deferred());
+    const queue = createOrderedFrameDrainQueue({
+      startFrame: 0,
+      endFrame: 4,
+      maxBufferedFrames: 8,
+      maxBufferedBytes: 1024 * 1024,
+      writeFrame: async (frameIndex, buffer) => {
+        expect(buffer.toString()).toBe(`f${frameIndex}`);
+        await gates[frameIndex]!.promise;
+        written.push(frameIndex);
+      },
+    });
+
+    // Producers enqueue out-of-order without waiting for writeFrame(0) to finish.
+    await queue.enqueue(2, Buffer.from("f2"));
+    await queue.enqueue(0, Buffer.from("f0"));
+    await queue.enqueue(3, Buffer.from("f3"));
+    await queue.enqueue(1, Buffer.from("f1"));
+
+    expect(written).toEqual([]);
+    expect(queue.isWriting()).toBe(true);
+    const flushPromise = queue.flush();
+
+    for (const gate of gates) gate.resolve();
+    await flushPromise;
+
+    expect(written).toEqual([0, 1, 2, 3]);
+    expect(queue.getNextFrame()).toBe(4);
+    expect(queue.isWriting()).toBe(false);
+  });
+
+  it("never deadlocks when full of future frames and cursor arrives", async () => {
+    const written: number[] = [];
+    const write0 = deferred();
+    const queue = createOrderedFrameDrainQueue({
+      startFrame: 0,
+      endFrame: 4,
+      maxBufferedFrames: 2,
+      maxBufferedBytes: 16,
+      writeFrame: async (frameIndex) => {
+        if (frameIndex === 0) await write0.promise;
+        written.push(frameIndex);
+      },
+    });
+
+    // Fill buffer to maxBufferedFrames with future frames 1 and 2.
+    await queue.enqueue(1, Buffer.alloc(6));
+    await queue.enqueue(2, Buffer.alloc(6));
+
+    // Frame 3 parks under backpressure.
+    let frame3Admitted = false;
+    const frame3Promise = queue.enqueue(3, Buffer.alloc(6)).then(() => {
+      frame3Admitted = true;
+    });
+    await Promise.resolve();
+    expect(frame3Admitted).toBe(false);
+
+    // Cursor (frame 0) MUST admit immediately despite being at maxFrames/maxBytes.
+    await queue.enqueue(0, Buffer.alloc(6));
+    write0.resolve();
+    await frame3Promise;
+    await queue.flush();
+
+    expect(written).toEqual([0, 1, 2, 3]);
+    expect(queue.getNextFrame()).toBe(4);
+  });
+
+  it("admits a single frame larger than maxBufferedBytes when empty without deadlocking", async () => {
+    const written: number[] = [];
+    const queue = createOrderedFrameDrainQueue({
+      startFrame: 0,
+      endFrame: 2,
+      maxBufferedFrames: 4,
+      maxBufferedBytes: 4,
+      writeFrame: async (frameIndex) => {
+        written.push(frameIndex);
+      },
+    });
+
+    await queue.enqueue(1, Buffer.alloc(64));
+    await queue.enqueue(0, Buffer.alloc(64));
+    await queue.flush();
+    expect(written).toEqual([0, 1]);
+  });
+
+  it("propagates async writeFrame failures to onError, parked producers, and flush", async () => {
+    const write0 = deferred();
+    const onError = vi.fn();
+    const queue = createOrderedFrameDrainQueue({
+      startFrame: 0,
+      endFrame: 4,
+      maxBufferedFrames: 1,
+      maxBufferedBytes: 1024,
+      writeFrame: async () => {
+        await write0.promise;
+        throw new Error("ffmpeg broken pipe");
+      },
+      onError,
+    });
+
+    await queue.enqueue(0, Buffer.from("f0"));
+    await queue.enqueue(1, Buffer.from("f1"));
+    const parked = queue.enqueue(2, Buffer.from("f2"));
+    const flushPromise = queue.flush();
+
+    write0.resolve();
+    await expect(parked).rejects.toThrow("ffmpeg broken pipe");
+    await expect(flushPromise).rejects.toThrow("ffmpeg broken pipe");
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(queue.getNextFrame()).toBe(0);
+  });
+
+  it("stops draining further frames on abort and waitForInFlightWrite exposes exact watermark", async () => {
+    const write0 = deferred();
+    const written: number[] = [];
+    const queue = createOrderedFrameDrainQueue({
+      startFrame: 10,
+      endFrame: 13,
+      maxBufferedFrames: 4,
+      maxBufferedBytes: 1024,
+      writeFrame: async (frameIndex) => {
+        if (frameIndex === 10) await write0.promise;
+        written.push(frameIndex);
+      },
+    });
+
+    await queue.enqueue(10, Buffer.from("f10"));
+    await queue.enqueue(11, Buffer.from("f11"));
+    expect(queue.isWriting()).toBe(true);
+
+    queue.abort(new Error("worker crashed"));
+    const settled = queue.waitForInFlightWrite();
+    write0.resolve();
+    await settled;
+
+    expect(written).toEqual([10]);
+    expect(queue.isWriting()).toBe(false);
+    await expect(queue.enqueue(12, Buffer.from("f12"))).rejects.toThrow("worker crashed");
+  });
+
+  it("rejects flush cleanly if a frame is missing instead of hanging", async () => {
+    const queue = createOrderedFrameDrainQueue({
+      startFrame: 0,
+      endFrame: 3,
+      maxBufferedFrames: 4,
+      maxBufferedBytes: 1024,
+      writeFrame: async () => {},
+    });
+
+    await queue.enqueue(0, Buffer.from("f0"));
+    await queue.enqueue(2, Buffer.from("f2"));
+    await expect(queue.flush()).rejects.toThrow(/Missing frame 1/);
   });
 });

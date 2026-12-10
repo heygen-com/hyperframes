@@ -308,6 +308,39 @@ mock.module("@hyperframes/engine", () => ({
       reorderAbortCalls.push(reason);
     },
   }),
+  createOrderedFrameDrainQueue: (options: {
+    startFrame: number;
+    writeFrame: (frameIndex: number, buffer: Buffer) => Promise<void>;
+    onError?: (err: Error) => void;
+  }) => {
+    reorderStarts.push(options.startFrame);
+    let aborted: Error | null = null;
+    let nextFrame = options.startFrame;
+    return {
+      enqueue: async (frameIndex: number, buffer: Buffer) => {
+        if (aborted) throw aborted;
+        try {
+          await options.writeFrame(frameIndex, buffer);
+          nextFrame = frameIndex + 1;
+        } catch (err) {
+          const error = err instanceof Error ? err : new Error(String(err));
+          aborted = error;
+          options.onError?.(error);
+          throw error;
+        }
+      },
+      flush: async () => {
+        if (aborted) throw aborted;
+      },
+      abort: (reason: Error) => {
+        reorderAbortCalls.push(reason);
+        if (!aborted) aborted = reason;
+      },
+      waitForInFlightWrite: async () => {},
+      getNextFrame: () => nextFrame,
+      isWriting: () => false,
+    };
+  },
   distributeFrames: () => [],
   distributeFramesInterleaved: (frames: number, workers: number, _dir: string, rangeStart = 0) => {
     distributeCalls.push({ frames, rangeStart });
