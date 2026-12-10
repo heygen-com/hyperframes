@@ -87,3 +87,38 @@ describe("transitions on a seam", () => {
     comp.dispose();
   });
 });
+
+// A scene with its own timeline, then the top level's script: a seam inside the scene belongs to the scene's timeline.
+const SCENE_HTML = `
+<div data-hf-id="hf-stage" data-composition-id="main" data-hf-root data-width="540" data-height="960" data-duration="7">
+  <div data-hf-id="hf-scene" data-composition-id="scene" data-start="0" data-duration="7" data-track-index="0">
+    <video data-hf-id="hf-a" src="a.mp4" data-start="0" data-duration="3" data-track-index="0"></video>
+    <video data-hf-id="hf-b" src="b.mp4" data-start="3" data-duration="4" data-track-index="0"></video>
+    <script>var stl = gsap.timeline({ paused: true });
+window.__timelines["scene"] = stl;</script>
+  </div>
+  <script>var tl = gsap.timeline({ paused: true });
+window.__timelines["main"] = tl;</script>
+</div>`.trim();
+
+const sceneScripts = (html: string) => {
+  const all = Array.from(html.matchAll(/<script>([\s\S]*?)<\/script>/g), (m) => m[1] ?? "");
+  return {
+    scene: all.find((s) => s.includes('"scene"'))!,
+    main: all.find((s) => s.includes('"main"'))!,
+  };
+};
+
+describe("a transition inside a sub-composition", () => {
+  it("lands in that composition's timeline, and removing it takes it from there", async () => {
+    const comp = await openComposition(SCENE_HTML);
+    const before = sceneScripts(comp.serialize());
+    comp.setTransition("hf-a", "hf-b", "fade-through");
+    const set = sceneScripts(comp.serialize());
+    expect(set.scene).toContain('stl.addLabel("hf:transition:hf-a:hf-b:fade-through", 3);');
+    expect(set.main).toBe(before.main);
+    comp.removeTransition("hf-a", "hf-b");
+    expect(sceneScripts(comp.serialize())).toEqual(before);
+    comp.dispose();
+  });
+});
