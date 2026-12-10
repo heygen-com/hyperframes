@@ -576,15 +576,7 @@ class HyperframesPlayer extends HTMLElement {
     // above. keepPlaying plays on from the new time, as <video>'s currentTime does.
     this._pendingPlay = false;
     this._parentAudio?.pause();
-    if (!this._trySyncSeek(timeInSeconds) && !this._tryDirectTimelineSeek(timeInSeconds)) {
-      this._sendControl("seek", {
-        timeSeconds: timeInSeconds,
-        // Legacy runtimes read only `frame`. Protocol-v1 runtimes prefer
-        // `timeSeconds`, so carrying both keeps cross-origin embeds seekable
-        // while preserving seconds-first precision between current peers.
-        frame: Math.round(timeInSeconds * this._runtimeFps),
-      });
-    }
+    this._moveToTime(timeInSeconds, !this._paused && !playOn);
     this._directTimelineClock.stop();
     this._stopParentTickClock();
     this._currentTime = timeInSeconds;
@@ -1404,6 +1396,22 @@ class HyperframesPlayer extends HTMLElement {
     if (!(error instanceof DOMException && error.name === "NotAllowedError")) return;
     if (!this._paused) this.pause();
     this._emit(new CustomEvent("playbackerror", { detail: { source: "video", error } }));
+  }
+
+  private _moveToTime(timeInSeconds: number, cancelHeldRuntimePlay: boolean): void {
+    if (this._trySyncSeek(timeInSeconds)) {
+      if (cancelHeldRuntimePlay) this._sendControl("pause");
+      return;
+    }
+    if (this._tryDirectTimelineSeek(timeInSeconds)) return;
+    if (cancelHeldRuntimePlay) this._sendControl("pause");
+    this._sendControl("seek", {
+      timeSeconds: timeInSeconds,
+      // Legacy runtimes read only `frame`. Protocol-v1 runtimes prefer
+      // `timeSeconds`, so carrying both keeps cross-origin embeds seekable
+      // while preserving seconds-first precision between current peers.
+      frame: Math.round(timeInSeconds * this._runtimeFps),
+    });
   }
 
   private _trySyncSeek(timeInSeconds: number): boolean {
