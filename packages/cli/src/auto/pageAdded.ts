@@ -184,6 +184,20 @@ function unwrittenTag(kind: string, value: string, own: string): string | null |
     return new RegExp(`<${name}\\b|["'\`]${name}["'\`]`, "i").test(own)
       ? null
       : `a <${value}> element`;
+  if (kind === "shadow") return /attachShadow|shadowrootmode/i.test(own) ? null : "a shadow root";
+  return undefined;
+}
+
+function unwrittenCode(kind: string, value: string, served: Served): string | null | undefined {
+  // A prefix, because Chrome may note a served script before all of its code has arrived.
+  if (kind === "script")
+    return !value || served.scripts.some((code) => code.startsWith(value))
+      ? null
+      : "a <script> with code the page was not served with";
+  if (kind === "meta")
+    return served.metas.includes(value)
+      ? null
+      : `a <meta http-equiv> directive ${value.slice(0, 80)}`;
   return undefined;
 }
 
@@ -197,16 +211,8 @@ function unwritten(
   const [kind, value] = [note.slice(0, space), note.slice(space + 1)];
   const tag = unwrittenTag(kind, value, own);
   if (tag !== undefined) return tag;
-  if (kind === "shadow") return /attachShadow|shadowrootmode/i.test(own) ? null : "a shadow root";
-  // A prefix, because Chrome may note a served script before all of its code has arrived.
-  if (kind === "script")
-    return !value || served.scripts.some((code) => code.startsWith(value))
-      ? null
-      : "a <script> with code the page was not served with";
-  if (kind === "meta")
-    return served.metas.includes(value)
-      ? null
-      : `a <meta http-equiv> directive ${value.slice(0, 80)}`;
+  const code = unwrittenCode(kind, value, served);
+  if (code !== undefined) return code;
   return kind !== "at" || has(value) ? null : `the address ${value.slice(0, 120)}`;
 }
 
