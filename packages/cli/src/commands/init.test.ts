@@ -89,6 +89,7 @@ describe("hyperframes init flag rename", () => {
       expect(html).not.toMatch(/transform:\s*translate\(-50%/);
       expect(html).toMatch(/#root\s*\{[^}]*width:\s*100%/);
       expect(html).not.toContain("window.__timelines = window.__timelines || {}");
+      expect(readFileSync(join(target, "GEMINI.md"), "utf-8").trim()).toBe("@AGENTS.md");
       expectScaffoldedScripts(target);
     } finally {
       rmSync(dir, { recursive: true, force: true });
