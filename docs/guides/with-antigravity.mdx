@@ -1,0 +1,113 @@
+---
+title: "Make videos with Google Antigravity"
+sidebarTitle: "Antigravity"
+description: "Install the HyperFrames skills in Google Antigravity, ask for a video in plain words, then preview and render it to MP4 on your computer."
+---
+
+Install the HyperFrames skills, then ask Google Antigravity for a video.
+Antigravity writes an HTML project in your folder, opens a live preview, and
+renders the MP4 on your computer.
+
+```bash
+npx hyperframes skills update
+```
+
+When Antigravity is set up on your computer, this links the core skills into
+`~/.gemini/config/skills` so Antigravity can use them in every project.
+
+## Before you start
+
+- [Google Antigravity](https://antigravity.google/), signed in with your Google
+  account. Its usage bills to that account.
+- Node.js 22.19 or newer, and npm.
+- FFmpeg, for rendering MP4 files. Run `npx hyperframes doctor` to check.
+
+## Install
+
+<Tabs>
+  <Tab title="For your user">
+    Run the command above once. When `~/.gemini/config` exists, it links the
+    core skills into `~/.gemini/config/skills` (and into legacy
+    `~/.gemini/antigravity/skills` or `~/.gemini/antigravity-cli/skills` if
+    present). Run it again later to update them.
+  </Tab>
+  <Tab title="Project skills">
+    To keep the skills with one project instead, run this in the root of the
+    folder you open in Antigravity, and choose **Core Skills** and
+    **Antigravity** in the picker:
+
+    ```bash
+    npx skills add heygen-com/hyperframes
+    ```
+
+    This installs the skills into `.agents/skills` in your project folder. Start
+    a new Antigravity conversation afterwards. See
+    [Install and update agent skills](/guides/skills#use-the-skills-in-google-antigravity)
+    for checking and updating.
+  </Tab>
+</Tabs>
+
+Projects created with `npx hyperframes init` include `AGENTS.md` and a
+`GEMINI.md` that points to it. Antigravity loads both automatically as
+[workspace rules](https://antigravity.google/docs/rules/).
+
+## Ask for your first video
+
+Open a new conversation in an empty folder and paste:
+
+```text
+Using /hyperframes, make a 10-second product intro for https://example.com.
+```
+
+Replace the URL with the page you want the video to show.
+
+## What happens
+
+1. Antigravity reads the HyperFrames guide for your kind of video, such as a
+   product launch or an explainer, and builds the project in your folder. For a
+   longer film that tells a story, it first offers three storylines to pick from.
+2. It checks the project and opens a local preview.
+
+Antigravity runs terminal commands to install packages, start the preview, and
+render. Approve them when prompted. Watch the first version and say what to
+change, in the same conversation.
+
+## Preview and render
+
+To reopen the preview later, run this in Antigravity's terminal, inside the
+project folder:
+
+```bash
+npx hyperframes preview
+```
+
+The preview opens in the browser editor, where you can also edit the video by
+hand. To make the MP4 yourself:
+
+```bash
+npx hyperframes render --output final.mp4
+```
+
+You can also ask Antigravity to render it.
+
+## Prefer an app?
+
+The [HyperFrames Studio app](/studio-app) for Mac, Windows and Linux can use
+Antigravity (`agy`) directly as its agent: it installs the Antigravity CLI for
+you, helps you sign in, and gives you a chat, a live preview, and an editor in
+one window. See [Connect your agent](/studio-app/connect-your-agent).
+
+## If something goes wrong
+
+- **Antigravity does not see the skill.** Start a new conversation. Confirm that
+  `.agents/skills` (project install) or `~/.gemini/config/skills` (user install)
+  contains `hyperframes` (the older `.agent/skills` folder still works), then
+  run `npx hyperframes skills check`.
+- **The render fails.** Run `npx hyperframes doctor` and fix what it reports.
+- **Anything else.** See [Troubleshooting](/help).
+
+## Related topics
+
+- [Make your first video](/quickstart)
+- [Choose what to make](/workflows)
+- [Write better prompts](/prompting/overview)
