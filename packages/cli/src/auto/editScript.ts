@@ -543,6 +543,7 @@ const pageWide = (node: unknown, scopes: Set<string>[]) =>
   isWindow(node, scopes) || isGlobal(node, "document", scopes);
 
 function keyedForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]): void {
+  if (!KEYED.has(call.name)) return;
   const name = call.unknown ? null : literalText(call.args[1]);
   if (name === null || pageWide(call.args[0], scopes) || keyedDenied(call.name, name))
     pin(into, KEYED_USE, node);
@@ -554,7 +555,6 @@ function callForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]): v
   const member = callee.type === "MemberExpression";
   if (member && reflective(callee.object, call.name, scopes)) pin(into, REFLECT, node);
   if (member && callee.computed) pin(into, COMPUTED, node);
-  if (KEYED.has(call.name)) keyedForms(node, call, into, scopes);
   if (ATTR_SETTERS.has(call.name)) attrSet(node, call, into, scopes);
   else if (textBuilt(call, scopes)) pin(into, TEXT_BUILT, node);
   else if (member && MEMBER_DENY.has(call.name)) pin(into, DENIED_USE, node);
@@ -620,7 +620,7 @@ function varsForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]): v
   const at = VARS_AT.get(call.name) ?? [];
   if (at.length && call.unknown) return void pin(into, VARS_BUILT, node);
   for (const vars of at.map((k) => call.args[k]))
-    if (isAst(vars) && !objectLiteral(vars) && foldText(vars, scopes) === null)
+    if (isAst(vars) && !objectLiteral(vars) && !isFunction(vars) && foldText(vars, scopes) === null)
       pin(into, VARS_BUILT, vars);
 }
 
@@ -661,6 +661,7 @@ const onCall: Handler = (node, into, scopes) => {
   markupForms(node, call, into, scopes);
   listForms(node, call, into, scopes);
   varsForms(node, call, into, scopes);
+  keyedForms(node, call, into, scopes);
   tweenVars(call);
   callForms(node, call, into, scopes);
   if (!TIMERS.has(call.name) || !isFunction(call.args[0])) return [];
