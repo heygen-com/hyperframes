@@ -4,12 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NO_PATH_TWEEN_META } from "@hyperframes/core/gsap-cdn";
 import { describe, expect, it, onTestFinished } from "vitest";
-import {
-  injectStudioPreviewAugmentations,
-  provesNoPathTween,
-  withPreviewBase,
-  withPreviewRuntime,
-} from "./preview";
+import { injectStudioPreviewAugmentations, provesNoPathTween, withPreviewBase } from "./preview";
+import { withPreviewRuntime } from "@hyperframes/core/compiler/html-document";
 
 type ScriptFiles = NonNullable<Parameters<typeof provesNoPathTween>[3]>;
 

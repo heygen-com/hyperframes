@@ -392,6 +392,12 @@
       "types": "./dist/timelineLanes.d.ts",
       "environments": ["browser", "bun", "node"]
     },
+    "./timeline-lanes-html": {
+      "source": "./src/timelineLanesHtml.ts",
+      "runtime": "./dist/timelineLanesHtml.js",
+      "types": "./dist/timelineLanesHtml.d.ts",
+      "environments": ["browser", "bun", "node"]
+    },
     "./audible-video": {
       "source": "./src/audibleVideo.ts",
       "runtime": "./dist/audibleVideo.js",
@@ -619,6 +625,12 @@
       "runtime": "./dist/compiler/pngColourTags.js",
       "types": "./dist/compiler/pngColourTags.d.ts",
       "environments": ["bun", "node"]
+    },
+    "./runtime/hit-test": {
+      "source": "./src/runtime/hitTest.ts",
+      "runtime": "./dist/runtime/hitTest.js",
+      "types": "./dist/runtime/hitTest.d.ts",
+      "environments": ["browser", "bun", "node"]
     },
     "./runtime/position-edits": {
       "source": "./src/runtime/positionEdits.ts",

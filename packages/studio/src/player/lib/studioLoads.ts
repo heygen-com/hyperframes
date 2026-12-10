@@ -1,8 +1,8 @@
 // The loads Studio wrote into a preview frame, and the one editing port taken from the page each write asked for.
 import {
   EDITING_CONNECT,
-  EDITING_PORT,
   EDITING_PROTOCOL_VERSION,
+  offeredEditingPort,
 } from "@hyperframes/core/runtime/editing-port";
 
 export const AGENT_PROBE_MS = 1_000;
@@ -32,12 +32,6 @@ type StudioLoads = {
   unclaimed: MessagePort | null;
 };
 export const studioLoads = new WeakMap<HTMLIFrameElement, StudioLoads>();
-
-function portOffer(event: MessageEvent<unknown>): MessagePort | null {
-  const data = event.data as { source?: unknown; type?: unknown; v?: unknown } | null;
-  if (data?.source !== "hf-preview" || data.type !== EDITING_PORT) return null;
-  return data.v === EDITING_PROTOCOL_VERSION && event.ports.length === 1 ? event.ports[0]! : null;
-}
 
 /** A sealed frame's only port is one sent with the secret of the page Studio asked for; null takes none. */
 export function expectPreviewDocument(iframe: HTMLIFrameElement, secret: string | null): void {
@@ -94,7 +88,7 @@ export function watchStudioNavigations(iframe: HTMLIFrameElement): () => void {
   state.takeWrites = () => void (writes.takeRecords().length && onWrite());
   const onOffer = (event: MessageEvent<unknown>) => {
     if (event.source !== iframe.contentWindow) return;
-    const port = portOffer(event);
+    const port = offeredEditingPort(event);
     if (!port || !fromExpectedPage(iframe, state, event.data)) return;
     if (state.awaiting) hand(port);
     else if (state.wrote && state.writes === 1 && !state.offered) state.offered = port;
