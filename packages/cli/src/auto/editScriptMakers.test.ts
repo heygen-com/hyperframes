@@ -29,8 +29,12 @@ const TEMPLATE = `<!doctype html>
     el.innerHTML = html;
   };
   const say = (el, words) => put(el, "<i>" + words + "</i>");
+  const list = (el, items) => {
+    el.innerHTML = items.map((i) => "<li>" + i + "</li>").join("");
+  };
 ${AT}
   put(document.getElementById("title"), "<b>Sample</b> line");
+  list(svg, ["Sample", "Words"]);
   const tl = gsap.timeline({ paused: true });
   tl.to("#title", { y: 40, duration: 1 });
   window.__timelines = window.__timelines || {};
@@ -54,14 +58,21 @@ const card: Effect = {
 const clip = { path: "clip.mp4", seconds: 2, width: 1080, height: 1920, sourceIn: 0 };
 const finish = (html: string) => livePage(html, "auto-card", "auto/card", []);
 
-const edit = (old: string, now: string) => () => applied(TEMPLATE, [{ old, new: now }]);
-const saved = (old: string, now: string) => () =>
-  savedPage(
-    compose({ ...card, template: TEMPLATE.replace(old, () => now) }, clip).html,
-    card,
-    clip,
-    finish,
-  );
+const edit =
+  (old: string, now: string, page = TEMPLATE) =>
+  () =>
+    applied(page, [{ old, new: now }]);
+const saved =
+  (old: string, now: string, page = TEMPLATE) =>
+  () => {
+    const effect = { ...card, template: page };
+    return savedPage(
+      compose({ ...effect, template: page.replace(old, () => now) }, clip).html,
+      effect,
+      clip,
+      finish,
+    );
+  };
 const added = (line: string) => [AT, `${AT}\n  ${line}`] as const;
 const EQ = 'const eq = "+=".slice(1);\n  ';
 
@@ -102,6 +113,13 @@ describe("a page's own element-making helper is judged by the tags it is given",
         `${EQ}say(svg, eq.repeat(0) + "<" + "img src" + eq + "x o" + "nerror" + eq + "tl.play()>");`,
       ),
     ],
+    ["a list with a name in it for the list helper", ...added(`${EQ}list(svg, ["Sample", eq]);`)],
+    [
+      "a constant joined at run time and handed to the helper",
+      ...added(
+        `${EQ}const msg = "<" + "img src" + eq + "x o" + "nerror" + eq + "tl.play()>";\n  put(svg, msg);`,
+      ),
+    ],
   ])("refuses %s, at the edit and at the save", (_, old, now) => {
     expect(TEMPLATE.split(old)).toHaveLength(2);
     expect(edit(old, now)).toThrow(Refused);
@@ -117,9 +135,75 @@ describe("a page's own element-making helper is judged by the tags it is given",
       ...added('put(document.getElementById("title"), "<b>Sample</b> line");'),
     ],
     ["new words through the second helper", ...added('say(svg, "Your words");')],
+    ["new words in a list for the list helper", '["Sample", "Words"]', '["Your", "Words"]'],
+    [
+      "words held in a constant and handed to the helper",
+      ...added('const msg = "Hello";\n  put(svg, msg);'),
+    ],
+    ["a list of words and numbers", ...added('list(svg, ["Step", 2, { label: "Done" }]);')],
+    [
+      "a choice of words held in a constant and handed to the helper",
+      ...added('const msg = svg ? "Hello" : "Hi";\n  put(svg, msg);'),
+    ],
   ])("keeps %s", (_, old, now) => {
     expect(edit(old, now)()).toContain(now);
     expect(saved(old, now)()).toContain(now.split("\n").at(-1));
+  });
+});
+
+describe("a markup helper already in the page is followed to its write however it gets there", () => {
+  const page = (helper: string) => TEMPLATE.replace(AT, `  ${helper}\n${AT}`);
+  const ROUTES: [string, string][] = [
+    ["a local it copies its parameter into", "const h = html;\n    el.innerHTML = h;"],
+    ["a variable it assigns its parameter to", "let h;\n    h = html;\n    el.innerHTML = h;"],
+    ["a destructured local", "const [h] = [html];\n    el.innerHTML = h;"],
+    [
+      "a list a callback fills",
+      'const parts = [];\n    [html].forEach((one) => parts.push(one));\n    el.innerHTML = parts.join("");',
+    ],
+    ["a key written as a string", 'el["innerHTML"] = html;'],
+    ["a key held in a constant", 'const key = "innerHTML";\n    el[key] = html;'],
+    ["an array pattern", "[el.innerHTML] = [html];"],
+    ["a loop", "for (el.innerHTML of [html]);"],
+    ["a key held in a variable", 'let key = "innerHTML";\n    el[key] = html;'],
+    ["a method name held in a variable", 'let name = "setHTMLUnsafe";\n    el[name](html);'],
+    ["a destructured key", 'const { key } = { key: "innerHTML" };\n    el[key] = html;'],
+    ["a function it returns from", "const get = () => html;\n    el.innerHTML = get();"],
+    ["an object's method", "const box = { get: () => html };\n    el.innerHTML = box.get();"],
+    ["a property of window", "window.__h = html;\n    el.innerHTML = window.__h;"],
+    ["a property of this", "this.h = html;\n    el.innerHTML = this.h;"],
+  ];
+  const helper = (body: string) => `function via(el, html) {\n    ${body}\n  }`;
+  const JOINED = `${EQ}via(svg, eq.repeat(0) + "<" + "img src" + eq + "x o" + "nerror" + eq + "tl.play()>");`;
+
+  // Each fails without the fix: a helper was followed only from a parameter named in a plain write.
+  it.each([
+    ...ROUTES.map(([name, body]) => [name, helper(body)]),
+    ["its arguments", "function via(el) {\n    el.innerHTML = arguments[1];\n  }"],
+    [
+      "a property of window that another function writes out",
+      "function via(el, html) {\n    window.__h = html;\n    show(el);\n  }\n" +
+        "  function show(el) {\n    el.innerHTML = window.__h;\n  }",
+    ],
+  ])("refuses markup joined at run time and handed to the helper through %s", (_, fn) => {
+    const [old, now] = added(JOINED);
+    expect(edit(old, now, page(fn))).toThrow(Refused);
+    expect(saved(old, now, page(fn))).toThrow(Refused);
+  });
+
+  it.each(ROUTES)("keeps new words for the helper through %s", (_, body) => {
+    const [old, now] = added('via(svg, "<b>Your</b> words");');
+    expect(edit(old, now, page(helper(body)))()).toContain(now);
+    expect(saved(old, now, page(helper(body)))()).toContain(now.split("\n").at(-1));
+  });
+
+  it("refuses a tag split across a list's items for a helper that joins them", () => {
+    const fn = helper(
+      'el.append(document.createRange().createContextualFragment([].concat(html).join("")));',
+    );
+    const [old, now] = added('via(svg, ["<", "script>tl.play()<", "/script>"]);');
+    expect(edit(old, now, page(fn))).toThrow(Refused);
+    expect(saved(old, now, page(fn))).toThrow(Refused);
   });
 });
 

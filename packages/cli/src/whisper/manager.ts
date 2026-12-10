@@ -8,6 +8,7 @@ import { findFFmpeg } from "../browser/ffmpeg.js";
 import { downloadFile } from "../utils/download.js";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { stoppableExecFile } from "../utils/stoppableExecFile.js";
+import { sourceBuildEnv } from "./buildEnv.js";
 import { verifies, type ModelFile } from "./modelFile.js";
 import {
   assertPrivateCachePath,
@@ -148,6 +149,7 @@ const WHISPER_COMMIT = "d1be6fde11ac6e0407606b4e42fe72d34add8037";
 function assertPinnedCheckout(git: string): void {
   const head = execFileSync(git, ["rev-parse", "HEAD"], {
     cwd: BUILD_DIR,
+    env: sourceBuildEnv(BUILD_DIR),
     encoding: "utf-8",
     stdio: ["ignore", "pipe", "ignore"],
     timeout: 10_000,
@@ -194,7 +196,7 @@ async function buildFromSource(
         cwd: BUILD_DIR,
         stdio: "ignore",
         timeout: 60_000,
-        env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+        env: sourceBuildEnv(BUILD_DIR),
         signal,
       },
     );
@@ -207,12 +209,14 @@ async function buildFromSource(
   try {
     await stoppableExecFile(cmake, ["-B", "build"], {
       cwd: BUILD_DIR,
+      env: sourceBuildEnv(BUILD_DIR),
       stdio: ["pipe", "pipe", "pipe"],
       timeout: 120_000,
       signal,
     });
     await stoppableExecFile(cmake, ["--build", "build", "--config", "Release", "-j"], {
       cwd: BUILD_DIR,
+      env: sourceBuildEnv(BUILD_DIR),
       stdio: ["pipe", "pipe", "pipe"],
       timeout: 300_000,
       signal,
