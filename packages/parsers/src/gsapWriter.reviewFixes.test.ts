@@ -197,6 +197,23 @@ for (let i = 0; i < items.length; i++) {
 tl.to(".dot", { opacity: 1, duration: 1 }, 0).to("#sib", { x: 100 }, ">");`,
     ],
     [
+      "a concise-arrow tween inside a promise chain",
+      `const tl = gsap.timeline({ paused: true });
+Promise.resolve().then(() => tl.to(".dot", { opacity: 1, duration: 1 }, 0)).then(() => tl.to("#sib", { x: 1 }, 2));`,
+    ],
+    [
+      "a forEach arrow tween in a comma sequence with a sibling",
+      `const tl = gsap.timeline({ paused: true });
+const items = ["#a", "#b"];
+items.forEach((s) => tl.to(s, { opacity: 1, duration: 1 }, 0)), tl.set("#sib", { x: 1 }, 2);`,
+    ],
+    [
+      "a map arrow tween with a sibling concatenated",
+      `const tl = gsap.timeline({ paused: true });
+const items = ["#a", "#b"];
+items.map((s) => tl.to(s, { opacity: 1, duration: 1 }, 0)).concat(tl.set("#sib", { x: 1 }, 2));`,
+    ],
+    [
       "a tween whose result is kept",
       `const tl = gsap.timeline({ paused: true });
 const fade = tl.to(".dot", { opacity: 1, duration: 1 }, 0);`,

@@ -1789,6 +1789,15 @@ function locateGsapAnimation(parsed: ParsedDocument, animationId: string) {
  * else null. Without this, can() returned ok for stale/positional ids that then
  * no-op'd at apply — the caller believed the edit would land.
  */
+function unrollVerdict(call: Parameters<typeof isStandaloneTweenCall>[0], animationId: string) {
+  if (isStandaloneTweenCall(call)) return null;
+  return canErr(
+    "E_TARGET_CHAINED",
+    `Animation "${animationId}" shares its statement with other code, such as a tween chained to it; unrolling it would delete that code.`,
+    "Split the chain into separate statements in the script, then unroll.",
+  );
+}
+
 function gsapAnimationMissing(
   parsed: ParsedDocument,
   animationId: string,
@@ -1798,13 +1807,7 @@ function gsapAnimationMissing(
   if (slot.text === null) return gsapScriptMissing(slot);
   const written = parseGsapScriptAcornForWrite(slot.text);
   const unrolled = forUnroll && written ? unrollTarget(written, animationId) : undefined;
-  if (unrolled && isStandaloneTweenCall(unrolled.call)) return null;
-  if (unrolled)
-    return canErr(
-      "E_TARGET_CHAINED",
-      `Animation "${animationId}" shares its statement with other code, such as a tween chained to it; unrolling it would delete that code.`,
-      "Split the chain into separate statements in the script, then unroll.",
-    );
+  if (unrolled) return unrollVerdict(unrolled.call, animationId);
   const located = written?.located ?? [];
   if (
     located.some((l) => l.sharedIds && (l.id === animationId || l.sharedIds.includes(animationId)))

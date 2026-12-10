@@ -3024,9 +3024,12 @@ function buildUnrollCallForElement(
 
 export function isStandaloneTweenCall(call: TweenCallInfo): boolean {
   if (call.node?.callee?.object?.type === "CallExpression") return false;
-  const parent = call.ancestors[call.ancestors.length - 2];
+  const a = call.ancestors;
+  const parent = a[a.length - 2];
   if (parent?.type === "ExpressionStatement") return true;
-  return parent?.type === "ArrowFunctionExpression" && parent.body === call.node;
+  if (parent?.type !== "ArrowFunctionExpression" || parent.body !== call.node) return false;
+  const stmt = a[a.length - 4];
+  return isForEachStatement(stmt) && stmt.expression.arguments?.[0] === parent;
 }
 
 /** Sentinel: the unroll cannot safely reproduce the loop body — caller no-ops. */

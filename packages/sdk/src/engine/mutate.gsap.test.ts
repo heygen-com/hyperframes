@@ -167,6 +167,19 @@ window.__timelines["t"] = tl;`;
     if (!r.ok) expect(r.code).toBe("E_TARGET_CHAINED");
   });
 
+  it("unrollDynamicAnimations → E_TARGET_CHAINED for a concise-arrow tween inside a promise chain", () => {
+    const script = `var tl = gsap.timeline({ paused: true });
+Promise.resolve().then(() => tl.to(".dot", { opacity: 1, duration: 1 }, 0)).then(() => tl.to("#sib", { x: 1 }, 2));
+window.__timelines["t"] = tl;`;
+    const r = validateOp(fresh(script), {
+      type: "unrollDynamicAnimations",
+      animationId: ".dot-to-0-visual",
+      elements: [{ selector: "#b", keyframes: [] }],
+    });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.code).toBe("E_TARGET_CHAINED");
+  });
+
   it("addLabel → ok:true", () => {
     expect(validateOp(fresh(), { type: "addLabel", name: "start", position: 0 }).ok).toBe(true);
   });
