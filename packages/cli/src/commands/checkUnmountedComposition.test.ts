@@ -203,7 +203,7 @@ describe("check on compositions index.html does not mount", () => {
     const included = await lintFindings(target, ["--include-unmounted"]);
     expect(unmountedCodes(included)).toEqual([]);
     expect(included.map((finding) => finding.sourceFile)).toEqual([
-      expect.stringMatching(/compositions\/unused\.html$/),
+      expect.stringMatching(/compositions[\\/]unused\.html$/),
     ]);
   });
 });
