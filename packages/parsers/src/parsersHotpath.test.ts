@@ -91,4 +91,12 @@ describe("parsers hot path", () => {
       /^hf-[a-z0-9]{4}$/,
     );
   });
+
+  it("treats duplicate data-hf-id with an empty first attribute as unstamped", () => {
+    const dup = '<div data-hf-id="" data-hf-id="abc">t</div>';
+    expect(ensureHfIds(dup)).not.toBe(dup);
+    expect(ensureHfIds(dup)).toMatch(/data-hf-id="hf-[a-z0-9]{4}"/);
+    expect(stampHfIdsInPlace(dup)).not.toBe(dup);
+    expect(stampHfIdsInPlace(dup)).toMatch(/data-hf-id="hf-[a-z0-9]{4}"/);
+  });
 });

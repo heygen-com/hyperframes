@@ -146,8 +146,8 @@ function stepHfIdAttr(
   }
   const value = scanAttrValue(html, skipSpaces(html, afterName + 1, end), end);
   if (!value) return { done: true, found: false, next: end };
-  if (isHfIdName(html, tagNameEnd, i, nameEnd) && value.nonEmpty) {
-    return { done: true, found: true, next: end };
+  if (isHfIdName(html, tagNameEnd, i, nameEnd)) {
+    return { done: true, found: value.nonEmpty, next: end };
   }
   return { done: false, found: false, next: skipSpaces(html, value.next, end) };
 }
