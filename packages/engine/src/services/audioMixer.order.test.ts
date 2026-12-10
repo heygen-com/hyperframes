@@ -141,3 +141,88 @@ it("keeps intermediate files for an id with parent segments inside the work dire
   expect(dirname(trimmed[0]!)).toBe(workDir);
   expect(existsSync(join(dir, "escaped-trimmed.wav"))).toBe(false);
 });
+
+it("sub-mixes independent audio groups concurrently and keeps authored order when they finish in reverse", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "hf-audio-group-par-"));
+  dirs.push(dir);
+  const groupIds = ["bus-0", "bus-1", "bus-2", "bus-3"];
+  const elements: AudioElement[] = groupIds.map((groupId, index) => {
+    const id = `clip-${index}`;
+    writeFileSync(join(dir, `${id}.wav`), "RIFF0000WAVE");
+    return {
+      id,
+      src: `${id}.wav`,
+      type: "audio",
+      start: 0,
+      end: 1,
+      mediaStart: 0,
+      layer: 0,
+      volume: 1,
+      groupId,
+      groupVolume: 1,
+    };
+  });
+
+  const startedGroups: string[] = [];
+  const pendingGroups = new Map<string, () => void>();
+  let activeGroups = 0;
+  let peakGroups = 0;
+  let finalInputs: string[] = [];
+
+  runFfmpegMock.mockImplementation(async (args: string[]) => {
+    const out = args.at(-1)!;
+    const base = basename(out);
+    if (base.startsWith("group-")) {
+      startedGroups.push(base);
+      activeGroups += 1;
+      peakGroups = Math.max(peakGroups, activeGroups);
+      await new Promise<void>((resolve) => {
+        pendingGroups.set(base, resolve);
+      });
+      activeGroups -= 1;
+    } else if (base === "master-sum.wav") {
+      finalInputs = args.flatMap((arg, i) => (arg === "-i" ? [basename(args[i + 1]!)] : []));
+    }
+    writeFileSync(out, "RIFF0000WAVE");
+    return { success: true, durationMs: 1, stderr: "", exitCode: 0 };
+  });
+
+  const resultPromise = processCompositionAudio(
+    elements,
+    dir,
+    join(dir, "work"),
+    join(dir, "out.m4a"),
+    1,
+  );
+
+  // Flush microtasks/I/O turns so all concurrent group tasks reach runFfmpeg before releasing.
+  for (let turn = 0; turn < 20 && startedGroups.length < groupIds.length; turn += 1) {
+    await setImmediate();
+    if (pendingGroups.size > 0 && startedGroups.length < groupIds.length) {
+      // Allow another tick for concurrent siblings; only release once no new group starts.
+      const before = startedGroups.length;
+      await setImmediate();
+      if (startedGroups.length === before) {
+        for (const [name, fn] of [...pendingGroups.entries()].reverse()) {
+          pendingGroups.delete(name);
+          fn();
+        }
+      }
+    }
+  }
+  for (const [name, fn] of [...pendingGroups.entries()].reverse()) {
+    pendingGroups.delete(name);
+    fn();
+    await setImmediate();
+  }
+
+  const result = await resultPromise;
+  expect(result.success).toBe(true);
+  expect(peakGroups).toBe(groupIds.length);
+  expect(finalInputs).toEqual([
+    "group-bus-0-0.wav",
+    "group-bus-1-1.wav",
+    "group-bus-2-2.wav",
+    "group-bus-3-3.wav",
+  ]);
+});
