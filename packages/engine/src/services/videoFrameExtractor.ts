@@ -2393,82 +2393,122 @@ export async function extractAllVideoFrames(
     breakdown.transientRetries = (breakdown.transientRetries ?? 0) + count;
   };
 
-  // Phase 1: Resolve paths and download remote videos
+  // Phase 1: Resolve paths and download remote videos concurrently (bounded, deduped by URL)
   const phase1Start = Date.now();
   const resolvedVideos: Array<{ video: VideoElement; videoPath: string }> = [];
   // Dedupe missing-src warnings: a composition with N <video> elements all
   // pointing at the same broken src should only print one warning, not N.
   const warnedSrcs = new Set<string>();
-  for (const video of videos) {
-    if (signal?.aborted) break;
-    if (options.timelineEnd !== undefined && isVideoPastTimelineEnd(video, options.timelineEnd)) {
+  const REMOTE_VIDEO_DOWNLOAD_CONCURRENCY = 6;
+  const downloadLimit = createConcurrencyLimit(REMOTE_VIDEO_DOWNLOAD_CONCURRENCY);
+  const remoteDownloadPromises = new Map<string, Promise<string>>();
+  let downloadDirReady = false;
+  const downloadRemoteOnce = (url: string): Promise<string> => {
+    const existing = remoteDownloadPromises.get(url);
+    if (existing) return existing;
+    const downloadDir = join(options.outputDir, DOWNLOAD_SUBDIR);
+    if (!downloadDirReady) {
+      mkdirSync(downloadDir, { recursive: true });
+      downloadDirReady = true;
+    }
+    const promise = downloadLimit(() =>
+      downloadToTemp(url, downloadDir, undefined, signal, () => recordTransientRetries(1), {
+        onTelemetry: writeUrlDownloadTelemetry,
+      }),
+    );
+    remoteDownloadPromises.set(url, promise);
+    return promise;
+  };
+
+  type Phase1Outcome =
+    | { kind: "skip" }
+    | { kind: "resolved"; video: VideoElement; videoPath: string }
+    | { kind: "missing"; video: VideoElement; videoPath: string }
+    | { kind: "error"; error: VideoExtractionFailure };
+
+  const phase1Outcomes = await Promise.all(
+    videos.map(async (video): Promise<Phase1Outcome> => {
+      if (signal?.aborted) return { kind: "skip" };
+      if (options.timelineEnd !== undefined && isVideoPastTimelineEnd(video, options.timelineEnd)) {
+        return { kind: "skip" };
+      }
+      try {
+        let videoPath = video.src;
+        if (!isHttpUrl(videoPath)) {
+          videoPath = resolveProjectRelativeSrc(video.src, baseDir, compiledDir);
+        }
+        const remoteUrl = options.urlByAbsentLocalPath?.get(videoPath);
+        if (remoteUrl) {
+          return { kind: "resolved", video, videoPath: remoteUrl };
+        }
+        const roots = options.assetRoots;
+        const refusal = !isHttpUrl(videoPath) && roots ? assetRootsRefusal(videoPath, roots) : null;
+        if (refusal) {
+          return {
+            kind: "error",
+            error: {
+              videoId: video.id,
+              kind: "source_missing",
+              retryable: false,
+              error: `Video source is ${refusal}: ${video.src}`,
+            },
+          };
+        }
+
+        if (isHttpUrl(videoPath)) {
+          videoPath = await downloadRemoteOnce(videoPath);
+          if (signal?.aborted) return { kind: "skip" };
+          await assertDownloadedVideoIsMedia(videoPath, video.id, signal);
+        }
+
+        if (!existsSync(videoPath)) {
+          return { kind: "missing", video, videoPath };
+        }
+        return { kind: "resolved", video, videoPath };
+      } catch (err) {
+        return {
+          kind: "error",
+          error: {
+            ...extractionError(video.id, err),
+            ...(err instanceof UrlDownloadError
+              ? { group: downloadFailureGroup(video.src, err) }
+              : {}),
+          },
+        };
+      }
+    }),
+  );
+
+  for (const outcome of phase1Outcomes) {
+    if (outcome.kind === "skip") continue;
+    if (outcome.kind === "resolved") {
+      resolvedVideos.push({ video: outcome.video, videoPath: outcome.videoPath });
       continue;
     }
-    try {
-      let videoPath = video.src;
-      if (!isHttpUrl(videoPath)) {
-        videoPath = resolveProjectRelativeSrc(video.src, baseDir, compiledDir);
-      }
-      const remoteUrl = options.urlByAbsentLocalPath?.get(videoPath);
-      if (remoteUrl) {
-        resolvedVideos.push({ video, videoPath: remoteUrl });
-        continue;
-      }
-      const roots = options.assetRoots;
-      const refusal = !isHttpUrl(videoPath) && roots ? assetRootsRefusal(videoPath, roots) : null;
-      if (refusal) {
-        errors.push({
-          videoId: video.id,
-          kind: "source_missing",
-          retryable: false,
-          error: `Video source is ${refusal}: ${video.src}`,
-        });
-        continue;
-      }
-
-      if (isHttpUrl(videoPath)) {
-        const downloadDir = join(options.outputDir, DOWNLOAD_SUBDIR);
-        mkdirSync(downloadDir, { recursive: true });
-        videoPath = await downloadToTemp(
-          videoPath,
-          downloadDir,
-          undefined,
-          signal,
-          () => recordTransientRetries(1),
-          { onTelemetry: writeUrlDownloadTelemetry },
-        );
-        await assertDownloadedVideoIsMedia(videoPath, video.id, signal);
-      }
-
-      if (!existsSync(videoPath)) {
-        // Loud: silent miss leaves the rendered video frozen at frame 0 with
-        // no error in stdout — extremely confusing for authors. Dedupe by
-        // src so 50 broken videos pointing at the same path don't spam.
-        if (!warnedSrcs.has(video.src)) {
-          warnedSrcs.add(video.src);
-          process.stderr.write(
-            `[hyperframes:render] WARNING: video src="${terminalText(video.src)}" ` +
-              `could not be resolved on disk (looked for ${terminalText(videoPath)}). ` +
-              `The rendered output will show this video's first frame for the entire clip duration. ` +
-              `If your <video> lives inside a sub-composition, prefer project-root-relative paths ` +
-              `(e.g. src="assets/foo.mp4") over "../assets/foo.mp4".\n`,
-          );
-        }
-        errors.push({
-          videoId: video.id,
-          kind: "source_missing",
-          retryable: false,
-          error: `Video file not found: ${videoPath}`,
-        });
-        continue;
-      }
-      resolvedVideos.push({ video, videoPath });
-    } catch (err) {
-      errors.push({
-        ...extractionError(video.id, err),
-        ...(err instanceof UrlDownloadError ? { group: downloadFailureGroup(video.src, err) } : {}),
-      });
+    if (outcome.kind === "error") {
+      errors.push(outcome.error);
+      continue;
     }
+    const { video, videoPath } = outcome;
+    // Loud: silent miss leaves the rendered video frozen at frame 0 with
+    // no error in stdout — extremely confusing for authors. Dedupe by
+    // src so 50 broken videos pointing at the same path don't spam.
+    if (!warnedSrcs.has(video.src)) {
+      warnedSrcs.add(video.src);
+      process.stderr.write(
+        `[hyperframes:render] WARNING: video src="${terminalText(video.src)}" ` +
+          `could not be resolved on disk (looked for ${terminalText(videoPath)}). ` +
+          `The rendered output will show this video's first frame for the entire clip duration. ` +
+          `If your <video> lives inside a sub-composition, prefer project-root-relative paths ` +
+          `(e.g. src="assets/foo.mp4") over "../assets/foo.mp4".\n`,
+      );
+    }
+    errors.push({
+      videoId: video.id,
+      kind: "source_missing",
+      retryable: false,
+      error: `Video file not found: ${videoPath}`,
+    });
   }
 
   breakdown.resolveMs = Date.now() - phase1Start;
