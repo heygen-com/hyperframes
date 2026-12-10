@@ -35,17 +35,17 @@ comp.dispose();
 
 ## API
 
-| Export                                                     | What it does                                                                             |
-| ---------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `openComposition(html, options?)`                          | Opens HTML and returns a `Composition` session                                           |
-| `comp.find(query)`, `comp.getElements()`, `getElement(id)` | Query elements by tag, text, name or track                                               |
-| `comp.setText`, `setStyle`, `setAttribute`, `setTiming`    | Typed edits; `comp.dispatch(op)` takes the same edits as data                            |
-| `comp.addGsapTween`, `setGsapTween`, `removeGsapTween`     | Edit the composition's GSAP animations                                                   |
-| `comp.setVariableValue(id, value)`                         | Set a composition variable                                                               |
-| `comp.batch(fn)`, `undo()`, `redo()`, `on("patch", fn)`    | Group edits into one undo step, undo and redo, and listen for JSON patches               |
-| `comp.serialize()`, `flush()`, `dispose()`                 | Get the updated HTML, wait for pending saves, release the session                        |
-| `@hyperframes/sdk/adapters/fs`, `/adapters/memory`         | Save adapters: files on disk with version history, or memory                             |
-| `createHeadlessAdapter()`, `createIframePreviewAdapter()`  | Preview adapters: none, for scripts and servers; or a same-origin composition `<iframe>` |
+| Export                                                                                          | What it does                                                                                                                                                                                         |
+| ----------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `openComposition(html, options?)`                                                               | Opens HTML and returns a `Composition` session                                                                                                                                                       |
+| `comp.find(query)`, `comp.getElements()`, `getElement(id)`                                      | Query elements by tag, text, name or track                                                                                                                                                           |
+| `comp.setText`, `setStyle`, `setAttribute`, `setTiming`                                         | Typed edits; `comp.dispatch(op)` takes the same edits as data                                                                                                                                        |
+| `comp.addGsapTween`, `setGsapTween`, `removeGsapTween`                                          | Edit the composition's GSAP animations                                                                                                                                                               |
+| `comp.setVariableValue(id, value)`                                                              | Set a composition variable                                                                                                                                                                           |
+| `comp.batch(fn)`, `undo()`, `redo()`, `on("patch", fn)`                                         | Group edits into one undo step, undo and redo, and listen for JSON patches                                                                                                                           |
+| `comp.serialize()`, `flush()`, `dispose()`                                                      | Get the updated HTML, wait for pending saves, release the session                                                                                                                                    |
+| `@hyperframes/sdk/adapters/fs`, `/adapters/memory`                                              | Save adapters: files on disk with version history, or memory                                                                                                                                         |
+| `createHeadlessAdapter()`, `createSealedIframePreviewAdapter()`, `createIframePreviewAdapter()` | Preview adapters: none, for scripts and servers; a sandboxed `<iframe>` the composition cannot reach out of (use this one in browsers); or a same-origin `<iframe>`, only for compositions you trust |
 
 ## Documentation
 
