@@ -97,6 +97,16 @@ afterAll(async () => {
   if (root) rmSync(root, { recursive: true, force: true });
 });
 
+/** A setup script that passes or rejects as the server answers. `first` runs before it. */
+function asksSetupAnswers(first = ""): string {
+  const { port } = setupAnswers.address() as AddressInfo;
+  return `${first}
+    const ask = new XMLHttpRequest();
+    ask.open("GET", "http://127.0.0.1:${port}/setup", false);
+    ask.send();
+    const scene = ask.responseText === "pass" ? Promise.resolve() : Promise.reject(new Error("no scene"));`;
+}
+
 describe.skipIf(NO_FFMPEG)("a one-pass render whose composition rejects its own setup", () => {
   it("reports the author's setup failure, not to be retried", async () => {
     const dir = film(
@@ -120,15 +130,7 @@ describe.skipIf(NO_FFMPEG)("a one-pass render whose composition rejects its own 
   ])(
     "leaves a rejection after %s passed the setup open to a retry",
     async (_page, name, probed) => {
-      const { port } = setupAnswers.address() as AddressInfo;
-      const dir = film(
-        join(root, name),
-        `const ask = new XMLHttpRequest();
-    ask.open("GET", "http://127.0.0.1:${port}/setup", false);
-    ask.send();
-    const scene = ask.responseText === "pass" ? Promise.resolve() : Promise.reject(new Error("no scene"));`,
-        probed,
-      );
+      const dir = film(join(root, name), asksSetupAnswers(), probed);
       const error = await renderFailure(dir, 2);
       expect((error as Error).message).toContain("no scene");
       // One page passed; the capture workers' pages rejected.
@@ -138,4 +140,20 @@ describe.skipIf(NO_FFMPEG)("a one-pass render whose composition rejects its own 
     },
     120_000,
   );
+
+  // The transitions line sends the render through the shader compositor check, whose page opens first:
+  // a declared duration skips the probe.
+  it("leaves a rejection after the shader compositor check passed the setup open to a retry", async () => {
+    const dir = film(
+      join(root, "after-shader-check"),
+      asksSetupAnswers("window.__hf = window.__hf || {}; window.__hf.transitions = [];"),
+      false,
+    );
+    const error = await renderFailure(dir, 1);
+    expect((error as Error).message).toContain("no scene");
+    // The check's page passed; the capture page rejected.
+    expect(asked).toBeGreaterThan(1);
+    expect(extractSafeRenderErrorMetadata(error)).toBeUndefined();
+    expect(causeCodes(error)).not.toContain("COMPOSITION_SETUP_REJECTED");
+  }, 120_000);
 });

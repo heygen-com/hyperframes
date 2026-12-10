@@ -13,8 +13,6 @@ import {
   INLINED_FILE_ATTR,
   RUNTIME_BOOTSTRAP_ATTR,
   insertBeforeCloseTag,
-  insertRuntimeTag,
-  stripEmbeddedRuntimeScripts,
   type BundleOptions,
 } from "@hyperframes/core/compiler";
 import {
@@ -51,6 +49,8 @@ import {
   findStartTags,
   headContentStart,
   injectTagsAtHeadStart,
+  withDocumentSecret,
+  withPreviewRuntime,
 } from "@hyperframes/core/compiler/html-document";
 import { hasAuthoredCode } from "../helpers/authoredCode.js";
 import { THUMBNAIL_NO_AUTHORED_CODE_META } from "../helpers/screenshotClip.js";
@@ -131,13 +131,12 @@ import {
   type PreviewApiAdapter,
 } from "../helpers/mediaProxyPreview.js";
 import { requestSubPath } from "../helpers/requestSubPath.js";
-import { previewRefusalPage, previewRuntimeTag } from "../helpers/previewErrorPage.js";
+import { previewRefusalPage } from "../helpers/previewErrorPage.js";
 import {
   createPreviewDocumentTickets,
   frameDocumentLoad,
   loadAskedByStudio,
   PREVIEW_DOCUMENT_PARAM,
-  withDocumentSecret,
 } from "../helpers/previewDocumentTickets.js";
 import { isCompositionTooLargeError } from "@hyperframes/core/compiler/composition-size-limit";
 import { lazyPreviewImages } from "../helpers/lazyPreviewImages.js";
@@ -200,11 +199,6 @@ function parseStudioMotionManifestContent(content: string): {
   } catch {
     return { hasMotion: false, hasCustomEase: false };
   }
-}
-
-/** Preview hooks must install before authored head scripts register media consumers. */
-export function withPreviewRuntime(html: string, runtimeUrl: string): string {
-  return insertRuntimeTag(stripEmbeddedRuntimeScripts(html), previewRuntimeTag(runtimeUrl), true);
 }
 
 function injectScriptTagIntoHead(html: string, scriptTag: string): string {

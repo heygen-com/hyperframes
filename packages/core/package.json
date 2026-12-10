@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/core",
-  "version": "0.10.28",
+  "version": "0.10.30",
   "description": "",
   "repository": {
     "type": "git",
@@ -620,6 +620,12 @@
       "node": "./dist/compiler/pngColourTags.js",
       "import": "./src/compiler/pngColourTags.ts",
       "types": "./src/compiler/pngColourTags.ts"
+    },
+    "./runtime/hit-test": {
+      "bun": "./src/runtime/hitTest.ts",
+      "node": "./dist/runtime/hitTest.js",
+      "import": "./src/runtime/hitTest.ts",
+      "types": "./src/runtime/hitTest.ts"
     },
     "./runtime/position-edits": {
       "bun": "./src/runtime/positionEdits.ts",
@@ -1278,6 +1284,11 @@
         "import": "./dist/compiler/pngColourTags.js",
         "types": "./dist/compiler/pngColourTags.d.ts",
         "default": "./dist/compiler/pngColourTags.js"
+      },
+      "./runtime/hit-test": {
+        "import": "./dist/runtime/hitTest.js",
+        "types": "./dist/runtime/hitTest.d.ts",
+        "default": "./dist/runtime/hitTest.js"
       },
       "./runtime/position-edits": {
         "import": "./dist/runtime/positionEdits.js",

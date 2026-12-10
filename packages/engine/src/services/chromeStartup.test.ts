@@ -8,9 +8,9 @@ import {
   nameChromeExit,
 } from "./chromeStartup.js";
 
-function fakeBrowser(body: string): string {
+function fakeBrowser(body: string, shebang = "#!/usr/bin/env node"): string {
   const path = join(mkdtempSync(join(tmpdir(), "hf-fake-chrome-")), "chrome");
-  writeFileSync(path, `#!/usr/bin/env node\n${body}\n`);
+  writeFileSync(path, `${shebang}\n${body}\n`);
   chmodSync(path, 0o755);
   return path;
 }
@@ -39,17 +39,30 @@ describe.runIf(process.platform !== "win32")("diagnoseChromeStartup", () => {
     expect(diagnosis).toContain("No usable sandbox");
   });
 
-  it("starts the probe on its own debugging port and profile, not the failed launch's pipe", async () => {
+  it("starts the probe on its own profile and debugging pipe, never a debugging port", async () => {
     const chrome = fakeBrowser("console.error(process.argv.slice(2).join(' ')); process.exit(3);");
     const diagnosis = await diagnoseChromeStartup(chrome, [
-      "--remote-debugging-pipe",
+      "--remote-debugging-port=9222",
       "--user-data-dir=/gone",
       "--no-sandbox",
     ]);
     expect(diagnosis).toContain("--no-sandbox");
-    expect(diagnosis).toContain("--remote-debugging-port=0");
-    expect(diagnosis).not.toContain("--remote-debugging-pipe");
+    expect(diagnosis.match(/--remote-debugging-pipe/g)).toHaveLength(1);
+    expect(diagnosis).not.toContain("--remote-debugging-port");
     expect(diagnosis).not.toContain("/gone");
+  });
+
+  it("gives the debugging pipe its file descriptors, so a healthy browser stays up", async () => {
+    // Like real Chrome: with --remote-debugging-pipe and no fds 3 and 4 it exits at once.
+    // A shell script, because node opens fds 3 and 4 for itself at startup.
+    const chrome = fakeBrowser(
+      '{ true >&3 && true >&4; } 2>/dev/null || { echo "Remote debugging pipe file descriptors are not open." >&2; exit 1; }\nexec sleep 30',
+      "#!/bin/sh",
+    );
+    const diagnosis = await diagnoseChromeStartup(chrome, ["--remote-debugging-pipe"], {
+      timeoutMs: 300,
+    });
+    expect(diagnosis).toContain("kept running");
   });
 
   it("says so when the browser stays up, instead of inventing a crash", async () => {
