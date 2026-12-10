@@ -113,10 +113,11 @@ export function getCachedGpuEncoder(): Promise<GpuEncoder> {
   return cachedGpuEncoder;
 }
 
+const paddedToEven = (side: number) => side + (side % 2);
+
 type Opens = (encoder: ConcreteGpuEncoder, args: string[]) => Promise<boolean>;
 
-/** Each encoder, codec and size already tried: a GPU encoder that opens 320x240 may still refuse a render's frame
- * (NVENC "Width 5760 exceeds 4096", AMF "encoder->Init() failed" at 2160x3840), and which sizes depends on the card. */
+/** Which sizes a GPU encoder opens depends on the card: each encoder, codec and size already tried. */
 const opensAtSize = new Map<string, Promise<boolean>>();
 
 /** A GPU render's encoder: none when this machine's will not open its frames, so it encodes with libx264. */
@@ -128,11 +129,7 @@ export async function gpuEncoderFor(
   const encoder = await cached();
   const codec = frame.codec ?? "h264";
   if (!encoder || (codec !== "h264" && codec !== "h265")) return encoder;
-  // The encoders pad an odd side up to even before encoding.
-  const size = {
-    width: frame.width + (frame.width % 2),
-    height: frame.height + (frame.height % 2),
-  };
+  const size = { width: paddedToEven(frame.width), height: paddedToEven(frame.height) };
   const key = `${encoder}:${codec}:${size.width}x${size.height}`;
   let opened = opensAtSize.get(key);
   if (!opened) {
@@ -237,7 +234,6 @@ export function getProbeArgs(
   if (encoder === "amf") {
     args.push("-rc", "cqp", "-qp_i", "28", "-qp_p", "28");
   }
-  // As the encoders ask (streamingEncoder, chunkEncoder): no B-frames for H.264 off VideoToolbox.
   if (codec === "h264" && encoder !== "videotoolbox") args.push("-bf", "0");
 
   args.push("-f", "null", "-");
