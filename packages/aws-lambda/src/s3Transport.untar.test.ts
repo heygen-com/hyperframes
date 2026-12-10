@@ -7,6 +7,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -14,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { createSync, listSync } from "tar";
-import { untarDirectory } from "./s3Transport.js";
+import { tarDirectory, untarDirectory } from "./s3Transport.js";
 
 /** A gzipped tar written byte by byte, so it can hold entries a tar writer refuses to make. */
 function craftTarball(
@@ -133,5 +134,41 @@ describe("untarDirectory", () => {
     const warned = warn.mock.calls.map((call) => String(call[0])).join("\n");
     for (const name of ["../above.txt", "up", "../pax.txt"]) expect(warned).toContain(name);
     warn.mockRestore();
+  });
+});
+
+describe("untarDirectory size limit", () => {
+  const SILENCE_BYTES = 64 * 1024 * 1024;
+
+  it("unpacks a project holding a long silent audio file", async () => {
+    const src = mkdtempSync(join(scratchRoot, "hf-tar-silent-"));
+    writeFileSync(join(src, "index.html"), "<p>");
+    writeFileSync(join(src, "silence.wav"), Buffer.alloc(SILENCE_BYTES));
+    const work = mkdtempSync(join(scratchRoot, "hf-tar-silent-work-"));
+    await tarDirectory(src, join(work, "project.tar.gz"));
+
+    await untarDirectory(join(work, "project.tar.gz"), join(work, "out"));
+    expect(statSync(join(work, "out", "silence.wav")).size).toBe(SILENCE_BYTES);
+  }, 60_000);
+
+  it("refuses a project that unpacks past the size limit, and names the limit", async () => {
+    const src = mkdtempSync(join(scratchRoot, "hf-tar-cap-"));
+    writeFileSync(join(src, "index.html"), "<p>");
+    writeFileSync(join(src, "big.bin"), Buffer.alloc(2_000_000));
+    const work = mkdtempSync(join(scratchRoot, "hf-tar-cap-work-"));
+    await tarDirectory(src, join(work, "project.tar.gz"));
+
+    process.env.HYPERFRAMES_MAX_PROJECT_UNPACK_BYTES = "1000000";
+    try {
+      await expect(untarDirectory(join(work, "project.tar.gz"), join(work, "out"))).rejects.toThrow(
+        "1000000 bytes",
+      );
+      process.env.HYPERFRAMES_MAX_PROJECT_UNPACK_BYTES = "1e3x";
+      await expect(untarDirectory(join(work, "project.tar.gz"), join(work, "out"))).rejects.toThrow(
+        "must be a whole number of bytes",
+      );
+    } finally {
+      delete process.env.HYPERFRAMES_MAX_PROJECT_UNPACK_BYTES;
+    }
   });
 });
