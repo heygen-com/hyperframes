@@ -36,6 +36,14 @@ import {
   scopeOf,
   varsIn,
 } from "./editScope.js";
+import {
+  cssWord,
+  MEMBER_WORDS,
+  nestedKey,
+  quietCss,
+  styleSink,
+  tweenObjects,
+} from "./editSinks.js";
 
 const CHANNELS =
   "RTCPeerConnection webkitRTCPeerConnection RTCDataChannel WebTransport WebSocketStream";
@@ -69,8 +77,9 @@ const NAME_TEXT = words(
 const SET_TEXT = new Set(SETS_MARKUP_OR_ADDRESS.map((name) => name.toLowerCase()));
 const SAFE_OBJECT = words("keys freeze isFrozen is");
 const TEXT_SETTERS = words("textContent innerText outerText nodeValue data text");
-const TEXT_KEYS = words("textContent innerText");
-const TEXT_CALLS = words("append prepend before after replaceChildren replaceWith createTextNode");
+const TEXT_CALLS = words(
+  "append prepend before after replaceChildren replaceWith createTextNode appendChild insertBefore replaceChild",
+);
 const KEYED = words("getProperty quickSetter quickTo");
 const HELD_CALLS = new Set([...TEXT_CALLS, ...KEYED, "createElement", "createElementNS"]);
 const QUICK_PROPS = words(
@@ -87,31 +96,11 @@ const NUMBER_CALLS = words("Number parseInt parseFloat");
 const NUMBER_HELPERS = words("Math Number parseInt parseFloat");
 const NUMBER_METHODS = words("toFixed toPrecision");
 const ATTR_SETTERS = words("setAttribute setAttributeNS setProperty");
-const TWEENS = words("to from fromTo set timeline");
 const handlerName = (name: string) => /^on[a-z]/.test(name);
 const pinnedName = (name: string) =>
   MEMBER_DENY.has(name) || (handlerName(name) && !NOT_HANDLERS.has(name.toLowerCase()));
 const URL_ATTRS = words(
   "style fill stroke mask clip-path filter marker-start marker-mid marker-end cursor",
-);
-const MEMBER_WORDS = words(
-  "to from fromTo set timeline add addLabel call play pause resume seek progress totalProgress duration " +
-    "totalDuration delay repeat repeatDelay yoyo kill restart reverse reversed time totalTime timeScale then " +
-    "getById getProperty quickSetter quickTo utils toArray clamp mapRange interpolate random snap wrap " +
-    "wrapYoyo distribute normalize registerPlugin context revert isActive invalidate vars targets labels " +
-    "querySelector querySelectorAll getElementById getElementsByClassName getElementsByTagName closest matches " +
-    "children firstElementChild lastElementChild nextElementSibling previousElementSibling parentElement " +
-    "parentNode body documentElement classList className id dataset style textContent innerText " +
-    "getBoundingClientRect offsetWidth offsetHeight offsetLeft offsetTop clientWidth clientHeight scrollWidth " +
-    "scrollHeight getComputedStyle getTotalLength getPointAtLength getBBox appendChild append prepend after " +
-    "before remove removeChild replaceChildren insertBefore createElement createElementNS createTextNode toggle " +
-    "contains length push pop shift unshift map filter forEach reduce find findIndex some every includes indexOf " +
-    "lastIndexOf join split slice splice concat sort flat flatMap fill keys values entries at trim toUpperCase " +
-    "toLowerCase padStart padEnd startsWith endsWith charAt repeat replace replaceAll match test toFixed " +
-    "toString min max round floor ceil abs sqrt pow sin cos tan atan2 PI sign hypot trunc now opacity " +
-    "transform transformOrigin display visibility color backgroundColor borderColor fontSize fontWeight " +
-    "fontFamily lineHeight letterSpacing textAlign left top right bottom width height zIndex margin padding " +
-    "borderRadius borderWidth boxShadow textShadow whiteSpace overflow position inset gap innerWidth innerHeight",
 );
 const ATTR_WORDS = words(
   "x y x1 y1 x2 y2 cx cy r rx ry d points width height viewbox fill stroke stroke-width stroke-dasharray " +
@@ -126,7 +115,7 @@ const WINDOW_MEMBERS = words(
 const GUARDED = new Set([...SAFE_GLOBALS, ...DANGER, ...WINDOWS, "Object"]);
 const HELD_GLOBALS = words("Object Math");
 const STYLE_ADDRESS =
-  /^(?!.*color$).*(image|mask|background|cursor|shape|liststyle)|^(content|style)$/i;
+  /^(?!.*color$).*(image|mask|background|cursor|shape|liststyle|reflect|filter|clippath|offsetpath)|^(content|style)$/;
 const TIMERS = new Set(["setTimeout", "setInterval"]);
 const LOADS_CODE = [
   "ImportExpression",
@@ -234,6 +223,9 @@ const HELD_CALL = "a call held as a value";
 const HELPER_SET = "a number helper or a global replaced";
 const VARIANT = "a key an attribute reads in lower case";
 const PIECE = "part of a tag written as text";
+const MARKUP_REACHED = "a value built in code that a markup write reads";
+const VALUE_REACHED =
+  "a value built in code that reaches an address, a style, text or a library call";
 const KEYED_USE =
   "a property named by a value, or on the document or window, for a helper that reads or sets it";
 const KEYS_HELD = "an element's attribute names held as a value";
@@ -244,6 +236,7 @@ const VARS_BUILT = "tween settings not written out where they are used";
 const HELD = new WeakSet<object>();
 const CALLED = new WeakSet<object>();
 const CALLBACKS = new WeakSet<object>();
+const STYLED = new WeakSet<object>();
 const READ_INTO = new WeakSet<object>();
 let source = "";
 let pageMakers: Makers = makersOf([]);
@@ -290,7 +283,8 @@ function commentInto(text: string, into: Reach): void {
   if (/<[a-z!?/]/i.test(text)) into.builtMarkup.push(text);
 }
 
-const styleName = (name: string) => name.startsWith("--") || STYLE_ADDRESS.test(name);
+const styleName = (name: string, styled: boolean) =>
+  styled ? styleSink(name) : name.startsWith("--") || STYLE_ADDRESS.test(cssWord(name));
 
 function styleBuilt(
   name: string,
@@ -298,9 +292,15 @@ function styleBuilt(
   value: unknown,
   into: Reach,
   scopes: Set<string>[],
+  styled = false,
 ): void {
-  if (styleName(name) && foldText(value, scopes) === null) pin(into, STYLE_BUILT, node);
+  if (styleName(name, styled) && foldText(value, scopes) === null) pin(into, STYLE_BUILT, node);
 }
+
+const styleMember = (left: Ast) =>
+  isAst(left.object) &&
+  left.object.type === "MemberExpression" &&
+  nameOf(left.object.property) === "style";
 
 const onIdentifier: Handler = (node, into, scopes) => {
   const name = String(node.name);
@@ -401,7 +401,7 @@ function memberWrite(
 ): void {
   const name = nameOf(left.property) ?? "";
   if (helperWrite(left, name, scopes)) pin(into, HELPER_SET, whole);
-  styleBuilt(name, whole, value, into, scopes);
+  styleBuilt(name, whole, value, into, scopes, styleMember(left));
   attrValue(name, value, whole, into);
   if (foldText(value, scopes) === null) builtValue(name, whole, into, TEXT_SETTERS);
 }
@@ -487,9 +487,9 @@ const callbackKey = (node: Ast) =>
   CALLBACKS.has(node) && node.kind === "init" && !node.method && isFunction(node.value);
 
 function valueForms(name: string, node: Ast, into: Reach, scopes: Set<string>[]): void {
-  styleBuilt(name, node, node.value, into, scopes);
+  styleBuilt(name, node, node.value, into, scopes, STYLED.has(node));
   attrValue(name, node.value, node, into);
-  if (foldText(node.value, scopes) === null) builtValue(name, node, into, TEXT_KEYS);
+  if (foldText(node.value, scopes) === null) builtValue(name, node, into, TEXT_SETTERS);
 }
 
 const onKey: Handler = (node, into, scopes) => {
@@ -527,7 +527,7 @@ function literalName(arg: unknown): string | null {
 
 const riskyAttr = (called: string, name: string) =>
   called === "setProperty"
-    ? name.startsWith("--") || STYLE_ADDRESS.test(name.replaceAll("-", ""))
+    ? !quietCss(name)
     : ATTR_DENY.has(name) || name.startsWith("on") || URL_ATTRS.has(name);
 
 function attrSet(node: Ast, call: Call, into: Reach, scopes: Set<string>[]): void {
@@ -618,6 +618,21 @@ function markupForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]):
     markupArg(call.unknown ? node : call.args[at], into, scopes);
 }
 
+const entryName = (one: Ast) =>
+  one.type === "Property" && !one.computed ? (nameOf(one.key) ?? "") : "";
+
+function styledVars(vars: Ast): void {
+  for (const one of vars.properties as Ast[])
+    if (nestedKey(entryName(one))) nestedVars(one.value);
+    else STYLED.add(one);
+}
+
+function nestedVars(value: unknown): void {
+  if (!isAst(value)) return;
+  if (value.type === "ObjectExpression") styledVars(value);
+  else if (value.type === "ArrayExpression") (value.elements as unknown[]).forEach(nestedVars);
+}
+
 const VARS_AT = new Map<string, number[]>([
   ["to", [1]],
   ["from", [1]],
@@ -653,15 +668,12 @@ function listForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]): v
   }
 }
 
-const tweenVarsOf = (call: Call) =>
-  (TWEENS.has(call.name) ? call.args : []).filter(
-    (one): one is Ast => isAst(one) && one.type === "ObjectExpression",
-  );
-
 // gsap reads a function among a tween's own keys as a callback, never as an attribute.
 function tweenVars(call: Call): void {
-  for (const vars of tweenVarsOf(call))
+  for (const vars of tweenObjects(call)) {
     for (const one of vars.properties as Ast[]) CALLBACKS.add(one);
+    styledVars(vars);
+  }
 }
 
 const onCall: Handler = (node, into, scopes) => {
@@ -758,6 +770,19 @@ const HANDLERS: Record<string, Handler> = {
   ...Object.fromEntries(LOADS_CODE.map((type) => [type, onLoadsCode])),
 };
 
+const strayMarkup = (text: string, markup: boolean) => markup && !values && strayBracket(text);
+
+function judgeReached(node: Ast, markup: boolean, into: Reach, scopes: Set<string>[]): void {
+  const text = foldText(node, scopes);
+  if (text === null) pin(into, markup ? MARKUP_REACHED : VALUE_REACHED, node);
+  else if (strayMarkup(text, markup)) pieceInto(text, into);
+}
+
+function reachedForms(node: Ast, into: Reach, scopes: Set<string>[]): void {
+  const markup = pageMakers.markup.reached.has(node);
+  if (markup || pageMakers.values.reached.has(node)) judgeReached(node, markup, into, scopes);
+}
+
 const isStatement = (node: Ast) =>
   /(Statement|Declaration)$/.test(node.type) && node.type !== "BlockStatement";
 
@@ -766,6 +791,7 @@ function scriptWalk(node: Ast, scopes: Set<string>[], into: Reach): void {
   const inner = own ? [...scopes, own] : scopes;
   const outer = statement;
   if (isStatement(node)) statement = node;
+  reachedForms(node, into, inner);
   const except = (HANDLERS[node.type] ?? walkAll)(node, into, inner);
   if (except) for (const child of childrenOf(node, except)) scriptWalk(child, inner, into);
   statement = outer;
