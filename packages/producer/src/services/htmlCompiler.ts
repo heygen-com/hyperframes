@@ -2012,20 +2012,16 @@ export const REMOTE_MEDIA_SUBDIR = "_remote_media";
  * `extraRewrite`, if provided, is called per URL pair after the standard
  * double/single-quote rewrite — used for url(...) CSS rewriting.
  */
-async function downloadAndRewriteUrls(
+async function downloadUrlSet(
   urlSet: Set<string>,
-  html: string,
   remoteDir: string,
   warnLabel: string,
-  logLabel: string,
   assets: AssetDownloads | undefined,
-  extraRewrite?: (html: string, url: string, relPath: string) => string,
-): Promise<{ html: string; remoteMediaAssets: Map<string, string> }> {
-  assets?.reserve(urlSet);
-  if (urlSet.size === 0) return { html, remoteMediaAssets: new Map() };
+): Promise<Map<string, string>> {
+  const urlToLocal = new Map<string, string>();
+  if (urlSet.size === 0) return urlToLocal;
   if (!existsSync(remoteDir)) mkdirSync(remoteDir, { recursive: true });
 
-  const urlToLocal = new Map<string, string>();
   await Promise.all(
     [...urlSet].map(async (url) => {
       try {
@@ -2042,7 +2038,15 @@ async function downloadAndRewriteUrls(
       }
     }),
   );
+  return urlToLocal;
+}
 
+function applyUrlRewrites(
+  html: string,
+  urlToLocal: Map<string, string>,
+  logLabel: string,
+  extraRewrite?: (html: string, url: string, relPath: string) => string,
+): { html: string; remoteMediaAssets: Map<string, string> } {
   if (urlToLocal.size === 0) return { html, remoteMediaAssets: new Map() };
 
   const remoteMediaAssets = new Map<string, string>();
@@ -2063,6 +2067,20 @@ async function downloadAndRewriteUrls(
 
   defaultLogger.debug(`[Compiler] ${logLabel} ${urlToLocal.size} to ${REMOTE_MEDIA_SUBDIR}/`);
   return { html: result, remoteMediaAssets };
+}
+
+async function downloadAndRewriteUrls(
+  urlSet: Set<string>,
+  html: string,
+  remoteDir: string,
+  warnLabel: string,
+  logLabel: string,
+  assets: AssetDownloads | undefined,
+  extraRewrite?: (html: string, url: string, relPath: string) => string,
+): Promise<{ html: string; remoteMediaAssets: Map<string, string> }> {
+  assets?.reserve(urlSet);
+  const urlToLocal = await downloadUrlSet(urlSet, remoteDir, warnLabel, assets);
+  return applyUrlRewrites(html, urlToLocal, logLabel, extraRewrite);
 }
 
 /**
@@ -2170,17 +2188,24 @@ export async function localizeRemoteImageSources(
  *
  * @internal exported for unit testing only
  */
+function collectRemoteBackgroundImageUrls(html: string): Set<string> {
+  const urlSet = new Set<string>();
+  for (const { parts } of remoteBackgroundUrlMatches(html)) {
+    if (parts[1] && !isGoogleFontsUrl(parts[1])) urlSet.add(parts[1]);
+  }
+  return urlSet;
+}
+
+const rewriteUnquotedCssUrl = (h: string, url: string, rel: string) =>
+  h.replaceAll(`url(${url})`, () => `url(${rel})`);
+
 export async function localizeRemoteBackgroundImages(
   html: string,
   downloadDir: string,
   assets?: AssetDownloads,
 ): Promise<{ html: string; remoteMediaAssets: Map<string, string> }> {
-  const urlSet = new Set<string>();
-  for (const { parts } of remoteBackgroundUrlMatches(html)) {
-    if (parts[1] && !isGoogleFontsUrl(parts[1])) urlSet.add(parts[1]);
-  }
   return downloadAndRewriteUrls(
-    urlSet,
+    collectRemoteBackgroundImageUrls(html),
     html,
     join(downloadDir, REMOTE_MEDIA_SUBDIR),
     "Remote background-image download failed",
@@ -2188,7 +2213,7 @@ export async function localizeRemoteBackgroundImages(
     assets,
     // Quoted url('..')/url("..") are rewritten by downloadAndRewriteUrls' default
     // replaceAll; this handles the unquoted url(https://..) form.
-    (h, url, rel) => h.replaceAll(`url(${url})`, () => `url(${rel})`),
+    rewriteUnquotedCssUrl,
   );
 }
 
@@ -2428,6 +2453,16 @@ export async function localizeRemoteFontFaces(
   return localizeFontFaceUrls(await inlineExternalFontStylesheets(html), downloadDir);
 }
 
+const rewriteUnquotedStyleFontUrl = (h: string, url: string, relPath: string) =>
+  replaceMatches(h, styleBlockMatches(h), (style, css) =>
+    replaceInner(
+      style,
+      css,
+      "</style>".length,
+      css.replaceAll(`url(${url})`, () => `url("${relPath}")`),
+    ),
+  );
+
 /** Download the remote font files of the page's inline @font-face rules and point the rules at them. */
 function localizeFontFaceUrls(
   html: string,
@@ -2441,16 +2476,66 @@ function localizeFontFaceUrls(
     "Remote font download failed",
     "Localized remote font face(s)",
     assets,
-    (h, url, relPath) =>
-      replaceMatches(h, styleBlockMatches(h), (style, css) =>
-        replaceInner(
-          style,
-          css,
-          "</style>".length,
-          css.replaceAll(`url(${url})`, () => `url("${relPath}")`),
-        ),
-      ),
+    rewriteUnquotedStyleFontUrl,
   );
+}
+
+/**
+ * Download remote media, images, CSS backgrounds, and @font-face URLs concurrently under the
+ * shared compile-run download budget, then apply each category's HTML/CSS rewrite in order.
+ */
+async function localizeAllRemoteAssets(
+  html: string,
+  downloadDir: string,
+  assets: AssetDownloads,
+): Promise<{
+  html: string;
+  remoteMediaAssets: Map<string, string>;
+  remoteImageAssets: Map<string, string>;
+  remoteBgAssets: Map<string, string>;
+  remoteFontAssets: Map<string, string>;
+}> {
+  const mediaUrls = new Set([...remoteSrcUrls(html, "media"), ...remoteSrcUrls(html, "source")]);
+  const imageUrls = new Set(remoteSrcUrls(html, "img"));
+  const bgUrls = collectRemoteBackgroundImageUrls(html);
+  const fontUrls = collectFontFaceUrls(html);
+  assets.reserve([...mediaUrls, ...imageUrls, ...bgUrls, ...fontUrls]);
+
+  const remoteDir = join(downloadDir, REMOTE_MEDIA_SUBDIR);
+  const [mediaDownloads, imageDownloads, bgDownloads, fontDownloads] = await Promise.all([
+    downloadUrlSet(mediaUrls, remoteDir, "Remote media download failed", assets),
+    downloadUrlSet(imageUrls, remoteDir, "Remote image download failed", assets),
+    downloadUrlSet(bgUrls, remoteDir, "Remote background-image download failed", assets),
+    downloadUrlSet(fontUrls, remoteDir, "Remote font download failed", assets),
+  ]);
+
+  const mediaRewritten = applyUrlRewrites(html, mediaDownloads, "Localized remote media source(s)");
+  const htmlWithLocalMedia = dropBindingOnLocalizedMedia(mediaRewritten.html);
+  const imageRewritten = applyUrlRewrites(
+    htmlWithLocalMedia,
+    imageDownloads,
+    "Localized remote image source(s)",
+  );
+  const bgRewritten = applyUrlRewrites(
+    imageRewritten.html,
+    bgDownloads,
+    "Localized remote background-image(s)",
+    rewriteUnquotedCssUrl,
+  );
+  const fontRewritten = applyUrlRewrites(
+    bgRewritten.html,
+    fontDownloads,
+    "Localized remote font face(s)",
+    rewriteUnquotedStyleFontUrl,
+  );
+
+  return {
+    html: fontRewritten.html,
+    remoteMediaAssets: mediaRewritten.remoteMediaAssets,
+    remoteImageAssets: imageRewritten.remoteMediaAssets,
+    remoteBgAssets: bgRewritten.remoteMediaAssets,
+    remoteFontAssets: fontRewritten.remoteMediaAssets,
+  };
 }
 
 // Base64 expands bytes by ~33%, then immutable HTML replacements retain more
@@ -2945,36 +3030,15 @@ async function compileWithAssets(
     injectSdkPositionEditsRenderScript(htmlWithPositionScript),
   );
 
-  // Download remote <video> and <audio> sources to compiledDir and rewrite the
-  // src attributes so the renderer reads from localhost. Remote S3 URLs cause
-  // Chrome to spend the entire pageReadyTimeout buffering 10+ large video files
-  // over the network; any that don't reach readyState >= 2 in time render as
-  // blank black frames. Localising them eliminates the race.
-  const { html: htmlWithLocalMedia, remoteMediaAssets } = await localizeRemoteMediaSources(
-    htmlWithDeferredScripts,
-    downloadDir,
-    run.assets,
-  );
-
-  // Download remote <img> sources. Same race shape as video/audio: the
-  // readiness gate can pass before Chrome decodes the pixels, and Chrome can
-  // evict decoded pixels mid-render and re-fetch, producing intermittent
-  // blank-frame flicker. Localising to disk removes both races.
-  const { html: htmlWithLocalImages, remoteMediaAssets: remoteImageAssets } =
-    await localizeRemoteImageSources(htmlWithLocalMedia, downloadDir, run.assets);
-
-  // Download remote CSS background-image url() references. drawElementImage omits
-  // cross-origin content, so remote backgrounds render black on the fast path;
-  // localising them to same-origin closes that gap.
-  const { html: htmlWithLocalBg, remoteMediaAssets: remoteBgAssets } =
-    await localizeRemoteBackgroundImages(htmlWithLocalImages, downloadDir, run.assets);
-
-  // Download remote @font-face src URLs and rewrite to local paths.
-  // Remote font URLs fail with a CORS rejection at render time (S3 does not
-  // allow http://localhost:PORT as origin), causing Chrome to silently fall
-  // back to the next font in the stack.
-  const { html: htmlWithLocalizedFonts, remoteMediaAssets: remoteFontAssets } =
-    await localizeFontFaceUrls(htmlWithLocalBg, downloadDir, run.assets);
+  // Download remote <video>/<audio>, <img>, CSS background-image, and @font-face assets
+  // concurrently under the shared AssetDownloads concurrency limit, then rewrite HTML in order.
+  const {
+    html: htmlWithLocalizedFonts,
+    remoteMediaAssets,
+    remoteImageAssets,
+    remoteBgAssets,
+    remoteFontAssets,
+  } = await localizeAllRemoteAssets(htmlWithDeferredScripts, downloadDir, run.assets);
 
   // Chrome cannot decode HEIC, and ffprobe reads a tiled one as video streams,
   // so convert to JPEG before the media-type preflight sees it.
