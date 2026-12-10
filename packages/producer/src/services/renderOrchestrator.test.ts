@@ -2114,8 +2114,10 @@ describe("shouldCloseProbeBeforeCapture", () => {
     expect(shouldCloseProbeBeforeCapture({}, 1, true)).toBe(false);
   });
 
-  it("closes the probe for parallel capture, which opens its own browsers", () => {
+  it("closes the probe for parallel capture unless parallel reuse is enabled", () => {
     expect(shouldCloseProbeBeforeCapture(limited, 2, false)).toBe(true);
+    expect(shouldCloseProbeBeforeCapture(limited, 2, false, true)).toBe(false);
+    expect(shouldCloseProbeBeforeCapture(unlimited, 2, true, true)).toBe(true);
   });
 });
 

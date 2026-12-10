@@ -126,6 +126,17 @@ const STALL_ADVICE =
  * call. The two are distinct field signatures and stay distinguishable.
  */
 /** A pool failure with the probe session's console (and the failure's own page errors) attached. */
+function canReuseProbeForParallelWorker0(
+  probeSession: CaptureSession | null,
+  forceScreenshot: boolean,
+  useDrawElement: boolean,
+  isFirstAttempt: boolean,
+): probeSession is CaptureSession {
+  if (!isFirstAttempt || useDrawElement || !probeSession?.isInitialized) return false;
+  const expectedMode = forceScreenshot ? "screenshot" : "beginframe";
+  return probeSession.captureMode === expectedMode && probeSession.browser?.connected !== false;
+}
+
 function poolFailure(error: unknown, probeSession: CaptureSession | null) {
   return wrapCaptureStageError(error, probeSession?.browserConsoleBuffer ?? []);
 }
@@ -1049,6 +1060,20 @@ export async function runCaptureStreamingStage(
         if (attemptSignal?.aborted) cancelOrStall();
         else attemptSignal?.addEventListener("abort", cancelOrStall, { once: true });
 
+        const reusedWorker0Session = canReuseProbeForParallelWorker0(
+          probeSession,
+          forceScreenshot,
+          cfg.useDrawElement,
+          resumes === 0 && !memoryRetryUsed,
+        )
+          ? probeSession
+          : undefined;
+        if (reusedWorker0Session) {
+          captureBeyondViewport = reusedWorker0Session.options.captureBeyondViewport;
+          lastBrowserConsole = reusedWorker0Session.browserConsoleBuffer;
+          probeSession = null;
+        }
+
         try {
           workerResults = await executeParallelCapture(
             fileServer.url,
@@ -1107,6 +1132,7 @@ export async function runCaptureStreamingStage(
                 parallelDrainError = failure;
                 parallelQueue.abort(failure);
               },
+              ...(reusedWorker0Session ? { reusedWorker0Session } : {}),
             },
           );
           await parallelQueue.flush();

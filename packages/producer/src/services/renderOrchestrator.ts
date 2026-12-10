@@ -3144,9 +3144,10 @@ export function shouldCloseProbeBeforeCapture(
   probe: { browserLease?: { fingerprint: { args: readonly string[] } } },
   workerCount: number,
   injectsVideoFrames: boolean,
+  allowParallelReuse = false,
 ): boolean {
   const unlimited = probe.browserLease?.fingerprint.args.includes(DISABLE_FRAME_RATE_LIMIT_FLAG);
-  return workerCount > 1 || (injectsVideoFrames && unlimited === true);
+  return (workerCount > 1 && !allowParallelReuse) || (injectsVideoFrames && unlimited === true);
 }
 
 export function shouldDiscardProbeSessionForPageSideCompositing(args: {
@@ -5012,9 +5013,19 @@ async function executeRenderPipeline(input: {
       workerCount = 1;
     }
 
+    const allowParallelProbeReuse =
+      workerCount > 1 &&
+      captureParallelStreamForced &&
+      !deParallelStreamForced &&
+      !captureParallelStreamArgs.layeredOrEffectRoute;
     if (
       probeSession &&
-      shouldCloseProbeBeforeCapture(probeSession, workerCount, captureSurface.injectsVideoFrames)
+      shouldCloseProbeBeforeCapture(
+        probeSession,
+        workerCount,
+        captureSurface.injectsVideoFrames,
+        allowParallelProbeReuse,
+      )
     ) {
       lastBrowserConsole = probeSession.browserConsoleBuffer;
       await closeCaptureSession(probeSession);

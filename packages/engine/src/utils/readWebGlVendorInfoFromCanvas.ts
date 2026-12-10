@@ -15,10 +15,9 @@
 
 import type { Page } from "puppeteer-core";
 
-export async function readWebGlVendorInfoFromCanvas(
+export async function readWebGlVendorInfoFromDocument(
   page: Page,
 ): Promise<{ vendor: string; renderer: string }> {
-  await page.goto("about:blank", { waitUntil: "domcontentloaded", timeout: 30_000 });
   return page.evaluate((): { vendor: string; renderer: string } => {
     try {
       const canvas = document.createElement("canvas");
@@ -49,4 +48,11 @@ export async function readWebGlVendorInfoFromCanvas(
       return { vendor: "", renderer: "" };
     }
   });
+}
+
+export async function readWebGlVendorInfoFromCanvas(
+  page: Page,
+): Promise<{ vendor: string; renderer: string }> {
+  await page.goto("about:blank", { waitUntil: "domcontentloaded", timeout: 30_000 });
+  return readWebGlVendorInfoFromDocument(page);
 }

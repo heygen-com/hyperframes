@@ -15,6 +15,7 @@ import { getHeapStatistics } from "v8";
 import {
   createCaptureSession,
   initializeSession,
+  prepareCaptureSessionForReuse,
   closeCaptureSession,
   captureFrame,
   captureFrameToBufferPipelined,
@@ -35,8 +36,12 @@ import { psnrDb, resolveDeVerifyMinDb } from "../utils/psnr.js";
 import { ABSOLUTE_MAX_WORKERS } from "../utils/workerLimits.js";
 import { DEFAULT_CONFIG, type EngineConfig } from "../config.js";
 import { assertSwiftShader, NoWebGlContextError } from "../utils/assertSwiftShader.js";
-import { readWebGlVendorInfoFromCanvas } from "../utils/readWebGlVendorInfoFromCanvas.js";
+import {
+  readWebGlVendorInfoFromCanvas,
+  readWebGlVendorInfoFromDocument,
+} from "../utils/readWebGlVendorInfoFromCanvas.js";
 import { resolveHeadlessShellPath } from "./browserManager.js";
+import { forgetBeginFrameCapture } from "./screenshotService.js";
 import {
   cpuBudget,
   getCgroupCpuLimit,
@@ -604,9 +609,13 @@ async function verifyWorkerGpu(
   page: CaptureSession["page"],
   config: Partial<EngineConfig> | undefined,
   dropToOneWorker: (() => boolean) | undefined,
+  preservePage = false,
 ): Promise<void> {
   try {
-    await assertSwiftShader(page, readWebGlVendorInfoFromCanvas);
+    await assertSwiftShader(
+      page,
+      preservePage ? readWebGlVendorInfoFromDocument : readWebGlVendorInfoFromCanvas,
+    );
   } catch (error) {
     const fallBack =
       error instanceof NoWebGlContextError &&
@@ -1011,6 +1020,7 @@ async function executeWorkerTask(
   preparation?: SessionPreparation,
   onCaptureEnded?: () => void,
   dropToOneWorker?: () => boolean,
+  reusedSession?: CaptureSession,
 ): Promise<WorkerResult> {
   const startTime = Date.now();
   let framesCaptured = 0;
@@ -1058,22 +1068,29 @@ async function executeWorkerTask(
   };
 
   try {
-    const launch = createCaptureSession(
-      serverUrl,
-      task.outputDir,
-      { ...captureOptions, staticDedupFrameRange: { start: task.startFrame, end: task.endFrame } },
-      createBeforeCaptureHook(),
-      workerConfig,
-    );
-    session = await runPhase("browser_launch", () => launch).catch(async (error: unknown) => {
-      // Close a launch that lost to cancel or its deadline before settling: Puppeteer's exit hook skips browsers.
-      const closing = launch.then(closeCaptureSession).catch(() => {});
-      await Promise.race([
-        closing,
-        new Promise((settle) => setTimeout(settle, LATE_LAUNCH_CLOSE_WAIT_MS).unref()),
-      ]);
-      throw error;
-    });
+    if (reusedSession) {
+      session = reusedSession;
+    } else {
+      const launch = createCaptureSession(
+        serverUrl,
+        task.outputDir,
+        {
+          ...captureOptions,
+          staticDedupFrameRange: { start: task.startFrame, end: task.endFrame },
+        },
+        createBeforeCaptureHook(),
+        workerConfig,
+      );
+      session = await runPhase("browser_launch", () => launch).catch(async (error: unknown) => {
+        // Close a launch that lost to cancel or its deadline before settling: Puppeteer's exit hook skips browsers.
+        const closing = launch.then(closeCaptureSession).catch(() => {});
+        await Promise.race([
+          closing,
+          new Promise((settle) => setTimeout(settle, LATE_LAUNCH_CLOSE_WAIT_MS).unref()),
+        ]);
+        throw error;
+      });
+    }
     const activeSession = session;
     browserExecutable = activeSession.browser?.process?.()?.spawnfile || browserExecutable;
     logParDebug(() => `[par:w${task.workerId}] session created`);
@@ -1088,10 +1105,29 @@ async function executeWorkerTask(
         // Worker-0-only SwiftShader assertion — see `shouldVerifyWorkerGpu` and #955.
         if (shouldVerifyWorkerGpu(task.workerId, workerConfig)) {
           initStep = "GPU check";
-          await verifyWorkerGpu(activeSession.page, workerConfig, dropToOneWorker);
+          await verifyWorkerGpu(
+            activeSession.page,
+            workerConfig,
+            dropToOneWorker,
+            Boolean(reusedSession),
+          );
         }
-        initStep = "page load";
-        await initializeSession(activeSession);
+        if (reusedSession) {
+          initStep = "session reuse";
+          activeSession.options.staticDedupFrameRange = {
+            start: task.startFrame,
+            end: task.endFrame,
+          };
+          await prepareCaptureSessionForReuse(
+            activeSession,
+            task.outputDir,
+            createBeforeCaptureHook(),
+          );
+          forgetBeginFrameCapture(activeSession.page);
+        } else {
+          initStep = "page load";
+          await initializeSession(activeSession);
+        }
         captureMode = activeSession.captureMode;
         launchCaptureMode = activeSession.launchCaptureMode;
         if (onLoaded) {
@@ -1244,6 +1280,8 @@ export interface ParallelCaptureHooks {
   ) => Promise<void>;
   /** A worker failed before it finished `prepareSession`, so its share will not arrive. */
   onSessionUnprepared?: (workerId: number) => void;
+  /** Pre-initialized session handed to worker 0 so it skips launching and loading a fresh browser. */
+  reusedWorker0Session?: CaptureSession;
 }
 
 interface SessionPreparation {
@@ -1558,10 +1596,16 @@ export async function executeParallelCapture(
   const watchMemory = createCaptureMemoryWatch(onFailure, () => started);
   // A setup that already passed in one session of this render can pass again, so a later rejection is not final.
   let aSessionWasReady = false;
+  let worker0Reuse: CaptureSession | undefined = hooks?.reusedWorker0Session;
   const runTask = (task: WorkerTask, afterLoad?: (session: CaptureSession) => Promise<void>) => {
+    const reused = task.workerId === 0 ? worker0Reuse : undefined;
+    if (reused) worker0Reuse = undefined;
     const onLoaded = async (session: CaptureSession) => {
       aSessionWasReady = true;
       await afterLoad?.(session);
+      if (reused && session.chromeMemory) {
+        watchMemory.record(task.workerId, session.chromeMemory.stats());
+      }
     };
     const onFailure = (failure: CaptureFailure) => {
       if (aSessionWasReady) dropSetupRejectedCode(failure);
@@ -1593,6 +1637,7 @@ export async function executeParallelCapture(
       () => watchMemory.release(task.workerId),
       // Worker 0 checks the GPU before its peers launch, so the pool can still shrink.
       () => tasks.length === 1 || shrinkTasks(tasks, 1),
+      reused,
     ).then((result) =>
       result.perf ? { ...result, perf: retainCapturePerf(collected, result.perf) } : result,
     );
@@ -1607,17 +1652,24 @@ export async function executeParallelCapture(
   );
   const probeLimitMs =
     setupLimitMs > 0 ? Math.min(MEMORY_PROBE_MS, setupLimitMs / 2) : MEMORY_PROBE_MS;
-  const results = await launchWithinMemory(tasks, runTask, () =>
-    measureDrawnRssMb(
-      serverUrl,
-      workDir,
-      middle,
-      captureOptions,
-      config,
-      workerSignal,
-      probeLimitMs,
-    ),
-  );
+  let results: WorkerResult[];
+  try {
+    results = await launchWithinMemory(tasks, runTask, () =>
+      measureDrawnRssMb(
+        serverUrl,
+        workDir,
+        middle,
+        captureOptions,
+        config,
+        workerSignal,
+        probeLimitMs,
+      ),
+    );
+  } finally {
+    if (worker0Reuse) {
+      await closeCaptureSession(worker0Reuse).catch(() => {});
+    }
+  }
 
   flagSilentWorkerExits(results);
 
