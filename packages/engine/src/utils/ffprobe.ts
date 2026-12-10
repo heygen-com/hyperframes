@@ -738,6 +738,98 @@ async function hasCompletePngStructure(filePath: string, signal?: AbortSignal): 
   }
 }
 
+const STILL_IMAGE_PROFILE: MediaProbeProfile = {
+  hasVideoStream: true,
+  hasAudioStream: false,
+  visualKind: "still",
+};
+
+const PNG_MAGIC = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+
+function hasJpegEoiMarker(tail: Buffer): boolean {
+  for (let i = tail.length - 2; i >= 0; i -= 1) {
+    if (tail[i] === 0xff && tail[i + 1] === 0xd9) return true;
+  }
+  return false;
+}
+
+function isValidWebpHeader(header: Buffer, fileSize: number): boolean {
+  if (fileSize < 16 || header.length < 16) return false;
+  if (header.toString("ascii", 0, 4) !== "RIFF" || header.toString("ascii", 8, 12) !== "WEBP") {
+    return false;
+  }
+  const riffSize = header.readUInt32LE(4);
+  if (riffSize < 8 || riffSize + 8 > fileSize) return false;
+  const chunk = header.toString("ascii", 12, 16);
+  return chunk === "VP8 " || chunk === "VP8L" || chunk === "VP8X";
+}
+
+function isValidBmpHeader(header: Buffer, fileSize: number): boolean {
+  if (fileSize < 26 || header.length < 14 || header[0] !== 0x42 || header[1] !== 0x4d) {
+    return false;
+  }
+  const declaredSize = header.readUInt32LE(2);
+  const pixelOffset = header.readUInt32LE(10);
+  return (
+    declaredSize >= 26 && declaredSize <= fileSize && pixelOffset >= 26 && pixelOffset < fileSize
+  );
+}
+
+export async function probeStillImageProfileFast(
+  filePath: string,
+  options?: { signal?: AbortSignal },
+): Promise<MediaProbeProfile | null> {
+  const signal = options?.signal;
+  signal?.throwIfAborted();
+  let fileSize: number;
+  try {
+    const info = statSync(filePath);
+    if (!info.isFile() || info.size < 8) return null;
+    fileSize = info.size;
+  } catch {
+    return null;
+  }
+  let header: Buffer;
+  try {
+    header = await readFileRange(filePath, 0, Math.min(16, fileSize), signal);
+  } catch (error) {
+    if (signal?.aborted) throw signal.reason ?? error;
+    return null;
+  }
+  signal?.throwIfAborted();
+  if (header.length < 8) return null;
+
+  if (header.subarray(0, 8).equals(PNG_MAGIC)) {
+    if (await hasCompletePngStructure(filePath, signal)) return STILL_IMAGE_PROFILE;
+    throw new StructurallyIncompletePngError("[FFmpeg] PNG input is structurally incomplete");
+  }
+  if (header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff) {
+    const tailLen = Math.min(64, fileSize);
+    try {
+      const tail = await readFileRange(filePath, fileSize - tailLen, tailLen, signal);
+      signal?.throwIfAborted();
+      if (hasJpegEoiMarker(tail)) return STILL_IMAGE_PROFILE;
+    } catch (error) {
+      if (signal?.aborted) throw signal.reason ?? error;
+    }
+    return null;
+  }
+  if (isValidWebpHeader(header, fileSize)) return STILL_IMAGE_PROFILE;
+  const head6 = header.toString("ascii", 0, 6);
+  if ((head6 === "GIF87a" || head6 === "GIF89a") && fileSize >= 14) {
+    try {
+      const trailer = await readFileRange(filePath, fileSize - 1, 1, signal);
+      signal?.throwIfAborted();
+      if (trailer.length === 1 && trailer[0] === 0x3b) return STILL_IMAGE_PROFILE;
+    } catch (error) {
+      if (signal?.aborted) throw signal.reason ?? error;
+    }
+    return null;
+  }
+  if (isValidBmpHeader(header, fileSize)) return STILL_IMAGE_PROFILE;
+  return null;
+}
+
 /**
  * Probe stream capabilities without assuming the caller's element type.
  * File extensions and HTTP MIME are deliberately ignored: extensionless

@@ -11,6 +11,7 @@ import {
   playlistLeavesItsFolder,
   NotMediaPayloadError,
   probeMediaProfile,
+  probeStillImageProfileFast,
   resolveProjectRelativeSrc,
   type AudioElement,
   type ImageElement,
@@ -155,6 +156,16 @@ function pngCutShort(references: MediaReference[]): AssetMediaTypeMismatch[] {
     }));
 }
 
+async function resolveAssetMediaProfile(
+  resolvedPath: string,
+  signal?: AbortSignal,
+): Promise<MediaProbeProfile> {
+  return (
+    (await probeStillImageProfileFast(resolvedPath, { signal })) ??
+    (await probeMediaProfile(resolvedPath, { signal }))
+  );
+}
+
 /**
  * Fail early when a probed local asset cannot satisfy its HTML element, a PNG
  * cut short under a <video> included. Other missing, corrupt, remote-at-runtime
@@ -211,7 +222,7 @@ export async function preflightCompositionAssetMediaTypes(input: {
 
         let profile: MediaProbeProfile;
         try {
-          profile = await probeMediaProfile(resolvedPath, { signal: input.signal });
+          profile = await resolveAssetMediaProfile(resolvedPath, input.signal);
         } catch (error) {
           if (input.signal?.aborted) throw input.signal.reason ?? error;
           if (isStructurallyIncompletePngError(error))

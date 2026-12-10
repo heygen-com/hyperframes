@@ -282,6 +282,7 @@ export async function probeVideoHold(
   html: string,
   projectDir: string,
   compiledDir: string,
+  signal?: AbortSignal,
 ): Promise<Pick<CaptureOptions, "skipReadinessVideoIds" | "videoMetadataHints">> {
   const { document } = parseHTML(html);
   const bound = new Set<string>();
@@ -295,7 +296,7 @@ export async function probeVideoHold(
       if (bound.has(id) || /^https?:\/\//i.test(src)) return null;
       try {
         const path = resolveProjectRelativeSrc(src, projectDir, compiledDir);
-        const { width, height } = await extractMediaMetadata(path);
+        const { width, height } = await extractMediaMetadata(path, signal ? { signal } : undefined);
         return width > 0 && height > 0 ? { id, width, height } : null;
       } catch {
         return null;
@@ -652,6 +653,7 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
           compiled.html,
           projectDir,
           join(workDir, "compiled"),
+          abortSignal,
         )),
         recordReferenceBackground: input.recordReferenceBackground,
         onSetupPassed: input.onSetupPassed,
