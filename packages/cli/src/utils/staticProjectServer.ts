@@ -39,6 +39,7 @@ import {
 import { findStageProxyBox } from "./compositionViewport.js";
 import { resolveAutoProxy } from "./projectConfig.js";
 import { savedThisRun } from "./savedThisRun.js";
+import { refusedPageLoadFromAnotherOrigin, refusedSignInReturn } from "./strayRequestRefusal.js";
 import { injectMediaCodecMap } from "./compositionServer.js";
 import {
   resolveProxy,
@@ -65,6 +66,7 @@ export interface StaticProjectServer {
   /** 0 when nothing listens: the server answers in this process only (see `answer`). */
   port: number;
   close: () => Promise<void>;
+  html?: string;
   /** Set when a sandbox refused listen(): the browser's requests to `url` come here instead of a socket. */
   answer?: (request: InProcessRequest) => Promise<InProcessResponse>;
 }
@@ -380,6 +382,8 @@ function fileLoadedByAnotherSite(req: IncomingMessage): boolean {
   });
 }
 
+const TOP_LEVEL_LOADS = ["document"];
+
 function loadedByAnotherSite(req: IncomingMessage, res: ServerResponse): boolean {
   const anotherSite = documentFromAnotherSite({
     fetchSite: req.headers["sec-fetch-site"] as string | undefined,
@@ -439,6 +443,7 @@ export async function serveStaticProjectHtml(
 
   // fallow-ignore-next-line complexity
   const server = createServer(async (req, res) => {
+    if (refusedSignInReturn(req.url, res)) return;
     res.setHeader("X-Content-Type-Options", "nosniff");
     const workerScript = serviceWorkerScriptFetch({
       serviceWorker: req.headers["service-worker"] as string | undefined,
@@ -460,6 +465,7 @@ export async function serveStaticProjectHtml(
     }
     const url = req.url ?? "/";
     if (url === "/" || url === "/index.html") {
+      if (refusedPageLoadFromAnotherOrigin(req, res, "text/html", TOP_LEVEL_LOADS)) return;
       res.writeHead(200, { "Content-Type": getMimeType("index.html") });
       res.end(anotherSite ? markedHtml : servedHtml);
       return;
@@ -509,6 +515,8 @@ export async function serveStaticProjectHtml(
             return false;
           });
         } else {
+          const type = getMimeType(filePath);
+          if (refusedPageLoadFromAnotherOrigin(req, res, type, TOP_LEVEL_LOADS)) return;
           serveProjectFile(filePath, req.headers.range, anotherSite, res);
         }
         return;
@@ -561,6 +569,7 @@ export async function serveStaticProjectHtml(
     return {
       url,
       port: 0,
+      html: markedHtml,
       close: async () => {
         copies.abort();
         inProcessAnswers.delete(new URL(url).origin);
@@ -573,6 +582,7 @@ export async function serveStaticProjectHtml(
   return {
     url: `http://127.0.0.1:${port}/`,
     port,
+    html: markedHtml,
     close: () =>
       new Promise<void>((resolveClose) => {
         copies.abort();

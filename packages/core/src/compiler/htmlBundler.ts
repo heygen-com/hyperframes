@@ -1,4 +1,5 @@
 import { endsWithLineComment, stripJsCommentsInProcess } from "./stripJsComments";
+import { markAuthoredGifs } from "../runtime/runtimeGif";
 import {
   compositionStyle,
   cssStyleMergeKey,
@@ -1581,6 +1582,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
   // Inline textual assets
   const inlineAssets = options?.inlineAssets !== false;
   const inlineAsset = createAssetInliner(resolveProjectPath, inlineAssets);
+  markAuthoredGifs(document);
   for (const el of [...document.querySelectorAll("[src], [href], [poster], [xlink\\:href]")]) {
     for (const attr of ["src", "href", "poster", "xlink:href"] as const) {
       const value = el.getAttribute(attr);

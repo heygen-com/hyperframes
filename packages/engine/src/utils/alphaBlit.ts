@@ -540,6 +540,83 @@ export function roundedRectAlpha(
  * @param canvasHeight Canvas height in pixels (used to clip the destination region)
  * @param opacity      Optional opacity 0.0–1.0 (default 1.0 = fully opaque copy)
  */
+/** The share of a source pixel that lands: opacity, its rounded-corner mask and its own alpha; 0 skips it. */
+function sourceCoverage(
+  op: number,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  borderRadius: [number, number, number, number] | undefined,
+  sourceAlpha: AlphaPlane | undefined,
+): number {
+  const mask = borderRadius ? roundedRectAlpha(x, y, w, h, borderRadius) : 1;
+  const own = sourceAlpha ? (sourceAlpha[y * w + x] ?? 0) / 65535 : 1;
+  return mask <= 0 ? 0 : op * mask * own;
+}
+
+/** The share of a canvas pixel a mask in canvas space lets through; 1 with no mask. */
+function canvasShare(canvasMask: AlphaPlane | undefined, index: number): number {
+  return canvasMask ? (canvasMask[index] ?? 0) / 65535 : 1;
+}
+
+/** Weighs four bilinear taps by their alpha so a transparent neighbour's colour never fringes an edge; returns the
+ * covered share (1 with no alpha) and leaves the taps summing to 1. */
+function weighByAlpha(
+  taps: Float64Array,
+  sourceAlpha: AlphaPlane | undefined,
+  i00: number,
+  i10: number,
+  i01: number,
+  i11: number,
+): number {
+  if (!sourceAlpha) return 1;
+  taps[0] = taps[0]! * ((sourceAlpha[i00] ?? 0) / 65535);
+  taps[1] = taps[1]! * ((sourceAlpha[i10] ?? 0) / 65535);
+  taps[2] = taps[2]! * ((sourceAlpha[i01] ?? 0) / 65535);
+  taps[3] = taps[3]! * ((sourceAlpha[i11] ?? 0) / 65535);
+  const coverage = taps[0]! + taps[1]! + taps[2]! + taps[3]!;
+  if (coverage > 0) for (let i = 0; i < 4; i++) taps[i] = taps[i]! / coverage;
+  return coverage;
+}
+
+/** One rgb48le channel (byte offset `channel` in the pixel) sampled from four pixels by their weights. */
+function bilinear(
+  source: Buffer,
+  off00: number,
+  off10: number,
+  off01: number,
+  off11: number,
+  w00: number,
+  w10: number,
+  w01: number,
+  w11: number,
+  channel: number,
+): number {
+  return (
+    source.readUInt16LE(off00 + channel) * w00 +
+    source.readUInt16LE(off10 + channel) * w10 +
+    source.readUInt16LE(off01 + channel) * w01 +
+    source.readUInt16LE(off11 + channel) * w11
+  );
+}
+
+/** Writes `op` of an rgb48le colour over the canvas pixel at `dstOff`. */
+function blendRgb48Pixel(
+  canvas: Buffer,
+  dstOff: number,
+  r: number,
+  g: number,
+  b: number,
+  op: number,
+) {
+  const keep = op >= 0.999 ? 0 : 1 - op;
+  const mix = 1 - keep;
+  canvas.writeUInt16LE(Math.round(r * mix + canvas.readUInt16LE(dstOff) * keep), dstOff);
+  canvas.writeUInt16LE(Math.round(g * mix + canvas.readUInt16LE(dstOff + 2) * keep), dstOff + 2);
+  canvas.writeUInt16LE(Math.round(b * mix + canvas.readUInt16LE(dstOff + 4) * keep), dstOff + 4);
+}
+
 export function blitRgb48leRegion(
   canvas: Buffer,
   source: Buffer,
@@ -552,6 +629,8 @@ export function blitRgb48leRegion(
   opacity?: number,
   borderRadius?: [number, number, number, number],
   alpha?: AlphaPlane,
+  sourceAlpha?: AlphaPlane,
+  canvasMask?: AlphaPlane,
 ): void {
   if (sw <= 0 || sh <= 0) return;
 
@@ -569,8 +648,9 @@ export function blitRgb48leRegion(
   const srcOffsetY = y0 - dy;
 
   const hasMask = borderRadius !== undefined;
+  const perPixel = hasMask || sourceAlpha !== undefined || canvasMask !== undefined;
 
-  if (op >= 0.999 && !hasMask) {
+  if (op >= 0.999 && !perPixel) {
     for (let y = 0; y < y1 - y0; y++) {
       const srcRowOff = ((srcOffsetY + y) * sw + srcOffsetX) * 6;
       const dstRowOff = ((y0 + y) * canvasWidth + x0) * 6;
@@ -578,7 +658,7 @@ export function blitRgb48leRegion(
       const rowStart = (y0 + y) * canvasWidth + x0;
       coverRow(alpha, rowStart, rowStart + clippedW);
     }
-  } else if (!hasMask) {
+  } else if (!perPixel) {
     const invOp = 1 - op;
     for (let y = 0; y < y1 - y0; y++) {
       let srcOff = ((srcOffsetY + y) * sw + srcOffsetX) * 6;
@@ -609,31 +689,31 @@ export function blitRgb48leRegion(
   } else {
     for (let y = 0; y < y1 - y0; y++) {
       for (let x = 0; x < clippedW; x++) {
-        let effectiveOp = op;
-        if (hasMask) {
-          const ma = roundedRectAlpha(srcOffsetX + x, srcOffsetY + y, sw, sh, borderRadius);
-          if (ma <= 0) continue;
-          effectiveOp *= ma;
-        }
+        const effectiveOp = sourceCoverage(
+          op,
+          srcOffsetX + x,
+          srcOffsetY + y,
+          sw,
+          sh,
+          borderRadius,
+          sourceAlpha,
+        );
+        const dstIndex = (y0 + y) * canvasWidth + x0 + x;
+        const shown = effectiveOp * canvasShare(canvasMask, dstIndex);
+        if (shown <= 0) continue;
 
         const srcOff = ((srcOffsetY + y) * sw + srcOffsetX + x) * 6;
-        const dstOff = ((y0 + y) * canvasWidth + x0 + x) * 6;
-        coverPixel(alpha, dstOff / 6, Math.min(1, effectiveOp));
+        const dstOff = dstIndex * 6;
+        coverPixel(alpha, dstIndex, Math.min(1, shown));
 
-        if (effectiveOp >= 0.999) {
-          source.copy(canvas, dstOff, srcOff, srcOff + 6);
-        } else {
-          const invEff = 1 - effectiveOp;
-          const sr = source.readUInt16LE(srcOff);
-          const sg = source.readUInt16LE(srcOff + 2);
-          const sb = source.readUInt16LE(srcOff + 4);
-          const dr = canvas.readUInt16LE(dstOff);
-          const dg = canvas.readUInt16LE(dstOff + 2);
-          const db = canvas.readUInt16LE(dstOff + 4);
-          canvas.writeUInt16LE(Math.round(sr * effectiveOp + dr * invEff), dstOff);
-          canvas.writeUInt16LE(Math.round(sg * effectiveOp + dg * invEff), dstOff + 2);
-          canvas.writeUInt16LE(Math.round(sb * effectiveOp + db * invEff), dstOff + 4);
-        }
+        blendRgb48Pixel(
+          canvas,
+          dstOff,
+          source.readUInt16LE(srcOff),
+          source.readUInt16LE(srcOff + 2),
+          source.readUInt16LE(srcOff + 4),
+          shown,
+        );
       }
     }
   }
@@ -665,6 +745,8 @@ export function blitRgb48leAffine(
   opacity?: number,
   borderRadius?: [number, number, number, number],
   alpha?: AlphaPlane,
+  sourceAlpha?: AlphaPlane,
+  canvasMask?: AlphaPlane,
 ): void {
   const a = matrix[0];
   const b = matrix[1];
@@ -697,6 +779,7 @@ export function blitRgb48leAffine(
   if (op <= 0) return;
 
   const hasMask = borderRadius !== undefined;
+  const taps = new Float64Array(4);
 
   // Compute bounding box of transformed source on canvas
   const corners = [
@@ -749,43 +832,33 @@ export function blitRgb48leAffine(
       const off01 = (y1 * srcW + x0) * 6;
       const off11 = (y1 * srcW + x1) * 6;
 
-      const w00 = (1 - fx) * (1 - fy);
-      const w10 = fx * (1 - fy);
-      const w01 = (1 - fx) * fy;
-      const w11 = fx * fy;
+      taps[0] = (1 - fx) * (1 - fy);
+      taps[1] = fx * (1 - fy);
+      taps[2] = (1 - fx) * fy;
+      taps[3] = fx * fy;
+      const coverage = weighByAlpha(
+        taps,
+        sourceAlpha,
+        y0 * srcW + x0,
+        y0 * srcW + x1,
+        y1 * srcW + x0,
+        y1 * srcW + x1,
+      );
+      if (coverage <= 0) continue;
+      effectiveOp *= coverage * canvasShare(canvasMask, dy * canvasW + dx);
+      const w00 = taps[0]!;
+      const w10 = taps[1]!;
+      const w01 = taps[2]!;
+      const w11 = taps[3]!;
 
-      const sr =
-        source.readUInt16LE(off00) * w00 +
-        source.readUInt16LE(off10) * w10 +
-        source.readUInt16LE(off01) * w01 +
-        source.readUInt16LE(off11) * w11;
-      const sg =
-        source.readUInt16LE(off00 + 2) * w00 +
-        source.readUInt16LE(off10 + 2) * w10 +
-        source.readUInt16LE(off01 + 2) * w01 +
-        source.readUInt16LE(off11 + 2) * w11;
-      const sb =
-        source.readUInt16LE(off00 + 4) * w00 +
-        source.readUInt16LE(off10 + 4) * w10 +
-        source.readUInt16LE(off01 + 4) * w01 +
-        source.readUInt16LE(off11 + 4) * w11;
+      const sr = bilinear(source, off00, off10, off01, off11, w00, w10, w01, w11, 0);
+      const sg = bilinear(source, off00, off10, off01, off11, w00, w10, w01, w11, 2);
+      const sb = bilinear(source, off00, off10, off01, off11, w00, w10, w01, w11, 4);
 
       const dstOff = (dy * canvasW + dx) * 6;
       coverPixel(alpha, dy * canvasW + dx, Math.min(1, effectiveOp));
 
-      if (effectiveOp >= 0.999) {
-        canvas.writeUInt16LE(Math.round(sr), dstOff);
-        canvas.writeUInt16LE(Math.round(sg), dstOff + 2);
-        canvas.writeUInt16LE(Math.round(sb), dstOff + 4);
-      } else {
-        const invEff = 1 - effectiveOp;
-        const dr = canvas.readUInt16LE(dstOff);
-        const dg = canvas.readUInt16LE(dstOff + 2);
-        const db = canvas.readUInt16LE(dstOff + 4);
-        canvas.writeUInt16LE(Math.round(sr * effectiveOp + dr * invEff), dstOff);
-        canvas.writeUInt16LE(Math.round(sg * effectiveOp + dg * invEff), dstOff + 2);
-        canvas.writeUInt16LE(Math.round(sb * effectiveOp + db * invEff), dstOff + 4);
-      }
+      blendRgb48Pixel(canvas, dstOff, sr, sg, sb, effectiveOp);
     }
   }
 }
@@ -806,20 +879,26 @@ export type ObjectFit = "fill" | "cover" | "contain" | "none" | "scale-down";
  * Defaults to 0.5 (centered) for unrecognized inputs to match CSS, which
  * resolves invalid `object-position` values to the initial value (`50% 50%`).
  */
-function parseObjectPositionAxis(value: string, axis: "x" | "y"): number {
+/** A single axis of `object-position`: a fraction of the slack space, or an absolute length. */
+type ObjectPositionAxis = { kind: "fraction"; value: number } | { kind: "px"; value: number };
+
+function parseObjectPositionAxis(value: string, _axis: "x" | "y"): ObjectPositionAxis {
   const lower = value.trim().toLowerCase();
-  if (lower === "left" || lower === "top") return 0;
-  if (lower === "right" || lower === "bottom") return 1;
-  if (lower === "center" || lower === "") return 0.5;
+  if (lower === "left" || lower === "top") return { kind: "fraction", value: 0 };
+  if (lower === "right" || lower === "bottom") return { kind: "fraction", value: 1 };
+  if (lower === "center" || lower === "") return { kind: "fraction", value: 0.5 };
   if (lower.endsWith("%")) {
     const pct = parseFloat(lower) / 100;
-    return Number.isFinite(pct) ? pct : 0.5;
+    return { kind: "fraction", value: Number.isFinite(pct) ? pct : 0.5 };
   }
-  // Pixel values (e.g. "10px") aren't fractional; without the slack-space
-  // numerator we can't honor them precisely. Fall back to center — this is
-  // strictly worse than the browser but matches what we'd render today.
-  if (axis === "x" || axis === "y") return 0.5;
-  return 0.5;
+  // A length is an offset from the box's leading edge, not a fraction of the
+  // slack space: `object-position: 300px 50%` puts the content's left edge at
+  // x=300, which is what the browser paints.
+  if (lower.endsWith("px")) {
+    const px = parseFloat(lower);
+    return Number.isFinite(px) ? { kind: "px", value: px } : { kind: "fraction", value: 0.5 };
+  }
+  return { kind: "fraction", value: 0.5 };
 }
 
 /**
@@ -831,13 +910,22 @@ function parseObjectPositionAxis(value: string, axis: "x" | "y"): number {
  * leading and trailing edges. `0` aligns to the left/top, `1` to the
  * right/bottom, `0.5` (the default) centers the content.
  */
-function parseObjectPosition(css: string | undefined): { x: number; y: number } {
-  if (!css || !css.trim()) return { x: 0.5, y: 0.5 };
+function parseObjectPosition(css: string | undefined): {
+  x: ObjectPositionAxis;
+  y: ObjectPositionAxis;
+} {
+  if (!css || !css.trim())
+    return { x: { kind: "fraction", value: 0.5 }, y: { kind: "fraction", value: 0.5 } };
   const tokens = css.trim().split(/\s+/);
   if (tokens.length === 1) {
     const single = tokens[0] ?? "";
+    const lower = single.trim().toLowerCase();
+    // A lone vertical keyword means 50% on x, not a left-edge x position.
+    if (lower === "top" || lower === "bottom") {
+      return { x: { kind: "fraction", value: 0.5 }, y: parseObjectPositionAxis(single, "y") };
+    }
     const v = parseObjectPositionAxis(single, "x");
-    return { x: v, y: 0.5 };
+    return { x: v, y: { kind: "fraction", value: 0.5 } };
   }
   return {
     x: parseObjectPositionAxis(tokens[0] ?? "", "x"),
@@ -859,7 +947,7 @@ function computeObjectFitRect(
   dstW: number,
   dstH: number,
   fit: ObjectFit,
-  pos: { x: number; y: number },
+  pos: { x: ObjectPositionAxis; y: ObjectPositionAxis },
 ): { dx: number; dy: number; dw: number; dh: number } {
   let renderedW = dstW;
   let renderedH = dstH;
@@ -884,8 +972,8 @@ function computeObjectFitRect(
     renderedW = srcW * scale;
     renderedH = srcH * scale;
   }
-  const dx = (dstW - renderedW) * pos.x;
-  const dy = (dstH - renderedH) * pos.y;
+  const dx = pos.x.kind === "px" ? pos.x.value : (dstW - renderedW) * pos.x.value;
+  const dy = pos.y.kind === "px" ? pos.y.value : (dstH - renderedH) * pos.y.value;
   return { dx, dy, dw: renderedW, dh: renderedH };
 }
 
@@ -976,21 +1064,9 @@ export function resampleRgb48leObjectFit(
       const w01 = ifx * fy;
       const w11 = fx * fy;
 
-      const r =
-        source.readUInt16LE(off00) * w00 +
-        source.readUInt16LE(off10) * w10 +
-        source.readUInt16LE(off01) * w01 +
-        source.readUInt16LE(off11) * w11;
-      const g =
-        source.readUInt16LE(off00 + 2) * w00 +
-        source.readUInt16LE(off10 + 2) * w10 +
-        source.readUInt16LE(off01 + 2) * w01 +
-        source.readUInt16LE(off11 + 2) * w11;
-      const b =
-        source.readUInt16LE(off00 + 4) * w00 +
-        source.readUInt16LE(off10 + 4) * w10 +
-        source.readUInt16LE(off01 + 4) * w01 +
-        source.readUInt16LE(off11 + 4) * w11;
+      const r = bilinear(source, off00, off10, off01, off11, w00, w10, w01, w11, 0);
+      const g = bilinear(source, off00, off10, off01, off11, w00, w10, w01, w11, 2);
+      const b = bilinear(source, off00, off10, off01, off11, w00, w10, w01, w11, 4);
 
       const dstOff = rowOff + dx * 6;
       dst.writeUInt16LE(Math.round(r), dstOff);
@@ -1183,6 +1259,14 @@ export function greyToAlphaPlane(grey: Buffer, alpha: AlphaPlane, colour: Buffer
     }
   }
   return clamped;
+}
+
+/** Splits an rgba64le frame into rgb48le colour and its alpha plane. */
+export function splitRgba64le(rgba: Buffer, colour: Buffer, alpha: AlphaPlane): void {
+  for (let i = 0; i < alpha.length; i++) {
+    rgba.copy(colour, i * 6, i * 8, i * 8 + 6);
+    alpha[i] = rgba.readUInt16LE(i * 8 + 6);
+  }
 }
 
 /** Straight-alpha rgba64le for the encoder (ProRes 4444 and VP9 alpha take straight alpha). */

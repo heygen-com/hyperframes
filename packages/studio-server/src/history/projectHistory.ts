@@ -111,7 +111,7 @@ export interface ProjectHistoryOptions {
   ownerUrl?: string;
   /** A CLI turn's window from an earlier open: writes since, within its idle limit, become the entry with its id. */
   closedWindow?: ClosedWindow;
-  closedWindowAfterOwnership?: () => ClosedWindow | undefined;
+  closedWindowAfterOwnership?: () => ClosedWindow | undefined | Promise<ClosedWindow | undefined>;
   undoScope?: "own" | "everyone";
   pruneGoneProjectsBudgetMs?: number;
   ignores?: (path: string) => boolean;
@@ -868,7 +868,11 @@ class Engine {
   reopenClosedWindow(wentAheadOf: WentAhead["windows"]): void {
     const closed = this.options.closedWindow;
     if (!closed || this.log.entries.some((entry) => entry.id === closed.id)) return;
-    const { id, who, label, startedAt, lastWriteAt, idleMs } = closed;
+    const { id, who, label, idleMs } = closed;
+    if (who.kind !== "agent") return;
+    const notAheadOfNow = (time: number) => Math.min(time, this.now());
+    const startedAt = notAheadOfNow(closed.startedAt);
+    const lastWriteAt = notAheadOfNow(closed.lastWriteAt);
     const lastFileTime = closed.lastWriteFileTime;
     this.windows.push({
       id,
@@ -1603,7 +1607,10 @@ class Engine {
     this.holdUnseen(group);
     if (!group.changes.size && !this.keepsEmpty(extra)) return null;
     const pending = this.pendingEntry(group);
-    const endedAt = Math.max(pending.endedAt, this.log.entries.at(-1)?.endedAt ?? 0);
+    const endedAt = Math.max(
+      pending.endedAt,
+      Math.min(this.log.entries.at(-1)?.endedAt ?? 0, this.now()),
+    );
     const entry = keepTargetsOfItsFiles({ ...pending, endedAt, ...extra });
     this.log.entries.push(entry);
     try {
@@ -2251,7 +2258,7 @@ export async function openProjectHistory(options: ProjectHistoryOptions): Promis
   );
   try {
     const blobs = await openBlobStore(join(options.historyRoot, projectId, "blobs"));
-    const closedWindow = options.closedWindowAfterOwnership?.() ?? options.closedWindow;
+    const closedWindow = (await options.closedWindowAfterOwnership?.()) ?? options.closedWindow;
     const opened = await readOpenedFolder(
       resolve(options.projectDir),
       join(options.historyRoot, projectId),

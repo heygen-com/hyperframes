@@ -204,6 +204,12 @@ Source: `packages/lint/src/rules/composition.ts`.
 
 **Fix:** Remove the `<template>` wrapper and serve the composition as a real document.
 
+### `timer_in_composition`
+
+**Warning.** A composition script calls `setTimeout` or `setInterval`. Timers run on wall-clock time, not the GSAP timeline, so in a render the callback fires at an unpredictable frame or not at all. Registry blocks are exempt.
+
+**Fix:** Put timed changes on the GSAP timeline (`tl.call(fn, null, t)`, `tl.set`, tweens). A timer is only safe for load-time setup that finishes before the timeline is built.
+
 ### `subcomposition_blanks_before_host`
 
 **Warning.** A mounted sub-composition is blank for part of its host's window because its own `data-duration` is shorter than the slot it fills.
@@ -849,6 +855,12 @@ The declaration may use a quoted or unquoted family name. If `font-family` is th
 **Warning.** A system font family is used without a matching `@font-face`; in distributed rendering system-font capture is disabled, so the font is substituted at render time and text can reflow. Only reported when the linter runs with the `distributed: true` option (linting for distributed or Lambda renders); a local render captures the system font as designed, so it is not flagged there.
 
 **Fix:** Bundle the font with `@font-face` and a project-local file instead of relying on OS fonts.
+
+### `joined_script_split_by_letter`
+
+**Warning.** Arabic, Persian or Urdu text (or another script whose letters join) is split into one element per letter, in the markup or by a script. A browser joins letters only within one run of text, so each letter renders in its isolated form and words come out as separate, unjoined letters.
+
+**Fix:** Split this text by word, keeping each word whole in one element, or animate the whole line.
 
 ## Textures
 

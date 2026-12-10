@@ -75,6 +75,7 @@ tmp/
 
 # Generated files
 packages/core/src/generated/*
+!packages/core/src/generated/audio-fx-worklets-inline.ts
 !packages/core/src/generated/position-edits-render-inline.ts
 !packages/core/src/generated/position-edits-render-inline.test.ts
 !packages/core/src/generated/svg-selector-aliases-inline.ts
@@ -132,6 +133,9 @@ packages/studio/data/
 !.claude/skills/oversized-cursor
 
 .agents/*
+!.agents/plugins
+.agents/plugins/*
+!.agents/plugins/marketplace.json
 !.agents/skills
 .agents/skills/*
 !.agents/skills/README.md

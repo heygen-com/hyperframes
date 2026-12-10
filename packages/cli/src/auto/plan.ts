@@ -10,6 +10,8 @@ import type { Moment } from "./pick.js";
 import { type Effect, isKind, TAKEOVERS } from "./library.js";
 import { ridesFingers } from "./said.js";
 import { cutInside } from "./shots.js";
+import { isFontName } from "./fontFile.js";
+import { Refused } from "./refused.js";
 import type { Word } from "./words.js";
 
 const KEY_WORDS = 3;
@@ -47,6 +49,10 @@ export function stylesFrom(given: Json): Style[] {
       ),
       faces: listOf(s.faces).map((f) => {
         const [family, weight, kind, file] = listOf(f);
+        if (!isFontName(String(file)))
+          throw new Refused(
+            `styles.json names ${JSON.stringify(file)} as a font file: give a font file name.`,
+          );
         return [String(family), Number(weight), String(kind), String(file)] as [
           string,
           number,

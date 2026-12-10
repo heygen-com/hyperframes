@@ -1,5 +1,11 @@
 import { wallClearTimeout, wallSetTimeout } from "./wallClock";
-import { AFTER_FONTS_CLAIM, DEFERRED_FILE, typeAfterFonts } from "../compiler/scriptRuns";
+import {
+  AFTER_FONTS_CLAIM,
+  AFTER_MODULES_EVENT,
+  AFTER_MODULES_SCRIPT,
+  DEFERRED_FILE,
+  typeAfterFonts,
+} from "../compiler/scriptRuns";
 import { postRuntimeMessage } from "./bridge";
 import { applyTextBindings } from "./applyVariableBindings";
 
@@ -154,9 +160,9 @@ function afterQueuedModules(): Promise<unknown> {
   const sentinel = document.createElement("script");
   sentinel.type = "module";
   sentinel.async = false;
-  sentinel.text = `document.dispatchEvent(new Event("hf-after-fonts-modules"))`;
+  sentinel.text = AFTER_MODULES_SCRIPT;
   const ran = new Promise((resolve) =>
-    document.addEventListener("hf-after-fonts-modules", resolve, { once: true }),
+    document.addEventListener(AFTER_MODULES_EVENT, resolve, { once: true }),
   );
   const host = document.body ?? document.documentElement;
   if (!host) return Promise.resolve();

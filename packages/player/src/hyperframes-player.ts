@@ -186,6 +186,7 @@ class HyperframesPlayer extends HTMLElement {
   private _currentTime = 0;
   private _duration = 0;
   private _paused = true;
+  private _buffering = false;
   /** True while the user is dragging the scrubber — makes seek() play audio at the
    * playhead (audible scrub) instead of positioning it silently. */
   private _scrubbing = false;
@@ -222,6 +223,7 @@ class HyperframesPlayer extends HTMLElement {
   private _playSeq = 0;
   private _awaitingPlaySeq = 0;
   private _awaitingPlayUntilMs = 0;
+  private _awaitingPauseUntilMs = 0;
   private _rangeClampReported = "";
 
   constructor() {
@@ -334,8 +336,7 @@ class HyperframesPlayer extends HTMLElement {
     this._tapContext = null;
     this.controlsApi?.destroy();
     this.controlsApi = null;
-    this._paused = true;
-    this._clearAwaitingPlay();
+    this._holdLocalPause();
     this._pendingPlay = false;
     this._abandonComposition("Player disconnected before runtime data was applied");
   }
@@ -555,8 +556,7 @@ class HyperframesPlayer extends HTMLElement {
     this._stopParentTickClock();
     if (this._media.audioOwner === "parent") this._media.pauseAll();
     this._parentAudio?.pause();
-    this._paused = true;
-    this._clearAwaitingPlay();
+    this._holdLocalPause();
     this.controlsApi?.updatePlaying(false);
     this._emit(new Event("pause"));
   }
@@ -604,8 +604,7 @@ class HyperframesPlayer extends HTMLElement {
         this._media.seekAll(timeInSeconds);
       }
     }
-    this._paused = true;
-    this._clearAwaitingPlay();
+    this._holdLocalPause();
     this.controlsApi?.updatePlaying(false);
     this.controlsApi?.updateTime(this._currentTime, this._duration);
     if (playOn) this._play(false);
@@ -1197,9 +1196,16 @@ class HyperframesPlayer extends HTMLElement {
   // Like a <video> given a new src, a switch into or out of a video starts paused.
   private _pauseForVideoSwitch(): void {
     if (!this._videoSource && !this._wantsVideo()) return;
-    this._paused = true;
-    this._clearAwaitingPlay();
+    this._holdLocalPause();
     this.controlsApi?.updatePlaying(false);
+  }
+
+  /** Paused here before the runtime hears it: a playing state it already sent must not undo this. */
+  private _holdLocalPause(): void {
+    this._paused = true;
+    this._buffering = false;
+    this._awaitingPauseUntilMs = performance.now() + PLAY_START_GRACE_MS;
+    this._clearAwaitingPlay();
   }
 
   private _clearAwaitingPlay(): void {
@@ -1509,6 +1515,8 @@ class HyperframesPlayer extends HTMLElement {
         enteringRange: this._enteringRange,
         awaitingPlaySeq: this._awaitingPlaySeq,
         awaitingPlayUntilMs: this._awaitingPlayUntilMs,
+        awaitingPauseUntilMs: this._awaitingPauseUntilMs,
+        buffering: this._buffering,
       }),
       setPlaybackState: ({
         currentTime,
@@ -1518,13 +1526,17 @@ class HyperframesPlayer extends HTMLElement {
         enteringRange,
         awaitingPlaySeq,
         awaitingPlayUntilMs,
+        awaitingPauseUntilMs,
+        buffering,
       }) => {
         this._enteringRange = enteringRange === true;
         this._awaitingPlaySeq = awaitingPlaySeq ?? 0;
         this._awaitingPlayUntilMs = awaitingPlayUntilMs ?? 0;
+        this._awaitingPauseUntilMs = awaitingPauseUntilMs ?? 0;
         this._currentTime = currentTime;
         this._setDuration(duration);
         this._paused = paused;
+        this._buffering = buffering === true;
         this._lastUpdateMs = lastUpdateMs;
       },
       getShaderLoadingMode: () => getShaderModeFromElement(this),

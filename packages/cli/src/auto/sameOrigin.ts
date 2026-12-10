@@ -1,3 +1,5 @@
+import { readdir, readFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import type { HTTPRequest } from "puppeteer-core";
 import { pageAddresses } from "./editReach.js";
 import { Refused } from "./refused.js";
@@ -9,6 +11,7 @@ type Asked = Pick<HTTPRequest, "url" | "initiator" | "redirectChain">;
 
 export interface OriginGuard {
   allowed: (request: Asked) => boolean;
+  has: (href: string) => boolean;
   check: () => void;
   failed: (err: unknown) => unknown;
 }
@@ -29,9 +32,55 @@ const keyOf = (address: string) => {
   }
 };
 
-export function originGuard(html: string, pageUrl: string): OriginGuard {
+interface Templates {
+  read: () => Promise<string[]>;
+  addresses?: Promise<string[]>;
+}
+
+const templatesOf = new Map<string, Templates>();
+
+export const useTemplates = (project: string, read: () => Promise<string[]>): void => {
+  templatesOf.set(resolve(project), { read });
+};
+
+const SAVED_EFFECT = /^auto-p\d+\.html$/;
+
+async function ownPages(project: string): Promise<string[]> {
+  const folder = join(project, "compositions");
+  const names = await readdir(folder).catch((): string[] => []);
+  const own = [
+    join(project, "index.html"),
+    ...names
+      .filter((name) => name.endsWith(".html") && !SAVED_EFFECT.test(name))
+      .map((name) => join(folder, name)),
+  ];
+  return Promise.all(own.map((file) => readFile(file, "utf8").catch(() => "")));
+}
+
+/** Off its own origin, what the project's pages and its effects' templates write before any edit. */
+export async function addressesKnown(project: string): Promise<Set<string> | undefined> {
+  const templates = templatesOf.get(resolve(project));
+  if (!templates) return undefined;
+  const addresses = (templates.addresses ??= templates
+    .read()
+    .then((pages) => pages.flatMap((page) => [...pageAddresses(page)])));
+  addresses.catch(() => (templates.addresses = undefined));
+  const pages = await ownPages(project);
+  return new Set([...(await addresses), ...pages.flatMap((page) => [...pageAddresses(page)])]);
+}
+
+export async function pagesKnown(project: string): Promise<string[] | undefined> {
+  const templates = templatesOf.get(resolve(project));
+  if (!templates) return undefined;
+  return [...(await templates.read()), ...(await ownPages(project))];
+}
+
+export function originGuard(html: string, pageUrl: string, known?: Set<string>): OriginGuard {
   const origin = new URL(pageUrl).origin;
-  const written = new Set([...pageAddresses(html)].map(keyOf));
+  const before = known && new Set([...known].map(keyOf));
+  const written = new Set(
+    [...pageAddresses(html)].map(keyOf).filter((one) => !before || before.has(one)),
+  );
   const asked: string[] = [];
   const ownStylesheet = (url: URL) => url.origin === origin && /\.css$/i.test(url.pathname);
   const loadedByWritten = (request: Asked) => {
@@ -43,6 +92,18 @@ export function originGuard(html: string, pageUrl: string): OriginGuard {
   /** A library the page writes (GSAP from a CDN, a font sheet) loads its own parts; those count as written too. */
   const writtenByLibrary = (href: string) => written.add(keyOf(href)).size > 0;
   const first = (request: Asked) => request.redirectChain()[0]?.url() ?? request.url();
+  const has = (href: string) => {
+    if (!URL.canParse(href)) return false;
+    const url = new URL(href);
+    const whole = keyOf(url.href);
+    url.hash = "";
+    return (
+      url.origin === origin ||
+      ["data:", "about:", "blob:"].includes(url.protocol) ||
+      written.has(whole) ||
+      written.has(keyOf(url.href))
+    );
+  };
   const allowed = (request: Asked) => {
     const url = new URL(request.url());
     if (url.origin === origin || ["data:", "about:"].includes(url.protocol)) return true;
@@ -61,6 +122,7 @@ export function originGuard(html: string, pageUrl: string): OriginGuard {
   };
   return {
     allowed,
+    has,
     check: () => {
       const refused = refusal();
       if (refused) throw refused;

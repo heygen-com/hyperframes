@@ -1327,6 +1327,28 @@ describe("resampleRgb48leObjectFit", () => {
   });
 
   it.each([
+    { position: "3px 0px", x: 3, y: 0 },
+    { position: "3px 50%", x: 3, y: 2 },
+    { position: "0px 3px", x: 0, y: 3 },
+  ])("places none-fit content at the px offset in $position", ({ position, x, y }) => {
+    const src = makeHdrFrame(2, 2, 40000, 30000, 20000);
+    const out = resampleRgb48leObjectFit(src, 2, 2, 6, 6, "none", position);
+    expect(readRgb16(out, 6, x, y)).toEqual([40000, 30000, 20000]);
+  });
+
+  it("moves cover-fit content by a px offset like the browser does", () => {
+    const src = makeHdrFrame(4, 2, 40000, 30000, 20000);
+    const out = resampleRgb48leObjectFit(src, 4, 2, 2, 2, "cover", "1px 0px");
+    // A 1px offset starts the content at x=1, so the first column is covered
+    // by neither content nor a slack fraction — it stays black, while the
+    // second column samples the shifted image.
+    expect(readRgb16(out, 2, 0, 0)).toEqual([0, 0, 0]);
+    expect(readRgb16(out, 2, 1, 0)).toEqual([40000, 30000, 20000]);
+    const clipped = resampleRgb48leObjectFit(src, 4, 2, 2, 2, "cover", "3px 0px");
+    expect(readRgb16(clipped, 2, 0, 0)).toEqual([0, 0, 0]);
+  });
+
+  it.each([
     { position: "-50% 50%", blackX: 0, coloredX: 1 },
     { position: "150% 50%", blackX: 1, coloredX: 0 },
   ])("moves cover-fit content beyond the box at $position", ({ position, blackX, coloredX }) => {
@@ -1337,6 +1359,17 @@ describe("resampleRgb48leObjectFit", () => {
       expect(readRgb16(out, 2, blackX, y)).toEqual([0, 0, 0]);
       expect(readRgb16(out, 2, coloredX, y)).toEqual([40000, 30000, 20000]);
     }
+  });
+
+  it.each([
+    { position: "top", x: 2, y: 0 },
+    { position: "bottom", x: 2, y: 4 },
+    { position: "left", x: 0, y: 2 },
+    { position: "right", x: 4, y: 2 },
+  ])("places none-fit content at the single-keyword position $position", ({ position, x, y }) => {
+    const src = makeHdrFrame(2, 2, 40000, 30000, 20000);
+    const out = resampleRgb48leObjectFit(src, 2, 2, 6, 6, "none", position);
+    expect(readRgb16(out, 6, x, y)).toEqual([40000, 30000, 20000]);
   });
 
   it("returns the same buffer unchanged for identity fill resample", () => {
@@ -1457,5 +1490,128 @@ describe("resampleRgb48leObjectFit", () => {
     const sdOut = resampleRgb48leObjectFit(src, 8, 4, 6, 6, "scale-down");
 
     expect(Buffer.compare(containOut, sdOut)).toBe(0);
+  });
+});
+
+describe("HDR blits of a source with its own alpha", () => {
+  const rgb48 = (pixels: number[][]) => {
+    const buf = Buffer.alloc(pixels.length * 6);
+    pixels.forEach(([r, g, b], i) => {
+      buf.writeUInt16LE(r!, i * 6);
+      buf.writeUInt16LE(g!, i * 6 + 2);
+      buf.writeUInt16LE(b!, i * 6 + 4);
+    });
+    return buf;
+  };
+  const red = (buf: Buffer, i: number) => buf.readUInt16LE(i * 6);
+
+  it("region: leaves the canvas where the source is transparent and blends where it is partly", () => {
+    const canvas = rgb48([
+      [1000, 0, 0],
+      [1000, 0, 0],
+      [1000, 0, 0],
+    ]);
+    const source = rgb48([
+      [60000, 0, 0],
+      [60000, 0, 0],
+      [60000, 0, 0],
+    ]);
+    const coverage = new Uint16Array(3);
+    blitRgb48leRegion(
+      canvas,
+      source,
+      0,
+      0,
+      3,
+      1,
+      3,
+      1,
+      1,
+      undefined,
+      coverage,
+      Uint16Array.of(0, 65535, 32768),
+    );
+    expect([red(canvas, 0), red(canvas, 1)]).toEqual([1000, 60000]);
+    expect(red(canvas, 2)).toBeCloseTo(30500, -2);
+    expect([...coverage].map((a) => Math.round(a / 655.35))).toEqual([0, 100, 50]);
+  });
+
+  it("affine: a transparent neighbour's colour never fringes an opaque edge", () => {
+    const canvas = rgb48([
+      [1000, 0, 0],
+      [1000, 0, 0],
+    ]);
+    const source = rgb48([
+      [60000, 0, 0],
+      [0, 0, 0],
+    ]);
+    blitRgb48leAffine(
+      canvas,
+      source,
+      [1, 0, 0, 1, 0.5, 0],
+      2,
+      1,
+      2,
+      1,
+      1,
+      undefined,
+      undefined,
+      Uint16Array.of(65535, 0),
+    );
+    expect(red(canvas, 1)).toBeCloseTo(30500, -2);
+  });
+});
+
+describe("HDR blits through a mask in canvas space", () => {
+  const solid = (count: number, red: number) => {
+    const buf = Buffer.alloc(count * 6);
+    for (let i = 0; i < count; i++) buf.writeUInt16LE(red, i * 6);
+    return buf;
+  };
+  const reds = (buf: Buffer) =>
+    Array.from({ length: buf.length / 6 }, (_, i) => buf.readUInt16LE(i * 6));
+  const mask = Uint16Array.of(65535, 0, 32768);
+
+  it("region: shows the source where the mask is opaque, the canvas where it is clear, a blend between", () => {
+    const canvas = solid(3, 1000);
+    blitRgb48leRegion(
+      canvas,
+      solid(3, 60000),
+      0,
+      0,
+      3,
+      1,
+      3,
+      1,
+      1,
+      undefined,
+      undefined,
+      undefined,
+      mask,
+    );
+    const [shown, hidden, half] = reds(canvas);
+    expect([shown, hidden]).toEqual([60000, 1000]);
+    expect(half).toBeCloseTo(30500, -2);
+  });
+
+  it("affine: the mask is read at the canvas pixel the source lands on", () => {
+    const canvas = solid(3, 1000);
+    blitRgb48leAffine(
+      canvas,
+      solid(3, 60000),
+      [1, 0, 0, 1, 0, 0],
+      3,
+      1,
+      3,
+      1,
+      1,
+      undefined,
+      undefined,
+      undefined,
+      mask,
+    );
+    const [shown, hidden, half] = reds(canvas);
+    expect([shown, hidden]).toEqual([60000, 1000]);
+    expect(half).toBeCloseTo(30500, -2);
   });
 });

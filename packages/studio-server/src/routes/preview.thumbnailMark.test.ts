@@ -1,14 +1,14 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { findStartTags } from "@hyperframes/core/compiler/html-document";
+import { findStartTags, withPreviewRuntime } from "@hyperframes/core/compiler/html-document";
 import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import {
   THUMBNAIL_NO_AUTHORED_CODE_META,
   thumbnailSeekReadyInBrowser,
 } from "../helpers/screenshotClip";
 import { buildSubCompositionHtml } from "../helpers/subComposition";
-import { injectStudioPreviewAugmentations, withPreviewRuntime } from "./preview";
+import { injectStudioPreviewAugmentations } from "./preview";
 
 const STILL = '<div data-composition-id="card" data-duration="2"><h1 id="title">Hi</h1></div>';
 const LATE = `${STILL}<script>setTimeout(function () {
