@@ -65,8 +65,6 @@ export function waitsOnServer(iframe: HTMLIFrameElement | null, graceMs: number)
   }
 }
 const SERVER_RECHECK_MS = 1000;
-/** Calls `fail` now, or, while the server still builds the frame's page, once that page has had the player's own load
- * limit after it arrived (as a reload waits); returns the cancel. */
 export function failOnceServed(iframe: HTMLIFrameElement, fail: () => void): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const check = (waited: boolean) => {
