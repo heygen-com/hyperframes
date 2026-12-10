@@ -850,6 +850,12 @@ The declaration may use a quoted or unquoted family name. If `font-family` is th
 
 **Fix:** Bundle the font with `@font-face` and a project-local file instead of relying on OS fonts.
 
+### `joined_script_split_by_letter`
+
+**Warning.** Arabic, Persian or Urdu text (or another script whose letters join) is split into one element per letter, in the markup or by a script. A browser joins letters only within one run of text, so each letter renders in its isolated form and words come out as separate, unjoined letters.
+
+**Fix:** Split this text by word, keeping each word whole in one element, or animate the whole line.
+
 ## Textures
 
 Source: `packages/lint/src/rules/textures.ts`.
