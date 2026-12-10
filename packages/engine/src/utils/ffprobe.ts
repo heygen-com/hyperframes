@@ -1,17 +1,7 @@
 // fallow-ignore-file code-duplication complexity
 import { ffmpegCwd, localContainerInputArgs } from "@hyperframes/parsers/ff-binaries";
 import { spawn } from "child_process";
-import {
-  closeSync,
-  constants as fsConstants,
-  createReadStream,
-  fstatSync,
-  mkdtempSync,
-  openSync,
-  readSync,
-  rmSync,
-  statSync,
-} from "fs";
+import { createReadStream, mkdtempSync, rmSync, statSync } from "fs";
 import { chunkCrc32 } from "./crc32.js";
 import { StringDecoder } from "node:string_decoder";
 import { tmpdir } from "os";
@@ -784,7 +774,7 @@ export async function probeMediaProfile(
     // Preserve the PNG parser fallback used by extractMediaMetadata when the
     // packaged ffprobe binary is unavailable. Signature parsing (not the file
     // extension) keeps extensionless PNGs eligible for preflight.
-    const stillImage = extractStillImageMetadata(filePath);
+    const stillImage = await extractStillImageMetadata(filePath);
     if (stillImage && (await hasCompletePngStructure(filePath, options?.signal))) {
       return { hasVideoStream: true, hasAudioStream: false, visualKind: "still" };
     }
@@ -873,39 +863,54 @@ export function extractPngMetadataFromBuffer(buf: Buffer): StillImageMetadata | 
   return width > 0 && height > 0 ? { width, height, colorSpace: colorSpaceFromCicp } : null;
 }
 
-function readPngHeaderMetadataFromFd(
-  fd: number,
-  initial: Buffer,
-  initialLen: number,
-): StillImageMetadata | null {
-  if (!isPngSignature(initial, initialLen)) return null;
-  let buf = initial.subarray(0, initialLen);
-  let fileOffset = initialLen;
+function inspectPngPreIdatBuffer(buf: Buffer): "done" | "more" | "too_large" {
   let pos = 8;
   while (pos + 8 <= buf.length) {
     const chunkLen = buf.readUInt32BE(pos);
     const chunkType = buf.toString("ascii", pos + 4, pos + 8);
-    if (chunkType === "IDAT" || chunkType === "IEND") {
-      return extractPngMetadataFromBuffer(buf);
-    }
+    if (chunkType === "IDAT" || chunkType === "IEND") return "done";
     const nextPos = pos + 12 + chunkLen;
-    if (nextPos > MAX_PNG_PRE_IDAT_BYTES) return null;
-    while (buf.length < nextPos + 8) {
-      const want = Math.min(
-        MAX_PNG_PRE_IDAT_BYTES - buf.length,
-        Math.max(IMAGE_HEADER_PROBE_BYTES, nextPos + 8 - buf.length),
-      );
-      if (want <= 0) break;
-      const chunk = Buffer.allocUnsafe(want);
-      const read = readSync(fd, chunk, 0, want, fileOffset);
-      if (read <= 0) break;
-      fileOffset += read;
-      buf = Buffer.concat([buf, chunk.subarray(0, read)]);
-    }
-    if (buf.length < nextPos) return null;
+    if (nextPos > MAX_PNG_PRE_IDAT_BYTES) return "too_large";
+    if (buf.length < nextPos + 8) return "more";
     pos = nextPos;
   }
-  return extractPngMetadataFromBuffer(buf);
+  return "more";
+}
+
+async function readImageHeaderBuffer(filePath: string): Promise<Buffer | null> {
+  try {
+    if (!statSync(filePath).isFile()) return null;
+  } catch {
+    return null;
+  }
+  const stream = createReadStream(filePath, {
+    start: 0,
+    end: MAX_PNG_PRE_IDAT_BYTES - 1,
+    highWaterMark: IMAGE_HEADER_PROBE_BYTES,
+  });
+  const chunks: Buffer[] = [];
+  let total = 0;
+  try {
+    for await (const raw of stream) {
+      const piece = typeof raw === "string" ? Buffer.from(raw) : raw;
+      chunks.push(piece);
+      total += piece.length;
+      const combined = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, total);
+      if (chunks.length > 1) {
+        chunks.length = 0;
+        chunks.push(combined);
+      }
+      if (!isPngSignature(combined)) break;
+      const state = inspectPngPreIdatBuffer(combined);
+      if (state === "done") break;
+      if (state === "too_large") return null;
+    }
+    return chunks[0] ?? null;
+  } catch {
+    return null;
+  } finally {
+    stream.destroy();
+  }
 }
 
 function isKnownSdrNonPngHeader(buf: Buffer, len: number): boolean {
@@ -936,77 +941,29 @@ function isKnownSdrNonPngHeader(buf: Buffer, len: number): boolean {
   return false;
 }
 
-const READ_ONLY_REGULAR_FLAGS = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0);
-
-function openRegularReadOnly(filePath: string): number | undefined {
-  let fd: number | undefined;
-  try {
-    fd = openSync(filePath, READ_ONLY_REGULAR_FLAGS);
-    if (!fstatSync(fd).isFile()) {
-      closeSync(fd);
-      return undefined;
-    }
-    return fd;
-  } catch {
-    if (fd !== undefined) {
-      try {
-        closeSync(fd);
-      } catch {
-        // ignore
-      }
-    }
-    return undefined;
-  }
-}
-
 /**
  * Fast header-only HDR color-space check for still images. Handles PNG (pre-IDAT cICP)
  * and known SDR-only raster/vector formats without spawning ffprobe or reading pixel data.
  */
-export function probeImageColorSpaceFast(
+export async function probeImageColorSpaceFast(
   filePath: string,
-): { handled: true; colorSpace: VideoColorSpace | null } | { handled: false } {
-  const fd = openRegularReadOnly(filePath);
-  if (fd === undefined) return { handled: false };
-  try {
-    const header = Buffer.allocUnsafe(IMAGE_HEADER_PROBE_BYTES);
-    const len = readSync(fd, header, 0, header.length, 0);
-    if (len < 6) return { handled: false };
-    if (isPngSignature(header, len)) {
-      const meta = readPngHeaderMetadataFromFd(fd, header, len);
-      return meta ? { handled: true, colorSpace: meta.colorSpace } : { handled: false };
-    }
-    if (isKnownSdrNonPngHeader(header, len)) {
-      return { handled: true, colorSpace: null };
-    }
-    return { handled: false };
-  } catch {
-    return { handled: false };
-  } finally {
-    try {
-      closeSync(fd);
-    } catch {
-      // ignore
-    }
+): Promise<{ handled: true; colorSpace: VideoColorSpace | null } | { handled: false }> {
+  const header = await readImageHeaderBuffer(filePath);
+  if (!header || header.length < 6) return { handled: false };
+  if (isPngSignature(header)) {
+    const meta = extractPngMetadataFromBuffer(header);
+    return meta ? { handled: true, colorSpace: meta.colorSpace } : { handled: false };
   }
+  if (isKnownSdrNonPngHeader(header, header.length)) {
+    return { handled: true, colorSpace: null };
+  }
+  return { handled: false };
 }
 
-function extractStillImageMetadata(filePath: string): StillImageMetadata | null {
-  const fd = openRegularReadOnly(filePath);
-  if (fd === undefined) return null;
-  try {
-    const header = Buffer.allocUnsafe(IMAGE_HEADER_PROBE_BYTES);
-    const len = readSync(fd, header, 0, header.length, 0);
-    return readPngHeaderMetadataFromFd(fd, header, len);
-  } catch {
-    return null;
-  } finally {
-    try {
-      closeSync(fd);
-    } catch {
-      // ignore
-    }
-  }
+async function extractStillImageMetadata(filePath: string): Promise<StillImageMetadata | null> {
+  const header = await readImageHeaderBuffer(filePath);
+  if (!header || !isPngSignature(header)) return null;
+  return extractPngMetadataFromBuffer(header);
 }
 
 /**
@@ -1156,8 +1113,8 @@ export async function extractMediaMetadata(
     // was spawned (12 4K PNGs: 2649 ms vs 170 ms probe-only) — event-loop
     // stall that also blocks Puppeteer IPC and progress reporting. On the
     // happy path the result was then discarded.
-    let stillImageMetaMemo: StillImageMetadata | null | undefined;
-    const stillImage = (): StillImageMetadata | null => {
+    let stillImageMetaMemo: Promise<StillImageMetadata | null> | undefined;
+    const stillImage = (): Promise<StillImageMetadata | null> => {
       stillImageMetaMemo ??= extractStillImageMetadata(filePath);
       return stillImageMetaMemo;
     };
@@ -1168,12 +1125,12 @@ export async function extractMediaMetadata(
     } catch (error) {
       // As probeMediaProfile does: a cancel rejects with its own reason, so callers read it as a cancel.
       if (signal?.aborted) throw signal.reason ?? error;
-      if (!stillImage()) throw error;
+      if (!(await stillImage())) throw error;
     }
 
     const videoStream = output?.streams.find((s) => s.codec_type === "video");
     if (!videoStream) {
-      const stillImageMeta = stillImage();
+      const stillImageMeta = await stillImage();
       if (stillImageMeta) {
         return {
           durationSeconds: 0,
@@ -1212,7 +1169,7 @@ export async function extractMediaMetadata(
     const cicp =
       !isPng || (colorTransfer && colorPrimaries && colorSpaceVal)
         ? null
-        : stillImage()?.colorSpace;
+        : (await stillImage())?.colorSpace;
     const merged = {
       colorTransfer: colorTransfer || cicp?.colorTransfer || "",
       colorPrimaries: colorPrimaries || cicp?.colorPrimaries || "",
@@ -1271,8 +1228,8 @@ export async function extractMediaMetadata(
       videoStreamStartSeconds: streamStart,
       videoStreamLeadSeconds: streamLeadSeconds(output, videoStream),
       mediaTimeOffsetSeconds: mediaTimeOffsetSeconds(output),
-      width: videoStream.width || stillImage()?.width || 0,
-      height: videoStream.height || stillImage()?.height || 0,
+      width: videoStream.width || (await stillImage())?.width || 0,
+      height: videoStream.height || (await stillImage())?.height || 0,
       fps,
       videoCodec: videoStream.codec_name || "unknown",
       hasAudio: decodableAudioStream(output?.streams ?? []) !== null,

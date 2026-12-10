@@ -358,12 +358,12 @@ describe("probeImageColorSpaceFast", () => {
     for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
-  it("detects HDR PQ PNG cICP from header without spawning ffprobe", () => {
+  it("detects HDR PQ PNG cICP from header without spawning ffprobe", async () => {
     const fixturePath = resolve(
       __dirname,
       "../../../producer/tests/hdr-regression/src/hdr-photo-pq.png",
     );
-    expect(probeImageColorSpaceFast(fixturePath)).toEqual({
+    expect(await probeImageColorSpaceFast(fixturePath)).toEqual({
       handled: true,
       colorSpace: {
         colorPrimaries: "bt2020",
@@ -373,7 +373,7 @@ describe("probeImageColorSpaceFast", () => {
     });
   });
 
-  it("handles SDR PNGs (including >16 KiB pre-IDAT chunks) and known SDR image formats", () => {
+  it("handles SDR PNGs (including >16 KiB pre-IDAT chunks) and known SDR image formats", async () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-fast-img-probe-"));
     tempDirs.push(dir);
 
@@ -385,11 +385,11 @@ describe("probeImageColorSpaceFast", () => {
 
     const sdrPng = join(dir, "sdr.png");
     writeFileSync(sdrPng, buildPngWithChunks([ihdr, bigText, idat, iend]));
-    expect(probeImageColorSpaceFast(sdrPng)).toEqual({ handled: true, colorSpace: null });
+    expect(await probeImageColorSpaceFast(sdrPng)).toEqual({ handled: true, colorSpace: null });
 
     const hlgAfterBigText = join(dir, "hlg.png");
     writeFileSync(hlgAfterBigText, buildPngWithChunks([ihdr, bigText, cicp, idat, iend]));
-    expect(probeImageColorSpaceFast(hlgAfterBigText)).toEqual({
+    expect(await probeImageColorSpaceFast(hlgAfterBigText)).toEqual({
       handled: true,
       colorSpace: {
         colorPrimaries: "bt2020",
@@ -400,38 +400,38 @@ describe("probeImageColorSpaceFast", () => {
 
     const jpg = join(dir, "photo.jpg");
     writeFileSync(jpg, Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46]));
-    expect(probeImageColorSpaceFast(jpg)).toEqual({ handled: true, colorSpace: null });
+    expect(await probeImageColorSpaceFast(jpg)).toEqual({ handled: true, colorSpace: null });
 
     const webp = join(dir, "photo.webp");
     writeFileSync(webp, Buffer.from("RIFF\x10\x00\x00\x00WEBPVP8 "));
-    expect(probeImageColorSpaceFast(webp)).toEqual({ handled: true, colorSpace: null });
+    expect(await probeImageColorSpaceFast(webp)).toEqual({ handled: true, colorSpace: null });
 
     const gif = join(dir, "anim.gif");
     writeFileSync(gif, Buffer.from("GIF89a\x01\x00\x01\x00"));
-    expect(probeImageColorSpaceFast(gif)).toEqual({ handled: true, colorSpace: null });
+    expect(await probeImageColorSpaceFast(gif)).toEqual({ handled: true, colorSpace: null });
 
     const svg = join(dir, "icon.svg");
     writeFileSync(svg, '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>');
-    expect(probeImageColorSpaceFast(svg)).toEqual({ handled: true, colorSpace: null });
+    expect(await probeImageColorSpaceFast(svg)).toEqual({ handled: true, colorSpace: null });
   });
 
-  it("defers AVIF, corrupt PNGs, empty files, and missing paths to ffprobe", () => {
+  it("defers AVIF, corrupt PNGs, empty files, and missing paths to ffprobe", async () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-fast-img-fallback-"));
     tempDirs.push(dir);
 
     const avif = join(dir, "hdr.avif");
     writeFileSync(avif, Buffer.from("\x00\x00\x00\x1cftypavif\x00\x00\x00\x00"));
-    expect(probeImageColorSpaceFast(avif)).toEqual({ handled: false });
+    expect(await probeImageColorSpaceFast(avif)).toEqual({ handled: false });
 
     const empty = join(dir, "empty.png");
     writeFileSync(empty, Buffer.alloc(0));
-    expect(probeImageColorSpaceFast(empty)).toEqual({ handled: false });
+    expect(await probeImageColorSpaceFast(empty)).toEqual({ handled: false });
 
     const badPng = join(dir, "bad.png");
     writeFileSync(badPng, buildMinimalPng({ invalidCrc: true }));
-    expect(probeImageColorSpaceFast(badPng)).toEqual({ handled: false });
+    expect(await probeImageColorSpaceFast(badPng)).toEqual({ handled: false });
 
-    expect(probeImageColorSpaceFast(join(dir, "missing.png"))).toEqual({ handled: false });
+    expect(await probeImageColorSpaceFast(join(dir, "missing.png"))).toEqual({ handled: false });
   });
 });
 
