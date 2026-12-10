@@ -121,7 +121,11 @@ export async function recordedHistoryDir(
   const [folder, id] = await Promise.all([statOffThread(dir), readIdOffThread(dir)]);
   if (!folder || !id) return null;
   const home = join(historyRoot, id);
-  return (await statOffThread(home)) && (await isRecordedFolder(home, folder)) ? home : null;
+  const was = await readRecordOffThread(home);
+  const born = was?.born ?? NaN;
+  return typeof was?.ino === "number" && sameFolder({ ino: was.ino, birthtimeMs: born }, folder)
+    ? home
+    : null;
 }
 
 export class HistoryIdError extends Error {

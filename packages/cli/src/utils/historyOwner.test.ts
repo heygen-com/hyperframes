@@ -1,4 +1,4 @@
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createServer, type Server } from "node:net";
@@ -125,6 +125,10 @@ describe("history turn markers from the project folder", () => {
 
     const copy = tempDir("hf-history-marker-copy-");
     cpSync(dir, copy, { recursive: true });
+    expect(await openTurn(copy)).toBeUndefined();
+
+    const historyId = readFileSync(join(dir, ".hyperframes", "history-id"), "utf-8").trim();
+    rmSync(join(historyDeps.historyRoot, historyId, "project.json"));
     expect(await openTurn(copy)).toBeUndefined();
 
     historyDeps.historyRoot = tempDir("hf-history-owner-other-root-");

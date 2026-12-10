@@ -174,7 +174,12 @@ export async function writeTurn(dir: string, turn: Turn | null): Promise<void> {
     return void removeRecord(dir, TURN_FILE);
   }
   keep(home, KEPT_TURN, JSON.stringify({ ...turn, writtenAt: historyDeps.now() }));
-  writeRecordOrRefuse(dir, TURN_FILE, "{}\n");
+  try {
+    writeRecordOrRefuse(dir, TURN_FILE, "{}\n");
+  } catch (error) {
+    rmSync(join(home!, KEPT_TURN), { force: true });
+    throw error;
+  }
 }
 
 interface LastTurns {

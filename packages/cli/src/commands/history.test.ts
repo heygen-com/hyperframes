@@ -640,6 +640,16 @@ describe("hyperframes history, refusals", () => {
     expect([read("index.html"), read("notes.html")]).toEqual(["A3", "N"]);
   });
 
+  it("a begin whose project marker cannot be written keeps no turn", async () => {
+    const { dir, write, hf, json } = project();
+    await hf();
+    mkdirSync(join(dir, ".hyperframes", "history-turn.json"));
+
+    expect((await hf("begin", "--who", "claude", "--label", "Retitle")).code).not.toBe(0);
+    write("index.html", "A2");
+    expect((await json()).entries[0]).toMatchObject({ who: { kind: "outside" } });
+  });
+
   // fails without the fix: a begin that could not keep its marker left the preview's window open, so the person's
   // later edits went to an agent turn nothing could end.
   it("a begin that cannot keep its turn marker leaves no turn open in the preview", async () => {
