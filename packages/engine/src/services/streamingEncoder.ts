@@ -156,6 +156,188 @@ export function createFrameReorderBuffer(startFrame: number, endFrame: number): 
   return { waitForFrame, advanceTo, waitForAllDone, abort };
 }
 
+export interface OrderedFrameDrainQueueOptions {
+  startFrame: number;
+  endFrame: number;
+  maxBufferedFrames: number;
+  maxBufferedBytes: number;
+  writeFrame: (frameIndex: number, buffer: Buffer) => Promise<void>;
+  onError?: (err: Error) => void;
+}
+
+export interface OrderedFrameDrainQueue {
+  enqueue: (frameIndex: number, buffer: Buffer) => Promise<void>;
+  flush: () => Promise<void>;
+  abort: (err: Error) => void;
+  waitForInFlightWrite: () => Promise<void>;
+  getNextFrame: () => number;
+  isWriting: () => boolean;
+}
+
+interface ParkedProducer {
+  frameIndex: number;
+  buffer: Buffer;
+  resolve: () => void;
+  reject: (err: Error) => void;
+}
+
+/**
+ * Bounded async reorder queue decoupling parallel capture from sequential writes.
+ * Always admits `frameIndex === cursor` so out-of-order buffering cannot deadlock.
+ */
+export function createOrderedFrameDrainQueue(
+  options: OrderedFrameDrainQueueOptions,
+): OrderedFrameDrainQueue {
+  const { startFrame, endFrame, writeFrame, onError } = options;
+  const maxFrames = Math.max(1, options.maxBufferedFrames);
+  const maxBytes = Math.max(1, options.maxBufferedBytes);
+
+  let cursor = startFrame;
+  let bufferedBytes = 0;
+  let draining = false;
+  let inFlightWrite: Promise<void> | null = null;
+  let aborted: Error | null = null;
+
+  const buffered = new Map<number, Buffer>();
+  const parked: ParkedProducer[] = [];
+  const flushWaiters: Array<{ resolve: () => void; reject: (err: Error) => void }> = [];
+
+  const canAdmit = (frameIndex: number, bytes: number): boolean => {
+    if (frameIndex === cursor) return true;
+    if (buffered.size === 0) return true;
+    return buffered.size < maxFrames && bufferedBytes + bytes <= maxBytes;
+  };
+
+  const settleFlushWaiters = (): void => {
+    if (draining || flushWaiters.length === 0) return;
+    if (aborted) {
+      const err = aborted;
+      for (const waiter of flushWaiters.splice(0)) waiter.reject(err);
+      return;
+    }
+    if (buffered.size === 0 && parked.length === 0) {
+      for (const waiter of flushWaiters.splice(0)) waiter.resolve();
+      return;
+    }
+    const gapErr = new Error(
+      `[OrderedFrameDrainQueue] Missing frame ${cursor} during flush (${buffered.size} buffered, ${parked.length} parked)`,
+    );
+    abort(gapErr);
+  };
+
+  const wakeParked = (): void => {
+    if (aborted || parked.length === 0) return;
+    parked.sort((a, b) => a.frameIndex - b.frameIndex);
+    let idx = 0;
+    while (idx < parked.length) {
+      const candidate = parked[idx]!;
+      if (canAdmit(candidate.frameIndex, candidate.buffer.length)) {
+        parked.splice(idx, 1);
+        buffered.set(candidate.frameIndex, candidate.buffer);
+        bufferedBytes += candidate.buffer.length;
+        candidate.resolve();
+      } else {
+        idx++;
+      }
+    }
+  };
+
+  const runDrainLoop = async (): Promise<void> => {
+    draining = true;
+    try {
+      while (!aborted) {
+        const buffer = buffered.get(cursor);
+        if (buffer === undefined) {
+          wakeParked();
+          if (!buffered.has(cursor)) break;
+          continue;
+        }
+        const frame = cursor;
+        buffered.delete(frame);
+        bufferedBytes = Math.max(0, bufferedBytes - buffer.length);
+        wakeParked();
+        try {
+          const writePromise = writeFrame(frame, buffer);
+          inFlightWrite = writePromise.catch(() => {});
+          await writePromise;
+        } catch (err) {
+          const error = err instanceof Error ? err : new Error(String(err));
+          abort(error);
+          onError?.(error);
+          return;
+        } finally {
+          inFlightWrite = null;
+        }
+        cursor = frame + 1;
+        wakeParked();
+      }
+    } finally {
+      draining = false;
+      settleFlushWaiters();
+    }
+  };
+
+  const kickDrain = (): void => {
+    if (!draining && !aborted && buffered.has(cursor)) {
+      void runDrainLoop();
+    }
+  };
+
+  const enqueue = (frameIndex: number, buffer: Buffer): Promise<void> => {
+    if (aborted) return Promise.reject(aborted);
+    if (canAdmit(frameIndex, buffer.length)) {
+      buffered.set(frameIndex, buffer);
+      bufferedBytes += buffer.length;
+      kickDrain();
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve, reject) => {
+      parked.push({ frameIndex, buffer, resolve, reject });
+      kickDrain();
+    });
+  };
+
+  const flush = (): Promise<void> => {
+    if (aborted) return Promise.reject(aborted);
+    if (!draining && buffered.size === 0 && parked.length === 0) {
+      return Promise.resolve();
+    }
+    if (!draining && !buffered.has(cursor)) {
+      const gapErr = new Error(
+        `[OrderedFrameDrainQueue] Missing frame ${cursor} during flush (endFrame=${endFrame}, ${buffered.size} buffered, ${parked.length} parked)`,
+      );
+      abort(gapErr);
+      return Promise.reject(gapErr);
+    }
+    return new Promise<void>((resolve, reject) => {
+      flushWaiters.push({ resolve, reject });
+      kickDrain();
+    });
+  };
+
+  const abort = (err: Error): void => {
+    if (aborted) return;
+    aborted = err;
+    buffered.clear();
+    bufferedBytes = 0;
+    for (const waiter of parked.splice(0)) waiter.reject(err);
+    for (const waiter of flushWaiters.splice(0)) waiter.reject(err);
+  };
+
+  const waitForInFlightWrite = async (): Promise<void> => {
+    if (inFlightWrite) await inFlightWrite;
+  };
+
+  return {
+    enqueue,
+    flush,
+    abort,
+    waitForInFlightWrite,
+    getNextFrame: () => cursor,
+    isWriting: () => inFlightWrite !== null,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // 2. Streaming FFmpeg encoder
 // ---------------------------------------------------------------------------

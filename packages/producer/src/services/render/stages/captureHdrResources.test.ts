@@ -119,6 +119,7 @@ function hdrExtractionFixture(videos: VideoElement[], framesDir: string) {
       hdrImageStartTimes: new Map(),
       hdrExtractionDims: new Map(videos.map((video) => [video.id, { width: 1, height: 1 }])),
       hdrImageFitInfo: new Map(),
+      hdrDroppedEffects: [],
     },
     width: 1,
     height: 1,

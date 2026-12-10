@@ -14,7 +14,7 @@ import {
 import type { Example } from "./_examples.js";
 import { c } from "../ui/colors.js";
 import { ensureDOMParser } from "../utils/dom.js";
-import { resolveProject } from "../utils/project.js";
+import { projectRootForFile, resolveProject } from "../utils/project.js";
 import { leftOutNotice, stageReferencedFiles } from "../utils/stageReferencedFiles.js";
 import { CliUsageError } from "../utils/commandResult.js";
 import { parsePositiveIntegerArg } from "../utils/integerArg.js";
@@ -1007,7 +1007,7 @@ export function resolveScope(args: { target?: string; selector?: string }): Shot
     const entryPath = resolve(raw);
     comps = [surfaceComposition(entry.text, basename(entryPath), entryPath)];
     projectName = basename(entryPath);
-    projectDir = findProjectRoot(entryPath);
+    projectDir = projectRootForFile(entryPath);
     entryFile = relative(projectDir, entryPath).split(sep).join("/");
     singleFile = entryPath;
   } else {
@@ -1041,18 +1041,6 @@ export function resolveScope(args: { target?: string; selector?: string }): Shot
       );
   }
   return { comps, allComps, projectName, projectDir, entryFile, singleFile };
-}
-
-function findProjectRoot(entryPath: string): string {
-  const entryDir = dirname(entryPath);
-  let candidate = entryDir;
-  for (;;) {
-    if (existsSync(join(candidate, "index.html"))) return candidate;
-    if (existsSync(join(candidate, ".git"))) return entryDir;
-    const parent = dirname(candidate);
-    if (parent === candidate) return entryDir;
-    candidate = parent;
-  }
 }
 
 function isEmptyComposition(cmp: SurfacedComposition): boolean {

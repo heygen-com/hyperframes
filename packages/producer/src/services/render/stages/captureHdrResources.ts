@@ -47,6 +47,7 @@ import type { HdrDiagnostics, RenderJob } from "../../renderOrchestrator.js";
 import type { CompositionMetadata } from "../shared.js";
 import { createHdrFrameWindows, type HdrFrameWindows } from "../../hdrFrameWindows.js";
 import { encoderFailureError } from "../encoderInterruption.js";
+import { findHdrDroppedEffects, type HdrDroppedEffect } from "../hdrDroppedEffects.js";
 import { createStagingDir } from "@hyperframes/core/atomic-file";
 
 function tempDirSafePrefix(id: string): string {
@@ -58,6 +59,7 @@ export interface HdrResourcePrep {
   hdrVideoIds: string[];
   hdrVideoSrcPaths: Map<string, string>;
   hdrVideoStartTimes: Map<string, number>;
+  hdrDroppedEffects: HdrDroppedEffect[];
   hdrImageStartTimes: Map<string, number>;
   hdrExtractionDims: Map<string, { width: number; height: number }>;
   hdrImageFitInfo: Map<string, { fit: string; position: string }>;
@@ -105,6 +107,7 @@ export function planHdrResources(args: {
     hdrImageStartTimes,
     hdrExtractionDims: new Map(),
     hdrImageFitInfo: new Map(),
+    hdrDroppedEffects: [],
   };
 }
 
@@ -121,8 +124,9 @@ export async function probeHdrExtractionDims(args: {
   nativeHdrImageIds: Set<string>;
   composition: CompositionMetadata;
   prep: HdrResourcePrep;
+  warn: (message: string, meta: Record<string, unknown>) => void;
 }): Promise<void> {
-  const { domSession, nativeHdrIds, nativeHdrImageIds, composition, prep } = args;
+  const { domSession, nativeHdrIds, nativeHdrImageIds, composition, prep, warn } = args;
   const uniqueStartTimes = [
     ...new Set([...prep.hdrVideoStartTimes.values(), ...prep.hdrImageStartTimes.values()]),
   ].sort((a, b) => a - b);
@@ -133,6 +137,14 @@ export async function probeHdrExtractionDims(args: {
     if (domSession.onBeforeCapture) {
       await domSession.onBeforeCapture(domSession.page, seekTime);
     }
+    const startingNow = prep.hdrVideoIds.filter(
+      (id) => prep.hdrVideoStartTimes.get(id) === seekTime,
+    );
+    await findHdrDroppedEffects(domSession.page, startingNow).then(
+      (found) => prep.hdrDroppedEffects.push(...found),
+      (error: unknown) =>
+        warn("[Render] Could not read the CSS effects on HDR video", { error: String(error) }),
+    );
     const stacking = await queryElementStacking(domSession.page, nativeHdrIds);
     for (const el of stacking) {
       if (

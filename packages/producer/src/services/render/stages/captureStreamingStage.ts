@@ -62,6 +62,7 @@ import {
   closeCaptureSession,
   createCaptureSession,
   createFrameReorderBuffer,
+  createOrderedFrameDrainQueue,
   distributeFrames,
   distributeFramesInterleaved,
   executeParallelCapture,
@@ -960,13 +961,33 @@ export async function runCaptureStreamingStage(
       let memoryRetryUsed = false;
       let workerResults: Awaited<ReturnType<typeof executeParallelCapture>>;
       for (;;) {
-        const parallelReorder = createFrameReorderBuffer(resumeFrom, totalFrames);
         const tasks = deParallelStream
           ? distributeFramesInterleaved(totalFrames - resumeFrom, workerCount, workDir, resumeFrom)
           : distributeFrames(totalFrames - resumeFrom, workerCount, workDir, resumeFrom);
-        // The first guard or write failure aborts the reorder buffer so parked peers reject, not
+        // The first guard or write failure aborts the drain queue so parked peers reject, not
         // deadlock.
         let parallelDrainError: Error | null = null;
+        const captureLabel = input.parallelCaptureLabel ?? "worker";
+        let watchdogArmed = false;
+        const stallController = new AbortController();
+        const stallTimeoutMs = resolveCaptureStallTimeoutMs();
+        let lastCapturedFrames = 0;
+        const quiet = createStallClock();
+        const parallelQueue = createOrderedFrameDrainQueue({
+          startFrame: resumeFrom,
+          endFrame: totalFrames,
+          maxBufferedFrames: Math.max(workerCount * 4, 16),
+          maxBufferedBytes: 64 * 1024 * 1024,
+          writeFrame: async (frameIndex, buffer) => {
+            ensureFrameWritten(await currentEncoder.writeFrame(buffer), frameIndex, currentEncoder);
+            writtenFrames = frameIndex + 1;
+            quiet.reset();
+          },
+          onError: (e) => {
+            if (!parallelDrainError) parallelDrainError = e;
+            stallController.abort(e);
+          },
+        });
         const onFrameBuffer = async (
           frameIndex: number,
           buffer: Buffer,
@@ -977,29 +998,17 @@ export async function runCaptureStreamingStage(
               parallelGuardRan = true;
               buffer = await parallelGuard(workerSession, frameIndex, buffer);
             }
-            await parallelReorder.waitForFrame(frameIndex);
-            ensureFrameWritten(await currentEncoder.writeFrame(buffer), frameIndex, currentEncoder);
-            parallelReorder.advanceTo(frameIndex + 1);
-            writtenFrames = frameIndex + 1;
+            await parallelQueue.enqueue(frameIndex, buffer);
           } catch (err) {
             const e = err instanceof Error ? err : new Error(String(err));
             if (!parallelDrainError) {
               parallelDrainError = e;
-              parallelReorder.abort(e);
+              parallelQueue.abort(e);
             }
             throw e;
           }
         };
 
-        // Stall watchdog on its own controller, so a trip is not read as a cancel; armed by first
-        // progress.
-        // A trip aborts the reorder buffer so peers parked in waitForFrame reject.
-        const captureLabel = input.parallelCaptureLabel ?? "worker";
-        let watchdogArmed = false;
-        const stallController = new AbortController();
-        const stallTimeoutMs = resolveCaptureStallTimeoutMs();
-        let lastCapturedFrames = 0;
-        const quiet = createStallClock();
         const workerPhases = new Map<number, string>();
         const phaseDetail = (phase: ParallelWorkerPhaseDiagnostic) =>
           `phase=${phase.phase} frame=${phase.frameIndex ?? "n/a"} step=${phase.readStep?.() ?? "n/a"} ` +
@@ -1028,7 +1037,7 @@ export async function runCaptureStreamingStage(
             totalFrames,
             phaseSummary: phaseSummary(),
           });
-          parallelReorder.abort(stallErr);
+          parallelQueue.abort(stallErr);
           stallController.abort(stallErr);
         };
         const pollMs = Math.min(budget(), DE_STALL_POLL_MS);
@@ -1096,23 +1105,27 @@ export async function runCaptureStreamingStage(
               onWorkerFailure: (failure) => {
                 if (parallelDrainError) return;
                 parallelDrainError = failure;
-                parallelReorder.abort(failure);
+                parallelQueue.abort(failure);
               },
             },
           );
+          await parallelQueue.flush();
         } catch (err) {
           input.observedModes?.addPool(err);
           // A stall check that found a worker's page not answering stops on the page's verdict, not a resume.
           if (stalled && abortSignal?.aborted !== true && isPageScriptBusyError(err))
             throw poolFailure(err, probeSession);
           // A wedged worker loses nothing already written: fresh workers continue from the first
-          // unwritten frame. A stall before any new frame landed falls through.
+          // unwritten frame. A stall before any new frame landed or while FFmpeg itself is blocked
+          // writing falls through.
           if (
             stalled &&
             abortSignal?.aborted !== true &&
+            !parallelQueue.isWriting() &&
             writtenFrames > resumeFrom &&
             resumes < STALL_RESUMES_BEFORE_FALLBACK
           ) {
+            await parallelQueue.waitForInFlightWrite();
             log.warn("[Render] Parallel capture stalled; resuming from the first unwritten frame", {
               resumeFrom: writtenFrames,
               totalFrames,
@@ -1132,6 +1145,7 @@ export async function runCaptureStreamingStage(
           const fitWorkers =
             memoryStop && !memoryRetryUsed ? captureMemoryRetryWorkers(stop) : undefined;
           if (workerCount > 1 && fitWorkers !== undefined) {
+            await parallelQueue.waitForInFlightWrite();
             memoryRetryUsed = true;
             const nextWorkers = Math.min(fitWorkers, workerCount - 1);
             log.warn(

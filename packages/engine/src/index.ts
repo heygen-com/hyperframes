@@ -268,10 +268,13 @@ export type { EncoderOptions, EncodeResult, MuxResult } from "./services/chunkEn
 export {
   spawnStreamingEncoder,
   createFrameReorderBuffer,
+  createOrderedFrameDrainQueue,
   type StreamingEncoder,
   type StreamingEncoderOptions,
   type StreamingEncoderResult,
   type FrameReorderBuffer,
+  type OrderedFrameDrainQueue,
+  type OrderedFrameDrainQueueOptions,
 } from "./services/streamingEncoder.js";
 export {
   spawnChunkStreamingEncoder,
@@ -423,6 +426,7 @@ export {
   assertSwiftShader,
   readWebGlVendorInfo,
   SwiftShaderAssertionError,
+  NoWebGlContextError,
   BROWSER_GPU_NOT_SOFTWARE,
 } from "./utils/assertSwiftShader.js";
 

@@ -213,7 +213,7 @@ import {
   startRenderEtaGuard,
 } from "./render/renderEtaGuard.js";
 import { checkPageNeverReady } from "./render/pageNeverReady.js";
-import { liftWrappedRenderErrorCode } from "./safeRenderErrorCode.js";
+import { settleSetupRejectedCode } from "./safeRenderErrorCode.js";
 import { resolveSegmentFrames } from "./render/segmentPlan.js";
 import { extractAllDeferredFrames } from "./render/deferredVideoFrames.js";
 import { measureLocalShownBoxes, oversizedVideos } from "./render/videoShownBoxes.js";
@@ -921,6 +921,9 @@ export class RenderQualityError extends Error {
 
 const MIN_CPUS_TO_CAPTURE_DURING_MIX = 4;
 
+// Known limits of a render path: always reported, never a strict failure, since the output is what it was before.
+const ADVISORY_WARNING_CODES: ReadonlySet<CaptureWarning["code"]> = new Set(["hdr_effect_dropped"]);
+
 export function applyRenderWarningPolicy(
   job: RenderJob,
   captureWarnings: readonly CaptureWarning[],
@@ -967,7 +970,10 @@ export function applyRenderWarningPolicy(
   const hasScriptOrVfxFailure = job.warnings.some(
     (warning) => warning.code === "sub_timeline_script_failure" || warning.code === "vfx_failure",
   );
-  if (strictness === "strict" || hasAudioProcessingFailure || hasScriptOrVfxFailure) {
+  const strictFailure =
+    strictness === "strict" &&
+    job.warnings.some((warning) => !ADVISORY_WARNING_CODES.has(warning.code));
+  if (strictFailure || hasAudioProcessingFailure || hasScriptOrVfxFailure) {
     throw new RenderQualityError(job.warnings);
   }
 }
@@ -3074,7 +3080,7 @@ export function shouldStreamParallelCapture(args: {
     args.routerEnabled &&
     args.workerCount > 1 &&
     !args.useDrawElement &&
-    outputUsesH264Pipeline(args.outputFormat) &&
+    (outputUsesH264Pipeline(args.outputFormat) || args.outputFormat === "mov") &&
     args.streamingOk &&
     !args.layeredOrEffectRoute
   );
@@ -3335,6 +3341,10 @@ async function executeRenderPipeline(input: {
   ]);
   let fileServer: FileServerHandle | null = null;
   let probeSession: CaptureSession | null = null;
+  let setupPassed = false;
+  const onSetupPassed = () => {
+    setupPassed = true;
+  };
   let lastBrowserConsole: string[] = [];
   // Composition dimensions captured for the error path (OOM guidance). Assigned
   // once the composition metadata / frame count are resolved inside the try.
@@ -3352,7 +3362,12 @@ async function executeRenderPipeline(input: {
   let hdrPerf: HdrPerfCollector | undefined;
   const perfOutputPath = join(workDir, "perf-summary.json");
   const given = job.config.producerConfig ?? resolveConfig();
-  const cfg = { ...given, captureOverrides: resolveCaptureOverrides(given.captureOverrides) };
+  const cfg = {
+    ...given,
+    captureOverrides: resolveCaptureOverrides(given.captureOverrides),
+    // In-process only: distributed chunks build their own config and keep refusing a browser with no WebGL.
+    allowNoWebGlFallback: true,
+  };
   // Read before any gate or fallback changes the config: the segment cache keys on what was asked for.
   const requestedCaptureConfig = segmentCaptureConfig(cfg, job.config);
   const observability = new RenderObservabilityRecorder({
@@ -3473,7 +3488,7 @@ async function executeRenderPipeline(input: {
     assertNotAborted();
     assertConfiguredFfmpegBinariesExist();
 
-    if (!existsSync(workDir)) mkdirSync(workDir, { recursive: true });
+    if (!existsSync(workDir)) mkdirSync(workDir, { recursive: true, mode: 0o700 });
 
     if (job.config.debug) {
       log.info("[Render] Debug artifacts enabled", { workDir, logPath });
@@ -3702,6 +3717,7 @@ async function executeRenderPipeline(input: {
           subTimelineWaitMemo,
           staticDedupMemo,
           recordReferenceBackground,
+          onSetupPassed,
         }),
       // Browser probe is pre-capture; report `browser calibrating` so a
       // slow probe (~64s SwiftShader warm-up on Windows was the reported
@@ -4104,6 +4120,7 @@ async function executeRenderPipeline(input: {
       log.info("[Render] Capture: png (chromaSubsampling 444, lossless)");
     }
     const captureOptions: CaptureOptions = {
+      onSetupPassed,
       width,
       height,
       fps: job.config.fps,
@@ -6238,6 +6255,7 @@ async function executeRenderPipeline(input: {
     // directory deliverable, and gif is written directly to outputPath by the
     // two-pass palette encoder. hls is a directory deliverable but still runs
     // this stage — the HLS packaging IS its assemble step.
+    if (!job.config.debug) rmSync(framesDir, { recursive: true, force: true });
     const { audioOutputPath, audioPeakVerified, deliverySourcePath, hasAudio } = await mixedAudio();
     if (!isPngSequence && !isGif) {
       const assembleRes = await observeRenderStage(
@@ -6398,11 +6416,12 @@ async function executeRenderPipeline(input: {
     });
     const escapedRejection =
       executionSignal.reason instanceof EscapedRejectionError ? executionSignal.reason : undefined;
-    const error = liftWrappedRenderErrorCode(
+    const error = settleSetupRejectedCode(
       surfaceScriptFailure(
         tooSlowError ?? audioFailure ?? escapedRejection ?? pageNeverReady ?? caught,
         job,
       ),
+      setupPassed,
     );
     if (
       !tooSlowError &&

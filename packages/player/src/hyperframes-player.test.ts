@@ -4986,6 +4986,35 @@ describe("HyperframesPlayer asset-ready gate", () => {
     player.remove();
   });
 
+  // fails without the fix: the handler dropped the runtime's buffering flag, and a stale playing state undid a pause.
+  it("tells the host it waits while the runtime holds for media, and keeps a pause a stale state overtook", async () => {
+    const player = (await createConnectedPlayer()) as PlayerInternal & {
+      _onMessage: (event: MessageEvent) => void;
+      paused: boolean;
+    };
+    const events: string[] = [];
+    for (const type of ["play", "pause", "waiting", "playing"])
+      player.addEventListener(type, () => events.push(type));
+    const post = (buffering: boolean) =>
+      player._onMessage(
+        new MessageEvent("message", {
+          source: player.iframe.contentWindow,
+          data: { source: "hf-preview", type: "state", frame: 30, isPlaying: true, buffering },
+        }),
+      );
+
+    post(true);
+    post(false);
+    expect(events).toEqual(["play", "waiting", "playing"]);
+
+    player.pause();
+    post(false);
+    expect(events).toEqual(["play", "waiting", "playing", "pause"]);
+    expect(player.paused).toBe(true);
+
+    player.remove();
+  });
+
   it("keeps a shader load drawn over the loading card when assets-loading-ui switches to none", async () => {
     const player = await createConnectedPlayer();
     const { doc } = createStalledVideoDoc();
