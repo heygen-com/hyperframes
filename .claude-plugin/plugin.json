@@ -1,7 +1,7 @@
 {
   "name": "hyperframes",
   "description": "HyperFrames by HeyGen. Write HTML, render video. Compositions, GSAP and runtime adapter animations, captions, voiceovers, audio-reactive visuals, and website capture for HyperFrames.",
-  "version": "0.10.28",
+  "version": "0.10.31",
   "author": {
     "name": "HeyGen",
     "email": "hyperframes@heygen.com",
@@ -9,5 +9,14 @@
   },
   "homepage": "https://hyperframes.heygen.com",
   "repository": "https://github.com/heygen-com/hyperframes",
-  "license": "Apache-2.0"
+  "license": "Apache-2.0",
+  "keywords": [
+    "hyperframes",
+    "video",
+    "html",
+    "animation",
+    "composition",
+    "captions",
+    "agent-skills"
+  ]
 }

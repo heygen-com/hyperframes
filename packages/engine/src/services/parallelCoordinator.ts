@@ -34,7 +34,7 @@ import { psnrDb, resolveDeVerifyMinDb } from "../utils/psnr.js";
 // outweigh more parallelism. Raised 10 -> 24 in hf#732 so 32-96+ core hosts can use their cores.
 import { ABSOLUTE_MAX_WORKERS } from "../utils/workerLimits.js";
 import { DEFAULT_CONFIG, type EngineConfig } from "../config.js";
-import { assertSwiftShader } from "../utils/assertSwiftShader.js";
+import { assertSwiftShader, NoWebGlContextError } from "../utils/assertSwiftShader.js";
 import { readWebGlVendorInfoFromCanvas } from "../utils/readWebGlVendorInfoFromCanvas.js";
 import { resolveHeadlessShellPath } from "./browserManager.js";
 import {
@@ -599,6 +599,24 @@ export function shouldVerifyWorkerGpu(workerId: number, config?: Partial<EngineC
   return config?.browserGpuMode === "software" && workerId === 0;
 }
 
+/** Worker 0's GPU check. With no WebGL context at all, a local render captures on one worker instead of refusing. */
+async function verifyWorkerGpu(
+  page: CaptureSession["page"],
+  config: Partial<EngineConfig> | undefined,
+  dropToOneWorker: (() => boolean) | undefined,
+): Promise<void> {
+  try {
+    await assertSwiftShader(page, readWebGlVendorInfoFromCanvas);
+  } catch (error) {
+    const fallBack =
+      error instanceof NoWebGlContextError &&
+      config?.allowNoWebGlFallback === true &&
+      dropToOneWorker?.() === true;
+    if (!fallBack) throw error;
+    console.warn("[Parallel] Chrome has no WebGL context; capturing on one worker");
+  }
+}
+
 /**
  * Race a single in-flight capture call against `signal` actually firing.
  *
@@ -992,6 +1010,7 @@ async function executeWorkerTask(
   onLoaded?: (session: CaptureSession) => Promise<void>,
   preparation?: SessionPreparation,
   onCaptureEnded?: () => void,
+  dropToOneWorker?: () => boolean,
 ): Promise<WorkerResult> {
   const startTime = Date.now();
   let framesCaptured = 0;
@@ -1069,7 +1088,7 @@ async function executeWorkerTask(
         // Worker-0-only SwiftShader assertion — see `shouldVerifyWorkerGpu` and #955.
         if (shouldVerifyWorkerGpu(task.workerId, workerConfig)) {
           initStep = "GPU check";
-          await assertSwiftShader(activeSession.page, readWebGlVendorInfoFromCanvas);
+          await verifyWorkerGpu(activeSession.page, workerConfig, dropToOneWorker);
         }
         initStep = "page load";
         await initializeSession(activeSession);
@@ -1572,6 +1591,8 @@ export async function executeParallelCapture(
       onLoaded,
       preparation,
       () => watchMemory.release(task.workerId),
+      // Worker 0 checks the GPU before its peers launch, so the pool can still shrink.
+      () => tasks.length === 1 || shrinkTasks(tasks, 1),
     ).then((result) =>
       result.perf ? { ...result, perf: retainCapturePerf(collected, result.perf) } : result,
     );

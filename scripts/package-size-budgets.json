@@ -21,7 +21,7 @@
   },
   "@hyperframes/inspector": {
     "packed": 976808,
-    "unpacked": 4060000
+    "unpacked": 4310175
   },
   "@hyperframes/lint": {
     "packed": 203043,
@@ -40,8 +40,8 @@
     "unpacked": 2629863
   },
   "@hyperframes/sdk": {
-    "packed": 92000,
-    "unpacked": 328000
+    "packed": 99584,
+    "unpacked": 356286
   },
   "@hyperframes/shader-transitions": {
     "packed": 212864,

@@ -20,6 +20,8 @@ export interface PlaybackState {
   enteringRange?: boolean;
   awaitingPlaySeq?: number;
   awaitingPlayUntilMs?: number;
+  awaitingPauseUntilMs?: number;
+  buffering?: boolean;
 }
 
 export interface PlaybackStateCallbacks {
@@ -41,6 +43,7 @@ type RuntimeStateData = {
   ended?: boolean;
   ownsRange?: boolean;
   playSeq?: number;
+  buffering?: boolean;
 };
 
 /** The runtime's exact time when it sends one (older runtimes send only the whole frame). */
@@ -142,6 +145,17 @@ function isStalePrePlayState(data: RuntimeStateData, current: PlaybackState, now
   return current.awaitingPlayUntilMs !== undefined && current.awaitingPlayUntilMs > now;
 }
 
+/** A state the runtime sent before the player's last play, pause or seek reached it, for at most the grace. */
+function isStaleState(
+  data: RuntimeStateData,
+  current: PlaybackState,
+  now: number,
+  completedPlayback: boolean,
+): boolean {
+  if (!data.isPlaying) return !completedPlayback && isStalePrePlayState(data, current, now);
+  return current.paused && (current.awaitingPauseUntilMs ?? 0) > now;
+}
+
 function nextAwaitingPlay(
   data: RuntimeStateData,
   current: PlaybackState,
@@ -199,8 +213,7 @@ export function applyRuntimeStateMessage(
   const nextPaused = !data.isPlaying;
   const completedPlayback = atEnd && playing;
 
-  // Drop pre-play paused heartbeats until the runtime echoes playSeq (or legacy grace expires).
-  if (nextPaused && !completedPlayback && isStalePrePlayState(data, current, now)) return current;
+  if (isStaleState(data, current, now, completedPlayback)) return current;
   if (completedPlayback && callbacks.getLoop()) {
     return restartLoopedPlayback(current, loopStart, now, callbacks);
   }
@@ -211,14 +224,33 @@ export function applyRuntimeStateMessage(
     paused: nextPaused,
     enteringRange: bounds.entering,
     ...nextAwaitingPlay(data, current, completedPlayback),
+    awaitingPauseUntilMs: 0,
+    buffering: data.buffering === true && !nextPaused,
   };
   if (wasPlaying && (nextPaused || completedPlayback)) callbacks.onRuntimeStopped?.();
 
   mirrorParentMedia(callbacks, wasPlaying, nextPaused, currentTime);
   reportTime(callbacks, current, next, nextPaused, currentTime, now);
+  announceRuntimeChanges(callbacks, current, next, completedPlayback);
 
   if (completedPlayback) endPlayback(callbacks, next, bounds.stopRuntime, currentTime);
   return next;
+}
+
+/** The runtime's own play, pause and waits reach the host as the events a <video> sends; an end sends only ended. */
+function announceRuntimeChanges(
+  callbacks: PlaybackStateCallbacks,
+  current: PlaybackState,
+  next: PlaybackState,
+  completedPlayback: boolean,
+): void {
+  if (next.paused !== current.paused && !completedPlayback) {
+    callbacks.dispatchEvent(new Event(next.paused ? "pause" : "play"));
+  }
+  const buffering = next.buffering === true;
+  if (buffering !== (current.buffering === true) && (buffering || !next.paused)) {
+    callbacks.dispatchEvent(new Event(buffering ? "waiting" : "playing"));
+  }
 }
 
 function endPlayback(

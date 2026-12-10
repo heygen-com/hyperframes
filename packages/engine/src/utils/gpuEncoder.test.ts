@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   getCachedGpuEncoder,
@@ -239,23 +239,78 @@ describe("parseEncoderPresetNames", () => {
   });
 });
 
-// fails without the fix: a 5760x1080 render with --gpu on an NVIDIA or AMD PC failed with
-// "[h264_nvenc] Width 5760 exceeds 4096" / "[h264_amf] encoder->Init() failed with error 5".
+// fails without the fix: a 2160x3840 render with --gpu on an AMD PC failed with "[h264_amf] encoder->Init() failed
+// with error 1", under the old 4096 side rule; the GPU encoder is now opened at the render's own size first.
 describe("gpuEncoderFor", () => {
-  const wide = { codec: "h264", width: 5760, height: 1080 };
+  const portrait = { codec: "h264", width: 2160, height: 3840 };
   const on = (encoder: "nvenc" | "amf" | "qsv" | "vaapi" | "videotoolbox") => async () => encoder;
+  const probe = (refuses: string | null = null) => {
+    const asked: string[][] = [];
+    const opens = async (_encoder: string, args: string[]) => {
+      asked.push(args);
+      return !refuses || !args.includes(`color=size=${refuses}:rate=1:duration=1`);
+    };
+    return { asked, opens };
+  };
+  beforeEach(() => resetCachedGpuEncoder());
 
-  it("encodes an H.264 frame over 4096 a side in software on NVENC, AMF, Quick Sync and VA-API", async () => {
-    for (const encoder of ["nvenc", "amf", "qsv", "vaapi"] as const) {
-      expect(await gpuEncoderFor(wide, on(encoder))).toBe(null);
-      expect(await gpuEncoderFor({ ...wide, width: 1350, height: 5400 }, on(encoder))).toBe(null);
-    }
+  it("encodes in software when the GPU encoder will not open the render's own frame", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { opens } = probe("2160x3840");
+    expect(await gpuEncoderFor(portrait, on("amf"), opens)).toBe(null);
+    expect(warn).toHaveBeenCalledWith(
+      "[gpuEncoder] h264_amf did not open 2160x3840 yuv420p; encoding with libx264",
+    );
+    warn.mockRestore();
   });
 
-  it("keeps the GPU at 4096 a side and below, for VideoToolbox at any size, and for HEVC", async () => {
-    expect(await gpuEncoderFor({ ...wide, width: 3840, height: 2160 }, on("nvenc"))).toBe("nvenc");
-    expect(await gpuEncoderFor({ ...wide, width: 4096, height: 4096 }, on("amf"))).toBe("amf");
-    expect(await gpuEncoderFor(wide, on("videotoolbox"))).toBe("videotoolbox");
-    expect(await gpuEncoderFor({ ...wide, codec: "h265" }, on("nvenc"))).toBe("nvenc");
+  it("keeps the GPU at any size it opens", async () => {
+    const { opens } = probe();
+    expect(
+      await gpuEncoderFor({ ...portrait, width: 5760, height: 1080 }, on("nvenc"), opens),
+    ).toBe("nvenc");
+    expect(await gpuEncoderFor(portrait, on("amf"), opens)).toBe("amf");
+  });
+
+  it("probes with the render's codec and even size, once per encoder, codec and size", async () => {
+    const { asked, opens } = probe();
+    await gpuEncoderFor(portrait, on("amf"), opens);
+    await gpuEncoderFor(portrait, on("amf"), opens);
+    await gpuEncoderFor({ codec: "h265", width: 1081, height: 1919 }, on("amf"), opens);
+    expect(asked).toHaveLength(2);
+    expect(asked[0]).toEqual(
+      expect.arrayContaining(["color=size=2160x3840:rate=1:duration=1", "h264_amf"]),
+    );
+    expect(asked[0]).toEqual(expect.arrayContaining(["-bf", "0"]));
+    expect(asked[1]).toEqual(
+      expect.arrayContaining(["color=size=1082x1920:rate=1:duration=1", "hevc_amf"]),
+    );
+  });
+
+  it("probes with the render's pixel format, as the encode passes it, and asks again for another", async () => {
+    const { asked, opens } = probe();
+    const hdr = { codec: "h265", width: 3840, height: 2160, pixelFormat: "yuv420p10le" };
+    await gpuEncoderFor(hdr, on("nvenc"), opens);
+    await gpuEncoderFor({ ...hdr, pixelFormat: "yuv420p" }, on("nvenc"), opens);
+    await gpuEncoderFor({ ...hdr, pixelFormat: undefined }, on("nvenc"), opens);
+    await gpuEncoderFor(hdr, on("vaapi"), opens);
+    expect(asked).toHaveLength(3);
+    expect(asked[0]).toEqual(expect.arrayContaining(["-pix_fmt", "yuv420p10le"]));
+    expect(asked[1]).toEqual(expect.arrayContaining(["-pix_fmt", "yuv420p"]));
+    expect(asked[2]).not.toContain("-pix_fmt");
+  });
+
+  it("says a refusal once per encoder, codec, size and format, however many chunks ask", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { opens } = probe("2160x3840");
+    for (let chunk = 0; chunk < 3; chunk += 1) await gpuEncoderFor(portrait, on("amf"), opens);
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+  });
+
+  it("leaves codecs no GPU encoder takes unprobed", async () => {
+    const { asked, opens } = probe();
+    expect(await gpuEncoderFor({ ...portrait, codec: "vp9" }, on("nvenc"), opens)).toBe("nvenc");
+    expect(asked).toHaveLength(0);
   });
 });
