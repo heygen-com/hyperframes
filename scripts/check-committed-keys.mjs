@@ -41,6 +41,25 @@ export function readStagedPaths(cwd = process.cwd()) {
   return out.split("\0").filter(Boolean);
 }
 
+/** Prefilters staged index blobs containing either key prefix so unchanged or clean blobs are skipped. */
+function readStagedCandidatePaths(cwd = process.cwd(), stagedPaths = readStagedPaths(cwd)) {
+  if (stagedPaths.length === 0) return [];
+  const args = ["grep", "--cached", "-I", "-l", "-z", "-F", "-e", "sk_V2_", "-e", "hg_"];
+  if (stagedPaths.length <= 50) args.push("--", ...stagedPaths);
+  const result = spawnSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  if (result.error || (result.status !== 0 && result.status !== 1)) {
+    return stagedPaths;
+  }
+  const matched = result.stdout.split("\0").filter(Boolean);
+  if (stagedPaths.length <= 50) return matched;
+  const stagedSet = new Set(stagedPaths);
+  return matched.filter((path) => stagedSet.has(path));
+}
+
 /** Uses git grep as a fast prefilter for tracked non-binary files containing either key prefix. */
 export function readCandidatePaths(cwd = process.cwd()) {
   const result = spawnSync("git", ["grep", "-I", "-l", "-z", "-F", "-e", "sk_V2_", "-e", "hg_"], {
@@ -68,10 +87,26 @@ function readBoundedFile(full) {
   }
 }
 
-export function checkCommittedKeys(cwd = process.cwd(), paths = readCandidatePaths(cwd)) {
+function readStagedBlob(cwd, path) {
+  const sizeResult = spawnSync("git", ["cat-file", "-s", `:${path}`], {
+    cwd,
+    encoding: "utf8",
+  });
+  if (sizeResult.error || sizeResult.status !== 0) return null;
+  const size = Number.parseInt(sizeResult.stdout.trim(), 10);
+  if (!Number.isFinite(size) || size <= 0 || size > MAX_SCANNED_BYTES) return null;
+  const blobResult = spawnSync("git", ["cat-file", "blob", `:${path}`], {
+    cwd,
+    maxBuffer: MAX_SCANNED_BYTES + 1024,
+  });
+  if (blobResult.error || blobResult.status !== 0) return null;
+  return blobResult.stdout;
+}
+
+function scanBuffers(paths, readBuffer) {
   const hits = [];
   for (const path of paths) {
-    const buffer = readBoundedFile(resolve(cwd, path));
+    const buffer = readBuffer(path);
     if (!buffer || !KEY_PREFIXES.some((prefix) => buffer.includes(prefix)) || buffer.includes(0)) {
       continue;
     }
@@ -81,11 +116,21 @@ export function checkCommittedKeys(cwd = process.cwd(), paths = readCandidatePat
   return hits.sort();
 }
 
+export function checkCommittedKeys(cwd = process.cwd(), paths = readCandidatePaths(cwd)) {
+  return scanBuffers(paths, (path) => readBoundedFile(resolve(cwd, path)));
+}
+
+/** Scans the exact staged index blobs rather than working-tree files. */
+export function checkStagedKeys(cwd = process.cwd(), paths = readStagedCandidatePaths(cwd)) {
+  return scanBuffers(paths, (path) => readStagedBlob(cwd, path));
+}
+
 function main(argv = process.argv.slice(2)) {
   const staged = argv.includes("--staged");
   const explicit = argv.filter((arg) => arg !== "--staged");
-  const paths = staged ? readStagedPaths() : explicit.length > 0 ? explicit : readCandidatePaths();
-  const hits = checkCommittedKeys(process.cwd(), paths);
+  const hits = staged
+    ? checkStagedKeys(process.cwd(), explicit.length > 0 ? explicit : undefined)
+    : checkCommittedKeys(process.cwd(), explicit.length > 0 ? explicit : readCandidatePaths());
   if (hits.length === 0) {
     console.log("Committed key check passed.");
     return;
