@@ -2060,6 +2060,68 @@ describe("processCompositionAudio", () => {
     expect(runFfmpegMock.mock.calls.some(([args]) => args.includes(url))).toBe(false);
   });
 
+  it("deduplicates extractAudioMetadata probes across cuts sharing the same cloud URL or local file", async () => {
+    const baseDir = mkdtempSync(join(tmpdir(), "hf-audio-dedup-base-"));
+    const workDir = mkdtempSync(join(tmpdir(), "hf-audio-dedup-work-"));
+    tempDirs.push(baseDir, workDir);
+    const url = "https://bucket.s3.amazonaws.com/cas/shared-take.mov?X-Amz-Signature=s";
+    const remoteCuts = Array.from({ length: 6 }, (_, i) => ({
+      id: `cut-${i}`,
+      src: "takes/shared-take.mov",
+      start: i,
+      end: i + 1,
+      mediaStart: i * 2,
+      layer: 0,
+      volume: 1,
+      type: "video" as const,
+    }));
+
+    const remoteResult = await processCompositionAudio(
+      remoteCuts,
+      baseDir,
+      workDir,
+      join(baseDir, "out-remote.m4a"),
+      6,
+      undefined,
+      { urlByAbsentLocalPath: new Map([[join(baseDir, "takes", "shared-take.mov"), url]]) },
+    );
+
+    expect(remoteResult.success).toBe(true);
+    expect(extractAudioMetadataMock).toHaveBeenCalledTimes(1);
+    expect(extractAudioMetadataMock).toHaveBeenCalledWith(url, {
+      signal: expect.any(AbortSignal),
+    });
+
+    extractAudioMetadataMock.mockClear();
+    writeFileSync(join(baseDir, "voice.wav"), "stub");
+    const controller = new AbortController();
+    const localCuts = Array.from({ length: 4 }, (_, i) => ({
+      id: `local-${i}`,
+      src: "voice.wav",
+      start: i,
+      end: i + 1,
+      mediaStart: i * 0.5,
+      layer: 0,
+      volume: 1,
+      type: "audio" as const,
+    }));
+
+    const localResult = await processCompositionAudio(
+      localCuts,
+      baseDir,
+      workDir,
+      join(baseDir, "out-local.m4a"),
+      4,
+      controller.signal,
+    );
+
+    expect(localResult.success).toBe(true);
+    expect(extractAudioMetadataMock).toHaveBeenCalledTimes(1);
+    expect(extractAudioMetadataMock).toHaveBeenCalledWith(join(baseDir, "voice.wav"), {
+      signal: controller.signal,
+    });
+  });
+
   it("preserves authored clip gain above unity for quiet-source boosting", async () => {
     const baseDir = mkdtempSync(join(tmpdir(), "hf-audio-base-"));
     const workDir = mkdtempSync(join(tmpdir(), "hf-audio-work-"));

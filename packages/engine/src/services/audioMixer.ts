@@ -708,6 +708,62 @@ export function parseAudioElements(html: string): AudioElement[] {
 const FAIL_ON_READ_ERROR_INSTEAD_OF_ENDING_THERE = ["-xerror"];
 const SIDECAR_WARM_UP_SECONDS = 1;
 
+interface AudioMixSourceCaches {
+  download(url: string, workDir: string, signal: AbortSignal): Promise<string>;
+  isNotMedia(srcPath: string): Promise<boolean>;
+  probeMetadata(
+    srcPath: string,
+    signal: AbortSignal | undefined,
+    retryUrl: boolean,
+  ): Promise<AudioMetadata>;
+}
+
+function createAudioMixSourceCaches(callerSignal?: AbortSignal): AudioMixSourceCaches {
+  const downloads = new Map<string, Promise<string>>();
+  const notMedia = new Map<string, Promise<boolean>>();
+  const metadata = new Map<string, Promise<AudioMetadata>>();
+  return {
+    download(url, workDir, signal) {
+      let pending = downloads.get(url);
+      if (!pending) {
+        pending = downloadToTemp(url, workDir, undefined, signal, undefined, {
+          onTelemetry: writeUrlDownloadTelemetry,
+        });
+        pending.catch(() => {});
+        downloads.set(url, pending);
+      }
+      return pending;
+    },
+    isNotMedia(srcPath) {
+      let pending = notMedia.get(srcPath);
+      if (!pending) {
+        pending = isNotMediaPayload(srcPath);
+        pending.catch(() => {});
+        notMedia.set(srcPath, pending);
+      }
+      return pending;
+    },
+    probeMetadata(srcPath, signal, retryUrl) {
+      const readsUrl = isHttpUrl(srcPath);
+      const key = `${readsUrl && retryUrl ? "r:" : "p:"}${srcPath}`;
+      let pending = metadata.get(key);
+      if (!pending) {
+        pending = readsUrl
+          ? retryUrl
+            ? extractAudioMetadata(srcPath, { signal }).catch((error: unknown) => {
+                if (signal?.aborted) throw error;
+                return extractAudioMetadata(srcPath, { signal });
+              })
+            : extractAudioMetadata(srcPath, { signal })
+          : extractAudioMetadata(srcPath, callerSignal ? { signal: callerSignal } : undefined);
+        pending.catch(() => {});
+        metadata.set(key, pending);
+      }
+      return pending;
+    },
+  };
+}
+
 /** Decode `duration` s of audio from `mediaStart` in Chrome's media time. Until every stream has
  * started, an input seek snaps audio to the video's first keyframe, so read by timestamp instead. */
 async function extractAudioSegment(
@@ -720,7 +776,7 @@ async function extractAudioSegment(
   signal?: AbortSignal,
   config?: Partial<Pick<EngineConfig, "ffmpegProcessTimeout">>,
   audioSidecarUrl?: string,
-  options?: { loop?: boolean; padToDuration?: boolean },
+  options?: { loop?: boolean; padToDuration?: boolean; sourceCaches?: AudioMixSourceCaches },
 ): Promise<ExtractResult> {
   const ffmpegProcessTimeout = config?.ffmpegProcessTimeout ?? DEFAULT_CONFIG.ffmpegProcessTimeout;
   const outputDir = dirname(outputPath);
@@ -730,15 +786,19 @@ async function extractAudioSegment(
   // A failed non-looping local probe keeps FFmpeg's channel conversion and input seek; a URL probe
   // is retried once, then fails: a blip must not change how the next, successful read is mixed.
   const readsUrl = isHttpUrl(srcPath);
-  const metadata = readsUrl
-    ? await extractAudioMetadata(srcPath, { signal }).catch((error: unknown) => {
-        if (signal?.aborted) throw error;
-        return extractAudioMetadata(srcPath, { signal });
-      })
-    : await extractAudioMetadata(srcPath).catch((error: unknown) => {
-        if (options?.loop) throw error;
-        return null;
-      });
+  const metadata = await (
+    options?.sourceCaches
+      ? options.sourceCaches.probeMetadata(srcPath, signal, true)
+      : readsUrl
+        ? extractAudioMetadata(srcPath, { signal }).catch((error: unknown) => {
+            if (signal?.aborted) throw error;
+            return extractAudioMetadata(srcPath, { signal });
+          })
+        : extractAudioMetadata(srcPath)
+  ).catch((error: unknown) => {
+    if (readsUrl || options?.loop) throw error;
+    return null;
+  });
   const loopDuration = (metadata?.durationSeconds ?? 0) - mediaStart;
   if (options?.loop && loopDuration > 0 && sourceDuration > loopDuration) {
     const cycleDir = createStagingDir(outputDir, ".audio-loop-");
@@ -754,7 +814,7 @@ async function extractAudioSegment(
         signal,
         config,
         audioSidecarUrl,
-        { padToDuration: true },
+        { padToDuration: true, sourceCaches: options.sourceCaches },
       );
       if (!cycle.success) return { ...cycle, outputPath };
       const outputArgs = preparedAudioOutputArgs(
@@ -1528,6 +1588,7 @@ export async function processCompositionAudio(
     if (signal.aborted) internalController.abort();
     else signal.addEventListener("abort", () => internalController.abort(), { once: true });
   }
+  const sourceCaches = createAudioMixSourceCaches(signal);
 
   await Promise.all(
     elements.map((element, index) =>
@@ -1577,16 +1638,7 @@ export async function processCompositionAudio(
 
           if (isHttpUrl(srcPath) && !readInPlace) {
             try {
-              srcPath = await downloadToTemp(
-                srcPath,
-                workDir,
-                undefined,
-                effectiveSignal,
-                undefined,
-                {
-                  onTelemetry: writeUrlDownloadTelemetry,
-                },
-              );
+              srcPath = await sourceCaches.download(srcPath, workDir, effectiveSignal);
             } catch (err: unknown) {
               failures.push(downloadFailure(err, element.id));
               return;
@@ -1608,7 +1660,7 @@ export async function processCompositionAudio(
           }
 
           // A src that resolved to a text document is an authoring error, not an ffmpeg failure.
-          if (await isNotMediaPayload(srcPath)) {
+          if (await sourceCaches.isNotMedia(srcPath)) {
             failures.push({
               stage: "source",
               reason: "invalid_media",
@@ -1631,9 +1683,10 @@ export async function processCompositionAudio(
             );
             let metadata;
             try {
-              metadata = await extractAudioMetadata(
+              metadata = await sourceCaches.probeMetadata(
                 srcPath,
-                readInPlace ? { signal: effectiveSignal } : undefined,
+                readInPlace ? effectiveSignal : undefined,
+                false,
               );
             } catch (err: unknown) {
               failures.push(probeFailure(err, element.id, isHttpUrl(srcPath)));
@@ -1661,7 +1714,7 @@ export async function processCompositionAudio(
               effectiveSignal,
               config,
               audioSidecarUrl,
-              { loop: element.loop },
+              { loop: element.loop, sourceCaches },
             );
             if (!extractResult.success) {
               failures.push(
@@ -1691,7 +1744,7 @@ export async function processCompositionAudio(
               effectiveSignal,
               config,
               undefined,
-              { loop: element.loop },
+              { loop: element.loop, sourceCaches },
             );
             if (!prepResult.success) {
               failures.push(
