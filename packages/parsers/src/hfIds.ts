@@ -65,13 +65,99 @@ function closesHead(html: string, last: StartTag, body: StartTag): boolean {
   return from >= 0 && [...marks].some((mark) => !mark[0].startsWith("<!--"));
 }
 
+function skipSpaces(html: string, i: number, end: number): number {
+  while (i < end && html.charCodeAt(i) <= 32) i++;
+  return i;
+}
+
+function scanAttrNameEnd(html: string, i: number, end: number): number {
+  while (i < end) {
+    const c = html.charCodeAt(i);
+    if (c <= 32 || c === 61 || c === 47) break;
+    i++;
+  }
+  return i;
+}
+
+function scanQuotedValue(
+  html: string,
+  i: number,
+  end: number,
+  q: number,
+): { next: number; nonEmpty: boolean } {
+  const close = html.indexOf(q === 34 ? '"' : "'", i + 1);
+  const inside = close >= 0 && close < end;
+  const valEnd = inside ? close : end;
+  return { next: inside ? close + 1 : end, nonEmpty: valEnd > i + 1 };
+}
+
+function scanAttrValue(
+  html: string,
+  i: number,
+  end: number,
+): { next: number; nonEmpty: boolean } | null {
+  if (i >= end) return null;
+  const q = html.charCodeAt(i);
+  if (q === 34 || q === 39) return scanQuotedValue(html, i, end, q);
+  let next = i;
+  while (next < end && html.charCodeAt(next) > 32) next++;
+  return { next, nonEmpty: next > i };
+}
+
+function isHfIdName(html: string, tagNameEnd: number, start: number, end: number): boolean {
+  return (
+    end - start === 10 &&
+    start > tagNameEnd &&
+    html.charCodeAt(start - 1) <= 32 &&
+    html.slice(start, end).toLowerCase() === "data-hf-id"
+  );
+}
+
+function skipQuotedToken(
+  html: string,
+  i: number,
+  end: number,
+  ch: number,
+): { done: boolean; found: boolean; next: number } {
+  const close = html.indexOf(ch === 34 ? '"' : "'", i + 1);
+  return close >= 0 && close < end
+    ? { done: false, found: false, next: skipSpaces(html, close + 1, end) }
+    : { done: true, found: false, next: end };
+}
+
+function stepHfIdAttr(
+  html: string,
+  tagNameEnd: number,
+  i: number,
+  end: number,
+): { done: boolean; found: boolean; next: number } {
+  const ch = html.charCodeAt(i);
+  if (ch === 34 || ch === 39) return skipQuotedToken(html, i, end, ch);
+  const nameEnd = scanAttrNameEnd(html, i, end);
+  const afterName = skipSpaces(html, nameEnd, end);
+  if (afterName >= end || html.charCodeAt(afterName) !== 61) {
+    return {
+      done: false,
+      found: false,
+      next: skipSpaces(html, nameEnd === i ? i + 1 : afterName, end),
+    };
+  }
+  const value = scanAttrValue(html, skipSpaces(html, afterName + 1, end), end);
+  if (!value) return { done: true, found: false, next: end };
+  if (isHfIdName(html, tagNameEnd, i, nameEnd) && value.nonEmpty) {
+    return { done: true, found: true, next: end };
+  }
+  return { done: false, found: false, next: skipSpaces(html, value.next, end) };
+}
+
 function hasHfId(html: string, tag: StartTag): boolean {
-  const open = html.slice(tag.nameEnd, tag.bracket);
-  const name = /\sdata-hf-id\s*=\s*/i.exec(outsideQuotes(open));
-  if (!name) return false;
-  const value = open.slice(name.index + name[0].length);
-  const quote = value[0] === '"' || value[0] === "'" ? value[0] : "";
-  return quote ? value.length > 1 && value[1] !== quote : /^[^\s>]/.test(value);
+  let i = skipSpaces(html, tag.nameEnd, tag.bracket);
+  while (i < tag.bracket) {
+    const step = stepHfIdAttr(html, tag.nameEnd, i, tag.bracket);
+    if (step.done) return step.found;
+    i = step.next;
+  }
+  return false;
 }
 
 function parseFragmentOrDocument(html: string) {
@@ -86,11 +172,15 @@ function parseFragmentOrDocument(html: string) {
 /** ensureHfIds for a file someone edits: the same ids, inserted into the source text so nothing else in it changes.
  * Markup whose tags the parser did not keep one-to-one falls back to ensureHfIds. */
 export function stampHfIdsInPlace(html: string): string {
+  if (alreadyStamped(html)) return html;
   const { document, wrapped } = parseFragmentOrDocument(html);
   if (!document.body) return html;
-  const elements = wrapped
-    ? getChildElements(document.body).flatMap(inDocumentOrder)
-    : inDocumentOrder(document.documentElement);
+  const elements: Element[] = [];
+  if (wrapped) {
+    for (const child of getChildElements(document.body)) collectInDocumentOrder(child, elements);
+  } else {
+    collectInDocumentOrder(document.documentElement, elements);
+  }
   const existing = elements.map((el) => el.getAttribute("data-hf-id"));
   const pinned = existing.map((id) => id !== null && id.length > 0);
   assignHfIds(document.body);
@@ -100,30 +190,48 @@ export function stampHfIdsInPlace(html: string): string {
   return inserts ? spliceIds(html, inserts) : ensureHfIds(html);
 }
 
-function inDocumentOrder(el: Element): Element[] {
-  return [el, ...getChildElements(el).flatMap(inDocumentOrder)];
+function collectInDocumentOrder(el: Element, out: Element[]): void {
+  out.push(el);
+  for (const child of getChildElements(el)) collectInDocumentOrder(child, out);
 }
 
 const RAW_TEXT = new Set(["script", "style", "textarea", "title", "xmp", "noembed", "noframes"]);
+const RAW_TEXT_END_RE: Record<string, RegExp> = Object.fromEntries(
+  [...RAW_TEXT].map((tag) => [tag, new RegExp(`</${tag}(?=[\\s/>]|$)`, "gi")]),
+);
 const IMPLIED = new Set(["html", "head", "body", "tbody"]);
 
 type StartTag = { name: string; nameEnd: number; bracket: number };
+
+function isAsciiLetter(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isTagNameTerminator(code: number): boolean {
+  return code <= 32 || code === 47 || code === 62;
+}
+
+function scanTagNameEnd(html: string, lt: number): number {
+  const len = html.length;
+  if (lt + 1 >= len || !isAsciiLetter(html.charCodeAt(lt + 1))) return -1;
+  let end = lt + 2;
+  while (end < len && !isTagNameTerminator(html.charCodeAt(end))) end++;
+  return end;
+}
 
 function startTags(html: string): StartTag[] | null {
   const tags: StartTag[] = [];
   let i = html.indexOf("<");
   while (i >= 0) {
-    const name = html.startsWith("<!--", i)
-      ? null
-      : /^<([a-zA-Z][^\s/>]*)/.exec(html.slice(i, i + 128));
-    if (!name) {
+    const nameEnd = scanTagNameEnd(html, i);
+    if (nameEnd < 0) {
       i = nextTagAfter(html, i);
       continue;
     }
-    const end = closingBracket(html, i + name[0].length);
+    const end = closingBracket(html, nameEnd);
     if (end < 0) return null;
-    const tag = name[1]!.toLowerCase();
-    tags.push({ name: tag, nameEnd: i + name[0].length, bracket: end });
+    const tag = html.slice(i + 1, nameEnd).toLowerCase();
+    tags.push({ name: tag, nameEnd, bracket: end });
     const after = RAW_TEXT.has(tag) ? rawTextEnd(html, tag, end) : end;
     i = after < 0 ? -1 : html.indexOf("<", after + 1);
   }
@@ -131,7 +239,7 @@ function startTags(html: string): StartTag[] | null {
 }
 
 function rawTextEnd(html: string, tag: string, from: number): number {
-  const endTag = new RegExp(`</${tag}(?=[\\s/>]|$)`, "gi");
+  const endTag = RAW_TEXT_END_RE[tag] ?? new RegExp(`</${tag}(?=[\\s/>]|$)`, "gi");
   endTag.lastIndex = from;
   return endTag.exec(html)?.index ?? -1;
 }
