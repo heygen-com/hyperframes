@@ -28,6 +28,7 @@ const noTimeline =
 
 let dirs: string[] = [];
 afterEach(() => {
+  extraLintWarning = false;
   consumeCommandResult();
   vi.restoreAllMocks();
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
@@ -84,6 +85,8 @@ const dependencies: CheckDependencies = {
   inspectAudio: async () => [],
 };
 
+let extraLintWarning = false;
+
 async function check(target: ProjectDir, flags: string[] = []) {
   vi.restoreAllMocks();
   const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
@@ -91,7 +94,26 @@ async function check(target: ProjectDir, flags: string[] = []) {
   await runCommand(
     createCheckCommand({
       resolveProject: () => target,
-      runPipeline: (resolved, options) => runCheckPipeline(resolved, options, dependencies),
+      runPipeline: (resolved, options) =>
+        runCheckPipeline(resolved, options, {
+          ...dependencies,
+          lintProject: async (dir, lintOptions) => {
+            const result = await dependencies.lintProject(dir, lintOptions);
+            if (!extraLintWarning) return result;
+            const [first, ...rest] = result.results;
+            if (!first) return result;
+            const warning = {
+              code: "ordinary_lint_warning",
+              severity: "warning" as const,
+              message: "An ordinary lint warning.",
+            };
+            const findings = [...first.result.findings, warning];
+            return {
+              ...result,
+              results: [{ ...first, result: { ...first.result, findings } }, ...rest],
+            };
+          },
+        }),
       prepareMedia: async () => [],
       withMeta: (value) => value,
     }),
@@ -156,6 +178,17 @@ describe("check on compositions index.html does not mount", () => {
     );
     expect(human.exitCode).toBe(0);
     expect((await check(target, ["--strict"])).exitCode).toBe(0);
+  });
+
+  it("exempts only its own warning from --strict", async () => {
+    extraLintWarning = true;
+    const target = project({
+      "index.html": scene("main"),
+      "compositions/ch01.html": scene("ch01"),
+    });
+
+    expect((await check(target)).exitCode).toBe(0);
+    expect((await check(target, ["--strict"])).exitCode).toBe(1);
   });
 
   it("still lints them with --include-unmounted", async () => {
