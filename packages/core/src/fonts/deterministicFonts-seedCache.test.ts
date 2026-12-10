@@ -59,8 +59,8 @@ describe("HYPERFRAMES_FONT_SEED_CACHE_DIR read-only fallback cache", () => {
     process.env.HYPERFRAMES_FONT_CACHE_DIR = seedDir;
     delete process.env.HYPERFRAMES_FONT_SEED_CACHE_DIR;
     const populateFetch: typeof fetch = async (input) => {
-      const url = String(input);
-      if (url.includes("fonts.googleapis.com")) return new Response(cssBody, { status: 200 });
+      const host = new URL(String(input)).hostname;
+      if (host === "fonts.googleapis.com") return new Response(cssBody, { status: 200 });
       return new Response(SEED_WOFF2, { status: 200 });
     };
     const populated = await injectDeterministicFontFaces(html, {
@@ -108,8 +108,8 @@ describe("HYPERFRAMES_FONT_SEED_CACHE_DIR read-only fallback cache", () => {
     const html = `<!doctype html><html><head><style>.t{font-family:'Missed Sans',sans-serif}</style></head><body><p class="t">Hi</p></body></html>`;
 
     const netFetch: typeof fetch = async (input) => {
-      const url = String(input);
-      if (url.includes("fonts.googleapis.com")) return new Response(cssBody, { status: 200 });
+      const host = new URL(String(input)).hostname;
+      if (host === "fonts.googleapis.com") return new Response(cssBody, { status: 200 });
       return new Response(NET_WOFF2, { status: 200 });
     };
 
