@@ -138,6 +138,7 @@ function stepHfIdAttr(
   const nameEnd = scanAttrNameEnd(html, i, end);
   const afterName = skipSpaces(html, nameEnd, end);
   if (afterName >= end || html.charCodeAt(afterName) !== 61) {
+    if (isHfIdName(html, tagNameEnd, i, nameEnd)) return { done: true, found: false, next: end };
     return {
       done: false,
       found: false,
