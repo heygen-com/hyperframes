@@ -111,7 +111,7 @@ export interface ProjectHistoryOptions {
   ownerUrl?: string;
   /** A CLI turn's window from an earlier open: writes since, within its idle limit, become the entry with its id. */
   closedWindow?: ClosedWindow;
-  closedWindowAfterOwnership?: () => ClosedWindow | undefined;
+  closedWindowAfterOwnership?: () => ClosedWindow | undefined | Promise<ClosedWindow | undefined>;
   undoScope?: "own" | "everyone";
   pruneGoneProjectsBudgetMs?: number;
   ignores?: (path: string) => boolean;
@@ -2258,7 +2258,7 @@ export async function openProjectHistory(options: ProjectHistoryOptions): Promis
   );
   try {
     const blobs = await openBlobStore(join(options.historyRoot, projectId, "blobs"));
-    const closedWindow = options.closedWindowAfterOwnership?.() ?? options.closedWindow;
+    const closedWindow = (await options.closedWindowAfterOwnership?.()) ?? options.closedWindow;
     const opened = await readOpenedFolder(
       resolve(options.projectDir),
       join(options.historyRoot, projectId),

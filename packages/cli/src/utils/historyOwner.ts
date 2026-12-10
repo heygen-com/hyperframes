@@ -338,15 +338,14 @@ async function directOwner(
   ownerWaitMs = historyDeps.ownerWaitMs,
 ): Promise<{ owner: Owner; turn: Turn | null }> {
   let turn: Turn | null = null;
-  const home = await turnHome(projectDir);
   const history = await openProjectHistory({
     projectDir,
     historyRoot: historyDeps.historyRoot,
     now: () => historyDeps.now(),
     pruneGoneProjectsBudgetMs: 1000,
     ownerWaitMs,
-    closedWindowAfterOwnership: () => {
-      turn = readTurnAt(home, projectDir);
+    closedWindowAfterOwnership: async () => {
+      turn = readTurnAt(await turnHome(projectDir), projectDir);
       return turn
         ? {
             id: turn.id,
