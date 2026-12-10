@@ -113,6 +113,17 @@ export async function projectHistoryId(projectDir: string, historyRoot: string):
   return id;
 }
 
+export async function recordedHistoryDir(
+  projectDir: string,
+  historyRoot: string,
+): Promise<string | null> {
+  const dir = resolve(projectDir);
+  const [folder, id] = await Promise.all([statOffThread(dir), readIdOffThread(dir)]);
+  if (!folder || !id) return null;
+  const home = join(historyRoot, id);
+  return (await statOffThread(home)) && (await isRecordedFolder(home, folder)) ? home : null;
+}
+
 export class HistoryIdError extends Error {
   constructor(message: string) {
     super(message);

@@ -1,4 +1,4 @@
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createServer, type Server } from "node:net";
@@ -75,12 +75,19 @@ async function recordingPreview(): Promise<{ port: number; paths: string[] }> {
   return { port: (server.address() as AddressInfo).port, paths };
 }
 
-function projectWithMarker(id: string): string {
+/** A project whose history this machine keeps, with a turn open in it. */
+async function projectWithMarker(id: string): Promise<string> {
   const dir = tempDir("hf-history-marker-");
   writeFileSync(join(dir, "index.html"), "A");
-  mkdirSync(join(dir, ".hyperframes"), { recursive: true });
+  const findServer = historyDeps.findServer;
+  historyDeps.findServer = async () => null;
+  try {
+    await withOwner(dir, async () => {});
+  } finally {
+    historyDeps.findServer = findServer;
+  }
   const marker = { via: "preview", id, who: { kind: "agent", name: "Agent" }, label: "Edit" };
-  writeTurn(dir, { ...marker, startedAt: 1, lastWriteAt: 2, parts: [] } as Turn);
+  await writeTurn(dir, { ...marker, startedAt: 1, lastWriteAt: 2, parts: [] } as Turn);
   return dir;
 }
 
@@ -96,19 +103,25 @@ describe("history turn markers from the project folder", () => {
       const preview = await recordingPreview();
       historyDeps.findServer = async () => ({ port: preview.port, projectName: "p" }) as never;
 
-      expect(await withOwner(projectWithMarker(id), async (_owner, turn) => turn)).toBeNull();
+      expect(await withOwner(await projectWithMarker(id), async (_owner, turn) => turn)).toBeNull();
     },
   );
 
-  // fails without the fix: any marker in the folder was believed, one copied from another folder or written elsewhere.
-  it("believes a marker only from this machine's history, and only in the folder it was written for", async () => {
-    const preview = await recordingPreview();
-    historyDeps.findServer = async () => ({ port: preview.port, projectName: "p" }) as never;
+  // fails without the fix: the turn was read from the folder, so one a folder came with, or a copy's, was believed.
+  it("believes only a turn this machine's history keeps for this very folder", async () => {
     historyDeps.historyRoot = tempDir("hf-history-owner-root-");
     const id = "7f3c2a1e-0b4d-4c8e-9a6f-2d1b3c4e5f63";
-    const dir = projectWithMarker(id);
+    const dir = await projectWithMarker(id);
+    const shipped = await projectWithMarker("7f3c2a1e-0b4d-4c8e-9a6f-2d1b3c4e5f64");
+    await writeTurn(shipped, null);
+    const turn = { via: "direct", id, who: { kind: "agent", name: "Agent" }, label: "Edit" };
+    const marker = { ...turn, startedAt: 1, lastWriteAt: Date.now(), parts: [] };
+    writeFileSync(join(shipped, ".hyperframes", "history-turn.json"), JSON.stringify(marker));
+    const preview = await recordingPreview();
+    historyDeps.findServer = async () => ({ port: preview.port, projectName: "p" }) as never;
     const openTurn = (folder: string) => withOwner(folder, async (_owner, turn) => turn?.id);
     expect(await openTurn(dir)).toBe(id);
+    expect(await openTurn(shipped)).toBeUndefined();
 
     const copy = tempDir("hf-history-marker-copy-");
     cpSync(dir, copy, { recursive: true });
@@ -121,7 +134,7 @@ describe("history turn markers from the project folder", () => {
   it("sends a turn id only as one encoded path segment of its own close route", async () => {
     const preview = await recordingPreview();
     historyDeps.findServer = async () => ({ port: preview.port, projectName: "p" }) as never;
-    const dir = projectWithMarker("not-read");
+    const dir = await projectWithMarker("not-read");
     const turn: Turn = {
       via: "preview",
       id: "../../files/x?y#z",

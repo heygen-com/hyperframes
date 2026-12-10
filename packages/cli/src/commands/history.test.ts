@@ -52,13 +52,20 @@ function tempDir(prefix: string): string {
   return dir;
 }
 
+/** Where this machine's history keeps each agent's last turn for the project in `dir`. */
+function keptLastTurns(dir: string): string {
+  const id = readFileSync(join(dir, ".hyperframes", "history-id"), "utf-8").trim();
+  return join(historyDeps.historyRoot, id, "cli-last-turns.json");
+}
+
 /** The drive stamps the turn marker by the same clock as the project's files: here, the test's. */
 function stampTurnMarker(dir: string) {
   const marker = join(dir, ".hyperframes", "history-turn.json");
   if (!existsSync(marker)) return;
-  const { record } = JSON.parse(readFileSync(marker, "utf-8")) as { record?: unknown };
-  if (typeof record !== "string") return;
-  const { writtenAt } = JSON.parse(record) as { writtenAt?: number };
+  const id = readFileSync(join(dir, ".hyperframes", "history-id"), "utf-8").trim();
+  const kept = join(historyDeps.historyRoot, id, "cli-turn.json");
+  if (!existsSync(kept)) return;
+  const { writtenAt } = JSON.parse(readFileSync(kept, "utf-8")) as { writtenAt?: number };
   if (writtenAt) utimesSync(marker, writtenAt / 1000, writtenAt / 1000);
 }
 
@@ -400,7 +407,7 @@ describe("hyperframes history, one owner", () => {
       lastWriteAt: clock.at,
       parts: [],
     } satisfies Turn;
-    writeTurn(dir, turn);
+    await writeTurn(dir, turn);
     stampTurnMarker(dir);
     write("index.html", "A2");
 
@@ -600,11 +607,10 @@ describe("hyperframes history, refusals", () => {
     await turn("claude", "Retitle", "index.html", "A2");
     await turn("claude", "Renote", "notes.html", "N2");
     expect((await hf("undo", "--who", "claude")).code).toBe(0);
-    const map = join(dir, ".hyperframes", "history-turns.json");
-    const { turns } = JSON.parse(
-      (JSON.parse(readFileSync(map, "utf-8")) as { record: string }).record,
-    ) as { turns: object };
-    writeFileSync(map, JSON.stringify(turns));
+    const kept = keptLastTurns(dir);
+    const { turns } = JSON.parse(readFileSync(kept, "utf-8")) as { turns: object };
+    rmSync(kept);
+    writeFileSync(join(dir, ".hyperframes", "history-turns.json"), JSON.stringify(turns));
     await turn("bob", "Retitle again", "index.html", "A3");
     expect((await hf("undo", "--who", "bob")).code).toBe(0);
 
@@ -622,12 +628,9 @@ describe("hyperframes history, refusals", () => {
     await turn("claude", "Retitle", "index.html", "A2");
     await turn("claude", "Renote", "notes.html", "N2");
     expect((await hf("undo", "--who", "claude")).code).toBe(0);
+    rmSync(keptLastTurns(dir));
     writeFileSync(join(dir, ".hyperframes", "history-turns.json"), "");
     await turn("bob", "Retitle again", "index.html", "A3");
-    const map = join(dir, ".hyperframes", "history-turns.json");
-    // A moved folder's map no longer matches its seal; it still must not make claude's turn known.
-    const sealed = JSON.parse(readFileSync(map, "utf-8")) as { record: string; seal: string };
-    writeFileSync(map, JSON.stringify({ ...sealed, seal: "00" }));
 
     const again = await hf("undo", "--who", "claude");
     expect([again.code, again.err]).toEqual([

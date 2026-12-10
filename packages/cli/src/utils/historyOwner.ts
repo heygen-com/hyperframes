@@ -1,15 +1,7 @@
-import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import {
-  accessSync,
-  constants,
-  linkSync,
-  mkdirSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { randomUUID } from "node:crypto";
+import { accessSync, constants, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { terminalText } from "@hyperframes/core/terminal-text";
 import {
   DEFAULT_HISTORY_ROOT,
@@ -23,10 +15,12 @@ import {
   type HistoryWho,
   type UndoMode,
   isHistoryId,
+  recordedHistoryDir,
 } from "@hyperframes/studio-server/history";
 
 import { resolveProject } from "./project.js";
 import {
+  readPlainFile,
   readRecord,
   recordChangedAt,
   recordKind,
@@ -90,11 +84,12 @@ export const historyDeps = {
 /** A refusal is the caller's to fix: commands print its message, never a stack. */
 export class Refusal extends Error {}
 
+/** In the project, only that a turn is open, for other apps: the turn itself is kept with this machine's history. */
 const TURN_FILE = "history-turn.json";
-const LAST_TURNS_FILE = "history-turns.json";
+const OLDER_LAST_TURNS_FILE = "history-turns.json";
+const KEPT_TURN = "cli-turn.json";
+const KEPT_LAST_TURNS = "cli-last-turns.json";
 const MAX_RECORD_BYTES = 1024 * 1024;
-const SEAL_KEY_FILE = ".turn-seal-key";
-const SEAL_KEY_BYTES = 32;
 
 const WHO_KINDS: readonly unknown[] = ["person", "agent", "outside"] satisfies HistoryWho["kind"][];
 const isId = (value: unknown): value is string => typeof value === "string" && isHistoryId(value);
@@ -131,125 +126,76 @@ function lastWriteFileTime(dir: string, turn: Turn): number | undefined {
   return markedAt - Math.max(0, turn.writtenAt - turn.lastWriteAt);
 }
 
-function readSealKey(path: string): Buffer | null {
+/** This project's history folder on this machine; null until this machine's history was recorded for this folder. */
+const turnHome = (dir: string) => recordedHistoryDir(dir, historyDeps.historyRoot);
+
+function readKept(home: string | null, name: string): unknown {
+  if (!home) return null;
   try {
-    const key = readFileSync(path);
-    return key.length === SEAL_KEY_BYTES ? key : null;
+    return JSON.parse(readPlainFile(join(home, name), MAX_RECORD_BYTES));
   } catch {
     return null;
   }
 }
 
-/** This machine's key for the turn records: a project folder can carry them in, but only this history root signs. */
-function sealKey(create: boolean): Buffer | null {
-  const path = join(historyDeps.historyRoot, SEAL_KEY_FILE);
-  const key = readSealKey(path);
-  if (key || !create) return key;
-  mkdirSync(historyDeps.historyRoot, { recursive: true });
-  const staged = `${path}-${randomUUID()}`;
-  writeFileSync(staged, randomBytes(SEAL_KEY_BYTES), { mode: 0o600 });
+function keptIn(home: string | null, name: string, data: string): boolean {
+  if (!home) return false;
   try {
-    linkSync(staged, path);
-  } catch (error) {
-    // A drive without hard links: create it in place; another run's key, once there, is never replaced.
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST")
-      writeFileSync(path, readFileSync(staged), { flag: "wx", mode: 0o600 });
-  } finally {
-    rmSync(staged, { force: true });
-  }
-  return readSealKey(path);
-}
-
-function sealKeyOrNull(): Buffer | null {
-  try {
-    return sealKey(true);
+    replaceFileAtomically(join(home, name), data);
+    return true;
   } catch {
-    return null;
+    return false;
   }
 }
 
-function realDir(dir: string): string {
-  try {
-    return realpathSync(dir);
-  } catch {
-    return resolve(dir);
-  }
+function keep(home: string | null, name: string, data: string): void {
+  if (!keptIn(home, name, data))
+    throw new Refusal(
+      `Could not keep the turn in this project's history under ${historyDeps.historyRoot}.`,
+    );
 }
-
-const sealOf = (key: Buffer, dir: string, name: string, record: string) =>
-  createHmac("sha256", key)
-    .update(JSON.stringify([realDir(dir), name, record]))
-    .digest();
 
 function writeRecordOrRefuse(dir: string, name: string, data: string): void {
-  const key = sealKeyOrNull();
-  const sealed = key && { record: data, seal: sealOf(key, dir, name, data).toString("hex") };
-  if (!sealed || !writeRecord(dir, name, JSON.stringify(sealed)))
+  if (!writeRecord(dir, name, data))
     throw new Refusal(`Could not write ${join(dir, ".hyperframes", name)}.`);
 }
 
-type Sealed = { trusted: true; value: unknown } | { trusted: false; text: string } | null;
-
-/** A record this machine's history wrote for this folder (trusted), any other record there, or null for none. */
-function readSealed(dir: string, name: string): Sealed {
-  if (recordKind(dir, name) === "absent") return null;
-  const text = readRecord(dir, name, MAX_RECORD_BYTES);
-  const key = sealKey(false);
-  try {
-    const { record, seal } = JSON.parse(text);
-    if (key && typeof record === "string" && typeof seal === "string") {
-      const given = Buffer.from(seal, "hex");
-      const expected = sealOf(key, dir, name, record);
-      if (given.length === expected.length && timingSafeEqual(given, expected))
-        return { trusted: true, value: JSON.parse(record) };
-    }
-  } catch {
-    return { trusted: false, text };
-  }
-  return { trusted: false, text };
-}
-
 /** The open turn, or null; a marker with no last write time cannot say when the turn ended, so it has. */
-function readTurn(dir: string): Turn | null {
-  const sealed = readSealed(dir, TURN_FILE);
-  return sealed?.trusted ? parseTurn(sealed.value) : null;
+const readTurnAt = (home: string | null) => parseTurn(readKept(home, KEPT_TURN));
+
+async function readTurn(dir: string): Promise<Turn | null> {
+  return readTurnAt(await turnHome(dir));
 }
 
-export function writeTurn(dir: string, turn: Turn | null): void {
-  if (!turn) return void removeRecord(dir, TURN_FILE);
-  writeRecordOrRefuse(dir, TURN_FILE, JSON.stringify({ ...turn, writtenAt: historyDeps.now() }));
+export async function writeTurn(dir: string, turn: Turn | null): Promise<void> {
+  const home = await turnHome(dir);
+  if (!turn) {
+    if (home) rmSync(join(home, KEPT_TURN), { force: true });
+    return void removeRecord(dir, TURN_FILE);
+  }
+  keep(home, KEPT_TURN, JSON.stringify({ ...turn, writtenAt: historyDeps.now() }));
+  writeRecordOrRefuse(dir, TURN_FILE, "{}\n");
 }
 
-/** Per agent, its last ended turn's entries, or null when only a map this machine did not write names it. */
 interface LastTurns {
   turns: Record<string, string[] | null>;
   othersUnknown?: true;
 }
 
-/** What a map this machine did not write still tells: the agents it names, all unknown now; unreadable, every one. */
+/** What an older version's map in the project still tells: the agents it names, all unknown now; unreadable, all. */
 function unknownIn(text: string): LastTurns {
   try {
-    const value: unknown = JSON.parse(text);
-    const inner: unknown =
-      isRecord(value) && typeof value.record === "string" ? JSON.parse(value.record) : value;
-    if (!isRecord(inner)) return { turns: {}, othersUnknown: true };
-    const turns = isRecord(inner.turns) ? inner.turns : inner;
-    return {
-      turns: Object.fromEntries(Object.keys(turns).map((name) => [name, null])),
-      ...(inner.othersUnknown === true && { othersUnknown: true }),
-    };
+    const turns: unknown = JSON.parse(text);
+    if (!isRecord(turns)) return { turns: {}, othersUnknown: true };
+    return { turns: Object.fromEntries(Object.keys(turns).map((name) => [name, null])) };
   } catch {
     return { turns: {}, othersUnknown: true };
   }
 }
 
-/** Each agent's last ended turn, as the entries it filed; kept beside the marker, outside the history. */
-function readLastTurns(dir: string): LastTurns {
-  const sealed = readSealed(dir, LAST_TURNS_FILE);
-  if (!sealed) return { turns: {} };
-  if (!sealed.trusted) return unknownIn(sealed.text);
-  const { value } = sealed;
-  if (!isRecord(value) || !isRecord(value.turns)) return { turns: {}, othersUnknown: true };
+function keptLastTurns(home: string | null): LastTurns {
+  const value = readKept(home, KEPT_LAST_TURNS);
+  if (!isRecord(value) || !isRecord(value.turns)) return { turns: {} };
   const turns = Object.entries(value.turns).filter(([, parts]) => parts === null || isIds(parts));
   return {
     turns: Object.fromEntries(turns) as LastTurns["turns"],
@@ -257,9 +203,20 @@ function readLastTurns(dir: string): LastTurns {
   };
 }
 
+/** Each agent's last ended turn, as the entries it filed; an older version's map in the project only adds unknowns. */
+function readLastTurns(dir: string, home: string | null): LastTurns {
+  const kept = keptLastTurns(home);
+  if (recordKind(dir, OLDER_LAST_TURNS_FILE) === "absent") return kept;
+  const older = unknownIn(readRecord(dir, OLDER_LAST_TURNS_FILE, MAX_RECORD_BYTES));
+  return {
+    turns: { ...older.turns, ...kept.turns },
+    ...((older.othersUnknown || kept.othersUnknown) && { othersUnknown: true }),
+  };
+}
+
 /** The entries of `name`'s last ended turn; null when `name` never ended a turn here. */
-export function lastTurnParts(dir: string, name: string): string[] | null {
-  const { turns, othersUnknown } = readLastTurns(dir);
+export async function lastTurnParts(dir: string, name: string): Promise<string[] | null> {
+  const { turns, othersUnknown } = readLastTurns(dir, await turnHome(dir));
   const parts = turns[name];
   if (parts === null || (parts === undefined && othersUnknown))
     throw new Refusal(`${name}'s last turn is not known on this machine; undo an entry by its id`);
@@ -284,11 +241,13 @@ export async function endTurn(
   const cut = (await owner.list()).filter((other) => samePart(other, entry ?? turn));
   const own = entry ? [entry.id] : [];
   const parts = [...new Set([...turn.parts, ...cut.map((part) => part.id), ...own])];
-  const last = readLastTurns(dir);
+  const home = await turnHome(dir);
+  const last = readLastTurns(dir, home);
   // Recorded before the marker goes, so a crash between the two never leaves the older turn as the last one.
   const turns = { ...last.turns, [turn.who.name]: parts };
-  writeRecordOrRefuse(dir, LAST_TURNS_FILE, JSON.stringify({ ...last, turns }));
-  writeTurn(dir, null);
+  keep(home, KEPT_LAST_TURNS, JSON.stringify({ ...last, turns }));
+  removeRecord(dir, OLDER_LAST_TURNS_FILE);
+  await writeTurn(dir, null);
   return { entry, parts };
 }
 
@@ -355,6 +314,7 @@ async function directOwner(
   ownerWaitMs = historyDeps.ownerWaitMs,
 ): Promise<{ owner: Owner; turn: Turn | null }> {
   let turn: Turn | null = null;
+  const home = await turnHome(projectDir);
   const history = await openProjectHistory({
     projectDir,
     historyRoot: historyDeps.historyRoot,
@@ -362,7 +322,7 @@ async function directOwner(
     pruneGoneProjectsBudgetMs: 1000,
     ownerWaitMs,
     closedWindowAfterOwnership: () => {
-      turn = readTurn(projectDir);
+      turn = readTurnAt(home);
       return turn
         ? {
             id: turn.id,
@@ -423,7 +383,7 @@ async function connect(
       (response) => response.status,
       () => 404,
     );
-    if (status !== 404) return { owner: previewOwner(route), turn: readTurn(projectDir) };
+    if (status !== 404) return { owner: previewOwner(route), turn: await readTurn(projectDir) };
   }
   return directOwner(projectDir, ownerWaitMs);
 }
@@ -443,10 +403,16 @@ export async function withOwner<T>(
     try {
       if (owner.via === "direct" && turn) {
         const kept = (await owner.list()).find((entry) => entry.id === turn.id);
-        if (readTurn(projectDir)?.id === turn.id) {
+        if ((await readTurn(projectDir))?.id === turn.id) {
           const lastWriteAt = kept ? kept.endedAt : turn.lastWriteAt;
           const parts = kept ? [...turn.parts, kept.id] : turn.parts;
-          writeTurn(projectDir, { ...turn, via: "direct", id: randomUUID(), lastWriteAt, parts });
+          await writeTurn(projectDir, {
+            ...turn,
+            via: "direct",
+            id: randomUUID(),
+            lastWriteAt,
+            parts,
+          });
         }
       }
     } finally {
