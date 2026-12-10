@@ -23,6 +23,7 @@ import { structureRules } from "./rules/structure";
 import { shaderRules } from "./rules/shaders";
 import { rootPathRules } from "./rules/rootPaths";
 import { layerRules } from "./rules/layers";
+import { joinedScriptRules } from "./rules/joinedScripts";
 
 // Rules are grouped by source module so a timing can be attributed to
 // something a human can act on. Individual rules stay anonymous: an
@@ -53,6 +54,7 @@ const RULE_GROUPS: ReadonlyArray<{
   { group: "shaders", rules: shaderRules },
   { group: "rootPaths", rules: rootPathRules },
   { group: "layers", rules: layerRules },
+  { group: "joinedScripts", rules: joinedScriptRules },
 ];
 
 /**
