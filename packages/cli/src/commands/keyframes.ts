@@ -1,6 +1,6 @@
 import { terminalText, terminalTextDeep } from "@hyperframes/core";
 import { defineCommand } from "../utils/defineCommand.js";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isWithinProjectRoot, readProjectFile } from "@hyperframes/parsers/asset-resolution";
 import { templateContent } from "@hyperframes/parsers/sub-composition-validity";
@@ -15,7 +15,11 @@ import type { Example } from "./_examples.js";
 import { c } from "../ui/colors.js";
 import { ensureDOMParser } from "../utils/dom.js";
 import { projectRootForFile, resolveProject } from "../utils/project.js";
-import { leftOutNotice, stageReferencedFiles } from "../utils/stageReferencedFiles.js";
+import {
+  leftOutNotice,
+  singleFileStage,
+  stageReferencedFiles,
+} from "../utils/stageReferencedFiles.js";
 import { CliUsageError } from "../utils/commandResult.js";
 import { parsePositiveIntegerArg } from "../utils/integerArg.js";
 import { withMeta } from "../utils/updateCheck.js";
@@ -967,21 +971,7 @@ async function captureOnionShot(
   }
 }
 
-export async function singleFileStage(file: string, projectDir: string) {
-  const { extractStandaloneEntryFromIndex, isTemplateEntry } =
-    await import("@hyperframes/core/compiler");
-  const index = join(projectDir, "index.html");
-  const entryFile = relative(projectDir, file).split(sep).join("/");
-  const scene = readFileSync(file, "utf8");
-  const mounted =
-    file !== index &&
-    existsSync(index) &&
-    isTemplateEntry(scene) &&
-    extractStandaloneEntryFromIndex(readFileSync(index, "utf8"), entryFile, scene) !== null;
-  return mounted
-    ? { root: projectDir, entries: [index, file], entryFile }
-    : { root: dirname(file), entries: [file], entryFile: basename(file) };
-}
+export { singleFileStage };
 
 interface ShotScope {
   projectDir: string | undefined;
