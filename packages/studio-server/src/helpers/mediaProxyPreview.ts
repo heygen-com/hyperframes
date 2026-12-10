@@ -43,7 +43,7 @@ export type PreviewApiAdapter = StudioApiAdapter & {
   mediaCodecProbeCache?: MediaCodecProbeCache;
   /** Keeps built preview documents across restarts, keyed by project id and preview ETag. */
   previewDocuments?: PreviewDocumentStore;
-  /** Wraps each named internal step of a preview page build for timing and diagnostics. */
+  /** Wraps each named preview build step for timing; an active OS call may finish after deadline cancellation. */
   tracePreviewStep?: <T>(
     step: PreviewBuildStep,
     bytes: number | null,
@@ -118,6 +118,7 @@ export async function injectMediaCodecMapIntoHtml(
     scan = await scanProjectMedia(projectDir, htmlSources, {
       ...(probeCache ? { cache: probeCache } : {}),
       outsideAssetsAllowed,
+      ...(signal ? { signal } : {}),
     });
   } catch {
     // Best-effort: a scan failure must never block serving the page.
@@ -166,6 +167,7 @@ export async function injectMediaCodecMap(
   projectDir: string,
   compSrcPath: string,
   probeCache: MediaCodecProbeCache,
+  signal?: AbortSignal,
 ): Promise<string> {
   if (!isAutoProxyEnabled(adapter)) return html;
   const outsideAllowed = async () => (await adapter.outsideAssetsAllowed?.(projectDir)) ?? true;
@@ -175,7 +177,7 @@ export async function injectMediaCodecMap(
     [{ html, compSrcPath }],
     probeCache,
     false,
-    undefined,
+    signal,
     undefined,
     outsideAllowed,
   );
