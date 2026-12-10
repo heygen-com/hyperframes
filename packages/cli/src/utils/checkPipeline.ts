@@ -2225,7 +2225,7 @@ function unmountedCompositionFinding(file: string): CheckFinding {
       file,
     ),
     fixHint:
-      "Mount it with data-composition-src from index.html or a mounted composition, or delete it if it is an unused draft. --include-unmounted lints it anyway.",
+      "Mount it with data-composition-src, or delete it if unused.",
   };
 }
 
