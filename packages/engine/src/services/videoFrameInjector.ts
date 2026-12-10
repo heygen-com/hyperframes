@@ -628,6 +628,8 @@ export interface ElementStackingInfo {
    * clipping ancestor was found — render at full element bounds.
    */
   clipRect: { x: number; y: number; width: number; height: number } | null;
+  /** An HDR element whose own or an ancestor's clip-path or mask-image shapes what shows of it. */
+  clipOrMask?: boolean;
 }
 
 /**
@@ -902,6 +904,17 @@ export async function queryElementStacking(
         );
       }
 
+      function isClippedOrMasked(node: Element): boolean {
+        for (let at: Element | null = node; at && at !== document.body; at = at.parentElement) {
+          const cs = window.getComputedStyle(at) as CSSStyleDeclaration & {
+            webkitMaskImage?: string;
+          };
+          const mask = cs.maskImage || cs.webkitMaskImage || "none";
+          if ((cs.clipPath && cs.clipPath !== "none") || mask !== "none") return true;
+        }
+        return false;
+      }
+
       for (const el of elements) {
         // Report the render id so callers can match these back to the media list.
         // `||`, not `??`: `__hfMediaId` yields "" for an element with neither id.
@@ -937,6 +950,7 @@ export async function queryElementStacking(
           visible,
           renderFrameVisible,
           isHdr: hdrSet.has(id),
+          clipOrMask: isHdrEl && isClippedOrMasked(el),
           // For HDR elements, use the full accumulated viewport matrix so the
           // affine blit can apply rotation/scale/translate properly. For DOM
           // elements, the element-level transform is sufficient for reference.

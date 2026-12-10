@@ -33,6 +33,7 @@ import {
   type TransitionRange,
   blitHdrImageLayer,
   blitHdrVideoLayer,
+  captureHdrCoverage,
   compositeHdrFrame,
   drawPrecapturedFrame,
   seekAndInject,
@@ -346,6 +347,14 @@ export async function captureSceneIntoBuffer(a: CaptureSceneArgs): Promise<void>
         sceneAlpha,
       );
     } else {
+      const canvasMask = el.clipOrMask
+        ? await captureHdrCoverage(
+            { session, beforeCaptureHook, hdrPerf, width, height },
+            time,
+            el.id,
+            stackingInfo.map((other) => other.id),
+          )
+        : undefined;
       await blitHdrVideoLayer(
         sceneBuf,
         el,
@@ -360,6 +369,7 @@ export async function captureSceneIntoBuffer(a: CaptureSceneArgs): Promise<void>
         hdrTargetTransfer,
         hdrPerf,
         sceneAlpha,
+        canvasMask,
       );
     }
   }

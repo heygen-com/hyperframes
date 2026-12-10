@@ -72,6 +72,7 @@
   "src/services/render/layeredSceneStacking.integration.test.ts",
   "src/services/render/setupRejected.integration.test.ts",
   "src/services/render/hdrAlphaVideo.integration.test.ts",
+  "src/services/render/hdrClipMask.integration.test.ts",
   "src/services/render/hdrDroppedEffects.integration.test.ts",
   "src/services/render/hlsRender.integration.test.ts",
   "src/services/render/lateVisibleImageGrading.integration.test.ts",
