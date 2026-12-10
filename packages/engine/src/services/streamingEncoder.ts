@@ -58,6 +58,7 @@ import { appendRenderProvenanceArgs } from "../utils/renderProvenance.js";
 
 import {
   appendLockedGopArgs,
+  appendProresEncoderArgs,
   appendRateCapArgs,
   lockedGopCodecParams,
   resolveLockedGopSize,
@@ -620,7 +621,7 @@ export function buildStreamingArgs(
       args.push("-metadata:s:v:0", "alpha_mode=1");
     }
   } else if (codec === "prores") {
-    args.push("-c:v", "prores_ks", "-profile:v", preset, "-vendor", "apl0");
+    appendProresEncoderArgs(args, preset);
     args.push("-vf", SDR_RGB_TO_TAGGED_BT709_FILTER);
     args.push("-pix_fmt", pixelFormat);
     appendRenderProvenanceArgs(args, outputPath);

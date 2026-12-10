@@ -148,6 +148,14 @@ async function shouldCopyAacSidecar(
   }
 }
 
+// Profile 4444's 47k bits/MB budget always picks q=1 on non-flat slices; skip the quantizer search.
+export function appendProresEncoderArgs(args: string[], preset: string): void {
+  args.push("-c:v", "prores_ks", "-profile:v", preset, "-vendor", "apl0");
+  if (preset === "4444" || preset === "4") {
+    args.push("-qscale:v", "1");
+  }
+}
+
 /** ProRes profile names in the order users are told about them. */
 export const PRORES_PROFILE_NAMES = ["4444", "hq", "422", "lt", "proxy"] as const;
 export type ProresProfile = (typeof PRORES_PROFILE_NAMES)[number];
@@ -491,7 +499,7 @@ export function buildEncoderArgs(
       args.push("-metadata:s:v:0", "alpha_mode=1");
     }
   } else if (codec === "prores") {
-    args.push("-c:v", "prores_ks", "-profile:v", preset, "-vendor", "apl0");
+    appendProresEncoderArgs(args, preset);
     args.push("-vf", SDR_RGB_TO_TAGGED_BT709_FILTER);
     args.push("-pix_fmt", pixelFormat);
     appendRenderProvenanceArgs(args, outputPath);
