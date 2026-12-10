@@ -913,7 +913,6 @@ export async function runCaptureStreamingStage(
     const reorderBuffer = createFrameReorderBuffer(0, totalFrames);
 
     if (workerCount > 1) {
-      // Close an unconsumed probe browser before launching parallel capture workers so it does not hold ~500 MB RAM.
       if (probeSession) {
         captureBeyondViewport = probeSession.options.captureBeyondViewport;
         lastBrowserConsole = probeSession.browserConsoleBuffer;
