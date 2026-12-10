@@ -3,16 +3,15 @@
     "Drives the regression workflow's shard matrix via scripts/plan-regression-shards.mjs.",
     "Every fixture on disk must appear in exactly one of 'timings' or 'excluded', or CI fails.",
     "timings: per-fixture wall-clock seconds, used only for bin-packing \u2014 approximate is fine.",
-    "  Median of main CI runs 36060644404 and 36034224538; entries in 'distributed' carry their chunked timing.",
-    "  Measured on main CI run 48536097949; entries in 'distributed' carry their chunked timing.",
+    "  Measured on main CI run 48536097949 (and run 48545845621); entries in 'distributed' carry their chunked timing.",
     "distributed: fixtures run with --mode=distributed-simulated, mapped to why.",
     "  Mode is a per-invocation flag, so these get their own shards.",
     "excluded: fixtures deliberately not run, each mapped to the reason why.",
     "nightly: scheduled fixtures that run only in the nightly regression job, mapped to why.",
     "lambdaLocal: scheduled fixtures that also run once through the AWS Lambda handler (--mode=lambda-local), mapped to why."
   ],
-  "shardCount": 8,
-  "distributedShardCount": 2,
+  "shardCount": 9,
+  "distributedShardCount": 1,
   "timings": {
     "page-side-shader-compositor-unavailable": 19,
     "animejs-adapter": 14,
@@ -25,7 +24,7 @@
     "gsap-letters-render-compat": 221,
     "gsap-redraw-start-and-overlap": 7,
     "graded-video-transitions": 19,
-    "hdr-hlg-audio-windows": 43,
+    "hdr-hlg-audio-windows": 63,
     "hdr-hlg-regression": 53,
     "hdr-regression": 199,
     "iframe-render-compat": 11,
@@ -34,7 +33,7 @@
     "mov-prores": 6,
     "mp4-h264-sdr": 6,
     "mp4-h265-sdr": 5,
-    "overlay-montage-prod": 161,
+    "overlay-montage-prod": 184,
     "parallel-capture-regression": 12,
     "pip-video-late-host": 18,
     "plan-v2-partial-color": 2,
@@ -45,7 +44,7 @@
     "timers-on-film-time": 5,
     "render-symlinked-assets": 6,
     "static-volume-future-set": 10,
-    "shader-transition-chunks": 18,
+    "shader-transition-chunks": 21,
     "speed-ramp": 7,
     "static-dedup-nested-visibility": 5,
     "style-1-prod": 70,
@@ -53,10 +52,10 @@
     "style-11-prod": 97,
     "style-12-prod": 77,
     "style-13-prod": 118,
-    "style-15-prod": 108,
+    "style-15-prod": 148,
     "style-16-prod": 99,
     "style-17-prod": 59,
-    "style-18-prod": 120,
+    "style-18-prod": 526,
     "style-2-prod": 75,
     "style-3-prod": 70,
     "style-4-prod": 83,
@@ -69,7 +68,7 @@
     "subcomp-bare-fragment": 3,
     "sub-comp-id-selector": 38,
     "sub-comp-t0": 40,
-    "sub-composition-video": 100,
+    "sub-composition-video": 132,
     "typegpu-adapter": 15,
     "variables-prod": 6,
     "vfr-screen-recording": 8,
@@ -79,7 +78,7 @@
     "html-dir-rtl": 3,
     "css-import-scoping": 41,
     "wysiwyg-subcomp-css": 4,
-    "css-var-fonts": 14
+    "css-var-fonts": 16
   },
   "excluded": {
     "chrome-screenshot-bottom-edge": "Was absent from the hand-written shard matrix, so it has never run in CI and its cost and pass state are unknown. Triage and either schedule it or record a real reason here.",
@@ -110,8 +109,7 @@
     "style-15-prod": "Renders 12.4x faster chunked (1413s -> 114s at 4 CPUs) because in-process capture is pinned to one worker by the auto-worker derate. Passes the same golden at the same 30dB bar, 0/100 failed frames, psnr min 39.3 vs 40.1 in-process, so the sensitivity cost is 0.8dB.",
     "sub-composition-video": "Renders 12.1x faster chunked (1346s -> 111s at 4 CPUs). Slow in-process for a different reason to style-15-prod (video decode rather than feTurbulence), which is why chunking helps both. Passes the same golden, 0/100 failed.",
     "shader-transition-chunks": "A chunk boundary inside a shader transition, plus a chunk with none: the chunked render must blend it as single-pass does (sdf-iris, worst frame 44.3 dB at 4 CPUs), and the plain chunk must still join the blended ones.",
-    "css-var-fonts": "Declares its fonts through CSS custom properties; the chunked render's fail-closed font fetch must resolve var() families, which only the distributed path exercises.",
-    "style-18-prod": "Heaviest in-process fixture (526s on run 48536097949, 2.4x next heaviest); runs chunked across 4 CPUs via distributed-simulated against the same 30dB golden."
+    "css-var-fonts": "Declares its fonts through CSS custom properties; the chunked render's fail-closed font fetch must resolve var() families, which only the distributed path exercises."
   },
   "lambdaLocal": {
     "vfr-screen-recording": "Plans, renders and assembles through the AWS Lambda handler and its S3 transport, so a break there fails CI. A short real screen recording, which also covers the plan's constant-rate copy of a variable-frame-rate video."
