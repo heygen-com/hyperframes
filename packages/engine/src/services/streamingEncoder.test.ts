@@ -1048,7 +1048,11 @@ describe("spawnStreamingEncoder lifecycle and cleanup", () => {
 
       expect(await encoder.writeFrame(validJpeg)).toBe(true);
       proc.stdin.write = (_chunk: Buffer): boolean => false;
-      const writePromise = encoder.writeFrame(validJpeg);
+      const nextFrame = Buffer.concat([
+        validJpeg.subarray(0, validJpeg.length - 2),
+        Buffer.from([0xff, 0xfe, 0x00, 0x03, 1, 0xff, 0xd9]),
+      ]);
+      const writePromise = encoder.writeFrame(nextFrame);
       await Promise.resolve();
       vi.setSystemTime(Date.now() + 40);
       proc.stdin.emit("drain");
@@ -1076,7 +1080,11 @@ describe("spawnStreamingEncoder lifecycle and cleanup", () => {
     proc.stdin.write = (_chunk: Buffer): boolean => false;
 
     for (let i = 0; i < 12; i++) {
-      const writePromise = encoder.writeFrame(validJpeg);
+      const frame = Buffer.concat([
+        validJpeg.subarray(0, validJpeg.length - 2),
+        Buffer.from([0xff, 0xfe, 0x00, 0x03, i, 0xff, 0xd9]),
+      ]);
+      const writePromise = encoder.writeFrame(frame);
 
       await Promise.resolve();
       expect(proc.stdin.listenerCount("drain")).toBe(baselineDrainListeners + 1);

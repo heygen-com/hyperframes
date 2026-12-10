@@ -55,6 +55,13 @@ import { appendVp9CpuUsedArg, vp9Deadline, type Vp9DeadlineSetting } from "./vp9
 import { describeVideoEncoderArgs, type VideoEncoderSettings } from "./videoEncoderSettings.js";
 import { appendSoftwareEncoderThreadsArg } from "./softwareEncoderThreads.js";
 import { appendRenderProvenanceArgs } from "../utils/renderProvenance.js";
+import {
+  buildMkvFrameCluster,
+  buildMkvStreamHeader,
+  canUseMkvFrameDedup,
+  frameTimestampMicros,
+  type MkvFrameDedupConfig,
+} from "./mkvFrameStream.js";
 
 import {
   appendLockedGopArgs,
@@ -377,6 +384,8 @@ export interface StreamingEncoderOptions {
   sceneCutKeyframes?: boolean;
   softwareEncoderThreads?: number;
   belowNormalPriority?: boolean;
+  /** Pipe sparse Matroska packets and expand holds via fps filter so repeated frames skip decode/color conversion. */
+  dedupFrames?: boolean;
 }
 
 export interface StreamingEncoderResult {
@@ -472,6 +481,8 @@ export function buildStreamingArgs(
       );
     }
     args.push("-i", "-");
+  } else if (options.dedupFrames) {
+    args.push("-f", "matroska", "-i", "-");
   } else {
     const inputCodec = imageFormat === "png" ? "png" : "mjpeg";
     args.push(
@@ -614,7 +625,11 @@ export function buildStreamingArgs(
     args.push("-deadline", vp9Deadline(preset, vp9DeadlineSetting));
     args.push("-row-mt", "1");
     appendVp9CpuUsedArg(args, vp9CpuUsed);
-    args.push("-vf", sdrFilterKeepingAlpha(pixelFormat));
+    const vp9Filter = sdrFilterKeepingAlpha(pixelFormat);
+    args.push(
+      "-vf",
+      options.dedupFrames ? `${vp9Filter},fps=${fpsToFfmpegArg(fps)}:round=near` : vp9Filter,
+    );
     if (pixelFormat === "yuva420p") {
       args.push("-auto-alt-ref", "0");
       args.push("-metadata:s:v:0", "alpha_mode=1");
@@ -660,9 +675,17 @@ export function buildStreamingArgs(
     } else {
       // Pad odd dimensions up to even so 4:2:0 encoders (software and
       // nvenc/videotoolbox/qsv/amf) don't abort with "height not divisible by 2".
+      const paddedFilter = withEvenDimensionPad(
+        frameFilter,
+        pixelFormat,
+        options.width,
+        options.height,
+      );
       args.push(
         "-vf",
-        withEvenDimensionPad(frameFilter, pixelFormat, options.width, options.height),
+        options.dedupFrames
+          ? `${paddedFilter},fps=${fpsToFfmpegArg(fps)}:round=near`
+          : paddedFilter,
       );
     }
 
@@ -707,12 +730,22 @@ async function spawnStreamingEncoderOnce(
   const gpuEncoder = options.useGpu ? await gpuEncoderFor(options) : null;
 
   const nvencPresets = gpuEncoder === "nvenc" ? await getCachedNvencPresets() : undefined;
-  const args = buildStreamingArgs(options, outputPath, gpuEncoder, nvencPresets);
+  const useMkvDedup = canUseMkvFrameDedup(options, gpuEncoder);
+  const resolvedOptions = useMkvDedup ? { ...options, dedupFrames: true } : options;
+  const args = buildStreamingArgs(resolvedOptions, outputPath, gpuEncoder, nvencPresets);
   const checksJpeg = !options.rawInputFormat && (options.imageFormat ?? "jpeg") === "jpeg";
   return spawnFfmpegStream(outputPath, args, {
     signal,
     config,
     belowNormalPriority: options.belowNormalPriority,
+    mkvDedup: useMkvDedup
+      ? {
+          imageFormat: options.imageFormat ?? "jpeg",
+          fps: options.fps,
+          width: options.width,
+          height: options.height,
+        }
+      : undefined,
     checkFrame: checksJpeg
       ? (frame, index) => {
           const error = jpegInputError(frame);
@@ -734,11 +767,13 @@ export function spawnFfmpegStream(
     signal,
     config,
     belowNormalPriority,
+    mkvDedup,
     checkFrame,
   }: {
     signal?: AbortSignal;
     config?: Partial<Pick<EngineConfig, "ffmpegStreamingTimeout">>;
     belowNormalPriority?: boolean;
+    mkvDedup?: MkvFrameDedupConfig;
     checkFrame?: (frame: Buffer, index: number) => void;
   },
 ): StreamingEncoder {
@@ -845,6 +880,28 @@ export function spawnFfmpegStream(
 
   let inputFrameIndex = 0;
   let drainWaitMs = 0;
+  let lastRawFrame: Buffer | null = null;
+  let lastWrittenIndex = -1;
+
+  const writePayload = async (
+    stdin: NonNullable<ChildProcess["stdin"]>,
+    payload: Buffer,
+  ): Promise<boolean> => {
+    const accepted = stdin.write(payload);
+    if (accepted) {
+      managed.markActivity();
+      return true;
+    }
+    const drainStart = Date.now();
+    const drainResult = await waitForDrainOrExit(stdin);
+    drainWaitMs += Date.now() - drainStart;
+    if (drainResult !== "drain" || exitStatus !== "running") {
+      return false;
+    }
+    managed.markActivity();
+    return true;
+  };
+
   const encoder: StreamingEncoder = {
     writeFrame: async (buffer: Buffer): Promise<boolean> => {
       const stdin = ffmpeg.stdin;
@@ -859,6 +916,16 @@ export function spawnFfmpegStream(
         await exitPromise;
         return false;
       }
+      if (
+        mkvDedup &&
+        lastRawFrame !== null &&
+        buffer.length === lastRawFrame.length &&
+        buffer.equals(lastRawFrame)
+      ) {
+        inputFrameIndex++;
+        managed.markActivity();
+        return true;
+      }
       // Copy the buffer before writing — Node streams hold a reference to the
       // provided buffer and drain it asynchronously. The HDR path's compositor
       // reuses pre-allocated transOutput/normalCanvas buffers across frames,
@@ -866,31 +933,18 @@ export function spawnFfmpegStream(
       // and flicker.
       const copy = Buffer.from(buffer);
       checkFrame?.(copy, inputFrameIndex);
-      const accepted = stdin.write(copy);
-      inputFrameIndex++;
-      // Reset inactivity timer immediately ONLY on `accepted === true`. `true`
-      // means the write went through to the kernel pipe without buffering in
-      // Node — proof FFmpeg is actually consuming. `false` means Node's writable
-      // stream had to buffer (FFmpeg hasn't drained the pipe yet); we await
-      // `drain` before letting callers produce the next frame, and only reset
-      // after drain proves consumption. We deliberately don't reset before
-      // drain so a hung FFmpeg with a still-producing Chrome can't keep us
-      // alive forever while Node's stdin buffer grows to OOM. If FFmpeg exits
-      // before draining, waitForDrainOrExit returns "exit", removes its
-      // one-shot listeners, and callers see `false` instead of hanging.
-      if (accepted) {
-        managed.markActivity();
-        return true;
+      const frameIndex = inputFrameIndex++;
+      let payload: Buffer = copy;
+      if (mkvDedup) {
+        const cluster = buildMkvFrameCluster(frameTimestampMicros(frameIndex, mkvDedup.fps), copy);
+        payload =
+          frameIndex === 0
+            ? Buffer.concat([buildMkvStreamHeader(mkvDedup, copy), cluster])
+            : cluster;
+        lastRawFrame = copy;
+        lastWrittenIndex = frameIndex;
       }
-
-      const drainStart = Date.now();
-      const drainResult = await waitForDrainOrExit(stdin);
-      drainWaitMs += Date.now() - drainStart;
-      if (drainResult !== "drain" || exitStatus !== "running") {
-        return false;
-      }
-      managed.markActivity();
-      return true;
+      return writePayload(stdin, payload);
     },
 
     close: async (onEncoded?: (frames: number) => void): Promise<StreamingEncoderResult> => {
@@ -910,6 +964,22 @@ export function spawnFfmpegStream(
         onEncoded(framesEncoded);
       }
       const stdin = ffmpeg.stdin;
+      const tailFrame = lastRawFrame;
+      lastRawFrame = null;
+      if (
+        mkvDedup &&
+        tailFrame !== null &&
+        lastWrittenIndex < inputFrameIndex - 1 &&
+        exitStatus === "running" &&
+        stdin &&
+        !stdin.destroyed
+      ) {
+        const tailCluster = buildMkvFrameCluster(
+          frameTimestampMicros(inputFrameIndex - 1, mkvDedup.fps),
+          tailFrame,
+        );
+        await writePayload(stdin, tailCluster);
+      }
       if (stdin && !stdin.destroyed) {
         await new Promise<void>((resolve) => {
           stdin.end(() => resolve());
