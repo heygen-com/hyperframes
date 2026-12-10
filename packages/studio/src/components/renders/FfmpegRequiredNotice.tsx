@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { copyTextToClipboard } from "../../utils/clipboard";
 import type { FfmpegStatus } from "./useFfmpegStatus";
+import { useStudioI18n } from "../../i18n/StudioI18n";
 
 const DOWNLOAD_URL = "https://ffmpeg.org/download.html";
 const CUE_MS = 1600;
@@ -29,7 +30,7 @@ export const FfmpegRequiredNotice = memo(function FfmpegRequiredNotice({
   checking: boolean;
   onRecheck: () => void;
 }) {
-  const [copied, setCopied] = useState(false);
+  const { t } = useStudioI18n();
   // A recheck that finds nothing changes no other pixel on screen, so without
   // this the button reads as broken at the exact moment the user is most
   // unsure. Motion alone would not do: the result has to survive being missed.
@@ -52,13 +53,6 @@ export const FfmpegRequiredNotice = memo(function FfmpegRequiredNotice({
 
   useEffect(() => () => clearTimeout(cueTimer.current), []);
 
-  const copy = async (command: string) => {
-    const ok = await copyTextToClipboard(command);
-    if (!ok) return;
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), CUE_MS);
-  };
-
   // Concentric: outer radius (12) minus padding (10) equals the inner radius
   // (2). Mismatched nesting here is what makes a card look subtly wrong.
   return (
@@ -68,17 +62,61 @@ export const FfmpegRequiredNotice = memo(function FfmpegRequiredNotice({
     >
       <div className="flex flex-col gap-0.5">
         <span className="text-[11px] font-semibold text-warning-ink">
-          {status.title ?? "FFmpeg not found"}
+          {status.title ?? t("render.ffmpegTitle")}
         </span>
         {/* text-2, not the panel's usual text-4 for secondary copy: the amber
             wash lifts the background, and text-4 measures 2.2:1 on it against
             the 4.5:1 minimum. This is the line that explains why Export is
             off, so it has to be readable. text-2 measures 6.6:1. */}
         <span className="text-[10px] leading-snug text-pretty text-panel-text-2">
-          {status.detail ?? "FFmpeg is required to encode video."}
+          {status.detail ?? t("render.ffmpegDetail")}
         </span>
       </div>
 
+      <FfmpegInstallation status={status} />
+
+      <div className="flex items-center gap-3">
+        <button
+          type="button"
+          onClick={onRecheck}
+          disabled={checking}
+          className={`rounded-xs py-0.5 text-[10px] font-medium text-warning-ink underline-offset-2 transition-colors hover:underline disabled:opacity-50 ${FOCUS_RING}`}
+        >
+          {checking ? t("render.checking") : t("render.recheck")}
+        </button>
+        <a
+          href={DOWNLOAD_URL}
+          target="_blank"
+          rel="noreferrer"
+          className={`rounded-xs py-0.5 text-[10px] text-panel-text-2 underline-offset-2 transition-colors hover:text-panel-text-0 hover:underline ${FOCUS_RING}`}
+        >
+          {t("render.installOptions")}
+        </a>
+        {/* Last in the row and only ever appended, so appearing and vanishing
+            moves nothing that sits before it. */}
+        <span
+          aria-live="polite"
+          className="ml-auto text-[10px] text-panel-text-2 transition-opacity"
+        >
+          {recheckFailed ? t("render.stillMissing") : ""}
+        </span>
+      </div>
+    </div>
+  );
+});
+
+function FfmpegInstallation({ status }: { status: FfmpegStatus }) {
+  const { t } = useStudioI18n();
+  const [copied, setCopied] = useState(false);
+  const copy = async (command: string) => {
+    const ok = await copyTextToClipboard(command);
+    if (!ok) return;
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), CUE_MS);
+  };
+
+  return (
+    <>
       {status.command ? (
         <div className="flex items-center gap-1.5">
           <code className="flex-1 overflow-x-auto whitespace-nowrap rounded-xs bg-input px-2 py-1 text-[10px] text-panel-text-2">
@@ -91,7 +129,7 @@ export const FfmpegRequiredNotice = memo(function FfmpegRequiredNotice({
             onClick={() => void copy(status.command ?? "")}
             className={`h-6 w-14 shrink-0 rounded-xs border border-amber-500/30 text-[10px] font-medium text-warning-ink transition-colors hover:bg-amber-500/20 active:scale-[0.98] ${FOCUS_RING}`}
           >
-            {copied ? "Copied" : "Copy"}
+            {copied ? t("common.copied") : t("common.copy")}
           </button>
         </div>
       ) : (
@@ -101,33 +139,6 @@ export const FfmpegRequiredNotice = memo(function FfmpegRequiredNotice({
           </span>
         )
       )}
-
-      <div className="flex items-center gap-3">
-        <button
-          type="button"
-          onClick={onRecheck}
-          disabled={checking}
-          className={`rounded-xs py-0.5 text-[10px] font-medium text-warning-ink underline-offset-2 transition-colors hover:underline disabled:opacity-50 ${FOCUS_RING}`}
-        >
-          {checking ? "Checking…" : "Recheck"}
-        </button>
-        <a
-          href={DOWNLOAD_URL}
-          target="_blank"
-          rel="noreferrer"
-          className={`rounded-xs py-0.5 text-[10px] text-panel-text-2 underline-offset-2 transition-colors hover:text-panel-text-0 hover:underline ${FOCUS_RING}`}
-        >
-          Other install options
-        </a>
-        {/* Last in the row and only ever appended, so appearing and vanishing
-            moves nothing that sits before it. */}
-        <span
-          aria-live="polite"
-          className="ml-auto text-[10px] text-panel-text-2 transition-opacity"
-        >
-          {recheckFailed ? "Still not found" : ""}
-        </span>
-      </div>
-    </div>
+    </>
   );
-});
+}

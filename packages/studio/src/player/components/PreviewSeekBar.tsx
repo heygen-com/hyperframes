@@ -1,3 +1,4 @@
+import { useStudioI18n } from "../../i18n/StudioI18n";
 import { memo, useEffect, useRef, type PointerEvent } from "react";
 import { formatTime } from "../lib/time";
 import { liveTime, usePlayerStore } from "../store/playerStore";
@@ -11,6 +12,7 @@ export const PreviewSeekBar = memo(function PreviewSeekBar({
   disabled: boolean;
   onSeek: (time: number, options?: { settled?: boolean }) => void;
 }) {
+  const { t } = useStudioI18n();
   const inputRef = useRef<HTMLInputElement>(null);
   const settledRef = useRef(true);
 
@@ -25,7 +27,10 @@ export const PreviewSeekBar = memo(function PreviewSeekBar({
     if (!input) return;
     const updateTime = (time: number) => {
       input.value = String(time);
-      const text = `${formatTime(time)} of ${formatTime(duration)}`;
+      const text = t("player.timeOfDuration", {
+        time: formatTime(time),
+        duration: formatTime(duration),
+      });
       if (input.getAttribute("aria-valuetext") !== text) input.setAttribute("aria-valuetext", text);
     };
     updateTime(usePlayerStore.getState().currentTime);
@@ -33,7 +38,7 @@ export const PreviewSeekBar = memo(function PreviewSeekBar({
     return () => {
       unsubscribe();
     };
-  }, [duration]);
+  }, [duration, t]);
 
   return (
     <div className="flex h-3 items-center px-3">
@@ -45,7 +50,7 @@ export const PreviewSeekBar = memo(function PreviewSeekBar({
         step="any"
         defaultValue={0}
         disabled={disabled || duration <= 0}
-        aria-label="Seek preview"
+        aria-label={t("player.seek")}
         onPointerDown={() => {
           settledRef.current = false;
         }}
