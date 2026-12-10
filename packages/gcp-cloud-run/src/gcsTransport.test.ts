@@ -13,6 +13,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -302,5 +303,41 @@ describe("content-addressed v2 artifacts", () => {
       downloadGcsObjectToFileVerified(asStorage(gcs), uri, destination, expected),
     ).rejects.toMatchObject({ name: "PLAN_ARTIFACT_DIGEST_MISMATCH" });
     expect(existsSync(destination)).toBe(false);
+  });
+});
+
+describe("untarDirectory size limit", () => {
+  const SILENCE_BYTES = 64 * 1024 * 1024;
+
+  it("unpacks a project holding a long silent audio file", async () => {
+    const src = mkTmp("hf-tar-silent-");
+    writeFileSync(join(src, "index.html"), "<p>");
+    writeFileSync(join(src, "silence.wav"), Buffer.alloc(SILENCE_BYTES));
+    const work = mkTmp("hf-tar-silent-work-");
+    await tarDirectory(src, join(work, "project.tar.gz"));
+
+    await untarDirectory(join(work, "project.tar.gz"), join(work, "out"));
+    expect(statSync(join(work, "out", "silence.wav")).size).toBe(SILENCE_BYTES);
+  }, 60_000);
+
+  it("refuses a project that unpacks past the size limit, and names the limit", async () => {
+    const src = mkTmp("hf-tar-cap-");
+    writeFileSync(join(src, "index.html"), "<p>");
+    writeFileSync(join(src, "big.bin"), Buffer.alloc(2_000_000));
+    const work = mkTmp("hf-tar-cap-work-");
+    await tarDirectory(src, join(work, "project.tar.gz"));
+
+    process.env.HYPERFRAMES_MAX_PROJECT_UNPACK_BYTES = "1000000";
+    try {
+      await expect(untarDirectory(join(work, "project.tar.gz"), join(work, "out"))).rejects.toThrow(
+        "1000000 bytes",
+      );
+      process.env.HYPERFRAMES_MAX_PROJECT_UNPACK_BYTES = "1e3x";
+      await expect(untarDirectory(join(work, "project.tar.gz"), join(work, "out"))).rejects.toThrow(
+        "must be a whole number of bytes",
+      );
+    } finally {
+      delete process.env.HYPERFRAMES_MAX_PROJECT_UNPACK_BYTES;
+    }
   });
 });

@@ -69,6 +69,7 @@
   "src/services/render/deliveryRender.integration.test.ts",
   "src/services/render/firstFrameStartingState.integration.test.ts",
   "src/services/render/layeredAlpha.integration.test.ts",
+  "src/services/render/layeredSceneStacking.integration.test.ts",
   "src/services/render/setupRejected.integration.test.ts",
   "src/services/render/hdrAlphaVideo.integration.test.ts",
   "src/services/render/hdrDroppedEffects.integration.test.ts",
@@ -98,5 +99,6 @@
   "src/services/render/stages/videoAudioProbe.test.ts",
   "src/services/render/videoShownBoxes.integration.test.ts",
   "src/services/render/runtimeGif.integration.test.ts",
-  "src/services/render/captureEncoderPriority.integration.test.ts"
+  "src/services/render/captureEncoderPriority.integration.test.ts",
+  "src/services/render/framesGoneBeforeMux.integration.test.ts"
 ]

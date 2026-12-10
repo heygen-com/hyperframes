@@ -255,9 +255,13 @@ export async function seekInjectAndQueryStacking(
   seekKey: HdrPerfTimingKey,
   injectKey: HdrPerfTimingKey,
   stackingKey: HdrPerfTimingKey,
+  transition?: Pick<TransitionRange, "fromScene" | "toScene">,
 ): Promise<ElementStackingInfo[]> {
   await seekAndInject(page, time, beforeCaptureHook, hdrPerf, seekKey, injectKey);
-  return timeHdrPhaseAsync(hdrPerf, stackingKey, () => queryElementStacking(page, nativeHdrIds));
+  const sceneIds = transition ? [transition.fromScene, transition.toScene] : [];
+  return timeHdrPhaseAsync(hdrPerf, stackingKey, () =>
+    queryElementStacking(page, nativeHdrIds, sceneIds),
+  );
 }
 
 export async function drawNormalFrame(
@@ -442,6 +446,7 @@ export async function captureTransitionFrameOnWorker(
     "frameSeekMs",
     "frameInjectMs",
     "stackingQueryMs",
+    transition,
   );
   const sceneAIds = new Set(sceneElements[transition.fromScene] ?? []);
   const sceneBIds = new Set(sceneElements[transition.toScene] ?? []);
