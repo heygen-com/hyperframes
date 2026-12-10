@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import {
   linkSync,
   lstatSync,
@@ -15,12 +15,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { createSync, listSync } from "tar";
-import { tarDirectory, untarDirectory } from "./s3Transport.js";
+import { archiveWarnings, tarDirectory, untarDirectory } from "./s3Transport.js";
 
 /** A gzipped tar written byte by byte, so it can hold entries a tar writer refuses to make. */
 function craftTarball(
   path: string,
-  entries: { name: string; type: "0" | "1" | "5" | "x"; body?: string; link?: string }[],
+  entries: { name: string; type: "0" | "1" | "2" | "5" | "x"; body?: string; link?: string }[],
 ) {
   const blocks: Buffer[] = [];
   for (const entry of entries) {
@@ -52,6 +52,12 @@ afterAll(() => {
 });
 
 describe("untarDirectory", () => {
+  let warn: ReturnType<typeof spyOn>;
+  beforeEach(() => {
+    warn = spyOn(console, "warn").mockImplementation(() => undefined);
+  });
+  afterEach(() => warn.mockRestore());
+
   it("leaves out symbolic links and unpacks hard links as separate plain files", async () => {
     const sourceDir = join(scratchRoot, "src-links");
     const destDir = join(scratchRoot, "dest-links");
@@ -115,7 +121,6 @@ describe("untarDirectory", () => {
 
   it("refuses entries that would leave the project folder", async () => {
     const work = mkdtempSync(join(scratchRoot, "outside-folder-"));
-    const warn = spyOn(console, "warn").mockImplementation(() => undefined);
     const tarPath = join(work, "outside.tar.gz");
     craftTarball(tarPath, [
       { name: "index.html", type: "0", body: "<p>" },
@@ -125,15 +130,44 @@ describe("untarDirectory", () => {
       { name: "/abs.txt", type: "0", body: "kept inside" },
       { name: "PaxHeader", type: "x", body: "19 path=../pax.txt\n" },
       { name: "placeholder.txt", type: "0", body: "OUT" },
+      { name: "link", type: "2", link: "index.html" },
+      { name: "../line\nbreak.txt", type: "0", body: "OUT" },
     ]);
 
     const destDir = join(work, "extracted");
     await untarDirectory(tarPath, destDir);
     expect(readdirSync(work).sort()).toEqual(["extracted", "outside.tar.gz"]);
     expect(readdirSync(destDir).sort()).toEqual(["abs.txt", "index.html"]);
-    const warned = warn.mock.calls.map((call) => String(call[0])).join("\n");
-    for (const name of ["../above.txt", "up", "../pax.txt"]) expect(warned).toContain(name);
-    warn.mockRestore();
+    const warned = warn.mock.calls.map((call) => String(call[0]));
+    for (const line of [
+      'archive entry "../above.txt": path contains',
+      'archive entry "up": linkpath contains',
+      'archive entry "root": stripping / from absolute linkpath',
+      'archive entry "abs.txt": stripping / from absolute path',
+      'archive entry "../pax.txt": path contains',
+      'archive entry "link" left out: SymbolicLink',
+      'archive entry "../line\\nbreak.txt": path contains',
+    ]) {
+      expect(warned.some((text) => text.startsWith(`[s3Transport] ${line}`))).toBe(true);
+    }
+    expect(warned.every((text) => !text.includes("\n"))).toBe(true);
+  });
+
+  it("logs at most 20 archive warnings, then how many more there were", async () => {
+    const work = mkdtempSync(join(scratchRoot, "many-"));
+    const tarball = join(work, "many.tar.gz");
+    craftTarball(
+      tarball,
+      Array.from({ length: 25 }, (_, i) => ({
+        name: `../n${i}.txt`,
+        type: "0" as const,
+        body: "OUT",
+      })),
+    );
+
+    await untarDirectory(tarball, join(work, "extracted"));
+    expect(warn.mock.calls).toHaveLength(21);
+    expect(String(warn.mock.calls[20]?.[0])).toBe("[s3Transport] and 5 more archive warnings");
   });
 });
 
@@ -170,5 +204,36 @@ describe("untarDirectory size limit", () => {
     } finally {
       delete process.env.HYPERFRAMES_MAX_PROJECT_UNPACK_BYTES;
     }
+  });
+});
+
+describe("archiveWarnings", () => {
+  let warn: ReturnType<typeof spyOn>;
+  beforeEach(() => {
+    warn = spyOn(console, "warn").mockImplementation(() => undefined);
+  });
+  afterEach(() => warn.mockRestore());
+
+  it("names a reader warning that has no entry without calling it an entry", () => {
+    archiveWarnings().onwarn("TAR_ENTRY_INVALID", "checksum failure", {});
+    expect(String(warn.mock.calls[0]?.[0])).toBe(
+      "[s3Transport] archive: checksum failure (TAR_ENTRY_INVALID)",
+    );
+  });
+
+  it("fails the unpack when this machine cannot write, not when the archive is malformed", () => {
+    const malformed = archiveWarnings();
+    malformed.onwarn("TAR_ENTRY_ERROR", "EEXIST: file already exists, mkdir 'a'", {
+      code: "EEXIST",
+      entry: { path: "a/b" },
+    });
+    expect(() => malformed.finish()).not.toThrow();
+
+    const full = archiveWarnings();
+    full.onwarn("TAR_ENTRY_ERROR", "ENOSPC: no space left on device, write", {
+      code: "ENOSPC",
+      entry: { path: "big.bin" },
+    });
+    expect(() => full.finish()).toThrow("could not write the project: ENOSPC");
   });
 });
