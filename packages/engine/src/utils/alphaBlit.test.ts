@@ -6,6 +6,9 @@ import {
   blitRgba8OverRgb48le,
   blitRgb48leRegion,
   blitRgb48leAffine,
+  greyToAlphaPlane,
+  premultipliedToRgba64le,
+  splitRgba64le,
   parseTransformMatrix,
   roundedRectAlpha,
   resampleRgb48leObjectFit,
@@ -1613,5 +1616,58 @@ describe("HDR blits through a mask in canvas space", () => {
     const [shown, hidden, half] = reds(canvas);
     expect([shown, hidden]).toEqual([60000, 1000]);
     expect(half).toBeCloseTo(30500, -2);
+  });
+});
+
+describe("Uint16Array fast paths match byte-wise fallback bit-for-bit", () => {
+  const unalignedCopy = (src: Buffer): Buffer => {
+    const backed = Buffer.alloc(src.length + 1);
+    src.copy(backed, 1);
+    return backed.subarray(1);
+  };
+
+  it("splitRgba64le, blitRgba8OverRgb48le, premultipliedToRgba64le, and greyToAlphaPlane agree across aligned and unaligned buffers", () => {
+    const width = 8;
+    const height = 4;
+    const count = width * height;
+    const rgba64 = Buffer.alloc(count * 8);
+    const domRgba = new Uint8Array(count * 4);
+    for (let i = 0; i < count; i++) {
+      rgba64.writeUInt16LE((i * 1973) & 65535, i * 8);
+      rgba64.writeUInt16LE((i * 4099) & 65535, i * 8 + 2);
+      rgba64.writeUInt16LE((i * 6131) & 65535, i * 8 + 4);
+      rgba64.writeUInt16LE(i % 5 === 0 ? 0 : i % 5 === 1 ? 32768 : 65535, i * 8 + 6);
+      domRgba[i * 4] = (i * 17) & 255;
+      domRgba[i * 4 + 1] = (i * 53) & 255;
+      domRgba[i * 4 + 2] = (i * 97) & 255;
+      domRgba[i * 4 + 3] = i % 3 === 0 ? 0 : i % 3 === 1 ? 127 : 255;
+    }
+
+    const alignedColour = Buffer.alloc(count * 6);
+    const unalignedColour = unalignedCopy(Buffer.alloc(count * 6));
+    const alignedAlpha = new Uint16Array(count);
+    const unalignedAlpha = new Uint16Array(count);
+    splitRgba64le(rgba64, alignedColour, alignedAlpha);
+    splitRgba64le(unalignedCopy(rgba64), unalignedColour, unalignedAlpha);
+    expect(alignedColour.equals(unalignedColour)).toBe(true);
+    expect(Array.from(alignedAlpha)).toEqual(Array.from(unalignedAlpha));
+
+    blitRgba8OverRgb48le(domRgba, alignedColour, width, height, "pq", alignedAlpha);
+    blitRgba8OverRgb48le(domRgba, unalignedColour, width, height, "pq", unalignedAlpha);
+    expect(alignedColour.equals(unalignedColour)).toBe(true);
+    expect(Array.from(alignedAlpha)).toEqual(Array.from(unalignedAlpha));
+
+    const alignedOut = Buffer.alloc(count * 8);
+    const unalignedOut = unalignedCopy(Buffer.alloc(count * 8));
+    premultipliedToRgba64le(alignedColour, alignedAlpha, alignedOut);
+    premultipliedToRgba64le(unalignedColour, unalignedAlpha, unalignedOut);
+    expect(alignedOut.equals(unalignedOut)).toBe(true);
+
+    const grey = Buffer.from(alignedColour);
+    const alignedClamped = greyToAlphaPlane(grey, alignedAlpha, alignedColour);
+    const unalignedClamped = greyToAlphaPlane(unalignedCopy(grey), unalignedAlpha, unalignedColour);
+    expect(alignedClamped).toBe(unalignedClamped);
+    expect(alignedColour.equals(unalignedColour)).toBe(true);
+    expect(Array.from(alignedAlpha)).toEqual(Array.from(unalignedAlpha));
   });
 });
