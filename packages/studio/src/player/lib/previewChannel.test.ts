@@ -9,6 +9,7 @@ import {
   PREVIEW_REJECTED,
   releaseEndedGestureHolds,
   previewAnswer,
+  previewComputedStyles,
   previewComputedStylesOfEvery,
   previewConsoleErrors,
   previewFontFaces,
@@ -17,10 +18,14 @@ import {
   previewEditingClient,
   previewFrameOpaque,
   previewRequest,
+  onPreviewRequestMiss,
+  type PreviewRequestMiss,
   previewSeekPainted,
   setFrameLoopStart,
+  expectPreviewDocument,
+  watchStudioNavigations,
 } from "./previewChannel";
-import { bridgePlaybackAdapter, watchPreviewFrame } from "./bridgePlayback";
+import { bridgePlaybackAdapter, onFrameStopped, watchPreviewFrame } from "./bridgePlayback";
 import { runtimeProtocolMetadata } from "@hyperframes/core/runtime/protocol";
 import { resolveFramePlaybackAdapter } from "../hooks/playbackAdapterResolution";
 import { detachedFakeIframe, serveEditingRequests } from "../hooks/timelinePlayerTestHarness";
@@ -70,6 +75,89 @@ function servedFrame(answer: (kind: string, params: unknown) => unknown, opaque 
   return { iframe, frame, handed };
 }
 
+function refusingFrame() {
+  const frame: Record<string, unknown> = {};
+  const iframe = detachedFakeIframe(frame);
+  const refuse = (port: MessagePort) =>
+    queueMicrotask(() => {
+      port.onmessage = (event: MessageEvent<{ id: number; kind: string }>) => {
+        if (event.data.kind === "runtime-snapshot") return;
+        if (event.data.kind === "hello")
+          return port.postMessage({ v: 1, id: event.data.id, ok: true });
+        const error = { code: "invalid-params", message: "bad params" };
+        port.postMessage({ v: 1, id: event.data.id, ok: false, error });
+      };
+    });
+  closers.push(serveEditingRequests(frame, () => null, refuse));
+  return iframe;
+}
+
+function watchMisses() {
+  const misses: PreviewRequestMiss[] = [];
+  closers.push(onPreviewRequestMiss((miss) => misses.push(miss)));
+  return misses;
+}
+
+const kindsAndOutcomes = (misses: PreviewRequestMiss[]) =>
+  misses.map(({ kind, outcome }) => ({ kind, outcome }));
+
+describe("onPreviewRequestMiss", () => {
+  it("reports one timeout with its kind for a request the frame never answers", async () => {
+    const misses = watchMisses();
+    expect(await previewAnswer(refusingFrame(), "runtime-snapshot", {}, 50)).toBeNull();
+    expect(kindsAndOutcomes(misses)).toEqual([{ kind: "runtime-snapshot", outcome: "timeout" }]);
+    expect(misses[0]?.elapsedMs).toBeGreaterThanOrEqual(45);
+  });
+
+  it("reports a refused request as rejected and an answered one not at all", async () => {
+    const misses = watchMisses();
+    expect(await previewAnswer(refusingFrame(), "wait-for-seek", {})).toBe(PREVIEW_REJECTED);
+    const { iframe } = servedFrame(() => ({ waited: true }));
+    expect(await previewRequest(iframe, "wait-for-seek", {})).toEqual({ waited: true });
+    expect(kindsAndOutcomes(misses)).toEqual([{ kind: "wait-for-seek", outcome: "rejected" }]);
+  });
+
+  it("reports a request cut off by the frame's next load, and a frame with no runtime, as frame-gone", async () => {
+    const misses = watchMisses();
+    const iframe = refusingFrame();
+    const cutOff = previewEditingClient(iframe).request("runtime-snapshot", {});
+    iframe.dispatchEvent(new Event("load"));
+    await expect(cutOff).rejects.toMatchObject({ code: "disposed" });
+    expect(await previewRequest(opaqueFrame().iframe, "wait-for-seek", {})).toBeNull();
+    expect(kindsAndOutcomes(misses)).toEqual([
+      { kind: "runtime-snapshot", outcome: "frame-gone" },
+      { kind: "wait-for-seek", outcome: "frame-gone" },
+    ]);
+  });
+
+  it("keeps the request and later listeners whole when a listener throws", async () => {
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    closers.push(() => quiet.mockRestore());
+    closers.push(
+      onPreviewRequestMiss(() => {
+        throw new Error("listener broke");
+      }),
+    );
+    const misses = watchMisses();
+    expect(await previewAnswer(refusingFrame(), "wait-for-seek", {})).toBe(PREVIEW_REJECTED);
+    expect(misses).toHaveLength(1);
+  });
+
+  it("tells a listener that re-registers while it is told about a miss only once", async () => {
+    let calls = 0;
+    let unsubscribe = () => {};
+    const listener = () => {
+      calls += 1;
+      unsubscribe();
+      if (calls < 5) unsubscribe = onPreviewRequestMiss(listener);
+    };
+    unsubscribe = onPreviewRequestMiss(listener);
+    closers.push(() => unsubscribe());
+    expect(await previewAnswer(refusingFrame(), "wait-for-seek", {})).toBe(PREVIEW_REJECTED);
+    expect(calls).toBe(1);
+  });
+});
+
 describe("previewFrameOpaque", () => {
   it("is true only for a frame whose window refuses a read", () => {
     expect(previewFrameOpaque(document.body.appendChild(document.createElement("iframe")))).toBe(
@@ -110,6 +198,358 @@ describe("previewEditingClient", () => {
     expect(handed).toHaveBeenCalledOnce();
   });
 
+  const PAGE = "the written page's secret";
+  const NONE = Symbol("no doc");
+
+  /** A frame whose pages post Studio an editing port each, as the runtime does; `asked` holds each port's requests. */
+  function sealed<T extends { iframe: HTMLIFrameElement }>(
+    frame: T,
+    secret = PAGE as string | null,
+  ): T {
+    expectPreviewDocument(frame.iframe, secret);
+    return sandboxed(frame);
+  }
+
+  function sandboxed<T extends { iframe: HTMLIFrameElement }>(frame: T): T {
+    frame.iframe.setAttribute("sandbox", "allow-scripts");
+    Object.defineProperty(frame.iframe.contentWindow, "document", {
+      get: () => {
+        throw new DOMException("blocked", "SecurityError");
+      },
+    });
+    return frame;
+  }
+
+  function offeringFrame(srcBeforeWatch?: string) {
+    const posted = vi.fn();
+    const frame: Record<string, unknown> = { postMessage: posted };
+    const iframe = detachedFakeIframe(frame);
+    if (srcBeforeWatch) iframe.setAttribute("src", srcBeforeWatch);
+    closers.push(watchStudioNavigations(iframe));
+    const asked: string[][] = [];
+    const offer = (doc: unknown = PAGE) => {
+      const { port1: page, port2: studio } = new MessageChannel();
+      const kinds: string[] = [];
+      asked.push(kinds);
+      closers.push(() => page.close());
+      page.onmessage = (event: MessageEvent<{ id: number; kind: string }>) => {
+        kinds.push(event.data.kind);
+        page.postMessage({ v: 1, id: event.data.id, ok: true, result: { waited: false } });
+      };
+      const data = {
+        source: "hf-preview",
+        type: "editing-port",
+        v: 1,
+        ...(doc !== NONE && { doc }),
+      };
+      window.dispatchEvent(
+        new MessageEvent("message", { source: frame as unknown as Window, data, ports: [studio] }),
+      );
+      return page;
+    };
+    const write = async (src: string) => {
+      iframe.setAttribute("src", src);
+      await Promise.resolve();
+    };
+    const load = () => iframe.dispatchEvent(new Event("load"));
+    const waited = () => previewEditingClient(iframe).request("wait-for-seek", {});
+    return { iframe, posted, asked, offer, write, load, waited };
+  }
+
+  // fails without the fix: a page that reopened itself before load got the channel Studio offered it.
+  it("talks only over the first port offered after Studio's only write, from that write's load", async () => {
+    const frame = offeringFrame();
+    frame.offer();
+    await frame.write("/api/projects/demo/preview");
+    frame.offer();
+    frame.offer();
+    frame.load();
+    await expect(frame.waited()).resolves.toEqual({ waited: false });
+    expect(frame.asked).toEqual([[], ["hello", "wait-for-seek"], []]);
+
+    await frame.write("/api/projects/demo/preview?again=1");
+    frame.offer();
+    frame.load();
+    await expect(frame.waited()).rejects.toMatchObject({ code: "disposed" });
+    frame.load();
+    await expect(frame.waited()).rejects.toMatchObject({ code: "disposed" });
+    expect(frame.asked[3]).toEqual([]);
+    expect(frame.posted).not.toHaveBeenCalled();
+  });
+
+  // fails without the fix: Studio only took a port offered at load, which no released runtime offers.
+  it("edits a page on a released runtime, which hands over its port only when asked", async () => {
+    const frame = offeringFrame();
+    frame.posted.mockImplementation((data: unknown) => {
+      expect(data).toEqual({ source: "hf-parent", type: "editing-connect", v: 1 });
+      frame.offer();
+    });
+    await frame.write("/api/projects/demo/preview");
+    frame.load();
+    await expect(frame.waited()).resolves.toEqual({ waited: false });
+    expect(frame.posted).toHaveBeenCalledOnce();
+  });
+
+  // fails without the fix: Studio closed a port it ignored, which another listener on its window held too.
+  it("leaves open a port it does not take, for any other listener holding it", async () => {
+    const frame = offeringFrame();
+    await frame.write("/api/projects/demo/preview");
+    frame.offer();
+    frame.load();
+    await frame.waited();
+    const { port1: page, port2: other } = new MessageChannel();
+    closers.push(() => page.close());
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: frame.iframe.contentWindow,
+        data: { source: "hf-preview", type: "editing-port", v: 1 },
+        ports: [other],
+      }),
+    );
+    const heard = new Promise((resolve) => (other.onmessage = (event) => resolve(event.data)));
+    page.postMessage("still open");
+    await expect(heard).resolves.toBe("still open");
+  });
+
+  // fails without the fix: a sealed page that posted no port at load was asked, and could answer with its own.
+  it("asks nothing of a sealed page whose load brought no port, and edits nothing there", async () => {
+    const frame = sealed(offeringFrame());
+    frame.posted.mockImplementation(() => frame.offer());
+    await frame.write("/api/projects/demo/preview");
+    frame.load();
+    await expect(frame.waited()).rejects.toMatchObject({ code: "disposed" });
+    expect(frame.posted).not.toHaveBeenCalled();
+  });
+
+  // fails without the fix: a sealed page whose load brought no port still had its next handoff taken.
+  it("rejects a port a sealed page hands over after its load", async () => {
+    const frame = sealed(offeringFrame());
+    await frame.write("/api/projects/demo/preview");
+    frame.load();
+    frame.offer();
+    await expect(frame.waited()).rejects.toMatchObject({ code: "disposed" });
+    expect(frame.asked).toEqual([[]]);
+  });
+
+  it("keeps a sealed page to the port its runtime posted first, refusing a later page's before the load", async () => {
+    const frame = sealed(offeringFrame());
+    await frame.write("/api/projects/demo/preview");
+    frame.offer();
+    frame.offer();
+    frame.load();
+    await expect(frame.waited()).resolves.toEqual({ waited: false });
+    expect(frame.asked).toEqual([["hello", "wait-for-seek"], []]);
+  });
+
+  it("keeps no channel to a page a sealed frame navigates to after its runtime's offer", async () => {
+    const frame = sealed(offeringFrame());
+    await frame.write("/api/projects/demo/preview");
+    frame.offer();
+    frame.load();
+    await expect(frame.waited()).resolves.toEqual({ waited: false });
+    frame.offer();
+    frame.load();
+    await expect(frame.waited()).rejects.toMatchObject({ code: "disposed" });
+    expect(frame.asked).toEqual([["hello", "wait-for-seek"], []]);
+  });
+
+  const PUSHES = [
+    { v: 1, event: "key", key: { type: "keydown", key: "z", code: "KeyZ", metaKey: true } },
+    { v: 1, event: "canvas-key-action", action: "delete", actionId: 1, revision: 1, handles: [] },
+    { v: 1, event: "text-edit-ended", reason: "blur" },
+    { v: 1, id: 1, ok: true, result: { waited: true } },
+  ];
+
+  // fails without the fix: the first port a sealed frame posted was Studio's channel, whichever script posted it.
+  it.each([
+    ["no secret", NONE],
+    ["another page's secret", "guess"],
+    ["a null secret", null],
+    ["an object", { toString: () => PAGE }],
+  ])("never talks over a page script's port, sent with %s", async (_name, doc) => {
+    const frame = sealed(offeringFrame());
+    const forged = [frame.offer(doc)];
+    await frame.write("/api/projects/demo/preview");
+    forged.push(frame.offer(doc));
+    frame.offer();
+    forged.push(frame.offer(doc));
+    frame.load();
+    const client = previewEditingClient(frame.iframe);
+    const heard = vi.fn();
+    client.onKey(heard);
+    client.onCanvasKeyAction(heard);
+    client.onTextEditEnded(heard);
+    forged.push(frame.offer(doc));
+    for (const port of forged) for (const push of PUSHES) port.postMessage(push);
+    await expect(frame.waited()).resolves.toEqual({ waited: false });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(heard).not.toHaveBeenCalled();
+    expect(frame.asked).toEqual([[], [], ["hello", "wait-for-seek"], [], []]);
+  });
+
+  // fails without the fix: with the runtime kept from posting, a page script's port became the channel.
+  it.each([
+    ["the runtime posted none", PAGE],
+    ["Studio has no secret for the page", null],
+  ])("has no channel from page scripts when %s", async (_name, secret) => {
+    const frame = sealed(offeringFrame(), secret);
+    await frame.write("/api/projects/demo/preview");
+    for (const doc of [NONE, null, ""]) frame.offer(doc);
+    frame.load();
+    for (const doc of [NONE, null, ""]) frame.offer(doc);
+    await expect(frame.waited()).rejects.toMatchObject({ code: "disposed" });
+    expect(frame.asked.flat()).toEqual([]);
+  });
+
+  it("has no channel to a sealed frame whose write named no page", async () => {
+    const frame = sandboxed(offeringFrame());
+    await frame.write("/api/projects/demo/preview");
+    frame.offer();
+    frame.load();
+    await expect(frame.waited()).rejects.toMatchObject({ code: "disposed" });
+  });
+
+  it("takes the port a sealed page's runtime posts before its load", async () => {
+    const frame = sealed(offeringFrame());
+    await frame.write("/api/projects/demo/preview");
+    frame.offer();
+    frame.load();
+    await expect(frame.waited()).resolves.toEqual({ waited: false });
+  });
+
+  it("asks nothing of a page whose runtime posted its port, so only that port is taken", async () => {
+    const frame = offeringFrame();
+    await frame.write("/api/projects/demo/preview");
+    frame.offer();
+    frame.load();
+    frame.offer();
+    await expect(frame.waited()).resolves.toEqual({ waited: false });
+    expect(frame.posted).not.toHaveBeenCalled();
+    expect(frame.asked).toEqual([["hello", "wait-for-seek"], []]);
+  });
+
+  it("holds a client made before the write's load until that load, and asks nothing of the frame before it", async () => {
+    const frame = offeringFrame();
+    frame.load();
+    await frame.write("/api/projects/demo/preview");
+    const asking = frame.waited();
+    frame.offer();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(frame.asked).toEqual([[]]);
+    frame.load();
+    await expect(asking).resolves.toEqual({ waited: false });
+    expect(frame.posted).not.toHaveBeenCalled();
+  });
+
+  // fails without the fix: the early client lived on into Studio's page, past what it set up for the empty one.
+  it("ends a client made before Studio's write, and serves the written page with a fresh one", async () => {
+    const frame = offeringFrame("about:blank");
+    const early = previewEditingClient(frame.iframe);
+    await expect(early.ready).rejects.toMatchObject({ code: "disposed" });
+    await frame.write("/api/projects/demo/preview");
+    frame.offer();
+    frame.load();
+    expect(previewEditingClient(frame.iframe)).not.toBe(early);
+    await expect(frame.waited()).resolves.toEqual({ waited: false });
+  });
+
+  it("counts a write made earlier in the same task when a client is made", async () => {
+    const frame = offeringFrame();
+    frame.iframe.setAttribute("src", "/api/projects/demo/preview");
+    const asking = frame.waited();
+    frame.offer();
+    frame.load();
+    await expect(asking).resolves.toEqual({ waited: false });
+  });
+
+  // fails without the fix: a load processed before the runtime's queued offer left the load with no channel.
+  it("takes the runtime's port when its offer arrives just after the write's load", async () => {
+    const frame = offeringFrame();
+    await frame.write("/api/projects/demo/preview");
+    const asking = frame.waited();
+    frame.load();
+    frame.offer();
+    frame.offer();
+    await expect(asking).resolves.toEqual({ waited: false });
+    expect(frame.asked).toEqual([["hello", "wait-for-seek"], []]);
+  });
+
+  // fails without the fix: the read's own one-second probe answered null while the load was still to come.
+  it("answers a read asked before a slow load from the port offered just after that load", async () => {
+    const frame = offeringFrame();
+    await frame.write("/api/projects/demo/preview");
+    const answer = previewAnswer(frame.iframe, "wait-for-seek", {});
+    await new Promise((resolve) => setTimeout(resolve, AGENT_PROBE_MS + 200));
+    frame.load();
+    frame.offer();
+    await expect(answer).resolves.toEqual({ waited: false });
+  });
+
+  // fails without the fix: a written frame that never loaded held the read with no timer running.
+  it("answers a read on a written frame that never loads at the read's own timeout, as a timeout", async () => {
+    const misses = watchMisses();
+    const frame = offeringFrame();
+    await frame.write("/api/projects/demo/preview");
+    const started = Date.now();
+    await expect(previewAnswer(frame.iframe, "wait-for-seek", {}, 100)).resolves.toBeNull();
+    expect(Date.now() - started).toBeLessThan(400);
+    expect(kindsAndOutcomes(misses)).toEqual([{ kind: "wait-for-seek", outcome: "timeout" }]);
+  });
+
+  // fails without the fix: the timeout was reported from the request's send, after the read's wait for its port.
+  it("gives a read whose load came late only what is left of its timeout for the answer", async () => {
+    const misses = watchMisses();
+    const frame = offeringFrame();
+    await frame.write("/api/projects/demo/preview");
+    const started = Date.now();
+    const answer = previewAnswer(frame.iframe, "wait-for-seek", {}, 250);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const { port1: page, port2: studio } = new MessageChannel();
+    closers.push(() => page.close());
+    page.onmessage = (event: MessageEvent<{ id: number; kind: string }>) => {
+      const reply = { v: 1, id: event.data.id, ok: true, result: { waited: false } };
+      if (event.data.kind === "hello") page.postMessage(reply);
+      else setTimeout(() => page.postMessage(reply), 150);
+    };
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: frame.iframe.contentWindow,
+        data: { source: "hf-preview", type: "editing-port", v: 1 },
+        ports: [studio],
+      }),
+    );
+    frame.load();
+    await expect(answer).resolves.toBeNull();
+    expect(Date.now() - started).toBeLessThan(330);
+    expect(kindsAndOutcomes(misses)).toEqual([{ kind: "wait-for-seek", outcome: "timeout" }]);
+    expect(misses[0]?.elapsedMs).toBeGreaterThanOrEqual(245);
+  });
+
+  it("takes no port that arrives after a later load of the frame", async () => {
+    const frame = offeringFrame();
+    await frame.write("/api/projects/demo/preview");
+    frame.load();
+    frame.load();
+    frame.offer();
+    await expect(frame.waited()).rejects.toMatchObject({ code: "disposed" });
+    expect(frame.asked).toEqual([[]]);
+  });
+
+  it("takes no port that arrives after the wait the write's load gives it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const frame = offeringFrame();
+      await frame.write("/api/projects/demo/preview");
+      frame.load();
+      vi.advanceTimersByTime(AGENT_PROBE_MS);
+      frame.offer();
+      await expect(frame.waited()).rejects.toMatchObject({ code: "disposed" });
+      expect(frame.asked).toEqual([[]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("sends an opaque frame's loop start over the port, only when it changes", async () => {
     const seen: unknown[] = [];
     const { iframe } = servedFrame((_kind, params) => {
@@ -144,11 +584,11 @@ describe("previewEditingClient", () => {
     expect(Date.now() - started).toBeLessThan(AGENT_PROBE_MS + 500);
   });
 
-  it("answers a frame whose runtime never came at once, rather than after another probe", async () => {
+  it("answers at once for a frame whose load brought no runtime port", async () => {
     const { iframe } = opaqueFrame();
     const started = Date.now();
     await previewSeekPainted(iframe, 15_000);
-    expect(Date.now() - started).toBeGreaterThanOrEqual(AGENT_PROBE_MS - 50);
+    expect(Date.now() - started).toBeLessThan(100);
     const again = Date.now();
     await previewSeekPainted(iframe, 15_000);
     expect(Date.now() - again).toBeLessThan(100);
@@ -218,6 +658,8 @@ describe("previewEditingClient", () => {
       queueMicrotask(() => {
         port.onmessage = (event: MessageEvent<{ id: number; kind: string }>) => {
           if (event.data.kind === "runtime-snapshot") return;
+          if (event.data.kind === "hello")
+            return port.postMessage({ v: 1, id: event.data.id, ok: true });
           const error = { code: "invalid-params", message: "timing value too long" };
           port.postMessage({ v: 1, id: event.data.id, ok: false, error });
         };
@@ -292,6 +734,53 @@ describe("the clip lists in a runtime snapshot", () => {
     expect(await previewClipParents(iframe)).toEqual(new Map());
     expect(await previewClipManifest(iframe)).toBeNull();
     expect(performance.now() - started).toBeLessThan(1000);
+  });
+});
+
+describe("style values in a frame's computed-styles reply", () => {
+  const reported: Record<string, string> = {
+    color: "var(--none, url(https://probe.invalid/a))",
+    "background-color": "rgb(1, 2, 3)",
+    "box-shadow": "0 0 4px var(--none, url(https://probe.invalid/b))",
+    filter: "url(https://probe.invalid/c#f)",
+    "clip-path": "url(https://probe.invalid/d)",
+    "border-top-style": "u\\72l(https://probe.invalid/e)",
+    "font-family": "Inter, sans-serif",
+    "background-image": 'url("https://cdn.example/a.png")',
+    "backdrop-filter": "-webkit-image-set(url(https://probe.invalid/f) 1x)",
+  };
+
+  it("reach Studio only when they cannot load anything in Studio's page", async () => {
+    const { iframe } = servedFrame((kind) =>
+      kind === "computed-styles" ? { styles: reported } : null,
+    );
+    const read = await previewComputedStyles(
+      iframe,
+      { handle: "0123456789abcdef:1" },
+      Object.keys(reported),
+    );
+    expect(read).toEqual({
+      "background-color": "rgb(1, 2, 3)",
+      "font-family": "Inter, sans-serif",
+      "background-image": 'url("https://cdn.example/a.png")',
+    });
+  });
+
+  it("keep long values a browser computes and names that only look like a call", async () => {
+    const real: Record<string, string> = {
+      "background-image": `url("data:image/png;base64,${"iVBORw0KGgo".repeat(600)}")`,
+      "clip-path": `polygon(${Array.from({ length: 400 }, (_, i) => `${i % 100}% ${(i * 7) % 100}%`).join(", ")})`,
+      "font-family": '"Stock image (bold)", sans-serif',
+    };
+    const { iframe } = servedFrame((kind) =>
+      kind === "computed-styles" ? { styles: real } : null,
+    );
+    const read = await previewComputedStyles(
+      iframe,
+      { handle: "0123456789abcdef:1" },
+      Object.keys(real),
+    );
+    expect(read).toEqual(real);
   });
 });
 
@@ -480,6 +969,101 @@ describe("bridge playback for a frame Studio cannot script", () => {
     expect(adapter.getTime()).toBe(3);
   });
 
+  // fails without the fix: a pause, play and pause inside one round trip took the first pause's stop for the second.
+  it("takes only the stop of the last play, when the runtime numbers its plays", () => {
+    const { iframe, frame, posted } = opaqueFrame();
+    const adapter = bridgePlaybackAdapter(iframe)!;
+    const stops: number[] = [];
+    const off = onFrameStopped(() => stops.push(adapter.getTime()));
+    const state = (currentTime: number, isPlaying: boolean, playSeq: number) =>
+      fromFrame(frame, { type: "state", currentTime, isPlaying, playSeq });
+    adapter.play();
+    state(1, true, 1);
+    adapter.pause();
+    adapter.play();
+    adapter.pause();
+    state(1.3, false, 1);
+    state(1.31, true, 2);
+    state(1.9, false, 2);
+    state(1.9, false, 2);
+    off();
+    expect(stops).toEqual([1.9]);
+    const plays = posted.filter((m) => (m as { action?: string }).action === "play");
+    expect(plays.map((m) => (m as { playSeq?: number }).playSeq)).toEqual([1, 2]);
+  });
+
+  // fails without the fix: a first stop landing before the second pause meant that pause did not wait.
+  it("still waits on the second pause when the first stop lands between the play and that pause", () => {
+    const { iframe, frame } = opaqueFrame();
+    const adapter = bridgePlaybackAdapter(iframe)!;
+    const stops: number[] = [];
+    const off = onFrameStopped(() => stops.push(adapter.getTime()));
+    const state = (currentTime: number, isPlaying: boolean, playSeq: number) =>
+      fromFrame(frame, { type: "state", currentTime, isPlaying, playSeq });
+    adapter.play();
+    state(1, true, 1);
+    adapter.pause();
+    adapter.play();
+    state(1.3, false, 1);
+    expect(adapter.isPlaying()).toBe(true);
+    adapter.pause();
+    state(1.31, true, 2);
+    state(1.4, false, 2);
+    off();
+    expect(stops).toEqual([1.4]);
+  });
+
+  // A reloaded runtime numbers its plays from 0 again; its states are current, not out of date.
+  it("follows a reloaded runtime that has not been told to play yet", () => {
+    const { iframe, frame } = opaqueFrame();
+    const adapter = bridgePlaybackAdapter(iframe)!;
+    adapter.play();
+    adapter.pause();
+    fromFrame(frame, { type: "state", currentTime: 1, isPlaying: false, playSeq: 1 });
+    fromFrame(frame, { type: "state", currentTime: 0.5, isPlaying: false, playSeq: 0 });
+    expect(adapter.getTime()).toBe(0.5);
+  });
+
+  // fails without the fix: the time a paused frame stopped at reached no one, so the playhead stayed behind it.
+  it("says once where a pause stopped a playing frame, and not when it plays or seeks on first", () => {
+    const { iframe, frame } = opaqueFrame();
+    const adapter = bridgePlaybackAdapter(iframe)!;
+    const stops: number[] = [];
+    const off = onFrameStopped((at) => stops.push(at === iframe ? adapter.getTime() : -1));
+    const play = (currentTime: number) =>
+      fromFrame(frame, { type: "state", currentTime, isPlaying: true });
+    const still = (currentTime: number) =>
+      fromFrame(frame, { type: "state", currentTime, isPlaying: false });
+    const pauseAt = (time: number) => {
+      adapter.play();
+      play(time);
+      adapter.pause();
+      play(time + 0.02);
+    };
+    pauseAt(1);
+    still(1.05);
+    still(1.05);
+    adapter.pause();
+    still(1.05);
+    expect(stops).toEqual([1.05]);
+    adapter.play();
+    adapter.pause();
+    adapter.pause();
+    still(1.09);
+    expect(stops).toEqual([1.05, 1.09]);
+    pauseAt(2);
+    adapter.play();
+    still(2.05);
+    pauseAt(3);
+    adapter.seek(1);
+    still(1);
+    expect(stops).toEqual([1.05, 1.09]);
+    off();
+    pauseAt(4);
+    still(4.05);
+    expect(stops).toEqual([1.05, 1.09]);
+  });
+
   it("takes time, play state and duration from its own frame's state and timeline messages", () => {
     const { iframe, frame } = opaqueFrame();
     const other = opaqueFrame();
@@ -491,6 +1075,20 @@ describe("bridge playback for a frame Studio cannot script", () => {
     expect(adapter.getDuration()).toBe(12);
     expect(adapter.getTime()).toBe(3.5);
     expect(adapter.isPlaying()).toBe(true);
+  });
+
+  it("posts seekMode drag on unsettled seeks and commit on settled or plain seeks", () => {
+    const { iframe, posted } = opaqueFrame();
+    const adapter = bridgePlaybackAdapter(iframe)!;
+    adapter.seek(1.5, { settled: false });
+    adapter.seek(2.5, { settled: true });
+    adapter.seek(3.5);
+    expect(posted).toEqual([
+      expect.objectContaining({ action: "seek", timeSeconds: 1.5, seekMode: "drag" }),
+      expect.objectContaining({ action: "seek", timeSeconds: 2.5, seekMode: "commit" }),
+      expect.objectContaining({ action: "seek", timeSeconds: 3.5 }),
+    ]);
+    expect(posted[2]).not.toHaveProperty("seekMode");
   });
 });
 

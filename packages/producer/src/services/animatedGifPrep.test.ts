@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   readdirSync,
   rmSync,
   symlinkSync,
@@ -194,6 +195,42 @@ describe("prepareAnimatedGifInputs", () => {
     }
   });
 
+  it.skipIf(process.platform === "win32")(
+    "never takes a link in the cache folder for a prepared GIF",
+    async () => {
+      const projectDir = makeProject();
+      const secret = `${projectDir}-secret`;
+      try {
+        writeFileSync(join(projectDir, "sticker.gif"), gif([...frame(5), ...frame(15)], 0));
+        writeFileSync(secret, "not the prepared video");
+        const cacheDir = join(projectDir, "cache");
+        let transcodes = 0;
+        const prepare = (outputDir: string) =>
+          prepareAnimatedGifInputs('<img data-start="0" data-duration="2" src="sticker.gif" />', {
+            projectDir,
+            downloadDir: projectDir,
+            cacheDir,
+            outputDir,
+            transcode: async (request) => {
+              transcodes += 1;
+              writeFileSync(request.outputPath, "webm");
+            },
+          });
+        await prepare(join(projectDir, "first"));
+        const [cached] = readdirSync(cacheDir);
+        rmSync(join(cacheDir, cached!));
+        symlinkSync(secret, join(cacheDir, cached!));
+        const second = await prepare(join(projectDir, "second"));
+        expect(transcodes).toBe(2);
+        expect(readFileSync(second.preparedGifs[0]!.outputPath, "utf8")).toBe("webm");
+        expect(readFileSync(secret, "utf8")).toBe("not the prepared video");
+      } finally {
+        rmSync(secret, { force: true });
+        rmSync(projectDir, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("forwards the compile abort signal to the transcode", async () => {
     const projectDir = makeProject();
     try {
@@ -367,7 +404,8 @@ describe("prepareAnimatedGifInputs", () => {
       expect(resolveLocalImageSourcePath(src, options)).toBeNull();
     }
     const contained = await prepareAnimatedGifInputs(html, options);
-    expect(contained.html).toBe(html);
+    expect(contained.preparedGifs).toHaveLength(0);
+    expect(contained.html).not.toContain("<video");
     expect(calls).toHaveLength(0);
 
     const trusted = await prepareAnimatedGifInputs(html, { ...options, allowOutsideFiles: true });

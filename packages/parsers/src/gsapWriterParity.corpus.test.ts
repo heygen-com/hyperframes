@@ -1,4 +1,3 @@
-// fallow-ignore-file code-duplication
 /**
  * Recast-vs-acorn GSAP-writer differential suite (WS-3.F cutover gate).
  *
@@ -10,9 +9,8 @@
  * outputs with the shared `parseGsapScriptAcorn`, and assert the resulting
  * animation models match structurally.
  *
- * Until this suite, only `addKeyframeToScript` had a true differential test
- * (gsapWriterParity.acorn.test.ts). This file extends parity coverage to the
- * five previously standalone-only ops:
+ * Beside `addKeyframeToScript` (gsapWriterParity.acorn.test.ts), this file
+ * diffs five more ops:
  *   updateAnimationInScript, addAnimationToScript, removeAnimationFromScript,
  *   updateKeyframeInScript, removeKeyframeFromScript.
  * Plus correctness tests for the acorn-only label ops (addLabelToScript /

@@ -25,17 +25,23 @@ import { join, dirname, extname, resolve } from "path";
 import { DEFAULT_CONFIG, type EngineConfig } from "../config.js";
 import {
   type GpuEncoder,
-  getCachedGpuEncoder,
+  gpuEncoderFor,
   getCachedNvencPresets,
   getGpuEncoderName,
   buildVideoToolboxRateControlArgs,
   mapPresetForGpuEncoder,
 } from "../utils/gpuEncoder.js";
-import { type HdrTransfer, getHdrEncoderColorParams, hdrFrameTagsFilter } from "../utils/hdr.js";
+import {
+  type HdrTransfer,
+  getHdrEncoderColorParams,
+  hdrFrameTagsFilter,
+  streamColourTagArgs,
+} from "../utils/hdr.js";
 import { withEvenDimensionPad } from "../utils/evenDimensions.js";
 import {
   SDR_CAPTURE_TO_BT709_FILTER,
   SDR_RGB_TO_TAGGED_BT709_FILTER,
+  sdrFilterKeepingAlpha,
 } from "../utils/sdrCaptureColor.js";
 import {
   describeFfmpegFailure,
@@ -47,7 +53,8 @@ import {
 import { extractAudioMetadata } from "../utils/ffprobe.js";
 import { type Fps, fpsToFfmpegArg, fpsToNumber } from "@hyperframes/core";
 import type { EncoderOptions, EncodeResult, MuxResult } from "./chunkEncoder.types.js";
-import { appendVp9CpuUsedArg } from "./vp9Options.js";
+import { appendVp9CpuUsedArg, vp9Deadline } from "./vp9Options.js";
+import { describeVideoEncoderArgs, type VideoEncoderSettings } from "./videoEncoderSettings.js";
 import { appendSoftwareEncoderThreadsArg } from "./softwareEncoderThreads.js";
 import { appendRenderProvenanceArgs } from "../utils/renderProvenance.js";
 import { createStagingDir, toWin32LongPath } from "@hyperframes/core/atomic-file";
@@ -205,6 +212,7 @@ export { detectGpuEncoder, getCachedGpuEncoder, type GpuEncoder } from "../utils
 export interface LockedGopOptions {
   lockGopForChunkConcat?: boolean;
   gopSize?: number;
+  sceneCutKeyframes?: boolean;
 }
 
 /**
@@ -232,17 +240,10 @@ export function resolveLockedGopSize(options: LockedGopOptions): number | null {
  * `-f hls -c copy`. Without them the encoder picks its own keyframes and a
  * boundary may not land on an independently decodable IDR.
  */
-export function appendLockedGopArgs(args: string[], gopSize: number): void {
-  args.push(
-    "-g",
-    String(gopSize),
-    "-keyint_min",
-    String(gopSize),
-    "-sc_threshold",
-    "0",
-    "-force_key_frames",
-    `expr:eq(mod(n,${gopSize}),0)`,
-  );
+export function appendLockedGopArgs(args: string[], gopSize: number, sceneCuts = false): void {
+  if (!sceneCuts)
+    args.push("-g", String(gopSize), "-keyint_min", String(gopSize), "-sc_threshold", "0");
+  args.push("-force_key_frames", `expr:eq(mod(n,${gopSize}),0)`);
 }
 
 /**
@@ -250,7 +251,12 @@ export function appendLockedGopArgs(args: string[], gopSize: number): void {
  * the encoder itself — `-force_key_frames` alone still permits mini-GOPs with
  * open-GOP references. `repeat-headers=1` keeps each boundary self-contained.
  */
-export function lockedGopCodecParams(codec: "h264" | "h265", gopSize: number): string {
+export function lockedGopCodecParams(
+  codec: "h264" | "h265",
+  gopSize: number,
+  sceneCuts = false,
+): string {
+  if (sceneCuts) return "open-gop=0:repeat-headers=1";
   const shared = "scenecut=0:open-gop=0:repeat-headers=1";
   return codec === "h264" ? shared : `keyint=${gopSize}:min-keyint=${gopSize}:${shared}`;
 }
@@ -307,6 +313,7 @@ export function buildEncoderArgs(
     bitrate,
     pixelFormat = "yuv420p",
     vp9CpuUsed,
+    vp9Deadline: vp9DeadlineSetting,
     useGpu = false,
   } = options;
 
@@ -326,6 +333,10 @@ export function buildEncoderArgs(
   const args: string[] = ["-xerror", ...inputArgs, "-r", fpsToFfmpegArg(fps)];
   const shouldUseGpu = useGpu && gpuEncoder !== null;
   appendRateCapArgs(args, options);
+
+  // SDR frames are BT.709 pixels and are tagged so; HDR frames are BT.2020 with their transfer.
+  // HDR static mastering metadata goes only into the software libx265 params below.
+  args.push(...streamColourTagArgs(codec === "h265" ? options.hdr : undefined));
 
   if (codec === "h264" || codec === "h265") {
     if (shouldUseGpu) {
@@ -398,7 +409,8 @@ export function buildEncoderArgs(
       // ffmpeg-concat chunk files with `-c copy`. See `appendLockedGopArgs`.
       const gop = resolveLockedGopSize(options);
       const lockGop = gop !== null;
-      if (gop !== null) appendLockedGopArgs(args, gop);
+      const sceneCuts = options.sceneCutKeyframes === true;
+      if (gop !== null) appendLockedGopArgs(args, gop, sceneCuts);
 
       // Disable B-frames. Standard h264 with B-frames produces negative DTS
       // at the start of the stream (the first B-frame's decode order is
@@ -435,7 +447,7 @@ export function buildEncoderArgs(
         codec === "h265" && options.hdr
           ? getHdrEncoderColorParams(options.hdr.transfer).x265ColorParams
           : "colorprim=bt709:transfer=bt709:colormatrix=bt709";
-      const gopParams = gop !== null ? lockedGopCodecParams(codec, gop) : "";
+      const gopParams = gop !== null ? lockedGopCodecParams(codec, gop, sceneCuts) : "";
       const joinParams = (...parts: string[]): string =>
         parts.filter((p) => p.length > 0).join(":");
       if (preset === "ultrafast") {
@@ -453,9 +465,10 @@ export function buildEncoderArgs(
     }
   } else if (codec === "vp9") {
     args.push("-c:v", "libvpx-vp9", "-b:v", bitrate || "0", "-crf", String(quality));
-    args.push("-deadline", preset === "ultrafast" ? "realtime" : "good");
+    args.push("-deadline", vp9Deadline(preset, vp9DeadlineSetting));
     args.push("-row-mt", "1");
     appendVp9CpuUsedArg(args, vp9CpuUsed);
+    args.push("-vf", sdrFilterKeepingAlpha(pixelFormat));
 
     // `-auto-alt-ref 0` is mandatory for chunk concat-copy: libvpx-vp9's
     // alt-ref frames can reference frames in either direction inside a
@@ -485,46 +498,7 @@ export function buildEncoderArgs(
     return [...args, "-y", outputPath];
   }
 
-  // Color space metadata — tags the output so players interpret colors correctly.
-  //
-  // Default (no options.hdr): Chrome screenshots are sRGB/bt709 pixels and
-  // we tag them truthfully as bt709. Tagging as bt2020 when pixels are bt709
-  // causes browsers to apply the wrong color transform, producing visible
-  // orange/warm shifts.
-  //
-  // HDR (options.hdr provided): the caller asserts the input pixels are
-  // already in the BT.2020 color space (e.g. extracted HDR video frames or a
-  // pre-tagged source). We tag the output as BT.2020 + the corresponding
-  // transfer (smpte2084 for PQ, arib-std-b67 for HLG). HDR static mastering
-  // metadata (master-display, max-cll) is embedded only in the SW libx265
-  // path above; GPU H.265 + HDR carries the color tags but not the static
-  // metadata, which is acceptable for previews but not for HDR-aware delivery.
   if (codec === "h264" || codec === "h265") {
-    if (options.hdr) {
-      const transferTag = options.hdr.transfer === "pq" ? "smpte2084" : "arib-std-b67";
-      args.push(
-        "-colorspace:v",
-        "bt2020nc",
-        "-color_primaries:v",
-        "bt2020",
-        "-color_trc:v",
-        transferTag,
-        "-color_range",
-        "tv",
-      );
-    } else {
-      args.push(
-        "-colorspace:v",
-        "bt709",
-        "-color_primaries:v",
-        "bt709",
-        "-color_trc:v",
-        "bt709",
-        "-color_range",
-        "tv",
-      );
-    }
-
     // Range conversion: Chrome's full-range capture → limited/TV range; SDR also
     // converts to the BT.709 matrix it is tagged with.
     const hdrTags = options.hdr ? hdrFrameTagsFilter(options.hdr.transfer) : undefined;
@@ -627,10 +601,7 @@ export async function encodeFramesFromDir(
     };
   }
 
-  let gpuEncoder: GpuEncoder = null;
-  if (options.useGpu) {
-    gpuEncoder = await getCachedGpuEncoder();
-  }
+  const gpuEncoder = options.useGpu ? await gpuEncoderFor(options) : null;
 
   const inputPath = frameSequencePath(framesDir, framePattern);
   const inputArgs = ["-framerate", fpsToFfmpegArg(options.fps), "-i", inputPath];
@@ -679,6 +650,7 @@ export async function encodeFramesFromDir(
     durationMs: Date.now() - startTime,
     framesEncoded: frameCount,
     fileSize,
+    encoder: describeVideoEncoderArgs(args),
   };
 }
 
@@ -778,6 +750,7 @@ export async function encodeFramesChunkedConcat(
   // cleanup/debug policy, but never reuse another invocation's chunk files.
   const chunkDir = createStagingDir(dirname(outputPath), "chunk-encode-");
   const chunkPaths: string[] = [];
+  let encoder: VideoEncoderSettings | undefined;
 
   for (let i = 0; i < chunkCount; i++) {
     if (signal?.aborted) {
@@ -809,10 +782,10 @@ export async function encodeFramesChunkedConcat(
       "-frames:v",
       String(framesInChunk),
     ];
-    let gpuEncoder: GpuEncoder = null;
-    if (options.useGpu) gpuEncoder = await getCachedGpuEncoder();
+    const gpuEncoder = options.useGpu ? await gpuEncoderFor(options) : null;
     const nvencPresets = gpuEncoder === "nvenc" ? await getCachedNvencPresets() : undefined;
     const args = buildEncoderArgs(options, inputArgs, chunkPath, gpuEncoder, nvencPresets);
+    encoder ??= describeVideoEncoderArgs(args);
     const encodeTimeout = config?.ffmpegEncodeTimeout ?? DEFAULT_CONFIG.ffmpegEncodeTimeout;
     let framesRead = 0;
     const processResult = await runFfmpeg(args, {
@@ -875,6 +848,7 @@ export async function encodeFramesChunkedConcat(
     durationMs: Date.now() - start,
     framesEncoded: files.length,
     fileSize,
+    encoder,
   };
 }
 

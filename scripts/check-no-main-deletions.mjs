@@ -737,6 +737,9 @@ const RETIRED_ROUTING_FILES = [
   "skills/hyperframes/references/workflow-catalog.md",
 ];
 
+const AGENT_COMMIT_HOOK_REASON =
+  "held only an agent hook that built, linted and typechecked before each commit; lefthook lints and typechecks every commit, and CI builds";
+
 const FALLOW_PRUNE_REASON =
   "fallow 3 reuses one audit snapshot per checkout and the hook prunes with `fallow audit-cache prune`, replacing this script";
 
@@ -774,6 +777,18 @@ const PLAN_PARITY_HARNESS_FILES = [
 ];
 
 export const ALLOWED_DELETIONS = new Map([
+  [
+    "packages/parsers/src/timelineLanesHtml.ts",
+    "laneClipsOfHtml moved to @hyperframes/core/timeline-lanes-html with laneClipsOf; in no release, nothing imported it",
+  ],
+  [
+    "packages/producer/tests/transparency-regression/meta.json",
+    "checked by src/transparency-test.ts, not the regression harness; its description is the folder's README.md so the harness and shard planner no longer see it as a fixture",
+  ],
+  [
+    "packages/producer/tests/transparency-regression-root-bg/meta.json",
+    "same as its sibling transparency-regression: not a harness fixture; its description is the folder's README.md",
+  ],
   [
     "packages/cli/src/capture/fixtures/capture-fixture-key.pem",
     "owner-directed removal of committed plaintext key material; capture integration tests generate ephemeral TLS fixtures in memory",
@@ -1314,6 +1329,10 @@ export const ALLOWED_DELETIONS = new Map([
     "computed fixed left/right panel widths for the old EditorShell layout; the dock sizes its own panels",
   ],
   ["packages/studio/src/utils/fitPanels.test.ts", "tests for fitPanels.ts, removed with it"],
+  [
+    "packages/core/src/runtime/editingAgent.pageLife.test.ts",
+    "tests for the runtime's page-shown and page-left notes, removed with them",
+  ],
   ...[
     "docs/studio/storyboard.mdx",
     "packages/studio-server/src/routes/storyboard.test.ts",
@@ -2167,18 +2186,40 @@ export const ALLOWED_DELETIONS = new Map([
     "packages/studio/src/utils/htmlAttrSafety.ts",
     "Studio's hand-synced copy of core's html-attr-safety rules; Studio imports core's now, one source",
   ],
-  ...[
-    "packages/cli/src/registry/envProxy.fixture.ts",
-    "packages/cli/src/registry/envProxy.process.test.ts",
-    "packages/cli/src/utils/envProxyFetch.ts",
-  ].map((path) => [
-    path,
-    "held for v0.10.0 with #8311, the change that added it; drop this entry when it re-lands",
-  ]),
   [
     "packages/studio/src/components/editor/anchoredResizeReleaseShift.test.ts",
     "tested computeNextResizeAnchor, deleted with the per-frame convergence; the pin is now one measured formula",
   ],
+  [
+    "packages/studio/src/components/editor/gestureStartLayouts.ts",
+    "the stored press layouts' last reader, the sealed crop handles, now reads the layout the selection carries",
+  ],
+  [
+    "packages/cli/src/media-use/lib/heygen-video-provider.mjs",
+    "media-use resolve makes HeyGen voice and video through `media-use generate` (lib/heygen-generate.mjs); the heygen-CLI providers and their tests have no callers left",
+  ],
+  [
+    "packages/cli/src/media-use/lib/heygen-video-provider.test.mjs",
+    "media-use resolve makes HeyGen voice and video through `media-use generate` (lib/heygen-generate.mjs); the heygen-CLI providers and their tests have no callers left",
+  ],
+  [
+    "packages/cli/src/media-use/lib/voice-provider.mjs",
+    "media-use resolve makes HeyGen voice and video through `media-use generate` (lib/heygen-generate.mjs); the heygen-CLI providers and their tests have no callers left",
+  ],
+  [
+    "packages/cli/src/media-use/lib/voice-provider.test.mjs",
+    "media-use resolve makes HeyGen voice and video through `media-use generate` (lib/heygen-generate.mjs); the heygen-CLI providers and their tests have no callers left",
+  ],
+  [
+    "packages/engine/src/utils/alphaPlaneProbe.ts",
+    "fed only the render's 're-export it' warning, which fired on every opaque Chrome recording; the decoded alpha plane probe in ffprobe.ts decides alpha now",
+  ],
+  [
+    "packages/engine/src/utils/alphaPlaneProbe.test.ts",
+    "tests for alphaPlaneProbe.ts, removed with it",
+  ],
+  [".claude/settings.json", AGENT_COMMIT_HOOK_REASON],
+  [".codex/hooks.json", AGENT_COMMIT_HOOK_REASON],
 ]);
 
 export function parseBase(argv, fallback = "origin/main") {

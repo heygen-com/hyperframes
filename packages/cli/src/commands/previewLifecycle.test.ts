@@ -21,12 +21,15 @@ vi.mock("../utils/processTree.js", async (importOriginal) => ({
 }));
 afterEach(() => expect(realKills.splice(0), "a real process kill").toEqual([]));
 import { PreviewServerPortMismatchError } from "../utils/studioSelectionClient.js";
+import { loadProjectDotEnv, PROJECT_ENV_ORIGINS } from "../utils/dotEnv.js";
 import {
   PreviewPortUnavailableError,
   buildBackgroundPreviewArgs,
   listBackgroundPreviewStatuses,
   previewSessionPath,
   readBackgroundPreviewStatus,
+  recordPreviewPort,
+  recordedPreviewPorts,
   startBackgroundPreview,
   stopBackgroundPreview,
   writePreviewSession,
@@ -55,6 +58,28 @@ function savePreviewSession(stateHome: string): void {
     stateHome,
   );
 }
+
+describe("recorded preview ports", () => {
+  it("reports the background session's port and a foreground preview's port", () => {
+    const stateHome = tempDir("hf-preview-ports-");
+    expect(recordedPreviewPorts(projectDir, stateHome)).toEqual([]);
+
+    savePreviewSession(stateHome);
+    const clear = recordPreviewPort(projectDir, 8080, stateHome);
+    expect(recordedPreviewPorts(projectDir, stateHome)).toEqual([3210, 8080]);
+
+    clear();
+    expect(recordedPreviewPorts(projectDir, stateHome)).toEqual([3210]);
+  });
+
+  it("leaves a newer preview's port record alone when an older one shuts down", () => {
+    const stateHome = tempDir("hf-preview-ports-");
+    const clearOld = recordPreviewPort(projectDir, 8080, stateHome);
+    recordPreviewPort(projectDir, 9090, stateHome);
+    clearOld();
+    expect(recordedPreviewPorts(projectDir, stateHome)).toEqual([9090]);
+  });
+});
 
 describe("preview status selection and logs", () => {
   const saved = {
@@ -724,9 +749,43 @@ describe("background preview lifecycle", () => {
     expect(launch?.[2].windowsHide).toBe(true);
     expect(launch?.[2].detached).toBe(true);
     expect(launch?.[2].stdio).toEqual(["ignore", expect.any(Number), expect.any(Number)]);
-    expect(launch?.[2].env).toBe(process.env);
+    expect(launch?.[2].env).toMatchObject({ PATH: process.env.PATH });
     expect(unref).toHaveBeenCalledOnce();
     expect(existsSync(previewSessionPath(projectDir, stateHome))).toBe(true);
+  });
+
+  // fails without the fix: the background child got the bare environment, with no record of the .env keys' folder
+  it("tells the background child which values came from the project's .env", async () => {
+    const envDir = tempDir("hf-preview-env-");
+    writeFileSync(join(envDir, ".env"), "OPENROUTER_API_KEY=from-project\n");
+    const before = process.env.OPENROUTER_API_KEY;
+    delete process.env.OPENROUTER_API_KEY;
+    loadProjectDotEnv(envDir, process.env, () => {});
+    try {
+      let spawned = false;
+      const spawn = vi.fn<
+        NonNullable<NonNullable<Parameters<typeof startBackgroundPreview>[2]>["spawn"]>
+      >(() => {
+        spawned = true;
+        return { pid: 4321, unref: () => {} };
+      });
+      await startBackgroundPreview(projectDir, 3002, {
+        argv: ["/opt/hyperframes/cli.js", "preview", projectDir, "--background"],
+        execPath: "/usr/bin/node",
+        scan: async () => (spawned ? [server] : []),
+        spawn,
+        sleep: async () => {},
+        stateHome: tempDir("hf-preview-state-"),
+      });
+      const env = spawn.mock.calls[0]?.[2].env ?? {};
+      expect(env.OPENROUTER_API_KEY).toBe("from-project");
+      expect(JSON.parse(env[PROJECT_ENV_ORIGINS] ?? "{}")).toMatchObject({
+        OPENROUTER_API_KEY: envDir,
+      });
+    } finally {
+      if (before === undefined) delete process.env.OPENROUTER_API_KEY;
+      else process.env.OPENROUTER_API_KEY = before;
+    }
   });
 
   it("reports the live server PID while retaining the wrapper PID for cleanup", async () => {

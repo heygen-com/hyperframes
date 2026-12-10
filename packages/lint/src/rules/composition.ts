@@ -2,6 +2,7 @@ import { emptyStyleBlocks, hasScriptWithSrc, replaceBlockComments } from "../lin
 import type { LintContext, HyperframeLintFinding, ExtractedBlock, OpenTag } from "../context";
 import selectorParser from "postcss-selector-parser";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
+import { subcompositionDimensionFindings } from "./subcompositionDimensions";
 import {
   findHtmlTag,
   extractTimelineRegistryKeys,
@@ -13,6 +14,7 @@ import {
   stripHtmlComments,
   stripJsComments,
   stripJsCode,
+  blankInlinedLibraries,
   truncateSnippet,
   WINDOW_TIMELINE_ASSIGN_PATTERN,
 } from "../utils";
@@ -83,6 +85,8 @@ const HEAVY_OVERLAY_EXEMPT_TAGS = new Set([
 const HEAVY_OVERLAY_CSS_PATTERN =
   /(?:filter\s*:[^;}]*\bblur\s*\()|(?:clip-path\s*:(?!\s*(?:none|inherit|initial|unset)\b)\s*[^;}]+)|(?:radial-gradient\s*\()/i;
 const INLINE_STYLE_DISPLAY_NONE_PATTERN = /(?:^|;)\s*display\s*:\s*none\b/i;
+const TIMER_CALL_PATTERN =
+  /(?<![\w$.])(?:(?:window|globalThis|self)\??\.)?set(?:Timeout|Interval)\s*(?:\?\.\s*)?\(/;
 const COMPUTED_TIMELINE_REGISTRATION_PATTERN =
   /window\.__timelines\s*\[(?!\s*["'])(?:[^\r\n[\]]|\[[^\r\n\]]*\])+\]\s*(?:\?\?|\|\||&&)?=/;
 
@@ -1096,6 +1100,41 @@ export const compositionRules: Array<(ctx: LintContext) => HyperframeLintFinding
     return findings;
   },
 
+  // invalid_data_duration + invalid_data_track_index
+  ({ tags }) => {
+    const findings: HyperframeLintFinding[] = [];
+    for (const tag of tags) {
+      const timing = readTagTiming(tag.raw);
+      const elementId = readAttr(tag.raw, "id") || undefined;
+      const element = `<${tag.name}${elementId ? ` id="${elementId}"` : ""}>`;
+      const invalidDuration = timing.diagnostics.find(({ code }) => code === "invalid-duration");
+      if (invalidDuration) {
+        findings.push({
+          code: "invalid_data_duration",
+          severity: "error",
+          message: `${element} has data-duration="${invalidDuration.value ?? ""}", which is not a valid number of seconds. The clip gets a different duration than written.`,
+          elementId,
+          fixHint: 'Use a plain number of seconds for data-duration, e.g. data-duration="2".',
+          snippet: truncateSnippet(tag.raw),
+        });
+      }
+      const invalidTrackIndex = timing.diagnostics.find(
+        ({ code }) => code === "invalid-track-index",
+      );
+      if (invalidTrackIndex) {
+        findings.push({
+          code: "invalid_data_track_index",
+          severity: "error",
+          message: `${element} has ${invalidTrackIndex.attribute}="${invalidTrackIndex.value ?? ""}", which is not a whole number. The clip lands on track 0 instead of the track written.`,
+          elementId,
+          fixHint: 'Use a whole number for the track index, e.g. data-track-index="1".',
+          snippet: truncateSnippet(tag.raw),
+        });
+      }
+    }
+    return findings;
+  },
+
   // split_data_attribute_selector
   ({ scripts, styles }) => {
     const findings: HyperframeLintFinding[] = [];
@@ -1334,7 +1373,7 @@ export const compositionRules: Array<(ctx: LintContext) => HyperframeLintFinding
     if (isRegistrySourceFile(options.filePath) || isRegistryInstalledFile(rawSource)) return [];
     const findings: HyperframeLintFinding[] = [];
     for (const script of scripts) {
-      const stripped = stripJsCode(script.content);
+      const stripped = stripJsCode(blankInlinedLibraries(script.content));
       if (/requestAnimationFrame\s*\(/.test(stripped)) {
         findings.push({
           code: "requestanimationframe_in_composition",
@@ -1346,6 +1385,27 @@ export const compositionRules: Array<(ctx: LintContext) => HyperframeLintFinding
           snippet: truncateSnippet(script.content),
         });
       }
+    }
+    return findings;
+  },
+
+  // timer_in_composition
+  ({ scripts, rawSource, options, locate }) => {
+    if (isRegistrySourceFile(options.filePath) || isRegistryInstalledFile(rawSource)) return [];
+    const findings: HyperframeLintFinding[] = [];
+    for (const script of scripts) {
+      const match = TIMER_CALL_PATTERN.exec(stripJsCode(blankInlinedLibraries(script.content)));
+      if (!match) continue;
+      findings.push({
+        ...locate(script, match.index),
+        code: "timer_in_composition",
+        severity: "warning",
+        message:
+          "`setTimeout`/`setInterval` run on wall-clock time, not the GSAP timeline, so a callback fires at an unpredictable frame in a render, or not at all.",
+        fixHint:
+          "Put timed changes on the GSAP timeline (`tl.call(fn, null, t)`, `tl.set`, tweens). A timer is only safe for load-time setup that finishes before the timeline is built.",
+        snippet: truncateSnippet(script.content),
+      });
     }
     return findings;
   },
@@ -1967,6 +2027,8 @@ export const compositionRules: Array<(ctx: LintContext) => HyperframeLintFinding
       },
     ];
   },
+
+  subcompositionDimensionFindings,
 ];
 
 const CLIP_MEDIA_TAGS = new Set<string>(["img", "video", "audio"]);

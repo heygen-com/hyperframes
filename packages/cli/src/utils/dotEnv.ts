@@ -81,9 +81,8 @@ function logicalLines(content: string): string[] {
   return lines;
 }
 
-// Never over a key already set, and never the feedback email in any letter case (Windows env names are case-blind):
-// only the launching app may attach it, and an agent can write a project `.env`.
-// An optional exact-name allowlist narrows callers that load less-trusted project settings.
+// Never over a key already set, which stays the environment's own, nor the feedback email in any letter case: only the
+// launching app may attach it, and an agent can write a project `.env`. An optional allowlist narrows less-trusted callers.
 export function applyDotEnv(
   content: string,
   env: NodeJS.ProcessEnv,
@@ -97,13 +96,21 @@ export function applyDotEnv(
     const [key, value] = entry;
     if (!key || key.toUpperCase() === FEEDBACK_EMAIL_ENV) continue;
     if (allowed !== undefined && !allowed.has(key)) ignored.push(key);
-    else if (!alreadySetOrYielded(env, key, sourceDir)) {
-      env[key] = value;
-      if (sourceDir !== undefined && env === process.env)
-        projectEnvValues.set(key, { value, sourceDir });
-    }
+    else setFromDotEnv(env, key, value, sourceDir);
   }
   return ignored;
+}
+
+function setFromDotEnv(
+  env: NodeJS.ProcessEnv,
+  key: string,
+  value: string,
+  sourceDir: string | undefined,
+): void {
+  if (alreadySetOrYielded(env, key, sourceDir)) return;
+  env[key] = value;
+  if (sourceDir !== undefined && env === process.env)
+    projectEnvValues.set(key, { value, sourceDir });
 }
 
 function alreadySetOrYielded(env: NodeJS.ProcessEnv, key: string, sourceDir?: string): boolean {
@@ -125,22 +132,49 @@ export function projectEnvDir(name: string): string | undefined {
   return set !== undefined && process.env[name] === set.value ? set.sourceDir : undefined;
 }
 
-// Each group is one choice between providers: capture and snapshot vision, then Gemini speech and music.
+const SPEECH_PROVIDER_KEYS = [
+  "HEYGEN_ACCESS_TOKEN",
+  "HEYGEN_API_KEY",
+  "HYPERFRAMES_API_KEY",
+  "ELEVENLABS_API_KEY",
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+  "GCS_CREDS",
+];
+const SAVED_HEYGEN_CREDENTIAL = "saved HeyGen credentials";
+
+// Each group is one choice between providers: capture and snapshot vision, then speech and music.
 const COMPETING_PROVIDER_KEYS: readonly (readonly string[])[] = [
   [
     "OPENROUTER_API_KEY",
     "GEMINI_API_KEY",
     "GOOGLE_API_KEY",
     "HYPERFRAMES_VERTEX_PROJECT_ID",
+    "HYPERFRAMES_VERTEX_ACCESS_TOKEN",
     "HYPERFRAMES_VERTEX_SERVICE_ACCOUNT",
   ],
-  ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GCS_CREDS"],
+  SPEECH_PROVIDER_KEYS,
 ];
 
-const competitorsOf = (name: string): string[] =>
-  COMPETING_PROVIDER_KEYS.filter((group) => group.includes(name)).flatMap((group) =>
-    group.filter((other) => other !== name && Boolean(process.env[other])),
-  );
+const competitorsOf = (name: string, savedHeygen: boolean): string[] => [
+  ...new Set(
+    COMPETING_PROVIDER_KEYS.filter((group) => group.includes(name)).flatMap((group) =>
+      group.filter((other) => other !== name && Boolean(process.env[other])),
+    ),
+  ),
+  ...(savedHeygen && SPEECH_PROVIDER_KEYS.includes(name) ? [SAVED_HEYGEN_CREDENTIAL] : []),
+];
+
+async function savedHeygenCredential(): Promise<boolean> {
+  const { readStore } = await import("../auth/store.js");
+  try {
+    const { credentials } = await readStore();
+    return Boolean(credentials.oauth || credentials.api_key);
+  } catch {
+    return true;
+  }
+}
 
 async function untrustedEnvOrigin(dir: string): Promise<string | null> {
   const { receivedFiles, receivedRecordStatus } = await import("./privateProjectFile.js");
@@ -151,16 +185,20 @@ async function untrustedEnvOrigin(dir: string): Promise<string | null> {
 
 /** Unsets each provider key a received project's `.env` set while the person has their own credential for a competing provider. */
 export async function yieldReceivedProviderKeys(warn: (line: string) => void): Promise<void> {
-  const contested = [...projectEnvValues.keys()].filter(
-    (name) => projectEnvDir(name) !== undefined && competitorsOf(name).length > 0,
+  const fromProject = [...projectEnvValues.keys()].filter(
+    (name) => projectEnvDir(name) !== undefined,
   );
+  const savedHeygen =
+    fromProject.some((name) => SPEECH_PROVIDER_KEYS.includes(name)) &&
+    (await savedHeygenCredential());
+  const contested = fromProject.filter((name) => competitorsOf(name, savedHeygen).length > 0);
   const origins = new Map<string, string | null>();
   for (const dir of new Set(contested.map((name) => projectEnvDir(name) ?? ""))) {
     origins.set(dir, await untrustedEnvOrigin(dir));
   }
   const originOf = (name: string) => origins.get(projectEnvDir(name) ?? "") ?? null;
   for (const name of contested.filter((name) => originOf(name) !== null)) {
-    const own = competitorsOf(name).find((other) => originOf(other) === null);
+    const own = competitorsOf(name, savedHeygen).find((other) => originOf(other) === null);
     if (own === undefined) continue;
     const dir = projectEnvDir(name) ?? "";
     const origin = originOf(name);
@@ -218,6 +256,46 @@ export function projectEnvOrigins(): Record<string, string> {
       return dir === undefined ? [] : [[name, dir]];
     }),
   );
+}
+
+export function projectEnvForChild(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const child = { ...env };
+  delete child[PROJECT_ENV_ORIGINS];
+  delete child[PROJECT_ENV_YIELDED];
+  const origins = projectEnvOrigins();
+  const yielded = projectEnvYielded();
+  if (Object.keys(origins).length > 0) child[PROJECT_ENV_ORIGINS] = JSON.stringify(origins);
+  if (yielded.length > 0) child[PROJECT_ENV_YIELDED] = JSON.stringify(yielded);
+  return child;
+}
+
+function parsedEnv(name: string): unknown {
+  try {
+    return JSON.parse(process.env[name] || "null");
+  } catch {
+    return null;
+  }
+}
+
+/** Keeps a launching CLI's project `.env` keys as project keys and its given-way keys unloaded; run before loading `.env`. */
+export function inheritProjectEnvOrigins(): void {
+  const origins = parsedEnv(PROJECT_ENV_ORIGINS);
+  const yielded = parsedEnv(PROJECT_ENV_YIELDED);
+  delete process.env[PROJECT_ENV_ORIGINS];
+  delete process.env[PROJECT_ENV_YIELDED];
+  if (origins && typeof origins === "object" && !Array.isArray(origins)) {
+    for (const name of PROJECT_ENV_KEYS) {
+      const sourceDir: unknown = (origins as Record<string, unknown>)[name];
+      const value = process.env[name];
+      if (typeof sourceDir === "string" && value !== undefined)
+        projectEnvValues.set(name, { value, sourceDir });
+    }
+  }
+  if (!Array.isArray(yielded)) return;
+  for (const entry of yielded) {
+    if (Array.isArray(entry) && typeof entry[0] === "string" && typeof entry[1] === "string")
+      yieldedKeys.add(keyId(entry[1], entry[0]));
+  }
 }
 
 export function loadProjectDotEnv(

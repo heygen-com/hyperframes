@@ -86,6 +86,12 @@
       "types": "./dist/atomicFile.d.ts",
       "environments": ["bun", "node"]
     },
+    "./load-limit": {
+      "source": "./src/loadLimit.ts",
+      "runtime": "./dist/loadLimit.js",
+      "types": "./dist/loadLimit.d.ts",
+      "environments": ["browser", "bun", "node"]
+    },
     "./preview-proof": {
       "source": "./src/previewProof.ts",
       "runtime": "./dist/previewProof.js",
@@ -356,6 +362,12 @@
       "types": "./dist/mediaLink.d.ts",
       "environments": ["browser", "bun", "node"]
     },
+    "./clip-split": {
+      "source": "./src/clipSplit.ts",
+      "runtime": "./dist/clipSplit.js",
+      "types": "./dist/clipSplit.d.ts",
+      "environments": ["browser", "bun", "node"]
+    },
     "./audio-groups": {
       "source": "./src/audioGroups.ts",
       "runtime": "./dist/audioGroups.js",
@@ -372,6 +384,18 @@
       "source": "./src/clipFacts.ts",
       "runtime": "./dist/clipFacts.js",
       "types": "./dist/clipFacts.d.ts",
+      "environments": ["browser", "bun", "node"]
+    },
+    "./timeline-lanes": {
+      "source": "./src/timelineLanes.ts",
+      "runtime": "./dist/timelineLanes.js",
+      "types": "./dist/timelineLanes.d.ts",
+      "environments": ["browser", "bun", "node"]
+    },
+    "./timeline-lanes-html": {
+      "source": "./src/timelineLanesHtml.ts",
+      "runtime": "./dist/timelineLanesHtml.js",
+      "types": "./dist/timelineLanesHtml.d.ts",
       "environments": ["browser", "bun", "node"]
     },
     "./audible-video": {
@@ -601,6 +625,12 @@
       "runtime": "./dist/compiler/pngColourTags.js",
       "types": "./dist/compiler/pngColourTags.d.ts",
       "environments": ["bun", "node"]
+    },
+    "./runtime/hit-test": {
+      "source": "./src/runtime/hitTest.ts",
+      "runtime": "./dist/runtime/hitTest.js",
+      "types": "./dist/runtime/hitTest.d.ts",
+      "environments": ["browser", "bun", "node"]
     },
     "./runtime/position-edits": {
       "source": "./src/runtime/positionEdits.ts",

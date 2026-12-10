@@ -1,4 +1,6 @@
-import { DEFAULT_CONFIG } from "@hyperframes/engine";
+import { DEFAULT_CONFIG, resolveRestrictPageNetwork } from "@hyperframes/engine";
+import { runtimeGifCheckMessage, type RuntimeGifFinding } from "@hyperframes/core";
+import { publicRequest } from "@hyperframes/engine/public-network";
 import { CheckCopiesUnfinishedError, COPY_BUDGET_MS, type CheckDeadline } from "./checkDeadline.js";
 import { SEEK_SETTLES_BEFORE_PROTOCOL_TIMEOUT_MS } from "../capture/captureTimeout.js";
 import { logCheckProgress } from "./checkProgress.js";
@@ -30,6 +32,20 @@ import {
   shouldIgnoreRequestFailure,
 } from "../commands/validate.js";
 import { loadBrowserScript } from "../commands/browserScript.js";
+import {
+  measureContrast,
+  parseContrastCandidate,
+  type ContrastCandidate,
+  type TextRegion,
+} from "../commands/contrast-measure.js";
+import { screenshotOnBlankPage } from "./blankPageShot.js";
+import {
+  createFrameComparer,
+  cropFrame,
+  framePixels,
+  isOneColor,
+  type FramePixels,
+} from "./framePixels.js";
 import { projectLocalFile } from "../commands/snapshotHeldVideos.js";
 import { normalizeErrorMessage } from "./errorMessage.js";
 import { ambiguousIssue, type MotionFrame } from "./motionAudit.js";
@@ -37,6 +53,7 @@ import type { LayoutIssue, LayoutIssueCode, LayoutRect } from "./layoutAudit.js"
 import { serveStaticProjectHtml, type StaticProjectServer } from "./staticProjectServer.js";
 import { prepareFindingInspector } from "./checkFindingInspect.js";
 import { collectTweenRecords, findTweenTails, tweenTailMessage } from "./gsapTweenTails.js";
+import { collectNestedVisibilityDrafts } from "./gsapNestedVisibility.js";
 import {
   measuredInMotion,
   readContrastMotion,
@@ -82,6 +99,7 @@ import type {
   CheckGeometryCandidate,
   CheckOptions,
   CheckSeverity,
+  ComponentFinding,
   ContrastAuditEntry,
   ContrastCapture,
   CraftFilm,
@@ -98,6 +116,23 @@ import type {
   TextOverVideoCandidate,
 } from "./checkTypes.js";
 import type { ProjectDir } from "./project.js";
+import { RUNTIME_BOOTSTRAP_ATTR } from "@hyperframes/core/compiler/html-document";
+import {
+  bufferLongFramesInPage,
+  DELAYED_START_MS,
+  judgeSceneStarts,
+  LONG_FRAME_BUFFER,
+  markSceneStartsReadyInPage,
+  rendererInPage,
+  runtimeUrlInPage,
+  SCENE_START_WINDOW_MS,
+  sceneWindowsInPage,
+  sceneStartsReadAt,
+  unvisitedSceneStarts,
+  slowSceneStartMessage,
+  withNamedRuntime,
+  type PageSceneStarts,
+} from "./checkSceneStart.js";
 
 export const RENDER_READY_WARNING_SUFFIX = `the scene may still be building, so results can miss late content; raise --timeout (for example ${(DEFAULT_CONFIG.playerReadyTimeout * 2) / 1000}s)`;
 
@@ -129,34 +164,10 @@ interface AnchorRequest {
   bbox: CheckBbox;
 }
 
-interface ContrastCandidate {
-  selector: string;
-  text: string;
-  fg: [number, number, number, number];
-  large: boolean;
-  bbox: CheckBbox;
-}
-
 interface PreparedContrast {
-  // The untouched candidate object from __contrastAuditPrepare. It round-trips
-  // back into __contrastAuditFinish verbatim — the browser script owns its
-  // shape (e.g. bbox uses w/h, not width/height), so Node must not normalize
-  // what it sends back. `candidate` is the parsed copy for Node-side reporting.
-  raw: unknown;
   candidate: ContrastCandidate;
-  knownBackdrop: boolean;
   anchor: CheckAnchor;
   motion: ContrastMotionSample | null;
-}
-
-interface FinishedContrast {
-  selector: string;
-  text: string;
-  ratio: number;
-  wcagAA: boolean;
-  large: boolean;
-  fg: string;
-  bg: string;
 }
 
 const COPY_HEARTBEAT_MS = 10_000;
@@ -430,7 +441,7 @@ function proxyFailedDraft(message: string): RuntimeDraft {
 
 async function loadCheckHtmlWithDeferredMedia(dir: string): Promise<string> {
   const { bundleWithLocalizedFonts } = await import("./bundleWithLocalizedFonts.js");
-  return withCapturePreviewMark(await bundleWithLocalizedFonts(dir));
+  return withCapturePreviewMark(withNamedRuntime(await bundleWithLocalizedFonts(dir)));
 }
 
 function withCapturePreviewMark(html: string): string {
@@ -481,7 +492,8 @@ export async function runBrowserCheck(
     samplingBrowserCount(options) > 1
       ? startHelperSession(html, server.url, options, deadline, project.dir)
       : undefined;
-  const helperOpen = helperSession?.opened;
+  let openedHelper: HelperSession | undefined;
+  const helperOpen = helperSession?.opened.then((helper) => (openedHelper = helper));
   const helpers = helperOpen?.then(
     (helper) => [helper.driver],
     () => [],
@@ -500,6 +512,7 @@ export async function runBrowserCheck(
       onBrowserReady: deadline?.start,
       beforeNavigate: async (page) => {
         wireRuntimeListeners(page, drafts, clock);
+        await page.evaluateOnNewDocument(bufferLongFramesInPage, LONG_FRAME_BUFFER);
         await deadline?.preparePage(page);
       },
       onLoaded: () => deadline?.enter("settle"),
@@ -529,10 +542,14 @@ export async function runBrowserCheck(
       const message = tweenTailMessage(tail);
       drafts.push({ code: "gsap_tween_tail", severity: "warning", message, time: tail.later.end });
     }
+    drafts.push(...(await collectNestedVisibilityDrafts(page)));
     const blur = await collectMotionBlurDrafts(page);
     drafts.push(...blur);
+    const reportedGifs = new Set<string>();
+    drafts.push(...(await runtimeGifDrafts(page, reportedGifs)));
     const sampleLog = sampleWindow(drafts);
-    const driver = createPageDriver(page, clock, sampleLog, project.dir);
+    const settled = !session.renderReadyTimedOut;
+    const driver = createPageDriver(page, clock, sampleLog, project.dir, settled);
     const result = await runGrid(
       driver,
       options,
@@ -543,11 +560,15 @@ export async function runBrowserCheck(
       deadline?.keepPartial,
       deadline?.signal,
     );
+    drafts.push(...(await runtimeGifDrafts(page, reportedGifs)));
+    const readAlone = (starts: number[]) =>
+      readSceneStartsAlone(html, server.url, options, deadline, starts);
+    drafts.push(...(await slowSceneStartDrafts(driver, openedHelper?.driver, readAlone)));
     helperSession?.stop();
     const helper = await helperOpen?.catch(() => undefined);
     const merged = helper ? mergeHelperDrafts(sampleLog, helper.sampleLog) : drafts;
     const broken = await abortedImagesStillBroken(page, merged);
-    const unreachable = await networkChangesStillFailing(merged);
+    const unreachable = await networkChangesStillFailing(merged, server.url);
     return {
       ...result,
       ...(mediaCopies && { mediaCopies }),
@@ -569,6 +590,28 @@ export async function runBrowserCheck(
     await helperOpen?.catch(() => undefined);
     await closeCheckResources([chromeBrowser, helperSession?.browser()], server, failure);
   }
+}
+
+async function runtimeGifDrafts(
+  page: import("puppeteer-core").Page,
+  reported: Set<string>,
+): Promise<RuntimeDraft[]> {
+  type GifWindow = Window & { __hfRuntimeGifs?: () => Promise<RuntimeGifFinding[]> };
+  const gifs = (await page.evaluate(() => (window as GifWindow).__hfRuntimeGifs?.())) ?? [];
+  const drafts: RuntimeDraft[] = [];
+  for (const gif of gifs) {
+    const key = `${gif.selector} ${gif.src}`;
+    if (reported.has(key)) continue;
+    reported.add(key);
+    const severity = gif.read === "animated" ? "error" : "warning";
+    drafts.push({
+      code: "runtime_animated_gif",
+      severity,
+      message: runtimeGifCheckMessage(gif),
+      time: 0,
+    });
+  }
+  return drafts;
 }
 
 function createRuntimeClock(): RuntimeClock {
@@ -658,12 +701,19 @@ async function openHelperSession(
     onBrowser: owner.onBrowser,
     beforeNavigate: async (page) => {
       wireRuntimeListeners(page, sampleLog.drafts, clock);
+      await page.evaluateOnNewDocument(bufferLongFramesInPage, LONG_FRAME_BUFFER);
       await deadline?.preparePage(page);
     },
   });
   await waitForPreferredSeekTarget(session.page);
   return {
-    driver: createPageDriver(session.page, clock, sampleLog, projectDir),
+    driver: createPageDriver(
+      session.page,
+      clock,
+      sampleLog,
+      projectDir,
+      !session.renderReadyTimedOut,
+    ),
     sampleLog,
   };
 }
@@ -693,6 +743,7 @@ export function mergeHelperDrafts(primary: SampleWindow, helper: SampleWindow): 
  * (the main grid session already closed by the time findings are shaped) and
  * re-seeks to each finding's sample time — renders are deterministic, so a
  * fresh page at the same time reproduces the same pixels the grid audited.
+ * A request that carries its own frame is cropped from it instead.
  */
 export async function captureFindingCrops(
   project: ProjectDir,
@@ -700,10 +751,19 @@ export async function captureFindingCrops(
   requests: CheckFindingCropRequest[],
   deadline?: CheckDeadline,
 ): Promise<string[]> {
-  if (requests.length === 0) return [];
+  const seeking = requests.filter((request) => request.frame === undefined);
+  const cropped = requests.flatMap(({ frame, bbox, filename }) => {
+    if (frame === undefined) return [];
+    const pixels = framePixels(frame);
+    const region = padCropRegion(bbox, pixels, DEFAULT_ZOOM_PADDING_PX);
+    const path = join(checkSnapshotDirectory(project.dir), filename);
+    writeFileSync(path, cropFrame(pixels, region, DEFAULT_ZOOM_SCALE));
+    return [path];
+  });
+  if (seeking.length === 0) return cropped;
   return withFindingCapturePage(project, options, deadline, "crops", async (page, snapshotDir) => {
     const written: string[] = [];
-    for (const request of requests) {
+    for (const request of seeking) {
       await seekCompositionTimeline(page, request.time, SCREENSHOT_SEEK_OPTIONS);
       const canvas = await page.evaluate(() => ({
         width: window.innerWidth,
@@ -714,7 +774,7 @@ export async function captureFindingCrops(
       writeFileSync(join(snapshotDir, request.filename), buffer);
       written.push(join(snapshotDir, request.filename));
     }
-    return written;
+    return [...written, ...cropped];
   });
 }
 
@@ -748,8 +808,10 @@ export async function captureFindingFrames(
         deadline?.enter("frames");
         await seekCompositionTimeline(page, request.time, SCREENSHOT_SEEK_OPTIONS);
         const buffer = await page.screenshot({ type: "png", optimizeForSpeed: true });
-        writeFileSync(join(snapshotDir, request.filename), buffer);
-        written.push(join(snapshotDir, request.filename));
+        if (!request.unused) {
+          writeFileSync(join(snapshotDir, request.filename), buffer);
+          written.push(join(snapshotDir, request.filename));
+        }
         if (!inspector) continue;
         for (const target of request.inspect ?? []) {
           deadline?.enter("frames");
@@ -986,26 +1048,95 @@ function decodedPath(url: URL | undefined): string | undefined {
 }
 
 const IMAGE_DECODE_CAP_MS = 5000;
+const NETWORK_RECHECK_TIMEOUT_MS = 5000;
+const MAX_NETWORK_RECHECK_REDIRECTS = 5;
+const NETWORK_RECHECK_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+export const MAX_NETWORK_RECHECKS = 100;
 
-export async function networkChangesStillFailing(drafts: RuntimeDraft[]): Promise<Set<string>> {
+function parseRecheckHttpUrl(raw: string | undefined, base?: URL): URL | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw, base);
+    if (
+      (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+      parsed.username ||
+      parsed.password
+    ) {
+      return undefined;
+    }
+    return parsed;
+  } catch {
+    return undefined;
+  }
+}
+
+function sendRecheckHop(
+  target: URL,
+  pageOrigin: string | undefined,
+  allowPageServer: boolean,
+  restricted: boolean,
+  signal: AbortSignal,
+): Promise<Response> {
+  const ownPageOrigin = allowPageServer && target.origin === pageOrigin ? pageOrigin : undefined;
+  const headers: Record<string, string> = { Range: "bytes=0-0" };
+  if (ownPageOrigin) headers.Referer = `${ownPageOrigin}/`;
+  return restricted && !ownPageOrigin
+    ? publicRequest(target, { headers, signal }, null)
+    : fetch(target.href, { headers, redirect: "manual", signal });
+}
+
+async function networkChangeUrlStillFailing(
+  rawUrl: string,
+  pageOrigin: string | undefined,
+  restricted: boolean,
+): Promise<boolean> {
+  let target = parseRecheckHttpUrl(rawUrl);
+  if (!target) return true;
+  const allowPageServer = pageOrigin !== undefined && target.origin === pageOrigin;
+  const signal = AbortSignal.timeout(NETWORK_RECHECK_TIMEOUT_MS);
+  try {
+    for (let redirects = 0; redirects <= MAX_NETWORK_RECHECK_REDIRECTS; redirects++) {
+      const response = await sendRecheckHop(
+        target,
+        pageOrigin,
+        allowPageServer,
+        restricted,
+        signal,
+      );
+      const isRedirect = NETWORK_RECHECK_REDIRECT_STATUSES.has(response.status);
+      const location = isRedirect ? (response.headers.get("location") ?? undefined) : undefined;
+      await response.body?.cancel().catch(() => {});
+      if (!isRedirect) return response.status >= 400;
+      target = parseRecheckHttpUrl(location, target);
+      if (!target) return true;
+    }
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+export async function networkChangesStillFailing(
+  drafts: RuntimeDraft[],
+  pageServerUrl?: string,
+): Promise<Set<string>> {
   const urls = [
     ...new Set(drafts.filter((draft) => draft.networkChanged).map((draft) => draft.url ?? "")),
   ];
+  if (urls.length === 0) return new Set();
+  if (urls.length > MAX_NETWORK_RECHECKS) {
+    console.error(
+      `[hyperframes] check: ${urls.length - MAX_NETWORK_RECHECKS} of ${urls.length} requests cut by a network change were not tried again`,
+    );
+  }
+  const pageOrigin = parseRecheckHttpUrl(pageServerUrl)?.origin;
+  const restricted = resolveRestrictPageNetwork();
   const failing = await Promise.all(
-    urls.map(async (url) => {
-      try {
-        const response = await fetch(url, {
-          headers: { Range: "bytes=0-0", Referer: `${new URL(url).origin}/` },
-          signal: AbortSignal.timeout(5000),
-        });
-        await response.body?.cancel();
-        return response.status >= 400;
-      } catch {
-        return true;
-      }
-    }),
+    urls
+      .slice(0, MAX_NETWORK_RECHECKS)
+      .map((url) => networkChangeUrlStillFailing(url, pageOrigin, restricted)),
   );
-  return new Set(urls.filter((_, i) => failing[i]));
+  return new Set(urls.filter((_, i) => failing[i] ?? true));
 }
 
 async function abortedImagesStillBroken(page: Page, drafts: RuntimeDraft[]): Promise<Set<string>> {
@@ -1072,6 +1203,105 @@ function wireNetworkListeners(page: Page, drafts: RuntimeDraft[], clock: Runtime
   });
 }
 
+const SCENE_START_READ_MS = 5000;
+
+/**
+ * The first page visits every scene no seek entered, then reads; a helper only reads, and a helper that no longer
+ * answers (stuck on a video request) gives no reading rather than holding the check.
+ */
+async function slowSceneStartDrafts(
+  first: CheckAuditDriver,
+  helper: CheckAuditDriver | undefined,
+  readAlone: (starts: number[]) => Promise<PageSceneStarts | undefined>,
+): Promise<RuntimeDraft[]> {
+  const bounded = (driver: CheckAuditDriver | undefined) =>
+    new Promise<PageSceneStarts | undefined>((done) => {
+      const cap = setTimeout(() => done(undefined), SCENE_START_READ_MS);
+      void (driver?.readSceneStarts?.(false) ?? Promise.resolve(undefined))
+        .then(done, () => done(undefined))
+        .finally(() => clearTimeout(cap));
+    });
+  const reads = await Promise.all([
+    first.readSceneStarts?.(true).catch(() => undefined),
+    bounded(helper),
+  ]);
+  const read = reads.filter((each): each is PageSceneStarts => each !== undefined);
+  return (await judgeSceneStarts(read, readAlone)).map((slow) => ({
+    code: "slow_scene_start",
+    severity: "warning",
+    time: slow.scene.start,
+    ...slowSceneStartMessage(slow),
+  }));
+}
+
+/** The suspect scenes on a page of their own, each entered alone and held for its whole start window. */
+async function readSceneStartsAlone(
+  html: string,
+  url: string,
+  options: CheckOptions,
+  deadline: CheckDeadline | undefined,
+  starts: number[],
+): Promise<PageSceneStarts | undefined> {
+  let browser: Browser | undefined;
+  try {
+    const session = await openSettledCompositionPage(html, url, {
+      navigationTimeoutMs: options.timeout,
+      renderReadyTimeoutMs: options.timeout,
+      renderReadyWarningSuffix: RENDER_READY_WARNING_SUFFIX,
+      browserGpuMode: options.browserGpuMode ?? resolveCliChromeGpuMode(),
+      signal: deadline?.signal,
+      onBrowser: (launched) => {
+        browser = launched;
+        deadline?.ownBrowser(launched);
+      },
+      beforeNavigate: async (page) => {
+        await page.evaluateOnNewDocument(bufferLongFramesInPage, LONG_FRAME_BUFFER);
+        await deadline?.preparePage(page);
+      },
+    });
+    if (session.renderReadyTimedOut) return undefined;
+    const page = session.page;
+    await waitForPreferredSeekTarget(page);
+    await page.evaluate(markSceneStartsReadyInPage);
+    for (const time of starts) {
+      await seekCompositionTimeline(page, time, AUDIT_SEEK_OPTIONS);
+      await new Promise((done) => setTimeout(done, SCENE_START_WINDOW_MS));
+    }
+    return await readPageSceneStarts(page);
+  } finally {
+    if (browser) await closeManagedBrowser(browser).catch(() => undefined);
+  }
+}
+
+async function readSceneStartsAfterDelayedWork(page: Page): Promise<PageSceneStarts> {
+  const readAt = sceneStartsReadAt(await readPageSceneStarts(page));
+  const now = await page.evaluate(() => performance.now());
+  if (readAt !== null && readAt > now)
+    await new Promise((done) => setTimeout(done, Math.min(readAt - now, DELAYED_START_MS)));
+  // A long frame is reported once it ends: one more frame, then a task, lets a frame running at readAt report.
+  await page.evaluate(
+    () => new Promise((done) => requestAnimationFrame(() => setTimeout(done, 0))),
+  );
+  return readPageSceneStarts(page);
+}
+
+async function readPageSceneStarts(page: Page): Promise<PageSceneStarts> {
+  const read = await page.evaluate(
+    () =>
+      Reflect.get(window, "__hfSceneStarts") as Pick<
+        PageSceneStarts,
+        "seeks" | "scripts" | "usesWebgl" | "readyAt"
+      >,
+  );
+  return {
+    pageUrl: page.url(),
+    ...read,
+    scenes: await page.evaluate(sceneWindowsInPage),
+    renderer: await page.evaluate(rendererInPage),
+    runtimeUrl: await page.evaluate(runtimeUrlInPage, RUNTIME_BOOTSTRAP_ATTR),
+  };
+}
+
 function failWhenPageDies(page: Page, driver: CheckAuditDriver): CheckAuditDriver {
   const dead = new Promise<never>((_, reject) => {
     page.on("error", (error) =>
@@ -1098,9 +1328,14 @@ export function createPageDriver(
   clock: RuntimeClock = createRuntimeClock(),
   sampleLog?: SampleWindow,
   projectDir?: string,
+  buildsSettled = true,
 ): CheckAuditDriver {
+  const framesDiffer = createFrameComparer();
   return failWhenPageDies(page, {
-    initialize: (contrast) => injectAuditScripts(page, contrast),
+    initialize: async (contrast) => {
+      if (buildsSettled) await page.evaluate(markSceneStartsReadyInPage);
+      return injectAuditScripts(page, contrast);
+    },
     markSamples: (phase) => {
       if (!sampleLog) return;
       if (phase === "drop") sampleLog.start = sampleLog.end = Number.POSITIVE_INFINITY;
@@ -1140,15 +1375,16 @@ export function createPageDriver(
     },
     collectLayoutGeometry: () => collectLayoutGeometry(page),
     captureFrame: (scope) => captureFrame(page, scope),
-    framesDiffer: (first, second) =>
-      page
-        .evaluate(
-          (a, b) => Reflect.apply(Reflect.get(window, "__hyperframesFramesDiffer"), window, [a, b]),
-          first,
-          second,
-        )
-        .then((differ) => differ === true),
+    framesDiffer: async (first, second) => framesDiffer(first, second),
     collectSeekClock: () => collectSeekClock(page),
+    readSceneStarts: async (visitUnseen): Promise<PageSceneStarts> => {
+      if (visitUnseen) {
+        const { seeks, scenes } = await readPageSceneStarts(page);
+        for (const time of unvisitedSceneStarts(scenes, seeks))
+          await seekCompositionTimeline(page, time, AUDIT_SEEK_OPTIONS);
+      }
+      return readSceneStartsAfterDelayedWork(page);
+    },
     collectRotationSample: (time) => collectRotationSample(page, time),
     collectOffPivotRotationSample: (time) => collectOffPivotRotationSample(page, time),
     ...(projectDir === undefined
@@ -1162,6 +1398,14 @@ export function createPageDriver(
       collectContrast(page, time, annotations, skipInMotion),
     collectCraftFrame: (time) => collectCraftFrame(page, time),
     collectCraftFilm: () => collectCraftFilm(page),
+    stageIsEmpty: async (capture) => {
+      const color = rgbaValue(
+        await page.evaluate(() =>
+          Reflect.apply(Reflect.get(window, "__hyperframesEmptyStageColor"), window, []),
+        ),
+      );
+      return color !== null && isOneColor(framePixels(await capture()), color);
+    },
   });
 }
 
@@ -1178,6 +1422,7 @@ async function collectCraftFrame(page: Page, time: number): Promise<CraftFrame> 
     parts: Array.isArray(parts) ? parts.flatMap(parseCraftTextPart) : [],
     held: booleanValue(record, "held") ?? false,
     painted: booleanValue(record, "painted") ?? true,
+    presence: numberValue(record, "presence") ?? 0,
     ...(coveredBy ? { coveredBy } : {}),
     signature: stringValue(record, "signature") ?? "",
   };
@@ -1188,7 +1433,11 @@ async function collectCraftFilm(page: Page): Promise<CraftFilm> {
     const film = Reflect.get(window, "__hyperframesCraftFilm");
     return typeof film === "function" ? Reflect.apply(film, window, []) : null;
   });
-  return { soundSources: (isRecord(raw) ? numberValue(raw, "soundSources") : null) ?? 0 };
+  const record = isRecord(raw) ? raw : {};
+  return {
+    soundSources: numberValue(record, "soundSources") ?? 0,
+    blankAllowed: booleanValue(record, "blankAllowed") ?? true,
+  };
 }
 
 const CRAFT_PART_NUMBERS = ["key", "block", "opacity", "fontPx"] as const;
@@ -1237,6 +1486,7 @@ async function injectAuditScripts(page: Page, contrast: boolean): Promise<void> 
   await page.addScriptTag({ content: loadBrowserScript("motion-signature.browser.js") });
   await page.addScriptTag({ content: loadBrowserScript("layout-audit.browser.js") });
   await page.addScriptTag({ content: loadBrowserScript("motion-sample.browser.js") });
+  await page.addScriptTag({ content: loadBrowserScript("blank-span.browser.js") });
   if (contrast) {
     await page.addScriptTag({ content: loadBrowserScript("contrast-audit.browser.js") });
   }
@@ -1836,28 +2086,20 @@ async function collectContrast(
 ): Promise<ContrastCapture> {
   let prepared: PreparedContrast[] = [];
   try {
-    const candidates = await prepareContrast(page, time);
+    const raw = await prepareContrast(page, time);
     const motion = skipInMotion ? await page.evaluate(readContrastMotion).catch(() => []) : [];
-    prepared = parsePreparedContrast(candidates, motion);
-    if (prepared.length === 0 && !snapshotAnnotations) return { entries: [] };
-    // This screenshot is the one contrast math is sampled from below — it must
-    // stay untouched by the annotation overlay (finishContrast reads real
-    // painted pixels), so annotation only ever happens on a SECOND shot.
+    prepared = parsePreparedContrast(raw, motion, time);
+    if (prepared.length === 0 && !snapshotAnnotations) return { entries: [], candidates: [] };
+    // Measured with the glyphs hidden, so the annotated overview below is always a second shot.
     const { shot, region } = await measurementShot(page, prepared);
-    const raw = await finishContrast(
-      page,
-      shot,
-      time,
-      prepared.map((entry) => entry.raw),
-      region,
+    await restoreContrastPaint(page);
+    const pixels = shot === null ? null : framePixels(shot);
+    const measured = prepared.map((entry) => contrastEntry(entry, pixels, region));
+    const entries = measured.flat();
+    const candidates = prepared.flatMap(({ candidate, anchor }, index) =>
+      !candidate.knownBackdrop || measured[index]?.some((entry) => !entry.wcagAA) ? [anchor] : [],
     );
-    const finished = raw.flatMap(parseFinishedContrast);
-    const entries = joinContrastEntries(finished, prepared);
-    if (!snapshotAnnotations) return { entries };
-    // __contrastAuditFinish restores the text paint hidden by prepare. The
-    // measurement screenshot intentionally has glyphs removed so contrast
-    // can sample the pixels behind them; never persist that image as visual
-    // QA evidence. Capture the restored page for the overview instead.
+    if (!snapshotAnnotations) return { entries, candidates };
     const overviewShot = await page.screenshot({ encoding: "base64", type: "png" });
     if (typeof overviewShot !== "string") throw new Error("Overview screenshot was not base64");
     // Contrast failures are only known once measurement above completes, so
@@ -1868,15 +2110,27 @@ async function collectContrast(
       ...contrastFailureAnnotations(entries, snapshotAnnotations.length),
     ];
     const pngBase64 = await captureOverviewShot(page, annotations, overviewShot);
-    return { entries, pngBase64 };
+    return { entries, candidates, pngBase64, plainBase64: overviewShot };
   } finally {
-    await page
-      .evaluate(() => {
-        const restore = Reflect.get(window, "__contrastAuditRestoreIfPending");
-        if (typeof restore === "function") Reflect.apply(restore, window, []);
-      })
-      .catch(() => undefined);
+    await restoreContrastPaint(page).catch(() => undefined);
   }
+}
+
+async function restoreContrastPaint(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const restore = Reflect.get(window, "__contrastAuditRestoreIfPending");
+    if (typeof restore === "function") Reflect.apply(restore, window, []);
+  });
+}
+
+function contrastEntry(
+  { candidate, anchor, motion }: PreparedContrast,
+  pixels: FramePixels | null,
+  region: TextRegion | undefined,
+): ContrastAuditEntry[] {
+  const measured = measureContrast(candidate, pixels, region);
+  if (!measured || (!measured.wcagAA && motion && measuredInMotion(motion))) return [];
+  return [{ text: candidate.text, ...measured, ...anchor }];
 }
 
 async function measurementShot(
@@ -1884,7 +2138,7 @@ async function measurementShot(
   prepared: PreparedContrast[],
 ): Promise<{ shot: string | null; region: TextRegion | undefined }> {
   const frame = plainFrame(page.viewport());
-  const sampled = prepared.filter((entry) => !entry.knownBackdrop);
+  const sampled = prepared.filter((entry) => !entry.candidate.knownBackdrop);
   if (frame && sampled.length === 0) {
     const clip = { x: 0, y: 0, ...frame };
     return { shot: null, region: { clip, frameWidth: frame.width, frameHeight: frame.height } };
@@ -1912,62 +2166,38 @@ function contrastFailureAnnotations(
     }));
 }
 
-const ANNOTATION_OVERLAY_ID = "__hyperframesCheckAnnotations";
-
-/**
- * `check --snapshots`'s overview-frame annotation: every audit for this
- * sample time has already run (layout/geometry findings arrive via
- * `annotations`; contrast failures were just measured above), so it's safe
- * to draw labeled boxes and take one more shot without perturbing anything
- * audits read. No-op (returns the plain screenshot) when there's nothing to
- * annotate — the common case stays exactly as before this feature existed.
- */
+/** The overview frame with each finding's box drawn on it, on a page of its own: which texts failed
+ * contrast is read from pixels, so the boxes never enter the composition's page, and that page opens even for none. */
 export async function captureOverviewShot(
   page: Page,
   annotations: CheckAnnotationBox[],
-  fallbackScreenshot: string,
+  overviewShot: string,
 ): Promise<string> {
-  if (annotations.length === 0) return fallbackScreenshot;
-  await injectAnnotationOverlay(page, annotations);
-  try {
-    const shot = await page.screenshot({ encoding: "base64", type: "png" });
-    return typeof shot === "string" ? shot : fallbackScreenshot;
-  } finally {
-    await removeAnnotationOverlay(page);
-  }
+  return screenshotOnBlankPage(page, async (blank) => {
+    await blank.setContent(
+      `<body style="margin:0"><img style="display:block;width:100vw" src="data:image/png;base64,${overviewShot}">`,
+    );
+    await injectAnnotationOverlay(blank, annotations);
+  });
 }
 
-/** One small, self-contained DOM overlay: fixed-position labeled boxes over
- * each finding's bbox. Injected immediately before the annotated overview
- * shot and torn down immediately after (see `captureOverviewShot`), so it
- * never leaks into any audit's DOM reads. */
+/** Fixed-position labeled boxes over each finding's bbox. */
 async function injectAnnotationOverlay(page: Page, boxes: CheckAnnotationBox[]): Promise<void> {
-  await page.evaluate(
-    (items: CheckAnnotationBox[], overlayId: string) => {
-      const root = document.createElement("div");
-      root.id = overlayId;
-      root.style.cssText = "position:fixed;inset:0;z-index:2147483647;pointer-events:none;";
-      for (const item of items) {
-        const box = document.createElement("div");
-        box.style.cssText = `position:fixed;left:${item.bbox.x}px;top:${item.bbox.y}px;width:${item.bbox.width}px;height:${item.bbox.height}px;border:2px solid #ff2d55;box-sizing:border-box;`;
-        const label = document.createElement("div");
-        label.textContent = item.label;
-        label.style.cssText =
-          "position:absolute;top:-18px;left:0;background:#ff2d55;color:#fff;font:11px/16px monospace;padding:0 4px;white-space:nowrap;";
-        box.appendChild(label);
-        root.appendChild(box);
-      }
-      document.body.appendChild(root);
-    },
-    boxes,
-    ANNOTATION_OVERLAY_ID,
-  );
-}
-
-async function removeAnnotationOverlay(page: Page): Promise<void> {
-  await page.evaluate((overlayId: string) => {
-    document.getElementById(overlayId)?.remove();
-  }, ANNOTATION_OVERLAY_ID);
+  await page.evaluate((items: CheckAnnotationBox[]) => {
+    const root = document.createElement("div");
+    root.style.cssText = "position:fixed;inset:0;z-index:2147483647;pointer-events:none;";
+    for (const item of items) {
+      const box = document.createElement("div");
+      box.style.cssText = `position:fixed;left:${item.bbox.x}px;top:${item.bbox.y}px;width:${item.bbox.width}px;height:${item.bbox.height}px;border:2px solid #ff2d55;box-sizing:border-box;`;
+      const label = document.createElement("div");
+      label.textContent = item.label;
+      label.style.cssText =
+        "position:absolute;top:-18px;left:0;background:#ff2d55;color:#fff;font:11px/16px monospace;padding:0 4px;white-space:nowrap;";
+      box.appendChild(label);
+      root.appendChild(box);
+    }
+    document.body.appendChild(root);
+  }, boxes);
 }
 
 async function prepareContrast(page: Page, time: number): Promise<unknown[]> {
@@ -1992,7 +2222,7 @@ async function prepareContrast(page: Page, time: number): Promise<unknown[]> {
         current && current !== document.body;
         current = current.parentElement
       ) {
-        const tag = current.tagName.toLowerCase();
+        const tag = escape(current.tagName.toLowerCase());
         const siblings = current.parentElement
           ? Array.from(current.parentElement.children).filter(
               (item) => item.tagName === current?.tagName,
@@ -2038,12 +2268,6 @@ async function prepareContrast(page: Page, time: number): Promise<unknown[]> {
   }, time);
 }
 
-interface TextRegion {
-  clip: { x: number; y: number; width: number; height: number };
-  frameWidth: number;
-  frameHeight: number;
-}
-
 // The smallest whole-pixel rect holding every box contrast samples; undefined means the full frame.
 function plainFrame(
   viewport: { width: number; height: number; deviceScaleFactor?: number } | null,
@@ -2060,120 +2284,25 @@ function textRegion(
   const boxes = prepared.map((entry) => entry.candidate.bbox);
   const x = Math.max(0, Math.floor(Math.min(...boxes.map((box) => box.x))));
   const y = Math.max(0, Math.floor(Math.min(...boxes.map((box) => box.y))));
-  const right = Math.min(viewport.width, Math.ceil(Math.max(...boxes.map((b) => b.x + b.width))));
-  const bottom = Math.min(
-    viewport.height,
-    Math.ceil(Math.max(...boxes.map((b) => b.y + b.height))),
-  );
+  const right = Math.min(viewport.width, Math.ceil(Math.max(...boxes.map((b) => b.x + b.w))));
+  const bottom = Math.min(viewport.height, Math.ceil(Math.max(...boxes.map((b) => b.y + b.h))));
   if (right <= x || bottom <= y) return undefined;
   const clip = { x, y, width: right - x, height: bottom - y };
   return { clip, frameWidth: viewport.width, frameHeight: viewport.height };
 }
 
-async function finishContrast(
-  page: Page,
-  screenshot: string | null,
-  time: number,
-  candidates: unknown[],
-  region: TextRegion | undefined,
-): Promise<unknown[]> {
-  return page.evaluate(
-    async (payload: {
-      screenshot: string | null;
-      time: number;
-      candidates: unknown[];
-      region: TextRegion | null;
-    }) => {
-      const finish = Reflect.get(window, "__contrastAuditFinish");
-      if (typeof finish !== "function") return [];
-      const result = await Reflect.apply(finish, window, [
-        payload.screenshot,
-        payload.time,
-        payload.candidates,
-        payload.region,
-      ]);
-      return Array.isArray(result) ? result : [];
-    },
-    { screenshot, time, candidates, region: region ?? null },
-  );
-}
-
 function parsePreparedContrast(
   raw: unknown[],
   motion: (ContrastMotionSample | null)[],
+  sampledTime: number,
 ): PreparedContrast[] {
   return raw.flatMap((value, index) => {
     if (!isRecord(value)) return [];
-    const raw = Reflect.get(value, "candidate");
-    const candidate = parseContrastCandidate(raw);
+    const candidate = parseContrastCandidate(Reflect.get(value, "candidate"));
     const anchor = parseAnchor(Reflect.get(value, "anchor"));
     return candidate && anchor
-      ? [
-          {
-            raw,
-            candidate,
-            anchor,
-            knownBackdrop: knownBackdrop(raw),
-            motion: motion[index] ?? null,
-          },
-        ]
+      ? [{ candidate, anchor: { ...anchor, time: sampledTime }, motion: motion[index] ?? null }]
       : [];
-  });
-}
-
-function knownBackdrop(raw: unknown): boolean {
-  if (!isRecord(raw)) return false;
-  const own = Reflect.get(raw, "ownBg");
-  const solid = Reflect.get(raw, "solidBg");
-  return Array.isArray(solid) || (Array.isArray(own) && own.length >= 4 && own[3] >= 0.99);
-}
-
-function parseContrastCandidate(value: unknown): ContrastCandidate | null {
-  if (!isRecord(value)) return null;
-  const selector = stringValue(value, "selector");
-  const text = stringValue(value, "text");
-  const fg = rgbaValue(Reflect.get(value, "fg"));
-  const large = booleanValue(value, "large");
-  const bbox = parseBbox(Reflect.get(value, "bbox"));
-  return selector && text !== null && fg && large !== null && bbox
-    ? { selector, text, fg, large, bbox }
-    : null;
-}
-
-function parseFinishedContrast(value: unknown): FinishedContrast[] {
-  if (!isRecord(value)) return [];
-  const selector = stringValue(value, "selector");
-  const text = stringValue(value, "text");
-  const ratio = numberValue(value, "ratio");
-  const wcagAA = booleanValue(value, "wcagAA");
-  const large = booleanValue(value, "large");
-  const fg = stringValue(value, "fg");
-  const bg = stringValue(value, "bg");
-  return selector &&
-    text !== null &&
-    ratio !== null &&
-    wcagAA !== null &&
-    large !== null &&
-    fg &&
-    bg
-    ? [{ selector, text, ratio, wcagAA, large, fg, bg }]
-    : [];
-}
-
-function joinContrastEntries(
-  finished: FinishedContrast[],
-  prepared: PreparedContrast[],
-): ContrastAuditEntry[] {
-  const remaining = [...prepared];
-  return finished.flatMap((entry) => {
-    const index = remaining.findIndex(
-      (candidate) =>
-        candidate.candidate.selector === entry.selector && candidate.candidate.text === entry.text,
-    );
-    const match = index >= 0 ? remaining.splice(index, 1)[0] : undefined;
-    if (!match) return [];
-    if (!entry.wcagAA && match.motion && measuredInMotion(match.motion)) return [];
-    return [{ ...entry, ...match.anchor }];
   });
 }
 
@@ -2466,7 +2595,7 @@ export function matchComponentFindings({
   findings,
 }: {
   components: string[];
-  findings: CheckFinding[];
+  findings: ComponentFinding[];
 }): boolean[] {
   const roots = components.flatMap((selector) => {
     const matches = [...document.querySelectorAll(selector)];
@@ -2484,7 +2613,7 @@ export function matchComponentFindings({
   }
   return findings.map((finding) => {
     if (!finding.selector || finding.selector === "[data-composition-id]") return true;
-    const container = Reflect.get(finding, "containerSelector");
+    const container = finding.containerSelector;
     return (
       matchesSelector(finding.selector) !== false ||
       (typeof container === "string" && matchesSelector(container) !== false)

@@ -54,37 +54,20 @@ import type {
 } from "./types.js";
 import type { EditOp, Composition } from "../types.js";
 import { applyPatchesToDocument, applyOverrideSet } from "../engine/apply-patches.js";
+import { createPreviewSelection } from "./selection.js";
+import {
+  hitTestAt,
+  imageAlphaOpaqueAt,
+  isOpacityVisible,
+} from "@hyperframes/core/runtime/hit-test";
 
-// ─── Pure resolver (testable without a browser) ───────────────────────────────
-
-/**
- * Walk from `el` upward through parentElement, looking for the nearest node
- * that carries `[data-hf-id]` and is NOT `[data-hf-root]`.
- *
- * Returns null when:
- * - The walk exits the tree without finding `[data-hf-id]`
- * - The matching node is `[data-hf-root]` (transparent to hit-testing)
- * - `isVisible(node)` returns false for the matching node
- *
- * Keeping this a pure function (no elementFromPoint, no window access) makes
- * it unit-testable in a plain Node environment.
- */
-export function resolveNearestHfElement(
-  el: Element | null,
-  isVisible: (el: Element) => boolean,
-): ElementAtPointResult | null {
-  let node = el;
-  while (node !== null) {
-    const id = node.getAttribute("data-hf-id");
-    if (id !== null) {
-      if (node.hasAttribute("data-hf-root")) return null;
-      if (!isVisible(node)) return null;
-      return { id, tag: node.tagName.toLowerCase() };
-    }
-    node = node.parentElement;
-  }
-  return null;
-}
+export {
+  _imgCanvasCache,
+  alphaIsOpaque,
+  imageAlphaOpaqueAt,
+  mapPointToImagePixel,
+  resolveNearestHfElement,
+} from "@hyperframes/core/runtime/hit-test";
 
 // ─── Draft position math (pure — testable without a browser) ─────────────────
 
@@ -104,395 +87,6 @@ export function computeDraftPosition(
   const baseX = parseFloat(dataX ?? "0") || 0;
   const baseY = parseFloat(dataY ?? "0") || 0;
   return { x: baseX + dx, y: baseY + dy };
-}
-
-// ─── Image-alpha pure helpers (WS-G phase 1) ──────────────────────────────────
-
-/**
- * Returns true when the first pixel in `imageData` has alpha >= threshold.
- *
- * Pure — no DOM access; unit-testable with a plain Uint8ClampedArray.
- * threshold defaults to 1 so a fully-transparent pixel (a=0) is a miss.
- */
-export function alphaIsOpaque(imageData: ImageData, threshold = 1): boolean {
-  // ImageData.data is [R, G, B, A, R, G, B, A, ...]
-  const alpha = imageData.data[3] ?? 0;
-  return alpha >= threshold;
-}
-
-/**
- * Map a client-space point to the natural-pixel coordinates of the image.
- *
- * Handles object-fit: fill | cover | contain (default=fill when unset).
- * object-position is parsed as two percentage/px values (default "50% 50%").
- *
- * Returns null when the point falls outside the rendered image area (e.g.
- * the letterbox region of a contain-fitted image). A null result means the
- * image does not own this pixel — the caller should continue the z-stack.
- *
- * Pure — no DOM/window access; unit-testable with plain objects.
- */
-// fallow-ignore-next-line complexity
-export function mapPointToImagePixel(
-  rect: { left: number; top: number; width: number; height: number },
-  natural: { width: number; height: number },
-  objectFit: string,
-  objectPosition: string,
-  point: { x: number; y: number },
-): { px: number; py: number } | null {
-  // Local coords within the CSS box
-  const lx = point.x - rect.left;
-  const ly = point.y - rect.top;
-
-  if (lx < 0 || ly < 0 || lx > rect.width || ly > rect.height) return null;
-
-  const fit = objectFit || "fill";
-
-  // For fill (or unrecognized values): the natural image is stretched to the
-  // box; direct linear mapping.
-  if (fit !== "cover" && fit !== "contain" && fit !== "none") {
-    if (rect.width === 0 || rect.height === 0) return null;
-    const px = Math.floor((lx / rect.width) * natural.width);
-    const py = Math.floor((ly / rect.height) * natural.height);
-    return { px: clamp(px, 0, natural.width - 1), py: clamp(py, 0, natural.height - 1) };
-  }
-
-  // For none: image is drawn at its natural size; no scaling.
-  if (fit === "none") {
-    const pos = parseObjectPosition(objectPosition, rect, natural);
-    const ox = pos.x;
-    const oy = pos.y;
-    const px = Math.floor(lx - ox);
-    const py = Math.floor(ly - oy);
-    if (px < 0 || py < 0 || px >= natural.width || py >= natural.height) return null;
-    return { px, py };
-  }
-
-  // cover: scale uniformly so the image covers the box; may clip edges.
-  // contain: scale uniformly so the image fits within the box; may letterbox.
-  if (natural.width === 0 || natural.height === 0) return null;
-  const scaleX = rect.width / natural.width;
-  const scaleY = rect.height / natural.height;
-  const scale = fit === "cover" ? Math.max(scaleX, scaleY) : Math.min(scaleX, scaleY);
-
-  const renderedW = natural.width * scale;
-  const renderedH = natural.height * scale;
-
-  const pos = parseObjectPosition(objectPosition, rect, {
-    width: renderedW,
-    height: renderedH,
-  });
-
-  // Offset of the rendered image's top-left within the CSS box
-  const imgLeft = pos.x;
-  const imgTop = pos.y;
-
-  // Local coords relative to the rendered image's top-left
-  const rx = lx - imgLeft;
-  const ry = ly - imgTop;
-
-  if (rx < 0 || ry < 0 || rx > renderedW || ry > renderedH) return null;
-
-  if (scale === 0) return null;
-
-  const px = Math.floor(rx / scale);
-  const py = Math.floor(ry / scale);
-  return { px: clamp(px, 0, natural.width - 1), py: clamp(py, 0, natural.height - 1) };
-}
-
-// ─── object-position parser (pure) ───────────────────────────────────────────
-
-/**
- * Parse a CSS object-position value into x/y offsets (top-left of the
- * rendered content relative to the CSS box top-left).
- *
- * Supports the common subset: keyword pairs, percentage pairs, pixel pairs,
- * and single-value shorthand. Mixed units (e.g. "50% 10px") are supported.
- *
- * Pure — no DOM access.
- */
-function parseObjectPosition(
-  objectPosition: string,
-  box: { width: number; height: number },
-  content: { width: number; height: number },
-): { x: number; y: number } {
-  const raw = (objectPosition || "50% 50%").trim();
-  const parts = raw.split(/\s+/);
-
-  // Resolve a single token into a pixel offset along the given axis.
-  // `available` is the "slack" (box dimension - content dimension).
-  // fallow-ignore-next-line complexity
-  function resolveToken(token: string, available: number): number {
-    if (token === "left" || token === "top") return 0;
-    if (token === "right" || token === "bottom") return available;
-    if (token === "center") return available / 2;
-    if (token.endsWith("%")) {
-      const pct = parseFloat(token) / 100;
-      return isNaN(pct) ? available / 2 : pct * available;
-    }
-    if (token.endsWith("px")) {
-      const px = parseFloat(token);
-      return isNaN(px) ? available / 2 : px;
-    }
-    // Bare number — treat as px
-    const n = parseFloat(token);
-    return isNaN(n) ? available / 2 : n;
-  }
-
-  const availX = box.width - content.width;
-  const availY = box.height - content.height;
-
-  const isVert = (t: string) => t === "top" || t === "bottom";
-  const isHoriz = (t: string) => t === "left" || t === "right";
-
-  if (parts.length === 1) {
-    const tokenX = parts[0] ?? "50%";
-    // Single value: if it's a vertical keyword the x defaults to center
-    if (isVert(tokenX)) {
-      return { x: availX / 2, y: resolveToken(tokenX, availY) };
-    }
-    return { x: resolveToken(tokenX, availX), y: availY / 2 };
-  }
-
-  // Keyword pairs may be given vertical-first ("bottom left"); normalize so the
-  // first token addresses the x-axis and the second the y-axis.
-  let xToken = parts[0] ?? "50%";
-  let yToken = parts[1] ?? "50%";
-  if (isVert(xToken) || isHoriz(yToken)) {
-    [xToken, yToken] = [yToken, xToken];
-  }
-  return {
-    x: resolveToken(xToken, availX),
-    y: resolveToken(yToken, availY),
-  };
-}
-
-function clamp(v: number, min: number, max: number): number {
-  return v < min ? min : v > max ? max : v;
-}
-
-// ─── Visibility check ─────────────────────────────────────────────────────────
-
-/**
- * Returns true when no element in the ancestor chain (inclusive) has
- * computed opacity === 0. Checks ancestors because a parent at opacity:0
- * makes the child invisible even if the child's own opacity is 1.
- *
- * This reflects the current GSAP timeline state (whatever the player has
- * seeked to). For atTime values matching the live playhead this is always
- * accurate. For speculative times this is NOT seeked — WS-A1 does not mutate
- * the timeline; accurate out-of-band opacity queries are WS-G follow-on.
- */
-function isOpacityVisible(el: Element, win: Window & typeof globalThis): boolean {
-  let node: Element | null = el;
-  while (node !== null) {
-    const style = win.getComputedStyle(node);
-    if (parseFloat(style.opacity) === 0) return false;
-    node = node.parentElement;
-  }
-  return true;
-}
-
-// ─── Image-alpha canvas cache (WS-G phase 1) ─────────────────────────────────
-
-/**
- * Cache of offscreen canvases keyed by image currentSrc.
- *
- * Canvases are drawn once; the same canvas is reused across hit-tests.
- * Animated images (gif) or dynamic src swaps are NOT tracked — this is a
- * phase-1 static-image optimization. A tainted entry stores null to record
- * that the image is cross-origin and all pixels should be treated as opaque.
- *
- * Exported for tests that need to reset the cache between runs.
- */
-export const _imgCanvasCache = new Map<string, OffscreenCanvas | null>();
-
-/**
- * Bounded cap so a long session can't accumulate one full-resolution
- * OffscreenCanvas per image src indefinitely.
- * ponytail: FIFO eviction, upgrade to LRU if cache hit-rate matters.
- */
-const _IMG_CANVAS_CACHE_MAX = 64;
-
-function cacheCanvas(key: string, value: OffscreenCanvas | null): void {
-  if (!_imgCanvasCache.has(key) && _imgCanvasCache.size >= _IMG_CANVAS_CACHE_MAX) {
-    const oldest = _imgCanvasCache.keys().next().value;
-    if (oldest !== undefined) _imgCanvasCache.delete(oldest);
-  }
-  _imgCanvasCache.set(key, value);
-}
-
-/**
- * Skip alpha-testing images above this pixel budget — allocating a full-res
- * OffscreenCanvas for one hit-test is memory-prohibitive (a 4000×3000 image is
- * ~46 MB). Above the cap we fail safe to opaque.
- * ponytail: per-image pixel cap; a byte-budget cache is phase 2.
- */
-const _MAX_ALPHA_TEST_PIXELS = 16_000_000;
-
-/**
- * Srcs we've already warned about taint for — keeps the cross-origin warning to
- * once per image instead of once per hit-test. Cleared with `_imgCanvasCache`
- * is not necessary; suppressing duplicate warnings across resets is harmless.
- */
-const _warnedTaintSrcs = new Set<string>();
-
-function warnTaintOnce(src: string): void {
-  if (_warnedTaintSrcs.has(src)) return;
-  _warnedTaintSrcs.add(src);
-  // Visibility for the silent-failure path: a cross-origin / uncorsed image
-  // taints the canvas, so alpha hit-test is unavailable and we fall back to
-  // opaque. Without this, the fall-back is invisible ("hit-test feels wrong").
-  console.warn(
-    `[hyperframes] image-alpha hit-test unavailable for cross-origin/tainted image; treating as opaque: ${src}`,
-  );
-}
-
-/**
- * True when the element or any ancestor carries a CSS rotation or skew. Such a
- * transform makes getBoundingClientRect() return the axis-aligned bounding box,
- * so the rect→natural-pixel mapping would sample the wrong pixel. Pure translate
- * / scale keep the matrix b and c components at 0 and map correctly. No-op
- * (returns false) when DOMMatrix is unavailable (e.g. the test env), preserving
- * existing behavior there.
- */
-function hasRotationOrSkew(el: Element | null, win: Window & typeof globalThis): boolean {
-  if (typeof win.DOMMatrix !== "function") return false;
-  for (let node: Element | null = el; node; node = node.parentElement) {
-    const t = win.getComputedStyle(node).transform;
-    if (!t || t === "none") continue;
-    try {
-      const m = new win.DOMMatrix(t);
-      if (Math.abs(m.b) > 1e-6 || Math.abs(m.c) > 1e-6) return true;
-    } catch {
-      return true; // unparseable transform — fail safe (treat as non-axis-aligned)
-    }
-  }
-  return false;
-}
-
-/**
- * Sample the alpha at (clientX, clientY) for an <img> element.
- *
- * Returns true (opaque) when:
- * - The image has not finished loading (naturalWidth/naturalHeight === 0)
- * - The point maps outside the rendered image area (not this image's pixel)
- * - The canvas is tainted (cross-origin, SecurityError) — fallback: opaque
- * - Alpha >= 1
- *
- * Returns false (transparent/miss) only when the canvas is readable AND the
- * alpha at the mapped pixel is 0. A click on the element's border/padding maps
- * outside the content box → also false (the click falls through to the layer
- * behind), since border/padding pixels aren't part of the image — intentional.
- *
- * `win` is the iframe's contentWindow, used to call getComputedStyle on the
- * element which lives in the iframe's document.
- */
-// fallow-ignore-next-line complexity
-export function imageAlphaOpaqueAt(
-  img: HTMLImageElement,
-  clientX: number,
-  clientY: number,
-  win: Window & typeof globalThis,
-  /** Set to true only when pixels were actually read (or the point provably missed the
-   *  rendered image). Lets callers tell a measured answer from a fail-safe assumption. */
-  probe?: { sampled: boolean },
-): boolean {
-  // Not loaded yet — treat as opaque (safe fallback)
-  if (img.naturalWidth === 0 || img.naturalHeight === 0) return true;
-
-  const src = img.currentSrc || img.src;
-  if (!src) return true;
-
-  // CSS rotation/skew on the image or an ancestor breaks the axis-aligned
-  // rect→natural-pixel mapping below (getBoundingClientRect returns the AABB),
-  // so we'd sample the wrong pixel. Fail safe to opaque rather than guess.
-  // Full transform-inverse mapping is phase 2.
-  if (hasRotationOrSkew(img, win)) return true;
-
-  // Pathological-size guard: don't allocate a huge canvas for one hit-test.
-  if (img.naturalWidth * img.naturalHeight > _MAX_ALPHA_TEST_PIXELS) return true;
-
-  // object-fit/object-position lay the image out within the CONTENT box, not
-  // the border box that getBoundingClientRect() returns. Inset by border +
-  // padding so the mapping is correct for an <img> that has a border or padding.
-  const rect = img.getBoundingClientRect();
-  const style = win.getComputedStyle(img);
-  const borderL = parseFloat(style.borderLeftWidth) || 0;
-  const borderT = parseFloat(style.borderTopWidth) || 0;
-  const borderR = parseFloat(style.borderRightWidth) || 0;
-  const borderB = parseFloat(style.borderBottomWidth) || 0;
-  const padL = parseFloat(style.paddingLeft) || 0;
-  const padT = parseFloat(style.paddingTop) || 0;
-  const padR = parseFloat(style.paddingRight) || 0;
-  const padB = parseFloat(style.paddingBottom) || 0;
-  const objectFit = style.objectFit || "fill";
-  const objectPosition = style.objectPosition || "50% 50%";
-
-  const mapped = mapPointToImagePixel(
-    {
-      left: rect.left + borderL + padL,
-      top: rect.top + borderT + padT,
-      width: rect.width - borderL - borderR - padL - padR,
-      height: rect.height - borderT - borderB - padT - padB,
-    },
-    { width: img.naturalWidth, height: img.naturalHeight },
-    objectFit,
-    objectPosition,
-    { x: clientX, y: clientY },
-  );
-
-  // Point is outside the rendered image area — not this image's pixel.
-  // Continue the z-stack (return false = miss on this element). Geometric certainty,
-  // so it counts as sampled.
-  if (mapped === null) {
-    if (probe) probe.sampled = true;
-    return false;
-  }
-
-  // Retrieve or build the offscreen canvas. Key on src + natural dimensions: a
-  // srcset/responsive layout can serve the same URL at a different natural size,
-  // and keying on src alone would reuse a canvas drawn at the prior dimensions.
-  const cacheKey = `${src}@${img.naturalWidth}x${img.naturalHeight}`;
-  let canvas: OffscreenCanvas | null | undefined = _imgCanvasCache.get(cacheKey);
-  if (canvas === undefined) {
-    // First time: draw to an offscreen canvas and cache.
-    try {
-      const oc = new OffscreenCanvas(img.naturalWidth, img.naturalHeight);
-      const ctx = oc.getContext("2d");
-      if (!ctx) {
-        // OffscreenCanvas 2D unavailable — treat as opaque.
-        cacheCanvas(cacheKey, null);
-        return true;
-      }
-      ctx.drawImage(img, 0, 0, img.naturalWidth, img.naturalHeight);
-      cacheCanvas(cacheKey, oc);
-      canvas = oc;
-    } catch {
-      // SecurityError from tainted canvas — record null and fall back opaque.
-      warnTaintOnce(src);
-      cacheCanvas(cacheKey, null);
-      return true;
-    }
-  }
-
-  // null means we already know this src is tainted — treat as opaque.
-  if (canvas === null) return true;
-
-  try {
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return true;
-    // The mapped-pixel read also surfaces lazy canvas taint (SecurityError),
-    // so no separate taint probe is needed.
-    const data = ctx.getImageData(mapped.px, mapped.py, 1, 1);
-    if (probe) probe.sampled = true;
-    return alphaIsOpaque(data);
-  } catch {
-    // Taint discovered on getImageData — update cache and fall back opaque.
-    warnTaintOnce(src);
-    cacheCanvas(cacheKey, null);
-    return true;
-  }
 }
 
 // ─── Paint query ──────────────────────────────────────────────────────────────
@@ -787,24 +381,11 @@ export function compositionPaintsAt(
 
 // ─── IframePreviewAdapter ─────────────────────────────────────────────────────
 
-/**
- * The hit-test z-stack at (x, y): the full elementsFromPoint stack, or a
- * single-element fallback for hosts that lack elementsFromPoint.
- */
-function hitStack(doc: Document, x: number, y: number): Element[] {
-  if (typeof doc.elementsFromPoint === "function") return doc.elementsFromPoint(x, y);
-  const top = doc.elementFromPoint(x, y);
-  return top ? [top] : [];
-}
-
-type SelectionHandler = (ids: string[]) => void;
-
 class IframePreviewAdapter implements PreviewAdapter {
   private readonly iframe: HTMLIFrameElement;
   private readonly _dispatch: ((op: EditOp) => void) | undefined;
 
-  private _selection: string[] = [];
-  private _handlers: SelectionHandler[] = [];
+  private readonly _selection = createPreviewSelection();
 
   /** Tracked id and element for the in-progress drag. */
   private _draftId: string | null = null;
@@ -848,33 +429,12 @@ class IframePreviewAdapter implements PreviewAdapter {
    */
   elementAtPoint(x: number, y: number, _opts?: { atTime?: number }): ElementAtPointResult | null {
     const doc = this.iframe.contentDocument;
-    if (!doc) return null;
     const win = this.iframe.contentWindow as (Window & typeof globalThis) | null;
-    if (!win) return null;
+    return doc && win ? hitTestAt(doc, win, x, y) : null;
+  }
 
-    const stack = hitStack(doc, x, y);
-
-    for (const candidate of stack) {
-      // One opacity walk per candidate (candidate → root). An opacity:0 element
-      // is skipped, so the click falls through to the layer painted behind it.
-      if (!isOpacityVisible(candidate, win)) continue;
-
-      // Image-alpha check: if this is an <img>, verify the pixel is opaque.
-      if (win.HTMLImageElement && candidate instanceof win.HTMLImageElement) {
-        if (!imageAlphaOpaqueAt(candidate, x, y, win)) {
-          // Transparent pixel — fall through to the next element in the stack.
-          continue;
-        }
-      }
-
-      // The candidate's whole ancestor chain is already known visible (the walk
-      // above covers it, and the hf node is on that chain), so the resolver
-      // needs no second visibility walk.
-      const result = resolveNearestHfElement(candidate, () => true);
-      if (result !== null) return result;
-    }
-
-    return null;
+  pickAt(x: number, y: number): Promise<ElementAtPointResult | null> {
+    return Promise.resolve(this.elementAtPoint(x, y));
   }
 
   /**
@@ -1063,26 +623,11 @@ class IframePreviewAdapter implements PreviewAdapter {
   // Selection -----------------------------------------------------------------
 
   select(ids: string[], opts?: { additive?: boolean }): void {
-    if (opts?.additive) {
-      const merged = new Set([...this._selection, ...ids]);
-      this._selection = [...merged];
-    } else {
-      this._selection = [...ids];
-    }
-    this._emit();
+    this._selection.select(ids, opts);
   }
 
-  on(event: "selection", handler: SelectionHandler): () => void {
-    if (event !== "selection") return () => {};
-    this._handlers.push(handler);
-    return () => {
-      this._handlers = this._handlers.filter((h) => h !== handler);
-    };
-  }
-
-  private _emit(): void {
-    const ids = [...this._selection];
-    for (const h of this._handlers) h(ids);
+  on(event: "selection", handler: (ids: string[]) => void): () => void {
+    return this._selection.on(event, handler);
   }
 
   /**

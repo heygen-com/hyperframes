@@ -7,6 +7,7 @@
 
 // fallow-ignore-file code-duplication
 import { type Page } from "puppeteer-core";
+import { isTransientScreenshotRefusal } from "./captureFailure.js";
 import { withVideoFrameSources, type VideoFrameUpdate } from "./videoFrameTransport.js";
 import { type CaptureOptions } from "../types.js";
 import {
@@ -107,11 +108,71 @@ export async function probeBeginFrameLiveness(
  * Requires chrome-headless-shell with --enable-begin-frame-control and
  * --deterministic-mode flags.
  */
-// The last buffer beginFrameCapture returned per page. A screenshot BeginFrame always
-// reports damage, so a frame is reused only when a screenshot-less BeginFrame right after
-// the seek reports none. Any BeginFrame sent elsewhere moves the display past this buffer:
-// call forgetBeginFrameCapture first.
-const lastFrameCache = new WeakMap<Page, Buffer>();
+// Per-page BeginFrame state. Probe-mode screenshots use noDisplayUpdates so they do not
+// leave residual damage for the next probe; any BeginFrame sent elsewhere moves the display
+// past the cached buffer, so callers must call forgetBeginFrameCapture first.
+const INITIAL_PROBE_DAMAGE_STREAK = 4;
+const REPROBE_DAMAGE_STREAK = 2;
+const INITIAL_DIRECT_BURST = 8;
+const MAX_DIRECT_BURST = 64;
+
+type BeginFramePageState =
+  | {
+      mode: "probe";
+      buffer: Buffer;
+      consecutiveDamage: number;
+      nextBurstSize: number;
+      reprobing: boolean;
+    }
+  | {
+      mode: "direct";
+      buffer: Buffer;
+      remaining: number;
+      nextBurstSize: number;
+    };
+
+const lastFrameCache = new WeakMap<Page, BeginFramePageState>();
+
+function initialProbeState(buffer: Buffer): BeginFramePageState {
+  return {
+    mode: "probe",
+    buffer,
+    consecutiveDamage: 0,
+    nextBurstSize: INITIAL_DIRECT_BURST,
+    reprobing: false,
+  };
+}
+
+function nextStateAfterCapture(
+  prev: BeginFramePageState | undefined,
+  buffer: Buffer,
+): BeginFramePageState {
+  if (!prev) return initialProbeState(buffer);
+  if (prev.mode === "probe") {
+    const consecutiveDamage = prev.consecutiveDamage + 1;
+    const streakLimit = prev.reprobing ? REPROBE_DAMAGE_STREAK : INITIAL_PROBE_DAMAGE_STREAK;
+    if (consecutiveDamage >= streakLimit) {
+      return {
+        mode: "direct",
+        buffer,
+        remaining: prev.nextBurstSize,
+        nextBurstSize: Math.min(prev.nextBurstSize * 2, MAX_DIRECT_BURST),
+      };
+    }
+    return { ...prev, buffer, consecutiveDamage };
+  }
+  const remaining = prev.remaining - 1;
+  if (remaining === 0) {
+    return {
+      mode: "probe",
+      buffer,
+      consecutiveDamage: 0,
+      nextBurstSize: prev.nextBurstSize,
+      reprobing: true,
+    };
+  }
+  return { ...prev, buffer, remaining };
+}
 
 export function forgetBeginFrameCapture(page: Page): void {
   lastFrameCache.delete(page);
@@ -144,6 +205,33 @@ async function sendBeginFrame(
   }
 }
 
+async function recoverDirectCaptureWithoutScreenshot(
+  client: import("puppeteer-core").CDPSession,
+  page: Page,
+  state: BeginFramePageState,
+  frameTimeTicks: number,
+  interval: number,
+  screenshot: {
+    readonly format: "png" | "jpeg";
+    readonly quality?: number;
+    readonly optimizeForSpeed: true;
+  },
+): Promise<BeginFrameResult> {
+  const retry = await sendBeginFrame(client, {
+    frameTimeTicks: frameTimeTicks + 0.001,
+    interval,
+    screenshot,
+    noDisplayUpdates: false,
+  });
+  if (retry.screenshotData) {
+    const buffer = Buffer.from(retry.screenshotData, "base64");
+    lastFrameCache.set(page, nextStateAfterCapture(state, buffer));
+    return { buffer, hasDamage: true };
+  }
+  lastFrameCache.delete(page);
+  return { buffer: state.buffer, hasDamage: true };
+}
+
 export async function beginFrameCapture(
   page: Page,
   options: CaptureOptions,
@@ -159,43 +247,65 @@ export async function beginFrameCapture(
     optimizeForSpeed: true,
   } as const;
 
-  // With a cached buffer, a screenshot-less BeginFrame first draws the seek and reports
-  // whether it changed anything. The screenshot after it is not displayed: a displayed
-  // screenshot frame leaves damage the next probe would report, and a settle frame to
-  // absorb it would draw page changes that nothing captures.
-  const cached = lastFrameCache.get(page);
+  const state = lastFrameCache.get(page);
+  const shouldProbe = state?.mode === "probe";
   let screenshotTicks = frameTimeTicks;
-  if (cached) {
+  if (shouldProbe) {
     const probe = await sendBeginFrame(client, { frameTimeTicks, interval });
-    if (!probe.hasDamage) return { buffer: cached, hasDamage: false };
+    if (!probe.hasDamage) {
+      lastFrameCache.set(page, initialProbeState(state.buffer));
+      return { buffer: state.buffer, hasDamage: false };
+    }
     screenshotTicks = frameTimeTicks + interval / 2;
   }
-  const result = await sendBeginFrame(client, {
-    frameTimeTicks: screenshotTicks,
-    interval,
-    screenshot,
-    noDisplayUpdates: cached !== undefined,
-  });
+
+  let result: Awaited<ReturnType<typeof sendBeginFrame>>;
+  try {
+    result = await sendBeginFrame(client, {
+      frameTimeTicks: screenshotTicks,
+      interval,
+      screenshot,
+      noDisplayUpdates: shouldProbe,
+    });
+  } catch (err) {
+    // The probe already advanced the display, so the cached buffer is now stale.
+    if (shouldProbe) lastFrameCache.delete(page);
+    throw err;
+  }
 
   let buffer: Buffer;
   if (result.screenshotData) {
     buffer = Buffer.from(result.screenshotData, "base64");
-    lastFrameCache.set(page, buffer);
+    lastFrameCache.set(page, nextStateAfterCapture(state, buffer));
+  } else if (state) {
+    if (!shouldProbe) {
+      if (result.hasDamage) {
+        return recoverDirectCaptureWithoutScreenshot(
+          client,
+          page,
+          state,
+          frameTimeTicks,
+          interval,
+          screenshot,
+        );
+      }
+      lastFrameCache.set(page, initialProbeState(state.buffer));
+      return { buffer: state.buffer, hasDamage: false };
+    }
+    buffer = state.buffer;
   } else {
-    if (cached) {
-      buffer = cached;
-    } else {
-      // Frame 0 always has damage, so this path is near-unreachable.
-      // Force a composite with a tiny time advance.
-      const fallback = await sendBeginFrame(client, {
-        frameTimeTicks: frameTimeTicks + 0.001,
-        interval,
-        screenshot,
-      });
-      buffer = fallback.screenshotData
-        ? Buffer.from(fallback.screenshotData, "base64")
-        : Buffer.alloc(0);
-      if (buffer.length > 0) lastFrameCache.set(page, buffer);
+    // Frame 0 always has damage, so this path is near-unreachable.
+    // Force a composite with a tiny time advance.
+    const fallback = await sendBeginFrame(client, {
+      frameTimeTicks: frameTimeTicks + 0.001,
+      interval,
+      screenshot,
+    });
+    buffer = fallback.screenshotData
+      ? Buffer.from(fallback.screenshotData, "base64")
+      : Buffer.alloc(0);
+    if (buffer.length > 0) {
+      lastFrameCache.set(page, initialProbeState(buffer));
     }
   }
 
@@ -239,22 +349,48 @@ export async function pageContentExceedsCaptureHeight(
  * exactly the same caveat called out on `captureScreenshotWithAlpha` /
  * `captureAlphaPng`. Keeping the fast path for opaque jpeg captures is fine.
  */
+const SCREENSHOT_CAPTURE_RETRIES = 2;
+const SCREENSHOT_RETRY_BASE_DELAY_MS = 150;
+
+export async function sendCaptureScreenshot(
+  client: import("puppeteer-core").CDPSession,
+  params: Parameters<typeof client.send<"Page.captureScreenshot">>[1],
+  onRetry?: () => void,
+) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await client.send("Page.captureScreenshot", params);
+    } catch (err: unknown) {
+      if (isTransientScreenshotRefusal(err) && attempt < SCREENSHOT_CAPTURE_RETRIES) {
+        onRetry?.();
+        await new Promise((r) => setTimeout(r, SCREENSHOT_RETRY_BASE_DELAY_MS * 2 ** attempt));
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
 export async function pageScreenshotCapture(page: Page, options: CaptureOptions): Promise<Buffer> {
   const client = await getCdpSession(page);
   const isPng = options.format === "png";
   const dpr = options.deviceScaleFactor ?? 1;
   const clip = { x: 0, y: 0, width: options.width, height: options.height, scale: dpr };
-  const result = await client.send("Page.captureScreenshot", {
-    format: isPng ? "png" : "jpeg",
-    quality: isPng ? undefined : (options.quality ?? 80),
-    fromSurface: true,
-    // Use Chrome's faster viewport-bound screenshot path by default. Callers
-    // opt into the beyond-viewport path only for known compositor edge cases,
-    // such as native video surfaces in tall portrait renders.
-    captureBeyondViewport: options.captureBeyondViewport ?? false,
-    optimizeForSpeed: !isPng,
-    clip,
-  });
+  const result = await sendCaptureScreenshot(
+    client,
+    {
+      format: isPng ? "png" : "jpeg",
+      quality: isPng ? undefined : (options.quality ?? 80),
+      fromSurface: true,
+      // Use Chrome's faster viewport-bound screenshot path by default. Callers
+      // opt into the beyond-viewport path only for known compositor edge cases,
+      // such as native video surfaces in tall portrait renders.
+      captureBeyondViewport: options.captureBeyondViewport ?? false,
+      optimizeForSpeed: !isPng,
+      clip,
+    },
+    options.onScreenshotRetry,
+  );
   return Buffer.from(result.data, "base64");
 }
 
@@ -274,6 +410,7 @@ export async function captureScreenshotWithAlpha(
   page: Page,
   width: number,
   height: number,
+  onRetry?: () => void,
 ): Promise<Buffer> {
   const client = await getCdpSession(page);
   // Force transparent background so the screenshot has a real alpha channel
@@ -281,14 +418,18 @@ export async function captureScreenshotWithAlpha(
     color: { r: 0, g: 0, b: 0, a: 0 },
   });
   try {
-    const result = await client.send("Page.captureScreenshot", {
-      format: "png",
-      fromSurface: true,
-      // Preserve the #1094 tall-portrait edge-clipping guard on HDR alpha captures.
-      captureBeyondViewport: true,
-      optimizeForSpeed: false, // `true` uses a zero-alpha-aware fast path that crushes real alpha values — observed empirically, CDP docs don't spell it out
-      clip: { x: 0, y: 0, width, height, scale: 1 },
-    });
+    const result = await sendCaptureScreenshot(
+      client,
+      {
+        format: "png",
+        fromSurface: true,
+        // Preserve the #1094 tall-portrait edge-clipping guard on HDR alpha captures.
+        captureBeyondViewport: true,
+        optimizeForSpeed: false, // `true` uses a zero-alpha-aware fast path that crushes real alpha values — observed empirically, CDP docs don't spell it out
+        clip: { x: 0, y: 0, width, height, scale: 1 },
+      },
+      onRetry,
+    );
     return Buffer.from(result.data, "base64");
   } finally {
     // Restore opaque background even if captureScreenshot throws, otherwise
@@ -340,6 +481,15 @@ export async function initTransparentBackground(
   );
 }
 
+/** The layered compositor's view of the page (backgrounds cleared) over opaque black. */
+export async function initLayeredOpaqueBackground(page: Page): Promise<void> {
+  await initTransparentBackground(page, { clearCompositionRoot: true });
+  const client = await getCdpSession(page);
+  await client.send("Emulation.setDefaultBackgroundColorOverride", {
+    color: { r: 0, g: 0, b: 0, a: 1 },
+  });
+}
+
 /**
  * Capture a transparent-background PNG screenshot without setting the
  * background color override. Requires initTransparentBackground() to have
@@ -348,16 +498,25 @@ export async function initTransparentBackground(
  * Faster than captureScreenshotWithAlpha() for per-frame use in the HDR
  * two-pass compositing loop.
  */
-export async function captureAlphaPng(page: Page, width: number, height: number): Promise<Buffer> {
+export async function captureAlphaPng(
+  page: Page,
+  width: number,
+  height: number,
+  onRetry?: () => void,
+): Promise<Buffer> {
   const client = await getCdpSession(page);
-  const result = await client.send("Page.captureScreenshot", {
-    format: "png",
-    fromSurface: true,
-    // Preserve the #1094 tall-portrait edge-clipping guard on HDR alpha captures.
-    captureBeyondViewport: true,
-    optimizeForSpeed: false, // must be false to preserve alpha
-    clip: { x: 0, y: 0, width, height, scale: 1 },
-  });
+  const result = await sendCaptureScreenshot(
+    client,
+    {
+      format: "png",
+      fromSurface: true,
+      // Preserve the #1094 tall-portrait edge-clipping guard on HDR alpha captures.
+      captureBeyondViewport: true,
+      optimizeForSpeed: false, // must be false to preserve alpha
+      clip: { x: 0, y: 0, width, height, scale: 1 },
+    },
+    onRetry,
+  );
   return Buffer.from(result.data, "base64");
 }
 

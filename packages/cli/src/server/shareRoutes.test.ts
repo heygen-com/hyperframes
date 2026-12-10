@@ -452,6 +452,21 @@ it("distinguishes review admission refusal only after fresh account validation",
   expect(login).not.toHaveBeenCalled();
 });
 
+it("shows the panel why a sign-in for a different account was not stored", async () => {
+  const { app, login } = fixture();
+  const csrf = await token(app);
+  const kept =
+    "This sign-in is for b@example.com, but this computer is signed in as a@example.com, and that login was kept.";
+  login.mockRejectedValue(new Error(kept));
+  const started = await (await request(app, "actions", csrf, { action: "login" })).json();
+  await vi.waitFor(async () =>
+    expect(await (await request(app, `jobs/${started.id}`, csrf)).json()).toMatchObject({
+      state: "failed",
+      error: { code: "share_failed", message: kept },
+    }),
+  );
+});
+
 it("shows a completed login's admission failure to its initiating panel", async () => {
   const { app, service } = fixture();
   const csrf = await token(app);

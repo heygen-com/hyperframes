@@ -56,7 +56,12 @@ import {
 import { mountShareRoutes } from "./shareRoutes.js";
 import { isDevMode } from "../utils/env.js";
 import { recordFolder } from "../utils/projectRecords.js";
-import { outsideAssetsAllowed } from "../utils/receivedRender.js";
+import {
+  outsideAssetsAllowed,
+  outsideAssetsAllowedOff,
+  outsideAssetsDecisionOff,
+} from "../utils/receivedRender.js";
+import { inputsUnchanged } from "../utils/fsSteps.js";
 import { insideHostApp } from "../utils/desktopApp.js";
 import { runRenderSetupWorker } from "../utils/cancellableProcess.js";
 import { lintHtmlOutOfProcess } from "../utils/lintHtmlWorker.js";
@@ -79,6 +84,7 @@ import {
   PREVIEW_BUNDLE_OPTIONS,
   createPreviewDocumentStore,
   thumbnailDeviceScaleFactor,
+  thumbnailLoadLimitMs,
   grantCaptureLoads,
   type ResolvedProject,
   type RenderJobState,
@@ -528,7 +534,10 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
 
   const project: ResolvedProject = { id: projectId, dir: projectDir, title: projectId };
   let cachedProjectSignature: string | null = null;
+  let cachedOutsideAssets: { allowed: boolean; inputs: Map<string, string> } | null = null;
+  let refreshingOutsideAssets: Promise<boolean> | null = null;
   watcher.addListener((changedPath) => {
+    cachedOutsideAssets = null;
     if (changedPath === "." || affectsProjectSignature(projectDir, join(projectDir, changedPath))) {
       cachedProjectSignature = null;
     }
@@ -549,7 +558,9 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
   const histories = historyCache(() =>
     openProjectHistory({
       projectDir,
-      historyRoot: options.historyRoot ?? DEFAULT_HISTORY_ROOT,
+      historyRoot:
+        options.historyRoot ??
+        resolve(process.env.HYPERFRAMES_HISTORY_ROOT || DEFAULT_HISTORY_ROOT),
       ownerWaitMs,
       ownerUrl: historyUrl(),
     })
@@ -583,6 +594,21 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
     previewWarnings.add(line);
     console.warn(`[studio] ${line}`);
   };
+  const previewOutsideAssetsAllowed = async (dir: string): Promise<boolean> => {
+    if (resolve(dir) !== resolve(projectDir)) return outsideAssetsAllowedOff(dir, warnPreviewOnce);
+    const kept = cachedOutsideAssets;
+    if (kept && (await inputsUnchanged(kept.inputs)) && cachedOutsideAssets === kept)
+      return kept.allowed;
+    refreshingOutsideAssets ??= outsideAssetsDecisionOff(projectDir, warnPreviewOnce)
+      .then((decision) => {
+        cachedOutsideAssets = decision;
+        return decision.allowed;
+      })
+      .finally(() => {
+        refreshingOutsideAssets = null;
+      });
+    return refreshingOutsideAssets;
+  };
 
   const adapter: PreviewApiAdapter = {
     history: () => (hostAppOwnsHistory ? null : projectHistory()),
@@ -599,6 +625,8 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
     previewDocuments: previewDocumentStore(projectDir),
 
     resolveProject: (id: string) => (id === projectId ? project : null),
+
+    outsideAssetsAllowed: previewOutsideAssetsAllowed,
 
     async bundle(dir, options): Promise<string | null> {
       try {
@@ -635,7 +663,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
       const preparedDirs = [gifOutputDir, gifDownloadDir, heifOutputDir];
       if (!preparedDirs.every((dir) => isLinkFreeWithinProject(project.dir, dir)))
         return injectDeterministicFontFaces(html);
-      const allowOutsideFiles = outsideAssetsAllowed(project.dir, undefined, warnPreviewOnce);
+      const allowOutsideFiles = await previewOutsideAssetsAllowed(project.dir);
       const { html: htmlWithJpegs } = await prepareHeifImageInputs(html, {
         projectDir: project.dir,
         downloadDir: gifDownloadDir,
@@ -888,7 +916,10 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
           async (page) => {
             await page.setViewport(viewport);
             await grantCaptureLoads(await page.createCDPSession(), opts.previewUrl);
-            await page.goto(opts.previewUrl, { waitUntil: "domcontentloaded", timeout: 10000 });
+            await page.goto(opts.previewUrl, {
+              waitUntil: "domcontentloaded",
+              timeout: thumbnailLoadLimitMs(),
+            });
             await assertWebGpuAdapterAvailable(
               page,
               requiresWebGpu,
@@ -1216,6 +1247,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
     allowedHosts,
     sandboxThumbnailCaptures: true,
     sandboxDirectOpens: true,
+    refuseOtherSitesPlainFileLoads: true,
   });
   app.all("/api/*", async (c) => {
     const url = new URL(c.req.url);

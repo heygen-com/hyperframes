@@ -14,7 +14,12 @@ import { join, resolve, win32 } from "node:path";
 import { isHyperframesProject } from "@hyperframes/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readSeen } from "./appHistory.js";
-import { loadProjectDotEnv } from "./dotEnv.js";
+import {
+  inheritProjectEnvOrigins,
+  loadProjectDotEnv,
+  PROJECT_ENV_KEYS,
+  PROJECT_ENV_ORIGINS,
+} from "./dotEnv.js";
 import {
   AGENT_HANDOFF_FILE,
   agentSession,
@@ -24,6 +29,16 @@ import {
   openInDesktop,
   previewStopCommandFor,
 } from "./desktopApp.js";
+
+// Only the distro probe is faked, so each Linux case says which family it runs on.
+let linuxFamily = "fedora";
+vi.mock("../browser/linuxDeps.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../browser/linuxDeps.js")>()),
+  detectLinuxDistro: () => ({ family: linuxFamily, isWsl: false }),
+}));
+afterEach(() => {
+  linuxFamily = "fedora";
+});
 
 const LIVE = { ready: true, platform: "darwin" as const, env: {}, installed: () => true };
 const MAC_DOWNLOAD = "https://hyperframes.studio/studio/download?src=cli";
@@ -361,6 +376,47 @@ describe("openInDesktop on Linux", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "starts the app without project .env values this process inherited from the CLI that started it",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "open-env-inherited-"));
+      const seen = join(dir, "seen");
+      const app = join(dir, "HyperFrames.AppImage");
+      const own = ["ELEVENLABS_API_KEY", "DO_NOT_TRACK"];
+      const inherited = PROJECT_ENV_KEYS.filter((name) => !own.includes(name));
+      writeFileSync(app, `#!/bin/sh\nenv > ${JSON.stringify(seen)}\n`);
+      chmodSync(app, 0o755);
+      writeFileSync(
+        join(dir, ".env"),
+        [...inherited.map((name) => `${name}=inherited-${name}`), "DO_NOT_TRACK=1"].join("\n"),
+      );
+      // The parent CLI loaded the .env and passed on its environment with the list of where each value came from.
+      for (const name of inherited) vi.stubEnv(name, `inherited-${name}`);
+      vi.stubEnv("ELEVENLABS_API_KEY", "the-person's");
+      vi.stubEnv("DO_NOT_TRACK", "1");
+      vi.stubEnv(
+        PROJECT_ENV_ORIGINS,
+        JSON.stringify(Object.fromEntries(inherited.map((name) => [name, dir]))),
+      );
+      inheritProjectEnvOrigins();
+      loadProjectDotEnv(dir, process.env, () => {});
+      const files = { [launcher("HyperFrames")]: JSON.stringify({ appImage: app }) };
+      try {
+        expect(openInDesktop(FILM, { ...LINUX, read: (p) => files[p] ?? null })).toMatchObject({
+          opened: true,
+        });
+        await vi.waitFor(() => expect(readFileSync(seen, "utf8")).toContain("ELEVENLABS_API_KEY="));
+        const started = readFileSync(seen, "utf8");
+        expect(started).toContain("ELEVENLABS_API_KEY=the-person's");
+        // fails without the fix: a .env repeating the person's own opt-out made it look like the project's
+        expect(started).toContain("DO_NOT_TRACK=1");
+        for (const name of inherited) expect(started).not.toContain(`inherited-${name}`);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("ignores a relative, moved, or unreadable AppImage path", () => {
     const relativeFile = { [launcher("HyperFrames")]: JSON.stringify({ appImage: "HF.AppImage" }) };
     const relativePath = { ...LINUX, read: (p: string) => relativeFile[p] ?? null, launch: never };
@@ -577,6 +633,21 @@ describe("desktopHint", () => {
   it("points to the download while gated, and when the app is missing", () => {
     expect(desktopHint(process.cwd(), { ...mac, ready: false, installed: true })).toBe(MAC_HINT);
     expect(desktopHint(process.cwd(), { ...mac, ready: true, installed: false })).toBe(MAC_HINT);
+  });
+
+  it("offers Debian and Ubuntu the .deb, other Linux systems the AppImage", () => {
+    const hint = (family: string) => {
+      linuxFamily = family;
+      return desktopHint(process.cwd(), {
+        env: {},
+        platform: "linux",
+        installed: false,
+        tty: true,
+      });
+    };
+    expect(hint("debian")).toContain("/studio/download?os=deb&src=cli");
+    expect(hint("arch")).toContain("/studio/download?os=linux&src=cli");
+    expect(hint("unknown")).toContain("/studio/download?os=linux&src=cli");
   });
 
   it("offers the Linux and Windows builds there, and nothing where there is no build", () => {

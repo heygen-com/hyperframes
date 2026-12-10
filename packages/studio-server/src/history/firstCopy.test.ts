@@ -43,8 +43,10 @@ const closes: (() => Promise<void>)[] = [];
 afterEach(async () => {
   vi.mocked(fsp.writeFile).mockImplementation(realWriteFile);
   vi.mocked(fsp.open).mockImplementation(realOpen);
-  for (const close of closes.splice(0)) await close();
-  for (const dir of temps.splice(0)) rmSync(dir, { recursive: true, force: true });
+  // Taken before any await: a teardown that outlives its time limit must not end the next test's histories.
+  const [closing, dirs] = [closes.splice(0), temps.splice(0)];
+  for (const close of closing) await close();
+  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
 });
 
 function projectOf(count: number, tag: string): string {
@@ -76,6 +78,27 @@ function stallFirstOpenOf(path: string): (() => void)[] {
   });
   closes.push(async () => releases.forEach((answer) => answer()));
   return releases;
+}
+/** On a clock only the test moves, each read of `paths` waits for its round; a read of `stalled` until teardown. */
+function readsInRounds(paths: string[], stalled: string[] = []) {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  onTestFinished(() => void vi.useRealTimers());
+  const held = new Set(paths);
+  const reads: (() => void)[] = [];
+  vi.mocked(fsp.open).mockImplementation(async (...args: Parameters<typeof realOpen>) => {
+    if (held.has(String(args[0]))) await new Promise<void>((go) => reads.push(go));
+    if (stalled.includes(String(args[0])))
+      await new Promise<void>((go) => closes.push(async () => go()));
+    return realOpen(...args);
+  });
+  /** Each round waits for `count` reads, moves the clock `ms`, then answers them. */
+  return async (rounds: readonly (readonly [count: number, ms: number])[]) => {
+    for (const [count, ms] of rounds) {
+      while (reads.length < count) await new Promise((next) => setImmediate(next));
+      await vi.advanceTimersByTimeAsync(ms);
+      for (const answer of reads.splice(0)) answer();
+    }
+  };
 }
 const homeIn = (historyRoot: string) => {
   const homes = readdirSync(historyRoot, { withFileTypes: true }).filter((e) => e.isDirectory());
@@ -277,18 +300,58 @@ describe("a project's first history copy", () => {
   });
 
   it("gives a queued first copy its deadline from when its read starts", async () => {
-    // Nine reads of 150 ms through four slots: the last round ends at 450 ms, each read well within 400 ms.
-    const projectDir = projectOf(9, "queued");
-    vi.mocked(fsp.open).mockImplementation(async (...args: Parameters<typeof realOpen>) => {
-      if (String(args[0]).startsWith(projectDir))
-        await new Promise((later) => setTimeout(later, 150));
-      return realOpen(...args);
-    });
+    // Nine reads through four slots, 300 ms a round: reads that start at 300 ms end at 600 ms, past 400 ms after
+    // the open but within 400 ms of their own start. No round runs to 700 ms.
+    const projectDir = projectOf(8, "queued");
+    const inRounds = readsInRounds(pathsOf(8).map((path) => join(projectDir, path)));
     const historyRoot = tempDir("hf-first-copy-root-");
-    const history = await openProjectHistory({ projectDir, historyRoot, firstCopyFileMs: 400 });
+    const opening = openProjectHistory({ projectDir, historyRoot, firstCopyFileMs: 400 });
+    await inRounds([
+      [4, 300],
+      [4, 300],
+      [1, 0],
+    ]);
+    const history = await opening;
+    vi.useRealTimers();
     closes.push(() => history.close());
-    expect(Object.keys(history.peek(START) ?? {}).sort()).toEqual(pathsOf(9).sort());
+    expect(Object.keys(history.peek(START) ?? {}).sort()).toEqual(pathsOf(8).sort());
     expect(existsSync(join(homeIn(historyRoot), "adopting.json"))).toBe(false);
+  });
+
+  it("keeps a queued first copy waiting past its deadline while the copies ahead keep finishing", async () => {
+    // Nine reads through four slots on a clock only the test moves, 600 ms a round: the last read starts at 1,200 ms,
+    // queued past its 1,000 ms deadline but never 1,000 ms without a finished copy. No round runs to 1,600 ms.
+    const projectDir = projectOf(8, "progress");
+    const inRounds = readsInRounds(pathsOf(8).map((path) => join(projectDir, path)));
+    const historyRoot = tempDir("hf-first-copy-root-");
+    const opening = openProjectHistory({ projectDir, historyRoot, firstCopyFileMs: 1000 });
+    await inRounds([
+      [4, 600],
+      [4, 600],
+      [1, 0],
+    ]);
+    const history = await opening;
+    vi.useRealTimers();
+    closes.push(() => history.close());
+    expect(Object.keys(history.peek(START) ?? {}).sort()).toEqual(pathsOf(8).sort());
+    expect(existsSync(join(homeIn(historyRoot), "adopting.json"))).toBe(false);
+  });
+
+  // fails without the fix: each finished first copy re-armed every queued copy's deadline, n * n timers for n files.
+  it("sets a few timers per file, not per pair of files, when a project of many files opens", async () => {
+    const projectDir = projectOf(300, "many");
+    const armed = vi.spyOn(globalThis, "setTimeout");
+    const cleared = vi.spyOn(globalThis, "clearTimeout");
+    onTestFinished(() => {
+      armed.mockRestore();
+      cleared.mockRestore();
+    });
+    // A wait no busy machine reaches: every copy lands before the open returns, so none runs on after the test.
+    const historyRoot = tempDir("hf-first-copy-root-");
+    const history = await openProjectHistory({ projectDir, historyRoot, firstCopyFileMs: 60_000 });
+    await history.close();
+    expect(existsSync(join(homeIn(historyRoot), "adopting.json"))).toBe(false);
+    expect(armed.mock.calls.length + cleared.mock.calls.length).toBeLessThan(5 * 301);
   });
 
   it("arms no deadline for a read already owed when its slot comes", async () => {
@@ -314,20 +377,24 @@ describe("a project's first history copy", () => {
   });
 
   it("does not stretch a stalled read's deadline while other first copies finish", async () => {
+    // On a test clock, index.html's copy lands at 800 ms and the clock stops at 1,000 ms: p0's read, stalled since
+    // 0 ms, is owed then, or the open waits for a clock that never moves.
     const projectDir = projectOf(1, "stretch");
-    const stuck = join(projectDir, "parts", "p0.js");
-    const releases = stallFirstOpenOf(stuck);
-    vi.mocked(fsp.open).mockImplementation(async (...args: Parameters<typeof realOpen>) => {
-      if (String(args[0]) === stuck) await new Promise<void>((answer) => releases.push(answer));
-      if (String(args[0]) === join(projectDir, "index.html"))
-        await new Promise((later) => setTimeout(later, 800));
-      return realOpen(...args);
-    });
+    const index = join(projectDir, "index.html");
+    const inRounds = readsInRounds([index], [join(projectDir, "parts", "p0.js")]);
     const historyRoot = tempDir("hf-first-copy-root-");
-    const openedAt = Date.now();
-    const history = await openProjectHistory({ projectDir, historyRoot, firstCopyFileMs: 1000 });
+    const opening = openProjectHistory({
+      projectDir,
+      historyRoot,
+      firstCopyFileMs: (path) => (path === "index.html" ? 60_000 : 1000),
+    });
+    await inRounds([[1, 800]]);
+    const landed = blobPath(join(homeIn(historyRoot), "blobs"), sha256(readFileSync(index)));
+    while (!existsSync(landed)) await new Promise((next) => setImmediate(next));
+    await vi.advanceTimersByTimeAsync(200);
+    const history = await opening;
+    vi.useRealTimers();
     closes.push(() => history.close());
-    expect(Date.now() - openedAt).toBeLessThan(1500);
     expect(JSON.parse(readFileSync(join(homeIn(historyRoot), "adopting.json"), "utf8"))).toEqual([
       "parts/p0.js",
     ]);

@@ -1,4 +1,3 @@
-// fallow-ignore-file code-duplication
 import { describe, it, expect } from "vitest";
 import { lintHyperframeHtml } from "../hyperframeLinter.js";
 import { parseCompositionVariables } from "@hyperframes/parsers/composition";
@@ -91,6 +90,36 @@ describe("composition rules", () => {
       const deprecatedEnd = result.findings.find(({ code }) => code === "deprecated_data_end");
       expect(deprecatedEnd).toBeDefined();
       expect(deprecatedEnd?.message).toMatch(/disagrees with data-duration/);
+    });
+
+    it("reports invalid_data_duration for values the parser rejects", async () => {
+      const result = await lintHyperframeHtml(`<!doctype html><html><body>
+        <div data-composition-id="main" data-start="0" data-duration="5">
+          <div id="a" class="clip" data-start="0" data-duration="2s" data-track-index="1"></div>
+          <div id="b" class="clip" data-start="2" data-duration="-3" data-track-index="1"></div>
+          <div id="c" class="clip" data-start="4" data-duration="1" data-track-index="1"></div>
+        </div>
+      </body></html>`);
+
+      const invalid = result.findings.filter(({ code }) => code === "invalid_data_duration");
+      expect(invalid.map(({ elementId }) => elementId)).toEqual(["a", "b"]);
+      expect(invalid[0]?.message).toMatch(/data-duration="2s"/);
+      expect(invalid[1]?.message).toMatch(/data-duration="-3"/);
+      expect(invalid.every(({ severity }) => severity === "error")).toBe(true);
+    });
+
+    it("reports invalid_data_track_index for a non-integer track index", async () => {
+      const result = await lintHyperframeHtml(`<!doctype html><html><body>
+        <div data-composition-id="main" data-start="0" data-duration="5">
+          <div id="a" class="clip" data-start="0" data-duration="2" data-track-index="1.5"></div>
+          <div id="b" class="clip" data-start="2" data-duration="2" data-track-index="1"></div>
+        </div>
+      </body></html>`);
+
+      const invalid = result.findings.filter(({ code }) => code === "invalid_data_track_index");
+      expect(invalid.map(({ elementId }) => elementId)).toEqual(["a"]);
+      expect(invalid[0]?.message).toMatch(/data-track-index="1\.5"/);
+      expect(invalid[0]?.severity).toBe("error");
     });
   });
 
@@ -977,6 +1006,70 @@ ${Array.from({ length: 10 }, (_, i) => `    <div class="clip" data-start="${i}" 
       expect(
         result.findings.find((f) => f.code === "requestanimationframe_in_composition")?.severity,
       ).toBe("error");
+    });
+  });
+
+  describe("timer_in_composition", () => {
+    const compositionWithScript = (script: string) => `
+<html><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080"></div>
+  <script>
+    window.__timelines = window.__timelines || {};
+    ${script}
+    window.__timelines["c1"] = gsap.timeline({ paused: true });
+  </script>
+</body></html>`;
+    const timerFinding = async (html: string, filePath?: string) =>
+      (await lintHyperframeHtml(html, { filePath })).findings.find(
+        (f) => f.code === "timer_in_composition",
+      );
+
+    it.each([
+      'setTimeout(() => { document.body.classList.add("late"); }, 2000);',
+      "const id = setInterval(tick, 100);",
+      "window.setTimeout(reveal, 500);",
+      "globalThis.setInterval (tick, 16);",
+      "window?.setTimeout(reveal, 500);",
+      "setTimeout?.(reveal, 500);",
+    ])("warns on %s", async (call) => {
+      expect((await timerFinding(compositionWithScript(call)))?.severity).toBe("warning");
+    });
+
+    it.each([
+      "// setTimeout(reveal, 500);",
+      'document.title = "setTimeout(reveal, 500)";',
+      "clearTimeout(id); clearInterval(id);",
+      "socket.setTimeout(1000);",
+      "mySetTimeout(reveal);",
+    ])("does not warn on %s", async (code) => {
+      expect(await timerFinding(compositionWithScript(code))).toBeUndefined();
+    });
+
+    it("reports the line of the timer call", async () => {
+      const finding = await timerFinding(
+        compositionWithScript("const a = 1;\nsetTimeout(reveal, 500);"),
+      );
+      const html = compositionWithScript("const a = 1;\nsetTimeout(reveal, 500);");
+      expect(finding?.line).toBe(html.split("\n").findIndex((l) => l.startsWith("setTimeout")) + 1);
+    });
+
+    it("does not warn on a timer inside an inlined GSAP library", async () => {
+      const gsapUmd =
+        '!function(t,e){"object"==typeof exports&&"undefined"!=typeof module?e(exports):' +
+        '"function"==typeof define&&define.amd?define(["exports"],e):e((t=t||self).window=t.window||{})}' +
+        '(this,function(e){"use strict";function f(){setTimeout(function(){},1)}});';
+      const library = `/*! GSAP 3.14.2 | @license Copyright 2025, GreenSock. All rights reserved. */\n${gsapUmd}`;
+      expect(await timerFinding(compositionWithScript(library))).toBeUndefined();
+    });
+
+    it("does not warn on registry block sources or installed registry items", async () => {
+      const html = compositionWithScript("setTimeout(reveal, 500);");
+      expect(
+        await timerFinding(html, "registry/blocks/cuboid-carousel/cuboid-carousel.html"),
+      ).toBeUndefined();
+      expect(
+        await timerFinding(`<!-- hyperframes-registry-item: cuboid-carousel -->\n${html}`),
+      ).toBeUndefined();
     });
   });
 

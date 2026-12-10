@@ -15,10 +15,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { ID_PATH, readId } from "./historyId.js";
-import { takeHistoryOwnership } from "./ownerLock.js";
+import { readPlainFile, takeHistoryOwnership } from "./ownerLock.js";
 import { openProjectHistory } from "./projectHistory.js";
 import {
   KEEP_GONE_PROJECT_HISTORY_MS,
+  LOW_DISK_FREE_BYTES,
   listProjectHistories,
   pruneGoneProjectHistories,
   pruneGoneProjectHistoriesDaily,
@@ -26,7 +27,18 @@ import {
 
 vi.mock("./ownerLock.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./ownerLock.js")>();
-  return { ...actual, takeHistoryOwnership: vi.fn(actual.takeHistoryOwnership) };
+  return {
+    ...actual,
+    readPlainFile: vi.fn(actual.readPlainFile),
+    takeHistoryOwnership: vi.fn(actual.takeHistoryOwnership),
+  };
+});
+vi.mock("./pruneHistories.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./pruneHistories.js")>();
+  return {
+    ...actual,
+    pruneGoneProjectHistoriesDaily: vi.fn(actual.pruneGoneProjectHistoriesDaily),
+  };
 });
 
 function tempDir(prefix: string): string {
@@ -114,6 +126,34 @@ describe("pruneGoneProjectHistories", () => {
     expect(await prunedIds(historyRoot, { ...elsewhere, now: pastKeepWindow() })).toEqual([
       gone.id,
     ]);
+  });
+
+  // fails without the fix: gone projects waited the full 14 days even when free disk dropped below 5 GB.
+  it("releases a gone project's history immediately when free disk is under 5 GB, while still keeping unmounted drives", async () => {
+    const historyRoot = tempDir("hf-prune-lowdisk-root-");
+    const gone = await projectWithHistory(historyRoot);
+    const unmounted = await projectWithHistory(historyRoot);
+    await gone.history.close();
+    await unmounted.history.close();
+    rmSync(gone.projectDir, { recursive: true, force: true });
+    rmSync(unmounted.projectDir, { recursive: true, force: true });
+    editRecord(historyRoot, unmounted.id, (rec) => ({ ...rec, dev: -999 }));
+    const elsewhere = { tempDir: historyRoot };
+
+    expect(
+      await prunedIds(historyRoot, {
+        ...elsewhere,
+        freeBytes: async () => LOW_DISK_FREE_BYTES,
+      }),
+    ).toEqual([]);
+    expect(
+      await prunedIds(historyRoot, {
+        ...elsewhere,
+        freeBytes: async () => LOW_DISK_FREE_BYTES - 1,
+      }),
+    ).toEqual([gone.id]);
+    expect(existsSync(join(historyRoot, gone.id))).toBe(false);
+    expect(existsSync(join(historyRoot, unmounted.id))).toBe(true);
   });
 
   it("keeps a moved project's history when it was reopened inside the 14 days, even if it was last edited long ago", async () => {
@@ -369,5 +409,74 @@ describe.skipIf(process.platform === "win32")("pruneGoneProjectHistoriesDaily wi
     }
     expect(elapsed).toBeLessThan(2_000);
     await vi.waitFor(() => expect(lstatSync(stamp).isFile()).toBe(true));
+  });
+});
+
+describe("a history's close and its daily prune", () => {
+  async function goneHistory(historyRoot: string) {
+    const gone = await projectWithHistory(historyRoot);
+    await gone.history.close();
+    rmSync(gone.projectDir, { recursive: true, force: true });
+    return join(historyRoot, gone.id);
+  }
+
+  it("close waits for the end of the prune its open started", async () => {
+    let letGo = () => {};
+    const end = vi.fn(() => new Promise<void>((resolve) => (letGo = resolve)));
+    vi.mocked(pruneGoneProjectHistoriesDaily).mockReturnValueOnce(end);
+    const { history } = await projectWithHistory(tempDir("hf-prune-root-"));
+    let closed = false;
+    const closing = history.close().then(() => (closed = true));
+    // fails without the fix: close never ended the prune, which went on writing in the history root.
+    await vi.waitFor(() => expect(end).toHaveBeenCalledOnce());
+    expect(closed).toBe(false);
+    letGo();
+    await closing;
+  });
+
+  it("an ended prune finishes the history in hand, starts no other and stamps no day", async () => {
+    const historyRoot = tempDir("hf-prune-root-");
+    const homes = [await goneHistory(historyRoot), await goneHistory(historyRoot)];
+    const { takeHistoryOwnership: take } =
+      await vi.importActual<typeof import("./ownerLock.js")>("./ownerLock.js");
+    let letGo = () => {};
+    const held = new Promise<void>((resolve) => (letGo = resolve));
+    const asked: string[] = [];
+    vi.mocked(takeHistoryOwnership).mockImplementation((home, ...rest) => {
+      asked.push(home);
+      return asked.length === 1 ? held.then(() => take(home, ...rest)) : take(home, ...rest);
+    });
+    onTestFinished(() => void vi.mocked(takeHistoryOwnership).mockImplementation(take));
+    const end = pruneGoneProjectHistoriesDaily(historyRoot, pastKeepWindow(), {
+      budgetMs: Infinity,
+    });
+    await vi.waitFor(() => expect(asked).toHaveLength(1));
+    const ended = end();
+    letGo();
+    await ended;
+    const [inHand, other] = homes[0] === asked[0] ? homes : [homes[1]!, homes[0]!];
+    expect([existsSync(inHand!), existsSync(other!)]).toEqual([false, true]);
+    expect(existsSync(join(historyRoot, ".last-prune"))).toBe(false);
+    expect(pruneGoneProjectHistoriesDaily(historyRoot, pastKeepWindow())).not.toBe(end);
+  });
+
+  it("a prune ended before it starts ends at once and never runs", async () => {
+    const historyRoot = tempDir("hf-prune-root-");
+    const home = await goneHistory(historyRoot);
+    vi.mocked(readPlainFile).mockClear();
+    vi.useFakeTimers({ toFake: ["setImmediate"] });
+    onTestFinished(() => void vi.useRealTimers());
+    const end = pruneGoneProjectHistoriesDaily(historyRoot, pastKeepWindow());
+    // fails without the fix: the end waited for a start that frozen timers never let happen.
+    await end();
+    const next = pruneGoneProjectHistoriesDaily(historyRoot, pastKeepWindow());
+    expect(next).not.toBe(end);
+    await next();
+    vi.runAllTimers();
+    vi.useRealTimers();
+    await new Promise((resolve) => setImmediate(resolve));
+    // fails without the fix: a start after its end still read the day stamp and pruned.
+    expect(readPlainFile).not.toHaveBeenCalled();
+    expect(existsSync(home)).toBe(true);
   });
 });

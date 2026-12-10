@@ -20,6 +20,10 @@ export type { Combo } from "@hyperframes/core/key-combo";
 export type { StudioKeyAction, StudioKeys } from "./player/components/studioShortcuts";
 export { ShortcutsButton } from "./player/components/ShortcutsPanel";
 export { dispatchLinkShortcut } from "./hooks/linkShortcuts";
+export { onSealedCanvasCancel } from "./components/editor/useSealedCanvasKeys";
+export { onPreviewRequestMiss } from "./player/lib/previewChannel";
+export { setPreviewPageAwaited, type PreviewPageAwaited } from "./player/hooks/shadowPagePhase";
+export type { PreviewRequestMiss } from "./player/lib/previewChannel";
 export type { LinkShortcutCallbacks } from "./hooks/linkShortcuts";
 export type { ShortcutsButtonProps } from "./player/components/ShortcutsPanel";
 export type { ShortcutHint, ShortcutSection } from "./player/components/studioShortcuts";
@@ -45,12 +49,20 @@ export {
   liveTime,
   formatTime,
 } from "./player";
+export {
+  buildTimelineElementsFromClips,
+  clipTreeParentMap,
+  collectSubCompositionDomChildren,
+  syncManifestTimeline,
+} from "./player/hooks/timelineSyncHydration";
+export type { ClipManifestClip } from "./player/lib/playbackTypes";
+export type { DomClipChild } from "./player/store/playerStore";
 export { usePreviewIframeStore } from "./player/store/previewIframeStore";
 export {
   frameStyleValue,
   previewAuthoredStyles,
   previewComputedStylesOfEvery,
-  previewDocumentCopy,
+  readPreviewDocumentCopy,
   previewEditingClient,
   previewFontFaces,
   previewFrameOpaque,
@@ -62,6 +74,7 @@ export {
   previewGeometry,
   previewLayers,
   previewPointerTargets,
+  watchPreviewPointer,
   queryPreviewElements,
   type PreviewElement,
   type PreviewElementEdit,
@@ -255,7 +268,11 @@ export { useProjectFileWriter } from "./hooks/useProjectFileWriter";
 export type { UseProjectFileWriterOptions } from "./hooks/useProjectFileWriter";
 // A host's writeProjectFile throws this on a 409; catch it to know when
 // to show ExternalFileConflictBanner.
-export { StudioFileConflictError } from "./utils/studioSaveDiagnostics";
+export {
+  StudioFileConflictError,
+  type StudioSaveErrorKey,
+  type StudioToastFailure,
+} from "./utils/studioSaveDiagnostics";
 export { ExternalFileConflictBanner } from "./components/ExternalFileConflictBanner";
 export type {
   ExternalFileChangeCoordinatorHandle,

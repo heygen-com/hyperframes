@@ -15,7 +15,7 @@ import { ensureCaptureDirSync, writeCaptureFileSync } from "./captureFile.js";
 import { join, extname } from "node:path";
 import { isPrivateUrl, safeFetch } from "./assetDownloader.js";
 import { CAPTURE_USER_AGENT } from "./userAgent.js";
-import { MAX_LOTTIE_BYTES, readLottieArchive, validLottieJson } from "./lottieValidation.js";
+import { MAX_LOTTIE_BYTES, plainLottieJson, readLottieArchive } from "./lottieValidation.js";
 import { guardLottiePreviewRequests, LOTTIE_RUNTIME_URL } from "./lottiePreviewRequests.js";
 import {
   readBoundedResponse,
@@ -91,14 +91,13 @@ export async function saveLottieAnimations(
           : buf.toString("utf8");
       }
 
-      if (jsonData) {
-        const hash = createHash("sha256").update(jsonData).digest("hex");
+      const plain = jsonData ? plainLottieJson(jsonData) : null;
+      if (plain) {
+        const hash = createHash("sha256").update(plain).digest("hex");
         if (savedHashes.has(hash)) continue;
         savedHashes.add(hash);
 
-        if (!validLottieJson(jsonData)) continue;
-
-        writeCaptureFileSync(join(lottieDir, `animation-${savedCount}.json`), jsonData, "utf-8");
+        writeCaptureFileSync(join(lottieDir, `animation-${savedCount}.json`), plain, "utf-8");
         savedCount++;
       }
     } catch {
@@ -173,6 +172,7 @@ export async function renderLottiePreviews(
               const a = (window as any).lottie.loadAnimation({
                 container: document.getElementById("c"),
                 renderer: "svg",
+                rendererSettings: { runExpressions: false },
                 loop: false,
                 autoplay: false,
                 animationData: data,

@@ -8,16 +8,22 @@ import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { getMimeType, openRangeEnd, refuseServiceWorkerScripts } from "@hyperframes/studio-server";
 import { stripSdrPngColourTags } from "@hyperframes/core/compiler/png-colour-tags";
-import { injectTagsAtHeadStart } from "@hyperframes/core/compiler/html-document";
 import {
-  PREVIEW_FOR_ANOTHER_SITE_META,
-  dropServiceWorkers,
-} from "@hyperframes/core/studio-preview-mark";
+  injectTagsAtHeadStart,
+  markForAnotherSite,
+} from "@hyperframes/core/compiler/html-document";
+import { dropServiceWorkers } from "@hyperframes/core/studio-preview-mark";
 import {
   PREVIEW_ALLOWED_HOSTS_ENV,
   previewAllowedHostsFromEnv,
+  carriesFileNotPage,
   documentFromAnotherSite,
+  dropUnsent,
+  embeddedLoadFromAnotherSite,
+  namesPage,
+  fileLoadFromAnotherSite,
   proxyWorkFromAnotherSite,
+  unlabelledFileLoadFromAnotherSite,
   wildcardBindHostAllowed,
 } from "@hyperframes/studio-server/request-identity";
 import { SAME_ORIGIN_FRAMING_HEADERS } from "@hyperframes/engine";
@@ -219,30 +225,44 @@ function withoutValidators(request: Request): Request {
 }
 
 async function markDocumentForAnotherSite(c: Context): Promise<void> {
-  if (c.res.status !== 200 || !c.res.headers.get("content-type")?.startsWith("text/html")) return;
+  if (c.res.status !== 200 || !namesPage(c.res.headers.get("content-type"))) return;
   const headers = new Headers(c.res.headers);
   headers.delete("content-length");
   headers.delete("etag");
-  const marked = injectTagsAtHeadStart(
-    await c.res.text(),
-    `<meta name="${PREVIEW_FOR_ANOTHER_SITE_META}">`,
-  );
+  const marked = markForAnotherSite(await c.res.text());
   c.res = undefined;
   c.res = new Response(marked, { status: 200, headers });
 }
 
-/** Files under `path` that another site loads come back sandboxed, and documents marked so their runtime offers that site no editing port. */
+/** Files under `path` that another site loads as a page come back sandboxed and marked so their runtime offers it no editing port; as a script, style, image or media they are refused, and so is a file that is not a page in an object or embed. */
 export function sandboxForAnotherSite(app: Hono, path: string): void {
   app.use(path, refuseServiceWorkerScripts);
   app.use(path, async function sandboxAnotherSiteLoad(c, next) {
-    const anotherSite = documentFromAnotherSite({
+    const site = {
       fetchSite: c.req.header("sec-fetch-site"),
       host: c.req.header("host") ?? new URL(c.req.url).host,
       referer: c.req.header("referer"),
-    });
+    };
+    const asked = { ...site, fetchDest: c.req.header("sec-fetch-dest") };
+    if (fileLoadFromAnotherSite(asked)) {
+      c.header("Vary", "Sec-Fetch-Site, Sec-Fetch-Dest, Referer", { append: true });
+      return c.text("Forbidden: project file requested by another site", 403);
+    }
+    const anotherSite = documentFromAnotherSite(site);
     if (anotherSite) c.req.raw = withoutValidators(c.req.raw);
     await next();
-    c.header("Vary", "Sec-Fetch-Site, Referer", { append: true });
+    const answerDecides =
+      unlabelledFileLoadFromAnotherSite(site) || embeddedLoadFromAnotherSite(asked);
+    if (answerDecides && carriesFileNotPage(c.res)) {
+      dropUnsent(c.res);
+      c.res = undefined;
+      c.res = new Response("Forbidden: project file requested by another site", {
+        status: 403,
+        headers: { Vary: "Sec-Fetch-Site, Sec-Fetch-Dest, Referer" },
+      });
+      return;
+    }
+    c.header("Vary", "Sec-Fetch-Site, Sec-Fetch-Dest, Referer", { append: true });
     if (!anotherSite) return;
     c.header("Content-Security-Policy", "sandbox allow-scripts");
     await markDocumentForAnotherSite(c);
