@@ -355,6 +355,7 @@ describe("buildChromeArgs browser GPU mode", () => {
     expect(args).toContain("--use-gl=angle");
     expect(args).toContain("--use-angle=d3d11");
     expect(args).toContain("--enable-gpu-rasterization");
+    expect(args).toContain("--force_high_performance_gpu");
     expect(args).not.toContain("--use-angle=swiftshader");
   });
 

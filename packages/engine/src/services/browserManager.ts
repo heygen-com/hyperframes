@@ -1473,7 +1473,12 @@ function getBrowserGpuArgs(
     case "darwin":
       return ["--use-gl=angle", "--use-angle=metal", "--enable-gpu-rasterization"];
     case "win32":
-      return ["--use-gl=angle", "--use-angle=d3d11", "--enable-gpu-rasterization"];
+      return [
+        "--use-gl=angle",
+        "--use-angle=d3d11",
+        "--enable-gpu-rasterization",
+        "--force_high_performance_gpu",
+      ];
     case "linux":
       // Chrome 131+ headless shell only accepts (gl=angle, angle=gl-egl);
       // the old --use-gl=egl causes the GPU process to exit silently.
