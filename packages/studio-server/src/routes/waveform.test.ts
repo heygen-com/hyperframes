@@ -119,7 +119,7 @@ describe("GET /projects/:id/waveform/*", () => {
     registerWaveformRoutes(app, stubAdapter(dir));
     const missing = await app.request("http://localhost/projects/p/waveform/nothing.wav");
     const missingBody = await missing.json();
-    for (const path of withPrivateFilesAndStudioPreparedFile(dir)) {
+    for (const path of await withPrivateFilesAndStudioPreparedFile(dir)) {
       const res = await app.request(`http://localhost/projects/p/waveform/${path}`);
       expect([res.status, await res.json()], path).toEqual([missing.status, missingBody]);
     }

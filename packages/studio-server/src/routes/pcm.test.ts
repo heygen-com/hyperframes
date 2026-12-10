@@ -112,7 +112,7 @@ describe("GET /projects/:id/pcm/*", () => {
     const { app, dir } = project();
     const missing = await app.request("http://localhost/projects/p/pcm/nothing.wav?rate=48000");
     const missingBody = await missing.json();
-    for (const path of withPrivateFilesAndStudioPreparedFile(dir)) {
+    for (const path of await withPrivateFilesAndStudioPreparedFile(dir)) {
       const res = await app.request(`http://localhost/projects/p/pcm/${path}?rate=48000`);
       expect([res.status, await res.json()], path).toEqual([missing.status, missingBody]);
     }

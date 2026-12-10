@@ -318,12 +318,26 @@ export async function servesProjectPath(
   projectDir: string,
   path: string,
 ): Promise<boolean> {
-  if (!isWithinProjectRoot(projectDir, path)) return false;
+  return (
+    isWithinProjectRoot(projectDir, path) &&
+    outsideLinkAllowedOff(
+      projectDir,
+      path,
+      async () => (await adapter.outsideAssetsAllowed?.(projectDir)) ?? true,
+    )
+  );
+}
+
+async function outsideLinkAllowedOff(
+  projectDir: string,
+  path: string,
+  outsideAllowed: () => boolean | Promise<boolean>,
+): Promise<boolean> {
   const real = await linkedOutsideOff(projectDir, path).catch(() => "unresolvable" as const);
   if (real === null) return true;
   if (real === "unresolvable" || (await outsideLinkRefusalOff(projectDir, path, real)))
     return false;
-  return (await adapter.outsideAssetsAllowed?.(projectDir)) ?? true;
+  return outsideAllowed();
 }
 
 export async function readsProjectMediaOff(
@@ -333,11 +347,7 @@ export async function readsProjectMediaOff(
 ): Promise<boolean> {
   if (!isWithinProjectRoot(projectDir, path) || (await isPrivateProjectFileOff(projectDir, path)))
     return false;
-  const real = await linkedOutsideOff(projectDir, path).catch(() => "unresolvable" as const);
-  if (real === null) return true;
-  if (real === "unresolvable" || (await outsideLinkRefusalOff(projectDir, path, real)))
-    return false;
-  return outsideAllowed();
+  return outsideLinkAllowedOff(projectDir, path, outsideAllowed);
 }
 
 export const servesProjectMedia = (

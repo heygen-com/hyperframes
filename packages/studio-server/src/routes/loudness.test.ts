@@ -119,7 +119,7 @@ describe("POST /projects/:id/loudness/normalize", () => {
     });
     const missing = await post(body("nothing.wav"));
     const missingBody = await missing.json();
-    for (const path of withPrivateFilesAndStudioPreparedFile(projectDir)) {
+    for (const path of await withPrivateFilesAndStudioPreparedFile(projectDir)) {
       const res = await post(body(path));
       expect([res.status, await res.json()], path).toEqual([missing.status, missingBody]);
     }

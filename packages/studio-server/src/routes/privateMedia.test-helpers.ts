@@ -1,12 +1,12 @@
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-export function withPrivateFilesAndStudioPreparedFile(dir: string): string[] {
+export async function withPrivateFilesAndStudioPreparedFile(dir: string): Promise<string[]> {
   for (const folder of [".git", ".hyperframes", ".tool", ".hyperframes/prepared-assets/gif"])
-    mkdirSync(join(dir, folder), { recursive: true });
+    await mkdir(join(dir, folder), { recursive: true });
   for (const file of [".env", ".git/a.wav", ".hyperframes/notes.wav", ".tool/state.db"])
-    writeFileSync(join(dir, file), "audio");
-  writeFileSync(join(dir, ".hyperframes/prepared-assets/gif/ok.wav"), "audio");
-  symlinkSync(join(dir, ".git/a.wav"), join(dir, "alias.wav"));
+    await writeFile(join(dir, file), "audio");
+  await writeFile(join(dir, ".hyperframes/prepared-assets/gif/ok.wav"), "audio");
+  await symlink(join(dir, ".git/a.wav"), join(dir, "alias.wav"));
   return [".env", ".git/a.wav", ".hyperframes/notes.wav", ".tool/state.db", "alias.wav"];
 }
