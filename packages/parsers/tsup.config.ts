@@ -33,6 +33,7 @@ export default defineConfig({
     htmlAttributeSpans: "src/htmlAttributeSpans.ts",
     timeSpans: "src/timeSpans.ts",
     timelineLanes: "src/timelineLanes.ts",
+    timelineLanesHtml: "src/timelineLanesHtml.ts",
     mediaTiming: "src/mediaTiming.ts",
     referenceResolver: "src/referenceResolver.ts",
   },
