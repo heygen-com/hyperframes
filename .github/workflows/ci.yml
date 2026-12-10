@@ -884,7 +884,7 @@ jobs:
           exit 1
 
   producer-source-tests:
-    name: "Producer: ${{ matrix.lane }} tests"
+    name: "Producer: ${{ matrix.label }} tests"
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
@@ -892,7 +892,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lane: [unit, integration]
+        include:
+          - lane: unit
+            shard: ""
+            label: unit
+          - lane: integration
+            shard: "1/3"
+            label: "integration (1/3)"
+          - lane: integration
+            shard: "2/3"
+            label: "integration (2/3)"
+          - lane: integration
+            shard: "3/3"
+            label: "integration (3/3)"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -910,7 +922,9 @@ jobs:
       - run: bun run --cwd packages/core build
       - run: bun run --filter @hyperframes/engine build
       - run: bash scripts/ci/install-pinned-headless-shell.sh
-      - run: bun run producer:test:${{ matrix.lane }}
+      - env:
+          PRODUCER_TEST_SHARD: ${{ matrix.shard }}
+        run: bun run producer:test:${{ matrix.lane }}
 
   # Tests under skills/**/*.test.mjs are bare `node --test` files with only
   # `node:` built-in imports. They aren't part of any workspace package, and
