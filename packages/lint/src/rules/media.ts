@@ -945,10 +945,7 @@ function findVolumeTweenOverridesGainFindings(ctx: LintContext): HyperframeLintF
   return findings;
 }
 
-/**
- * The `data-volume` ceiling, +12 dB, as Studio's fader writes it. Core clamps at `MAX_AUDIO_GAIN`, which this
- * package cannot import; `packages/core/src/audioGain.test.ts` keeps the two in step.
- */
+/** +12 dB as Studio's fader writes it; core's audio gain test keeps it equal to `MAX_AUDIO_GAIN`, which lint cannot import. */
 export const MAX_DATA_VOLUME = 3.981072;
 
 function gainText(gain: number): string {
@@ -958,10 +955,7 @@ function gainText(gain: number): string {
   return `${Number(gain.toFixed(2))} (${dbText})`;
 }
 
-/**
- * The runtime reads `data-volume` with `parseFloat`, clamps it to 0..+12 dB and falls back to 1 when nothing
- * parses, so `"80"` (meant as a percent) plays at +12 dB and `"loud"` at the source level, with no sign of either.
- */
+/** The runtime clamps `data-volume` to 0..+12 dB and plays a non-number at 1, silently: "80" meant as 80% is +12 dB. */
 function findInvalidDataVolumeFindings(ctx: LintContext): HyperframeLintFinding[] {
   const findings: HyperframeLintFinding[] = [];
   for (const tag of ctx.tags) {
