@@ -614,6 +614,12 @@
       "types": "./dist/compiler/pngColourTags.d.ts",
       "environments": ["bun", "node"]
     },
+    "./runtime/hit-test": {
+      "source": "./src/runtime/hitTest.ts",
+      "runtime": "./dist/runtime/hitTest.js",
+      "types": "./dist/runtime/hitTest.d.ts",
+      "environments": ["browser", "bun", "node"]
+    },
     "./runtime/position-edits": {
       "source": "./src/runtime/positionEdits.ts",
       "runtime": "./dist/runtime/positionEdits.js",
