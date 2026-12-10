@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { accessSync, constants, rmSync, statSync } from "node:fs";
+import { accessSync, constants, lstatSync, rmSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { terminalText } from "@hyperframes/core/terminal-text";
@@ -131,11 +131,11 @@ const turnHome = (dir: string) => recordedHistoryDir(dir, historyDeps.historyRoo
 
 /** A record kept with the history: undefined when there is none, null when it cannot be read. */
 function readKept(home: string | null, name: string): unknown {
-  if (!home) return undefined;
+  if (!home || !lstatSync(join(home, name), { throwIfNoEntry: false })) return undefined;
   try {
     return JSON.parse(readPlainFile(join(home, name), MAX_RECORD_BYTES));
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT" ? undefined : null;
+  } catch {
+    return null;
   }
 }
 

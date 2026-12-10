@@ -622,6 +622,17 @@ describe("hyperframes history, refusals", () => {
     expect([read("index.html"), read("notes.html")]).toEqual(["A2", "N"]);
   });
 
+  it("undo --who of an agent that never ended a turn here looks for its newest entry, before and after another's turn", async () => {
+    const { hf, turn } = project();
+    await hf();
+    const before = await hf("undo", "--who", "bob");
+    expect([before.code, before.err]).toEqual([2, "bob has no entry still in effect"]);
+    await turn("claude", "Retitle", "index.html", "A2");
+
+    const after = await hf("undo", "--who", "bob");
+    expect([after.code, after.err]).toEqual([2, "bob has no entry still in effect"]);
+  });
+
   it("undo --who reverts nothing while the kept last-turn map cannot be read", async () => {
     const { dir, read, hf, turn } = project();
     await hf();
