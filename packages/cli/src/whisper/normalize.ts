@@ -4,6 +4,7 @@ import { readJsonFileText } from "../utils/jsonFlag.js";
 import { extname, join } from "node:path";
 import { parseExpressionAt, tokenizer } from "acorn";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
+import { Tokenizer, type Token } from "parse5";
 
 export interface Word {
   /** Stable identifier for referencing this word in overrides and compositions.
@@ -201,8 +202,34 @@ function parseOpenAI(data: Record<string, unknown>): Word[] {
     .filter((w) => w.text.length > 0);
 }
 
-// A cue can contain both a formatting tag and a comparison such as "2 < 3 and 5 > 4".
-const SRT_MARKUP = /<!--[\s\S]*?-->|<\/?[a-z][\w:-]*(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/gi;
+function srtCueText(cue: string): string {
+  if (!cue.includes("<")) return cue;
+
+  // Keep the original text between markup tokens. SRT preserves entity spelling
+  // and an unfinished comparison such as "index<length" at the end of a cue.
+  let text = "";
+  let offset = 0;
+  function skipMarkup({ location }: Token.Token) {
+    if (!location) return;
+    text += cue.slice(offset, location.startOffset);
+    offset = location.endOffset;
+  }
+  const tokenizer = new Tokenizer(
+    { sourceCodeLocationInfo: true },
+    {
+      onStartTag: skipMarkup,
+      onEndTag: skipMarkup,
+      onComment: skipMarkup,
+      onDoctype: skipMarkup,
+      onCharacter() {},
+      onWhitespaceCharacter() {},
+      onNullCharacter() {},
+      onEof() {},
+    },
+  );
+  tokenizer.write(cue, true);
+  return text + cue.slice(offset);
+}
 
 function parseSrt(content: string): Word[] {
   // SRT doesn't have word-level timestamps — parse as phrase-level entries.
@@ -219,11 +246,7 @@ function parseSrt(content: string): Word[] {
     const [startStr, endStr] = timeLine.split("-->").map((s) => s.trim());
     if (!startStr || !endStr) continue;
 
-    const text = lines
-      .slice(lines.indexOf(timeLine) + 1)
-      .join(" ")
-      .replace(SRT_MARKUP, "")
-      .trim();
+    const text = srtCueText(lines.slice(lines.indexOf(timeLine) + 1).join(" ")).trim();
     if (!text) continue;
 
     words.push({
