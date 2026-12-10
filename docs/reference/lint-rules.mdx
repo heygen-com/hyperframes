@@ -862,6 +862,12 @@ The declaration may use a quoted or unquoted family name. If `font-family` is th
 
 **Fix:** Split this text by word, keeping each word whole in one element, or animate the whole line.
 
+### `rtl_word_row_missing_dir`
+
+**Warning.** Two or more RTL word elements (Arabic, Persian, Urdu, Hebrew, or another RTL script) are laid out as `display: inline-block` items or inside a horizontal `display: flex` / `inline-flex` container without `dir="rtl"`, `dir="auto"`, or CSS `direction: rtl` on the container or an ancestor. Inline-block and flex items lay out left to right by default, so the words render in reverse order.
+
+**Fix:** Add `dir="rtl"` (or CSS `direction: rtl`) on the word-row container so the words read right to left.
+
 ## Textures
 
 Source: `packages/lint/src/rules/textures.ts`.

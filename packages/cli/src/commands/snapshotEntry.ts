@@ -7,6 +7,7 @@ export interface SnapshotTarget {
   project: ProjectDir;
   /** Absolute path of the page to capture when it is not the project's index.html. */
   entryFile?: string;
+  singleFile?: string;
 }
 
 export function resolveSnapshotTarget(arg: string | undefined): SnapshotTarget {
@@ -20,7 +21,9 @@ export function resolveSnapshotTarget(arg: string | undefined): SnapshotTarget {
     );
   }
   const project = resolveProject(projectRootForFile(file), { requireIndex: false });
-  return file === project.indexPath ? { project } : { project, entryFile: file };
+  return file === project.indexPath
+    ? { project, singleFile: file }
+    : { project, entryFile: file, singleFile: file };
 }
 
 /** The entry as a project-relative POSIX path, the form the bundler takes. */

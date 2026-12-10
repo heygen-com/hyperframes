@@ -20,6 +20,7 @@ import { alphaDecoderFor, videoHasAlpha } from "@hyperframes/parsers/media-alpha
 import { mkdirSync, readFileSync, rmSync, statSync, statfsSync } from "node:fs";
 import {
   type CaptureSession,
+  createConcurrencyLimit,
   decodePngToRgb48le,
   extractMediaMetadata,
   ffmpegSeekSeconds,
@@ -33,6 +34,7 @@ import {
   runFfmpeg,
   type TimelineExtractionWindow,
   urlInputArgs,
+  usableCpuCount,
   type VideoMetadata,
   videoStartOnMediaTimeline,
 } from "@hyperframes/engine";
@@ -398,6 +400,8 @@ async function probeFirstTick(
   abortSignal: AbortSignal | undefined,
 ): Promise<number> {
   const args = [
+    "-threads",
+    "1",
     ...urlInputArgs(srcPath),
     "-ss",
     String(mediaStart),
@@ -413,12 +417,329 @@ async function probeFirstTick(
   return match ? Math.max(0, Math.floor(Number(match[1]) * fps + 0.5)) : 0;
 }
 
+interface PlannedHdrVideoExtraction {
+  videoId: string;
+  srcPath: string;
+  video: CompositionMetadata["videos"][number];
+  dims: { width: number; height: number };
+  window: HdrExtractionWindow;
+  metadata: VideoMetadata;
+  scratchBytes: number;
+}
+
+async function planHdrVideoExtractions(args: {
+  composition: CompositionMetadata;
+  prep: HdrResourcePrep;
+  width: number;
+  height: number;
+  fps: number;
+  maxResident: number;
+  windowBytes: number;
+  abortSignal: AbortSignal | undefined;
+  extractMediaMetadataImpl: typeof extractMediaMetadata;
+  resolveFinalFrameExtractionWindowImpl: typeof resolveFinalFrameExtractionWindow;
+  limit: ReturnType<typeof createConcurrencyLimit>;
+}): Promise<{ planned: PlannedHdrVideoExtraction[]; scratchBytes: number }> {
+  const {
+    composition,
+    prep,
+    width,
+    height,
+    fps,
+    maxResident,
+    windowBytes,
+    abortSignal,
+    extractMediaMetadataImpl,
+    resolveFinalFrameExtractionWindowImpl,
+    limit,
+  } = args;
+  const videoById = new Map(composition.videos.map((v) => [v.id, v]));
+  const entries = [...prep.hdrVideoSrcPaths.entries()];
+  const metadataOptions = abortSignal ? { signal: abortSignal } : undefined;
+  const settled = await Promise.allSettled(
+    entries.map(([videoId, srcPath]) =>
+      limit(async (): Promise<PlannedHdrVideoExtraction | null> => {
+        const video = videoById.get(videoId);
+        if (!video) return null;
+        const dims = prep.hdrExtractionDims.get(videoId) ?? { width, height };
+        const metadata = await extractMediaMetadataImpl(srcPath, metadataOptions);
+        const initialWindow = resolveHdrExtractionWindow(video, composition.duration, metadata);
+        if (!initialWindow) return null;
+        const window = await resolveFinalFrameExtractionWindowImpl(
+          srcPath,
+          video,
+          metadata,
+          initialWindow,
+          abortSignal,
+        );
+        const frameSize = dims.width * dims.height * hdrBytesPerPixel(metadata);
+        const frames = window.finalFrameOnly ? 1 : Math.ceil(window.durationSeconds * fps);
+        const scratchBytes =
+          Math.min(frames, maxResident * hdrWindowFrames(frameSize, windowBytes)) * frameSize;
+        return { videoId, srcPath, video, dims, window, metadata, scratchBytes };
+      }),
+    ),
+  );
+  const planned: PlannedHdrVideoExtraction[] = [];
+  let scratchBytes = 0;
+  for (const item of settled) {
+    if (item.status === "rejected") throw item.reason;
+    if (!item.value) continue;
+    prep.hdrVideoStartTimes.set(item.value.videoId, item.value.window.compositionStart);
+    scratchBytes += item.value.scratchBytes;
+    planned.push(item.value);
+  }
+  return { planned, scratchBytes };
+}
+
+class CollateralHdrAbortError extends Error {
+  constructor() {
+    super("HDR extraction cancelled by sibling failure");
+  }
+}
+
+function ffmpegThreadArgs(threads: number | undefined): string[] {
+  return threads !== undefined
+    ? ["-filter_threads", String(threads), "-threads", String(threads)]
+    : [];
+}
+
+function buildHdrWindowExtractArgs(args: {
+  srcPath: string;
+  ffmpegSeek: number;
+  fps: number;
+  fpsArg: string;
+  firstTick: number;
+  firstFrame: number;
+  frames: number;
+  scale: string;
+  decoder: string | null;
+  finalFrameOnly: boolean;
+  hasAlpha: boolean;
+  ffmpegThreads: number | undefined;
+  outPath: string;
+}): string[] {
+  const baseArgs = args.finalFrameOnly
+    ? [
+        ...ffmpegThreadArgs(args.ffmpegThreads),
+        ...urlInputArgs(args.srcPath),
+        ...(args.decoder ? ["-c:v", args.decoder] : []),
+        "-i",
+        args.srcPath,
+        "-ss",
+        String(Math.max(0, args.ffmpegSeek)),
+        "-frames:v",
+        "1",
+        "-vf",
+        args.scale,
+      ]
+    : hdrWindowFfmpegArgs(args);
+  return [
+    ...baseArgs,
+    "-pix_fmt",
+    args.hasAlpha ? "rgba64le" : "rgb48le",
+    "-f",
+    "rawvideo",
+    "-y",
+    args.outPath,
+  ];
+}
+
+function throwIfCollateralAbort(isCollateralAbort: () => boolean): void {
+  if (isCollateralAbort()) throw new CollateralHdrAbortError();
+}
+
+async function extractSingleHdrVideoSource(args: {
+  entry: PlannedHdrVideoExtraction;
+  framesDir: string;
+  fps: number;
+  fpsArg: string;
+  maxResident: number;
+  windowBytes: number;
+  getFfmpegThreads: () => number | undefined;
+  getSignal: () => AbortSignal | undefined;
+  isCollateralAbort: () => boolean;
+  hdrDiagnostics: HdrDiagnostics;
+  log: ProducerLogger;
+  runFfmpegImpl: typeof runFfmpeg;
+  createdFrameDirs: Set<string>;
+  onFailure: () => void;
+}): Promise<HdrVideoFrameSource> {
+  const {
+    entry: { videoId, srcPath, video, dims, window, metadata },
+    framesDir,
+    fps,
+    fpsArg,
+    maxResident,
+    windowBytes,
+    getFfmpegThreads,
+    getSignal,
+    isCollateralAbort,
+    hdrDiagnostics,
+    log,
+    runFfmpegImpl,
+    createdFrameDirs,
+    onFailure,
+  } = args;
+  mkdirSync(framesDir, { recursive: true });
+  const frameDir = createStagingDir(framesDir, `hdr_${tempDirSafePrefix(videoId)}-`);
+  createdFrameDirs.add(frameDir);
+  const hasAlpha = hdrHasAlpha(metadata);
+  // VP8/VP9 keep alpha in a side plane only their libvpx decoders read; ProRes 4444's own decoder reads it.
+  const decoder = hasAlpha ? alphaDecoderFor(metadata.videoCodec) : null;
+  const frameSize = dims.width * dims.height * hdrBytesPerPixel(metadata);
+  const extractionMediaStart = window.extractionMediaStart ?? window.mediaStart;
+  const ffmpegSeek = ffmpegSeekSeconds(metadata, extractionMediaStart);
+  const scale = `scale=${dims.width}:${dims.height}:force_original_aspect_ratio=increase,crop=${dims.width}:${dims.height}`;
+  const firstTick = window.finalFrameOnly
+    ? 0
+    : await probeFirstTick(srcPath, ffmpegSeek, fps, runFfmpegImpl, getSignal());
+  throwIfCollateralAbort(isCollateralAbort);
+  const totalFrames = window.finalFrameOnly
+    ? 1
+    : Math.max(1, Math.ceil(window.durationSeconds * fps - firstTick - 1e-9)) + Number(video.loop);
+  const windowFrames = Math.min(totalFrames, hdrWindowFrames(frameSize, windowBytes));
+  const windows = createHdrFrameWindows({
+    dir: frameDir,
+    frameSize,
+    totalFrames,
+    windowFrames,
+    maxResident,
+    extract: async (spec) => {
+      const ffmpegArgs = buildHdrWindowExtractArgs({
+        srcPath,
+        ffmpegSeek,
+        fps,
+        fpsArg,
+        firstTick,
+        firstFrame: spec.firstFrame,
+        frames: spec.frames,
+        scale,
+        decoder,
+        finalFrameOnly: Boolean(window.finalFrameOnly),
+        hasAlpha,
+        ffmpegThreads: getFfmpegThreads(),
+        outPath: spec.path,
+      });
+      const result = await runFfmpegImpl(ffmpegArgs, { signal: getSignal() });
+      if (!result.success) {
+        throwIfCollateralAbort(isCollateralAbort);
+        onFailure();
+        hdrDiagnostics.videoExtractionFailures += 1;
+        log.error("HDR frame extraction failed; aborting render", {
+          videoId,
+          srcPath,
+          firstFrame: spec.firstFrame,
+          stderr: result.stderr.slice(-400),
+        });
+        throw encoderFailureError(`HDR frame extraction failed for video "${videoId}"`, {
+          error: `Aborting render to avoid shipping black HDR layers: ${result.stderr.slice(-400)}`,
+          failureReason: result.failureReason,
+        });
+      }
+      return Math.min(Math.floor(statSync(spec.path).size / frameSize), spec.frames);
+    },
+  });
+  // The first window is extracted now so a bad source fails before capture starts.
+  const first = await windows.lease(0);
+  if (!first) {
+    throwIfCollateralAbort(isCollateralAbort);
+    onFailure();
+    hdrDiagnostics.videoExtractionFailures += 1;
+    throw new Error(
+      `HDR frame extraction produced no frames for video "${videoId}". ` +
+        `Aborting render to avoid shipping black HDR layers.`,
+    );
+  }
+  first.release();
+  if (video.loop) (await windows.lease(totalFrames - 1))?.release();
+  const held = holdFirstFrameUntilStreamStarts(windows, firstTick);
+  return {
+    dir: frameDir,
+    windows: held,
+    width: dims.width,
+    height: dims.height,
+    frameSize,
+    get frameCount() {
+      return held.totalFrames;
+    },
+    scratch: Buffer.allocUnsafe(frameSize),
+    ...(hasAlpha && {
+      alpha: {
+        colour: Buffer.allocUnsafe(dims.width * dims.height * 6),
+        plane: new Uint16Array(dims.width * dims.height),
+      },
+    }),
+    loop: video.loop,
+    mediaStart: extractionMediaStart,
+    videoStartSeconds: videoStartOnMediaTimeline(metadata),
+  };
+}
+
+function collectSettledHdrSources(
+  planned: readonly PlannedHdrVideoExtraction[],
+  settled: readonly PromiseSettledResult<HdrVideoFrameSource>[],
+  out: Map<string, HdrVideoFrameSource>,
+): void {
+  let primaryError: unknown;
+  let hasPrimary = false;
+  let collateralError: unknown;
+  let hasCollateral = false;
+  for (let i = 0; i < settled.length; i += 1) {
+    const result = settled[i]!;
+    if (result.status === "fulfilled") {
+      out.set(planned[i]!.videoId, result.value);
+    } else if (result.reason instanceof CollateralHdrAbortError) {
+      if (!hasCollateral) {
+        hasCollateral = true;
+        collateralError = result.reason;
+      }
+    } else if (!hasPrimary) {
+      hasPrimary = true;
+      primaryError = result.reason;
+    }
+  }
+  if (hasPrimary) throw primaryError;
+  if (hasCollateral) throw collateralError;
+}
+
+function cleanupFailedHdrExtractions(
+  out: Map<string, HdrVideoFrameSource>,
+  createdFrameDirs: Set<string>,
+  releaseReservation: () => void,
+  log: ProducerLogger,
+): void {
+  for (const source of out.values()) {
+    cleanupHdrVideoFrameSource(source, log);
+    createdFrameDirs.delete(source.dir);
+  }
+  for (const frameDir of createdFrameDirs) {
+    cleanupHdrFrameDirectory(frameDir, log);
+  }
+  releaseReservation();
+}
+
+function linkAbortController(abortSignal: AbortSignal | undefined): {
+  controller: AbortController;
+  unlink: () => void;
+} {
+  const controller = new AbortController();
+  const onAbort = () => controller.abort(abortSignal?.reason);
+  if (abortSignal) {
+    if (abortSignal.aborted) controller.abort(abortSignal.reason);
+    else abortSignal.addEventListener("abort", onAbort, { once: true });
+  }
+  return {
+    controller,
+    unlink: () => abortSignal?.removeEventListener("abort", onAbort),
+  };
+}
+
 /**
  * Plan each HDR video's frame windows; a source extracts a window with one FFmpeg pass when the
  * capture first reaches it. The caller owns teardown and the scratch reservation (resident
  * windows only), held until the capture-stage finally block.
  */
-// fallow-ignore-next-line complexity
 export async function extractHdrVideoFrames(args: {
   job: RenderJob;
   log: ProducerLogger;
@@ -444,34 +765,25 @@ export async function extractHdrVideoFrames(args: {
   const resolveFinalFrameExtractionWindowImpl =
     args.resolveFinalFrameExtractionWindowImpl ?? resolveFinalFrameExtractionWindow;
   const fps = fpsToNumber(job.config.fps);
+  const fpsArg = fpsToFfmpegArg(job.config.fps);
+  const cpuCount = usableCpuCount();
+  const concurrency = Math.max(2, Math.min(4, cpuCount));
+  const limit = createConcurrencyLimit(concurrency);
   const out = new Map<string, HdrVideoFrameSource>();
   mkdirSync(framesDir, { recursive: true });
-  let scratchBytes = 0;
-  const extractionWindows = new Map<
-    string,
-    { window: HdrExtractionWindow; metadata: VideoMetadata }
-  >();
-  for (const [videoId, srcPath] of prep.hdrVideoSrcPaths) {
-    const video = composition.videos.find((v) => v.id === videoId);
-    if (!video) continue;
-    const dims = prep.hdrExtractionDims.get(videoId) ?? { width, height };
-    const metadata = await extractMediaMetadataImpl(srcPath);
-    const initialWindow = resolveHdrExtractionWindow(video, composition.duration, metadata);
-    if (!initialWindow) continue;
-    const window = await resolveFinalFrameExtractionWindowImpl(
-      srcPath,
-      video,
-      metadata,
-      initialWindow,
-      abortSignal,
-    );
-    extractionWindows.set(videoId, { window, metadata });
-    prep.hdrVideoStartTimes.set(videoId, window.compositionStart);
-    const frameSize = dims.width * dims.height * hdrBytesPerPixel(metadata);
-    const frames = window.finalFrameOnly ? 1 : Math.ceil(window.durationSeconds * fps);
-    scratchBytes +=
-      Math.min(frames, maxResident * hdrWindowFrames(frameSize, windowBytes)) * frameSize;
-  }
+  const { planned, scratchBytes } = await planHdrVideoExtractions({
+    composition,
+    prep,
+    width,
+    height,
+    fps,
+    maxResident,
+    windowBytes,
+    abortSignal,
+    extractMediaMetadataImpl,
+    resolveFinalFrameExtractionWindowImpl,
+    limit,
+  });
   const { estimatedBytes, budgetBytes } = assertHdrExtractionDiskHeadroom(
     framesDir,
     scratchBytes,
@@ -479,136 +791,49 @@ export async function extractHdrVideoFrames(args: {
   );
   const releaseReservation = reserveHdrExtractionBytes(estimatedBytes, budgetBytes);
   const createdFrameDirs = new Set<string>();
+  const activeWorkers = Math.max(1, Math.min(concurrency, planned.length));
+  const ffmpegThreads = Math.max(1, Math.floor(cpuCount / activeWorkers));
+  const { controller: internalController, unlink } = linkAbortController(abortSignal);
+  let initialExtractionDone = false;
+  let siblingFailed = false;
+  const getSignal = () => (initialExtractionDone ? abortSignal : internalController.signal);
+  const getFfmpegThreads = () => (initialExtractionDone ? undefined : ffmpegThreads);
+  const isCollateralAbort = () => siblingFailed && !abortSignal?.aborted;
+  const onFailure = () => {
+    siblingFailed = true;
+    internalController.abort();
+  };
   try {
-    for (const [videoId, srcPath] of prep.hdrVideoSrcPaths) {
-      const video = composition.videos.find((v) => v.id === videoId);
-      const planned = extractionWindows.get(videoId);
-      if (!video || !planned) continue;
-      const { window, metadata } = planned;
-      mkdirSync(framesDir, { recursive: true });
-      const frameDir = createStagingDir(framesDir, `hdr_${tempDirSafePrefix(videoId)}-`);
-      createdFrameDirs.add(frameDir);
-      const dims = prep.hdrExtractionDims.get(videoId) ?? { width, height };
-      const hasAlpha = hdrHasAlpha(metadata);
-      // VP8/VP9 keep alpha in a side plane only their libvpx decoders read; ProRes 4444's own decoder reads it.
-      const decoder = hasAlpha ? alphaDecoderFor(metadata.videoCodec) : null;
-      const frameSize = dims.width * dims.height * hdrBytesPerPixel(metadata);
-      const extractionMediaStart = window.extractionMediaStart ?? window.mediaStart;
-      const ffmpegSeek = ffmpegSeekSeconds(metadata, extractionMediaStart);
-      const scale = `scale=${dims.width}:${dims.height}:force_original_aspect_ratio=increase,crop=${dims.width}:${dims.height}`;
-      const firstTick = window.finalFrameOnly
-        ? 0
-        : await probeFirstTick(srcPath, ffmpegSeek, fps, runFfmpegImpl, abortSignal);
-      const totalFrames = window.finalFrameOnly
-        ? 1
-        : Math.max(1, Math.ceil(window.durationSeconds * fps - firstTick - 1e-9)) +
-          Number(video.loop);
-      const windowFrames = Math.min(totalFrames, hdrWindowFrames(frameSize, windowBytes));
-      const windows = createHdrFrameWindows({
-        dir: frameDir,
-        frameSize,
-        totalFrames,
-        windowFrames,
-        maxResident,
-        extract: async (spec) => {
-          const ffmpegArgs = window.finalFrameOnly
-            ? // Decode before seeking for the one-frame path. Input-side seeking can
-              // return zero frames for valid unindexed/negative-base transports.
-              [
-                ...urlInputArgs(srcPath),
-                ...(decoder ? ["-c:v", decoder] : []),
-                "-i",
-                srcPath,
-                "-ss",
-                String(Math.max(0, ffmpegSeek)),
-                "-frames:v",
-                "1",
-                "-vf",
-                scale,
-              ]
-            : hdrWindowFfmpegArgs({
-                srcPath,
-                ffmpegSeek,
-                fps,
-                fpsArg: fpsToFfmpegArg(job.config.fps),
-                firstTick,
-                firstFrame: spec.firstFrame,
-                frames: spec.frames,
-                scale,
-                decoder,
-              });
-          const result = await runFfmpegImpl(
-            [
-              ...ffmpegArgs,
-              "-pix_fmt",
-              hasAlpha ? "rgba64le" : "rgb48le",
-              "-f",
-              "rawvideo",
-              "-y",
-              spec.path,
-            ],
-            { signal: abortSignal },
-          );
-          if (!result.success) {
-            hdrDiagnostics.videoExtractionFailures += 1;
-            log.error("HDR frame extraction failed; aborting render", {
-              videoId,
-              srcPath,
-              firstFrame: spec.firstFrame,
-              stderr: result.stderr.slice(-400),
-            });
-            throw encoderFailureError(`HDR frame extraction failed for video "${videoId}"`, {
-              error: `Aborting render to avoid shipping black HDR layers: ${result.stderr.slice(-400)}`,
-              failureReason: result.failureReason,
-            });
-          }
-          return Math.min(Math.floor(statSync(spec.path).size / frameSize), spec.frames);
-        },
-      });
-      // The first window is extracted now so a bad source fails before capture starts.
-      const first = await windows.lease(0);
-      if (!first) {
-        hdrDiagnostics.videoExtractionFailures += 1;
-        throw new Error(
-          `HDR frame extraction produced no frames for video "${videoId}". ` +
-            `Aborting render to avoid shipping black HDR layers.`,
-        );
-      }
-      first.release();
-      if (video.loop) (await windows.lease(totalFrames - 1))?.release();
-      const held = holdFirstFrameUntilStreamStarts(windows, firstTick);
-      out.set(videoId, {
-        dir: frameDir,
-        windows: held,
-        width: dims.width,
-        height: dims.height,
-        frameSize,
-        get frameCount() {
-          return held.totalFrames;
-        },
-        scratch: Buffer.allocUnsafe(frameSize),
-        ...(hasAlpha && {
-          alpha: {
-            colour: Buffer.allocUnsafe(dims.width * dims.height * 6),
-            plane: new Uint16Array(dims.width * dims.height),
-          },
-        }),
-        loop: video.loop,
-        mediaStart: extractionMediaStart,
-        videoStartSeconds: videoStartOnMediaTimeline(metadata),
-      });
-    }
+    const settled = await Promise.allSettled(
+      planned.map((entry) =>
+        limit(() =>
+          extractSingleHdrVideoSource({
+            entry,
+            framesDir,
+            fps,
+            fpsArg,
+            maxResident,
+            windowBytes,
+            getFfmpegThreads,
+            getSignal,
+            isCollateralAbort,
+            hdrDiagnostics,
+            log,
+            runFfmpegImpl,
+            createdFrameDirs,
+            onFailure,
+          }),
+        ),
+      ),
+    );
+    collectSettledHdrSources(planned, settled, out);
+    initialExtractionDone = true;
     return { sources: out, estimatedBytes, releaseReservation };
   } catch (error) {
-    for (const source of out.values()) {
-      cleanupHdrVideoFrameSource(source, log);
-      createdFrameDirs.delete(source.dir);
-    }
-    for (const frameDir of createdFrameDirs) {
-      cleanupHdrFrameDirectory(frameDir, log);
-    }
-    releaseReservation();
+    cleanupFailedHdrExtractions(out, createdFrameDirs, releaseReservation, log);
     throw error;
+  } finally {
+    unlink();
   }
 }
 
@@ -627,6 +852,7 @@ function hdrWindowFfmpegArgs(a: {
   frames: number;
   scale: string;
   decoder: string | null;
+  ffmpegThreads: number | undefined;
 }): string[] {
   const unit = Math.ceil(a.fps);
   const seekFrame = a.firstFrame < unit ? 0 : (Math.floor(a.firstFrame / unit) - 1) * unit;
@@ -634,6 +860,7 @@ function hdrWindowFfmpegArgs(a: {
   const filters = [`fps=${a.fpsArg}:start_time=${(a.firstTick / a.fps).toFixed(6)}`, a.scale];
   if (trim > 0) filters.push(`trim=start_frame=${trim}`);
   return [
+    ...ffmpegThreadArgs(a.ffmpegThreads),
     ...urlInputArgs(a.srcPath),
     ...["-ss", (a.ffmpegSeek + seekFrame / a.fps).toFixed(6)],
     ...(a.decoder ? ["-c:v", a.decoder] : []),

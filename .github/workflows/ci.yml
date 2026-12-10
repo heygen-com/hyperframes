@@ -654,35 +654,57 @@ jobs:
           lfs: true
           fetch-depth: 0
       - uses: ./.github/actions/setup-test-workspace
+      - name: Test sealed parity script
+        run: node --test scripts/ci/sealed-parity.test.mjs
       # Shuffled, so a test that leans on another's leftovers fails. The seed is the run id: a rerun repeats it.
       - name: Test, shuffled with seed ${{ github.run_id }}
-        run: bun run --cwd packages/studio test --shard=${{ matrix.shard }}/3 --sequence.shuffle --sequence.seed=${{ github.run_id }}
+        run: bun run --cwd packages/studio test --shard=${{ matrix.shard }}/3 --sequence.shuffle --sequence.seed=${{ github.run_id }} --reporter=default --reporter=json --outputFile.json=${{ runner.temp }}/studio-shard-${{ matrix.shard }}.json
+      - name: Upload studio test report for sealed parity
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: studio-vitest-report-${{ matrix.shard }}
+          path: ${{ runner.temp }}/studio-shard-${{ matrix.shard }}.json
+          retention-days: 1
+          if-no-files-found: warn
 
   sealed-parity:
     name: Sealed parity
-    needs: changes
-    if: needs.changes.outputs.code == 'true' && github.event_name != 'merge_group'
+    needs: [changes, test-studio]
+    if: ${{ !cancelled() && needs.changes.outputs.code == 'true' && github.event_name != 'merge_group' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          lfs: true
-      - uses: ./.github/actions/setup-test-workspace
-      - run: node --test scripts/ci/sealed-parity.test.mjs
+          node-version: 22
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        continue-on-error: true
+        with:
+          pattern: studio-vitest-report-*
+          path: ${{ runner.temp }}/studio-vitest-reports
       - uses: ./.github/actions/sealed-parity
+        with:
+          reports-dir: ${{ runner.temp }}/studio-vitest-reports
 
   # The merge queue measures edit accuracy sealed too, so its parity run reads both of the bench gate's reports.
   sealed-parity-merge-queue:
     name: Sealed parity (merge queue)
-    needs: [changes, studio-edit-accuracy-gate]
+    needs: [changes, test-studio, studio-edit-accuracy-gate]
     if: ${{ !cancelled() && needs.changes.outputs.code == 'true' && github.event_name == 'merge_group' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          lfs: true
+          node-version: 22
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        continue-on-error: true
+        with:
+          pattern: studio-vitest-report-*
+          path: ${{ runner.temp }}/studio-vitest-reports
       # Absent when the bench did not run; the row then reads as not measured.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         continue-on-error: true
@@ -694,29 +716,44 @@ jobs:
         with:
           name: edit-accuracy-gate-sealed
           path: ${{ runner.temp }}/edit-accuracy-gates/sealed
-      - uses: ./.github/actions/setup-test-workspace
       - uses: ./.github/actions/sealed-parity
         with:
+          reports-dir: ${{ runner.temp }}/studio-vitest-reports
           edit-accuracy-gates: ${{ runner.temp }}/edit-accuracy-gates
 
-  test-runtime:
-    name: Test (runtime)
+  test-core:
+    name: Test (core)
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    # core + engine take 8-10 min (2026-11-12); a 10 min limit cancelled runs as they finished.
-    timeout-minutes: 15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          lfs: true
+      - uses: ./.github/actions/setup-test-workspace
+      - run: bun run --filter '@hyperframes/core' test
+        # Date reads ten years ahead (scripts/test-clock-ahead.mjs): a date-dependent test fails in its own PR.
+        env:
+          NODE_OPTIONS: --import ${{ github.workspace }}/scripts/test-clock-ahead.mjs
+
+  test-engine:
+    name: Test (engine ${{ matrix.shard }}/2)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           lfs: true
       - uses: ./.github/actions/setup-test-workspace
       - run: bash scripts/ci/install-pinned-headless-shell.sh
-      - run: bun run --filter '@hyperframes/core' test
-        # Date reads ten years ahead (scripts/test-clock-ahead.mjs): a date-dependent test fails in its own PR.
-        env:
-          NODE_OPTIONS: --import ${{ github.workspace }}/scripts/test-clock-ahead.mjs
-      - run: bun run --filter '@hyperframes/engine' test
+      - run: bun run --filter '@hyperframes/engine' test --shard=${{ matrix.shard }}/2
 
   test-cli:
     name: Test (cli ${{ matrix.shard }}/3)
@@ -812,7 +849,8 @@ jobs:
         changes,
         producer-source-tests,
         test-studio,
-        test-runtime,
+        test-core,
+        test-engine,
         test-cli,
         test-support,
         test-skills,
@@ -834,10 +872,10 @@ jobs:
           echo "::error::Producer unit/integration tests did not succeed."
           exit 1
       - name: Require package test shards
-        if: needs.changes.outputs.code == 'true' && (needs.test-studio.result != 'success' || needs.test-runtime.result != 'success' || needs.test-cli.result != 'success' || needs.test-support.result != 'success')
+        if: needs.changes.outputs.code == 'true' && (needs.test-studio.result != 'success' || needs.test-core.result != 'success' || needs.test-engine.result != 'success' || needs.test-cli.result != 'success' || needs.test-support.result != 'success')
         run: |
           echo "::error::A package test shard did not succeed."
-          echo "studio=${{ needs.test-studio.result }} runtime=${{ needs.test-runtime.result }} cli=${{ needs.test-cli.result }} support=${{ needs.test-support.result }}"
+          echo "studio=${{ needs.test-studio.result }} core=${{ needs.test-core.result }} engine=${{ needs.test-engine.result }} cli=${{ needs.test-cli.result }} support=${{ needs.test-support.result }}"
           exit 1
       - name: Require skills tests
         if: needs.changes.outputs.skills == 'true' && needs.test-skills.result != 'success'

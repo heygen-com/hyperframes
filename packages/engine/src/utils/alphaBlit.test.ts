@@ -6,6 +6,9 @@ import {
   blitRgba8OverRgb48le,
   blitRgb48leRegion,
   blitRgb48leAffine,
+  greyToAlphaPlane,
+  premultipliedToRgba64le,
+  splitRgba64le,
   parseTransformMatrix,
   roundedRectAlpha,
   resampleRgb48leObjectFit,
@@ -1613,5 +1616,206 @@ describe("HDR blits through a mask in canvas space", () => {
     const [shown, hidden, half] = reds(canvas);
     expect([shown, hidden]).toEqual([60000, 1000]);
     expect(half).toBeCloseTo(30500, -2);
+  });
+});
+
+describe("Uint16Array fast paths match byte-wise fallback bit-for-bit", () => {
+  const unalignedCopy = (src: Buffer): Buffer => {
+    const backed = Buffer.alloc(src.length + 1);
+    src.copy(backed, 1);
+    return backed.subarray(1);
+  };
+
+  it("splitRgba64le, blitRgba8OverRgb48le, premultipliedToRgba64le, and greyToAlphaPlane agree across aligned and unaligned buffers", () => {
+    const width = 8;
+    const height = 4;
+    const count = width * height;
+    const rgba64 = Buffer.alloc(count * 8);
+    const domRgba = new Uint8Array(count * 4);
+    for (let i = 0; i < count; i++) {
+      rgba64.writeUInt16LE((i * 1973) & 65535, i * 8);
+      rgba64.writeUInt16LE((i * 4099) & 65535, i * 8 + 2);
+      rgba64.writeUInt16LE((i * 6131) & 65535, i * 8 + 4);
+      rgba64.writeUInt16LE(i % 5 === 0 ? 0 : i % 5 === 1 ? 32768 : 65535, i * 8 + 6);
+      domRgba[i * 4] = (i * 17) & 255;
+      domRgba[i * 4 + 1] = (i * 53) & 255;
+      domRgba[i * 4 + 2] = (i * 97) & 255;
+      domRgba[i * 4 + 3] = i % 3 === 0 ? 0 : i % 3 === 1 ? 127 : 255;
+    }
+
+    const alignedColour = Buffer.alloc(count * 6);
+    const unalignedColour = unalignedCopy(Buffer.alloc(count * 6));
+    const alignedAlpha = new Uint16Array(count);
+    const unalignedAlpha = new Uint16Array(count);
+    splitRgba64le(rgba64, alignedColour, alignedAlpha);
+    splitRgba64le(unalignedCopy(rgba64), unalignedColour, unalignedAlpha);
+    expect(alignedColour.equals(unalignedColour)).toBe(true);
+    expect(Array.from(alignedAlpha)).toEqual(Array.from(unalignedAlpha));
+
+    blitRgba8OverRgb48le(domRgba, alignedColour, width, height, "pq", alignedAlpha);
+    blitRgba8OverRgb48le(domRgba, unalignedColour, width, height, "pq", unalignedAlpha);
+    expect(alignedColour.equals(unalignedColour)).toBe(true);
+    expect(Array.from(alignedAlpha)).toEqual(Array.from(unalignedAlpha));
+
+    const alignedOut = Buffer.alloc(count * 8);
+    const unalignedOut = unalignedCopy(Buffer.alloc(count * 8));
+    premultipliedToRgba64le(alignedColour, alignedAlpha, alignedOut);
+    premultipliedToRgba64le(unalignedColour, unalignedAlpha, unalignedOut);
+    expect(alignedOut.equals(unalignedOut)).toBe(true);
+
+    const grey = Buffer.from(alignedColour);
+    const alignedClamped = greyToAlphaPlane(grey, alignedAlpha, alignedColour);
+    const unalignedClamped = greyToAlphaPlane(unalignedCopy(grey), unalignedAlpha, unalignedColour);
+    expect(alignedClamped).toBe(unalignedClamped);
+    expect(alignedColour.equals(unalignedColour)).toBe(true);
+    expect(Array.from(alignedAlpha)).toEqual(Array.from(unalignedAlpha));
+  });
+});
+
+describe("Uint16Array region, affine, and objectFit odd-offset parity", () => {
+  const makePattern = (w: number, h: number, seed: number): Buffer => {
+    const buf = Buffer.alloc(w * h * 6);
+    for (let i = 0; i < w * h * 3; i++) {
+      buf.writeUInt16LE((i * seed + (i >> 2) * 97) & 0xffff, i * 2);
+    }
+    return buf;
+  };
+
+  const toOddSlice = (buf: Buffer): { backing: Buffer; view: Buffer } => {
+    const backing = Buffer.alloc(buf.length + 3, 0xcc);
+    const view = backing.subarray(1, 1 + buf.length);
+    buf.copy(view);
+    expect(view.byteOffset & 1).toBe(1);
+    return { backing, view };
+  };
+
+  it("blitRgb48leRegion matches odd-byteOffset buffers across opacity and per-pixel mask paths", () => {
+    const w = 12;
+    const h = 10;
+    const src = makePattern(w, h, 37);
+    const bg = makePattern(w, h, 53);
+    const srcAlpha = Uint16Array.from({ length: w * h }, (_, i) =>
+      i % 5 === 0 ? 0 : (i * 521) & 0xffff,
+    );
+    const canvasMask = Uint16Array.from({ length: w * h }, (_, i) => (i % 4 === 0 ? 65535 : 30000));
+
+    // Opacity-only path
+    const dstAligned1 = Buffer.from(bg);
+    const alpha1 = new Uint16Array(w * h).fill(20000);
+    const oddDst1 = toOddSlice(bg);
+    const oddSrc = toOddSlice(src);
+    const alpha1Odd = new Uint16Array(w * h).fill(20000);
+    blitRgb48leRegion(dstAligned1, src, 1, 1, w, h, w, h, 0.65, undefined, alpha1);
+    blitRgb48leRegion(oddDst1.view, oddSrc.view, 1, 1, w, h, w, h, 0.65, undefined, alpha1Odd);
+    expect(dstAligned1.equals(oddDst1.view)).toBe(true);
+    expect(alpha1).toEqual(alpha1Odd);
+    expect(oddDst1.backing[0]).toBe(0xcc);
+    expect(oddDst1.backing[1 + bg.length]).toBe(0xcc);
+
+    // Per-pixel borderRadius + sourceAlpha + canvasMask path
+    const dstAligned2 = Buffer.from(bg);
+    const alpha2 = new Uint16Array(w * h).fill(20000);
+    const oddDst2 = toOddSlice(bg);
+    const alpha2Odd = new Uint16Array(w * h).fill(20000);
+    blitRgb48leRegion(
+      dstAligned2,
+      src,
+      0,
+      0,
+      w,
+      h,
+      w,
+      h,
+      0.85,
+      [3, 4, 3, 2],
+      alpha2,
+      srcAlpha,
+      canvasMask,
+    );
+    blitRgb48leRegion(
+      oddDst2.view,
+      oddSrc.view,
+      0,
+      0,
+      w,
+      h,
+      w,
+      h,
+      0.85,
+      [3, 4, 3, 2],
+      alpha2Odd,
+      srcAlpha,
+      canvasMask,
+    );
+    expect(dstAligned2.equals(oddDst2.view)).toBe(true);
+    expect(alpha2).toEqual(alpha2Odd);
+  });
+
+  it("blitRgb48leAffine matches odd-byteOffset buffers with rotation, borderRadius, sourceAlpha, and canvasMask", () => {
+    const w = 12;
+    const h = 10;
+    const src = makePattern(w, h, 41);
+    const bg = makePattern(w, h, 61);
+    const srcAlpha = Uint16Array.from({ length: w * h }, (_, i) =>
+      i % 6 === 0 ? 0 : (i * 613) & 0xffff,
+    );
+    const canvasMask = Uint16Array.from({ length: w * h }, (_, i) => (i % 3 === 0 ? 65535 : 42000));
+    const matrix = [
+      Math.cos(0.2) * 0.9,
+      Math.sin(0.2) * 0.9,
+      -Math.sin(0.2) * 0.9,
+      Math.cos(0.2) * 0.9,
+      2,
+      1,
+    ];
+
+    const dstAligned = Buffer.from(bg);
+    const alphaAligned = new Uint16Array(w * h).fill(15000);
+    const oddDst = toOddSlice(bg);
+    const oddSrc = toOddSlice(src);
+    const alphaOdd = new Uint16Array(w * h).fill(15000);
+
+    blitRgb48leAffine(
+      dstAligned,
+      src,
+      matrix,
+      w,
+      h,
+      w,
+      h,
+      0.9,
+      [3, 3, 3, 3],
+      alphaAligned,
+      srcAlpha,
+      canvasMask,
+    );
+    blitRgb48leAffine(
+      oddDst.view,
+      oddSrc.view,
+      matrix,
+      w,
+      h,
+      w,
+      h,
+      0.9,
+      [3, 3, 3, 3],
+      alphaOdd,
+      srcAlpha,
+      canvasMask,
+    );
+    expect(dstAligned.equals(oddDst.view)).toBe(true);
+    expect(alphaAligned).toEqual(alphaOdd);
+    expect(oddDst.backing[0]).toBe(0xcc);
+    expect(oddDst.backing[1 + bg.length]).toBe(0xcc);
+  });
+
+  it("resampleRgb48leObjectFit matches odd-byteOffset source across cover and contain modes", () => {
+    const src = makePattern(16, 10, 43);
+    const oddSrc = toOddSlice(src);
+    for (const fit of ["cover", "contain", "fill"] as const) {
+      const alignedOut = resampleRgb48leObjectFit(src, 16, 10, 10, 14, fit, "25% 75%");
+      const oddOut = resampleRgb48leObjectFit(oddSrc.view, 16, 10, 10, 14, fit, "25% 75%");
+      expect(alignedOut.equals(oddOut), `fit=${fit}`).toBe(true);
+    }
   });
 });

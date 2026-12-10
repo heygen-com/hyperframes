@@ -162,7 +162,7 @@ describe("transparent snapshot capture", () => {
     const source = readFileSync(new URL("./snapshot.ts", import.meta.url), "utf8");
     expect(source).toContain("proxy: {");
     expect(source).toContain("autoProxy: args.proxy as boolean | undefined");
-    expect(source).toContain("serveCapturePage(projectDir, html, opts.autoProxy)");
+    expect(source).toContain("serveCapturePage(serveDir, html, opts.autoProxy)");
   });
 
   it("pairs every frame with the frame-exact reference frame under --against", () => {
@@ -253,11 +253,14 @@ describe("snapshot of a single HTML file", () => {
     }
   });
 
-  it("treats the project's own index.html like the folder", () => {
+  it("keeps index.html as the project entry while marking it as a single-file snapshot", () => {
     const root = tree({ "p/index.html": "<html></html>" });
     try {
       const target = resolveSnapshotTarget(join(root, "p/index.html"));
-      expect(target).toEqual({ project: expect.objectContaining({ dir: join(root, "p") }) });
+      expect(target).toEqual({
+        project: expect.objectContaining({ dir: join(root, "p") }),
+        singleFile: join(root, "p/index.html"),
+      });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
