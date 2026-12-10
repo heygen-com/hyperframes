@@ -58,7 +58,7 @@ describe("Google Fonts parallel woff2 and chunk fetching", () => {
     const pending: DeferredWoff2[] = [];
     const fetchImpl: typeof fetch = (input) => {
       const url = String(input);
-      if (url.includes("fonts.googleapis.com")) {
+      if (new URL(url).hostname === "fonts.googleapis.com") {
         return Promise.resolve(new Response(css, { status: 200 }));
       }
       started.push(url);
@@ -115,7 +115,7 @@ describe("Google Fonts parallel woff2 and chunk fetching", () => {
     const pendingCss: DeferredWoff2[] = [];
     const fetchImpl: typeof fetch = (input) => {
       const url = String(input);
-      if (url.includes("fonts.googleapis.com")) {
+      if (new URL(url).hostname === "fonts.googleapis.com") {
         startedCss.push(url);
         return new Promise<Response>((resolve) => {
           pendingCss.push({ url, resolve });
