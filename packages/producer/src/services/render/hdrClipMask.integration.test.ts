@@ -40,15 +40,14 @@ function pixelAt(videoPath: string, x: number, y: number): number[] {
 
 const CIRCLE = "clip-path: circle(25% at 50% 50%)";
 
-// Scene A: the clipped footage on black; scene B: yellow. Mid-crossfade the corner, outside the circle, mixes black
-// and yellow, while the centre mixes the footage's blue in.
-// ponytail: scene A has no background; an opaque scene background still covers its HDR video during a transition.
+// Scene A: the clipped footage over an opaque dark red; scene B: yellow. Mid-crossfade the corner, outside the
+// circle, mixes red and yellow, while the centre mixes the footage's blue in.
 const transition = `<!doctype html><html><head><meta charset="utf-8">
 <script src="assets/gsap.min.js"></script><script src="assets/hyper-shader.global.js"></script>
 <style>
   html, body { margin: 0; width: ${WIDTH}px; height: ${HEIGHT}px; overflow: hidden; background: #000 }
   .scene { position: absolute; inset: 0; opacity: 0 }
-  #scene-a { opacity: 1 }
+  #scene-a { opacity: 1; background: #401010 }
   #scene-b { background: #F2C230 }
 </style></head><body>
 <div id="root" data-composition-id="main" data-start="0" data-duration="1" data-width="${WIDTH}" data-height="${HEIGHT}">
