@@ -12,9 +12,19 @@ import type { PausedVideoFrame } from "@hyperframes/core";
 import type { PausedVideoDecodeAsk, PausedVideoDecoder } from "./pausedVideoDecoder";
 
 const served = new WeakMap<HTMLIFrameElement, object>();
+const parsedProjects = new WeakMap<HTMLIFrameElement, { src: string; project: string | null }>();
+
+function previewProjectOf(iframe: HTMLIFrameElement): string | null {
+  const src = iframe.src;
+  const cached = parsedProjects.get(iframe);
+  if (cached && cached.src === src) return cached.project;
+  const project = PREVIEW_PATH.exec(new URL(src, location.href).pathname)?.[1] ?? null;
+  parsedProjects.set(iframe, { src, project });
+  return project;
+}
 
 export function servePausedVideoFrames(iframe: HTMLIFrameElement): void {
-  const project = PREVIEW_PATH.exec(new URL(iframe.src, location.href).pathname)?.[1];
+  const project = previewProjectOf(iframe);
   if (!project) return;
   const client = previewEditingClient(iframe);
   if (served.get(iframe) === client) return;
