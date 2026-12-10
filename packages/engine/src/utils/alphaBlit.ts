@@ -537,7 +537,7 @@ export function roundedRectAlpha(
  * @param sw           Source width in pixels
  * @param sh           Source height in pixels
  * @param canvasWidth  Canvas width in pixels (needed for stride calculation)
- * @param canvasHeight Canvas height in pixels (used to clip the destination region)
+ * @param canvasHeight Canvas height in pixels (clips the destination region)
  * @param opacity      Optional opacity 0.0–1.0 (default 1.0 = fully opaque copy)
  */
 /** Weighs four bilinear taps by their alpha so a transparent neighbour's colour never fringes an edge; returns the
