@@ -1731,6 +1731,12 @@ nothing reports `motion_selector_missing` rather than quietly passing.
 
 Capture specific frames as PNGs, without waiting for a full render.
 
+Pass a project folder or a single HTML file. A file is captured in the project
+it belongs to: the nearest folder above it that holds `index.html` or
+`hyperframes.json`, never past a `.git` folder, or else the file's own folder.
+A static page with no `data-composition-id` root, such as a board, gives one
+frame at 0 s unless you pass `--at`. A composition without a duration still fails.
+
 Each sub-composition may reuse a local video ID such as `clip`. Snapshots keep each
 scene's footage separate without requiring you to rename those IDs across files.
 
@@ -1740,6 +1746,7 @@ npx hyperframes snapshot my-project --frames 10
 npx hyperframes snapshot my-project --zoom '#headline'
 npx hyperframes snapshot my-project --at 1.5,4.3 --against ref.mp4
 npx hyperframes snapshot my-project --review --json
+npx hyperframes snapshot my-project/boards/plan.html
 ```
 
 ```
