@@ -1,6 +1,6 @@
 ---
 title: 4K rendering
-description: "Render a HyperFrames video in 4K (3840×2160): author at 4K, or supersample an existing composition at render time."
+description: "Render a HyperFrames video in 4K: author at 4K, or supersample an existing composition at render time."
 ---
 
 ## Render an existing project in 4K
@@ -11,11 +11,11 @@ npx hyperframes render --resolution 4k --output final-4k.mp4
 
 HyperFrames keeps the composition's layout unchanged and captures it at a higher device-pixel ratio. A 1920×1080 composition becomes a 3840×2160 file.
 
-Use the matching preset for portrait or square work:
+At render time, `4k` keeps the aspect ratio of a 16:9, 9:16, or 1:1 composition. You can also specify the matching preset explicitly:
 
 | Preset | Output |
 | --- | --- |
-| `4k` or `landscape-4k` | 3840×2160 |
+| `landscape-4k` | 3840×2160 |
 | `portrait-4k` | 2160×3840 |
 | `square-4k` | 2160×2160 |
 
@@ -45,10 +45,15 @@ For a fully sharp 4K result, use 4K source media and size canvas/WebGL buffers f
 `--resolution` only works when:
 
 - the preset has the same aspect ratio as the composition;
-- the output is MP4 rather than an alpha format;
 - HDR is not forced for the same render.
 
 HyperFrames checks these conditions before opening the browser. Render at the composition's native size and resize separately when a combination is unsupported.
+
+For a [transparent video](/guides/rendering#transparent-video), leave the composition background unpainted and render to WebM or ProRes 4444 MOV. For example:
+
+```bash
+npx hyperframes render --resolution 4k --format webm --output overlay-4k.webm
+```
 
 ## Verify the file
 
