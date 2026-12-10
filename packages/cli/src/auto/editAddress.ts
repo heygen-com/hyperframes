@@ -84,9 +84,17 @@ export const emptyReach = (): Reach => ({
 export const bump = (counts: Map<string, number>, key: string) =>
   counts.set(key, (counts.get(key) ?? 0) + 1);
 
+// A browser drops tabs and newlines anywhere in an address, and control characters and spaces before it.
+const asBrowserReads = (address: string) =>
+  address.replace(/[\t\n\r]/g, "").replace(/^[\p{Cc} ]+/u, "");
+
+/** `http:host/x` is relative only on a page served over http:; over https: or from a file it names `host`. */
+const SCHEMED = /^[a-z][a-z0-9+.-]*:/i;
+
 function offsite(address: string): string | null {
+  const read = asBrowserReads(address);
   try {
-    const url = new URL(address, BASE);
+    const url = SCHEMED.test(read) ? new URL(read) : new URL(read, BASE);
     return url.origin === BASE.origin ? null : url.href;
   } catch {
     return null;
