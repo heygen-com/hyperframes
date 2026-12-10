@@ -442,33 +442,51 @@ jobs:
           # One suite group per runner: Studio's shards, the runtime-contract checks, and the
           # process-heavy Engine and CLI shards never share a runner or wait on another group.
           - lane: studio-1
-            studio_shard: 1/3
+            studio_shard: 1/4
           - lane: studio-2
-            studio_shard: 2/3
+            studio_shard: 2/4
           - lane: studio-3
-            studio_shard: 3/3
+            studio_shard: 3/4
+          - lane: studio-4
+            studio_shard: 4/4
           - lane: core
             packages: --filter @hyperframes/core --filter @hyperframes/player --filter @hyperframes/shader-transitions
           - lane: runtime-contract
             once_checks: true
             runtime_contract: true
-          # Engine and CLI run in quarters with Vitest's --shard so each shard stays well under the
-          # 16-minute step deadline without waiting on runtime_contract or once_checks.
-          - lane: engine-cli-1
-            packages: --filter @hyperframes/engine --filter @hyperframes/cli
-            test_shard: 1/4
+          # Engine and CLI run on separate shard groups so Engine skips CLI-only OpenCV/inspector
+          # setup and every lane lands near the ~7 min render/core floor.
+          - lane: engine-1
+            packages: --filter @hyperframes/engine
+            test_shard: 1/3
             process_tests: true
-          - lane: engine-cli-2
-            packages: --filter @hyperframes/engine --filter @hyperframes/cli
-            test_shard: 2/4
+          - lane: engine-2
+            packages: --filter @hyperframes/engine
+            test_shard: 2/3
             process_tests: true
-          - lane: engine-cli-3
-            packages: --filter @hyperframes/engine --filter @hyperframes/cli
-            test_shard: 3/4
+          - lane: engine-3
+            packages: --filter @hyperframes/engine
+            test_shard: 3/3
             process_tests: true
-          - lane: engine-cli-4
-            packages: --filter @hyperframes/engine --filter @hyperframes/cli
-            test_shard: 4/4
+          - lane: cli-1
+            packages: --filter @hyperframes/cli
+            test_shard: 1/5
+            process_tests: true
+          - lane: cli-2
+            packages: --filter @hyperframes/cli
+            test_shard: 2/5
+            process_tests: true
+          - lane: cli-3
+            packages: --filter @hyperframes/cli
+            test_shard: 3/5
+            process_tests: true
+          - lane: cli-4
+            packages: --filter @hyperframes/cli
+            test_shard: 4/5
+            process_tests: true
+          - lane: cli-5
+            packages: --filter @hyperframes/cli
+            test_shard: 5/5
             process_tests: true
 
     steps:
@@ -486,7 +504,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
-          # Only the engine-cli lanes read an LFS file (engine's ffprobe test parses a producer HDR PNG).
+          # Only the engine and cli lanes read LFS files (producer HDR PNG and test fixtures).
           lfs: ${{ matrix.process_tests == true }}
 
       # -----------------------------------------------------------------
