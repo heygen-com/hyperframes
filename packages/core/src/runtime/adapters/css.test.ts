@@ -603,6 +603,7 @@ describe("css adapter", () => {
     const mountAnimated = (style: Partial<CSSStyleDeclaration>) => {
       const el = document.createElement("div");
       el.setAttribute("data-start", "2");
+      el.style.animationName = style.animationName || "a";
       document.body.appendChild(el);
       vi.spyOn(window, "getComputedStyle").mockImplementation(
         () =>
@@ -680,6 +681,7 @@ describe("css adapter", () => {
   describe("a child without its own data-start", () => {
     const mount = (clipStart: string | null) => {
       const box = document.createElement("div");
+      box.style.animationName = "slide";
       if (clipStart === null) {
         document.body.appendChild(box);
       } else {
@@ -735,6 +737,7 @@ describe("css adapter", () => {
       clip.setAttribute("data-start", "6");
       clip.style.display = "none";
       const box = document.createElement("div");
+      box.style.animationName = style.animationName || "slide";
       box.style.animationDelay = inlineDelay;
       clip.appendChild(box);
       document.body.appendChild(clip);

@@ -143,6 +143,126 @@ export function createCssAdapter(params?: {
     }
   };
 
+  const ruleDeclaresAnimation = (style: CSSStyleDeclaration): boolean =>
+    Boolean(
+      style.getPropertyValue("animation-name") ||
+      style.getPropertyValue("animation") ||
+      style.getPropertyValue("all"),
+    );
+
+  const collectFromStyleRule = (
+    rule: CSSStyleRule & { cssRules?: CSSRuleList },
+    selectors: string[],
+    insideStyleRule: boolean,
+  ): boolean => {
+    if (ruleDeclaresAnimation(rule.style)) {
+      if (insideStyleRule) return false;
+      selectors.push(rule.selectorText);
+    }
+    const nested = rule.cssRules;
+    return !nested?.length || collectAnimationSelectorsFromRules(nested, selectors, true);
+  };
+
+  const collectFromImportRule = (
+    importSheet: CSSStyleSheet | null,
+    selectors: string[],
+  ): boolean => {
+    if (!importSheet) return false;
+    try {
+      return collectAnimationSelectorsFromRules(importSheet.cssRules, selectors, false);
+    } catch {
+      return false;
+    }
+  };
+
+  const collectFromRule = (
+    rule: CSSRule,
+    selectors: string[],
+    insideStyleRule: boolean,
+  ): boolean => {
+    if (typeof (rule as CSSStyleRule).selectorText === "string" && (rule as CSSStyleRule).style) {
+      return collectFromStyleRule(rule as CSSStyleRule, selectors, insideStyleRule);
+    }
+    if ("styleSheet" in rule) {
+      return collectFromImportRule((rule as CSSImportRule).styleSheet, selectors);
+    }
+    const childRules = (rule as CSSGroupingRule).cssRules;
+    return (
+      !childRules?.length ||
+      collectAnimationSelectorsFromRules(childRules, selectors, insideStyleRule)
+    );
+  };
+
+  const collectAnimationSelectorsFromRules = (
+    rules: CSSRuleList,
+    selectors: string[],
+    insideStyleRule: boolean,
+  ): boolean => {
+    for (let i = 0; i < rules.length; i++) {
+      const rule = rules[i];
+      if (rule && !collectFromRule(rule, selectors, insideStyleRule)) return false;
+    }
+    return true;
+  };
+
+  const hasPendingStylesheetLink = (): boolean => {
+    const links = document.getElementsByTagName("link");
+    for (let i = 0; i < links.length; i++) {
+      const link = links[i];
+      if (link && /\bstylesheet\b/i.test(link.rel) && !link.disabled && !link.sheet) return true;
+    }
+    return false;
+  };
+
+  const appendEnabledSheets = (
+    list: ArrayLike<CSSStyleSheet> | undefined,
+    into: CSSStyleSheet[],
+  ): void => {
+    if (!list) return;
+    for (let i = 0; i < list.length; i++) {
+      const sheet = list[i];
+      if (sheet && !sheet.disabled) into.push(sheet);
+    }
+  };
+
+  const collectAnimationSelectors = (): string[] | null => {
+    if (hasPendingStylesheetLink()) return null;
+    const sheets: CSSStyleSheet[] = [];
+    appendEnabledSheets(document.styleSheets, sheets);
+    appendEnabledSheets(
+      (document as Document & { adoptedStyleSheets?: CSSStyleSheet[] }).adoptedStyleSheets,
+      sheets,
+    );
+    const selectors: string[] = [];
+    for (const sheet of sheets) {
+      try {
+        if (
+          !sheet.cssRules ||
+          !collectAnimationSelectorsFromRules(sheet.cssRules, selectors, false)
+        ) {
+          return null;
+        }
+      } catch {
+        return null;
+      }
+    }
+    return selectors;
+  };
+
+  const collectDiscoveryCandidates = (): Iterable<Element> | null => {
+    const selectors = collectAnimationSelectors();
+    if (!selectors) return null;
+    const combinedSelector =
+      selectors.length > 0
+        ? `[style*="animation" i], ${selectors.join(",")}`
+        : '[style*="animation" i]';
+    try {
+      return document.querySelectorAll(combinedSelector);
+    } catch {
+      return null;
+    }
+  };
+
   return {
     name: "css",
     discover: () => {
@@ -150,8 +270,8 @@ export function createCssAdapter(params?: {
       for (const entry of entries) restoreInlineStyles(entry);
       const known = new Map(entries.map((entry) => [entry.el, entry.handles]));
       entries = [];
-      const all = document.querySelectorAll("*");
-      for (const rawEl of all) {
+      const candidates = collectDiscoveryCandidates() ?? document.querySelectorAll("*");
+      for (const rawEl of candidates) {
         if (!isHtmlElement(rawEl)) continue;
         const style = window.getComputedStyle(rawEl);
         if (!style.animationName || style.animationName === "none") continue;

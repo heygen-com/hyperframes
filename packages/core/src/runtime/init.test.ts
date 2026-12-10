@@ -5124,6 +5124,7 @@ describe("initSandboxRuntimeModular", () => {
 
     const animated = document.createElement("div");
     animated.setAttribute("data-start", "1");
+    animated.style.animationName = "slide";
     root.appendChild(animated);
 
     vi.spyOn(window, "getComputedStyle").mockImplementation((target) => {
@@ -5189,6 +5190,7 @@ describe("initSandboxRuntimeModular", () => {
     clip.setAttribute("data-start", "1");
     clip.setAttribute("data-duration", "3");
     const box = document.createElement("div");
+    box.style.animationName = "slide";
     clip.appendChild(box);
     host.appendChild(clip);
     root.appendChild(host);
@@ -5236,6 +5238,7 @@ describe("initSandboxRuntimeModular", () => {
     clip.setAttribute("data-start", "6");
     clip.setAttribute("data-duration", "3");
     const box = document.createElement("div");
+    box.style.animationName = "slide";
     clip.appendChild(box);
     root.appendChild(clip);
     document.body.appendChild(root);

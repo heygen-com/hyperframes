@@ -5863,12 +5863,30 @@ export function initSandboxRuntimeModular(): void {
   let playingPollWitness = "";
   let lastTickPlaying = false;
 
+  const directChildCountOf = (timeline: RuntimeTimelineLike): number => {
+    const real = gsapTimelineOf(timeline) as {
+      _first?: { _next?: unknown } | null;
+    };
+    if ("_first" in real) {
+      let count = 0;
+      for (
+        let child = real._first;
+        child;
+        child = (child as { _next?: { _next?: unknown } | null })._next
+      ) {
+        count += 1;
+      }
+      return count;
+    }
+    return timeline.getChildren?.(false, true, true).length ?? 0;
+  };
+
   const gsapStructureOf = (timeline: RuntimeTimelineLike): GsapStructureKey | undefined =>
     renderCaptureSeekStarted
       ? undefined
       : {
           owner: timeline,
-          version: `${compositionTimingRevision}:${timeline.getChildren?.(false, true, true).length ?? 0}`,
+          version: `${compositionTimingRevision}:${directChildCountOf(timeline)}`,
         };
 
   const reportedSceneErrors = new Set<string>();
@@ -6067,7 +6085,7 @@ export function initSandboxRuntimeModular(): void {
    */
   function seekTimelineAndAdapters(
     t: number,
-    opts?: { suppressEvents?: boolean; revision?: number },
+    opts?: { suppressEvents?: boolean; revision?: number; skipRedraw?: boolean },
   ): () => Animation[] {
     const tl = state.capturedTimeline;
     const animations = seekRootChildrenAndAdapters(tl, t, opts);
@@ -6079,17 +6097,20 @@ export function initSandboxRuntimeModular(): void {
   function seekRootChildrenAndAdapters(
     tl: RuntimeTimelineLike | null,
     t: number,
-    opts?: { suppressEvents?: boolean; revision?: number },
+    opts?: { suppressEvents?: boolean; revision?: number; skipRedraw?: boolean },
   ): () => Animation[] {
     const suppressEvents = opts?.suppressEvents === true;
     const revision = opts?.revision ?? readCompositionTimingRevision();
     if (revision !== tweensRenderedThrough.revision)
       tweensRenderedThrough = { revision, time: Number.NEGATIVE_INFINITY };
     styleClipsDueVisibleOnce(t, revision);
+    const structure = tl ? gsapStructureOf(tl) : undefined;
     const firstRenders = t > tweensRenderedThrough.time;
     // Only clips holding a tween that renders for the first time on this seek need their authored style read.
     const firstRendered =
-      firstRenders && tl ? clipsFirstRenderedIn(tl, tweensRenderedThrough.time, t) : null;
+      firstRenders && tl
+        ? clipsFirstRenderedIn(tl, tweensRenderedThrough.time, t, structure)
+        : null;
     // An empty set, or a page with no timeline, means no tween draws for the first time: no page-wide query.
     const hideClipsAgain =
       firstRenders && firstRendered?.size !== 0 && (tl || sceneTimelines().length > 0)
@@ -6119,9 +6140,13 @@ export function initSandboxRuntimeModular(): void {
       }
       try {
         if (typeof tl.totalTime === "function") {
-          const structure = gsapStructureOf(tl);
           const redrawn = seekGsapTimeline(tl, tlSeekTime, suppressEvents, structure, renderFps);
-          if (!redrawn && !suppressEvents && !hasZeroDurationCallbackTween(tl, structure)) {
+          if (
+            !redrawn &&
+            !suppressEvents &&
+            !opts?.skipRedraw &&
+            !hasZeroDurationCallbackTween(tl, structure)
+          ) {
             // The first seek is the only eventful one; the re-render only refreshes styles.
             redrawGsapTimelineAt(tl, tlSeekTime, structure);
           }
@@ -6679,7 +6704,16 @@ export function initSandboxRuntimeModular(): void {
           t !== lastTransportSeekTime ||
           state.capturedTimeline !== lastTransportSeekTimeline)
       ) {
-        seekTimelineAndAdapters(t, { revision: timingRevision });
+        const continuousPlaybackTick =
+          isPlaying &&
+          !pausedSeekDeferredByManualGesture &&
+          !renderCaptureSeekStarted &&
+          t > lastTransportSeekTime &&
+          state.capturedTimeline === lastTransportSeekTimeline;
+        seekTimelineAndAdapters(t, {
+          revision: timingRevision,
+          skipRedraw: continuousPlaybackTick,
+        });
         // Playback: draw and move on; nothing waits on this frame's blur. Paused, it unwraps.
         void paintCaptureMotionBlur(t, { playing: isPlaying });
         if (!isPlaying) pausedSeekDeferredByManualGesture = false;
@@ -7138,7 +7172,12 @@ export function initSandboxRuntimeModular(): void {
       const t = clock.now();
       state.currentTime = t;
       if (t !== lastTransportSeekTime || state.capturedTimeline !== lastTransportSeekTimeline) {
-        seekTimelineAndAdapters(t);
+        const continuousPlaybackTick =
+          !pausedSeekDeferredByManualGesture &&
+          !renderCaptureSeekStarted &&
+          t > lastTransportSeekTime &&
+          state.capturedTimeline === lastTransportSeekTimeline;
+        seekTimelineAndAdapters(t, { skipRedraw: continuousPlaybackTick });
       }
       if (clock.reachedEnd()) {
         webAudio.stopAll();

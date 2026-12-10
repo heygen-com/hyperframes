@@ -106,6 +106,10 @@ type OverlapSpan = {
   laterIsSet: boolean;
 };
 const sharedPropertySpans = new WeakMap<object, { version: string; spans: OverlapSpan[] }>();
+const deferredRenderTweens = new WeakMap<
+  object,
+  { version: string; tweens: (GsapPlaced & GsapAnimation)[] }
+>();
 const NOT_PROPERTIES = new Set([
   "duration",
   "ease",
@@ -201,16 +205,27 @@ function writeOf(tween: PlacedTween, timeline: RuntimeTimelineLike): PropertyWri
   );
 }
 
+function pushTargetWrite(
+  writes: Map<object, PropertyWrite[]>,
+  target: object,
+  write: PropertyWrite,
+): void {
+  const list = writes.get(target);
+  if (list) list.push(write);
+  else writes.set(target, [write]);
+}
+
 function spansWhereTweensShareAProperty(timeline: RuntimeTimelineLike): OverlapSpan[] {
   const writes = new Map<object, PropertyWrite[]>();
   for (const child of timeline.getChildren?.(true, true, false) ?? []) {
     const tween = child as PlacedTween;
     const write = writeOf(tween, timeline);
     if (!write) continue;
-    for (const target of tween.targets?.() ?? [])
-      writes.set(target, [...(writes.get(target) ?? []), write]);
+    for (const target of tween.targets?.() ?? []) pushTargetWrite(writes, target, write);
   }
-  return [...writes.values()].flatMap(overlapsOnOneTarget);
+  const spans: OverlapSpan[] = [];
+  for (const list of writes.values()) spans.push(...overlapsOnOneTarget(list));
+  return spans;
 }
 
 function sharesAProperty(a: PropertyWrite, b: PropertyWrite): boolean {
@@ -224,8 +239,10 @@ function writtenBefore(a: PropertyWrite, b: PropertyWrite): boolean {
 function overlapsOnOneTarget(writes: PropertyWrite[]): OverlapSpan[] {
   const spans: OverlapSpan[] = [];
   writes.sort((x, y) => x.start - y.start);
-  writes.forEach((first, i) => {
-    for (const second of writes.slice(i + 1)) {
+  for (let i = 0; i < writes.length; i++) {
+    const first = writes[i]!;
+    for (let j = i + 1; j < writes.length; j++) {
+      const second = writes[j]!;
       if (second.start >= first.end) break;
       if (sharesAProperty(first, second))
         spans.push({
@@ -235,11 +252,12 @@ function overlapsOnOneTarget(writes: PropertyWrite[]): OverlapSpan[] {
           laterIsSet: second.end === second.start && !writtenBefore(second, first),
         });
     }
-  });
+  }
   return spans;
 }
 
 function overlapSpansOf(timeline: RuntimeTimelineLike, version: string): OverlapSpan[] {
+  if (!version) return spansWhereTweensShareAProperty(timeline);
   let cached = sharedPropertySpans.get(timeline);
   if (cached?.version !== version) {
     cached = { version, spans: spansWhereTweensShareAProperty(timeline) };
@@ -250,6 +268,17 @@ function overlapSpansOf(timeline: RuntimeTimelineLike, version: string): Overlap
 
 const OVERLAP_RESTART = 1e-4;
 
+function earliestEndedSetStart(spans: OverlapSpan[], from: number, to: number): number {
+  let restart = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < spans.length; i++) {
+    const span = spans[i]!;
+    if (span.laterIsSet && span.earlierEnd > from && span.earlierEnd <= to) {
+      if (span.laterStart < restart) restart = span.laterStart;
+    }
+  }
+  return restart;
+}
+
 function settleOverlapsEndedBetween(
   timeline: RuntimeTimelineLike,
   from: number,
@@ -257,11 +286,9 @@ function settleOverlapsEndedBetween(
   version: string,
 ): void {
   if (!(to > from)) return;
-  const restart = Math.min(
-    ...overlapSpansOf(timeline, version)
-      .filter(({ earlierEnd, laterIsSet }) => laterIsSet && earlierEnd > from && earlierEnd <= to)
-      .map(({ laterStart }) => laterStart),
-  );
+  const spans = overlapSpansOf(timeline, version);
+  if (spans.length === 0) return;
+  const restart = earliestEndedSetStart(spans, from, to);
   if (!(restart < from)) return;
   timeline.totalTime?.(Math.max(0, restart - OVERLAP_RESTART), true);
   timeline.totalTime?.(to, true);
@@ -287,24 +314,64 @@ function framesSkippedSinceLastSeek(
   return [...replay].sort((x, y) => y - x).map((back) => t - back / fps);
 }
 
-function rewoundStartsCrossed(timeline: RuntimeTimelineLike, to: number): number[] {
-  const tweens = (timeline.getChildren?.(true, true, false) ?? []) as (GsapPlaced &
-    GsapAnimation)[];
-  const rewound = tweens.filter((tween) => tween._startAt && tween.vars?.immediateRender === false);
-  if (rewound.length === 0) return [];
+function deferredRenderTweensOf(
+  timeline: RuntimeTimelineLike,
+  version: string,
+): (GsapPlaced & GsapAnimation)[] {
+  if (!version) {
+    return (
+      (timeline.getChildren?.(true, true, false) ?? []) as (GsapPlaced & GsapAnimation)[]
+    ).filter((tween) => tween.vars?.immediateRender === false);
+  }
+  let cached = deferredRenderTweens.get(timeline);
+  if (cached?.version !== version) {
+    const tweens = (
+      (timeline.getChildren?.(true, true, false) ?? []) as (GsapPlaced & GsapAnimation)[]
+    ).filter((tween) => tween.vars?.immediateRender === false);
+    cached = { version, tweens };
+    deferredRenderTweens.set(timeline, cached);
+  }
+  return cached.tweens;
+}
+
+function crossedStartOf(
+  tween: GsapPlaced & GsapAnimation,
+  timeline: RuntimeTimelineLike,
+  from: number,
+  to: number,
+): number | null {
+  if (!tween._startAt) return null;
+  const start = startOnOwner(tween, timeline);
+  return start !== null && start > from && start <= to ? start : null;
+}
+
+function rewoundStartsCrossed(
+  timeline: RuntimeTimelineLike,
+  to: number,
+  version: string,
+): number[] {
+  const deferred = deferredRenderTweensOf(timeline, version);
+  if (deferred.length === 0) return [];
   const from = Number(timeline.totalTime?.());
-  const starts = rewound
-    .map((tween) => startOnOwner(tween, timeline) ?? Number.NaN)
-    .filter((start) => start > from && start <= to);
-  return [...new Set(starts)].sort((a, b) => a - b);
+  let starts: number[] | null = null;
+  for (let i = 0; i < deferred.length; i++) {
+    const start = crossedStartOf(deferred[i]!, timeline, from, to);
+    if (start === null) continue;
+    if (!starts) starts = [start];
+    else if (!starts.includes(start)) starts.push(start);
+  }
+  return starts ? starts.sort((a, b) => a - b) : [];
 }
 
 function replayRewoundStarts(
   timeline: RuntimeTimelineLike,
   t: number,
   suppressEvents: boolean,
+  version: string,
 ): void {
-  for (const start of rewoundStartsCrossed(timeline, t)) {
+  const crossed = rewoundStartsCrossed(timeline, t, version);
+  for (let i = 0; i < crossed.length; i++) {
+    const start = crossed[i]!;
     timeline.totalTime?.(start, suppressEvents);
     primeTweensStartingAt(timeline.getChildren?.(false, true, true) ?? [], start, REDRAW_STEP);
   }
@@ -317,7 +384,7 @@ function landOn(
   version: string,
 ): number {
   const from = Number(timeline.totalTime?.());
-  replayRewoundStarts(timeline, t, suppressEvents);
+  replayRewoundStarts(timeline, t, suppressEvents, version);
   timeline.totalTime?.(t, suppressEvents);
   settleOverlapsEndedBetween(timeline, from, t, version);
   return from;
@@ -667,7 +734,7 @@ export function createGsapAdapter(deps: GsapAdapterDeps): RuntimeDeterministicAd
       const safeTime = Math.max(0, Number(ctx.time) || 0);
       const suppressEvents = ctx.suppressEvents === true;
       if (typeof timeline.totalTime === "function") {
-        replayRewoundStarts(timeline, safeTime, suppressEvents);
+        replayRewoundStarts(timeline, safeTime, suppressEvents, "");
         timeline.totalTime(safeTime, suppressEvents);
         rerenderGsapTimelineAt(
           {
