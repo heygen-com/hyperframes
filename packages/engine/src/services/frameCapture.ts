@@ -5648,6 +5648,7 @@ async function captureFrameSurface(
       options,
       frameTimeTicks,
       session.beginFrameIntervalMs,
+      frameIndex,
     );
     if (result.hasDamage) session.beginFrameHasDamageCount++;
     else session.beginFrameNoDamageCount++;

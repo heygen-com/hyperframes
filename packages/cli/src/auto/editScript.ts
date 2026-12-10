@@ -79,7 +79,17 @@ const TEXT_SETTERS = words("textContent innerText outerText nodeValue data text"
 const TEXT_CALLS = words(
   "append prepend before after replaceChildren replaceWith createTextNode appendChild insertBefore replaceChild",
 );
-const HELD_CALLS = new Set([...TEXT_CALLS, "createElement", "createElementNS"]);
+const KEYED = words("getProperty quickSetter quickTo");
+const HELD_CALLS = new Set([...TEXT_CALLS, ...KEYED, "createElement", "createElementNS"]);
+const QUICK_PROPS = words(
+  "x y z xPercent yPercent rotation rotate rotationX rotationY rotationZ rotateX rotateY rotateZ scale scaleX " +
+    "scaleY scaleZ skewX skewY opacity autoAlpha width height left top right bottom zIndex fontSize " +
+    "letterSpacing lineHeight borderRadius borderWidth color backgroundColor borderColor transformOrigin " +
+    "strokeDashoffset",
+);
+// Members whose value is a list of attribute names chosen by the page's markup, not by the script.
+const KEY_SOURCES = words("dataset attributes getAttributeNames");
+const NESTED_VARS = words("attr css startAt keyframes defaults");
 const MADE_NODES = words("createElement createElementNS createTextNode cloneNode");
 const NUMBER_CALLS = words("Number parseInt parseFloat");
 const NUMBER_HELPERS = words("Math Number parseInt parseFloat");
@@ -212,12 +222,18 @@ const PIECE = "part of a tag written as text";
 const MARKUP_REACHED = "a value built in code that a markup write reads";
 const VALUE_REACHED =
   "a value built in code that reaches an address, a style, text or a library call";
+const KEYED_USE =
+  "a property named by a value, or on the document or window, for a helper that reads or sets it";
+const KEYS_HELD = "an element's attribute names held as a value";
+const SPREAD = "keys spread in from another value";
+const VARS_BUILT = "tween settings not written out where they are used";
 
 // Nodes read through a dot (window.x): every other use of the window or of Object hands the object itself on.
 const HELD = new WeakSet<object>();
 const CALLED = new WeakSet<object>();
 const CALLBACKS = new WeakSet<object>();
 const STYLED = new WeakSet<object>();
+const READ_INTO = new WeakSet<object>();
 let source = "";
 let pageMakers: Makers = makersOf([]);
 let values = false;
@@ -343,10 +359,22 @@ function attrInto(one: Ast, node: Ast, into: Reach): void {
   else if (!one.computed) bump(into.attrs, (nameOf(one.key) ?? "").toLowerCase());
 }
 
+const objectLiteral = (value: unknown): value is Ast =>
+  isAst(value) && value.type === "ObjectExpression";
+
+const writtenVars = (name: string, value: unknown) =>
+  objectLiteral(value) ||
+  (name === "keyframes" &&
+    isAst(value) &&
+    value.type === "ArrayExpression" &&
+    (value.elements as unknown[]).every(objectLiteral));
+
 function attrValue(name: string, value: unknown, node: Ast, into: Reach): void {
-  if (name !== "attr") return;
-  if (!isAst(value) || value.type !== "ObjectExpression") return void pin(into, ATTR_LIST, node);
-  for (const one of value.properties as Ast[]) attrInto(one, node, into);
+  if (!NESTED_VARS.has(name)) return;
+  if (!writtenVars(name, value))
+    return void pin(into, name === "attr" ? ATTR_LIST : VARS_BUILT, node);
+  if (name === "attr")
+    for (const one of (value as Ast).properties as Ast[]) attrInto(one, node, into);
 }
 
 const helperWrite = (left: Ast, name: string, scopes: Set<string>[]) =>
@@ -415,6 +443,7 @@ const onIndex: Handler = (node, into, scopes) => {
 function readMember(name: string, node: Ast, into: Reach): void {
   bump(into.members, name);
   if (HELD_CALLS.has(name) && !CALLED.has(node)) pin(into, HELD_CALL, node);
+  if (KEY_SOURCES.has(name) && !READ_INTO.has(node)) pin(into, KEYS_HELD, node);
 }
 
 function memberForms(node: Ast, name: string, into: Reach, scopes: Set<string>[]): void {
@@ -424,6 +453,7 @@ function memberForms(node: Ast, name: string, into: Reach, scopes: Set<string>[]
 }
 
 const onMember: Handler = (node, into, scopes) => {
+  READ_INTO.add(node.object as Ast);
   if (node.computed) return onIndex(node, into, scopes);
   const property = node.property as Ast;
   if (property.type === "PrivateIdentifier") return ["property"];
@@ -501,6 +531,25 @@ const textBuilt = (call: Call, scopes: Set<string>[]) =>
   TEXT_CALLS.has(call.name) &&
   (call.unknown || call.args.some((one) => !madeNode(one) && foldText(one, scopes) === null));
 
+const literalText = (arg: unknown) =>
+  isAst(arg) && arg.type === "Literal" && typeof arg.value === "string" ? arg.value : null;
+
+const keyedDenied = (called: string, name: string) =>
+  pinnedName(name) ||
+  WINDOW_MEMBERS.has(name) ||
+  (called !== "getProperty" && !QUICK_PROPS.has(name));
+
+const pageWide = (node: unknown, scopes: Set<string>[]) =>
+  isWindow(node, scopes) || isGlobal(node, "document", scopes);
+
+function keyedForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]): void {
+  if (!KEYED.has(call.name)) return;
+  const name = call.unknown ? null : literalText(call.args[1]);
+  if (name === null || pageWide(call.args[0], scopes) || keyedDenied(call.name, name))
+    pin(into, KEYED_USE, node);
+  else if (!QUICK_PROPS.has(name)) bump(into.members, name);
+}
+
 function callForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]): void {
   const callee = call.callee;
   const member = callee.type === "MemberExpression";
@@ -573,6 +622,41 @@ function nestedVars(value: unknown): void {
   else if (value.type === "ArrayExpression") (value.elements as unknown[]).forEach(nestedVars);
 }
 
+const VARS_AT = new Map<string, number[]>([
+  ["to", [1]],
+  ["from", [1]],
+  ["set", [1]],
+  ["fromTo", [1, 2]],
+  ["timeline", [0]],
+  ["quickTo", [2]],
+]);
+
+function varsForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]): void {
+  const at = VARS_AT.get(call.name) ?? [];
+  if (at.length && call.unknown) return void pin(into, VARS_BUILT, node);
+  for (const vars of at.map((k) => call.args[k]))
+    if (isAst(vars) && !objectLiteral(vars) && !isFunction(vars) && foldText(vars, scopes) === null)
+      pin(into, VARS_BUILT, vars);
+}
+
+function listValues(list: Ast, into: Reach, scopes: Set<string>[]): void {
+  for (const one of list.properties as Ast[]) {
+    const name = one.type === "Property" && !one.computed ? (nameOf(one.key) ?? "") : "";
+    if (riskyAttr("setAttribute", name.toLowerCase()) && foldText(one.value, scopes) === null)
+      pin(into, ATTR_BUILT, one);
+  }
+}
+
+function listForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]): void {
+  const marked = pageMakers.lists.callees.get(call.callee) ?? [];
+  if (marked.length && call.unknown) return void pin(into, ATTR_LIST, node);
+  for (const arg of marked.map((at) => call.args[at])) {
+    if (objectLiteral(arg)) listValues(arg, into, scopes);
+    else if (isAst(arg) && !numeric(arg, scopes) && foldText(arg, scopes) === null)
+      pin(into, ATTR_LIST, arg);
+  }
+}
+
 // gsap reads a function among a tween's own keys as a callback, never as an attribute.
 function tweenVars(call: Call): void {
   for (const vars of tweenObjects(call)) {
@@ -587,6 +671,9 @@ const onCall: Handler = (node, into, scopes) => {
   if (!madeTag(call)) bump(into.forms, MADE);
   makerForms(call, into);
   markupForms(node, call, into, scopes);
+  listForms(node, call, into, scopes);
+  varsForms(node, call, into, scopes);
+  keyedForms(node, call, into, scopes);
   tweenVars(call);
   callForms(node, call, into, scopes);
   if (!TIMERS.has(call.name) || !isFunction(call.args[0])) return [];
@@ -602,6 +689,12 @@ const onFunction: Handler = (node, into) => {
 
 const onLoadsCode: Handler = (node, into) => {
   bump(into.forms, `an ${node.type}`);
+  return [];
+};
+
+const onObject: Handler = (node, into) => {
+  for (const one of node.properties as Ast[])
+    if (one.type === "SpreadElement") pin(into, SPREAD, one);
   return [];
 };
 
@@ -623,6 +716,7 @@ const HANDLERS: Record<string, Handler> = {
   ForInStatement: onLoop,
   MemberExpression: onMember,
   ObjectPattern: onPattern,
+  ObjectExpression: onObject,
   Property: onKey,
   PropertyDefinition: onKey,
   MethodDefinition: onKey,

@@ -2,13 +2,20 @@ import { beforeEach, expect, it, vi } from "vitest";
 
 const chrome = vi.hoisted(() => ({
   notes: [] as string[] | undefined,
-  installed: [] as unknown[],
+  installed: [] as string[],
+  served: "<html><body><script>card.go();</script></body></html>",
+}));
+
+vi.mock("./playWorld.js", () => ({
+  runInOwnWorld: vi.fn(
+    async (_page: unknown, source: string) => void chrome.installed.push(source),
+  ),
+  readOwnWorld: vi.fn(async () => chrome.notes),
 }));
 
 vi.mock("../capture/captureCompositionFrame.js", () => {
   const page = {
-    evaluateOnNewDocument: async (fn: unknown) => void chrome.installed.push(fn),
-    evaluate: async () => chrome.notes,
+    addScriptTag: async (options: { content?: string }) => options,
   };
   return {
     openSettledCompositionPage: vi.fn(
@@ -29,6 +36,7 @@ vi.mock("../utils/bundleWithLocalizedFonts.js", () => ({
 vi.mock("../utils/staticProjectServer.js", () => ({
   serveStaticProjectHtml: vi.fn(async () => ({
     url: "http://127.0.0.1:1",
+    html: chrome.served,
     close: async () => undefined,
   })),
 }));
@@ -49,12 +57,13 @@ it("refuses a page that gained a handler as it played, which its effect's templa
   useTemplates("/project-a", async () => [TEMPLATE]);
   chrome.notes = ["at http://127.0.0.1:1/pic.png", "on onerror"];
   await expect(onOwnPage("/project-a", opening, async () => "looked")).rejects.toThrow(AddedInPlay);
-  expect(chrome.installed).toEqual([noteAdded]);
+  expect(chrome.installed).toHaveLength(1);
+  expect(chrome.installed[0]).toContain(noteAdded.toString());
 });
 
 it("keeps a page that gained only what its template writes", async () => {
   useTemplates("/project-b", async () => [TEMPLATE]);
-  chrome.notes = ["at http://127.0.0.1:1/pic.png"];
+  chrome.notes = ["at http://127.0.0.1:1/pic.png", "script card.go();", "script card"];
   await expect(onOwnPage("/project-b", opening, async () => "looked")).resolves.toBe("looked");
 });
 
@@ -62,6 +71,24 @@ it("refuses a page that gave no record of what it made as it played", async () =
   useTemplates("/project-d", async () => [TEMPLATE]);
   chrome.notes = undefined;
   await expect(onOwnPage("/project-d", opening, async () => "looked")).rejects.toThrow(AddedInPlay);
+});
+
+it("refuses code a page ran that it was not served with", async () => {
+  useTemplates("/project-e", async () => [TEMPLATE]);
+  chrome.notes = ["script card.go();", "script go()"];
+  await expect(onOwnPage("/project-e", opening, async () => "looked")).rejects.toThrow(
+    /a <script> with code the page was not served with/,
+  );
+});
+
+it("counts code the check itself puts in the page as served", async () => {
+  useTemplates("/project-f", async () => [TEMPLATE]);
+  chrome.notes = ["script window.__audit = 1;"];
+  const looked = onOwnPage("/project-f", opening, async (page) => {
+    await page.addScriptTag({ content: "window.__audit = 1;" });
+    return "looked";
+  });
+  await expect(looked).resolves.toBe("looked");
 });
 
 it("notes nothing for a project whose effects' templates it was not given", async () => {
