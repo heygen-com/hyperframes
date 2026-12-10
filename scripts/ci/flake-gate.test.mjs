@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { cpus, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -129,6 +129,16 @@ test("reruns a producer file in its own lane, with the engine's pinned headless 
   assert.equal(
     command("packages/engine/src/utils/ffprobe.test.ts").env.HYPERFRAMES_TEST_LANE,
     undefined,
+  );
+
+  // Fails without the fix: node:test commands run at cwd "." where "./scripts/no-network.mjs" does not exist.
+  const nodeUnit = command("packages/producer/scripts/run-test-lane.test.mjs");
+  const imported = nodeUnit.env.NODE_OPTIONS?.match(/--import\s+(\S+)/)?.[1];
+  assert.ok(imported, "node:test unit file in producer must preload no-network.mjs");
+  assert.equal(
+    existsSync(join(nodeUnit.cwd, imported)),
+    true,
+    `${imported} must exist relative to cwd ${nodeUnit.cwd}`,
   );
 });
 

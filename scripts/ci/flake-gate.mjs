@@ -64,7 +64,8 @@ function inProducerLane(spec, rel) {
   const lane = isProducerIntegration(rel) ? "integration" : "unit";
   const env = { ...spec.env, HYPERFRAMES_TEST_LANE: lane, HYPERFRAMES_BROWSER_PATH: "" };
   if (lane === "integration") return { ...spec, env };
-  const noNetwork = "./scripts/no-network.mjs";
+  const noNetwork =
+    spec.cwd === "." ? `./${PRODUCER}scripts/no-network.mjs` : "./scripts/no-network.mjs";
   if (spec.cmd === "bun" && spec.args[0] === "test")
     return { ...spec, env, args: ["test", "--preload", noNetwork, ...spec.args.slice(1)] };
   const nodeOptions = `${process.env.NODE_OPTIONS ?? ""} --import ${noNetwork}`.trim();
