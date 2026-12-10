@@ -27,6 +27,8 @@ export {
 } from "./studioLoads";
 
 const clients = new WeakMap<HTMLIFrameElement, { client: EditingPortClient; retire: () => void }>();
+const retireListeners = new WeakMap<EditingPortClient, Set<() => void>>();
+const retiredClients = new WeakSet<EditingPortClient>();
 const loopStarts = new WeakMap<EditingPortClient, number | null>();
 
 const testPorts = new WeakMap<HTMLIFrameElement, () => MessagePort>();
@@ -101,6 +103,11 @@ export function previewEditingClient(iframe: HTMLIFrameElement): EditingPortClie
     iframe.removeEventListener("load", retire, beforeOtherLoadHandlers);
     client.dispose();
     if (clients.get(iframe)?.client === client) clients.delete(iframe);
+    retiredClients.add(client);
+    const listeners = retireListeners.get(client);
+    if (!listeners) return;
+    retireListeners.delete(client);
+    for (const listener of [...listeners]) listener();
   };
   clients.set(iframe, { client, retire });
   const retireOnNextLoad = () => {
@@ -186,6 +193,25 @@ export function shownPreviewFrame(iframe: HTMLIFrameElement): HTMLIFrameElement 
 
 export function retirePreviewEditingClient(iframe: HTMLIFrameElement): void {
   clients.get(iframe)?.retire();
+}
+
+export function onPreviewClientRetired(
+  client: EditingPortClient,
+  listener: () => void,
+): () => void {
+  if (retiredClients.has(client)) {
+    listener();
+    return () => {};
+  }
+  let listeners = retireListeners.get(client);
+  if (!listeners) {
+    listeners = new Set();
+    retireListeners.set(client, listeners);
+  }
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
 }
 
 export function setFrameLoopStart(iframe: HTMLIFrameElement, seconds: number | null): void {
