@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as audioPadTrim from "../render/audioPadTrim.js";
 import { assemble } from "./assemble.js";
 import {
   audioCutForChunk,
@@ -350,5 +351,45 @@ describe.skipIf(NO_FFMPEG)("chunks that carry their audio", () => {
     );
     expect(frames(fromParts)).toEqual(frames(videoOnly));
     expect(frames(fromParts)).toHaveLength(totalFrames);
+  }, 60_000);
+
+  it("reads AAC packet grids and verifies muxed packet counts from moov without spawning ffprobe", async () => {
+    const dir = join(root, "moov-fast-path");
+    mkdirSync(dir, { recursive: true });
+    const chunks = [
+      { index: 0, startFrame: 0, endFrame: 30 },
+      { index: 1, startFrame: 30, endFrame: 60 },
+    ];
+    const audioPath = join(dir, "audio.m4a");
+    ffmpeg(
+      "-f lavfi -i aevalsrc=0.4*sin(2*PI*330*t):s=48000:d=2 -c:a aac -b:a 192k -y"
+        .split(" ")
+        .concat(audioPath),
+    );
+    const videoPath = join(dir, "video-0.mp4");
+    ffmpeg(
+      "-f lavfi -i testsrc2=size=160x120:rate=30:duration=1 -c:v libx264 -preset veryfast -g 30 -keyint_min 30 -sc_threshold 0 -bf 0 -pix_fmt yuv420p -y"
+        .split(" ")
+        .concat(videoPath),
+    );
+
+    const ffprobeSpy = spyOn(audioPadTrim, "runFfprobeJson");
+    try {
+      await writeChunkAudioSlices({ audioPath, planDir: join(dir, "plan"), chunks, fps: FPS });
+      const outPath = join(dir, "chunk-0.mp4");
+      await muxChunkWithAudio({
+        videoPath,
+        audioPath,
+        outputPath: outPath,
+        chunks,
+        chunkIndex: 0,
+        fps: FPS,
+        timeoutMs: 60_000,
+      });
+      expect(ffprobeSpy).not.toHaveBeenCalled();
+      expect(frames(outPath)).toHaveLength(30);
+    } finally {
+      ffprobeSpy.mockRestore();
+    }
   }, 60_000);
 });

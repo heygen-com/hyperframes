@@ -8,7 +8,7 @@ import type { Fps } from "@hyperframes/core";
 import { appendRenderProvenanceArgs, describeFfmpegFailure, runFfmpeg } from "@hyperframes/engine";
 import { runFfprobeJson } from "../render/audioPadTrim.js";
 import type { ChunkSliceJson } from "../render/stages/freezePlan.js";
-import { fileRange, readMp4Layout, readTracks } from "./mp4Stitch.js";
+import { fileRange, readMp4Layout, readTracks, type TrackTable } from "./mp4Stitch.js";
 import { resolvePlanAudioPath } from "./shared.js";
 
 /** Where AAC packet `j` of the plan audio starts: `firstStart + j * packetSamples`, in samples. */
@@ -80,7 +80,75 @@ interface FfprobeAudioGrid {
   packets?: { pts?: number; duration?: number }[];
 }
 
+function findDirectChildBox(
+  buf: Buffer,
+  parentBodyStart: number,
+  parentEnd: number,
+  targetType: string,
+): { bodyStart: number; end: number } | null {
+  for (let at = parentBodyStart; at + 8 <= parentEnd; ) {
+    let size = buf.readUInt32BE(at);
+    let bodyStart = at + 8;
+    if (size === 1) {
+      if (at + 16 > parentEnd) return null;
+      size = Number(buf.readBigUInt64BE(at + 8));
+      bodyStart = at + 16;
+    }
+    if (size < 8 || at + size > parentEnd) return null;
+    if (buf.toString("latin1", at + 4, at + 8) === targetType) {
+      return { bodyStart, end: at + size };
+    }
+    at += size;
+  }
+  return null;
+}
+
+function readElstMediaTime(moov: Buffer, elst: { bodyStart: number; end: number }): number | null {
+  const wide = moov[elst.bodyStart] === 1;
+  const width = wide ? 8 : 4;
+  const offset = elst.bodyStart + 8 + width;
+  if (offset + width > elst.end) return null;
+  return wide ? Number(moov.readBigInt64BE(offset)) : moov.readInt32BE(offset);
+}
+
+/** True when `trak` has no edit list or a single non-empty edit (so `pts[0] = -mediaTime`). */
+function hasSimpleEditList(moov: Buffer, trak: TrackTable["trak"]): boolean {
+  const edts = findDirectChildBox(moov, trak.bodyStart, trak.end, "edts");
+  if (!edts) return true;
+  const elst = findDirectChildBox(moov, edts.bodyStart, edts.end, "elst");
+  if (!elst || elst.bodyStart + 8 > elst.end) return false;
+  const entries = moov.readUInt32BE(elst.bodyStart + 4);
+  if (entries === 0) return true;
+  if (entries !== 1) return false;
+  const mediaTime = readElstMediaTime(moov, elst);
+  return mediaTime !== null && mediaTime >= 0;
+}
+
+/** Reads the AAC packet grid directly from an MP4/M4A `moov` without spawning ffprobe. */
+export function tryReadAacPacketGridFromMoov(
+  moov: Buffer,
+  tracks: readonly TrackTable[] = readTracks(moov),
+): AacPacketGrid | null {
+  const audio = tracks.find((t) => t.handler === "soun");
+  if (!audio || audio.sizes.length === 0 || audio.durations.length === 0) return null;
+  if (audio.stsd.length < 50 || audio.stsd.toString("latin1", 20, 24) !== "mp4a") return null;
+  const stsdSampleRate = audio.stsd.readUInt16BE(48);
+  const sampleRate = audio.timescale;
+  const packetSamples = audio.durations[0]!;
+  const packetCount = audio.sizes.length;
+  if (stsdSampleRate !== sampleRate || sampleRate <= 0 || packetSamples <= 0) return null;
+  if (!hasSimpleEditList(moov, audio.trak)) return null;
+  return { sampleRate, firstStart: -audio.mediaTime, packetSamples, packetCount };
+}
+
 async function probeAacPacketGrid(audioPath: string): Promise<AacPacketGrid> {
+  try {
+    const { moov } = await readMp4Layout(fileRange(audioPath));
+    const fast = tryReadAacPacketGridFromMoov(moov);
+    if (fast) return fast;
+  } catch {
+    // Non-MP4 or unsupported box layout: fall back to ffprobe below.
+  }
   const probe = await runFfprobeJson<FfprobeAudioGrid>([
     "-v",
     "error",
@@ -144,9 +212,11 @@ export async function writeChunkAudioSlices(input: {
   chunks: readonly ChunkSliceJson[];
   fps: Fps;
 }): Promise<void> {
-  const grid = await probeAacPacketGrid(input.audioPath);
   const { payloadStart, payloadEnd, moov } = await readMp4Layout(fileRange(input.audioPath));
-  const [track] = readTracks(moov);
+  const tracks = readTracks(moov);
+  const [track] = tracks;
+  const grid =
+    tryReadAacPacketGridFromMoov(moov, tracks) ?? (await probeAacPacketGrid(input.audioPath));
   const offsets: number[] = [];
   track!.chunkOffsets.forEach((offset, chunk) => {
     for (let i = 0; i < track!.samplesPerChunk[chunk]!; i++) {
@@ -227,6 +297,52 @@ function chunkMuxArgs(input: MuxInput, cut: AudioCut | null): string[] {
   ];
 }
 
+const HANDLER_TO_CODEC_TYPE: Readonly<Record<string, string>> = {
+  vide: "video",
+  soun: "audio",
+};
+
+async function tryReadMoovPacketCounts(outputPath: string): Promise<Record<string, number> | null> {
+  try {
+    const { moov } = await readMp4Layout(fileRange(outputPath));
+    const counts: Record<string, number> = {};
+    for (const track of readTracks(moov)) {
+      const type = HANDLER_TO_CODEC_TYPE[track.handler];
+      if (type && counts[type] === undefined) counts[type] = track.sizes.length;
+    }
+    return counts.video !== undefined ? counts : null;
+  } catch {
+    return null;
+  }
+}
+
+async function probeMuxedPacketCounts(outputPath: string): Promise<Record<string, number>> {
+  const probe = await runFfprobeJson<{
+    streams?: { codec_type?: string; nb_read_packets?: string }[];
+  }>([
+    "-v",
+    "error",
+    "-count_packets",
+    "-show_entries",
+    "stream=codec_type,nb_read_packets",
+    "-of",
+    "json",
+    "--",
+    outputPath,
+  ]);
+  const counts: Record<string, number> = {};
+  for (const stream of probe.streams ?? []) {
+    if (stream.codec_type && counts[stream.codec_type] === undefined) {
+      counts[stream.codec_type] = Number(stream.nb_read_packets ?? 0);
+    }
+  }
+  return counts;
+}
+
+async function readMuxedPacketCounts(outputPath: string): Promise<Record<string, number>> {
+  return (await tryReadMoovPacketCounts(outputPath)) ?? probeMuxedPacketCounts(outputPath);
+}
+
 /** Mux one encoded chunk with the plan audio packets it owns into a regular mp4 at `outputPath`. */
 export async function muxChunkWithAudio(input: MuxInput): Promise<void> {
   const grid = input.audioPath ? await probeAacPacketGrid(input.audioPath) : null;
@@ -243,21 +359,9 @@ export async function muxChunkWithAudio(input: MuxInput): Promise<void> {
   const slice = input.chunks[input.chunkIndex]!;
   const expected: Record<string, number> = { video: slice.endFrame - slice.startFrame };
   if (cut) expected.audio = cut.packetCount;
-  const probe = await runFfprobeJson<{
-    streams?: { codec_type?: string; nb_read_packets?: string }[];
-  }>([
-    "-v",
-    "error",
-    "-count_packets",
-    "-show_entries",
-    "stream=codec_type,nb_read_packets",
-    "-of",
-    "json",
-    "--",
-    input.outputPath,
-  ]);
+  const actual = await readMuxedPacketCounts(input.outputPath);
   for (const [type, count] of Object.entries(expected)) {
-    const packets = Number(probe.streams?.find((s) => s.codec_type === type)?.nb_read_packets ?? 0);
+    const packets = actual[type] ?? 0;
     if (packets !== count) {
       throw new Error(`[chunkAudio] ${type} packets in chunk ${packets}, expected ${count}`);
     }
