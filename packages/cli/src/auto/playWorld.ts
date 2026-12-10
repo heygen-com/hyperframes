@@ -1,4 +1,4 @@
-import type { CDPSession, Page } from "puppeteer-core";
+import type { CDPSession, Page, Protocol } from "puppeteer-core";
 
 const WORLD = "hyperframes-play-record";
 
@@ -37,4 +37,26 @@ export async function readOwnWorld(page: Page, expression: string): Promise<unkn
     .send("Runtime.evaluate", { expression, contextId: ours[0].id, returnByValue: true })
     .catch(() => undefined);
   return answer && !answer.exceptionDetails ? answer.result.value : undefined;
+}
+
+type RootType = Protocol.DOM.ShadowRootType;
+
+const rootsUnder = (node: Protocol.DOM.Node): RootType[] =>
+  [
+    ...(node.shadowRoots ?? []),
+    ...(node.children ?? []),
+    ...(node.contentDocument ? [node.contentDocument] : []),
+  ].flatMap((inner) => [
+    ...(inner.shadowRootType ? [inner.shadowRootType] : []),
+    ...rootsUnder(inner),
+  ]);
+
+/** The kind of each shadow root the page's documents hold now, Chrome's own included; undefined when Chrome cannot say. */
+export async function shadowRootsIn(page: Page): Promise<RootType[] | undefined> {
+  const world = worlds.get(page);
+  const tree = await world?.session
+    .send("DOM.getDocument", { depth: -1, pierce: true })
+    .catch(() => undefined);
+  await world?.session.send("DOM.disable").catch(() => undefined);
+  return tree && rootsUnder(tree.root);
 }
