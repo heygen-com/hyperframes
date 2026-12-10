@@ -132,6 +132,26 @@ afterEach(() => {
 });
 
 describe("probeAssetCodec", () => {
+  // fails without the fix: a preview-copy lookup ran ffprobe again on an unreadable clip for every size it tried.
+  it("asks ffprobe once about a file it cannot read, and again a minute later", async () => {
+    const project = tmpProject();
+    const videoPath = join(project, "clip.mp4");
+    writeFileSync(videoPath, "not a video");
+    const cache = createMediaCodecProbeCache();
+    const { runner, calls } = countingRunner(() => ({ status: 1, stdout: "", stderr: "" }));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      await expect(probeAssetCodec(videoPath, runner, cache)).resolves.toBeNull();
+      await expect(probeAssetCodec(videoPath, runner, cache)).resolves.toBeNull();
+      expect(calls()).toBe(1);
+      vi.advanceTimersByTime(60_000);
+      await expect(probeAssetCodec(videoPath, runner, cache)).resolves.toBeNull();
+      expect(calls()).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("reports an HEVC asset as browser-hostile with the pinned representative mime", async () => {
     const project = tmpProject();
     const videoPath = join(project, "clip.mp4");
