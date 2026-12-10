@@ -24,6 +24,14 @@ export function isUnattended(): boolean {
   return agentDetected;
 }
 
+/** A vendor-managed cloud sandbox (ChatGPT Work / Codex cloud): no browser of the person's, and the shell ends with each model turn. */
+export function isManagedCloudSandbox(env: NodeJS.ProcessEnv = process.env): boolean {
+  return (
+    Boolean(env["CODEX_EXEC_SERVER_REMOTE_BASE_URL"]) ||
+    envFlagEnabled("SITES_MANAGED_LINUX_CONTAINER")
+  );
+}
+
 /** No browser opens for a sign-in here: SSH, a cloud container, BROWSER=none, or no terminal outside an agent on this machine. */
 export function isRemoteOrHeadless(): boolean {
   const remoteEnvironment = [
@@ -40,6 +48,7 @@ export function isRemoteOrHeadless(): boolean {
     process.env["BROWSER"] === "none" ||
     process.env["HF_NO_BROWSER"] === "1" ||
     remoteEnvironment ||
+    isManagedCloudSandbox() ||
     (process.stdout.isTTY !== true && !agentShellOnThisMachine()),
   );
 }

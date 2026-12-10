@@ -1,5 +1,10 @@
 import { failCommand, failUsage, requestCliExit } from "../../utils/commandResult.js";
-import { isCI, isRemoteOrHeadless, isUnattended } from "../../utils/attendedTerminal.js";
+import {
+  isCI,
+  isManagedCloudSandbox,
+  isRemoteOrHeadless,
+  isUnattended,
+} from "../../utils/attendedTerminal.js";
 /**
  * `hyperframes auth login` — sign in to HeyGen.
  *
@@ -39,11 +44,17 @@ import {
   saveUserInfo,
   persistVerifiedOAuthSession,
   startAuthorizationCodeFlow,
+  clearPendingDeviceLogin,
+  issueDeviceAuthorization,
+  pollIssuedDeviceAuthorization,
+  readPendingDeviceLogin,
+  savePendingDeviceLogin,
   startDeviceAuthorizationFlow,
   toStoredUserInfo,
   userDisplayName,
   writeStore,
   type Credentials,
+  type IssuedDeviceAuthorization,
   type UserInfo,
 } from "../../auth/index.js";
 import { telemetryIdentity } from "../../auth/telemetryIdentity.js";
@@ -84,17 +95,10 @@ export default defineCommand({
       await runApiKeyLogin(inlineKey);
       return;
     }
-    if (args.device) {
+    // No browser of the person's can reach a loopback callback here, so a device code is the only way in.
+    if (args.device || isRemoteOrHeadless()) {
       await runDeviceLogin();
       return;
-    }
-    if (isRemoteOrHeadless()) {
-      console.error(
-        c.error(
-          "Browser callback login is unavailable in this remote/headless terminal. Run `hyperframes auth login --device`.",
-        ),
-      );
-      failUsage();
     }
     await runOAuthLogin();
   },
@@ -118,23 +122,48 @@ async function runDeviceLogin(): Promise<void> {
     await import("../../telemetry/index.js");
   trackAuthLoginStarted("device");
 
-  let tokens;
-  try {
-    tokens = await startDeviceAuthorizationFlow({
-      onChallenge: ({ verificationUri, verificationUriComplete, userCode }) => {
-        console.log(
-          `Open ${c.accent(terminalText(verificationUriComplete ?? verificationUri))} in a browser.`,
-        );
-        if (!verificationUriComplete) console.log(`Enter code ${c.bold(terminalText(userCode))}.`);
-        console.log(c.dim("Waiting for approval…"));
-      },
-    });
-  } catch (err) {
+  // A managed sandbox kills this process when the model's turn ends, before the person can approve,
+  // so the code is handed off and redeemed by the next `auth login`.
+  const handOff = isManagedCloudSandbox();
+  const fail = async (err: unknown): Promise<never> => {
+    await clearPendingDeviceLogin();
     const message = (err as Error).message || "Device authorization failed.";
     trackAuthLoginFailed("device", /expired/i.test(message) ? "flow_timeout" : "flow_error");
     console.error(c.error(terminalLines(message)));
-    failCommand();
+    if (/expired|denied/i.test(message))
+      console.error("Run `hyperframes auth login` again for a new code.");
+    return failCommand();
+  };
+
+  let tokens;
+  try {
+    const pending = await readPendingDeviceLogin();
+    if (pending) {
+      console.log(
+        `Finishing sign-in with code ${c.bold(terminalText(pending.userCode))}. Waiting for approval…`,
+      );
+      tokens = await pollIssuedDeviceAuthorization(pending);
+    } else if (handOff) {
+      const issued = await issueDeviceAuthorization();
+      printDeviceChallenge(issued);
+      await savePendingDeviceLogin(issued);
+      return;
+    } else {
+      tokens = await startDeviceAuthorizationFlow({
+        onChallenge: ({ verificationUri, verificationUriComplete, userCode }) => {
+          console.log(
+            `Open ${c.accent(terminalText(verificationUriComplete ?? verificationUri))} in a browser.`,
+          );
+          if (!verificationUriComplete)
+            console.log(`Enter code ${c.bold(terminalText(userCode))}.`);
+          console.log(c.dim("Waiting for approval…"));
+        },
+      });
+    }
+  } catch (err) {
+    return await fail(err);
   }
+  await clearPendingDeviceLogin();
 
   let user: UserInfo;
   try {
@@ -168,6 +197,21 @@ async function runDeviceLogin(): Promise<void> {
   trackAuthLoginCompleted("device", who?.distinctId);
   const identity = userDisplayName(toStoredUserInfo(user)) ?? "(unknown user)";
   console.log(c.success(`✓ Signed in as ${terminalText(identity)}.`));
+}
+
+function printDeviceChallenge(issued: IssuedDeviceAuthorization): void {
+  const link = terminalText(issued.verificationUriComplete ?? issued.verificationUri);
+  console.log(`Open ${c.accent(link)} in a browser.`);
+  console.log(`Code: ${c.bold(terminalText(issued.userCode))}`);
+  const minutes = Math.max(1, Math.round((issued.expiresAt - Date.now()) / 60_000));
+  console.log(
+    [
+      "",
+      "Sign-in is not finished yet. Agent: send the person the link and the code above in your reply now.",
+      "The HeyGen account signed in on the browser they open it in is the one that gets connected.",
+      `When they say they approved, run \`npx hyperframes auth login\` again to finish (the code is valid for about ${minutes} minutes).`,
+    ].join("\n"),
+  );
 }
 
 // The tokens this login just issued, never a resolved credential: an env credential can outrank them.
