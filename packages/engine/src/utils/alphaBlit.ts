@@ -555,6 +555,11 @@ function sourceCoverage(
   return mask <= 0 ? 0 : op * mask * own;
 }
 
+/** The share of a canvas pixel a mask in canvas space lets through; 1 with no mask. */
+function canvasShare(canvasMask: AlphaPlane | undefined, index: number): number {
+  return canvasMask ? (canvasMask[index] ?? 0) / 65535 : 1;
+}
+
 /** Weighs four bilinear taps by their alpha so a transparent neighbour's colour never fringes an edge; returns the
  * covered share (1 with no alpha) and leaves the taps summing to 1. */
 function weighByAlpha(
@@ -625,6 +630,7 @@ export function blitRgb48leRegion(
   borderRadius?: [number, number, number, number],
   alpha?: AlphaPlane,
   sourceAlpha?: AlphaPlane,
+  canvasMask?: AlphaPlane,
 ): void {
   if (sw <= 0 || sh <= 0) return;
 
@@ -642,7 +648,7 @@ export function blitRgb48leRegion(
   const srcOffsetY = y0 - dy;
 
   const hasMask = borderRadius !== undefined;
-  const perPixel = hasMask || sourceAlpha !== undefined;
+  const perPixel = hasMask || sourceAlpha !== undefined || canvasMask !== undefined;
 
   if (op >= 0.999 && !perPixel) {
     for (let y = 0; y < y1 - y0; y++) {
@@ -692,11 +698,13 @@ export function blitRgb48leRegion(
           borderRadius,
           sourceAlpha,
         );
-        if (effectiveOp <= 0) continue;
+        const dstIndex = (y0 + y) * canvasWidth + x0 + x;
+        const shown = effectiveOp * canvasShare(canvasMask, dstIndex);
+        if (shown <= 0) continue;
 
         const srcOff = ((srcOffsetY + y) * sw + srcOffsetX + x) * 6;
-        const dstOff = ((y0 + y) * canvasWidth + x0 + x) * 6;
-        coverPixel(alpha, dstOff / 6, Math.min(1, effectiveOp));
+        const dstOff = dstIndex * 6;
+        coverPixel(alpha, dstIndex, Math.min(1, shown));
 
         blendRgb48Pixel(
           canvas,
@@ -704,7 +712,7 @@ export function blitRgb48leRegion(
           source.readUInt16LE(srcOff),
           source.readUInt16LE(srcOff + 2),
           source.readUInt16LE(srcOff + 4),
-          effectiveOp,
+          shown,
         );
       }
     }
@@ -738,6 +746,7 @@ export function blitRgb48leAffine(
   borderRadius?: [number, number, number, number],
   alpha?: AlphaPlane,
   sourceAlpha?: AlphaPlane,
+  canvasMask?: AlphaPlane,
 ): void {
   const a = matrix[0];
   const b = matrix[1];
@@ -836,7 +845,7 @@ export function blitRgb48leAffine(
         y1 * srcW + x1,
       );
       if (coverage <= 0) continue;
-      effectiveOp *= coverage;
+      effectiveOp *= coverage * canvasShare(canvasMask, dy * canvasW + dx);
       const w00 = taps[0]!;
       const w10 = taps[1]!;
       const w01 = taps[2]!;
