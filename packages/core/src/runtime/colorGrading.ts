@@ -51,7 +51,10 @@ import {
   type CubeLut3D,
   type CubeLutVec3,
 } from "../colorLuts";
-import { copyMediaVisualStyles } from "../inline-scripts/parityContract";
+import {
+  copyMediaVisualStyles,
+  MEDIA_VISUAL_STYLE_PROPERTIES,
+} from "../inline-scripts/parityContract";
 import { readVariablesForElement } from "./variableScope";
 import { isWebKit, mediaElementTime } from "./mediaClock";
 import { swallow } from "./diagnostics";
@@ -250,6 +253,8 @@ interface ColorGradingEntry extends ColorGradingRenderer {
   hiddenFrame: HTMLElement | null;
   sourceOpacityForCanvas: string;
   sourceVisibleForCanvas: boolean;
+  cachedOwnFilter: string | null;
+  cachedOwnFilterKey: string | null;
   hasDrawn: boolean;
   seeksAwaitingDraw: Array<() => void>;
   contextLost: boolean;
@@ -2192,7 +2197,9 @@ function hideFromView(element: HTMLElement): void {
     style.textContent = `[${COLOR_GRADING_SOURCE_HIDDEN_ATTR}] { filter: opacity(0) !important; }`;
     (doc.head ?? doc.documentElement).appendChild(style);
   }
-  element.setAttribute(COLOR_GRADING_SOURCE_HIDDEN_ATTR, "true");
+  if (element.getAttribute(COLOR_GRADING_SOURCE_HIDDEN_ATTR) !== "true") {
+    element.setAttribute(COLOR_GRADING_SOURCE_HIDDEN_ATTR, "true");
+  }
 }
 
 /** The filter the page gives `element`, read with grading's hide lifted for that one synchronous read. */
@@ -2209,6 +2216,30 @@ function ownFilter(element: HTMLElement): string {
   } finally {
     sheet.disabled = false;
   }
+}
+
+function hasActiveElementAnimation(element: HTMLElement): boolean {
+  if (typeof element.getAnimations !== "function") return false;
+  return element.getAnimations().some((animation) => animation.playState !== "finished");
+}
+
+// Avoid toggling the hide stylesheet on steady frames, which forces a document-wide
+// style recalc and reports compositor damage on unchanged BeginFrame captures.
+function readOwnFilter(entry: ColorGradingEntry): string {
+  const { element } = entry;
+  if (hasActiveElementAnimation(element)) {
+    entry.cachedOwnFilterKey = null;
+    return ownFilter(element);
+  }
+  const sheetCount = element.ownerDocument.styleSheets?.length ?? 0;
+  const key = `${element.style.filter}\0${element.className}\0${element.id}\0${sheetCount}`;
+  if (entry.cachedOwnFilterKey === key && entry.cachedOwnFilter !== null) {
+    return entry.cachedOwnFilter;
+  }
+  const value = ownFilter(element);
+  entry.cachedOwnFilterKey = key;
+  entry.cachedOwnFilter = value;
+  return value;
 }
 
 function hideFrame(entry: ColorGradingEntry, frame: HTMLElement): void {
@@ -2907,6 +2938,24 @@ function fitToGpuLimits(width: number, height: number): { width: number; height:
   return scale < 1 ? fitted : { width: Math.round(width), height: Math.round(height) };
 }
 
+const COLOR_GRADING_OVERRIDDEN_STYLE_PROPERTIES = new Set<string>([
+  "width",
+  "height",
+  "top",
+  "left",
+  "right",
+  "bottom",
+  "inset",
+  "opacity",
+  "visibility",
+  "filter",
+  "border-style",
+]);
+
+const COLOR_GRADING_COPIED_STYLE_PROPERTIES = MEDIA_VISUAL_STYLE_PROPERTIES.filter(
+  (property) => !COLOR_GRADING_OVERRIDDEN_STYLE_PROPERTIES.has(property),
+);
+
 function setStyleProp(style: CSSStyleDeclaration, prop: string, value: string): void {
   if (style.getPropertyValue(prop) !== value) {
     style.setProperty(prop, value);
@@ -2922,12 +2971,11 @@ function updateCanvasLayout(
   if (parent) ensureParentPosition(entry, parent);
 
   const computed = window.getComputedStyle(styleSource);
-  copyMediaVisualStyles(canvas.style, computed);
-  setStyleProp(canvas.style, "filter", ownFilter(element));
+  copyMediaVisualStyles(canvas.style, computed, COLOR_GRADING_COPIED_STYLE_PROPERTIES);
+  setStyleProp(canvas.style, "filter", readOwnFilter(entry));
   setStyleProp(canvas.style, "border-style", "none");
   setStyleProp(canvas.style, "pointer-events", "none");
   setStyleProp(canvas.style, "position", "absolute");
-  setStyleProp(canvas.style, "inset", "auto");
   setStyleProp(canvas.style, "left", `${element.offsetLeft}px`);
   setStyleProp(canvas.style, "top", `${element.offsetTop}px`);
   setStyleProp(canvas.style, "right", "auto");
@@ -4161,6 +4209,8 @@ export function createColorGradingRuntime(pausedMediaLease?: {
       hiddenFrame: null,
       sourceOpacityForCanvas: window.getComputedStyle(element).opacity || "1",
       sourceVisibleForCanvas: window.getComputedStyle(element).visibility !== "hidden",
+      cachedOwnFilter: null,
+      cachedOwnFilterKey: null,
       hasDrawn: false,
       seeksAwaitingDraw: [],
       contextLost: false,

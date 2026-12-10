@@ -1521,6 +1521,55 @@ describe("createColorGradingRuntime", () => {
     expect(texImage2DCalls.length).toBe(afterStillSeed);
   });
 
+  it("avoids canvas style mutations and hide-stylesheet toggles on steady redraws, while updating when filter changes", () => {
+    const image = makeDrawableImage();
+    image.src = STILL_PNG_DATA_URI;
+    image.style.inset = "0";
+    document.body.appendChild(image);
+    runtime = createColorGradingRuntime();
+    const canvas = document.querySelector<HTMLCanvasElement>("[data-hf-color-grading-canvas]");
+    const hideStyle = document.querySelector<HTMLStyleElement>("style[data-hf-color-grading-hide]");
+    if (!canvas || !hideStyle?.sheet) throw new Error("Expected canvas and hide stylesheet");
+
+    // Seed steady state after the first draw.
+    expect(runtime.redraw()).toBe(1);
+
+    const setPropSpy = vi.spyOn(canvas.style, "setProperty");
+    const setAttrSpy = vi.spyOn(image, "setAttribute");
+    const sheet = hideStyle.sheet;
+    let proto: object | null = Object.getPrototypeOf(sheet);
+    let disabledDesc: PropertyDescriptor | undefined;
+    while (proto && !disabledDesc) {
+      disabledDesc = Object.getOwnPropertyDescriptor(proto, "disabled");
+      proto = Object.getPrototypeOf(proto);
+    }
+    let sheetDisabledWrites = 0;
+    Object.defineProperty(sheet, "disabled", {
+      configurable: true,
+      get: () => disabledDesc?.get?.call(sheet) ?? false,
+      set: (value: boolean) => {
+        sheetDisabledWrites += 1;
+        disabledDesc?.set?.call(sheet, value);
+      },
+    });
+
+    expect(runtime.redraw()).toBe(1);
+    expect(setPropSpy).not.toHaveBeenCalled();
+    expect(setAttrSpy).not.toHaveBeenCalled();
+    expect(sheetDisabledWrites).toBe(0);
+
+    // Changing inline filter or className invalidates the cache and re-reads ownFilter once.
+    image.style.filter = "blur(4px)";
+    expect(runtime.redraw()).toBe(1);
+    expect(sheetDisabledWrites).toBe(2);
+    expect(runtime.redraw()).toBe(1);
+    expect(sheetDisabledWrites).toBe(2);
+
+    image.className = "blurred";
+    expect(runtime.redraw()).toBe(1);
+    expect(sheetDisabledWrites).toBe(4);
+  });
+
   it.each([
     ["a seek", "redraw"],
     ["a playback tick", "redrawAnimated"],
