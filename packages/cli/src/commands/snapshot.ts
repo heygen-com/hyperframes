@@ -1090,7 +1090,7 @@ async function captureSnapshotsFrom(
   const staged = singleFile ? await stageSingleSnapshotFile(projectDir, singleFile) : null;
   if (staged?.notice) {
     warnings.push(staged.notice);
-    console.warn(c.dim(staged.notice));
+    console.warn(c.dim(terminalText(staged.notice)));
   }
   const serveDir = staged?.dir ?? projectDir;
   const entryName = staged?.entryFile ?? "index.html";
