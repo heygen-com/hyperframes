@@ -3080,7 +3080,7 @@ export function shouldStreamParallelCapture(args: {
     args.routerEnabled &&
     args.workerCount > 1 &&
     !args.useDrawElement &&
-    outputUsesH264Pipeline(args.outputFormat) &&
+    (outputUsesH264Pipeline(args.outputFormat) || args.outputFormat === "mov") &&
     args.streamingOk &&
     !args.layeredOrEffectRoute
   );
