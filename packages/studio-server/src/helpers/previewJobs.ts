@@ -6,6 +6,7 @@ import { addScenePartsManifest } from "@hyperframes/core/compiler";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
 import { withPreviewRuntime } from "@hyperframes/core/compiler/html-document";
 import { injectStudioPreviewAugmentations, withPreviewBase } from "../routes/preview.js";
+import { withAssetStamps } from "./assetStamp.js";
 import { previewReferences } from "./previewReads.js";
 import { injectPreviewVariables } from "./previewVariables.js";
 import { withRootImportMap } from "./rootImportMap.js";
@@ -69,9 +70,10 @@ function finish({
 }
 
 /** The root page under its base and runtime, with the files it names. */
-function base({ html, projectId, runtimeUrl }: BaseJob) {
+function base({ html, projectId, projectDir, runtimeUrl }: BaseJob) {
   const based = withPreviewRuntime(withPreviewBase(html, projectId), runtimeUrl);
-  return { html: based, references: [...previewReferences(based)] };
+  const references = [...previewReferences(based)];
+  return { html: withAssetStamps(based, projectDir), references };
 }
 
 const parts = ({ html, ignore }: PartsJob) => addScenePartsManifest(html, ignore);

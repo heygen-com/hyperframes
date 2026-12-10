@@ -208,6 +208,15 @@ jobs:
         with:
           node-version: 22
 
+      # Read-only restore; the core test lane saves on main pushes so PR runs never evict the cache.
+      - name: Restore Bun cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+
       - name: Install dependencies
         shell: pwsh
         # Force the pre-1.3 "hoisted" linker on Windows. Bun 1.3.x's default
@@ -430,29 +439,36 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # One suite group per runner: Studio's halves and the process-heavy Engine and CLI
-          # suites never share a runner, and no lane waits for another group's tests.
+          # One suite group per runner: Studio's shards, the runtime-contract checks, and the
+          # process-heavy Engine and CLI shards never share a runner or wait on another group.
           - lane: studio-1
-            studio_shard: 1/2
+            studio_shard: 1/3
           - lane: studio-2
-            studio_shard: 2/2
+            studio_shard: 2/3
+          - lane: studio-3
+            studio_shard: 3/3
           - lane: core
             packages: --filter @hyperframes/core --filter @hyperframes/player --filter @hyperframes/shader-transitions
-          # Engine and CLI run the same two packages in thirds with Vitest's --shard: halves sat at 842-934 s of
-          # the 960 s step deadline, so a slow runner failed them.
+          - lane: runtime-contract
+            once_checks: true
+            runtime_contract: true
+          # Engine and CLI run in quarters with Vitest's --shard so each shard stays well under the
+          # 16-minute step deadline without waiting on runtime_contract or once_checks.
           - lane: engine-cli-1
             packages: --filter @hyperframes/engine --filter @hyperframes/cli
-            test_shard: 1/3
+            test_shard: 1/4
             process_tests: true
           - lane: engine-cli-2
             packages: --filter @hyperframes/engine --filter @hyperframes/cli
-            test_shard: 2/3
+            test_shard: 2/4
             process_tests: true
-            once_checks: true
-            runtime_contract: true
           - lane: engine-cli-3
             packages: --filter @hyperframes/engine --filter @hyperframes/cli
-            test_shard: 3/3
+            test_shard: 3/4
+            process_tests: true
+          - lane: engine-cli-4
+            packages: --filter @hyperframes/engine --filter @hyperframes/cli
+            test_shard: 4/4
             process_tests: true
 
     steps:
@@ -497,6 +513,15 @@ jobs:
         with:
           node-version: 22
 
+      - name: Restore Bun cache
+        id: bun-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+
       - name: Install dependencies
         shell: pwsh
         # Force the pre-1.3 "hoisted" linker on Windows. Bun 1.3.x's default
@@ -509,6 +534,14 @@ jobs:
         # the lockfile is linker-agnostic so this flag is safe with
         # --frozen-lockfile.
         run: bun install --frozen-lockfile --linker=hoisted
+
+      # Single-writer save on main pushes only so PR runs never evict the shared Windows cache.
+      - name: Save Bun cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.lane == 'core' && steps.bun-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ steps.bun-cache.outputs.cache-primary-key }}
 
       # Vitest loads these workspace packages through their Node dist exports.
       # No tested package needs the full publish build used by `bun run build`.

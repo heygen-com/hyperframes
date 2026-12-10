@@ -1,5 +1,7 @@
 import { describe, it, expect } from "vitest";
+import type { LintContext } from "../context.js";
 import { lintHyperframeHtml } from "../hyperframeLinter.js";
+import { joinedScriptRules } from "./joinedScripts.js";
 
 const CODE = "joined_script_split_by_letter";
 
@@ -43,6 +45,21 @@ describe("joined script split by letter", () => {
       var parts = ${letters};
       tl.from(parts, { opacity: 0, stagger: 0.05 });`;
     expect(await codes(page(`<h1 dir="rtl">السلام عليكم</h1>`, split))).toHaveLength(1);
+  });
+
+  it("warns for letters in elements with no attributes", async () => {
+    expect(await codes(page(`<h1 dir="rtl"><b>م</b><b>ر</b><b>ح</b></h1>`))).toHaveLength(1);
+  });
+
+  // fails without the fix: a long tag name after a lone letter took time quadratic in its length (seconds here).
+  it.each([
+    ["a long tag name", `<p>ا</p><a${"a".repeat(200_000)}`],
+    ["a long unclosed attribute run", `<p>ا</p><a ${"x".repeat(200_000)}`],
+    ["a long whitespace run", `<p>ا</p>${" ".repeat(200_000)}<a>`],
+  ])("checks a page with %s in linear time", (_, source) => {
+    const started = performance.now();
+    for (const rule of joinedScriptRules) rule({ source, scripts: [] } as unknown as LintContext);
+    expect(performance.now() - started).toBeLessThan(200);
   });
 
   it("does not warn for Arabic split by word, Latin or Hebrew split by letter, or Arabic left whole", async () => {

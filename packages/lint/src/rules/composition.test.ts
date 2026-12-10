@@ -1009,6 +1009,70 @@ ${Array.from({ length: 10 }, (_, i) => `    <div class="clip" data-start="${i}" 
     });
   });
 
+  describe("timer_in_composition", () => {
+    const compositionWithScript = (script: string) => `
+<html><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080"></div>
+  <script>
+    window.__timelines = window.__timelines || {};
+    ${script}
+    window.__timelines["c1"] = gsap.timeline({ paused: true });
+  </script>
+</body></html>`;
+    const timerFinding = async (html: string, filePath?: string) =>
+      (await lintHyperframeHtml(html, { filePath })).findings.find(
+        (f) => f.code === "timer_in_composition",
+      );
+
+    it.each([
+      'setTimeout(() => { document.body.classList.add("late"); }, 2000);',
+      "const id = setInterval(tick, 100);",
+      "window.setTimeout(reveal, 500);",
+      "globalThis.setInterval (tick, 16);",
+      "window?.setTimeout(reveal, 500);",
+      "setTimeout?.(reveal, 500);",
+    ])("warns on %s", async (call) => {
+      expect((await timerFinding(compositionWithScript(call)))?.severity).toBe("warning");
+    });
+
+    it.each([
+      "// setTimeout(reveal, 500);",
+      'document.title = "setTimeout(reveal, 500)";',
+      "clearTimeout(id); clearInterval(id);",
+      "socket.setTimeout(1000);",
+      "mySetTimeout(reveal);",
+    ])("does not warn on %s", async (code) => {
+      expect(await timerFinding(compositionWithScript(code))).toBeUndefined();
+    });
+
+    it("reports the line of the timer call", async () => {
+      const finding = await timerFinding(
+        compositionWithScript("const a = 1;\nsetTimeout(reveal, 500);"),
+      );
+      const html = compositionWithScript("const a = 1;\nsetTimeout(reveal, 500);");
+      expect(finding?.line).toBe(html.split("\n").findIndex((l) => l.startsWith("setTimeout")) + 1);
+    });
+
+    it("does not warn on a timer inside an inlined GSAP library", async () => {
+      const gsapUmd =
+        '!function(t,e){"object"==typeof exports&&"undefined"!=typeof module?e(exports):' +
+        '"function"==typeof define&&define.amd?define(["exports"],e):e((t=t||self).window=t.window||{})}' +
+        '(this,function(e){"use strict";function f(){setTimeout(function(){},1)}});';
+      const library = `/*! GSAP 3.14.2 | @license Copyright 2025, GreenSock. All rights reserved. */\n${gsapUmd}`;
+      expect(await timerFinding(compositionWithScript(library))).toBeUndefined();
+    });
+
+    it("does not warn on registry block sources or installed registry items", async () => {
+      const html = compositionWithScript("setTimeout(reveal, 500);");
+      expect(
+        await timerFinding(html, "registry/blocks/cuboid-carousel/cuboid-carousel.html"),
+      ).toBeUndefined();
+      expect(
+        await timerFinding(`<!-- hyperframes-registry-item: cuboid-carousel -->\n${html}`),
+      ).toBeUndefined();
+    });
+  });
+
   describe("missing_data_no_timeline", () => {
     it("warns when root has no timeline registration and no data-no-timeline", async () => {
       const html = `<!DOCTYPE html><html><body>

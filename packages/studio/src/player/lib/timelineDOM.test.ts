@@ -5,6 +5,7 @@ import {
   createTimelineElementFromManifestClip,
   parseTimelineFromDOM,
   mergeTimelineElementsPreservingDowngrades,
+  withAuthoredSrc,
 } from "./timelineDOM";
 import {
   deriveTimelineStoreKey,
@@ -1089,5 +1090,28 @@ describe("createTimelineElementFromManifestClip — received clip numbers", () =
       3, 3, 1.5, 2,
     ]);
     expect([clip(Number.NaN).track, clip(1.5).track, clip(-1).track]).toEqual([0, 0, -1]);
+  });
+});
+
+describe("withAuthoredSrc", () => {
+  const clip = { id: "v", tag: "img", start: 0, duration: 4, track: 1 };
+
+  // fails without the fix: "stores a stamped asset by its authored address" fails on main
+  // (packages/studio/src/player/lib/timelineDOM.ts has no withAuthoredSrc)
+  it("stores a stamped asset by its authored address", () => {
+    const stamped = { ...clip, src: "http://x/api/projects/p/preview/assets/badge.png?hf-rev=7" };
+    expect(withAuthoredSrc([stamped])[0]?.src).toBe(
+      "http://x/api/projects/p/preview/assets/badge.png",
+    );
+    expect(mergeTimelineElementsPreservingDowngrades([], [stamped], 4, 4)[0]?.src).toBe(
+      "http://x/api/projects/p/preview/assets/badge.png",
+    );
+  });
+
+  it("keeps a preview copy's own parameter, and the clips it did not touch", () => {
+    const proxied = { ...clip, src: "clip1.mp4?hf-proxy=h264" };
+    const plain = { ...clip, src: "assets/badge.png" };
+    expect(withAuthoredSrc([proxied, plain])).toEqual([proxied, plain]);
+    expect(withAuthoredSrc([plain])[0]).toBe(plain);
   });
 });
