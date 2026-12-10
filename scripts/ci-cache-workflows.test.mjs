@@ -59,14 +59,17 @@ test("only a push to main saves Bun's package cache", () => {
       .map((step) => ({ file, step })),
   );
   const savers = steps.filter(({ step }) => !step.uses?.startsWith("actions/cache/restore@"));
-  assert.deepEqual(
-    savers.map(({ file }) => file),
-    ["actions/preflight"],
-  );
-  assert.match(
-    savers[0].step.if,
-    /github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/,
-  );
+  assert.deepEqual(savers.map(({ file }) => file).sort(), [
+    "actions/preflight",
+    "windows-render.yml",
+  ]);
+  for (const { file, step } of savers) {
+    assert.match(
+      step.if,
+      /github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/,
+      `${file} must save Bun's package cache only on pushes to main`,
+    );
+  }
 });
 
 // A dispatched run's cache scope is its own ref; a ref chosen by an input would run that code under main's scope.
