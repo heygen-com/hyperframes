@@ -1427,7 +1427,10 @@ Only the compositions the project uses are linted: `index.html` and every file i
 `data-composition-src`, followed through the files they mount. A file under `compositions/` that
 nothing mounts (an installed block you have not placed yet) is left out, and one line says how
 many were; `--include-unmounted` lints them too. `--json` lists them in `unmountedCompositions`.
-`check` lints the same way and takes the same flag.
+`check` lints the same way and takes the same flag, and reports each file it left out as a
+`composition_unmounted` warning in its lint section: `compositions/<file> is not mounted from
+index.html, so it is not in the video.` The warning never fails the check, not even under
+`--strict`, so a project may keep unused drafts there.
 
 The linter catches missing attributes, missing adapter libraries (GSAP, Lottie,
 Three.js), and structural problems. [Troubleshooting](/help)
@@ -1481,7 +1484,7 @@ cover every finding from the full check.
 | -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | `--json`                                     | One aggregated envelope. Every finding carries a selector, `data-*` identity, source file, bbox, and sample time.           |
 | `--snapshots`                                | Save the five audited frames under `.hyperframes/artifacts/snapshots/`, plus a `finding-NN-<code>.png` crop per error finding, at most 12; a contrast crop is cut from its audited frame |
-| `--include-unmounted`                        | Also lint `compositions/` files that `index.html` never mounts (left out by default, with one line saying how many)          |
+| `--include-unmounted`                        | Also lint `compositions/` files that `index.html` never mounts (left out by default, each reported as a `composition_unmounted` warning) |
 | `--samples`                                  | Midpoint samples across the duration (default 9)                                                                            |
 | `--at`                                       | Explicit timestamps in seconds, comma-separated                                                                             |
 | `--at-transitions`                           | Also sample every tween start and end, to catch transient overlaps at transition seams                                       |
