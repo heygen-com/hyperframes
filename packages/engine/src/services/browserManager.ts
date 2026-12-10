@@ -543,6 +543,15 @@ async function probeBeginFrameSupport(
   return result;
 }
 
+const verifiedBeginFrameLaunchKeys = new Set<string>();
+
+function beginFrameProbeCacheKey(
+  fingerprint: Readonly<BrowserLaunchFingerprint>,
+  browserVersion: string,
+): string {
+  return JSON.stringify([fingerprint.executablePath ?? "", browserVersion, ...fingerprint.args]);
+}
+
 /** Test-only export for the renderer-readiness + PNG capability contract. */
 export const _probeBeginFrameSupportForTests = probeBeginFrameSupport;
 /** Test-only export for the forced browser-cleanup fallback. */
@@ -1050,26 +1059,35 @@ async function launchBrowser(
       );
 
     if (captureMode === "beginframe") {
-      let result = await probe(browser);
-      throwIfAborted();
-      if (!result.supported && result.timedOut) {
-        console.warn(
-          `[BrowserManager] HeadlessExperimental.beginFrame probe timed out after ${result.durationMs}ms: ` +
-            `${result.detail}; retrying once with a longer budget.`,
-        );
-        await closeBrowserAfterFailedProbe(browser);
-        browser = await launchBeginFrame();
-        if (captureMode === "beginframe") {
-          result = await probe(browser, BEGINFRAME_PROBE_RETRY_TIMEOUT_MS);
-        }
+      const probeKey = beginFrameProbeCacheKey(fingerprint, browserVersion);
+      if (!verifiedBeginFrameLaunchKeys.has(probeKey)) {
+        let result = await probe(browser);
         throwIfAborted();
-      }
-      if (captureMode === "beginframe" && !result.supported) {
-        await closeBrowserAfterFailedProbe(browser);
-        browser = undefined;
-        browser = await launchScreenshot(
-          `HeadlessExperimental.beginFrame probe failed after ${result.durationMs}ms: ${result.detail}`,
-        );
+        if (!result.supported && result.timedOut) {
+          console.warn(
+            `[BrowserManager] HeadlessExperimental.beginFrame probe timed out after ${result.durationMs}ms: ` +
+              `${result.detail}; retrying once with a longer budget.`,
+          );
+          await closeBrowserAfterFailedProbe(browser);
+          browser = await launchBeginFrame();
+          if (captureMode === "beginframe") {
+            result = await probe(browser, BEGINFRAME_PROBE_RETRY_TIMEOUT_MS);
+          }
+          throwIfAborted();
+        }
+        if (captureMode === "beginframe" && !result.supported) {
+          await closeBrowserAfterFailedProbe(browser);
+          browser = undefined;
+          browser = await launchScreenshot(
+            `HeadlessExperimental.beginFrame probe failed after ${result.durationMs}ms: ${result.detail}`,
+          );
+        } else if (
+          captureMode === "beginframe" &&
+          result.supported &&
+          !result.detail.startsWith("probe harness error ignored:")
+        ) {
+          verifiedBeginFrameLaunchKeys.add(probeKey);
+        }
       }
     }
 
@@ -1159,6 +1177,7 @@ export async function closeBrowserPool(): Promise<void> {
 /** Test-only: reset all pool state. */
 export function _resetBrowserPoolForTests(): void {
   browserLeasePool.reset();
+  verifiedBeginFrameLaunchKeys.clear();
 }
 
 /** Test-only: inject a mock PuppeteerNode so tests bypass the dynamic import. */

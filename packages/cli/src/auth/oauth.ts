@@ -282,14 +282,7 @@ function untilStopped<T>(result: Promise<T>, signal?: AbortSignal): Promise<T> {
 export async function startDeviceAuthorizationFlow(
   opts: DeviceAuthorizationFlowOptions = {},
 ): Promise<OAuthTokens> {
-  const runtime: DeviceFlowRuntime = {
-    clientId: resolveClientId(),
-    fetchImpl: opts.fetchImpl ?? fetch,
-    sleepImpl:
-      opts.sleepImpl ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms))),
-    now: opts.now ?? Date.now,
-    requestTimeoutMs: opts.requestTimeoutMs ?? DEVICE_REQUEST_TIMEOUT_MS,
-  };
+  const runtime = deviceFlowRuntime(opts);
   const issuance = await requestDeviceAuthorization(runtime, opts.scope ?? DEFAULT_SCOPES);
   await opts.onChallenge?.({
     userCode: issuance.userCode,
@@ -299,6 +292,58 @@ export async function startDeviceAuthorizationFlow(
       : {}),
   });
   return await pollDeviceToken(runtime, issuance);
+}
+
+/** A device code issued but not yet redeemed; it outlives the process that asked for it. */
+export interface IssuedDeviceAuthorization extends DeviceAuthorizationChallenge {
+  deviceCode: string;
+  interval: number;
+  /** Epoch milliseconds after which the code can no longer be approved. */
+  expiresAt: number;
+}
+
+/** Ask for a device code without waiting for its approval. */
+export async function issueDeviceAuthorization(
+  opts: DeviceAuthorizationFlowOptions = {},
+): Promise<IssuedDeviceAuthorization> {
+  const runtime = deviceFlowRuntime(opts);
+  const issuance = await requestDeviceAuthorization(runtime, opts.scope ?? DEFAULT_SCOPES);
+  return {
+    deviceCode: issuance.deviceCode,
+    userCode: issuance.userCode,
+    verificationUri: issuance.verificationUri,
+    ...(issuance.verificationUriComplete
+      ? { verificationUriComplete: issuance.verificationUriComplete }
+      : {}),
+    interval: issuance.interval,
+    expiresAt: runtime.now() + Math.min(issuance.expiresIn, MAX_DEVICE_FLOW_SECONDS) * 1000,
+  };
+}
+
+/** Wait until an issued device code is approved or expires. */
+export async function pollIssuedDeviceAuthorization(
+  issued: IssuedDeviceAuthorization,
+  opts: DeviceAuthorizationFlowOptions = {},
+): Promise<OAuthTokens> {
+  const runtime = deviceFlowRuntime(opts);
+  return await pollDeviceToken(runtime, {
+    deviceCode: issued.deviceCode,
+    userCode: issued.userCode,
+    verificationUri: issued.verificationUri,
+    expiresIn: Math.max(0, Math.floor((issued.expiresAt - runtime.now()) / 1000)),
+    interval: issued.interval,
+  });
+}
+
+function deviceFlowRuntime(opts: DeviceAuthorizationFlowOptions): DeviceFlowRuntime {
+  return {
+    clientId: resolveClientId(),
+    fetchImpl: opts.fetchImpl ?? fetch,
+    sleepImpl:
+      opts.sleepImpl ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms))),
+    now: opts.now ?? Date.now,
+    requestTimeoutMs: opts.requestTimeoutMs ?? DEVICE_REQUEST_TIMEOUT_MS,
+  };
 }
 
 interface DeviceFlowRuntime {

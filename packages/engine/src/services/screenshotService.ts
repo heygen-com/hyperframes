@@ -205,31 +205,41 @@ async function sendBeginFrame(
   }
 }
 
-async function recoverDirectCaptureWithoutScreenshot(
+async function recoverCaptureWithoutScreenshot(
   client: import("puppeteer-core").CDPSession,
   page: Page,
   state: BeginFramePageState,
-  frameTimeTicks: number,
+  screenshotTicks: number,
   interval: number,
   screenshot: {
     readonly format: "png" | "jpeg";
     readonly quality?: number;
     readonly optimizeForSpeed: true;
   },
+  frameIndex?: number,
 ): Promise<BeginFrameResult> {
-  const retry = await sendBeginFrame(client, {
-    frameTimeTicks: frameTimeTicks + 0.001,
-    interval,
-    screenshot,
-    noDisplayUpdates: false,
-  });
+  let retry: Awaited<ReturnType<typeof sendBeginFrame>>;
+  try {
+    retry = await sendBeginFrame(client, {
+      frameTimeTicks: screenshotTicks + 0.001,
+      interval,
+      screenshot,
+      noDisplayUpdates: false,
+    });
+  } catch (err) {
+    lastFrameCache.delete(page);
+    throw err;
+  }
   if (retry.screenshotData) {
     const buffer = Buffer.from(retry.screenshotData, "base64");
     lastFrameCache.set(page, nextStateAfterCapture(state, buffer));
     return { buffer, hasDamage: true };
   }
   lastFrameCache.delete(page);
-  return { buffer: state.buffer, hasDamage: true };
+  const label = frameIndex !== undefined ? `frame ${frameIndex}` : `ticks ${screenshotTicks}`;
+  throw new Error(
+    `[BeginFrame] Capture for ${label} reported damage but omitted screenshotData on retry`,
+  );
 }
 
 export async function beginFrameCapture(
@@ -237,6 +247,7 @@ export async function beginFrameCapture(
   options: CaptureOptions,
   frameTimeTicks: number,
   interval: number,
+  frameIndex?: number,
 ): Promise<BeginFrameResult> {
   const client = await getCdpSession(page);
 
@@ -278,21 +289,19 @@ export async function beginFrameCapture(
     buffer = Buffer.from(result.screenshotData, "base64");
     lastFrameCache.set(page, nextStateAfterCapture(state, buffer));
   } else if (state) {
-    if (!shouldProbe) {
-      if (result.hasDamage) {
-        return recoverDirectCaptureWithoutScreenshot(
-          client,
-          page,
-          state,
-          frameTimeTicks,
-          interval,
-          screenshot,
-        );
-      }
+    if (!shouldProbe && !result.hasDamage) {
       lastFrameCache.set(page, initialProbeState(state.buffer));
       return { buffer: state.buffer, hasDamage: false };
     }
-    buffer = state.buffer;
+    return recoverCaptureWithoutScreenshot(
+      client,
+      page,
+      state,
+      screenshotTicks,
+      interval,
+      screenshot,
+      frameIndex,
+    );
   } else {
     // Frame 0 always has damage, so this path is near-unreachable.
     // Force a composite with a tiny time advance.

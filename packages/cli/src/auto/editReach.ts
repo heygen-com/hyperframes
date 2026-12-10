@@ -18,8 +18,11 @@ import type { Ast } from "./editScope.js";
 import { scriptAdded, scriptReach, scriptTree } from "./editScript.js";
 import { Refused } from "./refused.js";
 
+const DATA_KEYS = /^data-(on[a-z]|srcdoc$|(inner|outer)-h-t-m-l$)/;
+
 const kept = (tag: string, name: string) =>
   /^on|^srcdoc$/.test(name) ||
+  DATA_KEYS.test(name) ||
   (tag === "script" && /^(type|language|nomodule)$/.test(name)) ||
   (LOADERS.has(tag) && (ADDRESS_ATTRS.has(name) || name === "content"));
 
@@ -56,9 +59,6 @@ const readAgainAsAnother = (value: string): boolean => {
   const [el] = parseFragment(`<b x="${value.replaceAll('"', "&quot;")}">`).childNodes;
   return !(el && "attrs" in el && el.attrs[0]?.value === value);
 };
-
-const WRITES_MARKUP =
-  /innerHTML|outerHTML|insertAdjacentHTML|setHTMLUnsafe|parseHTMLUnsafe|createContextualFragment|parseFromString|srcdoc|\bwrite(?:ln)?\b/i;
 
 function shownInto(text: string, into: Reach): void {
   if (/<[a-z!?/]/i.test(text)) into.markup.push(text);
@@ -216,13 +216,7 @@ function scriptsOf(elements: Built[], into: Reach): Script[] {
   return out;
 }
 
-interface PageReach {
-  reach: Reach;
-  shown: Reach;
-  writesMarkup: boolean;
-}
-
-function reachOf(page: string): PageReach {
+function reachOf(page: string): Reach {
   const out = emptyReach();
   const shown = emptyReach();
   const elements = elementsOf(page);
@@ -235,8 +229,8 @@ function reachOf(page: string): PageReach {
   const built = emptyReach();
   markupInto(out.builtMarkup, built, built);
   builtInto(built, out);
-  const writesMarkup = scripts.some((one) => WRITES_MARKUP.test(one.code));
-  return { reach: out, shown, writesMarkup };
+  builtInto(shown, out);
+  return out;
 }
 
 function builtInto(from: Reach, into: Reach): void {
@@ -247,7 +241,7 @@ function builtInto(from: Reach, into: Reach): void {
   for (const one of from.offsite) into.built.add(one);
 }
 
-function readReach(page: string): PageReach {
+function readReach(page: string): Reach {
   try {
     return reachOf(page);
   } catch (err) {
@@ -271,7 +265,7 @@ const outsideComments = (html: string) =>
  * refuses the page. */
 export function pageAddresses(page: string): Set<string> {
   try {
-    return reachOf(page).reach.offsite;
+    return reachOf(page).offsite;
   } catch {
     const out = emptyReach();
     for (const one of textAddresses(outsideComments(page))) offsiteInto(one, out);
@@ -285,21 +279,9 @@ const grown = (before: Map<string, number>, after: Map<string, number>) =>
 const added = (before: Set<string>, after: Set<string>) =>
   [...after].find((one) => !before.has(one));
 
-const judged = (page: PageReach, readBack: boolean): Reach => {
-  if (readBack) builtInto(page.shown, page.reach);
-  return page.reach;
-};
-
-function readPages(before: string, after: string): [Reach, Reach] {
-  const was = readReach(before);
-  const now = readReach(after);
-  const readBack = was.writesMarkup || now.writesMarkup;
-  return [judged(was, readBack), judged(now, readBack)];
-}
-
 /** What `after` can load or run that `before` could not, or null. */
 export function reachAdded(before: string, after: string): string | null {
-  const [was, now] = readPages(before, after);
+  const [was, now] = [readReach(before), readReach(after)];
   const loader = grown(was.loaders, now.loaders);
   if (loader) return `a <${loader}> element`;
   const address =

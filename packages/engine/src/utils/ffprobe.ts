@@ -1,7 +1,7 @@
 // fallow-ignore-file code-duplication complexity
 import { ffmpegCwd, localContainerInputArgs } from "@hyperframes/parsers/ff-binaries";
 import { spawn } from "child_process";
-import { createReadStream, mkdtempSync, readFileSync, rmSync, statSync } from "fs";
+import { createReadStream, mkdtempSync, rmSync, statSync } from "fs";
 import { chunkCrc32 } from "./crc32.js";
 import { StringDecoder } from "node:string_decoder";
 import { tmpdir } from "os";
@@ -774,7 +774,7 @@ export async function probeMediaProfile(
     // Preserve the PNG parser fallback used by extractMediaMetadata when the
     // packaged ffprobe binary is unavailable. Signature parsing (not the file
     // extension) keeps extensionless PNGs eligible for preflight.
-    const stillImage = extractStillImageMetadata(filePath);
+    const stillImage = await extractStillImageMetadata(filePath);
     if (stillImage && (await hasCompletePngStructure(filePath, options?.signal))) {
       return { hasVideoStream: true, hasAudioStream: false, visualKind: "still" };
     }
@@ -782,18 +782,35 @@ export async function probeMediaProfile(
   }
 }
 
+const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+const IMAGE_HEADER_PROBE_BYTES = 16 * 1024;
+const MAX_PNG_PRE_IDAT_BYTES = 2 * 1024 * 1024;
+
+function isPngSignature(buf: Buffer, len = buf.length): boolean {
+  return len >= 8 && buf.subarray(0, 8).equals(PNG_SIGNATURE);
+}
+
+function decodeCicpColorSpace(chunkData: Buffer): VideoColorSpace {
+  const primariesCode = chunkData[0] ?? 0;
+  const transferCode = chunkData[1] ?? 0;
+  const matrixCode = chunkData[2] ?? 0;
+  return {
+    colorPrimaries:
+      primariesCode === 9 ? "bt2020" : primariesCode === 1 ? "bt709" : `unknown-${primariesCode}`,
+    colorTransfer:
+      transferCode === 16
+        ? "smpte2084"
+        : transferCode === 18
+          ? "arib-std-b67"
+          : transferCode === 1
+            ? "bt709"
+            : `unknown-${transferCode}`,
+    colorSpace: matrixCode === 9 ? "bt2020nc" : matrixCode === 0 ? "gbr" : `unknown-${matrixCode}`,
+  };
+}
+
 export function extractPngMetadataFromBuffer(buf: Buffer): StillImageMetadata | null {
-  if (
-    buf.length < 8 ||
-    buf[0] !== 137 ||
-    buf[1] !== 80 ||
-    buf[2] !== 78 ||
-    buf[3] !== 71 ||
-    buf[4] !== 13 ||
-    buf[5] !== 10 ||
-    buf[6] !== 26 ||
-    buf[7] !== 10
-  ) {
+  if (!isPngSignature(buf)) {
     return null;
   }
 
@@ -802,9 +819,14 @@ export function extractPngMetadataFromBuffer(buf: Buffer): StillImageMetadata | 
   let seenIdat = false;
   let colorSpaceFromCicp: VideoColorSpace | null = null;
   let pos = 8;
-  while (pos + 12 <= buf.length) {
+  while (pos + 8 <= buf.length) {
     const chunkLen = buf.readUInt32BE(pos);
     const chunkType = buf.toString("ascii", pos + 4, pos + 8);
+    // Stop at image data once dimensions are known; cICP cannot follow it.
+    if (chunkType === "IDAT") {
+      if (width > 0 && height > 0) break;
+      seenIdat = true;
+    }
     if (pos + 12 + chunkLen > buf.length) return null;
     const chunkData = buf.subarray(pos + 8, pos + 8 + chunkLen);
     const chunkCrc = buf.readUInt32BE(pos + 8 + chunkLen);
@@ -820,33 +842,8 @@ export function extractPngMetadataFromBuffer(buf: Buffer): StillImageMetadata | 
       height = buf.readUInt32BE(pos + 12);
     }
 
-    if (chunkType === "IDAT") {
-      seenIdat = true;
-    }
-
     if (chunkType === "cICP" && chunkLen === 4 && !seenIdat) {
-      const primariesCode = chunkData[0] ?? 0;
-      const transferCode = chunkData[1] ?? 0;
-      const matrixCode = chunkData[2] ?? 0;
-
-      colorSpaceFromCicp = {
-        colorPrimaries:
-          primariesCode === 9
-            ? "bt2020"
-            : primariesCode === 1
-              ? "bt709"
-              : `unknown-${primariesCode}`,
-        colorTransfer:
-          transferCode === 16
-            ? "smpte2084"
-            : transferCode === 18
-              ? "arib-std-b67"
-              : transferCode === 1
-                ? "bt709"
-                : `unknown-${transferCode}`,
-        colorSpace:
-          matrixCode === 9 ? "bt2020nc" : matrixCode === 0 ? "gbr" : `unknown-${matrixCode}`,
-      };
+      colorSpaceFromCicp = decodeCicpColorSpace(chunkData);
     }
 
     // Everything this parser extracts has been found, so stop walking.
@@ -866,12 +863,107 @@ export function extractPngMetadataFromBuffer(buf: Buffer): StillImageMetadata | 
   return width > 0 && height > 0 ? { width, height, colorSpace: colorSpaceFromCicp } : null;
 }
 
-function extractStillImageMetadata(filePath: string): StillImageMetadata | null {
+function inspectPngPreIdatBuffer(buf: Buffer): "done" | "more" | "too_large" {
+  let pos = 8;
+  while (pos + 8 <= buf.length) {
+    const chunkLen = buf.readUInt32BE(pos);
+    const chunkType = buf.toString("ascii", pos + 4, pos + 8);
+    if (chunkType === "IDAT" || chunkType === "IEND") return "done";
+    const nextPos = pos + 12 + chunkLen;
+    if (nextPos > MAX_PNG_PRE_IDAT_BYTES) return "too_large";
+    if (buf.length < nextPos + 8) return "more";
+    pos = nextPos;
+  }
+  return "more";
+}
+
+async function readImageHeaderBuffer(filePath: string): Promise<Buffer | null> {
   try {
-    return extractPngMetadataFromBuffer(readFileSync(filePath));
+    if (!statSync(filePath).isFile()) return null;
   } catch {
     return null;
   }
+  const stream = createReadStream(filePath, {
+    start: 0,
+    end: MAX_PNG_PRE_IDAT_BYTES - 1,
+    highWaterMark: IMAGE_HEADER_PROBE_BYTES,
+  });
+  const chunks: Buffer[] = [];
+  let total = 0;
+  try {
+    for await (const raw of stream) {
+      const piece = typeof raw === "string" ? Buffer.from(raw) : raw;
+      chunks.push(piece);
+      total += piece.length;
+      const combined = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, total);
+      if (chunks.length > 1) {
+        chunks.length = 0;
+        chunks.push(combined);
+      }
+      if (!isPngSignature(combined)) break;
+      const state = inspectPngPreIdatBuffer(combined);
+      if (state === "done") break;
+      if (state === "too_large") return null;
+    }
+    return chunks[0] ?? null;
+  } catch {
+    return null;
+  } finally {
+    stream.destroy();
+  }
+}
+
+function isKnownSdrNonPngHeader(buf: Buffer, len: number): boolean {
+  if (len >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return true; // JPEG
+  if (len >= 6) {
+    const head6 = buf.toString("ascii", 0, 6);
+    if (head6 === "GIF87a" || head6 === "GIF89a") return true;
+  }
+  if (
+    len >= 12 &&
+    buf.toString("ascii", 0, 4) === "RIFF" &&
+    buf.toString("ascii", 8, 12) === "WEBP"
+  ) {
+    return true;
+  }
+  if (len >= 26 && buf[0] === 0x42 && buf[1] === 0x4d) return true; // BMP
+  if (len >= 6 && buf[0] === 0 && buf[1] === 0 && (buf[2] === 1 || buf[2] === 2) && buf[3] === 0) {
+    return true; // ICO / CUR
+  }
+  // SVG text header (optional UTF-8 BOM + whitespace + <svg or <?xml ... <svg)
+  const text = buf
+    .toString("utf8", 0, Math.min(len, 1024))
+    .replace(/^\uFEFF/, "")
+    .trimStart();
+  if (/^<svg[\s>]/i.test(text) || (/^<\?xml[\s?]/i.test(text) && /<svg[\s>]/i.test(text))) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Fast header-only HDR color-space check for still images. Handles PNG (pre-IDAT cICP)
+ * and known SDR-only raster/vector formats without spawning ffprobe or reading pixel data.
+ */
+export async function probeImageColorSpaceFast(
+  filePath: string,
+): Promise<{ handled: true; colorSpace: VideoColorSpace | null } | { handled: false }> {
+  const header = await readImageHeaderBuffer(filePath);
+  if (!header || header.length < 6) return { handled: false };
+  if (isPngSignature(header)) {
+    const meta = extractPngMetadataFromBuffer(header);
+    return meta ? { handled: true, colorSpace: meta.colorSpace } : { handled: false };
+  }
+  if (isKnownSdrNonPngHeader(header, header.length)) {
+    return { handled: true, colorSpace: null };
+  }
+  return { handled: false };
+}
+
+async function extractStillImageMetadata(filePath: string): Promise<StillImageMetadata | null> {
+  const header = await readImageHeaderBuffer(filePath);
+  if (!header || !isPngSignature(header)) return null;
+  return extractPngMetadataFromBuffer(header);
 }
 
 /**
@@ -1021,8 +1113,8 @@ export async function extractMediaMetadata(
     // was spawned (12 4K PNGs: 2649 ms vs 170 ms probe-only) — event-loop
     // stall that also blocks Puppeteer IPC and progress reporting. On the
     // happy path the result was then discarded.
-    let stillImageMetaMemo: StillImageMetadata | null | undefined;
-    const stillImage = (): StillImageMetadata | null => {
+    let stillImageMetaMemo: Promise<StillImageMetadata | null> | undefined;
+    const stillImage = (): Promise<StillImageMetadata | null> => {
       stillImageMetaMemo ??= extractStillImageMetadata(filePath);
       return stillImageMetaMemo;
     };
@@ -1033,12 +1125,12 @@ export async function extractMediaMetadata(
     } catch (error) {
       // As probeMediaProfile does: a cancel rejects with its own reason, so callers read it as a cancel.
       if (signal?.aborted) throw signal.reason ?? error;
-      if (!stillImage()) throw error;
+      if (!(await stillImage())) throw error;
     }
 
     const videoStream = output?.streams.find((s) => s.codec_type === "video");
     if (!videoStream) {
-      const stillImageMeta = stillImage();
+      const stillImageMeta = await stillImage();
       if (stillImageMeta) {
         return {
           durationSeconds: 0,
@@ -1077,7 +1169,7 @@ export async function extractMediaMetadata(
     const cicp =
       !isPng || (colorTransfer && colorPrimaries && colorSpaceVal)
         ? null
-        : stillImage()?.colorSpace;
+        : (await stillImage())?.colorSpace;
     const merged = {
       colorTransfer: colorTransfer || cicp?.colorTransfer || "",
       colorPrimaries: colorPrimaries || cicp?.colorPrimaries || "",
@@ -1136,8 +1228,8 @@ export async function extractMediaMetadata(
       videoStreamStartSeconds: streamStart,
       videoStreamLeadSeconds: streamLeadSeconds(output, videoStream),
       mediaTimeOffsetSeconds: mediaTimeOffsetSeconds(output),
-      width: videoStream.width || stillImage()?.width || 0,
-      height: videoStream.height || stillImage()?.height || 0,
+      width: videoStream.width || (await stillImage())?.width || 0,
+      height: videoStream.height || (await stillImage())?.height || 0,
       fps,
       videoCodec: videoStream.codec_name || "unknown",
       hasAudio: decodableAudioStream(output?.streams ?? []) !== null,
