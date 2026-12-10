@@ -80,7 +80,7 @@ export interface PreviewAdapter {
   /** Sync hit-test at composition coordinates. Requires same-origin iframe. */
   elementAtPoint(x: number, y: number, opts?: { atTime?: number }): ElementAtPointResult | null;
 
-  /** The same hit-test answered asynchronously, which every browser adapter supports, a sealed one included. */
+  /** The same hit-test, async; a sealed frame reads an image as opaque unless it is `data:`, `blob:` or CORS. */
   pickAt?(x: number, y: number): Promise<ElementAtPointResult | null>;
 
   /**

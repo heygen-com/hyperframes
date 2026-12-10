@@ -103,7 +103,7 @@ interface PreviewAdapter {
 </ParamField>
 
 <ParamField path="pickAt" type="(x, y) => Promise<ElementAtPointResult | null>">
-  The same hit-test, answered asynchronously. Both browser adapters implement it, so code that calls `pickAt` works with either; a sealed preview answers only this way.
+  The same hit-test, answered asynchronously. Both browser adapters implement it, so code that calls `pickAt` works with either; a sealed preview answers only this way. In a sealed preview an image the frame cannot read (served without CORS) counts as opaque; see [`createSealedIframePreviewAdapter`](#createsealediframepreviewadapter).
 </ParamField>
 
 <ParamField path="isProvablyEmptyAt" type="(x, y, opts?) => boolean">
@@ -340,6 +340,7 @@ The adapter to use by default. It writes the composition into a frame sandboxed 
 - `attachSync(comp)` loads the composition and reloads it after each change.
 - Hit-tests are asynchronous: call `pickAt(x, y)`. `elementAtPoint` throws, and `isProvablyEmptyAt` is not offered.
 - `pickAt` runs the same hit-test as the same-origin adapter's `elementAtPoint`, inside the frame: it looks through opacity-0 layers and transparent image pixels, and answers with the nearest `[data-hf-id]` ancestor.
+- One limit: the sealed frame has no origin, so it can read the pixels only of `data:` and `blob:` images and of images served with CORS headers and loaded with `crossorigin`. Any other image is picked as if fully opaque, transparent parts included. To keep click-through on a transparent overlay, serve it with `Access-Control-Allow-Origin` and add `crossorigin="anonymous"` to its `<img>`.
 - `applyDraft`, `commitPreview` and `cancelPreview` work as below; `commitPreview` returns a promise that rejects if `dispatch` throws.
 - `dispose()` closes the channel.
 

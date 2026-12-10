@@ -58,6 +58,14 @@ beforeEach(async () => {
   page.on("request", (request) => {
     if (request.url() === RUNTIME_URL) {
       void request.respond({ contentType: "text/javascript", body: runtime });
+    } else if (request.url() === `${ORIGIN}/served.png`) {
+      void request.respond({ contentType: "image/png", body: halfClearPng(100) });
+    } else if (request.url() === `${ORIGIN}/cors.png`) {
+      void request.respond({
+        contentType: "image/png",
+        headers: { "Access-Control-Allow-Origin": "*" },
+        body: halfClearPng(100),
+      });
     } else if (request.url() === `${ORIGIN}/`) {
       void request.respond({
         contentType: "text/html",
@@ -203,7 +211,7 @@ describe("sealed iframe preview adapter", () => {
 });
 
 /** A `width`×1 PNG whose left half is fully transparent and right half opaque red. */
-function halfClearPng(width: number): string {
+function halfClearPng(width: number): Buffer {
   const chunk = (type: string, data: Buffer) => {
     const length = Buffer.alloc(4);
     length.writeUInt32BE(data.length);
@@ -224,7 +232,7 @@ function halfClearPng(width: number): string {
     chunk("IDAT", deflateSync(row)),
     chunk("IEND", Buffer.alloc(0)),
   ]);
-  return `data:image/png;base64,${png.toString("base64")}`;
+  return png;
 }
 
 const PARITY = `<!doctype html><html><head></head><body style="margin:0">
@@ -235,7 +243,7 @@ const PARITY = `<!doctype html><html><head></head><body style="margin:0">
     <span style="position:absolute;left:100px;top:0;width:40px;height:40px;background:green"></span>
   </div>
   <div data-hf-id="back" style="position:absolute;left:200px;top:200px;width:100px;height:100px;background:gray"></div>
-  <img data-hf-id="half" src="${halfClearPng(100)}" style="position:absolute;left:200px;top:200px;width:100px;height:100px">
+  <img data-hf-id="half" src="data:image/png;base64,${halfClearPng(100).toString("base64")}" style="position:absolute;left:200px;top:200px;width:100px;height:100px">
 </div></body></html>`;
 
 const PARITY_POINTS: Array<[x: number, y: number, expected: { id: string; tag: string } | null]> = [
@@ -268,36 +276,62 @@ describe("sealed iframe preview adapter, replaced loads", () => {
   });
 });
 
+/** Loads `html` into the sealed frame and a same-origin frame, then asks both adapters at each point. */
+async function pickInBothFrames(
+  html: string,
+  points: Array<[x: number, y: number, ...rest: unknown[]]>,
+) {
+  await page.evaluate(async (html) => {
+    const { sealed, sdk } = window as any;
+    await sealed.load(html);
+    const open = document.createElement("iframe");
+    open.style.cssText = "width:640px;height:360px;border:0";
+    document.body.append(open);
+    await new Promise((resolve) => {
+      open.addEventListener("load", resolve, { once: true });
+      open.srcdoc = html;
+    });
+    Object.assign(window, { sameOrigin: sdk.createIframePreviewAdapter(open) });
+  }, html);
+  for (const frame of page.frames().filter((f) => f !== page.mainFrame())) {
+    await frame.waitForFunction(() => [...document.images].every((img) => img.complete));
+  }
+  return page.evaluate(async (points) => {
+    const { sealed, sameOrigin } = window as any;
+    const out = [];
+    for (const [x, y] of points) {
+      out.push({ sealed: await sealed.pickAt(x, y), sameOrigin: sameOrigin.elementAtPoint(x, y) });
+    }
+    return out;
+  }, points);
+}
+
 describe("sealed and same-origin adapters pick alike", () => {
   it("answers every point as the same-origin adapter does", async () => {
-    await page.evaluate(async (html) => {
-      const { sealed, sdk } = window as any;
-      await sealed.load(html);
-      const open = document.createElement("iframe");
-      open.style.cssText = "width:640px;height:360px;border:0";
-      document.body.append(open);
-      await new Promise((resolve) => {
-        open.addEventListener("load", resolve, { once: true });
-        open.srcdoc = html;
-      });
-      Object.assign(window, { sameOrigin: sdk.createIframePreviewAdapter(open) });
-    }, PARITY);
-    for (const frame of page.frames().filter((f) => f !== page.mainFrame())) {
-      await frame.waitForFunction(() => document.querySelector("img")?.complete === true);
-    }
-    const picks = await page.evaluate(async (points) => {
-      const { sealed, sameOrigin } = window as any;
-      const out = [];
-      for (const [x, y] of points) {
-        out.push({
-          sealed: await sealed.pickAt(x, y),
-          sameOrigin: sameOrigin.elementAtPoint(x, y),
-        });
-      }
-      return out;
-    }, PARITY_POINTS);
+    const picks = await pickInBothFrames(PARITY, PARITY_POINTS);
     expect(picks).toEqual(
       PARITY_POINTS.map(([, , expected]) => ({ sealed: expected, sameOrigin: expected })),
     );
+  });
+});
+
+const SERVED = `<!doctype html><html><head></head><body style="margin:0">
+<div data-composition-id="c" data-hf-id="root" data-hf-root style="position:relative;width:640px;height:360px">
+  <div data-hf-id="under-served" style="position:absolute;left:0;top:0;width:100px;height:100px;background:gray"></div>
+  <img data-hf-id="served" src="${ORIGIN}/served.png" style="position:absolute;left:0;top:0;width:100px;height:100px">
+  <div data-hf-id="under-cors" style="position:absolute;left:200px;top:0;width:100px;height:100px;background:gray"></div>
+  <img data-hf-id="cors" crossorigin="anonymous" src="${ORIGIN}/cors.png" style="position:absolute;left:200px;top:0;width:100px;height:100px">
+</div></body></html>`;
+
+describe("a sealed frame and images it cannot read", () => {
+  it("picks a served image as opaque unless CORS lets the frame read it", async () => {
+    const picks = await pickInBothFrames(SERVED, [
+      [20, 50],
+      [220, 50],
+    ]);
+    expect(picks).toEqual([
+      { sealed: { id: "served", tag: "img" }, sameOrigin: { id: "under-served", tag: "div" } },
+      { sealed: { id: "under-cors", tag: "div" }, sameOrigin: { id: "under-cors", tag: "div" } },
+    ]);
   });
 });
