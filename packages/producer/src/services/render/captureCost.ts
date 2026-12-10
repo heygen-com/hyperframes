@@ -102,13 +102,19 @@ function combineCaptureCostEstimates(
   staticCost: CaptureCostEstimate,
   measuredCost?: CaptureCostEstimate,
 ): CaptureCostEstimate {
-  if (!measuredCost || measuredCost.multiplier <= 1) return staticCost;
+  if (!measuredCost) return staticCost;
+  if (measuredCost.multiplier <= 1) {
+    return measuredCost.browserRssMb !== undefined
+      ? { ...staticCost, browserRssMb: measuredCost.browserRssMb }
+      : staticCost;
+  }
   if (staticCost.multiplier >= measuredCost.multiplier) {
     return {
       multiplier: staticCost.multiplier,
       reasons: [...staticCost.reasons, ...measuredCost.reasons],
       p95Ms: measuredCost.p95Ms,
       medianMs: measuredCost.medianMs,
+      browserRssMb: measuredCost.browserRssMb,
     };
   }
   return {

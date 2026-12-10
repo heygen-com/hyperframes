@@ -97,4 +97,29 @@ describe("worker cap from the CPU one worker used", () => {
         .workers,
     ).toBe(4);
   });
+
+  it("uses measured browser RSS with headroom on >8 GB hosts instead of capping at static 1536 MB", () => {
+    box.memoryMb = 16 * 1024;
+    box.cpus = 6;
+    const withoutRss = computeWorkerSizing(1800, undefined, {
+      concurrency: "auto",
+      captureCostMultiplier: 1,
+    });
+    expect(withoutRss).toMatchObject({ workers: 5, boundBy: "memory", memoryBasedWorkers: 5 });
+
+    const withMeasuredRss = computeWorkerSizing(1800, undefined, {
+      concurrency: "auto",
+      captureCostMultiplier: 1,
+      measuredBrowserRssMb: 250,
+    });
+    expect(withMeasuredRss.workers).toBe(6);
+    expect(withMeasuredRss.memoryBasedWorkers).toBeGreaterThanOrEqual(6);
+
+    const withHeavyRss = computeWorkerSizing(1800, undefined, {
+      concurrency: "auto",
+      captureCostMultiplier: 1,
+      measuredBrowserRssMb: 700,
+    });
+    expect(withHeavyRss).toMatchObject({ workers: 5, boundBy: "memory" });
+  });
 });

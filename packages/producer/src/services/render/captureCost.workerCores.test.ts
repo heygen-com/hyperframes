@@ -201,4 +201,30 @@ describe("what the worker count is sized by", () => {
     expect(coresGiven({ ...slow, p95Ms: 15_000 }, false, 30_000)).toBeUndefined();
     expect(coresGiven({ ...slow, p95Ms: 45_000 }, false, 30_000)).toBeUndefined();
   });
+
+  it("forwards measured browserRssMb even when calibration multiplier is 1 or below static cost", () => {
+    sizing.mockClear();
+    resolveRenderWorkerCount(
+      1800,
+      undefined,
+      resolveConfig({ lowMemoryMode: false }),
+      { hasShaderTransitions: false, renderModeHints: { recommendScreenshot: false, reasons: [] } },
+      silent,
+      { multiplier: 1, reasons: [], p95Ms: 60, browserRssMb: 240 },
+    );
+    expect(sizing.mock.calls[0]![0].measuredBrowserRssMb).toBe(240);
+    expect(sizing.mock.calls[0]![0].measuredCoresPerWorker).toBeUndefined();
+
+    sizing.mockClear();
+    resolveRenderWorkerCount(
+      1800,
+      undefined,
+      resolveConfig({ lowMemoryMode: false }),
+      { hasShaderTransitions: true, renderModeHints: { recommendScreenshot: false, reasons: [] } },
+      silent,
+      { multiplier: 1.5, reasons: ["calibration-p95=400ms"], p95Ms: 400, browserRssMb: 310 },
+    );
+    expect(sizing.mock.calls[0]![0].measuredBrowserRssMb).toBe(310);
+    expect(sizing.mock.calls[0]![0].measuredCoresPerWorker).toBeUndefined();
+  });
 });

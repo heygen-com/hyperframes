@@ -167,6 +167,9 @@ type WorkerBrowserPoolDecision = {
 // Chrome-under-capture RSS and let memory-constrained hosts overcommit (wild
 // 16GB black-slab report; 0.7.66 heap-OOM report on 24GB with 6 auto workers).
 const MEMORY_PER_WORKER_MB = 1536;
+const MEASURED_MEMORY_HEADROOM_FACTOR = 2.5;
+const MEASURED_MEMORY_PER_WORKER_FLOOR_MB = 640;
+const MEASURED_MEMORY_MIN_HOST_MB = 8 * 1024;
 /** Share of the machine's (or container's) memory the capture browsers may take together. */
 const WORKER_MEMORY_SHARE = 0.5;
 /** Share of total memory the capture browsers may reach together before the pool stops itself. */
@@ -376,9 +379,10 @@ export function computeWorkerSizing(
     1,
     cpuQuota === null ? cpuCount - 2 : Math.min(cpuCount - 2, Math.floor(cpuQuota)),
   );
+  const memoryPerWorkerMb = effectiveMemoryPerWorkerMb(totalMemoryMb, config?.measuredBrowserRssMb);
   const memoryBasedWorkers = Math.max(
     1,
-    Math.floor((totalMemoryMb * WORKER_MEMORY_SHARE) / MEMORY_PER_WORKER_MB),
+    Math.floor((totalMemoryMb * WORKER_MEMORY_SHARE) / memoryPerWorkerMb),
   );
   const frameBasedWorkers = Math.floor(totalFrames / MIN_FRAMES_PER_WORKER);
   const captureCostMultiplier = Math.max(1, config?.captureCostMultiplier ?? 1);
@@ -541,6 +545,21 @@ export function distributeFramesInterleaved(
 }
 
 /** Workers whose browsers fit the memory share, at the RSS one browser measured with the page loaded. */
+function effectiveMemoryPerWorkerMb(
+  totalMemoryMb: number,
+  measuredBrowserRssMb: number | undefined,
+): number {
+  if (
+    measuredBrowserRssMb === undefined ||
+    measuredBrowserRssMb <= 0 ||
+    totalMemoryMb <= MEASURED_MEMORY_MIN_HOST_MB
+  ) {
+    return MEMORY_PER_WORKER_MB;
+  }
+  const padded = Math.ceil(measuredBrowserRssMb * MEASURED_MEMORY_HEADROOM_FACTOR);
+  return Math.max(MEASURED_MEMORY_PER_WORKER_FLOOR_MB, Math.min(MEMORY_PER_WORKER_MB, padded));
+}
+
 function workersWithinMemory(
   requested: number,
   browserRssMb: number | undefined,
