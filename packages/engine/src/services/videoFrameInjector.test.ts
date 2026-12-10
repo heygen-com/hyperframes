@@ -12,11 +12,16 @@ import { COMPLETE_SENTINEL } from "./extractionCache.js";
 // without standing up a real browser.
 const { injectVideoFramesBatchMock, syncVideoFrameVisibilityMock } = vi.hoisted(() => ({
   injectVideoFramesBatchMock: vi.fn<
-    (page: Page, updates: Array<{ videoId: string; dataUri: string }>) => Promise<string[]>
+    (
+      page: Page,
+      updates: Array<{ videoId: string; dataUri: string }>,
+      restyleIds?: readonly string[],
+      options?: { syncActiveVideoIds?: string[]; reseekGpuTime?: number; finalizeSeek?: boolean },
+    ) => Promise<string[]>
   >(async (_page, updates) => updates.map((u) => u.videoId)),
-  syncVideoFrameVisibilityMock: vi.fn<(page: Page, ids: string[]) => Promise<void>>(
-    async () => undefined,
-  ),
+  syncVideoFrameVisibilityMock: vi.fn<
+    (page: Page, ids: string[], options?: { finalizeSeek?: boolean }) => Promise<void>
+  >(async () => undefined),
 }));
 
 vi.mock("./screenshotService.js", () => ({
@@ -235,6 +240,7 @@ describe("createVideoFrameInjector cache hygiene against page-side skips", () =>
       fakePage,
       [{ videoId: "pip", dataUri: "data:image/png;base64,fake-/p" }],
       [],
+      { syncActiveVideoIds: ["pip"], reseekGpuTime: 0, finalizeSeek: true },
     );
 
     // Second call: same frameIndex, but the previous call did not really
@@ -246,6 +252,7 @@ describe("createVideoFrameInjector cache hygiene against page-side skips", () =>
       fakePage,
       [{ videoId: "pip", dataUri: "data:image/png;base64,fake-/p" }],
       [],
+      { syncActiveVideoIds: ["pip"], reseekGpuTime: 0, finalizeSeek: true },
     );
   });
 
@@ -271,7 +278,11 @@ describe("createVideoFrameInjector cache hygiene against page-side skips", () =>
     await hook!(fakePage, 0);
     // Cache hit: the picture is not sent again, only the video's style is re-copied.
     expect(injectVideoFramesBatchMock).toHaveBeenCalledTimes(2);
-    expect(injectVideoFramesBatchMock).toHaveBeenLastCalledWith(fakePage, [], ["pip"]);
+    expect(injectVideoFramesBatchMock).toHaveBeenLastCalledWith(fakePage, [], ["pip"], {
+      syncActiveVideoIds: ["pip"],
+      reseekGpuTime: 0,
+      finalizeSeek: true,
+    });
   });
 
   it("leaves a held video's style alone on a motion-blur sub-sample", async () => {
@@ -305,12 +316,17 @@ describe("createVideoFrameInjector cache hygiene against page-side skips", () =>
       truthPage,
       [{ videoId: "pip", dataUri: "data:image/png;base64,fake-/p" }],
       [],
+      { syncActiveVideoIds: ["pip"], reseekGpuTime: 0, finalizeSeek: true },
     );
 
     await hook!(renderPage, 0);
     // The first hook still remembers frame 5 on its page: it only re-copies the style.
     expect(injectVideoFramesBatchMock).toHaveBeenCalledTimes(3);
-    expect(injectVideoFramesBatchMock).toHaveBeenLastCalledWith(renderPage, [], ["pip"]);
+    expect(injectVideoFramesBatchMock).toHaveBeenLastCalledWith(renderPage, [], ["pip"], {
+      syncActiveVideoIds: ["pip"],
+      reseekGpuTime: 0,
+      finalizeSeek: true,
+    });
   });
 
   it("reinjects frame zero when a whole-chunk retry uses a fresh hook and page", async () => {
@@ -338,31 +354,37 @@ describe("createVideoFrameInjector cache hygiene against page-side skips", () =>
   // decoded frames, the hook must re-render the GPU adapters at the same time
   // (window.__hfReseekGpu) so they re-upload their textures from the fresh
   // frames — otherwise the facet flickers / goes black non-deterministically.
-  it("re-renders GPU adapters after injecting frames (post-injection reseek)", async () => {
+  it("fuses visibility sync, GPU reseek time, and finalizeSeek into injectVideoFramesBatch without extra page.evaluate", async () => {
     const { evaluate, page, hook } = makeGpuInjector();
+    expect(hook?.finalizesSeek).toBe(true);
 
     injectVideoFramesBatchMock.mockResolvedValueOnce(["facet"]);
     await hook!(page, 1.5);
 
-    const reseekCall = evaluate.mock.calls.find((call) => call[1] === 1.5);
-    expect(reseekCall).toBeDefined();
-    // The evaluated page function invokes window.__hfReseekGpu(time).
-    const pageFn = reseekCall![0] as (t: number) => void;
-    const reseek = vi.fn();
-    (globalThis as unknown as { window?: unknown }).window = { __hfReseekGpu: reseek };
-    pageFn(1.5);
-    delete (globalThis as unknown as { window?: unknown }).window;
-    expect(reseek).toHaveBeenCalledWith(1.5);
+    expect(syncVideoFrameVisibilityMock).not.toHaveBeenCalled();
+    expect(evaluate).not.toHaveBeenCalled();
+    expect(injectVideoFramesBatchMock).toHaveBeenLastCalledWith(
+      page,
+      [{ videoId: "facet", dataUri: "data:image/png;base64,fake-/f" }],
+      [],
+      { syncActiveVideoIds: ["facet"], reseekGpuTime: 1.5, finalizeSeek: true },
+    );
   });
 
-  it("does not reseek GPU when the page injected no frames", async () => {
-    const { evaluate, page, hook } = makeGpuInjector();
+  it("uses syncVideoFrameVisibility with finalizeSeek=true when no videos are active", async () => {
+    const evaluate = vi.fn(async () => undefined);
+    const page = { evaluate } as unknown as Page;
+    const emptyTable = {
+      frameDirs: () => [],
+      getActiveFramePayloads: () => new Map(),
+    } as unknown as FrameLookupTable;
+    const hook = createVideoFrameInjector(emptyTable, { frameSrcResolver: inlineResolver });
 
-    // Page dropped the video (e.g. hidden host) → nothing injected → no reseek.
-    injectVideoFramesBatchMock.mockResolvedValueOnce([]);
-    await hook!(page, 1.5);
+    await hook!(page, 2.0);
 
-    expect(evaluate.mock.calls.some((call) => call[1] === 1.5)).toBe(false);
+    expect(injectVideoFramesBatchMock).not.toHaveBeenCalled();
+    expect(syncVideoFrameVisibilityMock).toHaveBeenCalledWith(page, [], { finalizeSeek: true });
+    expect(evaluate).not.toHaveBeenCalled();
   });
 });
 
@@ -401,10 +423,15 @@ describe("createVideoFrameInjector holds video frames for motion blur (#5144)", 
     // The sample alone would pick frame 14; the held frame time picks 15.
     await hook!(page, 1.42, 1.5);
 
-    expect(syncVideoFrameVisibilityMock).toHaveBeenLastCalledWith(page, ["b"]);
+    expect(syncVideoFrameVisibilityMock).not.toHaveBeenCalled();
     expect(injectVideoFramesBatchMock.mock.calls[0]?.[1]).toEqual([
       { videoId: "b", dataUri: inlineResolver("/b/15") },
     ]);
+    expect(injectVideoFramesBatchMock.mock.calls[0]?.[3]).toEqual({
+      syncActiveVideoIds: ["b"],
+      reseekGpuTime: 1.42,
+      finalizeSeek: true,
+    });
   });
 
   it("follows the sample time across a cut, so neither scene's video drops out", async () => {
@@ -413,10 +440,15 @@ describe("createVideoFrameInjector holds video frames for motion blur (#5144)", 
     // Frame 1.0 is scene B's first frame; a sample just before it still shows scene A.
     await hook!(page, 0.98, 1.0);
 
-    expect(syncVideoFrameVisibilityMock).toHaveBeenLastCalledWith(page, ["a"]);
+    expect(syncVideoFrameVisibilityMock).not.toHaveBeenCalled();
     expect(injectVideoFramesBatchMock.mock.calls[0]?.[1]).toEqual([
       { videoId: "a", dataUri: inlineResolver("/a/9") },
     ]);
+    expect(injectVideoFramesBatchMock.mock.calls[0]?.[3]).toEqual({
+      syncActiveVideoIds: ["a"],
+      reseekGpuTime: 0.98,
+      finalizeSeek: true,
+    });
   });
 });
 

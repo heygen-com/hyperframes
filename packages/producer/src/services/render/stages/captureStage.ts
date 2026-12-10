@@ -45,7 +45,7 @@ import {
   captureFrame,
   captureFrameToBufferPipelined,
   verifyDiskDrawElementSamples,
-  writeCapturedFrame,
+  writeCapturedFrameAsync,
   closeCaptureSession,
   completeDeferredDrawElementInit,
   createCaptureSession,
@@ -688,7 +688,7 @@ async function captureSessionFrames(
       if (!prev) return;
       assertNotAborted();
       const buf = await prev.encodeResult;
-      writeCapturedFrame(session, prev.fileIndex, buf);
+      await writeCapturedFrameAsync(session, prev.fileIndex, buf);
       reportFrame(prev.fileIndex);
     };
     for (let i = resumeFrom; i < rangeFrames; i++) {

@@ -167,6 +167,7 @@ export {
   recaptureDrawElementFrameForVerify,
   completeDeferredDrawElementInit,
   writeCapturedFrame,
+  writeCapturedFrameAsync,
   discardWarmupCapture,
   getCompositionDuration,
   getCompositionLengthSource,
