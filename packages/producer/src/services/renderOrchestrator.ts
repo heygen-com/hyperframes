@@ -3080,7 +3080,7 @@ export function shouldStreamParallelCapture(args: {
     args.routerEnabled &&
     args.workerCount > 1 &&
     !args.useDrawElement &&
-    outputUsesH264Pipeline(args.outputFormat) &&
+    (outputUsesH264Pipeline(args.outputFormat) || args.outputFormat === "mov") &&
     args.streamingOk &&
     !args.layeredOrEffectRoute
   );
@@ -3488,7 +3488,7 @@ async function executeRenderPipeline(input: {
     assertNotAborted();
     assertConfiguredFfmpegBinariesExist();
 
-    if (!existsSync(workDir)) mkdirSync(workDir, { recursive: true });
+    if (!existsSync(workDir)) mkdirSync(workDir, { recursive: true, mode: 0o700 });
 
     if (job.config.debug) {
       log.info("[Render] Debug artifacts enabled", { workDir, logPath });

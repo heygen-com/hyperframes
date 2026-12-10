@@ -96,10 +96,14 @@ export async function injectMediaCodecMapIntoHtml(
   /** Aborting it stops the pre-warms nobody else waits for. */
   signal?: AbortSignal,
   box?: PreviewProxyBox,
+  outsideAssetsAllowed?: () => boolean | Promise<boolean>,
 ): Promise<string> {
   let scan: ProjectMediaScan;
   try {
-    scan = await scanProjectMedia(projectDir, htmlSources, probeCache ? { cache: probeCache } : {});
+    scan = await scanProjectMedia(projectDir, htmlSources, {
+      ...(probeCache ? { cache: probeCache } : {}),
+      outsideAssetsAllowed,
+    });
   } catch {
     // Best-effort: a scan failure must never block serving the page.
     return html;
@@ -149,5 +153,15 @@ export async function injectMediaCodecMap(
   probeCache: MediaCodecProbeCache,
 ): Promise<string> {
   if (!isAutoProxyEnabled(adapter)) return html;
-  return injectMediaCodecMapIntoHtml(html, projectDir, [{ html, compSrcPath }], probeCache, false);
+  const outsideAllowed = async () => (await adapter.outsideAssetsAllowed?.(projectDir)) ?? true;
+  return injectMediaCodecMapIntoHtml(
+    html,
+    projectDir,
+    [{ html, compSrcPath }],
+    probeCache,
+    false,
+    undefined,
+    undefined,
+    outsideAllowed,
+  );
 }
