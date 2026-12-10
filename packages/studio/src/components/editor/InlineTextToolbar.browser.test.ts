@@ -61,6 +61,51 @@ it.each(MODES)(
   },
 );
 
+// fails without the fix: selecting words right after focus before React's passive effect attaches left toolbar hidden.
+it("unsealed words selected before the toolbar effect attaches still show the toolbar", async () => {
+  const { studio, frame } = await openEdit(browser, bundle, "unsealed", WORDS);
+  try {
+    await studio.evaluate(() => {
+      const w = window as unknown as Editing;
+      w.__text.controls().cancel();
+    });
+    await frame.waitForFunction(() => !document.getElementById("t")!.isContentEditable);
+    const cdp = await studio.createCDPSession();
+    await cdp.send("Emulation.setCPUThrottlingRate", { rate: 12 });
+    await studio.evaluate(() => {
+      const w = window as unknown as Editing;
+      const fdoc = document.querySelector("iframe")!.contentDocument!;
+      const t = fdoc.getElementById("t")!;
+      w.__text.controls().start(t);
+      return new Promise<void>((resolve) => {
+        const poll = () => {
+          if (t.isContentEditable && fdoc.activeElement === t) {
+            const words = t.firstChild!;
+            const range = fdoc.createRange();
+            range.setStart(words, "Launch ".length);
+            range.setEnd(words, "Launch day".length);
+            fdoc.defaultView!.getSelection()!.removeAllRanges();
+            fdoc.defaultView!.getSelection()!.addRange(range);
+            resolve();
+            return;
+          }
+          fdoc.defaultView!.requestAnimationFrame(poll);
+        };
+        fdoc.defaultView!.requestAnimationFrame(poll);
+      });
+    });
+    await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 });
+    const bold = await studio
+      .waitForSelector('[data-inline-text-toolbar] [aria-label="Bold"]', { timeout: 5_000 })
+      .catch(() => null);
+    expect(Boolean(bold)).toBe(true);
+    await bold!.click();
+    await frame.waitForFunction(() => document.querySelector("#t span") !== null);
+  } finally {
+    await studio.close();
+  }
+});
+
 // Each word's colour as it paints, and the swatch and picker that must show it in both modes.
 const COLOURS = {
   variable: { style: "--x: #00ff00; color: var(--x)", swatch: "rgb(0, 255, 0)", picker: "#00ff00" },
