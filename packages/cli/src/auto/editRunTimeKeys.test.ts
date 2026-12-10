@@ -27,8 +27,10 @@ const TEMPLATE = `<!doctype html>
     return n;
   };
   const put = (n, k, v) => n.setAttribute(k, v);
+  const many = (n, pairs) => pairs.forEach(([k, v]) => n.setAttribute(k, v));
 ${AT}
   put(svg, "width", 100);
+  many(svg, [["height", 100]]);
   const base = { opacity: 1, duration: 0.6 };
   const tl = gsap.timeline({ paused: true });
   tl.to(title, { ...base, y: 40 });
@@ -179,11 +181,15 @@ describe("attribute names a page's helper sets are written out where the helper 
     ],
     [
       "attribute names read from an element in a loop",
-      after('Object.keys(title.dataset).forEach((k) => el("circle", { r: k.length }));'),
+      after("for (const k in title.dataset) put(svg, k, 1);"),
     ],
     [
       "an attribute name joined for a helper that sets it",
       after(`put(svg, ${joined("on", "load")}, "go()");`),
+    ],
+    [
+      "attribute pairs for a helper that destructures them",
+      after(`many(svg, [[${joined("on", "load")}, "go()"]]);`),
     ],
     [
       "a data attribute read back under a handler's name",
