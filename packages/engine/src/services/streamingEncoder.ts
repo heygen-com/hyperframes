@@ -55,6 +55,7 @@ import { appendVp9CpuUsedArg, vp9Deadline, type Vp9DeadlineSetting } from "./vp9
 import { describeVideoEncoderArgs, type VideoEncoderSettings } from "./videoEncoderSettings.js";
 import { appendSoftwareEncoderThreadsArg } from "./softwareEncoderThreads.js";
 import { appendRenderProvenanceArgs } from "../utils/renderProvenance.js";
+import { proresFourCcForProfile, spawnProresDedupEncoder } from "./proresDedupEncoder.js";
 
 import {
   appendLockedGopArgs,
@@ -704,6 +705,17 @@ async function spawnStreamingEncoderOnce(
   signal?: AbortSignal,
   config?: Partial<Pick<EngineConfig, "ffmpegStreamingTimeout">>,
 ): Promise<StreamingEncoder> {
+  if (
+    options.codec === "prores" &&
+    !options.rawInputFormat &&
+    !options.maxBitrate &&
+    options.imageFormat === "png"
+  ) {
+    const fourCc = proresFourCcForProfile(options.preset);
+    if (fourCc) {
+      return spawnProresDedupEncoder(outputPath, options, fourCc, signal, config);
+    }
+  }
   const gpuEncoder = options.useGpu ? await gpuEncoderFor(options) : null;
 
   const nvencPresets = gpuEncoder === "nvenc" ? await getCachedNvencPresets() : undefined;
