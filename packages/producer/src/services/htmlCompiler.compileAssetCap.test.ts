@@ -67,13 +67,12 @@ it("refuses a composition naming more remote assets than the cap before download
   expect(transport.requested).toHaveLength(0);
 });
 
-it("refuses the pass that would cross the cap before it starts any of its downloads", async () => {
+it("refuses combined remote asset categories that exceed the cap before downloading any of them", async () => {
   const half = MAX_REMOTE_ASSETS / 2 + 1;
   await expect(compile(images(half) + backgrounds(half))).rejects.toThrow(
     `at most ${MAX_REMOTE_ASSETS} are downloaded`,
   );
-  expect(transport.requested.filter((url) => url.endsWith(".png"))).toHaveLength(half);
-  expect(transport.requested.filter((url) => url.endsWith(".jpg"))).toHaveLength(0);
+  expect(transport.requested).toHaveLength(0);
 });
 
 it("downloads a composition at the cap", async () => {
