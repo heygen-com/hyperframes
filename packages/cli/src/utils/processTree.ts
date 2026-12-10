@@ -20,13 +20,28 @@ export interface ProcessTreeTerminationOptions {
   spawnProcess?: SpawnProcess;
 }
 
+/** True when a Linux `/proc/<pid>/stat` line reports a zombie (Z) or dead (X) process. */
+export function isLinuxZombieState(stat: string): boolean {
+  const closeParen = stat.lastIndexOf(") ");
+  if (closeParen === -1) return false;
+  const state = stat.slice(closeParen + 2).split(/\s+/)[0];
+  return state === "Z" || state === "X";
+}
+
 export function processIsAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
-    return true;
   } catch (error) {
     return (error as NodeJS.ErrnoException | undefined)?.code !== "ESRCH";
   }
+  if (process.platform === "linux" && pid > 0) {
+    try {
+      if (isLinuxZombieState(readFileSync(`/proc/${pid}/stat`, "utf8"))) return false;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return false;
+    }
+  }
+  return true;
 }
 
 function processGroupIsAlive(pid: number): boolean {

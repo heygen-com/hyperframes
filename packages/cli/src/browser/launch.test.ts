@@ -27,4 +27,20 @@ describe("closing a killed browser", () => {
       "Browser process did not exit after forced shutdown.",
     );
   });
+
+  it("finishes immediately when exitCode is set during close without waiting for a late exit event", async () => {
+    const child = Object.assign(new EventEmitter(), {
+      pid: process.pid,
+      exitCode: null as number | null,
+      signalCode: null,
+      kill: () => true,
+    });
+    const browser = {
+      process: () => child,
+      close: async () => {
+        child.exitCode = 0;
+      },
+    } as unknown as Browser;
+    await expect(closeManagedBrowser(browser)).resolves.toBeUndefined();
+  });
 });
