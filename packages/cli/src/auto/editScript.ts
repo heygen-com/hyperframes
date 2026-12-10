@@ -1,5 +1,5 @@
-// Script names resolve by scope: a declaration covers only the uses inside its own function or block. Globals such as
-// Object or console count as new names unless the page already uses them.
+// Script names resolve by scope: a declaration covers its own function or block, and each script is a function of
+// its own at run time. Globals such as Object or console count as new names unless the page already uses them.
 import { parse } from "acorn";
 import {
   ADDRESS_ATTRS,
@@ -12,8 +12,39 @@ import {
   SETS_MARKUP_OR_ADDRESS,
   textAddresses,
 } from "./editAddress.js";
+import { constantTag, CREATES, type Makers, makersOf, NUMBER_OPS, tagTexts } from "./editMakers.js";
+import {
+  eventAttribute,
+  NOT_HANDLERS,
+  scriptPiece,
+  strayBracket,
+  textPiece,
+  words,
+} from "./editPieces.js";
+import {
+  type Ast,
+  boundBy,
+  type Call,
+  calledName,
+  childrenOf,
+  effectiveCall,
+  isAst,
+  isFunction,
+  lexicalIn,
+  nameOf,
+  patternLeaves,
+  scopeOf,
+  varsIn,
+} from "./editScope.js";
+import {
+  cssWord,
+  MEMBER_WORDS,
+  nestedKey,
+  quietCss,
+  styleSink,
+  tweenObjects,
+} from "./editSinks.js";
 
-const words = (text: string) => new Set(text.split(" "));
 const CHANNELS =
   "RTCPeerConnection webkitRTCPeerConnection RTCDataChannel WebTransport WebSocketStream";
 const DANGER = words(
@@ -44,16 +75,25 @@ const NAME_TEXT = words(
     CHANNELS,
 );
 const SET_TEXT = new Set(SETS_MARKUP_OR_ADDRESS.map((name) => name.toLowerCase()));
-const NOT_HANDLERS = words(
-  "one ones once only onto online onset onsets onward onwards ongoing onion onions",
-);
 const SAFE_OBJECT = words("keys freeze isFrozen is");
 const TEXT_SETTERS = words("textContent innerText outerText nodeValue data text");
-const TEXT_KEYS = words("textContent innerText");
-const TEXT_CALLS = words("append prepend before after replaceChildren replaceWith createTextNode");
+const TEXT_CALLS = words(
+  "append prepend before after replaceChildren replaceWith createTextNode appendChild insertBefore replaceChild",
+);
+const KEYED = words("getProperty quickSetter quickTo");
+const HELD_CALLS = new Set([...TEXT_CALLS, ...KEYED, "createElement", "createElementNS"]);
+const QUICK_PROPS = words(
+  "x y z xPercent yPercent rotation rotate rotationX rotationY rotationZ rotateX rotateY rotateZ scale scaleX " +
+    "scaleY scaleZ skewX skewY opacity autoAlpha width height left top right bottom zIndex fontSize " +
+    "letterSpacing lineHeight borderRadius borderWidth color backgroundColor borderColor transformOrigin " +
+    "strokeDashoffset",
+);
+// Members whose value is a list of attribute names chosen by the page's markup, not by the script.
+const KEY_SOURCES = words("dataset attributes getAttributeNames");
+const NESTED_VARS = words("attr css startAt keyframes defaults");
 const MADE_NODES = words("createElement createElementNS createTextNode cloneNode");
 const NUMBER_CALLS = words("Number parseInt parseFloat");
-const NUMBER_OPS = words("- * / % ** | & ^ << >> >>>");
+const NUMBER_HELPERS = words("Math Number parseInt parseFloat");
 const NUMBER_METHODS = words("toFixed toPrecision");
 const ATTR_SETTERS = words("setAttribute setAttributeNS setProperty");
 const handlerName = (name: string) => /^on[a-z]/.test(name);
@@ -61,25 +101,6 @@ const pinnedName = (name: string) =>
   MEMBER_DENY.has(name) || (handlerName(name) && !NOT_HANDLERS.has(name.toLowerCase()));
 const URL_ATTRS = words(
   "style fill stroke mask clip-path filter marker-start marker-mid marker-end cursor",
-);
-const MEMBER_WORDS = words(
-  "to from fromTo set timeline add addLabel call play pause resume seek progress totalProgress duration " +
-    "totalDuration delay repeat repeatDelay yoyo kill restart reverse reversed time totalTime timeScale then " +
-    "getById getProperty quickSetter quickTo utils toArray clamp mapRange interpolate random snap wrap " +
-    "wrapYoyo distribute normalize registerPlugin context revert isActive invalidate vars targets labels " +
-    "querySelector querySelectorAll getElementById getElementsByClassName getElementsByTagName closest matches " +
-    "children firstElementChild lastElementChild nextElementSibling previousElementSibling parentElement " +
-    "parentNode body documentElement classList className id dataset style textContent innerText " +
-    "getBoundingClientRect offsetWidth offsetHeight offsetLeft offsetTop clientWidth clientHeight scrollWidth " +
-    "scrollHeight getComputedStyle getTotalLength getPointAtLength getBBox appendChild append prepend after " +
-    "before remove removeChild replaceChildren insertBefore createElement createElementNS createTextNode toggle " +
-    "contains length push pop shift unshift map filter forEach reduce find findIndex some every includes indexOf " +
-    "lastIndexOf join split slice splice concat sort flat flatMap fill keys values entries at trim toUpperCase " +
-    "toLowerCase padStart padEnd startsWith endsWith charAt repeat replace replaceAll match test toFixed " +
-    "toString min max round floor ceil abs sqrt pow sin cos tan atan2 PI sign hypot trunc now opacity " +
-    "transform transformOrigin display visibility color backgroundColor borderColor fontSize fontWeight " +
-    "fontFamily lineHeight letterSpacing textAlign left top right bottom width height zIndex margin padding " +
-    "borderRadius borderWidth boxShadow textShadow whiteSpace overflow position inset gap innerWidth innerHeight",
 );
 const ATTR_WORDS = words(
   "x y x1 y1 x2 y2 cx cy r rx ry d points width height viewbox fill stroke stroke-width stroke-dasharray " +
@@ -90,8 +111,11 @@ const WINDOWS = words("window self globalThis top parent frames opener");
 const WINDOW_MEMBERS = words(
   "window self globalThis parent frames opener defaultView contentWindow",
 );
+// Names another script reads as the window's: a script that declares or assigns one changes what they mean there.
+const GUARDED = new Set([...SAFE_GLOBALS, ...DANGER, ...WINDOWS, "Object"]);
+const HELD_GLOBALS = words("Object Math");
 const STYLE_ADDRESS =
-  /^(?!.*color$).*(image|mask|background|cursor|shape|liststyle)|^(content|style)$/i;
+  /^(?!.*color$).*(image|mask|background|cursor|shape|liststyle|reflect|filter|clippath|offsetpath)|^(content|style)$/;
 const TIMERS = new Set(["setTimeout", "setInterval"]);
 const LOADS_CODE = [
   "ImportExpression",
@@ -101,119 +125,22 @@ const LOADS_CODE = [
   "WithStatement",
 ];
 
-export interface Ast {
-  type: string;
-  [key: string]: unknown;
-}
-
-const isAst = (value: unknown): value is Ast =>
-  typeof value === "object" &&
-  value !== null &&
-  typeof (value as { type?: unknown }).type === "string";
-
-const childrenOf = (node: Ast, except: string[] = []): Ast[] =>
-  Object.entries(node)
-    .filter(([key]) => !except.includes(key))
-    .flatMap(([, value]) => (Array.isArray(value) ? value : [value]))
-    .filter(isAst);
-
-function boundBy(node: unknown): string[] {
-  if (!isAst(node)) return [];
-  if (node.type === "Identifier") return [String(node.name)];
-  if (node.type === "ObjectPattern")
-    return (node.properties as Ast[]).flatMap((one) =>
-      boundBy(one.type === "Property" ? one.value : one),
-    );
-  if (node.type === "ArrayPattern") return (node.elements as unknown[]).flatMap(boundBy);
-  if (node.type === "RestElement") return boundBy(node.argument);
-  if (node.type === "AssignmentPattern") return boundBy(node.left);
-  return [];
-}
-
-const isFunctionNode = (node: Ast) =>
-  node.type === "FunctionDeclaration" || node.type.endsWith("FunctionExpression");
-
-const varNames = (node: Ast): string[] =>
-  node.type === "VariableDeclaration" && node.kind === "var"
-    ? (node.declarations as Ast[]).flatMap((one) => boundBy(one.id))
-    : node.type === "FunctionDeclaration"
-      ? boundBy(node.id)
-      : [];
-
-function varsIn(node: Ast, into: Set<string>): Set<string> {
-  for (const child of childrenOf(node)) {
-    for (const name of varNames(child)) into.add(name);
-    if (!isFunctionNode(child)) varsIn(child, into);
-  }
-  return into;
-}
-
-const lexicalIn = (statements: unknown[]): string[] =>
-  statements.filter(isAst).flatMap((one) => {
-    if (one.type === "VariableDeclaration" && one.kind !== "var")
-      return (one.declarations as Ast[]).flatMap((d) => boundBy(d.id));
-    return one.type === "ClassDeclaration" || one.type === "FunctionDeclaration"
-      ? boundBy(one.id)
-      : [];
-  });
-
-const SCOPES: Record<string, (node: Ast) => string[]> = {
-  Program: (node) => [
-    ...(node.sourceType === "module" ? varsIn(node, new Set()) : []),
-    ...lexicalIn(node.body as unknown[]),
-  ],
-  BlockStatement: (node) => lexicalIn(node.body as unknown[]),
-  StaticBlock: (node) => lexicalIn(node.body as unknown[]),
-  SwitchStatement: (node) => lexicalIn((node.cases as Ast[]).flatMap((one) => one.consequent)),
-  ForStatement: (node) => lexicalIn([node.init]),
-  ForInStatement: (node) => lexicalIn([node.left]),
-  ForOfStatement: (node) => lexicalIn([node.left]),
-  CatchClause: (node) => boundBy(node.param),
-  ClassExpression: (node) => boundBy(node.id),
-};
-
-/** The names `node` declares for the code inside it, or null when it opens no scope. */
-function scopeOf(node: Ast): Set<string> | null {
-  if (isFunctionNode(node))
-    return new Set([
-      ...(node.type === "FunctionDeclaration" ? [] : boundBy(node.id)),
-      ...(node.params as unknown[]).flatMap(boundBy),
-      ...varsIn(node, new Set()),
-    ]);
-  const names = SCOPES[node.type];
-  return names ? new Set(names(node)) : null;
-}
-
-const nameOf = (node: unknown): string | null =>
-  !isAst(node)
-    ? null
-    : node.type === "Identifier" || node.type === "PrivateIdentifier"
-      ? String(node.name)
-      : node.type === "Literal"
-        ? String(node.value)
-        : null;
-
-const isFunction = (node: unknown) => isAst(node) && node.type.endsWith("FunctionExpression");
-
-function calledName(callee: unknown): string | null {
-  if (!isAst(callee)) return null;
-  if (callee.type === "Identifier") return String(callee.name);
-  return callee.type === "MemberExpression" && !callee.computed ? nameOf(callee.property) : null;
-}
+const declaredIn = (name: string, scopes: Set<string>[]) => scopes.some((one) => one.has(name));
 
 const isGlobal = (node: unknown, name: string, scopes: Set<string>[]) =>
-  isAst(node) &&
-  node.type === "Identifier" &&
-  node.name === name &&
-  !scopes.some((one) => one.has(name));
+  isAst(node) && node.type === "Identifier" && node.name === name && !declaredIn(name, scopes);
 
-function madeTag(node: Ast, called: string): boolean {
-  if (called !== "createElement" && called !== "createElementNS") return true;
-  const tag = (node.arguments as unknown[])[called === "createElement" ? 0 : 1];
-  const value = isAst(tag) && tag.type === "Literal" ? tag.value : null;
-  if (typeof value !== "string") return false;
-  const local = value.toLowerCase().split(":").pop() ?? "";
-  return !LOADERS.has(local) && local !== "style";
+const loadsOrStyles = (tag: string) => {
+  const local = tag.toLowerCase().split(":").pop() ?? "";
+  return LOADERS.has(local) || local === "style";
+};
+
+function madeForm(call: Call): string | null {
+  const at = CREATES.get(call.name);
+  if (at === undefined) return null;
+  const tag = call.unknown ? null : call.args[at];
+  if (!isAst(tag) || typeof tag.value !== "string") return MADE_COMPUTED;
+  return loadsOrStyles(tag.value) ? MADE : null;
 }
 
 type Test = (node: Ast, scopes: Set<string>[]) => boolean;
@@ -285,22 +212,61 @@ const REFLECT = "a reflection helper";
 const TEXT_BUILT = "text or children set from a value built in code";
 const DENIED_USE = "a restricted member";
 const ATTR_BUILT = "an attribute set from a name or value built in code";
+const ATTR_LIST = "attributes not written out as a list of their own";
+const MADE = "an element made from a loading or style tag";
+const MADE_COMPUTED = "an element made from a tag computed in code";
+const GLOBAL_USE = "a name the window holds";
+const MAKER = "a function that makes an element from the tag it is given";
+const OPAQUE = "a script whose tags or markup cannot be followed to where they are written";
+const MARKUP_BUILT = "markup built in code handed to a function that writes it as markup";
+const HELD_CALL = "a call held as a value";
+const HELPER_SET = "a number helper or a global replaced";
+const VARIANT = "a key an attribute reads in lower case";
+const PIECE = "part of a tag written as text";
+const MARKUP_REACHED = "a value built in code that a markup write reads";
+const VALUE_REACHED =
+  "a value built in code that reaches an address, a style, text or a library call";
+const KEYED_USE =
+  "a property named by a value, or on the document or window, for a helper that reads or sets it";
+const KEYS_HELD = "an element's attribute names held as a value";
+const SPREAD = "keys spread in from another value";
+const VARS_BUILT = "tween settings not written out where they are used";
 
 // Nodes read through a dot (window.x): every other use of the window or of Object hands the object itself on.
 const HELD = new WeakSet<object>();
+const CALLED = new WeakSet<object>();
+const CALLBACKS = new WeakSet<object>();
+const STYLED = new WeakSet<object>();
+const READ_INTO = new WeakSet<object>();
 let source = "";
+let pageMakers: Makers = makersOf([]);
+let values = false;
+
+let statement: Ast | null = null;
+const CALL_OF = new WeakMap<object, Ast>();
 
 const pin = (into: Reach, label: string, node: Ast) =>
   bump(into.forms, `${label} (${source.slice(Number(node.start), Number(node.end))})`);
 
+const pinUse = (into: Reach, label: string, node: Ast) =>
+  pin(into, label, CALL_OF.get(node) ?? statement ?? node);
+
 const handlerText = (text: string) =>
   /^on[a-z]+$/i.test(text) && !/^On[a-z]+$/.test(text) && !NOT_HANDLERS.has(text.toLowerCase());
+
+function namedText(text: string, into: Reach): void {
+  if (NAME_TEXT.has(text) || SET_TEXT.has(text.toLowerCase()) || handlerText(text))
+    bump(into.forms, `the name "${text}" written as text`);
+}
+
+const pieceInto = (text: string, into: Reach) =>
+  bump(into.forms, `${PIECE} (${JSON.stringify(text)})`);
 
 function textInto(text: string, into: Reach): void {
   for (const one of textAddresses(text)) offsiteInto(one, into);
   if (/<[a-z!?/]/i.test(text)) into.markup.push(text);
-  if (NAME_TEXT.has(text) || SET_TEXT.has(text.toLowerCase()) || handlerText(text))
-    bump(into.forms, `the name "${text}" written as text`);
+  namedText(text, into);
+  if ((values ? textPiece : scriptPiece)(text)) pieceInto(text, into);
 }
 
 // What text joined in code reaches is counted apart: the page writes none of its addresses.
@@ -312,7 +278,13 @@ function builtText(text: string, into: Reach): void {
   into.builtMarkup.push(...found.markup);
 }
 
-const styleName = (name: string) => name.startsWith("--") || STYLE_ADDRESS.test(name);
+function commentInto(text: string, into: Reach): void {
+  if (textPiece(text)) pieceInto(text, into);
+  if (/<[a-z!?/]/i.test(text)) into.builtMarkup.push(text);
+}
+
+const styleName = (name: string, styled: boolean) =>
+  styled ? styleSink(name) : name.startsWith("--") || STYLE_ADDRESS.test(cssWord(name));
 
 function styleBuilt(
   name: string,
@@ -320,26 +292,35 @@ function styleBuilt(
   value: unknown,
   into: Reach,
   scopes: Set<string>[],
+  styled = false,
 ): void {
-  if (styleName(name) && foldText(value, scopes) === null) pin(into, STYLE_BUILT, node);
+  if (styleName(name, styled) && foldText(value, scopes) === null) pin(into, STYLE_BUILT, node);
 }
+
+const styleMember = (left: Ast) =>
+  isAst(left.object) &&
+  left.object.type === "MemberExpression" &&
+  nameOf(left.object.property) === "style";
 
 const onIdentifier: Handler = (node, into, scopes) => {
   const name = String(node.name);
-  const free = !scopes.some((one) => one.has(name));
-  if (DANGER.has(name) || free) bump(into.names, name);
-  if (free && !HELD.has(node) && (WINDOWS.has(name) || name === "Object"))
-    bump(into.forms, name === "Object" ? "Object held as a value" : WINDOW_VALUE);
+  if (declaredIn(name, scopes)) return null;
+  bump(into.names, name);
+  if (DANGER.has(name)) pinUse(into, GLOBAL_USE, node);
+  if (!HELD.has(node) && (WINDOWS.has(name) || HELD_GLOBALS.has(name)))
+    pinUse(into, HELD_GLOBALS.has(name) ? `${name} held as a value` : WINDOW_VALUE, node);
   return null;
 };
 
 const onThis: Handler = (node, into) => {
-  if (!HELD.has(node)) bump(into.forms, WINDOW_VALUE);
+  if (!HELD.has(node)) pinUse(into, WINDOW_VALUE, node);
   return null;
 };
 
 const onLiteral: Handler = (node, into) => {
   if (typeof node.value === "string") textInto(node.value, into);
+  const pattern = (node.regex as { pattern?: string } | undefined)?.pattern;
+  if (pattern) builtText(pattern, into);
   return null;
 };
 
@@ -355,36 +336,113 @@ const onFolded: Handler = (node, into, scopes) => {
   return [];
 };
 
-const onAssignment: Handler = (node, into, scopes) => {
-  const left = node.left;
-  if (!isAst(left) || left.type !== "MemberExpression") return [];
-  if (left.computed) {
-    pin(into, COMPUTED, node);
-    return [];
-  }
-  const name = nameOf(left.property) ?? "";
-  styleBuilt(name, node, node.right, into, scopes);
-  if (foldText(node.right, scopes) !== null) return [];
-  if (pinnedName(name)) pin(into, DENIED_USE, node);
-  else if (TEXT_SETTERS.has(name)) pin(into, TEXT_BUILT, node);
-  return [];
-};
-
-const reflective = (object: unknown, name: string, scopes: Set<string>[]) =>
-  (isGlobal(object, "Object", scopes) && !SAFE_OBJECT.has(name)) ||
-  (isGlobal(object, "JSON", scopes) && name === "parse");
-
 const isWindow = (node: unknown, scopes: Set<string>[]): boolean => {
   if (!isAst(node)) return false;
   if (node.type === "ThisExpression") return true;
   if (node.type === "Identifier")
-    return WINDOWS.has(String(node.name)) && !scopes.some((one) => one.has(String(node.name)));
+    return WINDOWS.has(String(node.name)) && !declaredIn(String(node.name), scopes);
   return (
     node.type === "MemberExpression" &&
     !node.computed &&
     WINDOW_MEMBERS.has(nameOf(node.property) ?? "")
   );
 };
+
+type Named = (node: Ast, names: Set<string>, scopes: Set<string>[]) => boolean;
+
+const NAMED_AS: Record<string, Named> = {
+  Identifier: (node, names, scopes) =>
+    names.has(String(node.name)) && !declaredIn(String(node.name), scopes),
+  MemberExpression: (node, names, scopes) =>
+    !node.computed && isWindow(node.object, scopes) && names.has(nameOf(node.property) ?? ""),
+};
+
+const globalNamed = (node: unknown, names: Set<string>, scopes: Set<string>[]) =>
+  isAst(node) && (NAMED_AS[node.type]?.(node, names, scopes) ?? false);
+
+function builtValue(name: string, node: Ast, into: Reach, texts: Set<string>): void {
+  if (pinnedName(name)) pin(into, DENIED_USE, node);
+  else if (texts.has(name)) pin(into, TEXT_BUILT, node);
+}
+
+function attrInto(one: Ast, node: Ast, into: Reach): void {
+  if (one.type !== "Property") pin(into, ATTR_LIST, node);
+  else if (!one.computed) bump(into.attrs, (nameOf(one.key) ?? "").toLowerCase());
+}
+
+const objectLiteral = (value: unknown): value is Ast =>
+  isAst(value) && value.type === "ObjectExpression";
+
+const writtenVars = (name: string, value: unknown) =>
+  objectLiteral(value) ||
+  (name === "keyframes" &&
+    isAst(value) &&
+    value.type === "ArrayExpression" &&
+    (value.elements as unknown[]).every(objectLiteral));
+
+function attrValue(name: string, value: unknown, node: Ast, into: Reach): void {
+  if (!NESTED_VARS.has(name)) return;
+  if (!writtenVars(name, value))
+    return void pin(into, name === "attr" ? ATTR_LIST : VARS_BUILT, node);
+  if (name === "attr")
+    for (const one of (value as Ast).properties as Ast[]) attrInto(one, node, into);
+}
+
+const helperWrite = (left: Ast, name: string, scopes: Set<string>[]) =>
+  globalNamed(left.object, NUMBER_HELPERS, scopes) ||
+  (isWindow(left.object, scopes) && GUARDED.has(name));
+
+function memberWrite(
+  left: Ast,
+  value: unknown,
+  whole: Ast,
+  into: Reach,
+  scopes: Set<string>[],
+): void {
+  const name = nameOf(left.property) ?? "";
+  if (helperWrite(left, name, scopes)) pin(into, HELPER_SET, whole);
+  styleBuilt(name, whole, value, into, scopes, styleMember(left));
+  attrValue(name, value, whole, into);
+  if (foldText(value, scopes) === null) builtValue(name, whole, into, TEXT_SETTERS);
+}
+
+type Write = (target: Ast, value: unknown, whole: Ast, into: Reach, scopes: Set<string>[]) => void;
+
+const WRITES: Record<string, Write> = {
+  Identifier: (target, _value, whole, into, scopes) => {
+    const name = String(target.name);
+    if (GUARDED.has(name) && !declaredIn(name, scopes))
+      pin(into, `the global "${name}" assigned`, whole);
+  },
+  MemberExpression: (target, value, whole, into, scopes) =>
+    target.computed ? pin(into, COMPUTED, whole) : memberWrite(target, value, whole, into, scopes),
+};
+
+function writeTarget(
+  target: unknown,
+  value: unknown,
+  whole: Ast,
+  into: Reach,
+  scopes: Set<string>[],
+): void {
+  for (const one of patternLeaves(target))
+    WRITES[one.type]?.(one, one === target ? value : null, whole, into, scopes);
+}
+
+const onAssignment: Handler = (node, into, scopes) => {
+  writeTarget(node.left, node.right, node, into, scopes);
+  return [];
+};
+
+const onLoop: Handler = (node, into, scopes) => {
+  if ((node.left as Ast).type !== "VariableDeclaration")
+    writeTarget(node.left, null, node, into, scopes);
+  return [];
+};
+
+const reflective = (object: unknown, name: string, scopes: Set<string>[]) =>
+  (isGlobal(object, "Object", scopes) && !SAFE_OBJECT.has(name)) ||
+  (isGlobal(object, "JSON", scopes) && name === "parse");
 
 const onIndex: Handler = (node, into, scopes) => {
   const key = node.property as Ast;
@@ -393,54 +451,71 @@ const onIndex: Handler = (node, into, scopes) => {
   return [];
 };
 
+function readMember(name: string, node: Ast, into: Reach): void {
+  bump(into.members, name);
+  if (HELD_CALLS.has(name) && !CALLED.has(node)) pin(into, HELD_CALL, node);
+  if (KEY_SOURCES.has(name) && !READ_INTO.has(node)) pin(into, KEYS_HELD, node);
+}
+
 function memberForms(node: Ast, name: string, into: Reach, scopes: Set<string>[]): void {
   if (isWindow(node.object, scopes)) bump(into.globals, name);
-  if (WINDOW_MEMBERS.has(name) && !HELD.has(node)) bump(into.forms, WINDOW_VALUE);
+  if (WINDOW_MEMBERS.has(name) && !HELD.has(node)) pinUse(into, WINDOW_VALUE, node);
   if (MEMBER_DENY.has(name) || reflective(node.object, name, scopes)) pin(into, DENIED_USE, node);
 }
 
 const onMember: Handler = (node, into, scopes) => {
+  READ_INTO.add(node.object as Ast);
   if (node.computed) return onIndex(node, into, scopes);
   const property = node.property as Ast;
   if (property.type === "PrivateIdentifier") return ["property"];
   const name = nameOf(property) ?? "";
   HELD.add(node.object as Ast);
-  bump(into.members, name);
+  readMember(name, node, into);
   memberForms(node, name, into, scopes);
   return ["property"];
 };
 
-const attrsInto = (value: unknown, into: Reach) => {
-  if (!isAst(value) || value.type !== "ObjectExpression") return;
-  for (const one of value.properties as Ast[])
-    if (one.type === "Property" && !one.computed)
-      bump(into.attrs, (nameOf(one.key) ?? "").toLowerCase());
+// setAttribute lower-cases an HTML attribute's name: "ONLOAD" sets onload.
+const variantKey = (name: string) => {
+  const lower = name.toLowerCase();
+  return (
+    (ATTR_DENY.has(lower) || eventAttribute(lower)) && !MEMBER_DENY.has(name) && !handlerName(name)
+  );
 };
+
+const callbackKey = (node: Ast) =>
+  CALLBACKS.has(node) && node.kind === "init" && !node.method && isFunction(node.value);
+
+function valueForms(name: string, node: Ast, into: Reach, scopes: Set<string>[]): void {
+  styleBuilt(name, node, node.value, into, scopes, STYLED.has(node));
+  attrValue(name, node.value, node, into);
+  if (foldText(node.value, scopes) === null) builtValue(name, node, into, TEXT_SETTERS);
+}
 
 const onKey: Handler = (node, into, scopes) => {
   if (node.computed) {
     pin(into, COMPUTED, node);
     return [];
   }
-  const name = nameOf(node.key) ?? "";
+  const key = node.key as Ast;
+  const name = nameOf(key) ?? "";
+  if (key.type === "Literal" && typeof key.value === "string") textInto(key.value, into);
   bump(into.keys, name);
-  if (node.type !== "Property") return ["key"];
-  styleBuilt(name, node, node.value, into, scopes);
-  if (name === "attr") attrsInto(node.value, into);
-  if (foldText(node.value, scopes) !== null) return ["key"];
-  if (pinnedName(name)) pin(into, DENIED_USE, node);
-  else if (TEXT_KEYS.has(name)) pin(into, TEXT_BUILT, node);
+  if (variantKey(name) && !callbackKey(node)) pin(into, VARIANT, node);
+  if (node.type === "Property") valueForms(name, node, into, scopes);
   return ["key"];
 };
 
+function patternKey(one: Ast, into: Reach, scopes: Set<string>[]): void {
+  if (!one.computed) return readMember(nameOf(one.key) ?? "", one, into);
+  pin(into, COMPUTED, one);
+  scriptWalk(one.key as Ast, scopes, into);
+}
+
 const onPattern: Handler = (node, into, scopes) => {
   for (const one of node.properties as Ast[]) {
-    if (one.type !== "Property") scriptWalk(one, scopes, into);
-    else if (one.computed) {
-      pin(into, COMPUTED, one);
-      scriptWalk(one.key as Ast, scopes, into);
-    } else bump(into.members, nameOf(one.key) ?? "");
-    if (one.type === "Property") scriptWalk(one.value as Ast, scopes, into);
+    if (one.type === "Property") patternKey(one, into, scopes);
+    scriptWalk((one.type === "Property" ? one.value : one) as Ast, scopes, into);
   }
   return null;
 };
@@ -452,45 +527,212 @@ function literalName(arg: unknown): string | null {
 
 const riskyAttr = (called: string, name: string) =>
   called === "setProperty"
-    ? name.startsWith("--") || STYLE_ADDRESS.test(name.replaceAll("-", ""))
+    ? !quietCss(name)
     : ATTR_DENY.has(name) || name.startsWith("on") || URL_ATTRS.has(name);
 
-function attrSet(node: Ast, called: string, into: Reach, scopes: Set<string>[]): void {
-  const args = node.arguments as unknown[];
-  const at = called === "setAttributeNS" ? 1 : 0;
-  const name = literalName(args[at]);
-  if (name !== null && called !== "setProperty") bump(into.attrs, name);
-  if (name === null || (riskyAttr(called, name) && foldText(args[at + 1], scopes) === null))
+function attrSet(node: Ast, call: Call, into: Reach, scopes: Set<string>[]): void {
+  const at = call.name === "setAttributeNS" ? 1 : 0;
+  const name = call.unknown ? null : literalName(call.args[at]);
+  if (name !== null && call.name !== "setProperty") bump(into.attrs, name);
+  if (name === null || (riskyAttr(call.name, name) && foldText(call.args[at + 1], scopes) === null))
     pin(into, ATTR_BUILT, node);
 }
 
-const textBuilt = (node: Ast, called: string, scopes: Set<string>[]) =>
-  TEXT_CALLS.has(called) &&
-  (node.arguments as unknown[]).some((one) => !madeNode(one) && foldText(one, scopes) === null);
+const textBuilt = (call: Call, scopes: Set<string>[]) =>
+  TEXT_CALLS.has(call.name) &&
+  (call.unknown || call.args.some((one) => !madeNode(one) && foldText(one, scopes) === null));
 
-function callForms(node: Ast, called: string, into: Reach, scopes: Set<string>[]): void {
-  const callee = node.callee as Ast;
+const literalText = (arg: unknown) =>
+  isAst(arg) && arg.type === "Literal" && typeof arg.value === "string" ? arg.value : null;
+
+const keyedDenied = (called: string, name: string) =>
+  pinnedName(name) ||
+  WINDOW_MEMBERS.has(name) ||
+  (called !== "getProperty" && !QUICK_PROPS.has(name));
+
+const pageWide = (node: unknown, scopes: Set<string>[]) =>
+  isWindow(node, scopes) || isGlobal(node, "document", scopes);
+
+function keyedForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]): void {
+  if (!KEYED.has(call.name)) return;
+  const name = call.unknown ? null : literalText(call.args[1]);
+  if (name === null || pageWide(call.args[0], scopes) || keyedDenied(call.name, name))
+    pin(into, KEYED_USE, node);
+  else if (!QUICK_PROPS.has(name)) bump(into.members, name);
+}
+
+function callForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]): void {
+  const callee = call.callee;
   const member = callee.type === "MemberExpression";
-  if (member && reflective(callee.object, called, scopes)) pin(into, REFLECT, node);
+  if (member && reflective(callee.object, call.name, scopes)) pin(into, REFLECT, node);
   if (member && callee.computed) pin(into, COMPUTED, node);
-  if (ATTR_SETTERS.has(called)) attrSet(node, called, into, scopes);
-  else if (textBuilt(node, called, scopes)) pin(into, TEXT_BUILT, node);
-  else if (member && MEMBER_DENY.has(called)) pin(into, DENIED_USE, node);
+  if (ATTR_SETTERS.has(call.name)) attrSet(node, call, into, scopes);
+  else if (textBuilt(call, scopes)) pin(into, TEXT_BUILT, node);
+  else if (member && MEMBER_DENY.has(call.name)) pin(into, DENIED_USE, node);
+}
+
+function makerForms(node: Ast, call: Call, into: Reach): void {
+  for (const at of pageMakers.tags.callees.get(call.callee) ?? []) {
+    const tag = call.args[at];
+    if (constantTag(tag) && tagTexts(tag).some(loadsOrStyles)) pin(into, MADE, node);
+  }
+}
+
+const joined = (parts: (string[] | null)[]): string[] | null =>
+  parts.every((one): one is string[] => one !== null) ? parts.flat() : null;
+
+const entryPieces = (one: Ast, scopes: Set<string>[]): string[] | null =>
+  one.type === "Property" && !one.computed
+    ? joined([[nameOf(one.key) ?? ""], piecesOf(one.value, scopes)])
+    : null;
+
+type Parts = (node: Ast, scopes: Set<string>[]) => (string[] | null)[];
+
+const PIECES: Record<string, Parts> = {
+  ArrayExpression: (node, scopes) =>
+    (node.elements as unknown[]).map((one) => piecesOf(one, scopes)),
+  ObjectExpression: (node, scopes) =>
+    (node.properties as Ast[]).map((one) => entryPieces(one, scopes)),
+  ConditionalExpression: (node, scopes) => [
+    piecesOf(node.consequent, scopes),
+    piecesOf(node.alternate, scopes),
+  ],
+};
+const NO_PIECES: Parts = () => [null];
+
+function piecesOf(node: unknown, scopes: Set<string>[]): string[] | null {
+  if (!isAst(node)) return null;
+  const text = foldText(node, scopes);
+  return text === null ? joined((PIECES[node.type] ?? NO_PIECES)(node, scopes)) : [text];
+}
+
+function markupArg(arg: unknown, into: Reach, scopes: Set<string>[]): void {
+  if (!isAst(arg)) return;
+  const pieces = piecesOf(pageMakers.consts.get(arg) ?? arg, scopes);
+  if (!pieces) pin(into, MARKUP_BUILT, arg);
+  else for (const one of pieces.filter(strayBracket)) pieceInto(one, into);
+}
+
+function markupForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]): void {
+  for (const at of pageMakers.markup.callees.get(call.callee) ?? [])
+    markupArg(call.unknown ? node : call.args[at], into, scopes);
+}
+
+const entryName = (one: Ast) =>
+  one.type === "Property" && !one.computed ? (nameOf(one.key) ?? "") : "";
+
+function styledVars(vars: Ast): void {
+  for (const one of vars.properties as Ast[])
+    if (nestedKey(entryName(one))) nestedVars(one.value);
+    else STYLED.add(one);
+}
+
+function nestedVars(value: unknown): void {
+  if (!isAst(value)) return;
+  if (value.type === "ObjectExpression") styledVars(value);
+  else if (value.type === "ArrayExpression") (value.elements as unknown[]).forEach(nestedVars);
+}
+
+const VARS_AT = new Map<string, number[]>([
+  ["to", [1]],
+  ["from", [1]],
+  ["set", [1]],
+  ["fromTo", [1, 2]],
+  ["timeline", [0]],
+  ["quickTo", [2]],
+]);
+
+function varsForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]): void {
+  const at = VARS_AT.get(call.name) ?? [];
+  if (at.length && call.unknown) return void pin(into, VARS_BUILT, node);
+  for (const vars of at.map((k) => call.args[k]))
+    if (isAst(vars) && !objectLiteral(vars) && !isFunction(vars) && foldText(vars, scopes) === null)
+      pin(into, VARS_BUILT, vars);
+}
+
+function listValues(list: Ast, into: Reach, scopes: Set<string>[]): void {
+  for (const one of list.properties as Ast[]) {
+    const name = one.type === "Property" && !one.computed ? (nameOf(one.key) ?? "") : "";
+    if (riskyAttr("setAttribute", name.toLowerCase()) && foldText(one.value, scopes) === null)
+      pin(into, ATTR_BUILT, one);
+  }
+}
+
+function listForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]): void {
+  const marked = pageMakers.lists.callees.get(call.callee) ?? [];
+  if (marked.length && call.unknown) return void pin(into, ATTR_LIST, node);
+  for (const arg of marked.map((at) => call.args[at])) {
+    if (objectLiteral(arg)) listValues(arg, into, scopes);
+    else if (isAst(arg) && !numeric(arg, scopes) && foldText(arg, scopes) === null)
+      pin(into, ATTR_LIST, arg);
+  }
+}
+
+// gsap reads a function among a tween's own keys as a callback, never as an attribute.
+function tweenVars(call: Call): void {
+  for (const vars of tweenObjects(call)) {
+    for (const one of vars.properties as Ast[]) CALLBACKS.add(one);
+    styledVars(vars);
+  }
 }
 
 const onCall: Handler = (node, into, scopes) => {
-  const called = calledName(node.callee) ?? "";
-  if (!madeTag(node, called))
-    bump(into.forms, "an element made from a loading, style or computed tag");
-  callForms(node, called, into, scopes);
-  if (!TIMERS.has(called) || !isFunction((node.arguments as unknown[])[0])) return [];
+  const call = effectiveCall(node);
+  CALLED.add(node.callee as Ast).add(call.callee);
+  CALL_OF.set(call.callee, node);
+  const made = madeForm(call);
+  if (made) pin(into, made, node);
+  makerForms(node, call, into);
+  markupForms(node, call, into, scopes);
+  listForms(node, call, into, scopes);
+  varsForms(node, call, into, scopes);
+  keyedForms(node, call, into, scopes);
+  tweenVars(call);
+  callForms(node, call, into, scopes);
+  if (!TIMERS.has(call.name) || !isFunction(call.args[0])) return [];
   const callee = node.callee as Ast;
   if (callee.type !== "Identifier") scriptWalk(callee.object as Ast, scopes, into);
   return ["callee"];
 };
 
+function declaredInto(names: string[], how: string, into: Reach): void {
+  for (const name of names)
+    if (GUARDED.has(name)) bump(into.forms, `the name "${name}" declared ${how}`);
+}
+
+const onFunction: Handler = (node, into) => {
+  if (pageMakers.tags.fns.has(node)) pin(into, MAKER, node);
+  declaredInto(boundBy(node.id), "as a function", into);
+  declaredInto((node.params as unknown[]).flatMap(boundBy), "as a parameter", into);
+  return [];
+};
+
+const onDeclaration: Handler = (node, into) => {
+  for (const one of node.declarations as Ast[])
+    declaredInto(boundBy(one.id), `by ${node.kind}`, into);
+  return [];
+};
+
+const declares =
+  (how: string, field: string): Handler =>
+  (node, into) => {
+    declaredInto(boundBy(node[field]), how, into);
+    return [];
+  };
+
 const onLoadsCode: Handler = (node, into) => {
-  bump(into.forms, `an ${node.type}`);
+  pin(into, `an ${node.type}`, node);
+  return [];
+};
+
+const onNew: Handler = (node) => {
+  CALL_OF.set(node.callee as Ast, node);
+  return [];
+};
+
+const onObject: Handler = (node, into) => {
+  for (const one of node.properties as Ast[])
+    if (one.type === "SpreadElement") pin(into, SPREAD, one);
   return [];
 };
 
@@ -508,52 +750,94 @@ const HANDLERS: Record<string, Handler> = {
   BreakStatement: () => ["label"],
   ContinueStatement: () => ["label"],
   AssignmentExpression: onAssignment,
+  ForOfStatement: onLoop,
+  ForInStatement: onLoop,
   MemberExpression: onMember,
   ObjectPattern: onPattern,
+  ObjectExpression: onObject,
   Property: onKey,
   PropertyDefinition: onKey,
   MethodDefinition: onKey,
   CallExpression: onCall,
+  NewExpression: onNew,
+  VariableDeclaration: onDeclaration,
+  CatchClause: declares("in a catch clause", "param"),
+  ClassDeclaration: declares("as a class", "id"),
+  ClassExpression: declares("as a class", "id"),
+  FunctionDeclaration: onFunction,
+  FunctionExpression: onFunction,
+  ArrowFunctionExpression: onFunction,
   ...Object.fromEntries(LOADS_CODE.map((type) => [type, onLoadsCode])),
 };
+
+const strayMarkup = (text: string, markup: boolean) => markup && !values && strayBracket(text);
+
+function judgeReached(node: Ast, markup: boolean, into: Reach, scopes: Set<string>[]): void {
+  const text = foldText(node, scopes);
+  if (text === null) pin(into, markup ? MARKUP_REACHED : VALUE_REACHED, node);
+  else if (strayMarkup(text, markup)) pieceInto(text, into);
+}
+
+function reachedForms(node: Ast, into: Reach, scopes: Set<string>[]): void {
+  const markup = pageMakers.markup.reached.has(node);
+  if (markup || pageMakers.values.reached.has(node)) judgeReached(node, markup, into, scopes);
+}
+
+const isStatement = (node: Ast) =>
+  /(Statement|Declaration)$/.test(node.type) && node.type !== "BlockStatement";
 
 function scriptWalk(node: Ast, scopes: Set<string>[], into: Reach): void {
   const own = scopeOf(node);
   const inner = own ? [...scopes, own] : scopes;
+  const outer = statement;
+  if (isStatement(node)) statement = node;
+  reachedForms(node, into, inner);
   const except = (HANDLERS[node.type] ?? walkAll)(node, into, inner);
   if (except) for (const child of childrenOf(node, except)) scriptWalk(child, inner, into);
+  statement = outer;
 }
 
-/** The script's tree in the goal a browser runs it in, or null when it does not parse there. */
+/** The script's tree in the goal a browser runs it in, with its comments, or null when it does not parse there. */
 export function scriptTree(code: string, goal: "script" | "module"): Ast | null {
+  const comments: string[] = [];
   try {
-    return parse(code, {
+    const tree = parse(code, {
       ecmaVersion: "latest",
       allowReturnOutsideFunction: true,
       allowHashBang: true,
       sourceType: goal,
+      onComment: (_block, text) => void comments.push(text),
     }) as unknown as Ast;
+    return Object.assign(tree, { comments });
   } catch {
     return null;
   }
 }
 
-/** The names classic scripts declare at their top level, which every script sees; a `var` there is the window's. */
-export const pageNames = (trees: Ast[]): Set<string> =>
-  new Set(
-    trees
-      .filter((tree) => tree.sourceType !== "module")
-      .flatMap((tree) => [...(scopeOf(tree) ?? [])]),
-  );
+function classicForms(tree: Ast, into: Reach): void {
+  const lexical = lexicalIn(tree.body as unknown[]);
+  const vars = [...varsIn(tree, new Set(), true)].filter((name) => !lexical.includes(name));
+  for (const name of vars) bump(into.forms, `a var at a script's top level ("${name}")`);
+  for (const name of [...lexical, ...vars])
+    if (GUARDED.has(name)) bump(into.forms, `the global "${name}" declared`);
+}
 
-export function scriptReach(tree: Ast, code: string, page: Set<string>, into: Reach): void {
+const commentsOf = (tree: Ast) => (tree.comments as string[] | undefined) ?? [];
+
+export function scriptReach(
+  tree: Ast,
+  code: string,
+  into: Reach,
+  makers: Makers = makersOf([tree]),
+): void {
   source = code;
-  if (tree.sourceType !== "module") {
-    const lexical = new Set(lexicalIn(tree.body as unknown[]));
-    for (const name of varsIn(tree, new Set()))
-      if (!lexical.has(name)) bump(into.forms, `a var at a script's top level ("${name}")`);
-  }
-  scriptWalk(tree, [page], into);
+  statement = null;
+  pageMakers = makers;
+  values = (tree.body as unknown[]).length === 1 && /^\s*window\.__EFFECT_PARAMS\w*\s*=/.test(code);
+  if (makers.tags.opaque.has(tree) || makers.markup.opaque.has(tree)) pin(into, OPAQUE, tree);
+  for (const text of commentsOf(tree)) commentInto(text, into);
+  if (tree.sourceType !== "module") classicForms(tree, into);
+  scriptWalk(tree, [], into);
 }
 
 const grown = (

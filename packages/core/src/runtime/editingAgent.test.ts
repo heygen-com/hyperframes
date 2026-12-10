@@ -154,6 +154,7 @@ describe("installEditingAgent", () => {
           "authored-styles",
           "font-faces",
           "elements-at-point",
+          "hit-test",
           "pointer-targets",
           "describe",
           "ancestors",

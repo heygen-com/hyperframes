@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/core",
-  "version": "0.10.28",
+  "version": "0.10.31",
   "description": "",
   "repository": {
     "type": "git",
@@ -356,6 +356,12 @@
       "import": "./src/audio/audioFxTail.ts",
       "types": "./src/audio/audioFxTail.ts"
     },
+    "./audio-fx-processors": {
+      "bun": "./src/audio/audioFxProcessors.ts",
+      "node": "./dist/audio/audioFxProcessors.js",
+      "import": "./src/audio/audioFxProcessors.ts",
+      "types": "./src/audio/audioFxProcessors.ts"
+    },
     "./audio-fx-runtime": {
       "bun": "./src/generated/audio-fx-runtime-inline.ts",
       "node": "./dist/generated/audio-fx-runtime-inline.js",
@@ -397,6 +403,18 @@
       "node": "./dist/clipFacts.js",
       "import": "./src/clipFacts.ts",
       "types": "./src/clipFacts.ts"
+    },
+    "./timeline-lanes": {
+      "bun": "./src/timelineLanes.ts",
+      "node": "./dist/timelineLanes.js",
+      "import": "./src/timelineLanes.ts",
+      "types": "./src/timelineLanes.ts"
+    },
+    "./timeline-lanes-html": {
+      "bun": "./src/timelineLanesHtml.ts",
+      "node": "./dist/timelineLanesHtml.js",
+      "import": "./src/timelineLanesHtml.ts",
+      "types": "./src/timelineLanesHtml.ts"
     },
     "./audible-video": {
       "bun": "./src/audibleVideo.ts",
@@ -620,6 +638,12 @@
       "node": "./dist/compiler/pngColourTags.js",
       "import": "./src/compiler/pngColourTags.ts",
       "types": "./src/compiler/pngColourTags.ts"
+    },
+    "./runtime/hit-test": {
+      "bun": "./src/runtime/hitTest.ts",
+      "node": "./dist/runtime/hitTest.js",
+      "import": "./src/runtime/hitTest.ts",
+      "types": "./src/runtime/hitTest.ts"
     },
     "./runtime/position-edits": {
       "bun": "./src/runtime/positionEdits.ts",
@@ -1058,6 +1082,11 @@
         "types": "./dist/audio/audioFxTail.d.ts",
         "default": "./dist/audio/audioFxTail.js"
       },
+      "./audio-fx-processors": {
+        "import": "./dist/audio/audioFxProcessors.js",
+        "types": "./dist/audio/audioFxProcessors.d.ts",
+        "default": "./dist/audio/audioFxProcessors.js"
+      },
       "./audio-fx-runtime": {
         "import": "./dist/generated/audio-fx-runtime-inline.js",
         "types": "./dist/generated/audio-fx-runtime-inline.d.ts",
@@ -1092,6 +1121,16 @@
         "import": "./dist/clipFacts.js",
         "types": "./dist/clipFacts.d.ts",
         "default": "./dist/clipFacts.js"
+      },
+      "./timeline-lanes": {
+        "import": "./dist/timelineLanes.js",
+        "types": "./dist/timelineLanes.d.ts",
+        "default": "./dist/timelineLanes.js"
+      },
+      "./timeline-lanes-html": {
+        "import": "./dist/timelineLanesHtml.js",
+        "types": "./dist/timelineLanesHtml.d.ts",
+        "default": "./dist/timelineLanesHtml.js"
       },
       "./audible-video": {
         "import": "./dist/audibleVideo.js",
@@ -1279,6 +1318,11 @@
         "types": "./dist/compiler/pngColourTags.d.ts",
         "default": "./dist/compiler/pngColourTags.js"
       },
+      "./runtime/hit-test": {
+        "import": "./dist/runtime/hitTest.js",
+        "types": "./dist/runtime/hitTest.d.ts",
+        "default": "./dist/runtime/hitTest.js"
+      },
       "./runtime/position-edits": {
         "import": "./dist/runtime/positionEdits.js",
         "types": "./dist/runtime/positionEdits.d.ts",
@@ -1411,15 +1455,17 @@
     "types": "./dist/index.d.ts"
   },
   "scripts": {
-    "build": "bun run build:fonts && bun run build:svg-selector-aliases && bun run build:hyperframes-runtime && bun run build:position-edits-render && bun run build:audio-fx-runtime && tsc && node ../../scripts/rewrite-relative-import-extensions.mjs dist",
+    "build": "bun run build:fonts && bun run build:svg-selector-aliases && bun run build:audio-fx-worklets && bun run build:hyperframes-runtime && bun run build:position-edits-render && bun run build:audio-fx-runtime && tsc && node ../../scripts/rewrite-relative-import-extensions.mjs dist",
     "build:fonts": "node scripts/build-fonts.mjs",
-    "test": "bun run check:position-edits-render && bun run check:svg-selector-aliases && bun run build:audio-fx-runtime && vitest run",
+    "test": "bun run check:position-edits-render && bun run check:svg-selector-aliases && bun run check:audio-fx-worklets && bun run build:audio-fx-runtime && vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "test:runtime-coverage": "vitest run --coverage src/runtime",
     "typecheck": "tsc --noEmit && bun run typecheck:runtime",
     "typecheck:runtime": "tsc --noEmit -p tsconfig.runtime.json",
     "lint:runtime-preview-guards": "bun scripts/lint-runtime-preview-guards.ts",
+    "build:audio-fx-worklets": "tsx scripts/build-audio-fx-worklets.ts",
+    "check:audio-fx-worklets": "bun run build:audio-fx-worklets && git diff --exit-code -- src/generated/audio-fx-worklets-inline.ts",
     "build:audio-fx-runtime": "tsx scripts/build-audio-fx-runtime.ts",
     "build:hyperframes-runtime": "tsx scripts/build-hyperframes-runtime-artifact.ts",
     "build:position-edits-render": "tsx scripts/build-position-edits-render.ts",

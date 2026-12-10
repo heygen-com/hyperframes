@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/parsers",
-  "version": "0.10.28",
+  "version": "0.10.31",
   "repository": {
     "type": "git",
     "url": "https://github.com/heygen-com/hyperframes",
@@ -190,6 +190,12 @@
       "import": "./src/timeSpans.ts",
       "types": "./src/timeSpans.ts"
     },
+    "./timeline-lanes": {
+      "bun": "./src/timelineLanes.ts",
+      "node": "./dist/timelineLanes.js",
+      "import": "./src/timelineLanes.ts",
+      "types": "./src/timelineLanes.ts"
+    },
     "./media-timing": {
       "bun": "./src/mediaTiming.ts",
       "node": "./dist/mediaTiming.js",
@@ -357,6 +363,11 @@
         "import": "./dist/timeSpans.js",
         "types": "./dist/timeSpans.d.ts",
         "default": "./dist/timeSpans.js"
+      },
+      "./timeline-lanes": {
+        "import": "./dist/timelineLanes.js",
+        "types": "./dist/timelineLanes.d.ts",
+        "default": "./dist/timelineLanes.js"
       },
       "./media-timing": {
         "import": "./dist/mediaTiming.js",

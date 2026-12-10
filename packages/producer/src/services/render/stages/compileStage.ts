@@ -121,11 +121,8 @@ export interface CompileStageResult {
   compileOnlyMs: number;
   /**
    * Capture-mode decision computed from `cfg.forceScreenshot` (caller
-   * default), `needsAlpha` (alpha output requires screenshot capture
-   * because BeginFrame doesn't preserve alpha on headless-shell), and
-   * the composition's `renderModeHints`. Locked at compile time; the
-   * sequencer threads this value through downstream capture stages
-   * instead of relying on `cfg.forceScreenshot` mutations.
+   * default) and the composition's `renderModeHints`. Locked at compile time;
+   * the sequencer threads this value through downstream capture stages.
    */
   forceScreenshot: boolean;
   /** Low-cardinality compile-time gate that disabled default drawElement:
@@ -273,20 +270,10 @@ export async function runCompileStage(input: CompileStageInput): Promise<Compile
   );
   assertNotAborted();
   const compileOnlyMs = Date.now() - compileStart;
-  // Fold three signals into a single capture-mode decision: caller's
-  // initial `cfg.forceScreenshot`, alpha-output (webm / mov / png-sequence —
-  // BeginFrame doesn't preserve alpha on Linux headless-shell), and the
-  // composition's `renderModeHints.recommendScreenshot`. The single
-  // write to `cfg.forceScreenshot` happens at the end of this block so
-  // the contract is enforceable by inspection.
-  // Alpha output forces screenshot because BeginFrame doesn't preserve alpha —
-  // but drawElement fast capture self-manages alpha (screenshot-launched
-  // browser + png drawElementImage, pixel-perfect; see createCaptureSession).
-  // Folding needsAlpha here would make the engine's forceScreenshot guard
-  // disable fast capture for every transparent render, so skip the fold when
-  // fast capture is on. Render-mode hints (e.g. raw requestAnimationFrame)
-  // still force screenshot below — those are correctness routings that
-  // drawElement must honor.
+  // Fold caller's initial `cfg.forceScreenshot` and the composition's
+  // `renderModeHints.recommendScreenshot` into a single capture-mode decision.
+  // BeginFrame preserves 8-bit PNG alpha on modern headless-shell, so alpha
+  // outputs no longer force screenshot mode.
   // Fast-capture 3D-transform gate.
   // drawElementImage paints CSS 3D rendering contexts incorrectly:
   // backface-visibility:hidden is ignored (mid-flip elements capture their
@@ -361,7 +348,7 @@ export async function runCompileStage(input: CompileStageInput): Promise<Compile
     cfg.enablePageSideCompositing = true;
     cfg.pageSideCompositingAutoDisabled = false;
   }
-  const callerForced = cfg.forceScreenshot || (needsAlpha && !cfg.useDrawElement);
+  const callerForced = cfg.forceScreenshot;
   const { forceScreenshot: hintForced } = applyRenderModeHints(callerForced, compiled, log);
   let forceScreenshot = hintForced;
   cfg.forceScreenshot = forceScreenshot;
