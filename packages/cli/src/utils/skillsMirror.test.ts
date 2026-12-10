@@ -357,6 +357,26 @@ describe("mirrorGlobalSkills", () => {
 
   // Pi natively discovers BOTH ~/.pi/agent/skills and the universal
   // ~/.agents/skills (pi's packages/coding-agent/docs/skills.md#locations).
+  // Gemini CLI treats ~/.agents/skills as an alias of ~/.gemini/skills and warns
+  // "Skill conflict detected" for every skill present in both.
+  it("does not mirror Gemini CLI, which reads the universal store", () => {
+    const home = makeHome();
+    seedStore(home, ["hyperframes"]);
+    installMarker(home, ".gemini");
+    mkdirSync(join(home, ".gemini", "skills", "mine"), { recursive: true });
+
+    const { mirrored } = mirrorGlobalSkills({
+      skills: ["hyperframes"],
+      home,
+      platform: "linux",
+      env: ENV,
+    });
+
+    expect(mirrored.map((entry) => entry.agent)).not.toContain("gemini-cli");
+    expect(existsSync(join(home, ".gemini", "skills", "hyperframes"))).toBe(false);
+    expect(existsSync(join(home, ".gemini", "skills", "mine"))).toBe(true);
+  });
+
   // A mirrored per-agent copy collides with the universal one and Pi skips
   // the universal entry on name conflict (#3294), so the mirror must not fan
   // out to it.
