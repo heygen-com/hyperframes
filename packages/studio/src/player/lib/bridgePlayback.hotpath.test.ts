@@ -63,4 +63,9 @@ describe("playback hot-path fast paths", () => {
     iframe.setAttribute("src", "https://other.example/index.html");
     expect(frameOrigins(iframe)).toEqual(["https://other.example"]);
   });
+
+  it("handles minimal iframe stubs without getAttribute in previewFrameOpaque", () => {
+    const sameOriginStub = { contentWindow: { document: {} } } as unknown as HTMLIFrameElement;
+    expect(previewFrameOpaque(sameOriginStub)).toBe(false);
+  });
 });

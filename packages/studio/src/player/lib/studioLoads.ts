@@ -41,7 +41,7 @@ export function expectPreviewDocument(iframe: HTMLIFrameElement, secret: string 
 }
 
 function sealedByAttribute(iframe: HTMLIFrameElement): boolean {
-  const flags = iframe.getAttribute("sandbox");
+  const flags = typeof iframe.getAttribute === "function" ? iframe.getAttribute("sandbox") : null;
   if (flags === null) return false;
   if (flags === "allow-scripts" || flags === "") return true;
   return !flags.toLowerCase().split(/\s+/).includes("allow-same-origin");
