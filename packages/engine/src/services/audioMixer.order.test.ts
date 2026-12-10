@@ -163,21 +163,24 @@ it("sub-mixes independent audio groups concurrently and keeps authored order whe
     };
   });
 
-  const startedGroups: string[] = [];
   const pendingGroups = new Map<string, () => void>();
   let activeGroups = 0;
   let peakGroups = 0;
   let finalInputs: string[] = [];
+  let onAllGroupsStarted = () => {};
+  const allGroupsStarted = new Promise<void>((resolve) => {
+    onAllGroupsStarted = resolve;
+  });
 
   runFfmpegMock.mockImplementation(async (args: string[]) => {
     const out = args.at(-1)!;
     const base = basename(out);
     if (base.startsWith("group-")) {
-      startedGroups.push(base);
       activeGroups += 1;
       peakGroups = Math.max(peakGroups, activeGroups);
       await new Promise<void>((resolve) => {
         pendingGroups.set(base, resolve);
+        if (pendingGroups.size === groupIds.length) onAllGroupsStarted();
       });
       activeGroups -= 1;
     } else if (base === "master-sum.wav") {
@@ -195,23 +198,9 @@ it("sub-mixes independent audio groups concurrently and keeps authored order whe
     1,
   );
 
-  // Flush microtasks/I/O turns so all concurrent group tasks reach runFfmpeg before releasing.
-  for (let turn = 0; turn < 20 && startedGroups.length < groupIds.length; turn += 1) {
-    await setImmediate();
-    if (pendingGroups.size > 0 && startedGroups.length < groupIds.length) {
-      // Allow another tick for concurrent siblings; only release once no new group starts.
-      const before = startedGroups.length;
-      await setImmediate();
-      if (startedGroups.length === before) {
-        for (const [name, fn] of [...pendingGroups.entries()].reverse()) {
-          pendingGroups.delete(name);
-          fn();
-        }
-      }
-    }
-  }
-  for (const [name, fn] of [...pendingGroups.entries()].reverse()) {
-    pendingGroups.delete(name);
+  // Every group sub-mix must enter runFfmpeg concurrently before any resolves.
+  await allGroupsStarted;
+  for (const [, fn] of [...pendingGroups.entries()].reverse()) {
     fn();
     await setImmediate();
   }
