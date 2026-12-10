@@ -1,7 +1,8 @@
 import { scanHtmlOpeningTags, decodeAuthoredAttribute } from "@hyperframes/parsers";
-import { type BigIntStats, statSync } from "node:fs";
+import { type BigIntStats } from "node:fs";
+import { stat } from "node:fs/promises";
 import { sourceVersion } from "./proxyCacheKey.js";
-import { realpath } from "./safePath.js";
+import { realpathOff } from "./safePath.js";
 import { readsProjectMediaOff } from "./outsideFile.js";
 import { VIDEO_EXTS } from "./mediaExtensions.js";
 import { extname, sep } from "node:path";
@@ -262,6 +263,7 @@ const UNREADABLE_RETRY_MS = 60_000;
 async function probeCodecFacts(
   filePath: string,
   runner?: FfprobeRunner,
+  bytes?: number,
 ): Promise<AssetCodecFacts | null | typeof UNREADABLE | undefined> {
   const metadata = runner
     ? await probeMediaMetadata(filePath, runner)
@@ -277,7 +279,7 @@ async function probeCodecFacts(
     : undefined;
   const hasAlpha = videoHasAlpha(codecName, metadata.hasAlpha === true, decodedPlane);
   const toneMaps = !hasAlpha && (await toneMapsHdr(metadata.color.hdrTransfer));
-  const source = metadata.source && withSoundAndSize(metadata.source, metadata.hasAudio, filePath);
+  const source = metadata.source && withSoundAndSize(metadata.source, metadata.hasAudio, bytes);
   return codecFactsFor(codecName, hasAlpha, source, toneMaps, metadata.color.pixelFormat);
 }
 
@@ -285,9 +287,8 @@ async function probeCodecFacts(
 function withSoundAndSize(
   source: PreviewSourceFacts,
   hasAudio: boolean | undefined,
-  filePath: string,
+  bytes: number | undefined,
 ): PreviewSourceFacts {
-  const bytes = statSync(filePath, { throwIfNoEntry: false })?.size;
   return {
     ...source,
     ...(hasAudio !== undefined && { hasAudio }),
@@ -345,9 +346,12 @@ function rememberProbeResult(
   cache.set(filePath, result);
 }
 
-function fileState(path: string): { target: string; version: string } | null {
+async function fileStateAsync(
+  path: string,
+): Promise<{ target: string; version: string; bytes: number } | null> {
   try {
-    return { target: realpath(path), version: sourceVersion(statSync(path, { bigint: true })) };
+    const [target, info] = await Promise.all([realpathOff(path), stat(path, { bigint: true })]);
+    return { target, version: sourceVersion(info), bytes: Number(info.size) };
   } catch {
     return null;
   }
@@ -363,7 +367,7 @@ export async function probeAssetCodec(
   cache: MediaCodecProbeCache = defaultProbeCache,
   checked?: BigIntStats,
 ): Promise<AssetCodecFacts | null> {
-  const now = fileState(filePath);
+  const now = await fileStateAsync(filePath);
   if (!now || (checked && now.version !== sourceVersion(checked))) return null;
   const cached = cache.get(filePath);
   if (
@@ -375,12 +379,17 @@ export async function probeAssetCodec(
     rememberProbeResult(cache, filePath, cached);
     return cached.facts;
   }
-  const probed = await probeCodecFacts(filePath, runner);
+  const probed = await probeCodecFacts(filePath, runner, now.bytes);
   if (probed === undefined) return null;
   const facts = probed === UNREADABLE ? null : probed;
-  if (fileState(filePath)?.version !== now.version) return checked ? null : facts;
+  if ((await fileStateAsync(filePath))?.version !== now.version) return checked ? null : facts;
   const retryAt = probed === UNREADABLE ? Date.now() + UNREADABLE_RETRY_MS : undefined;
-  rememberProbeResult(cache, filePath, { ...now, facts, ...(retryAt && { retryAt }) });
+  rememberProbeResult(cache, filePath, {
+    target: now.target,
+    version: now.version,
+    facts,
+    ...(retryAt && { retryAt }),
+  });
   return facts;
 }
 
