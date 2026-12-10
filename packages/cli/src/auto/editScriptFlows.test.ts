@@ -78,8 +78,14 @@ describe("a value is judged wherever it is written when a markup write the page 
       "markup joined at run time and appended to a local",
       `${LOCAL}\n  ${EQ}\n  html += eq.repeat(0) + "<" + "img src" + eq + "x o" + "nerror" + eq + "tl.play()>";`,
     ],
-    ["markup joined from a list and assigned to a local", `${LOCAL}\n  ${EQ}\n  html = ${JOINED_TAG};`],
-    ["markup a function returns, given to a local", `${LOCAL}\n  ${EQ}\n  html = (() => ${JOINED_TAG})();`],
+    [
+      "markup joined from a list and assigned to a local",
+      `${LOCAL}\n  ${EQ}\n  html = ${JOINED_TAG};`,
+    ],
+    [
+      "markup a function returns, given to a local",
+      `${LOCAL}\n  ${EQ}\n  html = (() => ${JOINED_TAG})();`,
+    ],
   ])("refuses %s, at the edit and at the save", (_, now) => {
     refused(PAGE, LOCAL, now);
   });
@@ -134,7 +140,8 @@ describe("a call into a library the page loads is given only addresses that can 
 });
 
 describe("an address a page already writes is judged by every value that reaches it", () => {
-  const PAGE = pageWith(`  const DEFAULTS = { avatar: "assets/pic.png", green: "#2bd46b", handle: "@sample" };
+  const PAGE =
+    pageWith(`  const DEFAULTS = { avatar: "assets/pic.png", green: "#2bd46b", handle: "@sample" };
   const P = Object.assign({}, DEFAULTS, window.__EFFECT_PARAMS || {});
   const $ = (id) => document.getElementById(id);
   [...$("root").children].forEach((c) => { c.style.setProperty("--green", P.green); });
@@ -176,12 +183,18 @@ describe("a style value built in code is judged by every property that can load 
   // Each fails without the fix: the properties were matched by a few names as spelled.
   it.each([
     ["a reflection", ...after(`tl.set("#title", { webkitBoxReflect: ${FAR_CSS} }, 1);`)],
-    ["a list style written with a dash", ...after(`tl.set("#title", { "list-style": ${FAR_CSS} }, 1);`)],
+    [
+      "a list style written with a dash",
+      ...after(`tl.set("#title", { "list-style": ${FAR_CSS} }, 1);`),
+    ],
     [
       "a reflection with its prefix written out",
       ...after(`tl.set("#title", { "-webkit-box-reflect": ${FAR_CSS} }, 1);`),
     ],
-    ["a reflection inside a tween's css", ...after(`tl.set("#title", { css: { webkitBoxReflect: ${FAR_CSS} } }, 1);`)],
+    [
+      "a reflection inside a tween's css",
+      ...after(`tl.set("#title", { css: { webkitBoxReflect: ${FAR_CSS} } }, 1);`),
+    ],
     [
       "a reflection set as a property of the style",
       SET_INK,
