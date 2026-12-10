@@ -3064,6 +3064,8 @@ export function isAppleGpuDiskCapture(args: {
 export function shouldStreamParallelCapture(args: {
   /** Router switch for this render — see isCaptureParallelStreamRouterEnabled. */
   routerEnabled: boolean;
+  /** True only when HF_CAPTURE_PARALLEL_STREAM was explicitly opted in. */
+  explicitOptIn?: boolean;
   workerCount: number;
   /** cfg.useDrawElement AFTER resolveConfig clamps. */
   useDrawElement: boolean;
@@ -3076,13 +3078,15 @@ export function shouldStreamParallelCapture(args: {
    * hasShaderTransitions) that never stream. */
   layeredOrEffectRoute: boolean;
 }): boolean {
+  const formatEligible =
+    outputUsesH264Pipeline(args.outputFormat) ||
+    args.outputFormat === "mov" ||
+    (args.outputFormat === "webm" && args.explicitOptIn === true);
   return (
     args.routerEnabled &&
     args.workerCount > 1 &&
     !args.useDrawElement &&
-    (outputUsesH264Pipeline(args.outputFormat) ||
-      args.outputFormat === "mov" ||
-      args.outputFormat === "webm") &&
+    formatEligible &&
     args.streamingOk &&
     !args.layeredOrEffectRoute
   );
@@ -4944,8 +4948,9 @@ async function executeRenderPipeline(input: {
     // Reads `cfg.useDrawElement` after the clamp above, so it sees the
     // capture mode this render will actually use.
     const parallelCaptureMode = parallelCaptureModeNow();
+    const captureOverrides = cfg.captureOverrides ?? {};
     const captureParallelStreamRouterEnabled = isCaptureParallelStreamRouterEnabled(
-      cfg.captureOverrides ?? {},
+      captureOverrides,
       parallelCaptureMode,
     );
     const captureParallelStreamArgs = {
@@ -4954,6 +4959,7 @@ async function executeRenderPipeline(input: {
       outputFormat,
       streamingOk: shouldUseStreamingEncode(cfg, outputFormat, 1, job.duration),
       layeredOrEffectRoute: hasHdrContent || compiled.hasShaderTransitions,
+      explicitOptIn: captureOverrides.captureParallelStream === true,
     };
     const captureParallelStreamEligible = shouldStreamParallelCapture({
       routerEnabled: captureParallelStreamRouterEnabled,
