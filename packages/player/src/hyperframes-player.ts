@@ -186,6 +186,7 @@ class HyperframesPlayer extends HTMLElement {
   private _currentTime = 0;
   private _duration = 0;
   private _paused = true;
+  private _buffering = false;
   /** True while the user is dragging the scrubber — makes seek() play audio at the
    * playhead (audible scrub) instead of positioning it silently. */
   private _scrubbing = false;
@@ -1509,6 +1510,7 @@ class HyperframesPlayer extends HTMLElement {
         enteringRange: this._enteringRange,
         awaitingPlaySeq: this._awaitingPlaySeq,
         awaitingPlayUntilMs: this._awaitingPlayUntilMs,
+        buffering: this._buffering,
       }),
       setPlaybackState: ({
         currentTime,
@@ -1518,6 +1520,7 @@ class HyperframesPlayer extends HTMLElement {
         enteringRange,
         awaitingPlaySeq,
         awaitingPlayUntilMs,
+        buffering,
       }) => {
         this._enteringRange = enteringRange === true;
         this._awaitingPlaySeq = awaitingPlaySeq ?? 0;
@@ -1525,6 +1528,7 @@ class HyperframesPlayer extends HTMLElement {
         this._currentTime = currentTime;
         this._setDuration(duration);
         this._paused = paused;
+        this._buffering = buffering === true;
         this._lastUpdateMs = lastUpdateMs;
       },
       getShaderLoadingMode: () => getShaderModeFromElement(this),

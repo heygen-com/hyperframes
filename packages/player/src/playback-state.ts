@@ -20,6 +20,7 @@ export interface PlaybackState {
   enteringRange?: boolean;
   awaitingPlaySeq?: number;
   awaitingPlayUntilMs?: number;
+  buffering?: boolean;
 }
 
 export interface PlaybackStateCallbacks {
@@ -41,6 +42,7 @@ type RuntimeStateData = {
   ended?: boolean;
   ownsRange?: boolean;
   playSeq?: number;
+  buffering?: boolean;
 };
 
 /** The runtime's exact time when it sends one (older runtimes send only the whole frame). */
@@ -211,14 +213,32 @@ export function applyRuntimeStateMessage(
     paused: nextPaused,
     enteringRange: bounds.entering,
     ...nextAwaitingPlay(data, current, completedPlayback),
+    buffering: data.buffering === true && !nextPaused,
   };
   if (wasPlaying && (nextPaused || completedPlayback)) callbacks.onRuntimeStopped?.();
 
   mirrorParentMedia(callbacks, wasPlaying, nextPaused, currentTime);
   reportTime(callbacks, current, next, nextPaused, currentTime, now);
+  announceRuntimeChanges(callbacks, current, next, completedPlayback);
 
   if (completedPlayback) endPlayback(callbacks, next, bounds.stopRuntime, currentTime);
   return next;
+}
+
+/** The runtime's own play, pause and waits reach the host as the events a <video> sends; an end sends only ended. */
+function announceRuntimeChanges(
+  callbacks: PlaybackStateCallbacks,
+  current: PlaybackState,
+  next: PlaybackState,
+  completedPlayback: boolean,
+): void {
+  if (next.paused !== current.paused && !completedPlayback) {
+    callbacks.dispatchEvent(new Event(next.paused ? "pause" : "play"));
+  }
+  const buffering = next.buffering === true;
+  if (buffering !== (current.buffering === true) && (buffering || !next.paused)) {
+    callbacks.dispatchEvent(new Event(buffering ? "waiting" : "playing"));
+  }
 }
 
 function endPlayback(
