@@ -1217,9 +1217,19 @@ function subsetToken(woff2Url: string): string {
   return createHash("sha1").update(woff2Url).digest("hex").slice(0, 12);
 }
 
+function resolveFontSeedCacheRoot(): string | undefined {
+  const raw = process.env.HYPERFRAMES_FONT_SEED_CACHE_DIR?.trim();
+  return raw || undefined;
+}
+
 /** One file per address: a variable font names the same address for every weight it covers. */
 function cachedWoff2Path(slug: string, woff2Url: string): string {
   return join(fontCacheDir(slug), `${subsetToken(woff2Url)}.woff2`);
+}
+
+function seedWoff2Path(slug: string, woff2Url: string): string | undefined {
+  const root = resolveFontSeedCacheRoot();
+  return root ? join(root, slug, `${subsetToken(woff2Url)}.woff2`) : undefined;
 }
 
 type GoogleFontFace = {
@@ -1488,8 +1498,22 @@ async function fetchFontResource<T>(
  * (4xx) so the caller skips that face. Throws {@link FontFetchError} on
  * transient (5xx / network) failures when `failClosedFontFetch` is set.
  */
+function readWoff2DataUriFromDisk(cachePath: string, seedPath: string | undefined): string | null {
+  try {
+    return `data:font/woff2;base64,${readFileSync(cachePath).toString("base64")}`;
+  } catch {
+    if (!seedPath) return null;
+    try {
+      return `data:font/woff2;base64,${readFileSync(seedPath).toString("base64")}`;
+    } catch {
+      return null;
+    }
+  }
+}
+
 async function ensureWoff2DataUri(
   cachePath: string,
+  seedPath: string | undefined,
   woff2Url: string,
   familyName: string,
   weight: string,
@@ -1498,12 +1522,10 @@ async function ensureWoff2DataUri(
   tally: FontAssetDiag,
 ): Promise<string | null> {
   tally.total += 1;
-  try {
-    const cached = `data:font/woff2;base64,${readFileSync(cachePath).toString("base64")}`;
+  const cached = readWoff2DataUriFromDisk(cachePath, seedPath);
+  if (cached !== null) {
     tally.diskCacheHit += 1;
     return cached;
-  } catch {
-    // Not cached yet — fall through to fetch.
   }
 
   const woff2What = `Google Fonts woff2 (${weight}/${style})` as const;
@@ -1559,19 +1581,25 @@ export function _clearGoogleFontCssCacheForTests(): void {
   rmSync(join(resolveFontCacheRoot(), GOOGLE_FONT_CSS_CACHE_DIR), { recursive: true, force: true });
 }
 
+function googleFontCssCacheFileName(url: string): string {
+  return `${createHash("sha256").update(url).digest("hex")}.json`;
+}
+
 // The lookup names the woff2 files, so it is cached on disk beside them; otherwise each new process
 // asks the network first and, offline, never reaches them. No family slug has an underscore.
 function googleFontCssCachePath(url: string): string {
-  return join(
-    fontCacheDir(GOOGLE_FONT_CSS_CACHE_DIR),
-    `${createHash("sha256").update(url).digest("hex")}.json`,
-  );
+  return join(fontCacheDir(GOOGLE_FONT_CSS_CACHE_DIR), googleFontCssCacheFileName(url));
 }
 
-function readCachedGoogleFontCss(url: string): GoogleFontCssResult | null {
+function seedGoogleFontCssCachePath(url: string): string | undefined {
+  const root = resolveFontSeedCacheRoot();
+  return root ? join(root, GOOGLE_FONT_CSS_CACHE_DIR, googleFontCssCacheFileName(url)) : undefined;
+}
+
+function parseCachedGoogleFontCss(path: string): GoogleFontCssResult | null {
   let cached: unknown;
   try {
-    cached = JSON.parse(readFileSync(googleFontCssCachePath(url), "utf8"));
+    cached = JSON.parse(readFileSync(path, "utf8"));
   } catch {
     return null;
   }
@@ -1579,6 +1607,13 @@ function readCachedGoogleFontCss(url: string): GoogleFontCssResult | null {
   const body: unknown = Reflect.get(cached, "body");
   const status: unknown = Reflect.get(cached, "status");
   return typeof body === "string" && typeof status === "number" ? { ok: true, body, status } : null;
+}
+
+function readCachedGoogleFontCss(url: string): GoogleFontCssResult | null {
+  const primary = parseCachedGoogleFontCss(googleFontCssCachePath(url));
+  if (primary) return primary;
+  const seedPath = seedGoogleFontCssCachePath(url);
+  return seedPath ? parseCachedGoogleFontCss(seedPath) : null;
 }
 
 /** Keeps only a lookup that named faces; written aside and renamed, so a reader never sees half of it. */
@@ -1830,6 +1865,7 @@ async function fetchGoogleFontStylesheet(
     const cachePath = cachedWoff2Path(slug, woff2Url);
     const dataUri = await ensureWoff2DataUri(
       cachePath,
+      seedWoff2Path(slug, woff2Url),
       woff2Url,
       familyName,
       weight,
