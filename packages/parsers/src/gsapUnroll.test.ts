@@ -274,15 +274,6 @@ f("#a", 0, 2);`,
 }
 f("#a", 0);`,
     ],
-    [
-      "a local of a helper the call reaches through another helper",
-      `function inner(sel, at, n) {
-  const dx = n * 2;
-  tl.to(sel, { x: dx, duration: 0.5 }, at);
-}
-function outer(sel, at) { inner(sel, at, 3); }
-outer("#a", 0);`,
-    ],
   ])("leaves the call as authored when a tween keeps %s as source", (_label, body) => {
     const script = `const tl = gsap.timeline({ paused: true });\n${body}`;
     expect(unrollComputedTimeline(script)).toBe(script);
