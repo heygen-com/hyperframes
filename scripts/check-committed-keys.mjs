@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readTrackedPaths } from "./check-tracked-artifacts.mjs";
@@ -7,6 +8,7 @@ const KEY_SHAPES = [
   /sk_V2_[A-Za-z0-9]+_[A-Za-z0-9]{8,}_[A-Za-z0-9]{24,}/g,
   /\bhg_[A-Za-z0-9]{24,}/g,
 ];
+const KEY_PREFIXES = [Buffer.from("sk_V2_"), Buffer.from("hg_")];
 const MAX_SCANNED_BYTES = 4 * 1024 * 1024;
 
 function looksRandom(value) {
@@ -29,24 +31,58 @@ export function lineOf(text, index) {
   return text.slice(0, index).split("\n").length;
 }
 
-export function checkCommittedKeys(cwd = process.cwd()) {
+/** Lists staged added/copied/modified/renamed paths so pre-commit scans only what the commit touches. */
+export function readStagedPaths(cwd = process.cwd()) {
+  const out = execFileSync("git", ["diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z"], {
+    cwd,
+    encoding: "utf8",
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  return out.split("\0").filter(Boolean);
+}
+
+/** Uses git grep as a fast prefilter for tracked non-binary files containing either key prefix. */
+export function readCandidatePaths(cwd = process.cwd()) {
+  const result = spawnSync("git", ["grep", "-I", "-l", "-z", "-F", "-e", "sk_V2_", "-e", "hg_"], {
+    cwd,
+    encoding: "utf8",
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  if (result.error || (result.status !== 0 && result.status !== 1)) {
+    return readTrackedPaths(cwd);
+  }
+  return result.stdout.split("\0").filter(Boolean);
+}
+
+export function checkCommittedKeys(cwd = process.cwd(), paths = readCandidatePaths(cwd)) {
   const hits = [];
-  for (const path of readTrackedPaths(cwd)) {
-    let buffer;
+  for (const path of paths) {
+    const full = resolve(cwd, path);
+    let size;
     try {
-      buffer = readFileSync(resolve(cwd, path));
+      size = statSync(full).size;
     } catch {
       continue;
     }
-    if (buffer.length > MAX_SCANNED_BYTES || buffer.includes(0)) continue;
+    if (size === 0 || size > MAX_SCANNED_BYTES) continue;
+    let buffer;
+    try {
+      buffer = readFileSync(full);
+    } catch {
+      continue;
+    }
+    if (!KEY_PREFIXES.some((prefix) => buffer.includes(prefix)) || buffer.includes(0)) continue;
     const text = buffer.toString("utf8");
     for (const index of findKeyShapedValues(text)) hits.push(`${path}:${lineOf(text, index)}`);
   }
   return hits.sort();
 }
 
-function main() {
-  const hits = checkCommittedKeys();
+function main(argv = process.argv.slice(2)) {
+  const staged = argv.includes("--staged");
+  const explicit = argv.filter((arg) => arg !== "--staged");
+  const paths = staged ? readStagedPaths() : explicit.length > 0 ? explicit : readCandidatePaths();
+  const hits = checkCommittedKeys(process.cwd(), paths);
   if (hits.length === 0) {
     console.log("Committed key check passed.");
     return;
