@@ -1286,7 +1286,7 @@ describe("beginFrameCapture adaptive damage probing", () => {
     expect(calls.slice(callsBeforeStatic).every((c) => !c.hasScreenshot)).toBe(true);
   });
 
-  it("returns cached frame and exits direct mode if Chrome omits screenshotData", async () => {
+  it("returns cached frame and exits direct mode when Chrome reports no damage without screenshotData", async () => {
     let seq = 0;
     let omitScreenshot = false;
     const { page, calls } = makeBeginFramePage((params) => ({
@@ -1309,6 +1309,62 @@ describe("beginFrameCapture adaptive damage probing", () => {
     expect(stillStatic.hasDamage).toBe(false);
     expect(calls.length - nextCallsBefore).toBe(1);
     expect(calls.at(-1)?.hasScreenshot).toBe(false);
+  });
+
+  it("retries once in direct mode when a damaged frame omits screenshotData instead of duplicating the last frame", async () => {
+    let seq = 0;
+    let dropOnce = false;
+    const { page, calls } = makeBeginFramePage((params) => {
+      if (params.screenshot && dropOnce) {
+        dropOnce = false;
+        return { hasDamage: true, screenshotData: undefined };
+      }
+      return {
+        hasDamage: true,
+        screenshotData: params.screenshot ? frameB64(++seq) : undefined,
+      };
+    });
+
+    // Enter direct mode: frame 0 + 4 damaged probes + 1 direct frame.
+    let prevBuf = Buffer.alloc(0);
+    for (let i = 0; i < 6; i++) {
+      prevBuf = (await beginFrameCapture(page, opts, (i + 1) * interval, interval)).buffer;
+    }
+
+    dropOnce = true;
+    const beforeCall = calls.length;
+    const recovered = await beginFrameCapture(page, opts, 7 * interval, interval);
+    expect(recovered.hasDamage).toBe(true);
+    expect(recovered.buffer.equals(prevBuf)).toBe(false);
+    expect(recovered.buffer.toString()).toBe("frame-7");
+    expect(calls.length - beforeCall).toBe(2);
+    expect(calls.at(-1)?.frameTimeTicks).toBeCloseTo(7 * interval + 0.001, 6);
+  });
+
+  it("reports damage and drops cached state if the direct-mode retry also omits screenshotData", async () => {
+    let seq = 0;
+    let dropAll = false;
+    const { page, calls } = makeBeginFramePage((params) => ({
+      hasDamage: true,
+      screenshotData: params.screenshot && !dropAll ? frameB64(++seq) : undefined,
+    }));
+
+    for (let i = 0; i < 6; i++) {
+      await beginFrameCapture(page, opts, (i + 1) * interval, interval);
+    }
+
+    dropAll = true;
+    const failed = await beginFrameCapture(page, opts, 7 * interval, interval);
+    expect(failed.hasDamage).toBe(true);
+
+    // Next frame starts fresh (no probe against stale buffer) once captures recover.
+    dropAll = false;
+    const beforeNext = calls.length;
+    const next = await beginFrameCapture(page, opts, 8 * interval, interval);
+    expect(next.hasDamage).toBe(true);
+    expect(next.buffer.toString()).toBe("frame-7");
+    expect(calls.length - beforeNext).toBe(1);
+    expect(calls.at(-1)?.noDisplayUpdates).toBe(false);
   });
 
   it("resets adaptive state on forgetBeginFrameCapture", async () => {

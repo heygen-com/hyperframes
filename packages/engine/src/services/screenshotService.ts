@@ -108,9 +108,9 @@ export async function probeBeginFrameLiveness(
  * Requires chrome-headless-shell with --enable-begin-frame-control and
  * --deterministic-mode flags.
  */
-// Per-page BeginFrame state. Probing with a screenshot-less BeginFrame enables
-// static-frame reuse, but costs a second composite on every damaged frame; after
-// sustained damage we switch to single-call captures and re-probe with backoff.
+// Per-page BeginFrame state. Probe-mode screenshots use noDisplayUpdates so they do not
+// leave residual damage for the next probe; any BeginFrame sent elsewhere moves the display
+// past the cached buffer, so callers must call forgetBeginFrameCapture first.
 const INITIAL_PROBE_DAMAGE_STREAK = 4;
 const REPROBE_DAMAGE_STREAK = 2;
 const INITIAL_DIRECT_BURST = 8;
@@ -205,6 +205,33 @@ async function sendBeginFrame(
   }
 }
 
+async function recoverDirectCaptureWithoutScreenshot(
+  client: import("puppeteer-core").CDPSession,
+  page: Page,
+  state: BeginFramePageState,
+  frameTimeTicks: number,
+  interval: number,
+  screenshot: {
+    readonly format: "png" | "jpeg";
+    readonly quality?: number;
+    readonly optimizeForSpeed: true;
+  },
+): Promise<BeginFrameResult> {
+  const retry = await sendBeginFrame(client, {
+    frameTimeTicks: frameTimeTicks + 0.001,
+    interval,
+    screenshot,
+    noDisplayUpdates: false,
+  });
+  if (retry.screenshotData) {
+    const buffer = Buffer.from(retry.screenshotData, "base64");
+    lastFrameCache.set(page, nextStateAfterCapture(state, buffer));
+    return { buffer, hasDamage: true };
+  }
+  lastFrameCache.delete(page);
+  return { buffer: state.buffer, hasDamage: true };
+}
+
 export async function beginFrameCapture(
   page: Page,
   options: CaptureOptions,
@@ -251,11 +278,21 @@ export async function beginFrameCapture(
     buffer = Buffer.from(result.screenshotData, "base64");
     lastFrameCache.set(page, nextStateAfterCapture(state, buffer));
   } else if (state) {
-    buffer = state.buffer;
     if (!shouldProbe) {
-      lastFrameCache.set(page, initialProbeState(buffer));
-      return { buffer, hasDamage: false };
+      if (result.hasDamage) {
+        return recoverDirectCaptureWithoutScreenshot(
+          client,
+          page,
+          state,
+          frameTimeTicks,
+          interval,
+          screenshot,
+        );
+      }
+      lastFrameCache.set(page, initialProbeState(state.buffer));
+      return { buffer: state.buffer, hasDamage: false };
     }
+    buffer = state.buffer;
   } else {
     // Frame 0 always has damage, so this path is near-unreachable.
     // Force a composite with a tiny time advance.
