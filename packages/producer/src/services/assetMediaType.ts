@@ -60,7 +60,6 @@ function detectedAssetMediaType(profile: MediaProbeProfile): DetectedAssetMediaT
   return "unknown";
 }
 
-/** A video with no picture (an audio-only .mov): it plays its sound and draws nothing, as the preview does. */
 export const playsSoundOnly = (profile: MediaProbeProfile): boolean =>
   profile.visualKind === "none" && profile.hasAudioStream;
 
@@ -240,12 +239,12 @@ export async function preflightCompositionAssetMediaTypes(input: {
   // actionable diagnosis, while the type mismatch it also produces is a symptom.
   if (notMediaFingerprints.length > 0) throw new NotMediaPayloadError(notMediaFingerprints);
   if (mismatches.length > 0) throw new AssetMediaTypeMismatchError(mismatches);
-  // A video that plays sound only has no frames to extract or colour to probe: it leaves the video list, as a hidden
-  // clip does, and its sound stays in the audio list for the mixer.
-  const soundOnly = new Set(
+  const soundOnlyIds = new Set(
     [...profiles]
       .filter(([, profile]) => playsSoundOnly(profile))
       .flatMap(([path]) => byPath.get(path)!.map((reference) => reference.id)),
   );
-  input.composition.videos = input.composition.videos.filter((video) => !soundOnly.has(video.id));
+  input.composition.videos = input.composition.videos.filter(
+    (video) => !soundOnlyIds.has(video.id),
+  );
 }

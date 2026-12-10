@@ -889,7 +889,6 @@ async function resolveMediaDuration(
         await assertMediaPayload(filePath, elementIdentity);
         const signal = run?.assets.signal;
         const profile = await probeMediaProfile(filePath, { signal });
-        // A video with no picture is as long as its sound.
         if (tagName === "video" && !playsSoundOnly(profile)) {
           const { durationSeconds } = await extractMediaMetadata(filePath, { signal });
           return { profile, fileDuration: durationSeconds };
