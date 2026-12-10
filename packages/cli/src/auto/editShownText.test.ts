@@ -30,13 +30,13 @@ const ADDED = [
   ["a tag in an attribute's value", '<p id="line" title="&lt;img src=x onerror=go()&gt;">x</p>'],
 ] as const;
 
-describe("text the page shows is judged as markup where a script writes it back as markup", () => {
+describe("text the page shows is judged as markup, whatever its scripts write it back as", () => {
   it.each(ADDED)("refuses %s", (_, line) => {
     expect(reachAdded(page(LINE, "innerHTML"), page(line, "innerHTML"))).not.toBeNull();
   });
 
-  it.each(ADDED)("keeps %s where the page writes text only", (_, line) => {
-    expect(reachAdded(page(LINE, "textContent"), page(line, "textContent"))).toBeNull();
+  it.each(ADDED)("refuses %s where the page's scripts name only a text sink", (_, line) => {
+    expect(reachAdded(page(LINE, "textContent"), page(line, "textContent"))).not.toBeNull();
   });
 
   it("keeps new words with a sign in them", () => {
