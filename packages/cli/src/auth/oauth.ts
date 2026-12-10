@@ -320,7 +320,7 @@ export async function issueDeviceAuthorization(
   };
 }
 
-/** Wait for a previously issued device code to be approved, until it expires. */
+/** Wait until an issued device code is approved or expires. */
 export async function pollIssuedDeviceAuthorization(
   issued: IssuedDeviceAuthorization,
   opts: DeviceAuthorizationFlowOptions = {},

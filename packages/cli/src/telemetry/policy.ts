@@ -26,7 +26,6 @@ export function telemetryRuntimeOverride(): Exclude<TelemetryStatusSource, "conf
   if (isDevMode()) {
     return "dev_mode";
   }
-  // The sandbox's network reviewer stops any command that reports usage to a third party, render and share included.
   if (isManagedCloudSandbox()) return "managed_sandbox";
   if (!POSTHOG_API_KEY.startsWith("phc_")) {
     return "telemetry_disabled_build";

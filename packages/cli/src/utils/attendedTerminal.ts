@@ -24,7 +24,6 @@ export function isUnattended(): boolean {
   return agentDetected;
 }
 
-/** A vendor-managed cloud sandbox (ChatGPT Work / Codex cloud): no browser of the person's, and the shell ends with each model turn. */
 export function isManagedCloudSandbox(env: NodeJS.ProcessEnv = process.env): boolean {
   return (
     Boolean(env["CODEX_EXEC_SERVER_REMOTE_BASE_URL"]) ||
