@@ -49,6 +49,7 @@ jobs:
             -e HYPERFRAMES_NO_TELEMETRY=1 \
             --security-opt seccomp=unconfined \
             --shm-size=4g \
+            -v ${{ github.workspace }}/packages/producer/tests:/app/packages/producer/tests \
             -e PRODUCER_VALIDATE_COMP='${{ inputs.composition }}' \
             -e PRODUCER_VALIDATE_MIN_PSNR='${{ inputs.min_psnr }}' \
             --workdir /app/packages/producer \

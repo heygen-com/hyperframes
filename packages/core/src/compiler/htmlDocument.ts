@@ -541,8 +541,9 @@ function wipeScript(): string {
   return `<script>(function(){var c=document.currentScript;if(c)c.remove();var k=${key},t=window[k];if(typeof t==="function")t();delete window[k]})()</script>`;
 }
 
-function hasCspMeta(html: string): boolean {
+function cspMetaBefore(html: string, end: number): boolean {
   for (const tag of tagsOutsideCommentsAndRawText(html)) {
+    if (tag.start >= end) return false;
     if (
       !tag.closing &&
       tag.lowercaseName === "meta" &&
@@ -568,8 +569,8 @@ function findRuntimeSpan(html: string, head: number, runtimeTag: string) {
 
 export function withDocumentSecret(html: string, secret: string, runtimeUrl: string): string {
   const head = headContentStart(html);
-  if (EARLY_EVENT_HANDLER_ATTR.test(html.slice(0, head)) || hasCspMeta(html)) return html;
+  if (EARLY_EVENT_HANDLER_ATTR.test(html.slice(0, head))) return html;
   const span = findRuntimeSpan(html, head, previewRuntimeTag(runtimeUrl));
-  if (!span) return html;
+  if (!span || cspMetaBefore(html, span.end)) return html;
   return `${html.slice(0, span.start)}${handoffScript(secret)}${html.slice(span.start, span.end)}${wipeScript()}${html.slice(span.end)}`;
 }

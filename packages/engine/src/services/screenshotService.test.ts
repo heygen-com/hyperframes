@@ -1341,7 +1341,7 @@ describe("beginFrameCapture adaptive damage probing", () => {
     expect(calls.at(-1)?.frameTimeTicks).toBeCloseTo(7 * interval + 0.001, 6);
   });
 
-  it("reports damage and drops cached state if the direct-mode retry also omits screenshotData", async () => {
+  it("throws with the frame index and drops cached state if the direct-mode retry also omits screenshotData", async () => {
     let seq = 0;
     let dropAll = false;
     const { page, calls } = makeBeginFramePage((params) => ({
@@ -1350,20 +1350,61 @@ describe("beginFrameCapture adaptive damage probing", () => {
     }));
 
     for (let i = 0; i < 6; i++) {
-      await beginFrameCapture(page, opts, (i + 1) * interval, interval);
+      await beginFrameCapture(page, opts, (i + 1) * interval, interval, i);
     }
 
     dropAll = true;
-    const failed = await beginFrameCapture(page, opts, 7 * interval, interval);
-    expect(failed.hasDamage).toBe(true);
+    await expect(beginFrameCapture(page, opts, 7 * interval, interval, 42)).rejects.toThrow(
+      /frame 42/,
+    );
 
     // Next frame starts fresh (no probe against stale buffer) once captures recover.
     dropAll = false;
     const beforeNext = calls.length;
-    const next = await beginFrameCapture(page, opts, 8 * interval, interval);
+    const next = await beginFrameCapture(page, opts, 8 * interval, interval, 43);
     expect(next.hasDamage).toBe(true);
     expect(next.buffer.toString()).toBe("frame-7");
     expect(calls.length - beforeNext).toBe(1);
+    expect(calls.at(-1)?.noDisplayUpdates).toBe(false);
+  });
+
+  it("retries once in probe mode when a damaged capture omits screenshotData and throws with the frame index on double miss", async () => {
+    let seq = 0;
+    let dropScreenshots = 0;
+    const { page, calls } = makeBeginFramePage((params) => {
+      if (params.screenshot && dropScreenshots > 0) {
+        dropScreenshots -= 1;
+        return { hasDamage: true, screenshotData: undefined };
+      }
+      return {
+        hasDamage: true,
+        screenshotData: params.screenshot ? frameB64(++seq) : undefined,
+      };
+    });
+
+    // Frame 0 seeds cache in probe mode.
+    await beginFrameCapture(page, opts, interval, interval, 0);
+
+    // Single omit after a damaged probe recovers via retry.
+    dropScreenshots = 1;
+    const beforeRecover = calls.length;
+    const recovered = await beginFrameCapture(page, opts, 2 * interval, interval, 16);
+    expect(recovered.hasDamage).toBe(true);
+    expect(recovered.buffer.toString()).toBe("frame-2");
+    expect(calls.length - beforeRecover).toBe(3);
+
+    // Double omit after a damaged probe throws loudly with the frame index and drops cache.
+    dropScreenshots = 2;
+    await expect(beginFrameCapture(page, opts, 3 * interval, interval, 17)).rejects.toThrow(
+      /frame 17/,
+    );
+
+    // Next capture starts fresh with no probe against the dropped buffer.
+    dropScreenshots = 0;
+    const beforeFresh = calls.length;
+    const fresh = await beginFrameCapture(page, opts, 4 * interval, interval, 18);
+    expect(fresh.buffer.toString()).toBe("frame-3");
+    expect(calls.length - beforeFresh).toBe(1);
     expect(calls.at(-1)?.noDisplayUpdates).toBe(false);
   });
 

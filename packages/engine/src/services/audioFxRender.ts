@@ -27,6 +27,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { getAudioFxRuntimeScript } from "@hyperframes/core/audio-fx-runtime";
+import {
+  canRenderAudioFxChainInProcess,
+  renderAudioFxChainInProcess,
+} from "@hyperframes/core/audio-fx-processors";
 import { enabledAudioFxNodes, type HfAudioFxChain } from "@hyperframes/core/audio-fx";
 import { serializeAutomation, type HfAutomation } from "@hyperframes/core/audio-automation";
 import { removeScratch } from "@hyperframes/core/remove-scratch";
@@ -439,8 +443,15 @@ function chainPrerollSeconds(
   return seconds;
 }
 
+type SegmentPlanesRenderer = (
+  planes: Float32Array[],
+  sampleRate: number,
+  chain: HfAudioFxChain,
+  elapsed: number,
+) => Promise<Float32Array[]>;
+
 async function renderInSegments(
-  openPage: () => Promise<FxPage>,
+  renderPlanes: SegmentPlanesRenderer,
   inputWav: string,
   header: WavHeader,
   chain: HfAudioFxChain,
@@ -473,18 +484,7 @@ async function renderInSegments(
       }
       const planes = deinterleave(readFrames(inFd, header, seg.readFrom, seg.readTo), channels);
       applyInputGain(planes, options.inputGain);
-      // A fresh page per window, so the browser never holds more than one window of audio.
-      const page = await openPage();
-      let outPlanes: Float32Array[];
-      try {
-        await sendPlanesToPage(page, planes);
-        outPlanes = await readPlanesFromPage(
-          page,
-          await renderPlanesInPage(page, sampleRate, chain, "", seg.readFrom / sampleRate),
-        );
-      } finally {
-        await page.close().catch(() => undefined);
-      }
+      const outPlanes = await renderPlanes(planes, sampleRate, chain, seg.readFrom / sampleRate);
       const rendered = outPlanes[0]?.length ?? 0;
       if (rendered === 0) {
         throw new AudioFxRenderError(`Audio FX produced no samples for track ${options.trackId}`);
@@ -505,6 +505,37 @@ async function renderInSegments(
     if (outFd !== undefined) closeSync(outFd);
   }
   return gainAt !== null;
+}
+
+function browserSegmentRenderer(openPage: () => Promise<FxPage>): SegmentPlanesRenderer {
+  return async (planes, sampleRate, chain, elapsed) => {
+    // A fresh page per window so the browser never holds more than one window of audio.
+    const page = await openPage();
+    try {
+      await sendPlanesToPage(page, planes);
+      return await readPlanesFromPage(
+        page,
+        await renderPlanesInPage(page, sampleRate, chain, "", elapsed),
+      );
+    } finally {
+      await page.close().catch(() => undefined);
+    }
+  };
+}
+
+function finalizeRenderedPlanes(
+  outPlanes: Float32Array[],
+  input: WavData,
+  outputWav: string,
+  options: { trackId: string; envelope?: AudioFxEnvelope },
+): { path: string; envelopeBaked: boolean } {
+  if (outPlanes.length === 0 || (outPlanes[0]?.length ?? 0) === 0) {
+    throw new AudioFxRenderError(`Audio FX produced no samples for track ${options.trackId}`);
+  }
+  const gainAt = envelopeWalkerFor(options.envelope);
+  if (gainAt) applyEnvelopeToPlanes(outPlanes, input.sampleRate, gainAt);
+  writeWav(outputWav, interleave(outPlanes), input.sampleRate, outPlanes.length, input.float);
+  return { path: outputWav, envelopeBaked: gainAt !== null };
 }
 
 type AudioFxEnvelope = {
@@ -553,11 +584,28 @@ export async function applyAudioFxChain(
   const header = options.automation ? null : readWavHeader(inputWav);
   const streamed = header !== null && header.dataBytes > limits.aboveBytes;
 
+  const inProcess = canRenderAudioFxChainInProcess(chain, options.automation);
+
   if (streamed) {
+    if (inProcess) {
+      return {
+        path: outputWav,
+        envelopeBaked: await renderInSegments(
+          async (planes, sampleRate, segChain, elapsed) =>
+            renderAudioFxChainInProcess(planes, sampleRate, segChain, elapsed),
+          inputWav,
+          header,
+          chain,
+          outputWav,
+          options,
+          limits,
+        ),
+      };
+    }
     return withFxBrowser(options, async (openPage) => ({
       path: outputWav,
       envelopeBaked: await renderInSegments(
-        openPage,
+        browserSegmentRenderer(openPage),
         inputWav,
         header,
         chain,
@@ -580,14 +628,15 @@ export async function applyAudioFxChain(
   const input = readWav(inputWav);
   const planes = deinterleave(input.samples, input.channels);
   applyInputGain(planes, options.inputGain);
-  // An empty track has nothing to process — and an OfflineAudioContext of zero
-  // length throws, which is fatal for the WHOLE render rather than this track:
-  // the error travels past the mixer's per-track failure collector. ffmpeg
-  // writes an empty but structurally valid WAV whenever a clip's trim starts
-  // past the end of its source, so one mis-set `data-media-start` used to take
-  // the render down. Guarded here as well as in the runtime so an empty track
-  // never costs a browser.
   if ((planes[0]?.length ?? 0) === 0) return { path: inputWav, envelopeBaked: false };
+
+  if (inProcess) {
+    if (options.signal?.aborted) {
+      throw new AudioFxRenderError(`Audio FX cancelled for track ${options.trackId}`);
+    }
+    const outPlanes = renderAudioFxChainInProcess(planes, input.sampleRate, chain, 0);
+    return finalizeRenderedPlanes(outPlanes, input, outputWav, options);
+  }
 
   return withFxBrowser(options, async (openPage) => {
     const page = await openPage();
@@ -600,18 +649,7 @@ export async function applyAudioFxChain(
         options.automation ? serializeAutomation(options.automation) : "",
       );
       const outPlanes = await readPlanesFromPage(page, outLengths);
-      if (outPlanes.length === 0 || (outPlanes[0]?.length ?? 0) === 0) {
-        throw new AudioFxRenderError(`Audio FX produced no samples for track ${options.trackId}`);
-      }
-      // Null when the keyframes normalise away to nothing — then the mixer's
-      // own paths still own this track's gain, so say so rather than claiming
-      // a bake that never happened.
-      const gainAt = envelopeWalkerFor(options.envelope);
-      if (gainAt) applyEnvelopeToPlanes(outPlanes, input.sampleRate, gainAt);
-      // Same format in as out: a float input is a group sub-mix whose headroom
-      // must survive to its fader (see writeWav).
-      writeWav(outputWav, interleave(outPlanes), input.sampleRate, outPlanes.length, input.float);
-      return { path: outputWav, envelopeBaked: gainAt !== null };
+      return finalizeRenderedPlanes(outPlanes, input, outputWav, options);
     } finally {
       await page.close().catch(() => undefined);
     }

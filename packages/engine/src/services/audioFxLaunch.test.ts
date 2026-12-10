@@ -67,4 +67,61 @@ describe("audio effects browser launch", () => {
       ),
     );
   });
+
+  it("runs worklet-only and gain chains in-process without launching a browser", async () => {
+    acquire.mockClear();
+    acquire.mockRejectedValue(new Error("should not launch Chrome for worklet/gain chains"));
+    dir = mkdtempSync(join(tmpdir(), "hf-fx-inproc-"));
+    const input = join(dir, "in.wav");
+    const samples = Float32Array.from({ length: 4800 }, (_, i) =>
+      Math.sin((2 * Math.PI * 440 * i) / 48000),
+    );
+    writeWav(input, samples, 48000, 1, true);
+    const out = join(dir, "out.wav");
+    const chain = {
+      version: 1 as const,
+      nodes: [
+        {
+          type: "truepeak" as const,
+          id: "delivery",
+          params: { ceiling: -6, lookahead: 3, release: 80 },
+        },
+        { type: "gain" as const, id: "g", params: { gain: -3 } },
+      ],
+    };
+    const res = await applyAudioFxChain(input, chain, out, { trackId: "delivery" });
+    expect(res.path).toBe(out);
+    expect(acquire).not.toHaveBeenCalled();
+
+    const streamedOut = join(dir, "out-streamed.wav");
+    const streamed = await applyAudioFxChain(input, chain, streamedOut, {
+      trackId: "delivery-streamed",
+      streaming: {
+        aboveBytes: 1,
+        segmentSeconds: 0.05,
+        prerollSeconds: 0.02,
+        postrollSeconds: 0.02,
+      },
+    });
+    expect(streamed.path).toBe(streamedOut);
+    expect(acquire).not.toHaveBeenCalled();
+  });
+
+  it("honors abortSignal on in-process chains without launching a browser", async () => {
+    acquire.mockClear();
+    dir = mkdtempSync(join(tmpdir(), "hf-fx-abort-"));
+    const input = join(dir, "in.wav");
+    writeWav(input, new Float32Array(480), 48000, 1, true);
+    const ac = new AbortController();
+    ac.abort();
+    await expect(
+      applyAudioFxChain(
+        input,
+        { version: 1, nodes: [{ type: "truepeak", id: "delivery", params: { ceiling: -1 } }] },
+        join(dir, "out.wav"),
+        { trackId: "delivery", signal: ac.signal },
+      ),
+    ).rejects.toThrow(AudioFxRenderError);
+    expect(acquire).not.toHaveBeenCalled();
+  });
 });
