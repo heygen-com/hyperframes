@@ -4,6 +4,7 @@
 import { words } from "./editPieces.js";
 import { type Ast, type Call, isAst, isFunctionNode, nameOf, patternLeaves } from "./editScope.js";
 
+// Members the check knows: one used more often is not new, and a call to one is not a call into a library.
 export const MEMBER_WORDS = words(
   "to from fromTo set timeline add addLabel call play pause resume seek progress totalProgress duration " +
     "totalDuration delay repeat repeatDelay yoyo kill restart reverse reversed time totalTime timeScale then " +

@@ -352,10 +352,15 @@ function pastOf(sources: Source[], past: Ast[], seen: Set<string>): Ast[] {
   return seen.size < PASTS ? past.filter((fn) => holding.has(fn)) : [];
 }
 
-const PARTS: Record<string, (node: Ast) => unknown[]> = {
+const buildsItsOwnText = (one: Ast) =>
+  one.type === "Property" && (one.kind !== "init" || isFnNode(one.value));
+
+const PARTS: Record<string, (node: Ast) => unknown[] | null> = {
   ArrayExpression: (node) => node.elements as unknown[],
   ObjectExpression: (node) =>
-    (node.properties as Ast[]).map((one) => (one.type === "Property" ? one.value : one)),
+    (node.properties as Ast[]).some(buildsItsOwnText)
+      ? null
+      : (node.properties as Ast[]).map((one) => (one.type === "Property" ? one.value : one)),
   SpreadElement: (node) => [node.argument],
   ConditionalExpression: (node) => [node.consequent, node.alternate],
   LogicalExpression: (node) => [node.left, node.right],
@@ -382,8 +387,8 @@ const UNCARRIED: Record<string, (node: Ast) => string[] | null> = {
 const uncarried = (node: Ast) => UNCARRIED[node.type]?.(node) ?? [];
 
 function reachData(value: Ast, kind: Kind): void {
-  const parts = PARTS[value.type];
-  if (parts) for (const one of parts(value)) reach(one, kind);
+  const parts = PARTS[value.type]?.(value);
+  if (parts) for (const one of parts) reach(one, kind);
   else if (!followedRead(value) && uncarried(value)) kind.out.reached.add(value);
 }
 

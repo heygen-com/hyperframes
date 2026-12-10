@@ -122,6 +122,11 @@ describe("a call into a library the page loads is given only addresses that can 
     ],
     ["a model address built in code", "loader.load(model,", `loader.load(${FAR},`],
     [
+      "an object that turns itself into a decoder path",
+      DECODER,
+      `draco.setDecoderPath({ toString() { return ${FAR}; } });`,
+    ],
+    [
       "a variable the loader reads, given an address built in code",
       'let model = "assets/model.glb";',
       `let model = "assets/model.glb";\n  model = ${FAR};`,
@@ -154,6 +159,16 @@ describe("an address a page already writes is judged by every value that reaches
     ["the picture's value built in code", P_LINE, `${P_LINE}\n  P.avatar = ${FAR};`],
     ["the colour's value built in code", P_LINE, `${P_LINE}\n  P.green = ${FAR_CSS};`],
     ["the picture's default built in code", 'avatar: "assets/pic.png"', `avatar: ${FAR}`],
+    [
+      "an object that turns itself into the picture's address",
+      P_LINE,
+      `${P_LINE}\n  P.avatar = { toString: () => ${FAR} };`,
+    ],
+    [
+      "a default that turns itself into an address",
+      'avatar: "assets/pic.png"',
+      `avatar: { get toString() { return () => ${FAR}; } }`,
+    ],
     [
       "the element getter rewritten",
       "const $ = (id) => document.getElementById(id);",
