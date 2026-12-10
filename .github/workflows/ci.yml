@@ -399,7 +399,7 @@ jobs:
           node-version: 22
       - uses: ./.github/actions/prepare-ffmpeg-bin
       - run: bash scripts/ci/install-workspace-dependencies.sh
-      - run: bun run build
+      - run: bun run build:cli
         env:
           VITE_STUDIO_OPAQUE_PREVIEW_ENABLED: ${{ matrix.preview == 'sealed' && '1' || '0' }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -434,7 +434,13 @@ jobs:
       - id: build
         if: github.event_name == 'merge_group'
         continue-on-error: true
-        run: bash scripts/ci/install-workspace-dependencies.sh && bun run build
+        run: |
+          bash scripts/ci/install-workspace-dependencies.sh
+          if node -e 'process.exit(JSON.parse(require("fs").readFileSync("package.json", "utf8")).scripts["build:cli"] ? 0 : 1)'; then
+            bun run build:cli
+          else
+            bun run build
+          fi
         env:
           VITE_STUDIO_OPAQUE_PREVIEW_ENABLED: "1"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -769,6 +775,18 @@ jobs:
         env:
           NODE_OPTIONS: --import ${{ github.workspace }}/scripts/test-clock-ahead.mjs
           HYPERFRAMES_BROWSER_PATH: ${{ steps.workspace.outputs.chrome-path }}
+
+  test-support-servers:
+    name: Test (servers)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          lfs: true
+      - uses: ./.github/actions/setup-test-workspace
       # gcp-cloud-run reads the same clock from its bunfig.toml: NODE_OPTIONS does not reach `bun test`.
       - run: bun run --filter '@hyperframes/{studio-server,aws-lambda,gcp-cloud-run}' test
 
@@ -815,6 +833,7 @@ jobs:
         test-runtime,
         test-cli,
         test-support,
+        test-support-servers,
         test-skills,
       ]
     # Keep the existing required `Test` context authoritative for producer
@@ -834,10 +853,10 @@ jobs:
           echo "::error::Producer unit/integration tests did not succeed."
           exit 1
       - name: Require package test shards
-        if: needs.changes.outputs.code == 'true' && (needs.test-studio.result != 'success' || needs.test-runtime.result != 'success' || needs.test-cli.result != 'success' || needs.test-support.result != 'success')
+        if: needs.changes.outputs.code == 'true' && (needs.test-studio.result != 'success' || needs.test-runtime.result != 'success' || needs.test-cli.result != 'success' || needs.test-support.result != 'success' || needs.test-support-servers.result != 'success')
         run: |
           echo "::error::A package test shard did not succeed."
-          echo "studio=${{ needs.test-studio.result }} runtime=${{ needs.test-runtime.result }} cli=${{ needs.test-cli.result }} support=${{ needs.test-support.result }}"
+          echo "studio=${{ needs.test-studio.result }} runtime=${{ needs.test-runtime.result }} cli=${{ needs.test-cli.result }} support=${{ needs.test-support.result }} servers=${{ needs.test-support-servers.result }}"
           exit 1
       - name: Require skills tests
         if: needs.changes.outputs.skills == 'true' && needs.test-skills.result != 'success'
@@ -1170,20 +1189,6 @@ jobs:
             packages/studio/data/projects/aroll-backdrop
           cp -R packages/studio/tests/e2e/fixtures/preview-video-regression \
             packages/studio/data/projects/preview-video-regression
-      - name: Build the base the viewport gate compares against
-        # The first parent of the checked-out commit, as in base-file.sh. Measured only when the head misses a budget.
-        run: |
-          set -euo pipefail
-          base="$(git cat-file -p HEAD | awk '/^parent /{print $2; exit}')"
-          git fetch --no-tags --depth=1 origin "$base"
-          GIT_LFS_SKIP_SMUDGE=1 git worktree add --detach /tmp/studio-base "$base"
-          cd /tmp/studio-base
-          bash scripts/ci/install-workspace-dependencies.sh
-          bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
-          bun run --cwd packages/core build
-          bun run --cwd packages/core build:hyperframes-runtime
-          # The same projects as the head's server, so neither side serves more than the other.
-          cp -R "$GITHUB_WORKSPACE/packages/studio/data" packages/studio/data
       - name: Read the base branch's work-count ceilings
         # A ceiling may not disappear, or rise without a new reason, against the branch this PR merges into.
         if: github.event_name == 'pull_request'
@@ -1209,29 +1214,69 @@ jobs:
             echo "FAIL: studio dev server did not start on port ${port}"
             return 1
           }
+          ensure_base_built() {
+            [ -d /tmp/studio-base/packages/studio ] && return 0
+            local base
+            base="$(git cat-file -p HEAD | awk '/^parent /{print $2; exit}')"
+            git fetch --no-tags --depth=1 origin "$base"
+            GIT_LFS_SKIP_SMUDGE=1 git worktree add --detach /tmp/studio-base "$base"
+            (
+              cd /tmp/studio-base
+              bash scripts/ci/install-workspace-dependencies.sh
+              bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
+              bun run --cwd packages/core build
+              cp -R "$GITHUB_WORKSPACE/packages/studio/data" packages/studio/data
+            )
+          }
+          needs_base_comparison() {
+            node --input-type=module -e '
+              import { readFileSync } from "node:fs";
+              import { shouldCompareWithBase } from "./packages/studio/tests/e2e/timeline-viewport-verdict.mjs";
+              try {
+                const e = JSON.parse(readFileSync(process.argv[1], "utf8"));
+                process.exit(shouldCompareWithBase(e.attempts) ? 0 : 1);
+              } catch {
+                process.exit(1);
+              }
+            ' "$1"
+          }
           trap stop_servers EXIT
 
           # One arm at a time, so no other arm's Vite module graph competes with the measured browser.
-          # The base page loads only if the head misses a budget; production React matches shipped
-          # rendering, and the gate asserts that runtime before timing.
+          # Build and start the base server only when the head misses a timing budget.
           run_arm() {
             local arm="$1" port="$2" virtualization="$3" count="$4" enabled="$5"
-            NODE_ENV=production VITE_STUDIO_TIMELINE_ROW_VIRTUALIZATION_ENABLED="$enabled" \
-              bun run --cwd /tmp/studio-base/packages/studio dev -- --port "$((port + 10))" --strictPort &
-            SERVER_PIDS+=($!)
             NODE_ENV=production VITE_STUDIO_TIMELINE_ROW_VIRTUALIZATION_ENABLED="$enabled" \
               bun run --cwd packages/studio dev -- --port "$port" --strictPort &
             SERVER_PIDS+=($!)
             local status=0
-            if wait_for_server "$((port + 10))" && wait_for_server "$port"; then
+            if wait_for_server "$port"; then
               STUDIO_URL="http://localhost:${port}/#project/timeline-virtualization" \
-                BASE_STUDIO_URL="http://localhost:$((port + 10))/#project/timeline-virtualization" \
                 TIMELINE_ROW_VIRTUALIZATION="$virtualization" \
                 TIMELINE_ELEMENT_COUNT="$count" \
                 TIMELINE_TIER=ci \
                 node packages/studio/tests/e2e/timeline-virtualization.mjs \
                 | tee "/tmp/timeline-gate-${arm}.json" \
                 || status=$?
+              if (( status != 0 )) && needs_base_comparison "/tmp/timeline-gate-${arm}.json"; then
+                ensure_base_built
+                NODE_ENV=production VITE_STUDIO_TIMELINE_ROW_VIRTUALIZATION_ENABLED="$enabled" \
+                  bun run --cwd /tmp/studio-base/packages/studio dev -- --port "$((port + 10))" --strictPort &
+                SERVER_PIDS+=($!)
+                status=0
+                if wait_for_server "$((port + 10))"; then
+                  STUDIO_URL="http://localhost:${port}/#project/timeline-virtualization" \
+                    BASE_STUDIO_URL="http://localhost:$((port + 10))/#project/timeline-virtualization" \
+                    TIMELINE_ROW_VIRTUALIZATION="$virtualization" \
+                    TIMELINE_ELEMENT_COUNT="$count" \
+                    TIMELINE_TIER=ci \
+                    node packages/studio/tests/e2e/timeline-virtualization.mjs \
+                    | tee "/tmp/timeline-gate-${arm}.json" \
+                    || status=$?
+                else
+                  status=1
+                fi
+              fi
             else
               status=1
             fi
@@ -1350,9 +1395,6 @@ jobs:
           STUDIO_URL="http://localhost:5317/#project/inline-text-caret" \
             EVIDENCE_DIR=/tmp/inline-text-caret \
             node packages/studio/tests/e2e/inline-text-caret.mjs
-      - name: Install ffmpeg for the paused-video fixture
-        if: success() || failure()
-        uses: ./.github/actions/install-ffmpeg-linux
       - name: Verify paused-video sockets, picture quality and native recovery
         # Counts the undo's wait for a socket, not its total time: unpinned it is 0 ms.
         if: success() || failure()
@@ -1691,7 +1733,7 @@ jobs:
           node-version: 22
       - uses: ./.github/actions/prepare-ffmpeg-bin
       - run: bash scripts/ci/install-workspace-dependencies.sh
-      - run: bun run build
+      - run: bun run build:cli
 
       # Pack the CLI as a tarball (simulates what `npm publish` produces)
       - name: Pack CLI tarball
@@ -1766,8 +1808,8 @@ jobs:
       - uses: ./.github/actions/prepare-ffmpeg-bin
       - name: Install dependencies
         run: bash scripts/ci/install-workspace-dependencies.sh
-      - name: Build monorepo
-        run: bun run build
+      - name: Build CLI and prerequisites
+        run: bun run build:cli
 
       - name: Create smoke input video
         run: |
