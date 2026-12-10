@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import type { ParentMediaManager } from "./parent-media.js";
 import { applyRuntimeStateMessage, type PlaybackState } from "./playback-state.js";
 
-function harness(paused: boolean) {
+function harness(paused: boolean, extra: Partial<PlaybackState> = {}) {
   const events: string[] = [];
-  let state: PlaybackState = { currentTime: 1, duration: 10, paused, lastUpdateMs: 0 };
+  let state: PlaybackState = { currentTime: 1, duration: 10, paused, lastUpdateMs: 0, ...extra };
   const apply = (isPlaying: boolean, time = 1, buffering = false) =>
     (state = applyRuntimeStateMessage(
       { frame: time * 30, currentTime: time, isPlaying, buffering },
@@ -60,6 +60,28 @@ describe("applyRuntimeStateMessage", () => {
     apply(true, 1, true);
     apply(false, 1, false);
     expect(events).toEqual(["waiting", "pause"]);
+  });
+
+  it("ignores a playing state the runtime sent before a local pause reached it", () => {
+    const { events, apply } = harness(true, { awaitingPauseUntilMs: performance.now() + 1_000 });
+    expect(apply(true).paused).toBe(true);
+    expect(events).toEqual([]);
+  });
+
+  it("announces play once the runtime reports paused and then starts again, or plays past the wait", () => {
+    const confirmed = harness(true, { awaitingPauseUntilMs: performance.now() + 1_000 });
+    confirmed.apply(false);
+    confirmed.apply(true);
+    expect(confirmed.events).toEqual(["play"]);
+    const kept = harness(true, { awaitingPauseUntilMs: performance.now() - 1 });
+    kept.apply(true);
+    expect(kept.events).toEqual(["play"]);
+  });
+
+  it("announces no wait for a hold the film's end cut short", () => {
+    const { events, apply } = harness(false);
+    apply(false, 10, true);
+    expect(events).toEqual(["ended"]);
   });
 
   it("announces only ended when the runtime finishes", () => {

@@ -20,6 +20,7 @@ export interface PlaybackState {
   enteringRange?: boolean;
   awaitingPlaySeq?: number;
   awaitingPlayUntilMs?: number;
+  awaitingPauseUntilMs?: number;
   buffering?: boolean;
 }
 
@@ -144,6 +145,17 @@ function isStalePrePlayState(data: RuntimeStateData, current: PlaybackState, now
   return current.awaitingPlayUntilMs !== undefined && current.awaitingPlayUntilMs > now;
 }
 
+/** A state the runtime sent before the player's last play, pause or seek reached it, for at most the grace. */
+function isStaleState(
+  data: RuntimeStateData,
+  current: PlaybackState,
+  now: number,
+  completedPlayback: boolean,
+): boolean {
+  if (!data.isPlaying) return !completedPlayback && isStalePrePlayState(data, current, now);
+  return current.paused && (current.awaitingPauseUntilMs ?? 0) > now;
+}
+
 function nextAwaitingPlay(
   data: RuntimeStateData,
   current: PlaybackState,
@@ -201,8 +213,7 @@ export function applyRuntimeStateMessage(
   const nextPaused = !data.isPlaying;
   const completedPlayback = atEnd && playing;
 
-  // Drop pre-play paused heartbeats until the runtime echoes playSeq (or legacy grace expires).
-  if (nextPaused && !completedPlayback && isStalePrePlayState(data, current, now)) return current;
+  if (isStaleState(data, current, now, completedPlayback)) return current;
   if (completedPlayback && callbacks.getLoop()) {
     return restartLoopedPlayback(current, loopStart, now, callbacks);
   }
@@ -213,6 +224,7 @@ export function applyRuntimeStateMessage(
     paused: nextPaused,
     enteringRange: bounds.entering,
     ...nextAwaitingPlay(data, current, completedPlayback),
+    awaitingPauseUntilMs: 0,
     buffering: data.buffering === true && !nextPaused,
   };
   if (wasPlaying && (nextPaused || completedPlayback)) callbacks.onRuntimeStopped?.();
