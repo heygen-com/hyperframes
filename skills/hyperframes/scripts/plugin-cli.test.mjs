@@ -409,8 +409,11 @@ for (const bundle of [
 // turned off update checks and standalone skill refreshes.
 for (const [layout, bundle, workDir] of [
   [".agents", "user project/.agents", "user project"],
+  [".agent", "user project/.agent", "user project"],
   [".claude", "user project/.claude", "user project"],
   [".claude, run from a subfolder", "user project/.claude", "user project/sub"],
+  [".gemini", "user project/.gemini", "user project"],
+  [".gemini, run from a subfolder", "user project/.gemini", "user project/sub"],
   ["the project's skills folder", "user project", "user project"],
   ["the project's skills folder, run from a subfolder", "user project", "user project/sub"],
   ["a monorepo package, run from the monorepo", "user project/packages/video", "user project"],
