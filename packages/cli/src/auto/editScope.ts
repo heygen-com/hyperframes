@@ -15,18 +15,22 @@ export const childrenOf = (node: Ast, except: string[] = []): Ast[] =>
     .flatMap(([, value]) => (Array.isArray(value) ? value : [value]))
     .filter(isAst);
 
-export function boundBy(node: unknown): string[] {
+const PATTERN_PARTS: Record<string, (node: Ast) => unknown[]> = {
+  ObjectPattern: (node) =>
+    (node.properties as Ast[]).map((one) => (one.type === "Property" ? one.value : one)),
+  ArrayPattern: (node) => node.elements as unknown[],
+  RestElement: (node) => [node.argument],
+  AssignmentPattern: (node) => [node.left],
+};
+
+export function patternLeaves(node: unknown): Ast[] {
   if (!isAst(node)) return [];
-  if (node.type === "Identifier") return [String(node.name)];
-  if (node.type === "ObjectPattern")
-    return (node.properties as Ast[]).flatMap((one) =>
-      boundBy(one.type === "Property" ? one.value : one),
-    );
-  if (node.type === "ArrayPattern") return (node.elements as unknown[]).flatMap(boundBy);
-  if (node.type === "RestElement") return boundBy(node.argument);
-  if (node.type === "AssignmentPattern") return boundBy(node.left);
-  return [];
+  const parts = PATTERN_PARTS[node.type];
+  return parts ? parts(node).flatMap(patternLeaves) : [node];
 }
+
+export const boundBy = (node: unknown): string[] =>
+  patternLeaves(node).flatMap((one) => (one.type === "Identifier" ? [String(one.name)] : []));
 
 export const isFunctionNode = (node: Ast) =>
   node.type === "FunctionDeclaration" || node.type.endsWith("FunctionExpression");
