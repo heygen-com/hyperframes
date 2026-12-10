@@ -3,7 +3,7 @@
  * download/upload bridge over the `FakeGcs` double.
  */
 
-import { afterEach, describe, expect, it, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import {
   existsSync,
   linkSync,
@@ -28,6 +28,7 @@ import {
   formatGcsUri,
   parseGcsUri,
   sha256File,
+  archiveWarnings,
   tarDirectory,
   untarDirectory,
   uploadContentAddressedFileToGcs,
@@ -39,7 +40,7 @@ const tmpDirs: string[] = [];
 /** A gzipped tar written byte by byte, so it can hold entries a tar writer refuses to make. */
 function craftTarball(
   path: string,
-  entries: { name: string; type: "0" | "1" | "5" | "x"; body?: string; link?: string }[],
+  entries: { name: string; type: "0" | "1" | "2" | "5" | "x"; body?: string; link?: string }[],
 ) {
   const blocks: Buffer[] = [];
   for (const entry of entries) {
@@ -97,6 +98,12 @@ describe("parseGcsUri", () => {
 });
 
 describe("tarDirectory / untarDirectory", () => {
+  let warn: ReturnType<typeof spyOn>;
+  beforeEach(() => {
+    warn = spyOn(console, "warn").mockImplementation(() => undefined);
+  });
+  afterEach(() => warn.mockRestore());
+
   it("round-trips a directory tree", async () => {
     const src = mkTmp("hf-tar-src-");
     mkdirSync(join(src, "nested"), { recursive: true });
@@ -172,7 +179,6 @@ describe("tarDirectory / untarDirectory", () => {
 
   it("untar refuses entries that would leave the project folder", async () => {
     const work = mkTmp("hf-tar-outside-folder-");
-    const warn = spyOn(console, "warn").mockImplementation(() => undefined);
     const tarball = join(work, "outside.tar.gz");
     craftTarball(tarball, [
       { name: "index.html", type: "0", body: "<p>" },
@@ -182,15 +188,44 @@ describe("tarDirectory / untarDirectory", () => {
       { name: "/abs.txt", type: "0", body: "kept inside" },
       { name: "PaxHeader", type: "x", body: "19 path=../pax.txt\n" },
       { name: "placeholder.txt", type: "0", body: "OUT" },
+      { name: "link", type: "2", link: "index.html" },
+      { name: "../line\nbreak.txt", type: "0", body: "OUT" },
     ]);
 
     const dest = join(work, "extracted");
     await untarDirectory(tarball, dest);
     expect(readdirSync(work).sort()).toEqual(["extracted", "outside.tar.gz"]);
     expect(readdirSync(dest).sort()).toEqual(["abs.txt", "index.html"]);
-    const warned = warn.mock.calls.map((call) => String(call[0])).join("\n");
-    for (const name of ["../above.txt", "up", "../pax.txt"]) expect(warned).toContain(name);
-    warn.mockRestore();
+    const warned = warn.mock.calls.map((call) => String(call[0]));
+    for (const line of [
+      'archive entry "../above.txt": path contains',
+      'archive entry "up": linkpath contains',
+      'archive entry "root": stripping / from absolute linkpath',
+      'archive entry "abs.txt": stripping / from absolute path',
+      'archive entry "../pax.txt": path contains',
+      'archive entry "link" left out: SymbolicLink',
+      'archive entry "../line\\nbreak.txt": path contains',
+    ]) {
+      expect(warned.some((text) => text.startsWith(`[gcsTransport] ${line}`))).toBe(true);
+    }
+    expect(warned.every((text) => !text.includes("\n"))).toBe(true);
+  });
+
+  it("logs at most 20 archive warnings, then how many more there were", async () => {
+    const work = mkTmp("hf-tar-many-");
+    const tarball = join(work, "many.tar.gz");
+    craftTarball(
+      tarball,
+      Array.from({ length: 25 }, (_, i) => ({
+        name: `../n${i}.txt`,
+        type: "0" as const,
+        body: "OUT",
+      })),
+    );
+
+    await untarDirectory(tarball, join(work, "extracted"));
+    expect(warn.mock.calls).toHaveLength(21);
+    expect(String(warn.mock.calls[20]?.[0])).toBe("[gcsTransport] and 5 more archive warnings");
   });
 
   it("untar unpacks hard links whose names are near the filesystem limit", async () => {
@@ -339,5 +374,36 @@ describe("untarDirectory size limit", () => {
     } finally {
       delete process.env.HYPERFRAMES_MAX_PROJECT_UNPACK_BYTES;
     }
+  });
+});
+
+describe("archiveWarnings", () => {
+  let warn: ReturnType<typeof spyOn>;
+  beforeEach(() => {
+    warn = spyOn(console, "warn").mockImplementation(() => undefined);
+  });
+  afterEach(() => warn.mockRestore());
+
+  it("names a reader warning that has no entry without calling it an entry", () => {
+    archiveWarnings().onwarn("TAR_ENTRY_INVALID", "checksum failure", {});
+    expect(String(warn.mock.calls[0]?.[0])).toBe(
+      "[gcsTransport] archive: checksum failure (TAR_ENTRY_INVALID)",
+    );
+  });
+
+  it("fails the unpack when this machine cannot write, not when the archive is malformed", () => {
+    const malformed = archiveWarnings();
+    malformed.onwarn("TAR_ENTRY_ERROR", "EEXIST: file already exists, mkdir 'a'", {
+      code: "EEXIST",
+      entry: { path: "a/b" },
+    });
+    expect(() => malformed.finish()).not.toThrow();
+
+    const full = archiveWarnings();
+    full.onwarn("TAR_ENTRY_ERROR", "ENOSPC: no space left on device, write", {
+      code: "ENOSPC",
+      entry: { path: "big.bin" },
+    });
+    expect(() => full.finish()).toThrow("could not write the project: ENOSPC");
   });
 });

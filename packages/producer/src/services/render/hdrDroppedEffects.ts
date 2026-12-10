@@ -3,13 +3,13 @@ import type { Page } from "puppeteer-core";
 
 /** A CSS effect the layered HDR composite does not draw, and the element that carries it. */
 export interface HdrDroppedEffect {
-  effect: "filter" | "mask-image" | "clip-path" | "backdrop-filter" | "mix-blend-mode";
+  effect: "filter" | "backdrop-filter" | "mix-blend-mode";
   element: string;
   hdrVideo: string;
 }
 
 /**
- * Effects the HDR composite loses on HDR video: its own or a wrapper's filter, mask and clip, and an
+ * Effects the HDR composite loses on HDR video: its own or a wrapper's filter, and an
  * overlapping element's backdrop-filter or blend mode. Call it with the page at the videos' start time.
  */
 export async function findHdrDroppedEffects(
@@ -21,7 +21,6 @@ export async function findHdrDroppedEffects(
     (ids: string[]) => {
       type Effect = HdrDroppedEffect["effect"];
       type Style = CSSStyleDeclaration & {
-        webkitMaskImage?: string;
         webkitBackdropFilter?: string;
       };
       // The top-level composition only; HDR video inside a nested composition frame is not read.
@@ -30,8 +29,6 @@ export async function findHdrDroppedEffects(
       const isSet = (value: string | undefined, unset: string) => Boolean(value) && value !== unset;
       const ownEffects = (cs: Style): Effect[] => [
         ...(isSet(cs.filter, "none") ? (["filter"] as const) : []),
-        ...(isSet(cs.maskImage || cs.webkitMaskImage, "none") ? (["mask-image"] as const) : []),
-        ...(isSet(cs.clipPath, "none") ? (["clip-path"] as const) : []),
       ];
       const overEffects = (cs: Style): Effect[] => [
         ...(isSet(cs.backdropFilter || cs.webkitBackdropFilter, "none")
