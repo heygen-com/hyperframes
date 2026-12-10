@@ -2224,8 +2224,7 @@ function unmountedCompositionFinding(file: string): CheckFinding {
       `${file} is not mounted from index.html, so it is not in the video.`,
       file,
     ),
-    fixHint:
-      "Mount it with data-composition-src, or delete it if unused.",
+    fixHint: "Mount it with data-composition-src, or delete it if unused.",
   };
 }
 
