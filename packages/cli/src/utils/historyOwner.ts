@@ -71,10 +71,11 @@ const CLI_WRITER: HistoryWho = { kind: "person", name: "You" };
 /** Swapped by tests. */
 export const historyDeps = {
   historyRoot: resolve(process.env.HYPERFRAMES_HISTORY_ROOT || DEFAULT_HISTORY_ROOT),
+  discoverPreviewServer: findPreviewServerForProject,
   findServer: async (projectDir: string) =>
     process.env.HYPERFRAMES_NO_PREVIEW_DISCOVERY === "1"
       ? null
-      : findPreviewServerForProject(projectDir),
+      : historyDeps.discoverPreviewServer(projectDir),
   /** A turn with no write for this long has ended, through a preview or not. */
   turnIdleMs: MAX_WINDOW_IDLE_MS,
   ownerWaitMs: undefined as number | undefined,
