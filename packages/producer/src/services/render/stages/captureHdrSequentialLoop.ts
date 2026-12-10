@@ -125,6 +125,7 @@ export async function runSequentialLayeredFrameLoop(input: SequentialLoopInput):
     const time = (frame * job.config.fps.den) / job.config.fps.num;
     if (hdrPerf) hdrPerf.frames += 1;
 
+    const activeTransition = transitionAtFrame(transitionRanges, frame);
     const stackingInfo = await seekInjectAndQueryStacking(
       domSession.page,
       time,
@@ -134,8 +135,8 @@ export async function runSequentialLayeredFrameLoop(input: SequentialLoopInput):
       "frameSeekMs",
       "frameInjectMs",
       "stackingQueryMs",
+      activeTransition,
     );
-    const activeTransition = transitionAtFrame(transitionRanges, frame);
 
     if (i % 30 === 0 && (log.isLevelEnabled?.("debug") ?? true)) {
       const hdrEl = stackingInfo.find((e) => e.isHdr);
