@@ -557,7 +557,7 @@ Almost no static gate covers a mix. Five rules exist:
 | `audio_carve_ungrouped_sources` | A carve naming two or more plain clip ids instead of a group |
 | `audio_volume_double_automation` | A `volume` lane on a track that also has a GSAP tween on `volume` — the lane wins, the tween is ignored |
 | `audio_volume_tween_overrides_gain` | An authored `data-volume` on a track whose `volume` is tweened — the tween's values are absolute and replace that gain rather than scaling it |
-| `media_invalid_data_volume` | A `data-volume` that is not a number or is outside 0 to 3.98 (+12 dB), which the runtime silently clamps or plays at `1` |
+| `media_invalid_data_volume` | A `data-volume` that is not a number or is outside 0 to 3.98 (+12 dB), which the runtime silently clamps, or plays at the number it starts with (`1` if none) |
 
 Nothing checks a lane's target or an effect's type and parameters. What enforces
 those is the render. Beyond that, a mix is verified by rendering and listening.

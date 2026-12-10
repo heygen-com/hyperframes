@@ -692,7 +692,7 @@ real `<video>`, `<img>` and `<canvas>` elements, plus the members of a
 
 ### `media_invalid_data_volume`
 
-**Warning.** A `<video>`, `<audio>` or `<hf-audio-group>` has a `data-volume` that is not a number, or is outside 0 to 3.98 (+12 dB). The runtime clamps an out-of-range value to the nearest end of that range and plays a non-number at `1`, so `data-volume="80"` (meant as 80%) plays at +12 dB and `data-volume="loud"` plays at the source level. The message says what the element plays at.
+**Warning.** A `<video>`, `<audio>` or `<hf-audio-group>` has a `data-volume` that is not a number, or is outside 0 to 3.98 (+12 dB). The runtime clamps an out-of-range value to the nearest end of that range and plays a non-number at the number it starts with, or at `1` if it does not start with one, so `data-volume="80"` (meant as 80%) plays at +12 dB and `data-volume="loud"` plays at the source level. The message says what the element plays at.
 
 **Fix:** Write a linear gain from `0` (silence) to `3.98` (+12 dB), where `1` is the source level. For a percentage, divide by 100: 80% is `data-volume="0.8"`.
 

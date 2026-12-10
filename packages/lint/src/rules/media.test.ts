@@ -958,6 +958,7 @@ describe("media_invalid_data_volume", () => {
     ["loud", "is not a number", "plays at 1 (0 dB)"],
     ["80%", "is not a number", "plays at 3.98 (+12.0 dB)"],
     [" ", "is not a number", "plays at 1 (0 dB)"],
+    ["0x1", "is not a number", "plays at 0 (silence)"],
     ["Infinity", "is outside the supported range", "plays at 1 (0 dB)"],
   ])("warns on %j and says what the clip plays at", async (volume, problem, plays) => {
     const found = await finding("audio", volume);

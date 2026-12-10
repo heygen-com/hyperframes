@@ -962,9 +962,9 @@ function findInvalidDataVolumeFindings(ctx: LintContext): HyperframeLintFinding[
     if (tag.name !== "video" && tag.name !== "audio" && tag.name !== "hf-audio-group") continue;
     const raw = readAttr(tag.raw, "data-volume");
     if (raw === null) continue;
-    const value = raw.trim() === "" ? Number.NaN : Number(raw);
-    if (value >= 0 && value <= MAX_DATA_VOLUME) continue;
     const parsed = Number.parseFloat(raw);
+    const value = raw.trim() !== "" && Number(raw) === parsed ? parsed : Number.NaN;
+    if (value >= 0 && value <= MAX_DATA_VOLUME) continue;
     const plays = Number.isFinite(parsed) ? Math.max(0, Math.min(MAX_DATA_VOLUME, parsed)) : 1;
     const id = readAttr(tag.raw, "id");
     const problem = Number.isNaN(value)
