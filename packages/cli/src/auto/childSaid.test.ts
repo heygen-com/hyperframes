@@ -56,3 +56,18 @@ it("never logs the round's key or a presigned upload URL's signature", () => {
   expect(line).not.toContain("X-Amz-Credential");
   expect(line).toContain("https://bucket.s3.amazonaws.com/up/clip.mp4?<redacted>");
 });
+
+it("hides a signature in JSON-escaped, \\u0026-joined or scheme-less URLs, and a key cut by the tail", () => {
+  const key = "cap_live_0123456789abcdef";
+  const stdout = [
+    '{"ok": false, "error": "PUT https:\\/\\/b.s3.amazonaws.com\\/up?X-Amz-Algorithm=a\\u0026X-Amz-Credential=cred\\u0026X-Amz-Signature=sig1 refused",',
+    ` "upload": "b.s3.amazonaws.com/up?X-Amz-Signature=sig2", "auth": ${JSON.stringify(encodeURIComponent(key))}}`,
+  ].join("\n");
+  const stderr = `${"x".repeat(3000)}key=${key}\n`;
+  const line = failureLine("fx-2", stdout, stderr, "failed", [key], 40);
+  for (const leaked of ["cred", "sig1", "sig2", "X-Amz-Credential", key, key.slice(4)])
+    expect(line).not.toContain(leaked);
+  const full = failureLine("fx-2", stdout, "", "failed", [key]);
+  expect(full).toContain("b.s3.amazonaws.com\\\\/up?<redacted>");
+  expect(full).not.toContain(encodeURIComponent(key));
+});

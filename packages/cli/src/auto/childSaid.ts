@@ -44,21 +44,30 @@ export function stderrTail(stderr: string, lines = 20, chars = 2000): string {
 }
 
 export const FAILURE_PREFIX = "hyperframes auto: cut-out failed ";
-const URL_QUERY = /(https?:\/\/[^\s"'\\?]+)\?[^\s"'\\]*/g;
+const QUERY = /\?[^\s"'<>]*=[^\s"'<>]*/g;
 const REDACTED = "<redacted>";
 
-/** `text` with every given secret and every URL's query string (a presigned upload's signature) replaced. */
+/** The spellings a secret can take in a child's output: as is, URL-encoded, and JSON-escaped. */
+const spellings = (secret: string) => [
+  ...new Set([secret, encodeURIComponent(secret), JSON.stringify(secret).slice(1, -1)]),
+];
+
+/**
+ * `text` with every given secret (8+ characters, in any of its spellings) and every query string replaced. A query is
+ * anything from a `?` that carries a `=` to the next space or quote, so a presigned upload's signature is hidden whether
+ * its URL has a scheme, escaped slashes, or `\u0026` between its parameters.
+ */
 export function redacted(text: string, secrets: readonly (string | undefined)[]): string {
-  const hidden = secrets.reduce<string>(
-    (kept, secret) => (secret && secret.length >= 8 ? kept.split(secret).join(REDACTED) : kept),
-    text,
-  );
-  return hidden.replace(URL_QUERY, `$1?${REDACTED}`);
+  const hidden = secrets
+    .filter((secret): secret is string => secret !== undefined && secret.length >= 8)
+    .flatMap(spellings)
+    .reduce((kept, spelling) => kept.split(spelling).join(REDACTED), text);
+  return hidden.replace(QUERY, `?${REDACTED}`);
 }
 
 /**
  * One stderr line for the server's log about a failed cut-out child: its id, how it ended, what it said, and the end of
- * its stdout (a `--json` child's whole answer) and stderr, with the round's key and any URL query hidden. One line, so a
+ * its stdout (a `--json` child's whole answer) and stderr. The round's key and every query string are hidden before anything is cut. One line, so a
  * reader can pick it out of the run's stderr.
  */
 export function failureLine(
@@ -78,9 +87,9 @@ export function failureLine(
     JSON.stringify({
       id,
       how,
-      said: hide(childSaid(stdout, stderr) ?? ""),
-      stdout: hide(stdout.trim().slice(-chars)),
-      stderr: hide(stderrTail(stderr, 20, chars)),
+      said: childSaid(hide(stdout), hide(stderr)),
+      stdout: hide(stdout).trim().slice(-chars),
+      stderr: stderrTail(hide(stderr), 20, chars),
     })
   );
 }
