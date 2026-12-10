@@ -149,7 +149,7 @@ data) carries copy + chrome; the **display ramp** (Instrument Serif `ledger-titl
 
 - **Legibility floor:** any load-bearing line ≥ **1.4cqw**; mono/labels in px are chrome only.
 - **Fit-to-measure:** size the headline to its length. Cap the block at **≤ 78cqw**; ≤3 words → `display`; 4–6 → `headline`; 7+ → `headline-sm`. The jumbo numeral is a divider's whole point — don't shrink it.
-- **Instrument Serif is weight 400 only** (its contrast is the weight signal), tight line-height (0.84–1.06), negative tracking; **micro-labels uppercase Archivo 600, ≥0.16em**; **mono for all numerals/dates**. No bold serif, no second text color, no mono in body/display.
+- **Instrument Serif is weight 400 only** (its contrast is the weight signal), tight line-height (0.84–1.06), negative tracking; **micro-labels uppercase Archivo 600, ≥0.16em**; **mono for small figures and dates in labels/chrome; display numerals stay Instrument Serif**. No bold serif, no second text color, no mono in body/display.
 
 ## Depth & Surface
 
@@ -233,7 +233,7 @@ numerals, hairline-soft rules. **Free** items, copy. **Density** standard.
 ### Do
 
 - Start on **warm parchment**; add **one sun bloom** (optionally an ember counter-bloom) — atmosphere is the depth.
-- Set every line in **ink**; use **Instrument Serif 400** (tight, negative-tracked) for display, **Archivo** body, **JetBrains Mono** for all numerals/dates.
+- Set every line in **ink**; use **Instrument Serif 400** (tight, negative-tracked) for display and display numerals, **Archivo** body, **JetBrains Mono** for small figures and dates in labels/chrome.
 - Make every separator a **1px ink hairline** (soft variant for dense rows); flood a **yellow panel** for poster moments (ink on top).
 - Keep micro-labels **uppercase Archivo 600, 0.16–0.32em**; pin the **pagenum** bottom-right.
 - Lean sparse; left/asymmetric on cover/chapter/list, centered on manifesto.
@@ -276,7 +276,7 @@ until the script supplies them. Chapter ordinals (01, 02…) are decorative.
 - **Squint** — one serif display moment dominates; the bloom centers the eye.
 - **Silence** — sparse frames 55–60% open; only the ledger runs dense (via repetition, not richness).
 - **One color** — ink for all text + rules; sun for bloom/panel/tile; ember counter-bloom only; no inversion.
-- **Type** — Instrument Serif 400 tight negative-tracked, fit-to-measure; micro-labels uppercase 0.16em+; mono numerals; ≥1.4cqw floor.
+- **Type** — Instrument Serif 400 tight negative-tracked for display and display numerals, fit-to-measure; micro-labels uppercase 0.16em+; mono for small figures and dates in labels/chrome; ≥1.4cqw floor.
 - **Depth** — 0 shadow, 0 rounded corner, 1px hairlines only; one sun bloom present.
 - **Anchor** — left on cover/chapter/list, centered on manifesto; pagenum bottom-right.
 - **Fabrication** — every numeral/date traces to the script, else placeholder.
