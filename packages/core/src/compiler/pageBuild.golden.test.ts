@@ -173,7 +173,7 @@ describe.each([
     await expect(await buildPage(options, fontsFromGoogle)).toMatchFileSnapshot(
       join(goldens, `pageBuild.${name}.html`),
     );
-  });
+  }, 30_000);
 
   it("is the same page from a new process offline, once the font cache is warm", async () => {
     const online = await buildPage(options, fontsFromGoogle);
@@ -181,5 +181,5 @@ describe.each([
     const again = await buildPage(options, offline as unknown as typeof fetch);
     expect(offline).not.toHaveBeenCalled();
     expect(again).toBe(online);
-  });
+  }, 30_000);
 });
