@@ -23,6 +23,7 @@ import {
 } from "./editPieces.js";
 import {
   type Ast,
+  boundBy,
   type Call,
   calledName,
   childrenOf,
@@ -145,11 +146,12 @@ const loadsOrStyles = (tag: string) => {
   return LOADERS.has(local) || local === "style";
 };
 
-function madeTag(call: Call): boolean {
+function madeForm(call: Call): string | null {
   const at = CREATES.get(call.name);
-  if (at === undefined) return true;
+  if (at === undefined) return null;
   const tag = call.unknown ? null : call.args[at];
-  return isAst(tag) && typeof tag.value === "string" && !loadsOrStyles(tag.value);
+  if (!isAst(tag) || typeof tag.value !== "string") return MADE_COMPUTED;
+  return loadsOrStyles(tag.value) ? MADE : null;
 }
 
 type Test = (node: Ast, scopes: Set<string>[]) => boolean;
@@ -222,7 +224,9 @@ const TEXT_BUILT = "text or children set from a value built in code";
 const DENIED_USE = "a restricted member";
 const ATTR_BUILT = "an attribute set from a name or value built in code";
 const ATTR_LIST = "attributes not written out as a list of their own";
-const MADE = "an element made from a loading, style or computed tag";
+const MADE = "an element made from a loading or style tag";
+const MADE_COMPUTED = "an element made from a tag computed in code";
+const GLOBAL_USE = "a name the window holds";
 const MAKER = "a function that makes an element from the tag it is given";
 const OPAQUE = "a script whose tags or markup cannot be followed to where they are written";
 const MARKUP_BUILT = "markup built in code handed to a function that writes it as markup";
@@ -245,8 +249,14 @@ let source = "";
 let pageMakers: Makers = makersOf([]);
 let values = false;
 
+let statement: Ast | null = null;
+const CALL_OF = new WeakMap<object, Ast>();
+
 const pin = (into: Reach, label: string, node: Ast) =>
   bump(into.forms, `${label} (${source.slice(Number(node.start), Number(node.end))})`);
+
+const pinUse = (into: Reach, label: string, node: Ast) =>
+  pin(into, label, CALL_OF.get(node) ?? statement ?? node);
 
 const handlerText = (text: string) =>
   /^on[a-z]+$/i.test(text) && !/^On[a-z]+$/.test(text) && !NOT_HANDLERS.has(text.toLowerCase());
@@ -294,15 +304,16 @@ function styleBuilt(
 
 const onIdentifier: Handler = (node, into, scopes) => {
   const name = String(node.name);
-  const free = !declaredIn(name, scopes);
-  if (DANGER.has(name) || free) bump(into.names, name);
-  if (free && !HELD.has(node) && (WINDOWS.has(name) || HELD_GLOBALS.has(name)))
-    bump(into.forms, HELD_GLOBALS.has(name) ? `${name} held as a value` : WINDOW_VALUE);
+  if (declaredIn(name, scopes)) return null;
+  bump(into.names, name);
+  if (DANGER.has(name)) pinUse(into, GLOBAL_USE, node);
+  if (!HELD.has(node) && (WINDOWS.has(name) || HELD_GLOBALS.has(name)))
+    pinUse(into, HELD_GLOBALS.has(name) ? `${name} held as a value` : WINDOW_VALUE, node);
   return null;
 };
 
 const onThis: Handler = (node, into) => {
-  if (!HELD.has(node)) bump(into.forms, WINDOW_VALUE);
+  if (!HELD.has(node)) pinUse(into, WINDOW_VALUE, node);
   return null;
 };
 
@@ -398,10 +409,10 @@ function memberWrite(
 type Write = (target: Ast, value: unknown, whole: Ast, into: Reach, scopes: Set<string>[]) => void;
 
 const WRITES: Record<string, Write> = {
-  Identifier: (target, _value, _whole, into, scopes) => {
+  Identifier: (target, _value, whole, into, scopes) => {
     const name = String(target.name);
     if (GUARDED.has(name) && !declaredIn(name, scopes))
-      bump(into.forms, `the global "${name}" assigned`);
+      pin(into, `the global "${name}" assigned`, whole);
   },
   MemberExpression: (target, value, whole, into, scopes) =>
     target.computed ? pin(into, COMPUTED, whole) : memberWrite(target, value, whole, into, scopes),
@@ -448,7 +459,7 @@ function readMember(name: string, node: Ast, into: Reach): void {
 
 function memberForms(node: Ast, name: string, into: Reach, scopes: Set<string>[]): void {
   if (isWindow(node.object, scopes)) bump(into.globals, name);
-  if (WINDOW_MEMBERS.has(name) && !HELD.has(node)) bump(into.forms, WINDOW_VALUE);
+  if (WINDOW_MEMBERS.has(name) && !HELD.has(node)) pinUse(into, WINDOW_VALUE, node);
   if (MEMBER_DENY.has(name) || reflective(node.object, name, scopes)) pin(into, DENIED_USE, node);
 }
 
@@ -560,10 +571,10 @@ function callForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]): v
   else if (member && MEMBER_DENY.has(call.name)) pin(into, DENIED_USE, node);
 }
 
-function makerForms(call: Call, into: Reach): void {
+function makerForms(node: Ast, call: Call, into: Reach): void {
   for (const at of pageMakers.tags.callees.get(call.callee) ?? []) {
     const tag = call.args[at];
-    if (constantTag(tag) && tagTexts(tag).some(loadsOrStyles)) bump(into.forms, MADE);
+    if (constantTag(tag) && tagTexts(tag).some(loadsOrStyles)) pin(into, MADE, node);
   }
 }
 
@@ -656,8 +667,10 @@ function tweenVars(call: Call): void {
 const onCall: Handler = (node, into, scopes) => {
   const call = effectiveCall(node);
   CALLED.add(node.callee as Ast).add(call.callee);
-  if (!madeTag(call)) bump(into.forms, MADE);
-  makerForms(call, into);
+  CALL_OF.set(call.callee, node);
+  const made = madeForm(call);
+  if (made) pin(into, made, node);
+  makerForms(node, call, into);
   markupForms(node, call, into, scopes);
   listForms(node, call, into, scopes);
   varsForms(node, call, into, scopes);
@@ -670,13 +683,38 @@ const onCall: Handler = (node, into, scopes) => {
   return ["callee"];
 };
 
+function declaredInto(names: string[], how: string, into: Reach): void {
+  for (const name of names)
+    if (GUARDED.has(name)) bump(into.forms, `the name "${name}" declared ${how}`);
+}
+
 const onFunction: Handler = (node, into) => {
   if (pageMakers.tags.fns.has(node)) pin(into, MAKER, node);
+  declaredInto(boundBy(node.id), "as a function", into);
+  declaredInto((node.params as unknown[]).flatMap(boundBy), "as a parameter", into);
   return [];
 };
 
+const onDeclaration: Handler = (node, into) => {
+  for (const one of node.declarations as Ast[])
+    declaredInto(boundBy(one.id), `by ${node.kind}`, into);
+  return [];
+};
+
+const declares =
+  (how: string, field: string): Handler =>
+  (node, into) => {
+    declaredInto(boundBy(node[field]), how, into);
+    return [];
+  };
+
 const onLoadsCode: Handler = (node, into) => {
-  bump(into.forms, `an ${node.type}`);
+  pin(into, `an ${node.type}`, node);
+  return [];
+};
+
+const onNew: Handler = (node) => {
+  CALL_OF.set(node.callee as Ast, node);
   return [];
 };
 
@@ -709,17 +747,28 @@ const HANDLERS: Record<string, Handler> = {
   PropertyDefinition: onKey,
   MethodDefinition: onKey,
   CallExpression: onCall,
+  NewExpression: onNew,
+  VariableDeclaration: onDeclaration,
+  CatchClause: declares("in a catch clause", "param"),
+  ClassDeclaration: declares("as a class", "id"),
+  ClassExpression: declares("as a class", "id"),
   FunctionDeclaration: onFunction,
   FunctionExpression: onFunction,
   ArrowFunctionExpression: onFunction,
   ...Object.fromEntries(LOADS_CODE.map((type) => [type, onLoadsCode])),
 };
 
+const isStatement = (node: Ast) =>
+  /(Statement|Declaration)$/.test(node.type) && node.type !== "BlockStatement";
+
 function scriptWalk(node: Ast, scopes: Set<string>[], into: Reach): void {
   const own = scopeOf(node);
   const inner = own ? [...scopes, own] : scopes;
+  const outer = statement;
+  if (isStatement(node)) statement = node;
   const except = (HANDLERS[node.type] ?? walkAll)(node, into, inner);
   if (except) for (const child of childrenOf(node, except)) scriptWalk(child, inner, into);
+  statement = outer;
 }
 
 /** The script's tree in the goal a browser runs it in, with its comments, or null when it does not parse there. */
@@ -741,7 +790,7 @@ export function scriptTree(code: string, goal: "script" | "module"): Ast | null 
 
 function classicForms(tree: Ast, into: Reach): void {
   const lexical = lexicalIn(tree.body as unknown[]);
-  const vars = [...varsIn(tree, new Set())].filter((name) => !lexical.includes(name));
+  const vars = [...varsIn(tree, new Set(), true)].filter((name) => !lexical.includes(name));
   for (const name of vars) bump(into.forms, `a var at a script's top level ("${name}")`);
   for (const name of [...lexical, ...vars])
     if (GUARDED.has(name)) bump(into.forms, `the global "${name}" declared`);
@@ -756,6 +805,7 @@ export function scriptReach(
   makers: Makers = makersOf([tree]),
 ): void {
   source = code;
+  statement = null;
   pageMakers = makers;
   values = (tree.body as unknown[]).length === 1 && /^\s*window\.__EFFECT_PARAMS\w*\s*=/.test(code);
   if (makers.tags.opaque.has(tree) || makers.markup.opaque.has(tree)) pin(into, OPAQUE, tree);
