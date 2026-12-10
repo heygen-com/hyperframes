@@ -45,6 +45,7 @@ import {
   WebGpuUnavailableError,
   drainBrowserPool,
   forceReleaseBrowser,
+  isBeginFrameKnownUnsupported,
   releaseBrowser,
   resolveHeadlessShellPath,
   resolveBrowserGpuMode,
@@ -2329,6 +2330,113 @@ describe.runIf(process.platform === "linux")("BeginFrame launch on a slow first 
     const w2 = await acquireBrowser(BEGINFRAME_ARGS, BEGINFRAME_CONFIG);
     expect(w2.captureMode).toBe("beginframe");
     expect(probePages).toBe(2);
+  });
+
+  // fails without the fix: deterministic HeadlessExperimental.enable absence relaunched and re-probed on every acquire.
+  it("caches deterministic BeginFrame-unsupported binaries and launches straight into screenshot mode", async () => {
+    _resetBrowserPoolForTests();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      let probePages = 0;
+      const unsupportedBrowser = () => ({
+        ...base,
+        version: vi.fn().mockResolvedValue("Chrome/138.0.0.0"),
+        newPage: vi.fn().mockImplementation(async () => {
+          probePages++;
+          return {
+            mainFrame: () => ({}),
+            goto: vi.fn().mockResolvedValue(undefined),
+            createCDPSession: vi.fn().mockResolvedValue({
+              send: vi
+                .fn()
+                .mockRejectedValue(
+                  new Error(
+                    "Protocol error (HeadlessExperimental.enable): 'HeadlessExperimental.enable' wasn't found",
+                  ),
+                ),
+              detach: vi.fn().mockResolvedValue(undefined),
+            }),
+            close: vi.fn().mockResolvedValue(undefined),
+          };
+        }),
+      });
+      const screenshotBrowser = () => ({
+        ...base,
+        version: vi.fn().mockResolvedValue("Chrome/138.0.0.0"),
+        newPage: vi.fn().mockRejectedValue(new Error("must not probe cached unsupported binary")),
+      });
+      const launch = vi
+        .fn()
+        .mockResolvedValueOnce(unsupportedBrowser())
+        .mockResolvedValueOnce(screenshotBrowser())
+        .mockResolvedValueOnce(screenshotBrowser());
+      _setPuppeteerForTests({ launch } as unknown as PuppeteerNode);
+
+      expect(isBeginFrameKnownUnsupported(BEGINFRAME_CONFIG)).toBe(false);
+
+      const first = await acquireBrowser(BEGINFRAME_ARGS, BEGINFRAME_CONFIG);
+      expect(first.captureMode).toBe("screenshot");
+      expect(probePages).toBe(1);
+      expect(launch).toHaveBeenCalledTimes(2);
+      expect(isBeginFrameKnownUnsupported(BEGINFRAME_CONFIG)).toBe(true);
+
+      const second = await acquireBrowser(BEGINFRAME_ARGS, BEGINFRAME_CONFIG);
+      expect(second.captureMode).toBe("screenshot");
+      expect(probePages).toBe(1);
+      expect(launch).toHaveBeenCalledTimes(3);
+      const thirdLaunchArgs = (launch.mock.calls[2]?.[0] as { args?: string[] } | undefined)?.args;
+      expect(thirdLaunchArgs).not.toContain("--enable-begin-frame-control");
+      expect(thirdLaunchArgs).toContain("--disable-partial-raster");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("does not cache transient BeginFrame probe failures as permanently unsupported", async () => {
+    _resetBrowserPoolForTests();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const crashedProbeBrowser = () => ({
+        ...base,
+        version: vi.fn().mockResolvedValue("HeadlessChrome/158.0.0.0"),
+        newPage: vi.fn().mockResolvedValue({
+          mainFrame: () => ({}),
+          goto: vi.fn().mockResolvedValue(undefined),
+          createCDPSession: vi.fn().mockResolvedValue({
+            send: vi
+              .fn()
+              .mockRejectedValue(
+                new Error("Protocol error (HeadlessExperimental.enable): Target closed"),
+              ),
+            detach: vi.fn().mockResolvedValue(undefined),
+          }),
+          close: vi.fn().mockResolvedValue(undefined),
+        }),
+      });
+      const healthyBrowser = () => ({
+        ...base,
+        version: vi.fn().mockResolvedValue("HeadlessChrome/158.0.0.0"),
+        newPage: vi.fn().mockResolvedValue(healthyPage()),
+      });
+      const launch = vi
+        .fn()
+        .mockResolvedValueOnce(crashedProbeBrowser())
+        .mockResolvedValueOnce({
+          ...base,
+          version: vi.fn().mockResolvedValue("HeadlessChrome/158.0.0.0"),
+        })
+        .mockResolvedValueOnce(healthyBrowser());
+      _setPuppeteerForTests({ launch } as unknown as PuppeteerNode);
+
+      const first = await acquireBrowser(BEGINFRAME_ARGS, BEGINFRAME_CONFIG);
+      expect(first.captureMode).toBe("screenshot");
+      expect(isBeginFrameKnownUnsupported(BEGINFRAME_CONFIG)).toBe(false);
+
+      const second = await acquireBrowser(BEGINFRAME_ARGS, BEGINFRAME_CONFIG);
+      expect(second.captureMode).toBe("beginframe");
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 

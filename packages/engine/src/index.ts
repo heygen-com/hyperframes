@@ -120,6 +120,7 @@ export {
   releaseBrowser,
   drainBrowserPool,
   closeBrowserPool,
+  isBeginFrameKnownUnsupported,
   resolveHeadlessShellPath,
   resolveBrowserGpuMode,
   probedHardwareGpu,

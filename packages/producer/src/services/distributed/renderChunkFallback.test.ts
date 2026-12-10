@@ -14,6 +14,7 @@ import {
   type ChunkResult,
   observedChunkCaptureMode,
   observedChunkLaunchMode,
+  resolveInitialChunkForceScreenshot,
   runCaptureWithScreenshotFallback,
   shouldRetryChunkCaptureWithScreenshot,
 } from "./renderChunk.js";
@@ -367,5 +368,15 @@ describe("a chunk whose frame shows an image that never arrived", () => {
   it("leaves any other capture failure as it was", async () => {
     const other = new CaptureStageError({ cause: new Error("boom"), browserConsole: [] });
     await expect(run(other)).rejects.toBe(other);
+  });
+});
+
+describe("resolveInitialChunkForceScreenshot", () => {
+  // fails without the fix: subsequent chunks ignored cached unsupported browser probes and retried BeginFrame.
+  it("starts directly in screenshot mode when the browser is already known to lack BeginFrame", () => {
+    const cfg = { chromePath: "/usr/bin/chromium" };
+    expect(resolveInitialChunkForceScreenshot(false, cfg, () => true)).toBe(true);
+    expect(resolveInitialChunkForceScreenshot(true, cfg, () => false)).toBe(true);
+    expect(resolveInitialChunkForceScreenshot(false, cfg, () => false)).toBe(false);
   });
 });

@@ -360,6 +360,15 @@ interface BeginFrameProbeResult {
   detail: string;
   durationMs: number;
   timedOut?: boolean;
+  deterministicUnsupported?: boolean;
+}
+
+function isDeterministicBeginFrameUnsupportedError(error: unknown): boolean {
+  if (error instanceof BeginFrameProbeTimeout) return false;
+  const message = error instanceof Error ? error.message : String(error);
+  return /wasn't found|command not found|not implemented|not supported|BeginFrameControl/i.test(
+    message,
+  );
 }
 
 class BeginFrameProbeTimeout extends Error {}
@@ -449,6 +458,7 @@ async function probeBeginFrameSupport(
   const deadline = started + timeoutMs;
   let page;
   let result: BeginFrameProbeResult;
+  let probingHeadlessExperimental = false;
   try {
     page = await awaitBeforeDeadline(openPage(browser), deadline, "newPage");
     // `browser.newPage()` resolves before a cold renderer has necessarily
@@ -470,6 +480,7 @@ async function probeBeginFrameSupport(
       deadline,
       "CDP session creation",
     );
+    probingHeadlessExperimental = true;
     await awaitBeforeDeadline(
       client.send("HeadlessExperimental.enable"),
       deadline,
@@ -513,6 +524,7 @@ async function probeBeginFrameSupport(
         `screenshot retry delay ${attempts}`,
       );
     }
+    probingHeadlessExperimental = false;
     if (!isPng) {
       const Failure = bytes.length === 0 ? BeginFrameProbeTimeout : Error;
       throw new Failure(
@@ -535,6 +547,8 @@ async function probeBeginFrameSupport(
       detail: error instanceof Error ? error.message : String(error),
       durationMs: Date.now() - started,
       timedOut: error instanceof BeginFrameProbeTimeout,
+      deterministicUnsupported:
+        probingHeadlessExperimental && isDeterministicBeginFrameUnsupportedError(error),
     };
   }
   if (page && !(await settleWithin(page.close(), BEGINFRAME_PROBE_CLEANUP_TIMEOUT_MS))) {
@@ -544,12 +558,28 @@ async function probeBeginFrameSupport(
 }
 
 const verifiedBeginFrameLaunchKeys = new Set<string>();
+const unsupportedBeginFrameExecutables = new Set<string>();
 
 function beginFrameProbeCacheKey(
   fingerprint: Readonly<BrowserLaunchFingerprint>,
   browserVersion: string,
 ): string {
   return JSON.stringify([fingerprint.executablePath ?? "", browserVersion, ...fingerprint.args]);
+}
+
+function beginFrameUnsupportedExecutableKey(executablePath: string | undefined): string {
+  return executablePath ?? "";
+}
+
+/** True when this process already saw the resolved browser reject HeadlessExperimental CDP methods. */
+export function isBeginFrameKnownUnsupported(
+  config?: Partial<Pick<EngineConfig, "chromePath">>,
+): boolean {
+  const path = resolveHeadlessShellPath(config);
+  return (
+    path !== undefined &&
+    unsupportedBeginFrameExecutables.has(beginFrameUnsupportedExecutableKey(path))
+  );
 }
 
 /** Test-only export for the renderer-readiness + PNG capability contract. */
@@ -1024,7 +1054,7 @@ async function launchBrowser(
         });
       });
   };
-  const probe = (target: Browser, timeoutMs?: number) =>
+  const probe = (target: Browser, timeoutMs?: number): Promise<BeginFrameProbeResult> =>
     probeBeginFrameSupport(target, timeoutMs).catch((error) => ({
       supported: true,
       detail: `probe harness error ignored: ${error instanceof Error ? error.message : String(error)}`,
@@ -1043,9 +1073,18 @@ async function launchBrowser(
       const reason = error instanceof Error ? error.message.split("\n")[0] : String(error);
       return launchScreenshot(`BeginFrame launch failed: ${reason}`);
     });
+  const unsupportedKey = beginFrameUnsupportedExecutableKey(fingerprint.executablePath);
+  const skipBeginFrame =
+    captureMode === "beginframe" && unsupportedBeginFrameExecutables.has(unsupportedKey);
+  if (skipBeginFrame) {
+    captureMode = "screenshot";
+  }
+  const initialArgs = skipBeginFrame
+    ? [...stripBeginFrameFlags(browserArgs), WHOLE_TILE_RASTER_FLAG]
+    : browserArgs;
   try {
     throwIfAborted();
-    browser = await (captureMode === "beginframe" ? launchBeginFrame() : launch(browserArgs));
+    browser = await (captureMode === "beginframe" ? launchBeginFrame() : launch(initialArgs));
     throwIfAborted();
 
     const browserVersion = await browser.version().catch(() => "unknown");
@@ -1076,6 +1115,9 @@ async function launchBrowser(
           throwIfAborted();
         }
         if (captureMode === "beginframe" && !result.supported) {
+          if (result.deterministicUnsupported) {
+            unsupportedBeginFrameExecutables.add(unsupportedKey);
+          }
           await closeBrowserAfterFailedProbe(browser);
           browser = undefined;
           browser = await launchScreenshot(
@@ -1178,6 +1220,7 @@ export async function closeBrowserPool(): Promise<void> {
 export function _resetBrowserPoolForTests(): void {
   browserLeasePool.reset();
   verifiedBeginFrameLaunchKeys.clear();
+  unsupportedBeginFrameExecutables.clear();
 }
 
 /** Test-only: inject a mock PuppeteerNode so tests bypass the dynamic import. */

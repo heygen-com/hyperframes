@@ -55,6 +55,7 @@ import {
   type EngineConfig,
   getEncoderPreset,
   initializeSession,
+  isBeginFrameKnownUnsupported,
   measureVideoShownBoxes,
   measureVideoShownBoxPart,
   mergeVideoShownBoxParts,
@@ -261,6 +262,17 @@ export function interleavesCapture(overlapping: boolean, options?: RenderChunkOp
 
 /** A browser starts in about 3 s, a small share of 20 frames' capture. */
 const MIN_FRAMES_PER_CHUNK_BROWSER = 20;
+
+/** True when a chunk should start in screenshot mode without probing BeginFrame first. */
+export function resolveInitialChunkForceScreenshot(
+  encoderForceScreenshot: boolean,
+  cfg: Partial<Pick<EngineConfig, "chromePath">>,
+  isKnownUnsupported: (
+    config?: Partial<Pick<EngineConfig, "chromePath">>,
+  ) => boolean = isBeginFrameKnownUnsupported,
+): boolean {
+  return encoderForceScreenshot || isKnownUnsupported(cfg);
+}
 
 /** Capture browsers for a chunk: the machine-wide sizing, raised by the runtime's budget. */
 export function resolveChunkCaptureWorkers(
@@ -929,7 +941,7 @@ export async function renderChunk(
     const blendWarnings: CaptureWarning[] = [];
     let layeredPerf: HdrPerfSummary | undefined;
     const blends = chunkBlendsShaderTransitions(encoder, range);
-    let forceScreenshotForChunk = encoder.forceScreenshot;
+    let forceScreenshotForChunk = resolveInitialChunkForceScreenshot(encoder.forceScreenshot, cfg);
     let shownBoxes: Map<string, ShownBox> | undefined;
     let extraction: Promise<unknown> | undefined;
     // Frames go to the encoder as they land; it is started again if the capture is retried.
@@ -975,7 +987,16 @@ export async function renderChunk(
       } else if (chunkWorkerCount === 1) {
         // The GL check reads the canvas, since chrome-headless-shell serves chrome://gpu empty.
         const bootStarted = Date.now();
-        session = await openVerifiedSession(fileServer.url, framesDir, captureOptions, cfg);
+        const initialSessionCfg: EngineConfig =
+          cfg.forceScreenshot === forceScreenshotForChunk
+            ? cfg
+            : { ...cfg, forceScreenshot: forceScreenshotForChunk };
+        session = await openVerifiedSession(
+          fileServer.url,
+          framesDir,
+          captureOptions,
+          initialSessionCfg,
+        );
         sessionBootMs = Date.now() - bootStarted;
         await measureBoxes(session.page);
         // `discardWarmupCapture` is intentionally NOT called: every frame
@@ -985,7 +1006,7 @@ export async function renderChunk(
         const browserSelectedScreenshot = session.launchCaptureMode === "screenshot";
         const beginFrameStalled =
           !browserSelectedScreenshot && (await beginFrameSessionNeedsScreenshotFallback(session));
-        if (browserSelectedScreenshot) {
+        if (browserSelectedScreenshot && !forceScreenshotForChunk) {
           forceScreenshotForChunk = true;
           log.warn(
             "[renderChunk] Browser capability probe selected screenshot capture for the entire chunk",
