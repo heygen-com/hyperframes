@@ -20,7 +20,6 @@ export interface ProcessTreeTerminationOptions {
   spawnProcess?: SpawnProcess;
 }
 
-/** True when a Linux `/proc/<pid>/stat` line reports a zombie (Z) or dead (X) process. */
 export function isLinuxZombieState(stat: string): boolean {
   const closeParen = stat.lastIndexOf(") ");
   if (closeParen === -1) return false;

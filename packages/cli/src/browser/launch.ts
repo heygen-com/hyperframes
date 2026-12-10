@@ -350,7 +350,6 @@ async function closedWithoutKill(browser: Browser): Promise<boolean> {
   const child = browser.process();
   if (!child) throw new Error("A managed browser lost its owned process.");
   if (hasExited(child)) return false;
-  // Attach before async descendant lookup so an exit during lookup is never missed.
   const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
   const tree = await descendantsToReap(child.pid);
   let timer: NodeJS.Timeout | undefined;
