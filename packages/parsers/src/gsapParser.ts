@@ -3406,7 +3406,7 @@ export function splitIntoPropertyGroups(
   return { script: result, ids: newIds };
 }
 
-/** `body` is the tween call alone, or a statement or block holding only that call. */
+/** Unroll replaces the whole loop, so only a loop whose body is this call alone is safe. */
 function holdsOnlyCall(body: AstNode | undefined, call: AstNode): boolean {
   if (body === call) return true;
   if (body?.type === "ExpressionStatement") return body.expression === call;
@@ -3418,9 +3418,7 @@ function holdsOnlyCall(body: AstNode | undefined, call: AstNode): boolean {
 /**
  * Replace a dynamic loop that generates multiple tween calls with individual
  * static `tl.to()` calls — one per element. Finds the loop containing the
- * animation and replaces the entire loop body with unrolled static calls, so
- * it leaves the script as written when the loop runs anything else, or the
- * call is chained to another (`tl.to(a).to(b)`): those would be deleted.
+ * animation and replaces the entire loop body with unrolled static calls.
  */
 export function unrollDynamicAnimations(
   script: string,

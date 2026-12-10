@@ -3022,11 +3022,6 @@ function buildUnrollCallForElement(
   return `${timelineVar}.to(${scriptJson(el.selector)}, { keyframes: ${kfCode}, duration: ${duration}, ease: ${valueToCode(ease)} }, ${posCode});`;
 }
 
-/**
- * The tween call is its whole statement, or a `forEach` arrow's whole body. Unroll replaces that statement
- * (or the loop around it), so a call chained to the target (`tl.to(a).to(b)`) or one that uses its result
- * would be deleted with it.
- */
 export function isStandaloneTweenCall(call: TweenCallInfo): boolean {
   if (call.node?.callee?.object?.type === "CallExpression") return false;
   const parent = call.ancestors[call.ancestors.length - 2];
