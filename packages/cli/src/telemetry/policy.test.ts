@@ -24,6 +24,8 @@ describe("telemetry policy", () => {
   });
 
   it("is off in a vendor-managed cloud sandbox, whose network reviewer stops commands that report usage", async () => {
+    delete process.env["HYPERFRAMES_NO_TELEMETRY"];
+    delete process.env["DO_NOT_TRACK"];
     process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
     const { effectiveTelemetryStatus } = await loadPolicy();
     expect(effectiveTelemetryStatus(true)).toEqual({ enabled: false, source: "managed_sandbox" });

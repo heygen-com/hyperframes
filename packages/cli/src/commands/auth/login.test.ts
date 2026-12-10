@@ -1,6 +1,7 @@
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
+import { stripVTControlCharacters } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readStore, writeStore } from "../../auth/store.js";
 import { setupTempAuthEnv, type EnvFixture } from "../../auth/_test-utils.js";
@@ -395,11 +396,12 @@ describe("auth login", () => {
   it("keeps a handed-off code after a dropped request, and shows its link again", async () => {
     process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
     await runCommand({});
+    vi.mocked(console.log).mockClear();
     deviceAuth.poll.mockRejectedValueOnce(
       new Error("Device authorization failed: authorization server request timed out"),
     );
     await expect(runCommand({})).rejects.toThrow();
-    const printed = vi.mocked(console.log).mock.calls.flat().join("\n");
+    const printed = stripVTControlCharacters(vi.mocked(console.log).mock.calls.flat().join("\n"));
     expect(printed).toContain("Finishing sign-in with code WXYZ-6789");
     expect(printed).toContain("oauth/device?user_code=WXYZ-6789");
     await expect(fs.stat(join(dir, "device-login.json"))).resolves.toBeTruthy();
