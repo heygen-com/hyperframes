@@ -8,6 +8,7 @@ import {
   childrenOf,
   effectiveCall,
   isAst,
+  isFunctionBody,
   isFunctionNode,
   nameOf,
   patternLeaves,
@@ -163,7 +164,7 @@ const STATEMENTS: Record<string, (node: Ast) => unknown[]> = {
 const statementsOf = (node: Ast) => (STATEMENTS[node.type]?.(node) ?? []).filter(isAst);
 
 function functionsOf(node: Ast): Map<string, Ast> {
-  if (isFunctionNode(node)) return new Map(hoisted(node.body as Ast, []));
+  if (isFunctionBody(node)) return new Map(hoisted(node, []));
   return new Map(statementsOf(node).flatMap(declared));
 }
 
