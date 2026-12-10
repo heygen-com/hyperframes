@@ -104,6 +104,11 @@ import { geminiKeyName, noteProjectProviderKey } from "../utils/dotEnv.js";
 import { normalizeErrorMessage, atStep } from "../utils/errorMessage.js";
 import { describeSharpLoadFailure } from "../utils/sharpLoadFailure.js";
 import { serveStaticProjectHtml } from "../utils/staticProjectServer.js";
+import {
+  leftOutNotice,
+  singleFileStage,
+  stageReferencedFiles,
+} from "../utils/stageReferencedFiles.js";
 import { c } from "../ui/colors.js";
 import { writeCaptureFileSync } from "../capture/captureFile.js";
 import { runCancellableProcess } from "../utils/cancellableProcess.js";
@@ -1011,6 +1016,21 @@ export function captureSnapshots(
   );
 }
 
+async function stageSingleSnapshotFile(projectDir: string, singleFile: string) {
+  const stage = await singleFileStage(singleFile, projectDir);
+  const dir = mkdtempSync(join(tmpdir(), "hf-snapshot-single-"));
+  try {
+    const notice = leftOutNotice(
+      `snapshot ${entryPath(projectDir, singleFile)}`,
+      stageReferencedFiles(stage.root, stage.entries, dir),
+    );
+    return { dir, entryFile: stage.entryFile, notice };
+  } catch (error) {
+    rmSync(dir, { recursive: true, force: true });
+    throw error;
+  }
+}
+
 async function captureSnapshotsFrom(
   projectDir: string,
   opts: {
@@ -1036,6 +1056,7 @@ async function captureSnapshotsFrom(
     log?: (message: string) => void;
     record?: boolean;
     entryFile?: string;
+    singleFile?: string;
   },
 ): Promise<CapturedSnapshots> {
   const startedAt = performance.now();
@@ -1061,29 +1082,37 @@ async function captureSnapshotsFrom(
   let review: ReviewPlan | undefined;
   let reviewList: ReviewFrame[] | undefined;
   const reviewPaths = new Map<ReviewFrame, string>();
-
-  // Localize fonts (embed remote @font-face as data URIs, matching the render
-  // path) so snapshots render the real font instead of a fallback sans.
-  const entryName = opts.entryFile ? entryPath(projectDir, opts.entryFile) : "index.html";
-  const html = await bundleWithLocalizedFonts(projectDir, undefined, { entryFile: entryName });
-  const entry = join(projectDir, entryName);
-  const swallowed = existsSync(entry)
-    ? await selfClosedMediaWarning(readFileSync(entry, "utf8"), entryName)
-    : null;
-  if (swallowed) {
-    warnings.push(swallowed);
-    console.warn(`   ${c.warn("⚠")} ${terminalText(swallowed)}`);
-  }
-  const server = await serveCapturePage(projectDir, html, opts.autoProxy);
-  const fps = compositionFps(html);
-  const heldVideoIds = localVideoRenderIds(html);
-  const heldProbes = new Map<string, Promise<HeldVideoProbe>>();
-
   const savedPaths: string[] = [];
   let pairSheetFailure: string | null = null;
 
+  const singleFile =
+    opts.singleFile ?? (opts.entryFile ? resolve(projectDir, opts.entryFile) : undefined);
+  const staged = singleFile ? await stageSingleSnapshotFile(projectDir, singleFile) : null;
+  if (staged?.notice) {
+    warnings.push(staged.notice);
+    console.warn(c.dim(terminalText(staged.notice)));
+  }
+  const serveDir = staged?.dir ?? projectDir;
+  const entryName = staged?.entryFile ?? "index.html";
+  let server: Awaited<ReturnType<typeof serveCapturePage>> | undefined;
+
   try {
-    const heldHints = await heldVideoHints(projectDir, localVideos(html), heldProbes);
+    // Localize fonts (embed remote @font-face as data URIs, matching the render
+    // path) so snapshots render the real font instead of a fallback sans.
+    const html = await bundleWithLocalizedFonts(serveDir, undefined, { entryFile: entryName });
+    const entry = join(serveDir, entryName);
+    const swallowed = existsSync(entry)
+      ? await selfClosedMediaWarning(readFileSync(entry, "utf8"), entryName)
+      : null;
+    if (swallowed) {
+      warnings.push(swallowed);
+      console.warn(`   ${c.warn("⚠")} ${terminalText(swallowed)}`);
+    }
+    server = await serveCapturePage(serveDir, html, opts.autoProxy);
+    const fps = compositionFps(html);
+    const heldVideoIds = localVideoRenderIds(html);
+    const heldProbes = new Map<string, Promise<HeldVideoProbe>>();
+    const heldHints = await heldVideoHints(serveDir, localVideos(html), heldProbes);
     const {
       browser: chromeBrowser,
       page,
@@ -1293,9 +1322,9 @@ async function captureSnapshotsFrom(
       const checkedProjectVideo = (src: string): ReturnType<typeof projectVideoFile> => {
         const known = projectVideos.get(src);
         if (known) return known;
-        const checked = projectVideoFile(projectDir, src).then((project) => {
+        const checked = projectVideoFile(serveDir, src).then((project) => {
           if (project?.refused) {
-            const message = `${relative(projectDir, project.file)} is not media: a document, a pipe or device, or a playlist naming files outside its folder`;
+            const message = `${relative(serveDir, project.file)} is not media: a document, a pipe or device, or a playlist naming files outside its folder`;
             warnings.push(message);
             console.warn(`   ${c.warn("⚠")} ${terminalText(message)}`);
           }
@@ -1394,9 +1423,7 @@ async function captureSnapshotsFrom(
           });
           const candidates = await Promise.all(
             pageVideos.map(async (video) => {
-              const file = heldVideos.has(video.id)
-                ? projectLocalFile(projectDir, video.src)
-                : null;
+              const file = heldVideos.has(video.id) ? projectLocalFile(serveDir, video.src) : null;
               return video.srcDuration > 0 || !file
                 ? video
                 : { ...video, srcDuration: (await probeHeldVideo(file, heldProbes)).duration };
@@ -1641,7 +1668,11 @@ async function captureSnapshotsFrom(
       await chromeBrowser.close();
     }
   } finally {
-    await server.close();
+    try {
+      if (server) await server.close();
+    } finally {
+      if (staged) rmSync(staged.dir, { recursive: true, force: true });
+    }
     const recorded = capture
       ? await recordSnapshotArtifacts(
           projectDir,
@@ -1969,7 +2000,7 @@ export default defineCommand({
     const composition =
       args.composition === undefined ? undefined : String(args.composition).trim();
     if (composition === "") throw new CliUsageError("--composition requires a composition ID");
-    const { project, entryFile } = resolveSnapshotTarget(args.dir);
+    const { project, entryFile, singleFile } = resolveSnapshotTarget(args.dir);
     const lintResult = await lintProject(
       project.dir,
       entryFile,
@@ -2055,6 +2086,7 @@ export default defineCommand({
           review: reviewMode,
           log,
           entryFile,
+          singleFile,
         });
         const onDisk = snapshotsOnDisk(project.dir, captured.paths);
         const paths = onDisk.written;
