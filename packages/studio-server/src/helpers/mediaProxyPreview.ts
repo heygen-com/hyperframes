@@ -29,11 +29,26 @@ import { resolveProxy, PROXY_PARAMS_VERSION } from "./proxyTranscoder.js";
  * `mediaCodecProbeCache` lets a host share one probe cache across
  * preview/play/static-server surfaces instead of each constructing its own.
  */
+export type PreviewBuildStep =
+  | "build"
+  | "base"
+  | "path-check"
+  | "finish"
+  | "media-probe"
+  | "parts"
+  | "post-signature";
+
 export type PreviewApiAdapter = StudioApiAdapter & {
   autoProxy?: boolean;
   mediaCodecProbeCache?: MediaCodecProbeCache;
   /** Keeps built preview documents across restarts, keyed by project id and preview ETag. */
   previewDocuments?: PreviewDocumentStore;
+  /** Wraps each named internal step of a preview page build for timing and diagnostics. */
+  tracePreviewStep?: <T>(
+    step: PreviewBuildStep,
+    bytes: number | null,
+    run: () => Promise<T>,
+  ) => Promise<T>;
 };
 
 export interface PreviewDocumentStore {
