@@ -1120,12 +1120,12 @@ jobs:
 
           kill $SERVER_PID 2>/dev/null || true
 
-  studio-timeline-viewport:
-    name: "Studio: timeline viewport gate"
+  studio-timeline-viewport-arms:
+    name: "Studio: timeline viewport arms"
     needs: [changes]
     if: needs.changes.outputs.studio == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 18
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -1139,7 +1139,6 @@ jobs:
       # resolves the workspace packages through their "node" export condition.
       - run: bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
       - run: bun run --cwd packages/core build
-      - run: bun run --cwd packages/core build:hyperframes-runtime
       - name: Set up the Chrome build the work-count ceilings were measured on
         # The ceilings are counted on one Chrome build, so a Chrome release cannot move them.
         # Bump this with the ceilings in packages/studio/tests/e2e/perf-ceilings.json, never alone.
@@ -1149,27 +1148,10 @@ jobs:
           chrome-version: 156.0.8078.47
       - run: echo "CHROME_PATH=${{ steps.chrome.outputs.chrome-path }}" >> "$GITHUB_ENV"
       - name: Install the fixture as a Studio project
-        # Studio resolves projects from packages/studio/data/projects, which is
-        # gitignored. The fixture composition is tracked under tests/e2e, so
-        # copy it into place rather than committing a project directory.
         run: |
           mkdir -p packages/studio/data/projects
           cp -R packages/studio/tests/e2e/fixtures/timeline-virtualization \
             packages/studio/data/projects/timeline-virtualization
-          cp -R packages/studio/tests/e2e/fixtures/studio-open \
-            packages/studio/data/projects/studio-open
-          cp -R packages/studio/tests/e2e/fixtures/fade-handles \
-            packages/studio/data/projects/fade-handles
-          cp -R packages/studio/tests/e2e/fixtures/timeline-trim-snap \
-            packages/studio/data/projects/timeline-trim-snap
-          cp -R packages/studio/tests/e2e/fixtures/inline-text-caret \
-            packages/studio/data/projects/inline-text-caret
-          cp -R packages/studio/tests/e2e/fixtures/undo-socket-pool \
-            packages/studio/data/projects/undo-socket-pool
-          cp -R packages/studio/tests/e2e/fixtures/aroll-backdrop \
-            packages/studio/data/projects/aroll-backdrop
-          cp -R packages/studio/tests/e2e/fixtures/preview-video-regression \
-            packages/studio/data/projects/preview-video-regression
       - name: Build the base the viewport gate compares against
         # The first parent of the checked-out commit, as in base-file.sh. Measured only when the head misses a budget.
         run: |
@@ -1179,15 +1161,23 @@ jobs:
           GIT_LFS_SKIP_SMUDGE=1 git worktree add --detach /tmp/studio-base "$base"
           cd /tmp/studio-base
           bash scripts/ci/install-workspace-dependencies.sh
-          bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
-          bun run --cwd packages/core build
-          bun run --cwd packages/core build:hyperframes-runtime
+          if git -C "$GITHUB_WORKSPACE" diff --quiet "$base" HEAD -- bun.lock packages/parsers packages/lint packages/studio-server packages/core; then
+            for pkg in parsers lint studio-server core; do
+              cp -R "$GITHUB_WORKSPACE/packages/$pkg/dist" "packages/$pkg/dist"
+            done
+            if [ -d "$GITHUB_WORKSPACE/packages/core/src/generated" ]; then
+              rm -rf packages/core/src/generated
+              cp -R "$GITHUB_WORKSPACE/packages/core/src/generated" packages/core/src/generated
+            fi
+            if [ -f "$GITHUB_WORKSPACE/packages/core/src/fonts/fontData.generated.ts" ]; then
+              cp "$GITHUB_WORKSPACE/packages/core/src/fonts/fontData.generated.ts" packages/core/src/fonts/fontData.generated.ts
+            fi
+          else
+            bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
+            bun run --cwd packages/core build
+          fi
           # The same projects as the head's server, so neither side serves more than the other.
           cp -R "$GITHUB_WORKSPACE/packages/studio/data" packages/studio/data
-      - name: Read the base branch's work-count ceilings
-        # A ceiling may not disappear, or rise without a new reason, against the branch this PR merges into.
-        if: github.event_name == 'pull_request'
-        run: bash scripts/ci/base-file.sh packages/studio/tests/e2e/perf-ceilings.json /tmp/base-perf-ceilings.json
       - name: Run both arms of the timeline viewport gate
         run: |
           set -euo pipefail
@@ -1264,15 +1254,60 @@ jobs:
             echo "FAIL: default=${DEFAULT_STATUS}, disabled=${DISABLED_STATUS}"
             exit 1
           fi
-      - name: Count the work of opening a film in Studio
-        # Counts, not ms: thumbnail renders, page loads and requests do not move
-        # with runner load, so perf-ceilings.json can hold them exactly.
-        if: success() || failure()
+      - name: Upload gate evidence
+        # The gate's whole output is machine-readable evidence, and a red run is
+        # exactly when someone needs to read it. Keep it on failure too.
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: timeline-viewport-gate-evidence
+          path: |
+            /tmp/timeline-gate-*.json
+          if-no-files-found: error
+
+  studio-e2e-walks:
+    name: "Studio: e2e walks"
+    needs: [changes]
+    if: needs.changes.outputs.studio == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - uses: ./.github/actions/install-ffmpeg-linux
+      - uses: ./.github/actions/prepare-ffmpeg-bin
+      - run: bash scripts/ci/install-workspace-dependencies.sh
+      # Same reason as studio-load-smoke: vite.config.ts is loaded by Node and
+      # resolves the workspace packages through their "node" export condition.
+      - run: bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
+      - run: bun run --cwd packages/core build
+      - name: Set up the Chrome build the work-count ceilings were measured on
+        # The ceilings are counted on one Chrome build, so a Chrome release cannot move them.
+        # Bump this with the ceilings in packages/studio/tests/e2e/perf-ceilings.json, never alone.
+        id: chrome
+        uses: browser-actions/setup-chrome@c785b87e244131f27c9f19c1a33e2ead956ab7ce # v1
+        with:
+          chrome-version: 156.0.8078.47
+      - run: echo "CHROME_PATH=${{ steps.chrome.outputs.chrome-path }}" >> "$GITHUB_ENV"
+      - name: Install the fixtures as Studio projects
+        run: |
+          mkdir -p packages/studio/data/projects
+          for name in studio-open fade-handles timeline-trim-snap inline-text-caret undo-socket-pool aroll-backdrop preview-video-regression; do
+            cp -R "packages/studio/tests/e2e/fixtures/$name" "packages/studio/data/projects/$name"
+          done
+      - name: Read the base branch's work-count ceilings
+        # A ceiling may not disappear, or rise without a new reason, against the branch this PR merges into.
+        if: github.event_name == 'pull_request'
+        run: bash scripts/ci/base-file.sh packages/studio/tests/e2e/perf-ceilings.json /tmp/base-perf-ceilings.json
+      - name: Run Studio open-counts, UI walks, inline caret, and paused-video recovery on one warm server
         run: |
           set -euo pipefail
           NODE_ENV=production bun run --cwd packages/studio dev -- --port 5315 --strictPort &
           SERVER_PID=$!
-          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+          trap 'kill "$SERVER_PID" 2>/dev/null || true; wait "$SERVER_PID" 2>/dev/null || true' EXIT
           for i in $(seq 1 60); do
             if curl -sf "http://localhost:5315/" >/dev/null 2>&1; then break; fi
             sleep 1
@@ -1281,47 +1316,37 @@ jobs:
             echo "FAIL: studio dev server did not start on port 5315"
             exit 1
           fi
-          STUDIO_URL="http://localhost:5315/#project/studio-open" \
-            STUDIO_PROJECT_DIR="$PWD/packages/studio/data/projects/studio-open" \
-            node packages/studio/tests/e2e/studio-open-counts.mjs \
-            | tee /tmp/studio-open-counts.json
-          node packages/studio/tests/e2e/perf-ratchet.mjs check \
-            packages/studio/tests/e2e/perf-ceilings.json studio-open /tmp/studio-open-counts.json \
-            /tmp/base-perf-ceilings.json
-      - name: Check fade handles, render selects, thumbnail connection release, trim snapping, a script-hidden backdrop and a failed preview's retry
-        if: success() || failure()
-        run: |
-          set -euo pipefail
-          NODE_ENV=production bun run --cwd packages/studio dev -- --port 5316 --strictPort &
-          SERVER_PID=$!
-          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
-          for i in $(seq 1 60); do
-            if curl -sf "http://localhost:5316/" >/dev/null 2>&1; then break; fi
-            sleep 1
-          done
-          if ! curl -sf "http://localhost:5316/" >/dev/null 2>&1; then
-            echo "FAIL: studio dev server did not start on port 5316"
-            exit 1
-          fi
-          # All checks run even when an earlier one fails; each failure names its walk on the check.
           rc=0
           failed() { echo "::error title=Studio walk failed::$1"; rc=1; }
-          STUDIO_URL="http://localhost:5316/#project/fade-handles" \
+
+          # Open-counts runs first on the fresh server so Vite request counts stay deterministic.
+          (
+            set -euo pipefail
+            STUDIO_URL="http://localhost:5315/#project/studio-open" \
+              STUDIO_PROJECT_DIR="$PWD/packages/studio/data/projects/studio-open" \
+              node packages/studio/tests/e2e/studio-open-counts.mjs \
+              | tee /tmp/studio-open-counts.json
+            node packages/studio/tests/e2e/perf-ratchet.mjs check \
+              packages/studio/tests/e2e/perf-ceilings.json studio-open /tmp/studio-open-counts.json \
+              /tmp/base-perf-ceilings.json
+          ) || failed "studio open counts"
+
+          STUDIO_URL="http://localhost:5315/#project/fade-handles" \
             node packages/studio/tests/e2e/fade-handles.mjs || failed "fade handles"
-          STUDIO_URL="http://localhost:5316/#project/fade-handles?tab=renders" \
+          STUDIO_URL="http://localhost:5315/#project/fade-handles?tab=renders" \
             node packages/studio/tests/e2e/render-selects.mjs || failed "render selects"
-          STUDIO_URL="http://localhost:5316/" \
+          STUDIO_URL="http://localhost:5315/" \
             node packages/studio/tests/e2e/thumbnail-save.mjs || failed "thumbnail connection release"
-          STUDIO_URL="http://localhost:5316/#project/timeline-trim-snap" \
+          STUDIO_URL="http://localhost:5315/#project/timeline-trim-snap" \
             node packages/studio/tests/e2e/timeline-trim-snap.mjs || failed "trim snapping"
           rm -rf packages/studio/data/projects/timeline-trim-snap
           cp -R packages/studio/tests/e2e/fixtures/timeline-trim-snap \
             packages/studio/data/projects/timeline-trim-snap
-          STUDIO_URL="http://localhost:5316/#project/timeline-trim-snap" \
+          STUDIO_URL="http://localhost:5315/#project/timeline-trim-snap" \
             node packages/studio/tests/e2e/timeline-snap-release.mjs || failed "snap release"
-          STUDIO_URL="http://localhost:5316/#project/aroll-backdrop" \
+          STUDIO_URL="http://localhost:5315/#project/aroll-backdrop" \
             node packages/studio/tests/e2e/aroll-backdrop.mjs || failed "script-hidden backdrop"
-          STUDIO_URL="http://localhost:5316/" \
+          STUDIO_URL="http://localhost:5315/" \
             node packages/studio/tests/e2e/preview-failure-retry.mjs || failed "preview failure retry"
           rm -rf packages/studio/data/projects/inline-text-caret
           cp -R packages/studio/tests/e2e/fixtures/inline-text-caret \
@@ -1329,55 +1354,27 @@ jobs:
           rm -rf packages/studio/data/projects/graded-video-transitions
           cp -R packages/studio/tests/e2e/fixtures/graded-video-transitions \
             packages/studio/data/projects/graded-video-transitions
-          STUDIO_URL="http://localhost:5316/#project/graded-video-transitions" \
+          STUDIO_URL="http://localhost:5315/#project/graded-video-transitions" \
             node packages/studio/tests/e2e/graded-video-transitions.mjs || failed "graded video transitions"
-          exit "$rc"
-      - name: Measure the caret of a text edited in place
-        if: success() || failure()
-        run: |
-          set -euo pipefail
-          NODE_ENV=production bun run --cwd packages/studio dev -- --port 5317 --strictPort &
-          SERVER_PID=$!
-          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
-          for i in $(seq 1 60); do
-            if curl -sf "http://localhost:5317/" >/dev/null 2>&1; then break; fi
-            sleep 1
-          done
-          if ! curl -sf "http://localhost:5317/" >/dev/null 2>&1; then
-            echo "FAIL: studio dev server did not start on port 5317"
-            exit 1
-          fi
-          STUDIO_URL="http://localhost:5317/#project/inline-text-caret" \
+
+          STUDIO_URL="http://localhost:5315/#project/inline-text-caret" \
             EVIDENCE_DIR=/tmp/inline-text-caret \
-            node packages/studio/tests/e2e/inline-text-caret.mjs
-      - name: Install ffmpeg for the paused-video fixture
-        if: success() || failure()
-        uses: ./.github/actions/install-ffmpeg-linux
-      - name: Verify paused-video sockets, picture quality and native recovery
-        # Counts the undo's wait for a socket, not its total time: unpinned it is 0 ms.
-        if: success() || failure()
-        run: |
-          set -euo pipefail
-          NODE_ENV=production bun run --cwd packages/studio dev -- --port 5318 --strictPort &
-          SERVER_PID=$!
-          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
-          for i in $(seq 1 60); do
-            if curl -sf "http://localhost:5318/" >/dev/null 2>&1; then break; fi
-            sleep 1
-          done
-          if ! curl -sf "http://localhost:5318/" >/dev/null 2>&1; then
-            echo "FAIL: studio dev server did not start on port 5318"
-            exit 1
-          fi
-          STUDIO_URL="http://localhost:5318/#project/undo-socket-pool" \
-            STUDIO_PROJECT_DIR="$PWD/packages/studio/data/projects/undo-socket-pool" \
-            node packages/studio/tests/e2e/undo-socket-pool.mjs | tee /tmp/undo-socket-pool.json
-          node packages/studio/tests/e2e/fixtures/preview-video-regression/generate.mjs \
-            packages/studio/data/projects/preview-video-regression
-          STUDIO_URL="http://localhost:5318/#project/preview-video-regression" \
-            STUDIO_PROJECT_DIR="$PWD/packages/studio/data/projects/preview-video-regression" \
-            OUT_DIR=/tmp/preview-video-regression \
-            node packages/studio/tests/e2e/preview-video-regression.mjs
+            node packages/studio/tests/e2e/inline-text-caret.mjs || failed "inline text caret"
+
+          (
+            set -euo pipefail
+            STUDIO_URL="http://localhost:5315/#project/undo-socket-pool" \
+              STUDIO_PROJECT_DIR="$PWD/packages/studio/data/projects/undo-socket-pool" \
+              node packages/studio/tests/e2e/undo-socket-pool.mjs | tee /tmp/undo-socket-pool.json
+            node packages/studio/tests/e2e/fixtures/preview-video-regression/generate.mjs \
+              packages/studio/data/projects/preview-video-regression
+            STUDIO_URL="http://localhost:5315/#project/preview-video-regression" \
+              STUDIO_PROJECT_DIR="$PWD/packages/studio/data/projects/preview-video-regression" \
+              OUT_DIR=/tmp/preview-video-regression \
+              node packages/studio/tests/e2e/preview-video-regression.mjs
+          ) || failed "paused-video sockets and recovery"
+
+          exit "$rc"
       - name: Verify a sealed preview's proxy wait gets past its preflight, and that it never keeps the keyboard
         if: success() || failure()
         run: |
@@ -1401,20 +1398,31 @@ jobs:
           STUDIO_URL="http://localhost:5319/#project/sealed-keyboard" \
             STUDIO_PROJECT_DIR="$PWD/packages/studio/data/projects/sealed-keyboard" \
             node packages/studio/tests/e2e/sealed-preview-keyboard.mjs
-      - name: Upload gate evidence
-        # The gate's whole output is machine-readable evidence, and a red run is
-        # exactly when someone needs to read it. Keep it on failure too.
+      - name: Upload walk evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: timeline-viewport-gate-evidence
+          name: studio-e2e-walks-evidence
           path: |
-            /tmp/timeline-gate-*.json
             /tmp/studio-open-counts.json
             /tmp/inline-text-caret/*.png
             /tmp/undo-socket-pool.json
             /tmp/preview-video-regression/
           if-no-files-found: error
+
+  studio-timeline-viewport:
+    name: "Studio: timeline viewport gate"
+    needs: [changes, studio-timeline-viewport-arms, studio-e2e-walks]
+    if: always() && needs.changes.outputs.studio == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Require timeline viewport arms and Studio e2e walks
+        if: needs.studio-timeline-viewport-arms.result != 'success' || needs.studio-e2e-walks.result != 'success'
+        run: |
+          echo "::error::Studio timeline viewport gate did not succeed."
+          echo "arms=${{ needs.studio-timeline-viewport-arms.result }} walks=${{ needs.studio-e2e-walks.result }}"
+          exit 1
 
   # Manual editing accuracy in the built Studio, gated against the base branch's baseline.json. A pull request
   # runs the `pr` slice in 15 shards; the merge queue runs the full grid in 30, so nothing reaches main unmeasured.
