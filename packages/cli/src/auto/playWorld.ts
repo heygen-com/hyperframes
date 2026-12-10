@@ -1,5 +1,3 @@
-// A world of its own in the page, which the page's scripts cannot reach: the record of what they made lives there,
-// read back with built-ins they cannot replace.
 import type { CDPSession, Page } from "puppeteer-core";
 
 const WORLD = "hyperframes-play-record";
@@ -28,7 +26,7 @@ export async function runInOwnWorld(page: Page, source: string): Promise<void> {
   worlds.set(page, { session, frame: frameTree.frame.id, made });
 }
 
-/** What `expression` gives in that world of the page's one document; undefined when the page opened another. */
+/** Undefined unless the page kept one document of its own origin for as long as the world ran in it. */
 export async function readOwnWorld(page: Page, expression: string): Promise<unknown> {
   const world = worlds.get(page);
   if (!world || !URL.canParse(page.url())) return undefined;

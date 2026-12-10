@@ -10,7 +10,6 @@ import { addressesKnown, originGuard, pagesKnown } from "./sameOrigin.js";
 
 const READY_MS = 45_000;
 
-/** Code the check itself puts in the page (its audits) counts as served, as does the runtime's own. */
 function heldByCheck(page: Page, held: string[]): void {
   const add = page.addScriptTag.bind(page);
   page.addScriptTag = (options) => {

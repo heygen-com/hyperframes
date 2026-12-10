@@ -8,7 +8,6 @@ import { readOwnWorld, runInOwnWorld } from "./playWorld.js";
 import { OffOrigin } from "./sameOrigin.js";
 
 const NOTED = "__hyperframesAdded";
-// Scripts, links and metas are judged by what they hold, below, not by their tag.
 const PLAY_LOADERS = [...LOADERS].filter((tag) => !["script", "link", "meta"].includes(tag));
 
 /** The page gained, as it played, a handler, a loader or an address that the pages it is made from do not write. */
@@ -111,7 +110,6 @@ export function noteAdded(
   Object.defineProperty(globalThis, name, { value: () => [...noted] });
 }
 
-// The page's world may lack the helper a dev transpiler wraps named functions in.
 const NAMED = "self.__name = self.__name || ((fn) => fn);";
 
 export const noteAddedIn = (page: Page): Promise<void> =>
@@ -177,7 +175,6 @@ function unwritten(
   const [kind, value] = [note.slice(0, space), note.slice(space + 1)];
   const tag = unwrittenTag(kind, value, own);
   if (tag !== undefined) return tag;
-  // Chrome may note a served script while its code still arrives, so the start of served code counts as served.
   if (kind === "script")
     return !value || served.scripts.some((code) => code.startsWith(value))
       ? null

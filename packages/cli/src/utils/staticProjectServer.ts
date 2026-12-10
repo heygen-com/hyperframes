@@ -66,7 +66,6 @@ export interface StaticProjectServer {
   /** 0 when nothing listens: the server answers in this process only (see `answer`). */
   port: number;
   close: () => Promise<void>;
-  /** The document served at `url`, as Chrome receives it. */
   html?: string;
   /** Set when a sandbox refused listen(): the browser's requests to `url` come here instead of a socket. */
   answer?: (request: InProcessRequest) => Promise<InProcessResponse>;

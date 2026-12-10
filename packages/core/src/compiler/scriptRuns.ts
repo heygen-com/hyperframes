@@ -47,7 +47,6 @@ export const AFTER_FONTS_SCRIPTS = `script[type="${AFTER_FONTS_SCRIPT_TYPE}"], s
 
 export const AFTER_FONTS_CLAIM = "__hfAfterFontsClaimed";
 export const AFTER_MODULES_EVENT = "hf-after-fonts-modules";
-/** The code the runtime runs after the page's module scripts, to learn when they have run. */
 export const AFTER_MODULES_SCRIPT = `document.dispatchEvent(new Event("${AFTER_MODULES_EVENT}"))`;
 export const INLINED_FILE_ATTR = "data-hf-inlined-src";
 export const COMPOSITION_SOURCE_URL = "hyperframes-composition://body";
