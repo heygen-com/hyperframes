@@ -1465,6 +1465,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
   verifyFirstSession?: (session: CaptureSession) => Promise<void>;
   prepareSession?: ParallelCaptureHooks["prepareSession"];
   onSessionUnprepared?: ParallelCaptureHooks["onSessionUnprepared"];
+  knownBrowserRssMb?: number;
 }): Promise<CaptureAttemptSummary[]> {
   const attempts: CaptureAttemptSummary[] = [];
   let currentWorkers = options.initialWorkerCount;
@@ -1548,6 +1549,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
               verifyFirstSession: options.verifyFirstSession,
               prepareSession: options.prepareSession,
               onSessionUnprepared: options.onSessionUnprepared,
+              knownBrowserRssMb: options.knownBrowserRssMb,
             },
           );
           pushWorkerDedupPerfs(workerResults, options.dedupPerfs);
@@ -5826,6 +5828,7 @@ async function executeRenderPipeline(input: {
                 onProgress,
                 dedupPerfs,
                 observedModes,
+                knownBrowserRssMb: captureCalibration?.estimate.browserRssMb,
                 // The plan's forceScreenshot is per attempt (a retry forces
                 // it), so it outranks the mode resolved before the router.
                 parallelCaptureLabel: streamingPlan.forceScreenshot
@@ -6104,6 +6107,7 @@ async function executeRenderPipeline(input: {
                 captureAttempts,
                 dedupPerfs,
                 observedModes,
+                knownBrowserRssMb: captureCalibration?.estimate.browserRssMb,
                 buildCaptureOptions: buildWorkerCaptureOptions,
                 createRenderVideoFrameInjector,
                 abortSignal: executionSignal,
