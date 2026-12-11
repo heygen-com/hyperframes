@@ -21,8 +21,10 @@ import { build } from "esbuild";
 import { execSync } from "node:child_process";
 import { mkdirSync, rmSync } from "node:fs";
 import { writePrebuiltTemplate } from "./scripts/prebuilt-template.mjs";
+import { shouldSkipDts } from "../../scripts/tsc-build.mjs";
 
 const typesOnly = process.argv.includes("--types-only");
+const emitTypes = typesOnly || !shouldSkipDts();
 
 rmSync("dist", { recursive: true, force: true });
 mkdirSync("dist", { recursive: true });
@@ -72,10 +74,12 @@ if (!typesOnly) {
 // through node_modules to the sibling package's already-built `dist/`
 // types instead of pulling its full source tree into emit (which would
 // violate rootDir).
-execSync(
-  "tsc -p tsconfig.build.json --emitDeclarationOnly && node ../../scripts/rewrite-relative-import-extensions.mjs dist",
-  { stdio: "inherit" },
-);
+if (emitTypes) {
+  execSync(
+    "tsc -p tsconfig.build.json --emitDeclarationOnly && node ../../scripts/rewrite-relative-import-extensions.mjs dist",
+    { stdio: "inherit" },
+  );
+}
 
 if (!typesOnly) {
   // The template ships in every build, so a PR packs and size-checks what a release publishes.
@@ -85,5 +89,7 @@ if (!typesOnly) {
 console.log(
   typesOnly
     ? "[Build] Complete: dist .d.ts"
-    : "[Build] Complete: dist/{index,handler,sdk/index,cdk/index}.js + dist/_chunks + .d.ts",
+    : emitTypes
+      ? "[Build] Complete: dist/{index,handler,sdk/index,cdk/index}.js + dist/_chunks + .d.ts"
+      : "[Build] Complete: dist/{index,handler,sdk/index,cdk/index}.js + dist/_chunks",
 );

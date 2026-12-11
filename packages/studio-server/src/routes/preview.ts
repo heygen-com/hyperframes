@@ -840,13 +840,12 @@ export function registerPreviewRoutes(
   const ticketed = (c: Context, path: string) => {
     const secret = spendFrameTicket(c, path);
     if (secret === undefined) return null;
-    return (html: string, timings?: readonly StepTiming[]) => {
-      const serverTiming = serverTimingHeader(timings);
-      return c.html(secret ? withDocumentSecret(html, secret, adapter.runtimeUrl) : html, 200, {
-        "Cache-Control": "no-store",
-        ...(serverTiming && { "Server-Timing": serverTiming }),
-      });
-    };
+    return (html: string, timings?: readonly StepTiming[]) =>
+      c.html(
+        secret ? withDocumentSecret(html, secret, adapter.runtimeUrl) : html,
+        200,
+        previewNoStoreHeaders(timings),
+      );
   };
 
   // One probe cache per server instance (this function runs once per
@@ -1098,21 +1097,12 @@ export function registerPreviewRoutes(
       const next = marked(html);
       return secret ? withDocumentSecret(next, secret, adapter.runtimeUrl) : next;
     };
-    const answer = (html: string, timings?: readonly StepTiming[], cacheable = true) => {
-      const finalHtml = finalizeHtml(html);
-      if (once) {
-        const serverTiming = serverTimingHeader(timings);
-        return c.html(finalHtml, 200, {
-          "Cache-Control": "no-store",
-          ...(serverTiming && { "Server-Timing": serverTiming }),
-        });
-      }
-      return c.html(
-        finalHtml,
+    const answer = (html: string, timings?: readonly StepTiming[], cacheable = true) =>
+      c.html(
+        finalizeHtml(html),
         200,
-        cacheable ? previewCacheHeaders(etag, timings) : previewNoStoreHeaders(timings),
+        !once && cacheable ? previewCacheHeaders(etag, timings) : previewNoStoreHeaders(timings),
       );
-    };
     const ifNoneMatch = c.req.header("If-None-Match");
     if (!once && ifNoneMatch === etag) {
       return new Response(null, {
@@ -1133,7 +1123,7 @@ export function registerPreviewRoutes(
       );
       previewBuilds.set(builtKey, pending);
     }
-    if (adapter.streamPreviewShell && !capture) {
+    if (adapter.streamPreviewShell && !capture && c.req.method === "GET") {
       const hasEntry =
         (await statOrNull(join(project.dir, "index.html")))?.isFile() ||
         (await statOrNull(join(project.dir, `${project.id}.html`)))?.isFile();

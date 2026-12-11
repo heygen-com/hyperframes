@@ -5,7 +5,7 @@ export default defineConfig({
   format: ["esm", "cjs", "iife"],
   globalName: "HyperShader",
   noExternal: ["html2canvas", "@hyperframes/core"],
-  dts: true,
+  dts: process.env.HF_SKIP_DTS !== "1",
   clean: true,
   minify: true,
 });

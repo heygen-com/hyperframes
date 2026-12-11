@@ -72,6 +72,25 @@ export async function closeTestChrome(
   await browser.disconnect().catch(() => undefined);
 }
 
+/** Opens a top-level window so concurrent test pages stay visible and keep firing requestAnimationFrame. */
+export const openTestPage = (browser: Browser): Promise<Page> =>
+  browser.newPage({ type: "window" });
+
+/** Launches test Chrome alongside `work` and closes Chrome if `work` rejects so a setup failure leaks no process. */
+export async function launchTestChromeWith<T>(
+  work: () => Promise<T>,
+  launch?: typeof puppeteer.launch,
+): Promise<[Browser, T]> {
+  const [browserRes, workRes] = await Promise.allSettled([launchTestChrome(launch), work()]);
+  if (browserRes.status === "fulfilled" && workRes.status === "rejected") {
+    await closeTestChrome(browserRes.value);
+    throw workRes.reason;
+  }
+  if (browserRes.status === "rejected") throw browserRes.reason;
+  if (workRes.status === "rejected") throw workRes.reason;
+  return [browserRes.value, workRes.value];
+}
+
 const GSAP_CDN_TAG = /<script src="[^"]*\/gsap\.min\.js"><\/script>/;
 
 /** Shows `html` with the HyperFrames runtime. Its GSAP CDN script tag is replaced by the script itself, so the

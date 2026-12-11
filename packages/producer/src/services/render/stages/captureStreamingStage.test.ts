@@ -45,7 +45,9 @@ let hangAbortCause: Error | undefined;
 let stallParallelAfterFrames: number | number[] | null = null;
 let parallelAttempts = 0;
 const distributeCalls: Array<{ frames: number; rangeStart: number }> = [];
+const distributeBlockSizes: number[] = [];
 const reorderStarts: number[] = [];
+const reorderMaxFrames: Array<number | undefined> = [];
 const distributeWorkers: number[] = [];
 // Parallel capture that writes `after` frames of the range it was given, then fails the pool with
 // `failure`, or wedges when the entry has none: one entry per attempt, an attempt past the list completes.
@@ -310,10 +312,12 @@ mock.module("@hyperframes/engine", () => ({
   }),
   createOrderedFrameDrainQueue: (options: {
     startFrame: number;
+    maxBufferedFrames?: number;
     writeFrame: (frameIndex: number, buffer: Buffer) => Promise<void>;
     onError?: (err: Error) => void;
   }) => {
     reorderStarts.push(options.startFrame);
+    reorderMaxFrames.push(options.maxBufferedFrames);
     let aborted: Error | null = null;
     let nextFrame = options.startFrame;
     return {
@@ -342,8 +346,17 @@ mock.module("@hyperframes/engine", () => ({
     };
   },
   distributeFrames: () => [],
-  distributeFramesInterleaved: (frames: number, workers: number, _dir: string, rangeStart = 0) => {
+  resolveInterleaveBlockSize: (frames: number, workers: number) =>
+    workers <= 1 || frames <= 0 ? 1 : Math.max(1, Math.min(16, Math.floor(frames / workers))),
+  distributeFramesInterleaved: (
+    frames: number,
+    workers: number,
+    _dir: string,
+    rangeStart = 0,
+    blockSize = 1,
+  ) => {
     distributeCalls.push({ frames, rangeStart });
+    distributeBlockSizes.push(blockSize);
     distributeWorkers.push(workers);
     return [{ workerId: 0, startFrame: rangeStart, endFrame: rangeStart + frames }];
   },
@@ -582,6 +595,26 @@ describe("runCaptureStreamingStage", () => {
     await runCaptureStreamingStage(createInput({ forceScreenshot: false }));
 
     expect(spawnStreamingEncoder.mock.calls[0]?.[1]).toMatchObject({ belowNormalPriority: true });
+  });
+
+  it("uses block-interleaved distribution and scales reorder buffer for parallel streaming", async () => {
+    const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+    distributeCalls.length = 0;
+    distributeBlockSizes.length = 0;
+    reorderMaxFrames.length = 0;
+
+    const baseInput = createInput({ forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 });
+    const input = {
+      ...baseInput,
+      totalFrames: 200,
+      plan: { ...baseInput.plan, workerCount: 4, forceParallelStream: true },
+    };
+
+    await runCaptureStreamingStage(input);
+
+    expect(distributeCalls).toEqual([{ frames: 200, rangeStart: 0 }]);
+    expect(distributeBlockSizes).toEqual([16]);
+    expect(reorderMaxFrames).toEqual([128]);
   });
 
   describe("drawElement self-verify on the sequential loop", () => {

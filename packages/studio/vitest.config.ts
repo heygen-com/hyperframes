@@ -25,6 +25,7 @@ export default mergeConfig(
             include: ["**/*.browser.test.ts"],
             globalSetup: ["./tests/buildCoreRuntime.ts"],
             fileParallelism: false,
+            maxConcurrency: process.platform === "win32" ? 2 : 4,
             hookTimeout: BROWSER_HOOK_TIMEOUT_MS,
             sequence: { groupOrder: 2 },
           },

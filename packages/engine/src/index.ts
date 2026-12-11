@@ -392,6 +392,7 @@ export {
   verifyDiskDrawElementSamples,
   distributeFrames,
   distributeFramesInterleaved,
+  resolveInterleaveBlockSize,
   executeParallelCapture,
   mergeWorkerFrames,
   getSystemResources,
