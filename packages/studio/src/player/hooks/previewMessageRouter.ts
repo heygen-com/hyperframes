@@ -21,6 +21,7 @@ import {
   parsePlaybackHealth,
   parsePreviewCopies,
   parsePreviewFacts,
+  parsePreviewTrouble,
 } from "../store/previewQualitySlice";
 import { previewClipManifest, previewFrameOpaque } from "../lib/previewChannel";
 import { wellFormedClips } from "../lib/manifestClips";
@@ -46,6 +47,7 @@ interface PreviewMessage {
   copies?: unknown;
   health?: unknown;
   facts?: unknown;
+  trouble?: unknown;
   code?: unknown;
   details?: unknown;
 }
@@ -178,6 +180,9 @@ function applyStoreReport(data: PreviewMessage): boolean {
       return true;
     case "preview-facts":
       store.setPreviewFacts(parsePreviewFacts(data.facts));
+      return true;
+    case "preview-trouble":
+      store.setPreviewTrouble(parsePreviewTrouble(data.trouble));
       return true;
     case "diagnostic": {
       if (data.code !== RUNTIME_MEDIA_LOAD_FAILED) return false;

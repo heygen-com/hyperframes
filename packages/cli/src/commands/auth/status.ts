@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from "node:util";
 import { terminalLines, terminalText } from "@hyperframes/core";
 import { failCommand, setCommandExitCode } from "../../utils/commandResult.js";
 /**
@@ -31,6 +32,7 @@ import {
   type UserInfo,
 } from "../../auth/index.js";
 import { refreshIfNeeded } from "../../cloud/auth.js";
+import { isManagedCloudSandbox, isRemoteOrHeadless } from "../../utils/attendedTerminal.js";
 import { getSystemMeta } from "../../telemetry/system.js";
 import { c } from "../../ui/colors.js";
 import { MANAGE_LABEL, pageUrl, readPlan, type Plan } from "../../heygen/plan.js";
@@ -65,7 +67,7 @@ interface VerifiedStatus {
    */
   persistedUser: StoredUserInfo | null;
   apiError: string | null;
-  /** The HyperFrames plan and credits, when the server (or the mock) answers. */
+  /** The HyperFrames plan and credits, when the server answers. */
   plan?: Plan | null;
   planUrl?: string;
 }
@@ -115,7 +117,8 @@ function detectUnconfiguredContext(): UnconfiguredContext {
   const sys = getSystemMeta();
   return {
     interactive: !sys.is_ci && (sys.is_tty || sys.agent_runtime !== null),
-    agent: !sys.is_ci && sys.agent_runtime !== null,
+    agent: !sys.is_ci && (sys.agent_runtime !== null || isManagedCloudSandbox()),
+    remote: isRemoteOrHeadless(),
   };
 }
 
@@ -247,7 +250,7 @@ function printJsonStatus(s: VerifiedStatus): void {
     hyperframes: s.plan ?? null,
   };
   if (s.credential.type === "oauth") {
-    payload["hyperframes_balance"] = null;
+    payload["hyperframes_balance"] = s.plan?.credits ?? null;
     if (product !== "hyperframes")
       payload["billing_notice"] =
         "OAuth billing product is not verified here; user billing fields describe the HeyGen account.";
@@ -258,7 +261,7 @@ function printJsonStatus(s: VerifiedStatus): void {
       payload["billing_notice"] =
         "`hyperframes` is the HyperFrames plan and credits. user.subscription is the HeyGen app's plan and does not unlock HyperFrames features.";
     payload["expires_at"] = s.credential.expires_at?.toISOString() ?? null;
-    payload["refreshable"] = s.credential.refreshable;
+    payload["refreshable"] = s.credential.refresh_token !== undefined;
     payload["scope"] = s.credential.scope ?? null;
   }
   console.log(JSON.stringify(payload, null, 2));
@@ -287,7 +290,13 @@ async function printHumanStatus(s: VerifiedStatus): Promise<void> {
     ...s,
     ...(s.plan ? { planUrl: await pageUrl(s.plan.plan === "none" ? "plans" : "manage") } : {}),
   });
-  for (const [label, value] of rows) console.log(`${c.bold(label)} ${value}`);
+  const labels = rows.map(([label]) => label.trimEnd());
+  const width = Math.max(...labels.map((label) => stripVTControlCharacters(label).length));
+  rows.forEach(([, value], i) => {
+    const label = labels[i]!;
+    const pad = " ".repeat(width - stripVTControlCharacters(label).length);
+    console.log(`${c.bold(label)}${pad} ${value}`);
+  });
 }
 
 // fallow-ignore-next-line complexity
@@ -308,12 +317,11 @@ function collectStatusRows(s: VerifiedStatus): [string, string][] {
   if (s.user) rows.push(...identityRows(s.user, billingProduct(s.credential), !!s.plan));
   const plan = s.plan;
   if (plan) {
-    const tag = plan.mock ? ` ${c.dim("(mock)")}` : "";
     rows.push([
       "HyperFrames:",
       plan.plan === "none"
-        ? `Free · Upgrade to Pro: ${terminalText(String(s.planUrl))}${tag}`
-        : `${terminalText(plan.plan)} plan, ${plan.credits.toLocaleString("en-US")} credits${tag}`,
+        ? `Free · Upgrade to Pro: ${terminalText(String(s.planUrl))}`
+        : `${terminalText(plan.plan)} plan, ${plan.credits.toLocaleString("en-US")} credits`,
     ]);
     if (plan.plan !== "none" && s.planUrl) rows.push([MANAGE_LABEL, terminalText(s.planUrl)]);
   }
@@ -326,7 +334,7 @@ function oauthRows(credential: Extract<ResolvedCredential, { type: "oauth" }>): 
   if (credential.expires_at) {
     const fresh = credential.expires_at.getTime() > Date.now();
     const tag = fresh ? c.success("(valid)") : c.warn("(expired)");
-    const refresh = credential.refreshable ? c.dim(" · refreshable") : "";
+    const refresh = credential.refresh_token !== undefined ? c.dim(" · refreshable") : "";
     rows.push(["Expires:", `${credential.expires_at.toISOString()} ${tag}${refresh}`]);
   }
   if (credential.scope) rows.push(["Scope: ", terminalText(credential.scope)]);

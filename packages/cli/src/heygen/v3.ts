@@ -3,7 +3,7 @@
 // rather than paying twice; a failed job is asked again. Every job is logged to .hyperframes/heygen-jobs.jsonl.
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { configDir } from "../auth/paths.js";
 import { AuthClient, buildAuthHeaders } from "../auth/client.js";
 import { resolveCredential } from "../auth/resolver.js";
@@ -11,7 +11,7 @@ import { refreshIfNeeded, resolveCloudAuthHeaders, resolveCloudBaseUrl } from ".
 import { HyperframesApiError, HyperframesCloudClient } from "../cloud/_gen/client.js";
 import { Fix } from "../measure/media.js";
 import { appendRecord } from "../utils/projectRecords.js";
-import { creditLimit } from "../media-use/lib/credit-limit.mjs";
+import { strictestLimit } from "../media-use/lib/credit-limit.mjs";
 import { goneNote, ledgerScope, noteOwn, spentIn } from "./jobLedger.js";
 import { cliCheckoutLink, pageUrl } from "./plan.js";
 
@@ -54,9 +54,10 @@ export function idempotencyKey(route: string, parts: readonly (string | Buffer)[
   return `hf-${h.digest("hex").slice(0, 40)}`;
 }
 
-class Refused extends Fix {
+export class Refused extends Fix {
   status = 0;
   code = "";
+  heygenSaid = "";
 }
 
 /** Refusals that say nothing about the job: a lost answer may have started it, so a retry keeps its key. */
@@ -123,6 +124,16 @@ function codeOf(body: unknown): string {
   return String(err.code ?? err.failure_code ?? "");
 }
 
+// Canonical refusal copy: skills/media-use/audio/scripts/lib/heygen.mjs billingRefusal repeats it; change both.
+const SUBSCRIPTION_REQUIRED = `this is a HyperFrames Pro feature; nothing was charged. Run \`npx hyperframes billing subscribe --skill ${MEDIA_USE_SKILL}\`: it opens the page and waits`;
+const addCredits = (needed?: number) =>
+  `\`npx hyperframes billing add-credits${needed ? ` --needed ${needed}` : ""} --skill ${MEDIA_USE_SKILL}\``;
+const API_KEY_REQUIRED = {
+  problem:
+    "this HeyGen feature needs a HeyGen API key and is not available with a HyperFrames sign-in yet; nothing was charged",
+  fix: "continue without this step, or, only if the person chooses to pay with their own HeyGen API key: npx hyperframes auth logout, then npx hyperframes auth login --api-key, and run the same command again",
+};
+
 /** A refused call says what to do: sign in, subscribe, add credits, or change the request. `estimate` is the
  *  caller's own price for the call (what `--plan` prints), named when HeyGen does not say what the step needs. */
 // fallow-ignore-next-line complexity
@@ -146,11 +157,7 @@ async function refusal(status: number, body: unknown, estimate?: number): Promis
     const link = url
       ? cliCheckoutLink(url, MEDIA_USE_SKILL)
       : await pageUrl("plans", { needed, skill: MEDIA_USE_SKILL });
-    return new Refused(
-      `this is a HyperFrames Pro feature; nothing was charged. Run \`npx hyperframes billing subscribe --skill ${MEDIA_USE_SKILL}\`: it opens the page and waits`,
-      `Subscribe: ${link}`,
-      link,
-    );
+    return new Refused(SUBSCRIPTION_REQUIRED, `Subscribe: ${link}`, link);
   }
   if (/hf_usage_exhausted/i.test(code)) {
     if (purchaseClosed)
@@ -162,16 +169,13 @@ async function refusal(status: number, body: unknown, estimate?: number): Promis
       ? cliCheckoutLink(url, MEDIA_USE_SKILL)
       : await pageUrl("credits", { needed, skill: MEDIA_USE_SKILL });
     return new Refused(
-      `out of HyperFrames credits (this step needs ${needs}${balance}); nothing was charged. Run \`npx hyperframes billing add-credits${needed ? ` --needed ${needed}` : ""} --skill ${MEDIA_USE_SKILL}\`: it opens the page and waits`,
+      `out of HyperFrames credits (this step needs ${needs}${balance}); nothing was charged. Run ${addCredits(needed)}: it opens the page and waits`,
       `Buy add-on credits: ${link}`,
       link,
     );
   }
   if (/api_key_required/i.test(code))
-    return new Refused(
-      "this HeyGen feature is not available with this sign-in yet; nothing was charged",
-      "continue without this step",
-    );
+    return new Refused(API_KEY_REQUIRED.problem, API_KEY_REQUIRED.fix);
   if (status === 401 || status === 403)
     return new Refused(
       `HeyGen refused the credential (${status}${message ? `: ${message}` : ""})`,
@@ -179,8 +183,8 @@ async function refusal(status: number, body: unknown, estimate?: number): Promis
     );
   if (status === 402 || /insufficient|credit|usage_exhausted|quota/i.test(code))
     return new Refused(
-      `HeyGen says there is not enough credit (${code || status})`,
-      "buy add-on credits at https://app.heygen.com/?utm_source=cli, or sign in with npx hyperframes auth login to use the plan's allowance",
+      `HeyGen says there is not enough credit (${code || status}); nothing was charged`,
+      `${addCredits(needed)}, or \`npx hyperframes billing subscribe --skill ${MEDIA_USE_SKILL}\` without a plan: each opens the page and waits`,
     );
   if (/content_policy/i.test(code))
     return new Refused(
@@ -232,6 +236,7 @@ async function call(
     const refused = await refusal(err.status, err.raw, estimate);
     refused.status = err.status;
     refused.code = codeOf(err.raw);
+    refused.heygenSaid = String(errorOf(err.raw).message ?? "");
     throw refused;
   }
   if (data == null) throw new Fix(`HeyGen answered ${route} with no readable answer`, resume);
@@ -250,6 +255,7 @@ export interface JobLog {
   projectDir?: string;
   /** What the job is for, in a few words. */
   what: string;
+  outputFolder?: string;
 }
 
 const JOB_LOG = "heygen-jobs.jsonl";
@@ -297,7 +303,7 @@ function withinLimit(
   vendorPriced?: boolean,
 ): boolean {
   if (!limitLog?.projectDir) return false;
-  const limit = creditLimit(limitLog.projectDir);
+  const limit = strictestLimit(limitLog.projectDir, limitLog.outputFolder);
   if (limit === undefined) return false;
   const spent = spentIn(limitLog.projectDir, at);
   if ((spent.own.get(sent) ?? 0) > 0) return false;
@@ -409,7 +415,14 @@ export interface Voice {
 const isVoice = (v: unknown): v is Voice =>
   isRecord(v) && typeof v.voice_id === "string" && typeof v.name === "string";
 
+const VOICES_MAX_LIMIT = 100;
+
 async function listVoices(query: { type: "public" | "private"; language?: string }, limit: number) {
+  if (!Number.isInteger(limit) || limit < 1 || limit > VOICES_MAX_LIMIT)
+    throw new Fix(
+      `--limit ${limit} is not a page HeyGen lists: it lists 1 to ${VOICES_MAX_LIMIT} voices at once`,
+      `--limit ${VOICES_MAX_LIMIT}`,
+    );
   const client = clientFor(await resolveCloudAuthHeaders().catch(noSignIn));
   const value = await client
     .listVoicesV3({ ...query, limit, signal: AbortSignal.timeout(30_000) })
@@ -433,6 +446,39 @@ async function listVoices(query: { type: "public" | "private"; language?: string
     .map(({ voice_id, name, language, gender }) => ({ voice_id, name, language, gender }));
 }
 
+/** The voice with this id as this account sees it (a stock voice, or a clone it can use); null when HeyGen has none. */
+export async function voiceById(id: string): Promise<Voice | null> {
+  const headers = await resolveCloudAuthHeaders().catch(noSignIn);
+  const res = await fetch(`${resolveCloudBaseUrl()}/v3/voices/${encodeURIComponent(id)}`, {
+    headers: { ...headers, accept: "application/json" },
+    signal: AbortSignal.timeout(30_000),
+  }).catch((err: unknown) => {
+    throw new Fix(
+      `no answer from HeyGen for voice ${id} (${err instanceof Error ? err.message : String(err)})`,
+      "run the same command again",
+    );
+  });
+  if (res.status === 404 || res.status === 400) return null;
+  if (!res.ok)
+    throw new Fix(
+      `HeyGen ${res.status} reading voice ${id}`,
+      res.status === 401 || res.status === 403
+        ? "npx hyperframes auth login"
+        : "run the same command again",
+    );
+  const body: unknown = await res.json().catch(() => null);
+  const data = isRecord(body) && isRecord(body.data) ? body.data : body;
+  if (!isRecord(data))
+    throw new Fix(`HeyGen answered voice ${id} with nothing to read`, "run the same command again");
+  const text = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+  return {
+    voice_id: id,
+    name: text(data.name) ?? id,
+    ...(text(data.language) ? { language: text(data.language) } : {}),
+    ...(text(data.gender) ? { gender: text(data.gender) } : {}),
+  };
+}
+
 /** HeyGen's public voices for a language, best first; a language it does not know gets multilingual ones. */
 export const publicVoices = (language: string, limit: number): Promise<Voice[]> =>
   listVoices({ type: "public", language }, limit);
@@ -445,28 +491,38 @@ export async function senderScope(): Promise<string | null> {
   return (await jobSender()).scope;
 }
 
-const picksFile = (projectDir: string | null) =>
-  projectDir
-    ? join(projectDir, ".hyperframes", "heygen-jobs.jsonl")
-    : join(configDir(), "heygen-voice-picks.jsonl");
+const accountPicksFile = () => join(configDir(), "heygen-voice-picks.jsonl");
 
-/** The voice a request named by language was first given, so a re-run sends the same body and key. */
+const pickPerProjectFolder = (projectDir: string | null, request: string): string =>
+  (projectDir && ledgerScope(request, projectDir)) || request;
+
+function pickRow(line: string): unknown {
+  try {
+    return JSON.parse(line);
+  } catch {
+    return null;
+  }
+}
+
+/** The voice a request named by language was first given; a project's own job log, shared with it, is never asked. */
 export function keptVoice(projectDir: string | null, request: string): Voice | undefined {
-  const file = picksFile(projectDir);
+  const file = accountPicksFile();
   if (!existsSync(file)) return undefined;
+  const place = pickPerProjectFolder(projectDir, request);
   for (const line of readFileSync(file, "utf8").split("\n")) {
-    const entry: unknown = line ? JSON.parse(line) : null;
-    if (isRecord(entry) && entry.voice_pick === request && isVoice(entry.voice)) return entry.voice;
+    const entry = line ? pickRow(line) : null;
+    if (isRecord(entry) && entry.voice_pick === place && isVoice(entry.voice)) return entry.voice;
   }
   return undefined;
 }
 
 export function keepVoice(projectDir: string | null, request: string, voice: Voice): void {
-  if (projectDir) return appendJobLog(projectDir, { voice_pick: request, voice });
-  const file = picksFile(projectDir);
-  mkdirSync(dirname(file), { recursive: true });
-  appendFileSync(
-    file,
-    `${JSON.stringify({ at: new Date().toISOString(), voice_pick: request, voice })}\n`,
-  );
+  if (projectDir) appendJobLog(projectDir, { voice_pick: request, voice });
+  const row = {
+    at: new Date().toISOString(),
+    voice_pick: pickPerProjectFolder(projectDir, request),
+    voice,
+  };
+  mkdirSync(configDir(), { recursive: true, mode: 0o700 });
+  appendFileSync(accountPicksFile(), `${JSON.stringify(row)}\n`, { mode: 0o600 });
 }

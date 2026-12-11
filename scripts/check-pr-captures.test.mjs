@@ -18,6 +18,7 @@ import {
   evaluate,
   hasMedia,
   parseNumstat,
+  rendersSame,
   parseSections,
 } from "./check-pr-captures.mjs";
 
@@ -93,6 +94,86 @@ test("No visible change fails on a .tsx file even when tiny, and names the file"
   const body = "## No visible change\nx";
   const { problems } = evaluate({ body, files: [studio("packages/studio/src/Button.tsx")] });
   assert.match(problems[0], /touches .*Button\.tsx/);
+});
+
+const component = ({
+  props = "props: P",
+  body = '<div className="t">{props.label}</div>',
+  head = "",
+} = {}) =>
+  `${head}import { memo } from "react";\ninterface P { label?: string }\n` +
+  `export const T = memo(function T(${props}) {\n  return ${body};\n});\n`;
+
+// fails without the fix: a .tsx diff that only dropped a props default was refused, and honest captures of it are
+// byte-identical, which the duplicate check refuses too.
+test("a .tsx change to types, a component's props default or unused imports renders the same", () => {
+  assert.equal(rendersSame(component({ props: "props: P = {}" }), component()), true);
+  assert.equal(
+    rendersSame(
+      component(),
+      component().replace("label?: string", "label?: string; size?: number"),
+    ),
+    true,
+  );
+  assert.equal(
+    rendersSame(component(), component({ head: 'import type { X } from "./x";\n' })),
+    true,
+  );
+});
+
+test("a .tsx change to a className, a style, JSX, logic or a used import does not render the same", () => {
+  const changes = [
+    component({ body: '<div className="u">{props.label}</div>' }),
+    component({ body: '<div className="t" style={{ opacity: 0.5 }}>{props.label}</div>' }),
+    component({ body: '<div className="t"><b>{props.label}</b></div>' }),
+    component().replace("  return ", "  if (props.label) return null;\n  return "),
+    component().replace('from "react"', 'from "./reactShim"'),
+  ];
+  for (const after of changes) assert.equal(rendersSame(component(), after), false, after);
+});
+
+test("No visible change passes for a .tsx file that renders the same, and fails for one that does not", () => {
+  const body = "## No visible change\nx";
+  const same = [{ ...studio("packages/studio/src/Timeline.tsx"), rendersSame: true }];
+  assert.equal(evaluate({ body, files: same }).ok, true);
+  const changed = [{ ...studio("packages/studio/src/Button.tsx"), rendersSame: false }];
+  assert.match(evaluate({ body, files: changed }).problems[0], /touches .*Button\.tsx/);
+});
+
+test("the gate compares a .tsx file at the merge base and the head: a props default needs no capture", () => {
+  const dir = mkdtempSync(join(tmpdir(), "captures-tsx-"));
+  const git = (...args) => spawnSync("git", args, { cwd: dir, encoding: "utf8" });
+  const file = join(dir, "packages/studio/src/Timeline.tsx");
+  const commit = (message) =>
+    git("-c", "user.email=a@b", "-c", "user.name=t", "commit", "-q", "-am", message);
+  git("init", "-q", "-b", "main");
+  mkdirSync(join(dir, "packages/studio/src"), { recursive: true });
+  writeFileSync(file, component({ props: "props: P = {}" }));
+  git("add", ".");
+  commit("base");
+  git("switch", "-q", "-c", "change");
+  writeFileSync(file, component());
+  commit("drop the default");
+  const copy = join(dir, "check.mjs");
+  copyFileSync(new URL("./check-pr-captures.mjs", import.meta.url), copy);
+  // The gate's copy sits outside the repo; CI finds typescript the same way.
+  const modules = new URL("../node_modules", import.meta.url).pathname;
+  const run = () =>
+    spawnSync("node", [copy, "--base", "main", "--head", "HEAD"], {
+      cwd: dir,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        NODE_PATH: modules,
+        PR_BODY: "## No visible change\nx",
+        PR_COMMENTS_FILE: "",
+      },
+    });
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  writeFileSync(file, component({ body: '<div className="u">{props.label}</div>' }));
+  commit("restyle");
+  assert.equal(run().status, 1);
 });
 
 test("numstat keeps only watched paths and marks none of these text files binary", () => {

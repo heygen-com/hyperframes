@@ -16,7 +16,8 @@ Measured frame by frame from the official HyperFrames launch films. These are de
   - per word: `blur(6px)` → 0 and opacity 0 → 1 in 0.13 s, 0.067 s apart, no translate;
   - per word from light grey to ink, 0.07–0.1 s apart, no position change;
   - the whole line blurring in, 8 px → 0 in 0.13–0.2 s;
-  - per letter for a name, 0.1 s apart, opacity 0.3 → 1 with a slight blur;
+  - per letter for a name, 0.1 s apart, opacity 0.3 → 1 with a slight blur; never for Arabic, Persian or Urdu, whose
+    letters join only inside one element: split those by word or animate the whole line;
   - behind the subject: the title between the plate and a matte of the person;
   - one word of the sentence rolling through options like a slot machine, about 0.1 s a roll.
 - **Holds**: a line the viewer must read holds about 0.5 s plus 0.3 s a word, the film's last line at least 2 s; a one- or two-word chapter line may hold 0.4 s. Then exit with a blur-out and fade of 0.13–0.25 s, word by word, or with the scene's move.
@@ -85,11 +86,12 @@ The whole-film pass (beat sheet, cuts, phone width, the craft warnings) is `revi
 
 ## Common faults
 
-| Symptom                          | Usual cause                                                                                                                                    |
-| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| Blank or frozen scene            | Timeline registered before an async build finished, `visibility` tweened on a `.clip`, or a host id that differs from its scene's timeline key |
-| Stutter or drift between renders | Layout measured in `onUpdate`, `requestAnimationFrame` or clock time; two timelines on one property                                            |
-| Jump at a cut                    | Outgoing and incoming states differ at the seam: snapshot just before and after it                                                             |
-| Ease looks off at a handoff      | Speeds don't match across the seam: mirror the ease (`power3.in` out, `power3.out` in)                                                         |
+| Symptom                            | Usual cause                                                                                                                                                                                                |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Blank or frozen scene              | Timeline registered before an async build finished, `visibility` tweened on a `.clip`, or a host id that differs from its scene's timeline key                                                             |
+| Stutter or drift between renders   | Layout measured in `onUpdate`, `requestAnimationFrame` or clock time; two timelines on one property                                                                                                        |
+| Jump at a cut                      | Outgoing and incoming states differ at the seam: snapshot just before and after it                                                                                                                         |
+| Layer left over after a scrub back | A layer gets its first `visibility` tween at or after one on a layer around it, so it keeps the value it inherited there; show and hide nested layers with `autoAlpha` (`check`: `gsap_nested_visibility`) |
+| Ease looks off at a handoff        | Speeds don't match across the seam: mirror the ease (`power3.in` out, `power3.out` in)                                                                                                                     |
 
 Studio's keyframe diamonds and motion-path handles rewrite the GSAP script in the composition file, so the person may have changed motion since you wrote it.

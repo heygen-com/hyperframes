@@ -230,6 +230,7 @@ const VOLUME_SIMPLIFY_EPSILON = 0.005;
 // `-ac 2` uses FFmpeg's default mono-to-stereo rematrix, which attenuates a
 // mono source by 3 dB. Explicitly map front-center into both stereo channels;
 // native stereo sources have FL/FR and pass through unchanged.
+const FFMPEG_EXIT_ENOSPC = 228;
 const STEREO_CHANNEL_FILTER = "pan=stereo|FL=FL+FC|FR=FR+FC";
 
 /**
@@ -360,7 +361,7 @@ export function buildFadeFilters(
   return stages.length ? `,${stages.join(",")}` : "";
 }
 
-/** One track: trim, volume, afade, delay. Legacy and group mixes also pad each branch. */
+/** apad needs asetpts before atrim or FFmpeg 5-8.0 moves delayed audio to t=0. */
 export function buildTrackInputFilter(
   track: Pick<AudioTrack, "start" | "end" | "fadeIn" | "fadeOut" | "tailSeconds">,
   index: number,
@@ -416,7 +417,19 @@ function boundedDetail(message: string, maxLength = 2_000): string {
     : `${redacted.slice(0, head)}…${redacted.slice(-(maxLength - head - 1))}`;
 }
 
-function probeFailure(message: string, elementId: string): AudioProcessingFailure {
+/** Bad media is proven only by bytes we hold: a link that failed to read looks like bad media to ffmpeg. */
+function asLinkReadFailure(failure: AudioProcessingFailure): AudioProcessingFailure {
+  return failure.reason === "invalid_media" || failure.reason === "ffmpeg_failed"
+    ? { ...failure, reason: "download_failed", owner: "system", retryable: true }
+    : failure;
+}
+
+function probeFailure(
+  error: unknown,
+  elementId: string,
+  readsUrl: boolean,
+): AudioProcessingFailure {
+  const message = error instanceof Error ? error.message : String(error);
   const unavailable = /(?:not found|ENOENT|spawn)/i.test(message);
   const cancelled = /(?:aborted|AbortError|cancelled|canceled)/i.test(message);
   const timedOut = /(?:timed?\s*out|timeout|deadline|inactivity)/i.test(message);
@@ -424,7 +437,7 @@ function probeFailure(message: string, elementId: string): AudioProcessingFailur
     /(?:invalid data found|could not find codec parameters|moov atom not found|no audio stream)/i.test(
       message,
     );
-  return {
+  const failure: AudioProcessingFailure = {
     stage: "probe",
     reason: cancelled
       ? "cancelled"
@@ -436,10 +449,12 @@ function probeFailure(message: string, elementId: string): AudioProcessingFailur
             ? "ffmpeg_timeout"
             : "probe_failed",
     owner: cancelled || invalidMedia ? "user" : "system",
-    retryable: !cancelled && !invalidMedia && (unavailable || timedOut),
+    retryable: !cancelled && !invalidMedia,
     elementId,
     detail: boundedDetail(`Audio probe failed for element ${elementId}: ${message}`),
+    cause: error,
   };
+  return readsUrl ? asLinkReadFailure(failure) : failure;
 }
 
 function downloadFailure(error: unknown, elementId: string): AudioProcessingFailure {
@@ -461,6 +476,7 @@ function downloadFailure(error: unknown, elementId: string): AudioProcessingFail
     retryable,
     elementId,
     detail: boundedDetail(`Download failed for audio element ${elementId}: ${message}`),
+    cause: error,
   };
 }
 
@@ -473,7 +489,9 @@ function ffmpegFailure(
   const stderr = result.stderr ?? "";
   let reason: AudioProcessingFailure["reason"] = "ffmpeg_failed";
   let owner: AudioProcessingFailure["owner"] = "system";
-  let retryable = false;
+  const diskFull =
+    result.exitCode === FFMPEG_EXIT_ENOSPC || /No space left on device/i.test(stderr);
+  let retryable = !diskFull;
 
   if (result.failureReason === "external_interruption") {
     reason = "external_interruption";
@@ -481,6 +499,7 @@ function ffmpegFailure(
   } else if (result.terminationReason === "abort") {
     reason = "cancelled";
     owner = "user";
+    retryable = false;
   } else if (result.terminationReason === "inactivity") {
     reason = "ffmpeg_timeout";
     retryable = true;
@@ -491,12 +510,14 @@ function ffmpegFailure(
     /(?:unrecognized option|option (?:was )?not found|no option name near)/i.test(stderr)
   ) {
     reason = "ffmpeg_unsupported";
+    retryable = false;
   } else if (
     (stage === "extract" || stage === "prepare") &&
     /(?:invalid data found|could not find codec parameters|moov atom not found)/i.test(stderr)
   ) {
     reason = "invalid_media";
     owner = "user";
+    retryable = false;
   }
 
   return {
@@ -838,12 +859,8 @@ async function extractAudioSegment(
       failure,
     };
   }
-  let failure = result.success ? undefined : ffmpegFailure(stage, result, ffmpegProcessTimeout);
-  const probedLinkFailedToRead =
-    readsUrl && (failure?.reason === "invalid_media" || failure?.reason === "ffmpeg_failed");
-  if (failure && probedLinkFailedToRead) {
-    failure = { ...failure, reason: "download_failed", owner: "system", retryable: true };
-  }
+  const failed = result.success ? undefined : ffmpegFailure(stage, result, ffmpegProcessTimeout);
+  const failure = failed && readsUrl ? asLinkReadFailure(failed) : failed;
   return {
     success: result.success,
     outputPath,
@@ -1459,6 +1476,130 @@ async function mixThroughFloatSum(
   };
 }
 
+interface AudioGroupMeta {
+  fxChain?: string;
+  automation?: string;
+  volume: number;
+}
+
+type GroupBusOutcome =
+  | { track: AudioTrack; degradedAutomation: boolean }
+  | { failure: AudioProcessingFailure };
+
+async function renderAudioGroupBus(
+  groupId: string,
+  groupIndex: number,
+  memberTracks: AudioTrack[],
+  meta: AudioGroupMeta,
+  workDir: string,
+  totalDuration: number,
+  effectiveSignal: AbortSignal,
+  config?: Partial<Pick<EngineConfig, "ffmpegProcessTimeout">>,
+): Promise<GroupBusOutcome> {
+  if (effectiveSignal.aborted) {
+    return {
+      failure: {
+        stage: "cancelled",
+        reason: "cancelled",
+        owner: "user",
+        retryable: false,
+        elementId: groupId,
+        detail: boundedDetail(`Cancelled audio group ${groupId}`),
+      },
+    };
+  }
+  const pathId = safePathSegment(groupId, groupIndex);
+  const groupWavPath = join(workDir, `group-${pathId}.wav`);
+  try {
+    const subMix = await mixGroupMembers(
+      memberTracks,
+      groupWavPath,
+      totalDuration,
+      effectiveSignal,
+      config,
+    );
+    if (!subMix.success) {
+      return {
+        failure: {
+          ...subMix.failure,
+          elementId: groupId,
+          detail: boundedDetail(
+            `Group sub-mix failed for group ${groupId}: ${subMix.error ?? "unknown"}`,
+          ),
+        },
+      };
+    }
+
+    const parsedChain = meta.fxChain ? parseAudioFxChain(meta.fxChain) : undefined;
+    const automation = meta.automation
+      ? resolveAutomation(parseAutomation(meta.automation), parsedChain)
+      : null;
+    const laneKeyframes = automation
+      ? volumeLaneKeyframes(automation, 0, totalDuration, meta.volume)
+      : null;
+    const envelope =
+      laneKeyframes && laneKeyframes.length > 0
+        ? { keyframes: laneKeyframes, trackStart: 0, baseVolume: meta.volume }
+        : null;
+
+    let groupSrcPath = groupWavPath;
+    let bakedEnvelope = false;
+    if (parsedChain) {
+      const fxResult = await applyAudioFxChain(
+        groupSrcPath,
+        parsedChain,
+        join(workDir, `group-${pathId}-fx.wav`),
+        {
+          trackId: groupId,
+          signal: effectiveSignal,
+          ...(automation ? { automation } : {}),
+          ...(envelope ? { envelope } : {}),
+        },
+      );
+      groupSrcPath = fxResult.path;
+      bakedEnvelope = fxResult.envelopeBaked;
+    }
+    if (envelope && !bakedEnvelope) {
+      bakedEnvelope = applyVolumeEnvelopeToWav(
+        groupSrcPath,
+        envelope.keyframes,
+        envelope.trackStart,
+        envelope.baseVolume,
+      );
+    }
+
+    return {
+      degradedAutomation: subMix.degradedAutomation === true,
+      track: {
+        id: groupId,
+        srcPath: groupSrcPath,
+        start: 0,
+        end: totalDuration,
+        mediaStart: 0,
+        duration: totalDuration,
+        volume: bakedEnvelope ? 1.0 : meta.volume,
+        ...(bakedEnvelope || !laneKeyframes?.length ? {} : { volumeKeyframes: laneKeyframes }),
+      },
+    };
+  } catch (err: unknown) {
+    if (err instanceof AudioFxRenderError) throw err;
+    return {
+      failure: {
+        stage: "mix",
+        reason: "internal",
+        owner: "system",
+        retryable: true,
+        elementId: groupId,
+        detail: boundedDetail(
+          `Audio processing failed for group ${groupId}: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        ),
+      },
+    };
+  }
+}
+
 export async function processCompositionAudio(
   elements: AudioElement[],
   baseDir: string,
@@ -1619,9 +1760,7 @@ export async function processCompositionAudio(
                 readInPlace ? { signal: effectiveSignal } : undefined,
               );
             } catch (err: unknown) {
-              failures.push(
-                probeFailure(err instanceof Error ? err.message : String(err), element.id),
-              );
+              failures.push(probeFailure(err, element.id, isHttpUrl(srcPath)));
               return;
             }
             const effectiveDuration = timeAtSourceTime(
@@ -1656,7 +1795,7 @@ export async function processCompositionAudio(
                       stage: "extract",
                       reason: "ffmpeg_failed",
                       owner: "system",
-                      retryable: false,
+                      retryable: true,
                       elementId: element.id,
                       detail: boundedDetail(`Audio extract failed for element ${element.id}`),
                     },
@@ -1686,7 +1825,7 @@ export async function processCompositionAudio(
                       stage: "prepare",
                       reason: "ffmpeg_failed",
                       owner: "system",
-                      retryable: false,
+                      retryable: true,
                       elementId: element.id,
                       detail: boundedDetail(`Audio prepare failed for element ${element.id}`),
                     },
@@ -1782,7 +1921,7 @@ export async function processCompositionAudio(
             stage: "internal",
             reason: "internal",
             owner: "system",
-            retryable: false,
+            retryable: true,
             elementId: element.id,
             detail: boundedDetail(
               `Audio processing failed for element ${element.id}: ${
@@ -1875,126 +2014,52 @@ export async function processCompositionAudio(
     }
   }
 
-  // Sub-mix each group into one processed bus (design doc §1.3), then fold it
-  // into the flat track list as a single AudioTrack — everything downstream
-  // (the final mixAudioTracks call) never has to know groups exist. Group
-  // clock is composition time (offset 0): a group has no `data-start` of its
-  // own, and members are already delayed to their composition positions
-  // inside the sub-mix, so the group WAV's t=0 IS composition time.
+  // Sub-mix independent groups concurrently, then fold them into `tracks` in authored order so
+  // FFmpeg's floating-point sum stays bit-exact with sequential mixing.
   const groupsDegradedAutomation: string[] = [];
+  const groupWork: Array<{
+    groupId: string;
+    groupIndex: number;
+    memberTracks: AudioTrack[];
+    meta: AudioGroupMeta;
+  }> = [];
   let groupIndex = -1;
   for (const [groupId, memberTracks] of groupTracks) {
     groupIndex += 1;
     const meta = groupMeta.get(groupId);
     if (!meta) continue;
-    const pathId = safePathSegment(groupId, groupIndex);
-    const groupWavPath = join(workDir, `group-${pathId}.wav`);
-    // Same contract the per-element loop above gives: a malformed `data-fx-chain`
-    // or `data-automation` on a BUS threw straight out of processCompositionAudio,
-    // bypassing the MixResult/failures[] shape the caller handles and skipping
-    // `bail()`, so the temp dir leaked too. An AudioFxRenderError stays fatal
-    // for the same reason it is fatal per element: shipping the dry signal in
-    // place of a processed one sounds plausible and is not what was authored.
-    try {
-      const subMix = await mixGroupMembers(
-        memberTracks,
-        groupWavPath,
-        totalDuration,
-        effectiveSignal,
-        config,
-      );
-      if (!subMix.success) {
-        failures.push({
-          ...subMix.failure,
-          elementId: groupId,
-          detail: boundedDetail(
-            `Group sub-mix failed for group ${groupId}: ${subMix.error ?? "unknown"}`,
+    groupWork.push({ groupId, groupIndex, memberTracks, meta });
+  }
+  const groupOutcomes = await Promise.all(
+    groupWork.map((item) =>
+      inPrepareSlot(
+        () =>
+          renderAudioGroupBus(
+            item.groupId,
+            item.groupIndex,
+            item.memberTracks,
+            item.meta,
+            workDir,
+            totalDuration,
+            effectiveSignal,
+            config,
           ),
-        });
-        continue;
-      }
-      if (subMix.degradedAutomation) groupsDegradedAutomation.push(groupId);
-
-      // Composition-time automation (offset 0, duration totalDuration) — same
-      // resolve/lane/bake path a member uses, just anchored at the group clock
-      // instead of a clip's own start.
-      const automation = meta.automation
-        ? resolveAutomation(
-            parseAutomation(meta.automation),
-            meta.fxChain ? parseAudioFxChain(meta.fxChain) : undefined,
-          )
-        : null;
-      const laneKeyframes = automation
-        ? volumeLaneKeyframes(automation, 0, totalDuration, meta.volume)
-        : null;
-      const envelope =
-        laneKeyframes && laneKeyframes.length > 0
-          ? { keyframes: laneKeyframes, trackStart: 0, baseVolume: meta.volume }
-          : null;
-
-      let groupSrcPath = groupWavPath;
-      let bakedEnvelope = false;
-      if (meta.fxChain) {
-        const chain = parseAudioFxChain(meta.fxChain);
-        const fxResult = await applyAudioFxChain(
-          groupSrcPath,
-          chain,
-          join(workDir, `group-${pathId}-fx.wav`),
-          {
-            trackId: groupId,
-            signal: effectiveSignal,
-            ...(automation ? { automation } : {}),
-            ...(envelope ? { envelope } : {}),
-          },
-        );
-        groupSrcPath = fxResult.path;
-        bakedEnvelope = fxResult.envelopeBaked;
-      }
-      if (envelope && !bakedEnvelope) {
-        bakedEnvelope = applyVolumeEnvelopeToWav(
-          groupSrcPath,
-          envelope.keyframes,
-          envelope.trackStart,
-          envelope.baseVolume,
-        );
-      }
-
-      // `end` is already the render's totalDuration, so the outer mix's own
-      // atrim-to-totalDuration clips this track exactly the same way it would
-      // an ungrouped one whose clip ran to the end of the render — a group's FX
-      // tail gets the same "never past the end of the video" treatment member
-      // tails get, for free, with no separate tailSeconds bookkeeping needed.
-      tracks.push({
-        id: groupId,
-        srcPath: groupSrcPath,
-        start: 0,
-        end: totalDuration,
-        mediaStart: 0,
-        duration: totalDuration,
-        volume: bakedEnvelope ? 1.0 : meta.volume,
-        // Same fallback an ungrouped track gets: when the envelope could not be
-        // baked into the samples, hand the keyframes to the outer mix's volume
-        // expression instead of dropping the group's automation on the floor.
-        ...(bakedEnvelope || !laneKeyframes?.length ? {} : { volumeKeyframes: laneKeyframes }),
-      });
-    } catch (err: unknown) {
-      if (err instanceof AudioFxRenderError) {
-        removeWorkDir();
-        throw err;
-      }
-      failures.push({
-        stage: "mix",
-        reason: "internal",
-        owner: "system",
-        retryable: false,
-        elementId: groupId,
-        detail: boundedDetail(
-          `Audio processing failed for group ${groupId}: ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        ),
-      });
+        effectiveSignal,
+      ),
+    ),
+  ).catch((err: unknown) => {
+    internalController.abort();
+    removeWorkDir();
+    throw err;
+  });
+  for (let idx = 0; idx < groupWork.length; idx += 1) {
+    const outcome = groupOutcomes[idx]!;
+    if ("failure" in outcome) {
+      failures.push(outcome.failure);
+      continue;
     }
+    if (outcome.degradedAutomation) groupsDegradedAutomation.push(groupWork[idx]!.groupId);
+    tracks.push(outcome.track);
   }
   if (failures.length > 0) return bail();
 

@@ -148,7 +148,7 @@ export function AudioFxGroup({
    * that the automation never uses, and made the fader jump the moment the clip
    * came under the playhead.
    */
-  const playhead = useLivePlayheadTime();
+  const playhead = useLivePlayheadTime(automation.lanes.length > 0);
   const revealRequest = usePlayerStore((s) => s.revealedAudioFxTarget);
   const timelineProjectId = usePlayerStore((s) => s.timelineProjectId);
   const timelineSessionEpoch = usePlayerStore((s) => s.timelineSessionEpoch);

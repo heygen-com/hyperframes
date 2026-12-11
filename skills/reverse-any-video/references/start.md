@@ -40,7 +40,7 @@ them to sign in. For example:
 Run the auth subcommand from `reverse.login_command` through the same launcher and release. `npx hyperframes auth login` opens the browser and returns
 once they are signed in: run it in the same message and wait for it; when the browser does not open, it prints the
 sign-in link: give it, with the reason. `npx hyperframes auth login --device` is what it prints where no browser can open
-(a remote or headless terminal; plain `auth login` refuses there too): start it in the background, then send one
+(a remote or headless terminal, where plain `auth login` does the same). In a cloud sandbox such as ChatGPT it prints the link and code and exits: send them, and run `auth login` again once they approve. Elsewhere start it in the background, then send one
 message with the reason, the link and the code, before you wait on anything: they cannot sign in until they see them. Never sign in with an API key to get past Pro: that signs in a HeyGen app account, which has no HyperFrames plan.
 
 ## Signed in on Free
@@ -82,8 +82,8 @@ balance is topped up, relaunch every refused step, keeping the plan whole.
 ## Handing it over
 
 They see the result, not file paths. Run the last diff with `--sbs` and open the side by side it writes (original |
-yours), start `npx hyperframes preview` on the project, and say in one line that they can keep editing there; pass on
-its Framey line as `/hyperframes` does. Then send `skill_completed`.
+yours), start `npx hyperframes preview --background` on the project, give its link, and say in one line that
+they can keep editing there; pass on its Framey line as `/hyperframes` does. Then send `skill_completed`.
 
 ## Time
 

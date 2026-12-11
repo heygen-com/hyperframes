@@ -1,4 +1,3 @@
-// fallow-ignore-file code-duplication
 import { describe, expect, it, vi } from "vitest";
 import {
   RenderCancelledError,
@@ -203,6 +202,31 @@ describe("RenderQualityError", () => {
       expect(extractSafeRenderErrorCode(error)).toBeUndefined();
     },
   );
+
+  const audioFailure = (retryable?: boolean) => ({
+    code: "audio_processing_failed" as const,
+    message: "No space left on device",
+    stage: "capture-readiness",
+    details: retryable === undefined ? {} : { retryable },
+  });
+
+  it("carries no code without a warning", () => {
+    expect(new RenderQualityError([]).code).toBeUndefined();
+  });
+
+  it("carries a fixed code when every warning says another try fails the same way", () => {
+    const error = new RenderQualityError([audioFailure(false), audioFailure(false)]);
+
+    expect(error.code).toBe("RENDER_BLOCKED");
+    expect(extractSafeRenderErrorCode(error)).toBe("RENDER_BLOCKED");
+  });
+
+  it.each([[[audioFailure(false), audioFailure(true)]], [[audioFailure(false), audioFailure()]]])(
+    "carries no code when any warning may pass on another try",
+    (warnings) => {
+      expect(new RenderQualityError(warnings).code).toBeUndefined();
+    },
+  );
 });
 
 describe("updateJobStatus", () => {
@@ -251,6 +275,15 @@ describe("updateJobStatus", () => {
     const worker = withScriptFailureStop(base, job, log);
     expect(() => worker.onSubTimelineScriptFailure?.([failed])).toThrow(RenderQualityError);
     expect(job.warnings?.map((warning) => warning.code)).toEqual(["sub_timeline_script_failure"]);
+  });
+
+  it("keeps the render's record of a passed setup on a prep session's and a worker's options", () => {
+    const job = createRenderJob({ fps: 30, quality: "high" });
+    const log = { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() };
+    const onSetupPassed = () => {};
+    const base = { width: 16, height: 16, fps: { num: 30, den: 1 }, onSetupPassed };
+    expect(stopPrepSessionOnScriptFailure(base).onSetupPassed).toBe(onSetupPassed);
+    expect(withScriptFailureStop(base, job, log).onSetupPassed).toBe(onSetupPassed);
   });
 
   it("hands a script failure back as the top-level RenderQualityError, whatever wrapped it on the way up", () => {

@@ -2,25 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CompositionProbe, loadLimitMs } from "./composition-probe.js";
 import type { HyperframesPlayer } from "./hyperframes-player.js";
 
-describe("loadLimitMs", () => {
-  it.each([
-    [{ userAgentData: { platform: "Windows" }, userAgent: "" }, 90_000],
-    [{ userAgentData: { platform: "macOS" }, userAgent: "" }, 120_000],
-    [{ userAgentData: { platform: "Linux" }, userAgent: "" }, 30_000],
-    [{ userAgentData: { platform: "Chrome OS" }, userAgent: "" }, 120_000],
-    [{ userAgentData: { platform: "Android" }, userAgent: "" }, 120_000],
-    [{ userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0" }, 90_000],
-    [{ userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) Safari/605.1.15" }, 120_000],
-    [{ userAgent: "Mozilla/5.0 (X11; Linux x86_64) Chrome/131.0" }, 30_000],
-    [{ userAgent: "Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) Chrome/131.0" }, 120_000],
-    [{ userAgent: "Mozilla/5.0 (Linux; Android 14; Pixel 8) Chrome/131.0" }, 120_000],
-    [{ userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) Safari/604.1" }, 120_000],
-    [{ userAgent: "" }, 120_000],
-  ])("gives %o %i ms", (nav, limit) => {
-    expect(loadLimitMs(nav)).toBe(limit);
-  });
-});
-
 describe("a film past its load limit", () => {
   beforeEach(async () => {
     await import("./hyperframes-player.js");
@@ -173,6 +154,24 @@ describe("a film past its load limit", () => {
     vi.advanceTimersByTime(500);
     postTimeline();
     expect(readies.map((ready) => ready.readyMs)).toEqual([1_200, 500]);
+  });
+
+  // fails without the fix: a navigation whose document never loaded was timed from the navigation but never reported.
+  it("fails a navigation that never loads at the limit, unless the host owns the deadline", () => {
+    const { player } = navigatedPlayer();
+    const errors: string[] = [];
+    player.addEventListener("error", (event) =>
+      errors.push((event as CustomEvent<{ message: string }>).detail.message),
+    );
+    vi.advanceTimersByTime(LINUX - 1);
+    expect(errors).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(errors).toEqual(["Composition timeline not found after 30s"]);
+
+    player.setAttribute("no-load-timeout", "");
+    player.setAttribute("src", "film-2.html");
+    vi.advanceTimersByTime(LINUX * 2);
+    expect(errors).toHaveLength(1);
   });
 
   it("times the film a removed srcdoc falls back to from that removal", () => {

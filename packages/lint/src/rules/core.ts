@@ -23,7 +23,7 @@ import {
   truncateSnippet,
   stripJsComments,
   stripStringLiterals,
-  blankInlinedGsapLibrary,
+  blankInlinedLibraries,
   extractCompositionIdsFromCss,
   extractTimelineRegistryKeys,
   getInlineScriptSyntaxError,
@@ -973,8 +973,10 @@ export const coreRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = [
       },
     ];
 
+    const nonDeterministicHint = /Math\.random|Date|performance\.now|crypto\.|random\s*\(/;
     for (const script of scripts) {
-      const withoutComments = stripJsComments(blankInlinedGsapLibrary(script.content));
+      if (!nonDeterministicHint.test(script.content)) continue;
+      const withoutComments = stripJsComments(blankInlinedLibraries(script.content));
       // Strings are content, not code. A composition that DISPLAYS source (the
       // code-snippet blocks) carries `Math.random()` inside a string
       // literal it never executes, and reported itself non-deterministic with no

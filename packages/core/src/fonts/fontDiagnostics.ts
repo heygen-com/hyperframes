@@ -3,6 +3,7 @@ export type FontDiagPath = "bundled_supplement" | "direct_google";
 export interface FontAssetDiag {
   total: number;
   diskCacheHit: number;
+  seedCacheHit?: number;
   fetchedOk: number;
   nonOk: Record<string, number>;
   /** Fetches that ended in an error instead of an HTTP response. */
@@ -33,9 +34,27 @@ export interface FontDiagnostics {
   families: FontFamilyDiag[];
 }
 
+const HEADER_TEXT_LIMIT = 32;
+const REFUSAL_KINDS_LIMIT = 4;
+
+const headerText = (headers: Headers, name: string): string =>
+  (headers.get(name) ?? "-").replace(/[^A-Za-z0-9._/-]/g, "_").slice(0, HEADER_TEXT_LIMIT) || "-";
+
 export class FontDiagCollector {
   private readonly families: FontFamilyDiag[] = [];
   private current: FontFamilyDiag | undefined;
+  private readonly refusals = new Map<string, number>();
+
+  noteRefusal(status: number, headers: Headers): void {
+    const kind = `${status}[server:${headerText(headers, "server")},via:${headerText(headers, "via")}]`;
+    const known = this.refusals.has(kind) || this.refusals.size < REFUSAL_KINDS_LIMIT;
+    const key = known ? kind : "other";
+    this.refusals.set(key, (this.refusals.get(key) ?? 0) + 1);
+  }
+
+  refusalSummary(): string {
+    return [...this.refusals].map(([kind, seen]) => `${kind}x${seen}`).join(";");
+  }
 
   beginFamily(required: boolean): void {
     this.current = { required, resolved: false, attempts: [] };
@@ -91,6 +110,7 @@ const sum = <T>(items: readonly T[], value: (item: T) => number): number =>
 export function summarizeFontDiagnostics(
   { families }: FontDiagnostics,
   mode: "open" | "closed",
+  refusals = "",
 ): string {
   const attempts = families.flatMap((family) => family.attempts);
   const fields: Array<[string, string | number]> = [
@@ -112,5 +132,8 @@ export function summarizeFontDiagnostics(
     ],
     ["files_errored", sum(attempts, (attempt) => attempt.assets.errored)],
   ];
+  const seedHits = sum(attempts, (attempt) => attempt.assets.seedCacheHit ?? 0);
+  if (seedHits > 0) fields.push(["files_seed_hit", seedHits]);
+  if (refusals) fields.push(["refused", refusals]);
   return fields.map(([name, value]) => `${name}=${value}`).join(" ");
 }

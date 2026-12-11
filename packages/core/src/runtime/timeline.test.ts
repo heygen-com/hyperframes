@@ -1,3 +1,4 @@
+import { laneClipsOf } from "../timelineLanes";
 import { DEFAULT_IMAGE_TIMELINE_DURATION_SECONDS } from "@hyperframes/parsers/media-duration";
 import { describe, it, expect, afterEach } from "vitest";
 import {
@@ -77,6 +78,47 @@ describe("collectRuntimeTimelinePayload", () => {
     expect(result.clips[0].id).toBe("hf-headline");
   });
 
+  // fails without the fix: a clip's id or data-hf-id reached a host only through a page it could read, so a sealed
+  // preview whose page copy did not come had rows no edit could find in the file.
+  it("names each clip's own id and data-hf-id, apart, for a host that cannot read the page", () => {
+    const root = document.createElement("div");
+    root.setAttribute("data-composition-id", "main");
+    root.setAttribute("data-duration", "10");
+    document.body.appendChild(root);
+    root.innerHTML =
+      '<h1 id="title" data-hf-id="hf-1" data-start="0" data-duration="3"></h1>' +
+      '<p data-hf-id="hf-2" data-start="1" data-duration="3"></p>' +
+      '<p class="clip" data-start="2" data-duration="3"></p>';
+
+    const result = collectRuntimeTimelinePayload(defaultParams);
+    expect(result.clips.map(({ domId, hfId }) => [domId, hfId])).toEqual([
+      ["title", "hf-1"],
+      [null, "hf-2"],
+      [null, null],
+    ]);
+    // A host keeps these only for clips in the main file: one composition above them, the root.
+    expect(result.clips.map((clip) => clip.compositionAncestors)).toEqual([
+      ["main"],
+      ["main"],
+      ["main"],
+    ]);
+  });
+
+  it("names a clip inside a sub-composition with that composition among its ancestors", () => {
+    const root = document.createElement("div");
+    root.setAttribute("data-composition-id", "main");
+    root.setAttribute("data-duration", "10");
+    document.body.appendChild(root);
+    root.innerHTML =
+      '<div id="scene-host" data-composition-id="scene" data-start="0" data-duration="5">' +
+      '<h1 id="title" data-start="0" data-duration="3"></h1></div>';
+
+    const nested = collectRuntimeTimelinePayload(defaultParams).clips.find(
+      (c) => c.domId === "title",
+    );
+    expect(nested?.compositionAncestors).toEqual(["main", "scene"]);
+  });
+
   // Regression: the authored data-track-index must round-trip verbatim, even
   // when clips of DIFFERENT kinds (video vs element) share a track. The old
   // mixed-kind renumber split them onto separate tracks, which made the
@@ -113,6 +155,76 @@ describe("collectRuntimeTimelinePayload", () => {
     expect(trackOf("clip-video")).toBe(1);
     expect(trackOf("clip-caption")).toBe(1);
     expect(trackOf("clip-other")).toBe(2);
+  });
+
+  it("gives an untracked clip the track laneClipsOf gives it, so a count made without a DOM matches the rows drawn", () => {
+    const root = document.createElement("div");
+    root.setAttribute("data-composition-id", "main");
+    root.setAttribute("data-duration", "10");
+    root.innerHTML = `
+      <div id="first" data-start="0" data-duration="4" data-track-index="0"></div>
+      <div id="second" data-start="5" data-duration="4"></div>
+      <div id="inner" data-composition-id="inner" data-start="0" data-duration="8" data-track-index="1">
+        <div id="n0" data-start="0" data-duration="4" data-track-index="0"></div>
+      </div>`;
+    document.body.appendChild(root);
+
+    const runtime = new Map(
+      collectRuntimeTimelinePayload(defaultParams).clips.map((clip) => [clip.id, clip.track]),
+    );
+    const lanes = laneClipsOf(root).map(({ key, track }) => [key, track]);
+    expect(lanes).toEqual([
+      ["first", 0],
+      ["second", 2],
+      ["inner", 1],
+    ]);
+    expect(lanes.map(([key]) => [key, runtime.get(key as string)])).toEqual(lanes);
+  });
+
+  // Each page's rows as [id, track, start, duration], from the runtime and from laneClipsOf over the same root.
+  it.each([
+    [
+      "untimed and track-only clips, and starts that name another clip",
+      "10",
+      `<div id="a" data-start="0" data-duration="4" data-track-index="0"></div>
+      <p id="untimed" data-start="1">x</p>
+      <p id="trackonly" data-track-index="5">y</p>
+      <div id="b" data-start="a" data-duration="1" data-track-index="0"></div>
+      <div id="c" data-start="a + 1" data-duration="1" data-track-index="0"></div>`,
+    ],
+    [
+      "a start naming a clip written after it",
+      "10",
+      `<div id="b" data-start="z" data-duration="1"></div><div id="z" data-start="2" data-duration="3"></div>`,
+    ],
+    [
+      "a start naming a clip with no duration",
+      "10",
+      `<p id="u" data-start="1">u</p><div id="b" data-start="u" data-duration="1"></div>`,
+    ],
+    [
+      "a start naming audio with no duration",
+      "10",
+      `<audio id="m" src="m.mp3" data-start="0"></audio><div id="b" data-start="m" data-duration="1"></div>`,
+    ],
+    ["a start naming no clip", "10", `<div id="d" data-start="nope" data-duration="1"></div>`],
+    ["an image with no duration", "10", `<img id="i" src="i.png" data-start="1">`],
+    [
+      "a root with no duration",
+      null,
+      `<p id="untimed" data-start="1">x</p><p id="trackonly" data-track-index="5">y</p>`,
+    ],
+  ])("agrees with laneClipsOf on %s", (_name, rootDuration, html) => {
+    const root = document.createElement("div");
+    root.setAttribute("data-composition-id", "main");
+    if (rootDuration) root.setAttribute("data-duration", rootDuration);
+    root.innerHTML = html;
+    document.body.appendChild(root);
+
+    type Row = { id: string | null; track: number; start: number; duration: number };
+    const rows = (clips: Row[]) => clips.map((c) => [c.id, c.track, c.start, c.duration]);
+    const runtime = rows(collectRuntimeTimelinePayload(defaultParams).clips);
+    expect(rows(laneClipsOf(root).map((clip) => ({ ...clip, id: clip.key })))).toEqual(runtime);
   });
 
   it("names both clips of a GSAP transition on the clip message, for a preview that cannot read the page", () => {
@@ -493,6 +605,68 @@ describe("collectRuntimeTimelinePayload", () => {
 
     const clip = collectRuntimeTimelinePayload(defaultParams).clips.find((c) => c.id === "trimmed");
     expect([clip?.start, clip?.duration]).toEqual([2, 4]);
+  });
+
+  it("places a follower after a start-less nested image in either DOM order, including under an in-point host", () => {
+    const check = (innerHtml: string, expectedPhoto: [number, number], expectedAfter: number) => {
+      document.body.innerHTML = innerHtml;
+      const clips = collectRuntimeTimelinePayload(defaultParams).clips;
+      const photo = clips.find((c) => c.id === "photo");
+      const after = clips.find((c) => c.id === "after");
+      expect([photo?.start, photo?.duration]).toEqual(expectedPhoto);
+      expect(after?.start).toBe(expectedAfter);
+    };
+
+    const endOnlyPhoto = '<img id="photo" src="a.png" data-end="9" data-track-index="0" />';
+    const durationPhoto = '<img id="photo" src="a.png" data-duration="3" data-track-index="0" />';
+    const follower = '<div id="after" data-start="photo" data-duration="2"></div>';
+
+    // End-only nested image (5..9s): follower starts at 9s and runtime window stays visible at 6s in either DOM order.
+    for (const ordered of [`${endOnlyPhoto}${follower}`, `${follower}${endOnlyPhoto}`]) {
+      check(
+        `<div data-composition-id="main" data-start="0" data-duration="20"><div data-composition-id="scene" data-start="5" data-duration="10">${ordered}</div></div>`,
+        [5, 4],
+        9,
+      );
+      const photo = document.getElementById("photo")!;
+      const resolver = createRuntimeStartTimeResolver({});
+      expect(runtimeElementWindow(photo, { timelineRegistry: {}, resolver })).toEqual({
+        start: 5,
+        end: 9,
+      });
+      expect(
+        isRuntimeElementVisibleAt(photo, {
+          currentTime: 6,
+          compositionDuration: 20,
+          canonicalFps: 30,
+          timelineRegistry: {},
+          resolver,
+        }),
+      ).toBe(true);
+    }
+
+    // Duration-only nested image under a host with a 1s in-point (5..8s): follower starts at 8s in either DOM order.
+    check(
+      `<div data-composition-id="main" data-start="0" data-duration="20"><div data-composition-id="scene" data-start="5" data-duration="10" data-playback-start="1">${durationPhoto}${follower}</div></div>`,
+      [5, 3],
+      8,
+    );
+    check(
+      `<div data-composition-id="main" data-start="0" data-duration="20"><div data-composition-id="scene" data-start="5" data-duration="10" data-playback-start="1">${follower}${durationPhoto}</div></div>`,
+      [5, 3],
+      8,
+    );
+
+    // The outer in-point puts the inner composition below 0. The timeline clamps its fallback to 0,
+    // so the photo spans 2..5s and the follower starts at 5s.
+    const longPhoto = '<img id="photo" src="a.png" data-duration="5" data-track-index="0" />';
+    for (const ordered of [`${longPhoto}${follower}`, `${follower}${longPhoto}`]) {
+      check(
+        `<div data-composition-id="main" data-start="0" data-duration="20"><div data-composition-id="outer" data-start="2" data-duration="10" data-playback-start="5"><div data-composition-id="inner" data-start="1" data-duration="10">${ordered}</div></div></div>`,
+        [2, 3],
+        5,
+      );
+    }
   });
 
   it("identifies composition clips", () => {
@@ -1242,6 +1416,66 @@ describe("collectRuntimeTimelinePayload", () => {
       expect(result.durationSeconds).toBe(154.8);
       expect(result.durationInFrames).toBe(Math.ceil(154.8 * 30));
     });
+  });
+
+  // Regression: mounted [data-hf-inner-root] nodes were emitted as deletable timeline clips.
+  it("skips mounted data-hf-inner-root elements while keeping host and child clips", () => {
+    document.body.innerHTML = `<div id="main" data-composition-id="main" data-start="0" data-duration="10">
+      <div id="scene-1-host" data-composition-id="scene-1" data-composition-src="compositions/scene-1.html" data-start="0" data-duration="5">
+        <div data-hf-inner-root="true" data-hf-id="hf-root-1" data-start="0" data-duration="5">
+          <div id="title-1" data-start="0" data-duration="4">Hi</div>
+        </div>
+      </div>
+      <div id="scene-2-host" data-composition-id="scene-2" data-composition-src="compositions/scene-2.html" data-start="5" data-duration="5">
+        <div data-hf-inner-root="true" data-hf-id="hf-root-2" data-composition-id="scene-2">
+          <div id="title-2" data-start="0" data-duration="4">Hi 2</div>
+        </div>
+      </div>
+    </div>`;
+    const result = collectRuntimeTimelinePayload(defaultParams);
+    expect(result.clips.map((c) => c.id)).toEqual([
+      "scene-1-host",
+      "title-1",
+      "scene-2-host",
+      "title-2",
+    ]);
+  });
+
+  // Regression: mismatched host/source composition IDs left the preserved root in timeline clips.
+  it("skips a preserved sub-composition root under a differently named host", () => {
+    document.body.innerHTML = `<div id="main" data-composition-id="main" data-start="0" data-duration="10">
+      <div id="slot-host" data-composition-id="slot" data-composition-file="compositions/scene-1.html" data-start="0" data-duration="5">
+        <div id="scene-root" data-composition-id="scene-1" data-width="1920" data-height="1080">
+          <div id="title-1" data-start="0" data-duration="4">Hi</div>
+        </div>
+      </div>
+      <div id="inline-host" data-composition-id="card" data-start="5" data-duration="5">
+        <div id="card-root" data-composition-id="card-inner" data-width="1920" data-height="1080">
+          <div id="title-2" data-start="0" data-duration="4">Card</div>
+        </div>
+      </div>
+    </div>
+    <template id="card-template"><div data-composition-id="card-inner"></div></template>`;
+    const result = collectRuntimeTimelinePayload(defaultParams);
+    expect(result.clips.map((c) => c.id)).toEqual([
+      "slot-host",
+      "title-1",
+      "inline-host",
+      "title-2",
+    ]);
+  });
+
+  // fails without the fix: an anonymous external mount before an implicit root stole root selection.
+  it("skips an anonymous external mount's inner root and selects the implicit page root", () => {
+    document.body.innerHTML = `<div id="anon-host" data-composition-file="compositions/banner.html" data-start="0" data-duration="5">
+      <div id="banner-root" data-composition-id="banner" data-start="0" data-duration="5"></div>
+    </div>
+    <div id="main" data-composition-id="main" data-start="0" data-duration="10">
+      <div id="clip" data-start="0" data-duration="3">Clip</div>
+    </div>`;
+    const result = collectRuntimeTimelinePayload(defaultParams);
+    expect(result.durationSeconds).toBe(10);
+    expect(result.clips.map((c) => c.id)).toEqual(["anon-host", "clip"]);
   });
 });
 

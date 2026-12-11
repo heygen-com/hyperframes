@@ -89,6 +89,14 @@ describe("buildCompositionCensus", () => {
     expect(c.structuralAttributes.dataCompositionSrc).toBe(true);
   });
 
+  it("detects filter, transform, and mask in minified <style> rules", () => {
+    const html = `<html><head><style>.box{color:red;filter:blur(4px);transform:translateX(2px);mask:url(mask.svg)}</style></head><body><div class="box"></div></body></html>`;
+    const c = buildCompositionCensus(html);
+    expect(c.structuralAttributes.filter).toBe(true);
+    expect(c.structuralAttributes.transform).toBe(true);
+    expect(c.structuralAttributes.mask).toBe(true);
+  });
+
   it("reports absent attributes as false on minimal HTML", () => {
     const c = buildCompositionCensus(MINIMAL_HTML);
     expect(c.structuralAttributes.clipPath).toBe(false);
@@ -124,6 +132,18 @@ describe("buildCompositionCensus", () => {
       const html = `<html><body><div data-composition-id="m" style="position: fixed"></div></body></html>`;
       const c = buildCompositionCensus(html);
       expect(c.structuralAttributes.positionFixed).toBe(true);
+    });
+
+    it("positionFixed is true for inline position:fixed !important", () => {
+      const html = `<html><body><div data-composition-id="m" style="position: fixed !important"></div></body></html>`;
+      const c = buildCompositionCensus(html);
+      expect(c.structuralAttributes.positionFixed).toBe(true);
+    });
+
+    it("positionFixed is false for inline position:absolute !important", () => {
+      const html = `<html><body><div data-composition-id="m" style="position: absolute !important"></div></body></html>`;
+      const c = buildCompositionCensus(html);
+      expect(c.structuralAttributes.positionFixed).toBe(false);
     });
 
     it("overflowHidden catches inline overflow:hidden (symmetric with style-tag path)", () => {
@@ -165,6 +185,14 @@ describe("buildCompositionCensus", () => {
     expect(c.elementCensus.video).toBe(0);
     expect(c.timelineShape.subCompositionCount).toBe(0);
     expect(c.structuralAttributes.positionFixed).toBe(false);
+  });
+
+  it("measures the size cap in UTF-8 bytes, not string length", () => {
+    const html = `<html><body><div data-start="0"></div>${"界".repeat(7 * 1024 * 1024)}</body></html>`;
+    expect(html.length).toBeLessThan(20 * 1024 * 1024);
+    expect(Buffer.byteLength(html, "utf8")).toBeGreaterThan(20 * 1024 * 1024);
+    const c = buildCompositionCensus(html);
+    expect(c.timelineShape.usesDataTimeline).toBe(false);
   });
 });
 

@@ -8,7 +8,7 @@ import type { KindFeatures, KindGuess } from "@hyperframes/core/audio-analysis";
 import type { AnalyzeOptions, Analysis } from "./analyze.js";
 import type { AudioTarget } from "./targets.js";
 
-const CACHE_VERSION = 1;
+const CACHE_VERSION = 2;
 const MAX_ENTRY_BYTES = 64 * 1024;
 
 const record = (value: unknown): value is Record<string, unknown> =>

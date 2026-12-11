@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import path, { join } from "node:path";
 import { tmpdir } from "node:os";
 import { get as httpGet } from "node:http";
+import { resolveCaptureOverrides } from "@hyperframes/engine";
 import { MAX_OPEN_MEDIA_RANGE_BYTES } from "@hyperframes/studio-server/media-range";
 import {
   closeFileServerSafely,
@@ -405,6 +406,53 @@ describe("createFileServer", () => {
       rmSync(projectDir, { recursive: true, force: true });
     }
   });
+
+  it.each([
+    ["the defaults, for a server given none", () => undefined, ["preview-phase", 1 / 120, 0.5]],
+    [
+      "a locked snapshot exactly as given",
+      () => ({ seekOffsetFraction: 0.2 }),
+      ["preview-phase", 1 / 120, 0.2],
+    ],
+    [
+      "a partial input the caller resolved first",
+      () => resolveCaptureOverrides({ seekOffsetFraction: 0.2 }),
+      ["strict-boundary", 1 / 120, 0.2],
+    ],
+    [
+      "explicit zero step and offset",
+      () => ({ strictBoundarySeek: true, seekStep: 0, seekOffsetFraction: 0 }),
+      ["strict-boundary", 1 / 600, 0],
+    ],
+  ] as const)(
+    "serves the seek settings from %s, never reading the environment itself",
+    async (_label, overrides, [mode, step, offset]) => {
+      const before = process.env.PRODUCER_RUNTIME_RENDER_SEEK_MODE;
+      process.env.PRODUCER_RUNTIME_RENDER_SEEK_MODE = "strict-boundary";
+      const projectDir = mkdtempSync(join(tmpdir(), "hf-file-server-seek-"));
+      try {
+        writeEmptyIndex(projectDir);
+        const server = await createFileServer({
+          projectDir,
+          preHeadScripts: [],
+          headScripts: [],
+          captureOverrides: overrides(),
+        });
+        try {
+          const html = await (await fetch(`${server.url}/index.html`)).text();
+          expect(html).toContain(`var __seekMode = ${JSON.stringify(mode)};`);
+          expect(html).toContain(`var __seekStep = ${step};`);
+          expect(html).toContain(`var __seekOffsetFraction = ${offset};`);
+        } finally {
+          server.close();
+        }
+      } finally {
+        if (before === undefined) delete process.env.PRODUCER_RUNTIME_RENDER_SEEK_MODE;
+        else process.env.PRODUCER_RUNTIME_RENDER_SEEK_MODE = before;
+        rmSync(projectDir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("tells the browser not to sniff a type, so an image cannot load as a script or stylesheet", async () => {
     const projectDir = mkdtempSync(join(tmpdir(), "hf-file-server-nosniff-"));
@@ -1256,6 +1304,141 @@ describe("HF_EARLY_STUB + HF_BRIDGE_SCRIPT integration", () => {
     expect(tl.getChildren()).toEqual([]);
     tl.kill();
     expect(calls).toEqual(["to", "pause", "timeScale:2", "kill:2"]);
+  });
+});
+
+describe("HF_EARLY_STUB timeline data members", () => {
+  // Shaped like a GSAP timeline: data members are plain instance values.
+  class GsapLikeTimeline {
+    vars: Record<string, unknown>;
+    data: unknown;
+    labels: Record<string, number> = {};
+    parent: GsapLikeTimeline | null = null;
+    order: string[] = [];
+    constructor(vars: Record<string, unknown> = {}) {
+      this.vars = vars;
+      this.data = vars.data;
+    }
+    to(target: string) {
+      this.order.push(`to:${target}`);
+      return this;
+    }
+    add(child: string | GsapLikeTimeline, at = 0) {
+      if (typeof child === "string") this.labels[child] = at;
+      else child.parent = this;
+      this.order.push(typeof child === "string" ? `label:${child}` : "child");
+      return this;
+    }
+    seek() {
+      (this.vars.onUpdate as (() => void) | undefined)?.();
+      return this;
+    }
+  }
+  type Members = { vars: unknown; labels: unknown; data: unknown; parent: unknown };
+  type Stand = GsapLikeTimeline & { __hfReal: GsapLikeTimeline };
+
+  function stubbedGsap() {
+    const timers: unknown[] = [];
+    const win: Record<string, unknown> = {
+      __HF_VIRTUAL_TIME__: {
+        originalRequestAnimationFrame: () => 0,
+        originalSetTimeout: (fn: unknown) => timers.push(fn),
+      },
+    };
+    new Function("window", HF_EARLY_STUB)(win);
+    const gsap = { timeline: (vars?: Record<string, unknown>) => new GsapLikeTimeline(vars) };
+    win.gsap = gsap;
+    return {
+      timeline: (vars?: Record<string, unknown>) => gsap.timeline(vars) as Stand,
+      flush: win.__hfFlushSync as () => void,
+      timers,
+    };
+  }
+
+  // A label and a nesting both still queued, as while a page builds its timelines.
+  function buildScene() {
+    const { timeline, flush } = stubbedGsap();
+    const data = { id: 7 };
+    let inCallback: Members | undefined;
+    const master = timeline();
+    const tl = timeline({ paused: true, data, onUpdate: () => (inCallback = read()) });
+    const read = (): Members => ({
+      vars: tl.vars,
+      labels: tl.labels,
+      data: tl.data,
+      parent: tl.parent,
+    });
+    tl.add("mid", 0.5);
+    master.add(tl, 0);
+    const expected: Members = {
+      vars: tl.__hfReal.vars,
+      labels: { mid: 0.5 },
+      data,
+      parent: master,
+    };
+    return { tl, flush, read, expected, inCallback: () => inCallback };
+  }
+
+  const moments: Record<string, (scene: ReturnType<typeof buildScene>) => Promise<Members>> = {
+    "while building": async (scene) => scene.read(),
+    "inside a buildReady promise": async (scene) => {
+      await Promise.resolve();
+      return scene.read();
+    },
+    "in a callback during capture": async (scene) => {
+      scene.flush();
+      scene.tl.seek();
+      return scene.inCallback()!;
+    },
+  };
+  const members = ["vars", "labels", "data", "parent"] as const;
+  const cases = Object.keys(moments).flatMap((moment) =>
+    members.map((member) => [member, moment] as const),
+  );
+
+  // fails without the fix: only functions were forwarded, so each of these read undefined in a render.
+  it.each(cases)("reads the timeline's own %s %s, as preview does", async (member, moment) => {
+    const scene = buildScene();
+    const seen = await moments[moment]!(scene);
+    if (member === "labels") expect(seen.labels).toEqual(scene.expected.labels);
+    else expect(seen[member]).toBe(scene.expected[member]);
+  });
+
+  it("writes data members through to the real timeline", () => {
+    const { timeline } = stubbedGsap();
+    const tl = timeline();
+    tl.data = { take: 2 };
+    tl.vars.note = "kept";
+    expect(tl.__hfReal.data).toEqual({ take: 2 });
+    expect(tl.__hfReal.vars.note).toBe("kept");
+  });
+
+  it("applies queued calls in the page's order when a read lands between them", () => {
+    const preview = new GsapLikeTimeline();
+    preview.to("#a");
+    expect(preview.labels).toEqual({});
+    preview.add("mid", 1);
+    preview.to("#b");
+
+    const { timeline, flush } = stubbedGsap();
+    const tl = timeline();
+    tl.to("#a");
+    expect(tl.labels).toEqual({});
+    tl.add("mid", 1);
+    tl.to("#b");
+    flush();
+    expect(tl.__hfReal.order).toEqual(preview.order);
+    expect(tl.__hfReal.labels).toEqual(preview.labels);
+  });
+
+  it("schedules nothing when a member is read with nothing queued", () => {
+    const { timeline, flush, timers } = stubbedGsap();
+    const tl = timeline();
+    tl.to("#a");
+    flush();
+    const scheduled = timers.length;
+    for (let i = 0; i < 3; i++) void tl.vars;
+    expect(timers.length).toBe(scheduled);
   });
 });
 

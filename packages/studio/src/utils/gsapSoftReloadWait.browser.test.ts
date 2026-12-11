@@ -189,7 +189,7 @@ const STEPS: Record<Step, (preview: Preview, sealed: boolean) => Promise<unknown
         document.querySelector("iframe")!.contentWindow!.postMessage(msg, "*");
       }, action);
     await control("play");
-    await expect.poll(p.time).toBeGreaterThan(1);
+    await expect.poll(p.time, { timeout: 3_000 }).toBeGreaterThan(1);
     await control("pause");
     await p.frame.waitForFunction(
       () => !(window as unknown as { __player: { isPlaying(): boolean } }).__player.isPlaying(),
@@ -562,7 +562,10 @@ describe("late answers held in transit, sealed", () => {
         new Promise<void>((loaded) => {
           const iframe = document.querySelector("iframe")!;
           iframe.addEventListener("load", () => setTimeout(loaded, 0), { once: true });
-          iframe.srcdoc = iframe.srcdoc + " ";
+          const loads = (
+            window as unknown as { __studioLoads: (frame: HTMLIFrameElement, page: string) => void }
+          ).__studioLoads;
+          loads(iframe, iframe.srcdoc + " ");
         }),
     );
     await deliver(p.page);

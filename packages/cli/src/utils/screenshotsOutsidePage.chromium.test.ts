@@ -14,6 +14,7 @@ import { runContrastAudit } from "../commands/validate.js";
 import { createPageDriver } from "./checkBrowser.js";
 import { DEFAULT_CHECK_OPTIONS, runAuditGrid } from "./checkPipeline.js";
 import type { CheckOptions, MotionSpecResolution } from "./checkTypes.js";
+import { savedThisRun } from "./savedThisRun.js";
 
 function resolveExecutable(): string | undefined {
   for (const name of ["HYPERFRAMES_BROWSER_PATH", "PUPPETEER_EXECUTABLE_PATH"]) {
@@ -275,6 +276,7 @@ describe.skipIf(!RUNS_CHROMIUM)("screenshots stay outside the composition's page
           samples: 3,
         });
         expect(existsSync(out)).toBe(true);
+        expect(savedThisRun(out)).toBe(true);
         expect(handed).toEqual([]);
       } finally {
         rmSync(project, { recursive: true, force: true });

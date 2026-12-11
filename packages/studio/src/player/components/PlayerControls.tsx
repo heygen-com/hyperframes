@@ -235,22 +235,28 @@ function TimecodeToggleButton({
   const durationRef = useRef(duration);
   durationRef.current = duration;
 
+  const shownTextRef = useRef({ text: "" });
+
   useEffect(() => {
-    if (!timeDisplayRef.current) return;
-    const t = currentTimeRef.current;
-    timeDisplayRef.current.textContent =
-      timeDisplayMode === "frame" ? formatFrameTime(t, duration, compositionFps()) : formatTime(t);
+    syncTimeDisplayText(
+      timeDisplayRef.current,
+      shownTextRef.current,
+      currentTimeRef.current,
+      duration,
+      timeDisplayMode,
+    );
   }, [duration, timeDisplayMode, currentTimeRef]);
 
   useMountEffect(() => {
     const updateTime = (time: number) => {
       currentTimeRef.current = time;
-      if (!timeDisplayRef.current) return;
-      const text =
-        timeDisplayModeRef.current === "frame"
-          ? formatFrameTime(time, durationRef.current, compositionFps())
-          : formatTime(time);
-      if (timeDisplayRef.current.textContent !== text) timeDisplayRef.current.textContent = text;
+      syncTimeDisplayText(
+        timeDisplayRef.current,
+        shownTextRef.current,
+        time,
+        durationRef.current,
+        timeDisplayModeRef.current,
+      );
     };
     const unsubscribe = liveTime.subscribe(updateTime);
     updateTime(usePlayerStore.getState().currentTime);
@@ -397,3 +403,18 @@ export const PlayerControls = memo(function PlayerControls({
     </div>
   );
 });
+
+function syncTimeDisplayText(
+  el: HTMLSpanElement | null,
+  state: { text: string },
+  time: number,
+  duration: number,
+  mode: "time" | "frame",
+): void {
+  if (!el) return;
+  const text =
+    mode === "frame" ? formatFrameTime(time, duration, compositionFps()) : formatTime(time);
+  if (state.text === text) return;
+  state.text = text;
+  el.textContent = text;
+}

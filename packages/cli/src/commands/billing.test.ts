@@ -31,6 +31,7 @@ const held = vi.hoisted(() => ({
   reads: undefined as Array<{ plan: string; credits: number } | null> | undefined,
   team: undefined as { plan: string; credits: number } | undefined,
   own: undefined as { plan: string; credits: number } | undefined,
+  signedOut: false,
 }));
 
 vi.mock("../telemetry/events.js", () => ({
@@ -63,9 +64,13 @@ vi.mock("../auth/browser.js", () => ({
 }));
 vi.mock("../cloud/auth.js", () => ({
   resolveCloudAuthHeaders: () =>
-    held.holdHeadersAfter !== undefined && ++held.headerCalls > held.holdHeadersAfter
-      ? new Promise(() => undefined)
-      : Promise.resolve({ "x-api-key": "k" }),
+    held.signedOut
+      ? import("../auth/errors.js").then(({ ErrNotConfigured }) =>
+          Promise.reject(ErrNotConfigured()),
+        )
+      : held.holdHeadersAfter !== undefined && ++held.headerCalls > held.holdHeadersAfter
+        ? new Promise(() => undefined)
+        : Promise.resolve({ "x-api-key": "k" }),
   resolveCloudBaseUrl: () => "https://api.example.test",
 }));
 const scriptedRead = (calls: number) =>
@@ -155,6 +160,7 @@ afterEach(() => {
     reads: undefined,
     team: undefined,
     own: undefined,
+    signedOut: false,
   });
   vi.restoreAllMocks();
   consumeCommandResult();
@@ -288,6 +294,21 @@ describe("billing with no action", () => {
     terminal.attended = true;
     expect(await printed(["--manage"], { plan: "pro", credits: 500 })).toMatch(MANAGE);
     expect(new URL(opened[0] ?? "").pathname).toBe("/billing");
+  });
+
+  it("says the person is not signed in and fails, instead of printing an unavailable plan", async () => {
+    held.signedOut = true;
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await expect(runCommand(billing, { rawArgs: [] })).rejects.toMatchObject({
+      code: "not_signed_in",
+      result: { exitCode: 1 },
+    });
+    expect(log).not.toHaveBeenCalled();
+    const said = error.mock.calls.flat().join("\n");
+    expect(said).toContain("Not signed in to HyperFrames.");
+    expect(said).toContain("hyperframes auth login");
+    expect(plan.calls).toBe(0);
   });
 
   it("--manage only prints the link when no one is at the terminal", async () => {

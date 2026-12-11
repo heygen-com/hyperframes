@@ -173,10 +173,15 @@ function useSeekBarClock(duration: number, segments: readonly ChapterSegment[]) 
   useEffect(() => {
     const input = inputRef.current;
     if (!input) return;
+    const formattedDuration = formatTime(duration);
+    let lastAriaText = "";
     const syncTime = (time: number) => {
       input.value = String(time);
-      const text = `${formatTime(time)} of ${formatTime(duration)}`;
-      if (input.getAttribute("aria-valuetext") !== text) input.setAttribute("aria-valuetext", text);
+      const text = `${formatTime(time)} of ${formattedDuration}`;
+      if (lastAriaText !== text) {
+        lastAriaText = text;
+        input.setAttribute("aria-valuetext", text);
+      }
       paintVisuals(time);
       if (draggingRef.current && duration > 0) {
         updateTip(clamp((time / duration) * 100, 0, 100), time);
