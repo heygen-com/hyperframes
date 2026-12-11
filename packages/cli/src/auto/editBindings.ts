@@ -42,7 +42,7 @@ interface Page {
   nodes: Ast[];
   written: WeakSet<Ast>;
   calls: Ast[];
-  reach: [Ast, string | null | undefined][] | null;
+  reach: Reaching[] | null;
   onWindow: Set<string>;
   spots: Spot[][];
   kept: Kept;
@@ -51,6 +51,8 @@ interface Page {
 }
 
 type Kept = (word: string) => boolean;
+type Reaching = [Ast, string | null | undefined];
+type Change = [unknown, unknown[], string];
 
 interface Frame {
   node: Ast;
@@ -209,7 +211,7 @@ function reachedBy(call: Ast): Context {
 
 /** The calls that could run a function the page holds by one of `names`. */
 function reached(page: Page, names: Set<string>): Context[] {
-  page.reach ??= page.calls.map((call) => [call, reachName(page, call)]);
+  page.reach ??= page.calls.map((call): Reaching => [call, reachName(page, call)]);
   return page.reach
     .filter(([, name]) => name === null || (name !== undefined && names.has(name)))
     .map(([call]) => reachedBy(call));
@@ -345,7 +347,7 @@ function looped(page: Page, loop: Ast): void {
     written(page, loop.left, loop.type, loop.right);
 }
 
-function changedBy(call: Ast): [unknown, unknown[], string] | null {
+function changedBy(call: Ast): Change | null {
   const callee = call.callee as Ast;
   if (callee.type !== "MemberExpression" || callee.computed) return null;
   const name = nameOf(callee.property) ?? "";
@@ -356,7 +358,7 @@ function changedBy(call: Ast): [unknown, unknown[], string] | null {
 }
 
 function mutated(page: Page, call: Ast): void {
-  const [target, args, how] = changedBy(call) ?? [null, [], ""];
+  const [target, args, how]: Change = changedBy(call) ?? [null, [], ""];
   const binding = isName(target) ? page.refs.get(target) : undefined;
   if (binding && !args.every((one) => wordsOnly(one, page.kept)))
     page.writes.push({ binding, source: { how, nodes: args } });
