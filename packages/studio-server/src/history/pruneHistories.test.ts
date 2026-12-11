@@ -328,9 +328,9 @@ describe("pruneGoneProjectHistories", () => {
     rmSync(legacySameBoot.projectDir, { recursive: true, force: true });
 
     const later = pastKeepWindow();
-    expect(await prunedIds(historyRoot, { tempDir: historyRoot, now: later })).toEqual([
-      legacySameBoot.id,
-    ]);
+    expect(
+      await prunedIds(historyRoot, { tempDir: historyRoot, homeDir: historyRoot, now: later }),
+    ).toEqual([legacySameBoot.id]);
     expect(existsSync(join(historyRoot, legacyMismatch.id))).toBe(true);
 
     const reopened = await projectWithHistory(historyRoot, { projectDir: legacyLive.projectDir });
@@ -342,9 +342,62 @@ describe("pruneGoneProjectHistories", () => {
     expect(typeof migrated.mount).toBe("string");
     expect(migrated.dev).toBeUndefined();
     rmSync(legacyLive.projectDir, { recursive: true, force: true });
-    expect(await prunedIds(historyRoot, { tempDir: historyRoot, now: pastKeepWindow() })).toEqual([
-      legacyLive.id,
-    ]);
+    expect(
+      await prunedIds(historyRoot, {
+        tempDir: historyRoot,
+        homeDir: historyRoot,
+        now: pastKeepWindow(),
+      }),
+    ).toEqual([legacyLive.id]);
+  });
+
+  it("prunes a legacy dev-only home project whose folder is gone even when dev changed after a reboot", async () => {
+    const historyRoot = tempDir("hf-prune-root-");
+    const home = tempDir("hf-prune-home-");
+    const currentDev = statSync(home).dev;
+    const rebootedHome = await projectWithHistory(historyRoot, {
+      projectDir: join(home, "project"),
+    });
+    const emptyMountInHome = await projectWithHistory(historyRoot, {
+      projectDir: join(home, "external-mount"),
+    });
+    const outsideHome = await projectWithHistory(historyRoot, {
+      projectDir: join(tempDir("hf-prune-drive-"), "project"),
+    });
+    await Promise.all(
+      [rebootedHome, emptyMountInHome, outsideHome].map(({ history }) => history.close()),
+    );
+    for (const { id } of [rebootedHome, emptyMountInHome, outsideHome]) {
+      editRecord(historyRoot, id, ({ mount: _mount, ...record }) => ({
+        ...record,
+        dev: currentDev + 1,
+      }));
+    }
+    rmSync(rebootedHome.projectDir, { recursive: true, force: true });
+    rmSync(join(emptyMountInHome.projectDir, ".hyperframes"), { recursive: true, force: true });
+    rmSync(dirname(outsideHome.projectDir), { recursive: true, force: true });
+
+    const later = pastKeepWindow();
+    expect(
+      await prunedIds(historyRoot, { tempDir: historyRoot, homeDir: home, now: later }),
+    ).toEqual([rebootedHome.id]);
+    expect(existsSync(join(historyRoot, emptyMountInHome.id))).toBe(true);
+    expect(existsSync(join(historyRoot, outsideHome.id))).toBe(true);
+  });
+
+  it("prunes a legacy dev-only temp project whose folder is gone even when dev changed", async () => {
+    const historyRoot = tempDir("hf-prune-root-");
+    const scratch = await projectWithHistory(historyRoot, {
+      projectDir: join(tempDir("hf-prune-scratch-"), "project"),
+    });
+    await scratch.history.close();
+    editRecord(historyRoot, scratch.id, ({ mount: _mount, ...record }) => ({
+      ...record,
+      dev: statSync(historyRoot).dev + 1,
+    }));
+    rmSync(dirname(scratch.projectDir), { recursive: true, force: true });
+
+    expect(await prunedIds(historyRoot, { homeDir: historyRoot })).toEqual([scratch.id]);
   });
 
   it("identifies mount points and tells a rebooted volume apart from an unmounted external disk", async () => {
