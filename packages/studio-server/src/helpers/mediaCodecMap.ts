@@ -21,6 +21,7 @@ import {
 } from "@hyperframes/core";
 import { alphaDecoderFor, videoHasAlpha } from "@hyperframes/parsers/media-alpha";
 import { probeDecodedAlphaPlane, probeMediaMetadata, type FfprobeRunner } from "./mediaMetadata.js";
+import { hydrateProjectCodecCache, persistProjectCodecCache } from "./mediaCodecDiskCache.js";
 
 /**
  * One reusable answer to "what codec is this asset, and is it browser-hostile?",
@@ -311,7 +312,7 @@ async function toneMapsHdr(hdrTransfer: string | null): Promise<boolean> {
   return false;
 }
 
-interface CachedAssetProbe {
+export interface CachedAssetProbe {
   /** The file a symlinked path pointed at, so retargeting the link is a miss. */
   target: string;
   version: string;
@@ -479,8 +480,12 @@ async function probeProjectAssets(
   for (const [at, path] of paths.entries()) if (!readable[at]) candidates.delete(path);
   const cache = options.cache ?? defaultProbeCache;
   const entries = [...candidates.entries()];
+  if (entries.length === 0) return [];
+  const useDiskCache = options.runner === undefined;
+  if (useDiskCache) await hydrateProjectCodecCache(projectDir, cache);
   const facts = new Array<AssetCodecFacts | null>(entries.length).fill(null);
   let nextIndex = 0;
+  let dirty = false;
   const workerCount = Math.min(PROBE_CONCURRENCY, entries.length);
   await Promise.all(
     Array.from({ length: workerCount }, async () => {
@@ -488,10 +493,13 @@ async function probeProjectAssets(
         const index = nextIndex++;
         const entry = entries[index];
         if (!entry) break;
+        const before = cache.get(entry[0]);
         facts[index] = await probeAssetCodec(entry[0], options.runner, cache);
+        if (cache.get(entry[0]) !== before) dirty = true;
       }
     }),
   );
+  if (useDiskCache && dirty) void persistProjectCodecCache(projectDir, cache);
   return entries.map(([, video], index) => [video, facts[index] ?? null]);
 }
 

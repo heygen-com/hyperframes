@@ -77,6 +77,7 @@ import {
   ROOT_PREVIEW_DEADLINE_MS,
   SUB_COMPOSITION_DEADLINE_MS,
   SubCompositionDeadlineError,
+  warmSubCompositionWorker,
   withinDeadline,
 } from "../helpers/subCompositionBuild.js";
 import { withRootImportMap } from "../helpers/rootImportMap.js";
@@ -618,10 +619,10 @@ async function transformPreviewHtml(
   }
 }
 
-function resolveProjectMainHtml(
+function resolveProjectMainFile(
   projectDir: string,
   projectId: string,
-): { html: string; compositionPath: string } | null {
+): { filePath: string; compositionPath: string } | null {
   const indexPath = join(projectDir, "index.html");
   const blockHtmlPath = join(projectDir, `${projectId}.html`);
   recordPreviewRead(projectDir, indexPath);
@@ -629,18 +630,24 @@ function resolveProjectMainHtml(
   const existsAndNotPrivate = (file: string) =>
     existsSync(file) && !isPrivateProjectFile(projectDir, file);
   if (existsAndNotPrivate(indexPath)) {
-    return {
-      html: readFileSync(indexPath, "utf-8"),
-      compositionPath: "index.html",
-    };
+    return { filePath: indexPath, compositionPath: "index.html" };
   }
   if (existsAndNotPrivate(blockHtmlPath)) {
-    return {
-      html: readFileSync(blockHtmlPath, "utf-8"),
-      compositionPath: `${projectId}.html`,
-    };
+    return { filePath: blockHtmlPath, compositionPath: `${projectId}.html` };
   }
   return null;
+}
+
+function resolveProjectMainHtml(
+  projectDir: string,
+  projectId: string,
+): { html: string; compositionPath: string } | null {
+  const found = resolveProjectMainFile(projectDir, projectId);
+  if (!found) return null;
+  return {
+    html: readFileSync(found.filePath, "utf-8"),
+    compositionPath: found.compositionPath,
+  };
 }
 
 /** The bundler options every adapter's `bundle()` uses. This route serves project files under a
@@ -866,7 +873,8 @@ export function registerPreviewRoutes(
     capture: boolean,
     signature: string,
   ): Promise<BuiltPreview | null> {
-    const diskMain = resolveProjectMainHtml(project.dir, project.id);
+    const diskMainFile = resolveProjectMainFile(project.dir, project.id);
+    warmSubCompositionWorker();
     const timings: StepTiming[] = [];
     const rootDeadline = performance.now() + (rootPreviewDeadlineMs ?? ROOT_PREVIEW_DEADLINE_MS);
     try {
@@ -880,13 +888,13 @@ export function registerPreviewRoutes(
           })
           .finally(() => recordPreviewReadsOff(project.dir, reads)),
         rootDeadline,
-        "index.html",
+        diskMainFile?.compositionPath ?? "index.html",
       );
-      let mainCompositionPath = "index.html";
+      let mainCompositionPath = diskMainFile?.compositionPath ?? "index.html";
       if (!bundled) {
-        if (!diskMain) return null;
-        bundled = unbuiltMainHtml(diskMain.html);
-        mainCompositionPath = diskMain.compositionPath;
+        if (!diskMainFile) return null;
+        bundled = unbuiltMainHtml(readFileSync(diskMainFile.filePath, "utf-8"));
+        mainCompositionPath = diskMainFile.compositionPath;
       }
       // <base> and root paths under it, before the runtime adds the server's own root path
       const based = await runPreviewStep(
