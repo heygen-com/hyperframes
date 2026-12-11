@@ -1521,6 +1521,227 @@ describe("createColorGradingRuntime", () => {
     expect(texImage2DCalls.length).toBe(afterStillSeed);
   });
 
+  it("avoids canvas style mutations on steady redraws while picking up parent class, CSS variable, and stylesheet filter edits", () => {
+    const wrapper = document.createElement("div");
+    const image = makeDrawableImage();
+    image.src = STILL_PNG_DATA_URI;
+    image.style.inset = "0";
+    wrapper.appendChild(image);
+    document.body.appendChild(wrapper);
+
+    const styleEl = document.createElement("style");
+    styleEl.textContent =
+      ".parent-blur img { filter: blur(4px); } .var-blur img { filter: blur(var(--fx-blur)); }";
+    document.head.appendChild(styleEl);
+
+    // jsdom ignores sheet.disabled during CSSOM matching, so mirror browser filter resolution.
+    const resolveMockImageFilter = (): string => {
+      const hideSheet = document.querySelector<HTMLStyleElement>(
+        "style[data-hf-color-grading-hide]",
+      )?.sheet;
+      if (
+        hideSheet?.disabled === false &&
+        image.hasAttribute("data-hf-color-grading-source-hidden")
+      ) {
+        return "opacity(0)";
+      }
+      if (wrapper.className === "parent-blur") {
+        const rule = styleEl.sheet?.cssRules[0] as CSSStyleRule | undefined;
+        return rule?.style.filter || "none";
+      }
+      if (wrapper.className === "var-blur") {
+        return `blur(${wrapper.style.getPropertyValue("--fx-blur") || "0px"})`;
+      }
+      return "none";
+    };
+    const proxyComputedFilter = (base: CSSStyleDeclaration, filter: string): CSSStyleDeclaration =>
+      new Proxy(base, {
+        get(target, prop, receiver) {
+          if (prop === "filter") return filter;
+          const value = Reflect.get(target, prop, receiver);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+    const realGetComputedStyle = window.getComputedStyle.bind(window);
+    const computedSpy = vi.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) => {
+      const base = realGetComputedStyle(el, pseudo);
+      return el === image ? proxyComputedFilter(base, resolveMockImageFilter()) : base;
+    });
+
+    try {
+      runtime = createColorGradingRuntime();
+      const canvas = document.querySelector<HTMLCanvasElement>("[data-hf-color-grading-canvas]");
+      if (!canvas) throw new Error("Expected canvas");
+
+      // Seed steady state after the first draw.
+      expect(runtime.redraw()).toBe(1);
+
+      const hideSheet = document.querySelector<HTMLStyleElement>(
+        "style[data-hf-color-grading-hide]",
+      )?.sheet;
+      if (!hideSheet) throw new Error("Expected hide stylesheet");
+      let sheetDisabledWrites = 0;
+      let hideSheetDisabled = hideSheet.disabled;
+      Object.defineProperty(hideSheet, "disabled", {
+        configurable: true,
+        get: () => hideSheetDisabled,
+        set: (value: boolean) => {
+          sheetDisabledWrites += 1;
+          hideSheetDisabled = value;
+        },
+      });
+
+      const setPropSpy = vi.spyOn(canvas.style, "setProperty");
+      const setAttrSpy = vi.spyOn(image, "setAttribute");
+
+      expect(runtime.redraw()).toBe(1);
+      expect(sheetDisabledWrites).toBe(0);
+      expect(setPropSpy).not.toHaveBeenCalled();
+      expect(setAttrSpy).not.toHaveBeenCalled();
+
+      // Parent class change updates canvas filter without mutating the graded element.
+      wrapper.className = "parent-blur";
+      expect(runtime.redraw()).toBe(1);
+      expect(sheetDisabledWrites).toBe(2);
+      expect(canvas.style.filter).toBe("blur(4px)");
+
+      // CSS custom property change updates canvas filter.
+      wrapper.className = "var-blur";
+      wrapper.style.setProperty("--fx-blur", "6px");
+      expect(runtime.redraw()).toBe(1);
+      expect(canvas.style.filter).toBe("blur(6px)");
+      wrapper.style.setProperty("--fx-blur", "12px");
+      expect(runtime.redraw()).toBe(1);
+      expect(canvas.style.filter).toBe("blur(12px)");
+
+      // Editing an existing stylesheet rule in place updates canvas filter.
+      wrapper.className = "parent-blur";
+      const firstRule = styleEl.sheet?.cssRules[0] as CSSStyleRule | undefined;
+      if (!firstRule) throw new Error("Expected CSSStyleRule");
+      firstRule.style.filter = "sepia(1)";
+      expect(runtime.redraw()).toBe(1);
+      expect(canvas.style.filter).toBe("sepia(1)");
+
+      // Removing the matching class stops hide-sheet toggles again.
+      wrapper.className = "";
+      sheetDisabledWrites = 0;
+      expect(runtime.redraw()).toBe(1);
+      expect(sheetDisabledWrites).toBe(0);
+      expect(canvas.style.filter).toBe("none");
+    } finally {
+      computedSpy.mockRestore();
+      styleEl.remove();
+      wrapper.remove();
+    }
+  });
+
+  it("fails closed and keeps the author filter for nested CSS declarations, unknown rules, cross-origin sheets, and selector errors", () => {
+    const image = makeDrawableImage();
+    image.src = STILL_PNG_DATA_URI;
+    document.body.appendChild(image);
+
+    const realGetComputedStyle = window.getComputedStyle.bind(window);
+    const computedSpy = vi.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) => {
+      const base = realGetComputedStyle(el, pseudo);
+      if (el !== image) return base;
+      const hideSheet = document.querySelector<HTMLStyleElement>(
+        "style[data-hf-color-grading-hide]",
+      )?.sheet;
+      const hidden =
+        hideSheet?.disabled === false && image.hasAttribute("data-hf-color-grading-source-hidden");
+      return new Proxy(base, {
+        get(target, prop, receiver) {
+          if (prop === "filter") return hidden ? "opacity(0)" : "blur(5px)";
+          const value = Reflect.get(target, prop, receiver);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+    });
+
+    const cases: Array<{ name: string; fakeSheet: Record<string, unknown> }> = [
+      {
+        name: "CSSNestedDeclarations (style with no selectorText)",
+        fakeSheet: {
+          disabled: false,
+          cssRules: [
+            { style: { getPropertyValue: (p: string) => (p === "filter" ? "blur(5px)" : "") } },
+          ],
+        },
+      },
+      {
+        name: "unknown non-allowlisted rule type",
+        fakeSheet: {
+          disabled: false,
+          cssRules: [
+            Object.assign(Object.create({ constructor: { name: "CSSContainerRule" } }), {
+              cssRules: [],
+            }),
+          ],
+        },
+      },
+      {
+        name: "cross-origin sheet whose cssRules getter throws",
+        fakeSheet: {
+          disabled: false,
+          get cssRules() {
+            throw new DOMException("SecurityError");
+          },
+        },
+      },
+      {
+        name: "CSSImportRule",
+        fakeSheet: {
+          disabled: false,
+          cssRules: [
+            Object.assign(Object.create({ constructor: { name: "CSSImportRule" } }), {
+              styleSheet: {},
+            }),
+          ],
+        },
+      },
+      {
+        name: "flat CSSStyleRule whose selector throws in element.matches",
+        fakeSheet: {
+          disabled: false,
+          cssRules: [
+            Object.assign(Object.create({ constructor: { name: "CSSStyleRule" } }), {
+              selectorText: "img:not-a-valid-selector((",
+              style: { getPropertyValue: (p: string) => (p === "filter" ? "blur(5px)" : "") },
+            }),
+          ],
+        },
+      },
+    ];
+
+    const origSheetsDesc = Object.getOwnPropertyDescriptor(Document.prototype, "styleSheets");
+    try {
+      runtime = createColorGradingRuntime();
+      const canvas = document.querySelector<HTMLCanvasElement>("[data-hf-color-grading-canvas]");
+      if (!canvas) throw new Error("Expected canvas");
+      const hideSheet = document.querySelector<HTMLStyleElement>(
+        "style[data-hf-color-grading-hide]",
+      )?.sheet;
+      if (!hideSheet) throw new Error("Expected hide stylesheet");
+
+      for (const { name, fakeSheet } of cases) {
+        Object.defineProperty(document, "styleSheets", {
+          configurable: true,
+          get: () => [hideSheet, fakeSheet],
+        });
+        expect(runtime.redraw(), name).toBe(1);
+        expect(canvas.style.filter, name).toBe("blur(5px)");
+      }
+    } finally {
+      if (origSheetsDesc) {
+        Object.defineProperty(document, "styleSheets", origSheetsDesc);
+      } else {
+        delete (document as unknown as Record<string, unknown>).styleSheets;
+      }
+      computedSpy.mockRestore();
+      image.remove();
+    }
+  });
+
   it.each([
     ["a seek", "redraw"],
     ["a playback tick", "redrawAnimated"],
