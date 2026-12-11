@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import type { Browser, Frame, HTTPRequest, Page } from "puppeteer-core";
 import { build } from "esbuild";
-import { emptyNodeBuiltins } from "./chromeTestUtils";
+import { emptyNodeBuiltins, openTestPage } from "./chromeTestUtils";
 import { PREVIEW_DOCUMENT_HANDOFF } from "@hyperframes/core/studio-preview-mark";
 
 const require = createRequire(import.meta.url);
@@ -155,7 +155,7 @@ export async function openPreview(
   scripts: Record<string, string> = {},
   origin?: string,
 ) {
-  const page: Page = await browser.newPage();
+  const page: Page = await openTestPage(browser);
   const plugin = readFileSync(require.resolve("gsap/dist/MotionPathPlugin.min.js"), "utf8");
   const held: HTTPRequest[] = [];
   let holding = true;

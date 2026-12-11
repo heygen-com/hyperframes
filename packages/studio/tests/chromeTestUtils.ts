@@ -72,6 +72,10 @@ export async function closeTestChrome(
   await browser.disconnect().catch(() => undefined);
 }
 
+/** Opens a top-level window so concurrent test pages stay visible and keep firing requestAnimationFrame. */
+export const openTestPage = (browser: Browser): Promise<Page> =>
+  browser.newPage({ type: "window" });
+
 /** Launches test Chrome alongside `work` and closes Chrome if `work` rejects so a setup failure leaks no process. */
 export async function launchTestChromeWith<T>(
   work: () => Promise<T>,

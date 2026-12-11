@@ -2,7 +2,11 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import type { Browser, Frame, Page } from "puppeteer-core";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
-import { closeTestChrome, launchTestChromeWith } from "../../../tests/chromeTestUtils";
+import {
+  closeTestChrome,
+  launchTestChromeWith,
+  openTestPage,
+} from "../../../tests/chromeTestUtils";
 import { buildStudioBundle } from "../../../tests/sealedPreviewHarness";
 import { PARITY_MODES as MODES } from "../../../tests/parityModes";
 import type { MountedPlayer } from "../../../tests/playerMount";
@@ -50,7 +54,7 @@ const film = (head: string, body = "") => `<!doctype html><html><head>${head}
     </div>${body}</body></html>`;
 
 async function openStudio(mode: string, html: string, runtimeDelayMs = 0) {
-  const page: Page = await browser.newPage();
+  const page: Page = await openTestPage(browser);
   if (runtimeDelayMs) {
     const cdp = await page.createCDPSession();
     await cdp.send("Emulation.setUserAgentOverride", {
