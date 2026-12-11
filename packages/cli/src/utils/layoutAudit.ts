@@ -90,14 +90,61 @@ export interface LayoutSampleOptions {
   at?: number[];
 }
 
-const FINAL_FRAME_OFFSET_SEC = 1 / 30;
+const FINAL_FRAME_DEFAULT_FPS = 30;
+const FINAL_FRAME_SETTLE_WINDOW_SEC = 0.1;
+const FINAL_FRAME_SETTLE_TOLERANCE_PX = 2;
 
-/** Last rendered frame strictly before `duration`, while `[start, end)` clips are still mounted. */
-export function finalFrameSampleTime(duration: number): number | null {
+/** One frame before duration (default 30 fps), strictly below duration so [start, end) clips stay mounted. */
+export function finalFrameSampleTime(
+  duration: number,
+  fps = FINAL_FRAME_DEFAULT_FPS,
+): number | null {
   if (!Number.isFinite(duration) || duration <= 0) return null;
-  return duration > FINAL_FRAME_OFFSET_SEC
-    ? roundTime(duration - FINAL_FRAME_OFFSET_SEC)
-    : roundTime(duration / 2);
+  const offset = 1 / (Number.isFinite(fps) && fps > 0 ? fps : FINAL_FRAME_DEFAULT_FPS);
+  return duration > offset ? roundTime(duration - offset) : roundTime(duration / 2);
+}
+
+/** Earlier timestamp paired with `finalFrameTime` to distinguish a resting closing frame from a moving outro. */
+export function finalFrameSettleTime(duration: number, finalFrameTime: number): number | null {
+  if (!Number.isFinite(duration) || duration <= 0 || !Number.isFinite(finalFrameTime)) return null;
+  const delta = Math.min(FINAL_FRAME_SETTLE_WINDOW_SEC, duration / 4);
+  const earlier = roundTime(Math.max(0, finalFrameTime - delta));
+  return finalFrameTime - earlier > 1e-3 ? earlier : null;
+}
+
+export function finalFrameIssueKey(
+  issue: Pick<LayoutIssue, "code" | "selector" | "containerSelector">,
+): string {
+  return `${issue.code}|${issue.selector}|${issue.containerSelector ?? ""}`;
+}
+
+function rectsWithinTolerance(
+  a: LayoutRect,
+  b: LayoutRect,
+  tolerance = FINAL_FRAME_SETTLE_TOLERANCE_PX,
+): boolean {
+  return (
+    Math.abs(a.left - b.left) <= tolerance &&
+    Math.abs(a.top - b.top) <= tolerance &&
+    Math.abs(a.right - b.right) <= tolerance &&
+    Math.abs(a.bottom - b.bottom) <= tolerance
+  );
+}
+
+/** True when an issue at the final frame also occurs at the earlier settle probe with unchanged geometry. */
+export function isSettledOnFinalFrame(
+  finalIssue: LayoutIssue,
+  earlierIssues: readonly LayoutIssue[],
+): boolean {
+  const key = finalFrameIssueKey(finalIssue);
+  return earlierIssues.some(
+    (prev) =>
+      finalFrameIssueKey(prev) === key &&
+      rectsWithinTolerance(finalIssue.rect, prev.rect) &&
+      (!finalIssue.containerRect ||
+        !prev.containerRect ||
+        rectsWithinTolerance(finalIssue.containerRect, prev.containerRect)),
+  );
 }
 
 export function buildLayoutSampleTimes({ duration, samples, at }: LayoutSampleOptions): number[] {
@@ -231,6 +278,15 @@ const PERSISTENCE_TIERED_CODES: ReadonlySet<LayoutIssueCode> = new Set([
   "connector_orphan",
 ]);
 
+export function isPersistenceTieredCode(code: LayoutIssueCode): boolean {
+  return PERSISTENCE_TIERED_CODES.has(code);
+}
+
+export interface FinalFrameAuditContext {
+  time: number;
+  settledKeys: ReadonlySet<string>;
+}
+
 const CONTIGUOUS_SAMPLE_GAP_MS = CONTENT_OVERLAP_HELD_ERROR_MS * 2;
 
 const TEXT_AGNOSTIC_KEY_CODES: ReadonlySet<LayoutIssueCode> = new Set([
@@ -242,7 +298,7 @@ export function collapseStaticLayoutIssues(
   issues: LayoutIssue[],
   totalSampleCount?: number,
   sampleTimes?: readonly number[],
-  finalFrameTime?: number,
+  finalFrame?: FinalFrameAuditContext,
 ): LayoutIssue[] {
   const groups = new Map<
     string,
@@ -280,6 +336,11 @@ export function collapseStaticLayoutIssues(
   // guess (see `applyPersistenceTier`).
   const sampleCount = totalSampleCount ?? new Set(issues.map((issue) => issue.time)).size;
   const multiSampleRun = sampleCount > 1;
+  const transientCoverTimes = collectTransientCoverTimes(
+    groups.values(),
+    multiSampleRun,
+    sampleCount,
+  );
 
   return [...groups.values()].map(({ issue, firstSeen, lastSeen, occurrences, times }) =>
     tierIssue(
@@ -294,9 +355,24 @@ export function collapseStaticLayoutIssues(
       multiSampleRun,
       sampleCount,
       sampleTimes,
-      finalFrameTime,
+      finalFrame,
+      transientCoverTimes,
     ),
   );
+}
+
+function collectTransientCoverTimes(
+  groups: Iterable<{ issue: LayoutIssue; occurrences: number; times: number[] }>,
+  multiSampleRun: boolean,
+  sampleCount: number,
+): Set<number> {
+  const covered = new Set<number>();
+  if (!multiSampleRun) return covered;
+  for (const { issue, occurrences, times } of groups) {
+    if (issue.code !== "canvas_covered" || occurrences * 2 >= sampleCount) continue;
+    for (const time of times) covered.add(time);
+  }
+  return covered;
 }
 
 export function longestContiguousRunMs(times: number[]): number {
@@ -330,10 +406,11 @@ function tierIssue(
   multiSampleRun: boolean,
   sampleCount: number,
   sampleTimes?: readonly number[],
-  finalFrameTime?: number,
+  finalFrame?: FinalFrameAuditContext,
+  transientCoverTimes?: ReadonlySet<number>,
 ): LayoutIssue {
   if (multiSampleRun && issue.code === "canvas_covered") return coverTier(issue, sampleCount);
-  return applyPersistenceTier(issue, multiSampleRun, sampleTimes, finalFrameTime);
+  return applyPersistenceTier(issue, multiSampleRun, sampleTimes, finalFrame, transientCoverTimes);
 }
 
 /** An element whose clip spans no more samples than it was caught at was caught for its whole life. */
@@ -344,38 +421,57 @@ function caughtForWholeLifetime(issue: LayoutIssue, sampleTimes?: readonly numbe
   return (issue.occurrences ?? 1) >= sampled;
 }
 
-/** A finding present on the closing frame is the resting image the video ends on, not a transient. */
-function caughtOnFinalFrame(issue: LayoutIssue, finalFrameTime?: number): boolean {
-  if (finalFrameTime === undefined) return false;
-  return Math.abs((issue.lastSeen ?? issue.time) - finalFrameTime) < 1e-3;
+/** A settled finding on the closing frame is the resting image the video ends on, not a transient. */
+function caughtOnSettledFinalFrame(
+  issue: LayoutIssue,
+  finalFrame?: FinalFrameAuditContext,
+): boolean {
+  if (!finalFrame) return false;
+  return (
+    Math.abs((issue.lastSeen ?? issue.time) - finalFrame.time) < 1e-3 &&
+    finalFrame.settledKeys.has(finalFrameIssueKey(issue))
+  );
+}
+
+function coveredByTransientCover(
+  issue: LayoutIssue,
+  transientCoverTimes?: ReadonlySet<number>,
+): boolean {
+  if (issue.code !== "text_occluded" || !transientCoverTimes || transientCoverTimes.size === 0) {
+    return false;
+  }
+  const times = issue.times && issue.times.length > 0 ? issue.times : [issue.time];
+  return times.every((time) => transientCoverTimes.has(time));
 }
 
 function tierSingleOccurrence(
   issue: LayoutIssue,
   sampleTimes?: readonly number[],
-  finalFrameTime?: number,
+  finalFrame?: FinalFrameAuditContext,
 ): LayoutIssue {
-  if (caughtOnFinalFrame(issue, finalFrameTime)) {
+  if (caughtOnSettledFinalFrame(issue, finalFrame)) {
     const promoteOverflow = issue.code === "canvas_overflow" && isCanvasBreachLargeVisible(issue);
     return promoteOverflow ? { ...issue, severity: "warning" } : issue;
   }
   return caughtForWholeLifetime(issue, sampleTimes) ? issue : { ...issue, severity: "info" };
 }
 
-/**
- * Demotes single-sample transients to info unless they cover a clip's whole life or land on the
- * final resting frame; promotes held content_overlap to error and large visible canvas_overflow to warning.
- */
+// Held-duration tiering (#U10): demotes single-sample transients (except whole-life clips or settled closing frames)
+// and occlusions under a transient cover; promotes held content_overlap to error and partially visible canvas-scale
+// overflow to warning (fully off-canvas is a parked entrance).
 function applyPersistenceTier(
   issue: LayoutIssue,
   multiSampleRun: boolean,
   sampleTimes?: readonly number[],
-  finalFrameTime?: number,
+  finalFrame?: FinalFrameAuditContext,
+  transientCoverTimes?: ReadonlySet<number>,
 ): LayoutIssue {
   if (!multiSampleRun || !PERSISTENCE_TIERED_CODES.has(issue.code)) return issue;
+  if (coveredByTransientCover(issue, transientCoverTimes)) return { ...issue, severity: "info" };
 
   const occurrences = issue.occurrences ?? 1;
-  if (occurrences <= 1) return tierSingleOccurrence(issue, sampleTimes, finalFrameTime);
+  // A single occurrence is held 0ms (firstSeen === lastSeen), so <= 1 is a complete test for < 250ms.
+  if (occurrences <= 1) return tierSingleOccurrence(issue, sampleTimes, finalFrame);
   const promoted = heldPromotion(issue, occurrences);
   return promoted ? { ...issue, severity: promoted } : issue;
 }

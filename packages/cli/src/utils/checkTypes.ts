@@ -373,6 +373,7 @@ export interface CheckBrowserResult {
   duration: number;
   layoutSamples: number[];
   finalFrameTime?: number;
+  finalFrameSettledKeys?: string[];
   transitionSamples: number[];
   transitionSamplesDropped: number;
   runtimeFindings: CheckFinding[];
