@@ -54,7 +54,7 @@ export function hasNonEmptyFile(filePath: string): boolean {
   }
 }
 
-/** Remove everything in `workDir` (including `owner.json`) except `keepFilePath` so later sweeps leave it intact. */
+/** Remove everything in `workDir` (including its owner record) except `keepFilePath`. */
 export function cleanWorkDirExcept(workDir: string, keepFilePath: string): void {
   if (resolve(dirname(keepFilePath)) !== resolve(workDir)) return;
   const keepName = basename(keepFilePath);

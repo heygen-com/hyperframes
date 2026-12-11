@@ -350,7 +350,7 @@ describe("executeRenderJob assemble recovery", () => {
     expect(message).toContain(harness.capturedVideoOnlyPath);
     expect(job.error).toContain(harness.capturedVideoOnlyPath);
 
-    // The encoded video-only file survives cleanup while sibling scratch files (and owner.json) go away.
+    // The encoded video-only file survives cleanup while sibling scratch files and the owner record go away.
     expect(existsSync(harness.capturedVideoOnlyPath)).toBe(true);
     expect(readFileSync(harness.capturedVideoOnlyPath, "utf8")).toBe(harness.encodedBytes);
     expect(readdirSync(harness.capturedWorkDir)).toEqual(["video-only.mp4"]);
