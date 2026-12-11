@@ -95,3 +95,14 @@ test("runtime-only CI build jobs set HF_SKIP_DTS=1 while Build keeps full declar
   const buildBlock = getJobBlock(ci, "build");
   assert.doesNotMatch(buildBlock, /HF_SKIP_DTS/, "build job must keep full .d.ts generation");
 });
+
+test("Dockerfiles copy scripts/tsc-build.mjs before installing or building workspaces", () => {
+  for (const rel of [
+    "Dockerfile.test",
+    "packages/gcp-cloud-run/Dockerfile",
+    "examples/k8s-jobs/Dockerfile.example",
+  ]) {
+    const content = readFileSync(join(REPO_ROOT, rel), "utf8");
+    assert.match(content, /COPY scripts\/tsc-build\.mjs/, `${rel} must copy scripts/tsc-build.mjs`);
+  }
+});
