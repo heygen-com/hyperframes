@@ -259,15 +259,7 @@ export function diskCaptureRemedy(
   }
 }
 
-/**
- * The disk projection proved the disk plan cannot fit. A distinct type —
- * not a message regex — so the orchestrator can recognise it through the
- * CaptureStageError wrap and degrade to streaming instead of failing the
- * render. The `diskCaptureShortfall` discriminant is read structurally so
- * detection survives duplicated module instances across package boundaries
- * (same reason as DrawElementVerificationError's `deVerificationFailure`).
- */
-export class DiskCaptureShortfallError extends Error {
+class DiskCaptureShortfallError extends Error {
   readonly basis: "estimate" | "measured";
   readonly needBytes: number;
   readonly freeBytes: number;
@@ -308,13 +300,6 @@ export function diskCaptureShortfallError(
   return new DiskCaptureShortfallError(needBytes, freeBytes, framesDir, basis, remedy);
 }
 
-/**
- * True when the error — or anything in its cause chain — is a *measured*
- * disk shortfall: the projection after the first 10 frames proved the
- * remainder will not fit. An estimate-basis shortfall (the up-front guess
- * main no longer enforces) does not qualify: it never proves the render
- * cannot finish on disk.
- */
 export function isMeasuredDiskShortfallError(error: unknown): boolean {
   let current: unknown = error;
   for (let depth = 0; depth < 5 && typeof current === "object" && current !== null; depth++) {
