@@ -1358,8 +1358,11 @@ export function buildChromeArgs(options: BuildChromeArgsOptions, config?: GpuCon
   //
   // Remove this workaround once the pinned chrome-headless-shell includes
   // https://issues.chromium.org/issues/535256667.
+  // Chromium 160 removed --disable-gpu-compositing; pairing --disable-gpu with SwiftShader keeps
+  // gpu_compositing=disabled_software and webgl=enabled_readback across Chrome 158-160+ (and
+  // covers disableGpu=true since that forces software mode with softwareWebGpu=false).
   if (browserGpuMode === "software" && !softwareWebGpu) {
-    chromeArgs.push("--disable-gpu-compositing");
+    chromeArgs.push("--disable-gpu-compositing", "--disable-gpu");
   }
 
   // BeginFrame flags — only when using chrome-headless-shell where beginFrameRunsOn allows
@@ -1382,9 +1385,6 @@ export function buildChromeArgs(options: BuildChromeArgsOptions, config?: GpuCon
     );
   }
 
-  if (gpuDisabled) {
-    chromeArgs.push("--disable-gpu");
-  }
   return chromeArgs;
 }
 
