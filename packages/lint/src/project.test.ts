@@ -1656,6 +1656,20 @@ describe("compositions the entry never mounts", () => {
     expect(result.unmountedCompositions).toEqual([]);
   });
 
+  it.each([
+    ["a leading slash", "/compositions/a.html", "a.html"],
+    ["a percent escape", "compositions/c%20d.html", "c d.html"],
+    ["a query string", "compositions/e.html?v=2", "e.html"],
+    ["a leading ./", "./compositions/b.html", "b.html"],
+  ])("count a mount spelled with %s as mounted", async (_name, src, file) => {
+    const project = makeProject(mounting(src), { [file]: validHtml("scene") });
+
+    const result = await lintProject(project);
+
+    expect(result.results.map((entry) => entry.file)).toContain(`compositions/${file}`);
+    expect(result.unmountedCompositions).toEqual([]);
+  });
+
   it("follows mounts made by a mounted composition", async () => {
     const project = makeProject(mounting("compositions/outer.html"), {
       "outer.html": `<div data-composition-id="scene"><div data-composition-id="inner" data-composition-src="compositions/inner.html"></div></div>`,

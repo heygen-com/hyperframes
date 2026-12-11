@@ -9,6 +9,34 @@ Recent HyperFrames releases, including user-facing features, fixes, and migratio
 {/* New release entries are prepended by `bun run changelog:draft <version> --write`. */}
 
 <Update
+  label="HyperFrames v0.10.36"
+  description="Released - 2026-12-11"
+  tags={["Release", "Studio Server", "CLI", "Engine"]}
+>
+Studio previews on Windows no longer break when the browser disk cache fails. Sealed reloads wait for their frames, and `check` names compositions that never mount.
+
+## Features
+
+- **CLI:** Check names each composition index.html does not mount ([49075fbccf](https://github.com/heygen-com/hyperframes/commit/49075fbccf34bf66671c2a2eb15152f3d15d7f90), [#9940](https://github.com/heygen-com/hyperframes/pull/9940)).
+
+## Fixes
+
+- **Studio Server:** Keep preview video and audio out of the browser disk cache ([150542e6e6](https://github.com/heygen-com/hyperframes/commit/150542e6e68f5559a22f35a9c617e993d3446fd0), [#10011](https://github.com/heygen-com/hyperframes/pull/10011)).
+- **CLI:** Avoid forced-shutdown flake on browser exit race and Linux zombies ([2c9e16fa2e](https://github.com/heygen-com/hyperframes/commit/2c9e16fa2e295215b667d5fb57f4bb8151823089), [#9868](https://github.com/heygen-com/hyperframes/pull/9868)).
+- **Studio:** A sealed reload waits while its player's frame reads are unanswered ([d82f5684e9](https://github.com/heygen-com/hyperframes/commit/d82f5684e970f105e631a166ffc62d69e81c1557), [#10013](https://github.com/heygen-com/hyperframes/pull/10013)).
+- **Producer:** The s3 entry declares the AWS SDK it needs ([3187964531](https://github.com/heygen-com/hyperframes/commit/3187964531b925b1f8c8c110dee9393a77e549cb), [#9716](https://github.com/heygen-com/hyperframes/pull/9716)).
+- **Core:** Skip temporary first-pass hide stylesheet on synchronous runtime boot ([1582e939cb](https://github.com/heygen-com/hyperframes/commit/1582e939cbbcb591026287ff38614e0e24a7d864), [#10009](https://github.com/heygen-com/hyperframes/pull/10009)).
+- **Studio:** Show full clip label in shared tooltip when truncated ([e8d371eece](https://github.com/heygen-com/hyperframes/commit/e8d371eece0cd042ca9e7e771ebe7c74c4b6cb05), [#8436](https://github.com/heygen-com/hyperframes/pull/8436)).
+
+## Internal
+
+- **Engine:** Reuse one warm pooled browser in pageDialogs browser tests ([0c977c0295](https://github.com/heygen-com/hyperframes/commit/0c977c02956819fefbe28124fd1578656b24c357), [#10015](https://github.com/heygen-com/hyperframes/pull/10015)).
+- **Codegen:** Resync the generated cloud client ([ac565245eb](https://github.com/heygen-com/hyperframes/commit/ac565245eb31bbd9ac0e5e371afef5f7cf8f6a13), [#9953](https://github.com/heygen-com/hyperframes/pull/9953)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.35...v0.10.36).
+</Update>
+
+<Update
   label="HyperFrames v0.10.35"
   description="Released - 2026-12-11"
   tags={["Release", "CLI", "Core", "Ci"]}
@@ -43,6 +71,11 @@ Recent HyperFrames releases, including user-facing features, fixes, and migratio
 ## Internal
 
 - Type-check every package with TypeScript 7 ([cafd06cdf4](https://github.com/heygen-com/hyperframes/commit/cafd06cdf44342fd87ddf9f005e744ece296a705), [#9816](https://github.com/heygen-com/hyperframes/pull/9816)).
+
+## Also in this release
+
+- **Skills:** The launcher starts no HyperFrames CLI older than 0.10.33 ([bf4ce935e6](https://github.com/heygen-com/hyperframes/commit/bf4ce935e624d29cb332d1306c69a371991be9e5), [#10014](https://github.com/heygen-com/hyperframes/pull/10014)).
+- **CLI:** Auto edit check follows switch, catch and block bindings and writes through other names ([f507261013](https://github.com/heygen-com/hyperframes/commit/f5072610139cd315246447f49a9db3fb15b1ea2d), [#9998](https://github.com/heygen-com/hyperframes/pull/9998)).
 
 [View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.34...v0.10.35).
 </Update>
