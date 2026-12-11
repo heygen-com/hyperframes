@@ -669,8 +669,9 @@ async function entryLeaves(
   let found = local.length === 0;
   for (const nested of new Set(local.flatMap((name) => [name, percentDecoded(name)]))) {
     const path = resolve(base, nested);
-    if (isPrivateFileUnder(fromBytes(walk.folder), fromBytes(path), isStudioPrivatePath))
-      return true;
+    const [folderPath, realPath] = [fromBytes(walk.folder), fromBytes(path)];
+    if (asBytes(folderPath) !== walk.folder || asBytes(realPath) !== path) return true;
+    if (isPrivateFileUnder(folderPath, realPath, isStudioPrivatePath)) return true;
     if (await opensAnotherFile(`${base}/${nested}`, path)) return true;
     const verdict = await nestedVerdict(path, walk, depth);
     if (verdict === true) return true;
