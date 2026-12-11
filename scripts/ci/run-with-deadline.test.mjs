@@ -11,8 +11,13 @@ const onWindows = { skip: process.platform !== "win32" && "Get-NetTCPConnection 
 
 // A step is one native command, as CI's are; the wrapper redirects that command's output into its log.
 // `busy` spends the gap on the CPU instead of waiting it out.
-function runStep(lines, code, gapMs = 0, busy = false) {
-  const dir = mkdtempSync(join(tmpdir(), "deadline-"));
+function runStep(
+  lines,
+  code,
+  gapMs = 0,
+  busy = false,
+  dir = mkdtempSync(join(tmpdir(), "deadline-")),
+) {
   const step = join(dir, "step.mjs");
   const rest = `for (const line of lines.slice(1)) console.log(line); process.exit(${code});`;
   writeFileSync(
@@ -74,6 +79,17 @@ test("a step with no failing test keeps no CPU samples", onWindows, () => {
   const step = runStep(["all fine", " \u2713 unit src/fast.test.ts > passes 3ms"], 0, 7000, true);
   assert.equal(step.status, 0, step.stderr);
   assert.ok(!step.stdout.includes(CPU), step.stdout);
+});
+
+// fails without the fix: the second step of a job found the first one's log and stopped before running its command.
+test("two steps in one job each run and print only their own output", onWindows, () => {
+  const dir = mkdtempSync(join(tmpdir(), "deadline-"));
+  const first = runStep(["first step"], 0, 0, false, dir);
+  const second = runStep(["second step"], 0, 0, false, dir);
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(second.status, 0, second.stderr);
+  assert.match(second.stdout, /second step/);
+  assert.doesNotMatch(second.stdout, /first step/);
 });
 
 // fails without the fix: the Studio shards and the once-only checks ran bare, so their timeouts printed no CPU samples.
