@@ -30,6 +30,13 @@ export function ensureHfIds(html: string): string {
 const isFragment = (html: string) =>
   !/^(?:<!doctype|<html[\s>/])/i.test(html.replace(/^(?:\s|<!--(?:>|->|[\s\S]*?-->))*/, ""));
 
+function isPureAscii(html: string): boolean {
+  for (let i = 0; i < html.length; i++) {
+    if (html.charCodeAt(i) > 127) return false;
+  }
+  return true;
+}
+
 function alreadyStamped(html: string): boolean {
   const tags = startTags(html);
   if (!tags) return false;
@@ -59,7 +66,9 @@ function opensHeadThenBody(html: string, tags: StartTag[], body: number): boolea
 }
 
 function closesHead(html: string, last: StartTag, body: StartTag): boolean {
-  const from = RAW_TEXT.has(last.name) ? rawTextEnd(html, last.name, last.bracket) : last.bracket;
+  const from = RAW_TEXT_END_RE.has(last.name)
+    ? rawTextEnd(html, last.name, last.bracket)
+    : last.bracket;
   const between = html.slice(from, html.lastIndexOf("<", body.nameEnd));
   const marks = between.matchAll(/<!--[\s\S]*?-->|<\/head\s*>/gi);
   return from >= 0 && [...marks].some((mark) => !mark[0].startsWith("<!--"));
@@ -88,9 +97,12 @@ function parseFragmentOrDocument(html: string) {
 export function stampHfIdsInPlace(html: string): string {
   const { document, wrapped } = parseFragmentOrDocument(html);
   if (!document.body) return html;
-  const elements = wrapped
-    ? getChildElements(document.body).flatMap(inDocumentOrder)
-    : inDocumentOrder(document.documentElement);
+  const elements: Element[] = [];
+  if (wrapped) {
+    for (const child of getChildElements(document.body)) collectInDocumentOrder(child, elements);
+  } else {
+    collectInDocumentOrder(document.documentElement, elements);
+  }
   const existing = elements.map((el) => el.getAttribute("data-hf-id"));
   const pinned = existing.map((id) => id !== null && id.length > 0);
   assignHfIds(document.body);
@@ -100,38 +112,73 @@ export function stampHfIdsInPlace(html: string): string {
   return inserts ? spliceIds(html, inserts) : ensureHfIds(html);
 }
 
-function inDocumentOrder(el: Element): Element[] {
-  return [el, ...getChildElements(el).flatMap(inDocumentOrder)];
+function collectInDocumentOrder(el: Element, out: Element[]): void {
+  out.push(el);
+  for (const child of getChildElements(el)) collectInDocumentOrder(child, out);
 }
 
-const RAW_TEXT = new Set(["script", "style", "textarea", "title", "xmp", "noembed", "noframes"]);
+const RAW_TEXT_END_RE = new Map<string, RegExp>([
+  ["script", /<\/script(?=[\s/>]|$)/gi],
+  ["style", /<\/style(?=[\s/>]|$)/gi],
+  ["textarea", /<\/textarea(?=[\s/>]|$)/gi],
+  ["title", /<\/title(?=[\s/>]|$)/gi],
+  ["xmp", /<\/xmp(?=[\s/>]|$)/gi],
+  ["noembed", /<\/noembed(?=[\s/>]|$)/gi],
+  ["noframes", /<\/noframes(?=[\s/>]|$)/gi],
+]);
 const IMPLIED = new Set(["html", "head", "body", "tbody"]);
 
 type StartTag = { name: string; nameEnd: number; bracket: number };
 
-function startTags(html: string): StartTag[] | null {
+function isAsciiLetter(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isAsciiRegexSpace(code: number): boolean {
+  return code === 32 || (code >= 9 && code <= 13);
+}
+
+function isTagNameTerminator(code: number): boolean {
+  return isAsciiRegexSpace(code) || code === 47 || code === 62;
+}
+
+function scanTagNameEnd(html: string, lt: number): number {
+  const limit = Math.min(html.length, lt + 128);
+  if (lt + 1 >= limit || !isAsciiLetter(html.charCodeAt(lt + 1))) return -1;
+  let end = lt + 2;
+  while (end < limit && !isTagNameTerminator(html.charCodeAt(end))) end++;
+  return end;
+}
+
+function matchTagNameEnd(html: string, lt: number, ascii: boolean): number {
+  if (ascii) return scanTagNameEnd(html, lt);
+  if (html.startsWith("<!--", lt)) return -1;
+  const match = /^<([a-zA-Z][^\s/>]*)/.exec(html.slice(lt, lt + 128));
+  return match ? lt + match[0].length : -1;
+}
+
+function startTags(html: string, ascii = isPureAscii(html)): StartTag[] | null {
   const tags: StartTag[] = [];
   let i = html.indexOf("<");
   while (i >= 0) {
-    const name = html.startsWith("<!--", i)
-      ? null
-      : /^<([a-zA-Z][^\s/>]*)/.exec(html.slice(i, i + 128));
-    if (!name) {
+    const nameEnd = matchTagNameEnd(html, i, ascii);
+    if (nameEnd < 0) {
       i = nextTagAfter(html, i);
       continue;
     }
-    const end = closingBracket(html, i + name[0].length);
+    const end = closingBracket(html, nameEnd);
     if (end < 0) return null;
-    const tag = name[1]!.toLowerCase();
-    tags.push({ name: tag, nameEnd: i + name[0].length, bracket: end });
-    const after = RAW_TEXT.has(tag) ? rawTextEnd(html, tag, end) : end;
+    const tag = html.slice(i + 1, nameEnd).toLowerCase();
+    tags.push({ name: tag, nameEnd, bracket: end });
+    const after = RAW_TEXT_END_RE.has(tag) ? rawTextEnd(html, tag, end) : end;
     i = after < 0 ? -1 : html.indexOf("<", after + 1);
   }
   return tags;
 }
 
 function rawTextEnd(html: string, tag: string, from: number): number {
-  const endTag = new RegExp(`</${tag}(?=[\\s/>]|$)`, "gi");
+  const endTag = RAW_TEXT_END_RE.get(tag);
+  if (!endTag) return -1;
   endTag.lastIndex = from;
   return endTag.exec(html)?.index ?? -1;
 }
