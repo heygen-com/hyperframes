@@ -90,6 +90,34 @@ describe("pageScreenshotCapture supersample plumbing", () => {
     );
   });
 
+  it("disables optimizeForSpeed for alpha PNGs by default and enables it for opaque PNGs", async () => {
+    const send = vi.fn().mockResolvedValue({ data: ONE_PIXEL_PNG_B64 });
+    const page = makeFakePageWithCdp(send);
+
+    await pageScreenshotCapture(page, {
+      width: 1920,
+      height: 1080,
+      fps: { num: 30, den: 1 },
+      format: "png",
+    });
+    expect(send).toHaveBeenLastCalledWith(
+      "Page.captureScreenshot",
+      expect.objectContaining({ format: "png", optimizeForSpeed: false }),
+    );
+
+    await pageScreenshotCapture(page, {
+      width: 1920,
+      height: 1080,
+      fps: { num: 30, den: 1 },
+      format: "png",
+      transparent: false,
+    });
+    expect(send).toHaveBeenLastCalledWith(
+      "Page.captureScreenshot",
+      expect.objectContaining({ format: "png", optimizeForSpeed: true }),
+    );
+  });
+
   it("passes `clip` with scale 1 when deviceScaleFactor is exactly 1", async () => {
     const send = vi.fn().mockResolvedValue({ data: ONE_PIXEL_PNG_B64 });
     const page = makeFakePageWithCdp(send);

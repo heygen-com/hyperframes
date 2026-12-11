@@ -475,6 +475,12 @@ export interface RenderConfig {
    * avoid painting a fullscreen `body` / `#root` background for alpha output.
    */
   format?: RenderOutputFormat;
+  /**
+   * Declare the output opaque for alpha-capable formats (e.g. `"png-sequence"`),
+   * skipping transparent-background setup and allowing Chrome's fast PNG encoder
+   * (`optimizeForSpeed: true`). Defaults to `false` (alpha preserved).
+   */
+  opaque?: boolean;
   /** GIF Netscape loop count. 0 means infinite looping. Only used with `format: "gif"`. */
   gifLoop?: number;
   /**
@@ -3421,7 +3427,7 @@ async function executeRenderPipeline(input: {
     log,
   );
   const stagedOutputPath = artifactTransaction.stagingPath;
-  const needsAlpha = outputNeedsAlpha(outputFormat);
+  const needsAlpha = outputNeedsAlpha(outputFormat, { opaque: job.config.opaque });
   // `forceScreenshot` is resolved exactly once inside `compileStage` (alpha
   // output + composition `renderModeHints` are folded together there) and
   // returned on `compileResult.forceScreenshot`. The sequencer stores it
@@ -4131,6 +4137,7 @@ async function executeRenderPipeline(input: {
     const captureSurface = resolveCaptureSurface(
       {
         needsAlpha,
+        isPngSequence,
         motionBlur: job.config.motionBlur,
         chromaSubsampling: job.config.chromaSubsampling,
         videoCount: composition.videos.length,
