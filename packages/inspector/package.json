@@ -55,6 +55,7 @@
   },
   "scripts": {
     "build": "node build.mjs",
+    "build:types": "node build.mjs --types-only",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "serve": "bun run build && bun src/server.ts",

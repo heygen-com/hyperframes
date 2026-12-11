@@ -43,6 +43,26 @@ test("preflight installs without downloading ffmpeg or Chrome", () => {
   assert.equal(steps[install].env?.PUPPETEER_SKIP_DOWNLOAD, "true");
 });
 
+test("typecheck restores Bun cache, skips Chrome download, and builds declarations only", () => {
+  const steps = load(join(workflowsDir, "ci.yml")).jobs.typecheck.steps;
+  const restore = steps.findIndex(
+    (step) =>
+      step.uses?.startsWith("actions/cache/restore@") &&
+      String(step.with?.path ?? "").includes(".bun/install/cache"),
+  );
+  const install = steps.findIndex((step) => /install-workspace-dependencies/.test(step.run ?? ""));
+  assert.ok(restore >= 0 && restore < install, "typecheck restores Bun cache before install");
+  assert.equal(steps[install].env?.PUPPETEER_SKIP_DOWNLOAD, "true");
+  assert.ok(
+    steps.some((step) => step.run === "bun run build:typecheck"),
+    "typecheck runs build:typecheck instead of full app bundles",
+  );
+  assert.equal(
+    steps.some((step) => step.run === "bun run build"),
+    false,
+  );
+});
+
 // fails without the fix: preflight saved a ~700 MB copy of the package cache from every pull request.
 test("only a push to main saves Bun's package cache", () => {
   const actionsDir = join(root, ".github", "actions");
