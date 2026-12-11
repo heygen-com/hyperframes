@@ -597,8 +597,6 @@ describe("persistence-tiered severity (#U10)", () => {
 
   it("computes the final resting frame strictly before duration", () => {
     expect(finalFrameSampleTime(10)).toBe(9.967);
-    expect(finalFrameSampleTime(10, 24)).toBe(9.958);
-    expect(finalFrameSampleTime(10, 60)).toBe(9.983);
     expect(finalFrameSampleTime(0.02)).toBe(0.01);
     expect(finalFrameSampleTime(0)).toBeNull();
     expect(finalFrameSampleTime(Number.NaN)).toBeNull();
@@ -655,7 +653,7 @@ describe("persistence-tiered severity (#U10)", () => {
       severity: "info",
     });
 
-    // Fade-to-black outro: transient canvas_covered on the closing frame demotes text_occluded too.
+    // Fade-to-black outro: transient canvas_covered on the closing frame demotes closing text_occluded.
     const fadeCollapsed = collapseStaticLayoutIssues(
       [{ ...issue("canvas_covered", "error"), selector: "#fade", time: endTime }, settledEnd],
       sampleTimes.length,
@@ -667,6 +665,35 @@ describe("persistence-tiered severity (#U10)", () => {
     });
     expect(fadeCollapsed.find((found) => found.selector === "#end-title")).toMatchObject({
       severity: "info",
+    });
+
+    // Mid-film cover held across multiple samples must keep text_occluded at error (not demoted).
+    const midCoverCollapsed = collapseStaticLayoutIssues(
+      [
+        { ...issue("canvas_covered", "error"), selector: "#mid-cover", time: 1 },
+        { ...issue("canvas_covered", "error"), selector: "#mid-cover", time: 3 },
+        {
+          ...issue("text_occluded", "error"),
+          selector: "#mid-title",
+          containerSelector: "#mid-cover",
+          time: 1,
+        },
+        {
+          ...issue("text_occluded", "error"),
+          selector: "#mid-title",
+          containerSelector: "#mid-cover",
+          time: 3,
+        },
+      ],
+      sampleTimes.length,
+      sampleTimes,
+      { time: endTime, settledKeys: new Set() },
+    );
+    expect(midCoverCollapsed.find((found) => found.code === "canvas_covered")).toMatchObject({
+      severity: "info",
+    });
+    expect(midCoverCollapsed.find((found) => found.selector === "#mid-title")).toMatchObject({
+      severity: "error",
     });
 
     // Geometry settlement check distinguishes stationary final frames from moving exits.

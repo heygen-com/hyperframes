@@ -1741,7 +1741,7 @@ async function probeSettledFinalFrameIssues(
   if (candidates.length === 0) return [];
   const settleTime = finalFrameSettleTime(grid.duration, finalTime);
   if (settleTime === null) return [];
-  await driver.seekGeometry(settleTime);
+  await driver.seek(settleTime, false);
   const earlier = await driver.collectLayout(settleTime, options.tolerance, options.layout);
   return [
     ...new Set(
