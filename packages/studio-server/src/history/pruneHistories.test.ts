@@ -361,13 +361,18 @@ describe("pruneGoneProjectHistories", () => {
     const emptyMountInHome = await projectWithHistory(historyRoot, {
       projectDir: join(home, "external-mount"),
     });
+    const unmountedUnderHome = await projectWithHistory(historyRoot, {
+      projectDir: join(home, "mnt-ext", "project"),
+    });
     const outsideHome = await projectWithHistory(historyRoot, {
       projectDir: join(tempDir("hf-prune-drive-"), "project"),
     });
     await Promise.all(
-      [rebootedHome, emptyMountInHome, outsideHome].map(({ history }) => history.close()),
+      [rebootedHome, emptyMountInHome, unmountedUnderHome, outsideHome].map(({ history }) =>
+        history.close(),
+      ),
     );
-    for (const { id } of [rebootedHome, emptyMountInHome, outsideHome]) {
+    for (const { id } of [rebootedHome, emptyMountInHome, unmountedUnderHome, outsideHome]) {
       editRecord(historyRoot, id, ({ mount: _mount, ...record }) => ({
         ...record,
         dev: currentDev + 1,
@@ -375,6 +380,7 @@ describe("pruneGoneProjectHistories", () => {
     }
     rmSync(rebootedHome.projectDir, { recursive: true, force: true });
     rmSync(join(emptyMountInHome.projectDir, ".hyperframes"), { recursive: true, force: true });
+    rmSync(unmountedUnderHome.projectDir, { recursive: true, force: true });
     rmSync(dirname(outsideHome.projectDir), { recursive: true, force: true });
 
     const later = pastKeepWindow();
@@ -382,7 +388,30 @@ describe("pruneGoneProjectHistories", () => {
       await prunedIds(historyRoot, { tempDir: historyRoot, homeDir: home, now: later }),
     ).toEqual([rebootedHome.id]);
     expect(existsSync(join(historyRoot, emptyMountInHome.id))).toBe(true);
+    expect(existsSync(join(historyRoot, unmountedUnderHome.id))).toBe(true);
     expect(existsSync(join(historyRoot, outsideHome.id))).toBe(true);
+  });
+
+  it("keeps a legacy dev-only home project when home itself is empty or is the filesystem root", async () => {
+    const historyRoot = tempDir("hf-prune-root-");
+    const home = tempDir("hf-prune-empty-home-");
+    const entry = await projectWithHistory(historyRoot, {
+      projectDir: join(home, "project"),
+    });
+    await entry.history.close();
+    editRecord(historyRoot, entry.id, ({ mount: _mount, ...record }) => ({
+      ...record,
+      dev: statSync(home).dev + 1,
+    }));
+    rmSync(entry.projectDir, { recursive: true, force: true });
+
+    const later = pastKeepWindow();
+    expect(
+      await prunedIds(historyRoot, { tempDir: historyRoot, homeDir: home, now: later }),
+    ).toEqual([]);
+    expect(
+      await prunedIds(historyRoot, { tempDir: historyRoot, homeDir: "/", now: later }),
+    ).toEqual([]);
   });
 
   it("prunes a legacy dev-only temp project whose folder is gone even when dev changed", async () => {

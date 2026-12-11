@@ -242,15 +242,29 @@ async function diskStillHere(
     if (stat.dev === record.dev) return true;
     if (at === dir) return false;
     if (isSafePath(tempDir, dir)) return true;
-    return onHomeDisk(dir, stat.dev, homeDir);
+    return onHomeDisk(dir, at, stat.dev, homeDir);
   }
   // Recorded before `dev`: a missing folder may sit on an unmounted disk, so only an emptied folder or temp counts.
   return at === dir || isSafePath(tempDir, at);
 }
 
-async function onHomeDisk(dir: string, ancestorDev: number, homeDir: string): Promise<boolean> {
+async function onHomeDisk(
+  dir: string,
+  ancestor: string,
+  ancestorDev: number,
+  homeDir: string,
+): Promise<boolean> {
   if (dirname(homeDir) === homeDir || !isSafePath(homeDir, dir)) return false;
-  return (await statOffThread(homeDir))?.dev === ancestorDev;
+  if ((await statOffThread(homeDir))?.dev !== ancestorDev) return false;
+  return hasEntriesOffThread(ancestor);
+}
+
+async function hasEntriesOffThread(dir: string): Promise<boolean> {
+  try {
+    return (await readdir(dir)).length > 0;
+  } catch {
+    return false;
+  }
 }
 
 function lastUsed(home: string): number {
