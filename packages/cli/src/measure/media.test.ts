@@ -15,6 +15,7 @@ import {
   sumOf,
   unreadableFix,
   videoClip,
+  writeImage,
 } from "./media.js";
 
 const terms = (n: number) => Array.from({ length: n }, (_, i) => `eq(n\\,${i * 2})`);
@@ -197,6 +198,55 @@ describe("a file ffprobe cannot read", () => {
       expect(err).toBeInstanceOf(Fix);
       expect((err as Fix).message).toMatch(/^ffprobe cannot read .*: .+/);
       expect((err as Fix).fix).toMatch(/not a video/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("writeImage PNG encoding", () => {
+  it.skipIf(!ffmpeg)("round-trips RGB and grayscale PNG pixels with valid chunk CRCs", async () => {
+    const { crc32 } = await import("node:zlib");
+    const verifyPngCrcs = (bytes: Buffer) => {
+      const types: string[] = [];
+      for (let off = 8; off < bytes.length; ) {
+        const len = bytes.readUInt32BE(off);
+        const type = bytes.subarray(off + 4, off + 8).toString("ascii");
+        const stored = bytes.readUInt32BE(off + 8 + len);
+        expect(stored).toBe(crc32(bytes.subarray(off + 4, off + 8 + len)) >>> 0);
+        types.push(type);
+        off += 12 + len;
+      }
+      expect(types).toEqual(["IHDR", "IDAT", "IEND"]);
+    };
+    const dir = mkdtempSync(join(tmpdir(), "hf-png-"));
+    try {
+      const [w, h] = [7, 5];
+      const rgb = Uint8Array.from({ length: w * h * 3 }, (_, i) => (i * 37 + 11) & 0xff);
+      const gray = Uint8Array.from({ length: w * h }, (_, i) => (i * 29 + 7) & 0xff);
+      const rgbPath = writeImage(join(dir, "rgb.png"), rgb, w, h, false);
+      const grayPath = writeImage(join(dir, "gray.png"), gray, w, h, true);
+      verifyPngCrcs(readFileSync(rgbPath));
+      verifyPngCrcs(readFileSync(grayPath));
+      const decodedRgb = execFileSync("ffmpeg", [
+        ...["-v", "error", "-i", rgbPath, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+      ]);
+      const decodedGray = execFileSync("ffmpeg", [
+        ...["-v", "error", "-i", grayPath, "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+      ]);
+      expect(meanAbsDiff(decodedRgb, rgb)).toBe(0);
+      expect(meanAbsDiff(decodedGray, gray)).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a pattern-like PNG output path before writing anything", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-png-pat-"));
+    try {
+      expect(() => writeImage(join(dir, "still%d.png"), new Uint8Array(12), 2, 2)).toThrow(
+        /write it as a pattern of other files/,
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
