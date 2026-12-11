@@ -2200,57 +2200,55 @@ function hideFromView(element: HTMLElement): void {
   }
 }
 
-function styleRuleMatchesElement(
-  styleRule: CSSStyleRule,
-  element: HTMLElement,
-  nested: boolean,
-): boolean {
-  if (nested) return true;
+const SAFE_NON_STYLING_CSS_RULE_NAMES = new Set([
+  "CSSFontFaceRule",
+  "CSSKeyframesRule",
+  "CSSCharsetRule",
+  "CSSNamespaceRule",
+  "CSSPropertyRule",
+  "CSSLayerStatementRule",
+]);
+
+const SAFE_GROUPING_CSS_RULE_NAMES = new Set([
+  "CSSMediaRule",
+  "CSSSupportsRule",
+  "CSSLayerBlockRule",
+]);
+
+function selectorMatchesElement(selectorText: string, element: HTMLElement): boolean {
   try {
-    return element.matches(styleRule.selectorText);
+    return element.matches(selectorText);
   } catch {
     return true;
   }
 }
 
-function styleRuleMayFilterElement(
-  styleRule: CSSStyleRule,
-  element: HTMLElement,
-  nested: boolean,
-): boolean {
-  const declaresFilter =
-    styleRule.style.getPropertyValue("filter") !== "" ||
-    styleRule.style.getPropertyValue("all") !== "";
-  if (declaresFilter && styleRuleMatchesElement(styleRule, element, nested)) return true;
+function flatStyleRuleIsSafe(styleRule: CSSStyleRule, element: HTMLElement): boolean {
   const childRules = (styleRule as CSSStyleRule & { cssRules?: CSSRuleList }).cssRules;
-  return childRules ? ruleListMayFilterElement(childRules, element, true) : false;
+  if (childRules && childRules.length > 0) return false;
+  if (styleRule.style.getPropertyValue("all") !== "") return false;
+  if (styleRule.style.getPropertyValue("filter") === "") return true;
+  return !selectorMatchesElement(styleRule.selectorText, element);
 }
 
-function ruleMayFilterElement(rule: CSSRule, element: HTMLElement, nested: boolean): boolean {
-  if ("style" in rule && "selectorText" in rule) {
-    return styleRuleMayFilterElement(rule as CSSStyleRule, element, nested);
+function ruleIsKnownFilterFree(rule: CSSRule, element: HTMLElement): boolean {
+  const ctorName = rule.constructor?.name ?? "";
+  if (SAFE_NON_STYLING_CSS_RULE_NAMES.has(ctorName)) return true;
+  if (ctorName === "CSSStyleRule" && "style" in rule && "selectorText" in rule) {
+    return flatStyleRuleIsSafe(rule as CSSStyleRule, element);
   }
-  if ("styleSheet" in rule) return true;
-  if ("cssRules" in rule) {
-    return ruleListMayFilterElement(
-      (rule as CSSGroupingRule).cssRules,
-      element,
-      nested || "start" in rule,
-    );
+  if (SAFE_GROUPING_CSS_RULE_NAMES.has(ctorName) && "cssRules" in rule) {
+    return ruleListIsKnownFilterFree((rule as CSSGroupingRule).cssRules, element);
   }
   return false;
 }
 
-function ruleListMayFilterElement(
-  rules: CSSRuleList,
-  element: HTMLElement,
-  nested: boolean,
-): boolean {
+function ruleListIsKnownFilterFree(rules: CSSRuleList, element: HTMLElement): boolean {
   for (let i = 0; i < rules.length; i += 1) {
     const rule = rules[i];
-    if (rule && ruleMayFilterElement(rule, element, nested)) return true;
+    if (!rule || !ruleIsKnownFilterFree(rule, element)) return false;
   }
-  return false;
+  return true;
 }
 
 function hasDirectAuthorFilter(element: HTMLElement): boolean {
@@ -2259,16 +2257,16 @@ function hasDirectAuthorFilter(element: HTMLElement): boolean {
   return typeof element.getAnimations === "function" && element.getAnimations().length > 0;
 }
 
-function sheetMayFilterElement(
+function sheetIsKnownFilterFree(
   sheet: CSSStyleSheet,
   hideSheet: CSSStyleSheet,
   element: HTMLElement,
 ): boolean {
-  if (sheet === hideSheet || sheet.disabled) return false;
+  if (sheet === hideSheet || sheet.disabled) return true;
   try {
-    return ruleListMayFilterElement(sheet.cssRules, element, false);
+    return ruleListIsKnownFilterFree(sheet.cssRules, element);
   } catch {
-    return true;
+    return false;
   }
 }
 
@@ -2278,7 +2276,7 @@ function mayHaveAuthorFilter(element: HTMLElement, hideSheet: CSSStyleSheet): bo
   if (element.getRootNode() !== doc || (doc.adoptedStyleSheets?.length ?? 0) > 0) return true;
   for (let i = 0; i < doc.styleSheets.length; i += 1) {
     const sheet = doc.styleSheets[i];
-    if (sheet && sheetMayFilterElement(sheet, hideSheet, element)) return true;
+    if (!sheet || !sheetIsKnownFilterFree(sheet, hideSheet, element)) return true;
   }
   return false;
 }
