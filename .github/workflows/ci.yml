@@ -401,6 +401,7 @@ jobs:
       - run: bash scripts/ci/install-workspace-dependencies.sh
       - run: bun run build
         env:
+          HF_SKIP_DTS: "1"
           VITE_STUDIO_OPAQUE_PREVIEW_ENABLED: ${{ matrix.preview == 'sealed' && '1' || '0' }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -436,6 +437,7 @@ jobs:
         continue-on-error: true
         run: bash scripts/ci/install-workspace-dependencies.sh && bun run build
         env:
+          HF_SKIP_DTS: "1"
           VITE_STUDIO_OPAQUE_PREVIEW_ENABLED: "1"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: steps.build.outcome == 'success'
@@ -1739,6 +1741,8 @@ jobs:
       - uses: ./.github/actions/prepare-ffmpeg-bin
       - run: bash scripts/ci/install-workspace-dependencies.sh
       - run: bun run build
+        env:
+          HF_SKIP_DTS: "1"
 
       # Pack the CLI as a tarball (simulates what `npm publish` produces)
       - name: Pack CLI tarball
@@ -1815,6 +1819,8 @@ jobs:
         run: bash scripts/ci/install-workspace-dependencies.sh
       - name: Build monorepo
         run: bun run build
+        env:
+          HF_SKIP_DTS: "1"
 
       - name: Create smoke input video
         run: |
