@@ -318,7 +318,7 @@
         "vitest": "^4.1.12",
       },
       "peerDependencies": {
-        "@aws-sdk/client-s3": "^3.1146.0",
+        "@aws-sdk/client-s3": "^3.729.0",
       },
       "optionalPeers": [
         "@aws-sdk/client-s3",
