@@ -28,7 +28,10 @@ ${LOOK}
 ${ACT}
 ${SAY}
   const title = document.getElementById("title");
-  title.textContent = SAY[0];
+  SAY.forEach((word, k) => {
+    title.textContent = word + STEPS[k];
+  });
+  const LATE = SAY.length * 0.5;
   function paint(el) {
 ${LOOP}
   }
@@ -42,6 +45,7 @@ ${EACH}
   title[ACT]();
   const tl = gsap.timeline({ paused: true });
 ${TWEEN}
+  tl.set(title, { opacity: 1 }, LATE);
   window.__timelines = window.__timelines || {};
   window.__timelines.main = tl;
 </script>

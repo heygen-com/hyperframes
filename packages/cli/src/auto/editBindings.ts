@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import {
   calleeName,
   ITERATES,
+  keyLeaves,
   keyObjects,
   onlyWritten,
   readAsKey,
@@ -145,6 +146,13 @@ function visitName(page: Page, node: Ast, frames: Frame[], tree: number, key: bo
   if (key) page.keyed.add(binding);
 }
 
+function framesIn(node: Ast, frames: Frame[]): Frame[] {
+  const own = scopeOf(node);
+  // A classic script's top-level let and const are shared with every other script on the page.
+  const shared = node.type === "Program" && node.sourceType !== "module";
+  return own && !shared ? [...frames, { node, names: own }] : frames;
+}
+
 function visit(
   page: Page,
   node: Ast,
@@ -156,10 +164,7 @@ function visit(
   page.parents.set(node, parent);
   page.trees.set(node, tree);
   if (node.type === "Identifier") return visitName(page, node, frames, tree, key);
-  const own = scopeOf(node);
-  // A classic script's top-level let and const are shared with every other script on the page.
-  const shared = node.type === "Program" && node.sourceType !== "module";
-  const inner = own && !shared ? [...frames, { node, names: own }] : frames;
+  const inner = framesIn(node, frames);
   // A switch's cases declare names for the cases only: its discriminant is read in the scope around it.
   for (const child of childrenOf(node, NOT_NAMES[node.type]?.(node) ?? []))
     visit(
@@ -210,12 +215,23 @@ function given(page: Page, pattern: unknown, how: string, nodes: unknown[], mask
     page.refs.get(site)?.sources.push({ how, nodes: [pattern, ...nodes], site, sites, mask });
 }
 
+const INDEX: Context = { how: "index", nodes: [] };
+
+// A list's own loop hands its callback a counted index, whatever the list holds.
+function indexAt(page: Page, fn: Ast): number {
+  const call = page.parents.get(fn);
+  if (!isCall(call) || (call.arguments as unknown[])[0] !== fn) return -1;
+  const name = calleeName(call);
+  if (!ITERATES.has(name)) return -1;
+  return name.startsWith("reduce") ? 2 : 1;
+}
+
 function parameters(page: Page, fn: Ast): void {
   const params = fn.params as unknown[];
   if (!params.length) return;
-  const contexts = contextsOf(page, fn);
+  const [contexts, index] = [contextsOf(page, fn), indexAt(page, fn)];
   params.forEach((param, at) => {
-    for (const context of contexts) {
+    for (const context of at === index ? [INDEX] : contexts) {
       const args = argumentsAt(context, at);
       given(page, param, `parameter ${at} ${context.how}`, args, context.mask ?? fn);
       if (context.args) for (const arg of args) linked(page, param, arg);
@@ -481,7 +497,7 @@ const GIVES: Record<string, (page: Page, node: Ast) => void> = {
 
 function keysRead(page: Page, node: Ast): void {
   for (const one of keyObjects(node))
-    for (const leaf of valueLeaves(one)) {
+    for (const leaf of keyLeaves(one)) {
       const binding = isName(leaf) ? page.refs.get(leaf) : undefined;
       if (binding) page.keyed.add(binding);
     }

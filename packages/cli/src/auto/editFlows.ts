@@ -26,7 +26,12 @@ const NAME_ARGS = new Map(
     removeEventListener: 0,
   }),
 );
-const OBJECT_ARGS = new Set(["assign", "defineProperties", "set", "to", "from", "fromTo"]);
+// The arguments after the target that hold settings or members to copy; a tween's position is not one.
+const OBJECT_ARGS = new Map(
+  Object.entries({ assign: Infinity, defineProperties: 1, set: 1, to: 1, from: 1, fromTo: 2 }),
+);
+const objectArgs = (call: Ast): unknown[] =>
+  (call.arguments as unknown[]).slice(1, (OBJECT_ARGS.get(calleeName(call)) ?? 0) + 1);
 
 export function calleeName(call: Ast): string {
   const callee = call.callee as Ast;
@@ -38,7 +43,9 @@ export function calleeName(call: Ast): string {
 const elementOf = (call: Ast): unknown[] | null =>
   ELEMENTS.has(calleeName(call)) ? [(call.callee as Ast).object] : null;
 
-const FLOWS: Record<string, (node: Ast) => unknown[] | null> = {
+type Flows = Record<string, (node: Ast) => unknown[] | null>;
+
+const FLOWS: Flows = {
   ConditionalExpression: (node) => [node.consequent, node.alternate],
   LogicalExpression: (node) => [node.left, node.right],
   SequenceExpression: (node) => (node.expressions as unknown[]).slice(-1),
@@ -56,19 +63,32 @@ const FLOWS: Record<string, (node: Ast) => unknown[] | null> = {
 
 const isLeaf = (node: Ast) => node.type === "Identifier" || isFunctionNode(node);
 
-/** The names, functions and calls whose value `node` can be or hold. */
-export function valueLeaves(node: unknown): Ast[] {
+function leavesBy(node: unknown, flows: Flows): Ast[] {
   const out: Ast[] = [];
   const work: unknown[] = [node];
   while (work.length) {
     const one = work.pop();
     if (!isAst(one)) continue;
-    const next = FLOWS[one.type]?.(one);
+    const next = flows[one.type]?.(one);
     if (next) work.push(...next);
     else if (next === null || isLeaf(one)) out.push(one);
   }
   return out;
 }
+
+/** The names, functions and calls whose value `node` can be or hold. */
+export const valueLeaves = (node: unknown): Ast[] => leavesBy(node, FLOWS);
+
+const NESTED = new Set(["attr", "css", "startAt", "keyframes"]);
+const settingsOf = (node: Ast): unknown[] =>
+  (node.properties as Ast[]).flatMap((one) => {
+    if (one.type === "SpreadElement") return [one];
+    return !one.computed && NESTED.has(nameOf(one.key) ?? "") ? [one.value] : [];
+  });
+
+/** The names whose own keys `node` hands over: a value itself, or a settings object's spreads and nested settings. */
+export const keyLeaves = (node: unknown): Ast[] =>
+  leavesBy(node, { ...FLOWS, ObjectExpression: settingsOf });
 
 const computedKey = (node: Ast, child: Ast) => node.computed === true && child === node.key;
 
@@ -93,8 +113,7 @@ export const readAsKey = (node: Ast, child: Ast): boolean =>
 export function keyObjects(node: Ast): unknown[] {
   if (node.type === "ObjectExpression")
     return (node.properties as Ast[]).filter((one) => one.type === "SpreadElement");
-  if (node.type !== "CallExpression" || !OBJECT_ARGS.has(calleeName(node))) return [];
-  return (node.arguments as unknown[]).slice(1);
+  return node.type === "CallExpression" ? objectArgs(node) : [];
 }
 
 const READERS = new Set(["Object", "JSON", "Reflect"]);
@@ -109,7 +128,7 @@ function argumentsRead(call: Ast): unknown[] {
   const object = callee.object as Ast;
   if (object.type === "Identifier" && READERS.has(String(object.name)))
     return call.arguments as unknown[];
-  return OBJECT_ARGS.has(name) ? (call.arguments as unknown[]).slice(1) : [];
+  return objectArgs(call);
 }
 
 const READS: Record<string, (node: Ast) => unknown[]> = {
