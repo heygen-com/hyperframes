@@ -197,8 +197,12 @@ function reachName(page: Page, call: Ast): string | null | undefined {
   if (via.type === "MemberExpression" && !via.computed)
     return browsers(page, via) ? undefined : memberName(via);
   if (via.type !== "Identifier") return null;
-  const scope = page.refs.get(via)?.scope;
-  return scope && (isFunctionLike(scope) || scope.type === "CatchClause") ? null : String(via.name);
+  return givenAtRun(page, via) ? null : String(via.name);
+}
+
+function givenAtRun(page: Page, name: Ast): boolean {
+  const scope = page.refs.get(name)?.scope;
+  return !!scope && (isFunctionLike(scope) || scope.type === "CatchClause");
 }
 
 function reachedBy(call: Ast): Context {
@@ -217,14 +221,20 @@ function reached(page: Page, names: Set<string>): Context[] {
     .map(([call]) => reachedBy(call));
 }
 
-function heldName(around: Ast | null, use: Ast): string {
-  if (!around) return "";
-  if (MEMBER_HOLDERS.has(around.type) && around.value === use && !around.computed)
-    return nameOf(around.key) ?? "";
-  if (around.type === "VariableDeclarator" && around.init === use) return nameOf(around.id) ?? "";
-  if (around.type !== "AssignmentExpression" || around.right !== use) return "";
-  return nameOf(around.left) ?? memberName(around.left);
-}
+const keyName = (around: Ast, use: Ast) =>
+  around.value === use && !around.computed ? (nameOf(around.key) ?? "") : "";
+
+const HELD_NAMES: Record<string, (around: Ast, use: Ast) => string> = {
+  Property: keyName,
+  MethodDefinition: keyName,
+  PropertyDefinition: keyName,
+  VariableDeclarator: (around, use) => (around.init === use ? (nameOf(around.id) ?? "") : ""),
+  AssignmentExpression: (around, use) =>
+    around.right === use ? (nameOf(around.left) ?? memberName(around.left)) : "",
+};
+
+const heldName = (around: Ast | null, use: Ast): string =>
+  around ? (HELD_NAMES[around.type]?.(around, use) ?? "") : "";
 
 function useContext(page: Page, use: Ast, names: Set<string>): Context {
   const around = page.parents.get(use) ?? null;
@@ -244,16 +254,15 @@ function usesOf(page: Page, binding: Binding): Context[] {
   return out.length ? out : [{ how: "never used", nodes: [] }];
 }
 
-function functionBinding(page: Page, fn: Ast, holder: Ast | null): Binding | undefined {
-  if (fn.type === "FunctionDeclaration") return isName(fn.id) ? page.refs.get(fn.id) : undefined;
-  if (holder?.type === "VariableDeclarator" && holder.init === fn && isName(holder.id))
-    return page.refs.get(holder.id);
-  if (holder?.type === "AssignmentExpression" && holder.right === fn && isName(holder.left))
-    return page.refs.get(holder.left);
-  return undefined;
+function boundTo(fn: Ast, holder: Ast | null): unknown {
+  if (holder?.type === "VariableDeclarator" && holder.init === fn) return holder.id;
+  return holder?.type === "AssignmentExpression" && holder.right === fn ? holder.left : null;
 }
 
-const MEMBER_HOLDERS = new Set(["Property", "MethodDefinition", "PropertyDefinition"]);
+function functionBinding(page: Page, fn: Ast, holder: Ast | null): Binding | undefined {
+  const target = fn.type === "FunctionDeclaration" ? fn.id : boundTo(fn, holder);
+  return isName(target) ? page.refs.get(target) : undefined;
+}
 
 // A method of an object written into a call's arguments is run by what was called, so the call is its context.
 function handedObject(page: Page, holder: Ast | null): Ast | null {
@@ -321,19 +330,22 @@ function declared(page: Page, node: Ast): void {
   aliased(page, node.id, node.init);
 }
 
+const keyOf = (member: Ast, kept: Kept): unknown =>
+  member.computed ? member.property : wordShape(nameOf(member.property) ?? "", kept);
+
+function windowWrite(page: Page, member: Ast, value: unknown): void {
+  if (member.computed) return;
+  const global = bindingIn(page, null, nameOf(member.property) ?? "", -1);
+  global.sources.push({ how: "window", nodes: [value] });
+}
+
 function memberGiven(page: Page, member: Ast, value: unknown): void {
   const binding = isName(member.object) ? page.refs.get(member.object) : undefined;
-  const key = member.computed
-    ? member.property
-    : wordShape(nameOf(member.property) ?? "", page.kept);
+  const key = keyOf(member, page.kept);
   if (!binding || [key, value].every((one) => wordsOnly(one, page.kept))) return;
   if (binding.scope || !WINDOWS.has(binding.name))
     page.writes.push({ binding, source: { how: "member", nodes: [key, value] } });
-  else if (!member.computed)
-    bindingIn(page, null, nameOf(member.property) ?? "", -1).sources.push({
-      how: "window",
-      nodes: [value],
-    });
+  else windowWrite(page, member, value);
 }
 
 function written(page: Page, target: unknown, how: string, value: unknown): void {
@@ -419,20 +431,23 @@ function wordShape(text: string, kept: Kept): string {
   return kept(text) ? JSON.stringify(text) : WORDS;
 }
 
+function valueShape(node: Ast, kept: Kept): string {
+  const regex = node.regex as { pattern: string; flags: string } | undefined;
+  if (regex) return `/${regex.pattern}/${regex.flags}`;
+  return typeof node.value === "string" ? wordShape(node.value, kept) : WORDS;
+}
+
+const LITERALS: Record<string, (node: Ast, kept: Kept) => string | null> = {
+  Literal: valueShape,
+  TemplateElement: (node, kept) =>
+    wordShape(String((node.value as { cooked?: unknown }).cooked ?? ""), kept),
+  TemplateLiteral: (node, kept) =>
+    (node.expressions as unknown[]).length ? null : literalShape((node.quasis as Ast[])[0], kept),
+  UnaryExpression: (node, kept) => (literalShape(node.argument, kept) === WORDS ? WORDS : null),
+};
+
 function literalShape(node: unknown, kept: Kept): string | null {
-  if (!isAst(node)) return null;
-  if (node.type === "Literal") {
-    const regex = node.regex as { pattern: string; flags: string } | undefined;
-    if (regex) return `/${regex.pattern}/${regex.flags}`;
-    return typeof node.value === "string" ? wordShape(node.value, kept) : WORDS;
-  }
-  if (node.type === "TemplateElement")
-    return wordShape(String((node.value as { cooked?: unknown }).cooked ?? ""), kept);
-  if (node.type === "TemplateLiteral" && !(node.expressions as unknown[]).length)
-    return literalShape((node.quasis as Ast[])[0], kept);
-  if (node.type === "UnaryExpression")
-    return literalShape(node.argument, kept) === WORDS ? WORDS : null;
-  return null;
+  return isAst(node) ? (LITERALS[node.type]?.(node, kept) ?? null) : null;
 }
 
 const plainProperty = (one: Ast) =>
@@ -448,19 +463,25 @@ function partsOf(node: Ast, kept: Kept): unknown[] | null {
 }
 
 /** The kept words in a list or object of words and numbers alone, or null when it holds anything else. */
-function wordsIn(node: unknown, kept: Kept): Set<string> | null {
-  if (typeof node === "string") return new Set(node === WORDS ? [] : [node]);
-  if (!isAst(node)) return null;
-  const shape = literalShape(node, kept);
-  if (shape !== null)
-    return shape === WORDS ? new Set() : shape.startsWith('"') ? new Set([shape]) : null;
+const shapeWords = (shape: string): Set<string> | null =>
+  shape === WORDS ? new Set() : shape.startsWith('"') ? new Set([shape]) : null;
+
+function partsWords(parts: unknown[] | null, kept: Kept): Set<string> | null {
+  if (!parts) return null;
   const out = new Set<string>();
-  for (const part of partsOf(node, kept) ?? [null]) {
+  for (const part of parts) {
     const found = wordsIn(part, kept);
     if (!found) return null;
     for (const one of found) out.add(one);
   }
   return out;
+}
+
+function wordsIn(node: unknown, kept: Kept): Set<string> | null {
+  if (typeof node === "string") return shapeWords(node);
+  if (!isAst(node)) return null;
+  const shape = literalShape(node, kept);
+  return shape === null ? partsWords(partsOf(node, kept), kept) : shapeWords(shape);
 }
 
 // A list or object of words and numbers is one mark holding only the kept words in it: adding an entry like the
@@ -490,7 +511,7 @@ class Writer {
     readonly root: Ast,
   ) {}
   text(more: string): void {
-    this.parts[this.parts.length - 1] += more;
+    this.parts.push(`${this.parts.pop() ?? ""}${more}`);
   }
   slot(binding: Binding): void {
     this.slots.push(binding);
@@ -539,15 +560,19 @@ function fieldInto(key: string, value: unknown, out: Writer): void {
   if (value === null || typeof value !== "object") out.text(` ${key}=${String(value)}`);
 }
 
+function markInto(node: Ast, out: Writer): boolean {
+  const word = literalShape(node, out.page.kept) ?? containerShape(node, out.page.kept);
+  if (word !== null) out.text(word);
+  const read = word === null ? windowRead(node, out.page) : null;
+  if (read) out.slot(read);
+  return word !== null || read !== null;
+}
+
 function shapeInto(node: unknown, out: Writer): void {
-  if (!isAst(node))
-    return out.text(node === null || node === undefined ? "∅," : `${String(node)},`);
+  if (!isAst(node)) return out.text(`${String(node ?? "∅")},`);
   if (node === out.source.mask) return out.text("ƒ");
   if (node.type === "Identifier") return nameInto(node, out);
-  const word = literalShape(node, out.page.kept) ?? containerShape(node, out.page.kept);
-  if (word !== null) return out.text(word);
-  const read = windowRead(node, out.page);
-  if (read) return out.slot(read);
+  if (markInto(node, out)) return;
   out.text(`(${node.type}`);
   for (const [key, value] of Object.entries(node)) fieldInto(key, value, out);
   out.text(")");
@@ -559,8 +584,8 @@ function skeletonOf(page: Page, source: Source): Skeleton {
   for (const node of source.nodes) {
     const out = new Writer(page, source, isAst(node) ? node : ({ type: "None" } as Ast));
     shapeInto(node, out);
-    parts[parts.length - 1] += out.parts[0];
-    parts.push(...out.parts.slice(1));
+    const [first = "", ...rest] = out.parts;
+    parts.push(`${parts.pop() ?? ""}${first}`, ...rest);
     slots.push(...out.slots);
   }
   return { parts, slots };
@@ -618,22 +643,23 @@ class Components {
     this.out.push(component);
   }
 
+  private finish(work: [Binding, number][], binding: Binding): void {
+    work.pop();
+    const parent = work[work.length - 1];
+    if (parent) this.lower(parent[0], this.low.get(binding) ?? 0);
+    this.close(binding);
+  }
+
   private step(work: [Binding, number][]): void {
     const top = work[work.length - 1] as [Binding, number];
     const [binding, at] = top;
-    const edges = this.edges.get(binding) ?? [];
-    const to = edges[at];
+    const to = (this.edges.get(binding) ?? [])[at];
     top[1] = at + 1;
-    if (to && !this.index.has(to)) {
+    if (!to) return this.finish(work, binding);
+    if (!this.index.has(to)) {
       this.open(to);
       work.push([to, 0]);
-    } else if (to && this.held.has(to)) this.lower(binding, this.index.get(to) ?? 0);
-    else if (!to) {
-      work.pop();
-      const parent = work[work.length - 1];
-      if (parent) this.lower(parent[0], this.low.get(binding) ?? 0);
-      this.close(binding);
-    }
+    } else if (this.held.has(to)) this.lower(binding, this.index.get(to) ?? 0);
   }
 
   /** Strongly connected groups, each after every group it depends on. */

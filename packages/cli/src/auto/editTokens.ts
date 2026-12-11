@@ -37,18 +37,18 @@ const CALLEES = new Set<TokenType>([tt.name, tt.parenR, tt.bracketR]);
 const OPENS_CALL = new Set<TokenType>([tt.parenL, tt.backQuote, tt.bracketL]);
 const MAKES = new Set<TokenType>([tt._new, tt._import]);
 
+const callsAt = (one: Token, before: Token | undefined) =>
+  OPENS_CALL.has(one.type) && before !== undefined && CALLEES.has(before.type);
+
+const readsMember = (one: Token, after: Token | undefined) =>
+  DOTS.has(one.type) &&
+  after !== undefined &&
+  (after.type === tt.name || after.type.keyword !== undefined);
+
 function codeAt(tokens: Token[], at: number, named: (name: string) => boolean): boolean {
   const one = tokens[at] as Token;
-  const before = tokens[at - 1];
   if (one.type === tt.name && named(String(valueOf(one)))) return true;
-  if (MAKES.has(one.type)) return true;
-  if (OPENS_CALL.has(one.type) && before && CALLEES.has(before.type)) return true;
-  const after = tokens[at + 1];
-  return (
-    DOTS.has(one.type) &&
-    after !== undefined &&
-    (after.type === tt.name || after.type.keyword !== undefined)
-  );
+  return MAKES.has(one.type) || callsAt(one, tokens[at - 1]) || readsMember(one, tokens[at + 1]);
 }
 
 export function readsAsCode(pattern: string, named: (name: string) => boolean): boolean {
