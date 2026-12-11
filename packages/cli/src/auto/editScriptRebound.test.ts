@@ -1,0 +1,136 @@
+import { describe, expect, it } from "vitest";
+import { compose } from "./compose.js";
+import { applied } from "./editFit.js";
+import { livePage } from "./fit.js";
+import { savedPage } from "./layout.js";
+import type { Effect } from "./library.js";
+import { Refused } from "./refused.js";
+
+const LOOP = "    for (const k in look) el.setAttribute(k, look[k]);";
+const LOOK = '  let look = { fill: "#ffffff", opacity: 0.9 };';
+const EACH = '  document.querySelectorAll("#list li").forEach((item, i) => {';
+const ACT = '  const ACT = "focus";';
+const STEPS = "  const STEPS = [0.2, 0.5, 0.8];";
+const TWEEN = '  tl.to("#title", { y: 40, duration: 1 });';
+
+const PAGE = `<!doctype html>
+<html><head><style>h1{ color:#fff }</style></head><body>
+<div id="root" data-composition-id="main" data-width="1080" data-height="1920" data-duration="3">
+<video data-footage-slot="main" src="clip.mp4" muted></video>
+<h1 id="title">Sample title</h1>
+<ul id="list"><li>One</li><li>Two</li></ul>
+</div>
+<script>
+  const P = window.__EFFECT_PARAMS || {};
+${STEPS}
+${LOOK}
+${ACT}
+  const title = document.getElementById("title");
+  function paint(el) {
+${LOOP}
+  }
+  function pick(list, at) {
+    return list[at];
+  }
+${EACH}
+    paint(item);
+    gsap.set(item, { y: pick(STEPS, i) * 40 });
+  });
+  title[ACT]();
+  const tl = gsap.timeline({ paused: true });
+${TWEEN}
+  window.__timelines = window.__timelines || {};
+  window.__timelines.main = tl;
+</script>
+</body></html>`;
+
+const clip = { path: "clip.mp4", seconds: 2, width: 1080, height: 1920, sourceIn: 0 };
+const finish = (html: string) => livePage(html, "auto-main", "auto/main", []);
+
+const effectOf = (template: string): Effect => ({
+  id: "main",
+  name: "Main",
+  folder: "",
+  meta: { duration_s: { min: 1, max: 4 } },
+  skill: "",
+  template,
+  slots: ["main"],
+  needs: [],
+  min: 1,
+  usual: 2,
+  max: 4,
+});
+
+const saved = (old: string, now: string) => {
+  const made = compose({ ...effectOf(PAGE), template: PAGE.replace(old, () => now) }, clip).html;
+  return () => savedPage(made, effectOf(PAGE), clip, finish);
+};
+
+describe("a kept form's names stand for what they stood for", () => {
+  // Each is kept without the fix: the form's text is unchanged, so its count is too, while its names now hold
+  // other values.
+  it.each([
+    ["the lookup's object declared again in its function", LOOP, `    const look = P;\n${LOOP}`],
+    ["the lookup's object given another value", LOOK, `${LOOK}\n  look = P;`],
+    [
+      "the lookup wrapped in a function whose parameters carry its names",
+      LOOP,
+      "    for (const key in look) ((k, look) => el.setAttribute(k, look[k]))(key, P);",
+    ],
+    [
+      "the lookup's names caught from a throw",
+      LOOP,
+      "    try {\n      throw P;\n    } catch (look) {\n  " + LOOP + "\n    }",
+    ],
+    ["a var of the same name later in the function", LOOP, `${LOOP}\n    var look = P;`],
+    [
+      "the helper's lookup handed values the page does not hand it",
+      ACT,
+      `${ACT}\n  pick(look, ACT);`,
+    ],
+    ["the callback handed another list", EACH, "  [P].forEach((item, i) => {"],
+    ["the lookup's key set to a member the check refuses", ACT, '  const ACT = "click";'],
+    [
+      "the looked-up object changed through a copy of it",
+      LOOK,
+      `${LOOK}\n  const copy = look;\n  copy.fill = P.color;`,
+    ],
+  ])("%s", (_name, old, now) => {
+    expect(PAGE.split(old)).toHaveLength(2);
+    expect(() => applied(PAGE, [{ old, new: now }])).toThrow(Refused);
+    expect(saved(old, now)).toThrow(Refused);
+  });
+
+  it("says the names now stand for other values", () => {
+    expect(() => applied(PAGE, [{ old: LOOK, new: `${LOOK}\n  look = P;` }])).toThrow(
+      /now standing for other values/,
+    );
+  });
+});
+
+describe("edits to words and numbers keep every form", () => {
+  it.each([
+    [
+      "a colour and a number in the looked-up object",
+      LOOK,
+      '  let look = { fill: "#102030", opacity: 0.5 };',
+    ],
+    ["a list of numbers grown by one", STEPS, "  const STEPS = [0.1, 0.4, 0.9, 1.2];"],
+    ["the key set to another plain word", ACT, '  const ACT = "blur";'],
+    ["a number beside the lookup", "pick(STEPS, i) * 40", "pick(STEPS, i) * 60"],
+    [
+      "a tween added that leaves the names alone",
+      STEPS,
+      `${STEPS}\n  gsap.set(title, { opacity: 0.8 });`,
+    ],
+    [
+      "a tween added to the timeline",
+      TWEEN,
+      `${TWEEN}\n  tl.to("#list", { opacity: 0.5, duration: 1 }, 0.5);`,
+    ],
+  ])("%s", (_name, old, now) => {
+    expect(PAGE.split(old)).toHaveLength(2);
+    expect(applied(PAGE, [{ old, new: now }])).toContain(now);
+    expect(saved(old, now)()).toContain(now.split("\n").at(-1));
+  });
+});
