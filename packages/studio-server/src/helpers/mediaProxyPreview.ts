@@ -29,11 +29,27 @@ import { resolveProxy, PROXY_PARAMS_VERSION } from "./proxyTranscoder.js";
  * `mediaCodecProbeCache` lets a host share one probe cache across
  * preview/play/static-server surfaces instead of each constructing its own.
  */
+export type PreviewBuildStep =
+  | "build"
+  | "base"
+  | "path-check"
+  | "finish"
+  | "media-probe"
+  | "parts"
+  | "post-signature";
+
 export type PreviewApiAdapter = StudioApiAdapter & {
   autoProxy?: boolean;
   mediaCodecProbeCache?: MediaCodecProbeCache;
   /** Keeps built preview documents across restarts, keyed by project id and preview ETag. */
   previewDocuments?: PreviewDocumentStore;
+  /** Wraps each named preview build step for timing; an active OS call may finish after deadline cancellation. */
+  tracePreviewStep?: <T>(
+    step: PreviewBuildStep,
+    bytes: number | null,
+    run: () => Promise<T>,
+  ) => Promise<T>;
+  streamPreviewShell?: boolean;
 };
 
 export interface PreviewDocumentStore {
@@ -103,6 +119,7 @@ export async function injectMediaCodecMapIntoHtml(
     scan = await scanProjectMedia(projectDir, htmlSources, {
       ...(probeCache ? { cache: probeCache } : {}),
       outsideAssetsAllowed,
+      ...(signal ? { signal } : {}),
     });
   } catch {
     // Best-effort: a scan failure must never block serving the page.
@@ -151,6 +168,7 @@ export async function injectMediaCodecMap(
   projectDir: string,
   compSrcPath: string,
   probeCache: MediaCodecProbeCache,
+  signal?: AbortSignal,
 ): Promise<string> {
   if (!isAutoProxyEnabled(adapter)) return html;
   const outsideAllowed = async () => (await adapter.outsideAssetsAllowed?.(projectDir)) ?? true;
@@ -160,7 +178,7 @@ export async function injectMediaCodecMap(
     [{ html, compSrcPath }],
     probeCache,
     false,
-    undefined,
+    signal,
     undefined,
     outsideAllowed,
   );

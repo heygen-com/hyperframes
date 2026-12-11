@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/share",
-  "version": "0.10.30",
+  "version": "0.10.33",
   "description": "Shared review identity, version upload and sharing state for HyperFrames hosts",
   "license": "Apache-2.0",
   "repository": {
@@ -138,7 +138,8 @@
     "access": "public"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && node scripts/copy-types.mjs",
+    "build": "node ../../scripts/tsc-build.mjs --declaration-only -p tsconfig.json && node scripts/copy-types.mjs",
+    "build:types": "tsc -p tsconfig.json && node scripts/copy-types.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --test tests/*.test.mjs",
     "prepare": "npm run build"

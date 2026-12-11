@@ -102,3 +102,15 @@ describe("isUnattended", () => {
     expect((await load()).isUnattended()).toBe(true);
   });
 });
+
+describe("isManagedCloudSandbox", () => {
+  it("reads the sandbox markers from the env it is given", async () => {
+    const { isManagedCloudSandbox } = await load();
+    expect(isManagedCloudSandbox({ SITES_MANAGED_LINUX_CONTAINER: "1" })).toBe(true);
+    expect(isManagedCloudSandbox({ CODEX_EXEC_SERVER_REMOTE_BASE_URL: "https://x.test" })).toBe(
+      true,
+    );
+    expect(isManagedCloudSandbox({ SITES_MANAGED_LINUX_CONTAINER: "0" })).toBe(false);
+    expect(isManagedCloudSandbox({})).toBe(false);
+  });
+});

@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/player",
-  "version": "0.10.30",
+  "version": "0.10.33",
   "description": "Embeddable web component for HyperFrames compositions",
   "repository": {
     "type": "git",
@@ -34,6 +34,7 @@
   },
   "scripts": {
     "build": "tsup && node scripts/verify-runtime-pin.mjs",
+    "build:types": "tsup --dts-only",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tests/perf/tsconfig.json && tsc --noEmit -p tests/playbench/tsconfig.json",
     "test": "vitest run",
     "test:browser-security": "bun run tests/browser/sandbox-origin.ts",

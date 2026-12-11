@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/engine",
-  "version": "0.10.30",
+  "version": "0.10.33",
   "description": "Seekable web page to video rendering engine (Puppeteer + FFmpeg)",
   "repository": {
     "type": "git",
@@ -118,7 +118,7 @@
     "types": "./dist/index.d.ts"
   },
   "scripts": {
-    "build": "tsc && node ../../scripts/rewrite-relative-import-extensions.mjs dist",
+    "build": "node ../../scripts/tsc-build.mjs && node ../../scripts/rewrite-relative-import-extensions.mjs dist",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },

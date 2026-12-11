@@ -8,11 +8,13 @@ import {
   childrenOf,
   effectiveCall,
   isAst,
+  isFunctionBody,
   isFunctionNode,
   nameOf,
   patternLeaves,
   scopeOf,
 } from "./editScope.js";
+import { callSinks, outside, type Sunk, writeSinks } from "./editSinks.js";
 
 export interface Flow {
   /** Callees of calls to such functions, with the indexes of the arguments that reach a tag or markup. */
@@ -20,11 +22,17 @@ export interface Flow {
   fns: WeakSet<Ast>;
   /** Scripts whose flow cannot be followed. */
   opaque: WeakSet<Ast>;
+  /** The parts of what reaches a sink that are not themselves read from a name. */
+  reached: WeakSet<Ast>;
 }
 
 export interface Makers {
   tags: Flow;
   markup: Flow;
+  /** What reaches an address, a style that can load a file, a node's text or a library call. */
+  values: Flow;
+  /** Functions whose parameter's keys, or text, become the names or values of attributes or properties. */
+  lists: Flow;
   /** Names handed to a call that are constants bound to literal text, with that text. */
   consts: WeakMap<Ast, Ast>;
 }
@@ -101,6 +109,11 @@ interface Scan {
   consts: WeakMap<Ast, Ast>;
   tags: Kind;
   markup: Kind;
+  values: Kind;
+  valued: Sink[];
+  receivers: Sink[];
+  lists: Kind;
+  listSinks: Sink[];
 }
 
 export const CREATES = new Map([
@@ -120,6 +133,12 @@ const MARKUP_ARGS = new Map<string, (args: unknown[]) => unknown[]>([
 ]);
 const MARKUP_NAMES = new Set([...MARKUP_PROPS, ...MARKUP_ARGS.keys()]);
 const MUTATORS = new Set(["push", "unshift", "splice", "assign"]);
+const ATTR_CALLS = new Map([
+  ["setAttribute", 0],
+  ["setAttributeNS", 1],
+  ["setProperty", 0],
+]);
+const KEY_READS = new Set(["keys", "entries", "values", "assign", "getOwnPropertyNames"]);
 export const NUMBER_OPS = new Set(["-", "*", "/", "%", "**", "|", "&", "^", "<<", ">>", ">>>"]);
 
 function addTo<K, V>(map: Map<K, V[]>, key: K, value: V): void {
@@ -163,7 +182,7 @@ const STATEMENTS: Record<string, (node: Ast) => unknown[]> = {
 const statementsOf = (node: Ast) => (STATEMENTS[node.type]?.(node) ?? []).filter(isAst);
 
 function functionsOf(node: Ast): Map<string, Ast> {
-  if (isFunctionNode(node)) return new Map(hoisted(node.body as Ast, []));
+  if (isFunctionBody(node)) return new Map(hoisted(node, []));
   return new Map(statementsOf(node).flatMap(declared));
 }
 
@@ -323,6 +342,8 @@ interface Trace {
   scan: Scan;
   /** Functions followed through their return, whose own parameters are read at each call instead. */
   past: Ast[];
+  /** Whether an element is followed to where it is found, and not on to the calls that hand it in. */
+  defs?: boolean;
 }
 
 /** How many sets of functions one source is followed past before it is followed past none, which reads more. */
@@ -342,16 +363,66 @@ function pastOf(sources: Source[], past: Ast[], seen: Set<string>): Ast[] {
   return seen.size < PASTS ? past.filter((fn) => holding.has(fn)) : [];
 }
 
+const buildsItsOwnText = (one: Ast) =>
+  one.type === "Property" && (one.kind !== "init" || isFnNode(one.value));
+
+const PARTS: Record<string, (node: Ast) => unknown[] | null> = {
+  ArrayExpression: (node) => node.elements as unknown[],
+  ObjectExpression: (node) =>
+    (node.properties as Ast[]).some(buildsItsOwnText)
+      ? null
+      : (node.properties as Ast[]).map((one) => (one.type === "Property" ? one.value : one)),
+  SpreadElement: (node) => [node.argument],
+  ConditionalExpression: (node) => [node.consequent, node.alternate],
+  LogicalExpression: (node) => [node.left, node.right],
+  SequenceExpression: (node) => (node.expressions as unknown[]).slice(-1),
+  AssignmentExpression: (node) => [node.right],
+  ChainExpression: (node) => [node.expression],
+  AwaitExpression: (node) => [node.argument],
+};
+
+const READ_ROOTS = new Set(["Identifier", "ThisExpression"]);
+const followedRead = (node: Ast): boolean =>
+  READ_ROOTS.has(node.type) ||
+  (node.type === "MemberExpression" && isAst(node.object) && followedRead(node.object));
+
+// What decides a value without being part of it: a choice's test, an index, a number's or a comparison's operands.
+const UNCARRIED: Record<string, (node: Ast) => string[] | null> = {
+  ConditionalExpression: () => ["test"],
+  MemberExpression: () => ["property"],
+  BinaryExpression: (node) => (node.operator === "+" ? [] : null),
+  UnaryExpression: () => null,
+  UpdateExpression: () => null,
+};
+
+const uncarried = (node: Ast) => UNCARRIED[node.type]?.(node) ?? [];
+
+function reachData(value: Ast, kind: Kind): void {
+  const parts = PARTS[value.type]?.(value);
+  if (parts) for (const one of parts) reach(one, kind);
+  else if (!followedRead(value) && uncarried(value)) kind.out.reached.add(value);
+}
+
+function reach(value: unknown, kind: Kind): void {
+  if (isData(value)) reachData(value, kind);
+}
+
+const followKey = (own: Ast[], trace: Trace) =>
+  `${trace.defs ? "defs " : ""}${own.map(idOf).sort().join(" ")}`;
+
 function followed(sources: Source[] | undefined, trace: Trace, past = trace.past): void {
   const seen = sources && (trace.kind.followed.get(sources) ?? new Set<string>());
   if (!sources || !seen) return;
   const own = pastOf(sources, past, seen);
-  const key = own.map(idOf).sort().join(" ");
+  const key = followKey(own, trace);
   if (seen.has(key)) return;
   trace.kind.followed.set(sources, seen.add(key));
   trace.kind.queue.push(() => {
     for (const one of sources)
-      for (const value of one.values) namesInto(value, one.frames, { ...trace, past: own });
+      for (const value of one.values) {
+        reach(value, trace.kind);
+        namesInto(value, one.frames, { ...trace, past: own });
+      }
   });
 }
 
@@ -375,15 +446,22 @@ function markupBound(name: string, frames: Frame[], trace: Trace): void {
   for (const fn of fnsCalled(name, frames, scan)) returnsOf(fn, trace);
 }
 
+function listLeafAt(name: string, frame: Frame, trace: Trace): [Ast, number] | null {
+  if (trace.kind !== trace.scan.lists || !isFunctionNode(frame.node)) return null;
+  const at = (frame.node.params as unknown[]).findIndex((one) => boundBy(one).includes(name));
+  return at < 0 ? null : [frame.node, at];
+}
+
 function markupOwn(name: string, frame: Frame, frames: Frame[], trace: Trace): void {
-  const param = paramAt(name, frames);
+  const param = paramAt(name, frames) ?? listLeafAt(name, frame, trace);
   if (param) markupParam(param, trace);
   else if (patternParam(name, frame)) trace.kind.hidden.push([frame.node, trace.tree]);
 }
 
 function markupName(name: string, frames: Frame[], trace: Trace): void {
   const frame = frameOf(name, frames);
-  if (frame && !trace.past.includes(frame.node)) markupOwn(name, frame, frames, trace);
+  if (frame && !trace.defs && !trace.past.includes(frame.node))
+    markupOwn(name, frame, frames, trace);
   markupBound(name, frames, trace);
 }
 
@@ -422,17 +500,36 @@ const framesIn = (node: Ast, frames: Frame[]) => {
 };
 
 function namesInto(value: unknown, frames: Frame[], trace: Trace): void {
-  if (!isAst(value)) return;
+  const unread = isAst(value) ? uncarried(value) : null;
+  if (!isAst(value) || !unread) return;
   const inner = framesIn(value, frames);
   READS[value.type]?.(value, inner, trace);
-  for (const child of childrenOf(value, skipped(value)))
+  for (const child of childrenOf(value, [...skipped(value), ...unread]))
     if (value.type === "CallExpression" || !isFunctionNode(child)) namesInto(child, inner, trace);
 }
 
 const markupFrom: Follow = (value, frames, tree, kind, scan) => {
   if (value === null) kind.out.opaque.add(tree);
+  reach(value, kind);
   namesInto(value, frames, { tree, kind, scan, past: [] });
 };
+
+function sunkInto(sunk: Sunk, frames: Frame[], scan: Scan): void {
+  for (const value of sunk.values) scan.valued.push({ value, frames, tree: scan.tree });
+  for (const value of sunk.receivers) scan.receivers.push({ value, frames, tree: scan.tree });
+}
+
+const localCall = (call: Call, frames: Frame[]) =>
+  call.callee.type === "Identifier" && resolve(call.name, frames) !== undefined;
+
+const libraryCall = (call: Call, fns: Ast[], frames: Frame[]) =>
+  !fns.length && !localCall(call, frames) && outside(call);
+
+function onNew(node: Ast, frames: Frame[], scan: Scan): void {
+  const call = effectiveCall(node);
+  const library = libraryCall(call, fnsNamed(call.callee, call.name, frames, scan), frames);
+  sunkInto(callSinks(call, node.arguments as unknown[], library), frames, scan);
+}
 
 const sinkInto = (value: unknown, frames: Frame[], scan: Scan) =>
   scan.sinks.push({ value, frames, tree: scan.tree });
@@ -519,6 +616,27 @@ function callbacksOf(call: Call, frames: Frame[], scan: Scan): void {
   for (const one of call.args) if (isFnNode(one)) scan.callbacks.set(one, source);
 }
 
+const listInto = (value: unknown, frames: Frame[], scan: Scan) =>
+  void scan.listSinks.push({ value, frames, tree: scan.tree });
+
+function setterSink(call: Call, frames: Frame[], scan: Scan): void {
+  const at = ATTR_CALLS.get(call.name);
+  const name = at === undefined ? null : call.args[at];
+  if (at !== undefined && !(isAst(name) && name.type === "Literal"))
+    for (const one of [name, call.args[at + 1]]) listInto(one, frames, scan);
+}
+
+const objectGlobal = (node: unknown, frames: Frame[]) =>
+  isAst(node) && node.type === "Identifier" && node.name === "Object" && !frameOf("Object", frames);
+
+function listSinks(call: Call, frames: Frame[], scan: Scan): void {
+  const callee = call.callee;
+  if (callee.type !== "MemberExpression" || call.unknown) return;
+  setterSink(call, frames, scan);
+  if (objectGlobal(callee.object, frames) && KEY_READS.has(call.name))
+    for (const one of call.args) listInto(one, frames, scan);
+}
+
 function constArgs(call: Call, frames: Frame[], scan: Scan): void {
   for (const one of call.args.filter(isAst)) {
     const init = constOf(one, frames);
@@ -543,6 +661,9 @@ function onCall(node: Ast, frames: Frame[], scan: Scan): void {
   callWrites(call, frames, scan);
   callbacksOf(call, frames, scan);
   constArgs(call, frames, scan);
+  const library = libraryCall(call, site.fns, frames);
+  sunkInto(callSinks(call, node.arguments as unknown[], library), frames, scan);
+  listSinks(call, frames, scan);
 }
 
 function markupTarget(target: unknown, value: unknown, frames: Frame[], scan: Scan): void {
@@ -556,6 +677,7 @@ function onAssign(node: Ast, frames: Frame[], scan: Scan): void {
   scan.called.add(left);
   wrote(left, [node.right], frames, scan, node.operator === "=");
   markupTarget(left, node.right, frames, scan);
+  sunkInto(writeSinks(left, node.right), frames, scan);
 }
 
 const onKey = (node: Ast, frames: Frame[], scan: Scan) =>
@@ -590,6 +712,7 @@ const seenFn: Visit = (node, _, scan) => void scan.seen.push([node, scan.tree]);
 function onLoop(node: Ast, frames: Frame[], scan: Scan): void {
   wrote(loopTarget(node.left as Ast), [node.right], frames, scan);
   markupTarget(node.left, node.right, frames, scan);
+  sunkInto(writeSinks(loopTarget(node.left as Ast), node.right), frames, scan);
 }
 
 const onArrow: Visit = (node, frames, scan) => {
@@ -599,6 +722,7 @@ const onArrow: Visit = (node, frames, scan) => {
 
 const VISITS: Record<string, Visit> = {
   CallExpression: onCall,
+  NewExpression: onNew,
   Identifier: (node, frames, scan) =>
     heldInto(node, fnsNamed(node, String(node.name), frames, scan), scan),
   MemberExpression: (node, _, scan) => onProperty(node, scan),
@@ -607,7 +731,10 @@ const VISITS: Record<string, Visit> = {
   VariableDeclarator: (node, frames, scan) => wrote(node.id, [node.init], frames, scan, true),
   ReturnStatement: (node, frames, scan) => returned(node.argument, frames, scan),
   ForOfStatement: onLoop,
-  ForInStatement: onLoop,
+  ForInStatement: (node, frames, scan) => {
+    onLoop(node, frames, scan);
+    listInto(node.right, frames, scan);
+  },
   Property: onKey,
   FunctionDeclaration: seenFn,
   FunctionExpression: seenFn,
@@ -716,10 +843,39 @@ const kindOf = (follow: Follow, unnamed: boolean): Kind => ({
   queue: [],
   hidden: [],
   followed: new WeakMap(),
-  out: { callees: new WeakMap(), fns: new WeakSet(), opaque: new WeakSet() },
+  out: {
+    callees: new WeakMap(),
+    fns: new WeakSet(),
+    opaque: new WeakSet(),
+    reached: new WeakSet(),
+  },
   follow,
   unnamed,
 });
+
+function wideInto(kind: Kind, scan: Scan, done: Set<Site>): boolean {
+  const hidden = new Set(kind.hidden.map(([fn]) => fn));
+  const wide = (site: Site) =>
+    site.fns.some((fn) => hidden.has(fn) || (site.call.unknown && kind.index.has(fn)));
+  const sites = scan.sites.filter((site) => !done.has(site) && wide(site));
+  for (const site of sites) {
+    done.add(site);
+    for (const arg of site.call.args) kind.follow(arg, site.frames, site.tree, kind, scan);
+  }
+  return sites.length > 0;
+}
+
+function valuesInto(scan: Scan): void {
+  const kind = scan.values;
+  for (const one of scan.valued) markupFrom(one.value, one.frames, one.tree, kind, scan);
+  for (const one of scan.receivers) {
+    reach(one.value, kind);
+    namesInto(one.value, one.frames, { tree: one.tree, kind, scan, past: [], defs: true });
+  }
+  const done = new Set<Site>();
+  do follow(kind);
+  while (wideInto(kind, scan, done));
+}
 
 /** The page's tag- and markup-passing functions and the calls that reach them, across all its scripts. Each function
  * and each name is followed once, from the calls and writes that reach it. */
@@ -741,6 +897,11 @@ export function makersOf(trees: Ast[]): Makers {
     consts: new WeakMap(),
     tags: kindOf(tagFrom, true),
     markup: kindOf(markupFrom, false),
+    values: kindOf(markupFrom, false),
+    valued: [],
+    receivers: [],
+    lists: kindOf(markupFrom, false),
+    listSinks: [],
   };
   namesOf(trees, scan);
   for (const tree of trees) {
@@ -752,10 +913,18 @@ export function makersOf(trees: Ast[]): Makers {
     for (const value of one.sink(keyTexts(one.key, one.frames, scan) ?? named))
       scan.sinks.push({ value, frames: one.frames, tree: one.tree });
   for (const one of scan.sinks) markupFrom(one.value, one.frames, one.tree, scan.markup, scan);
-  for (const kind of [scan.tags, scan.markup]) {
+  for (const one of scan.listSinks) markupFrom(one.value, one.frames, one.tree, scan.lists, scan);
+  for (const kind of [scan.tags, scan.markup, scan.lists]) {
     follow(kind);
     calleesInto(kind, scan);
     opaqueInto(kind, scan);
   }
-  return { tags: scan.tags.out, markup: scan.markup.out, consts: scan.consts };
+  valuesInto(scan);
+  return {
+    tags: scan.tags.out,
+    markup: scan.markup.out,
+    values: scan.values.out,
+    lists: scan.lists.out,
+    consts: scan.consts,
+  };
 }

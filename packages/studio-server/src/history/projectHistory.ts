@@ -53,6 +53,7 @@ import { HistoryRefusedError, inTheWay, notKept } from "./historyRefused.js";
 import {
   ID_PATH,
   isRecordedFolder,
+  mountPointOffThread,
   sameFolder,
   projectHistoryId,
   readId,
@@ -495,6 +496,7 @@ interface OpenedFolder {
   id: string | null;
   foldsCase: boolean;
   recorded: boolean;
+  mount: string | undefined;
 }
 
 async function readOpenedFolder(dir: string, home: string): Promise<OpenedFolder> {
@@ -503,8 +505,11 @@ async function readOpenedFolder(dir: string, home: string): Promise<OpenedFolder
     readIdOffThread(dir),
     ignoresCase(dir),
   ]);
-  const recorded = folder !== undefined && (await isRecordedFolder(home, folder));
-  return { folder, id, foldsCase, recorded };
+  const [recorded, mount] =
+    folder !== undefined
+      ? await Promise.all([isRecordedFolder(home, folder), mountPointOffThread(dir, folder)])
+      : [false, undefined];
+  return { folder, id, foldsCase, recorded, mount };
 }
 
 const blocks = (removed: string, added: string) =>
@@ -598,7 +603,7 @@ class TrackedFiles extends Map<string, Tracked> {
 class Engine {
   readonly dir: string;
   readonly foldsCase: boolean;
-  readonly folder: FolderIdentity & { dev: number };
+  readonly folder: FolderIdentity & { dev: number; mount?: string };
   folderNow: "here" | "gone" | "replaced" = "here";
   readonly home: string;
   log: HistoryLog = { baseline: new Map(), entries: [], pins: new Set() };
@@ -651,14 +656,14 @@ class Engine {
     readonly options: ProjectHistoryOptions,
     readonly projectId: string,
     readonly blobs: BlobStore,
-    { folder, id, foldsCase, recorded }: OpenedFolder,
+    { folder, id, foldsCase, recorded, mount }: OpenedFolder,
   ) {
     this.dir = resolve(options.projectDir);
     this.home = join(options.historyRoot, projectId);
     this.foldsCase = foldsCase;
     // Read after the ownership wait, so a folder swapped for a copy meanwhile is refused.
     if (!folder || id !== projectId || !recorded) throw this.replaced();
-    this.folder = { dev: folder.dev, ino: folder.ino, birthtimeMs: folder.birthtimeMs };
+    this.folder = { dev: folder.dev, ino: folder.ino, birthtimeMs: folder.birthtimeMs, mount };
   }
 
   /** A path as the project's disk compares names: folded where `A` and `a` are one name. */

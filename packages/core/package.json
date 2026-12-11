@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/core",
-  "version": "0.10.30",
+  "version": "0.10.33",
   "description": "",
   "repository": {
     "type": "git",
@@ -355,6 +355,12 @@
       "node": "./dist/audio/audioFxTail.js",
       "import": "./src/audio/audioFxTail.ts",
       "types": "./src/audio/audioFxTail.ts"
+    },
+    "./audio-fx-processors": {
+      "bun": "./src/audio/audioFxProcessors.ts",
+      "node": "./dist/audio/audioFxProcessors.js",
+      "import": "./src/audio/audioFxProcessors.ts",
+      "types": "./src/audio/audioFxProcessors.ts"
     },
     "./audio-fx-runtime": {
       "bun": "./src/generated/audio-fx-runtime-inline.ts",
@@ -1076,6 +1082,11 @@
         "types": "./dist/audio/audioFxTail.d.ts",
         "default": "./dist/audio/audioFxTail.js"
       },
+      "./audio-fx-processors": {
+        "import": "./dist/audio/audioFxProcessors.js",
+        "types": "./dist/audio/audioFxProcessors.d.ts",
+        "default": "./dist/audio/audioFxProcessors.js"
+      },
       "./audio-fx-runtime": {
         "import": "./dist/generated/audio-fx-runtime-inline.js",
         "types": "./dist/generated/audio-fx-runtime-inline.d.ts",
@@ -1444,15 +1455,17 @@
     "types": "./dist/index.d.ts"
   },
   "scripts": {
-    "build": "bun run build:fonts && bun run build:svg-selector-aliases && bun run build:hyperframes-runtime && bun run build:position-edits-render && bun run build:audio-fx-runtime && tsc && node ../../scripts/rewrite-relative-import-extensions.mjs dist",
+    "build": "node scripts/build-prereqs.mjs && node ../../scripts/tsc-build.mjs && node ../../scripts/rewrite-relative-import-extensions.mjs dist",
     "build:fonts": "node scripts/build-fonts.mjs",
-    "test": "bun run check:position-edits-render && bun run check:svg-selector-aliases && bun run build:audio-fx-runtime && vitest run",
+    "test": "bun run check:position-edits-render && bun run check:svg-selector-aliases && bun run check:audio-fx-worklets && bun run build:audio-fx-runtime && vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "test:runtime-coverage": "vitest run --coverage src/runtime",
     "typecheck": "tsc --noEmit && bun run typecheck:runtime",
     "typecheck:runtime": "tsc --noEmit -p tsconfig.runtime.json",
     "lint:runtime-preview-guards": "bun scripts/lint-runtime-preview-guards.ts",
+    "build:audio-fx-worklets": "tsx scripts/build-audio-fx-worklets.ts",
+    "check:audio-fx-worklets": "bun run build:audio-fx-worklets && git diff --exit-code -- src/generated/audio-fx-worklets-inline.ts",
     "build:audio-fx-runtime": "tsx scripts/build-audio-fx-runtime.ts",
     "build:hyperframes-runtime": "tsx scripts/build-hyperframes-runtime-artifact.ts",
     "build:position-edits-render": "tsx scripts/build-position-edits-render.ts",
