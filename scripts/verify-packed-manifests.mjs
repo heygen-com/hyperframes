@@ -3,11 +3,12 @@
 // fixtures; its branch matrix is covered by focused tests plus the live pack gate.
 // fallow-ignore-file complexity
 
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import ts from "typescript";
 import {
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -18,9 +19,13 @@ import {
   truncateSync,
   writeFileSync,
 } from "node:fs";
-import { extname, join, posix } from "node:path";
-import { tmpdir } from "node:os";
+import { extname, join, posix, relative, sep } from "node:path";
+import { availableParallelism, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
+const MAX_PACK_CONCURRENCY = 6;
 
 const ROOT = join(import.meta.dirname, "..");
 const PACKAGES_DIR = join(ROOT, "packages");
@@ -41,6 +46,7 @@ const SIZE_BUDGET_TOLERANCE = 1.01;
 
 function listWorkspacePackageDirs() {
   return readdirSync(PACKAGES_DIR)
+    .sort()
     .map((dir) => join("packages", dir))
     .filter((dir) => existsSync(join(ROOT, dir, "package.json")));
 }
@@ -133,18 +139,49 @@ function listPackedEntrypoints(pkg) {
   return entries.filter((entry) => isPackageLocalPath(entry.path));
 }
 
-function listPackedFiles(filename) {
-  const output = execFileSync("tar", ["-tf", filename], {
-    cwd: ROOT,
-    encoding: "utf8",
-  });
+function extractTarball(filename, targetDir) {
+  mkdirSync(targetDir, { recursive: true });
+  execFileSync("tar", ["-xf", filename, "-C", targetDir], { cwd: ROOT });
+}
 
-  return new Set(
-    output
-      .split("\n")
-      .filter(Boolean)
-      .map((path) => path.replace(/^package\//, "")),
-  );
+async function extractTarballAsync(filename, targetDir) {
+  mkdirSync(targetDir, { recursive: true });
+  await execFileAsync("tar", ["-xf", filename, "-C", targetDir], { cwd: ROOT });
+}
+
+function withExtractedTarball(filename, run) {
+  const dir = mkdtempSync(join(tmpdir(), "hyperframes-unpack-"));
+  try {
+    extractTarball(filename, dir);
+    return run(dir);
+  } finally {
+    rmSync(dir, { force: true, recursive: true });
+  }
+}
+
+export function inspectExtractedPackage(extractedDir) {
+  const packageRoot = join(extractedDir, "package");
+  const packedFiles = new Set();
+  let unpacked = 0;
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+        continue;
+      }
+      packedFiles.add(relative(packageRoot, full).split(sep).join("/"));
+      if (entry.isFile()) {
+        unpacked += lstatSync(full).size;
+      }
+    }
+  };
+  if (existsSync(packageRoot)) walk(packageRoot);
+  return { packedFiles, unpacked };
+}
+
+function readExtractedFile(extractedDir, file) {
+  return readFileSync(join(extractedDir, "package", file), "utf8");
 }
 
 function stripSpecifierQuery(specifier) {
@@ -185,14 +222,6 @@ function lineNumberAt(source, index) {
   return source.slice(0, index).split("\n").length;
 }
 
-function readPackedFile(filename, file) {
-  return execFileSync("tar", ["-xOf", filename, `package/${file}`], {
-    cwd: ROOT,
-    encoding: "utf8",
-    maxBuffer: 64 * 1024 * 1024,
-  });
-}
-
 function verifyPackedEntrypoints(workspace, packedPackage, packedFiles) {
   const entries = listPackedEntrypoints(packedPackage);
   const sourceEntries = entries.filter((entry) => isPublishedSourceEntrypoint(entry.path));
@@ -220,11 +249,12 @@ function resolvePackedRelativeImport(fromFile, specifier) {
   return posix.normalize(posix.join(posix.dirname(fromFile), stripSpecifierQuery(specifier)));
 }
 
-export function listPackedJavaScriptImportIssues(filename, packedFiles) {
-  return [...packedFiles]
-    .filter((file) => PACKED_JAVASCRIPT_FILE_PATTERN.test(file))
-    .flatMap((file) => {
-      const source = readPackedFile(filename, file);
+export function listPackedJavaScriptImportIssues(filename, packedFiles, extractedDir) {
+  const jsFiles = [...packedFiles].filter((file) => PACKED_JAVASCRIPT_FILE_PATTERN.test(file));
+  if (jsFiles.length === 0) return [];
+  const scan = (dir) =>
+    jsFiles.flatMap((file) => {
+      const source = readExtractedFile(dir, file);
       return listRelativeImportSpecifiers(source).flatMap(({ index, specifier }) => {
         if (!hasExplicitRuntimeExtension(specifier)) {
           return [`${file}:${lineNumberAt(source, index)} imports ${specifier}`];
@@ -238,21 +268,24 @@ export function listPackedJavaScriptImportIssues(filename, packedFiles) {
         return [];
       });
     });
+  return extractedDir ? scan(extractedDir) : withExtractedTarball(filename, scan);
 }
 
-export function listPackedRemoteCssUrls(filename, packedFiles) {
-  return [...packedFiles]
-    .filter((file) => PACKED_CSS_FILE_PATTERN.test(file))
-    .flatMap((file) => {
-      const source = readPackedFile(filename, file);
+export function listPackedRemoteCssUrls(filename, packedFiles, extractedDir) {
+  const cssFiles = [...packedFiles].filter((file) => PACKED_CSS_FILE_PATTERN.test(file));
+  if (cssFiles.length === 0) return [];
+  const scan = (dir) =>
+    cssFiles.flatMap((file) => {
+      const source = readExtractedFile(dir, file);
       return [...source.matchAll(REMOTE_CSS_URL_PATTERN)].map(
         (match) => `${file}:${lineNumberAt(source, match.index)} loads ${match[1]}`,
       );
     });
+  return extractedDir ? scan(extractedDir) : withExtractedTarball(filename, scan);
 }
 
-function verifyPackedCssUrls(workspace, filename, packedFiles) {
-  const remote = listPackedRemoteCssUrls(filename, packedFiles);
+function verifyPackedCssUrls(workspace, filename, packedFiles, extractedDir) {
+  const remote = listPackedRemoteCssUrls(filename, packedFiles, extractedDir);
   if (remote.length > 0) {
     throw new Error(
       `Packed CSS for ${workspace} loads files from another server; ship them in the package or drop them: ` +
@@ -277,8 +310,8 @@ function verifyNoPackedTests(workspace, packedFiles) {
   }
 }
 
-function verifyPackedJavaScriptImports(workspace, filename, packedFiles) {
-  const importIssues = listPackedJavaScriptImportIssues(filename, packedFiles);
+function verifyPackedJavaScriptImports(workspace, filename, packedFiles, extractedDir) {
+  const importIssues = listPackedJavaScriptImportIssues(filename, packedFiles, extractedDir);
   if (importIssues.length > 0) {
     throw new Error(
       `Packed JavaScript for ${workspace} contains Node-incompatible relative imports: ` +
@@ -311,21 +344,18 @@ function assertPublishedExportsMatchSource(workspace, sourcePackageJson) {
   );
 }
 
-function packWorkspace(workspace, packDir) {
-  const packOutput = execFileSync("pnpm", ["pack", "--json", "--pack-destination", packDir], {
-    cwd: join(ROOT, workspace),
-    encoding: "utf8",
-  });
-  const [{ filename }] = parsePackJson(packOutput, workspace);
+async function packWorkspaceAsync(workspace, packDir) {
+  const { stdout } = await execFileAsync(
+    "pnpm",
+    ["pack", "--json", "--pack-destination", packDir],
+    {
+      cwd: join(ROOT, workspace),
+      encoding: "utf8",
+      maxBuffer: 16 * 1024 * 1024,
+    },
+  );
+  const [{ filename }] = parsePackJson(stdout, workspace);
   return filename;
-}
-
-function readPackedPackage(filename) {
-  const packedPackageJson = execFileSync("tar", ["-xOf", filename, "package/package.json"], {
-    cwd: ROOT,
-    encoding: "utf8",
-  });
-  return JSON.parse(packedPackageJson);
 }
 
 export function verifyCliLicense(workspace, sourcePackage, packedPackage) {
@@ -349,16 +379,27 @@ function assertNoWorkspaceRefs(workspace, packedPackage) {
   );
 }
 
-function verifyPackedWorkspace(workspace, sourcePackage, filename) {
-  const packedPackage = readPackedPackage(filename);
-  const packedFiles = listPackedFiles(filename);
+async function verifyPackedWorkspace(workspace, sourcePackage, filename, packDir) {
+  const extractDir = mkdtempSync(join(packDir, "extract-"));
+  try {
+    await extractTarballAsync(filename, extractDir);
+    const { packedFiles, unpacked } = inspectExtractedPackage(extractDir);
+    const packedPackage = JSON.parse(readExtractedFile(extractDir, "package.json"));
 
-  verifyCliLicense(workspace, sourcePackage, packedPackage);
-  assertNoWorkspaceRefs(workspace, packedPackage);
-  verifyPackedEntrypoints(workspace, packedPackage, packedFiles);
-  verifyPackedJavaScriptImports(workspace, filename, packedFiles);
-  verifyPackedCssUrls(workspace, filename, packedFiles);
-  verifyNoPackedTests(workspace, packedFiles);
+    verifyCliLicense(workspace, sourcePackage, packedPackage);
+    assertNoWorkspaceRefs(workspace, packedPackage);
+    verifyPackedEntrypoints(workspace, packedPackage, packedFiles);
+    verifyPackedJavaScriptImports(workspace, filename, packedFiles, extractDir);
+    verifyPackedCssUrls(workspace, filename, packedFiles, extractDir);
+    verifyNoPackedTests(workspace, packedFiles);
+
+    return {
+      packedPackage,
+      sizes: { packed: statSync(filename).size, unpacked },
+    };
+  } finally {
+    rmSync(extractDir, { force: true, recursive: true });
+  }
 }
 
 export function packageExportSpecifier(packageName, exportKey) {
@@ -431,13 +472,17 @@ export function countTypeErrorsByPackage(output) {
   return counts;
 }
 
-function typecheckPackedConsumer(fixtureDir) {
+async function typecheckPackedConsumer(fixtureDir) {
   try {
-    execFileSync(process.execPath, [join(fixtureDir, "node_modules", "typescript", "bin", "tsc")], {
-      cwd: fixtureDir,
-      encoding: "utf8",
-      stdio: "pipe",
-    });
+    await execFileAsync(
+      process.execPath,
+      [join(fixtureDir, "node_modules", "typescript", "bin", "tsc")],
+      {
+        cwd: fixtureDir,
+        encoding: "utf8",
+        maxBuffer: 16 * 1024 * 1024,
+      },
+    );
   } catch (error) {
     const output = `${error.stdout ?? ""}${error.stderr ?? ""}`;
     const counts = Object.entries(countTypeErrorsByPackage(output))
@@ -576,50 +621,46 @@ export function installConsumer(dir, { args = [], env = process.env } = {}) {
   }
 }
 
-function verifyPackedConsumer(packDir, packedWorkspaces) {
+async function verifyPackedConsumer(packDir, packedWorkspaces) {
   const fixtureDir = writeConsumerFixture(packDir, packedWorkspaces);
   installConsumer(fixtureDir);
-  typecheckPackedConsumer(fixtureDir);
-  const smokeOutput = execFileSync("node", ["consumer-smoke.mjs"], {
-    cwd: fixtureDir,
-    encoding: "utf8",
-  });
-  execFileSync(join(fixtureDir, "node_modules", ".bin", "vite"), ["build"], {
-    cwd: fixtureDir,
-    encoding: "utf8",
-    stdio: "pipe",
-  });
-  const cliOutput = execFileSync(
-    join(fixtureDir, "node_modules", ".bin", "hyperframes"),
-    ["--help"],
-    {
+  const results = await Promise.allSettled([
+    typecheckPackedConsumer(fixtureDir),
+    execFileAsync("node", ["consumer-smoke.mjs"], {
+      cwd: fixtureDir,
+      encoding: "utf8",
+      maxBuffer: 16 * 1024 * 1024,
+    }),
+    execFileAsync(join(fixtureDir, "node_modules", ".bin", "vite"), ["build"], {
+      cwd: fixtureDir,
+      encoding: "utf8",
+      maxBuffer: 16 * 1024 * 1024,
+    }),
+    execFileAsync(join(fixtureDir, "node_modules", ".bin", "hyperframes"), ["--help"], {
       cwd: fixtureDir,
       encoding: "utf8",
       env: { ...process.env, HYPERFRAMES_TELEMETRY_DISABLED: "1" },
-    },
-  );
-  if (!cliOutput.toLowerCase().includes("hyperframes")) {
+    }),
+    execFileAsync(
+      "node",
+      [
+        join(ROOT, "scripts", "check-cli-share-capture.mjs"),
+        join(fixtureDir, "node_modules", "@hyperframes", "cli", "dist"),
+      ],
+      { cwd: fixtureDir, encoding: "utf8", timeout: 30_000 },
+    ),
+  ]);
+  const failed = results.find((result) => result.status === "rejected");
+  if (failed) throw failed.reason;
+  const [, smokeResult, , cliResult, shareResult] = results.map((result) => result.value);
+  if (!cliResult.stdout.toLowerCase().includes("hyperframes")) {
     throw new Error("Packed CLI help did not identify HyperFrames");
   }
-  execFileSync(
-    "node",
-    [
-      join(ROOT, "scripts", "check-cli-share-capture.mjs"),
-      join(fixtureDir, "node_modules", "@hyperframes", "cli", "dist"),
-    ],
-    { cwd: fixtureDir, stdio: "inherit", timeout: 30_000 },
-  );
-  console.log(smokeOutput.trim());
+  if (shareResult.stdout.trim()) console.log(shareResult.stdout.trim());
+  console.log(smokeResult.stdout.trim());
   console.log(
     "Verified clean packed consumer install, Node execution, NodeNext declaration check, Vite resolution, and CLI startup.",
   );
-}
-
-function measurePackedSize(filename) {
-  return {
-    packed: statSync(filename).size,
-    unpacked: execFileSync("tar", ["-xOf", filename], { cwd: ROOT, maxBuffer: 1 << 30 }).length,
-  };
 }
 
 export function listPackageSizeIssues(name, sizes, budget, baseBudget) {
@@ -658,10 +699,10 @@ function verifyPackageSizes(packedWorkspaces) {
   const baseFile = process.env.SIZE_BUDGETS_BASE_FILE;
   const baseBudgets =
     baseFile && existsSync(baseFile) ? JSON.parse(readFileSync(baseFile, "utf8")) : undefined;
-  const issues = packedWorkspaces.flatMap(({ filename, packedPackage }) =>
+  const issues = packedWorkspaces.flatMap(({ packedPackage, sizes }) =>
     listPackageSizeIssues(
       packedPackage.name,
-      measurePackedSize(filename),
+      sizes,
       budgets[packedPackage.name],
       baseBudgets && (baseBudgets[packedPackage.name] ?? null),
     ),
@@ -670,16 +711,45 @@ function verifyPackageSizes(packedWorkspaces) {
   console.log(`Verified ${packedWorkspaces.length} packages are within their size budgets.`);
 }
 
-function packAndVerifyWorkspace(workspace, packDir) {
+async function packAndVerifyWorkspace(workspace, packDir) {
   const sourcePackageJson = readWorkspacePackage(workspace);
   if (sourcePackageJson.private) return null;
 
   assertPublishedExportsMatchSource(workspace, sourcePackageJson);
-  const filename = packWorkspace(workspace, packDir);
-  verifyPackedWorkspace(workspace, sourcePackageJson, filename);
-  const packedPackage = readPackedPackage(filename);
+  const filename = await packWorkspaceAsync(workspace, packDir);
+  const { packedPackage, sizes } = await verifyPackedWorkspace(
+    workspace,
+    sourcePackageJson,
+    filename,
+    packDir,
+  );
   console.log(`Verified ${workspace}: packed manifest is publish-safe.`);
-  return { workspace, filename, packedPackage };
+  return { workspace, filename, packedPackage, sizes };
+}
+
+export async function mapWithConcurrency(items, concurrency, run) {
+  const results = new Array(items.length);
+  let next = 0;
+  let firstError;
+  let hasError = false;
+  const workerCount = Math.max(1, Math.min(concurrency, items.length));
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (!hasError && next < items.length) {
+        const index = next++;
+        try {
+          results[index] = await run(items[index], index);
+        } catch (error) {
+          if (!hasError) {
+            hasError = true;
+            firstError = error;
+          }
+        }
+      }
+    }),
+  );
+  if (hasError) throw firstError;
+  return results;
 }
 
 const LAMBDA_PIN_ASSETS = [
@@ -740,14 +810,17 @@ export function keepPackedTarballs(packDir, keepDir) {
   }
 }
 
-function main() {
+async function main() {
   const packDir = mkdtempSync(join(tmpdir(), "hyperframes-pack-"));
   const unpinLambda = pinStandInLambdaAssets();
   try {
-    const packedWorkspaces = listWorkspacePackageDirs()
-      .map((workspace) => packAndVerifyWorkspace(workspace, packDir))
-      .filter(Boolean);
-    verifyPackedConsumer(packDir, packedWorkspaces);
+    const concurrency = Math.max(1, Math.min(MAX_PACK_CONCURRENCY, availableParallelism()));
+    const packedWorkspaces = (
+      await mapWithConcurrency(listWorkspacePackageDirs(), concurrency, (workspace) =>
+        packAndVerifyWorkspace(workspace, packDir),
+      )
+    ).filter(Boolean);
+    await verifyPackedConsumer(packDir, packedWorkspaces);
     verifyPackageSizes(packedWorkspaces);
     if (process.env.PACK_KEEP_DIR) keepPackedTarballs(packDir, process.env.PACK_KEEP_DIR);
   } finally {
@@ -757,5 +830,5 @@ function main() {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  main();
+  await main();
 }

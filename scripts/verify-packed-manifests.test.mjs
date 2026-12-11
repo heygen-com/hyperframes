@@ -12,12 +12,14 @@ import {
   CONSUMER_TSCONFIG,
   countTypeErrorsByPackage,
   installConsumer,
+  inspectExtractedPackage,
   keepPackedTarballs,
   listPackedExportContracts,
   listPackageSizeIssues,
   listPackedJavaScriptImportIssues,
   listPackedRemoteCssUrls,
   listPackedTestFiles,
+  mapWithConcurrency,
   packageExportSpecifier,
   renderBrowserConsumer,
   renderTypeConsumer,
@@ -400,6 +402,66 @@ describe("packed manifest verifier", () => {
         ]);
       },
     );
+  });
+
+  it("reads JS and CSS checks from an already-extracted directory without invoking tar", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hyperframes-extracted-test-"));
+    try {
+      const packageDir = join(dir, "package");
+      mkdirSync(join(packageDir, "dist"), { recursive: true });
+      writeFileSync(join(packageDir, "dist", "index.js"), 'import "./missing.js";\n');
+      writeFileSync(
+        join(packageDir, "dist", "style.css"),
+        '@import "https://cdn.example/remote.css";\n',
+      );
+      const tarball = join(dir, "package.tgz");
+      execFileSync("tar", ["-czf", tarball, "-C", dir, "package"]);
+
+      const inspected = inspectExtractedPackage(dir);
+      const tarBytes = execFileSync("tar", ["-xOf", tarball]).length;
+      assert.equal(inspected.unpacked, tarBytes);
+      assert.deepEqual([...inspected.packedFiles].sort(), ["dist/index.js", "dist/style.css"]);
+
+      const nonexistentTarball = join(dir, "never-opened.tgz");
+      assert.deepEqual(
+        listPackedJavaScriptImportIssues(nonexistentTarball, inspected.packedFiles, dir),
+        ["dist/index.js:1 imports missing ./missing.js"],
+      );
+      assert.deepEqual(listPackedRemoteCssUrls(nonexistentTarball, inspected.packedFiles, dir), [
+        "dist/style.css:1 loads https://cdn.example/remote.css",
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("bounds concurrency and preserves order in mapWithConcurrency", async () => {
+    let active = 0;
+    let peak = 0;
+    const results = await mapWithConcurrency([10, 20, 30, 40, 50], 2, async (value) => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      active -= 1;
+      return value * 2;
+    });
+    assert.deepEqual(results, [20, 40, 60, 80, 100]);
+    assert.ok(peak <= 2, `expected peak concurrency <= 2, got ${peak}`);
+  });
+
+  // fails without the fix: rejecting before sibling workers finish races temp-dir cleanup in finally
+  it("waits for in-flight workers to settle before rejecting in mapWithConcurrency", async () => {
+    let siblingSettled = false;
+    await assert.rejects(
+      mapWithConcurrency([1, 2, 3], 2, async (value) => {
+        if (value === 1) throw new Error("boom");
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        siblingSettled = true;
+        return value;
+      }),
+      /boom/,
+    );
+    assert.equal(siblingSettled, true);
   });
 
   it("names each typed export so tsc must resolve and check its declarations", () => {
