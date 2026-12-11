@@ -193,7 +193,10 @@ const STEPS: Record<
         document.querySelector("iframe")!.contentWindow!.postMessage(msg, "*");
       }, action);
     await control("play");
-    await expect.poll(p.time, { timeout: 3_000 }).toBeGreaterThan(1);
+    await p.frame.waitForFunction(
+      () => (window as unknown as { __player: { getTime(): number } }).__player.getTime() > 1,
+      { timeout: 3_000 },
+    );
     await control("pause");
     await p.frame.waitForFunction(
       () => !(window as unknown as { __player: { isPlaying(): boolean } }).__player.isPlaying(),
@@ -328,7 +331,7 @@ const ROWS: [string, Step[], Record<string, unknown>][] = [
   ["patch,ok", ["patch", "ok"], { answer: "kept", ran: { main: "older" }, x: 60 }],
 ];
 
-describe.concurrent.each(MODES)("a re-run waiting for the MotionPath plugin, %s", (mode) => {
+describe.each(MODES)("a re-run waiting for the MotionPath plugin, %s", (mode) => {
   it.concurrent.each(ROWS)("%s", async (name, steps, expected) => {
     const outcome = await play(mode, steps);
     console.info(`[soft-wait] ${mode} ${name} ${JSON.stringify(outcome)}`);
@@ -355,42 +358,44 @@ const connect = (page: Page) =>
 const pluginScripts = ({ frame }: Preview) =>
   frame.evaluate(() => document.querySelectorAll('script[src*="MotionPathPlugin"]').length);
 
-// Parity: a same-origin preview gets the plugin on load (NLEContext), and a sealed one when Studio connects.
-it.concurrent.each(MODES)(
-  "the first motion-path re-run after load finds the plugin loaded (%s)",
-  async (mode) => {
-    const { page, frame, release } = await openSharedPreview(
-      browser,
-      studioBundle,
-      previewHtml(`<script>${PATH_TWEEN}</script>`),
-      mode,
-    );
-    await release(200);
-    await connect(page);
-    await frame.waitForFunction(() => "MotionPathPlugin" in window, { timeout: 5_000 });
-    expect(await rerun(page, timeline("main", "older", 60, true), 1)).toBe("applied");
-    await page.close();
-  },
-);
+describe("motion-path plugin preloading on connect", () => {
+  // Parity: a same-origin preview gets the plugin on load (NLEContext), and a sealed one when Studio connects.
+  it.concurrent.each(MODES)(
+    "the first motion-path re-run after load finds the plugin loaded (%s)",
+    async (mode) => {
+      const { page, frame, release } = await openSharedPreview(
+        browser,
+        studioBundle,
+        previewHtml(`<script>${PATH_TWEEN}</script>`),
+        mode,
+      );
+      await release(200);
+      await connect(page);
+      await frame.waitForFunction(() => "MotionPathPlugin" in window, { timeout: 5_000 });
+      expect(await rerun(page, timeline("main", "older", 60, true), 1)).toBe("applied");
+      await page.close();
+    },
+  );
 
-// fails without the fix: the preload read only inline scripts, so this page's plugin was never requested.
-it.concurrent.each(MODES)(
-  "a path tween from an external script gets the plugin when Studio connects (%s)",
-  async (mode) => {
-    const preview = await openSharedPreview(
-      browser,
-      studioBundle,
-      previewHtml(`<script src="${PATH_TWEEN_URL}"></script>`),
-      mode,
-      { [PATH_TWEEN_URL]: PATH_TWEEN },
-    );
-    await preview.release(200);
-    await connect(preview.page);
-    expect(await pluginScripts(preview)).toBe(1);
-    await preview.frame.waitForFunction(() => "MotionPathPlugin" in window, { timeout: 5_000 });
-    await preview.page.close();
-  },
-);
+  // fails without the fix: the preload read only inline scripts, so this page's plugin was never requested.
+  it.concurrent.each(MODES)(
+    "a path tween from an external script gets the plugin when Studio connects (%s)",
+    async (mode) => {
+      const preview = await openSharedPreview(
+        browser,
+        studioBundle,
+        previewHtml(`<script src="${PATH_TWEEN_URL}"></script>`),
+        mode,
+        { [PATH_TWEEN_URL]: PATH_TWEEN },
+      );
+      await preview.release(200);
+      await connect(preview.page);
+      expect(await pluginScripts(preview)).toBe(1);
+      await preview.frame.waitForFunction(() => "MotionPathPlugin" in window, { timeout: 5_000 });
+      await preview.page.close();
+    },
+  );
+});
 
 const LATE_PATH_TWEEN = `(function () {
   window.__timelines = window.__timelines || {};
@@ -407,51 +412,53 @@ const LATE_TWEEN_CASES = MODES.flatMap((mode) =>
   ),
 );
 
-// fails without the fix: an external script that builds its first path tween after connect, named gsap.js, got no
-// plugin and stayed at 0.
-it.concurrent.each(LATE_TWEEN_CASES)(
-  "a path tween an external script builds after connect plays (%s, %s)",
-  async (mode, url) => {
-    const preview = await openSharedPreview(
-      browser,
-      studioBundle,
-      previewHtml(`<script src="${url}"></script>`),
-      mode,
-      { [url]: LATE_PATH_TWEEN },
-    );
-    await preview.release(200);
-    await connect(preview.page);
-    await preview.frame.waitForFunction(() => "MotionPathPlugin" in window, { timeout: 5_000 });
-    await preview.frame.evaluate(() =>
-      (window as unknown as { buildPathTween(): void }).buildPathTween(),
-    );
-    await preview.seek(4);
-    const x = await preview.frame.evaluate(() =>
-      Number(
-        (
-          window as unknown as { gsap: { getProperty(t: string, p: string): unknown } }
-        ).gsap.getProperty("#target", "x"),
-      ),
-    );
-    expect(x).toBeCloseTo(50, 0);
-    await preview.page.close();
-  },
-);
+describe("late path tweens and path-free previews", () => {
+  // fails without the fix: an external script that builds its first path tween after connect, named gsap.js, got no
+  // plugin and stayed at 0.
+  it.concurrent.each(LATE_TWEEN_CASES)(
+    "a path tween an external script builds after connect plays (%s, %s)",
+    async (mode, url) => {
+      const preview = await openSharedPreview(
+        browser,
+        studioBundle,
+        previewHtml(`<script src="${url}"></script>`),
+        mode,
+        { [url]: LATE_PATH_TWEEN },
+      );
+      await preview.release(200);
+      await connect(preview.page);
+      await preview.frame.waitForFunction(() => "MotionPathPlugin" in window, { timeout: 5_000 });
+      await preview.frame.evaluate(() =>
+        (window as unknown as { buildPathTween(): void }).buildPathTween(),
+      );
+      await preview.seek(4);
+      const x = await preview.frame.evaluate(() =>
+        Number(
+          (
+            window as unknown as { gsap: { getProperty(t: string, p: string): unknown } }
+          ).gsap.getProperty("#target", "x"),
+        ),
+      );
+      expect(x).toBeCloseTo(50, 0);
+      await preview.page.close();
+    },
+  );
 
-// fails without the fix: every preview Studio connected to requested the plugin.
-it.concurrent.each(MODES)(
-  "a page the preview builder marked as path-free requests no plugin (%s)",
-  async (mode) => {
-    const marked = previewHtml().replace(
-      STUDIO_MARK,
-      `${STUDIO_MARK}<meta name="${NO_PATH_TWEEN_META}">`,
-    );
-    const preview = await openSharedPreview(browser, studioBundle, marked, mode);
-    await connect(preview.page);
-    expect(await pluginScripts(preview)).toBe(0);
-    await preview.page.close();
-  },
-);
+  // fails without the fix: every preview Studio connected to requested the plugin.
+  it.concurrent.each(MODES)(
+    "a page the preview builder marked as path-free requests no plugin (%s)",
+    async (mode) => {
+      const marked = previewHtml().replace(
+        STUDIO_MARK,
+        `${STUDIO_MARK}<meta name="${NO_PATH_TWEEN_META}">`,
+      );
+      const preview = await openSharedPreview(browser, studioBundle, marked, mode);
+      await connect(preview.page);
+      expect(await pluginScripts(preview)).toBe(0);
+      await preview.page.close();
+    },
+  );
+});
 
 // fails without the fix: all but "still recovers an older script refusal after an unrelated successful patch",
 // which guards the coverage rule against dropping a refusal no re-run carries.
@@ -491,7 +498,9 @@ describe.concurrent("late answers held in transit, sealed", () => {
       script,
       x,
     );
-  it("drops an older explicit refusal that arrives after a newer run painted", async () => {
+  it("drops an older explicit refusal that arrives after a newer run painted", async ({
+    expect,
+  }) => {
     const p = await openPreview("sealed");
     // A page closed under a still-waiting run rejects its evaluate.
     const older = rerun(p.page, timeline("main", "older", 60, true), 2, [], true).catch(
@@ -509,7 +518,9 @@ describe.concurrent("late answers held in transit, sealed", () => {
     await p.page.close();
   });
 
-  it("re-runs the newest script when a patch refusal held across the swap arrives late", async () => {
+  it("re-runs the newest script when a patch refusal held across the swap arrives late", async ({
+    expect,
+  }) => {
     const p = await openPreview("sealed");
     void rerun(p.page, timeline("main", "older", 60, true), 2, [], true).catch(() => {});
     await p.pluginRequested;
@@ -527,7 +538,9 @@ describe.concurrent("late answers held in transit, sealed", () => {
     await p.page.close();
   });
 
-  it("still recovers an older script refusal after an unrelated successful patch", async () => {
+  it("still recovers an older script refusal after an unrelated successful patch", async ({
+    expect,
+  }) => {
     const p = await openPreview("sealed");
     const older = rerun(p.page, timeline("main", "older", 60, true), 2, [], true);
     await p.pluginRequested;
@@ -541,7 +554,9 @@ describe.concurrent("late answers held in transit, sealed", () => {
     await p.page.close();
   });
 
-  it("still recovers an older run that times out after an attribute-only undo", async () => {
+  it("still recovers an older run that times out after an attribute-only undo", async ({
+    expect,
+  }) => {
     const p = await openPreview("sealed");
     const older = rerun(p.page, timeline("main", "older", 60, true), 2, [], true);
     await p.pluginRequested;
@@ -556,7 +571,9 @@ describe.concurrent("late answers held in transit, sealed", () => {
     await p.page.close();
   });
 
-  it("does not reload a new preview load for a restore its old load never answered", async () => {
+  it("does not reload a new preview load for a restore its old load never answered", async ({
+    expect,
+  }) => {
     const p = await openPreview("sealed");
     await hold(p.page, true);
     expect(await undoLeftOfC(p.page, 5)).toBe("soft");
@@ -577,7 +594,7 @@ describe.concurrent("late answers held in transit, sealed", () => {
   });
 });
 
-describe.concurrent.each(MODES)("an undo, %s", (mode) => {
+describe.each(MODES)("an undo, %s", (mode) => {
   it("shows an undone style in place, without reloading the preview", async () => {
     const p = await openPreview(mode);
     expect(await undoLeftOfC(p.page, 5)).toBe("soft");

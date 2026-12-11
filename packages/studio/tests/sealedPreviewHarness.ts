@@ -5,7 +5,6 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import type { Browser, Frame, HTTPRequest, Page } from "puppeteer-core";
 import { build } from "esbuild";
-import { expect } from "vitest";
 import { emptyNodeBuiltins } from "./chromeTestUtils";
 import { PREVIEW_DOCUMENT_HANDOFF } from "@hyperframes/core/studio-preview-mark";
 
@@ -246,7 +245,14 @@ export async function openPreview(
           "*",
         );
     }, to);
-    await expect.poll(time).toBeCloseTo(to, 2);
+    await frame.waitForFunction(
+      (target) =>
+        Math.abs(
+          (window as unknown as { __player: { getTime(): number } }).__player.getTime() - target,
+        ) < 0.005,
+      { timeout: 5_000 },
+      to,
+    );
   };
   return { page, frame, pluginRequested, release, seek, time };
 }
