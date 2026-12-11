@@ -1589,6 +1589,11 @@
     }
   }
 
+  function hasMaskValue(value) {
+    const trimmed = String(value || "").trim();
+    return Boolean(trimmed) && !/^none$/i.test(trimmed);
+  }
+
   // A mask changes painting, not hit-testing, and its alpha is not modelled: a masked layer is never proven opaque.
   // A mask on an ancestor of both the layer and `covered` masks them alike, so the walk stops there.
   function hasMaskImage(layer, covered) {
@@ -1598,7 +1603,15 @@
       current = current.parentElement
     ) {
       const style = getComputedStyle(current);
-      if ((style.maskImage || style.webkitMaskImage || "none") !== "none") return true;
+      if (
+        hasMaskValue(style.maskImage) ||
+        hasMaskValue(style.webkitMaskImage) ||
+        hasMaskValue(style.mask)
+      ) {
+        return true;
+      }
+      if (style.maskImage || style.webkitMaskImage || style.mask) continue;
+      if (hasMaskValue(current.getAttribute?.("mask"))) return true;
     }
     return false;
   }
@@ -3230,19 +3243,45 @@
     return width >= STROKE_MIN_WIDTH_PX;
   }
 
-  // Painted span along a stroked path: respects dash-hidden draw-on and single-dash partial draw-on.
-  function strokePaintedLength(shape, total) {
-    if (shaftDashHidden(shape, total)) return 0;
+  // Painted [start, end] spans along a stroked path for single-period dash/window reveals.
+  function strokePaintedRanges(shape, total) {
     const style = getComputedStyle(shape);
-    const dashes = dashArrayLengths(style.strokeDasharray, shape);
-    if (!dashes) return total;
+    const dashes = dashArrayLengths(
+      style.strokeDasharray || inheritedSvgAttr(shape, "stroke-dasharray"),
+      shape,
+    );
+    if (!dashes) return [[0, total]];
     const authored = shape.pathLength?.baseVal;
+    if (authored === 0 && shape.hasAttribute("pathLength")) return [[0, total]];
+    const linecap = style.strokeLinecap || inheritedSvgAttr(shape, "stroke-linecap") || "butt";
+    const dotsPaint = linecap !== "butt";
+    if (!dashes.some((dash, index) => index % 2 === 0 && (dash > 0 || dotsPaint))) return [];
     const length = authored > 0 ? authored : total;
-    const offset = dashLength(style.strokeDashoffset, shape);
-    if (dashes.length === 2 && dashes[0] >= length * 0.9 && Number.isFinite(offset) && offset > 0) {
-      return Math.max(0, total * (1 - offset / length));
+    const period = dashes.reduce((sum, dash) => sum + dash, 0);
+    if (dashes.length > 4 || period < length) return [[0, total]];
+    const offset = dashLength(
+      style.strokeDashoffset || inheritedSvgAttr(shape, "stroke-dashoffset"),
+      shape,
+    );
+    const wrapped = Number.isFinite(offset) ? offset % period : 0;
+    const start = wrapped < 0 ? wrapped + period : wrapped;
+    const end = start + length;
+    const scale = total / length;
+    const ranges = [];
+    let segStart = 0;
+    for (let i = 0; i < dashes.length * 2; i++) {
+      const idx = i % dashes.length;
+      const segEnd = segStart + dashes[idx];
+      if (idx % 2 === 0) {
+        const clipStart = Math.max(segStart, start);
+        const clipEnd = Math.min(segEnd, end);
+        if (clipEnd > clipStart) {
+          ranges.push([(clipStart - start) * scale, (clipEnd - start) * scale]);
+        }
+      }
+      segStart = segEnd;
     }
-    return total;
+    return ranges;
   }
 
   function sampleStrokeShape(svg, shape) {
@@ -3252,45 +3291,52 @@
       typeof shape.getScreenCTM !== "function" ||
       typeof svg.createSVGPoint !== "function"
     ) {
-      return null;
+      return [];
     }
     const ctm = shape.getScreenCTM();
-    if (!ctm || !hasVisibleStroke(shape, ctm)) return null;
+    if (!ctm || !hasVisibleStroke(shape, ctm)) return [];
     let total;
     try {
       total = shape.getTotalLength();
     } catch {
-      return null;
+      return [];
     }
-    if (!Number.isFinite(total) || total <= 0) return null;
-    const paintedLen = strokePaintedLength(shape, total);
-    if (paintedLen <= 0) return null;
-    const screenLen = paintedLen * ctmScale(ctm);
-    if (screenLen < 4) return null;
-    const steps =
-      shape.tagName.toLowerCase() === "line"
+    if (!Number.isFinite(total) || total <= 0) return [];
+    const paintedRanges = strokePaintedRanges(shape, total);
+    if (paintedRanges.length === 0) return [];
+    const scale = ctmScale(ctm);
+    const isLine = shape.tagName.toLowerCase() === "line";
+    const entries = [];
+    for (const [spanStart, spanEnd] of paintedRanges) {
+      const spanLen = spanEnd - spanStart;
+      const screenLen = spanLen * scale;
+      if (screenLen < 4) continue;
+      const steps = isLine
         ? 1
         : Math.min(STROKE_MAX_SAMPLES, Math.max(8, Math.ceil(screenLen / 16)));
-    const points = [];
-    let left = Infinity;
-    let top = Infinity;
-    let right = -Infinity;
-    let bottom = -Infinity;
-    for (let i = 0; i <= steps; i++) {
-      const local = shape.getPointAtLength((paintedLen * i) / steps);
-      const pt = mapPoint(svg, ctm, local.x, local.y);
-      points.push(pt);
-      if (pt.x < left) left = pt.x;
-      if (pt.x > right) right = pt.x;
-      if (pt.y < top) top = pt.y;
-      if (pt.y > bottom) bottom = pt.y;
+      const points = [];
+      let left = Infinity;
+      let top = Infinity;
+      let right = -Infinity;
+      let bottom = -Infinity;
+      for (let i = 0; i <= steps; i++) {
+        const dist = i === steps ? spanEnd : spanStart + (spanLen * i) / steps;
+        const local = shape.getPointAtLength(dist);
+        const pt = mapPoint(svg, ctm, local.x, local.y);
+        points.push(pt);
+        if (pt.x < left) left = pt.x;
+        if (pt.x > right) right = pt.x;
+        if (pt.y < top) top = pt.y;
+        if (pt.y > bottom) bottom = pt.y;
+      }
+      entries.push({
+        svg,
+        shape,
+        points,
+        bounds: { left, top, right, bottom, width: right - left, height: bottom - top },
+      });
     }
-    return {
-      svg,
-      shape,
-      points,
-      bounds: { left, top, right, bottom, width: right - left, height: bottom - top },
-    };
+    return entries;
   }
 
   function collectVisibleStrokes(root) {
@@ -3299,8 +3345,7 @@
       if (!isVisibleElement(svg)) continue;
       for (const shape of Array.from(svg.querySelectorAll(STROKE_SHAPES_SELECTOR))) {
         if (shape.closest(CONNECTOR_SKIP_CONTAINERS)) continue;
-        const sampled = sampleStrokeShape(svg, shape);
-        if (sampled) strokes.push(sampled);
+        strokes.push(...sampleStrokeShape(svg, shape));
       }
     }
     return strokes;
@@ -3399,6 +3444,7 @@
       const { shape, bounds, points } = entry;
       if (element.contains(shape) || shape.contains(element)) continue;
       if (allowsOcclusionOf(shape, element)) continue;
+      if (hasMaskImage(shape, element)) continue;
       if (isCrossSceneTransitionOverlap(element, shape)) continue;
       if (sharedPreserve3d(element, shape)) continue;
       if (!insetRects.some((rect) => intersectsRect(bounds, rect))) continue;
