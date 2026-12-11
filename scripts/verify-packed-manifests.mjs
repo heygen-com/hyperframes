@@ -4,6 +4,7 @@
 // fallow-ignore-file complexity
 
 import { execFileSync } from "node:child_process";
+import { isBuiltin } from "node:module";
 import ts from "typescript";
 import {
   copyFileSync,
@@ -155,7 +156,7 @@ function hasExplicitRuntimeExtension(specifier) {
   return RUNTIME_IMPORT_EXTENSIONS.has(extname(stripSpecifierQuery(specifier)));
 }
 
-function listRelativeImportSpecifiers(source) {
+function listImportSpecifiers(source) {
   const file = ts.createSourceFile(
     "packed.js",
     source,
@@ -166,15 +167,18 @@ function listRelativeImportSpecifiers(source) {
   const specifiers = [];
   const visit = (node) => {
     let target;
+    let dynamic = false;
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) target = node.moduleSpecifier;
     if (
       ts.isCallExpression(node) &&
       (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
         (ts.isIdentifier(node.expression) && node.expression.text === "require"))
-    )
+    ) {
       target = node.arguments[0];
-    if (target && ts.isStringLiteral(target) && /^\.\.?\//.test(target.text))
-      specifiers.push({ index: node.getStart(file), specifier: target.text });
+      dynamic = node.expression.kind === ts.SyntaxKind.ImportKeyword;
+    }
+    if (target && ts.isStringLiteral(target))
+      specifiers.push({ index: node.getStart(file), specifier: target.text, dynamic });
     ts.forEachChild(node, visit);
   };
   visit(file);
@@ -225,7 +229,10 @@ export function listPackedJavaScriptImportIssues(filename, packedFiles) {
     .filter((file) => PACKED_JAVASCRIPT_FILE_PATTERN.test(file))
     .flatMap((file) => {
       const source = readPackedFile(filename, file);
-      return listRelativeImportSpecifiers(source).flatMap(({ index, specifier }) => {
+      const relative = listImportSpecifiers(source).filter(({ specifier }) =>
+        /^\.\.?\//.test(specifier),
+      );
+      return relative.flatMap(({ index, specifier }) => {
         if (!hasExplicitRuntimeExtension(specifier)) {
           return [`${file}:${lineNumberAt(source, index)} imports ${specifier}`];
         }
@@ -238,6 +245,43 @@ export function listPackedJavaScriptImportIssues(filename, packedFiles) {
         return [];
       });
     });
+}
+
+const DECLARING_FIELDS = ["dependencies", "peerDependencies", "optionalDependencies"];
+
+function packageNameOf(specifier) {
+  const [scope, name] = specifier.split("/");
+  return scope.startsWith("@") ? `${scope}/${name}` : scope;
+}
+
+/** Bare static imports in the packed JavaScript that the packed manifest leaves to whatever else is installed. */
+export function listUndeclaredPackageImports(filename, packedFiles, packedPackage) {
+  const fields = DECLARING_FIELDS.flatMap((field) => Object.keys(packedPackage[field] ?? {}));
+  const declared = new Set([packedPackage.name, ...fields]);
+  return [...packedFiles]
+    .filter((file) => PACKED_JAVASCRIPT_FILE_PATTERN.test(file))
+    .flatMap((file) => {
+      const source = readPackedFile(filename, file);
+      return listImportSpecifiers(source)
+        .filter(({ dynamic }) => !dynamic)
+        .filter(({ specifier }) => !/^(\.|\/|#|[a-z]+:)/.test(specifier) && !isBuiltin(specifier))
+        .filter(({ specifier }) => !declared.has(packageNameOf(specifier)))
+        .map(
+          ({ index, specifier }) =>
+            `${file}:${lineNumberAt(source, index)} imports ${packageNameOf(specifier)}`,
+        );
+    });
+}
+
+function verifyPackedPackageImports(workspace, filename, packedFiles, packedPackage) {
+  const undeclared = listUndeclaredPackageImports(filename, packedFiles, packedPackage);
+  if (undeclared.length > 0) {
+    throw new Error(
+      `Packed JavaScript for ${workspace} imports packages its manifest does not declare, so it works only where ` +
+        `something else installed them. Add each to dependencies, or to peerDependencies if the user brings it: ` +
+        undeclared.slice(0, 10).join(", "),
+    );
+  }
 }
 
 export function listPackedRemoteCssUrls(filename, packedFiles) {
@@ -357,6 +401,7 @@ function verifyPackedWorkspace(workspace, sourcePackage, filename) {
   assertNoWorkspaceRefs(workspace, packedPackage);
   verifyPackedEntrypoints(workspace, packedPackage, packedFiles);
   verifyPackedJavaScriptImports(workspace, filename, packedFiles);
+  verifyPackedPackageImports(workspace, filename, packedFiles, packedPackage);
   verifyPackedCssUrls(workspace, filename, packedFiles);
   verifyNoPackedTests(workspace, packedFiles);
 }

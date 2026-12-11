@@ -2320,7 +2320,7 @@ export function parseLayoutIssue(value: unknown): LayoutIssue[] {
   return [issue];
 }
 
-function parseGeometryCandidate(value: unknown, time: number): CheckGeometryCandidate[] {
+export function parseGeometryCandidate(value: unknown, time: number): CheckGeometryCandidate[] {
   if (!isRecord(value)) return [];
   const rect = parseRect(Reflect.get(value, "rect"));
   const elementRect = parseRect(Reflect.get(value, "elementRect"));
@@ -2506,6 +2506,7 @@ const LAYOUT_ISSUE_CODES: readonly LayoutIssueCode[] = [
   "content_overlap",
   "visibility_escapes_segment",
   "text_occluded",
+  "text_over_line",
   "canvas_covered",
   "video_alpha_unread",
   "text_not_painted",

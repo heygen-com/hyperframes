@@ -22,7 +22,7 @@ const manifests = [
 // or above the oldest release the HyperFrames Desktop app accepts, which has every protection for
 // projects received from someone else, so a pin copied from a project never runs a CLI without them.
 // Desktop's release checks read this line from the published package, so it stays a string literal.
-const CLI_FLOOR = "0.10.30";
+const CLI_FLOOR = "0.10.33";
 export const STANDALONE_CLI = `hyperframes@>=${CLI_FLOOR}`;
 
 const realOrResolved = (path) => {

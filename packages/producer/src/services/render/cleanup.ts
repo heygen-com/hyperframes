@@ -1,6 +1,9 @@
 /** Error-detail construction shared by render failure paths. */
 
+import { lstatSync, readdirSync, rmSync } from "node:fs";
 import { freemem } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
+import { toWin32LongPath } from "@hyperframes/core/atomic-file";
 import { type SubTimelineWaitOutcome } from "@hyperframes/engine";
 import type { HdrDiagnostics, RenderJob } from "../renderOrchestrator.js";
 import { normalizeErrorMessage } from "../../utils/errorMessage.js";
@@ -40,4 +43,54 @@ export function buildRenderErrorDetails(input: {
     subTimelineWait: input.subTimelineWait,
     missingPath: input.missingPath,
   };
+}
+
+export function hasNonEmptyFile(filePath: string): boolean {
+  try {
+    const stat = lstatSync(toWin32LongPath(filePath));
+    return stat.isFile() && stat.size > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** Remove everything in `workDir` (including its owner record) except `keepFilePath`. */
+export function cleanWorkDirExcept(workDir: string, keepFilePath: string): void {
+  if (resolve(dirname(keepFilePath)) !== resolve(workDir)) return;
+  const keepName = basename(keepFilePath);
+  let entries: string[];
+  try {
+    entries = readdirSync(toWin32LongPath(workDir));
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    const sameName =
+      process.platform === "win32"
+        ? entry.toLowerCase() === keepName.toLowerCase()
+        : entry === keepName;
+    if (sameName) continue;
+    try {
+      rmSync(toWin32LongPath(join(workDir, entry)), {
+        recursive: true,
+        force: true,
+        maxRetries: 3,
+        retryDelay: 100,
+      });
+    } catch {
+      // Best-effort removal of sibling temp entries so the kept file and dispose() never fail.
+    }
+  }
+}
+
+export function appendPreservedVideoPath(error: unknown, videoOnlyPath: string): unknown {
+  const suffix = ` (encoded video kept at ${videoOnlyPath})`;
+  if (error instanceof Error) {
+    if (!error.message.includes(videoOnlyPath)) {
+      error.message = `${error.message}${suffix}`;
+    }
+    return error;
+  }
+  const text = String(error);
+  return new Error(text.includes(videoOnlyPath) ? text : `${text}${suffix}`, { cause: error });
 }
