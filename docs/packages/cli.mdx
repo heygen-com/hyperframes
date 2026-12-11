@@ -1864,18 +1864,24 @@ one reference frame.
 
 ```bash
 npx hyperframes grade-compare --for frame.png --luts warm.cube,cool.cube
+npx hyperframes grade-compare --for frame.png --grades "candidate grades.json" --json
 ```
 
 | Flag                           | Description                                              |
 | ------------------------------ | -------------------------------------------------------- |
 | `--for`                        | Required. An image, or a video sampled at zero seconds.   |
-| `--grades`                     | JSON array of `{ label, grading }` candidates            |
+| `--grades`                     | JSON array of `{ label, grading }` objects, inline or in a file |
 | `--luts`                       | Comma-separated `.cube` LUT files                        |
 | `--project`                    | Base directory for relative paths                        |
 | `--out`                        | Output PNG (default `<project>/grade-compare.png`)       |
 | `--baseline` / `--no-baseline` | Include the ungraded frame as an `original` cell (on)    |
 | `--timeout`                    | Render-ready timeout in ms, or a duration such as `30s` (default 5000 ms) |
 | `--json`                       | Machine-readable results                                 |
+
+Each sheet shows up to 16 candidates plus the ungraded original by default.
+If you supply more, the command warns and renders only the first 16. With
+`--json`, a truncated sheet still reports `ok: true`, along with `truncated: true`
+and `total` (the number of candidates supplied).
 
 ### Deprecated: `validate`, `inspect`, and `layout`
 
