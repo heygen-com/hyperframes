@@ -1,0 +1,100 @@
+[
+  {
+    "language": "ar",
+    "url": "https://huggingface.co/datasets/FluidInference/fleurs-full/resolve/1cca811bb8ea4d370345f108f00518167040282c/ar_eg/ar_eg_0000.wav",
+    "size": 261164,
+    "sha256": "9cf74b20120bc58d2474e875fcd55dcf2abda9bc8715d91fbdd6fbd90582e158",
+    "reference": "تشكلت في المحيط الأطلسي اليوم عاشر عاصفة مُسماة لموسم الأعاصير الأطلسية العاصفة شبه الاستوائية جيري"
+  },
+  {
+    "language": "de",
+    "url": "https://huggingface.co/datasets/FluidInference/fleurs-full/resolve/1cca811bb8ea4d370345f108f00518167040282c/de_de/de_de_0000.wav",
+    "size": 574124,
+    "sha256": "7131c007c5c5c7b72c2fae333c9bccf5e2c02a4abb32b740f314e58b1488f149",
+    "reference": "für die besten aussichten auf hongkong sollten sie die insel verlassen und zum gegenüberliegenden ufer von kowloon fahren"
+  },
+  {
+    "language": "el",
+    "url": "https://huggingface.co/datasets/FluidInference/fleurs-full/resolve/1cca811bb8ea4d370345f108f00518167040282c/el_gr/el_gr_0000.wav",
+    "size": 353324,
+    "sha256": "e2736276d3675797adef2189e20a1534779928f6bf9aebf6b99bc564cd78df35",
+    "reference": "η δέκατη καταιγίδα της εποχής των ατλαντικών τυφώνων που απέκτησε όνομα η υποτροπική καταιγίδα τζέρι σχηματίσθηκε σήμερα στον ατλαντικό ωκεανό"
+  },
+  {
+    "language": "en",
+    "url": "https://huggingface.co/datasets/FluidInference/fleurs-full/resolve/1cca811bb8ea4d370345f108f00518167040282c/en_us/en_us_0000.wav",
+    "size": 337964,
+    "sha256": "7835bd6ffb54ce38a2a9bcde3905ba424faed94d50a474f21a9cbe9209b869df",
+    "reference": "however due to the slow communication channels styles in the west could lag behind by 25 to 30 year"
+  },
+  {
+    "language": "es",
+    "url": "https://huggingface.co/datasets/FluidInference/fleurs-full/resolve/1cca811bb8ea4d370345f108f00518167040282c/es_419/es_419_0000.wav",
+    "size": 410924,
+    "sha256": "518e4998d7fc4cb32bf9cb6c479b4cfe632bc68c6a2db376eeff98b68fea2bd1",
+    "reference": "se recomienda enfáticamente a los viajeros que se informen sobre cualquier riesgo de clima extremo en el área que visitan dado que ello puede afectar sus planes de viaje"
+  },
+  {
+    "language": "fr",
+    "url": "https://huggingface.co/datasets/FluidInference/fleurs-full/resolve/1cca811bb8ea4d370345f108f00518167040282c/fr_fr/fr_fr_0000.wav",
+    "size": 326444,
+    "sha256": "f3bcc73d77ba26bb9c312383cc1a56a84a2c3a8eaa93ff321783c2353c6f9790",
+    "reference": "l'accident a eu lieu en terrain montagneux et il semblerait que cela ait été causé par un incendie malveillant"
+  },
+  {
+    "language": "it",
+    "url": "https://huggingface.co/datasets/FluidInference/fleurs-full/resolve/1cca811bb8ea4d370345f108f00518167040282c/it_it/it_it_0000.wav",
+    "size": 368684,
+    "sha256": "ab169704aef5ab764d5942bcd94e4e2da02c7e05ab95d0962811b17b8c4ce499",
+    "reference": "il blog è uno strumento che si prefigge di incoraggiare la collaborazione e sviluppare l'apprendimento degli studenti ben oltre la giornata scolastica normale"
+  },
+  {
+    "language": "ja",
+    "url": "https://huggingface.co/datasets/FluidInference/fleurs-full/resolve/1cca811bb8ea4d370345f108f00518167040282c/ja_jp/ja_jp_0000.wav",
+    "size": 334124,
+    "sha256": "26b6cd491b5d52cf05d89207cb88499cdaba89749aebc29c8f216e834e3d9071",
+    "reference": "インターネットで 敵対的環境コース について検索すると おそらく現地企業の住所が出てくるでしょう"
+  },
+  {
+    "language": "ko",
+    "url": "https://huggingface.co/datasets/FluidInference/fleurs-full/resolve/1cca811bb8ea4d370345f108f00518167040282c/ko_kr/ko_kr_0000.wav",
+    "size": 399404,
+    "sha256": "b1f6cf6dde1647ea71e564d0e3efd4bbeb573674dec13f977625fd94ca1b5147",
+    "reference": "다리 밑 수직 간격은 15미터이며 공사는 2011년 8월에 마무리되었으며 해당 다리의 통행금지는 2017년 3월까지이다"
+  },
+  {
+    "language": "nl",
+    "url": "https://huggingface.co/datasets/FluidInference/fleurs-full/resolve/1cca811bb8ea4d370345f108f00518167040282c/nl_nl/nl_nl_0000.wav",
+    "size": 207404,
+    "sha256": "ec8db57b89a679fc211e0daf300f6f5d8fa5dec38109071b24de5c26dba9aaa7",
+    "reference": "volgens angel 2006 kunnen organisaties beter presteren met een aanpak op basis van het continuümmodel"
+  },
+  {
+    "language": "pl",
+    "url": "https://huggingface.co/datasets/FluidInference/fleurs-full/resolve/1cca811bb8ea4d370345f108f00518167040282c/pl_pl/pl_pl_0000.wav",
+    "size": 387884,
+    "sha256": "03b96bec1e59c15443e4c1ea60d655a3732fc05871fe1de3e27d0e5350a3799b",
+    "reference": "podróżni zwiedzający państwa obłożone szczególnie wysokimi podatkami mogą czasem zaoszczędzić sporo pieniędzy szczególnie na takich towarach jak alkohol i tytoń"
+  },
+  {
+    "language": "pt",
+    "url": "https://huggingface.co/datasets/FluidInference/fleurs-full/resolve/1cca811bb8ea4d370345f108f00518167040282c/pt_br/pt_br_0000.wav",
+    "size": 568364,
+    "sha256": "9d0d4278dfcc2720f453cbe180138997e89f93e20baa4c1cf0b16c35a321d16f",
+    "reference": "segundo informações ele estava na casa dos 20 anos em uma declaração bieber disse que embora eu não estivesse presente nem diretamente envolvido neste trágico incidente meus pensamentos e orações estão com a família da vítima"
+  },
+  {
+    "language": "vi",
+    "url": "https://huggingface.co/datasets/FluidInference/fleurs-full/resolve/1cca811bb8ea4d370345f108f00518167040282c/vi_vn/vi_vn_0000.wav",
+    "size": 362924,
+    "sha256": "9d9c264ca04985173f1649031b0686c023b5d323cc7e00f15ea5b3bc20e15f35",
+    "reference": "văn hóa và bộ lạc cổ xưa đã bắt đầu giữ những con vật này để dễ lấy sữa tóc thịt và da"
+  },
+  {
+    "language": "zh",
+    "url": "https://huggingface.co/datasets/FluidInference/fleurs-full/resolve/1cca811bb8ea4d370345f108f00518167040282c/cmn_hans_cn/cmn_hans_cn_0000.wav",
+    "size": 332204,
+    "sha256": "5214e16584b6498ddbd22f321738c0f62b19117ab1880b21e405fba983986b6a",
+    "reference": "这 并 不 是 告 别 这 是 一 个 篇 章 的 结 束 也 是 新 篇 章 的 开 始"
+  }
+]

@@ -11,6 +11,7 @@ import { createRenderCancellationScope } from "../utils/renderCancellation.js";
 import { PARAKEET_INSTALL_COMMAND, PARAKEET_MODEL_LABEL } from "../whisper/parakeet.js";
 import type { ParakeetRunner } from "../whisper/parakeetRunner.js";
 import { jsonFailure } from "../utils/jsonError.js";
+import { COHERE_INSTALL, COHERE_MODEL } from "../whisper/cohereModel.js";
 
 export const examples: Example[] = [
   [
@@ -19,6 +20,7 @@ export const examples: Example[] = [
   ],
   ["The same list as JSON", "hyperframes models list --json"],
   ["Download the Parakeet speech model that transcribe uses", PARAKEET_INSTALL_COMMAND],
+  ["Install Cohere Transcribe 2 on Apple silicon", COHERE_INSTALL],
 ];
 
 function fail(message: string, json: boolean, usage = false): never {
@@ -30,8 +32,8 @@ function fail(message: string, json: boolean, usage = false): never {
 }
 
 /** A cancel is the user's choice, not a command failure: exit 130 without a cli_error. */
-function reportCancel(json: boolean): void {
-  const message = "Parakeet install cancelled; nothing partial was kept.";
+function reportCancel(json: boolean, engine = "Parakeet"): void {
+  const message = `${engine} install cancelled; nothing partial was kept.`;
   if (json) console.log(JSON.stringify(jsonFailure("cancelled", message)));
   else console.error(c.warn(message));
   setCommandExitCode(130);
@@ -104,8 +106,29 @@ async function installParakeet(json: boolean): Promise<void> {
   }
 }
 
+async function installCohereCommand(json: boolean): Promise<void> {
+  const { installCohere } = await import("../whisper/cohere.js");
+  const spin = json ? null : clack.spinner({ output: process.stderr });
+  const cancellation = createRenderCancellationScope();
+  spin?.start("Checking the Cohere installation...");
+  try {
+    const result = await installCohere(cancellation.signal, (message) =>
+      spin?.message(terminalText(message)),
+    );
+    spin?.stop(c.success(result.changed ? "Cohere installed" : "Cohere is already installed"));
+    if (json) console.log(JSON.stringify({ ok: true, model: COHERE_MODEL, ...result }));
+  } catch (err) {
+    const cancelled = cancellation.signal.aborted;
+    spin?.stop(cancelled ? c.warn("Cohere install cancelled") : c.error("Cohere install failed"));
+    if (cancelled) return reportCancel(json, "Cohere");
+    fail(err instanceof Error ? err.message : String(err), json);
+  } finally {
+    cancellation.dispose();
+  }
+}
+
 type ModelRow = {
-  engine: "parakeet" | "whisper" | "kokoro" | "u2net" | "bge" | "mediapipe" | "opencv";
+  engine: "parakeet" | "cohere" | "whisper" | "kokoro" | "u2net" | "bge" | "mediapipe" | "opencv";
   model: string;
   usedBy: string;
   installed: boolean;
@@ -161,10 +184,12 @@ function describeState(m: ModelRow): string {
     return c.success(m.runner === "parakeet-mlx" ? "installed (parakeet-mlx)" : "installed");
   if (m.engine === "parakeet")
     return c.dim(m.unsupported ?? `not installed: ${PARAKEET_INSTALL_COMMAND}`);
+  if (m.engine === "cohere") return c.dim(m.unsupported ?? `not installed: ${COHERE_INSTALL}`);
   return c.dim(`not installed: downloads on the first ${m.usedBy}`);
 }
 
 async function listModels(json: boolean): Promise<void> {
+  const { cohereStatus } = await import("../whisper/cohere.js");
   const [sherpa, { parakeetRunner }, { listWhisperModels }, tts, cutout, local, hands, opencv] =
     await Promise.all([
       import("../whisper/sherpa.js"),
@@ -196,6 +221,7 @@ async function listModels(json: boolean): Promise<void> {
     ),
     downloadedRow("mediapipe", "hand-landmarker", "measure hands", hands.handModelFiles()),
     downloadedRow("opencv", "haar-face-cascades", "measure face", opencv.openCvFiles()),
+    { engine: "cohere", model: COHERE_MODEL, usedBy: "transcribe", ...cohereStatus() },
   ];
   if (json) {
     console.log(JSON.stringify({ ok: true, models }));
@@ -211,18 +237,23 @@ export default defineCommand({
   meta: {
     name: "models",
     description:
-      "List on-device models and whether each is downloaded (models list, models install parakeet)",
+      "List or install on-device models (models list, models install parakeet, models install cohere)",
   },
   args: {
     action: { type: "positional", description: "list or install", required: true },
-    name: { type: "positional", description: "Model to install: parakeet", required: false },
+    name: {
+      type: "positional",
+      description: "Model to install: parakeet or cohere",
+      required: false,
+    },
     json: { type: "boolean", description: "Print one JSON result, no progress", default: false },
   },
   async run({ args }) {
     if (args.action === "list") return listModels(args.json);
+    if (args.action === "install" && args.name === "cohere") return installCohereCommand(args.json);
     if (args.action !== "install" || args.name !== "parakeet") {
       fail(
-        `Unknown: models ${[args.action, args.name].filter(Boolean).join(" ")}. Try: hyperframes models list, or ${PARAKEET_INSTALL_COMMAND}`,
+        `Unknown: models ${[args.action, args.name].filter(Boolean).join(" ")}. Try: hyperframes models list, ${PARAKEET_INSTALL_COMMAND}, or ${COHERE_INSTALL}`,
         args.json,
         true,
       );

@@ -33,6 +33,10 @@ broader Node.js ecosystem.
   from [csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8](https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8).
   Licensed under [Creative Commons Attribution 4.0 (CC-BY-4.0)](https://creativecommons.org/licenses/by/4.0/).
   It runs on **[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)**, Apache-2.0.
+- **[Cohere Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0)** by Cohere Labs — the
+  optional speech model installed by `hyperframes models install cohere`. It uses the
+  [Nativ 5-bit export](https://huggingface.co/nativ-community/cohere-transcribe-2.0-5bit), Apache-2.0,
+  and runs on [MLX Audio](https://github.com/Neywa-Labs/mlx-audio) and [MLX](https://github.com/ml-explore/mlx), both MIT.
 - The seven 3D-motion catalog pieces (`canopy-part-title`, `glass-shard-title`,
   `code-slice-hero`, `frost-sequence-camera-orbit`, `cuboid-carousel`,
   `orbit-card`, `wireframe-portal-title`) are contributed with their author's

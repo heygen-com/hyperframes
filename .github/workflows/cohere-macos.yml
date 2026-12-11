@@ -1,0 +1,52 @@
+name: Cohere model (macOS arm64)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/cohere-macos.yml"
+      - "packages/cli/scripts/cohere-smoke.mjs"
+      - "packages/cli/scripts/cohere-fixtures.json"
+      - "packages/cli/src/api/transcribe.ts"
+      - "packages/cli/src/whisper/**"
+      - "packages/cli/src/commands/models.ts"
+      - "packages/cli/src/commands/transcribe.ts"
+      - "skills/media-use/scripts/transcribe.mjs"
+
+permissions:
+  contents: read
+
+jobs:
+  transcribe:
+    runs-on: macos-26
+    timeout-minutes: 40
+    env:
+      HYPERFRAMES_NO_TELEMETRY: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - run: |
+          echo "HYPERFRAMES_CACHE_DIR=$RUNNER_TEMP/cohere-cache" >> "$GITHUB_ENV"
+          test "$(uname -m)" = arm64
+          command -v ffmpeg || brew install ffmpeg
+          bun install --frozen-lockfile
+          bun run build
+      - run: bun run --cwd packages/cli test src/whisper src/commands/models.test.ts src/commands/transcribe.test.ts src/printedFailureText.wiring.test.ts
+      - run: node --test skills/media-use/scripts/transcribe.test.mjs
+      - name: Exercise CLI and API with real Cohere weights
+        run: |
+          umask 002
+          node packages/cli/scripts/cohere-smoke.mjs
+      - name: Exercise the bundled API from Electron
+        run: |
+          npm install --prefix "$RUNNER_TEMP/electron" electron@45.7.0 --no-audit --no-fund
+          "$RUNNER_TEMP/electron/node_modules/.bin/electron" packages/cli/scripts/cohere-smoke.mjs

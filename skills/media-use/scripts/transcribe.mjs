@@ -28,7 +28,7 @@ const { values: args } = parseArgs({
   options: {
     input: { type: "string", short: "i" },
     out: { type: "string", short: "o" },
-    engine: { type: "string", default: "auto" }, // auto | parakeet | whisper
+    engine: { type: "string", default: "auto" },
     model: { type: "string", default: "mlx-community/parakeet-tdt-0.6b-v3" },
     json: { type: "boolean", default: false },
     help: { type: "boolean", short: "h", default: false },
@@ -40,12 +40,13 @@ if (args.help) {
   console.log(`media-use transcribe: better-than-whisper local ASR (Parakeet), whisper.cpp fallback
 
 Usage:
-  node transcribe.mjs --input audio.wav [--out audio.transcribe.json] [--engine auto|parakeet|whisper]
+  node transcribe.mjs --input audio.wav [--out audio.transcribe.json] [--engine auto|parakeet|whisper|cohere]
 
 Parakeet (default) beats whisper.cpp on accuracy + speed for English/European
 languages; whisper.cpp (99 languages) is the fallback. Install Parakeet once:
   npx hyperframes models install parakeet   (macOS, Windows, Linux with glibc 2.32+)
-  uv venv ~/.venvs/parakeet && VIRTUAL_ENV=~/.venvs/parakeet uv pip install parakeet-mlx   (Apple Silicon)`);
+  uv venv ~/.venvs/parakeet && VIRTUAL_ENV=~/.venvs/parakeet uv pip install parakeet-mlx   (Apple Silicon)
+  npx hyperframes models install cohere   (Apple silicon, macOS 26+)`);
   process.exit(0);
 }
 
@@ -154,7 +155,10 @@ function runCli(cliEngine) {
     // Under auto or parakeet the CLI may run its own Parakeet; --json says which engine ran.
     const resolved = resolveNpxInvocation(
       ["hyperframes", "transcribe", inputPath, "--dir", workDir, "--engine", cliEngine, "--json"],
-      { stdio: ["ignore", "pipe", "pipe"], timeout: 1_800_000 },
+      {
+        stdio: ["ignore", "pipe", "pipe"],
+        timeout: cliEngine === "cohere" ? undefined : 1_800_000,
+      },
     );
     let stdout;
     try {
@@ -171,6 +175,19 @@ function runCli(cliEngine) {
         `hyperframes transcribe failed (exit ${e.status ?? e.code})${tail ? `:\n${tail}` : ""}`,
       );
     }
+    const detected = () => {
+      try {
+        return JSON.parse(stdout.trim().split("\n").at(-1)).engine;
+      } catch {
+        return undefined;
+      }
+    };
+    const engine = detected();
+    if (cliEngine === "cohere" && engine !== "cohere") {
+      throw new Error(
+        "The HyperFrames CLI did not report Cohere; use a version that supports --engine cohere.",
+      );
+    }
     const produced = join(workDir, "transcript.json");
     if (!existsSync(produced))
       throw new Error("hyperframes transcribe produced no transcript.json");
@@ -183,12 +200,7 @@ function runCli(cliEngine) {
     } catch {
       /* leave undefined */
     }
-    let ran = "whisper";
-    try {
-      ran = JSON.parse(stdout.trim().split("\n").at(-1)).engine === "parakeet" ? "parakeet" : ran;
-    } catch {
-      /* no JSON line: keep whisper */
-    }
+    const ran = engine === "cohere" || engine === "parakeet" ? engine : "whisper";
     report(ran, words);
     return ran;
   } finally {
@@ -197,8 +209,13 @@ function runCli(cliEngine) {
 }
 
 try {
-  const parakeetBin = resolveParakeet();
-  const asked = args.engine === "parakeet" || args.engine === "whisper" ? args.engine : "auto";
+  const asked =
+    args.engine.toLowerCase() === "cohere"
+      ? "cohere"
+      : args.engine === "parakeet" || args.engine === "whisper"
+        ? args.engine
+        : "auto";
+  const parakeetBin = asked === "cohere" ? null : resolveParakeet();
   // Without parakeet-mlx, the CLI's own Parakeet (any OS, `hyperframes models install parakeet`).
   let engine = "parakeet";
   if (asked !== "whisper" && parakeetBin) runParakeet(parakeetBin);

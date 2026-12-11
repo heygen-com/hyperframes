@@ -20,6 +20,7 @@ import { jsonFailure, printFailureLine } from "../utils/jsonError.js";
 export const examples: Example[] = [
   ["Transcribe an audio file", "hyperframes transcribe audio.mp3"],
   ["Transcribe a video file", "hyperframes transcribe video.mp4"],
+  ["Transcribe with Cohere on Apple silicon", "hyperframes transcribe audio.mp3 --engine cohere"],
   [
     "Transcribe on HeyGen, with speakers",
     "hyperframes transcribe interview.mp4 --engine heygen --speakers",
@@ -57,7 +58,7 @@ export default defineCommand({
     engine: {
       type: "string",
       description:
-        "ASR engine: auto (Parakeet if installed and it covers --language, else whisper), parakeet, whisper, or heygen (HeyGen's speech model; bills the HyperFrames plan when signed in, or API credits with a key). Default: auto. Parakeet is more accurate and faster than whisper; install it with `hyperframes models install parakeet`.",
+        "ASR engine: auto (Parakeet if installed and it covers --language, else whisper), parakeet, whisper, cohere (local Cohere Transcribe 2; install with `hyperframes models install cohere`), or heygen (HeyGen's speech model; bills the HyperFrames plan when signed in, or API credits with a key). Default: auto.",
       alias: "e",
     },
     speakers: {
@@ -73,7 +74,7 @@ export default defineCommand({
     language: {
       type: "string",
       description:
-        "Language code (e.g. en, es, ja). Whisper transcribes as this language; Parakeet, used when it covers it, detects the language itself.",
+        "Language code (e.g. en, es, ja). Whisper and Cohere use this hint; Parakeet detects the language itself.",
       alias: "l",
     },
     json: {
@@ -112,7 +113,7 @@ export default defineCommand({
     timeout: {
       type: "string",
       description:
-        "Whisper spawn timeout in ms. Overrides the duration+model auto-scaled " +
+        "Whisper or Cohere process timeout in ms. Overrides the duration-scaled " +
         "default. Increase on slow CPUs (e.g. emulated arm64/x64, low-power " +
         "laptops) where whisper.cpp takes many seconds per audio second on " +
         "medium/large models. Applies to the whisper engine only; Parakeet has " +
@@ -133,7 +134,7 @@ export default defineCommand({
         model: args.model,
         language: args.language,
         installRuntime: args["runtime-install"],
-        timeoutMs: readTimeout(args.timeout)?.ms,
+        timeoutMs: readTimeout(args.timeout, args.engine?.toLowerCase() === "cohere")?.ms,
         captions: { format: args.to, outputPath: args.output, preserveCues: args["preserve-cues"] },
         stopOnProcessSignals: true,
         onStatus: json ? undefined : (message) => ui.spin?.message(terminalText(message)),
@@ -145,7 +146,7 @@ export default defineCommand({
       });
     } catch (err) {
       if (!(err instanceof TranscribeError)) throw err;
-      if (isRunFailure(err)) {
+      if (isRunFailure(err) || (err.code === "no_words" && ui.spin)) {
         reportRunFailure(err, ui.spin, { json, optional: args.optional === true });
       } else {
         reportSetupFailure(err, json, args.timeout);
@@ -168,12 +169,20 @@ type Spinner = ReturnType<typeof clack.spinner>;
  */
 function readTimeout(
   raw: string | undefined,
+  strict = false,
 ): { ms: number; source: string; origin: string } | undefined {
   const source = raw ?? process.env["HYPERFRAMES_TRANSCRIBE_TIMEOUT_MS"];
   if (source == null || source === "") return undefined;
   const origin = raw != null ? "--timeout" : "HYPERFRAMES_TRANSCRIBE_TIMEOUT_MS";
-  return { ms: Number.parseInt(source, 10), source, origin };
+  const ms = strict && !/^\d+$/.test(source.trim()) ? Number.NaN : Number.parseInt(source, 10);
+  return { ms, source, origin };
 }
+
+const runnerLabels = {
+  "mlx-audio": "Cohere Transcribe 2",
+  "parakeet-mlx": "Parakeet",
+  sherpa: "Parakeet",
+};
 
 /** Starts the spinner for a runner, or, after a Parakeet failure, says which runner takes over. */
 function showEngine(
@@ -183,7 +192,9 @@ function showEngine(
 ): Spinner | null {
   // The requested model, as the spinner has always shown it; event.model is the one whisper runs.
   const label = c.accent(
-    event.runner === "whisper" ? terminalText(opts.model ?? DEFAULT_MODEL) : "Parakeet",
+    terminalText(
+      event.runner === "whisper" ? (opts.model ?? DEFAULT_MODEL) : runnerLabels[event.runner],
+    ),
   );
   if (event.fallbackReason !== undefined) {
     spin?.clear();
@@ -196,7 +207,9 @@ function showEngine(
   // --model selects the whisper model only; Parakeet uses its own fixed model.
   if (event.runner !== "whisper" && opts.model && !opts.json) {
     console.error(
-      c.dim(`  Note: --model applies to the whisper engine only; ignored under Parakeet.`),
+      c.dim(
+        `  Note: --model applies to the whisper engine only; ignored under ${terminalText(runnerLabels[event.runner])}.`,
+      ),
     );
   }
   const started = opts.json ? null : clack.spinner();
@@ -226,7 +239,10 @@ function reportSetupFailure(err: TranscribeError, json: boolean, timeoutFlag?: s
   }
   // An unreadable transcript file keeps failing the way it always has: with the parser's own error.
   if (err.code === "invalid_transcript") throw err.cause;
-  const timeout = err.code === "invalid_timeout" ? readTimeout(timeoutFlag) : undefined;
+  const timeout =
+    err.code === "invalid_timeout" && !err.message.startsWith("Cohere")
+      ? readTimeout(timeoutFlag)
+      : undefined;
   if (timeout) {
     failWith(
       `Invalid ${timeout.origin}: "${timeout.source}". Must be an integer >= ${MIN_TIMEOUT_MS} (ms).`,

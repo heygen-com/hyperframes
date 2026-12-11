@@ -1,6 +1,6 @@
 # Transcription
 
-Create normalized word-level timestamps. **Always specify `--model` explicitly** — `npx hyperframes transcribe` uses `small.en` as its default whisper model, which silently translates non-English audio into English.
+Create normalized word-level timestamps. **When using Whisper, specify `--model` explicitly** — the default Whisper model, `small.en`, can translate non-English audio into English.
 
 ```bash
 npx hyperframes transcribe audio.mp3  --model small.en             # known English
@@ -11,7 +11,15 @@ npx hyperframes transcribe subtitles.vtt
 npx hyperframes transcribe openai-response.json
 ```
 
-## Language Rule (Non-Negotiable)
+## Cohere Transcribe 2
+
+On Apple silicon with macOS 26 or later and native Python 3.12, run
+`npx hyperframes models install cohere` once. Then use
+`npx hyperframes transcribe audio.mp3 --engine cohere --language ar`.
+Cohere uses its own verbatim mode and word timings. Omit the language hint
+to let the model choose internally.
+
+## Whisper language selection
 
 `.en` models (`tiny.en` / `base.en` / `small.en` / `medium.en`) **translate** non-English audio into English. This silently destroys the original language.
 

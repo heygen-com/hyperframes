@@ -1,8 +1,9 @@
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { transcribeWithHeygen } from "../heygen/transcribe.js";
 import { normalizeErrorMessage } from "../utils/errorMessage.js";
+import { COHERE_MODEL, cohereLanguage } from "../whisper/cohereModel.js";
 import {
   createRenderCancellationScope,
   stoppedByCancelSignal,
@@ -42,10 +43,10 @@ import { PLAYLIST_LEAVES_FOLDER, playlistLeavingItsFolder } from "../utils/playl
 // finishing even on the fastest hardware for the shortest clip.
 export const MIN_TIMEOUT_MS = 5000;
 
-export type TranscribeEngine = "auto" | "parakeet" | "whisper" | "heygen";
+export type TranscribeEngine = "auto" | "parakeet" | "whisper" | "cohere" | "heygen";
 export type CaptionFormat = "srt" | "vtt";
 /** The program that does the work: Parakeet runs on sherpa-onnx or parakeet-mlx. */
-export type TranscribeRunner = ParakeetRunner | "whisper";
+export type TranscribeRunner = ParakeetRunner | "whisper" | "mlx-audio";
 export type TranscribeProgressEvent = TranscribeProgress;
 export type { TranscriptFormat };
 
@@ -59,8 +60,8 @@ export interface TranscribeCaptionsOptions {
 
 export interface TranscribeEngineEvent {
   runner: TranscribeRunner;
-  engine: "parakeet" | "whisper";
-  /** The model whisper runs, after `language` picks the multilingual twin; whisper engine only. */
+  engine: "parakeet" | "whisper" | "cohere";
+  /** The model used by the selected engine. */
   model: string;
   /** Set when auto mode gave up on Parakeet and this runner takes over. */
   fallbackReason?: string;
@@ -73,7 +74,7 @@ export interface TranscribeOptions {
   input: string;
   /** Where transcript.json goes; caption scripts in this folder's .html files are patched. Default: the input's folder. */
   dir?: string;
-  /** Default "auto": Parakeet when installed and it covers `language`, else whisper; "heygen" runs on HeyGen. */
+  /** Default "auto": Parakeet when installed and it covers `language`, else whisper. Cohere is explicit. */
   engine?: TranscribeEngine;
   /** HeyGen only: label each word with its speaker. */
   speakers?: boolean;
@@ -82,7 +83,7 @@ export interface TranscribeOptions {
   language?: string;
   /** Allow installing the whisper runtime. Model downloads are always allowed. */
   installRuntime?: boolean;
-  /** Whisper spawn timeout, at least MIN_TIMEOUT_MS. Default: scaled to audio length and model. */
+  /** Whisper or Cohere process timeout, at least MIN_TIMEOUT_MS. Default: scaled to audio duration. */
   timeoutMs?: number;
   /** Also write a caption file. With a transcript input, this is the only thing written. */
   captions?: TranscribeCaptionsOptions;
@@ -103,7 +104,7 @@ export interface TranscribeOptions {
 export type TranscribeResult =
   | {
       kind: "transcribed";
-      engine: "parakeet" | "whisper" | "heygen";
+      engine: Exclude<TranscribeEngine, "auto">;
       model: string;
       detectedLanguage: string | null;
       wordCount: number;
@@ -337,7 +338,7 @@ function pickRunner(
   parakeet: () => ParakeetRunner | null,
   language?: string,
   whisperForLanguage = false,
-): TranscribeRunner {
+): Exclude<TranscribeRunner, "mlx-audio"> {
   if (engine === "whisper" || whisperForLanguage || !parakeetSpeaks(language)) return "whisper";
   return parakeet() ?? "whisper";
 }
@@ -359,7 +360,8 @@ function withoutTrailingDots(text: string): string {
   return text.slice(0, end);
 }
 
-const engineOf = (runner: TranscribeRunner) => (runner === "whisper" ? "whisper" : "parakeet");
+const engineOf = (runner: Exclude<TranscribeRunner, "mlx-audio">) =>
+  runner === "whisper" ? "whisper" : "parakeet";
 
 /** The ASR subprocess's last stderr lines, which execFileSync captures but otherwise drops. */
 function failureMessage(err: unknown): string {
@@ -387,12 +389,11 @@ interface EngineTranscript {
 /** Every engine's words end the same way: normalized, patched into caption scripts, and as a sidecar if asked. */
 function finishTranscript(
   result: EngineTranscript,
-  engine: "parakeet" | "whisper" | "heygen",
+  engine: Exclude<TranscribeEngine, "auto">,
   dir: string,
   sidecar: CaptionSidecar | undefined,
+  words = loadTranscript(result.transcriptPath).words,
 ): TranscribeResult {
-  const { words } = loadTranscript(result.transcriptPath);
-
   replaceFileAtomically(result.transcriptPath, JSON.stringify(words, null, 2));
   patchCaptionHtml(dir, words);
   if (sidecar) {
@@ -418,6 +419,73 @@ function finishTranscript(
     transcriptPath: result.transcriptPath,
     ...(sidecar && { captions: { format: sidecar.to, outputPath: sidecar.outPath } }),
   };
+}
+
+async function transcribeOnCohere(
+  inputPath: string,
+  dir: string,
+  sidecar: CaptionSidecar | undefined,
+  options: TranscribeRequest,
+): Promise<TranscribeResult> {
+  const language = parseCohereLanguage(options.language);
+  if ((options.timeoutMs ?? 0) > 2 ** 31 - 1) {
+    throw new TranscribeError("invalid_timeout", "Cohere timeout must be at most 2147483647 ms.");
+  }
+  const scope = options.stopOnProcessSignals ? createRenderCancellationScope() : undefined;
+  const signal = AbortSignal.any(
+    [scope?.signal, options.signal].filter((item) => item !== undefined),
+  );
+  try {
+    const { transcribeWithCohere } = await import("../whisper/cohere.js");
+    options.onEngine?.({ runner: "mlx-audio", engine: "cohere", model: COHERE_MODEL });
+    const { words, durationSeconds } = await transcribeWithCohere(
+      inputPath,
+      language,
+      signal,
+      options,
+    );
+    signal.throwIfAborted();
+    return finishCohereTranscript(words, durationSeconds, dir, sidecar);
+  } catch (cause) {
+    if (signal.aborted)
+      throw new TranscribeError("cancelled", "Transcription cancelled", { cause });
+    if (cause instanceof TranscribeError) throw cause;
+    throw new TranscribeError("failed", failureMessage(cause), { cause });
+  } finally {
+    scope?.dispose();
+  }
+}
+
+function parseCohereLanguage(language?: string): string {
+  try {
+    return cohereLanguage(language);
+  } catch (cause) {
+    throw new TranscribeError("invalid_option", normalizeErrorMessage(cause), { cause });
+  }
+}
+
+function finishCohereTranscript(
+  words: Word[],
+  durationSeconds: number,
+  dir: string,
+  sidecar: CaptionSidecar | undefined,
+): TranscribeResult {
+  const first = words[0];
+  if (!first) throw new TranscribeError("no_words", "Cohere found no spoken words.");
+  mkdirSync(dir, { recursive: true });
+  return finishTranscript(
+    {
+      transcriptPath: join(dir, TRANSCRIPT_FILE),
+      model: COHERE_MODEL,
+      detectedLanguage: null,
+      durationSeconds,
+      speechOnsetSeconds: first.start,
+    },
+    "cohere",
+    dir,
+    sidecar,
+    words,
+  );
 }
 
 async function transcribeOnHeygen(
@@ -449,10 +517,11 @@ async function transcribeAudio(
 ): Promise<TranscribeResult> {
   const engine = (options.engine ?? "auto").toLowerCase();
   if (engine === "heygen") return transcribeOnHeygen(inputPath, dir, sidecar, options);
+  if (engine === "cohere") return transcribeOnCohere(inputPath, dir, sidecar, options);
   if (engine !== "auto" && engine !== "parakeet" && engine !== "whisper") {
     throw new TranscribeError(
       "invalid_option",
-      `Unknown --engine: ${options.engine}. Use auto, parakeet, whisper, or heygen.`,
+      `Unknown --engine: ${options.engine}. Use auto, parakeet, whisper, cohere, or heygen.`,
     );
   }
   const unsupported = sherpaUnsupportedReason();
@@ -494,7 +563,7 @@ async function transcribeAudio(
   let cancellation = runner === "sherpa" || !options.stopOnProcessSignals ? startScope() : null;
   // The CLI's own handlers stop it; its setup, audio prep and parakeet-mlx stay synchronous.
   const librarySignal = options.stopOnProcessSignals ? undefined : cancellation?.signal;
-  const run = (r: TranscribeRunner) => {
+  const run = (r: Exclude<TranscribeRunner, "mlx-audio">) => {
     switch (r) {
       case "sherpa":
         return transcribeWithSherpa(wavPath, dir, {

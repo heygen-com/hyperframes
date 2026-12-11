@@ -226,6 +226,12 @@ describe("models list", () => {
         path: smallEn.path,
       },
     ]);
+    expect(models.at(-1)).toMatchObject({
+      engine: "cohere",
+      model: "cohere-transcribe-2.0",
+      usedBy: "transcribe",
+      installed: false,
+    });
   });
 
   it("reports Parakeet as not installed, with the reason, where this system cannot run it", async () => {
@@ -260,7 +266,7 @@ describe("models list", () => {
     put("tts/voices-v1.0.bin", 2);
     put("cutout/u2net_human_seg.onnx", 2); // short: an interrupted download is not installed
     put("bge/model.onnx", 1);
-    const rows = (await listJson()).models.slice(1);
+    const rows = (await listJson()).models.slice(1, -1);
     expect(rows).toEqual([
       {
         engine: "kokoro",
