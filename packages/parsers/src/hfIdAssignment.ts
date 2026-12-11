@@ -48,8 +48,6 @@ function ownText(el: Element): string {
 }
 
 function getContractAttribute(el: Element, name: string): string | null {
-  const direct = el.getAttribute(name);
-  if (direct !== null) return direct;
   const attrs = el.attributes;
   for (let i = 0; i < attrs.length; i++) {
     const attr = attrs[i]!;

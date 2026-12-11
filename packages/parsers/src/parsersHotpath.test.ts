@@ -47,11 +47,11 @@ describe("parsers hot path", () => {
     expect(linkedomParse.calls).toBe(before + 1);
   });
 
-  it("handles empty, unquoted, and mixed-case data-hf-id attributes in alreadyStamped", () => {
+  it("handles empty and unquoted data-hf-id attributes in alreadyStamped", () => {
     const before = linkedomParse.calls;
-    const unquotedAndUpper =
-      '<!DOCTYPE html><html><head></head><body><div DATA-HF-ID=hf-1><span data-hf-id="hf-2">ok</span></div></body></html>';
-    expect(stampHfIdsInPlace(unquotedAndUpper)).toBe(unquotedAndUpper);
+    const unquoted =
+      '<!DOCTYPE html><html><head></head><body><div data-hf-id=hf-1><span data-hf-id="hf-2">ok</span></div></body></html>';
+    expect(stampHfIdsInPlace(unquoted)).toBe(unquoted);
     expect(linkedomParse.calls).toBe(before);
 
     const emptyAttr =
@@ -92,15 +92,62 @@ describe("parsers hot path", () => {
     );
   });
 
-  it("treats duplicate data-hf-id with an empty or bare first attribute as unstamped", () => {
-    for (const dup of [
-      '<div data-hf-id="" data-hf-id="abc">t</div>',
-      '<span data-hf-id data-hf-id=x data-hf-id="">t</span>',
-    ]) {
-      expect(ensureHfIds(dup)).not.toBe(dup);
-      expect(ensureHfIds(dup)).toMatch(/data-hf-id="hf-[a-z0-9]{4}"/);
-      expect(stampHfIdsInPlace(dup)).not.toBe(dup);
-      expect(stampHfIdsInPlace(dup)).toMatch(/data-hf-id="hf-[a-z0-9]{4}"/);
+  it("matches full parser on duplicate, bare, empty, and mixed-case data-hf-id forms", () => {
+    const bareFirst = '<span data-hf-id data-hf-id=x data-hf-id="">t</span>';
+    expect(ensureHfIds(bareFirst)).toBe(bareFirst);
+    expect(stampHfIdsInPlace(bareFirst)).toMatch(
+      /^<span data-hf-id data-hf-id=x data-hf-id="hf-[a-z0-9]{4}">t<\/span>$/,
+    );
+
+    const upperFirst = '<span DATA-HF-ID="c" data-hf-id="">t</span><p>q</p>';
+    expect(ensureHfIds(upperFirst)).toBe(
+      '<span DATA-HF-ID="c" data-hf-id="">t</span><p data-hf-id="hf-62je">q</p>',
+    );
+    expect(stampHfIdsInPlace(upperFirst)).toBe(
+      '<span DATA-HF-ID="c" data-hf-id="">t</span><p data-hf-id="hf-62je">q</p>',
+    );
+
+    const emptyFirst = '<div data-hf-id="" data-hf-id="abc">t</div>';
+    expect(ensureHfIds(emptyFirst)).toMatch(/^<div data-hf-id="hf-[a-z0-9]{4}">t<\/div>$/);
+    expect(stampHfIdsInPlace(emptyFirst)).toMatch(
+      /^<div data-hf-id="hf-[a-z0-9]{4}" data-hf-id="abc">t<\/div>$/,
+    );
+
+    const forms = [
+      "data-hf-id",
+      'data-hf-id=""',
+      "data-hf-id=''",
+      'data-hf-id="x"',
+      "data-hf-id='x'",
+      "data-hf-id=x",
+      'DATA-HF-ID="x"',
+      "DATA-HF-ID",
+      'DATA-HF-ID=""',
+      'class="a"',
+      "disabled",
+      "/",
+    ];
+    for (const a of forms) {
+      for (const b of forms) {
+        const html = `<span ${a} ${b}>t</span>`;
+        const before = linkedomParse.calls;
+        const out = stampHfIdsInPlace(html);
+        if (linkedomParse.calls === before) {
+          // Fast-path hit is sound iff linkedom sees a non-empty data-hf-id and minting changes nothing.
+          expect(out).toBe(html);
+          const { document } = parseHTML(
+            `<!DOCTYPE html><html><head></head><body>${html}</body></html>`,
+          );
+          const el = document.body.firstElementChild;
+          const exactId = el?.getAttribute("data-hf-id") ?? "";
+          const contractId =
+            Array.from(el?.attributes ?? []).find(
+              (attr) => attr.name.toLowerCase() === "data-hf-id",
+            )?.value ?? "";
+          expect(exactId.length).toBeGreaterThan(0);
+          expect(contractId.length).toBeGreaterThan(0);
+        }
+      }
     }
   });
 });
