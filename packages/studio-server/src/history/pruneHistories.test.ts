@@ -138,7 +138,7 @@ describe("pruneGoneProjectHistories", () => {
     rmSync(gone.projectDir, { recursive: true, force: true });
     rmSync(unmounted.projectDir, { recursive: true, force: true });
     editRecord(historyRoot, unmounted.id, (rec) => ({ ...rec, dev: -999 }));
-    const elsewhere = { tempDir: historyRoot };
+    const elsewhere = { tempDir: historyRoot, homeDir: historyRoot };
 
     expect(
       await prunedIds(historyRoot, {
@@ -276,9 +276,41 @@ describe("pruneGoneProjectHistories", () => {
     rmSync(dirname(deleted.projectDir), { recursive: true, force: true });
 
     const later = pastKeepWindow();
-    expect(await prunedIds(historyRoot, { tempDir: historyRoot, now: later })).toEqual([
-      deleted.id,
-    ]);
+    expect(
+      await prunedIds(historyRoot, { tempDir: historyRoot, homeDir: historyRoot, now: later }),
+    ).toEqual([deleted.id]);
+  });
+
+  it("prunes a deleted home project's history when the recorded device number is stale, as after a reboot", async () => {
+    const historyRoot = tempDir("hf-prune-root-");
+    const home = tempDir("hf-prune-home-");
+    const rebooted = await projectWithHistory(historyRoot, { projectDir: join(home, "project") });
+    const onDrive = await projectWithHistory(historyRoot, {
+      projectDir: join(tempDir("hf-prune-drive-"), "project"),
+    });
+    await Promise.all([rebooted, onDrive].map(({ history }) => history.close()));
+    for (const { id } of [rebooted, onDrive])
+      editRecord(historyRoot, id, (record) => ({ ...record, dev: Number(record.dev) + 1 }));
+    rmSync(rebooted.projectDir, { recursive: true, force: true });
+    rmSync(dirname(onDrive.projectDir), { recursive: true, force: true });
+
+    const later = pastKeepWindow();
+    expect(
+      await prunedIds(historyRoot, { tempDir: historyRoot, homeDir: home, now: later }),
+    ).toEqual([rebooted.id]);
+    expect(existsSync(join(historyRoot, onDrive.id))).toBe(true);
+  });
+
+  it("prunes a deleted temp project's history when the recorded device number is stale", async () => {
+    const historyRoot = tempDir("hf-prune-root-");
+    const scratch = await projectWithHistory(historyRoot, {
+      projectDir: join(tempDir("hf-prune-scratch-"), "project"),
+    });
+    await scratch.history.close();
+    editRecord(historyRoot, scratch.id, (record) => ({ ...record, dev: Number(record.dev) + 1 }));
+    rmSync(dirname(scratch.projectDir), { recursive: true, force: true });
+
+    expect(await prunedIds(historyRoot)).toEqual([scratch.id]);
   });
 
   it("prunes a history recorded without its disk only when its folder is there without the project", async () => {
