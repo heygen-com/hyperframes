@@ -163,7 +163,7 @@ it("removes an older elements file before capturing, and rejects an unwritable p
 }, 120_000);
 
 const ffmpeg = findFFmpeg();
-it.skipIf(!ffmpeg)(
+it.skipIf(!ffmpeg && !process.env.CI)(
   "lists a video by its own tag and selector, not its injected frame",
   async () => {
     const videoDir = join(dir, "video");
@@ -195,8 +195,13 @@ it.skipIf(!ffmpeg)(
     await run({ dir: videoDir, output: join(videoDir, "out"), at: "1", elements: file });
     const [frame] = (JSON.parse(readFileSync(file, "utf8")) as Sidecar).frames;
     const media = frame!.elements.filter((e) => e.kind === "media");
-    expect(media.map((e) => [e.tag, e.selector])).toEqual([["video", "#v"]]);
-    expect(media[0]!.box).toEqual([0, 0, 0.5, 0.5]);
+    expect(new Map(media.map((e) => [e.selector, [e.tag, e.box]]))).toEqual(
+      new Map([
+        ["#v", ["video", [0, 0, 0.5, 0.5]]],
+        ["#own", ["video", [0.5, 0, 0.75, 0.5]]],
+        ["#wrapped", ["video", [0, 0.5, 0.25, 1]]],
+      ]),
+    );
   },
   120_000,
 );
