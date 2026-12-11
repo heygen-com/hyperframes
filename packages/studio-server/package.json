@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/studio-server",
-  "version": "0.10.30",
+  "version": "0.10.33",
   "repository": {
     "type": "git",
     "url": "https://github.com/heygen-com/hyperframes",
@@ -128,6 +128,12 @@
       "node": "./dist/helpers/mediaRange.js",
       "import": "./src/helpers/mediaRange.ts",
       "types": "./src/helpers/mediaRange.ts"
+    },
+    "./project-signature": {
+      "bun": "./src/helpers/projectSignature.ts",
+      "node": "./dist/helpers/projectSignature.js",
+      "import": "./src/helpers/projectSignature.ts",
+      "types": "./src/helpers/projectSignature.ts"
     }
   },
   "publishConfig": {
@@ -228,6 +234,11 @@
         "import": "./dist/helpers/mediaRange.js",
         "types": "./dist/helpers/mediaRange.d.ts",
         "default": "./dist/helpers/mediaRange.js"
+      },
+      "./project-signature": {
+        "import": "./dist/helpers/projectSignature.js",
+        "types": "./dist/helpers/projectSignature.d.ts",
+        "default": "./dist/helpers/projectSignature.js"
       }
     },
     "main": "./dist/index.js",

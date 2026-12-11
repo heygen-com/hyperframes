@@ -20,12 +20,12 @@
     "unpacked": 181497
   },
   "@hyperframes/inspector": {
-    "packed": 976808,
-    "unpacked": 4060000
+    "packed": 807206,
+    "unpacked": 2935807
   },
   "@hyperframes/lint": {
-    "packed": 203043,
-    "unpacked": 784238
+    "packed": 216476,
+    "unpacked": 834843
   },
   "@hyperframes/parsers": {
     "packed": 246501,
@@ -56,7 +56,7 @@
     "unpacked": 20051300
   },
   "@hyperframes/studio-server": {
-    "packed": 221697,
-    "unpacked": 843981
+    "packed": 233600,
+    "unpacked": 903000
   }
 }

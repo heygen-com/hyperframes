@@ -1,6 +1,6 @@
 import { terminalText, terminalTextDeep } from "@hyperframes/core";
 import { defineCommand } from "../utils/defineCommand.js";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isWithinProjectRoot, readProjectFile } from "@hyperframes/parsers/asset-resolution";
 import { templateContent } from "@hyperframes/parsers/sub-composition-validity";
@@ -14,8 +14,12 @@ import {
 import type { Example } from "./_examples.js";
 import { c } from "../ui/colors.js";
 import { ensureDOMParser } from "../utils/dom.js";
-import { resolveProject } from "../utils/project.js";
-import { leftOutNotice, stageReferencedFiles } from "../utils/stageReferencedFiles.js";
+import { projectRootForFile, resolveProject } from "../utils/project.js";
+import {
+  leftOutNotice,
+  singleFileStage,
+  stageReferencedFiles,
+} from "../utils/stageReferencedFiles.js";
 import { CliUsageError } from "../utils/commandResult.js";
 import { parsePositiveIntegerArg } from "../utils/integerArg.js";
 import { withMeta } from "../utils/updateCheck.js";
@@ -967,21 +971,7 @@ async function captureOnionShot(
   }
 }
 
-export async function singleFileStage(file: string, projectDir: string) {
-  const { extractStandaloneEntryFromIndex, isTemplateEntry } =
-    await import("@hyperframes/core/compiler");
-  const index = join(projectDir, "index.html");
-  const entryFile = relative(projectDir, file).split(sep).join("/");
-  const scene = readFileSync(file, "utf8");
-  const mounted =
-    file !== index &&
-    existsSync(index) &&
-    isTemplateEntry(scene) &&
-    extractStandaloneEntryFromIndex(readFileSync(index, "utf8"), entryFile, scene) !== null;
-  return mounted
-    ? { root: projectDir, entries: [index, file], entryFile }
-    : { root: dirname(file), entries: [file], entryFile: basename(file) };
-}
+export { singleFileStage };
 
 interface ShotScope {
   projectDir: string | undefined;
@@ -1007,7 +997,7 @@ export function resolveScope(args: { target?: string; selector?: string }): Shot
     const entryPath = resolve(raw);
     comps = [surfaceComposition(entry.text, basename(entryPath), entryPath)];
     projectName = basename(entryPath);
-    projectDir = findProjectRoot(entryPath);
+    projectDir = projectRootForFile(entryPath);
     entryFile = relative(projectDir, entryPath).split(sep).join("/");
     singleFile = entryPath;
   } else {
@@ -1041,18 +1031,6 @@ export function resolveScope(args: { target?: string; selector?: string }): Shot
       );
   }
   return { comps, allComps, projectName, projectDir, entryFile, singleFile };
-}
-
-function findProjectRoot(entryPath: string): string {
-  const entryDir = dirname(entryPath);
-  let candidate = entryDir;
-  for (;;) {
-    if (existsSync(join(candidate, "index.html"))) return candidate;
-    if (existsSync(join(candidate, ".git"))) return entryDir;
-    const parent = dirname(candidate);
-    if (parent === candidate) return entryDir;
-    candidate = parent;
-  }
 }
 
 function isEmptyComposition(cmp: SurfacedComposition): boolean {

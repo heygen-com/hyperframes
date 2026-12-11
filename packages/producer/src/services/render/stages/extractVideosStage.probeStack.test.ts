@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 const { extractMediaMetadataMock } = vi.hoisted(() => ({ extractMediaMetadataMock: vi.fn() }));
 
@@ -54,5 +54,25 @@ describe("a failed HDR probe in the debug log", () => {
       /DBG HDR color-space probe failed .*\[cause\]: TypeError: \\"error\\" is not a function/,
     );
     expect(log).toMatch(/DBG .*at spawnProbeThatThrows/);
+  });
+
+  it("probes local HDR PNG, JPEG, and SVG images from headers without calling ffprobe", async () => {
+    extractMediaMetadataMock.mockClear();
+    const dir = mkdtempSync(join(tmpdir(), "hf-probe-fast-"));
+    tempDirs.push(dir);
+    const jpgPath = join(dir, "photo.jpg");
+    const svgPath = join(dir, "icon.svg");
+    const hdrPngPath = resolve(__dirname, "../../../../tests/hdr-regression/src/hdr-photo-pq.png");
+    writeFileSync(jpgPath, Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46]));
+    writeFileSync(svgPath, '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+
+    expect(await probeColorSpaceSafely(jpgPath, undefined)).toBeNull();
+    expect(await probeColorSpaceSafely(svgPath, undefined)).toBeNull();
+    expect(await probeColorSpaceSafely(hdrPngPath, undefined)).toEqual({
+      colorPrimaries: "bt2020",
+      colorTransfer: "smpte2084",
+      colorSpace: "gbr",
+    });
+    expect(extractMediaMetadataMock).not.toHaveBeenCalled();
   });
 });

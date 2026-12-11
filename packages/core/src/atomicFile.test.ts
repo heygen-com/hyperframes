@@ -11,6 +11,7 @@ import {
   createFileAtomically,
   isAtomicTempPath,
   replaceFileAtomically,
+  replaceFileAtomicallyAsync,
   resolveWritePath,
 } from "./atomicFile.js";
 
@@ -162,6 +163,231 @@ describe("replaceFileAtomically", () => {
     replaceFileAtomically(join(dir, "new.html"), "new");
 
     expect(fs.statSync(join(dir, "new.html")).mode).toBe(fs.statSync(join(dir, "plain.html")).mode);
+  });
+
+  it("does not fsync on the caller's thread unless durable is requested", () => {
+    const dir = mkdtempSync(join(tmpdir(), "atomic-file-nofsync-test-"));
+    dirs.push(dir);
+    const file = join(dir, "index.html");
+    let fsyncs = 0;
+    const operations = {
+      openSync: fs.openSync,
+      writeFileSync: fs.writeFileSync,
+      fsyncSync: (fd: number) => {
+        fsyncs++;
+        return fs.fsyncSync(fd);
+      },
+      closeSync: fs.closeSync,
+      chmodSync: fs.chmodSync,
+      renameSync: fs.renameSync,
+      unlinkSync: fs.unlinkSync,
+    };
+
+    replaceFileAtomically(file, "<p>fast</p>", 0o644, operations);
+
+    expect(fsyncs).toBe(0);
+    expect(readFileSync(file, "utf8")).toBe("<p>fast</p>");
+  });
+
+  it("fsyncs the temporary file before renaming and the parent directory after when durable is true", () => {
+    const dir = mkdtempSync(join(tmpdir(), "atomic-file-fsync-test-"));
+    dirs.push(dir);
+    const file = join(dir, "video-state.json");
+    writeFileSync(file, '{"old":true}');
+    const events: string[] = [];
+    const openPaths = new Map<number, string>();
+    const operations = {
+      openSync: (path: fs.PathLike, flags: fs.OpenMode, mode?: fs.Mode | null) => {
+        const fd = fs.openSync(path, flags, mode ?? undefined);
+        const label = String(path) === dir ? "dir" : "temp";
+        openPaths.set(fd, label);
+        events.push(`open:${label}`);
+        return fd;
+      },
+      writeFileSync: (target: fs.PathOrFileDescriptor, data: string | NodeJS.ArrayBufferView) => {
+        events.push(`write:${typeof target === "number" ? openPaths.get(target) : String(target)}`);
+        return fs.writeFileSync(target, data);
+      },
+      fsyncSync: (fd: number) => {
+        events.push(`fsync:${openPaths.get(fd)}`);
+        return fs.fsyncSync(fd);
+      },
+      closeSync: (fd: number) => {
+        events.push(`close:${openPaths.get(fd)}`);
+        openPaths.delete(fd);
+        return fs.closeSync(fd);
+      },
+      chmodSync: fs.chmodSync,
+      renameSync: (from: fs.PathLike, to: fs.PathLike) => {
+        events.push("rename");
+        return fs.renameSync(from, to);
+      },
+      unlinkSync: fs.unlinkSync,
+    };
+
+    replaceFileAtomically(file, '{"next":true}', 0o644, operations, { durable: true });
+
+    expect(readFileSync(file, "utf8")).toBe('{"next":true}');
+    expect(events.slice(0, 5)).toEqual([
+      "open:temp",
+      "write:temp",
+      "fsync:temp",
+      "close:temp",
+      "rename",
+    ]);
+    if (process.platform !== "win32") {
+      expect(events.slice(5)).toEqual(["open:dir", "fsync:dir", "close:dir"]);
+    }
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "ignores unsupported directory fsync errors after renaming when durable is true",
+    () => {
+      const dir = mkdtempSync(join(tmpdir(), "atomic-file-dirsync-einval-"));
+      dirs.push(dir);
+      const file = join(dir, "state.json");
+      const openPaths = new Map<number, string>();
+      let dirSynced = false;
+      const operations = {
+        openSync: (path: fs.PathLike, flags: fs.OpenMode, mode?: fs.Mode | null) => {
+          const fd = fs.openSync(path, flags, mode ?? undefined);
+          openPaths.set(fd, String(path));
+          return fd;
+        },
+        writeFileSync: fs.writeFileSync,
+        fsyncSync: (fd: number) => {
+          if (openPaths.get(fd) === dir) {
+            dirSynced = true;
+            throw Object.assign(new Error("EINVAL"), { code: "EINVAL" });
+          }
+          return fs.fsyncSync(fd);
+        },
+        closeSync: (fd: number) => {
+          openPaths.delete(fd);
+          return fs.closeSync(fd);
+        },
+        chmodSync: fs.chmodSync,
+        renameSync: fs.renameSync,
+        unlinkSync: fs.unlinkSync,
+      };
+
+      replaceFileAtomically(file, '{"ok":true}', 0o644, operations, { durable: true });
+      expect(dirSynced).toBe(true);
+      expect(readFileSync(file, "utf8")).toBe('{"ok":true}');
+    },
+  );
+});
+
+describe("replaceFileAtomicallyAsync", () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("fsyncs the temporary file before renaming and the parent directory after on POSIX", async () => {
+    const fsp = await import("node:fs/promises");
+    const dir = mkdtempSync(join(tmpdir(), "atomic-async-fsync-"));
+    dirs.push(dir);
+    const file = join(dir, "video-state.json");
+    writeFileSync(file, '{"old":true}');
+    const events: string[] = [];
+    const operations = {
+      open: async (path: fs.PathLike, flags: string | number, mode?: fs.Mode) => {
+        const label = String(path) === dir ? "dir" : "temp";
+        events.push(`open:${label}`);
+        const handle = await fsp.open(path, flags, mode);
+        return {
+          writeFile: async (data: string | Uint8Array, encoding?: BufferEncoding) => {
+            events.push(`write:${label}`);
+            await handle.writeFile(data, encoding);
+          },
+          sync: async () => {
+            events.push(`sync:${label}`);
+            await handle.sync();
+          },
+          close: async () => {
+            events.push(`close:${label}`);
+            await handle.close();
+          },
+        };
+      },
+      chmod: fsp.chmod,
+      rename: async (from: fs.PathLike, to: fs.PathLike) => {
+        events.push("rename");
+        await fsp.rename(from, to);
+      },
+      unlink: fsp.unlink,
+    };
+
+    await replaceFileAtomicallyAsync(file, '{"next":true}', 0o644, operations);
+
+    expect(readFileSync(file, "utf8")).toBe('{"next":true}');
+    expect(events.slice(0, 5)).toEqual([
+      "open:temp",
+      "write:temp",
+      "sync:temp",
+      "close:temp",
+      "rename",
+    ]);
+    if (process.platform !== "win32") {
+      expect(events.slice(5)).toEqual(["open:dir", "sync:dir", "close:dir"]);
+    }
+  });
+
+  it("ignores unsupported file fsync errors like EINVAL while completing the replace", async () => {
+    const fsp = await import("node:fs/promises");
+    const dir = mkdtempSync(join(tmpdir(), "atomic-async-sync-einval-"));
+    dirs.push(dir);
+    const file = join(dir, "video-state.json");
+    const operations = {
+      open: async (path: fs.PathLike, flags: string | number, mode?: fs.Mode) => {
+        const handle = await fsp.open(path, flags, mode);
+        return {
+          writeFile: (data: string | Uint8Array, encoding?: BufferEncoding) =>
+            handle.writeFile(data, encoding),
+          sync: async () => {
+            throw Object.assign(new Error("EINVAL"), { code: "EINVAL" });
+          },
+          close: () => handle.close(),
+        };
+      },
+      chmod: fsp.chmod,
+      rename: fsp.rename,
+      unlink: fsp.unlink,
+    };
+
+    await replaceFileAtomicallyAsync(file, '{"ok":true}', 0o644, operations);
+    expect(readFileSync(file, "utf8")).toBe('{"ok":true}');
+  });
+
+  it("removes the temporary file and keeps the target when sync fails", async () => {
+    const fsp = await import("node:fs/promises");
+    const dir = mkdtempSync(join(tmpdir(), "atomic-async-sync-fail-"));
+    dirs.push(dir);
+    const file = join(dir, "video-state.json");
+    writeFileSync(file, '{"kept":true}');
+    const operations = {
+      open: async (path: fs.PathLike, flags: string | number, mode?: fs.Mode) => {
+        const handle = await fsp.open(path, flags, mode);
+        return {
+          writeFile: (data: string | Uint8Array, encoding?: BufferEncoding) =>
+            handle.writeFile(data, encoding),
+          sync: async () => {
+            throw Object.assign(new Error("EIO"), { code: "EIO" });
+          },
+          close: () => handle.close(),
+        };
+      },
+      chmod: fsp.chmod,
+      rename: fsp.rename,
+      unlink: fsp.unlink,
+    };
+
+    await expect(
+      replaceFileAtomicallyAsync(file, '{"lost":true}', 0o644, operations),
+    ).rejects.toThrow("EIO");
+    expect(readFileSync(file, "utf8")).toBe('{"kept":true}');
+    expect(fs.readdirSync(dir)).toEqual(["video-state.json"]);
   });
 });
 
