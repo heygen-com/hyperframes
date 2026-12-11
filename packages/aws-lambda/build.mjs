@@ -22,46 +22,50 @@ import { execSync } from "node:child_process";
 import { mkdirSync, rmSync } from "node:fs";
 import { writePrebuiltTemplate } from "./scripts/prebuilt-template.mjs";
 
+const typesOnly = process.argv.includes("--types-only");
+
 rmSync("dist", { recursive: true, force: true });
 mkdirSync("dist", { recursive: true });
 
-const sharedOpts = {
-  bundle: true,
-  platform: "node",
-  target: "node22",
-  format: "esm",
-  minify: false,
-  external: [
-    "@aws-sdk/client-ecr",
-    "@aws-sdk/client-lambda",
-    "@aws-sdk/client-s3",
-    "@aws-sdk/client-sfn",
-    "@aws-sdk/s3-request-presigner",
-    "@hyperframes/producer",
-    "@hyperframes/producer/distributed",
-    "@hyperframes/producer/s3",
-    "@sparticuz/chromium",
-    "aws-cdk-lib",
-    "constructs",
-    "ffmpeg-static",
-    "ffprobe-static",
-    "puppeteer-core",
-    "tar",
-  ],
-};
+if (!typesOnly) {
+  const sharedOpts = {
+    bundle: true,
+    platform: "node",
+    target: "node22",
+    format: "esm",
+    minify: false,
+    external: [
+      "@aws-sdk/client-ecr",
+      "@aws-sdk/client-lambda",
+      "@aws-sdk/client-s3",
+      "@aws-sdk/client-sfn",
+      "@aws-sdk/s3-request-presigner",
+      "@hyperframes/producer",
+      "@hyperframes/producer/distributed",
+      "@hyperframes/producer/s3",
+      "@sparticuz/chromium",
+      "aws-cdk-lib",
+      "constructs",
+      "ffmpeg-static",
+      "ffprobe-static",
+      "puppeteer-core",
+      "tar",
+    ],
+  };
 
-await build({
-  ...sharedOpts,
-  entryPoints: {
-    index: "src/index.ts",
-    handler: "src/handler.ts",
-    "sdk/index": "src/sdk/index.ts",
-    "cdk/index": "src/cdk/index.ts",
-  },
-  outdir: "dist",
-  splitting: true,
-  chunkNames: "_chunks/[name]-[hash]",
-});
+  await build({
+    ...sharedOpts,
+    entryPoints: {
+      index: "src/index.ts",
+      handler: "src/handler.ts",
+      "sdk/index": "src/sdk/index.ts",
+      "cdk/index": "src/cdk/index.ts",
+    },
+    outdir: "dist",
+    splitting: true,
+    chunkNames: "_chunks/[name]-[hash]",
+  });
+}
 
 // esbuild doesn't emit .d.ts. tsc does, with a build-only tsconfig that
 // drops the workspace `paths` overrides so `@hyperframes/producer` resolves
@@ -73,7 +77,13 @@ execSync(
   { stdio: "inherit" },
 );
 
-// The template ships in every build, so a PR packs and size-checks what a release publishes.
-writePrebuiltTemplate("../..", "prebuilt");
+if (!typesOnly) {
+  // The template ships in every build, so a PR packs and size-checks what a release publishes.
+  writePrebuiltTemplate("../..", "prebuilt");
+}
 
-console.log("[Build] Complete: dist/{index,handler,sdk/index,cdk/index}.js + dist/_chunks + .d.ts");
+console.log(
+  typesOnly
+    ? "[Build] Complete: dist .d.ts"
+    : "[Build] Complete: dist/{index,handler,sdk/index,cdk/index}.js + dist/_chunks + .d.ts",
+);

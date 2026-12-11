@@ -182,7 +182,12 @@ import {
   audioWorkDir,
 } from "./render/shared.js";
 import { frameCacheOptions } from "./render/frameCacheBudget.js";
-import { buildRenderErrorDetails } from "./render/cleanup.js";
+import {
+  appendPreservedVideoPath,
+  buildRenderErrorDetails,
+  cleanWorkDirExcept,
+  hasNonEmptyFile,
+} from "./render/cleanup.js";
 import { describeMissingPath, type MissingPathFacts } from "./render/missingPath.js";
 import { publishRenderFailure } from "./render/renderEventPublisher.js";
 import { EncoderInterruptedError } from "./render/encoderInterruption.js";
@@ -3276,10 +3281,15 @@ async function renderJob(
     signal: abortSignal,
   });
   const log = execution.logger;
+  let preservedVideoPath: string | null = null;
   execution.defer("remove workDir", () => {
     if (job.config.debug) return;
     if (job.status === "complete" && process.env.KEEP_TEMP === "1") {
       log.info("KEEP_TEMP=1, leaving workDir on disk for inspection", { workDir });
+      return;
+    }
+    if (preservedVideoPath) {
+      cleanWorkDirExcept(workDir, preservedVideoPath);
       return;
     }
     rmSync(workDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
@@ -3295,6 +3305,9 @@ async function renderJob(
       pipelineStart,
       execution,
       assertRenderActive,
+      preserveVideoOnly: (path) => {
+        preservedVideoPath = path;
+      },
     });
   } finally {
     await execution.dispose();
@@ -3320,6 +3333,7 @@ async function executeRenderPipeline(input: {
   pipelineStart: number;
   execution: RenderExecutionContext;
   assertRenderActive?: () => void;
+  preserveVideoOnly?: (path: string) => void;
 }): Promise<void> {
   const {
     job,
@@ -3330,6 +3344,7 @@ async function executeRenderPipeline(input: {
     pipelineStart,
     execution,
     assertRenderActive,
+    preserveVideoOnly,
   } = input;
   const log = execution.logger;
   const eventPublisher = execution.events;
@@ -6270,22 +6285,38 @@ async function executeRenderPipeline(input: {
         observability,
         "assemble",
         captureStageObservationData({ hasAudio }),
-        () =>
-          runAssembleStage({
-            job,
-            videoOnlyPath,
-            audioOutputPath,
-            audioPeakVerified,
-            audioPcmPath: deliverySourcePath,
-            outputPath: stagedOutputPath,
-            hasAudio,
-            format: outputFormat,
-            hlsSegmentSeconds,
-            ffmpegProcessTimeout: cfg.ffmpegProcessTimeout,
-            abortSignal: executionSignal,
-            assertNotAborted,
-            onProgress,
-          }),
+        async () => {
+          try {
+            return await runAssembleStage({
+              job,
+              videoOnlyPath,
+              audioOutputPath,
+              audioPeakVerified,
+              audioPcmPath: deliverySourcePath,
+              outputPath: stagedOutputPath,
+              hasAudio,
+              format: outputFormat,
+              hlsSegmentSeconds,
+              ffmpegProcessTimeout: cfg.ffmpegProcessTimeout,
+              abortSignal: executionSignal,
+              assertNotAborted,
+              onProgress,
+            });
+          } catch (error) {
+            if (
+              !(error instanceof RenderCancelledError) &&
+              !executionSignal.aborted &&
+              hasNonEmptyFile(videoOnlyPath)
+            ) {
+              preserveVideoOnly?.(videoOnlyPath);
+              log.warn("[Render] Assemble failed; keeping encoded video-only file", {
+                videoOnlyPath,
+              });
+              throw appendPreservedVideoPath(error, videoOnlyPath);
+            }
+            throw error;
+          }
+        },
       );
       perfStages.assembleMs = assembleRes.assembleMs;
     } else {
