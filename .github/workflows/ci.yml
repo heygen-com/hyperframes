@@ -179,6 +179,9 @@ jobs:
               - "skills-manifest.json"
               - "scripts/lint-skills.ts"
               - "scripts/check-skill-mirror.mjs"
+              - "scripts/check-skill-list.mjs"
+              - "CLAUDE.md"
+              - "README.md"
               - "package.json"
               - ".github/workflows/ci.yml"
               - ".github/actions/install-ffmpeg-linux/**"
@@ -1092,6 +1095,8 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
       - name: Lint SKILL.md files across skills/, .claude/skills/, .agents/skills/
         run: bun scripts/lint-skills.ts
+      - name: Verify every skill list and count matches skills/
+        run: node scripts/check-skill-list.mjs
       - name: Verify .claude/skills/ and .agents/skills/ are byte-identical
         run: node scripts/check-skill-mirror.mjs
 

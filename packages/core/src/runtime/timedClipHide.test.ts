@@ -72,6 +72,12 @@ describe("hideTimedClipsUntilFirstPass", () => {
       `[${CLIP_HIDDEN_ATTR}][${CLIP_HIDDEN_ATTR}] *`,
     );
   });
+
+  it("skips the temporary first-pass hide sheet when deferFirstPass is false while keeping permanent clip rules", () => {
+    hideTimedClipsUntilFirstPass({ deferFirstPass: false });
+    expect(document.querySelector("style[data-hf-first-pass-hide]")).toBeNull();
+    expect(injectedSelectors()).toContain(`[${CLIP_HIDDEN_ATTR}][${CLIP_HIDDEN_ATTR}] *`);
+  });
 });
 
 describe("keepInlineHideRulesForOlderShaders", () => {
