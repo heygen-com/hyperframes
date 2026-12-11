@@ -26,12 +26,16 @@ const NAME_ARGS = new Map(
     removeEventListener: 0,
   }),
 );
-// The arguments after the target that hold settings or members to copy; a tween's position is not one.
-const OBJECT_ARGS = new Map(
-  Object.entries({ assign: Infinity, defineProperties: 1, set: 1, to: 1, from: 1, fromTo: 2 }),
-);
-const objectArgs = (call: Ast): unknown[] =>
-  (call.arguments as unknown[]).slice(1, (OBJECT_ARGS.get(calleeName(call)) ?? 0) + 1);
+export type Settings = Map<string, number[]>;
+
+// The arguments that hold settings or members to copy; a tween's position is not one.
+function objectArgs(call: Ast, settings: Settings): unknown[] {
+  const [name, args] = [calleeName(call), call.arguments as unknown[]];
+  if (name === "assign") return args.slice(1);
+  return [...(settings.get(name) ?? []), ...(name === "defineProperties" ? [1] : [])].map(
+    (at) => args[at],
+  );
+}
 
 export function calleeName(call: Ast): string {
   const callee = call.callee as Ast;
@@ -110,49 +114,33 @@ export const readAsKey = (node: Ast, child: Ast): boolean =>
   KEY_ROOTS[node.type]?.(node, child) === true;
 
 /** The values whose own keys become another object's: spread into it, or handed over as its settings. */
-export function keyObjects(node: Ast): unknown[] {
+export function keyObjects(node: Ast, settings: Settings): unknown[] {
   if (node.type === "ObjectExpression")
     return (node.properties as Ast[]).filter((one) => one.type === "SpreadElement");
-  return node.type === "CallExpression" ? objectArgs(node) : [];
+  return node.type === "CallExpression" ? objectArgs(node, settings) : [];
 }
 
-const READERS = new Set(["Object", "JSON", "Reflect"]);
-const PATTERNS = new Set(["ObjectPattern", "ArrayPattern"]);
-const isPattern = (node: unknown) => isAst(node) && PATTERNS.has(node.type);
+const isParam = (parent: Ast, node: Ast) => (parent.params as unknown[]).includes(node);
+const declares = (parent: Ast, node: Ast) => parent.id === node;
 
-function argumentsRead(call: Ast): unknown[] {
-  const callee = call.callee as Ast;
-  if (callee.type !== "MemberExpression") return [];
-  const name = calleeName(call);
-  if (ITERATES.has(name) || ELEMENTS.has(name)) return [callee.object];
-  const object = callee.object as Ast;
-  if (object.type === "Identifier" && READERS.has(String(object.name)))
-    return call.arguments as unknown[];
-  return objectArgs(call);
-}
-
-const READS: Record<string, (node: Ast) => unknown[]> = {
-  ForInStatement: (node) => [node.right],
-  ForOfStatement: (node) => [node.right],
-  SpreadElement: (node) => [node.argument],
-  VariableDeclarator: (node) => (isPattern(node.id) ? [node.init] : []),
-  AssignmentExpression: (node) => (isPattern(node.left) ? [node.right] : []),
-  CallExpression: argumentsRead,
-};
-
-/** The values `node` reads every member of: looped over, spread, destructured or handed to a reader of them all. */
-export const readWhole = (node: Ast): unknown[] => READS[node.type]?.(node) ?? [];
-
-const WRITTEN: Record<string, (parent: Ast, member: Ast, above: Ast | null) => boolean> = {
-  AssignmentExpression: (parent, member) => parent.left === member && parent.operator === "=",
+const WRITTEN: Record<string, (parent: Ast, node: Ast, above: Ast | null) => boolean> = {
+  AssignmentExpression: (parent, node) => parent.left === node && parent.operator === "=",
   ArrayPattern: () => true,
   RestElement: () => true,
-  AssignmentPattern: (parent, member) => parent.left === member,
-  ForInStatement: (parent, member) => parent.left === member,
-  ForOfStatement: (parent, member) => parent.left === member,
-  Property: (_parent, _member, above) => above?.type === "ObjectPattern",
+  UpdateExpression: () => true,
+  AssignmentPattern: (parent, node) => parent.left === node,
+  ForInStatement: (parent, node) => parent.left === node,
+  ForOfStatement: (parent, node) => parent.left === node,
+  Property: (_parent, _node, above) => above?.type === "ObjectPattern",
+  VariableDeclarator: declares,
+  CatchClause: (parent, node) => parent.param === node,
+  ClassDeclaration: declares,
+  ClassExpression: declares,
+  FunctionDeclaration: (parent, node) => declares(parent, node) || isParam(parent, node),
+  FunctionExpression: (parent, node) => declares(parent, node) || isParam(parent, node),
+  ArrowFunctionExpression: isParam,
 };
 
-/** Whether a member, held by `parent` inside `above`, is only written there. */
-export const onlyWritten = (member: Ast, parent: Ast | null, above: Ast | null): boolean =>
-  parent !== null && WRITTEN[parent.type]?.(parent, member, above) === true;
+/** Whether `node`, held by `parent` inside `above`, is only written or declared there. */
+export const writtenAt = (node: Ast, parent: Ast | null, above: Ast | null): boolean =>
+  parent !== null && WRITTEN[parent.type]?.(parent, node, above) === true;

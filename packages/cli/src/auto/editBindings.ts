@@ -8,10 +8,10 @@ import {
   ITERATES,
   keyLeaves,
   keyObjects,
-  onlyWritten,
   readAsKey,
-  readWhole,
+  type Settings,
   valueLeaves,
+  writtenAt,
 } from "./editFlows.js";
 import { type Ast, childrenOf, isAst, nameOf, patternLeaves, scopeOf } from "./editScope.js";
 
@@ -37,13 +37,12 @@ interface Source {
 interface Write {
   binding: Binding;
   source: Source;
-  key: string | null;
 }
 
 interface Heap {
   binding: Binding;
   names: Binding[];
-  reads: Set<string | null>;
+  read: boolean;
 }
 
 interface Spot {
@@ -65,7 +64,7 @@ interface Page {
   writes: Write[];
   keyed: Set<Binding>;
   results: Map<object, Binding>;
-  reads: Map<Binding, Set<string | null>>;
+  settings: Settings;
 }
 
 type Kept = (word: string) => boolean;
@@ -146,6 +145,12 @@ function visitName(page: Page, node: Ast, frames: Frame[], tree: number, key: bo
   if (key) page.keyed.add(binding);
 }
 
+// A list's or a string's length is a number whatever its words are.
+const isLength = (node: Ast) =>
+  node.type === "MemberExpression" && !node.computed && nameOf(node.property) === "length";
+const keyBelow = (node: Ast, child: Ast, key: boolean) =>
+  (key && !isLength(node)) || readAsKey(node, child);
+
 function framesIn(node: Ast, frames: Frame[]): Frame[] {
   const own = scopeOf(node);
   // A classic script's top-level let and const are shared with every other script on the page.
@@ -173,7 +178,7 @@ function visit(
       child === node.discriminant ? frames : inner,
       node,
       tree,
-      key || readAsKey(node, child),
+      keyBelow(node, child, key),
     );
   page.nodes.push(node);
 }
@@ -208,11 +213,38 @@ function contextsOf(page: Page, fn: Ast): Context[] {
   return [call ? { how: "handed", nodes: [call], mask: fn } : { how: "declared", nodes: [] }];
 }
 
+const stepOf = (up: Ast, at: Ast): string => {
+  if (up.type === "ArrayPattern") return String((up.elements as unknown[]).indexOf(at));
+  return up.type === "Property" && !up.computed ? (nameOf(up.key) ?? "") : up.type.charAt(0);
+};
+
+function placeOf(page: Page, site: Ast, pattern: unknown): string {
+  const steps: string[] = [];
+  let [at, up] = [site, page.parents.get(site) ?? null];
+  while (at !== pattern && up) {
+    steps.push(stepOf(up, at));
+    [at, up] = [up, page.parents.get(up) ?? null];
+  }
+  return steps.reverse().join(".");
+}
+
+// The names a pattern binds share one label for the pattern and its value, each with its own place in it, so a long
+// destructuring is shaped once.
 function given(page: Page, pattern: unknown, how: string, nodes: unknown[], mask?: Ast): void {
   const leaves = identifiers(pattern);
   const sites = new Set(leaves);
+  if (leaves.length < 2) {
+    for (const site of leaves)
+      page.refs.get(site)?.sources.push({ how, nodes: [pattern, ...nodes], site, sites, mask });
+    return;
+  }
+  const whole = blank("", null, -1);
+  page.all.push(whole);
+  whole.sources.push({ how, nodes: [pattern, ...nodes], sites, mask });
   for (const site of leaves)
-    page.refs.get(site)?.sources.push({ how, nodes: [pattern, ...nodes], site, sites, mask });
+    page.refs
+      .get(site)
+      ?.sources.push({ how: `${how} ${placeOf(page, site, pattern)}`, nodes: [], link: whole });
 }
 
 const INDEX: Context = { how: "index", nodes: [] };
@@ -282,8 +314,13 @@ function holdersOf(page: Page, node: unknown): Binding[] {
 function linked(page: Page, pattern: unknown, value: unknown): void {
   const leaves = valueLeaves(value);
   if (!leaves.length) return;
-  for (const leaf of patternLeaves(pattern))
-    for (const target of holdersOf(page, leaf)) linkLeaves(page, target, leaves);
+  const [first, ...rest] = patternLeaves(pattern).flatMap((leaf) => holdersOf(page, leaf));
+  linkLeaves(page, first, leaves);
+  const functions = leaves.filter(isFunctionLike);
+  for (const one of rest) {
+    if (first) page.aliases.push([one, first]);
+    linkLeaves(page, one, functions);
+  }
 }
 
 function declared(page: Page, node: Ast): void {
@@ -313,9 +350,9 @@ function windowWrite(page: Page, member: Ast, value: unknown): void {
 function memberGiven(page: Page, member: Ast, value: unknown): void {
   const nodes = [keyOf(member), value];
   if (nodes.every((one) => wordsOnly(one, page.kept))) return;
-  const [source, key] = [{ how: "member", nodes, maybe: plainOf(nodes) }, memberKey(member)];
+  const source = { how: "member", nodes, maybe: plainOf(nodes) };
   for (const binding of holdersOf(page, member.object)) {
-    if (binding.scope || !WINDOWS.has(binding.name)) page.writes.push({ binding, source, key });
+    if (binding.scope || !WINDOWS.has(binding.name)) page.writes.push({ binding, source });
     else if (isName(member.object)) windowWrite(page, member, value);
   }
 }
@@ -353,8 +390,7 @@ function mutated(page: Page, call: Ast): void {
   const [target, args, how]: Change = changedBy(call) ?? [null, [], ""];
   const words = args.every((one) => wordsOnly(one, page.kept));
   for (const binding of holdersOf(page, target)) {
-    if (!words)
-      page.writes.push({ binding, source: { how, nodes: args, maybe: plainOf(args) }, key: null });
+    if (!words) page.writes.push({ binding, source: { how, nodes: args, maybe: plainOf(args) } });
     if (how.startsWith("mutate")) for (const arg of args) linkTo(page, binding, arg);
   }
 }
@@ -417,57 +453,41 @@ function reach(edges: Map<Binding, Binding[]>, starts: Iterable<Binding>): Set<B
   return seen;
 }
 
-const memberKey = (member: Ast): string | null =>
-  member.computed ? null : nameOf(member.property);
-
-function readAs(page: Page, holder: Binding, key: string | null): void {
-  const keys = page.reads.get(holder) ?? new Set<string | null>();
-  keys.add(key);
-  page.reads.set(holder, keys);
-}
-
-// A member is read where its value is used, at the end of a chain: `rows[0].x` reads `x` of what `rows` holds.
-const chained = (member: Ast, parent: Ast | null) =>
-  parent?.type === "MemberExpression" && parent.object === member;
 const above = (page: Page, node: Ast | null) => (node ? (page.parents.get(node) ?? null) : null);
 
-function memberRead(page: Page, member: Ast): void {
-  const parent = above(page, member);
-  if (chained(member, parent) || onlyWritten(member, parent, above(page, parent))) return;
-  for (const holder of holdersOf(page, member.object)) readAs(page, holder, memberKey(member));
+// A name is read wherever its value is used: anywhere but where it is declared or written, or at the start of a member
+// chain that is only written (`rows[0].x = v`). A reader the check does not model still counts.
+function readAt(page: Page, node: Ast): boolean {
+  let [at, parent] = [node, above(page, node)];
+  while (parent?.type === "MemberExpression" && parent.object === at)
+    [at, parent] = [parent, above(page, parent)];
+  return !writtenAt(at, parent, above(page, parent));
 }
 
-function readsOf(page: Page, node: Ast): void {
-  if (node.type === "MemberExpression") return memberRead(page, node);
-  for (const one of readWhole(node))
-    for (const holder of holdersOf(page, one)) readAs(page, holder, null);
-}
-
-const readBack = (reads: Set<string | null>, key: string | null) =>
-  reads.has(null) || (key === null ? reads.size > 0 : reads.has(key));
-
-// A write through one name changes the object every name it was copied to or from still holds, and counts where that
-// object's member is read back. A global the scripts never declare (document, gsap) is the browser's, and a write to
-// one of its members labels none of the page's names.
+// A write through one name changes the object every name it was copied to or from still holds, and counts unless no
+// name holding that object is ever read. A global the scripts never declare (document, gsap) is the browser's, and a
+// write to one of its members labels none of the page's names.
 function spreadWrites(page: Page): void {
   const edges = sharing(page);
   const own = new Set(page.all.filter((one) => one.scope || one.sources.length));
+  const read = new Set(page.all.filter((one) => one.uses.some((use) => readAt(page, use))));
   const heaps = new Map<Binding, Heap>();
-  for (const { binding, source, key } of page.writes) {
-    const heap = heaps.get(binding) ?? heapOf(page, [...reach(edges, [binding])], heaps);
-    if (!readBack(heap.reads, key)) continue;
+  for (const { binding, source } of page.writes) {
+    const heap = heaps.get(binding) ?? heapOf([...reach(edges, [binding])], read, heaps);
+    if (!heap.read) continue;
     if (!heap.binding.sources.length) opened(page, heap, own);
     heap.binding.sources.push(source);
   }
 }
 
 // The writes into one object, held once and linked from every name that holds it.
-function heapOf(page: Page, names: Binding[], heaps: Map<Binding, Heap>): Heap {
-  const heap: Heap = { binding: blank("", null, -1), names, reads: new Set() };
-  for (const one of names) {
-    heaps.set(one, heap);
-    for (const key of page.reads.get(one) ?? []) heap.reads.add(key);
-  }
+function heapOf(names: Binding[], read: Set<Binding>, heaps: Map<Binding, Heap>): Heap {
+  const heap: Heap = {
+    binding: blank("", null, -1),
+    names,
+    read: names.some((one) => read.has(one)),
+  };
+  for (const one of names) heaps.set(one, heap);
   return heap;
 }
 
@@ -496,7 +516,7 @@ const GIVES: Record<string, (page: Page, node: Ast) => void> = {
 };
 
 function keysRead(page: Page, node: Ast): void {
-  for (const one of keyObjects(node))
+  for (const one of keyObjects(node, page.settings))
     for (const leaf of keyLeaves(one)) {
       const binding = isName(leaf) ? page.refs.get(leaf) : undefined;
       if (binding) page.keyed.add(binding);
@@ -506,7 +526,6 @@ function keysRead(page: Page, node: Ast): void {
 function sourcesOf(page: Page, node: Ast): void {
   GIVES[node.type]?.(page, node);
   keysRead(page, node);
-  readsOf(page, node);
   if (!isFunctionLike(node)) return;
   parameters(page, node);
   if (node.expression === true) linkTo(page, resultOf(page, node), node.body);
@@ -588,6 +607,7 @@ interface Skeleton {
   parts: string[];
   plain: string[];
   slots: Binding[];
+  passed: boolean[];
   maybe: boolean;
   link?: Binding;
 }
@@ -601,6 +621,8 @@ class Writer {
   parts: string[] = [""];
   plain: string[] = [""];
   slots: Binding[] = [];
+  passed: boolean[] = [];
+  passing = 0;
   root: Ast = NONE;
   constructor(
     readonly page: Page,
@@ -612,6 +634,7 @@ class Writer {
   }
   slot(binding: Binding): void {
     this.slots.push(binding);
+    this.passed.push(this.passing > 0);
     this.parts.push("");
     this.plain.push("");
   }
@@ -677,8 +700,25 @@ function shapeInto(node: unknown, out: Writer): void {
   if (isFunctionLike(node)) return out.text(`(${node.type})`);
   if (markInto(node, out)) return;
   out.text(`(${node.type}`);
-  for (const [key, value] of Object.entries(node)) fieldInto(key, value, out);
+  fieldsInto(node, out);
   out.text(")");
+}
+
+// What a page's own helper is handed, called by name, doesn't make its result a key's source: the result is judged
+// where it is used.
+function helperCall(node: Ast, page: Page): boolean {
+  const binding = isCall(node) && isName(node.callee) ? page.refs.get(node.callee) : undefined;
+  return binding !== undefined && (binding.scope !== null || binding.sources.length > 0);
+}
+
+function fieldsInto(node: Ast, out: Writer): void {
+  const helper = helperCall(node, out.page);
+  for (const [key, value] of Object.entries(node)) {
+    const passing = helper && key === "arguments" ? 1 : 0;
+    out.passing += passing;
+    fieldInto(key, value, out);
+    out.passing -= passing;
+  }
 }
 
 function skeletonOf(page: Page, source: Source): Skeleton {
@@ -689,8 +729,8 @@ function skeletonOf(page: Page, source: Source): Skeleton {
     shapeInto(node, out);
   }
   if (source.link) out.slot(source.link);
-  const { parts, plain, slots } = out;
-  return { parts, plain, slots, maybe: source.maybe === true, link: source.link };
+  const { parts, plain, slots, passed } = out;
+  return { parts, plain, slots, passed, maybe: source.maybe === true, link: source.link };
 }
 
 function filled(skeleton: Skeleton, label: (binding: Binding) => string): string {
@@ -704,11 +744,15 @@ function filled(skeleton: Skeleton, label: (binding: Binding) => string): string
 
 const digest = (text: string) => createHash("sha256").update(text).digest("base64url").slice(0, 16);
 
-function dependencies(skeletons: Map<Binding, Skeleton[]>): Map<Binding, Binding[]> {
+const slotsOf = (one: Skeleton, keys: boolean) =>
+  keys ? one.slots.filter((_, k) => !one.passed[k]) : one.slots;
+
+/** The names each label is built from; for `keys`, only those whose words can reach it as a key. */
+function dependencies(skeletons: Map<Binding, Skeleton[]>, keys = false): Map<Binding, Binding[]> {
   return new Map(
     [...skeletons].map(([binding, list]) => [
       binding,
-      [...new Set(list.flatMap((one) => one.slots))],
+      [...new Set(list.flatMap((one) => slotsOf(one, keys)))],
     ]),
   );
 }
@@ -817,7 +861,7 @@ function labelAll(page: Page): void {
       binding.sources.map((one) => skeletonOf(page, one)),
     );
   }
-  const skeletons = counted(built, reach(dependencies(built), page.keyed));
+  const skeletons = counted(built, reach(dependencies(built, true), page.keyed));
   for (const group of new Components(dependencies(skeletons)).run(page.all))
     labelGroup(group, skeletons);
 }
@@ -849,7 +893,7 @@ function fingerprintOf(page: Page, node: Ast): string {
 }
 
 /** Labels for every name in a page's scripts, read together: a global one script writes is the one another reads. */
-export function bindingsOf(trees: Ast[], kept: Kept): Bindings {
+export function bindingsOf(trees: Ast[], kept: Kept, settings: Settings): Bindings {
   const page: Page = {
     refs: new WeakMap(),
     parents: new WeakMap(),
@@ -864,7 +908,7 @@ export function bindingsOf(trees: Ast[], kept: Kept): Bindings {
     writes: [],
     keyed: new Set(),
     results: new Map(),
-    reads: new Map(),
+    settings,
   };
   trees.forEach((tree, k) => visit(page, tree, [], null, k, false));
   for (const spots of page.spots) spots.sort((a, b) => a.start - b.start);

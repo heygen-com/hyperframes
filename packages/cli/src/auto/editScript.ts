@@ -278,7 +278,7 @@ const keptWord = (text: string) =>
   handlerText(text) ||
   LOOKUP_WORDS.has(text);
 
-export const pageBindingsOf = (trees: Ast[]): Bindings => bindingsOf(trees, keptWord);
+export const pageBindingsOf = (trees: Ast[]): Bindings => bindingsOf(trees, keptWord, VARS_AT);
 
 const pieceInto = (text: string, into: Reach) =>
   bump(into.forms, `${PIECE} (${JSON.stringify(text)})`);

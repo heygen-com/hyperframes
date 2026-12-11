@@ -28,8 +28,12 @@ ${LOOK}
 ${ACT}
 ${SAY}
   const title = document.getElementById("title");
+  function order(list) {
+    return list.map((_, k) => k);
+  }
+  const ORDER = order(SAY);
   SAY.forEach((word, k) => {
-    title.textContent = word + STEPS[k];
+    title.textContent = word + STEPS[ORDER[k]] + SAY[SAY.length - 1];
   });
   const LATE = SAY.length * 0.5;
   function paint(el) {
@@ -68,9 +72,9 @@ const effectOf = (template: string): Effect => ({
   max: 4,
 });
 
-const saved = (old: string, now: string) => {
-  const made = compose({ ...effectOf(PAGE), template: PAGE.replace(old, () => now) }, clip).html;
-  return () => savedPage(made, effectOf(PAGE), clip, finish);
+const saved = (old: string, now: string, page = PAGE) => {
+  const made = compose({ ...effectOf(page), template: page.replace(old, () => now) }, clip).html;
+  return () => savedPage(made, effectOf(page), clip, finish);
 };
 
 describe("a kept form's names stand for what they stood for", () => {
@@ -131,6 +135,25 @@ describe("a kept form's names stand for what they stood for", () => {
     expect(() => applied(PAGE, [{ old: LOOK, new: `${LOOK}\n  look = P;` }])).toThrow(
       /now standing for other values/,
     );
+  });
+});
+
+describe("an object read by a library or a helper is changed through a copy", () => {
+  const COPY = `${LOOK}\n  const copy = look;\n  copy.fill = P.color;`;
+  it.each([
+    ["a timeline's settings", "    gsap.timeline(look);"],
+    ["a timeline's defaults", "    gsap.timeline({ defaults: look });"],
+    ["a quick tween's settings", '    gsap.quickTo(el, "x", look);'],
+    [
+      "a helper that copies its members",
+      "    function copyOver(t, o) {\n      for (const k in o) t.setAttribute(k, o[k]);\n    }\n    copyOver(el, look);",
+    ],
+    ["a member of another object", "    const box = { a: look };\n    gsap.set(el, box.a);"],
+    ["a library call's argument", "    gsap.set(el, gsap.utils.interpolate(look, look, 0.5));"],
+  ])("%s", (_name, reader) => {
+    const page = PAGE.replace(LOOP, () => reader);
+    expect(() => applied(page, [{ old: LOOK, new: COPY }])).toThrow(Refused);
+    expect(saved(LOOK, COPY, page)).toThrow(Refused);
   });
 });
 
