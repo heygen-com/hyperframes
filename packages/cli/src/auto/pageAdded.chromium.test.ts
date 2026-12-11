@@ -82,6 +82,14 @@ const PLAYS: Record<string, string> = {
     document.querySelector("style").textContent +=
       "@media (min-width: 9000px) { #card { background: url(https://elsewhere.example/q\\\\'x.png) } }";
   });`,
+  styledScheme: `document.addEventListener("DOMContentLoaded", () => {
+    document.querySelector("style").textContent +=
+      "@media (min-width: 9000px) { #card { background: url(https\\\\3a //elsewhere.example/q\\\\'x.png) } }";
+  });`,
+  styledFont: `document.addEventListener("DOMContentLoaded", () => {
+    document.querySelector("style").textContent +=
+      "@font-face { font-family: Later; src: url(https\\\\3a //elsewhere.example/f\\\\27 .woff) }";
+  });`,
   styledOwn: `document.addEventListener("DOMContentLoaded", () => {
     document.querySelector("style").textContent += "#card { background: url(pic.png); font-family: 'Sale Sans' }";
   });`,
@@ -202,6 +210,8 @@ describe.runIf(executablePath)("what a page's scripts add to it as Chrome plays 
     ["styled", /the address https:\/\/elsewhere\.example\/bg\.png/],
     ["styledEscaped", /the address https:\/\/elsewhere\.example\/esc\.png/],
     ["styledQuote", /the address https:\/\/elsewhere\.example\/q/],
+    ["styledScheme", /the address https:\/\/elsewhere\.example\/q'x\.png/],
+    ["styledFont", /the address https:\/\/elsewhere\.example\/f'\.woff/],
   ])(
     "refuses the %s a value brings, so the effect comes out as for an address off the origin",
     async (name, why) => {
