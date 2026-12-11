@@ -2557,51 +2557,109 @@
   // Canvas-breach floor: entrance nudges stay quiet; matches the connector threshold scale.
   const PANEL_BREACH_FLOOR_PX = 24;
   const PANEL_BREACH_FLOOR_FRACTION = 0.025;
+  // Compact pills/badges with text and standalone SVGs visibly clip well below the hero panel floor.
+  const COMPACT_EDGE_CROP_FLOOR_PX = 8;
+  const STANDALONE_SVG_MIN_AREA = 2500;
   // A hero-sized panel stuck on the edge is drift; a small painted bleed is usually decoration.
   const PANEL_HERO_AREA_FRACTION = 0.1;
+  const SVG_ART_SELECTOR =
+    "path, circle, rect, polygon, polyline, ellipse, line, text, image, use, foreignObject";
 
-  // Painted panels breaching the canvas: text is canvas_overflow's, media is frame_out_of_frame's, panels were nobody's.
+  // Union visible drawn children, clipped to the <svg> viewport when overflow clips.
+  function standaloneSvgArtRect(element) {
+    if (element.tagName.toLowerCase() !== "svg" || element.ownerSVGElement) return null;
+    const rects = [];
+    for (const child of Array.from(element.querySelectorAll(SVG_ART_SELECTOR))) {
+      if (child.closest(CONNECTOR_SKIP_CONTAINERS) || !isVisibleElement(child)) continue;
+      rects.push(toRect(child.getBoundingClientRect()));
+    }
+    const art = unionRects(rects);
+    if (!art) return null;
+    const clip = overflowRegion(element, getComputedStyle(element));
+    return clip ? cropRect(art, clip) : art;
+  }
+
+  function hasFlaggedAncestor(element, flagged) {
+    for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+      if (flagged.has(parent)) return true;
+    }
+    return false;
+  }
+
+  // Hero panels cede only on direct text breach; compact text pills cede on any descendant text breach.
+  function hasBreachingText(element, rootRect, tolerance, includeDescendants) {
+    const nodes = includeDescendants
+      ? [element, ...Array.from(element.querySelectorAll("*"))]
+      : [element];
+    for (const node of nodes) {
+      if (!hasOwnTextCandidate(node, true)) continue;
+      const textRect = textRectFor(node, true);
+      if (textRect && overflowFor(textRect, rootRect, tolerance)) return true;
+    }
+    return false;
+  }
+
+  function edgeCropCandidate(element, rootRect, rootArea, floor, compactFloor) {
+    const painted = isPaintedPanel(element);
+    const artRect = painted ? null : standaloneSvgArtRect(element);
+    if (!painted && !artRect) return null;
+    const rect = artRect || toRect(element.getBoundingClientRect());
+    const area = rectArea(rect);
+    if (area >= rootArea * 0.95 || intersectionArea(rect, rootRect) <= 0) return null;
+    if (artRect && area < STANDALONE_SVG_MIN_AREA) return null;
+    const text = textContentFor(element);
+    const isHero = area >= rootArea * PANEL_HERO_AREA_FRACTION;
+    const compactTextPanel = painted && text.length > 0 && !isHero;
+    const breachFloor = compactTextPanel || artRect ? compactFloor : floor;
+    const overflow = overflowFor(rect, rootRect, breachFloor);
+    if (!overflow) return null;
+    return {
+      rect,
+      overflow,
+      text,
+      compactTextPanel,
+      standaloneSvg: Boolean(artRect),
+      severity: isHero || compactTextPanel || artRect ? "warning" : "info",
+    };
+  }
+
+  // Painted panels and standalone SVGs breaching the canvas: text is canvas_overflow's, media is frame_out_of_frame's.
   function panelOutOfCanvasIssues(root, rootRect, time, tolerance, escapedElements) {
     const issues = [];
     const floor = Math.max(
       PANEL_BREACH_FLOOR_PX,
       Math.min(rootRect.width, rootRect.height) * PANEL_BREACH_FLOOR_FRACTION,
     );
+    const compactFloor = Math.max(COMPACT_EDGE_CROP_FLOOR_PX, tolerance);
     const rootArea = rectArea(rootRect);
     const flagged = new Set();
     for (const element of Array.from(root.querySelectorAll("*"))) {
       if (!isVisibleElement(element) || hasAllowOverflowFlag(element)) continue;
       if (escapedElements.has(element)) continue;
-      // Ownership is geometric and strict-mutex: any text breach past canvas_overflow's own
-      // tolerance cedes the element to canvas_overflow; in-bounds text leaves the panel finding.
-      if (hasOwnTextCandidate(element, true)) {
-        const textRect = textRectFor(element, true);
-        if (textRect && overflowFor(textRect, rootRect, tolerance)) continue;
-      }
-      const rect = toRect(element.getBoundingClientRect());
-      if (rectArea(rect) >= rootArea * 0.95) continue;
-      // Fully off-canvas paints nothing — that is a parked entrance, not drift.
-      if (intersectionArea(rect, rootRect) <= 0) continue;
-      const overflow = overflowFor(rect, rootRect, floor);
-      if (!overflow || !isPaintedPanel(element)) continue;
-      if (element.parentElement && flagged.has(element.parentElement)) {
+      const candidate = edgeCropCandidate(element, rootRect, rootArea, floor, compactFloor);
+      if (!candidate) continue;
+      if (hasBreachingText(element, rootRect, tolerance, candidate.compactTextPanel)) continue;
+      if (hasFlaggedAncestor(element, flagged)) {
         flagged.add(element);
         continue;
       }
       flagged.add(element);
       issues.push({
         code: "panel_out_of_canvas",
-        severity: rectArea(rect) >= rootArea * PANEL_HERO_AREA_FRACTION ? "warning" : "info",
+        severity: candidate.severity,
         time,
         selector: uniqueSelectorFor(element),
         containerSelector: uniqueSelectorFor(root),
-        text: textContentFor(element).slice(0, 48),
-        message: "Painted panel extends outside the composition canvas.",
-        rect,
+        text: candidate.text.slice(0, 48),
+        message: candidate.standaloneSvg
+          ? "SVG graphic extends outside the composition canvas."
+          : "Painted panel extends outside the composition canvas.",
+        rect: candidate.rect,
         containerRect: rootRect,
-        overflow,
-        fixHint:
-          "Move the panel inward, or mark intentional off-canvas animation with data-layout-allow-overflow.",
+        overflow: candidate.overflow,
+        fixHint: candidate.standaloneSvg
+          ? "Move or resize the SVG inward, or mark intentional off-canvas art with data-layout-allow-overflow."
+          : "Move the panel inward, or mark intentional off-canvas animation with data-layout-allow-overflow.",
       });
     }
     return issues;

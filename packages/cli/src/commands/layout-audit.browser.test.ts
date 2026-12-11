@@ -1610,6 +1610,159 @@ describe("layout-audit.browser coordinate-frame findings", () => {
     expect(issues.some((issue) => issue.code === "canvas_overflow")).toBe(true);
   });
 
+  it("warns when a compact text-bearing pill is cropped at the frame edge", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+        <div id="pill"><span id="pill-text">Route A</span></div>
+        <div id="hero-card"><span id="hero-text">Wide card</span></div>
+        <div id="empty-bleed"></div>
+      </div>
+    `;
+    installGeometry(
+      {
+        root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        pill: rect({ left: 820, top: 1034, width: 280, height: 60 }),
+        "pill-text": rect({ left: 860, top: 1044, width: 120, height: 24 }),
+        "pill-textText": rect({ left: 860, top: 1044, width: 120, height: 24 }),
+        // Hero-sized card (>= 10% of canvas) with a 10px bleed stays under the hero floor (~27px).
+        "hero-card": rect({ left: 730, top: 200, width: 1200, height: 400 }),
+        "hero-text": rect({ left: 800, top: 240, width: 180, height: 32 }),
+        "hero-textText": rect({ left: 800, top: 240, width: 180, height: 32 }),
+        "empty-bleed": rect({ left: -40, top: 400, width: 160, height: 160 }),
+      },
+      {
+        pill: { backgroundColor: "rgb(15, 23, 42)" },
+        "hero-card": { backgroundColor: "rgb(15, 23, 42)" },
+        "empty-bleed": { backgroundColor: "rgb(200, 180, 120)" },
+      },
+    );
+    installAuditScript();
+
+    const issues = runAudit().filter((issue) => issue.code === "panel_out_of_canvas");
+    expect(issues.find((issue) => issue.selector === "#pill")).toMatchObject({
+      code: "panel_out_of_canvas",
+      severity: "warning",
+      selector: "#pill",
+      overflow: { bottom: 14 },
+    });
+    expect(issues.some((issue) => issue.selector === "#hero-card")).toBe(false);
+    expect(issues.find((issue) => issue.selector === "#empty-bleed")).toMatchObject({
+      severity: "info",
+    });
+  });
+
+  it("cedes compact pills on breaching descendant text, keeps hero panel warning when child text crops, and skips grandchildren", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+        <div id="breaching-pill"><span id="breaching-label">Overflowing</span></div>
+        <div id="hero-with-child"><p id="hero-child-text">Cropped line</p></div>
+        <div id="outer-card"><div id="mid"><div id="inner-pill"><span id="inner-text">Inside</span></div></div></div>
+      </div>
+    `;
+    installGeometry(
+      {
+        root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        "breaching-pill": rect({ left: 1700, top: 100, width: 240, height: 60 }),
+        "breaching-label": rect({ left: 1760, top: 115, width: 166, height: 24 }),
+        "breaching-labelText": rect({ left: 1760, top: 115, width: 166, height: 24 }),
+        // Hero card 100px off the bottom with a child <p> cropped by 20px keeps its warning.
+        "hero-with-child": rect({ left: 100, top: 780, width: 1200, height: 400 }),
+        "hero-child-text": rect({ left: 140, top: 1060, width: 400, height: 40 }),
+        "hero-child-textText": rect({ left: 140, top: 1060, width: 400, height: 40 }),
+        "outer-card": rect({ left: 1400, top: 400, width: 800, height: 600 }),
+        mid: rect({ left: 1420, top: 420, width: 760, height: 560 }),
+        "inner-pill": rect({ left: 1700, top: 440, width: 260, height: 60 }),
+        "inner-text": rect({ left: 1720, top: 452, width: 80, height: 24 }),
+        "inner-textText": rect({ left: 1720, top: 452, width: 80, height: 24 }),
+      },
+      {
+        "breaching-pill": { backgroundColor: "rgb(15, 23, 42)" },
+        "hero-with-child": { backgroundColor: "rgb(20, 20, 30)" },
+        "outer-card": { backgroundColor: "rgb(20, 20, 30)" },
+        "inner-pill": { backgroundColor: "rgb(30, 41, 59)" },
+      },
+    );
+    installAuditScript();
+
+    const issues = runAudit();
+    const panels = issues.filter((issue) => issue.code === "panel_out_of_canvas");
+    expect(panels.some((issue) => issue.selector === "#breaching-pill")).toBe(false);
+    expect(
+      issues.some(
+        (issue) => issue.code === "canvas_overflow" && issue.selector === "#breaching-label",
+      ),
+    ).toBe(true);
+    expect(panels.find((issue) => issue.selector === "#hero-with-child")).toMatchObject({
+      code: "panel_out_of_canvas",
+      severity: "warning",
+      overflow: { bottom: 100 },
+    });
+    expect(
+      issues.some(
+        (issue) => issue.code === "canvas_overflow" && issue.selector === "#hero-child-text",
+      ),
+    ).toBe(true);
+    expect(panels.map((issue) => issue.selector)).toEqual(["#hero-with-child", "#outer-card"]);
+  });
+
+  it("warns when drawn standalone SVG art is cropped at the frame edge and ignores viewport-clipped art, padded viewports, defs-only, full-canvas, or opted-out SVGs", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+        <svg id="badge"><path id="badge-art" d="M 0 0 L 200 180" /></svg>
+        <svg id="sprite"><use id="sprite-use" href="#icon" /></svg>
+        <svg id="corner-blob"><circle id="corner-blob-art" cx="250" cy="100" r="100" /></svg>
+        <svg id="padded-viewport"><circle id="padded-art" cx="40" cy="40" r="40" /></svg>
+        <svg id="defs-only"><defs><rect id="def-rect" width="200" height="200" /></defs></svg>
+        <svg id="stage"><path id="stage-art" d="M 0 0 L 1920 1080" /></svg>
+        <svg id="sparkle"><circle id="sparkle-art" cx="10" cy="10" r="8" /></svg>
+        <svg id="allowed" data-layout-allow-overflow><rect id="allowed-art" width="200" height="200" /></svg>
+      </div>
+    `;
+    installGeometry(
+      {
+        root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        badge: rect({ left: 1710, top: 400, width: 240, height: 180 }),
+        "badge-art": rect({ left: 1710, top: 400, width: 240, height: 180 }),
+        sprite: rect({ left: 1780, top: 620, width: 160, height: 160 }),
+        "sprite-use": rect({ left: 1780, top: 620, width: 160, height: 160 }),
+        // On-canvas 300x200 SVG clips its overflowing circle at right=1900 (no visible canvas breach).
+        "corner-blob": rect({ left: 1600, top: 0, width: 300, height: 200 }),
+        "corner-blob-art": rect({ left: 1750, top: 0, width: 200, height: 200 }),
+        // Viewport crosses right edge by 30px, but the drawn circle sits fully inside the canvas.
+        "padded-viewport": rect({ left: 1710, top: 100, width: 240, height: 180 }),
+        "padded-art": rect({ left: 1750, top: 140, width: 80, height: 80 }),
+        "defs-only": rect({ left: 1760, top: 820, width: 200, height: 200 }),
+        "def-rect": rect({ left: 1760, top: 820, width: 200, height: 200 }),
+        stage: rect({ left: -20, top: 0, width: 1960, height: 1080 }),
+        "stage-art": rect({ left: -20, top: 0, width: 1960, height: 1080 }),
+        sparkle: rect({ left: 1900, top: 20, width: 30, height: 30 }),
+        "sparkle-art": rect({ left: 1900, top: 20, width: 30, height: 30 }),
+        allowed: rect({ left: 1800, top: 200, width: 200, height: 200 }),
+        "allowed-art": rect({ left: 1800, top: 200, width: 200, height: 200 }),
+      },
+      {
+        "corner-blob": { overflow: "hidden", overflowX: "hidden", overflowY: "hidden" },
+      },
+    );
+    installAuditScript();
+
+    const issues = runAudit().filter((issue) => issue.code === "panel_out_of_canvas");
+    expect(issues.map((issue) => issue.selector)).toEqual(["#badge", "#sprite"]);
+    expect(issues[0]).toMatchObject({
+      code: "panel_out_of_canvas",
+      severity: "warning",
+      selector: "#badge",
+      overflow: { right: 30 },
+      message: "SVG graphic extends outside the composition canvas.",
+    });
+    expect(issues[1]).toMatchObject({
+      code: "panel_out_of_canvas",
+      severity: "warning",
+      selector: "#sprite",
+      overflow: { right: 20 },
+    });
+  });
+
   const foreignFrameDom = `
       <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
         <div id="n1"></div>
