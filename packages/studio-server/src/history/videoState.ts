@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { readFile, stat, writeFile } from "node:fs/promises";
-import { isAbsolute, join, resolve } from "node:path";
+import { open, readFile, stat, unlink, type FileHandle } from "node:fs/promises";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { replaceFileAtomicallyAsync } from "@hyperframes/core/atomic-file";
 import { terminalText } from "@hyperframes/core/terminal-text";
 import { pinProjectRecord } from "../helpers/safePath.js";
@@ -200,11 +200,47 @@ async function readStateForRewrite(
   }
 }
 
-async function recordRecovery(
-  path: string,
-  damagedRaw: Buffer | null,
+const IGNORED_FILE_SYNC_CODES = new Set(["EINVAL", "ENOTSUP", "EOPNOTSUPP", "EROFS"]);
+
+async function syncParentDirBestEffort(dir: string): Promise<void> {
+  if (process.platform === "win32") return;
+  let dirHandle: FileHandle | undefined;
+  try {
+    dirHandle = await open(dir, "r");
+    await dirHandle.sync().catch(() => undefined);
+  } catch {
+    return;
+  } finally {
+    await dirHandle?.close().catch(() => undefined);
+  }
+}
+
+async function writeDamagedCopy(damaged: string, damagedRaw: Buffer): Promise<boolean> {
+  let handle: FileHandle | undefined;
+  let created = false;
+  try {
+    handle = await open(damaged, "wx", 0o644);
+    created = true;
+    await handle.writeFile(damagedRaw);
+    await handle.sync().catch((error: NodeJS.ErrnoException) => {
+      if (!IGNORED_FILE_SYNC_CODES.has(error.code ?? "")) throw error;
+    });
+    await handle.close();
+    handle = undefined;
+    await syncParentDirBestEffort(dirname(damaged));
+    return true;
+  } catch {
+    if (handle) await handle.close().catch(() => undefined);
+    if (created) await unlink(damaged).catch(() => undefined);
+    return false;
+  }
+}
+
+function logRecoveryWarning(
+  damagedPath: string | null,
+  keptDamaged: boolean,
   recovery: RecoveryKind,
-): Promise<void> {
+): void {
   if (!recovery) return;
   if (recovery === "missing-backup") {
     console.warn(
@@ -214,15 +250,10 @@ async function recordRecovery(
     );
     return;
   }
-  const damaged = `${path}.invalid-${randomUUID()}`;
-  let kept = `kept damaged copy at ${damaged}`;
-  if (damagedRaw !== null) {
-    try {
-      await writeFile(damaged, damagedRaw, { flag: "wx", mode: 0o644 });
-    } catch {
-      kept = `could not keep damaged copy at ${damaged}`;
-    }
-  }
+  const kept =
+    keptDamaged && damagedPath
+      ? `kept damaged copy at ${damagedPath}`
+      : `could not keep damaged copy at ${damagedPath ?? "unknown"}`;
   const outcome =
     recovery === "corrupt-backup"
       ? "restored from video-state.json.bak"
@@ -238,8 +269,13 @@ async function rewriteState(dir: string, update: (state: VideoState) => void): P
   const { state, previousGoodText, damagedRaw, recovery } = await readStateForRewrite(dir, path);
   update(state);
   if (previousGoodText !== null) await replaceFileAtomicallyAsync(bak, previousGoodText, 0o644);
+  const damagedPath = damagedRaw !== null ? `${path}.invalid-${randomUUID()}` : null;
+  const keptDamaged =
+    damagedPath !== null && damagedRaw !== null
+      ? await writeDamagedCopy(damagedPath, damagedRaw)
+      : false;
   await replaceFileAtomicallyAsync(path, JSON.stringify(state, null, 2) + "\n", 0o644);
-  await recordRecovery(path, damagedRaw, recovery);
+  logRecoveryWarning(damagedPath, keptDamaged, recovery);
 }
 
 async function updateState(dir: string, update: (state: VideoState) => void): Promise<void> {

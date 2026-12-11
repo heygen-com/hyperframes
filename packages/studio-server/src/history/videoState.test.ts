@@ -442,6 +442,43 @@ describe("video state", () => {
     await expect(beginArtifactCapture(f.projectDir)).rejects.toThrow("inside the project");
     expect(readFileSync(outside, "utf8")).toBe("untouched");
   });
+
+  it("writes the damaged copy before replacing video-state.json when no valid backup exists", async () => {
+    const f = await fixture();
+    const stateFile = join(f.projectDir, ".hyperframes/video-state.json");
+    const bakFile = join(f.projectDir, ".hyperframes/video-state.json.bak");
+    const realStateFile = realpathSync(stateFile);
+    const damagedBytes = Buffer.from("{truncated-no-backup-state");
+    writeFileSync(stateFile, damagedBytes);
+    rmSync(bakFile, { force: true });
+
+    const realReplace = atomicFile.replaceFileAtomicallyAsync;
+    let damagedCopiesBeforeReplace: Buffer[] = [];
+    const spy = vi
+      .spyOn(atomicFile, "replaceFileAtomicallyAsync")
+      .mockImplementation(async (targetPath, ...rest) => {
+        if (targetPath !== realStateFile) return realReplace(targetPath, ...rest);
+        const dir = join(f.projectDir, ".hyperframes");
+        damagedCopiesBeforeReplace = readdirSync(dir)
+          .filter((name) => name.startsWith("video-state.json.invalid-"))
+          .map((name) => readFileSync(join(dir, name)));
+        throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+      });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const out = join(f.projectDir, ".hyperframes/out.mp4");
+      writeFileSync(out, "video");
+      await expect(recordRenderSuccess(f.projectDir, out)).rejects.toThrow("ENOSPC");
+      // The damaged bytes were already preserved on disk before main was replaced.
+      expect(damagedCopiesBeforeReplace).toHaveLength(1);
+      expect(damagedCopiesBeforeReplace[0]?.equals(damagedBytes)).toBe(true);
+      expect(readFileSync(stateFile).equals(damagedBytes)).toBe(true);
+    } finally {
+      spy.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
   it("keeps coalesced DOM target provenance in history and its state projection", async () => {
     const f = await fixture();
     const targets = [{ file: "index.html", id: "title" }];
