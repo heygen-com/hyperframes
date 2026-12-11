@@ -99,7 +99,7 @@ function offsite(address: string): string | null {
   }
 }
 
-const decodedCss = (css: string) =>
+export const decodedCss = (css: string) =>
   css
     .replace(/\/\*[\s\S]*?\*\//g, "")
     .replace(/\\([0-9a-f]{1,6})\s?/gi, (_, hex: string) =>
@@ -114,6 +114,8 @@ const FROM_TEXT = [
   /(?:\b(?:https?|wss?|ftp|file|data|blob|javascript|vbscript|filesystem|about|stuns?|turns?):|[/\\]{2})[^\s'"()]*/gi,
   /\b[a-z][a-z0-9+.-]{0,31}:(?:\[[0-9a-f:.]+\]|\d{1,3}(?:\.\d{1,3}){3}|(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*)[^\s'"()]*/gi,
 ];
+
+export const CSS_FORMS = FROM_TEXT.slice(0, 2);
 
 /** Every piece of CSS or attribute text a browser could read as an address, read loosely. */
 export function textAddresses(text: string): string[] {

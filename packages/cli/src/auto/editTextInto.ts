@@ -33,22 +33,33 @@ const literalText = (node: unknown): string | null =>
 
 /** Brackets, parentheses and quotes blanked out, so commas and spaces inside them do not split the selector. */
 function blanked(selector: string): string | null {
-  let out = "";
   const open: string[] = [];
-  for (const ch of selector) {
-    const top = open.at(-1);
-    if (top === '"' || top === "'") {
-      if (ch === top) open.pop();
-      out += "_";
-    } else if ("[(\"'".includes(ch)) {
-      open.push(ch === "[" ? "]" : ch === "(" ? ")" : ch);
-      out += open.length === 1 ? ch : "_";
-    } else if (ch === top) {
-      open.pop();
-      out += open.length === 0 ? ch : "_";
-    } else out += open.length ? "_" : ch;
-  }
+  let out = "";
+  for (const ch of selector) out += blankedChar(ch, open);
   return open.length ? null : out;
+}
+
+const CLOSES = new Map([
+  ["[", "]"],
+  ["(", ")"],
+  ['"', '"'],
+  ["'", "'"],
+]);
+
+function blankedChar(ch: string, open: string[]): string {
+  const top = open.at(-1);
+  if (top === '"' || top === "'") {
+    if (ch === top) open.pop();
+    return "_";
+  }
+  const close = CLOSES.get(ch);
+  if (close) {
+    open.push(close);
+    return open.length === 1 ? ch : "_";
+  }
+  if (ch !== top) return open.length ? "_" : ch;
+  open.pop();
+  return open.length === 0 ? ch : "_";
 }
 
 const lastTag = (part: string) => {
@@ -101,9 +112,13 @@ function site(sites: Sites, name: string, bound: Bound | null): void {
   sites.set(name, [...(sites.get(name) ?? []), bound]);
 }
 
-function declared(node: Ast, sites: Sites, parents: WeakMap<object, Ast>): void {
+function loopOver(node: Ast, parents: WeakMap<object, Ast>): Ast | null {
   const parent = parents.get(node);
-  const loop = parent?.type === "ForOfStatement" && parent.left === node ? parent : null;
+  return parent?.type === "ForOfStatement" && parent.left === node ? parent : null;
+}
+
+function declared(node: Ast, sites: Sites, parents: WeakMap<object, Ast>): void {
+  const loop = loopOver(node, parents);
   const types = node.kind === "var" ? VAR_SCOPES : SCOPE_TYPES;
   for (const one of node.declarations as Ast[]) {
     const id = one.id as Ast;
@@ -152,11 +167,16 @@ function visit(
 ): void {
   if (node.type === "VariableDeclaration") declared(node, sites, parents);
   else if (isFunctionNode(node)) params(node, sites, parents);
-  else if (/^Class|CatchClause|^Import/.test(node.type))
-    for (const name of boundBy(node.id ?? node.param ?? node.local)) site(sites, name, null);
-  for (const one of ASSIGNED[node.type]?.(node) ?? [])
-    for (const name of boundBy(one)) assigned.add(name);
+  else if (/^Class|CatchClause|^Import/.test(node.type)) namedSites(node, sites);
+  for (const name of assignedNames(node)) assigned.add(name);
 }
+
+function namedSites(node: Ast, sites: Sites): void {
+  for (const name of boundBy(node.id ?? node.param ?? node.local)) site(sites, name, null);
+}
+
+const assignedNames = (node: Ast): string[] =>
+  (ASSIGNED[node.type]?.(node) ?? []).flatMap((one) => boundBy(one));
 
 function indexOf(tree: Ast): Index {
   const parents = new WeakMap<object, Ast>();

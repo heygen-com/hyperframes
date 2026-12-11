@@ -3,7 +3,7 @@
 // the pages it is made from write themselves, and run only the code it was served with.
 import { type DefaultTreeAdapterMap, parse } from "parse5";
 import type { Page } from "puppeteer-core";
-import { ADDRESS_ATTRS, LIST_ATTRS, LOADERS } from "./editAddress.js";
+import { ADDRESS_ATTRS, CSS_FORMS, decodedCss, LIST_ATTRS, LOADERS } from "./editAddress.js";
 import { readOwnWorld, runInOwnWorld, shadowRootsIn } from "./playWorld.js";
 import { OffOrigin } from "./sameOrigin.js";
 
@@ -24,6 +24,8 @@ export function noteAdded(
   loaders: string[],
   single: string[],
   lists: string[],
+  cssForms: [string, string][],
+  decoded: (css: string) => string,
 ): void {
   const noted = new Set<string>();
   const loader = new Set(loaders);
@@ -69,7 +71,7 @@ export function noteAdded(
   const isScript = (node: Node | null) => isTag(node, "script");
   const isStyle = (node: Node | null) => isTag(node, "style");
   const lastElement = () => {
-    let el = document.documentElement;
+    let el: Element | null = document.documentElement;
     while (el?.lastElementChild) el = el.lastElementChild;
     return el;
   };
@@ -88,17 +90,10 @@ export function noteAdded(
     for (const child of Array.from(el.childNodes)) inScript.set(child, el);
     code(el, el.textContent);
   };
-  const decoded = (css: string) =>
-    css
-      .replace(/\/\*[\s\S]*?\*\//g, "")
-      .replace(/\\([0-9a-f]{1,6})\s?/gi, (_, hex: string) =>
-        String.fromCodePoint(Math.min(Number.parseInt(hex, 16), 0x10ffff) || 0xfffd),
-      )
-      .replace(/\\\n/g, "")
-      .replace(/\\(.)/g, "$1");
+  const forms = cssForms.map(([source, flags]) => new RegExp(source, flags));
   const style = (text: string | null | undefined) => {
     for (const form of [text ?? "", decoded(text ?? "")].map((one) => one.replace(/[\t\n\r]/g, "")))
-      for (const rule of [/url\(\s*([^)'"]*?)\s*\)/gi, /"([^"]*)"|'([^']*)'/g])
+      for (const rule of forms)
         for (const m of form.matchAll(rule)) at(m[2] ?? m[1] ?? m[0], false);
   };
   const meta = (el: Element) => {
@@ -189,9 +184,15 @@ const NAMED = "self.__name = self.__name || ((fn) => fn);";
 export const noteAddedIn = (page: Page): Promise<void> =>
   runInOwnWorld(
     page,
-    `${NAMED}(${noteAdded.toString()})(${[NOTED, PLAY_LOADERS, [...ADDRESS_ATTRS], [...LIST_ATTRS]]
+    `${NAMED}(${noteAdded.toString()})(${[
+      NOTED,
+      PLAY_LOADERS,
+      [...ADDRESS_ATTRS],
+      [...LIST_ATTRS],
+      CSS_FORMS.map((rule) => [rule.source, rule.flags]),
+    ]
       .map((arg) => JSON.stringify(arg))
-      .join(",")});`,
+      .join(",")},${decodedCss.toString()});`,
   );
 
 type Node5 = DefaultTreeAdapterMap["node"];

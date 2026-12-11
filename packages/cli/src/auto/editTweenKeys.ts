@@ -7,7 +7,7 @@ import { NODES_INTO, TEXT_INTO } from "./editTextInto.js";
 
 const VENDOR = /^(webkit|moz|ms|o)-/;
 
-export function cssProperty(name: string): boolean {
+function cssProperty(name: string): boolean {
   if (name.startsWith("--") || quietCss(name)) return true;
   const kebab = name.replace(/[A-Z]/g, (ch) => `-${ch.toLowerCase()}`);
   return lexer.getProperty(VENDOR.test(kebab) ? `-${kebab}` : kebab) !== null;

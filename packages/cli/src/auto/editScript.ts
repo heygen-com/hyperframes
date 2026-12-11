@@ -441,10 +441,21 @@ function memberWrite(
   if (helperWrite(left, name, scopes)) pin(into, HELPER_SET, whole);
   styleBuilt(name, whole, value, into, scopes, styleMember(left));
   attrValue(name, value, whole, into);
+  intoWrites(name, left, value, whole, into, scopes);
+  if (foldText(value, scopes) === null) builtValue(name, whole, into, TEXT_INTO);
+}
+
+function intoWrites(
+  name: string,
+  left: Ast,
+  value: unknown,
+  whole: Ast,
+  into: Reach,
+  scopes: Set<string>[],
+): void {
   if (TEXT_INTO.has(name) && !numeric(value, scopes) && !landsInOther(name, left.object))
     pin(into, TEXT_LANDS, whole);
   if (LOOKUPS.has(name) && !styleMember(left) && callable(value)) pin(into, LOOKUP_SET, whole);
-  if (foldText(value, scopes) === null) builtValue(name, whole, into, TEXT_INTO);
 }
 
 type Write = (target: Ast, value: unknown, whole: Ast, into: Reach, scopes: Set<string>[]) => void;
@@ -614,11 +625,11 @@ function keyedForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]): 
 
 const forwardedCall = (node: Ast, call: Call) => call.callee !== node.callee;
 
-function textLands(node: Ast, call: Call): boolean {
+function textLands(node: Ast, call: Call, into: Reach): void {
   const callee = call.callee;
-  if (callee.type !== "MemberExpression" || !NODES_INTO.has(call.name)) return false;
-  if (forwardedCall(node, call) || call.unknown) return true;
-  return !callLandsInOther(call.name, callee.object, call.args);
+  if (callee.type !== "MemberExpression" || !NODES_INTO.has(call.name)) return;
+  const other = !forwardedCall(node, call) && !call.unknown;
+  if (!other || !callLandsInOther(call.name, callee.object, call.args)) pin(into, TEXT_LANDS, node);
 }
 
 function callForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]): void {
@@ -626,7 +637,7 @@ function callForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]): v
   const member = callee.type === "MemberExpression";
   if (member && reflective(callee.object, call.name, scopes)) pin(into, REFLECT, node);
   if (member && callee.computed) pin(into, COMPUTED, node);
-  if (textLands(node, call)) pin(into, TEXT_LANDS, node);
+  textLands(node, call, into);
   if (ATTR_SETTERS.has(call.name)) attrSet(node, call, into, scopes);
   else if (textBuilt(call, scopes)) pin(into, TEXT_BUILT, node);
   else if (member && MEMBER_DENY.has(call.name)) pin(into, DENIED_USE, node);
@@ -707,13 +718,14 @@ const VARS_AT = new Map<string, number[]>([
 function varsForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]): void {
   const at = VARS_AT.get(call.name) ?? [];
   if (at.length && call.unknown) return void pin(into, VARS_BUILT, node);
-  for (const vars of at.map((k) => call.args[k])) {
-    if (objectLiteral(vars))
-      for (const one of strayKeys(vars, (value) => numeric(value, scopes)))
-        pin(into, TWEEN_KEY, one);
-    else if (isAst(vars) && !isFunction(vars) && foldText(vars, scopes) === null)
-      pin(into, VARS_BUILT, vars);
-  }
+  for (const vars of at.map((k) => call.args[k])) varsForm(vars, into, scopes);
+}
+
+function varsForm(vars: unknown, into: Reach, scopes: Set<string>[]): void {
+  if (objectLiteral(vars))
+    for (const one of strayKeys(vars, (value) => numeric(value, scopes))) pin(into, TWEEN_KEY, one);
+  else if (isAst(vars) && !isFunction(vars) && foldText(vars, scopes) === null)
+    pin(into, VARS_BUILT, vars);
 }
 
 function listValues(list: Ast, into: Reach, scopes: Set<string>[]): void {
