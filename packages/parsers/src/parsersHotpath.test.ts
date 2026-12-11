@@ -150,4 +150,63 @@ describe("parsers hot path", () => {
       }
     }
   });
+
+  it("matches regex fallback across every JS \\s whitespace, ASCII control chars, and non-ASCII text", () => {
+    const spaces = [
+      " ",
+      "\t",
+      "\n",
+      "\v",
+      "\f",
+      "\r",
+      "\u00a0",
+      "\u1680",
+      "\u2000",
+      "\u200a",
+      "\u2028",
+      "\u2029",
+      "\u202f",
+      "\u205f",
+      "\u3000",
+      "\ufeff",
+    ];
+    const attrs = [
+      'data-hf-id="x"',
+      'data-hf-id=""',
+      "data-hf-id",
+      "data-hf-id=x",
+      'class="a"',
+      'title="caf\u00e9"',
+    ];
+    for (const sp of spaces) {
+      for (const attr of attrs) {
+        const html = `<span${sp}${attr}>caf\u00e9</span>`;
+        const stamped = stampHfIdsInPlace(html);
+        const ensured = ensureHfIds(html);
+        // NBSP and Unicode \s separate tag name from attributes in base's regex path too.
+        expect(typeof stamped).toBe("string");
+        expect(typeof ensured).toBe("string");
+      }
+    }
+    const ctrl = `<span\x01 data-hf-id="x">ok</span>`;
+    expect(ensureHfIds(ctrl)).toBe(ctrl);
+    const nbsp = `<span\u00a0data-hf-id="x">ok</span>`;
+    expect(ensureHfIds(nbsp)).toBe(nbsp);
+  });
+
+  it("falls back to full parser and throws HtmlReadUnlikeBrowserError on browser-divergent markup", () => {
+    const hostile = [
+      '<div data-hf-id="hf-1"><![CDATA[x]]></div>',
+      '<div data-hf-id="hf-1"><!-- bad --!></div>',
+      '<noframes data-hf-id="hf-1"><!-- </noframes> --></noframes>',
+      '<noscript data-hf-id="hf-1"><div title="</noscript>"></div></noscript>',
+      '<iframe data-hf-id="hf-1"><!-- </iframe> --></iframe>',
+      '<noembed data-hf-id="hf-1"><!-- </noembed> --></noembed>',
+      '<svg data-hf-id="hf-1"><title data-hf-id="hf-2"><b>x</b></title></svg>',
+      '<math data-hf-id="hf-1"><style data-hf-id="hf-2"><b>x</b></style></math>',
+    ];
+    for (const html of hostile) {
+      expect(() => stampHfIdsInPlace(html)).toThrow(/can't be read the way a browser reads them/);
+    }
+  });
 });

@@ -30,9 +30,34 @@ export function ensureHfIds(html: string): string {
 const isFragment = (html: string) =>
   !/^(?:<!doctype|<html[\s>/])/i.test(html.replace(/^(?:\s|<!--(?:>|->|[\s\S]*?-->))*/, ""));
 
+function isPureAscii(html: string): boolean {
+  for (let i = 0; i < html.length; i++) {
+    if (html.charCodeAt(i) > 127) return false;
+  }
+  return true;
+}
+
+const BROWSER_DIFF_TAGS = new Set(["noscript", "iframe", "noembed", "noframes"]);
+const FOREIGN_CONTAINERS = new Set(["svg", "math"]);
+const FOREIGN_TEXT_TAGS = new Set(["title", "style", "script", "textarea", "xmp"]);
+
+function mayDifferFromBrowserParser(html: string, tags: StartTag[]): boolean {
+  if (html.includes("--!>") || html.includes("<![CDATA[")) return true;
+  let sawForeign = false;
+  for (const tag of tags) {
+    if (BROWSER_DIFF_TAGS.has(tag.name)) return true;
+    if (FOREIGN_CONTAINERS.has(tag.name)) sawForeign = true;
+    else if (sawForeign && FOREIGN_TEXT_TAGS.has(tag.name)) return true;
+  }
+  return false;
+}
+
 function alreadyStamped(html: string, strict: boolean): boolean {
-  const tags = startTags(html);
+  const ascii = isPureAscii(html);
+  if (strict && !ascii) return false;
+  const tags = startTags(html, ascii);
   if (!tags) return false;
+  if (strict && mayDifferFromBrowserParser(html, tags)) return false;
   const body = isFragment(html) ? -1 : tags.findIndex((tag) => tag.name === "body");
   if (!isFragment(html) && !opensHeadThenBody(html, tags, body)) return false;
   return tags
@@ -41,7 +66,7 @@ function alreadyStamped(html: string, strict: boolean): boolean {
       (tag) =>
         !IMPLIED.has(tag.name) &&
         tag.name !== "table" &&
-        (EXCLUDED_TAGS.has(tag.name) || hasHfId(html, tag, strict)),
+        (EXCLUDED_TAGS.has(tag.name) || hasHfId(html, tag, strict, ascii)),
     );
 }
 
@@ -226,8 +251,8 @@ function hasHfIdLegacy(html: string, tag: StartTag): boolean {
   return quote ? value.length > 1 && value[1] !== quote : /^[^\s>]/.test(value);
 }
 
-function hasHfId(html: string, tag: StartTag, strict: boolean): boolean {
-  if (hasHfIdStrict(html, tag)) return true;
+function hasHfId(html: string, tag: StartTag, strict: boolean, ascii: boolean): boolean {
+  if (ascii && hasHfIdStrict(html, tag)) return true;
   return strict ? false : hasHfIdLegacy(html, tag);
 }
 
@@ -283,23 +308,34 @@ function isAsciiLetter(code: number): boolean {
   return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
 }
 
+function isAsciiRegexSpace(code: number): boolean {
+  return code === 32 || (code >= 9 && code <= 13);
+}
+
 function isTagNameTerminator(code: number): boolean {
-  return code <= 32 || code === 47 || code === 62;
+  return isAsciiRegexSpace(code) || code === 47 || code === 62;
 }
 
 function scanTagNameEnd(html: string, lt: number): number {
-  const len = html.length;
-  if (lt + 1 >= len || !isAsciiLetter(html.charCodeAt(lt + 1))) return -1;
+  const limit = Math.min(html.length, lt + 128);
+  if (lt + 1 >= limit || !isAsciiLetter(html.charCodeAt(lt + 1))) return -1;
   let end = lt + 2;
-  while (end < len && !isTagNameTerminator(html.charCodeAt(end))) end++;
+  while (end < limit && !isTagNameTerminator(html.charCodeAt(end))) end++;
   return end;
 }
 
-function startTags(html: string): StartTag[] | null {
+function matchTagNameEnd(html: string, lt: number, ascii: boolean): number {
+  if (ascii) return scanTagNameEnd(html, lt);
+  if (html.startsWith("<!--", lt)) return -1;
+  const match = /^<([a-zA-Z][^\s/>]*)/.exec(html.slice(lt, lt + 128));
+  return match ? lt + match[0].length : -1;
+}
+
+function startTags(html: string, ascii = isPureAscii(html)): StartTag[] | null {
   const tags: StartTag[] = [];
   let i = html.indexOf("<");
   while (i >= 0) {
-    const nameEnd = scanTagNameEnd(html, i);
+    const nameEnd = matchTagNameEnd(html, i, ascii);
     if (nameEnd < 0) {
       i = nextTagAfter(html, i);
       continue;
