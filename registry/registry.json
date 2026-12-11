@@ -16,6 +16,10 @@
       "type": "hyperframes:example"
     },
     {
+      "name": "path-traced-3d",
+      "type": "hyperframes:example"
+    },
+    {
       "name": "play-mode",
       "type": "hyperframes:example"
     },
@@ -53,6 +57,10 @@
     },
     {
       "name": "aurora",
+      "type": "hyperframes:block"
+    },
+    {
+      "name": "avatar-match-cut",
       "type": "hyperframes:block"
     },
     {
@@ -257,6 +265,10 @@
     },
     {
       "name": "color-wheel",
+      "type": "hyperframes:block"
+    },
+    {
+      "name": "converge-to-mark",
       "type": "hyperframes:block"
     },
     {
@@ -509,6 +521,10 @@
     },
     {
       "name": "marble",
+      "type": "hyperframes:block"
+    },
+    {
+      "name": "mark-to-wordmark",
       "type": "hyperframes:block"
     },
     {
@@ -1829,6 +1845,6 @@
     }
   ],
   "catalogArtifact": {
-    "revision": "c7135c14ef25e7d5f1be39c15ffcf730e4bd7a4488ac01d59b9ecda894b09dcb"
+    "revision": "92303e0f76718e7a1800289e7b086dd1b7a49125559cb149698fc0822f5769fd"
   }
 }
