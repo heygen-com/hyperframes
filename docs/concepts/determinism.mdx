@@ -66,6 +66,43 @@ pixels don't depend on what the page drew before it. The worker count, chunk bou
 and seek order don't change them. [Motion blur](/guides/motion-blur#cost-and-limits) is
 the exception.
 
+## How HyperFrames enforces determinism
+
+Determinism is enforced at four layers rather than left to authoring discipline alone:
+
+1. **Page-side virtual clock (`VIRTUAL_TIME_SHIM`).** Before page scripts execute on any
+   render path (`packages/producer/src/services/fileServer.ts`), HyperFrames installs a
+   virtual clock (`window.__HF_VIRTUAL_TIME__`) that holds `Date`, `performance.now()`,
+   `requestAnimationFrame`, and timers at the seeked frame time and seeds both
+   `Math.random()` and `crypto.getRandomValues()` from that frame time with a mulberry32
+   PRNG. A re-render repeats identically even when third-party libraries read time or
+   randomness.
+2. **Deterministic Chromium launch and raster pinning.** Headless Chrome launches with
+   `--deterministic-mode`, `--enable-begin-frame-control`, `--disable-threaded-animation`,
+   `--disable-checker-imaging`, `--disable-image-animation-resync`, and
+   `--run-all-compositor-stages-before-draw` for BeginFrame capture, alongside
+   `--font-render-hinting=none`, `--disable-lcd-text`, `--disable-partial-raster`, and
+   `--force-color-profile=srgb` (`packages/engine/src/services/browserManager.ts`).
+3. **Pre-extracted video frames.** Rather than seeking `<video>.currentTime` live in the
+   browser during capture, FFmpeg pre-extracts exact frames into a content-addressed cache
+   and swaps each `<video>` element for an `<img>` frame at capture time
+   (`packages/engine/src/services/videoFrameExtractor.ts`). Animated GIFs are pre-converted
+   the same way.
+4. **Authoring-time lint rules.** `hyperframes lint` catches non-deterministic patterns
+   before a render starts (`non_deterministic_code`, `timer_in_composition`,
+   `requestanimationframe_in_composition`, and `gsap_infinite_repeat`).
+
+### Worker-count independence and pixel-exact verification
+
+Parallel local renders distribute frames across workers by stride interleaving
+(`distributeFramesInterleaved` in `packages/engine/src/services/parallelCoordinator.ts`),
+so each frame is rendered independently of worker count and chunk boundaries.
+
+This invariant is tested pixel-for-pixel in
+`packages/engine/src/services/frameIndependence.browser.test.ts`: both a forward pass and
+a reverse pass assert that every captured frame is byte-identical to the same frame drawn
+on a fresh page with no prior history (`framesDifferingFromFresh(...) === []`).
+
 ## Rule out your machine as a variable
 
 Fonts and Chrome versions differ between computers, so a local render can shift
