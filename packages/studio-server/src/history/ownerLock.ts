@@ -86,7 +86,7 @@ async function recordedStart(file: string, pid: number): Promise<string | null> 
 
 export async function replaceOwnFile(path: string, content: string): Promise<void> {
   await rm(path, { force: true });
-  await replaceFileAtomicallyAsync(path, content);
+  await replaceFileAtomicallyAsync(path, content, undefined, undefined, { durable: false });
 }
 
 async function recordStart(file: string): Promise<void> {
@@ -208,7 +208,13 @@ async function evictDeadOwner(file: string): Promise<boolean> {
 /** The owner's url sits beside owner.pid, so readers of owner.pid from older versions see no change. */
 async function advertise(urlFile: string, url: string | undefined): Promise<void> {
   if (!url) return rm(urlFile, { force: true });
-  await replaceFileAtomicallyAsync(urlFile, JSON.stringify({ pid: process.pid, url }));
+  await replaceFileAtomicallyAsync(
+    urlFile,
+    JSON.stringify({ pid: process.pid, url }),
+    undefined,
+    undefined,
+    { durable: false },
+  );
 }
 
 /** The url `pid` advertised, only while `pid` is alive and still holds `file`. */

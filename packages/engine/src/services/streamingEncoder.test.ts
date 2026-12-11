@@ -1672,3 +1672,32 @@ describe("createOrderedFrameDrainQueue", () => {
     await expect(queue.flush()).rejects.toThrow(/Missing frame 1/);
   });
 });
+
+describe("buildStreamingArgs ProRes 4444 quantizer fast path", () => {
+  it("passes -qscale:v 1 for ProRes 4444 and omits it for 422 profiles", () => {
+    const args4444 = buildStreamingArgs(
+      {
+        fps: 30,
+        codec: "prores",
+        preset: "4444",
+        pixelFormat: "yuva444p10le",
+        imageFormat: "png",
+      },
+      "/tmp/out.mov",
+    );
+    expect(args4444).toContain("-qscale:v");
+    expect(args4444[args4444.indexOf("-qscale:v") + 1]).toBe("1");
+
+    const argsHq = buildStreamingArgs(
+      {
+        fps: 30,
+        codec: "prores",
+        preset: "hq",
+        pixelFormat: "yuv422p10le",
+        imageFormat: "png",
+      },
+      "/tmp/out.mov",
+    );
+    expect(argsHq).not.toContain("-qscale:v");
+  });
+});

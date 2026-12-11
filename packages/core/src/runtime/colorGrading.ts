@@ -51,7 +51,10 @@ import {
   type CubeLut3D,
   type CubeLutVec3,
 } from "../colorLuts";
-import { copyMediaVisualStyles } from "../inline-scripts/parityContract";
+import {
+  copyMediaVisualStyles,
+  MEDIA_VISUAL_STYLE_PROPERTIES,
+} from "../inline-scripts/parityContract";
 import { readVariablesForElement } from "./variableScope";
 import { isWebKit, mediaElementTime } from "./mediaClock";
 import { swallow } from "./diagnostics";
@@ -2192,16 +2195,102 @@ function hideFromView(element: HTMLElement): void {
     style.textContent = `[${COLOR_GRADING_SOURCE_HIDDEN_ATTR}] { filter: opacity(0) !important; }`;
     (doc.head ?? doc.documentElement).appendChild(style);
   }
-  element.setAttribute(COLOR_GRADING_SOURCE_HIDDEN_ATTR, "true");
+  if (element.getAttribute(COLOR_GRADING_SOURCE_HIDDEN_ATTR) !== "true") {
+    element.setAttribute(COLOR_GRADING_SOURCE_HIDDEN_ATTR, "true");
+  }
 }
 
-/** The filter the page gives `element`, read with grading's hide lifted for that one synchronous read. */
+const SAFE_NON_STYLING_CSS_RULE_NAMES = new Set([
+  "CSSFontFaceRule",
+  "CSSKeyframesRule",
+  "CSSCharsetRule",
+  "CSSNamespaceRule",
+  "CSSPropertyRule",
+  "CSSLayerStatementRule",
+]);
+
+const SAFE_GROUPING_CSS_RULE_NAMES = new Set([
+  "CSSMediaRule",
+  "CSSSupportsRule",
+  "CSSLayerBlockRule",
+]);
+
+function selectorMatchesElement(selectorText: string, element: HTMLElement): boolean {
+  try {
+    return element.matches(selectorText);
+  } catch {
+    return true;
+  }
+}
+
+function flatStyleRuleIsSafe(styleRule: CSSStyleRule, element: HTMLElement): boolean {
+  const childRules = (styleRule as CSSStyleRule & { cssRules?: CSSRuleList }).cssRules;
+  if (childRules && childRules.length > 0) return false;
+  if (styleRule.style.getPropertyValue("all") !== "") return false;
+  if (styleRule.style.getPropertyValue("filter") === "") return true;
+  return !selectorMatchesElement(styleRule.selectorText, element);
+}
+
+function ruleIsKnownFilterFree(rule: CSSRule, element: HTMLElement): boolean {
+  const ctorName = rule.constructor?.name ?? "";
+  if (SAFE_NON_STYLING_CSS_RULE_NAMES.has(ctorName)) return true;
+  if (ctorName === "CSSStyleRule" && "style" in rule && "selectorText" in rule) {
+    return flatStyleRuleIsSafe(rule as CSSStyleRule, element);
+  }
+  if (SAFE_GROUPING_CSS_RULE_NAMES.has(ctorName) && "cssRules" in rule) {
+    return ruleListIsKnownFilterFree((rule as CSSGroupingRule).cssRules, element);
+  }
+  return false;
+}
+
+function ruleListIsKnownFilterFree(rules: CSSRuleList, element: HTMLElement): boolean {
+  for (let i = 0; i < rules.length; i += 1) {
+    const rule = rules[i];
+    if (!rule || !ruleIsKnownFilterFree(rule, element)) return false;
+  }
+  return true;
+}
+
+function hasDirectAuthorFilter(element: HTMLElement): boolean {
+  if (element.style.filter !== "" || element.style.getPropertyValue("all") !== "") return true;
+  if (element.hasAttribute("filter")) return true;
+  return typeof element.getAnimations === "function" && element.getAnimations().length > 0;
+}
+
+function sheetIsKnownFilterFree(
+  sheet: CSSStyleSheet,
+  hideSheet: CSSStyleSheet,
+  element: HTMLElement,
+): boolean {
+  if (sheet === hideSheet || sheet.disabled) return true;
+  try {
+    return ruleListIsKnownFilterFree(sheet.cssRules, element);
+  } catch {
+    return false;
+  }
+}
+
+function mayHaveAuthorFilter(element: HTMLElement, hideSheet: CSSStyleSheet): boolean {
+  const doc = element.ownerDocument;
+  if (hasDirectAuthorFilter(element)) return true;
+  if (element.getRootNode() !== doc || (doc.adoptedStyleSheets?.length ?? 0) > 0) return true;
+  for (let i = 0; i < doc.styleSheets.length; i += 1) {
+    const sheet = doc.styleSheets[i];
+    if (!sheet || !sheetIsKnownFilterFree(sheet, hideSheet, element)) return true;
+  }
+  return false;
+}
+
+/** The filter the page gives `element`, read with grading's hide lifted only when an author filter can apply. */
 function ownFilter(element: HTMLElement): string {
   const sheet = element.ownerDocument.querySelector<HTMLStyleElement>(
     `style[${HIDE_STYLE_ATTR}]`,
   )?.sheet;
   if (!sheet || !element.hasAttribute(COLOR_GRADING_SOURCE_HIDDEN_ATTR)) {
     return window.getComputedStyle(element).filter;
+  }
+  if (!mayHaveAuthorFilter(element, sheet)) {
+    return "none";
   }
   sheet.disabled = true;
   try {
@@ -2907,6 +2996,24 @@ function fitToGpuLimits(width: number, height: number): { width: number; height:
   return scale < 1 ? fitted : { width: Math.round(width), height: Math.round(height) };
 }
 
+const COLOR_GRADING_OVERRIDDEN_STYLE_PROPERTIES = new Set<string>([
+  "width",
+  "height",
+  "top",
+  "left",
+  "right",
+  "bottom",
+  "inset",
+  "opacity",
+  "visibility",
+  "filter",
+  "border-style",
+]);
+
+const COLOR_GRADING_COPIED_STYLE_PROPERTIES = MEDIA_VISUAL_STYLE_PROPERTIES.filter(
+  (property) => !COLOR_GRADING_OVERRIDDEN_STYLE_PROPERTIES.has(property),
+);
+
 function setStyleProp(style: CSSStyleDeclaration, prop: string, value: string): void {
   if (style.getPropertyValue(prop) !== value) {
     style.setProperty(prop, value);
@@ -2922,12 +3029,11 @@ function updateCanvasLayout(
   if (parent) ensureParentPosition(entry, parent);
 
   const computed = window.getComputedStyle(styleSource);
-  copyMediaVisualStyles(canvas.style, computed);
+  copyMediaVisualStyles(canvas.style, computed, COLOR_GRADING_COPIED_STYLE_PROPERTIES);
   setStyleProp(canvas.style, "filter", ownFilter(element));
   setStyleProp(canvas.style, "border-style", "none");
   setStyleProp(canvas.style, "pointer-events", "none");
   setStyleProp(canvas.style, "position", "absolute");
-  setStyleProp(canvas.style, "inset", "auto");
   setStyleProp(canvas.style, "left", `${element.offsetLeft}px`);
   setStyleProp(canvas.style, "top", `${element.offsetTop}px`);
   setStyleProp(canvas.style, "right", "auto");
