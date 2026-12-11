@@ -257,12 +257,12 @@ function settleOverlapsEndedBetween(
   version: string,
 ): void {
   if (!(to > from)) return;
-  let restart = Infinity;
-  for (const { laterStart, earlierEnd, laterIsSet } of overlapSpansOf(timeline, version)) {
-    if (laterIsSet && earlierEnd > from && earlierEnd <= to)
-      restart = Math.min(restart, laterStart);
-  }
-  if (restart === Infinity || restart >= from) return;
+  const restart = Math.min(
+    ...overlapSpansOf(timeline, version)
+      .filter(({ earlierEnd, laterIsSet }) => laterIsSet && earlierEnd > from && earlierEnd <= to)
+      .map(({ laterStart }) => laterStart),
+  );
+  if (!(restart < from)) return;
   timeline.totalTime?.(Math.max(0, restart - OVERLAP_RESTART), true);
   timeline.totalTime?.(to, true);
 }
@@ -287,6 +287,29 @@ function framesSkippedSinceLastSeek(
   return [...replay].sort((x, y) => y - x).map((back) => t - back / fps);
 }
 
+function rewoundStartsCrossed(timeline: RuntimeTimelineLike, to: number): number[] {
+  const tweens = (timeline.getChildren?.(true, true, false) ?? []) as (GsapPlaced &
+    GsapAnimation)[];
+  const rewound = tweens.filter((tween) => tween._startAt && tween.vars?.immediateRender === false);
+  if (rewound.length === 0) return [];
+  const from = Number(timeline.totalTime?.());
+  const starts = rewound
+    .map((tween) => startOnOwner(tween, timeline) ?? Number.NaN)
+    .filter((start) => start > from && start <= to);
+  return [...new Set(starts)].sort((a, b) => a - b);
+}
+
+function replayRewoundStarts(
+  timeline: RuntimeTimelineLike,
+  t: number,
+  suppressEvents: boolean,
+): void {
+  for (const start of rewoundStartsCrossed(timeline, t)) {
+    timeline.totalTime?.(start, suppressEvents);
+    primeTweensStartingAt(timeline.getChildren?.(false, true, true) ?? [], start, REDRAW_STEP);
+  }
+}
+
 function landOn(
   timeline: RuntimeTimelineLike,
   t: number,
@@ -294,6 +317,7 @@ function landOn(
   version: string,
 ): number {
   const from = Number(timeline.totalTime?.());
+  replayRewoundStarts(timeline, t, suppressEvents);
   timeline.totalTime?.(t, suppressEvents);
   settleOverlapsEndedBetween(timeline, from, t, version);
   return from;
@@ -578,7 +602,7 @@ type GsapAnimation = {
   totalDuration: () => number;
   paused: () => boolean;
   render: (totalTime: number, suppressEvents: boolean) => unknown;
-  vars?: { keyframes?: unknown };
+  vars?: { keyframes?: unknown; immediateRender?: unknown };
   _startAt?:
     | 0
     | { render: (totalTime: number, suppressEvents: boolean, force: boolean) => unknown };
@@ -643,6 +667,7 @@ export function createGsapAdapter(deps: GsapAdapterDeps): RuntimeDeterministicAd
       const safeTime = Math.max(0, Number(ctx.time) || 0);
       const suppressEvents = ctx.suppressEvents === true;
       if (typeof timeline.totalTime === "function") {
+        replayRewoundStarts(timeline, safeTime, suppressEvents);
         timeline.totalTime(safeTime, suppressEvents);
         rerenderGsapTimelineAt(
           {

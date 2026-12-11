@@ -81,9 +81,8 @@ function logicalLines(content: string): string[] {
   return lines;
 }
 
-// Never over a key already set, and never the feedback email in any letter case (Windows env names are case-blind):
-// only the launching app may attach it, and an agent can write a project `.env`.
-// An optional exact-name allowlist narrows callers that load less-trusted project settings.
+// Never over a key already set, which stays the environment's own, nor the feedback email in any letter case: only the
+// launching app may attach it, and an agent can write a project `.env`. An optional allowlist narrows less-trusted callers.
 export function applyDotEnv(
   content: string,
   env: NodeJS.ProcessEnv,
@@ -97,13 +96,21 @@ export function applyDotEnv(
     const [key, value] = entry;
     if (!key || key.toUpperCase() === FEEDBACK_EMAIL_ENV) continue;
     if (allowed !== undefined && !allowed.has(key)) ignored.push(key);
-    else if (!alreadySetOrYielded(env, key, sourceDir)) {
-      env[key] = value;
-      if (sourceDir !== undefined && env === process.env)
-        projectEnvValues.set(key, { value, sourceDir });
-    }
+    else setFromDotEnv(env, key, value, sourceDir);
   }
   return ignored;
+}
+
+function setFromDotEnv(
+  env: NodeJS.ProcessEnv,
+  key: string,
+  value: string,
+  sourceDir: string | undefined,
+): void {
+  if (alreadySetOrYielded(env, key, sourceDir)) return;
+  env[key] = value;
+  if (sourceDir !== undefined && env === process.env)
+    projectEnvValues.set(key, { value, sourceDir });
 }
 
 function alreadySetOrYielded(env: NodeJS.ProcessEnv, key: string, sourceDir?: string): boolean {
@@ -144,6 +151,7 @@ const COMPETING_PROVIDER_KEYS: readonly (readonly string[])[] = [
     "GEMINI_API_KEY",
     "GOOGLE_API_KEY",
     "HYPERFRAMES_VERTEX_PROJECT_ID",
+    "HYPERFRAMES_VERTEX_ACCESS_TOKEN",
     "HYPERFRAMES_VERTEX_SERVICE_ACCOUNT",
   ],
   SPEECH_PROVIDER_KEYS,

@@ -70,6 +70,7 @@ export { addScenePartsManifest } from "./scenePartsManifest";
 // Script ordering shared by the bundler and the producer coalescers
 export {
   AFTER_FONTS_SCRIPT_TYPE,
+  AFTER_MODULES_SCRIPT,
   compositionStyle,
   cssStyleMergeKey,
   isAlwaysAppliedStyle,

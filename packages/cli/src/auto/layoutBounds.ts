@@ -70,7 +70,7 @@ function boundsInPage(rootSelector: string): Bound[] {
       const same = [...(at.parentElement?.children ?? [])].filter(
         (one) => one.tagName === at?.tagName,
       );
-      steps.unshift(`${at.tagName.toLowerCase()}:nth-of-type(${same.indexOf(at) + 1})`);
+      steps.unshift(`${CSS.escape(at.tagName.toLowerCase())}:nth-of-type(${same.indexOf(at) + 1})`);
     }
     return "";
   };

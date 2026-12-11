@@ -28,7 +28,7 @@ export const adapterRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> 
         message:
           "Composition uses Lottie but no Lottie script is loaded. The animation will not render.",
         fixHint:
-          'Add <script src="https://cdn.jsdelivr.net/npm/lottie-web@5/build/player/lottie.min.js"></script> before your Lottie code.',
+          'Add <script src="https://cdn.jsdelivr.net/npm/lottie-web@5/build/player/lottie_light.min.js"></script> before your Lottie code.',
       },
     ];
   },

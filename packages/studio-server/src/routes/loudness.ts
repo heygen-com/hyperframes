@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import type { Hono } from "hono";
 import type { StudioApiAdapter } from "../types.js";
+import { servesProjectMedia } from "../helpers/outsideFile.js";
 import {
   absoluteLoudnessPlan,
   DEFAULT_TARGET_LUFS,
@@ -71,6 +72,22 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+async function servedAudioFile(
+  adapter: StudioApiAdapter,
+  projectDir: string,
+  src: string,
+): Promise<{ file: string } | { status: 400 | 404; error: string }> {
+  let file: string;
+  try {
+    file = resolveLocalAudioPath(projectDir, src);
+  } catch (error) {
+    return { status: 400, error: error instanceof Error ? error.message : String(error) };
+  }
+  if (!(await servesProjectMedia(adapter, projectDir, file)) || !existsSync(file))
+    return { status: 404, error: "file not found" };
+  return { file };
+}
+
 /**
  * Measure one clip's played window and answer the `data-volume` that brings it
  * to the target. Measure-only: Studio writes the attribute through its own
@@ -89,13 +106,9 @@ export function registerLoudnessRoutes(
     const request = parseNormalizeRequest(body);
     if (typeof request === "string") return c.json({ error: request }, 400);
 
-    let file: string;
-    try {
-      file = resolveLocalAudioPath(project.dir, request.src);
-    } catch (error) {
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
-    }
-    if (!existsSync(file)) return c.json({ error: "file not found" }, 404);
+    const found = await servedAudioFile(adapter, project.dir, request.src);
+    if ("error" in found) return c.json({ error: found.error }, found.status);
+    const { file } = found;
 
     try {
       const measurement = await measure(file, request.window);

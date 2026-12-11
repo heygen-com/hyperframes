@@ -314,15 +314,21 @@ describe("buildChromeArgs browser GPU mode", () => {
   const captureModes: CaptureMode[] = ["beginframe", "screenshot", "drawelement"];
 
   it.each(captureModes)("disables GPU compositing for software %s capture", (captureMode) => {
-    expect(
-      buildChromeArgs({ ...base, captureMode, platform: "linux" }, { browserGpuMode: "software" }),
-    ).toContain("--disable-gpu-compositing");
+    const args = buildChromeArgs(
+      { ...base, captureMode, platform: "linux" },
+      { browserGpuMode: "software" },
+    );
+    expect(args).toContain("--disable-gpu-compositing");
+    expect(args).toContain("--disable-gpu");
   });
 
   it.each(captureModes)("leaves hardware %s capture on the GPU compositor", (captureMode) => {
-    expect(
-      buildChromeArgs({ ...base, captureMode, platform: "linux" }, { browserGpuMode: "hardware" }),
-    ).not.toContain("--disable-gpu-compositing");
+    const args = buildChromeArgs(
+      { ...base, captureMode, platform: "linux" },
+      { browserGpuMode: "hardware" },
+    );
+    expect(args).not.toContain("--disable-gpu-compositing");
+    expect(args).not.toContain("--disable-gpu");
   });
 
   // HF#7111: partial raster makes a frame's pixels depend on the frames drawn before it.
@@ -405,12 +411,12 @@ describe("buildChromeArgs browser GPU mode", () => {
     },
   );
 
-  it("keeps --disable-gpu authoritative when requested", () => {
+  it("keeps --disable-gpu authoritative without duplicating it when requested", () => {
     const args = buildChromeArgs(
       { ...base, platform: "darwin" },
       { browserGpuMode: "hardware", disableGpu: true },
     );
-    expect(args).toContain("--disable-gpu");
+    expect(args.filter((arg) => arg === "--disable-gpu")).toHaveLength(1);
     expect(args).toContain("--use-angle=swiftshader");
     expect(args).not.toContain("--use-angle=metal");
   });
@@ -449,6 +455,7 @@ describe("buildChromeArgs browser GPU mode", () => {
     expect(args).toContain("--use-vulkan=swiftshader");
     expect(args).toContain("--enable-unsafe-webgpu");
     expect(args).not.toContain("--disable-gpu-compositing");
+    expect(args).not.toContain("--disable-gpu");
   });
 
   it.each([
@@ -2296,6 +2303,39 @@ describe.runIf(process.platform === "linux")("BeginFrame launch on a slow first 
 
     await expect(pending).rejects.toThrow("render cancelled");
     expect(launch).toHaveBeenCalledTimes(1);
+  });
+
+  it("caches verified BeginFrame probes per browser/args fingerprint and skips re-probing parallel workers", async () => {
+    _resetBrowserPoolForTests();
+    let probePages = 0;
+    const makeBrowser = (version: string) => ({
+      ...base,
+      version: vi.fn().mockResolvedValue(version),
+      newPage: vi.fn().mockImplementation(async () => {
+        probePages++;
+        return healthyPage();
+      }),
+    });
+    const launch = vi
+      .fn()
+      .mockResolvedValueOnce(makeBrowser("HeadlessChrome/158.0.0.0"))
+      .mockResolvedValueOnce(makeBrowser("HeadlessChrome/158.0.0.0"))
+      .mockResolvedValueOnce(makeBrowser("HeadlessChrome/160.0.0.0"));
+    _setPuppeteerForTests({ launch } as unknown as PuppeteerNode);
+
+    const w0 = await acquireBrowser(BEGINFRAME_ARGS, BEGINFRAME_CONFIG);
+    expect(w0.captureMode).toBe("beginframe");
+    expect(probePages).toBe(1);
+
+    // Same browser version and launch args skips redundant BeginFrame probe page.
+    const w1 = await acquireBrowser(BEGINFRAME_ARGS, BEGINFRAME_CONFIG);
+    expect(w1.captureMode).toBe("beginframe");
+    expect(probePages).toBe(1);
+
+    // Different browser version re-probes instead of reusing the cached entry.
+    const w2 = await acquireBrowser(BEGINFRAME_ARGS, BEGINFRAME_CONFIG);
+    expect(w2.captureMode).toBe("beginframe");
+    expect(probePages).toBe(2);
   });
 });
 
