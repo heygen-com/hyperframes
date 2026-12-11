@@ -107,6 +107,27 @@ test("no dispatched workflow checks out a ref its inputs choose", () => {
   assert.deepEqual([...new Set(chosen)], []);
 });
 
+function assertStudioE2eSetup(id, job) {
+  const steps = job.steps ?? [];
+  const bunRestore = steps.findIndex(
+    (step) =>
+      step.uses?.startsWith("actions/cache/restore@") &&
+      String(step.with?.path ?? "").includes(".bun/install/cache"),
+  );
+  const install = steps.findIndex((step) => /install-workspace-dependencies/.test(step.run ?? ""));
+  assert.ok(bunRestore >= 0 && bunRestore < install, `${id} must restore Bun cache before install`);
+  assert.equal(
+    steps[install].env?.PUPPETEER_SKIP_DOWNLOAD,
+    "true",
+    `${id} must skip Puppeteer Chrome download`,
+  );
+  assert.equal(
+    steps.some((step) => String(step.run ?? "").includes("build:hyperframes-runtime")),
+    false,
+    `${id} must not repeat build:hyperframes-runtime after packages/core build`,
+  );
+}
+
 // fails without the fix: studio-timeline-viewport ran 5 unrelated E2E walks serially after both
 // viewport arms, skipped Bun cache restore and PUPPETEER_SKIP_DOWNLOAD, and installed ffmpeg twice.
 test("studio E2E walks run in parallel with studio-timeline-viewport using restored Bun cache", () => {
@@ -116,59 +137,33 @@ test("studio E2E walks run in parallel with studio-timeline-viewport using resto
   assert.ok(viewport, "studio-timeline-viewport job must exist");
   assert.ok(walks, "studio-e2e-walks sibling job must exist");
   assert.equal(walks.if, viewport.if, "both Studio E2E jobs must share the same trigger condition");
+  assertStudioE2eSetup("studio-timeline-viewport", viewport);
+  assertStudioE2eSetup("studio-e2e-walks", walks);
+});
 
-  for (const [id, job] of [
-    ["studio-timeline-viewport", viewport],
-    ["studio-e2e-walks", walks],
-  ]) {
-    const steps = job.steps ?? [];
-    const bunRestore = steps.findIndex(
-      (step) =>
-        step.uses?.startsWith("actions/cache/restore@") &&
-        String(step.with?.path ?? "").includes(".bun/install/cache"),
-    );
-    const install = steps.findIndex((step) =>
-      /install-workspace-dependencies/.test(step.run ?? ""),
-    );
-    assert.ok(
-      bunRestore >= 0 && bunRestore < install,
-      `${id} must restore Bun cache before install`,
-    );
-    assert.equal(
-      steps[install].env?.PUPPETEER_SKIP_DOWNLOAD,
-      "true",
-      `${id} must skip Puppeteer Chrome download`,
-    );
-    assert.equal(
-      steps.some((step) => String(step.run ?? "").includes("build:hyperframes-runtime")),
-      false,
-      `${id} must not repeat build:hyperframes-runtime after packages/core build`,
-    );
-  }
-
-  const viewportRuns = (viewport.steps ?? []).map((step) => String(step.run ?? "")).join("\n");
+test("studio-e2e-walks owns the E2E walk scripts and installs ffmpeg once", () => {
+  const doc = load(join(workflowsDir, "ci.yml"));
+  const viewportSteps = doc.jobs?.["studio-timeline-viewport"]?.steps ?? [];
+  const walkSteps = doc.jobs?.["studio-e2e-walks"]?.steps ?? [];
+  const viewportRuns = viewportSteps.map((step) => String(step.run ?? "")).join("\n");
+  const walkRuns = walkSteps.map((step) => String(step.run ?? "")).join("\n");
+  assert.equal(viewportRuns.includes("studio-open-counts.mjs"), false);
   assert.equal(
-    viewportRuns.includes("studio-open-counts.mjs"),
-    false,
-    "E2E walks must not run inside studio-timeline-viewport",
+    viewportSteps.filter((step) => step.uses === "./.github/actions/install-ffmpeg-linux").length,
+    0,
   );
   assert.equal(
-    (viewport.steps ?? []).some((step) => step.uses === "./.github/actions/install-ffmpeg-linux"),
-    false,
-    "studio-timeline-viewport does not invoke ffmpeg",
+    walkSteps.filter((step) => step.uses === "./.github/actions/install-ffmpeg-linux").length,
+    1,
   );
-  const walkFfmpegInstalls = (walks.steps ?? []).filter(
-    (step) => step.uses === "./.github/actions/install-ffmpeg-linux",
+  assert.deepEqual(
+    [
+      "studio-open-counts.mjs",
+      "fade-handles.mjs",
+      "inline-text-caret.mjs",
+      "undo-socket-pool.mjs",
+      "sealed-preview-keyboard.mjs",
+    ].filter((script) => !walkRuns.includes(script)),
+    [],
   );
-  assert.equal(walkFfmpegInstalls.length, 1, "studio-e2e-walks must install ffmpeg once");
-  const walkRuns = (walks.steps ?? []).map((step) => String(step.run ?? "")).join("\n");
-  for (const script of [
-    "studio-open-counts.mjs",
-    "fade-handles.mjs",
-    "inline-text-caret.mjs",
-    "undo-socket-pool.mjs",
-    "sealed-preview-keyboard.mjs",
-  ]) {
-    assert.ok(walkRuns.includes(script), `studio-e2e-walks must run ${script}`);
-  }
 });
