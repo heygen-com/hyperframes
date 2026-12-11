@@ -148,13 +148,14 @@ describe.skipIf(!hasBrowser)("a page that shows a dialog before capture", () => 
     const answers = await withSession(film("", ""), async (session) => {
       const { browser } = session;
       const onTarget = async (target: { page: () => Promise<Page | null> }) => {
+        browser.off("targetcreated", onTarget);
         const created = await target.page();
         created?.once("dialog", async (dialog) => {
           await Promise.resolve();
           await dialog.accept("mine");
         });
       };
-      browser.once("targetcreated", onTarget);
+      browser.on("targetcreated", onTarget);
       let page: Page | undefined;
       try {
         page = await openFilmPage(browser);
