@@ -110,7 +110,7 @@ export const decodedCss = (css: string) =>
 
 const FROM_TEXT = [
   /url\(\s*((?:\\.|[^)'"\\])*?)\s*\)/gi,
-  /"([^"]*)"|'([^']*)'/g,
+  /"((?:\\[\s\S]|[^"\\])*)"|'((?:\\[\s\S]|[^'\\])*)'/g,
   /(?:\b(?:https?|wss?|ftp|file|data|blob|javascript|vbscript|filesystem|about|stuns?|turns?):|[/\\]{2})[^\s'"()]*/gi,
   /\b[a-z][a-z0-9+.-]{0,31}:(?:\[[0-9a-f:.]+\]|\d{1,3}(?:\.\d{1,3}){3}|(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*)[^\s'"()]*/gi,
 ];
