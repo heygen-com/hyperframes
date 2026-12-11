@@ -10,6 +10,9 @@ inputs:
   headless-shell:
     description: Install chrome-headless-shell (path in the headless-shell-path output), the only build with BeginFrame.
     default: "false"
+  headless-shell-version:
+    description: Pinned chrome-headless-shell version for BeginFrame test runs.
+    default: "158.0.8127.107"
 outputs:
   chrome-path:
     description: Path of the installed Chrome, when `chrome` is true.
@@ -47,21 +50,30 @@ runs:
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
       with:
         path: ${{ runner.temp }}/headless-shell
-        key: chrome-headless-shell-${{ runner.os }}-${{ runner.arch }}-158.0.8127.107
+        key: chrome-headless-shell-${{ runner.os }}-${{ runner.arch }}-${{ inputs.headless-shell-version }}
     - id: shell
       if: inputs.headless-shell == 'true'
       shell: bash
+      env:
+        SHELL_VERSION: ${{ inputs.headless-shell-version }}
       run: |
+        set -euo pipefail
         dir="$RUNNER_TEMP/headless-shell"
-        if [ "${{ steps.shell-cache.outputs.cache-hit }}" != "true" ]; then
-          bunx @puppeteer/browsers@3.2.2 install chrome-headless-shell@158.0.8127.107 --path "$dir"
+        bin=""
+        if [ -d "$dir" ]; then
+          bin="$(find "$dir" -type f -name chrome-headless-shell | head -n 1)"
         fi
-        echo "path=$(find "$dir" -type f -name chrome-headless-shell | head -n 1)" >> "$GITHUB_OUTPUT"
+        if [ -z "$bin" ]; then
+          bunx @puppeteer/browsers@3.2.2 install "chrome-headless-shell@${SHELL_VERSION}" --path "$dir"
+          bin="$(find "$dir" -type f -name chrome-headless-shell | head -n 1)"
+        fi
+        test -n "$bin"
+        echo "path=$bin" >> "$GITHUB_OUTPUT"
     - if: inputs.headless-shell == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.shell-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
       with:
         path: ${{ runner.temp }}/headless-shell
-        key: chrome-headless-shell-${{ runner.os }}-${{ runner.arch }}-158.0.8127.107
+        key: chrome-headless-shell-${{ runner.os }}-${{ runner.arch }}-${{ inputs.headless-shell-version }}
     - shell: bash
       run: bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
     - shell: bash

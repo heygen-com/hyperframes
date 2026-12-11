@@ -4,39 +4,56 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
-const PACKAGE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const SCRIPT_PATH = fileURLToPath(import.meta.url);
+const PACKAGE_DIR = resolve(dirname(SCRIPT_PATH), "..");
 
-// Each script writes a disjoint generated file under src/ or dist/ so all six can run concurrently.
-const PREREQ_SCRIPTS = [
-  "build:fonts",
-  "build:svg-selector-aliases",
-  "build:audio-fx-worklets",
-  "build:hyperframes-runtime",
-  "build:position-edits-render",
-  "build:audio-fx-runtime",
+// Phase 1 generates independent leaf artifacts; phase 2 bundles runtime entries that import
+// src/generated/svg-selector-aliases-inline.ts and src/generated/audio-fx-worklets-inline.ts.
+export const PREREQ_PHASES = [
+  [
+    "build:fonts",
+    "build:svg-selector-aliases",
+    "build:audio-fx-worklets",
+    "build:position-edits-render",
+  ],
+  ["build:hyperframes-runtime", "build:audio-fx-runtime"],
 ];
 
-const results = await Promise.allSettled(
-  PREREQ_SCRIPTS.map((script) =>
-    execFileAsync("bun", ["run", script], {
-      cwd: PACKAGE_DIR,
-      encoding: "utf8",
-      maxBuffer: 16 * 1024 * 1024,
-    }),
-  ),
-);
+function flushStream(text, stream) {
+  if (text && text.trim()) stream.write(text);
+}
 
-for (const [index, result] of results.entries()) {
-  if (result.status === "fulfilled") {
-    if (result.value.stdout.trim()) process.stdout.write(result.value.stdout);
-    if (result.value.stderr.trim()) process.stderr.write(result.value.stderr);
-  } else {
-    const err = result.reason;
-    if (err?.stdout) process.stdout.write(err.stdout);
-    if (err?.stderr) process.stderr.write(err.stderr);
-    console.error(`[build-prereqs] ${PREREQ_SCRIPTS[index]} failed`);
+function defaultRunScript(script) {
+  return execFileAsync("bun", ["run", script], {
+    cwd: PACKAGE_DIR,
+    encoding: "utf8",
+    maxBuffer: 16 * 1024 * 1024,
+  });
+}
+
+async function runPhase(scripts, runScript) {
+  const results = await Promise.allSettled(scripts.map((script) => runScript(script)));
+  let firstError = null;
+  for (const [index, result] of results.entries()) {
+    if (result.status === "fulfilled") {
+      flushStream(result.value?.stdout, process.stdout);
+      flushStream(result.value?.stderr, process.stderr);
+    } else {
+      flushStream(result.reason?.stdout, process.stdout);
+      flushStream(result.reason?.stderr, process.stderr);
+      console.error(`[build-prereqs] ${scripts[index]} failed`);
+      firstError ??= result.reason;
+    }
+  }
+  if (firstError) throw firstError;
+}
+
+export async function runPrereqPhases(runScript = defaultRunScript) {
+  for (const phase of PREREQ_PHASES) {
+    await runPhase(phase, runScript);
   }
 }
 
-const failed = results.find((result) => result.status === "rejected");
-if (failed) throw failed.reason;
+if (process.argv[1] && resolve(process.argv[1]) === SCRIPT_PATH) {
+  await runPrereqPhases();
+}
