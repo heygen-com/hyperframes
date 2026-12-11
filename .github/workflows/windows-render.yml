@@ -533,8 +533,8 @@ jobs:
       - name: Run Studio shard ${{ matrix.studio_shard }}
         if: matrix.studio_shard
         shell: pwsh
-        timeout-minutes: 16
-        run: bun run --cwd packages/studio test -- --shard=${{ matrix.studio_shard }} --maxWorkers=2 --reporter=verbose
+        timeout-minutes: 20
+        run: ./scripts/ci/run-with-deadline.ps1 -Minutes 16 -Command 'bun run --cwd packages/studio test -- --shard=${{ matrix.studio_shard }} --maxWorkers=2 --reporter=verbose'
 
       - name: Run ${{ matrix.lane }} package tests
         if: matrix.packages
@@ -548,17 +548,17 @@ jobs:
       - name: Verify waveform cache writes on Windows
         if: matrix.once_checks
         shell: pwsh
-        run: bun run --cwd packages/studio-server test -- src/helpers/waveform.test.ts src/helpers/waveform.file-race.test.ts --maxWorkers=2
+        run: ./scripts/ci/run-with-deadline.ps1 -Minutes 10 -Command 'bun run --cwd packages/studio-server test -- src/helpers/waveform.test.ts src/helpers/waveform.file-race.test.ts --maxWorkers=2'
 
       - name: Verify proxy verified input binding on Windows
         if: matrix.once_checks
         shell: pwsh
-        run: bun run --cwd packages/studio-server test -- src/helpers/windowsReadLock.test.ts src/helpers/proxyTranscoder.test.ts src/helpers/proxyTranscoder.heldFile.test.ts --maxWorkers=2
+        run: ./scripts/ci/run-with-deadline.ps1 -Minutes 10 -Command 'bun run --cwd packages/studio-server test -- src/helpers/windowsReadLock.test.ts src/helpers/proxyTranscoder.test.ts src/helpers/proxyTranscoder.heldFile.test.ts --maxWorkers=2'
 
       - name: Verify media src resolution on Windows
         if: matrix.once_checks
         shell: pwsh
-        run: bun run --cwd packages/parsers test -- src/assetResolution.test.ts --maxWorkers=2
+        run: ./scripts/ci/run-with-deadline.ps1 -Minutes 10 -Command 'bun run --cwd packages/parsers test -- src/assetResolution.test.ts --maxWorkers=2'
 
       - name: Verify producer lint entry reads on Windows
         if: matrix.once_checks

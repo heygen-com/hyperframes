@@ -6,9 +6,9 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $log = Join-Path $env:RUNNER_TEMP "deadline-step.log"
-$null = New-Item $log -ItemType File
+if (-not (Test-Path $log)) { $null = New-Item $log -ItemType File }
+$read = (Get-Item $log).Length
 $child = Start-Process pwsh -ArgumentList '-NoProfile', '-Command', "$Command *>> '$log'" -PassThru -WindowStyle Hidden
-$read = 0
 $dumped = $false
 $stop = (Get-Date).AddMinutes($Minutes)
 # Out of socket buffers (one hf#8470 run): who held the TCP connections at that moment.
