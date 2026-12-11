@@ -192,12 +192,16 @@ describe("composition expansion budget", () => {
     expect(compiled.html.split("<h1>Scene</h1>").length - 1).toBe(6);
   });
 
-  it("refuses a mount whose tiny scripts would each be wrapped in kilobytes of scoping code", async () => {
+  it("refuses a mount whose generated scoping wrappers exceed the expansion limit", async () => {
+    const id = `s${"x".repeat(6_000)}`;
     const scripts = `<script>window.n = (window.n || 0) + 1;</script>`.repeat(
       Math.ceil(MAX_EXPANDED_COMPOSITION_BYTES / 10_000),
     );
     const dir = project({
-      "index.html": rootMounting("scene.html", 1),
+      "index.html": rootMounting("scene.html", 1).replace(
+        'data-composition-id="scene"',
+        `data-composition-id="${id}"`,
+      ),
       "scene.html": SCENE.replace("<h1>Scene</h1>", `<h1>Scene</h1>${scripts}`),
     });
     const error = await compileError(dir);
