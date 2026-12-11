@@ -1509,7 +1509,7 @@ async function measureDrawnRssMb(
     join(workDir, "memory-probe"),
     { ...options, onMemorySample: undefined },
     null,
-    { ...config, enableBrowserPool: false },
+    { ...config, enableBrowserPool: false, staticFrameDedup: false },
   );
   const measured = launch.then(async (session) => {
     await initializeSession(session);
