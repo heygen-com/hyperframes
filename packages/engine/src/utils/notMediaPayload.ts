@@ -478,7 +478,6 @@ function percentDecoded(value: string): string {
 /** Paths are walked as latin1 strings, one character per byte, and opened by those bytes. */
 const asBytes = (path: string): string => Buffer.from(path).toString("latin1");
 
-/** The real path of a walked one, for helpers that take ordinary strings. Bytes that are not UTF-8 become U+FFFD. */
 const fromBytes = (path: string): string => Buffer.from(path, "latin1").toString();
 
 /** A nested name that is not there: ffmpeg opens nothing by it. An entry naming nothing that is there is refused. */
