@@ -1521,53 +1521,93 @@ describe("createColorGradingRuntime", () => {
     expect(texImage2DCalls.length).toBe(afterStillSeed);
   });
 
-  it("avoids canvas style mutations and hide-stylesheet toggles on steady redraws, while updating when filter changes", () => {
+  it("avoids canvas style mutations on steady redraws while picking up parent class, CSS variable, and stylesheet filter edits", () => {
+    const wrapper = document.createElement("div");
     const image = makeDrawableImage();
     image.src = STILL_PNG_DATA_URI;
     image.style.inset = "0";
-    document.body.appendChild(image);
-    runtime = createColorGradingRuntime();
-    const canvas = document.querySelector<HTMLCanvasElement>("[data-hf-color-grading-canvas]");
-    const hideStyle = document.querySelector<HTMLStyleElement>("style[data-hf-color-grading-hide]");
-    if (!canvas || !hideStyle?.sheet) throw new Error("Expected canvas and hide stylesheet");
+    wrapper.appendChild(image);
+    document.body.appendChild(wrapper);
 
-    // Seed steady state after the first draw.
-    expect(runtime.redraw()).toBe(1);
+    const styleEl = document.createElement("style");
+    styleEl.textContent = ".parent-blur img { filter: blur(4px); }";
+    document.head.appendChild(styleEl);
 
-    const setPropSpy = vi.spyOn(canvas.style, "setProperty");
-    const setAttrSpy = vi.spyOn(image, "setAttribute");
-    const sheet = hideStyle.sheet;
-    let proto: object | null = Object.getPrototypeOf(sheet);
-    let disabledDesc: PropertyDescriptor | undefined;
-    while (proto && !disabledDesc) {
-      disabledDesc = Object.getOwnPropertyDescriptor(proto, "disabled");
-      proto = Object.getPrototypeOf(proto);
-    }
-    let sheetDisabledWrites = 0;
-    Object.defineProperty(sheet, "disabled", {
-      configurable: true,
-      get: () => disabledDesc?.get?.call(sheet) ?? false,
-      set: (value: boolean) => {
-        sheetDisabledWrites += 1;
-        disabledDesc?.set?.call(sheet, value);
-      },
+    // jsdom ignores sheet.disabled during CSSOM matching, so mirror browser filter resolution.
+    const resolveMockImageFilter = (): string => {
+      const hideSheet = document.querySelector<HTMLStyleElement>(
+        "style[data-hf-color-grading-hide]",
+      )?.sheet;
+      if (
+        hideSheet?.disabled === false &&
+        image.hasAttribute("data-hf-color-grading-source-hidden")
+      ) {
+        return "opacity(0)";
+      }
+      if (wrapper.className === "parent-blur") {
+        const rule = styleEl.sheet?.cssRules[0] as CSSStyleRule | undefined;
+        return rule?.style.filter || "none";
+      }
+      if (wrapper.className === "var-blur") {
+        return `blur(${wrapper.style.getPropertyValue("--fx-blur") || "0px"})`;
+      }
+      return "none";
+    };
+    const proxyComputedFilter = (base: CSSStyleDeclaration, filter: string): CSSStyleDeclaration =>
+      new Proxy(base, {
+        get(target, prop, receiver) {
+          if (prop === "filter") return filter;
+          const value = Reflect.get(target, prop, receiver);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+    const realGetComputedStyle = window.getComputedStyle.bind(window);
+    const computedSpy = vi.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) => {
+      const base = realGetComputedStyle(el, pseudo);
+      return el === image ? proxyComputedFilter(base, resolveMockImageFilter()) : base;
     });
 
-    expect(runtime.redraw()).toBe(1);
-    expect(setPropSpy).not.toHaveBeenCalled();
-    expect(setAttrSpy).not.toHaveBeenCalled();
-    expect(sheetDisabledWrites).toBe(0);
+    try {
+      runtime = createColorGradingRuntime();
+      const canvas = document.querySelector<HTMLCanvasElement>("[data-hf-color-grading-canvas]");
+      if (!canvas) throw new Error("Expected canvas");
 
-    // Changing inline filter or className invalidates the cache and re-reads ownFilter once.
-    image.style.filter = "blur(4px)";
-    expect(runtime.redraw()).toBe(1);
-    expect(sheetDisabledWrites).toBe(2);
-    expect(runtime.redraw()).toBe(1);
-    expect(sheetDisabledWrites).toBe(2);
+      // Seed steady state after the first draw.
+      expect(runtime.redraw()).toBe(1);
 
-    image.className = "blurred";
-    expect(runtime.redraw()).toBe(1);
-    expect(sheetDisabledWrites).toBe(4);
+      const setPropSpy = vi.spyOn(canvas.style, "setProperty");
+      const setAttrSpy = vi.spyOn(image, "setAttribute");
+
+      expect(runtime.redraw()).toBe(1);
+      expect(setPropSpy).not.toHaveBeenCalled();
+      expect(setAttrSpy).not.toHaveBeenCalled();
+
+      // Parent class change updates canvas filter without mutating the graded element.
+      wrapper.className = "parent-blur";
+      expect(runtime.redraw()).toBe(1);
+      expect(canvas.style.filter).toBe("blur(4px)");
+
+      // CSS custom property change updates canvas filter.
+      wrapper.className = "var-blur";
+      wrapper.style.setProperty("--fx-blur", "6px");
+      expect(runtime.redraw()).toBe(1);
+      expect(canvas.style.filter).toBe("blur(6px)");
+      wrapper.style.setProperty("--fx-blur", "12px");
+      expect(runtime.redraw()).toBe(1);
+      expect(canvas.style.filter).toBe("blur(12px)");
+
+      // Editing an existing stylesheet rule in place updates canvas filter.
+      wrapper.className = "parent-blur";
+      const firstRule = styleEl.sheet?.cssRules[0] as CSSStyleRule | undefined;
+      if (!firstRule) throw new Error("Expected CSSStyleRule");
+      firstRule.style.filter = "sepia(1)";
+      expect(runtime.redraw()).toBe(1);
+      expect(canvas.style.filter).toBe("sepia(1)");
+    } finally {
+      computedSpy.mockRestore();
+      styleEl.remove();
+      wrapper.remove();
+    }
   });
 
   it.each([

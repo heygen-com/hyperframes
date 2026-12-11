@@ -253,8 +253,6 @@ interface ColorGradingEntry extends ColorGradingRenderer {
   hiddenFrame: HTMLElement | null;
   sourceOpacityForCanvas: string;
   sourceVisibleForCanvas: boolean;
-  cachedOwnFilter: string | null;
-  cachedOwnFilterKey: string | null;
   hasDrawn: boolean;
   seeksAwaitingDraw: Array<() => void>;
   contextLost: boolean;
@@ -2218,28 +2216,6 @@ function ownFilter(element: HTMLElement): string {
   }
 }
 
-function hasActiveElementAnimation(element: HTMLElement): boolean {
-  if (typeof element.getAnimations !== "function") return false;
-  return element.getAnimations().some((animation) => animation.playState !== "finished");
-}
-
-function readOwnFilter(entry: ColorGradingEntry): string {
-  const { element } = entry;
-  if (hasActiveElementAnimation(element)) {
-    entry.cachedOwnFilterKey = null;
-    return ownFilter(element);
-  }
-  const sheetCount = element.ownerDocument.styleSheets?.length ?? 0;
-  const key = `${element.style.filter}\0${element.className}\0${element.id}\0${sheetCount}`;
-  if (entry.cachedOwnFilterKey === key && entry.cachedOwnFilter !== null) {
-    return entry.cachedOwnFilter;
-  }
-  const value = ownFilter(element);
-  entry.cachedOwnFilterKey = key;
-  entry.cachedOwnFilter = value;
-  return value;
-}
-
 function hideFrame(entry: ColorGradingEntry, frame: HTMLElement): void {
   if (entry.hiddenFrame !== frame) restoreFrame(entry);
   entry.hiddenFrame = frame;
@@ -2970,7 +2946,7 @@ function updateCanvasLayout(
 
   const computed = window.getComputedStyle(styleSource);
   copyMediaVisualStyles(canvas.style, computed, COLOR_GRADING_COPIED_STYLE_PROPERTIES);
-  setStyleProp(canvas.style, "filter", readOwnFilter(entry));
+  setStyleProp(canvas.style, "filter", ownFilter(element));
   setStyleProp(canvas.style, "border-style", "none");
   setStyleProp(canvas.style, "pointer-events", "none");
   setStyleProp(canvas.style, "position", "absolute");
@@ -4207,8 +4183,6 @@ export function createColorGradingRuntime(pausedMediaLease?: {
       hiddenFrame: null,
       sourceOpacityForCanvas: window.getComputedStyle(element).opacity || "1",
       sourceVisibleForCanvas: window.getComputedStyle(element).visibility !== "hidden",
-      cachedOwnFilter: null,
-      cachedOwnFilterKey: null,
       hasDrawn: false,
       seeksAwaitingDraw: [],
       contextLost: false,
