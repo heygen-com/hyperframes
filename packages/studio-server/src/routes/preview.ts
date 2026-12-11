@@ -142,6 +142,7 @@ import {
 } from "../helpers/previewDocumentTickets.js";
 import { isCompositionTooLargeError } from "@hyperframes/core/compiler/composition-size-limit";
 import { lazyPreviewImages } from "../helpers/lazyPreviewImages.js";
+import { streamPreviewResponse } from "../helpers/streamPreviewShell.js";
 import { corsProjectVideos } from "../helpers/captureVideos.js";
 import { createJobSlots, JobAbandonedError, JobQueueFullError } from "../helpers/jobSlots.js";
 
@@ -1091,15 +1092,27 @@ export function registerPreviewRoutes(
       stills ? injectTagsAtHeadStart(html, `<meta name="${CAPTURE_STILLS}">`) : html;
 
     const etag = `"preview:${signature}${gsapEtagSalt}${variablesEtagSalt(vars.raw)}${capture ? ":capture" : ""}${stills ? ":stills" : ""}"`;
-    const once = ticketed(c, "");
-    const answer = (html: string, timings?: readonly StepTiming[], cacheable = true) =>
-      once
-        ? once(marked(html), timings)
-        : c.html(
-            marked(html),
-            200,
-            cacheable ? previewCacheHeaders(etag, timings) : previewNoStoreHeaders(timings),
-          );
+    const secret = spendFrameTicket(c, "");
+    const once = secret !== undefined;
+    const finalizeHtml = (html: string) => {
+      const next = marked(html);
+      return secret ? withDocumentSecret(next, secret, adapter.runtimeUrl) : next;
+    };
+    const answer = (html: string, timings?: readonly StepTiming[], cacheable = true) => {
+      const finalHtml = finalizeHtml(html);
+      if (once) {
+        const serverTiming = serverTimingHeader(timings);
+        return c.html(finalHtml, 200, {
+          "Cache-Control": "no-store",
+          ...(serverTiming && { "Server-Timing": serverTiming }),
+        });
+      }
+      return c.html(
+        finalHtml,
+        200,
+        cacheable ? previewCacheHeaders(etag, timings) : previewNoStoreHeaders(timings),
+      );
+    };
     const ifNoneMatch = c.req.header("If-None-Match");
     if (!once && ifNoneMatch === etag) {
       return new Response(null, {
@@ -1119,6 +1132,18 @@ export function registerPreviewRoutes(
         previewBuilds.delete(builtKey),
       );
       previewBuilds.set(builtKey, pending);
+    }
+    if (adapter.streamPreviewShell && !capture) {
+      const hasEntry =
+        (await statOrNull(join(project.dir, "index.html")))?.isFile() ||
+        (await statOrNull(join(project.dir, `${project.id}.html`)))?.isFile();
+      if (hasEntry) {
+        return streamPreviewResponse({
+          runtimeUrl: adapter.runtimeUrl,
+          gsapBaseUrl,
+          pending: pending.then((built) => (built ? finalizeHtml(built.html) : null)),
+        });
+      }
     }
     const built = await pending;
     if (!built) return c.text("not found", 404);
