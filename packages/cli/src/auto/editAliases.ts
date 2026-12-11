@@ -104,6 +104,12 @@ export class Aliases<M extends object, S> {
     return maps.get(one.map)?.get(one.name) ?? [];
   }
 
+  private writtenAt(one: Named<M>, base: Path, full: Path): S[] {
+    return this.filed(this.written, one)
+      .filter(([into]) => into.length > base.length && meets(full, into))
+      .map(([, source]) => source);
+  }
+
   private walk(named: Named<M>, path: Path): S[] | null {
     const out: S[] = [];
     const seen = new Set<string>();
@@ -114,8 +120,7 @@ export class Aliases<M extends object, S> {
       if (seen.has(key)) continue;
       if (seen.add(key).size > STEPS) return null;
       const full = [...base, ...rest];
-      for (const [into, source] of this.filed(this.written, one))
-        if (into.length > base.length && meets(full, into)) out.push(source);
+      out.push(...this.writtenAt(one, base, full));
       if (!path.length) continue;
       for (const edge of this.filed(this.edges, one))
         if (meets(edge.from, full)) queue.push(across(edge, base, rest));
