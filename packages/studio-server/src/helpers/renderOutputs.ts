@@ -1,22 +1,13 @@
 import { readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { takeHistoryOwnership } from "../history/ownerLock.js";
-import { pinProjectRecord } from "./safePath.js";
+import { pinProjectRecord, realpathOff } from "./safePath.js";
 
 const manifest = ".hyperframes/render-outputs.json";
 
-export function readRenderOutputs(projectDir: string): string[] {
-  const path = pinProjectRecord(projectDir, manifest);
-  if (!path) return [];
-  let text: string;
-  try {
-    text = readFileSync(path, "utf8");
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ENOTDIR") return [];
-    throw error;
-  }
+function parseRenderOutputs(text: string): string[] {
   const value = JSON.parse(text);
   if (
     value.version !== 1 ||
@@ -33,9 +24,37 @@ export function readRenderOutputs(projectDir: string): string[] {
   return value.paths;
 }
 
+export function readRenderOutputs(projectDir: string): string[] {
+  const path = pinProjectRecord(projectDir, manifest);
+  if (!path) return [];
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return [];
+    throw error;
+  }
+  return parseRenderOutputs(text);
+}
+
 export function readRenderOutputsOrNone(projectDir: string): string[] {
   try {
     return readRenderOutputs(projectDir);
+  } catch {
+    return [];
+  }
+}
+
+export async function readRenderOutputsOrNoneAsync(projectDir: string): Promise<string[]> {
+  try {
+    const [rootReal, fileReal] = await Promise.all([
+      realpathOff(projectDir),
+      realpathOff(resolve(projectDir, manifest)),
+    ]);
+    const inside = relative(rootReal, fileReal);
+    if (inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return [];
+    return parseRenderOutputs(await readFile(fileReal, "utf8"));
   } catch {
     return [];
   }
@@ -46,6 +65,7 @@ export function isRenderOutput(
   path: string,
   outputs: readonly string[],
 ): boolean {
+  if (outputs.length === 0) return false;
   const candidate = relative(resolve(projectDir), resolve(path)).split(sep).join("/");
   return outputs.some((output) => candidate === output || candidate.startsWith(`${output}/`));
 }

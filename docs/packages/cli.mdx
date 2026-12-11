@@ -475,6 +475,14 @@ the `/hyperframes` skill uses it when a real product has to appear on screen. Dy
 partial results, so read `dropped`, the warnings, and the contact sheets before
 you build.
 
+Lottie animations are saved under `assets/lottie/` as plain keyframe data:
+expressions and the addresses of outside image, audio, data and font files are
+left out, and embedded images stay. Segment files (an animation split across
+several files) are not captured, and a data file is saved empty. An animation
+that relied on those can look different from the site's. Play captured
+animations with the light build of lottie-web, or, when one uses layer effects,
+with the full build and `rendererSettings: { runExpressions: false }`.
+
 Each warning, and the reason on a `Capture failed:` line, is printed on one
 line: a line break inside the text is shown as `\x0a` instead of starting a new
 terminal line. `--json` output is unchanged and carries the full text. The
@@ -1275,6 +1283,21 @@ setting `preview` uses:
 HYPERFRAMES_PREVIEW_ALLOWED_HOSTS=demo.tunnels.example hyperframes present
 ```
 
+On a host that is not loopback, a request that carries no fetch metadata gets a
+project file that is not a page only when its `Referer` names this server. A
+browser sends no fetch metadata over plain HTTP to a LAN address, so there the
+file is served to this server's own pages, and its address opened directly or
+fetched by another tool gets a 403. A file load that sends no `Referer`, for
+example from a page or an element under a `no-referrer` policy, gets a 403 on
+such an address as well; it works on `localhost`. `preview` applies the same rule to a
+project's plain preview paths.
+
+A page of another site that loads a project file through `<object>` or `<embed>`
+gets it only when the file is a page, which is served sandboxed. Any other file
+gets a 403 there, on `localhost` too, as it does for a script, style, image or
+media load. `preview` refuses the same loads on a project's plain preview
+paths.
+
 Any path they have no page for, and any address carrying a `code` or `state`
 parameter, gets a plain-text `Not found` that cannot be framed or scripted, so a
 sign-in that returns to their port leaves nothing the project's own script can read.
@@ -1708,6 +1731,19 @@ nothing reports `motion_selector_missing` rather than quietly passing.
 
 Capture specific frames as PNGs, without waiting for a full render.
 
+Pass a project folder or a single HTML file. A file is captured in the project
+it belongs to: the nearest folder above it that holds `index.html` or
+`hyperframes.json`, never past a `.git` folder, or else the file's own folder.
+A static page with no `data-composition-id` root, such as a board, gives one
+frame at 0 s unless you pass `--at`. A composition without a duration still fails.
+
+With a single `.html` file, `snapshot` serves only the files that file's markup,
+stylesheets and sub-compositions name in its own folder, and only the types a
+composition loads. A scene that its project's `index.html` mounts is served from
+the project instead. Files the page builds names for in script are not served,
+and the command prints a line naming any file it left out. Pass the project
+folder to keep everything.
+
 Each sub-composition may reuse a local video ID such as `clip`. Snapshots keep each
 scene's footage separate without requiring you to rename those IDs across files.
 
@@ -1717,6 +1753,7 @@ npx hyperframes snapshot my-project --frames 10
 npx hyperframes snapshot my-project --zoom '#headline'
 npx hyperframes snapshot my-project --at 1.5,4.3 --against ref.mp4
 npx hyperframes snapshot my-project --review --json
+npx hyperframes snapshot my-project/boards/plan.html
 ```
 
 ```
@@ -1743,6 +1780,7 @@ npx hyperframes snapshot my-project --review --json
 | `--angle`               | Orthogonal 3D camera for depth and occlusion checks: `front`, `iso`, `top`, `side`, or `yaw,pitch` in degrees. Tilts the whole stage, so you get real pixels.        |
 | `--review`              | Capture the frames that show the film over time instead of evenly spaced ones: `review-beats.jpg` (each scene at its start + 0.3 s and at its middle, and each timed `data-beat="name"` element at its start + 0.3 s), `review-seam-NN.jpg` (−0.2 to +0.2 s around every cut) and `review-phone.jpg` (the beat frames 360 px wide). Scenes are the top-level timed clips and sub-composition hosts; `--composition` scopes to one. |
 | `--json`                | Print one envelope: `frames` with path, time and (under `--review`) role and label, the contact sheets, and under `--review` the scenes, beats and seams behind them. Progress goes to stderr. |
+| `--elements <file>`     | Write a JSON file listing the visible elements of each frame: `{version, frames[{path, time, width, height, elements[{kind, tag, selector, label, box}]}]}`. `kind` is `text`, `media` or `block`; `label` is the element's own text (up to 120 characters) or `null`; `box` is `[x0, y0, x1, y1]` as fractions of the frame, clipped to it. Text and block boxes cover the painted text; every box is cropped by the overflow, clip-path and gradient mask around it, and an element that paints nothing is left out. A `<video>` is listed as itself. The file is removed at the start of the run, so a failed run leaves no old one. Not with `--zoom`. |
 | `--describe`            | Off by default. Sends each frame to Gemini and writes `descriptions.md`. Needs `GEMINI_API_KEY` or `GOOGLE_API_KEY`. A bare `--describe` uses the default prompt; `--describe "<question>"` asks your own. Put the project directory before a bare `--describe`. |
 | `--timeout`             | Ms to wait for the runtime (default 5000)                                                                                                                           |
 | `--browser-gpu`, `--proxy` | Same meaning as on [`check`](#check)                                                                                                                             |
@@ -2198,9 +2236,9 @@ The flags that come up most:
 | ------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--output, -o`      | `renders/<project>_<YYYY-MM-DD>_<HH-MM-SS>.<ext>` | Output file path                                                                                                                                  |
 | `--composition, -c` | `index.html`                  | Render a different composition file. Sub-compositions using `<template>` wrappers must be referenced from `index.html` via `data-composition-src`. |
-| `--format`          | `mp4`                         | `mp4`, `webm`, `mov`, `gif`, `png-sequence`, or `hls`. WebM and MOV carry transparency; `png-sequence` writes RGBA frames to a directory; `hls` writes a VOD playlist directory. |
+| `--format`          | `mp4`                         | `mp4`, `webm`, `mov`, `gif`, `png-sequence`, or `hls`. WebM and the default MOV profile preserve transparency; `png-sequence` writes RGBA frames to a directory; `hls` writes a VOD playlist directory. |
 | `--fps, -f`         | root `data-fps`, otherwise 30 | 1–240, or an ffmpeg rational like `30000/1001` for 29.97                                                                                            |
-| `--quality, -q`     | `looks`                       | `draft`, `looks` (CRF 16, default), `delivery` (= `high`), `standard`, or `high`. MOV always uses the fixed alpha-preserving ProRes 4444 profile. |
+| `--quality, -q`     | `looks`                       | `draft`, `looks` (CRF 16, default), `delivery` (= `high`), `standard`, or `high`. For MOV, choose the ProRes profile with `--prores-profile`. |
 | `--resolution`      | the composition's size        | Render to a preset via Chrome's `deviceScaleFactor`, including `landscape-1440p`, `portrait-1440p`, `square-1440p` (aliases `1440p`, `qhd`). Aspect ratio must match; any scale works, so 720p, 1080p and 4K all render to 1440p. Not with `--hdr`. See [4K rendering](/guides/4k-rendering). |
 | `--docker`          | off                           | Render inside Docker for [deterministic output](/concepts/determinism)                                                                             |
 | `--variables`       | —                             | JSON object merged over the composition's `data-composition-variables` defaults                                                                    |
@@ -2214,6 +2252,7 @@ Quality and file size:
 | ---------------------- | --------------- | -------------------------------------------------------------------------------------------------------- |
 | `--crf`                | from `--quality`| Override MP4/WebM encoder CRF, 0–51. Lower is better quality. Not with `--video-bitrate`; rejected for MOV. |
 | `--video-bitrate`      | from `--quality`| Target MP4/WebM bitrate, e.g. `10M` or `5000k`. Not with `--crf`; rejected for MOV.                       |
+| `--prores-profile`     | `4444`          | MOV only. `4444` keeps transparency. The 4:2:2 profiles (`hq`, `422`, `lt`, `proxy`) have no alpha channel; transparent areas render black. |
 | `--keyframe-interval`  | encoder default | MP4 only. A keyframe at least every N seconds, e.g. `2`, so a player can seek or switch rendition at that spacing. |
 | `--start`, `--end`    | whole film      | Render only the seconds between them, in any format, as a clip that starts at 0 with that part's audio. |
 | `--max-bitrate`        | uncapped        | MP4 only. Peak video bitrate cap, e.g. `8M`, held alongside the `--crf` or `--quality` target rather than replacing it. |
@@ -2313,6 +2352,10 @@ that runs `hyperframes render --docker`, the CLI passes them into the container,
 so the render there refuses the same addresses a local render would. See
 [the producer docs](/packages/producer) for what the restriction allows.
 
+`--docker` also passes `PRODUCER_VP9_DEADLINE` and `PRODUCER_VP9_CPU_USED` from
+the shell into the container, so WebM renders there use the same libvpx-vp9
+settings as a local render. `--vp9-cpu-used` still wins over the env.
+
 Render Chrome keeps its sandbox on macOS, on Windows, and on Linux for a
 non-root user outside a container. It runs without one as root, in Docker,
 Podman or Kubernetes, on AWS Lambda and Cloud Run, and where Linux restricts
@@ -2351,6 +2394,16 @@ does not.
   auto-scales with output pixel area, capped at 30 minutes; an explicit value
   becomes a floor and disables that scaling below it. Env:
   `PRODUCER_PUPPETEER_PROTOCOL_TIMEOUT_MS`.
+- **The page's script never returned.** When a capture page's main thread
+  answers nothing for 45 s, its page is closed and the render fails once with
+  "The composition's script kept the page busy", without a retry. Any single
+  synchronous task longer than the limit (a very long seek, a huge layout) fails
+  the same way. Env: `PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS`, 0 to turn it off
+  or a whole number of ms of at least 5000. The render fails without a retry
+  only while this limit stays under the capture stall window (`HF_DE_STALL_MS`,
+  60 s by default): set that window lower and a blocked page is retried once
+  before it fails. A BeginFrame render whose first frame never lands can also
+  retry before this limit.
 
 #### Long renders and the capture path
 
@@ -3626,7 +3679,8 @@ their flags:
 - `render-batch <projectDir>` fans out from a JSONL file.
 - `progress <executionName>` prints progress and cost — coarse while running,
   exact on success.
-- `destroy` runs `terraform destroy` and force-destroys the render bucket.
+- `destroy` runs `terraform destroy`, force-destroys the render bucket and
+  removes the saved stack record.
 
 Pick `cloudrun` when your backend and storage already live on GCP. The render
 primitives are identical; only the storage (GCS), compute (Cloud Run), and

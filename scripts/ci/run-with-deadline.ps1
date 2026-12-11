@@ -32,7 +32,45 @@ function Show-NewOutput {
       $script:dumped = $true
       Show-SocketCounts
     }
+    # Vitest marks a failed test with U+00D7; pwsh decodes the step's output with the console's OEM page, so the log
+    # holds it as the two characters U+251C U+00F9.
+    if ($text -match '(\u00d7|\u251c\u00f9) ') { Show-CpuSamples }
   } finally { $stream.Dispose() }
+}
+# A Windows test times out now and then, a different one each time, while the tests beside it run at normal speed.
+# Every 5 s: the machine's CPU and its five busiest processes, the last 2 minutes kept, printed only when a test fails.
+$cpuSamples = New-Object System.Collections.Generic.Queue[string]
+$cpuBefore = @{}
+$cpuAt = $null
+$cpuShownAt = [DateTime]::MinValue
+function Write-CpuSample {
+  try {
+    $now = Get-Date
+    $used = @{}
+    foreach ($p in Get-Process) { if ($null -ne $p.CPU) { $used[$p.Id] = @($p.ProcessName, $p.CPU) } }
+    if ($script:cpuAt) {
+      $span = ($now - $script:cpuAt).TotalSeconds * [Environment]::ProcessorCount
+      # A process new since the last sample spent all its CPU inside this one: a test's own ffmpeg or browser.
+      $busy = foreach ($id in $used.Keys) {
+        $before = if ($script:cpuBefore.ContainsKey($id)) { $script:cpuBefore[$id][1] } else { 0 }
+        [pscustomobject]@{ Name = $used[$id][0]; Id = $id; Seconds = $used[$id][1] - $before }
+      }
+      $total = [int](100 * ($busy | Measure-Object Seconds -Sum).Sum / $span)
+      $top = $busy | Sort-Object Seconds -Descending | Select-Object -First 5 |
+        ForEach-Object { "{0} {1} {2}%" -f $_.Name, $_.Id, [int](100 * $_.Seconds / $span) }
+      $script:cpuSamples.Enqueue(("{0:HH:mm:ss}Z total {1}% of {2} cores: {3}" -f `
+        $now.ToUniversalTime(), $total, [Environment]::ProcessorCount, ($top -join ", ")))
+      while ($script:cpuSamples.Count -gt 24) { $null = $script:cpuSamples.Dequeue() }
+    }
+    $script:cpuBefore = $used
+    $script:cpuAt = $now
+  } catch { Write-Host "CPU sample failed: $_" }
+}
+function Show-CpuSamples {
+  if (((Get-Date) - $script:cpuShownAt).TotalSeconds -lt 30) { return }
+  $script:cpuShownAt = Get-Date
+  Write-Host "CPU before a failing test (each line: % of the whole machine over the 5 s before it):"
+  $script:cpuSamples | ForEach-Object { Write-Host $_ }
 }
 # One line a minute of the machine's memory, so the uploaded logs show how close a run gets to the runner's limit.
 $memLog = Join-Path $env:RUNNER_TEMP "deadline-memory.log"
@@ -54,7 +92,9 @@ function Write-MemorySample {
   Add-Content -Path $memLog -Value $line
 }
 $nextSample = Get-Date
+$nextCpu = Get-Date
 while (-not $child.HasExited -and (Get-Date) -lt $stop) {
+  if ((Get-Date) -ge $nextCpu) { Write-CpuSample; $nextCpu = (Get-Date).AddSeconds(5) }
   Show-NewOutput
   if ((Get-Date) -ge $nextSample) { Write-MemorySample; $nextSample = (Get-Date).AddSeconds(60) }
   Start-Sleep -Seconds 2
