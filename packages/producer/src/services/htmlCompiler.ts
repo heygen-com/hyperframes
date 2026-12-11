@@ -159,7 +159,7 @@ import {
 } from "@hyperframes/studio-server/manual-edits-render-script";
 import { getPositionEditsRenderScript } from "@hyperframes/core/runtime/position-edits-render";
 import { defaultLogger, type ProducerLogger } from "../logger.js";
-import { assertAssetMediaTypeProfile } from "./assetMediaType.js";
+import { assertAssetMediaTypeProfile, playsSoundOnly } from "./assetMediaType.js";
 import { withMediaProbeSlot } from "../utils/mediaProbeConcurrency.js";
 
 function logRemoteDownloadTelemetry(event: UrlDownloadTelemetry): void {
@@ -889,7 +889,7 @@ async function resolveMediaDuration(
         await assertMediaPayload(filePath, elementIdentity);
         const signal = run?.assets.signal;
         const profile = await probeMediaProfile(filePath, { signal });
-        if (tagName === "video") {
+        if (tagName === "video" && !playsSoundOnly(profile)) {
           const { durationSeconds } = await extractMediaMetadata(filePath, { signal });
           return { profile, fileDuration: durationSeconds };
         }
