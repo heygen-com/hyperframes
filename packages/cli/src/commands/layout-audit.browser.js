@@ -2562,12 +2562,18 @@
   const STANDALONE_SVG_MIN_AREA = 2500;
   // A hero-sized panel stuck on the edge is drift; a small painted bleed is usually decoration.
   const PANEL_HERO_AREA_FRACTION = 0.1;
+  const SVG_ART_SELECTOR =
+    "path, circle, rect, polygon, polyline, ellipse, line, text, image, use, foreignObject";
 
-  function isCroppedStandaloneSvg(element) {
-    if (element.tagName.toLowerCase() !== "svg" || element.ownerSVGElement) return false;
-    return Array.from(
-      element.querySelectorAll("path, circle, rect, polygon, polyline, ellipse, line, text, image"),
-    ).some((child) => !child.closest(CONNECTOR_SKIP_CONTAINERS));
+  // Union the rendered rects of visible drawn children so a padded <svg> viewport never false-positives.
+  function standaloneSvgArtRect(element) {
+    if (element.tagName.toLowerCase() !== "svg" || element.ownerSVGElement) return null;
+    const rects = [];
+    for (const child of Array.from(element.querySelectorAll(SVG_ART_SELECTOR))) {
+      if (child.closest(CONNECTOR_SKIP_CONTAINERS) || !isVisibleElement(child)) continue;
+      rects.push(toRect(child.getBoundingClientRect()));
+    }
+    return unionRects(rects);
   }
 
   function hasFlaggedAncestor(element, flagged) {
@@ -2575,6 +2581,39 @@
       if (flagged.has(parent)) return true;
     }
     return false;
+  }
+
+  // Strict mutex with canvas_overflow: any direct or descendant text breach cedes ownership to canvas_overflow.
+  function hasBreachingText(element, rootRect, tolerance) {
+    for (const node of [element, ...Array.from(element.querySelectorAll("*"))]) {
+      if (!hasOwnTextCandidate(node, true)) continue;
+      const textRect = textRectFor(node, true);
+      if (textRect && overflowFor(textRect, rootRect, tolerance)) return true;
+    }
+    return false;
+  }
+
+  function edgeCropCandidate(element, rootRect, rootArea, tolerance, floor, compactFloor) {
+    const painted = isPaintedPanel(element);
+    const artRect = painted ? null : standaloneSvgArtRect(element);
+    if (!painted && !artRect) return null;
+    const rect = artRect || toRect(element.getBoundingClientRect());
+    const area = rectArea(rect);
+    if (area >= rootArea * 0.95 || intersectionArea(rect, rootRect) <= 0) return null;
+    if (artRect && area < STANDALONE_SVG_MIN_AREA) return null;
+    const text = textContentFor(element);
+    const isHero = area >= rootArea * PANEL_HERO_AREA_FRACTION;
+    const isCompactTextPanel = painted && text.length > 0 && !isHero;
+    const breachFloor = isCompactTextPanel || artRect ? compactFloor : floor;
+    const overflow = overflowFor(rect, rootRect, breachFloor);
+    if (!overflow) return null;
+    return {
+      rect,
+      overflow,
+      text,
+      standaloneSvg: Boolean(artRect),
+      severity: isHero || isCompactTextPanel || artRect ? "warning" : "info",
+    };
   }
 
   // Painted panels and standalone SVGs breaching the canvas: text is canvas_overflow's, media is frame_out_of_frame's.
@@ -2589,46 +2628,35 @@
     const flagged = new Set();
     for (const element of Array.from(root.querySelectorAll("*"))) {
       if (!isVisibleElement(element) || hasAllowOverflowFlag(element)) continue;
-      if (escapedElements.has(element)) continue;
-      // Ownership is geometric and strict-mutex: any text breach past canvas_overflow's own
-      // tolerance cedes the element to canvas_overflow; in-bounds text leaves the panel finding.
-      if (hasOwnTextCandidate(element, true)) {
-        const textRect = textRectFor(element, true);
-        if (textRect && overflowFor(textRect, rootRect, tolerance)) continue;
-      }
-      const rect = toRect(element.getBoundingClientRect());
-      const area = rectArea(rect);
-      if (area >= rootArea * 0.95) continue;
-      // Fully off-canvas paints nothing — that is a parked entrance, not drift.
-      if (intersectionArea(rect, rootRect) <= 0) continue;
-      const painted = isPaintedPanel(element);
-      const standaloneSvg =
-        !painted && area >= STANDALONE_SVG_MIN_AREA && isCroppedStandaloneSvg(element);
-      if (!painted && !standaloneSvg) continue;
-      const text = textContentFor(element);
-      const hasText = text.length > 0;
-      const overflow = overflowFor(rect, rootRect, hasText || standaloneSvg ? compactFloor : floor);
-      if (!overflow) continue;
+      if (escapedElements.has(element) || hasBreachingText(element, rootRect, tolerance)) continue;
+      const candidate = edgeCropCandidate(
+        element,
+        rootRect,
+        rootArea,
+        tolerance,
+        floor,
+        compactFloor,
+      );
+      if (!candidate) continue;
       if (hasFlaggedAncestor(element, flagged)) {
         flagged.add(element);
         continue;
       }
       flagged.add(element);
-      const isWarning = area >= rootArea * PANEL_HERO_AREA_FRACTION || hasText || standaloneSvg;
       issues.push({
         code: "panel_out_of_canvas",
-        severity: isWarning ? "warning" : "info",
+        severity: candidate.severity,
         time,
         selector: uniqueSelectorFor(element),
         containerSelector: uniqueSelectorFor(root),
-        text: text.slice(0, 48),
-        message: standaloneSvg
+        text: candidate.text.slice(0, 48),
+        message: candidate.standaloneSvg
           ? "SVG graphic extends outside the composition canvas."
           : "Painted panel extends outside the composition canvas.",
-        rect,
+        rect: candidate.rect,
         containerRect: rootRect,
-        overflow,
-        fixHint: standaloneSvg
+        overflow: candidate.overflow,
+        fixHint: candidate.standaloneSvg
           ? "Move or resize the SVG inward, or mark intentional off-canvas art with data-layout-allow-overflow."
           : "Move the panel inward, or mark intentional off-canvas animation with data-layout-allow-overflow.",
       });
