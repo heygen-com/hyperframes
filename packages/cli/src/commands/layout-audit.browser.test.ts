@@ -1610,6 +1610,64 @@ describe("layout-audit.browser coordinate-frame findings", () => {
     expect(issues.some((issue) => issue.code === "canvas_overflow")).toBe(true);
   });
 
+  it("warns when a compact text-bearing pill is cropped at the frame edge", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+        <div id="pill"><span id="pill-text">Route A</span></div>
+      </div>
+    `;
+    installGeometry(
+      {
+        root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        pill: rect({ left: 820, top: 1034, width: 280, height: 60 }),
+        "pill-text": rect({ left: 860, top: 1044, width: 120, height: 24 }),
+        text: rect({ left: 860, top: 1044, width: 120, height: 24 }),
+      },
+      {
+        pill: { backgroundColor: "rgb(15, 23, 42)" },
+      },
+    );
+    installAuditScript();
+
+    const issues = runAudit().filter((issue) => issue.code === "panel_out_of_canvas");
+    expect(issues).toHaveLength(1);
+    expect(issues[0]).toMatchObject({
+      code: "panel_out_of_canvas",
+      severity: "warning",
+      selector: "#pill",
+      overflow: { bottom: 14 },
+    });
+  });
+
+  it("warns when a standalone SVG graphic is cropped at the frame edge and ignores full-canvas or opted-out SVGs", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+        <svg id="badge"><path d="M 0 0 L 200 180" /></svg>
+        <svg id="stage"><path d="M 0 0 L 1920 1080" /></svg>
+        <svg id="sparkle"><circle cx="10" cy="10" r="8" /></svg>
+        <svg id="allowed" data-layout-allow-overflow><rect width="200" height="200" /></svg>
+      </div>
+    `;
+    installGeometry({
+      root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+      badge: rect({ left: 1710, top: 400, width: 240, height: 180 }),
+      stage: rect({ left: -20, top: 0, width: 1960, height: 1080 }),
+      sparkle: rect({ left: 1900, top: 20, width: 30, height: 30 }),
+      allowed: rect({ left: 1800, top: 200, width: 200, height: 200 }),
+    });
+    installAuditScript();
+
+    const issues = runAudit().filter((issue) => issue.code === "panel_out_of_canvas");
+    expect(issues).toHaveLength(1);
+    expect(issues[0]).toMatchObject({
+      code: "panel_out_of_canvas",
+      severity: "warning",
+      selector: "#badge",
+      overflow: { right: 30 },
+      message: "SVG graphic extends outside the composition canvas.",
+    });
+  });
+
   const foreignFrameDom = `
       <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
         <div id="n1"></div>

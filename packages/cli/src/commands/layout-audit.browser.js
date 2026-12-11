@@ -2557,16 +2557,34 @@
   // Canvas-breach floor: entrance nudges stay quiet; matches the connector threshold scale.
   const PANEL_BREACH_FLOOR_PX = 24;
   const PANEL_BREACH_FLOOR_FRACTION = 0.025;
+  // Compact pills/badges with text and standalone SVGs visibly clip well below the hero panel floor.
+  const COMPACT_EDGE_CROP_FLOOR_PX = 8;
+  const STANDALONE_SVG_MIN_AREA = 2500;
   // A hero-sized panel stuck on the edge is drift; a small painted bleed is usually decoration.
   const PANEL_HERO_AREA_FRACTION = 0.1;
 
-  // Painted panels breaching the canvas: text is canvas_overflow's, media is frame_out_of_frame's, panels were nobody's.
+  function isCroppedStandaloneSvg(element) {
+    if (element.tagName.toLowerCase() !== "svg" || element.ownerSVGElement) return false;
+    return Array.from(
+      element.querySelectorAll("path, circle, rect, polygon, polyline, ellipse, line, text, image"),
+    ).some((child) => !child.closest(CONNECTOR_SKIP_CONTAINERS));
+  }
+
+  function hasFlaggedAncestor(element, flagged) {
+    for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+      if (flagged.has(parent)) return true;
+    }
+    return false;
+  }
+
+  // Painted panels and standalone SVGs breaching the canvas: text is canvas_overflow's, media is frame_out_of_frame's.
   function panelOutOfCanvasIssues(root, rootRect, time, tolerance, escapedElements) {
     const issues = [];
     const floor = Math.max(
       PANEL_BREACH_FLOOR_PX,
       Math.min(rootRect.width, rootRect.height) * PANEL_BREACH_FLOOR_FRACTION,
     );
+    const compactFloor = Math.max(COMPACT_EDGE_CROP_FLOOR_PX, tolerance);
     const rootArea = rectArea(rootRect);
     const flagged = new Set();
     for (const element of Array.from(root.querySelectorAll("*"))) {
@@ -2579,29 +2597,40 @@
         if (textRect && overflowFor(textRect, rootRect, tolerance)) continue;
       }
       const rect = toRect(element.getBoundingClientRect());
-      if (rectArea(rect) >= rootArea * 0.95) continue;
+      const area = rectArea(rect);
+      if (area >= rootArea * 0.95) continue;
       // Fully off-canvas paints nothing — that is a parked entrance, not drift.
       if (intersectionArea(rect, rootRect) <= 0) continue;
-      const overflow = overflowFor(rect, rootRect, floor);
-      if (!overflow || !isPaintedPanel(element)) continue;
-      if (element.parentElement && flagged.has(element.parentElement)) {
+      const painted = isPaintedPanel(element);
+      const standaloneSvg =
+        !painted && area >= STANDALONE_SVG_MIN_AREA && isCroppedStandaloneSvg(element);
+      if (!painted && !standaloneSvg) continue;
+      const text = textContentFor(element);
+      const hasText = text.length > 0;
+      const overflow = overflowFor(rect, rootRect, hasText || standaloneSvg ? compactFloor : floor);
+      if (!overflow) continue;
+      if (hasFlaggedAncestor(element, flagged)) {
         flagged.add(element);
         continue;
       }
       flagged.add(element);
+      const isWarning = area >= rootArea * PANEL_HERO_AREA_FRACTION || hasText || standaloneSvg;
       issues.push({
         code: "panel_out_of_canvas",
-        severity: rectArea(rect) >= rootArea * PANEL_HERO_AREA_FRACTION ? "warning" : "info",
+        severity: isWarning ? "warning" : "info",
         time,
         selector: uniqueSelectorFor(element),
         containerSelector: uniqueSelectorFor(root),
-        text: textContentFor(element).slice(0, 48),
-        message: "Painted panel extends outside the composition canvas.",
+        text: text.slice(0, 48),
+        message: standaloneSvg
+          ? "SVG graphic extends outside the composition canvas."
+          : "Painted panel extends outside the composition canvas.",
         rect,
         containerRect: rootRect,
         overflow,
-        fixHint:
-          "Move the panel inward, or mark intentional off-canvas animation with data-layout-allow-overflow.",
+        fixHint: standaloneSvg
+          ? "Move or resize the SVG inward, or mark intentional off-canvas art with data-layout-allow-overflow."
+          : "Move the panel inward, or mark intentional off-canvas animation with data-layout-allow-overflow.",
       });
     }
     return issues;
