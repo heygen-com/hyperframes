@@ -56,6 +56,8 @@ export interface Makers {
   lists: Flow;
   /** Names handed to a call that are constants bound to literal text, with that text. */
   consts: WeakMap<Ast, Ast>;
+  /** Scripts that read objects written through more names than a read follows. */
+  tangled: WeakSet<Ast>;
 }
 
 interface Source {
@@ -153,6 +155,7 @@ interface Scan {
   aliases: Aliases<Map<string, Source[]>, Source>;
   /** Names read only for a property of what they hold. */
   partial: WeakSet<Ast>;
+  tangled: WeakSet<Ast>;
   handing: Handing[];
   writes: (() => void)[];
 }
@@ -637,9 +640,15 @@ const READ_METHODS = new Set(
   ),
 );
 
-const aliasReads = (places: Spot[], trace: Trace) => {
-  for (const one of places) followed(trace.scan.aliases.read(one, one.from), trace);
-};
+function aliasReads(places: Spot[], trace: Trace): void {
+  const { scan, tree } = trace;
+  for (const one of places) {
+    if (scan.tangled.has(tree)) return;
+    const found = scan.aliases.read(one, one.from);
+    if (found) followed(found, trace);
+    else scan.tangled.add(tree);
+  }
+}
 
 function markupBound(name: string, frames: Frame[], trace: Trace, all: boolean): void {
   const { scan } = trace;
@@ -708,12 +717,15 @@ const framesIn = (node: Ast, frames: Frame[]) => {
   return names ? [...frames, frameAt(node, names)] : frames;
 };
 
+const partOf = (value: Ast, scan: Scan) => {
+  if (value.type === "MemberExpression" && isAst(value.object)) scan.partial.add(value.object);
+};
+
 function namesInto(value: unknown, frames: Frame[], trace: Trace): void {
   const unread = isAst(value) ? uncarried(value) : null;
   if (!isAst(value) || !unread) return;
   const inner = framesIn(value, frames);
-  if (value.type === "MemberExpression" && isAst(value.object))
-    trace.scan.partial.add(value.object);
+  partOf(value, trace.scan);
   READS[value.type]?.(value, inner, trace);
   for (const child of childrenOf(value, [...skipped(value), ...unread]))
     if (value.type === "CallExpression" || !isFunctionNode(child))
@@ -886,15 +898,21 @@ function wroteInto(
 
 const tweenKey = (name: string) => !styleSink(name) && !quietCss(name);
 
+function tweenSetting(one: Ast): [string, unknown][] | null {
+  if (one.type !== "Property") return null;
+  const name = step(keyName(one));
+  const nested = nestedKey(name) ? tweenSets(one.value) : [];
+  if (nested === null || nested.length) return nested;
+  return tweenKey(name) ? [] : [[name, one.value]];
+}
+
 function tweenSets(vars: unknown): [string, unknown][] | null {
   if (!isAst(vars) || vars.type !== "ObjectExpression") return null;
   const sets: [string, unknown][] = [];
   for (const one of vars.properties as Ast[]) {
-    const name = one.type === "Property" ? step(keyName(one)) : ANY;
-    const nested = nestedKey(name) ? tweenSets(one.value) : [];
-    if (one.type !== "Property" || nested === null) return null;
-    if (nested.length) sets.push(...nested);
-    else if (!tweenKey(name)) sets.push([name, one.value]);
+    const set = tweenSetting(one);
+    if (set === null) return null;
+    sets.push(...set);
   }
   return sets;
 }
@@ -1302,6 +1320,7 @@ export function makersOf(trees: Ast[]): Makers {
     fnFrames: new WeakMap(),
     aliases: new Aliases(),
     partial: new WeakSet(),
+    tangled: new WeakSet(),
     handing: [],
     writes: [],
   };
@@ -1330,5 +1349,6 @@ export function makersOf(trees: Ast[]): Makers {
     values: scan.values.out,
     lists: scan.lists.out,
     consts: scan.consts,
+    tangled: scan.tangled,
   };
 }

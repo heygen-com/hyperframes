@@ -221,6 +221,7 @@ const MADE_COMPUTED = "an element made from a tag computed in code";
 const GLOBAL_USE = "a name the window holds";
 const MAKER = "a function that makes an element from the tag it is given";
 const OPAQUE = "a script whose tags or markup cannot be followed to where they are written";
+const TANGLED = "a script whose objects are written through more names than can be followed";
 const MARKUP_BUILT = "markup built in code handed to a function that writes it as markup";
 const HELD_CALL = "a call held as a value";
 const HELPER_SET = "a number helper or a global replaced";
@@ -840,6 +841,7 @@ export function scriptReach(
   pageMakers = makers;
   values = (tree.body as unknown[]).length === 1 && /^\s*window\.__EFFECT_PARAMS\w*\s*=/.test(code);
   if (makers.tags.opaque.has(tree) || makers.markup.opaque.has(tree)) pin(into, OPAQUE, tree);
+  if (makers.tangled.has(tree)) pin(into, TANGLED, tree);
   for (const text of commentsOf(tree)) commentInto(text, into);
   if (tree.sourceType !== "module") classicForms(tree, into);
   scriptWalk(tree, [], into);

@@ -9,6 +9,8 @@ export const step = (name: string | null): string =>
 type Path = readonly string[];
 /** A path longer than this is cut, which only widens what it meets: an object that holds itself nests without end. */
 const DEPTH = 4;
+/** Past this many steps a read gives up, and the script that made it is judged whole. */
+const STEPS = 5_000;
 
 export interface Named<M extends object> {
   map: M;
@@ -63,7 +65,7 @@ export class Aliases<M extends object, S> {
   private written = new WeakMap<M, Map<string, [Path, S][]>>();
   private ids = new WeakMap<M, number>();
   private count = 0;
-  private known = new Map<string, S[]>();
+  private known = new Map<string, S[] | null>();
 
   private of<V>(maps: WeakMap<M, Map<string, V[]>>, named: Named<M>): Map<string, V[]> {
     const map = maps.get(named.map) ?? new Map<string, V[]>();
@@ -92,10 +94,17 @@ export class Aliases<M extends object, S> {
 
   /** A whole object read takes only the writes made through its own name: a page hands its elements and settings
    * through helpers every call shares, so following those would take in every write into any of them. */
-  read(named: Named<M>, path: Path): S[] {
+  read(named: Named<M>, path: Path): S[] | null {
     const start = this.key(named, path);
-    const known = this.known.get(start);
-    if (known) return known;
+    if (!this.known.has(start)) this.known.set(start, this.walk(named, path));
+    return this.known.get(start) ?? null;
+  }
+
+  private filed<V>(maps: WeakMap<M, Map<string, V[]>>, one: Named<M>): V[] {
+    return maps.get(one.map)?.get(one.name) ?? [];
+  }
+
+  private walk(named: Named<M>, path: Path): S[] | null {
     const out: S[] = [];
     const seen = new Set<string>();
     const queue: Step<M>[] = [[named, [], path]];
@@ -103,14 +112,14 @@ export class Aliases<M extends object, S> {
       const [one, base, rest] = next;
       const key = `${this.key(one, base)} ${rest.join(".")}`;
       if (seen.has(key)) continue;
-      seen.add(key);
+      if (seen.add(key).size > STEPS) return null;
       const full = [...base, ...rest];
-      for (const [into, source] of this.written.get(one.map)?.get(one.name) ?? [])
+      for (const [into, source] of this.filed(this.written, one))
         if (into.length > base.length && meets(full, into)) out.push(source);
-      for (const edge of path.length ? (this.edges.get(one.map)?.get(one.name) ?? []) : [])
+      if (!path.length) continue;
+      for (const edge of this.filed(this.edges, one))
         if (meets(edge.from, full)) queue.push(across(edge, base, rest));
     }
-    this.known.set(start, out);
     return out;
   }
 }
