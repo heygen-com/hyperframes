@@ -117,8 +117,7 @@ function holdPassedLoadEvents(target: Document | Window, held: HeldListener[]): 
   };
 }
 
-/** A waiting script as the page served it, read before any composition script runs: one that runs earlier may rewrite
- * a later one's text or attributes, but what runs in its place is what was served. */
+/** A waiting script as the page served it, read before any composition script runs. */
 interface Served {
   el: Element;
   attributes: [string, string][];
@@ -141,7 +140,6 @@ function served(el: Element): Served {
 const hasSrc = ({ attributes }: Served) => attributes.some(([name]) => name === "src");
 
 function runInPlace(one: Served): HTMLScriptElement | undefined {
-  // An empty script runs nothing, and kept waiting it runs no text put into it later either.
   if (!one.el.isConnected || (one.text === "" && !hasSrc(one))) return;
   const script = document.createElement("script");
   for (const [name, value] of one.attributes) script.setAttribute(name, value);
