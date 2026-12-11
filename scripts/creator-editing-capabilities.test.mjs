@@ -48,6 +48,8 @@ test("the motion reference states truthful creator capabilities", async () => {
       /Punch-in, zoom, pan, Ken Burns, reframe[^\n]*wrapper inside the clip, never on the timed media element/,
       /Crop or mask reveal[^\n]*`clip-path` or a mask on an inner wrapper; source time is untouched/,
       /Constant speed change[^\n]*`data-playback-rate`/,
+      /Constant speed change[^\n]*Speech stays within 0\.85–1\.15[^\n]*never stretched/,
+      /Speed ramp[^\n]*speech 0\.85–1\.15/,
       /Speed ramp[^\n]{0,80}`rate` lane in `data-automation`/,
       /Speed ramp[^\n]{0,220}overrides the constant rate/,
       /freeze mid-source needs a still exported first/,
@@ -77,9 +79,15 @@ test("the mixing reference owns placed-track fades, automation, ducking, and eff
       /gain.*peaking.*compressor.*limiter.*gate.*saturate.*delay.*reverb.*chorus.*phaser.*bitcrush/is,
       /data-playback-rate/,
       /`rate` \(a speed ramp, 0\.1–10, overrides `data-playback-rate`\)/,
+      /\| `data-playback-rate`[^\n]*speech 0\.85–1\.15/,
     ],
     files.mixing,
   );
+});
+
+test("the format reference bounds speech speed", async () => {
+  const format = await read(files.format);
+  assert.match(format, /\| `data-playback-rate`[^\n]*speech 0\.85–1\.15/);
 });
 
 test("WebAudio scheduling combines per-element and global transport playback rates", async () => {

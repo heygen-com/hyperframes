@@ -4,11 +4,11 @@ Preview and render run the same Web Audio graph, so what plays while scrubbing i
 
 ## Level and fades
 
-| Attribute                       | Meaning                                                                                   |
-| ------------------------------- | ----------------------------------------------------------------------------------------- |
-| `data-volume`                   | Track gain, 1 = 0 dB                                                                      |
-| `data-fade-in`, `data-fade-out` | Edge fades in seconds                                                                     |
-| `data-playback-rate`            | Constant speed, 0.1–10, pitch preserved; give a video and its paired audio the same value |
+| Attribute                       | Meaning                                                                                                     |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `data-volume`                   | Track gain, 1 = 0 dB                                                                                        |
+| `data-fade-in`, `data-fade-out` | Edge fades in seconds                                                                                       |
+| `data-playback-rate`            | Constant speed, 0.1–10, pitch preserved, speech 0.85–1.15; give a video and its paired audio the same value |
 
 A crossfade is two clips on different tracks that overlap, each with a fade.
 
