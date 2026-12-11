@@ -32,38 +32,67 @@ export const ADDRESS_ATTRS = new Set([
   "icon",
 ]);
 export const LIST_ATTRS = new Set(["srcset", "imagesrcset", "ping", "archive"]);
+export const SETS_MARKUP_OR_ADDRESS = [
+  "innerHTML",
+  "outerHTML",
+  "insertAdjacentHTML",
+  "setHTMLUnsafe",
+  "createContextualFragment",
+  "srcdoc",
+  "cssText",
+  "src",
+  "href",
+  "srcset",
+  "xlink:href",
+  "action",
+  "formaction",
+];
 const DESCRIPTOR = /^\d*\.?\d+[wxh]$/i;
 
 export interface Reach {
   loaders: Map<string, number>;
   exact: Set<string>;
+  reread: Set<string>;
   offsite: Set<string>;
+  built: Set<string>;
   names: Map<string, number>;
   members: Map<string, number>;
   globals: Map<string, number>;
   keys: Map<string, number>;
   attrs: Map<string, number>;
   forms: Map<string, number>;
+  markup: string[];
+  builtMarkup: string[];
 }
 
 export const emptyReach = (): Reach => ({
   loaders: new Map(),
   exact: new Set(),
+  reread: new Set(),
   offsite: new Set(),
+  built: new Set(),
   names: new Map(),
   members: new Map(),
   globals: new Map(),
   keys: new Map(),
   attrs: new Map(),
   forms: new Map(),
+  markup: [],
+  builtMarkup: [],
 });
 
 export const bump = (counts: Map<string, number>, key: string) =>
   counts.set(key, (counts.get(key) ?? 0) + 1);
 
+const asBrowserReads = (address: string) =>
+  address.replace(/[\t\n\r]/g, "").replace(/^[\p{Cc} ]+/u, "");
+
+const SCHEMED = /^[a-z][a-z0-9+.-]*:/i;
+
 function offsite(address: string): string | null {
+  const read = asBrowserReads(address);
   try {
-    const url = new URL(address, BASE);
+    const url = SCHEMED.test(read) ? new URL(read) : new URL(read, BASE);
     return url.origin === BASE.origin ? null : url.href;
   } catch {
     return null;

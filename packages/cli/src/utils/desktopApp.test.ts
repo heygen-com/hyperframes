@@ -14,7 +14,12 @@ import { join, resolve, win32 } from "node:path";
 import { isHyperframesProject } from "@hyperframes/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readSeen } from "./appHistory.js";
-import { loadProjectDotEnv } from "./dotEnv.js";
+import {
+  inheritProjectEnvOrigins,
+  loadProjectDotEnv,
+  PROJECT_ENV_KEYS,
+  PROJECT_ENV_ORIGINS,
+} from "./dotEnv.js";
 import {
   AGENT_HANDOFF_FILE,
   agentSession,
@@ -366,6 +371,47 @@ describe("openInDesktop on Linux", () => {
       } finally {
         if (before === undefined) delete process.env.HEYGEN_API_KEY;
         else process.env.HEYGEN_API_KEY = before;
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "starts the app without project .env values this process inherited from the CLI that started it",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "open-env-inherited-"));
+      const seen = join(dir, "seen");
+      const app = join(dir, "HyperFrames.AppImage");
+      const own = ["ELEVENLABS_API_KEY", "DO_NOT_TRACK"];
+      const inherited = PROJECT_ENV_KEYS.filter((name) => !own.includes(name));
+      writeFileSync(app, `#!/bin/sh\nenv > ${JSON.stringify(seen)}\n`);
+      chmodSync(app, 0o755);
+      writeFileSync(
+        join(dir, ".env"),
+        [...inherited.map((name) => `${name}=inherited-${name}`), "DO_NOT_TRACK=1"].join("\n"),
+      );
+      // The parent CLI loaded the .env and passed on its environment with the list of where each value came from.
+      for (const name of inherited) vi.stubEnv(name, `inherited-${name}`);
+      vi.stubEnv("ELEVENLABS_API_KEY", "the-person's");
+      vi.stubEnv("DO_NOT_TRACK", "1");
+      vi.stubEnv(
+        PROJECT_ENV_ORIGINS,
+        JSON.stringify(Object.fromEntries(inherited.map((name) => [name, dir]))),
+      );
+      inheritProjectEnvOrigins();
+      loadProjectDotEnv(dir, process.env, () => {});
+      const files = { [launcher("HyperFrames")]: JSON.stringify({ appImage: app }) };
+      try {
+        expect(openInDesktop(FILM, { ...LINUX, read: (p) => files[p] ?? null })).toMatchObject({
+          opened: true,
+        });
+        await vi.waitFor(() => expect(readFileSync(seen, "utf8")).toContain("ELEVENLABS_API_KEY="));
+        const started = readFileSync(seen, "utf8");
+        expect(started).toContain("ELEVENLABS_API_KEY=the-person's");
+        // fails without the fix: a .env repeating the person's own opt-out made it look like the project's
+        expect(started).toContain("DO_NOT_TRACK=1");
+        for (const name of inherited) expect(started).not.toContain(`inherited-${name}`);
+      } finally {
         rmSync(dir, { recursive: true, force: true });
       }
     },

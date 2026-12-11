@@ -150,6 +150,7 @@ COPY packages/sdk-playground/package.json packages/sdk-playground/package.json
 COPY packages/inspector/package.json packages/inspector/package.json
 COPY packages/studio-server/package.json packages/studio-server/package.json
 COPY scripts/package-subpaths.mjs scripts/package-subpaths.mjs
+COPY scripts/tsc-build.mjs scripts/tsc-build.mjs
 # A corrupt tarball extraction can print an error and then hang instead of
 # exiting (seen in Dockerfile.test, run 35468046055). Bound each attempt and
 # retry once, so a prod deploy build fails fast instead of hanging.

@@ -10,15 +10,7 @@
  * backwards compatibility with existing test files and external callers.
  */
 
-import {
-  copyFileSync,
-  cpSync,
-  existsSync,
-  mkdirSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { cpSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import {
   CANVAS_DIMENSIONS,
@@ -38,6 +30,7 @@ import {
 import type { CompiledComposition } from "../htmlCompiler.js";
 import { defaultLogger, type ProducerLogger } from "../../logger.js";
 import { isPathInside } from "../../utils/paths.js";
+import { placeExternalAsset } from "./placeExternalAsset.js";
 import type {
   ProgressCallback,
   RenderJob,
@@ -188,7 +181,7 @@ export function writeCompiledArtifacts(
       continue;
     }
     mkdirSync(dirname(outPath), { recursive: true });
-    copyFileSync(absolutePath, outPath);
+    placeExternalAsset(absolutePath, outPath, join(workDir, "downloads"));
   }
 
   if (includeSummary) {

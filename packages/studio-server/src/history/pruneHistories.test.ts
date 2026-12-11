@@ -6,6 +6,7 @@ import {
   lstatSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -14,7 +15,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { ID_PATH, readId } from "./historyId.js";
+import { ID_PATH, isMountPointHere, mountPointOffThread, readId } from "./historyId.js";
 import { readPlainFile, takeHistoryOwnership } from "./ownerLock.js";
 import { openProjectHistory } from "./projectHistory.js";
 import {
@@ -137,7 +138,10 @@ describe("pruneGoneProjectHistories", () => {
     await unmounted.history.close();
     rmSync(gone.projectDir, { recursive: true, force: true });
     rmSync(unmounted.projectDir, { recursive: true, force: true });
-    editRecord(historyRoot, unmounted.id, (rec) => ({ ...rec, dev: -999 }));
+    editRecord(historyRoot, unmounted.id, (rec) => ({
+      ...rec,
+      mount: join(tempDir("hf-prune-unmounted-"), "drive"),
+    }));
     const elsewhere = { tempDir: historyRoot };
 
     expect(
@@ -268,8 +272,14 @@ describe("pruneGoneProjectHistories", () => {
     });
     const mountPoint = await projectWithHistory(historyRoot);
     await Promise.all([onDrive, deleted, mountPoint].map(({ history }) => history.close()));
-    for (const { id } of [onDrive, mountPoint])
-      editRecord(historyRoot, id, (record) => ({ ...record, dev: Number(record.dev) + 1 }));
+    editRecord(historyRoot, onDrive.id, (record) => ({
+      ...record,
+      mount: dirname(onDrive.projectDir),
+    }));
+    editRecord(historyRoot, mountPoint.id, (record) => ({
+      ...record,
+      mount: mountPoint.projectDir,
+    }));
     rmSync(dirname(onDrive.projectDir), { recursive: true, force: true });
     // What an unmounted drive leaves at its mount point: the folder, without the project in it.
     rmSync(join(mountPoint.projectDir, ".hyperframes"), { recursive: true, force: true });
@@ -281,6 +291,104 @@ describe("pruneGoneProjectHistories", () => {
     ]);
   });
 
+  it("prunes a gone project's history even when the recorded device number changed, as after a reboot", async () => {
+    const historyRoot = tempDir("hf-prune-root-");
+    const gone = await projectWithHistory(historyRoot);
+    await gone.history.close();
+    const otherDev = statSync(historyRoot).dev + 1;
+    editRecord(historyRoot, gone.id, (record) => ({ ...record, dev: otherDev }));
+    rmSync(gone.projectDir, { recursive: true, force: true });
+
+    const later = pastKeepWindow();
+    expect(await prunedIds(historyRoot, { tempDir: historyRoot, now: later })).toEqual([gone.id]);
+  });
+
+  it("keeps a legacy dev-only record whose device changed, and migrates a live project to mount on open", async () => {
+    const historyRoot = tempDir("hf-prune-root-");
+    const currentDev = statSync(historyRoot).dev;
+    const legacyMismatch = await projectWithHistory(historyRoot);
+    const legacySameBoot = await projectWithHistory(historyRoot);
+    const legacyLive = await projectWithHistory(historyRoot);
+    await Promise.all(
+      [legacyMismatch, legacySameBoot, legacyLive].map(({ history }) => history.close()),
+    );
+    editRecord(historyRoot, legacyMismatch.id, ({ mount: _mount, ...record }) => ({
+      ...record,
+      dev: currentDev + 1,
+    }));
+    editRecord(historyRoot, legacySameBoot.id, ({ mount: _mount, ...record }) => ({
+      ...record,
+      dev: currentDev,
+    }));
+    editRecord(historyRoot, legacyLive.id, ({ mount: _mount, ...record }) => ({
+      ...record,
+      dev: currentDev + 1,
+    }));
+    rmSync(legacyMismatch.projectDir, { recursive: true, force: true });
+    rmSync(legacySameBoot.projectDir, { recursive: true, force: true });
+
+    const later = pastKeepWindow();
+    expect(await prunedIds(historyRoot, { tempDir: historyRoot, now: later })).toEqual([
+      legacySameBoot.id,
+    ]);
+    expect(existsSync(join(historyRoot, legacyMismatch.id))).toBe(true);
+
+    const reopened = await projectWithHistory(historyRoot, { projectDir: legacyLive.projectDir });
+    expect(reopened.id).toBe(legacyLive.id);
+    await reopened.history.close();
+    const migrated = JSON.parse(
+      readFileSync(join(historyRoot, legacyLive.id, "project.json"), "utf-8"),
+    );
+    expect(typeof migrated.mount).toBe("string");
+    expect(migrated.dev).toBeUndefined();
+    rmSync(legacyLive.projectDir, { recursive: true, force: true });
+    expect(await prunedIds(historyRoot, { tempDir: historyRoot, now: pastKeepWindow() })).toEqual([
+      legacyLive.id,
+    ]);
+  });
+
+  it("identifies mount points and tells a rebooted volume apart from an unmounted external disk", async () => {
+    const statFrom = (devs: Record<string, number>) => async (path: string) =>
+      path in devs ? { dev: devs[path]! } : undefined;
+    const identity = async (path: string) => path;
+
+    const boot1 = statFrom({
+      "/": 10,
+      "/Users": 11,
+      "/Users/alice": 11,
+      "/Users/alice/proj": 11,
+      "/Volumes": 11,
+      "/Volumes/Ext": 12,
+      "/Volumes/Ext/proj": 12,
+      "/tmp": 10,
+      "/tmp/proj": 10,
+    });
+    expect(await mountPointOffThread("/Users/alice/proj", undefined, boot1, identity)).toBe(
+      "/Users",
+    );
+    expect(await mountPointOffThread("/Volumes/Ext/proj", undefined, boot1, identity)).toBe(
+      "/Volumes/Ext",
+    );
+    expect(await mountPointOffThread("/tmp/proj", undefined, boot1, identity)).toBe("/");
+
+    // After reboot every st_dev shifts; mounted volumes still differ from their parent.
+    const boot2 = statFrom({
+      "/": 20,
+      "/Users": 21,
+      "/Volumes": 21,
+      "/Volumes/Ext": 22,
+    });
+    expect(await isMountPointHere("/", boot2)).toBe(true);
+    expect(await isMountPointHere("/Users", boot2)).toBe(true);
+    expect(await isMountPointHere("/Volumes/Ext", boot2)).toBe(true);
+
+    // Unmounted external disk: either the mount folder is gone or left empty on its parent volume.
+    const unmountedGone = statFrom({ "/": 20, "/Volumes": 21 });
+    const unmountedEmpty = statFrom({ "/": 20, "/Volumes": 21, "/Volumes/Ext": 21 });
+    expect(await isMountPointHere("/Volumes/Ext", unmountedGone)).toBe(false);
+    expect(await isMountPointHere("/Volumes/Ext", unmountedEmpty)).toBe(false);
+  });
+
   it("prunes a history recorded without its disk only when its folder is there without the project", async () => {
     const historyRoot = tempDir("hf-prune-root-");
     const emptied = await projectWithHistory(historyRoot);
@@ -290,7 +398,8 @@ describe("pruneGoneProjectHistories", () => {
     });
     const all = [emptied, folderGone, parentGone];
     await Promise.all(all.map(({ history }) => history.close()));
-    for (const { id } of all) editRecord(historyRoot, id, ({ dev: _dev, ...record }) => record);
+    for (const { id } of all)
+      editRecord(historyRoot, id, ({ dev: _dev, mount: _mount, ...record }) => record);
     rmSync(join(emptied.projectDir, ".hyperframes"), { recursive: true, force: true });
     // An unmounted disk leaves its mount point, so a missing folder under it may just be unplugged.
     rmSync(folderGone.projectDir, { recursive: true, force: true });
@@ -308,7 +417,7 @@ describe("pruneGoneProjectHistories", () => {
       projectDir: join(tempDir("hf-prune-scratch-"), "project"),
     });
     await scratch.history.close();
-    editRecord(historyRoot, scratch.id, ({ dev: _dev, ...record }) => record);
+    editRecord(historyRoot, scratch.id, ({ dev: _dev, mount: _mount, ...record }) => record);
     rmSync(dirname(scratch.projectDir), { recursive: true, force: true });
 
     expect(await prunedIds(historyRoot)).toEqual([scratch.id]);

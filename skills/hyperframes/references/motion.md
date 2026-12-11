@@ -16,7 +16,8 @@ Measured frame by frame from the official HyperFrames launch films. These are de
   - per word: `blur(6px)` → 0 and opacity 0 → 1 in 0.13 s, 0.067 s apart, no translate;
   - per word from light grey to ink, 0.07–0.1 s apart, no position change;
   - the whole line blurring in, 8 px → 0 in 0.13–0.2 s;
-  - per letter for a name, 0.1 s apart, opacity 0.3 → 1 with a slight blur;
+  - per letter for a name, 0.1 s apart, opacity 0.3 → 1 with a slight blur; never for Arabic, Persian or Urdu, whose
+    letters join only inside one element: split those by word or animate the whole line;
   - behind the subject: the title between the plate and a matte of the person;
   - one word of the sentence rolling through options like a slot machine, about 0.1 s a roll.
 - **Holds**: a line the viewer must read holds about 0.5 s plus 0.3 s a word, the film's last line at least 2 s; a one- or two-word chapter line may hold 0.4 s. Then exit with a blur-out and fade of 0.13–0.25 s, word by word, or with the scene's move.

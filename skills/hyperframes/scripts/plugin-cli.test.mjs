@@ -75,7 +75,7 @@ test("a standalone install runs the newest CLI that moves into the project, and 
     cwd: "/work/project",
     npmCwd: "/home/person",
   });
-  assert.equal(STANDALONE_CLI, "hyperframes@>=0.10.17");
+  assert.equal(STANDALONE_CLI, "hyperframes@>=0.10.31");
   assert.equal(result.command, "npx");
   assert.equal(result.cwd, "/home/person");
   assert.deepEqual(result.args, ["--yes", STANDALONE_CLI, "skills", "update"]);
@@ -112,7 +112,7 @@ test("standalone release selection keeps npm in the home folder and passes only 
   };
   for (const [release, args] of [
     ["latest", ["upgrade", "--project", ".", "--check"]],
-    ["0.10.17+build-1", ["--version"]],
+    ["0.10.31+build-1", ["--version"]],
     ["1.0.0-rc.1", ["reverse", "start", "a b.mp4"]],
   ]) {
     const run = invocation(["--cli-version", release, ...args], options);
@@ -136,8 +136,8 @@ test("standalone release selection keeps npm in the home folder and passes only 
       /requires latest or an exact/,
     );
   }
-  for (const release of ["0.9.33", "0.10.17-rc.1+build"]) {
-    assert.throws(() => invocation(["--cli-version", release], options), /0\.10\.17 or newer/);
+  for (const release of ["0.9.33", "0.10.31-rc.1+build"]) {
+    assert.throws(() => invocation(["--cli-version", release], options), /0\.10\.31 or newer/);
   }
   assert.throws(
     () => invocation(["--cli-version", "latest"], { version: "1.2.3" }),
@@ -149,14 +149,14 @@ test("standalone release selection keeps npm in the home folder and passes only 
 // received project's package.json could start a CLI without the protections for received projects.
 test("a standalone selection older than the floor is refused, by flag or by environment", () => {
   const options = { version: null, platform: "linux", npmCwd: "/home/person", env: {} };
-  const tooOld = /lacks protections for received projects; this launcher runs 0\.10\.17 or newer/;
-  for (const release of ["0.9.34", "0.9.80", "0.10.15", "0.10.16"]) {
+  const tooOld = /lacks protections for received projects; this launcher runs 0\.10\.31 or newer/;
+  for (const release of ["0.9.34", "0.9.80", "0.10.15", "0.10.30"]) {
     assert.throws(() => invocation(["--cli-version", release, "check"], options), tooOld);
     const env = { HYPERFRAMES_STANDALONE_CLI_VERSION: release };
     assert.throws(() => invocation(["check"], { ...options, env }), tooOld);
     assert.throws(() => invocation(["--script", "helper.mjs"], { ...options, env }), tooOld);
   }
-  for (const release of ["latest", "0.10.17", "0.11.0"]) {
+  for (const release of ["latest", "0.10.31", "0.11.0"]) {
     const env = { HYPERFRAMES_STANDALONE_CLI_VERSION: release };
     const spec = `hyperframes@${release}`;
     assert.equal(invocation(["--cli-version", release, "check"], options).args[1], spec);
@@ -356,34 +356,34 @@ for (const [install, manifest, spec] of [
 }
 
 test("rejects a plugin release older than the first one this launcher runs", (t) => {
-  for (const version of ["0.9.33", "0.9.80", "0.10.16", "0.10.17-alpha.1", "0.8.99"]) {
+  for (const version of ["0.9.33", "0.9.80", "0.10.30", "0.10.31-alpha.1", "0.8.99"]) {
     const { root } = fixture(t, "plugin.json", version);
-    assert.throws(() => pluginVersion(root), /this launcher runs 0\.10\.17 or newer/);
+    assert.throws(() => pluginVersion(root), /this launcher runs 0\.10\.31 or newer/);
   }
-  for (const version of ["0.10.17", "0.11.0", "1.0.0-beta.1"]) {
+  for (const version of ["0.10.31", "0.11.0", "1.0.0-beta.1"]) {
     const { root } = fixture(t, "plugin.json", version);
     assert.equal(pluginVersion(root), version);
   }
 });
 
-// fails without the fix: the floor stayed at 0.9.80, so 0.10.16 and older started without the fixes for
-// projects received from someone else that 0.10.17 carries.
-test("the launcher starts no release older than 0.10.17, by flag or by plugin pin", (t) => {
+// fails without the fix: the floor stayed at 0.10.30, so 0.10.30 and older started without the fixes for
+// projects received from someone else that 0.10.31 carries.
+test("the launcher starts no release older than 0.10.31, by flag or by plugin pin", (t) => {
   const options = { version: null, platform: "linux", npmCwd: "/home/person", env: {} };
-  for (const release of ["0.10.16", "0.9.80"]) {
+  for (const release of ["0.10.30", "0.9.80"]) {
     assert.throws(
       () => invocation(["--cli-version", release, "check"], options),
-      /0\.10\.17 or newer/,
+      /0\.10\.31 or newer/,
     );
     const { root } = fixture(t, "plugin.json", release);
-    assert.throws(() => pluginVersion(root), /0\.10\.17 or newer/);
+    assert.throws(() => pluginVersion(root), /0\.10\.31 or newer/);
   }
   assert.equal(
-    invocation(["--cli-version", "0.10.17", "check"], options).args[1],
-    "hyperframes@0.10.17",
+    invocation(["--cli-version", "0.10.31", "check"], options).args[1],
+    "hyperframes@0.10.31",
   );
-  const { root } = fixture(t, "plugin.json", "0.10.17");
-  assert.equal(pluginVersion(root), "0.10.17");
+  const { root } = fixture(t, "plugin.json", "0.10.31");
+  assert.equal(pluginVersion(root), "0.10.31");
 });
 
 test("a bundle keeps its pin when the CLI works in a project beside it", (t) => {

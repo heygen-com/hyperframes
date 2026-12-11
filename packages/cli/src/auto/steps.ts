@@ -45,7 +45,7 @@ export const answerIn = async (file: string): Promise<Json> => {
     try {
       return jsonIn(text);
     } catch {
-      throw new Refused("the answer holds no JSON");
+      throw new Refused("the answer holds no JSON", "bad_answer");
     }
   }
 };
