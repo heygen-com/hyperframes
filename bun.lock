@@ -120,16 +120,6 @@
       "optionalDependencies": {
         "sharp": "^0.35.5",
       },
-      "peerDependencies": {
-        "@hyperframes/aws-lambda": "workspace:*",
-        "@hyperframes/gcp-cloud-run": "workspace:*",
-        "puppeteer": "~25.13.0",
-      },
-      "optionalPeers": [
-        "@hyperframes/aws-lambda",
-        "@hyperframes/gcp-cloud-run",
-        "puppeteer",
-      ],
     },
     "packages/core": {
       "name": "@hyperframes/core",

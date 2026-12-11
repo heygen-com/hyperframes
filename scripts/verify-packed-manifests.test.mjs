@@ -331,7 +331,7 @@ describe("packed manifest verifier", () => {
   });
 
   // fails without the fix: a published entry imported the S3 SDK, which its manifest listed only as a dev dependency.
-  it("names each package the packed JavaScript imports but the manifest does not declare", () => {
+  it("names each statically imported package the packed JavaScript uses without declaring it, while skipping lazy dynamic imports", () => {
     withPackedFiles(
       {
         "dist/s3.js": [
@@ -342,6 +342,8 @@ describe("packed manifest verifier", () => {
           'import { self } from "@hyperframes/producer/s3";',
           'import { lazy } from "./lazy.js";',
           'const optional = await import("sharp");',
+          'const lazyCloud = await import("@hyperframes/aws-lambda/sdk");',
+          'const lazyBrowser = await import("puppeteer");',
           "",
         ].join("\n"),
         "dist/lazy.js": 'export { vi } from "vitest";\n',

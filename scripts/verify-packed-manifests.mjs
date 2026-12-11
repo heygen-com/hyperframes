@@ -167,15 +167,18 @@ function listImportSpecifiers(source) {
   const specifiers = [];
   const visit = (node) => {
     let target;
+    let dynamic = false;
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) target = node.moduleSpecifier;
     if (
       ts.isCallExpression(node) &&
       (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
         (ts.isIdentifier(node.expression) && node.expression.text === "require"))
-    )
+    ) {
       target = node.arguments[0];
+      dynamic = node.expression.kind === ts.SyntaxKind.ImportKeyword;
+    }
     if (target && ts.isStringLiteral(target))
-      specifiers.push({ index: node.getStart(file), specifier: target.text });
+      specifiers.push({ index: node.getStart(file), specifier: target.text, dynamic });
     ts.forEachChild(node, visit);
   };
   visit(file);
@@ -251,7 +254,7 @@ function packageNameOf(specifier) {
   return scope.startsWith("@") ? `${scope}/${name}` : scope;
 }
 
-/** Bare imports in the packed JavaScript that the packed manifest leaves to whatever else is installed. */
+/** Bare static imports in the packed JavaScript that the packed manifest leaves to whatever else is installed. */
 export function listUndeclaredPackageImports(filename, packedFiles, packedPackage) {
   const fields = DECLARING_FIELDS.flatMap((field) => Object.keys(packedPackage[field] ?? {}));
   const declared = new Set([packedPackage.name, ...fields]);
@@ -260,6 +263,7 @@ export function listUndeclaredPackageImports(filename, packedFiles, packedPackag
     .flatMap((file) => {
       const source = readPackedFile(filename, file);
       return listImportSpecifiers(source)
+        .filter(({ dynamic }) => !dynamic)
         .filter(({ specifier }) => !/^(\.|\/|#|[a-z]+:)/.test(specifier) && !isBuiltin(specifier))
         .filter(({ specifier }) => !declared.has(packageNameOf(specifier)))
         .map(
