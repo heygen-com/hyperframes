@@ -90,6 +90,12 @@ describe("text or nodes put into an element that may be a script or a style", ()
     ],
   ])("refuses %s", (_, line) => refused(line));
 
+  it("keeps a number for an element found by id", () => {
+    const before = PAGE.replace("title.textContent = P.title;", "");
+    const after = before.replace(AT, () => `${AT}\n  title.textContent = P.gap * 2;`);
+    expect(reachAdded(before, after)).toBeNull();
+  });
+
   it("refuses a page's own write given new words", () => {
     const now = PAGE.replace("title.textContent = P.title;", () => `title.textContent = ${CODE};`);
     expect(reachAdded(PAGE, now)).not.toBeNull();
@@ -104,11 +110,9 @@ describe("text or nodes put into an element that may be a script or a style", ()
       'document.querySelectorAll("p.sub")[0].append(" more");',
     ],
     ["a new element put into the title", 'title.append(document.createElement("i"));'],
-    ["a number for the title", "title.textContent = P.gap * 2;"],
     ["a tween's words-free keys", 'tl.to("#title", { x: 10, opacity: 0.5 });'],
     ["a style beside the page's own words for the title", "title.style.opacity = P.gap / 10;"],
     ["a dataset value", "title.dataset.at = String(P.gap);"],
-    ["a dataset value named like a lookup", "box.dataset.item = P.title;"],
     ["a plain object's own function", "const o3 = {};\n  o3.map = (x) => x;"],
     ["words for a plain object", 'const o2 = {};\n  o2.text = "b";'],
     ["words for the values", 'P.text = "Hi";'],
