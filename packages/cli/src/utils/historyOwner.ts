@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { accessSync, constants } from "node:fs";
+import { accessSync, constants, lstatSync, rmSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { terminalText } from "@hyperframes/core/terminal-text";
 import {
   DEFAULT_HISTORY_ROOT,
@@ -14,10 +15,18 @@ import {
   type HistoryWho,
   type UndoMode,
   isHistoryId,
+  recordedHistoryDir,
 } from "@hyperframes/studio-server/history";
 
 import { resolveProject } from "./project.js";
-import { readRecord, recordChangedAt, removeRecord, writeRecord } from "./projectRecords.js";
+import {
+  readPlainFile,
+  readRecord,
+  recordChangedAt,
+  recordKind,
+  removeRecord,
+  writeRecord,
+} from "./projectRecords.js";
 import { findPreviewServerForProject, studioApiUrl } from "./studioSelectionClient.js";
 
 export type { UndoMode };
@@ -75,8 +84,11 @@ export const historyDeps = {
 /** A refusal is the caller's to fix: commands print its message, never a stack. */
 export class Refusal extends Error {}
 
+/** In the project, only that a turn is open, for other apps: the turn itself is kept with this machine's history. */
 const TURN_FILE = "history-turn.json";
-const LAST_TURNS_FILE = "history-turns.json";
+const OLDER_LAST_TURNS_FILE = "history-turns.json";
+const KEPT_TURN = "cli-turn.json";
+const KEPT_LAST_TURNS = "cli-last-turns.json";
 const MAX_RECORD_BYTES = 1024 * 1024;
 
 const WHO_KINDS: readonly unknown[] = ["person", "agent", "outside"] satisfies HistoryWho["kind"][];
@@ -102,7 +114,7 @@ function parseTurn(value: unknown): Turn | null {
   if (!isRecord(value) || !isTurnHead(value) || !hasTurnFields(value)) return null;
   const who = whoOf(value.who);
   const parts = value.parts ?? [];
-  if (!who || !isIds(parts)) return null;
+  if (who?.kind !== "agent" || !isIds(parts)) return null;
   const { via, id, label, startedAt, lastWriteAt } = value as Omit<Turn, "who" | "parts">;
   const writtenAt = typeof value.writtenAt === "number" ? value.writtenAt : undefined;
   return { via, id, who, label, startedAt, lastWriteAt, writtenAt, parts };
@@ -111,16 +123,49 @@ function parseTurn(value: unknown): Turn | null {
 function lastWriteFileTime(dir: string, turn: Turn): number | undefined {
   const markedAt = recordChangedAt(dir, TURN_FILE);
   if (turn.writtenAt === undefined || !markedAt) return undefined;
-  return markedAt - (turn.writtenAt - turn.lastWriteAt);
+  return markedAt - Math.max(0, turn.writtenAt - turn.lastWriteAt);
 }
 
-/** The open turn, or null; a marker with no last write time cannot say when the turn ended, so it has. */
-function readTurn(dir: string): Turn | null {
+/** This project's history folder on this machine; null until this machine's history was recorded for this folder. */
+const turnHome = (dir: string) => recordedHistoryDir(dir, historyDeps.historyRoot);
+
+/** A record kept with the history: undefined when there is none, null when it cannot be read. */
+function readKept(home: string | null, name: string): unknown {
+  if (!home || !lstatSync(join(home, name), { throwIfNoEntry: false })) return undefined;
   try {
-    return parseTurn(JSON.parse(readRecord(dir, TURN_FILE, MAX_RECORD_BYTES)));
+    return JSON.parse(readPlainFile(join(home, name), MAX_RECORD_BYTES));
   } catch {
     return null;
   }
+}
+
+function folderOf(dir: string): string | null {
+  try {
+    const { ino, birthtimeMs } = statSync(resolve(dir));
+    return `${ino}:${birthtimeMs}`;
+  } catch {
+    return null;
+  }
+}
+
+const keptFor = (dir: string, value: unknown) =>
+  isRecord(value) && value.folder !== undefined && value.folder === folderOf(dir);
+
+function keptIn(home: string | null, name: string, data: string): boolean {
+  if (!home) return false;
+  try {
+    replaceFileAtomically(join(home, name), data);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function keep(home: string | null, name: string, data: string): void {
+  if (!keptIn(home, name, data))
+    throw new Refusal(
+      `Could not keep the turn in this project's history under ${historyDeps.historyRoot}.`,
+    );
 }
 
 function writeRecordOrRefuse(dir: string, name: string, data: string): void {
@@ -128,25 +173,78 @@ function writeRecordOrRefuse(dir: string, name: string, data: string): void {
     throw new Refusal(`Could not write ${join(dir, ".hyperframes", name)}.`);
 }
 
-export function writeTurn(dir: string, turn: Turn | null): void {
-  if (!turn) return void removeRecord(dir, TURN_FILE);
-  writeRecordOrRefuse(dir, TURN_FILE, JSON.stringify({ ...turn, writtenAt: historyDeps.now() }));
+/** The open turn, or null; a marker with no last write time cannot say when the turn ended, so it has. */
+function readTurnAt(home: string | null, dir: string): Turn | null {
+  const kept = readKept(home, KEPT_TURN);
+  return keptFor(dir, kept) ? parseTurn(kept) : null;
 }
 
-/** Each agent's last ended turn, as the entries it filed; kept beside the marker, outside the history. */
-function readLastTurns(dir: string): Record<string, string[]> {
+async function readTurn(dir: string): Promise<Turn | null> {
+  return readTurnAt(await turnHome(dir), dir);
+}
+
+export async function writeTurn(dir: string, turn: Turn | null): Promise<void> {
+  const home = await turnHome(dir);
+  if (!turn) {
+    if (home) rmSync(join(home, KEPT_TURN), { force: true });
+    return void removeRecord(dir, TURN_FILE);
+  }
+  const folder = folderOf(dir);
+  keep(home, KEPT_TURN, JSON.stringify({ ...turn, writtenAt: historyDeps.now(), folder }));
   try {
-    const turns: unknown = JSON.parse(readRecord(dir, LAST_TURNS_FILE, MAX_RECORD_BYTES));
-    if (!turns || typeof turns !== "object") return {};
-    return Object.fromEntries(Object.entries(turns).filter(([, parts]) => isIds(parts)));
-  } catch {
-    return {};
+    writeRecordOrRefuse(dir, TURN_FILE, "{}\n");
+  } catch (error) {
+    rmSync(join(home!, KEPT_TURN), { force: true });
+    throw error;
   }
 }
 
+interface LastTurns {
+  turns: Record<string, string[] | null>;
+  othersUnknown?: true;
+}
+
+/** What an older version's map in the project still tells: the agents it names, all unknown now; unreadable, all. */
+function unknownIn(text: string): LastTurns {
+  try {
+    const turns: unknown = JSON.parse(text);
+    if (!isRecord(turns)) return { turns: {}, othersUnknown: true };
+    return { turns: Object.fromEntries(Object.keys(turns).map((name) => [name, null])) };
+  } catch {
+    return { turns: {}, othersUnknown: true };
+  }
+}
+
+function keptLastTurns(home: string | null, dir: string): LastTurns {
+  const value = readKept(home, KEPT_LAST_TURNS);
+  if (value === undefined) return { turns: {} };
+  if (!keptFor(dir, value) || !isRecord(value) || !isRecord(value.turns))
+    return { turns: {}, othersUnknown: true };
+  const turns = Object.entries(value.turns).filter(([, parts]) => parts === null || isIds(parts));
+  return {
+    turns: Object.fromEntries(turns) as LastTurns["turns"],
+    ...(value.othersUnknown === true && { othersUnknown: true }),
+  };
+}
+
+/** Each agent's last ended turn, as the entries it filed; an older version's map in the project only adds unknowns. */
+function readLastTurns(dir: string, home: string | null): LastTurns {
+  const kept = keptLastTurns(home, dir);
+  if (recordKind(dir, OLDER_LAST_TURNS_FILE) === "absent") return kept;
+  const older = unknownIn(readRecord(dir, OLDER_LAST_TURNS_FILE, MAX_RECORD_BYTES));
+  return {
+    turns: { ...older.turns, ...kept.turns },
+    ...((older.othersUnknown || kept.othersUnknown) && { othersUnknown: true }),
+  };
+}
+
 /** The entries of `name`'s last ended turn; null when `name` never ended a turn here. */
-export function lastTurnParts(dir: string, name: string): string[] | null {
-  return readLastTurns(dir)[name] ?? null;
+export async function lastTurnParts(dir: string, name: string): Promise<string[] | null> {
+  const { turns, othersUnknown } = readLastTurns(dir, await turnHome(dir));
+  const parts = turns[name];
+  if (parts === null || (parts === undefined && othersUnknown))
+    throw new Refusal(`${name}'s last turn is not known on this machine; undo an entry by its id`);
+  return parts ?? null;
 }
 
 type TurnKey = Pick<HistoryEntry, "who" | "label" | "startedAt">;
@@ -167,13 +265,13 @@ export async function endTurn(
   const cut = (await owner.list()).filter((other) => samePart(other, entry ?? turn));
   const own = entry ? [entry.id] : [];
   const parts = [...new Set([...turn.parts, ...cut.map((part) => part.id), ...own])];
+  const home = await turnHome(dir);
+  const last = readLastTurns(dir, home);
   // Recorded before the marker goes, so a crash between the two never leaves the older turn as the last one.
-  writeRecordOrRefuse(
-    dir,
-    LAST_TURNS_FILE,
-    JSON.stringify({ ...readLastTurns(dir), [turn.who.name]: parts }),
-  );
-  writeTurn(dir, null);
+  const turns = { ...last.turns, [turn.who.name]: parts };
+  keep(home, KEPT_LAST_TURNS, JSON.stringify({ ...last, turns, folder: folderOf(dir) }));
+  removeRecord(dir, OLDER_LAST_TURNS_FILE);
+  await writeTurn(dir, null);
   return { entry, parts };
 }
 
@@ -246,8 +344,8 @@ async function directOwner(
     now: () => historyDeps.now(),
     pruneGoneProjectsBudgetMs: 1000,
     ownerWaitMs,
-    closedWindowAfterOwnership: () => {
-      turn = readTurn(projectDir);
+    closedWindowAfterOwnership: async () => {
+      turn = readTurnAt(await turnHome(projectDir), projectDir);
       return turn
         ? {
             id: turn.id,
@@ -308,7 +406,7 @@ async function connect(
       (response) => response.status,
       () => 404,
     );
-    if (status !== 404) return { owner: previewOwner(route), turn: readTurn(projectDir) };
+    if (status !== 404) return { owner: previewOwner(route), turn: await readTurn(projectDir) };
   }
   return directOwner(projectDir, ownerWaitMs);
 }
@@ -328,10 +426,16 @@ export async function withOwner<T>(
     try {
       if (owner.via === "direct" && turn) {
         const kept = (await owner.list()).find((entry) => entry.id === turn.id);
-        if (readTurn(projectDir)?.id === turn.id) {
+        if ((await readTurn(projectDir))?.id === turn.id) {
           const lastWriteAt = kept ? kept.endedAt : turn.lastWriteAt;
           const parts = kept ? [...turn.parts, kept.id] : turn.parts;
-          writeTurn(projectDir, { ...turn, via: "direct", id: randomUUID(), lastWriteAt, parts });
+          await writeTurn(projectDir, {
+            ...turn,
+            via: "direct",
+            id: randomUUID(),
+            lastWriteAt,
+            parts,
+          });
         }
       }
     } finally {

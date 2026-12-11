@@ -178,13 +178,8 @@
     </style>
 
     <script>
-      (function initChart() {
-        // Wait for DOM — the runtime may not have cloned the template content yet
+      (function () {
         const svg = document.querySelector(`[data-composition-id="nyt-chart"] .chart-svg`);
-        if (!svg) {
-          setTimeout(initChart, 50);
-          return;
-        }
         const tl = gsap.timeline({ paused: true });
 
         // Data

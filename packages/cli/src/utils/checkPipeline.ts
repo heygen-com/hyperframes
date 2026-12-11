@@ -43,11 +43,17 @@ import {
   buildTransitionSampleTimes,
   collapseStaticLayoutIssues,
   CONTENT_OVERLAP_HELD_ERROR_MS,
+  finalFrameIssueKey,
+  finalFrameSampleTime,
+  finalFrameSettleTime,
+  isPersistenceTieredCode,
+  isSettledOnFinalFrame,
   longestContiguousRunMs,
   dedupeLayoutIssues,
   isGuidanceIssue,
   limitLayoutIssues,
   mergeSampleTimes,
+  type FinalFrameAuditContext,
   type LayoutIssue,
   type LayoutRect,
 } from "./layoutAudit.js";
@@ -163,6 +169,8 @@ function buildMotionSampleTimes(duration: number): number[] {
 interface SampleGrid {
   duration: number;
   layoutSamples: number[];
+  /** Closing resting frame sampled on default multi-sample runs, never demoted as a transient. */
+  finalFrameTime?: number;
   /** `--at` times: they can all land on a still stretch, so the frozen-sweep guard never judges them. */
   userPickedSamples: number[];
   captionSamples: number[];
@@ -220,6 +228,17 @@ function layoutSamplesInRange(options: CheckOptions, duration: number) {
   return { inRange, baseSamples };
 }
 
+function resolveDefaultFinalFrame(
+  options: CheckOptions,
+  duration: number,
+): { time: number | undefined; samples: number[] } {
+  if (options.at?.length || options.range || options.samples < 2) {
+    return { time: undefined, samples: [] };
+  }
+  const time = finalFrameSampleTime(duration);
+  return time === null ? { time: undefined, samples: [] } : { time, samples: [time] };
+}
+
 async function buildSampleGrid(
   driver: CheckAuditDriver,
   options: CheckOptions,
@@ -246,16 +265,21 @@ async function buildSampleGrid(
     options.range,
   );
   transitions.times = transitions.times.filter(inRange);
+  const finalFrame = resolveDefaultFinalFrame(options, duration);
   const auditSamples = mergeSampleTimes(baseSamples, transitions.times).filter(inRange);
-  const layoutSamples = mergeSampleTimes(auditSamples, captionSamples, frameSamples).filter(
-    inRange,
-  );
+  const layoutSamples = mergeSampleTimes(
+    auditSamples,
+    captionSamples,
+    frameSamples,
+    finalFrame.samples,
+  ).filter(inRange);
   if (layoutSamples.length === 0) {
     throw new Error("Could not determine composition duration — no layout samples run");
   }
   return {
     duration,
     layoutSamples,
+    finalFrameTime: finalFrame.time,
     userPickedSamples: options.at?.length ? baseSamples : [],
     captionSamples,
     frameSamples,
@@ -1703,6 +1727,31 @@ async function matchToComponents(
   for (const anchor of anchors) anchor.componentMatch = matchOf.get(componentKey(anchor)) ?? true;
 }
 
+async function probeSettledFinalFrameIssues(
+  driver: CheckAuditDriver,
+  options: CheckOptions,
+  grid: SampleGrid,
+  layoutIssues: readonly AnchoredLayoutIssue[],
+): Promise<string[] | undefined> {
+  if (grid.finalFrameTime === undefined) return undefined;
+  const finalTime = grid.finalFrameTime;
+  const candidates = layoutIssues.filter(
+    (issue) => Math.abs(issue.time - finalTime) < 1e-3 && isPersistenceTieredCode(issue.code),
+  );
+  if (candidates.length === 0) return [];
+  const settleTime = finalFrameSettleTime(grid.duration, finalTime);
+  if (settleTime === null) return [];
+  await driver.seek(settleTime, false);
+  const earlier = await driver.collectLayout(settleTime, options.tolerance, options.layout);
+  return [
+    ...new Set(
+      candidates
+        .filter((issue) => isSettledOnFinalFrame(issue, earlier))
+        .map((issue) => finalFrameIssueKey(issue)),
+    ),
+  ];
+}
+
 export async function runAuditGrid(
   driver: CheckAuditDriver,
   options: CheckOptions,
@@ -1825,9 +1874,18 @@ export async function runAuditGrid(
       ],
     );
   }
+  const finalFrameSettledKeys = await probeSettledFinalFrameIssues(
+    analysing,
+    options,
+    grid,
+    collected.layoutIssues,
+  );
   return {
     duration: grid.duration,
     layoutSamples: grid.layoutSamples,
+    ...(grid.finalFrameTime !== undefined
+      ? { finalFrameTime: grid.finalFrameTime, finalFrameSettledKeys }
+      : {}),
     transitionSamples: grid.transitionSamples,
     transitionSamplesDropped: grid.transitionSamplesDropped,
     runtimeFindings: [],
@@ -2371,7 +2429,11 @@ function shapeLayoutSection(
   browser: CheckBrowserResult,
   options: CheckOptions,
 ): CheckReport["layout"] {
-  const shaped = shapeLayoutFindings(issues, options, browser.layoutSamples);
+  const finalFrame: FinalFrameAuditContext | undefined =
+    browser.finalFrameTime !== undefined
+      ? { time: browser.finalFrameTime, settledKeys: new Set(browser.finalFrameSettledKeys ?? []) }
+      : undefined;
+  const shaped = shapeLayoutFindings(issues, options, browser.layoutSamples, finalFrame);
   return {
     ...section(shaped.findings),
     duration: browser.duration,
@@ -2389,10 +2451,11 @@ function shapeLayoutFindings(
   issues: AnchoredLayoutIssue[],
   options: CheckOptions,
   sampleTimes?: readonly number[],
+  finalFrame?: FinalFrameAuditContext,
 ): { findings: AnchoredLayoutIssue[]; totalIssueCount: number; truncated: boolean } {
   const deduped = dedupeLayoutIssues(issues);
   const all = options.collapseStatic
-    ? collapseStaticLayoutIssues(deduped, sampleTimes?.length, sampleTimes)
+    ? collapseStaticLayoutIssues(deduped, sampleTimes?.length, sampleTimes, finalFrame)
     : deduped;
   const anchored = all.map(ensureAnchoredLayoutIssue);
   let grouped = anchored;

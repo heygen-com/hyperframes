@@ -4415,9 +4415,56 @@ describe("shouldStreamParallelCapture (non-DE parallel streaming router)", () =>
     expect(shouldStreamParallelCapture({ ...eligible, useDrawElement: true })).toBe(false);
   });
 
-  it("only applies to mp4", () => {
+  it("routes mp4 and mov by default, and excludes webm, png-sequence, and gif", () => {
+    expect(shouldStreamParallelCapture({ ...eligible, outputFormat: "mov" })).toBe(true);
     expect(shouldStreamParallelCapture({ ...eligible, outputFormat: "webm" })).toBe(false);
     expect(shouldStreamParallelCapture({ ...eligible, outputFormat: "png-sequence" })).toBe(false);
+    expect(shouldStreamParallelCapture({ ...eligible, outputFormat: "gif" })).toBe(false);
+  });
+
+  it("routes webm only when HF_CAPTURE_PARALLEL_STREAM is explicitly true", () => {
+    const defaultOverrides = readCaptureOverrides({});
+    expect(
+      shouldStreamParallelCapture({
+        ...eligible,
+        outputFormat: "webm",
+        routerEnabled: isCaptureParallelStreamRouterEnabled(
+          defaultOverrides,
+          "beginframe",
+          "linux",
+        ),
+        explicitOptIn: defaultOverrides.captureParallelStream === true,
+      }),
+    ).toBe(false);
+
+    const optInOverrides = readCaptureOverrides({ HF_CAPTURE_PARALLEL_STREAM: "true" });
+    expect(
+      shouldStreamParallelCapture({
+        ...eligible,
+        outputFormat: "webm",
+        routerEnabled: isCaptureParallelStreamRouterEnabled(optInOverrides, "beginframe", "linux"),
+        explicitOptIn: optInOverrides.captureParallelStream === true,
+      }),
+    ).toBe(true);
+
+    const offOverrides = readCaptureOverrides({ HF_CAPTURE_PARALLEL_STREAM: "false" });
+    expect(
+      shouldStreamParallelCapture({
+        ...eligible,
+        outputFormat: "webm",
+        routerEnabled: isCaptureParallelStreamRouterEnabled(offOverrides, "beginframe", "linux"),
+        explicitOptIn: offOverrides.captureParallelStream === true,
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldStreamParallelCapture({
+        ...eligible,
+        outputFormat: "webm",
+        routerEnabled: false,
+        explicitOptIn: true,
+      }),
+    ).toBe(false);
   });
 
   it("respects the streaming-encode config/duration gates", () => {
@@ -4815,5 +4862,19 @@ describe("applyRenderWarningPolicy", () => {
       details: { sources: ["runtime-error:vfx: #host: unknown effect"] },
     };
     expect(() => applyRenderWarningPolicy(job, [vfx])).toThrow(RenderQualityError);
+  });
+
+  it("keeps a strict render whose only warning is an HDR effect it cannot draw, and fails it on any other", () => {
+    const dropped = {
+      code: "hdr_effect_dropped" as const,
+      message: "The HDR render does not apply: filter on #footage",
+      details: { sources: ["filter:#footage@#footage"] },
+    };
+    const timeout = { code: "media_readiness_timeout" as const, message: "A video never loaded" };
+    const strict = () => createRenderJob({ fps: 30, quality: "standard", strictness: "strict" });
+    expect(() => applyRenderWarningPolicy(strict(), [dropped])).not.toThrow();
+    expect(() => applyRenderWarningPolicy(strict(), [dropped, timeout])).toThrow(
+      RenderQualityError,
+    );
   });
 });

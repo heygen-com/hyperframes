@@ -5,6 +5,15 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const FACE_URL = "https://fonts.gstatic.com/s/diskfam/v1/latin.woff2";
+const DISK_FACE = (() => {
+  const payload = Buffer.from("DISK_FACE");
+  const buf = Buffer.alloc(48 + payload.length);
+  buf.writeUInt32BE(0x774f4632, 0);
+  buf.writeUInt32BE(0x00010000, 4);
+  buf.writeUInt32BE(buf.length, 8);
+  payload.copy(buf, 48);
+  return buf;
+})();
 const CSS = `/* latin */
 @font-face {
   font-family: 'DiskFam';
@@ -46,7 +55,7 @@ function googleFonts(cssStatus: number, css: string): { fetchImpl: typeof fetch;
     const url = String(input);
     urls.push(url);
     if (url.includes("css2")) return new Response(css, { status: cssStatus });
-    if (url === FACE_URL) return new Response("DISK_FACE", { status: 200 });
+    if (url === FACE_URL) return new Response(DISK_FACE, { status: 200 });
     return new Response("", { status: 404 });
   }) as unknown as typeof fetch;
   return { fetchImpl, urls };
@@ -60,7 +69,7 @@ it("builds the same page in a new process without the network once the font cach
   const online = googleFonts(200, CSS);
   const first = await buildInNewProcess(online.fetchImpl);
   expect(online.urls.filter((url) => url.includes("css2"))).toHaveLength(1);
-  expect(first).toContain(Buffer.from("DISK_FACE").toString("base64"));
+  expect(first).toContain(DISK_FACE.toString("base64"));
 
   offline.mockClear();
   const second = await buildInNewProcess(offline as unknown as typeof fetch);
@@ -79,5 +88,5 @@ it.each([
   const page = await buildInNewProcess(again.fetchImpl);
 
   expect(again.urls.filter((url) => url.includes("css2"))).toHaveLength(1);
-  expect(page).toContain(Buffer.from("DISK_FACE").toString("base64"));
+  expect(page).toContain(DISK_FACE.toString("base64"));
 });

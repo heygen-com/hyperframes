@@ -109,6 +109,23 @@ describe("a deck file another site loads as a sub-resource", () => {
   });
 });
 
+// fails without the fix: another site's <object> or <embed> load of a file that is not a page was served
+describe("a deck file another site embeds", () => {
+  it.each(["object", "embed"])("is refused as %s and still served to the deck", async (dest) => {
+    const app = await presentApp();
+    writeFileSync(join(dir ?? "", "notes.json"), '{"notes":1}');
+    const foreign = await app.request("/composition/notes.json", {
+      headers: { "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Dest": dest },
+    });
+    expect(foreign.status).toBe(403);
+    expect(await foreign.text()).not.toContain("notes");
+    const own = await app.request("/composition/notes.json", {
+      headers: { "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": dest },
+    });
+    expect(await own.text()).toBe('{"notes":1}');
+  });
+});
+
 describe("pages the present server answers", () => {
   it.each(["/", "/composition/index.html"])(
     "may be framed only by its own pages: %s",

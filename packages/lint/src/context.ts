@@ -33,23 +33,25 @@ export function buildLintContext(html: string, options: HyperframeLinterOptions 
   const templateTags = initialStructure.tags.filter(
     (tag) => tag.name === "template" && tag.closeIndex != null,
   );
-  let sourceWithoutTemplates = source;
-  for (const template of [...templateTags].reverse()) {
-    const end = template.endIndex ?? template.index;
-    sourceWithoutTemplates =
-      sourceWithoutTemplates.slice(0, template.index) +
-      " ".repeat(end - template.index) +
-      sourceWithoutTemplates.slice(end);
-  }
-  // Some sub-composition files are HTML shells whose real root lives inside a
-  // <template>. Keep nested templates intact when the visible document already
-  // has a composition root; only unwrap when no root exists outside templates.
   const template = templateTags[0];
   let structure = initialStructure;
-  if (template && !findRootTag(sourceWithoutTemplates)) {
-    sourceStart = template.index + template.raw.length;
-    source = source.slice(sourceStart, template.closeIndex);
-    structure = parseHtmlStructure(source);
+  if (template) {
+    let sourceWithoutTemplates = source;
+    for (const tpl of [...templateTags].reverse()) {
+      const end = tpl.endIndex ?? tpl.index;
+      sourceWithoutTemplates =
+        sourceWithoutTemplates.slice(0, tpl.index) +
+        " ".repeat(end - tpl.index) +
+        sourceWithoutTemplates.slice(end);
+    }
+    // Some sub-composition files are HTML shells whose real root lives inside a
+    // <template>. Keep nested templates intact when the visible document already
+    // has a composition root; only unwrap when no root exists outside templates.
+    if (!findRootTag(sourceWithoutTemplates)) {
+      sourceStart = template.index + template.raw.length;
+      source = source.slice(sourceStart, template.closeIndex);
+      structure = parseHtmlStructure(source);
+    }
   }
 
   const tags = structure.tags;
@@ -79,7 +81,7 @@ export function buildLintContext(html: string, options: HyperframeLinterOptions 
   const rootTag = findRootTag(source, tags);
   const rootCompositionId = readDecodedAttr(rootTag?.raw || "", "data-composition-id");
 
-  const rawPosition = sourcePositions(rawSource);
+  let rawPosition: ReturnType<typeof sourcePositions> | null = null;
   const blockPositions = new WeakMap<ExtractedBlock, ReturnType<typeof sourcePositions>>();
   const locate = (block: ExtractedBlock, offset: number | undefined): SourceLocation => {
     if (offset === undefined || offset < 0 || offset > block.content.length) return {};
@@ -90,7 +92,9 @@ export function buildLintContext(html: string, options: HyperframeLinterOptions 
     }
     if (block.contentStart === undefined) return {};
     const originalOffset = mapped.originalOffset(sourceStart + block.contentStart + offset);
-    return originalOffset === undefined ? {} : rawPosition(originalOffset, options.filePath);
+    if (originalOffset === undefined) return {};
+    rawPosition ??= sourcePositions(rawSource);
+    return rawPosition(originalOffset, options.filePath);
   };
   return {
     locate,
