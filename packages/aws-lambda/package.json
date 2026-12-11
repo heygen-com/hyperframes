@@ -70,6 +70,7 @@
   },
   "scripts": {
     "build": "node build.mjs",
+    "build:types": "node build.mjs --types-only",
     "build:zip": "tsx scripts/build-zip.ts",
     "probe:beginframe": "tsx scripts/probe-beginframe.ts",
     "probe:beginframe:docker": "docker build -f scripts/probe-beginframe.dockerfile -t hyperframes-lambda-probe:local ../.. && docker run --rm hyperframes-lambda-probe:local",

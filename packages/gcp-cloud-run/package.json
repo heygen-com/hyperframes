@@ -68,6 +68,7 @@
   "scripts": {
     "test:dockerfile-workspaces": "node check-dockerfile-workspaces.mjs",
     "build": "node build.mjs",
+    "build:types": "node build.mjs --types-only",
     "start": "bun dist/server.js",
     "test": "bun test",
     "typecheck": "tsc --noEmit"
