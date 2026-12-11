@@ -243,15 +243,26 @@
 
   function ownText(element) {
     let text = "";
+    let gap = false;
     for (const node of Array.from(element.childNodes)) {
-      if (node.nodeType === 3) text += node.textContent || "";
-      else if (node.nodeType === 1 && breaksLine(node)) text += " ";
+      if (node.nodeType === 3) {
+        const value = node.textContent || "";
+        if (gap && /\S/.test(value)) text += " ";
+        gap = gap && !/\S/.test(value);
+        text += value;
+      } else if (node.nodeType === 1 && !gap && /\S/.test(text) && breaksLine(node)) {
+        gap = true;
+      }
     }
     return text;
   }
 
   function breaksLine(element) {
-    return element.tagName === "BR" || !getComputedStyle(element).display.startsWith("inline");
+    if (element.tagName === "BR") return true;
+    const style = getComputedStyle(element);
+    if (style.display === "none" || style.position === "absolute" || style.position === "fixed")
+      return false;
+    return style.cssFloat === "none" && !/^(inline|ruby|math|contents)/.test(style.display);
   }
 
   function textContentFor(element, ownTextOnly) {
