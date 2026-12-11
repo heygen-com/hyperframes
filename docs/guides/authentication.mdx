@@ -20,7 +20,9 @@ Signing in is the same OAuth step as creating an account — new users land on t
     # ✓ Signed in.
     ```
 
-    For CI or headless machines, save a long-lived API key instead:
+    Over SSH, on a headless machine, or in a ChatGPT or Codex cloud sandbox, the command prints a link and a code to approve in any browser instead. See [`auth login`](/packages/cli#auth-login).
+
+    For CI or automation with nobody to approve a sign-in, save a long-lived API key instead:
 
     ```bash
     npx hyperframes auth login --api-key            # hidden-input prompt
