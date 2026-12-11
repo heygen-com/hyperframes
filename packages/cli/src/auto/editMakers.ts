@@ -151,7 +151,6 @@ interface Scan {
   listSinks: Sink[];
   /** Functions assigned to a plain name anywhere, which a call to that name may reach. */
   assigned: Map<string, Ast[]>;
-  /** Plain names assigned a value that may be a function no scan follows to them. */
   /** Names, and keys, given a value that may be a function no scan follows to them. */
   loose: Set<string>;
   looseKeys: Set<string>;
@@ -1130,19 +1129,26 @@ const onArrow: Visit = (node, frames, scan) => {
   if (node.expression) returned(node.body, frames, scan);
 };
 
+const CHOSEN: Record<string, (node: Ast) => unknown[]> = {
+  ConditionalExpression: (node) => [node.consequent, node.alternate],
+  LogicalExpression: (node) => [node.left, node.right],
+  SequenceExpression: (node) => (node.expressions as unknown[]).slice(-1),
+};
+
+function namesChosen(value: unknown): string[] {
+  if (!isAst(value)) return [];
+  if (value.type === "Identifier") return [String(value.name)];
+  return CHOSEN[value.type]?.(value).flatMap(namesChosen) ?? [];
+}
+
 /** A name given another name's value holds that name's functions, in the scope that binds it. */
 function namedFrom(target: unknown, value: unknown, frames: Frame[], scan: Scan): void {
-  if (
-    !isAst(target) ||
-    target.type !== "Identifier" ||
-    !isAst(value) ||
-    value.type !== "Identifier"
-  )
-    return;
+  if (!isAst(target) || target.type !== "Identifier") return;
   const name = String(target.name);
   const frame = frameOf(name, frames);
   const into = frame && !shared(frame.node) ? frame.fns : scan.assigned;
-  for (const fn of fnsCalled(String(value.name), frames, scan)) addTo(into, name, fn);
+  for (const one of namesChosen(value))
+    for (const fn of fnsCalled(one, frames, scan)) addTo(into, name, fn);
 }
 
 const VISITS: Record<string, Visit> = {
@@ -1240,8 +1246,9 @@ function plainInto(name: string, value: unknown, scan: Scan): void {
 }
 
 function looseInto(target: Ast, scan: Scan): void {
-  if (target.type === "MemberExpression") scan.looseKeys.add(propertyName(target));
-  else for (const name of boundBy(target)) scan.loose.add(name);
+  for (const [leaf] of leavesOf(target))
+    if (leaf.type === "MemberExpression") scan.looseKeys.add(propertyName(leaf));
+    else if (leaf.type === "Identifier") scan.loose.add(String(leaf.name));
 }
 
 function assignedInto(target: unknown, value: unknown, scan: Scan): void {

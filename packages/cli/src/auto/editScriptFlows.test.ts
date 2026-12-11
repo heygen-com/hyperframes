@@ -294,6 +294,12 @@ describe("a value is judged however an edit reaches the object a sink reads", ()
       ),
     ],
     [
+      "a choice of second names for a callback",
+      ...after(
+        `function setPic(o) {\n    o.avatar = ${FAR};\n  }\n  const cb = Date.now() > 0 ? setPic : null;\n  [P].forEach(cb);`,
+      ),
+    ],
+    [
       "a function handed to a setter of the name a sink calls",
       ...after(`const set = (f) => {\n    pick = f;\n  };\n  set(() => ${FAR});`),
     ],
@@ -303,6 +309,14 @@ describe("a value is judged however an edit reaches the object a sink reads", ()
       refused(PAGE, old, now);
     },
   );
+
+  it("refuses a value built in code written through a method key inside an array pattern", () => {
+    const at = "  const holder = { pick: () => P.avatar };";
+    const page = pageWith(`  const P = { avatar: "assets/pic.png" };
+${at}
+  document.getElementById("pic").src = holder.pick();`);
+    refused(page, at, `${at}\n  [holder.pick] = [() => ${FAR}];`);
+  });
 
   it.each([
     ["another picture", 'avatar: "assets/pic.png"', 'avatar: "assets/other.png"'],
