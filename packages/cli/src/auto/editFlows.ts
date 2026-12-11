@@ -61,11 +61,11 @@ const FLOWS: Flows = {
   AwaitExpression: (node) => [node.argument],
   ChainExpression: (node) => [node.expression],
   ParenthesizedExpression: (node) => [node.expression],
-  MemberExpression: (node) => (node.computed ? [node.object] : []),
   CallExpression: elementOf,
 };
 
-const isLeaf = (node: Ast) => node.type === "Identifier" || isFunctionNode(node);
+const isLeaf = (node: Ast) =>
+  node.type === "Identifier" || node.type === "MemberExpression" || isFunctionNode(node);
 
 function leavesBy(node: unknown, flows: Flows): Ast[] {
   const out: Ast[] = [];
@@ -80,7 +80,7 @@ function leavesBy(node: unknown, flows: Flows): Ast[] {
   return out;
 }
 
-/** The names, functions and calls whose value `node` can be or hold. */
+/** The names, members, functions and calls whose value `node` can be or hold. */
 export const valueLeaves = (node: unknown): Ast[] => leavesBy(node, FLOWS);
 
 const NESTED = new Set(["attr", "css", "startAt", "keyframes"]);

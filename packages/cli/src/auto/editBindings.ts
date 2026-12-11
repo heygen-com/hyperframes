@@ -141,8 +141,16 @@ function visitName(page: Page, node: Ast, frames: Frame[], tree: number, key: bo
   const binding = resolve(page, String(node.name), frames, tree);
   page.refs.set(node, binding);
   binding.uses.push(node);
-  page.spots[tree]?.push({ start: Number(node.start), binding });
+  page.spots[tree]?.push({ start: Number(node.start), binding: spotOf(page, node, binding) });
   if (key) page.keyed.add(binding);
+}
+
+// In `window.x` or a property defined on the window by name, a form reads the global `x`: that is the label it carries.
+function spotOf(page: Page, node: Ast, binding: Binding): Binding {
+  const parent = page.parents.get(node) ?? null;
+  const global =
+    parent && parent.object === node ? globalAt(page, parent) : definedThrough(page, node);
+  return global ?? binding;
 }
 
 // A list's or a string's length is a number whatever its words are.
@@ -278,6 +286,22 @@ function named(page: Page, node: Ast, how: string): void {
   page.aliases.push([resultOf(page, binding), resultOf(page, node)]);
 }
 
+const isWindow = (page: Page, node: unknown): boolean =>
+  isName(node) && WINDOWS.has(String(node.name)) && !page.refs.get(node)?.scope;
+
+const stringOf = (node: unknown): string | null =>
+  isAst(node) && typeof node.value === "string" ? node.value : null;
+
+// `window.x` and `window["x"]` are the global `x` a bare `x` the scripts never declare reads.
+function globalAt(page: Page, node: Ast): Binding | null {
+  if (node.type !== "MemberExpression") return null;
+  const name = node.computed ? stringOf(node.property) : nameOf(node.property);
+  if (name === null) return null;
+  if (isWindow(page, node.object)) return bindingIn(page, null, name, -1);
+  // Outside a method, `this` is the window too.
+  return (node.object as Ast).type === "ThisExpression" ? (page.globals.get(name) ?? null) : null;
+}
+
 function holderOf(page: Page, leaf: Ast): Binding | undefined {
   if (leaf.type === "Identifier") return page.refs.get(leaf);
   const callee = leaf.callee as Ast;
@@ -286,14 +310,24 @@ function holderOf(page: Page, leaf: Ast): Binding | undefined {
   return binding && resultOf(page, binding);
 }
 
+// An element's member is what its list holds. A named member is not followed back to its object, so writing an
+// element's style or dataset leaves the element's names alone.
+function holdersAt(page: Page, leaf: Ast): Binding[] {
+  if (leaf.type !== "MemberExpression") {
+    const one = holderOf(page, leaf);
+    return one ? [one] : [];
+  }
+  const global = globalAt(page, leaf);
+  if (global) return [global];
+  return leaf.computed && !isWindow(page, leaf.object) ? holdersOf(page, leaf.object) : [];
+}
+
 // A name holding a function is linked through what calling it gives back, not as the function itself.
 function linkLeaves(page: Page, target: Binding | undefined, leaves: Ast[]): void {
   if (!target) return;
   for (const leaf of leaves) {
-    const [one, other] = isFunctionLike(leaf)
-      ? [resultOf(page, target), resultOf(page, leaf)]
-      : [target, holderOf(page, leaf)];
-    if (other) page.aliases.push([one, other]);
+    if (isFunctionLike(leaf)) page.aliases.push([resultOf(page, target), resultOf(page, leaf)]);
+    else for (const other of holdersAt(page, leaf)) page.aliases.push([target, other]);
   }
 }
 
@@ -302,12 +336,7 @@ const linkTo = (page: Page, target: Binding | undefined, value: unknown) =>
 
 /** The names, and the calls' results, that hold the object `node` can be. */
 function holdersOf(page: Page, node: unknown): Binding[] {
-  const out: Binding[] = [];
-  for (const leaf of valueLeaves(node)) {
-    const one = isFunctionLike(leaf) ? undefined : holderOf(page, leaf);
-    if (one) out.push(one);
-  }
-  return out;
+  return valueLeaves(node).flatMap((leaf) => (isFunctionLike(leaf) ? [] : holdersAt(page, leaf)));
 }
 
 /** Each name `pattern` binds, or each list an element of it is written into, holds what `value` can be. */
@@ -407,9 +436,29 @@ function iterated(page: Page, call: Ast): void {
   linked(page, params[from + 2], list);
 }
 
+// `Object.defineProperty(window, "x", …)` gives the global `x` a value, as `window.x = …` does.
+function definedAt(page: Page, call: Ast | null): Binding | null {
+  if (!isCall(call) || calleeName(call) !== "defineProperty") return null;
+  const [target, name] = call.arguments as unknown[];
+  const text = stringOf(name);
+  return isWindow(page, target) && text !== null ? bindingIn(page, null, text, -1) : null;
+}
+
+function definedThrough(page: Page, node: Ast): Binding | null {
+  const call = page.parents.get(node) ?? null;
+  const global = definedAt(page, call);
+  return global && (call?.arguments as unknown[])[0] === node ? global : null;
+}
+
+function defined(page: Page, call: Ast): void {
+  const global = definedAt(page, call);
+  global?.sources.push({ how: "define", nodes: [(call.arguments as unknown[])[2] ?? null] });
+}
+
 function called(page: Page, call: Ast): void {
   mutated(page, call);
   iterated(page, call);
+  defined(page, call);
 }
 
 function caughtBy(page: Page, node: Ast): unknown {
@@ -470,7 +519,8 @@ function readAt(page: Page, node: Ast): boolean {
 function spreadWrites(page: Page): void {
   const edges = sharing(page);
   const own = new Set(page.all.filter((one) => one.scope || one.sources.length));
-  const read = new Set(page.all.filter((one) => one.uses.some((use) => readAt(page, use))));
+  const windows = wholeWindows(page);
+  const read = readSet(page, windows.length > 0);
   const heaps = new Map<Binding, Heap>();
   for (const { binding, source } of page.writes) {
     const heap = heaps.get(binding) ?? heapOf([...reach(edges, [binding])], read, heaps);
@@ -478,6 +528,43 @@ function spreadWrites(page: Page): void {
     if (!heap.binding.sources.length) opened(page, heap, own);
     heap.binding.sources.push(source);
   }
+  holdAll(page, windows);
+}
+
+// `window.x`, `window["x"]` and `this.x` read the global `x`, and a window read whole may read any of them.
+function readSet(page: Page, whole: boolean): Set<Binding> {
+  const read = new Set(page.all.filter((one) => one.uses.some((use) => readAt(page, use))));
+  for (const node of page.nodes) {
+    const global = globalAt(page, node);
+    if (global && readAt(page, node)) read.add(global);
+  }
+  if (whole) for (const one of page.globals.values()) read.add(one);
+  return read;
+}
+
+const wholeWindows = (page: Page) =>
+  [...page.globals.values()].filter(
+    (one) =>
+      WINDOWS.has(one.name) && !one.sources.length && one.uses.some((use) => readWhole(page, use)),
+  );
+
+// A window read whole holds every global, so a form reading it is labelled by all of them.
+function holdAll(page: Page, windows: Binding[]): void {
+  const globals = [...page.globals.values()].filter((one) => !windows.includes(one));
+  for (const held of windows)
+    for (const one of globals) held.sources.push({ how: "holds", nodes: [], link: one });
+}
+
+const ASKS = new Set(["typeof", "in"]);
+
+// Handed over, copied, looped or indexed by a computed name: anything but a named member, a property defined by
+// name, or a question about it.
+function readWhole(page: Page, use: Ast): boolean {
+  const parent = above(page, use);
+  if (parent?.type === "MemberExpression" && parent.object === use)
+    return globalAt(page, parent) === null;
+  if (ASKS.has(String(parent?.operator)) || definedThrough(page, use)) return false;
+  return readAt(page, use);
 }
 
 // The writes into one object, held once and linked from every name that holds it.
@@ -517,10 +604,9 @@ const GIVES: Record<string, (page: Page, node: Ast) => void> = {
 
 function keysRead(page: Page, node: Ast): void {
   for (const one of keyObjects(node, page.settings))
-    for (const leaf of keyLeaves(one)) {
-      const binding = isName(leaf) ? page.refs.get(leaf) : undefined;
-      if (binding) page.keyed.add(binding);
-    }
+    for (const leaf of keyLeaves(one))
+      if (!isFunctionLike(leaf))
+        for (const binding of holdersAt(page, leaf)) page.keyed.add(binding);
 }
 
 function sourcesOf(page: Page, node: Ast): void {
@@ -659,14 +745,6 @@ function nameInto(node: Ast, out: Writer): void {
   out.slot(binding);
 }
 
-// `window.x` reads the same value as a bare `x` the scripts never declare.
-function windowRead(node: Ast, page: Page): Binding | null {
-  if (node.type !== "MemberExpression" || node.computed || !isName(node.object)) return null;
-  const object = page.refs.get(node.object);
-  if (!object || object.scope || !WINDOWS.has(object.name)) return null;
-  return bindingIn(page, null, nameOf(node.property) ?? "", -1);
-}
-
 function fieldInto(key: string, value: unknown, out: Writer): void {
   if (SKIP_FIELDS.has(key)) return;
   if (Array.isArray(value)) {
@@ -686,7 +764,7 @@ const wordMark = (node: Ast, kept: Kept) => literalShape(node, kept) ?? containe
 function markInto(node: Ast, out: Writer): boolean {
   const word = wordMark(node, out.page.kept);
   if (word !== null) out.text(word, wordMark(node, never) ?? word);
-  const read = word === null ? windowRead(node, out.page) : null;
+  const read = word === null ? globalAt(out.page, node) : null;
   if (read) out.slot(read);
   return word !== null || read !== null;
 }
@@ -704,17 +782,22 @@ function shapeInto(node: unknown, out: Writer): void {
   out.text(")");
 }
 
-// What a page's own helper is handed, called by name, doesn't make its result a key's source: the result is judged
-// where it is used.
 function helperCall(node: Ast, page: Page): boolean {
   const binding = isCall(node) && isName(node.callee) ? page.refs.get(node.callee) : undefined;
   return binding !== undefined && (binding.scope !== null || binding.sources.length > 0);
 }
 
+// What a page's own helper is handed, called by name, doesn't make its result a key's source: the result is judged
+// where it is used. A list's or a string's length carries none of its words either.
+function unkeyed(node: Ast, page: Page): string {
+  if (isLength(node)) return "object";
+  return helperCall(node, page) ? "arguments" : "";
+}
+
 function fieldsInto(node: Ast, out: Writer): void {
-  const helper = helperCall(node, out.page);
+  const hidden = unkeyed(node, out.page);
   for (const [key, value] of Object.entries(node)) {
-    const passing = helper && key === "arguments" ? 1 : 0;
+    const passing = key === hidden ? 1 : 0;
     out.passing += passing;
     fieldInto(key, value, out);
     out.passing -= passing;

@@ -13,6 +13,7 @@ const ACT = '  const ACT = "focus";';
 const STEPS = "  const STEPS = [0.2, 0.5, 0.8];";
 const SAY = '  const SAY = ["One", "Two"];';
 const TWEEN = '  tl.to("#title", { y: 40, duration: 1 });';
+const TITLE = '  const title = document.getElementById("title");';
 
 const PAGE = `<!doctype html>
 <html><head><style>h1{ color:#fff }</style></head><body>
@@ -27,7 +28,7 @@ ${STEPS}
 ${LOOK}
 ${ACT}
 ${SAY}
-  const title = document.getElementById("title");
+${TITLE}
   function order(list) {
     return list.map((_, k) => k);
   }
@@ -157,6 +158,26 @@ describe("an object read by a library or a helper is changed through a copy", ()
   });
 });
 
+describe("an object read through the window is changed", () => {
+  const VAR = '  var look = { fill: "#ffffff", opacity: 0.9 };';
+  const WRITE = `${VAR}\n  look.fill = P.color;`;
+  it.each([
+    ["window", "    for (const k in window.look) el.setAttribute(k, window.look[k]);"],
+    ["globalThis", "    for (const k in globalThis.look) el.setAttribute(k, globalThis.look[k]);"],
+    ["self, copied", "    const o = self.look;\n    for (const k in o) el.setAttribute(k, o[k]);"],
+    ["a quoted name", '    for (const k in window["look"]) el.setAttribute(k, window["look"][k]);'],
+    ["this", "    for (const k in this.look) el.setAttribute(k, this.look[k]);"],
+    [
+      "the window held in another name",
+      "    const w = window;\n    for (const k in w.look) el.setAttribute(k, w.look[k]);",
+    ],
+  ])("%s", (_name, reader) => {
+    const page = PAGE.replace(LOOK, () => VAR).replace(LOOP, () => reader);
+    expect(() => applied(page, [{ old: VAR, new: WRITE }])).toThrow(Refused);
+    expect(saved(VAR, WRITE, page)).toThrow(Refused);
+  });
+});
+
 describe("edits to words and numbers keep every form", () => {
   it.each([
     [
@@ -187,5 +208,13 @@ describe("edits to words and numbers keep every form", () => {
     expect(PAGE.split(old)).toHaveLength(2);
     expect(applied(PAGE, [{ old, new: now }])).toContain(now);
     expect(saved(old, now)()).toContain(now.split("\n").at(-1));
+  });
+
+  it("keeps a shown word whose list is only counted on the way to a key", () => {
+    const counted = `${TITLE}\n  const N = SAY.length;\n  const LAST = N - 1;\n  title.dataset.v = STEPS[LAST];`;
+    const page = PAGE.replace(TITLE, () => counted);
+    const now = '  const SAY = ["open", "Two"];';
+    expect(applied(page, [{ old: SAY, new: now }])).toContain(now);
+    expect(saved(SAY, now, page)()).toContain(now);
   });
 });
