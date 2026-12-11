@@ -53,6 +53,10 @@ import {
   relativeTokenPath,
 } from "./helpers/opaqueFrameLoads.js";
 import { isFetchedAgain } from "./helpers/fetchAgain.js";
+import {
+  PREVIEW_STREAM_HEADER,
+  transformStreamedPreviewTail,
+} from "./helpers/streamPreviewShell.js";
 
 const answerRefusedFrameWithPage = (runtimeUrl: string) => async (c: Context, next: Next) => {
   await next();
@@ -82,6 +86,12 @@ async function markPreviewForAnotherSite(c: Context) {
   const headers = new Headers(c.res.headers);
   headers.delete("content-length");
   headers.delete("etag");
+  if (headers.get(PREVIEW_STREAM_HEADER) === "1" && c.res.body) {
+    const body = transformStreamedPreviewTail(c.res.body, markForAnotherSite);
+    c.res = undefined;
+    c.res = new Response(body, { status: 200, headers });
+    return;
+  }
   const marked = markForAnotherSite(await c.res.text());
   c.res = undefined;
   c.res = new Response(marked, { status: 200, headers });
