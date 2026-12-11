@@ -496,6 +496,9 @@ function worstIndexes(worstCell: number[], ks: number[], fps: number, count: num
   return out.sort((a, b) => ks[a]! - ks[b]!);
 }
 
+/** Cap each `--hide` layer decode batch well below runFfmpeg's 1 GiB maxBuffer (about 10 1080p RGB frames per clip). */
+const LAYER_BATCH_BYTES = 64 * 1024 * 1024;
+
 /** Selected frames of a clip (its `indices`-th after its filters) at `w`x`h` RGB, decoded in one ffmpeg pass. */
 function framesOf(
   clip: Clip,
@@ -507,10 +510,7 @@ function framesOf(
   if (!indices.length) return [];
   const unique = [...new Set(indices)].sort((a, b) => a - b);
   const select = `select=${sumOf(unique.map((i) => `eq(n\\,${i})`))}`;
-  const filters =
-    unique.length > 1
-      ? [...clip.filters, select, `setpts=N/(${fpsText})/TB`, `scale=${w}:${h}`]
-      : [...clip.filters, select, `scale=${w}:${h}`];
+  const filters = [...clip.filters, select, `setpts=N/(${fpsText})/TB`, `scale=${w}:${h}`];
   const { frames } = decode(clip.input, filters, w, h, false, unique.length);
   if (frames.length < unique.length)
     throw new Fix(
@@ -519,6 +519,41 @@ function framesOf(
     );
   const byIndex = new Map(unique.map((i, k) => [i, frames[k]!]));
   return indices.map((i) => byIndex.get(i)!);
+}
+
+/** Scores `--hide` layer frames in bounded RGB byte batches to stay below ffmpeg's buffer cap. */
+export function scoreLayerBatches(
+  refClip: Clip,
+  yours: Clip,
+  withoutClip: Clip,
+  ks: number[],
+  frameCount: number,
+  ref: { width: number; height: number; fps: number; fpsText: string },
+  maxBatchBytes = LAYER_BATCH_BYTES,
+) {
+  const perBatch = Math.max(1, Math.floor(maxBatchBytes / (ref.width * ref.height * 3)));
+  const scored: ReturnType<typeof scoreLayerFrame>[] = [];
+  for (let start = 0; start < frameCount; start += perBatch) {
+    const batch = Array.from(
+      { length: Math.min(perBatch, frameCount - start) },
+      (_, k) => start + k,
+    );
+    const [refFrames, yoursFrames, withoutFrames] = [refClip, yours, withoutClip].map((clip) =>
+      framesOf(clip, batch, ref.width, ref.height, ref.fpsText),
+    ) as [Uint8Array[], Uint8Array[], Uint8Array[]];
+    for (let k = 0; k < batch.length; k++)
+      scored.push(
+        scoreLayerFrame(
+          round(ks[start + k]! / ref.fps, 3),
+          refFrames[k]!,
+          yoursFrames[k]!,
+          withoutFrames[k]!,
+          ref.width,
+          ref.height,
+        ),
+      );
+  }
+  return scored;
 }
 
 /** A red rectangle drawn into RGB bytes, clipped to the picture (a scaled box can round a pixel past its edge). */
@@ -1521,25 +1556,10 @@ export async function diffVideos(options: DiffOptions): Promise<DiffResult> {
       : undefined;
     const layer =
       without &&
-      (() => {
-        const layerIndexes = series.frame.map((_, i) => i);
-        const [refFrames, yoursFrames, withoutFrames] = [refClip, yours, without.clip].map((clip) =>
-          framesOf(clip, layerIndexes, ref.width, ref.height, ref.fpsText),
-        ) as [Uint8Array[], Uint8Array[], Uint8Array[]];
-        return layerVerdict(
-          opts.hide!,
-          layerIndexes.map((i) =>
-            scoreLayerFrame(
-              round(ks[i]! / ref.fps, 3),
-              refFrames[i]!,
-              yoursFrames[i]!,
-              withoutFrames[i]!,
-              ref.width,
-              ref.height,
-            ),
-          ),
-        );
-      })();
+      layerVerdict(
+        opts.hide!,
+        scoreLayerBatches(refClip, yours, without.clip, ks, series.frame.length, ref),
+      );
     if (layer?.worse.length)
       warnings.push(
         `${opts.hide} is further from the original than leaving it out at ${layer.worse.map((t) => `${t} s`).join(", ")}`,

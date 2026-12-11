@@ -205,7 +205,20 @@ describe("a file ffprobe cannot read", () => {
 });
 
 describe("writeImage PNG encoding", () => {
-  it.skipIf(!ffmpeg)("round-trips RGB and grayscale PNG pixels through ffmpeg", () => {
+  it.skipIf(!ffmpeg)("round-trips RGB and grayscale PNG pixels with valid chunk CRCs", async () => {
+    const { crc32 } = await import("node:zlib");
+    const verifyPngCrcs = (bytes: Buffer) => {
+      const types: string[] = [];
+      for (let off = 8; off < bytes.length; ) {
+        const len = bytes.readUInt32BE(off);
+        const type = bytes.subarray(off + 4, off + 8).toString("ascii");
+        const stored = bytes.readUInt32BE(off + 8 + len);
+        expect(stored).toBe(crc32(bytes.subarray(off + 4, off + 8 + len)) >>> 0);
+        types.push(type);
+        off += 12 + len;
+      }
+      expect(types).toEqual(["IHDR", "IDAT", "IEND"]);
+    };
     const dir = mkdtempSync(join(tmpdir(), "hf-png-"));
     try {
       const [w, h] = [7, 5];
@@ -213,6 +226,8 @@ describe("writeImage PNG encoding", () => {
       const gray = Uint8Array.from({ length: w * h }, (_, i) => (i * 29 + 7) & 0xff);
       const rgbPath = writeImage(join(dir, "rgb.png"), rgb, w, h, false);
       const grayPath = writeImage(join(dir, "gray.png"), gray, w, h, true);
+      verifyPngCrcs(readFileSync(rgbPath));
+      verifyPngCrcs(readFileSync(grayPath));
       const decodedRgb = execFileSync("ffmpeg", [
         ...["-v", "error", "-i", rgbPath, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
       ]);
