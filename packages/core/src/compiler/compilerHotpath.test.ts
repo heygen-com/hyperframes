@@ -5,7 +5,12 @@ import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 import { parseHTML } from "linkedom";
 import { afterEach, describe, expect, it } from "vitest";
-import { AUTHORED_SOURCE_BEGIN, AUTHORED_SOURCE_END } from "./compositionScoping.js";
+import {
+  AUTHORED_SOURCE_BEGIN,
+  AUTHORED_SOURCE_END,
+  buildScopedCompositionRuntimeScript,
+  wrapScopedCompositionScript,
+} from "./compositionScoping.js";
 import { bundleToSingleHtml } from "./htmlBundler.js";
 import { compileHtml } from "./htmlCompiler.js";
 import { endsWithLineComment, stripJsCommentsInProcess } from "./stripJsComments.js";
@@ -151,5 +156,64 @@ describe("compiler hotpath optimizations", () => {
     expect(stripJsCommentsInProcess("const a = 1; // drop")).toBe("const a = 1;");
     expect(stripJsCommentsInProcess("const a = /* drop */ 1;")).toBe("const a =            1;");
     expect(stripJsCommentsInProcess("const a = 1; <!-- drop")).toBe("const a = 1;");
+  });
+
+  it("keeps hostile compositionId and metadata payloads inert as data in shared-runtime wrappers", () => {
+    const hostileId = `scene"</script><script>globalThis.__pwned=1</script>';globalThis.__pwned=2;//\u2028\u2029`;
+    const hostileName = `clips/scene"</script>";globalThis.__pwned=3;//.html`;
+    const wrapped = wrapScopedCompositionScript(
+      `window.__observed = { vars: __hyperframes.getVariables() };`,
+      hostileId,
+      `err"</script>";globalThis.__pwned=4;//`,
+      `[data-composition-id="safe"]`,
+      hostileId,
+      `root"</script>";globalThis.__pwned=5;//`,
+      hostileName,
+      { sharedRuntime: true },
+    );
+
+    expect(wrapped.toLowerCase()).not.toContain("</script");
+
+    const { document: doc } = parseHTML(
+      `<!doctype html><html><body><div data-composition-id="safe"></div></body></html>`,
+    );
+    const sandboxWindow: Record<string, unknown> = {
+      document: doc,
+      __hyperframes: {
+        registerTimeline: () => {},
+        getVariables: () => ({}),
+      },
+      __hfVariablesByComp: {
+        [hostileId]: { title: "inert-value" },
+      },
+      gsap: {
+        timeline: () => ({}),
+        globalTimeline: { getChildren: () => [], autoRemoveChildren: false },
+      },
+    };
+    const context: Record<string, unknown> = {
+      window: sandboxWindow,
+      document: doc,
+      gsap: sandboxWindow.gsap,
+      console,
+      Set,
+      Object,
+      Array,
+      Proxy,
+      Reflect,
+      WeakMap,
+      Map,
+      Symbol,
+      Error,
+      TypeError,
+    };
+    context.globalThis = context;
+    sandboxWindow.window = sandboxWindow;
+
+    runInNewContext(buildScopedCompositionRuntimeScript(), context);
+    runInNewContext(wrapped, context);
+
+    expect(context.__pwned).toBeUndefined();
+    expect(sandboxWindow.__observed).toEqual({ vars: { title: "inert-value" } });
   });
 });
