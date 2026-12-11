@@ -496,18 +496,29 @@ function worstIndexes(worstCell: number[], ks: number[], fps: number, count: num
   return out.sort((a, b) => ks[a]! - ks[b]!);
 }
 
-/** One frame of a clip (its i-th after the clip's own filters) at `w`x`h` RGB. */
-function frameOf(clip: Clip, i: number, w: number, h: number): Uint8Array {
-  const { frames } = decode(
-    clip.input,
-    [...clip.filters, `select=eq(n\\,${i})`, `scale=${w}:${h}`],
-    w,
-    h,
-    false,
-    1,
-  );
-  if (!frames[0]) throw new Fix(`could not read frame ${i}`, "check both videos play to their end");
-  return frames[0];
+/** Selected frames of a clip (its `indices`-th after its filters) at `w`x`h` RGB, decoded in one ffmpeg pass. */
+function framesOf(
+  clip: Clip,
+  indices: number[],
+  w: number,
+  h: number,
+  fpsText: string,
+): Uint8Array[] {
+  if (!indices.length) return [];
+  const unique = [...new Set(indices)].sort((a, b) => a - b);
+  const select = `select=${sumOf(unique.map((i) => `eq(n\\,${i})`))}`;
+  const filters =
+    unique.length > 1
+      ? [...clip.filters, select, `setpts=N/(${fpsText})/TB`, `scale=${w}:${h}`]
+      : [...clip.filters, select, `scale=${w}:${h}`];
+  const { frames } = decode(clip.input, filters, w, h, false, unique.length);
+  if (frames.length < unique.length)
+    throw new Fix(
+      `could not read frame ${unique[frames.length]}`,
+      "check both videos play to their end",
+    );
+  const byIndex = new Map(unique.map((i, k) => [i, frames[k]!]));
+  return indices.map((i) => byIndex.get(i)!);
 }
 
 /** A red rectangle drawn into RGB bytes, clipped to the picture (a scaled box can round a pixel past its edge). */
@@ -1112,10 +1123,20 @@ async function worstMoments(
     offset: number;
   },
 ): Promise<{ worst: Moment[]; sheet?: string }> {
+  if (!picks.length) return { worst: [] };
   const { ref, series } = ctx;
   const sw = Math.min(SHEET_W, ref.width);
   const sh = Math.max(2, Math.round((ref.height * sw) / ref.width / 2) * 2);
   const [cw, ch] = cellSize(ref.width, ref.height);
+  const refFull = framesOf(ctx.refClip, picks, ref.width, ref.height, ref.fpsText);
+  const yoursFull = framesOf(ctx.yours, picks, ref.width, ref.height, ref.fpsText);
+  const sameSize = sw === ref.width && sh === ref.height;
+  const refSheet = sameSize
+    ? refFull.map((f) => new Uint8Array(f))
+    : framesOf(ctx.refClip, picks, sw, sh, ref.fpsText);
+  const yoursSheet = sameSize
+    ? yoursFull.map((f) => new Uint8Array(f))
+    : framesOf(ctx.yours, picks, sw, sh, ref.fpsText);
   const worst: Moment[] = [];
   const images: string[] = [];
   const labels: string[] = [];
@@ -1129,10 +1150,7 @@ async function worstMoments(
     const t = round(ctx.ks[i]! / ref.fps, 3);
     const tag = `worst-${String(n + 1).padStart(2, "0")}`;
     // The failing cell at full size, original | yours, to read text and edges.
-    const [fa, fb] = [
-      frameOf(ctx.refClip, i, ref.width, ref.height),
-      frameOf(ctx.yours, i, ref.width, ref.height),
-    ];
+    const [fa, fb] = [refFull[n]!, yoursFull[n]!];
     const pair = new Uint8Array((2 * cw + 4) * ch * 3).fill(255);
     for (let y = 0; y < ch; y++)
       [fa, fb].forEach((f, side) =>
@@ -1145,7 +1163,7 @@ async function worstMoments(
         ),
       );
     const cellPicture = writeImage(join(ctx.outDir, `${tag}-cell.png`), pair, 2 * cw + 4, ch);
-    const [a, b] = [frameOf(ctx.refClip, i, sw, sh), frameOf(ctx.yours, i, sw, sh)];
+    const [a, b] = [refSheet[n]!, yoursSheet[n]!];
     outline(a, sw, scaled);
     outline(b, sw, scaled);
     images.push(writeImage(join(ctx.outDir, `${tag}-original.png`), a, sw, sh));
@@ -1503,19 +1521,25 @@ export async function diffVideos(options: DiffOptions): Promise<DiffResult> {
       : undefined;
     const layer =
       without &&
-      layerVerdict(
-        opts.hide!,
-        series.frame.map((_, i) =>
-          scoreLayerFrame(
-            round(ks[i]! / ref.fps, 3),
-            ...([refClip, yours, without.clip].map((clip) =>
-              frameOf(clip, i, ref.width, ref.height),
-            ) as [Uint8Array, Uint8Array, Uint8Array]),
-            ref.width,
-            ref.height,
+      (() => {
+        const layerIndexes = series.frame.map((_, i) => i);
+        const [refFrames, yoursFrames, withoutFrames] = [refClip, yours, without.clip].map((clip) =>
+          framesOf(clip, layerIndexes, ref.width, ref.height, ref.fpsText),
+        ) as [Uint8Array[], Uint8Array[], Uint8Array[]];
+        return layerVerdict(
+          opts.hide!,
+          layerIndexes.map((i) =>
+            scoreLayerFrame(
+              round(ks[i]! / ref.fps, 3),
+              refFrames[i]!,
+              yoursFrames[i]!,
+              withoutFrames[i]!,
+              ref.width,
+              ref.height,
+            ),
           ),
-        ),
-      );
+        );
+      })();
     if (layer?.worse.length)
       warnings.push(
         `${opts.hide} is further from the original than leaving it out at ${layer.worse.map((t) => `${t} s`).join(", ")}`,

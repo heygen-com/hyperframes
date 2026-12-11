@@ -300,6 +300,14 @@ describe.skipIf(noTools)("diffVideos", () => {
     const [x, y, w, h] = first!.cell.roi;
     expect(x < 120 && x + w > 40 && y < 100 && y + h > 40).toBe(true);
     expect(existsSync(r.sheet!)).toBe(true);
+    // Batched worst-frame extraction must write distinct pictures for distinct picked frames.
+    expect(r.worst.length).toBeGreaterThanOrEqual(2);
+    expect(r.worst[0]!.frame).not.toBe(r.worst[1]!.frame);
+    expect(
+      readFileSync(join(dir, "box", "worst-01-original.png")).equals(
+        readFileSync(join(dir, "box", "worst-02-original.png")),
+      ),
+    ).toBe(false);
   });
 
   it("draws the worst cell of a tall frame scaled for the sheet", async () => {
