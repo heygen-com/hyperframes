@@ -102,19 +102,29 @@ export async function openStudio(
     w.__saved = first;
     w.__reloads = 0;
     w.__loads = 0;
-    // As Studio's shadow reload (useShadowPreviewReload.ts): a save during the load loads the newer file again.
+    // As Studio's shadow reload (useShadowPreviewReload.ts): a save or reload during an in-flight load queues the next
+    // load until the current srcdoc settles, so overlapping navigations cannot deliver a stale load event.
     const studio = (window as unknown as { hfStudio: Studio }).hfStudio;
     let onLoad: (() => void) | null = null;
+    let pendingLoad = false;
     w.__load = () => {
+      if (w.__loading) {
+        pendingLoad = true;
+        return;
+      }
       const iframe = document.querySelector("iframe")!;
       const content = w.__saved;
       const revision = studio.studioFileRevision();
       w.__loads++;
       w.__loading = true;
+      pendingLoad = false;
       if (onLoad) iframe.removeEventListener("load", onLoad);
       onLoad = () => {
         onLoad = null;
-        if (w.__saved !== content) return w.__load();
+        if (pendingLoad || w.__saved !== content || studio.studioFileRevision() !== revision) {
+          w.__loading = false;
+          return w.__load();
+        }
         studio.previewLoadShows(iframe, revision);
         w.__loading = false;
       };

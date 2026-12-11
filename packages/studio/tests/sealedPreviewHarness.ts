@@ -194,11 +194,12 @@ export async function openPreview(
       const studio = (window as unknown as { hfStudio: Studio }).hfStudio;
       // A load Studio starts is watched before its write, as each new player's frame is.
       const watches = new Map<HTMLIFrameElement, () => void>();
+      let loadSeq = 0;
       const loads = (frame: HTMLIFrameElement, page: string) => {
         watches.get(frame)?.();
         watches.set(frame, studio.watchStudioNavigations(frame));
-        // The preview server hands each write's secret off just ahead of the runtime tag.
-        const secret = "the harness page";
+        // The preview server hands each write's unique secret off just ahead of the runtime tag.
+        const secret = `the harness page #${++loadSeq}`;
         if (frame.hasAttribute("sandbox")) studio.expectPreviewDocument(frame, secret);
         const jsString = (value: string) =>
           JSON.stringify(value)
