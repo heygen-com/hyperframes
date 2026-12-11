@@ -125,6 +125,7 @@ import {
   buildChunkCaptureOptions,
   createChunkVideoFrameInjectorFactory,
   extractDeferredVideoFramesForChunk,
+  getChunkStaticDedupMemo,
   MISSING_PLAN_ARTIFACT,
   PLAN_HASH_MISMATCH,
   FFMPEG_VERSION_MISMATCH,
@@ -886,6 +887,9 @@ export async function renderChunk(
       encoder,
       videoCount: planVideos?.videos.length ?? 0,
       html: readFileSync(join(compiledDir, "index.html"), "utf-8"),
+      compositionHash: plan.planHash,
+      staticDedupMemo: getChunkStaticDedupMemo(plan.planHash),
+      staticDedupFrameRange: { start: range.startFrame, end: range.endFrame },
       // Distributed renders are SDR only, so no video is kept for Chrome to paint natively.
       ...heldVideoCaptureOptions(new Set(), planVideos?.extracted ?? []),
     });

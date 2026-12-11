@@ -4221,6 +4221,149 @@ describe("layout-audit.browser text_over_line", () => {
 
     expect(runAudit().filter((issue) => issue.code === "text_over_line")).toEqual([]);
   });
+
+  it("tracks single-dash window reveals with negative stroke-dashoffset", () => {
+    const runWindow = (strokeDashoffset: string) => {
+      document.body.innerHTML = `
+        <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+          <div id="label">$42M</div>
+          <svg id="chart">
+            <path id="route" fill="none" stroke="#ffffff" stroke-width="3" d="M 100 220 L 600 220" />
+          </svg>
+        </div>
+      `;
+      const labelRect = rect({ left: 150, top: 200, width: 100, height: 40 });
+      installGeometry(
+        {
+          root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+          label: labelRect,
+          chart: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+          route: rect({ left: 100, top: 218, width: 500, height: 4 }),
+          text: labelRect,
+        },
+        {
+          route: {
+            stroke: "rgb(255, 255, 255)",
+            strokeWidth: "3px",
+            strokeDasharray: "100 1000",
+            strokeDashoffset,
+          },
+        },
+      );
+      installStrokeLine(
+        document.getElementById("route")!,
+        document.getElementById("chart")!,
+        { x: 100, y: 220 },
+        { x: 600, y: 220 },
+        500,
+      );
+      installAuditScript();
+      return runAudit().filter((issue) => issue.code === "text_over_line");
+    };
+
+    // Painted window is [300, 400] (x: 400..500), past #label (x: 150..250).
+    expect(runWindow("-300")).toEqual([]);
+    // Painted window is [100, 200] (x: 200..300), crossing #label (x: 150..250).
+    expect(runWindow("-100")).toHaveLength(1);
+  });
+
+  it("ignores strokes masked by an SVG mask attribute or CSS mask-image", () => {
+    const runMasked = (
+      markup: string,
+      extraStyles: Record<string, Partial<CSSStyleDeclaration>> = {},
+    ) => {
+      document.body.innerHTML = markup;
+      const labelRect = rect({ left: 260, top: 200, width: 120, height: 40 });
+      installGeometry(
+        {
+          root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+          shared: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+          label: labelRect,
+          chart: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+          group: rect({ left: 100, top: 218, width: 500, height: 4 }),
+          route: rect({ left: 100, top: 218, width: 500, height: 4 }),
+          text: labelRect,
+        },
+        {
+          route: { stroke: "rgb(255, 255, 255)", strokeWidth: "3px" },
+          ...extraStyles,
+        },
+      );
+      installStrokeLine(
+        document.getElementById("route")!,
+        document.getElementById("chart")!,
+        { x: 100, y: 220 },
+        { x: 600, y: 220 },
+      );
+      installAuditScript();
+      return runAudit().filter((issue) => issue.code === "text_over_line");
+    };
+
+    expect(
+      runMasked(`
+        <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+          <div id="label">$42M</div>
+          <svg id="chart">
+            <g id="group" mask="url(#erase)">
+              <path id="route" fill="none" stroke="#ffffff" stroke-width="3" d="M 100 220 L 600 220" />
+            </g>
+          </svg>
+        </div>
+      `),
+    ).toEqual([]);
+
+    expect(
+      runMasked(
+        `
+          <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+            <div id="label">$42M</div>
+            <svg id="chart">
+              <path id="route" fill="none" stroke="#ffffff" stroke-width="3" d="M 100 220 L 600 220" />
+            </svg>
+          </div>
+        `,
+        {
+          route: {
+            stroke: "rgb(255, 255, 255)",
+            strokeWidth: "3px",
+            maskImage: "linear-gradient(rgba(0, 0, 0, 1), rgba(0, 0, 0, 0))",
+          },
+        },
+      ),
+    ).toEqual([]);
+
+    // A mask on an ancestor of both the label and the stroke masks both alike.
+    expect(
+      runMasked(
+        `
+          <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+            <div id="shared">
+              <div id="label">$42M</div>
+              <svg id="chart">
+                <path id="route" fill="none" stroke="#ffffff" stroke-width="3" d="M 100 220 L 600 220" />
+              </svg>
+            </div>
+          </div>
+        `,
+        { shared: { maskImage: "url(#shared-mask)" } },
+      ),
+    ).toHaveLength(1);
+
+    // Computed mask-image: none overrides an SVG mask attribute.
+    expect(
+      runMasked(
+        `
+          <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+            <div id="label">$42M</div>
+            <svg id="chart">
+              <path id="route" mask="url(#erase)" fill="none" stroke="#ffffff" stroke-width="3" d="M 100 220 L 600 220" />
+            </svg>
+          </div>
+        `,
+        { route: { stroke: "rgb(255, 255, 255)", strokeWidth: "3px", maskImage: "none" } },
+      ),
+    ).toHaveLength(1);
+  });
 });
 
 describe("layout-audit.browser canvas_covered", () => {
