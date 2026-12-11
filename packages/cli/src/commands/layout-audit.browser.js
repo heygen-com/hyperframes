@@ -3193,7 +3193,8 @@
     for (const element of Array.from(document.querySelectorAll("body *"))) {
       const captionStage = element.closest(CAPTION_STAGES);
       if (captionStage && !includeBlocks) continue;
-      if (!isVisibleElement(element, 0.05, painted)) continue;
+      const probe = painted && !FRAME_MEDIA_TAGS.has(element.tagName.toUpperCase());
+      if (!isVisibleElement(element, 0.05, probe)) continue;
       if (includeBlocks && hasOwnTextCandidate(element, true) && !hasAllowSafeZoneFlag(element)) {
         addTextToBlock(blocks, captionStage || readingBlock(element, root), element, textRect);
       }

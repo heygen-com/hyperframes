@@ -2041,7 +2041,6 @@ export default defineCommand({
       );
       if (clash) throw new CliUsageError(`--review picks its own frames; drop --${clash}`);
     }
-    const elementsFile = parseElementsFile(args.elements, args.zoom);
     const frames = args.frames === undefined ? 5 : parseSnapshotFrames(String(args.frames));
     const range = args.range === undefined ? undefined : parseSnapshotRange(String(args.range));
     const atTimestamps = args.at === undefined ? undefined : parseSnapshotAt(String(args.at));
@@ -2049,6 +2048,7 @@ export default defineCommand({
     const composition =
       args.composition === undefined ? undefined : String(args.composition).trim();
     if (composition === "") throw new CliUsageError("--composition requires a composition ID");
+    const elementsFile = parseElementsFile(args.elements, args.zoom);
     const { project, entryFile, singleFile } = resolveSnapshotTarget(args.dir);
     const lintResult = await lintProject(
       project.dir,

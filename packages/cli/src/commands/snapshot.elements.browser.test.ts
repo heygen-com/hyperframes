@@ -101,6 +101,8 @@ it("writes each frame's visible elements beside the stills", async () => {
     expect(text.has("#secret")).toBe(false);
     expect(text.get("#long")?.label).toHaveLength(120);
     expect(text.has("#late")).toBe(false);
+    const blocks = early!.elements.filter((e) => e.kind === "block");
+    expect(blocks.find((e) => e.label === "Hi")?.box).toEqual(title!.box);
     expect(text.has("#line")).toBe(false);
     expect(text.has("#wipe")).toBe(false);
     expect(media.get("#zoomed")?.box).toEqual([0.075, 0.5, 0.25, 0.7]);
@@ -142,6 +144,8 @@ it("removes an older elements file before capturing, and rejects an unwritable p
   writeFileSync(stale, "old");
   await run({ elements: stale });
   expect(readFileSync(stale, "utf8")).not.toBe("old");
+  await run({ elements: stale, dir: join(dir, "missing-project") }).catch(() => undefined);
+  expect(existsSync(stale)).toBe(false);
   const blocker = join(dir, "blocker");
   writeFileSync(blocker, "a file, not a folder");
   vi.spyOn(console, "error").mockImplementation(() => undefined);
@@ -179,6 +183,8 @@ it.skipIf(!ffmpeg)(
       `<!doctype html><html><body style="margin:0;background:#000">
 <div id="root" data-composition-id="main" data-start="0" data-duration="2" data-width="320" data-height="180" style="position:relative;width:320px;height:180px">
   <video id="v" class="clip" src="clip.mp4" data-start="0" data-duration="2" data-track-index="0" muted style="position:absolute;left:0;top:0;width:160px;height:90px"></video>
+  <video id="own" class="clip" src="clip.mp4" data-start="0" data-duration="2" data-track-index="1" muted style="position:absolute;left:160px;top:0;width:160px;height:90px;clip-path:inset(0 50% 0 0)"></video>
+  <div style="position:absolute;left:0;top:90px;width:160px;height:90px;clip-path:inset(0 50% 0 0)"><video id="wrapped" class="clip" src="clip.mp4" data-start="0" data-duration="2" data-track-index="2" muted style="position:absolute;left:0;top:0;width:160px;height:90px"></video></div>
 </div>
 <script>
   window.__timelines = window.__timelines || {};
