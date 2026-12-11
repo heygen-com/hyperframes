@@ -115,12 +115,13 @@ async function openCopy(source: string, pooled: () => PooledSource): Promise<Ope
   if (new URL(source, globalThis.location.href).searchParams.has(PREVIEW_PROXY_PARAM)) {
     throw new Error("Video source's preview copy cannot be decoded");
   }
-  // The smallest copy that holds a thumbnail: with no size the server makes a whole-size one for thumbnails alone.
-  const box = quantizePreviewProxyBox(
+  const smallestBoxHoldingAThumbnail = quantizePreviewProxyBox(
     TIMELINE_VIEWPORT_BUDGETS.posterMaxPhysicalWidth,
     TIMELINE_VIEWPORT_BUDGETS.posterMaxPhysicalHeight,
   );
-  const copy = previewCopyAddress(source, globalThis.location.href, { box });
+  const copy = previewCopyAddress(source, globalThis.location.href, {
+    box: smallestBoxHoldingAThumbnail,
+  });
   if (!(await waitForCopy(copy, () => !pooled().disposed))) {
     throw new Error("Video source cannot be decoded and its preview copy was not made");
   }

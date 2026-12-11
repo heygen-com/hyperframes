@@ -340,7 +340,6 @@ export async function proxyWindowSeconds(
 interface ProxyJob {
   version: string;
   cachePath: string;
-  /** The file, its state and the kind of copy: copies that differ only in size share it. */
   sourceKey: string;
   box: PreviewProxyBox | undefined;
   priority: boolean;
@@ -485,7 +484,6 @@ function leave(job: ProxyJob): void {
 
 const inFlight = new Map<string, { promise: Promise<string>; job: ProxyJob }>();
 
-// --- one copy per file ------------------------------------------------------
 // A sized ask takes a sized copy of the same file that covers it, being made or made in this process, so a clip's
 // tile, preview and thumbnails share one ffmpeg. The whole-size copy never stands in: a sized ask exists to avoid it.
 
@@ -511,7 +509,6 @@ function coveringJob(sourceKey: string, asked: PreviewProxyBox | undefined) {
     .sort((a, b) => smallestFirst(a.job, b.job))[0];
 }
 
-/** The bigger copy being made that an ask for `ownPath` joins, remembered as the one it was given. */
 function joinedCoveringJob(ownPath: string, sourceKey: string, asked: PreviewProxyBox | undefined) {
   const bigger = coveringJob(sourceKey, asked);
   // expected: a failed copy is given to nobody; its own callers get the error.
@@ -519,8 +516,6 @@ function joinedCoveringJob(ownPath: string, sourceKey: string, asked: PreviewPro
   return bigger;
 }
 
-/** A claim on the covering copy `ownPath` was given before, else on the smallest one made in this process that covers
- * `asked`, or null; a swept copy is forgotten. */
 async function claimCoveringCopy(
   projectDir: string,
   sourceKey: string,
@@ -540,7 +535,6 @@ async function claimCoveringCopy(
   return null;
 }
 
-/** A claim on this copy when it is made, else on one that covers it, with the path that answers. */
 async function claimMadeCopy(
   projectDir: string,
   cachePath: string,
