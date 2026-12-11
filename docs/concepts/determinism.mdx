@@ -45,8 +45,9 @@ So the rules are short:
     [GSAP](/guides/gsap-animation) timelines are paused and seeked, never played.
   </Step>
   <Step title="Capture">
-    Chrome's `HeadlessExperimental.beginFrame` grabs the pixels in one atomic
-    operation. No half-painted frames.
+    Headless Chrome captures the pixels atomically via
+    `HeadlessExperimental.beginFrame` where BeginFrame is active, or via
+    whole-tile screenshot capture (`--disable-partial-raster`) otherwise.
   </Step>
   <Step title="Encode">
     FFmpeg turns the captured frames into the MP4 and mixes in the audio from
@@ -86,13 +87,16 @@ HyperFrames enforces determinism across three runtime layers and an authoring-ti
    `--force-color-profile=srgb`, and `--force-device-scale-factor=1`
    (`packages/engine/src/services/browserManager.ts`). Capture-mode flags then branch by
    platform and fallback:
-   - **BeginFrame capture** (Linux by default, Windows when
-     `PRODUCER_WINDOWS_BEGINFRAME=true`, never macOS; see `beginFrameRunsOn` in
-     `packages/engine/src/services/beginFramePlatform.ts`) adds
+   - **BeginFrame capture** (when running `chrome-headless-shell` without forced
+     screenshot capture, on Linux by default, Windows when
+     `PRODUCER_WINDOWS_BEGINFRAME=true`, and never macOS; see `beginFrameRunsOn` in
+     `packages/engine/src/services/beginFramePlatform.ts` and `requestedCaptureMode` in
+     `browserManager.ts`) adds
      `--deterministic-mode`, `--enable-begin-frame-control`,
      `--run-all-compositor-stages-before-draw`, `--disable-threaded-animation`,
      `--disable-checker-imaging`, and `--disable-image-animation-resync`.
-   - **Screenshot capture** (macOS, default Windows, or a BeginFrame launch/probe
+   - **Screenshot capture** (macOS, default Windows, launches without
+     `chrome-headless-shell`, forced screenshot mode, or a BeginFrame launch/probe
      fallback) omits the BeginFrame flags and adds `--disable-partial-raster` so Chrome
      redraws each changed raster tile whole rather than over previous tile pixels.
 3. **Pre-extracted video frames.** Rather than seeking `<video>.currentTime` live in the
