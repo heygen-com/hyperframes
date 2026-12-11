@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { applied } from "./editFit.js";
 import { reachAdded } from "./editReach.js";
+import { otherSelector } from "./editTextInto.js";
 import { Refused } from "./refused.js";
 
 const AT = "  const tl = gsap.timeline({ paused: true });";
@@ -107,4 +108,26 @@ describe("text or nodes put into an element that may be a script or a style", ()
     ["a number for the title", "title.textContent = P.gap * 2;"],
     ["a tween's words-free keys", 'tl.to("#title", { x: 10, opacity: 0.5 });'],
   ])("keeps %s", (_, line) => kept(line));
+});
+
+describe("a selector is read as naming another element only by its last tag", () => {
+  it.each<[string, boolean]>([
+    ["p.sub", true],
+    ["#root > h1", true],
+    ["svg circle, p", true],
+    ['span[data-x="a,script"]', true],
+    ["p:is(.a, .b)", true],
+    ["script", false],
+    ["#later", false],
+    [".sub", false],
+    ["p, script", false],
+    ["div > *", false],
+    ["svg|script", false],
+    ["scr\\ipt", false],
+    ["STYLE", false],
+    ["p ~ script", false],
+    ["[type]", false],
+  ])("%s → %s", (selector, other) => {
+    expect(otherSelector(selector)).toBe(other);
+  });
 });
