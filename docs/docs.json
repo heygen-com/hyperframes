@@ -1099,7 +1099,7 @@
     ]
   },
   "banner": {
-    "content": "**New** HyperFrames Studio is here: the free AI video editor, right in your browser. [Try it free →](https://hyperframes.studio/agent?src=docs-banner)",
+    "content": "**New** HyperFrames Studio is here: the free AI video editor, right in your browser. [Try it free →](https://hyperframes.studio/agent?send=1&src=docs-banner)",
     "dismissible": true
   },
   "navbar": {
@@ -1120,7 +1120,7 @@
     "primary": {
       "type": "button",
       "label": "Open Studio",
-      "href": "https://hyperframes.studio/agent?src=docs-navbar"
+      "href": "https://hyperframes.studio/agent?send=1&src=docs-navbar"
     }
   },
   "redirects": [
