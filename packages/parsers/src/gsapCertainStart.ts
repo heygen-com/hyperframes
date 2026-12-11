@@ -83,8 +83,8 @@ function isHandOff(parent: Node, node: Node): boolean {
 }
 
 /**
- * True when everything on the timeline is a tween or label written in order beside its declaration, so
- * the parser's running end, previous start and labels are GSAP's. A helper, loop, branch or child it can't read breaks that.
+ * True when every call on the timeline is an in-order tween or label beside its declaration, so the
+ * parser's running end and labels match GSAP's; unreadable helpers, loops, branches or children break it.
  */
 export function isPlainTimeline(
   ast: Node,
