@@ -3,6 +3,7 @@ export type FontDiagPath = "bundled_supplement" | "direct_google";
 export interface FontAssetDiag {
   total: number;
   diskCacheHit: number;
+  seedCacheHit?: number;
   fetchedOk: number;
   nonOk: Record<string, number>;
   /** Fetches that ended in an error instead of an HTTP response. */
@@ -131,6 +132,8 @@ export function summarizeFontDiagnostics(
     ],
     ["files_errored", sum(attempts, (attempt) => attempt.assets.errored)],
   ];
+  const seedHits = sum(attempts, (attempt) => attempt.assets.seedCacheHit ?? 0);
+  if (seedHits > 0) fields.push(["files_seed_hit", seedHits]);
   if (refusals) fields.push(["refused", refusals]);
   return fields.map(([name, value]) => `${name}=${value}`).join(" ");
 }

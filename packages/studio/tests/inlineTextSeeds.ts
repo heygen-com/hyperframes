@@ -3,8 +3,8 @@
 // sealed ends as unsealed does. A seed whose writes all land also ends as the same gestures played one at a time.
 // The seeds are split over two files, each a half, so a file stays within the flake gate's run.
 import type { Browser } from "puppeteer-core";
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
-import { closeTestChrome, launchTestChrome } from "./chromeTestUtils";
+import { afterAll, beforeAll, it, vi, type ExpectStatic } from "vitest";
+import { closeTestChrome, launchTestChromeWith } from "./chromeTestUtils";
 import {
   generated,
   passesDeadline,
@@ -19,12 +19,11 @@ const listed = process.env.HF_TEXT_SEED_LIST?.split(",").map(Number);
 const allSeeds =
   listed ?? Array.from({ length: Number(process.env.HF_TEXT_SEEDS ?? 20) }, (_, i) => base + i + 1);
 
-async function playSeed(browser: Browser, bundle: string, seed: number) {
+async function playSeed(browser: Browser, bundle: string, seed: number, expect: ExpectStatic) {
   const steps = generated(seed);
   const run = (mode: "sealed" | "unsealed", serial = false) =>
     playText(browser, bundle, steps, { mode, seed, serial });
-  const sealed = await run("sealed");
-  const unsealed = await run("unsealed");
+  const [sealed, unsealed] = await Promise.all([run("sealed"), run("unsealed")]);
   for (const [mode, result] of [
     ["sealed", sealed],
     ["unsealed", unsealed],
@@ -69,13 +68,14 @@ export function generatedTextSeeds(half: 0 | 1) {
   let browser: Browser;
   let bundle: string;
   beforeAll(async () => {
-    browser = await launchTestChrome();
-    bundle = await buildStudioBundle([
-      `export { mountTextEditing } from "../tests/inlineTextMount";`,
-    ]);
+    [browser, bundle] = await launchTestChromeWith(() =>
+      buildStudioBundle([`export { mountTextEditing } from "../tests/inlineTextMount";`]),
+    );
   });
   afterAll(() => closeTestChrome(browser));
 
   const seeds = allSeeds.filter((_, i) => i % 2 === half);
-  it.each(seeds)("generated text sequence %i", (seed) => playSeed(browser, bundle, seed));
+  it.concurrent.for(seeds)("generated text sequence %i", (seed, { expect }) =>
+    playSeed(browser, bundle, seed, expect),
+  );
 }

@@ -4439,3 +4439,207 @@ describe("gsap_group_selector_keyframes", () => {
     expect(result.findings.some((f) => f.code === "gsap_group_selector_keyframes")).toBe(false);
   });
 });
+
+describe("gsap_tween_exceeds_duration", () => {
+  it("warns when a counter proxy tween runs past the composition data-duration", async () => {
+    const html = `
+<html><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080" data-duration="5">
+    <span id="counter">0</span>
+  </div>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const tl = gsap.timeline({ paused: true });
+    const state = { value: 0 };
+    tl.to(state, { value: 100, duration: 3 }, 3.5);
+    window.__timelines["c1"] = tl;
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const finding = result.findings.find((f) => f.code === "gsap_tween_exceeds_duration");
+    expect(finding).toMatchObject({
+      code: "gsap_tween_exceeds_duration",
+      severity: "warning",
+    });
+    expect(finding?.message).toContain("6.5s");
+    expect(finding?.message).toContain("5s");
+  });
+
+  it("warns when a finite repeat causes a tween to overshoot data-duration", async () => {
+    const html = `
+<html><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080" data-duration="6">
+    <div id="pulse"></div>
+  </div>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const tl = gsap.timeline({ paused: true });
+    tl.to("#pulse", { scale: 1.1, duration: 2, repeat: 3 }, 0);
+    window.__timelines["c1"] = tl;
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const finding = result.findings.find((f) => f.code === "gsap_tween_exceeds_duration");
+    expect(finding).toMatchObject({
+      code: "gsap_tween_exceeds_duration",
+      severity: "warning",
+      selector: "#pulse",
+    });
+    expect(finding?.message).toContain("8s");
+  });
+
+  it("warns when a tween runs past its target element's enclosing clip window", async () => {
+    const html = `
+<html><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080" data-duration="12">
+    <section id="beat-1" data-start="0" data-duration="4">
+      <span id="metric">0</span>
+    </section>
+  </div>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const tl = gsap.timeline({ paused: true });
+    tl.to("#metric", { opacity: 1, duration: 2.5 }, 3);
+    window.__timelines["c1"] = tl;
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const finding = result.findings.find((f) => f.code === "gsap_tween_exceeds_duration");
+    expect(finding).toMatchObject({
+      code: "gsap_tween_exceeds_duration",
+      severity: "warning",
+      selector: "#metric",
+    });
+    expect(finding?.message).toContain("5.5s");
+    expect(finding?.message).toContain("0s to 4s");
+  });
+
+  it("does not warn when tweens finish within tolerance, repeat infinitely, or lack data-duration", async () => {
+    const html = `
+<html><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080" data-duration="5">
+    <section id="beat-1" data-start="0" data-duration="3">
+      <span id="metric">0</span>
+    </section>
+    <div id="spinner"></div>
+  </div>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const tl = gsap.timeline({ paused: true });
+    tl.to("#metric", { opacity: 1, duration: 1 }, 2);
+    tl.to("#spinner", { rotation: 360, duration: 1, repeat: -1 }, 0);
+    window.__timelines["c1"] = tl;
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    expect(result.findings.some((f) => f.code === "gsap_tween_exceeds_duration")).toBe(false);
+  });
+
+  it("counts repeatDelay toward total duration and reports source line and column", async () => {
+    const html = `
+<html><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080" data-duration="5">
+    <div id="pulse"></div>
+  </div>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const tl = gsap.timeline({ paused: true });
+    tl.to("#pulse", { scale: 1.1, duration: 1, repeat: 2, repeatDelay: 2 }, 0);
+    window.__timelines["c1"] = tl;
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const finding = result.findings.find((f) => f.code === "gsap_tween_exceeds_duration");
+    expect(finding).toMatchObject({
+      code: "gsap_tween_exceeds_duration",
+      severity: "warning",
+      selector: "#pulse",
+      line: 9,
+    });
+    expect(finding?.column).toBeGreaterThan(0);
+    expect(finding?.message).toContain("7s");
+  });
+
+  it("checks nested child timelines added with tl.add(child, pos) and second timelines", async () => {
+    const html = `
+<html><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080" data-duration="5">
+    <div id="nested"></div>
+    <div id="second"></div>
+  </div>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const tl = gsap.timeline({ paused: true });
+    const child = gsap.timeline();
+    child.to("#nested", { opacity: 1, duration: 2 }, 0);
+    tl.add(child, 4);
+    const secondary = gsap.timeline({ paused: true });
+    secondary.to("#second", { x: 100, duration: 2 }, 4.5);
+    window.__timelines["c1"] = tl;
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const findings = result.findings.filter((f) => f.code === "gsap_tween_exceeds_duration");
+    expect(findings.map((f) => f.selector)).toEqual(["#nested", "#second"]);
+    expect(findings[0]?.message).toContain("6s");
+    expect(findings[0]?.line).toBe(11);
+    expect(findings[1]?.message).toContain("6.5s");
+    expect(findings[1]?.line).toBe(14);
+  });
+
+  it("reports the offending call's line and column in a multiline chained timeline", async () => {
+    const html = `
+<html><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080" data-duration="5">
+    <div id="a"></div>
+  </div>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const tl = gsap.timeline({ paused: true });
+    tl.to("#a", { opacity: 1, duration: 1 }, 0)
+      .to("#a", { x: 10, duration: 1 }, 1)
+      .to("#a", { y: 5, duration: 9 }, 2);
+    window.__timelines["c1"] = tl;
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const finding = result.findings.find((f) => f.code === "gsap_tween_exceeds_duration");
+    expect(finding).toMatchObject({
+      code: "gsap_tween_exceeds_duration",
+      severity: "warning",
+      selector: "#a",
+      line: 11,
+      column: 8,
+    });
+  });
+
+  it("skips clip-local timelines (by id or data-composition-id), duplicate ids, and data-composition-src hosts", async () => {
+    const html = `
+<html><body>
+  <div data-composition-id="root" data-width="1920" data-height="1080" data-duration="12">
+    <section id="clip-a" data-composition-id="scene-a" data-start="2" data-duration="4">
+      <span id="local-target">A</span>
+    </section>
+    <section data-start="0" data-duration="3">
+      <span id="dup">1</span>
+    </section>
+    <section data-start="4" data-duration="3">
+      <span id="dup">2</span>
+    </section>
+    <div id="ext-host" data-composition-src="./sub.html" data-start="0" data-duration="2">
+      <span id="ext-child">B</span>
+    </div>
+  </div>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const localTl = gsap.timeline({ paused: true });
+    localTl.to("#local-target", { opacity: 1, duration: 1 }, 5.5);
+    localTl.to("#dup", { opacity: 1, duration: 2 }, 2.5);
+    localTl.to("#ext-child", { opacity: 1, duration: 2 }, 1.5);
+    window.__timelines["scene-a"] = localTl;
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    expect(result.findings.some((f) => f.code === "gsap_tween_exceeds_duration")).toBe(false);
+  });
+});
