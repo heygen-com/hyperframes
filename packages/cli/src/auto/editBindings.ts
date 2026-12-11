@@ -20,6 +20,7 @@ interface Source {
   site?: Ast;
   sites?: Set<Ast>;
   mask?: Ast;
+  link?: Binding;
 }
 
 interface Write {
@@ -40,10 +41,6 @@ interface Page {
   globals: Map<string, Binding>;
   all: Binding[];
   nodes: Ast[];
-  written: WeakSet<Ast>;
-  calls: Ast[];
-  reach: Reaching[] | null;
-  onWindow: Set<string>;
   spots: Spot[][];
   kept: Kept;
   aliases: [Binding, Binding][];
@@ -51,7 +48,6 @@ interface Page {
 }
 
 type Kept = (word: string) => boolean;
-type Reaching = [Ast, string | null | undefined];
 type Change = [unknown, unknown[], string];
 
 interface Frame {
@@ -105,31 +101,6 @@ const NOT_NAMES: Record<string, (node: Ast) => string[]> = {
 
 const identifiers = (pattern: unknown) => patternLeaves(pattern).filter(isName);
 
-const WRITTEN: Record<string, (node: Ast) => unknown[]> = {
-  AssignmentExpression: (node) => identifiers(node.left),
-  UpdateExpression: (node) => identifiers(node.argument),
-  ForInStatement: (node) => identifiers(node.left),
-  ForOfStatement: (node) => identifiers(node.left),
-  VariableDeclarator: (node) => identifiers(node.id),
-  CatchClause: (node) => identifiers(node.param),
-  ClassDeclaration: (node) => [node.id],
-  ClassExpression: (node) => [node.id],
-};
-
-function writtenNames(node: Ast): unknown[] {
-  if (isFunctionLike(node)) return [node.id, ...(node.params as unknown[]).flatMap(identifiers)];
-  return WRITTEN[node.type]?.(node) ?? [];
-}
-
-function noted(page: Page, node: Ast): void {
-  page.nodes.push(node);
-  for (const one of writtenNames(node)) if (isAst(one)) page.written.add(one);
-  if (isCall(node)) page.calls.push(node);
-  const left = node.type === "AssignmentExpression" ? (node.left as Ast) : null;
-  if (left && isName(left.object) && WINDOWS.has(String(left.object.name)))
-    page.onWindow.add(memberName(left));
-}
-
 function visit(page: Page, node: Ast, frames: Frame[], parent: Ast | null, tree: number): void {
   page.parents.set(node, parent);
   page.trees.set(node, tree);
@@ -147,7 +118,7 @@ function visit(page: Page, node: Ast, frames: Frame[], parent: Ast | null, tree:
   // A switch's cases declare names for the cases only: its discriminant is read in the scope around it.
   for (const child of childrenOf(node, NOT_NAMES[node.type]?.(node) ?? []))
     visit(page, child, child === node.discriminant ? frames : inner, node, tree);
-  noted(page, node);
+  page.nodes.push(node);
 }
 
 interface Context {
@@ -163,107 +134,6 @@ function argumentsAt(context: Context, at: number): unknown[] {
   return spread ? context.args : [context.args[at] ?? null];
 }
 
-const memberName = (node: unknown) =>
-  isAst(node) && node.type === "MemberExpression" && !node.computed
-    ? (nameOf(node.property) ?? "")
-    : "";
-
-const SPREADS = new Set(["call", "apply"]);
-
-function rootOf(node: Ast): Ast {
-  let at = node;
-  while (at.type === "MemberExpression" || at.type === "CallExpression")
-    at = (at.type === "MemberExpression" ? at.object : at.callee) as Ast;
-  return at;
-}
-
-// A method read off a global the scripts never write (gsap.set, document.querySelector) is the browser's or a
-// library's, never one of the page's functions.
-function browsers(page: Page, member: Ast): boolean {
-  const root = rootOf(member);
-  const binding = isName(root) ? page.refs.get(root) : undefined;
-  if (!binding || binding.scope || WINDOWS.has(binding.name) || page.onWindow.has(binding.name))
-    return false;
-  return !binding.uses.some((use) => page.written.has(use));
-}
-
-// The name a call finds its function by, past `.call` and `.apply`: null when it could be any function (a computed
-// or built callee, or a parameter's value), undefined when it runs none of the page's held functions (the callee is
-// the function itself, or a method of the browser's).
-function reachName(page: Page, call: Ast): string | null | undefined {
-  const callee = call.callee as Ast;
-  const via = SPREADS.has(memberName(callee)) ? (callee.object as Ast) : callee;
-  if (isFunctionLike(via)) return undefined;
-  if (via.type === "MemberExpression" && !via.computed)
-    return browsers(page, via) ? undefined : memberName(via);
-  if (via.type !== "Identifier") return null;
-  return givenAtRun(page, via) ? null : String(via.name);
-}
-
-function givenAtRun(page: Page, name: Ast): boolean {
-  const scope = page.refs.get(name)?.scope;
-  return !!scope && (isFunctionLike(scope) || scope.type === "CatchClause");
-}
-
-function reachedBy(call: Ast): Context {
-  const args = call.arguments as unknown[];
-  const through = memberName(call.callee);
-  if (through === "call") return { how: "reached by call", nodes: [], args: args.slice(1) };
-  if (through === "apply") return { how: "reached by apply", nodes: args.slice(1) };
-  return { how: "reached", nodes: [], args };
-}
-
-/** The calls that could run a function the page holds by one of `names`. */
-function reached(page: Page, names: Set<string>): Context[] {
-  page.reach ??= page.calls.map((call): Reaching => [call, reachName(page, call)]);
-  return page.reach
-    .filter(([, name]) => name === null || (name !== undefined && names.has(name)))
-    .map(([call]) => reachedBy(call));
-}
-
-const keyName = (around: Ast, use: Ast) =>
-  around.value === use && !around.computed ? (nameOf(around.key) ?? "") : "";
-
-const HELD_NAMES: Record<string, (around: Ast, use: Ast) => string> = {
-  Property: keyName,
-  MethodDefinition: keyName,
-  PropertyDefinition: keyName,
-  VariableDeclarator: (around, use) => (around.init === use ? (nameOf(around.id) ?? "") : ""),
-  AssignmentExpression: (around, use) =>
-    around.right === use ? (nameOf(around.left) ?? memberName(around.left)) : "",
-};
-
-const heldName = (around: Ast | null, use: Ast): string =>
-  around ? (HELD_NAMES[around.type]?.(around, use) ?? "") : "";
-
-function useContext(page: Page, use: Ast, names: Set<string>): Context {
-  const around = page.parents.get(use) ?? null;
-  if (isCall(around) && around.callee === use)
-    return { how: "called", nodes: [], args: around.arguments as unknown[] };
-  if (isCall(around)) return { how: "handed", nodes: [around], mask: use };
-  names.add(heldName(around, use));
-  return { how: "held", nodes: [around], mask: use };
-}
-
-function usesOf(page: Page, binding: Binding): Context[] {
-  const names = new Set<string>();
-  const out = binding.uses
-    .filter((use) => !page.written.has(use))
-    .map((use) => useContext(page, use, names));
-  if (names.size) out.push(...reached(page, names));
-  return out.length ? out : [{ how: "never used", nodes: [] }];
-}
-
-function boundTo(fn: Ast, holder: Ast | null): unknown {
-  if (holder?.type === "VariableDeclarator" && holder.init === fn) return holder.id;
-  return holder?.type === "AssignmentExpression" && holder.right === fn ? holder.left : null;
-}
-
-function functionBinding(page: Page, fn: Ast, holder: Ast | null): Binding | undefined {
-  const target = fn.type === "FunctionDeclaration" ? fn.id : boundTo(fn, holder);
-  return isName(target) ? page.refs.get(target) : undefined;
-}
-
 // A method of an object written into a call's arguments is run by what was called, so the call is its context.
 function handedObject(page: Page, holder: Ast | null): Ast | null {
   const object = holder?.type === "Property" ? page.parents.get(holder) : null;
@@ -271,19 +141,14 @@ function handedObject(page: Page, holder: Ast | null): Ast | null {
   return isCall(call) && call.callee !== object ? call : null;
 }
 
+// A parameter is labelled where its function is written: the call it runs in or is handed to there. A call by name
+// elsewhere hands values the checks judge where they are used, so a new call to a page's helper keeps its labels.
 function contextsOf(page: Page, fn: Ast): Context[] {
   const holder = page.parents.get(fn) ?? null;
   if (isCall(holder) && holder.callee === fn)
     return [{ how: "run", nodes: [], args: holder.arguments as unknown[] }];
-  if (isCall(holder)) return [{ how: "handed", nodes: [holder], mask: fn }];
-  const binding = functionBinding(page, fn, holder);
-  if (binding) return usesOf(page, binding);
-  const call = handedObject(page, holder);
-  const named = reached(page, new Set([heldName(holder, fn)]));
-  return [
-    call ? { how: "handed", nodes: [call], mask: fn } : { how: "held", nodes: [holder], mask: fn },
-    ...named,
-  ];
+  const call = isCall(holder) ? holder : handedObject(page, holder);
+  return [call ? { how: "handed", nodes: [call], mask: fn } : { how: "declared", nodes: [] }];
 }
 
 function given(page: Page, pattern: unknown, how: string, nodes: unknown[], mask?: Ast): void {
@@ -397,8 +262,22 @@ function sameObject(edges: Map<Binding, Binding[]>, start: Binding): Binding[] {
 function spreadWrites(page: Page): void {
   const edges = sharing(page);
   const own = new Set(page.all.filter((one) => one.scope || one.sources.length));
-  for (const { binding, source } of page.writes)
-    for (const one of sameObject(edges, binding)) if (own.has(one)) one.sources.push(source);
+  const heaps = new Map<Binding, Binding>();
+  for (const { binding, source } of page.writes) {
+    const heap = heaps.get(binding) ?? heapOf(page, sameObject(edges, binding), own, heaps);
+    heap.sources.push(source);
+  }
+}
+
+// The writes into one object, held once and linked from every name that holds it.
+function heapOf(page: Page, names: Binding[], own: Set<Binding>, heaps: Map<Binding, Binding>) {
+  const heap: Binding = { name: "", scope: null, tree: -1, sources: [], uses: [], label: "" };
+  page.all.push(heap);
+  for (const one of names) {
+    heaps.set(one, heap);
+    if (own.has(one)) one.sources.push({ how: "shares", nodes: [], link: heap });
+  }
+  return heap;
 }
 
 const GIVES: Record<string, (page: Page, node: Ast) => void> = {
@@ -572,6 +451,9 @@ function shapeInto(node: unknown, out: Writer): void {
   if (!isAst(node)) return out.text(`${String(node ?? "∅")},`);
   if (node === out.source.mask) return out.text("ƒ");
   if (node.type === "Identifier") return nameInto(node, out);
+  // A function's code is judged form by form wherever it runs, so a name holding one is labelled by where it is
+  // written, not by its body.
+  if (isFunctionLike(node)) return out.text(`(${node.type})`);
   if (markInto(node, out)) return;
   out.text(`(${node.type}`);
   for (const [key, value] of Object.entries(node)) fieldInto(key, value, out);
@@ -588,7 +470,8 @@ function skeletonOf(page: Page, source: Source): Skeleton {
     parts.push(`${parts.pop() ?? ""}${first}`, ...rest);
     slots.push(...out.slots);
   }
-  return { parts, slots };
+  if (source.link) parts.push("");
+  return { parts, slots: source.link ? [...slots, source.link] : slots };
 }
 
 function filled(skeleton: Skeleton, label: (binding: Binding) => string): string {
@@ -738,10 +621,6 @@ export function bindingsOf(trees: Ast[], kept: Kept): Bindings {
     globals: new Map(),
     all: [],
     nodes: [],
-    written: new WeakSet(),
-    calls: [],
-    reach: null,
-    onWindow: new Set(),
     spots: trees.map(() => []),
     kept,
     aliases: [],

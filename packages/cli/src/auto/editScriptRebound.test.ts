@@ -83,12 +83,6 @@ describe("a kept form's names stand for what they stood for", () => {
       "    try {\n      throw P;\n    } catch (look) {\n  " + LOOP + "\n    }",
     ],
     ["a var of the same name later in the function", LOOP, `${LOOP}\n    var look = P;`],
-    [
-      "the helper's lookup handed values the page does not hand it",
-      ACT,
-      `${ACT}\n  pick(look, ACT);`,
-    ],
-    ["the callback handed another list", EACH, "  [P].forEach((item, i) => {"],
     ["the lookup's key set to a member the check refuses", ACT, '  const ACT = "click";'],
     [
       "the looked-up object changed through a copy of it",
@@ -122,6 +116,11 @@ describe("edits to words and numbers keep every form", () => {
       "a tween added that leaves the names alone",
       STEPS,
       `${STEPS}\n  gsap.set(title, { opacity: 0.8 });`,
+    ],
+    [
+      "the page's helpers called once more",
+      ACT,
+      `${ACT}\n  paint(title);\n  title.dataset.at = pick(STEPS, 1);`,
     ],
     [
       "a tween added to the timeline",
