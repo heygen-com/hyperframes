@@ -33,6 +33,7 @@ import {
   lexicalIn,
   nameOf,
   patternLeaves,
+  scopeFor,
   scopeOf,
   varsIn,
 } from "./editScope.js";
@@ -44,6 +45,7 @@ import {
   styleSink,
   tweenObjects,
 } from "./editSinks.js";
+import { WINDOW_HELD } from "./windowNames.js";
 
 const CHANNELS =
   "RTCPeerConnection webkitRTCPeerConnection RTCDataChannel WebTransport WebSocketStream";
@@ -113,6 +115,7 @@ const WINDOW_MEMBERS = words(
 );
 // Names another script reads as the window's: a script that declares or assigns one changes what they mean there.
 const GUARDED = new Set([...SAFE_GLOBALS, ...DANGER, ...WINDOWS, "Object"]);
+const windowName = (name: string) => GUARDED.has(name) || WINDOW_HELD.has(name);
 const HELD_GLOBALS = words("Object Math");
 const STYLE_ADDRESS =
   /^(?!.*color$).*(image|mask|background|cursor|shape|liststyle|reflect|filter|clippath|offsetpath)|^(content|style)$/;
@@ -697,7 +700,7 @@ const onCall: Handler = (node, into, scopes) => {
 
 function declaredInto(names: string[], how: string, into: Reach): void {
   for (const name of names)
-    if (GUARDED.has(name)) bump(into.forms, `the name "${name}" declared ${how}`);
+    if (windowName(name)) bump(into.forms, `the name "${name}" declared ${how}`);
 }
 
 const onFunction: Handler = (node, into) => {
@@ -793,7 +796,9 @@ function scriptWalk(node: Ast, scopes: Set<string>[], into: Reach): void {
   if (isStatement(node)) statement = node;
   reachedForms(node, into, inner);
   const except = (HANDLERS[node.type] ?? walkAll)(node, into, inner);
-  if (except) for (const child of childrenOf(node, except)) scriptWalk(child, inner, into);
+  if (except)
+    for (const child of childrenOf(node, except))
+      scriptWalk(child, scopeFor(node, child, scopes, inner), into);
   statement = outer;
 }
 
@@ -819,7 +824,7 @@ function classicForms(tree: Ast, into: Reach): void {
   const vars = [...varsIn(tree, new Set(), true)].filter((name) => !lexical.includes(name));
   for (const name of vars) bump(into.forms, `a var at a script's top level ("${name}")`);
   for (const name of [...lexical, ...vars])
-    if (GUARDED.has(name)) bump(into.forms, `the global "${name}" declared`);
+    if (windowName(name)) bump(into.forms, `the global "${name}" declared`);
 }
 
 const commentsOf = (tree: Ast) => (tree.comments as string[] | undefined) ?? [];
