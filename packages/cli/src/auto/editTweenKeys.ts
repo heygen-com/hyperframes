@@ -15,7 +15,7 @@ function cssProperty(name: string): boolean {
 
 const writesNodes = (name: string) => TEXT_INTO.has(name) || NODES_INTO.has(name);
 
-const PLAIN = words("className scrollTop scrollLeft");
+const PLAIN = words("className scrollTop scrollLeft drawSVG morphSVG");
 
 const inert = (name: string, value: unknown, isNumber: (node: unknown) => boolean) =>
   name === "attr" ||
