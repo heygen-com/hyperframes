@@ -10,6 +10,10 @@ import { InstallCommand } from "/snippets/install-command.jsx";
 <div className="hf-ve-static-head not-prose">
   <h1>Toggle Flip</h1>
   <p>An oversized UI toggle switch that flips with real physicality: thumb overshoot, track color crossfade, and a soft press-compress before release. The reference prop of the ui-props family.</p>
+  <div className="mt-4 flex flex-wrap items-center gap-3">
+    <a href="https://hyperframes.studio/agent?send=1&amp;src=docs-component-toggle-flip&amp;prompt=Make%20a%20video%20with%20the%20Toggle%20Flip%20component" className="inline-flex items-center rounded-full bg-zinc-950 px-4 py-2 text-sm font-semibold text-white hover:bg-zinc-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-500 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200">Use this in Studio, free →</a>
+    <span className="text-sm text-zinc-600 dark:text-zinc-400">Opens Studio with this component in the prompt · no credit card</span>
+  </div>
 </div>
 
 <CatalogDetail
@@ -79,7 +83,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
   composition. A host loads it via data-composition-src; the runtime only
   clones <template> contents (everything outside <template>, including the
   entire <head>, is discarded on mount) -- see
-  skills/hyperframes-core/references/sub-compositions.md. The root carries
+  skills/hyperframes/references/format.md. The root carries
   no data-width/data-height: it is elastic, sized off whatever box the host
   clip gives it (position:absolute; inset:0; container-type:size), so the
   toggle reads correctly whether the host mounts it into a 960x540 slot or a

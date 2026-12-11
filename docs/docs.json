@@ -558,7 +558,7 @@
               },
               {
                 "group": "Transitions",
-                "tag": "31",
+                "tag": "32",
                 "expanded": false,
                 "pages": [
                   {
@@ -584,9 +584,10 @@
                   },
                   {
                     "group": "CSS Transitions",
-                    "tag": "17",
+                    "tag": "18",
                     "expanded": false,
                     "pages": [
+                      "catalog/blocks/avatar-match-cut",
                       "catalog/blocks/beat-freeze-cut",
                       "catalog/blocks/hw-scribble-transition",
                       "catalog/blocks/mk-clone-wall-transition",
@@ -642,12 +643,12 @@
               },
               {
                 "group": "Scenes & demos",
-                "tag": "93",
+                "tag": "95",
                 "expanded": false,
                 "pages": [
                   {
                     "group": "Showcases",
-                    "tag": "23",
+                    "tag": "25",
                     "expanded": false,
                     "pages": [
                       "catalog/blocks/ai-chat-reveal",
@@ -657,10 +658,12 @@
                       "catalog/blocks/camera-dolly-zoom",
                       "catalog/blocks/chatgpt-exchange",
                       "catalog/blocks/claude-exchange",
+                      "catalog/blocks/converge-to-mark",
                       "catalog/blocks/cosmic-orb",
                       "catalog/blocks/gallery-tunnel",
                       "catalog/blocks/goo",
                       "catalog/blocks/heygen-avatar-promo-card",
+                      "catalog/blocks/mark-to-wordmark",
                       "catalog/blocks/message-thread-reveal",
                       "catalog/blocks/north-korea-locked-down",
                       "catalog/blocks/notes-reveal",
