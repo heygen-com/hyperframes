@@ -241,12 +241,21 @@
     return Array.from(element.childNodes).filter((node) => node.nodeType === 3);
   }
 
+  function ownText(element) {
+    let text = "";
+    for (const node of Array.from(element.childNodes)) {
+      if (node.nodeType === 3) text += node.textContent || "";
+      else if (node.nodeType === 1 && breaksLine(node)) text += " ";
+    }
+    return text;
+  }
+
+  function breaksLine(element) {
+    return element.tagName === "BR" || !getComputedStyle(element).display.startsWith("inline");
+  }
+
   function textContentFor(element, ownTextOnly) {
-    const content = ownTextOnly
-      ? directTextNodes(element)
-          .map((node) => node.textContent || "")
-          .join("")
-      : element.innerText || element.textContent || "";
+    const content = ownTextOnly ? ownText(element) : element.innerText || element.textContent || "";
     return content.replace(/\s+/g, " ").trim();
   }
 
