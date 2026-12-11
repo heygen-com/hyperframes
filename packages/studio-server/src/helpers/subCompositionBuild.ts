@@ -156,6 +156,12 @@ function replace(from: Worker, failed?: Error): void {
   handOverNext();
 }
 
+export function warmSubCompositionWorker(): void {
+  if (worker) return;
+  worker = startWorker();
+  holdHostWhileBusy();
+}
+
 /** `job` on the build worker, refused past `deadline` (performance.now() time). Only the running job's deadline ends
  * the worker; a queued job past its own is dropped. @param compPath names the page in the refusal */
 export function runOffThread<J extends SubCompositionJob>(
