@@ -44,12 +44,12 @@ Use 3–5 kinds in a film, each caused by something on screen. Hard cuts belong 
 
 Registry versions: `npx hyperframes catalog --tag transition --json`.
 
-| The person says        | Change                                                                         |
-| ---------------------- | ------------------------------------------------------------------------------ |
-| "too fast"             | Slow every zoom and pan to 0.7× of its speed, nothing else                     |
-| "speed this up"        | Speed the content and shorten the beat by the same amount; later beats move up |
-| "the titles move"      | Land them, then hold them dead still until they leave                          |
-| "it feels like slides" | Enter the next scene through an object on screen; cut a move mid-flight        |
+| The person says        | Change                                                                                                                                       |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| "too fast"             | Slow every zoom and pan to 0.7× of its speed, nothing else                                                                                   |
+| "speed this up"        | Speed the content and shorten the beat by the same amount; later beats move up; speech within 0.85–1.15, past that cut a pause or regenerate |
+| "the titles move"      | Land them, then hold them dead still until they leave                                                                                        |
+| "it feels like slides" | Enter the next scene through an object on screen; cut a move mid-flight                                                                      |
 
 ## The right mechanism
 

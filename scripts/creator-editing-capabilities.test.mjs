@@ -10,6 +10,7 @@ const files = {
   motion: "skills/hyperframes/references/motion.md",
   cli: "skills/hyperframes-cli/SKILL.md",
   mixing: "skills/media-use/references/mixing.md",
+  tts: "skills/media-use/audio/references/tts.md",
   webAudioTransport: "packages/core/src/runtime/webAudioTransport.ts",
   runtimeMedia: "packages/core/src/runtime/media.ts",
   runtimeInit: "packages/core/src/runtime/init.ts",
@@ -50,6 +51,7 @@ test("the motion reference states truthful creator capabilities", async () => {
       /Constant speed change[^\n]*`data-playback-rate`/,
       /Constant speed change[^\n]*Speech stays within 0\.85–1\.15[^\n]*never stretched/,
       /Speed ramp[^\n]*speech 0\.85–1\.15/,
+      /"speed this up"[^\n]*speech within 0\.85–1\.15, past that cut a pause or regenerate/,
       /Speed ramp[^\n]{0,80}`rate` lane in `data-automation`/,
       /Speed ramp[^\n]{0,220}overrides the constant rate/,
       /freeze mid-source needs a still exported first/,
@@ -78,11 +80,17 @@ test("the mixing reference owns placed-track fades, automation, ducking, and eff
       /data-automation/,
       /gain.*peaking.*compressor.*limiter.*gate.*saturate.*delay.*reverb.*chorus.*phaser.*bitcrush/is,
       /data-playback-rate/,
-      /`rate` \(a speed ramp, 0\.1–10, overrides `data-playback-rate`\)/,
+      /`rate` \(a speed ramp, 0\.1–10, speech 0\.85–1\.15, overrides `data-playback-rate`\)/,
       /\| `data-playback-rate`[^\n]*speech 0\.85–1\.15/,
     ],
     files.mixing,
   );
+});
+
+test("the TTS reference keeps generated speech within the natural range", async () => {
+  const tts = await read(files.tts);
+  assert.match(tts, /outside `0\.85-1\.15` the voice stops sounding natural/);
+  assert.doesNotMatch(tts, /`0\.7-0\.8`/);
 });
 
 test("the format reference bounds speech speed", async () => {
