@@ -37,7 +37,7 @@ export default defineConfig({
   // media-proxy-preview couldn't dedupe against a route's proxy-transcoder.
   splitting: true,
   clean: true,
-  dts: true,
+  dts: process.env.HF_SKIP_DTS !== "1",
   // An optional dependency, so tsup would otherwise inline it.
   external: ["sharp"],
 });

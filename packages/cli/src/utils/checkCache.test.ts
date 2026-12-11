@@ -10,8 +10,20 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { readCachedPass, storePass } from "./checkCache.js";
-import type { CheckReport } from "./checkTypes.js";
+import { checkCacheKey, readCachedPass, storePass } from "./checkCache.js";
+import type { CheckOptions, CheckReport } from "./checkTypes.js";
+
+const BASE_OPTIONS: CheckOptions = {
+  samples: 5,
+  atTransitions: true,
+  maxIssues: 50,
+  collapseStatic: true,
+  tolerance: 0.01,
+  timeout: 30_000,
+  contrast: true,
+  strict: false,
+  snapshots: false,
+};
 
 const PASS = { ok: true, findings: [] } as unknown as CheckReport;
 const made: string[] = [];
@@ -30,6 +42,19 @@ describe("the check cache", () => {
     storePass(project, "key", PASS);
     expect(readCachedPass(project, "key")?.ok).toBe(true);
     expect(readCachedPass(project, "other")).toBeUndefined();
+  });
+
+  it("ignores video-state backup, invalid copies, and atomic temp siblings in the check cache key", () => {
+    const project = temp("hf-check-cache-bak-");
+    mkdirSync(join(project, ".hyperframes"), { recursive: true });
+    writeFileSync(join(project, "index.html"), "<html></html>");
+    const before = checkCacheKey(project, BASE_OPTIONS, "0.10.32", "chrome-test");
+    writeFileSync(join(project, ".hyperframes", "video-state.json.bak"), '{"version":1}');
+    writeFileSync(join(project, ".hyperframes", "video-state.json.invalid-1234"), "{bad");
+    writeFileSync(join(project, ".hyperframes", "video-state.json.bak.hf1a2b3c.tmp"), "{}");
+    const after = checkCacheKey(project, BASE_OPTIONS, "0.10.32", "chrome-test");
+    expect(before).toBeDefined();
+    expect(after).toBe(before);
   });
 
   // A received project can carry a link at the record or at a folder above it.
