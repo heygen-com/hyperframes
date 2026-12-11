@@ -155,8 +155,6 @@ interface Scan {
   /** Names, and keys, given a value that may be a function no scan follows to them. */
   loose: Set<string>;
   looseKeys: Set<string>;
-  /** Names given another name's value. */
-  namedAs: Map<string, string[]>;
   treeOf: WeakMap<Ast, Ast>;
   fnFrames: WeakMap<Ast, Frame>;
   aliases: Aliases<Map<string, Source[]>, Source>;
@@ -317,11 +315,8 @@ function writesOf(name: string, frames: Frame[], scan: Scan): Map<string, Source
 const indexesOf = (fns: Ast[], kind: Kind) => fns.flatMap((fn) => kind.index.get(fn) ?? []);
 
 /** The functions a name may reach: the one its scope binds, or, when no scope declares it, any the page names so. */
-function fnsCalled(name: string, frames: Frame[], scan: Scan, seen = new Set<string>()): Ast[] {
-  const own = resolve(name, frames, scan) ?? scan.byName.get(name) ?? [];
-  const others = (scan.namedAs.get(name) ?? []).filter((one) => !seen.has(one));
-  seen.add(name);
-  return [...own, ...others.flatMap((one) => fnsCalled(one, frames, scan, seen))];
+function fnsCalled(name: string, frames: Frame[], scan: Scan): Ast[] {
+  return resolve(name, frames, scan) ?? scan.byName.get(name) ?? [];
 }
 
 const NAMED_BY: Record<string, (node: Ast, name: string, frames: Frame[], scan: Scan) => Ast[]> = {
@@ -1088,6 +1083,7 @@ function markupTarget(target: unknown, value: unknown, frames: Frame[], scan: Sc
 function onAssign(node: Ast, frames: Frame[], scan: Scan): void {
   const left = node.left as Ast;
   scan.called.add(left);
+  namedFrom(left, node.right, frames, scan);
   wrote(left, [node.right], frames, scan, { plain: node.operator === "=" });
   markupTarget(left, node.right, frames, scan);
   sunkInto(writeSinks(left, node.right), frames, scan);
@@ -1134,6 +1130,21 @@ const onArrow: Visit = (node, frames, scan) => {
   if (node.expression) returned(node.body, frames, scan);
 };
 
+/** A name given another name's value holds that name's functions, in the scope that binds it. */
+function namedFrom(target: unknown, value: unknown, frames: Frame[], scan: Scan): void {
+  if (
+    !isAst(target) ||
+    target.type !== "Identifier" ||
+    !isAst(value) ||
+    value.type !== "Identifier"
+  )
+    return;
+  const name = String(target.name);
+  const frame = frameOf(name, frames);
+  const into = frame && !shared(frame.node) ? frame.fns : scan.assigned;
+  for (const fn of fnsCalled(String(value.name), frames, scan)) addTo(into, name, fn);
+}
+
 const VISITS: Record<string, Visit> = {
   CallExpression: onCall,
   NewExpression: onNew,
@@ -1142,8 +1153,10 @@ const VISITS: Record<string, Visit> = {
   MemberExpression: (node, _, scan) => onProperty(node, scan),
   ObjectPattern: (node, _, scan) => onPattern(node, scan),
   AssignmentExpression: onAssign,
-  VariableDeclarator: (node, frames, scan) =>
-    wrote(node.id, [node.init], frames, scan, { plain: true }),
+  VariableDeclarator: (node, frames, scan) => {
+    namedFrom(node.id, node.init, frames, scan);
+    wrote(node.id, [node.init], frames, scan, { plain: true });
+  },
   ReturnStatement: (node, frames, scan) => returned(node.argument, frames, scan),
   ForOfStatement: onLoop,
   ForInStatement: (node, frames, scan) => {
@@ -1224,7 +1237,6 @@ const carries = (value: unknown) => isAst(value) && CARRIERS.has(value.type);
 function plainInto(name: string, value: unknown, scan: Scan): void {
   if (isFnValue(value)) addTo(scan.assigned, name, value as Ast);
   else if (carries(value)) scan.loose.add(name);
-  if (isAst(value) && value.type === "Identifier") addTo(scan.namedAs, name, String(value.name));
 }
 
 function looseInto(target: Ast, scan: Scan): void {
@@ -1244,9 +1256,6 @@ function namesGiven(node: Ast, scan: Scan): void {
   if (node.type === "AssignmentExpression") assignedInto(node.left, node.right, scan);
   if (LOOPS.has(node.type) && isAst(node.left) && node.left.type !== "VariableDeclaration")
     looseInto(node.left, scan);
-  if (node.type === "VariableDeclarator" && isAst(node.id) && node.id.type === "Identifier")
-    if (isAst(node.init) && node.init.type === "Identifier")
-      addTo(scan.namedAs, String(node.id.name), String(node.init.name));
 }
 
 function collectNames(node: Ast, scan: Scan): void {
@@ -1395,7 +1404,6 @@ export function makersOf(trees: Ast[]): Makers {
     assigned: new Map(),
     loose: new Set(),
     looseKeys: new Set(),
-    namedAs: new Map(),
     treeOf: new WeakMap(),
     fnFrames: new WeakMap(),
     aliases: new Aliases(),
