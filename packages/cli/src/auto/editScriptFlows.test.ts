@@ -285,6 +285,14 @@ describe("a value is judged however an edit reaches the object a sink reads", ()
       "an arrow passed by name",
       ...after(`const setPic = (o) => {\n    o.avatar = ${FAR};\n  };\n  [P].map(setPic);`),
     ],
+    ["a destructuring of the name a sink calls", ...after(`[pick] = [() => ${FAR}];`)],
+    ["a loop over the name a sink calls", ...after(`for (pick of [() => ${FAR}]);`)],
+    [
+      "a second name for a callback",
+      ...after(
+        `function setPic(o) {\n    o.avatar = ${FAR};\n  }\n  const cb = setPic;\n  [P].forEach(cb);`,
+      ),
+    ],
     [
       "a function handed to a setter of the name a sink calls",
       ...after(`const set = (f) => {\n    pick = f;\n  };\n  set(() => ${FAR});`),

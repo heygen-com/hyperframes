@@ -152,7 +152,12 @@ interface Scan {
   /** Functions assigned to a plain name anywhere, which a call to that name may reach. */
   assigned: Map<string, Ast[]>;
   /** Plain names assigned a value that may be a function no scan follows to them. */
+  /** Names, and keys, given a value that may be a function no scan follows to them. */
   loose: Set<string>;
+  looseKeys: Set<string>;
+  /** Names given another name's value. */
+  namedAs: Map<string, string[]>;
+  treeOf: WeakMap<Ast, Ast>;
   fnFrames: WeakMap<Ast, Frame>;
   aliases: Aliases<Map<string, Source[]>, Source>;
   /** Names read only for a property of what they hold. */
@@ -312,8 +317,11 @@ function writesOf(name: string, frames: Frame[], scan: Scan): Map<string, Source
 const indexesOf = (fns: Ast[], kind: Kind) => fns.flatMap((fn) => kind.index.get(fn) ?? []);
 
 /** The functions a name may reach: the one its scope binds, or, when no scope declares it, any the page names so. */
-function fnsCalled(name: string, frames: Frame[], scan: Scan): Ast[] {
-  return resolve(name, frames, scan) ?? scan.byName.get(name) ?? [];
+function fnsCalled(name: string, frames: Frame[], scan: Scan, seen = new Set<string>()): Ast[] {
+  const own = resolve(name, frames, scan) ?? scan.byName.get(name) ?? [];
+  const others = (scan.namedAs.get(name) ?? []).filter((one) => !seen.has(one));
+  seen.add(name);
+  return [...own, ...others.flatMap((one) => fnsCalled(one, frames, scan, seen))];
 }
 
 const NAMED_BY: Record<string, (node: Ast, name: string, frames: Frame[], scan: Scan) => Ast[]> = {
@@ -415,12 +423,12 @@ class TooLong extends Error {}
 /** Past this many functions an object is followed back through, the script it is followed for is judged whole. */
 const CHAIN = 200;
 
-function bounded(tree: Ast, scan: Scan, run: () => void): void {
+function bounded(trees: (Ast | undefined)[], scan: Scan, run: () => void): void {
   try {
     run();
   } catch (error) {
     if (!(error instanceof TooLong)) throw error;
-    scan.tangled.add(tree);
+    for (const tree of trees) if (tree) scan.tangled.add(tree);
   }
 }
 
@@ -708,8 +716,10 @@ const globalRead = (node: Ast, frames: Frame[]) =>
 
 function methodReturns(node: Ast, trace: Trace): void {
   const call = effectiveCall(node);
-  if (call.callee.type === "MemberExpression")
-    for (const fn of trace.scan.byName.get(call.name) ?? []) returnsOf(fn, trace);
+  if (call.callee.type !== "MemberExpression") return;
+  const fns = trace.scan.byName.get(call.name) ?? [];
+  if (fns.length && trace.scan.looseKeys.has(call.name)) trace.scan.tangled.add(trace.tree);
+  for (const fn of fns) returnsOf(fn, trace);
 }
 
 type Read = (node: Ast, frames: Frame[], trace: Trace) => void;
@@ -721,7 +731,7 @@ const READS: Record<string, Read> = {
     for (const slot of globalSlot(node, frames, scan)) followed(slot.map.get(slot.name), trace);
     if (scan.partial.has(node)) return;
     const method = scan.called.has(node) && READ_METHODS.has(keyOf(node));
-    bounded(trace.tree, scan, () =>
+    bounded([trace.tree], scan, () =>
       aliasReads(placesOf(method ? node.object : node, frames, scan), trace),
     );
   },
@@ -1174,6 +1184,7 @@ function walk(node: Ast, frames: Frame[], scan: Scan): void {
   const frame = names ? frameAt(node, names, functionsOf(node), constsOf(node)) : null;
   const inner = frame ? [...frames, frame] : frames;
   if (frame && isFunctionNode(node)) scan.fnFrames.set(node, frame);
+  if (isFunctionNode(node)) scan.treeOf.set(node, scan.tree);
   VISITS[node.type]?.(node, inner, scan);
   for (const child of childrenOf(node, skipped(node)))
     walk(child, scopeFor(node, child, frames, inner), scan);
@@ -1202,27 +1213,46 @@ const NAMING: Record<string, (node: Ast) => [string, unknown]> = {
   FunctionDeclaration: (node) => ["", node],
 };
 
-const plainAssigned = (node: Ast) =>
-  node.type === "AssignmentExpression" && isAst(node.left) && node.left.type === "Identifier"
-    ? String(node.left.name)
-    : null;
-
 const CARRIERS = new Set(
   "Identifier MemberExpression CallExpression ConditionalExpression LogicalExpression SequenceExpression AwaitExpression AssignmentExpression ChainExpression".split(
     " ",
   ),
 );
 
-function assignedInto(name: string, value: unknown, scan: Scan): void {
+const carries = (value: unknown) => isAst(value) && CARRIERS.has(value.type);
+
+function plainInto(name: string, value: unknown, scan: Scan): void {
   if (isFnValue(value)) addTo(scan.assigned, name, value as Ast);
-  else if (isAst(value) && CARRIERS.has(value.type)) scan.loose.add(name);
+  else if (carries(value)) scan.loose.add(name);
+  if (isAst(value) && value.type === "Identifier") addTo(scan.namedAs, name, String(value.name));
+}
+
+function looseInto(target: Ast, scan: Scan): void {
+  if (target.type === "MemberExpression") scan.looseKeys.add(propertyName(target));
+  else for (const name of boundBy(target)) scan.loose.add(name);
+}
+
+function assignedInto(target: unknown, value: unknown, scan: Scan): void {
+  if (!isAst(target)) return;
+  if (target.type === "Identifier") plainInto(String(target.name), value, scan);
+  else if (target.type !== "MemberExpression" || carries(value)) looseInto(target, scan);
+}
+
+const LOOPS = new Set(["ForOfStatement", "ForInStatement"]);
+
+function namesGiven(node: Ast, scan: Scan): void {
+  if (node.type === "AssignmentExpression") assignedInto(node.left, node.right, scan);
+  if (LOOPS.has(node.type) && isAst(node.left) && node.left.type !== "VariableDeclaration")
+    looseInto(node.left, scan);
+  if (node.type === "VariableDeclarator" && isAst(node.id) && node.id.type === "Identifier")
+    if (isAst(node.init) && node.init.type === "Identifier")
+      addTo(scan.namedAs, String(node.id.name), String(node.init.name));
 }
 
 function collectNames(node: Ast, scan: Scan): void {
   const naming = NAMING[node.type];
   if (naming) nameFunction(...naming(node), scan);
-  const assigned = plainAssigned(node);
-  if (assigned) assignedInto(assigned, node.right, scan);
+  namesGiven(node, scan);
   for (const child of childrenOf(node)) collectNames(child, scan);
 }
 
@@ -1262,9 +1292,13 @@ function handedTo(fn: Ast, hand: Handing, scan: Scan): void {
 
 function handingInto(scan: Scan): void {
   for (const hand of scan.handing)
-    bounded(hand.frames[0]?.node ?? scan.tree, scan, () => {
-      for (const fn of hand.fns) handedTo(fn, hand, scan);
-    });
+    bounded(
+      [hand.frames[0]?.node ?? scan.tree, ...hand.fns.map((fn) => scan.treeOf.get(fn))],
+      scan,
+      () => {
+        for (const fn of hand.fns) handedTo(fn, hand, scan);
+      },
+    );
 }
 
 function follow(kind: Kind): void {
@@ -1360,6 +1394,9 @@ export function makersOf(trees: Ast[]): Makers {
     listSinks: [],
     assigned: new Map(),
     loose: new Set(),
+    looseKeys: new Set(),
+    namedAs: new Map(),
+    treeOf: new WeakMap(),
     fnFrames: new WeakMap(),
     aliases: new Aliases(),
     partial: new WeakSet(),
@@ -1372,7 +1409,7 @@ export function makersOf(trees: Ast[]): Makers {
     scan.tree = tree;
     walk(tree, [], scan);
   }
-  for (const [tree, write] of scan.writes) bounded(tree, scan, write);
+  for (const [tree, write] of scan.writes) bounded([tree], scan, write);
   handingInto(scan);
   const named = [...trees.reduce((into, tree) => markupNames(tree, into), new Set<string>())];
   for (const one of scan.keyed)
