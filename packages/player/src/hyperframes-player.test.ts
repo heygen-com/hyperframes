@@ -1500,6 +1500,33 @@ describe("HyperframesPlayer seek() sync path", () => {
     expect(post).toHaveBeenCalledWith(expect.objectContaining({ action: "pause" }), "*");
   });
 
+  // fails without the fix: the runtime still started a Play it held for media after a plain seek to where it began.
+  it("tells the runtime to pause when a plain seek lands a playing film paused", () => {
+    const post = vi.fn();
+    stubContentWindow({ __player: { play: vi.fn(), pause: vi.fn() }, postMessage: post });
+    const actions = () => post.mock.calls.map(([message]) => message.action);
+
+    player.seek(3);
+    expect(actions()).toEqual(["seek"]);
+
+    player.play();
+    post.mockClear();
+    player.seek(3, { keepPlaying: true });
+    expect(actions()).not.toContain("pause");
+
+    post.mockClear();
+    player.seek(3);
+    expect(actions()).toEqual(["pause", "seek"]);
+
+    const seek = vi.fn();
+    stubContentWindow({ __player: { play: vi.fn(), pause: vi.fn(), seek }, postMessage: post });
+    player.play();
+    post.mockClear();
+    player.seek(3);
+    expect(seek).toHaveBeenCalledWith(3);
+    expect(actions()).toEqual(["pause"]);
+  });
+
   it("falls back to postMessage when __player exists but lacks seek()", () => {
     // Defensive: a partial `__player` (e.g. older runtime, mocked stub) must
     // not be assumed callable. `typeof seek !== "function"` guards this.

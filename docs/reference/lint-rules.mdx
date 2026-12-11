@@ -547,6 +547,12 @@ Source: `packages/lint/src/rules/gsap.ts`.
 
 **Fix:** Use `gsap.set(...)` outside the timeline, or author the hidden state directly in CSS or attributes.
 
+### `gsap_tween_exceeds_duration`
+
+**Warning.** A GSAP tween (including counter proxy tweens and finite repeats) finishes after the composition's `data-duration` or after its target element's enclosing timed clip (`data-start` + `data-duration`), so the animation is still mid-flight when the beat or composition ends.
+
+**Fix:** Shorten or start the tween earlier so it finishes within the composition or clip window, or extend `data-duration` to cover it.
+
 ### `gsap_undefined_css_variable`
 
 **Warning.** GSAP animates a `var(--...)` CSS variable that no static CSS or composition-variable declaration defines, so the computed color may become invalid or transparent.
@@ -861,6 +867,12 @@ The declaration may use a quoted or unquoted family name. If `font-family` is th
 **Warning.** Arabic, Persian or Urdu text (or another script whose letters join) is split into one element per letter, in the markup or by a script. A browser joins letters only within one run of text, so each letter renders in its isolated form and words come out as separate, unjoined letters.
 
 **Fix:** Split this text by word, keeping each word whole in one element, or animate the whole line.
+
+### `rtl_word_row_missing_dir`
+
+**Warning.** Two or more RTL word elements (Arabic, Persian, Urdu, Hebrew, or another RTL script) are laid out as `display: inline-block` items or inside a horizontal `display: flex` / `inline-flex` container without `dir="rtl"`, `dir="auto"`, or CSS `direction: rtl` on the container or an ancestor. Inline-block and flex items lay out left to right by default, so the words render in reverse order.
+
+**Fix:** Add `dir="rtl"` (or CSS `direction: rtl`) on the word-row container so the words read right to left.
 
 ## Textures
 

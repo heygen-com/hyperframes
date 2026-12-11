@@ -442,6 +442,79 @@ function coverRow(alpha: AlphaPlane | undefined, start: number, end: number): vo
   alpha?.fill(65535, start, end);
 }
 
+const HOST_IS_LE = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+
+function asAlignedU16(buf: Buffer, minElements: number): Uint16Array | null {
+  if (!HOST_IS_LE || (buf.byteOffset & 1) !== 0 || (buf.byteLength & 1) !== 0) return null;
+  const count = buf.byteLength >>> 1;
+  if (count < minElements) return null;
+  return new Uint16Array(buf.buffer, buf.byteOffset, count);
+}
+
+function blitRgba8OverRgb48leFast(
+  domRgba: Uint8Array,
+  c16: Uint16Array,
+  pixelCount: number,
+  lut: Uint16Array,
+  alpha: AlphaPlane | undefined,
+): void {
+  const inlineAlpha = alpha !== undefined && alpha.length === pixelCount;
+  if (alpha && !inlineAlpha) coverFromRgba(alpha, domRgba);
+  for (let i = 0, s = 0, d = 0; i < pixelCount; i++, s += 4, d += 3) {
+    const da = domRgba[s + 3]!;
+    if (da === 0) continue;
+    if (da === 255) {
+      c16[d] = lut[domRgba[s]!]!;
+      c16[d + 1] = lut[domRgba[s + 1]!]!;
+      c16[d + 2] = lut[domRgba[s + 2]!]!;
+      if (inlineAlpha) alpha[i] = 65535;
+      continue;
+    }
+    const a = da / 255;
+    const inv = 1 - a;
+    if (inlineAlpha) alpha[i] = Math.round(a * 65535 + alpha[i]! * inv);
+    c16[d] = Math.round(lut[domRgba[s]!]! * a + c16[d]! * inv);
+    c16[d + 1] = Math.round(lut[domRgba[s + 1]!]! * a + c16[d + 1]! * inv);
+    c16[d + 2] = Math.round(lut[domRgba[s + 2]!]! * a + c16[d + 2]! * inv);
+  }
+}
+
+function readRgb16Le(buf: Buffer, offset: number): number {
+  return (buf[offset] ?? 0) | ((buf[offset + 1] ?? 0) << 8);
+}
+
+function lutAt(lut: Uint16Array, domRgba: Uint8Array, offset: number): number {
+  return lut[domRgba[offset] ?? 0] ?? 0;
+}
+
+function blitRgba8OverRgb48leFallback(
+  domRgba: Uint8Array,
+  canvas: Buffer,
+  pixelCount: number,
+  lut: Uint16Array,
+  alpha: AlphaPlane | undefined,
+): void {
+  coverFromRgba(alpha, domRgba);
+  for (let i = 0; i < pixelCount; i++) {
+    const da = domRgba[i * 4 + 3] ?? 0;
+    if (da === 0) continue;
+    const domR = lutAt(lut, domRgba, i * 4);
+    const domG = lutAt(lut, domRgba, i * 4 + 1);
+    const domB = lutAt(lut, domRgba, i * 4 + 2);
+    if (da === 255) {
+      canvas.writeUInt16LE(domR, i * 6);
+      canvas.writeUInt16LE(domG, i * 6 + 2);
+      canvas.writeUInt16LE(domB, i * 6 + 4);
+      continue;
+    }
+    const a = da / 255;
+    const inv = 1 - a;
+    canvas.writeUInt16LE(Math.round(domR * a + readRgb16Le(canvas, i * 6) * inv), i * 6);
+    canvas.writeUInt16LE(Math.round(domG * a + readRgb16Le(canvas, i * 6 + 2) * inv), i * 6 + 2);
+    canvas.writeUInt16LE(Math.round(domB * a + readRgb16Le(canvas, i * 6 + 4) * inv), i * 6 + 4);
+  }
+}
+
 export function blitRgba8OverRgb48le(
   domRgba: Uint8Array,
   canvas: Buffer,
@@ -452,37 +525,12 @@ export function blitRgba8OverRgb48le(
 ): void {
   const pixelCount = width * height;
   const lut = getSrgbToSignalLut(transfer);
-  coverFromRgba(alpha, domRgba);
-
-  for (let i = 0; i < pixelCount; i++) {
-    const da = domRgba[i * 4 + 3] ?? 0;
-
-    if (da === 0) {
-      continue;
-    } else if (da === 255) {
-      const r16 = lut[domRgba[i * 4 + 0] ?? 0] ?? 0;
-      const g16 = lut[domRgba[i * 4 + 1] ?? 0] ?? 0;
-      const b16 = lut[domRgba[i * 4 + 2] ?? 0] ?? 0;
-      canvas.writeUInt16LE(r16, i * 6);
-      canvas.writeUInt16LE(g16, i * 6 + 2);
-      canvas.writeUInt16LE(b16, i * 6 + 4);
-    } else {
-      const alpha = da / 255;
-      const invAlpha = 1 - alpha;
-
-      const hdrR = (canvas[i * 6 + 0] ?? 0) | ((canvas[i * 6 + 1] ?? 0) << 8);
-      const hdrG = (canvas[i * 6 + 2] ?? 0) | ((canvas[i * 6 + 3] ?? 0) << 8);
-      const hdrB = (canvas[i * 6 + 4] ?? 0) | ((canvas[i * 6 + 5] ?? 0) << 8);
-
-      const domR = lut[domRgba[i * 4 + 0] ?? 0] ?? 0;
-      const domG = lut[domRgba[i * 4 + 1] ?? 0] ?? 0;
-      const domB = lut[domRgba[i * 4 + 2] ?? 0] ?? 0;
-
-      canvas.writeUInt16LE(Math.round(domR * alpha + hdrR * invAlpha), i * 6);
-      canvas.writeUInt16LE(Math.round(domG * alpha + hdrG * invAlpha), i * 6 + 2);
-      canvas.writeUInt16LE(Math.round(domB * alpha + hdrB * invAlpha), i * 6 + 4);
-    }
+  const c16 = domRgba.length >= pixelCount * 4 ? asAlignedU16(canvas, pixelCount * 3) : null;
+  if (c16) {
+    blitRgba8OverRgb48leFast(domRgba, c16, pixelCount, lut, alpha);
+    return;
   }
+  blitRgba8OverRgb48leFallback(domRgba, canvas, pixelCount, lut, alpha);
 }
 
 // ── Rounded-rectangle mask ───────────────────────────────────────────────────
@@ -537,29 +585,9 @@ export function roundedRectAlpha(
  * @param sw           Source width in pixels
  * @param sh           Source height in pixels
  * @param canvasWidth  Canvas width in pixels (needed for stride calculation)
- * @param canvasHeight Canvas height in pixels (used to clip the destination region)
+ * @param canvasHeight Canvas height in pixels (clips the destination region)
  * @param opacity      Optional opacity 0.0–1.0 (default 1.0 = fully opaque copy)
  */
-/** The share of a source pixel that lands: opacity, its rounded-corner mask and its own alpha; 0 skips it. */
-function sourceCoverage(
-  op: number,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  borderRadius: [number, number, number, number] | undefined,
-  sourceAlpha: AlphaPlane | undefined,
-): number {
-  const mask = borderRadius ? roundedRectAlpha(x, y, w, h, borderRadius) : 1;
-  const own = sourceAlpha ? (sourceAlpha[y * w + x] ?? 0) / 65535 : 1;
-  return mask <= 0 ? 0 : op * mask * own;
-}
-
-/** The share of a canvas pixel a mask in canvas space lets through; 1 with no mask. */
-function canvasShare(canvasMask: AlphaPlane | undefined, index: number): number {
-  return canvasMask ? (canvasMask[index] ?? 0) / 65535 : 1;
-}
-
 /** Weighs four bilinear taps by their alpha so a transparent neighbour's colour never fringes an edge; returns the
  * covered share (1 with no alpha) and leaves the taps summing to 1. */
 function weighByAlpha(
@@ -580,41 +608,188 @@ function weighByAlpha(
   return coverage;
 }
 
-/** One rgb48le channel (byte offset `channel` in the pixel) sampled from four pixels by their weights. */
-function bilinear(
-  source: Buffer,
-  off00: number,
-  off10: number,
-  off01: number,
-  off11: number,
-  w00: number,
-  w10: number,
-  w01: number,
-  w11: number,
-  channel: number,
-): number {
-  return (
-    source.readUInt16LE(off00 + channel) * w00 +
-    source.readUInt16LE(off10 + channel) * w10 +
-    source.readUInt16LE(off01 + channel) * w01 +
-    source.readUInt16LE(off11 + channel) * w11
-  );
+function toRegionU16(buf: Buffer, count: number): Uint16Array {
+  if (HOST_IS_LE && (buf.byteOffset & 1) === 0 && buf.byteLength >= count * 2) {
+    return new Uint16Array(buf.buffer, buf.byteOffset, count);
+  }
+  const copy = new Uint16Array(count);
+  for (let i = 0; i < count; i++) {
+    copy[i] = buf.readUInt16LE(i * 2);
+  }
+  return copy;
 }
 
-/** Writes `op` of an rgb48le colour over the canvas pixel at `dstOff`. */
-function blendRgb48Pixel(
+function runCanvasSourceU16(
   canvas: Buffer,
+  source: Buffer,
+  canvasCount: number,
+  sourceCount: number,
+  fn: (dstU16: Uint16Array, srcU16: Uint16Array) => void,
+): void {
+  const srcU16 = toRegionU16(source, sourceCount);
+  const directDst =
+    HOST_IS_LE && (canvas.byteOffset & 1) === 0 && canvas.byteLength >= canvasCount * 2;
+  const dstU16 = directDst
+    ? new Uint16Array(canvas.buffer, canvas.byteOffset, canvasCount)
+    : toRegionU16(canvas, canvasCount);
+  fn(dstU16, srcU16);
+  if (!directDst) {
+    for (let i = 0; i < canvasCount; i++) {
+      canvas.writeUInt16LE(dstU16[i]!, i * 2);
+    }
+  }
+}
+
+function blendU16Rgb(
+  dstU16: Uint16Array,
   dstOff: number,
   r: number,
   g: number,
   b: number,
   op: number,
-) {
-  const keep = op >= 0.999 ? 0 : 1 - op;
+): void {
+  if (op >= 0.999) {
+    dstU16[dstOff] = Math.round(r);
+    dstU16[dstOff + 1] = Math.round(g);
+    dstU16[dstOff + 2] = Math.round(b);
+    return;
+  }
+  const keep = 1 - op;
   const mix = 1 - keep;
-  canvas.writeUInt16LE(Math.round(r * mix + canvas.readUInt16LE(dstOff) * keep), dstOff);
-  canvas.writeUInt16LE(Math.round(g * mix + canvas.readUInt16LE(dstOff + 2) * keep), dstOff + 2);
-  canvas.writeUInt16LE(Math.round(b * mix + canvas.readUInt16LE(dstOff + 4) * keep), dstOff + 4);
+  dstU16[dstOff] = Math.round(r * mix + dstU16[dstOff]! * keep);
+  dstU16[dstOff + 1] = Math.round(g * mix + dstU16[dstOff + 1]! * keep);
+  dstU16[dstOff + 2] = Math.round(b * mix + dstU16[dstOff + 2]! * keep);
+}
+
+function blitRegionOpacityU16(
+  dstU16: Uint16Array,
+  srcU16: Uint16Array,
+  args: {
+    x0: number;
+    y0: number;
+    clippedW: number;
+    clippedH: number;
+    srcOffsetX: number;
+    srcOffsetY: number;
+    sw: number;
+    canvasWidth: number;
+    op: number;
+    alpha: AlphaPlane | undefined;
+  },
+): void {
+  const { x0, y0, clippedW, clippedH, srcOffsetX, srcOffsetY, sw, canvasWidth, op, alpha } = args;
+  const invOp = 1 - op;
+  const op65535 = op * 65535;
+  for (let y = 0; y < clippedH; y++) {
+    let sOff = ((srcOffsetY + y) * sw + srcOffsetX) * 3;
+    let dPx = (y0 + y) * canvasWidth + x0;
+    let dOff = dPx * 3;
+    for (let x = 0; x < clippedW; x++) {
+      dstU16[dOff] = (srcU16[sOff]! * op + dstU16[dOff]! * invOp + 0.5) | 0;
+      dstU16[dOff + 1] = (srcU16[sOff + 1]! * op + dstU16[dOff + 1]! * invOp + 0.5) | 0;
+      dstU16[dOff + 2] = (srcU16[sOff + 2]! * op + dstU16[dOff + 2]! * invOp + 0.5) | 0;
+      if (alpha) alpha[dPx] = Math.round(op65535 + alpha[dPx]! * invOp);
+      sOff += 3;
+      dOff += 3;
+      dPx += 1;
+    }
+  }
+}
+
+function coverAlphaClamped(alpha: AlphaPlane | undefined, dstPx: number, op: number): void {
+  if (!alpha) return;
+  const cov = op > 1 ? 1 : op;
+  alpha[dstPx] = Math.round(cov * 65535 + alpha[dstPx]! * (1 - cov));
+}
+
+function channelScale(plane: AlphaPlane | undefined, idx: number): number {
+  return plane ? plane[idx]! / 65535 : 1;
+}
+
+function cornerBounds(
+  borderRadius: [number, number, number, number] | undefined,
+  h: number,
+): { top: number; bot: number } {
+  if (!borderRadius) return { top: 0, bot: h };
+  return {
+    top: Math.max(borderRadius[0], borderRadius[1]),
+    bot: h - Math.max(borderRadius[2], borderRadius[3]),
+  };
+}
+
+function rowBorderMask(
+  borderRadius: [number, number, number, number] | undefined,
+  sy: number,
+  top: number,
+  bot: number,
+): [number, number, number, number] | undefined {
+  return borderRadius && (sy < top || sy >= bot) ? borderRadius : undefined;
+}
+
+function cornerMask(
+  mask: [number, number, number, number] | undefined,
+  sx: number,
+  sy: number,
+  w: number,
+  h: number,
+): number {
+  return mask ? roundedRectAlpha(sx, sy, w, h, mask) : 1;
+}
+
+function blitRegionPerPixelU16(
+  dstU16: Uint16Array,
+  srcU16: Uint16Array,
+  args: {
+    x0: number;
+    y0: number;
+    clippedW: number;
+    clippedH: number;
+    srcOffsetX: number;
+    srcOffsetY: number;
+    sw: number;
+    sh: number;
+    canvasWidth: number;
+    op: number;
+    borderRadius: [number, number, number, number] | undefined;
+    alpha: AlphaPlane | undefined;
+    sourceAlpha: AlphaPlane | undefined;
+    canvasMask: AlphaPlane | undefined;
+  },
+): void {
+  const {
+    x0,
+    y0,
+    clippedW,
+    clippedH,
+    srcOffsetX,
+    srcOffsetY,
+    sw,
+    sh,
+    canvasWidth,
+    op,
+    borderRadius,
+    alpha,
+    sourceAlpha,
+    canvasMask,
+  } = args;
+  const { top, bot } = cornerBounds(borderRadius, sh);
+  for (let y = 0; y < clippedH; y++) {
+    const sy = srcOffsetY + y;
+    const rowMask = rowBorderMask(borderRadius, sy, top, bot);
+    const srcRowPx = sy * sw + srcOffsetX;
+    const dstRowPx = (y0 + y) * canvasWidth + x0;
+    for (let x = 0; x < clippedW; x++) {
+      const mask = cornerMask(rowMask, srcOffsetX + x, sy, sw, sh);
+      if (mask <= 0) continue;
+      const srcPx = srcRowPx + x;
+      const dstPx = dstRowPx + x;
+      const shown = op * mask * channelScale(sourceAlpha, srcPx) * channelScale(canvasMask, dstPx);
+      if (shown <= 0) continue;
+      coverAlphaClamped(alpha, dstPx, shown);
+      const sOff = srcPx * 3;
+      blendU16Rgb(dstU16, dstPx * 3, srcU16[sOff]!, srcU16[sOff + 1]!, srcU16[sOff + 2]!, shown);
+    }
+  }
 }
 
 export function blitRgb48leRegion(
@@ -644,77 +819,194 @@ export function blitRgb48leRegion(
   if (x0 >= x1 || y0 >= y1) return;
 
   const clippedW = x1 - x0;
+  const clippedH = y1 - y0;
   const srcOffsetX = x0 - dx;
   const srcOffsetY = y0 - dy;
 
-  const hasMask = borderRadius !== undefined;
-  const perPixel = hasMask || sourceAlpha !== undefined || canvasMask !== undefined;
+  const perPixel =
+    borderRadius !== undefined || sourceAlpha !== undefined || canvasMask !== undefined;
 
   if (op >= 0.999 && !perPixel) {
-    for (let y = 0; y < y1 - y0; y++) {
+    for (let y = 0; y < clippedH; y++) {
       const srcRowOff = ((srcOffsetY + y) * sw + srcOffsetX) * 6;
       const dstRowOff = ((y0 + y) * canvasWidth + x0) * 6;
       source.copy(canvas, dstRowOff, srcRowOff, srcRowOff + clippedW * 6);
       const rowStart = (y0 + y) * canvasWidth + x0;
       coverRow(alpha, rowStart, rowStart + clippedW);
     }
-  } else if (!perPixel) {
-    const invOp = 1 - op;
-    for (let y = 0; y < y1 - y0; y++) {
-      let srcOff = ((srcOffsetY + y) * sw + srcOffsetX) * 6;
-      let dstOff = ((y0 + y) * canvasWidth + x0) * 6;
-      for (let x = 0; x < clippedW; x++) {
-        const sr = source[srcOff]! | (source[srcOff + 1]! << 8);
-        const sg = source[srcOff + 2]! | (source[srcOff + 3]! << 8);
-        const sb = source[srcOff + 4]! | (source[srcOff + 5]! << 8);
-        const dr = canvas[dstOff]! | (canvas[dstOff + 1]! << 8);
-        const dg = canvas[dstOff + 2]! | (canvas[dstOff + 3]! << 8);
-        const db = canvas[dstOff + 4]! | (canvas[dstOff + 5]! << 8);
+    return;
+  }
 
-        const r = (sr * op + dr * invOp + 0.5) | 0;
-        const g = (sg * op + dg * invOp + 0.5) | 0;
-        const b = (sb * op + db * invOp + 0.5) | 0;
-        canvas[dstOff] = r & 0xff;
-        canvas[dstOff + 1] = r >>> 8;
-        canvas[dstOff + 2] = g & 0xff;
-        canvas[dstOff + 3] = g >>> 8;
-        canvas[dstOff + 4] = b & 0xff;
-        canvas[dstOff + 5] = b >>> 8;
-        coverPixel(alpha, dstOff / 6, op);
-
-        srcOff += 6;
-        dstOff += 6;
-      }
-    }
-  } else {
-    for (let y = 0; y < y1 - y0; y++) {
-      for (let x = 0; x < clippedW; x++) {
-        const effectiveOp = sourceCoverage(
+  runCanvasSourceU16(
+    canvas,
+    source,
+    canvasWidth * canvasHeight * 3,
+    sw * sh * 3,
+    (dstU16, srcU16) => {
+      if (!perPixel) {
+        blitRegionOpacityU16(dstU16, srcU16, {
+          x0,
+          y0,
+          clippedW,
+          clippedH,
+          srcOffsetX,
+          srcOffsetY,
+          sw,
+          canvasWidth,
           op,
-          srcOffsetX + x,
-          srcOffsetY + y,
+          alpha,
+        });
+      } else {
+        blitRegionPerPixelU16(dstU16, srcU16, {
+          x0,
+          y0,
+          clippedW,
+          clippedH,
+          srcOffsetX,
+          srcOffsetY,
           sw,
           sh,
+          canvasWidth,
+          op,
           borderRadius,
+          alpha,
           sourceAlpha,
-        );
-        const dstIndex = (y0 + y) * canvasWidth + x0 + x;
-        const shown = effectiveOp * canvasShare(canvasMask, dstIndex);
-        if (shown <= 0) continue;
-
-        const srcOff = ((srcOffsetY + y) * sw + srcOffsetX + x) * 6;
-        const dstOff = dstIndex * 6;
-        coverPixel(alpha, dstIndex, Math.min(1, shown));
-
-        blendRgb48Pixel(
-          canvas,
-          dstOff,
-          source.readUInt16LE(srcOff),
-          source.readUInt16LE(srcOff + 2),
-          source.readUInt16LE(srcOff + 4),
-          shown,
-        );
+          canvasMask,
+        });
       }
+    },
+  );
+}
+
+function affineBounds(
+  a: number,
+  b: number,
+  c: number,
+  d: number,
+  tx: number,
+  ty: number,
+  srcW: number,
+  srcH: number,
+  canvasW: number,
+  canvasH: number,
+): { startX: number; endX: number; startY: number; endY: number } {
+  const x1 = a * srcW + tx;
+  const y1 = b * srcW + ty;
+  const x2 = c * srcH + tx;
+  const y2 = d * srcH + ty;
+  const x3 = x1 + c * srcH;
+  const y3 = y1 + d * srcH;
+  return {
+    startX: Math.max(0, Math.floor(Math.min(tx, x1, x2, x3))),
+    endX: Math.min(canvasW, Math.ceil(Math.max(tx, x1, x2, x3))),
+    startY: Math.max(0, Math.floor(Math.min(ty, y1, y2, y3))),
+    endY: Math.min(canvasH, Math.ceil(Math.max(ty, y1, y2, y3))),
+  };
+}
+
+interface AffineScanCtx {
+  srcU16: Uint16Array;
+  dstU16: Uint16Array;
+  srcW: number;
+  srcH: number;
+  canvasW: number;
+  startX: number;
+  endX: number;
+  startY: number;
+  endY: number;
+  invA: number;
+  invB: number;
+  invC: number;
+  invD: number;
+  invTx: number;
+  invTy: number;
+  op: number;
+  borderRadius: [number, number, number, number] | undefined;
+  topCorner: number;
+  botCorner: number;
+  alpha: AlphaPlane | undefined;
+  sourceAlpha: AlphaPlane | undefined;
+  canvasMask: AlphaPlane | undefined;
+  taps: Float64Array;
+}
+
+function writeAffineSample(
+  ctx: AffineScanCtx,
+  sx: number,
+  sy: number,
+  dstPx: number,
+  effectiveOp: number,
+): void {
+  const { srcU16, dstU16, srcW, srcH, sourceAlpha, canvasMask, alpha, taps } = ctx;
+  const x0 = sx | 0;
+  const y0 = sy | 0;
+  const fx = sx - x0;
+  const fy = sy - y0;
+  const x1 = Math.min(x0 + 1, srcW - 1);
+  const y1 = Math.min(y0 + 1, srcH - 1);
+  const ifx = 1 - fx;
+  const ify = 1 - fy;
+  const row0 = y0 * srcW;
+  const row1 = y1 * srcW;
+  let w00 = ifx * ify;
+  let w10 = fx * ify;
+  let w01 = ifx * fy;
+  let w11 = fx * fy;
+  let op = effectiveOp;
+
+  if (sourceAlpha) {
+    taps[0] = w00;
+    taps[1] = w10;
+    taps[2] = w01;
+    taps[3] = w11;
+    const coverage = weighByAlpha(taps, sourceAlpha, row0 + x0, row0 + x1, row1 + x0, row1 + x1);
+    if (coverage <= 0) return;
+    op *= coverage;
+    w00 = taps[0]!;
+    w10 = taps[1]!;
+    w01 = taps[2]!;
+    w11 = taps[3]!;
+  }
+
+  op *= channelScale(canvasMask, dstPx);
+  coverAlphaClamped(alpha, dstPx, op);
+  const o00 = (row0 + x0) * 3;
+  const o10 = (row0 + x1) * 3;
+  const o01 = (row1 + x0) * 3;
+  const o11 = (row1 + x1) * 3;
+  const sr = srcU16[o00]! * w00 + srcU16[o10]! * w10 + srcU16[o01]! * w01 + srcU16[o11]! * w11;
+  const sg =
+    srcU16[o00 + 1]! * w00 +
+    srcU16[o10 + 1]! * w10 +
+    srcU16[o01 + 1]! * w01 +
+    srcU16[o11 + 1]! * w11;
+  const sb =
+    srcU16[o00 + 2]! * w00 +
+    srcU16[o10 + 2]! * w10 +
+    srcU16[o01 + 2]! * w01 +
+    srcU16[o11 + 2]! * w11;
+  blendU16Rgb(dstU16, dstPx * 3, sr, sg, sb, op);
+}
+
+function affinePixelOpacity(ctx: AffineScanCtx, sx: number, sy: number): number {
+  if (sx < 0 || sy < 0 || sx >= ctx.srcW || sy >= ctx.srcH) return 0;
+  const rowMask = rowBorderMask(ctx.borderRadius, sy, ctx.topCorner, ctx.botCorner);
+  const ma = cornerMask(rowMask, sx, sy, ctx.srcW, ctx.srcH);
+  return ma <= 0 ? 0 : ctx.op * ma;
+}
+
+function scanAffineRows(ctx: AffineScanCtx): void {
+  const { startX, endX, startY, endY, canvasW, invA, invB, invC, invD, invTx, invTy } = ctx;
+  for (let dy = startY; dy < endY; dy++) {
+    const dstRowPx = dy * canvasW;
+    const invCdy = invC * dy;
+    const invDdy = invD * dy;
+    for (let dx = startX; dx < endX; dx++) {
+      const sx = invA * dx + invCdy + invTx;
+      const sy = invB * dx + invDdy + invTy;
+      const effectiveOp = affinePixelOpacity(ctx, sx, sy);
+      if (effectiveOp <= 0) continue;
+      writeAffineSample(ctx, sx, sy, dstRowPx + dx, effectiveOp);
     }
   }
 }
@@ -748,12 +1040,7 @@ export function blitRgb48leAffine(
   sourceAlpha?: AlphaPlane,
   canvasMask?: AlphaPlane,
 ): void {
-  const a = matrix[0];
-  const b = matrix[1];
-  const c = matrix[2];
-  const d = matrix[3];
-  const tx = matrix[4];
-  const ty = matrix[5];
+  const [a, b, c, d, tx, ty] = matrix;
   if (
     a === undefined ||
     b === undefined ||
@@ -764,9 +1051,11 @@ export function blitRgb48leAffine(
   )
     return;
 
-  // Invert the 2x2 part of the affine matrix
   const det = a * d - b * c;
-  if (Math.abs(det) < 1e-10) return; // degenerate matrix
+  if (Math.abs(det) < 1e-10) return;
+
+  const op = opacity ?? 1.0;
+  if (op <= 0) return;
 
   const invA = d / det;
   const invB = -b / det;
@@ -775,92 +1064,36 @@ export function blitRgb48leAffine(
   const invTx = -(invA * tx + invC * ty);
   const invTy = -(invB * tx + invD * ty);
 
-  const op = opacity ?? 1.0;
-  if (op <= 0) return;
+  const bounds = affineBounds(a, b, c, d, tx, ty, srcW, srcH, canvasW, canvasH);
+  if (bounds.startX >= bounds.endX || bounds.startY >= bounds.endY) return;
 
-  const hasMask = borderRadius !== undefined;
+  const corners = cornerBounds(borderRadius, srcH);
   const taps = new Float64Array(4);
 
-  // Compute bounding box of transformed source on canvas
-  const corners = [
-    [tx, ty],
-    [a * srcW + tx, b * srcW + ty],
-    [c * srcH + tx, d * srcH + ty],
-    [a * srcW + c * srcH + tx, b * srcW + d * srcH + ty],
-  ];
-  let minX = canvasW,
-    maxX = 0,
-    minY = canvasH,
-    maxY = 0;
-  for (const corner of corners) {
-    const cx = corner[0] ?? 0;
-    const cy = corner[1] ?? 0;
-    if (cx < minX) minX = cx;
-    if (cx > maxX) maxX = cx;
-    if (cy < minY) minY = cy;
-    if (cy > maxY) maxY = cy;
-  }
-  const startX = Math.max(0, Math.floor(minX));
-  const endX = Math.min(canvasW, Math.ceil(maxX));
-  const startY = Math.max(0, Math.floor(minY));
-  const endY = Math.min(canvasH, Math.ceil(maxY));
-
-  for (let dy = startY; dy < endY; dy++) {
-    for (let dx = startX; dx < endX; dx++) {
-      const sx = invA * dx + invC * dy + invTx;
-      const sy = invB * dx + invD * dy + invTy;
-
-      if (sx < 0 || sy < 0 || sx >= srcW || sy >= srcH) continue;
-
-      // Apply rounded-rect mask in source coordinates
-      let effectiveOp = op;
-      if (hasMask) {
-        const ma = roundedRectAlpha(sx, sy, srcW, srcH, borderRadius);
-        if (ma <= 0) continue;
-        effectiveOp *= ma;
-      }
-
-      const x0 = Math.floor(sx);
-      const y0 = Math.floor(sy);
-      const fx = sx - x0;
-      const fy = sy - y0;
-      const x1 = Math.min(x0 + 1, srcW - 1);
-      const y1 = Math.min(y0 + 1, srcH - 1);
-
-      const off00 = (y0 * srcW + x0) * 6;
-      const off10 = (y0 * srcW + x1) * 6;
-      const off01 = (y1 * srcW + x0) * 6;
-      const off11 = (y1 * srcW + x1) * 6;
-
-      taps[0] = (1 - fx) * (1 - fy);
-      taps[1] = fx * (1 - fy);
-      taps[2] = (1 - fx) * fy;
-      taps[3] = fx * fy;
-      const coverage = weighByAlpha(
-        taps,
-        sourceAlpha,
-        y0 * srcW + x0,
-        y0 * srcW + x1,
-        y1 * srcW + x0,
-        y1 * srcW + x1,
-      );
-      if (coverage <= 0) continue;
-      effectiveOp *= coverage * canvasShare(canvasMask, dy * canvasW + dx);
-      const w00 = taps[0]!;
-      const w10 = taps[1]!;
-      const w01 = taps[2]!;
-      const w11 = taps[3]!;
-
-      const sr = bilinear(source, off00, off10, off01, off11, w00, w10, w01, w11, 0);
-      const sg = bilinear(source, off00, off10, off01, off11, w00, w10, w01, w11, 2);
-      const sb = bilinear(source, off00, off10, off01, off11, w00, w10, w01, w11, 4);
-
-      const dstOff = (dy * canvasW + dx) * 6;
-      coverPixel(alpha, dy * canvasW + dx, Math.min(1, effectiveOp));
-
-      blendRgb48Pixel(canvas, dstOff, sr, sg, sb, effectiveOp);
-    }
-  }
+  runCanvasSourceU16(canvas, source, canvasW * canvasH * 3, srcW * srcH * 3, (dstU16, srcU16) => {
+    scanAffineRows({
+      srcU16,
+      dstU16,
+      srcW,
+      srcH,
+      canvasW,
+      ...bounds,
+      invA,
+      invB,
+      invC,
+      invD,
+      invTx,
+      invTy,
+      op,
+      borderRadius,
+      topCorner: corners.top,
+      botCorner: corners.bot,
+      alpha,
+      sourceAlpha,
+      canvasMask,
+      taps,
+    });
+  });
 }
 
 /**
@@ -872,13 +1105,6 @@ export function blitRgb48leAffine(
  */
 export type ObjectFit = "fill" | "cover" | "contain" | "none" | "scale-down";
 
-/**
- * Parse a single axis of a CSS `object-position` string into a fraction of
- * the slack space along that axis. Percentages may lie outside `[0, 1]`.
- *
- * Defaults to 0.5 (centered) for unrecognized inputs to match CSS, which
- * resolves invalid `object-position` values to the initial value (`50% 50%`).
- */
 /** A single axis of `object-position`: a fraction of the slack space, or an absolute length. */
 type ObjectPositionAxis = { kind: "fraction"; value: number } | { kind: "px"; value: number };
 
@@ -904,11 +1130,6 @@ function parseObjectPositionAxis(value: string, _axis: "x" | "y"): ObjectPositio
 /**
  * Parse a CSS `object-position` string like `"50% 50%"`, `"center top"`, or
  * `"25% 75%"` into fractions for X and Y, preserving percentages outside `[0, 1]`.
- *
- * The fractions express how the slack space (the portion of the layout box
- * not covered by the rendered content) should be distributed between the
- * leading and trailing edges. `0` aligns to the left/top, `1` to the
- * right/bottom, `0.5` (the default) centers the content.
  */
 function parseObjectPosition(css: string | undefined): {
   x: ObjectPositionAxis;
@@ -935,11 +1156,6 @@ function parseObjectPosition(css: string | undefined): {
 
 /**
  * Compute the rendered rectangle for an `object-fit` value.
- *
- * Returns the destination box (`dx`, `dy`, `dw`, `dh`) where the source image
- * lands inside the layout box. For `cover` the rectangle extends past the
- * layout box on the crop axis; the resampler clamps that overflow to the
- * destination buffer bounds.
  */
 function computeObjectFitRect(
   srcW: number,
@@ -958,7 +1174,6 @@ function computeObjectFitRect(
     renderedW = srcW;
     renderedH = srcH;
   } else if (fit === "scale-down") {
-    // Pick the smaller of `none` and `contain` rendered sizes.
     const scale = Math.min(dstW / srcW, dstH / srcH, 1);
     renderedW = srcW * scale;
     renderedH = srcH * scale;
@@ -967,7 +1182,6 @@ function computeObjectFitRect(
     renderedW = srcW * scale;
     renderedH = srcH * scale;
   } else {
-    // contain
     const scale = Math.min(dstW / srcW, dstH / srcH);
     renderedW = srcW * scale;
     renderedH = srcH * scale;
@@ -977,24 +1191,91 @@ function computeObjectFitRect(
   return { dx, dy, dw: renderedW, dh: renderedH };
 }
 
+function resampleObjectFitU16(
+  dstU16: Uint16Array,
+  srcU16: Uint16Array,
+  args: {
+    srcW: number;
+    srcH: number;
+    dstW: number;
+    xMin: number;
+    xMax: number;
+    yMin: number;
+    yMax: number;
+    rectDx: number;
+    rectDy: number;
+    invScaleX: number;
+    invScaleY: number;
+  },
+): void {
+  const { srcW, srcH, dstW, xMin, xMax, yMin, yMax, rectDx, rectDy, invScaleX, invScaleY } = args;
+  const spanW = xMax - xMin;
+  const xOff0 = new Int32Array(spanW);
+  const xOff1 = new Int32Array(spanW);
+  const xFx = new Float64Array(spanW);
+  const xIfx = new Float64Array(spanW);
+  for (let i = 0; i < spanW; i++) {
+    const sx = (xMin + i + 0.5 - rectDx) * invScaleX - 0.5;
+    const sxc = Math.max(0, Math.min(srcW - 1, sx));
+    const x0 = sxc | 0;
+    const x1 = Math.min(x0 + 1, srcW - 1);
+    const fx = sxc - x0;
+    xOff0[i] = x0 * 3;
+    xOff1[i] = x1 * 3;
+    xFx[i] = fx;
+    xIfx[i] = 1 - fx;
+  }
+
+  const srcRowU16 = srcW * 3;
+  const dstRowU16 = dstW * 3;
+  for (let dy = yMin; dy < yMax; dy++) {
+    const sy = (dy + 0.5 - rectDy) * invScaleY - 0.5;
+    const syc = Math.max(0, Math.min(srcH - 1, sy));
+    const y0 = syc | 0;
+    const y1 = Math.min(y0 + 1, srcH - 1);
+    const fy = syc - y0;
+    const ify = 1 - fy;
+    const r0 = y0 * srcRowU16;
+    const r1 = y1 * srcRowU16;
+    let dstOff = dy * dstRowU16 + xMin * 3;
+
+    for (let i = 0; i < spanW; i++) {
+      const xo0 = xOff0[i]!;
+      const xo1 = xOff1[i]!;
+      const fx = xFx[i]!;
+      const ifx = xIfx[i]!;
+      const w00 = ifx * ify;
+      const w10 = fx * ify;
+      const w01 = ifx * fy;
+      const w11 = fx * fy;
+      const o00 = r0 + xo0;
+      const o10 = r0 + xo1;
+      const o01 = r1 + xo0;
+      const o11 = r1 + xo1;
+
+      dstU16[dstOff] = Math.round(
+        srcU16[o00]! * w00 + srcU16[o10]! * w10 + srcU16[o01]! * w01 + srcU16[o11]! * w11,
+      );
+      dstU16[dstOff + 1] = Math.round(
+        srcU16[o00 + 1]! * w00 +
+          srcU16[o10 + 1]! * w10 +
+          srcU16[o01 + 1]! * w01 +
+          srcU16[o11 + 1]! * w11,
+      );
+      dstU16[dstOff + 2] = Math.round(
+        srcU16[o00 + 2]! * w00 +
+          srcU16[o10 + 2]! * w10 +
+          srcU16[o01 + 2]! * w01 +
+          srcU16[o11 + 2]! * w11,
+      );
+      dstOff += 3;
+    }
+  }
+}
+
 /**
  * Resample an `rgb48le` image buffer into a destination box of `dstW × dstH`,
  * honoring CSS `object-fit` and `object-position` semantics.
- *
- * Used at HDR-image setup so the per-frame blit can treat the buffer as if it
- * were sized to the element's layout box, mirroring how browsers render
- * `<img object-fit:…>` for SDR content. Pixels that fall outside the rendered
- * rectangle (the letterboxed/pillarboxed area for `contain` and `none`) are
- * filled with opaque black, matching the default background for replaced
- * elements without a transparent canvas.
- *
- * Sampling is bilinear, which is what `blitRgb48leAffine` already uses for
- * its on-canvas affine scale, so a one-time resample here matches the visual
- * quality the rest of the pipeline produces.
- *
- * Returns the source buffer unchanged when `dstW === srcW && dstH === srcH`
- * and `fit === "fill"`, so callers can call this unconditionally without
- * paying for an unnecessary copy.
  */
 export function resampleRgb48leObjectFit(
   source: Buffer,
@@ -1019,61 +1300,32 @@ export function resampleRgb48leObjectFit(
 
   const pos = parseObjectPosition(objectPosition);
   const rect = computeObjectFitRect(srcW, srcH, dstW, dstH, fit, pos);
-  const dst = Buffer.alloc(dstW * dstH * 6); // pre-zeroed → opaque black background
+  const dst = Buffer.alloc(dstW * dstH * 6);
 
-  const stride = dstW * 6;
-  // For each destination pixel that lies inside the rendered rect, sample
-  // the source bilinearly. Pixels outside the rect are left as the
-  // pre-zeroed black background (letterbox/pillarbox area).
   const xMin = Math.max(0, Math.floor(rect.dx));
   const yMin = Math.max(0, Math.floor(rect.dy));
   const xMax = Math.min(dstW, Math.ceil(rect.dx + rect.dw));
   const yMax = Math.min(dstH, Math.ceil(rect.dy + rect.dh));
 
-  if (rect.dw <= 0 || rect.dh <= 0) {
+  if (rect.dw <= 0 || rect.dh <= 0 || xMin >= xMax || yMin >= yMax) {
     return dst;
   }
 
-  const invScaleX = srcW / rect.dw;
-  const invScaleY = srcH / rect.dh;
-
-  for (let dy = yMin; dy < yMax; dy++) {
-    const rowOff = dy * stride;
-    const sy = (dy + 0.5 - rect.dy) * invScaleY - 0.5;
-    const syc = Math.max(0, Math.min(srcH - 1, sy));
-    const y0 = Math.floor(syc);
-    const y1 = Math.min(y0 + 1, srcH - 1);
-    const fy = syc - y0;
-    const ify = 1 - fy;
-
-    for (let dx = xMin; dx < xMax; dx++) {
-      const sx = (dx + 0.5 - rect.dx) * invScaleX - 0.5;
-      const sxc = Math.max(0, Math.min(srcW - 1, sx));
-      const x0 = Math.floor(sxc);
-      const x1 = Math.min(x0 + 1, srcW - 1);
-      const fx = sxc - x0;
-      const ifx = 1 - fx;
-
-      const off00 = (y0 * srcW + x0) * 6;
-      const off10 = (y0 * srcW + x1) * 6;
-      const off01 = (y1 * srcW + x0) * 6;
-      const off11 = (y1 * srcW + x1) * 6;
-
-      const w00 = ifx * ify;
-      const w10 = fx * ify;
-      const w01 = ifx * fy;
-      const w11 = fx * fy;
-
-      const r = bilinear(source, off00, off10, off01, off11, w00, w10, w01, w11, 0);
-      const g = bilinear(source, off00, off10, off01, off11, w00, w10, w01, w11, 2);
-      const b = bilinear(source, off00, off10, off01, off11, w00, w10, w01, w11, 4);
-
-      const dstOff = rowOff + dx * 6;
-      dst.writeUInt16LE(Math.round(r), dstOff);
-      dst.writeUInt16LE(Math.round(g), dstOff + 2);
-      dst.writeUInt16LE(Math.round(b), dstOff + 4);
-    }
-  }
+  runCanvasSourceU16(dst, source, dstW * dstH * 3, srcW * srcH * 3, (dstU16, srcU16) => {
+    resampleObjectFitU16(dstU16, srcU16, {
+      srcW,
+      srcH,
+      dstW,
+      xMin,
+      xMax,
+      yMin,
+      yMax,
+      rectDx: rect.dx,
+      rectDy: rect.dy,
+      invScaleX: srcW / rect.dw,
+      invScaleY: srcH / rect.dh,
+    });
+  });
 
   return dst;
 }
@@ -1238,13 +1490,36 @@ export function alphaPlaneToGrey(alpha: AlphaPlane, grey: Buffer): void {
   }
 }
 
+function greyToAlphaPlaneFast(g16: Uint16Array, alpha: AlphaPlane, c16: Uint16Array): number {
+  const count = alpha.length;
+  let clamped = 0;
+  for (let i = 0, p = 0; i < count; i++, p += 3) {
+    const g0 = g16[p]!;
+    const g1 = g16[p + 1]!;
+    const g2 = g16[p + 2]!;
+    const a = Math.max(g0, g1, g2);
+    alpha[i] = a;
+    for (let c = 0; c < 3; c++) {
+      if (c16[p + c]! > a) {
+        c16[p + c] = a;
+        clamped++;
+      }
+    }
+  }
+  return clamped;
+}
+
 /**
  * Alpha is the max of the transitioned grey's channels: it covers each colour channel a channel
  * split moved the same way. Colour above it (a non-linear effect) is clamped; returns the count.
  */
 export function greyToAlphaPlane(grey: Buffer, alpha: AlphaPlane, colour: Buffer): number {
+  const count = alpha.length;
+  const g16 = asAlignedU16(grey, count * 3);
+  const c16 = asAlignedU16(colour, count * 3);
+  if (g16 && c16) return greyToAlphaPlaneFast(g16, alpha, c16);
   let clamped = 0;
-  for (let i = 0; i < alpha.length; i++) {
+  for (let i = 0; i < count; i++) {
     const a = Math.max(
       grey.readUInt16LE(i * 6),
       grey.readUInt16LE(i * 6 + 2),
@@ -1263,15 +1538,62 @@ export function greyToAlphaPlane(grey: Buffer, alpha: AlphaPlane, colour: Buffer
 
 /** Splits an rgba64le frame into rgb48le colour and its alpha plane. */
 export function splitRgba64le(rgba: Buffer, colour: Buffer, alpha: AlphaPlane): void {
-  for (let i = 0; i < alpha.length; i++) {
+  const count = alpha.length;
+  const r16 = asAlignedU16(rgba, count * 4);
+  const c16 = asAlignedU16(colour, count * 3);
+  if (r16 && c16) {
+    for (let i = 0, s = 0, d = 0; i < count; i++, s += 4, d += 3) {
+      c16[d] = r16[s]!;
+      c16[d + 1] = r16[s + 1]!;
+      c16[d + 2] = r16[s + 2]!;
+      alpha[i] = r16[s + 3]!;
+    }
+    return;
+  }
+  for (let i = 0; i < count; i++) {
     rgba.copy(colour, i * 6, i * 8, i * 8 + 6);
     alpha[i] = rgba.readUInt16LE(i * 8 + 6);
   }
 }
 
+function unpremultiplyChannel(v: number, a: number): number {
+  const scaled = Math.round((v * 65535) / a);
+  return scaled > 65535 ? 65535 : scaled;
+}
+
+function premultipliedToRgba64leFast(c16: Uint16Array, alpha: AlphaPlane, o16: Uint16Array): void {
+  const count = alpha.length;
+  for (let i = 0, s = 0, d = 0; i < count; i++, s += 3, d += 4) {
+    const a = alpha[i]!;
+    if (a === 65535) {
+      o16[d] = c16[s]!;
+      o16[d + 1] = c16[s + 1]!;
+      o16[d + 2] = c16[s + 2]!;
+      o16[d + 3] = 65535;
+    } else if (a === 0) {
+      o16[d] = 0;
+      o16[d + 1] = 0;
+      o16[d + 2] = 0;
+      o16[d + 3] = 0;
+    } else {
+      o16[d] = unpremultiplyChannel(c16[s]!, a);
+      o16[d + 1] = unpremultiplyChannel(c16[s + 1]!, a);
+      o16[d + 2] = unpremultiplyChannel(c16[s + 2]!, a);
+      o16[d + 3] = a;
+    }
+  }
+}
+
 /** Straight-alpha rgba64le for the encoder (ProRes 4444 and VP9 alpha take straight alpha). */
 export function premultipliedToRgba64le(colour: Buffer, alpha: AlphaPlane, out: Buffer): void {
-  for (let i = 0; i < alpha.length; i++) {
+  const count = alpha.length;
+  const c16 = asAlignedU16(colour, count * 3);
+  const o16 = asAlignedU16(out, count * 4);
+  if (c16 && o16) {
+    premultipliedToRgba64leFast(c16, alpha, o16);
+    return;
+  }
+  for (let i = 0; i < count; i++) {
     const a = alpha[i] ?? 0;
     for (let c = 0; c < 3; c++) {
       const v =
