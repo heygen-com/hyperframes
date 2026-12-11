@@ -55,7 +55,11 @@ import { type Fps, fpsToFfmpegArg, fpsToNumber } from "@hyperframes/core";
 import type { EncoderOptions, EncodeResult, MuxResult } from "./chunkEncoder.types.js";
 import { appendVp9CpuUsedArg, vp9Deadline } from "./vp9Options.js";
 import { describeVideoEncoderArgs, type VideoEncoderSettings } from "./videoEncoderSettings.js";
-import { appendSoftwareEncoderThreadsArg } from "./softwareEncoderThreads.js";
+import {
+  appendFilterThreadsArg,
+  appendInputDecodeThreadsArg,
+  appendSoftwareEncoderThreadsArg,
+} from "./softwareEncoderThreads.js";
 import { appendRenderProvenanceArgs } from "../utils/renderProvenance.js";
 import { createStagingDir, toWin32LongPath } from "@hyperframes/core/atomic-file";
 import {
@@ -145,6 +149,14 @@ async function shouldCopyAacSidecar(
     // Preserve the pre-existing fallback for invalid or unprobeable sidecars:
     // let the final ffmpeg transcode path surface the actionable mux error.
     return false;
+  }
+}
+
+// Profile 4444's 47k bits/MB budget always picks q=1 on non-flat slices; skip the quantizer search.
+export function appendProresEncoderArgs(args: string[], preset: string): void {
+  args.push("-c:v", "prores_ks", "-profile:v", preset, "-vendor", "apl0");
+  if (preset === "4444" || preset === "4") {
+    args.push("-qscale:v", "1");
   }
 }
 
@@ -330,7 +342,10 @@ export function buildEncoderArgs(
   }
 
   // Without -xerror, ffmpeg ends the video at the first frame file it cannot read and still exits 0.
-  const args: string[] = ["-xerror", ...inputArgs, "-r", fpsToFfmpegArg(fps)];
+  const args: string[] = ["-xerror"];
+  appendInputDecodeThreadsArg(args);
+  args.push(...inputArgs, "-r", fpsToFfmpegArg(fps));
+  appendFilterThreadsArg(args);
   const shouldUseGpu = useGpu && gpuEncoder !== null;
   appendRateCapArgs(args, options);
 
@@ -468,6 +483,7 @@ export function buildEncoderArgs(
     args.push("-deadline", vp9Deadline(preset, vp9DeadlineSetting));
     args.push("-row-mt", "1");
     appendVp9CpuUsedArg(args, vp9CpuUsed);
+    appendSoftwareEncoderThreadsArg(args, "libvpx-vp9");
     args.push("-vf", sdrFilterKeepingAlpha(pixelFormat));
 
     // `-auto-alt-ref 0` is mandatory for chunk concat-copy: libvpx-vp9's
@@ -491,7 +507,8 @@ export function buildEncoderArgs(
       args.push("-metadata:s:v:0", "alpha_mode=1");
     }
   } else if (codec === "prores") {
-    args.push("-c:v", "prores_ks", "-profile:v", preset, "-vendor", "apl0");
+    appendProresEncoderArgs(args, preset);
+    appendSoftwareEncoderThreadsArg(args, "prores_ks");
     args.push("-vf", SDR_RGB_TO_TAGGED_BT709_FILTER);
     args.push("-pix_fmt", pixelFormat);
     appendRenderProvenanceArgs(args, outputPath);

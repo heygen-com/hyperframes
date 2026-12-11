@@ -1244,6 +1244,8 @@ export interface ParallelCaptureHooks {
   ) => Promise<void>;
   /** A worker failed before it finished `prepareSession`, so its share will not arrive. */
   onSessionUnprepared?: (workerId: number) => void;
+  /** Post-draw per-browser RSS already measured during calibration; allows launching workers in parallel. */
+  knownBrowserRssMb?: number;
 }
 
 interface SessionPreparation {
@@ -1398,10 +1400,22 @@ async function launchWithinMemory(
     onLoaded?: (session: CaptureSession) => Promise<void>,
   ) => Promise<WorkerResult>,
   drawnRssMb: () => Promise<number | undefined>,
+  knownBrowserRssMb?: number,
 ): Promise<WorkerResult[]> {
   const [first] = tasks;
   if (!first || tasks.length === 1) return Promise.all(tasks.map((task) => run(task)));
   const requested = tasks.length;
+  if (knownBrowserRssMb !== undefined && knownBrowserRssMb > 0) {
+    const keep = workersWithinMemory(requested, knownBrowserRssMb);
+    if (shrinkTasks(tasks, keep)) {
+      console.warn("[Parallel] capture workers capped to fit memory", {
+        requested,
+        keep,
+        browserRssMb: knownBrowserRssMb,
+      });
+    }
+    return Promise.all(tasks.map((task) => run(task)));
+  }
   let release!: () => void;
   const loaded = new Promise<void>((resolve) => (release = resolve));
   const firstResult = run(first, async (session) => {
@@ -1469,6 +1483,15 @@ async function measureDrawnRssMb(
   const closing = launch.then(closeCaptureSession).catch(() => {});
   if (opened) await closing;
   return rss;
+}
+
+function parallelKnownBrowserRssMb(
+  hooks: ParallelCaptureHooks | undefined,
+  config: Partial<EngineConfig> | undefined,
+): number | undefined {
+  return !hooks?.verifyFirstSession && config?.allowNoWebGlFallback !== true
+    ? hooks?.knownBrowserRssMb
+    : undefined;
 }
 
 export async function executeParallelCapture(
@@ -1607,16 +1630,20 @@ export async function executeParallelCapture(
   );
   const probeLimitMs =
     setupLimitMs > 0 ? Math.min(MEMORY_PROBE_MS, setupLimitMs / 2) : MEMORY_PROBE_MS;
-  const results = await launchWithinMemory(tasks, runTask, () =>
-    measureDrawnRssMb(
-      serverUrl,
-      workDir,
-      middle,
-      captureOptions,
-      config,
-      workerSignal,
-      probeLimitMs,
-    ),
+  const results = await launchWithinMemory(
+    tasks,
+    runTask,
+    () =>
+      measureDrawnRssMb(
+        serverUrl,
+        workDir,
+        middle,
+        captureOptions,
+        config,
+        workerSignal,
+        probeLimitMs,
+      ),
+    parallelKnownBrowserRssMb(hooks, config),
   );
 
   flagSilentWorkerExits(results);
