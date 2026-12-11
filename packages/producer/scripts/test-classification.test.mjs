@@ -6,6 +6,7 @@ import {
   discoverProducerTests,
   summarizeTests,
 } from "./test-classification.mjs";
+import { parseShardSpec, selectShard } from "./run-test-lane.mjs";
 
 describe("producer test classification", () => {
   it("keeps the integration list out of the selection logic the reachability check pins", () => {
@@ -89,4 +90,19 @@ it("selects the distributed smoke and playback parity tests as integration tests
     selected,
     files.map((file) => ({ file, runner: "bun", lane: "integration" })),
   );
+});
+
+// fails without the fix: run-test-lane.mjs had no shard partitioning or validation.
+it("partitions every producer integration test across 3 balanced shards exactly once", () => {
+  const integration = discoverProducerTests().filter((entry) => entry.lane === "integration");
+  const shards = ["1/3", "2/3", "3/3"].map((spec) => selectShard(integration, spec));
+  const seen = shards.flatMap((shard) => shard.map((entry) => entry.file)).sort();
+  const expected = integration.map((entry) => entry.file).sort();
+  assert.deepEqual(seen, expected);
+  assert.equal(new Set(seen).size, expected.length);
+  for (const shard of shards) assert.ok(shard.length > 0);
+  assert.deepEqual(selectShard(integration, ""), integration);
+  assert.throws(() => parseShardSpec("0/3"), /Invalid shard/);
+  assert.throws(() => parseShardSpec("4/3"), /Invalid shard/);
+  assert.throws(() => parseShardSpec("abc"), /Invalid shard/);
 });

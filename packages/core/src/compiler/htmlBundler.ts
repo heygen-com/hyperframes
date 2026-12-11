@@ -62,6 +62,7 @@ import {
 } from "./htmlDocument";
 // rewriteSubCompPaths functions are used by inlineSubCompositions (shared module)
 import {
+  emitScopedCompositionRuntimeScript,
   emitVariablesByCompScript,
   dedupeFontFaceRules,
   hoistFontFaceRules,
@@ -807,6 +808,17 @@ function coalesceHeadStylesAndBodyScripts(
     [...document.querySelectorAll("body script")],
     isPinned,
   )) {
+    if (members.length === 1) {
+      const el = members[0]!;
+      const raw = (el.textContent || "").trim();
+      el.remove();
+      if (!raw) continue;
+      const inlineScript = document.createElement("script");
+      inlineScript.textContent = inlineScriptSource(raw, provenance);
+      if (anchor) anchor.before(inlineScript);
+      else document.body.appendChild(inlineScript);
+      continue;
+    }
     const mergedJs = joinJsChunks(members.map((el) => el.textContent || ""));
     if (mergedJs && !parsesAsScript(mergedJs)) {
       for (const el of members)
@@ -1077,6 +1089,8 @@ function hoistCompositionScripts(
     compScriptChunks: DeferredScriptChunk[];
     importMaps: ImportMap[];
     moduleScripts: string[];
+    useSharedScopedRuntime: boolean;
+    onUsedSharedScopedRuntime: () => void;
   },
 ): void {
   for (const scriptEl of executableScripts(container)) {
@@ -1092,7 +1106,12 @@ function hoistCompositionScripts(
           ),
         );
     } else if (!externalSrc && type === "module") {
-      const prelude = opts.compId ? scopedModulePrelude(opts.runtimeCompId || opts.compId) : "";
+      if (opts.compId && opts.useSharedScopedRuntime) opts.onUsedSharedScopedRuntime();
+      const prelude = opts.compId
+        ? scopedModulePrelude(opts.runtimeCompId || opts.compId, undefined, {
+            sharedRuntime: opts.useSharedScopedRuntime,
+          })
+        : "";
       opts.moduleScripts.push(prelude + (scriptEl.textContent || ""));
     } else if (externalSrc) {
       hoistExternalScript(
@@ -1104,6 +1123,7 @@ function hoistCompositionScripts(
         readExternalScriptAttributes(scriptEl),
       );
     } else {
+      if (opts.compId && opts.useSharedScopedRuntime) opts.onUsedSharedScopedRuntime();
       opts.compScriptChunks.push(
         opts.compId
           ? wrapScopedCompositionScript(
@@ -1113,6 +1133,8 @@ function hoistCompositionScripts(
               opts.runtimeScope,
               opts.runtimeCompId || opts.compId,
               opts.authoredRootId,
+              undefined,
+              { sharedRuntime: opts.useSharedScopedRuntime },
             )
           : wrapInlineScriptWithErrorBoundary(
               scriptEl.textContent || "",
@@ -1269,7 +1291,9 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
     host.hasAttribute("data-composition-src"),
   );
   const sceneSources = new Map<string, string | null>();
+  const useSharedScopedRuntime = Boolean(document.head);
   const subCompResult = inlineSubCompositions(document, subCompositionHosts, {
+    useSharedScopedRuntime,
     resolveHtml: (srcPath: string) => {
       const rel = resolveBundleSubCompositionPath(sourceDirRel, srcPath);
       const compPath = rel ? resolveProjectPath(rel) : null;
@@ -1325,6 +1349,10 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
   const scriptRuns: PartRun<DeferredScriptChunk>[] = [];
   const compStyleChunks: CompositionStyle[] = [];
   const compScriptChunks: DeferredScriptChunk[] = [];
+  let usedSharedScopedRuntime = subCompResult.usedSharedScopedRuntime;
+  const onUsedSharedScopedRuntime = () => {
+    usedSharedScopedRuntime = true;
+  };
   const compExternalLinks = [...subCompResult.externalLinks];
   const compVariablesByComp: Record<string, Record<string, unknown>> = {
     ...subCompResult.variablesByComp,
@@ -1463,6 +1491,8 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
           compScriptChunks,
           importMaps: subCompResult.importMaps,
           moduleScripts: subCompResult.moduleScripts,
+          useSharedScopedRuntime,
+          onUsedSharedScopedRuntime,
         });
 
         // Copy dimension attributes from inner root to host if not already set
@@ -1500,6 +1530,8 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
           compScriptChunks,
           importMaps: subCompResult.importMaps,
           moduleScripts: subCompResult.moduleScripts,
+          useSharedScopedRuntime,
+          onUsedSharedScopedRuntime,
         });
 
         host.innerHTML = innerDoc.body.innerHTML || "";
@@ -1543,6 +1575,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
   for (const css of compStyleChunks) pushRun(styleRuns, undefined, css);
   for (const chunk of compScriptChunks) pushRun(scriptRuns, undefined, chunk);
   emitVariablesByCompScript(document, compVariablesByComp);
+  if (usedSharedScopedRuntime) emitScopedCompositionRuntimeScript(document);
   for (const { scene, chunks } of styleRuns) {
     const join = scene ? joinCssHoistingImports : (css: string[]) => css.join("\n\n");
     for (const style of styleElementsFor(document, chunks, join)) {
@@ -1552,9 +1585,17 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
   }
   for (const { scene, chunks } of scriptRuns) {
     const texts = chunks.map((chunk) => (typeof chunk === "string" ? chunk : chunk()));
-    const joined = joinJsChunks(texts);
+    const nonEmpty = texts.filter((text) => text.trim().length > 0);
+    if (nonEmpty.length === 0) continue;
     const skipsRunMerge = Boolean(scene);
-    for (const text of parsesAsScript(joined) ? [joined] : texts.filter(Boolean)) {
+    const toEmit =
+      nonEmpty.length === 1
+        ? nonEmpty
+        : (() => {
+            const joined = joinJsChunks(nonEmpty);
+            return parsesAsScript(joined) ? [joined] : nonEmpty;
+          })();
+    for (const text of toEmit) {
       const script = document.createElement("script");
       if (scene) script.setAttribute(SCENE_PART_ATTR, scene);
       script.textContent = skipsRunMerge
