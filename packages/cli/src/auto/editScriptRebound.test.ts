@@ -11,6 +11,7 @@ const LOOK = '  let look = { fill: "#ffffff", opacity: 0.9 };';
 const EACH = '  document.querySelectorAll("#list li").forEach((item, i) => {';
 const ACT = '  const ACT = "focus";';
 const STEPS = "  const STEPS = [0.2, 0.5, 0.8];";
+const SAY = '  const SAY = ["One", "Two"];';
 const TWEEN = '  tl.to("#title", { y: 40, duration: 1 });';
 
 const PAGE = `<!doctype html>
@@ -25,7 +26,9 @@ const PAGE = `<!doctype html>
 ${STEPS}
 ${LOOK}
 ${ACT}
+${SAY}
   const title = document.getElementById("title");
+  title.textContent = SAY[0];
   function paint(el) {
 ${LOOP}
   }
@@ -89,6 +92,31 @@ describe("a kept form's names stand for what they stood for", () => {
       LOOK,
       `${LOOK}\n  const copy = look;\n  copy.fill = P.color;`,
     ],
+    ...[
+      "const [copy] = [look];",
+      "const copy = (() => look)();",
+      "const copy = P ? look : look;",
+      "const copy = look || look;",
+      "const copy = (0, look);",
+      "function get() {\n    return look;\n  }\n  const copy = get();",
+    ].map((copy) => [
+      `the looked-up object changed through ${copy.split("\n")[0]}`,
+      LOOK,
+      `${LOOK}\n  ${copy}\n  copy.fill = P.color;`,
+    ]),
+    ...[
+      "const box = [look];\n  box[0].fill = P.color;",
+      "((copy) => {\n    copy.fill = P.color;\n  })(look);",
+      "[look].forEach((copy) => {\n    copy.fill = P.color;\n  });",
+      "[look].map((copy) => (copy.fill = P.color));",
+      "for (const copy of [look]) copy.fill = P.color;",
+      "((copy = look) => {\n    copy.fill = P.color;\n  })();",
+      "try {\n    throw look;\n  } catch (copy) {\n    copy.fill = P.color;\n  }",
+    ].map((change) => [
+      `the looked-up object changed in ${change.split("\n")[0]}`,
+      LOOK,
+      `${LOOK}\n  ${change}`,
+    ]),
   ])("%s", (_name, old, now) => {
     expect(PAGE.split(old)).toHaveLength(2);
     expect(() => applied(PAGE, [{ old, new: now }])).toThrow(Refused);
@@ -111,6 +139,7 @@ describe("edits to words and numbers keep every form", () => {
     ],
     ["a list of numbers grown by one", STEPS, "  const STEPS = [0.1, 0.4, 0.9, 1.2];"],
     ["the key set to another plain word", ACT, '  const ACT = "blur";'],
+    ["a shown word set to a member's name", SAY, '  const SAY = ["open", "Two"];'],
     ["a number beside the lookup", "pick(STEPS, i) * 40", "pick(STEPS, i) * 60"],
     [
       "a tween added that leaves the names alone",
