@@ -60,6 +60,15 @@ test(
   },
 );
 
+// fails without the fix: CI's vitest colors its marks, so a color code, not a space, follows the ×.
+test("a failing test in vitest's colored output also gets the busiest processes", onWindows, () => {
+  const line =
+    " \u001b[31m\u00d7\u001b[39m \u001b[30m\u001b[46m chrome \u001b[49m\u001b[39m src/slow.browser.test.ts";
+  const step = runStep(["start", `${line} > stalls 20006ms`], 1, 7000, true);
+  assert.notEqual(step.status, 0, step.stderr);
+  assert.ok(step.stdout.includes(CPU), step.stdout);
+});
+
 test("a step with no failing test keeps no CPU samples", onWindows, () => {
   const step = runStep(["all fine", " \u2713 unit src/fast.test.ts > passes 3ms"], 0, 7000, true);
   assert.equal(step.status, 0, step.stderr);
