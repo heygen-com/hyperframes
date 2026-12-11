@@ -447,7 +447,7 @@ function definedAt(page: Page, call: Ast | null): Binding | null {
 function definedThrough(page: Page, node: Ast): Binding | null {
   const call = page.parents.get(node) ?? null;
   const global = definedAt(page, call);
-  return global && (call?.arguments as unknown[])[0] === node ? global : null;
+  return global && call && (call.arguments as unknown[])[0] === node ? global : null;
 }
 
 function defined(page: Page, call: Ast): void {
