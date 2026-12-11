@@ -3,7 +3,6 @@ import { lexer } from "css-tree";
 import { words } from "./editPieces.js";
 import { type Ast, isAst, nameOf } from "./editScope.js";
 import { gsapKey, nestedKey, quietCss } from "./editSinks.js";
-import { NODES_INTO, TEXT_INTO } from "./editTextInto.js";
 
 const VENDOR = /^(webkit|moz|ms|o)-/;
 
@@ -13,16 +12,10 @@ function cssProperty(name: string): boolean {
   return lexer.getProperty(VENDOR.test(kebab) ? `-${kebab}` : kebab) !== null;
 }
 
-const writesNodes = (name: string) => TEXT_INTO.has(name) || NODES_INTO.has(name);
-
 const PLAIN = words("className scrollTop scrollLeft drawSVG morphSVG");
 
 const inert = (name: string, value: unknown, isNumber: (node: unknown) => boolean) =>
-  name === "attr" ||
-  gsapKey(name) ||
-  PLAIN.has(name) ||
-  cssProperty(name) ||
-  (isNumber(value) && !writesNodes(name));
+  name === "attr" || gsapKey(name) || PLAIN.has(name) || cssProperty(name) || isNumber(value);
 
 function nestedInto(value: unknown, isNumber: (node: unknown) => boolean, out: Ast[]): void {
   if (!isAst(value)) return;

@@ -47,6 +47,7 @@ import {
 } from "./editSinks.js";
 import {
   callLandsInOther,
+  destructured,
   fixedValue,
   landsInOther,
   LOOKUPS,
@@ -540,12 +541,14 @@ const onIndex: Handler = (node, into, scopes) => {
   return [];
 };
 
-const heldCall = (name: string, node: Ast) =>
-  HELD_CALLS.has(name) && !CALLED.has(node) && !(TWEEN_CALLS.has(name) && SPENT.has(node));
+const heldCall = (name: string, node: Ast, from: unknown) =>
+  HELD_CALLS.has(name) &&
+  !CALLED.has(node) &&
+  !(TWEEN_CALLS.has(name) && (SPENT.has(node) || plainReceiver(from)));
 
-function readMember(name: string, node: Ast, into: Reach): void {
+function readMember(name: string, node: Ast, into: Reach, from: unknown): void {
   bump(into.members, name);
-  if (heldCall(name, node)) pin(into, HELD_CALL, node);
+  if (heldCall(name, node, from)) pin(into, HELD_CALL, node);
   if (KEY_SOURCES.has(name) && !READ_INTO.has(node)) pin(into, KEYS_HELD, node);
   if (name === "vars") pin(into, SETTINGS_HELD, node);
 }
@@ -565,7 +568,7 @@ const onMember: Handler = (node, into, scopes) => {
   if (property.type === "PrivateIdentifier") return ["property"];
   const name = nameOf(property) ?? "";
   HELD.add(node.object as Ast);
-  readMember(name, node, into);
+  readMember(name, node, into, node.object);
   memberForms(node, name, into, scopes);
   return ["property"];
 };
@@ -602,7 +605,7 @@ const onKey: Handler = (node, into, scopes) => {
 };
 
 function patternKey(one: Ast, into: Reach, scopes: Set<string>[]): void {
-  if (!one.computed) return readMember(nameOf(one.key) ?? "", one, into);
+  if (!one.computed) return readMember(nameOf(one.key) ?? "", one, into, destructured(one));
   pin(into, COMPUTED, one);
   scriptWalk(one.key as Ast, scopes, into);
 }

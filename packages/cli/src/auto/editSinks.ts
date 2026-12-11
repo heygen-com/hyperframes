@@ -93,7 +93,7 @@ const TWEEN_KEYS = words(
     "reversed runBackwards lazy id callbackScope inherit onStart onComplete onUpdate onRepeat onReverseComplete " +
     "onInterrupt onStartParams onCompleteParams onUpdateParams onRepeatParams onReverseCompleteParams " +
     "smoothChildTiming autoRemoveChildren modifiers snap motionPath scrollTrigger clearProps attr easeEach data parent " +
-    "stringFilter autoRevert",
+    "stringFilter autoRevert easeReverse",
 );
 
 export const gsapKey = (name: string): boolean => TWEEN_KEYS.has(name);
