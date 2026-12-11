@@ -45,6 +45,7 @@ import {
   detectTransfer,
   extractAllVideoFrames,
   extractMediaMetadata,
+  probeImageColorSpaceFast,
   gradingKeepsSdr,
   isVideoPastTimelineEnd,
   isHdrColorSpace,
@@ -405,6 +406,8 @@ export async function probeColorSpaceSafely(
   path: string,
   log: ProducerLogger | undefined,
 ): Promise<VideoColorSpace | null> {
+  const fast = await probeImageColorSpaceFast(path);
+  if (fast.handled) return fast.colorSpace;
   try {
     const meta = await extractMediaMetadata(path);
     return meta.colorSpace;

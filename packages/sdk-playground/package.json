@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "node ../../node_modules/typescript-native/bin/tsc --noEmit",
     "test": "vitest run"
   },
   "dependencies": {

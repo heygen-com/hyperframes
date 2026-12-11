@@ -7,6 +7,8 @@ import { isSafePath } from "../helpers/safePath.js";
 import {
   ID_PATH,
   isHistoryId,
+  isMountPointHere,
+  type ProjectRecord,
   readId,
   readIdOffThread,
   readRecord,
@@ -204,30 +206,37 @@ async function abandonedProject(
 ): Promise<string | null> {
   const record = await readRecordOffThread(home);
   const dir = record?.dir;
-  if (typeof dir !== "string") return null;
+  if (!record || typeof dir !== "string") return null;
   if (
     !lowDisk &&
     now - (await lastUsedOffThread(home)) < KEEP_GONE_PROJECT_HISTORY_MS &&
     !isSafePath(tempDir, dir)
   )
     return null;
-  return (await projectGone(dir, id, record?.dev, tempDir)) ? dir : null;
+  return (await projectGone(dir, id, record, tempDir)) ? dir : null;
 }
 
 async function projectGone(
   dir: string,
   id: string,
-  dev: unknown,
+  record: ProjectRecord,
   tempDir: string,
 ): Promise<boolean> {
-  if (!(await statOffThread(join(dir, ID_PATH)))) return diskStillHere(dir, dev, tempDir);
+  if (!(await statOffThread(join(dir, ID_PATH)))) return diskStillHere(dir, record, tempDir);
   // An id file this version cannot read is refused, never replaced, so its history is still the project's.
   const there = await readIdOffThread(dir);
   return there !== null && there !== id;
 }
 
 /** A project without its id is gone only if the disk that held it is here: an unmounted drive or share keeps it. */
-async function diskStillHere(dir: string, dev: unknown, tempDir: string): Promise<boolean> {
+async function diskStillHere(
+  dir: string,
+  record: ProjectRecord,
+  tempDir: string,
+): Promise<boolean> {
+  if (typeof record.mount === "string") {
+    return isMountPointHere(record.mount);
+  }
   let at = dir;
   let stat = await statOffThread(at);
   while (!stat) {
@@ -235,7 +244,7 @@ async function diskStillHere(dir: string, dev: unknown, tempDir: string): Promis
     at = dirname(at);
     stat = await statOffThread(at);
   }
-  if (typeof dev === "number") return stat.dev === dev;
+  if (typeof record.dev === "number") return stat.dev === record.dev;
   // Recorded before `dev`: a missing folder may sit on an unmounted disk, so only an emptied folder or temp counts.
   return at === dir || isSafePath(tempDir, at);
 }

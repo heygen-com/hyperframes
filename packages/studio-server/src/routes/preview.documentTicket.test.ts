@@ -213,7 +213,7 @@ describe("the secret of a page whose own code can run before the runtime or bloc
     `<!doctype html><html><html onclick=go()><head>${RUNTIME}</head></html>`,
     `<!doctype html><html><head><link rel="stylesheet" href="/a.css" onload="go()">${RUNTIME}</head></html>`,
     `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="script-src 'self'">${RUNTIME}</head></html>`,
-    `<!doctype html><html><head>${RUNTIME}<meta http-equiv="content-security-policy" content="script-src 'self'"></head></html>`,
+    `<!doctype html><html><head><meta http-equiv="content-security-policy" content="script-src 'self'">${RUNTIME}<meta http-equiv="content-security-policy" content="script-src *"></head></html>`,
     `<!doctype html><html><head><meta http-equiv="&#67;ontent-Security-Policy" content="script-src 'self'">${RUNTIME}</head></html>`,
     `<!doctype html><html><head><script data-hyperframes-preview-runtime="1" defer src="/api/runtime.js"></script></head></html>`,
     `<!doctype html><html><head><script data-hyperframes-preview-runtime="1" async src="/api/runtime.js"></script></head></html>`,
@@ -221,6 +221,13 @@ describe("the secret of a page whose own code can run before the runtime or bloc
     `<!doctype html><html><head><script data-hyperframes-preview-runtime="1" src="/api/runtime.js" onerror="go()"></script></head></html>`,
   ])("is not on the page: %s", (html) => {
     expect(withDocumentSecret(html, "s1", RUNTIME_URL)).toBe(html);
+  });
+
+  it.each([
+    `<!doctype html><html><head>${RUNTIME}<meta http-equiv="content-security-policy" content="script-src 'self'"></head></html>`,
+    `<!doctype html><html><head>${RUNTIME}<meta http-equiv="Content-Security-Policy" content="script-src 'self' 'unsafe-inline' *; connect-src 'self'"><script>go()</script></head></html>`,
+  ])("is on a page whose policy meta comes after the runtime: %s", (html) => {
+    expectBracketedRuntime(withDocumentSecret(html, "s1", RUNTIME_URL), "s1");
   });
 
   it("is on a page whose handlers only its body has", () => {

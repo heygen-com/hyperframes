@@ -73,6 +73,8 @@ export interface WorkerTask {
    * reorder window at O(workerCount) frames instead of O(totalFrames/N).
    */
   frameStride?: number;
+  /** Consecutive frames captured per stripe before advancing by `frameStride` (default 1). */
+  frameBlockSize?: number;
 }
 
 export interface WorkerResult {
@@ -88,6 +90,7 @@ export interface WorkerResult {
    * and gets misclassified as a silent death (see `synthesizeSilentWorkerExitError`).
    */
   frameStride?: number;
+  frameBlockSize?: number;
   durationMs: number;
   perf?: CapturePerfSummary;
   /** Mode of this worker's session once it initialised, on failure too. */
@@ -237,9 +240,34 @@ export function expectedFramesForTask(task: {
   startFrame: number;
   endFrame: number;
   frameStride?: number;
+  frameBlockSize?: number;
 }): number {
+  const span = Math.max(0, task.endFrame - task.startFrame);
+  if (span === 0) return 0;
   const stride = task.frameStride ?? 1;
-  return Math.max(0, Math.ceil((task.endFrame - task.startFrame) / stride));
+  const blockSize = task.frameBlockSize ?? 1;
+  if (blockSize <= 1) return Math.ceil(span / stride);
+  const fullStripes = Math.floor(span / stride);
+  const remainder = span - fullStripes * stride;
+  return fullStripes * blockSize + Math.min(remainder, blockSize);
+}
+
+function* taskFrameIndices(task: {
+  startFrame: number;
+  endFrame: number;
+  frameStride?: number;
+  frameBlockSize?: number;
+}): Generator<number> {
+  const stride = task.frameStride ?? 1;
+  const blockSize = task.frameBlockSize ?? 1;
+  if (blockSize <= 1) {
+    for (let i = task.startFrame; i < task.endFrame; i += stride) yield i;
+    return;
+  }
+  for (let blockStart = task.startFrame; blockStart < task.endFrame; blockStart += stride) {
+    const blockEnd = Math.min(blockStart + blockSize, task.endFrame);
+    for (let i = blockStart; i < blockEnd; i++) yield i;
+  }
 }
 
 /**
@@ -520,19 +548,34 @@ export function distributeFrames(
  * ordered writer (worker 1's first frame waits for ALL of worker 0's).
  * HF_DE_PARALLEL_STREAM spike; disk-path capture keeps contiguous chunks.
  */
+const DEFAULT_INTERLEAVE_BLOCK_SIZE = 16;
+
+export function resolveInterleaveBlockSize(
+  totalFrames: number,
+  workerCount: number,
+  maxBlockSize: number = DEFAULT_INTERLEAVE_BLOCK_SIZE,
+): number {
+  if (workerCount <= 1 || totalFrames <= 0) return 1;
+  return Math.max(1, Math.min(Math.floor(maxBlockSize), Math.floor(totalFrames / workerCount)));
+}
+
 export function distributeFramesInterleaved(
   totalFrames: number,
   workerCount: number,
   workDir: string,
   rangeStart: number = 0,
+  blockSize: number = 1,
 ): WorkerTask[] {
+  const effectiveBlock = Math.max(1, Math.floor(blockSize));
+  const activeWorkers = Math.min(workerCount, Math.ceil(totalFrames / effectiveBlock));
   const tasks: WorkerTask[] = [];
-  for (let i = 0; i < workerCount && i < totalFrames; i++) {
+  for (let i = 0; i < activeWorkers; i++) {
     tasks.push({
       workerId: i,
-      startFrame: rangeStart + i,
+      startFrame: rangeStart + i * effectiveBlock,
       endFrame: rangeStart + totalFrames,
-      frameStride: workerCount,
+      frameStride: activeWorkers * effectiveBlock,
+      ...(effectiveBlock > 1 ? { frameBlockSize: effectiveBlock } : {}),
       outputDir: join(workDir, `worker-${i}`),
       outputFrameOffset: rangeStart,
     });
@@ -559,31 +602,35 @@ export function shrinkTasks(tasks: WorkerTask[], keep: number): boolean {
   const first = tasks[0];
   if (!first || keep < 1 || keep >= tasks.length) return false;
   const stride = first.frameStride ?? 1;
+  const blockSize = first.frameBlockSize ?? 1;
   const contiguous = tasks.every(
     (task, i) =>
-      (task.frameStride ?? 1) === 1 && (i === 0 || task.startFrame === tasks[i - 1]!.endFrame),
+      (task.frameStride ?? 1) === 1 &&
+      (task.frameBlockSize ?? 1) === 1 &&
+      (i === 0 || task.startFrame === tasks[i - 1]!.endFrame),
   );
   const interleaved =
-    stride === tasks.length &&
+    stride === tasks.length * blockSize &&
     tasks.every(
       (task, i) =>
         task.frameStride === stride &&
-        task.startFrame === first.startFrame + i &&
+        (task.frameBlockSize ?? 1) === blockSize &&
+        task.startFrame === first.startFrame + i * blockSize &&
         task.endFrame === first.endFrame,
     );
   if (!contiguous && !interleaved) return false;
   const end = contiguous ? tasks[tasks.length - 1]!.endFrame : first.endFrame;
-  const split = (contiguous ? distributeFrames : distributeFramesInterleaved)(
-    end - first.startFrame,
-    keep,
-    "",
-    first.startFrame,
-  );
+  const split = contiguous
+    ? distributeFrames(end - first.startFrame, keep, "", first.startFrame)
+    : distributeFramesInterleaved(end - first.startFrame, keep, "", first.startFrame, blockSize);
   split.forEach((range, i) => {
     const task = tasks[i]!;
     task.startFrame = range.startFrame;
     task.endFrame = range.endFrame;
-    if (interleaved) task.frameStride = range.frameStride;
+    if (interleaved) {
+      task.frameStride = range.frameStride;
+      task.frameBlockSize = range.frameBlockSize;
+    }
   });
   tasks.splice(split.length);
   return true;
@@ -747,7 +794,7 @@ async function captureFrameRange(
     const dbgT0 = Date.now();
     const dbgWin = 40 * stride;
     let prev: { idx: number; encodeResult: Promise<Buffer> } | null = null;
-    for (let i = task.startFrame; i < task.endFrame; i += stride) {
+    for (const i of taskFrameIndices(task)) {
       if (signal?.aborted) throw new Error("Parallel worker cancelled");
       const time = (i * captureOptions.fps.den) / captureOptions.fps.num;
       if (dbg && i < task.startFrame + dbgWin) {
@@ -795,7 +842,7 @@ async function captureFrameRange(
     }
     return framesCaptured;
   }
-  for (let i = task.startFrame; i < task.endFrame; i += stride) {
+  for (const i of taskFrameIndices(task)) {
     if (signal?.aborted) throw new Error("Parallel worker cancelled");
     const time = (i * captureOptions.fps.den) / captureOptions.fps.num;
     const fileFrameIdx = i - outputOffset;
@@ -825,13 +872,14 @@ async function captureFrameRange(
  */
 export function selectVerifySampleIndicesForTask(
   sampleIndices: Iterable<number>,
-  task: Pick<WorkerTask, "startFrame" | "endFrame" | "frameStride">,
+  task: Pick<WorkerTask, "startFrame" | "endFrame" | "frameStride" | "frameBlockSize">,
 ): number[] {
   const stride = task.frameStride ?? 1;
+  const blockSize = task.frameBlockSize ?? 1;
   const selected: number[] = [];
   for (const idx of sampleIndices) {
     if (idx < task.startFrame || idx >= task.endFrame) continue;
-    if ((idx - task.startFrame) % stride !== 0) continue;
+    if ((idx - task.startFrame) % stride >= blockSize) continue;
     selected.push(idx);
   }
   return selected.sort((a, b) => a - b);
@@ -1141,6 +1189,7 @@ async function executeWorkerTask(
       startFrame: task.startFrame,
       endFrame: task.endFrame,
       frameStride: task.frameStride,
+      frameBlockSize: task.frameBlockSize,
       durationMs: Date.now() - startTime,
       perf,
       captureMode,
@@ -1174,6 +1223,7 @@ async function executeWorkerTask(
       startFrame: task.startFrame,
       endFrame: task.endFrame,
       frameStride: task.frameStride,
+      frameBlockSize: task.frameBlockSize,
       durationMs: Date.now() - startTime,
       perf,
       captureMode,
@@ -1244,6 +1294,8 @@ export interface ParallelCaptureHooks {
   ) => Promise<void>;
   /** A worker failed before it finished `prepareSession`, so its share will not arrive. */
   onSessionUnprepared?: (workerId: number) => void;
+  /** Post-draw per-browser RSS already measured during calibration; allows launching workers in parallel. */
+  knownBrowserRssMb?: number;
 }
 
 interface SessionPreparation {
@@ -1398,10 +1450,22 @@ async function launchWithinMemory(
     onLoaded?: (session: CaptureSession) => Promise<void>,
   ) => Promise<WorkerResult>,
   drawnRssMb: () => Promise<number | undefined>,
+  knownBrowserRssMb?: number,
 ): Promise<WorkerResult[]> {
   const [first] = tasks;
   if (!first || tasks.length === 1) return Promise.all(tasks.map((task) => run(task)));
   const requested = tasks.length;
+  if (knownBrowserRssMb !== undefined && knownBrowserRssMb > 0) {
+    const keep = workersWithinMemory(requested, knownBrowserRssMb);
+    if (shrinkTasks(tasks, keep)) {
+      console.warn("[Parallel] capture workers capped to fit memory", {
+        requested,
+        keep,
+        browserRssMb: knownBrowserRssMb,
+      });
+    }
+    return Promise.all(tasks.map((task) => run(task)));
+  }
   let release!: () => void;
   const loaded = new Promise<void>((resolve) => (release = resolve));
   const firstResult = run(first, async (session) => {
@@ -1471,6 +1535,15 @@ async function measureDrawnRssMb(
   return rss;
 }
 
+function parallelKnownBrowserRssMb(
+  hooks: ParallelCaptureHooks | undefined,
+  config: Partial<EngineConfig> | undefined,
+): number | undefined {
+  return !hooks?.verifyFirstSession && config?.allowNoWebGlFallback !== true
+    ? hooks?.knownBrowserRssMb
+    : undefined;
+}
+
 export async function executeParallelCapture(
   serverUrl: string,
   workDir: string,
@@ -1488,10 +1561,7 @@ export async function executeParallelCapture(
   // task spans nearly the full range while only actually capturing 1/stride
   // of it — dividing by stride here matches the loop in `captureFrameRange`
   // (`i += stride`) so progress doesn't plateau at ~1/workerCount.
-  const totalFrames = tasks.reduce(
-    (sum, t) => sum + Math.ceil((t.endFrame - t.startFrame) / (t.frameStride ?? 1)),
-    0,
-  );
+  const totalFrames = tasks.reduce((sum, t) => sum + expectedFramesForTask(t), 0);
   const workerProgress = new Map<number, number>();
   const workerPhases = new Map<number, ParallelWorkerPhaseDiagnostic>();
 
@@ -1607,16 +1677,20 @@ export async function executeParallelCapture(
   );
   const probeLimitMs =
     setupLimitMs > 0 ? Math.min(MEMORY_PROBE_MS, setupLimitMs / 2) : MEMORY_PROBE_MS;
-  const results = await launchWithinMemory(tasks, runTask, () =>
-    measureDrawnRssMb(
-      serverUrl,
-      workDir,
-      middle,
-      captureOptions,
-      config,
-      workerSignal,
-      probeLimitMs,
-    ),
+  const results = await launchWithinMemory(
+    tasks,
+    runTask,
+    () =>
+      measureDrawnRssMb(
+        serverUrl,
+        workDir,
+        middle,
+        captureOptions,
+        config,
+        workerSignal,
+        probeLimitMs,
+      ),
+    parallelKnownBrowserRssMb(hooks, config),
   );
 
   flagSilentWorkerExits(results);

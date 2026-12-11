@@ -1,6 +1,6 @@
 import type { Hono } from "hono";
 import type { StudioApiAdapter } from "../types.js";
-import { isPrivateProjectPath, walkDir } from "../helpers/safePath.js";
+import { isPrivateProjectPath, walkDirAsync } from "../helpers/safePath.js";
 import { isCompositionPath } from "../helpers/hfIdPersist.js";
 import { runOffThread } from "../helpers/subCompositionBuild.js";
 import { resolveProjectSignature } from "../helpers/projectSignature.js";
@@ -10,7 +10,8 @@ const PAGE_IN_PROGRESS_GRACE_MS = 5_000;
 
 type OneReadingOfAProject = Promise<{ files: string[]; compositions: string[] | undefined }>;
 
-async function scan(projectDir: string, files: string[]): OneReadingOfAProject {
+async function scan(projectDir: string): OneReadingOfAProject {
+  const files = (await walkDirAsync(projectDir)).filter((file) => !isPrivateProjectPath(file));
   const htmlFiles = files.filter(isCompositionPath);
   if (htmlFiles.length === 0) return { files, compositions: [] };
   const job = {
@@ -31,33 +32,24 @@ async function scan(projectDir: string, files: string[]): OneReadingOfAProject {
   return { files, compositions: undefined };
 }
 
-const scans = new Map<
-  string,
-  { last: OneReadingOfAProject; waiting?: { files: string[]; answer: OneReadingOfAProject } }
->();
+const scans = new Map<string, { last: OneReadingOfAProject; waiting?: OneReadingOfAProject }>();
 
 /** A project folder has one scan with the worker and at most one waiting behind it. Every listing that arrives
- * meanwhile shares the waiting one and its answer: the files the latest of them saw, and the compositions among those. */
-function listingOf(projectDir: string, files: string[]): OneReadingOfAProject {
+ * meanwhile shares the waiting one and its answer: one fresh directory walk and its compositions. */
+function listingOf(projectDir: string): OneReadingOfAProject {
   const now = scans.get(projectDir);
-  if (now?.waiting) {
-    now.waiting.files = files;
-    return now.waiting.answer;
-  }
-  const start = (seen: string[]): OneReadingOfAProject => {
-    const answer = scan(projectDir, seen).finally(() => {
+  if (now?.waiting) return now.waiting;
+  const start = (): OneReadingOfAProject => {
+    const answer = scan(projectDir).finally(() => {
       if (scans.get(projectDir)?.last === answer) scans.delete(projectDir);
     });
     scans.set(projectDir, { last: answer });
     return answer;
   };
-  if (!now) return start(files);
-  const waiting: { files: string[]; answer: OneReadingOfAProject } = {
-    files,
-    answer: now.last.then(() => start(waiting.files)),
-  };
+  if (!now) return start();
+  const waiting = now.last.then(() => start());
   now.waiting = waiting;
-  return waiting.answer;
+  return waiting;
 }
 
 export function registerProjectRoutes(api: Hono, adapter: StudioApiAdapter): void {
@@ -89,8 +81,7 @@ export function registerProjectRoutes(api: Hono, adapter: StudioApiAdapter): voi
   api.get("/projects/:id", async (c) => {
     const project = await adapter.resolveProject(c.req.param("id"));
     if (!project) return c.json({ error: "not found" }, 404);
-    const seen = walkDir(project.dir).filter((file) => !isPrivateProjectPath(file));
-    const { files, compositions } = await listingOf(project.dir, seen);
+    const { files, compositions } = await listingOf(project.dir);
     return c.json({ id: project.id, dir: project.dir, title: project.title, files, compositions });
   });
 }
