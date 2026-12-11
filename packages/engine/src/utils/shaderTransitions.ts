@@ -90,18 +90,28 @@ function getLinearToHlgLut(): Uint16Array {
   return linearToHlgLut;
 }
 
+function applyRgb48Lut(buf: Buffer, lut: Uint16Array): void {
+  const len = buf.byteLength >>> 1;
+  if (HOST_IS_LE && (buf.byteOffset & 1) === 0 && (buf.byteLength & 1) === 0) {
+    const u16 = new Uint16Array(buf.buffer, buf.byteOffset, len);
+    for (let i = 0; i < len; i++) {
+      u16[i] = lut[u16[i]!]!;
+    }
+    return;
+  }
+  for (let i = 0; i < len; i++) {
+    const off = i * 2;
+    buf.writeUInt16LE(lut[buf.readUInt16LE(off)] ?? 0, off);
+  }
+}
+
 /**
  * Convert an rgb48le buffer from HDR signal space to linear light, in-place.
  * Uses precomputed 65536-entry LUT for O(1) per-sample conversion.
  * @param transfer "pq" or "hlg"
  */
 export function hdrToLinear(buf: Buffer, transfer: "pq" | "hlg"): void {
-  const lut = transfer === "pq" ? getPqToLinearLut() : getHlgToLinearLut();
-  const len = buf.length / 2;
-  for (let i = 0; i < len; i++) {
-    const off = i * 2;
-    buf.writeUInt16LE(lut[buf.readUInt16LE(off)] ?? 0, off);
-  }
+  applyRgb48Lut(buf, transfer === "pq" ? getPqToLinearLut() : getHlgToLinearLut());
 }
 
 /**
@@ -110,12 +120,7 @@ export function hdrToLinear(buf: Buffer, transfer: "pq" | "hlg"): void {
  * @param transfer "pq" or "hlg"
  */
 export function linearToHdr(buf: Buffer, transfer: "pq" | "hlg"): void {
-  const lut = transfer === "pq" ? getLinearToPqLut() : getLinearToHlgLut();
-  const len = buf.length / 2;
-  for (let i = 0; i < len; i++) {
-    const off = i * 2;
-    buf.writeUInt16LE(lut[buf.readUInt16LE(off)] ?? 0, off);
-  }
+  applyRgb48Lut(buf, transfer === "pq" ? getLinearToPqLut() : getLinearToHlgLut());
 }
 
 // ── Cross-transfer conversion (HLG↔PQ) ──────────────────────────────────────
@@ -165,12 +170,7 @@ function getPqToHlgLut(): Uint16Array {
  */
 export function convertTransfer(buf: Buffer, from: "pq" | "hlg", to: "pq" | "hlg"): void {
   if (from === to) return;
-  const lut = from === "hlg" ? getHlgToPqLut() : getPqToHlgLut();
-  const len = buf.length / 2;
-  for (let i = 0; i < len; i++) {
-    const off = i * 2;
-    buf.writeUInt16LE(lut[buf.readUInt16LE(off)] ?? 0, off);
-  }
+  applyRgb48Lut(buf, from === "hlg" ? getHlgToPqLut() : getPqToHlgLut());
 }
 
 // ── Buffer sampling ───────────────────────────────────────────────────────────

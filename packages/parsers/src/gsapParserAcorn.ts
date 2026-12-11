@@ -2214,6 +2214,9 @@ function readTimelineTweens(
 
 /** Source offset of the first timeline or standalone GSAP MotionPathPlugin tween. */
 export function gsapScriptMotionPathFirstUseIndex(script: string): number | null {
+  if (!script.includes("motionPath") && !script.includes("\\u") && !script.includes("\\x")) {
+    return null;
+  }
   try {
     const ast = parseProgram(script);
     const scope = collectScopeBindings(ast);
@@ -2309,6 +2312,7 @@ export interface GsapLabelEntry {
  * Pure — no side effects, no DOM, no Date.now.
  */
 export function extractGsapLabels(script: string): GsapLabelEntry[] {
+  if (!script.includes("addLabel")) return [];
   try {
     const ast = acorn.parse(script, {
       ecmaVersion: "latest",

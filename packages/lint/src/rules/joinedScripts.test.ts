@@ -4,9 +4,10 @@ import { lintHyperframeHtml } from "../hyperframeLinter.js";
 import { joinedScriptRules } from "./joinedScripts.js";
 
 const CODE = "joined_script_split_by_letter";
+const RTL_ROW_CODE = "rtl_word_row_missing_dir";
 
-const page = (body: string, script = "") => `
-<html><body>
+const page = (body: string, script = "", style = "") => `
+<html><head>${style ? `<style>${style}</style>` : ""}</head><body>
   <div data-composition-id="main" data-width="1920" data-height="1080" data-duration="3">
     ${body}
     <script>
@@ -18,8 +19,8 @@ const page = (body: string, script = "") => `
   </div>
 </body></html>`;
 
-const codes = async (html: string) =>
-  (await lintHyperframeHtml(html)).findings.filter((f) => f.code === CODE);
+const codes = async (html: string, code = CODE) =>
+  (await lintHyperframeHtml(html)).findings.filter((f) => f.code === code);
 
 const perLetter = (text: string) =>
   [...text].map((c) => (c === " " ? " " : `<span class="ch">${c}</span>`)).join("");
@@ -68,5 +69,80 @@ describe("joined script split by letter", () => {
     const hebrew = `<h1 dir="rtl">${perLetter("שלום עולם")}</h1>`;
     const whole = `<h1 dir="rtl">مرحبا بالعالم</h1>`;
     for (const body of [byWord, latin, hebrew, whole]) expect(await codes(page(body))).toEqual([]);
+  });
+});
+
+describe("rtl word row missing dir", () => {
+  const rtlRowCodes = (html: string) => codes(html, RTL_ROW_CODE);
+
+  it("warns on an inline-block Arabic word row without dir or direction: rtl", async () => {
+    const html = page(
+      `<div id="words"><span class="w">مرحبا</span> <span class="w">بالعالم</span></div>`,
+      "",
+      `.w { display: inline-block; }`,
+    );
+    const [finding, ...rest] = await rtlRowCodes(html);
+    expect(rest).toEqual([]);
+    expect(finding?.severity).toBe("warning");
+    expect(finding?.fixHint).toMatch(/dir="rtl"/);
+  });
+
+  it("warns on inline-styled inline-block words without dir", async () => {
+    const html = page(
+      `<div><span style="display: inline-block">سلام</span> <span style="display: inline-block">دنیا</span></div>`,
+    );
+    expect(await rtlRowCodes(html)).toHaveLength(1);
+  });
+
+  it("warns on a horizontal flex row of Arabic or Hebrew words without dir", async () => {
+    const arabicFlex = page(
+      `<div class="row"><span>مرحبا</span><span>بالعالم</span></div>`,
+      "",
+      `.row { display: flex; gap: 12px; }`,
+    );
+    const hebrewFlex = page(
+      `<div style="display: inline-flex"><span>שלום</span><span>עולם</span></div>`,
+    );
+    expect(await rtlRowCodes(arabicFlex)).toHaveLength(1);
+    expect(await rtlRowCodes(hebrewFlex)).toHaveLength(1);
+  });
+
+  it("does not warn when the row or an ancestor sets dir=rtl, dir=auto, or direction: rtl", async () => {
+    const containerDir = page(
+      `<div dir="rtl"><span class="w">مرحبا</span> <span class="w">بالعالم</span></div>`,
+      "",
+      `.w { display: inline-block; }`,
+    );
+    const autoDir = page(
+      `<div dir="auto" style="display: flex"><span>مرحبا</span><span>بالعالم</span></div>`,
+    );
+    const cssDirection = page(
+      `<div class="row"><span class="w">مرحبا</span> <span class="w">بالعالم</span></div>`,
+      "",
+      `.row { direction: rtl; } .w { display: inline-block; }`,
+    );
+    const htmlDir = `
+      <html dir="rtl"><body>
+        <div data-composition-id="main" data-width="1920" data-height="1080" data-duration="3">
+          <div style="display: flex"><span>مرحبا</span><span>بالعالم</span></div>
+          <script>window.__timelines = { main: gsap.timeline({ paused: true }) };</script>
+        </div>
+      </body></html>`;
+    for (const html of [containerDir, autoDir, cssDirection, htmlDir])
+      expect(await rtlRowCodes(html)).toEqual([]);
+  });
+
+  it("does not warn for flex columns, row-reverse, plain inline spans, single child, or Latin rows", async () => {
+    const flexColumn = page(
+      `<div style="display: flex; flex-direction: column"><h1>مرحبا</h1><p>بالعالم</p></div>`,
+    );
+    const flexReverse = page(
+      `<div style="display: flex; flex-direction: row-reverse"><span>مرحبا</span><span>بالعالم</span></div>`,
+    );
+    const plainInline = page(`<h1><span>مرحبا</span> <span>بالعالم</span></h1>`);
+    const singleChild = page(`<div style="display: flex"><span>مرحبا بالعالم</span></div>`);
+    const latinFlex = page(`<div style="display: flex"><span>Hello</span><span>world</span></div>`);
+    for (const html of [flexColumn, flexReverse, plainInline, singleChild, latinFlex])
+      expect(await rtlRowCodes(html)).toEqual([]);
   });
 });

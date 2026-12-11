@@ -631,9 +631,18 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
+      - name: Restore Bun cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
       - uses: ./.github/actions/prepare-ffmpeg-bin
-      - run: bash scripts/ci/install-workspace-dependencies.sh
-      - run: bun run build
+      - env:
+          PUPPETEER_SKIP_DOWNLOAD: "true"
+        run: bash scripts/ci/install-workspace-dependencies.sh
+      - run: bun run build:typecheck
       - run: bun run --filter '*' typecheck
       - run: bun run typecheck:scripts
 
@@ -654,35 +663,57 @@ jobs:
           lfs: true
           fetch-depth: 0
       - uses: ./.github/actions/setup-test-workspace
+      - name: Test sealed parity script
+        run: node --test scripts/ci/sealed-parity.test.mjs
       # Shuffled, so a test that leans on another's leftovers fails. The seed is the run id: a rerun repeats it.
       - name: Test, shuffled with seed ${{ github.run_id }}
-        run: bun run --cwd packages/studio test --shard=${{ matrix.shard }}/3 --sequence.shuffle --sequence.seed=${{ github.run_id }}
+        run: bun run --cwd packages/studio test --shard=${{ matrix.shard }}/3 --sequence.shuffle --sequence.seed=${{ github.run_id }} --reporter=default --reporter=json --outputFile.json=${{ runner.temp }}/studio-shard-${{ matrix.shard }}.json
+      - name: Upload studio test report for sealed parity
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: studio-vitest-report-${{ matrix.shard }}
+          path: ${{ runner.temp }}/studio-shard-${{ matrix.shard }}.json
+          retention-days: 1
+          if-no-files-found: warn
 
   sealed-parity:
     name: Sealed parity
-    needs: changes
-    if: needs.changes.outputs.code == 'true' && github.event_name != 'merge_group'
+    needs: [changes, test-studio]
+    if: ${{ !cancelled() && needs.changes.outputs.code == 'true' && github.event_name != 'merge_group' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          lfs: true
-      - uses: ./.github/actions/setup-test-workspace
-      - run: node --test scripts/ci/sealed-parity.test.mjs
+          node-version: 22
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        continue-on-error: true
+        with:
+          pattern: studio-vitest-report-*
+          path: ${{ runner.temp }}/studio-vitest-reports
       - uses: ./.github/actions/sealed-parity
+        with:
+          reports-dir: ${{ runner.temp }}/studio-vitest-reports
 
   # The merge queue measures edit accuracy sealed too, so its parity run reads both of the bench gate's reports.
   sealed-parity-merge-queue:
     name: Sealed parity (merge queue)
-    needs: [changes, studio-edit-accuracy-gate]
+    needs: [changes, test-studio, studio-edit-accuracy-gate]
     if: ${{ !cancelled() && needs.changes.outputs.code == 'true' && github.event_name == 'merge_group' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          lfs: true
+          node-version: 22
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        continue-on-error: true
+        with:
+          pattern: studio-vitest-report-*
+          path: ${{ runner.temp }}/studio-vitest-reports
       # Absent when the bench did not run; the row then reads as not measured.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         continue-on-error: true
@@ -694,9 +725,9 @@ jobs:
         with:
           name: edit-accuracy-gate-sealed
           path: ${{ runner.temp }}/edit-accuracy-gates/sealed
-      - uses: ./.github/actions/setup-test-workspace
       - uses: ./.github/actions/sealed-parity
         with:
+          reports-dir: ${{ runner.temp }}/studio-vitest-reports
           edit-accuracy-gates: ${{ runner.temp }}/edit-accuracy-gates
 
   test-core:

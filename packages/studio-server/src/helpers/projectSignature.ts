@@ -177,32 +177,46 @@ async function signatureEntryStatAsync(
 
 const STAT_BATCH = 64;
 
+async function collectStatBatch(
+  projectDir: string,
+  paths: readonly string[],
+  stats: readonly (Stats | null)[],
+  onFile: OnSignatureFile,
+  outputs: readonly string[],
+  signal?: AbortSignal,
+): Promise<void> {
+  for (const [i, stat] of stats.entries()) {
+    if (signal?.aborted) return;
+    if (!stat) continue;
+    if (stat.isDirectory()) {
+      await walkProjectDirAsync(projectDir, paths[i]!, onFile, outputs, signal);
+    } else if (stat.isFile()) {
+      onFile(signatureFileOf(paths[i]!, stat));
+    }
+  }
+}
+
 async function walkProjectDirAsync(
   projectDir: string,
   dir: string,
   onFile: OnSignatureFile,
   outputs: readonly string[],
+  signal?: AbortSignal,
 ): Promise<void> {
+  if (signal?.aborted) return;
   let entries: string[];
   try {
     entries = (await readdir(dir)).sort();
   } catch {
     return;
   }
-  for (let at = 0; at < entries.length; at += STAT_BATCH) {
+  for (let at = 0; at < entries.length && !signal?.aborted; at += STAT_BATCH) {
     const batch = entries.slice(at, at + STAT_BATCH);
     const paths = batch.map((entry) => resolve(dir, entry));
     const stats = await Promise.all(
       batch.map((entry, i) => signatureEntryStatAsync(projectDir, entry, paths[i]!, outputs)),
     );
-    for (const [i, stat] of stats.entries()) {
-      if (!stat) continue;
-      if (stat.isDirectory()) {
-        await walkProjectDirAsync(projectDir, paths[i]!, onFile, outputs);
-      } else if (stat.isFile()) {
-        onFile(signatureFileOf(paths[i]!, stat));
-      }
-    }
+    await collectStatBatch(projectDir, paths, stats, onFile, outputs, signal);
   }
 }
 
@@ -215,9 +229,11 @@ function walkProject(normalizedProjectDir: string, onFile: OnSignatureFile): voi
 async function walkProjectAsync(
   normalizedProjectDir: string,
   onFile: OnSignatureFile,
+  signal?: AbortSignal,
 ): Promise<void> {
   const outputs = readRenderOutputsOrNone(normalizedProjectDir);
-  await walkProjectDirAsync(normalizedProjectDir, normalizedProjectDir, onFile, outputs);
+  await walkProjectDirAsync(normalizedProjectDir, normalizedProjectDir, onFile, outputs, signal);
+  if (signal?.aborted) return;
   walkManifestFiles(normalizedProjectDir, onFile);
 }
 
@@ -359,18 +375,21 @@ const SIGNATURE_READ_BATCH = 32;
 export async function createProjectSignatureAsync(
   projectDir: string,
   excluding: ReadonlySet<string> = new Set(),
+  signal?: AbortSignal,
 ): Promise<string> {
   const fold = new SignatureFold(resolve(projectDir), excluding, Date.now());
-  await walkProjectAsync(fold.dir, fold.add);
+  await walkProjectAsync(fold.dir, fold.add, signal);
+  if (signal?.aborted) return "";
   const cached = fold.cached();
   if (cached !== undefined) return cached;
   for (let at = 0; at < fold.texts.length; at += SIGNATURE_READ_BATCH) {
+    if (signal?.aborted) return "";
     const batch = fold.texts.slice(at, at + SIGNATURE_READ_BATCH);
     const contents = await Promise.all(
-      batch.map((entry) => readFile(entry.file).catch(() => null)),
+      batch.map((entry) => readFile(entry.file, signal ? { signal } : undefined).catch(() => null)),
     );
     for (const [i, entry] of batch.entries())
       hashSignatureEntry(fold.hash, fold.dir, entry, contents[i]!);
   }
-  return fold.finish();
+  return signal?.aborted ? "" : fold.finish();
 }

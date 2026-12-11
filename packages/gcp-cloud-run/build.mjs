@@ -21,33 +21,37 @@ import { build } from "esbuild";
 import { execSync } from "node:child_process";
 import { mkdirSync, rmSync } from "node:fs";
 
+const typesOnly = process.argv.includes("--types-only");
+
 rmSync("dist", { recursive: true, force: true });
 mkdirSync("dist", { recursive: true });
 
-const sharedOpts = {
-  bundle: true,
-  platform: "node",
-  target: "node22",
-  format: "esm",
-  minify: false,
-  external: [
-    "@google-cloud/storage",
-    "@google-cloud/workflows",
-    "@hono/node-server",
-    "@hyperframes/producer",
-    "@hyperframes/producer/distributed",
-    "hono",
-    "puppeteer-core",
-    "tar",
-  ],
-};
+if (!typesOnly) {
+  const sharedOpts = {
+    bundle: true,
+    platform: "node",
+    target: "node22",
+    format: "esm",
+    minify: false,
+    external: [
+      "@google-cloud/storage",
+      "@google-cloud/workflows",
+      "@hono/node-server",
+      "@hyperframes/producer",
+      "@hyperframes/producer/distributed",
+      "hono",
+      "puppeteer-core",
+      "tar",
+    ],
+  };
 
-await Promise.all([
-  build({ ...sharedOpts, entryPoints: ["src/index.ts"], outfile: "dist/index.js" }),
-  build({ ...sharedOpts, entryPoints: ["src/server.ts"], outfile: "dist/server.js" }),
-  build({ ...sharedOpts, entryPoints: ["src/sdk/index.ts"], outfile: "dist/sdk/index.js" }),
-  build({ ...sharedOpts, entryPoints: ["src/terraform.ts"], outfile: "dist/terraform.js" }),
-]);
+  await Promise.all([
+    build({ ...sharedOpts, entryPoints: ["src/index.ts"], outfile: "dist/index.js" }),
+    build({ ...sharedOpts, entryPoints: ["src/server.ts"], outfile: "dist/server.js" }),
+    build({ ...sharedOpts, entryPoints: ["src/sdk/index.ts"], outfile: "dist/sdk/index.js" }),
+    build({ ...sharedOpts, entryPoints: ["src/terraform.ts"], outfile: "dist/terraform.js" }),
+  ]);
+}
 
 // esbuild doesn't emit .d.ts. tsc does, with a build-only tsconfig that
 // drops the workspace `paths` overrides so `@hyperframes/producer` resolves

@@ -23,10 +23,15 @@ export const PreviewSeekBar = memo(function PreviewSeekBar({
   useEffect(() => {
     const input = inputRef.current;
     if (!input) return;
+    const formattedDuration = formatTime(duration);
+    let lastAriaText = "";
     const updateTime = (time: number) => {
       input.value = String(time);
-      const text = `${formatTime(time)} of ${formatTime(duration)}`;
-      if (input.getAttribute("aria-valuetext") !== text) input.setAttribute("aria-valuetext", text);
+      const text = `${formatTime(time)} of ${formattedDuration}`;
+      if (lastAriaText !== text) {
+        lastAriaText = text;
+        input.setAttribute("aria-valuetext", text);
+      }
     };
     updateTime(usePlayerStore.getState().currentTime);
     const unsubscribe = liveTime.subscribe(updateTime);
