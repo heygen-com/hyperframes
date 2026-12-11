@@ -24,6 +24,13 @@ runs:
     - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
       with:
         node-version: 22
+    - name: Restore Bun cache
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ~/.bun/install/cache
+        key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+        restore-keys: |
+          bun-${{ runner.os }}-
     - uses: ./.github/actions/install-ffmpeg-linux
     - uses: ./.github/actions/prepare-ffmpeg-bin
     - id: chrome
@@ -32,20 +39,33 @@ runs:
       with:
         chrome-version: stable
     - shell: bash
+      env:
+        PUPPETEER_SKIP_DOWNLOAD: "true"
       run: bash scripts/ci/install-workspace-dependencies.sh
+    - id: shell-cache
+      if: inputs.headless-shell == 'true'
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ${{ runner.temp }}/headless-shell
+        key: chrome-headless-shell-${{ runner.os }}-${{ runner.arch }}-158.0.8127.107
     - id: shell
       if: inputs.headless-shell == 'true'
       shell: bash
       run: |
         dir="$RUNNER_TEMP/headless-shell"
-        bunx @puppeteer/browsers@3.2.2 install chrome-headless-shell@158.0.8127.107 --path "$dir"
+        if [ "${{ steps.shell-cache.outputs.cache-hit }}" != "true" ]; then
+          bunx @puppeteer/browsers@3.2.2 install chrome-headless-shell@158.0.8127.107 --path "$dir"
+        fi
         echo "path=$(find "$dir" -type f -name chrome-headless-shell | head -n 1)" >> "$GITHUB_OUTPUT"
+    - if: inputs.headless-shell == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.shell-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ${{ runner.temp }}/headless-shell
+        key: chrome-headless-shell-${{ runner.os }}-${{ runner.arch }}-158.0.8127.107
     - shell: bash
       run: bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
     - shell: bash
       run: bun run --cwd packages/core build
-    - shell: bash
-      run: bun run --cwd packages/core build:hyperframes-runtime
     - if: inputs.engine == 'true'
       shell: bash
       run: bun run --filter @hyperframes/engine build
