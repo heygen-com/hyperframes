@@ -4587,6 +4587,32 @@ describe("gsap_tween_exceeds_duration", () => {
     expect(findings[1]?.line).toBe(14);
   });
 
+  it("reports the offending call's line and column in a multiline chained timeline", async () => {
+    const html = `
+<html><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080" data-duration="5">
+    <div id="a"></div>
+  </div>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const tl = gsap.timeline({ paused: true });
+    tl.to("#a", { opacity: 1, duration: 1 }, 0)
+      .to("#a", { x: 10, duration: 1 }, 1)
+      .to("#a", { y: 5, duration: 9 }, 2);
+    window.__timelines["c1"] = tl;
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const finding = result.findings.find((f) => f.code === "gsap_tween_exceeds_duration");
+    expect(finding).toMatchObject({
+      code: "gsap_tween_exceeds_duration",
+      severity: "warning",
+      selector: "#a",
+      line: 11,
+      column: 8,
+    });
+  });
+
   it("skips clip-local timelines (by id or data-composition-id), duplicate ids, and data-composition-src hosts", async () => {
     const html = `
 <html><body>
@@ -4607,7 +4633,7 @@ describe("gsap_tween_exceeds_duration", () => {
   <script>
     window.__timelines = window.__timelines || {};
     const localTl = gsap.timeline({ paused: true });
-    localTl.to("#local-target", { opacity: 1, duration: 1 }, 3.5);
+    localTl.to("#local-target", { opacity: 1, duration: 1 }, 5.5);
     localTl.to("#dup", { opacity: 1, duration: 2 }, 2.5);
     localTl.to("#ext-child", { opacity: 1, duration: 2 }, 1.5);
     window.__timelines["scene-a"] = localTl;

@@ -115,7 +115,7 @@ export function timelineCallOffset(
   targetSelector: string,
   occurrenceIndex = 0,
 ): number | undefined {
-  const matching: CallExpression[] = [];
+  const matching: Array<{ call: CallExpression; offset: number }> = [];
   for (const call of callsFor(script)) {
     const { callee } = call;
     if (
@@ -127,12 +127,13 @@ export function timelineCallOffset(
       continue;
     }
     if (callChainRootSource(script.content, callee.object) !== timelineName) continue;
-    matching.push(call);
+    matching.push({ call, offset: callee.property.start });
   }
-  const literalMatch = matching.filter((call) => {
+  matching.sort((a, b) => a.offset - b.offset);
+  const literalMatch = matching.filter(({ call }) => {
     const first = call.arguments[0];
     return first?.type === "Literal" && first.value === targetSelector;
   });
   const pool = literalMatch.length > 0 ? literalMatch : matching;
-  return pool[occurrenceIndex]?.start ?? pool[0]?.start;
+  return pool[occurrenceIndex]?.offset ?? pool[0]?.offset;
 }
