@@ -570,6 +570,35 @@ describe("persistence-tiered severity (#U10)", () => {
     expect(collapsed[0]).toMatchObject({ severity: "error", occurrences: 3 });
   });
 
+  it("demotes single-sample text_over_line to info and collapses held findings across changing text", () => {
+    const single = collapseStaticLayoutIssues(
+      [{ ...issue("text_over_line", "warning"), containerSelector: "#route", time: 1 }],
+      9,
+    );
+    expect(single).toHaveLength(1);
+    expect(single[0]).toMatchObject({ code: "text_over_line", severity: "info" });
+
+    const held = collapseStaticLayoutIssues(
+      [
+        {
+          ...issue("text_over_line", "warning"),
+          containerSelector: "#route",
+          text: "$10M",
+          time: 1,
+        },
+        {
+          ...issue("text_over_line", "warning"),
+          containerSelector: "#route",
+          text: "$20M",
+          time: 2,
+        },
+      ],
+      9,
+    );
+    expect(held).toHaveLength(1);
+    expect(held[0]).toMatchObject({ code: "text_over_line", severity: "warning", occurrences: 2 });
+  });
+
   it("does not promote held codes without a promotion rule — container_overflow keeps its severity", () => {
     const collapsed = collapseStaticLayoutIssues(
       [

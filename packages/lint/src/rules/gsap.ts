@@ -2,6 +2,8 @@ import { replaceBlockComments } from "../linearScans";
 import postcss from "postcss";
 import { styleRoot } from "../styleRoots";
 import { gsapCallOffset, containingCallOffset, gsapRunsWhenScriptRuns } from "../scriptPositions";
+import { readClipTiming } from "@hyperframes/parsers/composition-contract";
+import { readDataDurationSeconds } from "@hyperframes/parsers/media-duration";
 interface LintParsedGsap {
   animations: Array<{
     targetSelector: string;
@@ -1147,6 +1149,106 @@ function collectCssOpacityZeroSelectors(
 // ── GSAP rules ─────────────────────────────────────────────────────────────
 
 // fallow-ignore-next-line complexity
+type EnclosingClipWindow = {
+  clipId: string | undefined;
+  start: number;
+  end: number;
+};
+
+const SIMPLE_ID_SELECTOR = /^#[A-Za-z0-9_-]+$/;
+const roundHundredths = (seconds: number): number => Math.round(seconds * 100) / 100;
+
+/** Map unique `#id` selectors inside timed clips (`data-start` + `data-duration`) to their enclosing clip window. */
+function collectEnclosingClipWindows(
+  tags: readonly OpenTag[],
+  rootTag: OpenTag | null | undefined,
+): Map<string, EnclosingClipWindow> {
+  const result = new Map<string, EnclosingClipWindow>();
+  const duplicateIds = new Set<string>();
+  const clipStack: Array<{ closeIndex: number; window: EnclosingClipWindow }> = [];
+  for (const tag of tags) {
+    while (clipStack.length > 0 && tag.index >= clipStack[clipStack.length - 1]!.closeIndex) {
+      clipStack.pop();
+    }
+    if (
+      tag !== rootTag &&
+      tag.closeIndex !== undefined &&
+      readTagAttr(tag, "data-composition-src") === null
+    ) {
+      const timing = readClipTiming({ getAttribute: (name) => readTagAttr(tag, name) });
+      if (timing.start !== null && timing.end !== null && timing.end > timing.start) {
+        clipStack.push({
+          closeIndex: tag.closeIndex,
+          window: {
+            clipId: readTagAttr(tag, "id") ?? undefined,
+            start: timing.start,
+            end: timing.end,
+          },
+        });
+      }
+    }
+    const id = readTagAttr(tag, "id");
+    const active = clipStack[clipStack.length - 1]?.window;
+    if (!id || !active) continue;
+    const selector = `#${id}`;
+    if (result.has(selector)) {
+      duplicateIds.add(selector);
+      result.delete(selector);
+    } else if (!duplicateIds.has(selector)) {
+      result.set(selector, active);
+    }
+  }
+  return result;
+}
+
+function scriptRegistersTimelineForId(scriptContent: string, clipId: string | undefined): boolean {
+  if (!clipId) return false;
+  const escaped = clipId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`__timelines\\s*\\[\\s*["']${escaped}["']\\s*\\]`).test(scriptContent);
+}
+
+function tweenOvershootFinding(
+  win: GsapWindow,
+  declaredDuration: number | null,
+  clipWindowsById: Map<string, EnclosingClipWindow>,
+  scriptContent: string,
+): HyperframeLintFinding | null {
+  if (win.global || !Number.isFinite(win.end)) return null;
+  if (
+    declaredDuration !== null &&
+    declaredDuration > 0 &&
+    win.end > declaredDuration + SCENE_BOUNDARY_EPSILON_SECONDS
+  ) {
+    const start = roundHundredths(win.position);
+    const end = roundHundredths(win.end);
+    const limit = roundHundredths(declaredDuration);
+    return {
+      code: "gsap_tween_exceeds_duration",
+      severity: "warning",
+      message: `GSAP ${win.method} on "${win.targetSelector}" runs from ${start}s to ${end}s, past the composition's ${limit}s data-duration, so the animation is cut off before finishing.`,
+      selector: win.targetSelector,
+      fixHint: `Shorten or start the tween earlier so it ends at or before ${limit}s, or extend the composition's data-duration to at least ${end}s.`,
+      snippet: truncateSnippet(win.raw),
+    };
+  }
+  if (!SIMPLE_ID_SELECTOR.test(win.targetSelector)) return null;
+  const clip = clipWindowsById.get(win.targetSelector);
+  if (!clip || scriptRegistersTimelineForId(scriptContent, clip.clipId)) return null;
+  if (win.position >= clip.end || win.end <= clip.end + SCENE_BOUNDARY_EPSILON_SECONDS) return null;
+  const start = roundHundredths(win.position);
+  const end = roundHundredths(win.end);
+  const clipStart = roundHundredths(clip.start);
+  const clipEnd = roundHundredths(clip.end);
+  return {
+    code: "gsap_tween_exceeds_duration",
+    severity: "warning",
+    message: `GSAP ${win.method} on "${win.targetSelector}" runs from ${start}s to ${end}s, past its enclosing clip's window (${clipStart}s to ${clipEnd}s), so it is still animating when the beat ends.`,
+    selector: win.targetSelector,
+    fixHint: `Finish the tween at or before ${clipEnd}s, or extend the enclosing clip's data-duration to cover ${end}s.`,
+    snippet: truncateSnippet(win.raw),
+  };
+}
+
 export const gsapRules: LintRule<LintContext>[] = [
   // gsap_undefined_css_variable
   async ({ tags, styles, scripts }) => {
@@ -2753,6 +2855,31 @@ export const gsapRules: LintRule<LintContext>[] = [
             "d attribute in the HTML.",
           snippet: truncateSnippet(match[0] + ")"),
         });
+      }
+    }
+    return findings;
+  },
+
+  // gsap_tween_exceeds_duration
+  async ({ scripts, tags, rootTag }) => {
+    const declaredDuration = rootTag
+      ? readDataDurationSeconds((name) => readTagAttr(rootTag, name) ?? undefined)
+      : null;
+    const clipWindowsById = collectEnclosingClipWindows(tags, rootTag);
+    if ((declaredDuration === null || declaredDuration <= 0) && clipWindowsById.size === 0) {
+      return [];
+    }
+    const findings: HyperframeLintFinding[] = [];
+    for (const script of scripts) {
+      const windows = await cachedExtractGsapWindows(script.content);
+      for (const win of windows) {
+        const finding = tweenOvershootFinding(
+          win,
+          declaredDuration,
+          clipWindowsById,
+          script.content,
+        );
+        if (finding) findings.push(finding);
       }
     }
     return findings;

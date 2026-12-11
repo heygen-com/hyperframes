@@ -1,4 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import type { AssembleStageInput } from "./assembleStage.js";
 
 const { applyFaststartMock, muxVideoWithAudioMock, packageHlsMock, padOrTrimAudioMock } =
@@ -342,5 +345,78 @@ describe("runAssembleStage limiter honesty", () => {
     const input = makeInput();
     await runAssembleStage(input);
     expect(input.job).not.toHaveProperty("audioLoweredDb");
+  });
+});
+
+describe("runAssembleStage output directory recovery", () => {
+  const roots: string[] = [];
+
+  beforeEach(resetMocks);
+  afterEach(() => {
+    for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  function freshOutputPath(leaf: string): string {
+    const root = mkdtempSync(join(tmpdir(), "hf-assemble-dir-"));
+    roots.push(root);
+    return join(root, "gone-output", ".render.hf-transaction-abc123", leaf);
+  }
+
+  it("re-creates a missing output directory before applyFaststart", async () => {
+    const outputPath = freshOutputPath("render.mp4");
+    expect(existsSync(dirname(outputPath))).toBe(false);
+
+    let dirExistedDuringFaststart = false;
+    applyFaststartMock.mockImplementation(async (_video: string, out: string) => {
+      dirExistedDuringFaststart = existsSync(dirname(out));
+      return { success: true };
+    });
+
+    await runAssembleStage(makeInput({ hasAudio: false, outputPath }));
+    expect(dirExistedDuringFaststart).toBe(true);
+  });
+
+  it("re-creates a missing output directory before muxVideoWithAudio even if removed during audio normalization", async () => {
+    const outputPath = freshOutputPath("render.mp4");
+    const outputParent = dirname(dirname(outputPath));
+    mkdirSync(dirname(outputPath), { recursive: true });
+
+    padOrTrimAudioMock.mockImplementation(async () => {
+      rmSync(outputParent, { recursive: true, force: true });
+      return {
+        success: true,
+        outputPath: "/tmp/audio.duration-normalized.m4a",
+        targetDurationSeconds: 1,
+        sourceDurationSeconds: 1,
+        operation: "copy",
+      };
+    });
+
+    let dirExistedDuringMux = false;
+    muxVideoWithAudioMock.mockImplementation(
+      async (_video: string, _audio: string, out: string) => {
+        dirExistedDuringMux = existsSync(dirname(out));
+        return { success: true };
+      },
+    );
+
+    await runAssembleStage(makeInput({ hasAudio: true, outputPath }));
+    expect(dirExistedDuringMux).toBe(true);
+  });
+
+  it("re-creates a missing output directory before HLS packaging", async () => {
+    const outputPath = freshOutputPath("render-hls");
+    expect(existsSync(dirname(outputPath))).toBe(false);
+
+    let dirExistedDuringHls = false;
+    packageHlsMock.mockImplementation(
+      async (_video: string, _audio: string | null, out: string) => {
+        dirExistedDuringHls = existsSync(dirname(out));
+        return { success: true };
+      },
+    );
+
+    await runAssembleStage(makeInput({ hasAudio: false, format: "hls", outputPath }));
+    expect(dirExistedDuringHls).toBe(true);
   });
 });
