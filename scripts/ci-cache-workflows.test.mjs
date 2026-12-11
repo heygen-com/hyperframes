@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { parse } from "yaml";
+import { PREREQ_PHASES, runPrereqPhases } from "../packages/core/scripts/build-prereqs.mjs";
 
 const root = join(import.meta.dirname, "..");
 const workflowsDir = join(root, ".github", "workflows");
@@ -61,6 +62,74 @@ test("typecheck restores Bun cache, skips Chrome download, and builds declaratio
     steps.some((step) => step.run === "bun run build"),
     false,
   );
+});
+
+test("setup-test-workspace restores Bun cache, skips Chrome install, caches headless shell on main, and builds runtime once", () => {
+  const steps = load(join(root, ".github", "actions", "setup-test-workspace", "action.yml")).runs
+    .steps;
+  const bunRestore = steps.findIndex(
+    (step) =>
+      step.uses?.startsWith("actions/cache/restore@") &&
+      String(step.with?.path ?? "").includes(".bun/install/cache"),
+  );
+  const install = steps.findIndex((step) => /install-workspace-dependencies/.test(step.run ?? ""));
+  assert.ok(bunRestore >= 0 && bunRestore < install, "restores Bun cache before install");
+  assert.equal(steps[install].env?.PUPPETEER_SKIP_DOWNLOAD, "true");
+  assert.equal(
+    steps.some((step) => String(step.run ?? "").includes("build:hyperframes-runtime")),
+    false,
+    "packages/core build already runs build:hyperframes-runtime",
+  );
+  const shellSave = steps.find(
+    (step) =>
+      step.uses?.startsWith("actions/cache/save@") &&
+      String(step.with?.path ?? "").includes("headless-shell"),
+  );
+  assert.ok(shellSave, "saves headless-shell cache on main pushes");
+  assert.match(shellSave.if, /github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/);
+});
+
+test("setup-test-workspace pins headless-shell version once and guards empty cache restores", () => {
+  const action = load(join(root, ".github", "actions", "setup-test-workspace", "action.yml"));
+  const steps = action.runs.steps;
+  assert.ok(action.inputs["headless-shell-version"]?.default);
+  const shellRestore = steps.find((step) => step.id === "shell-cache");
+  const shellInstall = steps.find((step) => step.id === "shell");
+  const shellSave = steps.find((step) => step.uses?.startsWith("actions/cache/save@"));
+  assert.match(shellRestore.with.key, /inputs\.headless-shell-version/);
+  assert.equal(shellSave.with.key, shellRestore.with.key);
+  assert.equal(shellInstall.env?.SHELL_VERSION, "${{ inputs.headless-shell-version }}");
+  assert.match(shellInstall.run, /test -n "\$bin"/);
+});
+
+test("core build-prereqs finishes leaf generators before starting runtime bundlers", async () => {
+  const events = [];
+  await runPrereqPhases(async (script) => {
+    events.push(`start:${script}`);
+    await Promise.resolve();
+    events.push(`end:${script}`);
+    return { stdout: "", stderr: "" };
+  });
+  const leafScripts = ["build:svg-selector-aliases", "build:audio-fx-worklets"];
+  const runtimeScripts = ["build:hyperframes-runtime", "build:audio-fx-runtime"];
+  const lastLeafEnd = Math.max(...leafScripts.map((s) => events.indexOf(`end:${s}`)));
+  const firstRuntimeStart = Math.min(...runtimeScripts.map((s) => events.indexOf(`start:${s}`)));
+  assert.ok(lastLeafEnd >= 0 && firstRuntimeStart > lastLeafEnd);
+  assert.equal(PREREQ_PHASES.flat().length, 6);
+});
+
+test("core build-prereqs stops before phase 2 when a phase 1 generator fails", async () => {
+  const started = [];
+  await assert.rejects(
+    runPrereqPhases(async (script) => {
+      started.push(script);
+      if (script === "build:audio-fx-worklets") throw new Error("worklet boom");
+      return { stdout: "", stderr: "" };
+    }),
+    /worklet boom/,
+  );
+  assert.equal(started.includes("build:hyperframes-runtime"), false);
+  assert.equal(started.includes("build:audio-fx-runtime"), false);
 });
 
 // fails without the fix: preflight saved a ~700 MB copy of the package cache from every pull request.
