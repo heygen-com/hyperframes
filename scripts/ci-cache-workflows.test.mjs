@@ -126,3 +126,44 @@ test("no dispatched workflow checks out a ref its inputs choose", () => {
   });
   assert.deepEqual([...new Set(chosen)], []);
 });
+
+function assertRestoresBunCache(id, job, skipPuppeteer) {
+  const steps = job.steps ?? [];
+  const restore = steps.findIndex(
+    (step) =>
+      step.uses?.startsWith("actions/cache/restore@") &&
+      String(step.with?.path ?? "").includes(".bun/install/cache"),
+  );
+  const install = steps.findIndex((step) => /install-workspace-dependencies/.test(step.run ?? ""));
+  assert.ok(restore >= 0 && restore < install, `${id} must restore Bun cache before install`);
+  if (skipPuppeteer) {
+    assert.equal(steps[install].env?.PUPPETEER_SKIP_DOWNLOAD, "true", `${id} skips Puppeteer`);
+  }
+}
+
+// fails without the fix: 13 Linux CI jobs (including 15-30 edit-accuracy shards) re-downloaded
+// Bun packages without restoring ~/.bun/install/cache or setting PUPPETEER_SKIP_DOWNLOAD.
+test("Linux CI jobs restore Bun cache before installing workspace dependencies", () => {
+  const jobs = load(join(workflowsDir, "ci.yml")).jobs ?? {};
+  const skipChromeJobs = [
+    "build",
+    "edit-accuracy-cli",
+    "edit-accuracy-cli-base",
+    "lint",
+    "fallow",
+    "format",
+    "sdk-tests",
+    "test-runtime-contract",
+    "studio-edit-accuracy",
+    "studio-edit-accuracy-retry",
+    "smoke-global-install",
+    "cli-smoke-required",
+  ];
+  for (const id of skipChromeJobs) assertRestoresBunCache(id, jobs[id], true);
+  assertRestoresBunCache("studio-load-smoke", jobs["studio-load-smoke"], false);
+  const smokeSteps = jobs["studio-load-smoke"].steps ?? [];
+  assert.equal(
+    smokeSteps.some((step) => String(step.run ?? "").includes("build:hyperframes-runtime")),
+    false,
+  );
+});
