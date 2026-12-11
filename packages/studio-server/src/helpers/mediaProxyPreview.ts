@@ -49,6 +49,7 @@ export type PreviewApiAdapter = StudioApiAdapter & {
     bytes: number | null,
     run: () => Promise<T>,
   ) => Promise<T>;
+  streamPreviewShell?: boolean;
 };
 
 export interface PreviewDocumentStore {
