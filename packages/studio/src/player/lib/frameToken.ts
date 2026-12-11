@@ -5,9 +5,8 @@ import { retryStudioSave } from "../../utils/studioSaveDiagnostics";
 
 export const PREVIEW_PATH = /^(\/api\/projects\/[^/?#]+)\/preview(?:\/~[\w-]{43})?(?=[/?#]|$)/;
 
-// A sealed player adds its frame only once these reads answer, each within its own deadline.
 let readsInFlight = 0;
-export const frameReadsInFlight = () => readsInFlight > 0;
+export const sealedFrameReadsUnanswered = () => readsInFlight > 0;
 
 const minted = (value: unknown): value is string =>
   typeof value === "string" && /^[\w-]{43}$/.test(value);
