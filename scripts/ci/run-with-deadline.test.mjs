@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { parse } from "yaml";
 
 const script = join(import.meta.dirname, "run-with-deadline.ps1");
 const onWindows = { skip: process.platform !== "win32" && "Get-NetTCPConnection is Windows-only" };
@@ -73,4 +74,24 @@ test("a step with no failing test keeps no CPU samples", onWindows, () => {
   const step = runStep(["all fine", " \u2713 unit src/fast.test.ts > passes 3ms"], 0, 7000, true);
   assert.equal(step.status, 0, step.stderr);
   assert.ok(!step.stdout.includes(CPU), step.stdout);
+});
+
+// fails without the fix: the Studio shards and the once-only checks ran bare, so their timeouts printed no CPU samples.
+test("every Windows test step runs under this script", () => {
+  const workflow = join(
+    import.meta.dirname,
+    "..",
+    "..",
+    ".github",
+    "workflows",
+    "windows-render.yml",
+  );
+  const steps = Object.values(parse(readFileSync(workflow, "utf8")).jobs).flatMap(
+    (job) => job.steps ?? [],
+  );
+  const bare = steps
+    .filter((step) => /\btest -- /.test(String(step.run ?? "")))
+    .filter((step) => !String(step.run).trim().startsWith("./scripts/ci/run-with-deadline.ps1 "))
+    .map((step) => step.name);
+  assert.deepEqual(bare, []);
 });
