@@ -37,7 +37,6 @@ import { trackLintRun } from "../telemetry/lintRun.js";
 import { getRunId } from "../telemetry/runId.js";
 import type { ProjectDir } from "./project.js";
 import { lintProject, type ProjectLintResult } from "./lintProject.js";
-import { unmountedNotice } from "@hyperframes/lint";
 import {
   buildLayoutSampleTimes,
   buildTransitionSampleTimes,
@@ -1939,8 +1938,6 @@ export async function runCheckPipeline(
       lintResult = await dependencies.lintProject(project.dir, {
         includeUnmounted: options.includeUnmounted === true,
       });
-      const unmounted = lintResult.unmountedCompositions?.length ?? 0;
-      if (unmounted > 0) console.error(`[hyperframes] check: ${unmountedNotice(unmounted)}`);
     } catch (error) {
       // The linter itself crashed (unreadable file, internal error) — distinct
       // from lint findings; a runtime-failure code would send the agent hunting
@@ -2271,7 +2268,22 @@ function buildLintSection(result: ProjectLintResult): CheckReport["lint"] {
       fixHint: finding.fixHint,
     })),
   );
-  return { ...section(findings), filesScanned: result.results.length };
+  const unmounted = (result.unmountedCompositions ?? []).map(unmountedCompositionFinding);
+  return { ...section([...findings, ...unmounted]), filesScanned: result.results.length };
+}
+
+const COMPOSITION_UNMOUNTED = "composition_unmounted";
+
+function unmountedCompositionFinding(file: string): CheckFinding {
+  return {
+    ...findingAtRoot(
+      COMPOSITION_UNMOUNTED,
+      "warning",
+      `${file} is not mounted from index.html, so it is not in the video.`,
+      file,
+    ),
+    fixHint: "Mount it with data-composition-src, or delete it if unused.",
+  };
 }
 
 function buildReport(
@@ -2315,7 +2327,12 @@ function buildReport(
   const guidanceWarnings = layout.findings.filter(
     (finding) => finding.severity === "warning" && isGuidanceIssue(finding),
   ).length;
-  const strictWarningCount = warningCount - craftSection.warningCount - guidanceWarnings;
+  // A draft left in compositions/ is reported, never gated: --strict skips it too.
+  const unmountedWarnings = lint.findings.filter(
+    (finding) => finding.code === COMPOSITION_UNMOUNTED,
+  ).length;
+  const strictWarningCount =
+    warningCount - craftSection.warningCount - guidanceWarnings - unmountedWarnings;
   const report: CheckReport = {
     ok: errorCount === 0 && (!options.strict || strictWarningCount === 0),
     strict: options.strict,

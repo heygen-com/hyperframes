@@ -69,7 +69,7 @@ import {
 import { getMimeType } from "../helpers/mime.js";
 import { servesProjectPath } from "../helpers/outsideFile.js";
 import { serveWhileOpen } from "../helpers/servedFiles.js";
-import { openRangeEnd } from "../helpers/mediaRange.js";
+import { isMedia, openRangeEnd } from "../helpers/mediaRange.js";
 import { hasBaseElement } from "../helpers/subComposition.js";
 import { isCompositionPath } from "../helpers/hfIdPersist.js";
 import {
@@ -1378,9 +1378,11 @@ export function registerPreviewRoutes(
 
     const tag = settledFileTag(stat);
     const etag = tag && `"${tag}${proxyEtagSalt(proxyVariant, proxyBox)}"`;
-    const cacheHeaders: Record<string, string> = isText
-      ? { "Cache-Control": "no-store" }
-      : { "Cache-Control": "private, no-cache", ...(etag && { ETag: etag }) };
+    const outOfDiskCache = isText || isMedia(contentType);
+    const cacheHeaders: Record<string, string> = {
+      "Cache-Control": outOfDiskCache ? "no-store" : "private, no-cache",
+      ...(!isText && etag && { ETag: etag }),
+    };
 
     if (!isText && etag) {
       const ifNoneMatch = c.req.header("If-None-Match");

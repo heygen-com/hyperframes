@@ -71,7 +71,7 @@ export function skipsHiddenImages(): boolean {
   return document.querySelector(`style[${SKIP_ATTR}]`) !== null;
 }
 
-export function hideTimedClipsUntilFirstPass(): void {
+export function hideTimedClipsUntilFirstPass(options?: { deferFirstPass?: boolean }): void {
   if (typeof document === "undefined") return;
   const parent = document.head ?? document.documentElement;
   if (!parent) return;
@@ -81,6 +81,7 @@ export function hideTimedClipsUntilFirstPass(): void {
     appendStyle(parent, SKIP_ATTR, skipHiddenImages(HIDDEN_CLIP_DOUBLED_FOR_WEIGHT));
   if (!document.querySelector(`style[${CONTENTS_ATTR}]`))
     appendStyle(parent, CONTENTS_ATTR, hideHiddenClipContents(HIDDEN_CLIP_DOUBLED_FOR_WEIGHT));
+  if (options?.deferFirstPass === false) return;
   const win = window as FirstPassWindow;
   // A runtime that already initialised may never run another pass to lift a new rule.
   if (win.__hfFirstPassHidden || win.__hyperframeRuntimeBootstrapped) return;

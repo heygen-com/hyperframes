@@ -108,7 +108,7 @@ const QUIET_METHODS = words(
   "fillText strokeText measureText fillRect strokeRect clearRect rect roundRect beginPath closePath moveTo " +
     "lineTo arc arcTo ellipse bezierCurveTo quadraticCurveTo stroke clip save restore translate rotate scale " +
     "setTransform resetTransform setLineDash createLinearGradient createRadialGradient createConicGradient " +
-    "addColorStop getContext getAttribute hasAttribute removeAttribute addEventListener removeEventListener " +
+    "addColorStop getContext getImageData putImageData createImageData getAttribute hasAttribute removeAttribute addEventListener removeEventListener " +
     "toLocaleString toLocaleDateString toLocaleTimeString toPrecision localeCompare lookAt",
 );
 
