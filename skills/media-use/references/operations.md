@@ -135,9 +135,14 @@ installed, transcribe.mjs falls back to `hyperframes transcribe` (the CLI handed
 CLI's Parakeet when `models install parakeet` has run and whisper.cpp (99
 languages) otherwise. `--engine parakeet|whisper` forces one, except that a
 `--language` other than English runs whisper whenever it is installed, since
-Parakeet detects the language itself. (Cohere
-Transcribe tops the leaderboard on paper but its mlx-audio quants produced
-garbage and ran 40-70x slower on a Mac in testing, so it is not wired in.)
+Parakeet detects the language itself.
+
+Cohere Transcribe 2 is available as an explicit local engine on macOS 26 or
+later with native Apple silicon and Python 3.12. If the user chooses it, run
+`npx hyperframes models install cohere` once (about 1.9 GB), then use
+`node <SKILL_DIR>/scripts/transcribe.mjs --input talk.mp4 --engine cohere`.
+Use `hyperframes transcribe --engine cohere --language <code>` when the source
+language is known. Cohere produces verbatim text and model word timings.
 
 ## Text-based editing (transcript cut)
 

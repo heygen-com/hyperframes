@@ -23,6 +23,7 @@ import { WhisperUnavailableError } from "../whisper/manager.js";
 import { formatVtt, loadTranscript } from "../whisper/normalize.js";
 import * as parakeet from "../whisper/parakeet.js";
 import * as sherpa from "../whisper/sherpa.js";
+import * as cohere from "../whisper/cohere.js";
 import * as whisper from "../whisper/transcribe.js";
 import { CliRuntimeError, consumeCommandResult } from "../utils/commandResult.js";
 import * as clack from "../ui/prompts.js";
@@ -129,6 +130,23 @@ describe("transcribe command", () => {
     vi.restoreAllMocks();
     syncBuiltinESMExports();
     vi.unstubAllEnvs();
+  });
+
+  it("writes stable Cohere word IDs to the transcript and caption script", async () => {
+    const { dir, input } = dummyAudio();
+    dirs.push(dir);
+    const html = join(dir, "index.html");
+    writeFileSync(html, "<script>const TRANSCRIPT = [];</script>");
+    vi.spyOn(cohere, "transcribeWithCohere").mockResolvedValue({
+      words: [{ text: "Hello", start: 0.12, end: 0.74 }],
+      durationSeconds: 1,
+    });
+    await runCommand(transcribeCmd, { rawArgs: [input, "--engine", "cohere", "--json"] });
+    expect(lastJson()).toMatchObject({ ok: true, engine: "cohere" });
+    expect(JSON.parse(readFileSync(join(dir, "transcript.json"), "utf8"))).toEqual([
+      { id: "w0", text: "Hello", start: 0.12, end: 0.74 },
+    ]);
+    expect(readFileSync(html, "utf8")).toContain("w0");
   });
 
   it("keeps quiet Spanish words before the relative speech onset in transcript and captions", async () => {

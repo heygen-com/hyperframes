@@ -41,6 +41,7 @@ jobs:
           bun install --frozen-lockfile
           bun run build
       - run: bun run --cwd packages/cli test src/whisper src/commands/models.test.ts src/commands/transcribe.test.ts src/printedFailureText.wiring.test.ts
+      - run: bun run --cwd packages/core test src/noBareMkdtemp.test.ts
       - run: node --test skills/media-use/scripts/transcribe.test.mjs
       - name: Exercise CLI and API with real Cohere weights
         run: |

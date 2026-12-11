@@ -77,13 +77,14 @@ test(
   },
 );
 
-function runScript(engine, cliEngine) {
+function runScript(engine, cliEngine, code = "") {
   const root = mkdtempSync(join(tmpdir(), "media-use-transcribe-"));
   try {
     const cli = join(root, "cli.mjs");
     writeFileSync(
       cli,
       `import { writeFileSync } from "node:fs";\nconst a = process.argv.slice(2);\n` +
+        code +
         `writeFileSync(${JSON.stringify(join(root, "args"))}, a.join(" "));\n` +
         `writeFileSync(a[a.indexOf("--dir") + 1] + "/transcript.json", ` +
         `'[{"text":"a","start":0,"end":1},{"text":"b","start":1,"end":2}]');\n` +
@@ -107,6 +108,19 @@ function runScript(engine, cliEngine) {
     rmSync(root, { recursive: true, force: true });
   }
 }
+
+test("Cohere transfers the transcript when word progress exceeds a megabyte", () => {
+  const word = JSON.stringify({ text: "repeated", start: 0, end: 1 });
+  const progress = JSON.stringify({ type: "words", words: Array(250).fill(JSON.parse(word)) });
+  const { result, args } = runScript(
+    "cohere",
+    "cohere",
+    `process.stderr.write(${JSON.stringify(progress + "\n")}.repeat(128));\n`,
+  );
+  assert.match(args, /--engine cohere --json/);
+  assert.equal(result.engine, "cohere");
+  assert.equal(result.words, 2);
+});
 
 test(
   "--engine whisper makes the CLI run whisper and reports the flat transcript's word count",

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import "./lib/windows-exe-search.mjs";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync, renameSync, mkdtempSync, rmSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
@@ -145,7 +145,35 @@ function runParakeet(runner) {
 
 // The hyperframes CLI (its Parakeet, else whisper.cpp built on first use — see
 // SKILL.md): writes transcript.json into --dir; relocate to --out.
-function runCli(cliEngine) {
+function captureCohere({ cmd, args, opts }) {
+  const child = spawn(cmd, args, opts);
+  const tail = (stream) => {
+    let text = "";
+    stream.setEncoding("utf8").on("data", (chunk) => {
+      text = (text + chunk).slice(-32_768);
+    });
+    return () => text;
+  };
+  const stdout = tail(child.stdout);
+  const stderr = tail(child.stderr);
+  return new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", (status, signal) => {
+      if (status === 0) resolve(stdout());
+      else
+        reject(
+          Object.assign(new Error("Cohere process failed"), {
+            status,
+            code: signal,
+            stdout: stdout(),
+            stderr: stderr(),
+          }),
+        );
+    });
+  });
+}
+
+async function runCli(cliEngine) {
   const workDir = mkdtempSync(join(tmpdir(), "media-use-whisper-"));
   try {
     // On Windows a bare "npx" is npx.cmd, which execFileSync cannot exec
@@ -162,7 +190,10 @@ function runCli(cliEngine) {
     );
     let stdout;
     try {
-      stdout = String(execFileSync(resolved.cmd, resolved.args, resolved.opts));
+      stdout =
+        cliEngine === "cohere"
+          ? await captureCohere(resolved)
+          : String(execFileSync(resolved.cmd, resolved.args, resolved.opts));
     } catch (e) {
       // stderr holds spinner redraws and --json prints the reason on stdout, so keep the last lines.
       const tail = stripVTControlCharacters(`${e.stderr ?? ""}\n${e.stdout ?? ""}`)
@@ -219,7 +250,7 @@ try {
   // Without parakeet-mlx, the CLI's own Parakeet (any OS, `hyperframes models install parakeet`).
   let engine = "parakeet";
   if (asked !== "whisper" && parakeetBin) runParakeet(parakeetBin);
-  else engine = runCli(asked);
+  else engine = await runCli(asked);
   await track("media_use_transcribe", { engine });
 } catch (err) {
   if (args.json) console.log(JSON.stringify({ ok: false, error: err.message }));

@@ -14,6 +14,7 @@ import {
   formatSrt,
   formatVtt,
   loadTranscript,
+  normalizeTimedWords,
   patchCaptionHtml,
   type TranscriptFormat,
   type Word,
@@ -392,8 +393,11 @@ function finishTranscript(
   engine: Exclude<TranscribeEngine, "auto">,
   dir: string,
   sidecar: CaptionSidecar | undefined,
-  words = loadTranscript(result.transcriptPath).words,
+  timedWords?: Word[],
 ): TranscribeResult {
+  const words = timedWords
+    ? normalizeTimedWords(timedWords)
+    : loadTranscript(result.transcriptPath).words;
   replaceFileAtomically(result.transcriptPath, JSON.stringify(words, null, 2));
   patchCaptionHtml(dir, words);
   if (sidecar) {

@@ -1,6 +1,7 @@
-import { chmodSync, lstatSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, lstatSync, readFileSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { release, tmpdir } from "node:os";
+import { createStagingDir } from "@hyperframes/core/atomic-file";
 import {
   assertPrivateCachePath,
   CacheFolderNotPrivate,
@@ -12,55 +13,54 @@ import {
 } from "@hyperframes/core/cache-dir";
 import { findTrustedExecutable } from "@hyperframes/parsers/ff-binaries";
 import { downloadToFile } from "../cloud/download.js";
+import { sweepStaleStaging } from "../utils/optionalPackages.js";
 import { stoppableExecFile } from "../utils/stoppableExecFile.js";
+import { COHERE_MLX_RUNNER } from "./cohereMlx.js";
 import {
   COHERE_INSTALL,
   COHERE_MODEL,
   COHERE_MODEL_FILES,
   COHERE_MODEL_URL,
 } from "./cohereModel.js";
+import { cohereWords } from "./cohereText.js";
+import { COHERE_WHEELS } from "./cohereWheels.js";
 import { verifies, type ModelFile } from "./modelFile.js";
 import type { Word } from "./normalize.js";
 import { emitWords } from "./progress.js";
 import type { TranscribeProgress } from "./transcribe.js";
 
-const mlxVersion = "0.32.4";
-const audioVersion = "0.6.10";
-const pip = {
-  name: "pip-26.3.1-py3-none-any.whl",
-  bytes: 1_951_159,
-  sha256: "5a08f47025d7d2502ca1434017098ba9ad26ab253cbfde8065aa4accc0d22afb",
-  path: "81/58/267b69da183283de67d6f1567dca30b7725f556a5a96451a096e426097e4",
-};
-const wheels = [
-  {
-    name: `mlx_audio-${audioVersion}-py3-none-any.whl`,
-    bytes: 2_871_043,
-    sha256: "8c98f8107a513e2a7de7a8ac0ad8d580e7683c9fa9c3afe714884da365303716",
-    path: "e4/1d/4e1476463304e25151fc8a9435ca8f06e0e4034d47dcfb3837756e364c82",
-  },
-  {
-    name: `mlx-${mlxVersion}-cp312-cp312-macosx_26_0_arm64.whl`,
-    bytes: 667_622,
-    sha256: "7928869076db6267ab3ebdb253b2c80be1e738b3032c783170bd1d59d460c578",
-    path: "af/44/90bbdc3cdd120e1181f7c4f617ff996530159f2ea3ba3c08b83b08314d21",
-  },
-  {
-    name: `mlx_metal-${mlxVersion}-py3-none-macosx_26_0_arm64.whl`,
-    bytes: 78_106_861,
-    sha256: "514df92d41a286895d2564b4b18f4da45096bd7a4a0c47e1042f345ad5a7f936",
-    path: "2a/d6/4340ed6e184f71693d7f531c9ae55d677451351245760d71f8dd714dcbe5",
-  },
-];
 const modelDir = () => hyperframesCacheDir("cohere", "transcribe-2.0-5bit");
-const runtimeDir = () =>
-  hyperframesCacheDir("cohere", `mlx-audio-${audioVersion}-mlx-${mlxVersion}`);
+const runtimeDir = () => hyperframesCacheDir("cohere", "mlx-audio-0.6.10-lock1");
 const pythonIn = (dir: string) => join(dir, "bin", "python");
+const runtimeVersions = `from importlib.metadata import version
+for package, expected in ${JSON.stringify(COHERE_WHEELS.map(({ name }) => name.split("-", 2)))}:
+    actual = version(package)
+    if actual != expected:
+        raise ValueError(f"Cohere needs {package}=={expected}, found {actual}. Run: ${COHERE_INSTALL}.")
+`;
+
+function unavailableCache(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    "code" in error &&
+    ["ENOENT", "ENOTDIR", "EACCES", "EPERM", "ELOOP"].includes(String(error.code))
+  );
+}
+
+function cacheStat(path: string) {
+  try {
+    return lstatSync(path, { throwIfNoEntry: false });
+  } catch (error) {
+    if (unavailableCache(error)) return undefined;
+    throw error;
+  }
+}
+
 const hasPython = (dir: string) =>
-  lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() === true &&
-  lstatSync(join(dir, "pyvenv.cfg"), { throwIfNoEntry: false })?.isFile() === true &&
-  lstatSync(join(dir, "bin"), { throwIfNoEntry: false })?.isDirectory() === true &&
-  lstatSync(pythonIn(dir), { throwIfNoEntry: false })?.isFile() === true;
+  cacheStat(dir)?.isDirectory() === true &&
+  cacheStat(join(dir, "pyvenv.cfg"))?.isFile() === true &&
+  cacheStat(join(dir, "bin"))?.isDirectory() === true &&
+  cacheStat(pythonIn(dir))?.isFile() === true;
 
 function cohereUnsupportedReason(): string | undefined {
   if (
@@ -72,19 +72,52 @@ function cohereUnsupportedReason(): string | undefined {
   }
 }
 
-function installedFile(dir: string, file: ModelFile): boolean {
-  const stat = lstatSync(join(dir, file.name), { throwIfNoEntry: false });
-  return stat?.isFile() === true && stat.size === file.bytes;
+function installedFile(path: string, file: ModelFile): boolean {
+  const stat = cacheStat(path);
+  return (
+    stat?.isFile() === true &&
+    stat.size === file.bytes &&
+    !foreignWritablePath(path, hyperframesCacheDir())
+  );
 }
 
-export function cohereStatus() {
+const pinnedWeights = COHERE_MODEL_FILES.map(({ name }) => name).filter((name) =>
+  name.endsWith(".safetensors"),
+);
+
+function unpinnedWeights(dir: string): string[] {
+  return readdirSync(dir).filter(
+    (file) => file.endsWith(".safetensors") && !pinnedWeights.includes(file),
+  );
+}
+
+async function modelReady(dir: string, signal?: AbortSignal): Promise<boolean> {
+  if (!cacheStat(dir)?.isDirectory() || foreignWritablePath(dir, hyperframesCacheDir()))
+    return false;
+  if (unpinnedWeights(dir).length > 0) return false;
+  for (const file of COHERE_MODEL_FILES) {
+    const path = join(dir, file.name);
+    if (!installedFile(path, file) || !(await verifies(path, file, signal))) return false;
+  }
+  return true;
+}
+
+export async function cohereStatus() {
   const path = modelDir();
   const unsupported = cohereUnsupportedReason();
-  const installed =
-    !unsupported &&
-    hasPython(runtimeDir()) &&
-    COHERE_MODEL_FILES.every((file) => installedFile(path, file));
-  return { path, installed, ...(unsupported && { unsupported }) };
+  if (unsupported) return { path, installed: false, unsupported };
+  const signal = AbortSignal.any([]);
+  const runtime = runtimeDir();
+  try {
+    const installed =
+      hasPython(runtime) &&
+      (await modelReady(path, signal)) &&
+      (await probeRuntime(runtime, signal));
+    return { path, installed };
+  } catch (error) {
+    if (unavailableCache(error)) return { path, installed: false };
+    throw error;
+  }
 }
 
 async function python(
@@ -106,17 +139,12 @@ async function python(
 async function probeRuntime(dir: string, signal: AbortSignal): Promise<boolean> {
   if (!hasPython(dir)) return false;
   try {
-    const executable = runtimeExecutable(dir);
     await python(
-      executable,
+      runtimeExecutable(dir),
       [
         "-c",
-        [
-          "from importlib.metadata import version",
-          "from mlx_audio.stt.models.cohere_asr_v2 import Model",
-          "import mlx_audio.stt.generate",
-          `assert version('mlx-audio') == '${audioVersion}' and version('mlx') == '${mlxVersion}'`,
-        ].join("\n"),
+        runtimeVersions +
+          "from mlx_audio.stt.models.cohere_asr_v2 import Model\nimport mlx_audio.stt.generate",
       ],
       dir,
       signal,
@@ -135,6 +163,10 @@ function runtimeExecutable(dir: string): string {
   return pythonIn(dir);
 }
 
+function installStage(dest: string): string {
+  return createStagingDir(dirname(dest), `${basename(dest)}.tmp-${process.pid}-`);
+}
+
 async function fetchPinned(
   url: string,
   dir: string,
@@ -142,16 +174,11 @@ async function fetchPinned(
   signal: AbortSignal,
 ): Promise<boolean> {
   const dest = join(dir, file.name);
-  const root = hyperframesCacheDir();
-  ensurePrivateCacheDir(dirname(dest), root);
-  if (
-    installedFile(dir, file) &&
-    !foreignWritablePath(dest, root) &&
-    (await verifies(dest, file, signal))
-  )
-    return false;
+  ensurePrivateCacheDir(dirname(dest), hyperframesCacheDir());
+  sweepStaleStaging(dest);
+  if (installedFile(dest, file) && (await verifies(dest, file, signal))) return false;
   signal.throwIfAborted();
-  const stage = mkdtempSync(join(dirname(dest), ".cohere-"));
+  const stage = installStage(dest);
   try {
     const output = join(stage, basename(file.name));
     await downloadToFile(url, output, { signal });
@@ -166,7 +193,17 @@ async function fetchPinned(
   }
 }
 
+async function verifiedWheels(dir: string, signal: AbortSignal): Promise<string[]> {
+  const bootstrap = COHERE_WHEELS.find(({ name }) => name.startsWith("pip-"));
+  if (!bootstrap) throw new Error("The Cohere runtime lock is missing pip.");
+  const wheelCache = join(dirname(dir), "wheels");
+  const wheels = [bootstrap, ...COHERE_WHEELS.filter((entry) => entry !== bootstrap)];
+  for (const wheel of wheels) await fetchPinned(wheel.url, wheelCache, wheel, signal);
+  return wheels.map(({ name }) => join(wheelCache, name));
+}
+
 async function installRuntime(dir: string, signal: AbortSignal): Promise<boolean> {
+  sweepStaleStaging(dir);
   if (await probeRuntime(dir, signal)) return false;
   const base = findTrustedExecutable("python3.12") ?? findTrustedExecutable("python3");
   if (!base) throw new Error("Install a native Python 3.12 with venv support and retry.");
@@ -180,42 +217,17 @@ async function installRuntime(dir: string, signal: AbortSignal): Promise<boolean
     signal,
     10_000,
   );
-
-  const stage = mkdtempSync(join(dirname(dir), ".cohere-runtime-"));
-  const venv = join(stage, "venv");
+  const stage = installStage(dir);
   try {
-    const wheelCache = join(dirname(dir), "wheels");
-    for (const wheel of [pip, ...wheels]) {
-      await fetchPinned(
-        `https://files.pythonhosted.org/packages/${wheel.path}/${wheel.name}`,
-        wheelCache,
-        wheel,
-        signal,
-      );
-    }
+    const [pip, ...wheels] = await verifiedWheels(dir, signal);
+    if (!pip) throw new Error("The Cohere runtime lock is empty.");
+    const venv = join(stage, "venv");
     await python(base, ["-m", "venv", "--copies", venv], stage, signal);
-    await python(
-      pythonIn(venv),
-      ["-m", "pip", "--isolated", "install", "--no-index", "--no-deps", join(wheelCache, pip.name)],
-      stage,
-      signal,
-    );
-    await python(
-      pythonIn(venv),
-      [
-        "-m",
-        "pip",
-        "--isolated",
-        "install",
-        "--no-cache-dir",
-        "--only-binary=:all:",
-        "--index-url",
-        "https://pypi.org/simple",
-        ...wheels.map((wheel) => join(wheelCache, wheel.name)),
-      ],
-      stage,
-      signal,
-    );
+    const executable = pythonIn(venv);
+    const install = ["-m", "pip", "--isolated", "install", "--no-index", "--no-deps"];
+    await python(executable, [...install, pip], stage, signal);
+    await python(executable, [...install, ...wheels], stage, signal);
+    await python(executable, ["-m", "pip", "--isolated", "check"], stage, signal);
     sealCacheInstall(venv, hyperframesCacheDir());
     if (!(await probeRuntime(venv, signal)))
       throw new Error("The installed Cohere runtime could not load.");
@@ -228,17 +240,33 @@ async function installRuntime(dir: string, signal: AbortSignal): Promise<boolean
 async function publishRuntime(venv: string, dir: string, signal: AbortSignal): Promise<boolean> {
   if (await probeRuntime(dir, signal)) return false;
   const stale = join(dirname(venv), "old");
-  if (lstatSync(dir, { throwIfNoEntry: false })) renameSync(dir, stale);
+  if (cacheStat(dir)) renameSync(dir, stale);
   try {
     renameSync(venv, dir);
     return true;
   } catch (error) {
-    if (!lstatSync(dir, { throwIfNoEntry: false }) && lstatSync(stale, { throwIfNoEntry: false })) {
-      renameSync(stale, dir);
-    }
+    if (!cacheStat(dir) && cacheStat(stale)) renameSync(stale, dir);
     if (await probeRuntime(dir, signal)) return false;
     throw error;
   }
+}
+
+function repairModelLayout(model: string, signal: AbortSignal): boolean {
+  let changed = false;
+  for (const dir of [model, join(model, "alignment_tokenizer")]) {
+    const stat = cacheStat(dir);
+    if (stat && !stat.isDirectory()) {
+      rmSync(dir, { force: true });
+      changed = true;
+    }
+    ensurePrivateCacheDir(dir, hyperframesCacheDir());
+  }
+  for (const file of unpinnedWeights(model)) {
+    signal.throwIfAborted();
+    rmSync(join(model, file), { force: true });
+    changed = true;
+  }
+  return changed;
 }
 
 export async function installCohere(signal: AbortSignal, onStatus?: (message: string) => void) {
@@ -246,54 +274,17 @@ export async function installCohere(signal: AbortSignal, onStatus?: (message: st
   if (unsupported) throw new Error(unsupported);
   const runtime = runtimeDir();
   ensurePrivateCacheDir(dirname(runtime), hyperframesCacheDir());
-  if (lstatSync(runtime, { throwIfNoEntry: false }))
-    assertPrivateCachePath(runtime, hyperframesCacheDir());
+  if (cacheStat(runtime)) assertPrivateCachePath(runtime, hyperframesCacheDir());
   onStatus?.("Checking the Cohere runtime...");
-  let changed = await installRuntime(runtime, signal);
+  const runtimeChanged = await installRuntime(runtime, signal);
   onStatus?.("Verifying Cohere Transcribe 2 weights...");
   const model = modelDir();
+  let changed = repairModelLayout(model, signal) || runtimeChanged;
   for (const file of COHERE_MODEL_FILES) {
     changed =
       (await fetchPinned(`${COHERE_MODEL_URL}/${file.name}`, model, file, signal)) || changed;
   }
   return { changed, runtimeDir: runtime, modelDir: model };
-}
-
-function record(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object";
-}
-
-function finite(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value);
-}
-
-function timedWord(word: unknown, minimumStart: number): Word {
-  if (!record(word)) throw new Error("Invalid Cohere word timing.");
-  const { word: text, start, end } = word;
-  if (typeof text !== "string" || !text.trim() || !finite(start) || !finite(end)) {
-    throw new Error("Invalid Cohere word timing.");
-  }
-  if (start < minimumStart || end <= start) throw new Error("Invalid Cohere word timing.");
-  return { text, start, end };
-}
-
-function segmentWords(segment: unknown): unknown[] {
-  if (!record(segment) || typeof segment.text !== "string")
-    throw new Error("Invalid Cohere segment.");
-  if (!segment.text.trim()) return [];
-  if (!Array.isArray(segment.words) || segment.words.length === 0) {
-    throw new Error("Cohere returned speech without native word timing.");
-  }
-  return segment.words;
-}
-
-export function cohereWords(output: unknown): Word[] {
-  if (!record(output) || !Array.isArray(output.segments)) throw new Error("Invalid Cohere output.");
-  const words: Word[] = [];
-  for (const segment of output.segments) {
-    for (const word of segmentWords(segment)) words.push(timedWord(word, words.at(-1)?.start ?? 0));
-  }
-  return words;
 }
 
 export async function transcribeWithCohere(
@@ -310,15 +301,16 @@ export async function transcribeWithCohere(
     onProgress?: (event: TranscribeProgress) => void;
   },
 ): Promise<{ words: Word[]; durationSeconds: number }> {
-  const { path, installed, unsupported } = cohereStatus();
+  const unsupported = cohereUnsupportedReason();
   if (unsupported) throw new Error(unsupported);
-  if (!installed) throw new Error(`Cohere is missing or incomplete. Run: ${COHERE_INSTALL}.`);
+  const path = modelDir();
+  if (!hasPython(runtimeDir()) || !(await modelReady(path, signal))) {
+    throw new Error(`Cohere is missing or incomplete. Run: ${COHERE_INSTALL}.`);
+  }
   const executable = runtimeExecutable(runtimeDir());
-  for (const file of COHERE_MODEL_FILES)
-    assertPrivateCachePath(join(path, file.name), hyperframesCacheDir());
   const { getPreparedWavDurationSeconds, prepareWav, removePreparedWav } =
     await import("./transcribe.js");
-  const workdir = mkdtempSync(join(tmpdir(), "hyperframes-cohere-"));
+  const workdir = createStagingDir(tmpdir(), "hyperframes-cohere-");
   let wav = input;
   try {
     wav = await prepareWav(input, onStatus, signal);
@@ -339,20 +331,13 @@ export async function transcribeWithCohere(
     await python(
       executable,
       [
-        "-m",
-        "mlx_audio.stt.generate",
-        "--model",
+        "-c",
+        runtimeVersions + COHERE_MLX_RUNNER,
         path,
-        "--audio",
         wav,
-        "--language",
         language,
-        "--format",
-        "json",
-        "--output-path",
         output,
-        "--gen-kwargs",
-        '{"transcript_mode":"verbatim","word_timestamps":true}',
+        JSON.stringify(pinnedWeights),
       ],
       workdir,
       signal,

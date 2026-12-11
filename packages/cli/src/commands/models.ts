@@ -221,7 +221,7 @@ async function listModels(json: boolean): Promise<void> {
     ),
     downloadedRow("mediapipe", "hand-landmarker", "measure hands", hands.handModelFiles()),
     downloadedRow("opencv", "haar-face-cascades", "measure face", opencv.openCvFiles()),
-    { engine: "cohere", model: COHERE_MODEL, usedBy: "transcribe", ...cohereStatus() },
+    { engine: "cohere", model: COHERE_MODEL, usedBy: "transcribe", ...(await cohereStatus()) },
   ];
   if (json) {
     console.log(JSON.stringify({ ok: true, models }));

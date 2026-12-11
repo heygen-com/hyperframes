@@ -8,6 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { transcribe } from "../dist/api.js";
+import { COHERE_CJK_ALIGNMENT } from "../src/whisper/cohereMlx.ts";
 
 const run = promisify(execFile);
 const bin = fileURLToPath(new URL("../bin/hyperframes.mjs", import.meta.url));
@@ -80,10 +81,20 @@ async function checkLanguageSamples() {
     assert.equal(result.detectedLanguage, null);
     const words = await readJson(transcript);
     assert.ok(words.length > 0 && words.at(-1).end <= result.durationSeconds + 0.05);
+    assert.ok(words.every((word, index) => word.id === `w${index}`));
     const errorRate = characterErrorRate(reference, words.map((word) => word.text).join(""));
     assert.ok(errorRate <= 0.4, `${language}: ${errorRate} character error rate`);
     console.log(`${language}: ${words.length} native timings, CER ${errorRate.toFixed(3)}`);
   }
+  const japanese = join(dir, "japanese-byte-fallback.wav");
+  await fixture(
+    "https://huggingface.co/datasets/FluidInference/fleurs-full/resolve/1cca811bb8ea4d370345f108f00518167040282c/ja_jp/ja_jp_0164.wav",
+    japanese,
+    "bf3c69e3b191427839b90cbc3cea54d851ff2b4779fed15f2f8de7a084cc65c8",
+    355244,
+  );
+  await transcribe({ input: japanese, engine: "cohere", language: "ja" });
+  assert.match((await readJson(transcript)).map((word) => word.text).join(""), /捨て/);
 }
 
 async function interruptCli(scratch) {
@@ -124,6 +135,55 @@ async function checkCancellation() {
   }
 }
 
+async function checkRepair(setup, list, install) {
+  const versionFile = join(
+    setup.runtimeDir,
+    "lib/python3.12/site-packages/pip-26.3.1.dist-info/METADATA",
+  );
+  const originalVersion = await readFile(versionFile, "utf8");
+  await writeFile(versionFile, originalVersion.replace("Version: 26.3.1", "Version: 26.3.0"));
+  assert.equal((await list()).installed, false);
+  assert.match(await failure("transcribe", speech, "--engine", "cohere"), /needs pip==26\.3\.1/);
+  const config = join(setup.modelDir, "config.json");
+  const original = await readFile(config);
+  await writeFile(config, Buffer.alloc(original.length, 0x20));
+  const extra = join(setup.modelDir, "unexpected.safetensors");
+  await writeFile(extra, "unpinned");
+  assert.match(await failure("transcribe", speech, "--engine", "cohere"), /models install cohere/);
+  const tokenizer = join(setup.modelDir, "alignment_tokenizer");
+  await rm(tokenizer, { recursive: true });
+  await writeFile(tokenizer, "not a directory");
+  assert.equal((await list()).installed, false);
+  const stale = `${setup.runtimeDir}.tmp-2147483647-test`;
+  await mkdir(stale);
+  assert.equal((await install()).changed, true);
+  await assert.rejects(stat(stale), { code: "ENOENT" });
+  await assert.rejects(stat(extra), { code: "ENOENT" });
+  assert.deepEqual(await readFile(config), original);
+  assert.equal((await list()).installed, true);
+  assert.equal((await install()).changed, false);
+}
+
+async function checkCjkTokenizer(setup) {
+  await run(join(setup.runtimeDir, "bin", "python"), [
+    "-I",
+    "-c",
+    COHERE_CJK_ALIGNMENT +
+      `
+import sys
+from tokenizers import Tokenizer
+tokenizer = Tokenizer.from_file(sys.argv[1])
+for language, text, byte_fallback in [("ja", "野生児は捨てられた", "捨"), ("zh", "较能顺利达成", "顺")]:
+    pieces = tokenizer.encode(text, add_special_tokens=False).tokens
+    decoded = [tokenizer.decode([tokenizer.token_to_id(piece) for piece in group], skip_special_tokens=False)
+               for group in alignment._group_word_pieces(pieces, language)]
+    assert any(alignment.BYTE_FALLBACK_PIECE.fullmatch(piece) for piece in pieces), pieces
+    assert "".join(decoded) == text and byte_fallback in decoded, decoded
+`,
+    join(setup.modelDir, "alignment_tokenizer/tokenizer.json"),
+  ]);
+}
+
 async function checkCli() {
   await fixture(
     "https://raw.githubusercontent.com/ggml-org/whisper.cpp/1cffd26ecde93c58913779ba22f66c90afc60ebd/samples/jfk.wav",
@@ -152,13 +212,8 @@ async function checkCli() {
   assert.equal(setup.changed, true);
   assert.equal((await list()).installed, true);
   assert.equal((await install()).changed, false);
-  const config = join(setup.modelDir, "config.json");
-  const original = await readFile(config);
-  await writeFile(config, Buffer.alloc(original.length, 0x20));
-  await rm(join(setup.runtimeDir, "pyvenv.cfg"));
-  assert.equal((await install()).changed, true);
-  assert.deepEqual(await readFile(config), original);
-  assert.equal((await install()).changed, false);
+  await checkRepair(setup, list, install);
+  await checkCjkTokenizer(setup);
 
   const silent = join(dir, "silence.wav");
   await run("ffmpeg", [

@@ -536,19 +536,22 @@ export function loadTranscript(filePath: string): { words: Word[]; format: Trans
   const parsed = parseWhisperJson(content);
   const format = detectJsonFormat(parsed);
 
-  const words: Word[] =
-    format === "whisper-cpp"
-      ? parseWhisperCpp(parsed)
-      : format === "openai"
-        ? parseOpenAI(parsed)
-        : (parsed as Word[]).map((w) => ({
-            id: w.id,
-            text: w.text.trim(),
-            start: round3(w.start),
-            end: round3(w.end),
-          }));
+  if (format === "words-json") return { words: normalizeTimedWords(parsed), format };
+  const words = format === "whisper-cpp" ? parseWhisperCpp(parsed) : parseOpenAI(parsed);
+  return { words: assignWordIds(words), format };
+}
 
-  const authoredIds = new Set(format === "words-json" ? words.map((word) => word.id) : []);
+export function normalizeTimedWords(words: Word[]): Word[] {
+  const normalized = words.map(({ id, text, start, end }) => ({
+    id,
+    text: text.trim(),
+    start: round3(start),
+    end: round3(end),
+  }));
+  return assignWordIds(normalized, new Set(words.map((word) => word.id)));
+}
+
+function assignWordIds(words: Word[], authoredIds = new Set<string | undefined>()): Word[] {
   let nextId = words.length;
   for (const [index, word] of words.entries()) {
     if (word.id) continue;
@@ -557,7 +560,7 @@ export function loadTranscript(filePath: string): { words: Word[]; format: Trans
     word.id = id;
   }
 
-  return { words, format };
+  return words;
 }
 
 function findCaptionArray(source: string, name: "script" | "TRANSCRIPT"): string | undefined {

@@ -114,11 +114,7 @@ export default defineCommand({
       type: "string",
       description:
         "Whisper or Cohere process timeout in ms. Overrides the duration-scaled " +
-        "default. Increase on slow CPUs (e.g. emulated arm64/x64, low-power " +
-        "laptops) where whisper.cpp takes many seconds per audio second on " +
-        "medium/large models. Applies to the whisper engine only; Parakeet has " +
-        "a separate fixed timeout. Minimum 5000 (5 s). " +
-        "Env: HYPERFRAMES_TRANSCRIBE_TIMEOUT_MS.",
+        "default. Minimum 5000 (5 s). Env: HYPERFRAMES_TRANSCRIBE_TIMEOUT_MS.",
     },
   },
   async run({ args }) {
