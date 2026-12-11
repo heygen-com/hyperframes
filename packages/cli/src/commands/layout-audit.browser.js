@@ -1589,6 +1589,11 @@
     }
   }
 
+  function hasMaskValue(value) {
+    const trimmed = String(value || "").trim();
+    return Boolean(trimmed) && !/^none$/i.test(trimmed);
+  }
+
   // A mask changes painting, not hit-testing, and its alpha is not modelled: a masked layer is never proven opaque.
   // A mask on an ancestor of both the layer and `covered` masks them alike, so the walk stops there.
   function hasMaskImage(layer, covered) {
@@ -1598,7 +1603,15 @@
       current = current.parentElement
     ) {
       const style = getComputedStyle(current);
-      if ((style.maskImage || style.webkitMaskImage || "none") !== "none") return true;
+      if (
+        hasMaskValue(style.maskImage) ||
+        hasMaskValue(style.webkitMaskImage) ||
+        hasMaskValue(style.mask)
+      ) {
+        return true;
+      }
+      if (style.maskImage || style.webkitMaskImage || style.mask) continue;
+      if (hasMaskValue(current.getAttribute?.("mask"))) return true;
     }
     return false;
   }
@@ -2557,51 +2570,109 @@
   // Canvas-breach floor: entrance nudges stay quiet; matches the connector threshold scale.
   const PANEL_BREACH_FLOOR_PX = 24;
   const PANEL_BREACH_FLOOR_FRACTION = 0.025;
+  // Compact pills/badges with text and standalone SVGs visibly clip well below the hero panel floor.
+  const COMPACT_EDGE_CROP_FLOOR_PX = 8;
+  const STANDALONE_SVG_MIN_AREA = 2500;
   // A hero-sized panel stuck on the edge is drift; a small painted bleed is usually decoration.
   const PANEL_HERO_AREA_FRACTION = 0.1;
+  const SVG_ART_SELECTOR =
+    "path, circle, rect, polygon, polyline, ellipse, line, text, image, use, foreignObject";
 
-  // Painted panels breaching the canvas: text is canvas_overflow's, media is frame_out_of_frame's, panels were nobody's.
+  // Union visible drawn children, clipped to the <svg> viewport when overflow clips.
+  function standaloneSvgArtRect(element) {
+    if (element.tagName.toLowerCase() !== "svg" || element.ownerSVGElement) return null;
+    const rects = [];
+    for (const child of Array.from(element.querySelectorAll(SVG_ART_SELECTOR))) {
+      if (child.closest(CONNECTOR_SKIP_CONTAINERS) || !isVisibleElement(child)) continue;
+      rects.push(toRect(child.getBoundingClientRect()));
+    }
+    const art = unionRects(rects);
+    if (!art) return null;
+    const clip = overflowRegion(element, getComputedStyle(element));
+    return clip ? cropRect(art, clip) : art;
+  }
+
+  function hasFlaggedAncestor(element, flagged) {
+    for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+      if (flagged.has(parent)) return true;
+    }
+    return false;
+  }
+
+  // Hero panels cede only on direct text breach; compact text pills cede on any descendant text breach.
+  function hasBreachingText(element, rootRect, tolerance, includeDescendants) {
+    const nodes = includeDescendants
+      ? [element, ...Array.from(element.querySelectorAll("*"))]
+      : [element];
+    for (const node of nodes) {
+      if (!hasOwnTextCandidate(node, true)) continue;
+      const textRect = textRectFor(node, true);
+      if (textRect && overflowFor(textRect, rootRect, tolerance)) return true;
+    }
+    return false;
+  }
+
+  function edgeCropCandidate(element, rootRect, rootArea, floor, compactFloor) {
+    const painted = isPaintedPanel(element);
+    const artRect = painted ? null : standaloneSvgArtRect(element);
+    if (!painted && !artRect) return null;
+    const rect = artRect || toRect(element.getBoundingClientRect());
+    const area = rectArea(rect);
+    if (area >= rootArea * 0.95 || intersectionArea(rect, rootRect) <= 0) return null;
+    if (artRect && area < STANDALONE_SVG_MIN_AREA) return null;
+    const text = textContentFor(element);
+    const isHero = area >= rootArea * PANEL_HERO_AREA_FRACTION;
+    const compactTextPanel = painted && text.length > 0 && !isHero;
+    const breachFloor = compactTextPanel || artRect ? compactFloor : floor;
+    const overflow = overflowFor(rect, rootRect, breachFloor);
+    if (!overflow) return null;
+    return {
+      rect,
+      overflow,
+      text,
+      compactTextPanel,
+      standaloneSvg: Boolean(artRect),
+      severity: isHero || compactTextPanel || artRect ? "warning" : "info",
+    };
+  }
+
+  // Painted panels and standalone SVGs breaching the canvas: text is canvas_overflow's, media is frame_out_of_frame's.
   function panelOutOfCanvasIssues(root, rootRect, time, tolerance, escapedElements) {
     const issues = [];
     const floor = Math.max(
       PANEL_BREACH_FLOOR_PX,
       Math.min(rootRect.width, rootRect.height) * PANEL_BREACH_FLOOR_FRACTION,
     );
+    const compactFloor = Math.max(COMPACT_EDGE_CROP_FLOOR_PX, tolerance);
     const rootArea = rectArea(rootRect);
     const flagged = new Set();
     for (const element of Array.from(root.querySelectorAll("*"))) {
       if (!isVisibleElement(element) || hasAllowOverflowFlag(element)) continue;
       if (escapedElements.has(element)) continue;
-      // Ownership is geometric and strict-mutex: any text breach past canvas_overflow's own
-      // tolerance cedes the element to canvas_overflow; in-bounds text leaves the panel finding.
-      if (hasOwnTextCandidate(element, true)) {
-        const textRect = textRectFor(element, true);
-        if (textRect && overflowFor(textRect, rootRect, tolerance)) continue;
-      }
-      const rect = toRect(element.getBoundingClientRect());
-      if (rectArea(rect) >= rootArea * 0.95) continue;
-      // Fully off-canvas paints nothing — that is a parked entrance, not drift.
-      if (intersectionArea(rect, rootRect) <= 0) continue;
-      const overflow = overflowFor(rect, rootRect, floor);
-      if (!overflow || !isPaintedPanel(element)) continue;
-      if (element.parentElement && flagged.has(element.parentElement)) {
+      const candidate = edgeCropCandidate(element, rootRect, rootArea, floor, compactFloor);
+      if (!candidate) continue;
+      if (hasBreachingText(element, rootRect, tolerance, candidate.compactTextPanel)) continue;
+      if (hasFlaggedAncestor(element, flagged)) {
         flagged.add(element);
         continue;
       }
       flagged.add(element);
       issues.push({
         code: "panel_out_of_canvas",
-        severity: rectArea(rect) >= rootArea * PANEL_HERO_AREA_FRACTION ? "warning" : "info",
+        severity: candidate.severity,
         time,
         selector: uniqueSelectorFor(element),
         containerSelector: uniqueSelectorFor(root),
-        text: textContentFor(element).slice(0, 48),
-        message: "Painted panel extends outside the composition canvas.",
-        rect,
+        text: candidate.text.slice(0, 48),
+        message: candidate.standaloneSvg
+          ? "SVG graphic extends outside the composition canvas."
+          : "Painted panel extends outside the composition canvas.",
+        rect: candidate.rect,
         containerRect: rootRect,
-        overflow,
-        fixHint:
-          "Move the panel inward, or mark intentional off-canvas animation with data-layout-allow-overflow.",
+        overflow: candidate.overflow,
+        fixHint: candidate.standaloneSvg
+          ? "Move or resize the SVG inward, or mark intentional off-canvas art with data-layout-allow-overflow."
+          : "Move the panel inward, or mark intentional off-canvas animation with data-layout-allow-overflow.",
       });
     }
     return issues;
@@ -3129,6 +3200,296 @@
     return candidates.concat(blockCandidates(blocks));
   };
 
+  const STROKE_SHAPES_SELECTOR = "path, line, polyline, polygon, circle, ellipse, rect";
+  const STROKE_MIN_ALPHA = 0.35;
+  const STROKE_MIN_WIDTH_PX = 0.75;
+  const STROKE_VERTICAL_INSET = 0.15;
+  const STROKE_HORIZONTAL_INSET = 2;
+  const STROKE_MAX_SAMPLES = 96;
+
+  function strokeColorAlpha(value) {
+    if (/^url\(/i.test(value)) return 1;
+    if (/^#[0-9a-f]{8}$/i.test(value)) return Number.parseInt(value.slice(7, 9), 16) / 255;
+    if (/^#[0-9a-f]{4}$/i.test(value)) return Number.parseInt(value[4] + value[4], 16) / 255;
+    return colorAlpha(value);
+  }
+
+  function inheritedSvgAttr(shape, attr) {
+    let current = shape;
+    while (current && current.tagName?.toLowerCase() !== "body") {
+      const value = current.getAttribute?.(attr);
+      if (value !== null && value !== undefined && value.trim() !== "") return value.trim();
+      if (current.tagName?.toLowerCase() === "svg") break;
+      current = current.parentElement;
+    }
+    return "";
+  }
+
+  function hasVisibleStroke(shape, ctm) {
+    if (!shaftIsPainted(shape)) return false;
+    const style = getComputedStyle(shape);
+    const stroke = (style.stroke || inheritedSvgAttr(shape, "stroke")).trim();
+    if (!stroke || /^none$/i.test(stroke)) return false;
+    const strokeOpacity = Number.parseFloat(
+      style.strokeOpacity || inheritedSvgAttr(shape, "stroke-opacity") || "1",
+    );
+    const effectiveAlpha =
+      strokeColorAlpha(stroke) *
+      (Number.isFinite(strokeOpacity) ? strokeOpacity : 1) *
+      opacityChain(shape);
+    if (effectiveAlpha < STROKE_MIN_ALPHA) return false;
+    const widthRaw = style.strokeWidth || inheritedSvgAttr(shape, "stroke-width") || "1";
+    const width = parsePx(widthRaw) * ctmScale(ctm);
+    return width >= STROKE_MIN_WIDTH_PX;
+  }
+
+  // Painted [start, end] spans along a stroked path for single-period dash/window reveals.
+  function strokePaintedRanges(shape, total) {
+    const style = getComputedStyle(shape);
+    const dashes = dashArrayLengths(
+      style.strokeDasharray || inheritedSvgAttr(shape, "stroke-dasharray"),
+      shape,
+    );
+    if (!dashes) return [[0, total]];
+    const authored = shape.pathLength?.baseVal;
+    if (authored === 0 && shape.hasAttribute("pathLength")) return [[0, total]];
+    const linecap = style.strokeLinecap || inheritedSvgAttr(shape, "stroke-linecap") || "butt";
+    const dotsPaint = linecap !== "butt";
+    if (!dashes.some((dash, index) => index % 2 === 0 && (dash > 0 || dotsPaint))) return [];
+    const length = authored > 0 ? authored : total;
+    const period = dashes.reduce((sum, dash) => sum + dash, 0);
+    if (dashes.length > 4 || period < length) return [[0, total]];
+    const offset = dashLength(
+      style.strokeDashoffset || inheritedSvgAttr(shape, "stroke-dashoffset"),
+      shape,
+    );
+    const wrapped = Number.isFinite(offset) ? offset % period : 0;
+    const start = wrapped < 0 ? wrapped + period : wrapped;
+    const end = start + length;
+    const scale = total / length;
+    const ranges = [];
+    let segStart = 0;
+    for (let i = 0; i < dashes.length * 2; i++) {
+      const idx = i % dashes.length;
+      const segEnd = segStart + dashes[idx];
+      if (idx % 2 === 0) {
+        const clipStart = Math.max(segStart, start);
+        const clipEnd = Math.min(segEnd, end);
+        if (clipEnd > clipStart) {
+          ranges.push([(clipStart - start) * scale, (clipEnd - start) * scale]);
+        }
+      }
+      segStart = segEnd;
+    }
+    return ranges;
+  }
+
+  function sampleStrokeShape(svg, shape) {
+    if (
+      typeof shape.getTotalLength !== "function" ||
+      typeof shape.getPointAtLength !== "function" ||
+      typeof shape.getScreenCTM !== "function" ||
+      typeof svg.createSVGPoint !== "function"
+    ) {
+      return [];
+    }
+    const ctm = shape.getScreenCTM();
+    if (!ctm || !hasVisibleStroke(shape, ctm)) return [];
+    let total;
+    try {
+      total = shape.getTotalLength();
+    } catch {
+      return [];
+    }
+    if (!Number.isFinite(total) || total <= 0) return [];
+    const paintedRanges = strokePaintedRanges(shape, total);
+    if (paintedRanges.length === 0) return [];
+    const scale = ctmScale(ctm);
+    const isLine = shape.tagName.toLowerCase() === "line";
+    const entries = [];
+    for (const [spanStart, spanEnd] of paintedRanges) {
+      const spanLen = spanEnd - spanStart;
+      const screenLen = spanLen * scale;
+      if (screenLen < 4) continue;
+      const steps = isLine
+        ? 1
+        : Math.min(STROKE_MAX_SAMPLES, Math.max(8, Math.ceil(screenLen / 16)));
+      const points = [];
+      let left = Infinity;
+      let top = Infinity;
+      let right = -Infinity;
+      let bottom = -Infinity;
+      for (let i = 0; i <= steps; i++) {
+        const dist = i === steps ? spanEnd : spanStart + (spanLen * i) / steps;
+        const local = shape.getPointAtLength(dist);
+        const pt = mapPoint(svg, ctm, local.x, local.y);
+        points.push(pt);
+        if (pt.x < left) left = pt.x;
+        if (pt.x > right) right = pt.x;
+        if (pt.y < top) top = pt.y;
+        if (pt.y > bottom) bottom = pt.y;
+      }
+      entries.push({
+        svg,
+        shape,
+        points,
+        bounds: { left, top, right, bottom, width: right - left, height: bottom - top },
+      });
+    }
+    return entries;
+  }
+
+  function collectVisibleStrokes(root) {
+    const strokes = [];
+    for (const svg of Array.from(root.querySelectorAll("svg"))) {
+      if (!isVisibleElement(svg)) continue;
+      for (const shape of Array.from(svg.querySelectorAll(STROKE_SHAPES_SELECTOR))) {
+        if (shape.closest(CONNECTOR_SKIP_CONTAINERS)) continue;
+        strokes.push(...sampleStrokeShape(svg, shape));
+      }
+    }
+    return strokes;
+  }
+
+  function insetGlyphRect(rect) {
+    const insetY = Math.min(rect.height * STROKE_VERTICAL_INSET, Math.max(1, rect.height * 0.25));
+    const insetX = Math.min(STROKE_HORIZONTAL_INSET, rect.width * 0.1);
+    const left = rect.left + insetX;
+    const right = rect.right - insetX;
+    const top = rect.top + insetY;
+    const bottom = rect.bottom - insetY;
+    return right > left && bottom > top ? { left, top, right, bottom } : null;
+  }
+
+  // Liang-Barsky clip: returns midpoint of segment (a, b) inside rect, or null when disjoint.
+  function segmentIntersectsRect(a, b, rect) {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    let t0 = 0;
+    let t1 = 1;
+    const edges = [
+      [-dx, a.x - rect.left],
+      [dx, rect.right - a.x],
+      [-dy, a.y - rect.top],
+      [dy, rect.bottom - a.y],
+    ];
+    for (const [p, q] of edges) {
+      if (p === 0) {
+        if (q < 0) return null;
+      } else {
+        const r = q / p;
+        if (p < 0) {
+          if (r > t1) return null;
+          if (r > t0) t0 = r;
+        } else {
+          if (r < t0) return null;
+          if (r < t1) t1 = r;
+        }
+      }
+    }
+    const mid = (t0 + t1) / 2;
+    return { x: a.x + mid * dx, y: a.y + mid * dy };
+  }
+
+  function firstStrokeHit(points, insetRects) {
+    for (const rect of insetRects) {
+      for (let i = 0; i < points.length - 1; i++) {
+        const hit = segmentIntersectsRect(points[i], points[i + 1], rect);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  }
+
+  function hasOpaqueTextBacking(textEl, shape) {
+    for (let node = textEl; node && !node.contains(shape); node = node.parentElement) {
+      if (hasOpaqueBackground(getComputedStyle(node))) return true;
+    }
+    return false;
+  }
+
+  function strokeIsMaskedBehindText(textEl, shape, x, y) {
+    const stack =
+      typeof document.elementsFromPoint === "function" ? document.elementsFromPoint(x, y) : null;
+    if (stack && stack.length > 0) {
+      const shapeIndex = stack.indexOf(shape);
+      for (let i = 0; i < stack.length; i++) {
+        const hit = stack[i];
+        if (hit === shape) return false;
+        if (hit === textEl || hit.contains(textEl)) {
+          if (!hit.contains(shape) && hasOpaqueBackground(getComputedStyle(hit))) return true;
+          continue;
+        }
+        if (shapeIndex !== -1 && i < shapeIndex && !hit.contains(shape)) {
+          if (RASTER_TAGS.has(hit.tagName) || hasOpaqueBackground(getComputedStyle(hit))) {
+            return true;
+          }
+        }
+      }
+      if (shapeIndex !== -1) return false;
+    }
+    // Fallback when elementsFromPoint is unavailable or misses a thin curve stroke:
+    // an opaque pill around the text that follows the stroke in DOM order masks it.
+    if (!hasOpaqueTextBacking(textEl, shape)) return false;
+    return Boolean(shape.compareDocumentPosition(textEl) & Node.DOCUMENT_POSITION_FOLLOWING);
+  }
+
+  function isIntentionalStrikethrough(element) {
+    if (element.closest("s, del, strike")) return true;
+    return (getComputedStyle(element).textDecorationLine || "").includes("line-through");
+  }
+
+  function findStrokeCrossingText(element, insetRects, strokes) {
+    for (const entry of strokes) {
+      const { shape, bounds, points } = entry;
+      if (element.contains(shape) || shape.contains(element)) continue;
+      if (allowsOcclusionOf(shape, element)) continue;
+      if (hasMaskImage(shape, element)) continue;
+      if (isCrossSceneTransitionOverlap(element, shape)) continue;
+      if (sharedPreserve3d(element, shape)) continue;
+      if (!insetRects.some((rect) => intersectsRect(bounds, rect))) continue;
+      const hit = firstStrokeHit(points, insetRects);
+      if (hit && !strokeIsMaskedBehindText(element, shape, hit.x, hit.y)) return entry;
+    }
+    return null;
+  }
+
+  function textOverLineIssues(root, rootRect, elements, occludedElements, time) {
+    const strokes = collectVisibleStrokes(root);
+    if (strokes.length === 0) return [];
+    const issues = [];
+    for (const element of elements) {
+      if (!hasOwnTextCandidate(element) || occludedElements.has(element)) continue;
+      if (hasIgnoreFlag(element) || hasAllowOcclusionFlag(element)) continue;
+      if (isIntentionalStrikethrough(element)) continue;
+      const textRects = visibleTextClientRects(element, true).filter((r) =>
+        intersectsRect(r, rootRect),
+      );
+      if (textRects.length === 0) continue;
+      const insetRects = textRects.map(insetGlyphRect).filter(Boolean);
+      if (insetRects.length === 0) continue;
+      const crossed = findStrokeCrossingText(element, insetRects, strokes);
+      if (!crossed) continue;
+      const issue = {
+        code: "text_over_line",
+        severity: "warning",
+        time,
+        selector: uniqueSelectorFor(element),
+        containerSelector: uniqueSelectorFor(crossed.shape),
+        text: textContentFor(element, true),
+        message: "Visible SVG stroke crosses through readable text.",
+        rect: unionRects(textRects),
+        containerRect: toRect(crossed.bounds),
+        fixHint:
+          "Offset the label clear of the stroke, place the label on an opaque pill above the SVG, or mark intentional overlays with data-layout-allow-occlusion.",
+      };
+      const lifetime = clipLifetime(element);
+      if (lifetime) issue.lifetime = lifetime;
+      issues.push(issue);
+    }
+    return issues;
+  }
+
   window.__hyperframesLayoutAudit = function auditLayout(options) {
     const time = options && typeof options.time === "number" ? options.time : 0;
     const tolerance =
@@ -3155,6 +3516,7 @@
     const restoreHits = restoreHitTesting(root);
     try {
       hitIndex = buildHitIndex();
+      const occludedElements = new Set();
       for (const element of elements) {
         if (!hasOwnTextCandidate(element)) continue;
         const clipped = clippedTextIssue(element, time, tolerance);
@@ -3162,6 +3524,7 @@
         issues.push(...textOverflowIssues(element, root, rootRect, time, tolerance, clipped));
         const occluded = occludedTextIssue(element, time, proseCoverageFloor, matteResults);
         if (occluded) {
+          occludedElements.add(element);
           const lifetime = clipLifetime(element);
           if (lifetime) occluded.lifetime = lifetime;
           issues.push(occluded);
@@ -3170,6 +3533,7 @@
         if (invisible) issues.push(invisible);
         overVideo.push(...textOverVideoCandidates(element, videoRects, rootRect));
       }
+      issues.push(...textOverLineIssues(root, rootRect, elements, occludedElements, time));
       const covered = canvasCoveredIssue(root, rootRect, elements, time);
       if (covered) issues.push(covered);
     } finally {

@@ -105,7 +105,11 @@ async function runRules(
   for (const { group, rules } of RULE_GROUPS) {
     for (let index = 0; index < rules.length; index++) {
       const ruleStartedAt = performance.now();
-      const produced = await Promise.resolve(rules[index]!(ctx));
+      const maybe = rules[index]!(ctx);
+      const produced =
+        maybe && typeof (maybe as PromiseLike<unknown>).then === "function"
+          ? await maybe
+          : (maybe as readonly HyperframeLintFinding[]);
       const ruleMs = performance.now() - ruleStartedAt;
 
       groupMs[group] = (groupMs[group] ?? 0) + ruleMs;
@@ -159,30 +163,33 @@ export async function lintHyperframeHtml(
   }
   const ctx = buildLintContext(html, options);
   const { findings: rawFindings, timings } = await runRules(ctx, options.filePath);
-  const locate = createSourceLocator(html);
-  const findings = rawFindings.map((finding) => {
-    if (
-      finding.line !== undefined ||
-      finding.code === "shader_unbounded_cosine_pow" ||
-      finding.code === "invalid_inline_script_syntax" ||
-      finding.code === "non_deterministic_code" ||
-      [
-        "gsap_infinite_repeat",
-        "gsap_repeat_ceil_overshoot",
-        "gsap_repeat_floor_unclamped",
-      ].includes(finding.code)
-    )
-      return finding;
-    // External CSS has its own source coordinates; never attribute it to the HTML document.
-    if (
-      finding.snippet &&
-      options.externalStyles?.some((style) =>
-        style.content.replace(/\s+/g, " ").includes(finding.snippet!.replace(/\.\.\.$/, "")),
-      )
-    )
-      return finding;
-    return { ...finding, ...locate(finding) };
-  });
+  const locate = rawFindings.length > 0 ? createSourceLocator(html) : null;
+  const findings =
+    rawFindings.length === 0
+      ? []
+      : rawFindings.map((finding) => {
+          if (
+            finding.line !== undefined ||
+            finding.code === "shader_unbounded_cosine_pow" ||
+            finding.code === "invalid_inline_script_syntax" ||
+            finding.code === "non_deterministic_code" ||
+            [
+              "gsap_infinite_repeat",
+              "gsap_repeat_ceil_overshoot",
+              "gsap_repeat_floor_unclamped",
+            ].includes(finding.code)
+          )
+            return finding;
+          // External CSS has its own source coordinates; never attribute it to the HTML document.
+          if (
+            finding.snippet &&
+            options.externalStyles?.some((style) =>
+              style.content.replace(/\s+/g, " ").includes(finding.snippet!.replace(/\.\.\.$/, "")),
+            )
+          )
+            return finding;
+          return { ...finding, ...locate!(finding) };
+        });
 
   const errorCount = findings.filter((f) => f.severity === "error").length;
   const warningCount = findings.filter((f) => f.severity === "warning").length;

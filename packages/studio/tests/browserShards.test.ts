@@ -49,6 +49,14 @@ describe("BrowserTimeSequencer", () => {
     }
   }, 60_000);
 
+  // fails without the fix: unmeasured files defaulted to the ~80 s max, starving shard 1 and overloading shards 2-3.
+  it("estimates an unmeasured browser file by the median rather than the slowest file", () => {
+    expect(browserSeconds("src/unmeasured.browser.test.ts")).toBeLessThan(15);
+    expect(browserSeconds("src/components/desktop-card/auroraRing.browser.test.ts")).toBeLessThan(
+      5,
+    );
+  });
+
   // fails without the fix: on Windows a file's id kept its backslashes, so no browser file found its measured time.
   it("names a file by its path from the root with / on every platform", () => {
     expect(
