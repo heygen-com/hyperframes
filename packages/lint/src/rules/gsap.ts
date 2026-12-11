@@ -1,7 +1,14 @@
 import { replaceBlockComments } from "../linearScans";
 import postcss from "postcss";
 import { styleRoot } from "../styleRoots";
-import { gsapCallOffset, containingCallOffset, gsapRunsWhenScriptRuns } from "../scriptPositions";
+import {
+  gsapCallOffset,
+  containingCallOffset,
+  gsapRunsWhenScriptRuns,
+  timelineCallOffset,
+} from "../scriptPositions";
+import { readClipTiming } from "@hyperframes/parsers/composition-contract";
+import { readDataDurationSeconds } from "@hyperframes/parsers/media-duration";
 interface LintParsedGsap {
   animations: Array<{
     targetSelector: string;
@@ -30,6 +37,17 @@ interface LintParsedGsap {
 async function loadParseGsapScript(): Promise<(script: string) => LintParsedGsap> {
   const mod = await import("@hyperframes/parsers/gsap-parser-acorn");
   return mod.parseGsapScriptAcorn as unknown as (script: string) => LintParsedGsap;
+}
+
+interface LintParsedTimelineGroup {
+  name: string;
+  offset: number | null;
+  animations: LintParsedGsap["animations"];
+}
+
+async function loadParseGsapTimelines(): Promise<(script: string) => LintParsedTimelineGroup[]> {
+  const mod = await import("@hyperframes/parsers/gsap-parser");
+  return mod.parseGsapTimelines as unknown as (script: string) => LintParsedTimelineGroup[];
 }
 
 async function loadGsapScriptMotionPathFirstUseIndex(): Promise<(script: string) => number | null> {
@@ -67,6 +85,7 @@ type GsapWindow = {
   method: string;
   /** True for an off-timeline `gsap.set(...)` (applied once at load). */
   global?: boolean;
+  timelineVar?: string;
   raw: string;
 };
 
@@ -180,40 +199,63 @@ async function cachedExtractGsapWindows(scriptContent: string): Promise<GsapWind
   return setBoundedCache(gsapWindowsCache, scriptContent, windows);
 }
 
-// fallow-ignore-next-line complexity
+function animationToGsapWindow(
+  timelineVar: string,
+  animation: LintParsedGsap["animations"][number],
+): GsapWindow | null {
+  const start =
+    animation.resolvedStart ?? (typeof animation.position === "number" ? animation.position : null);
+  if (start === null) return null;
+  const repeat = extrasNumber(animation.extras?.repeat);
+  const infiniteRepeat = repeat < 0;
+  const cycleCount = infiniteRepeat ? 1 : repeat > 0 ? repeat + 1 : 1;
+  const repeatDelay = repeat > 0 ? Math.max(0, extrasNumber(animation.extras?.repeatDelay)) : 0;
+  const effectiveDuration =
+    animation.method === "set"
+      ? 0
+      : (animation.duration ?? 0) * cycleCount + repeatDelay * Math.max(0, repeat);
+  return {
+    targetSelector: animation.targetSelector,
+    targetIdentity: animation.targetIdentity,
+    position: start,
+    end:
+      infiniteRepeat && animation.method !== "set"
+        ? Number.POSITIVE_INFINITY
+        : start + effectiveDuration,
+    properties: Object.keys(animation.properties),
+    propertyValues: animation.properties,
+    fromPropertyValues: animation.fromProperties,
+    overwriteAuto: unwrapRaw(animation.extras?.overwrite) === "auto",
+    immediateRender: readImmediateRender(animation),
+    method: animation.method,
+    global: animation.global,
+    timelineVar,
+    raw: synthesizeWindowRaw(timelineVar, animation),
+  };
+}
+
 async function extractGsapWindows(script: string): Promise<GsapWindow[]> {
   if (!/gsap\.timeline/.test(script)) return [];
   const parsed = await cachedParseGsapScript(script);
   if (parsed.animations.length === 0) return [];
-
   const windows: GsapWindow[] = [];
   for (const animation of parsed.animations) {
-    const start =
-      animation.resolvedStart ??
-      (typeof animation.position === "number" ? animation.position : null);
-    if (start === null) continue;
-    const repeat = extrasNumber(animation.extras?.repeat);
-    const infiniteRepeat = repeat < 0;
-    const cycleCount = infiniteRepeat ? 1 : repeat > 0 ? repeat + 1 : 1;
-    const effectiveDuration =
-      animation.method === "set" ? 0 : (animation.duration ?? 0) * cycleCount;
-    windows.push({
-      targetSelector: animation.targetSelector,
-      targetIdentity: animation.targetIdentity,
-      position: start,
-      end:
-        infiniteRepeat && animation.method !== "set"
-          ? Number.POSITIVE_INFINITY
-          : start + effectiveDuration,
-      properties: Object.keys(animation.properties),
-      propertyValues: animation.properties,
-      fromPropertyValues: animation.fromProperties,
-      overwriteAuto: unwrapRaw(animation.extras?.overwrite) === "auto",
-      immediateRender: readImmediateRender(animation),
-      method: animation.method,
-      global: animation.global,
-      raw: synthesizeWindowRaw(parsed.timelineVar, animation),
-    });
+    const win = animationToGsapWindow(parsed.timelineVar, animation);
+    if (win) windows.push(win);
+  }
+  return windows;
+}
+
+async function extractAllTimelineWindows(script: string): Promise<GsapWindow[]> {
+  if (!/gsap\.timeline/.test(script)) return [];
+  const parseTimelines = await loadParseGsapTimelines();
+  const windows: GsapWindow[] = [];
+  for (const group of parseTimelines(script)) {
+    if (group.offset === null) continue;
+    for (const animation of group.animations) {
+      const win = animationToGsapWindow(group.name, animation);
+      if (win) windows.push(win);
+    }
   }
   return windows;
 }
@@ -1142,6 +1184,114 @@ function collectCssOpacityZeroSelectors(
     }
   }
   return selectors;
+}
+
+type EnclosingClipWindow = {
+  clipId: string | undefined;
+  compId: string | undefined;
+  start: number;
+  end: number;
+};
+
+const SIMPLE_ID_SELECTOR = /^#[A-Za-z0-9_-]+$/;
+const roundHundredths = (seconds: number): number => Math.round(seconds * 100) / 100;
+
+/** Map unique `#id` selectors inside timed clips (`data-start` + `data-duration`) to their enclosing clip window. */
+function collectEnclosingClipWindows(
+  tags: readonly OpenTag[],
+  rootTag: OpenTag | null | undefined,
+): Map<string, EnclosingClipWindow> {
+  const result = new Map<string, EnclosingClipWindow>();
+  const duplicateIds = new Set<string>();
+  const clipStack: Array<{ closeIndex: number; window: EnclosingClipWindow }> = [];
+  for (const tag of tags) {
+    while (clipStack.length > 0 && tag.index >= clipStack[clipStack.length - 1]!.closeIndex) {
+      clipStack.pop();
+    }
+    if (
+      tag !== rootTag &&
+      tag.closeIndex !== undefined &&
+      readTagAttr(tag, "data-composition-src") === null
+    ) {
+      const timing = readClipTiming({ getAttribute: (name) => readTagAttr(tag, name) });
+      if (timing.start !== null && timing.end !== null && timing.end > timing.start) {
+        clipStack.push({
+          closeIndex: tag.closeIndex,
+          window: {
+            clipId: readTagAttr(tag, "id") ?? undefined,
+            compId: readTagAttr(tag, "data-composition-id") ?? undefined,
+            start: timing.start,
+            end: timing.end,
+          },
+        });
+      }
+    }
+    const id = readTagAttr(tag, "id");
+    const active = clipStack[clipStack.length - 1]?.window;
+    if (!id || !active) continue;
+    const selector = `#${id}`;
+    if (result.has(selector)) {
+      duplicateIds.add(selector);
+      result.delete(selector);
+    } else if (!duplicateIds.has(selector)) {
+      result.set(selector, active);
+    }
+  }
+  return result;
+}
+
+function scriptRegistersTimelineForId(scriptContent: string, clipId: string | undefined): boolean {
+  if (!clipId) return false;
+  const escaped = clipId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`__timelines\\s*\\[\\s*["']${escaped}["']\\s*\\]`).test(scriptContent);
+}
+
+function tweenOvershootFinding(
+  win: GsapWindow,
+  declaredDuration: number | null,
+  clipWindowsById: Map<string, EnclosingClipWindow>,
+  scriptContent: string,
+): HyperframeLintFinding | null {
+  if (win.global || !Number.isFinite(win.end)) return null;
+  if (
+    declaredDuration !== null &&
+    declaredDuration > 0 &&
+    win.end > declaredDuration + SCENE_BOUNDARY_EPSILON_SECONDS
+  ) {
+    const start = roundHundredths(win.position);
+    const end = roundHundredths(win.end);
+    const limit = roundHundredths(declaredDuration);
+    return {
+      code: "gsap_tween_exceeds_duration",
+      severity: "warning",
+      message: `GSAP ${win.method} on "${win.targetSelector}" runs from ${start}s to ${end}s, past the composition's ${limit}s data-duration, so the animation is cut off before finishing.`,
+      selector: win.targetSelector,
+      fixHint: `Shorten or start the tween earlier so it ends at or before ${limit}s, or extend the composition's data-duration to at least ${end}s.`,
+      snippet: truncateSnippet(win.raw),
+    };
+  }
+  if (!SIMPLE_ID_SELECTOR.test(win.targetSelector)) return null;
+  const clip = clipWindowsById.get(win.targetSelector);
+  if (
+    !clip ||
+    scriptRegistersTimelineForId(scriptContent, clip.clipId) ||
+    scriptRegistersTimelineForId(scriptContent, clip.compId)
+  ) {
+    return null;
+  }
+  if (win.position >= clip.end || win.end <= clip.end + SCENE_BOUNDARY_EPSILON_SECONDS) return null;
+  const start = roundHundredths(win.position);
+  const end = roundHundredths(win.end);
+  const clipStart = roundHundredths(clip.start);
+  const clipEnd = roundHundredths(clip.end);
+  return {
+    code: "gsap_tween_exceeds_duration",
+    severity: "warning",
+    message: `GSAP ${win.method} on "${win.targetSelector}" runs from ${start}s to ${end}s, past its enclosing clip's window (${clipStart}s to ${clipEnd}s), so it is still animating when the beat ends.`,
+    selector: win.targetSelector,
+    fixHint: `Finish the tween at or before ${clipEnd}s, or extend the enclosing clip's data-duration to cover ${end}s.`,
+    snippet: truncateSnippet(win.raw),
+  };
 }
 
 // ── GSAP rules ─────────────────────────────────────────────────────────────
@@ -2753,6 +2903,42 @@ export const gsapRules: LintRule<LintContext>[] = [
             "d attribute in the HTML.",
           snippet: truncateSnippet(match[0] + ")"),
         });
+      }
+    }
+    return findings;
+  },
+
+  // gsap_tween_exceeds_duration
+  async ({ scripts, tags, rootTag, locate }) => {
+    const declaredDuration = rootTag
+      ? readDataDurationSeconds((name) => readTagAttr(rootTag, name) ?? undefined)
+      : null;
+    const clipWindowsById = collectEnclosingClipWindows(tags, rootTag);
+    if ((declaredDuration === null || declaredDuration <= 0) && clipWindowsById.size === 0) {
+      return [];
+    }
+    const findings: HyperframeLintFinding[] = [];
+    for (const script of scripts) {
+      const seenCalls = new Map<string, number>();
+      for (const win of await extractAllTimelineWindows(script.content)) {
+        const callKey = `${win.timelineVar ?? "tl"}:${win.method}:${win.targetSelector}`;
+        const occurrence = seenCalls.get(callKey) ?? 0;
+        seenCalls.set(callKey, occurrence + 1);
+        const finding = tweenOvershootFinding(
+          win,
+          declaredDuration,
+          clipWindowsById,
+          script.content,
+        );
+        if (!finding) continue;
+        const offset = timelineCallOffset(
+          script,
+          win.timelineVar ?? "tl",
+          win.method,
+          win.targetSelector,
+          occurrence,
+        );
+        findings.push(offset !== undefined ? { ...locate(script, offset), ...finding } : finding);
       }
     }
     return findings;

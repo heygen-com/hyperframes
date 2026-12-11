@@ -208,27 +208,11 @@ jobs:
         with:
           node-version: 22
 
-      # Read-only restore; the core test lane saves on main pushes so PR runs never evict the cache.
-      - name: Restore Bun cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: |
-            bun-${{ runner.os }}-
-
       - name: Install dependencies
         shell: pwsh
-        # Force the pre-1.3 "hoisted" linker on Windows. Bun 1.3.x's default
-        # "isolated" linker creates nested workspace junctions that don't
-        # materialize reliably on Windows GHA runners — manifests as
-        # `Cannot find package 'esbuild'` walking up from
-        # `packages/producer/build.mjs` and `EPERM stat` on
-        # `packages/producer/node_modules/@fontsource/*` from generators.
-        # See oven-sh/bun#23615, #18354, #10146. Linux CI keeps isolated;
-        # the lockfile is linker-agnostic so this flag is safe with
-        # --frozen-lockfile.
-        run: bun install --frozen-lockfile --linker=hoisted
+        # Hoisted avoids Windows junction bugs (oven-sh/bun#23615); caching on RUNNER_TEMP (D:)
+        # enables same-drive hardlinks and skips 54-113s MSYS2 tar.exe Actions cache extraction.
+        run: bun install --frozen-lockfile --ignore-scripts --linker=hoisted --cache-dir "$env:RUNNER_TEMP\bun-cache"
 
       # The CLI bundle consumes Engine and Producer from source, but copies the
       # built Studio, Player and Inspector artifacts. Build only that dependency chain;
@@ -239,9 +223,7 @@ jobs:
         run: |
           bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
           bun run --cwd packages/core build
-          bun run --filter @hyperframes/player build
-          bun run --filter @hyperframes/studio build
-          bun run --filter @hyperframes/inspector build
+          bun run --filter '@hyperframes/{player,studio,inspector}' build
           bun run --filter @hyperframes/cli build
 
       # -----------------------------------------------------------------
@@ -452,22 +434,30 @@ jobs:
           - lane: runtime-contract
             once_checks: true
             runtime_contract: true
-          # Engine and CLI run in quarters with Vitest's --shard so each shard stays well under the
-          # 16-minute step deadline without waiting on runtime_contract or once_checks.
-          - lane: engine-cli-1
-            packages: --filter @hyperframes/engine --filter @hyperframes/cli
+          # Engine and CLI run on separate shard groups so Engine skips CLI-only OpenCV/inspector
+          # setup and every lane lands near the ~7 min render/runtime-contract floor.
+          - lane: engine-1
+            packages: --filter @hyperframes/engine
+            test_shard: 1/2
+            process_tests: true
+          - lane: engine-2
+            packages: --filter @hyperframes/engine
+            test_shard: 2/2
+            process_tests: true
+          - lane: cli-1
+            packages: --filter @hyperframes/cli
             test_shard: 1/4
             process_tests: true
-          - lane: engine-cli-2
-            packages: --filter @hyperframes/engine --filter @hyperframes/cli
+          - lane: cli-2
+            packages: --filter @hyperframes/cli
             test_shard: 2/4
             process_tests: true
-          - lane: engine-cli-3
-            packages: --filter @hyperframes/engine --filter @hyperframes/cli
+          - lane: cli-3
+            packages: --filter @hyperframes/cli
             test_shard: 3/4
             process_tests: true
-          - lane: engine-cli-4
-            packages: --filter @hyperframes/engine --filter @hyperframes/cli
+          - lane: cli-4
+            packages: --filter @hyperframes/cli
             test_shard: 4/4
             process_tests: true
 
@@ -486,7 +476,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
-          # Only the engine-cli lanes read an LFS file (engine's ffprobe test parses a producer HDR PNG).
+          # Only the engine and cli lanes read LFS files (producer HDR PNG and test fixtures).
           lfs: ${{ matrix.process_tests == true }}
 
       # -----------------------------------------------------------------
@@ -513,35 +503,11 @@ jobs:
         with:
           node-version: 22
 
-      - name: Restore Bun cache
-        id: bun-cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: |
-            bun-${{ runner.os }}-
-
       - name: Install dependencies
         shell: pwsh
-        # Force the pre-1.3 "hoisted" linker on Windows. Bun 1.3.x's default
-        # "isolated" linker creates nested workspace junctions that don't
-        # materialize reliably on Windows GHA runners — manifests as
-        # `Cannot find package 'esbuild'` walking up from
-        # `packages/producer/build.mjs` and `EPERM stat` on
-        # `packages/producer/node_modules/@fontsource/*` from generators.
-        # See oven-sh/bun#23615, #18354, #10146. Linux CI keeps isolated;
-        # the lockfile is linker-agnostic so this flag is safe with
-        # --frozen-lockfile.
-        run: bun install --frozen-lockfile --linker=hoisted
-
-      # Single-writer save on main pushes only so PR runs never evict the shared Windows cache.
-      - name: Save Bun cache
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.lane == 'core' && steps.bun-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ~/.bun/install/cache
-          key: ${{ steps.bun-cache.outputs.cache-primary-key }}
+        # Hoisted avoids Windows junction bugs (oven-sh/bun#23615); caching on RUNNER_TEMP (D:)
+        # enables same-drive hardlinks and skips 54-113s MSYS2 tar.exe Actions cache extraction.
+        run: bun install --frozen-lockfile --ignore-scripts --linker=hoisted --cache-dir "$env:RUNNER_TEMP\bun-cache"
 
       # Vitest loads these workspace packages through their Node dist exports.
       # No tested package needs the full publish build used by `bun run build`.

@@ -10,6 +10,9 @@ inputs:
   headless-shell:
     description: Install chrome-headless-shell (path in the headless-shell-path output), the only build with BeginFrame.
     default: "false"
+  headless-shell-version:
+    description: Pinned chrome-headless-shell version for BeginFrame test runs.
+    default: "158.0.8127.107"
 outputs:
   chrome-path:
     description: Path of the installed Chrome, when `chrome` is true.
@@ -24,6 +27,13 @@ runs:
     - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
       with:
         node-version: 22
+    - name: Restore Bun cache
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ~/.bun/install/cache
+        key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+        restore-keys: |
+          bun-${{ runner.os }}-
     - uses: ./.github/actions/install-ffmpeg-linux
     - uses: ./.github/actions/prepare-ffmpeg-bin
     - id: chrome
@@ -32,20 +42,48 @@ runs:
       with:
         chrome-version: stable
     - shell: bash
+      env:
+        PUPPETEER_SKIP_DOWNLOAD: "true"
       run: bash scripts/ci/install-workspace-dependencies.sh
+    - id: shell-cache
+      if: inputs.headless-shell == 'true'
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ${{ runner.temp }}/headless-shell
+        key: chrome-headless-shell-${{ runner.os }}-${{ runner.arch }}-${{ inputs.headless-shell-version }}
     - id: shell
       if: inputs.headless-shell == 'true'
       shell: bash
+      env:
+        SHELL_VERSION: ${{ inputs.headless-shell-version }}
       run: |
+        set -euo pipefail
         dir="$RUNNER_TEMP/headless-shell"
-        bunx @puppeteer/browsers@3.2.2 install chrome-headless-shell@158.0.8127.107 --path "$dir"
-        echo "path=$(find "$dir" -type f -name chrome-headless-shell | head -n 1)" >> "$GITHUB_OUTPUT"
+        bin=""
+        if [ -d "$dir" ]; then
+          bin="$(find "$dir" -type f -name chrome-headless-shell | head -n 1)"
+        fi
+        if [ -z "$bin" ]; then
+          bunx @puppeteer/browsers@3.2.2 install "chrome-headless-shell@${SHELL_VERSION}" --path "$dir"
+          bin="$(find "$dir" -type f -name chrome-headless-shell | head -n 1)"
+        fi
+        test -n "$bin"
+        echo "path=$bin" >> "$GITHUB_OUTPUT"
+    - if: inputs.headless-shell == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.shell-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ${{ runner.temp }}/headless-shell
+        key: chrome-headless-shell-${{ runner.os }}-${{ runner.arch }}-${{ inputs.headless-shell-version }}
     - shell: bash
+      env:
+        HF_SKIP_DTS: "1"
       run: bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
     - shell: bash
+      env:
+        HF_SKIP_DTS: "1"
       run: bun run --cwd packages/core build
-    - shell: bash
-      run: bun run --cwd packages/core build:hyperframes-runtime
     - if: inputs.engine == 'true'
       shell: bash
+      env:
+        HF_SKIP_DTS: "1"
       run: bun run --filter @hyperframes/engine build

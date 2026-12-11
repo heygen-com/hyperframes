@@ -15,7 +15,7 @@ import {
 import { makersOf } from "./editMakers.js";
 import { textPiece } from "./editPieces.js";
 import type { Ast } from "./editScope.js";
-import { scriptAdded, scriptReach, scriptTree } from "./editScript.js";
+import { pageBindingsOf, scriptAdded, scriptReach, scriptTree } from "./editScript.js";
 import { Refused } from "./refused.js";
 
 const DATA_KEYS = /^data-(on[a-z]|srcdoc$|(inner|outer)-h-t-m-l$)/;
@@ -222,8 +222,9 @@ function reachOf(page: string): Reach {
   const elements = elementsOf(page);
   const scripts = scriptsOf(elements, out);
   for (const el of elements) markupReach(el, out, shown);
-  const makers = makersOf(scripts.map((one) => one.tree));
-  for (const one of scripts) scriptReach(one.tree, one.code, out, makers);
+  const trees = scripts.map((one) => one.tree);
+  const [makers, bindings] = [makersOf(trees), pageBindingsOf(trees)];
+  for (const one of scripts) scriptReach(one.tree, one.code, out, makers, bindings);
   markupInto(out.markup, out, shown);
   markupInto(shown.markup, shown, shown);
   const built = emptyReach();

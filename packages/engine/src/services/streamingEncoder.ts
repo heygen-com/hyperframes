@@ -53,11 +53,16 @@ import { fpsToFfmpegArg, fpsToNumber, type Fps } from "@hyperframes/core";
 import type { VideoLayerInput } from "./videoFrameExtractor.js";
 import { appendVp9CpuUsedArg, vp9Deadline, type Vp9DeadlineSetting } from "./vp9Options.js";
 import { describeVideoEncoderArgs, type VideoEncoderSettings } from "./videoEncoderSettings.js";
-import { appendSoftwareEncoderThreadsArg } from "./softwareEncoderThreads.js";
+import {
+  appendFilterThreadsArg,
+  appendInputDecodeThreadsArg,
+  appendSoftwareEncoderThreadsArg,
+} from "./softwareEncoderThreads.js";
 import { appendRenderProvenanceArgs } from "../utils/renderProvenance.js";
 
 import {
   appendLockedGopArgs,
+  appendProresEncoderArgs,
   appendRateCapArgs,
   lockedGopCodecParams,
   resolveLockedGopSize,
@@ -474,6 +479,7 @@ export function buildStreamingArgs(
     args.push("-i", "-");
   } else {
     const inputCodec = imageFormat === "png" ? "png" : "mjpeg";
+    appendInputDecodeThreadsArg(args, options.softwareEncoderThreads);
     args.push(
       "-f",
       "image2pipe",
@@ -487,6 +493,7 @@ export function buildStreamingArgs(
   }
   if (options.videoLayer) args.push(...options.videoLayer.inputArgs);
   args.push("-r", fpsToFfmpegArg(fps));
+  appendFilterThreadsArg(args, options.softwareEncoderThreads);
 
   const shouldUseGpu = useGpu && gpuEncoder !== null;
   if (
@@ -614,13 +621,15 @@ export function buildStreamingArgs(
     args.push("-deadline", vp9Deadline(preset, vp9DeadlineSetting));
     args.push("-row-mt", "1");
     appendVp9CpuUsedArg(args, vp9CpuUsed);
+    appendSoftwareEncoderThreadsArg(args, "libvpx-vp9", options.softwareEncoderThreads);
     args.push("-vf", sdrFilterKeepingAlpha(pixelFormat));
     if (pixelFormat === "yuva420p") {
       args.push("-auto-alt-ref", "0");
       args.push("-metadata:s:v:0", "alpha_mode=1");
     }
   } else if (codec === "prores") {
-    args.push("-c:v", "prores_ks", "-profile:v", preset, "-vendor", "apl0");
+    appendProresEncoderArgs(args, preset);
+    appendSoftwareEncoderThreadsArg(args, "prores_ks", options.softwareEncoderThreads);
     args.push("-vf", SDR_RGB_TO_TAGGED_BT709_FILTER);
     args.push("-pix_fmt", pixelFormat);
     appendRenderProvenanceArgs(args, outputPath);
