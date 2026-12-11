@@ -28,7 +28,7 @@ import { basename, dirname, join } from "node:path";
 import { hdrToSdrToneMapFilter } from "@hyperframes/core";
 import { findFfBinary } from "@hyperframes/parsers/ff-binaries";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { sourceVersion } from "./proxyCacheKey.js";
+import { contentCopyKey, sourceVersion } from "./proxyCacheKey.js";
 
 const FFMPEG_PATH = "/usr/bin/ffmpeg";
 const realFfmpeg = findFfBinary("ffmpeg");
@@ -192,6 +192,16 @@ function copiesIn(cacheDir: string): string[] {
   return readdirSync(cacheDir).filter((name) => !/^\.(?:fast|content)-/.test(name));
 }
 
+/** Where a lock-verified h264 copy of `bytes` is made: a copy is named by what it holds. */
+function copyOfBytes(projectDir: string, bytes: string, version: string): string {
+  const bytesHash = createHash("sha256").update(bytes).digest("hex");
+  return join(
+    projectDir,
+    ".transcode-cache",
+    `${contentCopyKey(bytesHash, version, "h264", undefined)}.mp4`,
+  );
+}
+
 // The module resolves projects to their long native form; a Windows runner's temp folder is 8.3 short (RUNNER~1).
 function tmpProject(): string {
   const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "hf-proxy-transcoder-")));
@@ -202,6 +212,7 @@ function tmpProject(): string {
 afterEach(() => {
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   vi.resetModules();
+  vi.restoreAllMocks();
   vi.doUnmock("node:child_process");
   vi.doUnmock("@hyperframes/parsers/ff-binaries");
   vi.doUnmock("./windowsReadLock.js");
@@ -219,6 +230,9 @@ async function mockWindowsReadLock(filePath: string) {
   };
 }
 
+/** The core count the next loadModule's transcoder sees; undefined is the machine's own. */
+let coresForNextLoad: number | undefined;
+
 async function loadModule(
   spawn: SpawnImpl,
   ffmpegPath: string | undefined,
@@ -231,6 +245,16 @@ async function loadModule(
   audioStream?: number,
 ): Promise<typeof import("./proxyTranscoder.js")> {
   vi.resetModules();
+  const cores = coresForNextLoad;
+  if (cores === undefined) vi.doUnmock("node:os");
+  else
+    vi.doMock("node:os", async (importOriginal) => {
+      const mocked = {
+        ...(await importOriginal<typeof import("node:os")>()),
+        availableParallelism: () => cores,
+      };
+      return { ...mocked, default: mocked };
+    });
   vi.doMock("@hyperframes/core/preview-proof", () => ({ previewToken: () => token }));
   vi.doMock("./windowsReadLock.js", async (importOriginal) => ({
     ...(await importOriginal<typeof import("./windowsReadLock.js")>()),
@@ -296,7 +320,8 @@ describe("resolveProxy on a source that changes", () => {
       message: "media changed while it was copied",
     });
     const copies = () => copiesIn(join(projectDir, ".transcode-cache"));
-    return { calls, projectDir, sourcePath, ask, changed, copies };
+    const copyPathOf = (path: string) => module.getProxyCachePath(projectDir, path);
+    return { calls, projectDir, sourcePath, ask, changed, copies, copyPathOf };
   };
 
   it("converts the bytes it checked when another file takes the name during the copy", async () => {
@@ -673,6 +698,407 @@ describe("resolveProxy on a source that changes", () => {
     expect(readFileSync(made, "utf8")).toBe("fresh-verified-proxy");
   });
 
+  // fails without the fix: the sweep a finished copy starts removed that copy once the job let go of it.
+  it("keeps a proxy it just made through the sweep that copy starts, even over the size budget", async () => {
+    const sweeps: Promise<unknown>[] = [];
+    vi.stubEnv("HYPERFRAMES_PROXY_CACHE_MAX_BYTES", "1");
+    try {
+      vi.doMock("./proxyCache.js", async (importOriginal) => {
+        const actual = await importOriginal<typeof import("./proxyCache.js")>();
+        const cleanupProxyCache: typeof actual.cleanupProxyCache = (...args) => {
+          const sweep = actual.cleanupProxyCache(...args);
+          sweeps.push(sweep);
+          return sweep;
+        };
+        return { ...actual, cleanupProxyCache };
+      });
+      const { spawn, calls } = createSpawnSpy();
+      const { resolveProxy } = await loadModule(spawn, FFMPEG_PATH);
+      const projectDir = tmpProject();
+      const sourcePath = join(projectDir, "clip.mov");
+      writeFileSync(sourcePath, "source-bytes");
+
+      const pending = resolveProxy(projectDir, sourcePath, "h264");
+      await flush();
+      succeed(calls[0]!, "fresh-proxy-bytes");
+      const made = await pending;
+      await vi.waitFor(() => expect(sweeps).not.toHaveLength(0));
+      await Promise.all(sweeps);
+
+      expect(readFileSync(made, "utf8")).toBe("fresh-proxy-bytes");
+    } finally {
+      vi.doUnmock("./proxyCache.js");
+      vi.unstubAllEnvs();
+    }
+  });
+
+  // fails without the fix: a proxy another job made while this one queued went out with no hold, so a sweep took it.
+  it("keeps a proxy another job made while this one waited for a slot", async () => {
+    const sweeps: Promise<unknown>[] = [];
+    vi.stubEnv("HYPERFRAMES_PROXY_MAX_CONCURRENCY", "1");
+    vi.stubEnv("HYPERFRAMES_PROXY_CACHE_MAX_BYTES", "1");
+    vi.stubEnv("HYPERFRAMES_PROXY_CACHE_SWEEP_INTERVAL_MS", "1");
+    try {
+      vi.doMock("./proxyCache.js", async (importOriginal) => {
+        const actual = await importOriginal<typeof import("./proxyCache.js")>();
+        const cleanupProxyCache: typeof actual.cleanupProxyCache = (...args) => {
+          const sweep = actual.cleanupProxyCache(...args);
+          sweeps.push(sweep);
+          return sweep;
+        };
+        return { ...actual, cleanupProxyCache };
+      });
+      const { spawn, calls } = createSpawnSpy();
+      const { resolveProxy, getProxyCachePath } = await loadModule(spawn, FFMPEG_PATH);
+      const projectDir = tmpProject();
+      const [first, second] = [join(projectDir, "first.mov"), join(projectDir, "second.mov")];
+      writeFileSync(first, "first-bytes");
+      writeFileSync(second, "second-bytes");
+
+      const making = resolveProxy(projectDir, first, "h264");
+      await flush();
+      const waiting = resolveProxy(projectDir, second, "h264");
+      await flush();
+      const madeMeanwhile = await getProxyCachePath(projectDir, second);
+      writeFileSync(madeMeanwhile, "made-by-another-job");
+      utimesSync(madeMeanwhile, new Date(1_000), new Date(1_000));
+      succeed(calls[0]!, "first-proxy");
+      await making;
+      expect(await waiting).toBe(madeMeanwhile);
+      await Promise.all(sweeps);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await resolveProxy(projectDir, first, "h264");
+      await Promise.all(sweeps);
+
+      expect(calls).toHaveLength(1);
+      expect(readFileSync(madeMeanwhile, "utf8")).toBe("made-by-another-job");
+    } finally {
+      vi.doUnmock("./proxyCache.js");
+      vi.unstubAllEnvs();
+    }
+  });
+
+  type FsPromises = typeof import("node:fs/promises");
+  /** The module with each sweep recorded, `fake` over the file calls, and `watch` told of each cache-file check. */
+  async function loadSweeping(
+    fake: (real: FsPromises) => Partial<FsPromises>,
+    watch: (path: string) => void = () => {},
+  ) {
+    const sweeps: Promise<unknown>[] = [];
+    vi.stubEnv("HYPERFRAMES_PROXY_CACHE_SWEEP_INTERVAL_MS", "1");
+    vi.doMock("./proxyCache.js", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("./proxyCache.js")>();
+      const cleanupProxyCache: typeof actual.cleanupProxyCache = (...args) => {
+        const sweep = actual.cleanupProxyCache(...args);
+        sweeps.push(sweep);
+        return sweep;
+      };
+      return { ...actual, cleanupProxyCache };
+    });
+    vi.doMock("./safePath.js", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("./safePath.js")>();
+      const isProjectCacheFileAsync: typeof actual.isProjectCacheFileAsync = (root, file) => (
+        watch(file), actual.isProjectCacheFileAsync(root, file)
+      );
+      return { ...actual, isProjectCacheFileAsync };
+    });
+    const real = await vi.importActual<FsPromises>("node:fs/promises");
+    vi.doMock("node:fs/promises", () => {
+      const faked = fake(real);
+      return { ...real, ...faked, default: { ...real, ...faked } };
+    });
+    const { spawn, calls } = createSpawnSpy();
+    const loaded = await loadModule(spawn, FFMPEG_PATH);
+    let stills = 0;
+    /** Makes a still of another clip, whose finish starts a sweep. */
+    const sweepStarted = async (projectDir: string) => {
+      const before = sweeps.length;
+      const other = join(projectDir, `other-${(stills += 1)}.mov`);
+      writeFileSync(other, `other-bytes-${stills}`);
+      const still = loaded.resolveStill(projectDir, other, 1);
+      await vi.waitFor(() => expect(calls.length).toBeGreaterThan(0));
+      await flush();
+      succeed(calls.at(-1)!, "still-bytes");
+      await still;
+      await vi.waitFor(() => expect(sweeps.length).toBeGreaterThan(before));
+    };
+    return { ...loaded, calls, sweeps, sweepStarted };
+  }
+
+  const fortyDaysOld = (path: string) => {
+    const longAgo = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
+    utimesSync(path, longAgo, longAgo);
+  };
+  /** Moves the clock past every hand-out hold. */
+  const pastHandOutHolds = () => {
+    const realNow = Date.now.bind(Date);
+    vi.spyOn(Date, "now").mockImplementation(() => realNow() + 61_000);
+  };
+  const unmockSweeping = () => {
+    vi.doUnmock("./proxyCache.js");
+    vi.doUnmock("./safePath.js");
+    vi.doUnmock("node:fs/promises");
+    vi.unstubAllEnvs();
+  };
+
+  // fails without the fix: a fresh copy has no hold while its job cleans up, so a sweep then removes it.
+  it("a fresh copy stays held until its job has finished cleaning up", async () => {
+    const gate = { reached: false, release: () => {} };
+    const held = new Promise<void>((resolve) => (gate.release = resolve));
+    vi.stubEnv("HYPERFRAMES_PROXY_CACHE_MAX_BYTES", "1");
+    try {
+      const env = await loadSweeping((real) => ({
+        rm: (async (...args: Parameters<typeof real.rm>) => {
+          if (basename(String(args[0])).startsWith(".lock-") && !gate.reached) {
+            gate.reached = true;
+            await held;
+          }
+          return real.rm(...args);
+        }) as typeof real.rm,
+      }));
+      const projectDir = tmpProject();
+      const source = join(projectDir, "clip.mov");
+      writeFileSync(source, "clip-bytes");
+
+      const resolving = env.resolveProxy(projectDir, source, "h264");
+      await vi.waitFor(() => expect(env.calls.length).toBe(1));
+      succeed(env.calls[0]!, "fresh-copy");
+      await vi.waitFor(() => expect(gate.reached).toBe(true));
+      pastHandOutHolds();
+      await env.sweepStarted(projectDir);
+      await Promise.all(env.sweeps);
+      gate.release();
+
+      expect(existsSync(await resolving)).toBe(true);
+    } finally {
+      unmockSweeping();
+    }
+  });
+
+  // fails without the fix: one request's hand-out cleared every claim on the path, another's still in flight.
+  it("one request handing out a cached proxy leaves another request's claim on it", async () => {
+    const gate = { proxy: "", armed: false, holds: [] as Array<() => void> };
+    try {
+      const env = await loadSweeping(
+        (real) => ({
+          stat: (async (...args: Parameters<typeof real.stat>) => {
+            if (gate.armed && gate.holds.length < 2 && String(args[0]).endsWith("hit.mov")) {
+              gate.armed = false;
+              await new Promise<void>((resolve) => gate.holds.push(resolve));
+            }
+            return real.stat(...args);
+          }) as typeof real.stat,
+        }),
+        (path) => void (path === gate.proxy && (gate.armed = true)),
+      );
+      const projectDir = tmpProject();
+      const hit = join(projectDir, "hit.mov");
+      writeFileSync(hit, "hit-bytes");
+      const cached = await env.getProxyCachePath(projectDir, hit);
+      mkdirSync(dirname(cached), { recursive: true });
+      writeFileSync(cached, "cached-proxy");
+      fortyDaysOld(cached);
+      gate.proxy = cached;
+
+      const first = env.resolveProxy(projectDir, hit, "h264");
+      await vi.waitFor(() => expect(gate.holds).toHaveLength(1));
+      const second = env.resolveProxy(projectDir, hit, "h264");
+      await vi.waitFor(() => expect(gate.holds).toHaveLength(2));
+      gate.holds[0]!();
+      expect(await first).toBe(cached);
+      fortyDaysOld(cached);
+      pastHandOutHolds();
+      await env.sweepStarted(projectDir);
+      await Promise.all(env.sweeps);
+      gate.holds[1]!();
+
+      expect(existsSync(await second)).toBe(true);
+    } finally {
+      unmockSweeping();
+    }
+  });
+
+  // fails without the fix: the lock sees the copy as made, a sweep removes it, and the request fails.
+  it("a copy removed while the lock reported it made is made again", async () => {
+    const vanish = { path: "", done: false };
+    vi.doMock("./proxyLock.js", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("./proxyLock.js")>();
+      const acquireCopyLock: typeof actual.acquireCopyLock = async (...args) => {
+        const release = await actual.acquireCopyLock(...args);
+        if (!release && args[0] === vanish.path && !vanish.done) {
+          vanish.done = true;
+          rmSync(args[0]);
+        }
+        return release;
+      };
+      return { ...actual, acquireCopyLock };
+    });
+    try {
+      const { spawn, calls } = createSpawnSpy();
+      const { resolveProxy } = await loadModule(spawn, FFMPEG_PATH);
+      const projectDir = tmpProject();
+      const source = join(projectDir, "clip.mov");
+      writeFileSync(source, "clip-bytes");
+      const first = resolveProxy(projectDir, source, "h264");
+      await vi.waitFor(() => expect(calls.length).toBe(1));
+      succeed(calls[0]!, "first-copy");
+      const copy = await first;
+      for (const name of readdirSync(dirname(copy)))
+        if (name.startsWith(".fast-") || name.startsWith(".content-"))
+          rmSync(join(dirname(copy), name));
+      vanish.path = copy;
+
+      const again = resolveProxy(projectDir, source, "h264");
+      await vi.waitFor(() => expect(calls.length).toBe(2));
+      succeed(calls[1]!, "made-again");
+
+      expect(vanish.done).toBe(true);
+      expect(readFileSync(await again, "utf8")).toBe("made-again");
+    } finally {
+      vi.doUnmock("./proxyLock.js");
+    }
+  });
+
+  // fails without the fix: a job's claim lasted until a caller took its path, so with no taker it lasted forever.
+  // The 0 ms wait runs out only once the twin's job is held at its index write, so the job is always mid-way.
+  const held = { armed: false, reached: () => {}, release: () => {}, timers: { mockRestore() {} } };
+  const waitOnlyOnceHeld = () => {
+    held.armed = true;
+    const reached = new Promise<void>((done) => (held.reached = done));
+    const real = setTimeout;
+    held.timers = vi
+      .spyOn(globalThis, "setTimeout")
+      .mockImplementation(((fn, ms, ...args) =>
+        real(
+          ms === 0 ? () => void reached.then(() => fn(...args)) : fn,
+          ms,
+          ...args,
+        )) as typeof setTimeout);
+    return { waitMs: 0 };
+  };
+  for (const [ending, setUp] of [
+    ["its caller stopped waiting", async () => waitOnlyOnceHeld()],
+    [
+      "it failed after finding the copy",
+      async (fastIndex: string) => (mkdirSync(join(fastIndex, "x"), { recursive: true }), {}),
+    ],
+  ] as const) {
+    it(`a job's claims end with the job when ${ending}`, async () => {
+      try {
+        const env = await loadSweeping((real) => ({
+          chmod: async (path, mode) => {
+            if (held.armed && String(path).includes(".fast-")) {
+              const released = new Promise<void>((done) => (held.release = done));
+              held.reached();
+              await released;
+            }
+            return real.chmod(path, mode);
+          },
+        }));
+        const projectDir = tmpProject();
+        const [made, twin] = [join(projectDir, "made.mov"), join(projectDir, "twin.mov")];
+        writeFileSync(made, "same-bytes");
+        writeFileSync(twin, "same-bytes");
+        const first = env.resolveProxy(projectDir, made, "h264");
+        await vi.waitFor(() => expect(env.calls.length).toBe(1));
+        succeed(env.calls[0]!);
+        const copy = await first;
+        fortyDaysOld(copy);
+        const fastIndex = join(
+          dirname(copy),
+          `.fast-${basename(await env.getProxyCachePath(projectDir, twin), ".mp4")}`,
+        );
+
+        const options = await setUp(fastIndex);
+        const settled = await env.resolveProxy(projectDir, twin, "h264", undefined, options).then(
+          () => "served",
+          () => "failed",
+        );
+        held.armed = false;
+        held.release();
+        await vi.waitFor(() => expect(existsSync(fastIndex) || settled === "failed").toBe(true));
+        await flush();
+        pastHandOutHolds();
+        await env.sweepStarted(projectDir);
+        await Promise.all(env.sweeps);
+
+        expect(settled).toBe("failed");
+        expect(existsSync(copy)).toBe(false);
+      } finally {
+        held.timers.mockRestore();
+        unmockSweeping();
+      }
+    });
+  }
+
+  // fails without the fix: the hit was checked, then the resolver waited on its source while a sweep removed it.
+  it("a cache hit paused before it hands out its proxy keeps it through a sweep", async () => {
+    const sweeps: Promise<unknown>[] = [];
+    const gate = { armed: false, paused: false, release: () => {} };
+    const held = new Promise<void>((resolve) => (gate.release = resolve));
+    let proxy = "";
+    vi.stubEnv("HYPERFRAMES_PROXY_CACHE_SWEEP_INTERVAL_MS", "1");
+    try {
+      vi.doMock("./proxyCache.js", async (importOriginal) => {
+        const actual = await importOriginal<typeof import("./proxyCache.js")>();
+        const cleanupProxyCache: typeof actual.cleanupProxyCache = (...args) => {
+          const sweep = actual.cleanupProxyCache(...args);
+          sweeps.push(sweep);
+          return sweep;
+        };
+        return { ...actual, cleanupProxyCache };
+      });
+      const real = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+      vi.doMock("node:fs/promises", () => {
+        const lstat = (async (...args: Parameters<typeof real.lstat>) => {
+          if (proxy && String(args[0]) === proxy) gate.armed = true;
+          return real.lstat(...args);
+        }) as typeof real.lstat;
+        const stat = (async (...args: Parameters<typeof real.stat>) => {
+          if (gate.armed && !gate.paused && String(args[0]).endsWith("hit.mov")) {
+            gate.paused = true;
+            await held;
+          }
+          return real.stat(...args);
+        }) as typeof real.stat;
+        const fake = { lstat, stat };
+        return { ...real, ...fake, default: { ...real, ...fake } };
+      });
+      const { spawn, calls } = createSpawnSpy();
+      const { resolveProxy, resolveStill, getProxyCachePath } = await loadModule(
+        spawn,
+        FFMPEG_PATH,
+      );
+      const projectDir = tmpProject();
+      const [hit, other] = [join(projectDir, "hit.mov"), join(projectDir, "other.mov")];
+      writeFileSync(hit, "hit-bytes");
+      writeFileSync(other, "other-bytes");
+      const cached = await getProxyCachePath(projectDir, hit);
+      mkdirSync(dirname(cached), { recursive: true });
+      writeFileSync(cached, "cached-proxy");
+      const longAgo = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
+      utimesSync(cached, longAgo, longAgo);
+      proxy = cached;
+
+      const resolving = resolveProxy(projectDir, hit, "h264");
+      await vi.waitFor(() => expect(gate.paused).toBe(true));
+      const still = resolveStill(projectDir, other, 1);
+      await flush();
+      succeed(calls.at(-1)!, "still-bytes");
+      await still;
+      await vi.waitFor(() => expect(sweeps).not.toHaveLength(0));
+      await Promise.all(sweeps);
+      gate.release();
+      const served = await resolving;
+
+      expect(existsSync(served)).toBe(true);
+    } finally {
+      vi.doUnmock("./proxyCache.js");
+      vi.doUnmock("node:fs/promises");
+      vi.unstubAllEnvs();
+    }
+  });
+
   describe("the converter's input when the cache is swept", () => {
     const HOURS = 2 * 60 * 60 * 1000;
     afterEach(() => void vi.useRealTimers());
@@ -696,7 +1122,7 @@ describe("resolveProxy on a source that changes", () => {
     const sweptElsewhere = async (cacheDir: string) => {
       vi.resetModules();
       const { cleanupProxyCache } = await import("./proxyCache.js");
-      return cleanupProxyCache(cacheDir, { minSweepIntervalMs: 0 }).removed;
+      return (await cleanupProxyCache(cacheDir, { minSweepIntervalMs: 0 })).removed;
     };
 
     it.each([
@@ -747,7 +1173,7 @@ describe("resolveProxy on a source that changes", () => {
       const module = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), "proxyCache.ts"));
       const sweep = `const { cleanupProxyCache } = await import(${JSON.stringify(module.href)});
         const options = { minSweepIntervalMs: 0, now: Date.now() + 2 * 60 * 60 * 1000 };
-        console.log(JSON.stringify(cleanupProxyCache(${JSON.stringify(cacheDir)}, options).removed));`;
+        console.log(JSON.stringify((await cleanupProxyCache(${JSON.stringify(cacheDir)}, options)).removed));`;
       const ran = spawnSync("bun", ["-e", sweep], { encoding: "utf8" });
       expect(ran.stderr).toBe("");
       return JSON.parse(ran.stdout);
@@ -833,16 +1259,17 @@ describe("resolveProxy on a source that changes", () => {
     );
   });
 
-  it("makes its own copy for another state of the file instead of joining one in progress", async () => {
-    const { calls, sourcePath, ask } = await setUp();
+  it("shares the copy in progress with another state of the file that holds the same bytes", async () => {
+    const { calls, sourcePath, ask, copyPathOf } = await setUp();
     const first = ask();
     await flush();
     moveAwayAndBack(sourcePath);
     const second = ask(statSync(sourcePath, { bigint: true }));
     await flush();
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(1);
     await answerUntilIdle(calls, (call) => succeed(call));
-    expect(await first).not.toBe(await second);
+    expect(await second).toBe(await first);
+    expect(await copyPathOf(sourcePath)).toBe(await first);
   });
 
   it("does not file a finished copy under a file that changed while its content was read", async () => {
@@ -865,12 +1292,12 @@ describe("resolveProxy on a source that changes", () => {
     expect(await ask(undefined, twin)).toBe(await made);
   });
 
-  it("makes every piece again once the file was moved away and back", async () => {
+  it("keeps its finished pieces once the file was moved away and back with the same bytes", async () => {
     const { calls, sourcePath, ask } = await setUp(3 * PIECE_SECONDS + 5);
     const first = ask();
     await flush();
     moveAwayAndBack(sourcePath);
-    succeed(calls[0]!, "a piece of another file");
+    succeed(calls[0]!);
     await flush(50);
     calls[1]!.proc.emit("close", null, "SIGKILL");
     expect(await first).toBeInstanceOf(Error);
@@ -882,7 +1309,8 @@ describe("resolveProxy on a source that changes", () => {
     vi.useRealTimers();
     await second;
     const starts = calls.slice(before).map((call) => call.args[call.args.indexOf("-ss") + 1]);
-    expect(starts).toContain("0");
+    expect(starts).toContain(String(PIECE_SECONDS));
+    expect(starts).not.toContain("0");
   });
 });
 
@@ -907,7 +1335,6 @@ describe("resolveProxy on a long source", () => {
     const projectDir = tmpProject();
     const sourcePath = join(projectDir, "long.mov");
     writeFileSync(sourcePath, "source-bytes");
-    const cachePath = await getProxyCachePath(projectDir, sourcePath);
     const cacheDirectory = join(projectDir, ".transcode-cache");
 
     const first = resolveProxy(projectDir, sourcePath).catch((error: unknown) => error);
@@ -930,7 +1357,8 @@ describe("resolveProxy on a long source", () => {
       calls.slice(answered).forEach((call) => succeed(call));
     }
 
-    expect(await second).toBe(cachePath);
+    const made = await second;
+    expect(made).toBe(await getProxyCachePath(projectDir, sourcePath));
     // Only the pieces that were missing were encoded again; the last one runs to the end.
     expect(startsOf(calls)).toEqual([
       "0",
@@ -942,7 +1370,7 @@ describe("resolveProxy on a long source", () => {
     expect(heard[0]).toEqual({ doneSeconds: PIECE_SECONDS, totalSeconds: LONG_SECONDS });
     expect(heard.at(-1)).toEqual({ doneSeconds: LONG_SECONDS, totalSeconds: LONG_SECONDS });
     expect(calls.at(-1)!.args).toEqual(expect.arrayContaining(["-f", "concat", "-c", "copy"]));
-    expect(copiesIn(cacheDirectory)).toEqual([basename(cachePath)]);
+    expect(copiesIn(cacheDirectory)).toEqual([basename(made)]);
   });
 
   const answerAll = async (calls: SpawnCall[]): Promise<void> => {
@@ -952,6 +1380,88 @@ describe("resolveProxy on a long source", () => {
       calls.slice(answered).forEach((call) => succeed(call));
     }
   };
+
+  /** A copy of `first` stopped after its first piece, then `second` asked: the starts of the pieces the second made. */
+  const stopThenAsk = async (bytesBefore: string, then: (first: string) => string) => {
+    const { spawn, calls } = createSpawnSpy();
+    const { resolveProxy } = await loadModule(
+      spawn,
+      FFMPEG_PATH,
+      false,
+      null,
+      undefined,
+      LONG_SECONDS,
+    );
+    const projectDir = tmpProject();
+    const first = join(projectDir, "long.mov");
+    writeFileSync(first, bytesBefore);
+    const stopped = resolveProxy(projectDir, first).catch((error: unknown) => error);
+    await flush();
+    succeed(calls[0]!);
+    await flush(50);
+    calls[1]!.proc.emit("close", null, "SIGKILL");
+    expect(await stopped).toBeInstanceOf(Error);
+    const before = calls.length;
+    const second = resolveProxy(projectDir, then(first));
+    await answerAll(calls);
+    await second;
+    return startsOf(calls.slice(before));
+  };
+
+  it("continues a stopped copy from its pieces when the same bytes come back at another path", async () => {
+    const starts = await stopThenAsk("source-bytes", (first) => {
+      const moved = join(dirname(first), "renamed.mov");
+      cpSync(first, moved);
+      rmSync(first);
+      return moved;
+    });
+    expect(starts).toEqual([String(PIECE_SECONDS), String(2 * PIECE_SECONDS)]);
+  });
+
+  it("makes every piece again when other bytes take the stopped copy's path", async () => {
+    const starts = await stopThenAsk("source-bytes", (first) => {
+      writeFileSync(first, "edited-bytes");
+      return first;
+    });
+    expect(starts).toEqual(["0", String(PIECE_SECONDS), String(2 * PIECE_SECONDS)]);
+  });
+
+  it("keeps the finished pieces of a running copy through a sweep past the hour", async () => {
+    const { spawn, calls } = createSpawnSpy();
+    const { resolveProxy } = await loadModule(
+      spawn,
+      FFMPEG_PATH,
+      false,
+      null,
+      undefined,
+      LONG_SECONDS,
+    );
+    const projectDir = tmpProject();
+    const [done, running] = ["done.mov", "running.mov"].map((name) => join(projectDir, name));
+    writeFileSync(done!, "done-bytes");
+    writeFileSync(running!, "running-bytes");
+    const made = resolveProxy(projectDir, done!);
+    await answerAll(calls);
+    await made;
+    const before = calls.length;
+    const copy = resolveProxy(projectDir, running!);
+    await flush();
+    succeed(calls[before]!);
+    await flush(50);
+    const pieces = () =>
+      readdirSync(join(projectDir, ".transcode-cache")).filter((name) => name.startsWith(".part-"));
+    expect(pieces()).toHaveLength(1);
+
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 2 * 60 * 60 * 1000 });
+    try {
+      await resolveProxy(projectDir, done!);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(pieces()).toHaveLength(1);
+    await answerAll(calls);
+    await copy;
+  });
 
   it("joins pieces through the shared concat input, which allows only local mp4, mov or webm files", async () => {
     const { spawn, calls } = createSpawnSpy();
@@ -1128,6 +1638,100 @@ describe("resolveProxy on a long source", () => {
       expect(joinCall.options?.cwd).toBe(dirname(await getProxyCachePath(projectDir, sourcePath)));
       expect(joinCall.args[joinCall.args.indexOf("-i") + 1]).toMatch(/^[^/\\]+\.txt$/);
     },
+  );
+
+  // fails without the fix: an <audio> on a video file could only stream the whole file, picture bytes included.
+  it.skipIf(!realFfmpeg || !findFfBinary("ffprobe") || process.platform === "win32")(
+    "makes a sound-only copy of a video with sound: its sound track copied as it is, no picture",
+    async () => {
+      vi.resetModules();
+      vi.doUnmock("./mediaMetadata.js");
+      vi.doMock("@hyperframes/core/preview-proof", () => ({ previewToken: () => "a".repeat(64) }));
+      const { resolveProxy } = await import("./proxyTranscoder.js");
+      const projectDir = realpathSync(tmpProject());
+      const sourcePath = join(projectDir, "talk.mp4");
+      execFileSync(realFfmpeg!, [
+        ...["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:r=25:d=2"],
+        ...["-f", "lavfi", "-i", "sine=f=440:d=2"],
+        ...["-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", sourcePath],
+      ]);
+
+      const copyPath = await resolveProxy(projectDir, sourcePath, "audio");
+
+      const streams = execFileSync(
+        findFfBinary("ffprobe")!,
+        [
+          "-v",
+          "error",
+          "-show_entries",
+          "stream=codec_type,codec_name",
+          "-of",
+          "csv=p=0",
+          "--",
+          copyPath,
+        ],
+        { encoding: "utf8" },
+      ).trim();
+      expect(streams).toBe("aac,audio");
+      expect(copyPath.endsWith(".m4a")).toBe(true);
+      expect(statSync(copyPath).size).toBeLessThan(statSync(sourcePath).size / 4);
+      // The next ask finds it made: a request waits no time for a copy on disk.
+      await expect(
+        resolveProxy(projectDir, sourcePath, "audio", undefined, { waitMs: 0 }),
+      ).resolves.toBe(copyPath);
+    },
+    60_000,
+  );
+
+  // fails without the fix: a 1920x1080 stage asks for size step 2048x1218, and a 1080p clip was copied full size twice.
+  it.skipIf(!realFfmpeg || !findFfBinary("ffprobe") || process.platform === "win32")(
+    "a size step the clip already fits uses its full-size copy, turned clips included, and a smaller step its own",
+    async () => {
+      vi.resetModules();
+      vi.doUnmock("./mediaMetadata.js");
+      vi.doMock("@hyperframes/core/preview-proof", () => ({ previewToken: () => "a".repeat(64) }));
+      const { resolveProxy } = await import("./proxyTranscoder.js");
+      const projectDir = realpathSync(tmpProject());
+      const wide = join(projectDir, "wide.mp4");
+      const turned = join(projectDir, "turned.mp4");
+      execFileSync(realFfmpeg!, [
+        ...["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=10:d=1"],
+        ...["-c:v", "libx264", "-pix_fmt", "yuv420p", wide],
+      ]);
+      execFileSync(realFfmpeg!, [
+        "-v",
+        "error",
+        "-display_rotation:v:0",
+        "90",
+        "-i",
+        wide,
+        "-c",
+        "copy",
+        turned,
+      ]);
+      const copies = () =>
+        readdirSync(join(projectDir, ".transcode-cache")).filter((name) =>
+          /^[0-9a-f]{64}\.mp4$/.test(name),
+        );
+
+      const full = await resolveProxy(projectDir, wide, "h264");
+      await expect(
+        resolveProxy(projectDir, wide, "h264", { width: 724, height: 430 }),
+      ).resolves.toBe(full);
+      // Upright the turned clip is 360x640: a 362x256 step passes its width, so ffmpeg makes it full size.
+      const turnedFull = await resolveProxy(projectDir, turned, "h264", {
+        width: 362,
+        height: 256,
+      });
+      await expect(resolveProxy(projectDir, turned, "h264")).resolves.toBe(turnedFull);
+      expect(copies()).toHaveLength(2);
+
+      await expect(
+        resolveProxy(projectDir, wide, "h264", { width: 256, height: 256 }),
+      ).resolves.not.toBe(full);
+      expect(copies()).toHaveLength(3);
+    },
+    60_000,
   );
 
   it.skipIf(!realFfmpeg || !findFfBinary("ffprobe") || process.platform === "win32")(
@@ -1316,7 +1920,9 @@ describe("resolveProxy on a long source", () => {
     await flush();
     succeed(calls[0]!);
 
-    expect(await result).toBe(windowed);
+    expect(await result).toBe(
+      await getProxyCachePath(projectDir, sourcePath, "h264", undefined, window),
+    );
     expect(calls).toHaveLength(1);
     expect(
       calls[0]!.args.slice(calls[0]!.args.indexOf("-t"), calls[0]!.args.indexOf("-t") + 2),
@@ -1365,7 +1971,7 @@ describe("resolveProxy on a long source", () => {
     expect(calls).toHaveLength(side);
     for (const call of calls) {
       expect(call.args[call.args.indexOf("-threads") + 1]).toBe(
-        String(Math.min(4, Math.floor(cores / workers))),
+        String(Math.max(1, Math.min(16, Math.floor(cores / 2), Math.floor(cores / workers)))),
       );
     }
     calls[0]!.proc.stdout.emit("data", Buffer.from("out_time_us=4000000\n"));
@@ -1388,7 +1994,7 @@ describe("resolveProxy on a long source", () => {
     );
     const projectDir = tmpProject();
     const sources = ["a.webm", "b.webm"].map((name) => join(projectDir, name));
-    for (const source of sources) writeFileSync(source, "source-bytes");
+    for (const source of sources) writeFileSync(source, `bytes of ${basename(source)}`);
     const cap = Math.max(
       1,
       Math.min(4, availableParallelism() - 1, Math.floor(totalmem() / (3 * 1024 ** 3))),
@@ -1464,7 +2070,7 @@ describe("resolveProxy", () => {
   // content index, so asks after the helper came back reused it instead of making a lock-verified one.
   it("keeps a copy made without the Windows lock apart from the lock-verified copy", async () => {
     const { spawn, calls } = createSpawnSpy();
-    const { getProxyCachePath } = await loadModule(spawn, FFMPEG_PATH);
+    const { PROXY_PARAMS_VERSION } = await loadModule(spawn, FFMPEG_PATH);
     let helperRuns = false;
     vi.doMock("./windowsReadLock.js", async (importOriginal) => {
       const real = await importOriginal<typeof import("./windowsReadLock.js")>();
@@ -1479,7 +2085,7 @@ describe("resolveProxy", () => {
     const projectDir = tmpProject();
     const sourcePath = join(projectDir, "video.mov");
     writeFileSync(sourcePath, "source-bytes");
-    const verified = await getProxyCachePath(projectDir, sourcePath);
+    const verified = copyOfBytes(projectDir, "source-bytes", PROXY_PARAMS_VERSION);
     const platform = process.platform;
     Object.defineProperty(process, "platform", { value: "win32", configurable: true });
     try {
@@ -1505,12 +2111,15 @@ describe("resolveProxy", () => {
 
   it("transcodes once on a cache miss and caches via temp+rename", async () => {
     const { spawn, calls } = createSpawnSpy();
-    const { resolveProxy, getProxyCachePath } = await loadModule(spawn, FFMPEG_PATH);
+    const { resolveProxy, getProxyCachePath, PROXY_PARAMS_VERSION } = await loadModule(
+      spawn,
+      FFMPEG_PATH,
+    );
     const projectDir = tmpProject();
     const sourcePath = join(projectDir, "video.mov");
     writeFileSync(sourcePath, "source-bytes");
 
-    const expectedCachePath = await getProxyCachePath(projectDir, sourcePath);
+    const expectedCachePath = copyOfBytes(projectDir, "source-bytes", PROXY_PARAMS_VERSION);
     const resultPromise = resolveProxy(projectDir, sourcePath);
 
     await flush();
@@ -1522,6 +2131,7 @@ describe("resolveProxy", () => {
     expect(call.args).toContain("18");
     expect(call.args).toContain("-preset");
     expect(call.args).toContain("veryfast");
+    expect(call.args[call.args.indexOf("-fps_mode") + 1]).toBe("passthrough");
     expect(call.args).toContain("-movflags");
     expect(call.args).toContain("+faststart");
     expect(call.args).toContain("-c:a");
@@ -1542,6 +2152,7 @@ describe("resolveProxy", () => {
     const result = await resultPromise;
 
     expect(result).toBe(expectedCachePath);
+    expect(await getProxyCachePath(projectDir, sourcePath)).toBe(result);
     expect(existsSync(expectedCachePath)).toBe(true);
     // No leftover temp file next to the final cache entry.
     const cacheDirEntries = copiesIn(join(projectDir, ".transcode-cache"));
@@ -1556,13 +2167,13 @@ describe("resolveProxy", () => {
     writeFileSync(sourcePath, "source-bytes");
     const box = { width: 1024, height: 724 };
 
-    const boxedPath = await getProxyCachePath(projectDir, sourcePath, "h264", box);
     const resultPromise = resolveProxy(projectDir, sourcePath, "h264", box);
     await flush();
     succeed(calls[0]!);
 
-    expect(await resultPromise).toBe(boxedPath);
-    expect(boxedPath).not.toBe(await getProxyCachePath(projectDir, sourcePath, "h264"));
+    const made = await resultPromise;
+    expect(made).toBe(await getProxyCachePath(projectDir, sourcePath, "h264", box));
+    expect(made).not.toBe(await getProxyCachePath(projectDir, sourcePath, "h264"));
   });
 
   it("uses Chromium-compatible VP8 alpha args and a distinct WebM cache path", async () => {
@@ -1594,14 +2205,16 @@ describe("resolveProxy", () => {
     expect(args).not.toContain("-row-mt");
     expect(args).toContain("-cpu-used");
     expect(args[args.indexOf("-threads") + 1]).toBe(
-      String(Math.max(1, Math.min(4, Math.floor(availableParallelism() / 2)))),
+      String(Math.max(1, Math.min(16, Math.floor(availableParallelism() / 2)))),
     );
     expect(args).not.toContain("-movflags");
     expect(args).not.toContain("+faststart");
     expect(args[args.indexOf("-vf") + 1]).toContain("format=yuva420p");
 
     succeed(calls[0]!, "fake-vp8-bytes");
-    await expect(resultPromise).resolves.toBe(vp8Path);
+    const made = await resultPromise;
+    expect(made).toBe(await getProxyCachePath(projectDir, sourcePath, "vp8"));
+    expect(made).toMatch(/\.webm$/);
   });
 
   it("puts a keyframe every second into a copy, so scrubbing lands close", async () => {
@@ -1622,24 +2235,32 @@ describe("resolveProxy", () => {
 
   // fails without the fix: libx264 had no -threads cap, foreground encodes ran at normal OS priority,
   // and playback did not cap concurrent proxy transcodes to one at a time.
-  it("caps libx264 threads on every h264 proxy encode so a copy leaves cores free for playback", async () => {
-    const { spawn, calls } = createSpawnSpy();
-    const { resolveProxy } = await loadModule(spawn, FFMPEG_PATH);
-    const projectDir = tmpProject();
-    const sourcePath = join(projectDir, "clip.mov");
-    writeFileSync(sourcePath, "source-bytes");
+  // fails without the fix: a copy used at most 4 threads however many cores the machine had.
+  it.each([
+    [4, "2"],
+    [16, "8"],
+    [64, "16"],
+  ])(
+    "gives each h264 proxy encode half of %i cores, at most 16 threads",
+    async (cores, threads) => {
+      const { spawn, calls } = createSpawnSpy();
+      coresForNextLoad = cores;
+      const { resolveProxy } = await loadModule(spawn, FFMPEG_PATH).finally(() => {
+        coresForNextLoad = undefined;
+      });
+      const projectDir = tmpProject();
+      const sourcePath = join(projectDir, "clip.mov");
+      writeFileSync(sourcePath, "source-bytes");
 
-    const result = resolveProxy(projectDir, sourcePath, "h264");
-    await flush();
+      const result = resolveProxy(projectDir, sourcePath, "h264");
+      await flush();
 
-    const args = calls[0]!.args;
-    expect(args).toContain("-threads");
-    expect(args[args.indexOf("-threads") + 1]).toBe(
-      String(Math.max(1, Math.min(4, Math.floor(availableParallelism() / 2)))),
-    );
-    succeed(calls[0]!);
-    await result;
-  });
+      const args = calls[0]!.args;
+      expect(args[args.indexOf("-threads") + 1]).toBe(threads);
+      succeed(calls[0]!);
+      await result;
+    },
+  );
 
   it("sets below-normal OS priority on active proxy encodes and lowest priority on background encodes", async () => {
     const setPriority = vi.spyOn(os, "setPriority").mockImplementation(() => {});
@@ -1677,9 +2298,39 @@ describe("resolveProxy", () => {
     }
   });
 
+  it("sets the priority of an encode whose pid arrives with its spawn event", async () => {
+    const setPriority = vi.spyOn(os, "setPriority").mockImplementation(() => {});
+    try {
+      const spy = createSpawnSpy();
+      const spawn: SpawnImpl = (command, args, options) => {
+        const proc = spy.spawn(command, args, options);
+        proc.pid = undefined;
+        return proc;
+      };
+      const { resolveProxy } = await loadModule(spawn, FFMPEG_PATH);
+      const projectDir = tmpProject();
+      const src = join(projectDir, "late-pid.mp4");
+      writeFileSync(src, "source-bytes-late-pid");
+
+      const result = resolveProxy(projectDir, src, "h264", undefined, { priority: true });
+      await flush();
+      expect(setPriority).not.toHaveBeenCalled();
+      spy.calls[0]!.proc.pid = 5151;
+      spy.calls[0]!.proc.emit("spawn");
+      expect(setPriority).toHaveBeenCalledWith(5151, os.constants.priority.PRIORITY_BELOW_NORMAL);
+      succeed(spy.calls[0]!);
+      await result;
+    } finally {
+      setPriority.mockRestore();
+    }
+  });
+
   it("runs at most one proxy transcode at a time while the preview is playing", async () => {
     const { spawn, calls } = createSpawnSpy();
-    const { resolveProxy } = await loadModule(spawn, FFMPEG_PATH);
+    coresForNextLoad = 4;
+    const { resolveProxy } = await loadModule(spawn, FFMPEG_PATH).finally(() => {
+      coresForNextLoad = undefined;
+    });
     const projectDir = tmpProject();
     const a = join(projectDir, "playing-a.mp4");
     const b = join(projectDir, "playing-b.mp4");
@@ -1705,9 +2356,36 @@ describe("resolveProxy", () => {
     await second;
   });
 
+  // fails without the fix: while the preview played, a machine of any size made one copy at a time.
+  it("runs two proxy transcodes at a time while the preview is playing on 8 or more cores", async () => {
+    const { spawn, calls } = createSpawnSpy();
+    coresForNextLoad = 8;
+    const { resolveProxy } = await loadModule(spawn, FFMPEG_PATH).finally(() => {
+      coresForNextLoad = undefined;
+    });
+    const projectDir = tmpProject();
+    const copies = ["a", "b", "c"].map((name) => {
+      const source = join(projectDir, `eight-${name}.mp4`);
+      writeFileSync(source, `source-bytes-eight-${name}`);
+      return resolveProxy(projectDir, source, "h264", undefined, { priority: true, playing: true });
+    });
+    await flush();
+
+    expect(calls).toHaveLength(2);
+    succeed(calls[0]!);
+    await flush();
+    expect(calls).toHaveLength(3);
+    succeed(calls[1]!);
+    succeed(calls[2]!);
+    await Promise.all(copies);
+  });
+
   it("lets a priority on-screen copy start immediately instead of queuing behind a background copy while playing", async () => {
     const { spawn, calls } = createSpawnSpy();
-    const { resolveProxy } = await loadModule(spawn, FFMPEG_PATH);
+    coresForNextLoad = 4;
+    const { resolveProxy } = await loadModule(spawn, FFMPEG_PATH).finally(() => {
+      coresForNextLoad = undefined;
+    });
     const projectDir = tmpProject();
     const bgA = join(projectDir, "bg-a.mp4");
     const bgB = join(projectDir, "bg-b.mp4");
@@ -2178,9 +2856,9 @@ describe("resolveProxy", () => {
         height: 2048,
       });
       expect(size(roomy)).toBe("1080,1920");
-      const full = await resolveProxy(projectDir, sourcePath);
-      expect(size(full)).toBe("1080,1920");
-      expect(new Set([boxed, roomy, full]).size).toBe(3);
+      // A box the source fits makes the full-size copy, so it is that one file.
+      await expect(resolveProxy(projectDir, sourcePath)).resolves.toBe(roomy);
+      expect(boxed).not.toBe(roomy);
     },
     60_000,
   );
@@ -3299,15 +3977,15 @@ describe("resolveProxy", () => {
     writeFileSync(outsidePath, "source-bytes");
     symlinkSync(outsidePath, sourcePath);
 
-    const cachePath = await getProxyCachePath(projectDir, sourcePath);
     const result = resolveProxy(projectDir, sourcePath);
     await flush();
 
     expect(calls).toHaveLength(1);
     expect(calls[0]?.input).toBe("source-bytes");
     succeed(calls[0]!);
-    await expect(result).resolves.toBe(cachePath);
-    expect(cachePath.startsWith(join(realpathSync(projectDir), ".transcode-cache"))).toBe(true);
+    const made = await result;
+    expect(made).toBe(await getProxyCachePath(projectDir, sourcePath));
+    expect(made.startsWith(join(realpathSync(projectDir), ".transcode-cache"))).toBe(true);
   });
 
   it("retries after the source file changes (its content in the cache key invalidates the remembered failure)", async () => {
@@ -3360,11 +4038,11 @@ describe("resolveProxy", () => {
 
     it("takes over from a process that died, and clears its lock when done", async () => {
       const { spawn, calls } = createSpawnSpy();
-      const { resolveProxy, getProxyCachePath } = await loadModule(spawn, FFMPEG_PATH);
+      const { resolveProxy, PROXY_PARAMS_VERSION } = await loadModule(spawn, FFMPEG_PATH);
       const projectDir = tmpProject();
       const sourcePath = join(projectDir, "video.mov");
       writeFileSync(sourcePath, "source-bytes");
-      const cachePath = await getProxyCachePath(projectDir, sourcePath);
+      const cachePath = copyOfBytes(projectDir, "source-bytes", PROXY_PARAMS_VERSION);
       mkdirSync(dirname(cachePath), { recursive: true });
       const lockPath = join(dirname(cachePath), `.lock-${basename(cachePath)}`);
       writeFileSync(lockPath, "99999999");
@@ -3382,7 +4060,7 @@ describe("resolveProxy", () => {
       vi.useFakeTimers();
       process.env.HYPERFRAMES_PROXY_MAX_CONCURRENCY = "1";
       const { spawn, calls } = createSpawnSpy();
-      const { resolveProxy, getProxyCachePath, TRANSCODE_STALL_MS } = await loadModule(
+      const { resolveProxy, PROXY_PARAMS_VERSION, TRANSCODE_STALL_MS } = await loadModule(
         spawn,
         FFMPEG_PATH,
       );
@@ -3391,7 +4069,7 @@ describe("resolveProxy", () => {
       const otherSource = join(projectDir, "other.mov");
       writeFileSync(lockedSource, "locked-bytes");
       writeFileSync(otherSource, "other-bytes");
-      const cachePath = await getProxyCachePath(projectDir, lockedSource);
+      const cachePath = copyOfBytes(projectDir, "locked-bytes", PROXY_PARAMS_VERSION);
       mkdirSync(dirname(cachePath), { recursive: true });
       const nextYear = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000);
       for (const name of [`.lock-${basename(cachePath)}`, `.tmp-1234-${basename(cachePath)}`]) {
@@ -3600,7 +4278,7 @@ describe("resolveStill", () => {
       const made = await resolveStill(projectDir, clip, 1);
 
       expect(existsSync(made)).toBe(true);
-      expect(existsSync(idle)).toBe(false);
+      await vi.waitFor(() => expect(existsSync(idle)).toBe(false));
     },
     60_000,
   );

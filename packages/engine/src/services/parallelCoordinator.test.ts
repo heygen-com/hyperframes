@@ -1,4 +1,5 @@
-import { availableParallelism, totalmem } from "os";
+import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "fs";
+import { availableParallelism, tmpdir, totalmem } from "os";
 import { join } from "path";
 import { getHeapStatistics } from "v8";
 import { afterEach, describe, it, expect, vi } from "vitest";
@@ -14,6 +15,7 @@ import {
   formatWorkerFailure,
   isFfmpegInfrastructureFailure,
   isPoolFatalWorkerFailure,
+  mergeWorkerFrames,
   selectVerifySampleIndicesForTask,
   selectWorkerDiagnostics,
   shouldDisableBrowserPoolForParallelWorker,
@@ -26,6 +28,31 @@ import {
 } from "./parallelCoordinator.js";
 import type { EngineConfig } from "../config.js";
 import { CaptureFailure } from "./captureFailure.js";
+
+describe("mergeWorkerFrames", () => {
+  it("moves only the listed frames, leaving any other file in a worker's folder behind", async () => {
+    const root = mkdtempSync(join(tmpdir(), "hf-merge-only-"));
+    const worker = join(root, "worker-0");
+    mkdirSync(worker);
+    for (const name of ["frame_000000.jpg", "frame_000001.jpg"])
+      writeFileSync(join(worker, name), name);
+    const out = join(root, "frames");
+    const task = { workerId: 0, startFrame: 0, endFrame: 2, outputDir: worker } as Parameters<
+      typeof mergeWorkerFrames
+    >[1][number];
+    const merged = await mergeWorkerFrames(
+      root,
+      [task],
+      out,
+      new Set([join(worker, "frame_000000.jpg")]),
+    );
+    expect([merged, readdirSync(out), readdirSync(worker)]).toEqual([
+      1,
+      ["frame_000000.jpg"],
+      ["frame_000001.jpg"],
+    ]);
+  });
+});
 
 describe("parallel worker phase deadline", () => {
   it("fails a wedged operation with phase and browser diagnostics before the aggregate watchdog", async () => {

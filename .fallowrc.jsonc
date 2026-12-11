@@ -35,6 +35,9 @@
     "packages/cli/scripts/generate-font-data.ts",
     // Run by CI before the CLI tests (.github/actions/opencv-test-cache).
     "packages/cli/scripts/prepare-test-opencv.mjs",
+    // auto's offline steps as one file, run without the CLI, and the script that bundles it.
+    "packages/cli/src/autoSteps.ts",
+    "packages/cli/scripts/build-auto-steps.mjs",
     "packages/engine/scripts/test-fitTextFontSize-browser.ts",
     "packages/aws-lambda/scripts/*.ts",
     // Run inside the arm64 video image by the lambda-arm64-image workflow.
@@ -49,6 +52,8 @@
     // Same arrangement for the audio FX graph builders, bundled by
     // build-audio-fx-runtime.ts for the offline render page.
     "packages/core/stubs/audio-fx-runtime-entry.ts",
+    // Bundled by build-audio-fx-worklets.ts into the AudioWorklet data URL.
+    "packages/core/stubs/audio-fx-worklets-entry.ts",
     // And for the SVG selector alias installer compiled scene scripts carry.
     "packages/core/stubs/svg-selector-aliases-entry.ts",
     // The player's cjs and iife builds alias @hyperframes/core/runtime-script to it in tsup.config.ts.
@@ -816,6 +821,9 @@
       // than complexity-driven (5 cyclomatic). Its behaviour is covered by the
       // engine's real-browser render tests.
       "packages/core/stubs/audio-fx-runtime-entry.ts",
+      // audio-fx-worklets-entry.ts: runs inside the AudioWorklet global scope;
+      // covered via audioFxWorklets.test.ts and audioFxTruePeak.test.ts.
+      "packages/core/stubs/audio-fx-worklets-entry.ts",
       // useGestureRecording.ts: readBasePosition/connectGsapRuntime/tick are
       // inherited gesture-runtime control flow. This stack only changes
       // recordSample to coalesce display-rate events onto authored frames;

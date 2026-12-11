@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/sdk",
-  "version": "0.10.10",
+  "version": "0.10.33",
   "description": "Headless, framework-neutral HyperFrames composition editing engine",
   "repository": {
     "type": "git",
@@ -39,6 +39,11 @@
       "import": "./src/adapters/iframe.ts",
       "types": "./src/adapters/iframe.ts"
     },
+    "./adapters/sealed-iframe": {
+      "bun": "./src/adapters/sealedIframe.ts",
+      "import": "./src/adapters/sealedIframe.ts",
+      "types": "./src/adapters/sealedIframe.ts"
+    },
     "./editing": {
       "bun": "./src/editing/affordances.ts",
       "import": "./src/editing/affordances.ts",
@@ -50,34 +55,45 @@
     "exports": {
       ".": {
         "import": "./dist/index.js",
-        "types": "./dist/index.d.ts"
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
       },
       "./adapters/memory": {
         "import": "./dist/adapters/memory.js",
-        "types": "./dist/adapters/memory.d.ts"
+        "types": "./dist/adapters/memory.d.ts",
+        "default": "./dist/adapters/memory.js"
       },
       "./adapters/fs": {
         "import": "./dist/adapters/fs.js",
-        "types": "./dist/adapters/fs.d.ts"
+        "types": "./dist/adapters/fs.d.ts",
+        "default": "./dist/adapters/fs.js"
       },
       "./adapters/headless": {
         "import": "./dist/adapters/headless.js",
-        "types": "./dist/adapters/headless.d.ts"
+        "types": "./dist/adapters/headless.d.ts",
+        "default": "./dist/adapters/headless.js"
       },
       "./adapters/iframe": {
         "import": "./dist/adapters/iframe.js",
-        "types": "./dist/adapters/iframe.d.ts"
+        "types": "./dist/adapters/iframe.d.ts",
+        "default": "./dist/adapters/iframe.js"
+      },
+      "./adapters/sealed-iframe": {
+        "import": "./dist/adapters/sealedIframe.js",
+        "types": "./dist/adapters/sealedIframe.d.ts",
+        "default": "./dist/adapters/sealedIframe.js"
       },
       "./editing": {
         "import": "./dist/editing/affordances.js",
-        "types": "./dist/editing/affordances.d.ts"
+        "types": "./dist/editing/affordances.d.ts",
+        "default": "./dist/editing/affordances.js"
       }
     },
     "main": "./dist/index.js",
     "types": "./dist/index.d.ts"
   },
   "scripts": {
-    "build": "tsc && node ../../scripts/rewrite-relative-import-extensions.mjs dist",
+    "build": "node ../../scripts/tsc-build.mjs && node ../../scripts/rewrite-relative-import-extensions.mjs dist",
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
@@ -90,7 +106,9 @@
   },
   "devDependencies": {
     "@types/node": "^25.0.10",
+    "esbuild": "^0.28.2",
     "happy-dom": "^21.0.4",
+    "puppeteer-core": "^25.2.1",
     "typescript": "^5.0.0",
     "vitest": "^4.1.12"
   }

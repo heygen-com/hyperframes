@@ -4,6 +4,7 @@ import {
   getElementScreenshotClip,
   grantCaptureLoads,
   thumbnailDeviceScaleFactor,
+  thumbnailLoadLimitMs,
   thumbnailSeekReadyInBrowser,
   type ScreenshotClip,
 } from "@hyperframes/studio-server";
@@ -122,7 +123,10 @@ async function prepareThumbnailPage(
     deviceScaleFactor: thumbnailDeviceScaleFactor(opts),
   });
   await grantCaptureLoads(await page.createCDPSession(), opts.previewUrl);
-  await page.goto(opts.previewUrl, { waitUntil: "domcontentloaded", timeout: 10000 });
+  await page.goto(opts.previewUrl, {
+    waitUntil: "domcontentloaded",
+    timeout: thumbnailLoadLimitMs(),
+  });
   await page.evaluate(() => {
     document.documentElement.style.background = "#1c2028";
     document.body.style.background = "#1c2028";

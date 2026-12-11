@@ -80,7 +80,7 @@ ENV CONTAINER=true
 # baselines in packages/producer/tests/*/output/output.mp4 stay reproducible.
 # Each Chrome stable bump shifts pixel output enough to fail PSNR. Bump this
 # version together with regenerating baselines via `docker:test:update`.
-RUN npx --yes @puppeteer/browsers install chrome-headless-shell@158.0.8127.88 \
+RUN npx --yes @puppeteer/browsers install chrome-headless-shell@158.0.8127.107 \
       --path /root/.cache/puppeteer \
     && find /root/.cache/puppeteer/chrome-headless-shell -name "chrome-headless-shell" -type f \
     && echo "chrome-headless-shell installed"
@@ -107,6 +107,7 @@ COPY packages/player/package.json packages/player/package.json
 COPY packages/producer/package.json packages/producer/package.json
 COPY packages/cli/package.json packages/cli/package.json
 # Sharing runs its prepare script at install time, so include its build inputs.
+COPY scripts/tsc-build.mjs scripts/tsc-build.mjs
 COPY packages/share/ packages/share/
 COPY packages/studio/package.json packages/studio/package.json
 COPY packages/shader-transitions/package.json packages/shader-transitions/package.json
@@ -150,6 +151,8 @@ RUN bun run --filter @hyperframes/core build:hyperframes-runtime:modular
 # Nothing above reads these, so they land after the core build to keep it cached.
 COPY packages/engine/ packages/engine/
 COPY packages/producer/ packages/producer/
+# --mode=lambda-local runs the Lambda handler from its source.
+COPY packages/aws-lambda/ packages/aws-lambda/
 
 WORKDIR /app/packages/producer
 

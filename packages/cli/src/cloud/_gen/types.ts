@@ -96,6 +96,7 @@ export interface BackgroundRemovalJob {
   created_at?: number | null;
   completed_at?: number | null;
   error?: string | null;
+  foreground_coverage?: number | null;
 }
 
 export interface BackgroundSetting {
@@ -244,7 +245,7 @@ export interface CreateSpeechV3Request {
     | CartesiaEngineSettings
     | MockingbirdEngineSettings
     | null;
-  engine?: "heygen_voice" | "starfish" | "orca" | "elevenlabs" | "elevenlabs_v3" | null;
+  engine?: "heygen_voice" | "starfish" | "orca" | "elevenlabs" | null;
   settings?: ElevenLabsSpeechSettings | null;
   brand_glossary_id?: string | null;
   output_format?: CreateSpeechV3OutputFormat | null;
@@ -499,6 +500,7 @@ export type ImageCreateRequest =
   | GptImage26FlareRequest
   | NanoBanana2Request
   | NanoBanana21Request
+  | NanoBanana3Request
   | MinimaxH3ImageRequest
   | MinimaxH3Image4kRequest
   | Ideogram46Request;
@@ -661,6 +663,14 @@ export interface NanoBanana2Request {
   reference_images?: Array<AssetUrl | AssetId | AssetBase64>;
 }
 
+export interface NanoBanana3Request {
+  model: "nano-banana-3";
+  prompt: string;
+  num_images?: number;
+  aspect_ratio?: "1:1" | "16:9" | "9:16" | "4:3" | "3:4" | "3:2" | "2:3" | "21:9" | null;
+  reference_images?: Array<AssetUrl | AssetId | AssetBase64>;
+}
+
 export interface OutputUploadRequest {
   video: UploadTargetRequest;
   captions?: UploadTargetRequest | null;
@@ -704,14 +714,13 @@ export interface ScribeV2TranscriptionRequest {
   num_speakers?: number | null;
 }
 
-export type SpeechEngine = "starfish" | "heygen_voice" | "orca" | "elevenlabs" | "elevenlabs_v3";
+export type SpeechEngine = "starfish" | "heygen_voice" | "orca" | "elevenlabs";
 
 export type SpeechResponseEngine =
   | "starfish"
   | "heygen_voice"
   | "orca"
   | "elevenlabs"
-  | "elevenlabs_v3"
   | "fish"
   | "cartesia"
   | "mockingbird";
@@ -953,6 +962,9 @@ export interface VoiceV3Item {
   type: AudioVoiceType;
   default_engine?: SpeechEngine | null;
   available_engines?: Array<SpeechEngine>;
+  available_engine_settings_engines?: Array<
+    "heygen_voice" | "elevenlabs" | "fish" | "cartesia" | "starfish" | "mockingbird"
+  >;
 }
 
 export interface WatermarkInput {

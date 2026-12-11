@@ -1,6 +1,6 @@
 // fallow-ignore-file unused-file
 import { EventEmitter } from "node:events";
-import { writeFileSync } from "node:fs";
+import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import type { Browser } from "puppeteer-core";
 import { registerRootExitRequester } from "../utils/commandResult.js";
 import { onStopSignal } from "./launch.js";
@@ -21,6 +21,6 @@ const connectedUntilStopped = {
 } as unknown as Browser;
 
 await launchWithPageNetwork("http://127.0.0.1:4000/", async (network) => {
-  writeFileSync(readyPath, JSON.stringify({ userDataDir: network.userDataDir }));
+  replaceFileAtomically(readyPath, JSON.stringify({ userDataDir: network.userDataDir }));
   return connectedUntilStopped;
 });

@@ -20,7 +20,7 @@ import {
   realpathSync,
   type Dirent,
 } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { open, readFile, type FileHandle } from "node:fs/promises";
 import { resolve, dirname, join } from "node:path";
 import type { StudioApiAdapter } from "../types.js";
 import { isAudioFile } from "../helpers/mime.js";
@@ -122,7 +122,7 @@ import {
 import { resolveGsapWriter } from "./gsapMutationCapabilities.js";
 import { requestSubPath } from "../helpers/requestSubPath.js";
 import { savesUnderItsOwnName, uploadedFileName } from "../helpers/uploadedFileName.js";
-import { canNameFiles, referenceRewriter, referenceSyntax } from "../helpers/fileReferences.js";
+import { canNameFiles, renameRewriter } from "../helpers/fileReferences.js";
 import {
   hasCompositionOutsideTemplates,
   insertBeforeCloseTag,
@@ -590,7 +590,11 @@ function writeMutationResult(
   original: string,
 ): { backupPath: string | null; version: string } | Response {
   const backup = snapshotBeforeWrite(projectDir, absPath);
-  if (backup.error) return c.json({ error: `backup failed: ${backup.error}` }, 500);
+  if (backup.error) {
+    return (
+      heldFileAnswer(c, backup.cause) ?? c.json({ error: `backup failed: ${backup.error}` }, 500)
+    );
+  }
   if (readFileSync(absPath, "utf-8") !== original) {
     return c.json({ error: "file changed", conflict: true, path: filePath }, 409);
   }
@@ -778,7 +782,7 @@ function updateReferences(
 ): { updated: number; unchanged: string[] } {
   const textFiles = walkFiles(projectDir, canNameFiles);
 
-  const rewrite = referenceRewriter(oldPath, newPath, isDirectory, projectPaths(projectDir));
+  const rewrite = renameRewriter(oldPath, newPath, isDirectory, projectPaths(projectDir));
   let updatedCount = 0;
   const unchanged: string[] = [];
   for (const file of textFiles) {
@@ -786,10 +790,11 @@ function updateReferences(
     const content = readableText(file);
     if (content === null) continue;
 
-    const updated = rewrite(content, referenceSyntax(file));
+    const at = projectRelativePath(projectDir, file);
+    const updated = rewrite(content, at);
     if (updated === content) continue;
     if (!isWritableProjectFile(projectDir, file)) {
-      unchanged.push(projectRelativePath(projectDir, file));
+      unchanged.push(at);
       continue;
     }
     replaceFileAtomically(file, updated, statSync(file).mode);
@@ -1949,7 +1954,6 @@ async function executeGsapMutationRecast(
     addMotionPathToScript,
     removeArcPathFromScript,
     addAnimationWithKeyframesToScript,
-    splitAnimationsInScript,
     splitIntoPropertyGroups,
     dedupePositionWritesInScript,
   } = parser;
@@ -2305,19 +2309,16 @@ const CUT_REFUSALS: Record<SplitRefusal, string> = {
   "outside-clip": "Cut point was outside the clip's start and end",
 };
 
-async function foldAtomicCutFile(
+function foldAtomicCutFile(
   c: RouteContext,
   file: AtomicCutFileRequest,
   absPath: string,
   before: string,
-  writer: "recast" | "acorn",
-): Promise<FoldedAtomicCutFile | Response> {
+): FoldedAtomicCutFile | Response {
   let after = before;
   let splitCount = 0;
   const skippedSelectors = new Set<string>();
   const rightHalfIds: string[] = [];
-  const respond = (data: unknown, status?: number) =>
-    status ? c.json(data, status) : c.json(data);
 
   const orderedTargets = file.targets
     .map((cut, index) => ({ cut, index }))
@@ -2356,35 +2357,7 @@ async function foldAtomicCutFile(
     after = split.html;
     splitCount++;
     rightHalfIds.push(split.newId);
-
-    if (!split.originalId) continue;
-    const block = extractGsapScriptBlock(after);
-    if (!block) continue;
-    const result = await executeGsapMutation(
-      {
-        type: "split-animations",
-        originalId: split.originalId,
-        newId: split.newId,
-        splitTime: cut.splitTime,
-        elementStart: cut.elementStart,
-        elementDuration: cut.elementDuration,
-      },
-      block,
-      respond,
-      writer,
-    );
-    if (result instanceof Response) return result;
-    let script = typeof result === "string" ? result : result.script;
-    if (typeof result !== "string") {
-      for (const selector of result.skippedSelectors) skippedSelectors.add(selector);
-    }
-    if (script !== block.scriptText) {
-      script =
-        writer === "acorn"
-          ? syncPositionHoldsBeforeKeyframes(script, block.scriptText)
-          : (await loadGsapParser()).syncPositionHoldsBeforeKeyframes(script, block.scriptText);
-      after = block.replaceScript(script);
-    }
+    for (const selector of split.skippedSelectors ?? []) skippedSelectors.add(selector);
   }
 
   after = relinkSplitHalvesInHtml(after, rightHalfIds);
@@ -2557,11 +2530,14 @@ async function sendAgainOnceFree(api: Hono, replay: () => Request): Promise<Resp
   return null;
 }
 
-function heldFileAnswer(c: RouteContext, error: unknown) {
+const heldToTheEnd = new WeakSet<object>();
+
+function heldFileAnswer(c: RouteContext, error: unknown, more: Record<string, unknown> = {}) {
   const code = (error as NodeJS.ErrnoException | null)?.code;
-  if (code === "EBUSY") return c.json({ error: "file in use", why: "busy" }, 423);
+  if (code === "EBUSY" || heldToTheEnd.has(error as object))
+    return c.json({ error: "file in use", why: "busy", ...more }, 423);
   if (code === "EPERM" || code === "EACCES") {
-    return c.json({ error: "permission denied", why: "permission" }, 403);
+    return c.json({ error: "permission denied", why: "permission", ...more }, 403);
   }
   return null;
 }
@@ -2591,7 +2567,10 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     const again = await waiting.finally(() => {
       if (heldEdits.get(project) === waiting) heldEdits.delete(project);
     });
-    if (!again) throw held;
+    if (!again) {
+      if (held instanceof Object) heldToTheEnd.add(held);
+      throw held;
+    }
     c.res = again;
   });
 
@@ -2604,9 +2583,9 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     // Opened once and checked/read through the same descriptor, not the path,
     // so a directory-for-file swap (or anything else) between the check below
     // and the read can't land a stale answer — both act on the identical inode.
-    let fd: number;
+    let file: FileHandle;
     try {
-      fd = await retryWindowsHold(() => openSync(res.absPath, "r"));
+      file = await retryWindowsHold(() => open(res.absPath, "r"));
     } catch (error) {
       const held = heldFileAnswer(c, error);
       if (held) return held;
@@ -2630,7 +2609,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
       // Hono answers as a plain-text 500. The caller already handles a 404
       // with `why`; this reports the same shape instead of an opaque server
       // error for something that is not one.
-      const stat = fstatSync(fd);
+      const stat = await file.stat();
       if (!stat.isFile()) {
         return c.json({ error: "not found", why: "not_a_file" }, 404);
       }
@@ -2638,7 +2617,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
         return c.json({ error: "too large to read as text", why: "too_large" }, 413);
       }
 
-      const content = readFileSync(fd);
+      const content = await file.readFile();
       const version = fileContentVersion(content);
       c.header("ETag", version);
       if (content.subarray(0, GIT_BINARY_SNIFF_BYTES).includes(0)) {
@@ -2655,7 +2634,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
         missing: false,
       });
     } finally {
-      closeSync(fd);
+      await file.close();
     }
   });
 
@@ -2746,7 +2725,12 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
           );
         }
         backup = snapshotBeforeWrite(res.project.dir, res.absPath);
-        if (backup.error) return c.json({ error: `backup failed: ${backup.error}` }, 500);
+        if (backup.error) {
+          return (
+            heldFileAnswer(c, backup.cause) ??
+            c.json({ error: `backup failed: ${backup.error}` }, 500)
+          );
+        }
         const mode = fstatSync(fd).mode;
         closeSync(fd);
         fd = null;
@@ -2801,7 +2785,11 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
       return c.json({ error: "forbidden", why: "protected_path" }, 403);
     }
     const backup = snapshotBeforeWrite(res.project.dir, res.absPath);
-    if (backup.error) return c.json({ error: `backup failed: ${backup.error}` }, 500);
+    if (backup.error) {
+      return (
+        heldFileAnswer(c, backup.cause) ?? c.json({ error: `backup failed: ${backup.error}` }, 500)
+      );
+    }
     if (stat.isDirectory()) {
       rmSync(res.absPath, { recursive: true });
     } else {
@@ -2869,7 +2857,11 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     }
 
     const backup = snapshotBeforeWrite(ctx.project.dir, ctx.absPath);
-    if (backup.error) return c.json({ error: `backup failed: ${backup.error}` }, 500);
+    if (backup.error) {
+      return (
+        heldFileAnswer(c, backup.cause) ?? c.json({ error: `backup failed: ${backup.error}` }, 500)
+      );
+    }
     const current = readFileSync(ctx.absPath, "utf-8");
     if (current !== before) {
       const currentVersion = fileContentVersion(current);
@@ -2988,14 +2980,6 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     const files = body.files as AtomicCutFileRequest[];
     const project = await adapter.resolveProject(c.req.param("id"));
     if (!project) return c.json({ error: "not found" }, 404);
-    let writer: "recast" | "acorn";
-    try {
-      writer = resolveGsapWriter({
-        HYPERFRAMES_GSAP_WRITER: process.env["HYPERFRAMES_GSAP_WRITER"],
-      });
-    } catch (error) {
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
-    }
 
     return serializeAtomicCut(async () => {
       const seen = new Set<string>();
@@ -3009,8 +2993,11 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
         let before: string;
         try {
           before = readFileSync(absPath, "utf-8");
-        } catch {
-          return c.json({ error: `not found: ${file.path}` }, 404);
+        } catch (error) {
+          return (
+            heldFileAnswer(c, error, { path: file.path }) ??
+            c.json({ error: `not found: ${file.path}` }, 404)
+          );
         }
         const currentVersion = fileContentVersion(before);
         if (currentVersion !== file.expectedVersion) {
@@ -3026,7 +3013,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
         }
         let folded: FoldedAtomicCutFile | Response;
         try {
-          folded = await foldAtomicCutFile(c, file, absPath, before, writer);
+          folded = foldAtomicCutFile(c, file, absPath, before);
         } catch (error) {
           const message = error instanceof Error ? error.message : "Cut transform failed";
           return c.json({ error: message }, 400);
@@ -3055,9 +3042,9 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
       for (const file of prepared) {
         const backup = snapshotBeforeWrite(project.dir, file.absPath);
         if (backup.error) {
-          return c.json(
-            { error: `Failed to create backup for ${file.path}: ${backup.error}` },
-            500,
+          return (
+            heldFileAnswer(c, backup.cause, { path: file.path }) ??
+            c.json({ error: `Failed to create backup for ${file.path}: ${backup.error}` }, 500)
           );
         }
         backups.set(file.path, backupPathForResponse(project.dir, backup.backupPath));
@@ -3081,6 +3068,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
           });
         }
       } catch (error) {
+        const failed = prepared[written.length];
         const conflicts: string[] = [];
         for (const file of written.reverse()) {
           try {
@@ -3099,10 +3087,15 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
             conflicts.push(file.path);
           }
         }
+        const outcome = conflicts.length ? "aborted-with-conflicts" : "aborted-restored";
+        const refused = conflicts.length
+          ? null
+          : heldFileAnswer(c, error, { outcome, conflicts, path: failed?.path });
+        if (refused) return refused;
         return c.json(
           {
             error: error instanceof Error ? error.message : "Cut write failed",
-            outcome: conflicts.length ? "aborted-with-conflicts" : "aborted-restored",
+            outcome,
             conflicts,
           },
           conflicts.length ? 409 : 500,
@@ -3147,8 +3140,8 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     let originalContent: string;
     try {
       originalContent = readFileSync(ctx.absPath, "utf-8");
-    } catch {
-      return c.json({ error: "not found" }, 404);
+    } catch (error) {
+      return heldFileAnswer(c, error) ?? c.json({ error: "not found" }, 404);
     }
     const result = splitElementInHtml(
       originalContent,
@@ -3370,8 +3363,8 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     let originalContent: string;
     try {
       originalContent = readFileSync(ctx.absPath, "utf-8");
-    } catch {
-      return c.json({ error: "not found" }, 404);
+    } catch (error) {
+      return heldFileAnswer(c, error) ?? c.json({ error: "not found" }, 404);
     }
     const result = wrapElementsInHtml(
       originalContent,
@@ -3435,8 +3428,8 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     let originalContent: string;
     try {
       originalContent = readFileSync(ctx.absPath, "utf-8");
-    } catch {
-      return c.json({ error: "not found" }, 404);
+    } catch (error) {
+      return heldFileAnswer(c, error) ?? c.json({ error: "not found" }, 404);
     }
     const result = unwrapElementsFromHtml(originalContent, parsed.target, childTracks);
     if (!result.unwrapped) {

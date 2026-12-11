@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/gcp-cloud-run",
-  "version": "0.10.10",
+  "version": "0.10.33",
   "description": "Google Cloud Run + Workflows adapter for HyperFrames distributed rendering — request handler, client-side SDK, and Terraform module.",
   "repository": {
     "type": "git",
@@ -10,6 +10,7 @@
   "files": [
     "dist/",
     "terraform/",
+    "!terraform/*.test.ts",
     "Dockerfile",
     "README.md"
   ],
@@ -43,19 +44,23 @@
     "exports": {
       ".": {
         "import": "./dist/index.js",
-        "types": "./dist/index.d.ts"
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
       },
       "./server": {
         "import": "./dist/server.js",
-        "types": "./dist/server.d.ts"
+        "types": "./dist/server.d.ts",
+        "default": "./dist/server.js"
       },
       "./sdk": {
         "import": "./dist/sdk/index.js",
-        "types": "./dist/sdk/index.d.ts"
+        "types": "./dist/sdk/index.d.ts",
+        "default": "./dist/sdk/index.js"
       },
       "./terraform": {
         "import": "./dist/terraform.js",
-        "types": "./dist/terraform.d.ts"
+        "types": "./dist/terraform.d.ts",
+        "default": "./dist/terraform.js"
       }
     },
     "registry": "https://registry.npmjs.org/"
@@ -63,6 +68,7 @@
   "scripts": {
     "test:dockerfile-workspaces": "node check-dockerfile-workspaces.mjs",
     "build": "node build.mjs",
+    "build:types": "node build.mjs --types-only",
     "start": "bun dist/server.js",
     "test": "bun test",
     "typecheck": "tsc --noEmit"
@@ -74,11 +80,10 @@
     "@hyperframes/producer": "workspace:^",
     "hono": "^4.13.16",
     "puppeteer-core": "^25.8.0",
-    "tar": "^7.5.22"
+    "tar": "^8.1.6"
   },
   "devDependencies": {
     "@types/node": "^25.0.10",
-    "@types/tar": "^6.1.13",
     "esbuild": "^0.28.2",
     "tsx": "^4.21.0",
     "typescript": "^5.7.2",

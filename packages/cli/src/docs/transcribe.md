@@ -20,7 +20,7 @@ Word-level timestamps for captions, or an import of an existing transcript.
 
 - `--engine auto` (default) uses Parakeet when it is installed and covers `--language`, otherwise whisper
 - `--engine whisper` or `--engine parakeet` force one; install Parakeet with `hyperframes models install parakeet`
-- `--engine heygen` uses HeyGen's speech model; it needs an API key and is charged to API credits. `--speakers` labels each word with its speaker
+- `--engine heygen` uses HeyGen's speech model; it bills the HyperFrames plan when signed in, or API credits with an API key. `--speakers` labels each word with its speaker
 - `--no-runtime-install` refuses to install the whisper runtime; `--optional` exits 0 when whisper is unavailable
 - `--timeout <ms>` raises the whisper time limit on slow machines (minimum 5000)
 

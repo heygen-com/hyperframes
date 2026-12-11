@@ -19,7 +19,7 @@ import { liveTime, usePlayerStore } from "../player/store/playerStore";
 /** Long enough to be much cheaper than a frame, short enough to read as motion. */
 const THROTTLE_MS = 33;
 
-export function useLivePlayheadTime(): number {
+export function useLivePlayheadTime(enabled = true): number {
   const storeTime = usePlayerStore((s) => s.currentTime);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const liveRef = useRef(storeTime);
@@ -27,10 +27,10 @@ export function useLivePlayheadTime(): number {
 
   // Paused, the ref tracks the store so the first frame of playback is never a
   // stale value from the last time the transport ran.
-  if (!isPlaying) liveRef.current = storeTime;
+  if (!isPlaying || !enabled) liveRef.current = storeTime;
 
   useEffect(() => {
-    if (!isPlaying) return;
+    if (!isPlaying || !enabled) return;
     let timerId: ReturnType<typeof setTimeout> | 0 = 0;
     const unsubscribe = liveTime.subscribe((t) => {
       liveRef.current = t;
@@ -45,7 +45,7 @@ export function useLivePlayheadTime(): number {
       unsubscribe();
       if (timerId) clearTimeout(timerId);
     };
-  }, [isPlaying]);
+  }, [enabled, isPlaying]);
 
-  return isPlaying ? liveRef.current : storeTime;
+  return isPlaying && enabled ? liveRef.current : storeTime;
 }

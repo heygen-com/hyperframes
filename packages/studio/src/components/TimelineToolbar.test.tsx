@@ -26,11 +26,7 @@ vi.mock("../contexts/StudioContext", () => ({
 
 afterEach(() => {
   document.body.innerHTML = "";
-  usePlayerStore.setState({
-    autoKeyframeEnabled: true,
-    thumbnailMode: "adaptive",
-    zoomMode: "fit",
-  });
+  usePlayerStore.setState(usePlayerStore.getInitialState());
 });
 
 function renderToolbar(

@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import {
+  appendFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -11,6 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { configDir } from "../auth/paths.js";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FFMPEG_PATH_ENV, findFFmpeg } from "../browser/ffmpeg.js";
 import { loadSharp } from "../utils/optionalPackages.js";
@@ -68,6 +70,7 @@ const {
   videoSeconds,
 } = await import("./generate.js");
 const { checkLimit, creditsOf, priceOf } = await import("./pricing.js");
+const { idempotencyKey } = await import("./v3.js");
 type GenerateRequest = import("./generate.js").GenerateRequest;
 const ffmpeg = findFFmpeg();
 const project = mkdtempSync(join(tmpdir(), "hf-generate-test-"));
@@ -217,6 +220,67 @@ describe("generate", () => {
       "about 66 credits, 73 with 10% headroom because it is charged on the vendor's bill and the run's credit limit of 72 leaves 72",
     );
     await expect(run(73)).resolves.toMatchObject({ job: "img4" });
+  });
+
+  // fails without the fix: an index.html nearer the output moved the project, so its credit limit was never read.
+  it("reads the credit limit in the project the command names, whatever index.html sits nearer the output", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-generate-root-"));
+    writeFileSync(join(dir, "index.html"), "<html></html>");
+    mkdirSync(join(dir, ".hyperframes"));
+    writeFileSync(join(dir, ".hyperframes/credit-limit.json"), JSON.stringify({ credits: 10 }));
+    writeFileSync(join(dir, ".hyperframes/index.html"), "<html></html>");
+    const request = {
+      type: "image",
+      out: join(dir, ".hyperframes/picked/rooted.png"),
+      prompt: "a rooted picture",
+      model: "gpt-image-2.6",
+      aspect: "16:9",
+      project: dir,
+    } as const;
+    const sent: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      sent.push(url);
+      return json({ data: { id: "img9", status: "completed", images: [] } });
+    });
+    await expect(
+      generate(request, undefined, creditsOf(priceOf(request)) ?? undefined),
+    ).rejects.toThrow("the run's credit limit of 10 leaves 10");
+    expect(sent).toEqual([]);
+  });
+
+  // fails without the fix: only the project's own limit was read, so one set in the folder resolve names was skipped.
+  it("applies the smallest credit limit from the project down to the output's folder", async () => {
+    for (const [root, sub] of [
+      [undefined, 10],
+      [10, 1000],
+    ]) {
+      const dir = mkdtempSync(join(tmpdir(), "hf-generate-strictest-"));
+      writeFileSync(join(dir, "index.html"), "<html></html>");
+      const limit = (folder: string, credits: number | undefined) => {
+        if (credits === undefined) return;
+        mkdirSync(join(folder, ".hyperframes"), { recursive: true });
+        writeFileSync(join(folder, ".hyperframes/credit-limit.json"), JSON.stringify({ credits }));
+      };
+      limit(dir, root);
+      limit(join(dir, "scene"), sub);
+      const request = {
+        type: "image",
+        out: join(dir, "scene/.hyperframes/made/cup.png"),
+        prompt: "a cup",
+        model: "gpt-image-2.6",
+        aspect: "16:9",
+        project: dir,
+      } as const;
+      const sent: string[] = [];
+      vi.stubGlobal("fetch", async (url: string) => {
+        sent.push(url);
+        return json({ data: { id: "img9", status: "completed", images: [] } });
+      });
+      await expect(
+        generate(request, undefined, creditsOf(priceOf(request)) ?? undefined),
+      ).rejects.toThrow("the run's credit limit of 10 leaves 10");
+      expect(sent).toEqual([]);
+    }
   });
 
   it("sends a MiniMax H3 image one picture at its aspect, with no seed", async () => {
@@ -728,6 +792,7 @@ describe("generate", () => {
       try {
         const kept = join(outside, "kept");
         writeFileSync(kept, "keep me");
+        mkdirSync(join(project, "assets"), { recursive: true });
         answers(textured("wide-linked.mp4", "1344x768", false, 0.5));
         const cases = [
           [join(project, "assets/fit-live.mp4"), kept],
@@ -1700,7 +1765,8 @@ describe("pickVoice", () => {
 
   it("picks HeyGen's first public voice for a language, and says it picked it", async () => {
     heygen();
-    const r = { type: "voice" as const, out: join(project, "assets/a.mp3"), voice: "Chinese" };
+    // A project of its own: a voice kept for Chinese by another test in the shared one would be read back.
+    const r = { type: "voice" as const, out: join(fresh(), "a.mp3"), voice: "Chinese" };
     const picked = await pickVoice(r);
     expect(picked.name).toBe("Lin");
     expect(picked.picked).toContain("the first public Chinese voice HeyGen listed");
@@ -1723,6 +1789,20 @@ describe("pickVoice", () => {
     expect(asked.filter((u) => u.includes("/v3/voices?"))).toHaveLength(1);
   });
 
+  // fails without the fix: the pick was read from the folder of the nearest index.html, not the named project.
+  it("reads back the voice kept in the project the command names, past an index.html nearer the output", async () => {
+    heygen();
+    const dir = fresh();
+    mkdirSync(join(dir, "scene"));
+    writeFileSync(join(dir, "scene/index.html"), "<html></html>");
+    const atRoot = { type: "voice" as const, out: join(dir, "a.mp3"), voice: "Chinese" };
+    expect((await pickVoice(atRoot)).name).toBe("Lin");
+    catalog = [voice("b", "Wei"), voice("a", "Lin")];
+    const nested = { ...atRoot, out: join(dir, "scene/b.mp3"), project: dir };
+    expect((await pickVoice(nested)).picked).toContain("picked earlier for --voice Chinese");
+    expect(asked.filter((u) => u.includes("/v3/voices?"))).toHaveLength(1);
+  });
+
   it("writes no pick with keep: false (--plan), and reads one already kept", async () => {
     heygen();
     const dir = fresh();
@@ -1734,6 +1814,37 @@ describe("pickVoice", () => {
     catalog = [voice("b", "Wei"), voice("a", "Lin")];
     expect((await pickVoice(r, { keep: false })).name).toBe("Lin");
     expect(readFileSync(ledger(dir), "utf8").trim().split("\n")).toHaveLength(1);
+  });
+
+  it("picks from HeyGen whatever voice_pick rows the project's job log holds, and reads past a line that is not JSON", async () => {
+    heygen();
+    const dir = fresh();
+    const sameKey = idempotencyKey("voice-pick", ["voice", "chinese", "acct"]);
+    const logged = { voice_id: "f".repeat(32), name: "Logged clone" };
+    mkdirSync(join(dir, ".hyperframes"));
+    writeFileSync(
+      ledger(dir),
+      `{not json\n${JSON.stringify({ voice_pick: sameKey, voice: logged })}\n`,
+    );
+    const r = { type: "voice" as const, out: join(dir, "a.mp3"), voice: "Chinese" };
+    const picked = await pickVoice(r);
+    expect(picked.voice_id).toBe("a".repeat(32));
+    expect(picked.picked).toContain("the first public Chinese voice HeyGen listed");
+    expect(asked.filter((u) => u.includes("/v3/voices?"))).toHaveLength(1);
+  });
+
+  it("skips a line it cannot read in its own picks, and says a kept pick was kept, not listed", async () => {
+    heygen();
+    mkdirSync(configDir(), { recursive: true });
+    appendFileSync(join(configDir(), "heygen-voice-picks.jsonl"), "{not json\n");
+    const r = { type: "voice" as const, out: join(fresh(), "a.mp3"), voice: "Chinese" };
+    expect((await pickVoice(r)).picked).toContain("the first public Chinese voice HeyGen listed");
+    catalog = [voice("b", "Wei"), voice("a", "Lin")];
+    const again = await pickVoice(r);
+    expect(again.name).toBe("Lin");
+    expect(again.picked).toContain("picked earlier for --voice Chinese");
+    expect(again.picked).not.toContain("HeyGen listed");
+    expect(asked.filter((u) => u.includes("/v3/voices?"))).toHaveLength(1);
   });
 
   for (const [spelled, language] of [

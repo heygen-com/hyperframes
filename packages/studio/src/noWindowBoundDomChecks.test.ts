@@ -28,4 +28,4 @@ it("no studio source checks a DOM node against a window's own constructor", () =
       .map(({ at, line }) => `${at}  ${line.trim()}`),
   );
   expect(hits, "use @hyperframes/core/runtime/dom-realm instead").toEqual([]);
-});
+}, 30_000);

@@ -84,6 +84,7 @@ import {
   PREVIEW_BUNDLE_OPTIONS,
   createPreviewDocumentStore,
   thumbnailDeviceScaleFactor,
+  thumbnailLoadLimitMs,
   grantCaptureLoads,
   type ResolvedProject,
   type RenderJobState,
@@ -557,7 +558,9 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
   const histories = historyCache(() =>
     openProjectHistory({
       projectDir,
-      historyRoot: options.historyRoot ?? DEFAULT_HISTORY_ROOT,
+      historyRoot:
+        options.historyRoot ??
+        resolve(process.env.HYPERFRAMES_HISTORY_ROOT || DEFAULT_HISTORY_ROOT),
       ownerWaitMs,
       ownerUrl: historyUrl(),
     })
@@ -913,7 +916,10 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
           async (page) => {
             await page.setViewport(viewport);
             await grantCaptureLoads(await page.createCDPSession(), opts.previewUrl);
-            await page.goto(opts.previewUrl, { waitUntil: "domcontentloaded", timeout: 10000 });
+            await page.goto(opts.previewUrl, {
+              waitUntil: "domcontentloaded",
+              timeout: thumbnailLoadLimitMs(),
+            });
             await assertWebGpuAdapterAvailable(
               page,
               requiresWebGpu,

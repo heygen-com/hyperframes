@@ -1,5 +1,4 @@
 // @vitest-environment happy-dom
-// fallow-ignore-file code-duplication
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG } from "@hyperframes/engine";
 import { encodePng } from "@hyperframes/engine/alpha-blit";
@@ -280,7 +279,7 @@ it("splits the samples over a second Chrome and reports what one Chrome reports"
   type Message = ReturnType<typeof fakeConsoleMessage>;
   const run = async (
     cores: number,
-    helper: "works" | "crashes" | "hangs after crashing" | "never opens" = "works",
+    helper: "works" | "crashes" | "hangs after crashing" | "hangs" | "never opens" = "works",
   ) => {
     vi.mocked(os.availableParallelism).mockReturnValue(cores);
     let helperSeeks = 0;
@@ -313,17 +312,23 @@ it("splits the samples over a second Chrome and reports what one Chrome reports"
         return { page, browser, renderReadyTimedOut: false };
       },
     );
-    vi.mocked(seekCompositionTimeline).mockImplementation(async (page, time) => {
-      if (helperPages.has(page) && helper === "crashes" && ++helperSeeks === 2) {
+    const secondHelperSeek: Partial<Record<typeof helper, (page: unknown) => Promise<never>>> = {
+      crashes: async (page) => {
         log(page, "renderer crashed");
         throw new Error("Target closed");
-      }
+      },
       // A crashed puppeteer page emits "error" and leaves the call pending for good.
-      if (helperPages.has(page) && helper === "hangs after crashing" && ++helperSeeks === 2) {
+      "hangs after crashing": (page) => {
         log(page, "renderer crashed");
         errorHandlers.get(page)?.forEach((handler) => handler(new Error("Page crashed!")));
         return new Promise<never>(() => undefined);
-      }
+      },
+      // A seek that waits on a video request which never completes: no error, no answer (#9280).
+      hangs: () => new Promise<never>(() => undefined),
+    };
+    vi.mocked(seekCompositionTimeline).mockImplementation(async (page, time) => {
+      const fail = secondHelperSeek[helper];
+      if (fail && helperPages.has(page) && ++helperSeeks === 2) return fail(page);
       log(page, `seeked to ${time}`);
     });
     const result = await runBrowserCheck(
@@ -361,6 +366,11 @@ it("splits the samples over a second Chrome and reports what one Chrome reports"
   expect(hung.seekingPages).toBe(2);
   expect(loads(hung.messages)).toHaveLength(1);
   expect(sampled(hung.messages)).toEqual(sampled(serial.messages));
+  // fails without the fix: the first page finished its samples and then waited for good on the helper's.
+  const stuck = await run(4, "hangs");
+  expect(stuck.seekingPages).toBe(2);
+  expect(loads(stuck.messages)).toHaveLength(1);
+  expect(sampled(stuck.messages)).toEqual(sampled(serial.messages));
   const unopened = await run(4, "never opens");
   expect(unopened.pages).toHaveLength(2);
   expect(unopened.seekingPages).toBe(1);
@@ -2106,9 +2116,44 @@ function fakeBrowser(onBoxes: (boxes: { label: string }[]) => void) {
   return { blank, newPage: async () => blank };
 }
 
+// Fails without the fix: check passed a page whose script set an animated GIF the render then played wrong.
+it("reports a GIF the page set after load, once, including one set during sampling", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  mountCanvasFixture(`<img id="pic" src="still.png" />`);
+  const page = fakePage();
+  installSessionMock(page);
+  const animated = { selector: "#pic", src: "bar.gif", read: "animated" };
+  const unreadable = { selector: "#far", src: "https://elsewhere.test/a.gif", read: "unreadable" };
+  const answers = [[unreadable], [unreadable, animated]];
+  Object.assign(window, { __hfRuntimeGifs: async () => answers.shift() ?? [] });
+
+  const result = await runBrowserCheck(
+    PROJECT,
+    { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: false, frameCheck: {} },
+    { kind: "none" },
+    runAuditGrid,
+  );
+
+  const gifs = result.runtimeFindings.filter((finding) => finding.code === "runtime_animated_gif");
+  expect(gifs.map(({ severity, message }) => ({ severity, message }))).toEqual([
+    {
+      severity: "warning",
+      message:
+        "#far shows https://elsewhere.test/a.gif, a GIF set by a script or a variable that this page cannot read, so check cannot tell whether it animates. If it does, it will not follow the timeline: put https://elsewhere.test/a.gif in the src attribute of this <img> in the HTML, or use a still image.",
+    },
+    {
+      severity: "error",
+      message:
+        "#pic shows bar.gif, an animated GIF set by a script or a variable, so it cannot follow the timeline. Put bar.gif in the src attribute of this <img> in the HTML, or use a still image.",
+    },
+  ]);
+  delete (window as { __hfRuntimeGifs?: unknown }).__hfRuntimeGifs;
+});
+
 function fakePage() {
   return Object.assign(Object.create(null), {
     on: vi.fn(),
+    evaluateOnNewDocument: vi.fn(async () => undefined),
     viewport: () => ({ width: 640, height: 360 }),
     screenshot: vi.fn(async () => "c3R1Yg=="),
     addScriptTag: vi.fn(async ({ content }: { content: string }) => {

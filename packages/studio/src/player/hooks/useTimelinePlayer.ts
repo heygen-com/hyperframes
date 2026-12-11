@@ -42,7 +42,7 @@ import { applyPreviewVariablesToUrl } from "../../hooks/previewVariablesStore";
 import { isStudioManualEditGestureLiveIn } from "../../components/editor/manualEditGesture";
 import { createPreviewMessageHandler } from "./previewMessageRouter";
 import { usePreviewQualityForwarding } from "./usePreviewQualityForwarding";
-import { timelineElementsChanged } from "./timelinePlayerSync";
+import { keepUnchangedElements, timelineElementsChanged } from "./timelinePlayerSync";
 import { safeContentDocument } from "./timelineSyncHydration";
 import { gestureDocumentOf } from "../../components/editor/previewSelection";
 import { sceneSwapFor, supersededByNewerEdit, swapFreshly } from "../sceneSwap";
@@ -114,7 +114,7 @@ export function useTimelinePlayer({
       );
 
       if (timelineElementsChanged(state.elements, mergedElements)) {
-        setElements(mergedElements);
+        setElements(keepUnchangedElements(state.elements, mergedElements));
       }
       if (
         Number.isFinite(nextDuration) &&

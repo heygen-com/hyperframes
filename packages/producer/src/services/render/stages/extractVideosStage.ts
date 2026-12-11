@@ -45,6 +45,7 @@ import {
   detectTransfer,
   extractAllVideoFrames,
   extractMediaMetadata,
+  probeImageColorSpaceFast,
   gradingKeepsSdr,
   isVideoPastTimelineEnd,
   isHdrColorSpace,
@@ -64,11 +65,7 @@ import {
   videoAudioId,
   type ShownBox,
 } from "@hyperframes/engine";
-import {
-  collectVideoMetadataHints,
-  collectVideoReadinessSkipIds,
-  type RenderJob,
-} from "../../renderOrchestrator.js";
+import { heldVideoCaptureOptions, type RenderJob } from "../../renderOrchestrator.js";
 import {
   materializeExtractedFramesForCompiledDir,
   reportExtractProgress,
@@ -77,7 +74,7 @@ import {
 import type { ProgressCallback } from "../../renderOrchestrator.js";
 import { REMOTE_MEDIA_SUBDIR } from "../../htmlCompiler.js";
 import { resolveRenderFpsConfig } from "../../fileServer.js";
-import type { ProducerLogger } from "../../../logger.js";
+import { logErrorStack, type ProducerLogger } from "../../../logger.js";
 import { encoderFailureError } from "../encoderInterruption.js";
 import { rendersSdrOnly } from "../hdrMode.js";
 import { mediaAssetRoots } from "../../assetMediaType.js";
@@ -405,10 +402,12 @@ function applyVideoExtractionFailurePolicy(
  * over one unreadable image. A probe that can't read a file must skip it, not
  * kill the render.
  */
-async function probeColorSpaceSafely(
+export async function probeColorSpaceSafely(
   path: string,
   log: ProducerLogger | undefined,
 ): Promise<VideoColorSpace | null> {
+  const fast = await probeImageColorSpaceFast(path);
+  if (fast.handled) return fast.colorSpace;
   try {
     const meta = await extractMediaMetadata(path);
     return meta.colorSpace;
@@ -417,6 +416,7 @@ async function probeColorSpaceSafely(
       path,
       error: error instanceof Error ? error.message : String(error),
     });
+    logErrorStack(log, "HDR color-space probe failed", error);
     return null;
   }
 }
@@ -619,11 +619,10 @@ export async function runExtractVideosStage(
         resolveRenderFpsConfig(job.config.fps).value,
       );
     }
-    videoReadinessSkipIds = collectVideoReadinessSkipIds(
+    ({ skipReadinessVideoIds: videoReadinessSkipIds, videoMetadataHints } = heldVideoCaptureOptions(
       nativeHdrVideoIds,
       extractionResult.extracted,
-    );
-    videoMetadataHints = collectVideoMetadataHints(extractionResult.extracted);
+    ));
 
     appendAutoDetectedVideoAudio(composition, extractionResult.extracted);
   }

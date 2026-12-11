@@ -33,11 +33,13 @@ import {
 } from "@hyperframes/studio-server";
 import {
   documentFromAnotherSite,
+  fileLoadFromAnotherSite,
   proxyWorkFromAnotherSite,
 } from "@hyperframes/studio-server/request-identity";
 import { findStageProxyBox } from "./compositionViewport.js";
 import { resolveAutoProxy } from "./projectConfig.js";
 import { savedThisRun } from "./savedThisRun.js";
+import { refusedPageLoadFromAnotherOrigin, refusedSignInReturn } from "./strayRequestRefusal.js";
 import { injectMediaCodecMap } from "./compositionServer.js";
 import {
   resolveProxy,
@@ -64,6 +66,7 @@ export interface StaticProjectServer {
   /** 0 when nothing listens: the server answers in this process only (see `answer`). */
   port: number;
   close: () => Promise<void>;
+  html?: string;
   /** Set when a sandbox refused listen(): the browser's requests to `url` come here instead of a socket. */
   answer?: (request: InProcessRequest) => Promise<InProcessResponse>;
 }
@@ -370,13 +373,24 @@ function proxyRequestedByAnotherSite(req: IncomingMessage): boolean {
   });
 }
 
+function fileLoadedByAnotherSite(req: IncomingMessage): boolean {
+  return fileLoadFromAnotherSite({
+    fetchSite: req.headers["sec-fetch-site"] as string | undefined,
+    fetchDest: req.headers["sec-fetch-dest"] as string | undefined,
+    host: req.headers.host,
+    referer: req.headers.referer,
+  });
+}
+
+const TOP_LEVEL_LOADS = ["document"];
+
 function loadedByAnotherSite(req: IncomingMessage, res: ServerResponse): boolean {
   const anotherSite = documentFromAnotherSite({
     fetchSite: req.headers["sec-fetch-site"] as string | undefined,
     host: req.headers.host,
     referer: req.headers.referer,
   });
-  res.setHeader("Vary", "Sec-Fetch-Site, Referer");
+  res.setHeader("Vary", "Sec-Fetch-Site, Sec-Fetch-Dest, Referer");
   if (anotherSite) {
     const policies = [res.getHeader("Content-Security-Policy"), "sandbox allow-scripts"];
     res.setHeader("Content-Security-Policy", policies.filter((p) => p !== undefined).map(String));
@@ -429,6 +443,7 @@ export async function serveStaticProjectHtml(
 
   // fallow-ignore-next-line complexity
   const server = createServer(async (req, res) => {
+    if (refusedSignInReturn(req.url, res)) return;
     res.setHeader("X-Content-Type-Options", "nosniff");
     const workerScript = serviceWorkerScriptFetch({
       serviceWorker: req.headers["service-worker"] as string | undefined,
@@ -443,8 +458,14 @@ export async function serveStaticProjectHtml(
       res.setHeader(name, value);
     }
     const anotherSite = loadedByAnotherSite(req, res);
+    if (fileLoadedByAnotherSite(req)) {
+      res.writeHead(403, { "Content-Type": "text/plain" });
+      res.end("Forbidden: project file requested by another site");
+      return;
+    }
     const url = req.url ?? "/";
     if (url === "/" || url === "/index.html") {
+      if (refusedPageLoadFromAnotherOrigin(req, res, "text/html", TOP_LEVEL_LOADS)) return;
       res.writeHead(200, { "Content-Type": getMimeType("index.html") });
       res.end(anotherSite ? markedHtml : servedHtml);
       return;
@@ -494,6 +515,8 @@ export async function serveStaticProjectHtml(
             return false;
           });
         } else {
+          const type = getMimeType(filePath);
+          if (refusedPageLoadFromAnotherOrigin(req, res, type, TOP_LEVEL_LOADS)) return;
           serveProjectFile(filePath, req.headers.range, anotherSite, res);
         }
         return;
@@ -518,7 +541,12 @@ export async function serveStaticProjectHtml(
     neverAsked.add(socket);
     socket.once("close", () => neverAsked.delete(socket));
   });
-  server.on("request", (req) => neverAsked.delete(req.socket));
+  const answering = new Set<ServerResponse>();
+  server.on("request", (req, res) => {
+    neverAsked.delete(req.socket);
+    answering.add(res);
+    res.once("close", () => answering.delete(res));
+  });
 
   // Bind loopback only (SECURITY F-001): a bare listen(0) binds 0.0.0.0/::,
   // which an IDE's port auto-forward surfaces as a transient "preview". The
@@ -541,6 +569,7 @@ export async function serveStaticProjectHtml(
     return {
       url,
       port: 0,
+      html: markedHtml,
       close: async () => {
         copies.abort();
         inProcessAnswers.delete(new URL(url).origin);
@@ -553,11 +582,14 @@ export async function serveStaticProjectHtml(
   return {
     url: `http://127.0.0.1:${port}/`,
     port,
+    html: markedHtml,
     close: () =>
       new Promise<void>((resolveClose) => {
         copies.abort();
         server.close(() => resolveClose());
         for (const socket of neverAsked) socket.destroy();
+        // A video response the browser stopped reading never ends on its own; one not yet started still answers.
+        for (const res of answering) if (res.headersSent) res.destroy();
       }),
   };
 }

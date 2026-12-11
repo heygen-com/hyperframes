@@ -13,7 +13,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { link, rename, rm, writeFile } from "node:fs/promises";
+import { link, open, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir, uptime } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -39,7 +39,7 @@ vi.mock("node:fs", async (importOriginal) => {
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
-  const open = async (path: Parameters<typeof actual.open>[0], ...rest: unknown[]) => {
+  const defaultOpen = async (path: Parameters<typeof actual.open>[0], ...rest: unknown[]) => {
     if (stalls(path)) {
       const began = performance.now();
       await new Promise((settle) => setTimeout(settle, stall.ms));
@@ -49,7 +49,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
   return {
     ...actual,
-    open,
+    open: vi.fn(defaultOpen),
     link: vi.fn(actual.link),
     rename: vi.fn(actual.rename),
     rm: vi.fn(actual.rm),
@@ -58,11 +58,21 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 const {
+  open: realOpen,
   link: realLink,
   rename: realRename,
   rm: realRm,
   writeFile: realWriteFile,
 } = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+
+const defaultOpen = async (path: Parameters<typeof realOpen>[0], ...rest: unknown[]) => {
+  if (stalls(path)) {
+    const began = performance.now();
+    await new Promise((settle) => setTimeout(settle, stall.ms));
+    stall.spans.push([began, performance.now()]);
+  }
+  return (realOpen as (...args: unknown[]) => ReturnType<typeof realOpen>)(path, ...rest);
+};
 
 const platform = process.platform;
 const homes: string[] = [];
@@ -70,6 +80,7 @@ const homes: string[] = [];
 const canRefuseRead = process.platform !== "win32" && process.getuid?.() !== 0;
 
 afterEach(() => {
+  vi.mocked(open).mockImplementation(defaultOpen as typeof realOpen);
   vi.mocked(link).mockImplementation(realLink);
   vi.mocked(rename).mockImplementation(realRename);
   vi.mocked(rm).mockImplementation(realRm);
@@ -219,6 +230,50 @@ describe("takeHistoryOwnership on a drive without hard links", () => {
   });
 });
 
+describe("takeHistoryOwnership after the evictor of a dead owner died too", () => {
+  const dead = ["2147483646", "2147483645"];
+  /** Records what each removed evict lock held; the first removal leaves another dead evictor's lock behind. */
+  function evictLockReappearsOnce(home: string): string[] {
+    const evictor = join(home, "owner.pid.evict");
+    const removed: string[] = [];
+    vi.mocked(rm).mockImplementation(async (path, options) => {
+      if (path === evictor && existsSync(evictor)) removed.push(readFileSync(evictor, "utf-8"));
+      await realRm(path, options);
+      if (path === evictor && removed.length === 1) writeFileSync(evictor, dead[1]!);
+    });
+    return removed;
+  }
+
+  // fails without the fix: removing a dead evictor's lock did not count as progress, so an open with no time left
+  // called the project busy, naming an owner that no longer ran.
+  it("takes over with no time to wait, retrying once per dead lock it removed", async () => {
+    const home = newHome();
+    writeFileSync(join(home, "owner.pid"), dead[0]!);
+    writeFileSync(join(home, "owner.pid.evict"), dead[0]!);
+    const removed = evictLockReappearsOnce(home);
+    const release = await takeHistoryOwnership(home, 0);
+    expect(readFileSync(join(home, "owner.pid"), "utf-8")).toBe(String(process.pid));
+    expect(removed).toEqual([dead[0], dead[1], String(process.pid)]);
+    await release();
+  });
+
+  it("waits instead of retrying at once when an evict lock goes away without this open removing it", async () => {
+    const home = newHome();
+    const evictor = join(home, "owner.pid.evict");
+    writeFileSync(join(home, "owner.pid"), dead[0]!);
+    writeFileSync(evictor, String(process.ppid));
+    let vanished = false;
+    vi.mocked(link).mockImplementation(async (from, to) => {
+      if (to !== evictor || vanished) return realLink(from, to);
+      vanished = true;
+      rmSync(evictor);
+      throw Object.assign(new Error("exists"), { code: "EEXIST" });
+    });
+    await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(HistoryBusyError);
+    expect(vanished).toBe(true);
+  });
+});
+
 const parentStart = await processStart(process.ppid);
 const ownStart = await processStart(process.pid);
 const initStart = await processStart(1);
@@ -338,16 +393,16 @@ describe.skipIf(process.platform === "win32")(
   "takeHistoryOwnership when the start record cannot be written",
   () => {
     it("gives the lock back instead of keeping a file nobody would release", async () => {
-      vi.mocked(writeFile).mockImplementation(async (...args) => {
+      vi.mocked(open).mockImplementation(async (...args) => {
         if (/\.start(\.hf[0-9a-f]{6}\.tmp)?$/.test(String(args[0]))) {
           throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
         }
-        return realWriteFile(...args);
+        return defaultOpen(...args);
       });
       const home = newHome();
       await expect(takeHistoryOwnership(home, 1_000)).rejects.toThrow(/ENOSPC/);
       expect(readdirSync(home)).toEqual([]);
-      vi.mocked(writeFile).mockImplementation(realWriteFile);
+      vi.mocked(open).mockImplementation(defaultOpen as typeof realOpen);
       const release = await takeHistoryOwnership(home, 100);
       await release();
     });

@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/player",
-  "version": "0.10.10",
+  "version": "0.10.33",
   "description": "Embeddable web component for HyperFrames compositions",
   "repository": {
     "type": "git",
@@ -25,10 +25,16 @@
       "script": "./dist/slideshow/hyperframes-slideshow.global.js",
       "import": "./dist/slideshow/hyperframes-slideshow.js",
       "require": "./dist/slideshow/hyperframes-slideshow.cjs"
+    },
+    "./load-limit": {
+      "types": "./dist/load-limit.d.ts",
+      "import": "./dist/load-limit.js",
+      "default": "./dist/load-limit.js"
     }
   },
   "scripts": {
     "build": "tsup && node scripts/verify-runtime-pin.mjs",
+    "build:types": "tsup --dts-only",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tests/perf/tsconfig.json && tsc --noEmit -p tests/playbench/tsconfig.json",
     "test": "vitest run",
     "test:browser-security": "bun run tests/browser/sandbox-origin.ts",

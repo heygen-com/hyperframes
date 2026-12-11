@@ -65,7 +65,7 @@ const chrome = opt.chrome ?? resolveHeadlessShellPath();
 if (!chrome) throw new Error("no chrome-headless-shell: run `npx hyperframes browser ensure`");
 mkdirSync(out, { recursive: true });
 
-/** Evidence for a failing case only: the Studio screens at each stage and the saved files. */
+/** Evidence for a failing case only: the Studio screens at each stage, the saved files and any drag misses. */
 // fallow-ignore-next-line complexity
 function saveEvidence(id, evidence) {
   const caseDir = join(out, "cases", id);
@@ -74,6 +74,8 @@ function saveEvidence(id, evidence) {
     writeFileSync(join(caseDir, `${name}.jpg`), jpeg);
   for (const [name, text] of Object.entries(evidence.files ?? {}))
     writeFileSync(join(caseDir, `saved-${name.replace("/", "-")}`), text);
+  if (evidence.dragMisses?.length)
+    writeFileSync(join(caseDir, "drag-misses.json"), JSON.stringify(evidence.dragMisses));
   if (evidence.renderFailed && evidence.frame)
     writeFileSync(join(caseDir, "producer.jpg"), evidence.frame);
 }

@@ -305,6 +305,32 @@ describe("getRenderProgress", () => {
     );
   });
 
+  it("bills each worker check at its duration, memory size and architecture", async () => {
+    const sfn = new FakeSFN();
+    sfn.historyPages = [
+      [
+        stateEntered("WarmRender"),
+        taskSucceeded({ Action: "warm", ChunkRecordVersion: 2, DurationMs: 30_000 }),
+        stateEntered("CheckVideoWorker"),
+        taskSucceeded({ Action: "warm", ChunkRecordVersion: 2, DurationMs: 50_000 }),
+      ],
+    ];
+    const progress = await getRenderProgress({
+      executionArn: "arn",
+      defaultMemorySizeMb: 4_096,
+      videoArchitecture: "arm64",
+      sfn: sfn as unknown as SFNClient,
+    });
+    const billed = { memorySizeMb: 4_096, estimated: false };
+    const expected = [
+      { ...billed, billedDurationMs: 30_000 },
+      { ...billed, billedDurationMs: 50_000, architecture: "arm64" as const },
+    ];
+    expect(progress.costs.breakdown.lambdaUsd).toBe(
+      computeRenderCost(expected, 0).breakdown.lambdaUsd,
+    );
+  });
+
   it("captures Lambda failures with the enclosing state name", async () => {
     const sfn = new FakeSFN();
     const failed: HistoryEvent = {
@@ -363,8 +389,15 @@ describe("getRenderProgress", () => {
     const mapRunArn = "arn:aws:states:us-east-2:0:mapRun:hf-render/RenderChunksV2:run";
     const CHUNKS = 225;
 
-    function parentUntilMapRun(totalFrames: number): HistoryEvent[] {
+    function parentUntilMapRun(totalFrames: number, workerVersion?: number): HistoryEvent[] {
       return [
+        ...(workerVersion === undefined
+          ? []
+          : [
+              stateEntered("CheckVideoWorker"),
+              taskScheduled(),
+              taskSucceeded({ Action: "warm", ChunkRecordVersion: workerVersion }),
+            ]),
         stateEntered("PlanV2"),
         taskScheduled(),
         taskSucceeded({ TotalFrames: totalFrames, DurationMs: 1000 }),
@@ -388,9 +421,9 @@ describe("getRenderProgress", () => {
     }
 
     // Children with real histories, so a per-child reader would find (and pay for) all of them.
-    function fakeWithChildren(statuses: string[]): FakeSFN {
+    function fakeWithChildren(statuses: string[], workerVersion?: number): FakeSFN {
       const sfn = new FakeSFN();
-      sfn.historyPages = [parentUntilMapRun(3600)];
+      sfn.historyPages = [parentUntilMapRun(3600, workerVersion)];
       sfn.mapRunChildren[mapRunArn] = Object.fromEntries(
         statuses.map((status, i) => [
           `child-${i}`,
@@ -479,6 +512,58 @@ describe("getRenderProgress", () => {
         estimated: false,
       }));
       expect(p.costs.breakdown.lambdaUsd).toBe(computeRenderCost(billed, 0).breakdown.lambdaUsd);
+    });
+
+    it("prices each chunk's version check and record only for records at the version that has them", async () => {
+      const exited = async (chunks: unknown[]) => {
+        const sfn = new FakeSFN();
+        sfn.historyPages = [
+          [
+            ...parentUntilMapRun(3600),
+            {
+              type: "MapStateExited",
+              id: 1,
+              timestamp: new Date(),
+              stateExitedEventDetails: {
+                name: "RenderChunksV2",
+                output: JSON.stringify({ Chunks: chunks }),
+              },
+            } as HistoryEvent,
+          ],
+        ];
+        const p = await getRenderProgress({
+          executionArn: "arn:x",
+          sfn: sfn as unknown as SFNClient,
+        });
+        return p.costs.breakdown.stepFunctionsUsd;
+      };
+      const chunks = (length: number, version?: number) =>
+        Array.from({ length }, () => ({
+          FramesEncoded: 16,
+          DurationMs: 4000,
+          ...(version === undefined ? {} : { ChunkRecordVersion: version }),
+        }));
+      const states = (n: number) => computeRenderCost([], n).breakdown.stepFunctionsUsd;
+      const empty = await exited([]);
+      expect((await exited(chunks(CHUNKS, 2))) - empty).toBeCloseTo(states(3 * CHUNKS), 3);
+      expect((await exited(chunks(256))) - empty).toBeCloseTo(states(256), 3);
+
+      const running = async (succeeded: number, workerVersion?: number) => {
+        const sfn = fakeWithChildren([], workerVersion);
+        sfn.mapRunCounts[mapRunArn] = {
+          total: CHUNKS,
+          pending: 0,
+          succeeded,
+          running: CHUNKS - succeeded,
+        };
+        const p = await getRenderProgress({
+          executionArn: "arn:x",
+          sfn: sfn as unknown as SFNClient,
+        });
+        return p.costs.breakdown.stepFunctionsUsd;
+      };
+      expect((await running(200, 2)) - (await running(0, 2))).toBeCloseTo(states(2 * 200), 3);
+      expect((await running(200)) - (await running(0))).toBeCloseTo(0, 3);
     });
 
     it("prices the plan and chunks at the arm64 rate when an arm64 video function runs them", async () => {
