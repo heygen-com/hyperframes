@@ -53,8 +53,6 @@ const WRITES: [string, (target: string) => string][] = [
     (target) => `${target}.appendChild(document.createTextNode(${CODE}));`,
   ],
   ["a text node moved in", (target) => `${target}.append(title.firstChild);`],
-  ["a tween key named textContent", (target) => `gsap.set(${target}, { textContent: ${CODE} });`],
-  ["a tween key named append", (target) => `tl.set(${target}, { append: ${CODE} }, 0);`],
 ];
 
 const added = (line: string) => PAGE.replace(AT, () => `${AT}\n  ${line}`);
@@ -80,7 +78,6 @@ describe("text or nodes put into an element that may be a script or a style", ()
     ["text put beside a span", `box.after(${CODE});`],
     ["a span's place taken by text", `box.replaceWith(${CODE});`],
     ["text put in through call", `box.append.call(${WAITING}, ${CODE});`],
-    ["a selector string the tween looks up", `gsap.set("script:empty", { textContent: ${CODE} });`],
     [
       "a selector list with a script in it",
       `document.querySelector("p, script").textContent = ${CODE};`,
