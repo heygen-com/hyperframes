@@ -31,11 +31,9 @@ export function publishedSkills(root = REPO_ROOT) {
 export const listedSkills = (content) =>
   [...content.matchAll(/^(?:- |\| )`\/([a-z0-9-]+)`/gm)].map((m) => m[1]).sort();
 
-/** Counts such as "ships 9 skills", "9 published skills" or "all 9". @param {string} content */
+/** Counts such as "ships 9 skills", "9 published skills" or "all 9 skills". @param {string} content */
 export const statedCounts = (content) =>
-  [...content.matchAll(/\b(\d+) (?:AI agent |published )?skills\b|\ball (\d+)\b/g)].map((m) =>
-    Number(m[1] ?? m[2]),
-  );
+  [...content.matchAll(/\b(\d+) (?:AI agent |published )?skills\b/g)].map((m) => Number(m[1]));
 
 /** The `SKILLS=(...)` array the fresh-install script verifies. @param {string} content */
 export const scriptSkills = (content) =>

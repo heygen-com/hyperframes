@@ -11,8 +11,13 @@ test("reads skills from bullets and table rows only", () => {
   assert.deepEqual(listedSkills(content), ["a", "b"]);
 });
 
-test("reads stated counts", () => {
-  assert.deepEqual(statedCounts("ships 9 AI agent skills, 8 skills, all 7 at once"), [9, 8, 7]);
+test("reads stated counts and ignores non-skill 'all N' phrases", () => {
+  assert.deepEqual(
+    statedCounts(
+      "Tests run on all 3 platforms. Ships 9 AI agent skills, 8 skills, all 7 published skills",
+    ),
+    [9, 8, 7],
+  );
 });
 
 test("reads the fresh-install script's array across line breaks", () => {
