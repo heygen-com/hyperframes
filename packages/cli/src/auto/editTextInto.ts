@@ -306,19 +306,22 @@ function heldBy(node: unknown, depth = 0): Held {
 
 const PLAIN_MADE = words("ObjectExpression ArrayExpression");
 
-function plainMade(value: unknown): boolean {
-  const at = unwrap(value);
-  if (!isAst(at)) return false;
-  if (PLAIN_MADE.has(at.type)) return true;
-  const callee = at.type === "CallExpression" ? (at.callee as Ast) : null;
-  const first = (at.arguments as unknown[] | undefined)?.[0];
+const plainType = (node: unknown) => isAst(node) && PLAIN_MADE.has(node.type);
+
+function assignedFresh(at: Ast): boolean {
+  if (at.type !== "CallExpression") return false;
+  const callee = at.callee as Ast;
   return (
-    callee?.type === "MemberExpression" &&
+    callee.type === "MemberExpression" &&
     unbound(callee.object, "Object") &&
     nameOf(callee.property) === "assign" &&
-    isAst(first) &&
-    PLAIN_MADE.has(first.type)
+    plainType((at.arguments as unknown[])[0])
   );
+}
+
+function plainMade(value: unknown): boolean {
+  const at = unwrap(value);
+  return isAst(at) && (plainType(at) || assignedFresh(at));
 }
 
 /** A receiver that holds no node: an element's dataset, or a name given only an object or a list written out. */
