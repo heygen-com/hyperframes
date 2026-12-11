@@ -437,6 +437,19 @@ describe("playlistLeavesItsFolder", () => {
     writeFileSync(list, hls("#EXTINF:1,", "link/../seg.ts"));
     expect(await playlistLeavesItsFolder(list)).toBe(true);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "refuses a link to a private file in a folder with a non-ASCII name",
+    async () => {
+      const dir = join(mkdtempSync(join(tmpdir(), "hf-playlist-utf8-")), "café");
+      mkdirSync(dir);
+      writeFileSync(join(dir, ".env"), "TOKEN=1");
+      symlinkSync(join(dir, ".env"), join(dir, "seg.ts"));
+      const list = join(dir, "clip.m3u8");
+      writeFileSync(list, hls("#EXTINF:1,", "seg.ts"));
+      expect(await playlistLeavesItsFolder(list)).toBe(true);
+    },
+  );
 });
 
 describe("playlistLeavesItsFolder takes time linear in the list, and bounds the walk", () => {

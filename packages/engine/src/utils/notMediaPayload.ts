@@ -478,6 +478,9 @@ function percentDecoded(value: string): string {
 /** Paths are walked as latin1 strings, one character per byte, and opened by those bytes. */
 const asBytes = (path: string): string => Buffer.from(path).toString("latin1");
 
+/** The real path of a walked one, for helpers that take ordinary strings. Bytes that are not UTF-8 become U+FFFD. */
+const fromBytes = (path: string): string => Buffer.from(path, "latin1").toString();
+
 /** A nested name that is not there: ffmpeg opens nothing by it. An entry naming nothing that is there is refused. */
 const MISSING = Symbol("missing");
 type Verdict = boolean | typeof MISSING;
@@ -667,7 +670,8 @@ async function entryLeaves(
   let found = local.length === 0;
   for (const nested of new Set(local.flatMap((name) => [name, percentDecoded(name)]))) {
     const path = resolve(base, nested);
-    if (isPrivateFileUnder(walk.folder, path, isStudioPrivatePath)) return true;
+    if (isPrivateFileUnder(fromBytes(walk.folder), fromBytes(path), isStudioPrivatePath))
+      return true;
     if (await opensAnotherFile(`${base}/${nested}`, path)) return true;
     const verdict = await nestedVerdict(path, walk, depth);
     if (verdict === true) return true;
