@@ -44,6 +44,14 @@ import {
   styleSink,
   tweenObjects,
 } from "./editSinks.js";
+import {
+  callLandsInOther,
+  landsInOther,
+  LOOKUPS,
+  NODES_INTO,
+  TEXT_INTO,
+  textIntoScript,
+} from "./editTextInto.js";
 
 const CHANNELS =
   "RTCPeerConnection webkitRTCPeerConnection RTCDataChannel WebTransport WebSocketStream";
@@ -76,10 +84,7 @@ const NAME_TEXT = words(
 );
 const SET_TEXT = new Set(SETS_MARKUP_OR_ADDRESS.map((name) => name.toLowerCase()));
 const SAFE_OBJECT = words("keys freeze isFrozen is");
-const TEXT_SETTERS = words("textContent innerText outerText nodeValue data text");
-const TEXT_CALLS = words(
-  "append prepend before after replaceChildren replaceWith createTextNode appendChild insertBefore replaceChild",
-);
+const TEXT_CALLS = new Set([...NODES_INTO, "createTextNode"]);
 const KEYED = words("getProperty quickSetter quickTo");
 const HELD_CALLS = new Set([...TEXT_CALLS, ...KEYED, "createElement", "createElementNS"]);
 const QUICK_PROPS = words(
@@ -231,6 +236,8 @@ const KEYED_USE =
 const KEYS_HELD = "an element's attribute names held as a value";
 const SPREAD = "keys spread in from another value";
 const VARS_BUILT = "tween settings not written out where they are used";
+const TEXT_LANDS = "text or nodes put into an element that may be a script or a style";
+const LOOKUP_SET = "a lookup the check follows, replaced";
 
 // Nodes read through a dot (window.x): every other use of the window or of Object hands the object itself on.
 const HELD = new WeakSet<object>();
@@ -392,6 +399,17 @@ const helperWrite = (left: Ast, name: string, scopes: Set<string>[]) =>
   globalNamed(left.object, NUMBER_HELPERS, scopes) ||
   (isWindow(left.object, scopes) && GUARDED.has(name));
 
+const UNCALLABLE = words(
+  "Literal TemplateLiteral BinaryExpression UnaryExpression UpdateExpression",
+);
+
+function callable(value: unknown): boolean {
+  if (!isAst(value)) return true;
+  if (value.type === "ConditionalExpression")
+    return callable(value.consequent) || callable(value.alternate);
+  return !UNCALLABLE.has(value.type);
+}
+
 function memberWrite(
   left: Ast,
   value: unknown,
@@ -403,7 +421,21 @@ function memberWrite(
   if (helperWrite(left, name, scopes)) pin(into, HELPER_SET, whole);
   styleBuilt(name, whole, value, into, scopes, styleMember(left));
   attrValue(name, value, whole, into);
-  if (foldText(value, scopes) === null) builtValue(name, whole, into, TEXT_SETTERS);
+  intoWrites(name, left, value, whole, into, scopes);
+  if (foldText(value, scopes) === null) builtValue(name, whole, into, TEXT_INTO);
+}
+
+function intoWrites(
+  name: string,
+  left: Ast,
+  value: unknown,
+  whole: Ast,
+  into: Reach,
+  scopes: Set<string>[],
+): void {
+  if (TEXT_INTO.has(name) && !numeric(value, scopes) && !landsInOther(name, left.object))
+    pin(into, TEXT_LANDS, whole);
+  if (LOOKUPS.has(name) && !styleMember(left) && callable(value)) pin(into, LOOKUP_SET, whole);
 }
 
 type Write = (target: Ast, value: unknown, whole: Ast, into: Reach, scopes: Set<string>[]) => void;
@@ -489,7 +521,7 @@ const callbackKey = (node: Ast) =>
 function valueForms(name: string, node: Ast, into: Reach, scopes: Set<string>[]): void {
   styleBuilt(name, node, node.value, into, scopes, STYLED.has(node));
   attrValue(name, node.value, node, into);
-  if (foldText(node.value, scopes) === null) builtValue(name, node, into, TEXT_SETTERS);
+  if (foldText(node.value, scopes) === null) builtValue(name, node, into, TEXT_INTO);
 }
 
 const onKey: Handler = (node, into, scopes) => {
@@ -561,11 +593,21 @@ function keyedForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]): 
   else if (!QUICK_PROPS.has(name)) bump(into.members, name);
 }
 
+const forwardedCall = (node: Ast, call: Call) => call.callee !== node.callee;
+
+function textLands(node: Ast, call: Call, into: Reach): void {
+  const callee = call.callee;
+  if (callee.type !== "MemberExpression" || !NODES_INTO.has(call.name)) return;
+  const other = !forwardedCall(node, call) && !call.unknown;
+  if (!other || !callLandsInOther(call.name, callee.object, call.args)) pin(into, TEXT_LANDS, node);
+}
+
 function callForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]): void {
   const callee = call.callee;
   const member = callee.type === "MemberExpression";
   if (member && reflective(callee.object, call.name, scopes)) pin(into, REFLECT, node);
   if (member && callee.computed) pin(into, COMPUTED, node);
+  textLands(node, call, into);
   if (ATTR_SETTERS.has(call.name)) attrSet(node, call, into, scopes);
   else if (textBuilt(call, scopes)) pin(into, TEXT_BUILT, node);
   else if (member && MEMBER_DENY.has(call.name)) pin(into, DENIED_USE, node);
@@ -833,6 +875,7 @@ export function scriptReach(
   source = code;
   statement = null;
   pageMakers = makers;
+  textIntoScript(tree);
   values = (tree.body as unknown[]).length === 1 && /^\s*window\.__EFFECT_PARAMS\w*\s*=/.test(code);
   if (makers.tags.opaque.has(tree) || makers.markup.opaque.has(tree)) pin(into, OPAQUE, tree);
   for (const text of commentsOf(tree)) commentInto(text, into);
