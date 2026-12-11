@@ -547,6 +547,12 @@ Source: `packages/lint/src/rules/gsap.ts`.
 
 **Fix:** Use `gsap.set(...)` outside the timeline, or author the hidden state directly in CSS or attributes.
 
+### `gsap_tween_exceeds_duration`
+
+**Warning.** A GSAP tween (including counter proxy tweens and finite repeats) finishes after the composition's `data-duration` or after its target element's enclosing timed clip (`data-start` + `data-duration`), so the animation is still mid-flight when the beat or composition ends.
+
+**Fix:** Shorten or start the tween earlier so it finishes within the composition or clip window, or extend `data-duration` to cover it.
+
 ### `gsap_undefined_css_variable`
 
 **Warning.** GSAP animates a `var(--...)` CSS variable that no static CSS or composition-variable declaration defines, so the computed color may become invalid or transparent.
