@@ -19,6 +19,7 @@ export type LayoutIssueCode =
   | "content_overlap"
   | "visibility_escapes_segment"
   | "text_occluded"
+  | "text_over_line"
   | "text_over_face"
   | "canvas_covered"
   | "video_alpha_unread"
@@ -214,6 +215,7 @@ const PERSISTENCE_TIERED_CODES: ReadonlySet<LayoutIssueCode> = new Set([
   "content_overlap",
   "visibility_escapes_segment",
   "text_occluded",
+  "text_over_line",
   "escaped_container",
   "panel_out_of_canvas",
   "canvas_content_at_edge",
@@ -226,6 +228,7 @@ const CONTIGUOUS_SAMPLE_GAP_MS = CONTENT_OVERLAP_HELD_ERROR_MS * 2;
 const TEXT_AGNOSTIC_KEY_CODES: ReadonlySet<LayoutIssueCode> = new Set([
   "content_overlap",
   "text_occluded",
+  "text_over_line",
 ]);
 
 export function collapseStaticLayoutIssues(
