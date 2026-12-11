@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveConfig } from "@hyperframes/engine";
 import {
   chromeCoresUsed,
+  createCaptureCalibrationConfig,
   createFailedCaptureCalibrationEstimate,
   resolveRenderWorkerCount,
   runCaptureCalibration,
@@ -17,6 +18,7 @@ const { state, sizing } = vi.hoisted(() => ({
     sampled: true,
     gpuMode: "software" as "software" | "hardware",
     created: 0,
+    createdConfigs: [] as Array<Record<string, unknown> | undefined>,
     closed: 0,
   },
   sizing: vi.fn(),
@@ -30,8 +32,15 @@ vi.mock("@hyperframes/engine", async (importOriginal) => {
       return engine.computeWorkerSizing(frames, requested, config);
     },
     resolveBrowserGpuMode: async () => state.gpuMode,
-    createCaptureSession: async () => {
+    createCaptureSession: async (
+      _url: string,
+      _dir: string,
+      _opts: unknown,
+      _hook: unknown,
+      cfg?: Record<string, unknown>,
+    ) => {
       state.created += 1;
+      state.createdConfigs.push(cfg);
       return {
         isInitialized: true,
         browser: { target: () => ({ createCDPSession: async () => ({}) }) },
@@ -107,6 +116,7 @@ describe("calibration's CPU reading", () => {
     state.gpuMode = "software";
     state.reads = 0;
     state.created = 0;
+    state.createdConfigs = [];
     state.closed = 0;
     state.rssMb = 420;
     state.sampled = true;
@@ -210,6 +220,17 @@ describe("calibration's CPU reading", () => {
 
     expect(state.created).toBe(1);
     expect(outcome.probeSession).toBe(probeSession);
+  });
+
+  it("turns off static-frame dedup on calibration sessions without mutating the render config", async () => {
+    const baseCfg = resolveConfig({ forceScreenshot: true, staticFrameDedup: true });
+    expect(createCaptureCalibrationConfig(baseCfg).staticFrameDedup).toBe(false);
+    expect(baseCfg.staticFrameDedup).toBe(true);
+
+    state.cpu = [new Map([[1, 3]]), new Map([[1, 13.1]])];
+    await calibrate();
+    expect(state.createdConfigs).toHaveLength(1);
+    expect(state.createdConfigs[0]?.staticFrameDedup).toBe(false);
   });
 });
 
