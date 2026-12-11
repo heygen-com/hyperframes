@@ -29,12 +29,14 @@ afterAll(async () => {
 });
 
 describe("auth/loopback in a browser", () => {
+  // Pages open before the loopback starts: its 20 s sign-in window shuts the server, and a cold Chrome on a Windows
+  // runner took longer than that to open its first page.
   it("finishes for the browser that opened the start page", async () => {
+    const page = await browser.newPage();
     const handle = await startLoopback({ state: "s", timeoutMs: 20_000 });
     const start = handle.startUrl(
       await signInPage(() => `${handle.redirectUri}?code=c0de&state=s`),
     );
-    const page = await browser.newPage();
 
     await page.goto(start);
 
@@ -43,15 +45,16 @@ describe("auth/loopback in a browser", () => {
   }, 30_000);
 
   it("keeps waiting when another browser profile brings the callback", async () => {
+    const other = await (await browser.createBrowserContext()).newPage();
+    const page = await browser.newPage();
     const handle = await startLoopback({ state: "s", timeoutMs: 20_000 });
     const back = `${handle.redirectUri}?code=c0de&state=s`;
     const start = handle.startUrl(await signInPage(() => back));
-    const other = await (await browser.createBrowserContext()).newPage();
 
     const refused = await other.goto(back);
     expect(refused?.status()).toBe(400);
 
-    await (await browser.newPage()).goto(start);
+    await page.goto(start);
     await expect(handle.result).resolves.toMatchObject({ code: "c0de" });
   }, 30_000);
 });
