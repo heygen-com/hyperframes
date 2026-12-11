@@ -1356,11 +1356,8 @@ export function buildChromeArgs(options: BuildChromeArgsOptions, config?: GpuCon
   // (antialiased edges only — measured on HF#3049's frame 0: 96 opaque pixels
   // differ, by 1/255). Duplicated content in 68% of frames is the worse defect.
   //
-  // Remove this workaround once the pinned chrome-headless-shell includes
-  // https://issues.chromium.org/issues/535256667.
-  // Chromium 160 removed --disable-gpu-compositing; pairing --disable-gpu with SwiftShader keeps
-  // gpu_compositing=disabled_software and webgl=enabled_readback across Chrome 158-160+ (and
-  // covers disableGpu=true since that forces software mode with softwareWebGpu=false).
+  // Chromium 160 removed --disable-gpu-compositing; pairing --disable-gpu keeps CPU compositing
+  // until https://issues.chromium.org/issues/535256667 lands (also covers disableGpu=true).
   if (browserGpuMode === "software" && !softwareWebGpu) {
     chromeArgs.push("--disable-gpu-compositing", "--disable-gpu");
   }
