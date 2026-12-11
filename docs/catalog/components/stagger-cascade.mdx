@@ -10,6 +10,10 @@ import { InstallCommand } from "/snippets/install-command.jsx";
 <div className="hf-ve-static-head not-prose">
   <h1>Stagger Cascade</h1>
   <p>A responsive grid of tile cards that fades and travels into place with an evenly spaced per-item GSAP stagger. The ordered cascade is the only visual mechanic.</p>
+  <div className="mt-4 flex flex-wrap items-center gap-3">
+    <a href="https://hyperframes.studio/agent?send=1&amp;src=docs-component-stagger-cascade&amp;prompt=Make%20a%20video%20with%20the%20Stagger%20Cascade%20component" className="inline-flex items-center rounded-full bg-zinc-950 px-4 py-2 text-sm font-semibold text-white hover:bg-zinc-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-500 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200">Use this in Studio, free →</a>
+    <span className="text-sm text-zinc-600 dark:text-zinc-400">Opens Studio with this component in the prompt · no credit card</span>
+  </div>
 </div>
 
 <CatalogDetail
@@ -111,8 +115,8 @@ import { InstallCommand } from "/snippets/install-command.jsx";
             container-type: size;
             isolation: isolate;
             overflow: hidden;
-            color: var(--fg);
-            font-family: var(--font-body);
+            color: var(--fg, #f4f7fb);
+            font-family: var(--font-body, Inter, system-ui, sans-serif);
           }
 
           .sc-clip {
@@ -121,7 +125,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
             display: grid;
             place-items: center;
             overflow: hidden;
-            background: var(--bg);
+            background: var(--bg, #090d16);
           }
 
           .sc-grid {
@@ -140,10 +144,10 @@ import { InstallCommand } from "/snippets/install-command.jsx";
             display: grid;
             place-items: center;
             overflow: hidden;
-            border: 0.16cqw solid var(--border);
+            border: 0.16cqw solid var(--border, rgba(244, 247, 251, 0.14));
             border-radius: min(2.4cqw, 4cqh);
-            background: color-mix(in srgb, var(--surface) 92%, var(--brand));
-            color: var(--fg);
+            background: color-mix(in srgb, var(--surface, #171e2d) 92%, var(--brand, #79a8ff));
+            color: var(--fg, #f4f7fb);
           }
 
           .sc-tile::after {
@@ -154,17 +158,17 @@ import { InstallCommand } from "/snippets/install-command.jsx";
             bottom: 12%;
             height: min(0.55cqw, 0.95cqh);
             border-radius: 50cqw;
-            background: var(--brand);
+            background: var(--brand, #79a8ff);
             opacity: 0.72;
           }
 
           .sc-tile-index {
             display: block;
-            font-family: var(--font-display);
+            font-family: var(--font-display, Inter, system-ui, sans-serif);
             font-size: min(5cqw, 8cqh);
             font-weight: 700;
             line-height: 1;
-            color: var(--fg);
+            color: var(--fg, #f4f7fb);
           }
         </style>
 
