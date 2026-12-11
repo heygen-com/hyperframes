@@ -1,7 +1,9 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, expect, it, vi } from "vitest";
+import { findFFmpeg } from "../browser/ffmpeg.js";
 import snapshotCommand from "./snapshot.js";
 
 const dir = mkdtempSync(join(tmpdir(), "hf-snapshot-elements-"));
@@ -21,6 +23,11 @@ writeFileSync(
   ${shape("gone", "left:500px;top:0")}
   <p id="secret" style="position:absolute;left:0;top:150px;margin:0;visibility:hidden">secret</p>
   <p id="long" style="position:absolute;left:0;top:170px;margin:0;font-size:4px;white-space:nowrap">${longText}</p>
+  <div id="card" style="position:absolute;left:0;top:100px;width:100px;height:40px;overflow:hidden">
+    <svg id="zoomed" width="100" height="50" style="position:absolute;left:30px;top:0;transform:scale(3);transform-origin:0 0"><rect width="100" height="50" fill="#0f0"/></svg>
+  </div>
+  <div style="position:absolute;left:0;top:130px;width:200px;height:0;overflow:hidden"><p id="line" style="margin:0">Hidden line</p></div>
+  <p id="wipe" style="position:absolute;left:150px;top:20px;margin:0;clip-path:inset(0 100% 0 0)">Wipe</p>
   <p id="late" data-start="1.5" data-duration="2" data-track-index="1" style="position:absolute;left:0;top:60px;margin:0">Late</p>
 </div>
 <script>
@@ -94,8 +101,96 @@ it("writes each frame's visible elements beside the stills", async () => {
     expect(text.has("#secret")).toBe(false);
     expect(text.get("#long")?.label).toHaveLength(120);
     expect(text.has("#late")).toBe(false);
+    expect(text.has("#line")).toBe(false);
+    expect(text.has("#wipe")).toBe(false);
+    expect(media.get("#zoomed")?.box).toEqual([0.075, 0.5, 0.25, 0.7]);
     expect(bySelector(later!, "text").get("#late")?.label).toBe("Late");
   } finally {
     vi.restoreAllMocks();
   }
 }, 120_000);
+
+async function run(args: Record<string, unknown>): Promise<unknown> {
+  const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  try {
+    await snapshotCommand.run?.({
+      args: {
+        dir,
+        at: "1",
+        end: false,
+        json: true,
+        output: join(dir, "out"),
+        describe: "false",
+        "browser-gpu": false,
+        ...args,
+      },
+    } as never);
+    return JSON.parse(String(log.mock.calls.at(-1)?.[0]));
+  } finally {
+    vi.restoreAllMocks();
+  }
+}
+
+it("leaves the elements key out of the envelope without --elements", async () => {
+  expect(await run({})).not.toHaveProperty("elements");
+}, 120_000);
+
+it("removes an older elements file before capturing, and rejects an unwritable path", async () => {
+  const stale = join(dir, "stale.json");
+  writeFileSync(stale, "old");
+  await run({ elements: stale });
+  expect(readFileSync(stale, "utf8")).not.toBe("old");
+  const blocker = join(dir, "blocker");
+  writeFileSync(blocker, "a file, not a folder");
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const failed = await Promise.resolve(
+    snapshotCommand.run?.({
+      args: { dir, at: "1", json: true, elements: join(blocker, "e.json") },
+    } as never),
+  ).then(
+    () => null,
+    (error: unknown) => error,
+  );
+  vi.restoreAllMocks();
+  expect(String(failed)).toMatch(/--elements cannot write/);
+  expect(existsSync(join(blocker, "e.json"))).toBe(false);
+}, 120_000);
+
+const ffmpeg = findFFmpeg();
+it.skipIf(!ffmpeg)(
+  "lists a video by its own tag and selector, not its injected frame",
+  async () => {
+    const videoDir = join(dir, "video");
+    mkdirSync(videoDir, { recursive: true });
+    execFileSync(ffmpeg!, [
+      "-y",
+      "-f",
+      "lavfi",
+      "-i",
+      "testsrc=size=160x90:rate=30:duration=2",
+      "-pix_fmt",
+      "yuv420p",
+      join(videoDir, "clip.mp4"),
+    ]);
+    writeFileSync(
+      join(videoDir, "index.html"),
+      `<!doctype html><html><body style="margin:0;background:#000">
+<div id="root" data-composition-id="main" data-start="0" data-duration="2" data-width="320" data-height="180" style="position:relative;width:320px;height:180px">
+  <video id="v" class="clip" src="clip.mp4" data-start="0" data-duration="2" data-track-index="0" muted style="position:absolute;left:0;top:0;width:160px;height:90px"></video>
+</div>
+<script>
+  window.__timelines = window.__timelines || {};
+  window.__timelines["main"] = { pause() {}, time() { return 0; }, duration() { return 2; }, seek() {} };
+</script></body></html>`,
+    );
+    const file = join(videoDir, "elements.json");
+    await run({ dir: videoDir, output: join(videoDir, "out"), at: "1", elements: file });
+    const [frame] = (JSON.parse(readFileSync(file, "utf8")) as Sidecar).frames;
+    const media = frame!.elements.filter((e) => e.kind === "media");
+    expect(media.map((e) => [e.tag, e.selector])).toEqual([["video", "#v"]]);
+    expect(media[0]!.box).toEqual([0, 0, 0.5, 0.5]);
+  },
+  120_000,
+);

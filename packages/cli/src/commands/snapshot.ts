@@ -141,6 +141,7 @@ import { withMeta } from "../utils/updateCheck.js";
 import {
   collectFrameElements,
   installElementsHook,
+  prepareElementsFile,
   writeElementsFile,
   type SnapshotFrameElements,
 } from "./snapshotElements.js";
@@ -1603,8 +1604,12 @@ async function captureSnapshotsFrom(
               screenshotOnceMore(() => page.screenshot({ type: "png", omitBackground: true })),
             ),
           );
-          if (elementsByPath)
-            elementsByPath.set(resolve(framePath), await collectFrameElements(page, time));
+          if (elementsByPath) {
+            const found = await atStep(`listing the elements at ${time}s`, () =>
+              collectFrameElements(page, time),
+            );
+            elementsByPath.set(resolve(framePath), found);
+          }
         }
         artifacts.push({
           id: `${invocation}-${i}`,
@@ -1881,7 +1886,9 @@ function parseElementsFile(value: unknown, zoom: unknown): string | undefined {
   if (file === "") throw new CliUsageError("--elements requires a file path");
   if (zoom !== undefined)
     throw new CliUsageError("--elements lists the elements of the full frame; drop --zoom");
-  return resolve(file);
+  const target = resolve(file);
+  prepareElementsFile(target);
+  return target;
 }
 
 function printReview(

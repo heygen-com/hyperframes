@@ -1,7 +1,13 @@
+import {
+  MEDIA_RENDER_ID_ATTR,
+  RENDER_FRAME_ID_PREFIX,
+  RENDER_FRAME_ID_SUFFIX,
+} from "@hyperframes/core";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
-import { mkdirSync } from "node:fs";
+import { accessSync, constants, mkdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Page } from "puppeteer-core";
+import { CliUsageError } from "../utils/commandResult.js";
 import { parseGeometryCandidate } from "../utils/checkBrowser.js";
 import type { CheckGeometryCandidate, GeometryCandidateRequest } from "../utils/checkTypes.js";
 import type { LayoutRect } from "../utils/layoutAudit.js";
@@ -13,6 +19,12 @@ const ALL_CANDIDATES: GeometryCandidateRequest = {
   media: true,
   blocks: true,
   tolerance: 2,
+  painted: true,
+  renderFrame: {
+    prefix: RENDER_FRAME_ID_PREFIX,
+    suffix: RENDER_FRAME_ID_SUFFIX,
+    idAttribute: MEDIA_RENDER_ID_ATTR,
+  },
 };
 
 type Box = [x0: number, y0: number, x1: number, y1: number];
@@ -60,8 +72,8 @@ function snapshotElement(
   width: number,
   height: number,
 ): SnapshotElement | null {
-  // A text element's own box can stretch past its words; the text-run box is what is painted.
-  const rect = candidate.kind === "text" ? candidate.rect : candidate.elementRect;
+  // Text and blocks use the painted text box: an element's own box can stretch past its words.
+  const rect = candidate.kind === "media" ? candidate.elementRect : candidate.rect;
   const box = normalizedBox(rect, width, height);
   if (box[2] <= box[0] || box[3] <= box[1]) return null;
   return {
@@ -101,4 +113,16 @@ export function writeElementsFile(
   });
   mkdirSync(dirname(file), { recursive: true });
   replaceFileAtomically(file, `${JSON.stringify({ version: 1, frames: listed }, null, 2)}\n`);
+}
+
+export function prepareElementsFile(file: string): void {
+  try {
+    mkdirSync(dirname(file), { recursive: true });
+    accessSync(dirname(file), constants.W_OK);
+    rmSync(file, { force: true });
+  } catch (error) {
+    throw new CliUsageError(
+      `--elements cannot write ${file}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
 }

@@ -144,6 +144,10 @@ export interface GeometryCandidateRequest {
   media: boolean;
   blocks: boolean;
   tolerance: number;
+  /** Crop each box to what paints and drop what paints nothing. */
+  painted?: boolean;
+  /** Report an injected render-frame image as the video it stands in for. */
+  renderFrame?: { prefix: string; suffix: string; idAttribute: string };
 }
 
 /** A labeled rectangle drawn on an overview frame's annotation overlay
