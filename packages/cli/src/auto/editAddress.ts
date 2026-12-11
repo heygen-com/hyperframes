@@ -122,7 +122,10 @@ export function textAddresses(text: string): string[] {
   const out: string[] = [];
   for (const form of [text, decodedCss(text)].map((one) => one.replace(/[\t\n\r]/g, "")))
     for (const rule of FROM_TEXT)
-      for (const m of form.matchAll(rule)) out.push(m[2] ?? m[1] ?? m[0]);
+      for (const m of form.matchAll(rule)) {
+        const found = m[2] ?? m[1] ?? m[0];
+        out.push(found, decodedCss(found));
+      }
   return out;
 }
 

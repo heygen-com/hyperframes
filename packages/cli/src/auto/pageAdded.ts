@@ -94,7 +94,7 @@ export function noteAdded(
   const style = (text: string | null | undefined) => {
     for (const form of [text ?? "", decoded(text ?? "")].map((one) => one.replace(/[\t\n\r]/g, "")))
       for (const rule of forms)
-        for (const m of form.matchAll(rule)) at(m[2] ?? m[1] ?? m[0], false);
+        for (const m of form.matchAll(rule)) at(decoded(m[2] ?? m[1] ?? m[0]), false);
   };
   const meta = (el: Element) => {
     const equiv = el.getAttribute("http-equiv");
