@@ -330,4 +330,98 @@ describe("discoverMovers", () => {
     fast.style.opacity = "0.5";
     expect(discoverMovers({ scene, durationSeconds: 1, fps: 30, seek }).movers).toEqual([fast]);
   });
+
+  it("keeps slow opted-in movers when rootEnabled is true, and only opted-in movers when rootEnabled is false", () => {
+    const { scene, fast, slow, still, seek } = setup();
+    slow.setAttribute("data-motion-blur", "on");
+    still.setAttribute("data-motion-blur", "on");
+
+    const withRootOn = discoverMovers({
+      scene,
+      durationSeconds: 1,
+      fps: 30,
+      rootEnabled: true,
+      seek,
+    }).movers;
+    expect(withRootOn).toEqual([fast, slow]);
+
+    const withRootOff = discoverMovers({
+      scene,
+      durationSeconds: 1,
+      fps: 30,
+      rootEnabled: false,
+      seek,
+    }).movers;
+    expect(withRootOff).toEqual([slow]);
+  });
+
+  it("skips an opted-in child inside an opted-out ancestor and preserves outermost-wins", () => {
+    const { scene, fastChild, off, seek } = setup();
+    fastChild.setAttribute("data-motion-blur", "on");
+    const offChild = element(off, "off-child");
+    offChild.setAttribute("data-motion-blur", "on");
+    const seekWithOffChild = (t: number): void => {
+      seek(t);
+      offChild.style.transform = `translateX(${100 * t}px)`;
+    };
+    seekWithOffChild(0);
+
+    const { movers } = discoverMovers({
+      scene,
+      durationSeconds: 1,
+      fps: 30,
+      rootEnabled: false,
+      seek: seekWithOffChild,
+    });
+    expect(movers).toEqual([fastChild]);
+  });
+
+  it("ignores data-motion-blur='on' on a nested sub-composition root so fast children still blur", () => {
+    const scene = document.createElement("div");
+    scene.setAttribute("data-composition-id", "root");
+    scene.setAttribute("data-motion-blur", "on");
+
+    const sub = element(scene, "sub");
+    sub.setAttribute("data-composition-id", "sub");
+    sub.setAttribute("data-motion-blur", "on");
+
+    const card = element(sub, "card");
+    const seek = (t: number): void => {
+      sub.style.transform = `translateX(${15 * t}px)`;
+      card.style.transform = `translateX(${300 * t}px)`;
+    };
+    seek(0);
+
+    const { movers } = discoverMovers({
+      scene,
+      durationSeconds: 1,
+      fps: 30,
+      rootEnabled: true,
+      seek,
+    });
+    expect(movers).toEqual([card]);
+  });
+
+  it("returns no movers when rootEnabled is false and only a nested sub-composition opted in", () => {
+    const scene = document.createElement("div");
+    scene.setAttribute("data-composition-id", "root");
+
+    const sub = element(scene, "sub");
+    sub.setAttribute("data-composition-id", "sub");
+    sub.setAttribute("data-motion-blur", "on");
+
+    const seek = (t: number): void => {
+      sub.style.transform = `translateX(${300 * t}px)`;
+    };
+    seek(0);
+
+    const { movers } = discoverMovers({
+      scene,
+      durationSeconds: 1,
+      fps: 30,
+      rootEnabled: false,
+      seek,
+    });
+    expect(movers).toEqual([]);
+  });
 });

@@ -2,6 +2,7 @@ import gsap from "gsap";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createGsapAdapter, muteDiscreteCallbacks } from "../adapters/gsap";
 import type { RuntimeTimelineLike } from "../types";
+import { resolveMoverOverrides } from "./frames";
 import {
   type CaptureMotionBlurHost,
   captureMotionBlurBusy,
@@ -215,6 +216,77 @@ describe("opt-in and off switches", () => {
     expect(root.parentElement).toBe(document.body);
     expect(paintCaptureMotionBlur(0)).toBeNull();
     expect(win.__hfMotionBlur).toBeUndefined();
+  });
+
+  it("activates when root is off but a descendant has data-motion-blur='on'", () => {
+    installHtmlInCanvas();
+    const root = makeRoot({});
+    const mover = document.createElement("div");
+    mover.id = "hero";
+    mover.setAttribute("data-motion-blur", "on");
+    const other = document.createElement("div");
+    other.id = "other";
+    root.append(mover, other);
+    let tx = 0;
+    let ox = 0;
+    mover.getBoundingClientRect = () =>
+      ({ left: tx, top: 0, right: tx + 10, bottom: 10, width: 10, height: 10 }) as DOMRect;
+    other.getBoundingClientRect = () =>
+      ({ left: ox, top: 0, right: ox + 10, bottom: 10, width: 10, height: 10 }) as DOMRect;
+    const seek = vi.fn((t: number) => {
+      tx = 30 * t; // 1 px/frame: below MIN_SPEED, kept via opt-in
+      ox = 300 * t; // 10 px/frame: fast, ignored because root is off
+      mover.style.transform = `translateX(${tx}px)`;
+      other.style.transform = `translateX(${ox}px)`;
+    });
+    seek(0);
+    initCaptureMotionBlur(host(root, seek));
+    void paintCaptureMotionBlur(0.5, { playing: true });
+    expect(win.__hfMotionBlur?.report()).toMatchObject({
+      state: "on",
+      moverNames: ["div#hero"],
+    });
+  });
+
+  it("seeks separate shutter windows when movers have different data-motion-blur-shutter values", () => {
+    setFilterFallbackForTests(true);
+    installHtmlInCanvas();
+    const root = makeRoot({
+      "data-motion-blur": "on",
+      "data-motion-blur-shutter": "360",
+      "data-motion-blur-tier": "filter",
+    });
+    const a = document.createElement("div");
+    a.id = "a";
+    const b = document.createElement("div");
+    b.id = "b";
+    b.setAttribute("data-motion-blur-shutter", "720");
+    root.append(a, b);
+    let ax = 0;
+    let bx = 0;
+    a.getBoundingClientRect = () =>
+      ({ left: ax, top: 0, right: ax + 10, bottom: 10, width: 10, height: 10 }) as DOMRect;
+    b.getBoundingClientRect = () =>
+      ({ left: bx, top: 0, right: bx + 10, bottom: 10, width: 10, height: 10 }) as DOMRect;
+    const seekTimes: number[] = [];
+    const seek = vi.fn((t: number) => {
+      seekTimes.push(t);
+      ax = 300 * t;
+      bx = 300 * t;
+      a.style.transform = `translateX(${ax}px)`;
+      b.style.transform = `translateX(${bx}px)`;
+    });
+    seek(0);
+    initCaptureMotionBlur(host(root, seek));
+    void paintCaptureMotionBlur(0.25, { playing: true });
+    seekTimes.length = 0;
+    void paintCaptureMotionBlur(0.5, { playing: true });
+    // At 30 fps: 360° spans ±1/60 s around 0.5, 720° spans ±1/30 s around 0.5.
+    const minT = Math.min(...seekTimes);
+    const maxT = Math.max(...seekTimes);
+    expect(minT).toBeCloseTo(0.5 - 1 / 30, 4);
+    expect(maxT).toBeCloseTo(0.5 + 1 / 30, 4);
+    expect(seekTimes.some((t) => Math.abs(t - (0.5 - 1 / 60)) < 1e-4)).toBe(true);
   });
 
   it("stays off without html-in-canvas and says why", () => {
@@ -2332,5 +2404,54 @@ describe("shutter phase on the root", () => {
     });
     expect(Math.min(...reads)).toBeCloseTo(0.5 - 1 / 120, 8);
     expect(Math.max(...reads)).toBeCloseTo(0.5 + 1 / 120, 8);
+  });
+});
+
+describe("nested sub-composition isolation", () => {
+  it("does not activate motion blur when only a nested sub-composition or its child has data-motion-blur='on'", () => {
+    installHtmlInCanvas();
+    const root = makeRoot({});
+    const sub = document.createElement("div");
+    sub.setAttribute("data-composition-id", "sub");
+    sub.setAttribute("data-motion-blur", "on");
+    const child = document.createElement("div");
+    child.setAttribute("data-motion-blur", "on");
+    sub.append(child);
+    root.append(sub);
+
+    const h = host(root);
+    initCaptureMotionBlur(h);
+    expect(win.__hfMotionBlur).toBeUndefined();
+  });
+
+  it("ignores shutter and samples overrides on elements owned by a nested sub-composition", () => {
+    const root = makeRoot({ "data-motion-blur": "on" });
+    const sub = document.createElement("div");
+    sub.setAttribute("data-composition-id", "sub");
+    sub.setAttribute("data-motion-blur-shutter", "720");
+    sub.setAttribute("data-motion-blur-samples", "64");
+    const subChild = document.createElement("div");
+    subChild.setAttribute("data-motion-blur-shutter", "120");
+    subChild.setAttribute("data-motion-blur-samples", "8");
+    const rootChild = document.createElement("div");
+    rootChild.setAttribute("data-motion-blur-shutter", "120");
+    rootChild.setAttribute("data-motion-blur-samples", "8");
+    sub.append(subChild);
+    root.append(sub, rootChild);
+
+    const overrides = resolveMoverOverrides(
+      [sub, subChild, rootChild],
+      { shutterDeg: 240, phaseDeg: null, samples: 32 },
+      30,
+      undefined,
+      root,
+    );
+
+    expect(overrides[0]?.shutterSeconds).toBeCloseTo(240 / 360 / 30, 8);
+    expect(overrides[0]?.taps).toBe(32);
+    expect(overrides[1]?.shutterSeconds).toBeCloseTo(240 / 360 / 30, 8);
+    expect(overrides[1]?.taps).toBe(32);
+    expect(overrides[2]?.shutterSeconds).toBeCloseTo(120 / 360 / 30, 8);
+    expect(overrides[2]?.taps).toBe(8);
   });
 });

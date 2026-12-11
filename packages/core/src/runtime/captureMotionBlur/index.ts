@@ -37,10 +37,10 @@ import {
 import { swallow } from "../diagnostics";
 import { createCompositor, type MoverFrame } from "./composite";
 import { readMotionBlurSettings } from "../../motionBlurSettings";
-import { scanMovers, whileCallbacksMuted } from "./discover";
+import { ownsMotionBlurAttributes, scanMovers, whileCallbacksMuted } from "./discover";
 import { createFilterTier, FILTER_LIGHTER_LEVELS, setFilterPreviewQuality } from "./filterTier";
 import { compositionFingerprint, coverageSampler } from "./fingerprint";
-import { readMoverFrames, shutterTimes } from "./frames";
+import { readMoverFrames, resolveMoverOverrides, shutterTimes } from "./frames";
 import { createPoseReader } from "./pose";
 import type { MotionBlurFingerprint } from "../../motionBlurFingerprint";
 import {
@@ -96,11 +96,19 @@ const PAINT_TIMEOUT_MS = 2000;
 const MAX_FAILURES = 3;
 const LOG_EVERY = 25;
 
+function hasOwnedElementOptIn(root: HTMLElement): boolean {
+  for (const el of root.querySelectorAll('[data-motion-blur="on"]')) {
+    if (ownsMotionBlurAttributes(el, root)) return true;
+  }
+  return false;
+}
+
 function readConfig(root: HTMLElement): Config | null {
   const settings = readMotionBlurSettings((name) => root.getAttribute(name));
-  if (!settings.enabled) return null;
+  const rootEnabled = settings.enabled;
+  if (!rootEnabled && !hasOwnedElementOptIn(root)) return null;
   const { shutterDeg, phaseDeg, samples, events, tier } = settings;
-  return { shutterDeg, phaseDeg, samples, events, tier };
+  return { rootEnabled, shutterDeg, phaseDeg, samples, events, tier };
 }
 
 /** Must run before composition scripts: see `installAcceleratedCanvasTracker`. */
@@ -267,6 +275,7 @@ function createInstance(host: CaptureMotionBlurHost, config: Config, form: HtmlI
         scene: root,
         durationSeconds: duration,
         fps: host.fps,
+        rootEnabled: config.rootEnabled ?? true,
         seek: host.seek,
         events: config.events,
         onStep: (i, steps) => defects.sample(i, steps, (i / steps) * duration),
@@ -298,6 +307,7 @@ function createInstance(host: CaptureMotionBlurHost, config: Config, form: HtmlI
         reads,
         ...shutterTimes(config.shutterDeg, config.phaseDeg, host.fps),
         taps: config.samples,
+        moverOverrides: resolveMoverOverrides(movers, config, host.fps, undefined, root),
         pads,
         frameW: width,
         scene: root,
