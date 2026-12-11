@@ -1,6 +1,14 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -8,7 +16,11 @@ import {
   probeAssetCodec,
   type AssetCodecFacts,
 } from "./mediaCodecMap.js";
-import { hydrateProjectCodecCache, persistProjectCodecCache } from "./mediaCodecDiskCache.js";
+import {
+  hydrateProjectCodecCache,
+  persistProjectCodecCache,
+  resolveMediaProbeEnvKey,
+} from "./mediaCodecDiskCache.js";
 
 const dirs: string[] = [];
 function makeProject(): string {
@@ -108,5 +120,84 @@ describe("mediaCodecDiskCache", () => {
     linkCache.set(linkedVideo, { target: linkedVideo, version: "1:1", facts });
     await persistProjectCodecCache(linkedProject, linkCache);
     expect(existsSync(join(outsideDir, "media-codec-cache.json"))).toBe(false);
+  });
+
+  it("invalidates cached probes when ffmpeg/ffprobe environment changes (e.g. HDR-capable ffmpeg)", async () => {
+    const projectDir = makeProject();
+    const videoPath = join(projectDir, "hdr.mp4");
+    writeFileSync(videoPath, "fake-hdr-bytes");
+
+    const envNoHdr = "env-ffmpeg-no-hdr";
+    const envWithHdr = "env-ffmpeg-with-hdr";
+
+    const firstCache = createMediaCodecProbeCache();
+    let probes = 0;
+    const runner = async () => {
+      probes++;
+      return {
+        status: 0,
+        stdout: JSON.stringify({
+          streams: [
+            {
+              codec_type: "video",
+              codec_name: "h264",
+              pix_fmt: "yuv420p",
+              width: 1920,
+              height: 1080,
+            },
+          ],
+          format: { bit_rate: "5000000" },
+        }),
+      };
+    };
+
+    await probeAssetCodec(videoPath, runner, firstCache);
+    await persistProjectCodecCache(projectDir, firstCache, envNoHdr);
+    expect(probes).toBe(1);
+
+    // Same environment hits disk cache with zero probes.
+    const sameEnvCache = createMediaCodecProbeCache();
+    await hydrateProjectCodecCache(projectDir, sameEnvCache, envNoHdr);
+    await probeAssetCodec(videoPath, runner, sameEnvCache);
+    expect(probes).toBe(1);
+
+    // Swapped ffmpeg/ffprobe environment misses disk cache and re-probes.
+    const upgradedCache = createMediaCodecProbeCache();
+    await hydrateProjectCodecCache(projectDir, upgradedCache, envWithHdr);
+    expect(upgradedCache.size).toBe(0);
+    await probeAssetCodec(videoPath, runner, upgradedCache);
+    expect(probes).toBe(2);
+    await persistProjectCodecCache(projectDir, upgradedCache, envWithHdr);
+
+    // Subsequent restart with the new environment hits again.
+    const nextCache = createMediaCodecProbeCache();
+    await hydrateProjectCodecCache(projectDir, nextCache, envWithHdr);
+    await probeAssetCodec(videoPath, runner, nextCache);
+    expect(probes).toBe(2);
+
+    if (process.platform !== "win32") {
+      const binDir = makeProject();
+      const plainFfmpeg = join(binDir, "ffmpeg-plain");
+      const hdrFfmpeg = join(binDir, "ffmpeg-hdr");
+      const stubProbe = join(binDir, "ffprobe-stub");
+      writeFileSync(
+        plainFfmpeg,
+        '#!/bin/sh\nif [ "$1" = "-version" ]; then echo "ffmpeg version 6.0"; echo "configuration: --enable-gpl"; else echo "scale"; fi\n',
+      );
+      writeFileSync(
+        hdrFfmpeg,
+        '#!/bin/sh\nif [ "$1" = "-version" ]; then echo "ffmpeg version 7.1"; echo "configuration: --enable-libzimg"; else echo "zscale"; echo "tonemap"; fi\n',
+      );
+      writeFileSync(
+        stubProbe,
+        '#!/bin/sh\necho "ffprobe version 7.1"\necho "configuration: --enable-gpl"\n',
+      );
+      chmodSync(plainFfmpeg, 0o755);
+      chmodSync(hdrFfmpeg, 0o755);
+      chmodSync(stubProbe, 0o755);
+      const keyPlain = await resolveMediaProbeEnvKey(plainFfmpeg, stubProbe);
+      const keyHdr = await resolveMediaProbeEnvKey(hdrFfmpeg, stubProbe);
+      expect(keyPlain).not.toBe(keyHdr);
+    }
   });
 });
