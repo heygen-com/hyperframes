@@ -141,6 +141,10 @@
     return !!authoredElement(element).closest("[data-layout-allow-safe-zone]");
   }
 
+  function hasAllowSmallTextFlag(element) {
+    return !!authoredElement(element).closest("[data-layout-allow-small-text]");
+  }
+
   function hasTextClipOptOut(element) {
     return (
       hasAllowOverflowFlag(element) || authoredElement(element).hasAttribute("data-layout-bleed")
@@ -3129,6 +3133,82 @@
     return candidates.concat(blockCandidates(blocks));
   };
 
+  function parseTransformScale(transform) {
+    if (!transform || transform === "none") return 1;
+    const m2d = transform.match(/^matrix\(([^)]+)\)$/);
+    if (m2d) {
+      const nums = m2d[1].split(",").map((part) => Number.parseFloat(part.trim()));
+      if (nums.length >= 4 && nums.every(Number.isFinite)) {
+        return Math.min(Math.hypot(nums[0], nums[1]), Math.hypot(nums[2], nums[3]));
+      }
+    }
+    const m3d = transform.match(/^matrix3d\(([^)]+)\)$/);
+    if (m3d) {
+      const nums = m3d[1].split(",").map((part) => Number.parseFloat(part.trim()));
+      if (nums.length === 16 && nums.every(Number.isFinite)) {
+        return Math.min(
+          Math.hypot(nums[0], nums[1], nums[2]),
+          Math.hypot(nums[4], nums[5], nums[6]),
+        );
+      }
+    }
+    let sx = 1;
+    let sy = 1;
+    const scaleRe = /scale(X|Y)?\(([^)]+)\)/g;
+    let match;
+    while ((match = scaleRe.exec(transform)) !== null) {
+      const parts = match[2].split(",").map((part) => Number.parseFloat(part.trim()));
+      if (match[1] === "X" && Number.isFinite(parts[0])) sx *= Math.abs(parts[0]);
+      else if (match[1] === "Y" && Number.isFinite(parts[0])) sy *= Math.abs(parts[0]);
+      else if (Number.isFinite(parts[0])) {
+        sx *= Math.abs(parts[0]);
+        sy *= Math.abs(Number.isFinite(parts[1]) ? parts[1] : parts[0]);
+      }
+    }
+    return Math.min(sx, sy);
+  }
+
+  function effectiveTextScale(element, root) {
+    if (element instanceof SVGElement && typeof element.getScreenCTM === "function") {
+      const ctm = element.getScreenCTM();
+      if (ctm) return ctmScale(ctm);
+    }
+    let scale = 1;
+    for (let current = element; current; current = current.parentElement) {
+      scale *= parseTransformScale(getComputedStyle(current).transform);
+      if (current === root) break;
+    }
+    return scale;
+  }
+
+  function tinyTextIssue(element, root, rootRect, time) {
+    if (hasAllowSmallTextFlag(element) || element.closest("[aria-hidden='true']")) return null;
+    const shortEdge = Math.min(rootRect.width, rootRect.height);
+    if (!Number.isFinite(shortEdge) || shortEdge <= 0) return null;
+    const fontSize = parsePx(getComputedStyle(element).fontSize);
+    if (!Number.isFinite(fontSize) || fontSize <= 0) return null;
+    const scale = effectiveTextScale(element, root);
+    if (!Number.isFinite(scale) || scale <= 0) return null;
+    const renderedPx = fontSize * scale;
+    const minPx = Math.max(10, Math.round((shortEdge * 14) / 1080));
+    if (renderedPx >= minPx - 0.25) return null;
+    const rect = toRect(element.getBoundingClientRect());
+    const onCanvas =
+      Math.min(rect.right, rootRect.right) > Math.max(rect.left, rootRect.left) &&
+      Math.min(rect.bottom, rootRect.bottom) > Math.max(rect.top, rootRect.top);
+    if (!onCanvas) return null;
+    return {
+      code: "tiny_text",
+      severity: "warning",
+      time,
+      selector: uniqueSelectorFor(element),
+      text: textContentFor(element, true),
+      message: `Rendered text is ${round(renderedPx)}px on a ${Math.round(rootRect.width)}x${Math.round(rootRect.height)} frame (below the ${minPx}px legibility floor).`,
+      rect,
+      fixHint: `Raise font-size to at least ${minPx}px, or mark intentionally small chrome with data-layout-allow-small-text or data-layout-ignore.`,
+    };
+  }
+
   window.__hyperframesLayoutAudit = function auditLayout(options) {
     const time = options && typeof options.time === "number" ? options.time : 0;
     const tolerance =
@@ -3168,6 +3248,8 @@
         }
         const invisible = invisibleTextIssue(element, time);
         if (invisible) issues.push(invisible);
+        const tiny = tinyTextIssue(element, root, rootRect, time);
+        if (tiny) issues.push(tiny);
         overVideo.push(...textOverVideoCandidates(element, videoRects, rootRect));
       }
       const covered = canvasCoveredIssue(root, rootRect, elements, time);

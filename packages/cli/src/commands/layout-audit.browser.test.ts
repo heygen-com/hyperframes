@@ -4134,6 +4134,108 @@ describe("layout-audit.browser craft sampling", () => {
       new Set(["만오천 원 정도 받은 것 같아요"]),
     );
   });
+
+  it("flags text whose computed font-size is below the legibility floor on a 1080p canvas", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+        <span id="footnote">Tiny legal disclaimer</span>
+      </div>
+    `;
+
+    installGeometry(
+      {
+        root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        footnote: rect({ left: 100, top: 980, width: 140, height: 12 }),
+        text: rect({ left: 100, top: 980, width: 140, height: 12 }),
+      },
+      { footnote: { fontSize: "10px" } },
+    );
+    installAuditScript();
+
+    const tiny = runAudit().find((issue) => issue.code === "tiny_text");
+    expect(tiny).toMatchObject({
+      code: "tiny_text",
+      severity: "warning",
+      selector: "#footnote",
+      text: "Tiny legal disclaimer",
+    });
+    expect(tiny?.message).toContain("10px");
+    expect(tiny?.message).toContain("14px");
+  });
+
+  it("flags text shrunk below the floor by an ancestor transform scale", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+        <div id="card"><span id="label">Quarterly metric</span></div>
+      </div>
+    `;
+
+    installGeometry(
+      {
+        root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        card: rect({ left: 100, top: 100, width: 200, height: 80 }),
+        label: rect({ left: 110, top: 110, width: 120, height: 14 }),
+        text: rect({ left: 110, top: 110, width: 120, height: 14 }),
+      },
+      {
+        card: { transform: "matrix(0.5, 0, 0, 0.5, 0, 0)" },
+        label: { fontSize: "24px" },
+      },
+    );
+    installAuditScript();
+
+    const tiny = runAudit().find((issue) => issue.code === "tiny_text");
+    expect(tiny).toMatchObject({ selector: "#label" });
+    expect(tiny?.message).toContain("12px");
+  });
+
+  it("does not flag legible text at or above the floor", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+        <span id="caption">Readable caption</span>
+      </div>
+    `;
+
+    installGeometry(
+      {
+        root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        caption: rect({ left: 100, top: 960, width: 200, height: 20 }),
+        text: rect({ left: 100, top: 960, width: 200, height: 20 }),
+      },
+      { caption: { fontSize: "14px" } },
+    );
+    installAuditScript();
+
+    expect(runAudit().filter((issue) => issue.code === "tiny_text")).toEqual([]);
+  });
+
+  it("skips tiny_text when opted out via data-layout-allow-small-text, data-layout-ignore, or aria-hidden", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+        <span id="allowed" data-layout-allow-small-text>01</span>
+        <span id="ignored" data-layout-ignore>02</span>
+        <span id="decorative" aria-hidden="true">03</span>
+      </div>
+    `;
+
+    installGeometry(
+      {
+        root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        allowed: rect({ left: 20, top: 20, width: 20, height: 10 }),
+        ignored: rect({ left: 60, top: 20, width: 20, height: 10 }),
+        decorative: rect({ left: 100, top: 20, width: 20, height: 10 }),
+        text: rect({ left: 20, top: 20, width: 20, height: 10 }),
+      },
+      {
+        allowed: { fontSize: "9px" },
+        ignored: { fontSize: "9px" },
+        decorative: { fontSize: "9px" },
+      },
+    );
+    installAuditScript();
+
+    expect(runAudit().filter((issue) => issue.code === "tiny_text")).toEqual([]);
+  });
 });
 
 function installAuditScript(): void {

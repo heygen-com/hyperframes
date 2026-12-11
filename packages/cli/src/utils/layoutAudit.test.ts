@@ -602,6 +602,23 @@ describe("persistence-tiered severity (#U10)", () => {
     const overlap = collapsed.find((found) => found.code === "content_overlap");
     expect(overlap).toMatchObject({ severity: "info" });
   });
+
+  it("demotes a single-sample tiny_text (scale-in transient) to info and keeps held tiny_text at warning", () => {
+    const transient = collapseStaticLayoutIssues(
+      [{ ...issue("tiny_text", "warning"), time: 0.25 }],
+      8,
+    );
+    expect(transient[0]).toMatchObject({ code: "tiny_text", severity: "info", occurrences: 1 });
+
+    const held = collapseStaticLayoutIssues(
+      [
+        { ...issue("tiny_text", "warning"), time: 1.0 },
+        { ...issue("tiny_text", "warning"), time: 2.0 },
+      ],
+      8,
+    );
+    expect(held[0]).toMatchObject({ code: "tiny_text", severity: "warning", occurrences: 2 });
+  });
 });
 
 function issue(code: LayoutIssue["code"], severity: LayoutIssue["severity"]): LayoutIssue {
