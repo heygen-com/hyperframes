@@ -369,6 +369,8 @@ describe("openProjectHistory", () => {
   });
 
   it("keeps media whose recording failed for the next open, rather than log it as added", async () => {
+    let release = () => {};
+    mediaCopy.held = new Promise<void>((resolve) => (release = resolve));
     const { history, write, historyRoot } = await project(
       { "index.html": "A", "clip.bin": Buffer.alloc(2 * 1024 ** 2, 7) },
       { budgetBytes: 1, quietMs: 30 },
@@ -380,6 +382,7 @@ describe("openProjectHistory", () => {
       write("index.html", "B");
       return history.claim(you, "Color", ["index.html"]);
     };
+    release();
     await vi.waitFor(() => expect(mediaCopy.copies).toHaveLength(2), { timeout: 10_000 });
     await history.flush();
     expect(history.list().flatMap((entry) => entry.files.map((file) => file.path))).not.toContain(
