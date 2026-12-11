@@ -90,6 +90,16 @@ export interface LayoutSampleOptions {
   at?: number[];
 }
 
+const FINAL_FRAME_OFFSET_SEC = 1 / 30;
+
+/** Last rendered frame strictly before `duration`, while `[start, end)` clips are still mounted. */
+export function finalFrameSampleTime(duration: number): number | null {
+  if (!Number.isFinite(duration) || duration <= 0) return null;
+  return duration > FINAL_FRAME_OFFSET_SEC
+    ? roundTime(duration - FINAL_FRAME_OFFSET_SEC)
+    : roundTime(duration / 2);
+}
+
 export function buildLayoutSampleTimes({ duration, samples, at }: LayoutSampleOptions): number[] {
   if (at?.length) {
     return uniqueSortedTimes(
@@ -232,6 +242,7 @@ export function collapseStaticLayoutIssues(
   issues: LayoutIssue[],
   totalSampleCount?: number,
   sampleTimes?: readonly number[],
+  finalFrameTime?: number,
 ): LayoutIssue[] {
   const groups = new Map<
     string,
@@ -283,6 +294,7 @@ export function collapseStaticLayoutIssues(
       multiSampleRun,
       sampleCount,
       sampleTimes,
+      finalFrameTime,
     ),
   );
 }
@@ -318,9 +330,10 @@ function tierIssue(
   multiSampleRun: boolean,
   sampleCount: number,
   sampleTimes?: readonly number[],
+  finalFrameTime?: number,
 ): LayoutIssue {
   if (multiSampleRun && issue.code === "canvas_covered") return coverTier(issue, sampleCount);
-  return applyPersistenceTier(issue, multiSampleRun, sampleTimes);
+  return applyPersistenceTier(issue, multiSampleRun, sampleTimes, finalFrameTime);
 }
 
 /** An element whose clip spans no more samples than it was caught at was caught for its whole life. */
@@ -331,32 +344,38 @@ function caughtForWholeLifetime(issue: LayoutIssue, sampleTimes?: readonly numbe
   return (issue.occurrences ?? 1) >= sampled;
 }
 
+/** A finding present on the closing frame is the resting image the video ends on, not a transient. */
+function caughtOnFinalFrame(issue: LayoutIssue, finalFrameTime?: number): boolean {
+  if (finalFrameTime === undefined) return false;
+  return Math.abs((issue.lastSeen ?? issue.time) - finalFrameTime) < 1e-3;
+}
+
+function tierSingleOccurrence(
+  issue: LayoutIssue,
+  sampleTimes?: readonly number[],
+  finalFrameTime?: number,
+): LayoutIssue {
+  if (caughtOnFinalFrame(issue, finalFrameTime)) {
+    const promoteOverflow = issue.code === "canvas_overflow" && isCanvasBreachLargeVisible(issue);
+    return promoteOverflow ? { ...issue, severity: "warning" } : issue;
+  }
+  return caughtForWholeLifetime(issue, sampleTimes) ? issue : { ...issue, severity: "info" };
+}
+
 /**
- * Held-duration severity tiering (#U10). A finding observed at only one
- * sample among several (held 0ms) is an entrance/exit transient, not a held
- * defect — demote to info so it stays in the data (verbose/--json output)
- * without gating the run. Two codes re-promote once held: `content_overlap`
- * warning->error when the collision is sustained rather than a crossfade blip
- * (resolves the TODO in layout-audit.browser.js's `overlapIssue`), and
- * `canvas_overflow` info->warning when the breach is held, canvas-scale
- * (>= 5% of the short edge) AND partially visible — a fully off-canvas rect
- * is a parked entrance, not drift. Codes without a promotion rule are left
- * untouched when held — persistence, not the code, decides their tier.
+ * Demotes single-sample transients to info unless they cover a clip's whole life or land on the
+ * final resting frame; promotes held content_overlap to error and large visible canvas_overflow to warning.
  */
 function applyPersistenceTier(
   issue: LayoutIssue,
   multiSampleRun: boolean,
   sampleTimes?: readonly number[],
+  finalFrameTime?: number,
 ): LayoutIssue {
   if (!multiSampleRun || !PERSISTENCE_TIERED_CODES.has(issue.code)) return issue;
 
   const occurrences = issue.occurrences ?? 1;
-  // A single collapsed occurrence is held 0ms by construction (firstSeen ===
-  // lastSeen) — always under the ignore floor, so occurrences <= 1 is a
-  // complete (not approximate) test for "held under 250ms".
-  if (occurrences <= 1) {
-    return caughtForWholeLifetime(issue, sampleTimes) ? issue : { ...issue, severity: "info" };
-  }
+  if (occurrences <= 1) return tierSingleOccurrence(issue, sampleTimes, finalFrameTime);
   const promoted = heldPromotion(issue, occurrences);
   return promoted ? { ...issue, severity: promoted } : issue;
 }
@@ -365,21 +384,19 @@ function heldPromotion(issue: LayoutIssue, occurrences: number): LayoutIssueSeve
   if (issue.code === "content_overlap" && isContentOverlapHeldLongEnough(issue, occurrences)) {
     return "error";
   }
-  if (issue.code === "canvas_overflow" && isCanvasBreachHeldLarge(issue, occurrences)) {
+  if (
+    issue.code === "canvas_overflow" &&
+    occurrences >= HELD_ACROSS_SAMPLES_MIN_OCCURRENCES &&
+    isCanvasBreachLargeVisible(issue)
+  ) {
     return "warning";
   }
   return null;
 }
 
-// A held, canvas-scale, PARTIALLY visible breach is drift; a fully off-canvas rect is a parked entrance.
-function isCanvasBreachHeldLarge(issue: LayoutIssue, occurrences: number): boolean {
-  if (
-    occurrences < HELD_ACROSS_SAMPLES_MIN_OCCURRENCES ||
-    !issue.overflow ||
-    !issue.containerRect
-  ) {
-    return false;
-  }
+// A canvas-scale (>= 5% of short edge), partially visible breach is drift; a fully off-canvas rect is parked.
+function isCanvasBreachLargeVisible(issue: LayoutIssue): boolean {
+  if (!issue.overflow || !issue.containerRect) return false;
   const breach = Math.max(
     ...Object.values(issue.overflow).filter((value) => typeof value === "number"),
   );

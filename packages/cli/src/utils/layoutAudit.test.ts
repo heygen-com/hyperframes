@@ -3,6 +3,7 @@ import {
   buildLayoutSampleTimes,
   buildTransitionSampleTimes,
   computeOverflow,
+  finalFrameSampleTime,
   MAX_TRANSITION_SAMPLES,
   overflowValueClips,
   collapseStaticLayoutIssues,
@@ -589,6 +590,45 @@ describe("persistence-tiered severity (#U10)", () => {
     );
 
     expect(collapsed[0]).toMatchObject({ severity: "warning" });
+  });
+
+  it("computes the final resting frame strictly before duration", () => {
+    expect(finalFrameSampleTime(10)).toBe(9.967);
+    expect(finalFrameSampleTime(0.02)).toBe(0.01);
+    expect(finalFrameSampleTime(0)).toBeNull();
+    expect(finalFrameSampleTime(Number.NaN)).toBeNull();
+  });
+
+  it("preserves single-sample framing defects on the final resting frame and promotes large visible canvas_overflow", () => {
+    const endTime = 9.967;
+    const sampleTimes = [1, 3, 5, 7, 9, endTime];
+    const collapsed = collapseStaticLayoutIssues(
+      [
+        { ...issue("text_occluded", "warning"), selector: "#mid", time: 3 },
+        { ...issue("text_occluded", "warning"), selector: "#end-title", time: endTime },
+        {
+          ...issue("canvas_overflow", "info"),
+          selector: "#end-crop",
+          time: endTime,
+          rect: { left: 1700, top: 200, right: 2020, bottom: 260, width: 320, height: 60 },
+          overflow: { right: 100 },
+          containerRect: { left: 0, top: 0, right: 1920, bottom: 1080, width: 1920, height: 1080 },
+        },
+      ],
+      sampleTimes.length,
+      sampleTimes,
+      endTime,
+    );
+
+    expect(collapsed.find((found) => found.selector === "#mid")).toMatchObject({
+      severity: "info",
+    });
+    expect(collapsed.find((found) => found.selector === "#end-title")).toMatchObject({
+      severity: "warning",
+    });
+    expect(collapsed.find((found) => found.selector === "#end-crop")).toMatchObject({
+      severity: "warning",
+    });
   });
 
   it("infers the sample count from distinct issue times when none is given", () => {

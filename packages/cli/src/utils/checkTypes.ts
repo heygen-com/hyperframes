@@ -372,6 +372,7 @@ export interface CheckBrowserResult {
   mediaCopies?: MediaCopyFacts;
   duration: number;
   layoutSamples: number[];
+  finalFrameTime?: number;
   transitionSamples: number[];
   transitionSamplesDropped: number;
   runtimeFindings: CheckFinding[];

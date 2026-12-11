@@ -43,6 +43,7 @@ import {
   buildTransitionSampleTimes,
   collapseStaticLayoutIssues,
   CONTENT_OVERLAP_HELD_ERROR_MS,
+  finalFrameSampleTime,
   longestContiguousRunMs,
   dedupeLayoutIssues,
   isGuidanceIssue,
@@ -163,6 +164,8 @@ function buildMotionSampleTimes(duration: number): number[] {
 interface SampleGrid {
   duration: number;
   layoutSamples: number[];
+  /** Closing resting frame sampled on default multi-sample runs, never demoted as a transient. */
+  finalFrameTime?: number;
   /** `--at` times: they can all land on a still stretch, so the frozen-sweep guard never judges them. */
   userPickedSamples: number[];
   captionSamples: number[];
@@ -220,6 +223,17 @@ function layoutSamplesInRange(options: CheckOptions, duration: number) {
   return { inRange, baseSamples };
 }
 
+function resolveDefaultFinalFrame(
+  options: CheckOptions,
+  duration: number,
+): { time: number | undefined; samples: number[] } {
+  if (options.at?.length || options.range || options.samples < 2) {
+    return { time: undefined, samples: [] };
+  }
+  const time = finalFrameSampleTime(duration);
+  return time === null ? { time: undefined, samples: [] } : { time, samples: [time] };
+}
+
 async function buildSampleGrid(
   driver: CheckAuditDriver,
   options: CheckOptions,
@@ -246,16 +260,21 @@ async function buildSampleGrid(
     options.range,
   );
   transitions.times = transitions.times.filter(inRange);
+  const finalFrame = resolveDefaultFinalFrame(options, duration);
   const auditSamples = mergeSampleTimes(baseSamples, transitions.times).filter(inRange);
-  const layoutSamples = mergeSampleTimes(auditSamples, captionSamples, frameSamples).filter(
-    inRange,
-  );
+  const layoutSamples = mergeSampleTimes(
+    auditSamples,
+    captionSamples,
+    frameSamples,
+    finalFrame.samples,
+  ).filter(inRange);
   if (layoutSamples.length === 0) {
     throw new Error("Could not determine composition duration — no layout samples run");
   }
   return {
     duration,
     layoutSamples,
+    finalFrameTime: finalFrame.time,
     userPickedSamples: options.at?.length ? baseSamples : [],
     captionSamples,
     frameSamples,
@@ -1828,6 +1847,7 @@ export async function runAuditGrid(
   return {
     duration: grid.duration,
     layoutSamples: grid.layoutSamples,
+    ...(grid.finalFrameTime !== undefined ? { finalFrameTime: grid.finalFrameTime } : {}),
     transitionSamples: grid.transitionSamples,
     transitionSamplesDropped: grid.transitionSamplesDropped,
     runtimeFindings: [],
@@ -2371,7 +2391,12 @@ function shapeLayoutSection(
   browser: CheckBrowserResult,
   options: CheckOptions,
 ): CheckReport["layout"] {
-  const shaped = shapeLayoutFindings(issues, options, browser.layoutSamples);
+  const shaped = shapeLayoutFindings(
+    issues,
+    options,
+    browser.layoutSamples,
+    browser.finalFrameTime,
+  );
   return {
     ...section(shaped.findings),
     duration: browser.duration,
@@ -2389,10 +2414,11 @@ function shapeLayoutFindings(
   issues: AnchoredLayoutIssue[],
   options: CheckOptions,
   sampleTimes?: readonly number[],
+  finalFrameTime?: number,
 ): { findings: AnchoredLayoutIssue[]; totalIssueCount: number; truncated: boolean } {
   const deduped = dedupeLayoutIssues(issues);
   const all = options.collapseStatic
-    ? collapseStaticLayoutIssues(deduped, sampleTimes?.length, sampleTimes)
+    ? collapseStaticLayoutIssues(deduped, sampleTimes?.length, sampleTimes, finalFrameTime)
     : deduped;
   const anchored = all.map(ensureAnchoredLayoutIssue);
   let grouped = anchored;

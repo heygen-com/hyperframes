@@ -4994,3 +4994,40 @@ describe("check --lint-verbose", () => {
     expect(() => assertKnownFlags(check, ["--lint-loud"], "check")).toThrow("Unknown flag");
   });
 });
+
+describe("final resting frame layout sampling", () => {
+  it("samples the final resting frame on default multi-sample runs and preserves end-frame warnings", async () => {
+    const driver = fakeDriver({
+      getDuration: vi.fn(async () => 10),
+      collectLayout: vi.fn(async (time: number) =>
+        Math.abs(time - 9.967) < 0.01
+          ? [
+              {
+                code: "text_occluded" as const,
+                severity: "warning" as const,
+                time,
+                selector: "#closing-zero",
+                message: "Occluded on closing frame",
+                rect: { left: 900, top: 500, right: 940, bottom: 540, width: 40, height: 40 },
+                bbox: { x: 900, y: 500, width: 40, height: 40 },
+                sourceFile: "index.html",
+                dataAttributes: {},
+              },
+            ]
+          : [],
+      ),
+    });
+
+    const { report } = await runScenario(driver, { samples: 5, contrast: false, craft: false });
+
+    expect(report.layout.samples).toEqual([1, 3, 5, 7, 9, 9.967]);
+    expect(report.layout.findings).toContainEqual(
+      expect.objectContaining({
+        code: "text_occluded",
+        severity: "warning",
+        selector: "#closing-zero",
+        time: 9.967,
+      }),
+    );
+  });
+});
