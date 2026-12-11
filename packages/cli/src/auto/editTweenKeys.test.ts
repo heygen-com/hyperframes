@@ -90,6 +90,11 @@ describe("a tween key is kept only when gsap sets it as a style, a number or one
       "a path drawn or morphed",
       'tl.to("path", { drawSVG: "0%", morphSVG: "M0 0L10 10", duration: 1 });',
     ],
+    ["a count-up", "tl.to(title, { textContent: 100, snap: { textContent: 1 }, duration: 1 });"],
+    ["a count-up by its shown text", "tl.to(title, { innerText: 100, duration: 1 });"],
+    ["a range's end", "const R = { from: 0, to: 100 };\n  tl.to(title, { x: R.to, duration: 1 });"],
+    ["a range taken apart", "const R = { from: 0, to: 100 };\n  const { from, to } = R;"],
+    ["a range listed", "const R = { from: 0, to: 100 };\n  const pair = [R.from, R.to];"],
   ])("keeps %s", (_, line) => kept(line));
 });
 
