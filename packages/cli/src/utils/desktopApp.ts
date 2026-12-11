@@ -210,7 +210,7 @@ export function openInDesktop(
   ): DesktopOpenResult => ({
     opened: false,
     reason,
-    downloadUrl: desktopDownloadUrl(platform, src) ?? STUDIO_PAGE,
+    downloadUrl: desktopDownloadUrl(platform, src) ?? "https://hyperframes.studio/download",
   });
   const opened = (app: string): DesktopOpenResult => ({
     opened: true,
