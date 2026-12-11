@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import type { Browser, Page } from "puppeteer-core";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { NO_PATH_TWEEN_META } from "@hyperframes/core/gsap-cdn";
-import { closeTestChrome, launchTestChrome } from "../../tests/chromeTestUtils";
+import { closeTestChrome, launchTestChromeWith } from "../../tests/chromeTestUtils";
 import {
   buildStudioBundle,
   openPreview as openSharedPreview,
@@ -24,8 +24,7 @@ let browser: Browser;
 let studioBundle: string;
 
 beforeAll(async () => {
-  browser = await launchTestChrome();
-  studioBundle = await buildStudioBundle();
+  [browser, studioBundle] = await launchTestChromeWith(() => buildStudioBundle());
 });
 
 afterAll(() => closeTestChrome(browser));
@@ -180,9 +179,14 @@ const styleTarget = (preview: Preview, name: string, value: string) =>
     value,
   );
 
-const STEPS: Record<Step, (preview: Preview, sealed: boolean) => Promise<unknown>> = {
+type PlayState = { pausedAt?: number };
+
+const STEPS: Record<
+  Step,
+  (preview: Preview, sealed: boolean, state: PlayState) => Promise<unknown>
+> = {
   // Playback runs past 1 s during the wait, then pauses: the swap leaves the playhead on that frame.
-  play: async (p) => {
+  play: async (p, _sealed, state) => {
     const control = (action: string) =>
       p.page.evaluate((a) => {
         const msg = { source: "hf-parent", type: "control", action: a };
@@ -198,7 +202,7 @@ const STEPS: Record<Step, (preview: Preview, sealed: boolean) => Promise<unknown
     await p.frame.evaluate(
       () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
     );
-    pausedAt = await p.time();
+    state.pausedAt = await p.time();
   },
   // Studio's editing port gives a request 5 s (editingPort.ts); the plugin stays held past that.
   late: () => new Promise((done) => setTimeout(done, 5_500)),
@@ -251,12 +255,10 @@ const STEPS: Record<Step, (preview: Preview, sealed: boolean) => Promise<unknown
   },
 };
 
-let pausedAt: number | undefined;
-
 /** Plays `steps` against an older "main" re-run waiting for the plugin, sent at 2 s with the player at 4 s. */
 async function play(mode: string, steps: Step[]) {
   const sealed = mode === "sealed";
-  pausedAt = undefined;
+  const playState: PlayState = {};
   const preview = await openPreview(mode);
   const { page, frame, pluginRequested, seek, time } = preview;
   await seek(4);
@@ -269,7 +271,7 @@ async function play(mode: string, steps: Step[]) {
     true,
   );
   await pluginRequested;
-  for (const step of steps) await STEPS[step](preview, sealed);
+  for (const step of steps) await STEPS[step](preview, sealed, playState);
   const answer = await Promise.race([older, Promise.resolve("kept")]);
   const state = await frame.evaluate(() => {
     const target = document.getElementById("target")!;
@@ -282,6 +284,7 @@ async function play(mode: string, steps: Step[]) {
   });
   const now = await time();
   const at = Math.round(now * 100) / 100;
+  const { pausedAt } = playState;
   const outcome = {
     answer,
     ...state,
@@ -325,8 +328,8 @@ const ROWS: [string, Step[], Record<string, unknown>][] = [
   ["patch,ok", ["patch", "ok"], { answer: "kept", ran: { main: "older" }, x: 60 }],
 ];
 
-describe.each(MODES)("a re-run waiting for the MotionPath plugin, %s", (mode) => {
-  it.each(ROWS)("%s", async (name, steps, expected) => {
+describe.concurrent.each(MODES)("a re-run waiting for the MotionPath plugin, %s", (mode) => {
+  it.concurrent.each(ROWS)("%s", async (name, steps, expected) => {
     const outcome = await play(mode, steps);
     console.info(`[soft-wait] ${mode} ${name} ${JSON.stringify(outcome)}`);
     expect(outcome).toMatchObject(expected);
@@ -353,7 +356,7 @@ const pluginScripts = ({ frame }: Preview) =>
   frame.evaluate(() => document.querySelectorAll('script[src*="MotionPathPlugin"]').length);
 
 // Parity: a same-origin preview gets the plugin on load (NLEContext), and a sealed one when Studio connects.
-it.each(MODES)(
+it.concurrent.each(MODES)(
   "the first motion-path re-run after load finds the plugin loaded (%s)",
   async (mode) => {
     const { page, frame, release } = await openSharedPreview(
@@ -371,7 +374,7 @@ it.each(MODES)(
 );
 
 // fails without the fix: the preload read only inline scripts, so this page's plugin was never requested.
-it.each(MODES)(
+it.concurrent.each(MODES)(
   "a path tween from an external script gets the plugin when Studio connects (%s)",
   async (mode) => {
     const preview = await openSharedPreview(
@@ -406,7 +409,7 @@ const LATE_TWEEN_CASES = MODES.flatMap((mode) =>
 
 // fails without the fix: an external script that builds its first path tween after connect, named gsap.js, got no
 // plugin and stayed at 0.
-it.each(LATE_TWEEN_CASES)(
+it.concurrent.each(LATE_TWEEN_CASES)(
   "a path tween an external script builds after connect plays (%s, %s)",
   async (mode, url) => {
     const preview = await openSharedPreview(
@@ -436,7 +439,7 @@ it.each(LATE_TWEEN_CASES)(
 );
 
 // fails without the fix: every preview Studio connected to requested the plugin.
-it.each(MODES)(
+it.concurrent.each(MODES)(
   "a page the preview builder marked as path-free requests no plugin (%s)",
   async (mode) => {
     const marked = previewHtml().replace(
@@ -452,7 +455,7 @@ it.each(MODES)(
 
 // fails without the fix: all but "still recovers an older script refusal after an unrelated successful patch",
 // which guards the coverage rule against dropping a refusal no re-run carries.
-describe("late answers held in transit, sealed", () => {
+describe.concurrent("late answers held in transit, sealed", () => {
   const hold = (page: Page, on: boolean) =>
     page.evaluate((h) => ((window as unknown as { __hold: boolean }).__hold = h), on);
   const heldCount = (page: Page) =>
@@ -574,7 +577,7 @@ describe("late answers held in transit, sealed", () => {
   });
 });
 
-describe.each(MODES)("an undo, %s", (mode) => {
+describe.concurrent.each(MODES)("an undo, %s", (mode) => {
   it("shows an undone style in place, without reloading the preview", async () => {
     const p = await openPreview(mode);
     expect(await undoLeftOfC(p.page, 5)).toBe("soft");
