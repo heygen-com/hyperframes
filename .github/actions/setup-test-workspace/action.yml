@@ -75,9 +75,15 @@ runs:
         path: ${{ runner.temp }}/headless-shell
         key: chrome-headless-shell-${{ runner.os }}-${{ runner.arch }}-${{ inputs.headless-shell-version }}
     - shell: bash
+      env:
+        HF_SKIP_DTS: "1"
       run: bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
     - shell: bash
+      env:
+        HF_SKIP_DTS: "1"
       run: bun run --cwd packages/core build
     - if: inputs.engine == 'true'
       shell: bash
+      env:
+        HF_SKIP_DTS: "1"
       run: bun run --filter @hyperframes/engine build
