@@ -1,5 +1,9 @@
 import type { Input, InputVideoTrack } from "mediabunny";
-import { PREVIEW_PROXY_PARAM, previewCopyAddress } from "@hyperframes/core/preview-quality";
+import {
+  PREVIEW_PROXY_PARAM,
+  previewCopyAddress,
+  quantizePreviewProxyBox,
+} from "@hyperframes/core/preview-quality";
 import {
   configureMediabunnyLogging,
   mediaUrlSourceOptions,
@@ -7,6 +11,7 @@ import {
   selfContainedFormats,
   waitForCopy,
 } from "./mediaFetch";
+import { TIMELINE_VIEWPORT_BUDGETS } from "./timelineViewportBudgets";
 
 export interface SourceInfo {
   aspect: number;
@@ -110,7 +115,12 @@ async function openCopy(source: string, pooled: () => PooledSource): Promise<Ope
   if (new URL(source, globalThis.location.href).searchParams.has(PREVIEW_PROXY_PARAM)) {
     throw new Error("Video source's preview copy cannot be decoded");
   }
-  const copy = previewCopyAddress(source, globalThis.location.href);
+  // The smallest copy that holds a thumbnail: with no size the server makes a whole-size one for thumbnails alone.
+  const box = quantizePreviewProxyBox(
+    TIMELINE_VIEWPORT_BUDGETS.posterMaxPhysicalWidth,
+    TIMELINE_VIEWPORT_BUDGETS.posterMaxPhysicalHeight,
+  );
+  const copy = previewCopyAddress(source, globalThis.location.href, { box });
   if (!(await waitForCopy(copy, () => !pooled().disposed))) {
     throw new Error("Video source cannot be decoded and its preview copy was not made");
   }
