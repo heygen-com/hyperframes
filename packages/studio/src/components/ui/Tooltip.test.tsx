@@ -109,12 +109,13 @@ it("wraps its child in a box-less span so a disabled child still gets hover", ()
   expect(trigger.parentElement?.parentElement?.parentElement).toBe(document.body);
 });
 
-it("keeps a label on one line unless it is given lines", async () => {
+it("leaves a label unclamped unless it is given lines", async () => {
   const trigger = mount();
   act(() => trigger.focus());
   await settle();
 
-  expect(bubble()?.className).toContain("whitespace-nowrap");
+  expect(bubble()?.className).toContain("whitespace-pre-line");
+  expect(bubble()?.className).not.toContain("max-w-[300px]");
   expect(bubble()?.querySelector("span")).toBeNull();
 });
 
@@ -131,7 +132,7 @@ it("wraps a long label at a reading width and cuts it at its lines", async () =>
   await settle();
 
   const tip = bubble();
-  expect(tip?.className).toContain("whitespace-normal");
+  expect(tip?.className).toContain("whitespace-pre-line");
   expect(tip?.className, "a long URL or path breaks too").toContain("break-words");
   expect(tip?.className).toContain("max-w-[300px]");
   expect(tip?.className).not.toContain("whitespace-nowrap");
@@ -139,6 +140,38 @@ it("wraps a long label at a reading width and cuts it at its lines", async () =>
   expect(text?.textContent).toBe(label);
   expect(text?.className).toBe("line-clamp-(--tooltip-lines)");
   expect(text?.style.getPropertyValue("--tooltip-lines")).toBe("3");
+});
+
+it("preserves explicit line breaks in labels with and without lines", async () => {
+  const label = "Export video\n1920 x 1080 at 30 fps";
+  const openTip = async (lines?: number) => {
+    const host = mountHost(
+      <Tooltip label={label} delay={0} lines={lines}>
+        <button type="button" data-testid="multiline">
+          M
+        </button>
+      </Tooltip>,
+    );
+    act(() => host.querySelector<HTMLElement>('[data-testid="multiline"]')?.focus());
+    await settle();
+    const tip = bubble();
+    if (!tip) throw new Error("tooltip did not open");
+    return tip;
+  };
+
+  const unclamped = await openTip();
+  expect(unclamped.className).toContain("whitespace-pre-line");
+  expect(unclamped.className).not.toContain("whitespace-nowrap");
+  expect(unclamped.textContent).toBe(label);
+
+  cleanupMounted();
+
+  const clamped = await openTip(3);
+  expect(clamped.className).toContain("whitespace-pre-line");
+  expect(clamped.className).not.toContain("whitespace-normal");
+  expect(clamped.className).toContain("max-w-[300px]");
+  expect(clamped.className).toContain("break-words");
+  expect(clamped.textContent).toBe(label);
 });
 
 async function openWithShortcut(shortcut: string, lines?: number): Promise<HTMLElement> {
