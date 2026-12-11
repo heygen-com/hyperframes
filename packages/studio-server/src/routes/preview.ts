@@ -587,6 +587,18 @@ export function injectStudioPreviewAugmentations(
   return studioMotion ? injectStudioMotionScript(withPlugin, studioMotion.script) : withPlugin;
 }
 
+function orPastDeadline<T>(
+  work: Promise<T>,
+  deadline: number,
+  compPath: string,
+  without: T,
+): Promise<T> {
+  return withinDeadline(work, deadline, compPath).catch((error) => {
+    if (error instanceof SubCompositionDeadlineError) return without;
+    throw error;
+  });
+}
+
 async function transformPreviewHtml(
   html: string,
   adapter: StudioApiAdapter,
@@ -901,10 +913,9 @@ export function registerPreviewRoutes(
 
       // The passes that parse the page run on the build worker (a capture page builds while a film plays); the
       // host's transform and the media probes stay here.
-      const transformed = await transformPreviewHtml(
-        bundled,
-        adapter,
-        project,
+      const transformed = await withinDeadline(
+        transformPreviewHtml(bundled, adapter, project, mainCompositionPath),
+        rootDeadline,
         mainCompositionPath,
       );
       const pathFree = await runPreviewStep(
@@ -1003,11 +1014,12 @@ export function registerPreviewRoutes(
           withPreviewBase(unbuiltMainHtml(fallback.html), project.id),
           adapter.runtimeUrl,
         );
-        const fallbackPage = await transformPreviewHtml(
-          fallbackHtml,
-          adapter,
-          project,
+        const deadline = performance.now() + SUB_COMPOSITION_DEADLINE_MS;
+        const fallbackPage = await orPastDeadline(
+          transformPreviewHtml(fallbackHtml, adapter, project, fallback.compositionPath),
+          deadline,
           fallback.compositionPath,
+          fallbackHtml,
         );
         const fallbackPathFree = await runPreviewStep(
           adapter,
