@@ -51,11 +51,17 @@ interface Declared {
   lexical: Set<string>;
 }
 
+// A var may not share a name a catch pattern binds, so a block function of that name stays in its block.
+const lexicalOf = (child: Ast): string[] =>
+  child.type === "CatchClause" && isAst(child.param) && child.param.type !== "Identifier"
+    ? boundBy(child.param)
+    : lexicalIn([child]);
+
 function declaredBelow(node: Ast, found: Declared): void {
   for (const child of childrenOf(node)) {
     for (const name of varDeclared(child)) found.vars.add(name);
     if (plainFunction(child)) for (const name of boundBy(child.id)) found.functions.add(name);
-    else for (const name of lexicalIn([child])) found.lexical.add(name);
+    else for (const name of lexicalOf(child)) found.lexical.add(name);
     if (!opensVars(child)) declaredBelow(child, found);
   }
 }
@@ -126,6 +132,9 @@ const SCOPES: Record<string, (node: Ast) => string[]> = {
   ClassExpression: (node) => boundBy(node.id),
 };
 
+export const scopeFor = <T>(node: Ast, child: Ast, around: T, opened: T): T =>
+  node.type === "SwitchStatement" && child === node.discriminant ? around : opened;
+
 /** The names `node` declares for the code inside it, or null when it opens no scope. */
 export function scopeOf(node: Ast): Set<string> | null {
   if (isFunctionNode(node))
@@ -155,8 +164,7 @@ export function calledName(callee: unknown): string | null {
   return callee.type === "MemberExpression" && !callee.computed ? nameOf(callee.property) : null;
 }
 
-/** A call as it runs: `f.call(t, a)` and `f.apply(t, [a])` call `f` with `a`; `unknown` when the arguments are not
- * written out. */
+/** A call as it runs: `f.call(t, a)` and `f.apply(t, [a])` call `f` with `a`; `unknown` when not written out. */
 export interface Call {
   callee: Ast;
   name: string;

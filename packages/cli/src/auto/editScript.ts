@@ -1,6 +1,6 @@
 // Script names resolve by scope: a declaration covers its own function or block, and each script is a function of
 // its own at run time. Globals such as Object or console count as new names unless the page already uses them.
-import { parse } from "acorn";
+import { parse, type Token } from "acorn";
 import {
   ADDRESS_ATTRS,
   bump,
@@ -12,6 +12,7 @@ import {
   SETS_MARKUP_OR_ADDRESS,
   textAddresses,
 } from "./editAddress.js";
+import { type Bindings, bindingsOf } from "./editBindings.js";
 import { constantTag, CREATES, type Makers, makersOf, NUMBER_OPS, tagTexts } from "./editMakers.js";
 import {
   eventAttribute,
@@ -33,6 +34,7 @@ import {
   lexicalIn,
   nameOf,
   patternLeaves,
+  scopeFor,
   scopeOf,
   varsIn,
 } from "./editScope.js";
@@ -44,6 +46,8 @@ import {
   styleSink,
   tweenObjects,
 } from "./editSinks.js";
+import { readsAsCode, readsTwoWays } from "./editTokens.js";
+import { WINDOW_HELD } from "./windowNames.js";
 
 const CHANNELS =
   "RTCPeerConnection webkitRTCPeerConnection RTCDataChannel WebTransport WebSocketStream";
@@ -113,6 +117,7 @@ const WINDOW_MEMBERS = words(
 );
 // Names another script reads as the window's: a script that declares or assigns one changes what they mean there.
 const GUARDED = new Set([...SAFE_GLOBALS, ...DANGER, ...WINDOWS, "Object"]);
+const windowName = (name: string) => GUARDED.has(name) || WINDOW_HELD.has(name);
 const HELD_GLOBALS = words("Object Math");
 const STYLE_ADDRESS =
   /^(?!.*color$).*(image|mask|background|cursor|shape|liststyle|reflect|filter|clippath|offsetpath)|^(content|style)$/;
@@ -218,6 +223,7 @@ const MADE_COMPUTED = "an element made from a tag computed in code";
 const GLOBAL_USE = "a name the window holds";
 const MAKER = "a function that makes an element from the tag it is given";
 const OPAQUE = "a script whose tags or markup cannot be followed to where they are written";
+const TANGLED = "a script whose objects are written through more names than can be followed";
 const MARKUP_BUILT = "markup built in code handed to a function that writes it as markup";
 const HELD_CALL = "a call held as a value";
 const HELPER_SET = "a number helper or a global replaced";
@@ -231,6 +237,8 @@ const KEYED_USE =
 const KEYS_HELD = "an element's attribute names held as a value";
 const SPREAD = "keys spread in from another value";
 const VARS_BUILT = "tween settings not written out where they are used";
+const TWO_WAYS = "a pattern where a browser reads division";
+const PATTERN_CODE = "a pattern that also reads as script";
 
 // Nodes read through a dot (window.x): every other use of the window or of Object hands the object itself on.
 const HELD = new WeakSet<object>();
@@ -240,13 +248,17 @@ const STYLED = new WeakSet<object>();
 const READ_INTO = new WeakSet<object>();
 let source = "";
 let pageMakers: Makers = makersOf([]);
+let pageBindings: Bindings = { fingerprint: () => "" };
 let values = false;
 
 let statement: Ast | null = null;
 const CALL_OF = new WeakMap<object, Ast>();
 
 const pin = (into: Reach, label: string, node: Ast) =>
-  bump(into.forms, `${label} (${source.slice(Number(node.start), Number(node.end))})`);
+  bump(
+    into.forms,
+    `${label} (${source.slice(Number(node.start), Number(node.end))})${pageBindings.fingerprint(node)}`,
+  );
 
 const pinUse = (into: Reach, label: string, node: Ast) =>
   pin(into, label, CALL_OF.get(node) ?? statement ?? node);
@@ -258,6 +270,19 @@ function namedText(text: string, into: Reach): void {
   if (NAME_TEXT.has(text) || SET_TEXT.has(text.toLowerCase()) || handlerText(text))
     bump(into.forms, `the name "${text}" written as text`);
 }
+
+const codeName = (name: string) => DANGER.has(name) || NAME_TEXT.has(name) || WINDOWS.has(name);
+
+const LOOKUP_WORDS = words("call apply bind caller callee arguments ownerDocument getRootNode");
+const keptWord = (text: string) =>
+  MEMBER_DENY.has(text) ||
+  codeName(text) ||
+  WINDOW_MEMBERS.has(text) ||
+  SET_TEXT.has(text.toLowerCase()) ||
+  handlerText(text) ||
+  LOOKUP_WORDS.has(text);
+
+export const pageBindingsOf = (trees: Ast[]): Bindings => bindingsOf(trees, keptWord, VARS_AT);
 
 const pieceInto = (text: string, into: Reach) =>
   bump(into.forms, `${PIECE} (${JSON.stringify(text)})`);
@@ -321,6 +346,7 @@ const onLiteral: Handler = (node, into) => {
   if (typeof node.value === "string") textInto(node.value, into);
   const pattern = (node.regex as { pattern?: string } | undefined)?.pattern;
   if (pattern) builtText(pattern, into);
+  if (pattern && readsAsCode(pattern, codeName)) pin(into, PATTERN_CODE, node);
   return null;
 };
 
@@ -793,13 +819,16 @@ function scriptWalk(node: Ast, scopes: Set<string>[], into: Reach): void {
   if (isStatement(node)) statement = node;
   reachedForms(node, into, inner);
   const except = (HANDLERS[node.type] ?? walkAll)(node, into, inner);
-  if (except) for (const child of childrenOf(node, except)) scriptWalk(child, inner, into);
+  if (except)
+    for (const child of childrenOf(node, except))
+      scriptWalk(child, scopeFor(node, child, scopes, inner), into);
   statement = outer;
 }
 
 /** The script's tree in the goal a browser runs it in, with its comments, or null when it does not parse there. */
 export function scriptTree(code: string, goal: "script" | "module"): Ast | null {
   const comments: string[] = [];
+  const tokens: Token[] = [];
   try {
     const tree = parse(code, {
       ecmaVersion: "latest",
@@ -807,8 +836,9 @@ export function scriptTree(code: string, goal: "script" | "module"): Ast | null 
       allowHashBang: true,
       sourceType: goal,
       onComment: (_block, text) => void comments.push(text),
+      onToken: tokens,
     }) as unknown as Ast;
-    return Object.assign(tree, { comments });
+    return Object.assign(tree, { comments, twoWays: readsTwoWays(tokens) });
   } catch {
     return null;
   }
@@ -819,7 +849,7 @@ function classicForms(tree: Ast, into: Reach): void {
   const vars = [...varsIn(tree, new Set(), true)].filter((name) => !lexical.includes(name));
   for (const name of vars) bump(into.forms, `a var at a script's top level ("${name}")`);
   for (const name of [...lexical, ...vars])
-    if (GUARDED.has(name)) bump(into.forms, `the global "${name}" declared`);
+    if (windowName(name)) bump(into.forms, `the global "${name}" declared`);
 }
 
 const commentsOf = (tree: Ast) => (tree.comments as string[] | undefined) ?? [];
@@ -829,12 +859,16 @@ export function scriptReach(
   code: string,
   into: Reach,
   makers: Makers = makersOf([tree]),
+  bindings: Bindings = pageBindingsOf([tree]),
 ): void {
   source = code;
   statement = null;
   pageMakers = makers;
+  pageBindings = bindings;
   values = (tree.body as unknown[]).length === 1 && /^\s*window\.__EFFECT_PARAMS\w*\s*=/.test(code);
   if (makers.tags.opaque.has(tree) || makers.markup.opaque.has(tree)) pin(into, OPAQUE, tree);
+  if (makers.tangled.has(tree)) pin(into, TANGLED, tree);
+  if (tree.twoWays) pin(into, TWO_WAYS, tree);
   for (const text of commentsOf(tree)) commentInto(text, into);
   if (tree.sourceType !== "module") classicForms(tree, into);
   scriptWalk(tree, [], into);
@@ -864,10 +898,20 @@ function memberAdded(was: Reach, now: Reach): string | null {
     : null;
 }
 
+const BOUND = / ⟦[^⟧]*⟧$/;
+
+function formShown(form: string, was: Reach): string {
+  const text = form.replace(BOUND, "");
+  const rebound = [...was.forms.keys()].some(
+    (one) => one !== form && one.replace(BOUND, "") === text,
+  );
+  return `${text.slice(0, 160)} in a script${rebound ? ", with its names now standing for other values" : ""}`;
+}
+
 /** What `now`'s scripts can reach that `was`'s could not, or null. */
 export function scriptAdded(was: Reach, now: Reach): string | null {
   const form = grown(was.forms, now.forms, () => true);
-  if (form) return `${form.slice(0, 160)} in a script`;
+  if (form) return formShown(form, was);
   const danger = grown(was.names, now.names, (name) => DANGER.has(name));
   if (danger) return `the name "${danger}" in a script, used more often than the page did`;
   const free = grown(
