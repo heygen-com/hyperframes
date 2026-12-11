@@ -1651,10 +1651,11 @@ describe("layout-audit.browser coordinate-frame findings", () => {
     });
   });
 
-  it("cedes to canvas_overflow when descendant text breaches and skips grandchildren of a flagged panel", () => {
+  it("cedes compact pills on breaching descendant text, keeps hero panel warning when child text crops, and skips grandchildren", () => {
     document.body.innerHTML = `
       <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
         <div id="breaching-pill"><span id="breaching-label">Overflowing</span></div>
+        <div id="hero-with-child"><p id="hero-child-text">Cropped line</p></div>
         <div id="outer-card"><div id="mid"><div id="inner-pill"><span id="inner-text">Inside</span></div></div></div>
       </div>
     `;
@@ -1664,6 +1665,10 @@ describe("layout-audit.browser coordinate-frame findings", () => {
         "breaching-pill": rect({ left: 1700, top: 100, width: 240, height: 60 }),
         "breaching-label": rect({ left: 1760, top: 115, width: 166, height: 24 }),
         "breaching-labelText": rect({ left: 1760, top: 115, width: 166, height: 24 }),
+        // Hero card 100px off the bottom with a child <p> cropped by 20px keeps its warning.
+        "hero-with-child": rect({ left: 100, top: 780, width: 1200, height: 400 }),
+        "hero-child-text": rect({ left: 140, top: 1060, width: 400, height: 40 }),
+        "hero-child-textText": rect({ left: 140, top: 1060, width: 400, height: 40 }),
         "outer-card": rect({ left: 1400, top: 400, width: 800, height: 600 }),
         mid: rect({ left: 1420, top: 420, width: 760, height: 560 }),
         "inner-pill": rect({ left: 1700, top: 440, width: 260, height: 60 }),
@@ -1672,6 +1677,7 @@ describe("layout-audit.browser coordinate-frame findings", () => {
       },
       {
         "breaching-pill": { backgroundColor: "rgb(15, 23, 42)" },
+        "hero-with-child": { backgroundColor: "rgb(20, 20, 30)" },
         "outer-card": { backgroundColor: "rgb(20, 20, 30)" },
         "inner-pill": { backgroundColor: "rgb(30, 41, 59)" },
       },
@@ -1686,14 +1692,25 @@ describe("layout-audit.browser coordinate-frame findings", () => {
         (issue) => issue.code === "canvas_overflow" && issue.selector === "#breaching-label",
       ),
     ).toBe(true);
-    expect(panels.map((issue) => issue.selector)).toEqual(["#outer-card"]);
+    expect(panels.find((issue) => issue.selector === "#hero-with-child")).toMatchObject({
+      code: "panel_out_of_canvas",
+      severity: "warning",
+      overflow: { bottom: 100 },
+    });
+    expect(
+      issues.some(
+        (issue) => issue.code === "canvas_overflow" && issue.selector === "#hero-child-text",
+      ),
+    ).toBe(true);
+    expect(panels.map((issue) => issue.selector)).toEqual(["#hero-with-child", "#outer-card"]);
   });
 
-  it("warns when drawn standalone SVG art is cropped at the frame edge and ignores padded viewports, defs-only, full-canvas, or opted-out SVGs", () => {
+  it("warns when drawn standalone SVG art is cropped at the frame edge and ignores viewport-clipped art, padded viewports, defs-only, full-canvas, or opted-out SVGs", () => {
     document.body.innerHTML = `
       <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
         <svg id="badge"><path id="badge-art" d="M 0 0 L 200 180" /></svg>
         <svg id="sprite"><use id="sprite-use" href="#icon" /></svg>
+        <svg id="corner-blob"><circle id="corner-blob-art" cx="250" cy="100" r="100" /></svg>
         <svg id="padded-viewport"><circle id="padded-art" cx="40" cy="40" r="40" /></svg>
         <svg id="defs-only"><defs><rect id="def-rect" width="200" height="200" /></defs></svg>
         <svg id="stage"><path id="stage-art" d="M 0 0 L 1920 1080" /></svg>
@@ -1701,24 +1718,32 @@ describe("layout-audit.browser coordinate-frame findings", () => {
         <svg id="allowed" data-layout-allow-overflow><rect id="allowed-art" width="200" height="200" /></svg>
       </div>
     `;
-    installGeometry({
-      root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
-      badge: rect({ left: 1710, top: 400, width: 240, height: 180 }),
-      "badge-art": rect({ left: 1710, top: 400, width: 240, height: 180 }),
-      sprite: rect({ left: 1780, top: 620, width: 160, height: 160 }),
-      "sprite-use": rect({ left: 1780, top: 620, width: 160, height: 160 }),
-      // Viewport crosses right edge by 30px, but the drawn circle sits fully inside the canvas.
-      "padded-viewport": rect({ left: 1710, top: 100, width: 240, height: 180 }),
-      "padded-art": rect({ left: 1750, top: 140, width: 80, height: 80 }),
-      "defs-only": rect({ left: 1760, top: 820, width: 200, height: 200 }),
-      "def-rect": rect({ left: 1760, top: 820, width: 200, height: 200 }),
-      stage: rect({ left: -20, top: 0, width: 1960, height: 1080 }),
-      "stage-art": rect({ left: -20, top: 0, width: 1960, height: 1080 }),
-      sparkle: rect({ left: 1900, top: 20, width: 30, height: 30 }),
-      "sparkle-art": rect({ left: 1900, top: 20, width: 30, height: 30 }),
-      allowed: rect({ left: 1800, top: 200, width: 200, height: 200 }),
-      "allowed-art": rect({ left: 1800, top: 200, width: 200, height: 200 }),
-    });
+    installGeometry(
+      {
+        root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        badge: rect({ left: 1710, top: 400, width: 240, height: 180 }),
+        "badge-art": rect({ left: 1710, top: 400, width: 240, height: 180 }),
+        sprite: rect({ left: 1780, top: 620, width: 160, height: 160 }),
+        "sprite-use": rect({ left: 1780, top: 620, width: 160, height: 160 }),
+        // On-canvas 300x200 SVG clips its overflowing circle at right=1900 (no visible canvas breach).
+        "corner-blob": rect({ left: 1600, top: 0, width: 300, height: 200 }),
+        "corner-blob-art": rect({ left: 1750, top: 0, width: 200, height: 200 }),
+        // Viewport crosses right edge by 30px, but the drawn circle sits fully inside the canvas.
+        "padded-viewport": rect({ left: 1710, top: 100, width: 240, height: 180 }),
+        "padded-art": rect({ left: 1750, top: 140, width: 80, height: 80 }),
+        "defs-only": rect({ left: 1760, top: 820, width: 200, height: 200 }),
+        "def-rect": rect({ left: 1760, top: 820, width: 200, height: 200 }),
+        stage: rect({ left: -20, top: 0, width: 1960, height: 1080 }),
+        "stage-art": rect({ left: -20, top: 0, width: 1960, height: 1080 }),
+        sparkle: rect({ left: 1900, top: 20, width: 30, height: 30 }),
+        "sparkle-art": rect({ left: 1900, top: 20, width: 30, height: 30 }),
+        allowed: rect({ left: 1800, top: 200, width: 200, height: 200 }),
+        "allowed-art": rect({ left: 1800, top: 200, width: 200, height: 200 }),
+      },
+      {
+        "corner-blob": { overflow: "hidden", overflowX: "hidden", overflowY: "hidden" },
+      },
+    );
     installAuditScript();
 
     const issues = runAudit().filter((issue) => issue.code === "panel_out_of_canvas");

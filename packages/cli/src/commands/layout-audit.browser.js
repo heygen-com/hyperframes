@@ -2565,7 +2565,7 @@
   const SVG_ART_SELECTOR =
     "path, circle, rect, polygon, polyline, ellipse, line, text, image, use, foreignObject";
 
-  // Union the rendered rects of visible drawn children so a padded <svg> viewport never false-positives.
+  // Union visible drawn children, clipped to the <svg> viewport when overflow clips.
   function standaloneSvgArtRect(element) {
     if (element.tagName.toLowerCase() !== "svg" || element.ownerSVGElement) return null;
     const rects = [];
@@ -2573,7 +2573,10 @@
       if (child.closest(CONNECTOR_SKIP_CONTAINERS) || !isVisibleElement(child)) continue;
       rects.push(toRect(child.getBoundingClientRect()));
     }
-    return unionRects(rects);
+    const art = unionRects(rects);
+    if (!art) return null;
+    const clip = overflowRegion(element, getComputedStyle(element));
+    return clip ? cropRect(art, clip) : art;
   }
 
   function hasFlaggedAncestor(element, flagged) {
@@ -2583,9 +2586,12 @@
     return false;
   }
 
-  // Strict mutex with canvas_overflow: any direct or descendant text breach cedes ownership to canvas_overflow.
-  function hasBreachingText(element, rootRect, tolerance) {
-    for (const node of [element, ...Array.from(element.querySelectorAll("*"))]) {
+  // Hero panels cede only on direct text breach; compact text pills cede on any descendant text breach.
+  function hasBreachingText(element, rootRect, tolerance, includeDescendants) {
+    const nodes = includeDescendants
+      ? [element, ...Array.from(element.querySelectorAll("*"))]
+      : [element];
+    for (const node of nodes) {
       if (!hasOwnTextCandidate(node, true)) continue;
       const textRect = textRectFor(node, true);
       if (textRect && overflowFor(textRect, rootRect, tolerance)) return true;
@@ -2593,7 +2599,7 @@
     return false;
   }
 
-  function edgeCropCandidate(element, rootRect, rootArea, tolerance, floor, compactFloor) {
+  function edgeCropCandidate(element, rootRect, rootArea, floor, compactFloor) {
     const painted = isPaintedPanel(element);
     const artRect = painted ? null : standaloneSvgArtRect(element);
     if (!painted && !artRect) return null;
@@ -2603,16 +2609,17 @@
     if (artRect && area < STANDALONE_SVG_MIN_AREA) return null;
     const text = textContentFor(element);
     const isHero = area >= rootArea * PANEL_HERO_AREA_FRACTION;
-    const isCompactTextPanel = painted && text.length > 0 && !isHero;
-    const breachFloor = isCompactTextPanel || artRect ? compactFloor : floor;
+    const compactTextPanel = painted && text.length > 0 && !isHero;
+    const breachFloor = compactTextPanel || artRect ? compactFloor : floor;
     const overflow = overflowFor(rect, rootRect, breachFloor);
     if (!overflow) return null;
     return {
       rect,
       overflow,
       text,
+      compactTextPanel,
       standaloneSvg: Boolean(artRect),
-      severity: isHero || isCompactTextPanel || artRect ? "warning" : "info",
+      severity: isHero || compactTextPanel || artRect ? "warning" : "info",
     };
   }
 
@@ -2628,16 +2635,10 @@
     const flagged = new Set();
     for (const element of Array.from(root.querySelectorAll("*"))) {
       if (!isVisibleElement(element) || hasAllowOverflowFlag(element)) continue;
-      if (escapedElements.has(element) || hasBreachingText(element, rootRect, tolerance)) continue;
-      const candidate = edgeCropCandidate(
-        element,
-        rootRect,
-        rootArea,
-        tolerance,
-        floor,
-        compactFloor,
-      );
+      if (escapedElements.has(element)) continue;
+      const candidate = edgeCropCandidate(element, rootRect, rootArea, floor, compactFloor);
       if (!candidate) continue;
+      if (hasBreachingText(element, rootRect, tolerance, candidate.compactTextPanel)) continue;
       if (hasFlaggedAncestor(element, flagged)) {
         flagged.add(element);
         continue;
