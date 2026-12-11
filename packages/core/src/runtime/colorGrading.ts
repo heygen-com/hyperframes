@@ -2200,13 +2200,99 @@ function hideFromView(element: HTMLElement): void {
   }
 }
 
-/** The filter the page gives `element`, read with grading's hide lifted for that one synchronous read. */
+function styleRuleMatchesElement(
+  styleRule: CSSStyleRule,
+  element: HTMLElement,
+  nested: boolean,
+): boolean {
+  if (nested) return true;
+  try {
+    return element.matches(styleRule.selectorText);
+  } catch {
+    return true;
+  }
+}
+
+function styleRuleMayFilterElement(
+  styleRule: CSSStyleRule,
+  element: HTMLElement,
+  nested: boolean,
+): boolean {
+  const declaresFilter =
+    styleRule.style.getPropertyValue("filter") !== "" ||
+    styleRule.style.getPropertyValue("all") !== "";
+  if (declaresFilter && styleRuleMatchesElement(styleRule, element, nested)) return true;
+  const childRules = (styleRule as CSSStyleRule & { cssRules?: CSSRuleList }).cssRules;
+  return childRules ? ruleListMayFilterElement(childRules, element, true) : false;
+}
+
+function ruleMayFilterElement(rule: CSSRule, element: HTMLElement, nested: boolean): boolean {
+  if ("style" in rule && "selectorText" in rule) {
+    return styleRuleMayFilterElement(rule as CSSStyleRule, element, nested);
+  }
+  if ("styleSheet" in rule) return true;
+  if ("cssRules" in rule) {
+    return ruleListMayFilterElement(
+      (rule as CSSGroupingRule).cssRules,
+      element,
+      nested || "start" in rule,
+    );
+  }
+  return false;
+}
+
+function ruleListMayFilterElement(
+  rules: CSSRuleList,
+  element: HTMLElement,
+  nested: boolean,
+): boolean {
+  for (let i = 0; i < rules.length; i += 1) {
+    const rule = rules[i];
+    if (rule && ruleMayFilterElement(rule, element, nested)) return true;
+  }
+  return false;
+}
+
+function hasDirectAuthorFilter(element: HTMLElement): boolean {
+  if (element.style.filter !== "" || element.style.getPropertyValue("all") !== "") return true;
+  if (element.hasAttribute("filter")) return true;
+  return typeof element.getAnimations === "function" && element.getAnimations().length > 0;
+}
+
+function sheetMayFilterElement(
+  sheet: CSSStyleSheet,
+  hideSheet: CSSStyleSheet,
+  element: HTMLElement,
+): boolean {
+  if (sheet === hideSheet || sheet.disabled) return false;
+  try {
+    return ruleListMayFilterElement(sheet.cssRules, element, false);
+  } catch {
+    return true;
+  }
+}
+
+function mayHaveAuthorFilter(element: HTMLElement, hideSheet: CSSStyleSheet): boolean {
+  const doc = element.ownerDocument;
+  if (hasDirectAuthorFilter(element)) return true;
+  if (element.getRootNode() !== doc || (doc.adoptedStyleSheets?.length ?? 0) > 0) return true;
+  for (let i = 0; i < doc.styleSheets.length; i += 1) {
+    const sheet = doc.styleSheets[i];
+    if (sheet && sheetMayFilterElement(sheet, hideSheet, element)) return true;
+  }
+  return false;
+}
+
+/** The filter the page gives `element`, read with grading's hide lifted only when an author filter can apply. */
 function ownFilter(element: HTMLElement): string {
   const sheet = element.ownerDocument.querySelector<HTMLStyleElement>(
     `style[${HIDE_STYLE_ATTR}]`,
   )?.sheet;
   if (!sheet || !element.hasAttribute(COLOR_GRADING_SOURCE_HIDDEN_ATTR)) {
     return window.getComputedStyle(element).filter;
+  }
+  if (!mayHaveAuthorFilter(element, sheet)) {
+    return "none";
   }
   sheet.disabled = true;
   try {

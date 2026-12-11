@@ -1530,7 +1530,8 @@ describe("createColorGradingRuntime", () => {
     document.body.appendChild(wrapper);
 
     const styleEl = document.createElement("style");
-    styleEl.textContent = ".parent-blur img { filter: blur(4px); }";
+    styleEl.textContent =
+      ".parent-blur img { filter: blur(4px); } .var-blur img { filter: blur(var(--fx-blur)); }";
     document.head.appendChild(styleEl);
 
     // jsdom ignores sheet.disabled during CSSOM matching, so mirror browser filter resolution.
@@ -1575,16 +1576,33 @@ describe("createColorGradingRuntime", () => {
       // Seed steady state after the first draw.
       expect(runtime.redraw()).toBe(1);
 
+      const hideSheet = document.querySelector<HTMLStyleElement>(
+        "style[data-hf-color-grading-hide]",
+      )?.sheet;
+      if (!hideSheet) throw new Error("Expected hide stylesheet");
+      let sheetDisabledWrites = 0;
+      let hideSheetDisabled = hideSheet.disabled;
+      Object.defineProperty(hideSheet, "disabled", {
+        configurable: true,
+        get: () => hideSheetDisabled,
+        set: (value: boolean) => {
+          sheetDisabledWrites += 1;
+          hideSheetDisabled = value;
+        },
+      });
+
       const setPropSpy = vi.spyOn(canvas.style, "setProperty");
       const setAttrSpy = vi.spyOn(image, "setAttribute");
 
       expect(runtime.redraw()).toBe(1);
+      expect(sheetDisabledWrites).toBe(0);
       expect(setPropSpy).not.toHaveBeenCalled();
       expect(setAttrSpy).not.toHaveBeenCalled();
 
       // Parent class change updates canvas filter without mutating the graded element.
       wrapper.className = "parent-blur";
       expect(runtime.redraw()).toBe(1);
+      expect(sheetDisabledWrites).toBe(2);
       expect(canvas.style.filter).toBe("blur(4px)");
 
       // CSS custom property change updates canvas filter.
@@ -1603,6 +1621,13 @@ describe("createColorGradingRuntime", () => {
       firstRule.style.filter = "sepia(1)";
       expect(runtime.redraw()).toBe(1);
       expect(canvas.style.filter).toBe("sepia(1)");
+
+      // Removing the matching class stops hide-sheet toggles again.
+      wrapper.className = "";
+      sheetDisabledWrites = 0;
+      expect(runtime.redraw()).toBe(1);
+      expect(sheetDisabledWrites).toBe(0);
+      expect(canvas.style.filter).toBe("none");
     } finally {
       computedSpy.mockRestore();
       styleEl.remove();
