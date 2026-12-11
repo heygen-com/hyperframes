@@ -333,7 +333,6 @@ export function plainReceiver(receiver: unknown): boolean {
   return bound?.how === "value" && plainMade(bound.value);
 }
 
-/** What a pattern of a declaration or an assignment takes its keys from, or null. */
 export function destructured(key: Ast): unknown {
   const pattern = index.parents.get(key);
   const holder = pattern && index.parents.get(pattern);
