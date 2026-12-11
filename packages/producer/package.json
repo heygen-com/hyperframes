@@ -64,7 +64,7 @@
   "scripts": {
     "build": "bun run build:hf-early-stub && bun run --cwd ../.. build:hyperframes-runtime:modular && node build.mjs",
     "build:hf-early-stub": "bun run scripts/build-hf-early-stub.ts",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "node ../../node_modules/typescript-native/bin/tsc --noEmit",
     "parity:check": "tsx src/parity-harness.ts",
     "parity:fixtures": "tsx src/parity-fixtures.ts",
     "parity:fixtures:ci": "tsx src/parity-fixtures.ts",

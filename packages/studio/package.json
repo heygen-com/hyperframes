@@ -109,7 +109,7 @@
   "scripts": {
     "dev": "bun --bun ./node_modules/.bin/vite --host 127.0.0.1",
     "build": "vite build && tsup",
-    "typecheck": "tsc --noEmit -p tsconfig.check.json",
+    "typecheck": "node ../../node_modules/typescript-native/bin/tsc --noEmit -p tsconfig.check.json",
     "test": "vitest run",
     "test:edit-accuracy": "bun tests/e2e/edit-accuracy/run.mjs",
     "test:edit-accuracy:timings": "node tests/e2e/edit-accuracy/timings.mjs",
