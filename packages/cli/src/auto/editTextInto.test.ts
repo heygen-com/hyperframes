@@ -67,7 +67,6 @@ function refused(line: string): void {
 const kept = (line: string) => expect(reachAdded(PAGE, added(line))).toBeNull();
 
 describe("text or nodes put into an element that may be a script or a style", () => {
-  // Each fails without the fix: words written out were judged only as words, never by where they land.
   it.each(
     TARGETS.flatMap(([where, target]) =>
       WRITES.map(([how, write]) => [`${how} into ${where}`, write(target)]),
@@ -107,6 +106,12 @@ describe("text or nodes put into an element that may be a script or a style", ()
     ["a new element put into the title", 'title.append(document.createElement("i"));'],
     ["a number for the title", "title.textContent = P.gap * 2;"],
     ["a tween's words-free keys", 'tl.to("#title", { x: 10, opacity: 0.5 });'],
+    ["a style beside the page's own words for the title", "title.style.opacity = P.gap / 10;"],
+    ["a dataset value", "title.dataset.at = String(P.gap);"],
+    ["a dataset value named like a lookup", "box.dataset.item = P.title;"],
+    ["a plain object's own function", "const o3 = {};\n  o3.map = (x) => x;"],
+    ["words for a plain object", 'const o2 = {};\n  o2.text = "b";'],
+    ["words for the values", 'P.text = "Hi";'],
   ])("keeps %s", (_, line) => kept(line));
 });
 

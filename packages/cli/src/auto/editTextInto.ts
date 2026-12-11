@@ -83,6 +83,7 @@ interface Bound {
   value: unknown;
   scope: Ast;
   how: "value" | "item";
+  fixed: boolean;
 }
 
 interface Index {
@@ -122,10 +123,12 @@ function declared(node: Ast, sites: Sites, parents: WeakMap<object, Ast>): void 
   const types = node.kind === "var" ? VAR_SCOPES : SCOPE_TYPES;
   for (const one of node.declarations as Ast[]) {
     const id = one.id as Ast;
+    const scope = scopeAbove(node, types, parents);
     const bound: Bound = {
       value: loop ? loop.right : one.init,
-      scope: scopeAbove(node, types, parents),
+      scope,
       how: loop ? "item" : "value",
+      fixed: node.kind === "const" || scope.type !== "Program",
     };
     for (const name of boundBy(id)) site(sites, name, id.type === "Identifier" ? bound : null);
   }
@@ -148,7 +151,7 @@ function params(fn: Ast, sites: Sites, parents: WeakMap<object, Ast>): void {
   (fn.params as Ast[]).forEach((param, k) => {
     const item = k === 0 && list && param.type === "Identifier";
     for (const name of boundBy(param))
-      site(sites, name, item ? { value: list, scope: fn, how: "item" } : null);
+      site(sites, name, item ? { value: list, scope: fn, how: "item", fixed: true } : null);
   });
 }
 
@@ -301,8 +304,41 @@ function heldBy(node: unknown, depth = 0): Held {
   return HELD_BY[at.type]?.(at, depth) ?? null;
 }
 
+const PLAIN_MADE = words("ObjectExpression ArrayExpression");
+
+function plainMade(value: unknown): boolean {
+  const at = unwrap(value);
+  if (!isAst(at)) return false;
+  if (PLAIN_MADE.has(at.type)) return true;
+  const callee = at.type === "CallExpression" ? (at.callee as Ast) : null;
+  const first = (at.arguments as unknown[] | undefined)?.[0];
+  return (
+    callee?.type === "MemberExpression" &&
+    unbound(callee.object, "Object") &&
+    nameOf(callee.property) === "assign" &&
+    isAst(first) &&
+    PLAIN_MADE.has(first.type)
+  );
+}
+
+/** A receiver that holds no node: an element's dataset, or a name given only an object or a list written out. */
+export function plainReceiver(receiver: unknown): boolean {
+  const at = unwrap(receiver);
+  if (!isAst(at)) return false;
+  if (at.type === "MemberExpression") return !at.computed && nameOf(at.property) === "dataset";
+  const bound = at.type === "Identifier" ? boundAt(at) : null;
+  return bound?.how === "value" && plainMade(bound.value);
+}
+
+/** What a receiver name was given, where no script can give it another value; null otherwise. */
+export function fixedValue(receiver: unknown): Ast | null {
+  const at = unwrap(receiver);
+  const bound = isAst(at) && at.type === "Identifier" ? boundAt(at) : null;
+  return bound?.fixed && isAst(bound.value) ? bound.value : null;
+}
+
 export const landsInOther = (name: string, receiver: unknown): boolean =>
-  !BESIDE.has(name) && heldBy(receiver) === "other";
+  (!BESIDE.has(name) && heldBy(receiver) === "other") || plainReceiver(receiver);
 
 const MAKES = words("createElement createElementNS");
 
