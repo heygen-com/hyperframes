@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -90,6 +90,25 @@ test("two steps in one job each run and print only their own output", onWindows,
   assert.equal(second.status, 0, second.stderr);
   assert.match(second.stdout, /second step/);
   assert.doesNotMatch(second.stdout, /first step/);
+});
+
+// fails without the fix: a hook that times out skips its tests and vitest prints only a FAIL line, no ×.
+test("a file whose hook failed also gets the busiest processes", onWindows, () => {
+  const line =
+    " \u001b[41m\u001b[1m FAIL \u001b[22m\u001b[49m \u001b[30m\u001b[46m browser \u001b[49m\u001b[39m src/slow.browser.test.ts";
+  const step = runStep(["start", `${line} > a page that shows a dialog`], 1, 7000, true);
+  assert.notEqual(step.status, 0, step.stderr);
+  assert.ok(step.stdout.includes(CPU), step.stdout);
+});
+
+// fails without the fix: the samples lived only in memory, so a failure the trigger missed left no trace.
+test("every CPU sample is kept in the job's deadline-cpu.log", onWindows, () => {
+  const dir = mkdtempSync(join(tmpdir(), "deadline-"));
+  const step = runStep(["all fine"], 0, 7000, true, dir);
+  assert.equal(step.status, 0, step.stderr);
+  const kept = join(dir, "deadline-cpu.log");
+  assert.ok(existsSync(kept), "no deadline-cpu.log");
+  assert.match(readFileSync(kept, "utf8"), /^\d\d:\d\d:\d\dZ total \d+% of \d+ cores: /m);
 });
 
 // fails without the fix: the Studio shards and the once-only checks ran bare, so their timeouts printed no CPU samples.
