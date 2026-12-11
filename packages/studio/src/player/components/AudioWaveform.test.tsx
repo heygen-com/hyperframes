@@ -377,4 +377,35 @@ describe("AudioWaveform", () => {
       { top: "0px", height: "calc(100% - 0px)" },
     ]);
   });
+
+  it("renders the waveform unavailable error chip with readable theme tokens", () => {
+    leaseSpy.mockImplementation(() => ({ status: "error" as const }) as never);
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    mounted.push(root);
+
+    act(() => {
+      root.render(
+        <AudioWaveform
+          audioUrl="/media/broken.wav"
+          label=""
+          labelColor="#fff"
+          projectId="project-a"
+          sessionEpoch={1}
+          priority="visible"
+        />,
+      );
+    });
+
+    const chip = Array.from(host.querySelectorAll("span")).find((el) =>
+      el.textContent?.includes("waveform unavailable"),
+    );
+    expect(chip).toBeTruthy();
+    expect(chip?.className).toContain("bg-surface");
+    expect(chip?.className).toContain("text-text-2");
+    expect(chip?.className).toContain("border-border");
+    expect(chip?.className).not.toContain("bg-black/");
+    expect(chip?.className).not.toContain("text-neutral-");
+  });
 });

@@ -29,16 +29,32 @@ const SOURCE = [
   "testsrc2=size=320x240:rate=30:duration=2,noise=alls=12:allf=t",
 ];
 
-const options = (codec: "h264" | "h265"): EncoderOptions => ({
+const options = (codec: "h264" | "h265" | "vp9" | "prores"): EncoderOptions => ({
   fps: { num: 30, den: 1 },
   width: 320,
   height: 240,
   codec,
-  preset: "medium",
+  preset: codec === "prores" ? "4444" : "medium",
   quality: 23,
+  ...(codec === "prores" ? { pixelFormat: "yuva444p10le" } : {}),
 });
 
-const threadsOf = (args: string[]) => args[args.indexOf("-threads") + 1];
+const inputThreadsOf = (args: string[]) => {
+  const inputIdx = args.indexOf("-i");
+  const idx = args.indexOf("-threads");
+  return idx !== -1 && idx < inputIdx ? args[idx + 1] : undefined;
+};
+
+const outputThreadsOf = (args: string[]) => {
+  const cvIdx = args.indexOf("-c:v");
+  const idx = args.indexOf("-threads", cvIdx);
+  return idx !== -1 ? args[idx + 1] : undefined;
+};
+
+const filterThreadsOf = (args: string[]) => {
+  const idx = args.indexOf("-filter_threads");
+  return idx !== -1 ? args[idx + 1] : undefined;
+};
 
 describe("software encoder thread count", () => {
   it("takes the CPU quota and floors at one", () => {
@@ -48,31 +64,63 @@ describe("software encoder thread count", () => {
     expect(args).toEqual(["-threads", "6", "-threads", "1"]);
   });
 
-  it("caps libx265 at 16 threads and leaves libx264 uncapped", () => {
+  it("caps libx265 at 16 threads and leaves libx264, libvpx-vp9, and prores_ks uncapped", () => {
     const x265: string[] = [];
     const x264: string[] = [];
+    const vp9: string[] = [];
+    const prores: string[] = [];
     appendSoftwareEncoderThreadsArg(x265, "libx265", 64);
     appendSoftwareEncoderThreadsArg(x264, "libx264", 64);
-    expect([x265, x264]).toEqual([
+    appendSoftwareEncoderThreadsArg(vp9, "libvpx-vp9", 64);
+    appendSoftwareEncoderThreadsArg(prores, "prores_ks", 64);
+    expect([x265, x264, vp9, prores]).toEqual([
       ["-threads", "16"],
+      ["-threads", "64"],
+      ["-threads", "64"],
       ["-threads", "64"],
     ]);
   });
 
-  it.each(["h264", "h265"] as const)(
-    "pins %s threads in both encoders to the quota, not the host",
+  it.each(["h264", "h265", "vp9", "prores"] as const)(
+    "pins %s input decode, filter, and encoder threads in both encoders to the quota, not the host",
     (codec) => {
       const seen = new Set<string | undefined>();
+      const out = codec === "prores" ? "out.mov" : codec === "vp9" ? "out.webm" : "out.mp4";
       for (const cores of [8, 16, 64]) {
         host.cores = cores;
-        seen.add(threadsOf(buildEncoderArgs(options(codec), SOURCE, "out.mp4")));
-        seen.add(
-          threadsOf(
-            buildStreamingArgs({ ...options(codec), preset: "medium" } as never, "out.mp4"),
-          ),
+        const chunkArgs = buildEncoderArgs(options(codec), SOURCE, out);
+        const streamArgs = buildStreamingArgs(
+          {
+            ...options(codec),
+            imageFormat: codec === "prores" || codec === "vp9" ? "png" : "jpeg",
+          } as never,
+          out,
         );
+        for (const args of [chunkArgs, streamArgs]) {
+          seen.add(inputThreadsOf(args));
+          seen.add(filterThreadsOf(args));
+          seen.add(outputThreadsOf(args));
+        }
       }
       expect([...seen]).toEqual(["6"]);
+    },
+  );
+
+  it.each(["h264", "vp9", "prores"] as const)(
+    "forwards explicit softwareEncoderThreads to %s decode, filter, and encoder args in streaming mode",
+    (codec) => {
+      const out = codec === "prores" ? "out.mov" : codec === "vp9" ? "out.webm" : "out.mp4";
+      const args = buildStreamingArgs(
+        {
+          ...options(codec),
+          imageFormat: codec === "prores" || codec === "vp9" ? "png" : "jpeg",
+          softwareEncoderThreads: 3,
+        } as never,
+        out,
+      );
+      expect(inputThreadsOf(args)).toBe("3");
+      expect(filterThreadsOf(args)).toBe("3");
+      expect(outputThreadsOf(args)).toBe("3");
     },
   );
 });
