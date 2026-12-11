@@ -255,7 +255,6 @@ const CALLED = new WeakSet<object>();
 const CALLBACKS = new WeakSet<object>();
 const STYLED = new WeakSet<object>();
 const READ_INTO = new WeakSet<object>();
-// Uses that turn a value into a number, a string or a test: a tween function read there is never called.
 const SPENT = new WeakSet<object>();
 let source = "";
 let pageMakers: Makers = makersOf([]);
@@ -336,7 +335,6 @@ const onThis: Handler = (node, into) => {
   return null;
 };
 
-// A pattern's named groups become the keys of the object its match returns.
 function groupKeys(pattern: string, node: Ast, into: Reach): void {
   for (const [, name = ""] of pattern.matchAll(/\(\?<([^>=!]+)>/g)) {
     bump(into.keys, name);
@@ -472,7 +470,6 @@ function writeTarget(
     WRITES[one.type]?.(one, one === target ? value : null, whole, into, scopes);
 }
 
-// `a ||= b` hands on `a` itself when it is kept; every other assignment hands on the value written or a number.
 const LOGICAL_SET = words("&&= ||= ??=");
 
 const onAssignment: Handler = (node, into, scopes) => {

@@ -1,28 +1,22 @@
-// Text or a node put into a script element that has not run becomes its code, and into a style element its rules, so a
-// write of text or nodes counts as new unless the element it lands in is shown to be another element: one made from a
-// literal tag, or one a lookup finds by a selector whose last part names a tag. A tag is fixed for an element's life,
-// so no later script can change it.
+// Text put into a script that has not run becomes its code, and into a style its rules: a write counts as new unless
+// it lands in an element made from, or found by a selector naming, another tag, which no later script can change.
 import { words } from "./editPieces.js";
 import { type Ast, boundBy, childrenOf, isAst, isFunctionNode, nameOf } from "./editScope.js";
 
-/** Setters that put text into the node they are set on. */
 export const TEXT_INTO = words("textContent innerText outerText nodeValue data text");
 
-/** Calls that put text or nodes into, or beside, the node they are called on. */
 export const NODES_INTO = words(
   "append prepend before after replaceChildren replaceWith appendChild insertBefore replaceChild " +
     "insertAdjacentText insertAdjacentElement appendData insertData replaceData deleteData moveBefore insertNode " +
     "surroundContents",
 );
 
-/** Writes and calls that put text or nodes beside the node they are on, into a parent the check does not follow. */
 const BESIDE = words("before after replaceWith insertAdjacentText insertAdjacentElement outerText");
 const FIRST_PUT = words(
   "appendChild insertBefore replaceChild moveBefore insertNode surroundContents",
 );
 const ALL_PUT = words("append prepend replaceChildren before after replaceWith");
 
-/** Lookups the check reads as the DOM's own: a script that sets one of these names makes its own. */
 export const LOOKUPS = words(
   "querySelector querySelectorAll closest createElement createElementNS getElementsByTagName getElementById " +
     "getElementsByClassName item at find filter slice forEach map some every flatMap",
@@ -180,7 +174,6 @@ function indexOf(tree: Ast): Index {
   return { parents, bound };
 }
 
-/** Reads the script's names once, before its writes are judged. */
 export function textIntoScript(tree: Ast): void {
   const found = INDEXES.get(tree) ?? indexOf(tree);
   INDEXES.set(tree, found);
@@ -288,7 +281,6 @@ function heldBy(node: unknown, depth = 0): Held {
   return HELD_BY[at.type]?.(at, depth) ?? null;
 }
 
-/** Whether text a write named `name` puts in lands only in an element known to be neither a script nor a style. */
 export const landsInOther = (name: string, receiver: unknown): boolean =>
   !BESIDE.has(name) && heldBy(receiver) === "other";
 
@@ -307,13 +299,10 @@ function madeElement(node: unknown): boolean {
   );
 }
 
-/** Whether a call puts in only new elements, which add nothing to the text a script runs or a style reads. */
 function elementsOnly(name: string, args: unknown[]): boolean {
   const put = FIRST_PUT.has(name) ? args.slice(0, 1) : ALL_PUT.has(name) ? args : [];
   return put.length > 0 && put.every(madeElement);
 }
 
-/** Whether what a call named `name` puts in lands only in an element known to be neither a script nor a style, or is
- * only elements. */
 export const callLandsInOther = (name: string, receiver: unknown, args: unknown[]): boolean =>
   elementsOnly(name, args) || landsInOther(name, receiver);

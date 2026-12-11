@@ -73,8 +73,7 @@ export function noteAdded(
     while (el?.lastElementChild) el = el.lastElementChild;
     return el;
   };
-  // The parser may hand a script to the record before all of its code has arrived: it is then the document's last
-  // element, the document is still loading and no other script is running.
+  // A script the parser has not finished filling is the last element of a loading document, with no script running.
   const filling = (el: Element) =>
     parsing && el === lastElement() && [null, el].includes(document.currentScript);
   const code = (el: Element, text: string | null | undefined) => {
@@ -89,8 +88,6 @@ export function noteAdded(
     for (const child of Array.from(el.childNodes)) inScript.set(child, el);
     code(el, el.textContent);
   };
-  // Read as editAddress's textAddresses reads CSS, by its url() and string forms only, so served style text notes
-  // nothing the page's own addresses do not hold. This function runs from its source text, so it cannot import it.
   const decoded = (css: string) =>
     css
       .replace(/\/\*[\s\S]*?\*\//g, "")
