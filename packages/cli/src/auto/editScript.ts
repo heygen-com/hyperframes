@@ -701,7 +701,7 @@ const onCall: Handler = (node, into, scopes) => {
 
 function declaredInto(names: string[], how: string, into: Reach): void {
   for (const name of names)
-    if (windowName(name)) bump(into.forms, `the name "${name}" declared ${how}`);
+    if (GUARDED.has(name)) bump(into.forms, `the name "${name}" declared ${how}`);
 }
 
 const onFunction: Handler = (node, into) => {

@@ -277,6 +277,18 @@ describe("a value is judged however an edit reaches the object a sink reads", ()
       ...after(`const Q = P;\n  gsap.to(Q, { color: ${FAR_CSS}, duration: 1 });`),
     ],
     ["a new function for the name a sink calls", ...after(`pick = () => ${FAR};`)],
+    [
+      "a callback passed by name",
+      ...after(`function setPic(o) {\n    o.avatar = ${FAR};\n  }\n  [P].forEach(setPic);`),
+    ],
+    [
+      "an arrow passed by name",
+      ...after(`const setPic = (o) => {\n    o.avatar = ${FAR};\n  };\n  [P].map(setPic);`),
+    ],
+    [
+      "a function handed to a setter of the name a sink calls",
+      ...after(`const set = (f) => {\n    pick = f;\n  };\n  set(() => ${FAR});`),
+    ],
   ])(
     "refuses a value built in code written through %s, at the edit and at the save",
     (_, old, now) => {

@@ -311,3 +311,21 @@ describe("a library whose objects pass through more names than a read follows", 
     expect(reachAdded(page, page)).toBeNull();
   });
 });
+
+describe("an object returned back through a long chain of functions", () => {
+  const chain = Array.from({ length: 1000 }, (_, i) =>
+    i ? `function f${i}() { return f${i - 1}(); }` : "function f0() { return P; }",
+  ).join("\n");
+  const page = (avatar: string) => `<!doctype html><html><body><img id="pic" src="a.png"><script>
+const P = { avatar: "${avatar}" };
+${chain}
+document.getElementById("pic").src = f999().avatar;
+</script></body></html>`;
+
+  it("is read, and the script it is followed for is judged whole", { timeout: 20_000 }, () => {
+    expect(reachAdded(page("assets/pic.png"), page("assets/pic.png"))).toBeNull();
+    expect(reachAdded(page("assets/pic.png"), page("assets/other.png"))).toMatch(
+      /written through more names than can be followed/,
+    );
+  });
+});

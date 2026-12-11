@@ -101,10 +101,6 @@ describe("names are read the way the browser binds them", () => {
     ],
     ["a constant named after a window property", ...added("const Audio = tl;")],
     ["a function named after a window property", ...added("function scroll() {}\n  scroll();")],
-    [
-      "a parameter named after another window property",
-      ...added("const lift = (screen) => screen + 1;"),
-    ],
   ])("refuses %s", (_, old, now) => {
     expect(edit(old, now)).toThrow(Refused);
   });
@@ -117,6 +113,10 @@ describe("names are read the way the browser binds them", () => {
 
   it.each([
     ["a new local of its own", "const step = 2;\n  tl.progress(step / 4);"],
+    [
+      "a function's own parameter and local named after window properties",
+      "const lift = (close) => {\n    const stop = close + 1;\n    return stop;\n  };\n  tl.progress(lift(0) / 4);",
+    ],
     [
       "a switch over a page value whose case declares its own name",
       "switch (Math.round(fade(0.3))) {\n    case 1: {\n      let step = 2;\n      tl.progress(step / 4);\n      break;\n    }\n  }",
