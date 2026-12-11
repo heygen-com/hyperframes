@@ -156,7 +156,6 @@ function replace(from: Worker, failed?: Error): void {
   handOverNext();
 }
 
-/** Starts the build worker ahead of its first job, unref'd so it never holds the host open. */
 export function warmSubCompositionWorker(): void {
   if (worker) return;
   worker = startWorker();
