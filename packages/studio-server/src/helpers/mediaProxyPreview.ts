@@ -49,7 +49,6 @@ export type PreviewApiAdapter = StudioApiAdapter & {
     bytes: number | null,
     run: () => Promise<T>,
   ) => Promise<T>;
-  /** Flush preview 200 preload headers and DOCTYPE before a cache-miss build finishes. */
   streamPreviewShell?: boolean;
 };
 
