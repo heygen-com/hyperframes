@@ -321,6 +321,8 @@ describe("agent-mode contract", () => {
       ["snapshot --at x", "--at must be"],
       ["snapshot --frames abc", "--frames must be a positive integer"],
       ["snapshot --frames -3", "--frames must be a positive integer"],
+      ["snapshot --elements=", "--elements requires a file path"],
+      ["snapshot --elements e.json --zoom #a", "drop --zoom"],
       ["compare a.html", "need 2+ paths"],
       ["compare a.html b.html --cols 0", "--cols must be"],
       ["compare a.html b.html --timeout abc", "--timeout must be a positive integer"],
