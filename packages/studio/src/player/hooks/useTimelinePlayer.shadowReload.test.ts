@@ -3,7 +3,7 @@
 
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { SHADOW_READY_BUDGETS, SHADOW_READY_TIMEOUT_MS } from "./useShadowPreviewReload";
 import {
   refusedPreviewMessage,
@@ -22,6 +22,8 @@ import {
 } from "./timelinePlayerTestHarness";
 import { sealedPreviewFrame } from "../lib/sealedPreviewFrame.test-helpers";
 import { watchPreviewFrame } from "../lib/bridgePlayback";
+import { setPreviewPageAwaited } from "./shadowPagePhase";
+import { fetchDocumentTicket } from "../lib/frameToken";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -56,6 +58,13 @@ function postFromSealed(frame: object, data: Record<string, unknown>) {
       data: { source: "hf-preview", ...data },
     }),
   );
+}
+
+/** Lets a test hide the live frame's stage: the test DOM lays nothing out, so it reports every element as seen. */
+function stubStage(live: HTMLIFrameElement, visible: boolean) {
+  let seen = visible;
+  live.checkVisibility = () => seen;
+  return (next: boolean) => void (seen = next);
 }
 
 function makeLiveIframe(): HTMLIFrameElement {
@@ -557,6 +566,85 @@ describe("shadow reload readiness and failure", () => {
     unmount(root);
   });
 
+  function sealedShadowWhileHostSays(unanswered: () => boolean) {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(setPreviewPageAwaited(unanswered));
+    const onPreviewReloadFailed = vi.fn();
+    const harness = beginReload({ onPreviewReloadFailed });
+    const { iframe: sealed } = sealedPreviewFrame();
+    sealed.setAttribute("src", "/api/projects/demo/preview/~abc/index.html");
+    act(() => harness.getApi().setShadowIframeNode(sealed));
+    return { ...harness, sealed, onPreviewReloadFailed };
+  }
+
+  // fails without the fix: a sealed reload gave up after its budgets while the server was still building its page.
+  it("keeps a sealed reload pending while the server has not answered its page, then gives it its own budgets", () => {
+    let unanswered = true;
+    const { getApi, live, onPreviewReloadFailed, root } = sealedShadowWhileHostSays(
+      () => unanswered,
+    );
+
+    act(() => void vi.advanceTimersByTime(FULL_WAIT_MS + 16_000));
+    expect(onPreviewReloadFailed).not.toHaveBeenCalled();
+    expect(getApi().previewSlots).toHaveLength(2);
+    expect(getApi().iframeRef.current).toBe(live);
+
+    unanswered = false;
+    act(() => void vi.advanceTimersByTime(FULL_WAIT_MS));
+    expect(onPreviewReloadFailed).toHaveBeenCalledTimes(1);
+    unmount(root);
+  });
+
+  it("fails a sealed reload at its budgets once the server has answered its page", () => {
+    const { onPreviewReloadFailed, root } = sealedShadowWhileHostSays(() => false);
+    act(() => void vi.advanceTimersByTime(FULL_WAIT_MS - 1));
+    expect(onPreviewReloadFailed).not.toHaveBeenCalled();
+    act(() => void vi.advanceTimersByTime(1));
+    expect(onPreviewReloadFailed).toHaveBeenCalledTimes(1);
+    unmount(root);
+  });
+
+  // fails without the fix: a sealed player adds its frame only once its frame token and ticket reads answer, so a
+  // reload on a busy app gave up with no frame while those reads still waited.
+  it("keeps a sealed reload with no frame yet pending while its player's reads are unanswered", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+    );
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      (_input, init) =>
+        new Promise((_answer, refuse) =>
+          init?.signal?.addEventListener("abort", () => refuse(new DOMException("", "AbortError"))),
+        ),
+    );
+    const onPreviewReloadFailed = vi.fn();
+    const { root } = beginReload({ onPreviewReloadFailed });
+    const read = fetchDocumentTicket("/api/projects/demo/preview");
+
+    act(() => void vi.advanceTimersByTime(FULL_WAIT_MS + 16_000));
+    expect(onPreviewReloadFailed).not.toHaveBeenCalled();
+
+    await act(async () => {
+      vi.advanceTimersByTime(90_000 - FULL_WAIT_MS - 16_000);
+      expect(await read).toBeNull();
+    });
+    act(() => void vi.advanceTimersByTime(FULL_WAIT_MS));
+    expect(onPreviewReloadFailed).toHaveBeenCalledTimes(1);
+    expect(onPreviewReloadFailed.mock.calls[0]![0]).toContain("Its page had got to: no-frame.");
+    unmount(root);
+  });
+
+  it("gives up on a sealed reload the host calls unanswered forever, once the server's page deadline has passed", () => {
+    const { onPreviewReloadFailed, root } = sealedShadowWhileHostSays(() => true);
+    act(() => void vi.advanceTimersByTime(STUDIO_PREVIEW_PAGE_DEADLINE_MS));
+    expect(onPreviewReloadFailed).not.toHaveBeenCalled();
+    act(() => void vi.advanceTimersByTime(SHADOW_READY_TIMEOUT_MS + FULL_WAIT_MS));
+    expect(onPreviewReloadFailed).toHaveBeenCalledTimes(1);
+    unmount(root);
+  });
+
   it("names the timeline when a shadow's runtime runs but never reports a length", () => {
     vi.useFakeTimers();
     vi.spyOn(console, "error").mockImplementation(() => {});
@@ -877,6 +965,84 @@ describe("shadow reload readiness and failure", () => {
     act(() => void vi.advanceTimersByTime(FULL_WAIT_MS - 1));
     expect(onPreviewReloadFailed).not.toHaveBeenCalled();
     act(() => void vi.advanceTimersByTime(1));
+    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"));
+    expect(getApi().iframeRef.current).toBe(live);
+    unmount(root);
+  });
+
+  // A hidden stage (another panel shown in its place) draws no frames for the reload, while
+  // the window itself still does: a slow page there must not run out its budgets and count as a failure.
+  it("does not spend the budget while the preview's stage is hidden, and promotes once it shows", () => {
+    vi.useFakeTimers();
+    const onPreviewReloadFailed = vi.fn();
+    const { getApi, gen, live, root } = beginReload({ onPreviewReloadFailed });
+    const seen = stubStage(live, false);
+    const shadow = makeShadowWithSpies();
+    act(() => {
+      getApi().setShadowIframeNode(shadow.iframe);
+      getApi().onShadowIframeLoad(gen);
+    });
+
+    act(() => void vi.advanceTimersByTime(FULL_WAIT_MS * 2));
+    expect(onPreviewReloadFailed).not.toHaveBeenCalled();
+    expect(getApi().previewSlots).toHaveLength(2);
+
+    seen(true);
+    act(() => getApi().onShadowReadyChange(gen, true));
+    expect(getApi().iframeRef.current).toBe(shadow.iframe);
+    unmount(root);
+  });
+
+  it("does not spend the budget while another panel covers the stage", () => {
+    vi.useFakeTimers();
+    const onPreviewReloadFailed = vi.fn();
+    const { live, root } = beginReload({ onPreviewReloadFailed });
+    live.getBoundingClientRect = () => new DOMRect(0, 0, 640, 360);
+    const panel = document.body.appendChild(document.createElement("aside"));
+    const covered = vi.spyOn(document, "elementFromPoint").mockReturnValue(panel);
+
+    act(() => void vi.advanceTimersByTime(FULL_WAIT_MS * 2));
+    expect(onPreviewReloadFailed).not.toHaveBeenCalled();
+    covered.mockRestore();
+    panel.remove();
+    unmount(root);
+  });
+
+  // Zoomed in and panned toward an edge, the stage's own centre lies past the pane, over a neighbouring panel, while
+  // the stage still fills the pane: that is a seen stage, so a silent reload still gives up.
+  it("still gives up on a silent reload when a zoomed stage's centre lies past the pane", () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const onPreviewReloadFailed = vi.fn();
+    const { live, root } = beginReload({ onPreviewReloadFailed });
+    const pane = document.body.appendChild(document.createElement("div"));
+    pane.setAttribute("aria-label", "Composition preview");
+    pane.append(live);
+    const sidebar = document.body.appendChild(document.createElement("aside"));
+    pane.getBoundingClientRect = () => new DOMRect(0, 0, 800, 800);
+    live.getBoundingClientRect = () => new DOMRect(-700, -500, 3200, 1800);
+    const sample = vi
+      .spyOn(document, "elementFromPoint")
+      .mockImplementation((x) => (x > 800 ? sidebar : live));
+
+    act(() => void vi.advanceTimersByTime(FULL_WAIT_MS));
+    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"));
+    sample.mockRestore();
+    pane.remove();
+    sidebar.remove();
+    unmount(root);
+  });
+
+  it("spends its budgets once a hidden stage shows, then fails a shadow that stays silent", () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const onPreviewReloadFailed = vi.fn();
+    const { getApi, live, root } = beginReload({ onPreviewReloadFailed });
+    const seen = stubStage(live, false);
+
+    act(() => void vi.advanceTimersByTime(FULL_WAIT_MS));
+    seen(true);
+    act(() => void vi.advanceTimersByTime(FULL_WAIT_MS));
     expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"));
     expect(getApi().iframeRef.current).toBe(live);
     unmount(root);

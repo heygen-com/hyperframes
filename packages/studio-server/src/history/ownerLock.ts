@@ -86,7 +86,7 @@ async function recordedStart(file: string, pid: number): Promise<string | null> 
 
 export async function replaceOwnFile(path: string, content: string): Promise<void> {
   await rm(path, { force: true });
-  await replaceFileAtomicallyAsync(path, content);
+  await replaceFileAtomicallyAsync(path, content, undefined, undefined, { durable: false });
 }
 
 async function recordStart(file: string): Promise<void> {
@@ -182,15 +182,16 @@ async function releaseOwn(file: string): Promise<void> {
 }
 
 /**
- * Removes a dead owner's lock under an evict lock, re-reading the owner, so a live owner's lock survives. False when
- * another evictor holds it. ponytail: a crashed evictor's lock is cleared unguarded; racing that can give two owners.
+ * Removes a dead owner's lock under an evict lock, re-reading the owner so a live owner's lock survives. False only
+ * while a live evictor holds it. ponytail: a crashed evictor's lock is cleared unguarded; a race may give two owners.
  */
 async function evictDeadOwner(file: string): Promise<boolean> {
   const evictor = `${file}.evict`;
   if (!(await claim(evictor))) {
     const holder = await ownerOf(evictor);
-    if (holder !== null && (await deadHolder(evictor, holder))) await rm(evictor, { force: true });
-    return false;
+    if (holder === null || !(await deadHolder(evictor, holder))) return false;
+    await rm(evictor, { force: true });
+    return true;
   }
   try {
     const pid = await ownerOf(file);
@@ -207,7 +208,13 @@ async function evictDeadOwner(file: string): Promise<boolean> {
 /** The owner's url sits beside owner.pid, so readers of owner.pid from older versions see no change. */
 async function advertise(urlFile: string, url: string | undefined): Promise<void> {
   if (!url) return rm(urlFile, { force: true });
-  await replaceFileAtomicallyAsync(urlFile, JSON.stringify({ pid: process.pid, url }));
+  await replaceFileAtomicallyAsync(
+    urlFile,
+    JSON.stringify({ pid: process.pid, url }),
+    undefined,
+    undefined,
+    { durable: false },
+  );
 }
 
 /** The url `pid` advertised, only while `pid` is alive and still holds `file`. */

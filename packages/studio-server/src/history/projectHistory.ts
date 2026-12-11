@@ -53,6 +53,7 @@ import { HistoryRefusedError, inTheWay, notKept } from "./historyRefused.js";
 import {
   ID_PATH,
   isRecordedFolder,
+  mountPointOffThread,
   sameFolder,
   projectHistoryId,
   readId,
@@ -111,7 +112,7 @@ export interface ProjectHistoryOptions {
   ownerUrl?: string;
   /** A CLI turn's window from an earlier open: writes since, within its idle limit, become the entry with its id. */
   closedWindow?: ClosedWindow;
-  closedWindowAfterOwnership?: () => ClosedWindow | undefined;
+  closedWindowAfterOwnership?: () => ClosedWindow | undefined | Promise<ClosedWindow | undefined>;
   undoScope?: "own" | "everyone";
   pruneGoneProjectsBudgetMs?: number;
   ignores?: (path: string) => boolean;
@@ -291,8 +292,34 @@ interface Adoption {
 const FIRST_COPY_SLOTS_IN_PROCESS = 4;
 let firstCopiesRunning = 0;
 const firstCopiesWaiting: (() => void)[] = [];
+let lastFirstCopyAt = 0;
+/** Copies waiting for a slot, by wait length, oldest first with when each queued: one timer per wait length. */
+const queuedFirstCopies = new Map<
+  number,
+  { timer: NodeJS.Timeout; owes: Map<() => void, number> }
+>();
 
-const firstCopyProgress = new Set<() => void>();
+function oweQueuedPastWait(ms: number): void {
+  const queued = queuedFirstCopies.get(ms);
+  if (!queued) return;
+  for (const [owe, queuedAt] of queued.owes) {
+    const left = Math.max(queuedAt, lastFirstCopyAt) + ms - performance.now();
+    if (left > 0) {
+      queued.timer = setTimeout(oweQueuedPastWait, left, ms);
+      return;
+    }
+    queued.owes.delete(owe);
+    owe();
+  }
+  queuedFirstCopies.delete(ms);
+}
+
+function leaveFirstCopyQueue(ms: number, owe: () => void): void {
+  const queued = queuedFirstCopies.get(ms);
+  if (!queued?.owes.delete(owe) || queued.owes.size) return;
+  clearTimeout(queued.timer);
+  queuedFirstCopies.delete(ms);
+}
 
 async function inFirstCopySlot<T>(copy: () => Promise<T>): Promise<T> {
   if (firstCopiesRunning < FIRST_COPY_SLOTS_IN_PROCESS) firstCopiesRunning += 1;
@@ -303,31 +330,31 @@ async function inFirstCopySlot<T>(copy: () => Promise<T>): Promise<T> {
     const next = firstCopiesWaiting.shift();
     if (next) next();
     else firstCopiesRunning -= 1;
-    for (const restart of firstCopyProgress) restart();
+    lastFirstCopyAt = performance.now();
   }
 }
 
-/** Owed `ms` after its read starts; while queued, `ms` after the last first copy that finished. */
+/** Owed `ms` after its read starts; while queued, `ms` after it queued or the last first copy finished. */
 function firstCopyOrOwed(copy: () => Promise<Copied>, ms: number) {
   let timer: NodeJS.Timeout | undefined;
   let settled = false;
   let owe = () => {};
   const owed = new Promise<"changing">((resolve) => (owe = () => resolve("changing")));
-  const restart = () => {
-    clearTimeout(timer);
-    if (!settled) timer = setTimeout(owe, ms);
-  };
-  firstCopyProgress.add(restart);
-  restart();
+  const queued = queuedFirstCopies.get(ms);
+  if (queued) queued.owes.set(owe, performance.now());
+  else
+    queuedFirstCopies.set(ms, {
+      timer: setTimeout(oweQueuedPastWait, ms, ms),
+      owes: new Map([[owe, performance.now()]]),
+    });
   const work = inFirstCopySlot(() => {
-    firstCopyProgress.delete(restart);
-    restart();
+    leaveFirstCopyQueue(ms, owe);
+    if (!settled) timer = setTimeout(owe, ms);
     return copy();
   });
   const result = Promise.race([work, owed]).finally(() => {
     settled = true;
     clearTimeout(timer);
-    firstCopyProgress.delete(restart);
   });
   return { work, result };
 }
@@ -469,6 +496,7 @@ interface OpenedFolder {
   id: string | null;
   foldsCase: boolean;
   recorded: boolean;
+  mount: string | undefined;
 }
 
 async function readOpenedFolder(dir: string, home: string): Promise<OpenedFolder> {
@@ -477,8 +505,11 @@ async function readOpenedFolder(dir: string, home: string): Promise<OpenedFolder
     readIdOffThread(dir),
     ignoresCase(dir),
   ]);
-  const recorded = folder !== undefined && (await isRecordedFolder(home, folder));
-  return { folder, id, foldsCase, recorded };
+  const [recorded, mount] =
+    folder !== undefined
+      ? await Promise.all([isRecordedFolder(home, folder), mountPointOffThread(dir, folder)])
+      : [false, undefined];
+  return { folder, id, foldsCase, recorded, mount };
 }
 
 const blocks = (removed: string, added: string) =>
@@ -572,7 +603,7 @@ class TrackedFiles extends Map<string, Tracked> {
 class Engine {
   readonly dir: string;
   readonly foldsCase: boolean;
-  readonly folder: FolderIdentity & { dev: number };
+  readonly folder: FolderIdentity & { dev: number; mount?: string };
   folderNow: "here" | "gone" | "replaced" = "here";
   readonly home: string;
   log: HistoryLog = { baseline: new Map(), entries: [], pins: new Set() };
@@ -625,14 +656,14 @@ class Engine {
     readonly options: ProjectHistoryOptions,
     readonly projectId: string,
     readonly blobs: BlobStore,
-    { folder, id, foldsCase, recorded }: OpenedFolder,
+    { folder, id, foldsCase, recorded, mount }: OpenedFolder,
   ) {
     this.dir = resolve(options.projectDir);
     this.home = join(options.historyRoot, projectId);
     this.foldsCase = foldsCase;
     // Read after the ownership wait, so a folder swapped for a copy meanwhile is refused.
     if (!folder || id !== projectId || !recorded) throw this.replaced();
-    this.folder = { dev: folder.dev, ino: folder.ino, birthtimeMs: folder.birthtimeMs };
+    this.folder = { dev: folder.dev, ino: folder.ino, birthtimeMs: folder.birthtimeMs, mount };
   }
 
   /** A path as the project's disk compares names: folded where `A` and `a` are one name. */
@@ -842,7 +873,11 @@ class Engine {
   reopenClosedWindow(wentAheadOf: WentAhead["windows"]): void {
     const closed = this.options.closedWindow;
     if (!closed || this.log.entries.some((entry) => entry.id === closed.id)) return;
-    const { id, who, label, startedAt, lastWriteAt, idleMs } = closed;
+    const { id, who, label, idleMs } = closed;
+    if (who.kind !== "agent") return;
+    const notAheadOfNow = (time: number) => Math.min(time, this.now());
+    const startedAt = notAheadOfNow(closed.startedAt);
+    const lastWriteAt = notAheadOfNow(closed.lastWriteAt);
     const lastFileTime = closed.lastWriteFileTime;
     this.windows.push({
       id,
@@ -1577,7 +1612,10 @@ class Engine {
     this.holdUnseen(group);
     if (!group.changes.size && !this.keepsEmpty(extra)) return null;
     const pending = this.pendingEntry(group);
-    const endedAt = Math.max(pending.endedAt, this.log.entries.at(-1)?.endedAt ?? 0);
+    const endedAt = Math.max(
+      pending.endedAt,
+      Math.min(this.log.entries.at(-1)?.endedAt ?? 0, this.now()),
+    );
     const entry = keepTargetsOfItsFiles({ ...pending, endedAt, ...extra });
     this.log.entries.push(entry);
     try {
@@ -2225,7 +2263,7 @@ export async function openProjectHistory(options: ProjectHistoryOptions): Promis
   );
   try {
     const blobs = await openBlobStore(join(options.historyRoot, projectId, "blobs"));
-    const closedWindow = options.closedWindowAfterOwnership?.() ?? options.closedWindow;
+    const closedWindow = (await options.closedWindowAfterOwnership?.()) ?? options.closedWindow;
     const opened = await readOpenedFolder(
       resolve(options.projectDir),
       join(options.historyRoot, projectId),

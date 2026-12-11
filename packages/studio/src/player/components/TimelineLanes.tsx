@@ -2,7 +2,12 @@ import { Fragment, useId, useMemo, useRef, type CSSProperties } from "react";
 import { BeatStrip, BeatBackgroundLines } from "./BeatStrip";
 import { TimelineLaneClip, type TimelineLaneClipActions } from "./TimelineLaneClip";
 import { TimelineCompactDiamonds } from "./TimelineCompactDiamonds";
-import { TimelinePropertyLanes } from "./TimelinePropertyLanes";
+import {
+  TimelinePropertyLanes,
+  animationContributesLane,
+  propertyLaneHandlers,
+  propertyLanesIdFor,
+} from "./TimelinePropertyLanes";
 import { TimelineAutomationLaneSlot } from "./TimelineAutomationLaneSlot";
 import { useAutomationLanes } from "./useAutomationLanes";
 import { useAutomationSelectionKeyboard } from "../../hooks/useAutomationSelectionKeyboard";
@@ -22,6 +27,7 @@ import { clipTimingStart } from "../../hooks/gsapShared";
 import { useTimelineClipCapabilities } from "./timelineReadOnly";
 import { CLIP_Y, TRACK_H } from "./timelineLayout";
 import { usePlayerStore } from "../store/playerStore";
+import type { GsapAnimation } from "@hyperframes/core/gsap-parser";
 import { isMultiDragPassenger, multiDragPassengerOffsetPx } from "./timelineMultiDragPreview";
 import { useTimelineMultiDragActorWindows } from "./useTimelineMultiDragActorWindows";
 import type { TimelineLanesProps } from "./timelineLaneProps";
@@ -45,6 +51,10 @@ function passengerStyleAt(offsetPx: number): CSSProperties {
     pointerEvents: "none",
   };
 }
+
+/** A clip with no tween to draw keeps its diamonds on its bar. */
+const drawsLanes = (rowExpanded: boolean, animations: readonly GsapAnimation[] = []) =>
+  rowExpanded && animations.some(animationContributesLane);
 
 export function TimelineLanes({
   pps,
@@ -126,8 +136,8 @@ export function TimelineLanes({
   // synthetic lane element spans the whole composition rather than a clip.
   const compositionDuration = usePlayerStore((s) => s.duration);
   useAutomationSelectionKeyboard({ lanes: automationLanes });
-  const rowIndexes = useTimelineLaneRowIndexes(logicalRows, groups);
-  const { logicalRowsByTrack, groupByAnchor, groupMemberTracks } = rowIndexes;
+  const rowIndexes = useTimelineLaneRowIndexes(logicalRows, groups, tracks, gsapAnimations);
+  const { logicalRowsByTrack, groupByAnchor, groupMemberTracks, propertyRowsByTrack } = rowIndexes;
   const {
     toggleRowExpanded: toggleRowExpandedTracked,
     toggleClipExpanded: toggleClipExpandedTracked,
@@ -146,6 +156,14 @@ export function TimelineLanes({
     onDrillDown,
   });
   const clipActions = useRef<TimelineLaneClipActions>(null!);
+  const keyframeHandlers = {
+    onSelectSegment,
+    onClickKeyframe,
+    onShiftClickKeyframe,
+    onContextMenuKeyframe,
+    onMoveKeyframe,
+    suppressClickRef,
+  };
   const rows = timelineRows(tracks);
   clipActions.current = {
     gestures: {
@@ -266,6 +284,7 @@ export function TimelineLanes({
           );
           const keyframeClipKey = keyframeClip?.key ?? keyframeClip?.id;
           const rowExpanded = isTrackRowExpanded(els, expandedClipIds);
+          const propertyRows = propertyRowsByTrack.get(trackNum);
           // How tall a clip BAR is drawn. An expanded row is mostly lanes, and a
           // clip left to fill it painted its waveform straight over them — so the
           // bar is capped for every clip on the row, not just the one whose
@@ -336,6 +355,7 @@ export function TimelineLanes({
                 clipCount={els.length}
                 isExpanded={rowExpanded}
                 animations={keyframeClipKey ? (gsapAnimations.get(keyframeClipKey) ?? []) : []}
+                propertyRows={propertyRows}
                 currentTime={currentTime}
                 isTrackHidden={isTrackHidden}
                 isAudioTrack={isAudioTrack}
@@ -400,11 +420,8 @@ export function TimelineLanes({
                     renderElements.map((el) => {
                       const clipStyle = getTrackStyle(el.tag);
                       const elementKey = getTimelineElementIdentity(el);
-                      // Only the track's active keyframe clip shows expanded lanes;
-                      // other clips (incl. siblings on a shared track) show compact
-                      // diamonds on their own bar instead.
-                      const isTrackKeyframeClip = elementKey === keyframeClipKey;
-                      const showsLanes = isTrackKeyframeClip && rowExpanded;
+                      // On an expanded track, each clip with tweens draws them on the track's rows.
+                      const showsLanes = drawsLanes(rowExpanded, gsapAnimations.get(elementKey));
                       const capabilities = getClipCapabilities(el);
                       const isSelected =
                         selectedElementId === elementKey || selectedElementIds.has(elementKey);
@@ -481,10 +498,11 @@ export function TimelineLanes({
                       );
                       // Keep this shell mounted while collapsed so aria-controls stays valid
                       // and multi-drag cannot remount the subtree mid-gesture.
-                      const propertyLanes = isTrackKeyframeClip && (
+                      const propertyLanes = (
                         <TimelinePropertyLanes
                           key={`${clipKey}-property-lanes`}
-                          id={lanesId}
+                          id={propertyLanesIdFor(lanesId, elementKey, keyframeClipKey)}
+                          rows={propertyRows}
                           animations={showsLanes ? (gsapAnimations.get(elementKey) ?? []) : []}
                           // clipTimingStart, not the raw start: an expanded sub-comp
                           // child's start is host-absolute while its tweens are
@@ -505,19 +523,11 @@ export function TimelineLanes({
                           elementId={elementKey}
                           selectedKeyframes={selectedKeyframes}
                           rovingTargetId={keyboard.rovingTargetId}
-                          onSelectSegment={(target) => onSelectSegment?.(elementKey, target)}
-                          onClickKeyframe={(target) => onClickKeyframe?.(previewElement, target)}
-                          onShiftClickKeyframe={(target) =>
-                            onShiftClickKeyframe?.(elementKey, target)
-                          }
-                          onContextMenuKeyframe={(e, target) =>
-                            onContextMenuKeyframe?.(e, elementKey, target)
-                          }
-                          onMoveKeyframe={(target, toClipPercentage) =>
-                            onMoveKeyframe?.(elementKey, target, toClipPercentage) ??
-                            Promise.resolve(false)
-                          }
-                          suppressClickRef={suppressClickRef}
+                          handlers={propertyLaneHandlers(
+                            previewElement,
+                            elementKey,
+                            keyframeHandlers,
+                          )}
                         />
                       );
 

@@ -16,6 +16,7 @@ import {
   listPackedExportContracts,
   listPackageSizeIssues,
   listPackedJavaScriptImportIssues,
+  listUndeclaredPackageImports,
   listPackedRemoteCssUrls,
   listPackedTestFiles,
   packageExportSpecifier,
@@ -210,6 +211,20 @@ describe("packed manifest verifier", () => {
     );
   });
 
+  // fails without the fix: ./server shipped without types, so a TypeScript consumer of it got TS2305
+  it("typechecks every export of the published producer, the server included", () => {
+    const pkg = JSON.parse(
+      readFileSync(new URL("../packages/producer/package.json", import.meta.url), "utf8"),
+    );
+    const contracts = listPackedExportContracts([
+      { packedPackage: { name: pkg.name, exports: pkg.publishConfig.exports } },
+    ]);
+    assert.deepEqual(
+      contracts.filter((contract) => !contract.typechecked).map((contract) => contract.specifier),
+      [],
+    );
+  });
+
   it("uses descriptor environments to separate Node and browser promises", () => {
     assert.deepEqual(
       listPackedExportContracts([
@@ -311,6 +326,43 @@ describe("packed manifest verifier", () => {
       ["dist/style.css"],
       (tarball, files) => {
         assert.deepEqual(listPackedRemoteCssUrls(tarball, files), []);
+      },
+    );
+  });
+
+  // fails without the fix: a published entry imported the S3 SDK, which its manifest listed only as a dev dependency.
+  it("names each statically imported package the packed JavaScript uses without declaring it, while skipping lazy dynamic imports", () => {
+    withPackedFiles(
+      {
+        "dist/s3.js": [
+          'import { S3Client } from "@aws-sdk/client-s3";',
+          'import { readFile } from "node:fs/promises";',
+          'import { join } from "path";',
+          'import { core } from "@hyperframes/core/fonts";',
+          'import { self } from "@hyperframes/producer/s3";',
+          'import { lazy } from "./lazy.js";',
+          'const optional = await import("sharp");',
+          'const lazyCloud = await import("@hyperframes/aws-lambda/sdk");',
+          'const lazyBrowser = await import("puppeteer");',
+          "",
+        ].join("\n"),
+        "dist/lazy.js": 'export { vi } from "vitest";\n',
+      },
+      ["dist/s3.js", "dist/lazy.js"],
+      (tarball, packedFiles) => {
+        const manifest = {
+          name: "@hyperframes/producer",
+          dependencies: { "@hyperframes/core": "0.10.25" },
+          peerDependencies: { sharp: "*" },
+          devDependencies: { "@aws-sdk/client-s3": "^3", vitest: "^3" },
+        };
+        assert.deepEqual(listUndeclaredPackageImports(tarball, packedFiles, manifest), [
+          "dist/s3.js:1 imports @aws-sdk/client-s3",
+          "dist/lazy.js:1 imports vitest",
+        ]);
+        manifest.peerDependencies["@aws-sdk/client-s3"] = "^3";
+        manifest.optionalDependencies = { vitest: "^3" };
+        assert.deepEqual(listUndeclaredPackageImports(tarball, packedFiles, manifest), []);
       },
     );
   });

@@ -1,0 +1,20 @@
+{
+  "name": "hyperframes",
+  "interface": {
+    "displayName": "HyperFrames"
+  },
+  "plugins": [
+    {
+      "name": "hyperframes",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Creativity"
+    }
+  ]
+}

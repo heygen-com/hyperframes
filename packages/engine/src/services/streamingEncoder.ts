@@ -28,7 +28,7 @@ import { dirname } from "path";
 
 import {
   type GpuEncoder,
-  getCachedGpuEncoder,
+  gpuEncoderFor,
   getCachedNvencPresets,
   getGpuEncoderName,
   buildVideoToolboxRateControlArgs,
@@ -51,13 +51,18 @@ import {
 import { DEFAULT_CONFIG, type EngineConfig } from "../config.js";
 import { fpsToFfmpegArg, fpsToNumber, type Fps } from "@hyperframes/core";
 import type { VideoLayerInput } from "./videoFrameExtractor.js";
-import { appendVp9CpuUsedArg, vp9Deadline } from "./vp9Options.js";
+import { appendVp9CpuUsedArg, vp9Deadline, type Vp9DeadlineSetting } from "./vp9Options.js";
 import { describeVideoEncoderArgs, type VideoEncoderSettings } from "./videoEncoderSettings.js";
-import { appendSoftwareEncoderThreadsArg } from "./softwareEncoderThreads.js";
+import {
+  appendFilterThreadsArg,
+  appendInputDecodeThreadsArg,
+  appendSoftwareEncoderThreadsArg,
+} from "./softwareEncoderThreads.js";
 import { appendRenderProvenanceArgs } from "../utils/renderProvenance.js";
 
 import {
   appendLockedGopArgs,
+  appendProresEncoderArgs,
   appendRateCapArgs,
   lockedGopCodecParams,
   resolveLockedGopSize,
@@ -156,6 +161,188 @@ export function createFrameReorderBuffer(startFrame: number, endFrame: number): 
   return { waitForFrame, advanceTo, waitForAllDone, abort };
 }
 
+export interface OrderedFrameDrainQueueOptions {
+  startFrame: number;
+  endFrame: number;
+  maxBufferedFrames: number;
+  maxBufferedBytes: number;
+  writeFrame: (frameIndex: number, buffer: Buffer) => Promise<void>;
+  onError?: (err: Error) => void;
+}
+
+export interface OrderedFrameDrainQueue {
+  enqueue: (frameIndex: number, buffer: Buffer) => Promise<void>;
+  flush: () => Promise<void>;
+  abort: (err: Error) => void;
+  waitForInFlightWrite: () => Promise<void>;
+  getNextFrame: () => number;
+  isWriting: () => boolean;
+}
+
+interface ParkedProducer {
+  frameIndex: number;
+  buffer: Buffer;
+  resolve: () => void;
+  reject: (err: Error) => void;
+}
+
+/**
+ * Bounded async reorder queue decoupling parallel capture from sequential writes.
+ * Always admits `frameIndex === cursor` so out-of-order buffering cannot deadlock.
+ */
+export function createOrderedFrameDrainQueue(
+  options: OrderedFrameDrainQueueOptions,
+): OrderedFrameDrainQueue {
+  const { startFrame, endFrame, writeFrame, onError } = options;
+  const maxFrames = Math.max(1, options.maxBufferedFrames);
+  const maxBytes = Math.max(1, options.maxBufferedBytes);
+
+  let cursor = startFrame;
+  let bufferedBytes = 0;
+  let draining = false;
+  let inFlightWrite: Promise<void> | null = null;
+  let aborted: Error | null = null;
+
+  const buffered = new Map<number, Buffer>();
+  const parked: ParkedProducer[] = [];
+  const flushWaiters: Array<{ resolve: () => void; reject: (err: Error) => void }> = [];
+
+  const canAdmit = (frameIndex: number, bytes: number): boolean => {
+    if (frameIndex === cursor) return true;
+    if (buffered.size === 0) return true;
+    return buffered.size < maxFrames && bufferedBytes + bytes <= maxBytes;
+  };
+
+  const settleFlushWaiters = (): void => {
+    if (draining || flushWaiters.length === 0) return;
+    if (aborted) {
+      const err = aborted;
+      for (const waiter of flushWaiters.splice(0)) waiter.reject(err);
+      return;
+    }
+    if (buffered.size === 0 && parked.length === 0) {
+      for (const waiter of flushWaiters.splice(0)) waiter.resolve();
+      return;
+    }
+    const gapErr = new Error(
+      `[OrderedFrameDrainQueue] Missing frame ${cursor} during flush (${buffered.size} buffered, ${parked.length} parked)`,
+    );
+    abort(gapErr);
+  };
+
+  const wakeParked = (): void => {
+    if (aborted || parked.length === 0) return;
+    parked.sort((a, b) => a.frameIndex - b.frameIndex);
+    let idx = 0;
+    while (idx < parked.length) {
+      const candidate = parked[idx]!;
+      if (canAdmit(candidate.frameIndex, candidate.buffer.length)) {
+        parked.splice(idx, 1);
+        buffered.set(candidate.frameIndex, candidate.buffer);
+        bufferedBytes += candidate.buffer.length;
+        candidate.resolve();
+      } else {
+        idx++;
+      }
+    }
+  };
+
+  const runDrainLoop = async (): Promise<void> => {
+    draining = true;
+    try {
+      while (!aborted) {
+        const buffer = buffered.get(cursor);
+        if (buffer === undefined) {
+          wakeParked();
+          if (!buffered.has(cursor)) break;
+          continue;
+        }
+        const frame = cursor;
+        buffered.delete(frame);
+        bufferedBytes = Math.max(0, bufferedBytes - buffer.length);
+        wakeParked();
+        try {
+          const writePromise = writeFrame(frame, buffer);
+          inFlightWrite = writePromise.catch(() => {});
+          await writePromise;
+        } catch (err) {
+          const error = err instanceof Error ? err : new Error(String(err));
+          abort(error);
+          onError?.(error);
+          return;
+        } finally {
+          inFlightWrite = null;
+        }
+        cursor = frame + 1;
+        wakeParked();
+      }
+    } finally {
+      draining = false;
+      settleFlushWaiters();
+    }
+  };
+
+  const kickDrain = (): void => {
+    if (!draining && !aborted && buffered.has(cursor)) {
+      void runDrainLoop();
+    }
+  };
+
+  const enqueue = (frameIndex: number, buffer: Buffer): Promise<void> => {
+    if (aborted) return Promise.reject(aborted);
+    if (canAdmit(frameIndex, buffer.length)) {
+      buffered.set(frameIndex, buffer);
+      bufferedBytes += buffer.length;
+      kickDrain();
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve, reject) => {
+      parked.push({ frameIndex, buffer, resolve, reject });
+      kickDrain();
+    });
+  };
+
+  const flush = (): Promise<void> => {
+    if (aborted) return Promise.reject(aborted);
+    if (!draining && buffered.size === 0 && parked.length === 0) {
+      return Promise.resolve();
+    }
+    if (!draining && !buffered.has(cursor)) {
+      const gapErr = new Error(
+        `[OrderedFrameDrainQueue] Missing frame ${cursor} during flush (endFrame=${endFrame}, ${buffered.size} buffered, ${parked.length} parked)`,
+      );
+      abort(gapErr);
+      return Promise.reject(gapErr);
+    }
+    return new Promise<void>((resolve, reject) => {
+      flushWaiters.push({ resolve, reject });
+      kickDrain();
+    });
+  };
+
+  const abort = (err: Error): void => {
+    if (aborted) return;
+    aborted = err;
+    buffered.clear();
+    bufferedBytes = 0;
+    for (const waiter of parked.splice(0)) waiter.reject(err);
+    for (const waiter of flushWaiters.splice(0)) waiter.reject(err);
+  };
+
+  const waitForInFlightWrite = async (): Promise<void> => {
+    if (inFlightWrite) await inFlightWrite;
+  };
+
+  return {
+    enqueue,
+    flush,
+    abort,
+    waitForInFlightWrite,
+    getNextFrame: () => cursor,
+    isWriting: () => inFlightWrite !== null,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // 2. Streaming FFmpeg encoder
 // ---------------------------------------------------------------------------
@@ -174,13 +361,14 @@ export interface StreamingEncoderOptions {
   pixelFormat?: string;
   /** libvpx-vp9 -cpu-used value. Defaults to the engine VP9 setting. */
   vp9CpuUsed?: number;
+  vp9Deadline?: Vp9DeadlineSetting;
   useGpu?: boolean;
   imageFormat?: "jpeg" | "png";
   hdr?: { transfer: import("../utils/hdr.js").HdrTransfer };
   /** A source video ffmpeg composites under the piped RGBA frames; see `buildVideoLayerInput`. */
   videoLayer?: VideoLayerInput;
   /** When set, use rawvideo input instead of image2pipe. For HDR PQ-encoded frames. */
-  rawInputFormat?: "rgb48le";
+  rawInputFormat?: "rgb48le" | "rgba64le";
   /**
    * Force an IDR keyframe every `gopSize` frames. Set by the HLS format so
    * `-f hls -c copy` can cut segments on exact time boundaries — the segmenter
@@ -191,6 +379,7 @@ export interface StreamingEncoderOptions {
   lockGopForChunkConcat?: boolean;
   /** Required when `lockGopForChunkConcat` is `true`. Frames per GOP. */
   gopSize?: number;
+  sceneCutKeyframes?: boolean;
   softwareEncoderThreads?: number;
   belowNormalPriority?: boolean;
 }
@@ -252,6 +441,7 @@ export function buildStreamingArgs(
     bitrate,
     pixelFormat = "yuv420p",
     vp9CpuUsed,
+    vp9Deadline: vp9DeadlineSetting,
     useGpu = false,
     imageFormat = "jpeg",
   } = options;
@@ -289,6 +479,7 @@ export function buildStreamingArgs(
     args.push("-i", "-");
   } else {
     const inputCodec = imageFormat === "png" ? "png" : "mjpeg";
+    appendInputDecodeThreadsArg(args, options.softwareEncoderThreads);
     args.push(
       "-f",
       "image2pipe",
@@ -302,6 +493,7 @@ export function buildStreamingArgs(
   }
   if (options.videoLayer) args.push(...options.videoLayer.inputArgs);
   args.push("-r", fpsToFfmpegArg(fps));
+  appendFilterThreadsArg(args, options.softwareEncoderThreads);
 
   const shouldUseGpu = useGpu && gpuEncoder !== null;
   if (
@@ -321,6 +513,9 @@ export function buildStreamingArgs(
   // Otherwise, Chrome captures sRGB — tag as bt709.
   const hdrFrames = (codec === "h264" || codec === "h265") && options.rawInputFormat;
   args.push(...streamColourTagArgs(hdrFrames ? options.hdr : undefined));
+  if (hdrFrames && options.lockGopForChunkConcat) {
+    args.push("-sar", "1", "-chroma_sample_location", "center");
+  }
 
   if (codec === "h264" || codec === "h265") {
     if (shouldUseGpu) {
@@ -386,7 +581,8 @@ export function buildStreamingArgs(
       // Same closed-GOP lock as chunkEncoder.buildEncoderArgs, so the HLS
       // packager can cut `-c copy` segments on exact keyframe boundaries.
       const lockedGop = resolveLockedGopSize(options);
-      if (lockedGop !== null) appendLockedGopArgs(args, lockedGop);
+      const sceneCuts = options.sceneCutKeyframes === true;
+      if (lockedGop !== null) appendLockedGopArgs(args, lockedGop, sceneCuts);
 
       // Mirrors chunkEncoder: disable B-frames for h264 so PTS == DTS, no
       // negative DTS at stream start. Without this, files freeze on the
@@ -408,7 +604,8 @@ export function buildStreamingArgs(
         options.rawInputFormat && options.hdr
           ? getHdrEncoderColorParams(options.hdr.transfer).x265ColorParams
           : "colorprim=bt709:transfer=bt709:colormatrix=bt709";
-      const gopParams = lockedGop !== null ? `:${lockedGopCodecParams(codec, lockedGop)}` : "";
+      const gopParams =
+        lockedGop !== null ? `:${lockedGopCodecParams(codec, lockedGop, sceneCuts)}` : "";
       if (preset === "ultrafast") {
         args.push(xParamsFlag, `aq-mode=3:${colorParams}${gopParams}`);
       } else {
@@ -421,16 +618,18 @@ export function buildStreamingArgs(
     }
   } else if (codec === "vp9") {
     args.push("-c:v", "libvpx-vp9", "-b:v", bitrate || "0", "-crf", String(quality));
-    args.push("-deadline", vp9Deadline(preset));
+    args.push("-deadline", vp9Deadline(preset, vp9DeadlineSetting));
     args.push("-row-mt", "1");
     appendVp9CpuUsedArg(args, vp9CpuUsed);
+    appendSoftwareEncoderThreadsArg(args, "libvpx-vp9", options.softwareEncoderThreads);
     args.push("-vf", sdrFilterKeepingAlpha(pixelFormat));
     if (pixelFormat === "yuva420p") {
       args.push("-auto-alt-ref", "0");
       args.push("-metadata:s:v:0", "alpha_mode=1");
     }
   } else if (codec === "prores") {
-    args.push("-c:v", "prores_ks", "-profile:v", preset, "-vendor", "apl0");
+    appendProresEncoderArgs(args, preset);
+    appendSoftwareEncoderThreadsArg(args, "prores_ks", options.softwareEncoderThreads);
     args.push("-vf", SDR_RGB_TO_TAGGED_BT709_FILTER);
     args.push("-pix_fmt", pixelFormat);
     appendRenderProvenanceArgs(args, outputPath);
@@ -514,10 +713,7 @@ async function spawnStreamingEncoderOnce(
   signal?: AbortSignal,
   config?: Partial<Pick<EngineConfig, "ffmpegStreamingTimeout">>,
 ): Promise<StreamingEncoder> {
-  let gpuEncoder: GpuEncoder = null;
-  if (options.useGpu) {
-    gpuEncoder = await getCachedGpuEncoder();
-  }
+  const gpuEncoder = options.useGpu ? await gpuEncoderFor(options) : null;
 
   const nvencPresets = gpuEncoder === "nvenc" ? await getCachedNvencPresets() : undefined;
   const args = buildStreamingArgs(options, outputPath, gpuEncoder, nvencPresets);

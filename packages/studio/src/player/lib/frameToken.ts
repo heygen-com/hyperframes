@@ -5,6 +5,9 @@ import { retryStudioSave } from "../../utils/studioSaveDiagnostics";
 
 export const PREVIEW_PATH = /^(\/api\/projects\/[^/?#]+)\/preview(?:\/~[\w-]{43})?(?=[/?#]|$)/;
 
+let readsInFlight = 0;
+export const sealedFrameReadsUnanswered = () => readsInFlight > 0;
+
 const minted = (value: unknown): value is string =>
   typeof value === "string" && /^[\w-]{43}$/.test(value);
 
@@ -33,7 +36,9 @@ function readUntilDeadline<T>(
     signal: abort.signal,
     shouldRetry: () => true,
   }).catch(() => null);
+  readsInFlight += 1;
   return Promise.race([lookup, expired]).finally(() => {
+    readsInFlight -= 1;
     clearTimeout(deadline);
     signal?.removeEventListener("abort", stop);
   });

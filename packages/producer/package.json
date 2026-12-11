@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/producer",
-  "version": "0.10.18",
+  "version": "0.10.35",
   "description": "HTML-to-video rendering engine using Chrome's BeginFrame API",
   "repository": {
     "type": "git",
@@ -19,11 +19,20 @@
       "import": "./src/index.ts",
       "types": "./src/index.ts"
     },
-    "./server": "./src/server.ts",
+    "./server": {
+      "bun": "./src/server.ts",
+      "import": "./src/server.ts",
+      "types": "./src/server.ts"
+    },
     "./distributed": {
       "bun": "./src/distributed.ts",
       "import": "./src/distributed.ts",
       "types": "./src/distributed.ts"
+    },
+    "./s3": {
+      "bun": "./src/s3.ts",
+      "import": "./src/s3.ts",
+      "types": "./src/s3.ts"
     }
   },
   "publishConfig": {
@@ -34,11 +43,20 @@
         "types": "./dist/index.d.ts",
         "default": "./dist/index.js"
       },
-      "./server": "./dist/public-server.js",
+      "./server": {
+        "import": "./dist/public-server.js",
+        "types": "./dist/server.d.ts",
+        "default": "./dist/public-server.js"
+      },
       "./distributed": {
         "import": "./dist/distributed.js",
         "types": "./dist/distributed.d.ts",
         "default": "./dist/distributed.js"
+      },
+      "./s3": {
+        "import": "./dist/s3.js",
+        "types": "./dist/s3.d.ts",
+        "default": "./dist/s3.js"
       }
     },
     "registry": "https://registry.npmjs.org/"
@@ -46,7 +64,7 @@
   "scripts": {
     "build": "bun run build:hf-early-stub && bun run --cwd ../.. build:hyperframes-runtime:modular && node build.mjs",
     "build:hf-early-stub": "bun run scripts/build-hf-early-stub.ts",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "node ../../node_modules/typescript-native/bin/tsc --noEmit",
     "parity:check": "tsx src/parity-harness.ts",
     "parity:fixtures": "tsx src/parity-fixtures.ts",
     "parity:fixtures:ci": "tsx src/parity-fixtures.ts",
@@ -99,6 +117,14 @@
     "tsx": "^4.21.0",
     "typescript": "^5.7.2",
     "vitest": "^4.1.12"
+  },
+  "peerDependencies": {
+    "@aws-sdk/client-s3": "^3.729.0"
+  },
+  "peerDependenciesMeta": {
+    "@aws-sdk/client-s3": {
+      "optional": true
+    }
   },
   "engines": {
     "node": ">=22.19.0"

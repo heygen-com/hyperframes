@@ -12,6 +12,7 @@ import type { ComponentReport } from "@hyperframes/inspector/live";
 import type { PrelaunchedBrowser } from "../capture/captureCompositionFrame.js";
 import type { CheckPhase } from "./checkDeadline.js";
 import type { SafeZone } from "./safeZones.js";
+import type { PageSceneStarts } from "./checkSceneStart.js";
 
 export interface CheckOptions {
   samples: number;
@@ -143,6 +144,8 @@ export interface GeometryCandidateRequest {
   media: boolean;
   blocks: boolean;
   tolerance: number;
+  painted?: boolean;
+  renderFrame?: { prefix: string; suffix: string; idAttribute: string };
 }
 
 /** A labeled rectangle drawn on an overview frame's annotation overlay
@@ -316,6 +319,7 @@ export interface CheckAuditDriver {
   captureFrame(scope?: string): Promise<string>;
   framesDiffer(first: string, second: string): Promise<boolean>;
   collectSeekClock(): Promise<SeekClock[]>;
+  readSceneStarts?(visitUnseen: boolean): Promise<PageSceneStarts>;
   /** rotation_pivot_drift: every rotatable element's bbox center/size/angle at
    * the current seeked state. Accumulated across the grid — see checkPipeline. */
   collectRotationSample(time: number): Promise<RotationSample[]>;
@@ -370,6 +374,8 @@ export interface CheckBrowserResult {
   mediaCopies?: MediaCopyFacts;
   duration: number;
   layoutSamples: number[];
+  finalFrameTime?: number;
+  finalFrameSettledKeys?: string[];
   transitionSamples: number[];
   transitionSamplesDropped: number;
   runtimeFindings: CheckFinding[];

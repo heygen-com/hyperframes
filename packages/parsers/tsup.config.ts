@@ -32,6 +32,7 @@ export default defineConfig({
     privatePath: "src/privatePath.ts",
     htmlAttributeSpans: "src/htmlAttributeSpans.ts",
     timeSpans: "src/timeSpans.ts",
+    timelineLanes: "src/timelineLanes.ts",
     mediaTiming: "src/mediaTiming.ts",
     referenceResolver: "src/referenceResolver.ts",
   },
@@ -42,5 +43,5 @@ export default defineConfig({
   bundle: true,
   splitting: false,
   clean: true,
-  dts: true,
+  dts: process.env.HF_SKIP_DTS !== "1",
 });

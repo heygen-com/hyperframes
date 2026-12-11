@@ -1,4 +1,3 @@
-// fallow-ignore-file code-duplication
 import { afterAll, beforeEach, describe, expect, it, mock, setSystemTime, vi } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,6 +7,10 @@ const fixtureRoot = mkdtempSync(join(tmpdir(), "hf-stage-test-"));
 const framesDir = join(fixtureRoot, "frames");
 afterAll(() => rmSync(fixtureRoot, { recursive: true, force: true }));
 import { CaptureFailure } from "@hyperframes/engine";
+import {
+  isPageScriptBusyError,
+  PageScriptBusyError,
+} from "../../../../../engine/src/services/pageResponsiveness.js";
 import { CaptureStageError, getCaptureStageBrowserConsole } from "../captureStageError.js";
 import { createCapturePlan } from "../capturePlan.js";
 import { ObservedCaptureModes } from "../perfSummary.js";
@@ -36,12 +39,15 @@ const spawnStreamingEncoder = mock(async () => ({
 let failCaptureFrameToBuffer = false;
 let failInitializeSession = false;
 let hangParallelUntilAbort = false;
+let hangAbortCause: Error | undefined;
 // Parallel capture that writes this many frames, then wedges until aborted: on its first attempt,
 // or a list with each attempt's count (an attempt past the list completes).
 let stallParallelAfterFrames: number | number[] | null = null;
 let parallelAttempts = 0;
 const distributeCalls: Array<{ frames: number; rangeStart: number }> = [];
+const distributeBlockSizes: number[] = [];
 const reorderStarts: number[] = [];
+const reorderMaxFrames: Array<number | undefined> = [];
 const distributeWorkers: number[] = [];
 // Parallel capture that writes `after` frames of the range it was given, then fails the pool with
 // `failure`, or wedges when the entry has none: one entry per attempt, an attempt past the list completes.
@@ -194,7 +200,12 @@ const poolError = (stop: { pool?: Error }) =>
 // Simulates a wedged worker: no further progress, then the pool's generic rejection once aborted.
 function rejectWhenAborted(signal: AbortSignal | undefined): Promise<void> {
   return new Promise<void>((_resolve, reject) => {
-    const fail = () => reject(new Error("[Parallel] Capture failed: aborted"));
+    const fail = () =>
+      reject(
+        new Error(`[Parallel] Capture failed: ${hangAbortCause?.message ?? "aborted"}`, {
+          cause: hangAbortCause,
+        }),
+      );
     if (signal?.aborted) return fail();
     signal?.addEventListener("abort", fail, { once: true });
   });
@@ -227,6 +238,7 @@ function fakeSession(screenshot: boolean) {
 }
 
 mock.module("@hyperframes/engine", () => ({
+  isPageScriptBusyError,
   calculateOptimalWorkers: () => 1,
   psnrDb: async (frame: Buffer, truth: Buffer) => {
     psnrCalls.push(Number(truth.toString().split("-")[1]));
@@ -298,9 +310,53 @@ mock.module("@hyperframes/engine", () => ({
       reorderAbortCalls.push(reason);
     },
   }),
+  createOrderedFrameDrainQueue: (options: {
+    startFrame: number;
+    maxBufferedFrames?: number;
+    writeFrame: (frameIndex: number, buffer: Buffer) => Promise<void>;
+    onError?: (err: Error) => void;
+  }) => {
+    reorderStarts.push(options.startFrame);
+    reorderMaxFrames.push(options.maxBufferedFrames);
+    let aborted: Error | null = null;
+    let nextFrame = options.startFrame;
+    return {
+      enqueue: async (frameIndex: number, buffer: Buffer) => {
+        if (aborted) throw aborted;
+        try {
+          await options.writeFrame(frameIndex, buffer);
+          nextFrame = frameIndex + 1;
+        } catch (err) {
+          const error = err instanceof Error ? err : new Error(String(err));
+          aborted = error;
+          options.onError?.(error);
+          throw error;
+        }
+      },
+      flush: async () => {
+        if (aborted) throw aborted;
+      },
+      abort: (reason: Error) => {
+        reorderAbortCalls.push(reason);
+        if (!aborted) aborted = reason;
+      },
+      waitForInFlightWrite: async () => {},
+      getNextFrame: () => nextFrame,
+      isWriting: () => false,
+    };
+  },
   distributeFrames: () => [],
-  distributeFramesInterleaved: (frames: number, workers: number, _dir: string, rangeStart = 0) => {
+  resolveInterleaveBlockSize: (frames: number, workers: number) =>
+    workers <= 1 || frames <= 0 ? 1 : Math.max(1, Math.min(16, Math.floor(frames / workers))),
+  distributeFramesInterleaved: (
+    frames: number,
+    workers: number,
+    _dir: string,
+    rangeStart = 0,
+    blockSize = 1,
+  ) => {
     distributeCalls.push({ frames, rangeStart });
+    distributeBlockSizes.push(blockSize);
     distributeWorkers.push(workers);
     return [{ workerId: 0, startFrame: rangeStart, endFrame: rangeStart + frames }];
   },
@@ -433,7 +489,7 @@ mock.module("../../renderOrchestrator.js", () => ({
 mock.module("../../hdrCompositor.js", () => ({
   closeHdrVideoFrameSource: () => {},
   resolveCompositeTransfer: () => "srgb",
-  sanitizeTransitionMeta: (raw: unknown) => (Array.isArray(raw) ? raw : []),
+  readTransitionRanges: async () => [],
 }));
 
 mock.module("./captureHdrResources.js", () => ({
@@ -448,6 +504,7 @@ mock.module("./captureHdrResources.js", () => ({
     hdrVideoStartTimes: new Map(),
     nativeHdrVideos: [],
     nativeHdrImages: [],
+    hdrDroppedEffects: [],
   }),
   probeHdrExtractionDims: async () => {},
 }));
@@ -538,6 +595,26 @@ describe("runCaptureStreamingStage", () => {
     await runCaptureStreamingStage(createInput({ forceScreenshot: false }));
 
     expect(spawnStreamingEncoder.mock.calls[0]?.[1]).toMatchObject({ belowNormalPriority: true });
+  });
+
+  it("uses block-interleaved distribution and scales reorder buffer for parallel streaming", async () => {
+    const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+    distributeCalls.length = 0;
+    distributeBlockSizes.length = 0;
+    reorderMaxFrames.length = 0;
+
+    const baseInput = createInput({ forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 });
+    const input = {
+      ...baseInput,
+      totalFrames: 200,
+      plan: { ...baseInput.plan, workerCount: 4, forceParallelStream: true },
+    };
+
+    await runCaptureStreamingStage(input);
+
+    expect(distributeCalls).toEqual([{ frames: 200, rangeStart: 0 }]);
+    expect(distributeBlockSizes).toEqual([16]);
+    expect(reorderMaxFrames).toEqual([128]);
   });
 
   describe("drawElement self-verify on the sequential loop", () => {
@@ -651,6 +728,31 @@ describe("runCaptureStreamingStage", () => {
     expect((caught as Error).message).toContain("Chrome/152.0.7977.30");
     // Parent signal never fired, so the orchestrator won't read this as a cancel.
     expect(input.abortSignal).toBeUndefined();
+  });
+
+  it("fails on the page's verdict, not a retryable stall, when a stalled worker's page stopped answering", async () => {
+    hangParallelUntilAbort = true;
+    hangAbortCause = new PageScriptBusyError(2_100, { step: "seeking the timeline" });
+    const prev = process.env.HF_DE_STALL_MS;
+    process.env.HF_DE_STALL_MS = "50";
+    const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+    const baseInput = createInput({ forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 });
+    const caught = await runCaptureStreamingStage({
+      ...baseInput,
+      totalFrames: 100,
+      plan: { ...baseInput.plan, workerCount: 2, forceParallelStream: true },
+      parallelCaptureLabel: "screenshot",
+    }).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    hangParallelUntilAbort = false;
+    hangAbortCause = undefined;
+    if (prev === undefined) delete process.env.HF_DE_STALL_MS;
+    else process.env.HF_DE_STALL_MS = prev;
+
+    expect((caught as Error).name).not.toBe("ParallelCaptureStallError");
+    expect((caught as Error).message).toContain("kept the page busy");
   });
 
   describe("a system sleep during capture", () => {

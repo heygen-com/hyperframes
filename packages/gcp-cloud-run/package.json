@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/gcp-cloud-run",
-  "version": "0.10.18",
+  "version": "0.10.35",
   "description": "Google Cloud Run + Workflows adapter for HyperFrames distributed rendering — request handler, client-side SDK, and Terraform module.",
   "repository": {
     "type": "git",
@@ -68,9 +68,10 @@
   "scripts": {
     "test:dockerfile-workspaces": "node check-dockerfile-workspaces.mjs",
     "build": "node build.mjs",
+    "build:types": "node build.mjs --types-only",
     "start": "bun dist/server.js",
     "test": "bun test",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "node ../../node_modules/typescript-native/bin/tsc --noEmit"
   },
   "dependencies": {
     "@google-cloud/storage": "^7.14.0",
@@ -79,11 +80,10 @@
     "@hyperframes/producer": "workspace:^",
     "hono": "^4.13.16",
     "puppeteer-core": "^25.8.0",
-    "tar": "^7.5.22"
+    "tar": "^8.1.6"
   },
   "devDependencies": {
     "@types/node": "^25.0.10",
-    "@types/tar": "^6.1.13",
     "esbuild": "^0.28.2",
     "tsx": "^4.21.0",
     "typescript": "^5.7.2",
