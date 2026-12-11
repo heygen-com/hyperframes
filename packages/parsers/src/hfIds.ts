@@ -20,7 +20,7 @@ export {
 } from "./hfIdAssignment.js";
 
 export function ensureHfIds(html: string): string {
-  if (alreadyStamped(html, false)) return html;
+  if (alreadyStamped(html)) return html;
   const { document, wrapped } = parseFragmentOrDocument(html);
   if (!document.body) return html;
   assignHfIds(document.body);
@@ -37,27 +37,9 @@ function isPureAscii(html: string): boolean {
   return true;
 }
 
-const BROWSER_DIFF_TAGS = new Set(["noscript", "iframe", "noembed", "noframes"]);
-const FOREIGN_CONTAINERS = new Set(["svg", "math"]);
-const FOREIGN_TEXT_TAGS = new Set(["title", "style", "script", "textarea", "xmp"]);
-
-function mayDifferFromBrowserParser(html: string, tags: StartTag[]): boolean {
-  if (html.includes("--!>") || html.includes("<![CDATA[")) return true;
-  let sawForeign = false;
-  for (const tag of tags) {
-    if (BROWSER_DIFF_TAGS.has(tag.name)) return true;
-    if (FOREIGN_CONTAINERS.has(tag.name)) sawForeign = true;
-    else if (sawForeign && FOREIGN_TEXT_TAGS.has(tag.name)) return true;
-  }
-  return false;
-}
-
-function alreadyStamped(html: string, strict: boolean): boolean {
-  const ascii = isPureAscii(html);
-  if (strict && !ascii) return false;
-  const tags = startTags(html, ascii);
+function alreadyStamped(html: string): boolean {
+  const tags = startTags(html);
   if (!tags) return false;
-  if (strict && mayDifferFromBrowserParser(html, tags)) return false;
   const body = isFragment(html) ? -1 : tags.findIndex((tag) => tag.name === "body");
   if (!isFragment(html) && !opensHeadThenBody(html, tags, body)) return false;
   return tags
@@ -66,7 +48,7 @@ function alreadyStamped(html: string, strict: boolean): boolean {
       (tag) =>
         !IMPLIED.has(tag.name) &&
         tag.name !== "table" &&
-        (EXCLUDED_TAGS.has(tag.name) || hasHfId(html, tag, strict, ascii)),
+        (EXCLUDED_TAGS.has(tag.name) || hasHfId(html, tag)),
     );
 }
 
@@ -92,168 +74,13 @@ function closesHead(html: string, last: StartTag, body: StartTag): boolean {
   return from >= 0 && [...marks].some((mark) => !mark[0].startsWith("<!--"));
 }
 
-function isAsciiSpace(c: number): boolean {
-  return c === 32 || c === 9 || c === 10 || c === 13 || c === 12;
-}
-
-function skipAsciiSpaces(html: string, i: number, end: number): number {
-  while (i < end && isAsciiSpace(html.charCodeAt(i))) i++;
-  return i;
-}
-
-function isCleanAttrNameChar(c: number): boolean {
-  return (
-    (c >= 65 && c <= 90) ||
-    (c >= 97 && c <= 122) ||
-    (c >= 48 && c <= 57) ||
-    c === 45 ||
-    c === 95 ||
-    c === 58
-  );
-}
-
-function isCleanUnquotedChar(c: number): boolean {
-  return isCleanAttrNameChar(c) || c === 46;
-}
-
-function isQuoteCloseBoundary(html: string, after: number, end: number): boolean {
-  if (after >= end) return true;
-  const ch = html.charCodeAt(after);
-  return isAsciiSpace(ch) || (after + 1 === end && ch === 47);
-}
-
-function scanStrictQuotedValue(
-  html: string,
-  i: number,
-  end: number,
-  q: number,
-): { next: number; nonEmpty: boolean } | null {
-  const close = html.indexOf(q === 34 ? '"' : "'", i + 1);
-  if (close < 0 || close >= end) return null;
-  if (!isQuoteCloseBoundary(html, close + 1, end)) return null;
-  return { next: close + 1, nonEmpty: close > i + 1 };
-}
-
-function scanStrictUnquotedValue(
-  html: string,
-  i: number,
-  end: number,
-): { next: number; nonEmpty: boolean } | null {
-  let next = i;
-  while (next < end && !isAsciiSpace(html.charCodeAt(next))) {
-    if (!isCleanUnquotedChar(html.charCodeAt(next))) return null;
-    next++;
-  }
-  return next > i ? { next, nonEmpty: true } : null;
-}
-
-function scanStrictValue(
-  html: string,
-  i: number,
-  end: number,
-): { next: number; nonEmpty: boolean } | null {
-  if (i >= end) return null;
-  const q = html.charCodeAt(i);
-  return q === 34 || q === 39
-    ? scanStrictQuotedValue(html, i, end, q)
-    : scanStrictUnquotedValue(html, i, end);
-}
-
-function scanStrictName(html: string, i: number, end: number): number {
-  let next = i;
-  while (next < end && isCleanAttrNameChar(html.charCodeAt(next))) next++;
-  return next;
-}
-
-type StrictAttrStep = { ok: false } | { ok: true; next: number; isHfId: boolean };
-
-function classifyStrictAttr(
-  html: string,
-  i: number,
-  nameEnd: number,
-  alreadyHasHfId: boolean,
-): "bad" | "hfid" | "other" {
-  if (nameEnd === i) return "bad";
-  if (nameEnd - i !== 10) return "other";
-  const raw = html.slice(i, nameEnd);
-  if (raw === "data-hf-id") return alreadyHasHfId ? "bad" : "hfid";
-  return raw.toLowerCase() === "data-hf-id" ? "bad" : "other";
-}
-
-function scanStrictBare(
-  html: string,
-  nameEnd: number,
-  afterName: number,
-  end: number,
-  isHfId: boolean,
-): StrictAttrStep {
-  if (isHfId) return { ok: false };
-  const cleanEnd =
-    afterName >= end || isAsciiSpace(html.charCodeAt(nameEnd)) || html.charCodeAt(afterName) === 47;
-  return cleanEnd ? { ok: true, next: nameEnd, isHfId: false } : { ok: false };
-}
-
-function scanStrictAttr(
-  html: string,
-  i: number,
-  end: number,
-  alreadyHasHfId: boolean,
-): StrictAttrStep {
-  const nameEnd = scanStrictName(html, i, end);
-  const kind = classifyStrictAttr(html, i, nameEnd, alreadyHasHfId);
-  if (kind === "bad") return { ok: false };
-  const isHfId = kind === "hfid";
-  const afterName = skipAsciiSpaces(html, nameEnd, end);
-  if (afterName >= end || html.charCodeAt(afterName) !== 61) {
-    return scanStrictBare(html, nameEnd, afterName, end, isHfId);
-  }
-  const value = scanStrictValue(html, skipAsciiSpaces(html, afterName + 1, end), end);
-  if (!value || (isHfId && !value.nonEmpty)) return { ok: false };
-  return { ok: true, next: value.next, isHfId };
-}
-
-function nextStrictAttrStart(html: string, i: number, end: number): number {
-  const next = skipAsciiSpaces(html, i, end);
-  return next >= end || next > i ? next : -1;
-}
-
-function hasLowerHfIdToken(html: string, start: number, end: number): boolean {
-  const quick = html.indexOf("data-hf-id", start);
-  return quick >= 0 && quick < end;
-}
-
-/** Fast path only for unambiguous tags with a single clean lowercase non-empty `data-hf-id`; everything else returns
- * false so strict callers fall back to the full parser and legacy callers fall back to the regex path. */
-function hasHfIdStrict(html: string, tag: StartTag): boolean {
-  const end = tag.bracket;
-  if (!hasLowerHfIdToken(html, tag.nameEnd, end)) return false;
-  let i = tag.nameEnd;
-  let foundValid = false;
-  while (i < end) {
-    i = nextStrictAttrStart(html, i, end);
-    if (i < 0) return false;
-    if (i >= end) return foundValid;
-    if (html.charCodeAt(i) === 47) return i + 1 === end ? foundValid : false;
-    const step = scanStrictAttr(html, i, end, foundValid);
-    if (!step.ok) return false;
-    foundValid = foundValid || step.isHfId;
-    i = step.next;
-  }
-  return foundValid;
-}
-
-function hasHfIdLegacy(html: string, tag: StartTag): boolean {
+function hasHfId(html: string, tag: StartTag): boolean {
   const open = html.slice(tag.nameEnd, tag.bracket);
   const name = /\sdata-hf-id\s*=\s*/i.exec(outsideQuotes(open));
   if (!name) return false;
   const value = open.slice(name.index + name[0].length);
   const quote = value[0] === '"' || value[0] === "'" ? value[0] : "";
   return quote ? value.length > 1 && value[1] !== quote : /^[^\s>]/.test(value);
-}
-
-function hasHfId(html: string, tag: StartTag, strict: boolean, ascii: boolean): boolean {
-  if (ascii && hasHfIdStrict(html, tag)) return true;
-  return strict ? false : hasHfIdLegacy(html, tag);
 }
 
 function parseFragmentOrDocument(html: string) {
@@ -268,7 +95,6 @@ function parseFragmentOrDocument(html: string) {
 /** ensureHfIds for a file someone edits: the same ids, inserted into the source text so nothing else in it changes.
  * Markup whose tags the parser did not keep one-to-one falls back to ensureHfIds. */
 export function stampHfIdsInPlace(html: string): string {
-  if (alreadyStamped(html, true)) return html;
   const { document, wrapped } = parseFragmentOrDocument(html);
   if (!document.body) return html;
   const elements: Element[] = [];

@@ -32,9 +32,9 @@ const STAMPED_DOC =
   '<!DOCTYPE html><html><head><style>.a{color:red}</style></head><body><div data-hf-id="hf-root"><span data-hf-id="hf-1">Hello</span></div><script>const x = 1;</script></body></html>';
 
 describe("parsers hot path", () => {
-  it("skips linkedom parseHTML in stampHfIdsInPlace when all body elements are already stamped", () => {
+  it("skips linkedom parseHTML in ensureHfIds when all body elements are already stamped", () => {
     const before = linkedomParse.calls;
-    expect(stampHfIdsInPlace(STAMPED_DOC)).toBe(STAMPED_DOC);
+    expect(ensureHfIds(STAMPED_DOC)).toBe(STAMPED_DOC);
     expect(linkedomParse.calls).toBe(before);
 
     // A quoted data-hf-id inside another attribute must not trick the fast path.
@@ -47,16 +47,16 @@ describe("parsers hot path", () => {
     expect(linkedomParse.calls).toBe(before + 1);
   });
 
-  it("handles empty and unquoted data-hf-id attributes in alreadyStamped", () => {
+  it("handles empty and unquoted data-hf-id attributes in ensureHfIds", () => {
     const before = linkedomParse.calls;
     const unquoted =
       '<!DOCTYPE html><html><head></head><body><div data-hf-id=hf-1><span data-hf-id="hf-2">ok</span></div></body></html>';
-    expect(stampHfIdsInPlace(unquoted)).toBe(unquoted);
+    expect(ensureHfIds(unquoted)).toBe(unquoted);
     expect(linkedomParse.calls).toBe(before);
 
     const emptyAttr =
       '<!DOCTYPE html><html><head></head><body><div data-hf-id="">fill me</div></body></html>';
-    const filled = stampHfIdsInPlace(emptyAttr);
+    const filled = ensureHfIds(emptyAttr);
     expect(linkedomParse.calls).toBe(before + 1);
     expect(filled).toMatch(/data-hf-id="hf-[a-z0-9]{4}"/);
   });
