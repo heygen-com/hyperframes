@@ -1,7 +1,7 @@
 // Aurora liquid fill canvas for the install pill and Catalog upsell card.
 // Coordinates are normalized to pill width u (0..1) and height v (0..1) with a 3 s slosh period.
 
-import { onPreviewGestureHeld } from "../../player/lib/previewChannel";
+import { onPreviewGestureHeld } from "../../player/lib/previewGestureHold";
 import { getAuroraTables, sampleTable, smoothStep } from "./auroraTables";
 
 const PERIOD = 3;

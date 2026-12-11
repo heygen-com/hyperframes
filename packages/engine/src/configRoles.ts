@@ -24,6 +24,7 @@ export const ENGINE_CONFIG_ROLES = {
   enablePageSideCompositing: "capture",
   pageSideCompositingAutoDisabled: "capture",
   vp9CpuUsed: "capture",
+  vp9Deadline: "capture",
   enableChunkedEncode: "capture",
   chunkSizeFrames: "capture",
   enableStreamingEncode: "capture",
@@ -49,6 +50,7 @@ export const ENGINE_CONFIG_ROLES = {
   browserTimeout: "host",
   protocolTimeout: "host",
   beginFrameFirstFrameDeadlineMs: "host",
+  pageUnresponsiveTimeoutMs: "host",
   ffmpegEncodeTimeout: "host",
   ffmpegProcessTimeout: "host",
   ffmpegStreamingTimeout: "host",
@@ -61,6 +63,7 @@ export const ENGINE_CONFIG_ROLES = {
   extractCacheMaxBytes: "host",
   verifyRuntime: "host",
   streamingEncodeAutoDisabledOnWin32Compound: "host",
+  allowNoWebGlFallback: "host",
   audioGain: "host",
   debug: "host",
 } as const satisfies { readonly [K in keyof EngineConfig]-?: ConfigRole };

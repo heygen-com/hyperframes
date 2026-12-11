@@ -1,3 +1,4 @@
+import { authoredTrack } from "@hyperframes/parsers/timeline-lanes";
 import { sourceLengthOf } from "./sourceLength";
 import type {
   RuntimeTimelineClip,
@@ -7,7 +8,7 @@ import type {
 } from "./types";
 import { transitionLabelsForDocument } from "./transitionLabels";
 import { unproxiedSrc } from "./proxySrc";
-import { stableClipId } from "./clipTree";
+import { clipOwnIds, stableClipId } from "./clipTree";
 import { CLIP_NODES } from "./clipNodes";
 import { isMountedCompositionRoot } from "./flattenedRoot";
 import { findRootCompositionElement, parseCompositionDimension } from "./compositionDimension";
@@ -154,16 +155,12 @@ function maxDefinedNumber(...values: Array<number | null>): number | null {
   return Math.max(...finite);
 }
 
-/**
- * Parse an authored track attribute, honoring 0 (a valid top-lane index).
- * `parseInt(...) || fallback` silently replaced authored track 0 with the
- * synthetic fallback, so track-0 clips drifted to the bottom of the timeline.
- */
+/** An element's authored track, else `fallback` (parsers' authoredTrack, which laneClipsOf shares). */
 export function parseAuthoredTrack(el: Element, fallback: number): number {
-  const raw = el.getAttribute("data-track-index") ?? el.getAttribute("data-track");
-  if (raw == null) return fallback;
-  const parsed = Number.parseInt(raw, 10);
-  return Number.isFinite(parsed) ? parsed : fallback;
+  return authoredTrack(
+    el.getAttribute("data-track-index") ?? el.getAttribute("data-track"),
+    fallback,
+  );
 }
 
 function toAbsoluteAssetUrl(rawValue: string | null | undefined): string | null {
@@ -270,38 +267,27 @@ function buildTimelineClipLabel(node: Element, kind: RuntimeTimelineClip["kind"]
 
 export type ParkedTimelineScene = { name: string; host: () => Element };
 
-export function collectRuntimeTimelinePayload(params: {
-  canonicalFps: number;
-  parked?: ParkedTimelineScene[];
-  parkedClips?: Map<string, RuntimeTimelineClip[]>;
-}): RuntimeTimelineMessage {
-  const stackingByParent = new Map<Element | null, string>();
-  const runtimeWindow = window as Window & {
-    __timelines?: Record<string, RuntimeTimelineLike | undefined>;
-  };
-  const timelineRegistry = runtimeWindow.__timelines ?? {};
-  const transitionLabels = transitionLabelsForDocument(document, timelineRegistry);
+/** The root timeline's window and each clip's place on it, the one owner of a clip's start and duration: for the
+ * runtime's payload, and for laneClipsOf, which reads a page with no timeline registry and no media loaded. */
+export function createClipTiming(params: {
+  doc: Document;
+  timelineRegistry: Record<string, RuntimeTimelineLike | undefined>;
+  root?: Element | null;
+}) {
+  const { doc, timelineRegistry } = params;
   const startResolver = createRuntimeStartTimeResolver({
     timelineRegistry,
     includeAuthoredTimingAttrs: true,
+    documentRef: doc,
   });
   const resolveTimelineDurationSeconds = (compositionId: string | null): number | null => {
     if (!compositionId) return null;
     const duration = readTimelineDurationSeconds(timelineRegistry[compositionId]);
     return duration != null && duration > 0 ? duration : null;
   };
-  const ownTimelineLength = (compositionId: string): number | null => {
-    try {
-      const length = timelineRegistry[compositionId]?.duration?.();
-      return typeof length === "number" && Number.isFinite(length) ? length : null;
-    } catch (err) {
-      swallow("runtime.timeline.ownLength", err);
-      return null;
-    }
-  };
   const resolveMediaWindowEndSeconds = (): number | null => {
     const mediaNodes = Array.from(
-      document.querySelectorAll("video[data-start], audio[data-start]"),
+      doc.querySelectorAll("video[data-start], audio[data-start]"),
     ) as Array<HTMLVideoElement | HTMLAudioElement>;
     if (mediaNodes.length === 0) return null;
     let maxWindowEndSeconds = 0;
@@ -355,15 +341,15 @@ export function collectRuntimeTimelinePayload(params: {
     };
   };
 
-  const root = findRootCompositionElement();
-  const compositionNodes = Array.from(document.querySelectorAll("[data-composition-id]"));
+  const root = params.root !== undefined ? params.root : findRootCompositionElement(doc);
+  const compositionNodes = Array.from(doc.querySelectorAll("[data-composition-id]"));
   const rootCompositionId = root?.getAttribute("data-composition-id") ?? null;
   const rootCompositionStart = root ? startResolver.resolveStartForElement(root, 0) : 0;
   const mediaWindowEnd = resolveMediaWindowEndSeconds();
   const mediaWindowDuration =
     mediaWindowEnd != null ? Math.max(0, mediaWindowEnd - Math.max(0, rootCompositionStart)) : null;
   const rootDurationFromTimeline = resolveTimelineDurationSeconds(rootCompositionId);
-  const rootDurationNode = root ?? document.body ?? document.documentElement;
+  const rootDurationNode = root ?? doc.body ?? doc.documentElement;
   const rootDurationFromAttr = rootDurationNode ? parseElementDurationAttr(rootDurationNode) : null;
   const compositionWindowEnd = maxDefinedNumber(
     ...compositionNodes
@@ -439,19 +425,8 @@ export function collectRuntimeTimelinePayload(params: {
     if (!Number.isFinite(start) || start >= timelineWindowEnd) return 0;
     return Math.max(0, Math.min(duration, timelineWindowEnd - start));
   };
-  const clips: RuntimeTimelineClip[] = [];
-  const scenes: RuntimeTimelineScene[] = [];
-  // Only collect elements that are explicitly part of the timeline:
-  // - Elements with data-start or data-track-index (timed clips)
-  // - Elements with data-composition-id (sub-compositions)
-  // - Media elements (video, audio, img)
-  // Elements without data-start (e.g. GSAP-animated scenes) are not included
-  // as clips — they have no declared timing so the timeline can't show their
-  // actual visibility window. They can still appear as scenes via the separate
-  // scene collection below.
-  const nodes = Array.from(document.querySelectorAll(CLIP_NODES));
-  let maxEnd = 0;
-  const clipOf = (node: Element, i: number): RuntimeTimelineClip | null => {
+  /** A clip's place on the root timeline as the runtime draws it, or null when the timeline leaves it out. */
+  const timingOf = (node: Element): ClipTiming | null => {
     if (node === root || isMountedCompositionRoot(node)) return null;
     if (["SCRIPT", "STYLE", "LINK", "META", "TEMPLATE", "NOSCRIPT"].includes(node.tagName))
       return null;
@@ -492,18 +467,83 @@ export function collectRuntimeTimelinePayload(params: {
       start = played.start;
       duration = played.end - played.start;
     }
-    const kind: RuntimeTimelineClip["kind"] =
-      nodeCompositionId && nodeCompositionId !== rootCompositionId
-        ? "composition"
-        : tag === "video"
-          ? "video"
-          : tag === "audio"
-            ? "audio"
-            : tag === "img"
-              ? "image"
-              : "element";
+    return { start, duration, tag, nodeCompositionId, isNestedHost, compositionContext };
+  };
+  return {
+    root,
+    rootCompositionDuration,
+    compositionNodes,
+    startResolver,
+    resolveTimelineDurationSeconds,
+    clampDurationToRootWindow,
+    timingOf,
+  };
+}
+
+interface ClipTiming {
+  start: number;
+  duration: number;
+  tag: string;
+  nodeCompositionId: string | null;
+  isNestedHost: boolean;
+  compositionContext: {
+    parentCompositionId: string | null;
+    compositionAncestors: string[];
+    inheritedStart: number | null;
+    inheritedDuration: number | null;
+  };
+}
+
+export function collectRuntimeTimelinePayload(params: {
+  canonicalFps: number;
+  parked?: ParkedTimelineScene[];
+  parkedClips?: Map<string, RuntimeTimelineClip[]>;
+}): RuntimeTimelineMessage {
+  const stackingByParent = new Map<Element | null, string>();
+  const runtimeWindow = window as Window & {
+    __timelines?: Record<string, RuntimeTimelineLike | undefined>;
+  };
+  const timelineRegistry = runtimeWindow.__timelines ?? {};
+  const transitionLabels = transitionLabelsForDocument(document, timelineRegistry);
+  const {
+    root,
+    rootCompositionDuration,
+    compositionNodes,
+    startResolver,
+    resolveTimelineDurationSeconds,
+    clampDurationToRootWindow,
+    timingOf,
+  } = createClipTiming({ doc: document, timelineRegistry });
+  const ownTimelineLength = (compositionId: string): number | null => {
+    try {
+      const length = timelineRegistry[compositionId]?.duration?.();
+      return typeof length === "number" && Number.isFinite(length) ? length : null;
+    } catch (err) {
+      swallow("runtime.timeline.ownLength", err);
+      return null;
+    }
+  };
+  const clips: RuntimeTimelineClip[] = [];
+  const scenes: RuntimeTimelineScene[] = [];
+  // Clips are only what declares timing (CLIP_NODES); a GSAP-only scene has none, so it shows as a scene below.
+  const nodes = Array.from(document.querySelectorAll(CLIP_NODES));
+  let maxEnd = 0;
+  const clipOf = (node: Element, i: number): RuntimeTimelineClip | null => {
+    const timing = timingOf(node);
+    if (!timing) return null;
+    const { start, duration, tag, nodeCompositionId, isNestedHost, compositionContext } = timing;
+    const kind: RuntimeTimelineClip["kind"] = isNestedHost
+      ? "composition"
+      : tag === "video"
+        ? "video"
+        : tag === "audio"
+          ? "audio"
+          : tag === "img"
+            ? "image"
+            : "element";
     return {
       id: stableClipId(node) ?? nodeCompositionId ?? null,
+      ...clipOwnIds(node),
       label: buildTimelineClipLabel(node, kind, clips.length),
       start,
       duration,
@@ -526,7 +566,8 @@ export function collectRuntimeTimelinePayload(params: {
       timelinePriority: parseNum(node.getAttribute("data-timeline-priority")),
       text: readSentTextLayer(node),
       transitionLabel: transitionLabels.get(node) ?? null,
-      timelineDuration: isNestedHost ? ownTimelineLength(nodeCompositionId) : null,
+      timelineDuration:
+        isNestedHost && nodeCompositionId ? ownTimelineLength(nodeCompositionId) : null,
     };
   };
   const addClip = (clip: RuntimeTimelineClip) => {
@@ -633,6 +674,7 @@ export function collectRuntimeTimelinePayload(params: {
           maxEnd = Math.max(maxEnd, range.start + clampedDuration);
           clips.push({
             id: el.id,
+            ...clipOwnIds(el),
             label:
               el.getAttribute("data-timeline-label") ??
               el.getAttribute("data-label") ??
@@ -693,6 +735,7 @@ export function collectRuntimeTimelinePayload(params: {
       maxEnd = Math.max(maxEnd, clampedDuration);
       clips.push({
         id: el.id,
+        ...clipOwnIds(el),
         label:
           el.getAttribute("data-timeline-label") ??
           el.getAttribute("data-label") ??

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpus } from "node:os";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpus, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import {
   addsRetry,
@@ -153,3 +155,62 @@ test(
     assert.equal(run.stdout.trim(), "1");
   },
 );
+
+const GATE = new URL("./flake-gate.mjs", import.meta.url).pathname;
+const gate = (...args) => spawnSync(process.execPath, [GATE, ...args], { encoding: "utf8" });
+
+test("prints its usage for --help and exits 0", () => {
+  const run = gate("--help");
+  assert.equal(run.status, 0);
+  assert.match(run.stdout, /^usage: flake-gate\.mjs --base <sha> \[--list\]/m);
+});
+
+test("refuses an unknown flag or a missing --base with its usage, exit 2, and runs no git", () => {
+  for (const args of [["--bogus"], [], ["--list"], ["--base"]]) {
+    const run = gate(...args);
+    assert.equal(run.status, 2, `args ${JSON.stringify(args)}`);
+    assert.match(run.stderr, /usage: flake-gate\.mjs --base <sha> \[--list\]/);
+    assert.doesNotMatch(run.stderr, /bad revision|git diff/);
+  }
+});
+
+test("lists only the branch's own test files when its base moved on after the branch point", () => {
+  const repo = mkdtempSync(join(tmpdir(), "flake-gate-base-"));
+  const run = (...args) => {
+    const done = spawnSync(args[0], args.slice(1), { cwd: repo, encoding: "utf8" });
+    assert.equal(done.status, 0, done.stderr);
+    return done.stdout;
+  };
+  const commit = (file, text = "test\n") => {
+    mkdirSync(join(repo, dirname(file)), { recursive: true });
+    writeFileSync(join(repo, file), text);
+    run("git", "add", file);
+    run(
+      "git",
+      "-c",
+      "user.name=t",
+      "-c",
+      "user.email=t@t",
+      "-c",
+      "commit.gpgsign=false",
+      "commit",
+      "-qm",
+      file,
+    );
+  };
+  try {
+    run("git", "init", "-q", "-b", "main");
+    commit("packages/a/first.test.ts");
+    run("git", "switch", "-q", "-c", "branch");
+    commit("packages/a/mine.test.ts");
+    run("git", "switch", "-q", "main");
+    commit("packages/a/first.test.ts", "changed on main after the branch point\n");
+    run("git", "switch", "-q", "branch");
+    assert.equal(
+      run(process.execPath, GATE, "--list", "--base", "main").trim(),
+      "packages/a/mine.test.ts",
+    );
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});

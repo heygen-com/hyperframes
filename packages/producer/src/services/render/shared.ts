@@ -10,15 +10,7 @@
  * backwards compatibility with existing test files and external callers.
  */
 
-import {
-  copyFileSync,
-  cpSync,
-  existsSync,
-  mkdirSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { cpSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import {
   CANVAS_DIMENSIONS,
@@ -32,11 +24,13 @@ import {
   type ExtractedFrames,
   type ImageElement,
   type ParallelProgress,
+  type ParallelWorkerPhaseDiagnostic,
   type VideoElement,
 } from "@hyperframes/engine";
 import type { CompiledComposition } from "../htmlCompiler.js";
 import { defaultLogger, type ProducerLogger } from "../../logger.js";
 import { isPathInside } from "../../utils/paths.js";
+import { placeExternalAsset } from "./placeExternalAsset.js";
 import type {
   ProgressCallback,
   RenderJob,
@@ -187,7 +181,7 @@ export function writeCompiledArtifacts(
       continue;
     }
     mkdirSync(dirname(outPath), { recursive: true });
-    copyFileSync(absolutePath, outPath);
+    placeExternalAsset(absolutePath, outPath, join(workDir, "downloads"));
   }
 
   if (includeSummary) {
@@ -427,7 +421,7 @@ export function reportAssembleProgress(
   );
 }
 
-const workerPhasesByJob = new WeakMap<object, Map<number, string>>();
+const workerPhasesByJob = new WeakMap<object, Map<number, ParallelWorkerPhaseDiagnostic>>();
 
 export function forgetWorkerPhases(job: object): void {
   workerPhasesByJob.delete(job);
@@ -447,7 +441,11 @@ export function captureActivity(job: object): number {
 export function describeWorkerPhases(job: object): string | undefined {
   const phases = workerPhasesByJob.get(job);
   if (!phases?.size) return undefined;
-  return `Last phase per worker: ${[...phases].map(([id, phase]) => `worker ${id} ${phase}`).join(", ")}.`;
+  const named = [...phases].map(([id, { phase, readStep }]) => {
+    const step = readStep?.();
+    return `worker ${id} ${phase}${step ? ` (${step})` : ""}`;
+  });
+  return `Last phase per worker: ${named.join(", ")}.`;
 }
 
 /** Browser warm-up before the first frame, from the parallel workers' phase events. */
@@ -458,12 +456,13 @@ export function reportWorkerStartup(
 ): void {
   const phase = progress.latestWorkerPhase;
   if (!phase) return;
-  const phases = workerPhasesByJob.get(job) ?? new Map<number, string>();
+  const phases = workerPhasesByJob.get(job) ?? new Map<number, ParallelWorkerPhaseDiagnostic>();
   workerPhasesByJob.set(job, phases);
-  phases.set(phase.workerId, phase.phase);
+  phases.set(phase.workerId, phase);
   // ponytail: ids past a smaller retry's worker count are stale, so they are not counted
   const ready = [...phases].filter(
-    ([id, p]) => id < progress.activeWorkers && (p === "frame_capture" || p === "frame_encode"),
+    ([id, { phase: p }]) =>
+      id < progress.activeWorkers && (p === "frame_capture" || p === "frame_encode"),
   ).length;
   reportThrottled(
     lastStartupReportAt,

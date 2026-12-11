@@ -97,6 +97,9 @@ export {
   MAX_VP9_CPU_USED,
   MIN_VP9_CPU_USED,
   normalizeVp9CpuUsed,
+  DEFAULT_VP9_DEADLINE,
+  isVp9DeadlineSetting,
+  type Vp9DeadlineSetting,
 } from "./services/vp9Options.js";
 export {
   getCgroupMemoryLimitMb,
@@ -197,6 +200,12 @@ export {
   type CaptureWorkerDiagnostic,
 } from "./services/captureFailure.js";
 export {
+  PageScriptBusyError,
+  isPageScriptBusyError,
+  sessionFailure,
+} from "./services/pageResponsiveness.js";
+export { createStallClock, type StallClock } from "./utils/stallClock.js";
+export {
   createChromeMemorySampler,
   type ChromeMemoryStats,
 } from "./services/chromeMemorySampler.js";
@@ -259,10 +268,13 @@ export type { EncoderOptions, EncodeResult, MuxResult } from "./services/chunkEn
 export {
   spawnStreamingEncoder,
   createFrameReorderBuffer,
+  createOrderedFrameDrainQueue,
   type StreamingEncoder,
   type StreamingEncoderOptions,
   type StreamingEncoderResult,
   type FrameReorderBuffer,
+  type OrderedFrameDrainQueue,
+  type OrderedFrameDrainQueueOptions,
 } from "./services/streamingEncoder.js";
 export {
   spawnChunkStreamingEncoder,
@@ -414,6 +426,7 @@ export {
   assertSwiftShader,
   readWebGlVendorInfo,
   SwiftShaderAssertionError,
+  NoWebGlContextError,
   BROWSER_GPU_NOT_SOFTWARE,
 } from "./utils/assertSwiftShader.js";
 
@@ -425,7 +438,9 @@ export {
 
 export {
   answerOwnLoopbackHostOnly,
+  answerPageLoadsFromOwnOriginOnly,
   isOwnLoopbackHost,
+  refuseSignInReturns,
   SAME_ORIGIN_FRAMING_HEADERS,
 } from "./utils/loopbackOnly.js";
 
@@ -434,6 +449,7 @@ export { createConcurrencyLimit } from "./utils/concurrencyLimit.js";
 
 export {
   extractMediaMetadata,
+  probeImageColorSpaceFast,
   displaySize,
   extractVideoMetadata,
   extractFinalVideoFrameTimestamp,
@@ -536,6 +552,7 @@ export {
   alphaPlaneToGrey,
   greyToAlphaPlane,
   premultipliedToRgba64le,
+  splitRgba64le,
   type AlphaPlane,
   parseTransformMatrix,
   roundedRectAlpha,

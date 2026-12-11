@@ -71,7 +71,6 @@ export interface HybridLoopInput {
   height: number;
   totalFrames: number;
   nativeHdrIds: Set<string>;
-  nativeHdrImageIds: Set<string>;
   hdrCompositeCtx: HdrCompositeContext;
   hdrPerf: HdrPerfCollector | undefined;
   hdrEncoder: StreamingEncoder;
@@ -83,7 +82,6 @@ export interface HybridLoopInput {
   transitionRanges: TransitionRange[];
   sceneElements: Record<string, string[]>;
   compositeTransfer: "srgb" | "pq" | "hlg";
-  hdrTargetTransfer: "pq" | "hlg" | undefined;
   workerCount: number;
   debugDumpEnabled: boolean;
   debugDumpDir: string | null;
@@ -100,7 +98,6 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
     height,
     totalFrames,
     nativeHdrIds,
-    nativeHdrImageIds,
     hdrCompositeCtx,
     hdrPerf,
     hdrEncoder,
@@ -112,7 +109,6 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
     transitionRanges,
     sceneElements,
     compositeTransfer,
-    hdrTargetTransfer,
     workerCount,
     debugDumpEnabled,
     debugDumpDir,
@@ -268,13 +264,11 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
               transition: activeTransition,
               buffers,
               nativeHdrIds,
-              nativeHdrImageIds,
               sceneElements,
               hdrCompositeCtx,
               width,
               height,
               compositeTransfer,
-              hdrTargetTransfer,
               hdrPerf,
               log,
             });

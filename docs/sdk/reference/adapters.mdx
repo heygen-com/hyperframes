@@ -87,6 +87,7 @@ Injectable preview surface adapter. Decouples the SDK from the host's rendering 
 ```typescript
 interface PreviewAdapter {
   elementAtPoint(x: number, y: number, opts?: { atTime?: number }): ElementAtPointResult | null;
+  pickAt?(x: number, y: number): Promise<ElementAtPointResult | null>;
   isProvablyEmptyAt?(x: number, y: number, opts?: PaintQueryOptions): boolean;
   applyDraft(id: string, props: DraftProps): void;
   commitPreview(): void;
@@ -99,6 +100,10 @@ interface PreviewAdapter {
 
 <ParamField path="elementAtPoint" type="(x, y, opts?) => ElementAtPointResult | null">
   Synchronous hit-test at composition coordinates `(x, y)`. Returns the nearest `[data-hf-id]` element under the point, or `null` for a transparent hit (the composition root, an opacity-0 element, or nothing at all). Requires a same-origin iframe — cross-origin access throws a DOMException. The `atTime` option reflects GSAP state at the current playhead; seeking to a speculative time is not supported.
+</ParamField>
+
+<ParamField path="pickAt" type="(x, y) => Promise<ElementAtPointResult | null>">
+  The same hit-test, answered asynchronously. Both browser adapters implement it, so code that calls `pickAt` works with either; a sealed preview answers only this way. In a sealed preview an image the frame cannot read (served without CORS) counts as opaque; see [`createSealedIframePreviewAdapter`](#createsealediframepreviewadapter).
 </ParamField>
 
 <ParamField path="isProvablyEmptyAt" type="(x, y, opts?) => boolean">
@@ -318,6 +323,40 @@ const comp = await openComposition(html, {
 
 ---
 
+### createSealedIframePreviewAdapter
+
+```typescript
+import { createSealedIframePreviewAdapter } from "@hyperframes/sdk";
+
+function createSealedIframePreviewAdapter(
+  iframe: HTMLIFrameElement,
+  options: { runtimeUrl: string; dispatch?: (op: EditOp) => void },
+): SealedPreviewAdapter;
+```
+
+The adapter to use by default. It writes the composition into a frame sandboxed without same-origin access, so the composition's scripts cannot reach your page, and talks to it over the editing channel HyperFrames Studio uses.
+
+- `load(html)` writes the page, with the HyperFrames runtime loaded from `runtimeUrl` (the `@hyperframes/core/runtime` file, served where the frame can fetch it). It settles once the page answers.
+- `attachSync(comp)` loads the composition and reloads it after each change.
+- Hit-tests are asynchronous: call `pickAt(x, y)`. `elementAtPoint` throws, and `isProvablyEmptyAt` is not offered.
+- `pickAt` runs the same hit-test as the same-origin adapter's `elementAtPoint`, inside the frame: it looks through opacity-0 layers and transparent image pixels, and answers with the nearest `[data-hf-id]` ancestor.
+- One limit: the sealed frame has no origin, so it can read the pixels only of `data:` and `blob:` images and of images served with CORS headers and loaded with `crossorigin`. Any other image is picked as if fully opaque, transparent parts included. To keep click-through on a transparent overlay, serve it with `Access-Control-Allow-Origin` and add `crossorigin="anonymous"` to its `<img>`.
+- `applyDraft`, `commitPreview` and `cancelPreview` work as below; `commitPreview` returns a promise that rejects if `dispatch` throws.
+- `dispose()` closes the channel.
+
+```typescript
+const preview = createSealedIframePreviewAdapter(iframe, {
+  runtimeUrl: "/hyperframes-runtime.js",
+  dispatch: (op) => comp?.dispatch(op),
+});
+comp = await openComposition(html, { preview });
+preview.attachSync(comp);
+
+const hit = await preview.pickAt(pointerX, pointerY);
+```
+
+---
+
 ### createIframePreviewAdapter
 
 ```typescript
@@ -329,7 +368,7 @@ function createIframePreviewAdapter(
 ): PreviewAdapter;
 ```
 
-Returns a `PreviewAdapter` that bridges the SDK to a same-origin `<iframe>` containing the composition. Provides real hit-testing via `elementsFromPoint` (z-stack aware), draft drag support, and selection management.
+Returns a `PreviewAdapter` that bridges the SDK to a same-origin `<iframe>` containing the composition. Use it only for compositions you trust to run with full access to your page; otherwise use [`createSealedIframePreviewAdapter`](#createsealediframepreviewadapter). Provides real hit-testing via `elementsFromPoint` (z-stack aware), draft drag support, and selection management.
 
 **Requirements:**
 - The iframe must be same-origin (e.g. a `srcdoc` or `blob:` URL). Cross-origin access to `contentDocument` throws a `DOMException`.
@@ -381,6 +420,7 @@ if (hit) {
 | `createMemoryAdapter` | `@hyperframes/sdk` |
 | `createHeadlessAdapter` | `@hyperframes/sdk` |
 | `createIframePreviewAdapter`, `resolveNearestHfElement` | `@hyperframes/sdk` |
+| `createSealedIframePreviewAdapter`, `SealedPreviewAdapter`, `SealedPreviewOptions` | `@hyperframes/sdk` |
 | `PaintQueryOptions` | `@hyperframes/sdk` (type only) |
 | `elementPaintsInk`, `compositionPaintsAt`, `imageAlphaOpaqueAt`, `alphaIsOpaque`, `mapPointToImagePixel`, `INTRINSIC_PAINT_TAGS` | `@hyperframes/sdk/adapters/iframe` |
 | `createFsAdapter`, `FsAdapterOptions` | `@hyperframes/sdk/adapters/fs` |

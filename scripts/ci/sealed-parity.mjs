@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-// sealed-parity.mjs check | run <mode> <out> [--edit-accuracy <gate.json>] | compare <unsealed> <sealed> <out> |
-// gate <parity.json>
+// sealed-parity.mjs check | run <mode> <out> [--edit-accuracy <gate.json>] |
+// from-reports <reports-dir> <unsealed> <sealed> [--edit-accuracy-unsealed <g>] [--edit-accuracy-sealed <g>] |
+// compare <unsealed> <sealed> <out> | gate <parity.json>
 // Every behaviour in packages/studio/tests/sealed-parity/manifest.json must pass the same tests with the preview
 // sealed and unsealed before the preview can be sealed by default. See manifest.json for the row format.
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -239,10 +240,32 @@ function check(rows, problems) {
   return report(all, console.error, all.length === 0);
 }
 
+function readBenchGate(path) {
+  return path && existsSync(path) ? readJson(path) : null;
+}
+
+/** Merges multiple Vitest JSON reports (e.g. sharded runs) into one combined report. */
+export function mergeReports(reports) {
+  return { testResults: reports.flatMap((report) => report.testResults ?? []) };
+}
+
+function collectReportFiles(dir) {
+  if (!dir || !existsSync(dir)) return [];
+  const files = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+    a.name.localeCompare(b.name),
+  )) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) files.push(...collectReportFiles(full));
+    else if (entry.isFile() && entry.name.endsWith(".json")) files.push(full);
+  }
+  return files;
+}
+
 function runMode(rows, [mode, out, flag, benchGatePath]) {
   if (!MODES.includes(mode)) throw new Error(`mode must be one of ${MODES.join(", ")}`);
   if (flag !== undefined && flag !== "--edit-accuracy") throw new Error(`unknown option ${flag}`);
-  const benchGate = benchGatePath && existsSync(benchGatePath) ? readJson(benchGatePath) : null;
+  const benchGate = readBenchGate(benchGatePath);
   const benchListed = Object.keys(JSON.parse(readRepo(BENCH_BASELINE)).cases);
   const results = { testResults: [] };
   for (const [pkg, files] of filesByPackage(rows)) {
@@ -273,6 +296,38 @@ function runMode(rows, [mode, out, flag, benchGatePath]) {
   return 0;
 }
 
+function fromReports(rows, [reportsDir, unsealedOut, sealedOut, ...rest]) {
+  if (!reportsDir || !unsealedOut || !sealedOut)
+    throw new Error("from-reports requires <reports-dir> <unsealed-out> <sealed-out>");
+  let unsealedGatePath;
+  let sealedGatePath;
+  for (let i = 0; i < rest.length; i += 2) {
+    const [flag, value] = [rest[i], rest[i + 1]];
+    if (flag === "--edit-accuracy-unsealed") unsealedGatePath = value;
+    else if (flag === "--edit-accuracy-sealed") sealedGatePath = value;
+    else throw new Error(`unknown option ${flag}`);
+  }
+  const merged = mergeReports(collectReportFiles(reportsDir).map(readJson));
+  const benchListed = Object.keys(JSON.parse(readRepo(BENCH_BASELINE)).cases);
+  writeFileSync(
+    unsealedOut,
+    JSON.stringify(
+      verdicts(rows, merged, "unsealed", readBenchGate(unsealedGatePath), benchListed),
+      null,
+      2,
+    ),
+  );
+  writeFileSync(
+    sealedOut,
+    JSON.stringify(
+      verdicts(rows, merged, "sealed", readBenchGate(sealedGatePath), benchListed),
+      null,
+      2,
+    ),
+  );
+  return 0;
+}
+
 function compareModes(rows, [unsealed, sealed, out]) {
   const parity = compare(rows, readJson(unsealed), readJson(sealed));
   writeFileSync(out, JSON.stringify(parity, null, 2));
@@ -295,6 +350,7 @@ function isSealedDefault() {
 
 const COMMANDS = {
   run: runMode,
+  "from-reports": fromReports,
   compare: compareModes,
   gate: gateDefaults,
   "sealed-default": isSealedDefault,
@@ -305,7 +361,7 @@ function main([command, ...args]) {
   if (command === "check") return check(rows, problems);
   if (Object.hasOwn(COMMANDS, command)) return COMMANDS[command](rows, args);
   console.error(
-    "usage: sealed-parity.mjs check | run <mode> <out> [--edit-accuracy <gate.json>] | compare <unsealed> <sealed> <out> | gate <parity> | sealed-default",
+    "usage: sealed-parity.mjs check | run <mode> <out> [--edit-accuracy <gate.json>] | from-reports <reports-dir> <unsealed-out> <sealed-out> [--edit-accuracy-unsealed <gate.json>] [--edit-accuracy-sealed <gate.json>] | compare <unsealed> <sealed> <out> | gate <parity> | sealed-default",
   );
   return 2;
 }

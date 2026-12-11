@@ -20,6 +20,8 @@ export type TimingTick = {
   timelineReady: boolean;
   /** Every video in its window has a picture to show. */
   picturesShown: boolean;
+  /** Start of the scene on screen (the latest-starting one when scenes overlap); null outside every scene. */
+  sceneStart: number | null;
   shape: () => PreviewShape;
 };
 
@@ -33,6 +35,9 @@ type Marks = {
 let marks: Marks = {};
 let played = { filmS: 0, wallMs: 0, frames: 0, longFrames: 0, holds: 0, heldMs: 0 };
 let holdSince: number | null = null;
+let holdScene: number | null = null;
+type SceneCount = { holds: number; heldMs: number; longFrames: number };
+let sceneCounts = new Map<number, SceneCount>();
 let last: { nowMs: number; filmTime: number; playing: boolean } | null = null;
 let readShape: (() => PreviewShape) | null = null;
 /** Read on each first and when playback stops; the once-a-second playback posts reuse it (it walks the page). */
@@ -44,6 +49,8 @@ export function resetPreviewTiming(): void {
   marks = {};
   played = { filmS: 0, wallMs: 0, frames: 0, longFrames: 0, holds: 0, heldMs: 0 };
   holdSince = null;
+  holdScene = null;
+  sceneCounts = new Map();
   last = null;
   readShape = null;
   shape = null;
@@ -72,27 +79,88 @@ function markFirsts(tick: TimingTick): boolean {
 }
 
 function notePlayed(tick: TimingTick): boolean {
-  if (!last || !last.playing || !tick.playing || tick.hidden) return false;
+  if (!last || !last.playing || !tick.playing || tick.hidden) {
+    if (last) endHold(last.nowMs);
+    return false;
+  }
   const step = tick.nowMs - last.nowMs;
   if (step <= 0 || step > PREVIEW_TIMING.maxStepMs) return false;
-  played.wallMs += step;
-  played.frames += 1;
-  played.filmS += Math.max(0, tick.filmTime - last.filmTime);
-  if (step > PREVIEW_TIMING.longFrameMs) played.longFrames += 1;
+  noteFrame(tick, step, last.filmTime);
   noteHold(tick, last);
   return true;
 }
 
+function noteFrame(tick: TimingTick, step: number, filmTimeBefore: number): void {
+  played.wallMs += step;
+  played.frames += 1;
+  played.filmS += Math.max(0, tick.filmTime - filmTimeBefore);
+  if (step <= PREVIEW_TIMING.longFrameMs) return;
+  played.longFrames += 1;
+  if (tick.sceneStart !== null) sceneCount(tick.sceneStart).longFrames += 1;
+}
+
+function sceneCount(start: number): SceneCount {
+  let count = sceneCounts.get(start);
+  if (!count) sceneCounts.set(start, (count = { holds: 0, heldMs: 0, longFrames: 0 }));
+  return count;
+}
+
 function noteHold(tick: TimingTick, before: { nowMs: number; filmTime: number }): void {
   if (tick.filmTime <= before.filmTime) {
+    if (holdSince === null) holdScene = tick.sceneStart;
     holdSince ??= before.nowMs;
     return;
   }
-  const heldMs = holdSince === null ? 0 : tick.nowMs - holdSince;
+  endHold(tick.nowMs);
+}
+
+function endHold(atMs: number): void {
+  const heldMs = holdSince === null ? 0 : atMs - holdSince;
   holdSince = null;
   if (heldMs < PREVIEW_TIMING.holdAfterMs) return;
   played.holds += 1;
   played.heldMs += heldMs;
+  if (holdScene === null) return;
+  const count = sceneCount(holdScene);
+  count.holds += 1;
+  count.heldMs += heldMs;
+}
+
+function worstScene(): PreviewTiming["playback"]["worstScene"] {
+  let worst: [number, SceneCount] | undefined;
+  for (const entry of sceneCounts) {
+    const [, count] = entry;
+    const [, top] = worst ?? [0, { heldMs: -1, longFrames: -1, holds: 0 }];
+    if (
+      count.heldMs > top.heldMs ||
+      (count.heldMs === top.heldMs && count.longFrames > top.longFrames)
+    )
+      worst = entry;
+  }
+  if (!worst || (worst[1].heldMs === 0 && worst[1].longFrames === 0)) return null;
+  const [start, { holds, heldMs, longFrames }] = worst;
+  return {
+    startS: Math.round(start * 1000) / 1000,
+    holds,
+    heldS: Math.round(heldMs / 100) / 10,
+    longFrames,
+  };
+}
+
+/** The scene on screen at `time` among the timeline's scenes: the latest-starting one that covers it. */
+export function sceneStartAt(
+  scenes: ReadonlyArray<{ start: number; duration: number }>,
+  time: number,
+): number | null {
+  let start: number | null = null;
+  for (const scene of scenes)
+    if (
+      scene.start <= time &&
+      time < scene.start + scene.duration &&
+      (start === null || scene.start > start)
+    )
+      start = scene.start;
+  return start;
 }
 
 /** Called once per transport tick, after the trouble tick. Posts with no timer of its own, so a paused preview's
@@ -157,6 +225,7 @@ export function previewTiming(): PreviewTiming {
       longFrames: played.longFrames,
       holds: played.holds,
       heldS: Math.round(played.heldMs / 100) / 10,
+      worstScene: worstScene(),
     },
     shape: shape ?? readShape?.() ?? null,
     machine: machine(),

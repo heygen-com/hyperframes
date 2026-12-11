@@ -53,6 +53,7 @@ describe("adapter rules", () => {
     expect(finding).toBeDefined();
     expect(finding?.severity).toBe("error");
     expect(finding?.message).toContain("Lottie");
+    expect(finding?.fixHint).toContain("lottie-web@5/build/player/lottie_light.min.js");
   });
 
   it("reports error when lottie.loadAnimation is used without a Lottie script tag", async () => {
