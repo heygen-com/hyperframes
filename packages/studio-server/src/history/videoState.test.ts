@@ -469,7 +469,6 @@ describe("video state", () => {
       const out = join(f.projectDir, ".hyperframes/out.mp4");
       writeFileSync(out, "video");
       await expect(recordRenderSuccess(f.projectDir, out)).rejects.toThrow("ENOSPC");
-      // The damaged bytes were already preserved on disk before main was replaced.
       expect(damagedCopiesBeforeReplace).toHaveLength(1);
       expect(damagedCopiesBeforeReplace[0]?.equals(damagedBytes)).toBe(true);
       expect(readFileSync(stateFile).equals(damagedBytes)).toBe(true);
