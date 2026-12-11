@@ -10,6 +10,10 @@ import { InstallCommand } from "/snippets/install-command.jsx";
 <div className="hf-ve-static-head not-prose">
   <h1>Highlight</h1>
   <p>Red background sweep behind each active word, TikTok-style</p>
+  <div className="mt-4 flex flex-wrap items-center gap-3">
+    <a href="https://hyperframes.studio/agent?send=1&amp;src=docs-component-caption-highlight&amp;prompt=Make%20a%20video%20with%20the%20Highlight%20component" className="inline-flex items-center rounded-full bg-zinc-950 px-4 py-2 text-sm font-semibold text-white hover:bg-zinc-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-500 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200">Use this in Studio, free →</a>
+    <span className="text-sm text-zinc-600 dark:text-zinc-400">Opens Studio with this component in the prompt · no credit card</span>
+  </div>
 </div>
 
 <CatalogDetail
@@ -18,7 +22,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
   compositionSrc="compositions/components/caption-highlight.html"
   title="Highlight"
   variables={[]}
-  meta={{"category":"Captions","badge":"Stable","codeLines":261}}
+  meta={{"category":"Captions","badge":"Stable","codeLines":263}}
   attribution={{"path":"registry/components/caption-highlight","tags":["captions","caption-style","highlight","social","tiktok"]}}
   hasCode
   rawUrl="https://raw.githubusercontent.com/heygen-com/hyperframes/main/registry/components/caption-highlight/caption-highlight.html"
@@ -207,7 +211,8 @@ import { InstallCommand } from "/snippets/install-command.jsx";
         var GROUPS = RAW_GROUPS.map(function (pair, gi) {
           var ws = pair[0],
             we = pair[1];
-          var nextStart = gi + 1 < RAW_GROUPS.length ? WORDS[RAW_GROUPS[gi + 1][0]].start : 8.0;
+          var nextStart =
+            gi + 1 < RAW_GROUPS.length ? WORDS[RAW_GROUPS[gi + 1][0]].start : Infinity;
           var gEnd = Math.min(WORDS[we].end + 0.5, nextStart - 0.05);
           return { wordStart: ws, wordEnd: we, start: WORDS[ws].start, end: gEnd };
         });
@@ -263,7 +268,8 @@ import { InstallCommand } from "/snippets/install-command.jsx";
             var bgEl = document.getElementById("hl-bg-" + wi);
             var wordEl = document.getElementById("hl-w-" + wi);
 
-            tl.to(bgEl, { opacity: 1, scaleX: 1, duration: 0.15, ease: "power2.out" }, w.start);
+            var fadeIn = Math.min(0.15, w.end - w.start);
+            tl.to(bgEl, { opacity: 1, scaleX: 1, duration: fadeIn, ease: "power2.out" }, w.start);
             tl.to(
               wordEl,
               { filter: "brightness(1.05)", duration: 0.08, ease: "power2.out" },
