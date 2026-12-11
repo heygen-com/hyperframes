@@ -220,6 +220,7 @@ interface SrcWrite {
 }
 
 function srcWrites(script: string): SrcWrite[] {
+  if (!/src/i.test(script) && !script.includes("\\u") && !script.includes("\\x")) return [];
   const ast = parseProgram(script);
   const scopeAt = collectBindings(ast);
   const writes: SrcWrite[] = [];

@@ -235,6 +235,7 @@ const reportRefusals =
 
 export interface StudioApiOptions extends CaptureSandboxOption {
   allowedHosts?: readonly string[];
+  rootPreviewDeadlineMs?: number;
   subCompositionDeadlineMs?: number;
   sandboxDirectOpens?: boolean;
   refuseOtherSitesPlainFileLoads?: boolean;
@@ -362,6 +363,7 @@ export function createStudioApi(adapter: StudioApiAdapter, options: StudioApiOpt
   registerFileRoutes(api, adapter);
   registerPreviewRoutes(api, adapter, {
     sandboxThumbnailCaptures,
+    rootPreviewDeadlineMs: options.rootPreviewDeadlineMs,
     subCompositionDeadlineMs: options.subCompositionDeadlineMs,
   });
   registerLintRoutes(api, adapter);

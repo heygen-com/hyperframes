@@ -472,6 +472,7 @@ export interface ScanProjectMediaCodecMapOptions {
   cache?: MediaCodecProbeCache;
   runner?: FfprobeRunner;
   outsideAssetsAllowed?: () => boolean | Promise<boolean>;
+  signal?: AbortSignal;
 }
 
 async function probeProjectAssets(
@@ -492,7 +493,7 @@ async function probeProjectAssets(
   const workerCount = Math.min(PROBE_CONCURRENCY, entries.length);
   await Promise.all(
     Array.from({ length: workerCount }, async () => {
-      while (nextIndex < entries.length) {
+      while (nextIndex < entries.length && !options.signal?.aborted) {
         const index = nextIndex++;
         const entry = entries[index];
         if (!entry) break;

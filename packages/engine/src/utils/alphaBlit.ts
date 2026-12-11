@@ -442,6 +442,79 @@ function coverRow(alpha: AlphaPlane | undefined, start: number, end: number): vo
   alpha?.fill(65535, start, end);
 }
 
+const HOST_IS_LE = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+
+function asAlignedU16(buf: Buffer, minElements: number): Uint16Array | null {
+  if (!HOST_IS_LE || (buf.byteOffset & 1) !== 0 || (buf.byteLength & 1) !== 0) return null;
+  const count = buf.byteLength >>> 1;
+  if (count < minElements) return null;
+  return new Uint16Array(buf.buffer, buf.byteOffset, count);
+}
+
+function blitRgba8OverRgb48leFast(
+  domRgba: Uint8Array,
+  c16: Uint16Array,
+  pixelCount: number,
+  lut: Uint16Array,
+  alpha: AlphaPlane | undefined,
+): void {
+  const inlineAlpha = alpha !== undefined && alpha.length === pixelCount;
+  if (alpha && !inlineAlpha) coverFromRgba(alpha, domRgba);
+  for (let i = 0, s = 0, d = 0; i < pixelCount; i++, s += 4, d += 3) {
+    const da = domRgba[s + 3]!;
+    if (da === 0) continue;
+    if (da === 255) {
+      c16[d] = lut[domRgba[s]!]!;
+      c16[d + 1] = lut[domRgba[s + 1]!]!;
+      c16[d + 2] = lut[domRgba[s + 2]!]!;
+      if (inlineAlpha) alpha[i] = 65535;
+      continue;
+    }
+    const a = da / 255;
+    const inv = 1 - a;
+    if (inlineAlpha) alpha[i] = Math.round(a * 65535 + alpha[i]! * inv);
+    c16[d] = Math.round(lut[domRgba[s]!]! * a + c16[d]! * inv);
+    c16[d + 1] = Math.round(lut[domRgba[s + 1]!]! * a + c16[d + 1]! * inv);
+    c16[d + 2] = Math.round(lut[domRgba[s + 2]!]! * a + c16[d + 2]! * inv);
+  }
+}
+
+function readRgb16Le(buf: Buffer, offset: number): number {
+  return (buf[offset] ?? 0) | ((buf[offset + 1] ?? 0) << 8);
+}
+
+function lutAt(lut: Uint16Array, domRgba: Uint8Array, offset: number): number {
+  return lut[domRgba[offset] ?? 0] ?? 0;
+}
+
+function blitRgba8OverRgb48leFallback(
+  domRgba: Uint8Array,
+  canvas: Buffer,
+  pixelCount: number,
+  lut: Uint16Array,
+  alpha: AlphaPlane | undefined,
+): void {
+  coverFromRgba(alpha, domRgba);
+  for (let i = 0; i < pixelCount; i++) {
+    const da = domRgba[i * 4 + 3] ?? 0;
+    if (da === 0) continue;
+    const domR = lutAt(lut, domRgba, i * 4);
+    const domG = lutAt(lut, domRgba, i * 4 + 1);
+    const domB = lutAt(lut, domRgba, i * 4 + 2);
+    if (da === 255) {
+      canvas.writeUInt16LE(domR, i * 6);
+      canvas.writeUInt16LE(domG, i * 6 + 2);
+      canvas.writeUInt16LE(domB, i * 6 + 4);
+      continue;
+    }
+    const a = da / 255;
+    const inv = 1 - a;
+    canvas.writeUInt16LE(Math.round(domR * a + readRgb16Le(canvas, i * 6) * inv), i * 6);
+    canvas.writeUInt16LE(Math.round(domG * a + readRgb16Le(canvas, i * 6 + 2) * inv), i * 6 + 2);
+    canvas.writeUInt16LE(Math.round(domB * a + readRgb16Le(canvas, i * 6 + 4) * inv), i * 6 + 4);
+  }
+}
+
 export function blitRgba8OverRgb48le(
   domRgba: Uint8Array,
   canvas: Buffer,
@@ -452,37 +525,12 @@ export function blitRgba8OverRgb48le(
 ): void {
   const pixelCount = width * height;
   const lut = getSrgbToSignalLut(transfer);
-  coverFromRgba(alpha, domRgba);
-
-  for (let i = 0; i < pixelCount; i++) {
-    const da = domRgba[i * 4 + 3] ?? 0;
-
-    if (da === 0) {
-      continue;
-    } else if (da === 255) {
-      const r16 = lut[domRgba[i * 4 + 0] ?? 0] ?? 0;
-      const g16 = lut[domRgba[i * 4 + 1] ?? 0] ?? 0;
-      const b16 = lut[domRgba[i * 4 + 2] ?? 0] ?? 0;
-      canvas.writeUInt16LE(r16, i * 6);
-      canvas.writeUInt16LE(g16, i * 6 + 2);
-      canvas.writeUInt16LE(b16, i * 6 + 4);
-    } else {
-      const alpha = da / 255;
-      const invAlpha = 1 - alpha;
-
-      const hdrR = (canvas[i * 6 + 0] ?? 0) | ((canvas[i * 6 + 1] ?? 0) << 8);
-      const hdrG = (canvas[i * 6 + 2] ?? 0) | ((canvas[i * 6 + 3] ?? 0) << 8);
-      const hdrB = (canvas[i * 6 + 4] ?? 0) | ((canvas[i * 6 + 5] ?? 0) << 8);
-
-      const domR = lut[domRgba[i * 4 + 0] ?? 0] ?? 0;
-      const domG = lut[domRgba[i * 4 + 1] ?? 0] ?? 0;
-      const domB = lut[domRgba[i * 4 + 2] ?? 0] ?? 0;
-
-      canvas.writeUInt16LE(Math.round(domR * alpha + hdrR * invAlpha), i * 6);
-      canvas.writeUInt16LE(Math.round(domG * alpha + hdrG * invAlpha), i * 6 + 2);
-      canvas.writeUInt16LE(Math.round(domB * alpha + hdrB * invAlpha), i * 6 + 4);
-    }
+  const c16 = domRgba.length >= pixelCount * 4 ? asAlignedU16(canvas, pixelCount * 3) : null;
+  if (c16) {
+    blitRgba8OverRgb48leFast(domRgba, c16, pixelCount, lut, alpha);
+    return;
   }
+  blitRgba8OverRgb48leFallback(domRgba, canvas, pixelCount, lut, alpha);
 }
 
 // ── Rounded-rectangle mask ───────────────────────────────────────────────────
@@ -560,10 +608,8 @@ function weighByAlpha(
   return coverage;
 }
 
-const REGION_HOST_IS_LE = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
-
 function toRegionU16(buf: Buffer, count: number): Uint16Array {
-  if (REGION_HOST_IS_LE && (buf.byteOffset & 1) === 0 && buf.byteLength >= count * 2) {
+  if (HOST_IS_LE && (buf.byteOffset & 1) === 0 && buf.byteLength >= count * 2) {
     return new Uint16Array(buf.buffer, buf.byteOffset, count);
   }
   const copy = new Uint16Array(count);
@@ -582,7 +628,7 @@ function runCanvasSourceU16(
 ): void {
   const srcU16 = toRegionU16(source, sourceCount);
   const directDst =
-    REGION_HOST_IS_LE && (canvas.byteOffset & 1) === 0 && canvas.byteLength >= canvasCount * 2;
+    HOST_IS_LE && (canvas.byteOffset & 1) === 0 && canvas.byteLength >= canvasCount * 2;
   const dstU16 = directDst
     ? new Uint16Array(canvas.buffer, canvas.byteOffset, canvasCount)
     : toRegionU16(canvas, canvasCount);
@@ -1444,13 +1490,36 @@ export function alphaPlaneToGrey(alpha: AlphaPlane, grey: Buffer): void {
   }
 }
 
+function greyToAlphaPlaneFast(g16: Uint16Array, alpha: AlphaPlane, c16: Uint16Array): number {
+  const count = alpha.length;
+  let clamped = 0;
+  for (let i = 0, p = 0; i < count; i++, p += 3) {
+    const g0 = g16[p]!;
+    const g1 = g16[p + 1]!;
+    const g2 = g16[p + 2]!;
+    const a = Math.max(g0, g1, g2);
+    alpha[i] = a;
+    for (let c = 0; c < 3; c++) {
+      if (c16[p + c]! > a) {
+        c16[p + c] = a;
+        clamped++;
+      }
+    }
+  }
+  return clamped;
+}
+
 /**
  * Alpha is the max of the transitioned grey's channels: it covers each colour channel a channel
  * split moved the same way. Colour above it (a non-linear effect) is clamped; returns the count.
  */
 export function greyToAlphaPlane(grey: Buffer, alpha: AlphaPlane, colour: Buffer): number {
+  const count = alpha.length;
+  const g16 = asAlignedU16(grey, count * 3);
+  const c16 = asAlignedU16(colour, count * 3);
+  if (g16 && c16) return greyToAlphaPlaneFast(g16, alpha, c16);
   let clamped = 0;
-  for (let i = 0; i < alpha.length; i++) {
+  for (let i = 0; i < count; i++) {
     const a = Math.max(
       grey.readUInt16LE(i * 6),
       grey.readUInt16LE(i * 6 + 2),
@@ -1469,15 +1538,62 @@ export function greyToAlphaPlane(grey: Buffer, alpha: AlphaPlane, colour: Buffer
 
 /** Splits an rgba64le frame into rgb48le colour and its alpha plane. */
 export function splitRgba64le(rgba: Buffer, colour: Buffer, alpha: AlphaPlane): void {
-  for (let i = 0; i < alpha.length; i++) {
+  const count = alpha.length;
+  const r16 = asAlignedU16(rgba, count * 4);
+  const c16 = asAlignedU16(colour, count * 3);
+  if (r16 && c16) {
+    for (let i = 0, s = 0, d = 0; i < count; i++, s += 4, d += 3) {
+      c16[d] = r16[s]!;
+      c16[d + 1] = r16[s + 1]!;
+      c16[d + 2] = r16[s + 2]!;
+      alpha[i] = r16[s + 3]!;
+    }
+    return;
+  }
+  for (let i = 0; i < count; i++) {
     rgba.copy(colour, i * 6, i * 8, i * 8 + 6);
     alpha[i] = rgba.readUInt16LE(i * 8 + 6);
   }
 }
 
+function unpremultiplyChannel(v: number, a: number): number {
+  const scaled = Math.round((v * 65535) / a);
+  return scaled > 65535 ? 65535 : scaled;
+}
+
+function premultipliedToRgba64leFast(c16: Uint16Array, alpha: AlphaPlane, o16: Uint16Array): void {
+  const count = alpha.length;
+  for (let i = 0, s = 0, d = 0; i < count; i++, s += 3, d += 4) {
+    const a = alpha[i]!;
+    if (a === 65535) {
+      o16[d] = c16[s]!;
+      o16[d + 1] = c16[s + 1]!;
+      o16[d + 2] = c16[s + 2]!;
+      o16[d + 3] = 65535;
+    } else if (a === 0) {
+      o16[d] = 0;
+      o16[d + 1] = 0;
+      o16[d + 2] = 0;
+      o16[d + 3] = 0;
+    } else {
+      o16[d] = unpremultiplyChannel(c16[s]!, a);
+      o16[d + 1] = unpremultiplyChannel(c16[s + 1]!, a);
+      o16[d + 2] = unpremultiplyChannel(c16[s + 2]!, a);
+      o16[d + 3] = a;
+    }
+  }
+}
+
 /** Straight-alpha rgba64le for the encoder (ProRes 4444 and VP9 alpha take straight alpha). */
 export function premultipliedToRgba64le(colour: Buffer, alpha: AlphaPlane, out: Buffer): void {
-  for (let i = 0; i < alpha.length; i++) {
+  const count = alpha.length;
+  const c16 = asAlignedU16(colour, count * 3);
+  const o16 = asAlignedU16(out, count * 4);
+  if (c16 && o16) {
+    premultipliedToRgba64leFast(c16, alpha, o16);
+    return;
+  }
+  for (let i = 0; i < count; i++) {
     const a = alpha[i] ?? 0;
     for (let c = 0; c < 3; c++) {
       const v =
