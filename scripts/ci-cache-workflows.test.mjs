@@ -395,16 +395,39 @@ test("test-studio checks out shallow without LFS", () => {
 // fails without the fix: preflight restored old Bun caches on main pushes, bloating the saved tarball.
 test("preflight omits Bun restore-keys on main pushes so saved caches do not accumulate stale packages", () => {
   const steps = load(join(root, ".github", "actions", "preflight", "action.yml")).runs.steps;
-  const restore = steps.find(
+  const restores = steps.filter(
     (step) =>
       step.uses?.startsWith("actions/cache/restore@") &&
       String(step.with?.path ?? "").includes(".bun/install/cache"),
   );
-  assert.ok(restore, "preflight must restore Bun cache");
-  assert.match(String(restore.with?.key ?? ""), /^bun-v2-/);
+  const isMainPush = /github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/;
+  const mainRestore = restores.find(
+    (step) => isMainPush.test(String(step.if ?? "")) && !String(step.if ?? "").includes("!"),
+  );
+  assert.ok(mainRestore, "preflight must have a dedicated main-push Bun cache restore step");
+  assert.match(String(mainRestore.with?.key ?? ""), /^bun-v2-/);
+  assert.equal(
+    mainRestore.with?.["restore-keys"],
+    undefined,
+    "main-push restore step must omit restore-keys entirely",
+  );
+  for (const other of restores) {
+    if (other === mainRestore) continue;
+    assert.match(
+      String(other.if ?? ""),
+      /!\(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\)/,
+      "fallback restore step must be excluded on main pushes",
+    );
+  }
+  const save = steps.find(
+    (step) =>
+      step.uses?.startsWith("actions/cache/save@") &&
+      String(step.with?.path ?? "").includes(".bun/install/cache"),
+  );
+  assert.ok(save, "preflight must save Bun cache");
+  assert.equal(save.with?.key, `\${{ steps.${mainRestore.id}.outputs.cache-primary-key }}`);
   assert.match(
-    String(restore.with?.["restore-keys"] ?? ""),
-    /github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/,
-    "main pushes must omit restore-keys so lockfile updates save a clean Bun cache",
+    String(save.if ?? ""),
+    new RegExp(`steps\\.${mainRestore.id}\\.outputs\\.cache-hit != 'true'`),
   );
 });

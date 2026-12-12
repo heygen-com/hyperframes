@@ -14,14 +14,24 @@ runs:
       with:
         node-version: 22
 
-    # On main pushes, omit restore-keys so a lockfile change saves a clean cache
-    # instead of layering new packages on top of an older snapshot.
-    - id: bun-cache
+    # Main pushes omit restore-keys so a lockfile change installs into an empty cache
+    # and saves only current dependencies instead of layering onto older snapshots.
+    - id: bun-cache-main
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main'
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
       with:
         path: ~/.bun/install/cache
         key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-        restore-keys: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && '' || format('bun-v2-{0}-', runner.os) }}
+
+    - id: bun-cache-pr
+      if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ~/.bun/install/cache
+        key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+        restore-keys: |
+          bun-v2-${{ runner.os }}-
+          bun-${{ runner.os }}-
 
     # Lint and format need neither binary; skip their install-time downloads.
     - uses: ./.github/actions/prepare-ffmpeg-bin
@@ -32,11 +42,11 @@ runs:
       run: bash scripts/ci/install-workspace-dependencies.sh
 
     # The cache holds 10 GB and this entry is ~700 MB: a copy saved per pull request evicted the others.
-    - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bun-cache.outputs.cache-hit != 'true'
+    - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bun-cache-main.outputs.cache-hit != 'true'
       uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
       with:
         path: ~/.bun/install/cache
-        key: ${{ steps.bun-cache.outputs.cache-primary-key }}
+        key: ${{ steps.bun-cache-main.outputs.cache-primary-key }}
 
     - shell: bash
       run: bun run lint
