@@ -34,6 +34,7 @@ import {
   lexicalIn,
   nameOf,
   patternLeaves,
+  scopeFor,
   scopeOf,
   varsIn,
 } from "./editScope.js";
@@ -58,6 +59,7 @@ import {
 } from "./editTextInto.js";
 import { strayKeys } from "./editTweenKeys.js";
 import { readsAsCode, readsTwoWays } from "./editTokens.js";
+import { WINDOW_HELD } from "./windowNames.js";
 
 const CHANNELS =
   "RTCPeerConnection webkitRTCPeerConnection RTCDataChannel WebTransport WebSocketStream";
@@ -131,6 +133,7 @@ const WINDOW_MEMBERS = words(
 );
 // Names another script reads as the window's: a script that declares or assigns one changes what they mean there.
 const GUARDED = new Set([...SAFE_GLOBALS, ...DANGER, ...WINDOWS, "Object"]);
+const windowName = (name: string) => GUARDED.has(name) || WINDOW_HELD.has(name);
 const HELD_GLOBALS = words("Object Math");
 const STYLE_ADDRESS =
   /^(?!.*color$).*(image|mask|background|cursor|shape|liststyle|reflect|filter|clippath|offsetpath|marker)|^(content|style)$/;
@@ -236,6 +239,7 @@ const MADE_COMPUTED = "an element made from a tag computed in code";
 const GLOBAL_USE = "a name the window holds";
 const MAKER = "a function that makes an element from the tag it is given";
 const OPAQUE = "a script whose tags or markup cannot be followed to where they are written";
+const TANGLED = "a script whose objects are written through more names than can be followed";
 const MARKUP_BUILT = "markup built in code handed to a function that writes it as markup";
 const HELD_CALL = "a call held as a value";
 const HELPER_SET = "a number helper or a global replaced";
@@ -913,7 +917,9 @@ function scriptWalk(node: Ast, scopes: Set<string>[], into: Reach): void {
   if (isStatement(node)) statement = node;
   reachedForms(node, into, inner);
   const except = (HANDLERS[node.type] ?? walkAll)(node, into, inner);
-  if (except) for (const child of childrenOf(node, except)) scriptWalk(child, inner, into);
+  if (except)
+    for (const child of childrenOf(node, except))
+      scriptWalk(child, scopeFor(node, child, scopes, inner), into);
   statement = outer;
 }
 
@@ -941,7 +947,7 @@ function classicForms(tree: Ast, into: Reach): void {
   const vars = [...varsIn(tree, new Set(), true)].filter((name) => !lexical.includes(name));
   for (const name of vars) bump(into.forms, `a var at a script's top level ("${name}")`);
   for (const name of [...lexical, ...vars])
-    if (GUARDED.has(name)) bump(into.forms, `the global "${name}" declared`);
+    if (windowName(name)) bump(into.forms, `the global "${name}" declared`);
 }
 
 const commentsOf = (tree: Ast) => (tree.comments as string[] | undefined) ?? [];
@@ -960,6 +966,7 @@ export function scriptReach(
   pageBindings = bindings;
   values = (tree.body as unknown[]).length === 1 && /^\s*window\.__EFFECT_PARAMS\w*\s*=/.test(code);
   if (makers.tags.opaque.has(tree) || makers.markup.opaque.has(tree)) pin(into, OPAQUE, tree);
+  if (makers.tangled.has(tree)) pin(into, TANGLED, tree);
   if (tree.twoWays) pin(into, TWO_WAYS, tree);
   for (const text of commentsOf(tree)) commentInto(text, into);
   if (tree.sourceType !== "module") classicForms(tree, into);

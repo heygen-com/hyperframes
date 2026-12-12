@@ -276,10 +276,13 @@ function membered(node: Ast, depth: number): Held {
 function named(node: Ast, depth: number): Held {
   if (unbound(node, "document")) return "other";
   const bound = boundAt(node);
-  if (!bound) return null;
+  if (!bound?.fixed || writtenList(bound)) return null;
   const held = heldBy(bound.value, depth + 1);
   return bound.how === "item" ? itemOf(held) : held;
 }
+
+const writtenList = (bound: Bound) =>
+  bound.how === "value" && isAst(bound.value) && bound.value.type === "ArrayExpression";
 
 function listed(node: Ast, depth: number): Held {
   const items = (node.elements as unknown[]).map((one) =>
@@ -304,9 +307,7 @@ function heldBy(node: unknown, depth = 0): Held {
   return HELD_BY[at.type]?.(at, depth) ?? null;
 }
 
-const PLAIN_MADE = words("ObjectExpression ArrayExpression");
-
-const plainType = (node: unknown) => isAst(node) && PLAIN_MADE.has(node.type);
+const plainType = (node: unknown) => isAst(node) && node.type === "ObjectExpression";
 
 function assignedFresh(at: Ast): boolean {
   if (at.type !== "CallExpression") return false;
@@ -324,13 +325,13 @@ function plainMade(value: unknown): boolean {
   return isAst(at) && (plainType(at) || assignedFresh(at));
 }
 
-/** A receiver that holds no node: an element's dataset, or a name given only an object or a list written out. */
+/** A receiver that holds no node: an element's dataset, or a name that only ever holds an object written out. */
 export function plainReceiver(receiver: unknown): boolean {
   const at = unwrap(receiver);
   if (!isAst(at)) return false;
   if (at.type === "MemberExpression") return !at.computed && nameOf(at.property) === "dataset";
   const bound = at.type === "Identifier" ? boundAt(at) : null;
-  return bound?.how === "value" && plainMade(bound.value);
+  return bound?.how === "value" && bound.fixed && plainMade(bound.value);
 }
 
 export function destructured(key: Ast): unknown {

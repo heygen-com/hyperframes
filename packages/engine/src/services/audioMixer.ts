@@ -41,6 +41,7 @@ import type {
 } from "./audioMixer.types.js";
 import { applyVolumeEnvelopeToWav } from "./audioVolumeEnvelope.js";
 import {
+  AudioFxChainError,
   enabledAudioFxNodes,
   HF_AUDIO_FX_ATTR,
   parseAudioFxChain,
@@ -1583,12 +1584,13 @@ async function renderAudioGroupBus(
     };
   } catch (err: unknown) {
     if (err instanceof AudioFxRenderError) throw err;
+    const isChainError = err instanceof AudioFxChainError;
     return {
       failure: {
         stage: "mix",
         reason: "internal",
-        owner: "system",
-        retryable: true,
+        owner: isChainError ? "user" : "system",
+        retryable: !isChainError,
         elementId: groupId,
         detail: boundedDetail(
           `Audio processing failed for group ${groupId}: ${
@@ -1917,11 +1919,12 @@ export async function processCompositionAudio(
           // substituting the dry signal for a processed one ships a render that
           // sounds plausible and is not what was authored.
           if (err instanceof AudioFxRenderError) throw err;
+          const isChainError = err instanceof AudioFxChainError;
           failures.push({
             stage: "internal",
             reason: "internal",
-            owner: "system",
-            retryable: true,
+            owner: isChainError ? "user" : "system",
+            retryable: !isChainError,
             elementId: element.id,
             detail: boundedDetail(
               `Audio processing failed for element ${element.id}: ${

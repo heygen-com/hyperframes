@@ -33,6 +33,7 @@ ${AT}
 
 const CODE = '"tl.play()"';
 const WAITING = "document.querySelector(\"script[type='text/hf-after-fonts']\")";
+const LATER = 'document.getElementById("later")';
 const TARGETS: [string, string][] = [
   ["a waiting script found by its type", WAITING],
   ["an empty script found by its id", 'document.getElementById("later")'],
@@ -88,12 +89,49 @@ describe("text or nodes put into an element that may be a script or a style", ()
       "a lookup the check follows, replaced first",
       `subs.forEach = (f) => f(${WAITING});\n  subs.forEach((s) => { s.textContent = ${CODE}; });`,
     ],
+    [
+      "a list given a script after it is written",
+      `const o = [];\n  o.push(${LATER});\n  o.forEach((s) => { s.textContent = ${CODE}; });`,
+    ],
+    [
+      "a list of a span given a script after it is written",
+      `const o = [box];\n  o.push(${LATER});\n  o.forEach((s) => { s.textContent = ${CODE}; });`,
+    ],
+    [
+      "a list's span swapped for a script",
+      `const o = [box];\n  o.splice(0, 1, ${LATER});\n  o.at(0).append(${CODE});`,
+    ],
+    [
+      "a list given a script at its start",
+      `const o = [];\n  o.unshift(${LATER});\n  o.find(Boolean).textContent = ${CODE};`,
+    ],
+    [
+      "a list filled with a script",
+      `const o = [box];\n  o.fill(${LATER});\n  o[0].textContent = ${CODE};`,
+    ],
+    [
+      "a list's own lookup replaced",
+      `const o = [];\n  o.forEach = (f) => f(${LATER});\n  o.forEach((s) => { s.append(${CODE}); });`,
+    ],
+    [
+      "a span held by a name another script can give a new value",
+      `let el = document.createElement("span");\n  el.textContent = ${CODE};`,
+    ],
+    [
+      "an object held by a name another script can give a new value",
+      `let o4 = {};\n  o4.text = ${CODE};`,
+    ],
   ])("refuses %s", (_, line) => refused(line));
 
   it("keeps a number for an element found by id", () => {
     const before = PAGE.replace("title.textContent = P.title;", "");
     const after = before.replace(AT, () => `${AT}\n  title.textContent = P.gap * 2;`);
     expect(reachAdded(before, after)).toBeNull();
+  });
+
+  it("refuses the page's own write once its element is found in another place", () => {
+    const now = PAGE.replace('getElementById("title")', () => `getElementById("later")`);
+    expect(reachAdded(PAGE, now)).not.toBeNull();
   });
 
   it("refuses a page's own write given new words", () => {
