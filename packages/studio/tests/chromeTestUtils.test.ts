@@ -171,8 +171,10 @@ describe("launchTestChrome", () => {
         browserWSEndpoint: "ws://127.0.0.1:9222/devtools/browser/test",
       });
       expect(launchSpy).not.toHaveBeenCalled();
-      await expect(browser.newPage({ type: "window" })).resolves.toBe(page);
+      await expect(browser.newPage()).resolves.toBe(page);
       expect(sharedNewPage).toHaveBeenCalledWith({ type: "window" });
+      await expect(browser.newPage({ type: "tab" })).resolves.toBe(page);
+      expect(sharedNewPage).toHaveBeenLastCalledWith({ type: "tab" });
       await expect(browser.pages()).resolves.toEqual([page]);
       expect(browser.process()).toBeNull();
       await closeTestChrome(browser);

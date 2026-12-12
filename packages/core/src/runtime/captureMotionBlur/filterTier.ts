@@ -12,7 +12,7 @@ import { planFilter, type FilterPlan } from "./filterPlan";
 import { holdsFixedChild, readMoverFrames, shutterTimes } from "./frames";
 import { createPoseReader } from "./pose";
 import type { MotionBlurFingerprint } from "../../motionBlurFingerprint";
-import type { CaptureMotionBlurHost, Config, Report, Tier } from "./tier";
+import type { CaptureMotionBlurHost, Config, HandedOffScan, Report, Tier } from "./tier";
 
 const NS = "http://www.w3.org/2000/svg";
 /** Copies per mover; the softening along the motion closes the steps between them. */
@@ -125,6 +125,7 @@ export function createFilterTier(
   host: CaptureMotionBlurHost,
   config: Config,
   why: { code: string; reason: string } | null,
+  initialScan?: HandedOffScan | null,
 ): Tier {
   const { root } = host;
   const width = Number(root.getAttribute("data-width")) || root.offsetWidth;
@@ -148,8 +149,21 @@ export function createFilterTier(
   const layers = new Map<HTMLElement, Layer>();
   const styled = new Set<HTMLElement>();
 
+  function applyDiscovery(next: HandedOffScan): void {
+    scanned = next.timeline;
+    readEvents = next.readEvents;
+    movers = next.discovery.movers;
+    fixedHolders = new Set(movers.filter(holdsFixedChild));
+    pads = next.discovery.pads;
+    fingerprint = next.fingerprint;
+    reader = createPoseReader(root, next.discovery.dynamic);
+    scanMs = next.scanMs;
+  }
+
+  if (initialScan) applyDiscovery(initialScan);
+
   function discover(restoreTo: number): void {
-    scanned = host.timeline();
+    const timeline = host.timeline();
     const coverage = coverageSampler(root);
     const s0 = performance.now();
     const found = whileCallbacksMuted(host, config.events, () => {
@@ -164,13 +178,13 @@ export function createFilterTier(
       seek(restoreTo);
       return scan;
     });
-    readEvents = found.readEvents;
-    movers = found.movers;
-    fixedHolders = new Set(movers.filter(holdsFixedChild));
-    pads = found.pads;
-    fingerprint = compositionFingerprint(root, movers, coverage.covered);
-    reader = createPoseReader(root, found.dynamic);
-    scanMs = Math.round(performance.now() - s0);
+    applyDiscovery({
+      timeline,
+      discovery: { movers: found.movers, dynamic: found.dynamic, pads: found.pads },
+      readEvents: found.readEvents,
+      fingerprint: compositionFingerprint(root, found.movers, coverage.covered),
+      scanMs: Math.round(performance.now() - s0),
+    });
   }
 
   function drop(el: HTMLElement): void {

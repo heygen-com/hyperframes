@@ -195,6 +195,8 @@ export interface CaptureSession {
   browser: Browser;
   /** Exact ownership token for this browser acquisition. */
   browserLease?: BrowserLease;
+  /** Raw `browser.version()` string from session creation, e.g. `HeadlessChrome/...` or `Chrome/...`. */
+  browserVersion?: string;
   page: Page;
   options: CaptureOptions;
   serverUrl: string;
@@ -1889,6 +1891,7 @@ async function constructCaptureSession(
   const session: CaptureSession = {
     browser,
     browserLease,
+    browserVersion,
     page,
     options: sessionOptions,
     serverUrl,
@@ -5208,11 +5211,18 @@ async function verifyOrShareStaticFrames(
   }
 }
 
-/** Pages that verify static runs side by side; seeks and screenshots mostly wait on Chrome, not the CPU. */
-function staticVerificationPageCount(): number {
-  const forced = Number(process.env.HF_STATIC_DEDUP_VERIFY_PAGES);
-  if (Number.isInteger(forced) && forced >= 1) return forced;
-  return Math.min(STATIC_VERIFY_MAX_PAGES, Math.max(1, availableParallelism()));
+// Full Chrome throttles background tabs in a window, so extra verification tabs stall captureScreenshot.
+export function staticVerificationPageCount(
+  plannedRuns: number,
+  browserVersion?: string,
+  forcedRaw = process.env.HF_STATIC_DEDUP_VERIFY_PAGES,
+  parallelism = availableParallelism(),
+): number {
+  if (plannedRuns <= 0) return 0;
+  const forced = Number(forcedRaw);
+  if (Number.isInteger(forced) && forced >= 1) return Math.min(forced, plannedRuns);
+  if (browserVersion?.startsWith("Chrome/")) return 1;
+  return Math.min(STATIC_VERIFY_MAX_PAGES, plannedRuns, Math.max(1, parallelism));
 }
 
 async function verifyAndArmStaticDedup(
@@ -5226,20 +5236,26 @@ async function verifyAndArmStaticDedup(
   let verificationPages: Page[] = [];
   let verdict: StaticVerificationResult;
   try {
-    const opened = await Promise.allSettled(
-      Array.from({ length: staticVerificationPageCount() }, () =>
-        createStaticVerificationPage(session),
-      ),
-    );
-    verificationPages = opened.flatMap((p) => (p.status === "fulfilled" ? [p.value] : []));
-    if (verificationPages.length === 0) throw new Error("no verification page opened");
-    verdict = await verifyStaticFramesSafe(
-      session,
-      verificationPages,
-      stats.staticFrameSet,
-      fps,
-      samples,
-    );
+    const plan = planStaticVerification(stats.staticFrameSet, samples);
+    if (plan.runs.length === 0) {
+      verdict = await verifyStaticFramesSafe(session, [], stats.staticFrameSet, fps, samples);
+    } else {
+      const browserVersion =
+        session.browserVersion ?? (await session.browser.version().catch(() => undefined));
+      const pageCount = staticVerificationPageCount(plan.runs.length, browserVersion);
+      const opened = await Promise.allSettled(
+        Array.from({ length: pageCount }, () => createStaticVerificationPage(session)),
+      );
+      verificationPages = opened.flatMap((p) => (p.status === "fulfilled" ? [p.value] : []));
+      if (verificationPages.length === 0) throw new Error("no verification page opened");
+      verdict = await verifyStaticFramesSafe(
+        session,
+        verificationPages,
+        stats.staticFrameSet,
+        fps,
+        samples,
+      );
+    }
   } catch {
     session.staticDedupSkipReason = "verification_failed";
     logInitPhase("static-frame dedup: disabled (verification infrastructure failure)");

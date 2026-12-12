@@ -154,3 +154,22 @@ export function timingPassed(attempts, againstBase) {
 export function gatePassed({ directScrollApproved, attempts, againstBase, memoryReturned }) {
   return directScrollApproved && timingPassed(attempts, againstBase) && memoryReturned;
 }
+
+/** Merges a lazy base comparison into Phase-1 evidence and recomputes timingPassed and the gate verdict. */
+export function applyBaseComparison(evidence, againstBase) {
+  const attempts = evidence.attempts ?? [];
+  const memoryReturned = Boolean(evidence.aggregate?.memoryReturned);
+  const directScrollApproved = evidence.directScrollGate?.decision === "approved";
+  const next = {
+    ...evidence,
+    againstBase,
+    aggregate: {
+      ...evidence.aggregate,
+      timingPassed: timingPassed(attempts, againstBase),
+    },
+  };
+  return {
+    evidence: next,
+    passed: gatePassed({ directScrollApproved, attempts, againstBase, memoryReturned }),
+  };
+}
