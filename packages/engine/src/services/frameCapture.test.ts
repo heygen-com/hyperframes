@@ -972,6 +972,29 @@ describe("pollHfReady", () => {
     await expect(pollHfReady(page, 60_000)).rejects.toThrow(startupError);
   });
 
+  it("codes a composition-script startup throw as COMPOSITION_SCRIPT_FAILED and leaves runtime throws uncoded", async () => {
+    const compositionError =
+      "HyperFrames runtime failed: TypeError: Cannot set properties of null (setting 'textContent') " +
+      "[thrown at: at Timeline._onUpdate (hyperframes-composition://body:71:50) <- at _callback (https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js:10:12)].";
+    const page = {
+      evaluate: async (expr: unknown) =>
+        String(expr).includes("__hfStartupError") ? compositionError : null,
+    } as unknown as Parameters<typeof pollHfReady>[0];
+
+    const caught = await pollHfReady(page, 60_000).catch((error: unknown) => error);
+    expect(caught).toBeInstanceOf(Error);
+    expect((caught as Error & { code?: string }).code).toBe("COMPOSITION_SCRIPT_FAILED");
+
+    const runtimeOnly = "HyperFrames runtime failed: TypeError: boom";
+    const runtimePage = {
+      evaluate: async (expr: unknown) =>
+        String(expr).includes("__hfStartupError") ? runtimeOnly : null,
+    } as unknown as Parameters<typeof pollHfReady>[0];
+    const runtimeCaught = await pollHfReady(runtimePage, 60_000).catch((error: unknown) => error);
+    expect(runtimeCaught).toBeInstanceOf(Error);
+    expect((runtimeCaught as Error & { code?: string }).code).toBeUndefined();
+  });
+
   describe("when one answer from the page outlasts the timeout", () => {
     const TIMEOUT_MS = 45_000;
     const notReadyDiag = {

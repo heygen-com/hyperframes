@@ -91,6 +91,16 @@ describe("a font or picture that did not settle, under a capture stage error", (
     expect(extractSafeRenderErrorCode(lifted)).toBeUndefined();
   });
 
+  it("lifts COMPOSITION_SCRIPT_FAILED through a wrapped capture stage error", () => {
+    const scriptError = Object.assign(new Error("composition script threw"), {
+      code: "COMPOSITION_SCRIPT_FAILED",
+    });
+    const wrappedScript = wrapCaptureStageError(fromAWorkerInThePool(scriptError), []);
+    expect(extractSafeRenderErrorCode(liftWrappedRenderErrorCode(wrappedScript))).toBe(
+      "COMPOSITION_SCRIPT_FAILED",
+    );
+  });
+
   it("looks no deeper than five causes", () => {
     let deep: Error = new PageNotReadyError("font");
     for (let wraps = 0; wraps < 6; wraps++) deep = new Error("wrap", { cause: deep });
