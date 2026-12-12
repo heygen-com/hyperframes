@@ -155,7 +155,7 @@ describe.skipIf(!HAS_FFMPEG)(
           "-show_entries",
           "stream=pix_fmt,color_range,color_space,color_primaries,color_transfer",
         ],
-        ...["-of", "default=nw=1", out],
+        ...["-of", "default=nw=1", "--", out],
       ]);
       expect(probed.status).toBe(0);
       const tags = probed.stdout.toString();
