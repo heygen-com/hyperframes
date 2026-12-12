@@ -302,4 +302,13 @@ describe("a selector is read as naming another element only by its last tag", ()
   ])("%s → %s", (selector, other) => {
     expect(otherSelector(selector)).toBe(other);
   });
+
+  it("reads long runs of blanks in linear time", () => {
+    const blanks = " \t\n\r\f".repeat(20_000);
+    const started = performance.now();
+    expect(otherSelector(`p${" ".repeat(100_000)}p`)).toBe(true);
+    expect(otherSelector(`${blanks}p${blanks},${blanks}q${blanks}`)).toBe(true);
+    expect(otherSelector(`p${" ".repeat(100_000)}script`)).toBe(false);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
 });

@@ -67,6 +67,15 @@ function blankedChar(ch: string, open: string[]): string {
 const SELECTOR_PART =
   /([ \t\n\r\f]*[>+~][ \t\n\r\f]*|[ \t\n\r\f]+)|([a-z][a-z0-9-]*|\*)|([#.][a-z_-][\w-]*|\[_*\]|::?[a-z-]+(?:\(_*\))?)/iy;
 
+const BLANK = " \t\n\r\f";
+
+function trimmed(part: string): string {
+  let [start, end] = [0, part.length];
+  while (start < end && BLANK.includes(part.charAt(start))) start++;
+  while (end > start && BLANK.includes(part.charAt(end - 1))) end--;
+  return part.slice(start, end);
+}
+
 function subjectTag(selector: string): string | null {
   SELECTOR_PART.lastIndex = 0;
   let [tag, started]: [string | null, boolean] = [null, false];
@@ -82,9 +91,7 @@ function subjectTag(selector: string): string | null {
 export function otherSelector(selector: string): boolean {
   const flat = /[\\|]|\/\*/.test(selector) ? null : blanked(selector);
   if (flat === null) return false;
-  return flat
-    .split(",")
-    .every((part) => otherTag(subjectTag(part.replace(/^[ \t\n\r\f]+|[ \t\n\r\f]+$/g, ""))));
+  return flat.split(",").every((part) => otherTag(subjectTag(trimmed(part))));
 }
 
 const otherTag = (tag: string | null) => tag !== null && tag !== "*" && !reads(tag);
