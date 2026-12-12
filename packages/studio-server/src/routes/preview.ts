@@ -97,7 +97,7 @@ import {
 } from "../helpers/studioMotionRenderScript.js";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
 import { fileStatStamp, settledFileTag } from "../helpers/fileVersion.js";
-import { copyAddress, givenCopy, rememberGivenCopy } from "../helpers/givenCopies.js";
+import { copyAddress, copyGivenUnderOldRev, rememberGivenCopy } from "../helpers/givenCopies.js";
 import { PREVIEW_ASSET_REVISION_PARAM } from "@hyperframes/core/preview-quality";
 import {
   recordPreviewBuilt,
@@ -1322,16 +1322,15 @@ export function registerPreviewRoutes(
     const rev = c.req.query(PREVIEW_ASSET_REVISION_PARAM);
     const address =
       proxyParam === undefined ? null : copyAddress(file, proxyParam, boxParam, lightRequested);
-    // A page built from an earlier take of this file keeps the copy it was given (helpers/givenCopies.ts).
-    const kept =
+    const keptForOldPage =
       address &&
       rev !== undefined &&
       rev !== fileStatStamp(stat) &&
       !c.req.query(PREVIEW_PROXY_STILL_PARAM)
-        ? await givenCopy(address, rev)
+        ? await copyGivenUnderOldRev(address, rev)
         : null;
     let proxyVariant: ProxyVariant | undefined;
-    if (proxyParam !== undefined && !kept) {
+    if (proxyParam !== undefined && !keptForOldPage) {
       if (
         !isProxyVariantRequest(proxyParam) ||
         !contentType.startsWith("video/") ||
@@ -1390,7 +1389,7 @@ export function registerPreviewRoutes(
     }
 
     const tag = settledFileTag(stat);
-    const etag = !kept && tag && `"${tag}${proxyEtagSalt(proxyVariant, proxyBox)}"`;
+    const etag = !keptForOldPage && tag && `"${tag}${proxyEtagSalt(proxyVariant, proxyBox)}"`;
     const outOfDiskCache = isText || isMedia(contentType);
     const cacheHeaders: Record<string, string> = {
       "Cache-Control": outOfDiskCache ? "no-store" : "private, no-cache",
@@ -1407,8 +1406,8 @@ export function registerPreviewRoutes(
     // Resolve to the cached proxy (transcoding on miss) only after the 404/304
     // shortcuts above — the source's own mtime+size already salts the etag,
     // so a 304 never needs to await a transcode at all.
-    let servedPath = kept?.path ?? file;
-    let servedContentType = kept?.contentType ?? contentType;
+    let servedPath = keptForOldPage?.path ?? file;
+    let servedContentType = keptForOldPage?.contentType ?? contentType;
     if (proxyVariant !== undefined) {
       try {
         // A cached copy settles before any timer; a transcode never holds one of
