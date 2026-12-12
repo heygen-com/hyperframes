@@ -405,10 +405,15 @@ function redactOutcome(o: CheckOutcome): CheckOutcome {
  *   with the literal `$HOME`. Default off so tests can assert on raw values;
  *   the CLI turns it on for `--json` output.
  */
-export function buildDoctorReport(outcomes: CheckOutcome[], options: { redact?: boolean } = {}) {
+export function buildDoctorReport(
+  outcomes: CheckOutcome[],
+  options: { redact?: boolean; renderToolsReady?: boolean } = {},
+) {
   const checks = options.redact ? outcomes.map(redactOutcome) : outcomes;
+  const ok = requiredOk(checks);
   return withMeta({
-    ok: requiredOk(checks),
+    ok,
+    renderReady: ok && options.renderToolsReady === true,
     warnings: checks.filter(isWarning).map((o) => o.name),
     platform: process.platform,
     arch: process.arch,
@@ -516,13 +521,11 @@ export default defineCommand({
       });
     }
     if (args.json) {
-      // Exit code intentionally reflects command success, not environment
-      // health — `checkVersion` returns ok:false when an npm update is
-      // available, which would poison any CI pipeline doing
-      // `hyperframes doctor --json || fail` the next time a new version is
-      // published. Consumers who want a gate can do:
-      //   hyperframes doctor --json | jq -e '.ok' > /dev/null || handle_failure
-      console.log(JSON.stringify(buildDoctorReport(outcomes, { redact: true }), null, 2));
+      const report = buildDoctorReport(outcomes, {
+        redact: true,
+        renderToolsReady: environment.renderToolsReady,
+      });
+      console.log(JSON.stringify(report, null, 2));
       return;
     }
 

@@ -223,6 +223,7 @@ describe("buildDoctorReport", () => {
 
     expect(report).toMatchObject({
       ok: expect.any(Boolean),
+      renderReady: expect.any(Boolean),
       platform: expect.any(String),
       arch: expect.any(String),
       checks: expect.any(Array),
@@ -240,12 +241,34 @@ describe("buildDoctorReport", () => {
       "checks",
       "ok",
       "platform",
+      "renderReady",
       "warnings",
     ]);
   });
 
   it("reports ok=true when all checks pass", () => {
     expect(buildDoctorReport(OUTCOMES_ALL_OK).ok).toBe(true);
+  });
+
+  it("distinguishes a pending browser download from a ready local render", () => {
+    const checks = [
+      ...OUTCOMES_ALL_OK,
+      { name: "Disk", ok: true, detail: "4 GB free" },
+      { name: "FFprobe", ok: true, detail: "ffprobe 8.1" },
+      { name: "Chrome", ok: true, detail: "Download pending" },
+    ];
+    expect(buildDoctorReport(checks, { renderToolsReady: false, redact: true })).toMatchObject({
+      ok: true,
+      renderReady: false,
+    });
+  });
+
+  it.each(["Memory", "Disk"])("blocks readiness when the required %s check fails", (name) => {
+    const report = buildDoctorReport(
+      [...OUTCOMES_ALL_OK, { name, ok: false, detail: "0.5 GB available" }],
+      { renderToolsReady: true },
+    );
+    expect(report).toMatchObject({ ok: false, renderReady: false });
   });
 
   it("reports ok=false when any required check fails", () => {
@@ -255,13 +278,18 @@ describe("buildDoctorReport", () => {
 
   // fails without the fix: an update available or Docker missing turned the whole report ok:false.
   it("keeps ok=true when only optional checks fail, and names them in warnings", () => {
-    const report = buildDoctorReport([
-      { name: "Version", ok: false, detail: "0.4.4 → 0.4.5 available", optional: true },
-      { name: "Node.js", ok: true, detail: "v22.0.0 (darwin arm64)" },
-      { name: "Docker", ok: false, detail: "Not found", optional: true },
-      { name: "TTS (Kokoro)", ok: true, detail: "Kokoro deps installed", optional: true },
-    ]);
+    const report = buildDoctorReport(
+      [
+        { name: "Version", ok: false, detail: "0.4.4 → 0.4.5 available", optional: true },
+        { name: "Node.js", ok: true, detail: "v22.0.0 (darwin arm64)" },
+        { name: "Docker", ok: false, detail: "Not found", optional: true },
+        { name: "TTS (Kokoro)", ok: true, detail: "Kokoro deps installed", optional: true },
+        { name: "Chrome", ok: true, detail: "cache: /bin/chrome" },
+      ],
+      { renderToolsReady: true, redact: true },
+    );
     expect(report.ok).toBe(true);
+    expect(report.renderReady).toBe(true);
     expect(report.warnings).toEqual(["Version", "Docker"]);
     expect(report.checks[2]).toMatchObject({ name: "Docker", optional: true });
     expect("optional" in report.checks[1]!).toBe(false);

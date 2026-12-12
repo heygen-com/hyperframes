@@ -135,6 +135,35 @@ describe("runEnvironmentChecks", () => {
     expect(result.ffprobePath).toBeUndefined();
   });
 
+  it("keeps the FFprobe path but blocks readiness when its version probe fails", async () => {
+    runProcess
+      .mockResolvedValueOnce({ stdout: "ffmpeg version 7.1.1\n" })
+      .mockRejectedValueOnce(new Error("cannot execute ffprobe"));
+
+    const result = await runEnvironmentChecks({
+      includeBrowser: true,
+      browserPath: process.execPath,
+    });
+
+    expect(result.browser).toBeDefined();
+    expect(result.ffprobePath).toBe(process.execPath);
+    expect(result.outcomes.every((check) => check.ok)).toBe(true);
+    expect(result.renderToolsReady).toBe(false);
+  });
+
+  it.each(["HYPERFRAMES_FFMPEG_PATH", "HYPERFRAMES_FFPROBE_PATH"])(
+    "blocks readiness when %s points to a missing file",
+    async (name) => {
+      process.env[name] = "/missing/binary";
+      const result = await runEnvironmentChecks({
+        includeBrowser: true,
+        browserPath: process.execPath,
+      });
+      expect(result.browser).toBeDefined();
+      expect(result.renderToolsReady).toBe(false);
+    },
+  );
+
   it("fails early when an explicit FFmpeg env override points at a missing file", async () => {
     process.env.HYPERFRAMES_FFMPEG_PATH = "/missing/ffmpeg.exe";
 
@@ -351,6 +380,7 @@ describe("runEnvironmentChecks", () => {
         hint: "Run: npx hyperframes browser ensure",
       });
       expect(result.browser).toBeUndefined();
+      expect(result.renderToolsReady).toBe(false);
     } finally {
       lookup.mockRestore();
     }
@@ -361,6 +391,7 @@ describe("runEnvironmentChecks", () => {
     try {
       const result = await runEnvironmentChecks({ includeBrowser: true });
 
+      expect(result.renderToolsReady).toBe(false);
       expect(result.outcomes.find((outcome) => outcome.name === "Chrome")).toMatchObject({
         ok: false,
         code: "chrome_not_found",
@@ -369,6 +400,19 @@ describe("runEnvironmentChecks", () => {
       });
     } finally {
       vi.unstubAllEnvs();
+    }
+  });
+
+  it("reports the render tools ready with a working cached Chrome", async () => {
+    const lookup = vi.spyOn(manager, "findRenderBrowser").mockResolvedValue({
+      executablePath: process.execPath,
+      source: "cache",
+    });
+    try {
+      const result = await runEnvironmentChecks({ includeBrowser: true });
+      expect(result.renderToolsReady).toBe(true);
+    } finally {
+      lookup.mockRestore();
     }
   });
 
