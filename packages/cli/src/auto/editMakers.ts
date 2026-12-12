@@ -944,8 +944,7 @@ function unnamedName(name: string, frames: Frame[], scan: Scan): boolean {
 function unnamedCallee(call: Call, frames: Frame[], scan: Scan): boolean {
   const { callee } = call;
   if (callee.type === "Identifier") return unnamedName(call.name, frames, scan);
-  if (callee.type === "MemberExpression")
-    return callee.computed === true || scan.looseKeys.has(call.name);
+  if (callee.type === "MemberExpression") return !callee.computed && scan.looseKeys.has(call.name);
   return callee.type !== "Super" && !isFnNode(callee);
 }
 

@@ -705,7 +705,7 @@ const methodFns = (callee: Ast, known: Known): Called =>
 
 /** The functions a call may run, and whether it may run one nothing names. */
 function calleeFns(page: Page, callee: Ast, known: Known): Called {
-  if (isName(callee)) return namedFns(page.refs.get(callee), known);
+  if (callee.type === "Identifier") return namedFns(page.refs.get(callee), known);
   if (callee.type === "MemberExpression") return methodFns(callee, known);
   return [[], !isFunctionLike(callee) && callee.type !== "Super"];
 }
