@@ -805,6 +805,23 @@ describe("video-frame injection respects ancestor visibility", () => {
     expect(seededImg.style.visibility).toBe("hidden");
   });
 
+  it("injectVideoFramesBatch's own visibility sync hides the <img> for ancestor-hidden actives", async () => {
+    const { teardown, setup } = withGlobals(setupHostHiddenScenario({ visibility: "hidden" }));
+    const seededImg = setup.document.createElement("img");
+    seededImg.classList.add("__render_frame__");
+    seededImg.style.visibility = "visible";
+    setup.video.parentNode?.insertBefore(seededImg, setup.video.nextSibling);
+
+    try {
+      // No frame updates, so only the sync that rides along with injection can hide it.
+      await injectVideoFramesBatch(passthroughPage(), [], [], { syncActiveVideoIds: ["pip"] });
+    } finally {
+      teardown();
+    }
+
+    expect(seededImg.style.visibility).toBe("hidden");
+  });
+
   it("preserves display:none on an inactive in-flow video so its sibling keeps the same box", async () => {
     const { teardown, setup } = withGlobals(setupHostHiddenScenario({}));
     setup.video.style.display = "none";
@@ -975,6 +992,107 @@ describe("video-frame injection respects ancestor visibility", () => {
     expect(seededImg.style.visibility).toBe("hidden");
     expect(setPropertySpy).toHaveBeenCalledWith("visibility", "hidden", "important");
     expect(setSourceVisibility).toHaveBeenCalledWith(setup.video, false);
+  });
+
+  it("syncVideoFrameVisibility skips ancestor getComputedStyle for inactive videos and runs finalizeSeek waits", async () => {
+    const { teardown, setup } = withGlobals(setupHostHiddenScenario({}));
+    const seededImg = setup.document.createElement("img");
+    seededImg.classList.add("__render_frame__");
+    seededImg.style.visibility = "visible";
+    setup.video.parentNode?.insertBefore(seededImg, setup.video.nextSibling);
+    const getComputedStyleSpy = vi.spyOn(setup.window, "getComputedStyle");
+    const events: string[] = [];
+    (setup.window as unknown as Record<string, unknown>).__hfWaitForSeekCompletion = async () => {
+      events.push("seekCompletion");
+    };
+    (setup.window as unknown as Record<string, unknown>).__hf = {
+      colorGrading: {
+        waitForActiveLuts: async () => {
+          events.push("waitForActiveLuts");
+          return 0;
+        },
+      },
+    };
+
+    try {
+      await syncVideoFrameVisibility(passthroughPage(), [], { finalizeSeek: true });
+    } finally {
+      teardown();
+    }
+
+    expect(seededImg.style.visibility).toBe("hidden");
+    expect(getComputedStyleSpy).not.toHaveBeenCalled();
+    expect(events).toEqual(["seekCompletion", "waitForActiveLuts"]);
+  });
+
+  it("injectVideoFramesBatch runs fused visibility sync, post-decode GPU reseek only on new injections, and finalizeSeek waits", async () => {
+    const { teardown, setup } = withGlobals(setupHostHiddenScenario({}));
+    const pngUri =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkAAIAAAoAAv/lxKUAAAAASUVORK5CYII=";
+    const inactiveVideo = setup.document.createElement("video");
+    inactiveVideo.id = "idle";
+    inactiveVideo.setAttribute("data-start", "20");
+    setup.host.appendChild(inactiveVideo);
+
+    const events: string[] = [];
+    (setup.window as unknown as Record<string, unknown>).__hfReseekGpu = (t: number) => {
+      events.push(`reseek:${t}`);
+    };
+    (setup.window as unknown as Record<string, unknown>).__hfWaitForSeekCompletion = async () => {
+      events.push("seekCompletion");
+    };
+    (setup.window as unknown as Record<string, unknown>).__hf = {
+      colorGrading: {
+        redraw: () => {
+          events.push("redraw");
+        },
+        waitForActiveLuts: async () => {
+          events.push("waitForActiveLuts");
+          return 0;
+        },
+      },
+    };
+
+    try {
+      await injectVideoFramesBatch(passthroughPage(), [{ videoId: "pip", dataUri: pngUri }], [], {
+        syncActiveVideoIds: ["pip"],
+        reseekGpuTime: 1.5,
+        finalizeSeek: true,
+      });
+      expect(inactiveVideo.style.visibility).toBe("hidden");
+      expect(events).toEqual(["redraw", "reseek:1.5", "seekCompletion", "waitForActiveLuts"]);
+
+      // Restyle-only call must NOT re-trigger __hfReseekGpu, while still finalizing seek.
+      events.length = 0;
+      await injectVideoFramesBatch(passthroughPage(), [], ["pip"], {
+        syncActiveVideoIds: ["pip"],
+        reseekGpuTime: 1.6,
+        finalizeSeek: true,
+      });
+      expect(events).toEqual(["redraw", "seekCompletion", "waitForActiveLuts"]);
+    } finally {
+      teardown();
+    }
+  });
+
+  it("injectVideoFramesBatch does not call __hfReseekGpu when ancestor is hidden and nothing was injected", async () => {
+    const { teardown, setup } = withGlobals(setupHostHiddenScenario({ visibility: "hidden" }));
+    const pngUri =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkAAIAAAoAAv/lxKUAAAAASUVORK5CYII=";
+    const reseek = vi.fn();
+    (setup.window as unknown as Record<string, unknown>).__hfReseekGpu = reseek;
+
+    try {
+      await injectVideoFramesBatch(passthroughPage(), [{ videoId: "pip", dataUri: pngUri }], [], {
+        syncActiveVideoIds: ["pip"],
+        reseekGpuTime: 1.5,
+        finalizeSeek: true,
+      });
+    } finally {
+      teardown();
+    }
+
+    expect(reseek).not.toHaveBeenCalled();
   });
 
   it("applyDomLayerMask does not revive hidden idless timed descendants of a shown layer", async () => {

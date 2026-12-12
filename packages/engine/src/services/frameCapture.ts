@@ -20,6 +20,7 @@ import {
 } from "puppeteer-core";
 import { createHash } from "crypto";
 import { existsSync, mkdirSync, writeFileSync } from "fs";
+import { writeFile } from "node:fs/promises";
 import { availableParallelism } from "os";
 import { join } from "path";
 import { beginFrameRunsOn } from "./beginFramePlatform.js";
@@ -97,6 +98,7 @@ import {
 } from "./pageTextBounds.js";
 import {
   beginFrameCapture,
+  cdpSessionCache,
   forgetBeginFrameCapture,
   ensureRenderFrameSiblings,
   getCdpSession,
@@ -108,6 +110,7 @@ import {
   capturesAlpha,
   shouldDefaultCaptureBeyondViewport,
 } from "./screenshotService.js";
+import { cleanupVideoFrameTransport } from "./videoFrameTransport.js";
 import {
   classifyGpuRenderer,
   detectGpuBackend,
@@ -178,15 +181,19 @@ export type BeforeCaptureHook = ((
 ) => Promise<void>) & {
   /** A hook with state of its own, for a second page; absent when the hook cannot be copied. */
   fresh?: () => BeforeCaptureHook | null;
+  /** True when the hook already awaits seek completion and color-grading LUT readiness in-page. */
+  finalizesSeek?: boolean;
 };
 
 /** The per-frame wait a capture is in, worded for the stall error a user reads. */
 type CaptureStep =
   | "seeking the timeline"
+  | "seeking the timeline or decoding CSS background images"
+  | "seeking the timeline, decoding CSS background images, or waiting for seek handlers or color-grading LUTs"
   | "decoding CSS background images"
   | "injecting video frames"
-  | "waiting for page seek handlers"
-  | "loading color-grading LUTs"
+  | "injecting video frames, or waiting for seek handlers or color-grading LUTs"
+  | "waiting for page seek handlers or color-grading LUTs"
   | "compositing the page"
   | "capturing the frame"
   | "waiting for a late image";
@@ -665,6 +672,8 @@ export async function decodeDynamicCssBackgroundImages(page: Page): Promise<stri
 // Complex compositions produce 100+ messages; 50 was too small to capture relevant errors.
 const BROWSER_CONSOLE_BUFFER_SIZE = 200;
 const CAPTURE_SESSION_CLOSE_TIMEOUT_MS = 5_000;
+const WINDOWS_BROWSER_CLOSE_TIMEOUT_MS = 1_500;
+const CDP_DETACH_TIMEOUT_MS = 500;
 
 const THROW_SITE_LOOKUP_MAX = 10;
 const QUERY_OR_FRAGMENT = /[?#].*$/s;
@@ -1027,7 +1036,10 @@ export function resolveCaptureSessionOptions(
   };
 }
 
-async function waitForCloseWithTimeout(promise: Promise<unknown>): Promise<boolean> {
+async function waitForCloseWithTimeout(
+  promise: Promise<unknown>,
+  timeoutMs: number = CAPTURE_SESSION_CLOSE_TIMEOUT_MS,
+): Promise<boolean> {
   let timedOut = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   await Promise.race([
@@ -1039,7 +1051,7 @@ async function waitForCloseWithTimeout(promise: Promise<unknown>): Promise<boole
       timer = setTimeout(() => {
         timedOut = true;
         resolve();
-      }, CAPTURE_SESSION_CLOSE_TIMEOUT_MS);
+      }, timeoutMs);
     }),
   ]);
   if (timer) clearTimeout(timer);
@@ -4005,10 +4017,12 @@ async function captureFrameErrorDiagnostics(
  */
 export async function waitForPendingSeekCompletion(page: Pick<Page, "evaluate">): Promise<void> {
   await page.evaluate(async () => {
-    const waitForCompletion = (
-      window as Window & { __hfWaitForSeekCompletion?: () => Promise<void> }
-    ).__hfWaitForSeekCompletion;
-    await waitForCompletion?.();
+    const win = window as Window & {
+      __hfWaitForSeekCompletion?: () => Promise<void>;
+      __hf?: { colorGrading?: { waitForActiveLuts?: () => Promise<number> } };
+    };
+    await win.__hfWaitForSeekCompletion?.();
+    await win.__hf?.colorGrading?.waitForActiveLuts?.();
   });
 }
 
@@ -4037,6 +4051,68 @@ async function seekPageTimeline(
   );
 }
 
+interface SeekAndDecodeResult {
+  hasPendingComposite: boolean;
+  lateBackgrounds: string[] | undefined;
+  needsDecoderInstall: boolean;
+  seekFinalized: boolean;
+}
+
+/**
+ * Fuse timeline seek, cached dynamic CSS-background decode, and (when no hook follows)
+ * seek completion + LUT readiness into a single `page.evaluate` round-trip.
+ */
+async function seekAndDecodeFrame(
+  page: Page,
+  time: number,
+  seekOptions: HfSeekOptions | undefined,
+  finalizeSeek: boolean,
+): Promise<SeekAndDecodeResult | undefined> {
+  // Pass one object arg so single-arg mock pages in tests receive every field.
+  return page.evaluate(
+    async (input: {
+      t: number;
+      opts: HfSeekOptions | undefined;
+      timeoutMs: number;
+      finalizeSeek: boolean;
+    }) => {
+      const win = window as Window & {
+        __hf?: {
+          seek?: (t: number, opts?: HfSeekOptions) => void;
+          colorGrading?: { waitForActiveLuts?: () => Promise<number> };
+        };
+        __hf_page_composite_pending?: boolean;
+        __hfWaitForSeekCompletion?: () => Promise<void>;
+      };
+      if (win.__hf && typeof win.__hf.seek === "function") {
+        win.__hf.seek(input.t, input.opts);
+      }
+      const hasPendingComposite = !!win.__hf_page_composite_pending;
+      const root = globalThis as typeof globalThis & {
+        __hf_css_background_timeout_ms?: number;
+        __hfDecodeDynamicCssBackgroundImages?: () => Promise<string[]>;
+      };
+      const decode = root.__hfDecodeDynamicCssBackgroundImages;
+      let lateBackgrounds: string[] | undefined;
+      let needsDecoderInstall = false;
+      if (typeof decode === "function") {
+        root.__hf_css_background_timeout_ms = input.timeoutMs;
+        lateBackgrounds = await decode();
+      } else {
+        needsDecoderInstall = true;
+      }
+      let seekFinalized = false;
+      if (input.finalizeSeek && !needsDecoderInstall) {
+        await win.__hfWaitForSeekCompletion?.();
+        await win.__hf?.colorGrading?.waitForActiveLuts?.();
+        seekFinalized = true;
+      }
+      return { hasPendingComposite, lateBackgrounds, needsDecoderInstall, seekFinalized };
+    },
+    { t: time, opts: seekOptions, timeoutMs: BACKGROUND_DECODE_TIMEOUT_MS, finalizeSeek },
+  );
+}
+
 async function prepareFrameForCapture(
   session: CaptureSession,
   frameIndex: number,
@@ -4062,13 +4138,31 @@ async function prepareFrameForCapture(
   );
 
   const seekStart = Date.now();
-  session.captureStep = "seeking the timeline";
-  const hasPendingComposite = await seekPageTimeline(page, quantizedTime, seekOptions);
-  await waitForShownLateImages(session, frameIndex);
-
-  session.captureStep = "decoding CSS background images";
-  // Mocked pages answer evaluate() with undefined, so tolerate a missing list.
-  recordBackgroundDecodeTimeouts(session, await decodeDynamicCssBackgroundImages(page));
+  let hasPendingComposite = false;
+  let seekFinalizedInSeek = false;
+  if (session.lateImages?.size) {
+    session.captureStep = "seeking the timeline";
+    hasPendingComposite = await seekPageTimeline(page, quantizedTime, seekOptions);
+    await waitForShownLateImages(session, frameIndex);
+    session.captureStep = "decoding CSS background images";
+    // Mocked pages answer evaluate() with undefined, so tolerate a missing list.
+    recordBackgroundDecodeTimeouts(session, await decodeDynamicCssBackgroundImages(page));
+  } else {
+    const finalizeInSeek = !session.onBeforeCapture;
+    session.captureStep = finalizeInSeek
+      ? "seeking the timeline, decoding CSS background images, or waiting for seek handlers or color-grading LUTs"
+      : "seeking the timeline or decoding CSS background images";
+    const prep = await seekAndDecodeFrame(page, quantizedTime, seekOptions, finalizeInSeek);
+    hasPendingComposite = prep?.hasPendingComposite ?? false;
+    if (prep?.needsDecoderInstall) {
+      session.captureStep = "decoding CSS background images";
+      recordBackgroundDecodeTimeouts(session, await decodeDynamicCssBackgroundImages(page));
+    } else {
+      // Mocked pages answer evaluate() with undefined, so tolerate a missing list.
+      recordBackgroundDecodeTimeouts(session, prep?.lateBackgrounds);
+    }
+    seekFinalizedInSeek = prep?.seekFinalized === true;
+  }
 
   const seekMs = Date.now() - seekStart;
 
@@ -4077,20 +4171,17 @@ async function prepareFrameForCapture(
   // replacements for <video> elements.
   const beforeCaptureStart = Date.now();
   if (session.onBeforeCapture) {
-    session.captureStep = "injecting video frames";
+    session.captureStep = session.onBeforeCapture.finalizesSeek
+      ? "injecting video frames, or waiting for seek handlers or color-grading LUTs"
+      : "injecting video frames";
     await session.onBeforeCapture(page, quantizedTime, heldVideoTime);
   }
-  session.captureStep = "waiting for page seek handlers";
-  await waitForPendingSeekCompletion(page);
-  session.captureStep = "loading color-grading LUTs";
-  await page.evaluate(async () => {
-    const runtime = (
-      window as Window & {
-        __hf?: { colorGrading?: { waitForActiveLuts?: () => Promise<number> } };
-      }
-    ).__hf?.colorGrading;
-    await runtime?.waitForActiveLuts?.();
-  });
+  const seekAlreadyFinalized =
+    seekFinalizedInSeek || session.onBeforeCapture?.finalizesSeek === true;
+  if (!seekAlreadyFinalized) {
+    session.captureStep = "waiting for page seek handlers or color-grading LUTs";
+    await waitForPendingSeekCompletion(page);
+  }
   const beforeCaptureMs = Date.now() - beforeCaptureStart;
 
   // Page-side compositing three-phase protocol:
@@ -6082,7 +6173,7 @@ export async function captureFrame(
     frameIndex,
     time,
   );
-  const framePath = writeCapturedFrame(session, fileIndex, buffer);
+  const framePath = await writeCapturedFrameAsync(session, fileIndex, buffer);
   return { frameIndex, time: quantizedTime, path: framePath, captureTimeMs };
 }
 
@@ -6112,6 +6203,21 @@ export function writeCapturedFrame(
   const ext = frameFileExtension(session.options.format);
   const framePath = join(session.outputDir, `frame_${String(fileIndex).padStart(6, "0")}.${ext}`);
   writeFileSync(framePath, buffer);
+  return framePath;
+}
+
+/**
+ * Non-blocking counterpart to {@link writeCapturedFrame}: writes the frame buffer via libuv
+ * async I/O so the Node event loop stays free for concurrent workers' CDP traffic.
+ */
+export async function writeCapturedFrameAsync(
+  session: CaptureSession,
+  fileIndex: number,
+  buffer: Buffer,
+): Promise<string> {
+  const ext = frameFileExtension(session.options.format);
+  const framePath = join(session.outputDir, `frame_${String(fileIndex).padStart(6, "0")}.${ext}`);
+  await writeFile(framePath, buffer);
   return framePath;
 }
 
@@ -6563,6 +6669,12 @@ export async function closeCaptureSession(session: CaptureSession): Promise<void
     cleanupDrawElementWorkerEncode(session.page);
   }
   if (!session.pageReleased && session.page) {
+    const cachedCdp = cdpSessionCache.get(session.page);
+    if (cachedCdp) {
+      cdpSessionCache.delete(session.page);
+      await waitForCloseWithTimeout(cachedCdp.detach(), CDP_DETACH_TIMEOUT_MS);
+    }
+    await waitForCloseWithTimeout(cleanupVideoFrameTransport(session.page), CDP_DETACH_TIMEOUT_MS);
     const pageClosed = await waitForCloseWithTimeout(session.page.close());
     if (!pageClosed) {
       console.warn("[FrameCapture] Timed out closing page; forcing browser process shutdown");
@@ -6573,8 +6685,13 @@ export async function closeCaptureSession(session: CaptureSession): Promise<void
     session.pageReleased = true;
   }
   if (!session.browserReleased && session.browser) {
+    const browserCloseTimeoutMs =
+      process.platform === "win32"
+        ? WINDOWS_BROWSER_CLOSE_TIMEOUT_MS
+        : CAPTURE_SESSION_CLOSE_TIMEOUT_MS;
     const browserClosed = await waitForCloseWithTimeout(
       session.browserLease?.release() ?? releaseBrowser(session.browser, session.config),
+      browserCloseTimeoutMs,
     );
     if (!browserClosed) {
       console.warn("[FrameCapture] Timed out closing browser; forcing browser process shutdown");
