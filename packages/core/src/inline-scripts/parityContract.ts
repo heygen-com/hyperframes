@@ -103,6 +103,15 @@ export function exportClipWindow(
   };
 }
 
+const ZERO_LENGTH = /^0(?:\.0+)?[a-z%]*$/i;
+
+function sameStyleValue(target: string, source: string): boolean {
+  // Computed style can report a zero length unitless ("0" for outline-offset)
+  // while the inline style reads it back as "0px"; calling those different
+  // re-sets the property on every redraw.
+  return target === source || (ZERO_LENGTH.test(target) && ZERO_LENGTH.test(source));
+}
+
 export function copyMediaVisualStyles(
   targetStyle: CSSStyleDeclaration,
   sourceStyle: CSSStyleDeclaration,
@@ -110,7 +119,7 @@ export function copyMediaVisualStyles(
 ): void {
   for (const property of properties) {
     const value = sourceStyle.getPropertyValue(property);
-    if (value && targetStyle.getPropertyValue(property) !== value) {
+    if (value && !sameStyleValue(targetStyle.getPropertyValue(property), value)) {
       targetStyle.setProperty(property, value);
     }
   }
