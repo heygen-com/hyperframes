@@ -710,6 +710,34 @@ function bundledWeightsWithin(
   });
 }
 
+/** Collapses faces sharing a source file into ascending weight-range rules without reordering overlapping ranges. */
+function emitCollapsedFaceRules(
+  emitFamily: string,
+  faces: readonly GoogleFontFace[],
+  coveredWeights: ReadonlySet<string>,
+): string[] {
+  const runs = groupFacesBySource(faces).flatMap((group) =>
+    partitionWeightRuns(group, coveredWeights),
+  );
+  const firstAppearance = (run: readonly GoogleFontFace[]): number =>
+    Math.min(...run.map((face) => faces.indexOf(face)));
+  const rules: string[] = [];
+  for (const run of [...runs].sort((a, b) => firstAppearance(a) - firstAppearance(b))) {
+    const first = run[0];
+    const last = run[run.length - 1];
+    if (!first || !last) continue;
+    const weight = run.length > 1 ? `${first.weight} ${last.weight}` : first.weight;
+    for (const exact of bundledWeightsWithin(weight, first.style, coveredWeights))
+      rules.push(
+        buildFontFaceRule(emitFamily, first.dataUri, exact, first.style, first.unicodeRange),
+      );
+    rules.push(
+      buildFontFaceRule(emitFamily, first.dataUri, weight, first.style, first.unicodeRange),
+    );
+  }
+  return rules;
+}
+
 // Path 1: pre-bundled fonts via FONT_ALIASES — emit embedded faces,
 // then fetch from Google Fonts to fill missing weights and character subsets.
 async function bundledFamilyFaceRules(
@@ -720,7 +748,6 @@ async function bundledFamilyFaceRules(
   options: InternalFontFetchOptions,
   fontText?: PageText,
 ): Promise<string[]> {
-  const rules: string[] = [];
   const coveredWeights = new Set<string>();
   const bundledRules: string[] = [];
   for (const face of canonical.faces) {
@@ -753,28 +780,7 @@ async function bundledFamilyFaceRules(
       !coveredWeights.has(coverageKey(face.weight, face.style)) ||
       !isBundledSubsetRange(face.unicodeRange),
   );
-  const runs = groupFacesBySource(supplementary).flatMap((group) =>
-    partitionWeightRuns(group, coveredWeights),
-  );
-  // Overlapping `unicode-range` rules resolve last-defined-first, so a run
-  // is emitted where its first face appeared in the response rather than
-  // grouped by source. Collapsing must not reorder the faces.
-  const firstAppearance = (run: readonly GoogleFontFace[]): number =>
-    Math.min(...run.map((face) => supplementary.indexOf(face)));
-  for (const run of [...runs].sort((a, b) => firstAppearance(a) - firstAppearance(b))) {
-    const first = run[0];
-    const last = run[run.length - 1];
-    if (!first || !last) continue;
-    const weight = run.length > 1 ? `${first.weight} ${last.weight}` : first.weight;
-    // The exact-weight bundled face (Latin only) wins over a range face: emit the range at each bundled weight too.
-    for (const exact of bundledWeightsWithin(weight, first.style, coveredWeights))
-      rules.push(
-        buildFontFaceRule(emitFamily, first.dataUri, exact, first.style, first.unicodeRange),
-      );
-    rules.push(
-      buildFontFaceRule(emitFamily, first.dataUri, weight, first.style, first.unicodeRange),
-    );
-  }
+  const rules = emitCollapsedFaceRules(emitFamily, supplementary, coveredWeights);
   // Broader or text-subset responses can overlap Latin. Emit the bundle
   // last so existing Latin glyphs keep their deterministic bundled source.
   rules.push(...bundledRules);
@@ -797,9 +803,7 @@ async function googleFamilyFaceRules(
     fontText,
   );
   if (googleFaces.length === 0) return null;
-  return googleFaces.map((face) =>
-    buildFontFaceRule(emitFamily, face.dataUri, face.weight, face.style, face.unicodeRange),
-  );
+  return emitCollapsedFaceRules(emitFamily, googleFaces, new Set());
 }
 
 // Path 3: locate font on the local filesystem, compress, and embed.
@@ -1813,6 +1817,14 @@ async function fetchGoogleFont(
     urlSource: FontAttemptDiag["urlSource"],
   ) => fetchTextChunks(fontText ?? [undefined], urlFor, (url) => fetchStylesheet(url, urlSource));
   if (!authoredStylesheet) {
+    const cached = tryReadCachedTextIndependentFaces(
+      googleFamilyName,
+      defaultUrl(undefined),
+      fontText,
+      path,
+      options,
+    );
+    if (cached !== null) return cached;
     return (await fetchPageText(defaultUrl, "default")).faces;
   }
   const faces: GoogleFontFace[] = [];
@@ -1931,6 +1943,141 @@ function buildOrderedGoogleFontFaces(
   return faces;
 }
 
+const GOOGLE_FONT_FACE_REGEX =
+  /@font-face\s*\{[^}]*font-style:\s*(normal|italic|oblique(?:\s+-?\d+(?:\.\d+)?deg){0,2})\s*;[^}]*font-weight:\s*(\d+(?:\s+\d+)?)[^}]*src:\s*url\(([^)]+)\)\s*format\(['"]woff2['"]\)(?:[^}]*?unicode-range:\s*([^;}]+))?[^}]*\}/gi;
+
+type CodepointRange = readonly [number, number];
+
+function parseGoogleFontSources(
+  cssText: string,
+  familyName: string,
+): { sources: GoogleFontSource[]; blocksTotal: number; regexMatches: number } {
+  const blocksTotal = (cssText.match(/@font-face\s*\{/gi) ?? []).length;
+  const sources: GoogleFontSource[] = [];
+  let regexMatches = 0;
+  for (const match of cssText.matchAll(GOOGLE_FONT_FACE_REGEX)) {
+    regexMatches += 1;
+    const source = parseGoogleFontSource(match, familyName);
+    if (source) sources.push(source);
+  }
+  return { sources, blocksTotal, regexMatches };
+}
+
+function parseHexBound(raw: string, fill: string): number {
+  return Number.parseInt(raw.replace(/\?/g, fill), 16);
+}
+
+function parseUnicodeRangeToken(token: string): CodepointRange | null {
+  const match = /^U\+([0-9a-f?]+)(?:-([0-9a-f]+))?$/i.exec(token.trim());
+  if (!match) return null;
+  const [, startToken = "", endToken] = match;
+  if (startToken.includes("?")) {
+    return endToken === undefined
+      ? [parseHexBound(startToken, "0"), parseHexBound(startToken, "f")]
+      : null;
+  }
+  const min = Number.parseInt(startToken, 16);
+  const max = endToken === undefined ? min : Number.parseInt(endToken, 16);
+  return min <= max ? [min, max] : null;
+}
+
+function parseUnicodeRanges(unicodeRange: string): CodepointRange[] | null {
+  const ranges: CodepointRange[] = [];
+  for (const token of unicodeRange.split(",")) {
+    const range = parseUnicodeRangeToken(token);
+    if (!range) return null;
+    ranges.push(range);
+  }
+  return ranges.length > 0 ? ranges : null;
+}
+
+function collectUniqueCodepoints(fontText: PageText | undefined): number[] | null {
+  if (!fontText || fontText.length === 0) return null;
+  const seen = new Set<number>();
+  for (const chunk of fontText) {
+    for (const ch of chunk) {
+      const cp = ch.codePointAt(0);
+      if (cp !== undefined) seen.add(cp);
+    }
+  }
+  return seen.size > 0 ? [...seen] : null;
+}
+
+function sourceMatchesCodepoints(
+  source: GoogleFontSource,
+  codepoints: readonly number[] | null,
+): boolean {
+  if (codepoints === null || source.unicodeRange === undefined) return true;
+  const ranges = parseUnicodeRanges(source.unicodeRange);
+  if (!ranges) return true;
+  return codepoints.some((cp) => ranges.some(([min, max]) => cp >= min && cp <= max));
+}
+
+function loadCachedMatchedWoff2s(
+  matched: readonly GoogleFontSource[],
+  slug: string,
+): { dataUriByUrl: Map<string, string | null>; seedUrls: Set<string> } | null {
+  const dataUriByUrl = new Map<string, string | null>();
+  const seedUrls = new Set<string>();
+  for (const source of matched) {
+    if (dataUriByUrl.has(source.url)) continue;
+    const disk = readWoff2DataUriFromDisk(
+      cachedWoff2Path(slug, source.url),
+      seedWoff2Path(slug, source.url),
+    );
+    if (disk === null) return null;
+    dataUriByUrl.set(source.url, disk.dataUri);
+    if (disk.fromSeed) seedUrls.add(source.url);
+  }
+  return { dataUriByUrl, seedUrls };
+}
+
+function recordCachedFontAssets(
+  attempt: FontAttemptDiag,
+  loaded: { dataUriByUrl: ReadonlyMap<string, string | null>; seedUrls: ReadonlySet<string> },
+): void {
+  for (const url of loaded.dataUriByUrl.keys()) {
+    attempt.assets.total += 1;
+    attempt.assets.diskCacheHit += 1;
+    if (loaded.seedUrls.has(url)) {
+      attempt.assets.seedCacheHit = (attempt.assets.seedCacheHit ?? 0) + 1;
+    }
+  }
+}
+
+/** Serves matching unicode-range subsets directly from primary or seed disk cache without `&text=` network fetches. */
+function tryReadCachedTextIndependentFaces(
+  familyName: string,
+  fullUrl: string,
+  fontText: PageText | undefined,
+  path: FontDiagPath,
+  options: InternalFontFetchOptions,
+): GoogleFontFace[] | null {
+  throwIfCallerAborted(options.abortSignal);
+  const cached = readCachedGoogleFontCss(fullUrl);
+  if (!cached?.ok) return null;
+  const { sources, blocksTotal, regexMatches } = parseGoogleFontSources(cached.body, familyName);
+  const codepoints = collectUniqueCodepoints(fontText);
+  const matched = sources.filter((source) => sourceMatchesCodepoints(source, codepoints));
+  if (matched.length === 0) return null;
+
+  const slug = fontSlug(familyName);
+  const loaded = loadCachedMatchedWoff2s(matched, slug);
+  if (!loaded) return null;
+
+  const attempt = options.diag.startAttempt(path, "default", "absent");
+  attempt.cssCache = "hit";
+  attempt.cssStatus = cached.status;
+  attempt.blocksTotal = blocksTotal;
+  attempt.regexMatches = regexMatches;
+  recordCachedFontAssets(attempt, loaded);
+  const faces = buildOrderedGoogleFontFaces(matched, loaded.dataUriByUrl, attempt.assets);
+  options.log.info(
+    `[Compiler] Served ${faces.length} font face(s) for "${familyName}" from local font cache`,
+  );
+  return faces;
+}
+
 async function fetchGoogleFontStylesheet(
   familyName: string,
   url: string,
@@ -1940,24 +2087,10 @@ async function fetchGoogleFontStylesheet(
   const slug = fontSlug(familyName);
   const read = await readGoogleFontStylesheet(familyName, url, options, attempt);
   if (read.css === null) return { faces: [], status: read.status };
-  const cssText = read.css;
-  attempt.blocksTotal = (cssText.match(/@font-face\s*\{/gi) ?? []).length;
-
-  // Parse @font-face blocks from the CSS response. The optional trailing
-  // capture grabs each face's `unicode-range` (Google emits it after `src`)
-  // so the injected face only claims the codepoints the subset actually
-  // covers — without it the face would advertise full coverage it lacks.
-  // A variable face is `font-weight: 400 900`: one file for every weight in
-  // the span. Keeping only the first number leaves 600/700/800 on the network.
-  const faceRegex =
-    /@font-face\s*\{[^}]*font-style:\s*(normal|italic|oblique(?:\s+-?\d+(?:\.\d+)?deg){0,2})\s*;[^}]*font-weight:\s*(\d+(?:\s+\d+)?)[^}]*src:\s*url\(([^)]+)\)\s*format\(['"]woff2['"]\)(?:[^}]*?unicode-range:\s*([^;}]+))?[^}]*\}/gi;
-
-  const parsedSources: GoogleFontSource[] = [];
-  for (const match of cssText.matchAll(faceRegex)) {
-    attempt.regexMatches += 1;
-    const source = parseGoogleFontSource(match, familyName);
-    if (source) parsedSources.push(source);
-  }
+  const parsed = parseGoogleFontSources(read.css, familyName);
+  attempt.blocksTotal = parsed.blocksTotal;
+  attempt.regexMatches = parsed.regexMatches;
+  const parsedSources = parsed.sources;
 
   const dataUriByUrl = await fetchUniqueWoff2DataUris(
     parsedSources,

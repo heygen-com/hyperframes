@@ -43,11 +43,9 @@ it("downloads a file once when several weights name the same address", async () 
 
   expect(downloads.sort()).toEqual([ITALIC, SHARED]);
   const embedded = html.match(/@font-face\s*\{[^}]*\}/g) ?? [];
-  expect(embedded.map((rule) => /font-weight:\s*(\d+)/.exec(rule)?.[1]).sort()).toEqual([
+  expect(embedded.map((rule) => /font-weight:\s*([^;]+)/.exec(rule)?.[1]?.trim()).sort()).toEqual([
     "400",
-    "400",
-    "500",
-    "700",
+    "400 700",
   ]);
   expect(embedded.every((rule) => rule.includes("data:font/woff2;base64,"))).toBe(true);
 });
