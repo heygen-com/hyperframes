@@ -1490,6 +1490,16 @@ describe("buildStreamingArgs video layer", () => {
     const yuv444Graph = yuv444Args[yuv444Args.indexOf("-filter_complex") + 1] ?? "";
     expect(yuv444Graph).toContain("[1:v]fps=30,format=gbrp[v]");
     expect(yuv444Graph).toContain("overlay=eof_action=endall:format=gbrp");
+
+    // Odd canvas dimensions keep gbrp and pad before 4:2:0 conversion so the last column/row survives.
+    const oddArgs = buildStreamingArgs(
+      { ...withLayer, width: 321, height: 64, videoLayer: { ...layer, directYuv420: true } },
+      "/tmp/out.mp4",
+    );
+    const oddGraph = oddArgs[oddArgs.indexOf("-filter_complex") + 1] ?? "";
+    expect(oddGraph).toContain(
+      "overlay=eof_action=endall:format=gbrp,pad=ceil(iw/2)*2:ceil(ih/2)*2,scale=",
+    );
   });
 
   it.each([

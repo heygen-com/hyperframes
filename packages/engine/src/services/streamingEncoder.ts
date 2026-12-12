@@ -655,28 +655,21 @@ export function buildStreamingArgs(
         args[vfIdx + 1] = `${frameFilter},${args[vfIdx + 1]}`;
       }
     } else if (options.videoLayer) {
-      if (options.videoLayer.directYuv420 && pixelFormat === "yuv420p") {
+      const evenCanvas = options.width % 2 === 0 && options.height % 2 === 0;
+      if (options.videoLayer.directYuv420 && pixelFormat === "yuv420p" && evenCanvas) {
         const video = `[1:v]${options.videoLayer.filters.join(",")},format=yuv420p[v]`;
-        const tail = withEvenDimensionPad(
-          SDR_BT709_TV_SETPARAMS_FILTER,
-          pixelFormat,
-          options.width,
-          options.height,
-        );
         args.push(
           "-filter_complex",
-          `${video};[0:v]${SDR_RGB_TO_BT709_FILTER},format=yuva420p[o];[v][o]overlay=eof_action=endall:format=yuv420,${tail}[vout]`,
+          `${video};[0:v]${SDR_RGB_TO_BT709_FILTER},format=yuva420p[o];[v][o]overlay=eof_action=endall:format=yuv420,${SDR_BT709_TV_SETPARAMS_FILTER}[vout]`,
           "-map",
           "[vout]",
         );
       } else {
         const video = `[1:v]${options.videoLayer.filters.join(",")},format=gbrp[v]`;
-        const tail = withEvenDimensionPad(
-          SDR_RGB_TO_TAGGED_BT709_FILTER,
-          pixelFormat,
-          options.width,
-          options.height,
-        );
+        const evenPad = withEvenDimensionPad("", pixelFormat, options.width, options.height);
+        const tail = evenPad
+          ? `${evenPad},${SDR_RGB_TO_TAGGED_BT709_FILTER}`
+          : SDR_RGB_TO_TAGGED_BT709_FILTER;
         args.push(
           "-filter_complex",
           `${video};[0:v]format=rgba[o];[v][o]overlay=eof_action=endall:format=gbrp,${tail}[vout]`,

@@ -1049,10 +1049,17 @@ function readFirstFrameColour(videoPath: string, codec: string) {
   return probe;
 }
 
+function effectiveVideoMatrix(metadata: VideoMetadata): string {
+  const matrix = metadata.colorSpace?.colorSpace;
+  return matrix && matrix !== "unknown"
+    ? matrix
+    : untaggedVideoMatrix(metadata.videoCodec, metadata.height);
+}
+
 function chromeGuessForUntaggedMatrix(metadata: VideoMetadata): string[] {
   const matrix = metadata.colorSpace?.colorSpace;
   if (matrix && matrix !== "unknown") return [];
-  return [`setparams=colorspace=${untaggedVideoMatrix(metadata.videoCodec, metadata.height)}`];
+  return [`setparams=colorspace=${effectiveVideoMatrix(metadata)}`];
 }
 
 export function sdrCanvasColourFilters(metadata: VideoMetadata, toneMappedToSdr = false): string[] {
@@ -1326,17 +1333,13 @@ export interface VideoLayerInput {
   directYuv420?: boolean;
 }
 
-function isBt709TvYuv420(metadata: VideoMetadata): boolean {
+export function isBt709TvYuv420(metadata: VideoMetadata): boolean {
   if (metadata.pixelFormat !== "yuv420p") return false;
   if (metadata.colorRange && metadata.colorRange !== "tv" && metadata.colorRange !== "unknown") {
     return false;
   }
   const cs = metadata.colorSpace;
-  const matrix =
-    cs?.colorSpace && cs.colorSpace !== "unknown"
-      ? cs.colorSpace
-      : untaggedVideoMatrix(metadata.videoCodec, metadata.height);
-  if (matrix !== "bt709") return false;
+  if (effectiveVideoMatrix(metadata) !== "bt709") return false;
   if (cs?.colorPrimaries && cs.colorPrimaries !== "bt709" && cs.colorPrimaries !== "unknown") {
     return false;
   }
@@ -1379,7 +1382,10 @@ export async function buildVideoLayerInput(
     isHdr: false,
   });
   const filters = chain(startTime);
-  if (metadata.width !== canvas.width || metadata.height !== canvas.height) {
+  const displayWidth = metadata.sampleAspectRatio
+    ? Math.trunc((metadata.width * metadata.sampleAspectRatio) / 2) * 2
+    : metadata.width;
+  if (displayWidth !== canvas.width || metadata.height !== canvas.height) {
     filters.push(
       fit === "cover"
         ? `scale=${canvas.width}:${canvas.height}:force_original_aspect_ratio=increase:flags=bicubic,crop=${canvas.width}:${canvas.height}`
