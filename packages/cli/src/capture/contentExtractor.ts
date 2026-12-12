@@ -31,6 +31,7 @@ import {
 import { noteProjectProviderKey, visionCredential } from "../utils/dotEnv.js";
 
 const DEFAULT_VISION_REQUEST_TIMEOUT_MS = 30_000;
+export const DEFAULT_GEMINI_VISION_MODEL = "gemini-3.5-flash-lite";
 
 export interface VisionCaptionOutcome {
   timedOutRequests: number;
@@ -381,12 +382,11 @@ export async function captionImagesWithGemini(
     provider
   ];
   // Override per provider via HYPERFRAMES_OPENROUTER_MODEL / HYPERFRAMES_VERTEX_MODEL /
-  // HYPERFRAMES_GEMINI_MODEL. Vertex publishes a different model set than the Gemini API,
-  // so it carries its own default.
+  // HYPERFRAMES_GEMINI_MODEL.
   const model = {
-    openrouter: process.env.HYPERFRAMES_OPENROUTER_MODEL || "google/gemini-3.1-flash-lite",
-    vertex: process.env.HYPERFRAMES_VERTEX_MODEL || "gemini-2.5-flash",
-    gemini: process.env.HYPERFRAMES_GEMINI_MODEL || "gemini-3.1-flash-lite",
+    openrouter: process.env.HYPERFRAMES_OPENROUTER_MODEL || `google/${DEFAULT_GEMINI_VISION_MODEL}`,
+    vertex: process.env.HYPERFRAMES_VERTEX_MODEL || DEFAULT_GEMINI_VISION_MODEL,
+    gemini: process.env.HYPERFRAMES_GEMINI_MODEL || DEFAULT_GEMINI_VISION_MODEL,
   }[provider];
   const requestTimeoutMs = resolveVisionRequestTimeoutMs();
   for (const name of visionCredential() ?? []) {
@@ -444,7 +444,7 @@ export async function captionImagesWithGemini(
         }, timeoutMs);
       };
     } else {
-      const vertexLocation = process.env.HYPERFRAMES_VERTEX_LOCATION || "us-central1";
+      const vertexLocation = process.env.HYPERFRAMES_VERTEX_LOCATION || "global";
       const settingsProblem = googleClientSettingsProblem(provider, model, vertexLocation);
       if (settingsProblem) {
         warnings.push(settingsProblem);
