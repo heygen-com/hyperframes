@@ -550,14 +550,18 @@ class HyperframesPlayer extends HTMLElement {
     this.controlsApi?.updatePlaying(true);
     if (!queuedForReady && announce) this._emit(new Event("play"));
     if (directTimelineStarted && this._directTimelineAdapter) {
-      this._directTimelineClock.start(
-        this._directTimelineAdapter,
-        () => this._currentTime,
-        () => this._duration,
-        () => this._paused,
-        () => this._clockStop(),
-      );
+      this._startDirectTimelineClock(this._directTimelineAdapter);
     }
+  }
+
+  private _startDirectTimelineClock(timeline: DirectTimelineAdapter): void {
+    this._directTimelineClock.start(
+      timeline,
+      () => this._currentTime,
+      () => this._duration,
+      () => this._paused,
+      () => this._clockStop(),
+    );
   }
 
   pause() {
@@ -1471,6 +1475,8 @@ class HyperframesPlayer extends HTMLElement {
     });
   }
   private _tryDirectTimelinePlay(): boolean {
+    // During navigation the frame can still expose the outgoing timeline. Queue play for its replacement.
+    if (this._awaitingLoad && !this._videoSource && !this._ready) return false;
     return this._withDirectTimeline((tl) => void tl.play());
   }
   private _tryDirectTimelinePause(): boolean {
@@ -1672,12 +1678,28 @@ class HyperframesPlayer extends HTMLElement {
     this._applyThenEmit(() => this._applyProbeResult(result));
   }
 
+  private _syncDirectTimeline(timeline: DirectTimelineAdapter): void {
+    this._currentTime = 0;
+    this._paused = !this._directTimelineClock.isRunning;
+    try {
+      const time = timeline.time();
+      if (Number.isFinite(time)) this._currentTime = Math.max(0, Math.min(time, this._duration));
+      if (typeof timeline.paused === "function") this._paused = timeline.paused();
+    } catch {
+      // A custom timeline can be readable for duration before it can report playback.
+    }
+    this.controlsApi?.updateTime(this._currentTime, this._duration);
+    this.controlsApi?.updatePlaying(!this._paused);
+    if (!this._paused) this._startDirectTimelineClock(timeline);
+  }
+
   private _applyProbeResult({ duration, adapter, compositionSize }: ProbeResult) {
     this._setDuration(duration);
     this._directTimelineAdapter = adapter.kind === "direct-timeline" ? adapter.timeline : null;
     if (compositionSize) this._setCompositionSize(compositionSize.width, compositionSize.height);
     this._ready = true;
-    this.controlsApi?.updateTime(0, duration);
+    if (this._directTimelineAdapter) this._syncDirectTimeline(this._directTimelineAdapter);
+    else this.controlsApi?.updateTime(0, duration);
     this._dispatchReady();
     const doc = this._getSameOriginIframeDocument();
     if (doc) this._media.setupFromIframe(doc);
