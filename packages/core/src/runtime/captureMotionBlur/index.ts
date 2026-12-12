@@ -254,7 +254,8 @@ function createInstance(host: CaptureMotionBlurHost, config: Config, form: HtmlI
 
   const seek = (t: number): void => host.seek(t, !config.events);
   let readEvents = false;
-  const readSeek = (t: number): void => host.seek(t, !readEvents);
+  const measure = host.measure ?? host.seek;
+  const readSeek = (t: number): void => measure(t, !readEvents);
 
   function discover(restoreTo: number): void {
     scannedTimeline = host.timeline();
@@ -267,7 +268,7 @@ function createInstance(host: CaptureMotionBlurHost, config: Config, form: HtmlI
         scene: root,
         durationSeconds: duration,
         fps: host.fps,
-        seek: host.seek,
+        seek: measure,
         events: config.events,
         onStep: (i, steps) => defects.sample(i, steps, (i / steps) * duration),
         onFast: coverage.sample,
