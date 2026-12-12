@@ -23,8 +23,9 @@ export const LOOKUPS = words(
 );
 
 const EACH = words("forEach map filter find some every flatMap");
-const FOUND_LISTS = words("querySelectorAll getElementsByTagName getElementsByClassName");
 const ROOTS = words("body head documentElement");
+const TRUSTED = new Set([...LOOKUPS, ...ROOTS, "dataset"]);
+const FOUND_LISTS = words("querySelectorAll getElementsByTagName getElementsByClassName");
 
 const localName = (tag: string) => tag.toLowerCase().split(":").pop() ?? "";
 const reads = (tag: string) => ["script", "style"].includes(localName(tag));
@@ -63,19 +64,28 @@ function blankedChar(ch: string, open: string[]): string {
   return open.length === 0 ? ch : "_";
 }
 
-const lastTag = (part: string) => {
-  const compounds = part.trim().split(/\s*[>+~]\s*|\s+/);
-  return /^[a-z][a-z0-9-]*/i.exec(compounds.at(-1) ?? "")?.[0] ?? null;
-};
+const SELECTOR_PART =
+  /([ \t\n\r\f]*[>+~][ \t\n\r\f]*|[ \t\n\r\f]+)|([a-z][a-z0-9-]*|\*)|([#.][a-z_-][\w-]*|\[_*\]|::?[a-z-]+(?:\(_*\))?)/iy;
+
+function subjectTag(selector: string): string | null {
+  SELECTOR_PART.lastIndex = 0;
+  let [tag, started]: [string | null, boolean] = [null, false];
+  while (SELECTOR_PART.lastIndex < selector.length) {
+    const m = SELECTOR_PART.exec(selector);
+    if (!m || (m[1] !== undefined && !started) || (m[2] !== undefined && started)) return null;
+    if (m[1] !== undefined) [tag, started] = [null, false];
+    else [tag, started] = [m[2] ?? tag, true];
+  }
+  return started ? tag : null;
+}
 
 /** A selector each of whose matches is an element of a named tag other than script or style. */
 export function otherSelector(selector: string): boolean {
-  const flat = /[\\|]/.test(selector) ? null : blanked(selector);
+  const flat = /[\\|]|\/\*/.test(selector) ? null : blanked(selector);
   if (flat === null) return false;
-  return flat.split(",").every((part) => {
-    const tag = lastTag(part);
-    return tag !== null && !reads(tag);
-  });
+  return flat
+    .split(",")
+    .every((part) => otherTag(subjectTag(part.replace(/^[ \t\n\r\f]+|[ \t\n\r\f]+$/g, ""))));
 }
 
 const otherTag = (tag: string | null) => tag !== null && tag !== "*" && !reads(tag);
@@ -380,6 +390,13 @@ function elementsOnly(name: string, args: unknown[]): boolean {
   const put = FIRST_PUT.has(name) ? args.slice(0, 1) : ALL_PUT.has(name) ? args : [];
   return put.length > 0 && put.every(madeElement);
 }
+
+export const lookupsDefined = (node: Ast): Ast[] =>
+  node.superClass
+    ? ((node.body as Ast).body as Ast[]).filter(
+        (one) => !one.computed && TRUSTED.has(nameOf(one.key) ?? ""),
+      )
+    : [];
 
 export const callLandsInOther = (name: string, receiver: unknown, args: unknown[]): boolean =>
   elementsOnly(name, args) || landsInOther(name, receiver);
