@@ -241,12 +241,32 @@
     return Array.from(element.childNodes).filter((node) => node.nodeType === 3);
   }
 
+  function ownText(element) {
+    let text = "";
+    let gap = false;
+    for (const node of Array.from(element.childNodes)) {
+      if (node.nodeType === 3) {
+        const value = node.textContent || "";
+        if (gap && /\S/.test(value)) text += " ";
+        gap = gap && !/\S/.test(value);
+        text += value;
+      } else if (node.nodeType === 1 && !gap && /\S/.test(text) && breaksLine(node)) {
+        gap = true;
+      }
+    }
+    return text;
+  }
+
+  function breaksLine(element) {
+    if (element.tagName === "BR") return true;
+    const style = getComputedStyle(element);
+    if (style.display === "none" || style.position === "absolute" || style.position === "fixed")
+      return false;
+    return style.cssFloat === "none" && !/^(inline|ruby|math|contents)/.test(style.display);
+  }
+
   function textContentFor(element, ownTextOnly) {
-    const content = ownTextOnly
-      ? directTextNodes(element)
-          .map((node) => node.textContent || "")
-          .join("")
-      : element.innerText || element.textContent || "";
+    const content = ownTextOnly ? ownText(element) : element.innerText || element.textContent || "";
     return content.replace(/\s+/g, " ").trim();
   }
 

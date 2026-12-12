@@ -1,17 +1,23 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { parse } from "yaml";
 
 const script = join(import.meta.dirname, "run-with-deadline.ps1");
 const onWindows = { skip: process.platform !== "win32" && "Get-NetTCPConnection is Windows-only" };
 
 // A step is one native command, as CI's are; the wrapper redirects that command's output into its log.
 // `busy` spends the gap on the CPU instead of waiting it out.
-function runStep(lines, code, gapMs = 0, busy = false) {
-  const dir = mkdtempSync(join(tmpdir(), "deadline-"));
+function runStep(
+  lines,
+  code,
+  gapMs = 0,
+  busy = false,
+  dir = mkdtempSync(join(tmpdir(), "deadline-")),
+) {
   const step = join(dir, "step.mjs");
   const rest = `for (const line of lines.slice(1)) console.log(line); process.exit(${code});`;
   writeFileSync(
@@ -60,8 +66,90 @@ test(
   },
 );
 
+// fails without the fix: CI's vitest colors its marks, so a color code, not a space, follows the ×.
+test("a failing test in vitest's colored output also gets the busiest processes", onWindows, () => {
+  const line =
+    " \u001b[31m\u00d7\u001b[39m \u001b[30m\u001b[46m chrome \u001b[49m\u001b[39m src/slow.browser.test.ts";
+  const step = runStep(["start", `${line} > stalls 20006ms`], 1, 7000, true);
+  assert.notEqual(step.status, 0, step.stderr);
+  assert.ok(step.stdout.includes(CPU), step.stdout);
+});
+
 test("a step with no failing test keeps no CPU samples", onWindows, () => {
   const step = runStep(["all fine", " \u2713 unit src/fast.test.ts > passes 3ms"], 0, 7000, true);
   assert.equal(step.status, 0, step.stderr);
   assert.ok(!step.stdout.includes(CPU), step.stdout);
+});
+
+// fails without the fix: the second step of a job found the first one's log and stopped before running its command.
+test("two steps in one job each run and print only their own output", onWindows, () => {
+  const dir = mkdtempSync(join(tmpdir(), "deadline-"));
+  const first = runStep(["first step"], 0, 0, false, dir);
+  const second = runStep(["second step"], 0, 0, false, dir);
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(second.status, 0, second.stderr);
+  assert.match(second.stdout, /second step/);
+  assert.doesNotMatch(second.stdout, /first step/);
+});
+
+// fails without the fix: a hook that times out skips its tests and vitest prints only a FAIL line, no ×.
+test("a file whose hook failed also gets the busiest processes", onWindows, () => {
+  // As an engine lane logged it: bun's --filter prefix, then vitest's colored FAIL badge.
+  const line =
+    "@hyperframes/engine test: \u001b[41m\u001b[1m FAIL \u001b[22m\u001b[49m \u001b[30m\u001b[46m browser \u001b[49m\u001b[39m src/services/pageDialogs.browser.test.ts\u001b[2m > \u001b[22ma page that shows a dialog before capture";
+  const step = runStep(["start", line], 1, 7000, true);
+  assert.notEqual(step.status, 0, step.stderr);
+  assert.ok(step.stdout.includes(CPU), step.stdout);
+});
+
+// fails without the fix: the samples lived only in memory, so a failure the trigger missed left no trace.
+test("every CPU sample is kept in the job's deadline-cpu.log", onWindows, () => {
+  const dir = mkdtempSync(join(tmpdir(), "deadline-"));
+  const step = runStep(["all fine"], 0, 7000, true, dir);
+  assert.equal(step.status, 0, step.stderr);
+  const kept = join(dir, "deadline-cpu.log");
+  assert.ok(existsSync(kept), "no deadline-cpu.log");
+  assert.match(readFileSync(kept, "utf8"), /^\d\d:\d\d:\d\dZ total \d+% of \d+ cores: /m);
+});
+
+// fails without the fix: a svchost took a full core during a stall, and nothing said which Windows service it ran.
+test(
+  "the CPU log and a failing test's samples say which services each process runs",
+  onWindows,
+  () => {
+    const dir = mkdtempSync(join(tmpdir(), "deadline-"));
+    const step = runStep(
+      ["start", " \u00d7 src/slow.test.ts > stalls 20006ms"],
+      1,
+      7000,
+      true,
+      dir,
+    );
+    assert.notEqual(step.status, 0, step.stderr);
+    assert.match(step.stdout, /services by process: .*\d+ [^;]*\bEventLog\b/);
+    assert.match(
+      readFileSync(join(dir, "deadline-cpu.log"), "utf8"),
+      /^services by process: .*\bEventLog\b/m,
+    );
+  },
+);
+
+// fails without the fix: the Studio shards and the once-only checks ran bare, so their timeouts printed no CPU samples.
+test("every Windows test step runs under this script", () => {
+  const workflow = join(
+    import.meta.dirname,
+    "..",
+    "..",
+    ".github",
+    "workflows",
+    "windows-render.yml",
+  );
+  const steps = Object.values(parse(readFileSync(workflow, "utf8")).jobs).flatMap(
+    (job) => job.steps ?? [],
+  );
+  const bare = steps
+    .filter((step) => /\btest -- /.test(String(step.run ?? "")))
+    .filter((step) => !String(step.run).trim().startsWith("./scripts/ci/run-with-deadline.ps1 "))
+    .map((step) => step.name);
+  assert.deepEqual(bare, []);
 });

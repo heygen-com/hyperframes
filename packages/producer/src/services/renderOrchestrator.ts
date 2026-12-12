@@ -4515,7 +4515,7 @@ async function executeRenderPipeline(input: {
         probeSession = await createCaptureSession(
           activeFileServer.url,
           framesDir,
-          buildPrepCaptureOptions(),
+          { ...buildPrepCaptureOptions(), deferStaticDedup: true },
           null,
           { ...cfg, forceScreenshot: captureForceScreenshot },
         );
@@ -5125,6 +5125,7 @@ async function executeRenderPipeline(input: {
           createCaptureSession(activeFileServer.url, framesDir, buildPrepCaptureOptions(), null, {
             ...cfg,
             forceScreenshot: true,
+            staticFrameDedup: false,
           }),
         );
       } catch (error) {
