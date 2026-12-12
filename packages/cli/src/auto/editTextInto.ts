@@ -343,6 +343,13 @@ export function plainReceiver(receiver: unknown): boolean {
   return bound?.how === "value" && bound.fixed && plainMade(bound.value);
 }
 
+export function destructured(key: Ast): unknown {
+  const pattern = index.parents.get(key);
+  const holder = pattern && index.parents.get(pattern);
+  if (holder?.type === "VariableDeclarator" && holder.id === pattern) return holder.init;
+  return holder?.type === "AssignmentExpression" && holder.left === pattern ? holder.right : null;
+}
+
 /** What a receiver name was given, where no script can give it another value; null otherwise. */
 export function fixedValue(receiver: unknown): Ast | null {
   const at = unwrap(receiver);
