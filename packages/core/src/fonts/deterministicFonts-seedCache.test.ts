@@ -17,6 +17,10 @@ import {
   _clearGoogleFontCssCacheForTests,
   injectDeterministicFontFaces,
 } from "./deterministicFonts.js";
+import {
+  buildFontSeedCache,
+  materializeFontSeedCache,
+} from "../../scripts/build-font-seed-cache.mjs";
 
 function makeValidWoff2(payload: string): Uint8Array {
   const extra = Buffer.from(payload, "utf8");
@@ -462,18 +466,12 @@ describe("HYPERFRAMES_FONT_SEED_CACHE_DIR read-only fallback cache", () => {
     const latinUrl = "https://fonts.gstatic.com/s/primaryfullsans/v1/latin.woff2";
     const fullCss = `@font-face { font-family: '${family}'; font-style: normal; font-weight: 400; src: url(${latinUrl}) format('woff2'); unicode-range: U+0000-00FF; }`;
 
-    mkdirSync(join(primaryDir, "_css"), { recursive: true });
     mkdirSync(join(primaryDir, "primary-full-sans"), { recursive: true });
-    writeFileSync(
-      join(primaryDir, "_css", cssCacheFileName(fullUrl)),
-      JSON.stringify({ status: 200, body: fullCss }),
-    );
     writeFileSync(join(primaryDir, "primary-full-sans", woff2CacheFileName(latinUrl)), SEED_WOFF2);
 
     process.env.HYPERFRAMES_FONT_CACHE_DIR = primaryDir;
     delete process.env.HYPERFRAMES_FONT_SEED_CACHE_DIR;
     _clearGoogleFontCssCacheForTests();
-    // Clear in-memory cache first, then write _css (clear also wipes primary _css).
     mkdirSync(join(primaryDir, "_css"), { recursive: true });
     writeFileSync(
       join(primaryDir, "_css", cssCacheFileName(fullUrl)),
@@ -526,7 +524,7 @@ describe("HYPERFRAMES_FONT_SEED_CACHE_DIR read-only fallback cache", () => {
 
     const fallbackWoffUrl = "https://fonts.gstatic.com/l/font?kit=cyrillic-subset";
     const fallbackCss = `@font-face { font-family: '${family}'; font-style: normal; font-weight: 400; src: url(${fallbackWoffUrl}) format('woff2'); }`;
-    let cssUrls: string[] = [];
+    const cssUrls: string[] = [];
     let woffFetches = 0;
     const netFetch: typeof fetch = async (input) => {
       const url = String(input);
@@ -549,5 +547,105 @@ describe("HYPERFRAMES_FONT_SEED_CACHE_DIR read-only fallback cache", () => {
     expect(cssUrls[0]).toContain("text=");
     expect(woffFetches).toBe(1);
     expect(out).toContain(Buffer.from(NET_WOFF2).toString("base64"));
+  });
+
+  it("collapses variable-family weights sharing one woff2 into a single @font-face rule", async () => {
+    const seedDir = join(root, "seed-variable-dedup");
+    const primaryDir = join(root, "primary-variable-dedup");
+    const family = "Variable Seed Sans";
+    const fullUrl =
+      "https://fonts.googleapis.com/css2?family=Variable%20Seed%20Sans:ital,wght@0,100;0,200;0,300;0,400;0,500;0,600;0,700;0,800;0,900;1,400;1,700";
+    const normalUrl = "https://fonts.gstatic.com/s/variableseedsans/v1/latin-normal.woff2";
+    const italicUrl = "https://fonts.gstatic.com/s/variableseedsans/v1/latin-italic.woff2";
+    const normalWoff2 = makeValidWoff2("VAR_NORMAL_WOFF2_PAYLOAD");
+    const italicWoff2 = makeValidWoff2("VAR_ITALIC_WOFF2_PAYLOAD");
+    const weights = [100, 200, 300, 400, 500, 600, 700, 800, 900];
+    const fullCss = [
+      ...weights.map(
+        (w) =>
+          `@font-face { font-family: '${family}'; font-style: normal; font-weight: ${w}; src: url(${normalUrl}) format('woff2'); unicode-range: U+0000-00FF; }`,
+      ),
+      ...[400, 700].map(
+        (w) =>
+          `@font-face { font-family: '${family}'; font-style: italic; font-weight: ${w}; src: url(${italicUrl}) format('woff2'); unicode-range: U+0000-00FF; }`,
+      ),
+    ].join("\n");
+
+    mkdirSync(join(seedDir, "_css"), { recursive: true });
+    mkdirSync(join(seedDir, "variable-seed-sans"), { recursive: true });
+    writeFileSync(
+      join(seedDir, "_css", cssCacheFileName(fullUrl)),
+      JSON.stringify({ status: 200, body: fullCss }),
+    );
+    writeFileSync(join(seedDir, "variable-seed-sans", woff2CacheFileName(normalUrl)), normalWoff2);
+    writeFileSync(join(seedDir, "variable-seed-sans", woff2CacheFileName(italicUrl)), italicWoff2);
+
+    process.env.HYPERFRAMES_FONT_CACHE_DIR = primaryDir;
+    process.env.HYPERFRAMES_FONT_SEED_CACHE_DIR = seedDir;
+    _clearGoogleFontCssCacheForTests();
+
+    const html = `<!doctype html><html><head><style>.t{font-family:'${family}',sans-serif}</style></head><body><p class="t">Hello</p></body></html>`;
+    const out = await injectDeterministicFontFaces(html, {
+      fetchImpl: async () => {
+        throw new Error("should not reach network");
+      },
+      allowSystemFontCapture: false,
+      logger: { info: () => {}, warn: () => {} },
+    });
+
+    const normalB64 = Buffer.from(normalWoff2).toString("base64");
+    const italicB64 = Buffer.from(italicWoff2).toString("base64");
+    expect(out.split(normalB64).length - 1).toBe(1);
+    expect(out.split(italicB64).length - 1).toBe(1);
+    expect(out).toContain("font-weight: 100 900;");
+    expect(out).toContain("font-weight: 400 700;");
+  });
+
+  it("build-font-seed-cache builds a sha256-verified seed dir and fails on hash mismatch", async () => {
+    const builtDir = join(root, "script-built-seed");
+    const materializedDir = join(root, "script-materialized-seed");
+    const primaryDir = join(root, "script-primary");
+    const manifestPath = join(root, "script-manifest.json");
+    const family = "Builder Seed Sans";
+    const woff2Url = "https://fonts.gstatic.com/s/builderseedsans/v1/latin.woff2";
+    const cssBody = `@font-face { font-family: '${family}'; font-style: normal; font-weight: 400; src: url(${woff2Url}) format('woff2'); unicode-range: U+0000-00FF; }`;
+
+    const mockFetch: typeof fetch = async (input) => {
+      const host = new URL(String(input)).hostname;
+      if (host === "fonts.googleapis.com") return new Response(cssBody, { status: 200 });
+      return new Response(SEED_WOFF2, { status: 200 });
+    };
+
+    const built = await buildFontSeedCache({
+      families: [family],
+      outDir: builtDir,
+      manifestPath,
+      fetchImpl: mockFetch,
+    });
+    expect(built.cssEntries).toBe(1);
+    expect(built.woff2Entries).toBe(1);
+
+    await materializeFontSeedCache(built.manifest, materializedDir, mockFetch);
+
+    // Tampered woff2 bytes must fail sha256 verification.
+    await expect(
+      materializeFontSeedCache(built.manifest, join(root, "script-tampered"), async () => {
+        return new Response(NET_WOFF2, { status: 200 });
+      }),
+    ).rejects.toThrow(/sha256 mismatch/);
+
+    // Materialized seed serves arbitrary distinct pages with zero network calls.
+    process.env.HYPERFRAMES_FONT_CACHE_DIR = primaryDir;
+    process.env.HYPERFRAMES_FONT_SEED_CACHE_DIR = materializedDir;
+    _clearGoogleFontCssCacheForTests();
+    const html = `<!doctype html><html><head><style>.t{font-family:'${family}',sans-serif}</style></head><body><p class="t">Arbitrary page copy</p></body></html>`;
+    const out = await injectDeterministicFontFaces(html, {
+      fetchImpl: async () => {
+        throw new Error("should not reach network");
+      },
+      allowSystemFontCapture: false,
+      logger: { info: () => {}, warn: () => {} },
+    });
+    expect(out).toContain(Buffer.from(SEED_WOFF2).toString("base64"));
   });
 });

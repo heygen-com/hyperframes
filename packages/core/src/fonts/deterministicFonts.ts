@@ -710,6 +710,34 @@ function bundledWeightsWithin(
   });
 }
 
+/** Collapses faces sharing a source file into ascending weight-range rules without reordering overlapping ranges. */
+function emitCollapsedFaceRules(
+  emitFamily: string,
+  faces: readonly GoogleFontFace[],
+  coveredWeights: ReadonlySet<string>,
+): string[] {
+  const runs = groupFacesBySource(faces).flatMap((group) =>
+    partitionWeightRuns(group, coveredWeights),
+  );
+  const firstAppearance = (run: readonly GoogleFontFace[]): number =>
+    Math.min(...run.map((face) => faces.indexOf(face)));
+  const rules: string[] = [];
+  for (const run of [...runs].sort((a, b) => firstAppearance(a) - firstAppearance(b))) {
+    const first = run[0];
+    const last = run[run.length - 1];
+    if (!first || !last) continue;
+    const weight = run.length > 1 ? `${first.weight} ${last.weight}` : first.weight;
+    for (const exact of bundledWeightsWithin(weight, first.style, coveredWeights))
+      rules.push(
+        buildFontFaceRule(emitFamily, first.dataUri, exact, first.style, first.unicodeRange),
+      );
+    rules.push(
+      buildFontFaceRule(emitFamily, first.dataUri, weight, first.style, first.unicodeRange),
+    );
+  }
+  return rules;
+}
+
 // Path 1: pre-bundled fonts via FONT_ALIASES — emit embedded faces,
 // then fetch from Google Fonts to fill missing weights and character subsets.
 async function bundledFamilyFaceRules(
@@ -720,7 +748,6 @@ async function bundledFamilyFaceRules(
   options: InternalFontFetchOptions,
   fontText?: PageText,
 ): Promise<string[]> {
-  const rules: string[] = [];
   const coveredWeights = new Set<string>();
   const bundledRules: string[] = [];
   for (const face of canonical.faces) {
@@ -753,28 +780,7 @@ async function bundledFamilyFaceRules(
       !coveredWeights.has(coverageKey(face.weight, face.style)) ||
       !isBundledSubsetRange(face.unicodeRange),
   );
-  const runs = groupFacesBySource(supplementary).flatMap((group) =>
-    partitionWeightRuns(group, coveredWeights),
-  );
-  // Overlapping `unicode-range` rules resolve last-defined-first, so a run
-  // is emitted where its first face appeared in the response rather than
-  // grouped by source. Collapsing must not reorder the faces.
-  const firstAppearance = (run: readonly GoogleFontFace[]): number =>
-    Math.min(...run.map((face) => supplementary.indexOf(face)));
-  for (const run of [...runs].sort((a, b) => firstAppearance(a) - firstAppearance(b))) {
-    const first = run[0];
-    const last = run[run.length - 1];
-    if (!first || !last) continue;
-    const weight = run.length > 1 ? `${first.weight} ${last.weight}` : first.weight;
-    // The exact-weight bundled face (Latin only) wins over a range face: emit the range at each bundled weight too.
-    for (const exact of bundledWeightsWithin(weight, first.style, coveredWeights))
-      rules.push(
-        buildFontFaceRule(emitFamily, first.dataUri, exact, first.style, first.unicodeRange),
-      );
-    rules.push(
-      buildFontFaceRule(emitFamily, first.dataUri, weight, first.style, first.unicodeRange),
-    );
-  }
+  const rules = emitCollapsedFaceRules(emitFamily, supplementary, coveredWeights);
   // Broader or text-subset responses can overlap Latin. Emit the bundle
   // last so existing Latin glyphs keep their deterministic bundled source.
   rules.push(...bundledRules);
@@ -797,9 +803,7 @@ async function googleFamilyFaceRules(
     fontText,
   );
   if (googleFaces.length === 0) return null;
-  return googleFaces.map((face) =>
-    buildFontFaceRule(emitFamily, face.dataUri, face.weight, face.style, face.unicodeRange),
-  );
+  return emitCollapsedFaceRules(emitFamily, googleFaces, new Set());
 }
 
 // Path 3: locate font on the local filesystem, compress, and embed.
@@ -2069,7 +2073,7 @@ function tryReadCachedTextIndependentFaces(
   recordCachedFontAssets(attempt, loaded);
   const faces = buildOrderedGoogleFontFaces(matched, loaded.dataUriByUrl, attempt.assets);
   options.log.info(
-    `[Compiler] Fetched ${faces.length} font face(s) for "${familyName}" from Google Fonts (cached to ${fontCacheDir(slug)})`,
+    `[Compiler] Served ${faces.length} font face(s) for "${familyName}" from local font cache`,
   );
   return faces;
 }
