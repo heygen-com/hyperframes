@@ -122,6 +122,22 @@ const PLAYS: Record<string, string> = {
     document.querySelector("style").textContent +=
       "@media (min-width: 9000px) { a { background: url(/*) } c { --q: 'oops\\n} b { background: url('https://elsewhere.example/r3.png') } }";
   });`,
+  styledHashUrl: `document.addEventListener("DOMContentLoaded", () => {
+    document.querySelector("style").textContent +=
+      "@media (min-width: 9000px) { a { --v: #url(x' ) ') } b { background: url('https://elsewhere.example/h1.png') } }";
+  });`,
+  styledAtUrl: `document.addEventListener("DOMContentLoaded", () => {
+    document.querySelector("style").textContent +=
+      "@media (min-width: 9000px) { a { --v: @url(x' ) ') } b { background: url('https://elsewhere.example/h2.png') } }";
+  });`,
+  styledLetterUrl: `document.addEventListener("DOMContentLoaded", () => {
+    document.querySelector("style").textContent +=
+      "@media (min-width: 9000px) { a { --v: \\u00e9url(x' ) ') } b { background: url('https://elsewhere.example/h3.png') } }";
+  });`,
+  styledOpenUrl: `document.addEventListener("DOMContentLoaded", () => {
+    document.querySelector("style").textContent +=
+      "@media (min-width: 9000px) { b { background: url(https://elsewhere.example/h4.png";
+  });`,
   styledWords: `document.addEventListener("DOMContentLoaded", () => {
     document.querySelector("style").textContent += "#card::after { content: 'Step: 1' }";
   });`,
@@ -255,6 +271,10 @@ describe.runIf(executablePath)("what a page's scripts add to it as Chrome plays 
     ["styledBadUrl", /the address https:\/\/elsewhere\.example\/r1\.png/],
     ["styledBadUrlDouble", /the address https:\/\/elsewhere\.example\/r2\.png/],
     ["styledUrlComment", /the address https:\/\/elsewhere\.example\/r3\.png/],
+    ["styledHashUrl", /the address https:\/\/elsewhere\.example\/h1\.png/],
+    ["styledAtUrl", /the address https:\/\/elsewhere\.example\/h2\.png/],
+    ["styledLetterUrl", /the address https:\/\/elsewhere\.example\/h3\.png/],
+    ["styledOpenUrl", /the address https:\/\/elsewhere\.example\/h4\.png/],
   ])(
     "refuses the %s a value brings, so the effect comes out as for an address off the origin",
     async (name, why) => {
