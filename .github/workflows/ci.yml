@@ -365,8 +365,9 @@ jobs:
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
           restore-keys: |
+            bun-v2-${{ runner.os }}-
             bun-${{ runner.os }}-
       - env:
           PUPPETEER_SKIP_DOWNLOAD: "true"
@@ -413,8 +414,9 @@ jobs:
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
           restore-keys: |
+            bun-v2-${{ runner.os }}-
             bun-${{ runner.os }}-
       - env:
           PUPPETEER_SKIP_DOWNLOAD: "true"
@@ -456,8 +458,9 @@ jobs:
         if: github.event_name == 'merge_group'
         with:
           path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
           restore-keys: |
+            bun-v2-${{ runner.os }}-
             bun-${{ runner.os }}-
       - id: build
         if: github.event_name == 'merge_group'
@@ -494,8 +497,9 @@ jobs:
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
           restore-keys: |
+            bun-v2-${{ runner.os }}-
             bun-${{ runner.os }}-
       - env:
           PUPPETEER_SKIP_DOWNLOAD: "true"
@@ -526,8 +530,9 @@ jobs:
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
           restore-keys: |
+            bun-v2-${{ runner.os }}-
             bun-${{ runner.os }}-
       - run: bash scripts/ci/install-workspace-dependencies.sh
       - run: bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
@@ -588,8 +593,9 @@ jobs:
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
           restore-keys: |
+            bun-v2-${{ runner.os }}-
             bun-${{ runner.os }}-
       - env:
           PUPPETEER_SKIP_DOWNLOAD: "true"
@@ -657,8 +663,9 @@ jobs:
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
           restore-keys: |
+            bun-v2-${{ runner.os }}-
             bun-${{ runner.os }}-
       - env:
           PUPPETEER_SKIP_DOWNLOAD: "true"
@@ -689,8 +696,9 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
           restore-keys: |
+            bun-v2-${{ runner.os }}-
             bun-${{ runner.os }}-
       - uses: ./.github/actions/prepare-ffmpeg-bin
       - env:
@@ -713,9 +721,6 @@ jobs:
         shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          lfs: true
-          fetch-depth: 0
       - uses: ./.github/actions/setup-test-workspace
       - name: Test sealed parity script
         run: node --test scripts/ci/sealed-parity.test.mjs
@@ -1168,8 +1173,9 @@ jobs:
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
           restore-keys: |
+            bun-v2-${{ runner.os }}-
             bun-${{ runner.os }}-
       - env:
           PUPPETEER_SKIP_DOWNLOAD: "true"
@@ -1204,8 +1210,9 @@ jobs:
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
           restore-keys: |
+            bun-v2-${{ runner.os }}-
             bun-${{ runner.os }}-
       - env:
           PUPPETEER_SKIP_DOWNLOAD: "true"
@@ -1233,8 +1240,9 @@ jobs:
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
           restore-keys: |
+            bun-v2-${{ runner.os }}-
             bun-${{ runner.os }}-
       - run: bash scripts/ci/install-workspace-dependencies.sh
       # Build workspace deps so the studio vite.config.ts (loaded by Node) can
@@ -1297,8 +1305,9 @@ jobs:
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
           restore-keys: |
+            bun-v2-${{ runner.os }}-
             bun-${{ runner.os }}-
       - env:
           PUPPETEER_SKIP_DOWNLOAD: "true"
@@ -1443,8 +1452,9 @@ jobs:
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
           restore-keys: |
+            bun-v2-${{ runner.os }}-
             bun-${{ runner.os }}-
       - env:
           PUPPETEER_SKIP_DOWNLOAD: "true"
@@ -1659,8 +1669,9 @@ jobs:
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
           restore-keys: |
+            bun-v2-${{ runner.os }}-
             bun-${{ runner.os }}-
       - env:
           PUPPETEER_SKIP_DOWNLOAD: "true"
@@ -1756,8 +1767,9 @@ jobs:
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
           restore-keys: |
+            bun-v2-${{ runner.os }}-
             bun-${{ runner.os }}-
       - env:
           PUPPETEER_SKIP_DOWNLOAD: "true"
@@ -1925,8 +1937,9 @@ jobs:
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
           restore-keys: |
+            bun-v2-${{ runner.os }}-
             bun-${{ runner.os }}-
       - env:
           PUPPETEER_SKIP_DOWNLOAD: "true"
@@ -2009,8 +2022,9 @@ jobs:
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
           restore-keys: |
+            bun-v2-${{ runner.os }}-
             bun-${{ runner.os }}-
       - name: Install dependencies
         env:
