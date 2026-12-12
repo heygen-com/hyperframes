@@ -196,6 +196,22 @@
     "preview": "https://static.heygen.ai/hyperframes-oss/docs/images/catalog/components/avatar-group-hover.png"
   },
   {
+    "name": "avatar-match-cut",
+    "type": "block",
+    "title": "Avatar Match Cut",
+    "description": "One avatar stays fixed at the same point and size while six app scenes hard-cut around it, then it becomes the logo mark and a wordmark appears beside it.",
+    "tags": [
+      "transition",
+      "match-cut",
+      "hard-cut",
+      "showcase",
+      "launch-film",
+      "product"
+    ],
+    "href": "/catalog/blocks/avatar-match-cut",
+    "preview": "https://static.heygen.ai/hyperframes-oss/docs/images/catalog/blocks/avatar-match-cut.png"
+  },
+  {
     "name": "badge-pop",
     "type": "component",
     "title": "Badge Pop",
@@ -1602,6 +1618,22 @@
     ],
     "href": "/catalog/components/constellation-hub",
     "preview": "https://static.heygen.ai/hyperframes-oss/docs/images/catalog/components/constellation-hub.png"
+  },
+  {
+    "name": "converge-to-mark",
+    "type": "block",
+    "title": "Converge to Mark",
+    "description": "A workspace of windows, a command palette and dock icons drifts, then every piece compresses into the one app icon at the center, which settles and unfolds into the wordmark and a tagline.",
+    "tags": [
+      "logo",
+      "outro",
+      "reveal",
+      "showcase",
+      "launch-film",
+      "branding"
+    ],
+    "href": "/catalog/blocks/converge-to-mark",
+    "preview": "https://static.heygen.ai/hyperframes-oss/docs/images/catalog/blocks/converge-to-mark.png"
   },
   {
     "name": "cosmic-orb",
@@ -3424,6 +3456,23 @@
       "texture"
     ],
     "href": "/catalog/blocks/marble"
+  },
+  {
+    "name": "mark-to-wordmark",
+    "type": "block",
+    "title": "Mark to Wordmark",
+    "description": "A tilted product window pushes in on its tiny sidebar logo, which hands off to a large two-part mark; the mark slides aside and the wordmark unfolds from behind it letter by letter with a tagline.",
+    "tags": [
+      "logo",
+      "outro",
+      "reveal",
+      "wordmark",
+      "showcase",
+      "launch-film",
+      "branding"
+    ],
+    "href": "/catalog/blocks/mark-to-wordmark",
+    "preview": "https://static.heygen.ai/hyperframes-oss/docs/images/catalog/blocks/mark-to-wordmark.png"
   },
   {
     "name": "marker-checklist-card",

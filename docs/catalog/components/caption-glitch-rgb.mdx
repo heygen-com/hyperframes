@@ -10,6 +10,10 @@ import { InstallCommand } from "/snippets/install-command.jsx";
 <div className="hf-ve-static-head not-prose">
   <h1>Glitch RGB</h1>
   <p>RGB chromatic aberration with CRT scanline overlay</p>
+  <div className="mt-4 flex flex-wrap items-center gap-3">
+    <a href="https://hyperframes.studio/agent?send=1&amp;src=docs-component-caption-glitch-rgb&amp;prompt=Make%20a%20video%20with%20the%20Glitch%20RGB%20component" className="inline-flex items-center rounded-full bg-zinc-950 px-4 py-2 text-sm font-semibold text-white hover:bg-zinc-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-500 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200">Use this in Studio, free →</a>
+    <span className="text-sm text-zinc-600 dark:text-zinc-400">Opens Studio with this component in the prompt · no credit card</span>
+  </div>
 </div>
 
 <CatalogDetail
@@ -225,7 +229,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
         }
 
         function shouldAftershock(word) {
-          return /\d|\$|%/.test(word.text) || word.text.replace(/[^\w]/g, "").length >= 7;
+          return /\d|\$|%/.test(word.text) || word.text.replace(/[^\p{L}\p{N}_]/gu, "").length >= 7;
         }
 
         var RAW_GROUPS = buildGroups(TRANSCRIPT);
@@ -233,7 +237,7 @@ import { InstallCommand } from "/snippets/install-command.jsx";
           var ws = pair[0];
           var we = pair[1];
           var nextStart =
-            gi + 1 < RAW_GROUPS.length ? TRANSCRIPT[RAW_GROUPS[gi + 1][0]].start : 8.0;
+            gi + 1 < RAW_GROUPS.length ? TRANSCRIPT[RAW_GROUPS[gi + 1][0]].start : Infinity;
           var end = Math.min(TRANSCRIPT[we].end + 0.24, nextStart - 0.04);
           return { wordStart: ws, wordEnd: we, start: TRANSCRIPT[ws].start, end: end };
         });
