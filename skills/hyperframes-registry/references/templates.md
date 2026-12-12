@@ -101,7 +101,7 @@ Copy-paste starter templates for each component type. These embed the proven pat
         ];
 
         var GROUPS = [
-          { start: 0.3, end: 1.3, wordStart: 0, wordEnd: 3, text: "Welcome to the future" },
+          { start: 0.3, end: 1.5, wordStart: 0, wordEnd: 3, text: "Welcome to the future" },
           // ... add all groups
         ];
 
