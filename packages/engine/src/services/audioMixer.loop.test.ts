@@ -99,6 +99,25 @@ describe.skipIf(!HAS_FFMPEG)(
       expect(pcm.length / 2 / SAMPLE_RATE).toBeCloseTo(6, 1);
     });
 
+    // fails without the fix: the work file "<id>-trimmed.wav" could not be opened, and the 48 kHz fast path's
+    // unwatched output stream turned that into an uncaught exception that ended the render server.
+    it("renders a 48 kHz WAV whose plain id is longer than a file name may be", async () => {
+      const uncaught: unknown[] = [];
+      const onUncaught = (error: unknown) => void uncaught.push(error);
+      process.on("uncaughtException", onUncaught);
+      try {
+        const id = "a".repeat(300);
+        const pcm = await render(
+          `<audio id="${id}" src="steps.wav" data-start="0" data-end="2" data-media-start="0"></audio>`,
+          2,
+        );
+        expect(frequenciesAt(pcm, [0.5, 1.5])).toEqual([400, 800]);
+        expect(uncaught).toEqual([]);
+      } finally {
+        process.off("uncaughtException", onUncaught);
+      }
+    });
+
     it("keeps ordinary audio silent after EOF", async () => {
       const pcm = await render(
         '<audio id="voice" src="steps.wav" data-start="0" data-end="5" data-media-start="1"></audio>',
