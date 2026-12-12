@@ -144,7 +144,7 @@ const vfxNode = (type: string, params: Record<string, number>) =>
   JSON.stringify({ version: 1, nodes: [{ type, id: "n1", params }] });
 
 // Measured: with a failed chain the layer is not drawn at all, so every frame is wrong.
-describe("a failed VFX chain", () => {
+describe.concurrent("a failed VFX chain", () => {
   it("fails the render at once, whether or not anything waits on a timeline", async () => {
     const files = { "index.html": vfxComposition(vfxNode("no-such-effect", {})) };
     await expect(timelineWarningCodes(files)).rejects.toBeInstanceOf(VfxFailureError);
@@ -167,7 +167,7 @@ describe("a failed VFX chain", () => {
   }, 30_000);
 });
 
-describe("which uncaught errors fail a timeline that never registers", () => {
+describe.concurrent("which uncaught errors fail a timeline that never registers", () => {
   it.each([
     [
       "an inline script in the composition throws",

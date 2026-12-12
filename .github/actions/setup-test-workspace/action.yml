@@ -13,6 +13,9 @@ inputs:
   headless-shell-version:
     description: Pinned chrome-headless-shell version for BeginFrame test runs.
     default: "158.0.8127.107"
+  pinned-headless-shell:
+    description: Install the engine's pinned chrome-headless-shell into Puppeteer's cache.
+    default: "false"
 outputs:
   chrome-path:
     description: Path of the installed Chrome, when `chrome` is true.
@@ -74,6 +77,24 @@ runs:
       with:
         path: ${{ runner.temp }}/headless-shell
         key: chrome-headless-shell-${{ runner.os }}-${{ runner.arch }}-${{ inputs.headless-shell-version }}
+    - id: pinned-shell-cache
+      if: inputs.pinned-headless-shell == 'true'
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ~/.cache/puppeteer
+        key: puppeteer-headless-shell-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/engine/src/services/chromeHostCeiling.ts') }}
+    - if: inputs.pinned-headless-shell == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ -z "$(find "$HOME/.cache/puppeteer" -type f -name chrome-headless-shell -print -quit 2>/dev/null || true)" ]; then
+          bash scripts/ci/install-pinned-headless-shell.sh
+        fi
+    - if: inputs.pinned-headless-shell == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.pinned-shell-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ~/.cache/puppeteer
+        key: puppeteer-headless-shell-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/engine/src/services/chromeHostCeiling.ts') }}
     - shell: bash
       env:
         HF_SKIP_DTS: "1"

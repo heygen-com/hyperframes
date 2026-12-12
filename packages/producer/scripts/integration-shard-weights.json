@@ -1,9 +1,9 @@
 {
-  "src/services/scriptFailureAttribution.test.ts": 91,
-  "src/services/render/runtimeGif.integration.test.ts": 79,
+  "src/services/scriptFailureAttribution.test.ts": 19,
+  "src/services/render/runtimeGif.integration.test.ts": 52,
   "src/services/coreRuntimeBrowser.test.ts": 63,
   "src/services/distributed/renderChunk.test.ts": 52,
-  "src/services/render/motionBlurVideo.integration.test.ts": 42,
+  "src/services/render/motionBlurVideo.integration.test.ts": 24,
   "src/services/renderOrchestrator.pageUnresponsive.integration.test.ts": 35,
   "src/services/render/deliveryRender.integration.test.ts": 28,
   "src/services/render/windowedFramesClips.integration.test.ts": 26,
