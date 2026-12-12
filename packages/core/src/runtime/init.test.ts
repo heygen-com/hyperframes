@@ -6033,6 +6033,51 @@ describe("initSandboxRuntimeModular", () => {
     }
   });
 
+  it("defers hf-seek during export renderSeek when video exists and flushes once on reseek or seek completion", async () => {
+    document.body.innerHTML = `
+      <div data-composition-id="root" data-duration="5" data-width="1920" data-height="1080">
+        <video id="clip" src="clip.mp4" muted></video>
+      </div>
+    `;
+    window.__timelines = { root: createMockTimeline(5) };
+    initSandboxRuntimeModular();
+
+    const times: number[] = [];
+    const onSeek = (event: Event) => {
+      times.push((event as CustomEvent<{ time: number }>).detail.time);
+    };
+    window.addEventListener("hf-seek", onSeek);
+
+    try {
+      window.__player?.renderSeek?.(0.5);
+      expect(times).toEqual([0.5]);
+
+      (
+        window as Window & { __HF_EXPORT_RENDER_SEEK_CONFIG?: unknown }
+      ).__HF_EXPORT_RENDER_SEEK_CONFIG = { fps: 30 };
+
+      times.length = 0;
+      window.__player?.renderSeek?.(1.0);
+      expect(times).toEqual([]);
+      expect(window.__hfThreeTime).toBe(1.0);
+      expect(window.__hfTypegpuTime).toBe(1.0);
+
+      window.__hfReseekGpu?.(1.0);
+      await window.__hfWaitForSeekCompletion?.();
+      expect(times).toEqual([1.0]);
+
+      times.length = 0;
+      window.__player?.renderSeek?.(1.5);
+      expect(times).toEqual([]);
+      await window.__hfWaitForSeekCompletion?.();
+      expect(times).toEqual([1.5]);
+    } finally {
+      window.removeEventListener("hf-seek", onSeek);
+      delete (window as Window & { __HF_EXPORT_RENDER_SEEK_CONFIG?: unknown })
+        .__HF_EXPORT_RENDER_SEEK_CONFIG;
+    }
+  });
+
   it("keeps a usable bound timeline when the registry entry is replaced", () => {
     const raf = createManualRaf();
     vi.spyOn(performance, "now").mockImplementation(() => raf.now());
