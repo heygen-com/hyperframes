@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { terminalText } from "@hyperframes/core";
+import { terminalText } from "@hyperframes/core/terminal-text";
 import { FEEDBACK_EMAIL_ENV } from "./feedbackSource.js";
 
 export const PROJECT_ENV_KEYS = [

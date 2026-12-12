@@ -90,6 +90,7 @@ describe("a parallel capture whose page is heavier than the memory budget assume
     const root = mkdtempSync(join(tmpdir(), "hf-memory-probe-"));
     const browsers = input.browsers ?? [];
     const probeOpenAtLaunch: boolean[] = [];
+    const probeConfigs: Array<Record<string, unknown> | undefined> = [];
     const captured: number[] = [];
     const telemetry: string[] = [];
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -98,33 +99,42 @@ describe("a parallel capture whose page is heavier than the memory budget assume
       getSystemTotalMb: () => 24 * GIB,
     }));
     vi.doMock("./frameCapture.js", () => ({
-      createCaptureSession: vi.fn(async (_url: string, outputDir: string, options: object) => {
-        if ("onMemorySample" in options && options.onMemorySample)
-          telemetry.push(outputDir.slice(root.length + 1));
-        const browser: Browser = {
-          dir: outputDir.slice(root.length + 1),
-          seeks: [],
-          closed: false,
-        };
-        if (browser.dir.startsWith("worker")) {
-          const probe = browsers.find((b) => b.dir === "memory-probe");
-          probeOpenAtLaunch.push(probe !== undefined && !probe.closed);
-        } else await input.open?.();
-        browsers.push(browser);
-        return {
-          options: {},
-          browserConsoleBuffer: [],
-          page: browser,
-          browser,
-          chromeMemory: {
-            sampleOnce: async () => {},
-            stats: () => ({
-              samples: 1,
-              rssLastMb: browser.seeks.length > 0 ? input.drawn : input.loaded,
-            }),
-          },
-        } as unknown as CaptureSession;
-      }),
+      createCaptureSession: vi.fn(
+        async (
+          _url: string,
+          outputDir: string,
+          options: object,
+          _hook?: unknown,
+          config?: Record<string, unknown>,
+        ) => {
+          if ("onMemorySample" in options && options.onMemorySample)
+            telemetry.push(outputDir.slice(root.length + 1));
+          const browser: Browser = {
+            dir: outputDir.slice(root.length + 1),
+            seeks: [],
+            closed: false,
+          };
+          if (browser.dir === "memory-probe") probeConfigs.push(config);
+          if (browser.dir.startsWith("worker")) {
+            const probe = browsers.find((b) => b.dir === "memory-probe");
+            probeOpenAtLaunch.push(probe !== undefined && !probe.closed);
+          } else await input.open?.();
+          browsers.push(browser);
+          return {
+            options: {},
+            browserConsoleBuffer: [],
+            page: browser,
+            browser,
+            chromeMemory: {
+              sampleOnce: async () => {},
+              stats: () => ({
+                samples: 1,
+                rssLastMb: browser.seeks.length > 0 ? input.drawn : input.loaded,
+              }),
+            },
+          } as unknown as CaptureSession;
+        },
+      ),
       initializeSession: vi.fn(async () => {}),
       seekDeVerifyTruth: vi.fn(async (page: unknown, t: number) => {
         await input.seek?.();
@@ -169,6 +179,7 @@ describe("a parallel capture whose page is heavier than the memory budget assume
         workers: browsers.filter((b) => b.dir.startsWith("worker")),
         probes: browsers.filter((b) => b.dir === "memory-probe"),
         probeOpenAtLaunch,
+        probeConfigs,
         telemetry,
       };
     } finally {
@@ -193,6 +204,12 @@ describe("a parallel capture whose page is heavier than the memory budget assume
     expect(workers.flatMap((b) => b.seeks)).toEqual([]);
     expect(telemetry).toEqual(["worker-0", "worker-1"]);
     expect(probeOpenAtLaunch).toEqual([false, false]);
+  });
+
+  it("turns off static-frame dedup on the throwaway memory probe", async () => {
+    const { probeConfigs } = await capture({ loaded: 2_771, drawn: 5_154 });
+    expect(probeConfigs).toHaveLength(1);
+    expect(probeConfigs[0]?.staticFrameDedup).toBe(false);
   });
 
   it("opens no probe for a page whose loaded browsers fit", async () => {

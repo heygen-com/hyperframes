@@ -183,13 +183,14 @@ describe("plan() — golden planDir + planHash determinism", () => {
         return realRm(...args);
       });
       try {
-        await expect(
-          plan(
-            projectDir,
-            { fps: 30, width: 320, height: 240, format: "mp4", chunkSize: 240 },
-            planDir,
-          ),
-        ).rejects.toThrow("EBUSY: folder held");
+        // Catch explicitly: Bun's expect(promise).rejects stalls Puppeteer's PipeTransport CDP calls.
+        const error = await plan(
+          projectDir,
+          { fps: 30, width: 320, height: 240, format: "mp4", chunkSize: 240 },
+          planDir,
+        ).catch((err: unknown) => err);
+        expect(error).toBeInstanceOf(Error);
+        expect((error as Error).message).toContain("EBUSY: folder held");
         expect(existsSync(join(planDir, "plan.json"))).toBe(false);
       } finally {
         remove.mockRestore();

@@ -28,6 +28,8 @@ writeFileSync(
   </div>
   <div style="position:absolute;left:0;top:130px;width:200px;height:0;overflow:hidden"><p id="line" style="margin:0">Hidden line</p></div>
   <p id="wipe" style="position:absolute;left:150px;top:20px;margin:0;clip-path:inset(0 100% 0 0)">Wipe</p>
+  <h2 id="stacked" style="position:absolute;left:250px;top:150px;margin:0;font-size:10px">Run<br>lighter.</h2>
+  <h2 id="split" style="position:absolute;left:250px;top:175px;margin:0;font-size:10px">Run<i style="display:block"></i>faster<b></b>now<span style="position:absolute">x</span>ly</h2>
   <p id="late" data-start="1.5" data-duration="2" data-track-index="1" style="position:absolute;left:0;top:60px;margin:0">Late</p>
 </div>
 <script>
@@ -134,6 +136,16 @@ async function run(args: Record<string, unknown>): Promise<unknown> {
     vi.restoreAllMocks();
   }
 }
+
+it("labels text split by a line break or a block with a space between its parts", async () => {
+  const file = join(dir, "labels.json");
+  await run({ elements: file });
+  const [frame] = (JSON.parse(readFileSync(file, "utf8")) as Sidecar).frames;
+  const label = (selector: string) =>
+    frame!.elements.find((e) => e.kind === "text" && e.selector === selector)?.label;
+  expect(label("#stacked")).toBe("Run lighter.");
+  expect(label("#split")).toBe("Run fasternowly");
+}, 120_000);
 
 it("leaves the elements key out of the envelope without --elements", async () => {
   expect(await run({})).not.toHaveProperty("elements");
