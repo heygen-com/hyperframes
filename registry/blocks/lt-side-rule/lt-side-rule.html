@@ -28,10 +28,10 @@
         gap: 26px;
       }
       #root .lt-bar {
-        width: 8px;
-        background: #46e5b7;
-        border-radius: 4px;
-        transform-origin: 50% 0%;
+        width: 4px;
+        background: var(--brand, #46e5b7);
+        border-radius: 2px;
+        transform-origin: 0% 50%;
         flex-shrink: 0;
       }
       #root .lt-text {
@@ -55,7 +55,7 @@
         font-family: "JetBrains Mono", monospace;
         font-size: 26px;
         font-weight: 400;
-        color: #e7eaf0;
+        color: var(--accent, #46e5b7);
         line-height: 1.2;
         letter-spacing: 0.04em;
         white-space: nowrap;
@@ -92,19 +92,21 @@
       var nameEl = document.getElementById("lt-name");
       var role = document.getElementById("lt-role");
 
-      // Vertical accent bar draws top→down, name and role slide in from the left.
-      gsap.set(bar, { scaleY: 0 });
+      // Narration nameplate pacing: the rule spreads open across its width
+      // (0.3s), the name rides in at the rule's 70% mark (0.25s), and the
+      // role follows 0.15s later — about 0.6s from nothing to standing.
+      gsap.set(bar, { scaleX: 0 });
       gsap.set(nameEl, { x: -24, opacity: 0 });
       gsap.set(role, { x: -24, opacity: 0 });
 
-      tl.to(bar, { scaleY: 1, duration: 0.5, ease: "power3.out" }, 0.1);
-      tl.to(nameEl, { x: 0, opacity: 1, duration: 0.5, ease: "power3.out" }, 0.26);
-      tl.to(role, { x: 0, opacity: 1, duration: 0.5, ease: "power3.out" }, 0.38);
+      tl.to(bar, { scaleX: 1, duration: 0.3, ease: "power3.out" }, 0.1);
+      tl.to(nameEl, { x: 0, opacity: 1, duration: 0.25, ease: "power3.out" }, 0.31);
+      tl.to(role, { x: 0, opacity: 1, duration: 0.25, ease: "power3.out" }, 0.46);
 
-      // Exit: bar retracts, text lifts, hard kill.
+      // Exit: reverse order — role first, name lifts, rule closes inward.
       tl.to(role, { opacity: 0, duration: 0.3, ease: "power2.in" }, 4.25);
       tl.to(nameEl, { y: -14, opacity: 0, duration: 0.32, ease: "power2.in" }, 4.3);
-      tl.to(bar, { scaleY: 0, duration: 0.32, ease: "power2.in" }, 4.32);
+      tl.to(bar, { scaleX: 0, duration: 0.32, ease: "power2.in" }, 4.32);
       tl.set(wrap, { visibility: "hidden" }, 4.75);
 
       window.__timelines["lt-side-rule"] = tl;
