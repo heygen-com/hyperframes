@@ -38,6 +38,7 @@
   "src/services/distributed/renderChunk.test.ts",
   "src/services/distributed/renderSpan.integration.test.ts",
   "src/services/fileServer.test.ts",
+  "src/services/fileServer.fastPngHtml.test.ts",
   "src/services/fileServer.file-race.test.ts",
   "src/services/fileServer.host.test.ts",
   "src/services/fileServer.listenError.test.ts",
@@ -69,8 +70,10 @@
   "src/services/render/deliveryRender.integration.test.ts",
   "src/services/render/firstFrameStartingState.integration.test.ts",
   "src/services/render/layeredAlpha.integration.test.ts",
+  "src/services/render/layeredSceneStacking.integration.test.ts",
   "src/services/render/setupRejected.integration.test.ts",
   "src/services/render/hdrAlphaVideo.integration.test.ts",
+  "src/services/render/hdrClipMask.integration.test.ts",
   "src/services/render/hdrDroppedEffects.integration.test.ts",
   "src/services/render/hlsRender.integration.test.ts",
   "src/services/render/lateVisibleImageGrading.integration.test.ts",
@@ -98,5 +101,7 @@
   "src/services/render/stages/videoAudioProbe.test.ts",
   "src/services/render/videoShownBoxes.integration.test.ts",
   "src/services/render/runtimeGif.integration.test.ts",
-  "src/services/render/captureEncoderPriority.integration.test.ts"
+  "src/services/render/captureEncoderPriority.integration.test.ts",
+  "src/services/render/framesGoneBeforeMux.integration.test.ts",
+  "src/services/render/videoLayerPassthrough.integration.test.ts"
 ]

@@ -44,7 +44,9 @@ import { getHdrEncoderColorParams, hdrFrameTagsFilter, streamColourTagArgs } fro
 import { retrySpawnWhileLocked } from "../utils/spawnLockRetry.js";
 import { withEvenDimensionPad } from "../utils/evenDimensions.js";
 import {
+  SDR_BT709_TV_SETPARAMS_FILTER,
   SDR_CAPTURE_TO_BT709_FILTER,
+  SDR_RGB_TO_BT709_FILTER,
   SDR_RGB_TO_TAGGED_BT709_FILTER,
   sdrFilterKeepingAlpha,
 } from "../utils/sdrCaptureColor.js";
@@ -53,11 +55,16 @@ import { fpsToFfmpegArg, fpsToNumber, type Fps } from "@hyperframes/core";
 import type { VideoLayerInput } from "./videoFrameExtractor.js";
 import { appendVp9CpuUsedArg, vp9Deadline, type Vp9DeadlineSetting } from "./vp9Options.js";
 import { describeVideoEncoderArgs, type VideoEncoderSettings } from "./videoEncoderSettings.js";
-import { appendSoftwareEncoderThreadsArg } from "./softwareEncoderThreads.js";
+import {
+  appendFilterThreadsArg,
+  appendInputDecodeThreadsArg,
+  appendSoftwareEncoderThreadsArg,
+} from "./softwareEncoderThreads.js";
 import { appendRenderProvenanceArgs } from "../utils/renderProvenance.js";
 
 import {
   appendLockedGopArgs,
+  appendProresEncoderArgs,
   appendRateCapArgs,
   lockedGopCodecParams,
   resolveLockedGopSize,
@@ -154,6 +161,188 @@ export function createFrameReorderBuffer(startFrame: number, endFrame: number): 
   };
 
   return { waitForFrame, advanceTo, waitForAllDone, abort };
+}
+
+export interface OrderedFrameDrainQueueOptions {
+  startFrame: number;
+  endFrame: number;
+  maxBufferedFrames: number;
+  maxBufferedBytes: number;
+  writeFrame: (frameIndex: number, buffer: Buffer) => Promise<void>;
+  onError?: (err: Error) => void;
+}
+
+export interface OrderedFrameDrainQueue {
+  enqueue: (frameIndex: number, buffer: Buffer) => Promise<void>;
+  flush: () => Promise<void>;
+  abort: (err: Error) => void;
+  waitForInFlightWrite: () => Promise<void>;
+  getNextFrame: () => number;
+  isWriting: () => boolean;
+}
+
+interface ParkedProducer {
+  frameIndex: number;
+  buffer: Buffer;
+  resolve: () => void;
+  reject: (err: Error) => void;
+}
+
+/**
+ * Bounded async reorder queue decoupling parallel capture from sequential writes.
+ * Always admits `frameIndex === cursor` so out-of-order buffering cannot deadlock.
+ */
+export function createOrderedFrameDrainQueue(
+  options: OrderedFrameDrainQueueOptions,
+): OrderedFrameDrainQueue {
+  const { startFrame, endFrame, writeFrame, onError } = options;
+  const maxFrames = Math.max(1, options.maxBufferedFrames);
+  const maxBytes = Math.max(1, options.maxBufferedBytes);
+
+  let cursor = startFrame;
+  let bufferedBytes = 0;
+  let draining = false;
+  let inFlightWrite: Promise<void> | null = null;
+  let aborted: Error | null = null;
+
+  const buffered = new Map<number, Buffer>();
+  const parked: ParkedProducer[] = [];
+  const flushWaiters: Array<{ resolve: () => void; reject: (err: Error) => void }> = [];
+
+  const canAdmit = (frameIndex: number, bytes: number): boolean => {
+    if (frameIndex === cursor) return true;
+    if (buffered.size === 0) return true;
+    return buffered.size < maxFrames && bufferedBytes + bytes <= maxBytes;
+  };
+
+  const settleFlushWaiters = (): void => {
+    if (draining || flushWaiters.length === 0) return;
+    if (aborted) {
+      const err = aborted;
+      for (const waiter of flushWaiters.splice(0)) waiter.reject(err);
+      return;
+    }
+    if (buffered.size === 0 && parked.length === 0) {
+      for (const waiter of flushWaiters.splice(0)) waiter.resolve();
+      return;
+    }
+    const gapErr = new Error(
+      `[OrderedFrameDrainQueue] Missing frame ${cursor} during flush (${buffered.size} buffered, ${parked.length} parked)`,
+    );
+    abort(gapErr);
+  };
+
+  const wakeParked = (): void => {
+    if (aborted || parked.length === 0) return;
+    parked.sort((a, b) => a.frameIndex - b.frameIndex);
+    let idx = 0;
+    while (idx < parked.length) {
+      const candidate = parked[idx]!;
+      if (canAdmit(candidate.frameIndex, candidate.buffer.length)) {
+        parked.splice(idx, 1);
+        buffered.set(candidate.frameIndex, candidate.buffer);
+        bufferedBytes += candidate.buffer.length;
+        candidate.resolve();
+      } else {
+        idx++;
+      }
+    }
+  };
+
+  const runDrainLoop = async (): Promise<void> => {
+    draining = true;
+    try {
+      while (!aborted) {
+        const buffer = buffered.get(cursor);
+        if (buffer === undefined) {
+          wakeParked();
+          if (!buffered.has(cursor)) break;
+          continue;
+        }
+        const frame = cursor;
+        buffered.delete(frame);
+        bufferedBytes = Math.max(0, bufferedBytes - buffer.length);
+        wakeParked();
+        try {
+          const writePromise = writeFrame(frame, buffer);
+          inFlightWrite = writePromise.catch(() => {});
+          await writePromise;
+        } catch (err) {
+          const error = err instanceof Error ? err : new Error(String(err));
+          abort(error);
+          onError?.(error);
+          return;
+        } finally {
+          inFlightWrite = null;
+        }
+        cursor = frame + 1;
+        wakeParked();
+      }
+    } finally {
+      draining = false;
+      settleFlushWaiters();
+    }
+  };
+
+  const kickDrain = (): void => {
+    if (!draining && !aborted && buffered.has(cursor)) {
+      void runDrainLoop();
+    }
+  };
+
+  const enqueue = (frameIndex: number, buffer: Buffer): Promise<void> => {
+    if (aborted) return Promise.reject(aborted);
+    if (canAdmit(frameIndex, buffer.length)) {
+      buffered.set(frameIndex, buffer);
+      bufferedBytes += buffer.length;
+      kickDrain();
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve, reject) => {
+      parked.push({ frameIndex, buffer, resolve, reject });
+      kickDrain();
+    });
+  };
+
+  const flush = (): Promise<void> => {
+    if (aborted) return Promise.reject(aborted);
+    if (!draining && buffered.size === 0 && parked.length === 0) {
+      return Promise.resolve();
+    }
+    if (!draining && !buffered.has(cursor)) {
+      const gapErr = new Error(
+        `[OrderedFrameDrainQueue] Missing frame ${cursor} during flush (endFrame=${endFrame}, ${buffered.size} buffered, ${parked.length} parked)`,
+      );
+      abort(gapErr);
+      return Promise.reject(gapErr);
+    }
+    return new Promise<void>((resolve, reject) => {
+      flushWaiters.push({ resolve, reject });
+      kickDrain();
+    });
+  };
+
+  const abort = (err: Error): void => {
+    if (aborted) return;
+    aborted = err;
+    buffered.clear();
+    bufferedBytes = 0;
+    for (const waiter of parked.splice(0)) waiter.reject(err);
+    for (const waiter of flushWaiters.splice(0)) waiter.reject(err);
+  };
+
+  const waitForInFlightWrite = async (): Promise<void> => {
+    if (inFlightWrite) await inFlightWrite;
+  };
+
+  return {
+    enqueue,
+    flush,
+    abort,
+    waitForInFlightWrite,
+    getNextFrame: () => cursor,
+    isWriting: () => inFlightWrite !== null,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -292,6 +481,7 @@ export function buildStreamingArgs(
     args.push("-i", "-");
   } else {
     const inputCodec = imageFormat === "png" ? "png" : "mjpeg";
+    appendInputDecodeThreadsArg(args, options.softwareEncoderThreads);
     args.push(
       "-f",
       "image2pipe",
@@ -305,6 +495,7 @@ export function buildStreamingArgs(
   }
   if (options.videoLayer) args.push(...options.videoLayer.inputArgs);
   args.push("-r", fpsToFfmpegArg(fps));
+  appendFilterThreadsArg(args, options.softwareEncoderThreads);
 
   const shouldUseGpu = useGpu && gpuEncoder !== null;
   if (
@@ -432,13 +623,15 @@ export function buildStreamingArgs(
     args.push("-deadline", vp9Deadline(preset, vp9DeadlineSetting));
     args.push("-row-mt", "1");
     appendVp9CpuUsedArg(args, vp9CpuUsed);
+    appendSoftwareEncoderThreadsArg(args, "libvpx-vp9", options.softwareEncoderThreads);
     args.push("-vf", sdrFilterKeepingAlpha(pixelFormat));
     if (pixelFormat === "yuva420p") {
       args.push("-auto-alt-ref", "0");
       args.push("-metadata:s:v:0", "alpha_mode=1");
     }
   } else if (codec === "prores") {
-    args.push("-c:v", "prores_ks", "-profile:v", preset, "-vendor", "apl0");
+    appendProresEncoderArgs(args, preset);
+    appendSoftwareEncoderThreadsArg(args, "prores_ks", options.softwareEncoderThreads);
     args.push("-vf", SDR_RGB_TO_TAGGED_BT709_FILTER);
     args.push("-pix_fmt", pixelFormat);
     appendRenderProvenanceArgs(args, outputPath);
@@ -462,19 +655,35 @@ export function buildStreamingArgs(
         args[vfIdx + 1] = `${frameFilter},${args[vfIdx + 1]}`;
       }
     } else if (options.videoLayer) {
-      const video = `[1:v]${options.videoLayer.filters.join(",")},format=gbrp[v]`;
-      const tail = withEvenDimensionPad(
-        SDR_RGB_TO_TAGGED_BT709_FILTER,
-        pixelFormat,
-        options.width,
-        options.height,
-      );
-      args.push(
-        "-filter_complex",
-        `${video};[0:v]format=rgba[o];[v][o]overlay=eof_action=endall:format=gbrp,${tail}[vout]`,
-        "-map",
-        "[vout]",
-      );
+      if (options.videoLayer.directYuv420 && pixelFormat === "yuv420p") {
+        const video = `[1:v]${options.videoLayer.filters.join(",")},format=yuv420p[v]`;
+        const tail = withEvenDimensionPad(
+          SDR_BT709_TV_SETPARAMS_FILTER,
+          pixelFormat,
+          options.width,
+          options.height,
+        );
+        args.push(
+          "-filter_complex",
+          `${video};[0:v]${SDR_RGB_TO_BT709_FILTER},format=yuva420p[o];[v][o]overlay=eof_action=endall:format=yuv420,${tail}[vout]`,
+          "-map",
+          "[vout]",
+        );
+      } else {
+        const video = `[1:v]${options.videoLayer.filters.join(",")},format=gbrp[v]`;
+        const tail = withEvenDimensionPad(
+          SDR_RGB_TO_TAGGED_BT709_FILTER,
+          pixelFormat,
+          options.width,
+          options.height,
+        );
+        args.push(
+          "-filter_complex",
+          `${video};[0:v]format=rgba[o];[v][o]overlay=eof_action=endall:format=gbrp,${tail}[vout]`,
+          "-map",
+          "[vout]",
+        );
+      }
     } else {
       // Pad odd dimensions up to even so 4:2:0 encoders (software and
       // nvenc/videotoolbox/qsv/amf) don't abort with "height not divisible by 2".

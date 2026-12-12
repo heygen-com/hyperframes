@@ -15,11 +15,14 @@ import {
 import { makersOf } from "./editMakers.js";
 import { textPiece } from "./editPieces.js";
 import type { Ast } from "./editScope.js";
-import { scriptAdded, scriptReach, scriptTree } from "./editScript.js";
+import { pageBindingsOf, scriptAdded, scriptReach, scriptTree } from "./editScript.js";
 import { Refused } from "./refused.js";
+
+const DATA_KEYS = /^data-(on[a-z]|srcdoc$|(inner|outer)-h-t-m-l$)/;
 
 const kept = (tag: string, name: string) =>
   /^on|^srcdoc$/.test(name) ||
+  DATA_KEYS.test(name) ||
   (tag === "script" && /^(type|language|nomodule)$/.test(name)) ||
   (LOADERS.has(tag) && (ADDRESS_ATTRS.has(name) || name === "content"));
 
@@ -56,9 +59,6 @@ const readAgainAsAnother = (value: string): boolean => {
   const [el] = parseFragment(`<b x="${value.replaceAll('"', "&quot;")}">`).childNodes;
   return !(el && "attrs" in el && el.attrs[0]?.value === value);
 };
-
-const WRITES_MARKUP =
-  /innerHTML|outerHTML|insertAdjacentHTML|setHTMLUnsafe|parseHTMLUnsafe|createContextualFragment|parseFromString|srcdoc|\bwrite(?:ln)?\b/i;
 
 function shownInto(text: string, into: Reach): void {
   if (/<[a-z!?/]/i.test(text)) into.markup.push(text);
@@ -145,9 +145,14 @@ function linkedomElements(whole: string): Built[] {
 }
 
 // Judge what any reader builds: linkedom keeps what parse5 drops (in <select>) and builds what it keeps as text.
-const elementsOf = (html: string): Built[] => {
+const parsedElementsOf = (html: string): { standard: Built[]; linkedom: Built[] } => {
   const whole = wholePage(html);
-  return [...standardElements(whole), ...linkedomElements(whole)];
+  return { standard: standardElements(whole), linkedom: linkedomElements(whole) };
+};
+
+const elementsOf = (html: string): Built[] => {
+  const { standard, linkedom } = parsedElementsOf(html);
+  return [...standard, ...linkedom];
 };
 
 const JS_TYPES = new Set(
@@ -194,9 +199,7 @@ interface Script {
   code: string;
 }
 
-function scriptOf(el: Built, into: Reach): Script | null {
-  const code = el.text();
-  const kind = scriptKind(el.attrs);
+function scriptOf(kind: ReturnType<typeof scriptKind>, code: string, into: Reach): Script | null {
   if (kind !== "data" && kind !== "rules") {
     const tree = scriptTree(code, kind);
     const exact = !tree || code.includes("<!--") || closesComment(code);
@@ -207,36 +210,55 @@ function scriptOf(el: Built, into: Reach): Script | null {
   return null;
 }
 
-function scriptsOf(elements: Built[], into: Reach): Script[] {
+function scriptEntries(elements: Built[]) {
+  return elements
+    .filter((el) => el.tag === "script")
+    .map((el) => {
+      const kind = scriptKind(el.attrs);
+      const code = el.text();
+      return { kind, code, key: `${kind}\0${code}` };
+    });
+}
+
+function dedupeLinkedomScripts(standard: Built[], linkedom: Built[]) {
+  const standardCounts = new Map<string, number>();
+  const unique = scriptEntries(standard);
+  for (const entry of unique)
+    standardCounts.set(entry.key, (standardCounts.get(entry.key) ?? 0) + 1);
+  for (const entry of scriptEntries(linkedom)) {
+    const remaining = standardCounts.get(entry.key) ?? 0;
+    if (remaining > 0) standardCounts.set(entry.key, remaining - 1);
+    else unique.push(entry);
+  }
+  return unique;
+}
+
+function scriptsOf(standard: Built[], linkedom: Built[], into: Reach): Script[] {
   const out: Script[] = [];
-  for (const el of elements) {
-    const script = el.tag === "script" ? scriptOf(el, into) : null;
+  for (const { kind, code } of dedupeLinkedomScripts(standard, linkedom)) {
+    const script = scriptOf(kind, code, into);
     if (script) out.push(script);
   }
   return out;
 }
 
-interface PageReach {
-  reach: Reach;
-  shown: Reach;
-  writesMarkup: boolean;
-}
-
-function reachOf(page: string): PageReach {
+function reachOf(page: string): Reach {
   const out = emptyReach();
   const shown = emptyReach();
-  const elements = elementsOf(page);
-  const scripts = scriptsOf(elements, out);
+  const { standard, linkedom } = parsedElementsOf(page);
+  const elements = [...standard, ...linkedom];
+  const scripts = scriptsOf(standard, linkedom, out);
   for (const el of elements) markupReach(el, out, shown);
-  const makers = makersOf(scripts.map((one) => one.tree));
-  for (const one of scripts) scriptReach(one.tree, one.code, out, makers);
+  const trees = scripts.map((one) => one.tree);
+  const [makers, bindings] = [makersOf(trees), pageBindingsOf(trees)];
+  for (const one of scripts) scriptReach(one.tree, one.code, out, makers, bindings);
   markupInto(out.markup, out, shown);
   markupInto(shown.markup, shown, shown);
   const built = emptyReach();
   markupInto(out.builtMarkup, built, built);
   builtInto(built, out);
-  const writesMarkup = scripts.some((one) => WRITES_MARKUP.test(one.code));
-  return { reach: out, shown, writesMarkup };
+  builtInto(shown, out);
+  return out;
 }
 
 function builtInto(from: Reach, into: Reach): void {
@@ -247,7 +269,7 @@ function builtInto(from: Reach, into: Reach): void {
   for (const one of from.offsite) into.built.add(one);
 }
 
-function readReach(page: string): PageReach {
+function readReach(page: string): Reach {
   try {
     return reachOf(page);
   } catch (err) {
@@ -271,7 +293,7 @@ const outsideComments = (html: string) =>
  * refuses the page. */
 export function pageAddresses(page: string): Set<string> {
   try {
-    return reachOf(page).reach.offsite;
+    return reachOf(page).offsite;
   } catch {
     const out = emptyReach();
     for (const one of textAddresses(outsideComments(page))) offsiteInto(one, out);
@@ -285,21 +307,9 @@ const grown = (before: Map<string, number>, after: Map<string, number>) =>
 const added = (before: Set<string>, after: Set<string>) =>
   [...after].find((one) => !before.has(one));
 
-const judged = (page: PageReach, readBack: boolean): Reach => {
-  if (readBack) builtInto(page.shown, page.reach);
-  return page.reach;
-};
-
-function readPages(before: string, after: string): [Reach, Reach] {
-  const was = readReach(before);
-  const now = readReach(after);
-  const readBack = was.writesMarkup || now.writesMarkup;
-  return [judged(was, readBack), judged(now, readBack)];
-}
-
 /** What `after` can load or run that `before` could not, or null. */
 export function reachAdded(before: string, after: string): string | null {
-  const [was, now] = readPages(before, after);
+  const [was, now] = [readReach(before), readReach(after)];
   const loader = grown(was.loaders, now.loaders);
   if (loader) return `a <${loader}> element`;
   const address =

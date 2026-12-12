@@ -247,7 +247,7 @@ describe("openInDesktop", () => {
     ).toEqual({
       opened: false,
       reason: "unsupported-platform",
-      downloadUrl: "https://hyperframes.studio/studio",
+      downloadUrl: "https://hyperframes.studio/download",
     });
   });
 });

@@ -1308,12 +1308,13 @@ function videoFilterChain(
   if (toneMapFrom) {
     tail.push(hdrToSdrToneMapFilter(metadata.colorSpace ?? {}, toneMapFrom));
   }
+  const halved =
+    format === "jpg" && input.shownBox ? [halveToCoverScaleFilter(input.shownBox)] : [];
   if (toneMappedToSdr || (!input.isHdr && !input.sdrToHdrTransfer)) {
     tail.push(...sdrCanvasColourFilters(metadata, toneMappedToSdr));
-    if (format === "jpg") {
-      if (input.shownBox) tail.push(halveToCoverScaleFilter(input.shownBox));
-      tail.push(SDR_JPEG_AS_BT601_FULL_RANGE_FILTER);
-    }
+    if (format === "jpg") tail.push(...halved, SDR_JPEG_AS_BT601_FULL_RANGE_FILTER);
+  } else {
+    tail.push(...halved);
   }
   return (seek, decodeFrom) => [...head, ...sampling(seek, decodeFrom), ...tail];
 }
@@ -1321,6 +1322,30 @@ function videoFilterChain(
 export interface VideoLayerInput {
   inputArgs: string[];
   filters: string[];
+  /** True when the source video is already BT.709 limited-range yuv420p and can composite directly in yuv420. */
+  directYuv420?: boolean;
+}
+
+function isBt709TvYuv420(metadata: VideoMetadata): boolean {
+  if (metadata.pixelFormat !== "yuv420p") return false;
+  if (metadata.colorRange && metadata.colorRange !== "tv" && metadata.colorRange !== "unknown") {
+    return false;
+  }
+  const cs = metadata.colorSpace;
+  const matrix =
+    cs?.colorSpace && cs.colorSpace !== "unknown"
+      ? cs.colorSpace
+      : untaggedVideoMatrix(metadata.videoCodec, metadata.height);
+  if (matrix !== "bt709") return false;
+  if (cs?.colorPrimaries && cs.colorPrimaries !== "bt709" && cs.colorPrimaries !== "unknown") {
+    return false;
+  }
+  return (
+    !cs?.colorTransfer ||
+    cs.colorTransfer === "bt709" ||
+    cs.colorTransfer === "iec61966-2-1" ||
+    cs.colorTransfer === "unknown"
+  );
 }
 
 const VIDEO_LAYER_TAIL_SLACK_SECONDS = 0.5;
@@ -1372,6 +1397,7 @@ export async function buildVideoLayerInput(
       videoPath,
     ],
     filters,
+    ...(isBt709TvYuv420(metadata) ? { directYuv420: true } : {}),
   };
 }
 

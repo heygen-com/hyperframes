@@ -232,6 +232,7 @@ export function createCaptureCalibrationConfig(cfg: EngineConfig): EngineConfig 
   return {
     ...cfg,
     protocolTimeout: Math.min(cfg.protocolTimeout, CAPTURE_CALIBRATION_PROTOCOL_TIMEOUT_MS),
+    staticFrameDedup: false,
   };
 }
 
@@ -464,6 +465,71 @@ export interface CaptureCalibrationOutcome {
   calibrationEvaluateTimedOut: boolean;
 }
 
+const PROBE_REUSE_OPTION_KEYS = [
+  "format",
+  "quality",
+  "captureBeyondViewport",
+  "deviceScaleFactor",
+  "width",
+  "height",
+] as const;
+
+function canReuseProbeForCalibration(
+  session: CaptureSession | null,
+  sessionCfg: EngineConfig,
+  captureOptions: CaptureOptions,
+  videoInjector: BeforeCaptureHook | null,
+): session is CaptureSession {
+  if (!session || !session.isInitialized || videoInjector !== null) return false;
+  const expectedMode = sessionCfg.forceScreenshot ? "screenshot" : "beginframe";
+  if (session.launchCaptureMode !== expectedMode) return false;
+  const current = session.options;
+  return PROBE_REUSE_OPTION_KEYS.every(
+    (key) => captureOptions[key] === undefined || current?.[key] === captureOptions[key],
+  );
+}
+
+async function sampleCalibrationRssMb(session: CaptureSession): Promise<number | undefined> {
+  const before = session.chromeMemory?.stats().samples ?? 0;
+  await session.chromeMemory?.sampleOnce();
+  const memory = session.chromeMemory?.stats();
+  return memory && memory.samples > before ? memory.rssLastMb : undefined;
+}
+
+async function openFreshCalibrationSession(
+  fileServerUrl: string,
+  sessionDir: string,
+  captureOptions: CaptureOptions,
+  videoInjector: BeforeCaptureHook | null,
+  sessionCfg: EngineConfig,
+  sessionRef: { current: CaptureSession | null },
+  log: ProducerLogger,
+): Promise<CaptureSession> {
+  log.info("Launching browser for capture calibration...");
+  const session = await createCaptureSession(
+    fileServerUrl,
+    sessionDir,
+    captureOptions,
+    videoInjector,
+    sessionCfg,
+  );
+  sessionRef.current = session;
+  if (!session.isInitialized) {
+    log.info("Initializing calibration session...");
+    const calInitStart = Date.now();
+    const calHeartbeat = setInterval(() => {
+      const elapsed = ((Date.now() - calInitStart) / 1000).toFixed(1);
+      log.info(`Still waiting for browser initialization... (${elapsed}s elapsed)`);
+    }, 30_000);
+    try {
+      await initializeSession(session);
+    } finally {
+      clearInterval(calHeartbeat);
+    }
+  }
+  return session;
+}
+
 /**
  * Run the auto-worker capture-cost calibration, including the
  * BeginFrame → screenshot fallback on timeout. Owns the calibration
@@ -512,28 +578,29 @@ export async function runCaptureCalibration(input: {
   const runOneCalibration = async (
     sessionDir: string,
     sessionCfg: EngineConfig,
+    allowReuseProbe = false,
   ): Promise<{ estimate: CaptureCostEstimate; samples: CaptureCalibrationSample[] }> => {
-    log.info("Launching browser for capture calibration...");
-    const session = await createCaptureSession(
-      fileServer.url,
-      sessionDir,
-      buildCaptureOptions(),
-      createRenderVideoFrameInjector(),
-      sessionCfg,
-    );
-    sessionRef.current = session;
-    if (!session.isInitialized) {
-      log.info("Initializing calibration session...");
-      const calInitStart = Date.now();
-      const calHeartbeat = setInterval(() => {
-        const elapsed = ((Date.now() - calInitStart) / 1000).toFixed(1);
-        log.info(`Still waiting for browser initialization... (${elapsed}s elapsed)`);
-      }, 30_000);
-      try {
-        await initializeSession(session);
-      } finally {
-        clearInterval(calHeartbeat);
-      }
+    const captureOptions = buildCaptureOptions();
+    const videoInjector = createRenderVideoFrameInjector();
+    let session: CaptureSession;
+    if (
+      allowReuseProbe &&
+      canReuseProbeForCalibration(probeSession, sessionCfg, captureOptions, videoInjector)
+    ) {
+      log.info("Reusing initialized probe session for capture calibration...");
+      session = probeSession;
+      probeSession = null;
+      sessionRef.current = session;
+    } else {
+      session = await openFreshCalibrationSession(
+        fileServer.url,
+        sessionDir,
+        captureOptions,
+        videoInjector,
+        sessionCfg,
+        sessionRef,
+        log,
+      );
     }
     assertNotAborted();
     log.info("Calibration session ready, capturing test frames...");
@@ -556,10 +623,7 @@ export async function runCaptureCalibration(input: {
     const cpuAfter = cpuBefore && (await readCpu());
     result.estimate.coresPerWorker = chromeCoresUsed(cpuBefore, cpuAfter, elapsedMs);
     if (result.estimate.coresPerWorker !== undefined) {
-      const before = session.chromeMemory?.stats().samples ?? 0;
-      await session.chromeMemory?.sampleOnce();
-      const memory = session.chromeMemory?.stats();
-      if (memory && memory.samples > before) result.estimate.browserRssMb = memory.rssLastMb;
+      result.estimate.browserRssMb = await sampleCalibrationRssMb(session);
     }
     logCaptureCalibrationResult(result, log);
     return result;
@@ -593,7 +657,11 @@ export async function runCaptureCalibration(input: {
   };
 
   try {
-    calibration = await runOneCalibration(join(workDir, "capture-calibration"), calibrationCfg);
+    calibration = await runOneCalibration(
+      join(workDir, "capture-calibration"),
+      calibrationCfg,
+      true,
+    );
   } catch (firstError) {
     const shouldFallback = (failure: unknown) =>
       !forceScreenshot && shouldFallbackToScreenshotAfterCalibrationError(failure);

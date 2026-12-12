@@ -1,0 +1,333 @@
+import { describe, expect, it } from "vitest";
+import { compose } from "./compose.js";
+import { applied } from "./editFit.js";
+import { livePage } from "./fit.js";
+import { savedPage } from "./layout.js";
+import type { Effect } from "./library.js";
+import { Refused } from "./refused.js";
+
+const pageWith = (script: string, head = "") => `<!doctype html>
+<html><head>${head}<style>h1{ color:#fff }</style></head><body>
+<div id="root" data-composition-id="main" data-width="1080" data-height="1920" data-duration="3">
+<video data-footage-slot="main" src="clip.mp4" muted></video>
+<h1 id="title">Sample title</h1>
+<ul id="list"></ul>
+<img id="pic" src="assets/pic.png" alt="">
+</div>
+<script>
+${script}
+  const tl = gsap.timeline({ paused: true });
+  tl.to("#title", { y: 40, duration: 1 });
+  window.__timelines = window.__timelines || {};
+  window.__timelines.main = tl;
+</script>
+</body></html>`;
+
+const clip = { path: "clip.mp4", seconds: 2, width: 1080, height: 1920, sourceIn: 0 };
+const finish = (html: string) => livePage(html, "auto-card", "auto/card", []);
+
+const effectOf = (template: string): Effect => ({
+  id: "card",
+  name: "Card",
+  folder: "",
+  meta: { duration_s: { min: 1, max: 4 } },
+  skill: "",
+  template,
+  slots: ["main"],
+  needs: [],
+  min: 1,
+  usual: 2,
+  max: 4,
+});
+
+function refused(page: string, old: string, now: string): void {
+  expect(page.split(old)).toHaveLength(2);
+  expect(() => applied(page, [{ old, new: now }])).toThrow(Refused);
+  const made = compose({ ...effectOf(page), template: page.replace(old, () => now) }, clip).html;
+  expect(() => savedPage(made, effectOf(page), clip, finish)).toThrow(Refused);
+}
+
+function kept(page: string, old: string, now: string): void {
+  expect(page.split(old)).toHaveLength(2);
+  expect(applied(page, [{ old, new: now }])).toContain(now);
+  const made = compose({ ...effectOf(page), template: page.replace(old, () => now) }, clip).html;
+  expect(savedPage(made, effectOf(page), clip, finish)).toContain(now.split("\n").at(-1));
+}
+
+const EQ = 'const eq = "+=".slice(1);';
+const JOINED_TAG = '["<", "img src", eq, "x o", "nerror", eq, "tl.play()>"].join("")';
+const FAR = '["htt", "ps:", "/", "/other", ".example/a.png"].join("")';
+const FAR_CSS = '["u", "rl(htt", "ps:", "/", "/other", ".example/a.png)"].join("")';
+
+describe("a value is judged wherever it is written when a markup write the page has reads it", () => {
+  const PAGE = pageWith(`  const title = document.getElementById("title");
+  let html = "<b>Sample</b> title";
+  title.innerHTML = html;
+  function fill(items) {
+    let rows = "";
+    for (const item of items) rows += "<li>" + item + "</li>";
+    document.getElementById("list").innerHTML = rows;
+  }
+  fill(["One", "Two"]);`);
+  const LOCAL = 'let html = "<b>Sample</b> title";';
+  const ROW = 'rows += "<li>" + item + "</li>";';
+
+  // Each fails without the fix: only values handed to a function that writes markup were judged.
+  it.each([
+    [
+      "markup joined at run time and appended to a local",
+      `${LOCAL}\n  ${EQ}\n  html += eq.repeat(0) + "<" + "img src" + eq + "x o" + "nerror" + eq + "tl.play()>";`,
+    ],
+    [
+      "markup joined from a list and assigned to a local",
+      `${LOCAL}\n  ${EQ}\n  html = ${JOINED_TAG};`,
+    ],
+    [
+      "markup a function returns, given to a local",
+      `${LOCAL}\n  ${EQ}\n  html = (() => ${JOINED_TAG})();`,
+    ],
+  ])("refuses %s, at the edit and at the save", (_, now) => {
+    refused(PAGE, LOCAL, now);
+  });
+
+  it("refuses markup joined at run time and appended to a local inside a function", () => {
+    refused(PAGE, ROW, `${ROW}\n    ${EQ}\n    rows += ${JOINED_TAG};`);
+  });
+
+  it.each([
+    ["new words for the local", LOCAL, 'let html = "<b>Your</b> title";'],
+    ["new words in the list the function writes", 'fill(["One", "Two"]);', 'fill(["Uno", "Dos"]);'],
+  ])("keeps %s", (_, old, now) => {
+    kept(PAGE, old, now);
+  });
+});
+
+describe("a call into a library the page loads is given only addresses that can be read", () => {
+  const PAGE = pageWith(
+    `  const draco = new THREE.DRACOLoader(); draco.setDecoderPath("vendor/draco/");
+  const loader = new THREE.GLTFLoader(); loader.setDRACOLoader(draco);
+  let model = "assets/model.glb";
+  loader.load(model, (gltf) => { tl.add(gltf.scene); });
+  const renderer = new THREE.WebGLRenderer({ alpha: true }); renderer.setPixelRatio(2);`,
+    '<script src="vendor/three.min.js"></script>',
+  );
+  const DECODER = 'draco.setDecoderPath("vendor/draco/");';
+
+  // Each fails without the fix: an argument was judged only when its callee was one the check knows.
+  it.each([
+    [
+      "a decoder path built in code",
+      DECODER,
+      `draco.setDecoderPath(Date.now() > 0 ? ${FAR} : "vendor/draco/");`,
+    ],
+    ["a model address built in code", "loader.load(model,", `loader.load(${FAR},`],
+    [
+      "an object that turns itself into a decoder path",
+      DECODER,
+      `draco.setDecoderPath({ toString() { return ${FAR}; } });`,
+    ],
+    [
+      "a variable the loader reads, given an address built in code",
+      'let model = "assets/model.glb";',
+      `let model = "assets/model.glb";\n  model = ${FAR};`,
+    ],
+  ])("refuses %s, at the edit and at the save", (_, old, now) => {
+    refused(PAGE, old, now);
+  });
+
+  it.each([
+    ["another folder of the page's own", DECODER, 'draco.setDecoderPath("vendor/draco2/");'],
+    ["another model of the page's own", '"assets/model.glb"', '"assets/model2.glb"'],
+    ["a number for the library", "setPixelRatio(2)", "setPixelRatio(1.5)"],
+  ])("keeps %s", (_, old, now) => {
+    kept(PAGE, old, now);
+  });
+});
+
+describe("an address a page already writes is judged by every value that reaches it", () => {
+  const PAGE =
+    pageWith(`  const DEFAULTS = { avatar: "assets/pic.png", green: "#2bd46b", handle: "@sample" };
+  const P = Object.assign({}, DEFAULTS, window.__EFFECT_PARAMS || {});
+  const $ = (id) => document.getElementById(id);
+  [...$("root").children].forEach((c) => { c.style.setProperty("--green", P.green); });
+  $("title").textContent = P.handle;
+  if (P.avatar) $("pic").src = P.avatar;`);
+  const P_LINE = "const P = Object.assign({}, DEFAULTS, window.__EFFECT_PARAMS || {});";
+
+  // Each fails without the fix: only a value written at the statement that sets the address was judged.
+  it.each([
+    ["the picture's value built in code", P_LINE, `${P_LINE}\n  P.avatar = ${FAR};`],
+    ["the colour's value built in code", P_LINE, `${P_LINE}\n  P.green = ${FAR_CSS};`],
+    ["the picture's default built in code", 'avatar: "assets/pic.png"', `avatar: ${FAR}`],
+    [
+      "an object that turns itself into the picture's address",
+      P_LINE,
+      `${P_LINE}\n  P.avatar = { toString: () => ${FAR} };`,
+    ],
+    [
+      "a default that turns itself into an address",
+      'avatar: "assets/pic.png"',
+      `avatar: { get toString() { return () => ${FAR}; } }`,
+    ],
+    [
+      "the element getter rewritten",
+      "const $ = (id) => document.getElementById(id);",
+      'const $ = (id) => document.querySelector(["#", id].join(""));',
+    ],
+  ])("refuses %s, at the edit and at the save", (_, old, now) => {
+    refused(PAGE, old, now);
+  });
+
+  it.each([
+    ["another picture of the page's own", 'avatar: "assets/pic.png"', 'avatar: "assets/other.png"'],
+    ["another colour", 'green: "#2bd46b"', 'green: "#ff3355"'],
+    ["new words", 'handle: "@sample"', 'handle: "@someone"'],
+  ])("keeps %s", (_, old, now) => {
+    kept(PAGE, old, now);
+  });
+});
+
+describe("a style value built in code is judged by every property that can load a file", () => {
+  const PAGE = pageWith(`  const sheet = document.querySelector("style");
+  const note = document.createTextNode("");
+  [...document.getElementById("root").children].forEach((c) => { c.style.setProperty("--ink", "#111"); });`);
+  const AT = "  const tl = gsap.timeline({ paused: true });";
+  const SET_INK = 'c.style.setProperty("--ink", "#111");';
+  const after = (line: string) => [AT, `${AT}\n  ${line}`] as const;
+
+  // Each fails without the fix: the properties were matched by a few names as spelled.
+  it.each([
+    ["a reflection", ...after(`tl.set("#title", { webkitBoxReflect: ${FAR_CSS} }, 1);`)],
+    [
+      "a list style written with a dash",
+      ...after(`tl.set("#title", { "list-style": ${FAR_CSS} }, 1);`),
+    ],
+    [
+      "a reflection with its prefix written out",
+      ...after(`tl.set("#title", { "-webkit-box-reflect": ${FAR_CSS} }, 1);`),
+    ],
+    [
+      "a reflection inside a tween's css",
+      ...after(`tl.set("#title", { css: { webkitBoxReflect: ${FAR_CSS} } }, 1);`),
+    ],
+    [
+      "a reflection set as a property of the style",
+      SET_INK,
+      `c.style.setProperty("-webkit-box-reflect", ${FAR_CSS});`,
+    ],
+    [
+      "text built in code for a node the style holds",
+      ...after(`sheet.appendChild(note);\n  tl.set(note, { data: ${FAR_CSS} }, 1);`),
+    ],
+    ["a text node's value built in code", ...after(`tl.set(note, { nodeValue: ${FAR_CSS} }, 1);`)],
+    ["a node handed to the style", ...after("sheet.appendChild(note);")],
+  ])("refuses %s, at the edit and at the save", (_, old, now) => {
+    refused(PAGE, old, now);
+  });
+
+  it.each([
+    ["a reflection written out", ...after('tl.set("#title", { webkitBoxReflect: "below 0" }, 1);')],
+    ["a turn built in code", ...after('tl.set("#title", { rotation: tl.duration() * 10 }, 1);')],
+    ["a colour chosen in code", ...after('tl.set("#title", { color: tl ? "#fff" : "#000" }, 1);')],
+    ["new words for the text node", 'createTextNode("")', 'createTextNode("Hello")'],
+  ])("keeps %s", (_, old, now) => {
+    kept(PAGE, old, now);
+  });
+});
+
+describe("a value is judged however an edit reaches the object a sink reads", () => {
+  const PAGE =
+    pageWith(`  const DEFAULTS = { avatar: "assets/pic.png", color: "#2bd46b", lines: ["One", "Two"] };
+  const P = Object.assign({}, DEFAULTS, window.__EFFECT_PARAMS || {});
+  let pick = () => P.avatar;
+  document.getElementById("pic").src = pick();
+  document.getElementById("title").style.setProperty("--ink", P.color);
+  document.getElementById("list").innerHTML = "<li>" + P.lines[0] + "</li>";`);
+  const P_LINE = "const P = Object.assign({}, DEFAULTS, window.__EFFECT_PARAMS || {});";
+  const after = (line: string) => [P_LINE, `${P_LINE}\n  ${line}`] as const;
+
+  // Each fails without the fix: a write was followed only under the name it was spelled with.
+  it.each([
+    ["a second name", ...after(`const Q = P;\n  Q.avatar = ${FAR};`)],
+    ["a parameter", ...after(`function setPic(o) {\n    o.avatar = ${FAR};\n  }\n  setPic(P);`)],
+    ["an arrow called at once", ...after(`((o) => {\n    o.avatar = ${FAR};\n  })(P);`)],
+    ["a callback", ...after(`[P].forEach((o) => {\n    o.avatar = ${FAR};\n  });`)],
+    ["a loop's variable", ...after(`for (const o of [P]) o.avatar = ${FAR};`)],
+    [
+      "a function's arguments",
+      ...after(`function setPic() {\n    arguments[0].avatar = ${FAR};\n  }\n  setPic(P);`),
+    ],
+    ["a target chosen at run time", ...after(`(Date.now() > 0 ? P : DEFAULTS).avatar = ${FAR};`)],
+    ["a list's element", ...after(`[P][0].avatar = ${FAR};`)],
+    ["a call's result", ...after(`const get = () => P;\n  get().avatar = ${FAR};`)],
+    [
+      "a name given a call's result",
+      ...after(`const get = () => P;\n  const R = get();\n  R.avatar = ${FAR};`),
+    ],
+    ["an element a list method finds", ...after(`[P].find(Boolean).avatar = ${FAR};`)],
+    ["fill", ...after(`${EQ}\n  P.lines.fill(${JOINED_TAG});`)],
+    ["fill on a second name", ...after(`const L = P.lines;\n  ${EQ}\n  L.fill(${JOINED_TAG});`)],
+    [
+      "fill on a name a pattern binds",
+      ...after(`const { lines } = P;\n  ${EQ}\n  lines.fill(${JOINED_TAG});`),
+    ],
+    ["a tween on the object with a quiet key", ...after(`gsap.set(P, { color: ${FAR_CSS} });`)],
+    [
+      "a tween on a second name",
+      ...after(`const Q = P;\n  gsap.to(Q, { color: ${FAR_CSS}, duration: 1 });`),
+    ],
+    ["a new function for the name a sink calls", ...after(`pick = () => ${FAR};`)],
+    [
+      "a callback passed by name",
+      ...after(`function setPic(o) {\n    o.avatar = ${FAR};\n  }\n  [P].forEach(setPic);`),
+    ],
+    [
+      "an arrow passed by name",
+      ...after(`const setPic = (o) => {\n    o.avatar = ${FAR};\n  };\n  [P].map(setPic);`),
+    ],
+    ["a destructuring of the name a sink calls", ...after(`[pick] = [() => ${FAR}];`)],
+    ["a loop over the name a sink calls", ...after(`for (pick of [() => ${FAR}]);`)],
+    [
+      "a second name for a callback",
+      ...after(
+        `function setPic(o) {\n    o.avatar = ${FAR};\n  }\n  const cb = setPic;\n  [P].forEach(cb);`,
+      ),
+    ],
+    [
+      "a choice of second names for a callback",
+      ...after(
+        `function setPic(o) {\n    o.avatar = ${FAR};\n  }\n  const cb = Date.now() > 0 ? setPic : null;\n  [P].forEach(cb);`,
+      ),
+    ],
+    [
+      "a function handed to a setter of the name a sink calls",
+      ...after(`const set = (f) => {\n    pick = f;\n  };\n  set(() => ${FAR});`),
+    ],
+  ])(
+    "refuses a value built in code written through %s, at the edit and at the save",
+    (_, old, now) => {
+      refused(PAGE, old, now);
+    },
+  );
+
+  it("refuses a value built in code written through a method key inside an array pattern", () => {
+    const at = "  const holder = { pick: () => P.avatar };";
+    const page = pageWith(`  const P = { avatar: "assets/pic.png" };
+${at}
+  document.getElementById("pic").src = holder.pick();`);
+    refused(page, at, `${at}\n  [holder.pick] = [() => ${FAR}];`);
+  });
+
+  it.each([
+    ["another picture", 'avatar: "assets/pic.png"', 'avatar: "assets/other.png"'],
+    ["new words", 'lines: ["One", "Two"]', 'lines: ["Uno", "Dos"]'],
+    [
+      "a picture written out through a second name",
+      ...after('const Q = P;\n  Q.avatar = "assets/other.png";'),
+    ],
+    ["words written out and filled in", ...after('P.lines.fill("Hello");')],
+    ["a colour written out through a tween", ...after('gsap.set(P, { color: "#ff3355" });')],
+  ])("keeps %s", (_, old, now) => {
+    kept(PAGE, old, now);
+  });
+});

@@ -15,6 +15,8 @@ export interface UnconfiguredContext {
   interactive: boolean;
   /** A coding agent runs this; the person reads what it relays. */
   agent?: boolean;
+  /** No browser of the person's can open from here (SSH, a cloud sandbox). */
+  remote?: boolean;
 }
 
 /** The local engine a workflow will fall back to, and whether it's ready. */
@@ -70,6 +72,11 @@ export function buildUnconfiguredLines(
   ctx: UnconfiguredContext,
   engines?: OfflineEngineLine[],
 ): string[] {
+  if (ctx.agent && ctx.remote)
+    return [
+      c.warn("Not signed in to HeyGen."),
+      `Run ${c.accent("npx hyperframes auth login")} yourself. It prints a sign-in link and a code: send both to the person, then run it again once they say they approved.`,
+    ];
   if (ctx.agent)
     return [
       c.warn("Not signed in to HeyGen."),

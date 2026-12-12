@@ -182,7 +182,12 @@ import {
   audioWorkDir,
 } from "./render/shared.js";
 import { frameCacheOptions } from "./render/frameCacheBudget.js";
-import { buildRenderErrorDetails } from "./render/cleanup.js";
+import {
+  appendPreservedVideoPath,
+  buildRenderErrorDetails,
+  cleanWorkDirExcept,
+  hasNonEmptyFile,
+} from "./render/cleanup.js";
 import { describeMissingPath, type MissingPathFacts } from "./render/missingPath.js";
 import { publishRenderFailure } from "./render/renderEventPublisher.js";
 import { EncoderInterruptedError } from "./render/encoderInterruption.js";
@@ -1465,6 +1470,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
   verifyFirstSession?: (session: CaptureSession) => Promise<void>;
   prepareSession?: ParallelCaptureHooks["prepareSession"];
   onSessionUnprepared?: ParallelCaptureHooks["onSessionUnprepared"];
+  knownBrowserRssMb?: number;
 }): Promise<CaptureAttemptSummary[]> {
   const attempts: CaptureAttemptSummary[] = [];
   let currentWorkers = options.initialWorkerCount;
@@ -1548,6 +1554,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
               verifyFirstSession: options.verifyFirstSession,
               prepareSession: options.prepareSession,
               onSessionUnprepared: options.onSessionUnprepared,
+              knownBrowserRssMb: attempts.length === 0 ? options.knownBrowserRssMb : undefined,
             },
           );
           pushWorkerDedupPerfs(workerResults, options.dedupPerfs);
@@ -3020,6 +3027,24 @@ function resolveSegmentedMinSeconds(overrides: CaptureOverrides): number {
   return seconds !== undefined && seconds >= 0 ? seconds : DEFAULT_SEGMENTED_MIN_SECONDS;
 }
 
+/** Keeps multi-worker streaming when videoLayer runs on parallel streaming; clamps to 1 worker otherwise. */
+export function resolveVideoLayerWorkerCount(
+  workerCount: number,
+  hasVideoLayer: boolean,
+  forcedParallelStream: boolean,
+): number {
+  return hasVideoLayer && workerCount > 1 && !forcedParallelStream ? 1 : workerCount;
+}
+
+/** Video-layer passthrough skips video frame extraction and hides the video element, so disk fallback would drop it. */
+export function assertDiskFallbackAllowed(hasVideoLayer: boolean): void {
+  if (hasVideoLayer) {
+    throw new Error(
+      "Video layer passthrough requires the streaming encoder and cannot fall back to disk capture.",
+    );
+  }
+}
+
 /**
  * Whether this render captures in segments. The worker count is not an
  * input: any count segments (Phase 2d), so nothing here consults it.
@@ -3028,7 +3053,7 @@ function resolveSegmentedMinSeconds(overrides: CaptureOverrides): number {
  * the duration threshold above. The exclusions are the routes whose
  * concat-copy or capture loop the segment contract does not cover: webm's VP9
  * concat is fragile across ffmpeg versions, png-sequence and gif have no
- * encoded video output, and HDR/shader-transition renders run their own
+ * encoded video output, and HDR/shader-transition/video-layer renders run their own
  * compositor.
  */
 export function shouldSegmentCapture(args: {
@@ -3036,11 +3061,12 @@ export function shouldSegmentCapture(args: {
   durationSeconds: number;
   outputFormat: string;
   layeredOrEffectRoute: boolean;
+  videoLayer?: boolean;
   /** shouldUseStreamingEncode(cfg, format, 1, duration) at the call site. */
   streamingOk: boolean;
 }): boolean {
   if (args.overrides.segmentedCapture === false) return false;
-  if (!args.streamingOk || args.layeredOrEffectRoute) return false;
+  if (!args.streamingOk || args.layeredOrEffectRoute || args.videoLayer) return false;
   if (args.outputFormat !== "mp4" && args.outputFormat !== "mov") return false;
   if (args.overrides.segmentedCapture === true) return true;
   return args.durationSeconds >= resolveSegmentedMinSeconds(args.overrides);
@@ -3064,6 +3090,8 @@ export function isAppleGpuDiskCapture(args: {
 export function shouldStreamParallelCapture(args: {
   /** Router switch for this render — see isCaptureParallelStreamRouterEnabled. */
   routerEnabled: boolean;
+  /** True only when HF_CAPTURE_PARALLEL_STREAM was explicitly opted in. */
+  explicitOptIn?: boolean;
   workerCount: number;
   /** cfg.useDrawElement AFTER resolveConfig clamps. */
   useDrawElement: boolean;
@@ -3076,11 +3104,15 @@ export function shouldStreamParallelCapture(args: {
    * hasShaderTransitions) that never stream. */
   layeredOrEffectRoute: boolean;
 }): boolean {
+  const formatEligible =
+    outputUsesH264Pipeline(args.outputFormat) ||
+    args.outputFormat === "mov" ||
+    (args.outputFormat === "webm" && args.explicitOptIn === true);
   return (
     args.routerEnabled &&
     args.workerCount > 1 &&
     !args.useDrawElement &&
-    outputUsesH264Pipeline(args.outputFormat) &&
+    formatEligible &&
     args.streamingOk &&
     !args.layeredOrEffectRoute
   );
@@ -3270,10 +3302,15 @@ async function renderJob(
     signal: abortSignal,
   });
   const log = execution.logger;
+  let preservedVideoPath: string | null = null;
   execution.defer("remove workDir", () => {
     if (job.config.debug) return;
     if (job.status === "complete" && process.env.KEEP_TEMP === "1") {
       log.info("KEEP_TEMP=1, leaving workDir on disk for inspection", { workDir });
+      return;
+    }
+    if (preservedVideoPath) {
+      cleanWorkDirExcept(workDir, preservedVideoPath);
       return;
     }
     rmSync(workDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
@@ -3289,6 +3326,9 @@ async function renderJob(
       pipelineStart,
       execution,
       assertRenderActive,
+      preserveVideoOnly: (path) => {
+        preservedVideoPath = path;
+      },
     });
   } finally {
     await execution.dispose();
@@ -3314,6 +3354,7 @@ async function executeRenderPipeline(input: {
   pipelineStart: number;
   execution: RenderExecutionContext;
   assertRenderActive?: () => void;
+  preserveVideoOnly?: (path: string) => void;
 }): Promise<void> {
   const {
     job,
@@ -3324,6 +3365,7 @@ async function executeRenderPipeline(input: {
     pipelineStart,
     execution,
     assertRenderActive,
+    preserveVideoOnly,
   } = input;
   const log = execution.logger;
   const eventPublisher = execution.events;
@@ -3488,7 +3530,7 @@ async function executeRenderPipeline(input: {
     assertNotAborted();
     assertConfiguredFfmpegBinariesExist();
 
-    if (!existsSync(workDir)) mkdirSync(workDir, { recursive: true });
+    if (!existsSync(workDir)) mkdirSync(workDir, { recursive: true, mode: 0o700 });
 
     if (job.config.debug) {
       log.info("[Render] Debug artifacts enabled", { workDir, logPath });
@@ -3824,8 +3866,6 @@ async function executeRenderPipeline(input: {
           log.info(`[Render] Video layer passthrough off: ${videoLayerPlan.reason}`);
         } else {
           cfg.useDrawElement = false;
-          cfg.forceScreenshot = true;
-          captureForceScreenshot = true;
           // The probe page was opened for plain JPEG capture; capture needs a transparent PNG session.
           const opened = probeSession;
           probeSession = null;
@@ -3850,6 +3890,7 @@ async function executeRenderPipeline(input: {
         durationSeconds: probeResult.duration,
         outputFormat,
         layeredOrEffectRoute,
+        videoLayer: Boolean(videoLayer),
         streamingOk: shouldUseStreamingEncode(cfg, outputFormat, 1, probeResult.duration),
       });
     // A blur sample at a clip's edge shows a source frame the output frames do not, and a window
@@ -4492,7 +4533,7 @@ async function executeRenderPipeline(input: {
         probeSession = await createCaptureSession(
           activeFileServer.url,
           framesDir,
-          buildPrepCaptureOptions(),
+          { ...buildPrepCaptureOptions(), deferStaticDedup: true },
           null,
           { ...cfg, forceScreenshot: captureForceScreenshot },
         );
@@ -4766,7 +4807,8 @@ async function executeRenderPipeline(input: {
         }
       },
     );
-    if (videoLayer) workerCount = 1;
+    // videoLayer requires streaming encode; keep multi-worker when parallel streaming is enabled below,
+    // otherwise clamp to 1 worker after the parallel-streaming router resolves.
     // DE priority inversion — see shouldPreferSingleWorkerDrawElement for the
     // policy and benchmark rationale (eligibility resolved above, before
     // calibration; a comp the engine's init-time gates refuse is never
@@ -4942,8 +4984,9 @@ async function executeRenderPipeline(input: {
     // Reads `cfg.useDrawElement` after the clamp above, so it sees the
     // capture mode this render will actually use.
     const parallelCaptureMode = parallelCaptureModeNow();
+    const captureOverrides = cfg.captureOverrides ?? {};
     const captureParallelStreamRouterEnabled = isCaptureParallelStreamRouterEnabled(
-      cfg.captureOverrides ?? {},
+      captureOverrides,
       parallelCaptureMode,
     );
     const captureParallelStreamArgs = {
@@ -4952,6 +4995,7 @@ async function executeRenderPipeline(input: {
       outputFormat,
       streamingOk: shouldUseStreamingEncode(cfg, outputFormat, 1, job.duration),
       layeredOrEffectRoute: hasHdrContent || compiled.hasShaderTransitions,
+      explicitOptIn: captureOverrides.captureParallelStream === true,
     };
     const captureParallelStreamEligible = shouldStreamParallelCapture({
       routerEnabled: captureParallelStreamRouterEnabled,
@@ -4988,6 +5032,11 @@ async function executeRenderPipeline(input: {
     // Frames that will not fit on disk stream into the encoder on one worker instead, decided here
     // once: past this point a disk shortfall can only fail the render.
     const forcedParallelStream = deParallelStreamForced || captureParallelStreamForced;
+    workerCount = resolveVideoLayerWorkerCount(
+      workerCount,
+      Boolean(videoLayer),
+      forcedParallelStream,
+    );
     if (
       workerCount > 1 &&
       captureCalibration !== undefined &&
@@ -5100,6 +5149,7 @@ async function executeRenderPipeline(input: {
           createCaptureSession(activeFileServer.url, framesDir, buildPrepCaptureOptions(), null, {
             ...cfg,
             forceScreenshot: true,
+            staticFrameDedup: false,
           }),
         );
       } catch (error) {
@@ -5826,6 +5876,7 @@ async function executeRenderPipeline(input: {
                 onProgress,
                 dedupPerfs,
                 observedModes,
+                knownBrowserRssMb: captureCalibration?.estimate.browserRssMb,
                 // The plan's forceScreenshot is per attempt (a retry forces
                 // it), so it outranks the mode resolved before the router.
                 parallelCaptureLabel: streamingPlan.forceScreenshot
@@ -6013,6 +6064,7 @@ async function executeRenderPipeline(input: {
           perfStages.encoderDrainWaitMs = streamingRes.encoderDrainWaitMs ?? 0;
           videoEncoder = streamingRes.videoEncoder;
         } else {
+          assertDiskFallbackAllowed(Boolean(videoLayer));
           if (capturePlan.kind === "sdr_streaming") {
             capturePlan = replanAfterFailure(capturePlan, { kind: "streaming_unavailable" });
             syncCapturePlan();
@@ -6104,6 +6156,7 @@ async function executeRenderPipeline(input: {
                 captureAttempts,
                 dedupPerfs,
                 observedModes,
+                knownBrowserRssMb: captureCalibration?.estimate.browserRssMb,
                 buildCaptureOptions: buildWorkerCaptureOptions,
                 createRenderVideoFrameInjector,
                 abortSignal: executionSignal,
@@ -6255,28 +6308,45 @@ async function executeRenderPipeline(input: {
     // directory deliverable, and gif is written directly to outputPath by the
     // two-pass palette encoder. hls is a directory deliverable but still runs
     // this stage — the HLS packaging IS its assemble step.
+    if (!job.config.debug) rmSync(framesDir, { recursive: true, force: true });
     const { audioOutputPath, audioPeakVerified, deliverySourcePath, hasAudio } = await mixedAudio();
     if (!isPngSequence && !isGif) {
       const assembleRes = await observeRenderStage(
         observability,
         "assemble",
         captureStageObservationData({ hasAudio }),
-        () =>
-          runAssembleStage({
-            job,
-            videoOnlyPath,
-            audioOutputPath,
-            audioPeakVerified,
-            audioPcmPath: deliverySourcePath,
-            outputPath: stagedOutputPath,
-            hasAudio,
-            format: outputFormat,
-            hlsSegmentSeconds,
-            ffmpegProcessTimeout: cfg.ffmpegProcessTimeout,
-            abortSignal: executionSignal,
-            assertNotAborted,
-            onProgress,
-          }),
+        async () => {
+          try {
+            return await runAssembleStage({
+              job,
+              videoOnlyPath,
+              audioOutputPath,
+              audioPeakVerified,
+              audioPcmPath: deliverySourcePath,
+              outputPath: stagedOutputPath,
+              hasAudio,
+              format: outputFormat,
+              hlsSegmentSeconds,
+              ffmpegProcessTimeout: cfg.ffmpegProcessTimeout,
+              abortSignal: executionSignal,
+              assertNotAborted,
+              onProgress,
+            });
+          } catch (error) {
+            if (
+              !(error instanceof RenderCancelledError) &&
+              !executionSignal.aborted &&
+              hasNonEmptyFile(videoOnlyPath)
+            ) {
+              preserveVideoOnly?.(videoOnlyPath);
+              log.warn("[Render] Assemble failed; keeping encoded video-only file", {
+                videoOnlyPath,
+              });
+              throw appendPreservedVideoPath(error, videoOnlyPath);
+            }
+            throw error;
+          }
+        },
       );
       perfStages.assembleMs = assembleRes.assembleMs;
     } else {

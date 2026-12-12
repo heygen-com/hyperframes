@@ -61,6 +61,7 @@ import {
   type LiveRetimeResult,
 } from "./editing/liveRetime";
 import type { RuntimeTimelineMessage } from "./types";
+import type { HitTestResult } from "./hitTest";
 import { wallClearTimeout, wallSetTimeout } from "./wallClock";
 import { parseCombo } from "../keyCombo";
 import {
@@ -254,6 +255,12 @@ export const EDITING_CONNECT = "editing-connect";
 /** Frame to parent, on the window, once per page as the runtime loads: carries its port in the transfer list. */
 export const EDITING_PORT = "editing-port";
 
+export function offeredEditingPort(event: MessageEvent<unknown>): MessagePort | null {
+  const data = event.data as { source?: unknown; type?: unknown; v?: unknown } | null;
+  if (data?.source !== "hf-preview" || data.type !== EDITING_PORT) return null;
+  return data.v === EDITING_PROTOCOL_VERSION && event.ports.length === 1 ? event.ports[0]! : null;
+}
+
 export const EDITING_REQUEST_KINDS = [
   "hello",
   "runtime-snapshot",
@@ -263,6 +270,7 @@ export const EDITING_REQUEST_KINDS = [
   "authored-styles",
   "font-faces",
   "elements-at-point",
+  "hit-test",
   "pointer-targets",
   "describe",
   "ancestors",
@@ -411,6 +419,7 @@ export interface EditingRequests {
     params: { x: number; y: number };
     result: { elements: EditingElementHit[] };
   };
+  "hit-test": { params: { x: number; y: number }; result: { hit: HitTestResult | null } };
   /** The pick at fractions `x`, `y` of the root's box, and the stack a press cycles, MAX_POINT_STACK. */
   "pointer-targets": {
     params: { x: number; y: number };
@@ -795,6 +804,7 @@ const PARAM_PARSERS: {
   },
   "font-faces": noParams,
   "elements-at-point": point,
+  "hit-test": point,
   "pointer-targets": point,
   describe: handleList,
   ancestors: handleList,

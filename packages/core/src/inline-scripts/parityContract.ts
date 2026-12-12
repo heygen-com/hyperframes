@@ -104,7 +104,7 @@ export function copyMediaVisualStyles(
 ): void {
   for (const property of properties) {
     const value = sourceStyle.getPropertyValue(property);
-    if (value) {
+    if (value && targetStyle.getPropertyValue(property) !== value) {
       targetStyle.setProperty(property, value);
     }
   }

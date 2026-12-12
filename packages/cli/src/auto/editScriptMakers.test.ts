@@ -1,7 +1,12 @@
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { compose } from "./compose.js";
 import { applied } from "./editFit.js";
+import { makersOf } from "./editMakers.js";
 import { reachAdded } from "./editReach.js";
+import { scriptTree } from "./editScript.js";
 import { livePage } from "./fit.js";
 import { savedPage } from "./layout.js";
 import type { Effect } from "./library.js";
@@ -292,5 +297,35 @@ document.getElementById("dial").appendChild(f0("${tag}"));
 
   it("refuses a script tag at the head of a thousand helpers", { timeout: 20_000 }, () => {
     expect(reachAdded(chain("circle"), chain("script"))).not.toBeNull();
+  });
+});
+
+describe("a library whose objects pass through more names than a read follows", () => {
+  const core = createRequire(resolve(__dirname, "../../../core/package.json"));
+  const gsap = readFileSync(core.resolve("gsap/dist/gsap.min.js"), "utf8");
+
+  it("is judged whole, and its page is read in time", { timeout: 20_000 }, () => {
+    const tree = scriptTree(gsap, "script");
+    expect(tree && makersOf([tree]).tangled.has(tree)).toBe(true);
+    const page = `<!doctype html><html><body><script>${gsap}</script></body></html>`;
+    expect(reachAdded(page, page)).toBeNull();
+  });
+});
+
+describe("an object returned back through a long chain of functions", () => {
+  const chain = Array.from({ length: 1000 }, (_, i) =>
+    i ? `function f${i}() { return f${i - 1}(); }` : "function f0() { return P; }",
+  ).join("\n");
+  const page = (avatar: string) => `<!doctype html><html><body><img id="pic" src="a.png"><script>
+const P = { avatar: "${avatar}" };
+${chain}
+document.getElementById("pic").src = f999().avatar;
+</script></body></html>`;
+
+  it("is read, and the script it is followed for is judged whole", { timeout: 20_000 }, () => {
+    expect(reachAdded(page("assets/pic.png"), page("assets/pic.png"))).toBeNull();
+    expect(reachAdded(page("assets/pic.png"), page("assets/other.png"))).toMatch(
+      /written through more names than can be followed/,
+    );
   });
 });

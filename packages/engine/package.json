@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/engine",
-  "version": "0.10.29",
+  "version": "0.10.39",
   "description": "Seekable web page to video rendering engine (Puppeteer + FFmpeg)",
   "repository": {
     "type": "git",
@@ -41,6 +41,11 @@
       "bun": "./src/services/systemMemory.ts",
       "import": "./src/services/systemMemory.ts",
       "types": "./src/services/systemMemory.ts"
+    },
+    "./worker-sizing": {
+      "bun": "./src/services/workerSizing.ts",
+      "import": "./src/services/workerSizing.ts",
+      "types": "./src/services/workerSizing.ts"
     },
     "./wsl-host": {
       "bun": "./src/services/wslHost.ts",
@@ -92,6 +97,11 @@
         "types": "./dist/services/systemMemory.d.ts",
         "default": "./dist/services/systemMemory.js"
       },
+      "./worker-sizing": {
+        "import": "./dist/services/workerSizing.js",
+        "types": "./dist/services/workerSizing.d.ts",
+        "default": "./dist/services/workerSizing.js"
+      },
       "./wsl-host": {
         "import": "./dist/services/wslHost.js",
         "types": "./dist/services/wslHost.d.ts",
@@ -118,9 +128,9 @@
     "types": "./dist/index.d.ts"
   },
   "scripts": {
-    "build": "tsc && node ../../scripts/rewrite-relative-import-extensions.mjs dist",
+    "build": "node ../../scripts/tsc-build.mjs && node ../../scripts/rewrite-relative-import-extensions.mjs dist",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "node ../../node_modules/typescript-native/bin/tsc --noEmit"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.6",

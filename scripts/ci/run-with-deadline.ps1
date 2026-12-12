@@ -6,9 +6,9 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $log = Join-Path $env:RUNNER_TEMP "deadline-step.log"
-$null = New-Item $log -ItemType File
+if (-not (Test-Path $log)) { $null = New-Item $log -ItemType File }
+$read = (Get-Item $log).Length
 $child = Start-Process pwsh -ArgumentList '-NoProfile', '-Command', "$Command *>> '$log'" -PassThru -WindowStyle Hidden
-$read = 0
 $dumped = $false
 $stop = (Get-Date).AddMinutes($Minutes)
 # Out of socket buffers (one hf#8470 run): who held the TCP connections at that moment.
@@ -32,14 +32,15 @@ function Show-NewOutput {
       $script:dumped = $true
       Show-SocketCounts
     }
-    # Vitest marks a failed test with U+00D7; pwsh decodes the step's output with the console's OEM page, so the log
-    # holds it as the two characters U+251C U+00F9.
-    if ($text -match '(\u00d7|\u251c\u00f9) ') { Show-CpuSamples }
+    # Vitest marks a failed test with U+00D7, then a color code in CI; pwsh decodes the step's output with the
+    # console's OEM page, so the log holds the mark as the two characters U+251C U+00F9.
+    if ($text -match '(\u00d7|\u251c\u00f9)(\x1b\[[0-9;]*m)* |(?m)(\x1b\[[0-9;]*m|^|test:)\s*FAIL ') { Show-CpuSamples }
   } finally { $stream.Dispose() }
 }
 # A Windows test times out now and then, a different one each time, while the tests beside it run at normal speed.
 # Every 5 s: the machine's CPU and its five busiest processes, the last 2 minutes kept, printed only when a test fails.
 $cpuSamples = New-Object System.Collections.Generic.Queue[string]
+$cpuLog = Join-Path $env:RUNNER_TEMP "deadline-cpu.log"
 $cpuBefore = @{}
 $cpuAt = $null
 $cpuShownAt = [DateTime]::MinValue
@@ -58,19 +59,34 @@ function Write-CpuSample {
       $total = [int](100 * ($busy | Measure-Object Seconds -Sum).Sum / $span)
       $top = $busy | Sort-Object Seconds -Descending | Select-Object -First 5 |
         ForEach-Object { "{0} {1} {2}%" -f $_.Name, $_.Id, [int](100 * $_.Seconds / $span) }
-      $script:cpuSamples.Enqueue(("{0:HH:mm:ss}Z total {1}% of {2} cores: {3}" -f `
-        $now.ToUniversalTime(), $total, [Environment]::ProcessorCount, ($top -join ", ")))
+      $disk = try {
+        $d = Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk -Filter "Name='_Total'"
+        "disk {0}% busy, queue {1}" -f [Math]::Max(0, 100 - [int]$d.PercentIdleTime), $d.CurrentDiskQueueLength
+      } catch { "disk unknown" }
+      $script:cpuSamples.Enqueue(("{0:HH:mm:ss}Z total {1}% of {2} cores: {3}; {4}" -f `
+        $now.ToUniversalTime(), $total, [Environment]::ProcessorCount, ($top -join ", "), $disk))
+      Add-Content -Path $script:cpuLog -Value $script:cpuSamples.ToArray()[-1]
       while ($script:cpuSamples.Count -gt 24) { $null = $script:cpuSamples.Dequeue() }
     }
     $script:cpuBefore = $used
     $script:cpuAt = $now
   } catch { Write-Host "CPU sample failed: $_" }
 }
+function Get-ServiceMap {
+  try {
+    $hosts = Get-CimInstance Win32_Service -Filter "State='Running'" | Where-Object ProcessId | Group-Object ProcessId |
+      ForEach-Object { "{0} {1}" -f $_.Name, (($_.Group.Name | Sort-Object) -join ",") }
+    $line = "services by process: " + ($hosts -join "; ")
+    Add-Content -Path $script:cpuLog -Value $line
+    $line
+  } catch { "service map failed: $_" }
+}
 function Show-CpuSamples {
   if (((Get-Date) - $script:cpuShownAt).TotalSeconds -lt 30) { return }
   $script:cpuShownAt = Get-Date
   Write-Host "CPU before a failing test (each line: % of the whole machine over the 5 s before it):"
   $script:cpuSamples | ForEach-Object { Write-Host $_ }
+  Write-Host (Get-ServiceMap)
 }
 # One line a minute of the machine's memory, so the uploaded logs show how close a run gets to the runner's limit.
 $memLog = Join-Path $env:RUNNER_TEMP "deadline-memory.log"

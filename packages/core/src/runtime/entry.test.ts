@@ -457,6 +457,42 @@ describe("runtime entry", () => {
     expect(document.querySelectorAll("style[data-hf-first-pass-hide]")).toHaveLength(0);
   });
 
+  it("never inserts the temporary first-pass hide sheet on an already-parsed page that boots synchronously", async () => {
+    const root = mountRoot();
+    const current = timed(root, "div", "0");
+    const later = timed(root, "div", "5");
+    const inserted: Element[] = [];
+    const origAppend = Node.prototype.appendChild;
+    const spy = vi.spyOn(Node.prototype, "appendChild").mockImplementation(function <
+      T extends Node,
+    >(this: Node, child: T): T {
+      if (child instanceof Element && child.hasAttribute("data-hf-first-pass-hide")) {
+        inserted.push(child);
+      }
+      return origAppend.call(this, child) as T;
+    });
+    try {
+      await evaluateRuntime();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(inserted).toHaveLength(0);
+    expect(visibility(root, current, later)).toEqual(["visible", "visible", "hidden"]);
+  });
+
+  it("still inserts the temporary first-pass hide sheet when timelines are building asynchronously", async () => {
+    const root = mountRoot();
+    const current = timed(root, "div", "0");
+    window.__hfTimelinesBuilding = true;
+    await evaluateRuntime();
+    expect(document.querySelector("style[data-hf-first-pass-hide]")).not.toBeNull();
+    expect(visibility(current)).toEqual(["hidden"]);
+    window.__hfTimelinesBuilding = false;
+    window.dispatchEvent(new CustomEvent("hf-timelines-built"));
+    expect(document.querySelector("style[data-hf-first-pass-hide]")).toBeNull();
+    expect(visibility(current)).toEqual(["visible"]);
+  });
+
   describe("media preload window", () => {
     const loads: HTMLMediaElement[] = [];
     const spyLoad = () => {

@@ -35,18 +35,42 @@ export const boundBy = (node: unknown): string[] =>
 export const isFunctionNode = (node: Ast) =>
   node.type === "FunctionDeclaration" || node.type.endsWith("FunctionExpression");
 
-const varNames = (node: Ast): string[] =>
+const varDeclared = (node: Ast): string[] =>
   node.type === "VariableDeclaration" && node.kind === "var"
     ? (node.declarations as Ast[]).flatMap((one) => boundBy(one.id))
-    : node.type === "FunctionDeclaration"
-      ? boundBy(node.id)
-      : [];
+    : [];
 
-export function varsIn(node: Ast, into: Set<string>): Set<string> {
+const opensVars = (node: Ast) => isFunctionNode(node) || node.type === "StaticBlock";
+
+const plainFunction = (node: Ast) =>
+  node.type === "FunctionDeclaration" && !node.async && !node.generator;
+
+interface Declared {
+  vars: Set<string>;
+  functions: Set<string>;
+  lexical: Set<string>;
+}
+
+// A var may not share a name a catch pattern binds, so a block function of that name stays in its block.
+const lexicalOf = (child: Ast): string[] =>
+  child.type === "CatchClause" && isAst(child.param) && child.param.type !== "Identifier"
+    ? boundBy(child.param)
+    : lexicalIn([child]);
+
+function declaredBelow(node: Ast, found: Declared): void {
   for (const child of childrenOf(node)) {
-    for (const name of varNames(child)) into.add(name);
-    if (!isFunctionNode(child)) varsIn(child, into);
+    for (const name of varDeclared(child)) found.vars.add(name);
+    if (plainFunction(child)) for (const name of boundBy(child.id)) found.functions.add(name);
+    else for (const name of lexicalOf(child)) found.lexical.add(name);
+    if (!opensVars(child)) declaredBelow(child, found);
   }
+}
+
+export function varsIn(node: Ast, into: Set<string>, hoistBlockFunctions = false): Set<string> {
+  const found: Declared = { vars: into, functions: new Set(), lexical: new Set() };
+  declaredBelow(node, found);
+  if (hoistBlockFunctions)
+    for (const name of found.functions) if (!found.lexical.has(name)) into.add(name);
   return into;
 }
 
@@ -59,13 +83,47 @@ export const lexicalIn = (statements: unknown[]): string[] =>
       : [];
   });
 
+const BODY_VARS = new WeakMap<Ast, string[]>();
+
+const strictPrologue = (statements: unknown) =>
+  Array.isArray(statements) &&
+  statements.some((one) => isAst(one) && one.directive === "use strict");
+
+const blockBody = (node: Ast): Ast | null =>
+  isFunctionNode(node) && isAst(node.body) && node.body.type === "BlockStatement"
+    ? node.body
+    : null;
+
+function bodiesIn(node: Ast, strict: boolean): void {
+  for (const child of childrenOf(node)) {
+    const body = blockBody(child);
+    const inner = strict || child.type.startsWith("Class") || strictPrologue(body?.body);
+    if (body) {
+      const params = new Set((child.params as unknown[]).flatMap(boundBy));
+      BODY_VARS.set(
+        body,
+        [...varsIn(child, new Set(), !inner)].filter((one) => !params.has(one)),
+      );
+    }
+    bodiesIn(child, inner);
+  }
+}
+
+export const isFunctionBody = (node: Ast) => BODY_VARS.has(node);
+
+const READ = new WeakSet<Ast>();
+
+function programNames(node: Ast): string[] {
+  const module = node.sourceType === "module";
+  if (!READ.has(node)) bodiesIn(node, module || strictPrologue(node.body));
+  READ.add(node);
+  return [...(module ? varsIn(node, new Set()) : []), ...lexicalIn(node.body as unknown[])];
+}
+
 const SCOPES: Record<string, (node: Ast) => string[]> = {
-  Program: (node) => [
-    ...(node.sourceType === "module" ? varsIn(node, new Set()) : []),
-    ...lexicalIn(node.body as unknown[]),
-  ],
-  BlockStatement: (node) => lexicalIn(node.body as unknown[]),
-  StaticBlock: (node) => lexicalIn(node.body as unknown[]),
+  Program: programNames,
+  BlockStatement: (node) => [...lexicalIn(node.body as unknown[]), ...(BODY_VARS.get(node) ?? [])],
+  StaticBlock: (node) => [...lexicalIn(node.body as unknown[]), ...varsIn(node, new Set())],
   SwitchStatement: (node) => lexicalIn((node.cases as Ast[]).flatMap((one) => one.consequent)),
   ForStatement: (node) => lexicalIn([node.init]),
   ForInStatement: (node) => lexicalIn([node.left]),
@@ -74,13 +132,15 @@ const SCOPES: Record<string, (node: Ast) => string[]> = {
   ClassExpression: (node) => boundBy(node.id),
 };
 
+export const scopeFor = <T>(node: Ast, child: Ast, around: T, opened: T): T =>
+  node.type === "SwitchStatement" && child === node.discriminant ? around : opened;
+
 /** The names `node` declares for the code inside it, or null when it opens no scope. */
 export function scopeOf(node: Ast): Set<string> | null {
   if (isFunctionNode(node))
     return new Set([
       ...(node.type === "FunctionDeclaration" ? [] : boundBy(node.id)),
       ...(node.params as unknown[]).flatMap(boundBy),
-      ...varsIn(node, new Set()),
     ]);
   const names = SCOPES[node.type];
   return names ? new Set(names(node)) : null;
@@ -104,8 +164,7 @@ export function calledName(callee: unknown): string | null {
   return callee.type === "MemberExpression" && !callee.computed ? nameOf(callee.property) : null;
 }
 
-/** A call as it runs: `f.call(t, a)` and `f.apply(t, [a])` call `f` with `a`; `unknown` when the arguments are not
- * written out. */
+/** A call as it runs: `f.call(t, a)` and `f.apply(t, [a])` call `f` with `a`; `unknown` when not written out. */
 export interface Call {
   callee: Ast;
   name: string;
