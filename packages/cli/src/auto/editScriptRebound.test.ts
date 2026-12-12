@@ -89,6 +89,7 @@ const UNMODELLED: [string, string][] = [
 ];
 
 const SET_FILL = "function setFill(o) {\n    o.fill = P.color;\n  }";
+const MAKE_FILL = "const mk = () => (o) => {\n    o.fill = P.color;\n  };";
 const WRITES: [string, string][] = [
   ["a helper's parameter", `${LOOK}\n  ${SET_FILL}\n  setFill(look);`],
   [
@@ -103,6 +104,22 @@ const WRITES: [string, string][] = [
   [
     "a copy from a list method",
     `${LOOK}\n  const copy = [look].map((x) => x)[0];\n  copy.fill = P.color;`,
+  ],
+  ["concat", `${LOOK}\n  [].concat(look)[0].fill = P.color;`],
+  ["a curried helper", `${LOOK}\n  ${MAKE_FILL}\n  mk()(look);`],
+  ["a name given a curried helper", `${LOOK}\n  ${MAKE_FILL}\n  const w = mk();\n  w(look);`],
+  [
+    "a function taken from a list",
+    `${LOOK}\n  [(o) => {\n    o.fill = P.color;\n  }].forEach((f) => f(look));`,
+  ],
+  ["a tag", `${LOOK}\n  const t = (s, o) => {\n    o.fill = P.color;\n  };\n  t\`\${look}\`;`],
+  [
+    "an object's method",
+    `${LOOK}\n  const h = {\n    set(o) {\n      o.fill = P.color;\n    },\n  };\n  h.set(look);`,
+  ],
+  [
+    "a class's method",
+    `${LOOK}\n  class W {\n    set(o) {\n      o.fill = P.color;\n    }\n  }\n  new W().set(look);`,
   ],
 ];
 

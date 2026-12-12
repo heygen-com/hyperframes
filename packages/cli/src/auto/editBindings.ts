@@ -63,10 +63,11 @@ interface Spot {
   binding: Binding;
 }
 
-/** A call by name, or a named callback handed to a list's loop, with what each parameter is given. */
+/** A call, or a named callback handed to a list's loop, with what each parameter is given. */
 interface Site {
   callee: Ast;
   args: unknown[];
+  node: Ast;
 }
 
 interface Page {
@@ -488,7 +489,7 @@ function iterated(page: Page, call: Ast): void {
   if (!ITERATES.has(name) || !isAst(fn)) return;
   const from = name.startsWith("reduce") ? 1 : 0;
   const list = (call.callee as Ast).object;
-  if (isName(fn)) page.calls.push({ callee: fn, args: listHanded(from, list) });
+  if (isName(fn)) page.calls.push({ callee: fn, args: listHanded(from, list), node: call });
   if (!isFunctionLike(fn)) return;
   const params = fn.params as unknown[];
   linked(page, params[from], list);
@@ -515,8 +516,13 @@ function defined(page: Page, call: Ast): void {
 }
 
 function sited(page: Page, call: Ast): void {
-  if (isName(call.callee))
-    page.calls.push({ callee: call.callee, args: call.arguments as unknown[] });
+  page.calls.push({ callee: call.callee as Ast, args: call.arguments as unknown[], node: call });
+}
+
+function tagged(page: Page, node: Ast): void {
+  const quasi = node.quasi as Ast;
+  const args = [quasi, ...(quasi.expressions as unknown[])];
+  page.calls.push({ callee: node.tag as Ast, args, node });
 }
 
 function called(page: Page, call: Ast): void {
@@ -547,7 +553,7 @@ function returned(page: Page, node: Ast): void {
   if (fn) linkTo(page, resultOf(page, fn), node.argument);
 }
 
-function addTo<V>(map: Map<Binding, V[]>, key: Binding, value: V): void {
+function addTo<K, V>(map: Map<K, V[]>, key: K, value: V): void {
   const list = map.get(key);
   if (list) list.push(value);
   else map.set(key, [value]);
@@ -626,17 +632,104 @@ function givenTo(param: unknown, at: number, args: unknown[]): unknown[] {
   return isAst(param) && param.type === "RestElement" ? args.slice(at) : [args[at]];
 }
 
-/** What each parameter is handed where its function is called by name. */
-function passedBy(page: Page): Map<Binding, [unknown, Passed][]> {
-  const out = new Map<Binding, [unknown, Passed][]>();
-  const fns = page.calls.length ? fnsByName(page) : new Map<Binding, Set<Ast>>();
-  for (const { callee, args } of page.calls)
-    for (const fn of fns.get(page.refs.get(callee) as Binding) ?? [])
-      (fn.params as unknown[]).forEach((param, at) => {
-        const handed = givenTo(param, at, args);
-        for (const binding of identifiers(param).flatMap((leaf) => listed(page.refs.get(leaf))))
-          for (const arg of handed) addTo(out, binding, [arg, { fn, args }]);
-      });
+type Passes = Map<Binding, [unknown, Passed][]>;
+
+function passedTo(page: Page, fn: Ast, args: unknown[], out: Passes): void {
+  (fn.params as unknown[]).forEach((param, at) => {
+    const handed = givenTo(param, at, args);
+    for (const binding of identifiers(param).flatMap((leaf) => listed(page.refs.get(leaf))))
+      for (const arg of handed) addTo(out, binding, [arg, { fn, args }]);
+  });
+}
+
+function once<T>(make: () => T): () => T {
+  let made: T | undefined;
+  return () => (made ??= make());
+}
+
+type Called = [Ast[], boolean];
+
+interface Known {
+  names: () => Map<Binding, Set<Ast>>;
+  methods: () => Map<string, Ast[]>;
+  held: Map<Binding, Called>;
+}
+
+const keyedFn = (node: Ast): [string | null, unknown] => [
+  node.computed ? null : nameOf(node.key),
+  node.value,
+];
+
+const KEYED_FNS: Record<string, (node: Ast) => [string | null, unknown]> = {
+  Property: keyedFn,
+  MethodDefinition: keyedFn,
+  PropertyDefinition: keyedFn,
+  AssignmentExpression: (node) => {
+    const left = node.left as Ast;
+    const named = left.type === "MemberExpression" && !left.computed;
+    return [named ? nameOf(left.property) : null, node.right];
+  },
+};
+
+/** The functions the page puts under each key, in an object, a class or a member, which a method call may run. */
+function methodsOf(page: Page): Map<string, Ast[]> {
+  const out = new Map<string, Ast[]>();
+  for (const node of page.nodes) {
+    const [key, value] = KEYED_FNS[node.type]?.(node) ?? [null, null];
+    if (key !== null && isAst(value) && isFunctionLike(value)) addTo(out, key, value);
+  }
+  return out;
+}
+
+const unnamedLeaf = (leaf: Ast) => !isName(leaf) && !isFunctionLike(leaf);
+
+// A page's name may hold a function nothing names where it is given a call's result or a member, or no function at all.
+function unnamedIn(binding: Binding, fns: Ast[]): boolean {
+  if (!binding.scope && !binding.sources.length) return false;
+  if (!fns.length) return true;
+  return binding.sources.some((one) => one.nodes.flatMap(valueLeaves).some(unnamedLeaf));
+}
+
+function namedFns(binding: Binding | undefined, known: Known): Called {
+  if (!binding) return [[], false];
+  const found = known.held.get(binding);
+  if (found) return found;
+  const fns = [...(known.names().get(binding) ?? [])];
+  const out: Called = [fns, unnamedIn(binding, fns)];
+  known.held.set(binding, out);
+  return out;
+}
+
+const methodFns = (callee: Ast, known: Known): Called =>
+  callee.computed ? [[], true] : [known.methods().get(nameOf(callee.property) ?? "") ?? [], false];
+
+/** The functions a call may run, and whether it may run one nothing names. */
+function calleeFns(page: Page, callee: Ast, known: Known): Called {
+  if (isName(callee)) return namedFns(page.refs.get(callee), known);
+  if (callee.type === "MemberExpression") return methodFns(callee, known);
+  return [[], !isFunctionLike(callee) && callee.type !== "Super"];
+}
+
+// What such a function does with what it is handed is unknown: each argument's object may be written.
+function unnamedWrites(page: Page, { args, node }: Site): void {
+  const source = { how: "unknown call", nodes: [node], maybe: false };
+  for (const binding of args.flatMap((arg) => holdersOf(page, arg)))
+    if (binding.scope || !WINDOWS.has(binding.name)) page.writes.push({ binding, source });
+}
+
+/** What each parameter is handed where its function is called. */
+function passedBy(page: Page): Passes {
+  const out: Passes = new Map();
+  const known: Known = {
+    names: once(() => fnsByName(page)),
+    methods: once(() => methodsOf(page)),
+    held: new Map(),
+  };
+  for (const site of page.calls) {
+    const [fns, unnamed] = calleeFns(page, site.callee, known);
+    if (unnamed) unnamedWrites(page, site);
+    for (const fn of fns) passedTo(page, fn, site.args, out);
+  }
   return out;
 }
 
@@ -678,42 +771,33 @@ function handedTo(
   { from, arg, at }: Handing,
   heapAt: HeapAt,
   own: Set<Binding>,
-): boolean {
+): Heap[] {
   if (!from.handed.size && from.writes.every((source) => plainAt(page, source.nodes, at)))
-    return false;
-  let more = false;
+    return [];
+  const more: Heap[] = [];
   for (const into of holdersOf(page, arg).map(heapAt)) {
     if (!into.read || into === from || into.handed.has(from)) continue;
     into.handed.add(from);
     listHeap(page, from);
     openHeap(page, into, own);
     into.binding.sources.push({ how: "handed", nodes: [], link: from.binding });
-    more = true;
+    more.push(into);
   }
   return more;
 }
 
-/** A helper called by name more than this many deep hands its writes no further. */
-const ROUNDS = 8;
-
-// A function called by name writes into what it is handed: what is written into its parameter's object is written into
-// each argument's, unless it is words alone once the parameters stand for the call's arguments.
-function handedInto(
-  page: Page,
-  passed: Map<Binding, [unknown, Passed][]>,
-  heapAt: HeapAt,
-  own: Set<Binding>,
-) {
-  const hands = [...passed].flatMap(([param, entries]) =>
-    entries.map(([arg, at]): Handing => ({ from: heapAt(param), arg, at })),
-  );
-  let more = true;
-  for (let round = 0; more && round < ROUNDS; round += 1) {
-    more = false;
-    for (const hand of hands)
-      if ((hand.from.writes.length || hand.from.handed.size) && handedTo(page, hand, heapAt, own))
-        more = true;
+// A called function writes into what it is handed: what is written into its parameter's object is written into each
+// argument's, unless it is words alone once the parameters stand for the call's arguments. A heap that newly holds
+// such a write hands it on, until none does.
+function handedInto(page: Page, passed: Passes, heapAt: HeapAt, own: Set<Binding>) {
+  const hands = new Map<Heap, Handing[]>();
+  for (const [param, entries] of passed) {
+    const from = heapAt(param);
+    for (const [arg, at] of entries) addTo(hands, from, { from, arg, at });
   }
+  const queue = [...hands.keys()];
+  for (let heap = queue.pop(); heap; heap = queue.pop())
+    for (const hand of hands.get(heap) ?? []) queue.push(...handedTo(page, hand, heapAt, own));
 }
 
 function reach(edges: Map<Binding, Binding[]>, starts: Iterable<Binding>): Set<Binding> {
@@ -819,6 +903,7 @@ const GIVES: Record<string, (page: Page, node: Ast) => void> = {
   ForOfStatement: looped,
   CallExpression: called,
   NewExpression: sited,
+  TaggedTemplateExpression: tagged,
   ThrowStatement: (page, node) => linked(page, caughtBy(page, node), node.argument),
   ReturnStatement: returned,
   YieldExpression: returned,

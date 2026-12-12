@@ -329,6 +329,36 @@ describe("a value is judged however an edit reaches the object a sink reads", ()
       "a holder's named member",
       ...before(`const holder = { d: DEFAULTS };\n  holder.d.avatar = ${FAR};`),
     ],
+    [
+      "a curried helper's parameter",
+      ...before(`const mk = () => (o) => {\n    o.avatar = ${FAR};\n  };\n  mk()(DEFAULTS);`),
+    ],
+    [
+      "a name given a curried helper",
+      ...before(
+        `const mk = () => (o) => {\n    o.avatar = ${FAR};\n  };\n  const w = mk();\n  w(DEFAULTS);`,
+      ),
+    ],
+    [
+      "a function taken from a list",
+      ...before(`[(o) => {\n    o.avatar = ${FAR};\n  }].forEach((f) => f(DEFAULTS));`),
+    ],
+    [
+      "a tag's parameter",
+      ...before(`const t = (s, o) => {\n    o.avatar = ${FAR};\n  };\n  t\`\${DEFAULTS}\`;`),
+    ],
+    [
+      "an object's method",
+      ...before(
+        `const h = {\n    set(o) {\n      o.avatar = ${FAR};\n    },\n  };\n  h.set(DEFAULTS);`,
+      ),
+    ],
+    [
+      "a class's method",
+      ...before(
+        `class W {\n    set(o) {\n      o.avatar = ${FAR};\n    }\n  }\n  new W().set(DEFAULTS);`,
+      ),
+    ],
   ])("refuses a value built in code written into the defaults through %s", (_, old, now) => {
     refused(PAGE, old, now);
   });
@@ -344,6 +374,8 @@ describe("a value is judged however an edit reaches the object a sink reads", ()
     ],
     ["a getter", "const h = {\n    get o() {\n      return P;\n    },\n  };\n  const Q = h.o;"],
     ["a generator", "function* gen() {\n    yield P;\n  }\n  const Q = gen().next().value;"],
+    ["concat", "const Q = [].concat(P)[0];"],
+    ["concat of a list", "const Q = [].concat([P])[0];"],
   ])("refuses a value built in code written through a name given %s", (_, copy) => {
     refused(PAGE, ...after(`${copy}\n  Q.avatar = ${FAR};`));
   });

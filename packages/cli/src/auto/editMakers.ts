@@ -459,6 +459,15 @@ function unknownPlaces(call: Call, frames: Frame[], scan: Scan, seen: Set<Ast>):
   ].flatMap(heldBy);
 }
 
+// A joined list also holds each argument: a list's elements, or the argument itself.
+const joined = (call: Call, frames: Frame[], scan: Scan, seen: Set<Ast>): Spot[] =>
+  call.name === "concat"
+    ? placesIn(call.args.map(argValue), frames, scan, seen).flatMap((one) => [
+        spread(one, ITEM),
+        inside(one, ITEM),
+      ])
+    : [];
+
 interface Called {
   call: Call;
   known: boolean;
@@ -476,7 +485,11 @@ function methodPlaces(
   if (name === "assign")
     return placesIn((node.arguments as unknown[]).slice(0, 1), frames, scan, seen);
   const result = callee.type === "MemberExpression" ? RESULTS.get(name) : undefined;
-  if (result) return result(placesOf(callee.object, frames, scan, seen));
+  if (result)
+    return [
+      ...result(placesOf(callee.object, frames, scan, seen)),
+      ...joined(call, frames, scan, seen),
+    ];
   return known ? [] : unknownPlaces(call, frames, scan, seen);
 }
 
@@ -913,6 +926,44 @@ function callbacksHanded(call: Call, frames: Frame[], scan: Scan): void {
   });
 }
 
+const UNNAMED = new Set(
+  "CallExpression NewExpression TaggedTemplateExpression MemberExpression ChainExpression AwaitExpression YieldExpression ThisExpression ImportExpression".split(
+    " ",
+  ),
+);
+
+const unnamedValue = (value: unknown): boolean =>
+  isAst(value) && (CHOSEN[value.type]?.(value).some(unnamedValue) ?? UNNAMED.has(value.type));
+
+function unnamedName(name: string, frames: Frame[], scan: Scan): boolean {
+  const given = writesOf(name, frames, scan).get(name) ?? [];
+  if (scan.loose.has(name) || given.some((one) => one.values.some(unnamedValue))) return true;
+  return frameOf(name, frames) !== undefined && !fnsCalled(name, frames, scan).length;
+}
+
+function unnamedCallee(call: Call, frames: Frame[], scan: Scan): boolean {
+  const { callee } = call;
+  if (callee.type === "Identifier") return unnamedName(call.name, frames, scan);
+  if (callee.type === "MemberExpression")
+    return callee.computed === true || scan.looseKeys.has(call.name);
+  return callee.type !== "Super" && !isFnNode(callee);
+}
+
+// A function no scan follows may write anything into what it is handed: each argument may hold what the call makes.
+function unnamedWrites(node: Ast, call: Call, frames: Frame[], scan: Scan): void {
+  const args = call.args.map(argValue).filter(isData);
+  if (!args.length) return;
+  const source = { values: [node], frames, plain: false };
+  scan.writes.push([
+    scan.tree,
+    () => {
+      if (!unnamedCallee(call, frames, scan)) return;
+      for (const object of placesIn(args, frames, scan, new Set()))
+        scan.aliases.write(object, [ANY], source, []);
+    },
+  ]);
+}
+
 const RUNS_ARGS = new Set(
   "forEach map flatMap filter some every find findIndex findLast findLastIndex reduce reduceRight sort toSorted replace replaceAll then catch finally from addEventListener removeEventListener setTimeout setInterval requestAnimationFrame queueMicrotask call add eventCallback".split(
     " ",
@@ -937,6 +988,7 @@ function onNew(node: Ast, frames: Frame[], scan: Scan): void {
   ranBy(call, fns, scan);
   scan.handing.push(handing(call, fns, frames, []));
   callbacksHanded(call, frames, scan);
+  unnamedWrites(node, call, frames, scan);
   sunkInto(
     callSinks(call, node.arguments as unknown[], libraryCall(call, fns, frames)),
     frames,
@@ -1195,6 +1247,7 @@ function onCall(node: Ast, frames: Frame[], scan: Scan): void {
   ranBy(call, site.fns, scan);
   scan.handing.push(handing(call, site.fns, frames, receiversOf(node, call)));
   callbacksHanded(call, frames, scan);
+  unnamedWrites(node, call, frames, scan);
   boundInto(node, frames, scan);
   for (const fn of site.fns) addTo(scan.callers, fn, site);
   tagSink(call, frames, scan);
@@ -1207,6 +1260,18 @@ function onCall(node: Ast, frames: Frame[], scan: Scan): void {
   const shows = ATTR_CALLS.has(call.name);
   sunkInto(callSinks(call, node.arguments as unknown[], library), frames, scan, shows);
   listSinks(call, frames, scan);
+}
+
+function onTagged(node: Ast, frames: Frame[], scan: Scan): void {
+  const quasi = node.quasi as Ast;
+  const tag = node.tag as Ast;
+  const name = calledName(tag) ?? "";
+  const args = [quasi, ...(quasi.expressions as unknown[])];
+  const call: Call = { callee: tag, name, args, unknown: false };
+  const fns = fnsNamed(tag, name, frames, scan);
+  ranBy(call, fns, scan);
+  scan.handing.push(handing(call, fns, frames, []));
+  unnamedWrites(node, call, frames, scan);
 }
 
 function markupTarget(target: unknown, value: unknown, frames: Frame[], scan: Scan): void {
@@ -1301,7 +1366,7 @@ const VISITS: Record<string, Visit> = {
   },
   ReturnStatement: (node, frames, scan) => returned(node.argument, frames, scan),
   YieldExpression: (node, frames, scan) => returned(node.argument, frames, scan),
-  TaggedTemplateExpression: (node, _, scan) => runParts(node.tag, scan),
+  TaggedTemplateExpression: onTagged,
   ForOfStatement: onLoop,
   ForInStatement: (node, frames, scan) => {
     onLoop(node, frames, scan);

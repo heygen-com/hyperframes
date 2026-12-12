@@ -6,9 +6,7 @@ export const ITERATES = new Set(
     " ",
   ),
 );
-const ELEMENTS = new Set(
-  "find findLast at pop shift slice filter concat flat reverse sort".split(" "),
-);
+const ELEMENTS = new Set("find findLast at pop shift slice filter flat reverse sort".split(" "));
 
 const NAME_ARGS = new Map(
   Object.entries({
@@ -55,7 +53,9 @@ const handedOver = (one: unknown): Ast => {
 
 // A call no rule covers may give back its object, anything it is handed, or what a function it is handed returns.
 function callFlows(call: Ast, callee: Ast, args: unknown[]): unknown[] {
-  if (ELEMENTS.has(calleeName(call))) return [callee.object];
+  const name = calleeName(call);
+  if (name === "concat") return [callee.object, ...args];
+  if (ELEMENTS.has(name)) return [callee.object];
   const own =
     callee.type === "MemberExpression" ? carried(callee.object) : { type: "Result", callee };
   return [own, ...args.map(handedOver)];
