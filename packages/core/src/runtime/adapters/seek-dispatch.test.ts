@@ -22,6 +22,31 @@ describe("seek-dispatch", () => {
     expect((handler.mock.calls[0][0] as CustomEvent).detail.time).toBe(2.5);
   });
 
+  it("both GPU adapter times already hold the seek time inside the listener", () => {
+    const gpuWindow = window as Window & { __hfThreeTime?: number; __hfTypegpuTime?: number };
+    delete gpuWindow.__hfThreeTime;
+    delete gpuWindow.__hfTypegpuTime;
+    const seen: Array<[number, number | undefined, number | undefined]> = [];
+    const handler = (event: Event) => {
+      seen.push([
+        (event as CustomEvent<HfSeekEventDetail>).detail.time,
+        gpuWindow.__hfThreeTime,
+        gpuWindow.__hfTypegpuTime,
+      ]);
+    };
+    window.addEventListener("hf-seek", handler);
+    // The Three adapter seeks first and dispatches; the TypeGPU adapter's
+    // dispatch for the same time is deduped, so its time must be current
+    // already when the first dispatch fires.
+    dispatchSeekEvent(1.5);
+    dispatchSeekEvent(2.5);
+    window.removeEventListener("hf-seek", handler);
+    expect(seen).toEqual([
+      [1.5, 1.5, 1.5],
+      [2.5, 2.5, 2.5],
+    ]);
+  });
+
   it("dispatchSeekEvent dedups consecutive same-time dispatches", () => {
     const handler = vi.fn();
     window.addEventListener("hf-seek", handler);
