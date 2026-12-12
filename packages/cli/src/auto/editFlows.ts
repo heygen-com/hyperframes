@@ -44,6 +44,9 @@ export function calleeName(call: Ast): string {
 
 export const spreadOf = (list: unknown): Ast => ({ type: "SpreadElement", argument: list });
 
+/** Past this many functions one call may run, a scan stops following the call into each of them. */
+export const FANOUT = 64;
+
 const PARAMS_AT = new Map<string, [number, number]>([
   ["call", [0, 1]],
   ["delayedCall", [1, 2]],
@@ -72,7 +75,6 @@ function tweenParams(node: Ast): Params[] {
   });
 }
 
-/** `tl.call(f, [a])`, `gsap.delayedCall(1, f, [a])`, or a tween's `onComplete: f` beside `onCompleteParams: [a]`. */
 export function paramsOf(node: Ast): Params[] {
   if (node.type === "ObjectExpression") return tweenParams(node);
   const name = calleeName(node);

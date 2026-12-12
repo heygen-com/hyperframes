@@ -330,21 +330,41 @@ document.getElementById("pic").src = f999().avatar;
   });
 });
 
-describe("a script with more tween param lists than a scan follows one by one", () => {
-  const tweens = (n: number) =>
-    Array.from(
-      { length: n },
-      (_, i) =>
-        `function f${i}(v) { v.seen = ${i}; }\nconst o${i} = { onComplete: f${i}, onCompleteParams: [look], x: ${i ? `o${i - 1}` : 0} };`,
-    ).join("\n");
-  const code = (n: number) => `const look = { fill: "#fff" };\n${tweens(n)}`;
+describe("a script with thousands of tween param lists", () => {
+  const tweens = Array.from(
+    { length: 2000 },
+    (_, i) =>
+      `function f${i}(v) { v.seen = ${i}; }\nconst o${i} = { onComplete: f${i}, onCompleteParams: [look] };`,
+  ).join("\n");
+  const page = (word: string) =>
+    `<!doctype html><html><body><script>const look = { fill: "#fff", word: "${word}" };\n${tweens}</script></body></html>`;
 
-  it("is judged whole past the limit, and its page is read in time", { timeout: 20_000 }, () => {
-    const few = scriptTree(code(8), "script");
-    expect(few && makersOf([few]).tangled.has(few)).toBe(false);
-    const many = scriptTree(code(2000), "script");
-    expect(many && makersOf([many]).tangled.has(many)).toBe(true);
-    const page = `<!doctype html><html><body><script>${code(2000)}</script></body></html>`;
-    expect(reachAdded(page, page)).toBeNull();
+  it("is read in time and not judged whole", { timeout: 30_000 }, () => {
+    const tree = scriptTree(`const look = {};\n${tweens}`, "script");
+    expect(tree && makersOf([tree]).tangled.has(tree)).toBe(false);
+    expect(reachAdded(page("One"), page("Two"))).toBeNull();
   });
+});
+
+describe("a script that calls thousands of functions by one key", () => {
+  const code = (n: number, table: (i: number) => string) =>
+    `const look = { fill: "#fff" };\n${Array.from({ length: n }, (_, i) => `${table(i)}\nt${i}.show(look);`).join("\n")}`;
+  it.each([
+    [
+      "named functions in tables",
+      (i: number) => `function f${i}(v) { v.seen = ${i}; }\nconst t${i} = { show: f${i} };`,
+    ],
+    ["methods written inline", (i: number) => `const t${i} = { show(v) { v.seen = ${i}; } };`],
+  ])(
+    "is judged whole past the limit, and its page is read in time, with %s",
+    (_, table) => {
+      const few = scriptTree(code(8, table), "script");
+      expect(few && makersOf([few]).tangled.has(few)).toBe(false);
+      const many = scriptTree(code(2000, table), "script");
+      expect(many && makersOf([many]).tangled.has(many)).toBe(true);
+      const page = `<!doctype html><html><body><script>${code(2000, table)}</script></body></html>`;
+      expect(reachAdded(page, page)).toBeNull();
+    },
+    30_000,
+  );
 });

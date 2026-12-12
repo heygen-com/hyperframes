@@ -415,6 +415,18 @@ describe("a value is judged however an edit reaches the object a sink reads", ()
     ],
     ["a method table's function", ...before(`${F}\n  const acts = { f };\n  acts.f(DEFAULTS);`)],
     [
+      "a call whose this is spread from a list",
+      ...before(`${F}\n  const a = [null, DEFAULTS];\n  f.call(...a);`),
+    ],
+    [
+      "a call whose this is spread from a literal",
+      ...before(`${F}\n  f.call(...[null, DEFAULTS]);`),
+    ],
+    [
+      "a method table's key given the function later",
+      ...before(`${F}\n  const acts = { f: () => 0 };\n  acts.f = f;\n  acts.f(DEFAULTS);`),
+    ],
+    [
       "a method table built after the call",
       ...before(
         `(() => {\n    ${F}\n    const run = () => acts.f(DEFAULTS);\n    const acts = { f };\n    run();\n  })();`,
@@ -462,17 +474,21 @@ ${at}
     kept(PAGE, old, now);
   });
 
-  const TABLE =
-    "function show(o) {\n    o.seen = 1;\n  }\n  const acts = { show };\n  acts.show(P);";
+  const SHOW = "function show(o) {\n    o.seen = 1;\n  }";
+  const TABLES = [
+    `${SHOW}\n  const acts = { show };\n  acts.show(P);`,
+    `${SHOW}\n  const acts = { show: () => 0 };\n  acts.show = show;\n  acts.show(P);`,
+  ];
   it.each([
     ["another picture", 'avatar: "assets/pic.png"', 'avatar: "assets/other.png"'],
     ["new words", 'lines: ["One", "Two"]', 'lines: ["Uno", "Dos"]'],
   ])("keeps %s on a page that calls its function through a method table", (_, old, now) => {
-    kept(
-      PAGE.replace(P_LINE, () => `${P_LINE}\n  ${TABLE}`),
-      old,
-      now,
-    );
+    for (const table of TABLES)
+      kept(
+        PAGE.replace(P_LINE, () => `${P_LINE}\n  ${table}`),
+        old,
+        now,
+      );
   });
 });
 

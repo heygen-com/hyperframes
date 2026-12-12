@@ -260,6 +260,8 @@ function forwardedArgs(how: string | null, args: unknown[]): unknown[] | null {
   return isAst(list) && list.type === "ArrayExpression" ? (list.elements as unknown[]) : null;
 }
 
+const isSpread = (node: unknown) => isAst(node) && node.type === "SpreadElement";
+
 export const forwards = (callee: Ast): boolean =>
   callee.type === "MemberExpression" &&
   FORWARDS.has(calledName(callee)) &&
@@ -267,8 +269,9 @@ export const forwards = (callee: Ast): boolean =>
 
 function ran(target: Ast, self: unknown, args: unknown[] | null): Call {
   if (!forwards(target)) return callOf(target, args);
-  if (!isAst(self) || self.type === "SpreadElement") return callOf(target, null);
-  return ran(self, args?.[0], args && forwardedArgs(calledName(target), args));
+  const given = args?.[0];
+  if (!isAst(self) || isSpread(self) || isSpread(given)) return callOf(target, null);
+  return ran(self, given, args && forwardedArgs(calledName(target), args));
 }
 
 export function effectiveCall(node: Ast): Call {

@@ -135,6 +135,15 @@ const MORE_WRITES: [string, string][] = [
   ],
   ["a method table's function", `${SET_FILL}\n  const acts = { setFill };\n  acts.setFill(look);`],
   [
+    "a call whose this is spread from a list",
+    `${SET_FILL}\n  const a = [null, look];\n  setFill.call(...a);`,
+  ],
+  ["a call whose this is spread from a literal", `${SET_FILL}\n  setFill.call(...[null, look]);`],
+  [
+    "a method table's key given the function later",
+    `${SET_FILL}\n  const acts = { setFill: () => 0 };\n  acts.setFill = setFill;\n  acts.setFill(look);`,
+  ],
+  [
     "a method table built after the call",
     `(() => {\n    ${SET_FILL}\n    const run = () => acts.setFill(look);\n    const acts = { setFill };\n    run();\n  })();`,
   ],

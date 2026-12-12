@@ -5,6 +5,7 @@
 import { createHash } from "node:crypto";
 import {
   calleeName,
+  FANOUT,
   ITERATES,
   keyLeaves,
   keyObjects,
@@ -527,10 +528,14 @@ function defined(page: Page, call: Ast): void {
   global?.sources.push({ how: "define", nodes: [(call.arguments as unknown[])[2] ?? null] });
 }
 
+function unlisted(node: Ast): unknown[] {
+  const [first, ...rest] = node.arguments as unknown[];
+  return isAst(first) && first.type === "SpreadElement" ? [first, ...rest] : rest.map(spreadOf);
+}
+
 function sited(page: Page, node: Ast): void {
   const call = effectiveCall(node);
-  const unlisted = call.unknown && !call.args.length;
-  const args = unlisted ? (node.arguments as unknown[]).slice(1).map(spreadOf) : call.args;
+  const args = call.unknown && !call.args.length ? unlisted(node) : call.args;
   page.calls.push({ callee: call.callee, args, node });
 }
 
@@ -678,7 +683,7 @@ function once<T>(make: () => T): () => T {
 type Called = [Ast[], boolean];
 
 interface Methods {
-  fns: Map<string, Set<Ast>>;
+  fns: Map<string, Ast[]>;
   /** Keys given something other than a function written there, or a getter: what they hold no scan names. */
   unnamed: Set<string>;
 }
@@ -705,15 +710,17 @@ const KEYED_FNS: Record<string, (node: Ast) => [string | null, unknown]> = {
   },
 };
 
-// A key given a name holds what a call by that name would run.
+// A key given a name holds what a call by that name would run, and may hold anything where that is no function.
 function keyedFns(page: Page, leaf: Ast, known: Known): Called {
   if (isFunctionLike(leaf)) return [[leaf], false];
-  return leaf.type === "Identifier" ? namedFns(page.refs.get(leaf), known) : [[], true];
+  if (leaf.type !== "Identifier") return [[], true];
+  const [fns, unnamed] = namedFns(page.refs.get(leaf), known);
+  return [fns, unnamed || !fns.length];
 }
 
-function keyInto(out: Methods, key: string, [fns, unnamed]: Called): void {
-  const held = out.fns.get(key) ?? new Set<Ast>();
-  out.fns.set(key, held);
+function keyInto(sets: Map<string, Set<Ast>>, out: Methods, key: string, [fns, unnamed]: Called) {
+  const held = sets.get(key) ?? new Set<Ast>();
+  sets.set(key, held);
   for (const fn of fns) held.add(fn);
   if (unnamed) out.unnamed.add(key);
 }
@@ -721,12 +728,14 @@ function keyInto(out: Methods, key: string, [fns, unnamed]: Called): void {
 /** The functions the page puts under each key, in an object, a class or a member, which a method call may run. */
 function methodsOf(page: Page, known: Known): Methods {
   const out: Methods = { fns: new Map(), unnamed: new Set() };
+  const sets = new Map<string, Set<Ast>>();
   for (const node of page.nodes) {
     const [key, value] = KEYED_FNS[node.type]?.(node) ?? [null, null];
     if (key === null) continue;
-    keyInto(out, key, [[], node.kind === "get"]);
-    for (const leaf of valueLeaves(value)) keyInto(out, key, keyedFns(page, leaf, known));
+    keyInto(sets, out, key, [[], node.kind === "get"]);
+    for (const leaf of valueLeaves(value)) keyInto(sets, out, key, keyedFns(page, leaf, known));
   }
+  for (const [key, held] of sets) out.fns.set(key, [...held]);
   return out;
 }
 
@@ -753,7 +762,7 @@ function methodFns(callee: Ast, known: Known): Called {
   if (callee.computed) return [[], true];
   const name = nameOf(callee.property) ?? "";
   const { fns, unnamed } = known.methods();
-  return [[...(fns.get(name) ?? [])], unnamed.has(name)];
+  return [fns.get(name) ?? [], unnamed.has(name)];
 }
 
 /** The functions a call may run, and whether it may run one nothing names. */
@@ -782,8 +791,9 @@ function passedBy(page: Page): Passes {
   };
   for (const site of page.calls) {
     const [fns, unnamed] = calleeFns(page, site.callee, known);
-    if (unnamed && !site.quiet) unnamedWrites(page, site);
-    for (const fn of fns) passedTo(page, fn, site.args, out);
+    const many = fns.length > FANOUT;
+    if ((unnamed || many) && !site.quiet) unnamedWrites(page, site);
+    if (!many) for (const fn of fns) passedTo(page, fn, site.args, out);
   }
   return out;
 }
