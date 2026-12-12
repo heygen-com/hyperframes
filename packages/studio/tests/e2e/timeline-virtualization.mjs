@@ -39,6 +39,7 @@ import {
   shouldCompareWithBase,
   TIMING_ATTEMPTS,
   timingPassed,
+  writeAllToStream,
 } from "./timeline-viewport-verdict.mjs";
 
 const compareBaseFlagIndex = process.argv.indexOf("--compare-base-from");
@@ -407,7 +408,7 @@ try {
       memoryReturned,
     },
   };
-  console.log(JSON.stringify(evidence, null, 2));
+  await writeAllToStream(process.stdout, `${JSON.stringify(evidence, null, 2)}\n`);
   exitCode = gatePassed({
     directScrollApproved: directScrollGate.decision === "approved",
     attempts,
@@ -452,7 +453,7 @@ async function runLazyBaseComparison(evidencePath) {
     ? await measureAgainstBase(budgets, limits)
     : null;
   const { evidence, passed } = applyBaseComparison(phase1, againstBase);
-  console.log(JSON.stringify(evidence, null, 2));
+  await writeAllToStream(process.stdout, `${JSON.stringify(evidence, null, 2)}\n`);
   process.exit(passed ? 0 : 1);
 }
 

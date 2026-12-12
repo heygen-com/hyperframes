@@ -173,3 +173,10 @@ export function applyBaseComparison(evidence, againstBase) {
     passed: gatePassed({ directScrollApproved, attempts, againstBase, memoryReturned }),
   };
 }
+
+/** Flush the entire payload to a piped stream before process.exit so >64 KiB JSON never truncates. */
+export function writeAllToStream(stream, text) {
+  return new Promise((resolve, reject) => {
+    stream.write(text, (error) => (error ? reject(error) : resolve()));
+  });
+}
