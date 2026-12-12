@@ -73,4 +73,15 @@ describe("MEDIA_VISUAL_STYLE_PROPERTIES", () => {
     expect(MEDIA_VISUAL_STYLE_PROPERTIES).toContain("transform");
     expect(MEDIA_VISUAL_STYLE_PROPERTIES).toContain("opacity");
   });
+
+  // The replacement frame hides the <video>, so paint set on the video itself
+  // (letterbox background, shadow, outline) must be copied or export loses it.
+  it("includes the video paint properties", () => {
+    expect(MEDIA_VISUAL_STYLE_PROPERTIES).toContain("background-color");
+    expect(MEDIA_VISUAL_STYLE_PROPERTIES).toContain("box-shadow");
+    expect(MEDIA_VISUAL_STYLE_PROPERTIES).toContain("outline-width");
+    expect(MEDIA_VISUAL_STYLE_PROPERTIES).toContain("outline-style");
+    expect(MEDIA_VISUAL_STYLE_PROPERTIES).toContain("outline-color");
+    expect(MEDIA_VISUAL_STYLE_PROPERTIES).toContain("outline-offset");
+  });
 });
