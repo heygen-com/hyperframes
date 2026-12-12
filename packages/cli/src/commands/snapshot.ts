@@ -1392,6 +1392,7 @@ async function captureSnapshotsFrom(
   }> = [];
   const replaced: string[] = [];
   const warnings: string[] = [];
+  const pageErrors: string[] = [];
   let unreadVideoFrames = 0;
   let completed = false;
   const numFrames = opts.frames ?? 5;
@@ -1440,6 +1441,15 @@ async function captureSnapshotsFrom(
         browserGpuMode: opts.browserGpuMode,
         prelaunched,
         beforeNavigate: async (target) => {
+          target.on("pageerror", (error) => {
+            const message = normalizeErrorMessage(error);
+            if (
+              message.includes("Unexpected token '<'") ||
+              message.includes("Unexpected token '&lt;'")
+            )
+              return;
+            if (!pageErrors.includes(message)) pageErrors.push(message);
+          });
           if (transitions === "as-render") await drawTransitionsAsRender(target);
           if (heldVideoIds.length > 0)
             await target.evaluateOnNewDocument(
@@ -1462,6 +1472,7 @@ async function captureSnapshotsFrom(
     try {
       if (renderReadyTimedOut)
         throw await renderNotReadyError(page, opts.timeout ?? RENDER_READY_TIMEOUT_MS);
+      warnPageErrors(pageErrors, warnings);
       // Font verification — split into loaded / errored / unused. Only status
       // "error" is a real failure; a face still "unloaded"/"loading" after
       // document.fonts.ready + the settle wait was simply never requested by any
@@ -1767,6 +1778,7 @@ async function captureSnapshotsFrom(
       await chromeBrowser.close();
     }
   } finally {
+    warnPageErrors(pageErrors, warnings);
     try {
       if (server) await server.close();
     } finally {
@@ -1823,6 +1835,17 @@ interface CapturedSnapshots {
   review?: { plan: ReviewPlan; frames: Array<ReviewFrame & { path: string }> };
   /** Each live-captured still's visible elements, by its absolute path; only under --elements. */
   elements?: ReadonlyMap<string, SnapshotFrameElements>;
+}
+
+// A script that throws before registering its timeline leaves background-only stills; name it.
+function warnPageErrors(pageErrors: string[], warnings: string[]): void {
+  for (const message of pageErrors.splice(0)) {
+    const warning =
+      `The page threw: ${message}. Anything the script builds after that point ` +
+      "is missing from these frames. Run hyperframes check for the full report.";
+    warnings.push(warning);
+    console.warn(`   ${c.warn("⚠")} ${terminalText(warning)}`);
+  }
 }
 
 function warnUnsettledImages(images: UnsettledImages, time: number, warnings: string[]): void {
