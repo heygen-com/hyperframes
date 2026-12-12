@@ -111,13 +111,13 @@ The filesystem adapter (`@hyperframes/sdk/adapters/fs`) writes to a local direct
 ```typescript
 import { openComposition } from "@hyperframes/sdk";
 import { createFsAdapter } from "@hyperframes/sdk/adapters/fs";
-import { readFile } from "node:fs/promises";
 
-// Load the current HTML from disk (or use a template string on first run).
-const html = await readFile("./project/index.html", "utf8").catch(() => "<div></div>");
+const adapter = createFsAdapter({ root: "./project" });
+const html = (await adapter.read("index.html")) ??
+  `<div class="clip" data-start="0" data-duration="5" data-hf-id="hf-title">Launch day</div>`;
 
 const comp = await openComposition(html, {
-  persist: createFsAdapter({ root: "./project" }),
+  persist: adapter,
   persistPath: "index.html",
 });
 
