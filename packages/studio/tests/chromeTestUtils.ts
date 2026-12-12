@@ -1,18 +1,51 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { inspect } from "node:util";
-import puppeteer, { TimeoutError, type Browser, type Page } from "puppeteer-core";
+import puppeteer, {
+  TimeoutError,
+  type Browser,
+  type BrowserContext,
+  type Page,
+} from "puppeteer-core";
 import type { Plugin } from "esbuild";
 import { browserVersion, findSystemChrome } from "../vite.browser";
 import { LAUNCH_ATTEMPTS, LAUNCH_TIMEOUT_MS } from "./chromeLaunchBudget";
 
 const require = createRequire(import.meta.url);
+export const SHARED_CHROME_WS_ENV = "HF_STUDIO_SHARED_CHROME_WS";
+let cachedGsapSource: string | undefined;
+let cachedRuntimeSource: string | undefined;
 
-/** Headless Chrome with the e2e launcher's flags. A launch stuck past 20 s (seen on Windows runners)
- * is killed and tried once more. On Windows Puppeteer reports it as "already running", not a timeout. */
-export async function launchTestChrome(
-  launch: typeof puppeteer.launch = (options) => puppeteer.launch(options),
-): Promise<Browser> {
+function wrapSharedBrowser(connected: Browser, context: BrowserContext): Browser {
+  const close = async () => {
+    await context.close().catch(() => undefined);
+    await connected.disconnect().catch(() => undefined);
+  };
+  return new Proxy(connected, {
+    get(target, prop, receiver) {
+      if (prop === "newPage") return context.newPage.bind(context);
+      if (prop === "pages") return context.pages.bind(context);
+      if (prop === "close") return close;
+      if (prop === "process") return () => null;
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
+async function connectSharedChrome(wsEndpoint: string): Promise<Browser | null> {
+  let connected: Browser | undefined;
+  try {
+    connected = await puppeteer.connect({ browserWSEndpoint: wsEndpoint });
+    const context = await connected.createBrowserContext();
+    return wrapSharedBrowser(connected, context);
+  } catch {
+    await connected?.disconnect().catch(() => undefined);
+    return null;
+  }
+}
+
+async function launchDedicatedChrome(runLaunch: typeof puppeteer.launch): Promise<Browser> {
   const executablePath = findSystemChrome();
   if (!executablePath) throw new Error("no Chrome found: set HYPERFRAMES_BROWSER_PATH");
   const options = {
@@ -31,7 +64,7 @@ export async function launchTestChrome(
     const killStuckLaunch = new AbortController();
     const deadline = setTimeout(() => killStuckLaunch.abort(), LAUNCH_TIMEOUT_MS);
     try {
-      const browser = await launch({ ...options, signal: killStuckLaunch.signal });
+      const browser = await runLaunch({ ...options, signal: killStuckLaunch.signal });
       console.info(
         `[studio-test-chrome] launch ${attempt}/${LAUNCH_ATTEMPTS} ready after ${Date.now() - startedAt} ms`,
       );
@@ -50,6 +83,16 @@ export async function launchTestChrome(
     }
   }
   throw new Error("Chrome launch attempts exhausted");
+}
+
+/** Headless Chrome with the e2e launcher's flags. A launch stuck past 20 s (seen on Windows runners)
+ * is killed and tried once more. On Windows Puppeteer reports it as "already running", not a timeout. */
+export async function launchTestChrome(launch?: typeof puppeteer.launch): Promise<Browser> {
+  if (!launch && process.env[SHARED_CHROME_WS_ENV]) {
+    const shared = await connectSharedChrome(process.env[SHARED_CHROME_WS_ENV]);
+    if (shared) return shared;
+  }
+  return launchDedicatedChrome(launch ?? ((options) => puppeteer.launch(options)));
 }
 
 /** Closes a test Chrome, killing it when close hangs (seen on Windows runners) so the test never times out. */
@@ -96,12 +139,13 @@ const GSAP_CDN_TAG = /<script src="[^"]*\/gsap\.min\.js"><\/script>/;
 /** Shows `html` with the HyperFrames runtime. Its GSAP CDN script tag is replaced by the script itself, so the
  * page makes no request at all and `load` waits on nothing outside the page. */
 export async function showWithRuntime(page: Page, html: string): Promise<void> {
-  const gsap = readFileSync(require.resolve("gsap/dist/gsap.min.js"), "utf8");
+  cachedGsapSource ??= readFileSync(require.resolve("gsap/dist/gsap.min.js"), "utf8");
+  cachedRuntimeSource ??= readFileSync(require.resolve("@hyperframes/core/runtime"), "utf8");
   await page.setContent(
-    html.replace(GSAP_CDN_TAG, () => `<script>${gsap}</script>`),
+    html.replace(GSAP_CDN_TAG, () => `<script>${cachedGsapSource}</script>`),
     { waitUntil: "load" },
   );
-  await page.evaluate(readFileSync(require.resolve("@hyperframes/core/runtime"), "utf8"));
+  await page.evaluate(cachedRuntimeSource);
   await page.waitForFunction(() => "__player" in window);
 }
 

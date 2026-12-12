@@ -1,6 +1,11 @@
-import { TimeoutError, type Browser } from "puppeteer-core";
+import puppeteer, { TimeoutError, type Browser } from "puppeteer-core";
 import { describe, expect, it, vi } from "vitest";
-import { closeTestChrome, launchTestChrome, launchTestChromeWith } from "./chromeTestUtils";
+import {
+  closeTestChrome,
+  launchTestChrome,
+  launchTestChromeWith,
+  SHARED_CHROME_WS_ENV,
+} from "./chromeTestUtils";
 import { LAUNCH_ATTEMPTS, LAUNCH_TIMEOUT_MS } from "./chromeLaunchBudget";
 
 vi.mock("../vite.browser", () => ({
@@ -137,6 +142,49 @@ describe("launchTestChrome", () => {
     await expect(launchTestChrome(launch)).rejects.toThrow("no such file");
     expect(launch).toHaveBeenCalledOnce();
   });
+
+  it("connects to the shared Chrome with an isolated context and disconnects without killing it", async () => {
+    const page = { id: "isolated-page" };
+    const contextNewPage = vi.fn(async () => page);
+    const contextClose = vi.fn(async () => undefined);
+    const disconnect = vi.fn(async () => undefined);
+    const sharedClose = vi.fn(async () => undefined);
+    const sharedKill = vi.fn();
+    const shared = {
+      createBrowserContext: vi.fn(async () => ({
+        newPage: contextNewPage,
+        pages: vi.fn(async () => [page]),
+        close: contextClose,
+      })),
+      disconnect,
+      close: sharedClose,
+      process: () => ({ kill: sharedKill }),
+    } as unknown as Browser;
+    const connectSpy = vi.spyOn(puppeteer, "connect").mockResolvedValueOnce(shared);
+    const launchSpy = vi.spyOn(puppeteer, "launch");
+    const prev = process.env[SHARED_CHROME_WS_ENV];
+    process.env[SHARED_CHROME_WS_ENV] = "ws://127.0.0.1:9222/devtools/browser/test";
+    try {
+      const browser = await launchTestChrome();
+      expect(connectSpy).toHaveBeenCalledWith({
+        browserWSEndpoint: "ws://127.0.0.1:9222/devtools/browser/test",
+      });
+      expect(launchSpy).not.toHaveBeenCalled();
+      await expect(browser.newPage({ type: "window" })).resolves.toBe(page);
+      expect(contextNewPage).toHaveBeenCalledWith({ type: "window" });
+      expect(browser.process()).toBeNull();
+      await closeTestChrome(browser);
+      expect(contextClose).toHaveBeenCalledOnce();
+      expect(disconnect).toHaveBeenCalledOnce();
+      expect(sharedClose).not.toHaveBeenCalled();
+      expect(sharedKill).not.toHaveBeenCalled();
+    } finally {
+      if (prev === undefined) delete process.env[SHARED_CHROME_WS_ENV];
+      else process.env[SHARED_CHROME_WS_ENV] = prev;
+      connectSpy.mockRestore();
+      launchSpy.mockRestore();
+    }
+  });
 });
 
 describe("launchTestChromeWith", () => {
@@ -159,5 +207,14 @@ describe("browser project", () => {
     }[];
     const browser = projects.find((project) => project.test?.name === "browser");
     expect(browser?.test?.hookTimeout).toBeGreaterThan(LAUNCH_TIMEOUT_MS * LAUNCH_ATTEMPTS);
+    const flatten = (items: unknown): unknown[] =>
+      Array.isArray(items) ? items.flatMap(flatten) : [items];
+    const pluginNames = flatten(config.plugins ?? []).map((plugin: unknown) =>
+      plugin && typeof plugin === "object" && "name" in plugin
+        ? String((plugin as { name?: unknown }).name)
+        : "",
+    );
+    expect(pluginNames.some((name: string) => name.startsWith("@tailwindcss/vite:"))).toBe(false);
+    expect(pluginNames).not.toContain("studio-dev-api");
   }, 30_000); // loading the real vite config took over 5 s on a busy CI runner
 });
