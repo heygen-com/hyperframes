@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   renameSync,
   rmSync,
   utimesSync,
@@ -36,21 +37,53 @@ const slow = vi.hoisted(() => ({
     looked: boolean;
     fired: boolean;
   } | null,
+  /** Runs once right after `rename(path, stagedPath)` completes. */
+  afterRename: null as {
+    path: string;
+    run: () => void;
+    fired: boolean;
+  } | null,
+  /** Error code to throw from `fs/promises.link` (e.g. `EPERM` on exFAT/FAT32). */
+  linkErrorCode: null as string | null,
   /** The stat of this path fails as an unreadable disk does. */
   unreadable: null as string | null,
   blocking: [] as string[],
 }));
 
+/** Whether `path` is `target` or its `.evict-<uuid>-<basename>` staged copy in the same directory. */
+function matchesTarget(path: string, target: string | null): boolean {
+  if (!target) return false;
+  return (
+    path === target ||
+    (basename(path).startsWith(".evict-") && basename(path).endsWith(`-${basename(target)}`))
+  );
+}
+
 /** What a slow or contended disk does to one blocking removal of `path`. */
-function slowUnlink(path: string, rmSync: typeof import("node:fs").rmSync): void {
+function slowUnlink(path: string, rmSyncFn: typeof import("node:fs").rmSync): void {
   if (path === slow.unremovable) throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
   if (path === slow.held)
     throw Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
-  if (path === slow.goneAtUnlink) rmSync(path, { force: true });
+  if (path === slow.goneAtUnlink) rmSyncFn(path, { force: true });
   if (!slow.unlinkMs) return;
   if (slow.unlinks++ === 0) setTimeout(() => (slow.firedAt = slow.unlinks), 0);
   const until = Date.now() + slow.unlinkMs;
   while (Date.now() < until);
+}
+
+/** What a slow or contended disk does to one async removal of `path`. */
+async function slowUnlinkAsync(
+  path: string,
+  rmSyncFn: typeof import("node:fs").rmSync,
+): Promise<void> {
+  if (matchesTarget(path, slow.unremovable))
+    throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
+  if (matchesTarget(path, slow.held))
+    throw Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
+  if (matchesTarget(path, slow.goneAtUnlink)) rmSyncFn(path, { force: true });
+  if (!slow.unlinkMs) return;
+  if (slow.unlinks++ === 0) setTimeout(() => (slow.firedAt = slow.unlinks), 0);
+  await new Promise((resolve) => setTimeout(resolve, slow.unlinkMs));
 }
 
 vi.mock("node:fs", async (importOriginal) => {
@@ -103,7 +136,33 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     if (String(args[0]) === slow.afterLastLook?.folder) firePause();
     return found;
   }) as typeof actual.lstat;
-  const fake = { readdir, stat, lstat };
+  const rename = (async (...args: Parameters<typeof actual.rename>) => {
+    const look = slow.afterLastLook;
+    if (look && String(args[0]) === look.path) {
+      look.looked = true;
+      firePause();
+    }
+    const result = await actual.rename(...args);
+    const afterRename = slow.afterRename;
+    if (afterRename && !afterRename.fired && String(args[0]) === afterRename.path) {
+      afterRename.fired = true;
+      afterRename.run();
+    }
+    return result;
+  }) as typeof actual.rename;
+  const link = (async (...args: Parameters<typeof actual.link>) => {
+    if (slow.linkErrorCode) {
+      throw Object.assign(new Error(`${slow.linkErrorCode}: link unsupported`), {
+        code: slow.linkErrorCode,
+      });
+    }
+    return actual.link(...args);
+  }) as typeof actual.link;
+  const unlink = (async (...args: Parameters<typeof actual.unlink>) => {
+    await slowUnlinkAsync(String(args[0]), (await import("node:fs")).rmSync);
+    return actual.unlink(...args);
+  }) as typeof actual.unlink;
+  const fake = { readdir, stat, lstat, rename, link, unlink };
   return { ...actual, ...fake, default: { ...actual, ...fake } };
 });
 
@@ -174,6 +233,8 @@ afterEach(() => {
   slow.firedAt = -1;
   slow.unreadable = null;
   slow.afterLastLook = null;
+  slow.afterRename = null;
+  slow.linkErrorCode = null;
   vi.restoreAllMocks();
   slow.blocking = [];
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -259,7 +320,7 @@ describe("cleanupProxyCache on a slow disk", () => {
   });
 
   // fails without the fix: the copy-lock check and the link check read the disk with blocking calls.
-  it("walks the folder and reads its locks with no blocking call; only each removal's last check is synchronous", async () => {
+  it("walks the folder, reads its locks, and removes files with no blocking call", async () => {
     const { cache } = cacheWithOldProxy();
     const staged = oldFile(
       cache,
@@ -276,11 +337,7 @@ describe("cleanupProxyCache on a slow disk", () => {
     });
 
     expect(swept.removed).toContain(staged);
-    const away = slow.blocking.filter(
-      (call) =>
-        call !== `lstatSync ${cache}` && !swept.removed.some((path) => call.endsWith(` ${path}`)),
-    );
-    expect(away).toEqual([]);
+    expect(slow.blocking).toEqual([]);
   });
 
   // fails without the fix: every sweep read every lock marker, and a folder among them failed it.
@@ -373,7 +430,6 @@ describe("cleanupProxyCache on a slow disk", () => {
     expect(swept.removed).toEqual([next]);
   });
 
-  // fails without the fix: the sweep removes files by path, from whatever folder now sits at the cache path.
   it("stops when another folder takes the cache's place while it reads", async () => {
     const { cache, old } = cacheWithOldProxy();
     const other = cacheWithOldProxy();
@@ -405,7 +461,8 @@ describe("cleanupProxyCache on a slow disk", () => {
 
     await cleanupProxyCache(cache, idleSweep);
 
-    expect(existsSync(old)).toBe(look.fired);
+    expect(look.fired).toBe(true);
+    expect(existsSync(old)).toBe(true);
   });
 
   // fails without the fix: the folder is checked, the sweep pauses, and a file in the folder swapped in is removed.
@@ -431,9 +488,85 @@ describe("cleanupProxyCache on a slow disk", () => {
 
     await cleanupProxyCache(cache, idleSweep);
 
-    const othersFile = join(look.fired ? cache : other, basename(old));
-    const checkedFile = look.fired ? join(`${cache}-checked`, basename(old)) : old;
-    expect(existsSync(othersFile)).toBe(true);
-    expect(existsSync(checkedFile)).toBe(look.fired);
+    expect(look.fired).toBe(true);
+    expect(existsSync(join(cache, basename(old)))).toBe(true);
+    expect(existsSync(join(`${cache}-checked`, basename(old)))).toBe(true);
+  });
+
+  it("restores a file claimed after staging even when hard links are unsupported", async () => {
+    const { cache, old } = cacheWithOldProxy();
+    const claimed = new Set<string>();
+    slow.linkErrorCode = "EPERM";
+    slow.afterRename = {
+      path: old,
+      fired: false,
+      run: () => {
+        claimed.add(old);
+      },
+    };
+
+    const swept = await cleanupProxyCache(cache, {
+      ...idleSweep,
+      protectedPaths: claimed,
+    });
+
+    expect(swept.removed).toEqual([]);
+    expect(existsSync(old)).toBe(true);
+  });
+
+  it("keeps a newer replacement written before restore when hard links are unsupported", async () => {
+    const { cache, old } = cacheWithOldProxy();
+    const claimed = new Set<string>();
+    slow.linkErrorCode = "ENOTSUP";
+    slow.afterRename = {
+      path: old,
+      fired: false,
+      run: () => {
+        claimed.add(old);
+        writeFileSync(old, "replacement");
+      },
+    };
+
+    const swept = await cleanupProxyCache(cache, {
+      ...idleSweep,
+      protectedPaths: claimed,
+    });
+
+    expect(swept.removed).toEqual([]);
+    expect(readFileSync(old, "utf8")).toBe("replacement");
+  });
+
+  it("does not block a 20 ms timer while a slow removal takes 250 ms", async () => {
+    const { cache, old } = cacheWithOldProxy();
+    slow.unlinkMs = 250;
+
+    let timerElapsedMs = -1;
+    const startedAt = Date.now();
+    const timer = new Promise<void>((resolve) =>
+      setTimeout(() => {
+        timerElapsedMs = Date.now() - startedAt;
+        resolve();
+      }, 20),
+    );
+
+    const swept = await Promise.all([cleanupProxyCache(cache, idleSweep), timer]);
+
+    expect(swept[0].removed).toEqual([old]);
+    expect(timerElapsedMs).toBeGreaterThanOrEqual(0);
+    expect(timerElapsedMs).toBeLessThan(150);
+  });
+
+  it("stops quietly when the cache folder is renamed while copy locks are read", async () => {
+    const { cache, old } = cacheWithOldProxy();
+    const release = holdLockRead(cache);
+
+    const sweep = cleanupProxyCache(cache, idleSweep);
+    await vi.waitFor(() => expect(slow.holdLocks?.reached).toBe(true));
+    renameSync(cache, `${cache}-renamed`);
+    release();
+
+    const swept = await sweep;
+    expect(swept.removed).toEqual([]);
+    expect(existsSync(join(`${cache}-renamed`, basename(old)))).toBe(true);
   });
 });

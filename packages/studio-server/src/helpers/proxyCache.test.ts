@@ -327,4 +327,28 @@ describe("cleanupProxyCache", () => {
     expect(second.skipped).toBe(true);
     expect(existsSync(path)).toBe(true);
   });
+
+  it("keeps recently staged .evict leftovers and sweeps aged ones by ctime", async () => {
+    const cache = cacheDir();
+    const now = Date.now();
+    const hour = 60 * 60 * 1000;
+    const stagedEvict = join(cache, `.evict-${randomUUID()}-${basename(proxy(cache, "evict"))}`);
+    writeEntry(stagedEvict, 4, now - 40 * 24 * hour);
+
+    const first = await cleanupProxyCache(cache, {
+      now,
+      staleTempMs: hour,
+      minSweepIntervalMs: 0,
+    });
+    expect(first.removed).toEqual([]);
+    expect(existsSync(stagedEvict)).toBe(true);
+
+    const second = await cleanupProxyCache(cache, {
+      now: now + 2 * hour,
+      staleTempMs: hour,
+      minSweepIntervalMs: 0,
+    });
+    expect(second.removed).toEqual([stagedEvict]);
+    expect(existsSync(stagedEvict)).toBe(false);
+  });
 });
