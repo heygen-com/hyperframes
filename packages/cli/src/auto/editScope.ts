@@ -48,29 +48,96 @@ const plainFunction = (node: Ast) =>
 interface Declared {
   vars: Set<string>;
   functions: Set<string>;
-  lexical: Set<string>;
+  lifted: Ast[];
 }
 
-// A var may not share a name a catch pattern binds, so a block function of that name stays in its block.
-const lexicalOf = (child: Ast): string[] =>
-  child.type === "CatchClause" && isAst(child.param) && child.param.type !== "Identifier"
-    ? boundBy(child.param)
-    : lexicalIn([child]);
+interface Around {
+  own: ReadonlySet<string>;
+  inner: ReadonlySet<string>;
+}
 
-function declaredBelow(node: Ast, found: Declared): void {
+const withNames = (names: ReadonlySet<string>, more: string[]) =>
+  more.length ? new Set([...names, ...more]) : names;
+
+const blockStatements = (node: Ast): unknown[] | null => {
+  if (node.type === "BlockStatement") return node.body as unknown[];
+  return node.type === "SwitchStatement"
+    ? (node.cases as Ast[]).flatMap((one) => one.consequent as unknown[])
+    : null;
+};
+
+const HEADS: Record<string, (node: Ast) => unknown> = {
+  ForStatement: (node) => node.init,
+  ForInStatement: (node) => node.left,
+  ForOfStatement: (node) => node.left,
+};
+
+function headNames(node: Ast): string[] {
+  if (node.type === "CatchClause")
+    return isAst(node.param) && node.param.type !== "Identifier" ? boundBy(node.param) : [];
+  const head = HEADS[node.type]?.(node);
+  return head === undefined ? [] : lexicalIn([head]);
+}
+
+const nonPlain = (statements: unknown[]) =>
+  lexicalIn(statements.filter((one) => isAst(one) && !plainFunction(one)));
+
+// A block function is copied to its function's name unless a var of that name would clash with a let, a class, a
+// catch pattern or another block's function around it: `own` is what a function directly inside `node` clashes with.
+function aroundOf(node: Ast, around: Around): Around {
+  const statements = blockStatements(node);
+  if (statements)
+    return {
+      own: withNames(around.inner, nonPlain(statements)),
+      inner: withNames(around.inner, lexicalIn(statements)),
+    };
+  if (node.type === "SwitchCase") return around;
+  const inner = withNames(around.inner, headNames(node));
+  return { own: inner, inner };
+}
+
+function lift(fn: Ast, clashes: ReadonlySet<string>, found: Declared): void {
+  const name = nameOf(fn.id);
+  if (name === null || clashes.has(name)) return;
+  found.functions.add(name);
+  found.lifted.push(fn);
+}
+
+function declaredBelow(node: Ast, found: Declared, around: Around): void {
+  const at = aroundOf(node, around);
   for (const child of childrenOf(node)) {
     for (const name of varDeclared(child)) found.vars.add(name);
-    if (plainFunction(child)) for (const name of boundBy(child.id)) found.functions.add(name);
-    else for (const name of lexicalOf(child)) found.lexical.add(name);
-    if (!opensVars(child)) declaredBelow(child, found);
+    if (plainFunction(child)) lift(child, at.own, found);
+    if (!opensVars(child)) declaredBelow(child, found, at);
+  }
+}
+
+function bodyOf(node: Ast): unknown[] {
+  const body = isFunctionNode(node) && isAst(node.body) ? node.body.body : node.body;
+  return Array.isArray(body) ? body : [];
+}
+
+const HOISTED = new WeakSet<Ast>();
+
+export const liftedOut = (fn: Ast) => HOISTED.has(fn);
+
+function bodyDeclared(node: Ast, found: Declared): void {
+  const statements = bodyOf(node).filter(isAst);
+  const params = isFunctionNode(node) ? (node.params as unknown[]).flatMap(boundBy) : [];
+  const top = new Set([...params, ...lexicalIn(statements.filter((one) => !isFunctionNode(one)))]);
+  for (const child of statements) {
+    for (const name of varDeclared(child)) found.vars.add(name);
+    if (plainFunction(child)) found.functions.add(nameOf(child.id) ?? "");
+    else if (!opensVars(child)) declaredBelow(child, found, { own: top, inner: top });
   }
 }
 
 export function varsIn(node: Ast, into: Set<string>, hoistBlockFunctions = false): Set<string> {
-  const found: Declared = { vars: into, functions: new Set(), lexical: new Set() };
-  declaredBelow(node, found);
-  if (hoistBlockFunctions)
-    for (const name of found.functions) if (!found.lexical.has(name)) into.add(name);
+  const found: Declared = { vars: into, functions: new Set(), lifted: [] };
+  bodyDeclared(node, found);
+  if (!hoistBlockFunctions) return into;
+  for (const name of found.functions) into.add(name);
+  for (const fn of found.lifted) HOISTED.add(fn);
   return into;
 }
 
@@ -88,6 +155,9 @@ const BODY_VARS = new WeakMap<Ast, string[]>();
 const strictPrologue = (statements: unknown) =>
   Array.isArray(statements) &&
   statements.some((one) => isAst(one) && one.directive === "use strict");
+
+export const sloppyScript = (tree: Ast) =>
+  tree.sourceType !== "module" && !strictPrologue(tree.body);
 
 const blockBody = (node: Ast): Ast | null =>
   isFunctionNode(node) && isAst(node.body) && node.body.type === "BlockStatement"
@@ -115,7 +185,10 @@ const READ = new WeakSet<Ast>();
 
 function programNames(node: Ast): string[] {
   const module = node.sourceType === "module";
-  if (!READ.has(node)) bodiesIn(node, module || strictPrologue(node.body));
+  if (!READ.has(node)) {
+    bodiesIn(node, module || strictPrologue(node.body));
+    if (!module) varsIn(node, new Set(), !strictPrologue(node.body));
+  }
   READ.add(node);
   return [...(module ? varsIn(node, new Set()) : []), ...lexicalIn(node.body as unknown[])];
 }
@@ -187,16 +260,23 @@ function forwardedArgs(how: string | null, args: unknown[]): unknown[] | null {
   return isAst(list) && list.type === "ArrayExpression" ? (list.elements as unknown[]) : null;
 }
 
-function forwarded(node: Ast): Call | null {
-  const callee = node.callee as Ast;
-  const how = calledName(callee);
-  const target = callee.object;
-  if (!FORWARDS.has(how) || !isAst(target) || target.type === "Super") return null;
-  return callOf(target, forwardedArgs(how, node.arguments as unknown[]));
+const isSpread = (node: unknown) => isAst(node) && node.type === "SpreadElement";
+
+export const forwards = (callee: Ast): boolean =>
+  callee.type === "MemberExpression" &&
+  FORWARDS.has(calledName(callee)) &&
+  (callee.object as Ast).type !== "Super";
+
+function ran(target: Ast, self: unknown, args: unknown[] | null): Call {
+  if (!forwards(target)) return callOf(target, args);
+  const given = args?.[0];
+  if (!isAst(self) || isSpread(self) || isSpread(given)) return callOf(target, null);
+  return ran(self, given, args && forwardedArgs(calledName(target), args));
 }
 
 export function effectiveCall(node: Ast): Call {
-  const call = forwarded(node) ?? callOf(node.callee as Ast, node.arguments as unknown[]);
+  const callee = node.callee as Ast;
+  const call = ran(callee, callee.object, node.arguments as unknown[]);
   const spread = call.args.some((one) => isAst(one) && one.type === "SpreadElement");
   return spread ? { ...call, unknown: true } : call;
 }
