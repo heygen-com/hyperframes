@@ -44,7 +44,9 @@ import { getHdrEncoderColorParams, hdrFrameTagsFilter, streamColourTagArgs } fro
 import { retrySpawnWhileLocked } from "../utils/spawnLockRetry.js";
 import { withEvenDimensionPad } from "../utils/evenDimensions.js";
 import {
+  SDR_BT709_TV_SETPARAMS_FILTER,
   SDR_CAPTURE_TO_BT709_FILTER,
+  SDR_RGB_TO_BT709_FILTER,
   SDR_RGB_TO_TAGGED_BT709_FILTER,
   sdrFilterKeepingAlpha,
 } from "../utils/sdrCaptureColor.js";
@@ -653,19 +655,35 @@ export function buildStreamingArgs(
         args[vfIdx + 1] = `${frameFilter},${args[vfIdx + 1]}`;
       }
     } else if (options.videoLayer) {
-      const video = `[1:v]${options.videoLayer.filters.join(",")},format=gbrp[v]`;
-      const tail = withEvenDimensionPad(
-        SDR_RGB_TO_TAGGED_BT709_FILTER,
-        pixelFormat,
-        options.width,
-        options.height,
-      );
-      args.push(
-        "-filter_complex",
-        `${video};[0:v]format=rgba[o];[v][o]overlay=eof_action=endall:format=gbrp,${tail}[vout]`,
-        "-map",
-        "[vout]",
-      );
+      if (options.videoLayer.directYuv420 && pixelFormat === "yuv420p") {
+        const video = `[1:v]${options.videoLayer.filters.join(",")},format=yuv420p[v]`;
+        const tail = withEvenDimensionPad(
+          SDR_BT709_TV_SETPARAMS_FILTER,
+          pixelFormat,
+          options.width,
+          options.height,
+        );
+        args.push(
+          "-filter_complex",
+          `${video};[0:v]${SDR_RGB_TO_BT709_FILTER},format=yuva420p[o];[v][o]overlay=eof_action=endall:format=yuv420,${tail}[vout]`,
+          "-map",
+          "[vout]",
+        );
+      } else {
+        const video = `[1:v]${options.videoLayer.filters.join(",")},format=gbrp[v]`;
+        const tail = withEvenDimensionPad(
+          SDR_RGB_TO_TAGGED_BT709_FILTER,
+          pixelFormat,
+          options.width,
+          options.height,
+        );
+        args.push(
+          "-filter_complex",
+          `${video};[0:v]format=rgba[o];[v][o]overlay=eof_action=endall:format=gbrp,${tail}[vout]`,
+          "-map",
+          "[vout]",
+        );
+      }
     } else {
       // Pad odd dimensions up to even so 4:2:0 encoders (software and
       // nvenc/videotoolbox/qsv/amf) don't abort with "height not divisible by 2".

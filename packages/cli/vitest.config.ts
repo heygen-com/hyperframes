@@ -80,6 +80,7 @@ export default defineConfig({
             "src/**/*.{browser,chromium}.test.ts",
             "src/**/{chromeOrphans,launch,checkDeadline,warmCheck}.process.test.ts",
             "src/cli.agentMode.test.ts",
+            "src/timeline/timeline.e2e.test.ts",
           ],
           sequence: { groupOrder: 1 },
         },
@@ -97,13 +98,13 @@ export default defineConfig({
           sequence: { groupOrder: 2 },
         },
       },
-      // Spawns the CLI over and over (72 s alone on a Windows runner): beside the audio and ffmpeg files in its
-      // shard it starved them past their 20 s limits, and its own --help cases timed out.
+      // Spawns the CLI over and over: beside the audio and ffmpeg files in its shard it starved them past their
+      // 20 s limits, and its own --help cases timed out.
       {
         extends: true,
         test: {
           name: "spawn",
-          include: ["src/cli.agentMode.test.ts"],
+          include: ["src/cli.agentMode.test.ts", "src/timeline/timeline.e2e.test.ts"],
           fileParallelism: false,
           sequence: { groupOrder: 3 },
         },
