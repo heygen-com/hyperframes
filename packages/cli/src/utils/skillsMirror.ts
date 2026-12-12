@@ -51,13 +51,16 @@ import {
  * and `~/.agents/skills/` as global locations (pi's packages/coding-agent/docs/
  * skills.md#locations), so a mirrored entry collides with the universal copy
  * and Pi skips the universal one on name conflict (#3294). Codex likewise
- * discovers the user-level `~/.agents/skills/` store.
+ * discovers the user-level `~/.agents/skills/` store. Gemini CLI reads
+ * `~/.gemini/skills` and its `~/.agents/skills` alias as one user tier and warns
+ * "Skill conflict detected" for each skill present in both
+ * (geminicli.com/docs/cli/skills).
  *
  * The generated table cannot carry this capability — it is a plain
  * (agent, base, sub) list synced from vercel-labs/skills — so the set lives
  * here next to the mirror logic that needs it.
  */
-const UNIVERSAL_STORE_READERS = new Set(["pi", "codex"]);
+const UNIVERSAL_STORE_READERS = new Set(["pi", "codex", "gemini-cli"]);
 
 const EXTRA_GLOBAL_DIRS: readonly AgentGlobalDir[] = [
   { agent: "antigravity", base: "home", sub: ".gemini/config/skills" },

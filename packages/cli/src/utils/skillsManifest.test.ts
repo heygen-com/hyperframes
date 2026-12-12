@@ -331,6 +331,8 @@ describe("checkSkills install detection", () => {
   const CASES: ReadonlyArray<[string, string]> = [
     [".claude/skills", "claude-code"],
     [".agents/skills", "agents"],
+    [".gemini/skills", "gemini-cli"],
+    [".agent/skills", "antigravity"],
     [".codex/skills", "codex"],
     [".cursor/skills", "cursor"],
     [".config/opencode/skills", "opencode"],
