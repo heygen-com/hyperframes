@@ -108,8 +108,6 @@ export const decodedCss = (css: string) =>
     .replace(/\\\n/g, "")
     .replace(/\\(.)/g, "$1");
 
-/** The `url()` arguments and quoted strings of CSS text. Strings are read twice: as CSS reads them, past comments and
- * ending at a line break, and as an attribute value or a script reads them, with line breaks dropped. */
 export function cssValues(text: string): string[] {
   const urls = [...text.matchAll(/url\(((?:\\[\s\S]|[^)'"\\])*)\)/gi)].map((m) =>
     (m[1] ?? "").trim(),
