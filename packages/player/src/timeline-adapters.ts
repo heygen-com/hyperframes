@@ -26,6 +26,7 @@ export interface DirectTimelineAdapter {
   seek: (timeInSeconds: number, suppressEvents?: boolean) => unknown;
   play: () => unknown;
   pause: () => unknown;
+  paused?: () => boolean;
   /** Optional: set playback rate (e.g. GSAP's timeScale). Called when the player's playbackRate changes. */
   timeScale?: (scale: number) => unknown;
 }

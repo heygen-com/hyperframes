@@ -4032,6 +4032,82 @@ describe("HyperframesPlayer composition behaviour outside video mode", () => {
     expect(player.paused).toBe(false);
   });
 
+  describe("direct timeline source changes", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+      vi.spyOn(HTMLIFrameElement.prototype, "src", "set").mockImplementation(() => {});
+    });
+    afterEach(() => vi.useRealTimers());
+
+    function loadTimeline(player: CompositionPlayer, time = 0, paused = true) {
+      const timeline = {
+        duration: () => 5,
+        time: vi.fn(() => time),
+        paused: () => paused,
+        seek: vi.fn(),
+        play: vi.fn(),
+        pause: vi.fn(),
+      };
+      const frame = player.iframeElement;
+      stubIframeContentDocument(frame, null);
+      Object.defineProperty(frame, "contentWindow", {
+        configurable: true,
+        value: { __timelines: { main: timeline }, postMessage: vi.fn() },
+      });
+      frame.dispatchEvent(new Event("load"));
+      vi.advanceTimersByTime(200);
+      return timeline;
+    }
+
+    it("shows the replacement's paused frame at ready and plays on the first click", () => {
+      const player = createPlayer({ src: COMPOSITION, controls: "" });
+      loadTimeline(player);
+      player.currentTime = 2;
+      player.play();
+      const button = player.shadowRoot?.querySelector<HTMLButtonElement>(".hfp-play-btn");
+      const state = () => [player.paused, player.currentTime, button?.getAttribute("aria-label")];
+      const ready = vi.fn(state);
+      player.addEventListener("ready", ready);
+      player.setAttribute("src", "next.html");
+      expect(state()).toEqual([false, 2, "Pause"]);
+
+      const next = loadTimeline(player);
+      expect(ready).toHaveReturnedWith([true, 0, "Play"]);
+      expect(next.play).not.toHaveBeenCalled();
+      button?.click();
+      expect(next.play).toHaveBeenCalledOnce();
+      expect(state()).toEqual([false, 0, "Pause"]);
+    });
+
+    it("tracks an already running replacement from its own time without restarting it", () => {
+      const player = createPlayer({ src: COMPOSITION, controls: "" });
+      loadTimeline(player);
+      player.setAttribute("src", "next.html");
+
+      const next = loadTimeline(player, 1.5, false);
+      expect(player.paused).toBe(false);
+      expect(player.currentTime).toBe(1.5);
+      expect(player.shadowRoot?.querySelector(".hfp-time")?.textContent).toBe("0:01 / 0:05");
+      next.time.mockReturnValue(2);
+      vi.advanceTimersByTime(150);
+      expect(player.currentTime).toBe(2);
+      expect(next.play).not.toHaveBeenCalled();
+    });
+
+    it.each(["autoplay", "play()"])("honors %s for the replacement", (request) => {
+      const player = createPlayer({ src: COMPOSITION });
+      const first = loadTimeline(player);
+      player.setAttribute("src", "next.html");
+      if (request === "autoplay") player.setAttribute("autoplay", "");
+      else player.play();
+
+      const next = loadTimeline(player);
+      expect(next.play).toHaveBeenCalledOnce();
+      expect(first.play).not.toHaveBeenCalled();
+      expect(player.paused).toBe(false);
+    });
+  });
+
   it("keeps the last clock sample when a direct timeline pauses", () => {
     const player = createPlayer({ src: COMPOSITION });
     player._directTimelineAdapter = {
