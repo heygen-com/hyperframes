@@ -234,3 +234,100 @@ describe("a style value built in code is judged by every property that can load 
     kept(PAGE, old, now);
   });
 });
+
+describe("a value is judged however an edit reaches the object a sink reads", () => {
+  const PAGE =
+    pageWith(`  const DEFAULTS = { avatar: "assets/pic.png", color: "#2bd46b", lines: ["One", "Two"] };
+  const P = Object.assign({}, DEFAULTS, window.__EFFECT_PARAMS || {});
+  let pick = () => P.avatar;
+  document.getElementById("pic").src = pick();
+  document.getElementById("title").style.setProperty("--ink", P.color);
+  document.getElementById("list").innerHTML = "<li>" + P.lines[0] + "</li>";`);
+  const P_LINE = "const P = Object.assign({}, DEFAULTS, window.__EFFECT_PARAMS || {});";
+  const after = (line: string) => [P_LINE, `${P_LINE}\n  ${line}`] as const;
+
+  // Each fails without the fix: a write was followed only under the name it was spelled with.
+  it.each([
+    ["a second name", ...after(`const Q = P;\n  Q.avatar = ${FAR};`)],
+    ["a parameter", ...after(`function setPic(o) {\n    o.avatar = ${FAR};\n  }\n  setPic(P);`)],
+    ["an arrow called at once", ...after(`((o) => {\n    o.avatar = ${FAR};\n  })(P);`)],
+    ["a callback", ...after(`[P].forEach((o) => {\n    o.avatar = ${FAR};\n  });`)],
+    ["a loop's variable", ...after(`for (const o of [P]) o.avatar = ${FAR};`)],
+    [
+      "a function's arguments",
+      ...after(`function setPic() {\n    arguments[0].avatar = ${FAR};\n  }\n  setPic(P);`),
+    ],
+    ["a target chosen at run time", ...after(`(Date.now() > 0 ? P : DEFAULTS).avatar = ${FAR};`)],
+    ["a list's element", ...after(`[P][0].avatar = ${FAR};`)],
+    ["a call's result", ...after(`const get = () => P;\n  get().avatar = ${FAR};`)],
+    [
+      "a name given a call's result",
+      ...after(`const get = () => P;\n  const R = get();\n  R.avatar = ${FAR};`),
+    ],
+    ["an element a list method finds", ...after(`[P].find(Boolean).avatar = ${FAR};`)],
+    ["fill", ...after(`${EQ}\n  P.lines.fill(${JOINED_TAG});`)],
+    ["fill on a second name", ...after(`const L = P.lines;\n  ${EQ}\n  L.fill(${JOINED_TAG});`)],
+    [
+      "fill on a name a pattern binds",
+      ...after(`const { lines } = P;\n  ${EQ}\n  lines.fill(${JOINED_TAG});`),
+    ],
+    ["a tween on the object with a quiet key", ...after(`gsap.set(P, { color: ${FAR_CSS} });`)],
+    [
+      "a tween on a second name",
+      ...after(`const Q = P;\n  gsap.to(Q, { color: ${FAR_CSS}, duration: 1 });`),
+    ],
+    ["a new function for the name a sink calls", ...after(`pick = () => ${FAR};`)],
+    [
+      "a callback passed by name",
+      ...after(`function setPic(o) {\n    o.avatar = ${FAR};\n  }\n  [P].forEach(setPic);`),
+    ],
+    [
+      "an arrow passed by name",
+      ...after(`const setPic = (o) => {\n    o.avatar = ${FAR};\n  };\n  [P].map(setPic);`),
+    ],
+    ["a destructuring of the name a sink calls", ...after(`[pick] = [() => ${FAR}];`)],
+    ["a loop over the name a sink calls", ...after(`for (pick of [() => ${FAR}]);`)],
+    [
+      "a second name for a callback",
+      ...after(
+        `function setPic(o) {\n    o.avatar = ${FAR};\n  }\n  const cb = setPic;\n  [P].forEach(cb);`,
+      ),
+    ],
+    [
+      "a choice of second names for a callback",
+      ...after(
+        `function setPic(o) {\n    o.avatar = ${FAR};\n  }\n  const cb = Date.now() > 0 ? setPic : null;\n  [P].forEach(cb);`,
+      ),
+    ],
+    [
+      "a function handed to a setter of the name a sink calls",
+      ...after(`const set = (f) => {\n    pick = f;\n  };\n  set(() => ${FAR});`),
+    ],
+  ])(
+    "refuses a value built in code written through %s, at the edit and at the save",
+    (_, old, now) => {
+      refused(PAGE, old, now);
+    },
+  );
+
+  it("refuses a value built in code written through a method key inside an array pattern", () => {
+    const at = "  const holder = { pick: () => P.avatar };";
+    const page = pageWith(`  const P = { avatar: "assets/pic.png" };
+${at}
+  document.getElementById("pic").src = holder.pick();`);
+    refused(page, at, `${at}\n  [holder.pick] = [() => ${FAR}];`);
+  });
+
+  it.each([
+    ["another picture", 'avatar: "assets/pic.png"', 'avatar: "assets/other.png"'],
+    ["new words", 'lines: ["One", "Two"]', 'lines: ["Uno", "Dos"]'],
+    [
+      "a picture written out through a second name",
+      ...after('const Q = P;\n  Q.avatar = "assets/other.png";'),
+    ],
+    ["words written out and filled in", ...after('P.lines.fill("Hello");')],
+    ["a colour written out through a tween", ...after('gsap.set(P, { color: "#ff3355" });')],
+  ])("keeps %s", (_, old, now) => {
+    kept(PAGE, old, now);
+  });
+});

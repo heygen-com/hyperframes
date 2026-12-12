@@ -96,6 +96,26 @@ jobs:
         with:
           ref: ${{ github.sha }}
       - uses: ./.github/actions/preflight
+      - name: Build shared test prerequisites
+        env:
+          HF_SKIP_DTS: "1"
+        run: |
+          bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
+          bun run --cwd packages/core build
+          bun run --filter @hyperframes/inspector build
+          tar -cf "$RUNNER_TEMP/windows-test-prereqs.tar" \
+            packages/parsers/dist \
+            packages/lint/dist \
+            packages/studio-server/dist \
+            packages/core/dist \
+            packages/core/src/generated \
+            packages/inspector/dist
+      - name: Upload shared test prerequisites
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-test-prereqs
+          path: ${{ runner.temp }}/windows-test-prereqs.tar
+          retention-days: 1
 
   render-windows:
     name: Render on windows-latest
@@ -214,16 +234,24 @@ jobs:
         # enables same-drive hardlinks and skips 54-113s MSYS2 tar.exe Actions cache extraction.
         run: bun install --frozen-lockfile --ignore-scripts --linker=hoisted --cache-dir "$env:RUNNER_TEMP\bun-cache"
 
-      # The CLI bundle consumes Engine and Producer from source, but copies the
-      # built Studio, Player and Inspector artifacts. Build only that dependency chain;
-      # cloud adapters, SDK playground, and other publish-only packages are not
-      # exercised by this Windows render smoke test.
+      # Reuse the platform-independent JS prerequisites built once in Linux preflight;
+      # build only the remaining render bundle packages (player, studio, cli) on Windows.
+      - name: Download shared test prerequisites
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: windows-test-prereqs
+          path: ${{ runner.temp }}
+
+      - name: Extract shared test prerequisites
+        shell: pwsh
+        run: tar -xf "$env:RUNNER_TEMP\windows-test-prereqs.tar"
+
       - name: Build render prerequisites
         shell: pwsh
+        env:
+          HF_SKIP_DTS: "1"
         run: |
-          bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
-          bun run --cwd packages/core build
-          bun run --filter '@hyperframes/{player,studio,inspector}' build
+          bun run --filter '@hyperframes/{player,studio}' build
           bun run --filter @hyperframes/cli build
 
       # -----------------------------------------------------------------
@@ -509,20 +537,20 @@ jobs:
         # enables same-drive hardlinks and skips 54-113s MSYS2 tar.exe Actions cache extraction.
         run: bun install --frozen-lockfile --ignore-scripts --linker=hoisted --cache-dir "$env:RUNNER_TEMP\bun-cache"
 
-      # Vitest loads these workspace packages through their Node dist exports.
-      # No tested package needs the full publish build used by `bun run build`.
-      - name: Build test prerequisites
+      # Reuse the platform-independent JS prerequisites built once in Linux preflight
+      # instead of rebuilding parsers, lint, studio-server, core, and inspector on all 11 Windows lanes.
+      - name: Download shared test prerequisites
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: windows-test-prereqs
+          path: ${{ runner.temp }}
+
+      - name: Extract shared test prerequisites
         shell: pwsh
-        run: |
-          bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
-          bun run --cwd packages/core build
+        run: tar -xf "$env:RUNNER_TEMP\windows-test-prereqs.tar"
 
       - if: contains(matrix.packages, '@hyperframes/cli')
         uses: ./.github/actions/opencv-test-cache
-
-      - if: contains(matrix.packages, '@hyperframes/cli')
-        shell: pwsh
-        run: bun run --filter @hyperframes/inspector build
 
       - name: Prepare browser for process tests
         if: matrix.process_tests
@@ -533,8 +561,8 @@ jobs:
       - name: Run Studio shard ${{ matrix.studio_shard }}
         if: matrix.studio_shard
         shell: pwsh
-        timeout-minutes: 16
-        run: bun run --cwd packages/studio test -- --shard=${{ matrix.studio_shard }} --maxWorkers=2 --reporter=verbose
+        timeout-minutes: 20
+        run: ./scripts/ci/run-with-deadline.ps1 -Minutes 16 -Command 'bun run --cwd packages/studio test -- --shard=${{ matrix.studio_shard }} --maxWorkers=2 --reporter=verbose'
 
       - name: Run ${{ matrix.lane }} package tests
         if: matrix.packages
@@ -548,17 +576,17 @@ jobs:
       - name: Verify waveform cache writes on Windows
         if: matrix.once_checks
         shell: pwsh
-        run: bun run --cwd packages/studio-server test -- src/helpers/waveform.test.ts src/helpers/waveform.file-race.test.ts --maxWorkers=2
+        run: ./scripts/ci/run-with-deadline.ps1 -Minutes 10 -Command 'bun run --cwd packages/studio-server test -- src/helpers/waveform.test.ts src/helpers/waveform.file-race.test.ts --maxWorkers=2'
 
       - name: Verify proxy verified input binding on Windows
         if: matrix.once_checks
         shell: pwsh
-        run: bun run --cwd packages/studio-server test -- src/helpers/windowsReadLock.test.ts src/helpers/proxyTranscoder.test.ts src/helpers/proxyTranscoder.heldFile.test.ts --maxWorkers=2
+        run: ./scripts/ci/run-with-deadline.ps1 -Minutes 10 -Command 'bun run --cwd packages/studio-server test -- src/helpers/windowsReadLock.test.ts src/helpers/proxyTranscoder.test.ts src/helpers/proxyTranscoder.heldFile.test.ts --maxWorkers=2'
 
       - name: Verify media src resolution on Windows
         if: matrix.once_checks
         shell: pwsh
-        run: bun run --cwd packages/parsers test -- src/assetResolution.test.ts --maxWorkers=2
+        run: ./scripts/ci/run-with-deadline.ps1 -Minutes 10 -Command 'bun run --cwd packages/parsers test -- src/assetResolution.test.ts --maxWorkers=2'
 
       - name: Verify producer lint entry reads on Windows
         if: matrix.once_checks
@@ -581,13 +609,14 @@ jobs:
         run: node --test scripts/ci/run-with-deadline.test.mjs
 
       - name: Upload test step log
-        if: always() && matrix.packages
+        if: always() && (matrix.packages || matrix.studio_shard)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: test-step-log-${{ matrix.lane }}
           path: |
             ${{ runner.temp }}/deadline-step.log
             ${{ runner.temp }}/deadline-memory.log
+            ${{ runner.temp }}/deadline-cpu.log
           if-no-files-found: ignore
           retention-days: 7
 

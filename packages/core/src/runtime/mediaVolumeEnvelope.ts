@@ -4,6 +4,7 @@ import { clampAudioGain, withUnclampedVolume } from "../audioGain.js";
 import { parseStrictFiniteTimingNumber } from "./playbackRate";
 import { createRuntimeStartTimeResolver } from "./startResolver";
 import { isMediaElement } from "./domRealm";
+import { showHiddenClips } from "./timedClipHide";
 
 /**
  * Shared volume-automation utilities used by both the renderer (offline PCM
@@ -352,6 +353,15 @@ const playheadOf = (timeline: RuntimeTimelineRef): number =>
       ? Number(timeline.seek())
       : 0;
 
+function withHiddenClipsShown<T>(run: () => T): T {
+  const restoreHiddenClips = showHiddenClips();
+  try {
+    return run();
+  } finally {
+    restoreHiddenClips();
+  }
+}
+
 /**
  * Adds every media element a setter tween writes the volume of to `into`, from one ordered pass of
  * whole-timeline seeks. False when the tweens' timing can't be read.
@@ -367,9 +377,14 @@ function addSetterWriters(
   const playhead = playheadOf(timeline);
   const unwatch = watchVolumeWrites(media, (el) => into.add(el));
   try {
-    for (const t of times) seekTimeline(timeline, t);
+    withHiddenClipsShown(() => {
+      try {
+        for (const t of times) seekTimeline(timeline, t);
+      } finally {
+        if (Number.isFinite(playhead)) seekTimeline(timeline, playhead);
+      }
+    });
   } finally {
-    if (Number.isFinite(playhead)) seekTimeline(timeline, playhead);
     unwatch();
   }
   return true;
@@ -448,8 +463,13 @@ export function probeAndCacheElementVolume(
   // user scrub in the preview).
   const originalTime = playheadOf(timeline);
   const probeWindow = resolveVolumeProbeWindow(mediaEl, compositionDuration);
-  const keyframes = probeKeyframesInWindow(mediaEl, seekFn, compositionDuration, 60, probeWindow);
-  if (Number.isFinite(originalTime)) seekFn(originalTime);
+  const keyframes = withHiddenClipsShown(() => {
+    try {
+      return probeKeyframesInWindow(mediaEl, seekFn, compositionDuration, 60, probeWindow);
+    } finally {
+      if (Number.isFinite(originalTime)) seekFn(originalTime);
+    }
+  });
   if (keyframes) {
     const envelope = normaliseEnvelope(keyframes, probeWindow.start, probeWindow.staticVolume);
     if (envelope.length > 0) cache.set(mediaEl, envelope);

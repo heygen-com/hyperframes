@@ -69,7 +69,7 @@ import {
 import { getMimeType } from "../helpers/mime.js";
 import { servesProjectPath } from "../helpers/outsideFile.js";
 import { serveWhileOpen } from "../helpers/servedFiles.js";
-import { openRangeEnd } from "../helpers/mediaRange.js";
+import { isMedia, openRangeEnd } from "../helpers/mediaRange.js";
 import { hasBaseElement } from "../helpers/subComposition.js";
 import { isCompositionPath } from "../helpers/hfIdPersist.js";
 import {
@@ -96,7 +96,9 @@ import {
   STUDIO_MOTION_PATH,
 } from "../helpers/studioMotionRenderScript.js";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
-import { settledFileTag } from "../helpers/fileVersion.js";
+import { fileStatStamp, settledFileTag } from "../helpers/fileVersion.js";
+import { copyAddress, copyGivenUnderOldRev, rememberGivenCopy } from "../helpers/givenCopies.js";
+import { PREVIEW_ASSET_REVISION_PARAM } from "@hyperframes/core/preview-quality";
 import {
   recordPreviewBuilt,
   recordPreviewRead,
@@ -1317,8 +1319,18 @@ export function registerPreviewRoutes(
     ) {
       return c.text("not found", 404);
     }
+    const rev = c.req.query(PREVIEW_ASSET_REVISION_PARAM);
+    const address =
+      proxyParam === undefined ? null : copyAddress(file, proxyParam, boxParam, lightRequested);
+    const keptForOldPage =
+      address &&
+      rev !== undefined &&
+      rev !== fileStatStamp(stat) &&
+      !c.req.query(PREVIEW_PROXY_STILL_PARAM)
+        ? await copyGivenUnderOldRev(address, rev)
+        : null;
     let proxyVariant: ProxyVariant | undefined;
-    if (proxyParam !== undefined) {
+    if (proxyParam !== undefined && !keptForOldPage) {
       if (
         !isProxyVariantRequest(proxyParam) ||
         !contentType.startsWith("video/") ||
@@ -1377,10 +1389,12 @@ export function registerPreviewRoutes(
     }
 
     const tag = settledFileTag(stat);
-    const etag = tag && `"${tag}${proxyEtagSalt(proxyVariant, proxyBox)}"`;
-    const cacheHeaders: Record<string, string> = isText
-      ? { "Cache-Control": "no-store" }
-      : { "Cache-Control": "private, no-cache", ...(etag && { ETag: etag }) };
+    const etag = !keptForOldPage && tag && `"${tag}${proxyEtagSalt(proxyVariant, proxyBox)}"`;
+    const outOfDiskCache = isText || isMedia(contentType);
+    const cacheHeaders: Record<string, string> = {
+      "Cache-Control": outOfDiskCache ? "no-store" : "private, no-cache",
+      ...(!isText && etag && { ETag: etag }),
+    };
 
     if (!isText && etag) {
       const ifNoneMatch = c.req.header("If-None-Match");
@@ -1392,8 +1406,8 @@ export function registerPreviewRoutes(
     // Resolve to the cached proxy (transcoding on miss) only after the 404/304
     // shortcuts above — the source's own mtime+size already salts the etag,
     // so a 304 never needs to await a transcode at all.
-    let servedPath = file;
-    let servedContentType = contentType;
+    let servedPath = keptForOldPage?.path ?? file;
+    let servedContentType = keptForOldPage?.contentType ?? contentType;
     if (proxyVariant !== undefined) {
       try {
         // A cached copy settles before any timer; a transcode never holds one of
@@ -1426,6 +1440,8 @@ export function registerPreviewRoutes(
       // a unit with `prewarmsRequested`; a 304, a 202 or a failure serves none.
       recordProxyRequest();
       servedContentType = PROXY_VARIANT_CONFIG[proxyVariant].contentType;
+      if (address && rev === fileStatStamp(stat))
+        rememberGivenCopy(address, { rev, path: servedPath, contentType: servedContentType });
     }
 
     // Text is small and keeps its utf-8 round trip in memory. Binary media
