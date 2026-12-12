@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/engine",
-  "version": "0.10.36",
+  "version": "0.10.37",
   "description": "Seekable web page to video rendering engine (Puppeteer + FFmpeg)",
   "repository": {
     "type": "git",
@@ -41,6 +41,11 @@
       "bun": "./src/services/systemMemory.ts",
       "import": "./src/services/systemMemory.ts",
       "types": "./src/services/systemMemory.ts"
+    },
+    "./worker-sizing": {
+      "bun": "./src/services/workerSizing.ts",
+      "import": "./src/services/workerSizing.ts",
+      "types": "./src/services/workerSizing.ts"
     },
     "./wsl-host": {
       "bun": "./src/services/wslHost.ts",
@@ -91,6 +96,11 @@
         "import": "./dist/services/systemMemory.js",
         "types": "./dist/services/systemMemory.d.ts",
         "default": "./dist/services/systemMemory.js"
+      },
+      "./worker-sizing": {
+        "import": "./dist/services/workerSizing.js",
+        "types": "./dist/services/workerSizing.d.ts",
+        "default": "./dist/services/workerSizing.js"
       },
       "./wsl-host": {
         "import": "./dist/services/wslHost.js",

@@ -322,3 +322,17 @@ test("test-server runs server and cloud tests in parallel with test-support with
   const shardGate = rollup.steps.find((step) => step.name === "Require package test shards");
   assert.match(String(shardGate.if), /needs\.test-server\.result != 'success'/);
 });
+
+// fails without the fix: studio-timeline-viewport ran both arms serially and built /tmp/studio-base eagerly.
+test("studio-timeline-viewport runs default and disabled arms in parallel with lazy base preparation", () => {
+  const job = load(join(workflowsDir, "ci.yml")).jobs["studio-timeline-viewport"];
+  assert.ok(job, "studio-timeline-viewport job must exist");
+  const arms = job.strategy.matrix.include.map((entry) => entry.arm);
+  assert.deepEqual(arms, ["default", "disabled"]);
+  assert.equal(job.strategy["fail-fast"], false);
+  const stepNames = job.steps.map((step) => String(step.name));
+  assert.equal(stepNames.includes("Build the base the viewport gate compares against"), false);
+  const runs = job.steps.map((step) => String(step.run)).join("\n");
+  assert.equal(runs.includes("scripts/ci/prepare-studio-viewport-base.sh"), true);
+  assert.equal(runs.includes("--compare-base-from"), true);
+});

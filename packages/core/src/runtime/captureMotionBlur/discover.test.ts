@@ -331,3 +331,85 @@ describe("discoverMovers", () => {
     expect(discoverMovers({ scene, durationSeconds: 1, fps: 30, seek }).movers).toEqual([fast]);
   });
 });
+
+describe("scanMovers", () => {
+  it("keeps readEvents off when a callback only changes style without moving a box", () => {
+    const { scene, fast, still, seek } = setup();
+    const res = scanMovers({
+      scene,
+      durationSeconds: 1,
+      fps: 30,
+      events: true,
+      seek: (t, suppress) => {
+        seek(t);
+        if (!suppress) still.style.opacity = String(1 - t);
+      },
+    });
+    expect(res.movers).toEqual([fast]);
+    expect(res.readEvents).toBe(false);
+  });
+
+  it("keeps readEvents off when a callback inserts nodes before a mover", () => {
+    const { scene, fast, seek } = setup();
+    let inserted = false;
+    const res = scanMovers({
+      scene,
+      durationSeconds: 1,
+      fps: 30,
+      events: true,
+      seek: (t, suppress) => {
+        seek(t);
+        if (!suppress && t > 0.2 && !inserted) {
+          inserted = true;
+          const particle = element(scene, "particle");
+          scene.prepend(particle);
+        }
+      },
+    });
+    expect(res.movers).toEqual([fast]);
+    expect(res.readEvents).toBe(false);
+  });
+
+  it("stops the quiet pass at the first differing step and keeps one-off toggles balanced", () => {
+    const { scene, fast } = setup();
+    let head = 0;
+    let toggled = false;
+    const quietSeeks: number[] = [];
+    const res = scanMovers({
+      scene,
+      durationSeconds: 1,
+      fps: 30,
+      events: true,
+      seek: (t, suppress) => {
+        if (suppress) quietSeeks.push(t);
+        if (!suppress && Math.min(head, t) < 0.7 && Math.max(head, t) >= 0.7) toggled = !toggled;
+        head = t;
+        fast.style.transform = `translateX(${suppress ? 0 : 300 * t}px)`;
+      },
+    });
+    expect(res.movers).toEqual([fast]);
+    expect(res.readEvents).toBe(true);
+    // Step 0 matches (0 px), step 1 differs (10 px vs 0 px): stops immediately instead of 31 steps.
+    expect(quietSeeks.length).toBeLessThanOrEqual(4);
+    expect(toggled).toBe(false);
+  });
+
+  it("skips the quiet pass when the loud scan finds no movers", () => {
+    const scene = document.createElement("div");
+    const still = element(scene, "still");
+    const quietSeeks: number[] = [];
+    const res = scanMovers({
+      scene,
+      durationSeconds: 1,
+      fps: 30,
+      events: true,
+      seek: (t, suppress) => {
+        if (suppress) quietSeeks.push(t);
+        if (!suppress) still.style.opacity = String(t);
+      },
+    });
+    expect(res.movers).toEqual([]);
+    expect(res.readEvents).toBe(false);
+    expect(quietSeeks).toEqual([]);
+  });
+});
