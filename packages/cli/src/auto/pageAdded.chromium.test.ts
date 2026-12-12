@@ -98,6 +98,18 @@ const PLAYS: Record<string, string> = {
     document.querySelector("style").textContent +=
       '@media (min-width: 9000px) { a { --q: "\\\\""; } b { background: url("https://elsewhere.example/p11.png") } }';
   });`,
+  styledOpenLine: `document.addEventListener("DOMContentLoaded", () => {
+    document.querySelector("style").textContent +=
+      "@media (min-width: 9000px) { a { --q: 'oops\\n} b { background: url('https://elsewhere.example/x6.png') } }";
+  });`,
+  styledEscapedQuote: `document.addEventListener("DOMContentLoaded", () => {
+    document.querySelector("style").textContent +=
+      "@media (min-width: 9000px) { a { --q: \\\\'; } b { background: url('https://elsewhere.example/x9.png') } }";
+  });`,
+  styledEscapedName: `document.addEventListener("DOMContentLoaded", () => {
+    document.querySelector("style").textContent +=
+      "@media (min-width: 9000px) { a\\\\' { color: red } b { background: url('https://elsewhere.example/x9b.png') } }";
+  });`,
   styledOwn: `document.addEventListener("DOMContentLoaded", () => {
     document.querySelector("style").textContent += "#card { background: url(pic.png); font-family: 'Sale Sans' }";
   });`,
@@ -222,6 +234,9 @@ describe.runIf(executablePath)("what a page's scripts add to it as Chrome plays 
     ["styledFont", /the address https:\/\/elsewhere\.example\/f'\.woff/],
     ["styledAfterQuote", /the address https:\/\/elsewhere\.example\/p10\.png/],
     ["styledAfterDouble", /the address https:\/\/elsewhere\.example\/p11\.png/],
+    ["styledOpenLine", /the address https:\/\/elsewhere\.example\/x6\.png/],
+    ["styledEscapedQuote", /the address https:\/\/elsewhere\.example\/x9\.png/],
+    ["styledEscapedName", /the address https:\/\/elsewhere\.example\/x9b\.png/],
   ])(
     "refuses the %s a value brings, so the effect comes out as for an address off the origin",
     async (name, why) => {
