@@ -79,7 +79,7 @@ const STILL_FILM = film(
   "",
 );
 
-describe.skipIf(!RUNS_CHROMIUM)("frozen-sweep guard in Chromium", () => {
+describe.skipIf(!RUNS_CHROMIUM).concurrent("frozen-sweep guard in Chromium", () => {
   let browser: Browser;
 
   beforeAll(async () => {
@@ -87,7 +87,13 @@ describe.skipIf(!RUNS_CHROMIUM)("frozen-sweep guard in Chromium", () => {
     browser = await puppeteer.default.launch({
       headless: true,
       executablePath,
-      args: ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
+      args: [
+        "--no-sandbox",
+        "--disable-dev-shm-usage",
+        "--disable-gpu",
+        "--disable-gpu-vsync",
+        "--disable-frame-rate-limit",
+      ],
     });
   }, BROWSER_LAUNCH_TIMEOUT_MS);
 
@@ -97,7 +103,7 @@ describe.skipIf(!RUNS_CHROMIUM)("frozen-sweep guard in Chromium", () => {
 
   // A page per film: setContent keeps the window, so one film's globals would leak into the next.
   async function onPage<T>(html: string, run: (page: Page) => Promise<T>): Promise<T> {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ type: "window" });
     await page.setViewport({ width: 640, height: 360 });
     await page.setContent(html);
     return run(page).finally(() => page.close());
@@ -132,12 +138,15 @@ describe.skipIf(!RUNS_CHROMIUM)("frozen-sweep guard in Chromium", () => {
   });
 
   it("still warns on, and keepsMoving still fails, a film where nothing on screen moves", async () => {
-    const result = await findings(STILL_FILM, [{ kind: "keepsMoving" }]);
+    const [withMotion, withoutMotion] = await Promise.all([
+      findings(STILL_FILM, [{ kind: "keepsMoving" }]),
+      findings(STILL_FILM),
+    ]);
     // The last END_CARD_HOLD_SEC (3-6 s) may hold still, so the frozen span ends where it starts.
-    expect(result.frozen).toEqual([expect.stringContaining("nothing moves between 0s and 3s")]);
+    expect(withMotion.frozen).toEqual([expect.stringContaining("nothing moves between 0s and 3s")]);
     // A motion_frozen finding already names the symptom, so the sweep guard stays quiet.
-    expect(result.sweep).toEqual([]);
-    expect((await findings(STILL_FILM)).sweep).toEqual(["Nothing on screen moved under seek."]);
+    expect(withMotion.sweep).toEqual([]);
+    expect(withoutMotion.sweep).toEqual(["Nothing on screen moved under seek."]);
   });
 
   it("keeps a still title frozen under keepsMoving while the background behind it moves", async () => {
