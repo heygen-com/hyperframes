@@ -1190,10 +1190,14 @@ npx hyperframes preview --list           # every running preview
 | `--proxy` / `--no-proxy`             | Auto-transcode browser-hostile codecs (HEVC, ProRes, AV1) to a cached authoring proxy (default: on)        |
 | `--browser-path`                     | Open a specific browser. `--user-data-dir`, `--remote-debugging-port`, and `--browser-no-gpu` require it.  |
 
-To manage running servers: `--status` and `--stop` act on this project's
-background preview, `--list` and `--kill-all` act on all of them, and
-`--force-new` starts a second server for a project that already has one. Each
-exits straight after.
+The management commands exit after reporting or stopping servers. `--status`
+and `--stop` act on this project's background preview, while `--list` and
+`--kill-all` act on all previews.
+
+`--force-new` starts a fresh preview instead of reusing one. In foreground
+mode the command stays attached until you stop it. With `--background`, it
+returns once the new preview is ready and can replace a CLI-managed background
+preview for the same project.
 
 Bare `preview` chooses the safest lifecycle for its caller: it stays in the
 foreground in a human interactive terminal, while a non-interactive or agent
