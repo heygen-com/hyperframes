@@ -492,3 +492,138 @@ describe("ffmpegDoctorDetail", () => {
     }
   });
 });
+
+describe("checkWhisper", () => {
+  const dirs: string[] = [];
+
+  function stubPathWith(...tools: string[]): void {
+    const bin = mkdtempSync(join(tmpdir(), "hf-doctor-whisper-path-"));
+    dirs.push(bin);
+    for (const tool of tools) {
+      const file = join(bin, process.platform === "win32" ? `${tool}.exe` : tool);
+      writeFileSync(file, "", { mode: 0o755 });
+    }
+    vi.stubEnv("PATH", bin);
+  }
+
+  afterEach(() => {
+    vi.doUnmock("node:os");
+    vi.unstubAllEnvs();
+    vi.resetModules();
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("reports ok without a dead-end hint on Linux when auto-build tools are present", async () => {
+    const cache = mkdtempSync(join(tmpdir(), "hf-doctor-whisper-cache-"));
+    dirs.push(cache);
+    vi.stubEnv("HYPERFRAMES_CACHE_DIR", cache);
+    vi.stubEnv("HYPERFRAMES_WHISPER_PATH", "");
+    stubPathWith("git", "cmake", "cc", "c++", "make");
+    vi.resetModules();
+    vi.doMock("node:os", async (original) => ({
+      ...(await original<typeof import("node:os")>()),
+      platform: () => "linux",
+    }));
+
+    const { checkWhisper } = await import("./doctor.js");
+    const result = await checkWhisper();
+    expect(result).toEqual({
+      ok: true,
+      detail: "Not installed yet (auto-builds whisper.cpp on first transcription)",
+    });
+  });
+
+  it("reports ok with the binary path when HYPERFRAMES_WHISPER_PATH is set", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-doctor-whisper-env-"));
+    dirs.push(dir);
+    const binary = join(dir, "whisper-cli");
+    writeFileSync(binary, "binary", { mode: 0o755 });
+    vi.stubEnv("HYPERFRAMES_WHISPER_PATH", binary);
+    stubPathWith();
+    vi.resetModules();
+    vi.doMock("node:os", async (original) => ({
+      ...(await original<typeof import("node:os")>()),
+      platform: () => "linux",
+    }));
+
+    const { checkWhisper } = await import("./doctor.js");
+    expect(await checkWhisper()).toEqual({ ok: true, detail: binary });
+  });
+
+  it("warns on Linux when gcc is present without g++ or make", async () => {
+    const cache = mkdtempSync(join(tmpdir(), "hf-doctor-whisper-cache-"));
+    dirs.push(cache);
+    vi.stubEnv("HYPERFRAMES_CACHE_DIR", cache);
+    vi.stubEnv("HYPERFRAMES_WHISPER_PATH", "");
+    vi.resetModules();
+    vi.doMock("node:os", async (original) => ({
+      ...(await original<typeof import("node:os")>()),
+      platform: () => "linux",
+    }));
+
+    const { checkWhisper } = await import("./doctor.js");
+    stubPathWith("git", "cmake", "gcc", "make");
+    const noCxx = await checkWhisper();
+    expect(noCxx.ok).toBe(false);
+    expect(noCxx.hint).toContain("sudo apt-get install -y git cmake build-essential");
+
+    stubPathWith("git", "cmake", "gcc", "g++");
+    const noMake = await checkWhisper();
+    expect(noMake.ok).toBe(false);
+    expect(noMake.hint).toContain("sudo apt-get install -y git cmake build-essential");
+  });
+
+  it("reports ok on macOS when Homebrew is available to install whisper-cpp", async () => {
+    const cache = mkdtempSync(join(tmpdir(), "hf-doctor-whisper-cache-"));
+    dirs.push(cache);
+    vi.stubEnv("HYPERFRAMES_CACHE_DIR", cache);
+    vi.stubEnv("HYPERFRAMES_WHISPER_PATH", "");
+    stubPathWith("brew");
+    vi.resetModules();
+    vi.doMock("node:os", async (original) => ({
+      ...(await original<typeof import("node:os")>()),
+      platform: () => "darwin",
+    }));
+    vi.doMock("node:fs", async (original) => {
+      const fs = await original<typeof import("node:fs")>();
+      return {
+        ...fs,
+        existsSync: (path: string) =>
+          ["/opt/homebrew/bin/whisper-cli", "/usr/local/bin/whisper-cli"].includes(path)
+            ? false
+            : fs.existsSync(path),
+      };
+    });
+    try {
+      const { checkWhisper } = await import("./doctor.js");
+      const result = await checkWhisper();
+      expect(result).toEqual({
+        ok: true,
+        detail: "Not installed yet (installs via Homebrew on first transcription)",
+      });
+    } finally {
+      vi.doUnmock("node:fs");
+    }
+  });
+
+  it("warns with Linux apt and auto-build instructions when prerequisites are missing", async () => {
+    const cache = mkdtempSync(join(tmpdir(), "hf-doctor-whisper-cache-"));
+    dirs.push(cache);
+    vi.stubEnv("HYPERFRAMES_CACHE_DIR", cache);
+    vi.stubEnv("HYPERFRAMES_WHISPER_PATH", "");
+    stubPathWith("git");
+    vi.resetModules();
+    vi.doMock("node:os", async (original) => ({
+      ...(await original<typeof import("node:os")>()),
+      platform: () => "linux",
+    }));
+
+    const { checkWhisper } = await import("./doctor.js");
+    const result = await checkWhisper();
+    expect(result.ok).toBe(false);
+    expect(result.hint).toContain("sudo apt install whisper.cpp");
+    expect(result.hint).toContain("HYPERFRAMES_WHISPER_PATH");
+    expect(result.hint).toContain("hyperframes transcribe");
+    expect(result.hint).not.toMatch(/then re-run\b/);
+  });
+});
