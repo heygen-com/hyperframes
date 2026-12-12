@@ -53,6 +53,7 @@ import {
   fixedValue,
   landsInOther,
   LOOKUPS,
+  lookupsDefined,
   NODES_INTO,
   plainReceiver,
   TEXT_INTO,
@@ -256,6 +257,7 @@ const SPREAD = "keys spread in from another value";
 const VARS_BUILT = "tween settings not written out where they are used";
 const TEXT_LANDS = "text or nodes put into an element that may be a script or a style";
 const LOOKUP_SET = "a lookup the check follows, replaced";
+const LOOKUP_DEFINED = "a lookup the check follows, defined by a derived class";
 const TWEEN_KEY = "a tween key that is not a style, a number or one of gsap's own";
 const SETTINGS_HELD = "a tween's settings read back";
 const TWO_WAYS = "a pattern where a browser reads division";
@@ -841,6 +843,11 @@ const declares =
     return [];
   };
 
+const onClass: Handler = (node, into, scopes) => {
+  for (const one of lookupsDefined(node)) pin(into, LOOKUP_DEFINED, one);
+  return declares("as a class", "id")(node, into, scopes);
+};
+
 const onLoadsCode: Handler = (node, into) => {
   pin(into, `an ${node.type}`, node);
   return [];
@@ -887,8 +894,8 @@ const HANDLERS: Record<string, Handler> = {
   NewExpression: onNew,
   VariableDeclaration: onDeclaration,
   CatchClause: declares("in a catch clause", "param"),
-  ClassDeclaration: declares("as a class", "id"),
-  ClassExpression: declares("as a class", "id"),
+  ClassDeclaration: onClass,
+  ClassExpression: onClass,
   FunctionDeclaration: onFunction,
   FunctionExpression: onFunction,
   ArrowFunctionExpression: onFunction,
