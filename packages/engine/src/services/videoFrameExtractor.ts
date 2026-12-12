@@ -1308,12 +1308,13 @@ function videoFilterChain(
   if (toneMapFrom) {
     tail.push(hdrToSdrToneMapFilter(metadata.colorSpace ?? {}, toneMapFrom));
   }
+  const halved =
+    format === "jpg" && input.shownBox ? [halveToCoverScaleFilter(input.shownBox)] : [];
   if (toneMappedToSdr || (!input.isHdr && !input.sdrToHdrTransfer)) {
     tail.push(...sdrCanvasColourFilters(metadata, toneMappedToSdr));
-    if (format === "jpg") {
-      if (input.shownBox) tail.push(halveToCoverScaleFilter(input.shownBox));
-      tail.push(SDR_JPEG_AS_BT601_FULL_RANGE_FILTER);
-    }
+    if (format === "jpg") tail.push(...halved, SDR_JPEG_AS_BT601_FULL_RANGE_FILTER);
+  } else {
+    tail.push(...halved);
   }
   return (seek, decodeFrom) => [...head, ...sampling(seek, decodeFrom), ...tail];
 }
