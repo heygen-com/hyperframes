@@ -40,6 +40,7 @@ import type {
   MixResult,
 } from "./audioMixer.types.js";
 import { applyVolumeEnvelopeToWav } from "./audioVolumeEnvelope.js";
+import { inspectPcmWavFile, slicePcmS16Le48kToStereoWav } from "./wavChunks.js";
 import {
   AudioFxChainError,
   enabledAudioFxNodes,
@@ -803,6 +804,23 @@ async function extractAudioSegment(
   const ffmpegStart = ffmpegSeekSeconds(metadata ?? {}, mediaStart);
   const inputSeek =
     ffmpegStart >= (metadata?.latestStreamLeadSeconds ?? 0) && !metadata?.misstatedByteRate;
+  if (
+    !readsUrl &&
+    !audioSidecarUrl &&
+    inputSeek &&
+    normalizedPlaybackRate === 1 &&
+    !options?.padToDuration &&
+    !signal?.aborted &&
+    metadata?.audioCodec === "pcm_s16le" &&
+    metadata.sampleRate === 48_000 &&
+    (metadata.channels === 1 || metadata.channels === 2)
+  ) {
+    const startMs = Date.now();
+    const wav = inspectPcmWavFile(srcPath);
+    if (wav && slicePcmS16Le48kToStereoWav(wav, srcPath, outputPath, ffmpegStart, sourceDuration)) {
+      return { success: true, outputPath, durationMs: Date.now() - startMs };
+    }
+  }
   const start = formatFilterNumber(ffmpegStart);
   const timestampTrim = inputSeek
     ? null

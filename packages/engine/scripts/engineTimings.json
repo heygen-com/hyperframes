@@ -16,7 +16,7 @@
   "src/services/audioMixer.grouping.test.ts": 9.16,
   "src/services/audioMixer.level.test.ts": 0.82,
   "src/services/audioMixer.loop.test.ts": 2.64,
-  "src/services/audioMixer.manyTracks.test.ts": 56.51,
+  "src/services/audioMixer.manyTracks.test.ts": 7.5,
   "src/services/audioMixer.order.test.ts": 0.06,
   "src/services/audioMixer.prepareConcurrency.test.ts": 1.96,
   "src/services/audioMixer.test.ts": 3.17,

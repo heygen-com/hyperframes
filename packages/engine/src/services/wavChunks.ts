@@ -1,5 +1,7 @@
 /** Shared RIFF chunk traversal and WAV format-tag resolution. */
 
+import { closeSync, fstatSync, openSync, readSync, unlinkSync, writeSync } from "node:fs";
+
 export interface RiffChunk {
   /** Four ASCII characters: `fmt `, `data`, `LIST`, `fact`, … */
   id: string;
@@ -8,6 +10,46 @@ export interface RiffChunk {
   /** The size the chunk declares. May run past the end of a truncated file. */
   size: number;
 }
+
+export type PcmWavCodec =
+  | "pcm_u8"
+  | "pcm_s16le"
+  | "pcm_s24le"
+  | "pcm_s32le"
+  | "pcm_f32le"
+  | "pcm_f64le";
+
+export interface PcmWavInfo {
+  formatTag: 1 | 3;
+  audioCodec: PcmWavCodec;
+  channels: number;
+  sampleRate: number;
+  bitsPerSample: number;
+  blockAlign: number;
+  byteRate: number;
+  dataOffset: number;
+  dataSize: number;
+  fileSize: number;
+  totalFrames: number;
+  durationSeconds: number;
+  bitrate: number;
+}
+
+const MAX_RIFF_SIZE = 0xffffffff;
+const MAX_RIFF_CHUNKS = 64;
+const MAX_FMT_BYTES = 1024;
+const STEREO_48K_RATE = 48_000;
+const STEREO_48K_BLOCK_ALIGN = 4;
+const SLICE_BUFFER_BYTES = 256 * 1024;
+
+const PCM_CODECS = new Map<string, PcmWavCodec>([
+  ["1:8", "pcm_u8"],
+  ["1:16", "pcm_s16le"],
+  ["1:24", "pcm_s24le"],
+  ["1:32", "pcm_s32le"],
+  ["3:32", "pcm_f32le"],
+  ["3:64", "pcm_f64le"],
+]);
 
 /**
  * Every chunk after the 12-byte RIFF header, in the order they sit.
@@ -45,4 +87,311 @@ export function wavFormatTag(buffer: Buffer, body: number, size: number): number
   const tag = fmt.readUInt16LE(0);
   if (tag !== 0xfffe) return tag;
   return fmt.length < 40 ? null : extensibleFormatTag(fmt);
+}
+
+interface ParsedWavFmt {
+  formatTag: 1 | 3;
+  audioCodec: PcmWavCodec;
+  channels: number;
+  sampleRate: number;
+  bitsPerSample: number;
+  blockAlign: number;
+  byteRate: number;
+}
+
+function isValidPcmGeometry(
+  channels: number,
+  sampleRate: number,
+  blockAlign: number,
+  byteRate: number,
+  bitsPerSample: number,
+): boolean {
+  const validRange = channels >= 1 && channels <= 8 && sampleRate >= 1 && sampleRate <= 384_000;
+  const expectedBlockAlign = channels * (bitsPerSample / 8);
+  return validRange && blockAlign === expectedBlockAlign && byteRate === sampleRate * blockAlign;
+}
+
+function parsePcmWavFmt(fmt: Buffer): ParsedWavFmt | null {
+  const formatTag = wavFormatTag(fmt, 0, fmt.length);
+  if (formatTag !== 1 && formatTag !== 3) return null;
+  const channels = fmt.readUInt16LE(2);
+  const sampleRate = fmt.readUInt32LE(4);
+  const byteRate = fmt.readUInt32LE(8);
+  const blockAlign = fmt.readUInt16LE(12);
+  const bitsPerSample = fmt.readUInt16LE(14);
+  const audioCodec = PCM_CODECS.get(`${formatTag}:${bitsPerSample}`);
+  if (
+    !audioCodec ||
+    !isValidPcmGeometry(channels, sampleRate, blockAlign, byteRate, bitsPerSample)
+  ) {
+    return null;
+  }
+  return { formatTag, audioCodec, channels, sampleRate, bitsPerSample, blockAlign, byteRate };
+}
+
+function readExact(fd: number, buf: Buffer, offset: number): boolean {
+  let filled = 0;
+  while (filled < buf.length) {
+    const n = readSync(fd, buf, filled, buf.length - filled, offset + filled);
+    if (n <= 0) return false;
+    filled += n;
+  }
+  return true;
+}
+
+function hasValidRiffWaveHeader(fd: number, fileSize: number): boolean {
+  const riffHdr = Buffer.allocUnsafe(12);
+  if (!readExact(fd, riffHdr, 0)) return false;
+  const magicOk =
+    riffHdr.toString("ascii", 0, 4) === "RIFF" && riffHdr.toString("ascii", 8, 12) === "WAVE";
+  const riffSize = riffHdr.readUInt32LE(4);
+  return magicOk && riffSize !== MAX_RIFF_SIZE && 8 + riffSize === fileSize;
+}
+
+interface FdChunk {
+  id: string;
+  body: number;
+  size: number;
+  next: number;
+}
+
+function readFdChunkHeader(
+  fd: number,
+  offset: number,
+  fileSize: number,
+  buf: Buffer,
+): FdChunk | null {
+  if (offset + 8 > fileSize || !readExact(fd, buf, offset)) return null;
+  const size = buf.readUInt32LE(4);
+  const body = offset + 8;
+  const next = body + size + (size % 2);
+  if (size === MAX_RIFF_SIZE || body + size > fileSize || next > fileSize) return null;
+  return { id: buf.toString("ascii", 0, 4), body, size, next };
+}
+
+function readFmtChunkFromFd(fd: number, body: number, size: number): ParsedWavFmt | null {
+  if (size < 16 || size > MAX_FMT_BYTES) return null;
+  const fmtBuf = Buffer.allocUnsafe(size);
+  return readExact(fd, fmtBuf, body) ? parsePcmWavFmt(fmtBuf) : null;
+}
+
+function buildPcmWavInfo(
+  fmt: ParsedWavFmt | null,
+  dataOffset: number,
+  dataSize: number,
+  fileSize: number,
+): PcmWavInfo | null {
+  if (!fmt || dataOffset === -1 || dataSize <= 0 || dataSize % fmt.blockAlign !== 0) return null;
+  const totalFrames = dataSize / fmt.blockAlign;
+  const durationSeconds = totalFrames / fmt.sampleRate;
+  return {
+    ...fmt,
+    dataOffset,
+    dataSize,
+    fileSize,
+    totalFrames,
+    durationSeconds,
+    bitrate: Math.trunc((fileSize * 8) / durationSeconds),
+  };
+}
+
+interface WalkState {
+  fmt: ParsedWavFmt | null;
+  dataOffset: number;
+  dataSize: number;
+}
+
+function applyFdChunk(fd: number, chunk: FdChunk, state: WalkState): boolean {
+  if (chunk.id === "fmt ") {
+    if (state.fmt !== null) return false;
+    state.fmt = readFmtChunkFromFd(fd, chunk.body, chunk.size);
+    return state.fmt !== null;
+  }
+  if (chunk.id === "data") {
+    if (state.dataOffset !== -1) return false;
+    state.dataOffset = chunk.body;
+    state.dataSize = chunk.size;
+  }
+  return true;
+}
+
+function walkPcmWavFd(fd: number, fileSize: number): PcmWavInfo | null {
+  if (!hasValidRiffWaveHeader(fd, fileSize)) return null;
+  const chunkHdr = Buffer.allocUnsafe(8);
+  const state: WalkState = { fmt: null, dataOffset: -1, dataSize: -1 };
+  let offset = 12;
+
+  for (let count = 0; offset < fileSize; count += 1) {
+    const chunk =
+      count < MAX_RIFF_CHUNKS ? readFdChunkHeader(fd, offset, fileSize, chunkHdr) : null;
+    if (!chunk || !applyFdChunk(fd, chunk, state)) return null;
+    offset = chunk.next;
+  }
+
+  return buildPcmWavInfo(state.fmt, state.dataOffset, state.dataSize, fileSize);
+}
+
+/**
+ * Inspect an intact local uncompressed wav file by header walk only.
+ * Returns null for malformed, streaming, or unsupported files so callers fall back to ffprobe.
+ */
+export function inspectPcmWavFile(filePath: string): PcmWavInfo | null {
+  if (!filePath || filePath === "-") return null;
+  let fd: number;
+  try {
+    fd = openSync(filePath, "r");
+  } catch {
+    return null;
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size < 44 || stat.size > MAX_RIFF_SIZE) return null;
+    return walkPcmWavFd(fd, stat.size);
+  } catch {
+    return null;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function buildStereo48kWavHeader(dataBytes: number): Buffer {
+  const hdr = Buffer.alloc(44);
+  hdr.write("RIFF", 0, "ascii");
+  hdr.writeUInt32LE(36 + dataBytes, 4);
+  hdr.write("WAVE", 8, "ascii");
+  hdr.write("fmt ", 12, "ascii");
+  hdr.writeUInt32LE(16, 16);
+  hdr.writeUInt16LE(1, 20);
+  hdr.writeUInt16LE(2, 22);
+  hdr.writeUInt32LE(STEREO_48K_RATE, 24);
+  hdr.writeUInt32LE(STEREO_48K_RATE * STEREO_48K_BLOCK_ALIGN, 28);
+  hdr.writeUInt16LE(STEREO_48K_BLOCK_ALIGN, 32);
+  hdr.writeUInt16LE(16, 34);
+  hdr.write("data", 36, "ascii");
+  hdr.writeUInt32LE(dataBytes, 40);
+  return hdr;
+}
+
+function expandMono16ToStereo(src: Buffer, bytes: number, dst: Buffer): number {
+  let out = 0;
+  for (let i = 0; i < bytes; i += 2) {
+    const lo = src[i]!;
+    const hi = src[i + 1]!;
+    dst[out] = lo;
+    dst[out + 1] = hi;
+    dst[out + 2] = lo;
+    dst[out + 3] = hi;
+    out += 4;
+  }
+  return out;
+}
+
+function writeAll(fd: number, buf: Buffer, length: number): void {
+  let written = 0;
+  while (written < length) {
+    written += writeSync(fd, buf, written, length - written);
+  }
+}
+
+interface StereoSlicePlan {
+  srcOffset: number;
+  srcBytes: number;
+  outDataBytes: number;
+  expandMono: boolean;
+  blockAlign: number;
+}
+
+function isSliceablePcm48k(wav: PcmWavInfo): boolean {
+  const validFormat =
+    wav.formatTag === 1 && wav.bitsPerSample === 16 && wav.sampleRate === STEREO_48K_RATE;
+  return validFormat && (wav.channels === 1 || wav.channels === 2);
+}
+
+function planStereoSlice(
+  wav: PcmWavInfo,
+  mediaStart: number,
+  duration: number,
+): StereoSlicePlan | null {
+  if (!isSliceablePcm48k(wav)) return null;
+  if (
+    !Number.isFinite(mediaStart) ||
+    !Number.isFinite(duration) ||
+    mediaStart < 0 ||
+    duration <= 0
+  ) {
+    return null;
+  }
+  const startFrame = Math.round(mediaStart * STEREO_48K_RATE);
+  const requestedFrames = Math.round(duration * STEREO_48K_RATE);
+  if (startFrame >= wav.totalFrames || requestedFrames <= 0) return null;
+  const frameCount = Math.min(requestedFrames, wav.totalFrames - startFrame);
+  const outDataBytes = frameCount * STEREO_48K_BLOCK_ALIGN;
+  if (outDataBytes > MAX_RIFF_SIZE - 44) return null;
+  return {
+    srcOffset: wav.dataOffset + startFrame * wav.blockAlign,
+    srcBytes: frameCount * wav.blockAlign,
+    outDataBytes,
+    expandMono: wav.channels === 1,
+    blockAlign: wav.blockAlign,
+  };
+}
+
+function copyStereoSliceChunks(srcFd: number, dstFd: number, plan: StereoSlicePlan): boolean {
+  const header = buildStereo48kWavHeader(plan.outDataBytes);
+  writeAll(dstFd, header, header.length);
+  const inBuf = Buffer.allocUnsafe(Math.min(SLICE_BUFFER_BYTES, plan.srcBytes));
+  const outBuf = plan.expandMono ? Buffer.allocUnsafe(inBuf.length * 2) : null;
+  let pos = plan.srcOffset;
+  let remaining = plan.srcBytes;
+
+  while (remaining > 0) {
+    const got = readSync(srcFd, inBuf, 0, Math.min(inBuf.length, remaining), pos);
+    if (got <= 0 || got % plan.blockAlign !== 0) return false;
+    if (outBuf) {
+      writeAll(dstFd, outBuf, expandMono16ToStereo(inBuf, got, outBuf));
+    } else {
+      writeAll(dstFd, inBuf, got);
+    }
+    pos += got;
+    remaining -= got;
+  }
+  return true;
+}
+
+function unlinkBestEffort(path: string): void {
+  try {
+    unlinkSync(path);
+  } catch {
+    // Best-effort cleanup before FFmpeg fallback overwrites outputPath.
+  }
+}
+
+/**
+ * Slice a 48 kHz mono or stereo 16-bit PCM WAV directly into a stereo 48 kHz WAV.
+ * Matches FFmpeg's `pan=stereo|FL=FL+FC|FR=FR+FC` bit-for-bit; returns false to fall back to FFmpeg.
+ */
+export function slicePcmS16Le48kToStereoWav(
+  wav: PcmWavInfo,
+  srcPath: string,
+  outputPath: string,
+  mediaStart: number,
+  duration: number,
+): boolean {
+  const plan = planStereoSlice(wav, mediaStart, duration);
+  if (!plan) return false;
+  let srcFd: number | null = null;
+  let dstFd: number | null = null;
+  let ok = false;
+  try {
+    srcFd = openSync(srcPath, "r");
+    dstFd = openSync(outputPath, "w");
+    ok = copyStereoSliceChunks(srcFd, dstFd, plan);
+    return ok;
+  } catch {
+    return false;
+  } finally {
+    if (srcFd !== null) closeSync(srcFd);
+    if (dstFd !== null) closeSync(dstFd);
+    if (!ok && dstFd !== null) unlinkBestEffort(outputPath);
+  }
 }
