@@ -132,7 +132,9 @@ interface AppLookup {
   read?: (path: string) => string | null;
 }
 
-/** Released then Canary: the Windows install path, or the AppImage Linux records in launcher.json; null on macOS. */
+const LINUX_DEB_EXECUTABLES = ["/usr/bin/hyperframes-desktop", "/opt/hyperframes/HyperFrames"];
+
+/** Released then Canary: the Windows install path, or on Linux launcher.json then the .deb install paths; null on macOS. */
 function desktopApps({
   platform = process.platform,
   env = process.env,
@@ -142,16 +144,18 @@ function desktopApps({
 }: AppLookup = {}): { executable: string; name: string }[] | null {
   if (platform !== "win32" && platform !== "linux") return null;
   const config = env.XDG_CONFIG_HOME || join(home, ".config");
-  const where = (name: string): string | null => {
+  const where = (name: string, index: number): string | null => {
     if (platform === "win32")
       return env.LOCALAPPDATA
         ? win32.join(env.LOCALAPPDATA, "Programs", name, `${name}.exe`)
         : null;
     const appImage = launcherAppImage(read(join(config, name, "launcher.json")));
-    return appImage && isAbsolute(appImage) ? appImage : null;
+    if (appImage && isAbsolute(appImage) && exists(appImage)) return appImage;
+    if (index === 0) return LINUX_DEB_EXECUTABLES.find(exists) ?? null;
+    return null;
   };
   return appNames().flatMap((name, i) => {
-    const executable = where(name);
+    const executable = where(name, i);
     return executable && exists(executable)
       ? [{ executable, name: i === 0 ? DEFAULT_APP : name }]
       : [];
