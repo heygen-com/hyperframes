@@ -363,8 +363,6 @@ function planStereoSlice(
   };
 }
 
-/** The output WAV's bytes: its header, then the source's PCM frames, mono expanded to stereo. Sets `read.complete`
- * once the source gave exactly the planned bytes in whole frames. */
 async function* stereoSliceBytes(
   srcPath: string,
   plan: StereoSlicePlan,
@@ -417,7 +415,6 @@ export async function slicePcmS16Le48kToStereoWav(
   const read = { complete: false };
   let ok = false;
   try {
-    // pipeline watches the output from its creation, so a failed open, write or close rejects here.
     await pipeline(
       stereoSliceBytes(srcPath, plan, read),
       createWriteStream(outputPath, { flags: "w", mode: 0o600 }),
