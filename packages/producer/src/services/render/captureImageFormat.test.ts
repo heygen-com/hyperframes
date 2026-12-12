@@ -85,6 +85,7 @@ describe("resolveCaptureSurface", () => {
       opaquePng,
     );
     expect(resolveCaptureSurface({ ...base, motionBlur: {} }, "standard")).toEqual(opaquePng);
+    expect(resolveCaptureSurface({ ...base, isPngSequence: true }, "standard")).toEqual(opaquePng);
   });
 
   it("captures alpha output as transparent PNG", () => {

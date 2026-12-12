@@ -352,11 +352,12 @@ export async function pageContentExceedsCaptureHeight(
  * Capture a screenshot using standard Page.captureScreenshot CDP call.
  * Fallback for environments where BeginFrame is unavailable (macOS, Windows).
  *
- * For `format: "png"` captures we disable Chrome's `optimizeForSpeed` fast
- * path. The fast path uses a zero-alpha-aware codec that crushes real alpha
- * values to 0 or 255 (verified empirically; CDP docs don't document this) —
- * exactly the same caveat called out on `captureScreenshotWithAlpha` /
- * `captureAlphaPng`. Keeping the fast path for opaque jpeg captures is fine.
+ * For `format: "png"` captures that preserve alpha (`capturesAlpha(options)`),
+ * we disable Chrome's `optimizeForSpeed` fast path. The fast path uses a
+ * zero-alpha-aware codec that crushes real alpha values to 0 or 255 (verified
+ * empirically; CDP docs don't document this) — exactly the same caveat called
+ * out on `captureScreenshotWithAlpha` / `captureAlphaPng`. Opaque PNGs
+ * (`transparent: false`) and JPEG captures keep `optimizeForSpeed: true`.
  */
 const SCREENSHOT_CAPTURE_RETRIES = 2;
 const SCREENSHOT_RETRY_BASE_DELAY_MS = 150;
@@ -395,7 +396,7 @@ export async function pageScreenshotCapture(page: Page, options: CaptureOptions)
       // opt into the beyond-viewport path only for known compositor edge cases,
       // such as native video surfaces in tall portrait renders.
       captureBeyondViewport: options.captureBeyondViewport ?? false,
-      optimizeForSpeed: !isPng,
+      optimizeForSpeed: !isPng || !capturesAlpha(options),
       clip,
     },
     options.onScreenshotRetry,

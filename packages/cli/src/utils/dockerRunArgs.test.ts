@@ -308,6 +308,16 @@ describe("buildDockerRunArgs", () => {
     const formatIdx = args.indexOf("--format");
     expect(formatIdx).toBeGreaterThanOrEqual(0);
     expect(args[formatIdx + 1]).toBe("png-sequence");
+    expect(args).not.toContain("--opaque");
+  });
+
+  it("forwards --opaque when enabled", () => {
+    const args = buildDockerRunArgs({
+      ...FIXED_INPUT,
+      outputFilename: "frames",
+      options: { ...BASE, format: "png-sequence", opaque: true },
+    });
+    expect(args).toContain("--opaque");
   });
 
   it("forwards --format hls and --hls-segment-seconds to the container", () => {

@@ -51,6 +51,7 @@ export interface RenderRequestOptions {
   fps: Fps;
   quality: "draft" | "standard" | "high";
   format: NonNullable<RenderConfig["format"]>;
+  opaque?: boolean;
   gifLoop?: number;
   hlsSegmentSeconds?: number;
   workers?: number;
@@ -201,7 +202,7 @@ function assertRequestOptionScalars(options: Record<string, unknown>): void {
   assertOptionalInteger(options, "maxRenderMs");
   assertOptionalInteger(options, "crf");
   assertOptionalPositiveNumber(options, "keyframeIntervalSeconds");
-  for (const field of ["useGpu", "debug", "outputResolutionAspectAgnostic"] as const) {
+  for (const field of ["useGpu", "debug", "outputResolutionAspectAgnostic", "opaque"] as const) {
     assertOptionalBoolean(options, field);
   }
   for (const field of ["entryFile", "videoBitrate", "maxBitrate", "bufferSize"] as const) {
