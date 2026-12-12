@@ -1,7 +1,4 @@
-/**
- * How many capture workers `auto` picks, and why: the one rule the render uses, kept apart from the capture pool so an
- * app can size a render before starting it (the CLI exports it from `hyperframes/api`) without loading a browser.
- */
+/** How many capture workers `auto` picks: the render's one rule, apart from the capture pool so an app can call it. */
 import { getHeapStatistics } from "v8";
 import { ABSOLUTE_MAX_WORKERS } from "../utils/workerLimits.js";
 import { DEFAULT_CONFIG, type EngineConfig } from "../config.js";
@@ -28,8 +25,7 @@ export interface WorkerSizingConfig extends Partial<
 const MEMORY_PER_WORKER_MB = 1536;
 /** Share of the machine's (or container's) memory the capture browsers may take together. */
 const WORKER_MEMORY_SHARE = 0.5;
-// Parent-process V8 heap the coordinator itself needs regardless of worker
-// count (compile artifacts, puppeteer sessions, encoder state).
+// Parent V8 heap the coordinator needs whatever the worker count (compile artifacts, sessions, encoder state).
 const HEAP_RESERVED_MB = 1024;
 // Parent heap per worker, by --trace-gc in a 10 GB container (10-28): 21 MB on a short film, 228 MB on a 1080×1920
 // video-heavy one (427 → 1,110 MB from 1 to 4 workers). 320 keeps 1.4× over that; `--workers N` still overrides.
@@ -73,10 +69,7 @@ export interface WorkerSizing {
   memoryBasedWorkers: number;
   frameBasedWorkers: number;
   effectiveMaxWorkers: number;
-  /**
-   * How many workers the parent process's V8 heap can feed (see
-   * HEAP_PER_WORKER_MB); auto sizing never exceeds it.
-   */
+  /** Workers the parent's V8 heap can feed (HEAP_PER_WORKER_MB); auto never exceeds it. */
   heapBasedWorkers: number;
   /** V8 `heap_size_limit` for the parent process, MB. */
   heapLimitMb: number;
@@ -87,32 +80,26 @@ export interface WorkerSizing {
   exceedsHeapAdvisory: boolean;
 }
 
-/** The machine a sizing is for. The render reads its own (readWorkerMachine); an app sizing a render it is about to
- * start passes what it knows of the machine that will run it. */
+/** The machine a sizing is for: the render reads its own; an app passes the one that will run it. */
 export interface WorkerMachine {
-  /** CPUs this process may use (usableCpuCount). */
   cpuCount: number;
   totalMemoryMb: number;
   /** V8 `heap_size_limit` of the process that coordinates the capture, MB. */
   heapLimitMb: number;
-  /** Whole-or-fractional CPUs a container quota allows, or null without one. */
   cpuQuota: number | null;
 }
 
-/** This process's own machine, as a render sizes itself. */
 export function readWorkerMachine(): WorkerMachine {
   return {
     cpuCount: usableCpuCount(),
-    // Total memory, not free: macOS reports misleadingly low freemem() because it caches files in reclaimable
-    // "inactive" memory.
+    // Total memory, not free: macOS reports a low freemem() while it caches files in reclaimable memory.
     totalMemoryMb: getSystemTotalMb(),
     heapLimitMb: Math.round(getHeapStatistics().heap_size_limit / (1024 * 1024)),
     cpuQuota: getCgroupCpuLimit(),
   };
 }
 
-/** The auto worker count with its full provenance (calculateOptimalWorkers returns only `.workers`), for `machine`:
- * this process's own unless one is passed. Each branch records which constraint bound. */
+/** The auto worker count for `machine` (this process's own by default); each branch records which constraint bound. */
 // fallow-ignore-next-line complexity
 export function computeWorkerSizing(
   totalFrames: number,
@@ -171,7 +158,6 @@ export function computeWorkerSizing(
     );
   }
 
-  // Resolve effective values: config overrides → DEFAULT_CONFIG fallback.
   const effectiveMaxWorkers = (() => {
     const concurrency = config?.concurrency ?? DEFAULT_CONFIG.concurrency;
     if (concurrency !== "auto") {
@@ -206,10 +192,8 @@ export function computeWorkerSizing(
         ? "max_workers"
         : "min_parallel_floor";
 
-  // Adaptive scaling: cap workers for large or expensive renders to prevent
-  // CPU contention. Each Chrome process (with SwiftShader) is CPU-heavy; too
-  // many concurrent captures can starve the compositor and surface as CDP
-  // protocol timeouts. Scale proportionally to CPU count and composition cost.
+  // A large or expensive render caps workers by CPU count and capture cost: too many CPU-heavy Chrome captures starve
+  // the compositor and surface as CDP protocol timeouts.
   const weightedFrames = totalFrames * captureCostMultiplier;
   const contentionThreshold = Math.max(
     effectiveMinParallelFrames,

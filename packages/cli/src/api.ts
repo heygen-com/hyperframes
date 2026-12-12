@@ -38,7 +38,6 @@ export {
   type UploadableFile,
 } from "./cloud/offload.js";
 export type { DiskFile, StagedFile } from "./utils/publishProject.js";
-/** How many capture workers a render's `auto` picks: the render's own rule, for the machine you pass. */
 export {
   computeWorkerSizing,
   type WorkerMachine,
