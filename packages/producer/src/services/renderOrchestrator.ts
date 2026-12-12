@@ -313,6 +313,7 @@ import {
   calibratedDiskCaptureFits,
   freeDiskBytesAt,
   inspectDiskCaptureHeadroom,
+  isMeasuredDiskShortfallError,
   runCaptureStage,
 } from "./render/stages/captureStage.js";
 import {
@@ -1789,7 +1790,7 @@ type StreamingGateConfig = Pick<
 
 /**
  * Decide whether captured frames stream into ffmpeg (bounded scratch) or land
- * on disk as raw RGBA (`frames × w × h × 4` bytes). Every `false` names the
+ * on disk as compressed images (see estimateDiskCaptureBytes). Every `false` names the
  * gate that fired so the log line and telemetry can attribute disk-path
  * renders. Order matters and mirrors the historical predicate:
  * config → format → duration validity → duration cap → parallel override →
@@ -1855,6 +1856,21 @@ export function shouldUseStreamingEncode(
     durationSeconds,
     forceParallelStream,
   ).enabled;
+}
+
+/** Single-worker disk plans stay on disk: they are there because streaming is not eligible. */
+export function shouldDegradeDiskCaptureToStreaming(args: {
+  planKind: CapturePlan["kind"];
+  workerCount: number;
+  diskHeadroomAvailable: boolean;
+  streamingEligible: boolean;
+}): boolean {
+  return (
+    args.planKind === "sdr_disk" &&
+    args.workerCount > 1 &&
+    !args.diskHeadroomAvailable &&
+    args.streamingEligible
+  );
 }
 
 /** A threshold switch, or its default when unset or not a whole number: a typo must never disable a routing guard. */
@@ -5823,74 +5839,100 @@ async function executeRenderPipeline(input: {
           );
         }
       }
+      // The streaming invocation lives at block scope — not inside the
+      // streaming branch — so the disk branch's measured-headroom degrade
+      // can re-run capture through it. The streaming branch sits above the
+      // disk branch, so the disk catch cannot fall through to it.
+      const invokeStreaming = () => {
+        if (capturePlan.kind !== "sdr_streaming") {
+          throw new Error(`Cannot invoke streaming stage with ${capturePlan.kind} plan`);
+        }
+        const streamingPlan = capturePlan;
+        resetCaptureAttemptProgress(job);
+        return observeRenderStage(
+          observability,
+          "capture_streaming",
+          captureStageObservationData(),
+          (openAttempt) =>
+            runCaptureStreamingStage({
+              fileServer: activeFileServer,
+              workDir,
+              framesDir,
+              videoOnlyPath,
+              job,
+              totalFrames,
+              cfg,
+              plan: streamingPlan,
+              log,
+              probeSession,
+              outputFormat,
+              streamingEncoderOptions: {
+                fps: job.config.fps,
+                width: captureCompositionWidth ?? width,
+                height: captureCompositionHeight ?? height,
+                codec: preset.codec,
+                preset: preset.preset,
+                quality: effectiveQuality,
+                bitrate: effectiveBitrate,
+                pixelFormat: preset.pixelFormat,
+                vp9CpuUsed: cfg.vp9CpuUsed,
+                vp9Deadline: cfg.vp9Deadline,
+                useGpu: job.config.useGpu,
+                imageFormat: captureOptions.format || "jpeg",
+                ...(videoLayer ? { videoLayer: videoLayer.layer } : {}),
+                hdr: preset.hdr,
+                // HLS only: force an IDR every `gopSize` frames so the
+                // assemble stage's `-c copy` segmentation cuts exactly on
+                // the segment boundary. Every other format leaves the
+                // encoder's open-GOP output untouched.
+                ...deliveryEncoder,
+              },
+              buildCaptureOptions: buildWorkerCaptureOptions,
+              createRenderVideoFrameInjector,
+              abortSignal: executionSignal,
+              assertNotAborted,
+              onProgress,
+              dedupPerfs,
+              observedModes,
+              knownBrowserRssMb: captureCalibration?.estimate.browserRssMb,
+              // The plan's forceScreenshot is per attempt (a retry forces
+              // it), so it outranks the mode resolved before the router.
+              parallelCaptureLabel: streamingPlan.forceScreenshot
+                ? "screenshot"
+                : cfg.useDrawElement
+                  ? "drawElement"
+                  : parallelCaptureMode === "beginframe"
+                    ? "BeginFrame"
+                    : "screenshot",
+              openAttempt,
+            }),
+          { stall: frameStallRule(job, totalFrames, perfStages.browserProbeMs) },
+        );
+      };
+      const applyStreamingCaptureResult = (
+        streamingRes: Extract<CaptureStreamingStageResult, { success: true }>,
+        captureFrameMs: number,
+      ): void => {
+        streamingHandled = true;
+        deDrainStats = streamingRes.deDrainStats;
+        workerCount = streamingRes.workerCount;
+        updateCaptureObservability({ workerCount });
+        if (streamingRes.captureBeyondViewport !== undefined) {
+          updateCaptureObservability({
+            captureBeyondViewport: streamingRes.captureBeyondViewport,
+          });
+        }
+        probeSession = streamingRes.probeSession;
+        lastBrowserConsole = streamingRes.lastBrowserConsole;
+        perfStages.captureMs = Date.now() - stage4Start;
+        perfStages.captureFrameMs = captureFrameMs;
+        perfStages.captureSetupMs = Math.max(0, perfStages.captureMs - captureFrameMs);
+        perfStages.encodeMs = streamingRes.encodeMs; // Overlapped with capture
+        perfStages.encoderDrainWaitMs = streamingRes.encoderDrainWaitMs ?? 0;
+        videoEncoder = streamingRes.videoEncoder;
+      };
       if (!streamingHandled && capturePlan.kind === "sdr_streaming") {
         const captureFrameStart = Date.now();
-        const invokeStreaming = () => {
-          if (capturePlan.kind !== "sdr_streaming") {
-            throw new Error(`Cannot invoke streaming stage with ${capturePlan.kind} plan`);
-          }
-          const streamingPlan = capturePlan;
-          resetCaptureAttemptProgress(job);
-          return observeRenderStage(
-            observability,
-            "capture_streaming",
-            captureStageObservationData(),
-            (openAttempt) =>
-              runCaptureStreamingStage({
-                fileServer: activeFileServer,
-                workDir,
-                framesDir,
-                videoOnlyPath,
-                job,
-                totalFrames,
-                cfg,
-                plan: streamingPlan,
-                log,
-                probeSession,
-                outputFormat,
-                streamingEncoderOptions: {
-                  fps: job.config.fps,
-                  width: captureCompositionWidth ?? width,
-                  height: captureCompositionHeight ?? height,
-                  codec: preset.codec,
-                  preset: preset.preset,
-                  quality: effectiveQuality,
-                  bitrate: effectiveBitrate,
-                  pixelFormat: preset.pixelFormat,
-                  vp9CpuUsed: cfg.vp9CpuUsed,
-                  vp9Deadline: cfg.vp9Deadline,
-                  useGpu: job.config.useGpu,
-                  imageFormat: captureOptions.format || "jpeg",
-                  ...(videoLayer ? { videoLayer: videoLayer.layer } : {}),
-                  hdr: preset.hdr,
-                  // HLS only: force an IDR every `gopSize` frames so the
-                  // assemble stage's `-c copy` segmentation cuts exactly on
-                  // the segment boundary. Every other format leaves the
-                  // encoder's open-GOP output untouched.
-                  ...deliveryEncoder,
-                },
-                buildCaptureOptions: buildWorkerCaptureOptions,
-                createRenderVideoFrameInjector,
-                abortSignal: executionSignal,
-                assertNotAborted,
-                onProgress,
-                dedupPerfs,
-                observedModes,
-                knownBrowserRssMb: captureCalibration?.estimate.browserRssMb,
-                // The plan's forceScreenshot is per attempt (a retry forces
-                // it), so it outranks the mode resolved before the router.
-                parallelCaptureLabel: streamingPlan.forceScreenshot
-                  ? "screenshot"
-                  : cfg.useDrawElement
-                    ? "drawElement"
-                    : parallelCaptureMode === "beginframe"
-                      ? "BeginFrame"
-                      : "screenshot",
-                openAttempt,
-              }),
-            { stall: frameStallRule(job, totalFrames, perfStages.browserProbeMs) },
-          );
-        };
         let streamingRes;
         try {
           streamingRes = await invokeStreaming();
@@ -6046,23 +6088,7 @@ async function executeRenderPipeline(input: {
         }
         const captureFrameMs = Date.now() - captureFrameStart;
         if (streamingRes.success) {
-          streamingHandled = true;
-          deDrainStats = streamingRes.deDrainStats;
-          workerCount = streamingRes.workerCount;
-          updateCaptureObservability({ workerCount });
-          if (streamingRes.captureBeyondViewport !== undefined) {
-            updateCaptureObservability({
-              captureBeyondViewport: streamingRes.captureBeyondViewport,
-            });
-          }
-          probeSession = streamingRes.probeSession;
-          lastBrowserConsole = streamingRes.lastBrowserConsole;
-          perfStages.captureMs = Date.now() - stage4Start;
-          perfStages.captureFrameMs = captureFrameMs;
-          perfStages.captureSetupMs = Math.max(0, perfStages.captureMs - captureFrameMs);
-          perfStages.encodeMs = streamingRes.encodeMs; // Overlapped with capture
-          perfStages.encoderDrainWaitMs = streamingRes.encoderDrainWaitMs ?? 0;
-          videoEncoder = streamingRes.videoEncoder;
+          applyStreamingCaptureResult(streamingRes, captureFrameMs);
         } else {
           assertDiskFallbackAllowed(Boolean(videoLayer));
           if (capturePlan.kind === "sdr_streaming") {
@@ -6173,103 +6199,160 @@ async function executeRenderPipeline(input: {
           captureRes = await invokeDiskCapture(capturePlan);
         } catch (err) {
           await overlap?.abort();
-          // Disk-path drawElement verification or capture failed. A canvas
-          // or paint-record failure cannot use the injected page as ground truth.
-          // Same recovery contract as the streaming drain: re-render on the
-          // screenshot baseline. Anything else keeps its existing semantics.
+          // The measured projection proved the disk plan cannot fit: the
+          // first 10 frames already show the remainder will not fit either.
+          // Degrade to single-worker streaming and re-run capture there.
+          // The up-front estimate never triggers this — main no longer
+          // enforces it, so a render it would have slowed down keeps its
+          // multi-worker disk plan.
           if (
+            isMeasuredDiskShortfallError(err) &&
+            shouldDegradeDiskCaptureToStreaming({
+              planKind: capturePlan.kind,
+              workerCount: capturePlan.workerCount,
+              diskHeadroomAvailable: false,
+              streamingEligible: shouldUseStreamingEncode(cfg, outputFormat, 1, job.duration),
+            })
+          ) {
+            log.warn(
+              "[Render] Measured disk projection shows the remaining frames cannot fit; " +
+                "degrading to single-worker streaming.",
+              { error: err instanceof Error ? err.message : String(err) },
+            );
+            rmSync(framesDir, { recursive: true, force: true });
+            mkdirSync(framesDir, { recursive: true });
+            resetCaptureAttemptProgress(job);
+            startFreshAttempt();
+            if (probeSession) {
+              lastBrowserConsole = probeSession.browserConsoleBuffer;
+              const orphaned = probeSession;
+              probeSession = null;
+              await closeOrphanedProbeForRetry(orphaned, closeCaptureSession, log, "disk headroom");
+            }
+            capturePlan = replanAfterFailure(capturePlan, { kind: "disk_headroom" });
+            syncCapturePlan();
+            updateCaptureObservability({
+              workerCount: capturePlan.workerCount,
+              useStreamingEncode: capturePlan.kind === "sdr_streaming",
+              forceScreenshot: capturePlan.forceScreenshot,
+            });
+            observability.checkpoint("capture_strategy", "disk_headroom_degraded", {
+              plan: capturePlan.kind,
+              workerCount: capturePlan.workerCount,
+            });
+            observability.clearFailure("capture_disk");
+            const degradeFrameStart = Date.now();
+            const streamingRes = await invokeStreaming();
+            if (!streamingRes.success) {
+              throw new Error(
+                "[Render] Disk capture degraded to streaming after the measured projection " +
+                  "showed the disk plan cannot fit, but the streaming encoder failed to start.",
+              );
+            }
+            applyStreamingCaptureResult(streamingRes, Date.now() - degradeFrameStart);
+            // captureRes stays undefined: the disk tail below (consume the
+            // disk result and encode from frames) is skipped — the streaming
+            // encoder already encoded.
+          } else if (
             (!isDrawElementVerificationError(err) && !isDrawElementCaptureError(err)) ||
             err instanceof RenderCancelledError ||
             executionSignal.aborted === true
           ) {
             throw err;
+          } else {
+            // Disk-path drawElement verification or capture failed. A canvas
+            // or paint-record failure cannot use the injected page as ground truth.
+            // Same recovery contract as the streaming drain: re-render on the
+            // screenshot baseline. Anything else keeps its existing semantics.
+            deSelfVerifyFallback = isDrawElementVerificationError(err);
+            const t = deVerifyFallbackTelemetry(err);
+            deFallbackReason = deSelfVerifyFallback ? t.reason : "capture_error";
+            deFallbackFailedDb = t.failedDb;
+            deFallbackFrameIndex = t.frameIndex;
+            deFallbackThresholdDb = t.thresholdDb;
+            log.warn(
+              "[Render] drawElement capture failed on the parallel disk path; " +
+                "re-rendering via screenshot",
+              { error: err instanceof Error ? err.message : String(err) },
+            );
+            observability.checkpoint(
+              "capture_disk",
+              "drawElement capture failed; retrying with a fresh screenshot session",
+            );
+            // The failed attempt's frames are untrusted BUT satisfy the
+            // completeness check — wipe them so the retry re-captures everything
+            // instead of silently keeping damaged files.
+            rmSync(framesDir, { recursive: true, force: true });
+            mkdirSync(framesDir, { recursive: true });
+            resetCaptureAttemptProgress(job);
+            startFreshAttempt();
+            cfg.useDrawElement = false;
+            // Same shape as the streaming retry above: `runCaptureStage` was
+            // passed the probe and threw before it could close it, so we must
+            // release the Chrome process ourselves before starting the
+            // screenshot-baseline retry — otherwise it orphans until render
+            // exit. See closeOrphanedProbeForRetry.
+            if (probeSession) {
+              lastBrowserConsole = probeSession.browserConsoleBuffer;
+              const orphaned = probeSession;
+              probeSession = null;
+              await closeOrphanedProbeForRetry(orphaned, closeCaptureSession, log, "disk verify");
+            }
+            capturePlan = replanAfterFailure(capturePlan, {
+              kind: deSelfVerifyFallback ? "draw_element_verification" : "draw_element_capture",
+            });
+            syncCapturePlan();
+            updateCaptureObservability({
+              forceScreenshot: capturePlan.forceScreenshot,
+              deSelfVerifyFallback,
+              deFallbackReason,
+              deFallbackFailedDb,
+              deFallbackFrameIndex,
+              deFallbackThresholdDb,
+            });
+            if (capturePlan.kind !== "sdr_disk") {
+              throw new Error(`Disk verify retry requires sdr_disk plan; got ${capturePlan.kind}`);
+            }
+            captureRes = await invokeDiskCapture(capturePlan);
+            // The first attempt's error marked the phase failed; the retry
+            // recovered it — don't brand the render as failed in telemetry.
+            observability.clearFailure("capture_disk");
           }
-          deSelfVerifyFallback = isDrawElementVerificationError(err);
-          const t = deVerifyFallbackTelemetry(err);
-          deFallbackReason = deSelfVerifyFallback ? t.reason : "capture_error";
-          deFallbackFailedDb = t.failedDb;
-          deFallbackFrameIndex = t.frameIndex;
-          deFallbackThresholdDb = t.thresholdDb;
-          log.warn(
-            "[Render] drawElement capture failed on the parallel disk path; " +
-              "re-rendering via screenshot",
-            { error: err instanceof Error ? err.message : String(err) },
-          );
-          observability.checkpoint(
-            "capture_disk",
-            "drawElement capture failed; retrying with a fresh screenshot session",
-          );
-          // The failed attempt's frames are untrusted BUT satisfy the
-          // completeness check — wipe them so the retry re-captures everything
-          // instead of silently keeping damaged files.
-          rmSync(framesDir, { recursive: true, force: true });
-          mkdirSync(framesDir, { recursive: true });
-          resetCaptureAttemptProgress(job);
-          startFreshAttempt();
-          cfg.useDrawElement = false;
-          // Same shape as the streaming retry above: `runCaptureStage` was
-          // passed the probe and threw before it could close it, so we must
-          // release the Chrome process ourselves before starting the
-          // screenshot-baseline retry — otherwise it orphans until render
-          // exit. See closeOrphanedProbeForRetry.
-          if (probeSession) {
-            lastBrowserConsole = probeSession.browserConsoleBuffer;
-            const orphaned = probeSession;
-            probeSession = null;
-            await closeOrphanedProbeForRetry(orphaned, closeCaptureSession, log, "disk verify");
-          }
-          capturePlan = replanAfterFailure(capturePlan, {
-            kind: deSelfVerifyFallback ? "draw_element_verification" : "draw_element_capture",
-          });
-          syncCapturePlan();
-          updateCaptureObservability({
-            forceScreenshot: capturePlan.forceScreenshot,
-            deSelfVerifyFallback,
-            deFallbackReason,
-            deFallbackFailedDb,
-            deFallbackFrameIndex,
-            deFallbackThresholdDb,
-          });
-          if (capturePlan.kind !== "sdr_disk") {
-            throw new Error(`Disk verify retry requires sdr_disk plan; got ${capturePlan.kind}`);
-          }
-          captureRes = await invokeDiskCapture(capturePlan);
-          // The first attempt's error marked the phase failed; the retry
-          // recovered it — don't brand the render as failed in telemetry.
-          observability.clearFailure("capture_disk");
         }
-        const captureFrameMs = Date.now() - captureFrameStart;
-        workerCount = captureRes.workerCount;
-        updateCaptureObservability({ workerCount });
-        if (captureRes.captureBeyondViewport !== undefined) {
-          updateCaptureObservability({
-            captureBeyondViewport: captureRes.captureBeyondViewport,
-          });
+        if (captureRes !== undefined) {
+          const captureFrameMs = Date.now() - captureFrameStart;
+          workerCount = captureRes.workerCount;
+          updateCaptureObservability({ workerCount });
+          if (captureRes.captureBeyondViewport !== undefined) {
+            updateCaptureObservability({
+              captureBeyondViewport: captureRes.captureBeyondViewport,
+            });
+          }
+          probeSession = captureRes.probeSession;
+          lastBrowserConsole = captureRes.lastBrowserConsole;
+
+          perfStages.captureMs = Date.now() - stage4Start;
+          perfStages.captureFrameMs = captureFrameMs;
+          perfStages.captureSetupMs = Math.max(0, perfStages.captureMs - captureFrameMs);
+
+          const { hasAudio, audioOutputPath } = await mixedAudio();
+          const encodeRes = await observeRenderStage(
+            observability,
+            "encode",
+            captureStageObservationData({
+              hasAudio,
+              isPngSequence,
+              isGif,
+              chunkedEncode: enableChunkedEncode,
+            }),
+            () =>
+              overlap
+                ? overlap.finish()
+                : runEncodeStage({ ...encodeInput, hasAudio, audioOutputPath }),
+          );
+          perfStages.encodeMs = encodeRes.encodeMs;
+          videoEncoder = encodeRes.videoEncoder;
         }
-        probeSession = captureRes.probeSession;
-        lastBrowserConsole = captureRes.lastBrowserConsole;
-
-        perfStages.captureMs = Date.now() - stage4Start;
-        perfStages.captureFrameMs = captureFrameMs;
-        perfStages.captureSetupMs = Math.max(0, perfStages.captureMs - captureFrameMs);
-
-        const { hasAudio, audioOutputPath } = await mixedAudio();
-        const encodeRes = await observeRenderStage(
-          observability,
-          "encode",
-          captureStageObservationData({
-            hasAudio,
-            isPngSequence,
-            isGif,
-            chunkedEncode: enableChunkedEncode,
-          }),
-          () =>
-            overlap
-              ? overlap.finish()
-              : runEncodeStage({ ...encodeInput, hasAudio, audioOutputPath }),
-        );
-        perfStages.encodeMs = encodeRes.encodeMs;
-        videoEncoder = encodeRes.videoEncoder;
       }
     } // end SDR capture paths block
 
