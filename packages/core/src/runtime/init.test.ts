@@ -5995,6 +5995,44 @@ describe("initSandboxRuntimeModular", () => {
     expect(redrawAnimated).toHaveBeenCalledTimes(1);
   });
 
+  it("defers video color-grading redraws on export renderSeek and flushes before seek completion", async () => {
+    document.body.innerHTML = `
+      <div data-composition-id="root" data-duration="5" data-width="1920" data-height="1080"></div>
+    `;
+    window.__timelines = { root: createMockTimeline(5) };
+    initSandboxRuntimeModular();
+
+    const runtime = (
+      window as Window & {
+        __hf?: {
+          colorGrading?: {
+            redraw: (options?: { skipVideos?: boolean }) => number;
+            flushDeferredVideos: () => number;
+          };
+        };
+      }
+    ).__hf?.colorGrading;
+    if (!runtime) throw new Error("Expected color grading runtime");
+    const redraw = vi.spyOn(runtime, "redraw");
+    const flushDeferredVideos = vi.spyOn(runtime, "flushDeferredVideos");
+
+    window.__player?.renderSeek?.(0.5);
+    expect(redraw).toHaveBeenLastCalledWith({ skipVideos: false });
+
+    (
+      window as Window & { __HF_EXPORT_RENDER_SEEK_CONFIG?: unknown }
+    ).__HF_EXPORT_RENDER_SEEK_CONFIG = { fps: 30 };
+    try {
+      window.__player?.renderSeek?.(1.0);
+      expect(redraw).toHaveBeenLastCalledWith({ skipVideos: true });
+      await window.__hfWaitForSeekCompletion?.();
+      expect(flushDeferredVideos).toHaveBeenCalledTimes(1);
+    } finally {
+      delete (window as Window & { __HF_EXPORT_RENDER_SEEK_CONFIG?: unknown })
+        .__HF_EXPORT_RENDER_SEEK_CONFIG;
+    }
+  });
+
   it("keeps a usable bound timeline when the registry entry is replaced", () => {
     const raf = createManualRaf();
     vi.spyOn(performance, "now").mockImplementation(() => raf.now());

@@ -2248,6 +2248,7 @@ describe("createColorGradingRuntime", () => {
     ["HF_STAGE_BLOOM", { effects: { bloom: 0.4 } }],
     ["HF_STAGE_SCANLINES", { effects: { scanlines: 0.4 } }],
     ["HF_STAGE_VIGNETTE", { details: { vignette: 0.4 } }],
+    ["HF_STAGE_TONAL_WHEELS", { wheels: { shadows: { hue: 20, amount: 0.2, level: 0 } } }],
     [
       "HF_STAGE_RGB_CURVES",
       {
@@ -2296,6 +2297,7 @@ describe("createColorGradingRuntime", () => {
     runtime!.setGrading(`#${video.id}`, {
       details: { grain: 0.5, vignette: 0.5 },
       effects: Object.fromEntries(HF_COLOR_GRADING_EFFECT_KEYS.map((key) => [key, 0.5])),
+      wheels: { shadows: { hue: 20, amount: 0.2, level: 0.1 } },
       curves: {
         master: [
           [0, 0],
@@ -2674,7 +2676,9 @@ describe("createColorGradingRuntime", () => {
     expect(lastUniform1f).toHaveBeenCalledWith("u_bloomReady", 1);
     expect(lastUniform1f).toHaveBeenCalledWith("u_radius", 4);
     expect(texImage2DCalls.some((args) => args[3] === 320 && args[4] === 180)).toBe(true);
-    const bloomFragment = lastShaderSources.find((source) => source.includes("u_bloomPass"));
+    const bloomFragment = lastShaderSources.find((source) =>
+      source.includes("#define HF_BLOOM_THRESHOLD"),
+    );
     expect(bloomFragment).toContain("vec3(0.299, 0.587, 0.114)");
     expect(bloomFragment).toContain("0.227027");
     expect(bloomFragment).toContain("0.1945946");
@@ -2698,7 +2702,61 @@ describe("createColorGradingRuntime", () => {
     expect(runtime?.setSourceVisibility(video, false)).toBe(true);
     expect(gl.deleteFramebuffer).toHaveBeenCalledTimes(3);
     expect(gl.deleteTexture).toHaveBeenCalledTimes(3);
-    expect(gl.deleteProgram).toHaveBeenCalledTimes(1);
+    expect(gl.deleteProgram).toHaveBeenCalledTimes(3);
+  });
+
+  it("defers video redraws when skipVideos is set and flushes only if no full redraw intervened", () => {
+    const video = makeDrawableVideo();
+    video.id = "v-defer";
+    const img = document.createElement("img");
+    img.id = "img-defer";
+    img.src = "https://example.com/still.png";
+    Object.defineProperty(img, "complete", { value: true, configurable: true });
+    Object.defineProperty(img, "naturalWidth", { value: 320, configurable: true });
+    Object.defineProperty(img, "naturalHeight", { value: 180, configurable: true });
+    Object.defineProperty(img, "offsetWidth", { value: 320, configurable: true });
+    Object.defineProperty(img, "offsetHeight", { value: 180, configurable: true });
+    img.getBoundingClientRect = () => new DOMRect(0, 0, 320, 180);
+    img.setAttribute(HF_COLOR_GRADING_ATTR, serializeHfColorGrading({ details: { grain: 0.4 } }));
+    document.body.append(video, img);
+
+    runtime = createColorGradingRuntime();
+    texImage2DCalls.length = 0;
+
+    expect(runtime.redraw({ skipVideos: true })).toBe(1);
+    expect(texImage2DCalls.filter((call) => call[5] === video)).toHaveLength(0);
+
+    expect(runtime.flushDeferredVideos()).toBe(2);
+    expect(texImage2DCalls.filter((call) => call[5] === video)).toHaveLength(1);
+
+    texImage2DCalls.length = 0;
+    expect(runtime.flushDeferredVideos()).toBe(0);
+    expect(texImage2DCalls).toHaveLength(0);
+
+    expect(runtime.redraw({ skipVideos: true })).toBe(1);
+    expect(runtime.redraw()).toBe(2);
+    texImage2DCalls.length = 0;
+    expect(runtime.flushDeferredVideos()).toBe(0);
+    expect(texImage2DCalls).toHaveLength(0);
+  });
+
+  it("compiles dedicated bloom threshold and vertical blur shaders without the 25-tap Gaussian body", () => {
+    const video = makeDrawableVideo();
+    video.setAttribute(
+      HF_COLOR_GRADING_ATTR,
+      serializeHfColorGrading({ effects: { bloom: 0.4, bloomRadius: 8 } }),
+    );
+    startRuntimeWithVideo(video);
+
+    const bloomShaders = lastShaderSources.filter((source) => source.includes("HF_BLOOM_PASS"));
+    expect(bloomShaders.some((source) => source.includes("#define HF_BLOOM_THRESHOLD"))).toBe(true);
+    expect(
+      bloomShaders.some(
+        (source) =>
+          source.includes("#define HF_BLOOM_PASS") &&
+          !source.includes("#define HF_BLOOM_THRESHOLD"),
+      ),
+    ).toBe(true);
   });
 
   it("loads cube LUTs and enables LUT uniforms", async () => {
