@@ -153,10 +153,10 @@ npx hyperframes compositions
 
 ### `benchmark`
 
-Run rendering benchmarks:
+Run rendering benchmarks for a project directory containing `index.html`:
 
 ```bash
-npx hyperframes benchmark ./my-composition.html
+npx hyperframes benchmark ./my-video
 ```
 
 ### `doctor`
