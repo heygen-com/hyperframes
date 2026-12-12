@@ -194,6 +194,7 @@ export { answerPageDialogs } from "./services/openPage.js";
 export {
   CaptureFailure,
   classifyCaptureFailure,
+  isCompositionScriptStartupError,
   isFatalCaptureFailure,
   isTransientScreenshotRefusal,
   type CaptureFailureKind,

@@ -164,6 +164,7 @@ import type { CompositionLengthSource } from "@hyperframes/core/runtime/composit
 import { assertVariablesMatchPage } from "./variablesCheck.js";
 import { logRenderTrace } from "../utils/renderTrace.js";
 import { describeLateImage, type RawResourceTiming } from "./lateImageTiming.js";
+import { isCompositionScriptStartupError } from "./captureFailure.js";
 export { isMemoryExhaustionError, isTransientBrowserError } from "./captureFailure.js";
 
 export type { CaptureOptions, CaptureResult, CaptureBufferResult, CapturePerfSummary };
@@ -2138,17 +2139,25 @@ function buildReadyRejectionExpr(message: string): string {
   })()`;
 }
 
+function startupRuntimeError(message: string): Error {
+  const error = new Error(message);
+  if (isCompositionScriptStartupError(message)) {
+    Object.assign(error, { code: "COMPOSITION_SCRIPT_FAILED" });
+  }
+  return error;
+}
+
 async function startupError(page: Page, message: string): Promise<Error> {
   try {
     const pendingAtRejection = await page.evaluate(buildReadyRejectionExpr(message));
-    if (typeof pendingAtRejection !== "number") return new Error(message);
+    if (typeof pendingAtRejection !== "number") return startupRuntimeError(message);
     const diag = await evaluateHfDiagnostic(page);
     return new CompositionSetupError(
       message,
       pendingAtRejection === 0 && diag.pendingBuildReadyKeys.length === 0,
     );
   } catch {
-    return new Error(message);
+    return startupRuntimeError(message);
   }
 }
 
