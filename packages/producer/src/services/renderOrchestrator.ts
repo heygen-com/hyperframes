@@ -3027,17 +3027,7 @@ function resolveSegmentedMinSeconds(overrides: CaptureOverrides): number {
   return seconds !== undefined && seconds >= 0 ? seconds : DEFAULT_SEGMENTED_MIN_SECONDS;
 }
 
-/**
- * Whether this render captures in segments. The worker count is not an
- * input: any count segments (Phase 2d), so nothing here consults it.
- * `HF_SEGMENTED_CAPTURE=true`
- * forces it at any duration and `=false` is the kill switch; otherwise it is
- * the duration threshold above. The exclusions are the routes whose
- * concat-copy or capture loop the segment contract does not cover: webm's VP9
- * concat is fragile across ffmpeg versions, png-sequence and gif have no
- * encoded video output, and HDR/shader-transition renders run their own
- * compositor.
- */
+/** Keeps multi-worker streaming when videoLayer runs on parallel streaming; clamps to 1 worker otherwise. */
 export function resolveVideoLayerWorkerCount(
   workerCount: number,
   hasVideoLayer: boolean,
@@ -3046,16 +3036,37 @@ export function resolveVideoLayerWorkerCount(
   return hasVideoLayer && workerCount > 1 && !forcedParallelStream ? 1 : workerCount;
 }
 
+/** Video-layer passthrough skips video frame extraction and hides the video element, so disk fallback would drop it. */
+export function assertDiskFallbackAllowed(hasVideoLayer: boolean): void {
+  if (hasVideoLayer) {
+    throw new Error(
+      "Video layer passthrough requires the streaming encoder and cannot fall back to disk capture.",
+    );
+  }
+}
+
+/**
+ * Whether this render captures in segments. The worker count is not an
+ * input: any count segments (Phase 2d), so nothing here consults it.
+ * `HF_SEGMENTED_CAPTURE=true`
+ * forces it at any duration and `=false` is the kill switch; otherwise it is
+ * the duration threshold above. The exclusions are the routes whose
+ * concat-copy or capture loop the segment contract does not cover: webm's VP9
+ * concat is fragile across ffmpeg versions, png-sequence and gif have no
+ * encoded video output, and HDR/shader-transition/video-layer renders run their own
+ * compositor.
+ */
 export function shouldSegmentCapture(args: {
   overrides: CaptureOverrides;
   durationSeconds: number;
   outputFormat: string;
   layeredOrEffectRoute: boolean;
+  videoLayer?: boolean;
   /** shouldUseStreamingEncode(cfg, format, 1, duration) at the call site. */
   streamingOk: boolean;
 }): boolean {
   if (args.overrides.segmentedCapture === false) return false;
-  if (!args.streamingOk || args.layeredOrEffectRoute) return false;
+  if (!args.streamingOk || args.layeredOrEffectRoute || args.videoLayer) return false;
   if (args.outputFormat !== "mp4" && args.outputFormat !== "mov") return false;
   if (args.overrides.segmentedCapture === true) return true;
   return args.durationSeconds >= resolveSegmentedMinSeconds(args.overrides);
@@ -3878,7 +3889,8 @@ async function executeRenderPipeline(input: {
         overrides: cfg.captureOverrides ?? {},
         durationSeconds: probeResult.duration,
         outputFormat,
-        layeredOrEffectRoute: layeredOrEffectRoute || Boolean(videoLayer),
+        layeredOrEffectRoute,
+        videoLayer: Boolean(videoLayer),
         streamingOk: shouldUseStreamingEncode(cfg, outputFormat, 1, probeResult.duration),
       });
     // A blur sample at a clip's edge shows a source frame the output frames do not, and a window
@@ -6052,6 +6064,7 @@ async function executeRenderPipeline(input: {
           perfStages.encoderDrainWaitMs = streamingRes.encoderDrainWaitMs ?? 0;
           videoEncoder = streamingRes.videoEncoder;
         } else {
+          assertDiskFallbackAllowed(Boolean(videoLayer));
           if (capturePlan.kind === "sdr_streaming") {
             capturePlan = replanAfterFailure(capturePlan, { kind: "streaming_unavailable" });
             syncCapturePlan();
