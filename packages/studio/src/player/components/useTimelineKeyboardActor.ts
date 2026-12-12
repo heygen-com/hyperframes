@@ -157,7 +157,6 @@ export function useTimelineKeyboardActor({
       const target = timelineKeyboardEventTarget(event.target, event.currentTarget);
       const id = target?.dataset.timelineFocusId;
       if (!target || !id || id === focusedTargetId) return;
-      // Revealing a pointer-focused clip can move the timeline while a drag or trim starts.
       const reveal = target.dataset.clip !== "true" || target.matches(":focus-visible");
       usePlayerStore.getState().requestTimelineFocus(id, { reveal });
     },
