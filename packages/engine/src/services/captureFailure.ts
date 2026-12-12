@@ -115,14 +115,23 @@ const VERIFICATION_ERROR_PATTERNS = [
   /blank drawElement frame/i,
 ];
 
-const RUNTIME_STARTUP_STACK_PATTERN = /HyperFrames runtime failed:[^\n]*\[thrown at:([^\]]+)\]/;
+const RUNTIME_STARTUP_PREFIX = "HyperFrames runtime failed:";
+const THROWN_AT_PREFIX = "[thrown at:";
 const COMPOSITION_FRAME_TOKEN = /\bhyperframes-composition:\/\//;
 const RUNTIME_FRAME_TOKEN = /\bhyperframes:\/\/|\bhyperframe\.runtime(?:\.|$)/i;
 
 export function isCompositionScriptStartupError(message: string): boolean {
-  const match = RUNTIME_STARTUP_STACK_PATTERN.exec(message);
-  if (!match?.[1]) return false;
-  const frames = match[1].split(" <- ").map((frame) => frame.trim());
+  const startupAt = message.indexOf(RUNTIME_STARTUP_PREFIX);
+  if (startupAt < 0) return false;
+  const lineEnd = message.indexOf("\n", startupAt);
+  const thrownAt = message.indexOf(THROWN_AT_PREFIX, startupAt + RUNTIME_STARTUP_PREFIX.length);
+  if (thrownAt < 0 || (lineEnd >= 0 && thrownAt > lineEnd)) return false;
+  const closeAt = message.indexOf("]", thrownAt + THROWN_AT_PREFIX.length);
+  if (closeAt < 0 || (lineEnd >= 0 && closeAt > lineEnd)) return false;
+  const frames = message
+    .slice(thrownAt + THROWN_AT_PREFIX.length, closeAt)
+    .split(" <- ")
+    .map((frame) => frame.trim());
   const firstFrame = frames[0] ?? "";
   if (!firstFrame || RUNTIME_FRAME_TOKEN.test(firstFrame)) return false;
   return frames.some((frame) => COMPOSITION_FRAME_TOKEN.test(frame));
