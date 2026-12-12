@@ -146,9 +146,16 @@ function eachCall(fn: Ast, parents: WeakMap<object, Ast>): Ast | null {
   return each ? (callee.object as Ast) : null;
 }
 
+/** A callback with no way to reach the list it is given: an arrow taking at most an item and its index. */
+const closedCallback = (fn: unknown) =>
+  isAst(fn) &&
+  fn.type === "ArrowFunctionExpression" &&
+  (fn.params as Ast[]).length <= 2 &&
+  (fn.params as Ast[]).every((one) => one.type === "Identifier");
+
 function params(fn: Ast, sites: Sites, parents: WeakMap<object, Ast>): void {
   for (const name of boundBy(fn.id)) site(sites, name, null);
-  const list = eachCall(fn, parents);
+  const list = closedCallback(fn) ? eachCall(fn, parents) : null;
   (fn.params as Ast[]).forEach((param, k) => {
     const item = k === 0 && list && param.type === "Identifier";
     for (const name of boundBy(param))
@@ -249,10 +256,12 @@ const LOOKED: Record<string, Lookup> = {
   getElementsByClassName: (_, object) => (made(object) ? "nodes" : null),
   item: (_, object) => itemOf(object),
   at: (_, object) => itemOf(object),
-  find: (_, object) => itemOf(object),
-  filter: (_, object) => (made(object) ? null : object),
+  find: ([test], object) => (closedTest(test) ? itemOf(object) : null),
+  filter: ([test], object) => (made(object) || !closedTest(test) ? null : object),
   slice: (_, object) => (made(object) ? null : object),
 };
+
+const closedTest = (test: unknown) => unbound(test, "Boolean") || closedCallback(test);
 
 function otherSelectorOf(node: unknown): boolean {
   const selector = literalText(node);
