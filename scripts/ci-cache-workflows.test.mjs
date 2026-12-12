@@ -298,6 +298,31 @@ test("Linux CI jobs restore Bun cache before installing workspace dependencies",
   );
 });
 
+// fails without the fix: test-support ran studio-server, aws-lambda, and gcp-cloud-run (~111 s)
+// serially after test:scripts and 7 other packages, behind a full-history checkout and Chrome setup.
+test("test-server runs server and cloud tests in parallel with test-support without Chrome or full history", () => {
+  const jobs = load(join(workflowsDir, "ci.yml")).jobs;
+  const support = jobs["test-support"];
+  const server = jobs["test-server"];
+  const rollup = jobs["test"];
+  assert.ok(support, "test-support job must exist");
+  assert.ok(server, "test-server sibling job must exist");
+  assert.equal(server.if, support.if, "test-server must share test-support's trigger condition");
+  const runsOf = (job) => job.steps.map((step) => String(step.run)).join("\n");
+  assert.equal(runsOf(support).includes("studio-server"), false);
+  assert.equal(
+    runsOf(server).includes("@hyperframes/{studio-server,aws-lambda,gcp-cloud-run}"),
+    true,
+  );
+  const checkout = server.steps.find((step) => String(step.uses).startsWith("actions/checkout@"));
+  assert.equal(checkout.with["fetch-depth"], undefined, "test-server uses shallow checkout");
+  const setup = server.steps.find((step) => step.uses === "./.github/actions/setup-test-workspace");
+  assert.equal(setup.with, undefined, "test-server skips Chrome setup");
+  assert.equal(rollup.needs.includes("test-server"), true);
+  const shardGate = rollup.steps.find((step) => step.name === "Require package test shards");
+  assert.match(String(shardGate.if), /needs\.test-server\.result != 'success'/);
+});
+
 // fails without the fix: studio-timeline-viewport ran both arms serially and built /tmp/studio-base eagerly.
 test("studio-timeline-viewport runs default and disabled arms in parallel with lazy base preparation", () => {
   const job = load(join(workflowsDir, "ci.yml")).jobs["studio-timeline-viewport"];
