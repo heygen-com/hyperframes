@@ -72,9 +72,8 @@ function subjectTag(selector: string): string | null {
   let [tag, started]: [string | null, boolean] = [null, false];
   while (SELECTOR_PART.lastIndex < selector.length) {
     const m = SELECTOR_PART.exec(selector);
-    if (!m || (m[1] !== undefined && !started) || (m[2] !== undefined && started)) return null;
-    if (m[1] !== undefined) [tag, started] = [null, false];
-    else [tag, started] = [m[2] ?? tag, true];
+    if (!m || (started ? m[2] : m[1]) !== undefined) return null;
+    [tag, started] = m[1] === undefined ? [m[2] ?? tag, true] : [null, false];
   }
   return started ? tag : null;
 }
