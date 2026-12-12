@@ -189,15 +189,12 @@ export async function hydrateProjectCodecCache(
   }
 }
 
-/** `file` relative to `base` when it resolves back inside it, as hydration reads a key; else null. */
 function ownRelativePath(base: string, file: string): string | null {
   const relPath = projectRelativePath(base, file);
   return relPath && resolveWithinProject(base, relPath) ? relPath : null;
 }
 
-/** Atomically persists steady codec probe entries of `projectDir`'s own files under `.hyperframes/`. A cache shared
- * with other projects keeps theirs out, a file linked from outside is not kept, and every path, the link target's too,
- * is project-relative, so the file names no place on this machine. */
+/** Atomically persists steady codec probe entries of `projectDir`'s own files, by project-relative paths only. */
 export async function persistProjectCodecCache(
   projectDir: string,
   cache: MediaCodecProbeCache,
