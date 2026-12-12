@@ -298,6 +298,21 @@ test("Linux CI jobs restore Bun cache before installing workspace dependencies",
   );
 });
 
+// fails without the fix: flake-gate ran OpenCV measure tests without restoring opencv-test-cache, failing 10/10 on CI.
+test("flake-gate restores opencv-test-cache before rerunning changed test files", () => {
+  const gate = load(join(workflowsDir, "ci.yml")).jobs["flake-gate"];
+  assert.ok(gate, "flake-gate job must exist");
+  const opencvIndex = gate.steps.findIndex(
+    (step) => step.uses === "./.github/actions/opencv-test-cache",
+  );
+  const runIndex = gate.steps.findIndex((step) =>
+    String(step.run).includes("flake-gate.mjs --base"),
+  );
+  assert.ok(opencvIndex >= 0, "flake-gate must invoke ./.github/actions/opencv-test-cache");
+  assert.ok(opencvIndex < runIndex, "opencv-test-cache must run before flake-gate.mjs");
+  assert.equal(gate.steps[opencvIndex].if, "steps.plan.outputs.any == 'true'");
+});
+
 // fails without the fix: test-support ran studio-server, aws-lambda, and gcp-cloud-run (~111 s)
 // serially after test:scripts and 7 other packages, behind a full-history checkout and Chrome setup.
 test("test-server runs server and cloud tests in parallel with test-support without Chrome or full history", () => {
@@ -335,4 +350,34 @@ test("studio-timeline-viewport runs default and disabled arms in parallel with l
   const runs = job.steps.map((step) => String(step.run)).join("\n");
   assert.equal(runs.includes("scripts/ci/prepare-studio-viewport-base.sh"), true);
   assert.equal(runs.includes("--compare-base-from"), true);
+});
+
+// fails without the fix: all 12 Windows jobs rebuilt parsers, lint, studio-server, core, and inspector (~51 s each).
+test("windows-render builds shared test prerequisites once in preflight and reuses them on Windows", () => {
+  const jobs = load(join(workflowsDir, "windows-render.yml")).jobs;
+  const preflight = jobs.preflight;
+  const buildStep = preflight.steps.find((step) => step.name === "Build shared test prerequisites");
+  assert.ok(buildStep, "preflight must build shared test prerequisites");
+  assert.equal(buildStep.env.HF_SKIP_DTS, "1");
+  const uploadStep = preflight.steps.find((step) =>
+    String(step.uses).startsWith("actions/upload-artifact@"),
+  );
+  assert.equal(uploadStep.with.name, "windows-test-prereqs");
+
+  for (const jobId of ["render-windows", "test-windows-lane"]) {
+    const job = jobs[jobId];
+    const dlStep = job.steps.find((step) =>
+      String(step.uses).startsWith("actions/download-artifact@"),
+    );
+    assert.ok(dlStep, `${jobId} must download windows-test-prereqs`);
+    assert.equal(dlStep.with.name, "windows-test-prereqs");
+    const runs = job.steps.map((step) => String(step.run)).join("\n");
+    assert.equal(runs.includes("packages/core build"), false);
+    assert.equal(runs.includes("@hyperframes/{parsers,lint,studio-server}"), false);
+    assert.equal(runs.includes("@hyperframes/inspector"), false);
+  }
+  const renderBuild = jobs["render-windows"].steps.find(
+    (step) => step.name === "Build render prerequisites",
+  );
+  assert.equal(renderBuild.env.HF_SKIP_DTS, "1");
 });

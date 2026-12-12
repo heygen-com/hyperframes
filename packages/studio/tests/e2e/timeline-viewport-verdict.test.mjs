@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { TIMELINE_VIEWPORT_BUDGETS } from "../../src/player/lib/timelineViewportBudgets";
 import {
@@ -281,5 +282,26 @@ describe("applyBaseComparison", () => {
       passedBase,
     );
     expect(memFailed.passed).toBe(false);
+  });
+});
+
+describe("writeAllToStream", () => {
+  // fails without the fix: console.log + process.exit(0) truncates >64 KiB JSON at byte 65536 on a Linux pipe.
+  it("flushes payloads larger than the 64 KiB pipe buffer before process.exit", () => {
+    const verdictUrl = new URL("./timeline-viewport-verdict.mjs", import.meta.url).href;
+    const script = `
+      import { writeAllToStream } from ${JSON.stringify(verdictUrl)};
+      const payload = JSON.stringify({ samples: Array.from({ length: 12000 }, (_, i) => i + 0.123456) }, null, 2);
+      await writeAllToStream(process.stdout, payload + "\\n");
+      process.exit(0);
+    `;
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      encoding: "utf8",
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.length).toBeGreaterThan(100_000);
+    const parsed = JSON.parse(result.stdout);
+    expect(parsed.samples).toHaveLength(12_000);
   });
 });

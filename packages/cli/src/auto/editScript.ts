@@ -47,6 +47,18 @@ import {
   styleSink,
   tweenObjects,
 } from "./editSinks.js";
+import {
+  callLandsInOther,
+  destructured,
+  fixedValue,
+  landsInOther,
+  LOOKUPS,
+  NODES_INTO,
+  plainReceiver,
+  TEXT_INTO,
+  textIntoScript,
+} from "./editTextInto.js";
+import { strayKeys } from "./editTweenKeys.js";
 import { readsAsCode, readsTwoWays } from "./editTokens.js";
 import { WINDOW_HELD } from "./windowNames.js";
 
@@ -81,20 +93,24 @@ const NAME_TEXT = words(
 );
 const SET_TEXT = new Set(SETS_MARKUP_OR_ADDRESS.map((name) => name.toLowerCase()));
 const SAFE_OBJECT = words("keys freeze isFrozen is");
-const TEXT_SETTERS = words("textContent innerText outerText nodeValue data text");
-const TEXT_CALLS = words(
-  "append prepend before after replaceChildren replaceWith createTextNode appendChild insertBefore replaceChild",
-);
+const TEXT_CALLS = new Set([...NODES_INTO, "createTextNode"]);
 const KEYED = words("getProperty quickSetter quickTo");
-const HELD_CALLS = new Set([...TEXT_CALLS, ...KEYED, "createElement", "createElementNS"]);
+const TWEEN_CALLS = words("to from fromTo set timeline defaults");
+const HELD_CALLS = new Set([
+  ...TEXT_CALLS,
+  ...KEYED,
+  ...TWEEN_CALLS,
+  "createElement",
+  "createElementNS",
+]);
 const QUICK_PROPS = words(
   "x y z xPercent yPercent rotation rotate rotationX rotationY rotationZ rotateX rotateY rotateZ scale scaleX " +
     "scaleY scaleZ skewX skewY opacity autoAlpha width height left top right bottom zIndex fontSize " +
     "letterSpacing lineHeight borderRadius borderWidth color backgroundColor borderColor transformOrigin " +
     "strokeDashoffset",
 );
-// Members whose value is a list of attribute names chosen by the page's markup, not by the script.
-const KEY_SOURCES = words("dataset attributes getAttributeNames");
+// Members whose value is a list of names chosen by the page's markup or by a pattern's groups, not by the script.
+const KEY_SOURCES = words("dataset attributes getAttributeNames groups");
 const NESTED_VARS = words("attr css startAt keyframes defaults");
 const MADE_NODES = words("createElement createElementNS createTextNode cloneNode");
 const NUMBER_CALLS = words("Number parseInt parseFloat");
@@ -121,7 +137,7 @@ const GUARDED = new Set([...SAFE_GLOBALS, ...DANGER, ...WINDOWS, "Object"]);
 const windowName = (name: string) => GUARDED.has(name) || WINDOW_HELD.has(name);
 const HELD_GLOBALS = words("Object Math");
 const STYLE_ADDRESS =
-  /^(?!.*color$).*(image|mask|background|cursor|shape|liststyle|reflect|filter|clippath|offsetpath)|^(content|style)$/;
+  /^(?!.*color$).*(image|mask|background|cursor|shape|liststyle|reflect|filter|clippath|offsetpath|marker)|^(content|style)$/;
 const TIMERS = new Set(["setTimeout", "setInterval"]);
 const LOADS_CODE = [
   "ImportExpression",
@@ -235,9 +251,13 @@ const VALUE_REACHED =
   "a value built in code that reaches an address, a style, text or a library call";
 const KEYED_USE =
   "a property named by a value, or on the document or window, for a helper that reads or sets it";
-const KEYS_HELD = "an element's attribute names held as a value";
+const KEYS_HELD = "names the script does not write, held as a value";
 const SPREAD = "keys spread in from another value";
 const VARS_BUILT = "tween settings not written out where they are used";
+const TEXT_LANDS = "text or nodes put into an element that may be a script or a style";
+const LOOKUP_SET = "a lookup the check follows, replaced";
+const TWEEN_KEY = "a tween key that is not a style, a number or one of gsap's own";
+const SETTINGS_HELD = "a tween's settings read back";
 const TWO_WAYS = "a pattern where a browser reads division";
 const PATTERN_CODE = "a pattern that also reads as script";
 
@@ -247,6 +267,7 @@ const CALLED = new WeakSet<object>();
 const CALLBACKS = new WeakSet<object>();
 const STYLED = new WeakSet<object>();
 const READ_INTO = new WeakSet<object>();
+const SPENT = new WeakSet<object>();
 let source = "";
 let pageMakers: Makers = makersOf([]);
 let pageBindings: Bindings = { fingerprint: () => "" };
@@ -343,10 +364,18 @@ const onThis: Handler = (node, into) => {
   return null;
 };
 
+function groupKeys(pattern: string, node: Ast, into: Reach): void {
+  for (const [, name = ""] of pattern.matchAll(/\(\?<([^>=!]+)>/g)) {
+    bump(into.keys, name);
+    if (pinnedName(name) || variantKey(name)) pin(into, DENIED_USE, node);
+  }
+}
+
 const onLiteral: Handler = (node, into) => {
   if (typeof node.value === "string") textInto(node.value, into);
   const pattern = (node.regex as { pattern?: string } | undefined)?.pattern;
   if (pattern) builtText(pattern, into);
+  if (pattern) groupKeys(pattern, node, into);
   if (pattern && readsAsCode(pattern, codeName)) pin(into, PATTERN_CODE, node);
   return null;
 };
@@ -357,6 +386,7 @@ const onTemplate: Handler = (node, into) => {
 };
 
 const onFolded: Handler = (node, into, scopes) => {
+  if (node.type === "BinaryExpression") SPENT.add(node.left as Ast).add(node.right as Ast);
   const text =
     node.type === "TemplateLiteral" || node.operator === "+" ? foldText(node, scopes) : null;
   if (text !== null) builtText(text, into);
@@ -419,6 +449,17 @@ const helperWrite = (left: Ast, name: string, scopes: Set<string>[]) =>
   globalNamed(left.object, NUMBER_HELPERS, scopes) ||
   (isWindow(left.object, scopes) && GUARDED.has(name));
 
+const UNCALLABLE = words(
+  "Literal TemplateLiteral BinaryExpression UnaryExpression UpdateExpression",
+);
+
+function callable(value: unknown): boolean {
+  if (!isAst(value)) return true;
+  if (value.type === "ConditionalExpression")
+    return callable(value.consequent) || callable(value.alternate);
+  return !UNCALLABLE.has(value.type);
+}
+
 function memberWrite(
   left: Ast,
   value: unknown,
@@ -430,7 +471,31 @@ function memberWrite(
   if (helperWrite(left, name, scopes)) pin(into, HELPER_SET, whole);
   styleBuilt(name, whole, value, into, scopes, styleMember(left));
   attrValue(name, value, whole, into);
-  if (foldText(value, scopes) === null) builtValue(name, whole, into, TEXT_SETTERS);
+  intoWrites(name, left, value, whole, into, scopes);
+  if (foldText(value, scopes) === null) builtValue(name, whole, into, TEXT_INTO);
+}
+
+function intoWrites(
+  name: string,
+  left: Ast,
+  value: unknown,
+  whole: Ast,
+  into: Reach,
+  scopes: Set<string>[],
+): void {
+  if (TEXT_INTO.has(name) && !numeric(value, scopes) && !landsInOther(name, left.object))
+    pinLands(into, whole, left.object, [value]);
+  if (LOOKUPS.has(name) && !styleMember(left) && !plainReceiver(left.object) && callable(value))
+    pin(into, LOOKUP_SET, whole);
+}
+
+const textOf = (node: Ast) => source.slice(Number(node.start), Number(node.end));
+const labelsOf = (node: unknown) => (isAst(node) ? pageBindings.fingerprint(node) : "");
+
+function pinLands(into: Reach, whole: Ast, receiver: unknown, values: unknown[]): void {
+  const fixed = fixedValue(receiver);
+  const held = fixed ? ` ⟨${textOf(fixed)}⟩${labelsOf(fixed)}` : labelsOf(receiver);
+  bump(into.forms, `${TEXT_LANDS} (${textOf(whole)})${held}${values.map(labelsOf).join("")}`);
 }
 
 type Write = (target: Ast, value: unknown, whole: Ast, into: Reach, scopes: Set<string>[]) => void;
@@ -456,7 +521,10 @@ function writeTarget(
     WRITES[one.type]?.(one, one === target ? value : null, whole, into, scopes);
 }
 
+const LOGICAL_SET = words("&&= ||= ??=");
+
 const onAssignment: Handler = (node, into, scopes) => {
+  if (!LOGICAL_SET.has(String(node.operator))) SPENT.add(node.left as Ast);
   writeTarget(node.left, node.right, node, into, scopes);
   return [];
 };
@@ -478,10 +546,16 @@ const onIndex: Handler = (node, into, scopes) => {
   return [];
 };
 
-function readMember(name: string, node: Ast, into: Reach): void {
+const heldCall = (name: string, node: Ast, from: unknown) =>
+  HELD_CALLS.has(name) &&
+  !CALLED.has(node) &&
+  !(TWEEN_CALLS.has(name) && (SPENT.has(node) || plainReceiver(from)));
+
+function readMember(name: string, node: Ast, into: Reach, from: unknown): void {
   bump(into.members, name);
-  if (HELD_CALLS.has(name) && !CALLED.has(node)) pin(into, HELD_CALL, node);
+  if (heldCall(name, node, from)) pin(into, HELD_CALL, node);
   if (KEY_SOURCES.has(name) && !READ_INTO.has(node)) pin(into, KEYS_HELD, node);
+  if (name === "vars") pin(into, SETTINGS_HELD, node);
 }
 
 function memberForms(node: Ast, name: string, into: Reach, scopes: Set<string>[]): void {
@@ -492,12 +566,14 @@ function memberForms(node: Ast, name: string, into: Reach, scopes: Set<string>[]
 
 const onMember: Handler = (node, into, scopes) => {
   READ_INTO.add(node.object as Ast);
+  if (node.computed) SPENT.add(node.property as Ast);
+  if (node.computed || nameOf(node.property) !== "bind") SPENT.add(node.object as Ast);
   if (node.computed) return onIndex(node, into, scopes);
   const property = node.property as Ast;
   if (property.type === "PrivateIdentifier") return ["property"];
   const name = nameOf(property) ?? "";
   HELD.add(node.object as Ast);
-  readMember(name, node, into);
+  readMember(name, node, into, node.object);
   memberForms(node, name, into, scopes);
   return ["property"];
 };
@@ -516,7 +592,7 @@ const callbackKey = (node: Ast) =>
 function valueForms(name: string, node: Ast, into: Reach, scopes: Set<string>[]): void {
   styleBuilt(name, node, node.value, into, scopes, STYLED.has(node));
   attrValue(name, node.value, node, into);
-  if (foldText(node.value, scopes) === null) builtValue(name, node, into, TEXT_SETTERS);
+  if (foldText(node.value, scopes) === null) builtValue(name, node, into, TEXT_INTO);
 }
 
 const onKey: Handler = (node, into, scopes) => {
@@ -534,7 +610,7 @@ const onKey: Handler = (node, into, scopes) => {
 };
 
 function patternKey(one: Ast, into: Reach, scopes: Set<string>[]): void {
-  if (!one.computed) return readMember(nameOf(one.key) ?? "", one, into);
+  if (!one.computed) return readMember(nameOf(one.key) ?? "", one, into, destructured(one));
   pin(into, COMPUTED, one);
   scriptWalk(one.key as Ast, scopes, into);
 }
@@ -586,6 +662,17 @@ function keyedForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]): 
   if (name === null || pageWide(call.args[0], scopes) || keyedDenied(call.name, name))
     pin(into, KEYED_USE, node);
   else if (!QUICK_PROPS.has(name)) bump(into.members, name);
+  if (name !== null && KEY_SOURCES.has(name)) pin(into, KEYS_HELD, node);
+}
+
+const forwardedCall = (node: Ast, call: Call) => call.callee !== node.callee;
+
+function textLands(node: Ast, call: Call, into: Reach): void {
+  const callee = call.callee;
+  if (callee.type !== "MemberExpression" || !NODES_INTO.has(call.name)) return;
+  const other = !forwardedCall(node, call) && !call.unknown;
+  if (!other || !callLandsInOther(call.name, callee.object, call.args))
+    pinLands(into, node, callee.object, call.args);
 }
 
 function callForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]): void {
@@ -593,6 +680,7 @@ function callForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]): v
   const member = callee.type === "MemberExpression";
   if (member && reflective(callee.object, call.name, scopes)) pin(into, REFLECT, node);
   if (member && callee.computed) pin(into, COMPUTED, node);
+  textLands(node, call, into);
   if (ATTR_SETTERS.has(call.name)) attrSet(node, call, into, scopes);
   else if (textBuilt(call, scopes)) pin(into, TEXT_BUILT, node);
   else if (member && MEMBER_DENY.has(call.name)) pin(into, DENIED_USE, node);
@@ -667,14 +755,20 @@ const VARS_AT = new Map<string, number[]>([
   ["fromTo", [1, 2]],
   ["timeline", [0]],
   ["quickTo", [2]],
+  ["defaults", [0]],
 ]);
 
 function varsForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]): void {
   const at = VARS_AT.get(call.name) ?? [];
   if (at.length && call.unknown) return void pin(into, VARS_BUILT, node);
-  for (const vars of at.map((k) => call.args[k]))
-    if (isAst(vars) && !objectLiteral(vars) && !isFunction(vars) && foldText(vars, scopes) === null)
-      pin(into, VARS_BUILT, vars);
+  for (const vars of at.map((k) => call.args[k])) varsForm(vars, into, scopes);
+}
+
+function varsForm(vars: unknown, into: Reach, scopes: Set<string>[]): void {
+  if (objectLiteral(vars))
+    for (const one of strayKeys(vars, (value) => numeric(value, scopes))) pin(into, TWEEN_KEY, one);
+  else if (isAst(vars) && !isFunction(vars) && foldText(vars, scopes) === null)
+    pin(into, VARS_BUILT, vars);
 }
 
 function listValues(list: Ast, into: Reach, scopes: Set<string>[]): void {
@@ -773,6 +867,10 @@ const HANDLERS: Record<string, Handler> = {
   BinaryExpression: onFolded,
   TemplateLiteral: onFolded,
   MetaProperty: () => null,
+  ConditionalExpression: (node) => {
+    SPENT.add(node.test as Ast);
+    return [];
+  },
   LabeledStatement: () => ["label"],
   BreakStatement: () => ["label"],
   ContinueStatement: () => ["label"],
@@ -867,6 +965,7 @@ export function scriptReach(
   source = code;
   statement = null;
   pageMakers = makers;
+  textIntoScript(tree);
   pageBindings = bindings;
   values = (tree.body as unknown[]).length === 1 && /^\s*window\.__EFFECT_PARAMS\w*\s*=/.test(code);
   if (makers.tags.opaque.has(tree) || makers.markup.opaque.has(tree)) pin(into, OPAQUE, tree);
