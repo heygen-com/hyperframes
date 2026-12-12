@@ -1,0 +1,412 @@
+<!doctype html>
+<!--
+  chapter-relay: HyperFrames video primitive (ui-props / holdable / demonstrate)
+
+  Concept: a small chapter list that shows where a long video is. Chapters
+  enter once, then the active chapter advances on each beat: the current one
+  lifts out with an accent dot, finished ones settle back with a check mark.
+
+  Beat values (0.1s stagger into place, one accent element at a time) follow
+  the chapter-progress-list template in Kanvis Studio's MIT motion templates:
+  https://kanvis-chen.github.io/kanvis-site/motion-templates/ — parameters and
+  pacing only; the markup, CSS and timeline here are original.
+
+  Variables:
+    - showBrackets (boolean, default true): the four film-corner brackets
+      that frame the list while it is the scene's subject.
+    - showCheckmarks (boolean, default true): finished chapters get a drawn
+      check mark.
+
+  Envelope (holdable):
+    IN = 1.05s at the standard duration: 0.35s readable lead, four rows
+    staggered in at 0.1s, then the first chapter highlights together with the
+    corner brackets (0.3s).
+    HOLD = the relay: each chapter rests for the remaining host duration,
+    handing focus forward with a 0.22s beat.
+    OUT = none; the host composition owns the cut or exit.
+
+  Sync point: chapter-1-active at 1.05s into IN at the standard duration.
+
+  Mount contract: this is a template-wrapped sub-composition. The runtime
+  clones only template contents. #root has no data-width or data-height and
+  fills the host-owned box with position:absolute, inset:0, and
+  container-type:size. The paused GSAP timeline is registered under the
+  hardcoded composition id "chapter-relay".
+-->
+<html
+  lang="en"
+  data-composition-variables='[
+    { "id": "showBrackets", "type": "boolean", "role": "style", "label": "Corner brackets", "description": "Show the four film-corner brackets while the list is on screen.", "default": true },
+    { "id": "showCheckmarks", "type": "boolean", "role": "style", "label": "Check marks", "description": "Mark chapters the narration has passed with a drawn check mark.", "default": true }
+  ]'
+>
+  <head>
+    <meta charset="UTF-8" />
+    <title>Chapter Relay</title>
+  </head>
+  <body>
+    <template>
+      <div id="root" data-composition-id="chapter-relay" data-duration="8" data-fps="30">
+        <style>
+          *,
+          *::before,
+          *::after {
+            box-sizing: border-box;
+          }
+
+          #root {
+            position: absolute;
+            inset: 0;
+            container-type: size;
+            isolation: isolate;
+            overflow: hidden;
+            background: var(--bg, #070a12);
+            color: var(--fg, #f8fafc);
+            font-family: var(--font-body, Inter, system-ui, sans-serif);
+          }
+
+          .cr-stage {
+            position: absolute;
+            inset: 0;
+            display: grid;
+            place-items: center;
+            padding: 8cqh 6cqw;
+          }
+
+          .cr-card {
+            position: relative;
+            width: 100%;
+            max-width: 40cqw;
+            padding: 3.4cqh 2.6cqw 3cqh;
+            border: 0.12cqw solid var(--border, #34405a);
+            border-radius: var(--radius, 20px);
+            background: color-mix(in srgb, var(--surface, #151c2c) 82%, transparent);
+          }
+
+          .cr-kicker {
+            margin-bottom: 2.2cqh;
+            color: var(--muted, #94a3b8);
+            font-family: var(--font-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace);
+            font-size: 1.1cqw;
+            letter-spacing: 0.18em;
+            text-transform: uppercase;
+          }
+
+          /* EDIT ZONE: the chapter rows are the author's content. Replace the
+             sample labels; keep one [data-cr-item] per chapter so the relay
+             has a step per beat. Rows enter from the right and stay until
+             the host composition cuts away. */
+          .cr-item {
+            display: flex;
+            align-items: center;
+            gap: 1.3cqw;
+            padding: 1.7cqh 0.9cqw;
+            border-radius: calc(var(--radius, 20px) * 0.5);
+            opacity: 0;
+          }
+
+          .cr-num {
+            color: var(--muted, #94a3b8);
+            font-family: var(--font-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace);
+            font-size: 1.35cqw;
+          }
+
+          .cr-dot {
+            width: 0.55cqw;
+            aspect-ratio: 1;
+            border-radius: 50%;
+            background: var(--accent, #e4e4e7);
+            flex: none;
+            transform: scale(0);
+          }
+
+          .cr-label {
+            flex: 1;
+            color: var(--muted, #94a3b8);
+            font-family: var(--font-display, Inter, system-ui, sans-serif);
+            font-size: 1.85cqw;
+            font-weight: 620;
+            letter-spacing: -0.01em;
+          }
+
+          .cr-check {
+            width: 1.5cqw;
+            height: 1.5cqw;
+            flex: none;
+            opacity: 0;
+            color: var(--muted, #94a3b8);
+          }
+
+          .cr-check path {
+            fill: none;
+            stroke: currentColor;
+            stroke-width: 2.6;
+            stroke-linecap: round;
+            stroke-linejoin: round;
+          }
+
+          /* Film-corner brackets: the same four L shapes kanvis draws to seal
+             a scene. They shrink inward 10px as they fade in. */
+          .cr-bracket {
+            position: absolute;
+            width: 3.4cqw;
+            height: 5.4cqh;
+            border: 0 solid var(--border, #34405a);
+            opacity: 0;
+          }
+
+          .cr-bracket-tl {
+            top: 5cqh;
+            left: 5cqw;
+            border-top-width: 0.16cqw;
+            border-left-width: 0.16cqw;
+            border-style: solid;
+            border-radius: 4px 0 0 0;
+          }
+          .cr-bracket-tr {
+            top: 5cqh;
+            right: 5cqw;
+            border-top-width: 0.16cqw;
+            border-right-width: 0.16cqw;
+            border-style: solid;
+            border-radius: 0 4px 0 0;
+          }
+          .cr-bracket-bl {
+            bottom: 5cqh;
+            left: 5cqw;
+            border-bottom-width: 0.16cqw;
+            border-left-width: 0.16cqw;
+            border-style: solid;
+            border-radius: 0 0 0 4px;
+          }
+          .cr-bracket-br {
+            bottom: 5cqh;
+            right: 5cqw;
+            border-bottom-width: 0.16cqw;
+            border-right-width: 0.16cqw;
+            border-style: solid;
+            border-radius: 0 0 4px 0;
+          }
+
+          .cr-panel {
+            width: 100%;
+          }
+        </style>
+
+        <div
+          class="cr-stage clip"
+          id="cr-stage"
+          data-start="0"
+          data-duration="8"
+          data-track-index="0"
+        >
+          <div class="cr-panel">
+            <header class="cr-kicker">In this video</header>
+            <div class="cr-item" data-cr-item aria-label="Chapter 1, the setup">
+              <span class="cr-dot"></span>
+              <span class="cr-num">01</span>
+              <span class="cr-label">Where the money went</span>
+              <svg class="cr-check" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path
+                  d="M4.5 12.5 10 18 20 6.5"
+                  stroke="currentColor"
+                  stroke-width="2.6"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  pathLength="1"
+                  stroke-dasharray="1"
+                  stroke-dashoffset="1"
+                />
+              </svg>
+            </div>
+            <div class="cr-item" data-cr-item aria-label="Chapter 2, the fix">
+              <span class="cr-dot"></span>
+              <span class="cr-num">02</span>
+              <span class="cr-label">How the fee is buried</span>
+              <svg class="cr-check" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path
+                  d="M4.5 12.5 10 18 20 6.5"
+                  stroke="currentColor"
+                  stroke-width="2.6"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  pathLength="1"
+                  stroke-dasharray="1"
+                  stroke-dashoffset="1"
+                />
+              </svg>
+            </div>
+            <div class="cr-item" data-cr-item aria-label="Chapter 3, the numbers">
+              <span class="cr-dot"></span>
+              <span class="cr-num">03</span>
+              <span class="cr-label">What it costs you</span>
+              <svg class="cr-check" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path
+                  d="M4.5 12.5 10 18 20 6.5"
+                  stroke="currentColor"
+                  stroke-width="2.6"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  pathLength="1"
+                  stroke-dasharray="1"
+                  stroke-dashoffset="1"
+                />
+              </svg>
+            </div>
+            <div class="cr-item" data-cr-item aria-label="Chapter 4, what to do">
+              <span class="cr-dot"></span>
+              <span class="cr-num">04</span>
+              <span class="cr-label">The way out</span>
+              <svg class="cr-check" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path
+                  d="M4.5 12.5 10 18 20 6.5"
+                  stroke="currentColor"
+                  stroke-width="2.6"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  pathLength="1"
+                  stroke-dasharray="1"
+                  stroke-dashoffset="1"
+                />
+              </svg>
+            </div>
+          </div>
+
+          <div class="cr-bracket cr-bracket-tl" data-cr-bracket aria-hidden="true"></div>
+          <div class="cr-bracket cr-bracket-tr" data-cr-bracket aria-hidden="true"></div>
+          <div class="cr-bracket cr-bracket-bl" data-cr-bracket aria-hidden="true"></div>
+          <div class="cr-bracket cr-bracket-br" data-cr-bracket aria-hidden="true"></div>
+        </div>
+
+        <script src="https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js"></script>
+        <script>
+          (function () {
+            "use strict";
+
+            var root = document.getElementById("root");
+            var items = Array.prototype.slice.call(root.querySelectorAll("[data-cr-item]"));
+            var brackets = Array.prototype.slice.call(root.querySelectorAll("[data-cr-bracket]"));
+            var checks = Array.prototype.slice.call(root.querySelectorAll(".cr-check path"));
+            var vars =
+              window.__hyperframes && window.__hyperframes.getVariables
+                ? window.__hyperframes.getVariables()
+                : {};
+
+            var showBrackets = vars.showBrackets !== false;
+            var showChecks = vars.showCheckmarks !== false;
+
+            // Resolved theme colors once, so label tweens stay on the var
+            // chain instead of hardcoding hex in JS.
+            var labelProbe = root.querySelector(".cr-label");
+            var mutedColor = getComputedStyle(labelProbe).color;
+            var fgColor = getComputedStyle(root).color;
+
+            // With check marks off the row loses the check node but keeps the
+            // spacer, so the label column stays put across both settings.
+            if (!showChecks) {
+              checks.forEach(function (path) {
+                path.style.display = "none";
+              });
+            }
+            if (!showBrackets) {
+              brackets.forEach(function (br) {
+                br.style.display = "none";
+              });
+            }
+
+            // RETIME RANGE: lead and stagger compress only when the host
+            // duration is too short to afford them; the relay keeps at least
+            // 0.8s of rest per chapter so a chapter label stays readable.
+            var duration = Math.max(0.001, parseFloat(root.dataset.duration || "8"));
+            var LEAD = Math.min(0.35, duration * 0.05);
+            var STAG = Math.min(0.1, duration * 0.015);
+            var GLOW = Math.min(0.3, duration * 0.05);
+            var HANDOFF = Math.min(0.22, duration * 0.03);
+            var rest =
+              (duration - LEAD - (items.length - 1) * STAG - GLOW - (items.length - 1) * HANDOFF) /
+              items.length;
+            if (rest < 0.8) {
+              rest = Math.max(0.001, (duration - LEAD - (items.length - 1) * STAG) / items.length);
+            }
+
+            var tl = gsap.timeline({ paused: true });
+            var t = LEAD;
+
+            // Chapters slide in from the right, 0.1s apart, and hold.
+            items.forEach(function (row, i) {
+              tl.fromTo(
+                row,
+                { x: 34, opacity: 0 },
+                { x: 0, opacity: 1, duration: 0.4, ease: "power2.out" },
+                t + i * STAG,
+              );
+            });
+            t += (items.length - 1) * STAG;
+
+            // Film corners close inward on the first highlight — same beat,
+            // so the frame reads as one action.
+            brackets.forEach(function (br) {
+              var dir = br.classList.contains("cr-bracket-tl")
+                ? [10, 10]
+                : br.classList.contains("cr-bracket-tr")
+                  ? [-10, 10]
+                  : br.classList.contains("cr-bracket-bl")
+                    ? [10, -10]
+                    : [-10, -10];
+              tl.fromTo(
+                br,
+                { opacity: 0, x: dir[0], y: dir[1] },
+                { opacity: 1, x: 0, y: 0, duration: GLOW, ease: "power2.out" },
+                t,
+              );
+            });
+
+            // First highlight: dot pops, the row steps forward, and the
+            // label lifts out of the muted column.
+            function highlight(i, at) {
+              var row = items[i];
+              tl.to(row, { x: 10, duration: HANDOFF, ease: "power2.out" }, at);
+              tl.fromTo(
+                row.querySelector(".cr-dot"),
+                { scale: 0 },
+                { scale: 1, duration: HANDOFF, ease: "back.out(2.2)" },
+                at,
+              );
+              tl.to(row.querySelector(".cr-label"), { color: fgColor, duration: HANDOFF }, at);
+            }
+
+            // The row the narration has passed: steps back under the label
+            // column, draws its check, hands the accent forward.
+            function settle(i, at) {
+              var row = items[i];
+              tl.to(row, { x: 0, duration: HANDOFF, ease: "power2.inOut" }, at);
+              tl.to(row.querySelector(".cr-dot"), { scale: 0, duration: HANDOFF }, at);
+              tl.to(row.querySelector(".cr-label"), { color: mutedColor, duration: HANDOFF }, at);
+              if (showChecks) {
+                tl.to(row.querySelector(".cr-check"), { opacity: 0.9, duration: HANDOFF }, at);
+                tl.to(
+                  row.querySelector(".cr-check path"),
+                  { strokeDashoffset: 0, duration: HANDOFF, ease: "power2.out" },
+                  at,
+                );
+              }
+            }
+
+            highlight(0, t);
+            t += rest;
+            for (var i = 1; i < items.length; i++) {
+              settle(i - 1, t);
+              highlight(i, t);
+              t += HANDOFF + rest;
+            }
+
+            tl.seek(0);
+
+            window.__timelines = window.__timelines || {};
+            window.__timelines["chapter-relay"] = tl;
+          })();
+        </script>
+      </div>
+    </template>
+  </body>
+</html>

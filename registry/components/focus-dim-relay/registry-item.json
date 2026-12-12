@@ -1,0 +1,45 @@
+{
+  "$schema": "https://hyperframes.heygen.com/schema/registry-item.json",
+  "name": "focus-dim-relay",
+  "type": "hyperframes:component",
+  "title": "Focus Dim Relay",
+  "description": "Dims the frame while a glowing accent ring rests on the one row being narrated and slides to the next row on each beat, so the eye follows the voice across tables, checklists and settings panels.",
+  "tags": ["focus", "attention", "dim", "relay", "list", "demonstrate", "effect"],
+  "jobs": ["demonstrate"],
+  "family": "ui-props",
+  "profile": "holdable",
+  "evidence": "Beat values (dim window, 0.3s establish, 0.2s focus hop, 0.4s recovery) reference the focus-dim-spotlight template in Kanvis Studio's MIT motion templates, https://kanvis-chen.github.io/kanvis-site/motion-templates/. Parameters and pacing only; implementation original.",
+  "syncPoints": [{ "id": "first-focus", "phase": "in", "offset": 0.75 }],
+  "files": [
+    {
+      "path": "focus-dim-relay.html",
+      "target": "compositions/components/focus-dim-relay.html",
+      "type": "hyperframes:snippet"
+    }
+  ],
+  "variables": [
+    {
+      "id": "dimOpacity",
+      "type": "number",
+      "role": "motion",
+      "label": "Dim strength",
+      "description": "How far the frame outside the ring is dimmed.",
+      "default": 0.4,
+      "min": 0,
+      "max": 1,
+      "step": 0.05
+    },
+    {
+      "id": "glowPx",
+      "type": "number",
+      "role": "style",
+      "label": "Glow radius",
+      "description": "Radius of the ring glow halo around the focused row.",
+      "default": 16,
+      "min": 0,
+      "max": 40,
+      "step": 1,
+      "unit": "px"
+    }
+  ]
+}
