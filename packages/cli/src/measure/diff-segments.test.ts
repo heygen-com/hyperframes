@@ -15,24 +15,34 @@ describe.skipIf(noTools)("diffVideos with segments", () => {
   loadOpenCvFirst();
   const ref = noTools ? "" : clip("ref.mp4", REF_ARGS);
 
+  // The bottom half mirrored, as a re-shot presenter differs in pixels but moves the same.
+  const mixed = noTools
+    ? ""
+    : clip("mixed.mp4", [
+        ...["-i", ref, "-filter_complex"],
+        "[0]split[a][b];[b]crop=320:90:0:90,hflip[f];[a][f]overlay=0:90",
+      ]);
+  const boxed = noTools
+    ? ""
+    : clip("mixed-box.mp4", [
+        ...["-i", mixed, "-vf"],
+        "drawbox=x=20:y=10:w=60:h=40:color=red:t=fill",
+      ]);
+  const rebuiltMd = "## S01 · 0–3 s · Board over a presenter\nPixels: rebuilt\n";
+  const rebuiltRegenMd = `${rebuiltMd}Regenerated: 0, 0.5, 1, 0.5\n`;
+
   it("judges a rebuilt segment's regenerated region by motion and look, the rest by SSIM", async () => {
-    // The bottom half mirrored, as a re-shot presenter differs in pixels but moves the same.
-    const mixed = clip("mixed.mp4", [
-      ...["-i", ref, "-filter_complex"],
-      "[0]split[a][b];[b]crop=320:90:0:90,hflip[f];[a][f]overlay=0:90",
-    ]);
-    const md = "## S01 · 0–3 s · Board over a presenter\nPixels: rebuilt\n";
     const plain = await diffVerdicts({
       reference: ref,
       yours: mixed,
-      segments: parseSegments(md),
+      segments: parseSegments(rebuiltMd),
       outDir: join(dir, "mixed-plain"),
     });
     expect(plain.segments?.[0]?.pass).toBe(false);
     const r = await diffVerdicts({
       reference: ref,
       yours: mixed,
-      segments: parseSegments(`${md}Regenerated: 0, 0.5, 1, 0.5\n`),
+      segments: parseSegments(rebuiltRegenMd),
       outDir: join(dir, "mixed"),
     });
     const [s] = r.segments!;
@@ -40,15 +50,13 @@ describe.skipIf(noTools)("diffVideos with segments", () => {
     expect(s!.regenerated?.roi).toEqual([0, 90, 320, 90]);
     expect(s!.person?.energy?.mean_ratio).toBeCloseTo(1, 1);
     expect(s!.pass).toBe(true);
-    // A wrong box outside the region still fails the segment.
-    const boxed = clip("mixed-box.mp4", [
-      ...["-i", mixed, "-vf"],
-      "drawbox=x=20:y=10:w=60:h=40:color=red:t=fill",
-    ]);
+  });
+
+  it("still fails a rebuilt segment when pixels differ outside its regenerated region", async () => {
     const bad = await diffVerdicts({
       reference: ref,
       yours: boxed,
-      segments: parseSegments(`${md}Regenerated: 0, 0.5, 1, 0.5\n`),
+      segments: parseSegments(rebuiltRegenMd),
       outDir: join(dir, "mixed-box"),
     });
     expect(bad.segments?.[0]?.pass).toBe(false);
