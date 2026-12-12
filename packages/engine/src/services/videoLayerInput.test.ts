@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { toFps } from "@hyperframes/core";
-import { buildVideoLayerInput } from "./videoFrameExtractor.js";
+import { buildVideoLayerInput, isBt709TvYuv420 } from "./videoFrameExtractor.js";
+import type { VideoMetadata } from "../utils/ffprobe.js";
 import { spawnStreamingEncoder } from "./streamingEncoder.js";
 
 const HAS_FFMPEG = spawnSync("ffmpeg", ["-version"]).status === 0;
@@ -163,5 +164,270 @@ describe.skipIf(!HAS_FFMPEG)(
       expect(tags).toContain("color_range=tv");
       expect(tags).toContain("color_space=bt709");
     });
+
+    it("preserves exact overlay RGB->BT.709 pixels and byte-exact uncovered background on directYuv420", async () => {
+      const bt709 = join(dir, "bt709-px.mp4");
+      const made = spawnSync("ffmpeg", [
+        ...["-f", "lavfi", "-i", "testsrc2=d=0.2:s=64x64:r=30"],
+        ...[
+          "-vf",
+          "scale=out_color_matrix=bt709:out_range=tv,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv",
+        ],
+        ...["-c:v", "libx264", "-crf", "0", "-pix_fmt", "yuv420p"],
+        ...["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"],
+        ...["-color_range", "tv", "-y", bt709],
+      ]);
+      expect(made.status).toBe(0);
+
+      // Left half transparent (uncovered source), right half opaque rgb(200, 60, 40) -> Y=92 U=105 V=190.
+      const rawRgba = Buffer.alloc(64 * 64 * 4);
+      for (let y = 0; y < 64; y += 1) {
+        for (let x = 32; x < 64; x += 1) {
+          const i = (y * 64 + x) * 4;
+          rawRgba[i] = 200;
+          rawRgba[i + 1] = 60;
+          rawRgba[i + 2] = 40;
+          rawRgba[i + 3] = 255;
+        }
+      }
+      const rawPath = join(dir, "half.rgba");
+      const ovPng = join(dir, "half.png");
+      writeFileSync(rawPath, rawRgba);
+      expect(
+        spawnSync("ffmpeg", [
+          ...["-f", "rawvideo", "-pix_fmt", "rgba", "-s", "64x64", "-i", rawPath, "-y", ovPng],
+        ]).status,
+      ).toBe(0);
+
+      const layer = await buildVideoLayerInput(bt709, 0, 0.2, toFps(30), { width: 64, height: 64 });
+      expect(layer?.directYuv420).toBe(true);
+      const out = join(dir, "bt709-px-out.mp4");
+      const enc = await spawnStreamingEncoder(out, {
+        fps: toFps(30),
+        width: 64,
+        height: 64,
+        codec: "h264",
+        quality: 0,
+        imageFormat: "png",
+        videoLayer: layer,
+      });
+      const pngBytes = readFileSync(ovPng);
+      for (let i = 0; i < 6; i += 1) expect(await enc.writeFrame(pngBytes)).toBe(true);
+      expect((await enc.close()).success).toBe(true);
+
+      const decodeFrame = (p: string) =>
+        spawnSync("ffmpeg", [
+          ...[
+            "-v",
+            "error",
+            "-i",
+            p,
+            "-frames:v",
+            "1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "yuv420p",
+            "-",
+          ],
+        ]).stdout;
+      const srcYuv = decodeFrame(bt709);
+      const outYuv = decodeFrame(out);
+      const ySize = 64 * 64;
+      const uvSize = 32 * 32;
+      // Right-half opaque overlay interior (x=48, y=32) matches BT.709 limited-range rgb(200,60,40).
+      expect([
+        outYuv[32 * 64 + 48],
+        outYuv[ySize + 16 * 32 + 24],
+        outYuv[ySize + uvSize + 16 * 32 + 24],
+      ]).toEqual([92, 105, 190]);
+      // Left-half uncovered region (x < 30) stays byte-exact to the source on all three planes.
+      for (let y = 0; y < 64; y += 1) {
+        for (let x = 0; x < 30; x += 1) {
+          expect(outYuv[y * 64 + x]).toBe(srcYuv[y * 64 + x]);
+        }
+      }
+      for (let y = 0; y < 32; y += 1) {
+        for (let x = 0; x < 15; x += 1) {
+          expect(outYuv[ySize + y * 32 + x]).toBe(srcYuv[ySize + y * 32 + x]);
+          expect(outYuv[ySize + uvSize + y * 32 + x]).toBe(srcYuv[ySize + uvSize + y * 32 + x]);
+        }
+      }
+    });
+
+    it("keeps the last content column on odd-width canvases on the video-layer path", async () => {
+      const src = join(dir, "even-bg.mp4");
+      expect(
+        spawnSync("ffmpeg", [
+          ...["-f", "lavfi", "-i", "color=c=blue:s=320x64:r=30:d=0.2"],
+          ...[
+            "-vf",
+            "scale=out_color_matrix=bt709:out_range=tv,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv",
+          ],
+          ...[
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-colorspace",
+            "bt709",
+            "-color_range",
+            "tv",
+          ],
+          ...["-y", src],
+        ]).status,
+      ).toBe(0);
+      const rawOdd = Buffer.alloc(321 * 64 * 4);
+      for (let i = 0; i < rawOdd.length; i += 4) {
+        rawOdd[i] = 235;
+        rawOdd[i + 1] = 235;
+        rawOdd[i + 2] = 235;
+        rawOdd[i + 3] = 255;
+      }
+      const oddRawPath = join(dir, "odd321.rgba");
+      const oddPng = join(dir, "odd321.png");
+      writeFileSync(oddRawPath, rawOdd);
+      expect(
+        spawnSync("ffmpeg", [
+          ...["-f", "rawvideo", "-pix_fmt", "rgba", "-s", "321x64", "-i", oddRawPath, "-y", oddPng],
+        ]).status,
+      ).toBe(0);
+
+      const layer = await buildVideoLayerInput(src, 0, 0.2, toFps(30), { width: 321, height: 64 });
+      expect(layer?.directYuv420).toBe(true);
+      const out = join(dir, "odd321-out.mp4");
+      const enc = await spawnStreamingEncoder(out, {
+        fps: toFps(30),
+        width: 321,
+        height: 64,
+        codec: "h264",
+        quality: 0,
+        imageFormat: "png",
+        videoLayer: layer,
+      });
+      const pngBytes = readFileSync(oddPng);
+      for (let i = 0; i < 6; i += 1) expect(await enc.writeFrame(pngBytes)).toBe(true);
+      expect((await enc.close()).success).toBe(true);
+
+      const yuv = spawnSync("ffmpeg", [
+        ...[
+          "-v",
+          "error",
+          "-i",
+          out,
+          "-frames:v",
+          "1",
+          "-f",
+          "rawvideo",
+          "-pix_fmt",
+          "yuv420p",
+          "-",
+        ],
+      ]).stdout;
+      // Column 320 is the last content pixel (white ~218), column 321 is the black pad (16).
+      expect(yuv[320]).toBeGreaterThan(200);
+      expect(yuv[321]).toBe(16);
+    });
+
+    it("scales non-square-pixel sources whose stored size matches the canvas back to canvas width", async () => {
+      const sarVid = join(dir, "sar43.mp4");
+      expect(
+        spawnSync("ffmpeg", [
+          ...["-f", "lavfi", "-i", "color=c=green:s=640x360:r=30:d=0.2"],
+          ...["-vf", "setsar=4/3"],
+          ...["-c:v", "libx264", "-pix_fmt", "yuv420p", "-y", sarVid],
+        ]).status,
+      ).toBe(0);
+
+      const layer = await buildVideoLayerInput(sarVid, 0, 0.2, toFps(30), {
+        width: 640,
+        height: 360,
+      });
+      expect(layer).toBeDefined();
+      expect(layer?.filters.some((f) => f.includes("scale=640:360"))).toBe(true);
+
+      const out = join(dir, "sar43-out.mp4");
+      const ovPng = join(dir, "sar43-ov.png");
+      expect(
+        spawnSync("ffmpeg", [
+          ...["-f", "lavfi", "-i", "color=c=black@0.0:s=640x360:r=30,format=rgba"],
+          ...["-frames:v", "1", "-y", ovPng],
+        ]).status,
+      ).toBe(0);
+      const enc = await spawnStreamingEncoder(out, {
+        fps: toFps(30),
+        width: 640,
+        height: 360,
+        codec: "h264",
+        imageFormat: "png",
+        videoLayer: layer,
+      });
+      const pngBytes = readFileSync(ovPng);
+      for (let i = 0; i < 6; i += 1) expect(await enc.writeFrame(pngBytes)).toBe(true);
+      expect((await enc.close()).success).toBe(true);
+
+      const dims = spawnSync("ffprobe", [
+        ...["-v", "error", "-select_streams", "v:0"],
+        ...["-show_entries", "stream=width,height", "-of", "csv=p=0", "--", out],
+      ]);
+      expect(dims.status).toBe(0);
+      expect(dims.stdout.toString().trim()).toBe("640,360");
+    });
   },
 );
+
+describe("isBt709TvYuv420", () => {
+  const baseMeta: VideoMetadata = {
+    duration: 5,
+    width: 1920,
+    height: 1080,
+    fps: 30,
+    videoCodec: "h264",
+    hasAudio: false,
+    isVFR: false,
+    hasAlpha: false,
+    pixelFormat: "yuv420p",
+    colorRange: "tv",
+    colorSpace: {
+      colorSpace: "bt709",
+      colorPrimaries: "bt709",
+      colorTransfer: "bt709",
+    },
+  };
+
+  it.each<[string, Partial<VideoMetadata>, boolean]>([
+    ["tagged BT.709 tv yuv420p", {}, true],
+    [
+      "tagged BT.709 with sRGB transfer",
+      { colorSpace: { colorSpace: "bt709", colorTransfer: "iec61966-2-1" } },
+      true,
+    ],
+    ["untagged HD h264 yuv420p", { colorRange: "unknown", colorSpace: null }, true],
+    [
+      "untagged SD h264 yuv420p (BT.601 guess)",
+      { width: 640, height: 360, colorRange: undefined, colorSpace: null },
+      false,
+    ],
+    ["full-range pc on yuv420p", { colorRange: "pc" }, false],
+    ["yuvj420p", { pixelFormat: "yuvj420p" }, false],
+    ["yuv422p", { pixelFormat: "yuv422p" }, false],
+    ["10-bit yuv420p10le", { pixelFormat: "yuv420p10le" }, false],
+    [
+      "BT.601 matrix",
+      { colorSpace: { colorSpace: "smpte170m", colorPrimaries: "bt709", colorTransfer: "bt709" } },
+      false,
+    ],
+    [
+      "smpte170m primaries",
+      { colorSpace: { colorSpace: "bt709", colorPrimaries: "smpte170m", colorTransfer: "bt709" } },
+      false,
+    ],
+    [
+      "gamma22 transfer",
+      { colorSpace: { colorSpace: "bt709", colorPrimaries: "bt709", colorTransfer: "gamma22" } },
+      false,
+    ],
+  ])("%s -> %s", (_name, over, expected) => {
+    expect(isBt709TvYuv420({ ...baseMeta, ...over })).toBe(expected);
+  });
+});
