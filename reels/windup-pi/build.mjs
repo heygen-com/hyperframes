@@ -26,18 +26,18 @@ const TAU = 0.4,
   KI = 8,
   R0 = 0.4;
 // the film OPENS inside the windup: the setpoint has been at 2 (out of reach) for 1.7 s, u is stuck at its limit and the red tank is filling.
-// The big step goes up at 16.5 s and comes down at 0.7 s (through the seam); between them: ten small steps (+0.2 / -0.2) while the captions explain the loop.
+// The big step goes up at 16.5 s and comes down at 0.7 s (through the seam); between them: ten small steps (+0.25 / -0.25) while the captions explain the loop.
 const EV = [
-  [5.2, 5.4, 0.2],
-  [6.2, 6.4, -0.2],
-  [7.6, 7.8, 0.2],
-  [8.6, 8.8, -0.2],
-  [9.6, 9.8, 0.2],
-  [11.0, 11.2, -0.2],
-  [12.0, 12.2, 0.2],
-  [13.0, 13.2, -0.2],
-  [14.0, 14.2, 0.2],
-  [15.5, 15.7, -0.2],
+  [5.2, 5.5, 0.25],
+  [6.2, 6.5, -0.25],
+  [7.6, 7.9, 0.25],
+  [8.6, 8.9, -0.25],
+  [9.6, 9.9, 0.25],
+  [11.0, 11.3, -0.25],
+  [12.0, 12.3, 0.25],
+  [13.0, 13.3, -0.25],
+  [14.0, 14.3, 0.25],
+  [15.5, 15.8, -0.25],
 ]; // [t0, t1, change]: a sine ease inside each
 const BIG = { a: 1.6, up: [16.7, 16.9], down: [0.2, 0.4] };
 const rOf = (t) => {
@@ -175,14 +175,13 @@ const { tFall, tBackP, tBackA } = globalThis.__EV;
 
 // ------------------------------------------------------------------ the camera: three poses, never still. The text is never cut: 'dia' shows the whole block diagram, 'plots' the whole three plots, 'ov' everything
 const POSES = {
-  ov: [540, 850, 0.77], // [centre x, centre y (canvas px), zoom]: the whole diagram and the three plots (the first frame)
-  dia: [540, 500, 1.0], // the block diagram, edge to edge (x 51..1029 at least 90..990 of it is used), cut between the diagram and the first plot
-  plots: [540, 1210, 1.0], // the three plots, cut between the diagram labels and the first plot
+  ov: [540, 850, 0.72], // [centre x, centre y (canvas px), zoom]: the whole diagram and the three plots (the first frame)
+  dia: [540, 490, 0.95], // the block diagram, edge to edge (x 51..1029 at least 90..990 of it is used), cut between the diagram and the first plot
 };
 const HOLDS = [
   ["ov", 0, 2.4],
   ["dia", 3.4, 5.2],
-  ["plots", 6.2, 9.0],
+  ["ov", 6.2, 9.0],
   ["dia", 10.0, 14.2],
   ["ov", 15.2, 18.0],
 ];
@@ -194,21 +193,23 @@ const ezE = (x) => {
 const EASE = { ez, ezE };
 const MOVES = [
   ["ov", "dia", 2.4, 3.4, "ez"],
-  ["dia", "plots", 5.2, 6.2, "ez"],
-  ["plots", "dia", 9.0, 10.0, "ez"],
+  ["dia", "ov", 5.2, 6.2, "ez"],
+  ["ov", "dia", 9.0, 10.0, "ez"],
   ["dia", "ov", 14.2, 15.2, "ez"],
 ];
 const baseCam = (t) => {
   const x = wrap(t);
-  for (const [a, b, t0, t1, f] of MOVES)
+  for (const [a, b, t0, t1, f, dip = 0] of MOVES)
     if (x >= t0 && x < t1) {
       const e = EASE[f]((x - t0) / (t1 - t0));
-      return POSES[a].map((v, i) => v + (POSES[b][i] - v) * e);
+      const p = POSES[a].map((v, i) => v + (POSES[b][i] - v) * e);
+      p[2] -= dip * Math.sin(Math.PI * e);
+      return p;
     }
   for (const [p, t0, t1] of HOLDS) if (x >= t0 && x <= t1) return POSES[p].slice();
   throw new Error("no camera state at " + x);
 };
-const DRIFT = { ax: 18, fx: 4, px: 0.6, ay: 12, fy: 5, py: 1.9, az: 0.035, fz: 4, pz: 2.6 };
+const DRIFT = { ax: 8, fx: 4, px: 0.6, ay: 8, fy: 5, py: 1.9, az: 0.035, fz: 4, pz: 2.6 };
 const cam = (t) => {
   const b = baseCam(t);
   return [
@@ -274,8 +275,31 @@ const BLUEON = [2.6, 4.5]; // the blue traces are on screen
   }
   if (!(vmin > 0.05)) fail("the camera is nearly still somewhere: " + vmin + " px per frame");
   if (!(vmax < 30)) fail("the camera moves too fast: " + vmax + " px per frame");
-  for (const z of Object.values(POSES))
+  for (const z of Object.values(POSES)) {
     if (z[2] > 1.0 + 1e-9) fail("zoom above 1 (a label would be cut)");
+    if (z[2] < 0.7) fail("zoom too small to read");
+  }
+  // framing: the camera window shows 900/z by 760/z world pixels; every instant shows the whole diagram, the wide view the plots too,
+  // and each hold must show its own group whole, with the labels (the title at the top, the right-hand label) inside
+  const DIAG = [100, 350, 990, 822],
+    PLOTS = [100, 912, 990, 1350];
+  const view = (t) => {
+    const [cx, cy, z] = cam(t);
+    return [cx - 450 / z, cy - 380 / z, cx + 450 / z, cy + 380 / z];
+  };
+  const holds = (r, v) => v[0] <= r[0] && v[1] <= r[1] && v[2] >= r[2] && v[3] >= r[3];
+  for (let i = 0; i <= DUR * 60; i++) {
+    const t = i / 60;
+    const v = view(t);
+    if (!holds(DIAG, v))
+      fail(
+        "framing: the diagram is cut by the panel at " + t.toFixed(3) + " s " + v.map(Math.round),
+      );
+    const x = wrap(t);
+    for (const [p, t0, t1] of HOLDS)
+      if (p === "ov" && x >= t0 && x <= t1 && !holds(PLOTS, v))
+        fail("framing: the plots are cut in the wide view at " + t.toFixed(3) + " s");
+  }
   for (const [sw] of SWAPS)
     if (Math.abs(sw * 10 - Math.round(sw * 10)) > 1e-9) fail("swap off the 0.1 s grid: " + sw);
   for (let s = 1; s < SWAPS.length; s++)
@@ -346,7 +370,7 @@ const BLUEON = [2.6, 4.5]; // the blue traces are on screen
       vmin.toFixed(2) +
       " .. " +
       vmax.toFixed(1) +
-      " px per frame, zoom <= 1.0, three poses: nothing is cut); swaps at " +
+      " px per frame, zoom <= 1.0, two poses: nothing is cut); swaps at " +
       SWAPS.map((x) => x[0].toFixed(1)).join(", ") +
       " s; error, P and I, limit, windup, emptying and freeze each under the caption that names them; the setpoint or the loop moves at least every 1.6 s",
   );

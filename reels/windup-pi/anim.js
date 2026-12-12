@@ -163,10 +163,12 @@
   const wrap = (t) => ((t % DUR) + DUR) % DUR;
   const baseCam = (t) => {
     const x = wrap(t);
-    for (const [a, b, t0, t1, f] of MOVES)
+    for (const [a, b, t0, t1, f, dip = 0] of MOVES)
       if (x >= t0 && x < t1) {
         const e = EASE[f]((x - t0) / (t1 - t0));
-        return POSES[a].map((v, i) => v + (POSES[b][i] - v) * e);
+        const p = POSES[a].map((v, i) => v + (POSES[b][i] - v) * e);
+        p[2] -= dip * Math.sin(Math.PI * e);
+        return p;
       }
     for (const [p, t0, t1] of HOLDS) if (x >= t0 && x <= t1) return POSES[p].slice();
     return POSES.ov.slice();
@@ -257,13 +259,13 @@
     }
     return pts[pts.length - 1];
   };
-  // a wire with signal dots running along it (3 dots, one lap every 1.5 s: 12 laps in the film, so the picture is periodic)
+  // a wire with signal dots running along it (3 dots, one lap every 1.8 s: 10 laps in the film, so the picture is periodic)
   function wire(pts, color, mag, t, w1) {
     line(pts, WHITE, 3 * w1 + 0.5, 0.35, 0);
     const L = plen(pts);
     const a = Math.min(1, 0.55 + 0.7 * mag);
     for (let k = 0; k < 3; k++) {
-      const ph = (((t / 1.5 + k / 3) % 1) + 1) % 1;
+      const ph = (((t / 1.8 + k / 3) % 1) + 1) % 1;
       const p = atLen(pts, ph * L);
       dot(p[0], p[1], 5 + 4 * Math.min(1, mag), color, a, 10);
     }
@@ -313,8 +315,8 @@
     block(462, 400, 612, 445, hPI, PURPLE, w1);
     glyph("P: PUSH BY e", 537, 423, 22, BLUE, 1);
     glyph("I: ADDS UP e", 537, 468, 22, RED, 1);
-    const tankTop = 482,
-      tankBot = 565,
+    const tankTop = 500,
+      tankBot = 574,
       IMAX = 16;
     const lvl = (v) => Math.min(1, Math.max(0, v / IMAX));
     rect(462, tankTop, 537, tankBot, WHITE, 2.5 * w1 + 0.5, 0.85, 0);
