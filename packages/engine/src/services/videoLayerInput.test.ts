@@ -65,5 +65,103 @@ describe.skipIf(!HAS_FFMPEG)(
       ]);
       expect(Number(counted.stdout.toString().trim())).toBe(pageFrames);
     });
+
+    it("enables directYuv420 for BT.709 limited-range yuv420p sources and falls back to gbrp for pc or BT.601", async () => {
+      const bt709 = join(dir, "bt709.mp4");
+      const made = spawnSync("ffmpeg", [
+        ...["-f", "lavfi", "-i", "testsrc2=d=1:s=64x64:r=30"],
+        ...[
+          "-vf",
+          "scale=out_color_matrix=bt709:out_range=tv,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv",
+        ],
+        ...["-c:v", "libx264", "-pix_fmt", "yuv420p"],
+        ...[
+          "-color_primaries",
+          "bt709",
+          "-color_trc",
+          "bt709",
+          "-colorspace",
+          "bt709",
+          "-color_range",
+          "tv",
+        ],
+        ...["-y", bt709],
+      ]);
+      expect(made.status).toBe(0);
+
+      const untaggedHd = join(dir, "untagged-hd.mp4");
+      const madeHd = spawnSync("ffmpeg", [
+        ...["-f", "lavfi", "-i", "color=c=0x102080:s=1280x720:r=30:d=1"],
+        ...["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-y", untaggedHd],
+      ]);
+      expect(madeHd.status).toBe(0);
+
+      const fullRange = join(dir, "bt709-pc.mp4");
+      const madePc = spawnSync("ffmpeg", [
+        ...["-f", "lavfi", "-i", "color=c=0x102080:s=64x64:r=30:d=1"],
+        ...["-c:v", "libx264", "-pix_fmt", "yuv420p"],
+        ...["-colorspace", "bt709", "-color_range", "pc", "-y", fullRange],
+      ]);
+      expect(madePc.status).toBe(0);
+
+      const bt709Layer = await buildVideoLayerInput(bt709, 0, 1, toFps(30), {
+        width: 64,
+        height: 64,
+      });
+      expect(bt709Layer?.directYuv420).toBe(true);
+
+      const untaggedHdLayer = await buildVideoLayerInput(untaggedHd, 0, 1, toFps(30), {
+        width: 1280,
+        height: 720,
+      });
+      expect(untaggedHdLayer?.directYuv420).toBe(true);
+
+      const fullRangeLayer = await buildVideoLayerInput(fullRange, 0, 1, toFps(30), {
+        width: 64,
+        height: 64,
+      });
+      expect(fullRangeLayer?.directYuv420).toBeUndefined();
+
+      const untaggedSdLayer = await buildVideoLayerInput(film, 0, 1, toFps(30), {
+        width: 64,
+        height: 64,
+      });
+      expect(untaggedSdLayer?.directYuv420).toBeUndefined();
+
+      const out = join(dir, "bt709-out.mp4");
+      const png = join(dir, "clear.png");
+      const clear = spawnSync("ffmpeg", [
+        ...["-f", "lavfi", "-i", "color=c=black@0.0:s=64x64:r=30,format=rgba"],
+        ...["-frames:v", "1", "-y", png],
+      ]);
+      expect(clear.status).toBe(0);
+      const frameBytes = readFileSync(png);
+      const encoder = await spawnStreamingEncoder(out, {
+        fps: toFps(30),
+        width: 64,
+        height: 64,
+        codec: "h264",
+        imageFormat: "png",
+        videoLayer: bt709Layer,
+      });
+      for (let i = 0; i < 30; i += 1) {
+        expect(await encoder.writeFrame(frameBytes)).toBe(true);
+      }
+      const res = await encoder.close();
+      expect(res.success).toBe(true);
+      const probed = spawnSync("ffprobe", [
+        ...["-v", "error", "-select_streams", "v:0"],
+        ...[
+          "-show_entries",
+          "stream=pix_fmt,color_range,color_space,color_primaries,color_transfer",
+        ],
+        ...["-of", "default=nw=1", out],
+      ]);
+      expect(probed.status).toBe(0);
+      const tags = probed.stdout.toString();
+      expect(tags).toContain("pix_fmt=yuv420p");
+      expect(tags).toContain("color_range=tv");
+      expect(tags).toContain("color_space=bt709");
+    });
   },
 );

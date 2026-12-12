@@ -1471,6 +1471,27 @@ describe("buildStreamingArgs video layer", () => {
     expect(args).not.toContain("-vf");
   });
 
+  it("composites BT.709 tv yuv420 sources directly in yuv420 when output is yuv420p", () => {
+    const directArgs = buildStreamingArgs(
+      { ...withLayer, videoLayer: { ...layer, directYuv420: true } },
+      "/tmp/out.mp4",
+    );
+    const directGraph = directArgs[directArgs.indexOf("-filter_complex") + 1] ?? "";
+    expect(directGraph).toContain("[1:v]fps=30,format=yuv420p[v]");
+    expect(directGraph).toContain(
+      "format=yuva420p[o];[v][o]overlay=eof_action=endall:format=yuv420",
+    );
+
+    // 4:4:4 output keeps the gbrp path even when the source is yuv420p.
+    const yuv444Args = buildStreamingArgs(
+      { ...withLayer, pixelFormat: "yuv444p", videoLayer: { ...layer, directYuv420: true } },
+      "/tmp/out.mp4",
+    );
+    const yuv444Graph = yuv444Args[yuv444Args.indexOf("-filter_complex") + 1] ?? "";
+    expect(yuv444Graph).toContain("[1:v]fps=30,format=gbrp[v]");
+    expect(yuv444Graph).toContain("overlay=eof_action=endall:format=gbrp");
+  });
+
   it.each([
     ["JPEG frames", { imageFormat: "jpeg" as const }],
     ["GPU encode", { useGpu: true }],
