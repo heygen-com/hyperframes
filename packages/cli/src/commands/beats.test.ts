@@ -146,6 +146,30 @@ describe.skipIf(!canDecode)("hyperframes beats", () => {
     expect(existsSync(join(dir, "beats"))).toBe(false);
   });
 
+  it("removes the old beat file when the replaced track has no steady beat", async () => {
+    const dir = project("replaced", 120);
+    const saved = join(dir, "beats", "assets", "song.wav.json");
+    expect((await runBeats(dir)).exitCode).toBe(0);
+    expect(existsSync(saved)).toBe(true);
+    // Same path, new audio with no beat: the Studio prefers a saved grid, so a stale one would win.
+    const song = join(dir, "assets", "song.wav");
+    writeFileSync(song, readFileSync(join(project("replacement", null), "assets", "song.wav")));
+    const { exitCode, out } = await runBeats(dir, false);
+    expect(exitCode).toBe(0);
+    expect(out).toMatch(/removed beats\/assets\/song\.wav\.json/);
+    expect(existsSync(saved)).toBe(false);
+  });
+
+  it("keeps the saved beat file when the replaced track cannot be decoded", async () => {
+    const dir = project("undecodable", 120);
+    const saved = join(dir, "beats", "assets", "song.wav.json");
+    expect((await runBeats(dir)).exitCode).toBe(0);
+    const before = readFileSync(saved, "utf8");
+    writeFileSync(join(dir, "assets", "song.wav"), "not audio");
+    expect((await runBeats(dir)).exitCode).toBe(1);
+    expect(readFileSync(saved, "utf8")).toBe(before);
+  });
+
   it("answers one ambient file with an empty beat list, for a person and for --json", async () => {
     const dir = project("silent-file", null);
     const song = join(dir, "assets", "song.wav");
@@ -196,6 +220,19 @@ describe.skipIf(!canDecode)("hyperframes beats", () => {
     expect(exitCode).toBe(1);
     expect(out).toMatch(/outside the project/);
     expect(existsSync(join(outside, "song.wav.json"))).toBe(false);
+  });
+
+  it("refuses to remove a beat file through a symlinked folder that points outside the project", async () => {
+    const dir = project(join("link-remove", "proj"), null);
+    const outside = join(root, "link-remove", "outside");
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(join(outside, "song.wav.json"), "{}");
+    mkdirSync(join(dir, "beats"));
+    symlinkSync(outside, join(dir, "beats", "assets"), dirLink);
+    const { exitCode, out } = await runBeats(dir);
+    expect(exitCode).toBe(1);
+    expect(out).toMatch(/outside the project/);
+    expect(existsSync(join(outside, "song.wav.json"))).toBe(true);
   });
 
   it("accepts an in-project file whose name starts with two dots", async () => {
