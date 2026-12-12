@@ -26,6 +26,7 @@ import {
   GSAP_DEFAULT_DURATION,
 } from "./gsapConstants.js";
 import { buildArcPath, distributeArrayKeyframes } from "./gsapSerialize.js";
+import { collectChangingNames, isPlainTimeline, readsAny } from "./gsapCertainStart.js";
 import { inlineComputedTimelines, readProvenance } from "./gsapInline.js";
 import { getObjectArrayKeyframeTiming } from "./gsapObjectArrayTiming.js";
 
@@ -755,6 +756,7 @@ interface TimelineDefaults {
   ease?: string;
   duration?: number;
   durationUnresolved?: boolean;
+  delayed?: boolean;
 }
 
 function varsMayHideKeys(varsNode: any): boolean {
@@ -845,6 +847,7 @@ function extractTimelineDefaults(
       if (typeof val === "number") result.duration = val;
       else result.durationUnresolved = true;
     }
+    if (key === "delay") result.delayed = true;
   }
   return Object.keys(result).length > 0 ? result : undefined;
 }
@@ -1779,11 +1782,32 @@ function resolveAnimStart(
   return cursor;
 }
 
+interface StartCertainty {
+  /** Relative positions resolve as GSAP resolves them (see isPlainTimeline). */
+  plain: boolean;
+  /** Per tween: its own position and delay have one value. */
+  fixed: boolean[];
+}
+
+const BACKWARD_POSITION = /^(?:[A-Za-z_$][\w$]*-=|-=|[<>]-)\d*\.?\d+$/;
+
+function hasReadDuration(anim: Omit<GsapAnimation, "id">): boolean {
+  return !(
+    anim.inspectionTiming ||
+    anim.keyframes ||
+    anim.hasUnresolvedKeyframes ||
+    anim.hasUnresolvedVars
+  );
+}
+
 function resolveTimelinePositions(
   anims: Omit<GsapAnimation, "id">[],
   labelDefs: AddLabelDef[] = [],
+  certainty: StartCertainty = { plain: false, fixed: [] },
 ): void {
   let cursor = 0;
+  let prevEnd = 0;
+  let { plain } = certainty;
   let prevStart = 0;
   // Once a tween's start or duration is unknown, the timeline end is unknown:
   // every later position that reads the cursor, the previous start or a label is unresolved.
@@ -1826,10 +1850,23 @@ function resolveTimelinePositions(
 
     if (start == null || anim.durationUnresolved) cursorKnown = false;
     if (start != null) {
+      const delay = anim.inspectionTiming ? anim.inspectionTiming.delay : 0;
+      const isCertain =
+        typeof anim.position === "string"
+          ? plain &&
+            BACKWARD_POSITION.test(anim.position) &&
+            // GSAP reads ">" from the previous tween's end, the resolver from the timeline's.
+            (!anim.position.startsWith(">") || prevEnd === cursor)
+          : !anim.implicitPosition || plain;
+      if (isCertain && certainty.fixed[i] && delay !== null && start + delay < 0)
+        anim.unclampedStart = start + delay;
       anim.resolvedStart = Math.max(0, start);
       prevStart = anim.resolvedStart;
-      cursor = Math.max(cursor, anim.resolvedStart + duration);
+      prevEnd = prevStart + duration;
+      cursor = Math.max(cursor, prevEnd);
     }
+    // A start before 0 makes GSAP move the tweens placed so far.
+    plain &&= start != null && start >= 0 && hasReadDuration(anim);
   });
 
   // Any trailing addLabel calls (define for completeness; no tweens follow).
@@ -2111,7 +2148,30 @@ interface ReadModel {
   timelineVar: string;
 }
 
-function readModel(script: string, ast: any = parseProgram(script)): ReadModel {
+interface ReadCertainty {
+  plain: boolean;
+  /** True when the node reads a name with no single value. */
+  changes: (node: any) => boolean;
+}
+
+function readCertainty(
+  ast: any,
+  ref: TimelineRef,
+  { declaration }: TimelineDetection,
+): ReadCertainty {
+  const changing = collectChangingNames(ast);
+  return {
+    plain:
+      ref.kind === "identifier" && !!declaration && isPlainTimeline(ast, ref.name, declaration),
+    changes: (node) => readsAny(node, changing),
+  };
+}
+
+function readModel(
+  script: string,
+  ast: any = parseProgram(script),
+  certaintyOf?: typeof readCertainty,
+): ReadModel {
   const scope = collectScopeBindings(ast);
   const detection = findTimelineVar(ast, scope);
   const ref: TimelineRef = detection.ref ?? { kind: "identifier", name: "tl" };
@@ -2131,6 +2191,7 @@ function readModel(script: string, ast: any = parseProgram(script)): ReadModel {
     ref,
     detection.defaults,
     true,
+    certaintyOf?.(ast, ref, detection),
   );
   const sourceCalls = calls.map((call) => call.node.callee?.property?.start);
   return { animations: assignStableIds(anims), sourceCalls, detection, ref, timelineVar };
@@ -2138,7 +2199,7 @@ function readModel(script: string, ast: any = parseProgram(script)): ReadModel {
 
 function parseGsapScriptAcornUncached(script: string): ParsedGsap {
   try {
-    const model = readModel(script);
+    const model = readModel(script, parseProgram(script), readCertainty);
     rememberReadIds(script, idsBySourceCall(model));
     const { animations, detection, ref, timelineVar } = model;
     const declPattern =
@@ -2195,6 +2256,7 @@ function readTimelineTweens(
   ref: TimelineRef,
   defaults: TimelineDefaults | undefined,
   withGlobalSets: boolean,
+  certainty?: ReadCertainty,
 ): { anims: Omit<GsapAnimation, "id">[]; calls: TweenCallInfo[] } {
   const { ast, script, scope, identifierBindings, targetBindings } = context;
   const calls = findAllTweenCalls(ast, ref, scope, targetBindings).filter(
@@ -2211,9 +2273,18 @@ function readTimelineTweens(
     rawAnims,
     script.includes("set") ? collectGsapSetStates(ast, scope, targetBindings, script) : new Map(),
   );
+  const changes = (call: TweenCallInfo, key: string): boolean =>
+    certainty!.changes(findPropertyNode(call.varsArg, key));
   resolveTimelinePositions(
     rawAnims,
     script.includes("addLabel") ? collectAddLabelDefs(ast, ref, scope, calls) : [],
+    certainty && {
+      plain: certainty.plain && !calls.some((call) => changes(call, "duration")),
+      fixed: calls.map(
+        (call) =>
+          !defaults?.delayed && !certainty.changes(call.positionArg) && !changes(call, "delay"),
+      ),
+    },
   );
   // Honesty pass (read path only): make staggered collection tweens read as
   // real per-element motion instead of a flat no-op. Done after positions so
