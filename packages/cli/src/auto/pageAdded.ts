@@ -3,7 +3,7 @@
 // the pages it is made from write themselves, and run only the code it was served with.
 import { type DefaultTreeAdapterMap, parse } from "parse5";
 import type { Page } from "puppeteer-core";
-import { ADDRESS_ATTRS, CSS_FORMS, decodedCss, LIST_ATTRS, LOADERS } from "./editAddress.js";
+import { ADDRESS_ATTRS, cssValues, decodedCss, LIST_ATTRS, LOADERS } from "./editAddress.js";
 import { readOwnWorld, runInOwnWorld, shadowRootsIn } from "./playWorld.js";
 import { OffOrigin } from "./sameOrigin.js";
 
@@ -24,8 +24,8 @@ export function noteAdded(
   loaders: string[],
   single: string[],
   lists: string[],
-  cssForms: [string, string][],
   decoded: (css: string) => string,
+  values: (css: string) => string[],
 ): void {
   const noted = new Set<string>();
   const loader = new Set(loaders);
@@ -90,11 +90,9 @@ export function noteAdded(
     for (const child of Array.from(el.childNodes)) inScript.set(child, el);
     code(el, el.textContent);
   };
-  const forms = cssForms.map(([source, flags]) => new RegExp(source, flags));
   const style = (text: string | null | undefined) => {
-    for (const form of [text ?? "", decoded(text ?? "")].map((one) => one.replace(/[\t\n\r]/g, "")))
-      for (const rule of forms)
-        for (const m of form.matchAll(rule)) at(decoded(m[2] ?? m[1] ?? m[0]), false);
+    for (const form of [text ?? "", decoded(text ?? "")])
+      for (const one of values(form)) at(decoded(one), false);
   };
   const meta = (el: Element) => {
     const equiv = el.getAttribute("http-equiv");
@@ -184,15 +182,9 @@ const NAMED = "self.__name = self.__name || ((fn) => fn);";
 export const noteAddedIn = (page: Page): Promise<void> =>
   runInOwnWorld(
     page,
-    `${NAMED}(${noteAdded.toString()})(${[
-      NOTED,
-      PLAY_LOADERS,
-      [...ADDRESS_ATTRS],
-      [...LIST_ATTRS],
-      CSS_FORMS.map((rule) => [rule.source, rule.flags]),
-    ]
+    `${NAMED}(${noteAdded.toString()})(${[NOTED, PLAY_LOADERS, [...ADDRESS_ATTRS], [...LIST_ATTRS]]
       .map((arg) => JSON.stringify(arg))
-      .join(",")},${decodedCss.toString()});`,
+      .join(",")},${decodedCss.toString()},${cssValues.toString()});`,
   );
 
 type Node5 = DefaultTreeAdapterMap["node"];
