@@ -2,6 +2,7 @@
 
 import type { HfAutomation } from "../audioAutomation.js";
 import {
+  assertAudioFxChainNodeLimit,
   enabledAudioFxNodes,
   getAudioFxDef,
   normalizeAudioFxParams,
@@ -13,6 +14,26 @@ import type { AudioFxDspProcessor } from "./audioFxTruePeak.js";
 import { WORKLET_PROCESSOR_FACTORIES } from "./audioFxWorkletDsp.js";
 
 const RENDER_QUANTUM = 128;
+const DEFAULT_YIELD_EVERY_MS = 20;
+
+export interface InProcessAudioFxOptions {
+  signal?: AbortSignal;
+  /** Time slice in ms between macrotask yields so timers and cancellation stay responsive. */
+  yieldEveryMs?: number;
+}
+
+function throwIfAborted(signal: AbortSignal | undefined): void {
+  if (!signal?.aborted) return;
+  const reason: unknown = signal.reason;
+  if (reason instanceof Error) throw reason;
+  const err = new Error(typeof reason === "string" ? reason : "Audio FX render aborted");
+  err.name = "AbortError";
+  throw err;
+}
+
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
 
 const WORKLET_BY_WEB = new Map(
   WORKLET_PROCESSOR_FACTORIES.map(([name, factory]) => [
@@ -108,12 +129,17 @@ function storeQuantum(
  * Render `planes` through `chain` in-process, matching OfflineAudioContext's
  * 128-sample quantum cadence, tail extension, and true-peak latency trim.
  */
-export function renderAudioFxChainInProcess(
+export async function renderAudioFxChainInProcess(
   planes: readonly Float32Array[],
   sampleRate: number,
   chain: HfAudioFxChain,
   elapsed = 0,
-): Float32Array[] {
+  options?: InProcessAudioFxOptions,
+): Promise<Float32Array[]> {
+  assertAudioFxChainNodeLimit(chain.nodes.length);
+  const signal = options?.signal;
+  throwIfAborted(signal);
+
   const channels = Math.max(1, planes.length);
   const frames = planes[0]?.length ?? 0;
   if (frames === 0) return planes.map((p) => new Float32Array(p));
@@ -127,6 +153,11 @@ export function renderAudioFxChainInProcess(
   let cur = Array.from({ length: channels }, () => new Float32Array(RENDER_QUANTUM));
   let next = Array.from({ length: channels }, () => new Float32Array(RENDER_QUANTUM));
 
+  const yieldEveryMs = Math.max(0, options?.yieldEveryMs ?? DEFAULT_YIELD_EVERY_MS);
+  const checkStride = Math.max(1, Math.floor(64 / Math.max(1, stages.length)));
+  let quantaSinceCheck = 0;
+  let sliceStart = performance.now();
+
   for (let at = 0; at < totalFrames; at += RENDER_QUANTUM) {
     loadQuantum(planes, cur, at, frames);
     for (const stage of stages) {
@@ -134,6 +165,17 @@ export function renderAudioFxChainInProcess(
       [cur, next] = [next, cur];
     }
     storeQuantum(cur, output, at, totalFrames, latency);
+
+    quantaSinceCheck += 1;
+    if (quantaSinceCheck >= checkStride) {
+      quantaSinceCheck = 0;
+      throwIfAborted(signal);
+      if (performance.now() - sliceStart >= yieldEveryMs) {
+        await yieldToEventLoop();
+        throwIfAborted(signal);
+        sliceStart = performance.now();
+      }
+    }
   }
 
   return output;
