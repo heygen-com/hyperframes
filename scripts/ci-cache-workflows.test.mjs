@@ -381,3 +381,30 @@ test("windows-render builds shared test prerequisites once in preflight and reus
   );
   assert.equal(renderBuild.env.HF_SKIP_DTS, "1");
 });
+
+// fails without the fix: test-studio checked out with fetch-depth: 0 and lfs: true (29-106 s setup overhead).
+test("test-studio checks out shallow without LFS", () => {
+  const studio = load(join(workflowsDir, "ci.yml")).jobs["test-studio"];
+  assert.ok(studio, "test-studio job must exist");
+  const checkout = studio.steps.find((step) => String(step.uses).startsWith("actions/checkout@"));
+  assert.ok(checkout, "test-studio must have a checkout step");
+  assert.equal(checkout.with?.["fetch-depth"], undefined, "test-studio uses shallow checkout");
+  assert.equal(checkout.with?.lfs, undefined, "test-studio skips unused Git LFS fetch");
+});
+
+// fails without the fix: preflight restored old Bun caches on main pushes, bloating the saved tarball.
+test("preflight omits Bun restore-keys on main pushes so saved caches do not accumulate stale packages", () => {
+  const steps = load(join(root, ".github", "actions", "preflight", "action.yml")).runs.steps;
+  const restore = steps.find(
+    (step) =>
+      step.uses?.startsWith("actions/cache/restore@") &&
+      String(step.with?.path ?? "").includes(".bun/install/cache"),
+  );
+  assert.ok(restore, "preflight must restore Bun cache");
+  assert.match(String(restore.with?.key ?? ""), /^bun-v2-/);
+  assert.match(
+    String(restore.with?.["restore-keys"] ?? ""),
+    /github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/,
+    "main pushes must omit restore-keys so lockfile updates save a clean Bun cache",
+  );
+});
