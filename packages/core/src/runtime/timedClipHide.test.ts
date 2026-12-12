@@ -136,6 +136,33 @@ describe("showHiddenClips", () => {
     hideAgain();
     expect([clip.hasAttribute(CLIP_HIDDEN_ATTR), clip.style.visibility]).toEqual([true, "hidden"]);
   });
+
+  it("suspends the until-first-pass hide sheet while open and restores it on close", () => {
+    hideTimedClipsUntilFirstPass();
+    document.body.innerHTML = `<div data-start="6"><div id="box">Later</div></div>`;
+    const box = document.getElementById("box")!;
+    expect(getComputedStyle(box).visibility).toBe("hidden");
+
+    const hideAgain = showHiddenClips();
+    expect(document.querySelector("style[data-hf-first-pass-hide]")).toBeNull();
+    expect(getComputedStyle(box).visibility).toBe("visible");
+
+    hideAgain();
+    expect(document.querySelector("style[data-hf-first-pass-hide]")).not.toBeNull();
+    expect(getComputedStyle(box).visibility).toBe("hidden");
+  });
+
+  it("does not put the until-first-pass hide sheet back if the first pass already lifted it", () => {
+    hideTimedClipsUntilFirstPass();
+    document.body.innerHTML = `<div data-start="6"><div id="box">Later</div></div>`;
+
+    const hideAgain = showHiddenClips();
+    revealTimedClipsAfterFirstPass();
+    hideAgain();
+
+    expect(document.querySelector("style[data-hf-first-pass-hide]")).toBeNull();
+    expect(getComputedStyle(document.getElementById("box")!).visibility).toBe("visible");
+  });
 });
 
 describe("revealClip", () => {
