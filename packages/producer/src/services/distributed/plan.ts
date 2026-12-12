@@ -1071,8 +1071,9 @@ type EncoderTriple = {
 };
 
 function resolveEncoderTriple(config: DistributedRenderConfig): EncoderTriple {
+  const quality = config.quality ?? "standard";
   if (config.format === "mp4") {
-    return resolveMp4EncoderTriple(config.codec);
+    return resolveMp4EncoderTriple(config.codec, quality);
   }
   if (config.codec !== undefined) {
     throw new Error(
@@ -1082,14 +1083,13 @@ function resolveEncoderTriple(config: DistributedRenderConfig): EncoderTriple {
         `libvpx-vp9, and png-sequence has no encoder.`,
     );
   }
-  return resolveNonMp4EncoderTriple(
-    config.format,
-    config.quality ?? "standard",
-    config.proresProfile,
-  );
+  return resolveNonMp4EncoderTriple(config.format, quality, config.proresProfile);
 }
 
-function resolveMp4EncoderTriple(codec: DistributedRenderConfig["codec"]): EncoderTriple {
+function resolveMp4EncoderTriple(
+  codec: DistributedRenderConfig["codec"],
+  quality: "draft" | "standard" | "high",
+): EncoderTriple {
   const c = codec ?? "h264";
   // Explicit unknown-codec throw rather than silent fall-through to h264.
   // A JS caller building config from JSON who passes `codec: "h266"` or
@@ -1102,10 +1102,12 @@ function resolveMp4EncoderTriple(codec: DistributedRenderConfig["codec"]): Encod
         `received ${JSON.stringify(c)}. Omit codec to default to h264.`,
     );
   }
-  if (c === "h265") {
-    return { encoder: "libx265-software", pixelFormat: "yuv420p", preset: "medium" };
-  }
-  return { encoder: "libx264-software", pixelFormat: "yuv420p", preset: "medium" };
+  const { pixelFormat, preset } = getEncoderPreset(quality, "mp4", undefined, undefined, "420", c);
+  return {
+    encoder: c === "h265" ? "libx265-software" : "libx264-software",
+    pixelFormat,
+    preset,
+  };
 }
 
 function resolveNonMp4EncoderTriple(

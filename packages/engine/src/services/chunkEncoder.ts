@@ -72,8 +72,14 @@ export type { EncoderOptions, EncodeResult, MuxResult } from "./chunkEncoder.typ
 
 export const ENCODER_PRESETS = {
   draft: { preset: "ultrafast", quality: 28, codec: "h264" as const },
-  standard: { preset: "medium", quality: 18, codec: "h264" as const },
+  standard: { preset: "faster", quality: 18, codec: "h264" as const },
   high: { preset: "fast", quality: 15, codec: "h264" as const },
+};
+
+const H265_PRESETS: Record<keyof typeof ENCODER_PRESETS, string> = {
+  draft: "fast",
+  standard: "medium",
+  high: ENCODER_PRESETS.high.preset,
 };
 
 export type ChromaSubsampling = "420" | "444";
@@ -191,6 +197,7 @@ export function getEncoderPreset(
   hdr?: { transfer: HdrTransfer },
   proresProfile: ProresProfile = "4444",
   chromaSubsampling: ChromaSubsampling = "420",
+  codec?: "h264" | "h265",
 ): EncoderPreset {
   const base = ENCODER_PRESETS[quality];
   if (format === "webm") {
@@ -207,14 +214,20 @@ export function getEncoderPreset(
   }
   if (hdr) {
     return {
-      preset: base.preset === "ultrafast" ? "fast" : base.preset,
+      preset: H265_PRESETS[quality],
       quality: base.quality,
       codec: "h265",
       pixelFormat: "yuv420p10le",
       hdr,
     };
   }
-  return { ...base, pixelFormat: chromaSubsampling === "444" ? "yuv444p" : "yuv420p" };
+  const effectiveCodec = codec ?? base.codec;
+  return {
+    preset: effectiveCodec === "h265" ? H265_PRESETS[quality] : base.preset,
+    quality: base.quality,
+    codec: effectiveCodec,
+    pixelFormat: chromaSubsampling === "444" ? "yuv444p" : "yuv420p",
+  };
 }
 
 // Re-export GPU utilities so existing consumers that import from chunkEncoder still work.
