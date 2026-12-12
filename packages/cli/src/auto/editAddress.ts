@@ -101,7 +101,7 @@ function offsite(address: string): string | null {
 
 export const decodedCss = (css: string) =>
   css
-    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\/\*[\s\S]*?(?:\*\/|$)/g, "")
     .replace(/\\([0-9a-f]{1,6})\s?/gi, (_, hex: string) =>
       String.fromCodePoint(Math.min(Number.parseInt(hex, 16), 0x10ffff) || 0xfffd),
     )
@@ -109,17 +109,17 @@ export const decodedCss = (css: string) =>
     .replace(/\\(.)/g, "$1");
 
 export function cssValues(text: string): string[] {
-  const urls = [...text.matchAll(/url\(((?:\\[\s\S]|[^()'"\\])*)\)/gi)].map((m) =>
+  const urls = [...text.matchAll(/url\(((?:\\[\s\S]|[^()'"\\])*)(?:\)|$)/gi)].map((m) =>
     (m[1] ?? "").trim(),
   );
   const strings = [
     ...text.matchAll(
-      /(?<![\w\\-])url\(\s*(?=[^'"\s])(?:\\[\s\S]|[^)\\])*\)?|\/\*[\s\S]*?(?:\*\/|$)|\\[\s\S]|"((?:\\[\s\S]|[^"\\\n\r\f])*)"?|'((?:\\[\s\S]|[^'\\\n\r\f])*)'?/gi,
+      /(?<![\w\\#@\u0080-\uffff-])url\(\s*(?=[^'"\s])(?:\\[\s\S]|[^)\\])*\)?|\/\*[\s\S]*?(?:\*\/|$)|\\[\s\S]|"((?:\\[\s\S]|[^"\\\n\r\f])*)"?|'((?:\\[\s\S]|[^'\\\n\r\f])*)'?/gi,
     ),
     ...text
       .replace(/[\t\n\r]/g, "")
       .matchAll(
-        /(?<![\w\\-])url\(\s*(?=[^'"\s])(?:\\[\s\S]|[^)\\])*\)?|\\[\s\S]|"((?:\\[\s\S]|[^"\\])*)"?|'((?:\\[\s\S]|[^'\\])*)'?/gi,
+        /(?<![\w\\#@\u0080-\uffff-])url\(\s*(?=[^'"\s])(?:\\[\s\S]|[^)\\])*\)?|\\[\s\S]|"((?:\\[\s\S]|[^"\\])*)"?|'((?:\\[\s\S]|[^'\\])*)'?/gi,
       ),
   ].flatMap((m) => (m[1] === undefined && m[2] === undefined ? [] : [m[1] ?? m[2] ?? ""]));
   return [...urls, ...strings].map((one) => one.replace(/[\t\n\r]/g, ""));
