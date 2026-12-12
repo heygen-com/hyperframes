@@ -66,7 +66,7 @@ describe("an edit changes what the page shows and nothing it can load or run", (
     [
       "a new query line",
       "setTimeout",
-      'const sub = document.querySelector(".sub");\n  sub.classList.add("on");\n  sub.style.opacity = "0.5";\n  sub.textContent = "x";\n  setTimeout',
+      'const sub = document.querySelector("p.sub");\n  sub.classList.add("on");\n  sub.style.opacity = "0.5";\n  sub.textContent = "x";\n  setTimeout',
     ],
     [
       "a function of its own",
