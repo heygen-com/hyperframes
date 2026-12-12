@@ -20,10 +20,12 @@ export default async function buildCoreRuntime() {
   });
   let sharedBrowser: Browser | undefined;
   const chromeLaunch = findSystemChrome()
-    ? launchTestChrome().then((browser) => {
-        sharedBrowser = browser;
-        process.env[SHARED_CHROME_WS_ENV] = browser.wsEndpoint();
-      })
+    ? launchTestChrome()
+        .then((browser) => {
+          sharedBrowser = browser;
+          process.env[SHARED_CHROME_WS_ENV] = browser.wsEndpoint();
+        })
+        .catch(() => undefined)
     : Promise.resolve();
 
   try {

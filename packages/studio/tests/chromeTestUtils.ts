@@ -1,12 +1,7 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { inspect } from "node:util";
-import puppeteer, {
-  TimeoutError,
-  type Browser,
-  type BrowserContext,
-  type Page,
-} from "puppeteer-core";
+import puppeteer, { TimeoutError, type Browser, type Page } from "puppeteer-core";
 import type { Plugin } from "esbuild";
 import { browserVersion, findSystemChrome } from "../vite.browser";
 import { LAUNCH_ATTEMPTS, LAUNCH_TIMEOUT_MS } from "./chromeLaunchBudget";
@@ -16,15 +11,27 @@ export const SHARED_CHROME_WS_ENV = "HF_STUDIO_SHARED_CHROME_WS";
 let cachedGsapSource: string | undefined;
 let cachedRuntimeSource: string | undefined;
 
-function wrapSharedBrowser(connected: Browser, context: BrowserContext): Browser {
+function wrapSharedBrowser(connected: Browser): Browser {
+  const opened = new Set<Page>();
+  const newPage: Browser["newPage"] = async (...args) => {
+    const page = await connected.newPage(...args);
+    opened.add(page);
+    page.once("close", () => opened.delete(page));
+    return page;
+  };
   const close = async () => {
-    await context.close().catch(() => undefined);
+    await Promise.all(
+      [...opened].map((page) =>
+        page.isClosed() ? undefined : page.close().catch(() => undefined),
+      ),
+    );
+    opened.clear();
     await connected.disconnect().catch(() => undefined);
   };
   return new Proxy(connected, {
     get(target, prop, receiver) {
-      if (prop === "newPage") return context.newPage.bind(context);
-      if (prop === "pages") return context.pages.bind(context);
+      if (prop === "newPage") return newPage;
+      if (prop === "pages") return async () => [...opened].filter((page) => !page.isClosed());
       if (prop === "close") return close;
       if (prop === "process") return () => null;
       const value = Reflect.get(target, prop, receiver);
@@ -37,8 +44,7 @@ async function connectSharedChrome(wsEndpoint: string): Promise<Browser | null> 
   let connected: Browser | undefined;
   try {
     connected = await puppeteer.connect({ browserWSEndpoint: wsEndpoint });
-    const context = await connected.createBrowserContext();
-    return wrapSharedBrowser(connected, context);
+    return wrapSharedBrowser(connected);
   } catch {
     await connected?.disconnect().catch(() => undefined);
     return null;

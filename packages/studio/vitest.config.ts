@@ -8,7 +8,7 @@ function flattenPlugins(items: unknown): unknown[] {
   return Array.isArray(items) ? items.flatMap(flattenPlugins) : [items];
 }
 
-const isTestOnlyPlugin = (plugin: unknown): boolean => {
+const keepForVitest = (plugin: unknown): boolean => {
   if (!plugin || typeof plugin !== "object" || !("name" in plugin)) return true;
   const name = String((plugin as { name?: unknown }).name ?? "");
   return !name.startsWith("@tailwindcss/vite:") && name !== "studio-dev-api";
@@ -17,7 +17,7 @@ const isTestOnlyPlugin = (plugin: unknown): boolean => {
 const baseConfig = {
   ...viteConfig,
   plugins: flattenPlugins(viteConfig.plugins ?? []).filter(
-    isTestOnlyPlugin,
+    keepForVitest,
   ) as typeof viteConfig.plugins,
 };
 
@@ -47,8 +47,7 @@ export default mergeConfig(
             include: ["**/*.browser.test.ts"],
             globalSetup: ["./tests/buildCoreRuntime.ts"],
             fileParallelism: process.platform !== "win32",
-            maxWorkers: process.platform === "win32" ? 1 : 2,
-            maxConcurrency: process.platform === "win32" ? 2 : 4,
+            maxConcurrency: process.platform === "win32" ? 2 : 3,
             hookTimeout: BROWSER_HOOK_TIMEOUT_MS,
             sequence: { groupOrder: 2 },
           },

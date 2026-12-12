@@ -143,19 +143,20 @@ describe("launchTestChrome", () => {
     expect(launch).toHaveBeenCalledOnce();
   });
 
-  it("connects to the shared Chrome with an isolated context and disconnects without killing it", async () => {
-    const page = { id: "isolated-page" };
-    const contextNewPage = vi.fn(async () => page);
-    const contextClose = vi.fn(async () => undefined);
+  it("connects to the shared Chrome, tracks opened pages, and closes only them on disconnect", async () => {
+    const pageClose = vi.fn(async () => undefined);
+    const page = {
+      id: "tracked-page",
+      isClosed: () => false,
+      close: pageClose,
+      once: vi.fn(),
+    };
+    const sharedNewPage = vi.fn(async () => page);
     const disconnect = vi.fn(async () => undefined);
     const sharedClose = vi.fn(async () => undefined);
     const sharedKill = vi.fn();
     const shared = {
-      createBrowserContext: vi.fn(async () => ({
-        newPage: contextNewPage,
-        pages: vi.fn(async () => [page]),
-        close: contextClose,
-      })),
+      newPage: sharedNewPage,
       disconnect,
       close: sharedClose,
       process: () => ({ kill: sharedKill }),
@@ -171,10 +172,11 @@ describe("launchTestChrome", () => {
       });
       expect(launchSpy).not.toHaveBeenCalled();
       await expect(browser.newPage({ type: "window" })).resolves.toBe(page);
-      expect(contextNewPage).toHaveBeenCalledWith({ type: "window" });
+      expect(sharedNewPage).toHaveBeenCalledWith({ type: "window" });
+      await expect(browser.pages()).resolves.toEqual([page]);
       expect(browser.process()).toBeNull();
       await closeTestChrome(browser);
-      expect(contextClose).toHaveBeenCalledOnce();
+      expect(pageClose).toHaveBeenCalledOnce();
       expect(disconnect).toHaveBeenCalledOnce();
       expect(sharedClose).not.toHaveBeenCalled();
       expect(sharedKill).not.toHaveBeenCalled();
@@ -207,6 +209,10 @@ describe("browser project", () => {
     }[];
     const browser = projects.find((project) => project.test?.name === "browser");
     expect(browser?.test?.hookTimeout).toBeGreaterThan(LAUNCH_TIMEOUT_MS * LAUNCH_ATTEMPTS);
+  }, 30_000); // loading the real vite config took over 5 s on a busy CI runner
+
+  it("drops Tailwind and dev-server plugins from the Vitest config", async () => {
+    const { default: config } = await import("../vitest.config");
     const flatten = (items: unknown): unknown[] =>
       Array.isArray(items) ? items.flatMap(flatten) : [items];
     const pluginNames = flatten(config.plugins ?? []).map((plugin: unknown) =>
@@ -216,5 +222,5 @@ describe("browser project", () => {
     );
     expect(pluginNames.some((name: string) => name.startsWith("@tailwindcss/vite:"))).toBe(false);
     expect(pluginNames).not.toContain("studio-dev-api");
-  }, 30_000); // loading the real vite config took over 5 s on a busy CI runner
+  }, 30_000);
 });
