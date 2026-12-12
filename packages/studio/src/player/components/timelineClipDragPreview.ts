@@ -373,6 +373,17 @@ export function computeResizePreview(
   const growthLimit = Math.min(resize.element.start + sourceRemaining, video?.end ?? Infinity);
   const currentEnd = resize.element.start + resize.element.duration;
   const maxEnd = Math.max(currentEnd, growthLimit);
+  const playbackStart =
+    resize.edge === "start" && canSeedPlaybackStart
+      ? (resize.element.playbackStart ?? 0)
+      : resize.element.playbackStart;
+  const startFloor =
+    resize.element.start +
+    clipStartTrimDeltaBounds(
+      { ...resize.element, playbackStart },
+      minStart,
+      resolveTimelineMinDuration(),
+    ).minDelta;
   let nextResize = resolveTimelineResize(
     {
       start: resize.element.start,
@@ -381,10 +392,7 @@ export function computeResizePreview(
       pixelsPerSecond: pps,
       minStart,
       maxEnd,
-      playbackStart:
-        resize.edge === "start" && canSeedPlaybackStart
-          ? (resize.element.playbackStart ?? 0)
-          : resize.element.playbackStart,
+      playbackStart,
       playbackRate: resize.element.playbackRate,
     },
     resize.edge,
@@ -406,8 +414,12 @@ export function computeResizePreview(
     // Stay within [start+minDuration, maxEnd] so the snap can't create a
     // degenerate clip or run past the source/composition limit.
     const snappedDuration = Math.round((snapped - nextResize.start) * 1000) / 1000;
+    // A limit the pointer has reached wins over a snap back short of it.
+    const atLimit =
+      effectiveClientX > resize.originClientX && edgeTime >= maxEnd - 1e-6 && snapped < edgeTime;
     if (
       target &&
+      !atLimit &&
       snapped <= maxEnd + 1e-6 &&
       snappedDuration >= resolveTimelineMinDuration() - 1e-6
     ) {
@@ -426,7 +438,11 @@ export function computeResizePreview(
     const clip = { ...nextResize, playbackRate: resize.element.playbackRate };
     const delta = snapped - nextResize.start;
     const bounds = clipStartTrimDeltaBounds(clip, minStart, resolveTimelineMinDuration());
-    if (target && delta >= bounds.minDelta - 1e-6 && delta <= bounds.maxDelta + 1e-6) {
+    const atLimit =
+      effectiveClientX < resize.originClientX &&
+      nextResize.start <= startFloor + 0.01 + 1e-6 &&
+      snapped > nextResize.start;
+    if (target && !atLimit && delta >= bounds.minDelta - 1e-6 && delta <= bounds.maxDelta + 1e-6) {
       const onTarget =
         snapped === nextResize.start ? nextResize : applyClipStartTrimDelta(clip, delta);
       snap = guideIfSaved(resize.element, onTarget, target, pps);
