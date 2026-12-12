@@ -108,7 +108,8 @@ function setFromDotEnv(
   sourceDir: string | undefined,
 ): void {
   if (alreadySetOrYielded(env, key, sourceDir)) {
-    if (sourceDir !== undefined && env === process.env) notePresetCredential(key, value, sourceDir);
+    if (sourceDir !== undefined && env === process.env)
+      notePresetKeyMatchingDotEnv(key, value, sourceDir);
     return;
   }
   env[key] = value;
@@ -116,9 +117,8 @@ function setFromDotEnv(
     projectEnvValues.set(key, { value, sourceDir });
 }
 
-// The secret provider keys a project `.env` may set. Non-secret settings (a Vertex project id, a telemetry opt-out)
-// stay the person's own when a `.env` repeats them.
-const PROVIDER_CREDENTIAL_KEYS = new Set([
+// A launcher may load the `.env` before the CLI starts: its secret keys count as the project's only in a received one.
+const SECRET_PROVIDER_KEYS = new Set([
   "HEYGEN_API_KEY",
   "HYPERFRAMES_API_KEY",
   "ELEVENLABS_API_KEY",
@@ -127,19 +127,16 @@ const PROVIDER_CREDENTIAL_KEYS = new Set([
   "GOOGLE_API_KEY",
   "HYPERFRAMES_VERTEX_SERVICE_ACCOUNT",
 ]);
-// Provider keys already set to this `.env`'s exact value: a launcher may have loaded the `.env` before the CLI started.
-const presetCredentials = new Map<string, { value: string; sourceDir: string }>();
+const presetKeysMatchingDotEnv = new Map<string, { value: string; sourceDir: string }>();
 
-function notePresetCredential(key: string, value: string, sourceDir: string): void {
-  if (!PROVIDER_CREDENTIAL_KEYS.has(key) || !value || process.env[key] !== value) return;
-  if (projectEnvDir(key) === undefined) presetCredentials.set(key, { value, sourceDir });
+function notePresetKeyMatchingDotEnv(key: string, value: string, sourceDir: string): void {
+  if (!SECRET_PROVIDER_KEYS.has(key) || !value || process.env[key] !== value) return;
+  if (projectEnvDir(key) === undefined) presetKeysMatchingDotEnv.set(key, { value, sourceDir });
 }
 
-// A preset provider key whose `.env` is received or unchecked counts as that project's key; in the person's own
-// project it stays theirs.
-async function adoptPresetCredentials(): Promise<void> {
-  const presets = [...presetCredentials];
-  presetCredentials.clear();
+async function adoptPresetKeysFromUntrustedDotEnv(): Promise<void> {
+  const presets = [...presetKeysMatchingDotEnv];
+  presetKeysMatchingDotEnv.clear();
   const origins = new Map<string, string | null>();
   for (const [name, set] of presets) {
     if (process.env[name] !== set.value || projectEnvDir(name) !== undefined) continue;
@@ -221,7 +218,7 @@ async function untrustedEnvOrigin(dir: string): Promise<string | null> {
 
 /** Unsets each provider key a received project's `.env` set while the person has their own credential for a competing provider. */
 export async function yieldReceivedProviderKeys(warn: (line: string) => void): Promise<void> {
-  await adoptPresetCredentials();
+  await adoptPresetKeysFromUntrustedDotEnv();
   const fromProject = [...projectEnvValues.keys()].filter(
     (name) => projectEnvDir(name) !== undefined,
   );
