@@ -91,6 +91,7 @@ describe.skipIf(!RUNS_CHROMIUM).concurrent("frozen-sweep guard in Chromium", () 
         "--no-sandbox",
         "--disable-dev-shm-usage",
         "--disable-gpu",
+        "--enable-unsafe-swiftshader",
         "--disable-gpu-vsync",
         "--disable-frame-rate-limit",
       ],
