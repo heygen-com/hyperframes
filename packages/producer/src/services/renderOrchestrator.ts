@@ -3038,6 +3038,14 @@ function resolveSegmentedMinSeconds(overrides: CaptureOverrides): number {
  * encoded video output, and HDR/shader-transition renders run their own
  * compositor.
  */
+export function resolveVideoLayerWorkerCount(
+  workerCount: number,
+  hasVideoLayer: boolean,
+  forcedParallelStream: boolean,
+): number {
+  return hasVideoLayer && workerCount > 1 && !forcedParallelStream ? 1 : workerCount;
+}
+
 export function shouldSegmentCapture(args: {
   overrides: CaptureOverrides;
   durationSeconds: number;
@@ -3847,8 +3855,6 @@ async function executeRenderPipeline(input: {
           log.info(`[Render] Video layer passthrough off: ${videoLayerPlan.reason}`);
         } else {
           cfg.useDrawElement = false;
-          cfg.forceScreenshot = true;
-          captureForceScreenshot = true;
           // The probe page was opened for plain JPEG capture; capture needs a transparent PNG session.
           const opened = probeSession;
           probeSession = null;
@@ -3872,7 +3878,7 @@ async function executeRenderPipeline(input: {
         overrides: cfg.captureOverrides ?? {},
         durationSeconds: probeResult.duration,
         outputFormat,
-        layeredOrEffectRoute,
+        layeredOrEffectRoute: layeredOrEffectRoute || Boolean(videoLayer),
         streamingOk: shouldUseStreamingEncode(cfg, outputFormat, 1, probeResult.duration),
       });
     // A blur sample at a clip's edge shows a source frame the output frames do not, and a window
@@ -4789,7 +4795,8 @@ async function executeRenderPipeline(input: {
         }
       },
     );
-    if (videoLayer) workerCount = 1;
+    // videoLayer requires streaming encode; keep multi-worker when parallel streaming is enabled below,
+    // otherwise clamp to 1 worker after the parallel-streaming router resolves.
     // DE priority inversion — see shouldPreferSingleWorkerDrawElement for the
     // policy and benchmark rationale (eligibility resolved above, before
     // calibration; a comp the engine's init-time gates refuse is never
@@ -5013,6 +5020,11 @@ async function executeRenderPipeline(input: {
     // Frames that will not fit on disk stream into the encoder on one worker instead, decided here
     // once: past this point a disk shortfall can only fail the render.
     const forcedParallelStream = deParallelStreamForced || captureParallelStreamForced;
+    workerCount = resolveVideoLayerWorkerCount(
+      workerCount,
+      Boolean(videoLayer),
+      forcedParallelStream,
+    );
     if (
       workerCount > 1 &&
       captureCalibration !== undefined &&
