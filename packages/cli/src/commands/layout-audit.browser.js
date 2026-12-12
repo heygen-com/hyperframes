@@ -1095,9 +1095,12 @@
   // smaller block read as a collision — unreadable, and invisible to the
   // overflow checks, which only compare an element against its container.
   function overlapIssue(a, b, time) {
+    // Cheapest test first: this runs for every pair of on-screen text blocks, while
+    // `isNested` walks `contains` and `isManagedFlowOverlap` reads computed styles.
+    // The rects are already measured, so a pair that cannot collide skips the rest.
+    if (!overlapsByAFifth(a.rects, b.rects)) return null;
     if (isNested(a.element, b.element)) return null;
     if (isManagedFlowOverlap(a.element, b.element)) return null;
-    if (!overlapsByAFifth(a.rects, b.rects)) return null;
     if (!overlapsByAFifth(glyphRects(a), glyphRects(b))) return null;
     return {
       // Warning at the per-sample level: a single-sample overlap is usually an

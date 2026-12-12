@@ -481,6 +481,33 @@ describe.runIf(executablePath)("layout audit in Chromium", () => {
     expect(codes.includes("content_overlap")).toBe(overlap);
   });
 
+  it("finds the one real overlap among labels that do not touch", async () => {
+    const labels: string[] = [];
+    for (let row = 0; row < 8; row++) {
+      for (let col = 0; col < 8; col++) {
+        labels.push(
+          `<span style="position:absolute;left:${40 + col * 220}px;top:${40 + row * 120}px;font:56px/1 Arial">w${row}${col}</span>`,
+        );
+      }
+    }
+    // A 65th label on top of the first one: the only pair that may collide.
+    labels.push(`<span style="position:absolute;left:40px;top:40px;font:56px/1 Arial">w00</span>`);
+
+    const page = await browser.newPage();
+    try {
+      await page.setContent(
+        `<body style="margin:0"><div data-composition-id="main" data-width="1920" data-height="1080" style="position:relative;width:1920px;height:1080px;background:#0b0d12;color:#fff;font-family:Arial">${labels.join("")}</div></body>`,
+      );
+      await page.addScriptTag({ content: script });
+      const codes = await page.evaluate(() =>
+        window.__hyperframesLayoutAudit({ time: 1, tolerance: 2 }).map((issue) => issue.code),
+      );
+      expect(codes.filter((code) => code === "content_overlap")).toHaveLength(1);
+    } finally {
+      await page.close();
+    }
+  });
+
   // The upper heading paints 100-220 px; the lower one sits at 150-270 px, so only its top 60% can touch it.
   const upper = heading(100, "Upper");
   const lower = (style: string) => heading(150, "Lower", style);
