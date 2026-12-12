@@ -92,7 +92,12 @@ export function noteAdded(
   };
   const style = (text: string | null | undefined) => {
     for (const form of [text ?? "", decoded(text ?? "")])
-      for (const one of values(form)) at(decoded(one), false);
+      for (const one of values(form).map(decoded))
+        if (
+          !/^[\p{Cc} ]*[a-z][a-z0-9+.-]*:/iu.test(one) ||
+          /^[\p{Cc} ]*(?:https?|data|blob|file|ftp|filesystem):/iu.test(one)
+        )
+          at(one, false);
   };
   const meta = (el: Element) => {
     const equiv = el.getAttribute("http-equiv");

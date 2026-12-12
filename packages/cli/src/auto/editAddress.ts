@@ -109,16 +109,18 @@ export const decodedCss = (css: string) =>
     .replace(/\\(.)/g, "$1");
 
 export function cssValues(text: string): string[] {
-  const urls = [...text.matchAll(/url\(((?:\\[\s\S]|[^)'"\\])*)\)/gi)].map((m) =>
+  const urls = [...text.matchAll(/url\(((?:\\[\s\S]|[^()'"\\])*)\)/gi)].map((m) =>
     (m[1] ?? "").trim(),
   );
   const strings = [
     ...text.matchAll(
-      /\/\*[\s\S]*?(?:\*\/|$)|\\[\s\S]|"((?:\\[\s\S]|[^"\\\n\r\f])*)"?|'((?:\\[\s\S]|[^'\\\n\r\f])*)'?/g,
+      /(?<![\w\\-])url\(\s*(?=[^'"\s])(?:\\[\s\S]|[^)\\])*\)?|\/\*[\s\S]*?(?:\*\/|$)|\\[\s\S]|"((?:\\[\s\S]|[^"\\\n\r\f])*)"?|'((?:\\[\s\S]|[^'\\\n\r\f])*)'?/gi,
     ),
     ...text
       .replace(/[\t\n\r]/g, "")
-      .matchAll(/\\[\s\S]|"((?:\\[\s\S]|[^"\\])*)"?|'((?:\\[\s\S]|[^'\\])*)'?/g),
+      .matchAll(
+        /(?<![\w\\-])url\(\s*(?=[^'"\s])(?:\\[\s\S]|[^)\\])*\)?|\\[\s\S]|"((?:\\[\s\S]|[^"\\])*)"?|'((?:\\[\s\S]|[^'\\])*)'?/gi,
+      ),
   ].flatMap((m) => (m[1] === undefined && m[2] === undefined ? [] : [m[1] ?? m[2] ?? ""]));
   return [...urls, ...strings].map((one) => one.replace(/[\t\n\r]/g, ""));
 }
