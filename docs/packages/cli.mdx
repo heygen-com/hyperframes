@@ -3107,6 +3107,7 @@ A project `.env` key never replaces an expired session or a saved key. When the 
 uses one, it prints a line on stderr that names the `.env` file. If a tool loads the
 folder's `.env` into the environment before it starts the CLI, a key with the `.env`'s
 value counts as the project's in a received project, and as your environment's own in your own project.
+So if your own key is identical to a received project's `.env` key, inside that project it ranks below your saved login, saved key and other credentials, and a note names the `.env`.
 
 A signed-in session wins over an API key in the environment. The environment key
 is used instead when HeyGen refuses to refresh the session, or when `HEYGEN_API_URL` or
