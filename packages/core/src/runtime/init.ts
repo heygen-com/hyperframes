@@ -5620,7 +5620,7 @@ export function initSandboxRuntimeModular(): void {
       });
       runAdapters("pause", 0, pageAnimations);
       syncMediaForCurrentState();
-      colorGrading.redraw();
+      colorGrading.redraw({ skipVideos: isExportRenderDrivingFrames() });
       paintVfx(state.currentTime, { engineMode: true });
       const blurred = paintCaptureMotionBlur(state.currentTime, { engineMode: true });
       if (blurred) registerSeekCompletion(blurred, "motion-blur");
@@ -5738,6 +5738,7 @@ export function initSandboxRuntimeModular(): void {
   // Engine and CLI capture wait here once the page is final (the engine's injected video frames
   // land after renderSeek), so a blurred engine frame is captured now, not at the seek.
   const waitForFinalFrame: typeof waitForSeekCompletion = (options) => {
+    colorGrading.flushDeferredVideos();
     if (deferredGpuSeekTime !== null) {
       const t = deferredGpuSeekTime;
       deferredGpuSeekTime = null;
