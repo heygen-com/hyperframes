@@ -503,6 +503,85 @@ describe("dispatch", () => {
     }
   });
 
+  it("stages same-basename chunks at distinct local paths", async () => {
+    const gcs = new FakeGcs();
+    await seedProjectTar(gcs, "gs://b/sites/v2/project.tar.gz");
+    const root = mkTmp("hf-v2-chunks-");
+    const planV2WithPublisher = async (
+      _projectDir: string,
+      _config: unknown,
+      publisher: PlanV2ArtifactPublisher,
+    ): Promise<PlanV2Manifest> => {
+      const v1Dir = join(root, "v1");
+      makeMinimalV1PlanDir(v1Dir, true);
+      const planJson = JSON.parse(readFileSync(join(v1Dir, "plan.json"), "utf8"));
+      planJson.chunkCount = 2;
+      planJson.totalFrames = 60;
+      writeFileSync(
+        join(v1Dir, "meta", "chunks.json"),
+        JSON.stringify([
+          { index: 0, startFrame: 0, endFrame: 30 },
+          { index: 1, startFrame: 30, endFrame: 60 },
+        ]),
+      );
+      planJson.planHash = recomputePlanHashFromPlanDir(v1Dir);
+      writeFileSync(join(v1Dir, "plan.json"), JSON.stringify(planJson));
+      return publishPlanV2FromExecutionPlan(v1Dir, publisher);
+    };
+    let stagedPaths: string[] = [];
+    let staged: string[] = [];
+    const assemble = async (
+      _planDir: string,
+      chunkPaths: string[],
+      _audio: string | null,
+      finalOutput: string,
+    ): Promise<AssembleResult> => {
+      stagedPaths = [...chunkPaths];
+      staged = chunkPaths.map((path) => readFileSync(path, "utf8"));
+      writeFileSync(finalOutput, "v2-output");
+      return { framesEncoded: 60, fileSize: 9 };
+    };
+    const deps = depsWith(gcs, { planV2WithPublisher, assemble });
+    const planned = await dispatch(
+      {
+        Action: "plan",
+        ProjectGcsUri: "gs://b/sites/v2/project.tar.gz",
+        PlanOutputGcsPrefix: "gs://b/renders/v2/",
+        Config: { fps: 30, width: 640, height: 360, format: "mp4" },
+      },
+      deps,
+    );
+    if (!("PlanProtocol" in planned) || planned.PlanProtocol !== "v2") {
+      throw new Error("expected v2 plan result");
+    }
+    const chunks = ["a", "b"].map((prefix, index) => {
+      const uri = `gs://b/${prefix}/chunks/0000.mp4`;
+      gcs.seed(uri, Buffer.from(`CHUNK-${index}`));
+      return uri;
+    });
+    await dispatch(
+      {
+        Action: "assemble",
+        PlanV2ManifestGcsUri: planned.PlanV2ManifestGcsUri,
+        PlanV2ArtifactGcsPrefix: planned.PlanV2ArtifactGcsPrefix,
+        PlanHash: planned.PlanHash,
+        ChunkResults: chunks.map((ChunkGcsUri, ChunkIndex) => ({
+          ChunkIndex,
+          Attempt: "AbCdEf",
+          CaptureMode: "beginframe",
+          ChunkRecordVersion: CHUNK_RECORD_VERSION,
+          ChunkGcsUri,
+        })),
+        AudioGcsUri: null,
+        OutputGcsUri: "gs://b/renders/v2/output.mp4",
+        Format: "mp4",
+      },
+      deps,
+    );
+    expect(new Set(stagedPaths).size).toBe(2);
+    expect(staged).toEqual(["CHUNK-0", "CHUNK-1"]);
+  });
+
   it("rejects mixed v1/v2 locators at runtime", async () => {
     const event = {
       Action: "renderChunk",
