@@ -308,17 +308,36 @@ function checkEnvironment(): CheckResult {
   return { ok: true, detail: parts.join(" \u00B7 ") };
 }
 
-async function checkWhisper(): Promise<CheckResult> {
-  const { findWhisper, getInstallInstructions } = await import("../whisper/manager.js");
-  const result = findWhisper();
-  if (result) {
-    return { ok: true, detail: result.executablePath };
+export function whisperCheckResult(
+  executablePath: string | undefined,
+  canInstallOnFirstUse: boolean,
+  missingBuildTools: string[],
+  hint: string,
+): CheckResult {
+  if (executablePath) return { ok: true, detail: executablePath };
+  if (canInstallOnFirstUse) {
+    return { ok: true, detail: "Not installed yet (installs on first transcription)" };
   }
   return {
     ok: false,
-    detail: "Not found (optional \u2014 needed for transcription)",
-    hint: getInstallInstructions(),
+    detail: `Not found (optional — needed for transcription; missing ${missingBuildTools.join(" and ")})`,
+    hint,
   };
+}
+
+async function checkWhisper(): Promise<CheckResult> {
+  const {
+    findWhisper,
+    getInstallInstructions,
+    canInstallWhisperOnFirstUse,
+    missingWhisperBuildTools,
+  } = await import("../whisper/manager.js");
+  return whisperCheckResult(
+    findWhisper()?.executablePath,
+    canInstallWhisperOnFirstUse(),
+    missingWhisperBuildTools(),
+    getInstallInstructions(),
+  );
 }
 
 function notInstalledDetail(base: string): string {
@@ -475,7 +494,7 @@ export default defineCommand({
     }
 
     checks.push({ name: "Environment", run: checkEnvironment });
-    checks.push({ name: "whisper-cpp", run: checkWhisper, optional: true });
+    checks.push({ name: "whisper.cpp", run: checkWhisper, optional: true });
     checks.push({ name: "TTS (Kokoro)", run: checkLocalVoice, optional: true });
     checks.push({ name: "BGM (MusicGen)", run: checkLocalMusic, optional: true });
     for (const name of Object.keys(OPTIONAL_PACKAGES) as OptionalPackage[]) {

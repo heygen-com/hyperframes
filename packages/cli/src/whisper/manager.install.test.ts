@@ -202,7 +202,13 @@ it("gives a Linux user one runnable line to get a working engine", async () => {
     platform: () => "linux",
   }));
   const { getInstallInstructions } = await import("./manager.js");
-  expect(getInstallInstructions()).toContain("sudo apt-get install -y git cmake build-essential");
+  const instructions = getInstallInstructions();
+  expect(instructions).toContain("sudo apt install whisper.cpp");
+  expect(instructions).toContain("sudo apt-get install -y git cmake build-essential");
+  expect(instructions).toContain("whisper-cli");
+  expect(instructions).toContain("HYPERFRAMES_WHISPER_PATH");
+  expect(instructions).toContain("auto-build whisper.cpp on first transcription");
+  expect(instructions).not.toContain("then re-run");
   vi.doUnmock("node:os");
 });
 
@@ -228,5 +234,28 @@ it("gives a Windows user one runnable winget line, and finds a Release-built whi
   } finally {
     vi.doUnmock("node:os");
     rmSync(cache, { recursive: true, force: true });
+  }
+});
+
+it("names a missing C compiler instead of printing a blank tool list on Linux", async () => {
+  const cache = mkdtempSync(join(tmpdir(), "hf-whisper-cache-"));
+  temps.push(cache);
+  vi.stubEnv("HYPERFRAMES_CACHE_DIR", cache);
+  vi.stubEnv("HYPERFRAMES_WHISPER_PATH", "");
+  vi.resetModules();
+  vi.doMock("node:os", async (original) => ({
+    ...(await original<typeof import("node:os")>()),
+    platform: () => "linux",
+  }));
+  try {
+    const { ensureWhisper: ensure } = await import("./manager.js");
+    pathWith("git", "cmake");
+    calls.exec.mockImplementation(() => "");
+    await expect(ensure()).rejects.toThrow(
+      /cannot build whisper\.cpp: a C compiler \(cc\) not found on PATH/,
+    );
+    expect(calls.exec).not.toHaveBeenCalled();
+  } finally {
+    vi.doUnmock("node:os");
   }
 });

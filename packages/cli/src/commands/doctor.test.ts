@@ -22,6 +22,7 @@ import {
   checkDockerRunning,
   checkFramesCache,
   checkOptionalPackage,
+  whisperCheckResult,
   redactHome,
   parseToolVersion,
   type CheckOutcome,
@@ -393,6 +394,33 @@ describe("checkFramesCache", () => {
     );
     expect(result.ok).toBe(true);
     expect(result.detail).toContain("free space unknown");
+  });
+});
+
+describe("whisperCheckResult", () => {
+  it("passes as not installed yet when first transcription can install whisper.cpp", () => {
+    expect(whisperCheckResult(undefined, true, [], "install hint")).toEqual({
+      ok: true,
+      detail: "Not installed yet (installs on first transcription)",
+    });
+  });
+
+  it("names the missing prerequisites when whisper.cpp cannot be installed", () => {
+    expect(
+      whisperCheckResult(undefined, false, ["cmake", "a C compiler (cc)"], "install hint"),
+    ).toEqual({
+      ok: false,
+      detail:
+        "Not found (optional — needed for transcription; missing cmake and a C compiler (cc))",
+      hint: "install hint",
+    });
+  });
+
+  it("reports the installed whisper-cli path", () => {
+    expect(whisperCheckResult("/usr/bin/whisper-cli", false, ["git"], "install hint")).toEqual({
+      ok: true,
+      detail: "/usr/bin/whisper-cli",
+    });
   });
 });
 

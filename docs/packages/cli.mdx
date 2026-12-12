@@ -2625,8 +2625,10 @@ hyperframes doctor
 It reports CLI version, which binary is running and from where (a global npm,
 pnpm, bun or Homebrew install, a project's `node_modules`, `npx`, or an agent
 plugin) with its path, Node.js, CPU, memory, disk, the extracted-frame cache,
-the archive extractor, `/dev/shm` on Linux, environment, whisper-cpp, local TTS
-and BGM models, FFmpeg, FFprobe, Chrome, and Docker.
+the archive extractor, `/dev/shm` on Linux, environment, whisper.cpp, local TTS
+and BGM models, FFmpeg, FFprobe, Chrome, and Docker. The whisper.cpp row passes
+as not installed yet when the first transcription can install or build
+`whisper-cli`; it warns only when a prerequisite is missing, and names it.
 
 The **frames cache** row is worth knowing about: it prints the effective cache
 directory, its free space, and whether the location came from
@@ -2637,7 +2639,7 @@ a long render can fill the drive from there. Move it with that variable or
 **Gating CI on it.** `doctor --json` always exits 0 when it ran successfully —
 the command worked, whatever it found. Environment health lives in the payload's
 `ok` field, so a new CLI release can never break your pipeline. `ok` covers the
-required checks only: the optional rows (the version check, whisper-cpp, the
+required checks only: the optional rows (the version check, whisper.cpp, the
 local TTS and BGM models, the optional `onnxruntime-node` and `@google/genai`
 packages, Docker) carry `optional: true`, print `!` instead of
 `✗` when unmet, and are named in the payload's `warnings` list. Gate on the
