@@ -559,7 +559,7 @@ npx hyperframes transcribe video.mp4 --to vtt
 | Flag              | Description                                                                                                                                                                                       |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--dir, -d`       | Project directory (default: current directory)                                                                                                                                                     |
-| `--engine, -e`    | ASR engine: `auto` (default — Parakeet if installed and the language is one of its 25, else whisper), `parakeet` (fails if Parakeet is missing, broken, or lacks the `--language`), or `whisper`. Under `auto` or `parakeet`, a `--language` other than English runs whisper when it is installed, with a note, because Parakeet detects the language itself |
+| `--engine, -e`    | ASR engine: `auto` (default — Parakeet if installed and the language is one of its 25, else whisper), `parakeet` (fails if Parakeet is missing, broken, or lacks the `--language`), `whisper`, or `heygen` (HeyGen's speech model, billed to your HyperFrames plan when signed in or to API credits with an API key; add `--speakers` to label each word with its speaker). Under `auto` or `parakeet`, a `--language` other than English runs whisper when it is installed, with a note, because Parakeet detects the language itself |
 | `--model, -m`     | Whisper model (default `small.en`): `tiny.en`, `base.en`, `small.en`, `medium.en`, `small`, `medium`, `large-v3`                                                                                                       |
 | `--language, -l`  | Language code (`en`, `es`, `ja`, …). Whisper transcribes as this language; Parakeet detects the language itself, so it only takes a non-English `--language` when whisper is not installed. |
 | `--to`            | Write an `srt` or `vtt` sidecar: from a transcript file it exports instead of importing; from audio or video it is written beside `transcript.json`, with cues for languages without spaces grouped, which exporting that `transcript.json` later may split differently |
@@ -569,8 +569,8 @@ npx hyperframes transcribe video.mp4 --to vtt
 | `--timeout`       | Whisper spawn timeout in ms, overriding the auto-scaled default. Raise it on slow or emulated CPUs where large models take many seconds per audio second. Whisper only — Parakeet has its own. Minimum 5000. Env: `HYPERFRAMES_TRANSCRIBE_TIMEOUT_MS`. |
 | `--json`          | Output the result as JSON                                                                                                                                                                          |
 
-The command works out what you gave it. Audio and video are transcribed
-locally — Parakeet when it is installed (`hyperframes models install parakeet`;
+The command works out what you gave it. Unless you pass `--engine heygen`,
+audio and video are transcribed locally — Parakeet when it is installed (`hyperframes models install parakeet`;
 faster and more accurate), whisper.cpp otherwise. Parakeet covers en, es, fr,
 de, bg, hr, cs, da, nl, et, fi, el, hu, it, lv, lt, mt, pl, pt, ro, sk, sl, sv,
 ru and uk; `auto` uses whisper for any other `--language`. If Parakeet fails under
@@ -2151,11 +2151,15 @@ other clip before it decodes or sends anything.
 
 `--library` is a folder of effects (each with `effect.json`, `SKILL.md` and
 `template/`), with `looks/`, `styles/` and, for `--style <id>`, a preset at
-`presets/<id>/`. `run` reads the clip on your machine (words, stills, the
-head, shots, and the hands only where a chosen effect follows them), asks
-HeyGen's Auto service to choose and fit the effects, and sends the seconds that
-need you cut out to HeyGen. Each effect's layout is checked in a headless page
-and put right in code where it can be. Then each effect is fitted in a short
+`presets/<id>/`. `run` reads the clip on your machine (stills, the head,
+shots, and the hands only where a chosen effect follows them). The words come
+from a transcript already in the work folder; otherwise the clip's audio is
+sent to HeyGen's speech model and billed to your plan. Without a HeyGen sign-in
+that step fails and says how to sign in; it does not fall back to a local
+model. `run` then asks HeyGen's Auto service to choose and fit the effects, and
+sends the seconds that need you cut out to HeyGen. Each effect's layout is
+checked in a headless page and put right in code where it can be
+(`--no-layout-check` skips this). Then each effect is fitted in a short
 loop, up to four rounds or a minute: the model edits its page, looks at frames
 of the film with what code measured in them, and says when it is done, or takes
 the effect off and its seconds are filled. A last step in code keeps words
@@ -2170,11 +2174,17 @@ With `--json`, `run` prints one event per line:
 | `{"type":"step","step":"read" \| "plan" \| "place" \| "cutouts" \| "layout" \| "look","message":"…"}` | a stage begins |
 | `{"type":"layers","captions":N,"effects":[{"id","effect","start","end","live"}]}` | `index.html` changed |
 | `{"type":"done","captions":N,"effects":[…],"left_out":[{"id","effect","start","end","reason"}],"run_id":"…","library_version":"…","library_serial":N}` | all cut-outs are back and the run is over; the library's version and serial come from `manifest.json` at its root, null without one |
-| `{"type":"error","code":"insufficient_credits" \| "refused" \| …,"message":"…"}` | the run stopped |
+| `{"type":"error","code":"insufficient_credits" \| "refused" \| …,"message":"…","refusal":"…"}` | the run stopped |
 | `{"type":"beat","seconds":N}` | every 10 s while the run goes on |
 
-The same run in steps, each offline, its input and output files in one work
-folder, for a server that makes the model calls itself. The work folder is
+When `code` is `refused`, `refusal` names why the run stopped, for example
+`too_long`, `not_video`, `no_transcript` or `work_folder`. It is left out when
+the refusal has no named reason, and never set for other codes.
+
+The same run in steps, its input and output files in one work folder, for a
+server that makes the model calls itself. Every step runs on your machine
+except the transcription in `auto read`, which goes to HeyGen when the work
+folder has no transcript. The work folder is
 inside the project; Auto refuses one outside it on every system. A step run from
 a folder that does not hold the work folder needs `--project <dir>`:
 
@@ -2209,6 +2219,24 @@ Without it, the bundle uses `hyperframes`. A program name is looked up only in
 absolute `PATH` folders outside the project. The CLI must lie outside the
 project and work folders, and a `.cmd` or `.bat` file is refused. When no CLI
 qualifies, the step stops with a message instead of starting one by bare name.
+
+`auto next` runs the whole run one round at a time, for a server whose sandbox
+has no network. Each round goes as far as the answers in `<work>/mailbox/answers/`
+let it, writes what it waits on to `<work>/mailbox/needs/`, and ends with one
+JSON line whose `type` is `waiting`, `continue`, `done` or `error`. An
+`error` line carries the same `refusal` field as `run`. The first
+round takes the clip, `--library`, `--run-id`, and optionally `--transcript`
+(the clip's words, relative to the project), `--note` and `--brand`. Every
+round needs `--work`. `--until-ms <n>` ends a round with `continue` after that
+many milliseconds. With `--stay`, a round does not end when the run waits: it
+reads each answer from `<work>/mailbox/answers/<id>.json` once the server
+writes it, and ends only on `done`, an error or `--until-ms`.
+
+```bash
+npx hyperframes auto next clip.mp4 --work=.hyperframes/auto --library=effects --run-id=7f3c --transcript=clip.transcript.json
+npx hyperframes auto next --work=.hyperframes/auto
+npx hyperframes auto next --work=.hyperframes/auto --stay
+```
 
 ## Render to a file
 
