@@ -223,7 +223,11 @@ Timed visible elements need `class="clip"` as well as their timing attributes.
 
 ### Animation is static
 
-Check that the animation is paused and registered using the exact composition ID.
+If `snapshot` finds a paused GSAP animation but no registered timeline, it still saves
+the frames and warns on stderr and in the `--json` result's `warnings` list. The
+frames may show only the background. Run `npx hyperframes check` to look for a
+script error, then make sure the animation is paused and registered using the exact
+composition ID.
 
 ```javascript
 const timeline = gsap.timeline({ paused: true });
