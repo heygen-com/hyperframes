@@ -135,6 +135,18 @@ describe("parseAudioFxChain", () => {
     expect(() => parseAudioFxChain("{oops")).toThrow(/not valid JSON/);
     expect(() => parseAudioFxChain(JSON.stringify({ version: 1 }))).toThrow(/missing a `nodes`/);
   });
+
+  it("accepts up to 64 nodes and rejects larger chains before parsing every node", () => {
+    const atLimit = Array.from({ length: 64 }, () => ({ type: "gain", params: { gain: 0 } }));
+    expect(parseAudioFxChain(chain(atLimit)).nodes).toHaveLength(64);
+
+    const overLimit = Array.from({ length: 65 }, () => ({ type: "gain", params: { gain: 0 } }));
+    expect(() => parseAudioFxChain(chain(overLimit))).toThrow(AudioFxChainError);
+    expect(() => parseAudioFxChain(chain(overLimit))).toThrow(/64/);
+
+    const huge = Array.from({ length: 5_000 }, () => ({ type: "truepeak", params: {} }));
+    expect(() => parseAudioFxChain(chain(huge))).toThrow(AudioFxChainError);
+  });
 });
 
 describe("enabledAudioFxNodes", () => {

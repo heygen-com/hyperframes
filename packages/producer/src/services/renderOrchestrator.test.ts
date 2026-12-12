@@ -74,6 +74,8 @@ import {
   resolveDeSingleMinFrames,
   isCaptureParallelStreamRouterEnabled,
   shouldSegmentCapture,
+  resolveVideoLayerWorkerCount,
+  assertDiskFallbackAllowed,
   SEGMENTED_MIN_SECONDS_AFTER_SOAK,
   resolveParallelCaptureMode,
   shouldStreamParallelCapture,
@@ -4473,6 +4475,53 @@ describe("shouldStreamParallelCapture (non-DE parallel streaming router)", () =>
 
   it("skips HDR-layered and shader-transition routes", () => {
     expect(shouldStreamParallelCapture({ ...eligible, layeredOrEffectRoute: true })).toBe(false);
+  });
+});
+
+describe("resolveVideoLayerWorkerCount", () => {
+  it("keeps parallel workers when videoLayer runs on parallel streaming", () => {
+    expect(resolveVideoLayerWorkerCount(4, true, true)).toBe(4);
+    expect(resolveVideoLayerWorkerCount(2, true, true)).toBe(2);
+  });
+
+  it("clamps to 1 worker when videoLayer cannot use parallel streaming so capture stays on streaming", () => {
+    expect(resolveVideoLayerWorkerCount(4, true, false)).toBe(1);
+    expect(resolveVideoLayerWorkerCount(1, true, false)).toBe(1);
+  });
+
+  it("leaves non-videoLayer renders untouched", () => {
+    expect(resolveVideoLayerWorkerCount(4, false, false)).toBe(4);
+    expect(resolveVideoLayerWorkerCount(4, false, true)).toBe(4);
+  });
+});
+
+describe("videoLayer passthrough route guards", () => {
+  it("excludes video-layer passthrough renders from segmented capture", () => {
+    expect(
+      shouldSegmentCapture({
+        overrides: { segmentedCapture: true },
+        durationSeconds: 30,
+        outputFormat: "mp4",
+        layeredOrEffectRoute: false,
+        videoLayer: true,
+        streamingOk: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldSegmentCapture({
+        overrides: { segmentedCapture: true },
+        durationSeconds: 30,
+        outputFormat: "mp4",
+        layeredOrEffectRoute: false,
+        videoLayer: false,
+        streamingOk: true,
+      }),
+    ).toBe(true);
+  });
+
+  it("refuses disk fallback when video-layer passthrough is active", () => {
+    expect(() => assertDiskFallbackAllowed(true)).toThrow(/streaming encoder/i);
+    expect(() => assertDiskFallbackAllowed(false)).not.toThrow();
   });
 });
 

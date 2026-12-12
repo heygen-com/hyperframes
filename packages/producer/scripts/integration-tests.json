@@ -102,5 +102,6 @@
   "src/services/render/videoShownBoxes.integration.test.ts",
   "src/services/render/runtimeGif.integration.test.ts",
   "src/services/render/captureEncoderPriority.integration.test.ts",
-  "src/services/render/framesGoneBeforeMux.integration.test.ts"
+  "src/services/render/framesGoneBeforeMux.integration.test.ts",
+  "src/services/render/videoLayerPassthrough.integration.test.ts"
 ]

@@ -127,7 +127,13 @@ describe.skipIf(!RUNS_CHROMIUM)("pixel verdicts and what the page is asked", () 
     browser = await puppeteer.default.launch({
       headless: true,
       executablePath,
-      args: ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
+      args: [
+        "--no-sandbox",
+        "--disable-dev-shm-usage",
+        "--disable-gpu",
+        "--disable-gpu-vsync",
+        "--disable-frame-rate-limit",
+      ],
     });
   }, BROWSER_LAUNCH_TIMEOUT_MS);
 
@@ -144,7 +150,7 @@ describe.skipIf(!RUNS_CHROMIUM)("pixel verdicts and what the page is asked", () 
     options: Partial<CheckOptions> = {},
     motion: MotionSpecResolution = { kind: "none" },
   ) {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ type: "window" });
     try {
       await page.setViewport({ width: 640, height: 360 });
       await page.setContent(html);
@@ -166,69 +172,96 @@ describe.skipIf(!RUNS_CHROMIUM)("pixel verdicts and what the page is asked", () 
     }
   }
 
-  it(
-    "asks the page the same for a blank stretch whatever the stage's pixels show",
-    async () => {
-      const blank = await check(blankBetweenCuts("#0a0a0a"));
-      const painted = await check(blankBetweenCuts("#fff"));
+  describe.concurrent("isolated audit pages", () => {
+    it(
+      "asks the page the same for a blank stretch whatever the stage's pixels show",
+      async () => {
+        const [blank, painted] = await Promise.all([
+          check(blankBetweenCuts("#0a0a0a")),
+          check(blankBetweenCuts("#fff")),
+        ]);
 
-      expect(blank.codes).toContain("blank_span");
-      expect(painted.codes).not.toContain("blank_span");
-      expect(painted.calls).toEqual(blank.calls);
-    },
-    CASE_TIMEOUT_MS,
-  );
+        expect(blank.codes).toContain("blank_span");
+        expect(painted.codes).not.toContain("blank_span");
+        expect(painted.calls).toEqual(blank.calls);
+      },
+      CASE_TIMEOUT_MS,
+    );
 
-  it(
-    "asks the page the same for a sweep whatever its frames show",
-    async () => {
-      const moving = await check(drawnLine(true));
-      const still = await check(drawnLine(false));
+    it(
+      "asks the page the same for a sweep whatever its frames show",
+      async () => {
+        const [moving, still] = await Promise.all([
+          check(drawnLine(true)),
+          check(drawnLine(false)),
+        ]);
 
-      expect(moving.codes).not.toContain("sweep_static");
-      expect(still.codes).toContain("sweep_static");
-      expect(still.calls).toEqual(moving.calls);
-    },
-    CASE_TIMEOUT_MS,
-  );
+        expect(moving.codes).not.toContain("sweep_static");
+        expect(still.codes).toContain("sweep_static");
+        expect(still.calls).toEqual(moving.calls);
+      },
+      CASE_TIMEOUT_MS,
+    );
 
-  it(
-    "asks the page the same for a frozen span whatever its frames show",
-    async () => {
-      const keepsMoving: MotionSpecResolution = {
-        kind: "valid",
-        path: "motion.json",
-        spec: { assertions: [{ kind: "keepsMoving", maxStaticSec: 1 }] },
-      };
-      const components = ["#root"];
-      const moving = await check(clippedRect(true), { components }, keepsMoving);
-      const still = await check(clippedRect(false), { components }, keepsMoving);
+    it(
+      "asks the page the same for a frozen span whatever its frames show",
+      async () => {
+        const keepsMoving: MotionSpecResolution = {
+          kind: "valid",
+          path: "motion.json",
+          spec: { assertions: [{ kind: "keepsMoving", maxStaticSec: 1 }] },
+        };
+        const components = ["#root"];
+        const [moving, still] = await Promise.all([
+          check(clippedRect(true), { components }, keepsMoving),
+          check(clippedRect(false), { components }, keepsMoving),
+        ]);
 
-      expect(moving.codes).not.toContain("motion_frozen");
-      expect(still.codes).toContain("motion_frozen");
-      expect(still.calls).toEqual(moving.calls);
-    },
-    CASE_TIMEOUT_MS,
-  );
+        expect(moving.codes).not.toContain("motion_frozen");
+        expect(still.codes).toContain("motion_frozen");
+        expect(still.calls).toEqual(moving.calls);
+      },
+      CASE_TIMEOUT_MS,
+    );
 
-  it(
-    "asks which findings belong to a component the same whatever contrast measured",
-    async () => {
-      const options = { contrast: true, components: ["#root"] };
-      const readable = await check(titleOver("#0a0a0a"), options);
-      const unreadable = await check(titleOver("#fff"), options);
+    it(
+      "asks which findings belong to a component the same whatever contrast measured",
+      async () => {
+        const options = { contrast: true, components: ["#root"] };
+        const elsewhere = { ...options, components: ["#b"] };
+        const [readable, unreadable, hidden] = await Promise.all([
+          check(titleOver("#0a0a0a"), options),
+          check(titleOver("#fff"), options),
+          check(titleOver("#fff"), elsewhere),
+        ]);
 
-      expect(readable.codes).not.toContain("contrast_aa_failure");
-      const low = unreadable.findings.find(({ code }) => code === "contrast_aa_failure");
-      expect(low).toMatchObject({ selector: "#a", componentMatch: true });
-      expect(unreadable.calls).toEqual(readable.calls);
+        expect(readable.codes).not.toContain("contrast_aa_failure");
+        const low = unreadable.findings.find(({ code }) => code === "contrast_aa_failure");
+        expect(low).toMatchObject({ selector: "#a", componentMatch: true });
+        expect(unreadable.calls).toEqual(readable.calls);
+        expect(hidden.findings.find(({ selector }) => selector === "#a")?.componentMatch).toBe(
+          false,
+        );
+      },
+      CASE_TIMEOUT_MS,
+    );
 
-      const elsewhere = { ...options, components: ["#b"] };
-      const hidden = await check(titleOver("#fff"), elsewhere);
-      expect(hidden.findings.find(({ selector }) => selector === "#a")?.componentMatch).toBe(false);
-    },
-    CASE_TIMEOUT_MS,
-  );
+    it(
+      "reads the stage colour before it takes the frame compared with it",
+      async () => {
+        const { calls } = await check(blankBetweenCuts("#0a0a0a"));
+        const reads = calls.flatMap((call, index) =>
+          call.startsWith("evaluate ") && call.includes("__hyperframesEmptyStageColor")
+            ? [index]
+            : [],
+        );
+
+        expect(reads.length).toBeGreaterThan(1);
+        for (const index of reads) expect(calls[index + 1]).toMatch(/^screenshot /);
+      },
+      CASE_TIMEOUT_MS,
+    );
+  });
 
   async function checkProject(backdrop: number, options: Partial<CheckOptions>) {
     const dir = mkdtempSync(join(tmpdir(), "hf-schedule-"));
@@ -284,22 +317,6 @@ describe.skipIf(!RUNS_CHROMIUM)("pixel verdicts and what the page is asked", () 
       expect(readable.files.join()).not.toContain("contrast_aa_failure");
       expect(unreadable.files.join()).toContain("contrast_aa_failure");
       expect(unreadable.pages).toEqual(readable.pages);
-    },
-    CASE_TIMEOUT_MS,
-  );
-
-  it(
-    "reads the stage colour before it takes the frame compared with it",
-    async () => {
-      const { calls } = await check(blankBetweenCuts("#0a0a0a"));
-      const reads = calls.flatMap((call, index) =>
-        call.startsWith("evaluate ") && call.includes("__hyperframesEmptyStageColor")
-          ? [index]
-          : [],
-      );
-
-      expect(reads.length).toBeGreaterThan(1);
-      for (const index of reads) expect(calls[index + 1]).toMatch(/^screenshot /);
     },
     CASE_TIMEOUT_MS,
   );

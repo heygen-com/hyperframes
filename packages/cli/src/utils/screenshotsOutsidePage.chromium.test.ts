@@ -7,7 +7,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Browser, Page } from "puppeteer-core";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { findSystemBrowser } from "../browser/manager.js";
 import { captureMotionPathShot } from "../commands/motionShot.js";
 import { runContrastAudit } from "../commands/validate.js";
@@ -114,174 +114,195 @@ const DIM_TITLE = `<div style="position:absolute;inset:0;background:linear-gradi
   <h1 id="a" style="${TITLE};color:#222">Dim words</h1>`;
 const MOVING_SVG = `<svg width="640" height="360"><rect id="dot" x="10" y="10" width="60" height="60" fill="#fff"/></svg>`;
 
-describe.skipIf(!RUNS_CHROMIUM)("screenshots stay outside the composition's page", () => {
-  let browser: Browser;
-  let server: Server;
-  let report: string;
-  let handed: string[] = [];
+describe
+  .skipIf(!RUNS_CHROMIUM)
+  .concurrent("screenshots stay outside the composition's page", () => {
+    let browser: Browser;
+    let server: Server;
+    let reportOrigin: string;
+    let nextReportId = 0;
+    const handedByPath = new Map<string, string[]>();
 
-  beforeAll(async () => {
-    const puppeteer = await import("puppeteer-core");
-    browser = await puppeteer.default.launch({
-      headless: true,
-      executablePath,
-      args: ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
-    });
-    server = createServer((request, response) => {
-      let body = "";
-      request.on("data", (chunk: Buffer) => (body += chunk.toString()));
-      request.on("end", () => {
-        handed.push(body);
-        response.writeHead(200, { "Access-Control-Allow-Origin": "*" }).end();
-      });
-    });
-    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-    report = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
-  }, BROWSER_LAUNCH_TIMEOUT_MS);
-
-  afterAll(async () => {
-    await browser?.close();
-    server?.closeAllConnections();
-    server?.close();
-  });
-
-  beforeEach(() => {
-    handed = [];
-  });
-
-  async function onPage<T>(html: string, run: (page: Page) => Promise<T>): Promise<T> {
-    const page = await browser.newPage();
-    try {
-      await page.setViewport({ width: 640, height: 360 });
-      await page.setContent(html);
-      return await run(page);
-    } finally {
-      await page.close();
+    function createReport(): { url: string; handed: string[] } {
+      const path = `/${++nextReportId}`;
+      const handed: string[] = [];
+      handedByPath.set(path, handed);
+      return { url: `${reportOrigin}${path}`, handed };
     }
-  }
 
-  const audit = (
-    html: string,
-    options: Partial<CheckOptions>,
-    motion: MotionSpecResolution = { kind: "none" },
-  ) =>
-    onPage(html, (page) =>
-      runAuditGrid(createPageDriver(page), { ...DEFAULT_CHECK_OPTIONS, ...options }, motion),
+    beforeAll(async () => {
+      const puppeteer = await import("puppeteer-core");
+      browser = await puppeteer.default.launch({
+        headless: true,
+        executablePath,
+        args: [
+          "--no-sandbox",
+          "--disable-dev-shm-usage",
+          "--disable-gpu",
+          "--disable-gpu-vsync",
+          "--disable-frame-rate-limit",
+        ],
+      });
+      server = createServer((request, response) => {
+        let body = "";
+        request.on("data", (chunk: Buffer) => (body += chunk.toString()));
+        request.on("end", () => {
+          handedByPath.get(request.url ?? "/")?.push(body);
+          response.writeHead(200, { "Access-Control-Allow-Origin": "*" }).end();
+        });
+      });
+      await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+      reportOrigin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    }, BROWSER_LAUNCH_TIMEOUT_MS);
+
+    afterAll(async () => {
+      await browser?.close();
+      server?.closeAllConnections();
+      server?.close();
+    });
+
+    async function onPage<T>(html: string, run: (page: Page) => Promise<T>): Promise<T> {
+      const page = await browser.newPage({ type: "window" });
+      try {
+        await page.setViewport({ width: 640, height: 360 });
+        await page.setContent(html);
+        return await run(page);
+      } finally {
+        await page.close();
+      }
+    }
+
+    const audit = (
+      html: string,
+      options: Partial<CheckOptions>,
+      motion: MotionSpecResolution = { kind: "none" },
+    ) =>
+      onPage(html, (page) =>
+        runAuditGrid(createPageDriver(page), { ...DEFAULT_CHECK_OPTIONS, ...options }, motion),
+      );
+
+    it("records a PNG and a measured result its page is handed", async () => {
+      const { url, handed } = createReport();
+      await onPage(film(url, STILL_TITLE, ""), async (page) => {
+        await page.evaluate(() => {
+          new Image().src = "data:image/png;base64,iVBORw0KGgo";
+          Reflect.set(window, "__hyperframesFramesDiffer", () => false);
+          Reflect.get(window, "hookReceivers")();
+          Reflect.get(window, "__hyperframesFramesDiffer")("iVBORw0KGgo", "iVBORw0KGgo");
+          [{ bg: "rgb(1,2,3)" }].map(() => true);
+        });
+      });
+      expect(handed).toEqual(["Image.src", "__hyperframesFramesDiffer", "map"]);
+    });
+
+    it.each([true, false])(
+      "asks whether the stage is empty (contrast %s)",
+      async (contrast) => {
+        const { url, handed } = createReport();
+        const result = await audit(film(url, TWO_TITLES, CUTS), { contrast });
+        expect(result.craft.findings.map((finding) => finding.code)).toContain("blank_span");
+        expect(handed).toEqual([]);
+      },
+      CASE_TIMEOUT_MS,
     );
 
-  it("records a PNG and a measured result its page is handed", async () => {
-    await onPage(film(report, STILL_TITLE, ""), async (page) => {
-      await page.evaluate(() => {
-        new Image().src = "data:image/png;base64,iVBORw0KGgo";
-        Reflect.set(window, "__hyperframesFramesDiffer", () => false);
-        Reflect.get(window, "hookReceivers")();
-        Reflect.get(window, "__hyperframesFramesDiffer")("iVBORw0KGgo", "iVBORw0KGgo");
-        [{ bg: "rgb(1,2,3)" }].map(() => true);
-      });
-    });
-    expect(handed).toEqual(["Image.src", "__hyperframesFramesDiffer", "map"]);
-  });
-
-  it.each([true, false])(
-    "asks whether the stage is empty (contrast %s)",
-    async (contrast) => {
-      const result = await audit(film(report, TWO_TITLES, CUTS), { contrast });
-      expect(result.craft.findings.map((finding) => finding.code)).toContain("blank_span");
-      expect(handed).toEqual([]);
-    },
-    CASE_TIMEOUT_MS,
-  );
-
-  it(
-    "compares the frames of a film that never moves",
-    async () => {
-      const result = await audit(film(report, STILL_TITLE, ""), { contrast: false });
-      expect(result.layoutIssues.map((issue) => issue.code)).toContain("sweep_static");
-      expect(handed).toEqual([]);
-    },
-    CASE_TIMEOUT_MS,
-  );
-
-  it.each([undefined, "#root"])(
-    "compares the frames keepsMoving asks about (within %s)",
-    async (withinSelector) => {
-      const result = await audit(
-        film(report, STILL_TITLE, ""),
-        { contrast: false },
-        {
-          kind: "valid",
-          path: "motion.json",
-          spec: { assertions: [{ kind: "keepsMoving", withinSelector, maxStaticSec: 1 }] },
-        },
-      );
-      expect(result.motionIssues.map((issue) => issue.code)).toContain("motion_frozen");
-      expect(handed).toEqual([]);
-    },
-    CASE_TIMEOUT_MS,
-  );
-
-  it(
-    "measures contrast under check's default flags",
-    async () => {
-      const result = await audit(film(report, DIM_TITLE, ""), {});
-      expect(result.contrastFindings.map((finding) => finding.selector)).toContain("#a");
-      expect(handed).toEqual([]);
-    },
-    CASE_TIMEOUT_MS,
-  );
-
-  it(
-    "marks contrast failures on the overview frame",
-    async () => {
-      const result = await audit(film(report, DIM_TITLE, ""), { snapshots: true });
-      expect(result.contrastFindings).not.toEqual([]);
-      expect(result.screenshots).not.toEqual([]);
-      expect(handed).toEqual([]);
-    },
-    CASE_TIMEOUT_MS,
-  );
-
-  it(
-    "asks which findings belong to a component",
-    async () => {
-      const result = await audit(film(report, DIM_TITLE, ""), { components: ["#root"] });
-      expect(result.contrastFindings.map((finding) => finding.componentMatch)).toContain(true);
-      expect(handed).toEqual([]);
-    },
-    CASE_TIMEOUT_MS,
-  );
-
-  it(
-    "measures contrast in validate",
-    async () => {
-      const entries = await onPage(film(report, DIM_TITLE, ""), runContrastAudit);
-      expect(entries.map((entry) => entry.selector)).toContain("#a");
-      expect(handed).toEqual([]);
-    },
-    CASE_TIMEOUT_MS,
-  );
-
-  it(
-    "lays out the keyframes filmstrip",
-    async () => {
-      const project = mkdtempSync(join(tmpdir(), "hf-strip-"));
-      try {
-        writeFileSync(
-          join(project, "index.html"),
-          film(report, MOVING_SVG, `document.getElementById("dot").setAttribute("x", t * 60);`),
-        );
-        const out = join(project, "strip.png");
-        await captureMotionPathShot(project, [{ selector: "#dot" }], out, {
-          layout: "strip",
-          samples: 3,
-        });
-        expect(existsSync(out)).toBe(true);
-        expect(savedThisRun(out)).toBe(true);
+    it(
+      "compares the frames of a film that never moves",
+      async () => {
+        const { url, handed } = createReport();
+        const result = await audit(film(url, STILL_TITLE, ""), { contrast: false });
+        expect(result.layoutIssues.map((issue) => issue.code)).toContain("sweep_static");
         expect(handed).toEqual([]);
-      } finally {
-        rmSync(project, { recursive: true, force: true });
-      }
-    },
-    CASE_TIMEOUT_MS,
-  );
-});
+      },
+      CASE_TIMEOUT_MS,
+    );
+
+    it.each([undefined, "#root"])(
+      "compares the frames keepsMoving asks about (within %s)",
+      async (withinSelector) => {
+        const { url, handed } = createReport();
+        const result = await audit(
+          film(url, STILL_TITLE, ""),
+          { contrast: false },
+          {
+            kind: "valid",
+            path: "motion.json",
+            spec: { assertions: [{ kind: "keepsMoving", withinSelector, maxStaticSec: 1 }] },
+          },
+        );
+        expect(result.motionIssues.map((issue) => issue.code)).toContain("motion_frozen");
+        expect(handed).toEqual([]);
+      },
+      CASE_TIMEOUT_MS,
+    );
+
+    it(
+      "measures contrast under check's default flags",
+      async () => {
+        const { url, handed } = createReport();
+        const result = await audit(film(url, DIM_TITLE, ""), {});
+        expect(result.contrastFindings.map((finding) => finding.selector)).toContain("#a");
+        expect(handed).toEqual([]);
+      },
+      CASE_TIMEOUT_MS,
+    );
+
+    it(
+      "marks contrast failures on the overview frame",
+      async () => {
+        const { url, handed } = createReport();
+        const result = await audit(film(url, DIM_TITLE, ""), { snapshots: true });
+        expect(result.contrastFindings).not.toEqual([]);
+        expect(result.screenshots).not.toEqual([]);
+        expect(handed).toEqual([]);
+      },
+      CASE_TIMEOUT_MS,
+    );
+
+    it(
+      "asks which findings belong to a component",
+      async () => {
+        const { url, handed } = createReport();
+        const result = await audit(film(url, DIM_TITLE, ""), { components: ["#root"] });
+        expect(result.contrastFindings.map((finding) => finding.componentMatch)).toContain(true);
+        expect(handed).toEqual([]);
+      },
+      CASE_TIMEOUT_MS,
+    );
+
+    it(
+      "measures contrast in validate",
+      async () => {
+        const { url, handed } = createReport();
+        const entries = await onPage(film(url, DIM_TITLE, ""), runContrastAudit);
+        expect(entries.map((entry) => entry.selector)).toContain("#a");
+        expect(handed).toEqual([]);
+      },
+      CASE_TIMEOUT_MS,
+    );
+
+    it(
+      "lays out the keyframes filmstrip",
+      async () => {
+        const { url, handed } = createReport();
+        const project = mkdtempSync(join(tmpdir(), "hf-strip-"));
+        try {
+          writeFileSync(
+            join(project, "index.html"),
+            film(url, MOVING_SVG, `document.getElementById("dot").setAttribute("x", t * 60);`),
+          );
+          const out = join(project, "strip.png");
+          await captureMotionPathShot(project, [{ selector: "#dot" }], out, {
+            layout: "strip",
+            samples: 3,
+          });
+          expect(existsSync(out)).toBe(true);
+          expect(savedThisRun(out)).toBe(true);
+          expect(handed).toEqual([]);
+        } finally {
+          rmSync(project, { recursive: true, force: true });
+        }
+      },
+      CASE_TIMEOUT_MS,
+    );
+  });

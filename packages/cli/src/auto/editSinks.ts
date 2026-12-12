@@ -92,8 +92,11 @@ const TWEEN_KEYS = words(
   "duration delay ease repeat repeatDelay repeatRefresh yoyo yoyoEase stagger overwrite immediateRender paused " +
     "reversed runBackwards lazy id callbackScope inherit onStart onComplete onUpdate onRepeat onReverseComplete " +
     "onInterrupt onStartParams onCompleteParams onUpdateParams onRepeatParams onReverseCompleteParams " +
-    "smoothChildTiming autoRemoveChildren modifiers snap motionPath scrollTrigger clearProps attr",
+    "smoothChildTiming autoRemoveChildren modifiers snap motionPath scrollTrigger clearProps attr easeEach data parent " +
+    "stringFilter autoRevert easeReverse",
 );
+
+export const gsapKey = (name: string): boolean => TWEEN_KEYS.has(name);
 
 const TWEEN_NESTED = words("css startAt defaults keyframes");
 

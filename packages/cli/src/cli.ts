@@ -99,10 +99,9 @@ import {
 import { resolveCommandUsage, type ResolvedCommandUsage } from "./utils/commandUsageResolution.js";
 import { closestMatch, closestNames, commandRedirect, fileHint } from "./utils/didYouMean.js";
 import { errorBox } from "./ui/format.js";
-import { renderExitDiagnostic } from "./ui/renderDiagnostic.js";
 import { failureShown, jsonErrorBody, watchOutput, writeJsonFailure } from "./utils/jsonError.js";
 import { isDevMode } from "./utils/env.js";
-import { terminalLines, terminalText } from "@hyperframes/core";
+import { terminalLines, terminalText } from "@hyperframes/core/terminal-text";
 import {
   CliResultSignal,
   CliRuntimeError,
@@ -536,8 +535,15 @@ function sayCrash(error: Error): void {
 }
 
 const quietRun = argv.includes("--quiet");
+let _renderExitDiagnostic: ((error: unknown, fallback: string) => void) | null = null;
+const renderDiagnosticReady =
+  command === "render" && !quietRun && !hasJsonFlag
+    ? import("./ui/renderDiagnostic.js").then((mod) => {
+        _renderExitDiagnostic = mod.renderExitDiagnostic;
+      })
+    : Promise.resolve();
 function sayRenderCode(error: unknown, fallback: string): void {
-  if (command === "render" && !quietRun && !hasJsonFlag) renderExitDiagnostic(error, fallback);
+  if (command === "render" && !quietRun && !hasJsonFlag) _renderExitDiagnostic?.(error, fallback);
 }
 
 /** The first caller line of a stack, past the Error's own line and the result bookkeeping that recorded it. */
@@ -696,7 +702,10 @@ async function executeCli(): Promise<void> {
       commandFailed = true;
       errorReported = true;
       await reportCommandFailure(command, error);
-      if (result.kind !== "usage_error") sayRenderCode(error, "RENDER_FAILED");
+      if (result.kind !== "usage_error") {
+        await renderDiagnosticReady.catch(() => {});
+        sayRenderCode(error, "RENDER_FAILED");
+      }
       const typed = error instanceof CliUsageError || error instanceof CliRuntimeError;
       const usage = error instanceof CliUsageError && !error.result.presented;
       if (usage && !error.hint) await showRequestedUsage(console.error);
