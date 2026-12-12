@@ -518,7 +518,7 @@ describe("checkWhisper", () => {
     dirs.push(cache);
     vi.stubEnv("HYPERFRAMES_CACHE_DIR", cache);
     vi.stubEnv("HYPERFRAMES_WHISPER_PATH", "");
-    stubPathWith("git", "cmake", "cc");
+    stubPathWith("git", "cmake", "cc", "c++", "make");
     vi.resetModules();
     vi.doMock("node:os", async (original) => ({
       ...(await original<typeof import("node:os")>()),
@@ -531,6 +531,46 @@ describe("checkWhisper", () => {
       ok: true,
       detail: "Not installed yet (auto-builds whisper.cpp on first transcription)",
     });
+  });
+
+  it("reports ok with the binary path when HYPERFRAMES_WHISPER_PATH is set", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-doctor-whisper-env-"));
+    dirs.push(dir);
+    const binary = join(dir, "whisper-cli");
+    writeFileSync(binary, "binary", { mode: 0o755 });
+    vi.stubEnv("HYPERFRAMES_WHISPER_PATH", binary);
+    stubPathWith();
+    vi.resetModules();
+    vi.doMock("node:os", async (original) => ({
+      ...(await original<typeof import("node:os")>()),
+      platform: () => "linux",
+    }));
+
+    const { checkWhisper } = await import("./doctor.js");
+    expect(await checkWhisper()).toEqual({ ok: true, detail: binary });
+  });
+
+  it("warns on Linux when gcc is present without g++ or make", async () => {
+    const cache = mkdtempSync(join(tmpdir(), "hf-doctor-whisper-cache-"));
+    dirs.push(cache);
+    vi.stubEnv("HYPERFRAMES_CACHE_DIR", cache);
+    vi.stubEnv("HYPERFRAMES_WHISPER_PATH", "");
+    vi.resetModules();
+    vi.doMock("node:os", async (original) => ({
+      ...(await original<typeof import("node:os")>()),
+      platform: () => "linux",
+    }));
+
+    const { checkWhisper } = await import("./doctor.js");
+    stubPathWith("git", "cmake", "gcc", "make");
+    const noCxx = await checkWhisper();
+    expect(noCxx.ok).toBe(false);
+    expect(noCxx.hint).toContain("sudo apt-get install -y git cmake build-essential");
+
+    stubPathWith("git", "cmake", "gcc", "g++");
+    const noMake = await checkWhisper();
+    expect(noMake.ok).toBe(false);
+    expect(noMake.hint).toContain("sudo apt-get install -y git cmake build-essential");
   });
 
   it("reports ok on macOS when Homebrew is available to install whisper-cpp", async () => {

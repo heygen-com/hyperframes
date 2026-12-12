@@ -176,7 +176,7 @@ function findBuiltBinary(): WhisperResult | undefined {
 }
 
 async function buildFromSource(
-  { git, cmake }: BuildTools,
+  { git, cmake, generator }: BuildTools,
   onProgress?: (msg: string) => void,
   signal?: AbortSignal,
 ): Promise<WhisperResult> {
@@ -206,8 +206,9 @@ async function buildFromSource(
   onProgress?.("Building whisper.cpp (this may take a minute)...");
   sealCacheInstall(BUILD_DIR, CODE_ROOT);
   assertPrivateCachePath(BUILD_DIR, CODE_ROOT);
+  const configureArgs = generator ? ["-B", "build", "-G", generator] : ["-B", "build"];
   try {
-    await stoppableExecFile(cmake, ["-B", "build"], {
+    await stoppableExecFile(cmake, configureArgs, {
       cwd: BUILD_DIR,
       env: sourceBuildEnv(BUILD_DIR),
       stdio: ["pipe", "pipe", "pipe"],
@@ -230,7 +231,7 @@ async function buildFromSource(
     }
     rmSync(BUILD_DIR, { recursive: true, force: true });
     throw new Error(
-      `whisper-cpp build failed. Ensure cmake and a C compiler are installed.${detail}`,
+      `whisper-cpp build failed. Ensure cmake, make, and C/C++ compilers are installed.${detail}`,
     );
   }
 
@@ -263,7 +264,7 @@ export function getInstallInstructions(): string {
     return "brew install whisper-cpp";
   }
   if (platform() === "linux") {
-    return "sudo apt install whisper.cpp (Ubuntu 26.04+/Debian testing+), or sudo apt-get install -y git cmake build-essential (older Debian/Ubuntu; other distros: git, cmake and a C compiler) so hyperframes transcribe builds whisper.cpp on first use, or set HYPERFRAMES_WHISPER_PATH to whisper-cli (see https://github.com/ggml-org/whisper.cpp#building)";
+    return "sudo apt install whisper.cpp (Ubuntu 26.04+/Debian testing+), or sudo apt-get install -y git cmake build-essential (older Debian/Ubuntu; other distros: git, cmake, make and C/C++ compilers) so hyperframes transcribe builds whisper.cpp on first use, or set HYPERFRAMES_WHISPER_PATH to whisper-cli (see https://github.com/ggml-org/whisper.cpp#building)";
   }
   if (platform() === "win32") {
     return 'winget install -e --id Git.Git && winget install -e --id Kitware.CMake && winget install -e --id Microsoft.VisualStudio.2022.BuildTools --override "--passive --add Microsoft.VisualStudio.Workload.VCTools", then run hyperframes transcribe in a new terminal (or set HYPERFRAMES_WHISPER_PATH to the whisper-cli.exe in whisper-bin-x64.zip from https://github.com/ggml-org/whisper.cpp/releases)';
@@ -274,6 +275,7 @@ export function getInstallInstructions(): string {
 interface BuildTools {
   git: string;
   cmake: string;
+  generator?: "Ninja";
 }
 
 interface BuildToolsCheck {
@@ -288,26 +290,53 @@ function trustedGit(): string | undefined {
   return git !== undefined && runsWithoutInstallPrompt(git) ? git : undefined;
 }
 
-function hasCCompiler(): boolean {
-  if (platform() === "win32") return true;
-  if (platform() === "linux") {
-    return Boolean(
-      findTrustedExecutable("cc") ?? findTrustedExecutable("gcc") ?? findTrustedExecutable("clang"),
-    );
+function findAnyTrustedExecutable(names: readonly string[]): string | undefined {
+  for (const name of names) {
+    const found = findTrustedExecutable(name);
+    if (found) return found;
   }
-  return runsWithoutInstallPrompt("cc");
+  return undefined;
 }
 
 function checkBuildTools(): BuildToolsCheck {
+  const os = platform();
   const git = trustedGit();
   const cmake = findTrustedExecutable("cmake");
-  const compiler = hasCCompiler();
-  if (git && cmake && compiler) {
-    return { ready: { git, cmake }, missing: [] };
+  if (os === "win32") {
+    if (git && cmake) return { ready: { git, cmake }, missing: [] };
+    return {
+      ready: null,
+      missing: [!git && "git", !cmake && "cmake"].filter((tool): tool is string => Boolean(tool)),
+    };
   }
-  const missing = [!git && "git", !cmake && "cmake", !compiler && "cc"].filter(
-    (tool): tool is string => Boolean(tool),
-  );
+  if (os === "darwin") {
+    const clt = runsWithoutInstallPrompt("cc");
+    if (git && cmake && clt) return { ready: { git, cmake }, missing: [] };
+    return {
+      ready: null,
+      missing: [!git && "git", !cmake && "cmake", !clt && "cc"].filter((tool): tool is string =>
+        Boolean(tool),
+      ),
+    };
+  }
+  const cCompiler = findAnyTrustedExecutable(["cc", "gcc", "clang"]);
+  const cxxCompiler = findAnyTrustedExecutable(["c++", "g++", "clang++"]);
+  const make = findTrustedExecutable("make");
+  const ninja = make ? undefined : findTrustedExecutable("ninja");
+  const buildProgram = make ?? ninja;
+  if (git && cmake && cCompiler && cxxCompiler && buildProgram) {
+    return {
+      ready: ninja ? { git, cmake, generator: "Ninja" } : { git, cmake },
+      missing: [],
+    };
+  }
+  const missing = [
+    !git && "git",
+    !cmake && "cmake",
+    !cCompiler && "cc",
+    !cxxCompiler && "c++",
+    !buildProgram && "make",
+  ].filter((tool): tool is string => Boolean(tool));
   return { ready: null, missing };
 }
 
