@@ -611,12 +611,12 @@ function addFn(fns: Map<Binding, Set<Ast>>, binding: Binding, fn: Ast): void {
   fns.set(binding, known.add(fn));
 }
 
-function joined(fns: Map<Binding, Set<Ast>>, into: Binding, from: Set<Ast>): boolean {
+function joined(fns: Map<Binding, Set<Ast>>, into: Binding, from: Ast[]): Ast[] {
   const known = fns.get(into) ?? new Set<Ast>();
-  const size = known.size;
-  for (const fn of from) known.add(fn);
   fns.set(into, known);
-  return known.size > size;
+  const fresh = from.filter((fn) => !known.has(fn));
+  for (const fn of fresh) known.add(fn);
+  return fresh;
 }
 
 type Takers = Map<Binding, Binding[]>;
@@ -642,10 +642,13 @@ function fnsByName(page: Page): Map<Binding, Set<Ast>> {
   const takers: Takers = new Map();
   for (const binding of page.all)
     for (const source of binding.sources) givenFns(page, binding, source, fns, takers);
-  const queue = [...fns.keys()];
-  for (let one = queue.pop(); one; one = queue.pop())
-    for (const taker of takers.get(one) ?? [])
-      if (joined(fns, taker, fns.get(one) ?? new Set())) queue.push(taker);
+  // Each name hands on only what it newly holds, so a long chain of names is walked once per function, not per round.
+  const queue: [Binding, Ast[]][] = [...fns].map(([one, known]) => [one, [...known]]);
+  for (let next = queue.pop(); next; next = queue.pop())
+    for (const taker of takers.get(next[0]) ?? []) {
+      const fresh = joined(fns, taker, next[1]);
+      if (fresh.length) queue.push([taker, fresh]);
+    }
   return fns;
 }
 
@@ -675,7 +678,7 @@ function once<T>(make: () => T): () => T {
 type Called = [Ast[], boolean];
 
 interface Methods {
-  fns: Map<string, Ast[]>;
+  fns: Map<string, Set<Ast>>;
   /** Keys given something other than a function written there, or a getter: what they hold no scan names. */
   unnamed: Set<string>;
 }
@@ -709,7 +712,9 @@ function keyedFns(page: Page, leaf: Ast, known: Known): Called {
 }
 
 function keyInto(out: Methods, key: string, [fns, unnamed]: Called): void {
-  for (const fn of fns) if (!out.fns.get(key)?.includes(fn)) addTo(out.fns, key, fn);
+  const held = out.fns.get(key) ?? new Set<Ast>();
+  out.fns.set(key, held);
+  for (const fn of fns) held.add(fn);
   if (unnamed) out.unnamed.add(key);
 }
 
@@ -748,7 +753,7 @@ function methodFns(callee: Ast, known: Known): Called {
   if (callee.computed) return [[], true];
   const name = nameOf(callee.property) ?? "";
   const { fns, unnamed } = known.methods();
-  return [fns.get(name) ?? [], unnamed.has(name)];
+  return [[...(fns.get(name) ?? [])], unnamed.has(name)];
 }
 
 /** The functions a call may run, and whether it may run one nothing names. */
