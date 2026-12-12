@@ -102,7 +102,17 @@ function shots(name: string, sources: string[], size = "180x320"): string {
   execFileSync(ffmpeg!, [
     ...["-v", "error", "-y"],
     ...sources.flatMap((src) => ["-f", "lavfi", "-i", `${src}:s=${size}:r=30`]),
-    ...["-filter_complex", `concat=n=${sources.length}:v=1`, "-pix_fmt", "yuv420p", path],
+    ...[
+      "-filter_complex",
+      `concat=n=${sources.length}:v=1`,
+      "-c:v",
+      "libx264",
+      "-preset",
+      "ultrafast",
+      "-pix_fmt",
+      "yuv420p",
+      path,
+    ],
   ]);
   return path;
 }
@@ -476,6 +486,10 @@ describe("generate", () => {
       "lavfi",
       "-i",
       "testsrc2=d=1:s=180x320",
+      "-c:v",
+      "libx264",
+      "-preset",
+      "ultrafast",
       guide,
     ]);
     const sent: Record<string, unknown>[] = [];
@@ -515,12 +529,17 @@ describe("generate", () => {
   /** A static sine texture (smooth fills cannot copy it), with a white bar sliding through x 30..150 when `bar`. */
   function textured(name: string, size: string, bar: boolean, seconds = 3): string {
     const path = join(project, name);
+    const frames = Math.max(1, Math.round(seconds * 30));
     const slide = bar ? ",drawbox=x='30+t*40':y=100:w=20:h=30:color=white:t=fill" : "";
     execFileSync(ffmpeg!, [
-      ...["-v", "error", "-y", "-f", "lavfi", "-i", `color=c=gray:s=${size}:r=30:d=${seconds}`],
+      ...["-v", "error", "-y", "-f", "lavfi", "-i", `color=c=gray:s=${size}:r=30`],
       ...[
         "-vf",
-        `geq=lum='128+100*sin(X/3)*sin(Y/3)':cb=128:cr=128${slide}`,
+        `trim=end_frame=1,geq=lum='128+100*sin(X/3)*sin(Y/3)':cb=128:cr=128,loop=loop=${frames - 1}:size=1:start=0,setpts=N/(30*TB)${slide}`,
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
         "-pix_fmt",
         "yuv420p",
         path,
@@ -619,12 +638,13 @@ describe("generate", () => {
   it.skipIf(!ffmpeg)("reads only the seconds of the guide it sends", async () => {
     const guide = join(project, "tail.mp4");
     execFileSync(ffmpeg!, [
-      ...["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=180x320:r=30:d=16"],
+      ...["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=180x320:r=30"],
       "-vf",
-      "geq=lum='128+100*sin(X/3)*sin(Y/3)':cb=128:cr=128," +
+      "trim=end_frame=1,geq=lum='128+100*sin(X/3)*sin(Y/3)':cb=128:cr=128," +
+        "loop=loop=479:size=1:start=0,setpts=N/(30*TB)," +
         "drawbox=x='30+t*40':y=100:w=20:h=30:color=white:t=fill," +
         "eq=brightness='if(gt(t,15),0.5,0)':eval=frame",
-      ...["-pix_fmt", "yuv420p", guide],
+      ...["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", guide],
     ]);
     const sent = answers(textured("tail-answer.mp4", "180x320", false));
     await generate({
@@ -651,11 +671,12 @@ describe("generate", () => {
   it.skipIf(!ffmpeg)("leaves no streaks in a box filled while the picture changes", async () => {
     const guide = join(project, "stripes.mp4");
     execFileSync(ffmpeg!, [
-      ...["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=180x320:r=30:d=3"],
+      ...["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=180x320:r=30"],
       "-vf",
-      "geq=lum='if(lt(mod(X,40),20),220,40)':cb=128:cr=128," +
+      "trim=end_frame=1,geq=lum='if(lt(mod(X,40),20),220,40)':cb=128:cr=128," +
+        "loop=loop=89:size=1:start=0,setpts=N/(30*TB)," +
         "eq=brightness='if(gt(t,1.5),0.2,0)':eval=frame",
-      ...["-pix_fmt", "yuv420p", guide],
+      ...["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", guide],
     ]);
     const sent = answers(textured("stripes-answer.mp4", "180x320", false));
     await generate({
@@ -699,12 +720,12 @@ describe("generate", () => {
       const guide = textured("flatguide.mp4", "180x320", false);
       const busy = join(project, "busy.mp4");
       execFileSync(ffmpeg!, [
-        ...["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=180x320:r=30:d=1"],
+        ...["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=180x320:r=30"],
         ...[
           "-vf",
-          "geq=lum='if(between(X,30,150)*between(Y,90,140),128+120*sin(X*2)*sin(Y*2),128)':cb=128:cr=128",
+          "trim=end_frame=1,geq=lum='if(between(X,30,150)*between(Y,90,140),128+120*sin(X*2)*sin(Y*2),128)':cb=128:cr=128,loop=loop=29:size=1:start=0,setpts=N/(30*TB)",
         ],
-        ...["-pix_fmt", "yuv420p", busy],
+        ...["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", busy],
       ]);
       answers(busy);
       const flatMask = parseMask("30,90,120,50");
