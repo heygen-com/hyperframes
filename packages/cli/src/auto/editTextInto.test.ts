@@ -194,6 +194,35 @@ describe("text or nodes put into an element that may be a script or a style", ()
       `function pick(s, i, arr) { arr.splice(1, 1, ${LATER}); return i === 1; }\n  [box, box].find(pick).textContent = ${CODE};`,
     ],
     [
+      "a selector whose comment hides a script",
+      `document.querySelector("script/* x*/").textContent = ${CODE};`,
+    ],
+    [
+      "a found list whose comment hides a style",
+      `document.querySelectorAll("style/* p").forEach((s) => { s.textContent = ${CODE}; });`,
+    ],
+    ["an ancestor whose comment hides a script", `title.closest("script/* x*/").append(${CODE});`],
+    [
+      "a lookup a derived class defines on the document",
+      `function Base(o) {\n    return o;\n  }\n  class D extends Base {\n    querySelector = () => ${LATER};\n  }\n  new D(document);\n  document.querySelector("p").textContent = ${CODE};`,
+    ],
+    [
+      "a dataset a derived class defines on an element",
+      `function Base(o) {\n    return o;\n  }\n  class D extends Base {\n    dataset = ${LATER};\n  }\n  new D(box);\n  box.dataset.textContent = ${CODE};`,
+    ],
+    [
+      "a walk a derived class defines on a found list",
+      `function Base(o) {\n    return o;\n  }\n  class D extends Base {\n    forEach = (f) => f(${LATER});\n  }\n  new D(subs);\n  subs.forEach((s) => { s.textContent = ${CODE}; });`,
+    ],
+    [
+      "a body a derived class defines on the document",
+      `function Base(o) {\n    return o;\n  }\n  class D extends Base {\n    body = ${LATER};\n  }\n  new D(document);\n  document.body.append(${CODE});`,
+    ],
+    [
+      "a lookup a derived class defines as a getter",
+      `function Base(o) {\n    return o;\n  }\n  class D extends Base {\n    get dataset() {\n      return ${LATER};\n    }\n  }\n  new D(box);`,
+    ],
+    [
       "a list its filter fills",
       `[box, box].filter((s, i, a) => { a.fill(${LATER}); return true; })[1].textContent = ${CODE};`,
     ],
@@ -235,6 +264,11 @@ describe("text or nodes put into an element that may be a script or a style", ()
     ["a tween's words-free keys", 'tl.to("#title", { x: 10, opacity: 0.5 });'],
     ["a style beside the page's own words for the title", "title.style.opacity = P.gap / 10;"],
     ["a dataset value", "title.dataset.at = String(P.gap);"],
+    ["a class's own field named for a lookup", "class Steps {\n    at = 0;\n  }\n  new Steps();"],
+    [
+      "a derived class's field with another name",
+      "function Base(o) {\n    return o;\n  }\n  class D extends Base {\n    speed = 2;\n  }\n  new D({});",
+    ],
     ["a plain object's own function", "const o3 = {};\n  o3.map = (x) => x;"],
     ["words for a plain object", 'const o2 = {};\n  o2.text = "b";'],
     ["words for the values", 'P.text = "Hi";'],
@@ -258,7 +292,23 @@ describe("a selector is read as naming another element only by its last tag", ()
     ["STYLE", false],
     ["p ~ script", false],
     ["[type]", false],
+    ["script/* x*/", false],
+    ["style/* p", false],
+    ["p/* */", false],
+    ["p >", false],
+    ["> p", false],
+    ["p q", true],
+    ["p::before", true],
   ])("%s → %s", (selector, other) => {
     expect(otherSelector(selector)).toBe(other);
+  });
+
+  it("reads long runs of blanks in linear time", () => {
+    const blanks = " \t\n\r\f".repeat(20_000);
+    const started = performance.now();
+    expect(otherSelector(`p${" ".repeat(100_000)}p`)).toBe(true);
+    expect(otherSelector(`${blanks}p${blanks},${blanks}q${blanks}`)).toBe(true);
+    expect(otherSelector(`p${" ".repeat(100_000)}script`)).toBe(false);
+    expect(performance.now() - started).toBeLessThan(1000);
   });
 });
