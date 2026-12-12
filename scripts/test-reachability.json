@@ -50,7 +50,7 @@
       "sources": {
         "packages/producer/scripts/run-test-lane.mjs": "12041bcabbeb29c5bf64b314709f4e46e3e5d3fcd4822fb8efba86931ca1e917",
         "packages/producer/scripts/test-classification.mjs": "e0874fac79225203b38778b144adb753a656afa0f78e08758001ff32ba9a0c62",
-        ".github/workflows/ci.yml#job#producer-source-tests": "216dd2cb9f027ca0137ef3d76b09062dcd89d6cd6ee6d7d65ebb0c2b687ee4ac",
+        ".github/workflows/ci.yml#job#producer-source-tests": "fb8093dfa3676c60d34d160e50cf2172d23ead811f4a77d2c760fda5674705fe",
         "packages/producer/package.json#script#test:unit": "ae6beda8319d166774be958ea5593cd27dbf7f6c9bce1d787a3fe28dfc3477b1",
         "packages/producer/package.json#script#test:integration": "008589f37d026877595a13501cbb66abd5cbe50e21fdcac6904f45466c3f475d",
         "packages/producer/package.json#script#test:classification": "4ad50d88c81de374dd6ef8a53d702a4b1901483837ecd3d833b1cb0c9a29a058",

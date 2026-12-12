@@ -910,6 +910,7 @@ jobs:
           engine: "true"
           headless-shell: "true"
           pinned-headless-shell: "true"
+          puppeteer-chrome: "true"
       - if: steps.plan.outputs.any == 'true'
         uses: ./.github/actions/opencv-test-cache
       - if: steps.plan.outputs.any == 'true'
@@ -991,6 +992,7 @@ jobs:
         with:
           engine: "true"
           pinned-headless-shell: "true"
+          puppeteer-chrome: ${{ matrix.lane == 'integration' && 'true' || 'false' }}
       - env:
           PRODUCER_TEST_SHARD: ${{ matrix.shard }}
         run: bun run producer:test:${{ matrix.lane }}
