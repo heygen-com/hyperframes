@@ -35,6 +35,7 @@ import { framePixels } from "./framePixels.js";
 import { closeManagedBrowser } from "../browser/launch.js";
 import { serveStaticProjectHtml } from "./staticProjectServer.js";
 import type { ProjectDir } from "./project.js";
+import type { CheckAnchor } from "./checkTypes.js";
 
 const solidPng = (channel: number) =>
   encodePng(
@@ -649,6 +650,100 @@ it("keeps the time it sampled whatever time the page gives a contrast candidate"
   expect(new Set(result.contrastCandidates.map(({ time }) => time))).toEqual(
     new Set(result.contrastSamples),
   );
+});
+
+async function collectContrastCandidates(fixture: string): Promise<CheckAnchor[]> {
+  vi.spyOn(Date, "now").mockReturnValue(100);
+  mountCanvasFixture(fixture);
+  const root = document.querySelector("[data-composition-id]");
+  if (!root) throw new Error("Contrast fixture failed to mount");
+  vi.spyOn(root, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 640, 360));
+  const textElements = Array.from(document.querySelectorAll("#root > div > div"));
+  textElements.forEach((element, index) => {
+    vi.spyOn(element, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(50, 50 + index * 50, 300, 40),
+    );
+  });
+  vi.spyOn(window, "getComputedStyle").mockImplementation(
+    () =>
+      ({
+        display: "block",
+        visibility: "visible",
+        opacity: "1",
+        color: "rgb(255,255,255)",
+        fill: "",
+        backgroundColor: "rgba(0,0,0,0)",
+        backgroundImage: "none",
+        fontSize: "32px",
+        fontWeight: "700",
+      }) as unknown as CSSStyleDeclaration,
+  );
+
+  // happy-dom can't decode PNGs: stub Image (sync onload) and the canvas 2D
+  // context the way the round-trip test above does, so the real contrast
+  // sampling path runs end to end.
+  class MockImage {
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    naturalWidth = 640;
+    naturalHeight = 360;
+
+    set src(_value: string) {
+      this.onload?.();
+    }
+  }
+  vi.stubGlobal("Image", MockImage);
+  const getContextSpy = vi.spyOn(HTMLCanvasElement.prototype, "getContext") as unknown as {
+    mockReturnValue(value: CanvasRenderingContext2D): void;
+  };
+  getContextSpy.mockReturnValue({
+    drawImage() {},
+    getImageData() {
+      return { data: new Uint8ClampedArray(640 * 360 * 4).fill(255) };
+    },
+  } as unknown as CanvasRenderingContext2D);
+
+  const page = fakePage();
+  page.screenshot = vi.fn(async () => WHITE_PNG);
+  installSessionMock(page);
+
+  const result = await runBrowserCheck(
+    PROJECT,
+    { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true },
+    { kind: "none" },
+    runAuditGrid,
+  );
+  return result.contrastCandidates;
+}
+
+it("anchors a contrast finding at the nearest ancestor with an id", async () => {
+  const received = await collectContrastCandidates(`
+      <div id="root"><div><div>First line</div><div>Second line</div></div></div>
+  `);
+  const selectors = received.map((candidate) => candidate.selector);
+  expect(selectors).toContain("#root > div > div:nth-of-type(1)");
+  expect(selectors).toContain("#root > div > div:nth-of-type(2)");
+});
+
+it("falls back to the body-rooted path when the id anchor is ambiguous", async () => {
+  const received = await collectContrastCandidates(`
+      <div id="root"><div><div>First A</div><div>Second A</div></div></div>
+      <div id="root"><div><div>First B</div><div>Second B</div></div></div>
+  `);
+  const selectors = received
+    .map((candidate) => candidate.selector)
+    .filter((selector) => /div:nth-of-type\([12]\)$/.test(selector));
+  expect(selectors).toHaveLength(4);
+  for (const selector of selectors) {
+    expect(selector.startsWith("#root")).toBe(false);
+    expect(document.querySelectorAll(selector)).toHaveLength(1);
+  }
+  expect(selectors.sort()).toEqual([
+    "div > div:nth-of-type(1) > div > div:nth-of-type(1)",
+    "div > div:nth-of-type(1) > div > div:nth-of-type(2)",
+    "div > div:nth-of-type(2) > div > div:nth-of-type(1)",
+    "div > div:nth-of-type(2) > div > div:nth-of-type(2)",
+  ]);
 });
 
 it.each([
