@@ -1,5 +1,11 @@
+import type { ChildProcess } from "node:child_process";
 import { expect, it } from "vitest";
-import { ownedDescendants, parseProcessListing } from "./processTestUtils.js";
+import {
+  liveOwnedPids,
+  ownedDescendants,
+  parseProcessListing,
+  stopTestProcesses,
+} from "./processTestUtils.js";
 
 const entry = (parent: number, started: bigint) => ({ parent, name: "node.exe", started });
 
@@ -49,4 +55,72 @@ it("reads each pid, parent, start and name from a Windows listing", () => {
     started: 639000000000000002n,
   });
   expect(ownedDescendants(table, 100)).toEqual([200]);
+});
+
+it("matches owned targets only while the live table holds the same pid and start time", () => {
+  const table = new Map([
+    [200, entry(100, 60n)],
+    [201, entry(1, 99n)],
+  ]);
+  expect(
+    liveOwnedPids(
+      table,
+      [
+        { pid: 200, started: 60n },
+        { pid: 201, started: 60n },
+        { pid: 202, started: 60n },
+      ],
+      () => true,
+    ),
+  ).toEqual([200]);
+  expect(liveOwnedPids(null, [{ pid: 200, started: 60n }], () => true)).toEqual([]);
+});
+
+it("stopTestProcesses does not kill a recorded pid that now belongs to a different process", async () => {
+  const exitedRoot = { exitCode: 0, signalCode: null, kill: () => true } as unknown as ChildProcess;
+  const alive = new Set([200, 201]);
+  const killed: number[] = [];
+  const table = new Map([
+    [200, entry(100, 60n)],
+    [201, entry(1, 99n)],
+  ]);
+  await stopTestProcesses(
+    exitedRoot,
+    [
+      { pid: 200, started: 60n },
+      { pid: 201, started: 60n },
+    ],
+    {
+      readTable: () => table,
+      isAlive: (pid) => alive.has(pid),
+      kill: (pid) => {
+        killed.push(pid);
+        alive.delete(pid);
+        table.delete(pid);
+      },
+      timeoutMs: 1_000,
+    },
+  );
+  expect(killed).toEqual([200]);
+  expect(alive.has(201)).toBe(true);
+});
+
+it("stopTestProcesses retries when the process table read transiently fails", async () => {
+  const exitedRoot = { exitCode: 0, signalCode: null, kill: () => true } as unknown as ChildProcess;
+  const alive = new Set([200]);
+  const killed: number[] = [];
+  let reads = 0;
+  const table = new Map([[200, entry(100, 60n)]]);
+  await stopTestProcesses(exitedRoot, [{ pid: 200, started: 60n }], {
+    readTable: () => (++reads === 1 ? null : table),
+    isAlive: (pid) => alive.has(pid),
+    kill: (pid) => {
+      killed.push(pid);
+      alive.delete(pid);
+      table.delete(pid);
+    },
+    timeoutMs: 1_000,
+  });
+  expect(reads).toBeGreaterThanOrEqual(2);
+  expect(killed).toEqual([200]);
 });

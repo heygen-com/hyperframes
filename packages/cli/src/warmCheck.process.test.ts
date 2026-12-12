@@ -7,8 +7,10 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it, onTestFinished } from "vitest";
 import {
+  type OwnedTestProcess,
   stopTestProcesses,
-  testProcessDescendants,
+  testOwnedDescendants,
+  testOwnedProcessesGone,
   testProcessIsAlive,
   waitForTestCondition,
 } from "./utils/processTestUtils.js";
@@ -73,30 +75,31 @@ async function warmProcess(dir: string, env: Record<string, string>, idleMs = 60
   const warm = run([join(here, "warmCheck.ts"), String(idleMs), dir, ...CHECK_ARGS], env);
   const pid = warm.child.pid!;
   const warmAlive = () => warm.child.exitCode === null && warm.child.signalCode === null;
-  let chrome: number[] = [];
+  let chrome: OwnedTestProcess[] = [];
   const cleared = new Set<number>();
   // Query descendants only while `warm.child` is still alive: after exit, Windows may reuse `pid`
-  // or leave unrelated orphans pointing at it.
-  onTestFinished(() =>
-    stopTestProcesses(
-      warm.child,
-      warmAlive()
-        ? [...new Set([...chrome, ...testProcessDescendants(pid)])]
-        : chrome.filter((id) => !cleared.has(id)),
-    ),
-  );
+  // or leave unrelated orphans pointing at it. Recorded Chrome entries keep start times so teardown
+  // never kills a reused PID even on failure paths.
+  onTestFinished(() => {
+    const targets = new Map<number, OwnedTestProcess>();
+    for (const entry of [...chrome, ...(warmAlive() ? testOwnedDescendants(pid) : [])]) {
+      if (!cleared.has(entry.pid)) targets.set(entry.pid, entry);
+    }
+    return stopTestProcesses(warm.child, [...targets.values()]);
+  });
   await waitForTestCondition(() => {
     if (!warmAlive()) return false;
-    chrome = testProcessDescendants(pid, CHROME);
+    chrome = testOwnedDescendants(pid, CHROME);
     return chrome.length > 0;
   }, 30_000);
   const serving = () =>
     existsSync(join(dir, ".hyperframes")) && readdirSync(join(dir, ".hyperframes")).length > 0;
   const chromeGone = () => {
-    for (const id of chrome) {
-      if (!cleared.has(id) && !testProcessIsAlive(id)) cleared.add(id);
+    const gone = testOwnedProcessesGone(chrome);
+    if (gone) {
+      for (const entry of chrome) cleared.add(entry.pid);
     }
-    return chrome.every((id) => cleared.has(id));
+    return gone;
   };
   return { ...warm, pid, chromeGone, serving };
 }
@@ -208,12 +211,14 @@ it("leaves a second client to run cold while it serves the first", async () => {
   const env = privateEnv();
   const dir = project(true);
   const warm = await warmProcess(dir, env);
-  client(dir, env);
+  const first = client(dir, env);
   await waitForTestCondition(warm.serving, 30_000);
   expect(await forgedRequest(env, dir)).toEqual([Frame.Proof, Frame.Declined]);
   const second = client(dir, env);
   expect(await second.done).toBe(0);
   expect(second.stdout()).toBe("NOT SERVED\n");
+  first.child.kill("SIGKILL");
+  await waitForTestCondition(() => !testProcessIsAlive(warm.pid) && warm.chromeGone(), 10_000);
 }, 60_000);
 
 it("declines a request whose proof is wrong, then still serves a genuine client", async () => {
