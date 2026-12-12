@@ -1481,7 +1481,7 @@ async function probeAudioMetadata(
   inputContainer?: "mov",
 ): Promise<AudioMetadata> {
   if (!inputContainer && !signal?.aborted && !/^https?:\/\//i.test(filePath)) {
-    const wav = inspectPcmWavFile(localPathOf(filePath));
+    const wav = await inspectPcmWavFile(localPathOf(filePath));
     if (wav) {
       return {
         durationSeconds: wav.durationSeconds,

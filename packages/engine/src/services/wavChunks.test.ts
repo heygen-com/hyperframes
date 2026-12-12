@@ -136,17 +136,17 @@ describe("inspectPcmWavFile rejection cases", () => {
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
-  it("returns null for missing files, stdin sentinel, and non-WAVE RIFF", () => {
-    expect(inspectPcmWavFile(join(dir, "missing.wav"))).toBeNull();
-    expect(inspectPcmWavFile("-")).toBeNull();
+  it("returns null for missing files, stdin sentinel, and non-WAVE RIFF", async () => {
+    expect(await inspectPcmWavFile(join(dir, "missing.wav"))).toBeNull();
+    expect(await inspectPcmWavFile("-")).toBeNull();
     const webp = riff([{ id: "VP8 ", body: Buffer.alloc(16) }]);
     webp.write("WEBP", 8, "ascii");
     const webpPath = join(dir, "not-wave.webp");
     writeFileSync(webpPath, webp);
-    expect(inspectPcmWavFile(webpPath)).toBeNull();
+    expect(await inspectPcmWavFile(webpPath)).toBeNull();
   });
 
-  it("returns null for misstated byteRate, non-PCM codec, truncated data, streaming sizes, and trailing bytes", () => {
+  it("returns null for misstated byteRate, non-PCM codec, truncated data, streaming sizes, and trailing bytes", async () => {
     const valid = riff([
       { id: "fmt ", body: pcmFmt(1, 48_000, 16) },
       { id: "data", body: Buffer.alloc(480 * 2) },
@@ -155,23 +155,23 @@ describe("inspectPcmWavFile rejection cases", () => {
     const badByteRate = Buffer.from(valid);
     badByteRate.writeUInt32LE(192_000, 28);
     writeFileSync(join(dir, "bad-rate.wav"), badByteRate);
-    expect(inspectPcmWavFile(join(dir, "bad-rate.wav"))).toBeNull();
+    expect(await inspectPcmWavFile(join(dir, "bad-rate.wav"))).toBeNull();
 
     const adpcm = riff([
       { id: "fmt ", body: pcmFmt(1, 48_000, 16, 2) },
       { id: "data", body: Buffer.alloc(480 * 2) },
     ]);
     writeFileSync(join(dir, "adpcm.wav"), adpcm);
-    expect(inspectPcmWavFile(join(dir, "adpcm.wav"))).toBeNull();
+    expect(await inspectPcmWavFile(join(dir, "adpcm.wav"))).toBeNull();
 
     const truncated = valid.subarray(0, valid.length - 10);
     writeFileSync(join(dir, "truncated.wav"), truncated);
-    expect(inspectPcmWavFile(join(dir, "truncated.wav"))).toBeNull();
+    expect(await inspectPcmWavFile(join(dir, "truncated.wav"))).toBeNull();
 
     const streaming = Buffer.from(valid);
     streaming.writeUInt32LE(0xffffffff, 4);
     writeFileSync(join(dir, "streaming.wav"), streaming);
-    expect(inspectPcmWavFile(join(dir, "streaming.wav"))).toBeNull();
+    expect(await inspectPcmWavFile(join(dir, "streaming.wav"))).toBeNull();
 
     const duplicateData = riff([
       { id: "fmt ", body: pcmFmt(1, 48_000, 16) },
@@ -179,14 +179,14 @@ describe("inspectPcmWavFile rejection cases", () => {
       { id: "data", body: Buffer.alloc(16) },
     ]);
     writeFileSync(join(dir, "dup-data.wav"), duplicateData);
-    expect(inspectPcmWavFile(join(dir, "dup-data.wav"))).toBeNull();
+    expect(await inspectPcmWavFile(join(dir, "dup-data.wav"))).toBeNull();
 
     const trailing = Buffer.concat([valid, Buffer.from("xy")]);
     writeFileSync(join(dir, "trailing.wav"), trailing);
-    expect(inspectPcmWavFile(join(dir, "trailing.wav"))).toBeNull();
+    expect(await inspectPcmWavFile(join(dir, "trailing.wav"))).toBeNull();
   });
 
-  it("parses odd-sized LIST chunks and data-before-fmt layouts", () => {
+  it("parses odd-sized LIST chunks and data-before-fmt layouts", async () => {
     const buf = riff([
       { id: "LIST", body: Buffer.from("INFOodd") },
       { id: "data", body: Buffer.alloc(960 * 4) },
@@ -194,7 +194,7 @@ describe("inspectPcmWavFile rejection cases", () => {
     ]);
     const path = join(dir, "reordered.wav");
     writeFileSync(path, buf);
-    const info = inspectPcmWavFile(path);
+    const info = await inspectPcmWavFile(path);
     expect(info).toMatchObject({
       audioCodec: "pcm_s16le",
       channels: 2,
@@ -232,7 +232,7 @@ describe.skipIf(!HAS_FFMPEG)(
       ["mono32f", 1, 48_000, "pcm_f32le"],
       ["mono24", 1, 44_100, "pcm_s24le"],
       ["mono8", 1, 24_000, "pcm_u8"],
-    ])("matches ffprobe metadata for %s WAV", (name, channels, sampleRate, codec) => {
+    ])("matches ffprobe metadata for %s WAV", async (name, channels, sampleRate, codec) => {
       const wavPath = join(dir, `${name}.wav`);
       runFfmpeg([
         "-f",
@@ -250,11 +250,11 @@ describe.skipIf(!HAS_FFMPEG)(
       const probe = JSON.parse(
         spawnSync(
           FFPROBE,
-          ["-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", wavPath],
+          ["-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", "--", wavPath],
           { encoding: "utf-8" },
         ).stdout,
       );
-      const info = inspectPcmWavFile(wavPath);
+      const info = await inspectPcmWavFile(wavPath);
       expect(info).not.toBeNull();
       expect(info?.audioCodec).toBe(probe.streams[0].codec_name);
       expect(info?.channels).toBe(probe.streams[0].channels);
@@ -267,54 +267,57 @@ describe.skipIf(!HAS_FFMPEG)(
       ["mono", 1, 0.033333, 0.066667],
       ["stereo", 2, 0.1, 0.125],
       ["clamped-eof", 1, 0.2, 0.5],
-    ])("matches ffmpeg PCM output bit-for-bit on %s 48kHz slice", (name, channels, start, dur) => {
-      const srcPath = join(dir, `slice-${name}.wav`);
-      const fastOut = join(dir, `fast-${name}.wav`);
-      const refOut = join(dir, `ref-${name}.wav`);
-      runFfmpeg([
-        "-f",
-        "lavfi",
-        "-i",
-        "aevalsrc=0.4*sin(2*PI*440*t)|0.3*sin(2*PI*660*t):s=48000:d=0.35",
-        "-ac",
-        String(channels),
-        "-c:a",
-        "pcm_s16le",
-        srcPath,
-      ]);
-      const wav = inspectPcmWavFile(srcPath);
-      expect(wav).not.toBeNull();
-      expect(slicePcmS16Le48kToStereoWav(wav!, srcPath, fastOut, start, dur)).toBe(true);
+    ])(
+      "matches ffmpeg PCM output bit-for-bit on %s 48kHz slice",
+      async (name, channels, start, dur) => {
+        const srcPath = join(dir, `slice-${name}.wav`);
+        const fastOut = join(dir, `fast-${name}.wav`);
+        const refOut = join(dir, `ref-${name}.wav`);
+        runFfmpeg([
+          "-f",
+          "lavfi",
+          "-i",
+          "aevalsrc=0.4*sin(2*PI*440*t)|0.3*sin(2*PI*660*t):s=48000:d=0.35",
+          "-ac",
+          String(channels),
+          "-c:a",
+          "pcm_s16le",
+          srcPath,
+        ]);
+        const wav = await inspectPcmWavFile(srcPath);
+        expect(wav).not.toBeNull();
+        expect(await slicePcmS16Le48kToStereoWav(wav!, srcPath, fastOut, start, dur)).toBe(true);
 
-      const channelArgs = channels === 1 ? ["-af", "pan=stereo|FL=FL+FC|FR=FR+FC"] : ["-ac", "2"];
-      runFfmpeg([
-        "-ss",
-        start.toFixed(6),
-        "-t",
-        dur.toFixed(6),
-        "-i",
-        srcPath,
-        "-vn",
-        "-acodec",
-        "pcm_s16le",
-        "-ar",
-        "48000",
-        ...channelArgs,
-        refOut,
-      ]);
+        const channelArgs = channels === 1 ? ["-af", "pan=stereo|FL=FL+FC|FR=FR+FC"] : ["-ac", "2"];
+        runFfmpeg([
+          "-ss",
+          start.toFixed(6),
+          "-t",
+          dur.toFixed(6),
+          "-i",
+          srcPath,
+          "-vn",
+          "-acodec",
+          "pcm_s16le",
+          "-ar",
+          "48000",
+          ...channelArgs,
+          refOut,
+        ]);
 
-      const fastMeta = inspectPcmWavFile(fastOut);
-      expect(fastMeta).toMatchObject({
-        audioCodec: "pcm_s16le",
-        channels: 2,
-        sampleRate: 48_000,
-      });
-      expect(wavDataBody(readFileSync(fastOut)).equals(wavDataBody(readFileSync(refOut)))).toBe(
-        true,
-      );
-    });
+        const fastMeta = await inspectPcmWavFile(fastOut);
+        expect(fastMeta).toMatchObject({
+          audioCodec: "pcm_s16le",
+          channels: 2,
+          sampleRate: 48_000,
+        });
+        expect(wavDataBody(readFileSync(fastOut)).equals(wavDataBody(readFileSync(refOut)))).toBe(
+          true,
+        );
+      },
+    );
 
-    it("declines slicing non-48kHz, non-16-bit, or out-of-range inputs so ffmpeg handles them", () => {
+    it("declines slicing non-48kHz, non-16-bit, or out-of-range inputs so ffmpeg handles them", async () => {
       const wav44 = join(dir, "rate44.wav");
       runFfmpeg([
         "-f",
@@ -325,8 +328,8 @@ describe.skipIf(!HAS_FFMPEG)(
         "pcm_s16le",
         wav44,
       ]);
-      const info44 = inspectPcmWavFile(wav44)!;
-      expect(slicePcmS16Le48kToStereoWav(info44, wav44, join(dir, "nope1.wav"), 0, 0.1)).toBe(
+      const info44 = (await inspectPcmWavFile(wav44))!;
+      expect(await slicePcmS16Le48kToStereoWav(info44, wav44, join(dir, "nope1.wav"), 0, 0.1)).toBe(
         false,
       );
 
@@ -340,11 +343,13 @@ describe.skipIf(!HAS_FFMPEG)(
         "pcm_s16le",
         wav48,
       ]);
-      const info48 = inspectPcmWavFile(wav48)!;
-      expect(slicePcmS16Le48kToStereoWav(info48, wav48, join(dir, "nope2.wav"), 1.0, 0.1)).toBe(
+      const info48 = (await inspectPcmWavFile(wav48))!;
+      expect(
+        await slicePcmS16Le48kToStereoWav(info48, wav48, join(dir, "nope2.wav"), 1.0, 0.1),
+      ).toBe(false);
+      expect(await slicePcmS16Le48kToStereoWav(info48, wav48, join(dir, "nope3.wav"), 0, 0)).toBe(
         false,
       );
-      expect(slicePcmS16Le48kToStereoWav(info48, wav48, join(dir, "nope3.wav"), 0, 0)).toBe(false);
     });
   },
 );

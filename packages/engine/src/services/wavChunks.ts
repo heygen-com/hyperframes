@@ -1,6 +1,7 @@
 /** Shared RIFF chunk traversal and WAV format-tag resolution. */
 
-import { closeSync, fstatSync, openSync, readSync, unlinkSync, writeSync } from "node:fs";
+import { createReadStream, createWriteStream, statSync, unlinkSync } from "node:fs";
+import type { Writable } from "node:stream";
 
 export interface RiffChunk {
   /** Four ASCII characters: `fmt `, `data`, `LIST`, `fact`, … */
@@ -38,6 +39,7 @@ export interface PcmWavInfo {
 const MAX_RIFF_SIZE = 0xffffffff;
 const MAX_RIFF_CHUNKS = 64;
 const MAX_FMT_BYTES = 1024;
+const HEADER_PREFETCH_BYTES = 4096;
 const STEREO_48K_RATE = 48_000;
 const STEREO_48K_BLOCK_ALIGN = 4;
 const SLICE_BUFFER_BYTES = 256 * 1024;
@@ -129,50 +131,82 @@ function parsePcmWavFmt(fmt: Buffer): ParsedWavFmt | null {
   return { formatTag, audioCodec, channels, sampleRate, bitsPerSample, blockAlign, byteRate };
 }
 
-function readExact(fd: number, buf: Buffer, offset: number): boolean {
-  let filled = 0;
-  while (filled < buf.length) {
-    const n = readSync(fd, buf, filled, buf.length - filled, offset + filled);
-    if (n <= 0) return false;
-    filled += n;
+async function readFileSlice(
+  filePath: string,
+  start: number,
+  length: number,
+): Promise<Buffer | null> {
+  if (length <= 0) return Buffer.alloc(0);
+  const stream = createReadStream(filePath, {
+    start,
+    end: start + length - 1,
+    highWaterMark: length,
+  });
+  const chunks: Buffer[] = [];
+  let total = 0;
+  try {
+    for await (const raw of stream) {
+      const piece = typeof raw === "string" ? Buffer.from(raw) : raw;
+      chunks.push(piece);
+      total += piece.length;
+    }
+  } catch {
+    return null;
   }
-  return true;
+  if (total !== length) return null;
+  return chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, total);
 }
 
-function hasValidRiffWaveHeader(fd: number, fileSize: number): boolean {
-  const riffHdr = Buffer.allocUnsafe(12);
-  if (!readExact(fd, riffHdr, 0)) return false;
+async function readWindow(
+  filePath: string,
+  head: Buffer,
+  offset: number,
+  length: number,
+): Promise<Buffer | null> {
+  if (offset + length <= head.length) return head.subarray(offset, offset + length);
+  return readFileSlice(filePath, offset, length);
+}
+
+function hasValidRiffWaveHeader(head: Buffer, fileSize: number): boolean {
+  if (head.length < 12) return false;
   const magicOk =
-    riffHdr.toString("ascii", 0, 4) === "RIFF" && riffHdr.toString("ascii", 8, 12) === "WAVE";
-  const riffSize = riffHdr.readUInt32LE(4);
+    head.toString("ascii", 0, 4) === "RIFF" && head.toString("ascii", 8, 12) === "WAVE";
+  const riffSize = head.readUInt32LE(4);
   return magicOk && riffSize !== MAX_RIFF_SIZE && 8 + riffSize === fileSize;
 }
 
-interface FdChunk {
+interface WalkChunk {
   id: string;
   body: number;
   size: number;
   next: number;
 }
 
-function readFdChunkHeader(
-  fd: number,
+async function readWalkChunk(
+  filePath: string,
+  head: Buffer,
   offset: number,
   fileSize: number,
-  buf: Buffer,
-): FdChunk | null {
-  if (offset + 8 > fileSize || !readExact(fd, buf, offset)) return null;
-  const size = buf.readUInt32LE(4);
+): Promise<WalkChunk | null> {
+  if (offset + 8 > fileSize) return null;
+  const hdr = await readWindow(filePath, head, offset, 8);
+  if (!hdr) return null;
+  const size = hdr.readUInt32LE(4);
   const body = offset + 8;
   const next = body + size + (size % 2);
   if (size === MAX_RIFF_SIZE || body + size > fileSize || next > fileSize) return null;
-  return { id: buf.toString("ascii", 0, 4), body, size, next };
+  return { id: hdr.toString("ascii", 0, 4), body, size, next };
 }
 
-function readFmtChunkFromFd(fd: number, body: number, size: number): ParsedWavFmt | null {
+async function readFmtChunk(
+  filePath: string,
+  head: Buffer,
+  body: number,
+  size: number,
+): Promise<ParsedWavFmt | null> {
   if (size < 16 || size > MAX_FMT_BYTES) return null;
-  const fmtBuf = Buffer.allocUnsafe(size);
-  return readExact(fd, fmtBuf, body) ? parsePcmWavFmt(fmtBuf) : null;
+  const fmtBuf = await readWindow(filePath, head, body, size);
+  return fmtBuf ? parsePcmWavFmt(fmtBuf) : null;
 }
 
 function buildPcmWavInfo(
@@ -201,10 +235,15 @@ interface WalkState {
   dataSize: number;
 }
 
-function applyFdChunk(fd: number, chunk: FdChunk, state: WalkState): boolean {
+async function applyWalkChunk(
+  filePath: string,
+  head: Buffer,
+  chunk: WalkChunk,
+  state: WalkState,
+): Promise<boolean> {
   if (chunk.id === "fmt ") {
     if (state.fmt !== null) return false;
-    state.fmt = readFmtChunkFromFd(fd, chunk.body, chunk.size);
+    state.fmt = await readFmtChunk(filePath, head, chunk.body, chunk.size);
     return state.fmt !== null;
   }
   if (chunk.id === "data") {
@@ -215,16 +254,16 @@ function applyFdChunk(fd: number, chunk: FdChunk, state: WalkState): boolean {
   return true;
 }
 
-function walkPcmWavFd(fd: number, fileSize: number): PcmWavInfo | null {
-  if (!hasValidRiffWaveHeader(fd, fileSize)) return null;
-  const chunkHdr = Buffer.allocUnsafe(8);
+async function walkPcmWavFile(filePath: string, fileSize: number): Promise<PcmWavInfo | null> {
+  const head = await readFileSlice(filePath, 0, Math.min(fileSize, HEADER_PREFETCH_BYTES));
+  if (!head || !hasValidRiffWaveHeader(head, fileSize)) return null;
   const state: WalkState = { fmt: null, dataOffset: -1, dataSize: -1 };
   let offset = 12;
 
   for (let count = 0; offset < fileSize; count += 1) {
     const chunk =
-      count < MAX_RIFF_CHUNKS ? readFdChunkHeader(fd, offset, fileSize, chunkHdr) : null;
-    if (!chunk || !applyFdChunk(fd, chunk, state)) return null;
+      count < MAX_RIFF_CHUNKS ? await readWalkChunk(filePath, head, offset, fileSize) : null;
+    if (!chunk || !(await applyWalkChunk(filePath, head, chunk, state))) return null;
     offset = chunk.next;
   }
 
@@ -235,23 +274,17 @@ function walkPcmWavFd(fd: number, fileSize: number): PcmWavInfo | null {
  * Inspect an intact local uncompressed wav file by header walk only.
  * Returns null for malformed, streaming, or unsupported files so callers fall back to ffprobe.
  */
-export function inspectPcmWavFile(filePath: string): PcmWavInfo | null {
+export async function inspectPcmWavFile(filePath: string): Promise<PcmWavInfo | null> {
   if (!filePath || filePath === "-") return null;
-  let fd: number;
+  let fileSize: number;
   try {
-    fd = openSync(filePath, "r");
-  } catch {
-    return null;
-  }
-  try {
-    const stat = fstatSync(fd);
+    const stat = statSync(filePath);
     if (!stat.isFile() || stat.size < 44 || stat.size > MAX_RIFF_SIZE) return null;
-    return walkPcmWavFd(fd, stat.size);
+    fileSize = stat.size;
   } catch {
     return null;
-  } finally {
-    closeSync(fd);
   }
+  return walkPcmWavFile(filePath, fileSize);
 }
 
 function buildStereo48kWavHeader(dataBytes: number): Buffer {
@@ -272,9 +305,10 @@ function buildStereo48kWavHeader(dataBytes: number): Buffer {
   return hdr;
 }
 
-function expandMono16ToStereo(src: Buffer, bytes: number, dst: Buffer): number {
+function expandMono16ToStereo(src: Buffer): Buffer {
+  const dst = Buffer.allocUnsafe(src.length * 2);
   let out = 0;
-  for (let i = 0; i < bytes; i += 2) {
+  for (let i = 0; i < src.length; i += 2) {
     const lo = src[i]!;
     const hi = src[i + 1]!;
     dst[out] = lo;
@@ -283,14 +317,7 @@ function expandMono16ToStereo(src: Buffer, bytes: number, dst: Buffer): number {
     dst[out + 3] = hi;
     out += 4;
   }
-  return out;
-}
-
-function writeAll(fd: number, buf: Buffer, length: number): void {
-  let written = 0;
-  while (written < length) {
-    written += writeSync(fd, buf, written, length - written);
-  }
+  return dst;
 }
 
 interface StereoSlicePlan {
@@ -336,26 +363,55 @@ function planStereoSlice(
   };
 }
 
-function copyStereoSliceChunks(srcFd: number, dstFd: number, plan: StereoSlicePlan): boolean {
-  const header = buildStereo48kWavHeader(plan.outDataBytes);
-  writeAll(dstFd, header, header.length);
-  const inBuf = Buffer.allocUnsafe(Math.min(SLICE_BUFFER_BYTES, plan.srcBytes));
-  const outBuf = plan.expandMono ? Buffer.allocUnsafe(inBuf.length * 2) : null;
-  let pos = plan.srcOffset;
-  let remaining = plan.srcBytes;
+function writeChunk(stream: Writable, buf: Buffer): Promise<void> {
+  if (stream.write(buf)) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const onDrain = () => {
+      stream.off("error", onError);
+      resolve();
+    };
+    const onError = (err: Error) => {
+      stream.off("drain", onDrain);
+      reject(err);
+    };
+    stream.once("drain", onDrain);
+    stream.once("error", onError);
+  });
+}
 
-  while (remaining > 0) {
-    const got = readSync(srcFd, inBuf, 0, Math.min(inBuf.length, remaining), pos);
-    if (got <= 0 || got % plan.blockAlign !== 0) return false;
-    if (outBuf) {
-      writeAll(dstFd, outBuf, expandMono16ToStereo(inBuf, got, outBuf));
-    } else {
-      writeAll(dstFd, inBuf, got);
-    }
-    pos += got;
-    remaining -= got;
+function finishStream(stream: Writable): Promise<void> {
+  return new Promise((resolve, reject) => {
+    stream.once("finish", resolve);
+    stream.once("error", reject);
+    stream.end();
+  });
+}
+
+async function pipeStereoSlice(
+  srcPath: string,
+  dst: Writable,
+  plan: StereoSlicePlan,
+): Promise<boolean> {
+  await writeChunk(dst, buildStereo48kWavHeader(plan.outDataBytes));
+  const src = createReadStream(srcPath, {
+    start: plan.srcOffset,
+    end: plan.srcOffset + plan.srcBytes - 1,
+    highWaterMark: SLICE_BUFFER_BYTES,
+  });
+  let totalRead = 0;
+  let carry: Buffer<ArrayBufferLike> = Buffer.alloc(0);
+
+  for await (const raw of src) {
+    const piece = typeof raw === "string" ? Buffer.from(raw) : raw;
+    totalRead += piece.length;
+    const merged = carry.length > 0 ? Buffer.concat([carry, piece]) : piece;
+    const aligned = merged.length - (merged.length % plan.blockAlign);
+    carry = aligned < merged.length ? merged.subarray(aligned) : Buffer.alloc(0);
+    if (aligned === 0) continue;
+    const ready = merged.subarray(0, aligned);
+    await writeChunk(dst, plan.expandMono ? expandMono16ToStereo(ready) : ready);
   }
-  return true;
+  return carry.length === 0 && totalRead === plan.srcBytes;
 }
 
 function unlinkBestEffort(path: string): void {
@@ -370,28 +426,30 @@ function unlinkBestEffort(path: string): void {
  * Slice a 48 kHz mono or stereo 16-bit PCM WAV directly into a stereo 48 kHz WAV.
  * Matches FFmpeg's `pan=stereo|FL=FL+FC|FR=FR+FC` bit-for-bit; returns false to fall back to FFmpeg.
  */
-export function slicePcmS16Le48kToStereoWav(
+export async function slicePcmS16Le48kToStereoWav(
   wav: PcmWavInfo,
   srcPath: string,
   outputPath: string,
   mediaStart: number,
   duration: number,
-): boolean {
+): Promise<boolean> {
   const plan = planStereoSlice(wav, mediaStart, duration);
   if (!plan) return false;
-  let srcFd: number | null = null;
-  let dstFd: number | null = null;
+  const dst = createWriteStream(outputPath, { flags: "w", mode: 0o600 });
   let ok = false;
   try {
-    srcFd = openSync(srcPath, "r");
-    dstFd = openSync(outputPath, "w");
-    ok = copyStereoSliceChunks(srcFd, dstFd, plan);
-    return ok;
+    const complete = await pipeStereoSlice(srcPath, dst, plan);
+    if (!complete) {
+      dst.destroy();
+      return false;
+    }
+    await finishStream(dst);
+    ok = true;
+    return true;
   } catch {
+    dst.destroy();
     return false;
   } finally {
-    if (srcFd !== null) closeSync(srcFd);
-    if (dstFd !== null) closeSync(dstFd);
-    if (!ok && dstFd !== null) unlinkBestEffort(outputPath);
+    if (!ok) unlinkBestEffort(outputPath);
   }
 }

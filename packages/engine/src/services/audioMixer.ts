@@ -816,8 +816,11 @@ async function extractAudioSegment(
     (metadata.channels === 1 || metadata.channels === 2)
   ) {
     const startMs = Date.now();
-    const wav = inspectPcmWavFile(srcPath);
-    if (wav && slicePcmS16Le48kToStereoWav(wav, srcPath, outputPath, ffmpegStart, sourceDuration)) {
+    const wav = await inspectPcmWavFile(srcPath);
+    if (
+      wav &&
+      (await slicePcmS16Le48kToStereoWav(wav, srcPath, outputPath, ffmpegStart, sourceDuration))
+    ) {
       return { success: true, outputPath, durationMs: Date.now() - startMs };
     }
   }
