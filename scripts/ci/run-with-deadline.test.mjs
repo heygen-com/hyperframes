@@ -112,6 +112,28 @@ test("every CPU sample is kept in the job's deadline-cpu.log", onWindows, () => 
   assert.match(readFileSync(kept, "utf8"), /^\d\d:\d\d:\d\dZ total \d+% of \d+ cores: /m);
 });
 
+// fails without the fix: a svchost took a full core during a stall, and nothing said which Windows service it ran.
+test(
+  "the CPU log and a failing test's samples say which services each process runs",
+  onWindows,
+  () => {
+    const dir = mkdtempSync(join(tmpdir(), "deadline-"));
+    const step = runStep(
+      ["start", " \u00d7 src/slow.test.ts > stalls 20006ms"],
+      1,
+      7000,
+      true,
+      dir,
+    );
+    assert.notEqual(step.status, 0, step.stderr);
+    assert.match(step.stdout, /services by process: .*\d+ [^;]*\bEventLog\b/);
+    assert.match(
+      readFileSync(join(dir, "deadline-cpu.log"), "utf8"),
+      /^services by process: .*\bEventLog\b/m,
+    );
+  },
+);
+
 // fails without the fix: the Studio shards and the once-only checks ran bare, so their timeouts printed no CPU samples.
 test("every Windows test step runs under this script", () => {
   const workflow = join(
