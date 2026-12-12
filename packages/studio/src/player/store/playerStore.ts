@@ -182,7 +182,7 @@ interface PlayerState extends PlayerStoreSlices {
 
   timelineFocus: TimelineFocusRequest | null;
   timelineFocusNonce: number;
-  requestTimelineFocus: (id: string) => void;
+  requestTimelineFocus: (id: string, options?: { reveal?: boolean }) => void;
   clearTimelineFocus: (nonce: number) => void;
 
   lintFindingsByElement: Map<string, { count: number; messages: string[] }>;
@@ -345,18 +345,17 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
   timelineFocus: null,
   timelineFocusNonce: 0,
-  requestTimelineFocus: (id) =>
+  requestTimelineFocus: (id, options) =>
     set((s) => {
       const nonce = s.timelineFocusNonce + 1;
-      return {
-        timelineFocusNonce: nonce,
-        timelineFocus: createTimelineFocusRequest(
-          id,
-          s.timelineProjectId,
-          s.timelineSessionEpoch,
-          nonce,
-        ),
-      };
+      const timelineFocus = createTimelineFocusRequest(
+        id,
+        s.timelineProjectId,
+        s.timelineSessionEpoch,
+        nonce,
+        options?.reveal,
+      );
+      return { timelineFocusNonce: nonce, timelineFocus };
     }),
   clearTimelineFocus: (nonce) =>
     set((s) => (s.timelineFocus?.nonce === nonce ? { timelineFocus: null } : s)),

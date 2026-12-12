@@ -154,9 +154,12 @@ export function useTimelineKeyboardActor({
 
   const onFocus = useCallback(
     (event: FocusEvent<HTMLElement>) => {
-      const id = timelineKeyboardEventTarget(event.target, event.currentTarget)?.dataset
-        .timelineFocusId;
-      if (id && id !== focusedTargetId) usePlayerStore.getState().requestTimelineFocus(id);
+      const target = timelineKeyboardEventTarget(event.target, event.currentTarget);
+      const id = target?.dataset.timelineFocusId;
+      if (!target || !id || id === focusedTargetId) return;
+      // Revealing a pointer-focused clip can move the timeline while a drag or trim starts.
+      const reveal = target.dataset.clip !== "true" || target.matches(":focus-visible");
+      usePlayerStore.getState().requestTimelineFocus(id, { reveal });
     },
     // ponytail: This closure must see the current id or coordinator-driven focus bumps the nonce twice.
     [focusedTargetId],
