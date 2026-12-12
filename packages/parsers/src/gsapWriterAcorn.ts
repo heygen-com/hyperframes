@@ -23,6 +23,8 @@ import {
   plainPercentKey,
   scriptJson,
   tweenMethodCode,
+  STUDIO_HOLD_MARKER,
+  isStudioHoldSet,
 } from "./gsapSerialize.js";
 import {
   locateTween,
@@ -2696,12 +2698,6 @@ function insertInheritedStateSetInScript(
     ms.append("\n" + code);
   }
   return ms.toString();
-}
-
-const STUDIO_HOLD_MARKER = "hf-hold";
-
-function isStudioHoldSet(animation: GsapAnimation): boolean {
-  return animation.method === "set" && animation.properties.data === STUDIO_HOLD_MARKER;
 }
 
 function removeStudioHoldSets(script: string, parsed: ParsedGsapAcornForWrite): string {

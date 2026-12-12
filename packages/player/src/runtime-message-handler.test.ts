@@ -406,3 +406,34 @@ describe("handleRuntimeMessage preview timing", () => {
     expect([event.type, event.detail]).toEqual(["previewtiming", timing]);
   });
 });
+
+describe("handleRuntimeMessage playback state", () => {
+  // fails without the fix: the handler left the runtime's buffering flag out of the playback state, so no waiting.
+  it("announces waiting while the runtime holds for media, and playing once it moves", () => {
+    const frameWindow = {} as Window;
+    const callbacks = makeCallbacks();
+    let state = { currentTime: 1, duration: 10, paused: false, lastUpdateMs: 0 };
+    vi.mocked(callbacks.getPlaybackState).mockImplementation(() => state);
+    vi.mocked(callbacks.setPlaybackState).mockImplementation((next) => void (state = next));
+    const stateMessage = (buffering: boolean, currentTime: number) =>
+      ({
+        source: frameWindow,
+        data: {
+          source: "hf-preview",
+          type: "state",
+          isPlaying: true,
+          buffering,
+          currentTime,
+          frame: currentTime * 30,
+        },
+      }) as unknown as MessageEvent;
+    for (const [buffering, time] of [
+      [true, 1],
+      [true, 1],
+      [false, 1.1],
+    ] as const)
+      handleRuntimeMessage(stateMessage(buffering, time), frameWindow, callbacks);
+    const sent = vi.mocked(callbacks.dispatchEvent).mock.calls.map(([event]) => event.type);
+    expect(sent.filter((type) => type !== "timeupdate")).toEqual(["waiting", "playing"]);
+  });
+});

@@ -353,7 +353,6 @@ export async function runCaptureHdrStage(
         mkdirSync(debugDumpDir, { recursive: true });
       }
       const compositeTransfer = resolveCompositeTransfer(hasHdrContent, effectiveHdr);
-      const hdrTargetTransfer = compositeTransfer === "srgb" ? undefined : compositeTransfer;
       const hdrCacheMaxBytes = process.env.HDR_TRANSFER_CACHE_MAX_BYTES
         ? Number(process.env.HDR_TRANSFER_CACHE_MAX_BYTES)
         : undefined;
@@ -415,7 +414,6 @@ export async function runCaptureHdrStage(
           height,
           totalFrames,
           nativeHdrIds,
-          nativeHdrImageIds,
           hdrCompositeCtx,
           hdrPerf,
           hdrEncoder,
@@ -427,7 +425,6 @@ export async function runCaptureHdrStage(
           transitionRanges,
           sceneElements,
           compositeTransfer,
-          hdrTargetTransfer,
           workerCount: effectiveWorkerCount,
           debugDumpEnabled,
           debugDumpDir,
@@ -442,7 +439,6 @@ export async function runCaptureHdrStage(
           height,
           totalFrames,
           nativeHdrIds,
-          nativeHdrImageIds,
           hdrCompositeCtx,
           hdrPerf,
           hdrEncoder,
@@ -451,7 +447,6 @@ export async function runCaptureHdrStage(
           transitionRanges,
           sceneElements,
           compositeTransfer,
-          hdrTargetTransfer,
           hdrVideoEndTimes,
           cleanedUpVideos,
           hdrVideoFrameSources,

@@ -144,6 +144,8 @@ export interface GeometryCandidateRequest {
   media: boolean;
   blocks: boolean;
   tolerance: number;
+  painted?: boolean;
+  renderFrame?: { prefix: string; suffix: string; idAttribute: string };
 }
 
 /** A labeled rectangle drawn on an overview frame's annotation overlay
@@ -372,6 +374,8 @@ export interface CheckBrowserResult {
   mediaCopies?: MediaCopyFacts;
   duration: number;
   layoutSamples: number[];
+  finalFrameTime?: number;
+  finalFrameSettledKeys?: string[];
   transitionSamples: number[];
   transitionSamplesDropped: number;
   runtimeFindings: CheckFinding[];

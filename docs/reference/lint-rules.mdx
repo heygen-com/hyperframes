@@ -204,6 +204,12 @@ Source: `packages/lint/src/rules/composition.ts`.
 
 **Fix:** Remove the `<template>` wrapper and serve the composition as a real document.
 
+### `timer_in_composition`
+
+**Warning.** A composition script calls `setTimeout` or `setInterval`. Timers run on wall-clock time, not the GSAP timeline, so in a render the callback fires at an unpredictable frame or not at all. Registry blocks are exempt.
+
+**Fix:** Put timed changes on the GSAP timeline (`tl.call(fn, null, t)`, `tl.set`, tweens). A timer is only safe for load-time setup that finishes before the timeline is built.
+
 ### `subcomposition_blanks_before_host`
 
 **Warning.** A mounted sub-composition is blank for part of its host's window because its own `data-duration` is shorter than the slot it fills.
@@ -541,6 +547,12 @@ Source: `packages/lint/src/rules/gsap.ts`.
 
 **Fix:** Use `gsap.set(...)` outside the timeline, or author the hidden state directly in CSS or attributes.
 
+### `gsap_tween_exceeds_duration`
+
+**Warning.** A GSAP tween (including counter proxy tweens and finite repeats) finishes after the composition's `data-duration` or after its target element's enclosing timed clip (`data-start` + `data-duration`), so the animation is still mid-flight when the beat or composition ends.
+
+**Fix:** Shorten or start the tween earlier so it finishes within the composition or clip window, or extend `data-duration` to cover it.
+
 ### `gsap_undefined_css_variable`
 
 **Warning.** GSAP animates a `var(--...)` CSS variable that no static CSS or composition-variable declaration defines, so the computed color may become invalid or transparent.
@@ -593,7 +605,7 @@ Source: `packages/lint/src/rules/media.ts`.
 
 ### `audio_attribute_unreadable`
 
-**Error.** A `data-automation` or `data-fx-chain` is not one the render can parse: not JSON, no `"version": 1`, no `lanes` / `nodes` array, a lane without `target` or `points`, or a node without `type`. The audio mix fails on it, locally and in the cloud.
+**Error.** A `data-automation` or `data-fx-chain` is not one the render can parse: not JSON, no `"version": 1`, no `lanes` / `nodes` array, more than 64 chain nodes, a lane without `target` or `points`, or a node without `type`. The audio mix fails on it, locally and in the cloud.
 
 **Fix:** Write it as `{"version": 1, "lanes": [...]}` (automation) or `{"version": 1, "nodes": [...]}` (effect chain), or remove the attribute.
 
@@ -849,6 +861,18 @@ The declaration may use a quoted or unquoted family name. If `font-family` is th
 **Warning.** A system font family is used without a matching `@font-face`; in distributed rendering system-font capture is disabled, so the font is substituted at render time and text can reflow. Only reported when the linter runs with the `distributed: true` option (linting for distributed or Lambda renders); a local render captures the system font as designed, so it is not flagged there.
 
 **Fix:** Bundle the font with `@font-face` and a project-local file instead of relying on OS fonts.
+
+### `joined_script_split_by_letter`
+
+**Warning.** Arabic, Persian or Urdu text (or another script whose letters join) is split into one element per letter, in the markup or by a script. A browser joins letters only within one run of text, so each letter renders in its isolated form and words come out as separate, unjoined letters.
+
+**Fix:** Split this text by word, keeping each word whole in one element, or animate the whole line.
+
+### `rtl_word_row_missing_dir`
+
+**Warning.** Two or more RTL word elements (Arabic, Persian, Urdu, Hebrew, or another RTL script) are laid out as `display: inline-block` items or inside a horizontal `display: flex` / `inline-flex` container without `dir="rtl"`, `dir="auto"`, or CSS `direction: rtl` on the container or an ancestor. Inline-block and flex items lay out left to right by default, so the words render in reverse order.
+
+**Fix:** Add `dir="rtl"` (or CSS `direction: rtl`) on the word-row container so the words read right to left.
 
 ## Textures
 

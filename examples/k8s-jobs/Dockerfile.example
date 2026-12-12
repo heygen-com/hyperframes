@@ -143,6 +143,7 @@ RUN npm install --global bun@1.4.2 && \
 # (e.g. runtime-inline); the other packages run from source under bun. The
 # build also runs the shared post-emit import rewrite from the repo root.
 COPY scripts/rewrite-relative-import-extensions.mjs ./scripts/rewrite-relative-import-extensions.mjs
+COPY scripts/tsc-build.mjs ./scripts/tsc-build.mjs
 COPY packages/core ./packages/core
 COPY packages/engine ./packages/engine
 COPY packages/lint ./packages/lint

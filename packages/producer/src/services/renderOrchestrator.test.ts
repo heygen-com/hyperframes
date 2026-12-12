@@ -74,6 +74,8 @@ import {
   resolveDeSingleMinFrames,
   isCaptureParallelStreamRouterEnabled,
   shouldSegmentCapture,
+  resolveVideoLayerWorkerCount,
+  assertDiskFallbackAllowed,
   SEGMENTED_MIN_SECONDS_AFTER_SOAK,
   resolveParallelCaptureMode,
   shouldStreamParallelCapture,
@@ -4415,9 +4417,56 @@ describe("shouldStreamParallelCapture (non-DE parallel streaming router)", () =>
     expect(shouldStreamParallelCapture({ ...eligible, useDrawElement: true })).toBe(false);
   });
 
-  it("only applies to mp4", () => {
+  it("routes mp4 and mov by default, and excludes webm, png-sequence, and gif", () => {
+    expect(shouldStreamParallelCapture({ ...eligible, outputFormat: "mov" })).toBe(true);
     expect(shouldStreamParallelCapture({ ...eligible, outputFormat: "webm" })).toBe(false);
     expect(shouldStreamParallelCapture({ ...eligible, outputFormat: "png-sequence" })).toBe(false);
+    expect(shouldStreamParallelCapture({ ...eligible, outputFormat: "gif" })).toBe(false);
+  });
+
+  it("routes webm only when HF_CAPTURE_PARALLEL_STREAM is explicitly true", () => {
+    const defaultOverrides = readCaptureOverrides({});
+    expect(
+      shouldStreamParallelCapture({
+        ...eligible,
+        outputFormat: "webm",
+        routerEnabled: isCaptureParallelStreamRouterEnabled(
+          defaultOverrides,
+          "beginframe",
+          "linux",
+        ),
+        explicitOptIn: defaultOverrides.captureParallelStream === true,
+      }),
+    ).toBe(false);
+
+    const optInOverrides = readCaptureOverrides({ HF_CAPTURE_PARALLEL_STREAM: "true" });
+    expect(
+      shouldStreamParallelCapture({
+        ...eligible,
+        outputFormat: "webm",
+        routerEnabled: isCaptureParallelStreamRouterEnabled(optInOverrides, "beginframe", "linux"),
+        explicitOptIn: optInOverrides.captureParallelStream === true,
+      }),
+    ).toBe(true);
+
+    const offOverrides = readCaptureOverrides({ HF_CAPTURE_PARALLEL_STREAM: "false" });
+    expect(
+      shouldStreamParallelCapture({
+        ...eligible,
+        outputFormat: "webm",
+        routerEnabled: isCaptureParallelStreamRouterEnabled(offOverrides, "beginframe", "linux"),
+        explicitOptIn: offOverrides.captureParallelStream === true,
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldStreamParallelCapture({
+        ...eligible,
+        outputFormat: "webm",
+        routerEnabled: false,
+        explicitOptIn: true,
+      }),
+    ).toBe(false);
   });
 
   it("respects the streaming-encode config/duration gates", () => {
@@ -4426,6 +4475,53 @@ describe("shouldStreamParallelCapture (non-DE parallel streaming router)", () =>
 
   it("skips HDR-layered and shader-transition routes", () => {
     expect(shouldStreamParallelCapture({ ...eligible, layeredOrEffectRoute: true })).toBe(false);
+  });
+});
+
+describe("resolveVideoLayerWorkerCount", () => {
+  it("keeps parallel workers when videoLayer runs on parallel streaming", () => {
+    expect(resolveVideoLayerWorkerCount(4, true, true)).toBe(4);
+    expect(resolveVideoLayerWorkerCount(2, true, true)).toBe(2);
+  });
+
+  it("clamps to 1 worker when videoLayer cannot use parallel streaming so capture stays on streaming", () => {
+    expect(resolveVideoLayerWorkerCount(4, true, false)).toBe(1);
+    expect(resolveVideoLayerWorkerCount(1, true, false)).toBe(1);
+  });
+
+  it("leaves non-videoLayer renders untouched", () => {
+    expect(resolveVideoLayerWorkerCount(4, false, false)).toBe(4);
+    expect(resolveVideoLayerWorkerCount(4, false, true)).toBe(4);
+  });
+});
+
+describe("videoLayer passthrough route guards", () => {
+  it("excludes video-layer passthrough renders from segmented capture", () => {
+    expect(
+      shouldSegmentCapture({
+        overrides: { segmentedCapture: true },
+        durationSeconds: 30,
+        outputFormat: "mp4",
+        layeredOrEffectRoute: false,
+        videoLayer: true,
+        streamingOk: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldSegmentCapture({
+        overrides: { segmentedCapture: true },
+        durationSeconds: 30,
+        outputFormat: "mp4",
+        layeredOrEffectRoute: false,
+        videoLayer: false,
+        streamingOk: true,
+      }),
+    ).toBe(true);
+  });
+
+  it("refuses disk fallback when video-layer passthrough is active", () => {
+    expect(() => assertDiskFallbackAllowed(true)).toThrow(/streaming encoder/i);
+    expect(() => assertDiskFallbackAllowed(false)).not.toThrow();
   });
 });
 

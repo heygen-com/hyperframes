@@ -43,5 +43,5 @@ export default defineConfig({
   bundle: true,
   splitting: false,
   clean: true,
-  dts: true,
+  dts: process.env.HF_SKIP_DTS !== "1",
 });

@@ -39,7 +39,7 @@ export interface DiscoverOptions {
   seek: (t: number) => void;
   onStep?: (i: number, steps: number) => void;
   onFast?: (i: number, steps: number, fast: ReadonlySet<HTMLElement>) => void;
-  onStepBoxes?: (i: number, boxes: ReadonlyArray<DOMRect | undefined>) => void;
+  onBoxes?: (step: number, boxes: ReadonlyMap<HTMLElement, DOMRect>) => void;
 }
 
 export interface Discovery {
@@ -166,6 +166,41 @@ function rectsAtStyle(els: HTMLElement[], styles: string[]): DOMRect[] {
   return rects;
 }
 
+const scanSteps = (durationSeconds: number, fps: number): number =>
+  Math.min(Math.max(1, Math.round(durationSeconds * fps)), SCAN_STEPS);
+
+interface RecordedBoxes {
+  base: ReadonlyMap<HTMLElement, DOMRect>;
+  steps: Array<ReadonlyMap<HTMLElement, DOMRect>>;
+}
+
+function emitBoxes(
+  onBoxes: DiscoverOptions["onBoxes"],
+  step: number,
+  all: readonly HTMLElement[],
+  rects: ReadonlyArray<DOMRect | undefined>,
+): void {
+  if (!onBoxes) return;
+  const boxes = new Map<HTMLElement, DOMRect>();
+  rects.forEach((box, j) => {
+    const el = all[j];
+    if (el && box) boxes.set(el, box);
+  });
+  onBoxes(step, boxes);
+}
+
+function auditFastElements(
+  fast: ReadonlySet<HTMLElement>,
+  scene: Element,
+  threeD: Set<HTMLElement>,
+  measure: (el: HTMLElement) => void,
+): void {
+  for (const el of fast) {
+    if (in3d(el, scene)) threeD.add(el);
+    measure(el);
+  }
+}
+
 export function discoverMovers({
   scene,
   durationSeconds,
@@ -173,17 +208,18 @@ export function discoverMovers({
   seek,
   onStep,
   onFast,
-  onStepBoxes,
+  onBoxes,
 }: DiscoverOptions): Discovery {
   seek(0);
   const all = [...scene.querySelectorAll("*")].filter(isHtmlElement);
   const dynamic = new Set<Element>(pageAnimated(scene));
   const first = all.map(styleKey);
   const baseRects = all.map((el) => el.getBoundingClientRect());
+  emitBoxes(onBoxes, -1, all, baseRects);
   const frames = Math.max(1, Math.round(durationSeconds * fps));
   // One pass, about every other frame on a typical composition. A whip shorter than one step
   // can be under-measured; ponytail: raise SCAN_STEPS if a fast move goes unblurred.
-  const steps = Math.min(frames, SCAN_STEPS);
+  const steps = scanSteps(durationSeconds, fps);
   const framesPerStep = frames / steps;
   const fast = new Set<HTMLElement>();
   const threeD = new Set<HTMLElement>();
@@ -210,7 +246,7 @@ export function discoverMovers({
       dynamic.add(el);
       rects[j] = el.getBoundingClientRect();
     });
-    onStepBoxes?.(i, rects);
+    emitBoxes(onBoxes, i, all, rects);
     const away = fresh.filter(
       (j) => edgeShift(baseRects[j], rects[j]) / framesPerStep >= MIN_SPEED,
     );
@@ -236,12 +272,7 @@ export function discoverMovers({
     });
     onFast?.(i, steps, fast);
     // Style reads up the chain are the costly part; every 10th step is enough to see a 3D turn.
-    if (i % 10 === 0 || i === steps) {
-      for (const el of fast) {
-        if (in3d(el, scene)) threeD.add(el);
-        measure(el);
-      }
-    }
+    if (i % 10 === 0 || i === steps) auditFastElements(fast, scene, threeD, measure);
     prev = rects;
   }
 
@@ -257,17 +288,41 @@ export interface ScanOptions extends Omit<DiscoverOptions, "seek"> {
   events: boolean;
 }
 
-/** Every changing element's box, at 1/64 px, as one number per step. */
-function boxesKey(boxes: ReadonlyArray<DOMRect | undefined>): number {
-  let h = 0x811c9dc5;
-  const mix = (v: number): void => {
-    h = Math.imul(h ^ v, 0x01000193);
-  };
-  boxes.forEach((b, j) => {
-    if (!b) return;
-    for (const v of [j, b.left, b.top, b.width, b.height]) mix(Math.round(v * 64));
+const sameBox = (a: DOMRect, b: DOMRect): boolean =>
+  Math.round(a.left * 64) === Math.round(b.left * 64) &&
+  Math.round(a.top * 64) === Math.round(b.top * 64) &&
+  Math.round(a.width * 64) === Math.round(b.width * 64) &&
+  Math.round(a.height * 64) === Math.round(b.height * 64);
+
+function stepBoxesDiffer(
+  targets: readonly HTMLElement[],
+  recorded: RecordedBoxes,
+  step: number,
+): boolean {
+  const stepMap = recorded.steps[step];
+  const fallback = step === 0 ? recorded.base : undefined;
+  return targets.some((el) => {
+    const loud = stepMap?.get(el) ?? fallback?.get(el);
+    return loud !== undefined && !sameBox(el.getBoundingClientRect(), loud);
   });
-  return h;
+}
+
+function quietBoxesDiffer(
+  targets: readonly HTMLElement[],
+  recorded: RecordedBoxes,
+  steps: number,
+  durationSeconds: number,
+  quiet: (t: number) => void,
+): boolean {
+  for (let i = 0; i <= steps; i++) {
+    quiet((i / steps) * durationSeconds);
+    if (stepBoxesDiffer(targets, recorded, i)) {
+      if (i > 0) quiet(0);
+      return true;
+    }
+  }
+  quiet(0);
+  return false;
 }
 
 export function whileCallbacksMuted<T>(
@@ -283,7 +338,7 @@ export function whileCallbacksMuted<T>(
   }
 }
 
-/** Discovery, and whether pose reads need callbacks: when they change an element's style or box. */
+/** Discovery, and whether pose reads need callbacks: when they move a mover or its ancestor. */
 export function scanMovers({
   seek,
   events,
@@ -292,29 +347,28 @@ export function scanMovers({
   ...scan
 }: ScanOptions): Discovery & { readEvents: boolean } {
   const quiet = (t: number): void => seek(t, true);
-  const rewindThroughEveryCall = (): void => seek(0, false);
   if (!events) {
     return { ...discoverMovers({ ...scan, seek: quiet, onStep, onFast }), readEvents: false };
   }
-  // Loud first: run after the silent scan, it starts at the end and fires a one-off call once more.
-  const loud: number[] = [];
+  const recorded: RecordedBoxes = { base: new Map(), steps: [] };
   const found = discoverMovers({
     ...scan,
     seek: (t) => seek(t, false),
     onStep,
     onFast,
-    onStepBoxes: (i, boxes) => {
-      loud[i] = boxesKey(boxes);
+    onBoxes: (step, boxes) => {
+      if (step < 0) recorded.base = boxes;
+      else recorded.steps[step] = boxes;
     },
   });
-  let differs = false;
-  discoverMovers({
-    ...scan,
-    seek: quiet,
-    onStepBoxes: (i, boxes) => {
-      differs ||= boxesKey(boxes) !== loud[i];
-    },
-  });
-  rewindThroughEveryCall();
+  // Rewind loudly right after the loud scan so one-off calls fire an even number of times even on early exit.
+  seek(0, false);
+  const targets = [...found.dynamic].filter(
+    (el): el is HTMLElement =>
+      isHtmlElement(el) && found.movers.some((m) => el === m || el.contains(m)),
+  );
+  if (targets.length === 0) return { ...found, readEvents: false };
+  const steps = scanSteps(scan.durationSeconds, scan.fps);
+  const differs = quietBoxesDiffer(targets, recorded, steps, scan.durationSeconds, quiet);
   return { ...found, readEvents: differs };
 }

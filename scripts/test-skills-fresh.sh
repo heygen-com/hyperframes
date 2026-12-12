@@ -45,7 +45,7 @@
 #   5. Installs the full skills tree from the LOCAL repo via `npx skills add
 #      --agent <agent>`, then prunes the internal _meta/ authoring skills so the
 #      installed set matches what an end user gets.
-#   6. Verifies the 7 published skills landed.
+#   6. Verifies the published skills landed.
 #   7. Prints the command to start the agent + example prompts to try.
 #
 # Iterate after editing:
