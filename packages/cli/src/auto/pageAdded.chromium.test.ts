@@ -110,6 +110,21 @@ const PLAYS: Record<string, string> = {
     document.querySelector("style").textContent +=
       "@media (min-width: 9000px) { a\\\\' { color: red } b { background: url('https://elsewhere.example/x9b.png') } }";
   });`,
+  styledBadUrl: `document.addEventListener("DOMContentLoaded", () => {
+    document.querySelector("style").textContent +=
+      "@media (min-width: 9000px) { a { background: url(x'y) } b { background: url('https://elsewhere.example/r1.png') } }";
+  });`,
+  styledBadUrlDouble: `document.addEventListener("DOMContentLoaded", () => {
+    document.querySelector("style").textContent +=
+      '@media (min-width: 9000px) { a { background: url(x"y) } b { background: url("https://elsewhere.example/r2.png") } }';
+  });`,
+  styledUrlComment: `document.addEventListener("DOMContentLoaded", () => {
+    document.querySelector("style").textContent +=
+      "@media (min-width: 9000px) { a { background: url(/*) } c { --q: 'oops\\n} b { background: url('https://elsewhere.example/r3.png') } }";
+  });`,
+  styledWords: `document.addEventListener("DOMContentLoaded", () => {
+    document.querySelector("style").textContent += "#card::after { content: 'Step: 1' }";
+  });`,
   styledOwn: `document.addEventListener("DOMContentLoaded", () => {
     document.querySelector("style").textContent += "#card { background: url(pic.png); font-family: 'Sale Sans' }";
   });`,
@@ -200,7 +215,7 @@ describe.runIf(executablePath)("what a page's scripts add to it as Chrome plays 
     }
   };
 
-  it.each(["own", "plain", "framed", "styledOwn", "streamed"])(
+  it.each(["own", "plain", "framed", "styledOwn", "styledWords", "streamed"])(
     "keeps the %s values' page",
     async (name) => {
       expect(await played(name)).toBeNull();
@@ -237,6 +252,9 @@ describe.runIf(executablePath)("what a page's scripts add to it as Chrome plays 
     ["styledOpenLine", /the address https:\/\/elsewhere\.example\/x6\.png/],
     ["styledEscapedQuote", /the address https:\/\/elsewhere\.example\/x9\.png/],
     ["styledEscapedName", /the address https:\/\/elsewhere\.example\/x9b\.png/],
+    ["styledBadUrl", /the address https:\/\/elsewhere\.example\/r1\.png/],
+    ["styledBadUrlDouble", /the address https:\/\/elsewhere\.example\/r2\.png/],
+    ["styledUrlComment", /the address https:\/\/elsewhere\.example\/r3\.png/],
   ])(
     "refuses the %s a value brings, so the effect comes out as for an address off the origin",
     async (name, why) => {
