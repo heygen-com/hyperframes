@@ -174,4 +174,23 @@ describe("a composition script throw recorded at runtime startup", () => {
       "[thrown at: at seek (http://127.0.0.1:4321/hyperframe.runtime.iife.js:1:99) <- at setup (hyperframes-composition://body:12:4)]";
     expect(classifyCaptureFailure(new Error(runtimeTopFrame)).kind).toBe("unknown");
   });
+
+  it("ignores anonymous native top frames and earlier message brackets when checking the top located frame", () => {
+    const nativeOverRuntime =
+      "HyperFrames runtime failed: SyntaxError: Unexpected token " +
+      "[thrown at: at JSON.parse (<anonymous>) <- at parse (hyperframes://runtime.js:12:3) <- at onUpdate (hyperframes-composition://body:10:5)]";
+    expect(classifyCaptureFailure(new Error(nativeOverRuntime)).kind).toBe("unknown");
+
+    const nativeOverComposition =
+      "HyperFrames runtime failed: TypeError: bad item " +
+      "[thrown at: at Array.map (<anonymous>) <- at onUpdate (hyperframes-composition://body:10:5) <- at tick (hyperframes://runtime.js:12:3)]";
+    expect(classifyCaptureFailure(new Error(nativeOverComposition)).kind).toBe("authoring");
+
+    const bracketInMessageBeforeRuntimeStack =
+      "HyperFrames runtime failed: Error: saw [thrown at: at setup (hyperframes-composition://body:1:1)] " +
+      "[thrown at: at seek (hyperframes://runtime.js:12:3) <- at setup (hyperframes-composition://body:10:5)]";
+    expect(classifyCaptureFailure(new Error(bracketInMessageBeforeRuntimeStack)).kind).toBe(
+      "unknown",
+    );
+  });
 });

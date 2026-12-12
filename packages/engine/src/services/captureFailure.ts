@@ -120,20 +120,29 @@ const THROWN_AT_PREFIX = "[thrown at:";
 const COMPOSITION_FRAME_TOKEN = /\bhyperframes-composition:\/\//;
 const RUNTIME_FRAME_TOKEN = /\bhyperframes:\/\/|\bhyperframe\.runtime(?:\.|$)/i;
 
+function hasFrameLocation(frame: string): boolean {
+  if (frame.includes("://")) return true;
+  const end = frame.endsWith(")") ? frame.length - 1 : frame.length;
+  let i = end - 1;
+  while (i >= 0 && frame.charCodeAt(i) >= 48 && frame.charCodeAt(i) <= 57) i--;
+  return i < end - 1 && i >= 0 && frame.charCodeAt(i) === 58;
+}
+
 export function isCompositionScriptStartupError(message: string): boolean {
   const startupAt = message.indexOf(RUNTIME_STARTUP_PREFIX);
   if (startupAt < 0) return false;
   const lineEnd = message.indexOf("\n", startupAt);
-  const thrownAt = message.indexOf(THROWN_AT_PREFIX, startupAt + RUNTIME_STARTUP_PREFIX.length);
-  if (thrownAt < 0 || (lineEnd >= 0 && thrownAt > lineEnd)) return false;
-  const closeAt = message.indexOf("]", thrownAt + THROWN_AT_PREFIX.length);
-  if (closeAt < 0 || (lineEnd >= 0 && closeAt > lineEnd)) return false;
-  const frames = message
+  const startupLine = lineEnd >= 0 ? message.slice(startupAt, lineEnd) : message.slice(startupAt);
+  const thrownAt = startupLine.lastIndexOf(THROWN_AT_PREFIX);
+  if (thrownAt < RUNTIME_STARTUP_PREFIX.length) return false;
+  const closeAt = startupLine.indexOf("]", thrownAt + THROWN_AT_PREFIX.length);
+  if (closeAt < 0) return false;
+  const frames = startupLine
     .slice(thrownAt + THROWN_AT_PREFIX.length, closeAt)
     .split(" <- ")
     .map((frame) => frame.trim());
-  const firstFrame = frames[0] ?? "";
-  if (!firstFrame || RUNTIME_FRAME_TOKEN.test(firstFrame)) return false;
+  const firstLocatedFrame = frames.find(hasFrameLocation) ?? "";
+  if (!firstLocatedFrame || RUNTIME_FRAME_TOKEN.test(firstLocatedFrame)) return false;
   return frames.some((frame) => COMPOSITION_FRAME_TOKEN.test(frame));
 }
 
