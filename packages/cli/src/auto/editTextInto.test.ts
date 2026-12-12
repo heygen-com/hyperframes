@@ -121,6 +121,42 @@ describe("text or nodes put into an element that may be a script or a style", ()
       "an object held by a name another script can give a new value",
       `let o4 = {};\n  o4.text = ${CODE};`,
     ],
+    [
+      "a copied list given a script",
+      `const o = [box].slice();\n  o.push(${LATER});\n  o.forEach((s) => { s.textContent = ${CODE}; });`,
+    ],
+    [
+      "a filtered list given a script",
+      `const o = [box].filter(Boolean);\n  o.push(${LATER});\n  o.forEach((s) => { s.textContent = ${CODE}; });`,
+    ],
+    [
+      "a filtered list filled with a script",
+      `const o = [box].filter(Boolean);\n  o.fill(${LATER});\n  o.at(0).textContent = ${CODE};`,
+    ],
+    [
+      "a filtered list's span swapped for a script",
+      `const o = [box].filter(Boolean);\n  o.splice(0, 1, ${LATER});\n  o.find(Boolean).textContent = ${CODE};`,
+    ],
+    [
+      "a filtered list given a script by a helper",
+      `const o = [box].filter(Boolean);\n  ((l) => l.push(${LATER}))(o);\n  o.forEach((s) => { s.append(${CODE}); });`,
+    ],
+    [
+      "a filtered list given a script, then walked",
+      `const o = [box].filter(Boolean);\n  o.push(${LATER});\n  for (const s of o) s.textContent = ${CODE};`,
+    ],
+    [
+      "a found list copied, then given a script",
+      `const o = [...document.querySelectorAll("p.sub")].filter(Boolean);\n  o.push(${LATER});\n  o.forEach((s) => { s.textContent = ${CODE}; });`,
+    ],
+    [
+      "a script held as an object's dataset",
+      `const q = { dataset: ${LATER} };\n  q.dataset.textContent = ${CODE};`,
+    ],
+    [
+      "text put into a script held as an object's dataset",
+      `const q = { dataset: ${LATER} };\n  q.dataset.append(${CODE});`,
+    ],
   ])("refuses %s", (_, line) => refused(line));
 
   it("keeps a number for an element found by id", () => {

@@ -23,6 +23,7 @@ export const LOOKUPS = words(
 );
 
 const EACH = words("forEach map filter find some every flatMap");
+const FOUND_LISTS = words("querySelectorAll getElementsByTagName getElementsByClassName");
 const ROOTS = words("body head documentElement");
 
 const localName = (tag: string) => tag.toLowerCase().split(":").pop() ?? "";
@@ -276,13 +277,11 @@ function membered(node: Ast, depth: number): Held {
 function named(node: Ast, depth: number): Held {
   if (unbound(node, "document")) return "other";
   const bound = boundAt(node);
-  if (!bound?.fixed || writtenList(bound)) return null;
+  if (!bound?.fixed) return null;
   const held = heldBy(bound.value, depth + 1);
-  return bound.how === "item" ? itemOf(held) : held;
+  if (bound.how === "item") return itemOf(held);
+  return made(held) || memberCall(bound.value, FOUND_LISTS) ? held : null;
 }
-
-const writtenList = (bound: Bound) =>
-  bound.how === "value" && isAst(bound.value) && bound.value.type === "ArrayExpression";
 
 function listed(node: Ast, depth: number): Held {
   const items = (node.elements as unknown[]).map((one) =>
@@ -329,7 +328,8 @@ function plainMade(value: unknown): boolean {
 export function plainReceiver(receiver: unknown): boolean {
   const at = unwrap(receiver);
   if (!isAst(at)) return false;
-  if (at.type === "MemberExpression") return !at.computed && nameOf(at.property) === "dataset";
+  if (at.type === "MemberExpression")
+    return !at.computed && nameOf(at.property) === "dataset" && made(heldBy(at.object));
   const bound = at.type === "Identifier" ? boundAt(at) : null;
   return bound?.how === "value" && bound.fixed && plainMade(bound.value);
 }
@@ -353,17 +353,18 @@ export const landsInOther = (name: string, receiver: unknown): boolean =>
 
 const MAKES = words("createElement createElementNS");
 
+function memberCall(node: unknown, names: Set<string>): Ast | null {
+  const at = unwrap(node);
+  if (!isAst(at) || at.type !== "CallExpression") return null;
+  const callee = at.callee as Ast;
+  const onMember = callee.type === "MemberExpression" && !callee.computed;
+  return onMember && names.has(nameOf(callee.property) ?? "") ? callee : null;
+}
+
 /** An element made where it is put in: new, so it holds no text a script or a style could read. */
 function madeElement(node: unknown): boolean {
-  const at = unwrap(node);
-  if (!isAst(at) || at.type !== "CallExpression") return false;
-  const callee = at.callee as Ast;
-  return (
-    callee.type === "MemberExpression" &&
-    !callee.computed &&
-    MAKES.has(nameOf(callee.property) ?? "") &&
-    unbound(callee.object, "document")
-  );
+  const callee = memberCall(node, MAKES);
+  return callee !== null && unbound(callee.object, "document");
 }
 
 function elementsOnly(name: string, args: unknown[]): boolean {
