@@ -602,9 +602,10 @@ const argAt = (site: Site, at: number) => (site.call.unknown ? null : site.call.
 
 const HIDDEN: Shown = { shows: false, runs: false };
 
-function mark(kind: Kind, fn: Ast, at: number, scan: Scan, how = HIDDEN): boolean {
+function mark(kind: Kind, fn: Ast, at: number, scan: Scan, given = HIDDEN): boolean {
   const now = kind.index.get(fn) ?? [];
   if (!now.includes(at)) kind.index.set(fn, [...now, at]);
+  const how = kind.fnValues ? given : HIDDEN;
   const key = `${idOf(fn)} ${at} ${how.shows} ${how.runs}`;
   if (kind.marked.has(key)) return false;
   kind.marked.add(key);
@@ -704,8 +705,11 @@ function reach(value: unknown, trace: Trace): void {
   else if (isData(value)) reachData(value, trace);
 }
 
+const flagsOf = (trace: Trace) =>
+  trace.kind.fnValues ? `${trace.shows ? "s" : ""}${trace.runs ? "r" : ""}` : "";
+
 const followKey = (own: Ast[], trace: Trace) =>
-  `${trace.defs ? "d" : ""}${trace.shows ? "s" : ""}${trace.runs ? "r" : ""} ${own.map(idOf).sort().join(" ")}`;
+  `${trace.defs ? "d" : ""}${flagsOf(trace)} ${own.map(idOf).sort().join(" ")}`;
 
 function followed(sources: Source[] | undefined, trace: Trace, past = trace.past): void {
   const seen = sources && (trace.kind.followed.get(sources) ?? new Set<string>());

@@ -52,6 +52,10 @@ interface Heap {
   binding: Binding;
   names: Binding[];
   read: boolean;
+  writes: Source[];
+  listed: boolean;
+  opened: boolean;
+  handed: Set<Heap>;
 }
 
 interface Spot {
@@ -574,19 +578,47 @@ interface Passed {
   args: unknown[];
 }
 
-const fnsAt = (page: Page, leaf: Ast, seen: Set<Binding>): Ast[] => {
-  if (isFunctionLike(leaf)) return [leaf];
-  return isName(leaf) ? fnsOf(page, page.refs.get(leaf), seen) : [];
-};
+function addFn(fns: Map<Binding, Set<Ast>>, binding: Binding, fn: Ast): void {
+  const known = fns.get(binding) ?? new Set<Ast>();
+  fns.set(binding, known.add(fn));
+}
 
-/** The functions a name may hold: those it is given, directly or through other names. */
-function fnsOf(page: Page, binding: Binding | undefined, seen = new Set<Binding>()): Ast[] {
-  if (!binding || seen.has(binding)) return [];
-  seen.add(binding);
-  return binding.sources.flatMap((source) => [
-    ...source.nodes.flatMap(valueLeaves).flatMap((leaf) => fnsAt(page, leaf, seen)),
-    ...fnsOf(page, source.link, seen),
-  ]);
+function joined(fns: Map<Binding, Set<Ast>>, into: Binding, from: Set<Ast>): boolean {
+  const known = fns.get(into) ?? new Set<Ast>();
+  const size = known.size;
+  for (const fn of from) known.add(fn);
+  fns.set(into, known);
+  return known.size > size;
+}
+
+type Takers = Map<Binding, Binding[]>;
+
+function givenFns(
+  page: Page,
+  binding: Binding,
+  source: Source,
+  fns: Map<Binding, Set<Ast>>,
+  takers: Takers,
+) {
+  for (const leaf of source.nodes.flatMap(valueLeaves)) {
+    const from = isName(leaf) ? page.refs.get(leaf) : undefined;
+    if (isFunctionLike(leaf)) addFn(fns, binding, leaf);
+    else if (from && from !== binding) addTo(takers, from, binding);
+  }
+  if (source.link) addTo(takers, source.link, binding);
+}
+
+/** The functions each name may hold: those it is given, directly or through other names. */
+function fnsByName(page: Page): Map<Binding, Set<Ast>> {
+  const fns = new Map<Binding, Set<Ast>>();
+  const takers: Takers = new Map();
+  for (const binding of page.all)
+    for (const source of binding.sources) givenFns(page, binding, source, fns, takers);
+  const queue = [...fns.keys()];
+  for (let one = queue.pop(); one; one = queue.pop())
+    for (const taker of takers.get(one) ?? [])
+      if (joined(fns, taker, fns.get(one) ?? new Set())) queue.push(taker);
+  return fns;
 }
 
 function givenTo(param: unknown, at: number, args: unknown[]): unknown[] {
@@ -597,8 +629,9 @@ function givenTo(param: unknown, at: number, args: unknown[]): unknown[] {
 /** What each parameter is handed where its function is called by name. */
 function passedBy(page: Page): Map<Binding, [unknown, Passed][]> {
   const out = new Map<Binding, [unknown, Passed][]>();
+  const fns = page.calls.length ? fnsByName(page) : new Map<Binding, Set<Ast>>();
   for (const { callee, args } of page.calls)
-    for (const fn of fnsOf(page, page.refs.get(callee)))
+    for (const fn of fns.get(page.refs.get(callee) as Binding) ?? [])
       (fn.params as unknown[]).forEach((param, at) => {
         const handed = givenTo(param, at, args);
         for (const binding of identifiers(param).flatMap((leaf) => listed(page.refs.get(leaf))))
@@ -619,46 +652,67 @@ function plainAt(page: Page, nodes: unknown[], { fn, args }: Passed): boolean {
   );
 }
 
-function groupOf(edges: Map<Binding, Binding[]>, groups: Map<Binding, Binding[]>, of: Binding) {
-  const known = groups.get(of);
-  if (known) return known;
-  const names = [...reach(edges, [of])];
-  for (const one of names) groups.set(one, names);
-  return names;
+function listHeap(page: Page, heap: Heap): void {
+  if (heap.listed) return;
+  heap.listed = true;
+  page.all.push(heap.binding);
+  heap.binding.sources.push(...heap.writes);
+}
+
+function openHeap(page: Page, heap: Heap, own: Set<Binding>): void {
+  listHeap(page, heap);
+  if (heap.opened) return;
+  heap.opened = true;
+  for (const one of heap.names)
+    if (own.has(one)) one.sources.push({ how: "shares", nodes: [], link: heap.binding });
 }
 
 interface Handing {
-  edges: Map<Binding, Binding[]>;
-  groups: Map<Binding, Binding[]>;
-  passed: Map<Binding, [unknown, Passed][]>;
-  done: Map<Source, Set<Binding>>;
+  from: Heap;
+  arg: unknown;
+  at: Passed;
 }
 
-function unseen(done: Map<Source, Set<Binding>>, write: Write): boolean {
-  const seen = done.get(write.source) ?? new Set<Binding>();
-  done.set(write.source, seen);
-  return seen.size < seen.add(write.binding).size;
+function handedTo(
+  page: Page,
+  { from, arg, at }: Handing,
+  heapAt: HeapAt,
+  own: Set<Binding>,
+): boolean {
+  if (!from.handed.size && from.writes.every((source) => plainAt(page, source.nodes, at)))
+    return false;
+  let more = false;
+  for (const into of holdersOf(page, arg).map(heapAt)) {
+    if (!into.read || into === from || into.handed.has(from)) continue;
+    into.handed.add(from);
+    listHeap(page, from);
+    openHeap(page, into, own);
+    into.binding.sources.push({ how: "handed", nodes: [], link: from.binding });
+    more = true;
+  }
+  return more;
 }
 
-function handedWrites(page: Page, write: Write, hand: Handing): Write[] {
-  const out: Write[] = [];
-  for (const name of groupOf(hand.edges, hand.groups, write.binding))
-    for (const [arg, at] of hand.passed.get(name) ?? [])
-      if (!plainAt(page, write.source.nodes, at))
-        for (const binding of holdersOf(page, arg)) out.push({ binding, source: write.source });
-  return out.filter((one) => unseen(hand.done, one));
-}
+/** A helper called by name more than this many deep hands its writes no further. */
+const ROUNDS = 8;
 
-/** A helper called by name more than this many deep passes its writes no further. */
-const ROUNDS = 4;
-
-// A function called by name writes into what it is handed: a write into its parameter is one into each argument.
-function callWrites(page: Page, edges: Map<Binding, Binding[]>): void {
-  const hand: Handing = { edges, groups: new Map(), passed: passedBy(page), done: new Map() };
-  let fresh = hand.passed.size ? page.writes : [];
-  for (let round = 0; round < ROUNDS && fresh.length; round += 1) {
-    fresh = fresh.flatMap((write) => handedWrites(page, write, hand));
-    page.writes.push(...fresh);
+// A function called by name writes into what it is handed: what is written into its parameter's object is written into
+// each argument's, unless it is words alone once the parameters stand for the call's arguments.
+function handedInto(
+  page: Page,
+  passed: Map<Binding, [unknown, Passed][]>,
+  heapAt: HeapAt,
+  own: Set<Binding>,
+) {
+  const hands = [...passed].flatMap(([param, entries]) =>
+    entries.map(([arg, at]): Handing => ({ from: heapAt(param), arg, at })),
+  );
+  let more = true;
+  for (let round = 0; more && round < ROUNDS; round += 1) {
+    more = false;
+    for (const hand of hands)
+      if ((hand.from.writes.length || hand.from.handed.size) && handedTo(page, hand, heapAt, own))
+        more = true;
   }
 }
 
@@ -684,17 +738,16 @@ function readAt(page: Page, node: Ast): boolean {
 // write to one of its members labels none of the page's names.
 function spreadWrites(page: Page): void {
   const edges = sharing(page);
-  callWrites(page, edges);
+  const passed = passedBy(page);
   const own = new Set(page.all.filter((one) => one.scope || one.sources.length));
   const windows = wholeWindows(page);
   const read = readSet(page, windows.length > 0);
   const heaps = new Map<Binding, Heap>();
-  for (const { binding, source } of page.writes) {
-    const heap = heaps.get(binding) ?? heapOf([...reach(edges, [binding])], read, heaps);
-    if (!heap.read) continue;
-    if (!heap.binding.sources.length) opened(page, heap, own);
-    heap.binding.sources.push(source);
-  }
+  const heapAt: HeapAt = (binding) =>
+    heaps.get(binding) ?? heapOf([...reach(edges, [binding])], read, heaps);
+  for (const { binding, source } of page.writes) heapAt(binding).writes.push(source);
+  for (const heap of new Set(heaps.values())) if (heap.read) openHeap(page, heap, own);
+  handedInto(page, passed, heapAt, own);
   holdAll(page, windows);
 }
 
@@ -735,20 +788,20 @@ function readWhole(page: Page, use: Ast): boolean {
 }
 
 // The writes into one object, held once and linked from every name that holds it.
+type HeapAt = (binding: Binding) => Heap;
+
 function heapOf(names: Binding[], read: Set<Binding>, heaps: Map<Binding, Heap>): Heap {
   const heap: Heap = {
     binding: blank("", null, -1),
     names,
     read: names.some((one) => read.has(one)),
+    writes: [],
+    listed: false,
+    opened: false,
+    handed: new Set(),
   };
   for (const one of names) heaps.set(one, heap);
   return heap;
-}
-
-function opened(page: Page, heap: Heap, own: Set<Binding>): void {
-  page.all.push(heap.binding);
-  for (const one of heap.names)
-    if (own.has(one)) one.sources.push({ how: "shares", nodes: [], link: heap.binding });
 }
 
 const GIVES: Record<string, (page: Page, node: Ast) => void> = {
