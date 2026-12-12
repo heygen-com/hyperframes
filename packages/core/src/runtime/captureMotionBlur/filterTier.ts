@@ -132,7 +132,8 @@ export function createFilterTier(
   const seek = (t: number): void => host.seek(t, !config.events);
   let readEvents = false;
   let fingerprint: MotionBlurFingerprint | null = null;
-  const readSeek = (t: number): void => host.seek(t, !readEvents);
+  const measure = host.measure ?? host.seek;
+  const readSeek = (t: number): void => measure(t, !readEvents);
   let defs: SVGSVGElement | null = null;
   let movers: HTMLElement[] = [];
   let fixedHolders = new Set<HTMLElement>();
@@ -156,7 +157,7 @@ export function createFilterTier(
         scene: root,
         durationSeconds: host.durationSeconds(),
         fps: host.fps,
-        seek: host.seek,
+        seek: measure,
         events: config.events,
         onFast: coverage.sample,
       });

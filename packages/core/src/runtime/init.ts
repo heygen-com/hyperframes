@@ -4439,9 +4439,13 @@ export function initSandboxRuntimeModular(): void {
       timeline: () => state.capturedTimeline,
       now: () => Math.max(0, state.currentTime || 0),
       seek: (t, suppressEvents) => {
+        seekRootChildrenAndAdapters(state.capturedTimeline, t, { suppressEvents });
+      },
+      // hf-seek is a callback: a silent read skips the adapters that dispatch it.
+      measure: (t, suppressEvents) => {
         seekRootChildrenAndAdapters(state.capturedTimeline, t, {
           suppressEvents,
-          measuringDomPosesOnly: true,
+          measuringDomPosesOnly: suppressEvents,
         });
       },
       // Silent pose reads re-arm GSAP's landing marks (a step at t would fire again), and a render
