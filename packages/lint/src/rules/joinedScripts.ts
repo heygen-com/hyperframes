@@ -15,11 +15,18 @@ const JOINED = [
   "\\uFE70-\\uFEFF",
 ].join("");
 const RTL = `${JOINED}\\u0590-\\u05FF`;
-const HAS_JOINED_LETTER = new RegExp(`[${JOINED}]`);
+// Indic scripts (Devanagari, Bengali, Gurmukhi, Gujarati, Oriya, Tamil,
+// Telugu, Kannada, Malayalam, Sinhala) do not join letters, but they shape
+// within one text run: split per code point, conjuncts (Bengali ক্ষ) fall
+// apart and vowel signs (কি) detach from their consonant. They are LTR, so
+// they must stay out of JOINED/RTL — only the split-by-letter check uses them.
+const SHAPING = "\\u0900-\\u0DFF";
+const SPLIT_SENSITIVE = `${JOINED}${SHAPING}`;
+const HAS_JOINED_LETTER = new RegExp(`[${SPLIT_SENSITIVE}]`);
 const HAS_RTL_LETTER = new RegExp(`[${RTL}]`);
 const ATTRIBUTES_AFTER_A_SPACE_OR_SLASH = "(?:[\\s/][^>]*)?";
 const LETTER_PER_ELEMENT = new RegExp(
-  `>\\s*[${JOINED}]\\s*</[a-z][\\w-]*>\\s*<[a-z][\\w-]*${ATTRIBUTES_AFTER_A_SPACE_OR_SLASH}>\\s*[${JOINED}]\\s*<`,
+  `>\\s*[${SPLIT_SENSITIVE}]\\s*</[a-z][\\w-]*>\\s*<[a-z][\\w-]*${ATTRIBUTES_AFTER_A_SPACE_OR_SLASH}>\\s*[${SPLIT_SENSITIVE}]\\s*<`,
   "i",
 );
 const SPLITS_INTO_LETTERS = [
@@ -197,8 +204,9 @@ export const joinedScriptRules: Array<(ctx: LintContext) => HyperframeLintFindin
         code: "joined_script_split_by_letter",
         severity: "warning",
         message:
-          "Arabic-script text split into one element per letter renders as separate, unjoined letters: " +
-          "a browser joins letters only within one run of text.",
+          "Text in a joining or shaping script (Arabic, Bengali, Devanagari, …) split into one " +
+          "element per letter renders broken: a browser joins and shapes letters only within " +
+          "one run of text, so conjuncts and vowel signs fall apart.",
         fixHint:
           "Split this text by word (each word whole in one element), or animate the whole line.",
       },
