@@ -36,8 +36,9 @@ export function getTimelineElementLabel(element: TimelineElement): string {
   return element.label || element.id || element.tag;
 }
 
-export function deletedNotice(label: string, count: number): string {
-  return `Deleted ${label}. Undo (${keyHint("undo")}) restores ${count === 1 ? "it" : "them"}.`;
+export function deletedNotice(label: string, count: number, rippled = false): string {
+  const closed = rippled ? " Ripple closed the gap." : "";
+  return `Deleted ${label}.${closed} Undo (${keyHint("undo")}) restores ${count === 1 ? "it" : "them"}.`;
 }
 
 function normalizeProjectAssetPath(value: string): string {
