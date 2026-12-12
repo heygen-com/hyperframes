@@ -1,5 +1,14 @@
 import type { CaptureDefect } from "../../htmlInCanvasDefects";
 import type { MotionBlurFingerprint } from "../../motionBlurFingerprint";
+import type { Discovery } from "./discover";
+
+export interface HandedOffScan {
+  timeline: unknown;
+  discovery: Discovery;
+  readEvents: boolean;
+  fingerprint: MotionBlurFingerprint | null;
+  scanMs: number;
+}
 
 /** What the runtime drives: capture blur or the filter fallback, the same way. */
 
