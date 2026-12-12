@@ -26,6 +26,9 @@ describe("deletedNotice", () => {
     const undo = keyHint("undo");
     expect(deletedNotice("Title", 1)).toBe(`Deleted Title. Undo (${undo}) restores it.`);
     expect(deletedNotice("3 clips", 3)).toBe(`Deleted 3 clips. Undo (${undo}) restores them.`);
+    expect(deletedNotice("Title", 1, true)).toBe(
+      `Deleted Title. Ripple closed the gap. Undo (${undo}) restores it.`,
+    );
     expect(undo).not.toBe("");
   });
 });
