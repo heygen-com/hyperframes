@@ -815,7 +815,8 @@ jobs:
         with:
           lfs: true
       - uses: ./.github/actions/setup-test-workspace
-      - run: bash scripts/ci/install-pinned-headless-shell.sh
+        with:
+          pinned-headless-shell: "true"
       - run: bun run --filter '@hyperframes/engine' test --shard=${{ matrix.shard }}/2
 
   test-cli:
@@ -908,11 +909,10 @@ jobs:
           chrome: "true"
           engine: "true"
           headless-shell: "true"
+          pinned-headless-shell: "true"
+          puppeteer-chrome: "true"
       - if: steps.plan.outputs.any == 'true'
         uses: ./.github/actions/opencv-test-cache
-      # A producer file reruns in its own lane, which starts the engine's pinned shell (flake-gate.mjs inProducerLane).
-      - if: steps.plan.outputs.any == 'true'
-        run: bash scripts/ci/install-pinned-headless-shell.sh
       - if: steps.plan.outputs.any == 'true'
         env:
           HYPERFRAMES_BROWSER_PATH: ${{ steps.workspace.outputs.chrome-path }}
@@ -987,19 +987,12 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           lfs: true
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 22
       # Both lanes: a unit test that needs FFmpeg skips itself without it, and a skipped test proves nothing.
-      - name: Install FFmpeg
-        uses: ./.github/actions/install-ffmpeg-linux
-      - uses: ./.github/actions/prepare-ffmpeg-bin
-      - run: bash scripts/ci/install-workspace-dependencies.sh
-      - run: bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
-      - run: bun run --cwd packages/core build
-      - run: bun run --filter @hyperframes/engine build
-      - run: bash scripts/ci/install-pinned-headless-shell.sh
+      - uses: ./.github/actions/setup-test-workspace
+        with:
+          engine: "true"
+          pinned-headless-shell: "true"
+          puppeteer-chrome: ${{ matrix.lane == 'integration' && 'true' || 'false' }}
       - env:
           PRODUCER_TEST_SHARD: ${{ matrix.shard }}
         run: bun run producer:test:${{ matrix.lane }}
