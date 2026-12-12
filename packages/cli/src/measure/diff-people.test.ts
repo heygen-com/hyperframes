@@ -16,7 +16,7 @@ import { parseSegments } from "./segments.js";
 
 const { dir, clip } = clipFolder("hf-diff-person-test-");
 
-describe.skipIf(noTools).concurrent("diffVideos: copies, sound and re-shot people", () => {
+describe.skipIf(noTools)("diffVideos: copies, sound and re-shot people", () => {
   loadOpenCvFirst();
   const ref = noTools ? "" : clip("ref.mp4", REF_ARGS);
 
