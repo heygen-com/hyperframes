@@ -106,9 +106,7 @@ export function exportClipWindow(
 const ZERO_LENGTH = /^0(?:\.0+)?[a-z%]*$/i;
 
 function sameStyleValue(target: string, source: string): boolean {
-  // Computed style can report a zero length unitless ("0" for outline-offset)
-  // while the inline style reads it back as "0px"; calling those different
-  // re-sets the property on every redraw.
+  // Computed "0" vs inline "0px" for a zero length must not re-set every redraw.
   return target === source || (ZERO_LENGTH.test(target) && ZERO_LENGTH.test(source));
 }
 
