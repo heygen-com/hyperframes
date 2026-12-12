@@ -34,12 +34,13 @@ function Show-NewOutput {
     }
     # Vitest marks a failed test with U+00D7, then a color code in CI; pwsh decodes the step's output with the
     # console's OEM page, so the log holds the mark as the two characters U+251C U+00F9.
-    if ($text -match '(\u00d7|\u251c\u00f9)(\x1b\[[0-9;]*m)* ') { Show-CpuSamples }
+    if ($text -match '(\u00d7|\u251c\u00f9)(\x1b\[[0-9;]*m)* |(?m)(\x1b\[[0-9;]*m|^|test:)\s*FAIL ') { Show-CpuSamples }
   } finally { $stream.Dispose() }
 }
 # A Windows test times out now and then, a different one each time, while the tests beside it run at normal speed.
 # Every 5 s: the machine's CPU and its five busiest processes, the last 2 minutes kept, printed only when a test fails.
 $cpuSamples = New-Object System.Collections.Generic.Queue[string]
+$cpuLog = Join-Path $env:RUNNER_TEMP "deadline-cpu.log"
 $cpuBefore = @{}
 $cpuAt = $null
 $cpuShownAt = [DateTime]::MinValue
@@ -60,6 +61,7 @@ function Write-CpuSample {
         ForEach-Object { "{0} {1} {2}%" -f $_.Name, $_.Id, [int](100 * $_.Seconds / $span) }
       $script:cpuSamples.Enqueue(("{0:HH:mm:ss}Z total {1}% of {2} cores: {3}" -f `
         $now.ToUniversalTime(), $total, [Environment]::ProcessorCount, ($top -join ", ")))
+      Add-Content -Path $script:cpuLog -Value $script:cpuSamples.ToArray()[-1]
       while ($script:cpuSamples.Count -gt 24) { $null = $script:cpuSamples.Dequeue() }
     }
     $script:cpuBefore = $used
