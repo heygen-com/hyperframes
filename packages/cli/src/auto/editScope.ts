@@ -265,7 +265,11 @@ function forwarded(node: Ast): Call | null {
   const how = calledName(callee);
   const target = callee.object;
   if (!FORWARDS.has(how) || !isAst(target) || target.type === "Super") return null;
-  return callOf(target, forwardedArgs(how, node.arguments as unknown[]));
+  const args = forwardedArgs(how, node.arguments as unknown[]);
+  const inner = target.type === "MemberExpression" ? calledName(target) : null;
+  if (!FORWARDS.has(inner)) return callOf(target, args);
+  const fn = (node.arguments as unknown[])[0];
+  return callOf(isAst(fn) ? fn : target, args && forwardedArgs(inner, args));
 }
 
 export function effectiveCall(node: Ast): Call {

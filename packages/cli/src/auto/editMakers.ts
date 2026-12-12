@@ -948,6 +948,8 @@ function unnamedCallee(call: Call, frames: Frame[], scan: Scan): boolean {
   return callee.type !== "Super" && !isFnNode(callee);
 }
 
+const ANYWHERE = [ANY, ANY, ANY, ANY];
+
 // A function no scan follows may write anything into what it is handed: each argument may hold what the call makes.
 function unnamedWrites(node: Ast, call: Call, frames: Frame[], scan: Scan): void {
   const args = call.args.map(argValue).filter(isData);
@@ -958,9 +960,54 @@ function unnamedWrites(node: Ast, call: Call, frames: Frame[], scan: Scan): void
     () => {
       if (!unnamedCallee(call, frames, scan)) return;
       for (const object of placesIn(args, frames, scan, new Set()))
-        scan.aliases.write(object, [ANY], source, []);
+        scan.aliases.write(object, ANYWHERE, source, []);
     },
   ]);
+}
+
+function paramsHanded(
+  at: Ast,
+  fn: unknown,
+  list: unknown,
+  frames: Frame[],
+  scan: Scan,
+  quiet: boolean,
+) {
+  if (!isAst(fn) || !isData(list)) return;
+  const fns = handedFns(fn, frames, scan);
+  scan.handing.push({ fns, args: [], unknown: true, receivers: [], frames, elements: [list] });
+  const call = { callee: fn, name: calledName(fn) ?? "", args: [list], unknown: false };
+  if (!quiet && !isFnNode(fn)) unnamedWrites(at, call, frames, scan);
+}
+
+const PARAMS_AT = new Map<string, [number, number]>([
+  ["call", [0, 1]],
+  ["delayedCall", [1, 2]],
+  ["eventCallback", [1, 2]],
+]);
+
+function callParams(node: Ast, frames: Frame[], scan: Scan): void {
+  const callee = node.callee as Ast;
+  const name = calledName(callee) ?? "";
+  const at = callee.type === "MemberExpression" ? PARAMS_AT.get(name) : undefined;
+  const args = node.arguments as unknown[];
+  if (at) paramsHanded(node, args[at[0]], args[at[1]], frames, scan, name === "call");
+}
+
+const PARAMS_KEY = /^(on[A-Z]\w*)Params$/;
+
+// A tween's `onCompleteParams` are what its `onComplete` is run with.
+function tweenParams(node: Ast, frames: Frame[], scan: Scan): void {
+  const keyed = new Map(
+    (node.properties as Ast[])
+      .filter((one) => one.type === "Property" && !one.computed)
+      .map((one) => [nameOf(one.key), one] as const),
+  );
+  for (const [key, one] of keyed) {
+    const name = key && PARAMS_KEY.exec(key)?.[1];
+    const callback = name ? keyed.get(name) : undefined;
+    if (callback) paramsHanded(callback, callback.value, one.value, frames, scan, false);
+  }
 }
 
 const RUNS_ARGS = new Set(
@@ -1247,6 +1294,7 @@ function onCall(node: Ast, frames: Frame[], scan: Scan): void {
   scan.handing.push(handing(call, site.fns, frames, receiversOf(node, call)));
   callbacksHanded(call, frames, scan);
   unnamedWrites(node, call, frames, scan);
+  callParams(node, frames, scan);
   boundInto(node, frames, scan);
   for (const fn of site.fns) addTo(scan.callers, fn, site);
   tagSink(call, frames, scan);
@@ -1372,6 +1420,7 @@ const VISITS: Record<string, Visit> = {
     listInto(node.right, frames, scan);
   },
   Property: onKey,
+  ObjectExpression: tweenParams,
   FunctionDeclaration: seenFn,
   FunctionExpression: seenFn,
   ArrowFunctionExpression: onArrow,
@@ -1467,9 +1516,18 @@ function namesGiven(node: Ast, scan: Scan): void {
     looseInto(node.left, scan);
 }
 
+const KEYS = new Set(["Property", "PropertyDefinition", "MethodDefinition"]);
+
+// A key given a name, a call's result or a getter may hold a function no scan follows to it.
+function keyedLoose(node: Ast, [name, value]: [string, unknown], scan: Scan): void {
+  if (KEYS.has(node.type) && name && (node.kind === "get" || carries(value)))
+    scan.looseKeys.add(name);
+}
+
 function collectNames(node: Ast, scan: Scan): void {
-  const naming = NAMING[node.type];
-  if (naming) nameFunction(...naming(node), scan);
+  const naming = NAMING[node.type]?.(node);
+  if (naming) nameFunction(...naming, scan);
+  if (naming) keyedLoose(node, naming, scan);
   namesGiven(node, scan);
   for (const child of childrenOf(node)) collectNames(child, scan);
 }

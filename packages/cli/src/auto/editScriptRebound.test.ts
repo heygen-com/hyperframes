@@ -90,6 +90,50 @@ const UNMODELLED: [string, string][] = [
 
 const SET_FILL = "function setFill(o) {\n    o.fill = P.color;\n  }";
 const MAKE_FILL = "const mk = () => (o) => {\n    o.fill = P.color;\n  };";
+const F_FILL = "function f(v) {\n    v.fill = P.color;\n  }";
+const MORE_WRITES: [string, string][] = [
+  ["a key given a named function", `${F_FILL}\n  const o = { to: f };\n  o.to(look);`],
+  ["a key given a curried helper", `${MAKE_FILL}\n  const o = { to: mk() };\n  o.to(look);`],
+  [
+    "a class field given a curried helper",
+    `${MAKE_FILL}\n  class W {\n    to = mk();\n  }\n  new W().to(look);`,
+  ],
+  [
+    "a class field given a named function",
+    `${F_FILL}\n  class W {\n    to = f;\n  }\n  new W().to(look);`,
+  ],
+  [
+    "a key given a list's element",
+    `${F_FILL}\n  const fs = [f];\n  const o = { to: fs[0] };\n  o.to(look);`,
+  ],
+  [
+    "a key given a parameter",
+    `${F_FILL}\n  function use(g) {\n    const o = { to: g };\n    o.to(look);\n  }\n  use(f);`,
+  ],
+  [
+    "a getter",
+    "const h = {\n    get to() {\n      return (v) => {\n        v.fill = P.color;\n      };\n    },\n  };\n  h.to(look);",
+  ],
+  [
+    "a tween's complete params",
+    `${SET_FILL}\n  gsap.set("#title", { x: 0, onComplete: setFill, onCompleteParams: [look] });`,
+  ],
+  [
+    "a tween's start params",
+    `${SET_FILL}\n  gsap.to("#title", { x: 0, duration: 1, onStart: setFill, onStartParams: [look] });`,
+  ],
+  ["a timeline call's params", `${SET_FILL}\n  gsap.timeline().call(setFill, [look], 0);`],
+  ["a call forwarded twice", `${SET_FILL}\n  setFill.call.call(setFill, null, look);`],
+  ["a call forwarded once", `${SET_FILL}\n  setFill.call(null, look);`],
+  [
+    "a function's arguments",
+    "function setFill() {\n    arguments[0].fill = P.color;\n  }\n  setFill(look);",
+  ],
+  [
+    "a name given a function's arguments",
+    "function setFill() {\n    const a = arguments;\n    a[0].fill = P.color;\n  }\n  setFill(look);",
+  ],
+];
 const WRITES: [string, string][] = [
   ["a helper's parameter", `${LOOK}\n  ${SET_FILL}\n  setFill(look);`],
   [
@@ -121,6 +165,7 @@ const WRITES: [string, string][] = [
     "a class's method",
     `${LOOK}\n  class W {\n    set(o) {\n      o.fill = P.color;\n    }\n  }\n  new W().set(look);`,
   ],
+  ...MORE_WRITES.map(([how, write]): [string, string] => [how, `${LOOK}\n  ${write}`]),
 ];
 
 describe("a kept form's names stand for what they stood for", () => {

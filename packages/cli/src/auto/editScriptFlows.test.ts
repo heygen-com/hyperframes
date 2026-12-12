@@ -311,6 +311,8 @@ describe("a value is judged however an edit reaches the object a sink reads", ()
   );
 
   const before = (line: string) => [P_LINE, `${line}\n  ${P_LINE}`] as const;
+  const F = `function f(v) {\n    v.avatar = ${FAR};\n  }`;
+  const MK = `const mk = () => (v) => {\n    v.avatar = ${FAR};\n  };`;
 
   it.each([
     [
@@ -359,6 +361,49 @@ describe("a value is judged however an edit reaches the object a sink reads", ()
         `class W {\n    set(o) {\n      o.avatar = ${FAR};\n    }\n  }\n  new W().set(DEFAULTS);`,
       ),
     ],
+    ["a key given a named function", ...before(`${F}\n  const o = { to: f };\n  o.to(DEFAULTS);`)],
+    [
+      "a key given a curried helper",
+      ...before(`${MK}\n  const o = { to: mk() };\n  o.to(DEFAULTS);`),
+    ],
+    [
+      "a class field given a curried helper",
+      ...before(`${MK}\n  class W {\n    to = mk();\n  }\n  new W().to(DEFAULTS);`),
+    ],
+    [
+      "a class field given a named function",
+      ...before(`${F}\n  class W {\n    to = f;\n  }\n  new W().to(DEFAULTS);`),
+    ],
+    [
+      "a key given a list's element",
+      ...before(`${F}\n  const fs = [f];\n  const o = { to: fs[0] };\n  o.to(DEFAULTS);`),
+    ],
+    [
+      "a key given a parameter",
+      ...before(
+        `${F}\n  function use(g) {\n    const o = { to: g };\n    o.to(DEFAULTS);\n  }\n  use(f);`,
+      ),
+    ],
+    [
+      "a getter",
+      ...before(
+        `const h = {\n    get to() {\n      return (v) => {\n        v.avatar = ${FAR};\n      };\n    },\n  };\n  h.to(DEFAULTS);`,
+      ),
+    ],
+    [
+      "a tween's complete params",
+      ...before(
+        `${F}\n  gsap.set("#title", { x: 0, onComplete: f, onCompleteParams: [DEFAULTS] });`,
+      ),
+    ],
+    [
+      "a tween's start params",
+      ...before(
+        `${F}\n  gsap.to("#title", { x: 0, duration: 1, onStart: f, onStartParams: [DEFAULTS] });`,
+      ),
+    ],
+    ["a timeline call's params", ...before(`${F}\n  gsap.timeline().call(f, [DEFAULTS], 0);`)],
+    ["a call forwarded twice", ...before(`${F}\n  f.call.call(f, null, DEFAULTS);`)],
   ])("refuses a value built in code written into the defaults through %s", (_, old, now) => {
     refused(PAGE, old, now);
   });
