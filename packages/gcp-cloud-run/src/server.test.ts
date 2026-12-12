@@ -135,9 +135,21 @@ function depsWith(
 }
 
 describe("plan prefix length", () => {
-  it("plans with a prefix whose longest chunk name is GCS's 1,024 bytes, and refuses one byte more before reading anything", async () => {
+  it("completes a real plan when the longest artifact name is GCS's 1,024 bytes, and refuses one byte more before any storage access", async () => {
     const plan = async (nameBytes: number) => {
       const gcs = new FakeGcs();
+      const root = mkTmp("hf-prefix-boundary-");
+      const planV2WithPublisher = async (
+        _projectDir: string,
+        _config: unknown,
+        publisher: PlanV2ArtifactPublisher,
+      ): Promise<PlanV2Manifest> => {
+        const v1Dir = join(root, "v1");
+        makeMinimalV1PlanDir(v1Dir, true);
+        return publishPlanV2FromExecutionPlan(v1Dir, publisher);
+      };
+      await seedProjectTar(gcs, "gs://b/project.tar.gz");
+      const opsBeforePlan = gcs.ops.length;
       const outcome = await dispatch(
         {
           Action: "plan",
@@ -145,15 +157,27 @@ describe("plan prefix length", () => {
           PlanOutputGcsPrefix: `gs://b/${"p".repeat(nameBytes)}/`,
           Config: { fps: 30, width: 640, height: 360, format: "mp4" },
         },
-        depsWith(gcs, {}),
+        depsWith(gcs, { planV2WithPublisher }),
       ).catch((error: unknown) => error);
-      return { gcs, outcome };
+      return { gcs, opsAfterSeed: gcs.ops.slice(opsBeforePlan), outcome };
     };
-    // An mp4 chunk name adds "/chunks/0000-" + a 6-character attempt + ".mp4": 23 bytes.
-    expect((await plan(1024 - 23)).outcome).not.toMatchObject({ name: "GCS_NAME_TOO_LONG" });
-    const tooLong = await plan(1024 - 22);
+
+    // A plan v2 artifact name adds "/v2/artifacts/sha256/<2-hex>/<64-hex>": 88 bytes.
+    const atBoundary = await plan(1024 - 88);
+    expect(atBoundary.outcome).toMatchObject({
+      Action: "plan",
+      PlanProtocol: "v2",
+      ChunkCount: 1,
+    });
+    const uploadedKeyBytes = atBoundary.opsAfterSeed
+      .filter((op) => op.kind === "upload")
+      .map((op) => Buffer.byteLength(op.uri.replace(/^gs:\/\/[^/]+\//, "")));
+    expect(uploadedKeyBytes.length).toBeGreaterThan(0);
+    expect(Math.max(...uploadedKeyBytes)).toBe(1024);
+
+    const tooLong = await plan(1024 - 87);
     expect(tooLong.outcome).toMatchObject({ name: "GCS_NAME_TOO_LONG" });
-    expect(tooLong.gcs.ops).toEqual([]);
+    expect(tooLong.opsAfterSeed).toEqual([]);
   });
 });
 
