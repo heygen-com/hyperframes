@@ -577,7 +577,8 @@ ru and uk; `auto` uses whisper for any other `--language`. If Parakeet fails und
 `auto`, the run says why, names the repair command, and uses whisper. Transcript files are imported and
 normalized instead: whisper.cpp JSON, OpenAI Whisper API JSON with word
 timestamps, SRT, and VTT all land as the same `[{text, start, end}]` word array
-in `transcript.json`. If the project has caption HTML, it is patched
+in `transcript.json`. SRT import strips formatting such as `<i>` and keeps
+comparisons such as `2 < 3` in the caption text. If the project has caption HTML, it is patched
 automatically.
 
 Word-level transcripts get grouped into readable cues at sentence boundaries.
