@@ -4068,6 +4068,37 @@ describe("STUDIO-5433 — ffprobe failure includes src URL for attribution", () 
     // Original ffprobe diagnostic must still be present so failure classifiers
     // downstream (e.g. hyperframes_render_metrics.py) continue to match.
     expect(message).toMatch(/ffprobe|Invalid data|No video stream/i);
+    // The message stays redacted; the CLI names the file from this field instead.
+    expect((thrown as { mediaSrc?: unknown }).mediaSrc).toBe("assets/clip.mp4");
+  });
+
+  it.each([
+    ["../assets/take.mp4", "assets/take.mp4"],
+    ["../assets/my%20clip.mp4", "assets/my clip.mp4"],
+  ])("names a sub-composition's corrupt %s from the project folder", async (src, file) => {
+    const projectDir = mkdtempSync(join(tmpdir(), "hf-corrupt-sub-video-"));
+    try {
+      mkdirSync(join(projectDir, "assets"));
+      mkdirSync(join(projectDir, "compositions"));
+      writeFileSync(join(projectDir, file), "");
+      writeFileSync(
+        join(projectDir, "index.html"),
+        `<html><body><div data-composition-id="root" data-width="320" data-height="180" data-duration="1"><div data-composition-id="scene" data-composition-src="compositions/scene.html" data-start="0" data-duration="1"></div></div></body></html>`,
+      );
+      writeFileSync(
+        join(projectDir, "compositions", "scene.html"),
+        `<html><body><div data-composition-id="scene" data-width="320" data-height="180" data-duration="1"><video id="take" src="${src}" data-start="0" data-duration="1"></video></div></body></html>`,
+      );
+      const thrown = await compileForRender(
+        projectDir,
+        join(projectDir, "index.html"),
+        projectDir,
+      ).catch((error: unknown) => error);
+      expect(thrown).toBeInstanceOf(Error);
+      expect((thrown as { mediaSrc?: unknown }).mediaSrc).toBe(file);
+    } finally {
+      rmSync(projectDir, { recursive: true, force: true });
+    }
   });
 
   // The STUDIO-5433 case is a remote src, and that is the shape whose
