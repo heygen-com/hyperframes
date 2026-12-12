@@ -2634,6 +2634,10 @@ describe("render command explicit composition", () => {
           String(line).includes("Render cancelled: render_cancelled_parent_exited"),
         ),
       ).toEqual([["Render cancelled: render_cancelled_parent_exited\n"]]);
+      const printed = stderr.mock.calls.map(([line]) => String(line));
+      expect(
+        printed[printed.indexOf("Render cancelled: render_cancelled_parent_exited\n") + 1],
+      ).toContain("HYPERFRAMES_RENDER_DETACHED=1");
     } finally {
       releasePreparation();
       const { consumeCommandResult } = await import("../utils/commandResult.js");

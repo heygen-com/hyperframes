@@ -147,7 +147,10 @@ import { chromeLaunchRemediation } from "../browser/linuxDeps.js";
 import { macosOldChromeCrashRemediation } from "../browser/macosOldChromeCrash.js";
 import { windowsChromeCrashRemediation } from "../browser/windowsCrash.js";
 import { killOrphanedProcessesForRender } from "../utils/orphanCleanup.js";
-import { createRenderCancellationScope } from "../utils/renderCancellation.js";
+import {
+  createRenderCancellationScope,
+  renderCancellationAdvice,
+} from "../utils/renderCancellation.js";
 import { audioLoweredWarning } from "../utils/audioLoweredWarning.js";
 import {
   markRenderSucceeded,
@@ -534,6 +537,8 @@ export default defineCommand({
         const reason = cancellation.signal.reason;
         const message = reason instanceof Error ? reason.message : String(reason);
         process.stderr.write(`Render cancelled: ${message}\n`);
+        const advice = renderCancellationAdvice(message);
+        if (advice) process.stderr.write(`${terminalLines(advice)}\n`);
         recordFailure(`Render cancelled: ${message}`);
         requestCliExit(1);
       }

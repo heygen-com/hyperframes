@@ -50,6 +50,15 @@ export function stoppedByCancelSignal(stop: {
   return RENDER_CANCELLATION_SIGNALS.some((signal) => signal === stop.signal);
 }
 
+export function renderCancellationAdvice(reason: string): string | null {
+  if (reason !== "render_cancelled_parent_exited") return null;
+  return (
+    "A process that started this render (its launcher, or a shell above it) exited, so the render stopped with it. " +
+    "To keep a render running after its launcher exits, set HYPERFRAMES_RENDER_DETACHED=1 and start it in its own process group; " +
+    "nohup or & alone does not do that."
+  );
+}
+
 function captureAncestors(
   pid: number,
   lookupParentPid: (pid: number) => number | null,
