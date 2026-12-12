@@ -9,7 +9,9 @@ There is no `npx hyperframes sfx` command. SFX is never generated — it is retr
 
 ## Licences
 
-Only **CC0** and **CC BY** sounds are used: never NonCommercial, ShareAlike or NoDerivatives. Each CC BY sound is credited in the project's `assets/sfx/CREDITS.md` (title, creator, licence, source link; for `resolve`, in a `CREDITS.md` beside the sound files it saves) and its `audio_meta.sfx[]` entry carries `license` and `credit`. Tell the person to include those credits wherever the video is published.
+**Openverse** results are limited to **CC0** and **CC BY**. Each CC BY sound is credited in the project's `assets/sfx/CREDITS.md` (title, creator, licence, source link) or, for `resolve`, in a `CREDITS.md` beside the saved sounds. The audio engine also records `license` and `credit` in `audio_meta.sfx[]`. Include the credits wherever the video is published.
+
+**Bundled sounds** use the Pixabay Content License. See the [bundled credits](../assets/sfx/CREDITS.md) for the file list. If a project requires CC0 or CC BY, check `audio_meta.sfx[]` for entries with `source: "local"` and replace those sounds before publishing.
 
 ## Cues — request → meta
 
@@ -37,7 +39,7 @@ One search per distinct effect name (20 results, `license=cc0,by`; each result's
 
 ## Bundled library (fallback)
 
-21 curated files in `assets/sfx/`, indexed by `manifest.json` — `{ file, duration, description }` per key (e.g. `whoosh`, `pop`, `click`, `chime`, `riser`, `impact-bass-1`, `glitch-1`, `typing`, …). A cue name resolves by **manifest key, file basename, or slug**, so `whoosh`, `whoosh.mp3`, or `"ui click"` (→ slug) all match. Matched files are copied into the project's `assets/sfx/`; `duration_s` comes from the manifest, so timing is known **offline** — e.g. `riser` is 10.03s, so trigger it at `climax − 10.03s`. The manifest's `description` field carries placement hints per effect; read `assets/sfx/manifest.json` for the full set and usage.
+The bundled library is indexed by `assets/sfx/manifest.json`. Each entry lists `file`, `duration` and `description`. A cue can use a **manifest key, file basename or slug**, so `whoosh`, `whoosh.mp3` and `"whoosh short"` all match bundled sounds. The engine copies matched files into the project's `assets/sfx/` and reads `duration_s` from the manifest. This keeps timing available **offline**. For example, trigger the 10.03-second `riser` at (climax − 10.03s). The `description` field includes placement hints for each effect.
 
 ## Rules
 
