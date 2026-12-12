@@ -91,14 +91,24 @@ async function wholeFramesAndShutterSweep(
   return { wholeFrames, sweep };
 }
 
+async function settlePair<A, B>(first: Promise<A>, second: Promise<B>): Promise<[A, B]> {
+  const [a, b] = await Promise.allSettled([first, second]);
+  if (a.status === "rejected") throw a.reason;
+  if (b.status === "rejected") throw b.reason;
+  return [a.value, b.value];
+}
+
 export async function measureOutside(
   browser: Browser,
   f: BlurFixture,
   t: number,
   tier?: Tier,
 ): Promise<Measured> {
-  const { wholeFrames, sweep } = await wholeFramesAndShutterSweep(await referencePage(f), t);
-  const onFrame = await onFreshPage(browser, f, "on", (p) => captureFrame(p, t), tier);
+  const refPage = await referencePage(f);
+  const [{ wholeFrames, sweep }, onFrame] = await settlePair(
+    wholeFramesAndShutterSweep(refPage, t),
+    onFreshPage(browser, f, "on", (p) => captureFrame(p, t), tier),
+  );
   const reference = wholeFrames[INVARIANTS.radiusFrames];
   if (!reference) throw new Error("missing reference frame");
   const mask = trailMask([...wholeFrames, ...sweep], radiusPx(f));
@@ -192,10 +202,11 @@ export async function measureInside(
   t: number,
   tier?: Tier,
 ): Promise<Measured> {
-  const samples = await captureInOrder(await referencePage(f), shutterTimes(t), {
-    subFrameDivisions: SUB_FRAME_DIVISIONS,
-  });
-  const onFrame = await onFreshPage(browser, f, "on", (p) => captureFrame(p, t), tier);
+  const refPage = await referencePage(f);
+  const [samples, onFrame] = await settlePair(
+    captureInOrder(refPage, shutterTimes(t), { subFrameDivisions: SUB_FRAME_DIVISIONS }),
+    onFreshPage(browser, f, "on", (p) => captureFrame(p, t), tier),
+  );
   const reference = meanFrame(samples);
   const mask = trailMask(samples, radiusPx(f));
   const d = compareTiles(reference, onFrame, mask, "inside", {
