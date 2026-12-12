@@ -298,6 +298,21 @@ test("Linux CI jobs restore Bun cache before installing workspace dependencies",
   );
 });
 
+// fails without the fix: flake-gate ran OpenCV measure tests without restoring opencv-test-cache, failing 10/10 on CI.
+test("flake-gate restores opencv-test-cache before rerunning changed test files", () => {
+  const gate = load(join(workflowsDir, "ci.yml")).jobs["flake-gate"];
+  assert.ok(gate, "flake-gate job must exist");
+  const opencvIndex = gate.steps.findIndex(
+    (step) => step.uses === "./.github/actions/opencv-test-cache",
+  );
+  const runIndex = gate.steps.findIndex((step) =>
+    String(step.run).includes("flake-gate.mjs --base"),
+  );
+  assert.ok(opencvIndex >= 0, "flake-gate must invoke ./.github/actions/opencv-test-cache");
+  assert.ok(opencvIndex < runIndex, "opencv-test-cache must run before flake-gate.mjs");
+  assert.equal(gate.steps[opencvIndex].if, "steps.plan.outputs.any == 'true'");
+});
+
 // fails without the fix: test-support ran studio-server, aws-lambda, and gcp-cloud-run (~111 s)
 // serially after test:scripts and 7 other packages, behind a full-history checkout and Chrome setup.
 test("test-server runs server and cloud tests in parallel with test-support without Chrome or full history", () => {
