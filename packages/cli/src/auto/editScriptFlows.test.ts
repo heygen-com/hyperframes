@@ -416,12 +416,13 @@ describe("a function a sink shows as its code is judged as a value built in code
   function wrap(s) {
     return "<b>" + s + "</b>";
   }
-  let html = wrap("Sample");
+  const SAY = "Sample";
+  let html = wrap(SAY);
   title.innerHTML = html;
   document.getElementById("pic").src = P.avatar;
   title.style.setProperty("--green", P.green);`);
   const RETURN = 'return "<b>" + s + "</b>";';
-  const HTML = 'let html = wrap("Sample");';
+  const HTML = "let html = wrap(SAY);";
   const P_LINE = "const P = Object.assign({}, DEFAULTS, window.__EFFECT_PARAMS || {});";
   const FN = "() => tl.play()";
   const then = (line: string) => [HTML, `${HTML}\n  ${line}`] as const;
@@ -431,6 +432,16 @@ describe("a function a sink shows as its code is judged as a value built in code
       "returned by the markup's helper beside its words",
       RETURN,
       `return Date.now() > 0 ? ${FN} : "<b>" + s + "</b>";`,
+    ],
+    [
+      "returned by the markup's helper in a logical branch",
+      RETURN,
+      `return ("<b>" + s + "</b>") || ${FN};`,
+    ],
+    [
+      "returned by the markup's helper through a name",
+      RETURN,
+      `const f = ${FN};\n    return Date.now() > 0 ? f : "<b>" + s + "</b>";`,
     ],
     ["given to the markup's name", ...then(`html = ${FN};`)],
     ["in a branch", ...then(`html = Date.now() > 0 ? ${FN} : html;`)],
@@ -444,7 +455,7 @@ describe("a function a sink shows as its code is judged as a value built in code
   });
 
   it.each([
-    ["new words for the helper", HTML, 'let html = wrap("Yours");'],
+    ["new words for the helper", 'const SAY = "Sample";', 'const SAY = "Yours";'],
     ["another colour", 'green: "#2bd46b"', 'green: "#ff3355"'],
   ])("keeps %s", (_, old, now) => {
     kept(PAGE, old, now);

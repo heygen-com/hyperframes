@@ -44,8 +44,30 @@ export function calleeName(call: Ast): string {
     : "";
 }
 
-const elementOf = (call: Ast): unknown[] | null =>
-  ELEMENTS.has(calleeName(call)) ? [(call.callee as Ast).object] : null;
+const returnOf = (fn: unknown): Ast => ({ type: "ReturnOf", fn });
+
+const carried = (node: unknown): Ast => ({ type: "Carried", node });
+
+const handedOver = (one: unknown): Ast => {
+  if (isAst(one) && isFunctionNode(one)) return returnOf(one);
+  return carried(isAst(one) && one.type === "SpreadElement" ? one.argument : one);
+};
+
+// A call no rule covers may give back its object, anything it is handed, or what a function it is handed returns.
+function callFlows(call: Ast, callee: Ast, args: unknown[]): unknown[] {
+  if (ELEMENTS.has(calleeName(call))) return [callee.object];
+  const own =
+    callee.type === "MemberExpression" ? carried(callee.object) : { type: "Result", callee };
+  return [own, ...args.map(handedOver)];
+}
+
+const called = (node: Ast) => callFlows(node, node.callee as Ast, node.arguments as unknown[]);
+
+const objectFlows = (node: Ast) =>
+  (node.properties as Ast[]).map((one) => {
+    if (one.type !== "Property") return one;
+    return one.kind === "get" ? returnOf(one.value) : one.value;
+  });
 
 type Flows = Record<string, (node: Ast) => unknown[] | null>;
 
@@ -54,18 +76,22 @@ const FLOWS: Flows = {
   LogicalExpression: (node) => [node.left, node.right],
   SequenceExpression: (node) => (node.expressions as unknown[]).slice(-1),
   ArrayExpression: (node) => node.elements as unknown[],
-  ObjectExpression: (node) =>
-    (node.properties as Ast[]).map((one) => (one.type === "Property" ? one.value : one)),
+  ObjectExpression: objectFlows,
   SpreadElement: (node) => [node.argument],
   AssignmentExpression: (node) => [node.right],
   AwaitExpression: (node) => [node.argument],
   ChainExpression: (node) => [node.expression],
   ParenthesizedExpression: (node) => [node.expression],
-  CallExpression: elementOf,
+  CallExpression: called,
+  NewExpression: called,
+  TaggedTemplateExpression: (node) => [
+    { type: "Result", callee: node.tag },
+    ...((node.quasi as Ast).expressions as unknown[]).map(handedOver),
+  ],
 };
 
-const isLeaf = (node: Ast) =>
-  node.type === "Identifier" || node.type === "MemberExpression" || isFunctionNode(node);
+const LEAVES = new Set(["Identifier", "MemberExpression", "ReturnOf", "Carried", "Result"]);
+const isLeaf = (node: Ast) => LEAVES.has(node.type) || isFunctionNode(node);
 
 function leavesBy(node: unknown, flows: Flows): Ast[] {
   const out: Ast[] = [];

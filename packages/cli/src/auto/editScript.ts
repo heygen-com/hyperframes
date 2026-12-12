@@ -36,6 +36,7 @@ import {
   patternLeaves,
   scopeFor,
   scopeOf,
+  sloppyScript,
   varsIn,
 } from "./editScope.js";
 import {
@@ -846,7 +847,9 @@ export function scriptTree(code: string, goal: "script" | "module"): Ast | null 
 
 function classicForms(tree: Ast, into: Reach): void {
   const lexical = lexicalIn(tree.body as unknown[]);
-  const vars = [...varsIn(tree, new Set(), true)].filter((name) => !lexical.includes(name));
+  const vars = [...varsIn(tree, new Set(), sloppyScript(tree))].filter(
+    (name) => !lexical.includes(name),
+  );
   for (const name of vars) bump(into.forms, `a var at a script's top level ("${name}")`);
   for (const name of [...lexical, ...vars])
     if (windowName(name)) bump(into.forms, `the global "${name}" declared`);

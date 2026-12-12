@@ -13,7 +13,16 @@ import {
   valueLeaves,
   writtenAt,
 } from "./editFlows.js";
-import { type Ast, childrenOf, isAst, nameOf, patternLeaves, scopeOf } from "./editScope.js";
+import {
+  type Ast,
+  childrenOf,
+  isAst,
+  isFunctionBody,
+  liftedOut,
+  nameOf,
+  patternLeaves,
+  scopeOf,
+} from "./editScope.js";
 
 interface Binding {
   name: string;
@@ -50,6 +59,12 @@ interface Spot {
   binding: Binding;
 }
 
+/** A call by name, or a named callback handed to a list's loop, with what each parameter is given. */
+interface Site {
+  callee: Ast;
+  args: unknown[];
+}
+
 interface Page {
   refs: WeakMap<Ast, Binding>;
   parents: WeakMap<Ast, Ast | null>;
@@ -65,6 +80,8 @@ interface Page {
   keyed: Set<Binding>;
   results: Map<object, Binding>;
   settings: Settings;
+  lifted: WeakMap<Ast, Binding>;
+  calls: Site[];
 }
 
 type Kept = (word: string) => boolean;
@@ -166,6 +183,16 @@ function framesIn(node: Ast, frames: Frame[]): Frame[] {
   return own && !shared ? [...frames, { node, names: own }] : frames;
 }
 
+const holdsVars = (node: Ast) => isFunctionBody(node) || node.type === "Program";
+
+// A sloppy block's function is copied, when its block runs, to the name its function or script declares.
+function liftedTo(page: Page, node: Ast, frames: Frame[], tree: number): void {
+  if (node.type !== "FunctionDeclaration" || !liftedOut(node)) return;
+  let at = frames.length - 1;
+  while (at >= 0 && !holdsVars((frames[at] as Frame).node)) at -= 1;
+  page.lifted.set(node, resolve(page, nameOf(node.id) ?? "", frames.slice(0, at + 1), tree));
+}
+
 function visit(
   page: Page,
   node: Ast,
@@ -177,6 +204,7 @@ function visit(
   page.parents.set(node, parent);
   page.trees.set(node, tree);
   if (node.type === "Identifier") return visitName(page, node, frames, tree, key);
+  liftedTo(page, node, frames, tree);
   const inner = framesIn(node, frames);
   // A switch's cases declare names for the cases only: its discriminant is read in the scope around it.
   for (const child of childrenOf(node, NOT_NAMES[node.type]?.(node) ?? []))
@@ -279,11 +307,18 @@ function parameters(page: Page, fn: Ast): void {
   });
 }
 
-function named(page: Page, node: Ast, how: string): void {
-  const binding = isName(node.id) ? page.refs.get(node.id) : undefined;
+function sourced(page: Page, binding: Binding | undefined, node: Ast, how: string): void {
   if (!binding) return;
   binding.sources.push({ how, nodes: [node], site: node.id as Ast });
   page.aliases.push([resultOf(page, binding), resultOf(page, node)]);
+}
+
+const named = (page: Page, node: Ast, how: string) =>
+  sourced(page, isName(node.id) ? page.refs.get(node.id) : undefined, node, how);
+
+function declaredFunction(page: Page, node: Ast): void {
+  named(page, node, "function");
+  sourced(page, page.lifted.get(node), node, "lifted function");
 }
 
 const isWindow = (page: Page, node: unknown): boolean =>
@@ -302,24 +337,35 @@ function globalAt(page: Page, node: Ast): Binding | null {
   return (node.object as Ast).type === "ThisExpression" ? (page.globals.get(name) ?? null) : null;
 }
 
-function holderOf(page: Page, leaf: Ast): Binding | undefined {
-  if (leaf.type === "Identifier") return page.refs.get(leaf);
+const listed = (one: Binding | undefined): Binding[] => (one ? [one] : []);
+
+function holderOf(page: Page, leaf: Ast): Binding[] {
+  if (leaf.type === "Identifier") return listed(page.refs.get(leaf));
+  if (leaf.type === "ReturnOf") return [resultOf(page, leaf.fn as Ast)];
+  if (leaf.type === "Carried") return holdersOf(page, leaf.node);
   const callee = leaf.callee as Ast;
-  if (isFunctionLike(callee)) return resultOf(page, callee);
+  if (isFunctionLike(callee)) return [resultOf(page, callee)];
   const binding = isName(callee) ? page.refs.get(callee) : undefined;
-  return binding && resultOf(page, binding);
+  return listed(binding).map((one) => resultOf(page, one));
 }
 
-// An element's member is what its list holds. A named member is not followed back to its object, so writing an
-// element's style or dataset leaves the element's names alone.
+const CONTAINERS = new Set(["ObjectExpression", "ArrayExpression"]);
+const holding = (binding: Binding) =>
+  binding.sources.some((source) =>
+    source.nodes.some(
+      (node) => isAst(node) && CONTAINERS.has(node.type) && valueLeaves(node).length > 0,
+    ),
+  );
+
+// An element's member is what its list holds. A named member is followed back only to a name given a literal object
+// or list of names, so writing an element's style or dataset leaves the element's names alone.
 function holdersAt(page: Page, leaf: Ast): Binding[] {
-  if (leaf.type !== "MemberExpression") {
-    const one = holderOf(page, leaf);
-    return one ? [one] : [];
-  }
+  if (leaf.type !== "MemberExpression") return holderOf(page, leaf);
   const global = globalAt(page, leaf);
   if (global) return [global];
-  return leaf.computed && !isWindow(page, leaf.object) ? holdersOf(page, leaf.object) : [];
+  if (isWindow(page, leaf.object)) return [];
+  if (leaf.computed) return holdersOf(page, leaf.object);
+  return isName(leaf.object) ? holdersOf(page, leaf.object).filter(holding) : [];
 }
 
 // A name holding a function is linked through what calling it gives back, not as the function itself.
@@ -424,14 +470,23 @@ function mutated(page: Page, call: Ast): void {
   }
 }
 
+function listHanded(from: number, list: unknown): unknown[] {
+  const args: unknown[] = [];
+  args[from] = list;
+  args[from + 2] = list;
+  return args;
+}
+
 // A callback handed to a list's own loop is given the list's elements and the list.
 function iterated(page: Page, call: Ast): void {
   const name = calleeName(call);
   const fn = (call.arguments as unknown[])[0];
-  if (!ITERATES.has(name) || !isAst(fn) || !isFunctionLike(fn)) return;
-  const params = fn.params as unknown[];
+  if (!ITERATES.has(name) || !isAst(fn)) return;
   const from = name.startsWith("reduce") ? 1 : 0;
   const list = (call.callee as Ast).object;
+  if (isName(fn)) page.calls.push({ callee: fn, args: listHanded(from, list) });
+  if (!isFunctionLike(fn)) return;
+  const params = fn.params as unknown[];
   linked(page, params[from], list);
   linked(page, params[from + 2], list);
 }
@@ -455,7 +510,13 @@ function defined(page: Page, call: Ast): void {
   global?.sources.push({ how: "define", nodes: [(call.arguments as unknown[])[2] ?? null] });
 }
 
+function sited(page: Page, call: Ast): void {
+  if (isName(call.callee))
+    page.calls.push({ callee: call.callee, args: call.arguments as unknown[] });
+}
+
 function called(page: Page, call: Ast): void {
+  sited(page, call);
   mutated(page, call);
   iterated(page, call);
   defined(page, call);
@@ -482,18 +543,123 @@ function returned(page: Page, node: Ast): void {
   if (fn) linkTo(page, resultOf(page, fn), node.argument);
 }
 
+function addTo<V>(map: Map<Binding, V[]>, key: Binding, value: V): void {
+  const list = map.get(key);
+  if (list) list.push(value);
+  else map.set(key, [value]);
+}
+
+// What the browser's own objects and functions hold or give back links none of the page's names to one another.
+function browserNames(page: Page): Set<object> {
+  const out = new Set<object>();
+  for (const one of page.globals.values())
+    if (!one.sources.length && !WINDOWS.has(one.name)) out.add(one);
+  for (const [of, result] of page.results) if (out.has(of)) out.add(result);
+  return out;
+}
+
 function sharing(page: Page): Map<Binding, Binding[]> {
   const edges = new Map<Binding, Binding[]>();
-  const link = (one: Binding, other: Binding) => {
-    const list = edges.get(one);
-    if (list) list.push(other);
-    else edges.set(one, [other]);
-  };
+  const browser = browserNames(page);
   for (const [one, other] of page.aliases) {
-    link(one, other);
-    link(other, one);
+    if (browser.has(one) || browser.has(other)) continue;
+    addTo(edges, one, other);
+    addTo(edges, other, one);
   }
   return edges;
+}
+
+interface Passed {
+  fn: Ast;
+  args: unknown[];
+}
+
+const fnsAt = (page: Page, leaf: Ast, seen: Set<Binding>): Ast[] => {
+  if (isFunctionLike(leaf)) return [leaf];
+  return isName(leaf) ? fnsOf(page, page.refs.get(leaf), seen) : [];
+};
+
+/** The functions a name may hold: those it is given, directly or through other names. */
+function fnsOf(page: Page, binding: Binding | undefined, seen = new Set<Binding>()): Ast[] {
+  if (!binding || seen.has(binding)) return [];
+  seen.add(binding);
+  return binding.sources.flatMap((source) => [
+    ...source.nodes.flatMap(valueLeaves).flatMap((leaf) => fnsAt(page, leaf, seen)),
+    ...fnsOf(page, source.link, seen),
+  ]);
+}
+
+function givenTo(param: unknown, at: number, args: unknown[]): unknown[] {
+  if (args.some((one) => isAst(one) && one.type === "SpreadElement")) return args;
+  return isAst(param) && param.type === "RestElement" ? args.slice(at) : [args[at]];
+}
+
+/** What each parameter is handed where its function is called by name. */
+function passedBy(page: Page): Map<Binding, [unknown, Passed][]> {
+  const out = new Map<Binding, [unknown, Passed][]>();
+  for (const { callee, args } of page.calls)
+    for (const fn of fnsOf(page, page.refs.get(callee)))
+      (fn.params as unknown[]).forEach((param, at) => {
+        const handed = givenTo(param, at, args);
+        for (const binding of identifiers(param).flatMap((leaf) => listed(page.refs.get(leaf))))
+          for (const arg of handed) addTo(out, binding, [arg, { fn, args }]);
+      });
+  return out;
+}
+
+// A write of a parameter's value is words alone where every argument it stands for is.
+function plainAt(page: Page, nodes: unknown[], { fn, args }: Passed): boolean {
+  const params = fn.params as unknown[];
+  const argOf = (node: unknown) =>
+    isName(node)
+      ? params.findIndex((one) => isName(one) && page.refs.get(one) === page.refs.get(node))
+      : -1;
+  return nodes.every(
+    (node) => wordsOnly(node, page.kept) || wordsOnly(args[argOf(node)], page.kept),
+  );
+}
+
+function groupOf(edges: Map<Binding, Binding[]>, groups: Map<Binding, Binding[]>, of: Binding) {
+  const known = groups.get(of);
+  if (known) return known;
+  const names = [...reach(edges, [of])];
+  for (const one of names) groups.set(one, names);
+  return names;
+}
+
+interface Handing {
+  edges: Map<Binding, Binding[]>;
+  groups: Map<Binding, Binding[]>;
+  passed: Map<Binding, [unknown, Passed][]>;
+  done: Map<Source, Set<Binding>>;
+}
+
+function unseen(done: Map<Source, Set<Binding>>, write: Write): boolean {
+  const seen = done.get(write.source) ?? new Set<Binding>();
+  done.set(write.source, seen);
+  return seen.size < seen.add(write.binding).size;
+}
+
+function handedWrites(page: Page, write: Write, hand: Handing): Write[] {
+  const out: Write[] = [];
+  for (const name of groupOf(hand.edges, hand.groups, write.binding))
+    for (const [arg, at] of hand.passed.get(name) ?? [])
+      if (!plainAt(page, write.source.nodes, at))
+        for (const binding of holdersOf(page, arg)) out.push({ binding, source: write.source });
+  return out.filter((one) => unseen(hand.done, one));
+}
+
+/** A helper called by name more than this many deep passes its writes no further. */
+const ROUNDS = 4;
+
+// A function called by name writes into what it is handed: a write into its parameter is one into each argument.
+function callWrites(page: Page, edges: Map<Binding, Binding[]>): void {
+  const hand: Handing = { edges, groups: new Map(), passed: passedBy(page), done: new Map() };
+  let fresh = hand.passed.size ? page.writes : [];
+  for (let round = 0; round < ROUNDS && fresh.length; round += 1) {
+    fresh = fresh.flatMap((write) => handedWrites(page, write, hand));
+    page.writes.push(...fresh);
+  }
 }
 
 function reach(edges: Map<Binding, Binding[]>, starts: Iterable<Binding>): Set<Binding> {
@@ -518,6 +684,7 @@ function readAt(page: Page, node: Ast): boolean {
 // write to one of its members labels none of the page's names.
 function spreadWrites(page: Page): void {
   const edges = sharing(page);
+  callWrites(page, edges);
   const own = new Set(page.all.filter((one) => one.scope || one.sources.length));
   const windows = wholeWindows(page);
   const read = readSet(page, windows.length > 0);
@@ -586,7 +753,7 @@ function opened(page: Page, heap: Heap, own: Set<Binding>): void {
 
 const GIVES: Record<string, (page: Page, node: Ast) => void> = {
   VariableDeclarator: declared,
-  FunctionDeclaration: (page, node) => named(page, node, "function"),
+  FunctionDeclaration: declaredFunction,
   FunctionExpression: (page, node) => named(page, node, "self"),
   ClassDeclaration: (page, node) => named(page, node, "class"),
   ClassExpression: (page, node) => named(page, node, "self class"),
@@ -598,8 +765,10 @@ const GIVES: Record<string, (page: Page, node: Ast) => void> = {
   ForInStatement: looped,
   ForOfStatement: looped,
   CallExpression: called,
+  NewExpression: sited,
   ThrowStatement: (page, node) => linked(page, caughtBy(page, node), node.argument),
   ReturnStatement: returned,
+  YieldExpression: returned,
 };
 
 function keysRead(page: Page, node: Ast): void {
@@ -992,6 +1161,8 @@ export function bindingsOf(trees: Ast[], kept: Kept, settings: Settings): Bindin
     keyed: new Set(),
     results: new Map(),
     settings,
+    lifted: new WeakMap(),
+    calls: [],
   };
   trees.forEach((tree, k) => visit(page, tree, [], null, k, false));
   for (const spots of page.spots) spots.sort((a, b) => a.start - b.start);
