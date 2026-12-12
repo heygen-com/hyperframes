@@ -13,8 +13,9 @@ let cachedRuntimeSource: string | undefined;
 
 function wrapSharedBrowser(connected: Browser): Browser {
   const opened = new Set<Page>();
-  const newPage: Browser["newPage"] = async (...args) => {
-    const page = await connected.newPage(...args);
+  const newPage: Browser["newPage"] = async (options) => {
+    // Plain newPage() on full headless Chrome opens a tab in the active window, hiding another worker's page.
+    const page = await connected.newPage(options?.type ? options : { ...options, type: "window" });
     opened.add(page);
     page.once("close", () => opened.delete(page));
     return page;
