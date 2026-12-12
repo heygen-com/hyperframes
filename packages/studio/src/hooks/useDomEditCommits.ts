@@ -3,10 +3,13 @@ import { editContextTarget } from "../utils/studioFileHistory";
 import { useCallback } from "react";
 import { findUnsafeDomPatchValues } from "@hyperframes/core/studio-api/finite-mutation";
 import { FONT_EXT } from "../utils/mediaTypes";
-import { primaryFontFamilyValue } from "../utils/studioFontHelpers";
 import { StudioSaveHttpError, trackStudioSaveFailure } from "../utils/studioSaveDiagnostics";
 import type { DomEditSelection } from "../components/editor/domEditing";
-import { fontFamilyFromAssetPath, type ImportedFontAsset } from "../components/editor/fontAssets";
+import {
+  fontFamilyFromAssetPath,
+  primaryFontFamilyValue,
+  type ImportedFontAsset,
+} from "../components/editor/fontAssets";
 import type { CommitDomEditPatchBatches } from "./domEditCommitTypes";
 import type { PatchOperation } from "../utils/sourcePatcher";
 import { DomEditPersistUnsafeValueError } from "./domEditPersistFailure";
