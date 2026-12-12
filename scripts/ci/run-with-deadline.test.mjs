@@ -94,9 +94,10 @@ test("two steps in one job each run and print only their own output", onWindows,
 
 // fails without the fix: a hook that times out skips its tests and vitest prints only a FAIL line, no ×.
 test("a file whose hook failed also gets the busiest processes", onWindows, () => {
+  // As an engine lane logged it: bun's --filter prefix, then vitest's colored FAIL badge.
   const line =
-    " \u001b[41m\u001b[1m FAIL \u001b[22m\u001b[49m \u001b[30m\u001b[46m browser \u001b[49m\u001b[39m src/slow.browser.test.ts";
-  const step = runStep(["start", `${line} > a page that shows a dialog`], 1, 7000, true);
+    "@hyperframes/engine test: \u001b[41m\u001b[1m FAIL \u001b[22m\u001b[49m \u001b[30m\u001b[46m browser \u001b[49m\u001b[39m src/services/pageDialogs.browser.test.ts\u001b[2m > \u001b[22ma page that shows a dialog before capture";
+  const step = runStep(["start", line], 1, 7000, true);
   assert.notEqual(step.status, 0, step.stderr);
   assert.ok(step.stdout.includes(CPU), step.stdout);
 });
