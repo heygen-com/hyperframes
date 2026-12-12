@@ -143,3 +143,35 @@ describe("a page whose script never returns", () => {
     expect(classifyCaptureFailure(new PageScriptBusyError(45_000)).kind).toBe("authoring");
   });
 });
+
+describe("a composition script throw recorded at runtime startup", () => {
+  it("classifies a startup throw in composition code as authoring", () => {
+    const direct =
+      "HyperFrames runtime failed: TypeError: Cannot set properties of null (setting 'textContent') " +
+      "[thrown at: at Timeline._onUpdate (hyperframes-composition://body:71:50) <- at _callback (https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js:10:12)]. " +
+      "Check the composition's scripts and window.__timelines entries; if they look right, report this as a HyperFrames bug.";
+    expect(classifyCaptureFailure(new Error(direct)).kind).toBe("authoring");
+    expect(
+      classifyCaptureFailure(new Error(`[Parallel] Capture failed: Worker 0: ${direct}`)).kind,
+    ).toBe("authoring");
+
+    const viaLibrary =
+      "HyperFrames runtime failed: TypeError: Cannot read properties of null " +
+      "[thrown at: at set (https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js:10:12) <- at setup (hyperframes-composition://body:18:4)].";
+    expect(classifyCaptureFailure(new Error(viaLibrary)).kind).toBe("authoring");
+  });
+
+  it("keeps runtime startup throws without composition attribution as unknown", () => {
+    expect(
+      classifyCaptureFailure(new Error("HyperFrames runtime failed: TypeError: boom")).kind,
+    ).toBe("unknown");
+    const runtimeFrame =
+      "HyperFrames runtime failed: TypeError: boom " +
+      "[thrown at: at init (hyperframes://injected/0:12:4)]";
+    expect(classifyCaptureFailure(new Error(runtimeFrame)).kind).toBe("unknown");
+    const runtimeTopFrame =
+      "HyperFrames runtime failed: TypeError: boom " +
+      "[thrown at: at seek (http://127.0.0.1:4321/hyperframe.runtime.iife.js:1:99) <- at setup (hyperframes-composition://body:12:4)]";
+    expect(classifyCaptureFailure(new Error(runtimeTopFrame)).kind).toBe("unknown");
+  });
+});

@@ -115,6 +115,19 @@ const VERIFICATION_ERROR_PATTERNS = [
   /blank drawElement frame/i,
 ];
 
+const RUNTIME_STARTUP_STACK_PATTERN = /HyperFrames runtime failed:[^\n]*\[thrown at:([^\]]+)\]/;
+const COMPOSITION_FRAME_TOKEN = /\bhyperframes-composition:\/\//;
+const RUNTIME_FRAME_TOKEN = /\bhyperframes:\/\/|\bhyperframe\.runtime(?:\.|$)/i;
+
+export function isCompositionScriptStartupError(message: string): boolean {
+  const match = RUNTIME_STARTUP_STACK_PATTERN.exec(message);
+  if (!match?.[1]) return false;
+  const frames = match[1].split(" <- ").map((frame) => frame.trim());
+  const firstFrame = frames[0] ?? "";
+  if (!firstFrame || RUNTIME_FRAME_TOKEN.test(firstFrame)) return false;
+  return frames.some((frame) => COMPOSITION_FRAME_TOKEN.test(frame));
+}
+
 const AUTHORING_ERROR_PATTERNS = [
   /Composition has zero duration[\s\S]*Runtime ready: true/i,
   /data-duration/i,
@@ -183,7 +196,11 @@ const ORDERED_KIND_RULES: readonly (readonly [CaptureFailureKind, (message: stri
     ["verification", (message) => matchesAny(message, VERIFICATION_ERROR_PATTERNS)],
     ["protocol_timeout", (message) => matchesAny(message, PROTOCOL_TIMEOUT_PATTERNS)],
     ["transient_browser", (message) => matchesAny(message, TRANSIENT_BROWSER_ERROR_PATTERNS)],
-    ["authoring", (message) => matchesAny(message, AUTHORING_ERROR_PATTERNS)],
+    [
+      "authoring",
+      (message) =>
+        matchesAny(message, AUTHORING_ERROR_PATTERNS) || isCompositionScriptStartupError(message),
+    ],
   ];
 
 function classifyKind(
