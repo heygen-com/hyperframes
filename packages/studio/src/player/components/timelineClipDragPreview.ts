@@ -442,12 +442,7 @@ export function computeResizePreview(
       effectiveClientX < resize.originClientX &&
       nextResize.start <= startFloor + 0.01 + 1e-6 &&
       snapped > nextResize.start;
-    if (
-      target &&
-      !atLimit &&
-      delta >= bounds.minDelta - 1e-6 &&
-      delta <= bounds.maxDelta + 1e-6
-    ) {
+    if (target && !atLimit && delta >= bounds.minDelta - 1e-6 && delta <= bounds.maxDelta + 1e-6) {
       const onTarget =
         snapped === nextResize.start ? nextResize : applyClipStartTrimDelta(clip, delta);
       snap = guideIfSaved(resize.element, onTarget, target, pps);
