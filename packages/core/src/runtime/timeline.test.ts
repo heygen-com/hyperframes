@@ -1202,6 +1202,62 @@ describe("collectRuntimeTimelinePayload", () => {
     expect(clip?.duration).toBe(3);
   });
 
+  it("does not offset GSAP scene clips when the registered timeline wraps the real one", () => {
+    const root = document.createElement("div");
+    root.setAttribute("data-composition-id", "main");
+    root.setAttribute("data-duration", "20");
+    document.body.appendChild(root);
+
+    const scene = document.createElement("div");
+    scene.id = "scene-1";
+    root.appendChild(scene);
+
+    const globalTimeline = { startTime: () => 0, parent: undefined };
+    const realTimeline = {
+      duration: () => 20,
+      time: () => 0,
+      play: () => {},
+      pause: () => {},
+      seek: () => {},
+      add: () => {},
+      paused: () => {},
+      set: () => {},
+      startTime: () => 0.05,
+      parent: globalTimeline,
+    };
+    const wrapperTimeline = {
+      __hfReal: realTimeline,
+      __hfIsProxy: true,
+      duration: () => 20,
+      time: () => 0,
+      play: () => {},
+      pause: () => {},
+      seek: () => {},
+      add: () => {},
+      paused: () => {},
+      set: () => {},
+      startTime: () => 0.05,
+      getChildren: () => [
+        {
+          targets: () => [scene],
+          startTime: () => 4,
+          duration: () => 3,
+          parent: realTimeline,
+        },
+      ],
+    };
+
+    (window as any).__timelines = {
+      main: wrapperTimeline,
+    };
+
+    const result = collectRuntimeTimelinePayload(defaultParams);
+    const clip = result.clips.find((c) => c.id === "scene-1");
+    expect(clip).toBeDefined();
+    expect(clip?.start).toBe(4);
+    expect(clip?.duration).toBe(3);
+  });
+
   it("keeps nested GSAP timeline offsets below the master timeline", () => {
     const root = document.createElement("div");
     root.setAttribute("data-composition-id", "main");
