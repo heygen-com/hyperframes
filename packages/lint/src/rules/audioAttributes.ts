@@ -10,7 +10,6 @@ const AUDIO_ATTRIBUTES: Record<AudioAttribute, { list: string; noun: string; ite
   "data-fx-chain": { list: "nodes", noun: "chain", item: "Node" },
 };
 const AUDIO_ATTRIBUTE_VERSION = 1;
-/** Must match `MAX_AUDIO_FX_CHAIN_NODES` in `@hyperframes/core/audio-fx` (enforced by parity test). */
 export const MAX_AUDIO_FX_CHAIN_NODES = 64;
 
 /**

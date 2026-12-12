@@ -29,7 +29,6 @@ export const HF_AUDIO_FX_DATA_KEY = HF_AUDIO_FX_ATTR.slice("data-".length);
 /** Chain files are versioned; a reader must refuse a version it doesn't know. */
 export const HF_AUDIO_FX_CHAIN_VERSION = 1;
 
-/** Maximum nodes allowed in a single `data-fx-chain` attribute. */
 export const MAX_AUDIO_FX_CHAIN_NODES = 64;
 
 export type HfAudioFxGroup = "filter" | "dynamics" | "nonlinear" | "time";
@@ -947,7 +946,6 @@ export class AudioFxChainError extends Error {
   }
 }
 
-/** Refuse chains past `MAX_AUDIO_FX_CHAIN_NODES` before parsing or processing nodes. */
 export function assertAudioFxChainNodeLimit(nodeCount: number): void {
   if (nodeCount > MAX_AUDIO_FX_CHAIN_NODES) {
     throw new AudioFxChainError(
