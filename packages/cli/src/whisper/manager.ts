@@ -263,10 +263,10 @@ export function getInstallInstructions(): string {
     return "brew install whisper-cpp";
   }
   if (platform() === "linux") {
-    return "sudo apt-get install -y git cmake build-essential (Debian/Ubuntu; other distros: git, cmake and a C compiler, see https://github.com/ggml-org/whisper.cpp#building), then re-run";
+    return "sudo apt install whisper.cpp (Ubuntu 26.04+/Debian testing+), or sudo apt-get install -y git cmake build-essential (older Debian/Ubuntu; other distros: git, cmake and a C compiler) so hyperframes transcribe builds whisper.cpp on first use, or set HYPERFRAMES_WHISPER_PATH to whisper-cli (see https://github.com/ggml-org/whisper.cpp#building)";
   }
   if (platform() === "win32") {
-    return 'winget install -e --id Git.Git && winget install -e --id Kitware.CMake && winget install -e --id Microsoft.VisualStudio.2022.BuildTools --override "--passive --add Microsoft.VisualStudio.Workload.VCTools", then re-run in a new terminal (or set HYPERFRAMES_WHISPER_PATH to the whisper-cli.exe in whisper-bin-x64.zip from https://github.com/ggml-org/whisper.cpp/releases)';
+    return 'winget install -e --id Git.Git && winget install -e --id Kitware.CMake && winget install -e --id Microsoft.VisualStudio.2022.BuildTools --override "--passive --add Microsoft.VisualStudio.Workload.VCTools", then run hyperframes transcribe in a new terminal (or set HYPERFRAMES_WHISPER_PATH to the whisper-cli.exe in whisper-bin-x64.zip from https://github.com/ggml-org/whisper.cpp/releases)';
   }
   return "See https://github.com/ggml-org/whisper.cpp#building";
 }
@@ -276,9 +276,53 @@ interface BuildTools {
   cmake: string;
 }
 
+interface BuildToolsCheck {
+  ready: BuildTools | null;
+  missing: string[];
+}
+
+type WhisperAutoInstallMethod = "brew" | "build" | null;
+
 function trustedGit(): string | undefined {
   const git = findTrustedExecutable("git");
   return git !== undefined && runsWithoutInstallPrompt(git) ? git : undefined;
+}
+
+function hasCCompiler(): boolean {
+  if (platform() === "win32") return true;
+  if (platform() === "linux") {
+    return Boolean(
+      findTrustedExecutable("cc") ?? findTrustedExecutable("gcc") ?? findTrustedExecutable("clang"),
+    );
+  }
+  return runsWithoutInstallPrompt("cc");
+}
+
+function checkBuildTools(): BuildToolsCheck {
+  const git = trustedGit();
+  const cmake = findTrustedExecutable("cmake");
+  const compiler = hasCCompiler();
+  if (git && cmake && compiler) {
+    return { ready: { git, cmake }, missing: [] };
+  }
+  const missing = [!git && "git", !cmake && "cmake", !compiler && "cc"].filter(
+    (tool): tool is string => Boolean(tool),
+  );
+  return { ready: null, missing };
+}
+
+function joinMissingTools(tools: readonly string[]): string {
+  if (tools.length <= 1) return tools[0] ?? "";
+  return `${tools.slice(0, -1).join(", ")} and ${tools[tools.length - 1]}`;
+}
+
+export function whisperAutoInstallMethod(): WhisperAutoInstallMethod {
+  if (platform() === "darwin" && findTrustedExecutable("brew")) {
+    return "brew";
+  }
+  // Windows cmake needs Visual Studio Build Tools (not on PATH), so git + cmake alone do not confirm auto-build.
+  if (platform() === "win32") return null;
+  return checkBuildTools().ready ? "build" : null;
 }
 
 export async function ensureWhisper(options?: {
@@ -320,18 +364,18 @@ export async function ensureWhisper(options?: {
   }
 
   // 3. Build from source (needs git + cmake + C compiler)
-  const git = trustedGit();
-  const cmake = findTrustedExecutable("cmake");
-  if (git && cmake && runsWithoutInstallPrompt("cc")) {
+  const buildTools = checkBuildTools();
+  if (buildTools.ready) {
     try {
-      return await buildFromSource({ git, cmake }, options?.onProgress, signal);
+      return await buildFromSource(buildTools.ready, options?.onProgress, signal);
     } catch (err) {
       causes.push(why(err));
     }
     signal?.throwIfAborted();
   } else {
-    const missing = [!git && "git", !cmake && "cmake"].filter(Boolean).join(" and ");
-    causes.push(`cannot build whisper.cpp: ${missing} not found on PATH`);
+    causes.push(
+      `cannot build whisper.cpp: ${joinMissingTools(buildTools.missing)} not found on PATH`,
+    );
   }
 
   // 4. Give up — tell the user why and how
