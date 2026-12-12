@@ -89,11 +89,9 @@ export function ownedDescendants(table: Map<number, TableEntry>, parentPid: numb
   for (const pid of owned) {
     const parentStart = table.get(pid)?.started;
     for (const [child, entry] of table) {
-      // Windows never reparents orphans: if a parent exited and is absent from the table, we have no
-      // start time to prove `entry` belongs to it rather than an older process carrying a reused pid.
-      const adopted =
+      const unownedWindowsOrphan =
         entry.started !== undefined && (parentStart === undefined || entry.started < parentStart);
-      if (entry.parent === pid && !adopted) owned.add(child);
+      if (entry.parent === pid && !unownedWindowsOrphan) owned.add(child);
     }
   }
   owned.delete(parentPid);
