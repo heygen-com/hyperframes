@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   quantizeTimeToFrame,
   snapTimeToFrameBoundary,
+  copyMediaVisualStyles,
   MEDIA_VISUAL_STYLE_PROPERTIES,
 } from "./parityContract.js";
 
@@ -72,5 +73,47 @@ describe("MEDIA_VISUAL_STYLE_PROPERTIES", () => {
     expect(MEDIA_VISUAL_STYLE_PROPERTIES).toContain("height");
     expect(MEDIA_VISUAL_STYLE_PROPERTIES).toContain("transform");
     expect(MEDIA_VISUAL_STYLE_PROPERTIES).toContain("opacity");
+  });
+
+  // The replacement frame hides the <video>, so paint set on the video itself
+  // (letterbox background, shadow, outline) must be copied or export loses it.
+  it("includes the video paint properties", () => {
+    expect(MEDIA_VISUAL_STYLE_PROPERTIES).toContain("background-color");
+    expect(MEDIA_VISUAL_STYLE_PROPERTIES).toContain("box-shadow");
+    expect(MEDIA_VISUAL_STYLE_PROPERTIES).toContain("outline-width");
+    expect(MEDIA_VISUAL_STYLE_PROPERTIES).toContain("outline-style");
+    expect(MEDIA_VISUAL_STYLE_PROPERTIES).toContain("outline-color");
+    expect(MEDIA_VISUAL_STYLE_PROPERTIES).toContain("outline-offset");
+  });
+});
+
+describe("copyMediaVisualStyles", () => {
+  function fakeStyle(values: Record<string, string>, sets: string[][] = []) {
+    return {
+      getPropertyValue: (property: string) => values[property] ?? "",
+      setProperty: (property: string, value: string) => sets.push([property, value]),
+    } as unknown as CSSStyleDeclaration;
+  }
+
+  // Computed outline-offset reads "0" while the inline style reads back "0px";
+  // copying must not re-set it on every redraw.
+  it("does not re-set a zero length the target already holds with a unit", () => {
+    const sets: string[][] = [];
+    copyMediaVisualStyles(
+      fakeStyle({ "outline-offset": "0px" }, sets),
+      fakeStyle({ "outline-offset": "0" }),
+      ["outline-offset"],
+    );
+    expect(sets).toEqual([]);
+  });
+
+  it("still copies a changed value", () => {
+    const sets: string[][] = [];
+    copyMediaVisualStyles(
+      fakeStyle({ "outline-offset": "0px" }, sets),
+      fakeStyle({ "outline-offset": "4px" }),
+      ["outline-offset"],
+    );
+    expect(sets).toEqual([["outline-offset", "4px"]]);
   });
 });
