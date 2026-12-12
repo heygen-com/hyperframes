@@ -3,7 +3,7 @@
   "name": "lt-side-rule",
   "type": "hyperframes:block",
   "title": "Lower Third — Side Rule",
-  "description": "Cardless lower third with a vertical accent bar; condensed display name + mono role, text-shadowed for footage",
+  "description": "Cardless lower third with a vertical accent bar; condensed display name over an accent mono role, text-shadowed for footage",
   "tags": ["lower-third", "overlay", "podcast", "interview", "minimal"],
   "dimensions": { "width": 1920, "height": 1080 },
   "duration": 4.8,

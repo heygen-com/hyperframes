@@ -119,4 +119,20 @@
     ease: "power3.out",
     stagger: 0.05,
   }, startTime);
+
+  Narration (odometer) variant — the high column stops first and each
+  lower column rolls a step longer, so the low digit settles last where
+  the voice lands:
+
+  tl.to(".hf-number-wheel-strip", {
+    y: (_, strip) => strip.style.getPropertyValue("--hf-number-target-y"),
+    duration: (_, i) => 1.1 + i * 0.22,
+    ease: "power3.out",
+    stagger: 0.05,
+  }, startTime);
+
+  Grouped values pass separators straight through (data-value="30,222"),
+  and any non-digit rides as its own glyph, so units like % or $ sit
+  inline without extra work. For narration, mount at the word anchor where
+  the voice reads the number.
 -->
