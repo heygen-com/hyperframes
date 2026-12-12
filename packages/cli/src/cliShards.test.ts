@@ -44,6 +44,12 @@ describe("CliTimeSequencer", () => {
           );
           expect(Math.max(...loads) - Math.min(...loads)).toBeLessThan(15);
         }
+
+        const shard1Ids = new Set(idsOf(shards[0]!));
+        expect(
+          shard1Ids.has("src/timeline/timeline.e2e.test.ts") &&
+            shard1Ids.has("src/utils/checkSweep.chromium.test.ts"),
+        ).toBe(false);
       }
     } finally {
       await vitest.close();
