@@ -869,6 +869,18 @@ jobs:
         env:
           NODE_OPTIONS: --import ${{ github.workspace }}/scripts/test-clock-ahead.mjs
           HYPERFRAMES_BROWSER_PATH: ${{ steps.workspace.outputs.chrome-path }}
+
+  test-server:
+    name: Test (server & cloud)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          lfs: true
+      - uses: ./.github/actions/setup-test-workspace
       # gcp-cloud-run reads the same clock from its bunfig.toml: NODE_OPTIONS does not reach `bun test`.
       - run: bun run --filter '@hyperframes/{studio-server,aws-lambda,gcp-cloud-run}' test
 
@@ -896,6 +908,8 @@ jobs:
           chrome: "true"
           engine: "true"
           headless-shell: "true"
+      - if: steps.plan.outputs.any == 'true'
+        uses: ./.github/actions/opencv-test-cache
       # A producer file reruns in its own lane, which starts the engine's pinned shell (flake-gate.mjs inProducerLane).
       - if: steps.plan.outputs.any == 'true'
         run: bash scripts/ci/install-pinned-headless-shell.sh
@@ -916,6 +930,7 @@ jobs:
         test-engine,
         test-cli,
         test-support,
+        test-server,
         test-skills,
       ]
     # Keep the existing required `Test` context authoritative for producer
@@ -935,10 +950,10 @@ jobs:
           echo "::error::Producer unit/integration tests did not succeed."
           exit 1
       - name: Require package test shards
-        if: needs.changes.outputs.code == 'true' && (needs.test-studio.result != 'success' || needs.test-core.result != 'success' || needs.test-engine.result != 'success' || needs.test-cli.result != 'success' || needs.test-support.result != 'success')
+        if: needs.changes.outputs.code == 'true' && (needs.test-studio.result != 'success' || needs.test-core.result != 'success' || needs.test-engine.result != 'success' || needs.test-cli.result != 'success' || needs.test-support.result != 'success' || needs.test-server.result != 'success')
         run: |
           echo "::error::A package test shard did not succeed."
-          echo "studio=${{ needs.test-studio.result }} core=${{ needs.test-core.result }} engine=${{ needs.test-engine.result }} cli=${{ needs.test-cli.result }} support=${{ needs.test-support.result }}"
+          echo "studio=${{ needs.test-studio.result }} core=${{ needs.test-core.result }} engine=${{ needs.test-engine.result }} cli=${{ needs.test-cli.result }} support=${{ needs.test-support.result }} server=${{ needs.test-server.result }}"
           exit 1
       - name: Require skills tests
         if: needs.changes.outputs.skills == 'true' && needs.test-skills.result != 'success'
@@ -1259,11 +1274,25 @@ jobs:
           kill $SERVER_PID 2>/dev/null || true
 
   studio-timeline-viewport:
-    name: "Studio: timeline viewport gate"
+    name: "Studio: timeline viewport gate (${{ matrix.arm }})"
     needs: [changes]
     if: needs.changes.outputs.studio == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arm: default
+            port: "5313"
+            virtualization: "on"
+            count: "50000"
+            enabled: "1"
+          - arm: disabled
+            port: "5314"
+            virtualization: "off"
+            count: "1000"
+            enabled: "0"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -1296,22 +1325,13 @@ jobs:
           mkdir -p packages/studio/data/projects
           cp -R packages/studio/tests/e2e/fixtures/timeline-virtualization \
             packages/studio/data/projects/timeline-virtualization
-      - name: Build the base the viewport gate compares against
-        # The first parent of the checked-out commit, as in base-file.sh. Measured only when the head misses a budget.
+      - name: Run timeline viewport gate arm
         env:
-          PUPPETEER_SKIP_DOWNLOAD: "true"
-        run: |
-          set -euo pipefail
-          base="$(git cat-file -p HEAD | awk '/^parent /{print $2; exit}')"
-          git fetch --no-tags --depth=1 origin "$base"
-          GIT_LFS_SKIP_SMUDGE=1 git worktree add --detach /tmp/studio-base "$base"
-          cd /tmp/studio-base
-          bash scripts/ci/install-workspace-dependencies.sh
-          bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
-          bun run --cwd packages/core build
-          # The same projects as the head's server, so neither side serves more than the other.
-          cp -R "$GITHUB_WORKSPACE/packages/studio/data" packages/studio/data
-      - name: Run both arms of the timeline viewport gate
+          ARM: ${{ matrix.arm }}
+          PORT: ${{ matrix.port }}
+          VIRTUALIZATION: ${{ matrix.virtualization }}
+          COUNT: ${{ matrix.count }}
+          ENABLED: ${{ matrix.enabled }}
         run: |
           set -euo pipefail
 
@@ -1334,57 +1354,71 @@ jobs:
           }
           trap stop_servers EXIT
 
-          # One arm at a time, so no other arm's Vite module graph competes with the measured browser.
-          # The base page loads only if the head misses a budget; production React matches shipped
-          # rendering, and the gate asserts that runtime before timing.
-          run_arm() {
-            local arm="$1" port="$2" virtualization="$3" count="$4" enabled="$5"
-            NODE_ENV=production VITE_STUDIO_TIMELINE_ROW_VIRTUALIZATION_ENABLED="$enabled" \
-              bun run --cwd /tmp/studio-base/packages/studio dev -- --port "$((port + 10))" --strictPort &
+          NODE_ENV=production VITE_STUDIO_TIMELINE_ROW_VIRTUALIZATION_ENABLED="$ENABLED" \
+            bun run --cwd packages/studio dev -- --port "$PORT" --strictPort &
+          SERVER_PIDS+=($!)
+
+          ARM_STATUS=0
+          EVIDENCE="/tmp/timeline-gate-${ARM}.json"
+          if wait_for_server "$PORT"; then
+            STUDIO_URL="http://localhost:${PORT}/#project/timeline-virtualization" \
+              TIMELINE_ROW_VIRTUALIZATION="$VIRTUALIZATION" \
+              TIMELINE_ELEMENT_COUNT="$COUNT" \
+              TIMELINE_TIER=ci \
+              node packages/studio/tests/e2e/timeline-virtualization.mjs \
+              | tee "$EVIDENCE" \
+              || ARM_STATUS=$?
+          else
+            ARM_STATUS=1
+          fi
+
+          # Build and query the base worktree only when head missed raw timing budgets on both attempts.
+          if (( ARM_STATUS != 0 )) && [ -s "$EVIDENCE" ] && node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            import { shouldCompareWithBase } from "./packages/studio/tests/e2e/timeline-viewport-verdict.mjs";
+            const evidence = JSON.parse(readFileSync(process.argv[1], "utf8"));
+            process.exit(shouldCompareWithBase(evidence.attempts ?? []) ? 0 : 1);
+          ' "$EVIDENCE"; then
+            BASE_PORT="$((PORT + 10))"
+            bash scripts/ci/prepare-studio-viewport-base.sh /tmp/studio-base
+            NODE_ENV=production VITE_STUDIO_TIMELINE_ROW_VIRTUALIZATION_ENABLED="$ENABLED" \
+              bun run --cwd /tmp/studio-base/packages/studio dev -- --port "$BASE_PORT" --strictPort &
             SERVER_PIDS+=($!)
-            NODE_ENV=production VITE_STUDIO_TIMELINE_ROW_VIRTUALIZATION_ENABLED="$enabled" \
-              bun run --cwd packages/studio dev -- --port "$port" --strictPort &
-            SERVER_PIDS+=($!)
-            local status=0
-            if wait_for_server "$((port + 10))" && wait_for_server "$port"; then
-              STUDIO_URL="http://localhost:${port}/#project/timeline-virtualization" \
-                BASE_STUDIO_URL="http://localhost:$((port + 10))/#project/timeline-virtualization" \
-                TIMELINE_ROW_VIRTUALIZATION="$virtualization" \
-                TIMELINE_ELEMENT_COUNT="$count" \
+            ARM_STATUS=0
+            if wait_for_server "$BASE_PORT"; then
+              STUDIO_URL="http://localhost:${PORT}/#project/timeline-virtualization" \
+                BASE_STUDIO_URL="http://localhost:${BASE_PORT}/#project/timeline-virtualization" \
+                TIMELINE_ROW_VIRTUALIZATION="$VIRTUALIZATION" \
+                TIMELINE_ELEMENT_COUNT="$COUNT" \
                 TIMELINE_TIER=ci \
-                node packages/studio/tests/e2e/timeline-virtualization.mjs \
-                | tee "/tmp/timeline-gate-${arm}.json" \
-                || status=$?
+                node packages/studio/tests/e2e/timeline-virtualization.mjs --compare-base-from "$EVIDENCE" \
+                | tee "${EVIDENCE}.merged" \
+                || ARM_STATUS=$?
+              if [ -s "${EVIDENCE}.merged" ]; then
+                mv "${EVIDENCE}.merged" "$EVIDENCE"
+              fi
             else
-              status=1
+              ARM_STATUS=1
             fi
-            stop_servers
-            return "$status"
-          }
-          DEFAULT_STATUS=0
-          run_arm default 5313 on 50000 1 || DEFAULT_STATUS=$?
-          DISABLED_STATUS=0
-          run_arm disabled 5314 off 1000 0 || DISABLED_STATUS=$?
+          fi
+          stop_servers
 
           {
-            echo "### Timeline viewport gate"
-            echo "- Default arm exit: ${DEFAULT_STATUS}"
-            echo "- Explicitly disabled arm exit: ${DISABLED_STATUS}"
-            for arm in default disabled; do
-              node -e '
-                const e = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
-                const b = e.environment.appliedBudgets;
-                for (const a of e.attempts)
-                  console.log(`- ${process.argv[2]} attempt ${a.attempt}: interaction p95 ${a.interactionP95Ms.toFixed(1)}/${b.interactionP95Ms} ms, frame p95 ${a.frameIntervalP95Ms.toFixed(1)}/${b.frameIntervalP95Ms} ms, ${a.passingRuns}/${a.runs.length} runs, ${a.passed ? "pass" : "fail"}`);
-                const c = e.againstBase;
-                if (c)
-                  console.log(`- ${process.argv[2]} against base on this runner: ${c.summary}`);
-              ' "/tmp/timeline-gate-${arm}.json" "$arm" || echo "- ${arm}: no evidence"
-            done
+            echo "### Timeline viewport gate (${ARM})"
+            echo "- ${ARM} arm exit: ${ARM_STATUS}"
+            node -e '
+              const e = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+              const b = e.environment.appliedBudgets;
+              for (const a of e.attempts)
+                console.log(`- ${process.argv[2]} attempt ${a.attempt}: interaction p95 ${a.interactionP95Ms.toFixed(1)}/${b.interactionP95Ms} ms, frame p95 ${a.frameIntervalP95Ms.toFixed(1)}/${b.frameIntervalP95Ms} ms, ${a.passingRuns}/${a.runs.length} runs, ${a.passed ? "pass" : "fail"}`);
+              const c = e.againstBase;
+              if (c)
+                console.log(`- ${process.argv[2]} against base on this runner: ${c.summary}`);
+            ' "$EVIDENCE" "$ARM" || echo "- ${ARM}: no evidence"
           } >> "$GITHUB_STEP_SUMMARY"
 
-          if (( DEFAULT_STATUS != 0 || DISABLED_STATUS != 0 )); then
-            echo "FAIL: default=${DEFAULT_STATUS}, disabled=${DISABLED_STATUS}"
+          if (( ARM_STATUS != 0 )); then
+            echo "FAIL: ${ARM}=${ARM_STATUS}"
             exit 1
           fi
       - name: Upload gate evidence
@@ -1393,7 +1427,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: timeline-viewport-gate-evidence
+          name: timeline-viewport-gate-evidence-${{ matrix.arm }}
           path: |
             /tmp/timeline-gate-*.json
           if-no-files-found: error

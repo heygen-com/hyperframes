@@ -9,6 +9,98 @@ Recent HyperFrames releases, including user-facing features, fixes, and migratio
 {/* New release entries are prepended by `bun run changelog:draft <version> --write`. */}
 
 <Update
+  label="HyperFrames v0.10.39"
+  description="Released - 2026-12-12"
+  tags={["Release", "CLI", "Producer", "Ci"]}
+>
+Video-layer passthrough renders now run with BeginFrame and parallel streaming workers for faster exports. Deleting a clip that closes a gap in Studio now raises one notice instead of two.
+
+## Fixes
+
+- **CLI:** Isolate timeline.e2e in spawn project and split diff-segments test ([ecd51b3938](https://github.com/heygen-com/hyperframes/commit/ecd51b3938a26859aefcce91ff9d4e46e8b4a313), [#10060](https://github.com/heygen-com/hyperframes/pull/10060)).
+- **Studio:** Flush stdout before exiting timeline viewport gate ([f5ab8f2a5e](https://github.com/heygen-com/hyperframes/commit/f5ab8f2a5e3aee2b3aa34d34e78fdcb1d3d8812e), [#10069](https://github.com/heygen-com/hyperframes/pull/10069)).
+- **Studio:** The first delete ripple closes a gap for raises one notice, not two ([e2024017ce](https://github.com/heygen-com/hyperframes/commit/e2024017ceee13169750b92c6ea612bcf97718fe), [#10068](https://github.com/heygen-com/hyperframes/pull/10068)).
+
+## Performance
+
+- **Producer:** Allow BeginFrame and parallel streaming for video-layer passthrough ([8c6e27f96b](https://github.com/heygen-com/hyperframes/commit/8c6e27f96bd01e29b24707ad857001b58e108f5c), [#10065](https://github.com/heygen-com/hyperframes/pull/10065)).
+- **Ci:** Build Windows test prerequisites once in preflight and reuse via artifact ([26b18f9183](https://github.com/heygen-com/hyperframes/commit/26b18f9183c3c286d6164211a7e9e92bab4f0031), [#10073](https://github.com/heygen-com/hyperframes/pull/10073)).
+- **Ci:** Run studio-server and cloud package tests in parallel test-server job ([c92a0ca758](https://github.com/heygen-com/hyperframes/commit/c92a0ca7581058400bd38ed9030071a2a6fa1f48), [#10056](https://github.com/heygen-com/hyperframes/pull/10056)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.38...v0.10.39).
+</Update>
+
+<Update
+  label="HyperFrames v0.10.38"
+  description="Released - 2026-12-12"
+  tags={["Release", "Ci", "Studio Server", "Core"]}
+>
+Playing previews keep their cached copy when a clip file is rewritten, preventing sudden playback dropouts. Renders using full Chrome now verify static frames on one tab, and motion blur skips extra discovery scans and callback replays.
+
+## Features
+
+- **CLI:** Export the render's own worker sizing from hyperframes/api ([343639e854](https://github.com/heygen-com/hyperframes/commit/343639e854369240d9d1b2d4ce4421683cf323f6), [#10055](https://github.com/heygen-com/hyperframes/pull/10055)).
+
+## Fixes
+
+- **Studio Server:** A playing preview keeps its copy after the clip's file is rewritten ([39b8bc8835](https://github.com/heygen-com/hyperframes/commit/39b8bc88356cd13d9b8ba5333cd8a00514ca171a), [#10064](https://github.com/heygen-com/hyperframes/pull/10064)).
+- **Engine:** Cap static-dedup verification to one tab on full Chrome and planned runs ([6c611b3cb4](https://github.com/heygen-com/hyperframes/commit/6c611b3cb4e662fbcd25f8de3b423154068852de), [#10059](https://github.com/heygen-com/hyperframes/pull/10059)).
+- **Studio:** Open shared Chrome pages in separate windows to keep visibility ([e3e72ab82b](https://github.com/heygen-com/hyperframes/commit/e3e72ab82beafad2f3e13ddec8f21c92c142d9f7), [#10057](https://github.com/heygen-com/hyperframes/pull/10057)).
+
+## Performance
+
+- **Ci:** Parallelize Studio timeline viewport gate arms and build base lazily ([764ff60703](https://github.com/heygen-com/hyperframes/commit/764ff60703f7ec720a7a22a502884433ac00ab7d), [#10062](https://github.com/heygen-com/hyperframes/pull/10062)).
+- **Core:** Avoid false-positive motion-blur callback replays and redundant discovery scans ([2c2a9bf57f](https://github.com/heygen-com/hyperframes/commit/2c2a9bf57f25c755712bb863847b73c8867d246e), [#10061](https://github.com/heygen-com/hyperframes/pull/10061)).
+- **Studio:** Share Chrome and esbuild bundles across browser tests and run unit suite on threads ([336a9cf6ac](https://github.com/heygen-com/hyperframes/commit/336a9cf6acd4b742f483b8100d700d2771b51905), [#10053](https://github.com/heygen-com/hyperframes/pull/10053)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.37...v0.10.38).
+</Update>
+
+<Update
+  label="HyperFrames v0.10.37"
+  description="Released - 2026-12-12"
+  tags={["Release", "Core", "CLI", "Windows"]}
+>
+Motion blur no longer redraws WebGL canvases on every pose sample, keeping heavy scenes responsive during renders. Audio effect chains now cap node counts and yield during renders, and Studio caches stay scoped to each project.
+
+## Fixes
+
+- **Core:** Motion blur treats hf-seek as a callback and re-reads static ancestors each frame ([5b1986f10a](https://github.com/heygen-com/hyperframes/commit/5b1986f10a520dec786fe71c4100292a23337f5d), [#10052](https://github.com/heygen-com/hyperframes/pull/10052)).
+- **Audio:** Cap FX chain node count and yield during in-process render ([c300cfd914](https://github.com/heygen-com/hyperframes/commit/c300cfd914a7bda1b3c051377d5963db6b5b8f75), [#10049](https://github.com/heygen-com/hyperframes/pull/10049)).
+- **Studio Server:** A project's codec cache keeps only its own files, by relative paths ([8de37e7a0f](https://github.com/heygen-com/hyperframes/commit/8de37e7a0f5ab307dbf434b79b7f2bacc612c95b), [#10035](https://github.com/heygen-com/hyperframes/pull/10035)).
+- **Core:** Lift clip hide rules during volume-probe timeline sweeps ([2c4becf30e](https://github.com/heygen-com/hyperframes/commit/2c4becf30e48515b7da2dca1524c4d3d948e967d), [#10038](https://github.com/heygen-com/hyperframes/pull/10038)).
+- **Producer:** Skip static-frame dedup in calibration and throwaway prep sessions ([dd03cfe6f1](https://github.com/heygen-com/hyperframes/commit/dd03cfe6f11ed6db8e8dc971e8e966458360de2a), [#10029](https://github.com/heygen-com/hyperframes/pull/10029)).
+- **CLI:** An element's own text keeps a space where a line break or block splits it ([b51a23c53f](https://github.com/heygen-com/hyperframes/commit/b51a23c53f74ea2ec369a519a962287ac5f84dba), [#10026](https://github.com/heygen-com/hyperframes/pull/10026)).
+- **Core:** Flatten cached GSAP force3D on elements parsed before runtime boot ([a376be84fa](https://github.com/heygen-com/hyperframes/commit/a376be84fa0ba7542d67143dfcd4f3a94ab6d16d), [#10028](https://github.com/heygen-com/hyperframes/pull/10028)).
+
+## Performance
+
+- **CLI:** Lazy-load startup render diagnostics, use subpath imports, and parallelize timeline e2e ([f41595bfb4](https://github.com/heygen-com/hyperframes/commit/f41595bfb4ec478fa1348543023dc133a291acc7), [#10051](https://github.com/heygen-com/hyperframes/pull/10051)).
+- **CLI:** Skip empty-known originGuard scan, dedup script parse, and balance CLI shards ([85f250ac4a](https://github.com/heygen-com/hyperframes/commit/85f250ac4a079aa2c8d2ed4ebfbd6f09d2690ad4), [#10047](https://github.com/heygen-com/hyperframes/pull/10047)).
+- **Ci:** Speed up Producer bun tests and balance integration shards ([4bad3c687b](https://github.com/heygen-com/hyperframes/commit/4bad3c687bc90052fc2b092a8257f14a85585d83), [#10045](https://github.com/heygen-com/hyperframes/pull/10045)).
+- **Ci:** Extract packed tarballs once and parse each JS file once in verify-packed-manifests ([a0cec0c965](https://github.com/heygen-com/hyperframes/commit/a0cec0c965a93460d462988ceccc5da0a68613ef), [#10040](https://github.com/heygen-com/hyperframes/pull/10040)).
+- **CLI:** Batch worst-moment frame decodes and encode PNGs in Node ([a4abedd7f7](https://github.com/heygen-com/hyperframes/commit/a4abedd7f711c41018d29e9497cfb7e161441cff), [#10016](https://github.com/heygen-com/hyperframes/pull/10016)).
+- **Studio Server:** A clip's tile, preview and thumbnails share one preview copy ([110eb5deab](https://github.com/heygen-com/hyperframes/commit/110eb5deab5c4e9e36645989a576d3c088b7135a), [#10022](https://github.com/heygen-com/hyperframes/pull/10022)).
+
+## Docs & Examples
+
+- **Skills:** Keep spoken takes within 0.85-1.15 of natural speed ([18d67e145a](https://github.com/heygen-com/hyperframes/commit/18d67e145a3e8f28a039adb074d2030055fda88a), [#10008](https://github.com/heygen-com/hyperframes/pull/10008)).
+- Keep agent instructions in one file and fail CI when skill lists drift ([b4627c31c0](https://github.com/heygen-com/hyperframes/commit/b4627c31c014b319e3016d175d1435c8933f9e4f), [#9581](https://github.com/heygen-com/hyperframes/pull/9581)).
+
+## Internal
+
+- **Windows:** Name the services each process runs when a test fails ([e3be5c365a](https://github.com/heygen-com/hyperframes/commit/e3be5c365ad5cbf756062245590aba0f06757cb7), [#10050](https://github.com/heygen-com/hyperframes/pull/10050)).
+- **Studio:** Wait for the inline text toolbar as long as a cold first test needs ([b2b2d15ad3](https://github.com/heygen-com/hyperframes/commit/b2b2d15ad3724c6d1def0ac0f5070cfb15d1277f), [#10048](https://github.com/heygen-com/hyperframes/pull/10048)).
+- **Windows:** Keep every CPU sample and print them when a test file fails ([c5f0061ef4](https://github.com/heygen-com/hyperframes/commit/c5f0061ef493dfc99d1849ea9bd62521c4af0048), [#10031](https://github.com/heygen-com/hyperframes/pull/10031)).
+- **Windows:** Run the Studio shards and once-only checks under the deadline script ([717783e0dc](https://github.com/heygen-com/hyperframes/commit/717783e0dcbda7c7070f483c40d7b4110e674071), [#10023](https://github.com/heygen-com/hyperframes/pull/10023)).
+- **Parsers:** Judge the CSS url scans by growth, not a one-second budget ([d1b16db18b](https://github.com/heygen-com/hyperframes/commit/d1b16db18bbb3cd498d83509aee8cb9970e7611f), [#10018](https://github.com/heygen-com/hyperframes/pull/10018)).
+- Stop three Windows browser and spawn tests from timing out on a slow runner ([a51e68c06a](https://github.com/heygen-com/hyperframes/commit/a51e68c06aae44d13d428bc50fc2bf91fa1b40a9), [#10021](https://github.com/heygen-com/hyperframes/pull/10021)).
+- **Windows:** Print the runner's busiest processes when a colored test fails ([5ec2f13d59](https://github.com/heygen-com/hyperframes/commit/5ec2f13d5938a57e50002659d813db3a5c4ed6dd), [#10019](https://github.com/heygen-com/hyperframes/pull/10019)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.36...v0.10.37).
+</Update>
+
+<Update
   label="HyperFrames v0.10.36"
   description="Released - 2026-12-11"
   tags={["Release", "Studio Server", "CLI", "Engine"]}
