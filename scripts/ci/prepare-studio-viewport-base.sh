@@ -25,14 +25,17 @@ fi
   PUPPETEER_SKIP_DOWNLOAD=true bash scripts/ci/install-workspace-dependencies.sh
   if (( reuse_prereqs == 1 )); then
     for pkg in parsers lint studio-server core; do
-      cp -R "${workspace}/packages/${pkg}/dist" "packages/${pkg}/dist"
+      mkdir -p "packages/${pkg}/dist"
+      cp -R "${workspace}/packages/${pkg}/dist/." "packages/${pkg}/dist/"
     done
     if [ -d "${workspace}/packages/core/src/generated" ]; then
-      cp -R "${workspace}/packages/core/src/generated" packages/core/src/generated
+      mkdir -p packages/core/src/generated
+      cp -R "${workspace}/packages/core/src/generated/." packages/core/src/generated/
     fi
   else
     bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
     bun run --cwd packages/core build
   fi
-  cp -R "${workspace}/packages/studio/data" packages/studio/data
+  mkdir -p packages/studio/data
+  cp -R "${workspace}/packages/studio/data/." packages/studio/data/
 )

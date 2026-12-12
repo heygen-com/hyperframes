@@ -61,6 +61,9 @@ function makeFixtureRepo(t) {
     mkdirSync(join(work, "packages", pkg, "src"), { recursive: true });
     writeFileSync(join(work, "packages", pkg, "src/index.ts"), `export const p = "${pkg}";\n`);
   }
+  // Real packages/core/src/generated already exists in git with tracked test files.
+  mkdirSync(join(work, "packages/core/src/generated"), { recursive: true });
+  writeFileSync(join(work, "packages/core/src/generated/tracked.test.ts"), "// tracked\n");
   runGit(work, ["add", "."]);
   runGit(work, ["commit", "-m", "base"]);
   runGit(work, ["push", "-u", "origin", "main"]);
