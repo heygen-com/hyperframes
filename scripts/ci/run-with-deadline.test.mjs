@@ -134,6 +134,17 @@ test(
   },
 );
 
+// fails without the fix: a test waited 70 s on an idle runner, and the samples could not say if the disk was full up.
+test("every CPU sample also says how busy the disk was", onWindows, () => {
+  const dir = mkdtempSync(join(tmpdir(), "deadline-"));
+  const step = runStep(["all fine"], 0, 7000, true, dir);
+  assert.equal(step.status, 0, step.stderr);
+  assert.match(
+    readFileSync(join(dir, "deadline-cpu.log"), "utf8"),
+    /^\d\d:\d\d:\d\dZ total \d+% of \d+ cores: .*; disk \d+% busy, queue \d+\r?$/m,
+  );
+});
+
 // fails without the fix: the Studio shards and the once-only checks ran bare, so their timeouts printed no CPU samples.
 test("every Windows test step runs under this script", () => {
   const workflow = join(
