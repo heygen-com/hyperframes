@@ -438,6 +438,80 @@ describe("computeResizePreview — composition source continuity", () => {
     expect(result).toMatchObject({ previewDuration: 0.1, snapTime: null });
   });
 
+  it("lets an end trim reach the source end past a snap target short of it", () => {
+    const element = { ...clip("vo", 0, 0, 9.5, 0), sourceDuration: 9.8 };
+    const trim = (clientX: number) =>
+      computeResizePreview(
+        {
+          element,
+          edge: "end",
+          originClientX: 0,
+          previewStart: 0,
+          previewDuration: 9.5,
+          started: true,
+        },
+        clientX,
+        {
+          scroll: fakeScroll(),
+          pps: 10,
+          buildSnapTargets: () => [{ time: 9.5, type: "playhead" }],
+        },
+      );
+
+    expect(trim(20)).toMatchObject({ previewDuration: 9.8, snapTime: null, snapType: null });
+    expect(trim(3)).toMatchObject({ previewDuration: 9.8, snapTime: null, snapType: null });
+  });
+
+  it("lets a start trim reach the source start past a snap target short of it", () => {
+    const element = { ...clip("vo", 0, 2, 4, 0), playbackStart: 0.5 };
+    const result = computeResizePreview(
+      {
+        element,
+        edge: "start",
+        originClientX: 0,
+        previewStart: 2,
+        previewDuration: 4,
+        started: true,
+      },
+      -20,
+      {
+        scroll: fakeScroll(),
+        pps: 10,
+        buildSnapTargets: () => [{ time: 2, type: "playhead" }],
+      },
+    );
+
+    expect(result).toMatchObject({
+      previewStart: 1.5,
+      previewDuration: 4.5,
+      previewPlaybackStart: 0,
+      snapTime: null,
+      snapType: null,
+    });
+  });
+
+  it("still snaps a trim that has not reached the source limit", () => {
+    const element = { ...clip("vo", 0, 0, 9, 0), sourceDuration: 10 };
+    const result = computeResizePreview(
+      {
+        element,
+        edge: "end",
+        originClientX: 0,
+        previewStart: 0,
+        previewDuration: 9,
+        started: true,
+      },
+      4,
+      {
+        scroll: fakeScroll(),
+        pps: 10,
+        buildSnapTargets: () => [{ time: 9.5, type: "playhead" }],
+      },
+    );
+
+    expect(result).toMatchObject({ previewDuration: 9.5, snapTime: 9.5, snapType: "playhead" });
+  });
+
   it("keeps a slowed clip's media clock when its head snaps to a beat", () => {
     const element = { ...clip("vo", 0, 2, 4, 0), playbackStart: 3, playbackRate: 0.8 };
     const result = computeResizePreview(
