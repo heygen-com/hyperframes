@@ -2889,6 +2889,8 @@ signed-in HeyGen account. Nothing else personal is added, and the opt-outs below
 still turn all of it off.
 
 Turn it all off with `HYPERFRAMES_NO_TELEMETRY=1` or the command above.
+Telemetry is always off in ChatGPT and Codex cloud sandboxes, and `telemetry status`
+reports the source `managed_sandbox` there.
 [Feedback collection](/help#share-feedback) explains the post-render prompt and the
 Studio feedback bar.
 
@@ -3125,8 +3127,18 @@ hyperframes auth login
 
 The command waits up to 60 minutes for you to finish in the browser, including
 choosing a plan and checking out. Press Ctrl+C to cancel. If it times out, run
-it again. On SSH or headless machines, where the browser can't reach this
-machine, use `hyperframes auth login --device`.
+it again.
+
+On SSH or headless machines, where the browser can't reach this machine,
+`auth login` uses a device code instead: open the printed link in any browser
+and enter the code. Pass `--device` to choose the device code anywhere. CI
+refuses it, because a person has to approve the sign-in.
+
+In a ChatGPT or Codex cloud sandbox, the sandbox ends the command when the
+agent's turn ends, so sign-in takes two runs. The first `auth login` prints the
+link and code, keeps the code, and exits. The agent sends both to you. After you
+approve, the agent runs `auth login` again to finish. When the code expired or
+was denied, the next run says so; run `auth login` again for a new code.
 
 Pass `--api-key` when you want a long-lived HeyGen API key instead. The key is
 verified against `GET /v3/users/me` before the command reports success, so a
