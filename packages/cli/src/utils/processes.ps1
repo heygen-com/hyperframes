@@ -5,14 +5,14 @@ param([ValidateSet('identity', 'parent', 'table', 'version')][string]$Read, [str
 $ErrorActionPreference = 'SilentlyContinue'
 
 function Find-Process([string]$Id) {
-  if ($Id -match '^\d+$') { Get-CimInstance Win32_Process -Filter "ProcessId=$([int]$Id)" }
+  if ($Id -match '^\d+$') { Get-CimInstance Win32_Process -Filter "ProcessId=$([int]$Id)" -OperationTimeoutSec 5 }
 }
 
 switch ($Read) {
   'identity' { $process = Find-Process $Target; if ($process) { $process.CreationDate.ToFileTimeUtc() } }
   'parent' { $process = Find-Process $Target; if ($process) { $process.ParentProcessId } }
   'table' {
-    Get-CimInstance Win32_Process | ForEach-Object {
+    Get-CimInstance Win32_Process -OperationTimeoutSec 5 | ForEach-Object {
       '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.CreationDate.ToFileTimeUtc(), $_.Name
     }
   }
