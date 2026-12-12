@@ -310,6 +310,44 @@ describe("a value is judged however an edit reaches the object a sink reads", ()
     },
   );
 
+  const before = (line: string) => [P_LINE, `${line}\n  ${P_LINE}`] as const;
+
+  it.each([
+    [
+      "a named function's parameter",
+      ...before(`function setPic(o) {\n    o.avatar = ${FAR};\n  }\n  setPic(DEFAULTS);`),
+    ],
+    [
+      "a named arrow's parameter",
+      ...before(`const setPic = (o) => {\n    o.avatar = ${FAR};\n  };\n  setPic(DEFAULTS);`),
+    ],
+    [
+      "a callback handed by name to a list's loop",
+      ...before(`function setPic(o) {\n    o.avatar = ${FAR};\n  }\n  [DEFAULTS].forEach(setPic);`),
+    ],
+    [
+      "a holder's named member",
+      ...before(`const holder = { d: DEFAULTS };\n  holder.d.avatar = ${FAR};`),
+    ],
+  ])("refuses a value built in code written into the defaults through %s", (_, old, now) => {
+    refused(PAGE, old, now);
+  });
+
+  it.each([
+    ["a list method with no rule", "const Q = [P].map((o) => o)[0];"],
+    ["Array.from", "const Q = Array.from([P])[0];"],
+    ["a library's list helper", "const Q = gsap.utils.toArray([P])[0];"],
+    ["a tagged template", "const tag = (s, o) => o;\n  const Q = tag`${P}`;"],
+    [
+      "new on a function returning its argument",
+      "function Box(o) {\n    return o;\n  }\n  const Q = new Box(P);",
+    ],
+    ["a getter", "const h = {\n    get o() {\n      return P;\n    },\n  };\n  const Q = h.o;"],
+    ["a generator", "function* gen() {\n    yield P;\n  }\n  const Q = gen().next().value;"],
+  ])("refuses a value built in code written through a name given %s", (_, copy) => {
+    refused(PAGE, ...after(`${copy}\n  Q.avatar = ${FAR};`));
+  });
+
   it("refuses a value built in code written through a method key inside an array pattern", () => {
     const at = "  const holder = { pick: () => P.avatar };";
     const page = pageWith(`  const P = { avatar: "assets/pic.png" };
@@ -327,6 +365,87 @@ ${at}
     ],
     ["words written out and filled in", ...after('P.lines.fill("Hello");')],
     ["a colour written out through a tween", ...after('gsap.set(P, { color: "#ff3355" });')],
+  ])("keeps %s", (_, old, now) => {
+    kept(PAGE, old, now);
+  });
+});
+
+describe("a block's function is one of the values its name may hold where the browser lifts it", () => {
+  const PAGE = pageWith(`  const title = document.getElementById("title");
+  function wrap(s) {
+    return "<b>" + s + "</b>";
+  }
+  function show(words) {
+    title.innerHTML = wrap(words);
+  }
+  show("Sample");`);
+  const SHOW = "function show(words) {";
+  const BUILT = `{ function wrap() { ${EQ} return ${JOINED_TAG}; } }`;
+
+  // Each fails without the fix: a catch clause's pattern or a let in another block kept the function in its block.
+  it.each([
+    [
+      "a catch clause's pattern in a function",
+      SHOW,
+      `${SHOW}\n    try {} catch ([wrap]) {}\n    ${BUILT}`,
+    ],
+    ["a let in another block of a function", SHOW, `${SHOW}\n    { let wrap = 0; }\n    ${BUILT}`],
+    [
+      "a catch clause's pattern in the script",
+      'show("Sample");',
+      `try {} catch ([wrap]) {}\n  ${BUILT}\n  show("Sample");`,
+    ],
+    [
+      "a let in another block of the script",
+      'show("Sample");',
+      `{ let wrap = 0; }\n  ${BUILT}\n  show("Sample");`,
+    ],
+  ])("refuses markup built in code by a function beside %s", (_, old, now) => {
+    refused(PAGE, old, now);
+  });
+
+  it("keeps a block's function its block's own let holds", () => {
+    kept(PAGE, SHOW, `${SHOW}\n    { let wrap = 0; { function wrap() { return 1; } } }`);
+  });
+});
+
+describe("a function a sink shows as its code is judged as a value built in code", () => {
+  const PAGE = pageWith(`  const DEFAULTS = { avatar: "assets/pic.png", green: "#2bd46b" };
+  const P = Object.assign({}, DEFAULTS, window.__EFFECT_PARAMS || {});
+  const title = document.getElementById("title");
+  function wrap(s) {
+    return "<b>" + s + "</b>";
+  }
+  let html = wrap("Sample");
+  title.innerHTML = html;
+  document.getElementById("pic").src = P.avatar;
+  title.style.setProperty("--green", P.green);`);
+  const RETURN = 'return "<b>" + s + "</b>";';
+  const HTML = 'let html = wrap("Sample");';
+  const P_LINE = "const P = Object.assign({}, DEFAULTS, window.__EFFECT_PARAMS || {});";
+  const FN = "() => tl.play()";
+  const then = (line: string) => [HTML, `${HTML}\n  ${line}`] as const;
+
+  it.each([
+    [
+      "returned by the markup's helper beside its words",
+      RETURN,
+      `return Date.now() > 0 ? ${FN} : "<b>" + s + "</b>";`,
+    ],
+    ["given to the markup's name", ...then(`html = ${FN};`)],
+    ["in a branch", ...then(`html = Date.now() > 0 ? ${FN} : html;`)],
+    ["in a logical branch", ...then(`html = html || ${FN};`)],
+    ["in a list", ...then(`html = [${FN}];`)],
+    ["through a name bound to it", ...then(`const f = ${FN};\n  html = f;`)],
+    ["given to an address", P_LINE, `${P_LINE}\n  P.avatar = ${FN};`],
+    ["given to a style property", P_LINE, `${P_LINE}\n  P.green = ${FN};`],
+  ])("refuses a function %s", (_, old, now) => {
+    refused(PAGE, old, now);
+  });
+
+  it.each([
+    ["new words for the helper", HTML, 'let html = wrap("Yours");'],
+    ["another colour", 'green: "#2bd46b"', 'green: "#ff3355"'],
   ])("keeps %s", (_, old, now) => {
     kept(PAGE, old, now);
   });

@@ -78,6 +78,34 @@ const saved = (old: string, now: string, page = PAGE) => {
   return () => savedPage(made, effectOf(page), clip, finish);
 };
 
+const UNMODELLED: [string, string][] = [
+  ["a list method", "const copy = [look].map((x) => x)[0];"],
+  ["Array.from", "const copy = Array.from([look])[0];"],
+  ["a library's list helper", "const copy = gsap.utils.toArray([look])[0];"],
+  ["a tagged template", "const tag = (s, o) => o;\n  const copy = tag`${look}`;"],
+  ["new", "function Box(o) {\n    return o;\n  }\n  const copy = new Box(look);"],
+  ["a getter", "const h = {\n    get o() {\n      return look;\n    },\n  };\n  const copy = h.o;"],
+  ["a generator", "function* gen() {\n    yield look;\n  }\n  const [copy] = gen();"],
+];
+
+const SET_FILL = "function setFill(o) {\n    o.fill = P.color;\n  }";
+const WRITES: [string, string][] = [
+  ["a helper's parameter", `${LOOK}\n  ${SET_FILL}\n  setFill(look);`],
+  [
+    "an arrow's parameter",
+    `${LOOK}\n  const setFill = (o) => {\n    o.fill = P.color;\n  };\n  setFill(look);`,
+  ],
+  ["a callback handed by name", `${LOOK}\n  ${SET_FILL}\n  [look].forEach(setFill);`],
+  [
+    "a holder's named member",
+    `${LOOK}\n  const holder = { box: look };\n  holder.box.fill = P.color;`,
+  ],
+  [
+    "a copy from a list method",
+    `${LOOK}\n  const copy = [look].map((x) => x)[0];\n  copy.fill = P.color;`,
+  ],
+];
+
 describe("a kept form's names stand for what they stood for", () => {
   // Each is kept without the fix: the form's text is unchanged, so its count is too, while its names now hold
   // other values.
@@ -126,6 +154,12 @@ describe("a kept form's names stand for what they stood for", () => {
       LOOK,
       `${LOOK}\n  ${change}`,
     ]),
+    ...UNMODELLED.map(([how, copy]) => [
+      `the looked-up object changed through a copy from ${how}`,
+      LOOK,
+      `${LOOK}\n  ${copy}\n  copy.fill = P.color;`,
+    ]),
+    ...WRITES.map(([how, now]) => [`the looked-up object changed through ${how}`, LOOK, now]),
   ])("%s", (_name, old, now) => {
     expect(PAGE.split(old)).toHaveLength(2);
     expect(() => applied(PAGE, [{ old, new: now }])).toThrow(Refused);
@@ -141,7 +175,7 @@ describe("a kept form's names stand for what they stood for", () => {
 
 describe("an object read by a library or a helper is changed through a copy", () => {
   const COPY = `${LOOK}\n  const copy = look;\n  copy.fill = P.color;`;
-  it.each([
+  const READERS: [string, string][] = [
     ["a timeline's settings", "    gsap.timeline(look);"],
     ["a timeline's defaults", "    gsap.timeline({ defaults: look });"],
     ["a quick tween's settings", '    gsap.quickTo(el, "x", look);'],
@@ -151,10 +185,17 @@ describe("an object read by a library or a helper is changed through a copy", ()
     ],
     ["a member of another object", "    const box = { a: look };\n    gsap.set(el, box.a);"],
     ["a library call's argument", "    gsap.set(el, gsap.utils.interpolate(look, look, 0.5));"],
-  ])("%s", (_name, reader) => {
+  ];
+  const routes: [string, string][] = [["a copy", COPY], ...WRITES];
+
+  it.each(
+    READERS.flatMap(([read, reader]) =>
+      routes.map(([how, now]) => [`${read}, written through ${how}`, reader, now]),
+    ),
+  )("%s", (_name, reader, now) => {
     const page = PAGE.replace(LOOP, () => reader);
-    expect(() => applied(page, [{ old: LOOK, new: COPY }])).toThrow(Refused);
-    expect(saved(LOOK, COPY, page)).toThrow(Refused);
+    expect(() => applied(page, [{ old: LOOK, new: now }])).toThrow(Refused);
+    expect(saved(LOOK, now, page)).toThrow(Refused);
   });
 });
 
