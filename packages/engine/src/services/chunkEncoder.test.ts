@@ -1404,6 +1404,21 @@ describe("getEncoderPreset HDR", () => {
     expect(preset.hdr).toEqual({ transfer: "hlg" });
   });
 
+  it("keeps SDR h265 on medium at standard and fast at draft/high", () => {
+    expect(getEncoderPreset("standard", "mp4", undefined, undefined, "420", "h265")).toEqual({
+      codec: "h265",
+      preset: "medium",
+      quality: 18,
+      pixelFormat: "yuv420p",
+    });
+    expect(getEncoderPreset("draft", "mp4", undefined, undefined, "420", "h265").preset).toBe(
+      "fast",
+    );
+    expect(getEncoderPreset("high", "mp4", undefined, undefined, "420", "h265").preset).toBe(
+      "fast",
+    );
+  });
+
   it("returns h265 with 10-bit for HDR PQ", () => {
     const preset = getEncoderPreset("high", "mp4", { transfer: "pq" });
     expect(preset.codec).toBe("h265");
