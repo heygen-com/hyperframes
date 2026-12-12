@@ -75,6 +75,52 @@ describe("findFfBinary", () => {
     expect(findFfBinary("ffmpeg")).toBe("/tools/ffmpeg.exe");
   });
 
+  it("never takes a Windows script or shim as ffprobe when no real exe is on PATH", async () => {
+    delete process.env.HYPERFRAMES_FFPROBE_PATH;
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+    process.env.PATH = "/tools";
+    const originalPathext = process.env.PATHEXT;
+    process.env.PATHEXT = ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC";
+    vi.resetModules();
+    vi.doMock("node:fs", () => {
+      const mocked = {
+        existsSync: (candidate: unknown) =>
+          candidate === "/tools/ffprobe.cmd" || candidate === "/tools/ffprobe.js",
+        accessSync: () => {},
+        constants: { X_OK: 1 },
+      };
+      return { ...mocked, default: mocked };
+    });
+    const { findFfBinary } = await importFresh();
+    try {
+      expect(findFfBinary("ffprobe")).toBeUndefined();
+    } finally {
+      if (originalPathext === undefined) delete process.env.PATHEXT;
+      else process.env.PATHEXT = originalPathext;
+    }
+  });
+
+  it("never takes an npm global shim trio as ffprobe when no real exe is on PATH", async () => {
+    delete process.env.HYPERFRAMES_FFPROBE_PATH;
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+    process.env.PATH = "/tools";
+    vi.resetModules();
+    vi.doMock("node:fs", () => {
+      const mocked = {
+        existsSync: (candidate: unknown) =>
+          candidate === "/tools/ffprobe" ||
+          candidate === "/tools/ffprobe.cmd" ||
+          candidate === "/tools/ffprobe.ps1",
+        accessSync: () => {},
+        constants: { X_OK: 1 },
+      };
+      return { ...mocked, default: mocked };
+    });
+    const { findFfBinary } = await importFresh();
+
+    expect(findFfBinary("ffprobe")).toBeUndefined();
+  });
+
   it("discovers a Windows binary in a Unicode PATH directory without decoding console output", async () => {
     delete process.env.HYPERFRAMES_FFMPEG_PATH;
     Object.defineProperty(process, "platform", { value: "win32", configurable: true });
