@@ -329,3 +329,22 @@ document.getElementById("pic").src = f999().avatar;
     );
   });
 });
+
+describe("a script with more tween param lists than a scan follows one by one", () => {
+  const tweens = (n: number) =>
+    Array.from(
+      { length: n },
+      (_, i) =>
+        `function f${i}(v) { v.seen = ${i}; }\nconst o${i} = { onComplete: f${i}, onCompleteParams: [look], x: ${i ? `o${i - 1}` : 0} };`,
+    ).join("\n");
+  const code = (n: number) => `const look = { fill: "#fff" };\n${tweens(n)}`;
+
+  it("is judged whole past the limit, and its page is read in time", { timeout: 20_000 }, () => {
+    const few = scriptTree(code(8), "script");
+    expect(few && makersOf([few]).tangled.has(few)).toBe(false);
+    const many = scriptTree(code(2000), "script");
+    expect(many && makersOf([many]).tangled.has(many)).toBe(true);
+    const page = `<!doctype html><html><body><script>${code(2000)}</script></body></html>`;
+    expect(reachAdded(page, page)).toBeNull();
+  });
+});

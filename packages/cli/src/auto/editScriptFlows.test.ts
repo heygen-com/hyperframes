@@ -404,6 +404,22 @@ describe("a value is judged however an edit reaches the object a sink reads", ()
     ],
     ["a timeline call's params", ...before(`${F}\n  gsap.timeline().call(f, [DEFAULTS], 0);`)],
     ["a call forwarded twice", ...before(`${F}\n  f.call.call(f, null, DEFAULTS);`)],
+    [
+      "a call forwarded three times",
+      ...before(`${F}\n  f.call.call.call(f.call, f, null, DEFAULTS);`),
+    ],
+    ["a call forwarded through apply", ...before(`${F}\n  f.call.apply(f, [null, DEFAULTS]);`)],
+    [
+      "a call forwarded to a function it cannot name",
+      ...before(`${F}\n  const args = [f, null, DEFAULTS];\n  f.call.apply(f.call, args);`),
+    ],
+    ["a method table's function", ...before(`${F}\n  const acts = { f };\n  acts.f(DEFAULTS);`)],
+    [
+      "a method table built after the call",
+      ...before(
+        `(() => {\n    ${F}\n    const run = () => acts.f(DEFAULTS);\n    const acts = { f };\n    run();\n  })();`,
+      ),
+    ],
   ])("refuses a value built in code written into the defaults through %s", (_, old, now) => {
     refused(PAGE, old, now);
   });
@@ -444,6 +460,19 @@ ${at}
     ["a colour written out through a tween", ...after('gsap.set(P, { color: "#ff3355" });')],
   ])("keeps %s", (_, old, now) => {
     kept(PAGE, old, now);
+  });
+
+  const TABLE =
+    "function show(o) {\n    o.seen = 1;\n  }\n  const acts = { show };\n  acts.show(P);";
+  it.each([
+    ["another picture", 'avatar: "assets/pic.png"', 'avatar: "assets/other.png"'],
+    ["new words", 'lines: ["One", "Two"]', 'lines: ["Uno", "Dos"]'],
+  ])("keeps %s on a page that calls its function through a method table", (_, old, now) => {
+    kept(
+      PAGE.replace(P_LINE, () => `${P_LINE}\n  ${TABLE}`),
+      old,
+      now,
+    );
   });
 });
 

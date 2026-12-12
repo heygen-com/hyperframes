@@ -42,6 +42,45 @@ export function calleeName(call: Ast): string {
     : "";
 }
 
+export const spreadOf = (list: unknown): Ast => ({ type: "SpreadElement", argument: list });
+
+const PARAMS_AT = new Map<string, [number, number]>([
+  ["call", [0, 1]],
+  ["delayedCall", [1, 2]],
+  ["eventCallback", [1, 2]],
+]);
+const PARAMS_KEY = /^(on[A-Z]\w*)Params$/;
+
+/** A callback gsap runs with a list's elements; `quiet` where the call itself already hands the list over. */
+export interface Params {
+  at: Ast;
+  fn: unknown;
+  list: unknown;
+  quiet: boolean;
+}
+
+function tweenParams(node: Ast): Params[] {
+  const keyed = new Map(
+    (node.properties as Ast[])
+      .filter((one) => one.type === "Property" && !one.computed)
+      .map((one) => [nameOf(one.key), one] as const),
+  );
+  return [...keyed].flatMap(([key, one]) => {
+    const name = key ? PARAMS_KEY.exec(key)?.[1] : undefined;
+    const callback = name ? keyed.get(name) : undefined;
+    return callback ? [{ at: callback, fn: callback.value, list: one.value, quiet: false }] : [];
+  });
+}
+
+/** `tl.call(f, [a])`, `gsap.delayedCall(1, f, [a])`, or a tween's `onComplete: f` beside `onCompleteParams: [a]`. */
+export function paramsOf(node: Ast): Params[] {
+  if (node.type === "ObjectExpression") return tweenParams(node);
+  const name = calleeName(node);
+  const at = PARAMS_AT.get(name);
+  const args = node.arguments as unknown[];
+  return at ? [{ at: node, fn: args[at[0]], list: args[at[1]], quiet: name === "call" }] : [];
+}
+
 const returnOf = (fn: unknown): Ast => ({ type: "ReturnOf", fn });
 
 const carried = (node: unknown): Ast => ({ type: "Carried", node });

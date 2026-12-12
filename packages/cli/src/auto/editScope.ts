@@ -260,20 +260,20 @@ function forwardedArgs(how: string | null, args: unknown[]): unknown[] | null {
   return isAst(list) && list.type === "ArrayExpression" ? (list.elements as unknown[]) : null;
 }
 
-function forwarded(node: Ast): Call | null {
-  const callee = node.callee as Ast;
-  const how = calledName(callee);
-  const target = callee.object;
-  if (!FORWARDS.has(how) || !isAst(target) || target.type === "Super") return null;
-  const args = forwardedArgs(how, node.arguments as unknown[]);
-  const inner = target.type === "MemberExpression" ? calledName(target) : null;
-  if (!FORWARDS.has(inner)) return callOf(target, args);
-  const fn = (node.arguments as unknown[])[0];
-  return callOf(isAst(fn) ? fn : target, args && forwardedArgs(inner, args));
+export const forwards = (callee: Ast): boolean =>
+  callee.type === "MemberExpression" &&
+  FORWARDS.has(calledName(callee)) &&
+  (callee.object as Ast).type !== "Super";
+
+function ran(target: Ast, self: unknown, args: unknown[] | null): Call {
+  if (!forwards(target)) return callOf(target, args);
+  if (!isAst(self) || self.type === "SpreadElement") return callOf(target, null);
+  return ran(self, args?.[0], args && forwardedArgs(calledName(target), args));
 }
 
 export function effectiveCall(node: Ast): Call {
-  const call = forwarded(node) ?? callOf(node.callee as Ast, node.arguments as unknown[]);
+  const callee = node.callee as Ast;
+  const call = ran(callee, callee.object, node.arguments as unknown[]);
   const spread = call.args.some((one) => isAst(one) && one.type === "SpreadElement");
   return spread ? { ...call, unknown: true } : call;
 }

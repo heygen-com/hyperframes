@@ -8,8 +8,10 @@ import {
   ITERATES,
   keyLeaves,
   keyObjects,
+  paramsOf,
   readAsKey,
   type Settings,
+  spreadOf,
   valueLeaves,
   writtenAt,
 } from "./editFlows.js";
@@ -17,6 +19,7 @@ import {
   type Ast,
   childrenOf,
   effectiveCall,
+  forwards,
   isAst,
   isFunctionBody,
   liftedOut,
@@ -524,8 +527,6 @@ function defined(page: Page, call: Ast): void {
   global?.sources.push({ how: "define", nodes: [(call.arguments as unknown[])[2] ?? null] });
 }
 
-const spreadOf = (list: unknown): Ast => ({ type: "SpreadElement", argument: list });
-
 function sited(page: Page, node: Ast): void {
   const call = effectiveCall(node);
   const unlisted = call.unknown && !call.args.length;
@@ -533,39 +534,10 @@ function sited(page: Page, node: Ast): void {
   page.calls.push({ callee: call.callee, args, node });
 }
 
-/** Where gsap finds a callback and the list whose elements it is run with. */
-const PARAMS_AT = new Map<string, [number, number]>([
-  ["call", [0, 1]],
-  ["delayedCall", [1, 2]],
-  ["eventCallback", [1, 2]],
-]);
-
-function paramsSite(page: Page, node: Ast, fn: unknown, list: unknown, quiet: boolean): void {
-  if (isAst(fn) && isAst(list))
-    page.calls.push({ callee: fn, args: [spreadOf(list)], node, quiet });
-}
-
-function callParams(page: Page, call: Ast): void {
-  const name = calleeName(call);
-  const at = PARAMS_AT.get(name);
-  const args = call.arguments as unknown[];
-  if (at) paramsSite(page, call, args[at[0]], args[at[1]], name === "call");
-}
-
-const PARAMS_KEY = /^(on[A-Z]\w*)Params$/;
-
-// A tween's `onCompleteParams` are what its `onComplete` is run with.
-function tweenParams(page: Page, node: Ast): void {
-  const keyed = new Map(
-    (node.properties as Ast[])
-      .filter((one) => one.type === "Property" && !one.computed)
-      .map((one) => [nameOf(one.key), one] as const),
-  );
-  for (const [key, one] of keyed) {
-    const name = key && PARAMS_KEY.exec(key)?.[1];
-    const callback = name ? keyed.get(name) : undefined;
-    if (callback) paramsSite(page, callback, callback.value, one.value, false);
-  }
+function paramsSites(page: Page, node: Ast): void {
+  for (const { at, fn, list, quiet } of paramsOf(node))
+    if (isAst(fn) && isAst(list))
+      page.calls.push({ callee: fn, args: [spreadOf(list)], node: at, quiet });
 }
 
 function tagged(page: Page, node: Ast): void {
@@ -576,7 +548,7 @@ function tagged(page: Page, node: Ast): void {
 
 function called(page: Page, call: Ast): void {
   sited(page, call);
-  callParams(page, call);
+  paramsSites(page, call);
   mutated(page, call);
   iterated(page, call);
   defined(page, call);
@@ -730,17 +702,25 @@ const KEYED_FNS: Record<string, (node: Ast) => [string | null, unknown]> = {
   },
 };
 
-const heldElse = (node: Ast, value: unknown) =>
-  node.kind === "get" || valueLeaves(value).some((leaf) => !isFunctionLike(leaf));
+// A key given a name holds what a call by that name would run.
+function keyedFns(page: Page, leaf: Ast, known: Known): Called {
+  if (isFunctionLike(leaf)) return [[leaf], false];
+  return leaf.type === "Identifier" ? namedFns(page.refs.get(leaf), known) : [[], true];
+}
+
+function keyInto(out: Methods, key: string, [fns, unnamed]: Called): void {
+  for (const fn of fns) if (!out.fns.get(key)?.includes(fn)) addTo(out.fns, key, fn);
+  if (unnamed) out.unnamed.add(key);
+}
 
 /** The functions the page puts under each key, in an object, a class or a member, which a method call may run. */
-function methodsOf(page: Page): Methods {
+function methodsOf(page: Page, known: Known): Methods {
   const out: Methods = { fns: new Map(), unnamed: new Set() };
   for (const node of page.nodes) {
     const [key, value] = KEYED_FNS[node.type]?.(node) ?? [null, null];
     if (key === null) continue;
-    if (isAst(value) && isFunctionLike(value)) addTo(out.fns, key, value);
-    if (heldElse(node, value)) out.unnamed.add(key);
+    keyInto(out, key, [[], node.kind === "get"]);
+    for (const leaf of valueLeaves(value)) keyInto(out, key, keyedFns(page, leaf, known));
   }
   return out;
 }
@@ -774,7 +754,8 @@ function methodFns(callee: Ast, known: Known): Called {
 /** The functions a call may run, and whether it may run one nothing names. */
 function calleeFns(page: Page, callee: Ast, known: Known): Called {
   if (callee.type === "Identifier") return namedFns(page.refs.get(callee), known);
-  if (callee.type === "MemberExpression") return methodFns(callee, known);
+  if (callee.type === "MemberExpression")
+    return forwards(callee) ? [[], true] : methodFns(callee, known);
   if (isFunctionLike(callee)) return [[callee], false];
   return [[], callee.type !== "Super"];
 }
@@ -791,7 +772,7 @@ function passedBy(page: Page): Passes {
   const out: Passes = new Map();
   const known: Known = {
     names: once(() => fnsByName(page)),
-    methods: once(() => methodsOf(page)),
+    methods: once(() => methodsOf(page, known)),
     held: new Map(),
   };
   for (const site of page.calls) {
@@ -973,7 +954,7 @@ const GIVES: Record<string, (page: Page, node: Ast) => void> = {
   CallExpression: called,
   NewExpression: sited,
   TaggedTemplateExpression: tagged,
-  ObjectExpression: tweenParams,
+  ObjectExpression: paramsSites,
   ThrowStatement: (page, node) => linked(page, caughtBy(page, node), node.argument),
   ReturnStatement: returned,
   YieldExpression: returned,

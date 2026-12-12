@@ -124,6 +124,20 @@ const MORE_WRITES: [string, string][] = [
   ],
   ["a timeline call's params", `${SET_FILL}\n  gsap.timeline().call(setFill, [look], 0);`],
   ["a call forwarded twice", `${SET_FILL}\n  setFill.call.call(setFill, null, look);`],
+  [
+    "a call forwarded three times",
+    `${SET_FILL}\n  setFill.call.call.call(setFill.call, setFill, null, look);`,
+  ],
+  ["a call forwarded through apply", `${SET_FILL}\n  setFill.call.apply(setFill, [null, look]);`],
+  [
+    "a call forwarded to a function it cannot name",
+    `${SET_FILL}\n  const args = [setFill, null, look];\n  setFill.call.apply(setFill.call, args);`,
+  ],
+  ["a method table's function", `${SET_FILL}\n  const acts = { setFill };\n  acts.setFill(look);`],
+  [
+    "a method table built after the call",
+    `(() => {\n    ${SET_FILL}\n    const run = () => acts.setFill(look);\n    const acts = { setFill };\n    run();\n  })();`,
+  ],
   ["a call forwarded once", `${SET_FILL}\n  setFill.call(null, look);`],
   [
     "a function's arguments",
@@ -311,6 +325,14 @@ describe("edits to words and numbers keep every form", () => {
     expect(PAGE.split(old)).toHaveLength(2);
     expect(applied(PAGE, [{ old, new: now }])).toContain(now);
     expect(saved(old, now)()).toContain(now.split("\n").at(-1));
+  });
+
+  it("keeps a colour in an object a method table's function writes a number into", () => {
+    const table = `${LOOK}\n  function tint(o) {\n    o.opacity = 0.9;\n  }\n  const acts = { tint };\n  acts.tint(look);`;
+    const page = PAGE.replace(LOOK, () => table);
+    const now = '  let look = { fill: "#102030", opacity: 0.5 };';
+    expect(applied(page, [{ old: LOOK, new: now }])).toContain(now);
+    expect(saved(LOOK, now, page)()).toContain(now);
   });
 
   it("keeps a shown word whose list is only counted on the way to a key", () => {
