@@ -1139,8 +1139,17 @@ string turns that service off, whatever credential is present.
 
 ### `normalize-audio`
 
-Match one authored audio clip to a reference using the exact local media bytes
-and FFmpeg's integrated EBU R128 loudness measurement.
+Use `--target` to preview the gain for a single clip. The default loudness
+target is -16 LUFS. Use `--lufs` to choose another level.
+
+```bash
+npx hyperframes normalize-audio --target voiceover
+npx hyperframes normalize-audio --target voiceover --lufs -18
+```
+
+To match another clip, pass its ID to `--reference`. This takes precedence
+over `--lufs`. In both modes, FFmpeg measures integrated loudness (EBU R128)
+from the local media.
 
 ```bash
 # Measure only (the default)
@@ -1153,10 +1162,13 @@ npx hyperframes normalize-audio --reference target-audio --target user-audio --w
 npx hyperframes normalize-audio --reference target-audio --target user-audio --json
 ```
 
-`--reference` and `--target` are `<audio>` element ids, with or without `#`.
-The command finds them in `index.html` and its mounted scenes, including scenes
-nested inside another scene's `<template>`. An id declared in more than one file
-is rejected; `--write` changes only the file that contains the target clip.
+Both `--target` and `--reference` take the element ID of an `<audio>` clip or
+a `<video>` clip with sound. For `<audio id="voiceover" src="take.wav">`,
+use `voiceover` or `'#voiceover'`.
+
+The command looks up IDs in `index.html` and its mounted scenes, including scenes
+nested inside another scene's `<template>`. It rejects IDs declared in more than
+one file. Add `--write` to save the gain in the file that contains the target clip.
 
 The reference stays unchanged; the command accounts for both clips' current
 `data-volume` and writes the target's absolute matched gain. It measures
