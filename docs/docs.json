@@ -1577,6 +1577,216 @@
       "source": "/quickstart-0",
       "destination": "/quickstart",
       "permanent": true
+    },
+    {
+      "source": "/docs",
+      "destination": "/introduction",
+      "permanent": true
+    },
+    {
+      "source": "/docs/quickstart",
+      "destination": "/quickstart",
+      "permanent": true
+    },
+    {
+      "source": "/guides/quickstart",
+      "destination": "/quickstart",
+      "permanent": true
+    },
+    {
+      "source": "/cli",
+      "destination": "/packages/cli",
+      "permanent": true
+    },
+    {
+      "source": "/guides/cli",
+      "destination": "/packages/cli",
+      "permanent": true
+    },
+    {
+      "source": "/reference/cli",
+      "destination": "/packages/cli",
+      "permanent": true
+    },
+    {
+      "source": "/skills",
+      "destination": "/guides/skills",
+      "permanent": true
+    },
+    {
+      "source": "/guides/audio",
+      "destination": "/guides/voice-and-audio",
+      "permanent": true
+    },
+    {
+      "source": "/compositions",
+      "destination": "/concepts/compositions",
+      "permanent": true
+    },
+    {
+      "source": "/guides/compositions",
+      "destination": "/concepts/compositions",
+      "permanent": true
+    },
+    {
+      "source": "/developers/compositions",
+      "destination": "/concepts/compositions",
+      "permanent": true
+    },
+    {
+      "source": "/developers/composition",
+      "destination": "/concepts/compositions",
+      "permanent": true
+    },
+    {
+      "source": "/guides/captions",
+      "destination": "/guides/captions-and-recuts",
+      "permanent": true
+    },
+    {
+      "source": "/studio-app/connect-agent",
+      "destination": "/studio-app/connect-your-agent",
+      "permanent": true
+    },
+    {
+      "source": "/guides/claude-code",
+      "destination": "/guides/with-claude-code",
+      "permanent": true
+    },
+    {
+      "source": "/templates",
+      "destination": "/examples",
+      "permanent": true
+    },
+    {
+      "source": "/guides/templates",
+      "destination": "/examples",
+      "permanent": true
+    },
+    {
+      "source": "/docs/1-startup/2-quickstart",
+      "destination": "/quickstart",
+      "permanent": true
+    },
+    {
+      "source": "/docs/getting-started/quickstart",
+      "destination": "/quickstart",
+      "permanent": true
+    },
+    {
+      "source": "/getting-started/quickstart",
+      "destination": "/quickstart",
+      "permanent": true
+    },
+    {
+      "source": "/make-your-first-video",
+      "destination": "/quickstart",
+      "permanent": true
+    },
+    {
+      "source": "/docs/1-startup/1-introduction",
+      "destination": "/introduction",
+      "permanent": true
+    },
+    {
+      "source": "/docs/compositions",
+      "destination": "/concepts/compositions",
+      "permanent": true
+    },
+    {
+      "source": "/docs/composition",
+      "destination": "/concepts/compositions",
+      "permanent": true
+    },
+    {
+      "source": "/guides/composition",
+      "destination": "/concepts/compositions",
+      "permanent": true
+    },
+    {
+      "source": "/composition",
+      "destination": "/concepts/compositions",
+      "permanent": true
+    },
+    {
+      "source": "/docs/audio",
+      "destination": "/guides/voice-and-audio",
+      "permanent": true
+    },
+    {
+      "source": "/docs/skills",
+      "destination": "/guides/skills",
+      "permanent": true
+    },
+    {
+      "source": "/docs/rendering",
+      "destination": "/guides/rendering",
+      "permanent": true
+    },
+    {
+      "source": "/docs/media",
+      "destination": "/guides/media",
+      "permanent": true
+    },
+    {
+      "source": "/cli/render",
+      "destination": "/packages/cli#render",
+      "permanent": true
+    },
+    {
+      "source": "/docs/cli/render",
+      "destination": "/packages/cli#render",
+      "permanent": true
+    },
+    {
+      "source": "/cli/doctor",
+      "destination": "/packages/cli#doctor",
+      "permanent": true
+    },
+    {
+      "source": "/developers/html-schema",
+      "destination": "/reference/html-schema",
+      "permanent": true
+    },
+    {
+      "source": "/reference/data-attributes",
+      "destination": "/concepts/data-attributes",
+      "permanent": true
+    },
+    {
+      "source": "/troubleshooting",
+      "destination": "/help",
+      "permanent": true
+    },
+    {
+      "source": "/guides/cloud-render",
+      "destination": "/deploy/cloud",
+      "permanent": true
+    },
+    {
+      "source": "/use-cases/website-to-video",
+      "destination": "/guides/product-launch-video",
+      "permanent": true
+    },
+    {
+      "source": "/use-cases/product-launch-video",
+      "destination": "/guides/product-launch-video",
+      "permanent": true
+    },
+    {
+      "source": "/compare/remotion",
+      "destination": "/guides/hyperframes-vs-remotion",
+      "permanent": true
+    },
+    {
+      "source": "/alternatives/remotion",
+      "destination": "/guides/hyperframes-vs-remotion",
+      "permanent": true
+    },
+    {
+      "source": "/integrations/claude-code",
+      "destination": "/guides/with-claude-code",
+      "permanent": true
     }
   ],
   "integrations": {
