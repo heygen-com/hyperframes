@@ -47,6 +47,7 @@ function check(
   });
   const seen = { chrome: new Set<number>(), watchdog: new Set<number>() };
   const record = () => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
     for (const pid of testProcessDescendants(child.pid!, /chrom/i)) seen.chrome.add(pid);
     for (const pid of testProcessDescendants(child.pid!, /^node/i)) seen.watchdog.add(pid);
   };

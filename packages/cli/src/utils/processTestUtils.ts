@@ -59,8 +59,15 @@ function processTable(): Map<number, TableEntry> {
   }
   const listing =
     process.platform === "win32"
-      ? execFileSync("powershell.exe", processReadArgs("table"), { encoding: "utf8" })
-      : execFileSync("ps", ["-A", "-o", "pid=,ppid=,comm="], { encoding: "utf8" });
+      ? execFileSync("powershell.exe", processReadArgs("table"), {
+          encoding: "utf8",
+          timeout: 10_000,
+          windowsHide: true,
+        })
+      : execFileSync("ps", ["-A", "-o", "pid=,ppid=,comm="], {
+          encoding: "utf8",
+          timeout: 10_000,
+        });
   return parseProcessListing(listing, process.platform === "win32");
 }
 
@@ -82,8 +89,10 @@ export function ownedDescendants(table: Map<number, TableEntry>, parentPid: numb
   for (const pid of owned) {
     const parentStart = table.get(pid)?.started;
     for (const [child, entry] of table) {
+      // Windows never reparents orphans: if a parent exited and is absent from the table, we have no
+      // start time to prove `entry` belongs to it rather than an older process carrying a reused pid.
       const adopted =
-        parentStart !== undefined && entry.started !== undefined && entry.started < parentStart;
+        entry.started !== undefined && (parentStart === undefined || entry.started < parentStart);
       if (entry.parent === pid && !adopted) owned.add(child);
     }
   }
