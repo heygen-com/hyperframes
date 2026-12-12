@@ -201,7 +201,10 @@ function resolveSlide(
 ): ResolvedSlide {
   const scene = sceneById.get(ref.sceneId);
   const { start, end } = resolveTimeRange(ref, scene, errors);
-  if (ref.startTime !== undefined && ref.endTime !== undefined && end <= start) {
+  const bothBoundsGiven = ref.startTime !== undefined && ref.endTime !== undefined;
+  const oneBoundFromScene =
+    scene !== undefined && (ref.startTime !== undefined || ref.endTime !== undefined);
+  if (end <= start && (bothBoundsGiven || oneBoundFromScene)) {
     errors.push(`slide "${ref.sceneId}" has endTime (${end}) <= startTime (${start})`);
   }
   const fragments = [...new Set(ref.fragments ?? [])].sort((a, b) => a - b);
