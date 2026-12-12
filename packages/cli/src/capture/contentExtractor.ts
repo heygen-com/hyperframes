@@ -381,11 +381,10 @@ export async function captionImagesWithGemini(
     provider
   ];
   // Override per provider via HYPERFRAMES_OPENROUTER_MODEL / HYPERFRAMES_VERTEX_MODEL /
-  // HYPERFRAMES_GEMINI_MODEL. Vertex publishes a different model set than the Gemini API,
-  // so it carries its own default.
+  // HYPERFRAMES_GEMINI_MODEL.
   const model = {
     openrouter: process.env.HYPERFRAMES_OPENROUTER_MODEL || "google/gemini-3.1-flash-lite",
-    vertex: process.env.HYPERFRAMES_VERTEX_MODEL || "gemini-2.5-flash",
+    vertex: process.env.HYPERFRAMES_VERTEX_MODEL || "gemini-3.1-flash-lite",
     gemini: process.env.HYPERFRAMES_GEMINI_MODEL || "gemini-3.1-flash-lite",
   }[provider];
   const requestTimeoutMs = resolveVisionRequestTimeoutMs();
@@ -444,7 +443,7 @@ export async function captionImagesWithGemini(
         }, timeoutMs);
       };
     } else {
-      const vertexLocation = process.env.HYPERFRAMES_VERTEX_LOCATION || "us-central1";
+      const vertexLocation = process.env.HYPERFRAMES_VERTEX_LOCATION || "global";
       const settingsProblem = googleClientSettingsProblem(provider, model, vertexLocation);
       if (settingsProblem) {
         warnings.push(settingsProblem);
