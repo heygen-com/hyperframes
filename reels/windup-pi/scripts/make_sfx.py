@@ -55,6 +55,20 @@ for tc, kind, _sel in sched["cues"]:
     if kind == "snap":
         place(tc, bell(659.26), 0.04, pan=0.0, wet=0.4)
 
+# the voice of the integral: a soft tone whose pitch follows the stored I (rising as the tank fills, falling as it empties).
+# The pitch is a table function of the loop time, and the phase is closed by a tiny linear pitch correction: gapless across the seam.
+Itab = np.array(sched["I"])
+FSI = float(sched["FS"])
+Ix = np.interp(t * FSI, np.arange(len(Itab)), Itab)
+fv = 280.0 + 16.0 * Ix                      # 286 .. 500 Hz: always above 150 Hz
+cyc = np.cumsum(fv) / SR
+corr = (round(cyc[-1]) - cyc[-1]) / n       # cycles to add per sample so that the total is a whole number
+cyc = cyc + corr * np.arange(1, n + 1)
+voice = 0.030 * (np.sin(2 * np.pi * cyc) + 0.25 * np.sin(4 * np.pi * cyc + 0.6))
+dry[0] += voice * 0.9
+dry[1] += voice * 1.1
+send += voice * 0.3
+
 pad = np.zeros(n)
 for f0, amp in [(165.0, 0.05), (247.5, 0.045)]:
     assert abs(f0 * DUR - round(f0 * DUR)) < 1e-9

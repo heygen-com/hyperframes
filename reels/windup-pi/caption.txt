@@ -3,12 +3,12 @@ Integral windup: why a saturated PI controller recovers so slowly 🎛️
 Ever wonder why a motor keeps running too fast for seconds after the setpoint has already dropped?
 
 Here is how it unfolds step by step:
-1. A PI loop holds a motor at its target speed. The setpoint r goes in, a sensor measures the motor speed y (the process variable) and feeds it back.
-2. The error e = r - y is the gap between them. P pushes by e, I adds e up over time (the red tank).
-3. The voltage has a limit. The motor cannot go above 1, but the setpoint asks for 2, so u is stuck at its limit.
-4. Windup: the error stays big, so I keeps filling while u is stuck. The red tank reaches about 19 for nothing.
-5. The setpoint drops back, but the stored I still demands full voltage: the speed stays high for about 3.8 s until the tank empties.
-6. The fix: freeze I while saturated (blue). Nothing piles up, so it recovers in about 0.3 s.
+1. Windup: the setpoint asks for 2 but the motor cannot go above 1, so u is stuck at its limit. The error stays big, so I keeps filling the red tank, up to about 14, for nothing.
+2. The target drops back to 0.4, but the stored I still demands full voltage: the speed stays high for about 3.2 s until the tank empties.
+3. The fix: freeze I while saturated (blue). Nothing piles up, so the speed is back on target in about 0.3 s.
+4. How the loop works: a sensor measures the motor speed y and feeds it back. The error e = r - y is the gap between setpoint and speed.
+5. P pushes by e right now, I adds e up over time, and their sum is the control variable u.
+6. The voltage has a limit, u cannot exceed 1, and that limit is exactly what breaks a plain integrator.
 
 Anti-windup is what keeps real drives, heaters and robots from overshooting after they hit a hard limit.
 

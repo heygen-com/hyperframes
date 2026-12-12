@@ -13,10 +13,10 @@ const require = createRequire(import.meta.url);
 const { chromium } = require("playwright");
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const sched = JSON.parse(fs.readFileSync(path.join(dir, "assets/sched.json"), "utf8"));
-const { dur: DUR, swaps } = sched;
+const { dur: DUR, swaps, init: INIT } = sched;
 // figure number 1..6 at time t: figure 1 is centred on the loop point, every figure lasts DUR / 6 and changes in the middle of a crossfade
 const regimeOf = (t) => {
-  let k = 1;
+  let k = INIT;
   for (const [ts, g] of swaps) if (t >= ts + 0.4) k = g;
   return k;
 }; // caption id 1..6: the swap list from the build, settled 0.4 s after each swap

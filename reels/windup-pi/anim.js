@@ -8,6 +8,8 @@
     KP,
     R0,
     EV,
+    BIG,
+    INIT,
     HL,
     BLUEON,
     ROT,
@@ -36,9 +38,9 @@
     EXPORT.push({ t, kind, sel });
     return t;
   }
-  let curBanner = "#bn1",
-    curCount = "#c1",
-    curForm = "#f1";
+  let curBanner = "#bn" + INIT,
+    curCount = "#c" + INIT,
+    curForm = "#f" + INIT;
   function bnSwap(n, t) {
     ft(curBanner, { opacity: 1 }, { opacity: 0, duration: 0.2, ease: "power1.in" }, t);
     ft(n, { opacity: 0 }, { opacity: 1, duration: 0.2, ease: "power1.out" }, t + 0.08);
@@ -167,7 +169,7 @@
         return POSES[a].map((v, i) => v + (POSES[b][i] - v) * e);
       }
     for (const [p, t0, t1] of HOLDS) if (x >= t0 && x <= t1) return POSES[p].slice();
-    return POSES.wide.slice();
+    return POSES.ov.slice();
   };
   const cam = (t) => {
     const b = baseCam(t);
@@ -184,7 +186,10 @@
   const winf = (t, a, b, r = 0.25) => smoothstep((t - a) / r) * smoothstep((b - t) / r);
   const rOf = (t) => {
     const x = wrap(t);
-    return R0 + EV.reduce((a, [s, e, d]) => a + d * ez((x - s) / (e - s)), 0);
+    let v = R0 + EV.reduce((a, [s, e, d]) => a + d * ez((x - s) / (e - s)), 0);
+    if (x < BIG.down[1]) v += BIG.a * (1 - ez((x - BIG.down[0]) / (BIG.down[1] - BIG.down[0])));
+    else if (x >= BIG.up[0]) v += BIG.a * ez((x - BIG.up[0]) / (BIG.up[1] - BIG.up[0]));
+    return v;
   };
   const rd = (arr, t) => {
     const x = wrap(t) * FS,
@@ -289,7 +294,7 @@
     const hErr = winf(t, HL.err[0], HL.err[1]),
       hPI = winf(t, HL.pi[0], HL.pi[1]),
       hSat = winf(t, HL.sat[0], HL.sat[1]),
-      hTank = winf(t, HL.tank[0], HL.tank[1]),
+      hTank = Math.max(winf(t, HL.tank[0], HL.tank[1]), winf(t + DUR, HL.tank[0], HL.tank[1])),
       hFrz = winf(t, HL.frz[0], HL.frz[1]),
       bl = winf(t, BLUEON[0], BLUEON[1], 0.35);
     const Y1 = 470,
@@ -638,6 +643,7 @@
   window.__state = (t) => ({ cam: cam(t) });
   window.__SCHED = { DUR };
   window.__draw = draw;
+  window.__drawWorld = drawWorld;
   window.__timelines = window.__timelines || {};
   window.__timelines["main"] = tl;
   window.addEventListener("hf-seek", (ev) => draw(ev.detail.time));

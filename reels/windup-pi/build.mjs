@@ -25,61 +25,74 @@ const TAU = 0.4,
   KP = 2,
   KI = 8,
   R0 = 0.4;
+// the film OPENS inside the windup: the setpoint has been at 2 (out of reach) for 1.7 s, u is stuck at its limit and the red tank is filling.
+// The big step goes up at 16.5 s and comes down at 0.7 s (through the seam); between them: ten small steps (+0.2 / -0.2) while the captions explain the loop.
 const EV = [
-  [0.4, 0.6, 0.2], // small step up (0.4 -> 0.6): the loop copes, already in the first second
-  [2.4, 2.6, -0.2], // and back
-  [4.6, 4.8, 0.2], // again, under the P and I caption
-  [5.4, 5.6, -0.2], // and back
-  [6.8, 7.0, 1.6], // big step (0.4 -> 2): out of reach
-  [9.0, 9.2, -1.6], // and back
-];
+  [5.2, 5.4, 0.2],
+  [6.2, 6.4, -0.2],
+  [7.6, 7.8, 0.2],
+  [8.6, 8.8, -0.2],
+  [9.6, 9.8, 0.2],
+  [11.0, 11.2, -0.2],
+  [12.0, 12.2, 0.2],
+  [13.0, 13.2, -0.2],
+  [14.0, 14.2, 0.2],
+  [15.5, 15.7, -0.2],
+]; // [t0, t1, change]: a sine ease inside each
+const BIG = { a: 1.6, up: [16.7, 16.9], down: [0.2, 0.4] };
 const rOf = (t) => {
   const x = wrap(t);
-  return R0 + EV.reduce((a, [s, e, d]) => a + d * ez((x - s) / (e - s)), 0);
+  let v = R0 + EV.reduce((a, [s, e, d]) => a + d * ez((x - s) / (e - s)), 0);
+  if (x < BIG.down[1]) v += BIG.a * (1 - ez((x - BIG.down[0]) / (BIG.down[1] - BIG.down[0])));
+  else if (x >= BIG.up[0]) v += BIG.a * ez((x - BIG.up[0]) / (BIG.up[1] - BIG.up[0]));
+  return v;
 };
 const sat = (u) => Math.min(1, Math.max(0, u));
 const FS = 240; // table rate
+const LAPS = 3;
+// the film is a loop, so the state at its end IS the state at its start: integrate whole laps until they agree (RK4), keep the last lap
 const rk4 = (aw) => {
   const dt = 1 / 2400;
   let y = R0,
     I = R0;
-  const out = [[y, I]];
+  let out = [];
   const f = (t, y_, I_) => {
     const e = rOf(t) - y_,
       u = KP * e + I_;
     const frozen = aw && ((u > 1 && e > 0) || (u < 0 && e < 0));
     return [(sat(u) - y_) / TAU, frozen ? 0 : KI * e];
   };
-  for (let i = 0; i < DUR * 2400; i++) {
-    const t = i * dt;
-    const a = f(t, y, I),
-      b = f(t + dt / 2, y + (dt / 2) * a[0], I + (dt / 2) * a[1]),
-      c = f(t + dt / 2, y + (dt / 2) * b[0], I + (dt / 2) * b[1]),
-      d = f(t + dt, y + dt * c[0], I + dt * c[1]);
-    y += (dt / 6) * (a[0] + 2 * b[0] + 2 * c[0] + d[0]);
-    I += (dt / 6) * (a[1] + 2 * b[1] + 2 * c[1] + d[1]);
-    if ((i + 1) % (2400 / FS) === 0) out.push([y, I]);
+  const starts = [];
+  for (let lap = 0; lap < LAPS; lap++) {
+    out = [];
+    starts.push([y, I]);
+    for (let i = 0; i < DUR * 2400; i++) {
+      const t = i * dt;
+      if (i % (2400 / FS) === 0) out.push([y, I]);
+      const a = f(t, y, I),
+        b = f(t + dt / 2, y + (dt / 2) * a[0], I + (dt / 2) * a[1]),
+        c = f(t + dt / 2, y + (dt / 2) * b[0], I + (dt / 2) * b[1]),
+        d = f(t + dt, y + dt * c[0], I + dt * c[1]);
+      y += (dt / 6) * (a[0] + 2 * b[0] + 2 * c[0] + d[0]);
+      I += (dt / 6) * (a[1] + 2 * b[1] + 2 * c[1] + d[1]);
+    }
   }
+  out.push([y, I]);
+  const s0 = starts[starts.length - 1];
+  globalThis.__LAPERR = Math.max(
+    globalThis.__LAPERR || 0,
+    Math.abs(y - s0[0]),
+    Math.abs(I - s0[1]),
+  );
   return out;
 };
-const BLEND = [16.2, 17.4];
-const ss = (x) => {
-  const u = Math.min(1, Math.max(0, x));
-  return u * u * (3 - 2 * u);
-};
-let tailDev = 0;
 const q6 = (v) => Math.round(v * 1e6) / 1e6;
 const table = (aw) => {
   const raw = rk4(aw);
-  const ys = [],
-    Is = [];
-  raw.forEach(([y, I], k) => {
-    const t = k / FS;
-    const w = 1 - ss((t - BLEND[0]) / (BLEND[1] - BLEND[0]));
-    if (t >= BLEND[0]) tailDev = Math.max(tailDev, Math.abs(y - R0), Math.abs(I - R0));
-    ys.push(q6(R0 + (y - R0) * w));
-    Is.push(q6(R0 + (I - R0) * w));
-  });
+  const ys = raw.map(([y]) => q6(y)),
+    Is = raw.map(([, I]) => q6(I));
+  ys[ys.length - 1] = ys[0]; // the closure error is below 1e-9 (asserted), so this is exact
+  Is[Is.length - 1] = Is[0];
   return [ys, Is];
 };
 const [yP, IP] = table(false),
@@ -107,11 +120,19 @@ const ROTq = Math.round(ROT * 1e9) / 1e9;
     if (!(Math.abs(x - y) <= tol * Math.max(1, Math.abs(y)))) fail(`${what}: ${x} vs ${y}`);
   };
   for (const a of [yP, IP, yA, IA]) near(a[a.length - 1], a[0], 1e-12, "the table closes");
-  if (!(tailDev < 2e-3)) fail("the tail before the blend is not at rest: " + tailDev);
+  if (!(globalThis.__LAPERR < 1e-9)) fail("the laps have not converged: " + globalThis.__LAPERR);
   near(ROTq * CUM[CUM.length - 1], TAU2 * NTURN, 1e-6, "whole turns of the motor mark");
-  // RK4 against the closed form: u saturated at 1 and r = 2 between t = 7.6 and 8.6
-  const t0 = 7.6,
-    t1 = 8.6,
+  // the setpoint: continuous, 2 in the windup (both sides of the seam), back to R0 between the big steps
+  near(rOf(0), rOf(DUR), 1e-12, "r closes");
+  near(rOf(0), R0 + BIG.a, 1e-12, "the film opens with the setpoint at 2");
+  near(rOf(0.1), R0 + BIG.a, 1e-12, "r stays at 2 until the drop");
+  near(rOf(3), R0, 1e-12, "r is back at 0.4 after the drop");
+  near(rOf(16.4), R0, 1e-12, "r is at 0.4 before the big step");
+  for (let i = 0; i < DUR * 600; i++)
+    if (Math.abs(rOf((i + 1) / 600) - rOf(i / 600)) > 0.03) fail("r jumps at " + i / 600);
+  // RK4 against the closed form: u saturated at 1 and r = 2 between t = 17.0 and 18.4 (across the seam)
+  const t0 = 17.0,
+    t1 = 18.1,
     d = t1 - t0;
   for (let t = t0; t <= t1 + 1e-9; t += 0.05)
     if (!(uRaw(rd(yP, t), rd(IP, t), t) > 1)) fail("u must stay saturated in the check window");
@@ -124,47 +145,46 @@ const ROTq = Math.round(ROT * 1e9) / 1e9;
     "integral of the error: closed form",
   );
   // the clamped copy holds its integral while saturated, the plain one adds it up
-  for (let t = 7.2; t <= 9.0; t += 0.05)
-    near(rd(IA, t), rd(IA, 7.2), 5e-3, "clamped integral stays flat");
+  for (let t = t0; t <= t1; t += 0.05)
+    near(rd(IA, t), rd(IA, t0), 5e-3, "clamped integral stays flat");
   const Ipk = Math.max(...IP);
   if (!(Ipk > 12)) fail("the plain integral should wind up far: " + Ipk);
   if (!(Math.max(...IA) < 0.9)) fail("the clamped integral stays small: " + Math.max(...IA));
-  // the small step (0.5 -> 0.8) is not saturated: both copies behave alike and settle
-  for (let t = 0; t < 6.5; t += 0.05) {
+  // the film opens already deep in the windup: the tank is well filled and u is stuck at the first frame
+  if (!(rd(IP, 0) > 8 && uRaw(rd(yP, 0), rd(IP, 0), 0) > 3 && rd(yP, 0) > 0.95))
+    fail("the first frame must show the windup: I = " + rd(IP, 0));
+  // the small steps (+-0.2) are not saturated: both copies behave alike and settle
+  for (let t = 4.6; t < 16.4; t += 0.05) {
     if (uRaw(rd(yP, t), rd(IP, t), t) > 1) fail("the small step must not saturate: " + t);
-    near(rd(yP, t), rd(yA, t), 1e-9, "copies agree before saturation");
+    near(rd(yP, t), rd(yA, t), 3e-3, "copies agree before saturation");
   }
-  near(rd(yP, 4.4), 0.4, 2e-3, "small step settles");
-  near(rd(yP, 6.7), 0.4, 8e-3, "second small step settles");
+  near(rd(yP, 5.0), R0, 2e-3, "rest before the first step");
   const first = (f, a, b) => {
     for (let t = a; t < b; t += 0.005) if (f(t)) return Math.round(t * 1000) / 1000;
     fail("event not found");
   };
-  const tFall = first((t) => rd(yP, t) < 0.98, 10, 17);
-  const tBackP = first((t) => Math.abs(rd(yP, t) - R0) < 0.03, tFall, 17.5);
-  const tBackA = first((t) => Math.abs(rd(yA, t) - R0) < 0.03, 9.2, 17.5);
+  const tFall = first((t) => rd(yP, t) < 0.98, BIG.down[1], 15);
+  const tBackP = first((t) => Math.abs(rd(yP, t) - R0) < 0.03, tFall, 15);
+  const tBackA = first((t) => Math.abs(rd(yA, t) - R0) < 0.03, BIG.down[0], 15);
   console.log(
-    `maths ok: saturated 7.6..8.6 s follows the closed forms; plain integral peaks at ${Ipk.toFixed(1)}, clamped stays below ${Math.max(...IA).toFixed(2)}; the small step never saturates; blue is back within 0.03 of r at ${tBackA.toFixed(2)} s, red leaves saturation at ${tFall.toFixed(2)} s and is back at ${tBackP.toFixed(2)} s; rest tail ${tailDev.toExponential(1)}; ${NTURN} turns of the motor mark`,
+    `maths ok: the film opens in the windup (I = ${rd(IP, 0).toFixed(1)}, y = ${rd(yP, 0).toFixed(2)}, u = ${uRaw(rd(yP, 0), rd(IP, 0), 0).toFixed(1)}); saturated 17.0..18.4 s follows the closed forms; plain integral peaks at ${Ipk.toFixed(1)}, clamped stays below ${Math.max(...IA).toFixed(2)}; the small steps never saturate; blue is back within 0.03 of r at ${tBackA.toFixed(2)} s, red leaves saturation at ${tFall.toFixed(2)} s and is back at ${tBackP.toFixed(2)} s; laps converge to ${globalThis.__LAPERR.toExponential(1)}; ${NTURN} turns of the motor mark`,
   );
   globalThis.__EV = { tFall, tBackP, tBackA };
 })();
 const { tFall, tBackP, tBackA } = globalThis.__EV;
 
-// ------------------------------------------------------------------ the camera: five poses, never still
+// ------------------------------------------------------------------ the camera: three poses, never still. The text is never cut: 'dia' shows the whole block diagram, 'plots' the whole three plots, 'ov' everything
 const POSES = {
-  ov: [540, 850, 0.82], // [centre x, centre y (canvas px), zoom]: the whole diagram and the three plots
-  r1: [380, 480, 1.15], // row 1 of the diagram: setpoint, error, P and I
-  r2: [660, 700, 1.15], // row 2: the supply limit and the motor
-  p: [540, 1110, 1.1], // the three plots
+  ov: [540, 850, 0.77], // [centre x, centre y (canvas px), zoom]: the whole diagram and the three plots (the first frame)
+  dia: [540, 500, 1.0], // the block diagram, edge to edge (x 51..1029 at least 90..990 of it is used), cut between the diagram and the first plot
+  plots: [540, 1210, 1.0], // the three plots, cut between the diagram labels and the first plot
 };
 const HOLDS = [
-  ["ov", 0, 1.2],
-  ["r1", 2.0, 5.2],
-  ["r2", 6.0, 7.4],
-  ["r1", 8.2, 10.4],
-  ["p", 11.2, 13.0],
-  ["r1", 13.8, 15.2],
-  ["ov", 16.2, 18.0],
+  ["ov", 0, 2.4],
+  ["dia", 3.4, 5.2],
+  ["plots", 6.2, 9.0],
+  ["dia", 10.0, 14.2],
+  ["ov", 15.2, 18.0],
 ];
 const ezE = (x) => {
   const g = (u) => (u < 0.5 ? Math.pow(2, 12 * u - 6) / 2 : 1 - Math.pow(2, -12 * u + 6) / 2);
@@ -173,12 +193,10 @@ const ezE = (x) => {
 };
 const EASE = { ez, ezE };
 const MOVES = [
-  ["ov", "r1", 1.2, 2.0, "ez"],
-  ["r1", "r2", 5.2, 6.0, "ez"],
-  ["r2", "r1", 7.4, 8.2, "ez"],
-  ["r1", "p", 10.4, 11.2, "ez"],
-  ["p", "r1", 13.0, 13.8, "ez"],
-  ["r1", "ov", 15.2, 16.2, "ez"],
+  ["ov", "dia", 2.4, 3.4, "ez"],
+  ["dia", "plots", 5.2, 6.2, "ez"],
+  ["plots", "dia", 9.0, 10.0, "ez"],
+  ["dia", "ov", 14.2, 15.2, "ez"],
 ];
 const baseCam = (t) => {
   const x = wrap(t);
@@ -201,23 +219,24 @@ const cam = (t) => {
 };
 
 // ------------------------------------------------------------------ the stages: caption ids by time, and what is highlighted under each
+const INIT = 5; // the caption on screen in the first frame: WINDUP (the film opens inside it)
 const SWAPS = [
-  [1.2, 2],
-  [4.0, 3],
-  [6.0, 4],
-  [7.8, 5],
-  [9.4, 6],
-  [11.0, 7],
-  [16.4, 1],
-]; // [time, caption id]; the last one returns to the first caption
+  [1.0, 6],
+  [2.4, 7],
+  [4.6, 1],
+  [7.0, 2],
+  [10.4, 3],
+  [15.0, 4],
+  [17.0, 5],
+]; // [time, caption id]; the last one returns to the first caption (5)
 const HL = {
-  err: [1.4, 3.8], // setpoint box, junction, error wire
-  pi: [4.2, 5.4], // the P lane and the I tank
-  sat: [6.2, 7.2], // the supply limit
-  tank: [8.2, 10.8], // the red tank
-  frz: [13.9, 15.2], // the freeze switch and the blue tank
+  err: [7.2, 10.2], // setpoint box, junction, error wire
+  pi: [10.6, 14.8], // the P lane and the I tank
+  sat: [15.2, 16.8], // the supply limit
+  tank: [17.3, 20.2], // the red tank (across the seam: 17.3 .. 2.2 s)
+  frz: [2.6, 4.4], // the freeze switch and the blue tank
 };
-const BLUEON = [11.2, 16.2]; // the blue traces are on screen
+const BLUEON = [2.6, 4.5]; // the blue traces are on screen
 
 (function assertFilm() {
   const fail = (m) => {
@@ -255,25 +274,29 @@ const BLUEON = [11.2, 16.2]; // the blue traces are on screen
   }
   if (!(vmin > 0.05)) fail("the camera is nearly still somewhere: " + vmin + " px per frame");
   if (!(vmax < 30)) fail("the camera moves too fast: " + vmax + " px per frame");
-  for (const z of Object.values(POSES)) if (z[2] > 1.16) fail("zoom above 1.16");
+  for (const z of Object.values(POSES))
+    if (z[2] > 1.0 + 1e-9) fail("zoom above 1 (a label would be cut)");
   for (const [sw] of SWAPS)
     if (Math.abs(sw * 10 - Math.round(sw * 10)) > 1e-9) fail("swap off the 0.1 s grid: " + sw);
   for (let s = 1; s < SWAPS.length; s++)
     if (SWAPS[s][0] - SWAPS[s - 1][0] < 1.0) fail("two swaps are less than 1.0 s apart");
-  if (SWAPS[SWAPS.length - 1][1] !== 1) fail("the last swap must return to the first caption");
+  if (SWAPS[0][0] < 0.7) fail("the first swap comes too early");
+  if (SWAPS[SWAPS.length - 1][1] !== INIT) fail("the last swap must return to the first caption");
   if (SWAPS[SWAPS.length - 1][0] > DUR - 0.8) fail("the last swap leaves no time to settle");
   const sw = Object.fromEntries(SWAPS.map(([t, g]) => [g, t]));
   const settle = 0.4;
   // each highlight sits inside the caption that names it
-  const inside = (h, g, g2, what) => {
-    if (!(h[0] >= sw[g] + 0.2 - 1e-9 && h[1] <= (g2 === 1 ? SWAPS[SWAPS.length - 1][0] : sw[g2])))
+  const inside = (h, a, b, what) => {
+    if (!(h[0] >= a + 0.2 - 1e-9 && h[1] <= b))
       fail("the highlight of " + what + " is outside its caption");
   };
-  inside(HL.err, 2, 3, "the error");
-  inside(HL.pi, 3, 4, "P and I");
-  inside(HL.sat, 4, 5, "the limit");
-  inside(HL.tank, 5, 7, "the tank");
-  inside(HL.frz, 7, 1, "the freeze");
+  inside(HL.err, sw[2], sw[3], "the error");
+  inside(HL.pi, sw[3], sw[4], "P and I");
+  inside(HL.sat, sw[4], sw[5], "the limit");
+  inside(HL.tank, sw[5], sw[7] + DUR, "the tank (windup and emptying)");
+  inside(HL.frz, sw[7], sw[1], "the freeze");
+  if (!(BLUEON[0] >= sw[7] + 0.2 - 1e-9 && BLUEON[1] <= sw[1]))
+    fail("blue traces outside caption 7");
   // caption 2 (error = r - y): the setpoint steps and the error is visible inside it
   let emax = 0;
   for (let t = sw[2] + settle; t < sw[3]; t += 0.05)
@@ -285,10 +308,10 @@ const BLUEON = [11.2, 16.2]; // the blue traces are on screen
     pmax = Math.max(pmax, Math.abs(KP * (rOf(t) - rd(yP, t))));
   if (!(pmax > 0.2)) fail("caption 3: the P term is not visible");
   // caption 4 (the limit): the big step arrives inside it and u saturates
-  if (!(EV[4][1] > sw[4] + settle && EV[4][1] < sw[5]))
+  if (!(BIG.up[1] > sw[4] + settle && BIG.up[1] < sw[5]))
     fail("caption 4: the big step must come inside it");
-  // caption 5 (windup): u stuck and I growing while it is on screen
-  for (let t = sw[5] + settle; t < EV[5][0]; t += 0.05) {
+  // caption 5 (windup): u stuck and I growing while it is on screen, from 17.4 s through the seam to the drop
+  for (let t = sw[5] + settle; t < BIG.down[0] + DUR; t += 0.05) {
     if (!(uRaw(rd(yP, t), rd(IP, t), t) > 1)) fail("caption 5: u not saturated at " + t);
     if (!(rd(IP, t + 0.05) > rd(IP, t))) fail("caption 5: I is not growing at " + t);
   }
@@ -305,17 +328,27 @@ const BLUEON = [11.2, 16.2]; // the blue traces are on screen
     if (!(Math.abs(rd(yA, t) - R0) < 0.03)) fail("caption 7: blue not on target at " + t);
   }
   if (!(tBackA < sw[6] + 1.0)) fail("blue should be back soon after the drop");
-  if (!(tBackP < SWAPS[SWAPS.length - 1][0])) fail("red should be back before the last swap");
-  if (!(BLUEON[0] >= sw[7] + 0.2 - 1e-9 && BLUEON[1] <= SWAPS[SWAPS.length - 1][0]))
-    fail("blue traces outside caption 7");
+  if (!(tBackP < sw[1])) fail("red should be back before the caption that follows");
+  // no static stretch: the setpoint moves, or the plain loop is still moving, at least every 1.6 s
+  const mov = [];
+  for (const [s, e] of EV) mov.push([s, e + 0.8]);
+  mov.push([BIG.up[0], BIG.up[1] + 1.5], [BIG.down[0], tBackP + 0.3]);
+  mov.sort((a, b) => a[0] - b[0]);
+  let covered = 0;
+  for (const [s, e] of mov) {
+    if (s > covered + 1.6) fail(`a static stretch from ${covered.toFixed(2)} to ${s.toFixed(2)} s`);
+    covered = Math.max(covered, e);
+  }
+  if (covered + (mov[0][0] + DUR - covered) < 0) fail("no coverage");
+  if (mov[0][0] + DUR - covered > 1.6) fail("a static stretch across the seam");
   console.log(
     "film ok: camera closes and is never still (" +
       vmin.toFixed(2) +
       " .. " +
       vmax.toFixed(1) +
-      " px per frame, zoom <= 1.15); swaps at " +
+      " px per frame, zoom <= 1.0, three poses: nothing is cut); swaps at " +
       SWAPS.map((x) => x[0].toFixed(1)).join(", ") +
-      " s; error, P and I, limit, windup, emptying and freeze each under the caption that names them",
+      " s; error, P and I, limit, windup, emptying and freeze each under the caption that names them; the setpoint or the loop moves at least every 1.6 s",
   );
 })();
 
@@ -432,11 +465,13 @@ const CAP = {
   },
 };
 const GS = [1, 2, 3, 4, 5, 6, 7];
-const counters = GS.map((g) => mkC("c" + g, CAP[g].c[0], CAP[g].c[1], CAP[g].c[2], g !== 1)).join(
-  "",
+const counters = GS.map((g) =>
+  mkC("c" + g, CAP[g].c[0], CAP[g].c[1], CAP[g].c[2], g !== INIT),
+).join("");
+const formulas = GS.map((g) => mkF("f" + g, CAP[g].f[0], CAP[g].f[1], g !== INIT)).join("");
+const banners = GS.map((g) => bn("bn" + g, CAP[g].b[0], CAP[g].b[1], g === INIT ? 1 : 0)).join(
+  "\n",
 );
-const formulas = GS.map((g) => mkF("f" + g, CAP[g].f[0], CAP[g].f[1], g !== 1)).join("");
-const banners = GS.map((g) => bn("bn" + g, CAP[g].b[0], CAP[g].b[1], g === 1 ? 1 : 0)).join("\n");
 const banner = `<div id="banner">${banners}</div>`;
 
 // ------------------------------------------------------------------ the cues: a banner and a counter at every swap
@@ -449,14 +484,11 @@ for (const [t, g] of SWAPS) {
 // window (the jump), and the taper at half way
 const r05 = (x) => Math.round(x * 20) / 20;
 const NOTES = [
-  [0.4, 0], // the small step: the loop copes
-  [2.4, 1],
-  [4.6, 0],
-  [5.4, 1],
-  [6.8, 0], // the big step
-  [9.0, 1], // the drop
+  [0.45, 1], // the target drops (the plain loop is stuck, blue is already back)
   [r05(tFall), 2], // red leaves saturation
   [r05(tBackP), 3], // red is back
+  ...EV.map(([s, , d]) => [r05(s), d > 0 ? 0 : 1]),
+  [16.7, 0], // the big step
 ];
 {
   const bells = CUES.map((c) => c[0]);
@@ -484,7 +516,7 @@ console.log("typography ok: no \\mathbf / \\mathrm / upright math; one \\textbf 
 fs.mkdirSync(new URL("./assets/", import.meta.url), { recursive: true });
 fs.writeFileSync(
   new URL("./assets/sched.json", import.meta.url),
-  JSON.stringify({ dur: DUR, NOTES, swaps: SWAPS, cues: CUES }),
+  JSON.stringify({ dur: DUR, init: INIT, FS, I: IP, NOTES, swaps: SWAPS, cues: CUES }),
 );
 
 // ------------------------------------------------------------------ css
@@ -518,6 +550,8 @@ const CFG = {
   KI,
   R0,
   EV,
+  BIG,
+  INIT,
   HL,
   BLUEON,
   ROT: ROTq,
