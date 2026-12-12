@@ -2634,18 +2634,28 @@ directory, its free space, and whether the location came from
 a long render can fill the drive from there. Move it with that variable or
 [`render --frames-cache-dir`](#render).
 
-**Gating CI on it.** `doctor --json` always exits 0 when it ran successfully —
-the command worked, whatever it found. Environment health lives in the payload's
-`ok` field, so a new CLI release can never break your pipeline. `ok` covers the
-required checks only: the optional rows (the version check, whisper-cpp, the
-local TTS and BGM models, the optional `onnxruntime-node` and `@google/genai`
-packages, Docker) carry `optional: true`, print `!` instead of
-`✗` when unmet, and are named in the payload's `warnings` list. Gate on the
-payload:
+**Gating CI on a local render.** `doctor --json` exits 0 when it finishes,
+even if checks fail. Use `renderReady` to check whether the local tools are
+ready without a browser download.
 
 ```bash
-hyperframes doctor --json | jq -e '.ok' > /dev/null || handle_failure
+hyperframes doctor --json | jq -e '.renderReady' > /dev/null || handle_failure
 ```
+
+`ok` covers all required checks, including memory and free space in the
+current directory and frames cache. `renderReady` also requires successful
+FFmpeg and FFprobe version probes and a local browser that passes the
+platform's preflight checks. Neither field tests your project, output drive,
+or encoder.
+
+If `render` would first download Chrome or install Chromium on Linux ARM64,
+`ok` can be true while `renderReady` is false. Run `npx hyperframes browser ensure`
+to prepare the browser.
+
+Optional checks (updates, whisper-cpp, local TTS and BGM models,
+`onnxruntime-node`, `@google/genai`, and Docker) affect neither field. They
+carry `optional: true` and appear in `warnings` with a `!` in the terminal
+when unmet.
 
 In JSON mode, paths inside `detail` and `hint` are redacted — your home
 directory becomes the literal `$HOME`, so output is safe to paste into a bug

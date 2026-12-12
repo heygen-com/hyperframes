@@ -44,6 +44,7 @@ export interface EnvironmentCheckOutcome {
 
 export interface EnvironmentCheckResult {
   outcomes: EnvironmentCheckOutcome[];
+  renderToolsReady: boolean;
   ffmpegPath?: string;
   ffprobePath?: string;
   browser?: BrowserResult;
@@ -180,7 +181,9 @@ async function checkFFmpeg(signal?: AbortSignal): Promise<EnvironmentCheckOutcom
   };
 }
 
-async function checkFFprobe(signal?: AbortSignal): Promise<EnvironmentCheckOutcome> {
+async function checkFFprobe(
+  signal?: AbortSignal,
+): Promise<EnvironmentCheckOutcome & { versionOk?: boolean }> {
   const missingConfigured = configuredMissingDetail(FFPROBE_PATH_ENV);
   if (missingConfigured) {
     return {
@@ -197,7 +200,14 @@ async function checkFFprobe(signal?: AbortSignal): Promise<EnvironmentCheckOutco
   const path = findFfBinary("ffprobe", { configuredMustExist: true });
   if (path) {
     const version = await readToolVersion(path, signal);
-    return { name: "FFprobe", ok: true, level: "ok", detail: version.detail, path };
+    return {
+      name: "FFprobe",
+      ok: true,
+      level: "ok",
+      detail: version.detail,
+      path,
+      versionOk: version.ok,
+    };
   }
 
   return {
@@ -503,6 +513,7 @@ export async function runEnvironmentChecks(
 
   return {
     outcomes,
+    renderToolsReady: Boolean(ffmpeg.ok && ffprobe.versionOk && browser),
     ...(ffmpeg.ok && ffmpeg.path ? { ffmpegPath: ffmpeg.path } : {}),
     ...(ffprobe.path ? { ffprobePath: ffprobe.path } : {}),
     ...(browser ? { browser, browserInstall: describeBrowserInstall(browser.executablePath) } : {}),
