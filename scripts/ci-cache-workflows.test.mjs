@@ -336,3 +336,33 @@ test("studio-timeline-viewport runs default and disabled arms in parallel with l
   assert.equal(runs.includes("scripts/ci/prepare-studio-viewport-base.sh"), true);
   assert.equal(runs.includes("--compare-base-from"), true);
 });
+
+// fails without the fix: all 12 Windows jobs rebuilt parsers, lint, studio-server, core, and inspector (~51 s each).
+test("windows-render builds shared test prerequisites once in preflight and reuses them on Windows", () => {
+  const jobs = load(join(workflowsDir, "windows-render.yml")).jobs;
+  const preflight = jobs.preflight;
+  const buildStep = preflight.steps.find((step) => step.name === "Build shared test prerequisites");
+  assert.ok(buildStep, "preflight must build shared test prerequisites");
+  assert.equal(buildStep.env.HF_SKIP_DTS, "1");
+  const uploadStep = preflight.steps.find((step) =>
+    String(step.uses).startsWith("actions/upload-artifact@"),
+  );
+  assert.equal(uploadStep.with.name, "windows-test-prereqs");
+
+  for (const jobId of ["render-windows", "test-windows-lane"]) {
+    const job = jobs[jobId];
+    const dlStep = job.steps.find((step) =>
+      String(step.uses).startsWith("actions/download-artifact@"),
+    );
+    assert.ok(dlStep, `${jobId} must download windows-test-prereqs`);
+    assert.equal(dlStep.with.name, "windows-test-prereqs");
+    const runs = job.steps.map((step) => String(step.run)).join("\n");
+    assert.equal(runs.includes("packages/core build"), false);
+    assert.equal(runs.includes("@hyperframes/{parsers,lint,studio-server}"), false);
+    assert.equal(runs.includes("@hyperframes/inspector"), false);
+  }
+  const renderBuild = jobs["render-windows"].steps.find(
+    (step) => step.name === "Build render prerequisites",
+  );
+  assert.equal(renderBuild.env.HF_SKIP_DTS, "1");
+});
