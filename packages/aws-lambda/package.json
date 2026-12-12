@@ -89,7 +89,7 @@
     "ffmpeg-static": "^5.2.0",
     "ffprobe-static": "^3.1.0",
     "puppeteer-core": "^25.8.0",
-    "tar": "^8.1.6"
+    "tar": "^8.1.8"
   },
   "devDependencies": {
     "@hyperframes/engine": "workspace:*",
