@@ -97,4 +97,20 @@ describe("CliTimeSequencer", () => {
     expect(shuffledA.map((f) => f.moduleId)).toEqual(shuffledB.map((f) => f.moduleId));
     expect(idsOf(shuffledA)).toEqual(idsOf(files));
   });
+
+  // fails without the fix: timeline.e2e.test.ts spawns concurrent bun CLIs inside unit and starves ffmpeg tests.
+  it("isolates heavy CLI-spawning suites in the serial spawn project", async () => {
+    const vitest = await createVitest("test", { root: ROOT, watch: false });
+    try {
+      const files = await vitest.globTestSpecifications();
+      for (const id of ["src/cli.agentMode.test.ts", "src/timeline/timeline.e2e.test.ts"]) {
+        const spec = files.find((file) => cliFileId(ROOT, file.moduleId) === id);
+        expect(spec, `${id} must be collected by Vitest`).toBeDefined();
+        expect(spec!.project.name).toBe("spawn");
+        expect(isSerial(spec!)).toBe(true);
+      }
+    } finally {
+      await vitest.close();
+    }
+  }, 60_000);
 });

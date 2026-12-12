@@ -193,6 +193,10 @@ describe("text or nodes put into an element that may be a script or a style", ()
       "a list a named search swaps an item in",
       `function pick(s, i, arr) { arr.splice(1, 1, ${LATER}); return i === 1; }\n  [box, box].find(pick).textContent = ${CODE};`,
     ],
+    [
+      "a list its filter fills",
+      `[box, box].filter((s, i, a) => { a.fill(${LATER}); return true; })[1].textContent = ${CODE};`,
+    ],
   ])("refuses %s", (_, line) => refused(line));
 
   it("keeps a number for an element found by id", () => {
@@ -218,6 +222,10 @@ describe("text or nodes put into an element that may be a script or a style", ()
     [
       "words for each of a list written out, by index",
       '[box, box].forEach((s, i) => { s.textContent = "Hi"; });',
+    ],
+    [
+      "words for the first of a list written out, found by Boolean",
+      '[box, box].find(Boolean).textContent = "Hi";',
     ],
     [
       "words appended to an element found by tag",

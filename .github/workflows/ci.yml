@@ -908,6 +908,8 @@ jobs:
           chrome: "true"
           engine: "true"
           headless-shell: "true"
+      - if: steps.plan.outputs.any == 'true'
+        uses: ./.github/actions/opencv-test-cache
       # A producer file reruns in its own lane, which starts the engine's pinned shell (flake-gate.mjs inProducerLane).
       - if: steps.plan.outputs.any == 'true'
         run: bash scripts/ci/install-pinned-headless-shell.sh
