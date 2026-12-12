@@ -157,6 +157,42 @@ describe("text or nodes put into an element that may be a script or a style", ()
       "text put into a script held as an object's dataset",
       `const q = { dataset: ${LATER} };\n  q.dataset.append(${CODE});`,
     ],
+    [
+      "a list its walk swaps an item in",
+      `[box, box].forEach((s, i, arr) => { arr.splice(1, 1, ${LATER}); s.textContent = ${CODE}; });`,
+    ],
+    [
+      "a list its walk fills",
+      `[box, box].forEach((s, i, arr) => { arr.fill(${LATER}); s.textContent = ${CODE}; });`,
+    ],
+    [
+      "a list its walk grows at the start",
+      `[box, box].forEach((s, i, arr) => { if (i === 0) arr.unshift(${LATER}, ${LATER}); s.append(${CODE}); });`,
+    ],
+    [
+      "a list its walk reaches through a rest parameter",
+      `[box, box].forEach((s, ...r) => { r[1].splice(1, 1, ${LATER}); s.textContent = ${CODE}; });`,
+    ],
+    [
+      "a list its walk reaches through arguments",
+      `[box, box].forEach(function (s) { arguments[2].splice(1, 1, ${LATER}); s.textContent = ${CODE}; });`,
+    ],
+    [
+      "a list its test swaps an item in",
+      `[box, box].some((s, i, arr) => { arr.splice(1, 1, ${LATER}); s.textContent = ${CODE}; });`,
+    ],
+    [
+      "a found list copied, then changed by its walk",
+      `[...subs, box].forEach((s, i, arr) => { arr.splice(1, 1, ${LATER}); s.textContent = ${CODE}; });`,
+    ],
+    [
+      "a list its search swaps an item in",
+      `[box, box].find((s, i, arr) => { arr.splice(1, 1, ${LATER}); return i === 1; }).textContent = ${CODE};`,
+    ],
+    [
+      "a list a named search swaps an item in",
+      `function pick(s, i, arr) { arr.splice(1, 1, ${LATER}); return i === 1; }\n  [box, box].find(pick).textContent = ${CODE};`,
+    ],
   ])("refuses %s", (_, line) => refused(line));
 
   it("keeps a number for an element found by id", () => {
@@ -179,6 +215,10 @@ describe("text or nodes put into an element that may be a script or a style", ()
     ["words for a new element", 'document.createElement("b").textContent = "Hi";'],
     ["words for an element the page made", 'box.textContent = "Hi";'],
     ["words for each element found by tag", 'subs.forEach((s) => { s.textContent = "Hi"; });'],
+    [
+      "words for each of a list written out, by index",
+      '[box, box].forEach((s, i) => { s.textContent = "Hi"; });',
+    ],
     [
       "words appended to an element found by tag",
       'document.querySelectorAll("p.sub")[0].append(" more");',
