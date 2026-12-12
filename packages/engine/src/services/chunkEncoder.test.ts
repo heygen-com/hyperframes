@@ -137,7 +137,8 @@ describe("ENCODER_PRESETS", () => {
     expect(ENCODER_PRESETS.high.codec).toBe("h264");
   });
 
-  it("standard sits between draft and high in quality", () => {
+  it("standard uses the faster preset and sits between draft and high in quality", () => {
+    expect(ENCODER_PRESETS.standard.preset).toBe("faster");
     expect(ENCODER_PRESETS.standard.quality).toBeGreaterThan(ENCODER_PRESETS.high.quality);
     expect(ENCODER_PRESETS.standard.quality).toBeLessThan(ENCODER_PRESETS.draft.quality);
   });
@@ -1101,7 +1102,7 @@ describe("buildEncoderArgs GPU preset mapping", () => {
     expect(presetArg(args)).toBe("medium");
   });
 
-  it("translates the standard medium preset to NVENC p4", () => {
+  it("translates the medium preset to NVENC p4", () => {
     const args = buildEncoderArgs(
       { ...baseOptions, codec: "h264", preset: "medium", quality: 18, useGpu: true },
       inputArgs,
@@ -1395,9 +1396,10 @@ describe("buildEncoderArgs color space", () => {
 });
 
 describe("getEncoderPreset HDR", () => {
-  it("returns h265 with 10-bit for HDR HLG", () => {
+  it("returns h265 with 10-bit on medium for standard HDR HLG", () => {
     const preset = getEncoderPreset("standard", "mp4", { transfer: "hlg" });
     expect(preset.codec).toBe("h265");
+    expect(preset.preset).toBe("medium");
     expect(preset.pixelFormat).toBe("yuv420p10le");
     expect(preset.hdr).toEqual({ transfer: "hlg" });
   });

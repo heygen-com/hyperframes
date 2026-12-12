@@ -72,7 +72,7 @@ export type { EncoderOptions, EncodeResult, MuxResult } from "./chunkEncoder.typ
 
 export const ENCODER_PRESETS = {
   draft: { preset: "ultrafast", quality: 28, codec: "h264" as const },
-  standard: { preset: "medium", quality: 18, codec: "h264" as const },
+  standard: { preset: "faster", quality: 18, codec: "h264" as const },
   high: { preset: "fast", quality: 15, codec: "h264" as const },
 };
 
@@ -206,8 +206,14 @@ export function getEncoderPreset(
     return { preset: profile, quality: base.quality, codec: "prores", pixelFormat };
   }
   if (hdr) {
+    const hdrStandardPreset = "medium";
     return {
-      preset: base.preset === "ultrafast" ? "fast" : base.preset,
+      preset:
+        quality === "standard"
+          ? hdrStandardPreset
+          : base.preset === "ultrafast"
+            ? "fast"
+            : base.preset,
       quality: base.quality,
       codec: "h265",
       pixelFormat: "yuv420p10le",
