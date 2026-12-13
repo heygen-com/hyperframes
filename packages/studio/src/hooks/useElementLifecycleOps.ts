@@ -6,7 +6,7 @@ import {
   saveServerRewriteWithHistory,
   type DomEditCommitBaseParams,
 } from "../utils/studioFileHistory";
-import { createStudioSaveHttpError } from "../utils/studioSaveDiagnostics";
+import { createStudioSaveHttpError, toastFailure } from "../utils/studioSaveDiagnostics";
 import {
   buildDomEditPatchTarget,
   readHfId,
@@ -211,7 +211,7 @@ export function useElementLifecycleOps({
         return { ok: true } as const;
       } catch (error) {
         const message = error instanceof Error ? error.message : "Failed to delete element";
-        showToast(message);
+        showToast(message, undefined, toastFailure("delete", error));
         // The toast is what tells the human. The returned outcome is what tells
         // a caller that has no screen to read.
         return domEditCommitDeclined("persist-failed");

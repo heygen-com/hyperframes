@@ -6,8 +6,10 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { makeOutputFolder } from "../utils/outputFolder.js";
 import { tmpdir } from "node:os";
-import { basename, dirname, extname, join, relative, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type {
+  AssetBase64,
+  AssetId,
   CreateBackgroundRemovalRequest,
   CreateLipsyncRequest,
   CreateModelVideoRequest,
@@ -15,6 +17,9 @@ import type {
   CreateVideoV3RequestBody,
   ImageCreateRequest,
   MusicCreateRequest,
+  NanoBanana21Request,
+  TextToVideoRequest,
+  VideoAspectRatio,
 } from "../cloud/_gen/types.js";
 import { findCuts, signatures } from "../measure/cuts.js";
 import {
@@ -25,6 +30,7 @@ import {
   projectOf,
   round,
   runFfmpeg,
+  streamTypes,
   videoClip,
 } from "../measure/media.js";
 import { loadSharp } from "../utils/optionalPackages.js";
@@ -36,6 +42,7 @@ import {
   keptVoice,
   publicVoices,
   runJob,
+  voiceById,
   senderScope,
   type Job,
   type JobRoute,
@@ -56,6 +63,7 @@ export const GENERATE_TYPES: readonly GenerateType[] = [
 export interface GenerateRequest {
   type: GenerateType;
   out: string;
+  project?: string;
   prompt?: string;
   /** image: pictures the result is edited from or styled after. video: the person or things to keep in the shot. */
   references?: string[];
@@ -164,15 +172,29 @@ export function structureRatio(
   return { inside: sum[0]! / (n[0] || 1), ring: sum[1]! / (n[1] || 1) };
 }
 
-interface Route extends JobRoute {
-  body: (r: GenerateRequest, media: Media) => Record<string, unknown>;
+interface Route<Body> extends JobRoute<Body> {
+  body: (r: GenerateRequest, media: Media) => Body;
   /** Where the finished job keeps the file's URL. */
   urls: string[];
   ledger: "image" | "video" | "voice" | "bgm";
   ext: string[];
 }
 
-type Media = (path: string, kind: "image" | "audio" | "video") => Record<string, unknown>;
+type Asset = AssetId | AssetBase64;
+type Media = (path: string, kind: "image" | "audio" | "video") => Asset;
+const NO_FILE: Asset = { type: "base64", media_type: "", data: "" };
+const uploadedId = (asset: Asset): AssetId =>
+  asset.type === "asset_id" ? asset : { type: "asset_id", asset_id: "" };
+
+interface RequestBodies {
+  image: ImageCreateRequest;
+  video: CreateModelVideoRequest;
+  lipsync: CreateLipsyncRequest;
+  cutout: CreateBackgroundRemovalRequest;
+  avatar: CreateVideoV3RequestBody;
+  voice: CreateSpeechV3Request;
+  music: MusicCreateRequest;
+}
 
 const DEFAULTS = {
   image: "nano-banana-2.1",
@@ -202,10 +224,86 @@ const RETIRED_IMAGE_MODELS: Record<string, string> = {
 };
 export const isVendorPriced = (r: GenerateRequest): boolean =>
   r.type === "image" && VENDOR_PRICED_IMAGES.has(r.model ?? "");
-const VIDEO_RESOLUTION = "768p";
+const AVATAR_MODELS = ["heygen-avatar-6", "heygen-avatar-6-turbo", "avatar_iv"] as const;
+export type AvatarModel = (typeof AVATAR_MODELS)[number];
+// avatar_iv is HeyGen's own default, sent as no engine at all.
+const AVATAR_DEFAULT: AvatarModel = "heygen-avatar-6";
+const isAvatar6 = (model: AvatarModel): boolean => model !== "avatar_iv";
+const isAvatarModel = (model: string): model is AvatarModel =>
+  AVATAR_MODELS.some((m) => m === model);
+
+export function avatarModel(r: Pick<GenerateRequest, "model">): AvatarModel {
+  const model = r.model;
+  if (model !== undefined && !isAvatarModel(model))
+    throw new Fix(
+      `--model ${model} is not an avatar engine`,
+      `--model ${AVATAR_MODELS.join(", --model ")}`,
+    );
+  return model ?? AVATAR_DEFAULT;
+}
+
+const NAMED_MISSING = new Set(["avatar_not_found", "voice_not_found", "asset_not_found"]);
+
+export function avatar6Refusal(r: GenerateRequest, err: unknown): Fix | undefined {
+  if (r.type !== "avatar" || !isAvatar6(avatarModel(r))) return undefined;
+  if (!(err instanceof Fix) || !("status" in err) || err.status !== 404) return undefined;
+  if ("code" in err && NAMED_MISSING.has(String(err.code))) return undefined;
+  return new Fix(
+    "Avatar 6 is not on for this account yet (HeyGen answered 404); nothing was charged",
+    "run the same command with --model avatar_iv",
+  );
+}
+
+const avatarEngine = (model: AvatarModel) => (isAvatar6(model) ? { engine: { type: model } } : {});
+
+// Avatar IV refuses a motion prompt on a look recorded from video.
+function avatarLookBody(avatarId: string, model: AvatarModel, prompt: string | undefined) {
+  return {
+    type: "avatar" as const,
+    avatar_id: avatarId,
+    ...avatarEngine(model),
+    ...(prompt && isAvatar6(model) ? { motion_prompt: prompt } : {}),
+  };
+}
+const VIDEO_RESOLUTION = "768p" as const;
 /** HeyGen follows at most this many seconds of a guide clip; the rest is not sent. */
 export const GUIDE_MAX_S = 15;
 const MUSIC_LENGTHS = [30, 60, 120, 180];
+/** The tempo range `--bpm` documents; HeyGen's spec gives lyria-3-pro's `bpm` no bounds of its own. */
+const MUSIC_BPM = [60, 180] as const;
+const VIDEO_SECONDS = [5, 15] as const;
+
+export function videoSeconds(r: Pick<GenerateRequest, "seconds">): number {
+  const seconds = r.seconds ?? VIDEO_SECONDS[0];
+  const [min, max] = VIDEO_SECONDS;
+  if (!Number.isInteger(seconds) || seconds < min || seconds > max)
+    throw new Fix(
+      `--seconds ${seconds} is not a shot length: a shot is ${min} to ${max} whole seconds`,
+      `--seconds ${Math.min(max, Math.max(min, Math.round(seconds)))}, and chain longer shots from each one's last frame`,
+    );
+  return seconds;
+}
+
+function musicSeconds(r: GenerateRequest): number {
+  const seconds = r.seconds ?? MUSIC_LENGTHS[0]!;
+  if (!MUSIC_LENGTHS.includes(seconds))
+    throw new Fix(
+      `--seconds ${seconds} is not a music length: a track is ${MUSIC_LENGTHS.join(", ")} seconds long`,
+      `--seconds ${MUSIC_LENGTHS.find((s) => s >= seconds) ?? MUSIC_LENGTHS.at(-1)!}, and trim it in the composition`,
+    );
+  return seconds;
+}
+
+function musicBpm(r: GenerateRequest): number | undefined {
+  if (r.bpm === undefined) return undefined;
+  const [min, max] = MUSIC_BPM;
+  if (!(r.bpm >= min && r.bpm <= max))
+    throw new Fix(
+      `--bpm ${r.bpm} is outside ${min}–${max}`,
+      `--bpm ${min}–${max}, or leave it out`,
+    );
+  return Math.round(r.bpm);
+}
 
 const need = <T>(value: T | undefined, flag: string, example: string): T => {
   if (value === undefined || value === "")
@@ -221,7 +319,11 @@ function imageModel(r: GenerateRequest): string {
   const replacement = ownEntry(RETIRED_IMAGE_MODELS, model);
   if (replacement) throw new Fix(`${model} is no longer offered here`, `--model ${replacement}`);
   const spec = ownEntry(IMAGE_MODELS, model);
-  if (!spec) return model;
+  if (!spec)
+    throw new Fix(
+      `--model ${model} is not an image model here`,
+      `--model ${Object.keys(IMAGE_MODELS).join("|")}`,
+    );
   if (r.aspect && !spec.aspects.includes(r.aspect))
     throw new Fix(`${model} does not make ${r.aspect}`, `--aspect ${spec.aspects.join("|")}`);
   const refs = r.references?.length ?? 0;
@@ -233,17 +335,16 @@ function imageModel(r: GenerateRequest): string {
   return model;
 }
 
-const ROUTES: Record<GenerateType, Route> = {
+const ROUTES: { [T in GenerateType]: Route<RequestBodies[T]> } = {
   image: {
     path: "/v3/images",
-    start: (c, body, key, signal) =>
-      c.createImage({ body: body as ImageCreateRequest, idempotencyKey: key, signal }),
+    start: (c, body, key, signal) => c.createImage({ body, idempotencyKey: key, signal }),
     status: (c, id, signal) => c.getImage({ generation_id: id, signal }),
     body: (r, media) => ({
-      model: imageModel(r),
+      model: imageModel(r) as NanoBanana21Request["model"],
       prompt: need(r.prompt, "--prompt", '--prompt "the same room, empty, no text"'),
       num_images: 1,
-      ...(r.aspect ? { aspect_ratio: r.aspect } : {}),
+      ...(r.aspect ? { aspect_ratio: r.aspect as NanoBanana21Request["aspect_ratio"] } : {}),
       ...(r.references?.length
         ? { reference_images: r.references.map((p) => media(p, "image")) }
         : {}),
@@ -254,8 +355,7 @@ const ROUTES: Record<GenerateType, Route> = {
   },
   video: {
     path: "/v3/models/videos",
-    start: (c, body, key, signal) =>
-      c.createModelVideo({ body: body as CreateModelVideoRequest, idempotencyKey: key, signal }),
+    start: (c, body, key, signal) => c.createModelVideo({ body, idempotencyKey: key, signal }),
     status: (c, id, signal) => c.getModelVideo({ video_id: id, signal }),
     // fallow-ignore-next-line complexity
     body: (r, media) => {
@@ -265,16 +365,28 @@ const ROUTES: Record<GenerateType, Route> = {
           "--first-frame cannot be used with --reference, --audio or --motion",
           "a speaking shot takes the person as --reference and the voice as --audio",
         );
-      return {
-        model: r.model ?? DEFAULTS.video,
-        mode: spoken ? "reference_to_video" : r.firstFrame ? "image_to_video" : "text_to_video",
+      if (r.firstFrame && r.aspect)
+        throw new Fix(
+          `--aspect ${r.aspect} cannot be used with --first-frame: the shot takes the first frame's shape`,
+          `crop the first frame to ${r.aspect} and drop --aspect`,
+        );
+      const model = (r.model ?? DEFAULTS.video) as CreateModelVideoRequest["model"];
+      const shot = {
         prompt: need(r.prompt, "--prompt", '--prompt "slow push in on the desk"'),
-        duration: Math.min(15, Math.max(5, Math.round(r.seconds ?? 5))),
+        duration: videoSeconds(r),
         // 1080p bills about twice 768p (2026-10-23, 5 s 9:16 jobs: text $0.10 vs $0.20, a reference picture $0.25
         // vs $0.45, a 1 s guide clip $0.30 vs $0.55), so every shot stays at 768p whatever the source's size.
         resolution: VIDEO_RESOLUTION,
-        ...(r.firstFrame ? { image: media(r.firstFrame, "image") } : {}),
-        ...(r.firstFrame ? {} : { aspect_ratio: r.aspect ?? "16:9" }),
+      };
+      if (r.firstFrame)
+        return { model, mode: "image_to_video", ...shot, image: media(r.firstFrame, "image") };
+      const aspect_ratio = (r.aspect ?? "16:9") as TextToVideoRequest["aspect_ratio"];
+      if (!spoken) return { model, mode: "text_to_video", ...shot, aspect_ratio };
+      return {
+        model,
+        mode: "reference_to_video",
+        ...shot,
+        aspect_ratio,
         ...(r.references?.length
           ? { reference_images: r.references.map((p) => media(p, "image")) }
           : {}),
@@ -289,12 +401,11 @@ const ROUTES: Record<GenerateType, Route> = {
   },
   lipsync: {
     path: "/v3/lipsyncs",
-    start: (c, body, key, signal) =>
-      c.createLipsyncV3({ body: body as CreateLipsyncRequest, idempotencyKey: key, signal }),
+    start: (c, body, key, signal) => c.createLipsyncV3({ body, idempotencyKey: key, signal }),
     status: (c, id, signal) => c.getLipsyncV3({ lipsync_id: id, signal }),
     body: (r, media) => ({
-      video: media(need(r.video, "--video", "--video work/s01.mp4"), "video"),
-      audio: media(need(r.audio, "--audio", "--audio work/s01.mp3"), "audio"),
+      video: uploadedId(media(need(r.video, "--video", "--video work/s01.mp4"), "video")),
+      audio: uploadedId(media(need(r.audio, "--audio", "--audio work/s01.mp3"), "audio")),
       mode: "speed",
       enable_dynamic_duration: false,
       fps_mode: "cfr",
@@ -307,10 +418,7 @@ const ROUTES: Record<GenerateType, Route> = {
   cutout: {
     path: "/v3/background-removals",
     start: (c, body, key, signal) =>
-      c.createBackgroundRemoval({
-        body: { ...(body as CreateBackgroundRemovalRequest), request_id: key },
-        signal,
-      }),
+      c.createBackgroundRemoval({ body: { ...body, request_id: key }, signal }),
     status: (c, id, signal) => c.getBackgroundRemoval({ job_id: id, signal }),
     body: (r, media) => ({
       video: media(need(r.video, "--video", "--video assets/presenter.mp4"), "video"),
@@ -322,24 +430,24 @@ const ROUTES: Record<GenerateType, Route> = {
   },
   avatar: {
     path: "/v3/videos",
-    start: (c, body, key, signal) =>
-      c.createVideo({ body: body as CreateVideoV3RequestBody, idempotencyKey: key, signal }),
+    start: (c, body, key, signal) => c.createVideo({ body, idempotencyKey: key, signal }),
     status: (c, id, signal) => c.getVideoV3({ video_id: id, signal }),
     body: (r, media) => ({
       ...(r.avatar
-        ? { type: "avatar", avatar_id: r.avatar }
+        ? avatarLookBody(r.avatar, avatarModel(r), r.prompt)
         : {
-            type: "image",
+            type: "image" as const,
             image: media(need(r.photo, "--photo", "--photo assets/presenter.png"), "image"),
+            ...avatarEngine(avatarModel(r)),
             ...(r.prompt ? { motion_prompt: r.prompt } : {}),
           }),
       ...(r.audio
-        ? { audio_asset_id: media(r.audio, "audio").asset_id }
+        ? { audio_asset_id: uploadedId(media(r.audio, "audio")).asset_id }
         : {
             script: need(r.script, "--script", '--script "What they say"'),
             voice_id: need(r.voice, "--voice", "--voice <voice id or language>"),
           }),
-      ...(r.aspect ? { aspect_ratio: r.aspect } : {}),
+      ...(r.aspect ? { aspect_ratio: r.aspect as VideoAspectRatio } : {}),
       resolution: "1080p",
       output_format: "mp4",
     }),
@@ -350,8 +458,7 @@ const ROUTES: Record<GenerateType, Route> = {
   voice: {
     // Speech answers in the request and takes no Idempotency-Key, so there is no status to poll.
     path: "/v3/voices/speech",
-    start: (c, body, _key, signal) =>
-      c.createSpeechV3({ body: body as CreateSpeechV3Request, signal }),
+    start: (c, body, _key, signal) => c.createSpeechV3({ body, signal }),
     body: (r) => ({
       text: need(r.script, "--script", '--script "What the voice says"'),
       voice_id: need(r.voice, "--voice", "--voice <voice id or language>"),
@@ -362,15 +469,14 @@ const ROUTES: Record<GenerateType, Route> = {
   },
   music: {
     path: "/v3/audio/music",
-    start: (c, body, key, signal) =>
-      c.createMusic({ body: body as MusicCreateRequest, idempotencyKey: key, signal }),
+    start: (c, body, key, signal) => c.createMusic({ body, idempotencyKey: key, signal }),
     status: (c, id, signal) => c.getMusic({ music_id: id, signal }),
     body: (r) => ({
-      model: r.model ?? DEFAULTS.music,
+      model: (r.model ?? DEFAULTS.music) as MusicCreateRequest["model"],
       prompt: need(r.prompt, "--prompt", '--prompt "warm lo-fi beat, soft keys"'),
-      duration_seconds: MUSIC_LENGTHS.find((s) => s >= (r.seconds ?? 30)) ?? 180,
+      duration_seconds: musicSeconds(r),
       instrumental: r.instrumental ?? true,
-      ...(r.bpm ? { bpm: Math.round(r.bpm) } : {}),
+      ...(r.bpm !== undefined ? { bpm: musicBpm(r) } : {}),
     }),
     urls: ["audio_url"],
     ledger: "bgm",
@@ -399,11 +505,13 @@ function needFile(path: string): void {
 
 const FIT_2048 = "scale='min(2048,iw)':'min(2048,ih)':force_original_aspect_ratio=decrease";
 
-function picturesOf(route: Route, r: GenerateRequest): string[] {
+const routeOf = <T extends GenerateType>(type: T): Route<RequestBodies[T]> => ROUTES[type];
+
+function picturesOf(route: Pick<Route<unknown>, "body">, r: GenerateRequest): string[] {
   const paths: string[] = [];
   route.body(r, (path, kind) => {
     if (kind === "image") paths.push(path);
-    return {};
+    return NO_FILE;
   });
   return paths;
 }
@@ -600,6 +708,28 @@ function fitAspect(out: string, aspect: string): string | undefined {
   return `HeyGen returned ${width}x${height} for ${aspect}; cropped to ${w}x${h} (centre), not stretched`;
 }
 
+/** ffmpeg args copying picture and sound and dropping every other stream of `types`; none when there is no other. */
+export function strayStreamRemux(input: string, types: readonly string[]): string[] | undefined {
+  if (types.every((t) => t === "video" || t === "audio")) return;
+  return ["-y", ...ffmpegInput(input), "-map", "0:v", "-map", "0:a?", "-c", "copy"];
+}
+
+/** Drops, in place by copy, the empty mov_text subtitle HeyGen's lipsync MP4 carries, which players trip on. */
+export function dropStrayStreams(out: string): string | undefined {
+  let types: string[];
+  try {
+    types = streamTypes(out);
+  } catch {
+    return;
+  }
+  const args = strayStreamRemux(out, types);
+  if (!args) return;
+  ffmpegToFile(args, out);
+  const dropped = types.filter((t) => t !== "video" && t !== "audio");
+  const kinds = [...new Set(dropped)].join(" and ");
+  return `dropped ${dropped.length} ${kinds} stream${dropped.length > 1 ? "s" : ""} HeyGen added; picture and sound copied as they were`;
+}
+
 async function aspectOf(r: GenerateRequest, pictures: Map<string, string>): Promise<string> {
   if (r.aspect || !r.firstFrame) return r.aspect ?? "16:9";
   const sent = pictures.get(r.firstFrame)!;
@@ -644,16 +774,26 @@ function checkGuide(r: Pick<GenerateRequest, "motion" | "allowCuts">): void {
   );
 }
 
-/** What the real call would refuse, checked without sending anything: `--plan` prices only a request that would run.
- *  The route's body runs with a stand-in for the media, so its required flags and conflicts are checked as sent. */
-const VOICE_ID = /^[0-9a-f]{32}$/i;
+export type PickedVoice = Voice & { picked?: string };
 
-export async function voiceFor(r: GenerateRequest): Promise<Voice | undefined> {
-  return r.type === "voice" || (r.type === "avatar" && !r.audio) ? pickVoice(r) : undefined;
+export interface PickOptions {
+  /** Record a language pick in the ledger so a re-run sends the same voice; false for --plan, which writes nothing. */
+  keep?: boolean;
 }
 
-export async function pickVoice(r: GenerateRequest): Promise<Voice> {
-  if (r.voice && VOICE_ID.test(r.voice)) return { voice_id: r.voice, name: r.voice };
+export async function voiceFor(
+  r: GenerateRequest,
+  opts: PickOptions = {},
+): Promise<PickedVoice | undefined> {
+  return r.type === "voice" || (r.type === "avatar" && !r.audio) ? pickVoice(r, opts) : undefined;
+}
+
+const VOICES_FIX =
+  "run `npx hyperframes media-use voices` for the voice ids this account can use, or pass a language: --voice English";
+
+/** A language `--voice` (English, zh-CN) picks HeyGen's first public voice in it, kept per account, type, language
+ *  and project outside the project; anything else is a voice id looked up first, and refused, never swapped, if unknown. */
+export async function pickVoice(r: GenerateRequest, opts: PickOptions = {}): Promise<PickedVoice> {
   if (!r.voice) {
     const listed = (await publicVoices("English", 6))
       .map((v) => `${v.voice_id} (${v.name}, ${v.gender ?? "?"})`)
@@ -663,20 +803,32 @@ export async function pickVoice(r: GenerateRequest): Promise<Voice> {
       `--voice <language>, e.g. --voice English, for HeyGen's first voice in it, or a voice id: ${listed}`,
     );
   }
+  const language = knownLanguage(r.voice);
+  if (!language) {
+    const voice = await voiceById(r.voice.trim());
+    if (!voice)
+      throw new Fix(
+        `--voice ${r.voice} is neither a language nor a HeyGen voice this account can use; nothing was charged`,
+        VOICES_FIX,
+      );
+    return voice;
+  }
   const scope = await senderScope();
   if (!scope)
     throw new Fix(
       "HeyGen did not say which account this sign-in is, so a voice picked now could differ on a re-run",
       "run the same command again in a minute; pass --voice <voice id> to skip the pick",
     );
-  const project = projectOf(dirname(resolve(r.out)));
-  const request = idempotencyKey("voice-pick", [
-    JSON.stringify({ ...r, out: resolve(r.out) }),
-    scope,
-  ]);
+  const project = r.project ?? projectOf(dirname(resolve(r.out)));
+  const request = idempotencyKey("voice-pick", [r.type, language.toLowerCase(), scope]);
+  const another = "pass --voice <voice id> to choose another";
   const kept = keptVoice(project, request);
-  if (kept) return kept;
-  const language = languageName(r.voice);
+  if (kept)
+    return {
+      ...kept,
+      picked: `the voice this account picked earlier for --voice ${language} in this project, kept in its own config folder; ${another}`,
+    };
+  const picked = `the first public ${language} voice HeyGen listed, kept for --voice ${language} in this project; ${another}`;
   const [voice] = await publicVoices(language, 1);
   const named = voice?.language?.toLowerCase() === language.toLowerCase();
   if (!voice || (!named && voice.language?.toLowerCase() === "multilingual"))
@@ -684,28 +836,59 @@ export async function pickVoice(r: GenerateRequest): Promise<Voice> {
       `HeyGen has no public voice for ${r.voice}${voice ? ` (it offered a ${voice.language} one)` : ""}`,
       "--voice <the language's English name, e.g. English or Chinese>, or --voice <voice id>",
     );
-  keepVoice(project, request, voice);
-  return voice;
+  if (opts.keep !== false) keepVoice(project, request, voice);
+  return { ...voice, picked };
 }
 
 const LANGUAGE_TAG = /^([a-z]{2,3})(?:[-_][a-z0-9]{2,8})*$/i;
 const LANGUAGE_NAMES = new Intl.DisplayNames(["en"], { type: "language", fallback: "none" });
+const HEYGEN_ONLY_LANGUAGES = ["Multilingual"];
+const CODES_WITHOUT_TWO_LETTER_FORM = ["fil", "yue", "haw", "ceb", "hmn", "nan", "wuu"];
+let languageNames: Map<string, string> | undefined;
 
-function languageName(spelled: string): string {
-  const tag = LANGUAGE_TAG.exec(spelled.trim());
-  if (!tag) return spelled;
-  return LANGUAGE_NAMES.of(tag[1]!.toLowerCase()) ?? spelled;
+function namesOfLanguages(): Map<string, string> {
+  if (languageNames) return languageNames;
+  const names = new Map<string, string>();
+  const letters = [..."abcdefghijklmnopqrstuvwxyz"];
+  const codes = letters.flatMap((a) => letters.map((b) => a + b));
+  for (const code of [...codes, ...CODES_WITHOUT_TWO_LETTER_FORM]) {
+    const name = LANGUAGE_NAMES.of(code);
+    if (name) names.set(name.toLowerCase(), name);
+  }
+  for (const name of HEYGEN_ONLY_LANGUAGES) names.set(name.toLowerCase(), name);
+  return (languageNames = names);
 }
 
+function knownLanguage(spelled: string): string | undefined {
+  const text = spelled.trim();
+  const tag = LANGUAGE_TAG.exec(text);
+  const coded = tag ? LANGUAGE_NAMES.of(tag[1]!.toLowerCase()) : undefined;
+  return coded ?? namesOfLanguages().get(text.toLowerCase());
+}
+
+export function checkOutInside(out: string, cwd = process.cwd()): string | undefined {
+  const project = projectOf(cwd) ?? undefined;
+  const root = project ?? resolve(cwd);
+  const rel = relative(root, resolve(cwd, out));
+  if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel))
+    throw new Fix(
+      `--out ${out} is outside the project (${root}); nothing was made`,
+      `--out assets/<name>${extname(out) || ".<ext>"}, a path inside the project`,
+    );
+  return project;
+}
+
+/** What the real call would refuse, checked without sending anything: `--plan` prices only a request that would run.
+ *  The route's body runs with a stand-in for the media, so its required flags and conflicts are checked as sent. */
 export function checkRequest(r: GenerateRequest): void {
-  const route = ROUTES[r.type];
+  const route = routeOf(r.type);
   if (!route.ext.includes(extname(r.out).toLowerCase()))
     throw new Fix(`--out ${r.out} does not fit a ${r.type}`, `--out assets/name${route.ext[0]}`);
   if (r.masks?.length && !r.motion)
     throw new Fix("--mask blanks regions of the --motion clip", "pass --motion with --mask");
   route.body(r, (path) => {
     needFile(path);
-    return { type: "base64", media_type: "", data: "" };
+    return NO_FILE;
   });
   checkGuide(r);
 }
@@ -721,6 +904,7 @@ export interface Generated {
   /** What was changed or looks wrong in the result: a crop to the requested aspect, text that may have come back. */
   notes?: string[];
   charged_credits?: number;
+  ms?: { upload: number; heygen: number; download: number };
 }
 
 // fallow-ignore-next-line complexity
@@ -730,7 +914,7 @@ export async function generate(
   credits?: number,
 ): Promise<Generated> {
   checkRequest(r);
-  const route = ROUTES[r.type];
+  const route = routeOf(r.type);
   await refusePlaylistLeavingItsFolder([
     ...assetsOf(r),
     ...picturesOf(route, r),
@@ -739,15 +923,17 @@ export async function generate(
   ]);
   const out = resolve(r.out);
   makeOutputFolder(dirname(out));
-  const project = projectOf(dirname(out));
+  const project = r.project ?? projectOf(dirname(out));
   const work = mkdtempSync(join(tmpdir(), "hf-generate-"));
   try {
     const sources = assetsOf(r);
+    const began = Date.now();
     const ids = await uploaded(sources);
+    const sentAt = Date.now();
     const pictures = await shrunk(picturesOf(route, r), work);
     const local = inline(work, pictures, r.masks);
     const body = route.body(r, (path, kind) =>
-      ids.has(path) ? { type: "asset_id", asset_id: ids.get(path) } : local(path, kind),
+      ids.has(path) ? { type: "asset_id", asset_id: ids.get(path)! } : local(path, kind),
     );
     // An asset id is new on every upload; the files say whether this is the same job.
     const sent = [...ids.values()].reduce((t, id) => t.replaceAll(id, ""), JSON.stringify(body));
@@ -756,12 +942,16 @@ export async function generate(
       log: {
         projectDir: project ?? process.cwd(),
         what: `generate ${r.type} ${relative(project ?? ".", out)}`,
+        outputFolder: dirname(out),
       },
       onWait: (j) => onWait?.(j.status),
       timeoutMs: 30 * 60_000,
       credits,
       vendorPriced: isVendorPriced(r),
+    }).catch((err: unknown) => {
+      throw avatar6Refusal(r, err) ?? err;
     });
+    const doneAt = Date.now();
     const url = urlOf(job, route.urls);
     if (!url)
       throw new Fix(
@@ -775,7 +965,18 @@ export async function generate(
         "run the same command again; it re-reads the job",
       );
     replaceFileAtomically(out, Buffer.from(await res.arrayBuffer()));
+    const ms = { upload: sentAt - began, heygen: doneAt - sentAt, download: Date.now() - doneAt };
     const charged = chargedCredits(job);
+    const notes: string[] = [];
+    if (route.ledger === "video")
+      try {
+        const note = dropStrayStreams(out);
+        if (note) notes.push(note);
+      } catch (e) {
+        notes.push(
+          `kept HeyGen's extra streams, could not drop them: ${e instanceof Error ? e.message : e}`,
+        );
+      }
     // HeyGen sometimes cuts inside a shot on its own; the shot is paid for and kept, the cuts are reported.
     let cuts: number[] | null | undefined;
     if (r.type === "video")
@@ -784,7 +985,6 @@ export async function generate(
       } catch {
         cuts = null;
       }
-    const notes: string[] = [];
     if (r.type === "video")
       try {
         const note = fitAspect(out, await aspectOf(r, pictures));
@@ -815,7 +1015,8 @@ export async function generate(
         provenance: {
           provider: "heygen",
           route: route.path,
-          model: body.model ?? null,
+          model:
+            ("model" in body ? body.model : null) ?? (r.type === "avatar" ? avatarModel(r) : null),
           job: job.id,
           prompt: r.prompt ?? null,
           ...(r.references?.length ? { references: r.references.map(describe) } : {}),
@@ -840,6 +1041,7 @@ export async function generate(
       type: r.type,
       job: job.id,
       route: route.path,
+      ms,
       ...(ledger ? { ledger } : {}),
       ...(cuts !== undefined ? { cuts_inside: cuts } : {}),
       ...(notes.length ? { notes } : {}),

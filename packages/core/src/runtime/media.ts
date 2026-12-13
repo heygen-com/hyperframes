@@ -1,3 +1,4 @@
+import { setRuntimeVolume, volumeChangedOutsideRuntime } from "./runtimeVolume";
 import { sourceLengthOf } from "./sourceLength";
 import { wallClearTimeout, wallSetTimeout } from "./wallClock";
 import { runtimeLoad } from "./runtimeLoad";
@@ -17,7 +18,7 @@ import { findInjectedRenderFrame } from "./renderFrameSibling.js";
 import { ownsPausedVideoTime } from "./pausedVideoFrames";
 import { isRenderFrameVideo } from "./preloadMedia.js";
 import { registerSeekCompletion } from "./adapters/seek-dispatch.js";
-import { cutToHostSlots, type HostSlot } from "../mediaTiming.js";
+import { cutToHostSlots, type HostSlot, wrapLoopedSourceTime } from "../mediaTiming.js";
 import {
   forgetSteering,
   markMediaRestarted,
@@ -303,6 +304,16 @@ export function isUnplayable(el: HTMLMediaElement): boolean {
 
 const lastRuntimeAppliedVolume = new WeakMap<HTMLMediaElement, number>();
 
+const warnedScriptVolume = new WeakSet<HTMLMediaElement>();
+function warnScriptVolume(el: HTMLMediaElement): void {
+  if (warnedScriptVolume.has(el)) return;
+  warnedScriptVolume.add(el);
+  const name = el.id ? `#${el.id}` : `<${el.tagName.toLowerCase()}>`;
+  console.warn(
+    `[hyperframes] a script changed the volume of ${name}; preview plays it through Web Audio and ignores that`,
+  );
+}
+
 function clampVolume(volume: number): number {
   if (!Number.isFinite(volume)) return 1;
   return Math.max(0, Math.min(1, volume));
@@ -360,9 +371,7 @@ export function mediaSourceTimeAt(clip: RuntimeMediaClip, timeSeconds: number): 
   const elapsed = Math.max(0, Math.min(timeSeconds, clip.end) - (clip.origin ?? clip.start));
   const target = clip.mediaStart + sourceTimeAt(clip.rate ?? clip.playbackRate, elapsed);
   if (clip.sourceDuration == null) return target;
-  const loopLength = clip.sourceDuration - clip.mediaStart;
-  if (clip.loop && loopLength > 0 && target >= clip.sourceDuration)
-    return clip.mediaStart + ((target - clip.mediaStart) % loopLength);
+  if (clip.loop) return wrapLoopedSourceTime(target, clip.mediaStart, clip.sourceDuration);
   // A non-loop video past its source holds the last frame.
   if (!clip.loop && clip.el.tagName === "VIDEO") return Math.min(target, clip.sourceDuration);
   return target;
@@ -638,6 +647,7 @@ export function syncRuntimeMedia(params: {
         const elapsedInClip = params.timeSeconds - origin;
         authorVolume = clampAudioGain(interpolateVolumeGain(clip.volumeKeyframes, elapsedInClip));
       } else if (routed) {
+        if (volumeChangedOutsideRuntime(el)) warnScriptVolume(el);
         authorVolume = 1;
       } else if (previousRuntimeVolume === undefined) {
         // First tick this clip is active. The transport has already seeked GSAP
@@ -688,7 +698,7 @@ export function syncRuntimeMedia(params: {
       const silencedByHidden =
         el.closest("[data-hidden]") !== null || isMemberGroupHidden(el.ownerDocument, el);
       const effectiveVolume = silencedByHidden ? 0 : clampVolume(authorVolume * userVol);
-      if (Math.abs(el.volume - effectiveVolume) > 1e-6) el.volume = effectiveVolume;
+      if (Math.abs(el.volume - effectiveVolume) > 1e-6) setRuntimeVolume(el, effectiveVolume);
       lastRuntimeAppliedVolume.set(el, effectiveVolume);
       if (unfadedVolume === authorVolume)
         params.onElementVolume?.(el, effectiveVolume, authorVolume, preFxGain);

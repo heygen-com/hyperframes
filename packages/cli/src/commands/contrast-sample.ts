@@ -8,9 +8,7 @@
 // invisible, and samples the composited pixels INSIDE the element's own bbox.
 // This module hosts the pure "which rect do we sample" decision (inset to
 // dodge anti-aliased edge pixels, clamp to canvas bounds, and reject a rect
-// that's too small to sample) so it's unit-testable without a browser. The
-// same logic is inlined into contrast-audit.browser.js (which is injected as
-// a raw string and cannot import) — keep both in sync.
+// that's too small to sample) so it's unit-testable without a browser.
 
 export interface Rect {
   x: number;

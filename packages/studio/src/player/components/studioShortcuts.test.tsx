@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_SHORTCUT_SECTIONS,
   DEFAULT_STUDIO_KEYS,
@@ -13,6 +13,7 @@ import {
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+beforeEach(() => void vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel"));
 afterEach(() => {
   setStudioKeys(null);
   document.body.innerHTML = "";
@@ -50,6 +51,7 @@ describe("studio key resolver", () => {
       grid: "g",
       timelineSnap: "n",
     });
+    vi.restoreAllMocks(); // the default list is built at import, on the machine's own platform
     expect(getShortcutSections()).toEqual(DEFAULT_SHORTCUT_SECTIONS);
   });
 

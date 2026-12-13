@@ -8,6 +8,7 @@ import {
   findTimelineDomNodeForClip,
   getTimelineElementSelector,
   parseTimelineFromDOM,
+  readRootDeclaredDuration,
   readTimelineDurationFromDocument,
   type ClipManifestClip,
   mergeTimelineElementsPreservingDowngrades,
@@ -87,6 +88,23 @@ function createManualAnimationClock() {
     scheduledCount: () => callbacks.size,
   };
 }
+
+describe("readRootDeclaredDuration", () => {
+  it("reads the root's own length, even past two hours", () => {
+    const doc = createDocument('<div data-composition-id="main" data-duration="9000"></div>');
+    expect(readRootDeclaredDuration(doc)).toBe(9000);
+  });
+
+  it("is 0 for a root with no length, whatever a stamped child says", () => {
+    const doc = createDocument(`
+      <div data-composition-id="main">
+        <section id="loop" data-start="0" data-duration="9000"></section>
+      </div>
+    `);
+    expect(readRootDeclaredDuration(doc)).toBe(0);
+    expect(readTimelineDurationFromDocument(doc)).toBe(9000);
+  });
+});
 
 describe("readTimelineDurationFromDocument", () => {
   it("prefers the root composition duration", () => {

@@ -1,6 +1,6 @@
 import { memo, useState, useRef, useEffect, useLayoutEffect, useId } from "react";
 import { createPortal } from "react-dom";
-import { CANVAS_DIMENSIONS } from "@hyperframes/parsers";
+import { CANVAS_DIMENSIONS, checkOutputResolutionCompatibility } from "@hyperframes/parsers";
 import { RenderDurationNote } from "./RenderDurationNote";
 import { RenderQueueItem } from "./RenderQueueItem";
 import { FfmpegRequiredNotice } from "./FfmpegRequiredNotice";
@@ -116,20 +116,16 @@ function resolvedDimensions(
   return preset === "auto" ? null : CANVAS_DIMENSIONS[preset];
 }
 
-// Mirrors the producer's resolveDeviceScaleFactor validation
-// (renderOrchestrator.ts:608): the chosen preset must match the comp's aspect
-// ratio exactly (cross-multiplied), can't downsample, and must be an integer
-// scale factor. Without this guard the user can pick a preset that throws at
-// render time — e.g. 1080p on a 1080×1080 square or 1080p on a 1280×720 comp
-// (1.5× isn't integer).
+// The renderer's own rule, so Studio never offers a preset that fails at render time.
 function scaleApplies(scale: RenderScale, dims: CompositionDimensions | null | undefined): boolean {
   if (scale === "auto" || dims == null) return true;
   const preset = resolveResolution(scale, dims);
   if (preset === "auto") return true;
-  const target = CANVAS_DIMENSIONS[preset];
-  if (target.width * dims.height !== target.height * dims.width) return false;
-  if (target.width < dims.width) return false;
-  return Number.isInteger(target.width / dims.width);
+  return checkOutputResolutionCompatibility({
+    compositionWidth: dims.width,
+    compositionHeight: dims.height,
+    outputResolution: preset,
+  }).ok;
 }
 
 function scaleOptionLabel(
@@ -140,10 +136,8 @@ function scaleOptionLabel(
   const base = resolved
     ? `${SCALE_LABEL[scale]} · ${resolved.width}×${resolved.height}`
     : SCALE_LABEL[scale];
-  // Explain *why* an option is disabled instead of greying it silently:
-  // the preset must be an exact integer upscale of the authored size.
   if (dims && !scaleApplies(scale, dims)) {
-    return `${base} (not an integer scale of ${dims.width}×${dims.height})`;
+    return `${base} (not the shape of ${dims.width}×${dims.height})`;
   }
   return base;
 }

@@ -29,6 +29,7 @@ export interface PersistAdapter {
   flush(): Promise<void>;
   listVersions(path: string): Promise<PersistVersionEntry[]>;
   loadFrom(path: string, versionKey: string): Promise<string | undefined>;
+  listFiles?(): Promise<string[]>;
   on(event: "persist:error", handler: (event: PersistErrorEvent) => void): () => void;
 }
 
@@ -78,6 +79,9 @@ export interface PaintQueryOptions {
 export interface PreviewAdapter {
   /** Sync hit-test at composition coordinates. Requires same-origin iframe. */
   elementAtPoint(x: number, y: number, opts?: { atTime?: number }): ElementAtPointResult | null;
+
+  /** The same hit-test, async; a sealed frame reads an image as opaque unless it is `data:`, `blob:` or CORS. */
+  pickAt?(x: number, y: number): Promise<ElementAtPointResult | null>;
 
   /**
    * Is (x, y) provably free of ink — is it safe to let a click pass through to whatever

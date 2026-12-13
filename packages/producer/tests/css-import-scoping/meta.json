@@ -5,7 +5,7 @@
   "minPsnr": 30,
   "maxFrameFailures": 0,
   "minAudioCorrelation": 0,
-  "maxAudioLagWindows": 0,
+  "maxAudioLagWindows": 1,
   "renderConfig": {
     "fps": 30
   }

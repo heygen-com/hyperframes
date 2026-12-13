@@ -245,10 +245,8 @@ function reportRunFailure(
   if (err.code === "cancelled" || err.code === "caption_write_failed") {
     if (opts.json) console.log(JSON.stringify(jsonFailure("runtime_error", err.message)));
     else
-      spin?.stop(
-        err.code === "cancelled"
-          ? c.warn(terminalLines(err.message))
-          : c.error(terminalLines(err.message)),
+      failureShown(spin, (show) =>
+        err.code === "cancelled" ? c.warn(show(err.message)) : c.error(show(err.message)),
       );
     setCommandExitCode(err.code === "cancelled" ? 130 : 1);
     return;
@@ -256,9 +254,17 @@ function reportRunFailure(
   if (opts.json) {
     console.log(JSON.stringify(jsonFailure("runtime_error", err.message)));
   } else {
-    spin?.stop(c.error(`Transcription failed: ${terminalLines(err.message)}`));
+    failureShown(spin, (show) => c.error(`Transcription failed: ${show(err.message)}`));
   }
   failCommand(1, err.cause);
+}
+
+function failureShown(
+  spin: Spinner | null,
+  line: (show: (text: string) => string) => string,
+): void {
+  if (spin) spin.stop(line(terminalLines));
+  else printFailureLine(line);
 }
 
 // whisper-cpp is an optional prerequisite, not part of the CLI. When it is

@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fileContentVersion } from "@hyperframes/studio-server";
 import { historyDeps, withOwner } from "../utils/historyOwner.js";
-import { receivedFiles } from "../utils/privateProjectFile.js";
+import { receivedFiles, recordReceivedFiles } from "../utils/privateProjectFile.js";
 import { contentHash } from "../utils/receivedContent.js";
 import { outsideAssetsAllowed } from "../utils/receivedRender.js";
 import { createStudioServer, type StudioServer } from "./studioServer.js";
@@ -30,11 +30,11 @@ vi.mock("../utils/walkBudget.js", async (importOriginal) => {
 let root: string;
 let server: StudioServer | undefined;
 
-afterEach(() => {
+afterEach(async () => {
   walk.exhausted = false;
   if (server) {
     chmodAll(root);
-    cleanupStudioServerRoot(server, root);
+    await cleanupStudioServerRoot(server, root);
   }
   server = undefined;
 });
@@ -316,6 +316,76 @@ describe("a Studio rename, move or delete in a project with a received-files rec
     expect((await app.request(fileUrl("scenes/logo.png"), { method: "DELETE" })).status).toBe(200);
     expect(listed(projectDir)).toEqual(["scenes/intro.html"]);
     expect(receivedFiles(projectDir).gone).toBe("scenes/intro.html");
+  });
+
+  /** Takes the received page's line out by hand while its content stays kept as received. */
+  function unlistKeptPage(projectDir: string): void {
+    const page = join(projectDir, "scenes", "intro.html");
+    write(
+      join(projectDir, ".hyperframes", "received-content.json"),
+      JSON.stringify({ hashes: [contentHash(page)] }),
+    );
+    write(record(projectDir), JSON.stringify({ files: ["scenes/logo.png"] }));
+  }
+
+  it.each([["scenes/intro.html"], ["scenes"]])(
+    "lists a page holding received content no record lists before Studio deletes %s",
+    async (target) => {
+      const { projectDir, app } = studio();
+      withRecord(projectDir);
+      unlistKeptPage(projectDir);
+      expect((await app.request(fileUrl(target), { method: "DELETE" })).status).toBe(200);
+      expect(existsSync(join(projectDir, "scenes", "intro.html"))).toBe(false);
+      expect(listed(projectDir)).toContain("scenes/intro.html");
+      expect(allowed(projectDir)).toBe(false);
+    },
+  );
+
+  it("lists a page holding received content before a move rewrites its references", async () => {
+    const { projectDir, app } = studio();
+    withRecord(projectDir);
+    write(
+      join(projectDir, "scenes", "intro.html"),
+      `<img src="scenes/logo.png"><img src="../../outside/pic.png">`,
+    );
+    unlistKeptPage(projectDir);
+    expect(allowed(projectDir)).toBe(false);
+    const res = await move(app, "scenes/logo.png", "scenes/brand.png");
+    expect(res.status).toBe(200);
+    expect(readFileSync(join(projectDir, "scenes", "intro.html"), "utf-8")).toContain("brand.png");
+    expect(listed(projectDir)).toContain("scenes/intro.html");
+    expect(allowed(projectDir)).toBe(false);
+  });
+
+  it("lists a page whose content a subfolder's record keeps before a move rewrites its references", async () => {
+    const { projectDir, app } = studio();
+    const kit = join(projectDir, "kit");
+    const page = join(kit, "page.html");
+    write(join(projectDir, "index.html"), `<div data-composition-src="kit/page.html"></div>`);
+    write(page, `<img src="kit/logo.png"><img src="../../outside/pic.png">`);
+    write(join(kit, "logo.png"), PNG);
+    write(record(kit), JSON.stringify({ files: ["logo.png"] }));
+    write(
+      join(kit, ".hyperframes", "received-content.json"),
+      JSON.stringify({ hashes: [contentHash(page)] }),
+    );
+    expect(allowed(projectDir)).toBe(false);
+    expect((await move(app, "kit/logo.png", "kit/brand.png")).status).toBe(200);
+    expect(readFileSync(page, "utf-8")).toContain("brand.png");
+    expect(listed(projectDir)).toContain("kit/page.html");
+    expect(allowed(projectDir)).toBe(false);
+  });
+
+  it("keeps a page holding received content no record lists received when Studio moves it", async () => {
+    const { projectDir, app } = studio();
+    withRecord(projectDir);
+    unlistKeptPage(projectDir);
+    expect((await move(app, "scenes/intro.html", "scenes/opening.html")).status).toBe(200);
+    expect(receivedFiles(projectDir)("scenes/opening.html")).toBe(true);
+    expect((await app.request(fileUrl("scenes/opening.html"), { method: "DELETE" })).status).toBe(
+      200,
+    );
+    expect(allowed(projectDir)).toBe(false);
   });
 
   it("lets a project whose record lists only media keep reading outside files after Studio deletes one", async () => {
@@ -736,5 +806,42 @@ describe("a Studio rename, move or delete in a project with a received-files rec
     expect((await move(app, folder, `parts/${folder}`)).status).toBe(200);
     expect(listed(projectDir)).toEqual([`parts/${folder}/intro.html`]);
     expect(receivedFiles(projectDir)("parts/caf\u00e9/intro.html")).toBe(true);
+  });
+});
+
+describe("a project whose received-files record is written while Studio serves it", () => {
+  const linkedPicture = async (app: StudioServer["app"]) =>
+    (await app.request("/api/projects/film/preview/shared.png")).status;
+
+  function servedWithLink(): { projectDir: string; app: StudioServer["app"] } {
+    const served = studio();
+    write(join(served.projectDir, "index.html"), `<img src="shared.png">`);
+    symlinkSync(join(root, "outside", "pic.png"), join(served.projectDir, "shared.png"));
+    return served;
+  }
+
+  it("stops serving linked outside files once its own record lists a received page", async () => {
+    const { projectDir, app } = servedWithLink();
+    expect(await linkedPicture(app)).toBe(200);
+    recordReceivedFiles(projectDir, ["index.html"]);
+    expect(await linkedPicture(app)).toBe(404);
+  });
+
+  it.each([["dist/received"], ["scenes/received"]])(
+    "stops serving them once a received folder with its own record lands in %s",
+    async (folder) => {
+      const { projectDir, app } = servedWithLink();
+      expect(await linkedPicture(app)).toBe(200);
+      write(join(projectDir, folder, "scene.html"), "<p></p>");
+      recordReceivedFiles(join(projectDir, folder), ["scene.html"]);
+      expect(await linkedPicture(app)).toBe(404);
+    },
+  );
+
+  it("stops serving them once a record in a folder above it lists one of its pages", async () => {
+    const { app } = servedWithLink();
+    expect(await linkedPicture(app)).toBe(200);
+    recordReceivedFiles(root, ["project/index.html"]);
+    expect(await linkedPicture(app)).toBe(404);
   });
 });

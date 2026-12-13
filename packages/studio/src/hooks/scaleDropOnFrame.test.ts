@@ -5,7 +5,10 @@ import { drawPreviewDraft, registerPreviewStandIn } from "../components/editor/p
 import { previewRequest } from "../player/lib/previewChannel";
 import { frameCentreScaledAt } from "./scaleDropOnFrame";
 
-vi.mock("../player/lib/previewChannel", () => ({ previewRequest: vi.fn() }));
+vi.mock("../player/lib/previewChannel", () => ({
+  frameAccepts: () => undefined,
+  previewRequest: vi.fn(),
+}));
 vi.mock("../player/lib/previewElements", () => ({
   previewGeometry: async () => ({ elements: [{ rect: { x: 0, y: 0, width: 10, height: 10 } }] }),
 }));

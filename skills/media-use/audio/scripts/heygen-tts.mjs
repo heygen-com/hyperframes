@@ -11,11 +11,9 @@
 //   node heygen-tts.mjs "Bonjour"        -o fr.wav --lang fr --voice <id>
 //   node heygen-tts.mjs --list           # list starfish voices and exit
 //   node heygen-tts.mjs -o dash.wav -- "--and then it stopped."
+//   node heygen-tts.mjs --help           # usage; no request
 //
-// A lone `--` ends the flags: the word after it is the text / .txt path, whatever it starts with.
-// Flags: -o/--output (.wav → ffmpeg transcode; .mp3 → raw bytes), --words,
-//   --voice (starfish id), --speed, --lang, --list.
-// Requires: $HEYGEN_API_KEY / OAuth ~/.hyperframes credentials and ffmpeg for .wav output.
+// The full flag list is USAGE below. An unknown flag is refused, never spoken.
 
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -24,62 +22,92 @@ import { replaceFile } from "../../scripts/lib/manifest.mjs";
 import { terminalText } from "../../scripts/lib/terminal-text.mjs";
 import { ffprobeDuration, resolveVoiceId, synthesizeOne, withWordIds } from "./lib/tts.mjs";
 
-const given = process.argv.slice(2);
-const flagsEnd = given.indexOf("--");
-const argv = flagsEnd < 0 ? given : given.slice(0, flagsEnd);
-function flag(name, def) {
-  const i = argv.indexOf(`--${name}`);
-  if (i < 0) return def;
-  if (i + 1 >= argv.length) return true;
-  const v = argv[i + 1];
-  return v.startsWith("--") ? true : v;
-}
+const USAGE = `Usage: node heygen-tts.mjs <text | script.txt> [-o out.wav|out.mp3] [options]
+       node heygen-tts.mjs [options] -- <text that starts with ->
+       node heygen-tts.mjs --list
+
+Speaks one text with HeyGen (a paid call) and writes the audio.
+
+Options:
+  -o, --output <path>   .wav (ffmpeg transcode) or .mp3 (raw bytes). Default: narration.wav
+  --words <path>        also write word timestamps as JSON
+  --voice <id>          HeyGen voice id (default: a starfish voice for --lang)
+  --speed <n>           speaking speed, above 0, at most 3. Default: 1
+  --lang <code>         language. Default: en
+  --list                list starfish voices and exit
+  -h, --help            show this help and exit
+
+A lone -- ends the flags: the word after it is the text / .txt path, whatever it starts with.
+Requires $HEYGEN_API_KEY or a HyperFrames sign-in, and ffmpeg for .wav output.`;
+
 const die = (m) => {
   console.error(`✗ heygen-tts: ${m}`.split("\n").map(terminalText).join("\n"));
   process.exit(1);
 };
 
-// The first arg before a lone `--` that isn't a flag or a flag's value is the text / .txt path.
-const beforeEnd = (() => {
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a.startsWith("--")) {
-      const next = argv[i + 1];
-      if (next && !next.startsWith("--")) i++;
-      continue;
-    }
-    if (a === "-o") {
-      i++;
-      continue;
-    }
-    return a;
+const given = process.argv.slice(2);
+const flagsEnd = given.indexOf("--");
+const argv = flagsEnd < 0 ? given : given.slice(0, flagsEnd);
+// Help answers before anything else is read, and makes no request.
+// A bare `help` too: spoken, it would be a paid call for the word. To speak it, put it after a lone --.
+if (argv.includes("-h") || argv.includes("--help") || (argv.length === 1 && argv[0] === "help")) {
+  console.log(USAGE);
+  process.exit(0);
+}
+const VALUE_FLAGS = new Map([
+  ["-o", "output"],
+  ["--output", "output"],
+  ["--words", "words"],
+  ["--voice", "voice"],
+  ["--speed", "speed"],
+  ["--lang", "lang"],
+]);
+const SWITCHES = new Map([["--list", "list"]]);
+const isFlagWord = (a) => VALUE_FLAGS.has(a) || SWITCHES.has(a) || a.startsWith("--");
+
+// Every word before a lone `--` is a known flag, a flag's value, or the one text / .txt path.
+// An unknown flag stops the run: it would otherwise be spoken (and billed) as the text.
+const opts = {};
+const texts = [];
+for (let i = 0; i < argv.length; i++) {
+  const a = argv[i];
+  if (SWITCHES.has(a)) {
+    opts[SWITCHES.get(a)] = true;
+    continue;
   }
-  return null;
-})();
+  if (VALUE_FLAGS.has(a)) {
+    const next = argv[i + 1];
+    if (next === undefined || isFlagWord(next))
+      die(
+        `${a} needs a ${a === "-o" || a === "--output" || a === "--words" ? "path" : "value"} after it.`,
+      );
+    opts[VALUE_FLAGS.get(a)] = next;
+    i++;
+    continue;
+  }
+  if (a.startsWith("-"))
+    die(
+      `unknown flag ${a}. Run with --help for the flags. Text that starts with - goes after a lone --.`,
+    );
+  texts.push(a);
+}
 
 // Flags written after the `--` would be dropped without a word, and so would a second text.
 const afterEnd = flagsEnd < 0 ? [] : given.slice(flagsEnd + 1);
 if (afterEnd.length > 1)
   die("only the text goes after a lone --. Put every flag, and its value, before the --.");
-if (afterEnd.length === 1 && beforeEnd !== null)
-  die("two texts given, one before the lone -- and one after it. Pass one.");
-const positional = afterEnd.length === 1 ? afterEnd[0] : beforeEnd;
+if (texts.length > 1 || (afterEnd.length === 1 && texts.length === 1))
+  die("two texts given. Pass one: quote text with spaces, or put it after a lone --.");
+const positional = afterEnd.length === 1 ? afterEnd[0] : (texts[0] ?? null);
 
-const outputFlag = argv.includes("-o") ? argv.indexOf("-o") : argv.indexOf("--output");
-if (outputFlag >= 0 && outputFlag + 1 >= argv.length)
-  die(`${argv[outputFlag]} needs a path after it.`);
-
-const output = resolve(
-  (typeof flag("output") === "string" && flag("output")) ||
-    (argv.includes("-o") && argv[argv.indexOf("-o") + 1]) ||
-    "narration.wav",
-);
-const wordsPath = typeof flag("words") === "string" ? resolve(flag("words")) : null;
-const userVoice = typeof flag("voice") === "string" ? flag("voice") : null;
-const speedRaw = typeof flag("speed") === "string" ? Number(flag("speed")) : 1.0;
-const speed = isFinite(speedRaw) && speedRaw > 0 ? speedRaw : 1.0;
-const lang = typeof flag("lang") === "string" ? flag("lang") : "en";
-const listOnly = flag("list") === true;
+const output = resolve(opts.output ?? "narration.wav");
+const wordsPath = opts.words ? resolve(opts.words) : null;
+const userVoice = opts.voice ?? null;
+const speed = opts.speed === undefined ? 1.0 : Number(opts.speed);
+if (!(speed > 0 && speed <= 3))
+  die(`--speed must be a number above 0, at most 3, not ${opts.speed}.`);
+const lang = opts.lang ?? "en";
+const listOnly = opts.list === true;
 
 loadEnvFromDir(process.cwd());
 let authHeaders;
@@ -109,11 +137,12 @@ if (!positional)
   );
 if (/^[\\/]{2}/.test(positional) && /\.txt$/i.test(positional))
   die("a .txt path on a network share is not read. Copy the file to a local folder.");
-const text =
-  positional.endsWith(".txt") && existsSync(resolve(positional))
-    ? readFileSync(resolve(positional), "utf8").trim()
-    : positional;
-if (!text) die("input text is empty");
+if (positional.endsWith(".txt") && !existsSync(resolve(positional)))
+  die(`no file at ${positional}. To speak text that ends in .txt, end it with a space.`);
+const text = positional.endsWith(".txt")
+  ? readFileSync(resolve(positional), "utf8").trim()
+  : positional;
+if (!text.trim()) die("input text is empty");
 
 const voiceId = await resolveVoiceId({ provider: "heygen", userVoice, lang });
 if (!userVoice) console.error(terminalText(`· using voice ${voiceId}`));

@@ -3,6 +3,7 @@
  * module gives it and the plain data `describeElement` reads from it. Handles live for one page load:
  * the maps are module state, and an entry goes once its element is garbage-collected.
  */
+import { isDragChromeHost } from "./editing/dragChrome";
 import {
   buildStableSelector,
   MAX_DESCRIBE_HANDLES,
@@ -20,6 +21,7 @@ import {
   type EditingElementSource,
 } from "./editingElement";
 import { buildElementLabel, NO_TEXT, renderedTextOf } from "./elementLabel";
+import { layoutOf } from "./drawnBox";
 import { isEditableText } from "./editing/textMarkup";
 
 // Drawn on first use, not at load: a render seeds getRandomValues, and a draw here would shift the
@@ -166,9 +168,10 @@ function describeElement(element: Element): EditingElementDescription | null {
   if (!source) return null;
   const selector = whole(buildStableSelector(element));
   const state: Cut = { truncated: false };
+  const text = renderedText(element, state);
   return {
     ...elementHit(element),
-    label: buildElementLabel(element).slice(0, MAX_ELEMENT_VALUE),
+    label: buildElementLabel(element, text).slice(0, MAX_ELEMENT_VALUE),
     parent: element.parentElement ? handleFor(element.parentElement) : null,
     id: whole(element.id) ?? null,
     selector: selector ?? null,
@@ -177,10 +180,11 @@ function describeElement(element: Element): EditingElementDescription | null {
     locked: element.closest("[data-timeline-locked]") !== null,
     attributes: attributes(element, state),
     inlineStyles: inlineStyles(element, state),
-    text: renderedText(element, state),
+    text,
     children: children(element, state),
     truncated: state.truncated,
     textMarkup: isEditableText(element),
+    layout: layoutOf(element),
   };
 }
 
@@ -212,6 +216,19 @@ export function ancestorHandles(
   });
 }
 
+export function readEveryMatch<T>(
+  selector: string,
+  read: (element: Element) => T,
+): { matches: Array<T | null>; truncated: boolean } {
+  const matches: Array<T | null> = [];
+  for (const element of document.querySelectorAll(selector)) {
+    if (isDragChromeHost(element)) continue;
+    if (matches.length === MAX_QUERY_MATCHES) return { matches, truncated: true };
+    matches.push(boundedSource(element) ? read(element) : null);
+  }
+  return { matches, truncated: false };
+}
+
 export function queryElements(selector: string): {
   matches: EditingElementMatch[];
   truncated: boolean;
@@ -219,6 +236,7 @@ export function queryElements(selector: string): {
   const matches: EditingElementMatch[] = [];
   let truncated = false;
   for (const element of document.querySelectorAll(selector)) {
+    if (isDragChromeHost(element)) continue;
     if (matches.length === MAX_QUERY_MATCHES) return { matches, truncated: true };
     const source = boundedSource(element);
     if (source) matches.push({ handle: handleFor(element), source });

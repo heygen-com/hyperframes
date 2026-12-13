@@ -146,6 +146,7 @@ function buildHarness(
     overlayRef: ref<HTMLDivElement | null>(overlayEl),
     iframeRef: ref<HTMLIFrameElement | null>(iframe),
     boxRef: ref<HTMLDivElement | null>(document.createElement("div")),
+    handlesRef: { current: null },
     selectionRef: ref<DomEditSelection | null>(selection),
     hoverSelectionRef: ref<DomEditSelection | null>(null),
     overlayRectRef: ref<OverlayRectLike | null>({
@@ -221,6 +222,7 @@ async function finishResize(handlers: ReturnType<typeof createDomEditOverlayGest
 afterEach(() => {
   document.body.innerHTML = "";
   authored.percent = 0;
+  vi.restoreAllMocks();
 });
 
 describe("anchored corner resize — the release commit feeds the center-pin offset", () => {

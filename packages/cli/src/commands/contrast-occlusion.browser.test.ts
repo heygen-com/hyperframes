@@ -71,7 +71,6 @@ afterEach(() => {
   Reflect.deleteProperty(document, "elementsFromPoint");
   for (const name of [
     "__contrastAuditPrepare",
-    "__contrastAuditFinish",
     "__contrastAuditRestoreIfPending",
     "__contrastAuditRestores",
   ])

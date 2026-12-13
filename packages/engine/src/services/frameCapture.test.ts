@@ -1,11 +1,14 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { Protocol } from "puppeteer-core";
 import { COMPOSITION_SOURCE_URL, SCENE_CALLBACK_ERROR_PREFIX } from "@hyperframes/core";
-import type { CaptureSession } from "./frameCapture.js";
-import type { SubTimelineWaitMemo } from "../types.js";
+import type { CapturePerfSummary, CaptureSession } from "./frameCapture.js";
+import { retainCapturePerf } from "./pageTextBounds.js";
+import type { CaptureWarning, SubTimelineWaitMemo } from "../types.js";
 import {
   buildZeroDurationDiagnostic,
   pollHfReady,
+  recordBackgroundDecodeTimeouts,
+  recordSubTimelineWarning,
   captureFramesBatchPipelined,
   captureFrameToBufferPipelined,
   classifyConsoleScriptError,
@@ -175,7 +178,12 @@ describe("classifyPageError", () => {
       (listeners: typeof pageListeners) => (event: string, listener: (event: unknown) => void) =>
         listeners.set(event, listener);
     const client = { on: listen(runtimeListeners), send };
-    const page = { on: listen(pageListeners), createCDPSession: async () => client };
+    const frameUrl = { current: doc };
+    const page = {
+      on: listen(pageListeners),
+      createCDPSession: async () => client,
+      frames: () => [{ url: () => frameUrl.current }],
+    };
     const session = {
       page,
       serverUrl: server,
@@ -186,7 +194,7 @@ describe("classifyPageError", () => {
       subTimelineWaitMemo: memo,
     } as unknown as CaptureSession;
     await initializeSession(session).catch(() => {});
-    return { session, pageListeners, runtimeListeners };
+    return { session, pageListeners, runtimeListeners, frameUrl };
   }
 
   it("keeps browser diagnostics on stderr and in the session buffer", async () => {
@@ -221,6 +229,30 @@ describe("classifyPageError", () => {
       stdout.mockRestore();
       stderr.mockRestore();
     }
+  });
+
+  // fails without the fix: a data request answered 503 left no mark, so a script that threw on it read as always failing
+  it.each([
+    [503, "fetch", true],
+    [404, "xhr", true],
+    [404, "image", undefined],
+    [404, "other", undefined],
+    [200, "fetch", undefined],
+  ])("marks the attempt when a response is HTTP %i (%s)", async (status, resourceType, marked) => {
+    const { session, pageListeners } = await listenedSession();
+    pageListeners.get("response")?.({
+      status: () => status,
+      statusText: () => "",
+      url: () => `${server}/words.json`,
+      request: () => ({
+        resourceType: () => resourceType,
+        method: () => "GET",
+        url: () => `${server}/words.json`,
+        initiator: () => ({ type: "script" }),
+        isNavigationRequest: () => false,
+      }),
+    });
+    expect(session.dataRequestFailed).toBe(marked);
   });
 
   // fails without the fix: the page's text was logged and kept at whatever length it sent, in unbounded lists
@@ -353,6 +385,132 @@ describe("classifyPageError", () => {
     }
   });
 
+  // fails without the fix: a warning kept every timeline id and media source the page named, at full length
+  it("keeps a warning's timeline ids and media sources only up to a fixed count and size", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const long = (n: number) => `${n}:${"z".repeat(10_000)}`;
+    const session = {
+      subTimelineWaitOutcome: "timeout",
+      pendingTimelineIds: Array.from({ length: 1_000 }, (_, n) => long(n)),
+      scriptLoadFailures: [],
+      pageErrors: [],
+      warnings: [],
+      browserConsoleBuffer: [],
+    } as unknown as CaptureSession;
+    recordSubTimelineWarning(session, 45_000);
+    recordBackgroundDecodeTimeouts(
+      session,
+      Array.from({ length: 1_000 }, (_, n) => `https://cdn.test/${long(n)}.jpg`),
+    );
+
+    const lists = session.warnings.flatMap((w) =>
+      Object.values(w.details ?? {}).filter((v): v is string[] => Array.isArray(v)),
+    );
+    const texts = [...session.warnings.map((w) => w.message), ...lists.flat()];
+    expect(session.warnings.map((w) => w.code)).toEqual([
+      "sub_timeline_readiness_timeout",
+      "media_readiness_timeout",
+    ]);
+    expect(Math.max(...texts.map((text) => text.length))).toBeLessThanOrEqual(2_000);
+    expect(Math.max(...lists.map((list) => list.length))).toBeLessThanOrEqual(50);
+  });
+
+  // fails at 5c807e39: long pending ids came first, so the cut message lost the exception and the repair advice
+  it("keeps the exception and its repair advice in a timeline warning whose pending ids are long", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const session = {
+      subTimelineWaitOutcome: "timeout",
+      pendingTimelineIds: Array.from({ length: 1_000 }, (_, n) => `${n}:${"p".repeat(2_000)}`),
+      scriptLoadFailures: [],
+      pageErrors: ["runtime-error:TypeError: boom"],
+      warnings: [],
+      browserConsoleBuffer: [],
+    } as unknown as CaptureSession;
+    recordSubTimelineWarning(session, 45_000);
+
+    const [warning] = session.warnings;
+    expect(warning?.message.length).toBeLessThanOrEqual(2_000);
+    expect(warning?.message).toContain("runtime-error:TypeError: boom");
+    expect(warning?.message).toContain("Fix the error");
+    expect(warning?.message).toContain("and 997 more");
+    expect(warning?.details?.pendingCompositionIds).toHaveLength(50);
+  });
+
+  // fails without the fix: every distinct warning was kept, so a page could grow a render's memory without end
+  it("keeps a fixed total of page text per render, and still each kind of warning", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const session = { warnings: [], browserConsoleBuffer: [] } as unknown as CaptureSession;
+    for (let n = 0; n < 2_000; n++) {
+      recordBackgroundDecodeTimeouts(session, [`https://cdn.test/${n}-${"q".repeat(1_900)}.jpg`]);
+    }
+    session.subTimelineWaitOutcome = "timeout";
+    Object.assign(session, { scriptLoadFailures: [], pageErrors: [], pendingTimelineIds: ["a"] });
+    recordSubTimelineWarning(session, 45_000);
+
+    expect(JSON.stringify(session.warnings).length).toBeLessThanOrEqual(1_100_000);
+    expect(new Set(session.warnings.map((w) => w.code))).toEqual(
+      new Set(["media_readiness_timeout", "sub_timeline_readiness_timeout"]),
+    );
+  });
+
+  // fails at 50501bcb (late scripts' throws dropped), 5c807e39 (long or moved documents counted) and 2bfcb813
+  // (a script's throw dropped while a frame showed that URL as its document)
+  it.each([doc, `${doc}#c`, `${server}/elsewhere/page?q=1`, `${server}/${"d".repeat(3_000)}.html`])(
+    "records every served script's throw, however many and long, and none from the document at %s",
+    async (documentUrl) => {
+      const { session, pageListeners, runtimeListeners, frameUrl } = await listenedSession();
+      const script = (n: number) => `${server}/s${n}.js`;
+      const long = `${server}/${"l".repeat(3_000)}.js`;
+      for (const url of [...Array.from({ length: 2_000 }, (_, n) => script(n)), long]) {
+        pageListeners.get("response")?.({
+          status: () => 200,
+          url: () => url,
+          request: () => ({ resourceType: () => "script" }),
+        });
+      }
+      const throwFrom = (n: number, url: string) =>
+        runtimeListeners.get("Runtime.exceptionThrown")?.({
+          exceptionDetails: thrown(`Error: from ${n}`, url, [url]),
+        });
+      throwFrom(0, script(0));
+      throwFrom(-1, long);
+      frameUrl.current = documentUrl;
+      throwFrom(-2, documentUrl);
+      frameUrl.current = script(1_999);
+      throwFrom(1_999, script(1_999));
+      expect(session.pageErrors).toEqual([
+        "runtime-error:Error: from 0",
+        "runtime-error:Error: from -1",
+        "runtime-error:Error: from 1999",
+      ]);
+    },
+  );
+
+  // fails at 50501bcb: each recycled session kept its own 1M characters, so a render's kept warnings grew per session
+  it("keeps a fixed total of warning text across a render's sessions, and each kind once more", () => {
+    const perf = (code: CaptureWarning["code"], n: number) =>
+      ({
+        warnings: Array.from({ length: 200 }, (_, i) => ({
+          code,
+          message: `${n}.${i}:${"w".repeat(1_900)}`,
+          details: { sources: [`https://cdn.test/${n}.${i}.jpg`] },
+        })),
+      }) as unknown as CapturePerfSummary;
+    const kept: CapturePerfSummary[] = [];
+    for (let n = 0; n < 20; n++) retainCapturePerf(kept, perf("media_readiness_timeout", n));
+    retainCapturePerf(kept, perf("sub_timeline_script_failure", 20));
+
+    const warnings = kept.flatMap((p) => p.warnings ?? []);
+    expect(JSON.stringify(warnings).length).toBeLessThanOrEqual(1_100_000);
+    expect(new Set(warnings.map((w) => w.code))).toEqual(
+      new Set(["media_readiness_timeout", "sub_timeline_script_failure"]),
+    );
+
+    kept.length = 0;
+    retainCapturePerf(kept, perf("media_readiness_timeout", 21));
+    expect(kept[0]?.warnings).toHaveLength(200);
+  });
+
   it("records the page's uncaught errors from scripts it loaded from the server", async () => {
     const { session, pageListeners, runtimeListeners } = await listenedSession();
     const loaded = (url: string, resourceType: string) => ({
@@ -409,6 +567,52 @@ describe("classifyPageError", () => {
     expect(logged).toHaveLength(1);
     for (const { session } of sessions) expect(session.pageErrors).toEqual([]);
     log.mockRestore();
+  });
+
+  // fails without the fix: the page could grow the render's record of served scripts without end
+  it("stops the render once the page loads more different scripts than a render tracks", async () => {
+    const { session, pageListeners } = await listenedSession();
+    const serve = (n: number) =>
+      pageListeners.get("response")?.({
+        status: () => 200,
+        url: () => `${server}/s${n}.js`,
+        request: () => ({ resourceType: () => "script" }),
+      });
+    Object.assign(session, { isInitialized: true, options: { fps: { num: 30, den: 1 } } });
+    const stopped = { name: "TooManyServedScriptsError" };
+    for (let n = 0; n < 10_000; n++) serve(n);
+    serve(0);
+    await expect(captureFrameToBufferPipelined(session, 0, 0)).rejects.not.toMatchObject(stopped);
+    serve(10_000);
+    await expect(captureFrameToBufferPipelined(session, 0, 0)).rejects.toMatchObject(stopped);
+    await expect(captureFramesBatchPipelined(session, [0], [0])).rejects.toMatchObject(stopped);
+  });
+
+  // fails without the fix: each cache-busted load of one script counted as a new script, so a long render stopped
+  it("counts a script loaded under ever-new queries once, and still owns its throws", async () => {
+    const { session, pageListeners, runtimeListeners } = await listenedSession();
+    for (let n = 0; n <= 10_000; n++)
+      pageListeners.get("response")?.({
+        status: () => 200,
+        url: () => `${server}/s.js?t=${n}`,
+        request: () => ({ resourceType: () => "script" }),
+      });
+    Object.assign(session, { isInitialized: true, options: { fps: { num: 30, den: 1 } } });
+    await expect(captureFrameToBufferPipelined(session, 0, 0)).rejects.not.toMatchObject({
+      name: "TooManyServedScriptsError",
+    });
+    const url = `${server}/s.js?t=99999#x`;
+    runtimeListeners.get("Runtime.exceptionThrown")?.({
+      exceptionDetails: thrown("Error: busted", url, [url]),
+    });
+    const fragment = `${server}/s.js#y`;
+    runtimeListeners.get("Runtime.exceptionThrown")?.({
+      exceptionDetails: thrown("Error: fragment", fragment, [fragment]),
+    });
+    expect(session.pageErrors).toEqual([
+      "runtime-error:Error: busted",
+      "runtime-error:Error: fragment",
+    ]);
   });
 
   it("refuses to capture another frame once a VFX chain has failed", async () => {
@@ -766,6 +970,130 @@ describe("pollHfReady", () => {
     } as unknown as Parameters<typeof pollHfReady>[0];
 
     await expect(pollHfReady(page, 60_000)).rejects.toThrow(startupError);
+  });
+
+  it("codes a composition-script startup throw as COMPOSITION_SCRIPT_FAILED and leaves runtime throws uncoded", async () => {
+    const compositionError =
+      "HyperFrames runtime failed: TypeError: Cannot set properties of null (setting 'textContent') " +
+      "[thrown at: at Timeline._onUpdate (hyperframes-composition://body:71:50) <- at _callback (https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js:10:12)].";
+    const page = {
+      evaluate: async (expr: unknown) =>
+        String(expr).includes("__hfStartupError") ? compositionError : null,
+    } as unknown as Parameters<typeof pollHfReady>[0];
+
+    const caught = await pollHfReady(page, 60_000).catch((error: unknown) => error);
+    expect(caught).toBeInstanceOf(Error);
+    expect((caught as Error & { code?: string }).code).toBe("COMPOSITION_SCRIPT_FAILED");
+
+    const runtimeOnly = "HyperFrames runtime failed: TypeError: boom";
+    const runtimePage = {
+      evaluate: async (expr: unknown) =>
+        String(expr).includes("__hfStartupError") ? runtimeOnly : null,
+    } as unknown as Parameters<typeof pollHfReady>[0];
+    const runtimeCaught = await pollHfReady(runtimePage, 60_000).catch((error: unknown) => error);
+    expect(runtimeCaught).toBeInstanceOf(Error);
+    expect((runtimeCaught as Error & { code?: string }).code).toBeUndefined();
+  });
+
+  describe("when one answer from the page outlasts the timeout", () => {
+    const TIMEOUT_MS = 45_000;
+    const notReadyDiag = {
+      renderReady: false,
+      hasHf: true,
+      hasSeek: true,
+      hasPlayer: true,
+      duration: 12,
+      hasTimeline: true,
+      declaredDuration: 12,
+      pendingBuildReadyKeys: [],
+      rejectedBuildReadyKeys: [],
+    };
+
+    // The first answer takes longer than the whole timeout; `later` is what
+    // the page answers once the deadline has passed.
+    function slowPage(later: unknown) {
+      let asked = 0;
+      return {
+        evaluate: async (expr: unknown) => {
+          if (expr === HF_READY_DIAGNOSTIC_EXPR) return notReadyDiag;
+          asked += 1;
+          if (asked > 1) return later;
+          vi.setSystemTime(Date.now() + TIMEOUT_MS + 1);
+          return false;
+        },
+      } as unknown as Parameters<typeof pollHfReady>[0];
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("continues when the page became ready during that answer", async () => {
+      await expect(pollHfReady(slowPage(true), TIMEOUT_MS)).resolves.toBeUndefined();
+    });
+
+    it("still fails when the page is not ready after it", async () => {
+      await expect(pollHfReady(slowPage(false), TIMEOUT_MS)).rejects.toThrow(
+        "window.__hf not ready after 45000ms",
+      );
+    });
+
+    it("reports a start-up error that landed during it", async () => {
+      await expect(pollHfReady(slowPage("runtime failed"), TIMEOUT_MS)).rejects.toThrow(
+        "runtime failed",
+      );
+    });
+  });
+
+  it("backs off adaptively from 10ms up to intervalMs instead of sleeping the full interval on fast readiness", async () => {
+    vi.useFakeTimers();
+    try {
+      const pollTimes: number[] = [];
+      const start = Date.now();
+      const page = {
+        evaluate: async () => {
+          const elapsed = Date.now() - start;
+          pollTimes.push(elapsed);
+          return elapsed >= 25;
+        },
+      } as unknown as Parameters<typeof pollHfReady>[0];
+
+      const done = pollHfReady(page, 5_000);
+      await vi.advanceTimersByTimeAsync(150);
+      await done;
+
+      // Polls at 0ms, 10ms, 30ms — resolves at 30ms instead of waiting 100ms.
+      expect(pollTimes).toEqual([0, 10, 30]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("caps adaptive backoff at intervalMs for slow-booting pages", async () => {
+    vi.useFakeTimers();
+    try {
+      const pollTimes: number[] = [];
+      const start = Date.now();
+      const page = {
+        evaluate: async () => {
+          const elapsed = Date.now() - start;
+          pollTimes.push(elapsed);
+          return elapsed >= 250;
+        },
+      } as unknown as Parameters<typeof pollHfReady>[0];
+
+      const done = pollHfReady(page, 5_000);
+      await vi.advanceTimersByTimeAsync(400);
+      await done;
+
+      // 0 -> +10 (10) -> +20 (30) -> +40 (70) -> +80 (150) -> +100 (250)
+      expect(pollTimes).toEqual([0, 10, 30, 70, 150, 250]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

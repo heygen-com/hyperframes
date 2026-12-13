@@ -129,6 +129,8 @@ const PROJECT_FILES = new Set([
   "STORYBOARD.md",
   "SCRIPT.md",
   "audio_meta.json",
+  "audio_request.json",
+  "bgm_status.json",
   "BRIEF.md",
   "boards/storyboard.html",
   "design.md",

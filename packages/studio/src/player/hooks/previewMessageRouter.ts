@@ -21,6 +21,7 @@ import {
   parsePlaybackHealth,
   parsePreviewCopies,
   parsePreviewFacts,
+  parsePreviewTrouble,
 } from "../store/previewQualitySlice";
 import { previewClipManifest, previewFrameOpaque } from "../lib/previewChannel";
 import { wellFormedClips } from "../lib/manifestClips";
@@ -46,6 +47,7 @@ interface PreviewMessage {
   copies?: unknown;
   health?: unknown;
   facts?: unknown;
+  trouble?: unknown;
   code?: unknown;
   details?: unknown;
 }
@@ -179,6 +181,9 @@ function applyStoreReport(data: PreviewMessage): boolean {
     case "preview-facts":
       store.setPreviewFacts(parsePreviewFacts(data.facts));
       return true;
+    case "preview-trouble":
+      store.setPreviewTrouble(parsePreviewTrouble(data.trouble));
+      return true;
     case "diagnostic": {
       if (data.code !== RUNTIME_MEDIA_LOAD_FAILED) return false;
       const failure = parseMediaLoadFailure(data.details);
@@ -206,10 +211,11 @@ export function createPreviewMessageHandler(
       postRuntimeControlMessage(iframe?.contentWindow, "set-preview-quality", { level });
       return;
     }
-    if (data.type === "timeline" && Array.isArray(data.clips)) {
-      if (iframe) notePreviewSceneSwap(iframe, data.sceneSwap);
-      const message = { ...data, clips: wellFormedClips(data.clips) };
-      handleTimelineMessage(deps, iframe, message as unknown as ClipManifestMessage, enriched);
-    }
+    if (data.type !== "timeline") return;
+    const clips = wellFormedClips(data.clips);
+    if (!clips) return;
+    if (iframe) notePreviewSceneSwap(iframe, data.sceneSwap);
+    const message = { ...data, clips } as unknown as ClipManifestMessage;
+    handleTimelineMessage(deps, iframe, message, enriched);
   };
 }

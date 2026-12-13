@@ -1,4 +1,5 @@
 import { acceleratedCanvasTrackerSource } from "../pageMotionBlur.js";
+import { PREVIEW_DOCUMENT_HANDOFF, PREVIEW_FOR_ANOTHER_SITE_META } from "../studioPreviewMark.js";
 import { findSceneTemplate, templateContent } from "@hyperframes/parsers/sub-composition-validity";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
 import {
@@ -411,10 +412,22 @@ const ACCEL_TRACKER_ATTR = "data-hf-accel-tracker";
 const OPTS_INTO_MOTION_BLUR = /\sdata-motion-blur\s*=\s*["']?on[\s"'>]/i;
 
 export function insertRuntimeTag(html: string, tag: string, atHeadStart = false): string {
-  const withRuntime = atHeadStart ? injectTagsAtHeadStart(html, tag) : insertTagInHead(html, tag);
+  const withRuntime = atHeadStart
+    ? insertWhereScriptsFirstRun(html, tag)
+    : insertTagInHead(html, tag);
   if (!OPTS_INTO_MOTION_BLUR.test(html) || html.includes(ACCEL_TRACKER_ATTR)) return withRuntime;
   const tracker = `<script ${ACCEL_TRACKER_ATTR}>${acceleratedCanvasTrackerSource()}</script>`;
-  return injectTagsAtHeadStart(withRuntime, tracker);
+  return (atHeadStart ? insertWhereScriptsFirstRun : injectTagsAtHeadStart)(withRuntime, tracker);
+}
+
+export function markForAnotherSite(html: string): string {
+  return insertWhereScriptsFirstRun(html, `<meta name="${PREVIEW_FOR_ANOTHER_SITE_META}">`);
+}
+
+function insertWhereScriptsFirstRun(html: string, tags: string): string {
+  const at = headContentStart(html);
+  const opensWithMarkup = html.charAt(at - 1) === ">";
+  return `${html.slice(0, at)}${opensWithMarkup ? "\n" : ""}${tags}${html.slice(at)}`;
 }
 
 /**
@@ -497,4 +510,67 @@ export function injectScriptsIntoHtml(
   }
 
   return html;
+}
+
+export const previewRuntimeTag = (runtimeUrl: string) =>
+  `<script ${RUNTIME_BOOTSTRAP_ATTR}="1" src="${runtimeUrl}"></script>`;
+
+export function withPreviewRuntime(html: string, runtimeUrl: string): string {
+  return insertRuntimeTag(stripEmbeddedRuntimeScripts(html), previewRuntimeTag(runtimeUrl), true);
+}
+
+const EARLY_EVENT_HANDLER_ATTR = /[\s"'/]on[a-z]+\s*=/i;
+const HANDOFF_BLOCKING_CSP_META_ATTR =
+  /[\s"'/]http-equiv\s*=\s*(?:"[^"]*(?:content-security-policy|&#)[^"]*"|'[^']*(?:content-security-policy|&#)[^']*'|[^\s>]*(?:content-security-policy|&#)[^\s>]*)/i;
+
+const jsString = (value: string) =>
+  JSON.stringify(value)
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/\//g, "\\u002f")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+
+function handoffScript(secret: string): string {
+  const key = jsString(PREVIEW_DOCUMENT_HANDOFF);
+  return `<script>(function(s){var c=document.currentScript;if(c)c.remove();var k=${key};Object.defineProperty(window,k,{configurable:true,value:function(){var v=s;s=null;delete window[k];return v}})})(${jsString(secret)})</script>`;
+}
+
+function wipeScript(): string {
+  const key = jsString(PREVIEW_DOCUMENT_HANDOFF);
+  return `<script>(function(){var c=document.currentScript;if(c)c.remove();var k=${key},t=window[k];if(typeof t==="function")t();delete window[k]})()</script>`;
+}
+
+function cspMetaBefore(html: string, end: number): boolean {
+  for (const tag of tagsOutsideCommentsAndRawText(html)) {
+    if (tag.start >= end) return false;
+    if (
+      !tag.closing &&
+      tag.lowercaseName === "meta" &&
+      HANDOFF_BLOCKING_CSP_META_ATTR.test(html.slice(tag.start, tag.endAfterBracket))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function findRuntimeSpan(html: string, head: number, runtimeTag: string) {
+  const start = html.indexOf(runtimeTag);
+  const onlyCopyAnywhere = start === html.lastIndexOf(runtimeTag);
+  if (start < head || !onlyCopyAnywhere) return null;
+  for (const tag of tagsOutsideCommentsAndRawText(html)) {
+    if (tag.closing) continue;
+    if (tag.start === start) return { start, end: start + runtimeTag.length };
+    if (EARLY_EVENT_HANDLER_ATTR.test(html.slice(tag.start, tag.endAfterBracket))) return null;
+  }
+  return null;
+}
+
+export function withDocumentSecret(html: string, secret: string, runtimeUrl: string): string {
+  const head = headContentStart(html);
+  if (EARLY_EVENT_HANDLER_ATTR.test(html.slice(0, head))) return html;
+  const span = findRuntimeSpan(html, head, previewRuntimeTag(runtimeUrl));
+  if (!span || cspMetaBefore(html, span.end)) return html;
+  return `${html.slice(0, span.start)}${handoffScript(secret)}${html.slice(span.start, span.end)}${wipeScript()}${html.slice(span.end)}`;
 }

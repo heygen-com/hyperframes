@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { LinkSimple } from "@phosphor-icons/react";
 import { useContextMenuDismiss } from "../hooks/useContextMenuDismiss";
 import { useMenuKeyboardNav } from "../player/components/menuKeyboardNav";
+import { heldHint } from "../player/components/studioShortcuts";
 import { useLinkedClipPreferences } from "../utils/linkedClipPreferences";
 import { Tooltip } from "./ui";
 import { flatActive, flatIdle } from "./timelineToolbarStyles";
@@ -50,7 +51,7 @@ export function LinkedSelectionToggle() {
       <Tooltip
         label={
           linkedSelection
-            ? "Linked Selection on: a click selects both halves (⌥-click for one)"
+            ? `Linked Selection on: a click selects both halves (${heldHint({ alt: true }, "click", "-")} for one)`
             : "Linked Selection off: a click selects one clip"
         }
       >

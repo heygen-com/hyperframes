@@ -37,6 +37,12 @@ export function sanitizeDurationSeconds(value: number): number {
   return Number.isFinite(value) && value > 0 && value < LOOP_INFLATED_TIMELINE_SECONDS ? value : 0;
 }
 
+/** A length the file itself declares: any finite positive value, however long. The cap above guards only lengths the
+ *  runtime computed, which a looping scene can inflate; a film that declares two hours or more is that long. */
+export function declaredDurationSeconds(value: number): number {
+  return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
 /**
  * A sub-comp child's audio-group membership, read off its live element.
  *
@@ -302,8 +308,14 @@ export function resolveReloadSeekTime(input: {
 type SeekablePreview = Pick<PlaybackAdapter, "seek">;
 
 /** Re-run the current frame even when the runtime already reports that time. */
-export function reseekPreviewAtTime(preview: SeekablePreview, time: number): void {
+export function reseekPreviewAtTime(
+  preview: SeekablePreview,
+  time: number,
+  iframe: HTMLIFrameElement | null,
+): void {
   const target = Number.isFinite(time) && time > 0 ? time : 0;
+  // A sealed frame's runtime redraws on a seek to its own time, and paints each seek message: a guard would show.
+  if (iframe && previewFrameOpaque(iframe)) return void preview.seek(target);
   preview.seek(target > 0.001 ? Math.max(0, target - 0.001) : 0.001);
   preview.seek(target);
 }
@@ -311,6 +323,7 @@ export function reseekPreviewAtTime(preview: SeekablePreview, time: number): voi
 export function seekAdapterToRestorePoint(
   adapter: PlaybackAdapter,
   pendingSeekRef: { current: number | null },
+  iframe: HTMLIFrameElement | null,
 ): number {
   const storeSeek = usePlayerStore.getState().requestedSeekTime;
   const startTime = resolveReloadSeekTime({
@@ -321,7 +334,7 @@ export function seekAdapterToRestorePoint(
   });
   pendingSeekRef.current = null;
   if (storeSeek != null) usePlayerStore.getState().clearSeekRequest();
-  reseekPreviewAtTime(adapter, startTime);
+  reseekPreviewAtTime(adapter, startTime, iframe);
   return startTime;
 }
 
@@ -330,8 +343,13 @@ export function seekAdapterToRestorePoint(
 export function syncAdapterDuration(
   adapter: PlaybackAdapter,
   setDuration: (d: number) => void,
+  declaredSeconds = 0,
 ): void {
-  const adapterDur = sanitizeDurationSeconds(adapter.getDuration());
+  const reported = adapter.getDuration();
+  const adapterDur =
+    reported > 0 && reported <= declaredDurationSeconds(declaredSeconds)
+      ? reported
+      : sanitizeDurationSeconds(reported);
   if (adapterDur > 0 && adapterDur !== usePlayerStore.getState().duration) {
     setDuration(adapterDur);
   }

@@ -1,5 +1,11 @@
 import { wallClearTimeout, wallSetTimeout } from "./wallClock";
-import { AFTER_FONTS_CLAIM, DEFERRED_FILE, typeAfterFonts } from "../compiler/scriptRuns";
+import {
+  AFTER_FONTS_CLAIM,
+  AFTER_MODULES_EVENT,
+  AFTER_MODULES_SCRIPT,
+  DEFERRED_FILE,
+  typeAfterFonts,
+} from "../compiler/scriptRuns";
 import { postRuntimeMessage } from "./bridge";
 import { applyTextBindings } from "./applyVariableBindings";
 
@@ -8,8 +14,44 @@ export const FONT_WAIT_TIMEOUT_MS = 5000;
 
 (window as unknown as Record<string, unknown>)[AFTER_FONTS_CLAIM] = true;
 
-/** Resolves once the page's web fonts are ready or the timeout passes, reporting faces still loading. */
+/** Past this the scripts run in a document still without layout, as they did before the wait. */
+export const LAYOUT_WAIT_TIMEOUT_MS = 5000;
+
+const hasLayout = (root: Element) => root.getClientRects().length > 0;
+
+// A frame with no layout yet (hidden, or out of process before its size arrives): GSAP caches transforms as none.
+function waitForLayout(): Promise<void> | undefined {
+  const root = document.documentElement;
+  if (!root || typeof ResizeObserver === "undefined" || hasLayout(root)) return undefined;
+  return new Promise((resolve) => {
+    const done = (laidOut: boolean) => {
+      observer.disconnect();
+      wallClearTimeout(timer);
+      if (!laidOut) reportNoLayout();
+      resolve();
+    };
+    const observer = new ResizeObserver(() => hasLayout(root) && done(true));
+    const timer = wallSetTimeout(() => done(false), LAYOUT_WAIT_TIMEOUT_MS);
+    observer.observe(root);
+  });
+}
+
+function reportNoLayout(): void {
+  console.warn(
+    `[hyperframes] no layout after ${LAYOUT_WAIT_TIMEOUT_MS} ms, composition scripts run without it`,
+  );
+  postRuntimeMessage({
+    source: "hf-preview",
+    type: "diagnostic",
+    code: "runtime_layout_wait_timeout",
+    details: { timeoutMs: LAYOUT_WAIT_TIMEOUT_MS },
+  });
+}
+
+/** Resolves once the page has layout and its web fonts are ready, or each timeout passes, reporting what it waited for. */
 export async function waitForFonts(): Promise<void> {
+  const layout = waitForLayout();
+  if (layout) await layout;
   const fonts = document.fonts;
   if (!fonts) return;
   // Layout starts the faces laid-out text uses; load() starts the rest so ready covers them too.
@@ -75,17 +117,38 @@ function holdPassedLoadEvents(target: Document | Window, held: HeldListener[]): 
   };
 }
 
-function runInPlace(el: Element): HTMLScriptElement | undefined {
-  if (!el.isConnected) return;
-  const script = document.createElement("script");
-  for (const { name, value } of Array.from(el.attributes)) script.setAttribute(name, value);
+/** A waiting script as the page served it, read before any composition script runs. */
+interface Served {
+  el: Element;
+  attributes: [string, string][];
+  type: string | null;
+  late: boolean;
+  text: string;
+}
+
+function served(el: Element): Served {
   const type = typeAfterFonts(el);
-  if (type === null) script.removeAttribute("type");
-  else script.setAttribute("type", type);
+  return {
+    el,
+    attributes: Array.from(el.attributes, ({ name, value }): [string, string] => [name, value]),
+    type,
+    late: type === "module" || el.matches(DEFERRED_FILE),
+    text: el.textContent ?? "",
+  };
+}
+
+const hasSrc = ({ attributes }: Served) => attributes.some(([name]) => name === "src");
+
+function runInPlace(one: Served): HTMLScriptElement | undefined {
+  if (!one.el.isConnected || (one.text === "" && !hasSrc(one))) return;
+  const script = document.createElement("script");
+  for (const [name, value] of one.attributes) script.setAttribute(name, value);
+  if (one.type === null) script.removeAttribute("type");
+  else script.setAttribute("type", one.type);
   // Not async: inserted src and module scripts then run in insertion order.
-  script.async = el.hasAttribute("async");
-  script.text = el.textContent ?? "";
-  el.replaceWith(script);
+  script.async = script.hasAttribute("async");
+  script.text = one.text;
+  one.el.replaceWith(script);
   return script;
 }
 
@@ -118,11 +181,13 @@ function afterQueuedModules(): Promise<unknown> {
   const sentinel = document.createElement("script");
   sentinel.type = "module";
   sentinel.async = false;
-  sentinel.text = `document.dispatchEvent(new Event("hf-after-fonts-modules"))`;
+  sentinel.text = AFTER_MODULES_SCRIPT;
   const ran = new Promise((resolve) =>
-    document.addEventListener("hf-after-fonts-modules", resolve, { once: true }),
+    document.addEventListener(AFTER_MODULES_EVENT, resolve, { once: true }),
   );
-  document.body.appendChild(sentinel);
+  const host = document.body ?? document.documentElement;
+  if (!host) return Promise.resolve();
+  host.appendChild(sentinel);
   return ran.then(() => sentinel.remove());
 }
 
@@ -134,21 +199,21 @@ export async function runScriptsAfterFonts(
   scripts: readonly Element[],
   afterRun?: () => void,
 ): Promise<void> {
+  const waiting = scripts.map(served);
   await waitForFonts();
   applyTextBindings(document);
-  const isLate = (el: Element) => typeAfterFonts(el) === "module" || el.matches(DEFERRED_FILE);
   const held: HeldListener[] = [];
   const release = [document, window].map((target) => holdPassedLoadEvents(target, held));
   const turns = givesTurns();
   let slice = performance.now();
-  for (const el of [...scripts.filter((el) => !isLate(el)), ...scripts.filter(isLate)]) {
+  for (const one of [...waiting.filter((one) => !one.late), ...waiting.filter((one) => one.late)]) {
     if (turns && performance.now() - slice > PREVIEW_SCRIPT_SLICE_MS) {
       await nextUnclampedTask();
       slice = performance.now();
     }
-    const script = runInPlace(el);
+    const script = runInPlace(one);
     if (script?.hasAttribute("src") && !script.async && !script.noModule) await loaded(script);
-    else if (typeAfterFonts(el) === "module") await afterQueuedModules();
+    else if (one.type === "module") await afterQueuedModules();
   }
   for (const undo of release) undo();
   afterRun?.();

@@ -1,5 +1,7 @@
 import type { LocalShareSpace, LocalShareState } from "@hyperframes/studio-server";
 import { shareSite } from "../share/auth.js";
+import { markCliCheckoutLink } from "../utils/checkoutLink.js";
+import { namedWorkspace } from "../share/workspace.js";
 import type { ShareService, ShareState } from "../share/service.js";
 
 export function presentShare(value: ShareState): LocalShareState {
@@ -29,8 +31,7 @@ export function presentSpaces(
   spaces: Awaited<ReturnType<ShareService["spaces"]>>,
 ): LocalShareSpace[] {
   return spaces.map((space) => ({
-    id: space.space_id,
-    name: space.name || (space.kind === "personal" ? "Personal workspace" : space.space_id),
+    ...namedWorkspace(space),
     bound: space.bound === true,
     canCreate: space.can_create_review,
     ...planOffer(space.review_entitlements),
@@ -54,7 +55,10 @@ function planOffer(
   const plan = entitlements?.plan ?? null;
   return {
     plan,
-    upgradeUrl: plan === "free" ? `${shareSite()}/pricing?entry=local_studio_share` : null,
+    upgradeUrl:
+      plan === "free"
+        ? markCliCheckoutLink(`${shareSite()}/pricing?entry=local_studio_share`)
+        : null,
   };
 }
 

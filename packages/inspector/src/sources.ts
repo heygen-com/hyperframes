@@ -3,7 +3,7 @@ import { extname, join, posix, relative, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { parse, type Node } from "acorn";
 import { Parser } from "htmlparser2";
-import postcss from "postcss";
+import { parseCss } from "@hyperframes/parsers/postcss";
 import { TraceMap, originalPositionFor } from "@jridgewell/trace-mapping";
 import type { BundleScriptProvenance } from "../../core/src/compiler/htmlBundler";
 import type { ElementRef, Snippet } from "./types";
@@ -41,6 +41,10 @@ function occurrences(text: string, needle: string) {
     at = text.indexOf(needle, at + needle.length);
   }
   return hits;
+}
+function appearsOnce(text: string, needle: string) {
+  const first = needle ? text.indexOf(needle) : -1;
+  return first >= 0 && text.indexOf(needle, first + needle.length) < 0;
 }
 function realPath(path: string) {
   try {
@@ -281,7 +285,7 @@ export class Sources {
   }
   private addCss(file: string, text: string, offset: number) {
     try {
-      postcss.parse(text).walkRules((rule) => {
+      parseCss(text).walkRules((rule) => {
         const start = rule.source?.start?.offset;
         const end = rule.source?.end?.offset;
         if (start != null && end != null)
@@ -314,7 +318,7 @@ export class Sources {
       kind: [kind],
       targets: [target],
       code,
-      uniqueInFile: occurrences(source.text, code).length === 1,
+      uniqueInFile: appearsOnce(source.text, code),
     };
   }
   markup(element: ElementRef, target: number) {
@@ -491,20 +495,30 @@ export class Sources {
 export function mergeSnippets(snippets: Snippet[], sources: Sources): Snippet[] {
   const sorted = snippets.sort((a, b) => a.file.localeCompare(b.file) || a.startLine - b.startLine);
   const output: Snippet[] = [];
+  const merged = new Map<
+    Snippet,
+    { targets: Set<Snippet["targets"][number]>; kind: Set<string> }
+  >();
   for (const snippet of sorted) {
     const last = output.at(-1);
     if (last && last.file === snippet.file && snippet.startLine <= last.endLine + 1) {
       last.endLine = Math.max(last.endLine, snippet.endLine);
-      last.id = `${last.file}:${last.startLine}-${last.endLine}`;
-      const source = sources.files.get(last.file)!;
-      last.code = source.text.slice(
-        source.lines[last.startLine - 1],
-        source.lines[last.endLine] ?? source.text.length,
-      );
-      last.targets = [...new Set([...last.targets, ...snippet.targets])];
-      last.kind = [...new Set([...last.kind, ...snippet.kind])];
-      last.uniqueInFile = occurrences(source.text, last.code).length === 1;
+      const into = merged.get(last) ?? { targets: new Set(last.targets), kind: new Set(last.kind) };
+      merged.set(last, into);
+      for (const target of snippet.targets) into.targets.add(target);
+      for (const kind of snippet.kind) into.kind.add(kind);
     } else output.push({ ...snippet });
+  }
+  for (const [range, { targets, kind }] of merged) {
+    const source = sources.files.get(range.file)!;
+    range.id = `${range.file}:${range.startLine}-${range.endLine}`;
+    range.code = source.text.slice(
+      source.lines[range.startLine - 1],
+      source.lines[range.endLine] ?? source.text.length,
+    );
+    range.targets = [...targets];
+    range.kind = [...kind];
+    range.uniqueInFile = appearsOnce(source.text, range.code);
   }
   return output;
 }

@@ -22,6 +22,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   act(() => root?.unmount());
   root = null;
   document.body.innerHTML = "";
@@ -135,6 +136,17 @@ describe("CanvasContextMenu — handler gating", () => {
     expect(zOrderButtons()).toHaveLength(0);
     expect(hasDeleteItem()).toBe(true);
     expect(document.body.querySelector(".border-t")).toBeNull();
+  });
+
+  it.each([
+    ["MacIntel", "Delete⌫"],
+    ["Linux x86_64", "DeleteBackspace"],
+  ])("names Delete's key as %s does", (platform, row) => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+    const el = document.createElement("div");
+    document.body.append(el);
+    renderMenu({ selection: makeSelection("Target", el), onDelete: vi.fn() });
+    expect(menuButtons().map((b) => b.textContent)).toEqual([row]);
   });
 });
 

@@ -276,13 +276,20 @@ function cleanupPreparedCompareVariants(variants: readonly PreparedCompareVarian
   }
 }
 
+export async function bundleCompareVariantHtml(
+  projectDir: string,
+  localizeFonts?: (html: string) => Promise<string>,
+): Promise<string> {
+  const { bundleWithLocalizedFonts } = await import("../utils/bundleWithLocalizedFonts.js");
+  return bundleWithLocalizedFonts(projectDir, localizeFonts);
+}
+
 async function renderCompareVariant(
   variant: PreparedCompareVariant,
   opts: { atSeconds: number; framePath: string; timeoutMs: number },
 ): Promise<{ framePath: string; renderReadyTimedOut: boolean }> {
   try {
-    const { bundleToSingleHtml } = await import("@hyperframes/core/compiler");
-    const html = await bundleToSingleHtml(variant.projectDir);
+    const html = await bundleCompareVariantHtml(variant.projectDir);
     const server = await serveStaticProjectHtml(variant.projectDir, html);
     try {
       const {

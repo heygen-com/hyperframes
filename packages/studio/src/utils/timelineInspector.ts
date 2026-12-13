@@ -1,8 +1,7 @@
 import { HF_AUDIO_GROUP_TAG } from "@hyperframes/core/audio-groups";
+import { isAudioClip } from "@hyperframes/parsers/timeline-lanes";
 import type { TimelineElement } from "../player";
 
-const AUDIO_TIMELINE_TAGS = new Set(["audio", "music", "sfx", "sound", "narration"]);
-const AUDIO_SOURCE_EXT_RE = /\.(aac|flac|m4a|mp3|ogg|opus|wav)(?:[?#].*)?$/i;
 const MUSIC_ID_RE = /\b(music|bgm|soundtrack|background[-_]?music)\b/i;
 
 /**
@@ -28,10 +27,7 @@ export function isAudioDomElement(node: Element | null | undefined): boolean {
 export function isAudioTimelineElement(
   element: Pick<TimelineElement, "tag" | "src"> | null | undefined,
 ): boolean {
-  if (!element) return false;
-  const tag = element.tag.trim().toLowerCase();
-  if (AUDIO_TIMELINE_TAGS.has(tag)) return true;
-  return Boolean(element.src && AUDIO_SOURCE_EXT_RE.test(element.src));
+  return element ? isAudioClip(element.tag, element.src) : false;
 }
 
 /** A track whose hide toggle reads as mute: the header button and its undo entry. */

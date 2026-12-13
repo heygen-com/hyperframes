@@ -7,7 +7,8 @@ import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveConfig } from "@hyperframes/engine";
 import { createRenderJob, executeRenderJob } from "../renderOrchestrator.js";
-import { HAS_FFMPEG, frameLevels } from "./frameLevelsTestFixtures.js";
+import { frameLevels } from "./frameLevelsTestFixtures.js";
+import { NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
 const WIDTH = 160;
 const HEIGHT = 90;
@@ -63,52 +64,49 @@ const WORDS = `<!DOCTYPE html>
 
 let root: string;
 
-describe.skipIf(!HAS_FFMPEG)(
-  "first frame of a real render — sub-composition starting state",
-  () => {
-    let levels: number[];
+describe.skipIf(NO_FFMPEG)("first frame of a real render — sub-composition starting state", () => {
+  let levels: number[];
 
-    beforeAll(async () => {
-      root = mkdtempSync(join(tmpdir(), "hf-first-frame-"));
-      mkdirSync(join(root, "assets"), { recursive: true });
-      mkdirSync(join(root, "compositions"), { recursive: true });
-      copyFileSync(
-        resolve(import.meta.dirname, "../../../../core/node_modules/gsap/dist/gsap.min.js"),
-        join(root, "assets/gsap.min.js"),
-      );
-      copyFileSync(
-        resolve(
-          import.meta.dirname,
-          "../../../tests/heygen-promo-preview-assets/src/TT_Norms_Pro_Medium.woff2",
-        ),
-        join(root, "assets/fixture.woff2"),
-      );
-      writeFileSync(join(root, "index.html"), INDEX);
-      writeFileSync(join(root, "compositions/words.html"), WORDS);
-      const job = createRenderJob({
-        fps: FPS,
-        quality: "draft",
-        format: "mp4",
-        hdrMode: "force-sdr",
-        workers: 1,
-        producerConfig: resolveConfig({ browserGpuMode: "software" }),
-      });
-      const output = join(root, "out.mp4");
-      await executeRenderJob(job, root, output);
-      levels = frameLevels(output, WIDTH, HEIGHT);
-    }, 120_000);
-
-    afterAll(() => {
-      if (root) rmSync(root, { recursive: true, force: true });
+  beforeAll(async () => {
+    root = mkdtempSync(join(tmpdir(), "hf-first-frame-"));
+    mkdirSync(join(root, "assets"), { recursive: true });
+    mkdirSync(join(root, "compositions"), { recursive: true });
+    copyFileSync(
+      resolve(import.meta.dirname, "../../../../core/node_modules/gsap/dist/gsap.min.js"),
+      join(root, "assets/gsap.min.js"),
+    );
+    copyFileSync(
+      resolve(
+        import.meta.dirname,
+        "../../../tests/heygen-promo-preview-assets/src/TT_Norms_Pro_Medium.woff2",
+      ),
+      join(root, "assets/fixture.woff2"),
+    );
+    writeFileSync(join(root, "index.html"), INDEX);
+    writeFileSync(join(root, "compositions/words.html"), WORDS);
+    const job = createRenderJob({
+      fps: FPS,
+      quality: "draft",
+      format: "mp4",
+      hdrMode: "force-sdr",
+      workers: 1,
+      producerConfig: resolveConfig({ browserGpuMode: "software" }),
     });
+    const output = join(root, "out.mp4");
+    await executeRenderJob(job, root, output);
+    levels = frameLevels(output, WIDTH, HEIGHT);
+  }, 120_000);
 
-    it("frame 0 matches frame 1: the words are already hidden", () => {
-      expect(levels[0]).toBeCloseTo(levels[1]!, 0);
-      expect(levels[0]).toBeLessThan(1);
-    });
+  afterAll(() => {
+    if (root) rmSync(root, { recursive: true, force: true });
+  });
 
-    it("the words appear when the timeline reveals them", () => {
-      expect(levels[REVEAL_FRAME]! - levels[0]!).toBeGreaterThan(2);
-    });
-  },
-);
+  it("frame 0 matches frame 1: the words are already hidden", () => {
+    expect(levels[0]).toBeCloseTo(levels[1]!, 0);
+    expect(levels[0]).toBeLessThan(1);
+  });
+
+  it("the words appear when the timeline reveals them", () => {
+    expect(levels[REVEAL_FRAME]! - levels[0]!).toBeGreaterThan(2);
+  });
+});

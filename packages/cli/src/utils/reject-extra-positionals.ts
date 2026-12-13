@@ -19,7 +19,7 @@ export const ACCEPTS_EXTRA_POSITIONALS = new Set([
 ]);
 
 // Free-text commands: their last positional takes every remaining word (`tts hello world`).
-export const JOINS_EXTRA_POSITIONALS = new Set(["catalog", "tts"]);
+export const JOINS_EXTRA_POSITIONALS = new Set(["catalog", "memory", "tts"]);
 
 // citty parses `--json` on every command (`--json=1` as "1"); after `--` it is a positional.
 function wantsJson(value: unknown): boolean {

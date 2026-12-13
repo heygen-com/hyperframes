@@ -4,7 +4,7 @@
 // sink is a PulseAudio null sink at 48 kHz, none no device, blocked makes unmuted play() reject.
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { cpus, loadavg } from "node:os";
+import { availableParallelism, loadavg } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { launchBrowser } from "../perf/runner.js";
@@ -262,7 +262,7 @@ async function main() {
       audioEnv(mode);
       const browser = await launchBrowser({ width: 1280, height: 900 });
       console.log(
-        `\nChrome ${await browser.version()}, ${cpus().length} cpus, load ${loadavg()
+        `\nChrome ${await browser.version()}, ${availableParallelism()} cpus, load ${loadavg()
           .map((l) => l.toFixed(1))
           .join(
             " ",

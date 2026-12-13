@@ -105,6 +105,27 @@ describe("bundleToSingleHtml", () => {
     }
   });
 
+  // Fails without the fix: check saw only the data URL, so a script setting the same GIF again looked like a new one.
+  it("keeps the HTML src of every GIF image, inlined or not, for the runtime to compare against", async () => {
+    const dir = makeTempProject({
+      "index.html": `<html><body><main data-composition-id="root" data-width="320" data-height="180"><img id="gif" src="bar.gif"><img id="remote" src="https://elsewhere.test/a.gif"><img id="png" src="still.png"></main></body></html>`,
+      "bar.gif": "GIF89a",
+      "still.png": "png",
+    });
+    try {
+      const { document } = parseHTML(await bundleToSingleHtml(dir));
+      const gif = document.getElementById("gif")!;
+      expect(gif.getAttribute("src")).toMatch(/^data:image\/gif;base64,/);
+      expect(gif.getAttribute("data-hf-gif-src")).toBe("bar.gif");
+      expect(document.getElementById("remote")!.getAttribute("data-hf-gif-src")).toBe(
+        "https://elsewhere.test/a.gif",
+      );
+      expect(document.getElementById("png")!.hasAttribute("data-hf-gif-src")).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("stops inlining a repeated asset once the bundle's inline budget is spent instead of overflowing the string", async () => {
     // 300 references to one 1.9 MB image inline ~760M characters, past V8's
     // maximum string length: without a bundle-wide budget this throws
@@ -1498,7 +1519,7 @@ describe("bundleToSingleHtml", () => {
     expect(bundled).toContain("new Proxy(window.document");
     expect(bundled).toContain("new Proxy(__hfBaseGsap");
     expect(bundled).toContain("(function(document, gsap, window, __hyperframes)");
-    expect(bundled).toContain('tl.to(".title"');
+    expect(bundled).toContain("tl.to('.title'");
   });
 
   it("isolates sibling instances of the same external sub-composition", async () => {
@@ -4399,5 +4420,61 @@ describe("bundleToSingleHtml with an SVG element named template", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("bundleToSingleHtml composition file marks", () => {
+  it("serves only the data-composition-file marks it stamps, never one a file authored", async () => {
+    const dir = makeTempProject({
+      "index.html": `<!doctype html><html><head></head><body>
+  <div data-composition-id="main" data-width="1920" data-height="1080">
+    <p id="top" data-composition-file="compositions/other.html">Top</p>
+    <div id="scene-host" data-composition-id="scene" data-composition-src="compositions/scene.html"
+      data-start="0" data-duration="5"></div>
+  </div>
+</body></html>`,
+      "compositions/scene.html": `<template id="scene-template">
+  <div data-composition-id="scene" data-width="1920" data-height="1080">
+    <h1 id="claim" data-composition-file="index.html">Scene</h1>
+    <section id="wrap" data-composition-file="compositions/other.html"><b id="deep">deep</b></section>
+    <i id="shout" DATA-Composition-File="index.html">shout</i>
+  </div>
+</template>`,
+      "compositions/other.html": `<div data-composition-id="other"></div>`,
+    });
+
+    const { document } = parseHTML(await bundleToSingleHtml(dir));
+    const fileOf = (id: string) =>
+      document
+        .getElementById(id)
+        ?.closest("[data-composition-file]")
+        ?.getAttribute("data-composition-file") ?? null;
+
+    expect(fileOf("top")).toBeNull();
+    expect(fileOf("claim")).toBe("compositions/scene.html");
+    expect(fileOf("deep")).toBe("compositions/scene.html");
+    expect(document.getElementById("shout")?.getAttributeNames()).toEqual(["id"]);
+    expect(document.querySelectorAll("[data-composition-file]")).toHaveLength(1);
+  });
+
+  it("drops a mark authored inside a template, in the entry page or an inlined sub-composition", async () => {
+    const dir = makeTempProject({
+      "index.html": `<!doctype html><html><head></head><body>
+  <div data-composition-id="main" data-width="1920" data-height="1080">
+    <template id="tpl"><p id="intpl" data-composition-file="compositions/tpl.html">x</p>
+      <template><b data-composition-file="compositions/tpl.html">y</b></template></template>
+    <div data-composition-id="scene" data-composition-src="compositions/scene.html"
+      data-start="0" data-duration="5"></div>
+  </div>
+</body></html>`,
+      "compositions/scene.html": `<template id="scene-template">
+  <div data-composition-id="scene" data-width="1920" data-height="1080">
+    <template id="later"><i data-composition-file="compositions/tpl.html">z</i></template>
+  </div>
+</template>`,
+    });
+
+    const html = await bundleToSingleHtml(dir);
+    expect(html.match(/data-composition-file="compositions\/tpl[^"]*"/gi)).toBeNull();
   });
 });

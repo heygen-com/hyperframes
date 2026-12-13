@@ -79,6 +79,33 @@ export function totalDrops(drops: AssetDropCounts): number {
   return Object.values(drops).reduce((sum, n) => sum + n, 0);
 }
 
+/** Reasons that mean the capture stopped short of the page, as opposed to an asset that was never there to get. */
+const TRUNCATING_DROPS: readonly AssetDropReason[] = [
+  "budget-exhausted",
+  "cap-reached",
+  "size-ceiling",
+];
+
+/**
+ * The one warning a capture gives about dropped assets. It calls the capture truncated only
+ * when a limit cut it short; a 404 or a spacer pixel is not truncation.
+ */
+export function assetDropWarning(drops: AssetDropCounts): string {
+  const entries = Object.entries(drops).filter(([, n]) => n > 0);
+  const breakdown = entries.map(([reason, n]) => `${n} ${reason}`).join(", ");
+  const truncated = TRUNCATING_DROPS.some((reason) => drops[reason] > 0);
+  const why = [
+    ...(drops.unavailable > 0 ? ["could not be fetched"] : []),
+    ...(drops["size-floor"] > 0 ? ["were too small to be real assets"] : []),
+  ].join(" or ");
+  return (
+    `${totalDrops(drops)} referenced asset(s) are not in this capture (${breakdown}). ` +
+    (truncated
+      ? "A limit (time budget, asset cap or size ceiling) cut this capture short."
+      : `None were cut by a limit: they ${why}.`)
+  );
+}
+
 // SVGs: hash-of-bytes filename so it can't drift from content; label-derived names mis-assigned brands.
 function svgContentHashSlug(svgSource: string | Buffer, isLogo: boolean): string {
   const hash = createHash("sha1").update(svgSource).digest("hex").slice(0, 8);
@@ -733,32 +760,15 @@ function slugify(text: string): string {
     .slice(0, 40);
 }
 
-/**
- * Derive a human-readable filename from catalog context.
- * Priority: alt text > nearest heading > meaningful URL path > fallback index.
- */
-function deriveAssetName(
-  parsedUrl: URL,
-  catalog: CatalogedAsset | undefined,
-  isPoster: boolean,
-  idx: number,
-  usedNames: Set<string>,
-): string {
-  const candidates: string[] = [];
+/** Catalog text stripped to filename-safe characters, if its length falls strictly between the bounds. */
+function textCandidate(text: string | undefined, maxLength: number): string | undefined {
+  if (!text) return undefined;
+  const cleaned = text.replace(/[^a-zA-Z0-9 -]/g, "").trim();
+  return cleaned.length > 3 && cleaned.length < maxLength ? cleaned : undefined;
+}
 
-  // 1. Alt text / description from catalog
-  if (catalog?.description) {
-    const desc = catalog.description.replace(/[^a-zA-Z0-9 -]/g, "").trim();
-    if (desc.length > 3 && desc.length < 80) candidates.push(desc);
-  }
-
-  // 2. Nearest heading context
-  if (catalog?.nearestHeading) {
-    const heading = catalog.nearestHeading.replace(/[^a-zA-Z0-9 -]/g, "").trim();
-    if (heading.length > 3 && heading.length < 60) candidates.push(heading);
-  }
-
-  // 3. Meaningful URL path segment
+/** The URL's last path segment without extension, unless it looks like a hash, a number or a build path. */
+function urlNameCandidate(parsedUrl: URL): string | undefined {
   const rawName =
     parsedUrl.pathname
       .split("/")
@@ -771,38 +781,63 @@ function deriveAssetName(
     !/^\d+$/.test(rawName) &&
     !rawName.includes("_next") &&
     !rawName.includes("?");
-  if (isMeaningful) candidates.push(rawName);
+  return isMeaningful ? rawName : undefined;
+}
 
-  // 4. Section classes as context
-  if (catalog?.sectionClasses) {
-    const classes = catalog.sectionClasses
-      .split(/\s+/)
-      .filter((c) => c.length > 3 && c.length < 30 && !/^(w-|h-|p-|m-|flex|grid|block)/.test(c))
-      .slice(0, 2)
-      .join("-");
-    if (classes.length > 3) candidates.push(classes);
-  }
+/** Up to two non-utility section classes joined, as context for the name. */
+function sectionClassCandidate(sectionClasses: string | undefined): string | undefined {
+  if (!sectionClasses) return undefined;
+  const classes = sectionClasses
+    .split(/\s+/)
+    .filter((c) => c.length > 3 && c.length < 30 && !/^(w-|h-|p-|m-|flex|grid|block)/.test(c))
+    .slice(0, 2)
+    .join("-");
+  return classes.length > 3 ? classes : undefined;
+}
 
-  // Pick the best candidate
-  const prefix = isPoster ? "poster" : catalog?.aboveFold ? "hero" : "image";
-  let slug = "";
-
-  for (const c of candidates) {
-    slug = slugify(c);
-    if (slug.length > 3 && !usedNames.has(slug)) break;
-  }
-
-  if (!slug || slug.length <= 3 || usedNames.has(slug)) {
-    slug = `${prefix}-${idx}`;
-  }
-
-  // Deduplicate
+/** `slug`, or `slug-2`, `slug-3`, ... until it is not in `usedNames`. */
+function uniqueName(slug: string, usedNames: Set<string>): string {
   let final = slug;
   let suffix = 2;
   while (usedNames.has(final)) {
     final = `${slug}-${suffix}`;
     suffix++;
   }
-
   return final;
+}
+
+/** Name candidates in priority order: alt text, nearest heading, URL path, section classes. */
+function assetNameCandidates(parsedUrl: URL, catalog: CatalogedAsset | undefined): string[] {
+  return [
+    textCandidate(catalog?.description, 80),
+    textCandidate(catalog?.nearestHeading, 60),
+    urlNameCandidate(parsedUrl),
+    sectionClassCandidate(catalog?.sectionClasses),
+  ].filter((candidate): candidate is string => candidate !== undefined);
+}
+
+/** The first candidate whose slug is long enough and unused; else `fallback`. */
+function pickSlug(candidates: string[], usedNames: Set<string>, fallback: string): string {
+  let slug = "";
+  for (const c of candidates) {
+    slug = slugify(c);
+    if (slug.length > 3 && !usedNames.has(slug)) break;
+  }
+  return !slug || slug.length <= 3 || usedNames.has(slug) ? fallback : slug;
+}
+
+/**
+ * Derive a human-readable filename from catalog context.
+ * Priority: alt text > nearest heading > meaningful URL path > fallback index.
+ */
+function deriveAssetName(
+  parsedUrl: URL,
+  catalog: CatalogedAsset | undefined,
+  isPoster: boolean,
+  idx: number,
+  usedNames: Set<string>,
+): string {
+  const prefix = isPoster ? "poster" : catalog?.aboveFold ? "hero" : "image";
+  const slug = pickSlug(assetNameCandidates(parsedUrl, catalog), usedNames, `${prefix}-${idx}`);
+  return uniqueName(slug, usedNames);
 }

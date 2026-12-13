@@ -4,8 +4,11 @@ import { isControlsClick, setupControls, setupPoster } from "./controls-setup.js
 import { adoptShadowStyles, createCompositionIframe, scaleIframeToFit } from "./iframe-dom.js";
 import { DirectTimelineClock } from "./direct-timeline-clock.js";
 import { ParentMediaManager } from "./parent-media.js";
+import type { ParentAudio } from "./parent-audio.js";
+import { isWebKit } from "@hyperframes/core/runtime/media-clock";
 import { isRealmHtmlMediaElement } from "./media-element-guards.js";
-import { handleRuntimeMessage } from "./runtime-message-handler.js";
+import { PLAY_START_GRACE_MS } from "./playback-state.js";
+import { handleRuntimeMessage, type MessageHandlerCallbacks } from "./runtime-message-handler.js";
 import {
   isOutsidePlayRange,
   type PlayRange,
@@ -58,6 +61,7 @@ function parseUrl(src: string): URL | null {
 const MIN_PLAYBACK_RATE = 0.1;
 const MAX_PLAYBACK_RATE = 5;
 const SANDBOX_ORIGIN_ATTR = "sandbox-origin";
+const SRC_CARRIES_RUNTIME_ATTR = "src-carries-runtime";
 const SEALED_RUNTIME_LOAD_FAILED = "The HyperFrames runtime this player ships with failed to load";
 
 type FrameTarget = { src: string; read?: boolean } | { srcdoc: string | null };
@@ -182,6 +186,7 @@ class HyperframesPlayer extends HTMLElement {
   private _currentTime = 0;
   private _duration = 0;
   private _paused = true;
+  private _buffering = false;
   /** True while the user is dragging the scrubber — makes seek() play audio at the
    * playhead (audible scrub) instead of positioning it silently. */
   private _scrubbing = false;
@@ -189,7 +194,15 @@ class HyperframesPlayer extends HTMLElement {
   private _volume = 1;
   private _compositionWidth = 1920;
   private _compositionHeight = 1080;
+  private _appliedAspectRatio = "";
+  private _appliedFit: {
+    width: number;
+    height: number;
+    compositionWidth: number;
+    compositionHeight: number;
+  } | null = null;
   private _rescaleWarned = false;
+  private _messageCallbacks: MessageHandlerCallbacks;
   private _errorHeard = false;
   private readonly _errorStandIns = new WeakMap<
     EventListenerOrEventListenerObject,
@@ -200,6 +213,10 @@ class HyperframesPlayer extends HTMLElement {
   private _directTimelineClock: DirectTimelineClock;
   private _parentTickRaf: number | null = null;
   private _media: ParentMediaManager;
+  private _parentAudio: ParentAudio | null = null;
+  private _parentAudioLoad: Promise<void> | null = null;
+  private _parentAudioGen = 0;
+  private _tapContext: AudioContext | null = null;
   private _scenes: { id: string; start: number; duration: number }[] = [];
   private _runtimeFps = 30;
   private _runtimeBridgeReady = false;
@@ -211,6 +228,10 @@ class HyperframesPlayer extends HTMLElement {
   private _videoSource: VideoSource | null = null;
   private _runtimeOwnsPlayRange = false;
   private _enteringRange = false;
+  private _playSeq = 0;
+  private _awaitingPlaySeq = 0;
+  private _awaitingPlayUntilMs = 0;
+  private _awaitingPauseUntilMs = 0;
   private _rangeClampReported = "";
 
   constructor() {
@@ -274,7 +295,12 @@ class HyperframesPlayer extends HTMLElement {
       else this.pause();
     });
 
-    this.resizeObserver = new ResizeObserver(() => this._rescale());
+    this._messageCallbacks = this._createMessageCallbacks();
+    this.resizeObserver = new ResizeObserver((entries) => {
+      const box = entries?.[0]?.borderBoxSize?.[0];
+      if (box) this._rescale(box.inlineSize, box.blockSize);
+      else this._rescale();
+    });
     this._onMessage = this._onMessage.bind(this);
     this._onIframeLoad = this._onIframeLoad.bind(this);
     // Before any host can listen; _onIframeLoad skips the blank-document load before connect.
@@ -303,6 +329,8 @@ class HyperframesPlayer extends HTMLElement {
 
   disconnectedCallback() {
     this._connected = false;
+    this._appliedFit = null;
+    this._appliedAspectRatio = "";
     this._teardownVideo();
     this._sendControl("pause");
     this._stopIframeMedia();
@@ -315,9 +343,15 @@ class HyperframesPlayer extends HTMLElement {
     this._directTimelineAdapter = null;
     this.shaderLoader.destroy();
     this._media.destroy();
+    this._parentAudio?.destroy();
+    this._parentAudio = null;
+    this._parentAudioLoad = null;
+    this._parentAudioGen++;
+    void this._tapContext?.close();
+    this._tapContext = null;
     this.controlsApi?.destroy();
     this.controlsApi = null;
-    this._paused = true;
+    this._holdLocalPause();
     this._pendingPlay = false;
     this._abandonComposition("Player disconnected before runtime data was applied");
   }
@@ -381,6 +415,7 @@ class HyperframesPlayer extends HTMLElement {
       case "playback-rate": {
         const rate = clampPlaybackRate(parseFloat(val || "1"));
         this._media.updatePlaybackRate(rate);
+        this._parentAudio?.setRate(rate);
         this._sendControl("set-playback-rate", { playbackRate: rate });
         this._directTimelineAdapter?.timeScale?.(rate);
         this.controlsApi?.updateSpeed(rate);
@@ -398,6 +433,7 @@ class HyperframesPlayer extends HTMLElement {
         this._volume = v;
         this._syncVideoAudio();
         this._media.updateVolume(v);
+        this._parentAudio?.setVolume(v);
         this._sendControl("set-volume", { volume: v });
         this.controlsApi?.updateVolume(v);
         this._emit(new Event("volumechange"));
@@ -427,11 +463,9 @@ class HyperframesPlayer extends HTMLElement {
   }
 
   private _applySandboxOriginPolicy(reloadActiveDocument = false): void {
-    if (this.hasAttribute(SANDBOX_ORIGIN_ATTR)) {
-      this.iframe.sandbox.remove("allow-same-origin");
-    } else {
-      this.iframe.sandbox.add("allow-same-origin");
-    }
+    const sealed = this.hasAttribute(SANDBOX_ORIGIN_ATTR);
+    this.iframe.sandbox.toggle("allow-same-origin", !sealed);
+    this.iframe.allow = sealed ? "autoplay" : "autoplay; fullscreen";
     if (reloadActiveDocument) this._reloadForSandboxOriginPolicy();
   }
 
@@ -495,7 +529,10 @@ class HyperframesPlayer extends HTMLElement {
     let queuedForReady = false;
     this._sendDisplayScale();
     if (!directTimelineStarted) {
-      this._sendControl("play");
+      const playSeq = ++this._playSeq;
+      this._awaitingPlaySeq = playSeq;
+      this._awaitingPlayUntilMs = performance.now() + PLAY_START_GRACE_MS;
+      this._sendControl("play", { playSeq });
       // Only start the parent tick clock once the composition is ready and
       // confirmed on the runtime bridge path (not the direct-timeline path).
       if (this._ready && !this._directTimelineAdapter) {
@@ -507,6 +544,9 @@ class HyperframesPlayer extends HTMLElement {
     }
     if (this._media.audioOwner === "parent") this._media.playAll();
     else this._media.primeAll();
+    const sealedAudio = this._sealedAudio();
+    if (sealedAudio) sealedAudio.play();
+    else if (this._parentAudioLoad) this._openTapContext();
     this.controlsApi?.updatePlaying(true);
     if (!queuedForReady && announce) this._emit(new Event("play"));
     if (directTimelineStarted && this._directTimelineAdapter) {
@@ -530,7 +570,8 @@ class HyperframesPlayer extends HTMLElement {
     this._directTimelineClock.stop();
     this._stopParentTickClock();
     if (this._media.audioOwner === "parent") this._media.pauseAll();
-    this._paused = true;
+    this._parentAudio?.pause();
+    this._holdLocalPause();
     this.controlsApi?.updatePlaying(false);
     this._emit(new Event("pause"));
   }
@@ -539,6 +580,8 @@ class HyperframesPlayer extends HTMLElement {
     this._sendControl("stop-media");
     this._stopIframeMedia();
     this._media.stopAdoptedMedia();
+    this._parentAudio?.pause();
+    this._clearAwaitingPlay();
   }
 
   seek(timeInSeconds: number, options?: { keepPlaying?: boolean }) {
@@ -547,15 +590,8 @@ class HyperframesPlayer extends HTMLElement {
     // asset-buffering window is cancelled here too — same reason as pause()
     // above. keepPlaying plays on from the new time, as <video>'s currentTime does.
     this._pendingPlay = false;
-    if (!this._trySyncSeek(timeInSeconds) && !this._tryDirectTimelineSeek(timeInSeconds)) {
-      this._sendControl("seek", {
-        timeSeconds: timeInSeconds,
-        // Legacy runtimes read only `frame`. Protocol-v1 runtimes prefer
-        // `timeSeconds`, so carrying both keeps cross-origin embeds seekable
-        // while preserving seconds-first precision between current peers.
-        frame: Math.round(timeInSeconds * this._runtimeFps),
-      });
-    }
+    this._parentAudio?.pause();
+    this._moveToTime(timeInSeconds, !this._paused && !playOn);
     this._directTimelineClock.stop();
     this._stopParentTickClock();
     this._currentTime = timeInSeconds;
@@ -575,7 +611,7 @@ class HyperframesPlayer extends HTMLElement {
         this._media.seekAll(timeInSeconds);
       }
     }
-    this._paused = true;
+    this._holdLocalPause();
     this.controlsApi?.updatePlaying(false);
     this.controlsApi?.updateTime(this._currentTime, this._duration);
     if (playOn) this._play(false);
@@ -731,6 +767,57 @@ class HyperframesPlayer extends HTMLElement {
     return this.closest("hyperframes-slideshow") !== null;
   }
 
+  /**
+   * A sealed film's audio, played here from decoded buffers where WebKit would start its elements late.
+   * Its code loads on first need, so other players don't carry it; until then the film plays its own.
+   */
+  private _sealedAudio(): ParentAudio | null {
+    if (!this.hasAttribute(SANDBOX_ORIGIN_ATTR) || !isWebKit() || this._isSlideshowPlayer())
+      return null;
+    this._parentAudioLoad ??= this._loadParentAudio();
+    return this._parentAudio;
+  }
+
+  /** A tap that lands before the audio code: Safari only lets a context sound when it is made in the tap. */
+  private _openTapContext(): void {
+    try {
+      this._tapContext ??= new AudioContext();
+    } catch {
+      return;
+    }
+    void this._tapContext.resume().catch(() => {});
+  }
+
+  private async _loadParentAudio(): Promise<void> {
+    const gen = this._parentAudioGen;
+    const loaded = await import("./parent-audio.js").catch((error: unknown) => {
+      if (gen === this._parentAudioGen) this._parentAudioLoad = null;
+      console.warn(
+        "[hyperframes-player] sealed audio code failed to load; the film plays its own",
+        error,
+      );
+      return null;
+    });
+    if (!loaded || gen !== this._parentAudioGen) return;
+    const { ParentAudio } = loaded;
+    this._parentAudio = new ParentAudio({
+      copies: () => this._media.listedAudio(),
+      sendControl: (action, extra) => this._sendControl(action, extra),
+      getCurrentTime: () => this._currentTime,
+      getPlaybackRate: () => this.playbackRate,
+      getVolume: () => this._volume,
+      getMuted: () => this.muted,
+      isPaused: () => this._paused,
+      takeTapContext: () => {
+        const context = this._tapContext;
+        this._tapContext = null;
+        return context;
+      },
+    });
+    this._parentAudio.postClaims();
+    if (!this._paused) this._parentAudio.play();
+  }
+
   /** Apply a change to the `muted` attribute: re-assert under an audio lock,
    *  else mute/unmute the media, sync the controls, and fire `volumechange`. */
   private _handleMutedChange(val: string | null): void {
@@ -742,6 +829,7 @@ class HyperframesPlayer extends HTMLElement {
       return;
     }
     this._media.updateMuted(val !== null);
+    this._parentAudio?.setMuted(val !== null);
     this._syncVideoAudio();
     this._setIframeMediaMuted(val !== null);
     this._sendControl("set-muted", { muted: val !== null });
@@ -1074,6 +1162,7 @@ class HyperframesPlayer extends HTMLElement {
     this._sendControl("set-web-audio-media-disabled", {
       disabled: this._isSlideshowPlayer(),
     });
+    this._sealedAudio()?.postClaims();
     this._sendControl("set-idle-heartbeat", { slow: this.hasAttribute(LOW_POWER_IDLE_ATTR) });
     this._sendDisplayScale();
   }
@@ -1114,8 +1203,21 @@ class HyperframesPlayer extends HTMLElement {
   // Like a <video> given a new src, a switch into or out of a video starts paused.
   private _pauseForVideoSwitch(): void {
     if (!this._videoSource && !this._wantsVideo()) return;
-    this._paused = true;
+    this._holdLocalPause();
     this.controlsApi?.updatePlaying(false);
+  }
+
+  /** Paused here before the runtime hears it: a playing state it already sent must not undo this. */
+  private _holdLocalPause(): void {
+    this._paused = true;
+    this._buffering = false;
+    this._awaitingPauseUntilMs = performance.now() + PLAY_START_GRACE_MS;
+    this._clearAwaitingPlay();
+  }
+
+  private _clearAwaitingPlay(): void {
+    this._awaitingPlaySeq = 0;
+    this._awaitingPlayUntilMs = 0;
   }
 
   private _loadSrc(src: string): void {
@@ -1132,12 +1234,15 @@ class HyperframesPlayer extends HTMLElement {
       return;
     }
     const url = parseUrl(src);
-    if (url && this.hasAttribute(SANDBOX_ORIGIN_ATTR) && url.origin === location.origin) {
+    const sealedSameSite =
+      url !== null && this.hasAttribute(SANDBOX_ORIGIN_ATTR) && url.origin === location.origin;
+    const vouched = sealedSameSite && this.hasAttribute(SRC_CARRIES_RUNTIME_ATTR);
+    if (sealedSameSite && !vouched) {
       this._showSealedSrc(src, url.href);
       return;
     }
     this.probe.markNavigation();
-    this._writeSrcOverSrcdoc(src);
+    this._writeSrcOverSrcdoc(src, vouched);
   }
 
   /** Loads src in place of a sealed srcdoc this player may be showing. */
@@ -1308,6 +1413,22 @@ class HyperframesPlayer extends HTMLElement {
     this._emit(new CustomEvent("playbackerror", { detail: { source: "video", error } }));
   }
 
+  private _moveToTime(timeInSeconds: number, cancelHeldRuntimePlay: boolean): void {
+    if (this._trySyncSeek(timeInSeconds)) {
+      if (cancelHeldRuntimePlay) this._sendControl("pause");
+      return;
+    }
+    if (this._tryDirectTimelineSeek(timeInSeconds)) return;
+    if (cancelHeldRuntimePlay) this._sendControl("pause");
+    this._sendControl("seek", {
+      timeSeconds: timeInSeconds,
+      // Legacy runtimes read only `frame`. Protocol-v1 runtimes prefer
+      // `timeSeconds`, so carrying both keeps cross-origin embeds seekable
+      // while preserving seconds-first precision between current peers.
+      frame: Math.round(timeInSeconds * this._runtimeFps),
+    });
+  }
+
   private _trySyncSeek(timeInSeconds: number): boolean {
     if (this._videoSource) return false;
     try {
@@ -1393,7 +1514,11 @@ class HyperframesPlayer extends HTMLElement {
 
   private _onMessage(e: MessageEvent) {
     // The iframe window outlives its documents: a late composition message must not reach a video.
-    if (this._videoSource || this.probe.failed || this._fromLeftDocument(e)) return;
+    if (this._videoSource || this.probe.failed) return;
+    if (e.source !== this.iframe.contentWindow) return;
+    if (this._fromLeftDocument(e)) return;
+    const data = e.data as Record<string, unknown> | undefined;
+    if (!data || data["source"] !== "hf-preview") return;
     this._applyThenEmit(() => this._handleRuntimeMessage(e));
   }
 
@@ -1408,19 +1533,41 @@ class HyperframesPlayer extends HTMLElement {
   }
 
   private _handleRuntimeMessage(e: MessageEvent) {
-    handleRuntimeMessage(e, this.iframe.contentWindow, {
+    handleRuntimeMessage(e, this.iframe.contentWindow, this._messageCallbacks);
+  }
+
+  private _createMessageCallbacks(): MessageHandlerCallbacks {
+    return {
       getPlaybackState: () => ({
         currentTime: this._currentTime,
         duration: this._duration,
         paused: this._paused,
         lastUpdateMs: this._lastUpdateMs,
         enteringRange: this._enteringRange,
+        awaitingPlaySeq: this._awaitingPlaySeq,
+        awaitingPlayUntilMs: this._awaitingPlayUntilMs,
+        awaitingPauseUntilMs: this._awaitingPauseUntilMs,
+        buffering: this._buffering,
       }),
-      setPlaybackState: ({ currentTime, duration, paused, lastUpdateMs, enteringRange }) => {
+      setPlaybackState: ({
+        currentTime,
+        duration,
+        paused,
+        lastUpdateMs,
+        enteringRange,
+        awaitingPlaySeq,
+        awaitingPlayUntilMs,
+        awaitingPauseUntilMs,
+        buffering,
+      }) => {
         this._enteringRange = enteringRange === true;
+        this._awaitingPlaySeq = awaitingPlaySeq ?? 0;
+        this._awaitingPlayUntilMs = awaitingPlayUntilMs ?? 0;
+        this._awaitingPauseUntilMs = awaitingPauseUntilMs ?? 0;
         this._currentTime = currentTime;
         this._setDuration(duration);
         this._paused = paused;
+        this._buffering = buffering === true;
         this._lastUpdateMs = lastUpdateMs;
       },
       getShaderLoadingMode: () => getShaderModeFromElement(this),
@@ -1460,6 +1607,11 @@ class HyperframesPlayer extends HTMLElement {
         this._runtimeAnnounces = announces;
       },
       shouldPromoteMediaAutoplayFallback: () => !this._isSlideshowPlayer(),
+      onParentCopies: () => {
+        this._sealedAudio()?.postClaims();
+        if (!this._paused) this._sealedAudio()?.play();
+      },
+      onRuntimeStopped: () => this._parentAudio?.pause(),
       setScenes: (scenes) => {
         this._scenes = scenes;
         this._emit(new CustomEvent("scenes", { detail: { scenes } }));
@@ -1468,11 +1620,14 @@ class HyperframesPlayer extends HTMLElement {
       updateControlsPlaying: (p) => this.controlsApi?.updatePlaying(p),
       dispatchEvent: (ev) => this._emit(ev),
       seek: (t) => this.seek(t),
-      play: () => this.play(),
+      play: () => {
+        this.play();
+        return this._awaitingPlaySeq;
+      },
       getLoop: () => this.loop,
       getPlayRange: () => this._playRange(),
       media: this._media,
-    });
+    };
   }
 
   private _onRuntimeTimelineReady(duration: number, assetsReady: boolean | undefined) {
@@ -1504,7 +1659,7 @@ class HyperframesPlayer extends HTMLElement {
   private _onStaticComposition({ durationSeconds, compositionSize }: StaticComposition) {
     // An open frame's own poll reads the same thing.
     if (this._ready || this._getSameOriginIframeDocument()) return;
-    this.probe.stop();
+    if (!this.probe.showBeforeRuntimeUnlessBroken()) return;
     this._setDuration(durationSeconds);
     if (compositionSize) this._setCompositionSize(compositionSize.width, compositionSize.height);
     this._ready = true;
@@ -1664,12 +1819,14 @@ class HyperframesPlayer extends HTMLElement {
   private _releaseDocument(): void {
     this._runtimeOwnsPlayRange = false;
     this._enteringRange = false;
+    this._clearAwaitingPlay();
     this._directTimelineAdapter = null;
     this._directTimelineClock.stop();
     this._stopParentTickClock();
     this._setBuffering(false);
     this.shaderLoader.reset();
     this._media.resetForIframeLoad();
+    this._parentAudio?.reset();
   }
 
   /** Abandons any in-flight asset wait — every `_ready = false` site calls
@@ -1719,8 +1876,12 @@ class HyperframesPlayer extends HTMLElement {
     const changed = width !== this._compositionWidth || height !== this._compositionHeight;
     this._compositionWidth = width;
     this._compositionHeight = height;
-    this.sizer.style.aspectRatio = `${width} / ${height}`;
-    this._rescale();
+    const aspectRatio = `${width} / ${height}`;
+    if (aspectRatio !== this._appliedAspectRatio) {
+      this._appliedAspectRatio = aspectRatio;
+      this.sizer.style.aspectRatio = aspectRatio;
+    }
+    if (changed || !this._appliedFit || !this._connected) this._rescale();
     if (!changed) return;
     const detail = { compositionWidth: width, compositionHeight: height };
     this._emit(new CustomEvent("resize", { detail }));
@@ -1834,12 +1995,28 @@ class HyperframesPlayer extends HTMLElement {
     return url !== null && url.origin !== location.origin;
   }
 
-  private _rescale() {
+  private _matchesAppliedFit(width: number, height: number): boolean {
+    const fit = this._appliedFit;
+    return (
+      fit !== null &&
+      width === fit.width &&
+      height === fit.height &&
+      this._compositionWidth === fit.compositionWidth &&
+      this._compositionHeight === fit.compositionHeight
+    );
+  }
+
+  private _rescale(measuredWidth?: number, measuredHeight?: number) {
+    const w = measuredWidth ?? this.offsetWidth;
+    const h = measuredHeight ?? this.offsetHeight;
+    if (this._matchesAppliedFit(w, h)) return;
     const applied = scaleIframeToFit(
       this,
       this.iframe,
       this._compositionWidth,
       this._compositionHeight,
+      w,
+      h,
     );
     // A no-op before "ready" is expected (element not painted yet). A no-op
     // once ready means the composition is stuck unscaled/untransformed —
@@ -1847,13 +2024,23 @@ class HyperframesPlayer extends HTMLElement {
     // why in the field. Surface it once (not on every ResizeObserver tick —
     // a legitimately hidden/zero-sized player, e.g. a collapsed tab or
     // off-screen carousel card, would otherwise spam the console forever).
-    if (applied) this._sendDisplayScale();
-    if (!applied && this._ready && !this._rescaleWarned) {
+    if (applied) {
+      this._appliedFit = {
+        width: w,
+        height: h,
+        compositionWidth: this._compositionWidth,
+        compositionHeight: this._compositionHeight,
+      };
+      this._sendDisplayScale();
+      return;
+    }
+    this._appliedFit = null;
+    if (this._ready && !this._rescaleWarned) {
       this._rescaleWarned = true;
       console.warn("[hyperframes-player] rescale no-op after ready: zero-size player element", {
         src: this.getAttribute("src"),
-        offsetWidth: this.offsetWidth,
-        offsetHeight: this.offsetHeight,
+        offsetWidth: w,
+        offsetHeight: h,
         compositionWidth: this._compositionWidth,
         compositionHeight: this._compositionHeight,
       });
@@ -1946,3 +2133,4 @@ export { HyperframesPlayer };
 export { formatTime, formatSpeed, SPEED_PRESETS } from "./controls.js";
 export type { ControlsCallbacks, ControlsOptions } from "./controls.js";
 export type { ShaderLoadingMode } from "./shader-options.js";
+export type { PreviewTiming } from "@hyperframes/core";

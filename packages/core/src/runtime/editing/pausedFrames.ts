@@ -1,7 +1,9 @@
 // Paused video frames for a frame Studio cannot script: the runtime asks over a port Studio handed it, and Studio
 // decodes. An ask names a path on the frame's own server and the proxy options it played, never a URL: Studio
 // resolves it against its own project before reading anything.
+import { closePort, onPortMessage, postOnPort } from "../runtimePort";
 import { sourceFactsOfSrc } from "../mediaSourceLookup";
+import { isMessageList } from "../protocol";
 import type {
   PausedVideoFrame,
   PausedVideoFrameProvider,
@@ -20,14 +22,18 @@ const PARAM_VALUE = /^[\w.:-]{1,64}$/;
 export const PAUSED_FRAME_BYTES = 128 * 1024 * 1024;
 /** The most sources one decode may name. */
 export const PAUSED_FRAME_SOURCES = 4;
+/** The largest requested decode width a frame may ask for, matching the proxy size ladder. */
+const PAUSED_FRAME_MAX_WIDTH = 8192;
 
 export interface PausedFrameAsk {
   path: string;
   params: Record<string, string>;
   time: number;
-  /** Hints from the frame: they shape decode timing, never what is read. */
+  /** Hints from the frame: they shape decode timing and size, never what is read. */
   frameRate?: number;
   variableFrameRate?: boolean;
+  seekMode?: "drag" | "commit";
+  maxWidth?: number;
 }
 
 export interface PausedFrameImage {
@@ -65,11 +71,37 @@ function parseParams(value: unknown): Record<string, string> | null {
   return valid ? (Object.fromEntries(entries) as Record<string, string>) : null;
 }
 
-function withHints<T extends object>(target: T, from: Record<string, unknown>): T {
-  const hinted: T & { frameRate?: number; variableFrameRate?: boolean } = target;
+function isSeekMode(value: unknown): value is "drag" | "commit" {
+  return value === "drag" || value === "commit";
+}
+
+function isMaxWidth(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isSafeInteger(value) &&
+    value >= 1 &&
+    value <= PAUSED_FRAME_MAX_WIDTH
+  );
+}
+
+function withHints<T extends object>(target: T, from: Record<string, unknown>): T | null {
+  const hinted: T & {
+    frameRate?: number;
+    variableFrameRate?: boolean;
+    seekMode?: "drag" | "commit";
+    maxWidth?: number;
+  } = target;
   if (finite(from.frameRate) && from.frameRate > 0) hinted.frameRate = from.frameRate;
   if (typeof from.variableFrameRate === "boolean")
     hinted.variableFrameRate = from.variableFrameRate;
+  if (from.seekMode !== undefined) {
+    if (!isSeekMode(from.seekMode)) return null;
+    hinted.seekMode = from.seekMode;
+  }
+  if (from.maxWidth !== undefined) {
+    if (!isMaxWidth(from.maxWidth)) return null;
+    hinted.maxWidth = from.maxWidth;
+  }
   return hinted;
 }
 
@@ -85,7 +117,7 @@ export function parsePausedFrameAsk(data: unknown): PausedFrameAskMessage | null
   if (data.type === "close") return { type: "close" };
   if (!isId(data.id)) return null;
   if (data.type === "abort" || data.type === "suspend") return { type: data.type, id: data.id };
-  if (data.type !== "decode" || !Array.isArray(data.asks)) return null;
+  if (data.type !== "decode" || !isMessageList(data.asks, PAUSED_FRAME_SOURCES)) return null;
   const asks = data.asks.map(parseAsk);
   return asks.every((ask): ask is PausedFrameAsk => ask !== null)
     ? { type: "decode", id: data.id, asks }
@@ -110,6 +142,11 @@ export function pausedFrameAsk(request: PausedVideoFrameRequest): PausedFrameAsk
   const ask: PausedFrameAsk = { path: url.pathname, params, time: request.time };
   if (facts?.frameRate) ask.frameRate = facts.frameRate;
   if (facts?.variableFrameRate !== undefined) ask.variableFrameRate = facts.variableFrameRate;
+  if (isSeekMode(request.seekMode)) ask.seekMode = request.seekMode;
+  if (request.maxWidth !== undefined && finite(request.maxWidth)) {
+    const rounded = Math.round(request.maxWidth);
+    if (isMaxWidth(rounded)) ask.maxWidth = rounded;
+  }
   return ask;
 }
 
@@ -128,19 +165,18 @@ export function portPausedVideoProvider(port: MessagePort): PausedVideoFrameProv
     for (const frame of reply.frames)
       if (isRecord(frame)) (frame.image as ImageBitmap | undefined)?.close?.();
   };
-  port.onmessage = (event: MessageEvent<unknown>) => {
-    const reply = event.data;
+  onPortMessage(port, (reply) => {
     const entry = isRecord(reply) && isId(reply.id) ? pending.get(reply.id) : undefined;
     if (!entry) return closeImages(reply);
     pending.delete((reply as { id: number }).id);
     entry.resolve(reply as PausedFrameReply);
-  };
+  });
   const ask = (message: Exclude<PausedFrameAskMessage, { type: "close" }>, signal?: AbortSignal) =>
     new Promise<PausedFrameReply>((resolve, reject) => {
       if (disposed) return reject(aborted());
       const onAbort = () => {
         if (!pending.delete(message.id)) return;
-        port.postMessage({ type: "abort", id: message.id });
+        postOnPort(port, { type: "abort", id: message.id });
         reject(aborted());
       };
       pending.set(message.id, {
@@ -151,11 +187,12 @@ export function portPausedVideoProvider(port: MessagePort): PausedVideoFrameProv
         reject,
       });
       signal?.addEventListener("abort", onAbort, { once: true });
-      port.postMessage(message);
+      postOnPort(port, message);
     });
   const provider: PausedVideoFrameProvider = {
     async decode(requests, signal) {
       signal.throwIfAborted();
+      if (requests.length > PAUSED_FRAME_SOURCES) throw new Error("Preview decode over budget");
       const asks = requests.map(pausedFrameAsk);
       if (asks.some((a) => a === null))
         throw new Error("Preview source is not on the preview server");
@@ -194,9 +231,9 @@ export function portPausedVideoProvider(port: MessagePort): PausedVideoFrameProv
       for (const entry of pending.values()) entry.reject(aborted());
       pending.clear();
       try {
-        port.postMessage({ type: "close" });
+        postOnPort(port, { type: "close" });
       } catch {}
-      port.close();
+      closePort(port);
       window.removeEventListener("pagehide", onPageHide);
     },
   };

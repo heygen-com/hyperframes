@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PARITY_MODES as MODES } from "../../../tests/parityModes";
 import { installReactActEnvironment, makeSelection } from "../../hooks/domSelectionTestHarness";
 import { __resetForTests } from "../../utils/canvasNudgeGate";
 import { flushStudioPendingEdits, trackedStudioEdit } from "../../utils/studioPendingEdits";
@@ -10,10 +11,13 @@ import type { WaitingPressState } from "./domEditOverlayGestures";
 import type { OverChannel, Shown } from "./previewGestureStartRead";
 import { useDomEditNudge } from "./useDomEditNudge";
 
-const { askShownGestureStarts } = vi.hoisted(() => ({ askShownGestureStarts: vi.fn() }));
+const { askShownGestureStarts, preview } = vi.hoisted(() => ({
+  askShownGestureStarts: vi.fn(),
+  preview: { sealed: true },
+}));
 vi.mock("../../player/lib/previewChannel", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../player/lib/previewChannel")>()),
-  previewFrameOpaque: () => true,
+  previewFrameOpaque: () => preview.sealed,
 }));
 vi.mock("./previewGestureStartRead", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./previewGestureStartRead")>()),
@@ -133,6 +137,37 @@ it("moves a sealed element GSAP animates by its tween, counting the keys pressed
     { x: 3, y: 0 },
     { plainTranslate: false },
   );
+});
+
+describe.each(MODES)("%s preview", (mode) => {
+  beforeEach(() => void (preview.sealed = mode === "sealed"));
+  afterEach(() => void (preview.sealed = true));
+
+  it("moves a layer by one step per arrow pressed, in one save", async () => {
+    const answer = heldReads();
+    const commit = vi.fn(async () => {});
+    const open = document.body.appendChild(document.createElement("div"));
+    mount({
+      commit,
+      selection: mode === "sealed" ? dot : { ...makeSelection("Dot", open), handle: "" },
+    });
+
+    act(() => {
+      arrowRight();
+      arrowRight();
+      arrowRight();
+    });
+    if (mode === "sealed") await answer(0);
+    act(() => vi.advanceTimersByTime(CANVAS_NUDGE_COMMIT_DEBOUNCE_MS));
+
+    expect(commit).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      { x: 3, y: 0 },
+      expect.anything(),
+    );
+    expect(askShownGestureStarts).toHaveBeenCalledTimes(mode === "sealed" ? 1 : 0);
+    open.remove();
+  });
 });
 
 // fails without the fix: the flush handed the edit queue the read's promise, and the late nudge then waited on it.

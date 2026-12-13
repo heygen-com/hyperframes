@@ -198,25 +198,31 @@ export function autoTaps(
   return tapsFromReads(reads, Math.min(max, Math.max(min, Math.ceil(travel / spacing))));
 }
 
-/** About one tap per `spacing` px of travel (no visible steps), at least 2, at most all. */
-export function thinTaps(taps: Affine[], travel: number, spacing = 1.5): Affine[] {
-  const n = Math.min(taps.length, Math.max(2, Math.ceil(travel / spacing)));
+/** Taps that leave no visible steps along `travel` px: about one per `spacing` px, at least 2. */
+export const tapsForTravel = (travel: number, spacing = 1.5): number =>
+  Math.max(2, Math.ceil(travel / spacing));
+
+export function pickTaps<T>(taps: T[], n: number): T[] {
   if (n >= taps.length) return taps;
   return Array.from({ length: n }, (_, i) => {
     const k = Math.round(((i + 0.5) / n) * taps.length - 0.5);
-    return taps[k] as Affine;
+    return taps[k] as T;
   });
+}
+
+export function thinTaps(taps: Affine[], travel: number, spacing = 1.5): Affine[] {
+  return pickTaps(taps, tapsForTravel(travel, spacing));
 }
 
 /**
  * Reads poses relative to `scene`, memoised for one timeline time: movers share ancestors, so
  * each node's matrix is computed once from its parent's. Call `reset()` after every seek.
  *
- * `dynamic` names the nodes whose transform can change over time; everyone else's own
- * transform is read once and cached for the reader's lifetime.
+ * `dynamic` names the nodes whose transform changes between pose reads; everyone else's own
+ * transform is read once per frame (`newFrame()`): a callback blur does not run can move it there.
  */
 export function createPoseReader(scene: HTMLElement, dynamic: ReadonlySet<Element>) {
-  const staticOwn = new Map<Element, Affine | null>();
+  let staticOwn = new Map<Element, Affine | null>();
   let positions = new Map<Element, [number, number]>();
   let matrices = new Map<Element, Affine>();
 
@@ -272,6 +278,9 @@ export function createPoseReader(scene: HTMLElement, dynamic: ReadonlySet<Elemen
     reset(): void {
       positions = new Map();
       matrices = new Map();
+    },
+    newFrame(): void {
+      staticOwn = new Map();
     },
   };
 }

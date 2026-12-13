@@ -9,8 +9,7 @@ import { freemem } from "os";
 import { existsSync, mkdirSync, readdirSync } from "fs";
 import { copyFile, readFile } from "fs/promises";
 import { renameWithRetryAsync } from "@hyperframes/core/rename-retry";
-import { join } from "path";
-import { getHeapStatistics } from "v8";
+import { join, resolve } from "path";
 
 import {
   createCaptureSession,
@@ -20,32 +19,31 @@ import {
   captureFrameToBufferPipelined,
   captureFrameToBuffer,
   getCapturePerfSummary,
+  seekDeVerifyTruth,
   DrawElementVerificationError,
   type CaptureSession,
   type CaptureOptions,
   type CapturePerfSummary,
   type BeforeCaptureHook,
 } from "./frameCapture.js";
+import type { ChromeMemoryStats } from "./chromeMemorySampler.js";
+import { retainCapturePerf } from "./pageTextBounds.js";
 import { psnrDb, resolveDeVerifyMinDb } from "../utils/psnr.js";
 // Hard ceiling on `--workers N`: past it, CDP dispatch through Node's event loop and OS scheduling noise
 // outweigh more parallelism. Raised 10 -> 24 in hf#732 so 32-96+ core hosts can use their cores.
-import { ABSOLUTE_MAX_WORKERS } from "../utils/workerLimits.js";
-import { DEFAULT_CONFIG, type EngineConfig } from "../config.js";
-import { assertSwiftShader } from "../utils/assertSwiftShader.js";
+import { MIN_WORKERS, calculateOptimalWorkers, workersWithinMemory } from "./workerSizing.js";
+import type { EngineConfig } from "../config.js";
+import { assertSwiftShader, NoWebGlContextError } from "../utils/assertSwiftShader.js";
 import { readWebGlVendorInfoFromCanvas } from "../utils/readWebGlVendorInfoFromCanvas.js";
 import { resolveHeadlessShellPath } from "./browserManager.js";
-import {
-  getCgroupCpuLimit,
-  getSystemTotalMb,
-  hostCpuCount,
-  usableCpuCount,
-} from "./systemMemory.js";
+import { getSystemTotalMb, hostCpuCount } from "./systemMemory.js";
 import {
   CaptureFailure,
   classifyCaptureFailure,
   isFatalCaptureFailure,
   type CaptureWorkerDiagnostic,
 } from "./captureFailure.js";
+import { sessionFailure, stalledSessionFailure } from "./pageResponsiveness.js";
 
 export interface WorkerTask {
   workerId: number;
@@ -68,6 +66,8 @@ export interface WorkerTask {
    * reorder window at O(workerCount) frames instead of O(totalFrames/N).
    */
   frameStride?: number;
+  /** Consecutive frames captured per stripe before advancing by `frameStride` (default 1). */
+  frameBlockSize?: number;
 }
 
 export interface WorkerResult {
@@ -83,8 +83,15 @@ export interface WorkerResult {
    * and gets misclassified as a silent death (see `synthesizeSilentWorkerExitError`).
    */
   frameStride?: number;
+  frameBlockSize?: number;
   durationMs: number;
   perf?: CapturePerfSummary;
+  /** Mode of this worker's session once it initialised, on failure too. */
+  captureMode?: CaptureSession["captureMode"];
+  /** Mode of the frames this worker kept; absent when none landed. */
+  frameCaptureMode?: CaptureSession["captureMode"];
+  /** Mode this worker's browser launched in; a `drawelement` session drives BeginFrame only under `beginframe`. */
+  launchCaptureMode?: CaptureSession["launchCaptureMode"];
   error?: string;
   diagnostics?: string[];
   /** The worker session's `[Browser:PAGEERROR]` console lines, kept so the render's error count sees them. */
@@ -127,63 +134,21 @@ export interface ParallelWorkerPhaseDiagnostic {
   readStep?: () => string | undefined;
 }
 
-export interface WorkerSizingConfig extends Partial<
-  Pick<
-    EngineConfig,
-    "concurrency" | "coresPerWorker" | "minParallelFrames" | "largeRenderThreshold"
-  >
-> {
-  /**
-   * Relative per-frame capture cost for auto worker sizing. Values above 1
-   * represent compositions that put more CPU pressure on each Chrome worker
-   * than a plain DOM screenshot. Explicit --workers requests ignore this hint.
-   */
-  captureCostMultiplier?: number;
-  /** macOS, hardware GPU, screenshot frames written to disk (not streamed through this process). */
-  appleGpuDiskCapture?: boolean;
-}
+export {
+  calculateOptimalWorkers,
+  computeWorkerSizing,
+  type WorkerSizing,
+  type WorkerSizingBound,
+  type WorkerSizingConfig,
+} from "./workerSizing.js";
 
 type WorkerBrowserPoolDecision = {
   parallel?: boolean;
 };
 
-// System-memory budget per parallel worker. Each worker is a full Chrome
-// process (SwiftShader compositor + raster threads) plus its share of parent-
-// process frame buffering — the old 256MB figure was ~6× under a measured
-// Chrome-under-capture RSS and let memory-constrained hosts overcommit (wild
-// 16GB black-slab report; 0.7.66 heap-OOM report on 24GB with 6 auto workers).
-const MEMORY_PER_WORKER_MB = 1536;
-/** Share of the machine's (or container's) memory the capture browsers may take together. */
-const WORKER_MEMORY_SHARE = 0.5;
-// Parent-process V8 heap the coordinator itself needs regardless of worker
-// count (compile artifacts, puppeteer sessions, encoder state).
-const HEAP_RESERVED_MB = 1024;
-// Parent heap per worker, by --trace-gc in a 10 GB container (10-28): 21 MB on a short film, 228 MB on a 1080×1920
-// video-heavy one (427 → 1,110 MB from 1 to 4 workers). 320 keeps 1.4× over that; `--workers N` still overrides.
-const HEAP_PER_WORKER_MB = 320;
-// The desktop app keeps the old figure: its 4,192 MB heap is where 5 workers ran out (#5149). A packaged app runs the
-// CLI on its own plain Node, so it is known by the client tag it sets on every CLI call, or by Electron itself.
-const DESKTOP_HEAP_PER_WORKER_MB = 640;
-const inDesktopApp = () =>
-  Boolean(process.versions.electron) || /^desktop\//.test(process.env.HYPERFRAMES_CLIENT ?? "");
-// Apple-GPU disk capture measured ~15-25 MB parent heap per worker; 14 cores kept gaining to 8.
-const APPLE_DISK_HEAP_PER_WORKER_MB = 128;
-const APPLE_DISK_CORES_PER_WORKER = 1.75;
-const APPLE_DISK_MAX_WORKERS = 8;
-const MIN_WORKERS = 1;
+/** Share of total memory the capture browsers may reach together before the pool stops itself. */
+const CAPTURE_MEMORY_STOP_SHARE = 0.75;
 const MAX_WORKER_DIAGNOSTIC_LINES = 8;
-// `auto` concurrency picks this many workers as the upper bound. Bumped
-// from a hardcoded 6 → CPU-scaled value (floor(cpuCount/8), floor at 6,
-// ceiling at 16) in hf#732 follow-up. Rationale: the prior fixed cap of 6
-// left ~90 cores idle on the validation host and forced users to pass
-// `--workers N` to opt in. Now `auto` matches what a thoughtful operator
-// would pick by hand. The /8 divisor leaves headroom for each Chrome
-// worker's SwiftShader compositor + the shader-blend thread pool, both of
-// which are themselves CPU-heavy.
-function defaultSafeMaxWorkers(): number {
-  return Math.max(6, Math.min(16, Math.floor(usableCpuCount() / 8)));
-}
-const MIN_FRAMES_PER_WORKER = 30;
 
 // Every parallel worker gets its own browser: pages in one browser share six
 // connections to the file server, which a media-heavy page holds (#5548), and
@@ -221,9 +186,34 @@ export function expectedFramesForTask(task: {
   startFrame: number;
   endFrame: number;
   frameStride?: number;
+  frameBlockSize?: number;
 }): number {
+  const span = Math.max(0, task.endFrame - task.startFrame);
+  if (span === 0) return 0;
   const stride = task.frameStride ?? 1;
-  return Math.max(0, Math.ceil((task.endFrame - task.startFrame) / stride));
+  const blockSize = task.frameBlockSize ?? 1;
+  if (blockSize <= 1) return Math.ceil(span / stride);
+  const fullStripes = Math.floor(span / stride);
+  const remainder = span - fullStripes * stride;
+  return fullStripes * blockSize + Math.min(remainder, blockSize);
+}
+
+function* taskFrameIndices(task: {
+  startFrame: number;
+  endFrame: number;
+  frameStride?: number;
+  frameBlockSize?: number;
+}): Generator<number> {
+  const stride = task.frameStride ?? 1;
+  const blockSize = task.frameBlockSize ?? 1;
+  if (blockSize <= 1) {
+    for (let i = task.startFrame; i < task.endFrame; i += stride) yield i;
+    return;
+  }
+  for (let blockStart = task.startFrame; blockStart < task.endFrame; blockStart += stride) {
+    const blockEnd = Math.min(blockStart + blockSize, task.endFrame);
+    for (let i = blockStart; i < blockEnd; i++) yield i;
+  }
 }
 
 /**
@@ -286,183 +276,6 @@ export function formatPoolFailure(errors: WorkerResult[]): string {
   return `${causes.map(formatWorkerFailure).join("; ")} (${peers} stopped after this failure)`;
 }
 
-/** Which constraint produced the final auto-sized worker count. */
-export type WorkerSizingBound =
-  | "explicit"
-  | "too_few_frames"
-  | "cpu"
-  | "memory"
-  | "frames"
-  | "max_workers"
-  | "min_parallel_floor"
-  | "contention"
-  | "heap";
-
-/**
- * Full provenance of a worker-sizing decision. Threaded into render
- * observability/telemetry so fleet data can answer "why N workers?" and
- * "would the heap budget have prevented this OOM?" without a repro.
- */
-export interface WorkerSizing {
-  workers: number;
-  boundBy: WorkerSizingBound;
-  cpuBasedWorkers: number;
-  memoryBasedWorkers: number;
-  frameBasedWorkers: number;
-  effectiveMaxWorkers: number;
-  /**
-   * How many workers the parent process's V8 heap can feed (see
-   * HEAP_PER_WORKER_MB); auto sizing never exceeds it.
-   */
-  heapBasedWorkers: number;
-  /** V8 `heap_size_limit` for the parent process, MB. */
-  heapLimitMb: number;
-  totalMemoryMb: number;
-  cpuCount: number;
-  captureCostMultiplier: number;
-  /** true when the chosen count exceeds the heap budget (only an explicit request can). */
-  exceedsHeapAdvisory: boolean;
-}
-
-/**
- * Compute the auto worker count together with the full sizing provenance.
- * `calculateOptimalWorkers` is the thin legacy wrapper returning `.workers`.
- */
-// The branch count is the decision provenance itself — each if records WHICH
-// constraint bound, which is the entire point of the function.
-// fallow-ignore-next-line complexity
-export function computeWorkerSizing(
-  totalFrames: number,
-  requested?: number,
-  config?: WorkerSizingConfig,
-): WorkerSizing {
-  const cpuCount = usableCpuCount();
-  // Use total memory instead of free memory — macOS reports misleadingly low
-  // freemem() because it aggressively caches files in "inactive" memory that
-  // is immediately reclaimable.
-  const totalMemoryMb = getSystemTotalMb();
-  const heapLimitMb = Math.round(getHeapStatistics().heap_size_limit / (1024 * 1024));
-  const appleDisk = config?.appleGpuDiskCapture === true;
-  const heapBasedWorkers = Math.max(
-    1,
-    Math.floor(
-      (heapLimitMb - HEAP_RESERVED_MB) /
-        (appleDisk
-          ? APPLE_DISK_HEAP_PER_WORKER_MB
-          : inDesktopApp()
-            ? DESKTOP_HEAP_PER_WORKER_MB
-            : HEAP_PER_WORKER_MB),
-    ),
-  );
-  // A CPU quota (docker --cpus) bounds workers at its whole CPUs: at 3.5, 3 beat 2 and 4 (johnny, 10-28).
-  const cpuQuota = getCgroupCpuLimit();
-  const cpuBasedWorkers = Math.max(
-    1,
-    cpuQuota === null ? cpuCount - 2 : Math.min(cpuCount - 2, Math.floor(cpuQuota)),
-  );
-  const memoryBasedWorkers = Math.max(
-    1,
-    Math.floor((totalMemoryMb * WORKER_MEMORY_SHARE) / MEMORY_PER_WORKER_MB),
-  );
-  const frameBasedWorkers = Math.floor(totalFrames / MIN_FRAMES_PER_WORKER);
-  const captureCostMultiplier = Math.max(1, config?.captureCostMultiplier ?? 1);
-
-  const base = {
-    cpuBasedWorkers,
-    memoryBasedWorkers,
-    frameBasedWorkers,
-    heapBasedWorkers,
-    heapLimitMb,
-    totalMemoryMb,
-    cpuCount,
-    captureCostMultiplier,
-  };
-  const finish = (workers: number, boundBy: WorkerSizingBound, effectiveMaxWorkers: number) => ({
-    workers,
-    boundBy,
-    effectiveMaxWorkers,
-    ...base,
-    exceedsHeapAdvisory: workers > heapBasedWorkers,
-  });
-
-  if (requested !== undefined) {
-    return finish(
-      Math.max(MIN_WORKERS, Math.min(ABSOLUTE_MAX_WORKERS, requested)),
-      "explicit",
-      ABSOLUTE_MAX_WORKERS,
-    );
-  }
-
-  // Resolve effective values: config overrides → DEFAULT_CONFIG fallback.
-  const effectiveMaxWorkers = (() => {
-    const concurrency = config?.concurrency ?? DEFAULT_CONFIG.concurrency;
-    if (concurrency !== "auto") {
-      return Math.max(MIN_WORKERS, Math.min(ABSOLUTE_MAX_WORKERS, Math.floor(concurrency)));
-    }
-    return appleDisk
-      ? Math.max(defaultSafeMaxWorkers(), APPLE_DISK_MAX_WORKERS)
-      : defaultSafeMaxWorkers();
-  })();
-  const configuredCoresPerWorker = config?.coresPerWorker ?? DEFAULT_CONFIG.coresPerWorker;
-  const effectiveCoresPerWorker =
-    appleDisk && configuredCoresPerWorker === DEFAULT_CONFIG.coresPerWorker
-      ? APPLE_DISK_CORES_PER_WORKER
-      : configuredCoresPerWorker;
-  const effectiveMinParallelFrames = config?.minParallelFrames ?? DEFAULT_CONFIG.minParallelFrames;
-  const effectiveLargeRenderThreshold =
-    config?.largeRenderThreshold ?? DEFAULT_CONFIG.largeRenderThreshold;
-
-  if (totalFrames < MIN_FRAMES_PER_WORKER * 2) {
-    return finish(1, "too_few_frames", effectiveMaxWorkers);
-  }
-
-  const optimal = Math.min(cpuBasedWorkers, memoryBasedWorkers, frameBasedWorkers);
-  const optimalBound: WorkerSizingBound =
-    optimal === cpuBasedWorkers ? "cpu" : optimal === memoryBasedWorkers ? "memory" : "frames";
-  const minWorkersForJob = totalFrames >= effectiveMinParallelFrames ? 2 : MIN_WORKERS;
-  let finalWorkers = Math.max(minWorkersForJob, Math.min(effectiveMaxWorkers, optimal));
-  let boundBy: WorkerSizingBound =
-    finalWorkers === optimal
-      ? optimalBound
-      : finalWorkers === effectiveMaxWorkers && effectiveMaxWorkers < optimal
-        ? "max_workers"
-        : "min_parallel_floor";
-
-  // Adaptive scaling: cap workers for large or expensive renders to prevent
-  // CPU contention. Each Chrome process (with SwiftShader) is CPU-heavy; too
-  // many concurrent captures can starve the compositor and surface as CDP
-  // protocol timeouts. Scale proportionally to CPU count and composition cost:
-  // 8 cores → 2 workers, 16 cores → 5 workers, 32 cores → 10 workers.
-  const weightedFrames = totalFrames * captureCostMultiplier;
-  const contentionThreshold = Math.max(
-    effectiveMinParallelFrames,
-    Math.floor(effectiveLargeRenderThreshold / 3),
-  );
-  if (totalFrames >= effectiveLargeRenderThreshold || weightedFrames >= contentionThreshold) {
-    const weightedCoresPerWorker = effectiveCoresPerWorker * captureCostMultiplier;
-    const cpuScaledMax = Math.max(MIN_WORKERS, Math.floor(cpuCount / weightedCoresPerWorker));
-    if (finalWorkers > cpuScaledMax) {
-      finalWorkers = cpuScaledMax;
-      boundBy = "contention";
-    }
-  }
-
-  if (finalWorkers > heapBasedWorkers) {
-    finalWorkers = heapBasedWorkers;
-    boundBy = "heap";
-  }
-
-  return finish(finalWorkers, boundBy, effectiveMaxWorkers);
-}
-
-export function calculateOptimalWorkers(
-  totalFrames: number,
-  requested?: number,
-  config?: WorkerSizingConfig,
-): number {
-  return computeWorkerSizing(totalFrames, requested, config).workers;
-}
-
 export function distributeFrames(
   totalFrames: number,
   workerCount: number,
@@ -497,35 +310,39 @@ export function distributeFrames(
  * ordered writer (worker 1's first frame waits for ALL of worker 0's).
  * HF_DE_PARALLEL_STREAM spike; disk-path capture keeps contiguous chunks.
  */
+const DEFAULT_INTERLEAVE_BLOCK_SIZE = 16;
+
+export function resolveInterleaveBlockSize(
+  totalFrames: number,
+  workerCount: number,
+  maxBlockSize: number = DEFAULT_INTERLEAVE_BLOCK_SIZE,
+): number {
+  if (workerCount <= 1 || totalFrames <= 0) return 1;
+  return Math.max(1, Math.min(Math.floor(maxBlockSize), Math.floor(totalFrames / workerCount)));
+}
+
 export function distributeFramesInterleaved(
   totalFrames: number,
   workerCount: number,
   workDir: string,
   rangeStart: number = 0,
+  blockSize: number = 1,
 ): WorkerTask[] {
+  const effectiveBlock = Math.max(1, Math.floor(blockSize));
+  const activeWorkers = Math.min(workerCount, Math.ceil(totalFrames / effectiveBlock));
   const tasks: WorkerTask[] = [];
-  for (let i = 0; i < workerCount && i < totalFrames; i++) {
+  for (let i = 0; i < activeWorkers; i++) {
     tasks.push({
       workerId: i,
-      startFrame: rangeStart + i,
+      startFrame: rangeStart + i * effectiveBlock,
       endFrame: rangeStart + totalFrames,
-      frameStride: workerCount,
+      frameStride: activeWorkers * effectiveBlock,
+      ...(effectiveBlock > 1 ? { frameBlockSize: effectiveBlock } : {}),
       outputDir: join(workDir, `worker-${i}`),
       outputFrameOffset: rangeStart,
     });
   }
   return tasks;
-}
-
-/** Workers whose browsers fit the memory share, at the RSS one browser measured with the page loaded. */
-function workersWithinMemory(
-  requested: number,
-  browserRssMb: number | undefined,
-  totalMemoryMb: number = getSystemTotalMb(),
-): number {
-  if (browserRssMb === undefined || browserRssMb <= 0) return requested;
-  const fit = Math.floor((totalMemoryMb * WORKER_MEMORY_SHARE) / browserRssMb);
-  return Math.max(MIN_WORKERS, Math.min(requested, fit));
 }
 
 /**
@@ -536,31 +353,35 @@ export function shrinkTasks(tasks: WorkerTask[], keep: number): boolean {
   const first = tasks[0];
   if (!first || keep < 1 || keep >= tasks.length) return false;
   const stride = first.frameStride ?? 1;
+  const blockSize = first.frameBlockSize ?? 1;
   const contiguous = tasks.every(
     (task, i) =>
-      (task.frameStride ?? 1) === 1 && (i === 0 || task.startFrame === tasks[i - 1]!.endFrame),
+      (task.frameStride ?? 1) === 1 &&
+      (task.frameBlockSize ?? 1) === 1 &&
+      (i === 0 || task.startFrame === tasks[i - 1]!.endFrame),
   );
   const interleaved =
-    stride === tasks.length &&
+    stride === tasks.length * blockSize &&
     tasks.every(
       (task, i) =>
         task.frameStride === stride &&
-        task.startFrame === first.startFrame + i &&
+        (task.frameBlockSize ?? 1) === blockSize &&
+        task.startFrame === first.startFrame + i * blockSize &&
         task.endFrame === first.endFrame,
     );
   if (!contiguous && !interleaved) return false;
   const end = contiguous ? tasks[tasks.length - 1]!.endFrame : first.endFrame;
-  const split = (contiguous ? distributeFrames : distributeFramesInterleaved)(
-    end - first.startFrame,
-    keep,
-    "",
-    first.startFrame,
-  );
+  const split = contiguous
+    ? distributeFrames(end - first.startFrame, keep, "", first.startFrame)
+    : distributeFramesInterleaved(end - first.startFrame, keep, "", first.startFrame, blockSize);
   split.forEach((range, i) => {
     const task = tasks[i]!;
     task.startFrame = range.startFrame;
     task.endFrame = range.endFrame;
-    if (interleaved) task.frameStride = range.frameStride;
+    if (interleaved) {
+      task.frameStride = range.frameStride;
+      task.frameBlockSize = range.frameBlockSize;
+    }
   });
   tasks.splice(split.length);
   return true;
@@ -574,6 +395,24 @@ export function shrinkTasks(tasks: WorkerTask[], keep: number): boolean {
  */
 export function shouldVerifyWorkerGpu(workerId: number, config?: Partial<EngineConfig>): boolean {
   return config?.browserGpuMode === "software" && workerId === 0;
+}
+
+/** Worker 0's GPU check. With no WebGL context at all, a local render captures on one worker instead of refusing. */
+async function verifyWorkerGpu(
+  page: CaptureSession["page"],
+  config: Partial<EngineConfig> | undefined,
+  dropToOneWorker: (() => boolean) | undefined,
+): Promise<void> {
+  try {
+    await assertSwiftShader(page, readWebGlVendorInfoFromCanvas);
+  } catch (error) {
+    const fallBack =
+      error instanceof NoWebGlContextError &&
+      config?.allowNoWebGlFallback === true &&
+      dropToOneWorker?.() === true;
+    if (!fallBack) throw error;
+    console.warn("[Parallel] Chrome has no WebGL context; capturing on one worker");
+  }
 }
 
 /**
@@ -653,6 +492,23 @@ function resolveParallelWorkerTimeoutMs(enabled: boolean): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 30_000;
 }
 
+function createStepBoxReader(box: { current?: string }): () => string | undefined {
+  return () => box.current;
+}
+
+function createSessionStepReader(session: CaptureSession): {
+  readStep: () => string | undefined;
+  detach: () => void;
+} {
+  let active: CaptureSession | undefined = session;
+  return {
+    readStep: () => active?.captureStep,
+    detach: () => {
+      active = undefined;
+    },
+  };
+}
+
 // fallow-ignore-next-line complexity
 async function captureFrameRange(
   session: CaptureSession,
@@ -669,6 +525,7 @@ async function captureFrameRange(
   diagnosticFor: (phase: ParallelWorkerPhase, frameIndex?: number) => ParallelWorkerPhaseDiagnostic,
   onWorkerPhase: ((diagnostic: ParallelWorkerPhaseDiagnostic) => void) | undefined,
   onWorkerOperation?: (diagnostic: ParallelWorkerPhaseDiagnostic) => void,
+  readStep?: () => string | undefined,
 ): Promise<number> {
   let framesCaptured = 0;
   const outputOffset = task.outputFrameOffset ?? 0;
@@ -678,7 +535,7 @@ async function captureFrameRange(
     frameIndex: number,
     operation: () => Promise<T>,
   ): Promise<T> => {
-    const diagnostic = { ...diagnosticFor(phase, frameIndex), readStep: () => session.captureStep };
+    const diagnostic = { ...diagnosticFor(phase, frameIndex), readStep };
     if (framesCaptured === 0) onWorkerPhase?.(diagnostic);
     onWorkerOperation?.(diagnostic);
     return withParallelWorkerDeadline(operation(), diagnostic, phaseTimeoutMs, signal);
@@ -706,7 +563,7 @@ async function captureFrameRange(
     const dbgT0 = Date.now();
     const dbgWin = 40 * stride;
     let prev: { idx: number; encodeResult: Promise<Buffer> } | null = null;
-    for (let i = task.startFrame; i < task.endFrame; i += stride) {
+    for (const i of taskFrameIndices(task)) {
       if (signal?.aborted) throw new Error("Parallel worker cancelled");
       const time = (i * captureOptions.fps.den) / captureOptions.fps.num;
       if (dbg && i < task.startFrame + dbgWin) {
@@ -754,7 +611,7 @@ async function captureFrameRange(
     }
     return framesCaptured;
   }
-  for (let i = task.startFrame; i < task.endFrame; i += stride) {
+  for (const i of taskFrameIndices(task)) {
     if (signal?.aborted) throw new Error("Parallel worker cancelled");
     const time = (i * captureOptions.fps.den) / captureOptions.fps.num;
     const fileFrameIdx = i - outputOffset;
@@ -784,13 +641,14 @@ async function captureFrameRange(
  */
 export function selectVerifySampleIndicesForTask(
   sampleIndices: Iterable<number>,
-  task: Pick<WorkerTask, "startFrame" | "endFrame" | "frameStride">,
+  task: Pick<WorkerTask, "startFrame" | "endFrame" | "frameStride" | "frameBlockSize">,
 ): number[] {
   const stride = task.frameStride ?? 1;
+  const blockSize = task.frameBlockSize ?? 1;
   const selected: number[] = [];
   for (const idx of sampleIndices) {
     if (idx < task.startFrame || idx >= task.endFrame) continue;
-    if ((idx - task.startFrame) % stride !== 0) continue;
+    if ((idx - task.startFrame) % stride >= blockSize) continue;
     selected.push(idx);
   }
   return selected.sort((a, b) => a - b);
@@ -926,7 +784,7 @@ export async function verifyDiskDrawElementSamples(
   if (streaming || session.captureMode !== "drawelement") return;
   const truths = session.deVerifyFrames;
   if (!truths || truths.size === 0) return;
-  const verifyMinDb = resolveDeVerifyMinDb();
+  const verifyMinDb = resolveDeVerifyMinDb(session.config?.captureOverrides?.verifyMinDb);
   const ext = session.options.format === "png" ? "png" : "jpg";
   const offset = task.outputFrameOffset ?? 0;
   for (const idx of selectVerifySampleIndicesForTask(truths.keys(), task)) {
@@ -936,6 +794,14 @@ export async function verifyDiskDrawElementSamples(
     const db = await psnrForDiskSample(framePath, truth, task.workerId, idx);
     if (db === null) continue;
     assertDiskSampleAboveFloor(db, verifyMinDb, idx, task.workerId);
+  }
+}
+
+function dropSetupRejectedCode(failure: unknown): void {
+  let seen = failure;
+  for (let depth = 0; depth < 5 && seen instanceof Error; depth++) {
+    if ("code" in seen && seen.code === "COMPOSITION_SETUP_REJECTED") seen.code = undefined;
+    seen = seen.cause;
   }
 }
 
@@ -959,14 +825,23 @@ async function executeWorkerTask(
   onWorkerOperation?: (diagnostic: ParallelWorkerPhaseDiagnostic) => void,
   gate?: FirstSessionGate,
   onLoaded?: (session: CaptureSession) => Promise<void>,
+  preparation?: SessionPreparation,
+  onCaptureEnded?: () => void,
+  dropToOneWorker?: () => boolean,
+  skipGpuCheck?: boolean,
 ): Promise<WorkerResult> {
   const startTime = Date.now();
   let framesCaptured = 0;
+  let prepared = false;
 
   if (!existsSync(task.outputDir)) mkdirSync(task.outputDir, { recursive: true });
 
   let session: CaptureSession | null = null;
+  let stepReader: ReturnType<typeof createSessionStepReader> | null = null;
   let perf: CapturePerfSummary | undefined;
+  let captureMode: CaptureSession["captureMode"] | undefined;
+  let frameCaptureMode: CaptureSession["captureMode"] | undefined;
+  let launchCaptureMode: CaptureSession["launchCaptureMode"] | undefined;
 
   const needsSeparateBrowsers = shouldDisableBrowserPoolForParallelWorker({ parallel });
   const workerConfig: Partial<EngineConfig> | undefined = needsSeparateBrowsers
@@ -991,8 +866,12 @@ async function executeWorkerTask(
     canvasDrawElement,
     gpuBackend,
   });
-  const runPhase = <T>(phase: ParallelWorkerPhase, operation: () => Promise<T>): Promise<T> => {
-    const diagnostic = diagnosticFor(phase);
+  const runPhase = <T>(
+    phase: ParallelWorkerPhase,
+    operation: () => Promise<T>,
+    readStep?: () => string | undefined,
+  ): Promise<T> => {
+    const diagnostic = { ...diagnosticFor(phase), readStep };
     onWorkerPhase?.(diagnostic);
     return withParallelWorkerDeadline(operation(), diagnostic, phaseTimeoutMs, signal);
   };
@@ -1021,32 +900,57 @@ async function executeWorkerTask(
       "browser_probe",
       async () => (await activeSession.browser?.version?.().catch(() => "unknown")) ?? "unknown",
     );
-    await runPhase("session_init", async () => {
-      // Worker-0-only SwiftShader assertion — see `shouldVerifyWorkerGpu` and #955.
-      if (shouldVerifyWorkerGpu(task.workerId, workerConfig)) {
-        await assertSwiftShader(activeSession.page, readWebGlVendorInfoFromCanvas);
-      }
-      await initializeSession(activeSession);
-      await onLoaded?.(activeSession);
-      if (gate) await (task.workerId === 0 ? gate.verify(activeSession) : gate.wait());
-    });
+    const initStep: { current?: string } = {};
+    await runPhase(
+      "session_init",
+      async () => {
+        // Worker-0-only SwiftShader assertion — see `shouldVerifyWorkerGpu` and #955.
+        if (!skipGpuCheck && shouldVerifyWorkerGpu(task.workerId, workerConfig)) {
+          initStep.current = "GPU check";
+          await verifyWorkerGpu(activeSession.page, workerConfig, dropToOneWorker);
+        }
+        initStep.current = "page load";
+        await initializeSession(activeSession);
+        captureMode = activeSession.captureMode;
+        launchCaptureMode = activeSession.launchCaptureMode;
+        if (onLoaded) {
+          initStep.current = "memory fit";
+          await onLoaded(activeSession);
+        }
+        if (preparation) {
+          initStep.current = "session preparation";
+          await preparation.prepare(activeSession, task.workerId);
+        }
+        prepared = true;
+        if (gate) {
+          initStep.current = task.workerId === 0 ? "verify gate" : "waiting for worker 0's check";
+          await (task.workerId === 0 ? gate.verify(activeSession) : gate.wait());
+        }
+      },
+      createStepBoxReader(initStep),
+    );
     canvasDrawElement = activeSession.captureMode === "drawelement";
     gpuBackend = activeSession.gpuRenderer ?? "unknown";
     logParDebug(
       () =>
         `[par:w${task.workerId}] init done (mode=${session?.captureMode} workerEncode=${session?.workerEncodeEnabled === true})`,
     );
+    stepReader = createSessionStepReader(activeSession);
     framesCaptured = await captureFrameRange(
       activeSession,
       task,
       captureOptions,
       signal,
-      onFrameCaptured,
+      (workerId, frameIndex, landedFrame) => {
+        frameCaptureMode = activeSession.captureMode;
+        onFrameCaptured?.(workerId, frameIndex, landedFrame);
+      },
       onFrameBuffer,
       phaseTimeoutMs,
       diagnosticFor,
       onWorkerPhase,
       onWorkerOperation,
+      stepReader.readStep,
     );
 
     await verifyDiskDrawElementSamples(activeSession, task, Boolean(onFrameBuffer));
@@ -1058,12 +962,17 @@ async function executeWorkerTask(
       startFrame: task.startFrame,
       endFrame: task.endFrame,
       frameStride: task.frameStride,
+      frameBlockSize: task.frameBlockSize,
       durationMs: Date.now() - startTime,
       perf,
+      captureMode,
+      frameCaptureMode,
+      launchCaptureMode,
       pageErrorLines: pageErrorLinesOf(activeSession),
     };
   } catch (error) {
     if (task.workerId === 0) gate?.fail(error);
+    if (!prepared) preparation?.missed(task.workerId);
     const diagnostics = session ? selectWorkerDiagnostics(session.browserConsoleBuffer) : [];
     const workerDiagnostic: CaptureWorkerDiagnostic = {
       workerId: task.workerId,
@@ -1072,8 +981,11 @@ async function executeWorkerTask(
       endFrame: task.endFrame,
       lines: diagnostics,
     };
-    const failure = classifyCaptureFailure(error, {
-      signal,
+    const verdict = signal?.aborted
+      ? await stalledSessionFailure(session, error, signal.reason)
+      : sessionFailure(session, error);
+    const failure = classifyCaptureFailure(verdict, {
+      signal: verdict === error ? signal : undefined,
       workerDiagnostics: [workerDiagnostic],
       pageErrorLines: session ? pageErrorLinesOf(session) : undefined,
     });
@@ -1084,14 +996,20 @@ async function executeWorkerTask(
       startFrame: task.startFrame,
       endFrame: task.endFrame,
       frameStride: task.frameStride,
+      frameBlockSize: task.frameBlockSize,
       durationMs: Date.now() - startTime,
       perf,
+      captureMode,
+      frameCaptureMode,
+      launchCaptureMode,
       error: failure.message,
       diagnostics: diagnostics.length > 0 ? diagnostics : undefined,
       pageErrorLines: session ? pageErrorLinesOf(session) : undefined,
       failure,
     };
   } finally {
+    stepReader?.detach();
+    onCaptureEnded?.();
     if (session) await closeCaptureSession(session).catch(() => {});
   }
 }
@@ -1140,6 +1058,24 @@ export interface ParallelCaptureHooks {
   onWorkerOperation?: (diagnostic: ParallelWorkerPhaseDiagnostic) => void;
   /** Worker 0 runs this on its initialised session; the other workers wait for it. A rejection fails the pool. */
   verifyFirstSession?: (session: CaptureSession) => Promise<void>;
+  /**
+   * Every worker runs this on its initialised session, before the first-session check. `workerCount` is how many
+   * workers the pool runs once memory has capped it. A rejection fails that worker.
+   */
+  prepareSession?: (
+    session: CaptureSession,
+    worker: { workerId: number; workerCount: number },
+  ) => Promise<void>;
+  /** A worker failed before it finished `prepareSession`, so its share will not arrive. */
+  onSessionUnprepared?: (workerId: number) => void;
+  /** Post-draw per-browser RSS already measured during calibration; allows launching workers in parallel. */
+  knownBrowserRssMb?: number;
+  knownSoftwareGpuVerified?: boolean;
+}
+
+interface SessionPreparation {
+  prepare: (session: CaptureSession, workerId: number) => Promise<void>;
+  missed: (workerId: number) => void;
 }
 
 interface FirstSessionGate {
@@ -1211,6 +1147,74 @@ export function createPoolFailureHandler(args: {
 }
 
 /**
+ * Adds up each worker's latest browser memory sample. The worker count is sized from one browser after load, and a
+ * page can keep growing while it is captured; past the stop share the pool fails as memory exhaustion, which the
+ * caller can retry with fewer workers, instead of the container being killed with everything else in it. A worker that
+ * has captured its frames is released, so a closing browser's last sample is not counted against the ones still
+ * running. `workerCount` is the browsers started so far: while one worker is left running there is no smaller pool
+ * to retry with, and the watch never stops it.
+ */
+export function createCaptureMemoryWatch(
+  onExceeded: (failure: CaptureFailure) => void,
+  workerCount: () => number,
+  totalMemoryMb: number = getSystemTotalMb(),
+): {
+  record: (workerId: number, stats: ChromeMemoryStats) => void;
+  release: (workerId: number) => void;
+} {
+  const latestMb = new Map<number, number>();
+  const stopAtMb = totalMemoryMb * CAPTURE_MEMORY_STOP_SHARE;
+  const released = new Set<number>();
+  let exceeded = false;
+  const record = (workerId: number, stats: ChromeMemoryStats) => {
+    // A session takes one last sample as it closes, after its worker was released.
+    if (exceeded || stats.rssLastMb === undefined || released.has(workerId)) return;
+    latestMb.set(workerId, stats.rssLastMb);
+    if (workerCount() - released.size <= 1) return;
+    const browsersMb = Math.round([...latestMb.values()].reduce((sum, mb) => sum + mb, 0));
+    if (browsersMb <= stopAtMb) return;
+    exceeded = true;
+    console.warn("[Parallel] capture stopped before memory ran out", {
+      browsersMb,
+      totalMemoryMb,
+      perWorkerMb: Object.fromEntries(latestMb),
+    });
+    const running = workerCount() - released.size;
+    const largestMb = Math.round(Math.max(...latestMb.values()));
+    onExceeded(
+      new CaptureFailure({
+        kind: "memory_exhaustion",
+        message: `[Parallel] capture memory limit reached: ${running} browsers at ${browsersMb} MB of ${totalMemoryMb} MB, largest ${largestMb} MB`,
+      }),
+    );
+  };
+  const release = (workerId: number) => {
+    released.add(workerId);
+    latestMb.delete(workerId);
+  };
+  return { record, release };
+}
+
+// Each number is bounded so that reading a message costs time in step with its length.
+const CAPTURE_MEMORY_STOP_SIZES =
+  /\b(\d{1,9}) browsers at \d{1,9} MB of (\d{1,9}) MB, largest (\d{1,9}) MB/;
+
+/** Workers to retry with after the pool's own memory stop; one when its message carries no sizes. */
+export function captureMemoryRetryWorkers(error: unknown): number | undefined {
+  const message = error instanceof Error ? error.message : "";
+  if (!/capture memory limit reached/i.test(message)) return undefined;
+  const sizes = CAPTURE_MEMORY_STOP_SIZES.exec(message);
+  if (!sizes) return MIN_WORKERS;
+  const [running, totalMemoryMb, largestMb] = sizes.slice(1).map(Number) as [
+    number,
+    number,
+    number,
+  ];
+  const fit = workersWithinMemory(running, largestMb, totalMemoryMb);
+  return Math.max(MIN_WORKERS, Math.min(running - 1, fit));
+}
+
+/**
  * Worker 0 loads the page alone; its browser's memory then caps how many more launch, so a heavy page cannot
  * start more browsers than the container holds. The others start when worker 0 is loaded or has failed.
  */
@@ -1220,27 +1224,101 @@ async function launchWithinMemory(
     task: WorkerTask,
     onLoaded?: (session: CaptureSession) => Promise<void>,
   ) => Promise<WorkerResult>,
+  drawnRssMb: () => Promise<number | undefined>,
+  knownBrowserRssMb?: number,
 ): Promise<WorkerResult[]> {
   const [first] = tasks;
   if (!first || tasks.length === 1) return Promise.all(tasks.map((task) => run(task)));
   const requested = tasks.length;
+  if (knownBrowserRssMb !== undefined && knownBrowserRssMb > 0) {
+    const keep = workersWithinMemory(requested, knownBrowserRssMb);
+    if (shrinkTasks(tasks, keep)) {
+      console.warn("[Parallel] capture workers capped to fit memory", {
+        requested,
+        keep,
+        browserRssMb: knownBrowserRssMb,
+      });
+    }
+    return Promise.all(tasks.map((task) => run(task)));
+  }
   let release!: () => void;
   const loaded = new Promise<void>((resolve) => (release = resolve));
   const firstResult = run(first, async (session) => {
     await session.chromeMemory?.sampleOnce();
     const browserRssMb = session.chromeMemory?.stats().rssLastMb;
-    const keep = workersWithinMemory(requested, browserRssMb);
+    let keep = workersWithinMemory(requested, browserRssMb);
+    // One worker is the floor: a probe could not lower it, and its browser would sit beside worker 0's.
+    const drawn = keep > MIN_WORKERS && keep < requested ? await drawnRssMb() : undefined;
+    keep = workersWithinMemory(keep, drawn);
     if (shrinkTasks(tasks, keep)) {
       console.warn("[Parallel] capture workers capped to fit memory", {
         requested,
         keep,
         browserRssMb,
+        drawnRssMb: drawn,
       });
     }
     release();
   }).finally(release);
   await loaded;
   return Promise.all([firstResult, ...tasks.slice(1).map((task) => run(task))]);
+}
+
+const MEMORY_PROBE_MS = 30_000;
+
+/**
+ * Memory of a throwaway browser that drew the middle frame; undefined when that fails or takes too long. Never a
+ * capture page: the seek back to its first frame changes what a page with one-way callbacks draws.
+ */
+async function measureDrawnRssMb(
+  serverUrl: string,
+  workDir: string,
+  time: number,
+  options: CaptureOptions,
+  config: Partial<EngineConfig> | undefined,
+  signal: AbortSignal,
+  limitMs: number,
+): Promise<number | undefined> {
+  const launch = createCaptureSession(
+    serverUrl,
+    join(workDir, "memory-probe"),
+    { ...options, onMemorySample: undefined },
+    null,
+    { ...config, enableBrowserPool: false, staticFrameDedup: false },
+  );
+  const measured = launch.then(async (session) => {
+    await initializeSession(session);
+    await seekDeVerifyTruth(session.page, time, false);
+    await session.chromeMemory?.sampleOnce();
+    return session.chromeMemory?.stats().rssLastMb;
+  });
+  let opened = false;
+  void launch.then(
+    () => (opened = true),
+    () => {},
+  );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stopped = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), limitMs);
+    if (signal.aborted) resolve(undefined);
+    signal.addEventListener("abort", () => resolve(undefined), { once: true });
+  });
+  const rss = await Promise.race([measured.catch(() => undefined), stopped]);
+  clearTimeout(timer);
+  const closing = launch.then(closeCaptureSession).catch(() => {});
+  if (opened) await closing;
+  return rss;
+}
+
+function parallelKnownBrowserRssMb(
+  hooks: ParallelCaptureHooks | undefined,
+  config: Partial<EngineConfig> | undefined,
+): number | undefined {
+  const needsWorker0GpuCheck =
+    config?.allowNoWebGlFallback === true &&
+    shouldVerifyWorkerGpu(0, config) &&
+    hooks?.knownSoftwareGpuVerified !== true;
+  return !hooks?.verifyFirstSession && !needsWorker0GpuCheck ? hooks?.knownBrowserRssMb : undefined;
 }
 
 export async function executeParallelCapture(
@@ -1260,10 +1338,7 @@ export async function executeParallelCapture(
   // task spans nearly the full range while only actually capturing 1/stride
   // of it — dividing by stride here matches the loop in `captureFrameRange`
   // (`i += stride`) so progress doesn't plateau at ~1/workerCount.
-  const totalFrames = tasks.reduce(
-    (sum, t) => sum + Math.ceil((t.endFrame - t.startFrame) / (t.frameStride ?? 1)),
-    0,
-  );
+  const totalFrames = tasks.reduce((sum, t) => sum + expectedFramesForTask(t), 0);
   const workerProgress = new Map<number, number>();
   const workerPhases = new Map<number, ParallelWorkerPhaseDiagnostic>();
 
@@ -1318,11 +1393,38 @@ export async function executeParallelCapture(
   });
   const onFailure = failureHandler.onFailure;
   const gate = hooks?.verifyFirstSession && createFirstSessionGate(hooks.verifyFirstSession);
-  const results = await launchWithinMemory(tasks, (task, onLoaded) =>
-    executeWorkerTask(
+  const prepareSession = hooks?.prepareSession;
+  const preparation: SessionPreparation | undefined = prepareSession && {
+    prepare: (session, workerId) =>
+      prepareSession(session, { workerId, workerCount: tasks.length }),
+    missed: (workerId) => hooks?.onSessionUnprepared?.(workerId),
+  };
+  const collected: CapturePerfSummary[] = [];
+  // Worker 0 samples its memory before the pool is fitted, so the watch counts the browsers started, not asked for.
+  let started = 0;
+  const watchMemory = createCaptureMemoryWatch(onFailure, () => started);
+  // A setup that already passed in one session of this render can pass again, so a later rejection is not final.
+  let aSessionWasReady = false;
+  const runTask = (task: WorkerTask, afterLoad?: (session: CaptureSession) => Promise<void>) => {
+    const onLoaded = async (session: CaptureSession) => {
+      aSessionWasReady = true;
+      await afterLoad?.(session);
+    };
+    const onFailure = (failure: CaptureFailure) => {
+      if (aSessionWasReady) dropSetupRejectedCode(failure);
+      failureHandler.onFailure(failure);
+    };
+    started++;
+    return executeWorkerTask(
       task,
       serverUrl,
-      workerCaptureOptions,
+      {
+        ...workerCaptureOptions,
+        onMemorySample: (stats) => {
+          watchMemory.record(task.workerId, stats);
+          workerCaptureOptions.onMemorySample?.(stats);
+        },
+      },
       createBeforeCaptureHook,
       workerSignal,
       onFrameCaptured,
@@ -1334,7 +1436,39 @@ export async function executeParallelCapture(
       hooks?.onWorkerOperation,
       gate,
       onLoaded,
-    ),
+      preparation,
+      () => watchMemory.release(task.workerId),
+      // Worker 0 checks the GPU before its peers launch, so the pool can still shrink.
+      () => tasks.length === 1 || shrinkTasks(tasks, 1),
+      hooks?.knownSoftwareGpuVerified === true,
+    ).then((result) =>
+      result.perf ? { ...result, perf: retainCapturePerf(collected, result.perf) } : result,
+    );
+  };
+  const firstFrame = Math.min(...tasks.map((task) => task.startFrame));
+  const endFrame = Math.max(...tasks.map((task) => task.endFrame));
+  const middle =
+    (Math.floor((firstFrame + endFrame) / 2) * captureOptions.fps.den) / captureOptions.fps.num;
+  // The probe runs inside worker 0's page setup, so it leaves half of that step's limit, where there is one.
+  const setupLimitMs = resolveParallelWorkerTimeoutMs(
+    Boolean(parallel && onFrameBuffer && config?.useDrawElement),
+  );
+  const probeLimitMs =
+    setupLimitMs > 0 ? Math.min(MEMORY_PROBE_MS, setupLimitMs / 2) : MEMORY_PROBE_MS;
+  const results = await launchWithinMemory(
+    tasks,
+    runTask,
+    () =>
+      measureDrawnRssMb(
+        serverUrl,
+        workDir,
+        middle,
+        captureOptions,
+        config,
+        workerSignal,
+        probeLimitMs,
+      ),
+    parallelKnownBrowserRssMb(hooks, config),
   );
 
   flagSilentWorkerExits(results);
@@ -1345,12 +1479,24 @@ export async function executeParallelCapture(
     const representative =
       failureHandler.firstFatalFailure() ?? errors.find((result) => result.failure)?.failure;
     const workerDiagnostics = errors.flatMap((result) => result.failure?.workerDiagnostics ?? []);
+    // A failure the pool raised itself (the memory watch) is in no worker's result: name it ahead of the workers' own.
+    const poolReason =
+      representative && !errors.some((result) => result.failure === representative)
+        ? `${representative.message}; `
+        : "";
     throw new CaptureFailure({
       kind: representative?.kind ?? "io",
-      message: `[Parallel] Capture failed: ${errorMessages}`,
+      message: `[Parallel] Capture failed: ${poolReason}${errorMessages}`,
       cause: representative,
       workerDiagnostics,
       pageErrorLines: [...new Set(results.flatMap((result) => result.pageErrorLines ?? []))],
+      sessionModes: results.flatMap((result) => (result.captureMode ? [result.captureMode] : [])),
+      frameModes: results.flatMap((result) =>
+        result.frameCaptureMode ? [result.frameCaptureMode] : [],
+      ),
+      launchModes: results.flatMap((result) =>
+        result.frameCaptureMode && result.launchCaptureMode ? [result.launchCaptureMode] : [],
+      ),
     });
   }
 
@@ -1361,6 +1507,7 @@ export async function mergeWorkerFrames(
   workDir: string,
   tasks: WorkerTask[],
   outputDir: string,
+  onlyPaths?: ReadonlySet<string>,
 ): Promise<number> {
   if (!existsSync(outputDir)) mkdirSync(outputDir, { recursive: true });
 
@@ -1374,6 +1521,7 @@ export async function mergeWorkerFrames(
 
     const files = readdirSync(task.outputDir)
       .filter((f) => f.startsWith("frame_") && (f.endsWith(".jpg") || f.endsWith(".png")))
+      .filter((f) => !onlyPaths || onlyPaths.has(resolve(task.outputDir, f)))
       .sort();
     const copyTasks = files.map(async (file) => {
       const sourcePath = join(task.outputDir, file);

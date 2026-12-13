@@ -5,6 +5,7 @@ import { withWorkerPageErrors } from "./perfSummary.js";
 
 export class CaptureStageError extends CaptureFailure {
   readonly browserConsole: string[];
+  memoryRetryUsed = false;
 
   constructor(input: { cause: unknown; browserConsole: string[] }) {
     const classified = classifyCaptureFailure(input.cause);

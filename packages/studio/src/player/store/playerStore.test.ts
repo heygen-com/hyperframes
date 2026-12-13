@@ -15,7 +15,7 @@ function expectResettableDefaults(state: ReturnType<typeof usePlayerStore.getSta
 
 describe("usePlayerStore", () => {
   beforeEach(() => {
-    usePlayerStore.getState().reset();
+    usePlayerStore.setState(usePlayerStore.getInitialState());
   });
 
   describe("initial state", () => {

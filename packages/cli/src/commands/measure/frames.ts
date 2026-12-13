@@ -198,7 +198,7 @@ export default defineCommand({
     },
     width: {
       type: "string",
-      description: `Picture width in pixels (default ${TILE_W}; 0 keeps the ROI's size)`,
+      description: `Picture width in pixels (default ${TILE_W}, with --at the ROI's size; 0 keeps the ROI's size)`,
     },
     roi: roiArg,
     out: outArg,

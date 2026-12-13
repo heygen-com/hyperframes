@@ -1,4 +1,5 @@
 import { readFileSync, realpathSync, statSync } from "node:fs";
+import { fromEmptyFolder } from "@hyperframes/parsers/ff-binaries";
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import {
   HF_AUDIO_AUTOMATION_ATTR,
@@ -8,13 +9,14 @@ import {
 import { HF_AUDIO_FX_ATTR, parseAudioFxChain } from "@hyperframes/core/audio-fx";
 import { HF_AUDIO_GROUP_ATTR } from "@hyperframes/core/audio-groups";
 import { byStart, type ClipFact, type ClipLane } from "@hyperframes/core/clip-facts";
-import { fpsToNumber, parseFpsWithDefault, parseNumeric } from "@hyperframes/core";
+import { fpsToNumber, parseFpsWithDefault } from "@hyperframes/core";
 import { findSyncPartner, readLinkTiming, syncOffsetFrames } from "@hyperframes/core/media-link";
 import {
   namesAnotherNetworkRoot,
   resolveAuthoredAssetFile,
 } from "@hyperframes/parsers/asset-resolution";
 import { readCompositionFps } from "../utils/compositionFps.js";
+import { parseNumeric } from "@hyperframes/parsers/composition-contract";
 import {
   readMediaOffsetSeconds,
   readPlaybackRate,
@@ -27,7 +29,11 @@ import {
   topLevelElements,
   trackKindOf,
   type TrackKind,
-} from "@hyperframes/parsers";
+} from "@hyperframes/parsers/top-level-elements";
+import {
+  resolveReferencedDuration,
+  resolveReferencedStart,
+} from "@hyperframes/parsers/reference-resolver";
 import { firstTemplateContent } from "@hyperframes/parsers/sub-composition-validity";
 import { toDomNode, type DomNode } from "./domStructure.js";
 import {
@@ -37,12 +43,6 @@ import {
   resolveMediaStartSeconds,
   type HostSlot,
 } from "@hyperframes/core/media-timing";
-import {
-  extractAudioMetadata,
-  extractMediaMetadata,
-  resolveReferencedDuration,
-  resolveReferencedStart,
-} from "@hyperframes/engine";
 
 /** How `duration` was determined: the parsers resolver's names for media, "inner" for a composition host. */
 export type DurationSource = MediaDurationSource | "inner";
@@ -157,9 +157,11 @@ interface DocScope {
 /** Source length in seconds of a media file. ffprobe in production; tests pass a recorded fake. */
 export type MeasureMedia = (file: string, tag: MediaTag) => Promise<number>;
 
-const measureWithFfprobe: MeasureMedia = async (file, tag) =>
-  (tag === "audio" ? await extractAudioMetadata(file) : await extractMediaMetadata(file))
+const measureWithFfprobe: MeasureMedia = async (file, tag) => {
+  const { extractAudioMetadata, extractMediaMetadata } = await import("@hyperframes/engine");
+  return (tag === "audio" ? await extractAudioMetadata(file) : await extractMediaMetadata(file))
     .durationSeconds;
+};
 
 const MEDIA_TAG = /^(video|audio|img)$/;
 const PROBE_CONCURRENCY = 4;
@@ -488,10 +490,18 @@ function projectFps(source: string): number {
 }
 
 /** Needs a global DOMParser (`ensureDOMParser`). Reads `index.html` and one level of sub-compositions. */
-export async function describeProject(
+export function describeProject(
   indexPath: string,
   measure: MeasureMedia = measureWithFfprobe,
   sourceOverrides: ReadonlyMap<string, string> = new Map(),
+): Promise<ProjectTimeline> {
+  return fromEmptyFolder(() => describeProjectAt(resolve(indexPath), measure, sourceOverrides));
+}
+
+async function describeProjectAt(
+  indexPath: string,
+  measure: MeasureMedia,
+  sourceOverrides: ReadonlyMap<string, string>,
 ): Promise<ProjectTimeline> {
   const projectDir = dirname(indexPath);
   const source = sourceOverrides.get(basename(indexPath)) ?? readFileSync(indexPath, "utf-8");

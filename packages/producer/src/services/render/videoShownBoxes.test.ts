@@ -39,7 +39,7 @@ function page(ranges: unknown, error?: Error): Page {
       calls += 1;
       if (calls > 1) return undefined; // the seek back to 0
       if (error) throw error;
-      return ranges;
+      return { boxes: ranges, fullSize: [], everyFullSize: false };
     },
   } as unknown as Page;
 }

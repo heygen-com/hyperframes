@@ -5,12 +5,14 @@ import {
   mkdirSync,
   mkdtempSync,
   openSync,
+  symlinkSync,
   truncateSync,
+  unlinkSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { getFfprobeBinary } from "./ffmpegBinaries.js";
 import {
@@ -413,6 +415,62 @@ describe("playlistLeavesItsFolder", () => {
     const list = withBeside(writeFixture("clip.m3u8", contents), ...beside);
     expect(await playlistLeavesItsFolder(list)).toBe(false);
   });
+
+  it.skipIf(process.platform === "win32")("judges a segment by its real path", async () => {
+    const root = mkdtempSync(join(tmpdir(), "hf-playlist-real-"));
+    mkdirSync(join(root, "caf\u00e9"));
+    symlinkSync(join(root, "caf\u00e9"), join(root, "alias"));
+    const list = join(root, "alias", "clip.m3u8");
+    writeFileSync(list, hls("#EXTINF:1,", "seg.ts", "#EXTINF:1,", "other.ts"));
+    withBeside(list, "seg.ts", "other.ts");
+    expect(await playlistLeavesItsFolder(list)).toBe(false);
+
+    writeFileSync(join(root, "elsewhere.ts"), "media");
+    unlinkSync(join(root, "caf\u00e9", "other.ts"));
+    symlinkSync(join(root, "elsewhere.ts"), join(root, "caf\u00e9", "other.ts"));
+    expect(await playlistLeavesItsFolder(list)).toBe(true);
+
+    // The OS follows a link before it applies the ".." after it.
+    mkdirSync(join(root, "away", "sub"), { recursive: true });
+    writeFileSync(join(root, "away", "seg.ts"), "media");
+    symlinkSync(join(root, "away", "sub"), join(root, "caf\u00e9", "link"));
+    writeFileSync(list, hls("#EXTINF:1,", "link/../seg.ts"));
+    expect(await playlistLeavesItsFolder(list)).toBe(true);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "refuses a link to a private file in a folder with a non-ASCII name",
+    async () => {
+      const dir = join(mkdtempSync(join(tmpdir(), "hf-playlist-utf8-")), "café");
+      mkdirSync(dir);
+      writeFileSync(join(dir, ".env"), "TOKEN=1");
+      symlinkSync(join(dir, ".env"), join(dir, "seg.ts"));
+      const list = join(dir, "clip.m3u8");
+      writeFileSync(list, hls("#EXTINF:1,", "seg.ts"));
+      expect(await playlistLeavesItsFolder(list)).toBe(true);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "refuses a link to a private file in a folder whose name is not UTF-8",
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), "hf-playlist-bytes-"));
+      const name = Buffer.from([0x63, 0x61, 0x66, 0xe9]);
+      const dir = Buffer.concat([Buffer.from(`${root}/`), name]);
+      try {
+        mkdirSync(dir);
+      } catch {
+        return; // macOS refuses a name that is not UTF-8; Linux runs this
+      }
+      writeFileSync(join(root, ".env"), "TOKEN=1");
+      symlinkSync("../.env", Buffer.concat([dir, Buffer.from("/seg.ts")]));
+      const list = join(root, "clip.m3u8");
+      const entry = Buffer.concat([name, Buffer.from("/seg.ts")]);
+      const [head, tail] = hls("#EXTINF:1,", "@").split("@");
+      writeFileSync(list, Buffer.concat([Buffer.from(head!), entry, Buffer.from(tail!)]));
+      expect(await playlistLeavesItsFolder(list)).toBe(true);
+    },
+  );
 });
 
 describe("playlistLeavesItsFolder takes time linear in the list, and bounds the walk", () => {
@@ -1126,4 +1184,38 @@ describe("playlistLeavesItsFolder decrypts HLS segments only inside its limits",
       expect(Date.now() - started).toBeLessThan(45_000);
     },
   );
+});
+
+describe("playlistLeavesItsFolder refuses entries ffmpeg opens without joining them to the list's folder", () => {
+  const hls = (...lines: string[]) => ["#EXTM3U", ...lines, "#EXT-X-ENDLIST"].join("\n");
+
+  /** The tree, plus a media file at the name the entry would have if it were joined to `list`'s folder. */
+  function withListRelativeFile(
+    files: Record<string, string>,
+    list: string,
+    entry: string,
+  ): string {
+    const top = writeTree(files);
+    const joined = resolve(dirname(join(dirname(top), list)), entry);
+    mkdirSync(dirname(joined), { recursive: true });
+    writeFileSync(joined, "media");
+    return top;
+  }
+
+  it.each([
+    ["a backslash before the colon, POSIX separators", "a\\:b/../seg.ts"],
+    ["a backslash before the colon, Windows separators", "a\\:b\\..\\seg.ts"],
+    ["an encoded backslash and colon", "a%5C%3Ab/../seg.ts"],
+    ["a :// after the first segment", "sub/x://y/../../seg.ts"],
+  ])("refuses %s at the top and in a list three folders down", async (_name, entry) => {
+    const top = withListRelativeFile({ "clip.m3u8": hls(entry) }, "clip.m3u8", entry);
+    expect(await playlistLeavesItsFolder(top)).toBe(true);
+    const inner = "d1/d2/d3/inner.m3u8";
+    const nested = withListRelativeFile(
+      { "clip.m3u8": hls(inner), [inner]: hls(entry) },
+      inner,
+      entry,
+    );
+    expect(await playlistLeavesItsFolder(nested)).toBe(true);
+  });
 });

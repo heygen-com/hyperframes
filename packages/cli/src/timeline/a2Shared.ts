@@ -20,17 +20,9 @@ import { parseTimeExpression } from "./timeExpr.js";
 import { setCommandExitCode } from "../utils/commandResult.js";
 import { parseSetAssignments, type SetAssignment } from "./a2Mutations.js";
 import { jsonFailure } from "../utils/jsonError.js";
+import { FIELDS_READ_BY_VERB, type MutationVerb } from "./verbFields.js";
 
-export type MutationVerb = "move" | "trim" | "split" | "delete" | "set" | "duplicate";
-
-export const FIELDS_READ_BY_VERB: Record<MutationVerb, readonly string[]> = {
-  move: ["time", "overwrite"],
-  trim: ["start", "end", "duration", "overwrite"],
-  split: ["time"],
-  delete: ["start", "end"],
-  set: ["volume", "rate", "track"],
-  duplicate: ["at"],
-};
+export { FIELDS_READ_BY_VERB, type MutationVerb };
 
 export type MutationDecision =
   | { ok: true; after: string; nextStart: number; nextDuration: number }

@@ -98,9 +98,20 @@ export function matchCombo(e: ComboEvent, c: Combo): boolean {
   return modsOk && (c.named ? namedMatches(e, c.key) : charMatches(e, c));
 }
 
+export const isMacPlatform = (): boolean =>
+  typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
+
+type Modifiers = Partial<Pick<Combo, "mod" | "meta" | "ctrl" | "alt" | "shift">>;
+
+export function formatModifiers(m: Modifiers): string {
+  if (isMacPlatform())
+    return `${m.ctrl ? "⌃" : ""}${m.alt ? "⌥" : ""}${m.mod || m.meta ? "⌘" : ""}${m.shift ? "⇧" : ""}`;
+  return `${m.ctrl || m.mod ? "Ctrl+" : ""}${m.meta ? "Meta+" : ""}${m.alt ? "Alt+" : ""}${m.shift ? "Shift+" : ""}`;
+}
+
 export function formatCombo(c: Combo): string {
-  const mods = `${c.ctrl ? "⌃" : ""}${c.alt ? "⌥" : ""}${c.mod || c.meta ? "⌘" : ""}${c.shift ? "⇧" : ""}`;
-  return mods + (SYMBOL[c.key] ?? (c.named ? c.key : c.key.toUpperCase()));
+  const symbol = c.key === "Backspace" && !isMacPlatform() ? "Backspace" : SYMBOL[c.key];
+  return formatModifiers(c) + (symbol ?? (c.named ? c.key : c.key.toUpperCase()));
 }
 
 /** Two combos clash when one press could satisfy both; Cmd and Ctrl both count as mod. */

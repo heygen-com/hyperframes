@@ -202,11 +202,13 @@ export function useDomSelection({
             setRightPanelTab("design");
           }
         }
-        announceTimelineSelection(nextGroup, nextSelection, isAdditiveSelection);
+        if (options?.announce !== false) {
+          announceTimelineSelection(nextGroup, nextSelection, isAdditiveSelection);
+        }
         return;
       }
 
-      announceTimelineSelection([], null);
+      if (options?.announce !== false) announceTimelineSelection([], null);
     },
     [announceTimelineSelection, setRightCollapsed, setRightPanelTab],
   );
@@ -395,6 +397,7 @@ export function useDomSelection({
         applyDomSelection(nextSelection, {
           revealPanel: false,
           preserveGroup: true,
+          announce: false,
         });
       }
     },

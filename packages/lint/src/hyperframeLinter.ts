@@ -1,3 +1,4 @@
+import { htmlReadUnlikeBrowserFinding } from "./readableHtml.js";
 import type {
   HyperframeLintFinding,
   HyperframeLintResult,
@@ -21,6 +22,8 @@ import { slideshowRules } from "./rules/slideshow";
 import { structureRules } from "./rules/structure";
 import { shaderRules } from "./rules/shaders";
 import { rootPathRules } from "./rules/rootPaths";
+import { layerRules } from "./rules/layers";
+import { joinedScriptRules } from "./rules/joinedScripts";
 
 // Rules are grouped by source module so a timing can be attributed to
 // something a human can act on. Individual rules stay anonymous: an
@@ -50,6 +53,8 @@ const RULE_GROUPS: ReadonlyArray<{
   { group: "structure", rules: structureRules },
   { group: "shaders", rules: shaderRules },
   { group: "rootPaths", rules: rootPathRules },
+  { group: "layers", rules: layerRules },
+  { group: "joinedScripts", rules: joinedScriptRules },
 ];
 
 /**
@@ -100,7 +105,11 @@ async function runRules(
   for (const { group, rules } of RULE_GROUPS) {
     for (let index = 0; index < rules.length; index++) {
       const ruleStartedAt = performance.now();
-      const produced = await Promise.resolve(rules[index]!(ctx));
+      const maybe = rules[index]!(ctx);
+      const produced =
+        maybe && typeof (maybe as PromiseLike<unknown>).then === "function"
+          ? await maybe
+          : (maybe as readonly HyperframeLintFinding[]);
       const ruleMs = performance.now() - ruleStartedAt;
 
       groupMs[group] = (groupMs[group] ?? 0) + ruleMs;
@@ -135,32 +144,52 @@ export async function lintHyperframeHtml(
   options: HyperframeLinterOptions = {},
 ): Promise<HyperframeLintResult> {
   const startedAt = performance.now();
+  const refusal = htmlReadUnlikeBrowserFinding(html);
+  if (refusal) {
+    const finding = options.filePath ? { ...refusal, file: options.filePath } : refusal;
+    return {
+      ok: false,
+      errorCount: 1,
+      warningCount: 0,
+      infoCount: 0,
+      findings: [finding],
+      timings: {
+        totalMs: performance.now() - startedAt,
+        groupMs: {},
+        slowestRule: "",
+        slowestRuleMs: 0,
+      },
+    };
+  }
   const ctx = buildLintContext(html, options);
   const { findings: rawFindings, timings } = await runRules(ctx, options.filePath);
-  const locate = createSourceLocator(html);
-  const findings = rawFindings.map((finding) => {
-    if (
-      finding.line !== undefined ||
-      finding.code === "shader_unbounded_cosine_pow" ||
-      finding.code === "invalid_inline_script_syntax" ||
-      finding.code === "non_deterministic_code" ||
-      [
-        "gsap_infinite_repeat",
-        "gsap_repeat_ceil_overshoot",
-        "gsap_repeat_floor_unclamped",
-      ].includes(finding.code)
-    )
-      return finding;
-    // External CSS has its own source coordinates; never attribute it to the HTML document.
-    if (
-      finding.snippet &&
-      options.externalStyles?.some((style) =>
-        style.content.replace(/\s+/g, " ").includes(finding.snippet!.replace(/\.\.\.$/, "")),
-      )
-    )
-      return finding;
-    return { ...finding, ...locate(finding) };
-  });
+  const locate = rawFindings.length > 0 ? createSourceLocator(html) : null;
+  const findings =
+    rawFindings.length === 0
+      ? []
+      : rawFindings.map((finding) => {
+          if (
+            finding.line !== undefined ||
+            finding.code === "shader_unbounded_cosine_pow" ||
+            finding.code === "invalid_inline_script_syntax" ||
+            finding.code === "non_deterministic_code" ||
+            [
+              "gsap_infinite_repeat",
+              "gsap_repeat_ceil_overshoot",
+              "gsap_repeat_floor_unclamped",
+            ].includes(finding.code)
+          )
+            return finding;
+          // External CSS has its own source coordinates; never attribute it to the HTML document.
+          if (
+            finding.snippet &&
+            options.externalStyles?.some((style) =>
+              style.content.replace(/\s+/g, " ").includes(finding.snippet!.replace(/\.\.\.$/, "")),
+            )
+          )
+            return finding;
+          return { ...finding, ...locate!(finding) };
+        });
 
   const errorCount = findings.filter((f) => f.severity === "error").length;
   const warningCount = findings.filter((f) => f.severity === "warning").length;

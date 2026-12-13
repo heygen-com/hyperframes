@@ -21,6 +21,7 @@ export type StudioLookSceneSnapshot =
       status: "ready";
       items: readonly DomEditLayerItem[];
       drillInItem: DomEditLayerItem | null;
+      incomplete?: boolean;
     };
 
 export interface StudioLookSnapshot {
@@ -310,7 +311,8 @@ export function buildStudioLook(
     // The count is of everything that MATCHED, so a truncated list is visible
     // as a truncated list rather than reading as "that is all there is".
     elementCount: matched.length,
-    truncated: matched.length > limit,
+    truncated:
+      matched.length > limit || (snapshot.scene.status === "ready" && !!snapshot.scene.incomplete),
     elements: matched.slice(0, limit),
     clipCount: matchedClips.length,
     clipsTruncated: matchedClips.length > limit,
@@ -330,7 +332,7 @@ export const STUDIO_LOOK_INPUT_SCHEMA = {
       type: "integer",
       minimum: 1,
       maximum: DEFAULT_LIMIT,
-      description: `Cap the returned elements and clips (default and max ${DEFAULT_LIMIT} each). elementCount and clipCount always report the full match count.`,
+      description: `Cap the returned elements and clips (default and max ${DEFAULT_LIMIT} each). elementCount and clipCount report the full match count, except a scene the preview could not list in full: truncated is then true and elementCount counts the layers it listed.`,
     },
   },
   additionalProperties: false,

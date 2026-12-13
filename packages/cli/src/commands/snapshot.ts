@@ -10,7 +10,7 @@ import {
   isHdrColorSpace,
   sdrCanvasColourFilters,
 } from "@hyperframes/engine";
-import { mediaInputFormatArgs } from "@hyperframes/parsers/ff-binaries";
+import { ffmpegCwd, fromEmptyFolder, mediaInputArgs } from "@hyperframes/parsers/ff-binaries";
 import { projectFolder } from "../utils/projectRecords.js";
 import { screenshotOnceMore } from "../utils/screenshotOnceMore.js";
 import { parseTimeoutMs } from "../utils/timeoutArg.js";
@@ -92,7 +92,8 @@ import {
   terminalText,
 } from "@hyperframes/core";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
-import { resolveProject } from "../utils/project.js";
+import { isUnderCompositions } from "../utils/project.js";
+import { durationlessTimes, entryPath, resolveSnapshotTarget } from "./snapshotEntry.js";
 import {
   definitiveEntryMismatchComposition,
   hasDefinitiveEntryMismatch,
@@ -103,6 +104,11 @@ import { geminiKeyName, noteProjectProviderKey } from "../utils/dotEnv.js";
 import { normalizeErrorMessage, atStep } from "../utils/errorMessage.js";
 import { describeSharpLoadFailure } from "../utils/sharpLoadFailure.js";
 import { serveStaticProjectHtml } from "../utils/staticProjectServer.js";
+import {
+  leftOutNotice,
+  singleFileStage,
+  stageReferencedFiles,
+} from "../utils/stageReferencedFiles.js";
 import { c } from "../ui/colors.js";
 import { writeCaptureFileSync } from "../capture/captureFile.js";
 import { runCancellableProcess } from "../utils/cancellableProcess.js";
@@ -132,6 +138,13 @@ import {
   type ReviewSheets,
 } from "./snapshotReview.js";
 import { withMeta } from "../utils/updateCheck.js";
+import {
+  collectFrameElements,
+  installElementsHook,
+  prepareElementsFile,
+  writeElementsFile,
+  type SnapshotFrameElements,
+} from "./snapshotElements.js";
 import { trackSnapshotRun } from "../telemetry/events.js";
 import { failureMessage, jsonFailure } from "../utils/jsonError.js";
 
@@ -499,15 +512,15 @@ export async function probeContainingSourceFrameSeek(
       const { stdout } = await runCancellableProcess(
         ffprobe,
         [
-          ...[
-            "-v",
-            "error",
-            ...mediaInputFormatArgs(ffprobe, videoPath, WALKED_BY_PROJECT_VIDEO_FILE),
-          ],
+          ...["-v", "error", ...mediaInputArgs(ffprobe, videoPath, WALKED_BY_PROJECT_VIDEO_FILE)],
           ...["-select_streams", "v:0", "-read_intervals", readIntervals],
           ...["-show_entries", entries, "-of", "json", "--", videoPath],
         ],
-        { timeoutMs: FFMPEG_EXTRACT_TIMEOUT_MS, maxBufferBytes: 32 * 1024 * 1024 },
+        {
+          timeoutMs: FFMPEG_EXTRACT_TIMEOUT_MS,
+          maxBufferBytes: 32 * 1024 * 1024,
+          cwd: ffmpegCwd(),
+        },
       );
       const parsed: unknown = JSON.parse(stdout);
       return typeof parsed === "object" && parsed !== null
@@ -633,12 +646,16 @@ async function probeSeekLanding(
           "error",
           "-copyts",
           "-noaccurate_seek",
-          ...mediaInputFormatArgs(ffmpeg, videoPath, WALKED_BY_PROJECT_VIDEO_FILE),
+          ...mediaInputArgs(ffmpeg, videoPath, WALKED_BY_PROJECT_VIDEO_FILE),
         ],
         ...["-ss", String(seek), "-i", videoPath],
         ...["-map", "0:v:0", "-c", "copy", "-frames:v", "1", "-f", "framecrc", "-"],
       ],
-      { timeoutMs: FFMPEG_EXTRACT_TIMEOUT_MS, maxBufferBytes: 1024 * 1024 },
+      {
+        timeoutMs: FFMPEG_EXTRACT_TIMEOUT_MS,
+        maxBufferBytes: 1024 * 1024,
+        cwd: ffmpegCwd(),
+      },
     );
     const base = /^#tb 0: (\d+)\/(\d+)/m.exec(stdout);
     const row = /^0,\s*-?\d+,\s*(-?\d+),/m.exec(stdout);
@@ -695,7 +712,7 @@ async function frameColour(
   const read = (args: string[]) =>
     runFfmpegOnce(
       ffmpegPath,
-      [...mediaInputFormatArgs(ffmpegPath, videoPath, WALKED_BY_PROJECT_VIDEO_FILE), ...args],
+      [...mediaInputArgs(ffmpegPath, videoPath, WALKED_BY_PROJECT_VIDEO_FILE), ...args],
       FFMPEG_EXTRACT_TIMEOUT_MS,
     );
   const probe = await read(firstFrameColourArgs(videoPath));
@@ -750,7 +767,7 @@ export async function extractVideoFrameToBuffer(
       if (useVp9AlphaDecoder) args.push("-c:v", "libvpx-vp9");
       if (seek.seek !== undefined) args.push("-ss", String(seek.seek));
       args.push(
-        ...mediaInputFormatArgs(ffmpegPath, videoPath, WALKED_BY_PROJECT_VIDEO_FILE),
+        ...mediaInputArgs(ffmpegPath, videoPath, WALKED_BY_PROJECT_VIDEO_FILE),
         "-i",
         videoPath,
         "-map",
@@ -817,7 +834,7 @@ export async function decodeFramesInOnePass(
       const args = ["-hide_banner", "-loglevel", "error"];
       if (useVp9AlphaDecoder) args.push("-c:v", "libvpx-vp9");
       args.push(
-        ...mediaInputFormatArgs(ffmpegPath, videoPath, WALKED_BY_PROJECT_VIDEO_FILE),
+        ...mediaInputArgs(ffmpegPath, videoPath, WALKED_BY_PROJECT_VIDEO_FILE),
         "-ss",
         String(start),
         "-i",
@@ -881,17 +898,27 @@ export function extractVideoFrameOrWarn(
 }
 
 export const examples: Example[] = [
-  ["Capture 5 key frames from a composition", "snapshot capture"],
-  ["Capture 10 evenly-spaced frames", "snapshot capture --frames 10"],
-  ["View the 3D stage from an isometric angle", "snapshot capture --angle iso"],
-  ["Zoom into an element for a high-density crop", "snapshot --zoom '#headline'"],
+  ["Capture 5 key frames from the project in this directory", "hyperframes snapshot"],
+  [
+    "Capture 10 evenly-spaced frames from another project",
+    "hyperframes snapshot ./my-video --frames 10",
+  ],
+  ["Capture exact moments, in seconds", "hyperframes snapshot --at 1.5,4.3,8.1"],
+  ["Capture a single HTML page, such as a static board", "hyperframes snapshot boards/plan.html"],
+  ["View the 3D stage from an isometric angle", "hyperframes snapshot --angle iso"],
+  ["Zoom into an element for a high-density crop", "hyperframes snapshot --zoom '#headline'"],
   [
     "Zoom into an exact pixel region at 2x density",
-    "snapshot --zoom 100,50,400,300 --zoom-scale 2",
+    "hyperframes snapshot --zoom 100,50,400,300 --zoom-scale 2",
   ],
   [
     "Pair each frame with the reference footage at the same time",
-    "snapshot --at 1.5,4.3,8.1 --against ref.mp4",
+    "hyperframes snapshot --at 1.5,4.3,8.1 --against ref.mp4",
+  ],
+  ["Capture the review set: each scene, each beat and every cut", "hyperframes snapshot --review"],
+  [
+    "List the visible elements of each frame and where they sit",
+    "hyperframes snapshot --at 1.5,4.3 --elements elements.json",
   ],
 ];
 
@@ -990,7 +1017,32 @@ export function serveCapturePage(projectDir: string, html: string, proxy: boolea
  * Render key frames from a composition as PNG screenshots.
  * The agent can Read these to verify its output visually.
  */
-export async function captureSnapshots(
+export function captureSnapshots(
+  projectDir: string,
+  opts: Parameters<typeof captureSnapshotsFrom>[1],
+): Promise<CapturedSnapshots> {
+  const against = opts.against && resolve(opts.against);
+  return fromEmptyFolder(() =>
+    captureSnapshotsFrom(resolve(projectDir), { ...opts, ...(against ? { against } : {}) }),
+  );
+}
+
+async function stageSingleSnapshotFile(projectDir: string, singleFile: string) {
+  const stage = await singleFileStage(singleFile, projectDir);
+  const dir = mkdtempSync(join(tmpdir(), "hf-snapshot-single-"));
+  try {
+    const notice = leftOutNotice(
+      `snapshot ${entryPath(projectDir, singleFile)}`,
+      stageReferencedFiles(stage.root, stage.entries, dir),
+    );
+    return { dir, entryFile: stage.entryFile, notice };
+  } catch (error) {
+    rmSync(dir, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+async function captureSnapshotsFrom(
   projectDir: string,
   opts: {
     frames?: number;
@@ -1011,9 +1063,12 @@ export async function captureSnapshots(
     keep?: boolean;
     /** Capture the review set (beats, seams) instead of evenly spaced frames. */
     review?: boolean;
+    elements?: boolean;
     /** Progress lines; `--json` sends them to stderr so stdout stays one envelope. */
     log?: (message: string) => void;
     record?: boolean;
+    entryFile?: string;
+    singleFile?: string;
   },
 ): Promise<CapturedSnapshots> {
   const startedAt = performance.now();
@@ -1039,28 +1094,38 @@ export async function captureSnapshots(
   let review: ReviewPlan | undefined;
   let reviewList: ReviewFrame[] | undefined;
   const reviewPaths = new Map<ReviewFrame, string>();
-
-  // Localize fonts (embed remote @font-face as data URIs, matching the render
-  // path) so snapshots render the real font instead of a fallback sans.
-  const html = await bundleWithLocalizedFonts(projectDir);
-  const entry = join(projectDir, "index.html");
-  const swallowed = existsSync(entry)
-    ? await selfClosedMediaWarning(readFileSync(entry, "utf8"))
-    : null;
-  if (swallowed) {
-    warnings.push(swallowed);
-    console.warn(`   ${c.warn("⚠")} ${terminalText(swallowed)}`);
-  }
-  const server = await serveCapturePage(projectDir, html, opts.autoProxy);
-  const fps = compositionFps(html);
-  const heldVideoIds = localVideoRenderIds(html);
-  const heldProbes = new Map<string, Promise<HeldVideoProbe>>();
-
   const savedPaths: string[] = [];
   let pairSheetFailure: string | null = null;
+  const elementsByPath = opts.elements ? new Map<string, SnapshotFrameElements>() : undefined;
+
+  const singleFile =
+    opts.singleFile ?? (opts.entryFile ? resolve(projectDir, opts.entryFile) : undefined);
+  const staged = singleFile ? await stageSingleSnapshotFile(projectDir, singleFile) : null;
+  if (staged?.notice) {
+    warnings.push(staged.notice);
+    console.warn(c.dim(terminalText(staged.notice)));
+  }
+  const serveDir = staged?.dir ?? projectDir;
+  const entryName = staged?.entryFile ?? "index.html";
+  let server: Awaited<ReturnType<typeof serveCapturePage>> | undefined;
 
   try {
-    const heldHints = await heldVideoHints(projectDir, localVideos(html), heldProbes);
+    // Localize fonts (embed remote @font-face as data URIs, matching the render
+    // path) so snapshots render the real font instead of a fallback sans.
+    const html = await bundleWithLocalizedFonts(serveDir, undefined, { entryFile: entryName });
+    const entry = join(serveDir, entryName);
+    const swallowed = existsSync(entry)
+      ? await selfClosedMediaWarning(readFileSync(entry, "utf8"), entryName)
+      : null;
+    if (swallowed) {
+      warnings.push(swallowed);
+      console.warn(`   ${c.warn("⚠")} ${terminalText(swallowed)}`);
+    }
+    server = await serveCapturePage(serveDir, html, opts.autoProxy);
+    const fps = compositionFps(html);
+    const heldVideoIds = localVideoRenderIds(html);
+    const heldProbes = new Map<string, Promise<HeldVideoProbe>>();
+    const heldHints = await heldVideoHints(serveDir, localVideos(html), heldProbes);
     const {
       browser: chromeBrowser,
       page,
@@ -1131,7 +1196,13 @@ export async function captureSnapshots(
         return 0;
       });
 
-      if (duration <= 0 && !opts.at?.length) {
+      const staticPage =
+        duration <= 0 &&
+        (await page.evaluate(() => !document.querySelector("[data-composition-id]")));
+      const stillAt = durationlessTimes(duration, staticPage, opts);
+      if (stillAt) {
+        log(`   ${c.dim("The page has no duration, so one frame is captured at 0s.")}`);
+      } else if (duration <= 0 && !opts.at?.length) {
         return { paths: [], cleared: [], warnings, unreadVideoFrames, pairSheetsSkipped: false };
       }
 
@@ -1176,7 +1247,7 @@ export async function captureSnapshots(
             }
           : computeSnapshotTimes(duration, {
               frames: numFrames,
-              at: opts.at,
+              at: opts.at ?? stillAt,
               includeEnd: opts.includeEnd,
             });
       if (range)
@@ -1264,9 +1335,9 @@ export async function captureSnapshots(
       const checkedProjectVideo = (src: string): ReturnType<typeof projectVideoFile> => {
         const known = projectVideos.get(src);
         if (known) return known;
-        const checked = projectVideoFile(projectDir, src).then((project) => {
+        const checked = projectVideoFile(serveDir, src).then((project) => {
           if (project?.refused) {
-            const message = `${relative(projectDir, project.file)} is not media: a document, a pipe or device, or a playlist naming files outside its folder`;
+            const message = `${relative(serveDir, project.file)} is not media: a document, a pipe or device, or a playlist naming files outside its folder`;
             warnings.push(message);
             console.warn(`   ${c.warn("⚠")} ${terminalText(message)}`);
           }
@@ -1290,6 +1361,7 @@ export async function captureSnapshots(
       if (!hasPlayer) {
         console.warn(`   ${c.warn("⚠")} No player API — seeks will be skipped`);
       }
+      if (elementsByPath) await installElementsHook(page);
 
       const sourceProbes = createSourceProbeCache();
       const frameBank = createFrameBank({
@@ -1365,9 +1437,7 @@ export async function captureSnapshots(
           });
           const candidates = await Promise.all(
             pageVideos.map(async (video) => {
-              const file = heldVideos.has(video.id)
-                ? projectLocalFile(projectDir, video.src)
-                : null;
+              const file = heldVideos.has(video.id) ? projectLocalFile(serveDir, video.src) : null;
               return video.srcDuration > 0 || !file
                 ? video
                 : { ...video, srcDuration: (await probeHeldVideo(file, heldProbes)).duration };
@@ -1534,6 +1604,12 @@ export async function captureSnapshots(
               screenshotOnceMore(() => page.screenshot({ type: "png", omitBackground: true })),
             ),
           );
+          if (elementsByPath) {
+            const found = await atStep(`listing the elements at ${time}s`, () =>
+              collectFrameElements(page, time),
+            );
+            elementsByPath.set(resolve(framePath), found);
+          }
         }
         artifacts.push({
           id: `${invocation}-${i}`,
@@ -1612,7 +1688,11 @@ export async function captureSnapshots(
       await chromeBrowser.close();
     }
   } finally {
-    await server.close();
+    try {
+      if (server) await server.close();
+    } finally {
+      if (staged) rmSync(staged.dir, { recursive: true, force: true });
+    }
     const recorded = capture
       ? await recordSnapshotArtifacts(
           projectDir,
@@ -1636,6 +1716,7 @@ export async function captureSnapshots(
     warnings,
     unreadVideoFrames,
     pairSheetsSkipped: pairSheetFailure !== null,
+    ...(elementsByPath ? { elements: elementsByPath } : {}),
     ...(review && reviewList
       ? {
           review: {
@@ -1661,6 +1742,8 @@ interface CapturedSnapshots {
   /** --against wrote no pair sheets because sharp could not load. */
   pairSheetsSkipped: boolean;
   review?: { plan: ReviewPlan; frames: Array<ReviewFrame & { path: string }> };
+  /** Each live-captured still's visible elements, by its absolute path; only under --elements. */
+  elements?: ReadonlyMap<string, SnapshotFrameElements>;
 }
 
 function warnUnsettledImages(images: UnsettledImages, time: number, warnings: string[]): void {
@@ -1677,7 +1760,10 @@ function warnUnsettledImages(images: UnsettledImages, time: number, warnings: st
 }
 
 /** What the project's own lint says about self-closed clips, which hide the rest of the page and blank every still. */
-export async function selfClosedMediaWarning(source: string): Promise<string | null> {
+export async function selfClosedMediaWarning(
+  source: string,
+  name = "index.html",
+): Promise<string | null> {
   const { lintHyperframeHtml } = await import("@hyperframes/lint");
   const found = (await lintHyperframeHtml(source)).findings.filter(
     (finding) => finding.code === "self_closing_media_tag",
@@ -1685,7 +1771,7 @@ export async function selfClosedMediaWarning(source: string): Promise<string | n
   if (found.length === 0) return null;
   const ids = found.flatMap((finding) => (finding.elementId ? [`#${finding.elementId}`] : []));
   return (
-    `index.html has ${found.length} self-closed <audio>/<video> tags${ids.length ? ` (${ids.slice(0, 3).join(", ")})` : ""}: ` +
+    `${name} has ${found.length} self-closed <audio>/<video> tags${ids.length ? ` (${ids.slice(0, 3).join(", ")})` : ""}: ` +
     "HTML leaves them open, so everything after the first one is hidden and stills come out blank. Write <audio ...></audio>."
   );
 }
@@ -1728,21 +1814,18 @@ function snapshotEnvelope(
   projectDir: string,
   outputDir: string,
   captured: CapturedSnapshots,
-  extra: { contactSheets: string[]; reviewSheets?: ReviewSheets; describedPath?: string },
+  extra: {
+    contactSheets: string[];
+    reviewSheets?: ReviewSheets;
+    describedPath?: string;
+    elementsPath?: string;
+  },
 ) {
   const review = captured.review;
-  const frames = review
-    ? review.frames.map((frame) => ({
-        path: frame.path,
-        time: frame.time,
-        role: frame.role,
-        label: frame.label,
-      }))
-    : captured.paths.map((path) => ({ path: resolve(projectDir, path), time: timeFromName(path) }));
   return {
     ok: true,
     outputDir,
-    frames,
+    frames: envelopeFrames(projectDir, captured),
     ...(captured.cleared.length > 0
       ? {
           cleared: {
@@ -1754,6 +1837,7 @@ function snapshotEnvelope(
     contactSheets: extra.contactSheets.map((sheet) => resolve(sheet)),
     ...(captured.warnings.length > 0 ? { warnings: captured.warnings } : {}),
     ...(extra.describedPath ? { descriptions: extra.describedPath } : {}),
+    ...(extra.elementsPath ? { elements: extra.elementsPath } : {}),
     ...(review
       ? {
           review: {
@@ -1780,9 +1864,31 @@ function snapshotEnvelope(
   };
 }
 
+function envelopeFrames(projectDir: string, captured: CapturedSnapshots) {
+  return captured.review
+    ? captured.review.frames.map((frame) => ({
+        path: frame.path,
+        time: frame.time,
+        role: frame.role,
+        label: frame.label,
+      }))
+    : captured.paths.map((path) => ({ path: resolve(projectDir, path), time: timeFromName(path) }));
+}
+
 function timeFromName(path: string): number | null {
   const match = /at-([\d.]+)s\.png$/.exec(path);
   return match ? Number(match[1]) : null;
+}
+
+function parseElementsFile(value: unknown, zoom: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  const file = String(value).trim();
+  if (file === "") throw new CliUsageError("--elements requires a file path");
+  if (zoom !== undefined)
+    throw new CliUsageError("--elements lists the elements of the full frame; drop --zoom");
+  const target = resolve(file);
+  prepareElementsFile(target);
+  return target;
 }
 
 function printReview(
@@ -1811,12 +1917,13 @@ function printReview(
 export default defineCommand({
   meta: {
     name: "snapshot",
-    description: "Capture key frames from a composition as PNG screenshots for visual verification",
+    description:
+      "Capture key frames from a composition or a single HTML page as PNG screenshots for visual verification",
   },
   args: {
     dir: {
       type: "positional",
-      description: "Project directory",
+      description: "Project directory or a single .html file (default: current directory)",
       required: false,
     },
     output: {
@@ -1888,6 +1995,11 @@ export default defineCommand({
         "Capture the review set instead of evenly spaced frames: each scene at its start + 0.3 s and its middle, and each data-beat at its start + 0.3 s, on review-beats.jpg, a 5-frame strip around every cut (review-seam-NN.jpg), and the beat frames at phone width (review-phone.jpg). Scopes to --composition; ignores --frames.",
       default: false,
     },
+    elements: {
+      type: "string",
+      description:
+        "Write a JSON file listing the visible elements of each frame, with their boxes as fractions of the frame",
+    },
     json: {
       type: "boolean",
       description: "Print one JSON envelope (paths, times, sheets; the review plan under --review)",
@@ -1936,8 +2048,15 @@ export default defineCommand({
     const composition =
       args.composition === undefined ? undefined : String(args.composition).trim();
     if (composition === "") throw new CliUsageError("--composition requires a composition ID");
-    const project = resolveProject(args.dir);
-    const lintResult = await lintProject(project.dir);
+    const elementsFile = parseElementsFile(args.elements, args.zoom);
+    const { project, entryFile, singleFile } = resolveSnapshotTarget(args.dir);
+    const lintResult = await lintProject(
+      project.dir,
+      entryFile,
+      entryFile && isUnderCompositions(project.dir, entryFile)
+        ? { isSubComposition: true }
+        : undefined,
+    );
     if (hasDefinitiveEntryMismatch(lintResult)) {
       const candidate = definitiveEntryMismatchComposition(lintResult);
       log("");
@@ -1955,11 +2074,8 @@ export default defineCommand({
           ),
         );
       } else if (candidate) {
-        log(
-          c.dim(
-            `  Move or mount ${terminalText(candidate)} as a project index.html before snapshotting; snapshot accepts project directories, not individual HTML files.`,
-          ),
-        );
+        const target = terminalText(`<project>/${candidate}`);
+        log(c.dim(`  Snapshot the authored file directly: hyperframes snapshot ${target}`));
       }
       log("");
       if (asJson) {
@@ -1987,9 +2103,10 @@ export default defineCommand({
       camera && (camera.yaw !== 0 || camera.pitch !== 0)
         ? ` ${c.dim(`(angle yaw ${camera.yaw}° pitch ${camera.pitch}°)`)}`
         : "";
-    log(
-      `${c.accent("◆")}  Capturing ${label} from ${c.accent(terminalText(project.name))}${angleLabel}`,
-    );
+    const source = entryFile
+      ? `${project.name}/${entryPath(project.dir, entryFile)}`
+      : project.name;
+    log(`${c.accent("◆")}  Capturing ${label} from ${c.accent(terminalText(source))}${angleLabel}`);
 
     let managedSnapshotDir: string | undefined;
     let exitCode = 0;
@@ -2016,7 +2133,10 @@ export default defineCommand({
           against,
           keep: args.keep === true,
           review: reviewMode,
+          elements: elementsFile !== undefined,
           log,
+          entryFile,
+          singleFile,
         });
         const onDisk = snapshotsOnDisk(project.dir, captured.paths);
         const paths = onDisk.written;
@@ -2103,7 +2223,7 @@ export default defineCommand({
               log(`   ${c.dim("Describing frames with Gemini vision...")}`);
               const { GoogleGenAI } = await loadOptionalPackage("@google/genai", "--describe");
               const ai = new GoogleGenAI({ apiKey: geminiKey });
-              const model = process.env.HYPERFRAMES_GEMINI_MODEL || "gemini-3.1-flash-lite-preview";
+              const model = process.env.HYPERFRAMES_GEMINI_MODEL || "gemini-3.1-flash-lite";
 
               const descriptions: string[] = [
                 `# Snapshot Frame Descriptions`,
@@ -2188,11 +2308,16 @@ export default defineCommand({
             log(`   ${c.dim(`--describe failed: ${terminalText(msg)}`)}`);
           }
         }
+        if (elementsFile && captured.elements) {
+          writeElementsFile(elementsFile, envelopeFrames(project.dir, captured), captured.elements);
+          log(`   ${terminalText(elementsFile)} (visible elements of each frame)`);
+        }
         if (asJson) {
           const envelope = snapshotEnvelope(project.dir, snapshotDir, captured, {
             contactSheets,
             reviewSheets,
             describedPath,
+            elementsPath: elementsFile,
           });
           console.log(JSON.stringify(withMeta(envelope), null, 2));
         }

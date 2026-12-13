@@ -22,8 +22,17 @@ describe("buildStudioSelectionSnapshot", () => {
       inlineStyles: { color: "white" },
       computedStyles: { "font-size": "48px" },
       textFields: [],
-      capabilities: { canSelect: true, canEditStyles: true },
-    } as DomEditSelection;
+      capabilities: {
+        canSelect: true,
+        canEditStyles: true,
+        canCrop: true,
+        canMove: true,
+        canResize: true,
+        canApplyManualOffset: true,
+        canApplyManualSize: true,
+        canApplyManualRotation: true,
+      },
+    } satisfies DomEditSelection;
 
     const snapshot = buildStudioSelectionSnapshot({
       projectId: "demo",
@@ -66,8 +75,17 @@ describe("buildStudioSelectionSnapshot", () => {
         inlineStyles: {},
         computedStyles: {},
         textFields: [],
-        capabilities: { canSelect: true, canEditStyles: true },
-      } as DomEditSelection,
+        capabilities: {
+          canSelect: true,
+          canEditStyles: true,
+          canCrop: true,
+          canMove: true,
+          canResize: true,
+          canApplyManualOffset: true,
+          canApplyManualSize: true,
+          canApplyManualRotation: true,
+        },
+      },
       currentTime: 0,
     });
 

@@ -113,6 +113,12 @@ hyperframes cloudrun destroy --project my-gcp-project
 `destroy` removes the Terraform-managed stack and its render bucket. Download
 anything that must be retained before running it.
 
+A successful `destroy` also removes the saved stack record, so the next
+`sites create`, `render` or `render-batch` asks for a new `deploy`. Before each
+upload the CLI lists the buckets of the deployed project and stops if the render
+bucket is not one of them, which needs the `storage.buckets.list` permission on
+that project.
+
 ## Programmatic use
 
 `@hyperframes/gcp-cloud-run/sdk` exposes `deploySite`, `renderToCloudRun`, and

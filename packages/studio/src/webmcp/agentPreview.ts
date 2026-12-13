@@ -31,7 +31,6 @@ async function sealedScene(
   activeCompositionPath: string | null,
   activeGroupElement: HTMLElement | null,
 ): Promise<StudioLookSceneSnapshot> {
-  // ponytail: one layers page (MAX_QUERY_MATCHES); page on with previewLayers' offset if films outgrow it.
   const reply = await collectPreviewLayerItems(iframe, {
     activeCompositionPath,
     activeGroupElement: null,
@@ -39,7 +38,7 @@ async function sealedScene(
   if (!reply) return { status: "loading" };
   const group = activeGroupElement && standInHandle(activeGroupElement) ? activeGroupElement : null;
   const drillInItem = group ? (reply.items.find((item) => item.element === group) ?? null) : null;
-  return { status: "ready", items: reply.items, drillInItem };
+  return { status: "ready", items: reply.items, drillInItem, incomplete: reply.incomplete };
 }
 
 export function agentPreview(

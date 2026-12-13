@@ -665,6 +665,59 @@ describe("applyMediaTreatmentToHtml", () => {
     ).toThrow(/effects.*dithering/i);
   });
 
+  it("refuses an unknown preset and lists the valid ones", () => {
+    expect(() =>
+      applyMediaTreatmentToHtml(VIDEO, { selector: "#hero", grading: { preset: "warm-sunset" } }),
+    ).toThrow(/Unknown color-grading preset "warm-sunset"\. Valid presets: .*warm-daylight/);
+    expect(() =>
+      applyMediaTreatmentToHtml(VIDEO, { selector: "#hero", grading: "warm-sunset" }),
+    ).toThrow(CliUsageError);
+    expect(
+      applyMediaTreatmentToHtml(VIDEO, { selector: "#hero", grading: { preset: "$look" } }).changed,
+    ).toBe(true);
+  });
+
+  it("prints a guide with the presets instead of an error when called bare", async () => {
+    const project = mkdtempSync(join(tmpdir(), "hf-media-bare-"));
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    try {
+      await runCommand(mediaTreatmentCommand, { rawArgs: ["--project", project] });
+      const printed = log.mock.calls.map((call) => call.join(" ")).join("\n");
+      expect(printed).toContain("--selector");
+      expect(printed).toContain("Presets: neutral, warm-daylight");
+    } finally {
+      log.mockRestore();
+      rmSync(project, { recursive: true, force: true });
+    }
+  });
+
+  it("shows the before and would-be attribute on a text --dry-run", async () => {
+    const project = mkdtempSync(join(tmpdir(), "hf-media-dry-text-"));
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    writeFileSync(join(project, "index.html"), VIDEO);
+    try {
+      await runCommand(mediaTreatmentCommand, {
+        rawArgs: [
+          "--project",
+          project,
+          "--selector",
+          "#hero",
+          "--grading",
+          '{"preset":"warm-daylight"}',
+          "--dry-run",
+        ],
+      });
+      const printed = log.mock.calls.map((call) => call.join(" ")).join("\n");
+      expect(printed).toContain("before: (none)");
+      expect(printed).toMatch(/would be: .*warm-daylight/);
+      expect(printed).toContain("Nothing written");
+      expect(readFileSync(join(project, "index.html"), "utf8")).toBe(VIDEO);
+    } finally {
+      log.mockRestore();
+      rmSync(project, { recursive: true, force: true });
+    }
+  });
+
   it("previews the exact grading attribute and lint verdict without --apply or writes", async () => {
     const project = mkdtempSync(join(tmpdir(), "hf-media-dry-run-"));
     const file = join(project, "index.html");

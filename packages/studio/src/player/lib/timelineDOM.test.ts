@@ -5,8 +5,13 @@ import {
   createTimelineElementFromManifestClip,
   parseTimelineFromDOM,
   mergeTimelineElementsPreservingDowngrades,
+  withAuthoredSrc,
 } from "./timelineDOM";
-import { isTimelineIgnoredElement } from "./timelineElementHelpers";
+import {
+  deriveTimelineStoreKey,
+  isTimelineIgnoredElement,
+  splitTimelineElementKey,
+} from "./timelineElementHelpers";
 import { clipTimingStart, resolveClipTimingBasis } from "../../hooks/gsapShared";
 import { toAuthoredStart } from "../store/timelineElement";
 import { computeResizePreview } from "../components/timelineClipDragPreview";
@@ -365,6 +370,80 @@ describe("parseTimelineFromDOM — hfId from data-hf-id", () => {
     });
 
     expect(video.src).toBe(elsewhere);
+  });
+});
+
+// fails without the fix: a sealed reload names a clip from its element when the frame's document copy arrives and from
+// its place in the list when it doesn't, so every clip changed name across an agent cut and the timeline lost them.
+describe("a clip's name across a sealed reload", () => {
+  const named = (id: string) => ({
+    id,
+    label: "Title",
+    kind: "element" as const,
+    tagName: "div",
+    start: 0,
+    duration: 5,
+    track: 0,
+    compositionId: null,
+    parentCompositionId: null,
+    compositionSrc: null,
+    assetUrl: null,
+  });
+
+  it("is the runtime's id for a layer named only by data-hf-id, reached or not", () => {
+    const doc = makeDoc(
+      `<div data-composition-id="root"><div data-hf-id="hf-7" class="clip card"></div></div>`,
+    );
+    const host = doc.querySelector("[data-hf-id]");
+    const reached = createTimelineElementFromManifestClip({
+      clip: named("hf-7"),
+      fallbackIndex: 2,
+      doc,
+      hostEl: host,
+    });
+    const unreached = createTimelineElementFromManifestClip({
+      clip: named("hf-7"),
+      fallbackIndex: 2,
+      doc: null,
+    });
+    expect([reached.key, unreached.key]).toEqual(["index.html#hf-7", "index.html#hf-7"]);
+    // The GSAP and keyframe caches and the reveal match all read the id after the "#".
+    expect(splitTimelineElementKey(reached.key!)).toEqual({
+      sourceFile: "index.html",
+      domId: "hf-7",
+    });
+    expect(reached.domId).toBeUndefined();
+    expect(deriveTimelineStoreKey({ hfId: "hf-7", selector: ".card", selectorIndex: 0 })).toBe(
+      reached.key,
+    );
+  });
+
+  it("is the same whether or not the frame's element for it can be reached", () => {
+    const clip = {
+      id: "title",
+      label: "Title",
+      kind: "element" as const,
+      tagName: "div",
+      start: 0,
+      duration: 5,
+      track: 0,
+      compositionId: null,
+      parentCompositionId: null,
+      compositionSrc: null,
+      assetUrl: null,
+    };
+    const doc = makeDoc(
+      `<div data-composition-id="root"><div id="title" class="clip"></div></div>`,
+    );
+    const reached = createTimelineElementFromManifestClip({
+      clip,
+      fallbackIndex: 3,
+      doc,
+      hostEl: doc.getElementById("title"),
+    });
+    const unreached = createTimelineElementFromManifestClip({ clip, fallbackIndex: 3, doc: null });
+    expect(unreached.key).toBe(reached.key);
+    expect(unreached.id).toBe(reached.id);
   });
 });
 
@@ -1011,5 +1090,28 @@ describe("createTimelineElementFromManifestClip — received clip numbers", () =
       3, 3, 1.5, 2,
     ]);
     expect([clip(Number.NaN).track, clip(1.5).track, clip(-1).track]).toEqual([0, 0, -1]);
+  });
+});
+
+describe("withAuthoredSrc", () => {
+  const clip = { id: "v", tag: "img", start: 0, duration: 4, track: 1 };
+
+  // fails without the fix: "stores a stamped asset by its authored address" fails on main
+  // (packages/studio/src/player/lib/timelineDOM.ts has no withAuthoredSrc)
+  it("stores a stamped asset by its authored address", () => {
+    const stamped = { ...clip, src: "http://x/api/projects/p/preview/assets/badge.png?hf-rev=7" };
+    expect(withAuthoredSrc([stamped])[0]?.src).toBe(
+      "http://x/api/projects/p/preview/assets/badge.png",
+    );
+    expect(mergeTimelineElementsPreservingDowngrades([], [stamped], 4, 4)[0]?.src).toBe(
+      "http://x/api/projects/p/preview/assets/badge.png",
+    );
+  });
+
+  it("keeps a preview copy's own parameter, and the clips it did not touch", () => {
+    const proxied = { ...clip, src: "clip1.mp4?hf-proxy=h264" };
+    const plain = { ...clip, src: "assets/badge.png" };
+    expect(withAuthoredSrc([proxied, plain])).toEqual([proxied, plain]);
+    expect(withAuthoredSrc([plain])[0]).toBe(plain);
   });
 });

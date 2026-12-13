@@ -8,10 +8,12 @@ import {
   settleFrameToken,
   stubFrameTokenFetch,
 } from "./compositionsTabTestUtils";
+import { loadLimitMs } from "@hyperframes/player/load-limit";
+const LOOKUP_DEADLINE_MS = loadLimitMs();
 
 type PostedControl = { source: string; type: string; action: string; muted?: boolean };
 
-async function hoverPreview() {
+async function hoverPreview(waitMs = 0) {
   const host = mountCompositionsTab();
   const card = host.querySelector<HTMLElement>('[draggable="true"]');
   if (!card) throw new Error("composition card did not render");
@@ -20,6 +22,7 @@ async function hoverPreview() {
     vi.advanceTimersByTime(300);
   });
   await settleFrameToken();
+  await act(() => vi.advanceTimersByTimeAsync(waitMs));
   const iframe = host.querySelector("iframe");
   if (!iframe) throw new Error("hover preview did not mount");
   // Stand-in for the frame's window. The document getter throws, as reading into
@@ -74,13 +77,10 @@ describe("composition card hover preview", () => {
     expect(iframe.sandbox.contains("allow-same-origin")).toBe(false);
   });
 
-  it("falls back to the plain path when the token is unavailable", async () => {
+  it("keeps the still when the token is unavailable by the deadline", async () => {
     vi.restoreAllMocks();
     stubFrameTokenFetch(null);
-    const { iframe } = await hoverPreview();
-    expect(iframe.getAttribute("src")).toBe(
-      "/api/projects/demo/preview/comp/compositions/headline.html",
-    );
+    await expect(hoverPreview(LOOKUP_DEADLINE_MS)).rejects.toThrow("did not mount");
   });
 
   it("plays muted over the runtime bridge once the runtime is listening", async () => {

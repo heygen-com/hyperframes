@@ -93,6 +93,17 @@ describe("InlineTextToolbar", () => {
     expect(toolbarIn(host)?.getAttribute("aria-label")).toBe("Text formatting");
   });
 
+  // fails without the fix: a selection created before useEffect attaches selectionchange never showed the toolbar.
+  it("shows the toolbar when characters are already selected before the effect attaches", () => {
+    const { element, session, iframe } = scene("hello world");
+    selectAll(element);
+
+    const { host } = render(session, iframe);
+
+    expect(toolbarIn(host)?.getAttribute("role")).toBe("toolbar");
+    expect(toolbarIn(host)?.getAttribute("aria-label")).toBe("Text formatting");
+  });
+
   it("goes away when the selection collapses again", () => {
     const { element, session, iframe } = scene("hello world");
     const { host } = render(session, iframe);
@@ -290,6 +301,12 @@ describe("swatchBackground", () => {
 
   it("stays a plain swatch when the selection is one colour", () => {
     expect(swatchBackground(["red"], "red")).toBe("red");
+  });
+
+  it("leaves out a colour that could load something or end the sweep early", () => {
+    expect(swatchBackground(["red", "lime), url(https://probe.invalid/a"], undefined)).toBe("red");
+    expect(swatchBackground(["var(--none, url(https://probe.invalid/b))"], "red")).toBe("red");
+    expect(swatchBackground([], "image-set(url(https://probe.invalid/c) 1x)")).toBe("#ffffff");
   });
 
   it("falls back to the agreed colour when the characters carry none", () => {

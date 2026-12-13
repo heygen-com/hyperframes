@@ -23,11 +23,11 @@ function renderInto(node: React.ReactElement) {
 }
 
 describe("PropertyPanelEmptyState — flat empty", () => {
-  it("shows the cursor glyph, headline, and the two shortcut rows", () => {
+  it("says how to select, and offers no action that needs a selection", () => {
     const { host, root } = renderInto(<PropertyPanelEmptyState flat multiSelectCount={0} />);
-    expect(host.textContent).toContain("Nothing selected");
-    expect(host.textContent).toContain("Record a gesture");
-    expect(host.textContent).toContain("Describe a change to the agent");
+    expect(host.textContent).toBe(
+      "Nothing selectedClick any element on the canvas to edit it, or drag to select several.",
+    );
     act(() => root.unmount());
   });
 });

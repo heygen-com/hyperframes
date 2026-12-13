@@ -460,7 +460,7 @@ export function createInspectCommand(commandName: "inspect" | "layout") {
       "max-transition-samples": {
         type: "string",
         description:
-          "Optional cap on transition-derived samples; when it truncates, the omitted count is reported (default: unlimited)",
+          "Cap on transition-derived samples; when it truncates, the omitted count is reported (default: 1000)",
       },
       tolerance: {
         type: "string",
@@ -537,7 +537,7 @@ export function createInspectCommand(commandName: "inspect" | "layout") {
         });
         if (!args.json && result.transitionSamplesDropped > 0) {
           console.log(
-            `${c.warn("⚠")}  ${result.transitionSamplesDropped} transition sample(s) omitted by --max-transition-samples; raise or drop it to sample every boundary`,
+            `${c.warn("⚠")}  ${result.transitionSamplesDropped} transition sample(s) omitted; raise --max-transition-samples to sample every boundary`,
           );
         }
         const allIssues = collapseStatic

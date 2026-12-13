@@ -1,4 +1,3 @@
-// fallow-ignore-file code-duplication
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mediaElementTime } from "./mediaClock";
 import { PREVIEW_SEEK_HOLD_ATTR } from "../studioPreviewMark";
@@ -14,8 +13,8 @@ import {
   calculateObjectFitUv,
   createColorGradingRuntime,
   installAuthoredOpacityCapture,
-  type RuntimeColorGradingApi,
 } from "./colorGrading";
+import type { RuntimeColorGradingApi } from "./colorGradingApi";
 
 let lastUniform1f: ReturnType<typeof vi.fn> | null = null;
 let lastUniform3f: ReturnType<typeof vi.fn> | null = null;
@@ -400,6 +399,28 @@ describe("createColorGradingRuntime", () => {
     }
   });
 
+  it("lets a seek go at once for a graded video whose clip hides it", async () => {
+    resetSeekDispatchState();
+    vi.useFakeTimers();
+    try {
+      const scene = document.createElement("div");
+      const video = makeDrawableVideo();
+      scene.appendChild(video);
+      document.body.appendChild(scene);
+      runtime = createColorGradingRuntime();
+      scene.style.visibility = "hidden";
+      runtime.holdSeekUntilDrawn();
+      let settled = false;
+      void waitForSeekCompletion().then(() => (settled = true));
+
+      expect(runtime.redraw()).toBe(0);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("lets a seek go after a bounded wait when a graded video never draws", async () => {
     resetSeekDispatchState();
     vi.useFakeTimers();
@@ -505,6 +526,25 @@ describe("createColorGradingRuntime", () => {
     expect(recreated).toBe(canvas);
     expect(webglContexts()).toBe(1);
     expect(video.getAttribute(COLOR_GRADING_SOURCE_HIDDEN_ATTR)).toBe("true");
+  });
+
+  it("in WebKit, draws each graded clip with its own WebGL context and copies nothing", () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
+    );
+    for (const id of ["a", "b"]) {
+      const video = makeDrawableVideo();
+      video.id = id;
+      document.body.appendChild(video);
+    }
+    runtime = createColorGradingRuntime();
+
+    expect(webglContexts()).toBe(2);
+    expect(getContextSpy.mock.calls.filter(([type]) => type === "2d")).toHaveLength(0);
+    expect(texImage2DCalls.length).toBeGreaterThan(0);
+    runtime.destroy();
+    runtime = null;
+    expect(loseContextCalls).toBe(2);
   });
 
   it("draws every graded clip through one WebGL context, however often a seek run shows and hides them", () => {
@@ -1292,6 +1332,416 @@ describe("createColorGradingRuntime", () => {
     expect(canvas.style.opacity).toBe("1");
   });
 
+  it("draws only the graded images whose shot is showing, however many shots showed before", () => {
+    // An export shows one shot after another; each image its shot had shown stayed graded and was redrawn on
+    // every frame after, so each frame took longer than the last shot's.
+    const scenes = Array.from({ length: 4 }, () => {
+      const scene = document.createElement("div");
+      scene.style.visibility = "hidden";
+      scene.appendChild(makeDrawableImage());
+      document.body.appendChild(scene);
+      return scene;
+    });
+    runtime = createColorGradingRuntime();
+    for (const shown of scenes) {
+      for (const scene of scenes) scene.style.visibility = scene === shown ? "visible" : "hidden";
+      runtime.redraw();
+    }
+
+    const uploadsBefore = texImage2DCalls.length;
+    expect(runtime.redraw()).toBe(1);
+    expect(texImage2DCalls.length - uploadsBefore).toBe(1);
+    for (const scene of scenes.slice(0, -1)) {
+      const canvas = scene.querySelector<HTMLCanvasElement>("[data-hf-color-grading-canvas]");
+      expect(canvas?.style.visibility).toBe("hidden");
+    }
+
+    // A shot that shows again draws graded again.
+    const [first, , , last] = scenes;
+    first!.style.visibility = "visible";
+    last!.style.visibility = "hidden";
+    const uploadsBack = texImage2DCalls.length;
+    expect(runtime.redraw()).toBe(1);
+    expect(texImage2DCalls.length - uploadsBack).toBe(1);
+    const canvas = first!.querySelector<HTMLCanvasElement>("[data-hf-color-grading-canvas]");
+    expect(canvas?.style.visibility).toBe("visible");
+    expect(first!.querySelector("img")?.getAttribute(COLOR_GRADING_SOURCE_HIDDEN_ATTR)).toBe(
+      "true",
+    );
+  });
+
+  const STILL_PNG_DATA_URI =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  const STILL_JPEG_DATA_URI =
+    "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/aAAgBAQABPxA=";
+
+  it("skips redundant WebGL uploads for confirmed still images and invalidates on change", async () => {
+    const image = makeDrawableImage();
+    image.src = STILL_PNG_DATA_URI;
+    document.body.appendChild(image);
+    runtime = createColorGradingRuntime();
+    const afterInit = texImage2DCalls.length;
+    expect(afterInit).toBeGreaterThan(0);
+
+    // Repeat redraw and waitForActiveLuts with no change do zero uploads.
+    expect(runtime.redraw()).toBe(1);
+    await runtime.waitForActiveLuts();
+    expect(texImage2DCalls.length).toBe(afterInit);
+
+    // Changing grading invalidates and uploads once.
+    image.style.setProperty("--hf-color-grading-exposure", "0.5");
+    expect(runtime.redraw()).toBe(1);
+    expect(texImage2DCalls.length).toBe(afterInit + 1);
+    expect(runtime.redraw()).toBe(1);
+    expect(texImage2DCalls.length).toBe(afterInit + 1);
+
+    // Changing image src or firing load invalidates and uploads.
+    image.src = STILL_JPEG_DATA_URI;
+    expect(runtime.redraw()).toBe(1);
+    expect(texImage2DCalls.length).toBe(afterInit + 2);
+    image.dispatchEvent(new Event("load"));
+    expect(texImage2DCalls.length).toBe(afterInit + 3);
+  });
+
+  it("redraws time-dependent effects when time advances, while skipping duplicate same-frame draws", async () => {
+    let time = 0;
+    (window as Window & { __player?: { getTime?: () => number } }).__player = {
+      getTime: () => time,
+    };
+    const image = makeDrawableImage();
+    image.src = STILL_PNG_DATA_URI;
+    image.setAttribute(HF_COLOR_GRADING_ATTR, serializeHfColorGrading({ details: { grain: 0.4 } }));
+    document.body.appendChild(image);
+    runtime = createColorGradingRuntime();
+    const afterInit = texImage2DCalls.length;
+
+    // Duplicate same-frame draw (e.g. waitForActiveLuts after seek) skips upload.
+    await runtime.waitForActiveLuts();
+    expect(texImage2DCalls.length).toBe(afterInit);
+
+    // Advancing frame time changes grainSeed, triggering a fresh upload.
+    time = 1 / 30;
+    expect(runtime.redraw()).toBe(1);
+    expect(texImage2DCalls.length).toBe(afterInit + 1);
+    delete (window as Window & { __player?: { getTime?: () => number } }).__player;
+  });
+
+  it("skips duplicate draws for the same injected video render frame and redraws when the frame src changes", async () => {
+    const { video } = startRuntimeWithVideo();
+    const frame = document.createElement("img");
+    frame.id = `__render_frame_${video.id}__`;
+    frame.className = "__render_frame__";
+    frame.src = "https://example.test/__hyperframes_video_frames__/0";
+    Object.defineProperty(frame, "complete", { value: true, configurable: true });
+    Object.defineProperty(frame, "naturalWidth", { value: 640, configurable: true });
+    Object.defineProperty(frame, "naturalHeight", { value: 360, configurable: true });
+    video.after(frame);
+
+    expect(runtime?.redraw()).toBe(1);
+    const afterFirstFrame = texImage2DCalls.length;
+
+    // waitForActiveLuts on the same frame skips redundant upload.
+    await runtime?.waitForActiveLuts();
+    expect(texImage2DCalls.length).toBe(afterFirstFrame);
+
+    // Next injected video frame URL uploads once.
+    frame.src = "https://example.test/__hyperframes_video_frames__/1";
+    expect(runtime?.redraw()).toBe(1);
+    expect(texImage2DCalls.length).toBe(afterFirstFrame + 1);
+  });
+
+  it("never skips redraws for an animated WebP image", () => {
+    const animatedWebp = Uint8Array.from([
+      // RIFF <size> WEBP
+      0x52, 0x49, 0x46, 0x46, 0x4a, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50,
+      // VP8X (10 bytes, flags = 0x02 animation)
+      0x56, 0x50, 0x38, 0x58, 0x0a, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+      0x00, 0x00, 0x00,
+      // ANIM (6 bytes)
+      0x41, 0x4e, 0x49, 0x4d, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+      // ANMF #1 (16 bytes header)
+      0x41, 0x4e, 0x4d, 0x46, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x0a, 0x00, 0x00, 0x00,
+      // ANMF #2 (16 bytes header)
+      0x41, 0x4e, 0x4d, 0x46, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x0a, 0x00, 0x00, 0x00,
+    ]);
+    const image = makeDrawableImage();
+    image.src = `data:image/webp;base64,${Buffer.from(animatedWebp).toString("base64")}`;
+    document.body.appendChild(image);
+    runtime = createColorGradingRuntime();
+    const afterInit = texImage2DCalls.length;
+    expect(runtime.redraw()).toBe(1);
+    expect(texImage2DCalls.length).toBe(afterInit + 1);
+  });
+
+  it("decides animation from decoded frame count on extensionless URLs, not the URL", async () => {
+    const opaqueBytes = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    let decodedFrames = 3;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: true,
+        headers: new Headers({ "content-type": "application/octet-stream" }),
+        arrayBuffer: async () => opaqueBytes.buffer.slice(0),
+      })),
+    );
+    class FakeImageDecoder {
+      static isTypeSupported = vi.fn(async () => true);
+      tracks = {
+        ready: Promise.resolve(),
+        selectedTrack: { frameCount: decodedFrames },
+      };
+      close = vi.fn();
+    }
+    vi.stubGlobal("ImageDecoder", FakeImageDecoder);
+
+    const animated = makeDrawableImage();
+    animated.src = "https://example.test/media/asset-no-ext-animated";
+    document.body.appendChild(animated);
+    runtime = createColorGradingRuntime();
+    await vi.waitFor(() => {
+      expect(FakeImageDecoder.isTypeSupported).toHaveBeenCalledTimes(1);
+    });
+    const afterAnimatedProbe = texImage2DCalls.length;
+    expect(runtime.redraw()).toBe(1);
+    expect(runtime.redraw()).toBe(1);
+    expect(texImage2DCalls.length).toBe(afterAnimatedProbe + 2);
+
+    // Same extensionless URL shape with frameCount === 1 caches once decoded.
+    decodedFrames = 1;
+    animated.src = "https://example.test/media/asset-no-ext-still";
+    expect(runtime.redraw()).toBe(1);
+    await vi.waitFor(() => {
+      expect(FakeImageDecoder.isTypeSupported).toHaveBeenCalledTimes(2);
+    });
+    expect(runtime.redraw()).toBe(1);
+    const afterStillSeed = texImage2DCalls.length;
+    expect(runtime.redraw()).toBe(1);
+    expect(texImage2DCalls.length).toBe(afterStillSeed);
+  });
+
+  it("avoids canvas style mutations on steady redraws while picking up parent class, CSS variable, and stylesheet filter edits", () => {
+    const wrapper = document.createElement("div");
+    const image = makeDrawableImage();
+    image.src = STILL_PNG_DATA_URI;
+    image.style.inset = "0";
+    wrapper.appendChild(image);
+    document.body.appendChild(wrapper);
+
+    const styleEl = document.createElement("style");
+    styleEl.textContent =
+      ".parent-blur img { filter: blur(4px); } .var-blur img { filter: blur(var(--fx-blur)); }";
+    document.head.appendChild(styleEl);
+
+    // jsdom ignores sheet.disabled during CSSOM matching, so mirror browser filter resolution.
+    const resolveMockImageFilter = (): string => {
+      const hideSheet = document.querySelector<HTMLStyleElement>(
+        "style[data-hf-color-grading-hide]",
+      )?.sheet;
+      if (
+        hideSheet?.disabled === false &&
+        image.hasAttribute("data-hf-color-grading-source-hidden")
+      ) {
+        return "opacity(0)";
+      }
+      if (wrapper.className === "parent-blur") {
+        const rule = styleEl.sheet?.cssRules[0] as CSSStyleRule | undefined;
+        return rule?.style.filter || "none";
+      }
+      if (wrapper.className === "var-blur") {
+        return `blur(${wrapper.style.getPropertyValue("--fx-blur") || "0px"})`;
+      }
+      return "none";
+    };
+    const proxyComputedFilter = (base: CSSStyleDeclaration, filter: string): CSSStyleDeclaration =>
+      new Proxy(base, {
+        get(target, prop, receiver) {
+          if (prop === "filter") return filter;
+          const value = Reflect.get(target, prop, receiver);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+    const realGetComputedStyle = window.getComputedStyle.bind(window);
+    const computedSpy = vi.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) => {
+      const base = realGetComputedStyle(el, pseudo);
+      return el === image ? proxyComputedFilter(base, resolveMockImageFilter()) : base;
+    });
+
+    try {
+      runtime = createColorGradingRuntime();
+      const canvas = document.querySelector<HTMLCanvasElement>("[data-hf-color-grading-canvas]");
+      if (!canvas) throw new Error("Expected canvas");
+
+      // Seed steady state after the first draw.
+      expect(runtime.redraw()).toBe(1);
+
+      const hideSheet = document.querySelector<HTMLStyleElement>(
+        "style[data-hf-color-grading-hide]",
+      )?.sheet;
+      if (!hideSheet) throw new Error("Expected hide stylesheet");
+      let sheetDisabledWrites = 0;
+      let hideSheetDisabled = hideSheet.disabled;
+      Object.defineProperty(hideSheet, "disabled", {
+        configurable: true,
+        get: () => hideSheetDisabled,
+        set: (value: boolean) => {
+          sheetDisabledWrites += 1;
+          hideSheetDisabled = value;
+        },
+      });
+
+      const setPropSpy = vi.spyOn(canvas.style, "setProperty");
+      const setAttrSpy = vi.spyOn(image, "setAttribute");
+
+      expect(runtime.redraw()).toBe(1);
+      expect(sheetDisabledWrites).toBe(0);
+      expect(setPropSpy).not.toHaveBeenCalled();
+      expect(setAttrSpy).not.toHaveBeenCalled();
+
+      // Parent class change updates canvas filter without mutating the graded element.
+      wrapper.className = "parent-blur";
+      expect(runtime.redraw()).toBe(1);
+      expect(sheetDisabledWrites).toBe(2);
+      expect(canvas.style.filter).toBe("blur(4px)");
+
+      // CSS custom property change updates canvas filter.
+      wrapper.className = "var-blur";
+      wrapper.style.setProperty("--fx-blur", "6px");
+      expect(runtime.redraw()).toBe(1);
+      expect(canvas.style.filter).toBe("blur(6px)");
+      wrapper.style.setProperty("--fx-blur", "12px");
+      expect(runtime.redraw()).toBe(1);
+      expect(canvas.style.filter).toBe("blur(12px)");
+
+      // Editing an existing stylesheet rule in place updates canvas filter.
+      wrapper.className = "parent-blur";
+      const firstRule = styleEl.sheet?.cssRules[0] as CSSStyleRule | undefined;
+      if (!firstRule) throw new Error("Expected CSSStyleRule");
+      firstRule.style.filter = "sepia(1)";
+      expect(runtime.redraw()).toBe(1);
+      expect(canvas.style.filter).toBe("sepia(1)");
+
+      // Removing the matching class stops hide-sheet toggles again.
+      wrapper.className = "";
+      sheetDisabledWrites = 0;
+      expect(runtime.redraw()).toBe(1);
+      expect(sheetDisabledWrites).toBe(0);
+      expect(canvas.style.filter).toBe("none");
+    } finally {
+      computedSpy.mockRestore();
+      styleEl.remove();
+      wrapper.remove();
+    }
+  });
+
+  it("fails closed and keeps the author filter for nested CSS declarations, unknown rules, cross-origin sheets, and selector errors", () => {
+    const image = makeDrawableImage();
+    image.src = STILL_PNG_DATA_URI;
+    document.body.appendChild(image);
+
+    const realGetComputedStyle = window.getComputedStyle.bind(window);
+    const computedSpy = vi.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) => {
+      const base = realGetComputedStyle(el, pseudo);
+      if (el !== image) return base;
+      const hideSheet = document.querySelector<HTMLStyleElement>(
+        "style[data-hf-color-grading-hide]",
+      )?.sheet;
+      const hidden =
+        hideSheet?.disabled === false && image.hasAttribute("data-hf-color-grading-source-hidden");
+      return new Proxy(base, {
+        get(target, prop, receiver) {
+          if (prop === "filter") return hidden ? "opacity(0)" : "blur(5px)";
+          const value = Reflect.get(target, prop, receiver);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+    });
+
+    const cases: Array<{ name: string; fakeSheet: Record<string, unknown> }> = [
+      {
+        name: "CSSNestedDeclarations (style with no selectorText)",
+        fakeSheet: {
+          disabled: false,
+          cssRules: [
+            { style: { getPropertyValue: (p: string) => (p === "filter" ? "blur(5px)" : "") } },
+          ],
+        },
+      },
+      {
+        name: "unknown non-allowlisted rule type",
+        fakeSheet: {
+          disabled: false,
+          cssRules: [
+            Object.assign(Object.create({ constructor: { name: "CSSContainerRule" } }), {
+              cssRules: [],
+            }),
+          ],
+        },
+      },
+      {
+        name: "cross-origin sheet whose cssRules getter throws",
+        fakeSheet: {
+          disabled: false,
+          get cssRules() {
+            throw new DOMException("SecurityError");
+          },
+        },
+      },
+      {
+        name: "CSSImportRule",
+        fakeSheet: {
+          disabled: false,
+          cssRules: [
+            Object.assign(Object.create({ constructor: { name: "CSSImportRule" } }), {
+              styleSheet: {},
+            }),
+          ],
+        },
+      },
+      {
+        name: "flat CSSStyleRule whose selector throws in element.matches",
+        fakeSheet: {
+          disabled: false,
+          cssRules: [
+            Object.assign(Object.create({ constructor: { name: "CSSStyleRule" } }), {
+              selectorText: "img:not-a-valid-selector((",
+              style: { getPropertyValue: (p: string) => (p === "filter" ? "blur(5px)" : "") },
+            }),
+          ],
+        },
+      },
+    ];
+
+    const origSheetsDesc = Object.getOwnPropertyDescriptor(Document.prototype, "styleSheets");
+    try {
+      runtime = createColorGradingRuntime();
+      const canvas = document.querySelector<HTMLCanvasElement>("[data-hf-color-grading-canvas]");
+      if (!canvas) throw new Error("Expected canvas");
+      const hideSheet = document.querySelector<HTMLStyleElement>(
+        "style[data-hf-color-grading-hide]",
+      )?.sheet;
+      if (!hideSheet) throw new Error("Expected hide stylesheet");
+
+      for (const { name, fakeSheet } of cases) {
+        Object.defineProperty(document, "styleSheets", {
+          configurable: true,
+          get: () => [hideSheet, fakeSheet],
+        });
+        expect(runtime.redraw(), name).toBe(1);
+        expect(canvas.style.filter, name).toBe("blur(5px)");
+      }
+    } finally {
+      if (origSheetsDesc) {
+        Object.defineProperty(document, "styleSheets", origSheetsDesc);
+      } else {
+        delete (document as unknown as Record<string, unknown>).styleSheets;
+      }
+      computedSpy.mockRestore();
+      image.remove();
+    }
+  });
+
   it.each([
     ["a seek", "redraw"],
     ["a playback tick", "redrawAnimated"],
@@ -1798,6 +2248,7 @@ describe("createColorGradingRuntime", () => {
     ["HF_STAGE_BLOOM", { effects: { bloom: 0.4 } }],
     ["HF_STAGE_SCANLINES", { effects: { scanlines: 0.4 } }],
     ["HF_STAGE_VIGNETTE", { details: { vignette: 0.4 } }],
+    ["HF_STAGE_TONAL_WHEELS", { wheels: { shadows: { hue: 20, amount: 0.2, level: 0 } } }],
     [
       "HF_STAGE_RGB_CURVES",
       {
@@ -1846,6 +2297,7 @@ describe("createColorGradingRuntime", () => {
     runtime!.setGrading(`#${video.id}`, {
       details: { grain: 0.5, vignette: 0.5 },
       effects: Object.fromEntries(HF_COLOR_GRADING_EFFECT_KEYS.map((key) => [key, 0.5])),
+      wheels: { shadows: { hue: 20, amount: 0.2, level: 0.1 } },
       curves: {
         master: [
           [0, 0],
@@ -2224,7 +2676,9 @@ describe("createColorGradingRuntime", () => {
     expect(lastUniform1f).toHaveBeenCalledWith("u_bloomReady", 1);
     expect(lastUniform1f).toHaveBeenCalledWith("u_radius", 4);
     expect(texImage2DCalls.some((args) => args[3] === 320 && args[4] === 180)).toBe(true);
-    const bloomFragment = lastShaderSources.find((source) => source.includes("u_bloomPass"));
+    const bloomFragment = lastShaderSources.find((source) =>
+      source.includes("#define HF_BLOOM_THRESHOLD"),
+    );
     expect(bloomFragment).toContain("vec3(0.299, 0.587, 0.114)");
     expect(bloomFragment).toContain("0.227027");
     expect(bloomFragment).toContain("0.1945946");
@@ -2248,7 +2702,61 @@ describe("createColorGradingRuntime", () => {
     expect(runtime?.setSourceVisibility(video, false)).toBe(true);
     expect(gl.deleteFramebuffer).toHaveBeenCalledTimes(3);
     expect(gl.deleteTexture).toHaveBeenCalledTimes(3);
-    expect(gl.deleteProgram).toHaveBeenCalledTimes(1);
+    expect(gl.deleteProgram).toHaveBeenCalledTimes(3);
+  });
+
+  it("defers video redraws when skipVideos is set and flushes only if no full redraw intervened", () => {
+    const video = makeDrawableVideo();
+    video.id = "v-defer";
+    const img = document.createElement("img");
+    img.id = "img-defer";
+    img.src = "https://example.com/still.png";
+    Object.defineProperty(img, "complete", { value: true, configurable: true });
+    Object.defineProperty(img, "naturalWidth", { value: 320, configurable: true });
+    Object.defineProperty(img, "naturalHeight", { value: 180, configurable: true });
+    Object.defineProperty(img, "offsetWidth", { value: 320, configurable: true });
+    Object.defineProperty(img, "offsetHeight", { value: 180, configurable: true });
+    img.getBoundingClientRect = () => new DOMRect(0, 0, 320, 180);
+    img.setAttribute(HF_COLOR_GRADING_ATTR, serializeHfColorGrading({ details: { grain: 0.4 } }));
+    document.body.append(video, img);
+
+    runtime = createColorGradingRuntime();
+    texImage2DCalls.length = 0;
+
+    expect(runtime.redraw({ skipVideos: true })).toBe(1);
+    expect(texImage2DCalls.filter((call) => call[5] === video)).toHaveLength(0);
+
+    expect(runtime.flushDeferredVideos()).toBe(2);
+    expect(texImage2DCalls.filter((call) => call[5] === video)).toHaveLength(1);
+
+    texImage2DCalls.length = 0;
+    expect(runtime.flushDeferredVideos()).toBe(0);
+    expect(texImage2DCalls).toHaveLength(0);
+
+    expect(runtime.redraw({ skipVideos: true })).toBe(1);
+    expect(runtime.redraw()).toBe(2);
+    texImage2DCalls.length = 0;
+    expect(runtime.flushDeferredVideos()).toBe(0);
+    expect(texImage2DCalls).toHaveLength(0);
+  });
+
+  it("compiles dedicated bloom threshold and vertical blur shaders without the 25-tap Gaussian body", () => {
+    const video = makeDrawableVideo();
+    video.setAttribute(
+      HF_COLOR_GRADING_ATTR,
+      serializeHfColorGrading({ effects: { bloom: 0.4, bloomRadius: 8 } }),
+    );
+    startRuntimeWithVideo(video);
+
+    const bloomShaders = lastShaderSources.filter((source) => source.includes("HF_BLOOM_PASS"));
+    expect(bloomShaders.some((source) => source.includes("#define HF_BLOOM_THRESHOLD"))).toBe(true);
+    expect(
+      bloomShaders.some(
+        (source) =>
+          source.includes("#define HF_BLOOM_PASS") &&
+          !source.includes("#define HF_BLOOM_THRESHOLD"),
+      ),
+    ).toBe(true);
   });
 
   it("loads cube LUTs and enables LUT uniforms", async () => {

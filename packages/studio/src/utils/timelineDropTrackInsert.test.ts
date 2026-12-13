@@ -117,7 +117,12 @@ describe("resolveDropTrack", () => {
   const music = shown("music", "audio", 1, 0, 2, 3);
   const song = { id: "song", tag: "audio", start: 2, duration: 3 };
   const drop = (elements: TimelineElement[], row: number, dropped = song) =>
-    resolveDropTrack({ source, elements, placement: { track: row }, dropped });
+    resolveDropTrack({
+      source,
+      elements,
+      placement: { start: dropped.start, track: row },
+      dropped,
+    });
 
   it("joins an audio row's file track at the nearest free time, not a new track", () => {
     expect(drop([title, music], 1)).toMatchObject({ track: 0, start: 5 });
@@ -140,10 +145,20 @@ describe("resolveDropTrack", () => {
     const song = { id: "song", tag: "audio", start: 1, duration: 3 };
     // An audio file shows in the audio rows wherever it is written, so a visual clip never blocks it.
     expect(
-      resolveDropTrack({ source, elements: [title], placement: { track: 0 }, dropped: song }).start,
+      resolveDropTrack({
+        source,
+        elements: [title],
+        placement: { start: song.start, track: 0 },
+        dropped: song,
+      }).start,
     ).toBe(1);
     expect(
-      resolveDropTrack({ source, elements: [music], placement: { track: 0 }, dropped: song }).start,
+      resolveDropTrack({
+        source,
+        elements: [music],
+        placement: { start: song.start, track: 0 },
+        dropped: song,
+      }).start,
     ).toBe(2);
   });
 
@@ -151,7 +166,7 @@ describe("resolveDropTrack", () => {
     const out = resolveDropTrack({
       source,
       elements,
-      placement: { track: 2 },
+      placement: { start: dropped.start, track: 2 },
       dropped,
     });
     expect(out).toEqual({ source, track: 2, start: 5 });
@@ -161,7 +176,7 @@ describe("resolveDropTrack", () => {
     const out = resolveDropTrack({
       source,
       elements,
-      placement: { track: 1 },
+      placement: { start: 1, track: 1 },
       dropped: { ...dropped, start: 1 },
     });
     expect(out).toEqual({ source, track: 1, start: 2 });
@@ -171,7 +186,7 @@ describe("resolveDropTrack", () => {
     const out = resolveDropTrack({
       source,
       elements,
-      placement: { track: 1, insertRow: 1, trackOrder },
+      placement: { start: dropped.start, track: 1, insertRow: 1, trackOrder },
       dropped,
     });
     expect(out.track).toBe(1);
@@ -185,7 +200,7 @@ describe("resolveDropTrack", () => {
       resolveDropTrack({
         source,
         elements: locked,
-        placement: { track: 1, insertRow: 1, trackOrder },
+        placement: { start: dropped.start, track: 1, insertRow: 1, trackOrder },
         dropped,
       }),
     ).toThrow(/locked/);

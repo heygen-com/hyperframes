@@ -5,6 +5,7 @@ const baseState: ProbeState = {
   hasRuntime: false,
   hasTimelines: false,
   hasNestedCompositions: false,
+  hasTimedMedia: false,
   runtimeInjected: false,
   attempts: 1,
 };
@@ -73,6 +74,14 @@ describe("shouldInjectRuntime", () => {
         }),
       ).toBe(false);
     });
+  });
+
+  // fails without the fix: an adapter-driven film with timed media got no runtime and never played its clips.
+  it("injects on the first tick for a film with timed media, timelines or not", () => {
+    for (const hasTimelines of [false, true])
+      expect(
+        shouldInjectRuntime({ ...baseState, hasTimedMedia: true, hasTimelines, attempts: 1 }),
+      ).toBe(true);
   });
 
   describe("self-contained compositions (GSAP-only, no nested children)", () => {

@@ -7,6 +7,7 @@ import { buildProjectApiPath } from "./projectRouting";
 import { markStudioWriteToken } from "./studioFileVersion";
 import { resolveElementTrack } from "./studioHelpers";
 import { studioApiFetch } from "./studioApiFetch";
+import { serverWhyOf, StudioSaveHttpError } from "./studioSaveDiagnostics";
 
 type ProjectFileWriter = (path: string, content: string, expectedContent?: string) => Promise<void>;
 
@@ -101,7 +102,13 @@ async function readFileVersion(projectId: string, path: string): Promise<string>
   const response = await studioApiFetch(
     buildProjectApiPath(projectId, `/files/${encodeURIComponent(path)}`),
   );
-  if (!response.ok) throw new Error(`Failed to read ${path} before cut (${response.status})`);
+  if (!response.ok) {
+    throw new StudioSaveHttpError(
+      `Failed to read ${path} before cut (${response.status})`,
+      response.status,
+      { why: serverWhyOf(await response.json().catch(() => null)) },
+    );
+  }
   const body = (await response.json()) as { version?: string };
   const version = body.version ?? response.headers.get("etag") ?? undefined;
   if (!version) throw new Error(`Missing content version for ${path}`);
@@ -136,10 +143,16 @@ async function requestAtomicCut(
     | (Partial<CutBatchResponse> & { error?: string; outcome?: string })
     | null;
   if (!response.ok || body?.ok !== true || !Array.isArray(body.files)) {
-    const prefix = response.status === 409 ? "Cut conflict" : "Cut failed";
-    throw new Error(`${prefix}: ${body?.error ?? `server returned ${response.status}`}`);
+    throw cutFailure(response, body);
   }
   return body as CutBatchResponse;
+}
+
+function cutFailure(response: Response, body: { error?: string } | null): Error {
+  const prefix = response.status === 409 ? "Cut conflict" : "Cut failed";
+  const message = `${prefix}: ${body?.error ?? `server returned ${response.status}`}`;
+  if (response.ok) return new Error(message);
+  return new StudioSaveHttpError(message, response.status, { why: serverWhyOf(body) });
 }
 
 async function rollbackUnrecordedCut(

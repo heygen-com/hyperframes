@@ -18,8 +18,8 @@ import {
   gestureDocumentOf,
   resolvePreviewSelection,
 } from "./previewSelection";
+import { PARITY_MODES as MODES } from "../../../tests/parityModes";
 
-const MODES = process.env.HF_PARITY_MODE ? [process.env.HF_PARITY_MODE] : ["unsealed", "sealed"];
 const PATH = "index.html";
 const frames: HTMLIFrameElement[] = [];
 const titles: HTMLElement[] = [];

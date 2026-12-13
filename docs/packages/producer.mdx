@@ -233,6 +233,14 @@ server never listens without a token. It listens on `127.0.0.1` unless you pass
 token yourself. `createProducerApp` without `authToken`, and `createRenderHandlers`
 always, check no caller: serve them only behind your own authentication.
 
+`startServer` also answers `GET /health` on a second port, `PRODUCER_HEALTH_PORT` (default
+`9848`), from its own thread, so a health probe is answered while a render keeps the main
+thread busy. That port listens on the same address as the server itself, so it is loopback
+only by default: a probe from another host needs `hostname` or `PRODUCER_HOST` set to an
+address that host can reach, which also needs a token. A connection there that does not send
+a whole request within a few seconds, or sits idle, is closed, and open connections are
+capped at 64. Set `PRODUCER_DISABLE_HEALTH_WORKER=1` to leave the second port closed.
+
 A request's `projectDir` must resolve, symlinks included, inside
 `projectsDir` (`PRODUCER_PROJECTS_DIR`, default: the working directory). Its `entryFile`
 must stay inside that project, and `outputPath` must be inside `rendersDir`

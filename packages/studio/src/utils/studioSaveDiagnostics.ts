@@ -196,26 +196,48 @@ export function buildStudioSaveFailureProperties(
 }
 
 const isNamed = (name: string) => (error: unknown) => error instanceof Error && error.name === name;
-const ERROR_KEYS: ReadonlyArray<readonly [string, (error: unknown) => boolean]> = [
-  ["conflict", (error) => findCause(error, StudioFileConflictError) !== null],
-  ["held", (error) => findCause(error, StudioSaveHttpError)?.heldFile === true],
-  ["http", (error) => findCause(error, StudioSaveHttpError) !== null],
-  ["network", (error) => findCause(error, StudioSaveNetworkError) !== null],
+const ERROR_KEYS = [
+  ["conflict", (error: unknown) => findCause(error, StudioFileConflictError) !== null],
+  ["held", (error: unknown) => findCause(error, StudioSaveHttpError)?.heldFile === true],
+  ["http", (error: unknown) => findCause(error, StudioSaveHttpError) !== null],
+  ["network", (error: unknown) => findCause(error, StudioSaveNetworkError) !== null],
   ["aborted", isNamed("AbortError")],
   ["blocked", isNamed("GsapEditBlockedError")],
-];
+  ["unresolvable", isNamed("DomEditPersistUnresolvableError")],
+  ["unsafe-value", isNamed("DomEditPersistUnsafeValueError")],
+] as const;
 
-export function studioSaveErrorCodes(error: unknown): Record<string, StudioTelemetryValue> {
+export type StudioSaveErrorKey = (typeof ERROR_KEYS)[number][0] | "unknown";
+
+export const studioSaveErrorKey = (error: unknown): StudioSaveErrorKey =>
+  ERROR_KEYS.find(([, matches]) => matches(error))?.[0] ?? "unknown";
+
+export interface StudioSaveErrorCodes {
+  error_class: string;
+  error_key: StudioSaveErrorKey;
+  server_why: string | undefined;
+  block_reason: string | undefined;
+}
+
+export function studioSaveErrorCodes(error: unknown): StudioSaveErrorCodes {
   const failure = error instanceof Error ? error : null;
   const http = findCause(error, StudioSaveHttpError);
-  const errorKey = ERROR_KEYS.find(([, matches]) => matches(error))?.[0] ?? "unknown";
   return {
     error_class: failure?.name ?? typeof error,
-    error_key: errorKey,
+    error_key: studioSaveErrorKey(error),
     server_why: http ? (http.why ?? "other") : undefined,
     block_reason: blockReason(error),
   };
 }
+
+export type StudioToastFailure = {
+  operation: "razor" | "delete" | "element" | "move" | "resize";
+} & StudioSaveErrorCodes;
+
+export const toastFailure = (
+  operation: StudioToastFailure["operation"],
+  error: unknown,
+): StudioToastFailure => ({ operation, ...studioSaveErrorCodes(error) });
 
 function findCause<T extends Error>(error: unknown, type: new (...args: never[]) => T): T | null {
   for (let at = error, depth = 0; at && typeof at === "object" && depth < 5; depth++) {
@@ -306,11 +328,15 @@ export async function createStudioSaveHttpError(
 
 function serverWhy(body: string): string | null {
   try {
-    const why: unknown = (JSON.parse(body) as { why?: unknown }).why;
-    return typeof why === "string" && SERVER_WHY.has(why) ? why : null;
+    return serverWhyOf(JSON.parse(body));
   } catch {
     return null;
   }
+}
+
+export function serverWhyOf(body: unknown): string | null {
+  const why: unknown = (body as { why?: unknown } | null)?.why;
+  return typeof why === "string" && SERVER_WHY.has(why) ? why : null;
 }
 
 export const heldFileWords = (error: unknown): string | null =>

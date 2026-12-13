@@ -1,6 +1,6 @@
 import { buildProjectApiPath } from "../utils/projectRouting";
 import { resolvePreviewRelative } from "../utils/previewRelativePath";
-import { useCallback, type ReactNode } from "react";
+import { useCallback, type ComponentProps, type ReactNode } from "react";
 import { createElement } from "react";
 import { CompositionThumbnail, VideoThumbnail } from "../player";
 import {
@@ -19,6 +19,7 @@ import { clipPeaksUrl, clipSourceWindow } from "../player/components/clipPeakMap
 import { clipHasSound } from "../player/components/clipMenuNormalize";
 import {
   authoredSrcPath,
+  climbsOut,
   encodePreviewPath,
   resolveMediaPreviewUrl,
 } from "../player/components/thumbnailUtils";
@@ -76,6 +77,7 @@ function renderAudioClip(
     pid,
     window.location.origin,
   );
+  if (!audioUrl) return null;
   const srcRelative = resolvePreviewRelative(audioUrl, pid, window.location.origin);
   // Encode each path segment (spaces, parens, U+202F, unicode) so the URL matches
   // what the assets panel loads — a raw segment 404s. resolvePreviewRelative
@@ -126,6 +128,18 @@ export interface UseRenderClipContentOptions {
   effectiveTimelineDuration: number;
 }
 
+export function StoreRevisionThumbnail({
+  revisionOf,
+  ...props
+}: Omit<ComponentProps<typeof CompositionThumbnail>, "contentRevision"> & {
+  revisionOf: string;
+}): ReactNode {
+  const contentRevision = usePlayerStore((s) =>
+    thumbnailRevisionOf(s.thumbnailRevisions, revisionOf),
+  );
+  return createElement(CompositionThumbnail, { ...props, contentRevision });
+}
+
 export function useRenderClipContent({
   projectIdRef,
   compIdToSrc,
@@ -136,7 +150,6 @@ export function useRenderClipContent({
   const thumbnailMode = usePlayerStore((s) => s.thumbnailMode);
   const effectiveMode = effectiveThumbnailMode(thumbnailMode);
   const sessionEpoch = usePlayerStore((s) => s.timelineSessionEpoch);
-  const thumbnailRevisions = usePlayerStore((s) => s.thumbnailRevisions);
   return useCallback(
     // Pre-existing clip-content dispatcher; reduced by extracting renderAudioClip.
     // fallow-ignore-next-line complexity
@@ -166,12 +179,13 @@ export function useRenderClipContent({
           compIdToSrc.get(compSrc.replace(/^compositions\//, "").replace(/\.html$/, ""));
         if (resolved) compSrc = resolved;
       }
+      if (compSrc && climbsOut(compSrc)) compSrc = undefined;
 
       // Composition clips — always use the comp's own preview URL for thumbnails.
       // This renders the composition in isolation so we get clean frames
       // instead of capturing the master at a time when the comp is fading in.
       if (compSrc) {
-        return createElement(CompositionThumbnail, {
+        return createElement(StoreRevisionThumbnail, {
           previewUrl: buildProjectApiPath(pid, `/preview/comp/${encodePreviewPath(compSrc)}`),
           label: "",
           labelColor: style.label,
@@ -180,7 +194,7 @@ export function useRenderClipContent({
           duration: 0,
           projectId: pid,
           sessionEpoch,
-          contentRevision: thumbnailRevisionOf(thumbnailRevisions, compSrc),
+          revisionOf: compSrc,
           priority: context.priority,
           rich: context.rich,
         });
@@ -198,7 +212,7 @@ export function useRenderClipContent({
       // When drilled into a composition, render all inner elements via
       // CompositionThumbnail at their start time — most accurate visual.
       if (activePreviewUrl && el.duration > 0) {
-        return createElement(CompositionThumbnail, {
+        return createElement(StoreRevisionThumbnail, {
           previewUrl: activePreviewUrl,
           label: "",
           labelColor: style.label,
@@ -209,10 +223,7 @@ export function useRenderClipContent({
           duration: el.duration,
           projectId: pid,
           sessionEpoch,
-          contentRevision: thumbnailRevisionOf(
-            thumbnailRevisions,
-            compositionPathOfPreviewUrl(activePreviewUrl),
-          ),
+          revisionOf: compositionPathOfPreviewUrl(activePreviewUrl),
           priority: context.priority,
           rich: context.rich,
         });
@@ -220,12 +231,11 @@ export function useRenderClipContent({
 
       const htmlPreviewEligible = el.duration > 0 && effectiveTimelineDuration > 0;
 
-      if ((el.tag === "video" || el.tag === "img") && el.src) {
-        const mediaSrc = resolveMediaPreviewUrl(
-          authoredSrcPath(el.src),
-          pid,
-          window.location.origin,
-        );
+      const mediaSrc =
+        (el.tag === "video" || el.tag === "img") && el.src
+          ? resolveMediaPreviewUrl(authoredSrcPath(el.src), pid, window.location.origin)
+          : "";
+      if (mediaSrc) {
         // Still images can't be decoded by VideoThumbnail's <video> extractor
         // (the error event fires and the shimmer never resolves) — render the
         // image itself as the strip.
@@ -255,7 +265,7 @@ export function useRenderClipContent({
       }
 
       if (htmlPreviewEligible) {
-        return createElement(CompositionThumbnail, {
+        return createElement(StoreRevisionThumbnail, {
           previewUrl: buildProjectApiPath(pid, `/preview`),
           label: "",
           labelColor: style.label,
@@ -266,7 +276,7 @@ export function useRenderClipContent({
           duration: el.duration,
           projectId: pid,
           sessionEpoch,
-          contentRevision: thumbnailRevisionOf(thumbnailRevisions, "index.html"),
+          revisionOf: "index.html",
           priority: context.priority,
           rich: context.rich,
         });
@@ -281,7 +291,6 @@ export function useRenderClipContent({
       effectiveTimelineDuration,
       effectiveMode,
       sessionEpoch,
-      thumbnailRevisions,
     ],
   );
 }

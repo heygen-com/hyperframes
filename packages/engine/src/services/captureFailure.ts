@@ -1,3 +1,5 @@
+import { hasFrameLocation } from "@hyperframes/core";
+
 export type CaptureFailureKind =
   | "cancelled"
   | "transient_browser"
@@ -21,6 +23,9 @@ export class CaptureFailure extends Error {
   readonly cause: unknown;
   readonly workerDiagnostics: readonly CaptureWorkerDiagnostic[];
   readonly pageErrorLines: readonly string[];
+  readonly sessionModes: readonly string[];
+  readonly frameModes: readonly string[];
+  readonly launchModes: readonly string[];
 
   constructor(input: {
     kind: CaptureFailureKind;
@@ -28,6 +33,9 @@ export class CaptureFailure extends Error {
     cause?: unknown;
     workerDiagnostics?: readonly CaptureWorkerDiagnostic[];
     pageErrorLines?: readonly string[];
+    sessionModes?: readonly string[];
+    frameModes?: readonly string[];
+    launchModes?: readonly string[];
   }) {
     super(input.message);
     this.name = "CaptureFailure";
@@ -39,9 +47,19 @@ export class CaptureFailure extends Error {
       ),
     );
     this.pageErrorLines = Object.freeze([...(input.pageErrorLines ?? [])]);
+    this.sessionModes = Object.freeze([...(input.sessionModes ?? [])]);
+    this.frameModes = Object.freeze([...(input.frameModes ?? [])]);
+    this.launchModes = Object.freeze([...(input.launchModes ?? [])]);
     if (input.cause instanceof Error && input.cause.stack) this.stack = input.cause.stack;
   }
 }
+
+// CDP can refuse a capture call outright with this exact wording; timed-out
+// variants of the same call hit PROTOCOL_TIMEOUT_PATTERNS, checked first.
+// Anchored to this literal reason (not just the CDP method) so an unrelated,
+// genuinely deterministic Page.captureScreenshot error isn't swept in too.
+const TRANSIENT_SCREENSHOT_REFUSAL_PATTERN =
+  /Protocol error \(Page\.captureScreenshot\): Unable to capture screenshot/i;
 
 const TRANSIENT_BROWSER_ERROR_PATTERNS = [
   /Navigating frame was detached/i,
@@ -59,11 +77,7 @@ const TRANSIENT_BROWSER_ERROR_PATTERNS = [
   /Composition setup did not finish/,
   /window\.__hf not ready after \d+ms/,
   /net::ERR_INSUFFICIENT_RESOURCES/,
-  // CDP can refuse a capture call outright with this exact wording; timed-out
-  // variants of the same call hit PROTOCOL_TIMEOUT_PATTERNS, checked first.
-  // Anchored to this literal reason (not just the CDP method) so an unrelated,
-  // genuinely deterministic Page.captureScreenshot error isn't swept in too.
-  /Protocol error \(Page\.captureScreenshot\): Unable to capture screenshot/i,
+  TRANSIENT_SCREENSHOT_REFUSAL_PATTERN,
 ];
 
 const PROTOCOL_TIMEOUT_PATTERNS = [
@@ -87,6 +101,7 @@ const MEMORY_EXHAUSTION_ERROR_PATTERNS = [
   /Cannot create a string longer than/i,
   /Reached heap limit/i,
   /JavaScript heap out of memory/i,
+  /capture memory limit reached/i,
 ];
 
 // Bun/JSC reports oversized allocations as the bare string "Out of memory".
@@ -102,12 +117,36 @@ const VERIFICATION_ERROR_PATTERNS = [
   /blank drawElement frame/i,
 ];
 
+const RUNTIME_STARTUP_PREFIX = "HyperFrames runtime failed:";
+const THROWN_AT_PREFIX = "[thrown at:";
+const COMPOSITION_FRAME_TOKEN = /\bhyperframes-composition:\/\//;
+const RUNTIME_FRAME_TOKEN = /\bhyperframes:\/\/|\bhyperframe\.runtime(?:\.|$)/i;
+
+export function isCompositionScriptStartupError(message: string): boolean {
+  const startupAt = message.indexOf(RUNTIME_STARTUP_PREFIX);
+  if (startupAt < 0) return false;
+  const lineEnd = message.indexOf("\n", startupAt);
+  const startupLine = lineEnd >= 0 ? message.slice(startupAt, lineEnd) : message.slice(startupAt);
+  const thrownAt = startupLine.lastIndexOf(THROWN_AT_PREFIX);
+  if (thrownAt < RUNTIME_STARTUP_PREFIX.length) return false;
+  const closeAt = startupLine.lastIndexOf("]");
+  if (closeAt <= thrownAt + THROWN_AT_PREFIX.length) return false;
+  const frames = startupLine
+    .slice(thrownAt + THROWN_AT_PREFIX.length, closeAt)
+    .split(" <- ")
+    .map((frame) => frame.trim());
+  const firstLocatedFrame = frames.find(hasFrameLocation) ?? "";
+  if (!firstLocatedFrame || RUNTIME_FRAME_TOKEN.test(firstLocatedFrame)) return false;
+  return frames.some((frame) => COMPOSITION_FRAME_TOKEN.test(frame));
+}
+
 const AUTHORING_ERROR_PATTERNS = [
   /Composition has zero duration[\s\S]*Runtime ready: true/i,
   /data-duration/i,
   /No root \[data-composition-id\]/i,
   /failed to parse/i,
   /unparseable/i,
+  /script kept the page busy/i,
 ];
 
 function messageOf(error: unknown): string {
@@ -169,7 +208,11 @@ const ORDERED_KIND_RULES: readonly (readonly [CaptureFailureKind, (message: stri
     ["verification", (message) => matchesAny(message, VERIFICATION_ERROR_PATTERNS)],
     ["protocol_timeout", (message) => matchesAny(message, PROTOCOL_TIMEOUT_PATTERNS)],
     ["transient_browser", (message) => matchesAny(message, TRANSIENT_BROWSER_ERROR_PATTERNS)],
-    ["authoring", (message) => matchesAny(message, AUTHORING_ERROR_PATTERNS)],
+    [
+      "authoring",
+      (message) =>
+        matchesAny(message, AUTHORING_ERROR_PATTERNS) || isCompositionScriptStartupError(message),
+    ],
   ];
 
 function classifyKind(
@@ -210,6 +253,10 @@ export function classifyCaptureFailure(
 
 export function isTransientBrowserError(error: unknown): boolean {
   return classifyCaptureFailure(error).kind === "transient_browser";
+}
+
+export function isTransientScreenshotRefusal(error: unknown): boolean {
+  return TRANSIENT_SCREENSHOT_REFUSAL_PATTERN.test(messageOf(error));
 }
 
 export function isMemoryExhaustionError(error: unknown): boolean {

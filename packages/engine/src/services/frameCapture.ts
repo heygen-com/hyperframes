@@ -8,6 +8,7 @@
  * via Chrome's BeginFrame API or Page.captureScreenshot fallback.
  */
 
+import { gotoNamingWaits, sanitizeDiagnosticUrl } from "./navigationWaits.js";
 import {
   type Browser,
   type CDPSession,
@@ -17,11 +18,14 @@ import {
   type Viewport,
   type ConsoleMessage,
 } from "puppeteer-core";
+import { createHash } from "crypto";
 import { existsSync, mkdirSync, writeFileSync } from "fs";
 import { availableParallelism } from "os";
 import { join } from "path";
+import { beginFrameRunsOn } from "./beginFramePlatform.js";
 import {
   COMPOSITION_SOURCE_URL,
+  HF_HELD_POSTER_ATTR,
   MEDIA_RENDER_ID_ATTR,
   quantizeSeekTime,
   quantizeTimeToFrame,
@@ -31,12 +35,21 @@ import {
   AUTHORED_SOURCE_END,
   RUNTIME_BOOTSTRAP_ATTR,
   SCENE_CALLBACK_ERROR_PREFIX,
+  RUNTIME_GIF_UNREADABLE_PREFIX,
   type RawAuthoredTiming,
   terminalText,
 } from "@hyperframes/core";
 
 import { readReferenceBackground } from "./referenceBackground.js";
+import { prebakeStaticSoftwareBlurs } from "./staticBlurPrebake.js";
 import { holdRenderFrameVideos } from "./renderFrameVideoHold.js";
+import {
+  DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS,
+  PageScriptBusyError,
+  sessionFailure,
+  watchPageResponsive,
+} from "./pageResponsiveness.js";
+import { isProtocolTimeoutError } from "./protocolTimeoutErrorHint.js";
 import { asDrawElementCaptureFailure, DrawElementCaptureError } from "./drawElementCaptureError.js";
 import { encodePng } from "../utils/alphaBlit.js";
 import {
@@ -73,7 +86,17 @@ import {
   type BrowserLease,
   type CaptureMode,
 } from "./browserManager.js";
-import { openPage } from "./openPage.js";
+import { openFilmPage } from "./openPage.js";
+import {
+  boundedPageText,
+  keptWithinBudget,
+  listedInMessage,
+  PAGE_LIST_MAX,
+  PAGE_TEXT_MAX_CHARS,
+  SERVED_SCRIPTS_MAX,
+  warningBudgetOf,
+  type WarningBudget,
+} from "./pageTextBounds.js";
 import {
   beginFrameCapture,
   forgetBeginFrameCapture,
@@ -81,7 +104,9 @@ import {
   getCdpSession,
   pageContentExceedsCaptureHeight,
   pageScreenshotCapture,
+  sendCaptureScreenshot,
   initTransparentBackground,
+  initLayeredOpaqueBackground,
   capturesAlpha,
   shouldDefaultCaptureBeyondViewport,
 } from "./screenshotService.js";
@@ -110,7 +135,12 @@ import {
 } from "./riskFrames.js";
 import { getAvailableMemoryMb } from "./systemMemory.js";
 import { isPsnrFilterAvailable } from "../utils/psnrFilterAvailability.js";
-import { DEFAULT_CONFIG, applyConcreteGpuScreenshotClamp, type EngineConfig } from "../config.js";
+import {
+  DEFAULT_CONFIG,
+  applyConcreteGpuScreenshotClamp,
+  withCaptureDefaults,
+  type EngineConfig,
+} from "../config.js";
 import type {
   CaptureOptions,
   CaptureVideoMetadataHint,
@@ -134,7 +164,9 @@ import {
 import { sampleProcessRss } from "../utils/processRss.js";
 import type { CompositionLengthSource } from "@hyperframes/core/runtime/composition-length";
 import { assertVariablesMatchPage } from "./variablesCheck.js";
+import { logRenderTrace } from "../utils/renderTrace.js";
 import { describeLateImage, type RawResourceTiming } from "./lateImageTiming.js";
+import { isCompositionScriptStartupError } from "./captureFailure.js";
 export { isMemoryExhaustionError, isTransientBrowserError } from "./captureFailure.js";
 
 export type { CaptureOptions, CaptureResult, CaptureBufferResult, CapturePerfSummary };
@@ -153,11 +185,11 @@ export type BeforeCaptureHook = ((
 
 /** The per-frame wait a capture is in, worded for the stall error a user reads. */
 type CaptureStep =
+  | "preparing the frame"
   | "seeking the timeline"
   | "decoding CSS background images"
   | "injecting video frames"
-  | "waiting for page seek handlers"
-  | "loading color-grading LUTs"
+  | "waiting for page seek handlers and LUTs"
   | "compositing the page"
   | "capturing the frame"
   | "waiting for a late image";
@@ -166,6 +198,8 @@ export interface CaptureSession {
   browser: Browser;
   /** Exact ownership token for this browser acquisition. */
   browserLease?: BrowserLease;
+  /** Raw `browser.version()` string from session creation, e.g. `HeadlessChrome/...` or `Chrome/...`. */
+  browserVersion?: string;
   page: Page;
   options: CaptureOptions;
   serverUrl: string;
@@ -239,13 +273,25 @@ export interface CaptureSession {
   scriptLoadFailures: string[];
   /** Closed origin and error of each of `scriptLoadFailures`, same order. */
   scriptLoadCauses?: ScriptLoadCause[];
+  /** A fetch or XHR failed or answered HTTP >= 400: a throw after it may not repeat. */
+  dataRequestFailed?: boolean;
+  /** A request of any kind failed or answered HTTP >= 400: a rejected setup after it may not repeat. */
+  requestFailed?: boolean;
+  /** Requests the page sent that have neither finished nor failed. */
+  requestsInFlight?: Set<unknown>;
+  /** How many of the page's requests have finished or failed so far. */
+  requestsSettled?: number;
   /** Uncaught page errors; a timed-out timeline wait with any of these becomes a script failure. */
   pageErrors: string[];
   throwSiteLookups?: Set<string>;
+  /** The text and kinds of `warnings`, against WARNINGS_TEXT_MAX_CHARS. */
+  warningBudget?: WarningBudget;
   /** True once this session honoured `options.strictVariables`: the check ran and passed. */
   strictVariablesChecked?: boolean;
   /** The first VFX chain error; its frames would lack the effect, so it stops the render. */
   vfxFailure?: string;
+  /** Set once the page loads more distinct scripts than SERVED_SCRIPTS_MAX; it stops the render. */
+  tooManyServedScripts?: boolean;
   /** Outcome of the sub-composition timeline wait: ready | timeout | script_failure. */
   subTimelineWaitOutcome?: SubTimelineWaitOutcome;
   /**
@@ -296,6 +342,8 @@ export interface CaptureSession {
   config?: Partial<EngineConfig>;
   /** True if running on SwiftShader (detected at init). Undefined before init. */
   isSwiftShader?: boolean;
+  /** True when the browser uses CPU/software rasterization (software GPU mode, disableGpu, or lowMemoryMode). */
+  softwareRasterizer?: boolean;
   /**
    * Low-cardinality GPU bucket (`<backend>/<vendor>`, e.g. `d3d11/nvidia`)
    * derived from the WebGL renderer at DE session init. Surfaces in
@@ -380,6 +428,11 @@ export interface CaptureSession {
    */
   deFrameTimeouts?: number;
   captureStep?: CaptureStep;
+  /** Set when the page's main thread stopped answering and the watchdog closed the page. */
+  pageUnresponsive?: PageScriptBusyError;
+  stopResponsivenessWatch?: () => void;
+  pageSilence?: () => Promise<number>;
+  settlePageResponsiveness?: () => Promise<void>;
   /**
    * drawElement init passed every gate but stopped before verification +
    * canvas injection: the session has no video-frame injector yet (probe
@@ -479,6 +532,30 @@ export function getDrawElementVerificationDetails(
 
 /** Longest the capture waits for one inline background image to decode; it is then left out. */
 export const BACKGROUND_DECODE_TIMEOUT_MS = 15_000;
+
+/** Timed outside the page, whose own timers stop between frames under BeginFrame. */
+async function settlesWithin(work: Promise<unknown>, timeoutMs: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), timeoutMs);
+  });
+  try {
+    return await Promise.race([work.then(() => true), expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const PAGE_ANSWER_TIMEOUT_MS = 5_000;
+
+async function askPage<T>(page: Page, read: () => T): Promise<T | undefined> {
+  let answer: T | undefined;
+  const asked = page.evaluate(read).then((value) => {
+    answer = value as T;
+  });
+  await settlesWithin(asked, PAGE_ANSWER_TIMEOUT_MS).catch(() => undefined);
+  return answer;
+}
 
 /**
  * Wait for inline CSS background images introduced by the latest seek.
@@ -595,19 +672,8 @@ export async function decodeDynamicCssBackgroundImages(page: Page): Promise<stri
 const BROWSER_CONSOLE_BUFFER_SIZE = 200;
 const CAPTURE_SESSION_CLOSE_TIMEOUT_MS = 5_000;
 
-const PAGE_TEXT_MAX_CHARS = 2_000;
-const PAGE_LIST_MAX = 50;
 const THROW_SITE_LOOKUP_MAX = 10;
-
-const CUT_NOTE_MAX_CHARS = 40;
-
-function boundedPageText(text: string): string {
-  if (text.length <= PAGE_TEXT_MAX_CHARS) return text;
-  let end = PAGE_TEXT_MAX_CHARS - CUT_NOTE_MAX_CHARS;
-  const high = text.charCodeAt(end - 1);
-  if (high >= 0xd800 && high <= 0xdbff) end -= 1;
-  return `${text.slice(0, end)}… (${text.length - end} more characters)`;
-}
+const QUERY_OR_FRAGMENT = /[?#].*$/s;
 
 function appendBrowserDiagnostic(session: CaptureSession, text: string): void {
   session.browserConsoleBuffer.push(boundedPageText(text));
@@ -692,28 +758,6 @@ async function recordSessionInitTelemetry(
       // absent instead of inventing an empty DOM.
       (telemetry.elementCount === undefined ? "" : ` elementCount=${telemetry.elementCount}`),
   );
-}
-
-export function sanitizeDiagnosticUrl(input: string): string {
-  if (!input) return "(empty)";
-  if (input.startsWith("data:")) return "data:<redacted>";
-  if (input.startsWith("blob:")) return "blob:<redacted>";
-
-  try {
-    const url = new URL(input);
-    url.username = "";
-    url.password = "";
-    url.search = "";
-    url.hash = "";
-    return url.toString();
-  } catch {
-    // A relative reference keeps its path only, and raw input never comes back.
-    try {
-      return new URL(input, "http://hyperframes.local").pathname;
-    } catch {
-      return input.split(/[?#]/, 1)[0] ?? "";
-    }
-  }
 }
 
 export function formatNavigationFailureDiagnostic(input: {
@@ -1062,7 +1106,7 @@ async function initDrawElementOrTransparentBackground(
   // Never set it in production; it is intentionally not documented in user-facing
   // help, and the safety-net blank guard also stands down under it so diagnostic
   // frames arrive unmodified.
-  const forceDE = process.env.HF_FORCE_DRAWELEMENT === "1";
+  const forceDE = session.config?.captureOverrides?.forceDrawElement === true;
   // drawElement verification and worker-encode are JPEG-only; its PNG path is for alpha.
   const opaquePng = session.options.format === "png" && !capturesAlpha(session.options);
   const useDrawElement =
@@ -1089,7 +1133,7 @@ async function initDrawElementOrTransparentBackground(
   if ((session.config?.useDrawElement ?? false) && !supersampling && forceScreenshot) {
     session.deGateReason = "render_mode_hint";
     session.deFallbackTrigger = "render_mode_hint";
-    console.error(
+    logRenderTrace(
       "[engine] fast capture falls back to screenshot: render-mode compatibility " +
         "hint forced screenshot capture (e.g. raw requestAnimationFrame composition).",
     );
@@ -1227,7 +1271,7 @@ async function initDrawElementOrTransparentBackground(
         );
         await routeToFallback();
       };
-      if (!forceDE && process.env.HF_FAST_CAPTURE_CSSFX !== "true") {
+      if (!forceDE && session.config?.captureOverrides?.cssEffects !== true) {
         const cssFx = (await scanCssEffects(page, false)).reason;
         if (cssFx) {
           // Full specific effect from `scanCssEffects` (e.g. "filter:blur",
@@ -1261,7 +1305,7 @@ async function initDrawElementOrTransparentBackground(
       // Must run BEFORE canvas injection so a whole-comp fallback doesn't leave the
       // drawElement canvas wrapping the composition root. Disable with
       // HF_FAST_CAPTURE_INTERVAL_SS=false.
-      if (!forceDE && process.env.HF_FAST_CAPTURE_INTERVAL_SS !== "false") {
+      if (!forceDE && session.config?.captureOverrides?.intervalScreenshots !== false) {
         const fps = fpsToNumber(session.options.fps);
         const { frames: atRisk, totalFrames } = await computeTimelineAtRiskFrames(
           page,
@@ -1269,7 +1313,7 @@ async function initDrawElementOrTransparentBackground(
           session.options.compositionDurationSeconds,
         );
         const atRiskFraction = atRisk.size / totalFrames;
-        const fractionFloor = Number(process.env.HF_FAST_CAPTURE_INTERVAL_FRACTION ?? "0");
+        const fractionFloor = session.config?.captureOverrides?.intervalFraction ?? 0;
         logInitPhase(
           `timeline at-risk predictor: ${atRisk.size}/${totalFrames} frames (${Math.round(atRiskFraction * 100)}%)`,
         );
@@ -1361,6 +1405,8 @@ async function initDrawElementOrTransparentBackground(
       }
       await finalizeDrawElementInit(session, page, logInitPhase, { transparent, forceDE });
     }
+  } else if (session.options.layeredBackground) {
+    await initLayeredOpaqueBackground(session.page);
   } else if (capturesAlpha(session.options)) {
     const hideElementIds = session.options.hiddenElementIds ?? [];
     await initTransparentBackground(session.page, {
@@ -1470,7 +1516,7 @@ async function finalizeDrawElementInit(
   session.drawElementReady = true;
   logInitPhase("drawElement canvas injected");
   // Lim 6: clip-cut boundary frames — screenshot these instead of drawElement.
-  if (process.env.HF_FAST_CAPTURE_BOUNDARY_SS !== "false" && !forceDE) {
+  if (session.config?.captureOverrides?.boundaryScreenshots !== false && !forceDE) {
     const fps = fpsToNumber(session.options.fps);
     const boundaryFrames = await computeClipBoundaryFrames(page, fps);
     if (boundaryFrames.size > 0) {
@@ -1503,7 +1549,7 @@ export async function completeDeferredDrawElementInit(session: CaptureSession): 
   };
   await finalizeDrawElementInit(session, page, logInitPhase, {
     transparent: capturesAlpha(session.options),
-    forceDE: process.env.HF_FORCE_DRAWELEMENT === "1",
+    forceDE: session.config?.captureOverrides?.forceDrawElement === true,
   });
   session.deInitDeferred = false;
 }
@@ -1523,13 +1569,22 @@ async function installMediaPageHooks(page: Page, options: CaptureOptions): Promi
   }
 }
 
+function throwIfCaptureAborted(signal?: AbortSignal): void {
+  if (!signal?.aborted) return;
+  throw signal.reason instanceof Error
+    ? signal.reason
+    : new Error("Capture session creation aborted");
+}
+
 export async function createCaptureSession(
   serverUrl: string,
   outputDir: string,
   options: CaptureOptions,
   onBeforeCapture: BeforeCaptureHook | null = null,
-  config?: Partial<EngineConfig>,
+  config?: Partial<EngineConfig> & { signal?: AbortSignal },
 ): Promise<CaptureSession> {
+  throwIfCaptureAborted(config?.signal);
+  config = { ...config, captureOverrides: withCaptureDefaults(config?.captureOverrides) };
   if (!existsSync(outputDir)) mkdirSync(outputDir, { recursive: true });
 
   // Determine capture mode before building args — BeginFrame flags only apply on Linux.
@@ -1543,7 +1598,6 @@ export async function createCaptureSession(
   // which hangs on a BeginFrame browser, and the GPU path doesn't need BeginFrame
   // because the compositor runs freely on a screenshot-launched browser).
   const headlessShell = resolveHeadlessShellPath(config);
-  const isLinux = process.platform === "linux";
   const forceScreenshot = config?.forceScreenshot ?? DEFAULT_CONFIG.forceScreenshot;
   const useDrawElement = config?.useDrawElement ?? false;
   const drawElementTransparent = useDrawElement && capturesAlpha(options);
@@ -1591,10 +1645,14 @@ export async function createCaptureSession(
   );
   const preMode: CaptureMode =
     headlessShell &&
-    isLinux &&
+    beginFrameRunsOn(
+      process.platform,
+      config?.windowsBeginFrame ?? DEFAULT_CONFIG.windowsBeginFrame,
+    ) &&
     !effectiveForceScreenshot &&
     !supersampling &&
-    !drawElementTransparent
+    !drawElementTransparent &&
+    !resolveMotionBlurPlan(options.motionBlur)
       ? "beginframe"
       : "screenshot";
   // Callers that already have the HTML pass options.requiresWebGpu; others
@@ -1603,13 +1661,24 @@ export async function createCaptureSession(
   // still fails loudly if the server is actually down.
   const requiresWebGpu =
     options.requiresWebGpu ??
-    (await fetch(`${serverUrl}/index.html`, { signal: AbortSignal.timeout(5_000) })
+    (await fetch(`${serverUrl}/index.html`, {
+      signal: config?.signal
+        ? AbortSignal.any([AbortSignal.timeout(5_000), config.signal])
+        : AbortSignal.timeout(5_000),
+    })
       .then((res) => res.text())
       .then(compositionRequiresWebGpu)
       .catch(() => false));
+  throwIfCaptureAborted(config?.signal);
   const gpuConfig = { ...config, browserGpuMode: resolvedGpuMode };
   const chromeArgs = buildChromeArgs(
-    { width: options.width, height: options.height, captureMode: preMode, requiresWebGpu },
+    {
+      width: options.width,
+      height: options.height,
+      captureMode: preMode,
+      requiresWebGpu,
+      injectsVideoFrames: options.injectsVideoFrames,
+    },
     gpuConfig,
   );
 
@@ -1629,6 +1698,10 @@ export async function createCaptureSession(
     useDrawElement,
     requiresWebGpu,
     softwareWebGpu: usesSoftwareWebGpu(requiresWebGpu, gpuConfig),
+    softwareRasterizer:
+      resolvedGpuMode === "software" ||
+      (config?.disableGpu ?? DEFAULT_CONFIG.disableGpu) ||
+      Boolean(config?.lowMemoryMode),
   });
 }
 
@@ -1638,10 +1711,11 @@ interface CaptureSessionConstructionInput {
   outputDir: string;
   options: CaptureOptions;
   onBeforeCapture: BeforeCaptureHook | null;
-  config?: Partial<EngineConfig>;
+  config?: Partial<EngineConfig> & { signal?: AbortSignal };
   useDrawElement: boolean;
   requiresWebGpu?: boolean;
   softwareWebGpu?: boolean;
+  softwareRasterizer?: boolean;
 }
 
 async function constructCaptureSessionWithRollback(
@@ -1649,6 +1723,7 @@ async function constructCaptureSessionWithRollback(
 ): Promise<CaptureSession> {
   let page: Page | undefined;
   try {
+    throwIfCaptureAborted(input.config?.signal);
     return await constructCaptureSession({
       ...input,
       onPageCreated: (createdPage) => {
@@ -1697,11 +1772,12 @@ async function constructCaptureSession(
     useDrawElement,
     requiresWebGpu,
     softwareWebGpu,
+    softwareRasterizer,
     onPageCreated,
   } = input;
   const { browser, captureMode } = browserLease;
 
-  const page = await openPage(browser);
+  const page = await openFilmPage(browser);
   onPageCreated(page);
   // Cap the existing session's inspection buffer; new sessions have separate buffers.
   const frame = page.mainFrame();
@@ -1746,6 +1822,7 @@ async function constructCaptureSession(
     }
   });
   await installMediaPageHooks(page, options);
+  await page.evaluateOnNewDocument(recordRefusedGpuContexts);
   // Fast capture: record accelerated canvases (webgl/webgl2/webgpu) and force
   // preserveDrawingBuffer before any page script can create a context — their
   // paint records freeze at the first frame, so captureDrawElementFrame
@@ -1773,7 +1850,7 @@ async function constructCaptureSession(
   // opacity ratio only on non-requestPaint paints, where the snapshot holds
   // the load-time value). On by default; disable with
   // HF_FAST_CAPTURE_ROOT_PROPS=false.
-  if (useDrawElement && process.env.HF_FAST_CAPTURE_ROOT_PROPS !== "false") {
+  if (useDrawElement && config?.captureOverrides?.rootProps !== false) {
     await page.evaluateOnNewDocument(() => {
       (window as unknown as { __HF_ROOT_PROPS__?: boolean }).__HF_ROOT_PROPS__ = true;
     });
@@ -1823,9 +1900,10 @@ async function constructCaptureSession(
   // See `initializeSession()` below — it calls `initTransparentBackground` for
   // PNG captures after `page.goto(...)` and the `window.__hf` readiness poll.
 
-  return {
+  const session: CaptureSession = {
     browser,
     browserLease,
+    browserVersion,
     page,
     options: sessionOptions,
     serverUrl,
@@ -1833,6 +1911,7 @@ async function constructCaptureSession(
     onBeforeCapture,
     requiresWebGpu,
     softwareWebGpu,
+    softwareRasterizer,
     isInitialized: false,
     browserConsoleBuffer: [],
     scriptLoadFailures: [],
@@ -1858,6 +1937,24 @@ async function constructCaptureSession(
     beginFrameNoDamageCount: 0,
     config,
   };
+  const timeoutMs = config?.pageUnresponsiveTimeoutMs ?? DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS;
+  const watch = watchPageResponsive(page, {
+    timeoutMs,
+    onUnresponsive: () => {
+      session.pageUnresponsive = new PageScriptBusyError(timeoutMs, {
+        step: session.captureStep,
+        setting: "PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS",
+      });
+      session.browserConsoleBuffer.push(
+        `[Browser:UNRESPONSIVE] ${session.pageUnresponsive.message}`,
+      );
+      void page.close().catch(() => {});
+    },
+  });
+  session.stopResponsivenessWatch = watch.stop;
+  session.pageSilence = watch.silence;
+  session.settlePageResponsiveness = watch.settle;
+  return session;
 }
 
 /**
@@ -2025,10 +2122,178 @@ export async function evaluateHfDiagnostic(page: Page): Promise<HfDiagnostic> {
   return (await page.evaluate(HF_READY_DIAGNOSTIC_EXPR)) as HfDiagnostic;
 }
 
+/**
+ * The composition's own setup failed before the first frame. `code` is set by
+ * {@link pollHfReadyForSession} only when rendering again fails the same way.
+ */
+export class CompositionSetupError extends Error {
+  code?: "COMPOSITION_SETUP_REJECTED";
+
+  constructor(
+    message: string,
+    /** A `buildReady` promise rejected and none was still pending. */
+    readonly rejectedOnly: boolean,
+  ) {
+    super(message);
+    this.name = "CompositionSetupError";
+  }
+}
+
+/**
+ * Null unless the rejection marker recorded exactly `message`, the start-up error
+ * this wait read; otherwise how many other setup promises were pending when it
+ * rejected, or -1 when the runtime did not say.
+ */
+function buildReadyRejectionExpr(message: string): string {
+  return `(() => {
+    const r = window.__hfBuildReadyRejection;
+    if (!r || r.message !== ${JSON.stringify(message)}) return null;
+    return Array.isArray(r.pending) ? r.pending.length : -1;
+  })()`;
+}
+
+function startupRuntimeError(message: string): Error {
+  const error = new Error(message);
+  if (isCompositionScriptStartupError(message)) {
+    Object.assign(error, { code: "COMPOSITION_SCRIPT_FAILED" });
+  }
+  return error;
+}
+
+async function startupError(page: Page, message: string): Promise<Error> {
+  try {
+    const pendingAtRejection = await page.evaluate(buildReadyRejectionExpr(message));
+    if (typeof pendingAtRejection !== "number") return startupRuntimeError(message);
+    const diag = await evaluateHfDiagnostic(page);
+    return new CompositionSetupError(
+      message,
+      pendingAtRejection === 0 && diag.pendingBuildReadyKeys.length === 0,
+    );
+  } catch {
+    return startupRuntimeError(message);
+  }
+}
+
+/**
+ * Records in the page that it was refused a GPU context, lost one, or asked for
+ * a WebGPU adapter, without changing what the page gets back: every call goes to
+ * the browser's own function with the same receiver and arguments, and its
+ * result or error is returned as is.
+ */
+export function recordRefusedGpuContexts(): void {
+  const w = window as Window & { __hfGpuContextRefused?: boolean };
+  const refused = (): void => {
+    w.__hfGpuContextRefused = true;
+  };
+  // The page can replace addEventListener on a canvas or its prototype; keep the browser's own.
+  const listen = EventTarget.prototype.addEventListener;
+  const isGpu = (type: unknown): boolean =>
+    type === "webgl" || type === "webgl2" || type === "experimental-webgl" || type === "webgpu";
+  for (const canvas of [
+    typeof HTMLCanvasElement === "undefined" ? undefined : HTMLCanvasElement,
+    typeof OffscreenCanvas === "undefined" ? undefined : OffscreenCanvas,
+  ]) {
+    if (!canvas) continue;
+    const proto = canvas.prototype as unknown as {
+      getContext: (this: EventTarget, ...args: unknown[]) => unknown;
+    };
+    const orig = proto.getContext;
+    proto.getContext = function getContext(this: EventTarget, type: unknown) {
+      // oxlint-disable-next-line prefer-rest-params
+      const args = Array.from(arguments);
+      if (!isGpu(type)) return orig.apply(this, args);
+      let context: unknown;
+      try {
+        context = orig.apply(this, args);
+      } catch (error) {
+        refused();
+        throw error;
+      }
+      if (context === null) refused();
+      else listen.call(this, "webglcontextlost", refused);
+      return context;
+    };
+  }
+  const gpu = (navigator as unknown as { gpu?: { requestAdapter: (...a: unknown[]) => unknown } })
+    .gpu;
+  if (gpu && typeof gpu.requestAdapter === "function") {
+    const orig = gpu.requestAdapter;
+    gpu.requestAdapter = function requestAdapter(this: unknown, ...args: unknown[]) {
+      refused();
+      return orig.apply(this, args);
+    };
+  }
+}
+
+async function gpuContextRefused(page: Page): Promise<boolean> {
+  const answers = await Promise.all(
+    page.frames().map((frame) =>
+      frame.evaluate(`window.__hfGpuContextRefused === true`).then(
+        (refused) => refused !== false,
+        () => true,
+      ),
+    ),
+  );
+  return answers.some(Boolean);
+}
+
+/**
+ * {@link pollHfReady}, and a rejected setup gets the code `COMPOSITION_SETUP_REJECTED`
+ * when nothing outside the composition can explain it: no request failed,
+ * answered HTTP >= 400 or is still unanswered, and no frame was refused a GPU
+ * context, lost one, or asked for a WebGPU adapter.
+ */
+export async function pollHfReadyForSession(
+  session: Pick<
+    CaptureSession,
+    "requestFailed" | "requestsInFlight" | "requestsSettled" | "scriptLoadFailures"
+  >,
+  page: Page,
+  timeoutMs: number,
+  intervalMs?: number,
+): Promise<void> {
+  // A request still unanswered when the setup rejected can be answered before the next poll sees
+  // the rejection, so the code needs no request to have ended since before the last poll that saw
+  // none. A rejection and such a request that both end before the first poll are not told apart.
+  let settledBeforeLastPoll = session.requestsSettled ?? 0;
+  let settledBeforeThisPoll = settledBeforeLastPoll;
+  try {
+    await pollHfReady(page, timeoutMs, intervalMs, () => {
+      settledBeforeLastPoll = settledBeforeThisPoll;
+      settledBeforeThisPoll = session.requestsSettled ?? 0;
+    });
+  } catch (error) {
+    if (
+      error instanceof CompositionSetupError &&
+      error.rejectedOnly &&
+      !session.requestFailed &&
+      !session.requestsInFlight?.size &&
+      (session.requestsSettled ?? 0) === settledBeforeLastPoll &&
+      session.scriptLoadFailures.length === 0 &&
+      !(await gpuContextRefused(page))
+    ) {
+      error.code = "COMPOSITION_SETUP_REJECTED";
+    }
+    throw error;
+  }
+}
+
+const INITIAL_POLL_INTERVAL_MS = 10;
+
+function createPollBackoff(maxIntervalMs: number): () => number {
+  let nextMs = Math.min(maxIntervalMs, INITIAL_POLL_INTERVAL_MS);
+  return () => {
+    const delay = nextMs;
+    nextMs = Math.min(maxIntervalMs, Math.max(nextMs * 2, INITIAL_POLL_INTERVAL_MS));
+    return delay;
+  };
+}
+
 export async function pollHfReady(
   page: Page,
   timeoutMs: number,
   intervalMs: number = 100,
+  beforeEachPoll?: () => void,
 ): Promise<void> {
   const readyExpr = `!!(window.__hf && typeof window.__hf.seek === "function" && window.__hf.duration > 0)`;
   const FAST_FAIL_AFTER_MS = 10_000;
@@ -2037,13 +2302,15 @@ export async function pollHfReady(
   // round-trips per failed render. One diagnostic per second is enough.
   const DIAGNOSTIC_INTERVAL_MS = 1_000;
   const deadline = Date.now() + timeoutMs;
+  const nextPollDelay = createPollBackoff(intervalMs);
   let lastDiagnosticAt = 0;
 
+  const stateExpr = `typeof window.__hfStartupError === "string" ? window.__hfStartupError : ${readyExpr}`;
+
   while (Date.now() < deadline) {
-    const state = await page.evaluate(
-      `typeof window.__hfStartupError === "string" ? window.__hfStartupError : ${readyExpr}`,
-    );
-    if (typeof state === "string") throw new Error(state);
+    beforeEachPoll?.();
+    const state = await page.evaluate(stateExpr);
+    if (typeof state === "string") throw await startupError(page, state);
     if (state) return;
 
     const elapsed = timeoutMs - (deadline - Date.now());
@@ -2077,10 +2344,17 @@ export async function pollHfReady(
       }
     }
 
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    await new Promise((resolve) => setTimeout(resolve, nextPollDelay()));
   }
 
   const diag = await evaluateHfDiagnostic(page);
+  beforeEachPoll?.();
+  const stateAfterSlowLastAnswer = await page.evaluate(stateExpr);
+  if (typeof stateAfterSlowLastAnswer === "string") {
+    throw await startupError(page, stateAfterSlowLastAnswer);
+  }
+  if (stateAfterSlowLastAnswer) return;
+
   if (diag.hasSeek && diag.duration === 0) {
     throw new Error(buildZeroDurationDiagnostic(diag, timeoutMs));
   }
@@ -2094,20 +2368,31 @@ export async function pollHfReady(
 
 // Enumerated regardless of bail reason, so the warning names every composition still
 // waited on, not only a failed script URL.
+const TIMELINE_IDS_MAX = 1_000;
+const TIMELINE_ID_MAX_CHARS = 200;
+const LONG_TIMELINE_ID = "(a composition id over 200 characters)";
+
 async function listUnregisteredTimelineIds(page: Page): Promise<string[]> {
   const evaluated = await page.evaluate(`(function() {
     var hosts = document.querySelectorAll("[data-composition-id]");
     var timelines = window.__timelines || {};
     var m = [];
-    for (var i = 0; i < hosts.length; i++) {
+    for (var i = 0; i < hosts.length && m.length < ${TIMELINE_IDS_MAX}; i++) {
       if (hosts[i].hasAttribute("data-no-timeline")) continue;
       var id = hosts[i].getAttribute("data-composition-id");
-      if (id && !timelines[id]) m.push(id);
+      if (!id || timelines[id]) continue;
+      if (id.length > ${TIMELINE_ID_MAX_CHARS}) id = null;
+      m.push(id);
     }
     return m;
   })()`);
   // Builds a warning, so it must never throw: normalise a loosely typed result.
-  return Array.isArray(evaluated) ? evaluated.map((id) => String(id)) : [];
+  if (!Array.isArray(evaluated)) return [];
+  return evaluated
+    .slice(0, TIMELINE_IDS_MAX)
+    .map((id) =>
+      typeof id === "string" && id.length <= TIMELINE_ID_MAX_CHARS ? id : LONG_TIMELINE_ID,
+    );
 }
 
 function isScriptFailure(session: CaptureSession): boolean {
@@ -2138,18 +2423,27 @@ async function isolateUnregisteredCompositions(page: Page): Promise<IsolatedComp
       }
     }
     if (live === 0) return out;
+    var cut = function(text) {
+      return text && text.length > ${PAGE_TEXT_MAX_CHARS} ? text.slice(0, ${PAGE_TEXT_MAX_CHARS - 1}) + "…" : text;
+    };
     broken.forEach(function(host) {
       var tl = window.gsap.timeline({ paused: true });
       var duration = parseFloat(host.getAttribute("data-duration"));
       if (duration > 0) tl.set({}, {}, duration);
       var id = host.getAttribute("data-composition-id");
       timelines[id] = tl;
-      out.push({ compositionId: id, elementId: host.id || host.getAttribute("data-hf-id") || null });
+      // Only the record is capped here, so a huge page does not cross CDP; every broken host is still isolated.
+      if (out.length < ${PAGE_LIST_MAX})
+        out.push({ compositionId: cut(id), elementId: cut(host.id || host.getAttribute("data-hf-id") || null) });
     });
     if (out.length && typeof window.__hfForceTimelineRebind === "function") window.__hfForceTimelineRebind();
     return out;
   })()`);
-  return Array.isArray(isolated) ? (isolated as IsolatedComposition[]) : [];
+  if (!Array.isArray(isolated)) return [];
+  return (isolated as IsolatedComposition[]).slice(0, PAGE_LIST_MAX).map((c) => ({
+    compositionId: boundedPageText(c.compositionId),
+    elementId: c.elementId && boundedPageText(c.elementId),
+  }));
 }
 
 export async function waitForSubCompositionTimelines(
@@ -2180,7 +2474,9 @@ export async function waitForSubCompositionTimelines(
     session.pageErrors.length === 0 &&
     session.scriptLoadFailures.length === 0;
   if (cleanTimeout) {
-    memo.unregisteredIds = session.pendingTimelineIds ?? [];
+    memo.unregisteredIds = (session.pendingTimelineIds ?? []).filter(
+      (id) => id !== LONG_TIMELINE_ID,
+    );
   }
 }
 
@@ -2316,8 +2612,10 @@ export async function pollSubCompositionTimelines(
   })()`;
   const start = Date.now();
   const deadline = start + timeoutMs;
+  const nextPollDelay = createPollBackoff(intervalMs);
   let ready = false;
   let scriptFailureBail = false;
+  let lastAnswerOutlastedDeadline = false;
   // A page error is given its grace from when it first appeared, not from when the poll began.
   let errorSeenAt: number | undefined;
   for (;;) {
@@ -2337,7 +2635,10 @@ export async function pollSubCompositionTimelines(
         )));
     if (ready || shouldStop?.()) break;
     const now = Date.now();
-    if (now >= deadline) break;
+    if (now >= deadline) {
+      lastAnswerOutlastedDeadline = true;
+      break;
+    }
     const graceMs = failures.length > 0 ? scriptFailureGraceMs : scriptErrorGraceMs;
     if (failed.length > 0) errorSeenAt ??= now;
     const sinceFailure = failures.length > 0 ? now - start : now - (errorSeenAt ?? now);
@@ -2346,15 +2647,16 @@ export async function pollSubCompositionTimelines(
       console.warn(
         terminalText(
           `[FrameCapture] Sub-composition timeline wait cut short after ${now - start}ms: ` +
-            `script(s) failed (${failed.join(", ")}), so ` +
+            `script(s) failed (${listedInMessage(failed)}), so ` +
             `the timeline registration they carry can never arrive. ` +
             `Fix the script.`,
         ),
       );
       break;
     }
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    await new Promise((resolve) => setTimeout(resolve, nextPollDelay()));
   }
+  if (lastAnswerOutlastedDeadline) ready = Boolean(await page.evaluate(expression));
   // Skipped known ids still count: if one is still unregistered, report the timeout again.
   const pendingIds =
     ready && knownUnregisteredIds.length === 0 ? [] : await listUnregisteredTimelineIds(page);
@@ -2421,9 +2723,10 @@ export async function pollVideosReady(
     );
   };
   const deadline = Date.now() + timeoutMs;
+  const nextPollDelay = createPollBackoff(intervalMs);
   while (Date.now() < deadline) {
     if (await check()) return true;
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    await new Promise((resolve) => setTimeout(resolve, nextPollDelay()));
   }
   return check();
 }
@@ -2468,9 +2771,10 @@ export async function pollImagesReady(
     );
   };
   const deadline = Date.now() + timeoutMs;
+  const nextPollDelay = createPollBackoff(intervalMs);
   while (Date.now() < deadline) {
     if (await check()) return true;
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    await new Promise((resolve) => setTimeout(resolve, nextPollDelay()));
   }
   return check();
 }
@@ -2479,6 +2783,7 @@ export async function waitForImagesReady(
   page: Page,
   timeoutMs: number,
   onUnloaded: (sources: string) => void,
+  onUndecoded?: (sources: string[]) => void,
 ): Promise<boolean> {
   const ready = await pollImagesReady(page, timeoutMs);
   if (!ready) {
@@ -2495,7 +2800,8 @@ export async function waitForImagesReady(
       ),
     );
   }
-  await decodeAllImages(page);
+  const undecoded = await decodeAllImages(page, timeoutMs);
+  if (undecoded.length > 0) onUndecoded?.(undecoded);
   return ready;
 }
 
@@ -2571,15 +2877,10 @@ export async function collectMediaReadinessWarnings(
 }
 
 function recordCaptureWarnings(session: CaptureSession, warnings: readonly CaptureWarning[]): void {
-  for (const warning of warnings) {
-    const key = `${warning.code}:${JSON.stringify(warning.details ?? {})}`;
-    if (
-      session.warnings.some(
-        (existing) => `${existing.code}:${JSON.stringify(existing.details ?? {})}` === key,
-      )
-    ) {
-      continue;
-    }
+  for (const raw of warnings) {
+    const budget = (session.warningBudget ??= warningBudgetOf(session.warnings));
+    const warning = keptWithinBudget(budget, raw);
+    if (!warning) continue;
     session.warnings.push(warning);
     console.warn(
       `[FrameCapture:${warning.code}] ${terminalText(warning.message)}`,
@@ -2598,6 +2899,19 @@ function recordReadiness(session: CaptureSession, warnings: readonly CaptureWarn
   }
 }
 
+/** Thrown when a font or picture has not settled by the ready limit: the video could silently lack it. */
+export class PageNotReadyError extends Error {
+  readonly code = "PAGE_ASSET_NOT_READY" as const;
+
+  constructor(what: "font" | "picture", name?: string) {
+    const named = terminalText(name ?? "")
+      .trim()
+      .slice(0, 80);
+    super(`${named ? `The ${what} ${named}` : `A ${what}`} didn't load, so the export stopped.`);
+    this.name = "PageNotReadyError";
+  }
+}
+
 /** Thrown when a frame would show an image that never arrived: the video would silently lack it. */
 export class ImageMissingFromFrameError extends Error {
   constructor(
@@ -2606,7 +2920,7 @@ export class ImageMissingFromFrameError extends Error {
     readonly failedToLoad: boolean,
   ) {
     super(
-      `Frame ${frameIndex} shows ${sources.join(", ")}, which ${failedToLoad ? "failed to load" : "did not load in time"}, ` +
+      `Frame ${frameIndex} shows ${listedInMessage(sources)}, which ${failedToLoad ? "failed to load" : "did not load in time"}, ` +
         `so the render stopped rather than make a video missing it. ` +
         (failedToLoad
           ? `Check that the image exists and can be opened.`
@@ -2723,12 +3037,15 @@ export function recordSubTimelineWarning(session: CaptureSession, timeoutMs: num
   const outcome = session.subTimelineWaitOutcome;
   if (outcome === "ready" || !outcome) return;
   const threwThenTimedOut =
-    session.pageErrors.length > 0 && session.scriptLoadFailures.length === 0;
+    session.pageErrors.length > 0 &&
+    session.scriptLoadFailures.length === 0 &&
+    !session.dataRequestFailed;
   const scriptFailure = isScriptFailure(session);
   const sources = [...session.scriptLoadFailures, ...session.pageErrors];
   const loadCauses = session.scriptLoadCauses ?? [];
   const pending = session.pendingTimelineIds ?? [];
-  const pendingSuffix = pending.length > 0 ? ` (still unregistered: ${pending.join(", ")})` : "";
+  const pendingSuffix =
+    pending.length > 0 ? ` (still unregistered: ${listedInMessage(pending)})` : "";
   // The render page's gsap reads null until GSAP's script runs, so a too-early gsap.timeline() surfaces as this.
   const gsapNotLoaded = sources.some((s) =>
     /gsap is not defined|Cannot read properties of (?:null|undefined) \(reading '(?:timeline|registerPlugin)'\)/.test(
@@ -2744,7 +3061,7 @@ export function recordSubTimelineWarning(session: CaptureSession, timeoutMs: num
         code: "script_error_isolated",
         message:
           `A composition script failed, so its animation was skipped and the render went on: ` +
-          `${isolated.map((c) => c.elementId ?? c.compositionId).join(", ")} (${sources.join(", ")}).`,
+          `${listedInMessage(isolated.map((c) => c.elementId ?? c.compositionId))} (${listedInMessage(sources)}).`,
         details: {
           sources,
           pendingCompositionIds: [...pending],
@@ -2760,11 +3077,11 @@ export function recordSubTimelineWarning(session: CaptureSession, timeoutMs: num
       code: scriptFailure ? "sub_timeline_script_failure" : "sub_timeline_readiness_timeout",
       message: threwThenTimedOut
         ? `A composition script threw before its timeline registered` +
-          `${pendingSuffix} (${sources.join(", ")}).${gsapNotLoaded} Fix the error; a composition animated by ` +
+          `${pendingSuffix} (${listedInMessage(sources)}).${gsapNotLoaded} Fix the error; a composition animated by ` +
           `CSS or rAF rather than a GSAP timeline must mark its host with data-no-timeline.`
         : scriptFailure
           ? `A sub-composition timeline script failed to load${scriptLoadCauseSuffix(loadCauses)} ` +
-            `(${sources.join(", ")})`
+            `(${listedInMessage(sources)})`
           : `Sub-composition timelines did not become ready within ${timeoutMs}ms${pendingSuffix}. ` +
             `This can be intentional: a composition driven by CSS animations or rAF never registers ` +
             `window.__timelines[id], and marking its host with data-no-timeline skips the wait entirely. ` +
@@ -2774,6 +3091,7 @@ export function recordSubTimelineWarning(session: CaptureSession, timeoutMs: num
         timeoutMs,
         sources,
         pendingCompositionIds: [...pending],
+        ...(scriptFailure ? { scriptThrew: threwThenTimedOut } : {}),
       },
     },
   ]);
@@ -2843,27 +3161,29 @@ async function recordLiveMapWarning(session: CaptureSession, page: Page): Promis
 // is what bounds the eviction risk (a re-fetch hits the local file server's
 // disk-backed paging, not S3 over the network).
 //
-// Critical: `decode()` on an in-flight image waits for the fetch to resolve.
-// If `pollImagesReady` timed out with some images still loading (`!complete`),
-// calling `decode()` on them would block here until the network finally
-// completes — or until puppeteer's evaluate timeout fires and throws an
-// uncaught error that aborts the render. Skip in-flight and broken images;
-// only force GPU upload for images that successfully loaded.
-async function decodeAllImages(page: Page): Promise<void> {
-  await page.evaluate(async () => {
-    const imgs = Array.from(document.querySelectorAll("img"));
+// `decode()` on an in-flight image waits for its fetch, so in-flight and broken images are
+// skipped. Returns the urls still decoding at the limit, or one empty url if the page no longer answers.
+async function decodeAllImages(page: Page, timeoutMs: number): Promise<string[]> {
+  const decoded = page.evaluate(async () => {
+    const pending = new Set<HTMLImageElement>();
+    (window as Window & { __hfDecodingImages?: typeof pending }).__hfDecodingImages = pending;
     await Promise.all(
-      imgs.map((img) => {
-        const ie = img as HTMLImageElement;
-        if (typeof ie.decode !== "function") return Promise.resolve();
-        // Skip still-loading images (in-flight decode() would hang) and
-        // broken images (decode() rejects, but pre-filtering is clearer
-        // than relying on the .catch).
-        if (!ie.complete || ie.naturalWidth === 0) return Promise.resolve();
-        return ie.decode().catch(() => undefined);
+      Array.from(document.querySelectorAll("img"), async (img) => {
+        if (typeof img.decode !== "function" || !img.complete || img.naturalWidth === 0) return;
+        pending.add(img);
+        await img.decode().catch(() => undefined);
+        pending.delete(img);
       }),
     );
   });
+  if (await settlesWithin(decoded, timeoutMs)) return [];
+  const pending = await askPage(page, () =>
+    Array.from(
+      (window as Window & { __hfDecodingImages?: Set<HTMLImageElement> }).__hfDecodingImages ?? [],
+      (img) => img.currentSrc || img.src,
+    ),
+  );
+  return pending ?? [""];
 }
 
 export async function applyVideoMetadataHints(
@@ -2874,7 +3194,7 @@ export async function applyVideoMetadataHints(
 
   // fallow-ignore-next-line complexity
   await page.evaluate(
-    async (metadataHints: CaptureVideoMetadataHint[]) => {
+    async (metadataHints: CaptureVideoMetadataHint[], heldPosterAttr: string) => {
       const posters = new Set<string>();
       for (const hint of metadataHints) {
         if (
@@ -2889,7 +3209,10 @@ export async function applyVideoMetadataHints(
 
         const video = (window.__hfMediaEl?.(hint.id) ??
           document.getElementById(hint.id)) as HTMLVideoElement | null;
-        if (!video || video.hasAttribute("poster")) continue;
+        if (!video) continue;
+        const authored = video.getAttribute("poster");
+        if (authored !== null && !video.hasAttribute(heldPosterAttr))
+          video.setAttribute(heldPosterAttr, authored);
 
         const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${hint.width}" height="${hint.height}"/>`;
         const intrinsicSizePoster = `data:image/svg+xml,${encodeURIComponent(svg)}`;
@@ -2905,7 +3228,28 @@ export async function applyVideoMetadataHints(
       );
     },
     [...hints],
+    HF_HELD_POSTER_ATTR,
   );
+}
+
+async function waitForFonts(page: Page, timeoutMs: number): Promise<void> {
+  if (await settlesWithin(page.evaluate(`document.fonts?.ready`), timeoutMs)) return;
+  const family = await askPage(page, () =>
+    Array.from(document.fonts)
+      .find((face) => face.status === "loading")
+      ?.family.replace(/["']/g, ""),
+  );
+  throw new PageNotReadyError("font", family);
+}
+
+function stopOnUndecoded(sources: readonly string[]): void {
+  const [first] = sources;
+  if (first !== undefined) throw new PageNotReadyError("picture", fileNameOf(first));
+}
+
+function fileNameOf(source: string): string | undefined {
+  if (!source || /^(data|blob):/.test(source)) return undefined;
+  return sanitizeDiagnosticUrl(source).split("/").at(-1);
 }
 
 async function waitForOptionalTailwindReady(page: Page, timeoutMs: number): Promise<void> {
@@ -2936,8 +3280,20 @@ export class VfxFailureError extends Error {
   }
 }
 
-function assertVfxIntact(session: CaptureSession): void {
+/** Thrown once the page loads more distinct scripts than a render tracks, so a throw could go unattributed. */
+class TooManyServedScriptsError extends Error {
+  constructor() {
+    super(
+      `The composition loaded more than ${SERVED_SCRIPTS_MAX.toLocaleString("en-US")} different scripts, ` +
+        "more than a render can track. Load fewer scripts.",
+    );
+    this.name = "TooManyServedScriptsError";
+  }
+}
+
+function assertCaptureIntact(session: CaptureSession): void {
   if (session.vfxFailure) throw new VfxFailureError(session.vfxFailure);
+  if (session.tooManyServedScripts) throw new TooManyServedScriptsError();
 }
 
 // A `vfx:` detail is a chain that cannot paint, so every frame is wrong; `vfx-frame:` is one frame, a page error.
@@ -2953,9 +3309,11 @@ function recordConsoleScriptError(session: CaptureSession, detail: string | null
   recordCaptureWarnings(session, [{ code: "vfx_failure", message, details: { sources: [error] } }]);
 }
 
+const ONCE_PER_RENDER = [SCENE_CALLBACK_ERROR_PREFIX, RUNTIME_GIF_UNREADABLE_PREFIX];
+
 // Every worker page hits the same scene callback error; the render log names it once.
 function loggedEarlierInRender(session: CaptureSession, text: string): boolean {
-  if (!text.startsWith(SCENE_CALLBACK_ERROR_PREFIX)) return false;
+  if (!ONCE_PER_RENDER.some((prefix) => text.startsWith(prefix))) return false;
   const logged = (session.subTimelineWaitMemo.loggedSceneCallbackErrors ??= []);
   const kept = boundedPageText(text);
   if (logged.includes(kept) || logged.length >= PAGE_LIST_MAX) return true;
@@ -3048,6 +3406,24 @@ function scriptLoadCauseSuffix(causes: readonly ScriptLoadCause[]): string {
 
 const CANCELLED_BY_THE_PAGE_NOT_REFUSED = "net::ERR_ABORTED";
 
+function isDataRequest(resourceType: string): boolean {
+  return resourceType === "fetch" || resourceType === "xhr";
+}
+
+/**
+ * The `/favicon.ico` request a full Chrome makes by itself (the headless shell makes none): an icon cannot
+ * change a frame, so it is not counted. An icon declared at this exact path looks the same and is not counted either.
+ */
+export function isBrowsersOwnIconRequest(
+  request: Pick<HTTPRequest, "resourceType" | "url" | "initiator" | "isNavigationRequest">,
+  serverUrl: string,
+): boolean {
+  if (request.resourceType() !== "other" || request.isNavigationRequest()) return false;
+  if (request.initiator()?.type !== "other") return false;
+  const url = new URL(request.url());
+  return url.pathname === "/favicon.ico" && url.origin === new URL(serverUrl).origin;
+}
+
 export function recordFailedRequest(
   session: CaptureSession,
   request: Pick<HTTPRequest, "resourceType" | "url" | "method" | "failure">,
@@ -3055,12 +3431,20 @@ export function recordFailedRequest(
   const resourceType = request.resourceType();
   const url = request.url();
   const failureText = request.failure()?.errorText ?? "unknown";
-  if (resourceType === "script" && failureText !== CANCELLED_BY_THE_PAGE_NOT_REFUSED) {
-    recordScriptLoadFailure(
-      session,
-      url,
-      classifyScriptLoadCause(url, session.serverUrl, failureText),
-    );
+  session.requestsInFlight?.delete(request);
+  session.requestsSettled = (session.requestsSettled ?? 0) + 1;
+  if (failureText !== CANCELLED_BY_THE_PAGE_NOT_REFUSED || isDataRequest(resourceType)) {
+    session.requestFailed = true;
+  }
+  if (failureText !== CANCELLED_BY_THE_PAGE_NOT_REFUSED) {
+    if (isDataRequest(resourceType)) session.dataRequestFailed = true;
+    if (resourceType === "script") {
+      recordScriptLoadFailure(
+        session,
+        url,
+        classifyScriptLoadCause(url, session.serverUrl, failureText),
+      );
+    }
   }
   if (shouldIgnoreRequestFailureDiagnostic({ resourceType, url, failureText })) return;
   appendBrowserDiagnostic(
@@ -3096,7 +3480,7 @@ function isPlayPauseAbort(message: string): boolean {
 /** `runtime-error:<first line>` when a script served with the composition threw; null if not attributable to one. */
 export function classifyPageError(
   details: Protocol.Runtime.ExceptionDetails,
-  projectScripts: ReadonlySet<string>,
+  projectScripts: Pick<ReadonlySet<string>, "has">,
 ): string | null {
   const exception = details.exception;
   const message = String(exception?.description ?? exception?.value ?? details.text);
@@ -3113,7 +3497,10 @@ export function classifyPageError(
 
 // The render compiler names the composition's inline code.
 // Inline handlers report the document, which a widget can move.
-function isOwnedScriptUrl(url: string | undefined, projectScripts: ReadonlySet<string>): boolean {
+function isOwnedScriptUrl(
+  url: string | undefined,
+  projectScripts: Pick<ReadonlySet<string>, "has">,
+): boolean {
   return url !== undefined && (projectScripts.has(url) || url.startsWith(COMPOSITION_SOURCE_URL));
 }
 
@@ -3124,7 +3511,7 @@ const LOOKUP_CALL =
 export async function describeThrowSite(
   client: CDPSession,
   details: Protocol.Runtime.ExceptionDetails,
-  projectScripts: ReadonlySet<string>,
+  projectScripts: Pick<ReadonlySet<string>, "has">,
 ): Promise<string> {
   const frame = (details.stackTrace?.callFrames ?? []).find((f) =>
     isOwnedScriptUrl(f.url, projectScripts),
@@ -3156,7 +3543,16 @@ async function checkStrictVariables(session: CaptureSession): Promise<void> {
   session.strictVariablesChecked = true;
 }
 
+/** A page the watchdog closed fails with that reason, not the "Target closed" its pending calls get. */
 export async function initializeSession(session: CaptureSession): Promise<void> {
+  try {
+    await initializeSessionPage(session);
+  } catch (error) {
+    throw sessionFailure(session, error);
+  }
+}
+
+async function initializeSessionPage(session: CaptureSession): Promise<void> {
   const { page, serverUrl } = session;
 
   // Forward browser console to host. HyperFrames runtime logs get a dedicated
@@ -3192,19 +3588,42 @@ export async function initializeSession(session: CaptureSession): Promise<void> 
     appendBrowserDiagnostic(session, text);
   });
 
-  page.on("requestfailed", (request) => recordFailedRequest(session, request));
+  const requestsInFlight = new Set<unknown>();
+  session.requestsInFlight = requestsInFlight;
+  const counted = (request: HTTPRequest) => !isBrowsersOwnIconRequest(request, serverUrl);
+  page.on("request", (request) => {
+    if (counted(request)) requestsInFlight.add(request);
+  });
+  page.on("requestfinished", (request) => {
+    if (!counted(request)) return;
+    requestsInFlight.delete(request);
+    session.requestsSettled = (session.requestsSettled ?? 0) + 1;
+  });
+  page.on("requestfailed", (request) => {
+    if (counted(request)) recordFailedRequest(session, request);
+  });
 
-  const projectScripts = new Set<string>();
+  const servedScriptUrlDigests = new Set<string>();
+  const digest = (url: string) =>
+    createHash("sha1").update(url.replace(QUERY_OR_FRAGMENT, "")).digest("base64");
+  const projectScripts = { has: (url: string) => servedScriptUrlDigests.has(digest(url)) };
   page.on("response", (response) => {
     const status = response.status();
     const request = response.request();
     const isScript = request.resourceType() === "script";
     const responseUrl = response.url();
     if (status < 400) {
-      if (isScript && responseUrl.startsWith(`${serverUrl}/`)) projectScripts.add(responseUrl);
+      if (isScript && responseUrl.startsWith(`${serverUrl}/`)) {
+        const served = digest(responseUrl);
+        if (servedScriptUrlDigests.size < SERVED_SCRIPTS_MAX || servedScriptUrlDigests.has(served))
+          servedScriptUrlDigests.add(served);
+        else session.tooManyServedScripts = true;
+      }
       return;
     }
 
+    if (counted(request)) session.requestFailed = true;
+    if (isDataRequest(request.resourceType())) session.dataRequestFailed = true;
     if (isScript) {
       recordScriptLoadFailure(
         session,
@@ -3267,7 +3686,10 @@ export async function initializeSession(session: CaptureSession): Promise<void> 
     );
     logInitPhase("page.goto start");
     try {
-      await page.goto(url, { waitUntil: "domcontentloaded", timeout: pageNavigationTimeout });
+      await gotoNamingWaits(page, url, {
+        waitUntil: "domcontentloaded",
+        timeout: pageNavigationTimeout,
+      });
     } catch (error) {
       appendBrowserDiagnostic(
         session,
@@ -3302,13 +3724,13 @@ export async function initializeSession(session: CaptureSession): Promise<void> 
 
     const pageReadyTimeout =
       session.config?.playerReadyTimeout ?? DEFAULT_CONFIG.playerReadyTimeout;
-    await pollHfReady(page, pageReadyTimeout);
+    await pollHfReadyForSession(session, page, pageReadyTimeout);
     logInitPhase("pollHfReady complete");
     await checkStrictVariables(session);
 
     await waitForSubCompositionTimelines(session, page, pageReadyTimeout);
     logInitPhase(`pollSubCompositionTimelines complete (${session.subTimelineWaitOutcome})`);
-    assertVfxIntact(session);
+    assertCaptureIntact(session);
     recordSubTimelineWarning(session, pageReadyTimeout);
 
     await applyVideoMetadataHints(page, session.options.videoMetadataHints);
@@ -3319,15 +3741,19 @@ export async function initializeSession(session: CaptureSession): Promise<void> 
     const skipVideoIds = session.options.skipReadinessVideoIds ?? [];
     const [videosReady] = await Promise.all([
       pollVideosReady(page, skipVideoIds, pageReadyTimeout),
-      waitForImagesReady(page, pageReadyTimeout, (failedImages) =>
-        console.warn(
-          terminalText(
-            `[FrameCapture] Some image elements did not load within ${pageReadyTimeout}ms: ${failedImages}. ` +
-              `Continuing render. Affected images may appear blank/missing in early frames.`,
+      waitForImagesReady(
+        page,
+        pageReadyTimeout,
+        (failedImages) =>
+          console.warn(
+            terminalText(
+              `[FrameCapture] Some image elements did not load within ${pageReadyTimeout}ms: ${failedImages}. ` +
+                `Continuing render. Affected images may appear blank/missing in early frames.`,
+            ),
           ),
-        ),
+        stopOnUndecoded,
       ),
-      page.evaluate(`document.fonts?.ready`),
+      waitForFonts(page, pageReadyTimeout),
       waitForOptionalTailwindReady(page, pageReadyTimeout),
     ]);
     logInitPhase("media + fonts + tailwind ready");
@@ -3378,6 +3804,8 @@ export async function initializeSession(session: CaptureSession): Promise<void> 
     await initDrawElementOrTransparentBackground(session, page, logInitPhase);
 
     await armStaticDedup(session, session.page, logInitPhase);
+    recordBackgroundDecodeTimeouts(session, await decodeDynamicCssBackgroundImages(session.page));
+    await prebakeStaticSoftwareBlurs(session, session.page, logInitPhase);
     await ensureRenderFrameSiblings(session.page);
     finalizeSessionInit(session);
     return;
@@ -3449,13 +3877,13 @@ export async function initializeSession(session: CaptureSession): Promise<void> 
     // uses rAF polling internally, which won't fire in beginFrame mode).
     const pageReadyTimeout =
       session.config?.playerReadyTimeout ?? DEFAULT_CONFIG.playerReadyTimeout;
-    await pollHfReady(page, pageReadyTimeout);
+    await pollHfReadyForSession(session, page, pageReadyTimeout);
     logInitPhase("pollHfReady complete");
     await checkStrictVariables(session);
 
     await waitForSubCompositionTimelines(session, page, pageReadyTimeout);
     logInitPhase(`pollSubCompositionTimelines complete (${session.subTimelineWaitOutcome})`);
-    assertVfxIntact(session);
+    assertCaptureIntact(session);
     recordSubTimelineWarning(session, pageReadyTimeout);
 
     await applyVideoMetadataHints(page, session.options.videoMetadataHints);
@@ -3466,15 +3894,19 @@ export async function initializeSession(session: CaptureSession): Promise<void> 
     const bfSkipVideoIds = session.options.skipReadinessVideoIds ?? [];
     const [bfVideosReady] = await Promise.all([
       pollVideosReady(page, bfSkipVideoIds, pageReadyTimeout),
-      waitForImagesReady(page, pageReadyTimeout, (failedImages) =>
-        console.warn(
-          terminalText(
-            `[FrameCapture] Some image elements did not load within ${pageReadyTimeout}ms: ${failedImages}. ` +
-              `Continuing render. Affected images may appear blank/missing in early frames.`,
+      waitForImagesReady(
+        page,
+        pageReadyTimeout,
+        (failedImages) =>
+          console.warn(
+            terminalText(
+              `[FrameCapture] Some image elements did not load within ${pageReadyTimeout}ms: ${failedImages}. ` +
+                `Continuing render. Affected images may appear blank/missing in early frames.`,
+            ),
           ),
-        ),
+        stopOnUndecoded,
       ),
-      page.evaluate(`document.fonts?.ready`),
+      waitForFonts(page, pageReadyTimeout),
       waitForOptionalTailwindReady(page, pageReadyTimeout),
     ]);
     logInitPhase("media + fonts + tailwind ready");
@@ -3538,6 +3970,8 @@ export async function initializeSession(session: CaptureSession): Promise<void> 
   await initDrawElementOrTransparentBackground(session, page, logInitPhase);
 
   await armStaticDedup(session, session.page, logInitPhase);
+  recordBackgroundDecodeTimeouts(session, await decodeDynamicCssBackgroundImages(page));
+  await prebakeStaticSoftwareBlurs(session, session.page, logInitPhase);
 
   // Pre-create the hidden `__render_frame__` siblings so the first per-session
   // `injectVideoFramesBatch` takes the `hasImg = true` (src-update) path instead
@@ -3578,12 +4012,16 @@ async function captureFrameErrorDiagnostics(
     const diagnosticsDir = join(session.outputDir, "diagnostics");
     if (!existsSync(diagnosticsDir)) mkdirSync(diagnosticsDir, { recursive: true });
     const base = join(diagnosticsDir, `frame-error-${frameIndex}`);
-    const pageScreenshotCanResolve = session.launchCaptureMode !== "beginframe";
+    // Skip page IPC on an unresponsive or protocol-timed-out page so diagnostics never hang a second timeout.
+    const pageCanAnswer = !session.pageUnresponsive && !isProtocolTimeoutError(error);
+    const pageScreenshotCanResolve = pageCanAnswer && session.launchCaptureMode !== "beginframe";
     if (pageScreenshotCanResolve) {
       await session.page.screenshot({ path: `${base}.png`, type: "png", fullPage: true });
     }
-    const html = await session.page.content();
-    writeFileSync(`${base}.html`, html, "utf-8");
+    if (pageCanAnswer) {
+      const html = await session.page.content();
+      writeFileSync(`${base}.html`, html, "utf-8");
+    }
     writeFileSync(
       `${base}.json`,
       JSON.stringify(
@@ -3605,18 +4043,54 @@ async function captureFrameErrorDiagnostics(
   }
 }
 
-/**
- * Internal helper: seek timeline and inject video frames.
- * Shared by captureFrame (disk) and captureFrameToBuffer (buffer).
- * Returns timing breakdown for perf tracking.
- */
+/** Wait for pending page seek handlers and active color-grading LUTs in one round trip. */
 export async function waitForPendingSeekCompletion(page: Pick<Page, "evaluate">): Promise<void> {
   await page.evaluate(async () => {
-    const waitForCompletion = (
-      window as Window & { __hfWaitForSeekCompletion?: () => Promise<void> }
-    ).__hfWaitForSeekCompletion;
-    await waitForCompletion?.();
+    const win = window as Window & {
+      __hfWaitForSeekCompletion?: () => Promise<void>;
+      __hf?: { colorGrading?: { waitForActiveLuts?: () => Promise<number> } };
+    };
+    await win.__hfWaitForSeekCompletion?.();
+    await win.__hf?.colorGrading?.waitForActiveLuts?.();
   });
+}
+
+async function seekAndDecodeBackgrounds(
+  page: Page,
+  time: number,
+  seekOptions: HfSeekOptions | undefined,
+  includeCompletionAndLuts: boolean,
+): Promise<{ hasPendingComposite: boolean; lateBackgrounds: string[] | null }> {
+  const result = await page.evaluate(
+    async (t: number, opts: HfSeekOptions | undefined, waitAll: boolean) => {
+      const w = window as Window & {
+        __hf_page_composite_pending?: boolean;
+        __hfDecodeDynamicCssBackgroundImages?: () => Promise<string[]>;
+        __hfWaitForSeekCompletion?: () => Promise<void>;
+        __hf?: {
+          seek?: (time: number, options?: HfSeekOptions) => void;
+          colorGrading?: { waitForActiveLuts?: () => Promise<number> };
+        };
+      };
+      if (w.__hf && typeof w.__hf.seek === "function") {
+        w.__hf.seek(t, opts);
+      }
+      const hasPendingComposite = !!w.__hf_page_composite_pending;
+      const lateBackgrounds =
+        typeof w.__hfDecodeDynamicCssBackgroundImages === "function"
+          ? await w.__hfDecodeDynamicCssBackgroundImages()
+          : null;
+      if (waitAll && lateBackgrounds !== null) {
+        await w.__hfWaitForSeekCompletion?.();
+        await w.__hf?.colorGrading?.waitForActiveLuts?.();
+      }
+      return { hasPendingComposite, lateBackgrounds };
+    },
+    time,
+    seekOptions,
+    includeCompletionAndLuts,
+  );
+  return result ?? { hasPendingComposite: false, lateBackgrounds: null };
 }
 
 /**
@@ -3660,7 +4134,7 @@ async function prepareFrameForCapture(
   if (!session.isInitialized) {
     throw new Error("[FrameCapture] Session not initialized");
   }
-  assertVfxIntact(session);
+  assertCaptureIntact(session);
 
   const quantizedTime = quantizeSeekTime(
     time,
@@ -3669,13 +4143,35 @@ async function prepareFrameForCapture(
   );
 
   const seekStart = Date.now();
-  session.captureStep = "seeking the timeline";
-  const hasPendingComposite = await seekPageTimeline(page, quantizedTime, seekOptions);
-  await waitForShownLateImages(session, frameIndex);
+  const hasLateImages = Boolean(session.lateImages?.size);
+  let hasPendingComposite: boolean;
+  let completedInSeek = false;
+  if (!hasLateImages) {
+    const includeCompletionAndLuts = !session.onBeforeCapture;
+    session.captureStep = includeCompletionAndLuts ? "preparing the frame" : "seeking the timeline";
+    const seekResult = await seekAndDecodeBackgrounds(
+      page,
+      quantizedTime,
+      seekOptions,
+      includeCompletionAndLuts,
+    );
+    hasPendingComposite = seekResult.hasPendingComposite;
+    completedInSeek = includeCompletionAndLuts && seekResult.lateBackgrounds !== null;
+    if (seekResult.lateBackgrounds !== null) {
+      recordBackgroundDecodeTimeouts(session, seekResult.lateBackgrounds);
+    } else {
+      session.captureStep = "decoding CSS background images";
+      recordBackgroundDecodeTimeouts(session, await decodeDynamicCssBackgroundImages(page));
+    }
+  } else {
+    session.captureStep = "seeking the timeline";
+    hasPendingComposite = await seekPageTimeline(page, quantizedTime, seekOptions);
+    await waitForShownLateImages(session, frameIndex);
 
-  session.captureStep = "decoding CSS background images";
-  // Mocked pages answer evaluate() with undefined, so tolerate a missing list.
-  recordBackgroundDecodeTimeouts(session, await decodeDynamicCssBackgroundImages(page));
+    session.captureStep = "decoding CSS background images";
+    // Mocked pages answer evaluate() with undefined, so tolerate a missing list.
+    recordBackgroundDecodeTimeouts(session, await decodeDynamicCssBackgroundImages(page));
+  }
 
   const seekMs = Date.now() - seekStart;
 
@@ -3687,17 +4183,10 @@ async function prepareFrameForCapture(
     session.captureStep = "injecting video frames";
     await session.onBeforeCapture(page, quantizedTime, heldVideoTime);
   }
-  session.captureStep = "waiting for page seek handlers";
-  await waitForPendingSeekCompletion(page);
-  session.captureStep = "loading color-grading LUTs";
-  await page.evaluate(async () => {
-    const runtime = (
-      window as Window & {
-        __hf?: { colorGrading?: { waitForActiveLuts?: () => Promise<number> } };
-      }
-    ).__hf?.colorGrading;
-    await runtime?.waitForActiveLuts?.();
-  });
+  if (!completedInSeek) {
+    session.captureStep = "waiting for page seek handlers and LUTs";
+    await waitForPendingSeekCompletion(page);
+  }
   const beforeCaptureMs = Date.now() - beforeCaptureStart;
 
   // Page-side compositing three-phase protocol:
@@ -3717,11 +4206,15 @@ async function prepareFrameForCapture(
       }
     });
     const cdp = await getCdpSession(page);
-    await cdp.send("Page.captureScreenshot", {
-      format: "jpeg",
-      quality: 1,
-      clip: { x: 0, y: 0, width: 1, height: 1, scale: 1 },
-    });
+    await sendCaptureScreenshot(
+      cdp,
+      {
+        format: "jpeg",
+        quality: 1,
+        clip: { x: 0, y: 0, width: 1, height: 1, scale: 1 },
+      },
+      session.options.onScreenshotRetry,
+    );
     await page.evaluate(() => {
       const w = window as unknown as { __hf_page_composite_resolve?: () => boolean };
       if (typeof w.__hf_page_composite_resolve === "function") {
@@ -4286,7 +4779,7 @@ interface StaticVerificationDependencies {
  * are contained to this disposable page and cannot corrupt sequential capture.
  */
 export async function createStaticVerificationPage(session: CaptureSession): Promise<Page> {
-  const page = await openPage(session.browser);
+  const page = await openFilmPage(session.browser);
   const pageNavigationTimeout =
     session.config?.pageNavigationTimeout ?? DEFAULT_CONFIG.pageNavigationTimeout;
   const pageReadyTimeout = session.config?.playerReadyTimeout ?? DEFAULT_CONFIG.playerReadyTimeout;
@@ -4312,7 +4805,7 @@ export async function createStaticVerificationPage(session: CaptureSession): Pro
       height: session.options.height,
       deviceScaleFactor: session.options.deviceScaleFactor || 1,
     });
-    await page.goto(`${session.serverUrl}/index.html`, {
+    await gotoNamingWaits(page, `${session.serverUrl}/index.html`, {
       waitUntil: "domcontentloaded",
       timeout: pageNavigationTimeout,
     });
@@ -4328,12 +4821,13 @@ export async function createStaticVerificationPage(session: CaptureSession): Pro
     await Promise.all([
       pollVideosReady(page, skipVideoIds, pageReadyTimeout),
       pollImagesReady(page, pageReadyTimeout).then((ready) =>
-        ready ? decodeAllImages(page) : undefined,
+        ready ? decodeAllImages(page, pageReadyTimeout).then(stopOnUndecoded) : undefined,
       ),
-      page.evaluate(`document.fonts?.ready`),
+      waitForFonts(page, pageReadyTimeout),
       waitForOptionalTailwindReady(page, pageReadyTimeout),
     ]);
-    if (capturesAlpha(session.options)) await initTransparentBackground(page);
+    if (session.options.layeredBackground) await initLayeredOpaqueBackground(page);
+    else if (capturesAlpha(session.options)) await initTransparentBackground(page);
     return page;
   } catch (error) {
     await page.close().catch(() => {});
@@ -4780,10 +5274,10 @@ async function verifyOrShareStaticFrames(
   logInitPhase: (phase: string) => void,
 ): Promise<void> {
   const fps = fpsToNumber(session.options.fps);
-  const rawSamples = Number(process.env.HF_STATIC_DEDUP_SAMPLES ?? "24");
+  const rawSamples = session.config?.captureOverrides?.staticDedupSamples ?? 24;
   const samples = Number.isFinite(rawSamples) && rawSamples >= 1 ? rawSamples : 24;
   session.staticDedupPredictedCount = stats.staticFrameSet.size;
-  if (process.env.HF_STATIC_DEDUP_VERIFY === "false") {
+  if (session.config?.captureOverrides?.staticDedupVerify === false) {
     session.staticFrames = stats.staticFrameSet;
     logInitPhase(
       `static-frame dedup: ${stats.staticFrameSet.size}/${stats.totalFrames} frame(s) reusable ` +
@@ -4813,11 +5307,18 @@ async function verifyOrShareStaticFrames(
   }
 }
 
-/** Pages that verify static runs side by side; seeks and screenshots mostly wait on Chrome, not the CPU. */
-function staticVerificationPageCount(): number {
-  const forced = Number(process.env.HF_STATIC_DEDUP_VERIFY_PAGES);
-  if (Number.isInteger(forced) && forced >= 1) return forced;
-  return Math.min(STATIC_VERIFY_MAX_PAGES, Math.max(1, availableParallelism()));
+// Full Chrome throttles background tabs in a window, so extra verification tabs stall captureScreenshot.
+export function staticVerificationPageCount(
+  plannedRuns: number,
+  browserVersion?: string,
+  forcedRaw = process.env.HF_STATIC_DEDUP_VERIFY_PAGES,
+  parallelism = availableParallelism(),
+): number {
+  if (plannedRuns <= 0) return 0;
+  const forced = Number(forcedRaw);
+  if (Number.isInteger(forced) && forced >= 1) return Math.min(forced, plannedRuns);
+  if (browserVersion?.startsWith("Chrome/")) return 1;
+  return Math.min(STATIC_VERIFY_MAX_PAGES, plannedRuns, Math.max(1, parallelism));
 }
 
 async function verifyAndArmStaticDedup(
@@ -4831,20 +5332,26 @@ async function verifyAndArmStaticDedup(
   let verificationPages: Page[] = [];
   let verdict: StaticVerificationResult;
   try {
-    const opened = await Promise.allSettled(
-      Array.from({ length: staticVerificationPageCount() }, () =>
-        createStaticVerificationPage(session),
-      ),
-    );
-    verificationPages = opened.flatMap((p) => (p.status === "fulfilled" ? [p.value] : []));
-    if (verificationPages.length === 0) throw new Error("no verification page opened");
-    verdict = await verifyStaticFramesSafe(
-      session,
-      verificationPages,
-      stats.staticFrameSet,
-      fps,
-      samples,
-    );
+    const plan = planStaticVerification(stats.staticFrameSet, samples);
+    if (plan.runs.length === 0) {
+      verdict = await verifyStaticFramesSafe(session, [], stats.staticFrameSet, fps, samples);
+    } else {
+      const browserVersion =
+        session.browserVersion ?? (await session.browser.version().catch(() => undefined));
+      const pageCount = staticVerificationPageCount(plan.runs.length, browserVersion);
+      const opened = await Promise.allSettled(
+        Array.from({ length: pageCount }, () => createStaticVerificationPage(session)),
+      );
+      verificationPages = opened.flatMap((p) => (p.status === "fulfilled" ? [p.value] : []));
+      if (verificationPages.length === 0) throw new Error("no verification page opened");
+      verdict = await verifyStaticFramesSafe(
+        session,
+        verificationPages,
+        stats.staticFrameSet,
+        fps,
+        samples,
+      );
+    }
   } catch {
     session.staticDedupSkipReason = "verification_failed";
     logInitPhase("static-frame dedup: disabled (verification infrastructure failure)");
@@ -5253,6 +5760,7 @@ async function captureFrameSurface(
       options,
       frameTimeTicks,
       session.beginFrameIntervalMs,
+      frameIndex,
     );
     if (result.hasDamage) session.beginFrameHasDamageCount++;
     else session.beginFrameNoDamageCount++;
@@ -5260,7 +5768,7 @@ async function captureFrameSurface(
   } else if (
     session.captureMode === "drawelement" &&
     session.clipBoundaryFrames?.has(frameIndex) &&
-    process.env.HF_FAST_CAPTURE_BOUNDARY_SS === "true"
+    session.config?.captureOverrides?.boundaryScreenshots === true
   ) {
     throw new DrawElementCaptureError(
       frameIndex,
@@ -5293,7 +5801,10 @@ async function captureFrameSurface(
       );
       // A tiny JPEG may be a dropped paint record. Never screenshot this page:
       // its injected canvas can still hold the preceding frame's bitmap.
-      if ((options.format ?? "jpeg") !== "png" && process.env.HF_FORCE_DRAWELEMENT !== "1") {
+      if (
+        (options.format ?? "jpeg") !== "png" &&
+        session.config?.captureOverrides?.forceDrawElement !== true
+      ) {
         screenshotBuffer = await judgeSmallDrawElementFrame(
           session,
           frameIndex,
@@ -5334,6 +5845,7 @@ async function captureFrameSurface(
 function finalizeSessionInit(session: CaptureSession): void {
   session.motionBlur = resolveSessionMotionBlur(session);
   session.isInitialized = true;
+  session.options.onSetupPassed?.();
   startChromeMemorySampler(session);
 }
 
@@ -5376,10 +5888,23 @@ export async function readChromePids(
   browserPid: number | undefined,
   createBrowserCdpSession: () => Promise<ProcessInfoCdpSession>,
 ): Promise<ChromePids> {
+  return classifyChromeProcesses(browserPid, await readProcessInfo(createBrowserCdpSession));
+}
+
+/** CPU seconds each of the browser's processes has used since it started, by pid. */
+export async function readChromeCpuSeconds(
+  createBrowserCdpSession: () => Promise<ProcessInfoCdpSession>,
+): Promise<Map<number, number>> {
+  const rows = await readProcessInfo(createBrowserCdpSession);
+  return new Map(rows.map((row) => [row.id, row.cpuTime]));
+}
+
+async function readProcessInfo(
+  createBrowserCdpSession: () => Promise<ProcessInfoCdpSession>,
+): Promise<readonly CdpProcessInfoRow[]> {
   const cdp = await createBrowserCdpSession();
   try {
-    const info = await cdp.send("SystemInfo.getProcessInfo");
-    return classifyChromeProcesses(browserPid, info.processInfo);
+    return (await cdp.send("SystemInfo.getProcessInfo")).processInfo;
   } finally {
     await cdp.detach().catch(() => {});
   }
@@ -5530,11 +6055,33 @@ async function captureAccumulatedFrame(
   };
 }
 
+function absoluteFrameIndex(time: number, fps: CaptureOptions["fps"]): number {
+  return Math.floor(time * fpsToNumber(fps) + 1e-9);
+}
+
 function framesAreStatic(staticFrames: ReadonlySet<number>, from: number, to: number): boolean {
+  if (!Number.isInteger(from) || !Number.isInteger(to) || from > to) return false;
   for (let frame = from; frame <= to; frame++) {
     if (!staticFrames.has(frame)) return false;
   }
   return true;
+}
+
+function recordLastEncodeResult(
+  session: CaptureSession,
+  absFrameIndex: number,
+  encodeResult: Promise<Buffer>,
+): void {
+  if (!session.staticFrames) return;
+  session.lastEncodeResult = encodeResult;
+  session.lastEncodeResultFrame = absFrameIndex;
+}
+
+export function clearStaticDedupAnchor(session: CaptureSession): void {
+  session.lastFrameBuffer = undefined;
+  session.lastFrameAbsoluteIndex = undefined;
+  session.lastEncodeResult = undefined;
+  session.lastEncodeResultFrame = undefined;
 }
 
 async function captureFrameCore(
@@ -5559,7 +6106,7 @@ async function captureFrameCore(
   // capturePerf.frames (that would dilute the per-frame timing averages).
   // Use the SAME floor+epsilon idiom as quantizeTimeToFrame so the dedup lookup agrees
   // with the frame the seek actually lands on, even if `time` ever isn't exactly i/fps.
-  const absFrameIndex = Math.floor(time * fpsToNumber(options.fps) + 1e-9);
+  const absFrameIndex = absoluteFrameIndex(time, options.fps);
   if (
     session.staticFrames?.has(absFrameIndex) &&
     session.lastFrameBuffer &&
@@ -5608,15 +6155,16 @@ async function captureFrameCore(
 
     return { buffer, quantizedTime, captureTimeMs };
   } catch (captureError) {
+    const failure = sessionFailure(session, captureError);
     if (session.isInitialized) {
       await captureFrameErrorDiagnostics(
         session,
         frameIndex,
         time,
-        captureError instanceof Error ? captureError : new Error(String(captureError)),
+        failure instanceof Error ? failure : new Error(String(failure)),
       );
     }
-    throw captureError;
+    throw failure;
   }
 }
 
@@ -5732,26 +6280,19 @@ export async function captureFrameToBufferPipelined(
   const startTime = Date.now();
   assertNotRiskFrame(session, frameIndex);
 
-  // Task B: static-frame dedup (worker path). Reuse the prior frame's encode result
-  // and skip the seek + drawElement + encode entirely. Same predicate as the serial
-  // path; clip-cut frames are excluded from staticFrames so they always capture.
-  if (session.staticFrames?.has(frameIndex) && session.lastEncodeResult) {
-    // Reuse is valid only when EVERY frame in (lastEncodeResultFrame, i] is
-    // predicted-static — then all of them (and the reused buffer) share the
-    // same pixels. Sequential capture reduces to has(i) (gap = {i}); the
-    // interleaved parallel stride makes the gap N frames wide.
-    const lastIdx = session.lastEncodeResultFrame ?? frameIndex - 1;
-    const gapStatic = framesAreStatic(session.staticFrames, lastIdx + 1, frameIndex);
-    if (gapStatic) {
-      session.staticDedupCount = (session.staticDedupCount ?? 0) + 1;
-      session.capturePerf.frames += 1;
-      // Advance the watermark on reuse too, not just on real captures — the
-      // gap-check above starts from lastEncodeResultFrame, so leaving it
-      // pinned to the last REAL capture makes every consecutive reuse rescan
-      // an ever-widening window instead of just the one new frame (review).
-      session.lastEncodeResultFrame = frameIndex;
-      return { encodeResult: session.lastEncodeResult, captureTimeMs: Date.now() - startTime };
-    }
+  // Static-frame dedup (worker path): reuse only when lastEncodeResultFrame is known
+  // and every frame in (lastEncodeResultFrame, absFrameIndex] is predicted-static.
+  const absFrameIndex = absoluteFrameIndex(time, options.fps);
+  if (
+    session.staticFrames?.has(absFrameIndex) &&
+    session.lastEncodeResult &&
+    session.lastEncodeResultFrame !== undefined &&
+    framesAreStatic(session.staticFrames, session.lastEncodeResultFrame + 1, absFrameIndex)
+  ) {
+    session.staticDedupCount = (session.staticDedupCount ?? 0) + 1;
+    session.capturePerf.frames += 1;
+    recordLastEncodeResult(session, absFrameIndex, session.lastEncodeResult);
+    return { encodeResult: session.lastEncodeResult, captureTimeMs: Date.now() - startTime };
   }
 
   try {
@@ -5764,7 +6305,7 @@ export async function captureFrameToBufferPipelined(
 
     if (
       session.clipBoundaryFrames?.has(frameIndex) &&
-      process.env.HF_FAST_CAPTURE_BOUNDARY_SS === "true"
+      session.config?.captureOverrides?.boundaryScreenshots === true
     ) {
       throw new DrawElementCaptureError(
         frameIndex,
@@ -5795,11 +6336,7 @@ export async function captureFrameToBufferPipelined(
     session.capturePerf.totalMs += captureTimeMs;
     session.capturePerf.frameMs.push(captureTimeMs);
 
-    // Task B: retain this encode result so a following static frame can reuse it.
-    if (session.staticFrames) {
-      session.lastEncodeResult = encodeResult;
-      session.lastEncodeResultFrame = frameIndex;
-    }
+    recordLastEncodeResult(session, absFrameIndex, encodeResult);
 
     return { encodeResult, captureTimeMs };
   } catch (captureError) {
@@ -5813,14 +6350,16 @@ export async function captureFrameToBufferPipelined(
     // Bounded: a recoverable error aborts the whole attempt, so this fires at
     // most once per attempt. captureFrameErrorDiagnostics self-catches, so a
     // dead page cannot mask the structural error the producer retries on.
+    const failure = sessionFailure(session, captureError);
     if (session.isInitialized) {
       await captureFrameErrorDiagnostics(
         session,
         frameIndex,
         time,
-        captureError instanceof Error ? captureError : new Error(String(captureError)),
+        failure instanceof Error ? failure : new Error(String(failure)),
       );
     }
+    if (session.pageUnresponsive) throw failure;
     // The viewport can contain the last injected bitmap, not the sought frame.
     if (isRecoverableDrawElementError(captureError)) {
       session.deNcprFallbacks = (session.deNcprFallbacks ?? 0) + 1;
@@ -5829,7 +6368,7 @@ export async function captureFrameToBufferPipelined(
         : "No cached paint record";
       throw new DrawElementCaptureError(frameIndex, reason, captureError);
     }
-    throw captureError;
+    throw failure;
   }
 }
 
@@ -5892,7 +6431,7 @@ export async function captureFramesBatchPipelined(
   if (!session.isInitialized) {
     throw new Error("[FrameCapture] Session not initialized");
   }
-  assertVfxIntact(session);
+  assertCaptureIntact(session);
   for (const frameIndex of frameIndices) assertNotRiskFrame(session, frameIndex);
   // The fused batch seeks inside the page, with no stop between frames to wait for a late image.
   if (session.lateImages?.size) {
@@ -5938,14 +6477,17 @@ export async function captureFramesBatchPipelined(
   }
 
   const results: Array<{ frameIndex: number; encodeResult: Promise<Buffer> }> = [];
+  let lastBatchAnchor: { time: number; encodeResult: Promise<Buffer> } | undefined;
   for (let i = 0; i < okCount; i++) {
     const frameIndex = frameIndices[i];
     const encodeResult = encodeResults[i];
     if (frameIndex === undefined || !encodeResult) break;
-    results.push({
-      frameIndex,
-      encodeResult: asDrawElementCaptureFailure(frameIndex, encodeResult),
-    });
+    const wrapped = asDrawElementCaptureFailure(frameIndex, encodeResult);
+    results.push({ frameIndex, encodeResult: wrapped });
+    const time = times[i];
+    if (time !== undefined) {
+      lastBatchAnchor = { time, encodeResult: wrapped };
+    }
   }
 
   if (failedAt !== null) {
@@ -5963,6 +6505,13 @@ export async function captureFramesBatchPipelined(
       session.deNcprFallbacks = (session.deNcprFallbacks ?? 0) + 1;
       throw new DrawElementCaptureError(frameIndices[failedAt] ?? failedAt, reason, error);
     } else {
+      if (lastBatchAnchor) {
+        recordLastEncodeResult(
+          session,
+          absoluteFrameIndex(lastBatchAnchor.time, options.fps),
+          lastBatchAnchor.encodeResult,
+        );
+      }
       console.error(
         terminalText(
           `[engine] fast capture: batch produce failed at frame ` +
@@ -5978,11 +6527,13 @@ export async function captureFramesBatchPipelined(
         results.push({ frameIndex, encodeResult });
       }
     }
+  } else if (lastBatchAnchor) {
+    recordLastEncodeResult(
+      session,
+      absoluteFrameIndex(lastBatchAnchor.time, options.fps),
+      lastBatchAnchor.encodeResult,
+    );
   }
-
-  // Task B: retain the last encode result so a following static frame can reuse it.
-  const last = results[results.length - 1];
-  if (session.staticFrames && last) session.lastEncodeResult = last.encodeResult;
 
   return results;
 }
@@ -6040,6 +6591,8 @@ export async function discardWarmupCapture(
   const dedupCountBefore = session.staticDedupCount;
   const lastFrameBufferBefore = session.lastFrameBuffer;
   const lastFrameAbsoluteIndexBefore = session.lastFrameAbsoluteIndex;
+  const lastEncodeResultBefore = session.lastEncodeResult;
+  const lastEncodeResultFrameBefore = session.lastEncodeResultFrame;
   try {
     await innerCapture(session, frameIndex, time);
   } finally {
@@ -6052,10 +6605,13 @@ export async function discardWarmupCapture(
     session.staticDedupCount = dedupCountBefore;
     session.lastFrameBuffer = lastFrameBufferBefore;
     session.lastFrameAbsoluteIndex = lastFrameAbsoluteIndexBefore;
+    session.lastEncodeResult = lastEncodeResultBefore;
+    session.lastEncodeResultFrame = lastEncodeResultFrameBefore;
   }
 }
 
 export async function closeCaptureSession(session: CaptureSession): Promise<void> {
+  session.stopResponsivenessWatch?.();
   if (session.chromeMemory) {
     session.chromeMemory.stop();
     // One last sample so the summary reflects the session's end state, not a
@@ -6127,6 +6683,7 @@ export async function closeCaptureSession(session: CaptureSession): Promise<void
     session.browserReleased = true;
   }
   session.isInitialized = false;
+  session.onBeforeCapture = null;
 }
 
 export async function prepareCaptureSessionForReuse(
@@ -6149,12 +6706,9 @@ export async function prepareCaptureSessionForReuse(
   };
   session.beginFrameHasDamageCount = 0;
   session.beginFrameNoDamageCount = 0;
-  // Reset per-render dedup state so a buffer captured by the prior render/probe can't
-  // bleed into this render's first static frame. staticFrames (the armed set) is left
-  // intact: it's keyed in absolute frames and stays valid for a same-composition reuse;
-  // lastFrameBuffer must be re-seeded by this render's first fresh capture.
-  session.lastFrameBuffer = undefined;
-  session.lastFrameAbsoluteIndex = undefined;
+  // Reset per-render dedup anchors so a buffer captured by a prior render/probe
+  // cannot bleed into this render's first static frame.
+  clearStaticDedupAnchor(session);
   session.staticDedupCount = 0;
   await armDeferredStaticDedup(session);
 }
@@ -6235,9 +6789,11 @@ export async function captureDeVerificationFrames(
 ): Promise<void> {
   // Explicit HF_DE_VERIFY wins; otherwise the session's own sample count
   // (raised by the parallel coordinator for multi-worker DE), then default 4.
-  const kRaw = Number(process.env.HF_DE_VERIFY ?? session.options.deVerifySamples ?? "4");
+  const kRaw = Number(
+    session.config?.captureOverrides?.verifySamples ?? session.options.deVerifySamples ?? "4",
+  );
   const k = Number.isFinite(kRaw) ? Math.max(0, Math.min(8, Math.floor(kRaw))) : 4;
-  if (k === 0 || process.env.HF_FORCE_DRAWELEMENT === "1") return;
+  if (k === 0 || session.config?.captureOverrides?.forceDrawElement === true) return;
   if (session.options.format === "png") return; // worker-encode drain (the consumer) is jpeg-only
   const fps = fpsToNumber(session.options.fps);
   // Prefer the producer-resolved duration (the range that will actually be
@@ -6427,3 +6983,5 @@ export function getCapturePerfSummary(session: CaptureSession): CapturePerfSumma
 function quietRuntimeDetail(text: string): boolean {
   return process.env.HF_DEBUG_RENDER !== "1" && text.startsWith("[hyperframes] render runtime fps");
 }
+
+export { sanitizeDiagnosticUrl };

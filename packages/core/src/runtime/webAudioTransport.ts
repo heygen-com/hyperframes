@@ -1,3 +1,4 @@
+import { setRuntimeVolume } from "./runtimeVolume.js";
 import { wallClearTimeout, wallSetTimeout } from "./wallClock";
 import {
   attachElementFxChain,
@@ -242,6 +243,12 @@ const ASSUMED_CHANNELS = 2;
 const BYTES_PER_SAMPLE = 4;
 
 export class WebAudioTransport {
+  /** Request options for every decode fetch, over `cache: "no-store"`. */
+  private readonly _fetchInit: RequestInit;
+  /** Aborted by `destroy()`, so a fetch or decode still in flight reports and keeps nothing for a gone player. */
+  private _fetches = new AbortController();
+  private readonly _busDocument: Document | null | undefined;
+  private _givenContext: AudioContext | null;
   private _ctx: AudioContext | null = null;
   private _bufferCache = new Map<string, AudioBuffer>();
   private _decoding = new Map<string, Promise<AudioBuffer | null>>();
@@ -305,11 +312,21 @@ export class WebAudioTransport {
     return this.open();
   }
 
+  /** `context`: one the caller opened inside a tap, which Safari only lets sound when made there. */
+  constructor(
+    opts: { fetchInit?: RequestInit; busDocument?: Document | null; context?: AudioContext } = {},
+  ) {
+    this._fetchInit = opts.fetchInit ?? {};
+    this._busDocument = opts.busDocument;
+    this._givenContext = opts.context ?? null;
+  }
+
   /** Builds the context on the calling thread: on Windows that opens the audio device and can block seconds. */
   open(): boolean {
     if (this._ctx) return true;
     try {
-      this._ctx = new AudioContext();
+      this._ctx = this._givenContext ?? new AudioContext();
+      this._givenContext = null;
       this._ctx.onstatechange = () => this.rest();
       this._masterGain = this._ctx.createGain();
       this._busOut = this._ctx.createGain();
@@ -423,12 +440,18 @@ export class WebAudioTransport {
   // asset that simply has not been uploaded yet) is TRANSIENT — return null
   // WITHOUT blacklisting, so the next play/seek generation retries once the
   // asset becomes available.
-  private async fetchBytes(src: string, el: HTMLMediaElement): Promise<ArrayBuffer | null> {
+  private async fetchBytes(
+    src: string,
+    el: HTMLMediaElement,
+    signal: AbortSignal,
+  ): Promise<ArrayBuffer | null> {
+    if (signal.aborted) return null;
     try {
       // `no-store`: a retry must actually re-request the asset — not replay a
       // cached 404/stale response from the failed attempt that we chose not to
       // blacklist.
-      const response = await fetch(src, { cache: "no-store" });
+      const response = await fetch(src, { cache: "no-store", ...this._fetchInit, signal });
+      if (signal.aborted) return null;
       if (!response.ok) {
         swallow("webAudioTransport.fetch", new Error(`${response.status} ${src}`));
         reportMediaLoadFailure(el, "fetch", response.status);
@@ -437,18 +460,19 @@ export class WebAudioTransport {
       return await response.arrayBuffer();
     } catch (err) {
       swallow("webAudioTransport.fetch", err);
-      reportMediaLoadFailure(el, "fetch", null);
+      if (!signal.aborted) reportMediaLoadFailure(el, "fetch", null);
       return null;
     }
   }
 
   private async fetchAndDecode(src: string, el: HTMLMediaElement): Promise<AudioBuffer | null> {
     if (this._bufferCache.has(src)) return this._bufferCache.get(src)!;
+    const { signal } = this._fetches;
     if (!this._ctx) return null;
     const length = await this.mayDecode(src, el);
     if (!length) return null;
 
-    const arrayBuffer = await this.fetchBytes(src, el);
+    const arrayBuffer = await this.fetchBytes(src, el, signal);
     if (!arrayBuffer) return null;
 
     // A source whose length can't be read and whose bytes could pass the budget plays through its element.
@@ -456,7 +480,7 @@ export class WebAudioTransport {
       this._failedSrcs.add(src);
       return null;
     }
-    return this.decode(src, el, arrayBuffer);
+    return this.decode(src, el, arrayBuffer, signal);
   }
 
   // A decode failure means the bytes themselves are unusable (corrupt or an
@@ -466,10 +490,12 @@ export class WebAudioTransport {
     src: string,
     el: HTMLMediaElement,
     arrayBuffer: ArrayBuffer,
+    signal: AbortSignal,
   ): Promise<AudioBuffer | null> {
     if (!this._ctx) return null;
     try {
       const audioBuffer = await this._ctx.decodeAudioData(arrayBuffer);
+      if (signal.aborted) return null;
       // A file whose container timescale disagrees with its stream decodes short; its element plays it whole.
       if (
         Number.isFinite(el.duration) &&
@@ -481,8 +507,9 @@ export class WebAudioTransport {
       this._bufferCache.set(src, audioBuffer);
       return audioBuffer;
     } catch (err) {
-      this._failedSrcs.add(src);
       swallow("webAudioTransport.decode", err);
+      if (signal.aborted) return null;
+      this._failedSrcs.add(src);
       reportMediaLoadFailure(el, "decode", null, arrayBuffer.byteLength);
       return null;
     }
@@ -650,7 +677,7 @@ export class WebAudioTransport {
       // Chrome applies HTMLMediaElement.volume before MediaElementAudioSource.
       // Keep that upstream stage at unity so the existing downstream gain is
       // the single owner of author × user volume and automation.
-      el.volume = 1;
+      setRuntimeVolume(el, 1);
       this._activeSources.push(scheduled);
       this._paused = false;
       return scheduled;
@@ -938,10 +965,12 @@ export class WebAudioTransport {
   ): GainNode | null {
     if (!this._masterGain) return null;
     const groupTiming: AutomationTiming = { scheduledAt, elapsed: compositionTime, rate: safeRate };
-    this.ensureMasterBus(el.ownerDocument, groupTiming);
+    const doc = this._busDocument === undefined ? el.ownerDocument : this._busDocument;
+    if (!doc) return this._masterGain;
+    this.ensureMasterBus(doc, groupTiming);
     const groupId = audioGroupOf(el);
     if (!groupId) return this._masterGain;
-    return this.groupInput(groupId, el.ownerDocument, groupTiming) ?? this._masterGain;
+    return this.groupInput(groupId, doc, groupTiming) ?? this._masterGain;
   }
 
   /**
@@ -1225,7 +1254,7 @@ export class WebAudioTransport {
     }
     if (isBufferSource(source)) source.el.muted = source.priorMuted;
     else {
-      source.el.volume = source.priorVolume;
+      setRuntimeVolume(source.el, source.priorVolume);
       // Captured, it has no native output; outside a play it sounds through the destination.
       if (this._ctx && keepsSounding) source.sourceNode.connect(this._ctx.destination);
     }
@@ -1256,7 +1285,7 @@ export class WebAudioTransport {
     for (const source of this._activeSources) {
       if (source.el !== el) continue;
       try {
-        if (source.sourceKind === "media-element") source.el.volume = 1;
+        if (source.sourceKind === "media-element") setRuntimeVolume(source.el, 1);
         source.gainNode.gain.value = clampAudioGain(source.fades ? unfadedVolume : volume);
         source.clipGainNode.gain.value = clampAudioGain(clipGain);
       } catch (err) {
@@ -1291,6 +1320,8 @@ export class WebAudioTransport {
   }
 
   destroy(): void {
+    this._fetches.abort();
+    this._fetches = new AbortController();
     this.stopAll();
     this.stopMetering();
     for (const group of this._groups.values()) group.dispose();

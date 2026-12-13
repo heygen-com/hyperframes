@@ -110,6 +110,13 @@ describe("buildStudioLook", () => {
     ]);
   });
 
+  it("reports a scene the preview could not list in full as truncated", () => {
+    const scene = { status: "ready" as const, items: [], drillInItem: null, incomplete: true };
+    const look = expectOk<{ truncated: boolean }>(buildStudioLook(snapshot({ scene })));
+
+    expect(look.truncated).toBe(true);
+  });
+
   it("distinguishes an empty ready scene from a preview that is still loading", () => {
     const ready = expectOk<{ sceneStatus: string; elements: unknown[]; elementCount: number }>(
       buildStudioLook(snapshot()),

@@ -4,7 +4,8 @@ import {
   resolveDeliveryEncoderOptions,
   validateDeliveryEncoderConfig,
 } from "./deliveryEncoder.js";
-import { computeSegmentPlanHash } from "./segmentManifest.js";
+import { resolveConfig } from "@hyperframes/engine";
+import { computeSegmentPlanHash, segmentCaptureConfig } from "./segmentManifest.js";
 
 const fps = { num: 30, den: 1 };
 
@@ -143,6 +144,9 @@ describe("computeSegmentPlanHash", () => {
     motionBlur: "",
     pageMotionBlur: undefined,
     captureQuality: undefined,
+    captureConfig: segmentCaptureConfig(resolveConfig(), {}),
+    forceDrawElement: false,
+    forcedScreenshot: false,
   };
 
   it("changes with the cap and the keyframe interval, so a cached segment is never reused across them", () => {

@@ -11,6 +11,7 @@ import {
   muxChunkWithAudio,
   writeChunkAudioSlices,
 } from "./chunkAudio.js";
+import { FFMPEG, FFPROBE, NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
 const FPS = { num: 30, den: 1 };
 
@@ -84,9 +85,7 @@ describe("chunksWithSubRange", () => {
   });
 });
 
-const hasFfmpeg = spawnSync("ffmpeg", ["-version"]).status === 0;
-
-describe.skipIf(!hasFfmpeg)("chunks that carry their audio", () => {
+describe.skipIf(NO_FFMPEG)("chunks that carry their audio", () => {
   let root: string;
 
   beforeAll(() => {
@@ -101,7 +100,7 @@ describe.skipIf(!hasFfmpeg)("chunks that carry their audio", () => {
     if (result.status !== 0) throw new Error(`${cmd} ${args.join(" ")}: ${result.stderr}`);
     return result.stdout;
   }
-  const ffmpeg = (args: string[]) => run("ffmpeg", ["-nostdin", "-loglevel", "error", ...args]);
+  const ffmpeg = (args: string[]) => run(FFMPEG, ["-nostdin", "-loglevel", "error", ...args]);
   const frames = (path: string) =>
     ffmpeg(["-i", path, "-map", "0:v", "-f", "framemd5", "-"])
       .split("\n")
@@ -109,7 +108,7 @@ describe.skipIf(!hasFfmpeg)("chunks that carry their audio", () => {
   const pcm = (path: string) => ffmpeg(["-i", path, "-map", "0:a", "-f", "s16le", "-"]);
   const streams = (path: string) =>
     JSON.parse(
-      run("ffprobe", [
+      run(FFPROBE, [
         "-v",
         "error",
         "-count_packets",
@@ -123,7 +122,7 @@ describe.skipIf(!hasFfmpeg)("chunks that carry their audio", () => {
     ).streams as { codec_type: string; nb_read_packets: string; duration: string }[];
   // Each stream's packets (timing, size, payload hash), independent of how the muxer interleaved them.
   const packets = (path: string) =>
-    run("ffprobe", [
+    run(FFPROBE, [
       ...["-v", "error", "-show_entries", "stream=index,start_pts,duration_ts:packet=stream_index"],
       ...[
         "-show_entries",

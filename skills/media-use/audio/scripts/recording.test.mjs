@@ -59,8 +59,10 @@ test("a recording line with malformed words is omitted with the reason, not a cr
       ],
       { encoding: "utf8", env: { ...process.env, HOME: dir } },
     );
-    assert.equal(run.status, 0, run.stderr);
+    // The only line failed: the reason is printed, the run ends non-zero, and nothing is invented.
+    assert.equal(run.status, 1, run.stderr);
     assert.match(run.stdout, /line 01: recording failed — omitted \(words\[0\] needs text/);
+    assert.match(run.stderr, /no voice line was made: all 1 failed/);
     assert.deepEqual(JSON.parse(readFileSync(join(dir, "m.json"), "utf8")).voices, []);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -226,7 +228,7 @@ for (const [label, name, list, reason] of [
         JSON.stringify({ lines: [{ id: "01", audio: name, words: [] }] }),
       );
       const run = runRecording(dir);
-      assert.equal(run.status, 0, run.stderr);
+      assert.equal(run.status, 1, run.stderr);
       assert.match(run.stdout, /line 01: recording failed — omitted/);
       assert.match(run.stdout, reason);
       assert.equal(existsSync(join(dir, "assets/voice/01.wav")), false);

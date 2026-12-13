@@ -4,6 +4,7 @@
 // fallow-ignore-file complexity
 
 import { execFileSync } from "node:child_process";
+import { isBuiltin } from "node:module";
 import ts from "typescript";
 import {
   copyFileSync,
@@ -27,6 +28,10 @@ const PACKAGES_DIR = join(ROOT, "packages");
 const DEP_FIELDS = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
 const RUNTIME_IMPORT_EXTENSIONS = new Set([".js", ".mjs", ".cjs", ".json", ".wasm", ".node"]);
 const PACKED_JAVASCRIPT_FILE_PATTERN = /\.(?:js|mjs|cjs)$/;
+const PACKED_CSS_FILE_PATTERN = /\.css$/;
+// A stylesheet a host embeds must not fetch from another origin: hosts with a strict font or style policy
+// (Desktop's is `font-src 'self'`) refuse the request, and every load would call out to a server.
+const REMOTE_CSS_URL_PATTERN = /(?:url\(\s*["']?|@import\s+["'])((?:https?:)?\/\/[^"')\s]+)/gi;
 const SIZE_BUDGETS_FILE = "scripts/package-size-budgets.json";
 // A budget sits 5% above the measured size; a package that shrinks 15% below
 // its budget fails until the budget follows it down, so budgets only ratchet down.
@@ -151,7 +156,7 @@ function hasExplicitRuntimeExtension(specifier) {
   return RUNTIME_IMPORT_EXTENSIONS.has(extname(stripSpecifierQuery(specifier)));
 }
 
-function listRelativeImportSpecifiers(source) {
+function listImportSpecifiers(source) {
   const file = ts.createSourceFile(
     "packed.js",
     source,
@@ -162,15 +167,18 @@ function listRelativeImportSpecifiers(source) {
   const specifiers = [];
   const visit = (node) => {
     let target;
+    let dynamic = false;
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) target = node.moduleSpecifier;
     if (
       ts.isCallExpression(node) &&
       (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
         (ts.isIdentifier(node.expression) && node.expression.text === "require"))
-    )
+    ) {
       target = node.arguments[0];
-    if (target && ts.isStringLiteral(target) && /^\.\.?\//.test(target.text))
-      specifiers.push({ index: node.getStart(file), specifier: target.text });
+      dynamic = node.expression.kind === ts.SyntaxKind.ImportKeyword;
+    }
+    if (target && ts.isStringLiteral(target))
+      specifiers.push({ index: node.getStart(file), specifier: target.text, dynamic });
     ts.forEachChild(node, visit);
   };
   visit(file);
@@ -187,6 +195,29 @@ function readPackedFile(filename, file) {
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
   });
+}
+
+function withExtractedTarball(filename, run) {
+  const dir = mkdtempSync(join(tmpdir(), "hyperframes-extract-"));
+  try {
+    execFileSync("tar", ["-xzf", filename, "-C", dir], { cwd: ROOT });
+    return run(join(dir, "package"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function makeFileParser(readFile) {
+  const cache = new Map();
+  return (file) => {
+    let parsed = cache.get(file);
+    if (!parsed) {
+      const source = readFile(file);
+      parsed = { source, specifiers: listImportSpecifiers(source) };
+      cache.set(file, parsed);
+    }
+    return parsed;
+  };
 }
 
 function verifyPackedEntrypoints(workspace, packedPackage, packedFiles) {
@@ -216,12 +247,15 @@ function resolvePackedRelativeImport(fromFile, specifier) {
   return posix.normalize(posix.join(posix.dirname(fromFile), stripSpecifierQuery(specifier)));
 }
 
-export function listPackedJavaScriptImportIssues(filename, packedFiles) {
+export function listPackedJavaScriptImportIssues(filename, packedFiles, io = {}) {
+  const readFile = io.readFile ?? ((file) => readPackedFile(filename, file));
+  const parseFile = io.parseFile ?? makeFileParser(readFile);
   return [...packedFiles]
     .filter((file) => PACKED_JAVASCRIPT_FILE_PATTERN.test(file))
     .flatMap((file) => {
-      const source = readPackedFile(filename, file);
-      return listRelativeImportSpecifiers(source).flatMap(({ index, specifier }) => {
+      const { source, specifiers } = parseFile(file);
+      const relative = specifiers.filter(({ specifier }) => /^\.\.?\//.test(specifier));
+      return relative.flatMap(({ index, specifier }) => {
         if (!hasExplicitRuntimeExtension(specifier)) {
           return [`${file}:${lineNumberAt(source, index)} imports ${specifier}`];
         }
@@ -236,8 +270,85 @@ export function listPackedJavaScriptImportIssues(filename, packedFiles) {
     });
 }
 
-function verifyPackedJavaScriptImports(workspace, filename, packedFiles) {
-  const importIssues = listPackedJavaScriptImportIssues(filename, packedFiles);
+const DECLARING_FIELDS = ["dependencies", "peerDependencies", "optionalDependencies"];
+
+function packageNameOf(specifier) {
+  const [scope, name] = specifier.split("/");
+  return scope.startsWith("@") ? `${scope}/${name}` : scope;
+}
+
+/** Bare static imports in the packed JavaScript that the packed manifest leaves to whatever else is installed. */
+export function listUndeclaredPackageImports(filename, packedFiles, packedPackage, io = {}) {
+  const readFile = io.readFile ?? ((file) => readPackedFile(filename, file));
+  const parseFile = io.parseFile ?? makeFileParser(readFile);
+  const fields = DECLARING_FIELDS.flatMap((field) => Object.keys(packedPackage[field] ?? {}));
+  const declared = new Set([packedPackage.name, ...fields]);
+  return [...packedFiles]
+    .filter((file) => PACKED_JAVASCRIPT_FILE_PATTERN.test(file))
+    .flatMap((file) => {
+      const { source, specifiers } = parseFile(file);
+      return specifiers
+        .filter(({ dynamic }) => !dynamic)
+        .filter(({ specifier }) => !/^(\.|\/|#|[a-z]+:)/.test(specifier) && !isBuiltin(specifier))
+        .filter(({ specifier }) => !declared.has(packageNameOf(specifier)))
+        .map(
+          ({ index, specifier }) =>
+            `${file}:${lineNumberAt(source, index)} imports ${packageNameOf(specifier)}`,
+        );
+    });
+}
+
+function verifyPackedPackageImports(workspace, filename, packedFiles, packedPackage, io) {
+  const undeclared = listUndeclaredPackageImports(filename, packedFiles, packedPackage, io);
+  if (undeclared.length > 0) {
+    throw new Error(
+      `Packed JavaScript for ${workspace} imports packages its manifest does not declare, so it works only where ` +
+        `something else installed them. Add each to dependencies, or to peerDependencies if the user brings it: ` +
+        undeclared.slice(0, 10).join(", "),
+    );
+  }
+}
+
+export function listPackedRemoteCssUrls(filename, packedFiles, io = {}) {
+  const readFile = io.readFile ?? ((file) => readPackedFile(filename, file));
+  return [...packedFiles]
+    .filter((file) => PACKED_CSS_FILE_PATTERN.test(file))
+    .flatMap((file) => {
+      const source = readFile(file);
+      return [...source.matchAll(REMOTE_CSS_URL_PATTERN)].map(
+        (match) => `${file}:${lineNumberAt(source, match.index)} loads ${match[1]}`,
+      );
+    });
+}
+
+function verifyPackedCssUrls(workspace, filename, packedFiles, io) {
+  const remote = listPackedRemoteCssUrls(filename, packedFiles, io);
+  if (remote.length > 0) {
+    throw new Error(
+      `Packed CSS for ${workspace} loads files from another server; ship them in the package or drop them: ` +
+        remote.slice(0, 10).join(", "),
+    );
+  }
+}
+
+const PACKED_TEST_FILE_PATTERN = /(?:(?:^|\/)__tests__\/.*|\.test\.[^/]+)$/;
+
+export function listPackedTestFiles(packedFiles) {
+  return [...packedFiles].filter((file) => PACKED_TEST_FILE_PATTERN.test(file)).sort();
+}
+
+function verifyNoPackedTests(workspace, packedFiles) {
+  const tests = listPackedTestFiles(packedFiles);
+  if (tests.length > 0) {
+    throw new Error(
+      `Packed ${workspace} ships ${tests.length} test files; leave them out of its "files": ` +
+        tests.slice(0, 10).join(", "),
+    );
+  }
+}
+
+function verifyPackedJavaScriptImports(workspace, filename, packedFiles, io) {
+  const importIssues = listPackedJavaScriptImportIssues(filename, packedFiles, io);
   if (importIssues.length > 0) {
     throw new Error(
       `Packed JavaScript for ${workspace} contains Node-incompatible relative imports: ` +
@@ -279,14 +390,6 @@ function packWorkspace(workspace, packDir) {
   return filename;
 }
 
-function readPackedPackage(filename) {
-  const packedPackageJson = execFileSync("tar", ["-xOf", filename, "package/package.json"], {
-    cwd: ROOT,
-    encoding: "utf8",
-  });
-  return JSON.parse(packedPackageJson);
-}
-
 export function verifyCliLicense(workspace, sourcePackage, packedPackage) {
   if (workspace !== "packages/cli") return;
 
@@ -308,14 +411,22 @@ function assertNoWorkspaceRefs(workspace, packedPackage) {
   );
 }
 
-function verifyPackedWorkspace(workspace, sourcePackage, filename) {
-  const packedPackage = readPackedPackage(filename);
+export function verifyPackedWorkspace(workspace, sourcePackage, filename) {
   const packedFiles = listPackedFiles(filename);
+  return withExtractedTarball(filename, (packageDir) => {
+    const readFile = (file) => readFileSync(join(packageDir, file), "utf8");
+    const io = { readFile, parseFile: makeFileParser(readFile) };
+    const packedPackage = JSON.parse(readFile("package.json"));
 
-  verifyCliLicense(workspace, sourcePackage, packedPackage);
-  assertNoWorkspaceRefs(workspace, packedPackage);
-  verifyPackedEntrypoints(workspace, packedPackage, packedFiles);
-  verifyPackedJavaScriptImports(workspace, filename, packedFiles);
+    verifyCliLicense(workspace, sourcePackage, packedPackage);
+    assertNoWorkspaceRefs(workspace, packedPackage);
+    verifyPackedEntrypoints(workspace, packedPackage, packedFiles);
+    verifyPackedJavaScriptImports(workspace, filename, packedFiles, io);
+    verifyPackedPackageImports(workspace, filename, packedFiles, packedPackage, io);
+    verifyPackedCssUrls(workspace, filename, packedFiles, io);
+    verifyNoPackedTests(workspace, packedFiles);
+    return packedPackage;
+  });
 }
 
 export function packageExportSpecifier(packageName, exportKey) {
@@ -579,7 +690,7 @@ function measurePackedSize(filename) {
   };
 }
 
-export function listPackageSizeIssues(name, sizes, budget) {
+export function listPackageSizeIssues(name, sizes, budget, baseBudget) {
   const suggest = (bytes) => Math.ceil(bytes * SIZE_BUDGET_HEADROOM);
   if (!budget) {
     return [
@@ -592,7 +703,13 @@ export function listPackageSizeIssues(name, sizes, budget) {
     }
     if (sizes[kind] > budget[kind] * SIZE_BUDGET_TOLERANCE) {
       return [
-        `${name} ${kind} size ${sizes[kind]} bytes is over its budget of ${budget[kind]} by more than 1%. Keep source maps, tests and unused assets out of the tarball; raise the budget in ${SIZE_BUDGETS_FILE} only with the reason in the PR.`,
+        `${name} ${kind} size ${sizes[kind]} bytes is over its budget of ${budget[kind]} by more than 1%. Keep source maps, tests and unused assets out of the tarball; raise the budget to ${suggest(sizes[kind])} in ${SIZE_BUDGETS_FILE} only with the reason in the PR.`,
+      ];
+    }
+    const raised = baseBudget !== undefined && budget[kind] > (baseBudget?.[kind] ?? 0);
+    if (raised && budget[kind] < suggest(sizes[kind])) {
+      return [
+        `${name} ${kind} budget was raised to ${budget[kind]}, under its measured ${sizes[kind]} bytes plus 5%: raise it to ${suggest(sizes[kind])} in ${SIZE_BUDGETS_FILE} so the next change has room.`,
       ];
     }
     if (sizes[kind] < budget[kind] * SIZE_BUDGET_RATCHET) {
@@ -606,11 +723,15 @@ export function listPackageSizeIssues(name, sizes, budget) {
 
 function verifyPackageSizes(packedWorkspaces) {
   const budgets = JSON.parse(readFileSync(join(ROOT, SIZE_BUDGETS_FILE), "utf8"));
+  const baseFile = process.env.SIZE_BUDGETS_BASE_FILE;
+  const baseBudgets =
+    baseFile && existsSync(baseFile) ? JSON.parse(readFileSync(baseFile, "utf8")) : undefined;
   const issues = packedWorkspaces.flatMap(({ filename, packedPackage }) =>
     listPackageSizeIssues(
       packedPackage.name,
       measurePackedSize(filename),
       budgets[packedPackage.name],
+      baseBudgets && (baseBudgets[packedPackage.name] ?? null),
     ),
   );
   if (issues.length > 0) throw new Error(`Package size budgets:\n${issues.join("\n")}`);
@@ -623,8 +744,7 @@ function packAndVerifyWorkspace(workspace, packDir) {
 
   assertPublishedExportsMatchSource(workspace, sourcePackageJson);
   const filename = packWorkspace(workspace, packDir);
-  verifyPackedWorkspace(workspace, sourcePackageJson, filename);
-  const packedPackage = readPackedPackage(filename);
+  const packedPackage = verifyPackedWorkspace(workspace, sourcePackageJson, filename);
   console.log(`Verified ${workspace}: packed manifest is publish-safe.`);
   return { workspace, filename, packedPackage };
 }

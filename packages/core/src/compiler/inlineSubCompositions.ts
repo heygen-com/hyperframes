@@ -56,7 +56,7 @@ import {
 } from "./compositionAssembly";
 import { SCENE_NO_SWAP_ATTR, SCENE_PART_ATTR } from "../sceneParts";
 import { terminalText } from "../terminalText";
-import { COMPOSITION_SRC_ATTR } from "../compositionSource";
+import { COMPOSITION_SRC_ATTR, dropAuthoredCompositionFiles } from "../compositionSource";
 
 // Anything a scene script can leave running, pending or registered outside its timeline, or that
 // throws when run again: only the timeline is torn down when a scene is swapped, so when unsure, refuse.
@@ -323,6 +323,8 @@ export interface InlineSubCompositionsOptions {
   chargeEmitted?: (srcPath: string, bytes: number) => void;
   /** Told how many elements each mount copies, before it is copied. May throw. */
   chargeElements?: (srcPath: string, count: number) => void;
+  /** When true, wrapped scripts call `window.__hfRunScopedComposition` emitted once by the caller. */
+  useSharedScopedRuntime?: boolean;
 }
 
 /** Every element under `root`, an HTML template's content included. */
@@ -379,6 +381,8 @@ export interface InlineSubCompositionsResult {
   importMaps: ImportMap[];
   /** Mounted files' inline module scripts, each already carrying its scoped `__hyperframes`. */
   moduleScripts: string[];
+  /** True when at least one wrapped script expects `emitScopedCompositionRuntimeScript(document)`. */
+  usedSharedScopedRuntime: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -435,6 +439,7 @@ export function inlineSubCompositions(
     readProjectScript,
     chargeEmitted,
     chargeElements,
+    useSharedScopedRuntime = false,
   } = options;
 
   const rootStyles = [...document.querySelectorAll("style")];
@@ -443,6 +448,7 @@ export function inlineSubCompositions(
   const scripts: string[] = [];
   const externalScriptSrcs: string[] = [];
   const scriptItems: InlineSubCompositionsResult["scriptItems"] = [];
+  let usedSharedScopedRuntime = false;
   const importMaps: ImportMap[] = [];
   const moduleScripts: string[] = [];
   const externalLinks: ExternalLink[] = [];
@@ -534,6 +540,7 @@ export function inlineSubCompositions(
       onMissingComposition?.(src);
       continue;
     }
+    dropAuthoredCompositionFiles(contentDoc);
 
     // Which node is the composition root, which id its CSS scopes to, which
     // id its scripts scope to, where its assets come from and in what order —
@@ -691,8 +698,11 @@ export function inlineSubCompositions(
             terminalText(`[HyperFrames] ${src}: import map is not valid JSON, so it is skipped.`),
           );
       } else if (type === "module" && !externalSrc) {
+        if (scriptCompositionId && useSharedScopedRuntime) usedSharedScopedRuntime = true;
         const prelude = scriptCompositionId
-          ? scopedModulePrelude(runtimeCompId || scopeCompId || scriptCompositionId, src)
+          ? scopedModulePrelude(runtimeCompId || scopeCompId || scriptCompositionId, src, {
+              sharedRuntime: useSharedScopedRuntime,
+            })
           : "";
         const moduleScript = `${prelude}${AUTHORED_SOURCE_BEGIN}\n${scriptEl.textContent || ""}\n${AUTHORED_SOURCE_END}`;
         chargeEmitted?.(src, moduleScript.length);
@@ -708,6 +718,7 @@ export function inlineSubCompositions(
           ...(scene ? { scene } : {}),
         });
       } else {
+        if (scriptCompositionId && useSharedScopedRuntime) usedSharedScopedRuntime = true;
         const wrappedScript = scriptCompositionId
           ? wrapScopedCompositionScript(
               scriptEl.textContent || "",
@@ -717,6 +728,7 @@ export function inlineSubCompositions(
               runtimeCompId || scopeCompId || scriptCompositionId,
               authoredRootId,
               src,
+              { sharedRuntime: useSharedScopedRuntime },
             )
           : wrapInlineScriptWithErrorBoundary(scriptEl.textContent || "", scriptErrorLabel);
         chargeEmitted?.(src, wrappedScript.length);
@@ -926,5 +938,6 @@ export function inlineSubCompositions(
     variablesByComp,
     importMaps,
     moduleScripts,
+    usedSharedScopedRuntime,
   };
 }

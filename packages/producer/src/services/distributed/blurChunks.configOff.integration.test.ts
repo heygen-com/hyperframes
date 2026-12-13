@@ -8,7 +8,6 @@ import {
   compareEveryFrame,
   expectEqualFrames,
   fixtureNamed,
-  HAS_FFMPEG,
   RENDER_TIMEOUT_MS,
   renderChunked,
   renderWhole,
@@ -16,8 +15,9 @@ import {
   WHOLE_WORKERS,
   worstMae,
 } from "./__test_utils__/blurChunkRender.js";
+import { NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
-describe.skipIf(!HAS_FFMPEG)("page motion blur in a distributed render: config off", () => {
+describe.skipIf(NO_FFMPEG)("page motion blur in a distributed render: config off", () => {
   const root = useBlurScratch();
 
   it(

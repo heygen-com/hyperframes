@@ -1,4 +1,3 @@
-// fallow-ignore-file code-duplication
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mediaElementTime } from "./mediaClock";
 import { readFileSync } from "node:fs";
@@ -3747,6 +3746,39 @@ describe("initSandboxRuntimeModular", () => {
     expect(seekCalls).toEqual([{ time: 2, suppressEvents: false }]);
   });
 
+  // A sealed frame gets each seek as its own message, so Studio re-renders it with one seek to the time it shows.
+  const rootSeeking = (children?: unknown[]) => {
+    document.body.innerHTML = `<div data-composition-id="main" data-root="true" data-start="0" data-duration="10" data-width="1920" data-height="1080"></div>`;
+    const seekCalls: Array<{ time: number; suppressEvents?: boolean }> = [];
+    const rootTimeline = createMockTimeline(10);
+    const originalTotalTime = rootTimeline.totalTime;
+    rootTimeline.totalTime = (time: number, suppressEvents?: boolean) => {
+      if (time !== undefined) seekCalls.push({ time, suppressEvents });
+      return originalTotalTime?.(time, suppressEvents);
+    };
+    if (children) Object.assign(rootTimeline, { getChildren: () => children });
+    window.__timelines = { main: rootTimeline };
+    initSandboxRuntimeModular();
+    window.__player?.seek(2);
+    seekCalls.length = 0;
+    window.__player?.seek(2);
+    return seekCalls;
+  };
+
+  it("redraws the root timeline on a seek to the time it already shows", () => {
+    expect(rootSeeking()).toEqual([
+      { time: 2, suppressEvents: false },
+      { time: 1.999, suppressEvents: true },
+      { time: 2, suppressEvents: true },
+    ]);
+  });
+
+  it("does not redraw a root timeline holding a zero-duration callback on a seek to its own time", () => {
+    const callback = { vars: { onComplete: () => {} }, duration: () => 0, totalDuration: () => 0 };
+    // Known limit: a redraw would fire the callback again, so only the seek itself lands.
+    expect(rootSeeking([callback])).toEqual([{ time: 2, suppressEvents: false }]);
+  });
+
   it("keeps a later root tween's value over a nested scene the root already drew", () => {
     document.body.innerHTML = `<div data-composition-id="main" data-root="true" data-start="0" data-duration="2" data-width="1920" data-height="1080"><div data-composition-id="child" data-start="0" data-duration="2"><div id="box"></div></div></div>`;
     const box = document.getElementById("box")!;
@@ -4741,6 +4773,7 @@ describe("initSandboxRuntimeModular", () => {
 
     afterEach(() => {
       delete window.__hfStartupError;
+      delete window.__hfBuildReadyRejection;
     });
 
     it("records a startup error naming the key and the reason", async () => {
@@ -4757,6 +4790,45 @@ describe("initSandboxRuntimeModular", () => {
       expect(window.__hfStartupError).toContain('window.__hf.buildReady["scene"] rejected');
       expect(window.__hfStartupError).toContain("Error: build failed: bad baked data");
       expect(window.__hfStartupError).not.toContain('"mesh"');
+    });
+
+    it("records which key rejected beside the startup error, so a reader need not parse the text", async () => {
+      mountRoot();
+      window.__hf = window.__hf || {};
+      window.__hf.buildReady = {
+        scene: Promise.reject(new Error("build failed")),
+        mesh: Promise.resolve(),
+      };
+
+      initSandboxRuntimeModular();
+      await flush();
+
+      expect(window.__hfBuildReadyRejection).toEqual({
+        key: "scene",
+        message: window.__hfStartupError,
+        pending: [],
+      });
+
+      window.__hfRuntimeTeardown?.();
+
+      expect(window.__hfBuildReadyRejection).toBeUndefined();
+    });
+
+    it("records the keys still unsettled when one rejects, even if they settle before anyone reads", async () => {
+      mountRoot();
+      let finishLate = (): void => {};
+      window.__hf = window.__hf || {};
+      window.__hf.buildReady = {
+        scene: Promise.reject(new Error("build failed")),
+        late: new Promise<void>((resolve) => (finishLate = resolve)),
+      };
+
+      initSandboxRuntimeModular();
+      await flush();
+      finishLate();
+      await flush();
+
+      expect(window.__hfBuildReadyRejection?.pending).toEqual(["late"]);
     });
 
     it("holds render-ready until the rejection, then releases it with the error set", async () => {
@@ -5921,6 +5993,89 @@ describe("initSandboxRuntimeModular", () => {
     window.__player?.pause();
     raf.step(16);
     expect(redrawAnimated).toHaveBeenCalledTimes(1);
+  });
+
+  it("defers video color-grading redraws on export renderSeek and flushes before seek completion", async () => {
+    document.body.innerHTML = `
+      <div data-composition-id="root" data-duration="5" data-width="1920" data-height="1080"></div>
+    `;
+    window.__timelines = { root: createMockTimeline(5) };
+    initSandboxRuntimeModular();
+
+    const runtime = (
+      window as Window & {
+        __hf?: {
+          colorGrading?: {
+            redraw: (options?: { skipVideos?: boolean }) => number;
+            flushDeferredVideos: () => number;
+          };
+        };
+      }
+    ).__hf?.colorGrading;
+    if (!runtime) throw new Error("Expected color grading runtime");
+    const redraw = vi.spyOn(runtime, "redraw");
+    const flushDeferredVideos = vi.spyOn(runtime, "flushDeferredVideos");
+
+    window.__player?.renderSeek?.(0.5);
+    expect(redraw).toHaveBeenLastCalledWith({ skipVideos: false });
+
+    (
+      window as Window & { __HF_EXPORT_RENDER_SEEK_CONFIG?: unknown }
+    ).__HF_EXPORT_RENDER_SEEK_CONFIG = { fps: 30 };
+    try {
+      window.__player?.renderSeek?.(1.0);
+      expect(redraw).toHaveBeenLastCalledWith({ skipVideos: true });
+      await window.__hfWaitForSeekCompletion?.();
+      expect(flushDeferredVideos).toHaveBeenCalledTimes(1);
+    } finally {
+      delete (window as Window & { __HF_EXPORT_RENDER_SEEK_CONFIG?: unknown })
+        .__HF_EXPORT_RENDER_SEEK_CONFIG;
+    }
+  });
+
+  it("defers hf-seek during export renderSeek when video exists and flushes once on reseek or seek completion", async () => {
+    document.body.innerHTML = `
+      <div data-composition-id="root" data-duration="5" data-width="1920" data-height="1080">
+        <video id="clip" src="clip.mp4" muted></video>
+      </div>
+    `;
+    window.__timelines = { root: createMockTimeline(5) };
+    initSandboxRuntimeModular();
+
+    const times: number[] = [];
+    const onSeek = (event: Event) => {
+      times.push((event as CustomEvent<{ time: number }>).detail.time);
+    };
+    window.addEventListener("hf-seek", onSeek);
+
+    try {
+      window.__player?.renderSeek?.(0.5);
+      expect(times).toEqual([0.5]);
+
+      (
+        window as Window & { __HF_EXPORT_RENDER_SEEK_CONFIG?: unknown }
+      ).__HF_EXPORT_RENDER_SEEK_CONFIG = { fps: 30 };
+
+      times.length = 0;
+      window.__player?.renderSeek?.(1.0);
+      expect(times).toEqual([]);
+      expect(window.__hfThreeTime).toBe(1.0);
+      expect(window.__hfTypegpuTime).toBe(1.0);
+
+      window.__hfReseekGpu?.(1.0);
+      await window.__hfWaitForSeekCompletion?.();
+      expect(times).toEqual([1.0]);
+
+      times.length = 0;
+      window.__player?.renderSeek?.(1.5);
+      expect(times).toEqual([]);
+      await window.__hfWaitForSeekCompletion?.();
+      expect(times).toEqual([1.5]);
+    } finally {
+      window.removeEventListener("hf-seek", onSeek);
+      delete (window as Window & { __HF_EXPORT_RENDER_SEEK_CONFIG?: unknown })
+        .__HF_EXPORT_RENDER_SEEK_CONFIG;
+    }
   });
 
   it("keeps a usable bound timeline when the registry entry is replaced", () => {

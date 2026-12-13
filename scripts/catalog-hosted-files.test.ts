@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -30,6 +31,31 @@ test("downloads exact bytes through a relative CDN redirect", async (t) => {
     await fetchHostedFiles(root);
     assert.deepEqual(calls, ["https://static.heygen.ai/asset", "https://static.heygen.ai/final"]);
     assert.deepEqual(readFileSync(join(root, "asset.bin")), Buffer.from([0, 255, 42]));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+const NAMED = "https://static.heygen.ai/hyperframes-oss/registry-assets";
+const sha256Of = (text: string) => createHash("sha256").update(text).digest("hex");
+
+test("keeps a file whose bytes match the digest in its hosted name", async (t) => {
+  const root = fixture(`${NAMED}/${sha256Of("pixels")}.png`, "a.png");
+  t.mock.method(globalThis, "fetch", async () => new Response("pixels"));
+  try {
+    await fetchHostedFiles(root);
+    assert.equal(readFileSync(join(root, "a.png"), "utf8"), "pixels");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("refuses bytes that do not match the digest in the hosted name and writes nothing", async (t) => {
+  const root = fixture(`${NAMED}/${sha256Of("pixels")}.png`, "a.png");
+  t.mock.method(globalThis, "fetch", async () => new Response("other pixels"));
+  try {
+    await assert.rejects(fetchHostedFiles(root), /do not match the digest in its name/);
+    assert.deepEqual(readdirSync(root), ["registry-item.json"]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

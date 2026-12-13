@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -83,7 +83,7 @@ describe("prepareHeifImageInputs", () => {
     const d = dirs();
     for (const [name, bytes] of Object.entries(files)) {
       const target = join(d.projectDir, name);
-      spawnSync("mkdir", ["-p", join(target, "..")]);
+      mkdirSync(join(target, ".."), { recursive: true });
       writeFileSync(target, bytes);
     }
     return d;
@@ -215,6 +215,20 @@ describe("prepareHeifImageInputs", () => {
     expect(error.message).toContain("JPEG or PNG");
   });
 
+  it("does not blame the photo when its conversion runs out of time, and lets it be retried", async () => {
+    const d = project({ "slow.heic": readFileSync(FIXTURE) });
+    const error = await prepareHeifImageInputs('<img src="slow.heic">', {
+      ...d,
+      timeoutMs: 1,
+    }).catch((e) => e);
+    expect(error).toBeInstanceOf(HeifImageConversionError);
+    expect(error.code).toBe(HEIF_IMAGE_CONVERSION_FAILED);
+    expect(error.owner).toBe("system");
+    expect(error.retryable).toBe(true);
+    expect(error.message).toContain("timed out");
+    expect(error.message).not.toContain("Re-export");
+  });
+
   it("blames the host, not the photo, when ffprobe is missing or too old", async () => {
     const d = project({ "a.heic": Buffer.concat([ftyp("heic", "mif1"), Buffer.alloc(64)]) });
     for (const said of [
@@ -264,7 +278,7 @@ describe("prepareHeifImageInputs", () => {
   it("reads no HEIC outside the project unless the caller allows outside files", async () => {
     const d = project({});
     const outside = join(d.base, "Pictures", "IMG_0001.HEIC");
-    spawnSync("mkdir", ["-p", join(outside, "..")]);
+    mkdirSync(join(outside, ".."), { recursive: true });
     writeFileSync(outside, readFileSync(FIXTURE));
     const html = `<img src="../Pictures/IMG_0001.HEIC"><img src="${outside}">`;
     const { calls, transcode } = countingTranscode();

@@ -1,0 +1,619 @@
+{
+  "_": "One row per behaviour of today's (unsealed) preview. A row is at parity when each listed test passes with HF_PARITY_MODE=unsealed and =sealed. scripts/ci/sealed-parity.mjs runs it; a sealed default is refused until every row is at parity.",
+  "rows": [
+    {
+      "id": "preview-loads",
+      "behaviour": "Studio preview loads and plays",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/player/components/previewLoads.browser.test.ts",
+          "name": "Studio's preview loads and plays in a %s preview"
+        }
+      ]
+    },
+    {
+      "id": "late-ready-recovers",
+      "behaviour": "A preview that answers after the player's first load check still comes up",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/player/components/previewLoads.browser.test.ts",
+          "name": "a %s preview whose runtime answers after the player's load check still comes up"
+        }
+      ]
+    },
+    {
+      "id": "player-plays-without-runtime",
+      "behaviour": "The player plays a composition that does not include the runtime",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/player/playerFilms.browser.test.ts",
+          "name": "a %s player plays a film that does not include the runtime, and its sound"
+        }
+      ]
+    },
+    {
+      "id": "player-iphone-audio",
+      "behaviour": "The player keeps sound when the frame may not autoplay (iPhone)",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/player/playerFilms.browser.test.ts",
+          "name": "a %s player's film is heard when its frame may not start sound"
+        }
+      ]
+    },
+    {
+      "id": "player-video-pixels",
+      "behaviour": "The player keeps a video's pixels readable for effects",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/player/playerFilms.browser.test.ts",
+          "name": "a %s player keeps a video's pixels readable for effects"
+        }
+      ]
+    },
+    {
+      "id": "select-click",
+      "behaviour": "Clicking a layer selects it",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/previewSelection.test.ts",
+          "name": "opaque frame selections match same-origin ones"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/previewPointerTargets.test.ts",
+          "name": "canvas hit-tests on an opaque frame match same-origin ones"
+        }
+      ]
+    },
+    {
+      "id": "element-picker-edits",
+      "behaviour": "The element picker's style, data and text edits draw at once, and the panel reads corner radii and the source line",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/propertyPanelSealedReads.browser.test.ts",
+          "name": "the property panel reads corner radii and the source line in a %s preview"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/elementPickerWrites.browser.test.ts",
+          "name": "the element picker's style, data and text edits draw in a %s preview"
+        }
+      ]
+    },
+    {
+      "id": "property-panel-edits",
+      "behaviour": "Property panel typed style and attribute fields show at once",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/domEditCommits.sealed.test.ts",
+          "name": "the property panel's typed fields in a %s preview"
+        }
+      ]
+    },
+    {
+      "id": "text-fields",
+      "behaviour": "Text fields and text edits show at once",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/domEditTextCommits.sealed.test.ts",
+          "name": "text edits in a %s preview"
+        }
+      ]
+    },
+    {
+      "id": "inline-text-toolbar",
+      "behaviour": "The inline text toolbar: word selection, Bold, colour swatch and style reads",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/InlineTextToolbar.browser.test.ts",
+          "name": "words selected in a %s text edit show the toolbar, and Bold saves one span"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/InlineTextToolbar.browser.test.ts",
+          "name": "a %s text edit's swatch and picker show each word's colour as it paints"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/InlineTextToolbar.browser.test.ts",
+          "name": "a %s text edit's swatch shows a colour the stylesheet paints"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/player/lib/previewTextStyleReads.browser.test.ts",
+          "name": "the frame answers a text toolbar's authored styles and fonts the same in a %s preview"
+        }
+      ]
+    },
+    {
+      "id": "inline-text",
+      "behaviour": "Typing and committing inline text on the canvas",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/inlineTextTyping.browser.test.ts",
+          "name": "words typed in a %s text edit save on Enter and show on the canvas"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/inlineTextTyping.browser.test.ts",
+          "name": "Shift+Enter in a %s text edit types a line break"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/inlineTextTyping.browser.test.ts",
+          "name": "words typed in a %s text edit save when it loses focus"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/inlineTextTyping.browser.test.ts",
+          "name": "Escape in a %s text edit keeps the typed words and saves them"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/inlineTextTyping.browser.test.ts",
+          "name": "a %s text edit whose save fails shows its words again and says so"
+        }
+      ]
+    },
+    {
+      "id": "inline-text-long",
+      "behaviour": "Inline text editing on a text element over 200,000 characters",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/inlineTextTyping.browser.test.ts",
+          "name": "words typed after a %s text over 200,000 characters save"
+        }
+      ]
+    },
+    {
+      "id": "move-resize-commits",
+      "behaviour": "An agent or typed size, a typed offset and an arrow-key nudge land where set",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/geometryCommits.sealed.test.ts",
+          "name": "geometry commits in a %s preview draws a resize from the agent on the card"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/geometryCommits.sealed.test.ts",
+          "name": "geometry commits in a %s preview draws a size typed in the inspector on the card"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/geometryCommits.sealed.test.ts",
+          "name": "geometry commits in a %s preview draws an offset typed in the inspector on the card"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/useDomEditNudge.sealed.test.tsx",
+          "name": "%s preview moves a layer by one step per arrow pressed, in one save"
+        }
+      ]
+    },
+    {
+      "id": "move-nudge-resize",
+      "behaviour": "Move drag and resize handle land where dropped",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/handleDrags.sealed.test.ts",
+          "name": "handle drags in a %s preview lands a move drag where it was dropped"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/handleDrags.sealed.test.ts",
+          "name": "handle drags in a %s preview lands a resize from its"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/handleDrags.sealed.test.ts",
+          "name": "handle drags in a %s preview saves the size and offset a corner resize drew"
+        }
+      ]
+    },
+    {
+      "id": "scale-resize",
+      "behaviour": "A resize of a scaled layer lands where dropped",
+      "tests": [{ "kind": "edit-accuracy", "cases": "^(resize|seqscaletwice)-scale-" }]
+    },
+    {
+      "id": "rotate-commit",
+      "behaviour": "An agent's rotation lands as set",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/geometryCommits.sealed.test.ts",
+          "name": "geometry commits in a %s preview draws a rotation from the agent on the card"
+        }
+      ]
+    },
+    {
+      "id": "rotate",
+      "behaviour": "Rotate handle lands where dropped",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/handleDrags.sealed.test.ts",
+          "name": "handle drags in a %s preview lands a turn of the rotate handle where it was dropped"
+        }
+      ]
+    },
+    {
+      "id": "crop",
+      "behaviour": "Crop drag, spin, scale and the idle crop frame",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/DomEditCropHandles.sealed.test.ts",
+          "name": "%s preview"
+        }
+      ]
+    },
+    {
+      "id": "crop-scaled-before-press",
+      "behaviour": "Crop of a scaled layer before its first press",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/DomEditCropHandles.sealed.test.ts",
+          "name": "%s preview draws a scaled card's crop insets at the card's own scale before any press"
+        }
+      ]
+    },
+    {
+      "id": "undo-in-place-style",
+      "behaviour": "Undoing a style change shows in place, without a reload",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/utils/gsapSoftReloadWait.browser.test.ts",
+          "name": "an undo, %s"
+        }
+      ]
+    },
+    {
+      "id": "undo-in-place",
+      "behaviour": "Redo, and undo of a clip's timing or a tween, shows in place",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/utils/undoInPlace.browser.test.ts",
+          "name": "a %s preview shows a style undone and then redone in place"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/utils/undoInPlace.browser.test.ts",
+          "name": "a %s preview shows a clip's timing undone in place"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/utils/undoInPlace.browser.test.ts",
+          "name": "a %s preview shows a tween edit undone in place"
+        }
+      ]
+    },
+    {
+      "id": "undo-structural",
+      "behaviour": "An undo that adds, removes or renames an element reloads the preview",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/utils/undoInPlace.browser.test.ts",
+          "name": "a %s preview reloads, patching nothing in place, for an undo that adds an element"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/utils/undoInPlace.browser.test.ts",
+          "name": "a %s preview reloads, patching nothing in place, for an undo that removes an element"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/utils/undoInPlace.browser.test.ts",
+          "name": "a %s preview reloads, patching nothing in place, for an undo that renames an element"
+        }
+      ]
+    },
+    {
+      "id": "layers-after-undo-restack",
+      "behaviour": "The layers panel lists the new order after an undo restacks layers in place",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/LayersPanel.opaque.test.ts",
+          "name": "%s preview"
+        }
+      ]
+    },
+    {
+      "id": "layers-after-undo",
+      "behaviour": "The layers panel after an undo that adds, removes or renames a layer",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/LayersPanel.opaque.test.ts",
+          "name": "%s preview lists the layers after an undo that"
+        }
+      ]
+    },
+    {
+      "id": "reload-waits-for-drag",
+      "behaviour": "A reload waits for a drag in progress",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/manualEditGesture.test.ts",
+          "name": "%s preview"
+        }
+      ]
+    },
+    {
+      "id": "timing-edit",
+      "behaviour": "A timing edit patches the clip and the composition duration",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/previewTimingPatch.browser.test.ts",
+          "name": "a timing edit patches the clip and the duration in a %s preview"
+        }
+      ]
+    },
+    {
+      "id": "timeline-sync",
+      "behaviour": "Timeline live retime and the playhead",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/timelineSync.browser.test.ts",
+          "name": "a clip retimed on the timeline moves its tween live in a %s preview"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/timelineSync.browser.test.ts",
+          "name": "the playhead follows a %s preview as it plays and moves it on a seek"
+        }
+      ]
+    },
+    {
+      "id": "clip-ids-on-reread",
+      "behaviour": "A clip list read again with the same clips gives them their ids on the timeline",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/player/hooks/useTimelinePlayer.reloadedTimeline.test.ts",
+          "name": "a %s preview gives a clip its ids when its list is read again with the same clips"
+        }
+      ]
+    },
+    {
+      "id": "gsap-route",
+      "behaviour": "A GSAP-animated layer is edited through its animation",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/gsapSealedReads.browser.test.ts",
+          "name": "a rotation commit reads only the rotation tween's channels (%s)"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/gsapSealedReads.browser.test.ts",
+          "name": "a commit's read waits for the frame's values at the playhead (%s)"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/gsapSnapshotMoveRoute.browser.test.ts",
+          "name": "a move after a GSAP read still saves as a CSS translate (%s,"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/gsapSnapshotGlobalTweens.browser.test.ts",
+          "name": "a tween only GSAP's global timeline runs is in the snapshot once, in a %s preview"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/gsapSnapshotLargeFilm.browser.test.ts",
+          "name": "a film past 2,048 tweens on 512 layers is read whole, in a %s preview"
+        },
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/gsapKeyframeMarkers.browser.test.ts",
+          "name": "keyframe markers after a tween write, %s preview"
+        }
+      ]
+    },
+    {
+      "id": "agent-tools",
+      "behaviour": "Studio's agent sees and edits the film",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/webmcp/agentPreview.sealed.test.ts",
+          "name": "agent tools on a %s preview"
+        }
+      ]
+    },
+    {
+      "id": "agent-resize-draft",
+      "behaviour": "The agent's resize draft shows before it saves",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/geometryCommits.sealed.test.ts",
+          "name": "the agent's resize in a %s preview"
+        }
+      ]
+    },
+    {
+      "id": "thumbnails",
+      "behaviour": "Thumbnails",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/player/hooks/clipThumbnails.sealed.test.ts",
+          "name": "timeline thumbnails in a %s preview"
+        }
+      ]
+    },
+    {
+      "id": "copy-paste",
+      "behaviour": "Copy and paste layers",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/useClipboard.sealed.test.ts",
+          "name": "%s preview"
+        }
+      ]
+    },
+    {
+      "id": "edit-accuracy",
+      "behaviour": "Edit accuracy bench",
+      "tests": [
+        {
+          "kind": "edit-accuracy"
+        }
+      ]
+    },
+    {
+      "id": "caption-editing",
+      "behaviour": "Caption words move by drag, typed position, arrow key and model update",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/captions/components/CaptionOverlay.sealed.test.ts",
+          "name": "%s preview"
+        }
+      ]
+    },
+    {
+      "id": "shortcuts-after-reload",
+      "behaviour": "Studio's shortcuts act once per press after the preview reloads, in place or into a new frame",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/hooks/useAppHotkeys.previewForwarding.test.tsx",
+          "name": "Studio's shortcuts in a %s preview"
+        }
+      ]
+    },
+    {
+      "id": "captions-after-reload",
+      "behaviour": "Caption editing by drag, field, arrow key and model update after the preview reloads, in place or into a new frame",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/captions/components/CaptionOverlay.sealed.test.ts",
+          "name": "%s preview after a reload"
+        }
+      ]
+    },
+    {
+      "id": "grading-after-reload",
+      "behaviour": "Colour grading's unsaved grade, shader status, preset cards, hover playback and graded capture after the preview reloads, in place or into a new frame",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/useColorGradingController.sealed.test.ts",
+          "name": "grading on a %s preview after a reload"
+        }
+      ]
+    },
+    {
+      "id": "playback-keys-after-reload",
+      "behaviour": "Playback keys act once per press after the preview reloads, in place or into a new frame",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/player/hooks/playbackKeysAfterReload.sealed.test.ts",
+          "name": "playback keys in a %s preview"
+        }
+      ]
+    },
+    {
+      "id": "captions-grading-hotkeys",
+      "behaviour": "A selected layer's canvas keys (Delete and arrow nudge) after the preview reloads, in place or into a new frame",
+      "tests": [
+        {
+          "kind": "vitest",
+          "package": "studio",
+          "file": "src/components/editor/canvasKeysAfterReload.sealed.test.ts",
+          "name": "a selected layer's canvas keys in a %s preview"
+        }
+      ]
+    }
+  ]
+}
