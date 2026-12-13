@@ -147,10 +147,16 @@ jobs:
           Set-MpPreference -DisableRealtimeMonitoring $true
           $script = "$env:RUNNER_TEMP\defender-update.ps1"
           $result = "$env:RUNNER_TEMP\defender-update.txt"
-          "Set-Content '$result' `$(try { Update-MpSignature -ErrorAction Stop; 'ok' } catch { `"`$_`" })" > $script
+          # Off the critical path, so a failed download gets one more try before the warning.
+          @'
+          foreach ($attempt in 1..2) {
+            try { Update-MpSignature -ErrorAction Stop; $said = 'ok'; break } catch { $said = "$_" }
+          }
+          Set-Content $args[0] $said
+          '@ > $script
           # The runner ends a step's own child processes with the step; one WMI starts outlives it.
           $started = Invoke-CimMethod Win32_Process -MethodName Create -Arguments @{
-            CommandLine = "`"$((Get-Command pwsh).Source)`" -NoProfile -File `"$script`""
+            CommandLine = "`"$((Get-Command pwsh).Source)`" -NoProfile -File `"$script`" `"$result`""
           }
           if ($started.ReturnValue -ne 0) { "::warning::Defender's signature update did not start: $($started.ReturnValue)" }
           else { "DEFENDER_UPDATE_PID=$($started.ProcessId)" >> $env:GITHUB_ENV }
@@ -533,10 +539,16 @@ jobs:
           Set-MpPreference -DisableRealtimeMonitoring $true
           $script = "$env:RUNNER_TEMP\defender-update.ps1"
           $result = "$env:RUNNER_TEMP\defender-update.txt"
-          "Set-Content '$result' `$(try { Update-MpSignature -ErrorAction Stop; 'ok' } catch { `"`$_`" })" > $script
+          # Off the critical path, so a failed download gets one more try before the warning.
+          @'
+          foreach ($attempt in 1..2) {
+            try { Update-MpSignature -ErrorAction Stop; $said = 'ok'; break } catch { $said = "$_" }
+          }
+          Set-Content $args[0] $said
+          '@ > $script
           # The runner ends a step's own child processes with the step; one WMI starts outlives it.
           $started = Invoke-CimMethod Win32_Process -MethodName Create -Arguments @{
-            CommandLine = "`"$((Get-Command pwsh).Source)`" -NoProfile -File `"$script`""
+            CommandLine = "`"$((Get-Command pwsh).Source)`" -NoProfile -File `"$script`" `"$result`""
           }
           if ($started.ReturnValue -ne 0) { "::warning::Defender's signature update did not start: $($started.ReturnValue)" }
           else { "DEFENDER_UPDATE_PID=$($started.ProcessId)" >> $env:GITHUB_ENV }
