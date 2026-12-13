@@ -229,7 +229,8 @@ export const CatalogGallery = ({ catalog, initialGroup = "", initialSection = ""
         React.createElement("path", { d: "m6 9 6 6 6-6" }));
     // eager: the posters above the fold (the pinned group) start immediately instead of queueing behind the page's prefetches.
     const cardBase = (item) => `${CARD_BASE}/${item.kind === "block" ? "blocks" : "components"}/${item.id}`;
-    const card = (item, eager = false) => (React.createElement("a", { className: "hfc-card", href: item.href, key: item.href, "data-preview-mode": item.preview?.mode || "still" },
+    const card = (item, eager = false) => (React.createElement("div", { key: item.href },
+        React.createElement("a", { className: "hfc-card", href: item.href, "data-preview-mode": item.preview?.mode || "still" },
         React.createElement("div", { className: "hfc-media" },
             item.preview?.mode === "unsupported"
                 ? React.createElement("div", { className: "hfc-fallback hfc-unsupported", "aria-hidden": "true" },
@@ -244,7 +245,12 @@ export const CatalogGallery = ({ catalog, initialGroup = "", initialSection = ""
             React.createElement("div", { className: "hfc-card-title" },
                 React.createElement("h3", null, item.title),
                 item.status && React.createElement("span", { className: "hfc-status" }, item.status)),
-            React.createElement("p", { className: "hfc-meta" }, [...(item.tech || []).filter(t => !/^GSAP/.test(t)).slice(0, 2), ...item.tags.slice(0, 2)].join(" · ") || item.section))));
+            React.createElement("p", { className: "hfc-meta" }, [...(item.tech || []).filter(t => !/^GSAP/.test(t)).slice(0, 2), ...item.tags.slice(0, 2)].join(" · ") || item.section))),
+        React.createElement("a", {
+            className: "hfc-studio",
+            href: `https://hyperframes.studio/agent?prompt=${encodeURIComponent(`Add the "${item.title}" ${item.kind === "block" ? "block" : "component"} from the HyperFrames catalog to my video (npx hyperframes add ${item.id})`)}&send=1&src=docs-catalog`,
+            target: "_blank", rel: "noopener noreferrer", "aria-label": `Try in Studio: ${item.title}`
+        }, "Try in Studio")));
     return (React.createElement("div", { className: "hfc-gallery not-prose" },
         React.createElement("section", { className: "hfc-hero", "aria-label": "Explore the catalog" },
             React.createElement("h1", null,
