@@ -989,6 +989,10 @@ jobs:
           # npm answers a publish before it serves the version (14 min for the largest tarballs in v0.9.74), so the
           # release is done only once npm serves every package this run sent, with the contents it sent.
           deadline=$((SECONDS + ${PUBLISH_VISIBLE_SECONDS:-1800}))
+          # npm has accepted an upload and then never kept it (inspector in v0.10.42). Sending one still unseen once
+          # more tells the two apart: npm refuses a version it holds, and takes one it dropped.
+          resend_at=$((SECONDS + ${PUBLISH_RESEND_SECONDS:-600}))
+          resent=""
           SENT="$(cat "$SCRATCH/sent")"
           while [ -n "$SENT" ]; do
             waiting=""
@@ -1004,6 +1008,22 @@ jobs:
             done <<< "$SENT"
             SENT="$waiting"
             [ -n "$SENT" ] || break
+            if [ -z "$resent" ] && [ "$SECONDS" -ge "$resend_at" ]; then
+              resent=1
+              while read -r name integrity; do
+                [ -n "$name" ] || continue
+                tarball="$(awk -F'\t' -v name="$name" '$1 == name {print $2}' publish-order.tsv)"
+                if again="$(npm publish "$tarball" --access public --tag "$DIST_TAG" --registry https://registry.npmjs.org/ --ignore-scripts 2>&1)"; then
+                  echo "::warning::npm had not kept ${name}@${VERSION}, so it was sent again"
+                elif grep -q "previously published" <<< "$again"; then
+                  echo "⏳ npm holds ${name}@${VERSION} and does not serve it yet"
+                else
+                  echo "::error::${name}@${VERSION} is not on npm, and sending it again failed:"
+                  tail -n 5 <<< "$again"
+                  FAILED=1
+                fi
+              done <<< "$SENT"
+            fi
             if [ "$SECONDS" -ge "$deadline" ]; then
               while read -r name integrity; do
                 [ -z "$name" ] || echo "::error::${name}@${VERSION} was sent to npm, but npm does not serve it after ${PUBLISH_VISIBLE_SECONDS:-1800} s."
