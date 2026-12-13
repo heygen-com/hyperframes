@@ -41,6 +41,7 @@ import {
 } from "@hyperframes/core";
 
 import { readReferenceBackground } from "./referenceBackground.js";
+import { prebakeStaticSoftwareBlurs } from "./staticBlurPrebake.js";
 import { holdRenderFrameVideos } from "./renderFrameVideoHold.js";
 import {
   DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS,
@@ -341,6 +342,8 @@ export interface CaptureSession {
   config?: Partial<EngineConfig>;
   /** True if running on SwiftShader (detected at init). Undefined before init. */
   isSwiftShader?: boolean;
+  /** True when the browser uses CPU/software rasterization (software GPU mode, disableGpu, or lowMemoryMode). */
+  softwareRasterizer?: boolean;
   /**
    * Low-cardinality GPU bucket (`<backend>/<vendor>`, e.g. `d3d11/nvidia`)
    * derived from the WebGL renderer at DE session init. Surfaces in
@@ -1695,6 +1698,10 @@ export async function createCaptureSession(
     useDrawElement,
     requiresWebGpu,
     softwareWebGpu: usesSoftwareWebGpu(requiresWebGpu, gpuConfig),
+    softwareRasterizer:
+      resolvedGpuMode === "software" ||
+      (config?.disableGpu ?? DEFAULT_CONFIG.disableGpu) ||
+      Boolean(config?.lowMemoryMode),
   });
 }
 
@@ -1708,6 +1715,7 @@ interface CaptureSessionConstructionInput {
   useDrawElement: boolean;
   requiresWebGpu?: boolean;
   softwareWebGpu?: boolean;
+  softwareRasterizer?: boolean;
 }
 
 async function constructCaptureSessionWithRollback(
@@ -1764,6 +1772,7 @@ async function constructCaptureSession(
     useDrawElement,
     requiresWebGpu,
     softwareWebGpu,
+    softwareRasterizer,
     onPageCreated,
   } = input;
   const { browser, captureMode } = browserLease;
@@ -1902,6 +1911,7 @@ async function constructCaptureSession(
     onBeforeCapture,
     requiresWebGpu,
     softwareWebGpu,
+    softwareRasterizer,
     isInitialized: false,
     browserConsoleBuffer: [],
     scriptLoadFailures: [],
@@ -3779,6 +3789,7 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
     await initDrawElementOrTransparentBackground(session, page, logInitPhase);
 
     await armStaticDedup(session, session.page, logInitPhase);
+    await prebakeStaticSoftwareBlurs(session, session.page, logInitPhase);
     await ensureRenderFrameSiblings(session.page);
     finalizeSessionInit(session);
     return;
@@ -3943,6 +3954,7 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
   await initDrawElementOrTransparentBackground(session, page, logInitPhase);
 
   await armStaticDedup(session, session.page, logInitPhase);
+  await prebakeStaticSoftwareBlurs(session, session.page, logInitPhase);
 
   // Pre-create the hidden `__render_frame__` siblings so the first per-session
   // `injectVideoFramesBatch` takes the `hasImg = true` (src-update) path instead
