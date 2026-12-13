@@ -6603,6 +6603,7 @@ export async function closeCaptureSession(session: CaptureSession): Promise<void
     session.browserReleased = true;
   }
   session.isInitialized = false;
+  session.onBeforeCapture = null;
 }
 
 export async function prepareCaptureSessionForReuse(

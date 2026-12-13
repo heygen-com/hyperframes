@@ -2665,3 +2665,42 @@ describe("extractAudioMetadata local PCM WAV fast path", () => {
     }
   });
 });
+
+describe("metadata probe cache AsyncLocalStorage retention", () => {
+  it("drops settled probe promises so cached metadata does not retain the caller AsyncLocalStorage store", async () => {
+    const { AsyncLocalStorage } = await import("node:async_hooks");
+    const { setFlagsFromString } = await import("node:v8");
+    const { runInNewContext } = await import("node:vm");
+    const { readMetadataCache, writeMetadataCache } = await import("./ffprobe.js");
+    setFlagsFromString("--expose-gc");
+    const gc = runInNewContext("gc") as () => void;
+
+    const als = new AsyncLocalStorage<{ marker: string }>();
+    const cache = new Map<
+      string,
+      Parameters<typeof writeMetadataCache<{ duration: number }>>[0] extends Map<string, infer V>
+        ? V
+        : never
+    >();
+
+    let storeRef!: WeakRef<{ marker: string }>;
+    const populate = async () => {
+      const store = { marker: "render-job-context" };
+      storeRef = new WeakRef(store);
+      await als.run(store, async () => {
+        const probe = Promise.resolve({ duration: 12.5 });
+        writeMetadataCache(cache, "/tmp/clip.mp4", "id-1", probe);
+        await probe;
+      });
+    };
+    await populate();
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    gc();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    gc();
+
+    expect(storeRef.deref()).toBeUndefined();
+    expect(await readMetadataCache(cache, "/tmp/clip.mp4", "id-1")).toEqual({ duration: 12.5 });
+  });
+});

@@ -3332,6 +3332,7 @@ async function renderJob(
       },
     });
   } finally {
+    forgetWorkerPhases(job);
     await execution.dispose();
   }
 }
