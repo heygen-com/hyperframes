@@ -423,6 +423,62 @@ window.__contrastAuditPrepare = function () {
     );
   }
 
+  function establishesFixedContainingBlock(style) {
+    var hasProp = function (value) {
+      return !!value && value !== "none";
+    };
+    if (
+      hasProp(style.transform) ||
+      hasProp(style.translate) ||
+      hasProp(style.rotate) ||
+      hasProp(style.scale) ||
+      hasProp(style.perspective) ||
+      hasProp(style.filter) ||
+      hasProp(style.backdropFilter || style.webkitBackdropFilter)
+    ) {
+      return true;
+    }
+    if (/\b(paint|layout|strict|content)\b/.test(style.contain || "")) return true;
+    if (
+      /\b(transform|translate|rotate|scale|perspective|filter|backdrop-filter)\b/.test(
+        style.willChange || "",
+      )
+    ) {
+      return true;
+    }
+    return style.containerType === "size" || style.containerType === "inline-size";
+  }
+
+  function containingBlockOf(el, style) {
+    var pos = style.position;
+    var anc = el.parentElement;
+    if (pos !== "absolute" && pos !== "fixed") {
+      return anc && anc !== document.body && anc !== document.documentElement ? anc : null;
+    }
+    while (anc && anc !== document.body && anc !== document.documentElement) {
+      var acs = getComputedStyle(anc);
+      if (pos === "absolute" && acs.position !== "static") return anc;
+      if (establishesFixedContainingBlock(acs)) return anc;
+      anc = anc.parentElement;
+    }
+    return null;
+  }
+
+  function cropToContainingOverflow(el, cs, rect) {
+    var cur = el;
+    var curStyle = cs;
+    while (cur) {
+      var cb = containingBlockOf(cur, curStyle);
+      if (!cb) break;
+      var cbStyle = getComputedStyle(cb);
+      rect = cropByOverflow(rect, cb, cbStyle);
+      if (rect.width < 8 || rect.height < 8) return rect;
+      cur = cb;
+      curStyle = cbStyle;
+    }
+    return rect;
+  }
+
   var out = [];
   var restores = [];
   var pending = [];
@@ -460,18 +516,7 @@ window.__contrastAuditPrepare = function () {
     if (cs.visibility === "hidden" || cs.display === "none") continue;
     if (parseFloat(cs.opacity) <= 0.01) continue;
 
-    var isSvgText = isSvgTextElement(el);
-    var rawRect = glyphRectOf(el, isSvgText);
-    var rect = makeRect(
-      Math.max(rawRect.left, 0),
-      Math.max(rawRect.top, 0),
-      Math.min(rawRect.right, window.innerWidth),
-      Math.min(rawRect.bottom, window.innerHeight),
-    );
-    rect = cropByOverflow(rect, el, cs);
-    if (rect.width < 8 || rect.height < 8) continue;
-
-    // Skip when an ancestor is hidden or clips the text down below the visible floor.
+    // Skip when an ancestor is hidden (DOM inheritance applies regardless of containing block).
     var anc = el.parentElement,
       ancHidden = false;
     while (anc && anc !== document.body) {
@@ -484,14 +529,22 @@ window.__contrastAuditPrepare = function () {
         ancHidden = true;
         break;
       }
-      rect = cropByOverflow(rect, anc, acs);
-      if (rect.width < 8 || rect.height < 8) {
-        ancHidden = true;
-        break;
-      }
       anc = anc.parentElement;
     }
     if (ancHidden) continue;
+
+    var isSvgText = isSvgTextElement(el);
+    var rawRect = glyphRectOf(el, isSvgText);
+    var rect = makeRect(
+      Math.max(rawRect.left, 0),
+      Math.max(rawRect.top, 0),
+      Math.min(rawRect.right, window.innerWidth),
+      Math.min(rawRect.bottom, window.innerHeight),
+    );
+    rect = cropByOverflow(rect, el, cs);
+    if (rect.width < 8 || rect.height < 8) continue;
+    rect = cropToContainingOverflow(el, cs, rect);
+    if (rect.width < 8 || rect.height < 8) continue;
     if (isClippedAway(el, rect)) continue;
     // The layout audit's explicit occlusion opt-out means this text is allowed
     // to sit behind another scene. Skip contrast only while every probe point

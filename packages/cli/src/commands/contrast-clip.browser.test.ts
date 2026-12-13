@@ -118,6 +118,38 @@ it("samples glyph bounds over centered pills and skips text clipped by overflow:
     expect(bySelector["#pill-label"]?.ratio).toBeGreaterThan(10);
     expect(bySelector["#panned-in"]?.wcagAA).toBe(true);
     expect(bySelector["#panned-in"]?.ratio).toBeGreaterThan(10);
+
+    // CSS overflow only clips descendants whose containing-block chain passes through the
+    // clipping ancestor: absolute/fixed descendants escape a static overflow:hidden wrapper,
+    // while an absolute child of a positioned overflow:hidden wrapper is genuinely clipped.
+    await page.setContent(`<!doctype html><html><body style="margin:0;background:#fff">
+      <div data-composition-id="main" data-width="640" data-height="360"
+        style="position:relative;width:640px;height:360px;background:#fff">
+        <div style="overflow:hidden;width:100px;height:40px">
+          <p id="abs-escape" style="position:absolute;left:200px;top:120px;margin:0;font:28px sans-serif;color:#eee">AbsEscape</p>
+          <p id="fixed-escape" style="position:fixed;left:200px;top:180px;margin:0;font:28px sans-serif;color:#eee">FixedEscape</p>
+          <div style="position:absolute;left:200px;top:240px">
+            <p id="nested-escape" style="margin:0;font:28px sans-serif;color:#eee">NestedEscape</p>
+          </div>
+        </div>
+        <div style="position:relative;overflow:hidden;width:100px;height:40px">
+          <p id="rel-clipped" style="position:absolute;left:200px;top:120px;margin:0;font:28px sans-serif;color:#eee">RelClipped</p>
+        </div>
+        <div style="transform:translateZ(0);overflow:hidden;width:100px;height:40px">
+          <p id="fixed-clipped" style="position:fixed;left:200px;top:120px;margin:0;font:28px sans-serif;color:#eee">FixedClipped</p>
+        </div>
+      </div>
+    </body></html>`);
+    await page.addScriptTag({ content: SCRIPT });
+    const escapeCandidates = (await page.evaluate("window.__contrastAuditPrepare()")) as {
+      selector: string;
+    }[];
+    await page.evaluate("window.__contrastAuditRestoreIfPending()");
+    expect(escapeCandidates.map((c) => c.selector)).toEqual([
+      "#abs-escape",
+      "#fixed-escape",
+      "#nested-escape",
+    ]);
   } finally {
     await browser.close();
   }
