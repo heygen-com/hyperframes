@@ -16,20 +16,20 @@ function rulesFor(body, deps = "[frame]") {
   const dir = mkdtempSync(join(tmpdir(), "r2hf-lint-"));
   try {
     const file = join(dir, "Scene.tsx");
-    writeFileSync(
-      file,
-      `import { useEffect } from "react";
-import { useCurrentFrame } from "remotion";
-
-export const Scene = () => {
-  const frame = useCurrentFrame();
-  useEffect(() => {
-${body}
-  }, ${deps});
-  return null;
-};
-`,
-    );
+    const source = [
+      'import { useEffect } from "react";',
+      'import { useCurrentFrame } from "remotion";',
+      "",
+      "export const Scene = () => {",
+      "  const frame = useCurrentFrame();",
+      "  useEffect(() => {",
+      body,
+      `  }, ${deps});`,
+      "  return null;",
+      "};",
+      "",
+    ].join("\n");
+    writeFileSync(file, source);
     const run = spawnSync(python, [LINT, file, "--json"], { encoding: "utf8" });
     return JSON.parse(run.stdout).findings.map((finding) => finding.rule);
   } finally {
