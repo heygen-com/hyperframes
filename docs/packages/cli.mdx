@@ -2626,7 +2626,13 @@ It reports CLI version, which binary is running and from where (a global npm,
 pnpm, bun or Homebrew install, a project's `node_modules`, `npx`, or an agent
 plugin) with its path, Node.js, CPU, memory, disk, the extracted-frame cache,
 the archive extractor, `/dev/shm` on Linux, environment, whisper-cpp, local TTS
-and BGM models, FFmpeg, FFprobe, Chrome, and Docker.
+and BGM models, FFmpeg, FFprobe, Chrome, fonts on Linux, and Docker.
+
+The **fonts** row counts the fonts fontconfig lists (`fc-list`). Chrome draws no
+text at all when there are none, web fonts included, so `doctor` fails and
+`render` stops before rendering. Install any font package to fix it, for
+example `fonts-dejavu-core` on Debian or Ubuntu. When `fc-list` can't run, the
+row only warns.
 
 The **frames cache** row is worth knowing about: it prints the effective cache
 directory, its free space, and whether the location came from
