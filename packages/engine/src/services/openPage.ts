@@ -91,9 +91,13 @@ export async function openPage(browser: Browser): Promise<Page> {
     (await newLivePage(browser)) ?? (browser.connected ? await newLivePage(browser) : undefined);
   if (page) return page;
   const exit = await waitForExitStatus(browser);
+  const status = exit ?? browser.process();
   const explained = browser.connected
     ? ""
-    : await explainChromeExit(browser, (exit ?? browser.process())?.exitCode ?? null);
+    : await explainChromeExit(browser, {
+        exitCode: status?.exitCode ?? null,
+        signalCode: status?.signalCode ?? null,
+      });
   throw new PageTabLostError(browser, exit, explained);
 }
 

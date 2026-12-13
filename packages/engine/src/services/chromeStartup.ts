@@ -135,20 +135,20 @@ export function keepChromeLaunch(browser: Browser, env?: NodeJS.ProcessEnv): voi
   keptLaunches.set(browser, kept);
 }
 
-/** For a kept Chrome that died after its launch: its exit named, its last stderr lines and how it ends when started
- * again on its own; "" for a browser never kept. */
+/** For a kept Chrome that died after its launch: its exit named, its last stderr lines and, when it died on its own (a
+ * failing code, no signal: never a close or kill of ours), how it ends when started again alone; "" if never kept. */
 export async function explainChromeExit(
   browser: Browser,
-  exitCode: number | null,
+  { exitCode, signalCode }: { exitCode: number | null; signalCode: NodeJS.Signals | null },
   platform: NodeJS.Platform = process.platform,
 ): Promise<string> {
   const kept = keptLaunches.get(browser);
   if (!kept) return "";
   const lines = tail(kept.stderr);
-  const alone = await diagnoseChromeStartup(kept.executablePath, kept.args, {
-    env: kept.env,
-    platform,
-  });
+  const failed = exitCode !== null && exitCode !== 0 && signalCode === null;
+  const alone =
+    failed &&
+    (await diagnoseChromeStartup(kept.executablePath, kept.args, { env: kept.env, platform }));
   return [nameChromeExit(exitCode, platform), lines && `stderr:\n${lines}`, alone]
     .filter(Boolean)
     .join("\n");

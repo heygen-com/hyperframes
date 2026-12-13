@@ -258,4 +258,44 @@ describe.runIf(process.platform !== "win32")("a launched Chrome that dies openin
       if (child.exitCode === null && child.signalCode === null) child.kill();
     }
   });
+
+  it("starts no second Chrome for one that closed cleanly, still saying what it printed", async () => {
+    const chrome = join(mkdtempSync(join(tmpdir(), "hf-closed-chrome-")), "chrome");
+    writeFileSync(
+      chrome,
+      [
+        "#!/usr/bin/env node",
+        'process.stderr.write("closing\\n"); process.stdout.write("ready\\n");',
+        'process.stdin.resume(); process.stdin.on("end", () => process.exit(0));',
+      ].join("\n"),
+    );
+    chmodSync(chrome, 0o755);
+    const child = spawn(chrome, ["--headless"], { stdio: ["pipe", "pipe", "pipe"] });
+    try {
+      await new Promise<void>((resolve) => child.stdout!.once("data", () => resolve()));
+      let connected = true;
+      const browser = {
+        get connected() {
+          return connected;
+        },
+        process: () => child,
+        newPage: vi.fn(async () => {
+          connected = false;
+          child.stdin!.end();
+          const page = await cdpPage(true);
+          vi.spyOn(page, "close").mockResolvedValue();
+          return page;
+        }),
+      } as unknown as Browser;
+      keepChromeLaunch(browser);
+
+      const message = ((await openPage(browser).catch((e: unknown) => e)) as Error).message;
+
+      expect(message).toBe(
+        "Chrome exited while opening a render page (exit code 0, signal none)\nstderr:\nclosing",
+      );
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+    }
+  });
 });
