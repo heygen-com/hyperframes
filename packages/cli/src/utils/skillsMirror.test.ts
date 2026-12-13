@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { mirrorGlobalSkills } from "./skillsMirror.js";
+import { mirrorGlobalSkills, skillInstallFolders } from "./skillsMirror.js";
 import { AGENT_GLOBAL_DIRS } from "./agentDirs.generated.js";
 
 const tmpDirs: string[] = [];
@@ -438,5 +438,40 @@ describe("AGENT_GLOBAL_DIRS (generated table)", () => {
     // agents with no upstream global dir are omitted
     expect(byAgent.has("eve")).toBe(false);
     expect(byAgent.has("promptscript")).toBe(false);
+  });
+});
+
+describe("without Claude Code installed", () => {
+  it("links other agents to the shared store and never creates Claude Code's folder", () => {
+    const home = makeHome();
+    seedUniversal(home, ["hyperframes"]);
+    installMarker(home, ".cursor");
+
+    const result = mirrorGlobalSkills({
+      skills: ["hyperframes"],
+      home,
+      env: ENV,
+      platform: "linux",
+    });
+
+    expect(result.source).toBe(join(home, ".agents", "skills"));
+    expect(existsSync(join(home, ".cursor", "skills", "hyperframes", "SKILL.md"))).toBe(true);
+    expect(existsSync(join(home, ".claude"))).toBe(false);
+  });
+
+  it("lists only the shared store and the agents this machine has as install folders", () => {
+    const home = makeHome();
+    installMarker(home, ".cursor");
+
+    expect(skillInstallFolders({ home, env: ENV })).toEqual([
+      join(home, ".agents", "skills"),
+      join(home, ".cursor", "skills"),
+    ]);
+    installMarker(home, ".claude");
+    expect(skillInstallFolders({ home, env: ENV })).toEqual([
+      join(home, ".agents", "skills"),
+      join(home, ".claude", "skills"),
+      join(home, ".cursor", "skills"),
+    ]);
   });
 });
