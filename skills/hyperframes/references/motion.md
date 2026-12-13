@@ -44,22 +44,22 @@ Use 3–5 kinds in a film, each caused by something on screen. Hard cuts belong 
 
 Registry versions: `npx hyperframes catalog --tag transition --json`.
 
-| The person says        | Change                                                                         |
-| ---------------------- | ------------------------------------------------------------------------------ |
-| "too fast"             | Slow every zoom and pan to 0.7× of its speed, nothing else                     |
-| "speed this up"        | Speed the content and shorten the beat by the same amount; later beats move up |
-| "the titles move"      | Land them, then hold them dead still until they leave                          |
-| "it feels like slides" | Enter the next scene through an object on screen; cut a move mid-flight        |
+| The person says        | Change                                                                                                                                       |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| "too fast"             | Slow every zoom and pan to 0.7× of its speed, nothing else                                                                                   |
+| "speed this up"        | Speed the content and shorten the beat by the same amount; later beats move up; speech within 0.85–1.15, past that cut a pause or regenerate |
+| "the titles move"      | Land them, then hold them dead still until they leave                                                                                        |
+| "it feels like slides" | Enter the next scene through an object on screen; cut a move mid-flight                                                                      |
 
 ## The right mechanism
 
-| Request                                 | Mechanism                                                                                                                  |
-| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| Punch-in, zoom, pan, Ken Burns, reframe | Tween `scale` and `x`/`y` on a wrapper inside the clip, never on the timed media element; chain the states on one timeline |
-| Crop or mask reveal                     | Tween `clip-path` or a mask on an inner wrapper; source time is untouched                                                  |
-| Constant speed change                   | `data-playback-rate` on the media, 0.1–10 (picture and pitch-preserved sound)                                              |
-| Speed ramp                              | A `rate` lane in `data-automation` on the media (`t` in clip seconds, `v` 0.1–10); it overrides the constant rate          |
-| Hold or freeze                          | Hold a final frame or a finished scene; a freeze mid-source needs a still exported first and placed as its own clip        |
+| Request                                 | Mechanism                                                                                                                                                                                                                |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Punch-in, zoom, pan, Ken Burns, reframe | Tween `scale` and `x`/`y` on a wrapper inside the clip, never on the timed media element; chain the states on one timeline                                                                                               |
+| Crop or mask reveal                     | Tween `clip-path` or a mask on an inner wrapper; source time is untouched                                                                                                                                                |
+| Constant speed change                   | `data-playback-rate` on the media, 0.1–10 (picture and pitch-preserved sound). Speech stays within 0.85–1.15: a spoken take that misses its slot moves the slot's edge, loses a pause or is regenerated, never stretched |
+| Speed ramp                              | A `rate` lane in `data-automation` on the media (`t` in clip seconds, `v` 0.1–10, speech 0.85–1.15); it overrides the constant rate                                                                                      |
+| Hold or freeze                          | Hold a final frame or a finished scene; a freeze mid-source needs a still exported first and placed as its own clip                                                                                                      |
 
 Ready-made moves: `npx hyperframes catalog --tag camera --json`, or `catalog --query "<the move>" --tag motion-primitive --json`.
 

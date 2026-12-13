@@ -1,7 +1,8 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as editReach from "./editReach.js";
 import { pageAddresses } from "./editReach.js";
 import { Refused } from "./refused.js";
 import { addressesKnown, OffOrigin, originGuard, useTemplates } from "./sameOrigin.js";
@@ -81,6 +82,19 @@ describe("the addresses answered are the ones the pages had before any edit", ()
     expect(guard.allowed(asked("https://host/edited.png"))).toBe(false);
     expect(guard.allowed(asked(GSAP))).toBe(true);
     expect(guard.check).toThrow(OffOrigin);
+  });
+
+  it("skips scanning the bundled HTML when known off-origin addresses are empty", () => {
+    const spy = vi.spyOn(editReach, "pageAddresses");
+    try {
+      const guard = originGuard(edited, AT, new Set());
+      expect(spy).not.toHaveBeenCalled();
+      expect(guard.allowed(asked(`${AT}assets/clip.mp4`))).toBe(true);
+      expect(guard.allowed(asked(GSAP))).toBe(false);
+      expect(guard.check).toThrow(OffOrigin);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("knows the project's own pages and the templates, not the effects saved from an answer", async () => {

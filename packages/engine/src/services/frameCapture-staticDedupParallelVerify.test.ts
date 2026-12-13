@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   planStaticVerification,
+  staticVerificationPageCount,
   verifyStaticFramesSafe,
   type CaptureSession,
 } from "./frameCapture.js";
@@ -107,5 +108,29 @@ describe("verifyStaticFramesSafe on several pages", () => {
 
     expect(result.outcome).toBe("verified");
     expect(result.verifiedFrames).toEqual(frames);
+  });
+});
+
+describe("staticVerificationPageCount", () => {
+  it("opens zero pages when no static runs are profitable to verify", () => {
+    expect(staticVerificationPageCount(0, "HeadlessChrome/155.0.8059.39", undefined, 8)).toBe(0);
+    expect(staticVerificationPageCount(0, "Chrome/155.0.8059.39", "4", 8)).toBe(0);
+  });
+
+  it("caps verification to one page on full Chrome to avoid background-tab screenshot stalls", () => {
+    expect(staticVerificationPageCount(4, "Chrome/155.0.8059.39", undefined, 16)).toBe(1);
+    expect(staticVerificationPageCount(2, "Chrome/152.0.7977.54", undefined, 8)).toBe(1);
+  });
+
+  it("uses parallel pages on headless shell without exceeding planned runs or the cap", () => {
+    expect(staticVerificationPageCount(1, "HeadlessChrome/155.0.8059.39", undefined, 16)).toBe(1);
+    expect(staticVerificationPageCount(2, "HeadlessChrome/155.0.8059.39", undefined, 16)).toBe(2);
+    expect(staticVerificationPageCount(8, "HeadlessChrome/155.0.8059.39", undefined, 16)).toBe(4);
+    expect(staticVerificationPageCount(8, "HeadlessChrome/155.0.8059.39", undefined, 2)).toBe(2);
+  });
+
+  it("honors an explicit env override up to the planned run count", () => {
+    expect(staticVerificationPageCount(4, "Chrome/155.0.8059.39", "2", 16)).toBe(2);
+    expect(staticVerificationPageCount(1, "HeadlessChrome/155.0.8059.39", "4", 16)).toBe(1);
   });
 });

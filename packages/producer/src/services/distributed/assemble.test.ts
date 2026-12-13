@@ -1075,18 +1075,18 @@ describe("assemble()", () => {
   });
 
   it("cfr re-encode keeps the chunks' rate control", () => {
-    expect(cfrRateControlArgs({})).toEqual(["-preset", "medium", "-crf", "18"]);
+    expect(cfrRateControlArgs({})).toEqual(["-preset", "faster", "-crf", "18"]);
     expect(cfrRateControlArgs({ quality: "high" })).toEqual(["-preset", "fast", "-crf", "15"]);
     expect(cfrRateControlArgs({ quality: "standard", crf: 12 })).toEqual([
       "-preset",
-      "medium",
+      "faster",
       "-crf",
       "12",
     ]);
-    expect(cfrRateControlArgs({ bitrate: "10M" })).toEqual(["-preset", "medium", "-b:v", "10M"]);
+    expect(cfrRateControlArgs({ bitrate: "10M" })).toEqual(["-preset", "faster", "-b:v", "10M"]);
     expect(cfrRateControlArgs({ crf: 12, bitrate: "10M" })).toEqual([
       "-preset",
-      "medium",
+      "faster",
       "-crf",
       "12",
     ]);
