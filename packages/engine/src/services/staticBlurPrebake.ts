@@ -21,10 +21,9 @@ export interface StaticBlurPrebakeResult {
 
 /** Pure check for whether a capture session should pre-bake static large CSS blur layers. */
 export function shouldPrebakeStaticBlur(
-  session: Pick<CaptureSession, "captureMode" | "isSwiftShader" | "softwareRasterizer">,
-  env: Record<string, string | undefined> = process.env,
+  session: Pick<CaptureSession, "captureMode" | "config" | "isSwiftShader" | "softwareRasterizer">,
 ): boolean {
-  if (env.HF_PREBAKE_STATIC_BLUR === "false") return false;
+  if (session.config?.prebakeStaticBlur === false) return false;
   if (session.captureMode === "drawelement") return false;
   return Boolean(session.softwareRasterizer || session.isSwiftShader);
 }

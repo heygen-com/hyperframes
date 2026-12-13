@@ -13,23 +13,22 @@ import { closeCaptureSession, createCaptureSession, initializeSession } from "./
 
 describe("shouldPrebakeStaticBlur", () => {
   it("enables only on software rasterizers outside drawelement mode", async () => {
-    expect(
-      shouldPrebakeStaticBlur({ captureMode: "beginframe", softwareRasterizer: true }, {}),
-    ).toBe(true);
-    expect(shouldPrebakeStaticBlur({ captureMode: "screenshot", isSwiftShader: true }, {})).toBe(
+    expect(shouldPrebakeStaticBlur({ captureMode: "beginframe", softwareRasterizer: true })).toBe(
       true,
     );
+    expect(shouldPrebakeStaticBlur({ captureMode: "screenshot", isSwiftShader: true })).toBe(true);
+    expect(shouldPrebakeStaticBlur({ captureMode: "beginframe", softwareRasterizer: false })).toBe(
+      false,
+    );
+    expect(shouldPrebakeStaticBlur({ captureMode: "drawelement", softwareRasterizer: true })).toBe(
+      false,
+    );
     expect(
-      shouldPrebakeStaticBlur({ captureMode: "beginframe", softwareRasterizer: false }, {}),
-    ).toBe(false);
-    expect(
-      shouldPrebakeStaticBlur({ captureMode: "drawelement", softwareRasterizer: true }, {}),
-    ).toBe(false);
-    expect(
-      shouldPrebakeStaticBlur(
-        { captureMode: "beginframe", softwareRasterizer: true },
-        { HF_PREBAKE_STATIC_BLUR: "false" },
-      ),
+      shouldPrebakeStaticBlur({
+        captureMode: "beginframe",
+        softwareRasterizer: true,
+        config: { prebakeStaticBlur: false },
+      }),
     ).toBe(false);
     expect(
       await prebakeStaticSoftwareBlurs(
