@@ -145,11 +145,15 @@ jobs:
         # CPU for ~20 s, stalling tests past their timeouts. The update (15-40 s) runs during checkout and install.
         run: |
           Set-MpPreference -DisableRealtimeMonitoring $true
+          $script = "$env:RUNNER_TEMP\defender-update.ps1"
           $result = "$env:RUNNER_TEMP\defender-update.txt"
-          $update = 'try { Update-MpSignature -ErrorAction Stop; "ok" } catch { "$_" }'
-          $process = Start-Process pwsh -PassThru -WindowStyle Hidden -RedirectStandardOutput $result `
-            -ArgumentList '-NoProfile', '-Command', $update
-          "DEFENDER_UPDATE_PID=$($process.Id)" >> $env:GITHUB_ENV
+          "Set-Content '$result' `$(try { Update-MpSignature -ErrorAction Stop; 'ok' } catch { `"`$_`" })" > $script
+          # The runner ends a step's own child processes with the step; one WMI starts outlives it.
+          $started = Invoke-CimMethod Win32_Process -MethodName Create -Arguments @{
+            CommandLine = "`"$((Get-Command pwsh).Source)`" -NoProfile -File `"$script`""
+          }
+          if ($started.ReturnValue -ne 0) { "::warning::Defender's signature update did not start: $($started.ReturnValue)" }
+          else { "DEFENDER_UPDATE_PID=$($started.ProcessId)" >> $env:GITHUB_ENV }
 
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -527,11 +531,15 @@ jobs:
         # CPU for ~20 s, stalling tests past their timeouts. The update (15-40 s) runs during checkout and install.
         run: |
           Set-MpPreference -DisableRealtimeMonitoring $true
+          $script = "$env:RUNNER_TEMP\defender-update.ps1"
           $result = "$env:RUNNER_TEMP\defender-update.txt"
-          $update = 'try { Update-MpSignature -ErrorAction Stop; "ok" } catch { "$_" }'
-          $process = Start-Process pwsh -PassThru -WindowStyle Hidden -RedirectStandardOutput $result `
-            -ArgumentList '-NoProfile', '-Command', $update
-          "DEFENDER_UPDATE_PID=$($process.Id)" >> $env:GITHUB_ENV
+          "Set-Content '$result' `$(try { Update-MpSignature -ErrorAction Stop; 'ok' } catch { `"`$_`" })" > $script
+          # The runner ends a step's own child processes with the step; one WMI starts outlives it.
+          $started = Invoke-CimMethod Win32_Process -MethodName Create -Arguments @{
+            CommandLine = "`"$((Get-Command pwsh).Source)`" -NoProfile -File `"$script`""
+          }
+          if ($started.ReturnValue -ne 0) { "::warning::Defender's signature update did not start: $($started.ReturnValue)" }
+          else { "DEFENDER_UPDATE_PID=$($started.ProcessId)" >> $env:GITHUB_ENV }
 
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
