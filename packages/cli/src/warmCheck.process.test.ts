@@ -5,7 +5,7 @@ import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, type TestContext } from "vitest";
 import {
   type OwnedTestProcess,
   stopTestProcesses,
@@ -20,14 +20,16 @@ const here = dirname(fileURLToPath(import.meta.url));
 const CHECK_ARGS = ["--json", "--no-browser-gpu", "--samples=1", "--no-cache"];
 const CHROME = /chrom/i;
 
-function temporary(prefix: string, base = tmpdir()): string {
+type Cleanup = TestContext["onTestFinished"];
+
+function temporary(onCleanup: Cleanup, prefix: string, base = tmpdir()): string {
   const dir = mkdtempSync(join(base, prefix));
-  onTestFinished(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  onCleanup(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   return dir;
 }
 
-function privateEnv(): Record<string, string> {
-  const base = temporary("hfw-", process.platform === "win32" ? tmpdir() : "/tmp");
+function privateEnv(onCleanup: Cleanup): Record<string, string> {
+  const base = temporary(onCleanup, "hfw-", process.platform === "win32" ? tmpdir() : "/tmp");
   return {
     ...(process.env as Record<string, string>),
     HYPERFRAMES_NO_TELEMETRY: "1",
@@ -36,8 +38,8 @@ function privateEnv(): Record<string, string> {
   };
 }
 
-function project(hang = false): string {
-  const dir = temporary("hf-warm-check-");
+function project(onCleanup: Cleanup, hang = false): string {
+  const dir = temporary(onCleanup, "hf-warm-check-");
   mkdirSync(join(dir, "compositions"));
   const scene = hang
     ? `<div data-composition-id="hang" data-composition-src="compositions/hang.html" data-start="0" data-duration="1"></div>`
@@ -57,7 +59,7 @@ function project(hang = false): string {
   return dir;
 }
 
-function run(args: string[], env: Record<string, string>) {
+function run(onCleanup: Cleanup, args: string[], env: Record<string, string>) {
   const child = spawn(process.execPath, ["--import", "tsx", ...args], {
     env,
     stdio: ["ignore", "pipe", "pipe"],
@@ -67,12 +69,21 @@ function run(args: string[], env: Record<string, string>) {
   let stderr = "";
   child.stderr.on("data", (data: Buffer) => (stderr += data.toString()));
   const done = new Promise<number | null>((resolve) => child.once("close", resolve));
-  onTestFinished(() => stopTestProcesses(child, []));
+  onCleanup(() => stopTestProcesses(child, []));
   return { child, done, stdout: () => stdout, stderr: () => stderr };
 }
 
-async function warmProcess(dir: string, env: Record<string, string>, idleMs = 60_000) {
-  const warm = run([join(here, "warmCheck.ts"), String(idleMs), dir, ...CHECK_ARGS], env);
+async function warmProcess(
+  onCleanup: Cleanup,
+  dir: string,
+  env: Record<string, string>,
+  idleMs = 60_000,
+) {
+  const warm = run(
+    onCleanup,
+    [join(here, "warmCheck.ts"), String(idleMs), dir, ...CHECK_ARGS],
+    env,
+  );
   const pid = warm.child.pid!;
   const warmAlive = () => warm.child.exitCode === null && warm.child.signalCode === null;
   let chrome: OwnedTestProcess[] = [];
@@ -80,7 +91,7 @@ async function warmProcess(dir: string, env: Record<string, string>, idleMs = 60
   // Query descendants only while `warm.child` is still alive: after exit, Windows may reuse `pid`
   // or leave unrelated orphans pointing at it. Recorded Chrome entries keep start times so teardown
   // never kills a reused PID even on failure paths.
-  onTestFinished(() => {
+  onCleanup(() => {
     const targets = new Map<number, OwnedTestProcess>();
     for (const entry of [...chrome, ...(warmAlive() ? testOwnedDescendants(pid) : [])]) {
       if (!cleared.has(entry.pid)) targets.set(entry.pid, entry);
@@ -104,8 +115,12 @@ async function warmProcess(dir: string, env: Record<string, string>, idleMs = 60
   return { ...warm, pid, chromeGone, serving };
 }
 
-function client(dir: string, env: Record<string, string>) {
-  return run([join(here, "warmCheckClient.fixture.ts"), "check", dir, ...CHECK_ARGS], env);
+function client(onCleanup: Cleanup, dir: string, env: Record<string, string>) {
+  return run(
+    onCleanup,
+    [join(here, "warmCheckClient.fixture.ts"), "check", dir, ...CHECK_ARGS],
+    env,
+  );
 }
 
 function findings(json: string) {
@@ -131,7 +146,7 @@ function forgedRequest(env: Record<string, string>, dir: string): Promise<Frame[
   });
 }
 
-function impostor(address: string, reply?: Buffer) {
+function impostor(onCleanup: Cleanup, address: string, reply?: Buffer) {
   const frames: Frame[] = [];
   const server = createServer((socket) => {
     socket.on(
@@ -143,110 +158,137 @@ function impostor(address: string, reply?: Buffer) {
     );
     socket.on("error", () => {});
   });
-  onTestFinished(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  onCleanup(() => new Promise<void>((resolve) => server.close(() => resolve())));
   return new Promise<{ frames: Frame[] }>((resolve) =>
     server.listen(address, () => resolve({ frames })),
   );
 }
 
-it("serves a check that prints what a cold check prints, then exits with its Chrome", async () => {
-  const env = privateEnv();
-  const dir = project();
-  const warm = await warmProcess(dir, env);
-  const served = client(dir, env);
+it.concurrent("serves a check that prints what a cold check prints, then exits with its Chrome", async ({
+  onTestFinished,
+}) => {
+  const env = privateEnv(onTestFinished);
+  const dir = project(onTestFinished);
+  const warm = await warmProcess(onTestFinished, dir, env);
+  const served = client(onTestFinished, dir, env);
   expect(await served.done).toBe(0);
   await waitForTestCondition(() => !testProcessIsAlive(warm.pid) && warm.chromeGone(), 10_000);
 
-  const cold = run([join(here, "cli.ts"), "check", dir, ...CHECK_ARGS], env);
+  const cold = run(onTestFinished, [join(here, "cli.ts"), "check", dir, ...CHECK_ARGS], env);
   expect(await cold.done, `${cold.stdout()}\n${cold.stderr()}`).toBe(0);
   expect(findings(served.stdout())).toEqual(findings(cold.stdout()));
 }, 120_000);
 
-it("keeps waiting after a connection that sends no request, then serves", async () => {
-  const env = privateEnv();
-  const dir = project();
-  const warm = await warmProcess(dir, env);
+it.concurrent("keeps waiting after a connection that sends no request, then serves", async ({
+  onTestFinished,
+}) => {
+  const env = privateEnv(onTestFinished);
+  const dir = project(onTestFinished);
+  const warm = await warmProcess(onTestFinished, dir, env);
   await new Promise<void>((resolve) => {
     const probe = connect(warmCheckEndpoint(env)!.address, () => probe.destroy());
     probe.once("close", () => resolve());
   });
-  const served = client(dir, env);
+  const served = client(onTestFinished, dir, env);
   expect(await served.done).toBe(0);
   expect(served.stdout()).not.toContain("NOT SERVED");
   await waitForTestCondition(() => !testProcessIsAlive(warm.pid) && warm.chromeGone(), 10_000);
 }, 120_000);
 
-it("takes its Chrome with it when the warm process is killed", async () => {
-  const warm = await warmProcess(project(), privateEnv());
+it.concurrent("takes its Chrome with it when the warm process is killed", async ({
+  onTestFinished,
+}) => {
+  const warm = await warmProcess(
+    onTestFinished,
+    project(onTestFinished),
+    privateEnv(onTestFinished),
+  );
   warm.child.kill("SIGKILL");
   await waitForTestCondition(() => warm.chromeGone(), 10_000);
 }, 60_000);
 
-it("stops with its Chrome when the client is killed mid-check", async () => {
-  const env = privateEnv();
-  const dir = project(true);
-  const warm = await warmProcess(dir, env);
-  const served = client(dir, env);
+it.concurrent("stops with its Chrome when the client is killed mid-check", async ({
+  onTestFinished,
+}) => {
+  const env = privateEnv(onTestFinished);
+  const dir = project(onTestFinished, true);
+  const warm = await warmProcess(onTestFinished, dir, env);
+  const served = client(onTestFinished, dir, env);
   await waitForTestCondition(warm.serving, 30_000);
   served.child.kill("SIGKILL");
   await waitForTestCondition(() => !testProcessIsAlive(warm.pid) && warm.chromeGone(), 10_000);
 }, 60_000);
 
-it("exits with its Chrome after its idle window", async () => {
-  const warm = await warmProcess(project(), privateEnv(), 10_000);
+it.concurrent("exits with its Chrome after its idle window", async ({ onTestFinished }) => {
+  const warm = await warmProcess(
+    onTestFinished,
+    project(onTestFinished),
+    privateEnv(onTestFinished),
+    10_000,
+  );
   await waitForTestCondition(() => !testProcessIsAlive(warm.pid) && warm.chromeGone(), 30_000);
 }, 60_000);
 
-it("declines a client whose environment differs, and exits for the new one", async () => {
-  const env = privateEnv();
-  const dir = project();
-  const warm = await warmProcess(dir, env);
-  const declined = client(dir, { ...env, HF_WARM_TEST_EXTRA: "1" });
+it.concurrent("declines a client whose environment differs, and exits for the new one", async ({
+  onTestFinished,
+}) => {
+  const env = privateEnv(onTestFinished);
+  const dir = project(onTestFinished);
+  const warm = await warmProcess(onTestFinished, dir, env);
+  const declined = client(onTestFinished, dir, { ...env, HF_WARM_TEST_EXTRA: "1" });
   expect(await declined.done).toBe(0);
   expect(declined.stdout()).toBe("NOT SERVED\n");
   await waitForTestCondition(() => !testProcessIsAlive(warm.pid) && warm.chromeGone(), 10_000);
 }, 60_000);
 
-it("leaves a second client to run cold while it serves the first", async () => {
-  const env = privateEnv();
-  const dir = project(true);
-  const warm = await warmProcess(dir, env);
-  const first = client(dir, env);
+it.concurrent("leaves a second client to run cold while it serves the first", async ({
+  onTestFinished,
+}) => {
+  const env = privateEnv(onTestFinished);
+  const dir = project(onTestFinished, true);
+  const warm = await warmProcess(onTestFinished, dir, env);
+  const first = client(onTestFinished, dir, env);
   await waitForTestCondition(warm.serving, 30_000);
   expect(await forgedRequest(env, dir)).toEqual([Frame.Proof, Frame.Declined]);
-  const second = client(dir, env);
+  const second = client(onTestFinished, dir, env);
   expect(await second.done).toBe(0);
   expect(second.stdout()).toBe("NOT SERVED\n");
   first.child.kill("SIGKILL");
   await waitForTestCondition(() => !testProcessIsAlive(warm.pid) && warm.chromeGone(), 10_000);
 }, 60_000);
 
-it("declines a request whose proof is wrong, then still serves a genuine client", async () => {
-  const env = privateEnv();
-  const dir = project();
-  const warm = await warmProcess(dir, env);
+it.concurrent("declines a request whose proof is wrong, then still serves a genuine client", async ({
+  onTestFinished,
+}) => {
+  const env = privateEnv(onTestFinished);
+  const dir = project(onTestFinished);
+  const warm = await warmProcess(onTestFinished, dir, env);
   expect(await forgedRequest(env, dir)).toEqual([Frame.Proof, Frame.Declined]);
   expect(testProcessIsAlive(warm.pid)).toBe(true);
-  const served = client(dir, env);
+  const served = client(onTestFinished, dir, env);
   expect(await served.done).toBe(0);
   expect(served.stdout()).not.toContain("NOT SERVED");
   await waitForTestCondition(() => !testProcessIsAlive(warm.pid) && warm.chromeGone(), 10_000);
 }, 120_000);
 
-it("sends an impostor that cannot prove the token nothing but its nonce, and runs cold", async () => {
-  const env = privateEnv();
+it.concurrent("sends an impostor that cannot prove the token nothing but its nonce, and runs cold", async ({
+  onTestFinished,
+}) => {
+  const env = privateEnv(onTestFinished);
   const forged = encodeFrame(Frame.Proof, JSON.stringify({ proof: "0".repeat(64), nonce: "n" }));
-  const seen = await impostor(warmCheckEndpoint(env)!.address, forged);
-  const cold = client(project(), env);
+  const seen = await impostor(onTestFinished, warmCheckEndpoint(env)!.address, forged);
+  const cold = client(onTestFinished, project(onTestFinished), env);
   expect(await cold.done).toBe(0);
   expect(cold.stdout()).toContain("NOT SERVED");
   expect(seen.frames).toEqual([Frame.Hello]);
 }, 120_000);
 
-it("gives up on a silent impostor and runs cold, having sent only its nonce", async () => {
-  const env = privateEnv();
-  const seen = await impostor(warmCheckEndpoint(env)!.address);
-  const cold = client(project(), env);
+it.concurrent("gives up on a silent impostor and runs cold, having sent only its nonce", async ({
+  onTestFinished,
+}) => {
+  const env = privateEnv(onTestFinished);
+  const seen = await impostor(onTestFinished, warmCheckEndpoint(env)!.address);
+  const cold = client(onTestFinished, project(onTestFinished), env);
   expect(await cold.done).toBe(0);
   expect(cold.stdout()).toContain("NOT SERVED");
   expect(seen.frames).toEqual([Frame.Hello]);
