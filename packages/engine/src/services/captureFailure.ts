@@ -1,3 +1,5 @@
+import { hasFrameLocation } from "@hyperframes/core";
+
 export type CaptureFailureKind =
   | "cancelled"
   | "transient_browser"
@@ -120,14 +122,6 @@ const THROWN_AT_PREFIX = "[thrown at:";
 const COMPOSITION_FRAME_TOKEN = /\bhyperframes-composition:\/\//;
 const RUNTIME_FRAME_TOKEN = /\bhyperframes:\/\/|\bhyperframe\.runtime(?:\.|$)/i;
 
-function hasFrameLocation(frame: string): boolean {
-  if (frame.includes("://")) return true;
-  const end = frame.endsWith(")") ? frame.length - 1 : frame.length;
-  let i = end - 1;
-  while (i >= 0 && frame.charCodeAt(i) >= 48 && frame.charCodeAt(i) <= 57) i--;
-  return i < end - 1 && i >= 0 && frame.charCodeAt(i) === 58;
-}
-
 export function isCompositionScriptStartupError(message: string): boolean {
   const startupAt = message.indexOf(RUNTIME_STARTUP_PREFIX);
   if (startupAt < 0) return false;
@@ -135,8 +129,8 @@ export function isCompositionScriptStartupError(message: string): boolean {
   const startupLine = lineEnd >= 0 ? message.slice(startupAt, lineEnd) : message.slice(startupAt);
   const thrownAt = startupLine.lastIndexOf(THROWN_AT_PREFIX);
   if (thrownAt < RUNTIME_STARTUP_PREFIX.length) return false;
-  const closeAt = startupLine.indexOf("]", thrownAt + THROWN_AT_PREFIX.length);
-  if (closeAt < 0) return false;
+  const closeAt = startupLine.lastIndexOf("]");
+  if (closeAt <= thrownAt + THROWN_AT_PREFIX.length) return false;
   const frames = startupLine
     .slice(thrownAt + THROWN_AT_PREFIX.length, closeAt)
     .split(" <- ")

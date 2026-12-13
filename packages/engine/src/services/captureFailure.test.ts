@@ -193,4 +193,11 @@ describe("a composition script throw recorded at runtime startup", () => {
       "unknown",
     );
   });
+
+  it("does not truncate [thrown at: ...] at a closing bracket inside a frame alias like [as onupdate]", () => {
+    const aliasedMethod =
+      "HyperFrames runtime failed: TypeError: bad property " +
+      "[thrown at: at HTMLElement.onUpdate [as onupdate] (hyperframes-composition://body:10:5) <- at seek (hyperframes://runtime.js:12:3)]";
+    expect(classifyCaptureFailure(new Error(aliasedMethod)).kind).toBe("authoring");
+  });
 });
