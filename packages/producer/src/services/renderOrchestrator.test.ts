@@ -4982,3 +4982,31 @@ describe("applyRenderWarningPolicy", () => {
     );
   });
 });
+
+describe("executeRenderJob worker phase cleanup", () => {
+  it("forgets recorded worker phases when executeRenderJob settles", async () => {
+    const { describeWorkerPhases, reportWorkerStartup } = await import("./render/shared.js");
+    const { executeRenderJob } = await import("./renderOrchestrator.js");
+    const job = createRenderJob({ fps: 30, quality: "standard" });
+    reportWorkerStartup(
+      job,
+      {
+        activeWorkers: 1,
+        latestWorkerPhase: { workerId: 0, phase: "frame_capture", readStep: () => "capturing" },
+      } as never,
+      undefined,
+    );
+    expect(describeWorkerPhases(job)).toContain("worker 0 frame_capture");
+
+    const dir = mkdtempSync(join(tmpdir(), "hf-worker-phases-"));
+    try {
+      await expect(
+        executeRenderJob(job, join(dir, "missing"), join(dir, "out.mp4")),
+      ).rejects.toThrow();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+
+    expect(describeWorkerPhases(job)).toBeUndefined();
+  });
+});

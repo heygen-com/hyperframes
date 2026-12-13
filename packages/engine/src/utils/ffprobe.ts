@@ -245,7 +245,8 @@ const audioMetadataSignalCaches = new WeakMap<
 >();
 export interface MediaProbeCacheEntry<T = FFProbeOutput> {
   identity: string | null;
-  promise: Promise<T>;
+  promise?: Promise<T>;
+  value?: T;
 }
 
 const mediaProbeOutputCache = new Map<string, MediaProbeCacheEntry>();
@@ -472,7 +473,8 @@ export function readMetadataCache<T>(
   identity: string | null,
 ): Promise<T> | undefined {
   const cached = cache.get(key);
-  return cached?.identity === identity ? cached.promise : undefined;
+  if (!cached || cached.identity !== identity) return undefined;
+  return "value" in cached ? Promise.resolve(cached.value as T) : cached.promise;
 }
 
 export function writeMetadataCache<T>(
@@ -481,12 +483,18 @@ export function writeMetadataCache<T>(
   identity: string | null,
   promise: Promise<T>,
 ): void {
-  const entry = { identity, promise };
+  const entry: MediaProbeCacheEntry<T> = { identity, promise };
   cache.set(key, entry);
+  if (cache.size > MEDIA_PROBE_OUTPUT_CACHE_MAX_ENTRIES) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) cache.delete(oldestKey);
+  }
   void promise.then(
-    () => {
-      // Without a file identity, share only the in-flight probe, never its result.
-      if (identity === null && cache.get(key) === entry) cache.delete(key);
+    (value) => {
+      if (cache.get(key) !== entry) return;
+      // Drop the settled Promise so its AsyncLocalStorage context is not retained across renders.
+      if (identity === null) cache.delete(key);
+      else cache.set(key, { identity, value });
     },
     () => {
       if (cache.get(key) === entry) cache.delete(key);
@@ -512,28 +520,40 @@ interface StoredProbeFacts {
   };
 }
 
-const storedFacts = new Map<string, Promise<StoredProbeFacts | null>>();
+const storedFacts = new Map<
+  string,
+  { promise?: Promise<StoredProbeFacts | null>; value?: StoredProbeFacts | null }
+>();
 
 /** The facts stored for a declared URL, fetched once; null when there are none or they cannot be read. */
 function readStoredFacts(filePath: string): Promise<StoredProbeFacts | null> | undefined {
   if (!/^https?:\/\//i.test(filePath)) return undefined;
   const factsUrl = probeFactsUrls.get(withoutQuery(filePath));
   if (!factsUrl) return undefined;
-  let facts = storedFacts.get(factsUrl);
-  if (!facts) {
-    facts = (async () => {
-      try {
-        const response = await fetch(factsUrl, { signal: AbortSignal.timeout(10_000) });
-        if (!response.ok) return null;
-        const parsed = JSON.parse(await response.text()) as StoredProbeFacts;
-        return Array.isArray(parsed.ffprobe?.streams) ? parsed : null;
-      } catch {
-        return null;
-      }
-    })();
-    storedFacts.set(factsUrl, facts);
+  const cached = storedFacts.get(factsUrl);
+  if (cached) {
+    return "value" in cached ? Promise.resolve(cached.value ?? null) : cached.promise;
   }
-  return facts;
+  const promise = (async () => {
+    try {
+      const response = await fetch(factsUrl, { signal: AbortSignal.timeout(10_000) });
+      if (!response.ok) return null;
+      const parsed = JSON.parse(await response.text()) as StoredProbeFacts;
+      return Array.isArray(parsed.ffprobe?.streams) ? parsed : null;
+    } catch {
+      return null;
+    }
+  })();
+  const entry = { promise };
+  storedFacts.set(factsUrl, entry);
+  if (storedFacts.size > MEDIA_PROBE_OUTPUT_CACHE_MAX_ENTRIES) {
+    const oldest = storedFacts.keys().next().value;
+    if (oldest !== undefined) storedFacts.delete(oldest);
+  }
+  void promise.then((value) => {
+    if (storedFacts.get(factsUrl) === entry) storedFacts.set(factsUrl, { value });
+  });
+  return promise;
 }
 
 /** The ffprobe JSON `probeMediaOutput` works from; a declared URL's stored copy is read in place of probing it. */
@@ -644,23 +664,27 @@ async function probeMediaOutput(filePath: string, signal?: AbortSignal): Promise
       cache.delete(filePath);
       cache.set(filePath, cached);
     }
-    return cached.promise;
+    return "value" in cached ? Promise.resolve(cached.value as FFProbeOutput) : cached.promise!;
   }
   const promise = readProbeJson(filePath, signal).then((json) =>
     refuseTextArt(parseProbeJson(json)),
   );
   if (identity !== null) {
-    cache.set(filePath, { identity, promise });
+    const entry: MediaProbeCacheEntry = { identity, promise };
+    cache.set(filePath, entry);
     if (!signal && cache.size > MEDIA_PROBE_OUTPUT_CACHE_MAX_ENTRIES) {
       const oldestPath = cache.keys().next().value;
       if (oldestPath !== undefined) cache.delete(oldestPath);
     }
+    void promise.then(
+      (value) => {
+        if (cache.get(filePath) === entry) cache.set(filePath, { identity, value });
+      },
+      () => {
+        if (cache.get(filePath) === entry) cache.delete(filePath);
+      },
+    );
   }
-  promise.catch(() => {
-    if (cache.get(filePath)?.promise === promise) {
-      cache.delete(filePath);
-    }
-  });
   return promise;
 }
 
@@ -1223,14 +1247,21 @@ export async function extractMediaMetadata(
       effectiveStreamDuration = containerDuration;
     }
 
+    const parsedWidth =
+      typeof videoStream.width === "number" ? parseInt(String(videoStream.width), 10) : NaN;
+    const parsedHeight =
+      typeof videoStream.height === "number" ? parseInt(String(videoStream.height), 10) : NaN;
+    const streamWidth = Number.isFinite(parsedWidth) && parsedWidth > 0 ? parsedWidth : 0;
+    const streamHeight = Number.isFinite(parsedHeight) && parsedHeight > 0 ? parsedHeight : 0;
+
     return {
       durationSeconds: containerDuration,
       videoStreamDurationSeconds: effectiveStreamDuration,
       videoStreamStartSeconds: streamStart,
       videoStreamLeadSeconds: streamLeadSeconds(output, videoStream),
       mediaTimeOffsetSeconds: mediaTimeOffsetSeconds(output),
-      width: videoStream.width || (await stillImage())?.width || 0,
-      height: videoStream.height || (await stillImage())?.height || 0,
+      width: streamWidth || (await stillImage())?.width || 0,
+      height: streamHeight || (await stillImage())?.height || 0,
       fps,
       videoCodec: videoStream.codec_name || "unknown",
       hasAudio: decodableAudioStream(output?.streams ?? []) !== null,
@@ -1665,7 +1696,10 @@ export interface KeyframeAnalysis {
   isProblematic: boolean;
 }
 
-const keyframeCache = new Map<string, Promise<KeyframeAnalysis>>();
+const keyframeCache = new Map<
+  string,
+  { promise?: Promise<KeyframeAnalysis>; value?: KeyframeAnalysis }
+>();
 
 /** Advisory threshold for seeking cost; GOP length alone does not establish incorrect output. */
 const PROBLEMATIC_KEYFRAME_INTERVAL_SECONDS = 2;
@@ -1683,19 +1717,29 @@ export async function analyzeKeyframeIntervals(
     metadata,
   );
   const cached = keyframeCache.get(cacheKey);
-  if (cached) return cached;
+  if (cached) {
+    return "value" in cached ? Promise.resolve(cached.value!) : cached.promise!;
+  }
 
   const promise = analyzeKeyframeIntervalsUncached(
     filePath,
     videoStreamStartSeconds,
     videoStreamDurationSeconds,
   );
-  keyframeCache.set(cacheKey, promise);
-  promise.catch(() => {
-    if (keyframeCache.get(cacheKey) === promise) {
-      keyframeCache.delete(cacheKey);
-    }
-  });
+  const entry = { promise };
+  keyframeCache.set(cacheKey, entry);
+  if (keyframeCache.size > MEDIA_PROBE_OUTPUT_CACHE_MAX_ENTRIES) {
+    const oldestKey = keyframeCache.keys().next().value;
+    if (oldestKey !== undefined) keyframeCache.delete(oldestKey);
+  }
+  void promise.then(
+    (value) => {
+      if (keyframeCache.get(cacheKey) === entry) keyframeCache.set(cacheKey, { value });
+    },
+    () => {
+      if (keyframeCache.get(cacheKey) === entry) keyframeCache.delete(cacheKey);
+    },
+  );
   return promise;
 }
 
