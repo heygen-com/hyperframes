@@ -107,10 +107,6 @@ async function prebakeStaticBlursInPage(limits: PagePrebakeLimits): Promise<numb
     "autoAlpha",
     "visibility",
     "zIndex",
-    "left",
-    "top",
-    "right",
-    "bottom",
     "duration",
     "delay",
     "ease",
@@ -126,11 +122,9 @@ async function prebakeStaticBlursInPage(limits: PagePrebakeLimits): Promise<numb
     "onComplete",
     "onReverseComplete",
     "id",
-    "startAt",
     "lazy",
     "runBackwards",
     "data",
-    "css",
     "parent",
     "callbackScope",
     "inherit",
@@ -141,22 +135,17 @@ async function prebakeStaticBlursInPage(limits: PagePrebakeLimits): Promise<numb
     "autoRemoveChildren",
     "defaults",
   ]);
-  const WATCHED_STYLE_PROPS = [
-    "filter",
-    "width",
-    "height",
-    "background-color",
-    "background-image",
-    "background-position",
-    "background-size",
-    "background-repeat",
-    "border",
-    "border-radius",
-    "box-shadow",
-    "clip-path",
-    "mask",
-    "mask-image",
-  ];
+  const SAFE_INLINE_STYLE_PROPS = new Set([
+    "transform",
+    "opacity",
+    "visibility",
+    "z-index",
+    "transform-origin",
+    "will-change",
+    "translate",
+    "scale",
+    "rotate",
+  ]);
 
   const xmlEscape = (value: string): string =>
     value
@@ -165,15 +154,34 @@ async function prebakeStaticBlursInPage(limits: PagePrebakeLimits): Promise<numb
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;");
 
+  const hasUnsafeKeyframes = (kf: unknown): boolean => {
+    if (Array.isArray(kf)) {
+      return kf.some(
+        (entry) =>
+          !entry ||
+          typeof entry !== "object" ||
+          tweenHasUnsafeVar(entry as Record<string, unknown>),
+      );
+    }
+    if (!kf || typeof kf !== "object") return true;
+    return Object.entries(kf as Record<string, unknown>).some(([k, v]) => {
+      if (k === "easeEach" || k === "ease") return false;
+      if (/^\d+(?:\.\d+)?%$/.test(k)) {
+        return !v || typeof v !== "object" || tweenHasUnsafeVar(v as Record<string, unknown>);
+      }
+      return !SAFE_GSAP_KEYS.has(k);
+    });
+  };
+
   const tweenHasUnsafeVar = (vars: Record<string, unknown>): boolean =>
-    Object.keys(vars).some((k) => {
-      if (!SAFE_GSAP_KEYS.has(k)) return true;
-      if (k === "css" && vars.css && typeof vars.css === "object") {
-        return Object.keys(vars.css as Record<string, unknown>).some(
-          (ck) => !SAFE_GSAP_KEYS.has(ck),
+    Object.entries(vars).some(([k, v]) => {
+      if (k === "css" || k === "startAt") {
+        return Boolean(
+          v && typeof v === "object" && tweenHasUnsafeVar(v as Record<string, unknown>),
         );
       }
-      return false;
+      if (k === "keyframes") return hasUnsafeKeyframes(v);
+      return !SAFE_GSAP_KEYS.has(k);
     });
 
   const recordTweenTargets = (
@@ -243,6 +251,13 @@ async function prebakeStaticBlursInPage(limits: PagePrebakeLimits): Promise<numb
     cs.animationName !== "none" ||
     (typeof node.getAnimations === "function" && node.getAnimations().length > 0);
 
+  const hasUnsafeAncestorOrSelf = (node: HTMLElement, unsafe: Set<Element>): boolean => {
+    for (let cur: Element | null = node; cur; cur = cur.parentElement) {
+      if (unsafe.has(cur)) return true;
+    }
+    return false;
+  };
+
   const isEmptyStaticLeaf = (
     node: HTMLElement,
     cs: CSSStyleDeclaration,
@@ -251,8 +266,9 @@ async function prebakeStaticBlursInPage(limits: PagePrebakeLimits): Promise<numb
     node.dataset.hfStaticBlurBaked !== "1" &&
     !SKIP_TAGS.has(node.tagName) &&
     node.childNodes.length === 0 &&
-    !unsafe.has(node) &&
-    cs.display !== "none";
+    !hasUnsafeAncestorOrSelf(node, unsafe) &&
+    cs.display !== "none" &&
+    cs.position !== "static";
 
   const hasBakeableBoxStyle = (node: HTMLElement, cs: CSSStyleDeclaration): boolean =>
     !hasVisiblePseudo(node, "::before") &&
@@ -273,22 +289,41 @@ async function prebakeStaticBlursInPage(limits: PagePrebakeLimits): Promise<numb
     return radius >= limits.minRadius ? radius : null;
   };
 
+  const nonCompositorStyleSignature = (el: HTMLElement): string => {
+    const parts: string[] = [];
+    for (let i = 0; i < el.style.length; i++) {
+      const prop = el.style.item(i);
+      if (!SAFE_INLINE_STYLE_PROPS.has(prop)) {
+        parts.push(
+          `${prop}:${el.style.getPropertyValue(prop)}!${el.style.getPropertyPriority(prop)}`,
+        );
+      }
+    }
+    parts.sort();
+    return parts.join(";");
+  };
+
   const attachRestoreObserver = (
     node: HTMLElement,
     canvas: HTMLCanvasElement,
-    origClass: string,
     origInline: Record<string, string>,
-    setPosition: boolean,
   ): void => {
-    const snapshot = new Map<string, string>(
-      WATCHED_STYLE_PROPS.map((prop) => [prop, node.style.getPropertyValue(prop)]),
+    const watched: HTMLElement[] = [];
+    for (let cur: HTMLElement | null = node; cur; cur = cur.parentElement) {
+      watched.push(cur);
+    }
+    const styleSnapshots = new Map<HTMLElement, string>(
+      watched.map((el) => [el, nonCompositorStyleSignature(el)]),
     );
-    const observer = new MutationObserver(() => {
-      const changed =
-        node.className !== origClass ||
-        WATCHED_STYLE_PROPS.some(
-          (prop) => node.style.getPropertyValue(prop) !== snapshot.get(prop),
-        );
+    const observer = new MutationObserver((records) => {
+      const changed = records.some((rec) => {
+        if (!(rec.target instanceof HTMLElement)) return false;
+        if (rec.attributeName === "data-hf-static-blur-baked") return false;
+        if (rec.attributeName === "style") {
+          return nonCompositorStyleSignature(rec.target) !== styleSnapshots.get(rec.target);
+        }
+        return true;
+      });
       if (!changed) return;
       observer.disconnect();
       canvas.remove();
@@ -305,9 +340,10 @@ async function prebakeStaticBlursInPage(limits: PagePrebakeLimits): Promise<numb
       restore("box-shadow", "none", "boxShadow");
       restore("overflow", "visible", "overflow");
       restore("isolation", "isolate", "isolation");
-      if (setPosition) restore("position", "relative", "position");
     });
-    observer.observe(node, { attributes: true, attributeFilter: ["style", "class"] });
+    for (const el of watched) {
+      observer.observe(el, { attributes: true });
+    }
   };
 
   const buildBakedCanvas = async (
@@ -366,7 +402,6 @@ async function prebakeStaticBlursInPage(limits: PagePrebakeLimits): Promise<numb
 
   const mountBakedCanvas = (
     node: HTMLElement,
-    cs: CSSStyleDeclaration,
     baked: { canvas: HTMLCanvasElement; pad: number; totalW: number; totalH: number },
   ): void => {
     const { canvas, pad, totalW, totalH } = baked;
@@ -378,7 +413,6 @@ async function prebakeStaticBlursInPage(limits: PagePrebakeLimits): Promise<numb
     canvas.style.height = `${totalH}px`;
     canvas.style.pointerEvents = "none";
 
-    const origClass = node.className;
     const origInline = {
       filter: node.style.getPropertyValue("filter"),
       backgroundColor: node.style.getPropertyValue("background-color"),
@@ -387,20 +421,17 @@ async function prebakeStaticBlursInPage(limits: PagePrebakeLimits): Promise<numb
       boxShadow: node.style.getPropertyValue("box-shadow"),
       overflow: node.style.getPropertyValue("overflow"),
       isolation: node.style.getPropertyValue("isolation"),
-      position: node.style.getPropertyValue("position"),
     };
-    const setPosition = cs.position === "static";
-    if (setPosition) node.style.position = "relative";
     node.style.filter = "none";
     node.style.backgroundColor = "transparent";
     node.style.backgroundImage = "none";
-    node.style.borderRadius = "0";
+    node.style.borderRadius = "0px";
     node.style.boxShadow = "none";
     node.style.overflow = "visible";
     node.style.isolation = "isolate";
     node.dataset.hfStaticBlurBaked = "1";
     node.appendChild(canvas);
-    attachRestoreObserver(node, canvas, origClass, origInline, setPosition);
+    attachRestoreObserver(node, canvas, origInline);
   };
 
   const unsafe = collectAnimatedUnsafe();
@@ -416,7 +447,7 @@ async function prebakeStaticBlursInPage(limits: PagePrebakeLimits): Promise<numb
     if (!(width > 0 && height > 0) || width * height * radius < limits.minCost) continue;
     const result = await buildBakedCanvas(width, height, radius, cs);
     if (!result) continue;
-    mountBakedCanvas(node, cs, result);
+    mountBakedCanvas(node, result);
     baked++;
   }
   return baked;

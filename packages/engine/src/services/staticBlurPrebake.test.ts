@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   STATIC_BLUR_MIN_COST,
   STATIC_BLUR_MIN_RADIUS_PX,
@@ -9,7 +11,117 @@ import {
   prebakeStaticSoftwareBlurs,
   shouldPrebakeStaticBlur,
 } from "./staticBlurPrebake.js";
-import { closeCaptureSession, createCaptureSession, initializeSession } from "./frameCapture.js";
+import {
+  captureFrameToBuffer,
+  closeCaptureSession,
+  createCaptureSession,
+  initializeSession,
+} from "./frameCapture.js";
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
+const GSAP_SOURCE = readFileSync(
+  createRequire(resolve(REPO_ROOT, "packages/core/package.json")).resolve("gsap/dist/gsap.min.js"),
+  "utf8",
+);
+
+/** Compute PNG/RGBA pixel PSNR between two same-size screenshots decoded inside Chromium. */
+async function measureRenderedParityPsnr(
+  siteDir: string,
+  seekTimes: number[],
+  width = 640,
+  height = 360,
+): Promise<{
+  minPsnr: number;
+  psnrs: number[];
+  bakedAtStart: Record<string, boolean>;
+  bakedFlags: Record<string, boolean>;
+}> {
+  const captureSet = async (prebakeStaticBlur: boolean) => {
+    const outDir = mkdtempSync(join(tmpdir(), "hf-blur-parity-"));
+    const session = await createCaptureSession(
+      `file://${siteDir}`,
+      outDir,
+      { width, height, fps: { num: 30, den: 1 }, format: "png" },
+      null,
+      { disableGpu: true, forceScreenshot: true, prebakeStaticBlur },
+    );
+    try {
+      await initializeSession(session);
+      const readBakedFlags = () =>
+        session.page.evaluate(() => {
+          const flags: Record<string, boolean> = {};
+          for (const el of Array.from(document.querySelectorAll("[id]")) as HTMLElement[]) {
+            flags[el.id] = el.dataset.hfStaticBlurBaked === "1";
+          }
+          return flags;
+        });
+      const bakedAtStart = await readBakedFlags();
+      const frames: string[] = [];
+      for (let i = 0; i < seekTimes.length; i++) {
+        const res = await captureFrameToBuffer(session, i, seekTimes[i]!);
+        frames.push(res.buffer.toString("base64"));
+      }
+      const bakedFlags = await readBakedFlags();
+      return { frames, bakedAtStart, bakedFlags };
+    } finally {
+      await closeCaptureSession(session);
+      rmSync(outDir, { recursive: true, force: true });
+    }
+  };
+
+  const live = await captureSet(false);
+  const baked = await captureSet(true);
+
+  const cmpDir = mkdtempSync(join(tmpdir(), "hf-blur-cmp-"));
+  const cmpSession = await createCaptureSession(
+    `file://${siteDir}`,
+    cmpDir,
+    { width, height, fps: { num: 30, den: 1 }, format: "png" },
+    null,
+    { disableGpu: true, forceScreenshot: true, prebakeStaticBlur: false },
+  );
+  try {
+    await initializeSession(cmpSession);
+    const psnrs = await cmpSession.page.evaluate(
+      async (pairs: Array<[string, string]>) => {
+        const decodePixels = async (b64: string) => {
+          const img = new Image();
+          img.src = `data:image/png;base64,${b64}`;
+          await img.decode();
+          const c = document.createElement("canvas");
+          c.width = img.naturalWidth;
+          c.height = img.naturalHeight;
+          const ctx = c.getContext("2d")!;
+          ctx.drawImage(img, 0, 0);
+          return ctx.getImageData(0, 0, c.width, c.height).data;
+        };
+        const out: number[] = [];
+        for (const [a, b] of pairs) {
+          const pa = await decodePixels(a);
+          const pb = await decodePixels(b);
+          let mse = 0;
+          for (let i = 0; i < pa.length; i++) {
+            const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+            mse += d * d;
+          }
+          mse /= pa.length;
+          out.push(mse === 0 ? 100 : 10 * Math.log10((255 * 255) / mse));
+        }
+        return out;
+      },
+      live.frames.map((f, i) => [f, baked.frames[i]!] as [string, string]),
+    );
+    return {
+      minPsnr: Math.min(...psnrs),
+      psnrs,
+      bakedAtStart: baked.bakedAtStart,
+      bakedFlags: baked.bakedFlags,
+    };
+  } finally {
+    await closeCaptureSession(cmpSession);
+    rmSync(cmpDir, { recursive: true, force: true });
+  }
+}
 
 describe("shouldPrebakeStaticBlur", () => {
   it("enables only on software rasterizers outside drawelement mode", async () => {
@@ -65,14 +177,14 @@ describe("computeStaticBlurCanvasGeometry", () => {
   });
 });
 
-describe("prebakeStaticSoftwareBlurs (browser integration)", () => {
-  it("bakes eligible static washes, skips unsafe/animated layers, and auto-restores on runtime style mutation", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "hf-static-blur-test-"));
+describe("prebakeStaticSoftwareBlurs (real Chromium + real GSAP)", () => {
+  it("skips geometry/inset tweens, startAt/keyframes unsafe vars, ancestor custom-property tweens, and static-positioned layers", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-static-blur-gsap-"));
     const siteDir = join(dir, "site");
     const outDir = join(dir, "frames");
     try {
-      const { mkdirSync } = await import("node:fs");
       mkdirSync(siteDir, { recursive: true });
+      writeFileSync(join(siteDir, "gsap.min.js"), GSAP_SOURCE);
       writeFileSync(
         join(siteDir, "index.html"),
         `<!doctype html>
@@ -80,31 +192,34 @@ describe("prebakeStaticSoftwareBlurs (browser integration)", () => {
 <head>
 <style>
   body { margin: 0; width: 1080px; height: 1920px; position: relative; background: #f5f0e8; }
-  .wash { position: absolute; left: 0; top: 0; width: 1080px; height: 1920px; filter: blur(80px); opacity: 0.2; background: radial-gradient(circle, #e8d0c0 0%, transparent 70%); }
-  .non-empty { position: absolute; left: 0; top: 0; width: 1080px; height: 1920px; filter: blur(80px); background: #c0d0e8; }
-  .gsap-unsafe { position: absolute; left: 0; top: 0; width: 1080px; height: 1920px; filter: blur(80px); background: #d0e8c0; }
-  .gsap-safe { position: absolute; left: 0; top: 0; width: 1080px; height: 1920px; filter: blur(80px); background: #e8c0d0; }
-  .bordered { position: absolute; left: 0; top: 0; width: 1080px; height: 1920px; filter: blur(80px); border: 2px solid #000; background: #ccc; }
+  .layer { position: absolute; left: 0; top: 0; width: 1080px; height: 1920px; filter: blur(80px); opacity: 0.2; background: radial-gradient(circle, #e8d0c0 0%, transparent 70%); }
+  .auto-left { position: absolute; left: 0; right: 0; top: 0; height: 1920px; filter: blur(80px); background: #c0d0e8; }
+  .static-pos { width: 1080px; height: 1920px; filter: blur(80px); background: #e8d0c0; }
+  .bordered { border: 2px solid #000; }
 </style>
 </head>
 <body>
-  <div id="wash" class="wash"></div>
-  <div id="non-empty" class="non-empty"><span>child</span></div>
-  <div id="gsap-unsafe" class="gsap-unsafe"></div>
-  <div id="gsap-safe" class="gsap-safe"></div>
-  <div id="bordered" class="bordered"></div>
+  <div id="wash" class="layer"></div>
+  <div id="gsap-safe" class="layer"></div>
+  <div id="non-empty" class="layer"><span>child</span></div>
+  <div id="bordered" class="layer bordered"></div>
+  <div id="auto-left" class="auto-left"></div>
+  <div id="fromto-filter" class="layer"></div>
+  <div id="keyframes-bg" class="layer"></div>
+  <div id="static-pos" class="static-pos"></div>
+  <div id="var-parent" style="--wash-color: #ff0000;">
+    <div id="ancestor-var-wash" class="layer" style="background: var(--wash-color);"></div>
+  </div>
+  <script src="./gsap.min.js"></script>
   <script>
-    const unsafeEl = document.getElementById("gsap-unsafe");
-    const safeEl = document.getElementById("gsap-safe");
-    window.__timelines = {
-      main: {
-        getChildren: () => [
-          { targets: () => [unsafeEl], vars: { filter: "blur(10px)", duration: 1, parent: {} } },
-          { targets: () => [safeEl], vars: { opacity: 0.5, x: 40, duration: 1, parent: {}, force3D: true } },
-        ],
-      },
-    };
-    window.__hf = { duration: 1, seek: () => {} };
+    const tl = gsap.timeline({ paused: true });
+    tl.to("#gsap-safe", { x: 40, y: 20, opacity: 0.5, scale: 1.05, duration: 1 }, 0);
+    tl.to("#auto-left", { left: 200, duration: 1 }, 0);
+    tl.fromTo("#fromto-filter", { filter: "blur(50px)" }, { opacity: 0.5, duration: 1 }, 0);
+    tl.to("#keyframes-bg", { keyframes: [{ backgroundColor: "#0000ff" }], duration: 1 }, 0);
+    tl.to("#var-parent", { "--wash-color": "#0000ff", duration: 1 }, 0);
+    window.__timelines = { main: tl };
+    window.__hf = { duration: 1, seek: (t) => tl.time(t) };
   </script>
 </body>
 </html>`,
@@ -113,7 +228,7 @@ describe("prebakeStaticSoftwareBlurs (browser integration)", () => {
       const session = await createCaptureSession(
         `file://${siteDir}`,
         outDir,
-        { width: 1080, height: 1920, fps: 30, format: "jpeg" },
+        { width: 1080, height: 1920, fps: { num: 30, den: 1 }, format: "jpeg" },
         null,
         { disableGpu: true, forceScreenshot: true },
       );
@@ -125,61 +240,33 @@ describe("prebakeStaticSoftwareBlurs (browser integration)", () => {
             return {
               baked: el.dataset.hfStaticBlurBaked === "1",
               hasCanvas: el.querySelector("[data-hf-static-blur-canvas]") !== null,
-              filter: el.style.filter,
-              isolation: el.style.isolation,
+              position: getComputedStyle(el).position,
             };
           };
           return {
             wash: check("wash"),
-            nonEmpty: check("non-empty"),
-            gsapUnsafe: check("gsap-unsafe"),
             gsapSafe: check("gsap-safe"),
+            nonEmpty: check("non-empty"),
             bordered: check("bordered"),
+            autoLeft: check("auto-left"),
+            fromToFilter: check("fromto-filter"),
+            keyframesBg: check("keyframes-bg"),
+            staticPos: check("static-pos"),
+            ancestorVarWash: check("ancestor-var-wash"),
           };
         });
 
-        expect(state.wash).toEqual({
-          baked: true,
-          hasCanvas: true,
-          filter: "none",
-          isolation: "isolate",
-        });
+        expect(state.wash.baked).toBe(true);
+        expect(state.wash.hasCanvas).toBe(true);
         expect(state.gsapSafe.baked).toBe(true);
         expect(state.nonEmpty.baked).toBe(false);
-        expect(state.gsapUnsafe.baked).toBe(false);
         expect(state.bordered.baked).toBe(false);
-
-        // Safe inline mutations (opacity/transform) keep the baked canvas in place.
-        const afterSafeMutation = await session.page.evaluate(async () => {
-          const el = document.getElementById("wash")!;
-          el.style.opacity = "0.5";
-          el.style.transform = "translate(10px, 20px)";
-          await new Promise((r) => setTimeout(r, 0));
-          return {
-            baked: el.dataset.hfStaticBlurBaked === "1",
-            hasCanvas: el.querySelector("[data-hf-static-blur-canvas]") !== null,
-          };
-        });
-        expect(afterSafeMutation).toEqual({ baked: true, hasCanvas: true });
-
-        // Unsafe runtime style mutation triggers auto-restore and keeps the new filter.
-        const afterUnsafeMutation = await session.page.evaluate(async () => {
-          const el = document.getElementById("wash")!;
-          el.style.filter = "blur(40px)";
-          await new Promise((r) => setTimeout(r, 0));
-          return {
-            baked: el.dataset.hfStaticBlurBaked === "1",
-            hasCanvas: el.querySelector("[data-hf-static-blur-canvas]") !== null,
-            filter: el.style.filter,
-            backgroundImage: el.style.backgroundImage,
-          };
-        });
-        expect(afterUnsafeMutation).toEqual({
-          baked: false,
-          hasCanvas: false,
-          filter: "blur(40px)",
-          backgroundImage: "",
-        });
+        expect(state.autoLeft.baked).toBe(false);
+        expect(state.fromToFilter.baked).toBe(false);
+        expect(state.keyframesBg.baked).toBe(false);
+        expect(state.staticPos.baked).toBe(false);
+        expect(state.staticPos.position).toBe("static");
+        expect(state.ancestorVarWash.baked).toBe(false);
       } finally {
         await closeCaptureSession(session);
       }
@@ -187,4 +274,166 @@ describe("prebakeStaticSoftwareBlurs (browser integration)", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it("auto-restores on runtime inset resize, ancestor class toggle, and ancestor CSS variable mutation", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-static-blur-restore-"));
+    const siteDir = join(dir, "site");
+    const outDir = join(dir, "frames");
+    try {
+      mkdirSync(siteDir, { recursive: true });
+      writeFileSync(
+        join(siteDir, "index.html"),
+        `<!doctype html>
+<html>
+<head>
+<style>
+  body { margin: 0; width: 1080px; height: 1920px; position: relative; --wash-c: rgb(232, 208, 192); }
+  .wash { position: absolute; left: 0; right: 0; top: 0; height: 1920px; filter: blur(80px); background: var(--wash-c); }
+  body.night .wash { background: rgb(16, 32, 96); }
+</style>
+</head>
+<body>
+  <div id="w-left" class="wash"></div>
+  <div id="w-class" class="wash"></div>
+  <div id="w-var" class="wash"></div>
+  <script>window.__hf = { duration: 1, seek: () => {} };</script>
+</body>
+</html>`,
+      );
+
+      const session = await createCaptureSession(
+        `file://${siteDir}`,
+        outDir,
+        { width: 1080, height: 1920, fps: { num: 30, den: 1 }, format: "jpeg" },
+        null,
+        { disableGpu: true, forceScreenshot: true },
+      );
+      try {
+        await initializeSession(session);
+        const res = await session.page.evaluate(async () => {
+          const wLeft = document.getElementById("w-left")!;
+          const wClass = document.getElementById("w-class")!;
+          const wVar = document.getElementById("w-var")!;
+          const beforeAllBaked = [wLeft, wClass, wVar].every(
+            (el) => el.dataset.hfStaticBlurBaked === "1",
+          );
+
+          // Safe transform/opacity mutation must keep the baked canvas.
+          wLeft.style.opacity = "0.5";
+          wLeft.style.transform = "translate(10px, 20px)";
+          await new Promise((r) => setTimeout(r, 0));
+          const stillBakedAfterSafe = wLeft.dataset.hfStaticBlurBaked === "1";
+
+          // Geometry/inset mutation on auto-width box must un-bake immediately.
+          wLeft.style.left = "200px";
+          await new Promise((r) => setTimeout(r, 0));
+          const afterLeft = {
+            baked: wLeft.dataset.hfStaticBlurBaked === "1",
+            width: wLeft.offsetWidth,
+          };
+
+          // Ancestor class toggle must un-bake and expose the new rule's background.
+          document.body.classList.add("night");
+          await new Promise((r) => setTimeout(r, 0));
+          const afterClass = {
+            baked: wClass.dataset.hfStaticBlurBaked === "1",
+            bg: getComputedStyle(wClass).backgroundColor,
+          };
+
+          return { beforeAllBaked, stillBakedAfterSafe, afterLeft, afterClass };
+        });
+
+        expect(res.beforeAllBaked).toBe(true);
+        expect(res.stillBakedAfterSafe).toBe(true);
+        expect(res.afterLeft).toEqual({ baked: false, width: 880 });
+        expect(res.afterClass).toEqual({ baked: false, bg: "rgb(16, 32, 96)" });
+      } finally {
+        await closeCaptureSession(session);
+      }
+
+      // Separate fresh session to verify ancestor CSS variable mutation restores too.
+      const session2 = await createCaptureSession(
+        `file://${siteDir}`,
+        join(dir, "frames2"),
+        { width: 1080, height: 1920, fps: { num: 30, den: 1 }, format: "jpeg" },
+        null,
+        { disableGpu: true, forceScreenshot: true },
+      );
+      try {
+        await initializeSession(session2);
+        const afterVar = await session2.page.evaluate(async () => {
+          const wVar = document.getElementById("w-var")!;
+          document.body.style.setProperty("--wash-c", "rgb(0, 128, 255)");
+          await new Promise((r) => setTimeout(r, 0));
+          return {
+            baked: wVar.dataset.hfStaticBlurBaked === "1",
+            bg: getComputedStyle(wVar).backgroundColor,
+          };
+        });
+        expect(afterVar).toEqual({ baked: false, bg: "rgb(0, 128, 255)" });
+      } finally {
+        await closeCaptureSession(session2);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("matches live-blur pixels across forward and backward seeks with animated left and ancestor class toggle", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-static-blur-parity-"));
+    const siteDir = join(dir, "site");
+    try {
+      mkdirSync(siteDir, { recursive: true });
+      writeFileSync(join(siteDir, "gsap.min.js"), GSAP_SOURCE);
+      writeFileSync(
+        join(siteDir, "index.html"),
+        `<!doctype html>
+<html>
+<head>
+<style>
+  body { margin: 0; width: 640px; height: 360px; position: relative; overflow: hidden; }
+  .stage { position: absolute; inset: 0; background: #f5f0e8; }
+  .static-wash { position: absolute; left: -10%; top: -10%; width: 120%; height: 120%; filter: blur(80px); opacity: 0.35; background: radial-gradient(circle, #d96b43 0%, transparent 70%); }
+  .moving-left { position: absolute; left: 0; right: 0; top: 40px; height: 280px; filter: blur(80px); opacity: 0.4; background: #2b6cb0; }
+  body.night .static-wash { background: radial-gradient(circle, #1a365d 0%, transparent 70%); }
+</style>
+</head>
+<body>
+  <div class="stage"></div>
+  <div id="static-wash" class="static-wash"></div>
+  <div id="moving-left" class="moving-left"></div>
+  <script src="./gsap.min.js"></script>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.to("#static-wash", { x: 40, opacity: 0.5, duration: 1 }, 0);
+    tl.to("#moving-left", { left: 260, duration: 1 }, 0);
+    window.__timelines = { main: tl };
+    window.__hf = {
+      duration: 1,
+      seek: (t) => {
+        tl.time(t);
+        document.body.classList.toggle("night", t >= 0.5);
+      },
+    };
+  </script>
+</body>
+</html>`,
+      );
+
+      // Seek forward (0 -> 0.25 -> 0.75) and backward (0.75 -> 0.25 -> 0).
+      const { minPsnr, psnrs, bakedAtStart, bakedFlags } = await measureRenderedParityPsnr(
+        siteDir,
+        [0, 0.25, 0.75, 0.25, 0],
+        640,
+        360,
+      );
+      expect(bakedAtStart["moving-left"]).toBe(false);
+      expect(bakedAtStart["static-wash"]).toBe(true);
+      expect(bakedFlags["moving-left"]).toBe(false);
+      expect(bakedFlags["static-wash"]).toBe(false);
+      expect(minPsnr, `per-frame PSNRs: ${psnrs.join(", ")}`).toBeGreaterThanOrEqual(45);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
