@@ -1,7 +1,7 @@
 import { memo, type RefObject } from "react";
 import { useSettledScrollLeft } from "./useSettledScrollLeft";
 import type { TimelineTheme } from "./timelineTheme";
-import { RULER_H, getTimelineBeatEntries } from "./timelineLayout";
+import { RULER_H, TIMELINE_LAYOUT, getTimelineBeatEntries } from "./timelineLayout";
 import { rulerTickText } from "./timelineRulerGeometry";
 import type { MusicBeatAnalysis } from "@hyperframes/core/beats";
 import type { TimelineTimeRange } from "../lib/timelineClipIndex";
@@ -65,8 +65,8 @@ const HeaderSlicedLabelMask = memo(function HeaderSlicedLabelMask({
       className="absolute pointer-events-none"
       style={{
         left: labelLeft,
-        top: 4,
-        height: 12,
+        top: TIMELINE_LAYOUT.tickLabelBand.top,
+        height: TIMELINE_LAYOUT.tickLabelBand.height,
         // Up to the next label, so only this label's text band is covered.
         width: next === undefined ? 80 : (next - major[index]!) * pps - TICK_LABEL_INSET_PX,
         background,
@@ -139,7 +139,11 @@ export const TimelineRuler = memo(function TimelineRuler({
           rows and drag overlays but below the playhead (z 100). */}
       <div
         className="sticky top-0 flex"
-        style={{ height: RULER_H, width: contentOrigin + trackContentWidth, zIndex: 70 }}
+        style={{
+          height: RULER_H,
+          width: contentOrigin + trackContentWidth,
+          zIndex: TIMELINE_LAYOUT.zIndex.ruler,
+        }}
       >
         <div
           className="sticky left-0 z-12 shrink-0"
