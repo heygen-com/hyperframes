@@ -84,6 +84,14 @@ const added = addElementToHtml(html, newElement);
 const cleaned = removeElementFromHtml(html, 'el-1');
 ```
 
+## Slideshow manifests
+
+Read a deck's JSON island with `parseSlideshowManifest` from
+`@hyperframes/parsers/slideshow`. It returns `null` when no island is found
+and throws when the island contains invalid JSON or an invalid manifest.
+The island's closing tag accepts HTML whitespace before `>`, such as
+`</script >` or a line break before the bracket.
+
 ## GSAP Script Parsing
 
 The acorn parser/writer is the primary path (browser-safe). Parse a timeline script, mutate it, and serialize it back without losing surrounding code:
