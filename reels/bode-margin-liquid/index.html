@@ -160,6 +160,8 @@ window.__CFG = {"DUR":18,"KA":0.25,"KSEG":[[-0.7,3.5,0.25,2.5],[5.2,7.4,2.5,6],[
     fswap("#f" + g, tc);
     curCol = STAGECOL[g];
   }
+  // the seam: every caption element is back at rest (no offset, no blur) at the very end, so the last frame is the first frame (the hidden ones are at opacity 0 either way)
+  tl.set(".t[data-m], .ba", { y: 0, scale: 1, filter: "blur(0px)" }, DUR - 0.002);
   tl.to({}, { duration: 0.0001 }, DUR - 0.0001);
   if (used.size !== CUES.length) throw new Error("some CUES entries have no visual event");
   window.__CUES = EXPORT.sort((a, b) => a.t - b.t || a.kind.localeCompare(b.kind));
