@@ -516,12 +516,61 @@ describe("buildStreamingArgs", () => {
       expect(args[args.indexOf("-bf") + 1]).toBe("0");
     });
 
+    it("emits closed-GOP args and single -auto-alt-ref 0 for vp9 (opaque and alpha)", () => {
+      const opaque = buildStreamingArgs(
+        {
+          ...baseSdr,
+          codec: "vp9",
+          preset: "good",
+          quality: 24,
+          pixelFormat: "yuv420p",
+          lockGopForChunkConcat: true,
+          gopSize: 75,
+        },
+        "/tmp/out.webm",
+      );
+      expect(opaque[opaque.indexOf("-g") + 1]).toBe("75");
+      expect(opaque[opaque.indexOf("-keyint_min") + 1]).toBe("75");
+      expect(opaque[opaque.indexOf("-auto-alt-ref") + 1]).toBe("0");
+
+      const alpha = buildStreamingArgs(
+        {
+          ...baseSdr,
+          codec: "vp9",
+          preset: "good",
+          quality: 24,
+          pixelFormat: "yuva420p",
+          lockGopForChunkConcat: true,
+          gopSize: 75,
+        },
+        "/tmp/out.webm",
+      );
+      expect(alpha[alpha.indexOf("-g") + 1]).toBe("75");
+      expect(alpha[alpha.indexOf("-keyint_min") + 1]).toBe("75");
+      expect(alpha.filter((a) => a === "-auto-alt-ref")).toHaveLength(1);
+      expect(alpha[alpha.indexOf("-metadata:s:v:0") + 1]).toBe("alpha_mode=1");
+    });
+
     it("throws on a missing or invalid gopSize", () => {
       for (const bad of [undefined, 0, -10, NaN, Infinity]) {
         expect(() =>
           buildStreamingArgs(
             { ...baseSdr, lockGopForChunkConcat: true, gopSize: bad as number | undefined },
             "/tmp/out.mp4",
+          ),
+        ).toThrow(/lockGopForChunkConcat=true requires a positive integer gopSize/);
+        expect(() =>
+          buildStreamingArgs(
+            {
+              ...baseSdr,
+              codec: "vp9",
+              preset: "good",
+              quality: 24,
+              pixelFormat: "yuva420p",
+              lockGopForChunkConcat: true,
+              gopSize: bad as number | undefined,
+            },
+            "/tmp/out.webm",
           ),
         ).toThrow(/lockGopForChunkConcat=true requires a positive integer gopSize/);
       }

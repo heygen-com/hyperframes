@@ -93,6 +93,11 @@ import {
 import type { OpenStallAttempt } from "../observability.js";
 import { spawnCaptureEncoder } from "./captureEncoder.js";
 import { ensureFrameWritten } from "./captureHdrFrameShared.js";
+import {
+  createParallelSegmentEncoderPool,
+  shouldUseParallelSegmentEncoders,
+  type ParallelSegmentPool,
+} from "./parallelSegmentEncoders.js";
 import { reportEncodeProgress, reportFrameProgress, reportWorkerStartup } from "../shared.js";
 import { encoderFailureError } from "../encoderInterruption.js";
 import type { SdrStreamingCapturePlan } from "../capturePlan.js";
@@ -877,36 +882,60 @@ export async function runCaptureStreamingStage(
   const captureCfg: EngineConfig =
     cfg.forceScreenshot === forceScreenshot ? cfg : { ...cfg, forceScreenshot };
 
+  const createSegmentPool = (workers: number) =>
+    createParallelSegmentEncoderPool({
+      segmentDir: join(workDir, "parallel-segments"),
+      extension: outputFormat,
+      workerCount: workers,
+      totalFrames,
+      encoderOptions: streamingEncoderOptions,
+      abortSignal,
+      cfg,
+    });
+  let segmentPool: ParallelSegmentPool | null = shouldUseParallelSegmentEncoders({
+    outputFormat,
+    workerCount,
+    totalFrames,
+    useDrawElement: cfg.useDrawElement === true,
+  })
+    ? createSegmentPool(workerCount)
+    : null;
+  // Parallel segment encoders own contiguous per-worker slices, so interleaved
+  // distribution only applies when workers share a single ordered encoder.
+  const deParallelStream =
+    !segmentPool && (forceParallelStream === true || process.env.HF_DE_PARALLEL_STREAM === "true");
+  let segmentPoolClosed = false;
+
   let streamingEncoder: StreamingEncoder | null = null;
   let streamingEncoderClosed = false;
   input.openAttempt?.();
 
-  try {
-    streamingEncoder = await spawnCaptureEncoder(
-      videoOnlyPath,
-      streamingEncoderOptions,
-      abortSignal,
-      cfg,
-    );
-    assertNotAborted();
-  } catch (err) {
-    if (abortSignal?.aborted) {
-      if (streamingEncoder && !streamingEncoderClosed) {
-        await (streamingEncoder as StreamingEncoder).close().catch(() => {});
-        streamingEncoderClosed = true;
+  if (!segmentPool) {
+    try {
+      streamingEncoder = await spawnCaptureEncoder(
+        videoOnlyPath,
+        streamingEncoderOptions,
+        abortSignal,
+        cfg,
+      );
+      assertNotAborted();
+    } catch (err) {
+      if (abortSignal?.aborted) {
+        if (streamingEncoder && !streamingEncoderClosed) {
+          await (streamingEncoder as StreamingEncoder).close().catch(() => {});
+          streamingEncoderClosed = true;
+        }
+        throw err;
       }
-      throw err;
+      log.warn("[Render] Streaming encoder spawn failed; falling back to disk-frame encode.", {
+        error: err instanceof Error ? err.message : String(err),
+        outputFormat,
+        workerCount,
+        durationSeconds: job.duration,
+      });
+      return { success: false };
     }
-    log.warn("[Render] Streaming encoder spawn failed; falling back to disk-frame encode.", {
-      error: err instanceof Error ? err.message : String(err),
-      outputFormat,
-      workerCount,
-      durationSeconds: job.duration,
-    });
-    return { success: false };
   }
-
-  const currentEncoder: StreamingEncoder = streamingEncoder;
 
   try {
     // ── Streaming capture + encode (Stage 4 absorbs Stage 5) ──────────
@@ -928,8 +957,6 @@ export async function runCaptureStreamingStage(
       // lockstep instead of serializing behind contiguous ranges (see
       // distributeFramesInterleaved). Each worker runs the depth-2 pipelined
       // drawElement produce when its session initialized in drawelement mode.
-      const deParallelStream =
-        forceParallelStream === true || process.env.HF_DE_PARALLEL_STREAM === "true";
 
       // Drain-time safety net for parallel drawElement frames: the SAME
       // blank-guard + PSNR self-verify the sequential worker-encode drain
@@ -998,7 +1025,8 @@ export async function runCaptureStreamingStage(
           maxBufferedFrames: Math.max(workerCount * blockSize * 2, workerCount * 4, 16),
           maxBufferedBytes: 64 * 1024 * 1024,
           writeFrame: async (frameIndex, buffer) => {
-            ensureFrameWritten(await currentEncoder.writeFrame(buffer), frameIndex, currentEncoder);
+            const encoder = streamingEncoder!;
+            ensureFrameWritten(await encoder.writeFrame(buffer), frameIndex, encoder);
             writtenFrames = frameIndex + 1;
             quiet.reset();
           },
@@ -1013,6 +1041,11 @@ export async function runCaptureStreamingStage(
           workerSession: CaptureSession,
         ): Promise<void> => {
           try {
+            if (segmentPool) {
+              await segmentPool.writeFrame(workerSession, frameIndex, buffer);
+              quiet.reset();
+              return;
+            }
             if (deParallelStream && workerSession.captureMode === "drawelement") {
               parallelGuardRan = true;
               buffer = await parallelGuard(workerSession, frameIndex, buffer);
@@ -1022,7 +1055,8 @@ export async function runCaptureStreamingStage(
             const e = err instanceof Error ? err : new Error(String(err));
             if (!parallelDrainError) {
               parallelDrainError = e;
-              parallelQueue.abort(e);
+              if (segmentPool) stallController.abort(e);
+              else parallelQueue.abort(e);
             }
             throw e;
           }
@@ -1124,7 +1158,8 @@ export async function runCaptureStreamingStage(
               onWorkerFailure: (failure) => {
                 if (parallelDrainError) return;
                 parallelDrainError = failure;
-                parallelQueue.abort(failure);
+                if (segmentPool) stallController.abort(failure);
+                else parallelQueue.abort(failure);
               },
               knownBrowserRssMb: memoryRetryUsed ? undefined : input.knownBrowserRssMb,
               knownSoftwareGpuVerified: memoryRetryUsed
@@ -1132,7 +1167,7 @@ export async function runCaptureStreamingStage(
                 : input.knownSoftwareGpuVerified,
             },
           );
-          await parallelQueue.flush();
+          if (!segmentPool) await parallelQueue.flush();
         } catch (err) {
           input.observedModes?.addPool(err);
           // A stall check that found a worker's page not answering stops on the page's verdict, not a resume.
@@ -1142,6 +1177,7 @@ export async function runCaptureStreamingStage(
           // unwritten frame. A stall before any new frame landed or while FFmpeg itself is blocked
           // writing falls through.
           if (
+            !segmentPool &&
             stalled &&
             abortSignal?.aborted !== true &&
             !parallelQueue.isWriting() &&
@@ -1168,7 +1204,11 @@ export async function runCaptureStreamingStage(
           const fitWorkers =
             memoryStop && !memoryRetryUsed ? captureMemoryRetryWorkers(stop) : undefined;
           if (workerCount > 1 && fitWorkers !== undefined) {
-            await parallelQueue.waitForInFlightWrite();
+            if (segmentPool) {
+              await segmentPool.abortAll();
+            } else {
+              await parallelQueue.waitForInFlightWrite();
+            }
             memoryRetryUsed = true;
             const nextWorkers = Math.min(fitWorkers, workerCount - 1);
             log.warn(
@@ -1177,6 +1217,7 @@ export async function runCaptureStreamingStage(
             );
             workerCount = nextWorkers;
             resumeFrom = writtenFrames;
+            if (segmentPool) segmentPool = createSegmentPool(nextWorkers);
             continue;
           }
           if (memoryStop && memoryRetryUsed) {
@@ -1301,7 +1342,7 @@ export async function runCaptureStreamingStage(
               session,
               totalFrames,
               job,
-              currentEncoder,
+              streamingEncoder!,
               reorderBuffer,
               assertNotAborted,
               onProgress,
@@ -1345,7 +1386,8 @@ export async function runCaptureStreamingStage(
               );
               await verifyDrawElementSample(session, i, buffer, { log, verifyMinDb });
               await reorderBuffer.waitForFrame(i);
-              ensureFrameWritten(await currentEncoder.writeFrame(buffer), i, currentEncoder);
+              const encoder = streamingEncoder!;
+              ensureFrameWritten(await encoder.writeFrame(buffer), i, encoder);
               input.observedModes?.frame(session.captureMode);
               reorderBuffer.advanceTo(i + 1);
               job.framesRendered = i + 1;
@@ -1402,10 +1444,18 @@ export async function runCaptureStreamingStage(
 
     // Close encoder and get result
     const encodeFrom = job.progress;
-    const encodeResult = await currentEncoder.close((frames) =>
-      reportEncodeProgress(job, frames, totalFrames, onProgress, encodeFrom),
-    );
-    streamingEncoderClosed = true;
+    const encodeResult = segmentPool
+      ? await (async () => {
+          segmentPoolClosed = true;
+          return segmentPool.finalize(videoOnlyPath, totalFrames);
+        })()
+      : await (async () => {
+          const result = await streamingEncoder!.close((frames) =>
+            reportEncodeProgress(job, frames, totalFrames, onProgress, encodeFrom),
+          );
+          streamingEncoderClosed = true;
+          return result;
+        })();
     assertNotAborted();
 
     if (!encodeResult.success) {
@@ -1430,6 +1480,15 @@ export async function runCaptureStreamingStage(
     // the ffmpeg subprocess would otherwise leak. close() is idempotent so
     // this is safe to call alongside the success-path close — we just gate
     // on the flag to avoid redundant work.
+    if (segmentPool && !segmentPoolClosed) {
+      try {
+        await segmentPool.abortAll();
+      } catch (err) {
+        log.warn("segmentPool defensive abort failed", {
+          err: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
     if (streamingEncoder && !streamingEncoderClosed) {
       try {
         await streamingEncoder.close();
