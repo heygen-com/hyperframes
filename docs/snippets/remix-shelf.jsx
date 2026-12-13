@@ -20,7 +20,7 @@ export const RemixShelf = ({ items, tall = false }) => {
     query.addEventListener("change", follow);
     return () => query.removeEventListener("change", follow);
   }, []);
-  // IDs shared with Studio's COMMUNITY_EXAMPLES in packages/cutroom-web/src/discover/communityExamples.ts.
+  // The ids Studio's community examples use, so a Remix link opens that example in Studio.
   const studioIds = new Set([
     "jake-pond",
     "jake-lovable",
