@@ -346,6 +346,12 @@ function textStartOf(nodes: readonly Text[]): { x: number; y: number } | null {
   return box && box.width > 0 ? { x: box.x, y: box.y + box.height / 2 } : null;
 }
 
+/**
+ * On an element held empty while it is typed back: its words, so anything naming the element meanwhile (a timeline
+ * label) still reads them rather than an empty box with a caret in it. Taken off when the element is given back.
+ */
+export const TYPED_WORDS_ATTR = "data-typed-words";
+
 /** Empties the element's own text behind a hidden caret; `draw` types it back by whole graphemes. */
 function typedText(element: HTMLElement, hidden: boolean, caretColor: string) {
   const nodes = [...element.childNodes].filter((node): node is Text => node.nodeType === 3);
@@ -366,6 +372,7 @@ function typedText(element: HTMLElement, hidden: boolean, caretColor: string) {
     background: caretColor,
     visibility: "hidden",
   });
+  element.setAttribute(TYPED_WORDS_ATTR, element.textContent ?? "");
   for (const node of nodes) node.data = "";
   // Held empty, the unseen caret keeps it a box: the runtime's layout pass sizes a 0 px clip 100% and it stays.
   nodes[0]!.after(caret);
@@ -382,6 +389,7 @@ function typedText(element: HTMLElement, hidden: boolean, caretColor: string) {
     restore: () => {
       show();
       caret.remove();
+      element.removeAttribute(TYPED_WORDS_ATTR);
       nodes.forEach((node, i) => (node.data = full[i]!));
     },
   };
