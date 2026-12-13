@@ -7,10 +7,14 @@ const RETRY_DELAYS_MS = [250, 500];
 // treat them as a fresh lock, or nested wrappers multiply the attempts.
 const exhaustedErrors = new WeakSet<object>();
 
+export function isSpawnLockExhausted(error: unknown): boolean {
+  return error instanceof Error && exhaustedErrors.has(error);
+}
+
 function isLockedExecutableSpawn(error: unknown): error is NodeJS.ErrnoException {
   return (
     error instanceof Error &&
-    !exhaustedErrors.has(error) &&
+    !isSpawnLockExhausted(error) &&
     "syscall" in error &&
     error.syscall === "spawn" &&
     "code" in error &&

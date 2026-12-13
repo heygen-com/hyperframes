@@ -10,7 +10,7 @@ import { spawn } from "child_process";
 import { getFfmpegBinary } from "./ffmpegBinaries.js";
 import { ManagedChildProcess } from "./managedChildProcess.js";
 import { trackChildProcess } from "./processTracker.js";
-import { retrySpawnWhileLocked } from "./spawnLockRetry.js";
+import { isSpawnLockExhausted, retrySpawnWhileLocked } from "./spawnLockRetry.js";
 
 export type ConcreteGpuEncoder = "nvenc" | "videotoolbox" | "vaapi" | "qsv" | "amf";
 export type GpuEncoder = ConcreteGpuEncoder | null;
@@ -407,6 +407,9 @@ async function readNvencPresets(): Promise<ReadonlySet<string>> {
     ["-hide_banner", "-h", "encoder=h264_nvenc"],
     GPU_PROBE_TIMEOUT_MS,
     GPU_PROBE_KILL_GRACE_MS,
-  ).catch(() => null);
+  ).catch((error: unknown) => {
+    if (isSpawnLockExhausted(error)) cachedNvencPresets = undefined;
+    return null;
+  });
   return help === null ? new Set() : parseEncoderPresetNames(help);
 }
