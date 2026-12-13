@@ -18,6 +18,7 @@ import {
   endStudioManualEditGesture,
   countStudioManualEditSave,
 } from "../components/editor/manualEditGesture";
+import type { DomEditSelection } from "../components/editor/domEditingTypes";
 import { previewStandIn } from "../components/editor/previewDrafts";
 import { requestOverlayFrames } from "../components/editor/overlayFrameLoop";
 import { previewEditingClient, previewRequest } from "../player/lib/previewChannel";
@@ -90,6 +91,8 @@ export interface InlineTextEditSession {
   gesture?: string;
   /** A sealed preview's stand-in: the frame runs the edit, reached through its editing port. */
   sealed?: { iframe: HTMLIFrameElement; handle: string };
+  /** The selection this edit opened on, so its save needs no second read of a sealed frame. */
+  openedOn?: DomEditSelection;
   keyboard?: () => void;
 }
 
@@ -99,6 +102,8 @@ export interface InlineTextEditCommit {
   element: HTMLElement;
   html: string;
   previousHtml: string;
+  /** The selection the edit opened on, for a save that would otherwise read the element again. */
+  openedOn?: DomEditSelection;
 }
 
 export interface InlineTextEditControls {
@@ -108,7 +113,11 @@ export interface InlineTextEditControls {
    * document, so the caret can open where the user pointed rather than at a
    * fixed end. Returns false when a session is already open.
    */
-  start: (element: HTMLElement, caretAt?: { x: number; y: number }) => boolean;
+  start: (
+    element: HTMLElement,
+    caretAt?: { x: number; y: number },
+    openedOn?: DomEditSelection,
+  ) => boolean;
   /** Hand the current text to the commit function and close. */
   commit: () => void;
   /** Put the original text back and close, persisting nothing. */
@@ -315,7 +324,11 @@ export function useInlineTextEdit({
   }, []);
 
   const start = useCallback(
-    (element: HTMLElement, caretAt?: { x: number; y: number }): boolean => {
+    (
+      element: HTMLElement,
+      caretAt?: { x: number; y: number },
+      openedOn?: DomEditSelection,
+    ): boolean => {
       if (openRef.current || editRefused(readOnly)) return false;
       const sealed = previewStandIn(element);
       if (sealed) {
@@ -327,6 +340,7 @@ export function useInlineTextEdit({
           outline: "",
           outlineOffset: "",
           sealed,
+          openedOn,
           gesture,
           keyboard,
         };
@@ -420,7 +434,10 @@ export function useInlineTextEdit({
         if (!outcome) return reply === null && frameGone(open, keep, onLost);
         const kept = keptMarkup(outcome);
         if (!kept) return;
-        if (keep) return onCommit(orderedSave({ element: open.element, ...kept }, order));
+        if (keep)
+          return onCommit(
+            orderedSave({ element: open.element, openedOn: open.openedOn, ...kept }, order),
+          );
         if (outcome === endedFirst) {
           const back = { html: kept.previousHtml, expect: kept.html };
           void editPreviewElement(sealed.iframe, sealed.handle, back);
@@ -484,7 +501,11 @@ export function useInlineTextEdit({
         ? trackStudioPendingEdit(
             handedOff(
               session.element,
-              Promise.resolve(onCommit(orderedSave({ element: session.element, ...kept }))),
+              Promise.resolve(
+                onCommit(
+                  orderedSave({ element: session.element, openedOn: session.openedOn, ...kept }),
+                ),
+              ),
             ),
           )
         : undefined;

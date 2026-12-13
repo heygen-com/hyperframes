@@ -24,7 +24,7 @@ Translates to:
 ```html
 <div id="stage" ...>
   <div id="lottie-anim" style="width:100%;height:100%"></div>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/bodymovin/5.12.2/lottie.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/bodymovin/5.12.2/lottie_light.min.js"></script>
   <script>
     const anim = lottie.loadAnimation({
       container: document.getElementById("lottie-anim"),
@@ -45,6 +45,25 @@ Key differences from a typical Lottie embed:
 - `loop: false` typically (unless Remotion's `loop={true}`)
 - `window.__hfLottie.push(anim)` is what hooks the animation into HF's
   per-frame seek
+
+## Which player build
+
+The example loads the light build of lottie-web. It draws keyframe
+animations with the SVG renderer and does not run expressions. Expressions are
+JavaScript stored inside the animation file, and the full build runs them in
+the composition's page unless told not to.
+
+- Default, and always for an animation saved by `hyperframes capture`,
+  downloaded from a site, or otherwise not written by you: the light build.
+- The animation uses layer effects (fill, tint, stroke, drop shadow, blur,
+  matte), which the light build does not draw: load the full build and pass
+  `rendererSettings: { runExpressions: false }` to `loadAnimation`.
+- The full build with expressions running: only for an animation you authored
+  yourself that needs them.
+
+`hyperframes capture` saves animations as plain keyframe data. Expressions and
+the addresses of outside image, audio, data and font files are left out;
+embedded images stay.
 
 ## Asset handling
 

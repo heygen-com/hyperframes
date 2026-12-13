@@ -1,8 +1,8 @@
 # @hyperframes/engine
 
-Seekable web-page-to-video rendering engine built on Puppeteer and FFmpeg.
+Low-level frame capture and encoding: open a page that implements the HyperFrames seek protocol, seek to an exact time, and capture that frame.
 
-Framework-agnostic: works with GSAP, Lottie, Three.js, CSS animations, or any web content that implements the `window.__hf` seek protocol.
+Most integrations should use the [CLI](https://hyperframes.heygen.com/developers/cli) or [`@hyperframes/producer`](https://hyperframes.heygen.com/packages/producer). Use the engine when you need to own capture, encoding, media extraction or browser management.
 
 ## Install
 
@@ -10,68 +10,49 @@ Framework-agnostic: works with GSAP, Lottie, Three.js, CSS animations, or any we
 npm install @hyperframes/engine
 ```
 
-**Requirements:** Node.js >= 22.19, FFmpeg, and the pinned `chrome-headless-shell`: run `npx hyperframes browser ensure` once, or name a browser in `PRODUCER_HEADLESS_SHELL_PATH`. A cached browser is used only when its files match the pinned build. HDR capture needs a full Chrome named in `HYPERFRAMES_BROWSER_PATH`.
-
-## What it does
-
-The engine opens your HTML composition in a headless Chrome instance, seeks frame-by-frame using Chrome's `HeadlessExperimental.beginFrame` API, captures screenshots, and encodes them into video with FFmpeg.
-
-### Key services
-
-| Service                 | Description                                                            |
-| ----------------------- | ---------------------------------------------------------------------- |
-| **browserManager**      | Launches and pools headless Chrome instances (`chrome-headless-shell`) |
-| **frameCapture**        | Manages capture sessions — seek, screenshot, buffer lifecycle          |
-| **screenshotService**   | BeginFrame-based capture with CDP (Chrome DevTools Protocol)           |
-| **chunkEncoder**        | FFmpeg encoding with chunked concat, GPU detection, faststart          |
-| **streamingEncoder**    | Pipe frames to FFmpeg in real time (no intermediate PNGs on disk)      |
-| **audioMixer**          | Parse `<audio>` elements and mix audio tracks via FFmpeg               |
-| **videoFrameExtractor** | Extract frames from `<video>` elements for compositing                 |
-| **parallelCoordinator** | Split frame ranges across worker processes                             |
-| **fileServer**          | Serve local HTML files to the browser via Hono                         |
+Needs Node.js 22.19 or newer, FFmpeg, and the pinned `chrome-headless-shell`: run `npx hyperframes browser ensure` once, or point `PRODUCER_HEADLESS_SHELL_PATH` at a browser.
 
 ## Usage
 
-```typescript
+The page at `serverUrl` must expose `window.__hf` with a `duration` and a `seek(time)` function.
+
+```ts
 import {
-  acquireBrowser,
-  createCaptureSession,
-  initializeSession,
   captureFrame,
   closeCaptureSession,
+  createCaptureSession,
+  getCompositionDuration,
+  initializeSession,
 } from "@hyperframes/engine";
 
-// 1. Launch browser
-const browserLease = await acquireBrowser({ captureMode: "beginFrame" });
-
-// 2. Open a capture session
-const session = createCaptureSession({
-  browser: browserLease.browser,
-  url: "http://localhost:3000/my-composition.html",
+const session = await createCaptureSession(serverUrl, "./frames", {
   width: 1920,
   height: 1080,
-  fps: 30,
+  fps: { num: 30, den: 1 },
+  format: "jpeg",
 });
-await initializeSession(session);
 
-// 3. Capture frames
-for (let i = 0; i < totalFrames; i++) {
-  await captureFrame(session, i, `/tmp/frames/frame-${i}.png`);
+try {
+  await initializeSession(session);
+  const totalFrames = Math.ceil((await getCompositionDuration(session)) * 30);
+  for (let frame = 0; frame < totalFrames; frame += 1) {
+    await captureFrame(session, frame, frame / 30);
+  }
+} finally {
+  await closeCaptureSession(session);
 }
-
-// 4. Clean up
-await closeCaptureSession(session);
-await browserLease.release();
 ```
 
-Most users should use `@hyperframes/producer` or the `hyperframes` CLI instead of calling the engine directly.
+## API
+
+| Surface            | Examples                                                             |
+| ------------------ | -------------------------------------------------------------------- |
+| Capture            | `createCaptureSession`, `captureFrame`, `captureFrameToBuffer`       |
+| Browser management | `acquireBrowser`, `releaseBrowser`                                   |
+| Encoding           | `encodeFramesChunkedConcat`, `concatVideoFiles`, `muxVideoWithAudio` |
+| File server        | `createFileServer` (serves a folder and returns its `url`)           |
+| Configuration      | `resolveConfig`, `DEFAULT_CONFIG`                                    |
 
 ## Documentation
 
-Full documentation: [hyperframes.heygen.com/packages/engine](https://hyperframes.heygen.com/packages/engine)
-
-## Related packages
-
-- [`@hyperframes/core`](../core) — types, parsers, frame adapters
-- [`@hyperframes/producer`](../producer) — high-level render pipeline built on this engine
-- [`hyperframes`](../cli) — CLI
+[hyperframes.heygen.com/packages/engine](https://hyperframes.heygen.com/packages/engine)

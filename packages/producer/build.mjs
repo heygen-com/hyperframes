@@ -58,11 +58,18 @@ try {
   console.warn("[Build] Warning: Could not copy runtime artifacts:", e.message);
 }
 
-// Generate .d.ts declarations (esbuild doesn't emit them)
 import { execSync } from "child_process";
-execSync("tsc --emitDeclarationOnly --declaration --declarationMap false", {
-  stdio: "inherit",
-});
-rewriteRelativeImportExtensions("dist");
+import { shouldSkipDts } from "../../scripts/tsc-build.mjs";
+if (!shouldSkipDts()) {
+  // Generate .d.ts declarations (esbuild doesn't emit them)
+  execSync("tsc --emitDeclarationOnly --declaration --declarationMap false", {
+    stdio: "inherit",
+  });
+  rewriteRelativeImportExtensions("dist");
+}
 
-console.log("[Build] Complete: dist/index.js, dist/public-server.js, *.d.ts");
+console.log(
+  shouldSkipDts()
+    ? "[Build] Complete: dist/index.js, dist/public-server.js"
+    : "[Build] Complete: dist/index.js, dist/public-server.js, *.d.ts",
+);

@@ -192,6 +192,7 @@ mock.module("./captureHdrResources.js", () => ({
     hdrVideoStartTimes: new Map(),
     nativeHdrVideos: [],
     nativeHdrImages: [],
+    hdrDroppedEffects: [],
   }),
   probeHdrExtractionDims: async () => {},
 }));
@@ -444,6 +445,60 @@ describe("runCaptureSegmentedStage", () => {
     );
   });
 
+  it("asks for the checkpoints that match its first session's modes, and captures only the rest", async () => {
+    const captured: number[] = [];
+    const asked: unknown[] = [];
+    const result = await runCaptureSegmentedStage({
+      ...fakeStageInput({ totalFrames: 9 }),
+      segmentFrames: 3,
+      segmentDir: join(fixtureRoot, "candidates"),
+      sessionFactory: { create: async () => fakeSession(1, "beginframe", "drawelement") },
+      resumeCandidates: {
+        indices: new Set([0, 1]),
+        resolve: (modes) => {
+          asked.push(modes);
+          return new Set([0]);
+        },
+      },
+      deps: {
+        spawnEncoder: mock(async () => okEncoder()),
+        captureFrame: mock(async (_s: unknown, i: number) => {
+          captured.push(i);
+          return { buffer: Buffer.alloc(1) };
+        }),
+        concat: mock(async () => ({ success: true as const })),
+        closeSession: mock(async () => {}),
+      },
+    });
+    expect(result.success).toBe(true);
+    expect(asked).toEqual([{ captureMode: "drawelement", launchCaptureMode: "beginframe" }]);
+    expect(captured).toEqual([3, 4, 5, 6, 7, 8]);
+  });
+
+  it("opens a session to learn its modes when every segment is a checkpoint, then joins without capturing", async () => {
+    const create = mock(async () => fakeSession(1));
+    const captureFrame = mock(async () => ({ buffer: Buffer.alloc(1) }));
+    const concat = mock(async () => ({ success: true as const }));
+    const stableDir = join(fixtureRoot, "candidates-all");
+    const result = await runCaptureSegmentedStage({
+      ...fakeStageInput({ totalFrames: 3 }),
+      segmentFrames: 1,
+      segmentDir: stableDir,
+      sessionFactory: { create },
+      resumeCandidates: { indices: new Set([0, 1, 2]), resolve: () => new Set([0, 1, 2]) },
+      deps: { captureFrame, concat, closeSession: mock(async () => {}) },
+    });
+    expect(result.success).toBe(true);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(captureFrame).not.toHaveBeenCalled();
+    expect(concat).toHaveBeenCalledWith(
+      [0, 1, 2].map((i) => segmentOutputPath(stableDir, i)),
+      join(fixtureRoot, "video-only.mp4"),
+      undefined,
+      expect.anything(),
+    );
+  });
+
   it("can fall back when the first PENDING segment fails to spawn on a resume", async () => {
     // Segment 0 is already done, so segment 1 is the first one this run has to
     // capture; nothing new is on disk yet, so the plain streaming path is
@@ -456,6 +511,20 @@ describe("runCaptureSegmentedStage", () => {
       segmentFrames: 3,
       segmentDir: join(fixtureRoot, "stable2"),
       completedSegments: new Set([0]),
+      deps: { spawnEncoder },
+    });
+    expect(result).toEqual({ success: false });
+  });
+
+  it("can fall back when the first segment left to capture fails to spawn after a resume kept a checkpoint", async () => {
+    const spawnEncoder = mock(async () => {
+      throw new Error("ffmpeg missing");
+    });
+    const result = await runCaptureSegmentedStage({
+      ...fakeStageInput({ totalFrames: 6 }),
+      segmentFrames: 3,
+      segmentDir: join(fixtureRoot, "stable3"),
+      resumeCandidates: { indices: new Set([0]), resolve: () => new Set([0]) },
       deps: { spawnEncoder },
     });
     expect(result).toEqual({ success: false });

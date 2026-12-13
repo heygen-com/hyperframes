@@ -50,7 +50,7 @@ Underneath, HyperFrames is a free, open-source framework (Apache 2.0) for turnin
 | **Your coding agent or the CLI**       | Claude Code, Codex, Cursor, Gemini CLI and other agents, or the `hyperframes` CLI by hand.                                                                                | `npx skills add heygen-com/hyperframes`                                                                                                                                                                    |
 | **Claude, ChatGPT or Grok** (beta)     | Making a video in a chat, nothing to install. ChatGPT: Business, Enterprise and Edu workspaces.                                                                           | Connect [HyperFrames by HeyGen](https://hyperframes.heygen.com/guides/mcp?utm_source=github&utm_medium=readme), listed in [Claude's connector directory](https://claude.com/connectors/hyperframes-heygen) |
 
-[HyperFrames Studio](https://hyperframes.studio/studio?src=github-readme-plans-studio&utm_source=github&utm_medium=readme&utm_content=plans-studio) has a free plan, in the browser and in the app, with the HyperFrames agent included; a new web account gets up to 20,000 credits once. [Pro](https://hyperframes.studio/pricing?utm_source=github&utm_medium=readme&utm_content=plans-pricing) ($25 a month) adds top video, image, voice and music models (HeyGen Video 1, Seedance 2.5, Lyria 3 Pro and more) and 25,000 credits a month.
+[HyperFrames Studio](https://hyperframes.studio/download?src=github-readme-plans-studio&utm_source=github&utm_medium=readme&utm_content=plans-studio) has a free plan, in the browser and in the app, with the HyperFrames agent included; a new web account gets up to 20,000 credits once. [Pro](https://hyperframes.studio/pricing?utm_source=github&utm_medium=readme&utm_content=plans-pricing) ($25 a month) adds top video, image, voice and music models (HeyGen Video 1, Seedance 2.5, Lyria 3 Pro and more) and 25,000 credits a month.
 
 ## Made with HyperFrames
 
@@ -98,16 +98,24 @@ npx hyperframes skills update
 
 Then try: _Using `/hyperframes`, create a 10-second product intro with a fade-in title, a background video, and subtle background music._
 
-### Claude Code plugin
+### Agent skills marketplace
+
+Primary entry: [`.agents/plugins/marketplace.json`](.agents/plugins/marketplace.json). Point any agent that reads that file at this repo, then install `hyperframes@hyperframes`. Claude Code and Codex manifests are included for those agents; they are not required for the generic marketplace path.
 
 ```bash
+# Agents that use .agents/plugins/marketplace.json:
+# add heygen-com/hyperframes as a marketplace, then install hyperframes@hyperframes
+
+# Claude Code
 claude plugin marketplace add heygen-com/hyperframes
 claude plugin install hyperframes@hyperframes
+
+# Codex
+codex plugin marketplace add heygen-com/hyperframes
+codex plugin add hyperframes@hyperframes
 ```
 
-### Codex, Cursor, Gemini CLI, Copilot
-
-See the [plugin guide](https://hyperframes.heygen.com/guides/plugins?utm_source=github&utm_medium=readme).
+Cursor, Gemini CLI, Copilot, and updates: see the [plugin guide](https://hyperframes.heygen.com/guides/plugins?utm_source=github&utm_medium=readme).
 
 ### By hand, with the CLI
 
@@ -158,7 +166,7 @@ published links remain reachable.
 
 HyperFrames ships 9 skills. Make any video by asking for it; the `/hyperframes` skill carries the contract and the references (film, captions, overlays, motion, look). Read it first.
 
-The **core set** below is what `npx hyperframes skills update` installs and what the picker lists as "Core Skills". Install one skill with `npx skills add heygen-com/hyperframes --skill <name>`, or all 9 with `--all`. A non-interactive or agent run of `npx skills add` without `--skill` installs all 9. `npx hyperframes init` adds the core set only when it is missing and never touches a skill you already have; on-demand skills install with `npx hyperframes skills update <name>`.
+The **core set** below is what `npx hyperframes skills update` installs and what the picker lists as "Core Skills". Install one skill with `npx skills add heygen-com/hyperframes --skill <name>`, or all 9 skills with `--all`. A non-interactive or agent run of `npx skills add` without `--skill` installs all 9 skills. `npx hyperframes init` adds the core set only when it is missing and never touches a skill you already have; on-demand skills install with `npx hyperframes skills update <name>`.
 
 ### Core set
 

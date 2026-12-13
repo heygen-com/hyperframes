@@ -2,7 +2,11 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import type { Browser, Frame, Page } from "puppeteer-core";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
-import { closeTestChrome, launchTestChrome } from "../../../tests/chromeTestUtils";
+import {
+  closeTestChrome,
+  launchTestChromeWith,
+  openTestPage,
+} from "../../../tests/chromeTestUtils";
 import { buildStudioBundle } from "../../../tests/sealedPreviewHarness";
 import { PARITY_MODES as MODES } from "../../../tests/parityModes";
 import type { MountedPlayer } from "../../../tests/playerMount";
@@ -21,8 +25,9 @@ let bundle: string;
 let runtime: string;
 
 beforeAll(async () => {
-  browser = await launchTestChrome();
-  bundle = await buildStudioBundle([`export { mountPlayer } from "../tests/playerMount";`]);
+  [browser, bundle] = await launchTestChromeWith(() =>
+    buildStudioBundle([`export { mountPlayer } from "../tests/playerMount";`]),
+  );
   runtime = readFileSync(require.resolve("@hyperframes/core/runtime"), "utf8");
 });
 
@@ -49,7 +54,7 @@ const film = (head: string, body = "") => `<!doctype html><html><head>${head}
     </div>${body}</body></html>`;
 
 async function openStudio(mode: string, html: string, runtimeDelayMs = 0) {
-  const page: Page = await browser.newPage();
+  const page: Page = await openTestPage(browser);
   if (runtimeDelayMs) {
     const cdp = await page.createCDPSession();
     await cdp.send("Emulation.setUserAgentOverride", {
@@ -121,7 +126,7 @@ const state = (page: Page) =>
     return { sealed: m.sealed(), errors: m.errors, errorShown: m.errorShown() };
   });
 
-it.each(MODES)("Studio's preview loads and plays in a %s preview", async (mode) => {
+it.concurrent.each(MODES)("Studio's preview loads and plays in a %s preview", async (mode) => {
   const { page } = await openStudio(mode, film(RUNTIME_TAG));
   await shown(page);
   expect(await state(page)).toEqual({ sealed: mode === "sealed", errors: [], errorShown: false });
@@ -138,7 +143,7 @@ it.each(MODES)("Studio's preview loads and plays in a %s preview", async (mode) 
   await page.close();
 });
 
-it.each(MODES)(
+it.concurrent.each(MODES)(
   "a %s preview whose runtime answers after the player's load check still comes up",
   async (mode) => {
     const { page } = await openStudio(mode, film("", RUNTIME_AT_LOAD), RUNTIME_LATE_MS);

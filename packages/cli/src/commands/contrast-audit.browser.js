@@ -363,6 +363,122 @@ window.__contrastAuditPrepare = function () {
     };
   }
 
+  function clipsOverflow(value) {
+    return value === "hidden" || value === "clip" || value === "scroll" || value === "auto";
+  }
+
+  function makeRect(left, top, right, bottom) {
+    var width = Math.max(0, right - left);
+    var height = Math.max(0, bottom - top);
+    return {
+      x: left,
+      y: top,
+      left: left,
+      top: top,
+      right: left + width,
+      bottom: top + height,
+      width: width,
+      height: height,
+    };
+  }
+
+  function glyphRectOf(el, isSvgText) {
+    if (!isSvgText && typeof document.createRange === "function") {
+      var left = Infinity,
+        top = Infinity,
+        right = -Infinity,
+        bottom = -Infinity;
+      for (var i = 0; i < el.childNodes.length; i++) {
+        var child = el.childNodes[i];
+        if (child.nodeType !== 3 || !(child.textContent || "").trim()) continue;
+        var range = document.createRange();
+        range.selectNodeContents(child);
+        var rects = range.getClientRects();
+        for (var j = 0; j < rects.length; j++) {
+          var r = rects[j];
+          if (r.width <= 0.5 || r.height <= 0.5) continue;
+          if (r.left < left) left = r.left;
+          if (r.top < top) top = r.top;
+          if (r.right > right) right = r.right;
+          if (r.bottom > bottom) bottom = r.bottom;
+        }
+        range.detach();
+      }
+      if (right > left && bottom > top) return makeRect(left, top, right, bottom);
+    }
+    var box = el.getBoundingClientRect();
+    return makeRect(box.left, box.top, box.right, box.bottom);
+  }
+
+  function cropByOverflow(rect, node, style) {
+    var clipX = clipsOverflow(style.overflowX || style.overflow);
+    var clipY = clipsOverflow(style.overflowY || style.overflow);
+    if (!clipX && !clipY) return rect;
+    var box = node.getBoundingClientRect();
+    return makeRect(
+      clipX ? Math.max(rect.left, box.left) : rect.left,
+      clipY ? Math.max(rect.top, box.top) : rect.top,
+      clipX ? Math.min(rect.right, box.right) : rect.right,
+      clipY ? Math.min(rect.bottom, box.bottom) : rect.bottom,
+    );
+  }
+
+  function establishesFixedContainingBlock(style) {
+    var hasProp = function (value) {
+      return !!value && value !== "none";
+    };
+    if (
+      hasProp(style.transform) ||
+      hasProp(style.translate) ||
+      hasProp(style.rotate) ||
+      hasProp(style.scale) ||
+      hasProp(style.perspective) ||
+      hasProp(style.filter) ||
+      hasProp(style.backdropFilter || style.webkitBackdropFilter)
+    ) {
+      return true;
+    }
+    if (/\b(paint|layout|strict|content)\b/.test(style.contain || "")) return true;
+    if (
+      /\b(transform|translate|rotate|scale|perspective|filter|backdrop-filter)\b/.test(
+        style.willChange || "",
+      )
+    ) {
+      return true;
+    }
+    return style.containerType === "size" || style.containerType === "inline-size";
+  }
+
+  function containingBlockOf(el, style) {
+    var pos = style.position;
+    var anc = el.parentElement;
+    if (pos !== "absolute" && pos !== "fixed") {
+      return anc && anc !== document.body && anc !== document.documentElement ? anc : null;
+    }
+    while (anc && anc !== document.body && anc !== document.documentElement) {
+      var acs = getComputedStyle(anc);
+      if (pos === "absolute" && acs.position !== "static") return anc;
+      if (establishesFixedContainingBlock(acs)) return anc;
+      anc = anc.parentElement;
+    }
+    return null;
+  }
+
+  function cropToContainingOverflow(el, cs, rect) {
+    var cur = el;
+    var curStyle = cs;
+    while (cur) {
+      var cb = containingBlockOf(cur, curStyle);
+      if (!cb) break;
+      var cbStyle = getComputedStyle(cb);
+      rect = cropByOverflow(rect, cb, cbStyle);
+      if (rect.width < 8 || rect.height < 8) return rect;
+      cur = cb;
+      curStyle = cbStyle;
+    }
+    return rect;
+  }
+
   var out = [];
   var restores = [];
   var pending = [];
@@ -396,24 +512,11 @@ window.__contrastAuditPrepare = function () {
     // deliberately dim rail labels, ghost typography, texture text.
     if (el.closest && el.closest("[data-layout-ignore]")) continue;
 
-    // Text that has (nearly) left the canvas — a cursor exiting the frame, an
-    // element parked off-screen — is not readable content, and sampling its
-    // clamped edge reads whatever pixels happen to sit at the border (the
-    // classic false "white-on-white"). Require a minimally-visible on-canvas
-    // intersection before judging contrast; the layout audit separately owns
-    // off-canvas detection as its own finding class.
-    var vis = el.getBoundingClientRect();
-    var onX = Math.min(vis.right, window.innerWidth) - Math.max(vis.left, 0);
-    var onY = Math.min(vis.bottom, window.innerHeight) - Math.max(vis.top, 0);
-    if (onX < 8 || onY < 8) continue;
-
     var cs = getComputedStyle(el);
     if (cs.visibility === "hidden" || cs.display === "none") continue;
     if (parseFloat(cs.opacity) <= 0.01) continue;
-    // Also skip when an ANCESTOR is effectively invisible (opacity≈0 / hidden / display:none).
-    // Karaoke captions keep every word at opacity 1 but toggle the GROUP's opacity per beat,
-    // so an inactive word's OWN opacity is 1 — only an ancestor reveals it's hidden. Without
-    // this, the hidden caption words flood the audit with false ~1:1 contrast warnings.
+
+    // Skip when an ancestor is hidden (DOM inheritance applies regardless of containing block).
     var anc = el.parentElement,
       ancHidden = false;
     while (anc && anc !== document.body) {
@@ -429,9 +532,19 @@ window.__contrastAuditPrepare = function () {
       anc = anc.parentElement;
     }
     if (ancHidden) continue;
-    var rect = el.getBoundingClientRect();
+
+    var isSvgText = isSvgTextElement(el);
+    var rawRect = glyphRectOf(el, isSvgText);
+    var rect = makeRect(
+      Math.max(rawRect.left, 0),
+      Math.max(rawRect.top, 0),
+      Math.min(rawRect.right, window.innerWidth),
+      Math.min(rawRect.bottom, window.innerHeight),
+    );
+    rect = cropByOverflow(rect, el, cs);
     if (rect.width < 8 || rect.height < 8) continue;
-    if (rect.right <= 0 || rect.bottom <= 0) continue;
+    rect = cropToContainingOverflow(el, cs, rect);
+    if (rect.width < 8 || rect.height < 8) continue;
     if (isClippedAway(el, rect)) continue;
     // The layout audit's explicit occlusion opt-out means this text is allowed
     // to sit behind another scene. Skip contrast only while every probe point
@@ -440,7 +553,6 @@ window.__contrastAuditPrepare = function () {
 
     // SVG text paints `fill`, not `color`. A gradient fill is judged by its weakest stop; a pattern
     // or a missing reference has no colour to judge, so the text is skipped.
-    var isSvgText = isSvgTextElement(el);
     var fgStops = isSvgText ? gradientStops(cs.fill) : null;
     if (fgStops && !fgStops.length) continue;
     var fg = fgStops

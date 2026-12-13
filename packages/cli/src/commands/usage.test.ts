@@ -1,10 +1,13 @@
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { promisify } from "node:util";
 import type { CommandDef } from "citty";
 import { expect, it, vi } from "vitest";
 import { showUsage } from "../help.js";
+
+const execFileAsync = promisify(execFile);
 
 const loads = vi.hoisted(() => ({ harnessUsage: 0 }));
 vi.mock("../utils/harnessUsage.js", async (original) => {
@@ -26,7 +29,7 @@ const fixtureTiers: Record<string, string> = {
   grok: "SuperGrok",
 };
 
-it.each(
+it.concurrent.each(
   [
     {
       harness: "claude-code",
@@ -98,7 +101,7 @@ it.each(
   }),
 )(
   "prints the real $harness CLI usage and subscription tier without exposing tokens",
-  ({ harness, path, auth, url, response, settingsFail, missingTier }) => {
+  async ({ harness, path, auth, url, response, settingsFail, missingTier }) => {
     const profile = mkdtempSync(join(tmpdir(), "hf-usage-"));
     try {
       const originalAuth = JSON.stringify(auth);
@@ -125,7 +128,7 @@ it.each(
         "USE_STAGING_OAUTH",
       ])
         delete env[key];
-      const stdout = execFileSync(
+      const { stdout } = await execFileAsync(
         process.execPath,
         [
           "--import",
@@ -166,7 +169,7 @@ it.each(
   },
 );
 
-it.each([
+it.concurrent.each([
   {
     harness: "codex",
     auth: { tokens: { access_token: "fixture.eyJleHAiOjF9.signature" } },
@@ -199,14 +202,14 @@ it.each([
   },
 ])(
   "keeps $harness $reason unknown without requests or auth writes",
-  ({ harness, auth, reason }) => {
+  async ({ harness, auth, reason }) => {
     const profile = mkdtempSync(join(tmpdir(), "hf-usage-"));
     try {
       const authFile = join(profile, "auth.json");
       const originalAuth = JSON.stringify(auth);
       writeFileSync(authFile, originalAuth);
       const requests = join(profile, "requests.jsonl");
-      const stdout = execFileSync(
+      const { stdout } = await execFileAsync(
         process.execPath,
         [
           "--import",

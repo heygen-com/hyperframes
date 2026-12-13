@@ -16,6 +16,8 @@ import {
   previewClipManifest,
   previewClipParents,
   previewEditingClient,
+  onPreviewClientRetired,
+  retirePreviewEditingClient,
   previewFrameOpaque,
   previewRequest,
   onPreviewRequestMiss,
@@ -686,6 +688,25 @@ describe("previewEditingClient", () => {
     }
     reply = { clipManifest: { clips: [], durationInFrames: Infinity } };
     expect(await previewClipManifest(iframe)).toBeNull();
+  });
+
+  it("notifies onPreviewClientRetired once on retire or load, immediately if already retired, and respects unsubscribe", () => {
+    const { iframe } = servedFrame(() => ({ waited: false }));
+    const client = previewEditingClient(iframe);
+    const active = vi.fn();
+    const removed = vi.fn();
+    onPreviewClientRetired(client, active);
+    const off = onPreviewClientRetired(client, removed);
+    off();
+
+    retirePreviewEditingClient(iframe);
+    retirePreviewEditingClient(iframe);
+    expect(active).toHaveBeenCalledTimes(1);
+    expect(removed).not.toHaveBeenCalled();
+
+    const late = vi.fn();
+    onPreviewClientRetired(client, late);
+    expect(late).toHaveBeenCalledTimes(1);
   });
 });
 

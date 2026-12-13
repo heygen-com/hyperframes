@@ -308,11 +308,25 @@ function checkEnvironment(): CheckResult {
   return { ok: true, detail: parts.join(" \u00B7 ") };
 }
 
-async function checkWhisper(): Promise<CheckResult> {
-  const { findWhisper, getInstallInstructions } = await import("../whisper/manager.js");
+export async function checkWhisper(): Promise<CheckResult> {
+  const { findWhisper, getInstallInstructions, whisperAutoInstallMethod } =
+    await import("../whisper/manager.js");
   const result = findWhisper();
   if (result) {
     return { ok: true, detail: result.executablePath };
+  }
+  const autoInstall = whisperAutoInstallMethod();
+  if (autoInstall === "brew") {
+    return {
+      ok: true,
+      detail: "Not installed yet (installs via Homebrew on first transcription)",
+    };
+  }
+  if (autoInstall === "build") {
+    return {
+      ok: true,
+      detail: "Not installed yet (auto-builds whisper.cpp on first transcription)",
+    };
   }
   return {
     ok: false,

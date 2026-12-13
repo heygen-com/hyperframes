@@ -36,10 +36,12 @@ import { afterStudioPendingEdits, isStudioEditSaving } from "../../utils/studioP
 import { usePlayerStore } from "../store/playerStore";
 import { READY_TIMEOUT_CAUSE, useShadowReloadRetry } from "./useShadowReloadRetry";
 import { hostStepWithin } from "./hostStepWithin";
+import { stageUnseen } from "./stageUnseen";
+import { seenTimeout, setPreviewStageUnseen } from "../lib/seenTimeout";
 
 // One wait budget for a shadow: the player's 8s asset cap plus its 0.42s loader fade
 // leaves about 6.5s for the document load and runtime boot. Nothing shorter may fail the swap.
-// Spent only while frames are drawn (readiness needs them); a hidden tab or a covered Linux window draws none.
+// Spent only while frames are drawn (readiness needs them); a hidden tab or stage, or covered Linux window, draws none.
 export const SHADOW_READY_TIMEOUT_MS = 15_000;
 // A busy machine can need more than one budget; the shadow keeps loading for this many before it is dropped.
 export const SHADOW_READY_BUDGETS = 3;
@@ -88,10 +90,6 @@ function firstErrorFrom(iframe: HTMLIFrameElement | null): string {
 function hyperframesPlayerOf(iframe: HTMLIFrameElement): Element | null {
   const root = iframe.getRootNode();
   return root instanceof ShadowRoot ? root.host : null;
-}
-
-function isDocumentHidden(): boolean {
-  return typeof document !== "undefined" && document.visibilityState === "hidden";
 }
 
 type UseShadowPreviewReloadParams = Omit<
@@ -146,9 +144,9 @@ export function useShadowPreviewReload({
   onReloadFailedRef.current = onReloadFailed;
   const handOverPlaybackRef = useRef(handOverPlayback);
   handOverPlaybackRef.current = handOverPlayback;
-  const readyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const stopReadyTimerRef = useRef<() => void>(() => {});
   const budgetsSpentRef = useRef(0);
-  // The shadow still owed a wait budget, so a hidden tab can resume it when it becomes visible.
+  // The shadow still owed a wait budget, so a host step or a reattached frame can arm it again.
   const budgetGenRef = useRef<number | null>(null);
   const shadowFrameLeftPageRef = useRef(false);
   const cancelPendingLoadRef = useRef<() => void>(() => {});
@@ -198,7 +196,7 @@ export function useShadowPreviewReload({
   }, [iframeRef]);
 
   const stopPendingShadow = useCallback(() => {
-    clearTimeout(readyTimerRef.current);
+    stopReadyTimerRef.current();
     budgetGenRef.current = null;
     shadowFrameLeftPageRef.current = false;
     cancelPendingLoadRef.current();
@@ -252,7 +250,7 @@ export function useShadowPreviewReload({
 
   const waitThenRetry = useCallback(
     (gen: number, why: string, wait: (retry: () => void) => () => void) => {
-      clearTimeout(readyTimerRef.current);
+      stopReadyTimerRef.current();
       budgetGenRef.current = null;
       stopHoldRef.current();
       logReload("shadow-held", { gen, why });
@@ -303,7 +301,7 @@ export function useShadowPreviewReload({
       const step = beforePromoteRef.current;
       if (step && hostStepRef.current?.gen !== gen) {
         hostStepRef.current = { gen, settled: false };
-        clearTimeout(readyTimerRef.current);
+        stopReadyTimerRef.current();
         void hostStepWithin(step, shadow).then(() => {
           if (hostStepRef.current?.gen !== gen) return;
           hostStepRef.current = { gen, settled: true };
@@ -412,21 +410,10 @@ export function useShadowPreviewReload({
 
   const armReadyTimer = useCallback(
     (gen: number) => {
-      clearTimeout(readyTimerRef.current);
-      if (isDocumentHidden() || shadowFrameLeftPageRef.current) return;
-      let drew = false;
-      let starved = false;
-      requestAnimationFrame(() => {
-        if (!starved) drew = true;
-        else if (budgetGenRef.current === gen) armReadyTimerRef.current(gen);
-      });
-      readyTimerRef.current = setTimeout(() => {
+      stopReadyTimerRef.current();
+      if (shadowFrameLeftPageRef.current) return;
+      const spent = () => {
         if (gen !== shadowGenRef.current) return;
-        if (!drew) {
-          starved = true;
-          logReload("shadow-starved", { gen });
-          return;
-        }
         const frame = shadowIframeRef.current;
         if (frame && !frame.isConnected) {
           shadowFrameLeftPageRef.current = true;
@@ -445,7 +432,10 @@ export function useShadowPreviewReload({
           return;
         }
         failShadow(gen, READY_TIMEOUT_CAUSE);
-      }, SHADOW_READY_TIMEOUT_MS);
+      };
+      stopReadyTimerRef.current = seenTimeout(SHADOW_READY_TIMEOUT_MS, spent, (why) =>
+        logReload(`shadow-${why}`, { gen }),
+      );
     },
     [failShadow],
   );
@@ -548,20 +538,11 @@ export function useShadowPreviewReload({
     setPreviewReloading(false);
   }, [retry, stopPendingShadow, isRefreshingRef, pendingSeekRef, dropRestoring]);
 
-  // Hiding the tab pauses the budget; showing it again restarts the full budget for a pending shadow.
   useMountEffect(() => {
     mountedRef.current = true;
-    const onVisibilityChange = () => {
-      if (isDocumentHidden()) {
-        clearTimeout(readyTimerRef.current);
-        return;
-      }
-      const gen = budgetGenRef.current;
-      if (gen != null && gen === shadowGenRef.current) armReadyTimerRef.current(gen);
-    };
-    document.addEventListener("visibilitychange", onVisibilityChange);
+    const forgetStage = setPreviewStageUnseen(() => stageUnseen(iframeRef.current));
     return () => {
-      document.removeEventListener("visibilitychange", onVisibilityChange);
+      forgetStage();
       mountedRef.current = false;
       retry.cancel();
       stopPendingShadow();

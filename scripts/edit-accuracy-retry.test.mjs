@@ -163,6 +163,10 @@ test("the parity row reads the sealed runs judged against this head's unsealed v
     "utf8",
   );
   assert.match(action, /run sealed .* --edit-accuracy "\$GATES\/sealed\/cross\/gate\.json"/);
+  assert.match(
+    action,
+    /from-reports .* --edit-accuracy-sealed "\$GATES\/sealed\/cross\/gate\.json"/,
+  );
 });
 
 test('a sealed-only step matches the preview list, not the substring in "unsealed"', () => {

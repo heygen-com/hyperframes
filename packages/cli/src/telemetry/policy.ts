@@ -1,5 +1,6 @@
 import { telemetryOptOutVariable } from "../media-use/lib/telemetry-opt-out.mjs";
 import { isDevMode } from "../utils/env.js";
+import { isManagedCloudSandbox } from "../utils/attendedTerminal.js";
 import { POSTHOG_API_KEY } from "./posthogKey.js";
 
 export type TelemetryStatusSource =
@@ -7,6 +8,7 @@ export type TelemetryStatusSource =
   | "HYPERFRAMES_NO_TELEMETRY"
   | "DO_NOT_TRACK"
   | "dev_mode"
+  | "managed_sandbox"
   | "telemetry_disabled_build";
 
 export type TelemetryStatus = {
@@ -24,6 +26,7 @@ export function telemetryRuntimeOverride(): Exclude<TelemetryStatusSource, "conf
   if (isDevMode()) {
     return "dev_mode";
   }
+  if (isManagedCloudSandbox()) return "managed_sandbox";
   if (!POSTHOG_API_KEY.startsWith("phc_")) {
     return "telemetry_disabled_build";
   }

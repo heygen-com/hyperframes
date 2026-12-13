@@ -5,6 +5,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
 
 const TEST_FILE = /^packages\/[^/]+\/.+\.(test|spec)\.(ts|tsx|mjs)$/;
 const RETRY_ADDED =
@@ -200,11 +201,34 @@ function printList(files) {
   appendFileSync(process.env.GITHUB_OUTPUT ?? "/dev/null", `any=${files.length > 0}\n`);
 }
 
+const USAGE = "usage: flake-gate.mjs --base <sha> [--list]";
+
+function options() {
+  const flags = { base: { type: "string" }, list: { type: "boolean" }, help: { type: "boolean" } };
+  let values;
+  try {
+    ({ values } = parseArgs({ args: process.argv.slice(2), options: flags, strict: true }));
+  } catch (error) {
+    console.error(`${error.message}\n${USAGE}`);
+    process.exit(2);
+  }
+  if (values.help) {
+    console.log(USAGE);
+    process.exit(0);
+  }
+  if (!values.base) {
+    console.error(`--base is required\n${USAGE}`);
+    process.exit(2);
+  }
+  return values;
+}
+
 function main() {
-  const base = process.argv[process.argv.indexOf("--base") + 1];
+  const { base: named, list } = options();
+  const base = git("merge-base", named, "HEAD").trim();
   const files = selectTestFiles(git("diff", "-M", "--name-status", base, "HEAD", "--", "packages"));
   rejectRetries(base);
-  if (process.argv.includes("--list")) return printList(files);
+  if (list) return printList(files);
   const burners = startBurners();
   let failures;
   try {

@@ -322,6 +322,20 @@ Short format
     const { words } = loadTranscript(path);
     expect(words.map((w) => w.id)).toEqual(["keep-me", "w1", "w2"]);
   });
+
+  it("keeps missing word ids distinct from ids on earlier and later words", () => {
+    const input = ["w2", "", undefined, "w1", "w5"].map((id, i) => ({
+      id,
+      text: String(i),
+      start: i,
+      end: i + 1,
+    }));
+    const { words } = loadTranscript(tmpFile("edited.json", JSON.stringify(input)));
+    const ids = words.map((word) => word.id);
+    expect(new Set(ids).size).toBe(input.length);
+    expect([ids[0], ids[3], ids[4]]).toEqual(["w2", "w1", "w5"]);
+    expect(loadTranscript(tmpFile("again.json", JSON.stringify(words))).words).toEqual(words);
+  });
 });
 
 describe("subtitle line endings", () => {

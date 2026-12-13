@@ -35,11 +35,17 @@ describe("isNavigationTimeoutError", () => {
   });
 });
 
+const setCacheEnabled = vi.fn().mockResolvedValue(undefined);
+
 describe("navigateForCapture", () => {
   it("returns after networkidle2 when the page settles", async () => {
     const response = { status: () => 200 };
     const goto = vi.fn().mockResolvedValue(response);
-    const result = await navigateForCapture({ goto }, "https://example.com", 120_000);
+    const result = await navigateForCapture(
+      { goto, setCacheEnabled },
+      "https://example.com",
+      120_000,
+    );
 
     expect(result).toEqual({
       response,
@@ -61,7 +67,11 @@ describe("navigateForCapture", () => {
       .mockRejectedValueOnce(new TimeoutError("Navigation timeout of 30000 ms exceeded"))
       .mockResolvedValueOnce(response);
 
-    const result = await navigateForCapture({ goto }, "https://www.yahoo.com/", 120_000);
+    const result = await navigateForCapture(
+      { goto, setCacheEnabled },
+      "https://www.yahoo.com/",
+      120_000,
+    );
 
     expect(result).toEqual({
       response,
@@ -91,7 +101,7 @@ describe("navigateForCapture", () => {
         .mockRejectedValueOnce(new TimeoutError("Navigation timeout of 30000 ms exceeded"))
         .mockResolvedValueOnce(response);
 
-      await navigateForCapture({ goto }, "https://www.yahoo.com/", totalTimeoutMs);
+      await navigateForCapture({ goto, setCacheEnabled }, "https://www.yahoo.com/", totalTimeoutMs);
 
       expect(goto).toHaveBeenNthCalledWith(1, "https://www.yahoo.com/", {
         waitUntil: "networkidle2",
@@ -108,7 +118,9 @@ describe("navigateForCapture", () => {
     const err = new Error("net::ERR_CONNECTION_REFUSED");
     const goto = vi.fn().mockRejectedValue(err);
 
-    await expect(navigateForCapture({ goto }, "https://example.com", 120_000)).rejects.toBe(err);
+    await expect(
+      navigateForCapture({ goto, setCacheEnabled }, "https://example.com", 120_000),
+    ).rejects.toBe(err);
     expect(goto).toHaveBeenCalledTimes(1);
   });
 
@@ -116,7 +128,9 @@ describe("navigateForCapture", () => {
     const err = new TimeoutError("Navigation timeout of 10000 ms exceeded");
     const goto = vi.fn().mockRejectedValue(err);
 
-    await expect(navigateForCapture({ goto }, "https://example.com", 10_000)).rejects.toBe(err);
+    await expect(
+      navigateForCapture({ goto, setCacheEnabled }, "https://example.com", 10_000),
+    ).rejects.toBe(err);
     expect(goto).toHaveBeenCalledWith("https://example.com", {
       waitUntil: "networkidle2",
       timeout: 10_000,
@@ -502,7 +516,7 @@ describe("settleAcrossNavigation", () => {
 describe("a proxy that was in the way", () => {
   const failWith = async (message: string, url = "https://shop.example.com/") => {
     const goto = vi.fn().mockRejectedValue(new Error(message));
-    return (await navigateForCapture({ goto }, url, 120_000).then(
+    return (await navigateForCapture({ goto, setCacheEnabled }, url, 120_000).then(
       () => undefined,
       (err: unknown) => err,
     )) as Error;
@@ -540,9 +554,9 @@ describe("a proxy that was in the way", () => {
       .fn()
       .mockRejectedValueOnce(new TimeoutError("Navigation timeout of 30000 ms exceeded"))
       .mockRejectedValueOnce(new Error("net::ERR_TUNNEL_CONNECTION_FAILED at https://a.example/"));
-    await expect(navigateForCapture({ goto }, "https://a.example/", 120_000)).rejects.toThrow(
-      /proxy refused the connection to a\.example/,
-    );
+    await expect(
+      navigateForCapture({ goto, setCacheEnabled }, "https://a.example/", 120_000),
+    ).rejects.toThrow(/proxy refused the connection to a\.example/);
   });
 
   it("tells a file URL apart from a page when the browser turns it into a download", async () => {
@@ -550,7 +564,7 @@ describe("a proxy that was in the way", () => {
       .fn()
       .mockRejectedValue(new Error("net::ERR_ABORTED at https://cdn.example/arabic.woff2"));
     await expect(
-      navigateForCapture({ goto }, "https://cdn.example/arabic.woff2", 120_000),
+      navigateForCapture({ goto, setCacheEnabled }, "https://cdn.example/arabic.woff2", 120_000),
     ).rejects.toThrow(
       /cdn\.example stopped loading as a page.*file download such as a font.*assets\/fonts.*net::ERR_ABORTED/,
     );
@@ -560,6 +574,8 @@ describe("a proxy that was in the way", () => {
     const name = new Error("net::ERR_NAME_NOT_RESOLVED at https://nope.example/");
     expect(explainProxyRefusal(name, "https://nope.example/")).toBe(name);
     const goto = vi.fn().mockRejectedValue(name);
-    await expect(navigateForCapture({ goto }, "https://nope.example/", 120_000)).rejects.toBe(name);
+    await expect(
+      navigateForCapture({ goto, setCacheEnabled }, "https://nope.example/", 120_000),
+    ).rejects.toBe(name);
   });
 });

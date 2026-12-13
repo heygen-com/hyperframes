@@ -140,6 +140,7 @@ function givenIn(answer: Answer): Json {
       cut
         ? "the answer was cut off before any of it was written: answer shorter"
         : "the answer was empty",
+      "bad_answer",
     );
   if (/^\W*SKIP\W*$/i.test(answer.text.trim())) return "SKIP";
   if (/^\W*OK\W*$/i.test(answer.text.trim())) return "OK";
@@ -148,6 +149,7 @@ function givenIn(answer: Answer): Json {
   } catch {
     throw new Refused(
       cut ? "the answer was cut off before it ended: answer shorter" : "the answer holds no JSON",
+      "bad_answer",
     );
   }
 }

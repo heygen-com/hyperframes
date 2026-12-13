@@ -10,6 +10,7 @@ import {
   distributeFrames,
   distributeFramesInterleaved,
   expectedFramesForTask,
+  resolveInterleaveBlockSize,
   flagSilentWorkerExits,
   formatPoolFailure,
   formatWorkerFailure,
@@ -134,6 +135,64 @@ describe("shrinkTasks", () => {
     const before = structuredClone(tasks);
     expect(shrinkTasks(tasks, 2)).toBe(false);
     expect(tasks).toEqual(before);
+  });
+
+  it("re-splits a block-interleaved pool while preserving blockSize and disjoint frame coverage", () => {
+    const tasks = distributeFramesInterleaved(75, 4, "/tmp/work", 10, 8);
+    expect(tasks.map((t) => [t.startFrame, t.frameStride, t.frameBlockSize])).toEqual([
+      [10, 32, 8],
+      [18, 32, 8],
+      [26, 32, 8],
+      [34, 32, 8],
+    ]);
+    expect(shrinkTasks(tasks, 2)).toBe(true);
+    expect(tasks.map((t) => [t.startFrame, t.frameStride, t.frameBlockSize])).toEqual([
+      [10, 16, 8],
+      [18, 16, 8],
+    ]);
+    const visited = tasks.flatMap((t) => {
+      const out: number[] = [];
+      const stride = t.frameStride ?? 1;
+      const block = t.frameBlockSize ?? 1;
+      for (let b = t.startFrame; b < t.endFrame; b += stride) {
+        for (let f = b; f < Math.min(b + block, t.endFrame); f++) out.push(f);
+      }
+      expect(expectedFramesForTask(t)).toBe(out.length);
+      return out;
+    });
+    expect(visited.sort((a, b) => a - b)).toEqual(Array.from({ length: 75 }, (_, i) => 10 + i));
+  });
+});
+
+describe("block-interleaved streaming distribution", () => {
+  it("clamps resolveInterleaveBlockSize to 16 and keeps every worker busy on short renders", () => {
+    expect(resolveInterleaveBlockSize(450, 4)).toBe(16);
+    expect(resolveInterleaveBlockSize(12, 4)).toBe(3);
+    expect(resolveInterleaveBlockSize(3, 4)).toBe(1);
+    expect(resolveInterleaveBlockSize(100, 1)).toBe(1);
+  });
+
+  it("partitions every frame and verify sample index exactly once across uneven remainders", () => {
+    for (const [total, workers, block] of [
+      [9, 4, 2],
+      [10, 4, 2],
+      [64, 4, 16],
+      [168, 4, 16],
+      [450, 4, 16],
+      [100, 3, 16],
+    ] as const) {
+      const tasks = distributeFramesInterleaved(total, workers, "/tmp/work", 5, block);
+      const allFrames = Array.from({ length: total }, (_, i) => 5 + i);
+      const selected = tasks.flatMap((t) => selectVerifySampleIndicesForTask(allFrames, t));
+      expect(selected.sort((a, b) => a - b)).toEqual(allFrames);
+      const expectedSum = tasks.reduce((sum, t) => sum + expectedFramesForTask(t), 0);
+      expect(expectedSum).toBe(total);
+      for (const task of tasks) {
+        expect(expectedFramesForTask(task)).toBe(
+          selectVerifySampleIndicesForTask(allFrames, task).length,
+        );
+      }
+    }
   });
 });
 

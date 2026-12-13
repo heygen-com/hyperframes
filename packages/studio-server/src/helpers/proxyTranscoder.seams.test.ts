@@ -119,4 +119,32 @@ describe("resolveProxy keeping picture and sound together across the seams of a 
     },
     120_000,
   );
+
+  // Like a browser recording, the joined rates leave no frame rate, so it reads as its 1000/1 timebase.
+  it.skipIf(!realFfmpeg || !findFfBinary("ffprobe")).each([5, LONG_SECONDS])(
+    "keeps the frames of an unevenly timed %i s recording, not one per millisecond",
+    async (seconds) => {
+      const { sourcePath, proxyPath } = await realCopyOf("recording.webm", (path) =>
+        execFileSync(realFfmpeg!, [
+          ...["-v", "error", "-f", "lavfi", "-i", `testsrc2=s=64x36:r=10:d=${seconds / 2}`],
+          ...["-f", "lavfi", "-i", `testsrc2=s=64x36:r=7:d=${seconds / 2}`],
+          ...["-filter_complex", "[0:v][1:v]concat=n=2:v=1[v]", "-map", "[v]"],
+          ...["-c:v", "libvpx", "-b:v", "200k", path],
+        ]),
+      );
+      const frames = (path: string) =>
+        Number(
+          execFileSync(findFfBinary("ffprobe")!, [
+            ...["-v", "error", "-count_packets", "-select_streams", "v:0"],
+            ...["-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", "--", path],
+          ])
+            .toString()
+            .trim(),
+        );
+      const source = frames(sourcePath);
+      expect(source).toBeGreaterThan(seconds * 8);
+      expect(Math.abs(frames(proxyPath) - source)).toBeLessThanOrEqual(2);
+    },
+    180_000,
+  );
 });

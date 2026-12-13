@@ -1,5 +1,5 @@
 import type { BrowserGpuMode } from "../browser/gpuPolicy.js";
-import { terminalLines, terminalText } from "@hyperframes/core";
+import { terminalLines, terminalText } from "@hyperframes/core/terminal-text";
 import { c } from "./colors.js";
 import { recordFailure } from "../utils/jsonError.js";
 

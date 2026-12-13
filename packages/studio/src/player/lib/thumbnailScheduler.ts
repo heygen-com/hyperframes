@@ -69,7 +69,7 @@ interface ThumbnailEntry {
   cached: boolean;
   lastAccess: number;
   snapshot: ThumbnailSnapshot;
-  /** Aborted by the preview-reload hold, to run again once the hold lifts. */
+  /** Aborted by a reload, hidden-page, or playback hold, to run again once the hold lifts. */
   preempted: boolean;
 }
 
@@ -237,7 +237,14 @@ export class ThumbnailScheduler {
   setPlaybackActive(active: boolean): void {
     if (this.playbackActive === active) return;
     this.playbackActive = active;
-    if (!active) this.pump();
+    if (!active) {
+      this.pump();
+      return;
+    }
+    for (const entry of this.entries.values()) {
+      if (entry.state !== "loading" || !this.isHeldByPlayback(entry)) continue;
+      this.preempt(entry);
+    }
   }
 
   setPageHidden(hidden: boolean): void {
@@ -312,15 +319,19 @@ export class ThumbnailScheduler {
     }
   }
 
+  private isHeldByPlayback(entry: ThumbnailEntry): boolean {
+    return (
+      this.playbackActive &&
+      entry.request.kind === "video" &&
+      this.entryPriority(entry) < PRIORITY_SCORE.interaction
+    );
+  }
+
   private isHeld(entry: ThumbnailEntry): boolean {
     const { kind, rich } = entry.request;
     if (this.scrolling && rich) return true;
     if (this.previewReloading && kind === "composition") return true;
-    return (
-      this.playbackActive &&
-      kind === "video" &&
-      this.entryPriority(entry) < PRIORITY_SCORE.interaction
-    );
+    return this.isHeldByPlayback(entry);
   }
 
   private start(entry: ThumbnailEntry, bucket: "video" | "composition" | "general"): void {

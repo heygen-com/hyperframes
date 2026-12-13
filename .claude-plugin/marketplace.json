@@ -11,6 +11,16 @@
       "source": "./",
       "description": "Recommended: all published HyperFrames skills in one versioned bundle. Create and render videos from HTML: the contract, film, captions, overlays, motion and look references, the CLI, the registry, media, Figma, slideshows and Remotion ports.",
       "homepage": "https://hyperframes.heygen.com",
+      "category": "development",
+      "keywords": [
+        "hyperframes",
+        "video",
+        "html",
+        "animation",
+        "composition",
+        "captions",
+        "agent-skills"
+      ],
       "license": "Apache-2.0"
     },
     {
@@ -18,7 +28,9 @@
       "source": "./",
       "description": "Legacy core-only installation. For the release-managed bundle of every skill, install hyperframes@hyperframes and then uninstall core-skills@hyperframes.",
       "homepage": "https://hyperframes.heygen.com",
+      "category": "development",
       "license": "Apache-2.0",
+      "strict": true,
       "skills": [
         "./skills/hyperframes",
         "./skills/hyperframes-cli",

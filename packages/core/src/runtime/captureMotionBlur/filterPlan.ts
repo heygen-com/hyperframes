@@ -9,7 +9,7 @@
  */
 
 import type { MoverFrame } from "./composite";
-import type { Affine } from "./pose";
+import { type Affine, pickTaps, tapsForTravel } from "./pose";
 
 export interface FilterPlan {
   /** One per tap: where that copy of the element sits, in its own px. */
@@ -32,6 +32,12 @@ const centre = (m: Affine, w: number, h: number): [number, number] => [
   m.a * (w / 2) + m.c * (h / 2) + m.e,
   m.b * (w / 2) + m.d * (h / 2) + m.f,
 ];
+const pairable = (n: number): number => 2 ** Math.ceil(Math.log2(n));
+const pathOf = (points: Array<[number, number]>): number =>
+  points.reduce((sum, [x, y], i) => {
+    const [px, py] = points[i - 1] ?? [x, y];
+    return sum + Math.hypot(x - px, y - py);
+  }, 0);
 
 export function planFilter(frame: MoverFrame, pad: number, frameW: number): FilterPlan | null {
   const { w, h, now, taps } = frame;
@@ -40,21 +46,16 @@ export function planFilter(frame: MoverFrame, pad: number, frameW: number): Filt
   if (taps.length < 2 || !(scale > 1e-4)) return null;
 
   const here = centre(now, w, h);
-  const points = taps.map((m) => centre(m, w, h));
+  const all = taps.map((m) => centre(m, w, h));
+  const path = pathOf(all);
+  const copies = path < MIN_TRAVEL ? 1 : pairable(tapsForTravel(path));
+  const points = pickTaps(all, copies);
   const offsets = points.map(([x, y]): [number, number] => {
     const dx = x - here[0];
     const dy = y - here[1];
     return [(now.d * dx - now.c * dy) / det, (-now.b * dx + now.a * dy) / det];
   });
-
-  let path = 0;
-  for (let i = 1; i < points.length; i++) {
-    path += Math.hypot(
-      (points[i]?.[0] ?? 0) - (points[i - 1]?.[0] ?? 0),
-      (points[i]?.[1] ?? 0) - (points[i - 1]?.[1] ?? 0),
-    );
-  }
-  const step = path / (points.length - 1);
+  const step = points.length > 1 ? pathOf(points) / (points.length - 1) : 0;
 
   const turn = Math.max(
     ...taps.map((m) => Math.abs(wrap(Math.atan2(m.b, m.a) - Math.atan2(now.b, now.a)))),

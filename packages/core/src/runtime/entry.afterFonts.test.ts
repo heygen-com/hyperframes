@@ -151,6 +151,35 @@ describe("runtime entry: composition scripts after web fonts", () => {
     vi.unstubAllGlobals();
   });
 
+  it("runs each waiting script as it was served, though an earlier one rewrote its text and type", async () => {
+    serveFonts(Promise.resolve(), []);
+    const rewrite =
+      'var later = document.getElementById("later");' +
+      `later.textContent = ${JSON.stringify(logs("rewritten"))};` +
+      'later.setAttribute("type", "module");';
+    document.body.innerHTML =
+      `<output id="log"></output>` +
+      `<script type="${AFTER_FONTS_SCRIPT_TYPE}">${logs("a")}${rewrite}</script>` +
+      `<script id="later" type="${AFTER_FONTS_SCRIPT_TYPE}">${logs("b")}</script>`;
+
+    await parseThenLoad();
+    await vi.waitFor(() => expect(window.__player).toBeDefined());
+    expect(log()).toBe("a b ");
+  });
+
+  it("keeps an empty script waiting, so text put into it later never runs", async () => {
+    serveFonts(Promise.resolve(), []);
+    document.body.innerHTML =
+      `<output id="log"></output>` +
+      `<script id="empty" type="${AFTER_FONTS_SCRIPT_TYPE}"></script>` +
+      `<script type="${AFTER_FONTS_SCRIPT_TYPE}">${logs("a")}</script>`;
+
+    await parseThenLoad();
+    await vi.waitFor(() => expect(window.__player).toBeDefined());
+    expect(log()).toBe("a ");
+    expect(document.getElementById("empty")?.getAttribute("type")).toBe(AFTER_FONTS_SCRIPT_TYPE);
+  });
+
   it("keeps an addEventListener wrapper a deferred script installs while its load events are held", async () => {
     serveFonts(Promise.resolve(), []);
     document.body.innerHTML =

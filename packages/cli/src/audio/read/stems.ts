@@ -31,8 +31,8 @@ import { isPlainFile, isPlainName, isRealFolder, makeRealFolder } from "../cache
 /**
  * Upload 192 kb/s stereo MP3 through the service origin's direct-upload routes, then POST
  * `{ version: 1, audio: { type: "asset_id", asset_id } }` with one Idempotency-Key.
- * A completed response wraps StemsJob in `data`. Retry 409 `request_in_progress` or a dropped
- * connection with the same key and body; other HTTP errors carry `{ error: { code, message } }`.
+ * A completed response wraps StemsJob in `data`. Retry 409 `request_in_progress`, a dropped connection, or a
+ * 404 `asset_not_found` in the first minute with the same key and body; other errors carry `{ error: { code, message } }`.
  * A complete separation contains vocals, drums, bass, guitar, piano and other.
  */
 interface StemsJob {
@@ -47,6 +47,8 @@ const KEY_ENV = "HYPERFRAMES_AUDIO_API_KEY";
 const TIMEOUT_ENV = "HYPERFRAMES_AUDIO_STEMS_TIMEOUT_MS";
 const DEFAULT_TIMEOUT_MS = 30 * 60_000;
 const RETRY_MS = 5000;
+const ASSET_WAIT_MS = 60_000;
+const ASSET_RETRY_MS = 2000;
 const DONE = "stems.json";
 const MAX_DONE_BYTES = 64 * 1024;
 const STEM_NAMES = ["vocals", "drums", "bass", "guitar", "piano", "other"] as const;
@@ -139,7 +141,11 @@ export function cachedStems(dir: string): Record<string, string> | null {
   return Object.fromEntries(STEM_NAMES.map((name) => [name, join(dir, names[name]!)]));
 }
 
-class StillRunning extends Error {}
+class Retry extends Error {
+  constructor(readonly ms: number) {
+    super("retry");
+  }
+}
 
 const DROPPED = new Set(["UND_ERR_HEADERS_TIMEOUT", "UND_ERR_SOCKET"]);
 
@@ -147,17 +153,20 @@ const dropped = (error: unknown) =>
   error instanceof TypeError &&
   DROPPED.has((error.cause as { code?: string } | undefined)?.code ?? "");
 
-async function stillRunning(response: Response): Promise<boolean> {
-  if (response.status !== 409) return false;
+async function retryAfter(response: Response, waiting: boolean): Promise<number | null> {
+  if (response.ok) return null;
   const body = (await response
     .clone()
     .json()
     .catch(() => null)) as { error?: { code?: string } } | null;
-  return body?.error?.code === "request_in_progress";
+  const refusal = `${response.status} ${body?.error?.code}`;
+  if (refusal === "409 request_in_progress") return RETRY_MS;
+  return waiting && refusal === "404 asset_not_found" ? ASSET_RETRY_MS : null;
 }
 
-async function job(response: Response): Promise<StemsJob> {
-  if (await stillRunning(response)) throw new StillRunning();
+async function job(response: Response, waiting: boolean): Promise<StemsJob> {
+  const wait = await retryAfter(response, waiting);
+  if (wait !== null) throw new Retry(wait);
   if (!response.ok) throw await serviceFailure(response, "the stems service");
   const body = (await response.json()) as { data?: StemsJob } | StemsJob | null;
   const value = (body && "data" in body ? body.data : body) as StemsJob | undefined;
@@ -188,12 +197,13 @@ async function separated(
   request: RequestInit,
   signal: AbortSignal,
 ): Promise<StemsJob> {
+  const waitUntil = Date.now() + ASSET_WAIT_MS;
   for (;;) {
     try {
-      return await job(await fetch(url, { ...request, signal }));
+      return await job(await fetch(url, { ...request, signal }), Date.now() < waitUntil);
     } catch (error) {
-      if (!(error instanceof StillRunning || dropped(error))) throw error;
-      await sleep(RETRY_MS, undefined, { signal });
+      if (!(error instanceof Retry || dropped(error))) throw error;
+      await sleep(error instanceof Retry ? error.ms : RETRY_MS, undefined, { signal });
     }
   }
 }

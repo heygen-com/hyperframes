@@ -2,7 +2,6 @@ import { buildProjectApiPath } from "../utils/projectRouting";
 // Timeline clip deletion: the marquee/multi path and the single-clip wrapper
 // the context menu uses. Extracted verbatim from useTimelineEditing.ts to keep
 // it under the studio 600-line cap, following useTimelineAssetDropOps.
-import { keyHint } from "../player/components/studioShortcuts";
 import { useCallback, useRef, type MutableRefObject, type RefObject } from "react";
 import type { TimelineElement } from "../player";
 import { usePlayerStore } from "../player";
@@ -312,15 +311,9 @@ export function useTimelineDeleteOps({
         // A failed ripple already showed its own toast above; the user did one
         // thing (delete), so they get one message, not this generic follow-up too.
         if (!rippleFailed) {
-          showToast(deletedNotice(label, sameFile.length), "info");
-        }
-        if (rippleChanges && !rippleFailed && !rippleNoticeShownRef.current) {
-          rippleNoticeShownRef.current = true;
-          showToast(
-            `Ripple closed the gap on the main track. Undo (${keyHint("undo")}) restores it, or turn off ` +
-              "Ripple in the timeline toolbar.",
-            "info",
-          );
+          const rippled = Boolean(rippleChanges) && !rippleNoticeShownRef.current;
+          if (rippled) rippleNoticeShownRef.current = true;
+          showToast(deletedNotice(label, sameFile.length, rippled), "info");
         }
       } catch (error) {
         onSettled?.(false);

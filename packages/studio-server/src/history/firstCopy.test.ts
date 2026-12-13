@@ -360,7 +360,13 @@ describe("a project's first history copy", () => {
     closes.push(async () => releases.forEach((answer) => answer()));
     let opened = 0;
     vi.mocked(fsp.open).mockImplementation(async (...args: Parameters<typeof realOpen>) => {
-      if (String(args[0]).startsWith(projectDir) && ++opened <= 4)
+      const target = String(args[0]);
+      if (
+        target.startsWith(projectDir) &&
+        target !== projectDir &&
+        !target.startsWith(join(projectDir, ".hyperframes")) &&
+        ++opened <= 4
+      )
         await new Promise<void>((answer) => releases.push(answer));
       return realOpen(...args);
     });

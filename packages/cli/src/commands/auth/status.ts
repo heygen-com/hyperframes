@@ -32,6 +32,7 @@ import {
   type UserInfo,
 } from "../../auth/index.js";
 import { refreshIfNeeded } from "../../cloud/auth.js";
+import { isManagedCloudSandbox, isRemoteOrHeadless } from "../../utils/attendedTerminal.js";
 import { getSystemMeta } from "../../telemetry/system.js";
 import { c } from "../../ui/colors.js";
 import { MANAGE_LABEL, pageUrl, readPlan, type Plan } from "../../heygen/plan.js";
@@ -116,7 +117,8 @@ function detectUnconfiguredContext(): UnconfiguredContext {
   const sys = getSystemMeta();
   return {
     interactive: !sys.is_ci && (sys.is_tty || sys.agent_runtime !== null),
-    agent: !sys.is_ci && sys.agent_runtime !== null,
+    agent: !sys.is_ci && (sys.agent_runtime !== null || isManagedCloudSandbox()),
+    remote: isRemoteOrHeadless(),
   };
 }
 

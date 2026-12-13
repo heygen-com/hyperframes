@@ -11,7 +11,12 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
-import { parseAnimatedGifMetadata, type AnimatedGifMetadata } from "@hyperframes/core";
+import {
+  GIF_VIDEO_ATTR,
+  markAuthoredGifs,
+  parseAnimatedGifMetadata,
+  type AnimatedGifMetadata,
+} from "@hyperframes/core";
 import {
   DEFAULT_VP9_CPU_USED,
   isPrivateUnderAssetRoots,
@@ -411,6 +416,7 @@ function replaceImageWithVideo(input: {
   video.setAttribute("preload", "auto");
   video.setAttribute("data-has-audio", "false");
   video.setAttribute("data-hf-prepared-gif", "true");
+  video.setAttribute(GIF_VIDEO_ATTR, input.outputSrc);
   if (input.loop) {
     video.setAttribute("loop", "");
   } else {
@@ -429,6 +435,7 @@ export async function prepareAnimatedGifInputs(
   const outputSrcPrefix = normalizeRelPath(options.outputSrcPrefix ?? PREPARED_GIF_SUBDIR);
   const cacheDir = options.cacheDir ?? outputDir;
   const { document } = parseHTML(html);
+  const marked = markAuthoredGifs(document);
   const preparedAssets = new Map<string, string>();
   const preparedGifs: PreparedAnimatedGif[] = [];
   const images = Array.from(document.querySelectorAll("img[src]"));
@@ -486,7 +493,7 @@ export async function prepareAnimatedGifInputs(
   }
 
   return {
-    html: preparedGifs.length > 0 ? document.toString() : html,
+    html: marked ? document.toString() : html,
     preparedAssets,
     preparedGifs,
   };

@@ -8,6 +8,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
+import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 
 export const WATCHED_PREFIXES = ["packages/studio/", "packages/player/"];
@@ -146,9 +147,56 @@ export const parseNumstat = (numstat) =>
 
 const isVisualFile = (path) => VISUAL_EXTENSIONS.some((ext) => path.endsWith(ext));
 
+const COMPONENT_WRAPPERS = new Set(["memo", "forwardRef"]);
+
+/** A .tsx file as it renders: compiled without its types (and so without imports used only as types or not at all),
+ *  each component's props default dropped (React always passes props), then printed. */
+function renderedShape(source) {
+  // CI's capture job installs only typescript and finds it through NODE_PATH, which require honours.
+  const ts = createRequire(import.meta.url)("typescript");
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: {
+      jsx: ts.JsxEmit.Preserve,
+      target: ts.ScriptTarget.ESNext,
+      module: ts.ModuleKind.ESNext,
+    },
+  });
+  const file = ts.createSourceFile(
+    "shape.jsx",
+    outputText,
+    ts.ScriptTarget.ESNext,
+    true,
+    ts.ScriptKind.JSX,
+  );
+  const calleeName = (call) => call.expression.name?.text ?? call.expression.text;
+  const isComponent = (fn) =>
+    /^[A-Z]/.test(fn.name?.text ?? "") ||
+    (ts.isCallExpression(fn.parent) && COMPONENT_WRAPPERS.has(calleeName(fn.parent)));
+  const cuts = [];
+  const visit = (node) => {
+    const props = ts.isFunctionLike(node) && isComponent(node) ? node.parameters?.[0] : undefined;
+    if (props?.initializer) cuts.push([props.name.end, props.initializer.end]);
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  const kept = cuts.reduceRight(
+    (text, [from, to]) => text.slice(0, from) + text.slice(to),
+    outputText,
+  );
+  const printer = ts.createPrinter({ removeComments: true });
+  return printer.printFile(
+    ts.createSourceFile("shape.jsx", kept, ts.ScriptTarget.ESNext, false, ts.ScriptKind.JSX),
+  );
+}
+
+/** Whether two versions of a .tsx file render the same: they differ only in types, unused imports or props defaults. */
+export const rendersSame = (before, after) => renderedShape(before) === renderedShape(after);
+
 /** Why a "No visible change" declaration does not hold for this diff; empty means it holds. */
 export function noVisibleChangeFailures(files) {
-  const visual = files.filter((file) => file.binary || isVisualFile(file.path));
+  const visual = files.filter(
+    (file) => file.binary || (isVisualFile(file.path) && !file.rendersSame),
+  );
   if (visual.length === 0) return [];
   return [
     `the diff touches ${VISUAL_EXTENSIONS.join(", ")} or binary files: ${visual.map((file) => file.path).join(", ")}`,
@@ -447,6 +495,29 @@ function readNumstat(base, head) {
   }
 }
 
+/** Each .tsx file marked with whether it renders the same at the merge base and the head; an added or deleted one
+ *  does not. */
+function withRenderedShape(files, base, head) {
+  const git = (...args) =>
+    execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  const show = (ref, path) => {
+    try {
+      return git("show", `${ref}:${path}`);
+    } catch {
+      return null;
+    }
+  };
+  const mergeBase = git("merge-base", base, head).trim();
+  return files.map((file) => {
+    if (file.binary || !file.path.endsWith(".tsx")) return file;
+    const [before, after] = [show(mergeBase, file.path), show(head, file.path)];
+    return {
+      ...file,
+      rendersSame: before !== null && after !== null && rendersSame(before, after),
+    };
+  });
+}
+
 function printFailure(prNumber) {
   console.error("\nAdd '## Before' and '## After' sections, each with an image or video, then:");
   console.error(`  ${attachCommand(prNumber)}`);
@@ -523,7 +594,11 @@ async function main() {
   const args = process.argv.slice(2);
   const numstat = readNumstat(flag(args, "--base", "origin/main"), flag(args, "--head", "HEAD"));
   const env = process.env;
-  const files = parseNumstat(numstat);
+  const files = withRenderedShape(
+    parseNumstat(numstat),
+    flag(args, "--base", "origin/main"),
+    flag(args, "--head", "HEAD"),
+  );
   const sources = captureSources(
     env.PR_BODY ?? "",
     readComments(env.PR_COMMENTS_FILE),

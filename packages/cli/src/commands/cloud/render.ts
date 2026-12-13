@@ -1262,7 +1262,7 @@ async function streamVideo(
     console.log(`${c.accent("◆")}  Downloading to ${c.accent(terminalText(destPath))}`);
   }
   try {
-    const result = await downloadToFile(url, destPath);
+    const result = await downloadToFile(url, destPath, { replaceLink: true });
     if (!asJson) {
       console.log(c.dim(`   ${formatBytes(result.bytes)} written`));
     }

@@ -6,7 +6,7 @@ import {
   createDomEditLayerWalkCache,
   drainPendingLayerMutations,
 } from "./domEditLayerWalkCache";
-import { previewFrameOpaque } from "../../player/lib/previewChannel";
+import { onPreviewGestureHeld, previewFrameOpaque } from "../../player/lib/previewChannel";
 import { liveTime, usePlayerStore } from "../../player/store/playerStore";
 import { publishOffCanvasRects, recomputeOffCanvasIndicators } from "./offCanvasIndicatorGeometry";
 import { measurePreviewOffCanvas } from "./previewOffCanvas";
@@ -153,17 +153,25 @@ export function startOffCanvasIndicatorRefresh(
   };
   let stopped = false;
   let reading = false;
+  let gestureHeld = false;
+  const unhearGesture = onPreviewGestureHeld((held) => {
+    gestureHeld = held;
+    if (!held) {
+      lastRecomputeAt = Number.NEGATIVE_INFINITY;
+      markDirty();
+    }
+  });
   // A sealed frame reports no mutations, so each due frame reads the frame again, one read at a time.
   const updateOverChannel = (iframe: HTMLIFrameElement, overlayEl: HTMLDivElement) => {
     const now = performance.now();
-    if (reading || !rebuildDue(true, lastRecomputeAt, now)) return;
+    if (reading || gestureHeld || !rebuildDue(true, lastRecomputeAt, now)) return;
     lastRecomputeAt = now;
     reading = true;
     const comp = options.compRectRef.current;
     const path = options.activeCompositionPathRef.current;
     void measurePreviewOffCanvas(iframe, overlayEl, comp, path, "behind-drafts")
       .then((read) => {
-        if (!read || stopped || options.iframeRef.current !== iframe) return;
+        if (!read || stopped || gestureHeld || options.iframeRef.current !== iframe) return;
         if (gate.isDeferred(performance.now())) return;
         publishOffCanvasRects(
           read.rects,
@@ -240,6 +248,7 @@ export function startOffCanvasIndicatorRefresh(
   const unsubscribe = subscribeOverlayFrame(update);
   return () => {
     stopped = true;
+    unhearGesture();
     gate.dispose();
     unsubscribe();
     options.observerRef.current?.disconnect();

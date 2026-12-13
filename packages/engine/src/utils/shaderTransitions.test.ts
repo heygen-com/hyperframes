@@ -735,6 +735,28 @@ describe("convertTransfer", () => {
     convertTransfer(buf, "hlg", "pq");
     expect(buf.readUInt16LE(0)).not.toBe(before);
   });
+
+  it("aligned Uint16Array fast paths match unaligned fallback bit-for-bit", () => {
+    const src = Buffer.alloc(64 * 2);
+    for (let i = 0; i < 64; i++) src.writeUInt16LE((i * 1023) & 65535, i * 2);
+    const makeUnaligned = (b: Buffer) => {
+      const backed = Buffer.alloc(b.length + 1);
+      b.copy(backed, 1);
+      return backed.subarray(1);
+    };
+    for (const run of [
+      (b: Buffer) => hdrToLinear(b, "pq"),
+      (b: Buffer) => linearToHdr(b, "hlg"),
+      (b: Buffer) => convertTransfer(b, "hlg", "pq"),
+      (b: Buffer) => convertTransfer(b, "pq", "hlg"),
+    ]) {
+      const aligned = Buffer.from(src);
+      const unaligned = makeUnaligned(src);
+      run(aligned);
+      run(unaligned);
+      expect(aligned.equals(unaligned)).toBe(true);
+    }
+  });
 });
 
 describe("TRANSITIONS lookup", () => {
@@ -744,4 +766,75 @@ describe("TRANSITIONS lookup", () => {
       expect(TRANSITIONS[name] ?? crossfade).toBe(crossfade);
     },
   );
+});
+
+describe("Uint16Array transition parity and vnoise cache", () => {
+  it("matches odd-byteOffset buffers byte-for-byte across every registered transition", () => {
+    const w = 16;
+    const h = 12;
+    const bytes = w * h * 6;
+    const fromAligned = Buffer.alloc(bytes);
+    const toAligned = Buffer.alloc(bytes);
+    for (let i = 0; i < w * h * 3; i++) {
+      fromAligned.writeUInt16LE((i * 37 + (i >> 3) * 101) & 0xffff, i * 2);
+      toAligned.writeUInt16LE((65535 - ((i * 53 + (i >> 2) * 197) & 0xffff)) & 0xffff, i * 2);
+    }
+
+    const unalignedFromBacking = Buffer.alloc(bytes + 3, 0xaa);
+    const unalignedToBacking = Buffer.alloc(bytes + 3, 0xbb);
+    const unalignedOutBacking = Buffer.alloc(bytes + 3, 0xcc);
+    const fromUnaligned = unalignedFromBacking.subarray(1, 1 + bytes);
+    const toUnaligned = unalignedToBacking.subarray(1, 1 + bytes);
+    const outUnaligned = unalignedOutBacking.subarray(1, 1 + bytes);
+    fromAligned.copy(fromUnaligned);
+    toAligned.copy(toUnaligned);
+
+    expect(fromUnaligned.byteOffset & 1).toBe(1);
+    expect(outUnaligned.byteOffset & 1).toBe(1);
+
+    const outAligned = Buffer.alloc(bytes);
+    for (const [name, fn] of Object.entries(TRANSITIONS)) {
+      for (const p of [0, 0.42, 1]) {
+        outAligned.fill(0);
+        outUnaligned.fill(0);
+        fn(fromAligned, toAligned, outAligned, w, h, p);
+        fn(fromUnaligned, toUnaligned, outUnaligned, w, h, p);
+        expect(outAligned.equals(outUnaligned), `${name} at p=${p}`).toBe(true);
+      }
+    }
+    expect(unalignedOutBacking[0]).toBe(0xcc);
+    expect(unalignedOutBacking[1 + bytes]).toBe(0xcc);
+  });
+
+  it("matches direct hash() evaluation in vnoise across tile wrap-around, negatives, and out-of-range coordinates", () => {
+    const refVnoise = (px: number, py: number): number => {
+      const ix = Math.floor(px);
+      const iy = Math.floor(py);
+      let fx = px - ix;
+      let fy = py - iy;
+      fx = fx * fx * fx * (fx * (fx * 6 - 15) + 10);
+      fy = fy * fy * fy * (fy * (fy * 6 - 15) + 10);
+      return (
+        hash(ix, iy) * (1 - fx) * (1 - fy) +
+        hash(ix + 1, iy) * fx * (1 - fy) +
+        hash(ix, iy + 1) * (1 - fx) * fy +
+        hash(ix + 1, iy + 1) * fx * fy
+      );
+    };
+
+    const coords: Array<[number, number]> = [
+      [0.25, 0.75],
+      [128.25, 0.75], // same 128x128 cache slot as (0, 0)
+      [0.25, 128.75], // same cache slot along Y
+      [-0.5, -0.5],
+      [-128.5, -128.5],
+      [32767.4, -32767.6], // boundary of int16 cache key range
+      [40000.25, -40000.75], // outside cache key range
+    ];
+    for (const [px, py] of coords) {
+      expect(vnoise(px, py)).toBe(refVnoise(px, py));
+    }
+    // Re-querying original tile after wrap-around eviction still returns exact value
+    expect(vnoise(0.25, 0.75)).toBe(refVnoise(0.25, 0.75));
+  });
 });

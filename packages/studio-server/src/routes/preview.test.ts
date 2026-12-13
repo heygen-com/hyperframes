@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
 import { parseHTML } from "linkedom";
@@ -1051,6 +1052,29 @@ describe("registerPreviewRoutes", () => {
     expect(after.signature).not.toBe(before.signature);
     expect(after.parts.shared).toBe(before.parts.shared);
     expect(after.parts.scenes.a).not.toBe(before.parts.scenes.a);
+  });
+
+  // fails without the fix: Chromium kept every video range in its disk cache, and on Windows a scanner holding
+  // those files fails the read (net::ERR_CACHE_READ_FAILURE) mid-play.
+  it("keeps video and audio out of the browser's disk cache; images still revalidate", async () => {
+    const projectDir = createProjectDir();
+    writeFileSync(join(projectDir, "clip.mp4"), "0123456789");
+    writeFileSync(join(projectDir, "voice.mp3"), "0123456789");
+    writeFileSync(join(projectDir, "logo.png"), TAGGED_PNG);
+    pastSettleWindow();
+    const app = new Hono();
+    registerPreviewRoutes(app, createAdapter(projectDir));
+    const get = (file: string) =>
+      app.request(`http://localhost/projects/demo/preview/${file}`, {
+        headers: { Range: "bytes=0-3" },
+      });
+
+    const [video, audio, image] = await Promise.all(["clip.mp4", "voice.mp3", "logo.png"].map(get));
+
+    expect([video.status, video.headers.get("Cache-Control")]).toEqual([206, "no-store"]);
+    expect([audio.status, audio.headers.get("Cache-Control")]).toEqual([206, "no-store"]);
+    expect(image.headers.get("Cache-Control")).toBe("private, no-cache");
+    expect(image.headers.get("ETag")).toBeTruthy();
   });
 
   it("applies adapter preview transforms to bundled root previews", async () => {

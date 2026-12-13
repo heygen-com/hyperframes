@@ -214,7 +214,7 @@ const comp = await openComposition(html, {
 });
 ```
 
-For browser integrations, `createIframePreviewAdapter()` bridges the SDK to a same-origin composition iframe so hit-testing, selection, and draft preview updates can stay outside the model mutation path.
+For browser integrations, `createSealedIframePreviewAdapter()` runs the composition in a sandboxed iframe and reaches it over the editing channel Studio uses, so its scripts cannot reach your page. `createIframePreviewAdapter()` is the same-origin alternative, for compositions you trust, with synchronous hit-testing and paint queries.
 
 ## Related topics
 

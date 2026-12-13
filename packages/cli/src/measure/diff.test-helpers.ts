@@ -25,7 +25,7 @@ export function clipFolder(prefix: string): {
     const out = join(dir, name);
     execFileSync(ffmpeg!, [
       ...["-hide_banner", "-loglevel", "error", "-y", ...args],
-      ...["-pix_fmt", "yuv420p", "-c:v", "libx264", "-crf", "0", out],
+      ...["-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "0", out],
     ]);
     return out;
   };

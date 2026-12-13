@@ -52,6 +52,27 @@ const SCANS: Array<[Scan, RegExp]> = [
   [stylesheetLinkMatches, /<link\b[^>]*\brel=["']stylesheet["'][^>]*>/gi],
   [cssRuleMatches, /([^{}]+)\{([^}]*)\}/g],
 ];
+const LINEAR_SIZE = 250_000;
+
+/** Fastest of three runs, so a runner busy during one run does not count. */
+function fastestMs(run: () => void): number {
+  let best = Infinity;
+  for (let i = 0; i < 3; i++) {
+    const started = performance.now();
+    run();
+    best = Math.min(best, performance.now() - started);
+  }
+  return best;
+}
+
+/** Four times the input may take about four times as long; a quadratic scan takes sixteen.
+ * The 25 ms floor absorbs timer noise on tiny runs. */
+function expectLinear(run: (size: number) => void): void {
+  const small = fastestMs(() => run(LINEAR_SIZE));
+  const large = fastestMs(() => run(4 * LINEAR_SIZE));
+  expect(large).toBeLessThan(8 * small + 25);
+}
+
 const BACKGROUND_IMAGE_DECL =
   /(?:^|;|\{)\s*background(?:-image)?\s*:[^;}]*(?:\bgradient\s*\(|url\s*\()/i;
 
@@ -188,6 +209,7 @@ describe("CSS url scans", () => {
   });
 
   // At 1 MB each regex above runs for minutes or more on these pages; the scans take milliseconds.
+  // Judged by growth, not a time budget: a busy runner slows both sizes alike, a quadratic scan does not.
   it.each([
     "url(",
     "url( ",
@@ -210,18 +232,18 @@ describe("CSS url scans", () => {
     "<link ",
     "a",
     "{a",
-  ])("finish a 1 MB page of unclosed %j in well under a second", (unit) => {
-    const page = unit.repeat(Math.floor(1_000_000 / unit.length));
-    const started = performance.now();
-    for (const [scan] of SCANS) Array.from(scan(page));
-    hasBackgroundImageDeclaration(page);
-    expect(performance.now() - started).toBeLessThan(1000);
+  ])("scan a page of unclosed %j in time linear in its length", (unit) => {
+    expectLinear((size) => {
+      const page = unit.repeat(Math.floor(size / unit.length));
+      for (const [scan] of SCANS) Array.from(scan(page));
+      hasBackgroundImageDeclaration(page);
+    });
   });
 
-  it("let rewriteCssAssetUrls finish a 1 MB page of unclosed url( in well under a second", () => {
-    const css = "url(".repeat(250_000);
-    const started = performance.now();
-    expect(rewriteCssAssetUrls(css, "compositions/scene.html")).toBe(css);
-    expect(performance.now() - started).toBeLessThan(1000);
+  it("let rewriteCssAssetUrls rewrite a page of unclosed url( in time linear in its length", () => {
+    expectLinear((size) => {
+      const css = "url(".repeat(size / 4);
+      expect(rewriteCssAssetUrls(css, "compositions/scene.html")).toBe(css);
+    });
   });
 });

@@ -1,7 +1,9 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { tmpdir } from "node:os";
 import { engineBgmLog, projectPath } from "./project-path.mjs";
 
@@ -77,4 +79,100 @@ test("a BGM folder that links out of the project holds no engine log", (t) => {
   mkdirSync(join(dir, "assets"));
   symlinkSync(outside, join(dir, "assets/bgm"));
   assert.equal(engineBgmLog(dir, "assets/bgm/bgm-1.log"), null);
+});
+
+/** A stand-in fs that records every call and answers as if `files` (real paths) were the only files. */
+function recordingFs(dirs, files) {
+  const calls = [];
+  const kind = (path) => (dirs.includes(path) ? "dir" : files.includes(path) ? "file" : undefined);
+  return {
+    calls,
+    realpathSync(path) {
+      calls.push(["realpathSync", path]);
+      return path;
+    },
+    lstatSync(path) {
+      calls.push(["lstatSync", path]);
+      const found = kind(path);
+      return found && { isDirectory: () => found === "dir", isFile: () => found === "file" };
+    },
+  };
+}
+
+const WIN_PROJECT = "C:\\work\\film";
+const WIN_LOG = "C:\\work\\film\\assets\\bgm\\bgm-1700000000000.log";
+const winFs = () =>
+  recordingFs([WIN_PROJECT, `${WIN_PROJECT}\\assets`, `${WIN_PROJECT}\\assets\\bgm`], [WIN_LOG]);
+
+test("a network share, device path or outside path as bgm_log is refused before any lookup (Windows)", () => {
+  for (const value of [
+    "\\\\host\\share\\bgm-1.log",
+    "//host/share/bgm-1.log",
+    "\\\\host@8080\\share\\bgm-1.log",
+    "\\\\?\\UNC\\host\\share\\bgm-1.log",
+    "\\\\.\\pipe\\bgm-1.log",
+    "\\\\host\\share\\assets\\bgm\\bgm-1.log",
+    "\\\\?\\C:\\work\\film\\assets\\bgm\\bgm-1.log",
+    "D:\\other\\bgm-1.log",
+    "C:\\work\\other\\bgm-1.log",
+    "..\\other\\bgm-1.log",
+    "assets\\bgm\\..\\..\\..\\x\\bgm-1.log",
+  ]) {
+    const fake = winFs();
+    assert.equal(engineBgmLog(WIN_PROJECT, value, { fs: fake, pathApi: win32 }), null, value);
+    assert.deepEqual(fake.calls, [], value);
+  }
+});
+
+test("the engine's own BGM log is still found by its absolute or project path (Windows)", () => {
+  for (const value of [
+    WIN_LOG,
+    "assets\\bgm\\bgm-1700000000000.log",
+    "assets/bgm/bgm-1700000000000.log",
+  ]) {
+    const fake = winFs();
+    assert.equal(engineBgmLog(WIN_PROJECT, value, { fs: fake, pathApi: win32 }), WIN_LOG, value);
+  }
+});
+
+test("a bgm_log outside the project is never looked up on this platform either", (t) => {
+  const { dir, outside } = layout(t);
+  mkdirSync(join(dir, "assets/bgm"), { recursive: true });
+  writeFileSync(join(outside, "bgm-1.log"), "secret");
+  const looked = [];
+  for (const name of ["lstatSync", "statSync", "realpathSync", "existsSync", "openSync"]) {
+    const original = fs[name];
+    t.mock.method(fs, name, (path, ...rest) => {
+      looked.push(String(path));
+      return original(path, ...rest);
+    });
+  }
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  for (const value of [
+    join(outside, "bgm-1.log"),
+    "//host/share/bgm-1.log",
+    "../outside/bgm-1.log",
+  ]) {
+    assert.equal(engineBgmLog(dir, value), null, value);
+  }
+  assert.deepEqual(
+    looked.filter((path) => path.includes("bgm-1.log")),
+    [],
+  );
+});
+
+test("a bgm_log whose lookup fails counts as no log instead of throwing", (t) => {
+  const { dir } = layout(t);
+  const failing = {
+    realpathSync: (path) => path,
+    lstatSync: () => {
+      throw Object.assign(new Error("denied"), { code: "EACCES" });
+    },
+  };
+  assert.equal(engineBgmLog(dir, "assets/bgm/bgm-1.log", { fs: failing }), null);
+  assert.equal(engineBgmLog(dir, "assets/bgm/bgm-1.log\0x/bgm-2.log"), null);
 });

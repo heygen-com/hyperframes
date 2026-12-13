@@ -54,8 +54,9 @@ export {
   type AppliedFileMutation,
   type FileMutationInput,
 } from "./helpers/applyFileMutations.js";
-export type { PreviewApiAdapter } from "./helpers/mediaProxyPreview.js";
+export type { PreviewApiAdapter, PreviewBuildStep } from "./helpers/mediaProxyPreview.js";
 export { PREVIEW_BUNDLE_OPTIONS } from "./routes/preview.js";
+export { PREVIEW_STREAM_HEADER } from "./helpers/streamPreviewShell.js";
 export { createPreviewDocumentStore } from "./helpers/previewDocumentStore.js";
 export { getMimeType, MIME_TYPES } from "./helpers/mime.js";
 export { decodeWellFormedEscapes, requestSubPath } from "./helpers/requestSubPath.js";

@@ -85,6 +85,23 @@ describe("describeWorkerPhases", () => {
     forgetWorkerPhases(job);
     expect(describeWorkerPhases(job)).toBeUndefined();
   });
+
+  it("names the step a worker is in at the time of asking", () => {
+    const job = { progress: 25 } as RenderJob;
+    let step = "page load";
+    reportWorkerStartup(
+      job,
+      {
+        activeWorkers: 1,
+        latestWorkerPhase: { workerId: 0, phase: "session_init", readStep: () => step },
+      } as unknown as ParallelProgress,
+      undefined,
+    );
+    step = "memory fit";
+    expect(describeWorkerPhases(job)).toBe(
+      "Last phase per worker: worker 0 session_init (memory fit).",
+    );
+  });
 });
 
 describe("stage progress for machines", () => {

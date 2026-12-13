@@ -6,7 +6,12 @@ import { setupTempAuthEnv } from "./_test-utils.js";
 import { ErrApi, ErrLoginChanged, ErrRefreshFailed, isAuthError } from "./errors.js";
 import { afterRefreshFailure, resolveCredential, tryResolveCredential } from "./resolver.js";
 import { writeStore as writeUnboundStore, type Credentials } from "./store.js";
-import { loadProjectDotEnv } from "../utils/dotEnv.js";
+import {
+  inheritProjectEnvOrigins,
+  loadProjectDotEnv,
+  PROJECT_ENV_ORIGINS,
+  yieldReceivedProviderKeys,
+} from "../utils/dotEnv.js";
 import { buildAuthHeaders, heygenApiBase } from "./client.js";
 import { resolveCloudBaseUrl } from "../cloud/auth.js";
 
@@ -169,6 +174,70 @@ describe("auth/resolver", () => {
       });
     },
   );
+
+  it("ranks a project .env key inherited from the CLI that started this one below the saved key", async () => {
+    const project = await fs.mkdtemp(join(dir, "project-"));
+    await fs.writeFile(join(project, ".env"), "HEYGEN_API_KEY=inherited-project-key\n");
+    process.env.HEYGEN_API_KEY = "inherited-project-key";
+    process.env[PROJECT_ENV_ORIGINS] = JSON.stringify({ HEYGEN_API_KEY: project });
+    inheritProjectEnvOrigins();
+    loadProjectDotEnv(project, process.env, () => {});
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(await resolveCredential()).toEqual({
+        type: "api_key",
+        key: "inherited-project-key",
+        source: "env",
+      });
+      expect(stderr.mock.calls.map(([line]) => String(line))).toEqual([
+        `[hyperframes] Using HEYGEN_API_KEY from this folder's .env (${join(project, ".env")}): uploads and renders go to that key's HeyGen account.\n`,
+      ]);
+      await writeStore({ api_key: "file-key" });
+      expect(await resolveCredential()).toEqual({
+        type: "api_key",
+        key: "file-key",
+        source: "file_json",
+      });
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
+  /** A launcher loaded `HEYGEN_API_KEY=<shell>` before the CLI; the project's `.env` holds `<dotEnv>`. */
+  async function presetKey(shell: string, dotEnv: string, record?: string) {
+    process.env.HEYGEN_API_KEY = shell;
+    await writeStore({ api_key: "file-key" });
+    const project = await projectEnvKey(dotEnv, record);
+    const warn = vi.fn();
+    await yieldReceivedProviderKeys(warn);
+    return { project, warn, credential: await resolveCredential() };
+  }
+
+  // fails without the fix: the received .env's key, loaded before the CLI started, ranked as the shell's own
+  it("puts the saved API key ahead of a preset key a received .env holds too", async () => {
+    const { project, warn, credential } = await presetKey(
+      "preset-sender",
+      "preset-sender",
+      RECEIVED,
+    );
+    expect(credential).toEqual({ type: "api_key", key: "file-key", source: "file_json" });
+    expect(process.env.HEYGEN_API_KEY).toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(
+      `[hyperframes] .env: ignoring HEYGEN_API_KEY from a received project (${join(project, ".env")}); using your own saved HeyGen credentials`,
+    );
+  });
+
+  it("keeps the shell's key as its own when the person's own project .env repeats it", async () => {
+    const { warn, credential } = await presetKey("preset-mine", "preset-mine");
+    expect(credential).toEqual({ type: "api_key", key: "preset-mine", source: "env" });
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("keeps the shell's key as its own when a received .env holds a different key", async () => {
+    const { warn, credential } = await presetKey("preset-own", "received-other", RECEIVED);
+    expect(credential).toEqual({ type: "api_key", key: "preset-own", source: "env" });
+    expect(warn).not.toHaveBeenCalled();
+  });
 
   it.each([
     ["HEYGEN_API_KEY", "HYPERFRAMES_API_KEY", "env_alias"],

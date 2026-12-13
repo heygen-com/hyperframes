@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
+  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -72,6 +73,8 @@ let server: Server;
 let stalledPath: string | null = null;
 let onStalled = () => {};
 let stemCalls = 0;
+let assetPending = 0;
+let conflictPending = 0;
 let stemRequest: unknown = null;
 const stemKeys: unknown[] = [];
 const stemFiles: Record<string, string> = {};
@@ -96,11 +99,19 @@ const routes = new Map<string, (reply: Reply, req: IncomingMessage, bytes: Buffe
     "POST /v3/assets/episode/complete": (reply) => reply(200, { data: { asset_id: "episode" } }),
     "POST /v3/audio/stems": (reply, req, bytes) => {
       expect(req.headers["x-api-key"]).toBe("test-key");
+      stemKeys.push(req.headers["idempotency-key"]);
+      if (assetPending > 0) {
+        assetPending--;
+        return reply(404, {
+          error: { code: "asset_not_found", message: "`audio`: asset not found." },
+        });
+      }
       stemCalls++;
       stemRequest = JSON.parse(bytes.toString());
-      stemKeys.push(req.headers["idempotency-key"]);
-      if (stemCalls === 1)
+      if (conflictPending > 0) {
+        conflictPending--;
         return reply(409, { error: { code: "request_in_progress", message: "Retry shortly." } });
+      }
       reply(200, {
         data: {
           id: "job-1",
@@ -136,6 +147,12 @@ beforeAll(async () => {
 afterAll(() => new Promise<void>((done) => server.close(() => done())));
 
 beforeEach(() => {
+  stemCalls = 0;
+  assetPending = 0;
+  conflictPending = 0;
+  stemRequest = null;
+  stemKeys.length = 0;
+  for (const name of Object.keys(stemFiles)) delete stemFiles[name];
   for (const name of [
     "HEYGEN_API_KEY",
     "HYPERFRAMES_API_KEY",
@@ -202,6 +219,9 @@ describe.skipIf(!ffmpeg)("readAudio", () => {
     stemFiles["../../escape"] = stemFiles.bass;
     const path = wav("episode.wav", 8, (t) => voiced(t) + boom(t) + bed(t));
     vi.stubEnv("HEYGEN_API_KEY", "test-key");
+    // The upload is still being processed at the first ask: the route answers 404 until it is ready.
+    assetPending = 1;
+    conflictPending = 1;
     const cacheDir = join(dir, "cache-stems");
     // A voice-free mix that arrived with the project is cleared by the fetch, never reported as the mix.
     const plantedDir = join(
@@ -216,8 +236,8 @@ describe.skipIf(!ffmpeg)("readAudio", () => {
       quality: "best",
     });
     expect(stemRequest).toEqual({ version: 1, audio: { type: "asset_id", asset_id: "episode" } });
-    expect(stemKeys).toHaveLength(2);
-    expect(stemKeys[1]).toBe(stemKeys[0]);
+    expect(stemKeys).toHaveLength(3);
+    expect(new Set(stemKeys).size).toBe(1);
     expect(analysis).toMatchObject({
       separation: "stems",
       stems: ["vocals", "piano"].map((name) => ({
@@ -445,53 +465,53 @@ describe.skipIf(!ffmpeg)("readAudio", () => {
       mono44: ["-ac", "1", "-ar", "44100"],
       stereo48: ["-ac", "2", "-ar", "48000"],
     };
-    const reads = [];
-    for (const [name, args] of Object.entries(encodings)) {
-      const path = join(dir, `enc-${name}.wav`);
-      execFileSync(String(findFfBinary("ffmpeg")), ["-v", "error", "-y", "-i", mix, ...args, path]);
-      const cacheDir = join(dir, `cache-enc-${name}`);
-      const sha = createHash("sha256").update(readFileSync(path)).digest("hex");
-      const stemDir = join(cacheDir, "stems", sha.slice(0, 12));
-      mkdirSync(stemDir, { recursive: true });
-      const names: Record<string, string> = {};
-      for (const [stem, source] of Object.entries({
-        vocals: "vocals",
-        drums: "drums",
-        other: "other",
-        bass: "silent",
-        guitar: "silent",
-        piano: "silent",
-      })) {
+    const reads = await Promise.all(
+      Object.entries(encodings).map(async ([name, args]) => {
+        const path = join(dir, `enc-${name}.wav`);
         execFileSync(String(findFfBinary("ffmpeg")), [
           "-v",
           "error",
           "-y",
           "-i",
-          sources[source as keyof typeof sources],
+          mix,
           ...args,
-          "-c:a",
-          "libmp3lame",
-          "-b:a",
-          "192k",
-          "-f",
-          "mp3",
-          join(stemDir, `${stem}.audio`),
+          path,
         ]);
-        names[stem] = `${stem}.audio`;
-      }
-      writeFileSync(join(stemDir, "stems.json"), JSON.stringify(names));
-      ownStems(stemDir);
-      writeFileSync(
-        `${path}.transcript.json`,
-        JSON.stringify({
-          words: [
-            { text: "Hello.", start: 0.5, end: 1.9 },
-            { text: "Under music.", start: 9, end: 10.9 },
-          ],
-        }),
-      );
-      reads.push(await readAudio(path, `enc-${name}.wav`, { cacheDir }));
-    }
+        const cacheDir = join(dir, `cache-enc-${name}`);
+        const sha = createHash("sha256").update(readFileSync(path)).digest("hex");
+        const stemDir = join(cacheDir, "stems", sha.slice(0, 12));
+        mkdirSync(stemDir, { recursive: true });
+        const encodeStem = (src: string, out: string) =>
+          execFileSync(String(findFfBinary("ffmpeg")), [
+            ...["-v", "error", "-y", "-i", src, ...args],
+            ...["-c:a", "libmp3lame", "-b:a", "192k", "-f", "mp3", out],
+          ]);
+        const names: Record<string, string> = {};
+        for (const stem of ["vocals", "drums", "other"] as const) {
+          encodeStem(sources[stem], join(stemDir, `${stem}.audio`));
+          names[stem] = `${stem}.audio`;
+        }
+        const bassOut = join(stemDir, "bass.audio");
+        encodeStem(sources.silent, bassOut);
+        names.bass = "bass.audio";
+        for (const stem of ["guitar", "piano"]) {
+          copyFileSync(bassOut, join(stemDir, `${stem}.audio`));
+          names[stem] = `${stem}.audio`;
+        }
+        writeFileSync(join(stemDir, "stems.json"), JSON.stringify(names));
+        ownStems(stemDir);
+        writeFileSync(
+          `${path}.transcript.json`,
+          JSON.stringify({
+            words: [
+              { text: "Hello.", start: 0.5, end: 1.9 },
+              { text: "Under music.", start: 9, end: 10.9 },
+            ],
+          }),
+        );
+        return readAudio(path, `enc-${name}.wav`, { cacheDir });
+      }),
+    );
     const events = reads.map((r) => r.analysis.effects!.events);
     const heard = events.map((list) => list.map((e) => Math.round(e.t * 10) / 10));
     expect(heard[0]).toEqual([3.9, 4, 4.5, 5, 5.5]);

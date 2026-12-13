@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,7 +14,16 @@ const adapter = vi.hoisted(() => ({
   deploySite: vi.fn(),
   getTerraformModuleDir: vi.fn(),
   spawnSync: vi.fn(),
+  rmSync: vi.fn(),
 }));
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  const rmSync: typeof fs.rmSync = (path, options) => {
+    adapter.rmSync(path);
+    fs.rmSync(path, options);
+  };
+  return { ...fs, rmSync };
+});
 vi.mock("@hyperframes/gcp-cloud-run/sdk", () => ({
   getRenderProgress: adapter.getRenderProgress,
   renderToCloudRun: adapter.renderToCloudRun,
@@ -247,5 +256,86 @@ describe("cloudrun output for people", () => {
     expect(printed()).toContain(`bucket=out-${SHOWN} workflow=out-${SHOWN}`);
     expect(printed()).toContain(`service=out-${SHOWN}`);
     expectNoControlCharacters();
+  });
+});
+
+describe("cloudrun stack record", () => {
+  const record = (): string => join(work, "config", "cloudrun-state.json");
+  const terraform = (failing?: string, managedBucket = "demo-bucket"): void => {
+    adapter.getTerraformModuleDir.mockReturnValue(work);
+    adapter.spawnSync.mockImplementation((_cmd: string, args: string[]) => ({
+      status: args[0] === failing ? 1 : 0,
+      stdout: args[0] === "output" ? managedBucket : "",
+    }));
+  };
+  const site = { siteId: "s", projectGcsUri: "gs://demo-bucket/s", bytes: 1, uploaded: true };
+
+  // fails without the fix: the uploads are started without naming the project the bucket must be in.
+  it("sites create, render and render-batch upload only to a bucket of the recorded project", async () => {
+    adapter.deploySite.mockResolvedValue(site);
+    adapter.renderToCloudRun.mockResolvedValue({
+      executionName: "e",
+      renderId: "r",
+      outputGcsUri: "gs://o",
+    });
+    writeFileSync(join(work, "batch.jsonl"), '{"outputKey":"a.mp4"}\n');
+    const project = join(work, "project");
+    await run({ subcommand: "sites", target: "create", extra: project });
+    await run({ subcommand: "render", target: project, ...size });
+    await run({
+      subcommand: "render-batch",
+      target: project,
+      batch: join(work, "batch.jsonl"),
+      ...size,
+    });
+    const uploads = [...adapter.deploySite.mock.calls, adapter.renderToCloudRun.mock.calls[0]].map(
+      (call) => call?.[0],
+    );
+    expect(uploads).toHaveLength(3);
+    for (const options of uploads) {
+      expect(options).toMatchObject({ bucketName: "demo-bucket", bucketProjectId: "demo" });
+    }
+  });
+
+  // fails without the fix: the record outlives the stack, and the next upload goes to its bucket name.
+  it("destroy removes the record, so the next upload is refused until a deploy", async () => {
+    terraform();
+    await run({ subcommand: "destroy" });
+    expect(existsSync(record())).toBe(false);
+    await expect(
+      run({ subcommand: "sites", target: "create", extra: join(work, "project") }),
+    ).rejects.toThrow();
+    expect(printed()).toContain("Run `hyperframes cloudrun deploy --project <id>` first");
+    expect(adapter.deploySite).not.toHaveBeenCalled();
+  });
+
+  it("destroy keeps the record when terraform destroy fails", async () => {
+    terraform("destroy");
+    await expect(run({ subcommand: "destroy" })).rejects.toThrow("exited with 1");
+    expect(existsSync(record())).toBe(true);
+  });
+
+  it("destroy of a stack with another bucket keeps the record", async () => {
+    terraform(undefined, "other-bucket");
+    await run({ subcommand: "destroy", project: "other" });
+    expect(existsSync(record())).toBe(true);
+  });
+
+  it("destroy keeps the record when terraform manages no bucket", async () => {
+    terraform("output");
+    await run({ subcommand: "destroy" });
+    expect(existsSync(record())).toBe(true);
+    expect(printed()).toContain("✓ destroyed.");
+  });
+
+  it("destroy still finishes when the record cannot be removed, and says which file", async () => {
+    terraform();
+    adapter.rmSync.mockImplementation(() => {
+      throw new Error("EACCES");
+    });
+    await run({ subcommand: "destroy" });
+    adapter.rmSync.mockReset();
+    expect(printed()).toContain(`could not remove ${record()} (EACCES). Remove it by hand.`);
+    expect(printed()).toContain("✓ destroyed.");
   });
 });

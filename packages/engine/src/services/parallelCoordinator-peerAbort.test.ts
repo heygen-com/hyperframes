@@ -154,7 +154,7 @@ describe("executeParallelCapture peer abort", () => {
         name: "CaptureFailure",
         sessionModes: ["beginframe", "screenshot"],
         frameModes: ["beginframe"],
-        launchModes: ["beginframe", "screenshot"],
+        launchModes: ["beginframe"],
       });
     } finally {
       rmSync(root, { recursive: true, force: true });

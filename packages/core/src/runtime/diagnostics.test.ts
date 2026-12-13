@@ -79,6 +79,21 @@ describe("recordStartupError", () => {
     expect(window.__hfStartupError).not.toContain("hyperframes://");
   });
 
+  it("keeps the first located frame when three native frames sit above runtime and authored frames", () => {
+    const nativeFrames = [
+      "at JSON.parse (<anonymous>)",
+      "at Array.map (<anonymous>)",
+      "at Array.forEach (<anonymous>)",
+    ];
+    const runtime = "at parse (hyperframes://runtime.js:12:3)";
+    const authored = `at onUpdate (${COMPOSITION_SOURCE_URL}:10:5)`;
+    recordStartupError(errorWithStack([...nativeFrames, runtime, authored].join("\n")));
+
+    expect(window.__hfStartupError).toContain(
+      `[thrown at: ${[...nativeFrames, runtime, authored].join(" <- ")}]`,
+    );
+  });
+
   it("preserves headerless Firefox and Safari frames including the first frame", () => {
     const frames = [
       "distribute@https://cdn.example/gsap.min.js:11:6130",

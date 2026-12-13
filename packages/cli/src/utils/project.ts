@@ -1,5 +1,6 @@
 import { failCommand } from "./commandResult.js";
 import { existsSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { errorBox } from "../ui/format.js";
 import { trackCommandFailure } from "../telemetry/events.js";
@@ -100,12 +101,23 @@ function projectHolding(file: string): string {
   }
 }
 
+export function projectRootForFile(file: string, home: string = homedir()): string {
+  const own = dirname(file);
+  for (let dir = own; dir !== home || dir === own; dir = dirname(dir)) {
+    if (existsSync(join(dir, "index.html")) || existsSync(join(dir, "hyperframes.json"))) {
+      return dir;
+    }
+    if (dir === home || existsSync(join(dir, ".git")) || dirname(dir) === dir) break;
+  }
+  return own;
+}
+
 export function resolveLintTarget(arg: string | undefined): LintTarget {
   const file = arg === undefined ? undefined : resolve(arg);
   if (file === undefined || !statSync(file, { throwIfNoEntry: false })?.isFile()) {
     return { project: resolveProject(arg) };
   }
-  const dir = projectHolding(file);
+  const dir = projectRootForFile(file);
   const project = resolveProject(dir, { requireIndex: false });
   return file === project.indexPath ? { project } : { project, entryFile: file };
 }

@@ -36,6 +36,7 @@ import {
 } from "./editingHandles";
 import { elementGeometry } from "./editingGeometry";
 import { pointerTargetsAt } from "./editingTargets";
+import { hitTestAt } from "./hitTest";
 import { layersOf } from "./editingLayers";
 import { drawDrafts } from "./editingDraft";
 import { clearDragChrome } from "./editing/dragChrome";
@@ -289,6 +290,7 @@ const HANDLERS: Handlers = {
   "authored-styles": authoredStyles,
   "font-faces": () => fontFaces(),
   "elements-at-point": ({ x, y }) => ({ elements: elementsAtPoint(x, y) }),
+  "hit-test": ({ x, y }) => ({ hit: hitTestAt(document, window, x, y) }),
   "pointer-targets": ({ x, y }) => pointerTargetsAt(x, y),
   describe: ({ handles }) => ({ elements: describeHandles(handles) }),
   ancestors: ({ handles }) => ({ ancestors: ancestorHandles(handles) }),
