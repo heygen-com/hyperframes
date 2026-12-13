@@ -5911,10 +5911,6 @@ async function executeRenderPipeline(input: {
           { stall: frameStallRule(job, totalFrames, perfStages.browserProbeMs) },
         );
       };
-      // Applies a successful streaming capture the same way the streaming
-      // branch does: marks the render streaming-handled and records the
-      // capture timings. Shared with the disk branch's degrade path so the
-      // two entries cannot drift apart.
       const applyStreamingCaptureResult = (
         streamingRes: Extract<CaptureStreamingStageResult, { success: true }>,
         captureFrameMs: number,
@@ -6226,17 +6222,10 @@ async function executeRenderPipeline(input: {
                 "degrading to single-worker streaming.",
               { error: err instanceof Error ? err.message : String(err) },
             );
-            // The failed attempt's frames are valid but useless to the
-            // streaming encoder — and disk is nearly full, so free them
-            // before re-capturing instead of leaving them in the work dir.
             rmSync(framesDir, { recursive: true, force: true });
             mkdirSync(framesDir, { recursive: true });
             resetCaptureAttemptProgress(job);
             startFreshAttempt();
-            // Same shape as the drawElement retry below: `runCaptureStage`
-            // was passed the probe and threw before it could close it, so
-            // release the Chrome process ourselves before starting the
-            // streaming retry — otherwise it orphans until render exit.
             if (probeSession) {
               lastBrowserConsole = probeSession.browserConsoleBuffer;
               const orphaned = probeSession;
@@ -6254,12 +6243,7 @@ async function executeRenderPipeline(input: {
               plan: capturePlan.kind,
               workerCount: capturePlan.workerCount,
             });
-            // The first attempt's error marked the phase failed; the degrade
-            // recovered it — don't brand the render as failed in telemetry.
             observability.clearFailure("capture_disk");
-            // One recovery attempt: if the streaming re-run itself fails,
-            // the render fails with that error — disk is proven unusable,
-            // so there is no second fallback.
             const degradeFrameStart = Date.now();
             const streamingRes = await invokeStreaming();
             if (!streamingRes.success) {
