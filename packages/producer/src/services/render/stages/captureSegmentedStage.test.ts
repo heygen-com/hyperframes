@@ -578,7 +578,7 @@ describe("runCaptureSegmentedStage", () => {
     expect(create).toHaveBeenCalledTimes(1);
     expect(captureFrame).not.toHaveBeenCalled();
     expect(concat).toHaveBeenCalledWith(
-      [0, 1, 2].map((i) => segmentOutputPath(stableDir, i)),
+      [0, 1, 2].map((i) => segmentOutputPath(stableDir, i, ".mp4")),
       join(fixtureRoot, "video-only.mp4"),
       undefined,
       expect.anything(),
