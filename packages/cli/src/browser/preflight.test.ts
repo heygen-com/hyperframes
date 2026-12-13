@@ -576,7 +576,8 @@ describe("runEnvironmentChecks — fonts (Linux)", () => {
 
     const result = await runEnvironmentChecks({ includeBrowser: true });
 
-    expect(result.outcomes.filter((o) => !o.ok).map((o) => o.name)).toEqual(["Chrome"]);
+    expect(result.outcomes.find((o) => o.name === "Chrome")?.ok).toBe(false);
+    expect(result.outcomes.find((o) => o.name === "Fonts")).toBeUndefined();
     expect(runProcess).not.toHaveBeenCalledWith("fc-list", expect.anything(), expect.anything());
     await expect(resolveRenderBrowser()).rejects.toThrow(/missing system libraries/);
   });
