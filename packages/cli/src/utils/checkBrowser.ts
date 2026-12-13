@@ -183,7 +183,7 @@ function startCopyHeartbeat(
   cached: readonly boolean[],
 ): {
   progress: (index: number, progress: ProxyProgress) => void;
-  settled: (index: number) => void;
+  settled: (index: number, made: boolean) => void;
   stop: () => void;
   percent: (index: number) => string;
 } {
@@ -215,9 +215,9 @@ function startCopyHeartbeat(
         ? `${Math.min(100, Math.floor((doneSeconds / totalSeconds) * 100))}%`
         : "not started";
     },
-    settled: (index) => {
+    settled: (index, made) => {
       latest.delete(index);
-      if (!cached[index]) finished += 1;
+      if (made && !cached[index]) finished += 1;
     },
     stop: () => clearInterval(timer),
   };
@@ -335,9 +335,11 @@ export async function preResolveHostileMediaProxies(
   const results = await resolveProxies(
     projectDir,
     sources,
-    (index) => {
+    (index, result) => {
+      const made = result.status === "fulfilled";
+      heartbeat.settled(index, made);
+      if (!made) return;
       settled += 1;
-      heartbeat.settled(index);
       if (toMake > 0) console.error(`[hyperframes] browser-playable copies: ${settled}/${total}`);
     },
     heartbeat.progress,
