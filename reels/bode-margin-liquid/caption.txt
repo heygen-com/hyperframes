@@ -1,0 +1,16 @@
+One knob, one margin: how the Bode plot predicts ringing 🎛️
+
+Ever wonder how engineers know a feedback loop is about to ring or blow up, without ever running a step test?
+
+Here is how it unfolds step by step:
+1. Low gain (K = 0.25): the magnitude curve crosses 0 dB early, at about 0.12 rad/s, and the phase there is far from -180 degrees. The phase margin is about 79 degrees and the step response is smooth.
+2. More gain: the whole magnitude curve slides up by 20 log K (K = 2.5 is +8 dB) while the phase curve does not move. The crossover slides right, the margin arrow shrinks (about 26 degrees at K = 2.5) and the step starts to ring.
+3. K = 6: the crossover lands exactly on the -180 degree point, at 1.41 rad/s (the square root of 2). The phase margin is zero and the step oscillates forever.
+4. K = 10: the phase at the crossover is below -180 degrees, the margin is about -13 degrees, and the step response blows up.
+5. Turn the knob back down and the margin returns, the curve slides down and the ringing calms.
+
+One loop, one slider: phase margin is the distance to -180 degrees at the 0 dB crossover, and it tells you how much overshoot to expect before you build anything.
+
+Pop quiz: if the gain margin is 6/K, what gain K gives exactly 6 dB of gain margin? 👇
+
+#controlsystems #bodeplot #phasemargin #engineering #mechatronics
