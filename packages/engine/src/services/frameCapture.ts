@@ -3779,6 +3779,7 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
     await initDrawElementOrTransparentBackground(session, page, logInitPhase);
 
     await armStaticDedup(session, session.page, logInitPhase);
+    await decodeDynamicCssBackgroundImages(session.page);
     await ensureRenderFrameSiblings(session.page);
     finalizeSessionInit(session);
     return;
@@ -3943,6 +3944,7 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
   await initDrawElementOrTransparentBackground(session, page, logInitPhase);
 
   await armStaticDedup(session, session.page, logInitPhase);
+  await decodeDynamicCssBackgroundImages(page);
 
   // Pre-create the hidden `__render_frame__` siblings so the first per-session
   // `injectVideoFramesBatch` takes the `hasImg = true` (src-update) path instead
@@ -4021,11 +4023,51 @@ async function captureFrameErrorDiagnostics(
  */
 export async function waitForPendingSeekCompletion(page: Pick<Page, "evaluate">): Promise<void> {
   await page.evaluate(async () => {
-    const waitForCompletion = (
-      window as Window & { __hfWaitForSeekCompletion?: () => Promise<void> }
-    ).__hfWaitForSeekCompletion;
-    await waitForCompletion?.();
+    const win = window as Window & {
+      __hfWaitForSeekCompletion?: () => Promise<void>;
+      __hf?: { colorGrading?: { waitForActiveLuts?: () => Promise<number> } };
+    };
+    await win.__hfWaitForSeekCompletion?.();
+    await win.__hf?.colorGrading?.waitForActiveLuts?.();
   });
+}
+
+async function seekAndDecodeBackgrounds(
+  page: Page,
+  time: number,
+  seekOptions: HfSeekOptions | undefined,
+  includeCompletionAndLuts: boolean,
+): Promise<{ hasPendingComposite: boolean; lateBackgrounds: string[] | null }> {
+  const result = await page.evaluate(
+    async (t: number, opts: HfSeekOptions | undefined, waitAll: boolean) => {
+      const w = window as Window & {
+        __hf_page_composite_pending?: boolean;
+        __hfDecodeDynamicCssBackgroundImages?: () => Promise<string[]>;
+        __hfWaitForSeekCompletion?: () => Promise<void>;
+        __hf?: {
+          seek?: (time: number, options?: HfSeekOptions) => void;
+          colorGrading?: { waitForActiveLuts?: () => Promise<number> };
+        };
+      };
+      if (w.__hf && typeof w.__hf.seek === "function") {
+        w.__hf.seek(t, opts);
+      }
+      const hasPendingComposite = !!w.__hf_page_composite_pending;
+      const lateBackgrounds =
+        typeof w.__hfDecodeDynamicCssBackgroundImages === "function"
+          ? await w.__hfDecodeDynamicCssBackgroundImages()
+          : null;
+      if (waitAll) {
+        await w.__hfWaitForSeekCompletion?.();
+        await w.__hf?.colorGrading?.waitForActiveLuts?.();
+      }
+      return { hasPendingComposite, lateBackgrounds };
+    },
+    time,
+    seekOptions,
+    includeCompletionAndLuts,
+  );
+  return result ?? { hasPendingComposite: false, lateBackgrounds: null };
 }
 
 /**
@@ -4078,13 +4120,35 @@ async function prepareFrameForCapture(
   );
 
   const seekStart = Date.now();
-  session.captureStep = "seeking the timeline";
-  const hasPendingComposite = await seekPageTimeline(page, quantizedTime, seekOptions);
-  await waitForShownLateImages(session, frameIndex);
+  const hasLateImages = Boolean(session.lateImages?.size);
+  let hasPendingComposite: boolean;
+  let completedInSeek = false;
+  if (!hasLateImages) {
+    session.captureStep = "seeking the timeline";
+    const includeCompletionAndLuts = !session.onBeforeCapture;
+    const seekResult = await seekAndDecodeBackgrounds(
+      page,
+      quantizedTime,
+      seekOptions,
+      includeCompletionAndLuts,
+    );
+    hasPendingComposite = seekResult.hasPendingComposite;
+    completedInSeek = includeCompletionAndLuts;
+    if (seekResult.lateBackgrounds !== null) {
+      recordBackgroundDecodeTimeouts(session, seekResult.lateBackgrounds);
+    } else {
+      session.captureStep = "decoding CSS background images";
+      recordBackgroundDecodeTimeouts(session, await decodeDynamicCssBackgroundImages(page));
+    }
+  } else {
+    session.captureStep = "seeking the timeline";
+    hasPendingComposite = await seekPageTimeline(page, quantizedTime, seekOptions);
+    await waitForShownLateImages(session, frameIndex);
 
-  session.captureStep = "decoding CSS background images";
-  // Mocked pages answer evaluate() with undefined, so tolerate a missing list.
-  recordBackgroundDecodeTimeouts(session, await decodeDynamicCssBackgroundImages(page));
+    session.captureStep = "decoding CSS background images";
+    // Mocked pages answer evaluate() with undefined, so tolerate a missing list.
+    recordBackgroundDecodeTimeouts(session, await decodeDynamicCssBackgroundImages(page));
+  }
 
   const seekMs = Date.now() - seekStart;
 
@@ -4096,17 +4160,10 @@ async function prepareFrameForCapture(
     session.captureStep = "injecting video frames";
     await session.onBeforeCapture(page, quantizedTime, heldVideoTime);
   }
-  session.captureStep = "waiting for page seek handlers";
-  await waitForPendingSeekCompletion(page);
-  session.captureStep = "loading color-grading LUTs";
-  await page.evaluate(async () => {
-    const runtime = (
-      window as Window & {
-        __hf?: { colorGrading?: { waitForActiveLuts?: () => Promise<number> } };
-      }
-    ).__hf?.colorGrading;
-    await runtime?.waitForActiveLuts?.();
-  });
+  if (!completedInSeek) {
+    session.captureStep = "waiting for page seek handlers";
+    await waitForPendingSeekCompletion(page);
+  }
   const beforeCaptureMs = Date.now() - beforeCaptureStart;
 
   // Page-side compositing three-phase protocol:
