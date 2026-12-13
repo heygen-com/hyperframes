@@ -1,6 +1,3 @@
-// A deadline that counts only time the preview could be seen. A hidden document draws nothing and a suspended or
-// throttled window draws no frames, so neither may spend a wait that readiness needs frames to meet.
-
 let stageUnseen: () => boolean = () => false;
 
 /** The host's answer to "is the preview's stage hidden or covered now"; returns what removes it. */
