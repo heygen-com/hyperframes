@@ -230,6 +230,9 @@ async function mockWindowsReadLock(filePath: string) {
   };
 }
 
+/** The core count the next loadModule's transcoder sees; undefined is the machine's own. */
+let coresForNextLoad: number | undefined;
+
 async function loadModule(
   spawn: SpawnImpl,
   ffmpegPath: string | undefined,
@@ -242,6 +245,16 @@ async function loadModule(
   audioStream?: number,
 ): Promise<typeof import("./proxyTranscoder.js")> {
   vi.resetModules();
+  const cores = coresForNextLoad;
+  if (cores === undefined) vi.doUnmock("node:os");
+  else
+    vi.doMock("node:os", async (importOriginal) => {
+      const mocked = {
+        ...(await importOriginal<typeof import("node:os")>()),
+        availableParallelism: () => cores,
+      };
+      return { ...mocked, default: mocked };
+    });
   vi.doMock("@hyperframes/core/preview-proof", () => ({ previewToken: () => token }));
   vi.doMock("./windowsReadLock.js", async (importOriginal) => ({
     ...(await importOriginal<typeof import("./windowsReadLock.js")>()),
@@ -1670,6 +1683,57 @@ describe("resolveProxy on a long source", () => {
     60_000,
   );
 
+  // fails without the fix: a 1920x1080 stage asks for size step 2048x1218, and a 1080p clip was copied full size twice.
+  it.skipIf(!realFfmpeg || !findFfBinary("ffprobe") || process.platform === "win32")(
+    "a size step the clip already fits uses its full-size copy, turned clips included, and a smaller step its own",
+    async () => {
+      vi.resetModules();
+      vi.doUnmock("./mediaMetadata.js");
+      vi.doMock("@hyperframes/core/preview-proof", () => ({ previewToken: () => "a".repeat(64) }));
+      const { resolveProxy } = await import("./proxyTranscoder.js");
+      const projectDir = realpathSync(tmpProject());
+      const wide = join(projectDir, "wide.mp4");
+      const turned = join(projectDir, "turned.mp4");
+      execFileSync(realFfmpeg!, [
+        ...["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=10:d=1"],
+        ...["-c:v", "libx264", "-pix_fmt", "yuv420p", wide],
+      ]);
+      execFileSync(realFfmpeg!, [
+        "-v",
+        "error",
+        "-display_rotation:v:0",
+        "90",
+        "-i",
+        wide,
+        "-c",
+        "copy",
+        turned,
+      ]);
+      const copies = () =>
+        readdirSync(join(projectDir, ".transcode-cache")).filter((name) =>
+          /^[0-9a-f]{64}\.mp4$/.test(name),
+        );
+
+      const full = await resolveProxy(projectDir, wide, "h264");
+      await expect(
+        resolveProxy(projectDir, wide, "h264", { width: 724, height: 430 }),
+      ).resolves.toBe(full);
+      // Upright the turned clip is 360x640: a 362x256 step passes its width, so ffmpeg makes it full size.
+      const turnedFull = await resolveProxy(projectDir, turned, "h264", {
+        width: 362,
+        height: 256,
+      });
+      await expect(resolveProxy(projectDir, turned, "h264")).resolves.toBe(turnedFull);
+      expect(copies()).toHaveLength(2);
+
+      await expect(
+        resolveProxy(projectDir, wide, "h264", { width: 256, height: 256 }),
+      ).resolves.not.toBe(full);
+      expect(copies()).toHaveLength(3);
+    },
+    60_000,
+  );
+
   it.skipIf(!realFfmpeg || !findFfBinary("ffprobe") || process.platform === "win32")(
     "joins only its own pieces when a folder above the project has line breaks and list lines in its name",
     async () => {
@@ -1907,7 +1971,7 @@ describe("resolveProxy on a long source", () => {
     expect(calls).toHaveLength(side);
     for (const call of calls) {
       expect(call.args[call.args.indexOf("-threads") + 1]).toBe(
-        String(Math.min(4, Math.floor(cores / workers))),
+        String(Math.max(1, Math.min(16, Math.floor(cores / 2), Math.floor(cores / workers)))),
       );
     }
     calls[0]!.proc.stdout.emit("data", Buffer.from("out_time_us=4000000\n"));
@@ -2067,6 +2131,7 @@ describe("resolveProxy", () => {
     expect(call.args).toContain("18");
     expect(call.args).toContain("-preset");
     expect(call.args).toContain("veryfast");
+    expect(call.args[call.args.indexOf("-fps_mode") + 1]).toBe("passthrough");
     expect(call.args).toContain("-movflags");
     expect(call.args).toContain("+faststart");
     expect(call.args).toContain("-c:a");
@@ -2111,6 +2176,113 @@ describe("resolveProxy", () => {
     expect(made).not.toBe(await getProxyCachePath(projectDir, sourcePath, "h264"));
   });
 
+  // fails without the fix: a clip's tile, its preview and its timeline thumbnails each started their own ffmpeg.
+  it("joins a sized ask to the bigger copy of the same file that is being made: one ffmpeg, one file", async () => {
+    const { spawn, calls } = createSpawnSpy();
+    const { resolveProxy } = await loadModule(spawn, FFMPEG_PATH);
+    const projectDir = tmpProject();
+    const sourcePath = join(projectDir, "clip.mov");
+    writeFileSync(sourcePath, "source-bytes");
+
+    const preview = resolveProxy(projectDir, sourcePath, "h264", {
+      width: 608,
+      height: 362,
+    });
+    const tile = resolveProxy(projectDir, sourcePath, "h264", {
+      width: 256,
+      height: 256,
+    });
+    await flush();
+    expect(calls).toHaveLength(1);
+
+    succeed(calls[0]!);
+    expect(await tile).toBe(await preview);
+  });
+
+  it("serves a sized ask from a bigger copy of the same file made earlier, and starts no ffmpeg", async () => {
+    const { spawn, calls } = createSpawnSpy();
+    const { resolveProxy } = await loadModule(spawn, FFMPEG_PATH);
+    const projectDir = tmpProject();
+    const sourcePath = join(projectDir, "clip.mov");
+    writeFileSync(sourcePath, "source-bytes");
+
+    const making = resolveProxy(projectDir, sourcePath, "h264", {
+      width: 608,
+      height: 362,
+    });
+    await flush();
+    succeed(calls[0]!);
+    const preview = await making;
+
+    expect(
+      await resolveProxy(projectDir, sourcePath, "h264", {
+        width: 256,
+        height: 256,
+      }),
+    ).toBe(preview);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("keeps giving a sized ask the copy it was first given when a smaller one that covers it is made later", async () => {
+    const { spawn, calls } = createSpawnSpy();
+    const { resolveProxy } = await loadModule(spawn, FFMPEG_PATH);
+    const projectDir = tmpProject();
+    const sourcePath = join(projectDir, "clip.mov");
+    writeFileSync(sourcePath, "source-bytes");
+    const tile = { width: 256, height: 256 };
+
+    const preview = resolveProxy(projectDir, sourcePath, "h264", { width: 608, height: 362 });
+    const joined = resolveProxy(projectDir, sourcePath, "h264", tile);
+    await flush();
+    succeed(calls[0]!);
+    const given = await joined;
+    expect(given).toBe(await preview);
+
+    const smaller = resolveProxy(projectDir, sourcePath, "h264", { width: 256, height: 512 });
+    await flush();
+    succeed(calls[1]!);
+    expect(await smaller).not.toBe(given);
+    // A playing video asks again for each range: its bytes must stay one file's.
+    expect(await resolveProxy(projectDir, sourcePath, "h264", tile)).toBe(given);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("makes its own copy for an ask no copy covers: a bigger box, the unsized copy, another file", async () => {
+    const { spawn, calls } = createSpawnSpy();
+    const { resolveProxy } = await loadModule(spawn, FFMPEG_PATH);
+    const projectDir = tmpProject();
+    const sourcePath = join(projectDir, "clip.mov");
+    const otherPath = join(projectDir, "other.mov");
+    writeFileSync(sourcePath, "source-bytes");
+    writeFileSync(otherPath, "other-bytes");
+    const made = async (ask: Promise<string>) => {
+      await flush();
+      succeed(calls.at(-1)!);
+      return ask;
+    };
+
+    const preview = await made(
+      resolveProxy(projectDir, sourcePath, "h264", { width: 608, height: 362 }),
+    );
+    const taller = await made(
+      resolveProxy(projectDir, sourcePath, "h264", { width: 256, height: 512 }),
+    );
+    const whole = await made(resolveProxy(projectDir, sourcePath));
+    const other = await made(
+      resolveProxy(projectDir, otherPath, "h264", { width: 256, height: 256 }),
+    );
+    expect(new Set([preview, taller, whole, other]).size).toBe(4);
+    expect(calls).toHaveLength(4);
+
+    // The whole-size copy is the one a sized ask exists to avoid: it never stands in for one.
+    const fresh = join(projectDir, "fresh.mov");
+    writeFileSync(fresh, "fresh-bytes");
+    const full = await made(resolveProxy(projectDir, fresh));
+    const sized = await made(resolveProxy(projectDir, fresh, "h264", { width: 256, height: 256 }));
+    expect(sized).not.toBe(full);
+    expect(calls).toHaveLength(6);
+  });
+
   it("uses Chromium-compatible VP8 alpha args and a distinct WebM cache path", async () => {
     const { spawn, calls } = createSpawnSpy();
     const { resolveProxy, getProxyCachePath } = await loadModule(spawn, FFMPEG_PATH);
@@ -2140,7 +2312,7 @@ describe("resolveProxy", () => {
     expect(args).not.toContain("-row-mt");
     expect(args).toContain("-cpu-used");
     expect(args[args.indexOf("-threads") + 1]).toBe(
-      String(Math.max(1, Math.min(4, Math.floor(availableParallelism() / 2)))),
+      String(Math.max(1, Math.min(16, Math.floor(availableParallelism() / 2)))),
     );
     expect(args).not.toContain("-movflags");
     expect(args).not.toContain("+faststart");
@@ -2170,24 +2342,32 @@ describe("resolveProxy", () => {
 
   // fails without the fix: libx264 had no -threads cap, foreground encodes ran at normal OS priority,
   // and playback did not cap concurrent proxy transcodes to one at a time.
-  it("caps libx264 threads on every h264 proxy encode so a copy leaves cores free for playback", async () => {
-    const { spawn, calls } = createSpawnSpy();
-    const { resolveProxy } = await loadModule(spawn, FFMPEG_PATH);
-    const projectDir = tmpProject();
-    const sourcePath = join(projectDir, "clip.mov");
-    writeFileSync(sourcePath, "source-bytes");
+  // fails without the fix: a copy used at most 4 threads however many cores the machine had.
+  it.each([
+    [4, "2"],
+    [16, "8"],
+    [64, "16"],
+  ])(
+    "gives each h264 proxy encode half of %i cores, at most 16 threads",
+    async (cores, threads) => {
+      const { spawn, calls } = createSpawnSpy();
+      coresForNextLoad = cores;
+      const { resolveProxy } = await loadModule(spawn, FFMPEG_PATH).finally(() => {
+        coresForNextLoad = undefined;
+      });
+      const projectDir = tmpProject();
+      const sourcePath = join(projectDir, "clip.mov");
+      writeFileSync(sourcePath, "source-bytes");
 
-    const result = resolveProxy(projectDir, sourcePath, "h264");
-    await flush();
+      const result = resolveProxy(projectDir, sourcePath, "h264");
+      await flush();
 
-    const args = calls[0]!.args;
-    expect(args).toContain("-threads");
-    expect(args[args.indexOf("-threads") + 1]).toBe(
-      String(Math.max(1, Math.min(4, Math.floor(availableParallelism() / 2)))),
-    );
-    succeed(calls[0]!);
-    await result;
-  });
+      const args = calls[0]!.args;
+      expect(args[args.indexOf("-threads") + 1]).toBe(threads);
+      succeed(calls[0]!);
+      await result;
+    },
+  );
 
   it("sets below-normal OS priority on active proxy encodes and lowest priority on background encodes", async () => {
     const setPriority = vi.spyOn(os, "setPriority").mockImplementation(() => {});
@@ -2254,7 +2434,10 @@ describe("resolveProxy", () => {
 
   it("runs at most one proxy transcode at a time while the preview is playing", async () => {
     const { spawn, calls } = createSpawnSpy();
-    const { resolveProxy } = await loadModule(spawn, FFMPEG_PATH);
+    coresForNextLoad = 4;
+    const { resolveProxy } = await loadModule(spawn, FFMPEG_PATH).finally(() => {
+      coresForNextLoad = undefined;
+    });
     const projectDir = tmpProject();
     const a = join(projectDir, "playing-a.mp4");
     const b = join(projectDir, "playing-b.mp4");
@@ -2280,9 +2463,36 @@ describe("resolveProxy", () => {
     await second;
   });
 
+  // fails without the fix: while the preview played, a machine of any size made one copy at a time.
+  it("runs two proxy transcodes at a time while the preview is playing on 8 or more cores", async () => {
+    const { spawn, calls } = createSpawnSpy();
+    coresForNextLoad = 8;
+    const { resolveProxy } = await loadModule(spawn, FFMPEG_PATH).finally(() => {
+      coresForNextLoad = undefined;
+    });
+    const projectDir = tmpProject();
+    const copies = ["a", "b", "c"].map((name) => {
+      const source = join(projectDir, `eight-${name}.mp4`);
+      writeFileSync(source, `source-bytes-eight-${name}`);
+      return resolveProxy(projectDir, source, "h264", undefined, { priority: true, playing: true });
+    });
+    await flush();
+
+    expect(calls).toHaveLength(2);
+    succeed(calls[0]!);
+    await flush();
+    expect(calls).toHaveLength(3);
+    succeed(calls[1]!);
+    succeed(calls[2]!);
+    await Promise.all(copies);
+  });
+
   it("lets a priority on-screen copy start immediately instead of queuing behind a background copy while playing", async () => {
     const { spawn, calls } = createSpawnSpy();
-    const { resolveProxy } = await loadModule(spawn, FFMPEG_PATH);
+    coresForNextLoad = 4;
+    const { resolveProxy } = await loadModule(spawn, FFMPEG_PATH).finally(() => {
+      coresForNextLoad = undefined;
+    });
     const projectDir = tmpProject();
     const bgA = join(projectDir, "bg-a.mp4");
     const bgB = join(projectDir, "bg-b.mp4");
@@ -2753,9 +2963,9 @@ describe("resolveProxy", () => {
         height: 2048,
       });
       expect(size(roomy)).toBe("1080,1920");
-      const full = await resolveProxy(projectDir, sourcePath);
-      expect(size(full)).toBe("1080,1920");
-      expect(new Set([boxed, roomy, full]).size).toBe(3);
+      // A box the source fits makes the full-size copy, so it is that one file.
+      await expect(resolveProxy(projectDir, sourcePath)).resolves.toBe(roomy);
+      expect(boxed).not.toBe(roomy);
     },
     60_000,
   );
@@ -3583,6 +3793,30 @@ describe("resolveProxy", () => {
     const cacheDir = join(projectDir, ".transcode-cache");
     const leftover = existsSync(cacheDir) ? readdirSync(cacheDir) : [];
     expect(leftover).toEqual([]);
+  });
+
+  it("says how far the bigger copy a sized ask joined has got", async () => {
+    const { spawn, calls } = createSpawnSpy();
+    const { resolveProxy, proxyCopyProgress } = await loadModule(
+      spawn,
+      FFMPEG_PATH,
+      false,
+      null,
+      undefined,
+      20,
+    );
+    const projectDir = tmpProject();
+    const sourcePath = join(projectDir, "video.mov");
+    writeFileSync(sourcePath, "source-bytes");
+    const tile = { width: 256, height: 256 };
+
+    const preview = resolveProxy(projectDir, sourcePath, "h264", { width: 608, height: 362 });
+    await flush();
+    calls[0]!.proc.stdout.emit("data", Buffer.from("out_time_us=5000000\n"));
+    expect(await proxyCopyProgress(projectDir, sourcePath, "h264", tile)).toBeCloseTo(0.25);
+    expect(await proxyCopyProgress(projectDir, sourcePath, "h264")).toBeUndefined();
+    succeed(calls[0]!);
+    await preview;
   });
 
   it("says how far the copy being made has got, and makes a failed one again when told to retry", async () => {

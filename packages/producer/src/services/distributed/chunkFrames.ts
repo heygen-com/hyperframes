@@ -12,6 +12,7 @@ import {
   type FrameLookupTable,
   mediaIdPathSegment,
   type ShownBox,
+  type StaticDedupMemo,
 } from "@hyperframes/engine";
 import { resolveVideoCaptureBeyondViewport } from "../render/captureBeyondViewport.js";
 import { resolveCaptureJpegQuality } from "../render/captureImageFormat.js";
@@ -128,6 +129,26 @@ export function rebuildExtractedFramesFromPlanDir(
   return result;
 }
 
+const MAX_CHUNK_STATIC_DEDUP_MEMOS = 16;
+const chunkStaticDedupMemos = new Map<string, StaticDedupMemo>();
+
+/** Returns the shared static-dedup memo for a frozen plan hash, bounded as an LRU. */
+export function getChunkStaticDedupMemo(planHash: string): StaticDedupMemo {
+  const existing = chunkStaticDedupMemos.get(planHash);
+  if (existing) {
+    chunkStaticDedupMemos.delete(planHash);
+    chunkStaticDedupMemos.set(planHash, existing);
+    return existing;
+  }
+  const memo: StaticDedupMemo = {};
+  chunkStaticDedupMemos.set(planHash, memo);
+  if (chunkStaticDedupMemos.size > MAX_CHUNK_STATIC_DEDUP_MEMOS) {
+    const oldest = chunkStaticDedupMemos.keys().next().value;
+    if (oldest !== undefined) chunkStaticDedupMemos.delete(oldest);
+  }
+  return memo;
+}
+
 /** Capture options a chunk session uses; the planner measures frame cost with the same ones. */
 export function buildChunkCaptureOptions(input: {
   dimensions: {
@@ -143,6 +164,9 @@ export function buildChunkCaptureOptions(input: {
   >;
   videoCount: number;
   html: string;
+  compositionHash?: string;
+  staticDedupMemo?: StaticDedupMemo;
+  staticDedupFrameRange?: { start: number; end: number };
   skipReadinessVideoIds?: string[];
   videoMetadataHints?: CaptureOptions["videoMetadataHints"];
 }): CaptureOptions {
@@ -158,6 +182,11 @@ export function buildChunkCaptureOptions(input: {
     // The controller's snapshot, so the first capture sees the in-process renderer's `__hfVariables`.
     variables: encoder.variables,
     subTimelineWaitMemo: {},
+    ...(input.compositionHash !== undefined ? { compositionHash: input.compositionHash } : {}),
+    ...(input.staticDedupMemo !== undefined ? { staticDedupMemo: input.staticDedupMemo } : {}),
+    ...(input.staticDedupFrameRange !== undefined
+      ? { staticDedupFrameRange: input.staticDedupFrameRange }
+      : {}),
     skipReadinessVideoIds: input.skipReadinessVideoIds,
     videoMetadataHints: input.videoMetadataHints,
     ...(videoCaptureBeyondViewport !== undefined

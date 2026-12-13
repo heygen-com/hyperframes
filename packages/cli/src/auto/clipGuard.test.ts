@@ -56,11 +56,12 @@ describe("the clip Auto reads", () => {
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
   it.each([
-    ["a climbing path", () => "../outside.mp4"],
-    ["an absolute path", () => join(root, "outside.mp4")],
+    ["a climbing path", () => "../outside.mp4", "clip_outside"],
+    ["an absolute path", () => join(root, "outside.mp4"), "clip_outside"],
     [
       "a private project file",
       () => (put(".hyperframes/private.mp4", MP4), ".hyperframes/private.mp4"),
+      "clip_outside",
     ],
     [
       "a link to a file outside the project",
@@ -69,18 +70,32 @@ describe("the clip Auto reads", () => {
         symlinkSync(join(root, "outside.mp4"), join(project, "clips/link.mp4")),
         "clips/link.mp4"
       ),
+      "clip_outside",
     ],
-    ["a folder", () => (mkdirSync(join(project, "clips")), "clips")],
-    ["a text file", () => (put("clip.mp4", "<html>not a video</html>"), "clip.mp4")],
+    ["a folder", () => (mkdirSync(join(project, "clips")), "clips"), "clip_outside"],
+    ["a text file", () => (put("clip.mp4", "<html>not a video</html>"), "clip.mp4"), "not_video"],
     [
       "a playlist naming a file outside its folder",
       () => (put("list.m3u8", "#EXTM3U\n#EXTINF:1,\n../outside.mp4\n"), "list.m3u8"),
+      "not_video",
     ],
-  ])("is refused before any decode when it is %s", async (_label, make) => {
+  ])("is refused before any decode when it is %s, naming why", async (_label, make, kind) => {
     const src = make();
     put("index.html", page(src));
-    await expect(clipOf(project)).rejects.toBeInstanceOf(Refused);
+    await expect(clipOf(project)).rejects.toMatchObject({ constructor: Refused, kind });
     expect(calls).toEqual([]);
+  });
+
+  it.each([
+    ["no index.html", () => {}, "no_page"],
+    [
+      "a page with no video",
+      () => put("index.html", "<html><body></body></html>"),
+      "no_clip_on_page",
+    ],
+  ])("is refused with %s, naming why", async (_label, make, kind) => {
+    make();
+    await expect(clipOf(project)).rejects.toMatchObject({ kind });
   });
 
   it("is read only through the shared input arguments and a time limit", async () => {

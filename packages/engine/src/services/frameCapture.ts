@@ -25,6 +25,7 @@ import { join } from "path";
 import { beginFrameRunsOn } from "./beginFramePlatform.js";
 import {
   COMPOSITION_SOURCE_URL,
+  HF_HELD_POSTER_ATTR,
   MEDIA_RENDER_ID_ATTR,
   quantizeSeekTime,
   quantizeTimeToFrame,
@@ -34,12 +35,20 @@ import {
   AUTHORED_SOURCE_END,
   RUNTIME_BOOTSTRAP_ATTR,
   SCENE_CALLBACK_ERROR_PREFIX,
+  RUNTIME_GIF_UNREADABLE_PREFIX,
   type RawAuthoredTiming,
   terminalText,
 } from "@hyperframes/core";
 
 import { readReferenceBackground } from "./referenceBackground.js";
 import { holdRenderFrameVideos } from "./renderFrameVideoHold.js";
+import {
+  DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS,
+  PageScriptBusyError,
+  sessionFailure,
+  watchPageResponsive,
+} from "./pageResponsiveness.js";
+import { isProtocolTimeoutError } from "./protocolTimeoutErrorHint.js";
 import { asDrawElementCaptureFailure, DrawElementCaptureError } from "./drawElementCaptureError.js";
 import { encodePng } from "../utils/alphaBlit.js";
 import {
@@ -156,6 +165,7 @@ import type { CompositionLengthSource } from "@hyperframes/core/runtime/composit
 import { assertVariablesMatchPage } from "./variablesCheck.js";
 import { logRenderTrace } from "../utils/renderTrace.js";
 import { describeLateImage, type RawResourceTiming } from "./lateImageTiming.js";
+import { isCompositionScriptStartupError } from "./captureFailure.js";
 export { isMemoryExhaustionError, isTransientBrowserError } from "./captureFailure.js";
 
 export type { CaptureOptions, CaptureResult, CaptureBufferResult, CapturePerfSummary };
@@ -187,6 +197,8 @@ export interface CaptureSession {
   browser: Browser;
   /** Exact ownership token for this browser acquisition. */
   browserLease?: BrowserLease;
+  /** Raw `browser.version()` string from session creation, e.g. `HeadlessChrome/...` or `Chrome/...`. */
+  browserVersion?: string;
   page: Page;
   options: CaptureOptions;
   serverUrl: string;
@@ -413,6 +425,11 @@ export interface CaptureSession {
    */
   deFrameTimeouts?: number;
   captureStep?: CaptureStep;
+  /** Set when the page's main thread stopped answering and the watchdog closed the page. */
+  pageUnresponsive?: PageScriptBusyError;
+  stopResponsivenessWatch?: () => void;
+  pageSilence?: () => Promise<number>;
+  settlePageResponsiveness?: () => Promise<void>;
   /**
    * drawElement init passed every gate but stopped before verification +
    * canvas injection: the session has no video-frame injector yet (probe
@@ -1874,9 +1891,10 @@ async function constructCaptureSession(
   // See `initializeSession()` below — it calls `initTransparentBackground` for
   // PNG captures after `page.goto(...)` and the `window.__hf` readiness poll.
 
-  return {
+  const session: CaptureSession = {
     browser,
     browserLease,
+    browserVersion,
     page,
     options: sessionOptions,
     serverUrl,
@@ -1909,6 +1927,24 @@ async function constructCaptureSession(
     beginFrameNoDamageCount: 0,
     config,
   };
+  const timeoutMs = config?.pageUnresponsiveTimeoutMs ?? DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS;
+  const watch = watchPageResponsive(page, {
+    timeoutMs,
+    onUnresponsive: () => {
+      session.pageUnresponsive = new PageScriptBusyError(timeoutMs, {
+        step: session.captureStep,
+        setting: "PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS",
+      });
+      session.browserConsoleBuffer.push(
+        `[Browser:UNRESPONSIVE] ${session.pageUnresponsive.message}`,
+      );
+      void page.close().catch(() => {});
+    },
+  });
+  session.stopResponsivenessWatch = watch.stop;
+  session.pageSilence = watch.silence;
+  session.settlePageResponsiveness = watch.settle;
+  return session;
 }
 
 /**
@@ -2106,17 +2142,25 @@ function buildReadyRejectionExpr(message: string): string {
   })()`;
 }
 
+function startupRuntimeError(message: string): Error {
+  const error = new Error(message);
+  if (isCompositionScriptStartupError(message)) {
+    Object.assign(error, { code: "COMPOSITION_SCRIPT_FAILED" });
+  }
+  return error;
+}
+
 async function startupError(page: Page, message: string): Promise<Error> {
   try {
     const pendingAtRejection = await page.evaluate(buildReadyRejectionExpr(message));
-    if (typeof pendingAtRejection !== "number") return new Error(message);
+    if (typeof pendingAtRejection !== "number") return startupRuntimeError(message);
     const diag = await evaluateHfDiagnostic(page);
     return new CompositionSetupError(
       message,
       pendingAtRejection === 0 && diag.pendingBuildReadyKeys.length === 0,
     );
   } catch {
-    return new Error(message);
+    return startupRuntimeError(message);
   }
 }
 
@@ -3125,7 +3169,7 @@ export async function applyVideoMetadataHints(
 
   // fallow-ignore-next-line complexity
   await page.evaluate(
-    async (metadataHints: CaptureVideoMetadataHint[]) => {
+    async (metadataHints: CaptureVideoMetadataHint[], heldPosterAttr: string) => {
       const posters = new Set<string>();
       for (const hint of metadataHints) {
         if (
@@ -3140,7 +3184,10 @@ export async function applyVideoMetadataHints(
 
         const video = (window.__hfMediaEl?.(hint.id) ??
           document.getElementById(hint.id)) as HTMLVideoElement | null;
-        if (!video || video.hasAttribute("poster")) continue;
+        if (!video) continue;
+        const authored = video.getAttribute("poster");
+        if (authored !== null && !video.hasAttribute(heldPosterAttr))
+          video.setAttribute(heldPosterAttr, authored);
 
         const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${hint.width}" height="${hint.height}"/>`;
         const intrinsicSizePoster = `data:image/svg+xml,${encodeURIComponent(svg)}`;
@@ -3156,6 +3203,7 @@ export async function applyVideoMetadataHints(
       );
     },
     [...hints],
+    HF_HELD_POSTER_ATTR,
   );
 }
 
@@ -3236,9 +3284,11 @@ function recordConsoleScriptError(session: CaptureSession, detail: string | null
   recordCaptureWarnings(session, [{ code: "vfx_failure", message, details: { sources: [error] } }]);
 }
 
+const ONCE_PER_RENDER = [SCENE_CALLBACK_ERROR_PREFIX, RUNTIME_GIF_UNREADABLE_PREFIX];
+
 // Every worker page hits the same scene callback error; the render log names it once.
 function loggedEarlierInRender(session: CaptureSession, text: string): boolean {
-  if (!text.startsWith(SCENE_CALLBACK_ERROR_PREFIX)) return false;
+  if (!ONCE_PER_RENDER.some((prefix) => text.startsWith(prefix))) return false;
   const logged = (session.subTimelineWaitMemo.loggedSceneCallbackErrors ??= []);
   const kept = boundedPageText(text);
   if (logged.includes(kept) || logged.length >= PAGE_LIST_MAX) return true;
@@ -3468,7 +3518,16 @@ async function checkStrictVariables(session: CaptureSession): Promise<void> {
   session.strictVariablesChecked = true;
 }
 
+/** A page the watchdog closed fails with that reason, not the "Target closed" its pending calls get. */
 export async function initializeSession(session: CaptureSession): Promise<void> {
+  try {
+    await initializeSessionPage(session);
+  } catch (error) {
+    throw sessionFailure(session, error);
+  }
+}
+
+async function initializeSessionPage(session: CaptureSession): Promise<void> {
   const { page, serverUrl } = session;
 
   // Forward browser console to host. HyperFrames runtime logs get a dedicated
@@ -3924,12 +3983,16 @@ async function captureFrameErrorDiagnostics(
     const diagnosticsDir = join(session.outputDir, "diagnostics");
     if (!existsSync(diagnosticsDir)) mkdirSync(diagnosticsDir, { recursive: true });
     const base = join(diagnosticsDir, `frame-error-${frameIndex}`);
-    const pageScreenshotCanResolve = session.launchCaptureMode !== "beginframe";
+    // Skip page IPC on an unresponsive or protocol-timed-out page so diagnostics never hang a second timeout.
+    const pageCanAnswer = !session.pageUnresponsive && !isProtocolTimeoutError(error);
+    const pageScreenshotCanResolve = pageCanAnswer && session.launchCaptureMode !== "beginframe";
     if (pageScreenshotCanResolve) {
       await session.page.screenshot({ path: `${base}.png`, type: "png", fullPage: true });
     }
-    const html = await session.page.content();
-    writeFileSync(`${base}.html`, html, "utf-8");
+    if (pageCanAnswer) {
+      const html = await session.page.content();
+      writeFileSync(`${base}.html`, html, "utf-8");
+    }
     writeFileSync(
       `${base}.json`,
       JSON.stringify(
@@ -5164,11 +5227,18 @@ async function verifyOrShareStaticFrames(
   }
 }
 
-/** Pages that verify static runs side by side; seeks and screenshots mostly wait on Chrome, not the CPU. */
-function staticVerificationPageCount(): number {
-  const forced = Number(process.env.HF_STATIC_DEDUP_VERIFY_PAGES);
-  if (Number.isInteger(forced) && forced >= 1) return forced;
-  return Math.min(STATIC_VERIFY_MAX_PAGES, Math.max(1, availableParallelism()));
+// Full Chrome throttles background tabs in a window, so extra verification tabs stall captureScreenshot.
+export function staticVerificationPageCount(
+  plannedRuns: number,
+  browserVersion?: string,
+  forcedRaw = process.env.HF_STATIC_DEDUP_VERIFY_PAGES,
+  parallelism = availableParallelism(),
+): number {
+  if (plannedRuns <= 0) return 0;
+  const forced = Number(forcedRaw);
+  if (Number.isInteger(forced) && forced >= 1) return Math.min(forced, plannedRuns);
+  if (browserVersion?.startsWith("Chrome/")) return 1;
+  return Math.min(STATIC_VERIFY_MAX_PAGES, plannedRuns, Math.max(1, parallelism));
 }
 
 async function verifyAndArmStaticDedup(
@@ -5182,20 +5252,26 @@ async function verifyAndArmStaticDedup(
   let verificationPages: Page[] = [];
   let verdict: StaticVerificationResult;
   try {
-    const opened = await Promise.allSettled(
-      Array.from({ length: staticVerificationPageCount() }, () =>
-        createStaticVerificationPage(session),
-      ),
-    );
-    verificationPages = opened.flatMap((p) => (p.status === "fulfilled" ? [p.value] : []));
-    if (verificationPages.length === 0) throw new Error("no verification page opened");
-    verdict = await verifyStaticFramesSafe(
-      session,
-      verificationPages,
-      stats.staticFrameSet,
-      fps,
-      samples,
-    );
+    const plan = planStaticVerification(stats.staticFrameSet, samples);
+    if (plan.runs.length === 0) {
+      verdict = await verifyStaticFramesSafe(session, [], stats.staticFrameSet, fps, samples);
+    } else {
+      const browserVersion =
+        session.browserVersion ?? (await session.browser.version().catch(() => undefined));
+      const pageCount = staticVerificationPageCount(plan.runs.length, browserVersion);
+      const opened = await Promise.allSettled(
+        Array.from({ length: pageCount }, () => createStaticVerificationPage(session)),
+      );
+      verificationPages = opened.flatMap((p) => (p.status === "fulfilled" ? [p.value] : []));
+      if (verificationPages.length === 0) throw new Error("no verification page opened");
+      verdict = await verifyStaticFramesSafe(
+        session,
+        verificationPages,
+        stats.staticFrameSet,
+        fps,
+        samples,
+      );
+    }
   } catch {
     session.staticDedupSkipReason = "verification_failed";
     logInitPhase("static-frame dedup: disabled (verification infrastructure failure)");
@@ -5604,6 +5680,7 @@ async function captureFrameSurface(
       options,
       frameTimeTicks,
       session.beginFrameIntervalMs,
+      frameIndex,
     );
     if (result.hasDamage) session.beginFrameHasDamageCount++;
     else session.beginFrameNoDamageCount++;
@@ -5688,6 +5765,7 @@ async function captureFrameSurface(
 function finalizeSessionInit(session: CaptureSession): void {
   session.motionBlur = resolveSessionMotionBlur(session);
   session.isInitialized = true;
+  session.options.onSetupPassed?.();
   startChromeMemorySampler(session);
 }
 
@@ -5997,15 +6075,16 @@ async function captureFrameCore(
 
     return { buffer, quantizedTime, captureTimeMs };
   } catch (captureError) {
+    const failure = sessionFailure(session, captureError);
     if (session.isInitialized) {
       await captureFrameErrorDiagnostics(
         session,
         frameIndex,
         time,
-        captureError instanceof Error ? captureError : new Error(String(captureError)),
+        failure instanceof Error ? failure : new Error(String(failure)),
       );
     }
-    throw captureError;
+    throw failure;
   }
 }
 
@@ -6191,14 +6270,16 @@ export async function captureFrameToBufferPipelined(
     // Bounded: a recoverable error aborts the whole attempt, so this fires at
     // most once per attempt. captureFrameErrorDiagnostics self-catches, so a
     // dead page cannot mask the structural error the producer retries on.
+    const failure = sessionFailure(session, captureError);
     if (session.isInitialized) {
       await captureFrameErrorDiagnostics(
         session,
         frameIndex,
         time,
-        captureError instanceof Error ? captureError : new Error(String(captureError)),
+        failure instanceof Error ? failure : new Error(String(failure)),
       );
     }
+    if (session.pageUnresponsive) throw failure;
     // The viewport can contain the last injected bitmap, not the sought frame.
     if (isRecoverableDrawElementError(captureError)) {
       session.deNcprFallbacks = (session.deNcprFallbacks ?? 0) + 1;
@@ -6207,7 +6288,7 @@ export async function captureFrameToBufferPipelined(
         : "No cached paint record";
       throw new DrawElementCaptureError(frameIndex, reason, captureError);
     }
-    throw captureError;
+    throw failure;
   }
 }
 
@@ -6450,6 +6531,7 @@ export async function discardWarmupCapture(
 }
 
 export async function closeCaptureSession(session: CaptureSession): Promise<void> {
+  session.stopResponsivenessWatch?.();
   if (session.chromeMemory) {
     session.chromeMemory.stop();
     // One last sample so the summary reflects the session's end state, not a
@@ -6521,6 +6603,7 @@ export async function closeCaptureSession(session: CaptureSession): Promise<void
     session.browserReleased = true;
   }
   session.isInitialized = false;
+  session.onBeforeCapture = null;
 }
 
 export async function prepareCaptureSessionForReuse(

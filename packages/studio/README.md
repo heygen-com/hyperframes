@@ -1,46 +1,44 @@
 # @hyperframes/studio
 
-Browser-based composition editor UI for Hyperframes. Provides a visual timeline, code editor, and live preview for building video compositions.
+The React components and hooks behind the HyperFrames browser editor: preview, timeline, source editor and property panel.
+
+To edit a project in the browser you do not need this package: run `npx hyperframes preview`. Install it only to extend Studio or to build an editor from its parts.
 
 ## Install
 
 ```bash
-npm install @hyperframes/studio
+npm install @hyperframes/studio react react-dom zustand
 ```
 
-## What it does
+React 19, React DOM 19 and Zustand 4 or 5 are peer dependencies.
 
-The studio is a React application with:
+## Usage
 
-- **Visual timeline** — drag, resize, and arrange elements on tracks
-- **Code editor** — edit HTML and GSAP scripts with CodeMirror (syntax highlighting, autocomplete)
-- **Live preview** — see changes in real time as you edit
-- **Composition inspector** — view and modify element properties
+`StudioApp` is the whole editor. It calls the Studio API at `/api` on its own origin, so serve the page next to an API mounted with `@hyperframes/studio-server`.
 
-## Development
+```tsx
+import { createRoot } from "react-dom/client";
+import { StudioApp } from "@hyperframes/studio";
+import "@hyperframes/studio/styles.css";
 
-The studio is embedded in the `hyperframes preview` command. To develop the studio UI itself:
-
-```bash
-cd packages/studio
-bun run dev        # Start Vite dev server
-bun run build      # Build for production
-bun run typecheck  # Type-check
+createRoot(document.getElementById("root")!).render(<StudioApp />);
 ```
 
-## Tech stack
+## API
 
-- React 19, Zustand 4/5 (state management; development uses Zustand 5)
-- CodeMirror 6 (editor)
-- Tailwind CSS (styling)
-- Vite (bundler)
-- Phosphor Icons
+| Export                                                                                                 | What it is                                                         |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------ |
+| `StudioApp`                                                                                            | The complete editor                                                |
+| `EditorShell`, `NLEPreview`, `Timeline`, `PlayerControls`, `PropertyPanel`, `FileTree`, `SourceEditor` | Editor parts; they need Studio state, callbacks or contexts        |
+| `useTimelinePlayer`, `usePlayerStore`                                                                  | Read and control the shared player state                           |
+| `PreviewOverlayProvider`, `PreviewGuides`, `GridOverlay`, `SnapToolbar`                                | Rulers, guides, grid and snapping over your own preview            |
+| `@hyperframes/studio/ui`                                                                               | UI primitives (buttons, tabs, popovers, fields) without the editor |
+| `@hyperframes/studio/player`                                                                           | The `Player` component alone                                       |
+| `@hyperframes/studio/styles.css`                                                                       | The editor's compiled styles                                       |
+| `@hyperframes/studio/theme.css`, `@hyperframes/studio/components.css`                                  | Design tokens and component rules, for a Tailwind 4 build          |
 
 ## Documentation
 
-Full documentation: [hyperframes.heygen.com/packages/studio](https://hyperframes.heygen.com/packages/studio)
-
-## Related packages
-
-- [`@hyperframes/core`](../core) — types and parsers used by the editor
-- [`hyperframes`](../cli) — CLI that serves the studio via `hyperframes preview`
+- [@hyperframes/studio](https://hyperframes.heygen.com/packages/studio)
+- [Using Studio](https://hyperframes.heygen.com/studio)
+- [@hyperframes/studio-server](https://hyperframes.heygen.com/packages/studio-server)

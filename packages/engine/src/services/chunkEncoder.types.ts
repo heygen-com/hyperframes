@@ -1,6 +1,7 @@
 import type { HdrTransfer } from "../utils/hdr.js";
 import type { Fps } from "@hyperframes/core";
 import type { VideoEncoderSettings } from "./videoEncoderSettings.js";
+import type { Vp9DeadlineSetting } from "./vp9Options.js";
 
 export interface EncoderOptions {
   /** Frame rate as an exact rational; see `Fps` in @hyperframes/core. */
@@ -16,6 +17,7 @@ export interface EncoderOptions {
   pixelFormat?: string;
   /** libvpx-vp9 -cpu-used value. Defaults to the engine VP9 setting. */
   vp9CpuUsed?: number;
+  vp9Deadline?: Vp9DeadlineSetting;
   useGpu?: boolean;
   hdr?: { transfer: HdrTransfer };
   /**

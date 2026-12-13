@@ -83,14 +83,18 @@ export function editsOf(given: Json): Edit[] | typeof SKIP {
       : isObject(given) && Array.isArray(given.edit)
         ? given.edit
         : null;
-  if (!list) throw new Refused(`answer a JSON list of {"old", "new"} edits, or ${SKIP}`);
+  if (!list)
+    throw new Refused(`answer a JSON list of {"old", "new"} edits, or ${SKIP}`, "bad_answer");
   return editList(list);
 }
 
 const editList = (list: Json[]): Edit[] =>
   list.map((one, k) => {
     if (!isObject(one) || typeof one.old !== "string" || typeof one.new !== "string")
-      throw new Refused(`edit ${k + 1} is not {"old": "...", "new": "..."} with text in both`);
+      throw new Refused(
+        `edit ${k + 1} is not {"old": "...", "new": "..."} with text in both`,
+        "bad_answer",
+      );
     return { old: one.old, new: one.new };
   });
 
@@ -105,7 +109,10 @@ export function answerOf(given: Json): FitAnswer | typeof SKIP {
   if (typeof given === "string" && /^\W*SKIP\W*$/i.test(given.trim())) return SKIP;
   if (Array.isArray(given)) return { params: null, edits: editList(given) };
   if (!isObject(given))
-    throw new Refused(`answer {"params": {...}, "edits": [{"old", "new"}, ...]}, or ${SKIP}`);
+    throw new Refused(
+      `answer {"params": {...}, "edits": [{"old", "new"}, ...]}, or ${SKIP}`,
+      "bad_answer",
+    );
   if (given.skip === true || (typeof given.skip === "string" && given.skip)) return SKIP;
   if (given.done === true || given.ok === true) return { params: null, edits: [] };
   const hasParams = given.params !== undefined && given.params !== null;
@@ -113,6 +120,7 @@ export function answerOf(given: Json): FitAnswer | typeof SKIP {
   if (!hasParams && list === undefined)
     throw new Refused(
       `answer {"params": {...}, "edits": [{"old", "new"}, ...]} with either or both, or ${SKIP}`,
+      "bad_answer",
     );
   if (hasParams && !isObject(given.params))
     throw new Refused(`"params" is an object of the effect's values by name`);
