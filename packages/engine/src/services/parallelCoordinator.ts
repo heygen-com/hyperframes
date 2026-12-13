@@ -810,6 +810,7 @@ async function executeWorkerTask(
   preparation?: SessionPreparation,
   onCaptureEnded?: () => void,
   dropToOneWorker?: () => boolean,
+  skipGpuCheck?: boolean,
 ): Promise<WorkerResult> {
   const startTime = Date.now();
   let framesCaptured = 0;
@@ -885,7 +886,7 @@ async function executeWorkerTask(
       "session_init",
       async () => {
         // Worker-0-only SwiftShader assertion — see `shouldVerifyWorkerGpu` and #955.
-        if (shouldVerifyWorkerGpu(task.workerId, workerConfig)) {
+        if (!skipGpuCheck && shouldVerifyWorkerGpu(task.workerId, workerConfig)) {
           initStep = "GPU check";
           await verifyWorkerGpu(activeSession.page, workerConfig, dropToOneWorker);
         }
@@ -1047,6 +1048,7 @@ export interface ParallelCaptureHooks {
   onSessionUnprepared?: (workerId: number) => void;
   /** Post-draw per-browser RSS already measured during calibration; allows launching workers in parallel. */
   knownBrowserRssMb?: number;
+  knownSoftwareGpuVerified?: boolean;
 }
 
 interface SessionPreparation {
@@ -1290,9 +1292,11 @@ function parallelKnownBrowserRssMb(
   hooks: ParallelCaptureHooks | undefined,
   config: Partial<EngineConfig> | undefined,
 ): number | undefined {
-  return !hooks?.verifyFirstSession && config?.allowNoWebGlFallback !== true
-    ? hooks?.knownBrowserRssMb
-    : undefined;
+  const needsWorker0GpuCheck =
+    config?.allowNoWebGlFallback === true &&
+    shouldVerifyWorkerGpu(0, config) &&
+    hooks?.knownSoftwareGpuVerified !== true;
+  return !hooks?.verifyFirstSession && !needsWorker0GpuCheck ? hooks?.knownBrowserRssMb : undefined;
 }
 
 export async function executeParallelCapture(
@@ -1414,6 +1418,7 @@ export async function executeParallelCapture(
       () => watchMemory.release(task.workerId),
       // Worker 0 checks the GPU before its peers launch, so the pool can still shrink.
       () => tasks.length === 1 || shrinkTasks(tasks, 1),
+      hooks?.knownSoftwareGpuVerified === true,
     ).then((result) =>
       result.perf ? { ...result, perf: retainCapturePerf(collected, result.perf) } : result,
     );

@@ -18,6 +18,7 @@ import {
   type EngineConfig,
   type WorkerSizing,
   type WorkerSizingConfig,
+  assertSwiftShader,
   calculateOptimalWorkers,
   captureFrameToBuffer,
   clearStaticDedupAnchor,
@@ -28,6 +29,7 @@ import {
   isPageScriptBusyError,
   isProtocolTimeoutError,
   readChromeCpuSeconds,
+  readWebGlVendorInfoFromCanvas,
   resolveBrowserGpuMode,
   settlePageResponsivenessFailure,
 } from "@hyperframes/engine";
@@ -46,6 +48,7 @@ export interface CaptureCostEstimate {
   coresPerWorker?: number;
   /** The browser's memory after the samples, which a page can allocate on its first drawn frame. */
   browserRssMb?: number;
+  softwareGpuVerified?: boolean;
 }
 
 export interface CaptureCalibrationSample {
@@ -640,8 +643,14 @@ export async function runCaptureCalibration(input: {
     const elapsedMs = performance.now() - startedAt;
     const cpuAfter = cpuBefore && (await readCpu());
     result.estimate.coresPerWorker = chromeCoresUsed(cpuBefore, cpuAfter, elapsedMs);
-    if (result.estimate.coresPerWorker !== undefined) {
-      result.estimate.browserRssMb = await sampleCalibrationRssMb(session);
+    result.estimate.browserRssMb = await sampleCalibrationRssMb(session);
+    if (sessionCfg.browserGpuMode === "software" && session.page) {
+      try {
+        await assertSwiftShader(session.page, readWebGlVendorInfoFromCanvas);
+        result.estimate.softwareGpuVerified = true;
+      } catch {
+        result.estimate.softwareGpuVerified = false;
+      }
     }
     logCaptureCalibrationResult(result, log);
     return result;
