@@ -314,7 +314,6 @@ function serveCopy(
   withOpenFile(copyPath, res, (copy) => serveFileWithRange(copy, rangeHeader, res, contentType));
 }
 
-/** The part of a video a copy covers: up to `limitSeconds`, and from `fromSeconds` when the cut starts later. */
 export interface CopyWindow {
   limitSeconds: number;
   fromSeconds?: number;

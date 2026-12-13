@@ -327,8 +327,6 @@ function keyVariant(variant: ProxyVariant, limitSeconds?: number, fromSeconds?: 
   return fromSeconds ? `${variant}@${fromSeconds}-${limitSeconds}s` : `${variant}@${limitSeconds}s`;
 }
 
-/** Where a copy of a cut that starts at `usedFromSeconds` may begin: the piece edge at least a second before it, so a
- * seek to the cut's first frame lands in the real picture. None when that is the first piece. */
 export function proxyWindowStart(usedFromSeconds: number): number | undefined {
   const from = Math.floor((usedFromSeconds - 1) / PROXY_CHUNK_SECONDS) * PROXY_CHUNK_SECONDS;
   return from >= PROXY_CHUNK_SECONDS ? from : undefined;
@@ -2092,7 +2090,6 @@ async function makeStill(
 export interface ResolveProxyOptions {
   checkedSource?: BigIntStats;
   limitSeconds?: number;
-  /** Copy only from here (a `proxyWindowStart`), keeping the source's timeline; requires `limitSeconds`. */
   fromSeconds?: number;
   /** How long this caller waits for a copy still being made (never for the lookup); then `ProxyWaitTimeoutError`. */
   waitMs?: number;
