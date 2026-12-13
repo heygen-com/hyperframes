@@ -25,14 +25,18 @@ import {
   computeWorkerSizing,
   createCaptureSession,
   initializeSession,
+  isPageScriptBusyError,
+  isProtocolTimeoutError,
   readChromeCpuSeconds,
   resolveBrowserGpuMode,
+  settlePageResponsivenessFailure,
 } from "@hyperframes/engine";
 import type { CompiledComposition } from "../htmlCompiler.js";
 import type { FileServerHandle } from "../fileServer.js";
 import { defaultLogger, type ProducerLogger } from "../../logger.js";
 import type { RenderJob } from "../renderOrchestrator.js";
 import { normalizeErrorMessage } from "../../utils/errorMessage.js";
+import { wrapCaptureStageError } from "./captureStageError.js";
 
 export interface CaptureCostEstimate {
   multiplier: number;
@@ -335,6 +339,13 @@ export function selectCaptureCalibrationFramesToPrepare(totalFrames: number): nu
   return Array.from(new Set([...sampled, ...again])).sort((a, b) => a - b);
 }
 
+async function settleCalibrationFailure(session: CaptureSession, error: unknown): Promise<unknown> {
+  if (session.pageUnresponsive || isProtocolTimeoutError(error)) {
+    return settlePageResponsivenessFailure(session, error);
+  }
+  return error;
+}
+
 export async function measureCaptureCostFromSession(
   session: CaptureSession,
   totalFrames: number,
@@ -356,12 +367,16 @@ export async function measureCaptureCostFromSession(
   session.staticFrames = undefined;
   const sample = async (frameIndex: number): Promise<CaptureCalibrationSample> => {
     const startedAt = Date.now();
-    const result = await captureFrameToBuffer(session, frameIndex, frameIndex / fps);
-    return {
-      frameIndex,
-      captureTimeMs: result.captureTimeMs || Date.now() - startedAt,
-      bytes: result.buffer.length,
-    };
+    try {
+      const result = await captureFrameToBuffer(session, frameIndex, frameIndex / fps);
+      return {
+        frameIndex,
+        captureTimeMs: result.captureTimeMs || Date.now() - startedAt,
+        bytes: result.buffer.length,
+      };
+    } catch (error) {
+      throw await settleCalibrationFailure(session, error);
+    }
   };
   try {
     for (let i = 0; i < sampledFrames.length; i++) {
@@ -376,6 +391,7 @@ export async function measureCaptureCostFromSession(
       if (next !== undefined) {
         log?.info("Calibration: measuring the slowest test frame again...");
         const again = await sample(next).catch((error: unknown) => {
+          if (isPageScriptBusyError(error)) throw error;
           log?.warn("Calibration: measuring again failed; keeping the samples taken.", {
             error: error instanceof Error ? error.message : String(error),
           });
@@ -523,6 +539,8 @@ async function openFreshCalibrationSession(
     }, 30_000);
     try {
       await initializeSession(session);
+    } catch (error) {
+      throw await settleCalibrationFailure(session, error);
     } finally {
       clearInterval(calHeartbeat);
     }
@@ -641,6 +659,10 @@ export async function runCaptureCalibration(input: {
     | undefined;
 
   // A busy moment can fail calibration as well as slow it, and failing means the fewest workers.
+  const failPageBusy = (error: unknown): never => {
+    const browserConsole = sessionRef.current?.browserConsoleBuffer ?? lastBrowserConsole;
+    throw wrapCaptureStageError(error, browserConsole);
+  };
   const retryOnce = async (sessionDir: string, sessionCfg: EngineConfig, error: unknown) => {
     assertNotAborted();
     log.warn("[Render] Auto-worker calibration failed; trying once more.", {
@@ -663,12 +685,14 @@ export async function runCaptureCalibration(input: {
       true,
     );
   } catch (firstError) {
+    if (isPageScriptBusyError(firstError)) failPageBusy(firstError);
     const shouldFallback = (failure: unknown) =>
       !forceScreenshot && shouldFallbackToScreenshotAfterCalibrationError(failure);
     let error = firstError;
     if (!shouldFallback(error)) {
       const dir = join(workDir, "capture-calibration");
       calibration = await retryOnce(dir, calibrationCfg, error).catch((retryError: unknown) => {
+        if (isPageScriptBusyError(retryError)) failPageBusy(retryError);
         error = retryError;
         return undefined;
       });
@@ -712,10 +736,12 @@ export async function runCaptureCalibration(input: {
       const screenshotCfg = createCaptureCalibrationConfig({ ...cfg, forceScreenshot: true });
       const screenshotDir = join(workDir, "capture-calibration-screenshot");
       try {
-        calibration = await runOneCalibration(screenshotDir, screenshotCfg).catch((firstError) =>
-          retryOnce(screenshotDir, screenshotCfg, firstError),
-        );
+        calibration = await runOneCalibration(screenshotDir, screenshotCfg).catch((firstError) => {
+          if (isPageScriptBusyError(firstError)) failPageBusy(firstError);
+          return retryOnce(screenshotDir, screenshotCfg, firstError);
+        });
       } catch (fallbackError) {
+        if (isPageScriptBusyError(fallbackError)) failPageBusy(fallbackError);
         calibration = createFailedCaptureCalibrationEstimate("calibration-screenshot-failed");
         calibrationEvaluateTimedOut = isEvaluateTimeout(fallbackError);
         log.warn(
