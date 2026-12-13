@@ -92,18 +92,16 @@ describe("shouldUseParallelSegmentEncoders", () => {
         workerCount: 4,
         totalFrames: 4 * MIN_FRAMES_PER_PARALLEL_SEGMENT,
         useDrawElement: false,
-        env: {},
       }),
     ).toBe(true);
   });
 
-  it("rejects non-webm formats, single worker, drawElement, short renders, and env opt-out", () => {
+  it("rejects non-webm formats, single worker, drawElement, short renders, and disabled override", () => {
     const base = {
       outputFormat: "webm",
       workerCount: 4,
       totalFrames: 300,
       useDrawElement: false,
-      env: {} as NodeJS.ProcessEnv,
     };
     expect(shouldUseParallelSegmentEncoders({ ...base, outputFormat: "mp4" })).toBe(false);
     expect(shouldUseParallelSegmentEncoders({ ...base, outputFormat: "mov" })).toBe(false);
@@ -115,9 +113,7 @@ describe("shouldUseParallelSegmentEncoders", () => {
         totalFrames: 4 * MIN_FRAMES_PER_PARALLEL_SEGMENT - 1,
       }),
     ).toBe(false);
-    expect(
-      shouldUseParallelSegmentEncoders({ ...base, env: { HF_PARALLEL_WEBM_SEGMENTS: "false" } }),
-    ).toBe(false);
+    expect(shouldUseParallelSegmentEncoders({ ...base, enabled: false })).toBe(false);
   });
 });
 

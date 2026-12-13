@@ -1932,53 +1932,50 @@ describe("runCaptureStreamingStage", () => {
     ]);
   });
 
-  it("falls back to the single interleaved encoder for webm when HF_PARALLEL_WEBM_SEGMENTS=false", async () => {
-    const prev = process.env.HF_PARALLEL_WEBM_SEGMENTS;
-    process.env.HF_PARALLEL_WEBM_SEGMENTS = "false";
-    try {
-      const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
-      const cfg = { forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 };
-      const workDir = mkdtempSync(join(fixtureRoot, "webm-single-"));
-      distributeCalls.length = 0;
+  it("falls back to the single interleaved encoder for webm when captureOverrides.parallelWebmSegments is false", async () => {
+    const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+    const cfg = {
+      forceScreenshot: false,
+      ffmpegStreamingTimeout: 3_600_000,
+      captureOverrides: { parallelWebmSegments: false },
+    };
+    const workDir = mkdtempSync(join(fixtureRoot, "webm-single-"));
+    distributeCalls.length = 0;
 
-      const result = await runCaptureStreamingStage({
-        ...createInput(cfg),
-        workDir,
-        videoOnlyPath: join(workDir, "video_only.webm"),
-        outputFormat: "webm",
-        totalFrames: 60,
-        plan: createCapturePlan({
-          workerCount: 2,
-          forceScreenshot: false,
-          forceParallelStream: true,
-          useStreamingEncode: true,
-          useLayeredComposite: false,
-          usePageSideCompositing: false,
-          hasHdrContent: false,
-          needsAlpha: true,
-        }),
-        streamingEncoderOptions: {
-          fps: { num: 30, den: 1 },
-          width: 1920,
-          height: 1080,
-          codec: "vp9",
-          preset: "good",
-          quality: 24,
-          pixelFormat: "yuva420p",
-          imageFormat: "png",
-          useGpu: false,
-        },
-      });
+    const result = await runCaptureStreamingStage({
+      ...createInput(cfg),
+      workDir,
+      videoOnlyPath: join(workDir, "video_only.webm"),
+      outputFormat: "webm",
+      totalFrames: 60,
+      plan: createCapturePlan({
+        workerCount: 2,
+        forceScreenshot: false,
+        forceParallelStream: true,
+        useStreamingEncode: true,
+        useLayeredComposite: false,
+        usePageSideCompositing: false,
+        hasHdrContent: false,
+        needsAlpha: true,
+      }),
+      streamingEncoderOptions: {
+        fps: { num: 30, den: 1 },
+        width: 1920,
+        height: 1080,
+        codec: "vp9",
+        preset: "good",
+        quality: 24,
+        pixelFormat: "yuva420p",
+        imageFormat: "png",
+        useGpu: false,
+      },
+    });
 
-      expect(result.success).toBe(true);
-      expect(distributeCalls).toHaveLength(1);
-      expect(contiguousDistributeCalls).toHaveLength(0);
-      expect(spawnStreamingEncoder).toHaveBeenCalledTimes(1);
-      expect(concatVideoFiles).not.toHaveBeenCalled();
-    } finally {
-      if (prev === undefined) delete process.env.HF_PARALLEL_WEBM_SEGMENTS;
-      else process.env.HF_PARALLEL_WEBM_SEGMENTS = prev;
-    }
+    expect(result.success).toBe(true);
+    expect(distributeCalls).toHaveLength(1);
+    expect(contiguousDistributeCalls).toHaveLength(0);
+    expect(spawnStreamingEncoder).toHaveBeenCalledTimes(1);
+    expect(concatVideoFiles).not.toHaveBeenCalled();
   });
 });
 

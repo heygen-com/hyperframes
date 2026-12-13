@@ -23,10 +23,9 @@ export function shouldUseParallelSegmentEncoders(args: {
   workerCount: number;
   totalFrames: number;
   useDrawElement: boolean;
-  env?: NodeJS.ProcessEnv;
+  enabled?: boolean;
 }): boolean {
-  const env = args.env ?? process.env;
-  if (env.HF_PARALLEL_WEBM_SEGMENTS === "false") return false;
+  if (args.enabled === false) return false;
   return (
     args.outputFormat === "webm" &&
     args.workerCount > 1 &&
@@ -65,7 +64,11 @@ const DEFAULT_POOL_DEPS: ParallelSegmentPoolDeps = {
 
 export interface ParallelSegmentPool {
   writeFrame: (session: CaptureSession, frameIndex: number, buffer: Buffer) => Promise<void>;
-  finalize: (videoOnlyPath: string, expectedTotalFrames: number) => Promise<StreamingEncoderResult>;
+  finalize: (
+    videoOnlyPath: string,
+    expectedTotalFrames: number,
+    onFramesEncoded?: (frames: number) => void,
+  ) => Promise<StreamingEncoderResult>;
   abortAll: () => Promise<void>;
   writtenFrames: () => number;
 }
@@ -151,11 +154,23 @@ export function createParallelSegmentEncoderPool(args: {
   const finalize = async (
     videoOnlyPath: string,
     expectedTotalFrames: number,
+    onFramesEncoded?: (frames: number) => void,
   ): Promise<StreamingEncoderResult> => {
     closed = true;
     const ordered = Array.from(slots.values()).sort((a, b) => a.startFrame - b.startFrame);
+    const encodedBySlot = new Array<number>(ordered.length).fill(0);
+    const reportSlotFrames = (index: number, frames: number) => {
+      encodedBySlot[index] = frames;
+      onFramesEncoded?.(encodedBySlot.reduce((sum, count) => sum + count, 0));
+    };
     try {
-      const results = await Promise.all(ordered.map((slot) => slot.encoder.close()));
+      const results = await Promise.all(
+        ordered.map((slot, index) =>
+          slot.encoder.close(
+            onFramesEncoded ? (frames) => reportSlotFrames(index, frames) : undefined,
+          ),
+        ),
+      );
       for (const result of results) {
         if (!result.success) {
           throw encoderFailureError("Parallel segment streaming encode failed", result);

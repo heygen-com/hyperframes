@@ -897,6 +897,7 @@ export async function runCaptureStreamingStage(
     workerCount,
     totalFrames,
     useDrawElement: cfg.useDrawElement === true,
+    enabled: cfg.captureOverrides?.parallelWebmSegments,
   })
     ? createSegmentPool(workerCount)
     : null;
@@ -1212,7 +1213,9 @@ export async function runCaptureStreamingStage(
             memoryRetryUsed = true;
             const nextWorkers = Math.min(fitWorkers, workerCount - 1);
             log.warn(
-              "[Render] Capture stopped before memory ran out; resuming from the first unwritten frame with fewer workers.",
+              segmentPool
+                ? "[Render] Capture stopped before memory ran out; restarting from frame 0 with fewer workers."
+                : "[Render] Capture stopped before memory ran out; resuming from the first unwritten frame with fewer workers.",
               { fromWorkers: workerCount, toWorkers: nextWorkers, resumeFrom: writtenFrames },
             );
             workerCount = nextWorkers;
@@ -1447,7 +1450,9 @@ export async function runCaptureStreamingStage(
     const encodeResult = segmentPool
       ? await (async () => {
           segmentPoolClosed = true;
-          return segmentPool.finalize(videoOnlyPath, totalFrames);
+          return segmentPool.finalize(videoOnlyPath, totalFrames, (frames) =>
+            reportEncodeProgress(job, frames, totalFrames, onProgress, encodeFrom),
+          );
         })()
       : await (async () => {
           const result = await streamingEncoder!.close((frames) =>
