@@ -382,6 +382,23 @@ test("windows-render builds shared test prerequisites once in preflight and reus
   assert.equal(renderBuild.env.HF_SKIP_DTS, "1");
 });
 
+// fails without the fix: every Windows job waited for the preflight (~60-90 s) before even checking out.
+test("Windows jobs set up beside the preflight and wait for it only before taking its prerequisites", () => {
+  const jobs = load(join(workflowsDir, "windows-render.yml")).jobs;
+  const wait = `node scripts/ci/wait-for-job.mjs "${jobs.preflight.name}"`;
+  for (const jobId of ["render-windows", "test-windows-lane"]) {
+    const job = jobs[jobId];
+    assert.deepEqual([job.needs].flat(), ["changes"], `${jobId} starts without the preflight`);
+    assert.equal(job.permissions.actions, "read", `${jobId} reads this run's jobs`);
+    const waitAt = job.steps.findIndex((step) => step.run === wait);
+    const downloadAt = job.steps.findIndex((step) =>
+      String(step.uses).startsWith("actions/download-artifact@"),
+    );
+    assert.ok(waitAt >= 0, `${jobId} waits for the preflight`);
+    assert.equal(downloadAt, waitAt + 1, `${jobId} downloads right after the preflight succeeded`);
+  }
+});
+
 // fails without the fix: test-studio checked out with fetch-depth: 0 and lfs: true (29-106 s setup overhead).
 test("test-studio checks out shallow without LFS", () => {
   const studio = load(join(workflowsDir, "ci.yml")).jobs["test-studio"];
