@@ -125,3 +125,46 @@ test("refuses an old lock whose holder has stopped, without waiting", async () =
     cleanup();
   }
 });
+
+// fails without the fix: on Windows, opening a lock another process is deleting fails with EPERM, and the write failed
+test("retries while another process's lock is still being deleted", () => {
+  const { lock, cleanup } = lockIn();
+  try {
+    let refusals = 3;
+    const deleting = {
+      ...fs,
+      openSync(path, flags) {
+        if (path === lock && refusals-- > 0)
+          throw Object.assign(new Error("EPERM"), { code: "EPERM" });
+        return fs.openSync(path, flags);
+      },
+    };
+    assert.equal(
+      withFileLock(lock, deleting, () => "saved"),
+      "saved",
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test("gives up on a lasting EPERM with that error, not a locked message", () => {
+  const { lock, cleanup } = lockIn();
+  try {
+    const denied = {
+      ...fs,
+      openSync(path, flags) {
+        if (path === lock) throw Object.assign(new Error("EPERM: denied"), { code: "EPERM" });
+        return fs.openSync(path, flags);
+      },
+    };
+    const started = Date.now();
+    assert.throws(
+      () => withFileLock(lock, denied, () => undefined),
+      (error) => error.code === "EPERM",
+    );
+    assert.ok(Date.now() - started < 3000);
+  } finally {
+    cleanup();
+  }
+});
