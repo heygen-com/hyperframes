@@ -600,9 +600,15 @@ export function collectRuntimeTimelinePayload(params: {
   // ancestor (direct child of root with an id).
   const gsapClipIds = new Set(clips.map((c) => c.id));
   const rootCompositionIdForGsap = root?.getAttribute("data-composition-id") ?? null;
-  const masterTimeline = rootCompositionIdForGsap
+  const registeredMaster = rootCompositionIdForGsap
     ? (timelineRegistry[rootCompositionIdForGsap] ?? null)
     : null;
+  // Render pages wrap gsap.timeline() in a proxy ({ __hfIsProxy: true, __hfReal }).
+  // Unwrap to the real GSAP timeline so the tween.parent walk stops before adding
+  // the root timeline's startTime() on gsap.globalTimeline (#9508).
+  const masterTimeline =
+    (registeredMaster as { __hfReal?: typeof registeredMaster } | null)?.__hfReal ??
+    registeredMaster;
   if (masterTimeline && root) {
     type GsapTween = {
       targets?: () => Element[];
