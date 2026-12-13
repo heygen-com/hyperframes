@@ -77,7 +77,7 @@ it("lists the skills and every folder before installing, and goes ahead without 
   });
   const output = printed.join("\n");
   expect(output).toContain("Skills to install for your AI coding agents: hyperframes, media-use");
-  expect(output).toContain("Into: ~/.agents/skills, /elsewhere/.cursor/skills");
+  expect(output).toContain(`Into: ${join("~", ".agents", "skills")}, /elsewhere/.cursor/skills`);
   expect(asked.said).toEqual([true]);
 });
 
