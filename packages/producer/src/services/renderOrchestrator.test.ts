@@ -4417,14 +4417,14 @@ describe("shouldStreamParallelCapture (non-DE parallel streaming router)", () =>
     expect(shouldStreamParallelCapture({ ...eligible, useDrawElement: true })).toBe(false);
   });
 
-  it("routes mp4 and mov by default, and excludes webm, png-sequence, and gif", () => {
+  it("routes mp4, mov, and webm by default, and excludes png-sequence and gif", () => {
     expect(shouldStreamParallelCapture({ ...eligible, outputFormat: "mov" })).toBe(true);
-    expect(shouldStreamParallelCapture({ ...eligible, outputFormat: "webm" })).toBe(false);
+    expect(shouldStreamParallelCapture({ ...eligible, outputFormat: "webm" })).toBe(true);
     expect(shouldStreamParallelCapture({ ...eligible, outputFormat: "png-sequence" })).toBe(false);
     expect(shouldStreamParallelCapture({ ...eligible, outputFormat: "gif" })).toBe(false);
   });
 
-  it("routes webm only when HF_CAPTURE_PARALLEL_STREAM is explicitly true", () => {
+  it("routes webm on Linux BeginFrame by default and honours kill switch and non-Linux opt-in", () => {
     const defaultOverrides = readCaptureOverrides({});
     expect(
       shouldStreamParallelCapture({
@@ -4435,7 +4435,18 @@ describe("shouldStreamParallelCapture (non-DE parallel streaming router)", () =>
           "beginframe",
           "linux",
         ),
-        explicitOptIn: defaultOverrides.captureParallelStream === true,
+      }),
+    ).toBe(true);
+
+    expect(
+      shouldStreamParallelCapture({
+        ...eligible,
+        outputFormat: "webm",
+        routerEnabled: isCaptureParallelStreamRouterEnabled(
+          defaultOverrides,
+          "screenshot",
+          "darwin",
+        ),
       }),
     ).toBe(false);
 
@@ -4444,8 +4455,7 @@ describe("shouldStreamParallelCapture (non-DE parallel streaming router)", () =>
       shouldStreamParallelCapture({
         ...eligible,
         outputFormat: "webm",
-        routerEnabled: isCaptureParallelStreamRouterEnabled(optInOverrides, "beginframe", "linux"),
-        explicitOptIn: optInOverrides.captureParallelStream === true,
+        routerEnabled: isCaptureParallelStreamRouterEnabled(optInOverrides, "screenshot", "darwin"),
       }),
     ).toBe(true);
 
@@ -4455,7 +4465,6 @@ describe("shouldStreamParallelCapture (non-DE parallel streaming router)", () =>
         ...eligible,
         outputFormat: "webm",
         routerEnabled: isCaptureParallelStreamRouterEnabled(offOverrides, "beginframe", "linux"),
-        explicitOptIn: offOverrides.captureParallelStream === true,
       }),
     ).toBe(false);
 
@@ -4464,7 +4473,6 @@ describe("shouldStreamParallelCapture (non-DE parallel streaming router)", () =>
         ...eligible,
         outputFormat: "webm",
         routerEnabled: false,
-        explicitOptIn: true,
       }),
     ).toBe(false);
   });
