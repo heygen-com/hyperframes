@@ -680,7 +680,7 @@ real `<video>`, `<img>` and `<canvas>` elements, plus the members of a
 
 ### `duplicate_media_discovery_risk`
 
-**Warning.** Several matching media entries share the same source, start and duration, so the compiler can discover the same media twice.
+**Warning.** Several matching media entries share the same source, start and duration, so the compiler can discover the same media twice. Media without its own `data-start` is not compared: it plays when the scene around it does, so one image can appear in several scenes.
 
 **Fix:** Remove the duplicated media nodes so discovery sees one.
 
