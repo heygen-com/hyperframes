@@ -20,6 +20,7 @@ import {
   chromeDepsInstallCommand,
   detectLinuxDistro,
   distroLabel,
+  fontInstallCommand,
   parseLddMissingLibs,
 } from "./linuxDeps.js";
 import { getFreeDiskMb } from "../telemetry/system.js";
@@ -266,6 +267,42 @@ async function chromeSharedLibOutcome(
   };
 }
 
+/** Chromium draws no text at all, web fonts included, when fontconfig lists zero fonts. */
+async function checkFonts(signal?: AbortSignal): Promise<EnvironmentCheckOutcome | undefined> {
+  if (process.platform !== "linux") return undefined;
+  let stdout: string;
+  try {
+    ({ stdout } = await runCancellableProcess("fc-list", [":", "file"], {
+      signal,
+      timeoutMs: 5000,
+      maxBufferBytes: 16 * 1024 * 1024,
+    }));
+  } catch (error) {
+    if (signal?.aborted) signal.throwIfAborted();
+    const timedOut = (error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT";
+    return {
+      name: "Fonts",
+      ok: true,
+      level: "warn",
+      detail: timedOut
+        ? "Counting the fonts Chrome can use with fc-list timed out."
+        : "Could not run fc-list to count the fonts Chrome can use.",
+      hint: "If rendered text comes out blank, install a font package.",
+    };
+  }
+  const count = stdout.split("\n").filter((line) => line.trim()).length;
+  if (count > 0) return { name: "Fonts", ok: true, level: "ok", detail: `${count} fonts` };
+  return {
+    name: "Fonts",
+    ok: false,
+    level: "error",
+    title: "No fonts installed",
+    code: "fonts_missing",
+    detail: "fontconfig lists no fonts, so Chrome would render every frame without text.",
+    hint: fontInstallCommand(detectLinuxDistro().family),
+  };
+}
+
 function chromeLaunchFailureDetails(error: unknown): string {
   if (typeof error !== "object" || error === null) return "";
   const status = "status" in error ? error.status : undefined;
@@ -422,11 +459,12 @@ const renderDownloadsChrome = (): EnvironmentCheckOutcome => ({
 /** Resolves the render browser the way `hyperframes render` does; a refusal carries the check's own message. */
 export async function resolveRenderBrowser(signal?: AbortSignal): Promise<BrowserResult> {
   const { outcomes, browser } = await runEnvironmentChecks({ includeBrowser: true, signal });
-  if (browser) return browser;
-  const chrome = outcomes.find((outcome) => outcome.name === "Chrome");
-  const headline = [chrome?.title, chrome?.detail].filter(Boolean).join(": ");
+  const fonts = outcomes.find((outcome) => outcome.name === "Fonts" && !outcome.ok);
+  if (browser && !fonts) return browser;
+  const refusal = fonts ?? outcomes.find((outcome) => outcome.name === "Chrome");
+  const headline = [refusal?.title, refusal?.detail].filter(Boolean).join(": ");
   throw new Error(
-    [headline, chrome?.hint].filter(Boolean).join(" ") ||
+    [headline, refusal?.hint].filter(Boolean).join(" ") ||
       "Chrome Headless Shell could not be resolved for rendering.",
   );
 }
@@ -489,6 +527,8 @@ export async function runEnvironmentChecks(
       };
     }
     browserVersionMajor = chrome.versionMajor;
+    const fonts = chrome.ok ? await checkFonts(options.signal) : undefined;
+    if (fonts) outcomes.push(fonts);
   }
 
   if (options.includeDisk) {
