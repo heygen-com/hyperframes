@@ -643,9 +643,7 @@ async function probeAutoBrowserGpuMode(options: GpuProbeOptions): Promise<GpuPro
 
   const probed = await probeWebGlMode(ppt, options);
   if (probed.mode === "hardware") return probed;
-  // Chrome 150+ picks Wayland EGL when WAYLAND_DISPLAY is set, and it lacks offscreen configs:
-  // https://issues.chromium.org/issues/567222741. Seen under WSLg (#5548) and on a native
-  // GNOME Wayland desktop with Mesa (AMD radeonsi), where headless WebGL is otherwise unavailable.
+  // Chrome 150+ uses Wayland EGL here, which lacks offscreen configs: https://issues.chromium.org/issues/567222741
   if (
     (options.platform ?? process.platform) === "linux" &&
     process.env.WAYLAND_DISPLAY !== undefined
