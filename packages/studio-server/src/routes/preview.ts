@@ -30,6 +30,7 @@ import {
   PREVIEW_PROXY_PRIORITY_HEADER,
   PREVIEW_PROXY_PROGRESS_HEADER,
   PREVIEW_PROXY_RETRY_PARAM,
+  PREVIEW_PROXY_REV_HEADER,
   PREVIEW_PROXY_STILL_PARAM,
   parsePreviewProxyBox,
   parseProxyPriorityHeader,
@@ -1427,6 +1428,9 @@ export function registerPreviewRoutes(
             "Retry-After": progress === undefined ? String(PROXY_PENDING_RETRY_AFTER_SECONDS) : "1",
             "Cache-Control": "no-store",
             ...(progress !== undefined && { [PREVIEW_PROXY_PROGRESS_HEADER]: progress.toFixed(3) }),
+            ...(rev !== undefined && {
+              [PREVIEW_PROXY_REV_HEADER]: rev === fileStatStamp(stat) ? "current" : "stale",
+            }),
           });
         }
         if (err instanceof ProxyCapacityError) {

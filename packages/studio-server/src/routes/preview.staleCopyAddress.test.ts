@@ -104,6 +104,21 @@ describe("a copy's address after its clip's file is rewritten", () => {
     expect((await read(stampOf(join(dir, "clip.mov")), "bytes=0-")).status).toBe(202);
   });
 
+  it("says on 'being made' whether the page asked with its clip's current stamp", async () => {
+    const dir = project();
+    let copy: string | undefined = join(dir, "copy-1.mp4");
+    const read = await previewWithCopies(dir, () => copy);
+    const oldRev = stampOf(join(dir, "clip.mov"));
+    writeFileSync(join(dir, "clip.mov"), "second-take-longer");
+    copy = undefined;
+
+    const stale = await read(oldRev, "bytes=0-");
+    expect(stale.status).toBe(202);
+    expect(stale.headers.get("x-hf-copy-rev")).toBe("stale");
+    const current = await read(stampOf(join(dir, "clip.mov")), "bytes=0-");
+    expect(current.headers.get("x-hf-copy-rev")).toBe("current");
+  });
+
   it("answers as before once the old copy's file is gone", async () => {
     const dir = project();
     let copy: string | undefined = join(dir, "copy-1.mp4");
