@@ -314,6 +314,11 @@ function serveCopy(
   withOpenFile(copyPath, res, (copy) => serveFileWithRange(copy, rangeHeader, res, contentType));
 }
 
+export interface CopyWindow {
+  limitSeconds: number;
+  fromSeconds?: number;
+}
+
 async function serveProxyRequest(
   projectDir: string,
   filePath: string,
@@ -324,7 +329,7 @@ async function serveProxyRequest(
   rangeHeader: string | undefined,
   res: ServerResponse,
   signal: AbortSignal,
-  limitSeconds?: number,
+  window?: CopyWindow,
 ): Promise<void> {
   const contentType = getMimeType(filePath);
   if (!autoProxy || !contentType.startsWith("video/")) {
@@ -354,7 +359,7 @@ async function serveProxyRequest(
     recordProxyRequest();
     const proxyPath = await resolveProxy(projectDir, filePath, variant, box, {
       signal,
-      limitSeconds,
+      ...window,
       checkedSource,
     });
     serveCopy(filePath, proxyPath, PROXY_VARIANT_CONFIG[variant].contentType, rangeHeader, res);
@@ -414,7 +419,7 @@ export async function serveStaticProjectHtml(
   // Explicit CLI --proxy/--no-proxy value. Undefined preserves the project's
   // committed hyperframes.json setting.
   autoProxyOverride?: boolean,
-  proxyLimits: ReadonlyMap<string, number> = new Map(),
+  proxyWindows: ReadonlyMap<string, CopyWindow> = new Map(),
 ): Promise<StaticProjectServer> {
   const roots = [projectDir, ...assetRoots];
   // Codec-map injection lives here (not per-caller) so all seven callers of
@@ -510,7 +515,7 @@ export async function serveStaticProjectHtml(
               req.headers.range,
               res,
               copies.signal,
-              proxyLimits.get(filePath),
+              proxyWindows.get(filePath),
             );
             return false;
           });

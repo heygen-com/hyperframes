@@ -37,4 +37,44 @@ if (workerData.projectDir === "child") {
       },
     },
   });
+} else if (workerData.projectDir === "child-reusable") {
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  writeFileSync(join(workerData.downloadDir, "child.pid"), String(child.pid));
+  parentPort.postMessage({ type: "child", pid: child.pid });
+  parentPort.postMessage({ type: "result", compiled: { html: "<p>ok</p>" }, reusable: true });
+  parentPort.on("message", (msg) => {
+    if (msg?.type === "compile") {
+      parentPort.postMessage({
+        type: "result",
+        compiled: { html: "<p>reused</p>" },
+        reusable: true,
+      });
+    }
+  });
+} else if (workerData.projectDir === "child-after-result") {
+  parentPort.postMessage({ type: "result", compiled: { html: "<p>ok</p>" }, reusable: true });
+  setTimeout(() => {
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+      stdio: "ignore",
+    });
+    parentPort.postMessage({ type: "child", pid: child.pid });
+    writeFileSync(join(workerData.downloadDir, "late.pid"), String(child.pid));
+  }, 25);
+  parentPort.on("message", () => {});
+} else if (workerData.projectDir === "die-on-reuse") {
+  parentPort.postMessage({ type: "result", compiled: { html: "<p>first</p>" }, reusable: true });
+  parentPort.on("message", (msg) => {
+    if (msg?.type === "compile") process.exit(1);
+  });
+} else if (workerData.projectDir === "env-probe") {
+  const answer = () =>
+    parentPort.postMessage({
+      type: "result",
+      compiled: { html: process.env.HYPERFRAMES_GSAP_BASE_URL ?? "" },
+      reusable: true,
+    });
+  answer();
+  parentPort.on("message", (msg) => {
+    if (msg?.type === "compile") answer();
+  });
 }
