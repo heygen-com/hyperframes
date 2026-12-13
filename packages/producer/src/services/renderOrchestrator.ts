@@ -3090,8 +3090,6 @@ export function isAppleGpuDiskCapture(args: {
 export function shouldStreamParallelCapture(args: {
   /** Router switch for this render — see isCaptureParallelStreamRouterEnabled. */
   routerEnabled: boolean;
-  /** True only when HF_CAPTURE_PARALLEL_STREAM was explicitly opted in. */
-  explicitOptIn?: boolean;
   workerCount: number;
   /** cfg.useDrawElement AFTER resolveConfig clamps. */
   useDrawElement: boolean;
@@ -3107,7 +3105,7 @@ export function shouldStreamParallelCapture(args: {
   const formatEligible =
     outputUsesH264Pipeline(args.outputFormat) ||
     args.outputFormat === "mov" ||
-    (args.outputFormat === "webm" && args.explicitOptIn === true);
+    args.outputFormat === "webm";
   return (
     args.routerEnabled &&
     args.workerCount > 1 &&
@@ -4995,7 +4993,6 @@ async function executeRenderPipeline(input: {
       outputFormat,
       streamingOk: shouldUseStreamingEncode(cfg, outputFormat, 1, job.duration),
       layeredOrEffectRoute: hasHdrContent || compiled.hasShaderTransitions,
-      explicitOptIn: captureOverrides.captureParallelStream === true,
     };
     const captureParallelStreamEligible = shouldStreamParallelCapture({
       routerEnabled: captureParallelStreamRouterEnabled,
