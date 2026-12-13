@@ -77,6 +77,16 @@ describe.runIf(executablePath)("a bundled project played in Chrome for the check
     expect(looked.moved).not.toBe("none");
   }, 90_000);
 
+  // The module waits until the classic script has run; the classic script gives it its own served code to run.
+  it("runs a waiting script's served code though an earlier script rewrote it", async () => {
+    const rewrite = `const later = document.querySelector('script[type="text/hf-after-fonts+module"]');
+  if (later) later.textContent = document.currentScript.text;`;
+    const looked = await onOwnPage(project(rewrite), opening, async (page) =>
+      page.evaluate(() => Reflect.get(window, "__moduleRan")),
+    );
+    expect(looked).toBe(true);
+  }, 90_000);
+
   it("refuses a page whose own script runs code it builds as it plays", async () => {
     const err = await onOwnPage(project(BUILT), opening, async () => "looked").catch(
       (e: unknown) => e,

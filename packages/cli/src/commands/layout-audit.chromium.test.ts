@@ -30,17 +30,20 @@ const WORDS_04 =
 const OPAQUE_IMAGE =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP48uULAAW8At0b1v2OAAAAAElFTkSuQmCC";
 
-describe.runIf(executablePath)("layout audit in Chromium", () => {
+describe.runIf(executablePath).concurrent("layout audit in Chromium", () => {
   let browser: Browser;
   beforeAll(async () => {
-    browser = await puppeteer.launch({ executablePath, args: ["--no-sandbox"] });
+    browser = await puppeteer.launch({
+      executablePath,
+      args: ["--no-sandbox", "--disable-gpu-vsync", "--disable-frame-rate-limit"],
+    });
   });
   afterAll(async () => {
     await browser?.close();
   });
 
   async function auditCodes(body: string): Promise<string[]> {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ type: "window" });
     try {
       await page.setContent(`<body style="margin:0">${body}</body>`);
       await page.addScriptTag({ content: script });
@@ -54,7 +57,7 @@ describe.runIf(executablePath)("layout audit in Chromium", () => {
   }
 
   it("skips full hit-test stacks for visible text but sees through transparent overlays", async () => {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ type: "window" });
     const labels = stage(heading(50, "Visible") + heading(300, "Covered"));
     const overlay = "position:fixed;left:80px;top:290px;width:570px;height:145px;";
     try {
@@ -89,7 +92,7 @@ describe.runIf(executablePath)("layout audit in Chromium", () => {
   }
 
   async function gradientFrame(body: string) {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ type: "window" });
     try {
       await page.setViewport({ width: 640, height: 360, deviceScaleFactor: 1 });
       await page.setContent(`<body style="margin:0">${body}</body>`);
@@ -693,7 +696,7 @@ describe.runIf(executablePath)("layout audit in Chromium", () => {
 
   describe("occlusion probes skipped where nothing could cover the text", () => {
     async function occlusions(body: string) {
-      const page = await browser.newPage();
+      const page = await browser.newPage({ type: "window" });
       try {
         await page.setViewport({ width: 1920, height: 1080 });
         await page.setContent(`<body style="margin:0">${body}</body>`);
@@ -814,7 +817,7 @@ describe.runIf(executablePath)("layout audit in Chromium", () => {
 
   describe("craft sampling", () => {
     async function sample(body: string) {
-      const page = await browser.newPage();
+      const page = await browser.newPage({ type: "window" });
       try {
         await page.setViewport({ width: 1920, height: 1080, deviceScaleFactor: 1 });
         await page.setContent(`<body style="margin:0">${stage(body)}</body>`);
@@ -831,7 +834,7 @@ describe.runIf(executablePath)("layout audit in Chromium", () => {
     }
 
     it("reads no style inside a clip the runtime hid, and still reads the text on screen", async () => {
-      const page = await browser.newPage();
+      const page = await browser.newPage({ type: "window" });
       try {
         await page.setContent(
           `<body style="margin:0">${stage(

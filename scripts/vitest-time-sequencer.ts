@@ -9,15 +9,17 @@ export function packByMeasuredTime<T extends { id: string }>(
   index: number,
   count: number,
   seconds: (item: T) => number,
+  startOffset = 0,
 ): T[] {
   if (count <= 1) return [...items];
   const loads = new Array<number>(count).fill(0);
   const buckets: T[][] = Array.from({ length: count }, () => []);
   const ordered = [...items].sort((a, b) => seconds(b) - seconds(a) || a.id.localeCompare(b.id));
   for (const item of ordered) {
-    let target = 0;
-    for (let i = 1; i < count; i++) {
-      if ((loads[i] ?? 0) < (loads[target] ?? 0)) target = i;
+    let target = startOffset % count;
+    for (let step = 1; step < count; step++) {
+      const candidate = (startOffset + step) % count;
+      if ((loads[candidate] ?? 0) < (loads[target] ?? 0)) target = candidate;
     }
     buckets[target]?.push(item);
     loads[target] = (loads[target] ?? 0) + seconds(item);
@@ -62,11 +64,19 @@ export function createTimeSequencer(
       const unit = files.filter((spec) => !isSerialProject(spec)).map(toEntry);
       const serial = files.filter(isSerialProject).map(toEntry);
       return [
-        ...packByMeasuredTime(unit, shard.index, shard.count, (entry) =>
-          secondsFor(entry.id, false),
+        ...packByMeasuredTime(
+          unit,
+          shard.index,
+          shard.count,
+          (entry) => secondsFor(entry.id, false),
+          0,
         ).map((entry) => entry.spec),
-        ...packByMeasuredTime(serial, shard.index, shard.count, (entry) =>
-          secondsFor(entry.id, true),
+        ...packByMeasuredTime(
+          serial,
+          shard.index,
+          shard.count,
+          (entry) => secondsFor(entry.id, true),
+          1,
         ).map((entry) => entry.spec),
       ];
     }

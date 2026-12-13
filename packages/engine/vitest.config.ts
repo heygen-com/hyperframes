@@ -24,6 +24,7 @@ export default defineConfig({
         test: {
           name: "browser",
           include: ["src/**/*.browser.test.ts"],
+          globalSetup: ["./scripts/blurBrowserSetup.ts"],
           testTimeout: 30_000,
           hookTimeout: 30_000,
           fileParallelism: false,

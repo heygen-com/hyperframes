@@ -21,12 +21,14 @@ export class BrowserTimeSequencer extends BaseSequencer {
   override async shard(files: TestSpecification[]): Promise<TestSpecification[]> {
     const { index, count } = this.ctx.config.shard!;
     // Resolved on each project's config, though Vitest's ResolvedConfig type leaves it out.
-    const serial = (f: TestSpecification) =>
-      (f.project.config as { fileParallelism?: boolean }).fileParallelism === false;
+    const timedBrowser = (f: TestSpecification) => {
+      const cfg = f.project.config as { name?: string; fileParallelism?: boolean };
+      return cfg.name === "browser" || cfg.fileParallelism === false;
+    };
     const timed = files
-      .filter(serial)
+      .filter(timedBrowser)
       .map((spec) => ({ spec, id: fileId(this.ctx.config.root, spec.moduleId) }));
-    const rest = await super.shard(files.filter((f) => !serial(f)));
+    const rest = await super.shard(files.filter((f) => !timedBrowser(f)));
     return [
       ...rest,
       ...packByTime(timed, index, count, (t) => browserSeconds(t.id)).map((t) => t.spec),

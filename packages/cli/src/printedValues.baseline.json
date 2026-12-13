@@ -80,7 +80,7 @@
   "utils/autoUpdate.ts": 1,
   "utils/checkBrowser.ts": 4,
   "utils/checkDeadline.ts": 2,
-  "utils/checkPipeline.ts": 2,
+  "utils/checkPipeline.ts": 1,
   "utils/checkProgress.ts": 1,
   "utils/compositionFps.ts": 1,
   "utils/dotEnv.ts": 1,

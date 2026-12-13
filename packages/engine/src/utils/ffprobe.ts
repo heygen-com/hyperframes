@@ -27,6 +27,7 @@ import {
   playlistLeavesItsFolder,
 } from "./notMediaPayload.js";
 import { decodableAudioStream, misstatesPcmByteRate } from "@hyperframes/parsers/media-streams";
+import { inspectPcmWavFile } from "../services/wavChunks.js";
 import { runFfmpeg } from "./runFfmpeg.js";
 import { FFPROBE_PATH_ENV, getFfprobeBinary } from "./ffmpegBinaries.js";
 import { ManagedChildProcess } from "./managedChildProcess.js";
@@ -1479,6 +1480,25 @@ async function probeAudioMetadata(
   signal?: AbortSignal,
   inputContainer?: "mov",
 ): Promise<AudioMetadata> {
+  if (!inputContainer && !signal?.aborted && !/^https?:\/\//i.test(filePath)) {
+    const wav = await inspectPcmWavFile(localPathOf(filePath));
+    if (wav) {
+      return {
+        durationSeconds: wav.durationSeconds,
+        streamDurationSeconds: wav.durationSeconds,
+        sampleRate: wav.sampleRate,
+        channels: wav.channels,
+        audioCodec: wav.audioCodec,
+        bitrate: wav.bitrate,
+        latestStreamLeadSeconds: 0,
+        audioStreamLeadSeconds: 0,
+        mediaTimeOffsetSeconds: 0,
+        audioStreamCount: 1,
+        audioStream: 0,
+        misstatedByteRate: false,
+      };
+    }
+  }
   const inputArgs = localContainerInputArgs(inputContainer);
   const output = inputContainer
     ? refuseTextArt(
