@@ -1247,14 +1247,21 @@ export async function extractMediaMetadata(
       effectiveStreamDuration = containerDuration;
     }
 
+    const parsedWidth =
+      typeof videoStream.width === "number" ? parseInt(String(videoStream.width), 10) : NaN;
+    const parsedHeight =
+      typeof videoStream.height === "number" ? parseInt(String(videoStream.height), 10) : NaN;
+    const streamWidth = Number.isFinite(parsedWidth) && parsedWidth > 0 ? parsedWidth : 0;
+    const streamHeight = Number.isFinite(parsedHeight) && parsedHeight > 0 ? parsedHeight : 0;
+
     return {
       durationSeconds: containerDuration,
       videoStreamDurationSeconds: effectiveStreamDuration,
       videoStreamStartSeconds: streamStart,
       videoStreamLeadSeconds: streamLeadSeconds(output, videoStream),
       mediaTimeOffsetSeconds: mediaTimeOffsetSeconds(output),
-      width: videoStream.width || (await stillImage())?.width || 0,
-      height: videoStream.height || (await stillImage())?.height || 0,
+      width: streamWidth || (await stillImage())?.width || 0,
+      height: streamHeight || (await stillImage())?.height || 0,
       fps,
       videoCodec: videoStream.codec_name || "unknown",
       hasAudio: decodableAudioStream(output?.streams ?? []) !== null,

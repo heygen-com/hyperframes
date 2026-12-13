@@ -4998,9 +4998,14 @@ describe("executeRenderJob worker phase cleanup", () => {
     );
     expect(describeWorkerPhases(job)).toContain("worker 0 frame_capture");
 
-    await expect(
-      executeRenderJob(job, join(tmpdir(), `hf-missing-${Date.now()}`), join(tmpdir(), "out.mp4")),
-    ).rejects.toThrow();
+    const dir = mkdtempSync(join(tmpdir(), "hf-worker-phases-"));
+    try {
+      await expect(
+        executeRenderJob(job, join(dir, "missing"), join(dir, "out.mp4")),
+      ).rejects.toThrow();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
 
     expect(describeWorkerPhases(job)).toBeUndefined();
   });
