@@ -343,6 +343,7 @@ export interface CaptureOverrides {
   segmentedMinSeconds?: number;
   shortBandMinFrames?: number;
   shortBandMaxElements?: number;
+  parallelWebmSegments?: boolean;
 }
 
 const CAPTURE_OVERRIDE_ENV: Record<keyof CaptureOverrides, string> = {
@@ -370,6 +371,7 @@ const CAPTURE_OVERRIDE_ENV: Record<keyof CaptureOverrides, string> = {
   segmentedMinSeconds: "HF_SEGMENTED_MIN_SECONDS",
   shortBandMinFrames: "HF_DE_SHORT_MIN_FRAMES",
   shortBandMaxElements: "HF_DE_SHORT_MAX_ELEMENTS",
+  parallelWebmSegments: "HF_PARALLEL_WEBM_SEGMENTS",
 };
 
 /** The value that turns a switch on, where it isn't "true". */
@@ -399,6 +401,7 @@ const ROUTING_OVERRIDE_PARSE: Partial<
 > = {
   deParallelRouter: (raw) => !isOffSpelling(raw),
   captureParallelStream: (raw) => !isOffSpelling(raw),
+  parallelWebmSegments: (raw) => !isOffSpelling(raw),
   segmentedCapture: (raw) => (isOffSpelling(raw) ? false : raw === "true" ? true : undefined),
 };
 

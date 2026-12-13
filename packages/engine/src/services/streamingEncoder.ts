@@ -372,11 +372,10 @@ export interface StreamingEncoderOptions {
   /** When set, use rawvideo input instead of image2pipe. For HDR PQ-encoded frames. */
   rawInputFormat?: "rgb48le" | "rgba64le";
   /**
-   * Force an IDR keyframe every `gopSize` frames. Set by the HLS format so
-   * `-f hls -c copy` can cut segments on exact time boundaries — the segmenter
-   * only splits at keyframes the encoder already emitted. Default `false`
-   * leaves the arg list byte-identical. libx264 / libx265 only (GPU encoders,
-   * VP9 and ProRes ignore it); see `EncoderOptions.lockGopForChunkConcat`.
+   * Force a keyframe every `gopSize` frames for `-c copy` segment boundaries
+   * (HLS and parallel VP9 segments). Default `false` leaves the arg list
+   * byte-identical. libx264 / libx265 / libvpx-vp9 only (GPU encoders and
+   * ProRes ignore it); see `EncoderOptions.lockGopForChunkConcat`.
    */
   lockGopForChunkConcat?: boolean;
   /** Required when `lockGopForChunkConcat` is `true`. Frames per GOP. */
@@ -625,8 +624,14 @@ export function buildStreamingArgs(
     appendVp9CpuUsedArg(args, vp9CpuUsed);
     appendSoftwareEncoderThreadsArg(args, "libvpx-vp9", options.softwareEncoderThreads);
     args.push("-vf", sdrFilterKeepingAlpha(pixelFormat));
+    const vp9Gop = resolveLockedGopSize(options);
+    if (vp9Gop !== null) {
+      args.push("-g", String(vp9Gop), "-keyint_min", String(vp9Gop), "-auto-alt-ref", "0");
+    }
     if (pixelFormat === "yuva420p") {
-      args.push("-auto-alt-ref", "0");
+      if (vp9Gop === null) {
+        args.push("-auto-alt-ref", "0");
+      }
       args.push("-metadata:s:v:0", "alpha_mode=1");
     }
   } else if (codec === "prores") {
