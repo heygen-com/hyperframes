@@ -48,6 +48,7 @@ import {
   sessionFailure,
   watchPageResponsive,
 } from "./pageResponsiveness.js";
+import { isProtocolTimeoutError } from "./protocolTimeoutErrorHint.js";
 import { asDrawElementCaptureFailure, DrawElementCaptureError } from "./drawElementCaptureError.js";
 import { encodePng } from "../utils/alphaBlit.js";
 import {
@@ -428,6 +429,7 @@ export interface CaptureSession {
   pageUnresponsive?: PageScriptBusyError;
   stopResponsivenessWatch?: () => void;
   pageSilence?: () => Promise<number>;
+  settlePageResponsiveness?: () => Promise<void>;
   /**
    * drawElement init passed every gate but stopped before verification +
    * canvas injection: the session has no video-frame injector yet (probe
@@ -1941,6 +1943,7 @@ async function constructCaptureSession(
   });
   session.stopResponsivenessWatch = watch.stop;
   session.pageSilence = watch.silence;
+  session.settlePageResponsiveness = watch.settle;
   return session;
 }
 
@@ -3980,12 +3983,16 @@ async function captureFrameErrorDiagnostics(
     const diagnosticsDir = join(session.outputDir, "diagnostics");
     if (!existsSync(diagnosticsDir)) mkdirSync(diagnosticsDir, { recursive: true });
     const base = join(diagnosticsDir, `frame-error-${frameIndex}`);
-    const pageScreenshotCanResolve = session.launchCaptureMode !== "beginframe";
+    // Skip page IPC on an unresponsive or protocol-timed-out page so diagnostics never hang a second timeout.
+    const pageCanAnswer = !session.pageUnresponsive && !isProtocolTimeoutError(error);
+    const pageScreenshotCanResolve = pageCanAnswer && session.launchCaptureMode !== "beginframe";
     if (pageScreenshotCanResolve) {
       await session.page.screenshot({ path: `${base}.png`, type: "png", fullPage: true });
     }
-    const html = await session.page.content();
-    writeFileSync(`${base}.html`, html, "utf-8");
+    if (pageCanAnswer) {
+      const html = await session.page.content();
+      writeFileSync(`${base}.html`, html, "utf-8");
+    }
     writeFileSync(
       `${base}.json`,
       JSON.stringify(
@@ -6068,15 +6075,16 @@ async function captureFrameCore(
 
     return { buffer, quantizedTime, captureTimeMs };
   } catch (captureError) {
+    const failure = sessionFailure(session, captureError);
     if (session.isInitialized) {
       await captureFrameErrorDiagnostics(
         session,
         frameIndex,
         time,
-        captureError instanceof Error ? captureError : new Error(String(captureError)),
+        failure instanceof Error ? failure : new Error(String(failure)),
       );
     }
-    throw captureError;
+    throw failure;
   }
 }
 
@@ -6262,14 +6270,16 @@ export async function captureFrameToBufferPipelined(
     // Bounded: a recoverable error aborts the whole attempt, so this fires at
     // most once per attempt. captureFrameErrorDiagnostics self-catches, so a
     // dead page cannot mask the structural error the producer retries on.
+    const failure = sessionFailure(session, captureError);
     if (session.isInitialized) {
       await captureFrameErrorDiagnostics(
         session,
         frameIndex,
         time,
-        captureError instanceof Error ? captureError : new Error(String(captureError)),
+        failure instanceof Error ? failure : new Error(String(failure)),
       );
     }
+    if (session.pageUnresponsive) throw failure;
     // The viewport can contain the last injected bitmap, not the sought frame.
     if (isRecoverableDrawElementError(captureError)) {
       session.deNcprFallbacks = (session.deNcprFallbacks ?? 0) + 1;
@@ -6278,7 +6288,7 @@ export async function captureFrameToBufferPipelined(
         : "No cached paint record";
       throw new DrawElementCaptureError(frameIndex, reason, captureError);
     }
-    throw captureError;
+    throw failure;
   }
 }
 
