@@ -751,6 +751,17 @@ function isGsapTimelineCall(node: any): boolean {
   );
 }
 
+/** Unwrap a fluent chain (`gsap.timeline(...).addLabel(...).to(...)`) to its root `gsap.timeline(...)` call. */
+function unwrapGsapTimelineCall(node: any): any | null {
+  let cur = node;
+  while (cur?.type === "CallExpression") {
+    if (isGsapTimelineCall(cur)) return cur;
+    if (cur.callee?.type !== "MemberExpression") return null;
+    cur = cur.callee.object;
+  }
+  return null;
+}
+
 interface TimelineDefaults {
   ease?: string;
   duration?: number;
@@ -775,7 +786,9 @@ function hasUnknownDuration(varsNode: any, scope: ScopeBindings): boolean {
 // `const tl = ...` form; `member` is the inline
 // `window.__timelines["scene"] = ...` form, where the timeline is the member
 // expression itself.
-type TimelineRef = { kind: "identifier"; name: string } | { kind: "member"; node: any };
+type TimelineRef =
+  | { kind: "identifier"; name: string; initCall?: any }
+  | { kind: "member"; node: any; initCall?: any };
 
 interface TimelineDetection {
   /** Identifier name for the canonical form, else null for member/none. */
@@ -859,29 +872,31 @@ function findTimelineVar(ast: any, scope?: ScopeBindings): TimelineDetection {
 
   acornWalk.simple(ast, {
     VariableDeclarator(node: any) {
-      if (isGsapTimelineCall(node.init)) {
+      const initCall = unwrapGsapTimelineCall(node.init);
+      if (initCall) {
         timelineCount += 1;
         if (!ref && node.id?.type === "Identifier") {
           timelineVar = node.id.name;
-          ref = { kind: "identifier", name: node.id.name };
-          defaults = extractTimelineDefaults(node.init, emptyScope);
+          ref = { kind: "identifier", name: node.id.name, initCall };
+          defaults = extractTimelineDefaults(initCall, emptyScope);
           declaration = { start: node.start, end: node.end };
         }
       }
     },
     AssignmentExpression(node: any) {
-      if (isGsapTimelineCall(node.right)) {
+      const initCall = unwrapGsapTimelineCall(node.right);
+      if (initCall) {
         timelineCount += 1;
         if (!ref) {
           const left = node.left;
           if (left?.type === "Identifier") {
             timelineVar = left.name;
-            ref = { kind: "identifier", name: left.name };
-            defaults = extractTimelineDefaults(node.right, emptyScope);
+            ref = { kind: "identifier", name: left.name, initCall };
+            defaults = extractTimelineDefaults(initCall, emptyScope);
           } else if (isStaticMemberRef(left)) {
             // Inline form: `window.__timelines["scene"] = gsap.timeline(...)`.
-            ref = { kind: "member", node: left };
-            defaults = extractTimelineDefaults(node.right, emptyScope);
+            ref = { kind: "member", node: left, initCall };
+            defaults = extractTimelineDefaults(initCall, emptyScope);
           }
           if (ref) declaration = { start: node.start, end: node.end };
         }
@@ -912,6 +927,7 @@ export interface TweenCallInfo {
 function isTimelineRootedCall(callNode: any, ref: TimelineRef): boolean {
   let obj = callNode.callee?.object;
   while (obj?.type === "CallExpression") {
+    if (ref.initCall && obj === ref.initCall) return true;
     obj = obj.callee?.object;
   }
   if (ref.kind === "identifier") return obj?.type === "Identifier" && obj.name === ref.name;
@@ -932,11 +948,12 @@ function findAllTweenCalls(
   targetBindings: TargetBindings,
 ): TweenCallInfo[] {
   const results: TweenCallInfo[] = [];
+  const ancestors: any[] = [];
 
   // fallow-ignore-next-line complexity
-  function visit(node: any, ancestors: readonly any[]): void {
+  function visit(node: any): void {
     if (!node || typeof node !== "object") return;
-    const nodeAncestors = [...ancestors, node];
+    ancestors.push(node);
 
     // Fire BEFORE children (pre-order) so chained outer calls come first.
     if (node.type === "CallExpression") {
@@ -961,6 +978,7 @@ function findAllTweenCalls(
       ) {
         const method = callee.property.name;
         const args = node.arguments;
+        const nodeAncestors = ancestors.slice();
         const selectorValue =
           args.length >= 1
             ? (resolveTargetSelector(args[0], nodeAncestors, scope, targetBindings) ??
@@ -996,22 +1014,24 @@ function findAllTweenCalls(
       }
     }
 
-    // Traverse children. Object.keys preserves insertion order, so callee
-    // comes before arguments in acorn's CallExpression nodes.
-    for (const key of Object.keys(node)) {
+    // Traverse children. Property iteration order preserves insertion order, so
+    // callee comes before arguments in acorn's CallExpression nodes.
+    for (const key in node) {
       if (key === "type" || key === "start" || key === "end" || key === "loc") continue;
       const child = (node as any)[key];
       if (Array.isArray(child)) {
-        for (const item of child) {
-          if (item && typeof item === "object" && item.type) visit(item, nodeAncestors);
+        for (let i = 0; i < child.length; i++) {
+          const item = child[i];
+          if (item && typeof item === "object" && item.type) visit(item);
         }
       } else if (child && typeof child === "object" && (child as any).type) {
-        visit(child, nodeAncestors);
+        visit(child);
       }
     }
+    ancestors.pop();
   }
 
-  visit(ast, []);
+  visit(ast);
   return results;
 }
 
@@ -1865,14 +1885,10 @@ function collectAddLabelDefs(
     // fallow-ignore-next-line complexity
     CallExpression(node: any) {
       const callee = node.callee;
-      const objMatches =
-        ref.kind === "identifier"
-          ? callee.object?.type === "Identifier" && callee.object.name === ref.name
-          : sameMemberAccess(callee.object, ref.node);
       if (
         callee?.type !== "MemberExpression" ||
-        !objMatches ||
-        callee.property?.name !== "addLabel"
+        callee.property?.name !== "addLabel" ||
+        !isTimelineRootedCall(node, ref)
       )
         return;
       const nameNode = node.arguments?.[0];
@@ -2203,8 +2219,14 @@ function readTimelineTweens(
   applyTimelineDefaults(rawAnims, defaults);
   // Seed tween start-keyframes from gsap.set()/tl.set() pre-states (read-only
   // enrichment; the write path keeps source untouched for round-trip parity).
-  seedSetStates(rawAnims, collectGsapSetStates(ast, scope, targetBindings, script));
-  resolveTimelinePositions(rawAnims, collectAddLabelDefs(ast, ref, scope, calls));
+  seedSetStates(
+    rawAnims,
+    script.includes("set") ? collectGsapSetStates(ast, scope, targetBindings, script) : new Map(),
+  );
+  resolveTimelinePositions(
+    rawAnims,
+    script.includes("addLabel") ? collectAddLabelDefs(ast, ref, scope, calls) : [],
+  );
   // Honesty pass (read path only): make staggered collection tweens read as
   // real per-element motion instead of a flat no-op. Done after positions so
   // duration is settled; before ids so the annotation is part of the id.
@@ -2214,6 +2236,9 @@ function readTimelineTweens(
 
 /** Source offset of the first timeline or standalone GSAP MotionPathPlugin tween. */
 export function gsapScriptMotionPathFirstUseIndex(script: string): number | null {
+  if (!script.includes("motionPath") && !script.includes("\\u") && !script.includes("\\x")) {
+    return null;
+  }
   try {
     const ast = parseProgram(script);
     const scope = collectScopeBindings(ast);
@@ -2309,6 +2334,7 @@ export interface GsapLabelEntry {
  * Pure — no side effects, no DOM, no Date.now.
  */
 export function extractGsapLabels(script: string): GsapLabelEntry[] {
+  if (!script.includes("addLabel")) return [];
   try {
     const ast = acorn.parse(script, {
       ecmaVersion: "latest",
@@ -2323,19 +2349,12 @@ export function extractGsapLabels(script: string): GsapLabelEntry[] {
 
     acornWalk.simple(ast, {
       // fallow-ignore-next-line complexity
-      ExpressionStatement(node: any) {
-        const expr = node.expression;
-        if (!expr || expr.type !== "CallExpression") return;
+      CallExpression(expr: any) {
         const callee = expr.callee;
-        // Match <timeline>.addLabel(...) for identifier or member timeline refs.
-        const objMatches =
-          ref.kind === "identifier"
-            ? callee.object?.type === "Identifier" && callee.object.name === ref.name
-            : sameMemberAccess(callee.object, ref.node);
         if (
           callee?.type !== "MemberExpression" ||
-          !objMatches ||
-          callee.property?.name !== "addLabel"
+          callee.property?.name !== "addLabel" ||
+          !isTimelineRootedCall(expr, ref)
         )
           return;
         const args = expr.arguments ?? [];
@@ -2368,6 +2387,7 @@ export const timelineReadInternals = {
   staticMemberKey,
   extractTimelineDefaults,
   isGsapTimelineCall,
+  unwrapGsapTimelineCall,
   isStaticMemberRef,
   sameMemberAccess,
   isTimelineRootedCall,

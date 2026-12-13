@@ -99,6 +99,7 @@ const DEPTH: Record<string, number> = { "(": 1, "[": 1, ")": -1, "]": -1 };
 
 /** Names, ids, classes, quoted attribute values and combinators only: nothing that ends a rule, string or style. */
 export function plainSelector(selector: string): boolean {
+  if (selector.includes("<")) return false;
   let depth = 0;
   for (let k = 0; k < selector.length; ) {
     const next = tokenEnd(selector, k);

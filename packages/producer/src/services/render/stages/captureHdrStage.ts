@@ -57,6 +57,7 @@ import { fpsToNumber } from "@hyperframes/core";
 import type { FileServerHandle } from "../../fileServer.js";
 import type { ProducerLogger } from "../../../logger.js";
 import { createHdrImageTransferCache } from "../../hdrImageTransferCache.js";
+import { hdrDroppedEffectsWarning } from "../hdrDroppedEffects.js";
 import {
   type HdrCompositeContext,
   type HdrVideoFrameSource,
@@ -239,6 +240,7 @@ export async function runCaptureHdrStage(
   let releaseHdrExtractionReservation: (() => void) | null = null;
   let releaseHdrImageReservation: (() => void) | null = null;
   const hdrVideoFrameSources = new Map<string, HdrVideoFrameSource>();
+  let droppedEffects: CaptureWarning | null = null;
   try {
     await withinInitBudget(initializeSession(domSession), domSession);
     assertNotAborted();
@@ -308,7 +310,9 @@ export async function runCaptureHdrStage(
       nativeHdrImageIds,
       composition,
       prep,
+      warn: (message, meta) => log.warn(message, meta),
     });
+    droppedEffects = hdrDroppedEffectsWarning(prep.hdrDroppedEffects);
     const extracted = await extractHdrVideoFrames({
       job,
       log,
@@ -349,7 +353,6 @@ export async function runCaptureHdrStage(
         mkdirSync(debugDumpDir, { recursive: true });
       }
       const compositeTransfer = resolveCompositeTransfer(hasHdrContent, effectiveHdr);
-      const hdrTargetTransfer = compositeTransfer === "srgb" ? undefined : compositeTransfer;
       const hdrCacheMaxBytes = process.env.HDR_TRANSFER_CACHE_MAX_BYTES
         ? Number(process.env.HDR_TRANSFER_CACHE_MAX_BYTES)
         : undefined;
@@ -411,7 +414,6 @@ export async function runCaptureHdrStage(
           height,
           totalFrames,
           nativeHdrIds,
-          nativeHdrImageIds,
           hdrCompositeCtx,
           hdrPerf,
           hdrEncoder,
@@ -423,7 +425,6 @@ export async function runCaptureHdrStage(
           transitionRanges,
           sceneElements,
           compositeTransfer,
-          hdrTargetTransfer,
           workerCount: effectiveWorkerCount,
           debugDumpEnabled,
           debugDumpDir,
@@ -438,7 +439,6 @@ export async function runCaptureHdrStage(
           height,
           totalFrames,
           nativeHdrIds,
-          nativeHdrImageIds,
           hdrCompositeCtx,
           hdrPerf,
           hdrEncoder,
@@ -447,7 +447,6 @@ export async function runCaptureHdrStage(
           transitionRanges,
           sceneElements,
           compositeTransfer,
-          hdrTargetTransfer,
           hdrVideoEndTimes,
           cleanedUpVideos,
           hdrVideoFrameSources,
@@ -514,6 +513,9 @@ export async function runCaptureHdrStage(
     encodeMs,
     encoderDrainWaitMs,
     videoEncoder,
-    warnings: cloneCaptureWarnings(domSession.warnings),
+    warnings: [
+      ...cloneCaptureWarnings(domSession.warnings),
+      ...(droppedEffects ? [droppedEffects] : []),
+    ],
   };
 }

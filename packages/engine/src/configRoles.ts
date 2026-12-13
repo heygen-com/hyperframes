@@ -17,6 +17,7 @@ export const ENGINE_CONFIG_ROLES = {
   forceScreenshotExplicitlyOptedOut: "capture",
   windowsBeginFrame: "capture",
   staticFrameDedup: "capture",
+  prebakeStaticBlur: "capture",
   videoLayerPassthrough: "capture",
   useDrawElement: "capture",
   enableDrawElementWorkerEncode: "capture",
@@ -63,6 +64,7 @@ export const ENGINE_CONFIG_ROLES = {
   extractCacheMaxBytes: "host",
   verifyRuntime: "host",
   streamingEncodeAutoDisabledOnWin32Compound: "host",
+  allowNoWebGlFallback: "host",
   audioGain: "host",
   debug: "host",
 } as const satisfies { readonly [K in keyof EngineConfig]-?: ConfigRole };

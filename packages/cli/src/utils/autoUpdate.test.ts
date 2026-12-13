@@ -548,7 +548,7 @@ describe("scheduleBackgroundInstall", () => {
       const script = `
         const fs = require("fs");
         const dir = process.argv[1];
-        fs.writeFileSync(dir + "/config.json.lock", "", { flag: "wx" });
+        fs.writeFileSync(dir + "/config.json.lock", process.pid + "-holder", { flag: "wx" });
         process.stdout.write("locked\\n");
         setTimeout(() => {
           fs.writeFileSync(dir + "/other.tmp", JSON.stringify({ localEmbeddingEnabled: false }));

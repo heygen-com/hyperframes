@@ -778,6 +778,10 @@ const PLAN_PARITY_HARNESS_FILES = [
 
 export const ALLOWED_DELETIONS = new Map([
   [
+    "packages/parsers/src/timelineLanesHtml.ts",
+    "laneClipsOfHtml moved to @hyperframes/core/timeline-lanes-html with laneClipsOf; in no release, nothing imported it",
+  ],
+  [
     "packages/producer/tests/transparency-regression/meta.json",
     "checked by src/transparency-test.ts, not the regression harness; its description is the folder's README.md so the harness and shard planner no longer see it as a fixture",
   ],

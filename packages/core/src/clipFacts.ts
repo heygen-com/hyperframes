@@ -34,6 +34,8 @@ const roundTo3 = (n: number) => Math.round(n * 1000) / 1000;
 
 const num = (n: number) => String(roundTo3(n));
 
+import { spansOverlap } from "@hyperframes/parsers/time-spans";
+
 export {
   instantTolerance,
   isInsideSpan,
@@ -87,4 +89,64 @@ export function formatClipLine(clip: ClipFact): string {
     ),
   ];
   return `- ${parts.filter(Boolean).join(" ")}`;
+}
+
+/** A timed clip as the timeline lays it out. `track` is its authored `data-track-index`. */
+export interface LaneClip {
+  key: string;
+  start: number;
+  duration: number;
+  track: number;
+  audio: boolean;
+  transitionLabel?: string | null;
+}
+
+const byKey = (a: LaneClip, b: LaneClip) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+
+type Labelled = { transitionLabel?: string | null };
+
+/** Two clips that one transition joins: they may overlap on one lane. */
+export const isTransitionPair = (a: Labelled, b: Labelled) =>
+  Boolean(a.transitionLabel && a.transitionLabel === b.transitionLabel);
+
+const sharesLane = (a: LaneClip, b: LaneClip) =>
+  !spansOverlap(a.start, a.start + a.duration, b.start, b.start + b.duration) ||
+  isTransitionPair(a, b);
+
+/** One track's clips, first fit by key: clips that follow each other share a lane, an overlap spills to the next. */
+function packTrack(clips: LaneClip[], base: number, laneOf: Map<string, number>): number {
+  const lanes: LaneClip[][] = [];
+  for (const clip of [...clips].sort(byKey)) {
+    let sub = lanes.findIndex((held) => held.every((other) => sharesLane(other, clip)));
+    if (sub === -1) sub = lanes.push([]) - 1;
+    lanes[sub]!.push(clip);
+    laneOf.set(clip.key, base + sub);
+  }
+  return lanes.length;
+}
+
+function packZone(clips: LaneClip[], base: number, laneOf: Map<string, number>): number {
+  const byTrack = new Map<number, LaneClip[]>();
+  for (const clip of clips) byTrack.set(clip.track, [...(byTrack.get(clip.track) ?? []), clip]);
+  let used = 0;
+  for (const track of [...byTrack.keys()].sort((a, b) => a - b))
+    used += packTrack(byTrack.get(track)!, base + used, laneOf);
+  return used;
+}
+
+/** The timeline's row for each clip key: visual clips above audio, each zone's tracks ascending as adjacent lanes.
+ * Never reads z-index, which is paint order only. Rows run 0..n-1, so the row count is the number of distinct rows. */
+export function packLanes(clips: readonly LaneClip[]): Map<string, number> {
+  const laneOf = new Map<string, number>();
+  const visual = packZone(
+    clips.filter((clip) => !clip.audio),
+    0,
+    laneOf,
+  );
+  packZone(
+    clips.filter((clip) => clip.audio),
+    visual,
+    laneOf,
+  );
+  return laneOf;
 }

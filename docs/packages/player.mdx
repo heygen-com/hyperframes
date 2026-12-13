@@ -138,8 +138,10 @@ player.addEventListener("timeupdate", (event) => {
 | `durationchange` | `{ duration }`  | The duration changed after `ready`                           |
 | `resize`       | `{ compositionWidth, compositionHeight }` | The composition's size changed           |
 | `timeupdate`   | `{ currentTime }` | Playback position changed, approximately 10 times per second |
-| `play`         | —                 | Playback started                                             |
-| `pause`        | —                 | Playback paused                                              |
+| `play`         | —                 | Playback started, by `play()` or by the composition itself   |
+| `pause`        | —                 | Playback paused, by `pause()` or by the composition itself   |
+| `waiting`      | —                 | Playback is held while media loads                           |
+| `playing`      | —                 | Playback moves again after a `waiting`                       |
 | `ended`        | —                 | Playback reached end                                         |
 | `rangeclamped` | `{ rangeStart, rangeEnd, duration }` | A range past the film was cut to its end, or an empty one ignored (nulls) |
 | `ratechange`   | —                 | Playback rate changed                                        |

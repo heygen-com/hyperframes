@@ -16,9 +16,14 @@ import { dropServiceWorkers } from "@hyperframes/core/studio-preview-mark";
 import {
   PREVIEW_ALLOWED_HOSTS_ENV,
   previewAllowedHostsFromEnv,
+  carriesFileNotPage,
   documentFromAnotherSite,
+  dropUnsent,
+  embeddedLoadFromAnotherSite,
+  namesPage,
   fileLoadFromAnotherSite,
   proxyWorkFromAnotherSite,
+  unlabelledFileLoadFromAnotherSite,
   wildcardBindHostAllowed,
 } from "@hyperframes/studio-server/request-identity";
 import { SAME_ORIGIN_FRAMING_HEADERS } from "@hyperframes/engine";
@@ -220,7 +225,7 @@ function withoutValidators(request: Request): Request {
 }
 
 async function markDocumentForAnotherSite(c: Context): Promise<void> {
-  if (c.res.status !== 200 || !c.res.headers.get("content-type")?.startsWith("text/html")) return;
+  if (c.res.status !== 200 || !namesPage(c.res.headers.get("content-type"))) return;
   const headers = new Headers(c.res.headers);
   headers.delete("content-length");
   headers.delete("etag");
@@ -229,7 +234,7 @@ async function markDocumentForAnotherSite(c: Context): Promise<void> {
   c.res = new Response(marked, { status: 200, headers });
 }
 
-/** Files under `path` that another site loads as a page come back sandboxed and marked so their runtime offers it no editing port; as a script, style, image or media they are refused. */
+/** Files under `path` that another site loads as a page come back sandboxed and marked so their runtime offers it no editing port; as a script, style, image or media they are refused, and so is a file that is not a page in an object or embed. */
 export function sandboxForAnotherSite(app: Hono, path: string): void {
   app.use(path, refuseServiceWorkerScripts);
   app.use(path, async function sandboxAnotherSiteLoad(c, next) {
@@ -238,13 +243,25 @@ export function sandboxForAnotherSite(app: Hono, path: string): void {
       host: c.req.header("host") ?? new URL(c.req.url).host,
       referer: c.req.header("referer"),
     };
-    if (fileLoadFromAnotherSite({ ...site, fetchDest: c.req.header("sec-fetch-dest") })) {
+    const asked = { ...site, fetchDest: c.req.header("sec-fetch-dest") };
+    if (fileLoadFromAnotherSite(asked)) {
       c.header("Vary", "Sec-Fetch-Site, Sec-Fetch-Dest, Referer", { append: true });
       return c.text("Forbidden: project file requested by another site", 403);
     }
     const anotherSite = documentFromAnotherSite(site);
     if (anotherSite) c.req.raw = withoutValidators(c.req.raw);
     await next();
+    const answerDecides =
+      unlabelledFileLoadFromAnotherSite(site) || embeddedLoadFromAnotherSite(asked);
+    if (answerDecides && carriesFileNotPage(c.res)) {
+      dropUnsent(c.res);
+      c.res = undefined;
+      c.res = new Response("Forbidden: project file requested by another site", {
+        status: 403,
+        headers: { Vary: "Sec-Fetch-Site, Sec-Fetch-Dest, Referer" },
+      });
+      return;
+    }
     c.header("Vary", "Sec-Fetch-Site, Sec-Fetch-Dest, Referer", { append: true });
     if (!anotherSite) return;
     c.header("Content-Security-Policy", "sandbox allow-scripts");

@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 /**
  * T10 — PreviewAdapter contract (spec for R7).
  *

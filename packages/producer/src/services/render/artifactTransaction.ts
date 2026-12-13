@@ -1,4 +1,13 @@
-import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, rmSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readSync,
+  readdirSync,
+  rmSync,
+} from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { toWin32LongPath } from "@hyperframes/core/atomic-file";
 import { HLS_MASTER_PLAYLIST, HLS_VIDEO_PLAYLIST, renameWithRetry } from "@hyperframes/engine";
@@ -161,6 +170,7 @@ function transactionStem(parent: string, name: string, rawStem: string): string 
 
 function createSiblingTransactionDirectory(destination: string): string {
   const parent = dirname(destination);
+  mkdirSync(toWin32LongPath(parent), { recursive: true });
   const name = basename(destination);
   const extension = extname(destination);
   const rawStem = extension ? basename(destination, extension) : name;

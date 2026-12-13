@@ -1,6 +1,16 @@
 import { writeFileSync } from "node:fs";
 import puppeteer from "puppeteer-core";
-import { testProcessDescendants } from "../utils/processTestUtils.js";
+import {
+  type OwnedTestProcess,
+  testOwnedDescendants,
+  testOwnedProcess,
+} from "../utils/processTestUtils.js";
+
+const serialize = (entries: readonly OwnedTestProcess[]) =>
+  entries.map(({ pid, started }) => ({
+    pid,
+    ...(started !== undefined ? { started: started.toString() } : {}),
+  }));
 
 const processFile = process.env.HF_TEST_PROCESS_FILE;
 if (!processFile) throw new Error("Missing process file");
@@ -15,8 +25,8 @@ puppeteer.launch = async (options) => {
     writeFileSync(
       processFile,
       JSON.stringify({
-        chrome: [pid, ...testProcessDescendants(pid)],
-        watchdog: testProcessDescendants(process.pid, /^node/i),
+        chrome: serialize([testOwnedProcess(pid), ...testOwnedDescendants(pid)]),
+        watchdog: serialize(testOwnedDescendants(process.pid, /^node/i)),
       }),
     );
     return page;

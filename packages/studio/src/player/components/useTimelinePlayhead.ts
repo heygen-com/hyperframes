@@ -192,25 +192,19 @@ export function useTimelinePlayhead({
       const sought = liveTime.seekCount() !== lastSeekCountRef.current;
       lastSeekCountRef.current = liveTime.seekCount();
       lastLiveTimeRef.current = t;
-      const playing = usePlayerStore.getState().isPlaying;
-      if (!place(t, !playing)) return;
-      const at = timelineZoomMapping(ppsRef.current, contentOriginRef.current);
-      const playheadX = at.contentOrigin + Math.max(0, t) * at.pps;
-      const scroll = scrollRef.current;
       // Paused, only a seek scrolls: a reload's republish, frame-rounded, must not undo a person's scroll.
-      if (!scroll || dragging() || zoomModeRef.current === "fit" || (!playing && !sought)) return;
-      const nextScrollLeft = playing
-        ? getTimelinePlaybackFollowScrollLeft({
-            playheadX,
-            currentScrollLeft: scroll.scrollLeft,
-            viewportWidth: scroll.clientWidth,
-            contentOrigin: contentOriginRef.current,
-            maxScrollLeft: scroll.scrollWidth - scroll.clientWidth,
-          })
-        : revealPlayheadScrollLeft(scroll, playheadX, contentOriginRef.current);
-      if (Math.abs(nextScrollLeft - scroll.scrollLeft) >= 0.5) {
-        scroll.scrollLeft = nextScrollLeft;
-      }
+      applyPlayheadLiveTick({
+        t,
+        playhead: playheadRef.current,
+        duration: durationRef.current,
+        pps: ppsRef.current,
+        contentOrigin: contentOriginRef.current,
+        scroll: scrollRef.current,
+        playing: usePlayerStore.getState().isPlaying,
+        sought,
+        dragging: dragging(),
+        zoomMode: zoomModeRef.current,
+      });
     });
     return () => {
       unsub();
@@ -307,4 +301,58 @@ export function useTimelinePlayhead({
   ]);
 
   return { seekFromX, autoScrollDuringDrag, dragScrollRaf };
+}
+
+function applyPlayheadLiveTick(params: {
+  t: number;
+  playhead: HTMLDivElement | null;
+  duration: number;
+  pps: number;
+  contentOrigin: number;
+  scroll: HTMLDivElement | null;
+  playing: boolean;
+  sought: boolean;
+  dragging: boolean;
+  zoomMode: ZoomMode;
+}): void {
+  const { t, playhead, duration, pps, contentOrigin, scroll, playing, sought, dragging, zoomMode } =
+    params;
+  if (!playhead || duration <= 0) return;
+  const at = timelineZoomMapping(pps, contentOrigin);
+  const nextScrollLeft = computePlayheadScrollLeft({
+    scroll,
+    playheadX: at.contentOrigin + Math.max(0, t) * at.pps,
+    contentOrigin,
+    playing,
+    sought,
+    dragging,
+    zoomMode,
+  });
+  playhead.style.transform = getTimelinePlayheadTransform(t, at.pps, at.contentOrigin, !playing);
+  if (scroll && nextScrollLeft !== null) scroll.scrollLeft = nextScrollLeft;
+}
+
+function computePlayheadScrollLeft(params: {
+  scroll: HTMLDivElement | null;
+  playheadX: number;
+  contentOrigin: number;
+  playing: boolean;
+  sought: boolean;
+  dragging: boolean;
+  zoomMode: ZoomMode;
+}): number | null {
+  const { scroll, playheadX, contentOrigin, playing, sought, dragging, zoomMode } = params;
+  if (!scroll || dragging || zoomMode === "fit" || (!playing && !sought)) return null;
+  const currentScrollLeft = scroll.scrollLeft;
+  const viewportWidth = scroll.clientWidth;
+  const candidate = playing
+    ? getTimelinePlaybackFollowScrollLeft({
+        playheadX,
+        currentScrollLeft,
+        viewportWidth,
+        contentOrigin,
+        maxScrollLeft: scroll.scrollWidth - viewportWidth,
+      })
+    : revealPlayheadScrollLeft(scroll, playheadX, contentOrigin, currentScrollLeft);
+  return Math.abs(candidate - currentScrollLeft) >= 0.5 ? candidate : null;
 }

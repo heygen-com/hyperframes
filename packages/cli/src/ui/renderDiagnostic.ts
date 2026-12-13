@@ -3,7 +3,11 @@ import {
   extractSafeRenderErrorCode,
   type RenderJob,
 } from "@hyperframes/producer";
-import { CaptureFailure, audioFailureDiagnostics } from "@hyperframes/engine";
+import {
+  CaptureFailure,
+  audioFailureDiagnostics,
+  isCompositionScriptStartupError,
+} from "@hyperframes/engine";
 
 const FILE_ERRORS = [
   "ENOENT",
@@ -44,6 +48,7 @@ function captureCodeOf(error: unknown, message: string): string | undefined {
   if (/Composition setup did not finish/.test(message)) return "COMPOSITION_SETUP_TIMEOUT";
   if (/so the render stopped rather than make a video missing it/.test(message))
     return "IMAGE_MISSING_FROM_FRAME";
+  if (isCompositionScriptStartupError(message)) return "COMPOSITION_SCRIPT_FAILED";
   if (!(error instanceof CaptureFailure)) return undefined;
   return error.pageErrorLines.length > 0 ? "PAGE_ERROR" : `CAPTURE_${error.kind.toUpperCase()}`;
 }

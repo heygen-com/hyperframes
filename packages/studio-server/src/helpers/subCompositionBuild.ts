@@ -34,6 +34,7 @@ export interface BaseJob {
   kind: "base";
   html: string;
   projectId: string;
+  projectDir: string;
   runtimeUrl: string;
 }
 
@@ -153,6 +154,12 @@ function replace(from: Worker, failed?: Error): void {
   void from.terminate();
   if (failed) for (const id of [...pending.keys()]) untrack(id)?.reject(failed);
   handOverNext();
+}
+
+export function warmSubCompositionWorker(): void {
+  if (worker) return;
+  worker = startWorker();
+  holdHostWhileBusy();
 }
 
 /** `job` on the build worker, refused past `deadline` (performance.now() time). Only the running job's deadline ends

@@ -11,6 +11,12 @@ function laidOut(el: HTMLElement, w: number, h: number, rect: [number, number, n
     ({ left, top, right, bottom, width: right - left, height: bottom - top }) as DOMRect;
 }
 
+const stubReader = (pose: () => Affine): ReturnType<typeof createPoseReader> => ({
+  pose,
+  reset: () => {},
+  newFrame: () => {},
+});
+
 const rect = ([left, top, right, bottom]: [number, number, number, number]) =>
   ({ left, top, right, bottom, width: right - left, height: bottom - top }) as DOMRect;
 
@@ -27,7 +33,7 @@ function textRects(of: (node: Node) => [number, number, number, number]) {
 function read(mover: HTMLElement, scene: HTMLElement, pose: Affine) {
   return readMoverFrames({
     movers: [mover],
-    reader: { pose: () => pose, reset: () => {} } as never,
+    reader: stubReader(() => pose),
     seek: () => {},
     t: 0.5,
     reads: 2,
@@ -66,11 +72,11 @@ describe("readMoverFrames", () => {
     laidOut(brand, 540, 240, [100, 50, 640, 290]);
     laidOut(word, 1528, 240, [100, 50, 1628, 290]);
     const pose = translate(IDENTITY, 100, 50);
-    const reader = { pose: () => pose, reset: () => {} };
+    const reader = stubReader(() => pose);
     let x = 0;
     const { frames } = readMoverFrames({
       movers: [brand],
-      reader: reader as never,
+      reader,
       seek: (t) => {
         x = t;
       },
@@ -100,7 +106,7 @@ describe("readMoverFrames", () => {
     const pose = translate(IDENTITY, 10, 10);
     const { frames } = readMoverFrames({
       movers: [box],
-      reader: { pose: () => pose, reset: () => {} } as never,
+      reader: stubReader(() => pose),
       seek: () => {},
       t: 0.5,
       reads: 2,
@@ -164,7 +170,7 @@ describe("readMoverFrames", () => {
     textRects(() => (off() ? [1100, 690, 1360, 710] : [1122, 663, 1320, 862]));
     const frame = readMoverFrames({
       movers: [box],
-      reader: { pose: () => (off() ? unrotated : rotated), reset: () => {} } as never,
+      reader: stubReader(() => (off() ? unrotated : rotated)),
       seek: () => {},
       t: 0.5,
       reads: 2,
@@ -198,7 +204,7 @@ describe("readMoverFrames", () => {
     const off = () => box.getAttribute("style")?.includes("transform: none") ?? false;
     const frame = readMoverFrames({
       movers: [box],
-      reader: { pose: () => (off() ? unrotated : rotated), reset: () => {} } as never,
+      reader: stubReader(() => (off() ? unrotated : rotated)),
       seek: () => {},
       t: 0.5,
       reads: 2,

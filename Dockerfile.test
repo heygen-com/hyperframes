@@ -107,6 +107,7 @@ COPY packages/player/package.json packages/player/package.json
 COPY packages/producer/package.json packages/producer/package.json
 COPY packages/cli/package.json packages/cli/package.json
 # Sharing runs its prepare script at install time, so include its build inputs.
+COPY scripts/tsc-build.mjs scripts/tsc-build.mjs
 COPY packages/share/ packages/share/
 COPY packages/studio/package.json packages/studio/package.json
 COPY packages/shader-transitions/package.json packages/shader-transitions/package.json

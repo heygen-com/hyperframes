@@ -245,19 +245,16 @@ export function createVideoFrameInjector(
       }
     }
 
-    await syncVideoFrameVisibility(page, Array.from(activeIds));
+    const activeVideoIds = Array.from(activeIds);
     if (updates.length > 0 || restyleIds.length > 0) {
-      // Only record cache entries for videos the page actually painted.
-      // injectVideoFramesBatch skips any video whose visual ancestor is
-      // hidden (sub-comp host out-of-window) and returns the subset of ids
-      // it really wrote — recording the rest would short-circuit the next
-      // call at the same frameIndex and leave the host's first visible
-      // frame blank.
+      // Only record cache entries for videos the page actually painted; hidden
+      // hosts are skipped so the first visible frame is not short-circuited.
       const injectedIds = new Set(
         await injectVideoFramesBatch(
           page,
           updates.map((u) => ({ videoId: u.videoId, dataUri: u.dataUri })),
           restyleIds,
+          { activeVideoIds, reseekGpuTime: time },
         ),
       );
       for (const update of updates) {
@@ -265,17 +262,8 @@ export function createVideoFrameInjector(
           lastInjectedFrameByVideo.set(update.videoId, update.frameIndex);
         }
       }
-      if (injectedIds.size > 0) {
-        // GPU compositions (WebGL / WebGPU) that sample these videos as
-        // textures already rendered once on the pre-injection seek, reading a
-        // stale/black frame. Now that the decoded `__render_frame__` images are
-        // in the DOM, re-render the GPU adapters at the same time so they
-        // re-upload their video textures from the correct frame. No-op in
-        // compositions without a GPU adapter.
-        await page.evaluate((t: number) => {
-          (window as unknown as { __hfReseekGpu?: (n: number) => void }).__hfReseekGpu?.(t);
-        }, time);
-      }
+    } else {
+      await syncVideoFrameVisibility(page, activeVideoIds);
     }
   };
   return Object.assign(inject, { fresh: () => createVideoFrameInjector(frameLookup, config) });
@@ -628,6 +616,8 @@ export interface ElementStackingInfo {
    * clipping ancestor was found — render at full element bounds.
    */
   clipRect: { x: number; y: number; width: number; height: number } | null;
+  /** An HDR element whose own or an ancestor's clip-path or mask-image shapes what shows of it. */
+  clipOrMask?: boolean;
 }
 
 /**
@@ -638,17 +628,33 @@ export interface ElementStackingInfo {
  * can determine z-ordering between DOM content and HDR video/image elements.
  *
  * @param nativeHdrIds Combined set of HDR-tagged element IDs (videos AND images).
+ * @param extraIds Ids of elements to list as well when they carry no `data-start`,
+ *   such as the scenes a shader transition names. Each element is listed once.
  */
 export async function queryElementStacking(
   page: Page,
   nativeHdrIds: Set<string>,
+  extraIds: readonly string[] = [],
 ): Promise<ElementStackingInfo[]> {
   const hdrIds = Array.from(nativeHdrIds);
   return page.evaluate(
     // fallow-ignore-next-line complexity
-    (hdrIdList: string[], prefix: string, suffix: string): ElementStackingInfo[] => {
+    (
+      hdrIdList: string[],
+      prefix: string,
+      suffix: string,
+      extraIdList: readonly string[],
+    ): ElementStackingInfo[] => {
       const hdrSet = new Set(hdrIdList);
-      const elements = document.querySelectorAll("[data-start]");
+      const elements = Array.from(document.querySelectorAll("[data-start]"));
+      const listed = new Set(elements);
+      for (const extraId of extraIdList) {
+        const extra = document.getElementById(extraId);
+        if (extra && !listed.has(extra)) {
+          listed.add(extra);
+          elements.push(extra);
+        }
+      }
       const results: ElementStackingInfo[] = [];
 
       // Walk up the DOM to find the effective z-index from the nearest
@@ -886,6 +892,17 @@ export async function queryElementStacking(
         );
       }
 
+      function isClippedOrMasked(node: Element): boolean {
+        for (let at: Element | null = node; at && at !== document.body; at = at.parentElement) {
+          const cs = window.getComputedStyle(at) as CSSStyleDeclaration & {
+            webkitMaskImage?: string;
+          };
+          const mask = cs.maskImage || cs.webkitMaskImage || "none";
+          if ((cs.clipPath && cs.clipPath !== "none") || mask !== "none") return true;
+        }
+        return false;
+      }
+
       for (const el of elements) {
         // Report the render id so callers can match these back to the media list.
         // `||`, not `??`: `__hfMediaId` yields "" for an element with neither id.
@@ -921,6 +938,7 @@ export async function queryElementStacking(
           visible,
           renderFrameVisible,
           isHdr: hdrSet.has(id),
+          clipOrMask: isHdrEl && isClippedOrMasked(el),
           // For HDR elements, use the full accumulated viewport matrix so the
           // affine blit can apply rotation/scale/translate properly. For DOM
           // elements, the element-level transform is sufficient for reference.
@@ -939,5 +957,6 @@ export async function queryElementStacking(
     hdrIds,
     RENDER_FRAME_ID_PREFIX,
     RENDER_FRAME_ID_SUFFIX,
+    extraIds,
   );
 }

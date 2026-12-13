@@ -83,6 +83,8 @@ export type RuntimeStateMessage = {
 
 export type RuntimeTimelineClipIdentity = {
   id: string | null;
+  domId?: string | null;
+  hfId?: string | null;
   label: string;
   start: number;
   duration: number;
@@ -561,6 +563,7 @@ export type RuntimeDeterministicAdapter = {
   seek: (ctx: {
     time: number;
     suppressEvents?: boolean;
+    deferSeekEvent?: boolean;
     pageAnimations?: () => Animation[];
   }) => void;
   pause: (ctx?: { pageAnimations?: () => Animation[] }) => void;

@@ -35,6 +35,12 @@ const finish = (html: string) => livePage(html, "auto-card", "auto/card", []);
 const composedWith = (old: string, now: string) =>
   compose({ ...card, template: applied(TEMPLATE, [{ old, new: now }]) }, clip).html;
 const saved = (made: string) => savedPage(made, card, clip, finish);
+/** The page saved from a template that already has the edit, which an edit may no longer add. */
+function savedFrom(old: string, now: string): string {
+  expect(() => composedWith(old, now)).toThrow(Refused);
+  const template = TEMPLATE.replace(old, () => now);
+  return savedPage(compose({ ...card, template }, clip).html, { ...card, template }, clip, finish);
+}
 
 type Node = DefaultTreeAdapterMap["node"];
 type El = DefaultTreeAdapterMap["element"];
@@ -91,26 +97,22 @@ describe("the page Auto saves is the page the edit check read", () => {
     "__timelines.main",
     "__timelines = { main: hold }",
   ])("keeps an attribute holding %s as the one value the check saw", (words) => {
-    const page = saved(
-      composedWith("</h1>", `</h1><b id="said" title='${words}" onmouseover="go()'>x</b>`),
-    );
+    const page = savedFrom("</h1>", `</h1><b id="said" title='${words}" onmouseover="go()'>x</b>`);
     expect(named(page, "said")).toEqual(["id", "title"]);
     expect(handlers(page)).toEqual([]);
   });
 
   it("keeps markup written as text beside the root as text", () => {
-    const page = saved(composedWith("</body>", "&lt;img src=x onerror=go()&gt;</body>"));
+    const page = savedFrom("</body>", "&lt;img src=x onerror=go()&gt;</body>");
     expect(tagsOf(page, "img")).toEqual([]);
     expect(handlers(page)).toEqual([]);
     expect(page).toContain("&lt;img src=x onerror=go()&gt;");
   });
 
   it("takes out only an audio element of the clip, not its tags inside another start tag", () => {
-    const page = saved(
-      composedWith(
-        "</h1>",
-        '</h1><b id="tag" data-y data-x=a<audio src="clip.mp4"></audio> onclick=go()>x</b>',
-      ),
+    const page = savedFrom(
+      "</h1>",
+      '</h1><b id="tag" data-y data-x=a<audio src="clip.mp4"></audio> onclick=go()>x</b>',
     );
     expect(named(page, "tag")).toEqual(["id", "data-y", "data-x", "src"]);
     expect(handlers(page)).toEqual([]);
@@ -129,7 +131,10 @@ describe("the page Auto saves is the page the edit check read", () => {
 });
 
 describe("code's layout rules are CSS inside the style and nothing else", () => {
-  const page = compose(card, clip).html;
+  const page = compose(
+    { ...card, template: TEMPLATE.replace("</h1>", "</h1><style>#title { zoom: 1; }</style>") },
+    clip,
+  ).html;
   const counts = (html: string) =>
     ["script", "style", "link", "img"].map((tag) => tagsOf(html, tag).length);
 
@@ -139,6 +144,7 @@ describe("code's layout rules are CSS inside the style and nothing else", () => 
     "#t { background: url(//host/x.png); }",
     "#t { translate: 1px 2px; } @import '//host/x.css'; #u { zoom: 1; }",
     "#t { zoom: 0.8 }\n</style><img src=x onerror=go()>",
+    '[a="\\</style "] > b[c="\\<img src=x onerror=go() "] > i { zoom: 1; }',
   ])("leaves out %s", (rule) => {
     expect(withRules(page, [rule])).toBe(page);
   });

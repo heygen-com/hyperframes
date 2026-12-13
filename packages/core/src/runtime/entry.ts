@@ -60,7 +60,12 @@ installFlatGsapTransforms();
 trackAcceleratedCanvases();
 window.__hfHasFrameSources = hasFrameSources;
 
-hideTimedClipsUntilFirstPass();
+const defersFirstPass =
+  document.readyState === "loading" ||
+  Boolean((window as { __hfTimelinesBuilding?: boolean }).__hfTimelinesBuilding) ||
+  document.querySelector(AFTER_FONTS_SCRIPTS) !== null ||
+  document.querySelector("[data-composition-src]") !== null;
+hideTimedClipsUntilFirstPass({ deferFirstPass: defersFirstPass });
 deferMediaUntilDue();
 
 // Expose runtime helpers immediately so composition scripts can use them

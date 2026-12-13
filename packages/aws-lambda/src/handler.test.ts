@@ -1486,6 +1486,28 @@ describe("handler dispatch", () => {
     },
   );
 
+  it("stages same-basename chunks at distinct local paths", async () => {
+    const { s3, assembleMock, assemble } = await planStitched(2, true, 4, "webm");
+    const audioUri = "s3://bucket/renders/f/audio/audio.m4a";
+    s3.objects.set(audioUri, Buffer.from("AAC-FROM-AUDIO-TASK"));
+    const chunks = ["a", "b"].map((prefix, index) => {
+      const uri = `s3://bucket/${prefix}/chunks/0000.webm`;
+      s3.objects.set(uri, Buffer.from(`CHUNK-${index}`));
+      return uri;
+    });
+    let stagedPaths: string[] = [];
+    let staged: string[] = [];
+    assembleMock.mockImplementationOnce(async (_p, chunkPaths, _a, outputPath) => {
+      stagedPaths = [...chunkPaths];
+      staged = chunkPaths.map((path) => readFileSync(path, "utf-8"));
+      writeFileSync(outputPath, "LOCAL-JOIN");
+      return { outputPath, durationMs: 1, framesEncoded: 60, fileSize: 10 };
+    });
+    await assemble(chunks, audioUri);
+    expect(new Set(stagedPaths).size).toBe(2);
+    expect(staged).toEqual(["CHUNK-0", "CHUNK-1"]);
+  });
+
   it("refuses an audio URI for a v2 plan that ships its own audio", async () => {
     const { assemble } = await planStitched(1);
     await expect(

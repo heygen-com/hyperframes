@@ -51,6 +51,9 @@ function dispatch(time: number): void {
       pending.push(promise);
     },
   };
+  const gpuWindow = window as Window & { __hfThreeTime?: number; __hfTypegpuTime?: number };
+  gpuWindow.__hfThreeTime = time;
+  gpuWindow.__hfTypegpuTime = time;
   try {
     window.dispatchEvent(new CustomEvent<HfSeekEventDetail>("hf-seek", { detail }));
   } catch (err) {

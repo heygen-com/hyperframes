@@ -124,7 +124,7 @@ async function offerCheckout(
   done: (p: Plan | null) => boolean,
   ownSpace?: PlanInOwnSpaceOrNull,
 ): Promise<CheckoutError | null> {
-  if (kind === "credits" && before.plan === "none") return null;
+  if (kind === "credits" && !before.canBuyAddons) return null;
   const { deadline, ...from } = source;
   const offer = await readOffer(signal);
   if (signal.aborted) return null;

@@ -8,7 +8,7 @@ import type { ParentAudio } from "./parent-audio.js";
 import { isWebKit } from "@hyperframes/core/runtime/media-clock";
 import { isRealmHtmlMediaElement } from "./media-element-guards.js";
 import { PLAY_START_GRACE_MS } from "./playback-state.js";
-import { handleRuntimeMessage } from "./runtime-message-handler.js";
+import { handleRuntimeMessage, type MessageHandlerCallbacks } from "./runtime-message-handler.js";
 import {
   isOutsidePlayRange,
   type PlayRange,
@@ -186,6 +186,7 @@ class HyperframesPlayer extends HTMLElement {
   private _currentTime = 0;
   private _duration = 0;
   private _paused = true;
+  private _buffering = false;
   /** True while the user is dragging the scrubber — makes seek() play audio at the
    * playhead (audible scrub) instead of positioning it silently. */
   private _scrubbing = false;
@@ -193,7 +194,15 @@ class HyperframesPlayer extends HTMLElement {
   private _volume = 1;
   private _compositionWidth = 1920;
   private _compositionHeight = 1080;
+  private _appliedAspectRatio = "";
+  private _appliedFit: {
+    width: number;
+    height: number;
+    compositionWidth: number;
+    compositionHeight: number;
+  } | null = null;
   private _rescaleWarned = false;
+  private _messageCallbacks: MessageHandlerCallbacks;
   private _errorHeard = false;
   private readonly _errorStandIns = new WeakMap<
     EventListenerOrEventListenerObject,
@@ -222,6 +231,7 @@ class HyperframesPlayer extends HTMLElement {
   private _playSeq = 0;
   private _awaitingPlaySeq = 0;
   private _awaitingPlayUntilMs = 0;
+  private _awaitingPauseUntilMs = 0;
   private _rangeClampReported = "";
 
   constructor() {
@@ -285,7 +295,12 @@ class HyperframesPlayer extends HTMLElement {
       else this.pause();
     });
 
-    this.resizeObserver = new ResizeObserver(() => this._rescale());
+    this._messageCallbacks = this._createMessageCallbacks();
+    this.resizeObserver = new ResizeObserver((entries) => {
+      const box = entries?.[0]?.borderBoxSize?.[0];
+      if (box) this._rescale(box.inlineSize, box.blockSize);
+      else this._rescale();
+    });
     this._onMessage = this._onMessage.bind(this);
     this._onIframeLoad = this._onIframeLoad.bind(this);
     // Before any host can listen; _onIframeLoad skips the blank-document load before connect.
@@ -314,6 +329,8 @@ class HyperframesPlayer extends HTMLElement {
 
   disconnectedCallback() {
     this._connected = false;
+    this._appliedFit = null;
+    this._appliedAspectRatio = "";
     this._teardownVideo();
     this._sendControl("pause");
     this._stopIframeMedia();
@@ -334,8 +351,7 @@ class HyperframesPlayer extends HTMLElement {
     this._tapContext = null;
     this.controlsApi?.destroy();
     this.controlsApi = null;
-    this._paused = true;
-    this._clearAwaitingPlay();
+    this._holdLocalPause();
     this._pendingPlay = false;
     this._abandonComposition("Player disconnected before runtime data was applied");
   }
@@ -555,8 +571,7 @@ class HyperframesPlayer extends HTMLElement {
     this._stopParentTickClock();
     if (this._media.audioOwner === "parent") this._media.pauseAll();
     this._parentAudio?.pause();
-    this._paused = true;
-    this._clearAwaitingPlay();
+    this._holdLocalPause();
     this.controlsApi?.updatePlaying(false);
     this._emit(new Event("pause"));
   }
@@ -576,15 +591,7 @@ class HyperframesPlayer extends HTMLElement {
     // above. keepPlaying plays on from the new time, as <video>'s currentTime does.
     this._pendingPlay = false;
     this._parentAudio?.pause();
-    if (!this._trySyncSeek(timeInSeconds) && !this._tryDirectTimelineSeek(timeInSeconds)) {
-      this._sendControl("seek", {
-        timeSeconds: timeInSeconds,
-        // Legacy runtimes read only `frame`. Protocol-v1 runtimes prefer
-        // `timeSeconds`, so carrying both keeps cross-origin embeds seekable
-        // while preserving seconds-first precision between current peers.
-        frame: Math.round(timeInSeconds * this._runtimeFps),
-      });
-    }
+    this._moveToTime(timeInSeconds, !this._paused && !playOn);
     this._directTimelineClock.stop();
     this._stopParentTickClock();
     this._currentTime = timeInSeconds;
@@ -604,8 +611,7 @@ class HyperframesPlayer extends HTMLElement {
         this._media.seekAll(timeInSeconds);
       }
     }
-    this._paused = true;
-    this._clearAwaitingPlay();
+    this._holdLocalPause();
     this.controlsApi?.updatePlaying(false);
     this.controlsApi?.updateTime(this._currentTime, this._duration);
     if (playOn) this._play(false);
@@ -1197,9 +1203,16 @@ class HyperframesPlayer extends HTMLElement {
   // Like a <video> given a new src, a switch into or out of a video starts paused.
   private _pauseForVideoSwitch(): void {
     if (!this._videoSource && !this._wantsVideo()) return;
-    this._paused = true;
-    this._clearAwaitingPlay();
+    this._holdLocalPause();
     this.controlsApi?.updatePlaying(false);
+  }
+
+  /** Paused here before the runtime hears it: a playing state it already sent must not undo this. */
+  private _holdLocalPause(): void {
+    this._paused = true;
+    this._buffering = false;
+    this._awaitingPauseUntilMs = performance.now() + PLAY_START_GRACE_MS;
+    this._clearAwaitingPlay();
   }
 
   private _clearAwaitingPlay(): void {
@@ -1400,6 +1413,22 @@ class HyperframesPlayer extends HTMLElement {
     this._emit(new CustomEvent("playbackerror", { detail: { source: "video", error } }));
   }
 
+  private _moveToTime(timeInSeconds: number, cancelHeldRuntimePlay: boolean): void {
+    if (this._trySyncSeek(timeInSeconds)) {
+      if (cancelHeldRuntimePlay) this._sendControl("pause");
+      return;
+    }
+    if (this._tryDirectTimelineSeek(timeInSeconds)) return;
+    if (cancelHeldRuntimePlay) this._sendControl("pause");
+    this._sendControl("seek", {
+      timeSeconds: timeInSeconds,
+      // Legacy runtimes read only `frame`. Protocol-v1 runtimes prefer
+      // `timeSeconds`, so carrying both keeps cross-origin embeds seekable
+      // while preserving seconds-first precision between current peers.
+      frame: Math.round(timeInSeconds * this._runtimeFps),
+    });
+  }
+
   private _trySyncSeek(timeInSeconds: number): boolean {
     if (this._videoSource) return false;
     try {
@@ -1485,7 +1514,11 @@ class HyperframesPlayer extends HTMLElement {
 
   private _onMessage(e: MessageEvent) {
     // The iframe window outlives its documents: a late composition message must not reach a video.
-    if (this._videoSource || this.probe.failed || this._fromLeftDocument(e)) return;
+    if (this._videoSource || this.probe.failed) return;
+    if (e.source !== this.iframe.contentWindow) return;
+    if (this._fromLeftDocument(e)) return;
+    const data = e.data as Record<string, unknown> | undefined;
+    if (!data || data["source"] !== "hf-preview") return;
     this._applyThenEmit(() => this._handleRuntimeMessage(e));
   }
 
@@ -1500,7 +1533,11 @@ class HyperframesPlayer extends HTMLElement {
   }
 
   private _handleRuntimeMessage(e: MessageEvent) {
-    handleRuntimeMessage(e, this.iframe.contentWindow, {
+    handleRuntimeMessage(e, this.iframe.contentWindow, this._messageCallbacks);
+  }
+
+  private _createMessageCallbacks(): MessageHandlerCallbacks {
+    return {
       getPlaybackState: () => ({
         currentTime: this._currentTime,
         duration: this._duration,
@@ -1509,6 +1546,8 @@ class HyperframesPlayer extends HTMLElement {
         enteringRange: this._enteringRange,
         awaitingPlaySeq: this._awaitingPlaySeq,
         awaitingPlayUntilMs: this._awaitingPlayUntilMs,
+        awaitingPauseUntilMs: this._awaitingPauseUntilMs,
+        buffering: this._buffering,
       }),
       setPlaybackState: ({
         currentTime,
@@ -1518,13 +1557,17 @@ class HyperframesPlayer extends HTMLElement {
         enteringRange,
         awaitingPlaySeq,
         awaitingPlayUntilMs,
+        awaitingPauseUntilMs,
+        buffering,
       }) => {
         this._enteringRange = enteringRange === true;
         this._awaitingPlaySeq = awaitingPlaySeq ?? 0;
         this._awaitingPlayUntilMs = awaitingPlayUntilMs ?? 0;
+        this._awaitingPauseUntilMs = awaitingPauseUntilMs ?? 0;
         this._currentTime = currentTime;
         this._setDuration(duration);
         this._paused = paused;
+        this._buffering = buffering === true;
         this._lastUpdateMs = lastUpdateMs;
       },
       getShaderLoadingMode: () => getShaderModeFromElement(this),
@@ -1584,7 +1627,7 @@ class HyperframesPlayer extends HTMLElement {
       getLoop: () => this.loop,
       getPlayRange: () => this._playRange(),
       media: this._media,
-    });
+    };
   }
 
   private _onRuntimeTimelineReady(duration: number, assetsReady: boolean | undefined) {
@@ -1833,8 +1876,12 @@ class HyperframesPlayer extends HTMLElement {
     const changed = width !== this._compositionWidth || height !== this._compositionHeight;
     this._compositionWidth = width;
     this._compositionHeight = height;
-    this.sizer.style.aspectRatio = `${width} / ${height}`;
-    this._rescale();
+    const aspectRatio = `${width} / ${height}`;
+    if (aspectRatio !== this._appliedAspectRatio) {
+      this._appliedAspectRatio = aspectRatio;
+      this.sizer.style.aspectRatio = aspectRatio;
+    }
+    if (changed || !this._appliedFit || !this._connected) this._rescale();
     if (!changed) return;
     const detail = { compositionWidth: width, compositionHeight: height };
     this._emit(new CustomEvent("resize", { detail }));
@@ -1948,12 +1995,28 @@ class HyperframesPlayer extends HTMLElement {
     return url !== null && url.origin !== location.origin;
   }
 
-  private _rescale() {
+  private _matchesAppliedFit(width: number, height: number): boolean {
+    const fit = this._appliedFit;
+    return (
+      fit !== null &&
+      width === fit.width &&
+      height === fit.height &&
+      this._compositionWidth === fit.compositionWidth &&
+      this._compositionHeight === fit.compositionHeight
+    );
+  }
+
+  private _rescale(measuredWidth?: number, measuredHeight?: number) {
+    const w = measuredWidth ?? this.offsetWidth;
+    const h = measuredHeight ?? this.offsetHeight;
+    if (this._matchesAppliedFit(w, h)) return;
     const applied = scaleIframeToFit(
       this,
       this.iframe,
       this._compositionWidth,
       this._compositionHeight,
+      w,
+      h,
     );
     // A no-op before "ready" is expected (element not painted yet). A no-op
     // once ready means the composition is stuck unscaled/untransformed —
@@ -1961,13 +2024,23 @@ class HyperframesPlayer extends HTMLElement {
     // why in the field. Surface it once (not on every ResizeObserver tick —
     // a legitimately hidden/zero-sized player, e.g. a collapsed tab or
     // off-screen carousel card, would otherwise spam the console forever).
-    if (applied) this._sendDisplayScale();
-    if (!applied && this._ready && !this._rescaleWarned) {
+    if (applied) {
+      this._appliedFit = {
+        width: w,
+        height: h,
+        compositionWidth: this._compositionWidth,
+        compositionHeight: this._compositionHeight,
+      };
+      this._sendDisplayScale();
+      return;
+    }
+    this._appliedFit = null;
+    if (this._ready && !this._rescaleWarned) {
       this._rescaleWarned = true;
       console.warn("[hyperframes-player] rescale no-op after ready: zero-size player element", {
         src: this.getAttribute("src"),
-        offsetWidth: this.offsetWidth,
-        offsetHeight: this.offsetHeight,
+        offsetWidth: w,
+        offsetHeight: h,
         compositionWidth: this._compositionWidth,
         compositionHeight: this._compositionHeight,
       });
