@@ -787,6 +787,36 @@ it("groups text into reading blocks, caption layers included, for the safe-zone 
   ]);
 });
 
+it("quotes a reading block's text in reading order when it holds inline emphasis", () => {
+  document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1080" data-height="1920">
+        <p id="en">Tap <b id="en-b">here</b> to start</p>
+        <p id="ko"><b id="ko-b1">메시</b>는 한 여자<br><b id="ko-b2">호날두</b> 여친은 <b id="ko-b3">300명</b>?</p>
+      </div>
+    `;
+  const inline = { display: "inline" };
+  installGeometry(
+    {
+      root: rect({ left: 0, top: 0, width: 1080, height: 1920 }),
+      text: rect({ left: 100, top: 1500, width: 300, height: 80 }),
+    },
+    { "en-b": inline, "ko-b1": inline, "ko-b2": inline, "ko-b3": inline },
+  );
+  installAuditScript();
+
+  const candidates = runGeometryCandidates({
+    text: false,
+    media: false,
+    blocks: true,
+    tolerance: 2,
+  });
+
+  expect(candidates.map(({ selector, text }) => ({ selector, text }))).toEqual([
+    { selector: "#en", text: "Tap here to start" },
+    { selector: "#ko", text: "메시는 한 여자 호날두 여친은 300명?" },
+  ]);
+});
+
 it("scans body-level composition siblings and includes a media boundary root", () => {
   document.body.innerHTML = `
     <canvas id="boundary" data-composition-id="background" data-width="640" data-height="360"></canvas>
