@@ -63,11 +63,16 @@ export function assertPrefixFitsObjectKeys(
   prefix: string,
   format: DistributedFormat,
   refusal: { field: string; name: string },
+  extraUris: readonly string[] = [],
 ): void {
   const keyBytes = (uri: string) =>
     Buffer.byteLength(uri.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*\//, ""));
   const chunkUri = chunkObjectUri(prefix, 0, newChunkAttempt(), format);
-  const longest = Math.max(keyBytes(chunkUri), keyBytes(audioObjectUri(prefix)));
+  const longest = Math.max(
+    keyBytes(chunkUri),
+    keyBytes(audioObjectUri(prefix)),
+    ...extraUris.map(keyBytes),
+  );
   if (longest <= OBJECT_KEY_MAX_BYTES) return;
   const error = new Error(
     `${refusal.field} is too long: a render writes keys of ${longest} bytes under it; storage allows ${OBJECT_KEY_MAX_BYTES}`,

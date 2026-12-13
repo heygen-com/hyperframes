@@ -83,6 +83,12 @@ class FakeBucket {
       preconditionOpts?: { ifGenerationMatch?: number };
     },
   ): Promise<unknown> {
+    const destinationBytes = Buffer.byteLength(opts.destination);
+    if (destinationBytes > 1024) {
+      throw new Error(
+        `FakeGcs: object name exceeds GCS's 1,024-byte limit (${destinationBytes} bytes): ${opts.destination}`,
+      );
+    }
     const uri = `gs://${this.bucketName}/${opts.destination}`;
     this.gcs.beforeUpload?.(uri);
     if (opts.preconditionOpts?.ifGenerationMatch === 0 && this.gcs.objects.has(uri)) {
