@@ -1086,8 +1086,8 @@ echo "$INTEGRITY" > "${seen}"
 test("an upload npm accepted but never kept is sent once more, and one it holds is left to show up", () => {
   const step = stepOf(publish, "Publish packages");
   // The fake npm keeps an upload only when KEEPS_PUBLISH names its number (1 = the first), then serves it from the
-  // SERVES_AFTER-th view after that; a publish of a version it keeps is refused as npm refuses it.
-  const run = ({ keepsPublish, servesAfter }) => {
+  // SERVES_AFTER-th view after that, or never when STAGED is 1; a publish of a version it keeps is refused as npm does.
+  const run = ({ keepsPublish, servesAfter, staged = false }) => {
     const temp = mkdtempSync(join(tmpdir(), "hyperframes-publish-resend-"));
     try {
       const bin = join(temp, "bin");
@@ -1100,11 +1100,12 @@ test("an upload npm accepted but never kept is sent once more, and one it holds 
         `#!/bin/sh
 echo "npm $1 $2" >> "${log}"
 if [ "$1" = publish ]; then
+  [ -f "${kept}" ] && [ "$STAGED" = 1 ] && { echo "npm error 409 Conflict - Cannot publish over previously staged version" >&2; exit 1; }
   [ -f "${kept}" ] && { echo "npm error You cannot publish over the previously published versions" >&2; exit 1; }
   [ "$(grep -c "^npm publish" "${log}")" = "$KEEPS_PUBLISH" ] && : > "${kept}"
   exit 0
 fi
-[ -f "${kept}" ] || exit 1
+[ -f "${kept}" ] && [ "$STAGED" != 1 ] || exit 1
 [ "$(sed -n '/^npm publish/,$p' "${log}" | grep -c "^npm view")" -ge "$SERVES_AFTER" ] || exit 1
 echo "$INTEGRITY"
 `,
@@ -1130,6 +1131,7 @@ echo "$INTEGRITY"
           PUBLISH_VISIBLE_SECONDS: "5",
           KEEPS_PUBLISH: String(keepsPublish),
           SERVES_AFTER: String(servesAfter),
+          STAGED: staged ? "1" : "0",
           INTEGRITY: integrity,
         },
       });
@@ -1155,6 +1157,13 @@ echo "$INTEGRITY"
   assert.match(
     slow.stdout,
     /npm holds @hyperframes\/core@1\.2\.3-alpha\.1 and does not serve it yet/,
+  );
+
+  const staged = run({ keepsPublish: 1, servesAfter: 1, staged: true });
+  assert.equal(staged.status, 1, staged.stdout);
+  assert.match(
+    staged.stdout,
+    /::error::npm staged @hyperframes\/core@1\.2\.3-alpha\.1 instead of publishing it/,
   );
 });
 
