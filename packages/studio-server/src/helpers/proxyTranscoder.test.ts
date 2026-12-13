@@ -3116,13 +3116,13 @@ describe("resolveProxy", () => {
     const projectDir = tmpProject();
     const sources = batchSources(projectDir);
 
-    let settled = 0;
-    const batch = resolveProxies(projectDir, sources, () => settled++);
+    const told: PromiseSettledResult<string>[] = [];
+    const batch = resolveProxies(projectDir, sources, (index, result) => (told[index] = result));
     await answerUntilIdle(calls, (call) => succeed(call));
 
     const results = await batch;
     expect(results.map((result) => result.status)).toEqual(sources.map(() => "fulfilled"));
-    expect(settled).toBe(sources.length);
+    expect(told).toEqual(results);
   });
 
   it("makes a batch's copy at the box it is given, under that box's own cache name", async () => {

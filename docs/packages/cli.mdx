@@ -298,11 +298,11 @@ Install one item from the registry into a project you already have.
 sub-composition scene) or a **component** (an effect or snippet).
 
 ```bash
-npx hyperframes add claude-code-window          # a block
-npx hyperframes add shader-wipe                 # a component
+npx hyperframes add code-shader-dissolve        # a block
+npx hyperframes add directional-wipe            # a component
 npx hyperframes add captions                    # every block with this tag
-npx hyperframes add shader-wipe --dir ./my-video
-npx hyperframes add shader-wipe --no-clipboard --json   # headless / CI
+npx hyperframes add directional-wipe --dir ./my-video
+npx hyperframes add directional-wipe --no-clipboard --json   # headless / CI
 ```
 
 The positional name is a registry item, or a tag — a tag installs every block

@@ -1942,7 +1942,7 @@ export async function resolveProxies(
     limitSeconds?: number;
     fromSeconds?: number;
   }>,
-  onSettled: (index: number) => void = () => {},
+  onSettled: (index: number, result: PromiseSettledResult<string>) => void = () => {},
   onProgress: (index: number, progress: ProxyProgress) => void = () => {},
   signal?: AbortSignal,
 ): Promise<PromiseSettledResult<string>[]> {
@@ -1970,7 +1970,7 @@ export async function resolveProxies(
         (value) => ({ status: "fulfilled", value }),
         (reason: unknown) => ({ status: "rejected", reason }),
       );
-      onSettled(index);
+      onSettled(index, results[index]!);
     }
   };
   const workers = Math.min(MAX_CONCURRENT_TRANSCODES, sources.length);

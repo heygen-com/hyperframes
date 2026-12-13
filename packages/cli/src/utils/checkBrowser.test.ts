@@ -159,7 +159,7 @@ vi.mock("@hyperframes/studio-server/proxy-transcoder", () => ({
       limitSeconds?: number;
       fromSeconds?: number;
     }>,
-    onSettled: (index: number) => void = () => {},
+    onSettled: (index: number, result: PromiseSettledResult<string>) => void = () => {},
     onProgress: (
       index: number,
       progress: { doneSeconds: number; totalSeconds?: number },
@@ -175,7 +175,13 @@ vi.mock("@hyperframes/studio-server/proxy-transcoder", () => ({
         (box
           ? mocks.resolveProxy(projectDir, sourcePath, variant, box)
           : mocks.resolveProxy(projectDir, sourcePath, variant)
-        ).finally(() => onSettled(index)),
+        ).then(
+          (value) => (onSettled(index, { status: "fulfilled", value }), value),
+          (reason: unknown) => {
+            onSettled(index, { status: "rejected", reason });
+            throw reason;
+          },
+        ),
       ),
     );
   },
@@ -1912,6 +1918,39 @@ describe("preResolveHostileMediaProxies", () => {
       await vi.advanceTimersByTimeAsync(30_000);
       await outcome;
       await deadline.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("counts only the copies it made when the budget stops the rest", async () => {
+    vi.useFakeTimers();
+    try {
+      const projectDir = mkProjectDir();
+      const hostile = {
+        codecName: "hevc",
+        browserHostile: true,
+        representativeMime: null,
+        hasAlpha: false,
+      };
+      mocks.scanProjectMediaCodecMap.mockResolvedValue({ "/a.mov": hostile, "/b.mov": hostile });
+      mocks.resolveProxy.mockImplementation(
+        () =>
+          new Promise<string>((_, reject) =>
+            mocks.proxySignal?.addEventListener("abort", () => reject(new Error("aborted"))),
+          ),
+      );
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+      const pending = preResolveHostileMediaProxies(projectDir, "<html></html>", undefined, 30_000);
+      const outcome = expect(pending).rejects.toThrow(/took longer than 30 s: a\.mov.*b\.mov/);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await outcome;
+
+      const lines = errorSpy.mock.calls.map(([line]) => String(line));
+      expect(
+        lines.filter((line) => line.startsWith("[hyperframes] browser-playable copies:")),
+      ).toEqual([]);
     } finally {
       vi.useRealTimers();
     }
