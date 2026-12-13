@@ -184,11 +184,11 @@ export type BeforeCaptureHook = ((
 
 /** The per-frame wait a capture is in, worded for the stall error a user reads. */
 type CaptureStep =
+  | "preparing the frame"
   | "seeking the timeline"
   | "decoding CSS background images"
   | "injecting video frames"
-  | "waiting for page seek handlers"
-  | "loading color-grading LUTs"
+  | "waiting for page seek handlers and LUTs"
   | "compositing the page"
   | "capturing the frame"
   | "waiting for a late image";
@@ -3779,7 +3779,7 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
     await initDrawElementOrTransparentBackground(session, page, logInitPhase);
 
     await armStaticDedup(session, session.page, logInitPhase);
-    await decodeDynamicCssBackgroundImages(session.page);
+    recordBackgroundDecodeTimeouts(session, await decodeDynamicCssBackgroundImages(session.page));
     await ensureRenderFrameSiblings(session.page);
     finalizeSessionInit(session);
     return;
@@ -3944,7 +3944,7 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
   await initDrawElementOrTransparentBackground(session, page, logInitPhase);
 
   await armStaticDedup(session, session.page, logInitPhase);
-  await decodeDynamicCssBackgroundImages(page);
+  recordBackgroundDecodeTimeouts(session, await decodeDynamicCssBackgroundImages(page));
 
   // Pre-create the hidden `__render_frame__` siblings so the first per-session
   // `injectVideoFramesBatch` takes the `hasImg = true` (src-update) path instead
@@ -4016,11 +4016,7 @@ async function captureFrameErrorDiagnostics(
   }
 }
 
-/**
- * Internal helper: seek timeline and inject video frames.
- * Shared by captureFrame (disk) and captureFrameToBuffer (buffer).
- * Returns timing breakdown for perf tracking.
- */
+/** Wait for pending page seek handlers and active color-grading LUTs in one round trip. */
 export async function waitForPendingSeekCompletion(page: Pick<Page, "evaluate">): Promise<void> {
   await page.evaluate(async () => {
     const win = window as Window & {
@@ -4057,7 +4053,7 @@ async function seekAndDecodeBackgrounds(
         typeof w.__hfDecodeDynamicCssBackgroundImages === "function"
           ? await w.__hfDecodeDynamicCssBackgroundImages()
           : null;
-      if (waitAll) {
+      if (waitAll && lateBackgrounds !== null) {
         await w.__hfWaitForSeekCompletion?.();
         await w.__hf?.colorGrading?.waitForActiveLuts?.();
       }
@@ -4124,8 +4120,8 @@ async function prepareFrameForCapture(
   let hasPendingComposite: boolean;
   let completedInSeek = false;
   if (!hasLateImages) {
-    session.captureStep = "seeking the timeline";
     const includeCompletionAndLuts = !session.onBeforeCapture;
+    session.captureStep = includeCompletionAndLuts ? "preparing the frame" : "seeking the timeline";
     const seekResult = await seekAndDecodeBackgrounds(
       page,
       quantizedTime,
@@ -4133,7 +4129,7 @@ async function prepareFrameForCapture(
       includeCompletionAndLuts,
     );
     hasPendingComposite = seekResult.hasPendingComposite;
-    completedInSeek = includeCompletionAndLuts;
+    completedInSeek = includeCompletionAndLuts && seekResult.lateBackgrounds !== null;
     if (seekResult.lateBackgrounds !== null) {
       recordBackgroundDecodeTimeouts(session, seekResult.lateBackgrounds);
     } else {
@@ -4161,7 +4157,7 @@ async function prepareFrameForCapture(
     await session.onBeforeCapture(page, quantizedTime, heldVideoTime);
   }
   if (!completedInSeek) {
-    session.captureStep = "waiting for page seek handlers";
+    session.captureStep = "waiting for page seek handlers and LUTs";
     await waitForPendingSeekCompletion(page);
   }
   const beforeCaptureMs = Date.now() - beforeCaptureStart;
