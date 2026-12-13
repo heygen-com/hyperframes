@@ -1202,6 +1202,61 @@ describe("collectRuntimeTimelinePayload", () => {
     expect(clip?.duration).toBe(3);
   });
 
+  it("unwraps __hfReal proxy timelines so root global clock offset is not added (#9508)", () => {
+    const root = document.createElement("div");
+    root.setAttribute("data-composition-id", "main");
+    root.setAttribute("data-duration", "20");
+    document.body.appendChild(root);
+
+    const scene = document.createElement("div");
+    scene.id = "scene-proxy";
+    root.appendChild(scene);
+
+    const realMasterTimeline = {
+      duration: () => 20,
+      time: () => 0,
+      play: () => {},
+      pause: () => {},
+      seek: () => {},
+      add: () => {},
+      paused: () => {},
+      set: () => {},
+      startTime: () => 0.05,
+      getChildren: () => [] as unknown[],
+    };
+    realMasterTimeline.getChildren = () => [
+      {
+        targets: () => [scene],
+        startTime: () => 1.5,
+        duration: () => 2.5,
+        parent: realMasterTimeline,
+      },
+    ];
+    const proxyTimeline = {
+      __hfIsProxy: true,
+      __hfReal: realMasterTimeline,
+      duration: () => 20,
+      time: () => 0,
+      play: () => {},
+      pause: () => {},
+      seek: () => {},
+      add: () => {},
+      paused: () => {},
+      set: () => {},
+      getChildren: () => realMasterTimeline.getChildren(),
+    };
+
+    (window as any).__timelines = {
+      main: proxyTimeline,
+    };
+
+    const result = collectRuntimeTimelinePayload(defaultParams);
+    const clip = result.clips.find((c) => c.id === "scene-proxy");
+    expect(clip).toBeDefined();
+    expect(clip?.start).toBe(1.5);
+    expect(clip?.duration).toBe(2.5);
+  });
+
   it("keeps nested GSAP timeline offsets below the master timeline", () => {
     const root = document.createElement("div");
     root.setAttribute("data-composition-id", "main");
