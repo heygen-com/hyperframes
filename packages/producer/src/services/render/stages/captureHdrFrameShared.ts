@@ -31,8 +31,6 @@ import {
   type HdrCompositeContext,
   type HdrVideoFrameSource,
   type TransitionRange,
-  blitHdrImageLayer,
-  blitHdrVideoLayer,
   compositeHdrFrame,
   drawPrecapturedFrame,
   seekAndInject,
@@ -255,9 +253,13 @@ export async function seekInjectAndQueryStacking(
   seekKey: HdrPerfTimingKey,
   injectKey: HdrPerfTimingKey,
   stackingKey: HdrPerfTimingKey,
+  transition?: Pick<TransitionRange, "fromScene" | "toScene">,
 ): Promise<ElementStackingInfo[]> {
   await seekAndInject(page, time, beforeCaptureHook, hdrPerf, seekKey, injectKey);
-  return timeHdrPhaseAsync(hdrPerf, stackingKey, () => queryElementStacking(page, nativeHdrIds));
+  const sceneIds = transition ? [transition.fromScene, transition.toScene] : [];
+  return timeHdrPhaseAsync(hdrPerf, stackingKey, () =>
+    queryElementStacking(page, nativeHdrIds, sceneIds),
+  );
 }
 
 export async function drawNormalFrame(
@@ -287,11 +289,9 @@ export interface CaptureSceneArgs {
   width: number;
   height: number;
   nativeHdrIds: Set<string>;
-  nativeHdrImageIds: Set<string>;
   beforeCaptureHook: CaptureSession["onBeforeCapture"];
   hdrCompositeCtx: HdrCompositeContext;
   compositeTransfer: "srgb" | "pq" | "hlg";
-  hdrTargetTransfer: "pq" | "hlg" | undefined;
   hdrPerf: HdrPerfCollector | undefined;
   log: ProducerLogger;
   frameIdx: number;
@@ -308,15 +308,26 @@ export async function captureSceneIntoBuffer(a: CaptureSceneArgs): Promise<void>
     width,
     height,
     nativeHdrIds,
-    nativeHdrImageIds,
     beforeCaptureHook,
     hdrCompositeCtx,
     compositeTransfer,
-    hdrTargetTransfer,
     hdrPerf,
     log,
     frameIdx,
   } = a;
+  const sceneHasHdrMedia = stackingInfo.some((el) => el.isHdr && sceneIds.has(el.id));
+  if (sceneHasHdrMedia) {
+    await compositeHdrFrame(
+      { ...hdrCompositeCtx, domSession: session, beforeCaptureHook },
+      sceneBuf,
+      time,
+      stackingInfo,
+      sceneIds,
+      -1,
+      sceneAlpha,
+    );
+    return;
+  }
   await seekAndInject(
     session.page,
     time,
@@ -325,40 +336,6 @@ export async function captureSceneIntoBuffer(a: CaptureSceneArgs): Promise<void>
     "domLayerSeekMs",
     "domLayerInjectMs",
   );
-  for (const el of stackingInfo) {
-    if (!el.isHdr || !sceneIds.has(el.id)) continue;
-    if (nativeHdrImageIds.has(el.id)) {
-      blitHdrImageLayer(
-        sceneBuf,
-        el,
-        hdrCompositeCtx.hdrImageBuffers,
-        hdrCompositeCtx.hdrImageTransferCache,
-        width,
-        height,
-        log,
-        hdrCompositeCtx.imageTransfers.get(el.id),
-        hdrTargetTransfer,
-        hdrPerf,
-        sceneAlpha,
-      );
-    } else {
-      await blitHdrVideoLayer(
-        sceneBuf,
-        el,
-        time,
-        hdrCompositeCtx.fps,
-        hdrCompositeCtx.hdrVideoFrameSources,
-        hdrCompositeCtx.hdrVideoStartTimes,
-        width,
-        height,
-        log,
-        hdrCompositeCtx.videoTransfers.get(el.id),
-        hdrTargetTransfer,
-        hdrPerf,
-        sceneAlpha,
-      );
-    }
-  }
   const showIds = selectDomLayerShowIds(Array.from(sceneIds), stackingInfo);
   const hideIds = stackingInfo
     .map((e) => e.id)
@@ -397,13 +374,11 @@ export interface CaptureTransitionOnWorkerArgs {
   transition: TransitionRange;
   buffers: LayeredTransitionBuffers;
   nativeHdrIds: Set<string>;
-  nativeHdrImageIds: Set<string>;
   sceneElements: Record<string, string[]>;
   hdrCompositeCtx: HdrCompositeContext;
   width: number;
   height: number;
   compositeTransfer: "srgb" | "pq" | "hlg";
-  hdrTargetTransfer: "pq" | "hlg" | undefined;
   hdrPerf: HdrPerfCollector | undefined;
   log: ProducerLogger;
 }
@@ -418,13 +393,11 @@ export async function captureTransitionFrameOnWorker(
     transition,
     buffers,
     nativeHdrIds,
-    nativeHdrImageIds,
     sceneElements,
     hdrCompositeCtx,
     width,
     height,
     compositeTransfer,
-    hdrTargetTransfer,
     hdrPerf,
     log,
   } = a;
@@ -442,6 +415,7 @@ export async function captureTransitionFrameOnWorker(
     "frameSeekMs",
     "frameInjectMs",
     "stackingQueryMs",
+    transition,
   );
   const sceneAIds = new Set(sceneElements[transition.fromScene] ?? []);
   const sceneBIds = new Set(sceneElements[transition.toScene] ?? []);
@@ -457,11 +431,9 @@ export async function captureTransitionFrameOnWorker(
       width,
       height,
       nativeHdrIds,
-      nativeHdrImageIds,
       beforeCaptureHook,
       hdrCompositeCtx,
       compositeTransfer,
-      hdrTargetTransfer,
       hdrPerf,
       log,
       frameIdx,

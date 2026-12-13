@@ -1,8 +1,9 @@
 // What a model's values may carry into a page: addresses only the template's own values hold, no names that set a
-// handler, markup or an address, and no CSS function in a custom property that can load a file. Markup in a value is
-// cut down to formatting before it is written.
+// handler, markup or an address, no CSS function in a custom property that can load a file, and no text that ends a
+// quoted attribute and sets another. Markup is cut down to formatting, and straight quotes are written curled.
 import { type DefaultTreeAdapterMap, parseFragment } from "parse5";
 import { emptyReach, offsiteInto, SETS_MARKUP_OR_ADDRESS, textAddresses } from "./editAddress.js";
+import { eventAttribute } from "./editPieces.js";
 import { isObject, type Json, type JsonObject } from "./json.js";
 import { escapeHtml } from "./tags.js";
 
@@ -55,17 +56,86 @@ const written = (nodes: Node[]): string =>
     })
     .join("");
 
-const inertText = (text: string): string =>
-  /<[a-z!?/]/i.test(text) ? written(parseFragment(text).childNodes) : text;
+const MARKUP = /<[a-z!?/]/i;
+const QUOTE = /["']/;
 
-/** A value with every text in it, names included, cut down to formatting. */
-export function inertValues(value: Json): Json {
-  if (typeof value === "string") return inertText(value);
-  if (Array.isArray(value)) return value.map(inertValues);
+const quoteThenEquals = (text: string): boolean => {
+  const at = text.search(QUOTE);
+  return at >= 0 && text.includes("=", at) && !MARKUP.test(text);
+};
+
+const handler = (name: string) => eventAttribute(name.toLowerCase());
+const acts = (name: string) => handler(name) || SET_BY_NAME.has(name.toLowerCase());
+
+const curled = (text: string) =>
+  text
+    .replace(/(^|[\s([{])"/g, "$1\u201c")
+    .replaceAll('"', "\u201d")
+    .replace(/(^|[\s([{])'/g, "$1\u2018")
+    .replaceAll("'", "\u2019");
+
+const GENERIC_FONTS = words(
+  "serif sans-serif monospace cursive fantasy system-ui ui-serif ui-sans-serif ui-monospace ui-rounded emoji math",
+);
+const QUOTED_FAMILY = /^(?:'[\w -]+'|"[\w -]+")$/;
+const BARE_FAMILY = /^[a-z][\w -]*$/i;
+const AXIS = /^(?:'[a-z\d]{4}'|"[a-z\d]{4}")\s+-?(?:\d+(?:\.\d+)?|\.\d+)$/i;
+
+function shapeOf(text: string): "fonts" | "axes" | undefined {
+  const items = text.split(",").map((item) => item.trim());
+  if (items.every((item) => AXIS.test(item))) return "axes";
+  const last = items.at(-1) ?? "";
+  const family = (item: string) => QUOTED_FAMILY.test(item) || BARE_FAMILY.test(item);
+  const ends = QUOTED_FAMILY.test(last) || GENERIC_FONTS.has(last.toLowerCase());
+  return items.every(family) && ends ? "fonts" : undefined;
+}
+
+const keepsQuotes = (text: string, mine: Json | undefined): boolean =>
+  typeof mine === "string" &&
+  shapeOf(text) !== undefined &&
+  shapeOf(text) === shapeOf(mine) &&
+  [...text.matchAll(/["']/g)].every(([mark]) => mine.includes(mark));
+
+function inertText(text: string, mine?: Json): string {
+  if (MARKUP.test(text)) return written(parseFragment(text).childNodes);
+  return QUOTE.test(text) && !keepsQuotes(text, mine) ? curled(text) : text;
+}
+
+/** A value cut down to formatting, its quotes curled unless its slot's own value is a font list or axes with them. */
+export function inertValues(value: Json, mine?: Json): Json {
+  if (typeof value === "string") return inertText(value, mine);
+  if (Array.isArray(value)) {
+    const first = Array.isArray(mine) ? mine[0] : undefined;
+    return value.map((one) => inertValues(one, first));
+  }
   if (!isObject(value)) return value;
+  const theirs: JsonObject = isObject(mine) ? mine : {};
   return Object.fromEntries(
-    Object.entries(value).map(([key, one]) => [inertText(key), inertValues(one ?? null)]),
+    Object.entries(value).map(([key, one]) => [
+      inertText(key),
+      inertValues(one ?? null, theirs[key]),
+    ]),
   );
+}
+
+const QUOTE_WHY =
+  'has a quote with an "=" after it, which in the markup a template builds ends a quoted attribute and sets another: write quotes as \u201c \u201d or \u2019, or leave out the "="';
+
+const SETTING = /(?:^|[\s/"'])([^\s/"'=]+)\s*=/g;
+
+function attributeWhy(text: string): string | undefined {
+  if (quoteThenEquals(text)) return QUOTE_WHY;
+  const shown = MARKUP.test(text) ? written(parseFragment(text).childNodes) : text;
+  if (/^\s*=/.test(shown))
+    return 'starts with "=", which in the markup a template builds can set an attribute the value before it names: leave out the leading "="';
+  const at = shown.search(QUOTE);
+  const last = at < 0 ? undefined : /(?:^|[\s/"'])([^\s/"'=]+)\s*$/.exec(shown.slice(at + 1))?.[1];
+  if (last && handler(last))
+    return `ends in "${last}" after a quote, which in the markup a template builds can end a quoted attribute and name a handler that the next value sets: write quotes as \u201c \u201d or \u2019, or end with other words`;
+  const set = [...shown.matchAll(SETTING)].map((match) => match[1] ?? "").find(acts);
+  if (set)
+    return `has "${set}=", which in the markup a template builds sets that attribute once a quote before it ends the attribute it is in: reword it`;
+  return undefined;
 }
 
 function offsiteIn(value: Json, into = emptyReach()): Set<string> {
@@ -82,6 +152,8 @@ function textWrong(value: string, key: string, path: string, own: Set<string>): 
     out.push(
       `${path} holds an address off the page's own origin (${far.slice(0, 120)}): give a file in the project or the template's own address`,
     );
+  const why = attributeWhy(value);
+  if (why) out.push(`${path} ${why}`);
   if (key.startsWith("--") && cssLoads(value))
     out.push(
       `${path} is a CSS custom property whose value calls a function that can load a file: give a colour, length, number or gradient`,
@@ -106,6 +178,8 @@ function unsafeKeys(
       out.push(
         `${where} is named like a handler, markup or an address, and the template's own values have no such name`,
       );
+    const why = attributeWhy(name);
+    if (why) out.push(`the name ${where} ${why}`);
     unsafeIn(theirs[name], one ?? null, [name, where], own, out);
   }
 }

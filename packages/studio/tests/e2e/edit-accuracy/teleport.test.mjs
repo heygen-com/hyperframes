@@ -694,4 +694,33 @@ describe("frameSamplerScript in a sealed preview", () => {
       close();
     }
   });
+
+  // fails without the fix: watchIn sent computed-styles on every frame over Studio's shared port during drags.
+  it("reads computed-styles once per watched element and tracks live layout size without polling the port", async () => {
+    const { iframe, on, asked, close, channel } = sealedFrame([]);
+    const { rec, tick, settle, watching, move } = samplerFor(iframe, on);
+    try {
+      move(150);
+      await watching(asked);
+      for (let i = 1; i <= 10; i++) {
+        tick();
+        await settle();
+      }
+      expect(asked.filter((a) => a.kind === "computed-styles")).toHaveLength(1);
+      channel.port1.postMessage({
+        v: 1,
+        event: "geometry",
+        at: 1_020,
+        elements: [
+          { ...geometry("#target", 10), layout: { width: 160, height: 80 } },
+          geometry('[data-composition-id="main"]'),
+        ],
+      });
+      await settle();
+      tick();
+      expect(rec.samples.at(-1)?.size).toEqual([160, 80]);
+    } finally {
+      close();
+    }
+  });
 });

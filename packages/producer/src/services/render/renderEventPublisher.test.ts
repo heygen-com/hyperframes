@@ -277,6 +277,15 @@ describe("updateJobStatus", () => {
     expect(job.warnings?.map((warning) => warning.code)).toEqual(["sub_timeline_script_failure"]);
   });
 
+  it("keeps the render's record of a passed setup on a prep session's and a worker's options", () => {
+    const job = createRenderJob({ fps: 30, quality: "high" });
+    const log = { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() };
+    const onSetupPassed = () => {};
+    const base = { width: 16, height: 16, fps: { num: 30, den: 1 }, onSetupPassed };
+    expect(stopPrepSessionOnScriptFailure(base).onSetupPassed).toBe(onSetupPassed);
+    expect(withScriptFailureStop(base, job, log).onSetupPassed).toBe(onSetupPassed);
+  });
+
   it("hands a script failure back as the top-level RenderQualityError, whatever wrapped it on the way up", () => {
     const job = createRenderJob({ fps: 30, quality: "high" });
     const log = { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() };

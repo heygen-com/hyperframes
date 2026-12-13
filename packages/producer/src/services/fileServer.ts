@@ -826,6 +826,7 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
   ];
 
   const app = new Hono();
+  const htmlCache = new Map<string, { key: string; html: string }>();
   const warnLeftOut = (line: string) => console.warn(`[FileServer] ${terminalText(line)}`);
   const outsidePolicy = { includeScripts: includeOutsideScripts };
   let listeningPort = -1;
@@ -882,13 +883,13 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
       const contentType = MIME_TYPES[ext] || "application/octet-stream";
 
       if (ext === ".html") {
-        // Use the async read here so we don't block the Node event loop while
-        // reading an HTML file (typically small, but a 200KB+ AI-generated
-        // composition during a concurrent render still costs a ms of stall).
-        // The injection step is sync — it's pure string ops on the buffered
-        // HTML — but the read itself is the only step that touches the disk.
-        const rawHtml = await readFileAsync(fd, "utf-8");
         const isIndex = relativePath === "index.html";
+        const cacheKey = `${stat.mtimeMs}:${stat.size}:${preHeadScripts.length}:${isIndex ? 1 : 0}`;
+        const cached = htmlCache.get(filePath);
+        if (cached?.key === cacheKey) {
+          return c.text(cached.html, 200, { "Content-Type": contentType });
+        }
+        const rawHtml = await readFileAsync(fd, "utf-8");
         let html = rawHtml;
         if (preHeadScripts.length > 0) {
           html = injectScriptsAtHeadStart(html, preHeadScripts);
@@ -897,20 +898,47 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
           ? injectScriptsIntoHtml(html, headScripts, bodyScripts, stripEmbeddedRuntime)
           : html;
         html = markForAnotherSite(html);
+        if (htmlCache.size >= 32) {
+          const oldest = htmlCache.keys().next().value;
+          if (oldest !== undefined) htmlCache.delete(oldest);
+        }
+        htmlCache.set(filePath, { key: cacheKey, html });
         return c.text(html, 200, { "Content-Type": contentType });
       }
 
       if (ext === ".png") {
-        const untagged = stripSdrPngColourTags(await readFileAsync(fd));
-        if (untagged) {
-          const headers = {
-            "Content-Type": contentType,
-            "Content-Length": String(untagged.length),
-          };
-          return new Response(c.req.method === "HEAD" ? null : new Uint8Array(untagged), {
-            headers,
+        const rawPng = await readFileAsync(fd);
+        const body = stripSdrPngColourTags(rawPng) ?? rawPng;
+        const pngRange = parseRangeHeader(c.req.header("range"), body.length, contentType);
+        if (pngRange.kind === "unsatisfiable") {
+          return new Response(null, {
+            status: 416,
+            headers: {
+              "Content-Type": contentType,
+              "Content-Range": `bytes */${body.length}`,
+              "Accept-Ranges": "bytes",
+            },
           });
         }
+        const slice =
+          pngRange.kind === "satisfiable" ? body.subarray(pngRange.start, pngRange.end + 1) : body;
+        const headers: Record<string, string> = {
+          "Content-Type": contentType,
+          "Content-Length": String(slice.length),
+          "Accept-Ranges": "bytes",
+          ...(pngRange.kind === "satisfiable"
+            ? { "Content-Range": `bytes ${pngRange.start}-${pngRange.end}/${body.length}` }
+            : {}),
+        };
+        const view = new Uint8Array(
+          slice.buffer as ArrayBuffer,
+          slice.byteOffset,
+          slice.byteLength,
+        );
+        return new Response(c.req.method === "HEAD" ? null : view, {
+          status: pngRange.kind === "satisfiable" ? 206 : 200,
+          headers,
+        });
       }
 
       // Stream binary file content rather than buffering it with readFileSync.

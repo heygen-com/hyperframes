@@ -1610,6 +1610,159 @@ describe("layout-audit.browser coordinate-frame findings", () => {
     expect(issues.some((issue) => issue.code === "canvas_overflow")).toBe(true);
   });
 
+  it("warns when a compact text-bearing pill is cropped at the frame edge", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+        <div id="pill"><span id="pill-text">Route A</span></div>
+        <div id="hero-card"><span id="hero-text">Wide card</span></div>
+        <div id="empty-bleed"></div>
+      </div>
+    `;
+    installGeometry(
+      {
+        root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        pill: rect({ left: 820, top: 1034, width: 280, height: 60 }),
+        "pill-text": rect({ left: 860, top: 1044, width: 120, height: 24 }),
+        "pill-textText": rect({ left: 860, top: 1044, width: 120, height: 24 }),
+        // Hero-sized card (>= 10% of canvas) with a 10px bleed stays under the hero floor (~27px).
+        "hero-card": rect({ left: 730, top: 200, width: 1200, height: 400 }),
+        "hero-text": rect({ left: 800, top: 240, width: 180, height: 32 }),
+        "hero-textText": rect({ left: 800, top: 240, width: 180, height: 32 }),
+        "empty-bleed": rect({ left: -40, top: 400, width: 160, height: 160 }),
+      },
+      {
+        pill: { backgroundColor: "rgb(15, 23, 42)" },
+        "hero-card": { backgroundColor: "rgb(15, 23, 42)" },
+        "empty-bleed": { backgroundColor: "rgb(200, 180, 120)" },
+      },
+    );
+    installAuditScript();
+
+    const issues = runAudit().filter((issue) => issue.code === "panel_out_of_canvas");
+    expect(issues.find((issue) => issue.selector === "#pill")).toMatchObject({
+      code: "panel_out_of_canvas",
+      severity: "warning",
+      selector: "#pill",
+      overflow: { bottom: 14 },
+    });
+    expect(issues.some((issue) => issue.selector === "#hero-card")).toBe(false);
+    expect(issues.find((issue) => issue.selector === "#empty-bleed")).toMatchObject({
+      severity: "info",
+    });
+  });
+
+  it("cedes compact pills on breaching descendant text, keeps hero panel warning when child text crops, and skips grandchildren", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+        <div id="breaching-pill"><span id="breaching-label">Overflowing</span></div>
+        <div id="hero-with-child"><p id="hero-child-text">Cropped line</p></div>
+        <div id="outer-card"><div id="mid"><div id="inner-pill"><span id="inner-text">Inside</span></div></div></div>
+      </div>
+    `;
+    installGeometry(
+      {
+        root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        "breaching-pill": rect({ left: 1700, top: 100, width: 240, height: 60 }),
+        "breaching-label": rect({ left: 1760, top: 115, width: 166, height: 24 }),
+        "breaching-labelText": rect({ left: 1760, top: 115, width: 166, height: 24 }),
+        // Hero card 100px off the bottom with a child <p> cropped by 20px keeps its warning.
+        "hero-with-child": rect({ left: 100, top: 780, width: 1200, height: 400 }),
+        "hero-child-text": rect({ left: 140, top: 1060, width: 400, height: 40 }),
+        "hero-child-textText": rect({ left: 140, top: 1060, width: 400, height: 40 }),
+        "outer-card": rect({ left: 1400, top: 400, width: 800, height: 600 }),
+        mid: rect({ left: 1420, top: 420, width: 760, height: 560 }),
+        "inner-pill": rect({ left: 1700, top: 440, width: 260, height: 60 }),
+        "inner-text": rect({ left: 1720, top: 452, width: 80, height: 24 }),
+        "inner-textText": rect({ left: 1720, top: 452, width: 80, height: 24 }),
+      },
+      {
+        "breaching-pill": { backgroundColor: "rgb(15, 23, 42)" },
+        "hero-with-child": { backgroundColor: "rgb(20, 20, 30)" },
+        "outer-card": { backgroundColor: "rgb(20, 20, 30)" },
+        "inner-pill": { backgroundColor: "rgb(30, 41, 59)" },
+      },
+    );
+    installAuditScript();
+
+    const issues = runAudit();
+    const panels = issues.filter((issue) => issue.code === "panel_out_of_canvas");
+    expect(panels.some((issue) => issue.selector === "#breaching-pill")).toBe(false);
+    expect(
+      issues.some(
+        (issue) => issue.code === "canvas_overflow" && issue.selector === "#breaching-label",
+      ),
+    ).toBe(true);
+    expect(panels.find((issue) => issue.selector === "#hero-with-child")).toMatchObject({
+      code: "panel_out_of_canvas",
+      severity: "warning",
+      overflow: { bottom: 100 },
+    });
+    expect(
+      issues.some(
+        (issue) => issue.code === "canvas_overflow" && issue.selector === "#hero-child-text",
+      ),
+    ).toBe(true);
+    expect(panels.map((issue) => issue.selector)).toEqual(["#hero-with-child", "#outer-card"]);
+  });
+
+  it("warns when drawn standalone SVG art is cropped at the frame edge and ignores viewport-clipped art, padded viewports, defs-only, full-canvas, or opted-out SVGs", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+        <svg id="badge"><path id="badge-art" d="M 0 0 L 200 180" /></svg>
+        <svg id="sprite"><use id="sprite-use" href="#icon" /></svg>
+        <svg id="corner-blob"><circle id="corner-blob-art" cx="250" cy="100" r="100" /></svg>
+        <svg id="padded-viewport"><circle id="padded-art" cx="40" cy="40" r="40" /></svg>
+        <svg id="defs-only"><defs><rect id="def-rect" width="200" height="200" /></defs></svg>
+        <svg id="stage"><path id="stage-art" d="M 0 0 L 1920 1080" /></svg>
+        <svg id="sparkle"><circle id="sparkle-art" cx="10" cy="10" r="8" /></svg>
+        <svg id="allowed" data-layout-allow-overflow><rect id="allowed-art" width="200" height="200" /></svg>
+      </div>
+    `;
+    installGeometry(
+      {
+        root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        badge: rect({ left: 1710, top: 400, width: 240, height: 180 }),
+        "badge-art": rect({ left: 1710, top: 400, width: 240, height: 180 }),
+        sprite: rect({ left: 1780, top: 620, width: 160, height: 160 }),
+        "sprite-use": rect({ left: 1780, top: 620, width: 160, height: 160 }),
+        // On-canvas 300x200 SVG clips its overflowing circle at right=1900 (no visible canvas breach).
+        "corner-blob": rect({ left: 1600, top: 0, width: 300, height: 200 }),
+        "corner-blob-art": rect({ left: 1750, top: 0, width: 200, height: 200 }),
+        // Viewport crosses right edge by 30px, but the drawn circle sits fully inside the canvas.
+        "padded-viewport": rect({ left: 1710, top: 100, width: 240, height: 180 }),
+        "padded-art": rect({ left: 1750, top: 140, width: 80, height: 80 }),
+        "defs-only": rect({ left: 1760, top: 820, width: 200, height: 200 }),
+        "def-rect": rect({ left: 1760, top: 820, width: 200, height: 200 }),
+        stage: rect({ left: -20, top: 0, width: 1960, height: 1080 }),
+        "stage-art": rect({ left: -20, top: 0, width: 1960, height: 1080 }),
+        sparkle: rect({ left: 1900, top: 20, width: 30, height: 30 }),
+        "sparkle-art": rect({ left: 1900, top: 20, width: 30, height: 30 }),
+        allowed: rect({ left: 1800, top: 200, width: 200, height: 200 }),
+        "allowed-art": rect({ left: 1800, top: 200, width: 200, height: 200 }),
+      },
+      {
+        "corner-blob": { overflow: "hidden", overflowX: "hidden", overflowY: "hidden" },
+      },
+    );
+    installAuditScript();
+
+    const issues = runAudit().filter((issue) => issue.code === "panel_out_of_canvas");
+    expect(issues.map((issue) => issue.selector)).toEqual(["#badge", "#sprite"]);
+    expect(issues[0]).toMatchObject({
+      code: "panel_out_of_canvas",
+      severity: "warning",
+      selector: "#badge",
+      overflow: { right: 30 },
+      message: "SVG graphic extends outside the composition canvas.",
+    });
+    expect(issues[1]).toMatchObject({
+      code: "panel_out_of_canvas",
+      severity: "warning",
+      selector: "#sprite",
+      overflow: { right: 20 },
+    });
+  });
+
   const foreignFrameDom = `
       <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
         <div id="n1"></div>
@@ -3814,6 +3967,404 @@ function auditCoverageScene(options: {
       : { proseCoverageFloor: options.proseCoverageFloor },
   );
 }
+
+describe("layout-audit.browser text_over_line", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.body.innerHTML = "";
+    delete (document as unknown as { elementFromPoint?: unknown }).elementFromPoint;
+    delete (document as unknown as { elementsFromPoint?: unknown }).elementsFromPoint;
+    delete (window as unknown as { __hyperframesLayoutAudit?: unknown }).__hyperframesLayoutAudit;
+  });
+
+  function installStrokeLine(
+    shape: Element,
+    svg: Element,
+    start: { x: number; y: number },
+    end: { x: number; y: number },
+    totalLength = Math.hypot(end.x - start.x, end.y - start.y),
+  ): void {
+    const prop = { configurable: true, writable: true };
+    const identity = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+    Object.defineProperty(svg, "createSVGPoint", {
+      ...prop,
+      value: () => ({
+        x: 0,
+        y: 0,
+        matrixTransform(m: typeof identity) {
+          return { x: this.x * m.a + this.y * m.c + m.e, y: this.x * m.b + this.y * m.d + m.f };
+        },
+      }),
+    });
+    Object.defineProperty(shape, "getTotalLength", { ...prop, value: () => totalLength });
+    Object.defineProperty(shape, "getPointAtLength", {
+      ...prop,
+      value: (len: number) => {
+        const t = totalLength > 0 ? len / totalLength : 0;
+        return { x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t };
+      },
+    });
+    Object.defineProperty(shape, "getScreenCTM", { ...prop, value: () => identity });
+  }
+
+  it("flags an SVG stroke crossing directly through a visible text label", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+        <div id="label">$42M</div>
+        <svg id="chart">
+          <path id="route" fill="none" stroke="#ffffff" stroke-width="3" d="M 100 220 L 600 220" />
+        </svg>
+      </div>
+    `;
+    const labelRect = rect({ left: 260, top: 200, width: 120, height: 40 });
+    installGeometry(
+      {
+        root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        label: labelRect,
+        chart: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        route: rect({ left: 100, top: 218, width: 500, height: 4 }),
+        text: labelRect,
+      },
+      { route: { stroke: "rgb(255, 255, 255)", strokeWidth: "3px" } },
+    );
+    installStrokeLine(
+      document.getElementById("route")!,
+      document.getElementById("chart")!,
+      { x: 100, y: 220 },
+      { x: 600, y: 220 },
+    );
+    installAuditScript();
+
+    const issues = runAudit().filter((issue) => issue.code === "text_over_line");
+    expect(issues).toHaveLength(1);
+    expect(issues[0]).toMatchObject({
+      code: "text_over_line",
+      severity: "warning",
+      selector: "#label",
+      containerSelector: "#route",
+      text: "$42M",
+    });
+  });
+
+  it("flags an SVG stroke painted above an opaque-background pill", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+        <div id="pill"><span id="label">0</span></div>
+        <svg id="overlay">
+          <line id="shackle" stroke="#f59e0b" stroke-width="4" x1="200" y1="220" x2="400" y2="220" />
+        </svg>
+      </div>
+    `;
+    const labelRect = rect({ left: 280, top: 200, width: 40, height: 40 });
+    installGeometry(
+      {
+        root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        pill: rect({ left: 260, top: 190, width: 80, height: 60 }),
+        label: labelRect,
+        overlay: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        shackle: rect({ left: 200, top: 218, width: 200, height: 4 }),
+        text: labelRect,
+      },
+      {
+        pill: { backgroundColor: "rgb(15, 23, 42)" },
+        shackle: { stroke: "rgb(245, 158, 11)", strokeWidth: "4px" },
+      },
+    );
+    const shackle = document.getElementById("shackle")!;
+    const label = document.getElementById("label")!;
+    const pill = document.getElementById("pill")!;
+    installStrokeLine(
+      shackle,
+      document.getElementById("overlay")!,
+      { x: 200, y: 220 },
+      { x: 400, y: 220 },
+    );
+    (
+      document as unknown as { elementsFromPoint: (x: number, y: number) => Element[] }
+    ).elementsFromPoint = () => [shackle, label, pill];
+    installAuditScript();
+
+    const issues = runAudit().filter((issue) => issue.code === "text_over_line");
+    expect(issues).toHaveLength(1);
+    expect(issues[0]).toMatchObject({ selector: "#label", containerSelector: "#shackle" });
+  });
+
+  it("ignores a stroke masked behind a label's opaque pill", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+        <svg id="chart">
+          <path id="route" fill="none" stroke="#ffffff" stroke-width="3" d="M 100 220 L 600 220" />
+        </svg>
+        <div id="pill"><span id="label">$42M</span></div>
+      </div>
+    `;
+    const labelRect = rect({ left: 260, top: 200, width: 120, height: 40 });
+    installGeometry(
+      {
+        root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        chart: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        route: rect({ left: 100, top: 218, width: 500, height: 4 }),
+        pill: rect({ left: 240, top: 190, width: 160, height: 60 }),
+        label: labelRect,
+        text: labelRect,
+      },
+      {
+        pill: { backgroundColor: "rgb(15, 23, 42)" },
+        route: { stroke: "rgb(255, 255, 255)", strokeWidth: "3px" },
+      },
+    );
+    const route = document.getElementById("route")!;
+    const label = document.getElementById("label")!;
+    const pill = document.getElementById("pill")!;
+    installStrokeLine(
+      route,
+      document.getElementById("chart")!,
+      { x: 100, y: 220 },
+      { x: 600, y: 220 },
+    );
+    (
+      document as unknown as { elementsFromPoint: (x: number, y: number) => Element[] }
+    ).elementsFromPoint = () => [label, pill, route];
+    installAuditScript();
+
+    expect(runAudit().filter((issue) => issue.code === "text_over_line")).toEqual([]);
+  });
+
+  it("ignores underlines below the glyph band, faint decorative gridlines, and undrawn draw-on tails", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+        <div id="label">Headline</div>
+        <svg id="deco">
+          <line id="underline" stroke="#ffffff" stroke-width="2" x1="200" y1="238" x2="450" y2="238" />
+          <line id="grid" stroke="rgba(255, 255, 255, 0.15)" stroke-width="1" x1="100" y1="220" x2="600" y2="220" />
+          <path id="drawon" fill="none" stroke="#ffffff" stroke-width="3" d="M 100 220 L 500 220" />
+        </svg>
+      </div>
+    `;
+    const labelRect = rect({ left: 260, top: 200, width: 140, height: 40 });
+    installGeometry(
+      {
+        root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        label: labelRect,
+        deco: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        underline: rect({ left: 200, top: 237, width: 250, height: 2 }),
+        grid: rect({ left: 100, top: 219, width: 500, height: 2 }),
+        drawon: rect({ left: 100, top: 218, width: 400, height: 4 }),
+        text: labelRect,
+      },
+      {
+        underline: { stroke: "rgb(255, 255, 255)", strokeWidth: "2px" },
+        grid: { stroke: "rgba(255, 255, 255, 0.15)", strokeWidth: "1px" },
+        drawon: {
+          stroke: "rgb(255, 255, 255)",
+          strokeWidth: "3px",
+          strokeDasharray: "400",
+          strokeDashoffset: "300",
+        },
+      },
+    );
+    const svg = document.getElementById("deco")!;
+    installStrokeLine(
+      document.getElementById("underline")!,
+      svg,
+      { x: 200, y: 238 },
+      { x: 450, y: 238 },
+    );
+    installStrokeLine(
+      document.getElementById("grid")!,
+      svg,
+      { x: 100, y: 220 },
+      { x: 600, y: 220 },
+    );
+    // Painted portion is only the first 100px (x: 100..200), stopping before #label (x: 260..400).
+    installStrokeLine(
+      document.getElementById("drawon")!,
+      svg,
+      { x: 100, y: 220 },
+      { x: 500, y: 220 },
+      400,
+    );
+    installAuditScript();
+
+    expect(runAudit().filter((issue) => issue.code === "text_over_line")).toEqual([]);
+  });
+
+  it("respects data-layout-allow-occlusion and intentional strikethrough elements", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+        <div id="allowed" data-layout-allow-occlusion>Allowed</div>
+        <del id="struck">$99</del>
+        <svg id="chart">
+          <line id="route" stroke="#ffffff" stroke-width="3" x1="100" y1="220" x2="700" y2="220" />
+        </svg>
+      </div>
+    `;
+    const allowedRect = rect({ left: 200, top: 200, width: 120, height: 40 });
+    const struckRect = rect({ left: 450, top: 200, width: 80, height: 40 });
+    installGeometry(
+      {
+        root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        allowed: allowedRect,
+        struck: struckRect,
+        chart: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        route: rect({ left: 100, top: 218, width: 600, height: 4 }),
+      },
+      { route: { stroke: "rgb(255, 255, 255)", strokeWidth: "3px" } },
+    );
+    installStrokeLine(
+      document.getElementById("route")!,
+      document.getElementById("chart")!,
+      { x: 100, y: 220 },
+      { x: 700, y: 220 },
+    );
+    installAuditScript();
+
+    expect(runAudit().filter((issue) => issue.code === "text_over_line")).toEqual([]);
+  });
+
+  it("tracks single-dash window reveals with negative stroke-dashoffset", () => {
+    const runWindow = (strokeDashoffset: string) => {
+      document.body.innerHTML = `
+        <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+          <div id="label">$42M</div>
+          <svg id="chart">
+            <path id="route" fill="none" stroke="#ffffff" stroke-width="3" d="M 100 220 L 600 220" />
+          </svg>
+        </div>
+      `;
+      const labelRect = rect({ left: 150, top: 200, width: 100, height: 40 });
+      installGeometry(
+        {
+          root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+          label: labelRect,
+          chart: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+          route: rect({ left: 100, top: 218, width: 500, height: 4 }),
+          text: labelRect,
+        },
+        {
+          route: {
+            stroke: "rgb(255, 255, 255)",
+            strokeWidth: "3px",
+            strokeDasharray: "100 1000",
+            strokeDashoffset,
+          },
+        },
+      );
+      installStrokeLine(
+        document.getElementById("route")!,
+        document.getElementById("chart")!,
+        { x: 100, y: 220 },
+        { x: 600, y: 220 },
+        500,
+      );
+      installAuditScript();
+      return runAudit().filter((issue) => issue.code === "text_over_line");
+    };
+
+    // Painted window is [300, 400] (x: 400..500), past #label (x: 150..250).
+    expect(runWindow("-300")).toEqual([]);
+    // Painted window is [100, 200] (x: 200..300), crossing #label (x: 150..250).
+    expect(runWindow("-100")).toHaveLength(1);
+  });
+
+  it("ignores strokes masked by an SVG mask attribute or CSS mask-image", () => {
+    const runMasked = (
+      markup: string,
+      extraStyles: Record<string, Partial<CSSStyleDeclaration>> = {},
+    ) => {
+      document.body.innerHTML = markup;
+      const labelRect = rect({ left: 260, top: 200, width: 120, height: 40 });
+      installGeometry(
+        {
+          root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+          shared: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+          label: labelRect,
+          chart: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+          group: rect({ left: 100, top: 218, width: 500, height: 4 }),
+          route: rect({ left: 100, top: 218, width: 500, height: 4 }),
+          text: labelRect,
+        },
+        {
+          route: { stroke: "rgb(255, 255, 255)", strokeWidth: "3px" },
+          ...extraStyles,
+        },
+      );
+      installStrokeLine(
+        document.getElementById("route")!,
+        document.getElementById("chart")!,
+        { x: 100, y: 220 },
+        { x: 600, y: 220 },
+      );
+      installAuditScript();
+      return runAudit().filter((issue) => issue.code === "text_over_line");
+    };
+
+    expect(
+      runMasked(`
+        <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+          <div id="label">$42M</div>
+          <svg id="chart">
+            <g id="group" mask="url(#erase)">
+              <path id="route" fill="none" stroke="#ffffff" stroke-width="3" d="M 100 220 L 600 220" />
+            </g>
+          </svg>
+        </div>
+      `),
+    ).toEqual([]);
+
+    expect(
+      runMasked(
+        `
+          <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+            <div id="label">$42M</div>
+            <svg id="chart">
+              <path id="route" fill="none" stroke="#ffffff" stroke-width="3" d="M 100 220 L 600 220" />
+            </svg>
+          </div>
+        `,
+        {
+          route: {
+            stroke: "rgb(255, 255, 255)",
+            strokeWidth: "3px",
+            maskImage: "linear-gradient(rgba(0, 0, 0, 1), rgba(0, 0, 0, 0))",
+          },
+        },
+      ),
+    ).toEqual([]);
+
+    // A mask on an ancestor of both the label and the stroke masks both alike.
+    expect(
+      runMasked(
+        `
+          <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+            <div id="shared">
+              <div id="label">$42M</div>
+              <svg id="chart">
+                <path id="route" fill="none" stroke="#ffffff" stroke-width="3" d="M 100 220 L 600 220" />
+              </svg>
+            </div>
+          </div>
+        `,
+        { shared: { maskImage: "url(#shared-mask)" } },
+      ),
+    ).toHaveLength(1);
+
+    // Computed mask-image: none overrides an SVG mask attribute.
+    expect(
+      runMasked(
+        `
+          <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+            <div id="label">$42M</div>
+            <svg id="chart">
+              <path id="route" mask="url(#erase)" fill="none" stroke="#ffffff" stroke-width="3" d="M 100 220 L 600 220" />
+            </svg>
+          </div>
+        `,
+        { route: { stroke: "rgb(255, 255, 255)", strokeWidth: "3px", maskImage: "none" } },
+      ),
+    ).toHaveLength(1);
+  });
+});
 
 describe("layout-audit.browser canvas_covered", () => {
   afterEach(() => {

@@ -1,5 +1,11 @@
 import { wallClearTimeout, wallSetTimeout } from "./wallClock";
-import { AFTER_FONTS_CLAIM, DEFERRED_FILE, typeAfterFonts } from "../compiler/scriptRuns";
+import {
+  AFTER_FONTS_CLAIM,
+  AFTER_MODULES_EVENT,
+  AFTER_MODULES_SCRIPT,
+  DEFERRED_FILE,
+  typeAfterFonts,
+} from "../compiler/scriptRuns";
 import { postRuntimeMessage } from "./bridge";
 import { applyTextBindings } from "./applyVariableBindings";
 
@@ -111,17 +117,38 @@ function holdPassedLoadEvents(target: Document | Window, held: HeldListener[]): 
   };
 }
 
-function runInPlace(el: Element): HTMLScriptElement | undefined {
-  if (!el.isConnected) return;
-  const script = document.createElement("script");
-  for (const { name, value } of Array.from(el.attributes)) script.setAttribute(name, value);
+/** A waiting script as the page served it, read before any composition script runs. */
+interface Served {
+  el: Element;
+  attributes: [string, string][];
+  type: string | null;
+  late: boolean;
+  text: string;
+}
+
+function served(el: Element): Served {
   const type = typeAfterFonts(el);
-  if (type === null) script.removeAttribute("type");
-  else script.setAttribute("type", type);
+  return {
+    el,
+    attributes: Array.from(el.attributes, ({ name, value }): [string, string] => [name, value]),
+    type,
+    late: type === "module" || el.matches(DEFERRED_FILE),
+    text: el.textContent ?? "",
+  };
+}
+
+const hasSrc = ({ attributes }: Served) => attributes.some(([name]) => name === "src");
+
+function runInPlace(one: Served): HTMLScriptElement | undefined {
+  if (!one.el.isConnected || (one.text === "" && !hasSrc(one))) return;
+  const script = document.createElement("script");
+  for (const [name, value] of one.attributes) script.setAttribute(name, value);
+  if (one.type === null) script.removeAttribute("type");
+  else script.setAttribute("type", one.type);
   // Not async: inserted src and module scripts then run in insertion order.
-  script.async = el.hasAttribute("async");
-  script.text = el.textContent ?? "";
-  el.replaceWith(script);
+  script.async = script.hasAttribute("async");
+  script.text = one.text;
+  one.el.replaceWith(script);
   return script;
 }
 
@@ -154,9 +181,9 @@ function afterQueuedModules(): Promise<unknown> {
   const sentinel = document.createElement("script");
   sentinel.type = "module";
   sentinel.async = false;
-  sentinel.text = `document.dispatchEvent(new Event("hf-after-fonts-modules"))`;
+  sentinel.text = AFTER_MODULES_SCRIPT;
   const ran = new Promise((resolve) =>
-    document.addEventListener("hf-after-fonts-modules", resolve, { once: true }),
+    document.addEventListener(AFTER_MODULES_EVENT, resolve, { once: true }),
   );
   const host = document.body ?? document.documentElement;
   if (!host) return Promise.resolve();
@@ -172,21 +199,21 @@ export async function runScriptsAfterFonts(
   scripts: readonly Element[],
   afterRun?: () => void,
 ): Promise<void> {
+  const waiting = scripts.map(served);
   await waitForFonts();
   applyTextBindings(document);
-  const isLate = (el: Element) => typeAfterFonts(el) === "module" || el.matches(DEFERRED_FILE);
   const held: HeldListener[] = [];
   const release = [document, window].map((target) => holdPassedLoadEvents(target, held));
   const turns = givesTurns();
   let slice = performance.now();
-  for (const el of [...scripts.filter((el) => !isLate(el)), ...scripts.filter(isLate)]) {
+  for (const one of [...waiting.filter((one) => !one.late), ...waiting.filter((one) => one.late)]) {
     if (turns && performance.now() - slice > PREVIEW_SCRIPT_SLICE_MS) {
       await nextUnclampedTask();
       slice = performance.now();
     }
-    const script = runInPlace(el);
+    const script = runInPlace(one);
     if (script?.hasAttribute("src") && !script.async && !script.noModule) await loaded(script);
-    else if (typeAfterFonts(el) === "module") await afterQueuedModules();
+    else if (one.type === "module") await afterQueuedModules();
   }
   for (const undo of release) undo();
   afterRun?.();

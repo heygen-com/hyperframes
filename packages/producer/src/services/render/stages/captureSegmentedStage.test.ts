@@ -192,6 +192,7 @@ mock.module("./captureHdrResources.js", () => ({
     hdrVideoStartTimes: new Map(),
     nativeHdrVideos: [],
     nativeHdrImages: [],
+    hdrDroppedEffects: [],
   }),
   probeHdrExtractionDims: async () => {},
 }));

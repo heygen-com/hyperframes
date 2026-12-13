@@ -42,6 +42,7 @@ import { join } from "node:path";
 import {
   type CaptureOptions,
   extractVideoFramesRange,
+  getEncoderPreset,
   resolveConfig,
   VideoSourceExtractionError,
 } from "@hyperframes/engine";
@@ -380,6 +381,46 @@ describe("renderChunk()", () => {
     },
     TIMEOUT_MS,
   );
+});
+
+describe("renderChunk() — its log lines", () => {
+  // fails without the fix: chunk lines went to the default logger and named no chunk.
+  it("go to the caller's logger, each naming its chunk", async () => {
+    if (!hasChrome) {
+      console.warn("[renderChunk.test] skipping log test — chrome-headless-shell not available");
+      return;
+    }
+    const projectDir = join(runRoot, "project-logs");
+    mkdirSync(projectDir, { recursive: true });
+    writeFileSync(join(projectDir, "index.html"), FIXTURE_HTML, "utf-8");
+    const planDir = join(runRoot, "plan-logs");
+    await planV2(
+      projectDir,
+      { fps: 30, width: 160, height: 120, format: "png-sequence", chunkSize: 3 },
+      planDir,
+    );
+    const chunkDir = join(runRoot, "chunk1-logs");
+    materializePlanV2Target(planDir, { role: "chunk", chunkIndex: 1 }, chunkDir);
+    const lines: [string, Record<string, unknown> | undefined][] = [];
+    const record = (message: string, meta?: Record<string, unknown>) =>
+      void lines.push([message, meta]);
+    const logger = { error: record, warn: record, info: record, debug: record };
+    try {
+      await renderChunk(chunkDir, 1, join(runRoot, "chunk1-logs-out"), { logger });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (!HOST_CHROME_FAILURE_PATTERNS.test(message)) throw err;
+      console.warn(
+        "[renderChunk.test] skipping log test — host Chrome stack can't render:",
+        message.slice(0, 240),
+      );
+      return;
+    }
+    expect(lines.map(([message]) => message)).toContain("[renderChunk] capture sizing");
+    expect(lines.filter(([, meta]) => meta?.chunkIndex !== 1).map(([message]) => message)).toEqual(
+      [],
+    );
+  }, 120_000);
 });
 
 describe("renderChunk() — variables threading", () => {
@@ -1312,19 +1353,30 @@ describe("resolvePresetForLockedEncoder", () => {
   // exists so a refactor that moves the override (e.g. into
   // `getEncoderPreset` itself) gets caught here before the heavyweight
   // Docker fixture is even run.
-  it("flips codec from h264 to h265 when encoder is libx265-software", () => {
-    const base = { preset: "medium", quality: 18, codec: "h264" as const, pixelFormat: "yuv420p" };
-    const out = resolvePresetForLockedEncoder(base, "libx265-software");
+  it("flips codec from h264 to h265 and keeps standard x265 on medium when encoder is libx265-software", () => {
+    const base = getEncoderPreset("standard", "mp4");
+    expect(base.preset).toBe("faster");
+    const out = resolvePresetForLockedEncoder(base, "libx265-software", "standard");
     expect(out.codec).toBe("h265");
     expect(out.preset).toBe("medium");
     expect(out.quality).toBe(18);
     expect(out.pixelFormat).toBe("yuv420p");
+
+    expect(
+      resolvePresetForLockedEncoder(getEncoderPreset("draft", "mp4"), "libx265-software", "draft")
+        .preset,
+    ).toBe("fast");
+    expect(
+      resolvePresetForLockedEncoder(getEncoderPreset("high", "mp4"), "libx265-software", "high")
+        .preset,
+    ).toBe("fast");
   });
 
   it("leaves the preset unchanged for libx264-software", () => {
-    const base = { preset: "medium", quality: 18, codec: "h264" as const, pixelFormat: "yuv420p" };
-    const out = resolvePresetForLockedEncoder(base, "libx264-software");
+    const base = getEncoderPreset("standard", "mp4");
+    const out = resolvePresetForLockedEncoder(base, "libx264-software", "standard");
     expect(out).toBe(base);
+    expect(out.preset).toBe("faster");
   });
 
   it("leaves the preset unchanged for prores-software", () => {

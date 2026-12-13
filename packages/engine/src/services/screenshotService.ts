@@ -108,11 +108,71 @@ export async function probeBeginFrameLiveness(
  * Requires chrome-headless-shell with --enable-begin-frame-control and
  * --deterministic-mode flags.
  */
-// The last buffer beginFrameCapture returned per page. A screenshot BeginFrame always
-// reports damage, so a frame is reused only when a screenshot-less BeginFrame right after
-// the seek reports none. Any BeginFrame sent elsewhere moves the display past this buffer:
-// call forgetBeginFrameCapture first.
-const lastFrameCache = new WeakMap<Page, Buffer>();
+// Per-page BeginFrame state. Probe-mode screenshots use noDisplayUpdates so they do not
+// leave residual damage for the next probe; any BeginFrame sent elsewhere moves the display
+// past the cached buffer, so callers must call forgetBeginFrameCapture first.
+const INITIAL_PROBE_DAMAGE_STREAK = 4;
+const REPROBE_DAMAGE_STREAK = 2;
+const INITIAL_DIRECT_BURST = 8;
+const MAX_DIRECT_BURST = 64;
+
+type BeginFramePageState =
+  | {
+      mode: "probe";
+      buffer: Buffer;
+      consecutiveDamage: number;
+      nextBurstSize: number;
+      reprobing: boolean;
+    }
+  | {
+      mode: "direct";
+      buffer: Buffer;
+      remaining: number;
+      nextBurstSize: number;
+    };
+
+const lastFrameCache = new WeakMap<Page, BeginFramePageState>();
+
+function initialProbeState(buffer: Buffer): BeginFramePageState {
+  return {
+    mode: "probe",
+    buffer,
+    consecutiveDamage: 0,
+    nextBurstSize: INITIAL_DIRECT_BURST,
+    reprobing: false,
+  };
+}
+
+function nextStateAfterCapture(
+  prev: BeginFramePageState | undefined,
+  buffer: Buffer,
+): BeginFramePageState {
+  if (!prev) return initialProbeState(buffer);
+  if (prev.mode === "probe") {
+    const consecutiveDamage = prev.consecutiveDamage + 1;
+    const streakLimit = prev.reprobing ? REPROBE_DAMAGE_STREAK : INITIAL_PROBE_DAMAGE_STREAK;
+    if (consecutiveDamage >= streakLimit) {
+      return {
+        mode: "direct",
+        buffer,
+        remaining: prev.nextBurstSize,
+        nextBurstSize: Math.min(prev.nextBurstSize * 2, MAX_DIRECT_BURST),
+      };
+    }
+    return { ...prev, buffer, consecutiveDamage };
+  }
+  const remaining = prev.remaining - 1;
+  if (remaining === 0) {
+    return {
+      mode: "probe",
+      buffer,
+      consecutiveDamage: 0,
+      nextBurstSize: prev.nextBurstSize,
+      reprobing: true,
+    };
+  }
+  return { ...prev, buffer, remaining };
+}
 
 export function forgetBeginFrameCapture(page: Page): void {
   lastFrameCache.delete(page);
@@ -145,11 +205,49 @@ async function sendBeginFrame(
   }
 }
 
+async function recoverCaptureWithoutScreenshot(
+  client: import("puppeteer-core").CDPSession,
+  page: Page,
+  state: BeginFramePageState,
+  screenshotTicks: number,
+  interval: number,
+  screenshot: {
+    readonly format: "png" | "jpeg";
+    readonly quality?: number;
+    readonly optimizeForSpeed: true;
+  },
+  frameIndex?: number,
+): Promise<BeginFrameResult> {
+  let retry: Awaited<ReturnType<typeof sendBeginFrame>>;
+  try {
+    retry = await sendBeginFrame(client, {
+      frameTimeTicks: screenshotTicks + 0.001,
+      interval,
+      screenshot,
+      noDisplayUpdates: false,
+    });
+  } catch (err) {
+    lastFrameCache.delete(page);
+    throw err;
+  }
+  if (retry.screenshotData) {
+    const buffer = Buffer.from(retry.screenshotData, "base64");
+    lastFrameCache.set(page, nextStateAfterCapture(state, buffer));
+    return { buffer, hasDamage: true };
+  }
+  lastFrameCache.delete(page);
+  const label = frameIndex !== undefined ? `frame ${frameIndex}` : `ticks ${screenshotTicks}`;
+  throw new Error(
+    `[BeginFrame] Capture for ${label} reported damage but omitted screenshotData on retry`,
+  );
+}
+
 export async function beginFrameCapture(
   page: Page,
   options: CaptureOptions,
   frameTimeTicks: number,
   interval: number,
+  frameIndex?: number,
 ): Promise<BeginFrameResult> {
   const client = await getCdpSession(page);
 
@@ -160,43 +258,63 @@ export async function beginFrameCapture(
     optimizeForSpeed: true,
   } as const;
 
-  // With a cached buffer, a screenshot-less BeginFrame first draws the seek and reports
-  // whether it changed anything. The screenshot after it is not displayed: a displayed
-  // screenshot frame leaves damage the next probe would report, and a settle frame to
-  // absorb it would draw page changes that nothing captures.
-  const cached = lastFrameCache.get(page);
+  const state = lastFrameCache.get(page);
+  const shouldProbe = state?.mode === "probe";
   let screenshotTicks = frameTimeTicks;
-  if (cached) {
+  if (shouldProbe) {
     const probe = await sendBeginFrame(client, { frameTimeTicks, interval });
-    if (!probe.hasDamage) return { buffer: cached, hasDamage: false };
+    if (!probe.hasDamage) {
+      lastFrameCache.set(page, initialProbeState(state.buffer));
+      return { buffer: state.buffer, hasDamage: false };
+    }
     screenshotTicks = frameTimeTicks + interval / 2;
   }
-  const result = await sendBeginFrame(client, {
-    frameTimeTicks: screenshotTicks,
-    interval,
-    screenshot,
-    noDisplayUpdates: cached !== undefined,
-  });
+
+  let result: Awaited<ReturnType<typeof sendBeginFrame>>;
+  try {
+    result = await sendBeginFrame(client, {
+      frameTimeTicks: screenshotTicks,
+      interval,
+      screenshot,
+      noDisplayUpdates: shouldProbe,
+    });
+  } catch (err) {
+    // The probe already advanced the display, so the cached buffer is now stale.
+    if (shouldProbe) lastFrameCache.delete(page);
+    throw err;
+  }
 
   let buffer: Buffer;
   if (result.screenshotData) {
     buffer = Buffer.from(result.screenshotData, "base64");
-    lastFrameCache.set(page, buffer);
+    lastFrameCache.set(page, nextStateAfterCapture(state, buffer));
+  } else if (state) {
+    if (!shouldProbe && !result.hasDamage) {
+      lastFrameCache.set(page, initialProbeState(state.buffer));
+      return { buffer: state.buffer, hasDamage: false };
+    }
+    return recoverCaptureWithoutScreenshot(
+      client,
+      page,
+      state,
+      screenshotTicks,
+      interval,
+      screenshot,
+      frameIndex,
+    );
   } else {
-    if (cached) {
-      buffer = cached;
-    } else {
-      // Frame 0 always has damage, so this path is near-unreachable.
-      // Force a composite with a tiny time advance.
-      const fallback = await sendBeginFrame(client, {
-        frameTimeTicks: frameTimeTicks + 0.001,
-        interval,
-        screenshot,
-      });
-      buffer = fallback.screenshotData
-        ? Buffer.from(fallback.screenshotData, "base64")
-        : Buffer.alloc(0);
-      if (buffer.length > 0) lastFrameCache.set(page, buffer);
+    // Frame 0 always has damage, so this path is near-unreachable.
+    // Force a composite with a tiny time advance.
+    const fallback = await sendBeginFrame(client, {
+      frameTimeTicks: frameTimeTicks + 0.001,
+      interval,
+      screenshot,
+    });
+    buffer = fallback.screenshotData
+      ? Buffer.from(fallback.screenshotData, "base64")
+      : Buffer.alloc(0);
+    if (buffer.length > 0) {
+      lastFrameCache.set(page, initialProbeState(buffer));
     }
   }
 

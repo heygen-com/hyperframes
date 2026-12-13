@@ -91,6 +91,39 @@ describe("a deck file another site loads as a sub-resource", () => {
       expect(await own.text()).toBe("window.notes = 1;");
     }
   });
+
+  // fails without the fix: with no fetch metadata the file was served on a named host to a load the presenter page did not make
+  it("is refused on a named host with no fetch metadata unless the presenter page asked", async () => {
+    vi.stubEnv("HYPERFRAMES_PREVIEW_ALLOWED_HOSTS", "deck.example");
+    const app = await presentApp();
+    writeFileSync(join(dir ?? "", "deck.js"), "window.notes = 1;");
+    const file = "http://deck.example:3004/composition/deck.js";
+    for (const Referer of ["", "http://elsewhere.example/page.html"]) {
+      const headers: Record<string, string> = Referer ? { Referer } : {};
+      const foreign = await app.request(file, { headers });
+      expect(foreign.status).toBe(403);
+      expect(await foreign.text()).not.toContain("window.notes");
+    }
+    const own = await app.request(file, { headers: { Referer: "http://deck.example:3004/" } });
+    expect(await own.text()).toBe("window.notes = 1;");
+  });
+});
+
+// fails without the fix: another site's <object> or <embed> load of a file that is not a page was served
+describe("a deck file another site embeds", () => {
+  it.each(["object", "embed"])("is refused as %s and still served to the deck", async (dest) => {
+    const app = await presentApp();
+    writeFileSync(join(dir ?? "", "notes.json"), '{"notes":1}');
+    const foreign = await app.request("/composition/notes.json", {
+      headers: { "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Dest": dest },
+    });
+    expect(foreign.status).toBe(403);
+    expect(await foreign.text()).not.toContain("notes");
+    const own = await app.request("/composition/notes.json", {
+      headers: { "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": dest },
+    });
+    expect(await own.text()).toBe('{"notes":1}');
+  });
 });
 
 describe("pages the present server answers", () => {

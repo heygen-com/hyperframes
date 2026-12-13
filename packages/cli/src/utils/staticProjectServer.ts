@@ -66,6 +66,7 @@ export interface StaticProjectServer {
   /** 0 when nothing listens: the server answers in this process only (see `answer`). */
   port: number;
   close: () => Promise<void>;
+  html?: string;
   /** Set when a sandbox refused listen(): the browser's requests to `url` come here instead of a socket. */
   answer?: (request: InProcessRequest) => Promise<InProcessResponse>;
 }
@@ -568,6 +569,7 @@ export async function serveStaticProjectHtml(
     return {
       url,
       port: 0,
+      html: markedHtml,
       close: async () => {
         copies.abort();
         inProcessAnswers.delete(new URL(url).origin);
@@ -580,6 +582,7 @@ export async function serveStaticProjectHtml(
   return {
     url: `http://127.0.0.1:${port}/`,
     port,
+    html: markedHtml,
     close: () =>
       new Promise<void>((resolveClose) => {
         copies.abort();

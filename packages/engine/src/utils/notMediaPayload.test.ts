@@ -437,6 +437,40 @@ describe("playlistLeavesItsFolder", () => {
     writeFileSync(list, hls("#EXTINF:1,", "link/../seg.ts"));
     expect(await playlistLeavesItsFolder(list)).toBe(true);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "refuses a link to a private file in a folder with a non-ASCII name",
+    async () => {
+      const dir = join(mkdtempSync(join(tmpdir(), "hf-playlist-utf8-")), "café");
+      mkdirSync(dir);
+      writeFileSync(join(dir, ".env"), "TOKEN=1");
+      symlinkSync(join(dir, ".env"), join(dir, "seg.ts"));
+      const list = join(dir, "clip.m3u8");
+      writeFileSync(list, hls("#EXTINF:1,", "seg.ts"));
+      expect(await playlistLeavesItsFolder(list)).toBe(true);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "refuses a link to a private file in a folder whose name is not UTF-8",
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), "hf-playlist-bytes-"));
+      const name = Buffer.from([0x63, 0x61, 0x66, 0xe9]);
+      const dir = Buffer.concat([Buffer.from(`${root}/`), name]);
+      try {
+        mkdirSync(dir);
+      } catch {
+        return; // macOS refuses a name that is not UTF-8; Linux runs this
+      }
+      writeFileSync(join(root, ".env"), "TOKEN=1");
+      symlinkSync("../.env", Buffer.concat([dir, Buffer.from("/seg.ts")]));
+      const list = join(root, "clip.m3u8");
+      const entry = Buffer.concat([name, Buffer.from("/seg.ts")]);
+      const [head, tail] = hls("#EXTINF:1,", "@").split("@");
+      writeFileSync(list, Buffer.concat([Buffer.from(head!), entry, Buffer.from(tail!)]));
+      expect(await playlistLeavesItsFolder(list)).toBe(true);
+    },
+  );
 });
 
 describe("playlistLeavesItsFolder takes time linear in the list, and bounds the walk", () => {

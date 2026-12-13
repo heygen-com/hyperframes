@@ -38,7 +38,9 @@ function compare(clip: string, tweens: string, probe: Probe) {
 
 const CLIP = `<div id="t" data-start="0" data-duration="4"><span class="w">a</span><span class="w">b</span><span class="w">c</span></div>`;
 
-afterEach(() => gsap.globalTimeline.clear());
+afterEach(() => {
+  gsap.globalTimeline.clear();
+});
 
 describe("a cut half looks like the uncut clip at every moment", () => {
   it.each([
