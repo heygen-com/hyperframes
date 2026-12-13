@@ -37,6 +37,8 @@ runs:
 
     - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       with:
+        # Every caller runs on a GitHub-hosted runner, discarded after the job, so removing the builder is wasted time.
+        cleanup: false
         # Buildx tries a registry pull before using a local image. No registry serves localhost:1, so it
         # uses the loaded copy at once.
         driver-opts: image=localhost:1/moby/buildkit:v0.35.1
