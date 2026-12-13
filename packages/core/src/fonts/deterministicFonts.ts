@@ -1587,7 +1587,39 @@ type GoogleFontCssResult =
   | { ok: true; body: string; status: number }
   | { ok: false; status: number };
 
-const googleFontCssCache = new Map<string, Promise<GoogleFontCssResult>>();
+const GOOGLE_FONT_CSS_CACHE_MAX_ENTRIES = 256;
+type GoogleFontCssCacheEntry = {
+  promise?: Promise<GoogleFontCssResult>;
+  value?: GoogleFontCssResult;
+};
+const googleFontCssCache = new Map<string, GoogleFontCssCacheEntry>();
+
+function readGoogleFontCssMemoryCache(key: string): Promise<GoogleFontCssResult> | undefined {
+  const existing = googleFontCssCache.get(key);
+  if (!existing) return undefined;
+  return "value" in existing ? Promise.resolve(existing.value!) : existing.promise;
+}
+
+function writeGoogleFontCssMemoryCache(key: string, entry: GoogleFontCssCacheEntry): void {
+  googleFontCssCache.set(key, entry);
+  if (googleFontCssCache.size > GOOGLE_FONT_CSS_CACHE_MAX_ENTRIES) {
+    const oldest = googleFontCssCache.keys().next().value;
+    if (oldest !== undefined) googleFontCssCache.delete(oldest);
+  }
+}
+
+function trackGoogleFontCssLookup(key: string, promise: Promise<GoogleFontCssResult>): void {
+  const entry: GoogleFontCssCacheEntry = { promise };
+  writeGoogleFontCssMemoryCache(key, entry);
+  void promise.then(
+    (value) => {
+      if (googleFontCssCache.get(key) === entry) googleFontCssCache.set(key, { value });
+    },
+    () => {
+      if (googleFontCssCache.get(key) === entry) googleFontCssCache.delete(key);
+    },
+  );
+}
 
 const GOOGLE_FONT_CSS_CACHE_DIR = "_css";
 
@@ -1669,11 +1701,11 @@ function fetchGoogleFontCss(
   // Retries decide the outcome, so only callers with the same mode and attempt count share an entry.
   const mode = options.failClosedFontFetch ? `closed${options.retryPolicy.maxAttempts}` : "open";
   const key = `${mode}:${url}`;
-  let shared = googleFontCssCache.get(key);
+  let shared = readGoogleFontCssMemoryCache(key);
   const cached = shared ? null : readCachedGoogleFontCss(url);
   if (cached) {
+    writeGoogleFontCssMemoryCache(key, { value: cached });
     shared = Promise.resolve(cached);
-    googleFontCssCache.set(key, shared);
   }
   attempt.cssCache = shared ? "hit" : "fresh";
   if (!shared) {
@@ -1695,8 +1727,7 @@ function fetchGoogleFontCss(
       if (isRetryableFontFetchStatus(result.response.status)) googleFontCssCache.delete(key);
       return { ok: false as const, status: result.response.status };
     });
-    googleFontCssCache.set(key, shared);
-    shared.catch(() => googleFontCssCache.delete(key));
+    trackGoogleFontCssLookup(key, shared);
   }
   return raceAgainstAbort(shared, options.abortSignal);
 }

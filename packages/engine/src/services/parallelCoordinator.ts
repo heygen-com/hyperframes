@@ -492,6 +492,23 @@ function resolveParallelWorkerTimeoutMs(enabled: boolean): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 30_000;
 }
 
+function createStepBoxReader(box: { current?: string }): () => string | undefined {
+  return () => box.current;
+}
+
+function createSessionStepReader(session: CaptureSession): {
+  readStep: () => string | undefined;
+  detach: () => void;
+} {
+  let active: CaptureSession | undefined = session;
+  return {
+    readStep: () => active?.captureStep,
+    detach: () => {
+      active = undefined;
+    },
+  };
+}
+
 // fallow-ignore-next-line complexity
 async function captureFrameRange(
   session: CaptureSession,
@@ -508,6 +525,7 @@ async function captureFrameRange(
   diagnosticFor: (phase: ParallelWorkerPhase, frameIndex?: number) => ParallelWorkerPhaseDiagnostic,
   onWorkerPhase: ((diagnostic: ParallelWorkerPhaseDiagnostic) => void) | undefined,
   onWorkerOperation?: (diagnostic: ParallelWorkerPhaseDiagnostic) => void,
+  readStep?: () => string | undefined,
 ): Promise<number> {
   let framesCaptured = 0;
   const outputOffset = task.outputFrameOffset ?? 0;
@@ -517,7 +535,7 @@ async function captureFrameRange(
     frameIndex: number,
     operation: () => Promise<T>,
   ): Promise<T> => {
-    const diagnostic = { ...diagnosticFor(phase, frameIndex), readStep: () => session.captureStep };
+    const diagnostic = { ...diagnosticFor(phase, frameIndex), readStep };
     if (framesCaptured === 0) onWorkerPhase?.(diagnostic);
     onWorkerOperation?.(diagnostic);
     return withParallelWorkerDeadline(operation(), diagnostic, phaseTimeoutMs, signal);
@@ -810,6 +828,7 @@ async function executeWorkerTask(
   preparation?: SessionPreparation,
   onCaptureEnded?: () => void,
   dropToOneWorker?: () => boolean,
+  skipGpuCheck?: boolean,
 ): Promise<WorkerResult> {
   const startTime = Date.now();
   let framesCaptured = 0;
@@ -818,6 +837,7 @@ async function executeWorkerTask(
   if (!existsSync(task.outputDir)) mkdirSync(task.outputDir, { recursive: true });
 
   let session: CaptureSession | null = null;
+  let stepReader: ReturnType<typeof createSessionStepReader> | null = null;
   let perf: CapturePerfSummary | undefined;
   let captureMode: CaptureSession["captureMode"] | undefined;
   let frameCaptureMode: CaptureSession["captureMode"] | undefined;
@@ -880,34 +900,34 @@ async function executeWorkerTask(
       "browser_probe",
       async () => (await activeSession.browser?.version?.().catch(() => "unknown")) ?? "unknown",
     );
-    let initStep: string | undefined;
+    const initStep: { current?: string } = {};
     await runPhase(
       "session_init",
       async () => {
         // Worker-0-only SwiftShader assertion — see `shouldVerifyWorkerGpu` and #955.
-        if (shouldVerifyWorkerGpu(task.workerId, workerConfig)) {
-          initStep = "GPU check";
+        if (!skipGpuCheck && shouldVerifyWorkerGpu(task.workerId, workerConfig)) {
+          initStep.current = "GPU check";
           await verifyWorkerGpu(activeSession.page, workerConfig, dropToOneWorker);
         }
-        initStep = "page load";
+        initStep.current = "page load";
         await initializeSession(activeSession);
         captureMode = activeSession.captureMode;
         launchCaptureMode = activeSession.launchCaptureMode;
         if (onLoaded) {
-          initStep = "memory fit";
+          initStep.current = "memory fit";
           await onLoaded(activeSession);
         }
         if (preparation) {
-          initStep = "session preparation";
+          initStep.current = "session preparation";
           await preparation.prepare(activeSession, task.workerId);
         }
         prepared = true;
         if (gate) {
-          initStep = task.workerId === 0 ? "verify gate" : "waiting for worker 0's check";
+          initStep.current = task.workerId === 0 ? "verify gate" : "waiting for worker 0's check";
           await (task.workerId === 0 ? gate.verify(activeSession) : gate.wait());
         }
       },
-      () => initStep,
+      createStepBoxReader(initStep),
     );
     canvasDrawElement = activeSession.captureMode === "drawelement";
     gpuBackend = activeSession.gpuRenderer ?? "unknown";
@@ -915,6 +935,7 @@ async function executeWorkerTask(
       () =>
         `[par:w${task.workerId}] init done (mode=${session?.captureMode} workerEncode=${session?.workerEncodeEnabled === true})`,
     );
+    stepReader = createSessionStepReader(activeSession);
     framesCaptured = await captureFrameRange(
       activeSession,
       task,
@@ -929,6 +950,7 @@ async function executeWorkerTask(
       diagnosticFor,
       onWorkerPhase,
       onWorkerOperation,
+      stepReader.readStep,
     );
 
     await verifyDiskDrawElementSamples(activeSession, task, Boolean(onFrameBuffer));
@@ -986,6 +1008,7 @@ async function executeWorkerTask(
       failure,
     };
   } finally {
+    stepReader?.detach();
     onCaptureEnded?.();
     if (session) await closeCaptureSession(session).catch(() => {});
   }
@@ -1047,6 +1070,7 @@ export interface ParallelCaptureHooks {
   onSessionUnprepared?: (workerId: number) => void;
   /** Post-draw per-browser RSS already measured during calibration; allows launching workers in parallel. */
   knownBrowserRssMb?: number;
+  knownSoftwareGpuVerified?: boolean;
 }
 
 interface SessionPreparation {
@@ -1290,9 +1314,11 @@ function parallelKnownBrowserRssMb(
   hooks: ParallelCaptureHooks | undefined,
   config: Partial<EngineConfig> | undefined,
 ): number | undefined {
-  return !hooks?.verifyFirstSession && config?.allowNoWebGlFallback !== true
-    ? hooks?.knownBrowserRssMb
-    : undefined;
+  const needsWorker0GpuCheck =
+    config?.allowNoWebGlFallback === true &&
+    shouldVerifyWorkerGpu(0, config) &&
+    hooks?.knownSoftwareGpuVerified !== true;
+  return !hooks?.verifyFirstSession && !needsWorker0GpuCheck ? hooks?.knownBrowserRssMb : undefined;
 }
 
 export async function executeParallelCapture(
@@ -1414,6 +1440,7 @@ export async function executeParallelCapture(
       () => watchMemory.release(task.workerId),
       // Worker 0 checks the GPU before its peers launch, so the pool can still shrink.
       () => tasks.length === 1 || shrinkTasks(tasks, 1),
+      hooks?.knownSoftwareGpuVerified === true,
     ).then((result) =>
       result.perf ? { ...result, perf: retainCapturePerf(collected, result.perf) } : result,
     );

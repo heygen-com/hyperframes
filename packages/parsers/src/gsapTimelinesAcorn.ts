@@ -56,16 +56,18 @@ function findAllTimelines(
   };
   acornWalk.simple(ast, {
     VariableDeclarator(node: acorn.VariableDeclarator) {
-      if (acornRead.isGsapTimelineCall(node.init) && node.id.type === "Identifier")
-        add({ kind: "identifier", name: node.id.name }, node.init, node.start);
+      const initCall = acornRead.unwrapGsapTimelineCall(node.init);
+      if (initCall && node.id.type === "Identifier")
+        add({ kind: "identifier", name: node.id.name, initCall }, initCall, node.start);
     },
     AssignmentExpression(node: acorn.AssignmentExpression) {
-      if (!acornRead.isGsapTimelineCall(node.right)) return;
+      const initCall = acornRead.unwrapGsapTimelineCall(node.right);
+      if (!initCall) return;
       const left = node.left;
       if (left.type === "Identifier")
-        add({ kind: "identifier", name: left.name }, node.right, node.start);
+        add({ kind: "identifier", name: left.name, initCall }, initCall, node.start);
       else if (acornRead.isStaticMemberRef(left))
-        add({ kind: "member", node: left }, node.right, node.start);
+        add({ kind: "member", node: left, initCall }, initCall, node.start);
     },
   });
   return found.sort((a, b) => a.at - b.at).map(({ at: _at, ...entry }) => entry);

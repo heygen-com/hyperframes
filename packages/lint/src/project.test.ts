@@ -675,6 +675,36 @@ describe("local script files", () => {
     expect(codes).not.toContain("invalid_inline_script_syntax");
     expect(codes).not.toContain("missing_timeline_registry");
   });
+
+  it("follows local dynamic and static ES module imports when checking timeline registration", async () => {
+    const dynamicProject = makeProject(
+      `<html><body>
+  <div data-composition-id="main" data-width="1920" data-height="1080" data-start="0" data-duration="10"></div>
+  <script src="https://cdn.jsdelivr.net/npm/gsap@3/dist/gsap.min.js"></script>
+  <script type="module">await import("./scene.js");</script>
+</body></html>`,
+    );
+    writeFileSync(
+      join(dynamicProject, "scene.js"),
+      'window.__timelines = window.__timelines || {};\nwindow.__timelines["main"] = gsap.timeline({ paused: true });',
+    );
+    expect(await registryFindings(dynamicProject)).toEqual([]);
+
+    const staticProject = makeProject(
+      `<html><body>
+  <div data-composition-id="main" data-width="1920" data-height="1080" data-start="0" data-duration="10"></div>
+  <script src="https://cdn.jsdelivr.net/npm/gsap@3/dist/gsap.min.js"></script>
+  <script type="module">import "./nested/scene.js";</script>
+</body></html>`,
+    );
+    mkdirSync(join(staticProject, "nested"), { recursive: true });
+    writeFileSync(join(staticProject, "nested", "scene.js"), 'import "./register.js";');
+    writeFileSync(
+      join(staticProject, "nested", "register.js"),
+      'window.__timelines = window.__timelines || {};\nwindow.__timelines["main"] = gsap.timeline({ paused: true });',
+    );
+    expect(await registryFindings(staticProject)).toEqual([]);
+  });
 });
 
 describe("sub-composition stylesheet links", () => {

@@ -2968,6 +2968,34 @@ describe("GSAP seek-order safety rules", () => {
     expect(finding?.severity).toBe("warning");
   });
 
+  it("gsap_function_value_hazard: WARNS (not geometry error) on non-geometry getComputedStyle reads", async () => {
+    const html = `
+<html><body>
+  <div data-composition-id="c1" data-width="1920" data-height="1080"><div class="chip"></div></div>
+  <script>
+    window.__timelines = window.__timelines || {};
+    const tl = gsap.timeline({ paused: true });
+    tl.to('.chip', { color: (i, target) => getComputedStyle(target.parentElement).color, duration: 1 }, 0);
+    window.__timelines["c1"] = tl;
+  </script>
+</body></html>`;
+    const result = await lintHyperframeHtml(html);
+    const finding = result.findings.find((f) => f.code === "gsap_function_value_hazard");
+    expect(finding).toBeDefined();
+    expect(finding?.severity).toBe("warning");
+    expect(finding?.message).not.toContain("transform-sensitive geometry");
+
+    const transformHtml = html.replace(
+      "color: (i, target) => getComputedStyle(target.parentElement).color",
+      "x: (i, target) => parseFloat(getComputedStyle(target).transform) || 0",
+    );
+    const transformFinding = (await lintHyperframeHtml(transformHtml)).findings.find(
+      (f) => f.code === "gsap_function_value_hazard",
+    );
+    expect(transformFinding?.severity).toBe("error");
+    expect(transformFinding?.message).toContain("transform-sensitive geometry");
+  });
+
   it("gsap_function_value_hazard: does NOT flag pure-index arithmetic, ternaries, wrap, or closures", async () => {
     const html = `
 <html><body>

@@ -1,7 +1,7 @@
 /** Shared RIFF chunk traversal and WAV format-tag resolution. */
 
 import { createReadStream, createWriteStream, statSync, unlinkSync } from "node:fs";
-import type { Writable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 
 export interface RiffChunk {
   /** Four ASCII characters: `fmt `, `data`, `LIST`, `fact`, … */
@@ -363,36 +363,12 @@ function planStereoSlice(
   };
 }
 
-function writeChunk(stream: Writable, buf: Buffer): Promise<void> {
-  if (stream.write(buf)) return Promise.resolve();
-  return new Promise((resolve, reject) => {
-    const onDrain = () => {
-      stream.off("error", onError);
-      resolve();
-    };
-    const onError = (err: Error) => {
-      stream.off("drain", onDrain);
-      reject(err);
-    };
-    stream.once("drain", onDrain);
-    stream.once("error", onError);
-  });
-}
-
-function finishStream(stream: Writable): Promise<void> {
-  return new Promise((resolve, reject) => {
-    stream.once("finish", resolve);
-    stream.once("error", reject);
-    stream.end();
-  });
-}
-
-async function pipeStereoSlice(
+async function* stereoSliceBytes(
   srcPath: string,
-  dst: Writable,
   plan: StereoSlicePlan,
-): Promise<boolean> {
-  await writeChunk(dst, buildStereo48kWavHeader(plan.outDataBytes));
+  read: { complete: boolean },
+): AsyncGenerator<Buffer> {
+  yield buildStereo48kWavHeader(plan.outDataBytes);
   const src = createReadStream(srcPath, {
     start: plan.srcOffset,
     end: plan.srcOffset + plan.srcBytes - 1,
@@ -409,9 +385,9 @@ async function pipeStereoSlice(
     carry = aligned < merged.length ? merged.subarray(aligned) : Buffer.alloc(0);
     if (aligned === 0) continue;
     const ready = merged.subarray(0, aligned);
-    await writeChunk(dst, plan.expandMono ? expandMono16ToStereo(ready) : ready);
+    yield plan.expandMono ? expandMono16ToStereo(ready) : ready;
   }
-  return carry.length === 0 && totalRead === plan.srcBytes;
+  read.complete = carry.length === 0 && totalRead === plan.srcBytes;
 }
 
 function unlinkBestEffort(path: string): void {
@@ -432,22 +408,21 @@ export async function slicePcmS16Le48kToStereoWav(
   outputPath: string,
   mediaStart: number,
   duration: number,
+  signal?: AbortSignal,
 ): Promise<boolean> {
   const plan = planStereoSlice(wav, mediaStart, duration);
-  if (!plan) return false;
-  const dst = createWriteStream(outputPath, { flags: "w", mode: 0o600 });
+  if (!plan || signal?.aborted) return false;
+  const read = { complete: false };
   let ok = false;
   try {
-    const complete = await pipeStereoSlice(srcPath, dst, plan);
-    if (!complete) {
-      dst.destroy();
-      return false;
-    }
-    await finishStream(dst);
-    ok = true;
-    return true;
+    await pipeline(
+      stereoSliceBytes(srcPath, plan, read),
+      createWriteStream(outputPath, { flags: "w", mode: 0o600 }),
+      { signal },
+    );
+    ok = read.complete;
+    return ok;
   } catch {
-    dst.destroy();
     return false;
   } finally {
     if (!ok) unlinkBestEffort(outputPath);
