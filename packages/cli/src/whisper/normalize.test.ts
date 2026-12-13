@@ -478,6 +478,16 @@ Render video. Built for agents.
     expect(cues).toEqual([{ text: "你好世界", start: 0, end: 1 }]);
   });
 
+  it("joins short supplementary Han tokens without spaces and keeps longer cues separate", () => {
+    const tokens = [
+      { text: "𠮷𠮷", start: 0, end: 0.4 },
+      { text: "丽𠮷", start: 0.4, end: 1 },
+    ];
+    expect(wordsToCues(tokens)).toEqual([{ text: "𠮷𠮷丽𠮷", start: 0, end: 1 }]);
+    const phrases = tokens.map((word) => ({ ...word, text: "𠮷𠮷𠮷𠮷" }));
+    expect(wordsToCues(phrases)).toEqual(phrases);
+  });
+
   it("keeps phrase-level CJK entries as separate cues", () => {
     // Chinese has no inter-word spaces, so the whitespace test cannot see
     // that these are phrases; they used to collapse into one cue spanning
@@ -703,6 +713,18 @@ describe("whisper-cpp CJK tokens", () => {
       ["觀", 4.5, 4.9],
       ["看。", 4.9, 5.6],
     ]);
+  });
+
+  it("preserves token timing on both sides of supplementary Han characters", () => {
+    const tokens = [token("AI", 0, 400), token("𠮷", 400, 700), token("2", 700, 900)];
+    const path = tmpFile("transcript.json", JSON.stringify({ transcription: [{ tokens }] }));
+    const { words } = loadTranscript(path);
+    expect(words.map((w) => [w.text, w.start, w.end])).toEqual([
+      ["AI", 0, 0.4],
+      ["𠮷", 0.4, 0.7],
+      ["2", 0.7, 0.9],
+    ]);
+    expect(wordsToCues(words)).toEqual([{ text: "AI𠮷2", start: 0, end: 0.9 }]);
   });
 
   it("splits Japanese kana tokens and merges full-width punctuation", () => {

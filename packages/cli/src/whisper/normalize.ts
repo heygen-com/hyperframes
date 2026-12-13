@@ -132,7 +132,7 @@ function interpolateZeroDuration(words: Word[]): void {
 const TRAILING_PUNCTUATION = /^[.,!?;:'")\]}>…–—¡¿\-，。！？、；：」』）】》〉]+$/;
 
 function crossesCjkBoundary(left: string, right: string): boolean {
-  return CJK_CHAR.test(left.at(-1) ?? "") || CJK_CHAR.test(right[0] ?? "");
+  return ENDS_WITH_CJK.test(left) || STARTS_WITH_CJK.test(right);
 }
 
 /**
@@ -376,17 +376,18 @@ function entriesToCues(words: Word[]): Cue[] {
   return cues;
 }
 
-// Han + Hiragana + Katakana + CJK symbols/fullwidth. These scripts are written
-// without spaces between tokens, so whisper's per-token output must be joined
-// without a separator. Hangul (Korean) is intentionally excluded — it does use
-// inter-word spaces.
-const CJK_CHAR = /[　-〿぀-ヿ㐀-䶿一-鿿豈-﫿＀-￯]/;
+// Han, kana and CJK symbols join without spaces. Hangul uses inter-word spaces.
+// Match whole code points at the boundary so a token such as 𠮷 keeps its timing
+// when the adjacent token starts or ends with Latin text.
+const CJK_CHAR = /[\p{Script=Han}　-〿぀-ヿ豈-﫿＀-￯]/u;
+const STARTS_WITH_CJK = new RegExp(`^${CJK_CHAR.source}`, "u");
+const ENDS_WITH_CJK = new RegExp(`${CJK_CHAR.source}$`, "u");
 
 // Scripts written without inter-word spaces: the CJK ranges above plus Thai,
 // Lao, Myanmar and Khmer. Used only to decide whether entries are already
 // phrase-level — the whitespace test below cannot answer that for these
 // scripts. Hangul is excluded for the same reason as in CJK_CHAR.
-const SPACELESS_SCRIPT_CHAR = /[฀-๿຀-໿က-႟ក-៿　-〿぀-ヿ㐀-䶿一-鿿豈-﫿＀-￯]/;
+const SPACELESS_SCRIPT_CHAR = new RegExp(`${CJK_CHAR.source}|[฀-๿຀-໿က-႟ក-៿]`, "u");
 
 // Whisper emits word-level tokens for spaceless scripts one or two characters
 // at a time, while a phrase-level cue runs to several times that. Four is
@@ -420,7 +421,9 @@ function inferPreGrouped(words: Word[]): boolean {
   const spaceless = words.filter((w) => SPACELESS_SCRIPT_CHAR.test(w.text));
   if (spaceless.length === 0) return false;
 
-  return median(spaceless.map((w) => w.text.trim().length)) >= SPACELESS_PHRASE_MIN_CHARS;
+  return (
+    median(spaceless.map((w) => Array.from(w.text.trim()).length)) >= SPACELESS_PHRASE_MIN_CHARS
+  );
 }
 
 /** Join two adjacent tokens, omitting the space across a CJK boundary. */

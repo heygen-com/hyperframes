@@ -581,6 +581,9 @@ in `transcript.json`. If the project has caption HTML, it is patched
 automatically.
 
 Word-level transcripts get grouped into readable cues at sentence boundaries.
+For Chinese and Japanese, whisper.cpp token timestamps are preserved even for
+characters such as 𠮷. Caption export joins adjacent tokens at these characters
+without adding spaces.
 Exporting straight from an `.srt` or `.vtt` keeps that file's cue boundaries.
 Add `--preserve-cues` when the source `transcript.json` already holds finished
 cues with no internal spaces — single-word or CJK captions.
