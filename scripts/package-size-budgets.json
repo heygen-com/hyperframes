@@ -12,8 +12,8 @@
     "unpacked": 5783119
   },
   "@hyperframes/engine": {
-    "packed": 560644,
-    "unpacked": 1906154
+    "packed": 598000,
+    "unpacked": 2027354
   },
   "@hyperframes/gcp-cloud-run": {
     "packed": 49412,

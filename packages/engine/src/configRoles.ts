@@ -17,6 +17,7 @@ export const ENGINE_CONFIG_ROLES = {
   forceScreenshotExplicitlyOptedOut: "capture",
   windowsBeginFrame: "capture",
   staticFrameDedup: "capture",
+  prebakeStaticBlur: "capture",
   videoLayerPassthrough: "capture",
   useDrawElement: "capture",
   enableDrawElementWorkerEncode: "capture",
