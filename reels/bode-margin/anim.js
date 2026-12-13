@@ -141,10 +141,10 @@
   const Kof = (t) => {
     const x = ((t % DUR) + DUR) % DUR;
     let level = KA;
-    for (const [t0, t1, a, b] of KSEG) {
-      if (x >= t1) level = b;
-      else if (x > t0) return a + (b - a) * ez((x - t0) / (t1 - t0));
-    }
+    for (const [, t1, , b] of KSEG) if (x >= t1) level = b;
+    for (const [t0, t1, a, b] of KSEG)
+      for (const xx of [x, x - DUR])
+        if (xx > t0 && xx < t1) return a + (b - a) * ez((xx - t0) / (t1 - t0));
     return level;
   };
   const cm = (a, b) => [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]];
@@ -477,6 +477,10 @@
       pts.push([P.x0 + (n / NX) * P.w, P.y0 - DISP(yStepRoots(K, rts, tau)) * P.sc]);
     }
     line(pts, col, 5.5 * w1, 1, 12);
+    // the tracer: the response unfolds in time, one lap every 1.5 s (12 laps in the film), so the plot moves even while the knob rests
+    const nT = Math.round(((((t / 1.5) % 1) + 1) % 1) * NX);
+    line(pts.slice(Math.max(0, nT - 50), nT + 1), WHITE, 4 * w1, 0.9, 10);
+    dot(pts[nT][0], pts[nT][1], 9 * w1, WHITE, 1, 14);
     ctx.restore();
     glyph("y", P.x0 + 16, P.top + 14, 28, WHITE, 0.9);
     glyph("t", P.x0 + P.w - 12, P.y0 + 18, 26, WHITE, 0.9);

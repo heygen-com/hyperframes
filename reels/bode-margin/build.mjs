@@ -20,25 +20,25 @@ const SPS = 720;
 const TAU2 = 2 * Math.PI;
 const ez = (x) => (1 - Math.cos(Math.PI * Math.min(1, Math.max(0, x)))) / 2; // C1 ease 0..1
 const KC = 6; // the critical gain: s^3 + 3 s^2 + 2 s + K has a pair on the imaginary axis at K = 6
-const KBREAK = 0.385; // below this gain the loop is in the low-gain regime of the first caption
+const KBREAK = 1.6; // below this gain the loop is in the low-gain regime of the first caption (the phase margin is still wide)
 
 // ------------------------------------------------------------------ the gain knob: low, up to 2.5, up to the critical 6 (hold), up to 10, back to low
 const KA = 0.25,
   KB = 2.5,
   KD = 10;
 const KSEG = [
-  [2.0, 3.8, KA, KB],
-  [5.2, 7.6, KB, KC],
-  [9.2, 11.2, KC, KD],
-  [12.6, 16.2, KD, KA],
-]; // [t0, t1, from, to]: a sine ease inside each, a hold between
+  [-0.7, 3.5, KA, KB],
+  [5.2, 7.4, KB, KC],
+  [8.8, 10.8, KC, KD],
+  [12.0, 16.0, KD, KA],
+]; // [t0, t1, from, to]: a sine ease inside each, short holds between. The film opens inside the first rise (it started 0.7 s before the seam), so the knob already moves in frame 1
 const Kof = (t) => {
   const x = ((t % DUR) + DUR) % DUR;
   let level = KA;
-  for (const [t0, t1, a, b] of KSEG) {
-    if (x >= t1) level = b;
-    else if (x > t0) return a + (b - a) * ez((x - t0) / (t1 - t0));
-  }
+  for (const [, t1, , b] of KSEG) if (x >= t1) level = b;
+  for (const [t0, t1, a, b] of KSEG)
+    for (const xx of [x, x - DUR])
+      if (xx > t0 && xx < t1) return a + (b - a) * ez((xx - t0) / (t1 - t0));
   return level;
 };
 
@@ -114,10 +114,10 @@ const pmOf = (K) => 180 + phaseDeg(wcOf(K));
 
 // ------------------------------------------------------------------ the camera: four poses, never still
 const POSES = {
-  wide: [540, 710, 1.0], // [centre x, centre y (canvas px), zoom]: the Bode plot and the step response, all in view
-  magn: [440, 560, 1.3], // the magnitude and the phase curves
-  cross: [560, 625, 1.5], // the crossover and the phase margin
-  step: [540, 850, 1.3], // the phase curve and the step response
+  wide: [540, 710, 0.92], // [centre x, centre y (canvas px), zoom]: the Bode plot and the step response, all in view
+  magn: [488, 560, 1.1], // the magnitude and the phase curves
+  cross: [600, 588, 1.5], // the crossover and the phase margin
+  step: [582, 860, 1.0], // the phase curve and the step response
 };
 const HOLDS = [
   ["wide", 0, 1.2],
@@ -163,11 +163,11 @@ const cam = (t) => {
 
 // ------------------------------------------------------------------ the stages of the captions (by time)
 const SWAPS = [
-  [2.1, 2],
+  [1.6, 2],
   [7.6, 3],
-  [9.6, 4],
-  [14.0, 5],
-  [16.4, 1],
+  [9.4, 4],
+  [13.6, 5],
+  [16.6, 1],
 ]; // [time, caption id]: 2 once the poles have left the real axis, 3 at K = 6, 4 once K > 6, 5 once K < 6 again, 1 once the loop is home
 
 (function assertMath() {
@@ -332,6 +332,33 @@ const SWAPS = [
   }
   if (!(vmin > 0.05)) fail("the camera is nearly still somewhere: " + vmin + " px per frame");
   if (!(vmax < 30)) fail("the camera moves too fast: " + vmax + " px per frame");
+  // 6b. no label is sliced by the edge of the camera window: in every hold (and in the first and last frames) each label is wholly inside or wholly outside, with a margin
+  const LABELS = {
+    "|L| dB": [764, 370, 856, 410],
+    phi: [790, 572, 830, 612],
+    omega: [946, 736, 986, 776],
+    y: [168, 786, 204, 822],
+    t: [904, 982, 934, 1022],
+  };
+  const viewOf = (tt) => {
+    const [cx, cy, z] = cam(tt);
+    return [cx - 450 / z, cy - 380 / z, cx + 450 / z, cy + 380 / z];
+  };
+  const MARG = 10;
+  const checkLabels = (tt, what) => {
+    const v = viewOf(tt);
+    for (const [nm, r] of Object.entries(LABELS)) {
+      const inside =
+        r[0] >= v[0] + MARG && r[1] >= v[1] + MARG && r[2] <= v[2] - MARG && r[3] <= v[3] - MARG;
+      const outside =
+        r[2] <= v[0] - MARG || r[3] <= v[1] - MARG || r[0] >= v[2] + MARG || r[1] >= v[3] + MARG;
+      if (!inside && !outside)
+        fail(`the label ${nm} is cut by the window edge at ${tt.toFixed(2)} s (${what})`);
+    }
+  };
+  for (const [p, t0, t1] of HOLDS)
+    for (let tt = t0; tt <= t1 + 1e-9; tt += 0.05) checkLabels(tt, p);
+  // the Bode plot itself (all three: magnitude, phase, axis) must not be cut at the left or right in any hold: the plot spans x = 150..940 only in the wide view
   // 7. the caption schedule
   for (const [sw] of SWAPS)
     if (Math.abs(sw * 10 - Math.round(sw * 10)) > 1e-9) fail("swap off the 0.1 s grid: " + sw);

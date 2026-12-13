@@ -56,12 +56,12 @@ M834 80h400000v40h-400000z"/></svg></span></span></span><span class="vlist-s">â€
 </div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js"></script>
 <script>
-window.__CFG = {"DUR":18,"KA":0.25,"KSEG":[[2,3.8,0.25,2.5],[5.2,7.6,2.5,6],[9.2,11.2,6,10],[12.6,16.2,10,0.25]],"KC":6,"KD":10,"BODE":{"x0":170,"w":760},"MAG":{"top":372,"h":170,"hi":40,"lo":-60},"PH":{"top":574,"h":160,"hi":-80,"lo":-280},"PLOT":{"x0":170,"w":760,"y0":984,"sc":69,"T":12,"top":790,"h":250},"POSES":{"wide":[540,710,1],"magn":[440,560,1.3],"cross":[560,625,1.5],"step":[540,850,1.3]},"HOLDS":[["wide",0,1.2],["magn",2.4,5.2],["cross",6.4,9.2],["step",10.4,12],["magn",13.2,15],["wide",16.2,18]],"MOVES":[["wide","magn",1.2,2.4,"ez"],["magn","cross",5.2,6.4,"ezE"],["cross","step",9.2,10.4,"ez"],["step","magn",12,13.2,"ezE"],["magn","wide",15,16.2,"ez"]],"DRIFT":{"ax":14,"fx":2,"px":0.6,"ay":10,"fy":3,"py":1.9,"az":0.03,"fz":2,"pz":2.6},"SWAPS":[[2.1,2],[7.6,3],[9.6,4],[14,5],[16.4,1]],"CUES":[[2.1,"click","#bn2"],[2.3,"snap","#c2"],[7.6,"click","#bn3"],[7.8,"snap","#c3"],[9.6,"click","#bn4"],[9.8,"snap","#c4"],[14,"click","#bn5"],[14.2,"snap","#c5"],[16.4,"click","#bn1"],[16.6,"snap","#c1"]],"PA":[90,330,900,760],"PB":[90,1110,900,150]};
+window.__CFG = {"DUR":18,"KA":0.25,"KSEG":[[-0.7,3.5,0.25,2.5],[5.2,7.4,2.5,6],[8.8,10.8,6,10],[12,16,10,0.25]],"KC":6,"KD":10,"BODE":{"x0":170,"w":760},"MAG":{"top":372,"h":170,"hi":40,"lo":-60},"PH":{"top":574,"h":160,"hi":-80,"lo":-280},"PLOT":{"x0":170,"w":760,"y0":984,"sc":69,"T":12,"top":790,"h":250},"POSES":{"wide":[540,710,0.92],"magn":[488,560,1.1],"cross":[600,588,1.5],"step":[582,860,1]},"HOLDS":[["wide",0,1.2],["magn",2.4,5.2],["cross",6.4,9.2],["step",10.4,12],["magn",13.2,15],["wide",16.2,18]],"MOVES":[["wide","magn",1.2,2.4,"ez"],["magn","cross",5.2,6.4,"ezE"],["cross","step",9.2,10.4,"ez"],["step","magn",12,13.2,"ezE"],["magn","wide",15,16.2,"ez"]],"DRIFT":{"ax":14,"fx":2,"px":0.6,"ay":10,"fy":3,"py":1.9,"az":0.03,"fz":2,"pz":2.6},"SWAPS":[[1.6,2],[7.6,3],[9.4,4],[13.6,5],[16.6,1]],"CUES":[[1.6,"click","#bn2"],[1.8,"snap","#c2"],[7.6,"click","#bn3"],[7.8,"snap","#c3"],[9.4,"click","#bn4"],[9.6,"snap","#c4"],[13.6,"click","#bn5"],[13.8,"snap","#c5"],[16.6,"click","#bn1"],[16.8,"snap","#c1"]],"PA":[90,330,900,760],"PB":[90,1110,900,150]};
 // Timeline for "ONE KNOB, ONE MARGIN: THE BODE PLOT AND THE STEP RESPONSE" (18.0 s, a seamless loop).
 // The Bode plot (magnitude and phase), the crossover, the phase margin and the step response are drawn on a canvas from the time alone (hf-seek protocol) under a moving camera; the captions are GSAP.
 (function () {
   const CFG = window.__CFG;
-  const { DUR, KA, KSEG, KC, KD, BODE, MAG, PH, PLOT, POSES, HOLDS, MOVES, DRIFT, SWAPS, PA } = CFG;
+  const { DUR, KA, KSEG, BODE, MAG, PH, PLOT, POSES, HOLDS, MOVES, DRIFT, SWAPS, PA } = CFG;
   const tl = gsap.timeline({ paused: true });
   const ft = (target, from, to, at) =>
     tl.fromTo(target, from, Object.assign({ immediateRender: false }, to), at);
@@ -200,10 +200,10 @@ window.__CFG = {"DUR":18,"KA":0.25,"KSEG":[[2,3.8,0.25,2.5],[5.2,7.6,2.5,6],[9.2
   const Kof = (t) => {
     const x = ((t % DUR) + DUR) % DUR;
     let level = KA;
-    for (const [t0, t1, a, b] of KSEG) {
-      if (x >= t1) level = b;
-      else if (x > t0) return a + (b - a) * ez((x - t0) / (t1 - t0));
-    }
+    for (const [, t1, , b] of KSEG) if (x >= t1) level = b;
+    for (const [t0, t1, a, b] of KSEG)
+      for (const xx of [x, x - DUR])
+        if (xx > t0 && xx < t1) return a + (b - a) * ez((xx - t0) / (t1 - t0));
     return level;
   };
   const cm = (a, b) => [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]];
@@ -302,7 +302,6 @@ window.__CFG = {"DUR":18,"KA":0.25,"KSEG":[[2,3.8,0.25,2.5],[5.2,7.6,2.5,6],[9.2
   const WGRID = [];
   for (let i = 0; i <= NW; i++) WGRID.push(Math.pow(10, -1 + (2 * i) / NW));
 
-  const P_ = PLOT;
   const DISP = (v) => 1 + 1.8 * Math.tanh((v - 1) / 1.8); // the vertical axis of the step plot: linear near 0..1.5, softly compressed beyond, so a growing oscillation stays on the chart
   function tick(txt, x, y, color, a) {
     ctx.save();
@@ -537,6 +536,10 @@ window.__CFG = {"DUR":18,"KA":0.25,"KSEG":[[2,3.8,0.25,2.5],[5.2,7.6,2.5,6],[9.2
       pts.push([P.x0 + (n / NX) * P.w, P.y0 - DISP(yStepRoots(K, rts, tau)) * P.sc]);
     }
     line(pts, col, 5.5 * w1, 1, 12);
+    // the tracer: the response unfolds in time, one lap every 1.5 s (12 laps in the film), so the plot moves even while the knob rests
+    const nT = Math.round((((t / 1.5) % 1) + 1) % 1 * NX);
+    line(pts.slice(Math.max(0, nT - 50), nT + 1), WHITE, 4 * w1, 0.9, 10);
+    dot(pts[nT][0], pts[nT][1], 9 * w1, WHITE, 1, 14);
     ctx.restore();
     glyph("y", P.x0 + 16, P.top + 14, 28, WHITE, 0.9);
     glyph("t", P.x0 + P.w - 12, P.y0 + 18, 26, WHITE, 0.9);

@@ -65,7 +65,11 @@ def ez(x): return (1 - np.cos(np.pi * np.clip(x, 0, 1))) / 2
 def Kof(tt):
     k = np.full_like(tt, KA)
     for t0, t1, a_, b_ in KSEG:
-        k = np.where(tt >= t1, b_, np.where(tt > t0, a_ + (b_ - a_) * ez((tt - t0) / (t1 - t0)), k))
+        k = np.where(tt >= t1, b_, k)
+    for t0, t1, a_, b_ in KSEG:
+        for sh in (0.0, -float(sched["dur"])):
+            xx = tt + sh
+            k = np.where((xx > t0) & (xx < t1), a_ + (b_ - a_) * ez((xx - t0) / (t1 - t0)), k)
     return k
 GRID = 720
 tg = np.arange(DUR * GRID + 1) / GRID
