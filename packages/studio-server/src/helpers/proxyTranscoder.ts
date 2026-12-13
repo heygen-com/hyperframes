@@ -327,8 +327,8 @@ function keyVariant(variant: ProxyVariant, limitSeconds?: number, fromSeconds?: 
   return fromSeconds ? `${variant}@${fromSeconds}-${limitSeconds}s` : `${variant}@${limitSeconds}s`;
 }
 
-/** Where a copy of a cut that starts at `usedFromSeconds` may begin: a whole piece before it, so a seek to the cut's
- * first frame lands in the real picture. Earlier pieces are a held frame; none when the cut starts in the first. */
+/** Where a copy of a cut that starts at `usedFromSeconds` may begin: the piece edge at least a second before it, so a
+ * seek to the cut's first frame lands in the real picture. None when that is the first piece. */
 export function proxyWindowStart(usedFromSeconds: number): number | undefined {
   const from = Math.floor((usedFromSeconds - 1) / PROXY_CHUNK_SECONDS) * PROXY_CHUNK_SECONDS;
   return from >= PROXY_CHUNK_SECONDS ? from : undefined;
@@ -1201,11 +1201,10 @@ async function runFfmpeg(
   const gate = keepsAlpha ? ALPHA_PIECE_GATE : UNGATED;
   const encode: EncodeFn = async (target, range, pieceSignal, onEncoded) => {
     const threads = String(proxyEncodeThreads(keepsAlpha && range ? gate.size : 1));
-    // A piece before the window holds its first frame at 1 fps: one frame decoded, not the whole piece. Every piece
-    // of a windowed mp4 shares one timescale, or the join refuses the 1 fps pieces' timestamps.
-    const held =
-      range && fromSeconds !== undefined && range.startSeconds + range.lengthSeconds <= fromSeconds;
-    const windowed = fromSeconds !== undefined && !keepsAlpha ? WINDOW_TIMESCALE_ARGS : [];
+    // An mp4 piece before the window holds its first frame at 1 fps: one frame decoded, not the whole piece. Every
+    // piece of a windowed mp4 shares one timescale, or the join refuses the 1 fps pieces' timestamps.
+    const windowed = fromSeconds !== undefined && !keepsAlpha;
+    const held = windowed && range && range.startSeconds + range.lengthSeconds <= fromSeconds;
     await withBoundInput(source, (inputPath, extraFd) =>
       spawnFfmpeg(
         ffmpegPath,
@@ -1230,7 +1229,7 @@ async function runFfmpeg(
           threads,
           ...(held ? [] : KEYFRAME_EVERY_SECOND_ARGS),
           ...(keepsAlpha ? VP8_ARGS : H264_ARGS),
-          ...windowed,
+          ...(windowed ? WINDOW_TIMESCALE_ARGS : []),
           "-threads",
           threads,
           target,
