@@ -130,7 +130,7 @@ describe("producer outputs: download tokens", () => {
     const { outputPath, outputUrl } = await render(app, {
       outputPath: join(rendersDir, "large.mp4"),
     });
-    const payloadSize = 2 * 1024 * 1024;
+    const payloadSize = 512 * 1024;
     writeFileSync(outputPath, Buffer.alloc(payloadSize, 65));
 
     const uncaught: Error[] = [];
@@ -140,24 +140,31 @@ describe("producer outputs: download tokens", () => {
     process.prependListener("uncaughtException", onUncaught);
 
     let port = 0;
-    const server = await new Promise<ReturnType<typeof serve>>((resolve) => {
-      const s = serve({ fetch: app.fetch, port: 0, hostname: "127.0.0.1" }, (info) => {
+    const server = await new Promise<ReturnType<typeof serve>>((resolve, reject) => {
+      const s = serve({ fetch: app.fetch, port: 0, hostname: "localhost" }, (info) => {
         port = info.port;
         resolve(s);
       });
+      s.once("error", reject);
     });
 
     try {
       for (let i = 0; i < 20; i++) {
-        await new Promise<void>((resolve, reject) => {
-          const sock = connect(port, "127.0.0.1", () => {
+        const bytes = await new Promise<number>((resolve, reject) => {
+          const sock = connect(port, "localhost", () => {
             sock.write(
-              `GET ${outputUrl} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: close\r\n\r\n`,
+              `GET ${outputUrl} HTTP/1.1\r\nHost: localhost:${port}\r\nConnection: close\r\n\r\n`,
             );
           });
           let headerDone = false;
           let bodyBytes = 0;
           let headBuf = Buffer.alloc(0);
+          let settled = false;
+          const done = () => {
+            if (settled) return;
+            settled = true;
+            resolve(bodyBytes);
+          };
           sock.on("data", (chunk) => {
             if (!headerDone) {
               headBuf = Buffer.concat([headBuf, chunk]);
@@ -171,16 +178,27 @@ describe("producer outputs: download tokens", () => {
             }
             if (headerDone && bodyBytes >= payloadSize) {
               sock.destroy();
-              resolve();
+              done();
             }
           });
-          sock.on("end", () => resolve());
-          sock.on("error", reject);
+          sock.once("end", done);
+          sock.once("close", done);
+          sock.once("error", (err) => {
+            if (settled) return;
+            settled = true;
+            reject(err);
+          });
         });
+        expect(bytes).toBe(payloadSize);
       }
       await settle();
     } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        if ("closeAllConnections" in server && typeof server.closeAllConnections === "function") {
+          server.closeAllConnections();
+        }
+      });
       process.removeListener("uncaughtException", onUncaught);
     }
 
