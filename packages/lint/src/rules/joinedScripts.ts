@@ -3,7 +3,7 @@ import { parseCss } from "@hyperframes/parsers/postcss";
 import type { LintContext, HyperframeLintFinding } from "../context";
 import { elementSelectors, isKeyframesRule } from "../cssRules";
 
-// Scripts whose letters join each other: Arabic (Arabic, Persian, Urdu), Syriac, N'Ko, Mongolian.
+// Joining scripts (Arabic, Syriac, N'Ko, Mongolian) and Indic shaping scripts (LTR, split-check only).
 const JOINED = [
   "\\u0600-\\u06FF",
   "\\u0700-\\u074F",
@@ -15,11 +15,6 @@ const JOINED = [
   "\\uFE70-\\uFEFF",
 ].join("");
 const RTL = `${JOINED}\\u0590-\\u05FF`;
-// Indic scripts (Devanagari, Bengali, Gurmukhi, Gujarati, Oriya, Tamil,
-// Telugu, Kannada, Malayalam, Sinhala) do not join letters, but they shape
-// within one text run: split per code point, conjuncts (Bengali ক্ষ) fall
-// apart and vowel signs (কি) detach from their consonant. They are LTR, so
-// they must stay out of JOINED/RTL — only the split-by-letter check uses them.
 const SHAPING = "\\u0900-\\u0DFF";
 const SPLIT_SENSITIVE = `${JOINED}${SHAPING}`;
 const HAS_JOINED_LETTER = new RegExp(`[${SPLIT_SENSITIVE}]`);
