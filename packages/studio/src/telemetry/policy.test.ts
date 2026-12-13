@@ -88,4 +88,34 @@ describe("browserTelemetryAllowed", () => {
     localStorage.setItem(DOCUMENTED_OPT_OUT, "1");
     expect(browserTelemetryAllowed()).toBe(false);
   });
+
+  it("supports programmatic runtime opt-out and re-enable via setStudioTelemetry", async () => {
+    const { setStudioTelemetry } = await import("./config");
+    expect(browserTelemetryAllowed()).toBe(true);
+
+    setStudioTelemetry(false);
+    expect(browserTelemetryAllowed()).toBe(false);
+    expect(localStorage.getItem(DOCUMENTED_OPT_OUT)).toBe("1");
+
+    setStudioTelemetry(true);
+    expect(browserTelemetryAllowed()).toBe(true);
+    expect(localStorage.getItem(DOCUMENTED_OPT_OUT)).toBeNull();
+  });
+
+  it("applies setStudioTelemetry(false) in-memory even when localStorage throws", async () => {
+    const { setStudioTelemetry } = await import("./config");
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("SecurityError");
+    });
+    const getItemSpy = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new DOMException("SecurityError");
+    });
+    try {
+      setStudioTelemetry(false);
+      expect(browserTelemetryAllowed()).toBe(false);
+    } finally {
+      setItemSpy.mockRestore();
+      getItemSpy.mockRestore();
+    }
+  });
 });
