@@ -2268,6 +2268,17 @@ export async function pollHfReadyForSession(
   }
 }
 
+const INITIAL_POLL_INTERVAL_MS = 10;
+
+function createPollBackoff(maxIntervalMs: number): () => number {
+  let nextMs = Math.min(maxIntervalMs, INITIAL_POLL_INTERVAL_MS);
+  return () => {
+    const delay = nextMs;
+    nextMs = Math.min(maxIntervalMs, Math.max(nextMs * 2, INITIAL_POLL_INTERVAL_MS));
+    return delay;
+  };
+}
+
 export async function pollHfReady(
   page: Page,
   timeoutMs: number,
@@ -2281,6 +2292,7 @@ export async function pollHfReady(
   // round-trips per failed render. One diagnostic per second is enough.
   const DIAGNOSTIC_INTERVAL_MS = 1_000;
   const deadline = Date.now() + timeoutMs;
+  const nextPollDelay = createPollBackoff(intervalMs);
   let lastDiagnosticAt = 0;
 
   const stateExpr = `typeof window.__hfStartupError === "string" ? window.__hfStartupError : ${readyExpr}`;
@@ -2322,7 +2334,7 @@ export async function pollHfReady(
       }
     }
 
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    await new Promise((resolve) => setTimeout(resolve, nextPollDelay()));
   }
 
   const diag = await evaluateHfDiagnostic(page);
@@ -2590,6 +2602,7 @@ export async function pollSubCompositionTimelines(
   })()`;
   const start = Date.now();
   const deadline = start + timeoutMs;
+  const nextPollDelay = createPollBackoff(intervalMs);
   let ready = false;
   let scriptFailureBail = false;
   let lastAnswerOutlastedDeadline = false;
@@ -2631,7 +2644,7 @@ export async function pollSubCompositionTimelines(
       );
       break;
     }
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    await new Promise((resolve) => setTimeout(resolve, nextPollDelay()));
   }
   if (lastAnswerOutlastedDeadline) ready = Boolean(await page.evaluate(expression));
   // Skipped known ids still count: if one is still unregistered, report the timeout again.
@@ -2700,9 +2713,10 @@ export async function pollVideosReady(
     );
   };
   const deadline = Date.now() + timeoutMs;
+  const nextPollDelay = createPollBackoff(intervalMs);
   while (Date.now() < deadline) {
     if (await check()) return true;
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    await new Promise((resolve) => setTimeout(resolve, nextPollDelay()));
   }
   return check();
 }
@@ -2747,9 +2761,10 @@ export async function pollImagesReady(
     );
   };
   const deadline = Date.now() + timeoutMs;
+  const nextPollDelay = createPollBackoff(intervalMs);
   while (Date.now() < deadline) {
     if (await check()) return true;
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    await new Promise((resolve) => setTimeout(resolve, nextPollDelay()));
   }
   return check();
 }
