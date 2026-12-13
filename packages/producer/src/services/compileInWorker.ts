@@ -63,73 +63,179 @@ function tryQuietly(action: () => void): void {
   }
 }
 
+function endTrackedChildren(children: Map<number, string | undefined>, signal: boolean): void {
+  for (const [pid, output] of children) {
+    if (signal) tryQuietly(() => process.kill(pid, "SIGKILL"));
+    if (output) tryQuietly(() => rmSync(output, { force: true }));
+  }
+  children.clear();
+}
+
+function envFingerprint(): string {
+  return Object.entries(process.env)
+    .filter(([, value]) => value !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([key, value]) => `${key}=${value}`)
+    .join("\0");
+}
+
 interface IdleCompileWorker {
   thread: Worker;
   uses: number;
+  envKey: string;
+  children: Map<number, string | undefined>;
   idleTimer: ReturnType<typeof setTimeout>;
+  advisoryTimer: ReturnType<typeof setTimeout> | undefined;
+  onIdleMessage: (message: WorkerMessage) => void;
   onIdleExit: () => void;
   onIdleError: () => void;
+  retiring: boolean;
+  terminateNow: () => Promise<void>;
 }
 
 const idleWorkers = new Map<string, IdleCompileWorker>();
+const retiringWorkers = new Set<IdleCompileWorker>();
 let idleExitHookRegistered = false;
 
-function evictIdleWorker(entry: string, terminate: boolean): Promise<void> | undefined {
+function detachIdleWorker(parked: IdleCompileWorker): void {
+  clearTimeout(parked.idleTimer);
+  if (parked.advisoryTimer) {
+    clearTimeout(parked.advisoryTimer);
+    parked.advisoryTimer = undefined;
+  }
+  parked.thread.off("message", parked.onIdleMessage);
+  parked.thread.off("exit", parked.onIdleExit);
+  parked.thread.off("error", parked.onIdleError);
+}
+
+function terminateIdleWorker(parked: IdleCompileWorker, killThread: boolean): Promise<void> {
+  detachIdleWorker(parked);
+  retiringWorkers.delete(parked);
+  endTrackedChildren(parked.children, true);
+  if (!killThread) return Promise.resolve();
+  return parked.thread.terminate().then(
+    () => undefined,
+    () => undefined,
+  );
+}
+
+function evictIdleWorker(entry: string, killThread: boolean): Promise<void> | undefined {
   const parked = idleWorkers.get(entry);
   if (!parked) return undefined;
   idleWorkers.delete(entry);
-  clearTimeout(parked.idleTimer);
-  parked.thread.off("exit", parked.onIdleExit);
-  parked.thread.off("error", parked.onIdleError);
-  if (terminate) {
-    return parked.thread.terminate().then(
-      () => undefined,
-      () => undefined,
-    );
-  }
-  return undefined;
+  return terminateIdleWorker(parked, killThread);
 }
 
-function takeIdleWorker(entry: string): { thread: Worker; uses: number } | undefined {
+function retireParkedWorker(entry: string): void {
+  const parked = idleWorkers.get(entry);
+  if (!parked) return;
+  idleWorkers.delete(entry);
+  clearTimeout(parked.idleTimer);
+  parked.retiring = true;
+  retiringWorkers.add(parked);
+}
+
+function takeIdleWorker(
+  entry: string,
+  envKey: string,
+): { thread: Worker; uses: number } | undefined {
   const parked = idleWorkers.get(entry);
   if (!parked) return undefined;
-  void evictIdleWorker(entry, false);
+  if (parked.envKey !== envKey) {
+    void evictIdleWorker(entry, true);
+    return undefined;
+  }
+  if (parked.children.size > 0) {
+    // Keep leftover advisory probes off the next compile's semaphore; retire on their grace timer.
+    retireParkedWorker(entry);
+    return undefined;
+  }
+  idleWorkers.delete(entry);
+  detachIdleWorker(parked);
   parked.thread.ref();
   return { thread: parked.thread, uses: parked.uses + 1 };
 }
 
-function parkIdleWorker(entry: string, thread: Worker, uses: number): void {
-  if (!idleExitHookRegistered) {
-    idleExitHookRegistered = true;
-    onProcessExit(() => {
-      for (const key of [...idleWorkers.keys()]) void evictIdleWorker(key, true);
-    });
-  }
+function registerIdleExitHook(): void {
+  if (idleExitHookRegistered) return;
+  idleExitHookRegistered = true;
+  onProcessExit(() => {
+    for (const key of [...idleWorkers.keys()]) void evictIdleWorker(key, true);
+    for (const worker of [...retiringWorkers]) void worker.terminateNow();
+  });
+}
+
+function parkIdleWorker(
+  entry: string,
+  thread: Worker,
+  uses: number,
+  envKey: string,
+  children: Map<number, string | undefined>,
+  isScratch: (path: string) => boolean,
+): void {
+  registerIdleExitHook();
   void evictIdleWorker(entry, true);
   while (idleWorkers.size >= MAX_IDLE_ENTRIES) {
     const oldest = idleWorkers.keys().next().value;
     if (oldest === undefined) break;
     void evictIdleWorker(oldest, true);
   }
-  const onIdleExit = () => {
-    if (idleWorkers.get(entry)?.thread === thread) void evictIdleWorker(entry, false);
+  const killThis = (killThread: boolean): Promise<void> => {
+    if (idleWorkers.get(entry) === parked) idleWorkers.delete(entry);
+    return terminateIdleWorker(parked, killThread);
   };
-  const onIdleError = () => {
-    if (idleWorkers.get(entry)?.thread === thread) void evictIdleWorker(entry, true);
+  const scheduleAdvisoryEnd = () => {
+    if (parked.advisoryTimer) return;
+    parked.advisoryTimer = setTimeout(() => {
+      parked.advisoryTimer = undefined;
+      void killThis(true);
+    }, ADVISORY_GRACE_MS);
+    parked.advisoryTimer.unref();
   };
-  const idleTimer = setTimeout(() => {
-    if (idleWorkers.get(entry)?.thread === thread) void evictIdleWorker(entry, true);
-  }, IDLE_WORKER_TTL_MS);
+  const onIdleMessage = ({ type, pid, output }: WorkerMessage) => {
+    if (pid === undefined) return;
+    if (type === "child") {
+      parked.children.set(pid, output && isScratch(output) ? output : undefined);
+      scheduleAdvisoryEnd();
+    } else if (type === "childExit") {
+      parked.children.delete(pid);
+      if (parked.children.size === 0 && parked.advisoryTimer && !parked.retiring) {
+        clearTimeout(parked.advisoryTimer);
+        parked.advisoryTimer = undefined;
+      }
+    }
+  };
+  const onIdleExit = () => void killThis(false);
+  const onIdleError = () => void killThis(true);
+  const idleTimer = setTimeout(() => void killThis(true), IDLE_WORKER_TTL_MS);
   idleTimer.unref();
+  const parked: IdleCompileWorker = {
+    thread,
+    uses,
+    envKey,
+    children,
+    idleTimer,
+    advisoryTimer: undefined,
+    onIdleMessage,
+    onIdleExit,
+    onIdleError,
+    retiring: false,
+    terminateNow: () => killThis(true),
+  };
+  if (children.size > 0) scheduleAdvisoryEnd();
+  thread.on("message", onIdleMessage);
   thread.once("exit", onIdleExit);
   thread.once("error", onIdleError);
   thread.unref();
-  idleWorkers.set(entry, { thread, uses, idleTimer, onIdleExit, onIdleError });
+  idleWorkers.set(entry, parked);
 }
 
-/** Terminates any parked warm compile workers (useful in tests and graceful shutdown). */
+/** Terminates any parked or retiring compile workers and kills their leftover child processes. */
 export async function drainIdleCompileWorkers(): Promise<void> {
-  const pending = [...idleWorkers.keys()].map((key) => evictIdleWorker(key, true));
+  const pending = [
+    ...[...idleWorkers.keys()].map((key) => evictIdleWorker(key, true)),
+    ...[...retiringWorkers].map((worker) => worker.terminateNow()),
+  ];
   await Promise.all(pending);
 }
 
@@ -188,52 +294,46 @@ function createScratchMatcher(roots: readonly string[]): (path: string) => boole
     });
 }
 
-/**
- * {@link compileForRender} on a worker thread. Reuses a warm thread across clean compiles while
- * terminating the thread on timeout, abort, or error so the parent stays responsive.
- */
-export async function compileForRenderInWorker(
-  projectDir: string,
-  htmlPath: string,
-  downloadDir: string,
-  options: CompileForRenderOptions = {},
-  worker: { entry?: string; timeoutMs?: number } = {},
-): Promise<CompiledComposition> {
-  const { log, abortSignal, ...cloneable } = options;
-  const entry = resolveCompileWorkerEntry(worker.entry, log);
-  if (!entry) return compileForRender(projectDir, htmlPath, downloadDir, options);
-  abortSignal?.throwIfAborted();
-  const timeoutMs = worker.timeoutMs ?? compileTimeoutMs();
-  const payload = {
-    projectDir,
-    htmlPath,
-    downloadDir,
-    options: cloneable,
-    emptyFolder: ffmpegCwd() !== undefined,
-    reusable: true,
-  };
+class WarmWorkerExitedError extends Error {
+  constructor(code: number) {
+    super(`The compile worker exited with code ${code} before answering`);
+    this.name = "WarmWorkerExitedError";
+  }
+}
 
+interface CompileWorkerPayload {
+  projectDir: string;
+  htmlPath: string;
+  downloadDir: string;
+  options: Omit<CompileForRenderOptions, "log" | "abortSignal">;
+  emptyFolder: boolean;
+  reusable: boolean;
+}
+
+function runCompileAttempt(
+  entry: string,
+  payload: CompileWorkerPayload,
+  options: CompileForRenderOptions,
+  timeoutMs: number,
+  envKey: string,
+  warm: { thread: Worker; uses: number } | undefined,
+): Promise<CompiledComposition> {
+  const { log, abortSignal } = options;
   return new Promise<CompiledComposition>((resolve, reject) => {
-    const warm = takeIdleWorker(entry);
     const thread = warm ? warm.thread : new Worker(entry, { workerData: payload });
     const uses = warm ? warm.uses : 1;
     const children = new Map<number, string | undefined>();
     const isScratch = createScratchMatcher(
-      [downloadDir, options.animatedGifCacheDir].flatMap((dir) => (dir ? [resolvePath(dir)] : [])),
+      [payload.downloadDir, options.animatedGifCacheDir].flatMap((dir) =>
+        dir ? [resolvePath(dir)] : [],
+      ),
     );
-    const endChildren = (signal: boolean) => {
-      for (const [pid, output] of children) {
-        if (signal) tryQuietly(() => process.kill(pid, "SIGKILL"));
-        if (output) tryQuietly(() => rmSync(output, { force: true }));
-      }
-      children.clear();
-    };
-    const offProcessExit = onProcessExit(() => endChildren(true));
+    const offProcessExit = onProcessExit(() => endTrackedChildren(children, true));
     let retireTimer: ReturnType<typeof setTimeout> | undefined;
     let exited = false;
     const endThread = () => {
       retireTimer = undefined;
-      endChildren(true);
+      endTrackedChildren(children, true);
       if (!exited) void thread.terminate();
     };
     let settled = false;
@@ -252,7 +352,7 @@ export async function compileForRenderInWorker(
       retireTimer.unref();
     };
     const stop = () => {
-      thread.postMessage({ type: "abort" });
+      tryQuietly(() => thread.postMessage({ type: "abort" }));
       scheduleEnd(TERMINATE_GRACE_MS);
     };
     const timer = setTimeout(() => {
@@ -275,7 +375,6 @@ export async function compileForRenderInWorker(
       thread.off("error", onError);
       thread.off("exit", onExit);
       offProcessExit();
-      children.clear();
     };
     const onChildMessage = ({ type, pid, output }: WorkerMessage) => {
       if (pid === undefined) return;
@@ -285,7 +384,9 @@ export async function compileForRenderInWorker(
     const onResult = (compiled: CompiledComposition, reusable: boolean | undefined) => {
       if (settle(() => resolve(compiled)) && reusable && uses < MAX_COMPILES_PER_WORKER) {
         detachRequest();
-        parkIdleWorker(entry, thread, uses);
+        const remainingChildren = new Map(children);
+        children.clear();
+        parkIdleWorker(entry, thread, uses, envKey, remainingChildren, isScratch);
       } else {
         retire(ADVISORY_GRACE_MS);
       }
@@ -297,7 +398,7 @@ export async function compileForRenderInWorker(
         onResult(message.compiled, message.reusable);
       } else if (message.type === "error" && message.error) {
         settle(() => reject(rebuildError(message.error!)));
-        thread.postMessage({ type: "abort" });
+        tryQuietly(() => thread.postMessage({ type: "abort" }));
         retire(TERMINATE_GRACE_MS);
       }
     };
@@ -307,9 +408,13 @@ export async function compileForRenderInWorker(
       clearTimeout(retireTimer);
       retireTimer = undefined;
       offProcessExit();
-      endChildren(false);
+      endTrackedChildren(children, false);
       settle(() =>
-        reject(new Error(`The compile worker exited with code ${code} before answering`)),
+        reject(
+          warm
+            ? new WarmWorkerExitedError(code)
+            : new Error(`The compile worker exited with code ${code} before answering`),
+        ),
       );
     };
 
@@ -317,6 +422,48 @@ export async function compileForRenderInWorker(
     thread.on("message", onChildMessage);
     thread.on("error", onError);
     thread.on("exit", onExit);
-    if (warm) thread.postMessage({ type: "compile", ...payload });
+    if (warm) {
+      try {
+        thread.postMessage({ type: "compile", ...payload });
+      } catch {
+        onExit(1);
+      }
+    }
   });
+}
+
+/**
+ * {@link compileForRender} on a worker thread. Reuses a warm thread across clean compiles while
+ * terminating the thread on timeout, abort, or error so the parent stays responsive.
+ */
+export async function compileForRenderInWorker(
+  projectDir: string,
+  htmlPath: string,
+  downloadDir: string,
+  options: CompileForRenderOptions = {},
+  worker: { entry?: string; timeoutMs?: number } = {},
+): Promise<CompiledComposition> {
+  const { log, abortSignal, ...cloneable } = options;
+  const entry = resolveCompileWorkerEntry(worker.entry, log);
+  if (!entry) return compileForRender(projectDir, htmlPath, downloadDir, options);
+  abortSignal?.throwIfAborted();
+  const timeoutMs = worker.timeoutMs ?? compileTimeoutMs();
+  const payload: CompileWorkerPayload = {
+    projectDir,
+    htmlPath,
+    downloadDir,
+    options: cloneable,
+    emptyFolder: ffmpegCwd() !== undefined,
+    reusable: true,
+  };
+  const envKey = envFingerprint();
+  const warm = takeIdleWorker(entry, envKey);
+  if (warm) {
+    try {
+      return await runCompileAttempt(entry, payload, options, timeoutMs, envKey, warm);
+    } catch (error) {
+      if (!(error instanceof WarmWorkerExitedError) || abortSignal?.aborted) throw error;
+    }
+  }
+  return runCompileAttempt(entry, payload, options, timeoutMs, envKey, undefined);
 }

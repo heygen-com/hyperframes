@@ -292,4 +292,106 @@ if (!r.html.includes("<p>exit</p>")) process.exit(2);
     // Must exit promptly after compile instead of waiting out the 60s idle TTL.
     expect(performance.now() - began).toBeLessThan(10_000);
   }, 20_000);
+
+  it("kills leftover child processes from a clean reusable compile when drained and avoids reusing busy workers", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-compile-parked-child-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const running = (pidFile: string) =>
+      spawnSync("ps", ["-o", "stat=", "-p", readFileSync(join(dir, pidFile), "utf8")], {
+        encoding: "utf8",
+      })
+        .stdout.trim()
+        .replace(/^Z.*/, "");
+
+    const first = await compileForRenderInWorker(
+      "child-reusable",
+      "x.html",
+      dir,
+      {},
+      { entry: FAKE },
+    );
+    expect(first.html).toBe("<p>ok</p>");
+    const pid = Number(readFileSync(join(dir, "child.pid"), "utf8"));
+    cleanups.push(() => {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {}
+    });
+
+    // While the first compile's child is still alive, a second compile must not share its thread.
+    const postSpy = vi.spyOn(Worker.prototype, "postMessage");
+    cleanups.push(() => postSpy.mockRestore());
+    const second = await compileForRenderInWorker("env-probe", "x.html", dir, {}, { entry: FAKE });
+    expect(second.html).toBeTypeOf("string");
+    const compilePosts = postSpy.mock.calls.filter(
+      ([msg]) => (msg as { type?: string })?.type === "compile",
+    );
+    expect(compilePosts).toHaveLength(0);
+
+    await drainIdleCompileWorkers();
+    await vi.waitFor(() => expect(running("child.pid")).toBe(""), {
+      timeout: 5_000,
+      interval: 100,
+    });
+  }, 15_000);
+
+  it("tracks and kills child processes spawned after a reusable compile has already returned", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-compile-late-child-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const running = (pidFile: string) =>
+      spawnSync("ps", ["-o", "stat=", "-p", readFileSync(join(dir, pidFile), "utf8")], {
+        encoding: "utf8",
+      })
+        .stdout.trim()
+        .replace(/^Z.*/, "");
+
+    await compileForRenderInWorker("child-after-result", "x.html", dir, {}, { entry: FAKE });
+    await vi.waitFor(() => expect(existsSync(join(dir, "late.pid"))).toBe(true), {
+      timeout: 5_000,
+      interval: 25,
+    });
+    const pid = Number(readFileSync(join(dir, "late.pid"), "utf8"));
+    cleanups.push(() => {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {}
+    });
+
+    await drainIdleCompileWorkers();
+    await vi.waitFor(() => expect(running("late.pid")).toBe(""), { timeout: 5_000, interval: 100 });
+  }, 15_000);
+
+  it("retries once on a fresh worker when a parked warm worker exits before answering", async () => {
+    const first = await compileForRenderInWorker(
+      "die-on-reuse",
+      "x.html",
+      "d",
+      {},
+      { entry: FAKE },
+    );
+    expect(first.html).toBe("<p>first</p>");
+    const second = await compileForRenderInWorker(
+      "die-on-reuse",
+      "x.html",
+      "d",
+      {},
+      { entry: FAKE },
+    );
+    expect(second.html).toBe("<p>first</p>");
+  }, 15_000);
+
+  it("replaces a parked worker when process.env changes between compiles", async () => {
+    const prev = process.env.HYPERFRAMES_GSAP_BASE_URL;
+    cleanups.push(() => {
+      if (prev === undefined) delete process.env.HYPERFRAMES_GSAP_BASE_URL;
+      else process.env.HYPERFRAMES_GSAP_BASE_URL = prev;
+    });
+    process.env.HYPERFRAMES_GSAP_BASE_URL = "https://cdn-a.invalid";
+    const first = await compileForRenderInWorker("env-probe", "x.html", "d", {}, { entry: FAKE });
+    expect(first.html).toBe("https://cdn-a.invalid");
+
+    process.env.HYPERFRAMES_GSAP_BASE_URL = "https://cdn-b.invalid";
+    const second = await compileForRenderInWorker("env-probe", "x.html", "d", {}, { entry: FAKE });
+    expect(second.html).toBe("https://cdn-b.invalid");
+  }, 15_000);
 });
