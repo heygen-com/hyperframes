@@ -117,10 +117,8 @@ interface KeptLaunch {
 
 const keptLaunches = new WeakMap<Browser, KeptLaunch>();
 
-/** Reads a launched Chrome's stderr, which nothing else drains, keeping its last lines and how it was started, so a
- * later death can say what it printed and be started again on its own. */
+// Nothing else drains a launched Chrome's stderr, and a full pipe would stall it.
 export function keepChromeLaunch(browser: Browser, env?: NodeJS.ProcessEnv): void {
-  // optional: a stand-in browser may have no process() (absorbBrowserPipeErrors reads it the same way)
   const child = browser.process?.();
   if (!child?.stderr) return;
   const kept: KeptLaunch = {
@@ -135,8 +133,6 @@ export function keepChromeLaunch(browser: Browser, env?: NodeJS.ProcessEnv): voi
   keptLaunches.set(browser, kept);
 }
 
-/** For a kept Chrome that died after its launch: its exit named, its last stderr lines and, when it died on its own (a
- * failing code, no signal: never a close or kill of ours), how it ends when started again alone; "" if never kept. */
 export async function explainChromeExit(
   browser: Browser,
   { exitCode, signalCode }: { exitCode: number | null; signalCode: NodeJS.Signals | null },
@@ -145,9 +141,9 @@ export async function explainChromeExit(
   const kept = keptLaunches.get(browser);
   if (!kept) return "";
   const lines = tail(kept.stderr);
-  const failed = exitCode !== null && exitCode !== 0 && signalCode === null;
+  const diedOnItsOwn = exitCode !== null && exitCode !== 0 && signalCode === null;
   const alone =
-    failed &&
+    diedOnItsOwn &&
     (await diagnoseChromeStartup(kept.executablePath, kept.args, { env: kept.env, platform }));
   return [nameChromeExit(exitCode, platform), lines && `stderr:\n${lines}`, alone]
     .filter(Boolean)
