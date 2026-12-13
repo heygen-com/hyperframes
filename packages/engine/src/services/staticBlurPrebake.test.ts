@@ -428,9 +428,183 @@ describe("prebakeStaticSoftwareBlurs (real Chromium + real GSAP)", () => {
         360,
       );
       expect(bakedAtStart["moving-left"]).toBe(false);
-      expect(bakedAtStart["static-wash"]).toBe(true);
+      // Multi-seek verification detects the night class toggle at t >= 0.5 up front.
+      expect(bakedAtStart["static-wash"]).toBe(false);
       expect(bakedFlags["moving-left"]).toBe(false);
       expect(bakedFlags["static-wash"]).toBe(false);
+      expect(minPsnr, `per-frame PSNRs: ${psnrs.join(", ")}`).toBeGreaterThanOrEqual(45);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("rejects ancestor CSS @keyframes and WAAPI element.animate() width animations and preserves live-blur parity", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-static-blur-anim-anc-"));
+    const siteDir = join(dir, "site");
+    try {
+      mkdirSync(siteDir, { recursive: true });
+      writeFileSync(
+        join(siteDir, "index.html"),
+        `<!doctype html>
+<html>
+<head>
+<style>
+  @keyframes widen { from { width: 500px; } to { width: 900px; } }
+  body { margin: 0; width: 1000px; height: 1100px; position: relative; overflow: hidden; }
+  .stage { position: absolute; inset: 0; background: #f5f0e8; }
+  .wrap-kf { position: absolute; left: 20px; top: 20px; height: 500px; animation: widen 1s linear paused both; }
+  .wrap-waapi { position: absolute; left: 20px; top: 560px; width: 500px; height: 500px; }
+  .fill { position: absolute; inset: 0; filter: blur(80px); opacity: 0.55; background: #2b6cb0; }
+</style>
+</head>
+<body>
+  <div class="stage"></div>
+  <div id="wrap-kf" class="wrap-kf"><div id="kf-blur" class="fill"></div></div>
+  <div id="wrap-waapi" class="wrap-waapi"><div id="waapi-blur" class="fill"></div></div>
+  <script>
+    const waapiWrap = document.getElementById("wrap-waapi");
+    const waapiAnim = waapiWrap.animate([{ width: "500px" }, { width: "900px" }], {
+      duration: 1000,
+      easing: "linear",
+      fill: "both",
+    });
+    waapiAnim.pause();
+    const kfWrap = document.getElementById("wrap-kf");
+    window.__hf = {
+      duration: 1,
+      seek: (t) => {
+        for (const a of kfWrap.getAnimations()) a.currentTime = t * 1000;
+        waapiAnim.currentTime = t * 1000;
+      },
+    };
+  </script>
+</body>
+</html>`,
+      );
+
+      const { minPsnr, psnrs, bakedAtStart, bakedFlags } = await measureRenderedParityPsnr(
+        siteDir,
+        [0, 0.25, 0.75, 0.25, 0],
+        1000,
+        1100,
+      );
+      expect(bakedAtStart["kf-blur"]).toBe(false);
+      expect(bakedAtStart["waapi-blur"]).toBe(false);
+      expect(bakedFlags["kf-blur"]).toBe(false);
+      expect(bakedFlags["waapi-blur"]).toBe(false);
+      expect(minPsnr, `per-frame PSNRs: ${psnrs.join(", ")}`).toBeGreaterThanOrEqual(45);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("rejects sibling flex layout shifts, sibling-combinator color changes, and style-tag mutations", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-static-blur-related-"));
+    const siteDir = join(dir, "site");
+    try {
+      mkdirSync(siteDir, { recursive: true });
+      writeFileSync(
+        join(siteDir, "index.html"),
+        `<!doctype html>
+<html>
+<head>
+<style id="dyn-style">.style-target { background: #d96b43; }</style>
+<style>
+  body { margin: 0; width: 1000px; height: 600px; position: relative; overflow: hidden; }
+  .stage { position: absolute; inset: 0; background: #f5f0e8; }
+  .flex-col { position: absolute; inset: 0; display: flex; flex-direction: column; }
+  .sib-spacer { height: 100px; flex: 0 0 auto; }
+  .flex-blur { position: relative; flex: 1 1 auto; width: 900px; filter: blur(80px); opacity: 0.3; background: #2b6cb0; }
+  .sib-toggle.on ~ .sib-blur { background: #1a365d; }
+  .sib-blur { position: absolute; left: 50px; top: 50px; width: 900px; height: 500px; filter: blur(80px); opacity: 0.3; background: #c05621; }
+  .style-target { position: absolute; left: 50px; top: 50px; width: 900px; height: 500px; filter: blur(80px); opacity: 0.3; }
+</style>
+</head>
+<body>
+  <div class="stage"></div>
+  <div class="flex-col">
+    <div id="sib-spacer" class="sib-spacer"></div>
+    <div id="flex-blur" class="flex-blur"></div>
+  </div>
+  <div id="sib-toggle" class="sib-toggle"></div>
+  <div id="sib-blur" class="sib-blur"></div>
+  <div id="style-target" class="style-target"></div>
+  <script>
+    const spacer = document.getElementById("sib-spacer");
+    const toggle = document.getElementById("sib-toggle");
+    const dynStyle = document.getElementById("dyn-style");
+    window.__hf = {
+      duration: 1,
+      seek: (t) => {
+        spacer.style.height = (100 + Math.round(t * 250)) + "px";
+        toggle.classList.toggle("on", t >= 0.5);
+        dynStyle.textContent = t >= 0.5
+          ? ".style-target { background: #2c7a7b; }"
+          : ".style-target { background: #d96b43; }";
+      },
+    };
+  </script>
+</body>
+</html>`,
+      );
+
+      const { minPsnr, psnrs, bakedAtStart, bakedFlags } = await measureRenderedParityPsnr(
+        siteDir,
+        [0, 0.25, 0.75, 0.25, 0],
+        1000,
+        600,
+      );
+      expect(bakedAtStart["flex-blur"]).toBe(false);
+      expect(bakedAtStart["sib-blur"]).toBe(false);
+      expect(bakedAtStart["style-target"]).toBe(false);
+      expect(bakedFlags["flex-blur"]).toBe(false);
+      expect(bakedFlags["sib-blur"]).toBe(false);
+      expect(bakedFlags["style-target"]).toBe(false);
+      expect(minPsnr, `per-frame PSNRs: ${psnrs.join(", ")}`).toBeGreaterThanOrEqual(45);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("bakes a production-size 900x500 blur(80px) static layer with >= 45 dB parity across seeks", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-static-blur-big-"));
+    const siteDir = join(dir, "site");
+    try {
+      mkdirSync(siteDir, { recursive: true });
+      writeFileSync(join(siteDir, "gsap.min.js"), GSAP_SOURCE);
+      writeFileSync(
+        join(siteDir, "index.html"),
+        `<!doctype html>
+<html>
+<head>
+<style>
+  body { margin: 0; width: 1000px; height: 600px; position: relative; overflow: hidden; }
+  .stage { position: absolute; inset: 0; background: #f5f0e8; }
+  .static-big { position: absolute; left: 50px; top: 50px; width: 900px; height: 500px; filter: blur(80px); opacity: 0.45; background: radial-gradient(circle, #d96b43 0%, transparent 70%); }
+</style>
+</head>
+<body>
+  <div class="stage"></div>
+  <div id="static-big" class="static-big"></div>
+  <script src="./gsap.min.js"></script>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.to("#static-big", { x: 30, opacity: 0.6, duration: 1 }, 0);
+    window.__timelines = { main: tl };
+    window.__hf = { duration: 1, seek: (t) => tl.time(t) };
+  </script>
+</body>
+</html>`,
+      );
+
+      const { minPsnr, psnrs, bakedAtStart, bakedFlags } = await measureRenderedParityPsnr(
+        siteDir,
+        [0, 0.25, 0.75, 0.25, 0],
+        1000,
+        600,
+      );
+      expect(bakedAtStart["static-big"]).toBe(true);
+      expect(bakedFlags["static-big"]).toBe(true);
       expect(minPsnr, `per-frame PSNRs: ${psnrs.join(", ")}`).toBeGreaterThanOrEqual(45);
     } finally {
       rmSync(dir, { recursive: true, force: true });

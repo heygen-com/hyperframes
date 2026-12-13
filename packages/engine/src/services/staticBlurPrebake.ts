@@ -247,9 +247,17 @@ async function prebakeStaticBlursInPage(limits: PagePrebakeLimits): Promise<numb
     return isEmptyStyleValue(backdrop) && isEmptyStyleValue(cs.clipPath) && isEmptyStyleValue(mask);
   };
 
-  const isAnimatedElement = (node: HTMLElement, cs: CSSStyleDeclaration): boolean =>
+  const isElementAnimated = (el: HTMLElement, cs: CSSStyleDeclaration): boolean =>
     cs.animationName !== "none" ||
-    (typeof node.getAnimations === "function" && node.getAnimations().length > 0);
+    (typeof el.getAnimations === "function" && el.getAnimations().length > 0);
+
+  const hasAnimatedAncestorOrSelf = (node: HTMLElement, nodeCs: CSSStyleDeclaration): boolean => {
+    if (isElementAnimated(node, nodeCs)) return true;
+    for (let cur = node.parentElement; cur; cur = cur.parentElement) {
+      if (isElementAnimated(cur, getComputedStyle(cur))) return true;
+    }
+    return false;
+  };
 
   const hasUnsafeAncestorOrSelf = (node: HTMLElement, unsafe: Set<Element>): boolean => {
     for (let cur: Element | null = node; cur; cur = cur.parentElement) {
@@ -282,12 +290,35 @@ async function prebakeStaticBlursInPage(limits: PagePrebakeLimits): Promise<numb
     cs: CSSStyleDeclaration,
     unsafe: Set<Element>,
   ): number | null => {
-    if (!isEmptyStaticLeaf(node, cs, unsafe) || isAnimatedElement(node, cs)) return null;
+    if (!isEmptyStaticLeaf(node, cs, unsafe) || hasAnimatedAncestorOrSelf(node, cs)) return null;
     if (!hasBakeableBoxStyle(node, cs)) return null;
     const match = /^blur\(([0-9.]+)px\)$/.exec(cs.filter.trim());
     const radius = match?.[1] ? Number.parseFloat(match[1]) : 0;
     return radius >= limits.minRadius ? radius : null;
   };
+
+  const paintAndBoxSignature = (node: HTMLElement, cs: CSSStyleDeclaration): string =>
+    [
+      node.offsetWidth,
+      node.offsetHeight,
+      cs.filter,
+      cs.backgroundColor,
+      cs.backgroundImage,
+      cs.backgroundSize,
+      cs.backgroundPosition,
+      cs.backgroundRepeat,
+      cs.borderRadius,
+      cs.boxShadow,
+      cs.clipPath,
+      cs.maskImage || cs.getPropertyValue("-webkit-mask-image"),
+      cs.backdropFilter || cs.getPropertyValue("-webkit-backdrop-filter"),
+      cs.borderTopWidth,
+      cs.borderRightWidth,
+      cs.borderBottomWidth,
+      cs.borderLeftWidth,
+      cs.display,
+      cs.position,
+    ].join("|");
 
   const nonCompositorStyleSignature = (el: HTMLElement): string => {
     const parts: string[] = [];
@@ -303,29 +334,32 @@ async function prebakeStaticBlursInPage(limits: PagePrebakeLimits): Promise<numb
     return parts.join(";");
   };
 
-  const attachRestoreObserver = (
-    node: HTMLElement,
-    canvas: HTMLCanvasElement,
-    origInline: Record<string, string>,
-  ): void => {
+  const collectObservedElements = (node: HTMLElement): HTMLElement[] => {
     const watched: HTMLElement[] = [];
     for (let cur: HTMLElement | null = node; cur; cur = cur.parentElement) {
       watched.push(cur);
     }
+    for (let prev = node.previousElementSibling; prev; prev = prev.previousElementSibling) {
+      if (prev instanceof HTMLElement) watched.push(prev);
+    }
+    return watched;
+  };
+
+  const attachRestoreObserver = (
+    node: HTMLElement,
+    canvas: HTMLCanvasElement,
+    origInline: Record<string, string>,
+    bakedWidth: number,
+    bakedHeight: number,
+  ): void => {
+    const watched = collectObservedElements(node);
     const styleSnapshots = new Map<HTMLElement, string>(
       watched.map((el) => [el, nonCompositorStyleSignature(el)]),
     );
-    const observer = new MutationObserver((records) => {
-      const changed = records.some((rec) => {
-        if (!(rec.target instanceof HTMLElement)) return false;
-        if (rec.attributeName === "data-hf-static-blur-baked") return false;
-        if (rec.attributeName === "style") {
-          return nonCompositorStyleSignature(rec.target) !== styleSnapshots.get(rec.target);
-        }
-        return true;
-      });
-      if (!changed) return;
+    let resizeObserver: ResizeObserver | null = null;
+    const teardown = () => {
       observer.disconnect();
+      resizeObserver?.disconnect();
       canvas.remove();
       delete node.dataset.hfStaticBlurBaked;
       const restore = (cssProp: string, expected: string, jsKey: keyof typeof origInline) => {
@@ -340,9 +374,32 @@ async function prebakeStaticBlursInPage(limits: PagePrebakeLimits): Promise<numb
       restore("box-shadow", "none", "boxShadow");
       restore("overflow", "visible", "overflow");
       restore("isolation", "isolate", "isolation");
+    };
+    const observer = new MutationObserver((records) => {
+      const changed = records.some((rec) => {
+        if (rec.type !== "attributes") return true;
+        if (!(rec.target instanceof HTMLElement)) return false;
+        if (rec.attributeName === "data-hf-static-blur-baked") return false;
+        if (rec.attributeName === "style") {
+          return nonCompositorStyleSignature(rec.target) !== styleSnapshots.get(rec.target);
+        }
+        return true;
+      });
+      if (changed) teardown();
     });
     for (const el of watched) {
       observer.observe(el, { attributes: true });
+    }
+    for (const styleEl of Array.from(document.querySelectorAll("style"))) {
+      observer.observe(styleEl, { childList: true, characterData: true, subtree: true });
+    }
+    if (typeof ResizeObserver === "function") {
+      resizeObserver = new ResizeObserver(() => {
+        if (node.offsetWidth !== bakedWidth || node.offsetHeight !== bakedHeight) {
+          teardown();
+        }
+      });
+      resizeObserver.observe(node);
     }
   };
 
@@ -403,6 +460,8 @@ async function prebakeStaticBlursInPage(limits: PagePrebakeLimits): Promise<numb
   const mountBakedCanvas = (
     node: HTMLElement,
     baked: { canvas: HTMLCanvasElement; pad: number; totalW: number; totalH: number },
+    width: number,
+    height: number,
   ): void => {
     const { canvas, pad, totalW, totalH } = baked;
     canvas.dataset.hfStaticBlurCanvas = "1";
@@ -431,26 +490,92 @@ async function prebakeStaticBlursInPage(limits: PagePrebakeLimits): Promise<numb
     node.style.isolation = "isolate";
     node.dataset.hfStaticBlurBaked = "1";
     node.appendChild(canvas);
-    attachRestoreObserver(node, canvas, origInline);
+    attachRestoreObserver(node, canvas, origInline, width, height);
+  };
+
+  interface BakeCandidate {
+    node: HTMLElement;
+    width: number;
+    height: number;
+    radius: number;
+    signature: string;
+  }
+
+  const verifyStaticAcrossTimeline = (candidates: BakeCandidate[]): BakeCandidate[] => {
+    const hf = (window as unknown as { __hf?: { duration?: number; seek?: (t: number) => void } })
+      .__hf;
+    if (
+      candidates.length === 0 ||
+      typeof hf?.seek !== "function" ||
+      !(typeof hf.duration === "number" && Number.isFinite(hf.duration) && hf.duration > 0)
+    ) {
+      return candidates;
+    }
+    const fractions = [0, 0.2, 0.4, 0.6, 0.8, 1];
+    let survivors = candidates;
+    try {
+      hf.seek(0);
+      survivors = survivors.map((c) => {
+        const cs = getComputedStyle(c.node);
+        return {
+          ...c,
+          width: c.node.offsetWidth,
+          height: c.node.offsetHeight,
+          signature: paintAndBoxSignature(c.node, cs),
+        };
+      });
+      for (const frac of fractions.slice(1)) {
+        if (survivors.length === 0) break;
+        hf.seek(hf.duration * frac);
+        survivors = survivors.filter(
+          (c) => paintAndBoxSignature(c.node, getComputedStyle(c.node)) === c.signature,
+        );
+      }
+    } finally {
+      hf.seek(0);
+    }
+    return survivors;
+  };
+
+  const collectCandidates = (unsafe: Set<Element>): BakeCandidate[] => {
+    const candidates: BakeCandidate[] = [];
+    for (const node of Array.from(document.querySelectorAll("*"))) {
+      if (!(node instanceof HTMLElement)) continue;
+      const cs = getComputedStyle(node);
+      const radius = extractEligibleBlurRadius(node, cs, unsafe);
+      if (radius === null) continue;
+      const width = node.offsetWidth;
+      const height = node.offsetHeight;
+      if (!(width > 0 && height > 0) || width * height * radius < limits.minCost) continue;
+      candidates.push({ node, width, height, radius, signature: paintAndBoxSignature(node, cs) });
+    }
+    return candidates;
+  };
+
+  const bakeVerifiedCandidates = async (
+    candidates: BakeCandidate[],
+    unsafe: Set<Element>,
+  ): Promise<number> => {
+    let baked = 0;
+    for (const candidate of candidates) {
+      if (baked >= limits.maxElements) break;
+      const cs = getComputedStyle(candidate.node);
+      const radius = extractEligibleBlurRadius(candidate.node, cs, unsafe);
+      if (radius === null) continue;
+      const width = candidate.node.offsetWidth;
+      const height = candidate.node.offsetHeight;
+      if (!(width > 0 && height > 0) || width * height * radius < limits.minCost) continue;
+      const result = await buildBakedCanvas(width, height, radius, cs);
+      if (!result) continue;
+      mountBakedCanvas(candidate.node, result, width, height);
+      baked++;
+    }
+    return baked;
   };
 
   const unsafe = collectAnimatedUnsafe();
-  let baked = 0;
-  for (const node of Array.from(document.querySelectorAll("*"))) {
-    if (baked >= limits.maxElements) break;
-    if (!(node instanceof HTMLElement)) continue;
-    const cs = getComputedStyle(node);
-    const radius = extractEligibleBlurRadius(node, cs, unsafe);
-    if (radius === null) continue;
-    const width = node.offsetWidth;
-    const height = node.offsetHeight;
-    if (!(width > 0 && height > 0) || width * height * radius < limits.minCost) continue;
-    const result = await buildBakedCanvas(width, height, radius, cs);
-    if (!result) continue;
-    mountBakedCanvas(node, result);
-    baked++;
-  }
-  return baked;
+  const verified = verifyStaticAcrossTimeline(collectCandidates(unsafe));
+  return bakeVerifiedCandidates(verified, unsafe);
 }
 
 /** Pre-bake static, empty, large-radius `filter: blur(...)` layers onto canvases once at init. */
