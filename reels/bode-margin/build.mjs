@@ -17,6 +17,10 @@ const W = 1080,
   H = 1920,
   DUR = 18.0;
 const SPS = 720;
+const BODE = { x0: 170, w: 760 }; // the frequency axis: w = 0.1 .. 10 on a log scale
+const MAG = { top: 372, h: 170, hi: 40, lo: -60 }; // 20 log |L| in dB
+const PH = { top: 574, h: 160, hi: -80, lo: -280 }; // arg L in degrees
+const PLOT = { x0: 170, w: 760, y0: 984, sc: 69, T: 12, top: 790, h: 250 }; // the step response (tau in 0..12)
 const TAU2 = 2 * Math.PI;
 const ez = (x) => (1 - Math.cos(Math.PI * Math.min(1, Math.max(0, x)))) / 2; // C1 ease 0..1
 const KC = 6; // the critical gain: s^3 + 3 s^2 + 2 s + K has a pair on the imaginary axis at K = 6
@@ -114,19 +118,9 @@ const pmOf = (K) => 180 + phaseDeg(wcOf(K));
 
 // ------------------------------------------------------------------ the camera: four poses, never still
 const POSES = {
-  wide: [540, 710, 0.92], // [centre x, centre y (canvas px), zoom]: the Bode plot and the step response, all in view
-  magn: [488, 560, 1.1], // the magnitude and the phase curves
-  cross: [600, 588, 1.5], // the crossover and the phase margin
-  step: [582, 860, 1.0], // the phase curve and the step response
+  wide: [540, 715, 0.92], // [centre x, centre y (canvas px), zoom]: the whole Bode plot (every tick) and the whole step response: nothing is ever cut, so the picture is read the same way at every K
 };
-const HOLDS = [
-  ["wide", 0, 1.2],
-  ["magn", 2.4, 5.2],
-  ["cross", 6.4, 9.2],
-  ["step", 10.4, 12.0],
-  ["magn", 13.2, 15.0],
-  ["wide", 16.2, 18.0],
-];
+const HOLDS = [["wide", 0, 18]];
 const ezE = (x) => {
   // exponential in-out, renormalised to run exactly 0..1
   const g = (u) => (u < 0.5 ? Math.pow(2, 12 * u - 6) / 2 : 1 - Math.pow(2, -12 * u + 6) / 2);
@@ -134,13 +128,7 @@ const ezE = (x) => {
   return (g(u) - g(0)) / (g(1) - g(0));
 };
 const EASE = { ez, ezE };
-const MOVES = [
-  ["wide", "magn", 1.2, 2.4, "ez"],
-  ["magn", "cross", 5.2, 6.4, "ezE"],
-  ["cross", "step", 9.2, 10.4, "ez"],
-  ["step", "magn", 12.0, 13.2, "ezE"],
-  ["magn", "wide", 15.0, 16.2, "ez"],
-];
+const MOVES = [];
 const baseCam = (t) => {
   const x = ((t % DUR) + DUR) % DUR;
   for (const [a, b, t0, t1, f] of MOVES)
@@ -314,7 +302,7 @@ const SWAPS = [
       "same slope",
     );
   for (const [p, t0, t1] of HOLDS) {
-    if (t1 - t0 < 1.5 && !(t0 === 0 || t1 === DUR))
+    if (t1 - t0 < 0.75 && !(t0 === 0 || t1 === DUR))
       fail(`the hold at ${p} lasts only ${t1 - t0} s`);
     for (let t = t0; t <= t1 - 1e-9; t += 0.05)
       baseCam(t).forEach((v, i) =>
@@ -340,6 +328,31 @@ const SWAPS = [
     y: [168, 786, 204, 822],
     t: [904, 982, 934, 1022],
   };
+  // the tick numbers too (they are drawn at fixed world positions): the dB ticks, the degree ticks, the omega ticks and the three step-plot ticks
+  for (const db of [40, 20, 0, -20, -40, -60]) {
+    const yy = MAG.top + (MAG.h * (MAG.hi - db)) / (MAG.hi - MAG.lo);
+    LABELS["dB " + db] = [BODE.x0 - 58, yy - 13, BODE.x0 - 4, yy + 13];
+  }
+  for (const dg of [-90, -180, -270]) {
+    const yy = PH.top + (PH.h * (PH.hi - dg)) / (PH.hi - PH.lo);
+    LABELS["deg " + dg] = [BODE.x0 - 62, yy - 13, BODE.x0 - 4, yy + 13];
+  }
+  for (const [w, wd] of [
+    [0.1, 36],
+    [1, 20],
+    [10, 36],
+  ]) {
+    const xx = BODE.x0 + (BODE.w * (Math.log10(w) + 1)) / 2;
+    LABELS["w " + w] = [xx - wd / 2, PH.top + PH.h + 9, xx + wd / 2, PH.top + PH.h + 35];
+  }
+  for (const [nm, v] of [
+    ["0", 0],
+    ["1", 1],
+    ["2", 2],
+  ]) {
+    const yy = PLOT.y0 - (1 + 1.8 * Math.tanh((v - 1) / 1.8)) * PLOT.sc;
+    LABELS["y " + nm] = [PLOT.x0 - 30, yy - 13, PLOT.x0 - 6, yy + 13];
+  }
   const viewOf = (tt) => {
     const [cx, cy, z] = cam(tt);
     return [cx - 450 / z, cy - 380 / z, cx + 450 / z, cy + 380 / z];
@@ -403,10 +416,6 @@ function box({ id, cx, cy, w, h, size, color, html, cls = "", m = false, style =
 // ------------------------------------------------------------------ geometry (canvas pixels)
 const PA = [90, 330, 900, 760]; // the camera window (clipped)
 const PB = [90, 1110, 900, 150]; // the three readouts
-const BODE = { x0: 170, w: 760 }; // the frequency axis: w = 0.1 .. 10 on a log scale
-const MAG = { top: 372, h: 170, hi: 40, lo: -60 }; // 20 log |L| in dB
-const PH = { top: 574, h: 160, hi: -80, lo: -280 }; // arg L in degrees
-const PLOT = { x0: 170, w: 760, y0: 984, sc: 69, T: 12, top: 790, h: 250 }; // the step response (tau in 0..12)
 const BN = { x: 130, y: 1450, w: 820, h: 96 };
 
 // ------------------------------------------------------------------ header and labels
