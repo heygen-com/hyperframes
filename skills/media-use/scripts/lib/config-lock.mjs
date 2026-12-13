@@ -9,10 +9,21 @@ export function withFileLock(lockPath, fs, task) {
       fd = fs.openSync(lockPath, "wx");
     } catch (error) {
       if (error.code !== "EEXIST") throw error;
-      // Never taken over: a lock older than any hold was left by a process that stopped, and a person removes it.
+      // Never taken over. A lock whose holder still runs is waited for, however old it looks (a busy machine can
+      // stall a holder past 5 s); one older than any hold whose holder stopped or is unknown is left for a person.
       let leftover = false;
       try {
-        leftover = Date.now() - fs.statSync(lockPath).mtimeMs > 5000;
+        const holder = Number(fs.readFileSync(lockPath, "utf8").split("-")[0]);
+        let running = false;
+        if (Number.isInteger(holder) && holder > 0) {
+          try {
+            process.kill(holder, 0);
+            running = true;
+          } catch (probe) {
+            running = probe.code === "EPERM";
+          }
+        }
+        leftover = !running && Date.now() - fs.statSync(lockPath).mtimeMs > 5000;
       } catch {}
       if (leftover || Date.now() - started > 10000)
         throw Object.assign(
