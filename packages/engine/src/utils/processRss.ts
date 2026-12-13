@@ -12,8 +12,10 @@ export type ExecFileLike = (file: string, args: readonly string[]) => Promise<{ 
 export type ReadFileLike = (path: string) => Promise<string>;
 
 const KB_PER_MB = 1024;
+const WINDOWS_TASKLIST_CACHE_TTL_MS = 500;
 
 const defaultReadFile: ReadFileLike = (path) => readFile(path, "utf8");
+let windowsTasklistCache: { expiresAt: number; pending: Promise<string> } | null = null;
 
 function defaultExec(): ExecFileLike {
   // promisify lazily so vitest module mocks of child_process still take effect
@@ -25,6 +27,21 @@ function defaultExec(): ExecFileLike {
     const { stdout } = await execFileP(binary, [...args], { windowsHide: true, timeout: 5_000 });
     return { stdout: String(stdout) };
   };
+}
+
+function readWindowsTasklistCoalesced(exec: ExecFileLike): Promise<string> {
+  const now = Date.now();
+  if (windowsTasklistCache && now < windowsTasklistCache.expiresAt) {
+    return windowsTasklistCache.pending;
+  }
+  const pending = exec("tasklist", ["/FO", "CSV", "/NH"])
+    .then((res) => res.stdout)
+    .catch((err: unknown) => {
+      windowsTasklistCache = null;
+      throw err;
+    });
+  windowsTasklistCache = { expiresAt: now + WINDOWS_TASKLIST_CACHE_TTL_MS, pending };
+  return pending;
 }
 
 /** `ps -o pid=,rss=` output: one "<pid> <rss-kb>" pair per line. */
@@ -41,16 +58,29 @@ export function parsePsRss(stdout: string): ProcessRssSample[] {
   return samples;
 }
 
+/** `tasklist /FO CSV /NH` lines filtered to `pids`: `"image","pid","session","sess#","12,345 K"`. */
+export function parseTasklistCsvForPids(
+  pids: ReadonlySet<number>,
+  stdout: string,
+): ProcessRssSample[] {
+  if (pids.size === 0) return [];
+  const samples: ProcessRssSample[] = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    if (!line.startsWith('"')) continue;
+    const cells = line.split('","').map((c) => c.replace(/^"|"$/g, ""));
+    const pid = Number(cells[1]);
+    const memCell = cells[4];
+    if (!Number.isInteger(pid) || !pids.has(pid) || typeof memCell !== "string") continue;
+    const kb = Number(memCell.replace(/[^0-9]/g, ""));
+    if (!Number.isFinite(kb) || kb <= 0) continue;
+    samples.push({ pid, rssMb: Math.round(kb / KB_PER_MB) });
+  }
+  return samples;
+}
+
 /** `tasklist /FO CSV /NH /FI "PID eq N"`: `"image","pid","session","sess#","12,345 K"`. */
 export function parseTasklistCsv(pid: number, stdout: string): ProcessRssSample[] {
-  const line = stdout.split(/\r?\n/).find((l) => l.startsWith('"'));
-  if (!line) return [];
-  const cells = line.split('","').map((c) => c.replace(/^"|"$/g, ""));
-  const memCell = cells[4];
-  if (typeof memCell !== "string") return [];
-  const kb = Number(memCell.replace(/[^0-9]/g, ""));
-  if (!Number.isFinite(kb) || kb <= 0) return [];
-  return [{ pid, rssMb: Math.round(kb / KB_PER_MB) }];
+  return parseTasklistCsvForPids(new Set([pid]), stdout);
 }
 
 /** `/proc/<pid>/status` line `VmRSS:\t  12345 kB`; absent for a zombie. */
@@ -66,12 +96,13 @@ export function parseProcStatusRss(pid: number, status: string): ProcessRssSampl
  * Resident set size per pid, in MiB. Zero dependencies: `/proc/<pid>/status`
  * on Linux (the render images are `node:*-slim` and ship no `ps`; same
  * precedent as the CLI's orphanCleanup / processTree), `ps` on other POSIX
- * (one call for all pids), `tasklist` on Windows (one call per pid). Never
- * rejects; a pid that exited between discovery and sampling is simply absent.
+ * (one call for all pids), `tasklist` on Windows (one call for all pids,
+ * coalesced across concurrent callers). Never rejects; a pid that exited
+ * between discovery and sampling is simply absent.
  */
 export async function sampleProcessRss(
   pids: readonly number[],
-  exec: ExecFileLike = defaultExec(),
+  exec?: ExecFileLike,
   platform: NodeJS.Platform = process.platform,
   readStatus: ReadFileLike = defaultReadFile,
 ): Promise<ProcessRssSample[]> {
@@ -92,16 +123,13 @@ export async function sampleProcessRss(
   }
   try {
     if (platform === "win32") {
-      const results: ProcessRssSample[] = [];
-      for (const pid of unique) {
-        try {
-          const { stdout } = await exec("tasklist", ["/FO", "CSV", "/NH", "/FI", `PID eq ${pid}`]);
-          results.push(...parseTasklistCsv(pid, stdout));
-        } catch {}
-      }
-      return results;
+      const stdout = exec
+        ? (await exec("tasklist", ["/FO", "CSV", "/NH"])).stdout
+        : await readWindowsTasklistCoalesced(defaultExec());
+      return parseTasklistCsvForPids(new Set(unique), stdout);
     }
-    const { stdout } = await exec("ps", ["-o", "pid=,rss=", "-p", unique.join(",")]);
+    const execFn = exec ?? defaultExec();
+    const { stdout } = await execFn("ps", ["-o", "pid=,rss=", "-p", unique.join(",")]);
     return parsePsRss(stdout);
   } catch {
     return [];

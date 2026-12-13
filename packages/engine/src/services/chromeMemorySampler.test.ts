@@ -171,11 +171,15 @@ describe("createChromeMemorySampler", () => {
     expect(sampler.stats()).toEqual(empty);
   });
 
-  it("reports Windows browser and GPU memory when the renderer query fails", async () => {
+  it("reports Windows browser and GPU memory when the renderer is absent from tasklist", async () => {
     const exec = async (_file: string, args: readonly string[]) => {
-      const pid = Number(args[4]?.slice("PID eq ".length));
-      if (pid === 2) throw new Error("tasklist timed out");
-      return { stdout: `"chrome.exe","${pid}","Console","1","${pid * 10240} K"\r\n` };
+      expect(args).toEqual(["/FO", "CSV", "/NH"]);
+      return {
+        stdout: [
+          '"chrome.exe","1","Console","1","10,240 K"',
+          '"chrome.exe","3","Console","1","30,720 K"',
+        ].join("\r\n"),
+      };
     };
     const onSample = vi.fn();
     const sampler = createChromeMemorySampler({

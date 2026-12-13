@@ -829,6 +829,16 @@ export async function ensureRenderFrameSiblings(page: Page): Promise<void> {
   );
 }
 
+export interface VideoFrameSyncOptions {
+  finalizeSeek?: boolean;
+}
+
+export interface InjectVideoFramesBatchOptions {
+  syncActiveVideoIds?: string[];
+  reseekGpuTime?: number;
+  finalizeSeek?: boolean;
+}
+
 /**
  * Returns the subset of `updates.videoId`s that were actually painted in
  * this call. Videos skipped because of a hidden visual ancestor are NOT
@@ -843,10 +853,17 @@ export async function injectVideoFramesBatch(
   page: Page,
   updates: Array<{ videoId: string; dataUri: string }>,
   restyleIds: readonly string[] = [],
+  options?: InjectVideoFramesBatchOptions,
 ): Promise<string[]> {
-  if (updates.length === 0 && restyleIds.length === 0) return [];
+  if (
+    updates.length === 0 &&
+    restyleIds.length === 0 &&
+    options?.syncActiveVideoIds === undefined
+  ) {
+    return [];
+  }
   return withVideoFrameSources(page, updates, (resolved) =>
-    injectResolvedVideoFramesBatch(page, resolved, restyleIds),
+    injectResolvedVideoFramesBatch(page, resolved, restyleIds, options),
   );
 }
 
@@ -854,6 +871,7 @@ async function injectResolvedVideoFramesBatch(
   page: Page,
   updates: VideoFrameUpdate[],
   restyleIds: readonly string[],
+  options?: InjectVideoFramesBatchOptions,
 ): Promise<string[]> {
   // Build the sibling id with core's function rather than a template here,
   // so the id the readers look up has exactly one definition.
@@ -866,6 +884,7 @@ async function injectResolvedVideoFramesBatch(
     async (
       items: Array<Partial<VideoFrameUpdate> & { videoId: string; frameId: string }>,
       visualProperties: string[],
+      syncOptions?: InjectVideoFramesBatchOptions,
     ) => {
       const injectedIds: string[] = [];
       const pendingDecodes: Array<Promise<void>> = [];
@@ -918,6 +937,55 @@ async function injectResolvedVideoFramesBatch(
         }
         return false;
       };
+      const setImportantStyle = (el: HTMLElement, prop: string, val: string) => {
+        if (
+          el.style.getPropertyValue(prop) === val &&
+          el.style.getPropertyPriority?.(prop) === "important"
+        ) {
+          return;
+        }
+        el.style.setProperty(prop, val, "important");
+      };
+      const hfWindow = window as Window & {
+        __hfReseekGpu?: (t: number) => void;
+        __hfWaitForSeekCompletion?: () => Promise<void>;
+        __hf?: {
+          colorGrading?: {
+            redraw?: () => void;
+            setSourceVisibility?: (target: Element, visible: boolean) => boolean;
+            waitForActiveLuts?: () => Promise<number>;
+          };
+        };
+      };
+      if (syncOptions?.syncActiveVideoIds !== undefined) {
+        const active = new Set(syncOptions.syncActiveVideoIds);
+        const setColorGradingVisibility = hfWindow.__hf?.colorGrading?.setSourceVisibility;
+        const videos = Array.from(
+          document.querySelectorAll("video[data-start]"),
+        ) as HTMLVideoElement[];
+        for (const video of videos) {
+          const img = video.nextElementSibling as HTMLElement | null;
+          const hasImg = img && img.classList.contains("__render_frame__");
+          // Short-circuit inactive videos so getComputedStyle never forces style recalc on them.
+          const isActive = active.has(window.__hfMediaId?.(video) || video.id);
+          const visible = isActive && !isVisualAncestorHidden(video);
+          setImportantStyle(video, "visibility", "hidden");
+          setImportantStyle(video, "pointer-events", "none");
+          if (hasImg) {
+            if (visible) {
+              if (
+                img.style.visibility !== "visible" ||
+                (img.style.getPropertyPriority?.("visibility") ?? "") !== ""
+              ) {
+                img.style.visibility = "visible";
+              }
+            } else {
+              setImportantStyle(img, "visibility", "hidden");
+            }
+          }
+          setColorGradingVisibility?.(video, visible);
+        }
+      }
       for (const item of items) {
         const video = (window.__hfMediaEl?.(item.videoId) ??
           document.getElementById(item.videoId)) as HTMLVideoElement | null;
@@ -938,7 +1006,7 @@ async function injectResolvedVideoFramesBatch(
           // sub-comp host happens to land in the active layer's `show` set —
           // important stylesheet beats non-important inline, but important
           // inline beats important stylesheet.
-          if (hasImg && img) img.style.setProperty("visibility", "hidden", "important");
+          if (hasImg && img) setImportantStyle(img, "visibility", "hidden");
           continue;
         }
 
@@ -1010,7 +1078,7 @@ async function injectResolvedVideoFramesBatch(
         img.style.zIndex = computedStyle.zIndex;
 
         // Publish after full decode so raster cannot race it with a reduced JPEG decode.
-        img.style.setProperty("visibility", "hidden", "important");
+        setImportantStyle(img, "visibility", "hidden");
         img.decoding = "sync";
         if (item.dataUri !== undefined && img.getAttribute("src") !== item.dataUri) {
           if (item.crossOrigin) img.crossOrigin = item.crossOrigin;
@@ -1033,8 +1101,8 @@ async function injectResolvedVideoFramesBatch(
         // Hide the native <video> with visibility only — never clobber inline
         // opacity, so subsequent reads (and queryElementStacking) see the real
         // GSAP-controlled value.
-        video.style.setProperty("visibility", "hidden", "important");
-        video.style.setProperty("pointer-events", "none", "important");
+        setImportantStyle(video, "visibility", "hidden");
+        setImportantStyle(video, "pointer-events", "none");
         if (!restyleOnly) injectedIds.push(item.videoId);
       }
       if (pendingDecodes.length > 0) {
@@ -1042,24 +1110,31 @@ async function injectResolvedVideoFramesBatch(
       }
       for (const img of imagesToPublish) img.style.visibility = "visible";
       if (imagesToPublish.length > 0) {
-        const redraw = (window as Window & { __hf?: { colorGrading?: { redraw?: () => void } } })
-          .__hf?.colorGrading?.redraw;
-        redraw?.();
+        hfWindow.__hf?.colorGrading?.redraw?.();
+      }
+      if (syncOptions?.reseekGpuTime !== undefined && injectedIds.length > 0) {
+        hfWindow.__hfReseekGpu?.(syncOptions.reseekGpuTime);
+      }
+      if (syncOptions?.finalizeSeek === true) {
+        await hfWindow.__hfWaitForSeekCompletion?.();
+        await hfWindow.__hf?.colorGrading?.waitForActiveLuts?.();
       }
       return injectedIds;
     },
     items,
     [...MEDIA_VISUAL_STYLE_PROPERTIES],
+    options,
   );
 }
 
 export async function syncVideoFrameVisibility(
   page: Page,
   activeVideoIds: string[],
+  options?: VideoFrameSyncOptions,
 ): Promise<void> {
   await page.evaluate(
     // fallow-ignore-next-line complexity
-    (ids: string[]) => {
+    async (ids: string[], syncOptions?: VideoFrameSyncOptions) => {
       // Mirror the ancestor-visibility guard from `injectVideoFramesBatch`.
       // See that copy for the full rationale on why `visibility: hidden` is
       // narrowed to sub-composition hosts only — keep these two functions in
@@ -1080,48 +1155,69 @@ export async function syncVideoFrameVisibility(
         }
         return false;
       };
-      const active = new Set(ids);
-      const setColorGradingVisibility = (
-        window as Window & {
-          __hf?: {
-            colorGrading?: { setSourceVisibility?: (target: Element, visible: boolean) => boolean };
-          };
+      const setImportantStyle = (el: HTMLElement, prop: string, val: string) => {
+        if (
+          el.style.getPropertyValue(prop) === val &&
+          el.style.getPropertyPriority?.(prop) === "important"
+        ) {
+          return;
         }
-      ).__hf?.colorGrading?.setSourceVisibility;
+        el.style.setProperty(prop, val, "important");
+      };
+      const active = new Set(ids);
+      const hfWindow = window as Window & {
+        __hfWaitForSeekCompletion?: () => Promise<void>;
+        __hf?: {
+          colorGrading?: {
+            setSourceVisibility?: (target: Element, visible: boolean) => boolean;
+            waitForActiveLuts?: () => Promise<number>;
+          };
+        };
+      };
+      const setColorGradingVisibility = hfWindow.__hf?.colorGrading?.setSourceVisibility;
       const videos = Array.from(
         document.querySelectorAll("video[data-start]"),
       ) as HTMLVideoElement[];
       for (const video of videos) {
         const img = video.nextElementSibling as HTMLElement | null;
         const hasImg = img && img.classList.contains("__render_frame__");
-        const ancestorHidden = isVisualAncestorHidden(video);
-        const visible = active.has(window.__hfMediaId?.(video) || video.id) && !ancestorHidden;
-        if (visible) {
-          // Active video: show injected <img>, hide native <video>.
-          // Do NOT clobber inline opacity here — GSAP-controlled opacity must
-          // survive until injectVideoFramesBatch reads it via getComputedStyle.
-          // visibility:hidden alone hides the native element without affecting
-          // its computed opacity.
-          video.style.setProperty("visibility", "hidden", "important");
-          video.style.setProperty("pointer-events", "none", "important");
-          if (hasImg) img.style.visibility = "visible";
-        } else {
-          // Inactive (or ancestor-hidden) video: hide both. Use visibility only
-          // (never opacity) so we never clobber GSAP-controlled inline opacity.
-          // Use `!important` on the <img> hide so `applyDomLayerMask`'s
-          // important stylesheet rule (`#${showId} *{visibility:visible !important}`)
-          // cannot revive a stale frame when the sub-comp host lands in the
-          // active layer's `show` set — same mask-defense reasoning as the
-          // `isVisualAncestorHidden` branch in `injectVideoFramesBatch`.
-          video.style.setProperty("visibility", "hidden", "important");
-          video.style.setProperty("pointer-events", "none", "important");
-          if (hasImg) {
-            img.style.setProperty("visibility", "hidden", "important");
+        // Short-circuit inactive videos so getComputedStyle never forces style recalc on them.
+        const isActive = active.has(window.__hfMediaId?.(video) || video.id);
+        const visible = isActive && !isVisualAncestorHidden(video);
+        setImportantStyle(video, "visibility", "hidden");
+        setImportantStyle(video, "pointer-events", "none");
+        if (hasImg) {
+          if (visible) {
+            // Active video: show injected <img>, hide native <video>.
+            // Do NOT clobber inline opacity here — GSAP-controlled opacity must
+            // survive until injectVideoFramesBatch reads it via getComputedStyle.
+            // visibility:hidden alone hides the native element without affecting
+            // its computed opacity.
+            if (
+              img.style.visibility !== "visible" ||
+              (img.style.getPropertyPriority?.("visibility") ?? "") !== ""
+            ) {
+              img.style.visibility = "visible";
+            }
+          } else {
+            // Inactive (or ancestor-hidden) video: hide both. Use visibility only
+            // (never opacity) so we never clobber GSAP-controlled inline opacity.
+            // Use `!important` on the <img> hide so `applyDomLayerMask`'s
+            // important stylesheet rule (`#${showId} *{visibility:visible !important}`)
+            // cannot revive a stale frame when the sub-comp host lands in the
+            // active layer's `show` set — same mask-defense reasoning as the
+            // `isVisualAncestorHidden` branch in `injectVideoFramesBatch`.
+            setImportantStyle(img, "visibility", "hidden");
           }
         }
         setColorGradingVisibility?.(video, visible);
       }
+      if (syncOptions?.finalizeSeek === true) {
+        await hfWindow.__hfWaitForSeekCompletion?.();
+        await hfWindow.__hf?.colorGrading?.waitForActiveLuts?.();
+      }
     },
     activeVideoIds,
+    options,
   );
 }

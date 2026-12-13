@@ -245,19 +245,20 @@ export function createVideoFrameInjector(
       }
     }
 
-    await syncVideoFrameVisibility(page, Array.from(activeIds));
     if (updates.length > 0 || restyleIds.length > 0) {
       // Only record cache entries for videos the page actually painted.
       // injectVideoFramesBatch skips any video whose visual ancestor is
       // hidden (sub-comp host out-of-window) and returns the subset of ids
       // it really wrote — recording the rest would short-circuit the next
       // call at the same frameIndex and leave the host's first visible
-      // frame blank.
+      // frame blank. Visibility sync, post-injection GPU reseek, seek completion,
+      // and active LUT readiness all ride in the same page.evaluate call.
       const injectedIds = new Set(
         await injectVideoFramesBatch(
           page,
           updates.map((u) => ({ videoId: u.videoId, dataUri: u.dataUri })),
           restyleIds,
+          { syncActiveVideoIds: Array.from(activeIds), reseekGpuTime: time, finalizeSeek: true },
         ),
       );
       for (const update of updates) {
@@ -265,20 +266,14 @@ export function createVideoFrameInjector(
           lastInjectedFrameByVideo.set(update.videoId, update.frameIndex);
         }
       }
-      if (injectedIds.size > 0) {
-        // GPU compositions (WebGL / WebGPU) that sample these videos as
-        // textures already rendered once on the pre-injection seek, reading a
-        // stale/black frame. Now that the decoded `__render_frame__` images are
-        // in the DOM, re-render the GPU adapters at the same time so they
-        // re-upload their video textures from the correct frame. No-op in
-        // compositions without a GPU adapter.
-        await page.evaluate((t: number) => {
-          (window as unknown as { __hfReseekGpu?: (n: number) => void }).__hfReseekGpu?.(t);
-        }, time);
-      }
+    } else {
+      await syncVideoFrameVisibility(page, Array.from(activeIds), { finalizeSeek: true });
     }
   };
-  return Object.assign(inject, { fresh: () => createVideoFrameInjector(frameLookup, config) });
+  return Object.assign(inject, {
+    fresh: () => createVideoFrameInjector(frameLookup, config),
+    finalizesSeek: true as const,
+  });
 }
 
 // ── HDR compositing utilities ─────────────────────────────────────────────────

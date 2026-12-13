@@ -3,6 +3,7 @@ import {
   parseProcStatusRss,
   parsePsRss,
   parseTasklistCsv,
+  parseTasklistCsvForPids,
   sampleProcessRss,
 } from "./processRss.js";
 
@@ -34,6 +35,19 @@ describe("parseTasklistCsv", () => {
 
   it("returns [] when the memory column is not a positive number", () => {
     expect(parseTasklistCsv(7, '"chrome.exe","7","Console","1","N/A"\r\n')).toEqual([]);
+  });
+
+  it("parseTasklistCsvForPids filters a multi-process tasklist table to requested pids", () => {
+    const out = [
+      '"System Idle Process","0","Services","0","8 K"',
+      '"chrome.exe","10","Console","1","102,400 K"',
+      '"chrome.exe","20","Console","1","204,800 K"',
+      '"other.exe","30","Console","1","512,000 K"',
+    ].join("\r\n");
+    expect(parseTasklistCsvForPids(new Set([10, 20, 99]), out)).toEqual([
+      { pid: 10, rssMb: 100 },
+      { pid: 20, rssMb: 200 },
+    ]);
   });
 });
 
@@ -104,30 +118,38 @@ describe("sampleProcessRss", () => {
     ]);
   });
 
-  it("uses one tasklist call per pid on win32", async () => {
+  it("uses one tasklist call for all pids on win32", async () => {
     const calls: string[][] = [];
     const exec = async (_file: string, args: readonly string[]) => {
       calls.push([...args]);
-      return { stdout: '"chrome.exe","9","Console","1","2,048 K"\r\n' };
+      return {
+        stdout: [
+          '"chrome.exe","9","Console","1","2,048 K"',
+          '"chrome.exe","12","Console","1","4,096 K"',
+          '"unrelated.exe","99","Console","1","9,999 K"',
+        ].join("\r\n"),
+      };
     };
-    const result = await sampleProcessRss([9], exec, "win32");
-    expect(calls).toEqual([["/FO", "CSV", "/NH", "/FI", "PID eq 9"]]);
-    expect(result).toEqual([{ pid: 9, rssMb: 2 }]);
+    const result = await sampleProcessRss([9, 12, 9], exec, "win32");
+    expect(calls).toEqual([["/FO", "CSV", "/NH"]]);
+    expect(result).toEqual([
+      { pid: 9, rssMb: 2 },
+      { pid: 12, rssMb: 4 },
+    ]);
   });
 
-  it.each([1, 2, 3])("keeps successful Windows samples when pid %i fails", async (failedPid) => {
-    const calls: number[] = [];
-    const exec = async (_file: string, args: readonly string[]) => {
-      const pid = Number(args[4]?.slice("PID eq ".length));
-      calls.push(pid);
-      if (pid === failedPid) throw new Error("tasklist timed out");
-      return { stdout: `"chrome.exe","${pid}","Console","1","${pid * 1024} K"\r\n` };
-    };
+  it("omits exited or absent pids from the single Windows tasklist snapshot", async () => {
+    const exec = async (_file: string, _args: readonly string[]) => ({
+      stdout: [
+        '"chrome.exe","1","Console","1","1,024 K"',
+        '"chrome.exe","3","Console","1","3,072 K"',
+      ].join("\r\n"),
+    });
 
-    expect(await sampleProcessRss([1, 2, 3], exec, "win32")).toEqual(
-      [1, 2, 3].filter((pid) => pid !== failedPid).map((pid) => ({ pid, rssMb: pid })),
-    );
-    expect(calls).toEqual([1, 2, 3]);
+    expect(await sampleProcessRss([1, 2, 3], exec, "win32")).toEqual([
+      { pid: 1, rssMb: 1 },
+      { pid: 3, rssMb: 3 },
+    ]);
   });
 
   it("drops invalid pids and duplicates before calling ps", async () => {

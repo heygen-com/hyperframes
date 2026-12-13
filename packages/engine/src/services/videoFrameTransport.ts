@@ -18,6 +18,7 @@ interface FrameTransport {
   prefix: string;
   nextId: number;
   responses: Map<string, FrameResponse>;
+  client: CDPSession;
 }
 
 const base64ImagePrefix = /^data:(image\/[\w.+-]+);base64,/;
@@ -44,7 +45,19 @@ async function createTransport(page: Page): Promise<FrameTransport> {
     throw error;
   }
   page.once("close", () => responses.clear());
-  return { prefix, nextId: 0, responses };
+  return { prefix, nextId: 0, responses, client };
+}
+
+export async function cleanupVideoFrameTransport(page: Page): Promise<void> {
+  const pending = transports.get(page);
+  if (!pending) return;
+  transports.delete(page);
+  try {
+    const transport = await pending;
+    transport.responses.clear();
+    await transport.client.send("Fetch.disable").catch(() => {});
+    await transport.client.detach().catch(() => {});
+  } catch {}
 }
 
 async function fulfillFrame(
