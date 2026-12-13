@@ -8,7 +8,7 @@
     "unpacked": 29053811
   },
   "@hyperframes/core": {
-    "packed": 2328854,
+    "packed": 2335000,
     "unpacked": 5783119
   },
   "@hyperframes/engine": {
@@ -28,7 +28,7 @@
     "unpacked": 834843
   },
   "@hyperframes/parsers": {
-    "packed": 261833,
+    "packed": 262500,
     "unpacked": 1080000
   },
   "@hyperframes/player": {
