@@ -54,8 +54,6 @@ export function affectsProjectSignature(projectDir: string, changedPath: string)
   );
 }
 
-/** affectsProjectSignature from the path alone, reading nothing: what a file-watch event can afford on a drive that
- * answers slowly. A render output still passes; a walk of the project leaves it out. */
 export function affectsProjectSignatureByName(projectDir: string, changedPath: string): boolean {
   const relativePath = relative(resolve(projectDir), resolve(changedPath));
   if (
