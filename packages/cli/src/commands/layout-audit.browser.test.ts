@@ -2688,6 +2688,40 @@ describe("layout-audit.browser content overlap", () => {
     expect(runAudit().some((issue) => issue.code === "content_overlap")).toBe(false);
   });
 
+  it("ignores an outline copy stacked on the same text", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+        <div id="a" aria-hidden="true">Messi has one</div>
+        <div id="b">Messi has one</div>
+      </div>
+    `;
+    installOverlapStyles({ a: "rgb(0, 0, 0)", b: "rgb(255, 255, 255)" }, { a: "none", b: "none" });
+    installOverlapGeometry({
+      a: [rect({ left: 100, top: 100, width: 400, height: 100 })],
+      b: [rect({ left: 100, top: 100, width: 400, height: 100 })],
+    });
+    installAuditScript();
+
+    expect(runAudit().some((issue) => issue.code === "content_overlap")).toBe(false);
+  });
+
+  it("still flags the same text placed twice at clearly different spots that overlap", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+        <div id="a">Messi has one</div>
+        <div id="b">Messi has one</div>
+      </div>
+    `;
+    installOverlapStyles({ a: "rgb(0, 0, 0)", b: "rgb(0, 0, 0)" }, { a: "none", b: "none" });
+    installOverlapGeometry({
+      a: [rect({ left: 100, top: 100, width: 400, height: 100 })],
+      b: [rect({ left: 300, top: 140, width: 400, height: 100 })],
+    });
+    installAuditScript();
+
+    expect(runAudit().some((issue) => issue.code === "content_overlap")).toBe(true);
+  });
+
   it("names a visibility:visible descendant of a hidden ancestor instead of an unrelated overlap", () => {
     document.body.innerHTML = `
       <div id="root" data-composition-id="main" data-width="1920" data-height="1080">

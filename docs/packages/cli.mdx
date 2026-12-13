@@ -1654,7 +1654,8 @@ only if all three are silent.
 
 Overlap is judged on the text a viewer can see: a part of a text block that an
 overflow clip, a `clip-path` or a gradient `mask-image` (on the text or an ancestor)
-keeps from painting does not count.
+keeps from painting does not count. Neither does a copy of the same text stacked on
+itself, such as an outline or shadow layer drawn under the fill.
 
 #### Mark intentional layout choices
 
