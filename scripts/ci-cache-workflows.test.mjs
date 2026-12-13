@@ -449,6 +449,23 @@ test("preflight omits Bun restore-keys on main pushes so saved caches do not acc
   );
 });
 
+// fails without the fix: removing the Buildx builder at the end of the job held the regression image build ~20 s.
+test("the BuildKit builder skips its end-of-job removal, which only GitHub-hosted callers may skip", () => {
+  const steps = load(join(root, ".github", "actions", "buildkit-builder", "action.yml")).runs.steps;
+  const buildx = steps.find((step) => String(step.uses).startsWith("docker/setup-buildx-action@"));
+  assert.equal(buildx.with.cleanup, false);
+  const callers = workflows.flatMap(({ file, doc }) =>
+    Object.entries(doc.jobs ?? {})
+      .filter(([, job]) =>
+        (job.steps ?? []).some((step) => step.uses === "./.github/actions/buildkit-builder"),
+      )
+      .map(([name, job]) => ({ id: `${file} ${name}`, runsOn: job["runs-on"] })),
+  );
+  assert.ok(callers.length > 0);
+  for (const { id, runsOn } of callers)
+    assert.match(String(runsOn), /^(ubuntu|windows|macos)-/, `${id} runs on a discarded runner`);
+});
+
 // fails without the fix: each Windows job spent 15-40 s updating Defender's signatures before checking out.
 test("Windows jobs update Defender's signatures during setup and finish before the tests", () => {
   const jobs = load(join(workflowsDir, "windows-render.yml")).jobs;
