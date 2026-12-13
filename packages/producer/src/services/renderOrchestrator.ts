@@ -1471,6 +1471,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
   prepareSession?: ParallelCaptureHooks["prepareSession"];
   onSessionUnprepared?: ParallelCaptureHooks["onSessionUnprepared"];
   knownBrowserRssMb?: number;
+  knownSoftwareGpuVerified?: boolean;
 }): Promise<CaptureAttemptSummary[]> {
   const attempts: CaptureAttemptSummary[] = [];
   let currentWorkers = options.initialWorkerCount;
@@ -1554,7 +1555,9 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
               verifyFirstSession: options.verifyFirstSession,
               prepareSession: options.prepareSession,
               onSessionUnprepared: options.onSessionUnprepared,
-              knownBrowserRssMb: attempts.length === 0 ? options.knownBrowserRssMb : undefined,
+              knownBrowserRssMb: attempt === 0 ? options.knownBrowserRssMb : undefined,
+              knownSoftwareGpuVerified:
+                attempt === 0 ? options.knownSoftwareGpuVerified : undefined,
             },
           );
           pushWorkerDedupPerfs(workerResults, options.dedupPerfs);
@@ -5874,6 +5877,7 @@ async function executeRenderPipeline(input: {
                 dedupPerfs,
                 observedModes,
                 knownBrowserRssMb: captureCalibration?.estimate.browserRssMb,
+                knownSoftwareGpuVerified: captureCalibration?.estimate.softwareGpuVerified,
                 // The plan's forceScreenshot is per attempt (a retry forces
                 // it), so it outranks the mode resolved before the router.
                 parallelCaptureLabel: streamingPlan.forceScreenshot
@@ -6154,6 +6158,7 @@ async function executeRenderPipeline(input: {
                 dedupPerfs,
                 observedModes,
                 knownBrowserRssMb: captureCalibration?.estimate.browserRssMb,
+                knownSoftwareGpuVerified: captureCalibration?.estimate.softwareGpuVerified,
                 buildCaptureOptions: buildWorkerCaptureOptions,
                 createRenderVideoFrameInjector,
                 abortSignal: executionSignal,

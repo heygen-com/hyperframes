@@ -648,6 +648,53 @@ describe("executeDiskCaptureWithAdaptiveRetry: the pool's own memory stop", () =
     expect(outcome).toBe(stop);
     expect(retryBatches).toHaveLength(0);
   });
+
+  it("forwards known calibration memory and GPU verification only on attempt 0", async () => {
+    const workDir = mkdtempSync(join(tmpdir(), "hf-known-rss-work-"));
+    const framesDir = mkdtempSync(join(tmpdir(), "hf-known-rss-frames-"));
+    const log = makeLog();
+    vi.mocked(mergeWorkerFrames).mockResolvedValue(undefined);
+    vi.mocked(executeParallelCapture).mockImplementation(async (_url, _dir, tasks) => {
+      const call = vi.mocked(executeParallelCapture).mock.calls.length;
+      for (const task of tasks) {
+        const end = call === 1 ? task.startFrame + 3 : task.endFrame;
+        for (let frame = task.startFrame; frame < end; frame++) {
+          writeFileSync(join(framesDir, formatCaptureFrameName(frame, "jpg")), "captured-frame");
+        }
+      }
+      if (call === 1) throw stopped("4 browsers at 19000 MB of 24576 MB, largest 5000 MB");
+      return [];
+    });
+    try {
+      await executeDiskCaptureWithAdaptiveRetry({
+        serverUrl: "http://localhost:0",
+        workDir,
+        framesDir,
+        totalFrames: 24,
+        initialWorkerCount: 4,
+        allowRetry: true,
+        frameExt: "jpg",
+        captureOptions: {} as CaptureOptions,
+        createBeforeCaptureHook: () => null,
+        cfg: {} as EngineConfig,
+        log,
+        dedupPerfs: [],
+        knownBrowserRssMb: 420,
+        knownSoftwareGpuVerified: true,
+      });
+      const hooks = vi.mocked(executeParallelCapture).mock.calls.map((call) => call[9]);
+      expect(hooks.length).toBeGreaterThan(1);
+      expect(hooks[0]?.knownBrowserRssMb).toBe(420);
+      expect(hooks[0]?.knownSoftwareGpuVerified).toBe(true);
+      for (const retryHooks of hooks.slice(1)) {
+        expect(retryHooks?.knownBrowserRssMb).toBeUndefined();
+        expect(retryHooks?.knownSoftwareGpuVerified).toBeUndefined();
+      }
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+      rmSync(framesDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("executeDiskCaptureWithAdaptiveRetry — transient Target-closed single retry (integration)", () => {
