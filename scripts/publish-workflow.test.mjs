@@ -1087,7 +1087,7 @@ test("an upload npm accepted but never kept is sent once more, and one it holds 
   const step = stepOf(publish, "Publish packages");
   // The fake npm keeps an upload only when KEEPS_PUBLISH names its number (1 = the first), then serves it from the
   // SERVES_AFTER-th view after that, or never when STAGED is 1; a publish of a version it keeps is refused as npm does.
-  const run = ({ keepsPublish, servesAfter, staged = false }) => {
+  const run = ({ keepsPublish, servesAfter, staged = false, waitSeconds = "5" }) => {
     const temp = mkdtempSync(join(tmpdir(), "hyperframes-publish-resend-"));
     try {
       const bin = join(temp, "bin");
@@ -1128,7 +1128,7 @@ echo "$INTEGRITY"
           NODE_AUTH_TOKEN: "",
           PUBLISH_POLL_SECONDS: "0",
           PUBLISH_RESEND_SECONDS: "0",
-          PUBLISH_VISIBLE_SECONDS: "5",
+          PUBLISH_VISIBLE_SECONDS: waitSeconds,
           KEEPS_PUBLISH: String(keepsPublish),
           SERVES_AFTER: String(servesAfter),
           STAGED: staged ? "1" : "0",
@@ -1159,12 +1159,14 @@ echo "$INTEGRITY"
     /npm holds @hyperframes\/core@1\.2\.3-alpha\.1 and does not serve it yet/,
   );
 
-  const staged = run({ keepsPublish: 1, servesAfter: 1, staged: true });
+  // A staged package is never served, so the step ends on the staged answer instead of waiting out its window.
+  const staged = run({ keepsPublish: 1, servesAfter: 1, staged: true, waitSeconds: "60" });
   assert.equal(staged.status, 1, staged.stdout);
   assert.match(
     staged.stdout,
     /::error::npm staged @hyperframes\/core@1\.2\.3-alpha\.1 instead of publishing it/,
   );
+  assert.doesNotMatch(staged.stdout, /does not serve it after/);
 });
 
 test("a release is published only once npm serves every package it sent", () => {

@@ -1010,6 +1010,7 @@ jobs:
             [ -n "$SENT" ] || break
             if [ -z "$resent" ] && [ "$SECONDS" -ge "$resend_at" ]; then
               resent=1
+              still=""
               while read -r name integrity; do
                 [ -n "$name" ] || continue
                 tarball="$(awk -F'\t' -v name="$name" '$1 == name {print $2}' publish-order.tsv)"
@@ -1020,12 +1021,18 @@ jobs:
                 elif grep -q "previously staged" <<< "$again"; then
                   echo "::error::npm staged ${name}@${VERSION} instead of publishing it: a maintainer approves it on npmjs.com (Staged Packages) or with npm stage approve."
                   FAILED=1
+                  continue
                 else
                   echo "::error::${name}@${VERSION} is not on npm, and sending it again failed:"
                   tail -n 5 <<< "$again"
                   FAILED=1
+                  continue
                 fi
+                still="${still}${name} ${integrity}"$'\n'
               done <<< "$SENT"
+              # Only what npm still might serve is waited on; a staged or refused package never will be.
+              SENT="$still"
+              [ -n "$SENT" ] || break
             fi
             if [ "$SECONDS" -ge "$deadline" ]; then
               while read -r name integrity; do
