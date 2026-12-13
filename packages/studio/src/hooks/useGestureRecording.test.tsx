@@ -66,6 +66,45 @@ describe("useGestureRecording", () => {
     act(() => root.unmount());
   });
 
+  it("keeps a zero runtime scale as the base of a recorded wheel gesture", () => {
+    const animationFrames: FrameRequestCallback[] = [];
+    vi.stubGlobal(
+      "requestAnimationFrame",
+      vi.fn((callback: FrameRequestCallback) => {
+        animationFrames.push(callback);
+        return animationFrames.length;
+      }),
+    );
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+
+    const iframe = document.createElement("iframe");
+    document.body.append(iframe);
+    const element = iframe.contentDocument!.createElement("div");
+    element.id = "card";
+    iframe.contentDocument!.body.append(element);
+    Reflect.set(iframe.contentWindow!, "gsap", {
+      getProperty: vi.fn((_element: Element, property: string) => (property === "scaleX" ? 0 : 1)),
+    });
+
+    let recording: ReturnType<typeof useGestureRecording> | null = null;
+    function Harness() {
+      recording = useGestureRecording();
+      return null;
+    }
+    const root = mountReactHarness(<Harness />);
+
+    act(() => recording?.startRecording(element, iframe));
+    document.dispatchEvent(new WheelEvent("wheel", { deltaY: 1, ctrlKey: true }));
+    act(() => animationFrames.shift()?.(0));
+    let samples: GestureSample[] = [];
+    act(() => {
+      samples = recording?.stopRecording() ?? [];
+    });
+
+    expect(samples[0]?.properties.scale).toBe(0.01);
+    act(() => root.unmount());
+  });
+
   it("lifts the runtime's hidden-clip mark while previewing a hidden clip and puts it back on release", () => {
     const animationFrames: FrameRequestCallback[] = [];
     vi.stubGlobal(
