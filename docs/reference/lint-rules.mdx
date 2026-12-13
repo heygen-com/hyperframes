@@ -471,7 +471,7 @@ Source: `packages/lint/src/rules/gsap.ts`.
 
 ### `gsap_function_value_hazard`
 
-**Error / warning.** A function-valued tween var reads transform-sensitive geometry, measures layout at tween init, or accesses its first parameter (which is a number, not the element). Error for transform-sensitive reads and bad member access, warning otherwise.
+**Error / warning.** A function-valued tween var reads transform-sensitive geometry, reads computed style or layout at tween init, or accesses its first parameter (which is a number, not the element). Error for transform-sensitive geometry reads and bad member access, warning for non-geometry computed style or transform-invariant layout reads.
 
 **Fix:** Compute the value once at build time and pass a constant; for per-element logic use the second parameter: `(index, target) => ...`.
 
@@ -748,7 +748,7 @@ real `<video>`, `<img>` and `<canvas>` elements, plus the members of a
 
 **Warning.** A nested media element's `data-start` is ambiguous: composition-local or a legacy root-global timestamp, and the two read as different frames.
 
-**Fix:** Keep `data-start` composition-local, or mark the legacy basis with `data-hf-media-start-basis="global"`; otherwise convert to local time.
+**Fix:** Add `data-hf-media-start-basis="local"` to mark a nonzero composition-local `data-start` explicitly, or `data-hf-media-start-basis="global"` for a legacy root-global timestamp.
 
 ### `placeholder_media_url`
 

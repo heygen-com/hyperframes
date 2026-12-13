@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseGsapScriptAcorn } from "./gsapParserAcorn.js";
+import { extractGsapLabels, parseGsapScriptAcorn } from "./gsapParserAcorn.js";
 import { parseGsapTimelinesAcorn } from "./gsapTimelinesAcorn.js";
 
 const starts = (script: string) =>
@@ -185,5 +185,34 @@ describe("parseGsapTimelinesAcorn", () => {
 
   it("returns nothing for a script that does not parse", () => {
     expect(parseGsapTimelinesAcorn("const = ;")).toEqual([]);
+  });
+
+  it("resolves chained addLabel calls on a timeline variable and on gsap.timeline()", () => {
+    const onVar = `
+      const tl = gsap.timeline({ paused: true });
+      tl.addLabel("startA", 0).addLabel("startB", 2.7);
+      tl.fromTo("#box", { y: 90 }, { y: 0, duration: 1.6 }, "startB");
+    `;
+    expect(starts(onVar)).toEqual([
+      { name: "tl", offset: 0, parent: undefined, tweens: [["#box", 2.7]] },
+    ]);
+    expect(extractGsapLabels(onVar)).toEqual([
+      { name: "startA", position: 0 },
+      { name: "startB", position: 2.7 },
+    ]);
+
+    const onInit = `
+      const tl = gsap.timeline({ paused: true })
+        .addLabel("startA", 0)
+        .addLabel("startB", 2.7)
+        .fromTo("#box", { y: 90 }, { y: 0, duration: 1.6 }, "startB");
+    `;
+    expect(starts(onInit)).toEqual([
+      { name: "tl", offset: 0, parent: undefined, tweens: [["#box", 2.7]] },
+    ]);
+    expect(extractGsapLabels(onInit)).toEqual([
+      { name: "startA", position: 0 },
+      { name: "startB", position: 2.7 },
+    ]);
   });
 });

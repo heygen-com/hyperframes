@@ -1,5 +1,7 @@
 export { shouldBlockRender } from "./shouldBlockRender.js";
 import { createHash } from "node:crypto";
+import { parse as parseJs } from "acorn";
+import { simple as walkJs } from "acorn-walk";
 import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { projectIgnore } from "./projectIgnore.js";
 import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
@@ -247,6 +249,54 @@ function leavesProject(projectDir: string, path: string): boolean {
   return !isNonRelativeUrl(path) && !isWithinProjectRoot(projectDir, resolve(projectDir, path));
 }
 
+function parseScriptAst(source: string) {
+  for (const sourceType of ["module", "script"] as const) {
+    try {
+      return parseJs(source, { ecmaVersion: "latest", sourceType });
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+function collectLocalModuleSpecifiers(source: string): string[] {
+  if (!/\b(?:import|export)\b/.test(source)) return [];
+  const ast = parseScriptAst(source);
+  if (!ast) return [];
+  const specs: string[] = [];
+  const pushLiteral = (node: unknown) => {
+    const lit = node as { type?: string; value?: unknown } | null | undefined;
+    if (lit?.type === "Literal" && typeof lit.value === "string") specs.push(lit.value);
+  };
+  walkJs(ast, {
+    ImportDeclaration: (node) => pushLiteral(node.source),
+    ExportNamedDeclaration: (node) => pushLiteral(node.source),
+    ExportAllDeclaration: (node) => pushLiteral(node.source),
+    ImportExpression: (node) => pushLiteral(node.source),
+  });
+  return specs;
+}
+
+function resolveProjectScript(
+  projectDir: string,
+  src: string,
+  fromPath: string | undefined,
+  allowRootFallback: boolean,
+) {
+  const path = src.split(/[?#]/)[0] ?? src;
+  const besideFile = fromPath ? join(dirname(fromPath), path) : path;
+  const resolved =
+    resolveExistingLocalAsset(projectDir, besideFile) ??
+    (allowRootFallback && fromPath && staysInsideProjectRoot(path)
+      ? resolveExistingLocalAsset(projectDir, path)
+      : null);
+  return {
+    resolved,
+    escapes: !resolved && leavesProject(projectDir, isAbsolute(path) ? path : besideFile),
+  };
+}
+
 function collectExternalScripts(
   projectDir: string,
   html: string,
@@ -255,40 +305,68 @@ function collectExternalScripts(
 ): Pick<HyperframeLinterOptions, "externalScripts" | "scriptsOutsideProjectUnread"> {
   const scripts: NonNullable<HyperframeLinterOptions["externalScripts"]> = [];
   const scriptsOutsideProjectUnread: string[] = [];
+  const visited = new Set<string>();
+  const moduleQueue: Array<{ content: string; fromPath: string | undefined }> = [];
   const { document } = parseLintHtml(html);
-  for (const element of querySelectorAllIncludingTemplates(document, "script[src]")) {
-    const src = element.getAttribute("src") ?? "";
-    if (!isLocalStylesheetHref(src) || /\.min\.m?js(?:[?#]|$)/i.test(src)) continue;
-    const path = src.split(/[?#]/)[0] ?? src;
-    const besideFile = compSrcPath ? join(dirname(compSrcPath), path) : path;
-    const script =
-      resolveExistingLocalAsset(projectDir, besideFile) ??
-      (compSrcPath && staysInsideProjectRoot(path)
-        ? resolveExistingLocalAsset(projectDir, path)
-        : null);
-    if (!script) {
-      if (leavesProject(projectDir, isAbsolute(path) ? path : besideFile)) {
-        scriptsOutsideProjectUnread.push(src);
-      }
+
+  const loadScript = (
+    src: string,
+    fromPath: string | undefined,
+    attrs: string,
+    kinds: ReadonlySet<string>,
+    allowRootFallback: boolean,
+  ) => {
+    if (!isLocalStylesheetHref(src) || /\.min\.m?js(?:[?#]|$)/i.test(src)) return;
+    const { resolved, escapes } = resolveProjectScript(
+      projectDir,
+      src,
+      fromPath,
+      allowRootFallback,
+    );
+    if (!resolved) {
+      if (escapes) scriptsOutsideProjectUnread.push(src);
+      return;
+    }
+    if (visited.has(resolved.resolved) || !hasExtension(resolved.resolved, kinds)) return;
+    visited.add(resolved.resolved);
+    const content = reader.read(resolved.resolved, src, "script", MAX_EXTERNAL_SCRIPT_BYTES);
+    if (content === null) return;
+    scripts.push({
+      src,
+      attrs,
+      content,
+      file: join(projectDir, resolved.rootRelativePath),
+      rootRelativePath: resolved.rootRelativePath,
+    });
+    if (kinds === SCRIPT_EXTENSIONS) {
+      moduleQueue.push({ content, fromPath: resolved.rootRelativePath });
+    }
+  };
+
+  for (const element of querySelectorAllIncludingTemplates(document, "script")) {
+    const src = element.getAttribute("src");
+    if (src === null) {
+      const content = element.textContent ?? "";
+      if (content.trim()) moduleQueue.push({ content, fromPath: compSrcPath });
       continue;
     }
     const kinds =
       element.getAttribute("type")?.trim().toLowerCase() === "importmap"
         ? IMPORT_MAP_EXTENSIONS
         : SCRIPT_EXTENSIONS;
-    if (!hasExtension(script.resolved, kinds)) continue;
-    const content = reader.read(script.resolved, src, "script", MAX_EXTERNAL_SCRIPT_BYTES);
-    if (content === null) continue;
     const attrs = Array.from(element.attributes)
       .map(({ name, value }) => `${name}="${value.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}"`)
       .join(" ");
-    scripts.push({
-      src,
-      attrs,
-      content,
-      file: join(projectDir, script.rootRelativePath),
-      rootRelativePath: script.rootRelativePath,
-    });
+    loadScript(src, compSrcPath, attrs, kinds, true);
+  }
+
+  for (let i = 0; i < moduleQueue.length; i++) {
+    const { content, fromPath } = moduleQueue[i]!;
+    for (const spec of collectLocalModuleSpecifiers(content)) {
+      if (!/^(?:\.{1,2}\/|\/)/.test(spec)) continue;
+      const escaped = spec.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+      loadScript(spec, fromPath, `type="module" src="${escaped}"`, SCRIPT_EXTENSIONS, false);
+    }
   }
   return { externalScripts: scripts, scriptsOutsideProjectUnread };
 }
