@@ -6,7 +6,7 @@
  * launch args, pooled browser acquisition/release.
  */
 
-import { explainChromeLaunchFailure } from "./chromeStartup.js";
+import { explainChromeLaunchFailure, keepChromeLaunch } from "./chromeStartup.js";
 import { withHyperframesBrowserMarker } from "@hyperframes/core/browser-marker";
 import { buildChromeLaunchEnv } from "@hyperframes/core/chrome-env";
 import { beginFrameRunsOn } from "./beginFramePlatform.js";
@@ -1007,6 +1007,7 @@ async function launchBrowser(
     })
       .then((launched) => {
         absorbBrowserPipeErrors(launched);
+        keepChromeLaunch(launched, env);
         return launched;
       })
       .catch(async (error: unknown) => {

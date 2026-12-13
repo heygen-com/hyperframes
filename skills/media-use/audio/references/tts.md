@@ -239,10 +239,10 @@ Non-English phonemization requires `espeak-ng` system-wide (`brew install espeak
 
 ## Speed
 
-- `0.7-0.8` — tutorial, complex content, accessibility
+- `0.85-0.9` — tutorial, complex content, accessibility
 - `1.0` — natural pace (default)
-- `1.1-1.2` — intros, transitions, upbeat content
-- `1.5+` — rarely appropriate, test carefully
+- `1.1-1.15` — intros, transitions, upbeat content
+- outside `0.85-1.15` the voice stops sounding natural: change the script or move the slot instead
 
 The `hyperframes tts` command honors `--speed` for Kokoro. Provider-specific
 helpers document their own pacing controls.

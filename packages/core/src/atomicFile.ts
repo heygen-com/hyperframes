@@ -108,10 +108,12 @@ export async function replaceFileAtomicallyAsync(
   content: string | Uint8Array,
   mode?: number,
   operations: AsyncAtomicFileSystem = fsp,
+  options?: { durable?: boolean },
 ): Promise<void> {
+  const durable = options?.durable !== false;
   traceWrite(filePath, content);
   await refuseReadOnlyAsync(filePath);
-  const tempPath = await writeTempSiblingAsync(filePath, content, mode, operations);
+  const tempPath = await writeTempSiblingAsync(filePath, content, mode, operations, durable);
   try {
     if (mode !== undefined) await operations.chmod(tempPath, mode);
     await renameWithRetryAsync(tempPath, filePath, { rename: operations.rename });
@@ -119,7 +121,7 @@ export async function replaceFileAtomicallyAsync(
     await operations.unlink(tempPath).catch(() => undefined);
     throw error;
   }
-  await syncParentDirAsync(dirname(filePath), operations);
+  if (durable) await syncParentDirAsync(dirname(filePath), operations);
 }
 
 async function writeTempSiblingAsync(
@@ -127,6 +129,7 @@ async function writeTempSiblingAsync(
   content: string | Uint8Array,
   mode: number | undefined,
   operations: AsyncAtomicFileSystem,
+  durable: boolean,
 ): Promise<string> {
   for (let attempt = 1; ; attempt++) {
     const tempPath = atomicTempPath(filePath);
@@ -140,7 +143,7 @@ async function writeTempSiblingAsync(
     let open = true;
     try {
       await handle.writeFile(content, "utf-8");
-      await syncHandleAsync(handle);
+      if (durable) await syncHandleAsync(handle);
       open = false;
       await handle.close();
       return tempPath;

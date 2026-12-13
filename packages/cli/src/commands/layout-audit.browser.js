@@ -241,12 +241,32 @@
     return Array.from(element.childNodes).filter((node) => node.nodeType === 3);
   }
 
+  function ownText(element) {
+    let text = "";
+    let gap = false;
+    for (const node of Array.from(element.childNodes)) {
+      if (node.nodeType === 3) {
+        const value = node.textContent || "";
+        if (gap && /\S/.test(value)) text += " ";
+        gap = gap && !/\S/.test(value);
+        text += value;
+      } else if (node.nodeType === 1 && !gap && /\S/.test(text) && breaksLine(node)) {
+        gap = true;
+      }
+    }
+    return text;
+  }
+
+  function breaksLine(element) {
+    if (element.tagName === "BR") return true;
+    const style = getComputedStyle(element);
+    if (style.display === "none" || style.position === "absolute" || style.position === "fixed")
+      return false;
+    return style.cssFloat === "none" && !/^(inline|ruby|math|contents)/.test(style.display);
+  }
+
   function textContentFor(element, ownTextOnly) {
-    const content = ownTextOnly
-      ? directTextNodes(element)
-          .map((node) => node.textContent || "")
-          .join("")
-      : element.innerText || element.textContent || "";
+    const content = ownTextOnly ? ownText(element) : element.innerText || element.textContent || "";
     return content.replace(/\s+/g, " ").trim();
   }
 
@@ -324,7 +344,10 @@
   function visibleTextClientRects(element, directOnly) {
     // Range rects stay geometrically present outside an overflow clip, a clip-path or a mask.
     // Reduce them in viewport coordinates so overlap measures only paintable text.
-    let rects = textClientRects(element, directOnly).map(toRect);
+    return cropToPainted(element, textClientRects(element, directOnly).map(toRect));
+  }
+
+  function cropToPainted(element, rects) {
     for (let node = element; node && rects.length > 0; node = node.parentElement) {
       const style = getComputedStyle(node);
       const regions = [
@@ -3141,8 +3164,8 @@
   const CAPTION_STAGES = '[data-composition-id="captions"], .caption-layer, #caption-stage';
 
   // One box per reading block (a caption stage counts as one), so a line split into word spans is one finding.
-  function addTextToBlock(blocks, block, element) {
-    const rect = textRectFor(element, true);
+  function addTextToBlock(blocks, block, element, textRect) {
+    const rect = textRect(element);
     if (!rect) return;
     const entry = blocks.get(block) ?? { rects: [], texts: [] };
     entry.rects.push(rect);
@@ -3161,11 +3184,22 @@
     }));
   }
 
+  function injectedRenderFrameSource(element, options) {
+    const frame = options?.renderFrame;
+    if (!frame || element.tagName !== "IMG" || !element.id.startsWith(frame.prefix)) return null;
+    for (const video of Array.from(document.querySelectorAll("video"))) {
+      const renderId = video.getAttribute(frame.idAttribute) || video.id;
+      if (renderId && element.id === frame.prefix + renderId + frame.suffix) return video;
+    }
+    return null;
+  }
+
   window.__hyperframesGeometryCandidates = function collectGeometryCandidates(options) {
     const includeText = options?.text === true;
     const includeMedia = options?.media === true;
     const includeBlocks = options?.blocks === true;
     if (!includeText && !includeMedia && !includeBlocks) return [];
+    const painted = options?.painted === true;
     const tolerance = typeof options?.tolerance === "number" ? options.tolerance : 2;
     const root =
       document.querySelector("[data-composition-id][data-width][data-height]") ||
@@ -3174,17 +3208,20 @@
     const rootRect = rootRectFor(root);
     const candidates = [];
     const blocks = new Map();
+    const textRect = (element) =>
+      painted ? unionRects(visibleTextClientRects(element, true)) : textRectFor(element, true);
     for (const element of Array.from(document.querySelectorAll("body *"))) {
       const captionStage = element.closest(CAPTION_STAGES);
       if (captionStage && !includeBlocks) continue;
-      if (!isVisibleElement(element, 0.05, false)) continue;
+      const probe = painted && !FRAME_MEDIA_TAGS.has(element.tagName.toUpperCase());
+      if (!isVisibleElement(element, 0.05, probe)) continue;
       if (includeBlocks && hasOwnTextCandidate(element, true) && !hasAllowSafeZoneFlag(element)) {
-        addTextToBlock(blocks, captionStage || readingBlock(element, root), element);
+        addTextToBlock(blocks, captionStage || readingBlock(element, root), element, textRect);
       }
       if (captionStage) continue;
-      const elementRect = toRect(element.getBoundingClientRect());
+      let elementRect = toRect(element.getBoundingClientRect());
       if (includeText && hasOwnTextCandidate(element, true) && !hasAllowCaptionZoneFlag(element)) {
-        const rect = textRectFor(element, true);
+        const rect = textRect(element);
         if (rect) {
           candidates.push(
             geometryCandidate(element, "text", rect, elementRect, rootRect, tolerance),
@@ -3192,8 +3229,21 @@
         }
       }
       if (includeMedia && FRAME_MEDIA_TAGS.has(element.tagName.toUpperCase())) {
+        if (painted) {
+          const [cropped] = cropToPainted(element, [elementRect]);
+          if (!cropped) continue;
+          elementRect = cropped;
+        }
+        const source = injectedRenderFrameSource(element, options);
         candidates.push(
-          geometryCandidate(element, "media", elementRect, elementRect, rootRect, tolerance),
+          geometryCandidate(
+            source || element,
+            "media",
+            elementRect,
+            elementRect,
+            rootRect,
+            tolerance,
+          ),
         );
       }
     }

@@ -121,9 +121,9 @@ describe("useTimelineDeleteOps: ripple undo label", () => {
     });
   });
 
-  it("a delete that lands names the clip and the undo key, as the ripple toast does", async () => {
+  it("a first ripple delete raises one notice that says so, later deletes the short one", async () => {
     const showToast = vi.fn();
-    const { b, getHook } = mountDeleteHarness({
+    const { elements, b, getHook } = mountDeleteHarness({
       handleTimelineGroupMove: vi.fn().mockResolvedValue(undefined),
       showToast,
     });
@@ -131,10 +131,15 @@ describe("useTimelineDeleteOps: ripple undo label", () => {
     await act(async () => {
       await getHook().handleTimelineElementDelete(b);
     });
+    await act(async () => {
+      await getHook().handleTimelineElementDelete(elements[0]);
+    });
 
     const undo = keyHint("undo");
-    expect(showToast.mock.calls[0]).toEqual([`Deleted hf-b. Undo (${undo}) restores it.`, "info"]);
-    expect(showToast.mock.calls[1]?.[0]).toContain(`Undo (${undo}) restores it`);
+    expect(showToast.mock.calls).toEqual([
+      [`Deleted hf-b. Ripple closed the gap. Undo (${undo}) restores it.`, "info"],
+      [`Deleted hf-a. Undo (${undo}) restores it.`, "info"],
+    ]);
   });
 
   // editHistory.ts's coalescing keeps the LAST recordEdit call's label, so the

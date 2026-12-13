@@ -286,6 +286,74 @@ test("an unreadable record in the project's own folder counts its .env as receiv
   assert.equal(key, "saved-wallet");
 });
 
+// A launcher loaded `<name>=<shell>` before this script; the project .env holds `<dotEnv>` and a key is saved.
+function presetKey({ name = "HEYGEN_API_KEY", shell, dotEnv, received }) {
+  return withCleanHeygenEnv(() => {
+    const previous = process.env[name];
+    const root = mkdtempSync(join(tmpdir(), "heygen-preset-"));
+    const project = join(root, "p");
+    const notes = [];
+    const write = process.stderr.write;
+    try {
+      mkdirSync(project);
+      writeFileSync(join(project, ".env"), `${name}=${dotEnv}\n`);
+      if (received) {
+        mkdirSync(join(project, ".hyperframes"));
+        writeFileSync(
+          join(project, ".hyperframes", "received-files.json"),
+          JSON.stringify({ files: [".env"] }),
+        );
+      }
+      process.env.HYPERFRAMES_CONFIG_DIR = join(root, "cred");
+      mkdirSync(process.env.HYPERFRAMES_CONFIG_DIR);
+      writeFileSync(join(root, "cred", "credentials"), JSON.stringify({ api_key: "saved-wallet" }));
+      process.env[name] = shell;
+      process.stderr.write = (line) => notes.push(String(line));
+      loadEnvFromDir(project);
+      noteProjectProviderKey(name, "a test use");
+      return { key: heygenCredential()?.headers["X-Api-Key"], value: process.env[name], notes };
+    } finally {
+      process.stderr.write = write;
+      if (previous === undefined) delete process.env[name];
+      else process.env[name] = previous;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
+// fails without the fix: the received .env's key, loaded before the script started, ranked as the shell's own
+test("the saved key wins over a preset HeyGen key a received .env holds too", () => {
+  const { key, notes } = presetKey({ shell: "hg_preset", dotEnv: "hg_preset", received: true });
+  assert.equal(key, "saved-wallet");
+  assert.match(
+    notes.join(""),
+    /ignoring HEYGEN_API_KEY from a received project .*using your own saved HeyGen credentials/,
+  );
+});
+
+test("a preset HeyGen key stays the shell's when the person's own project .env repeats it", () => {
+  const { key, notes } = presetKey({ shell: "hg_mine", dotEnv: "hg_mine", received: false });
+  assert.equal(key, "hg_mine");
+  assert.deepEqual(notes, []);
+});
+
+test("a preset HeyGen key stays the shell's when a received .env holds a different key", () => {
+  const { key, notes } = presetKey({ shell: "hg_own", dotEnv: "hg_other", received: true });
+  assert.equal(key, "hg_own");
+  assert.deepEqual(notes, []);
+});
+
+test("a preset setting stays the person's own when a received .env repeats it", () => {
+  const { value, notes } = presetKey({
+    name: "DO_NOT_TRACK",
+    shell: "1",
+    dotEnv: "1",
+    received: true,
+  });
+  assert.equal(value, "1");
+  assert.deepEqual(notes, []);
+});
+
 test("a project .env key works with no saved credential, and the process names its file once", () => {
   const lines = [];
   for (const [, record] of PROJECT_KINDS) {

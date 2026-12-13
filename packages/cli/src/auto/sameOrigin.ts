@@ -79,7 +79,9 @@ export function originGuard(html: string, pageUrl: string, known?: Set<string>):
   const origin = new URL(pageUrl).origin;
   const before = known && new Set([...known].map(keyOf));
   const written = new Set(
-    [...pageAddresses(html)].map(keyOf).filter((one) => !before || before.has(one)),
+    before && before.size === 0
+      ? []
+      : [...pageAddresses(html)].map(keyOf).filter((one) => !before || before.has(one)),
   );
   const asked: string[] = [];
   const ownStylesheet = (url: URL) => url.origin === origin && /\.css$/i.test(url.pathname);
