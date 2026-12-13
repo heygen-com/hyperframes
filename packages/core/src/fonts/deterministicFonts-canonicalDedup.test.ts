@@ -10,7 +10,8 @@ const SILENT_LOG = { info: () => {}, warn: () => {} };
 function makeMockFontFetch(cssCalls: string[]): typeof fetch {
   return (async (input: string | URL | Request) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-    if (url.includes("fonts.googleapis.com")) {
+    const { hostname } = new URL(url);
+    if (hostname === "fonts.googleapis.com") {
       cssCalls.push(url);
       const css = `
 @font-face {
@@ -22,7 +23,7 @@ function makeMockFontFetch(cssCalls: string[]): typeof fetch {
 }`;
       return new Response(css, { status: 200, headers: { "content-type": "text/css" } });
     }
-    if (url.includes("fonts.gstatic.com")) {
+    if (hostname === "fonts.gstatic.com") {
       return new Response(FAKE_WOFF2, { status: 200, headers: { "content-type": "font/woff2" } });
     }
     return new Response("not found", { status: 404 });
