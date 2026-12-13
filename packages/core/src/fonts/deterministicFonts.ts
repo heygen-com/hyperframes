@@ -29,6 +29,7 @@ import {
   type FontAttemptDiag,
   type FontDiagnostics,
   type FontDiagPath,
+  type FontFamilyDiag,
 } from "./fontDiagnostics.js";
 import { hyperframesCacheDir } from "../cacheDir.js";
 import { terminalText } from "../terminalText.js";
@@ -1138,6 +1139,36 @@ async function resolveDeclaredFamilyAlias(
   return rules;
 }
 
+async function resolveOneRequestedFamily(
+  normalizedFamily: string,
+  originalCaseFamily: string,
+  optional: boolean,
+  options: InternalFontFetchOptions,
+  declaredFamilies: () => DeclaredFontFamilies,
+  fontText?: PageText,
+): Promise<{ rules: string[] | null; originalCaseFamily: string }> {
+  const familyRules =
+    (await resolveFamilyFaceRules(
+      normalizedFamily,
+      originalCaseFamily,
+      originalCaseFamily,
+      optional,
+      options,
+      fontText,
+    )) ??
+    // Last, so a family that already resolves keeps exactly the faces it had.
+    (await resolveDeclaredFamilyAlias(
+      originalCaseFamily,
+      declaredFamilies(),
+      optional,
+      options,
+      fontText,
+    )) ??
+    (await resolveWeightedClassFamily(originalCaseFamily, optional, options, fontText));
+  if (options.familyDiag) options.familyDiag.resolved = Boolean(familyRules);
+  return { rules: familyRules, originalCaseFamily };
+}
+
 async function buildFontFaceCss(
   requestedFamilies: Map<string, ResolvedFamily>,
   options: InternalFontFetchOptions,
@@ -1151,36 +1182,65 @@ async function buildFontFaceCss(
   const unresolved: string[] = [];
 
   // Required families fetch first, so optional ones cannot spend the shared fetch budget before them.
-  const requiredFirst = [...requestedFamilies].sort(
-    ([, a], [, b]) => Number(a.optional) - Number(b.optional),
-  );
-  for (const [normalizedFamily, { family: originalCaseFamily, optional }] of requiredFirst) {
-    options.diag.beginFamily(!optional);
-    const familyRules =
-      (await resolveFamilyFaceRules(
-        normalizedFamily,
-        originalCaseFamily,
-        originalCaseFamily,
-        optional,
-        options,
-        fontText,
-      )) ??
-      // Last, so a family that already resolves keeps exactly the faces it had.
-      (await resolveDeclaredFamilyAlias(
-        originalCaseFamily,
-        declaredFamilies(),
-        optional,
-        options,
-        fontText,
-      )) ??
-      (await resolveWeightedClassFamily(originalCaseFamily, optional, options, fontText));
-    options.diag.endFamily(Boolean(familyRules));
-    if (familyRules) {
-      rules.push(...familyRules);
-      continue;
+  const requiredEntries: Array<[string, ResolvedFamily, FontFamilyDiag]> = [];
+  const optionalEntries: Array<[string, ResolvedFamily, FontFamilyDiag]> = [];
+  for (const [normalizedFamily, requested] of requestedFamilies) {
+    if (!requested.optional) {
+      requiredEntries.push([normalizedFamily, requested, options.diag.openFamily(true)]);
     }
-    // No path resolved
-    unresolved.push(originalCaseFamily);
+  }
+  for (const [normalizedFamily, requested] of requestedFamilies) {
+    if (requested.optional) {
+      optionalEntries.push([normalizedFamily, requested, options.diag.openFamily(false)]);
+    }
+  }
+
+  const runWave = async (entries: ReadonlyArray<[string, ResolvedFamily, FontFamilyDiag]>) => {
+    if (entries.length === 0) return [];
+    if (entries.length === 1) {
+      const [normalizedFamily, { family: originalCaseFamily, optional }, familyDiag] = entries[0]!;
+      return [
+        await resolveOneRequestedFamily(
+          normalizedFamily,
+          originalCaseFamily,
+          optional,
+          { ...options, familyDiag },
+          declaredFamilies,
+          fontText,
+        ),
+      ];
+    }
+    const batchAbort = new AbortController();
+    const forwardCallerAbort = () => batchAbort.abort(options.abortSignal?.reason);
+    if (options.abortSignal?.aborted) forwardCallerAbort();
+    else options.abortSignal?.addEventListener("abort", forwardCallerAbort, { once: true });
+    try {
+      return await mapBounded(
+        entries,
+        GOOGLE_FONT_FAMILY_CONCURRENCY,
+        ([normalizedFamily, { family: originalCaseFamily, optional }, familyDiag]) =>
+          resolveOneRequestedFamily(
+            normalizedFamily,
+            originalCaseFamily,
+            optional,
+            { ...options, abortSignal: batchAbort.signal, familyDiag },
+            declaredFamilies,
+            fontText,
+          ),
+      );
+    } finally {
+      options.abortSignal?.removeEventListener("abort", forwardCallerAbort);
+      batchAbort.abort();
+    }
+  };
+
+  const requiredResults = await runWave(requiredEntries);
+  const optionalResults = await runWave(optionalEntries);
+  const results = [...requiredResults, ...optionalResults];
+
+  for (const { rules: familyRules, originalCaseFamily } of results) {
+    if (familyRules) rules.push(...familyRules);
+    else unresolved.push(originalCaseFamily);
   }
 
   return {
@@ -1385,8 +1445,9 @@ interface InternalFontFetchOptions {
   /** Google stylesheet URL the page already wrote, keyed by normalized family name. */
   authoredStylesheets: ReadonlyMap<string, readonly string[]>;
   diag: FontDiagCollector;
-  /** Memoizes resolved Google Font faces within one compile when distinct families share a canonical target. */
-  fetchedFacesCache?: Map<string, GoogleFontFace[]>;
+  familyDiag?: FontFamilyDiag;
+  /** Coalesces concurrent/repeated Google Font lookups within one compile per canonical target. */
+  fetchedFacesCache?: Map<string, Promise<GoogleFontFace[]>>;
 }
 
 /**
@@ -1819,6 +1880,7 @@ function unicodeRangeOf(text: string): string {
   return ranges.join(", ");
 }
 
+const GOOGLE_FONT_FAMILY_CONCURRENCY = 4;
 const GOOGLE_FONT_CHUNK_CONCURRENCY = 4;
 const GOOGLE_FONT_WOFF2_CONCURRENCY = 8;
 
@@ -1898,7 +1960,12 @@ async function fetchGoogleFont(
       googleFamilyName,
       url,
       options,
-      options.diag.startAttempt(path, urlSource, /[?&]text=/.test(url) ? "present" : "absent"),
+      options.diag.startAttempt(
+        path,
+        urlSource,
+        /[?&]text=/.test(url) ? "present" : "absent",
+        options.familyDiag,
+      ),
     );
   const fetchPageText = (
     urlFor: (text: string | undefined) => string,
@@ -2098,9 +2165,18 @@ async function fetchFamilyFaces(
       return [];
     }
   };
-  const faces = await load();
-  if (faces.length > 0) options.fetchedFacesCache?.set(cacheKey, faces);
-  return faces;
+  const promise = load().then(
+    (faces) => {
+      if (faces.length === 0) options.fetchedFacesCache?.delete(cacheKey);
+      return faces;
+    },
+    (err) => {
+      options.fetchedFacesCache?.delete(cacheKey);
+      throw err;
+    },
+  );
+  options.fetchedFacesCache?.set(cacheKey, promise);
+  return promise;
 }
 
 // ---------------------------------------------------------------------------
