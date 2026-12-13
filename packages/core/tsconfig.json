@@ -36,6 +36,7 @@
     "src/runtime",
     "**/*.test.ts",
     "**/*.test-helpers.ts",
-    "src/parsers/test-utils.ts"
+    "src/parsers/test-utils.ts",
+    "src/fonts/sfntFixture.ts"
   ]
 }

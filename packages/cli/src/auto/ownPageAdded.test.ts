@@ -66,7 +66,7 @@ it("refuses a page that gained a handler as it played, which its effect's templa
 
 it("keeps a page that gained only what its template writes", async () => {
   useTemplates("/project-b", async () => [TEMPLATE]);
-  chrome.notes = ["at http://127.0.0.1:1/pic.png", "script card.go();", "script card"];
+  chrome.notes = ["at http://127.0.0.1:1/pic.png", "script card.go();", "parsed card"];
   await expect(onOwnPage("/project-b", opening, async () => "looked")).resolves.toBe("looked");
 });
 
@@ -120,6 +120,14 @@ it("refuses code a page ran that it was not served with", async () => {
   useTemplates("/project-e", async () => [TEMPLATE]);
   chrome.notes = ["script card.go();", "script go()"];
   await expect(onOwnPage("/project-e", opening, async () => "looked")).rejects.toThrow(
+    /a <script> with code the page was not served with/,
+  );
+});
+
+it("refuses served code cut short once the parser has put all of it into the page", async () => {
+  useTemplates("/project-l", async () => [TEMPLATE]);
+  chrome.notes = ["script card.go();", "script card"];
+  await expect(onOwnPage("/project-l", opening, async () => "looked")).rejects.toThrow(
     /a <script> with code the page was not served with/,
   );
 });

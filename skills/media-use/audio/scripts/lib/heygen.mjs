@@ -276,16 +276,28 @@ function envEntries(text) {
   return entries;
 }
 
+// A provider key already set to a received or unchecked .env's exact value counts as that project's key: a launcher
+// may have loaded the .env before this script started. Other settings, and keys in the person's own project, stay theirs.
 function loadNearestEnvFile({ dir, text }, start, yielded) {
   const real = realFolder(dir);
+  const parent = dir !== start;
   for (const [key, val] of envEntries(text)) {
-    const skip = key in process.env || yielded.has(`${real}\0${key}`);
-    if (PROJECT_ENV_KEYS.has(key) && !skip) {
+    if (!PROJECT_ENV_KEYS.has(key) || yielded.has(`${real}\0${key}`)) continue;
+    if (!(key in process.env)) {
       process.env[key] = val;
-      projectEnvValues.set(key, { val, dir, parent: dir !== start });
+      projectEnvValues.set(key, { val, dir, parent });
+    } else if (presetFromReceived(key, val, dir, parent)) {
+      projectEnvValues.set(key, { val, dir, parent });
     }
   }
 }
+
+const presetFromReceived = (key, val, dir, parent) =>
+  PROJECT_PROVIDER_KEYS.includes(key) &&
+  Boolean(val) &&
+  process.env[key] === val &&
+  projectKeyDir(key) === undefined &&
+  envFileOrigin(dir, parent) !== null;
 
 // The nearest .env is received or unchecked, or a provider key in the environment came from one.
 function receivedNearest(nearest, start) {

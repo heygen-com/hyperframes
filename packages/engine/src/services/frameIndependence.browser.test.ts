@@ -44,19 +44,39 @@ async function captureAt(page: Page, frame: number): Promise<Buffer> {
   return Buffer.from(decodePng(png).data);
 }
 
-/** The frames that differ from the same frame drawn on a page with no history. */
-async function framesDifferingFromFresh(
+/** Capture each frame on a brand-new window page with no history, bounded to four concurrent pages. */
+async function captureFreshFrames(
   browser: Browser,
+  frames: readonly number[],
+): Promise<Map<number, Buffer>> {
+  const baseline = new Map<number, Buffer>();
+  let next = 0;
+  const worker = async () => {
+    while (next < frames.length) {
+      const frame = frames[next++]!;
+      const page = await browser.newPage({ type: "window" });
+      try {
+        await page.setViewport({ width: WIDTH, height: HEIGHT });
+        await page.setContent(SCENE);
+        baseline.set(frame, await captureAt(page, frame));
+      } finally {
+        await page.close();
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, frames.length) }, worker));
+  return baseline;
+}
+
+/** The frames that differ from the same frame drawn on a page with no history. */
+function framesDifferingFromFresh(
+  freshBaseline: ReadonlyMap<number, Buffer>,
   shots: ReadonlyMap<number, Buffer>,
-): Promise<number[]> {
+): number[] {
   const differing: number[] = [];
   for (const [frame, pixels] of shots) {
-    const page = await browser.newPage();
-    await page.setViewport({ width: WIDTH, height: HEIGHT });
-    await page.setContent(SCENE);
-    const fresh = await captureAt(page, frame);
-    await page.close();
-    if (!fresh.equals(pixels)) differing.push(frame);
+    const fresh = freshBaseline.get(frame);
+    if (!fresh || !fresh.equals(pixels)) differing.push(frame);
   }
   return differing;
 }
@@ -70,6 +90,7 @@ describe.skipIf(!hasBrowser).each(gpuModes)(
   "frame independence on %s screenshot capture",
   (mode) => {
     let browser: Browser | undefined;
+    let freshBaseline: Promise<Map<number, Buffer>> | undefined;
 
     beforeAll(async () => {
       browser = await puppeteer.launch({
@@ -80,33 +101,41 @@ describe.skipIf(!hasBrowser).each(gpuModes)(
           { browserGpuMode: mode },
         ),
       });
+      freshBaseline = captureFreshFrames(
+        browser,
+        Array.from({ length: FRAMES }, (_, frame) => frame),
+      );
     });
 
     afterAll(async () => {
+      await freshBaseline?.catch(() => undefined);
       await closeTestChrome(browser);
     });
 
     async function drawnInOrder(order: readonly number[]): Promise<Map<number, Buffer>> {
       if (!browser) throw new Error("browser not launched");
-      const page = await browser.newPage();
-      await page.setViewport({ width: WIDTH, height: HEIGHT });
-      await page.setContent(SCENE);
-      const shots = new Map<number, Buffer>();
-      for (const frame of order) shots.set(frame, await captureAt(page, frame));
-      await page.close();
-      return shots;
+      const page = await browser.newPage({ type: "window" });
+      try {
+        await page.setViewport({ width: WIDTH, height: HEIGHT });
+        await page.setContent(SCENE);
+        const shots = new Map<number, Buffer>();
+        for (const frame of order) shots.set(frame, await captureAt(page, frame));
+        return shots;
+      } finally {
+        await page.close();
+      }
     }
 
-    it("draws each frame of a forward run the same as on a page with no history", async () => {
+    it.concurrent("draws each frame of a forward run the same as on a page with no history", async () => {
       const order = Array.from({ length: FRAMES }, (_, frame) => frame);
-      const shots = await drawnInOrder(order);
-      expect(await framesDifferingFromFresh(browser as Browser, shots)).toEqual([]);
+      const [baseline, shots] = await Promise.all([freshBaseline!, drawnInOrder(order)]);
+      expect(framesDifferingFromFresh(baseline, shots)).toEqual([]);
     }, 120_000);
 
-    it("draws a frame reached backward the same as on a page with no history", async () => {
+    it.concurrent("draws a frame reached backward the same as on a page with no history", async () => {
       const order = Array.from({ length: FRAMES }, (_, i) => FRAMES - 1 - i);
-      const shots = await drawnInOrder(order);
-      expect(await framesDifferingFromFresh(browser as Browser, shots)).toEqual([]);
+      const [baseline, shots] = await Promise.all([freshBaseline!, drawnInOrder(order)]);
+      expect(framesDifferingFromFresh(baseline, shots)).toEqual([]);
     }, 120_000);
   },
 );

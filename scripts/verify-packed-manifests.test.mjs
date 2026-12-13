@@ -1,9 +1,17 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { Worker } from "node:worker_threads";
 import {
@@ -16,12 +24,14 @@ import {
   listPackedExportContracts,
   listPackageSizeIssues,
   listPackedJavaScriptImportIssues,
+  listUndeclaredPackageImports,
   listPackedRemoteCssUrls,
   listPackedTestFiles,
   packageExportSpecifier,
   renderBrowserConsumer,
   renderTypeConsumer,
   verifyCliLicense,
+  verifyPackedWorkspace,
 } from "./verify-packed-manifests.mjs";
 
 const TSC = join(import.meta.dirname, "..", "node_modules", "typescript", "bin", "tsc");
@@ -329,6 +339,43 @@ describe("packed manifest verifier", () => {
     );
   });
 
+  // fails without the fix: a published entry imported the S3 SDK, which its manifest listed only as a dev dependency.
+  it("names each statically imported package the packed JavaScript uses without declaring it, while skipping lazy dynamic imports", () => {
+    withPackedFiles(
+      {
+        "dist/s3.js": [
+          'import { S3Client } from "@aws-sdk/client-s3";',
+          'import { readFile } from "node:fs/promises";',
+          'import { join } from "path";',
+          'import { core } from "@hyperframes/core/fonts";',
+          'import { self } from "@hyperframes/producer/s3";',
+          'import { lazy } from "./lazy.js";',
+          'const optional = await import("sharp");',
+          'const lazyCloud = await import("@hyperframes/aws-lambda/sdk");',
+          'const lazyBrowser = await import("puppeteer");',
+          "",
+        ].join("\n"),
+        "dist/lazy.js": 'export { vi } from "vitest";\n',
+      },
+      ["dist/s3.js", "dist/lazy.js"],
+      (tarball, packedFiles) => {
+        const manifest = {
+          name: "@hyperframes/producer",
+          dependencies: { "@hyperframes/core": "0.10.25" },
+          peerDependencies: { sharp: "*" },
+          devDependencies: { "@aws-sdk/client-s3": "^3", vitest: "^3" },
+        };
+        assert.deepEqual(listUndeclaredPackageImports(tarball, packedFiles, manifest), [
+          "dist/s3.js:1 imports @aws-sdk/client-s3",
+          "dist/lazy.js:1 imports vitest",
+        ]);
+        manifest.peerDependencies["@aws-sdk/client-s3"] = "^3";
+        manifest.optionalDependencies = { vitest: "^3" };
+        assert.deepEqual(listUndeclaredPackageImports(tarball, packedFiles, manifest), []);
+      },
+    );
+  });
+
   it("passes explicit relative JavaScript imports whose target is packed", () => {
     withPackedFiles(
       {
@@ -603,5 +650,98 @@ describe("keepPackedTarballs", () => {
     assert.deepEqual(readdirSync(to), ["a-1.0.0.tgz"]);
     assert.equal(readFileSync(join(to, "a-1.0.0.tgz"), "utf8"), "a");
     rmSync(from, { recursive: true, force: true });
+  });
+});
+
+describe("verifyPackedWorkspace extract-once path", () => {
+  function packFixture(files) {
+    const dir = mkdtempSync(join(tmpdir(), "hyperframes-verify-ws-"));
+    const packageDir = join(dir, "package");
+    mkdirSync(packageDir, { recursive: true });
+    for (const [file, source] of Object.entries(files)) {
+      mkdirSync(dirname(join(packageDir, file)), { recursive: true });
+      writeFileSync(join(packageDir, file), source, "utf8");
+    }
+    const tarball = join(dir, "pkg.tgz");
+    execFileSync("tar", ["-czf", tarball, "-C", dir, "package"]);
+    return { dir, tarball };
+  }
+
+  // fails without the fix: verifyPackedWorkspace ran `tar -xOf` twice per JS file plus once per CSS file.
+  it("extracts a tarball once instead of spawning tar per JS and CSS file, while preserving all checks", () => {
+    const manifest = {
+      name: "@hyperframes/example",
+      version: "1.0.0",
+      main: "./dist/index.js",
+      exports: { ".": { import: "./dist/index.js" } },
+      dependencies: { dep: "^1.0.0" },
+    };
+    const { dir, tarball } = packFixture({
+      "package.json": JSON.stringify(manifest),
+      "dist/index.js": 'import "./a.js";\nimport "dep";\nexport const ok = 1;\n',
+      "dist/a.js": 'import "./b.js";\nexport const a = 1;\n',
+      "dist/b.js": 'import "./c.js";\nexport const b = 2;\n',
+      "dist/c.js": 'import "./d.js";\nexport const c = 3;\n',
+      "dist/d.js": "export const d = 4;\n",
+      "dist/x.css": '.x { background: url("./local.png"); }\n',
+      "dist/y.css": ".y { color: red; }\n",
+    });
+    const shimDir = mkdtempSync(join(tmpdir(), "hyperframes-tar-count-"));
+    const prevPath = process.env.PATH ?? "";
+    try {
+      let calls = [];
+      if (process.platform !== "win32") {
+        const realTar = execFileSync("which", ["tar"], { encoding: "utf8" }).trim();
+        const log = join(shimDir, "tar.log");
+        const shim = join(shimDir, "tar");
+        const q = (s) => `'${s.replaceAll("'", "'\\''")}'`;
+        writeFileSync(shim, `#!/bin/sh\necho "$1" >> ${q(log)}\nexec ${q(realTar)} "$@"\n`);
+        chmodSync(shim, 0o755);
+        process.env.PATH = `${shimDir}${delimiter}${prevPath}`;
+        const parsed = verifyPackedWorkspace("packages/example", manifest, tarball);
+        assert.equal(parsed.name, "@hyperframes/example");
+        calls = readFileSync(log, "utf8").split(/\r?\n/).filter(Boolean);
+        assert.deepEqual(calls, ["-tf", "-xzf"]);
+      } else {
+        const parsed = verifyPackedWorkspace("packages/example", manifest, tarball);
+        assert.equal(parsed.name, "@hyperframes/example");
+      }
+    } finally {
+      process.env.PATH = prevPath;
+      rmSync(shimDir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
+
+    const badRelative = packFixture({
+      "package.json": JSON.stringify(manifest),
+      "dist/index.js": 'import "./missing.js";\n',
+    });
+    const badPkg = packFixture({
+      "package.json": JSON.stringify(manifest),
+      "dist/index.js": 'import "undeclared-pkg";\n',
+    });
+    const badCss = packFixture({
+      "package.json": JSON.stringify(manifest),
+      "dist/index.js": "export const ok = 1;\n",
+      "dist/style.css": 'body { background: url("https://cdn.example/bg.png"); }\n',
+    });
+    try {
+      assert.throws(
+        () => verifyPackedWorkspace("packages/example", manifest, badRelative.tarball),
+        /imports missing \.\/missing\.js/,
+      );
+      assert.throws(
+        () => verifyPackedWorkspace("packages/example", manifest, badPkg.tarball),
+        /imports undeclared-pkg/,
+      );
+      assert.throws(
+        () => verifyPackedWorkspace("packages/example", manifest, badCss.tarball),
+        /loads https:\/\/cdn\.example\/bg\.png/,
+      );
+    } finally {
+      rmSync(badRelative.dir, { recursive: true, force: true });
+      rmSync(badPkg.dir, { recursive: true, force: true });
+      rmSync(badCss.dir, { recursive: true, force: true });
+    }
   });
 });

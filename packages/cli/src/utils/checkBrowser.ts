@@ -2320,7 +2320,7 @@ export function parseLayoutIssue(value: unknown): LayoutIssue[] {
   return [issue];
 }
 
-function parseGeometryCandidate(value: unknown, time: number): CheckGeometryCandidate[] {
+export function parseGeometryCandidate(value: unknown, time: number): CheckGeometryCandidate[] {
   if (!isRecord(value)) return [];
   const rect = parseRect(Reflect.get(value, "rect"));
   const elementRect = parseRect(Reflect.get(value, "elementRect"));
