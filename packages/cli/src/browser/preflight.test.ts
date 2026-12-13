@@ -550,6 +550,37 @@ describe("runEnvironmentChecks — fonts (Linux)", () => {
     expect(result.browser?.executablePath).toBe(process.execPath);
   });
 
+  it("says the font count timed out instead of calling fc-list missing", async () => {
+    fontsListing(() =>
+      Promise.reject(
+        Object.assign(new Error("Process timed out after 5000 ms"), { code: "ETIMEDOUT" }),
+      ),
+    );
+
+    const result = await runEnvironmentChecks({ includeBrowser: true });
+
+    expect(result.outcomes.find((o) => o.name === "Fonts")).toMatchObject({
+      ok: true,
+      level: "warn",
+      detail: expect.stringContaining("timed out"),
+    });
+  });
+
+  it("skips the font count when Chrome already failed, so Chrome's refusal stays the one reported", async () => {
+    runProcess.mockImplementation((command: string) =>
+      Promise.resolve({
+        stdout: command === "ldd" ? "libnss3.so => not found\n" : "",
+        stderr: "",
+      }),
+    );
+
+    const result = await runEnvironmentChecks({ includeBrowser: true });
+
+    expect(result.outcomes.filter((o) => !o.ok).map((o) => o.name)).toEqual(["Chrome"]);
+    expect(runProcess).not.toHaveBeenCalledWith("fc-list", expect.anything(), expect.anything());
+    await expect(resolveRenderBrowser()).rejects.toThrow(/missing system libraries/);
+  });
+
   it("does not count fonts off Linux", async () => {
     Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
     fontsListing(() => Promise.resolve({ stdout: "", stderr: "" }));

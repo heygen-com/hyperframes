@@ -277,13 +277,16 @@ async function checkFonts(signal?: AbortSignal): Promise<EnvironmentCheckOutcome
       timeoutMs: 5000,
       maxBufferBytes: 16 * 1024 * 1024,
     }));
-  } catch {
+  } catch (error) {
     if (signal?.aborted) signal.throwIfAborted();
+    const timedOut = (error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT";
     return {
       name: "Fonts",
       ok: true,
       level: "warn",
-      detail: "Could not run fc-list to count the fonts Chrome can use.",
+      detail: timedOut
+        ? "Counting the fonts Chrome can use with fc-list timed out."
+        : "Could not run fc-list to count the fonts Chrome can use.",
       hint: "If rendered text comes out blank, install a font package.",
     };
   }
@@ -524,7 +527,7 @@ export async function runEnvironmentChecks(
       };
     }
     browserVersionMajor = chrome.versionMajor;
-    const fonts = await checkFonts(options.signal);
+    const fonts = chrome.ok ? await checkFonts(options.signal) : undefined;
     if (fonts) outcomes.push(fonts);
   }
 
