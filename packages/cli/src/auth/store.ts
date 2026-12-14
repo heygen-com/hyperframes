@@ -10,6 +10,7 @@
 
 import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
+import { hostname } from "node:os";
 import { dirname } from "node:path";
 import { credentialPath } from "./paths.js";
 import { AuthError, ErrInvalidStore, ErrLoginChanged } from "./errors.js";
@@ -266,7 +267,8 @@ export async function updateStore(
 }
 
 const LOCK_WAIT_MS = 15_000;
-const LOCK_OWNER_RE = /^(\d+):(?:(\d+):)?.+$/;
+const LOCK_OWNER_RE =
+  /^(\d+):(\d+):([^:\s]+):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 const UNSUPPORTED_LOCK_CODES = new Set([
   "ENOSYS",
   "EOPNOTSUPP",
@@ -275,6 +277,25 @@ const UNSUPPORTED_LOCK_CODES = new Set([
   "EACCES",
   "EPERM",
 ]);
+
+let cachedLockScope: Promise<string> | undefined;
+
+function localLockScope(): Promise<string> {
+  if (!cachedLockScope) {
+    cachedLockScope = computeLockScope();
+  }
+  return cachedLockScope;
+}
+
+async function computeLockScope(): Promise<string> {
+  const host = hostname().replace(/[^a-zA-Z0-9._-]/g, "_") || "local";
+  if (process.platform !== "linux") return host;
+  const ns = await fs
+    .readlink("/proc/self/ns/pid")
+    .then((raw) => raw.replace(/[^a-zA-Z0-9._-]/g, "_"))
+    .catch(() => "");
+  return ns ? `${host}-${ns}` : host;
+}
 
 async function processStartId(pid: number): Promise<string> {
   if (process.platform !== "linux") return "0";
@@ -311,11 +332,16 @@ async function withStoreLock<T>(
   signal?.throwIfAborted();
   await ensureDir(dirname(path));
   const lock = `${path}.lock`;
-  const mine = `${process.pid}:${await processStartId(process.pid)}:${randomUUID()}`;
+  const scope = await localLockScope();
+  const mine = `${process.pid}:${await processStartId(process.pid)}:${scope}:${randomUUID()}`;
   const giveUpAt = Date.now() + LOCK_WAIT_MS;
-  while (!(await take(lock, mine))) {
+  let blockedBy = lock;
+  for (;;) {
+    const attempt = await take(lock, mine, scope);
+    if (attempt.acquired) break;
+    blockedBy = attempt.blockedBy;
     signal?.throwIfAborted();
-    if (Date.now() > giveUpAt) throw storeBusy(lock);
+    if (Date.now() > giveUpAt) throw storeBusy(blockedBy);
     await new Promise((wait) => setTimeout(wait, 20));
   }
   try {
@@ -323,6 +349,13 @@ async function withStoreLock<T>(
   } finally {
     await releaseOwnedLock(lock, mine);
   }
+}
+
+async function ensureReadableLockMode(fh: fs.FileHandle, target: string): Promise<void> {
+  await fh.chmod(FILE_MODE);
+  if (process.platform === "win32") return;
+  const stat = await fh.stat();
+  if ((stat.mode & 0o600) !== 0o600) throw storeLockUnsupported(target, "EACCES");
 }
 
 async function createLockFile(target: string, owner: string): Promise<boolean> {
@@ -336,6 +369,7 @@ async function createLockFile(target: string, owner: string): Promise<boolean> {
     throw err;
   }
   try {
+    await ensureReadableLockMode(fh, target);
     await fh.writeFile(owner, "utf8");
     await fh.close();
     return true;
@@ -346,34 +380,38 @@ async function createLockFile(target: string, owner: string): Promise<boolean> {
   }
 }
 
-async function take(lock: string, mine: string): Promise<boolean> {
-  if (await createLockFile(lock, mine)) return true;
-  if (!(await hasDeadOwner(lock))) return false;
-  return reclaimDeadLock(lock, mine);
+type TakeResult = { acquired: true } | { acquired: false; blockedBy: string };
+
+async function take(lock: string, mine: string, scope: string): Promise<TakeResult> {
+  if (await createLockFile(lock, mine)) return { acquired: true };
+  if (!(await hasDeadOwner(lock, scope))) return { acquired: false, blockedBy: lock };
+  return reclaimDeadLock(lock, mine, scope);
 }
 
-async function hasDeadOwner(lockPath: string): Promise<boolean> {
+async function hasDeadOwner(lockPath: string, scope: string): Promise<boolean> {
   const owner = await fs.readFile(lockPath, "utf8").catch(() => null);
-  return owner !== null && (await isDeadOwner(owner));
+  return owner !== null && (await isDeadOwner(owner, scope));
 }
 
-async function reclaimDeadLock(lock: string, mine: string): Promise<boolean> {
+async function reclaimDeadLock(lock: string, mine: string, scope: string): Promise<TakeResult> {
   const reclaim = `${lock}.reclaim`;
   if (!(await createLockFile(reclaim, mine))) {
-    if (await hasDeadOwner(reclaim)) throw storeBusy(reclaim);
-    return false;
+    if (await hasDeadOwner(reclaim, scope)) throw storeBusy(reclaim);
+    return { acquired: false, blockedBy: reclaim };
   }
   try {
-    if (await hasDeadOwner(lock)) await fs.rm(lock, { force: true });
-    return await createLockFile(lock, mine);
+    if (await hasDeadOwner(lock, scope)) await fs.rm(lock, { force: true });
+    return (await createLockFile(lock, mine))
+      ? { acquired: true }
+      : { acquired: false, blockedBy: lock };
   } finally {
     await releaseOwnedLock(reclaim, mine);
   }
 }
 
-async function isDeadOwner(owner: string): Promise<boolean> {
+async function isDeadOwner(owner: string, scope: string): Promise<boolean> {
   const match = LOCK_OWNER_RE.exec(owner.trim());
-  if (!match) return false;
+  if (!match || match[3] !== scope) return false;
   const pid = Number(match[1]);
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   try {
@@ -381,8 +419,8 @@ async function isDeadOwner(owner: string): Promise<boolean> {
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === "ESRCH";
   }
-  const recordedStart = match[2];
-  if (!recordedStart || recordedStart === "0") return false;
+  const recordedStart = match[2]!;
+  if (recordedStart === "0") return false;
   const liveStart = await processStartId(pid);
   return liveStart !== "0" && liveStart !== recordedStart;
 }
@@ -406,10 +444,20 @@ const storeLockUnsupported = (lock: string, code: string) => {
   );
 };
 
+async function pathExists(target: string): Promise<boolean> {
+  try {
+    await fs.lstat(target);
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw err;
+  }
+}
+
 export async function deleteStore(path = credentialPath()): Promise<void> {
-  if ((await readRawStoreBytes(path)) === null) return;
+  if (!(await pathExists(path))) return;
   await withStoreLock(path, async () => {
-    if ((await readRawStoreBytes(path)) === null) return;
+    if (!(await pathExists(path))) return;
     const body = serializeStoreRecord(null, randomUUID());
     await writeRecordAtomic(path, body);
   });
@@ -442,10 +490,10 @@ function hasUnknownBag(bag: Record<string, unknown> | undefined): boolean {
 
 /** Remove only the `oauth` block. Used by `auth logout --keep-api-key`. */
 export async function clearOAuth(path = credentialPath()): Promise<void> {
-  const initial = await readStore(path);
-  if (initial.source === "absent" || !initial.credentials.oauth) return;
+  const { generation, store } = await readStoreSnapshot(path);
+  if (store.source === "absent" || !store.credentials.oauth) return;
   await updateStore(
-    await storeGeneration(path),
+    generation,
     async (read) => {
       const { credentials, source } = await read();
       return source === "absent" || !credentials.oauth ? undefined : withoutOAuth(credentials);

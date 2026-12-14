@@ -63,7 +63,9 @@ export default defineCommand({
       console.log(c.success("✓ OAuth session removed. A newly saved API key was kept."));
       return;
     }
-    console.log(c.success(`✓ Signed out. Removed ${terminalText(credentialPath())}.`));
+    console.log(
+      c.success(`✓ Signed out. Cleared saved credentials in ${terminalText(credentialPath())}.`),
+    );
   },
 });
 
