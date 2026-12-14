@@ -16,7 +16,13 @@ import {
   startAuthorizationCodeFlow,
   startDeviceAuthorizationFlow,
 } from "./oauth.js";
-import { readStore, writeStore as writeUnboundStore, type Credentials } from "./store.js";
+import {
+  readStore,
+  storeGeneration,
+  updateStore,
+  writeStore as writeUnboundStore,
+  type Credentials,
+} from "./store.js";
 
 // Mock the interactive bits so startAuthorizationCodeFlow runs headless.
 vi.mock("./loopback.js", () => ({
@@ -254,6 +260,34 @@ describe("auth/oauth", () => {
       timeout.mockRestore();
     });
 
+    it("keeps the sign-in's login_id through a refresh, and a new sign-in gets a new one", async () => {
+      process.env["HEYGEN_API_URL"] = "https://api.test.example";
+      const first = await persistVerifiedOAuthSession(
+        { access_token: "old_at", refresh_token: "old_rt" },
+        { email: "a@example.com" },
+        await storeGeneration(),
+      );
+      const fetchImpl = (async () =>
+        new Response(JSON.stringify({ access_token: "new_at", refresh_token: "new_rt" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })) as unknown as typeof fetch;
+
+      await refreshTokens("old_rt", { fetchImpl });
+      expect((await readStore()).credentials.oauth).toMatchObject({
+        access_token: "new_at",
+        login_id: first,
+      });
+
+      const second = await persistVerifiedOAuthSession(
+        { access_token: "other_at" },
+        { email: "a@example.com" },
+        await storeGeneration(),
+      );
+      expect(second).not.toBe(first);
+      expect((await readStore()).credentials.oauth?.login_id).toBe(second);
+    });
+
     it("preserves the prior refresh_token when the server omits it (no rotation)", async () => {
       await writeStore({
         oauth: {
@@ -268,6 +302,208 @@ describe("auth/oauth", () => {
       expect(credentials.oauth?.access_token).toBe("new_at");
       // Critical: refresh_token MUST survive a no-rotation refresh.
       expect(credentials.oauth?.refresh_token).toBe("keep_me_rt");
+    });
+
+    it("does not overwrite a concurrent refresh of the same non-rotating refresh token", async () => {
+      await writeStore({
+        oauth: {
+          access_token: "old_at",
+          refresh_token: "shared_rt",
+          expires_at: "2026-01-01T00:00:00Z",
+        },
+      });
+      const started = await storeGeneration();
+      let releaseSlow!: () => void;
+      const slowGate = new Promise<void>((resolve) => {
+        releaseSlow = resolve;
+      });
+      const slowFetch = (async () => {
+        await slowGate;
+        return new Response(JSON.stringify({ access_token: "stale_at", expires_in: 3600 }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }) as unknown as typeof fetch;
+
+      const slowRefresh = refreshTokens("shared_rt", {
+        fetchImpl: slowFetch,
+        expectedGeneration: started,
+      });
+
+      // Simulate another process finishing a non-rotating refresh first.
+      await updateStore(started, async (read) => {
+        const { credentials } = await read();
+        return {
+          ...credentials,
+          oauth: { ...credentials.oauth!, access_token: "winner_at" },
+        };
+      });
+
+      releaseSlow();
+      await expect(slowRefresh).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+      expect((await readStore()).credentials.oauth?.access_token).toBe("winner_at");
+
+      // A sequential caller holding the stale generation also rejects before hitting the server.
+      const spyFetch = vi.fn(tokenFetch({ access_token: "never_at", expires_in: 3600 }));
+      await expect(
+        refreshTokens("shared_rt", { fetchImpl: spyFetch, expectedGeneration: started }),
+      ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+      expect(spyFetch).not.toHaveBeenCalled();
+    });
+
+    it("commits a rotated refresh and preserves an unrelated api_key written during the refresh", async () => {
+      await writeStore({
+        oauth: {
+          access_token: "old_at",
+          refresh_token: "rt_1",
+          expires_at: "2026-01-01T00:00:00Z",
+          login_id: "login-a",
+        },
+      });
+      const started = await storeGeneration();
+      const fetchImpl = (async () => {
+        await updateStore(started, async (read) => ({
+          ...(await read()).credentials,
+          api_key: "hg_concurrent_key",
+        }));
+        return new Response(
+          JSON.stringify({ access_token: "rotated_at", refresh_token: "rt_2", expires_in: 3600 }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }) as unknown as typeof fetch;
+
+      await refreshTokens("rt_1", { fetchImpl, expectedGeneration: started });
+      const { credentials } = await readStore();
+      expect(credentials.api_key).toBe("hg_concurrent_key");
+      expect(credentials.oauth).toMatchObject({
+        access_token: "rotated_at",
+        refresh_token: "rt_2",
+        login_id: "login-a",
+      });
+    });
+
+    it("delivers the committed storeGeneration to a caller that joins an already-in-flight refresh", async () => {
+      await writeStore({
+        oauth: {
+          access_token: "old_at",
+          refresh_token: "join_rt",
+          expires_at: "2026-01-01T00:00:00Z",
+          login_id: "login-join",
+        },
+      });
+      const started = await storeGeneration();
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let calls = 0;
+      const fetchImpl = (async () => {
+        calls += 1;
+        await gate;
+        return new Response(
+          JSON.stringify({
+            access_token: "fresh_at",
+            refresh_token: "join_rt_2",
+            expires_in: 3600,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }) as unknown as typeof fetch;
+
+      const leader = refreshTokens("join_rt", { fetchImpl });
+      let waiterGen: string | undefined;
+      const waiter = refreshTokens("join_rt", {
+        fetchImpl,
+        expectedGeneration: started,
+        onPersisted: (gen) => {
+          waiterGen = gen;
+        },
+      });
+      release();
+      const [r1, r2] = await Promise.all([leader, waiter]);
+      expect(calls).toBe(1);
+      expect(r1.access_token).toBe("fresh_at");
+      expect(r2.access_token).toBe("fresh_at");
+      expect(waiterGen).toBe(await storeGeneration());
+      expect(waiterGen).not.toBe(started);
+    });
+
+    it("coalesces overlapping refreshes of the same OAuth grant even when an unrelated api_key write bumps the store generation", async () => {
+      await writeStore({
+        oauth: {
+          access_token: "old_at",
+          refresh_token: "coalesce_rt",
+          expires_at: "2026-01-01T00:00:00Z",
+          login_id: "login-coalesce",
+        },
+      });
+      const g1 = await storeGeneration();
+      let hitServer!: () => void;
+      const atServer = new Promise<void>((resolve) => {
+        hitServer = resolve;
+      });
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let calls = 0;
+      const fetchImpl = (async () => {
+        calls += 1;
+        hitServer();
+        await gate;
+        return new Response(
+          JSON.stringify({
+            access_token: "rotated_at",
+            refresh_token: "coalesce_rt_2",
+            expires_in: 3600,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }) as unknown as typeof fetch;
+
+      const first = refreshTokens("coalesce_rt", { fetchImpl, expectedGeneration: g1 });
+      await atServer;
+      const g2 = await updateStore(g1, async (read) => ({
+        ...(await read()).credentials,
+        api_key: "hg_side_key",
+      }));
+      let secondGen: string | undefined;
+      const second = refreshTokens("coalesce_rt", {
+        fetchImpl,
+        expectedGeneration: g2,
+        onPersisted: (gen) => {
+          secondGen = gen;
+        },
+      });
+      release();
+      const [t1, t2] = await Promise.all([first, second]);
+      expect(calls).toBe(1);
+      expect(t1.access_token).toBe("rotated_at");
+      expect(t2.access_token).toBe("rotated_at");
+      expect(secondGen).toBe(await storeGeneration());
+      const { credentials } = await readStore();
+      expect(credentials.api_key).toBe("hg_side_key");
+      expect(credentials.oauth?.access_token).toBe("rotated_at");
+    });
+
+    it("backfills login_id when refreshing a pre-upgrade OAuth grant", async () => {
+      await writeStore({
+        oauth: {
+          access_token: "legacy_at",
+          refresh_token: "legacy_rt",
+          expires_at: "2026-01-01T00:00:00Z",
+        },
+      });
+      const fetchImpl = tokenFetch({
+        access_token: "upgraded_at",
+        refresh_token: "upgraded_rt",
+        expires_in: 3600,
+      });
+      await refreshTokens("legacy_rt", { fetchImpl });
+      const { credentials } = await readStore();
+      expect(credentials.oauth?.access_token).toBe("upgraded_at");
+      expect(typeof credentials.oauth?.login_id).toBe("string");
+      expect(credentials.oauth?.login_id?.length).toBeGreaterThan(0);
     });
 
     it("leaves a login that replaced the refreshed one untouched", async () => {
@@ -451,11 +687,11 @@ describe("auth/oauth", () => {
     it("opens the browser at the listener's start page", async () => {
       vi.mocked(openBrowser).mockClear();
       const startUrl = vi.fn((_signInPage: string) => "http://127.0.0.1:12345/oauth/start");
-      vi.mocked(startLoopback).mockResolvedValueOnce({
+      vi.mocked(startLoopback).mockImplementationOnce(async () => ({
         ...loopbackStub("60 minutes"),
         startUrl,
         result: Promise.reject(new Error("stop here")),
-      });
+      }));
 
       await expect(startAuthorizationCodeFlow()).rejects.toThrow("stop here");
 
@@ -489,10 +725,10 @@ describe("auth/oauth", () => {
 
     it("states the listener's own limit while waiting", async () => {
       const log = vi.spyOn(console, "log").mockImplementation(() => {});
-      vi.mocked(startLoopback).mockResolvedValueOnce({
+      vi.mocked(startLoopback).mockImplementationOnce(async () => ({
         ...loopbackStub("7 minutes"),
         result: Promise.reject(new Error("stop here")),
-      });
+      }));
 
       await expect(startAuthorizationCodeFlow()).rejects.toThrow("stop here");
 
@@ -673,6 +909,35 @@ describe("auth/oauth", () => {
       expect(revoked).toEqual([]);
     });
 
+    it("refuses to overwrite a newer sign-in or sign-out during the browser flow and revokes its tokens", async () => {
+      const fetchWithConcurrentSignInAndOut = (async (
+        url: string | URL | Request,
+        init?: RequestInit,
+      ) => {
+        const target = String(url);
+        if (target.endsWith("/v3/users/me")) {
+          // Even sign-in followed by sign-out (back to absent) advances the store generation.
+          const g1 = await updateStore(await storeGeneration(), async () => ({
+            oauth: { access_token: "intervening_at" },
+          }));
+          await updateStore(g1, async () => null);
+          return Response.json({ data: BOB });
+        }
+        if (target.endsWith("/oauth/revoke")) {
+          revoked.push(new URLSearchParams(String(init?.body)).get("token") ?? "");
+          return new Response(null, { status: 200 });
+        }
+        return Response.json({ access_token: "late_at", refresh_token: "late_rt" });
+      }) as typeof fetch;
+
+      await expect(
+        startAuthorizationCodeFlow({ fetchImpl: fetchWithConcurrentSignInAndOut }),
+      ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+
+      expect((await readStore()).source).toBe("absent");
+      expect(revoked).toEqual(["late_at", "late_rt"]);
+    });
+
     it("asks nothing when the same account signs in again", async () => {
       await signedInAsAlice();
       const confirmAccountSwitch = vi.fn(async () => false);
@@ -782,6 +1047,7 @@ describe("auth/oauth", () => {
       await persistVerifiedOAuthSession(
         { access_token: "device-at", refresh_token: "device-rt" },
         { email: "new@example.com" },
+        await storeGeneration(),
       );
 
       const onDisk = JSON.parse(await fs.readFile(path, "utf8"));
@@ -797,6 +1063,29 @@ describe("auth/oauth", () => {
       expect(onDisk.future_root_field).toEqual({ keep: true });
     });
 
+    it("does not save over a sign-in or sign-out that landed after it started", async () => {
+      const path = (await import("./paths.js")).credentialPath();
+      await fs.writeFile(path, JSON.stringify({ oauth: { access_token: "old-at" } }), {
+        mode: 0o600,
+      });
+      const started = await storeGeneration();
+      const late = () =>
+        persistVerifiedOAuthSession(
+          { access_token: "late-at", refresh_token: "late-rt" },
+          { email: "late@example.com" },
+          started,
+        );
+
+      const newer = JSON.stringify({ oauth: { access_token: "newer-at" } });
+      await fs.writeFile(path, newer, { mode: 0o600 });
+      await expect(late()).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+      expect(await fs.readFile(path, "utf8")).toBe(newer);
+
+      await fs.rm(path);
+      await expect(late()).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+      await expect(fs.stat(path)).rejects.toMatchObject({ code: "ENOENT" });
+    });
+
     it("recovers a corrupt credential file before installing a verified session", async () => {
       const path = (await import("./paths.js")).credentialPath();
       await fs.writeFile(path, "{not-json", { mode: 0o600 });
@@ -804,6 +1093,7 @@ describe("auth/oauth", () => {
       await persistVerifiedOAuthSession(
         { access_token: "device-at", refresh_token: "device-rt" },
         { email: "new@example.com" },
+        await storeGeneration(),
       );
 
       const onDisk = JSON.parse(await fs.readFile(path, "utf8"));
@@ -881,7 +1171,7 @@ describe("auth/oauth", () => {
       );
       expect((await readStore()).source).toBe("absent");
 
-      await persistFreshOAuth(tokens);
+      await persistFreshOAuth(tokens, await storeGeneration());
       expect((await readStore()).credentials.oauth?.access_token).toBe("device-at");
     });
 

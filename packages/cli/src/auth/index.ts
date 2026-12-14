@@ -11,6 +11,7 @@ export {
   hasPreservedUnknownData,
   isHeaderSafe,
   readStore,
+  readStoreSnapshot,
   writeStore,
 } from "./store.js";
 export type { Credentials, StoredUserInfo } from "./store.js";

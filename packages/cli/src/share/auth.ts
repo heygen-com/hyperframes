@@ -57,7 +57,13 @@ async function shareCredential(refused?: string) {
   if (credential.type !== "oauth") throw loginRequired();
   if (credential.refreshable || credential.access_token === refused) {
     if (!credential.refresh_token) throw loginRequired();
-    await refreshTokens(credential.refresh_token);
+    if (credential.storeGeneration) {
+      await refreshTokens(credential.refresh_token, {
+        expectedGeneration: credential.storeGeneration,
+      });
+    } else {
+      await refreshTokens(credential.refresh_token);
+    }
     credential = await resolveCredential();
     if (credential.type !== "oauth") throw loginRequired();
   }

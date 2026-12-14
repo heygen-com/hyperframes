@@ -21,6 +21,7 @@ import {
   writeStore,
   deleteStore,
   hasPreservedUnknownData,
+  type Credentials,
   type StoredUserInfo,
 } from "./store.js";
 
@@ -70,6 +71,30 @@ function combineName(first?: string, last?: string): string {
  * `readStore` — callers treat persistence as best-effort and warn rather
  * than fail the login.
  */
+export function withUserInfo(credentials: Credentials, info: StoredUserInfo): Credentials {
+  const next: Credentials = { ...credentials };
+  if (isUserInfoEmpty(info)) {
+    if (credentials.user) {
+      next.user = {
+        ...credentials.user,
+        email: undefined,
+        first_name: undefined,
+        last_name: undefined,
+        username: undefined,
+      };
+    }
+  } else {
+    next.user = {
+      ...credentials.user,
+      email: info.email,
+      first_name: info.first_name,
+      last_name: info.last_name,
+      username: info.username,
+    };
+  }
+  return next;
+}
+
 export async function saveUserInfo(info: StoredUserInfo, path = credentialPath()): Promise<void> {
   if (isUserInfoEmpty(info)) return;
   // readStore preserves co-located api_key / oauth blocks and any
