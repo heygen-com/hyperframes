@@ -29,10 +29,17 @@ import {
 import { decodableAudioStream, misstatesPcmByteRate } from "@hyperframes/parsers/media-streams";
 import { inspectPcmWavFile } from "../services/wavChunks.js";
 import { runFfmpeg } from "./runFfmpeg.js";
+import { createConcurrencyLimit } from "./concurrencyLimit.js";
 import { FFPROBE_PATH_ENV, getFfprobeBinary } from "./ffmpegBinaries.js";
 import { ManagedChildProcess } from "./managedChildProcess.js";
 import { trackChildProcess } from "./processTracker.js";
 import { retrySpawnWhileLocked } from "./spawnLockRetry.js";
+import { usableCpuCount } from "../services/systemMemory.js";
+
+const FFPROBE_DEADLINE_MS = 30_000;
+// Caps concurrent ffprobe spawns so multi-clip renders do not starve probes past the 30 s deadline.
+const FFPROBE_SLOTS = Math.min(8, Math.max(2, Math.floor(usableCpuCount() / 2)));
+const inFfprobeSlot = createConcurrencyLimit(FFPROBE_SLOTS);
 
 const FFPROBE_STDERR_MAX_BYTES = 8 * 1024;
 /** Bound on collected stdout. Generous — real -show_streams JSON is well
@@ -89,8 +96,12 @@ export function runFfprobe(
   signal?: AbortSignal,
   stdoutOptions?: { retainTail?: boolean; maxChars?: number },
 ): Promise<string> {
-  return retrySpawnWhileLocked(getFfprobeBinary(), () =>
-    runFfprobeOnce(filePath, argsWithoutInput, signal, stdoutOptions),
+  return inFfprobeSlot(
+    () =>
+      retrySpawnWhileLocked(getFfprobeBinary(), () =>
+        runFfprobeOnce(filePath, argsWithoutInput, signal, stdoutOptions),
+      ),
+    signal,
   );
 }
 
@@ -108,6 +119,9 @@ async function runFfprobeOnce(
   // stderr is blank). Reject it up front with something a caller can read.
   if (filePath === "-") {
     throw new Error('[FFmpeg] Refusing to probe "-": stdin is not a supported input path.');
+  }
+  if (signal?.aborted) {
+    throw new Error("[FFmpeg] ffprobe abort with code null: ");
   }
 
   // urlInputArgs lets ffprobe read playlists; render preflight walks them, a CLI probe may not have.
@@ -187,7 +201,7 @@ async function spawnFfprobe(
   });
   const managed = new ManagedChildProcess(proc, {
     signal,
-    deadlineAtMs: Date.now() + 30_000,
+    deadlineAtMs: Date.now() + FFPROBE_DEADLINE_MS,
     stderrMaxBytes: FFPROBE_STDERR_MAX_BYTES,
   });
   const outcome = await managed.wait();
