@@ -102,6 +102,8 @@ type ProxyTrigger = "proactive" | "reactive" | "tertiary" | "light";
 // `swappedElements` so the proxy-failed case (which fires AFTER a real swap)
 // still gets its own single diagnostic.
 const unavailableDiagnosedElements = new WeakSet<HTMLMediaElement>();
+const busyDiagnosedElements = new WeakSet<HTMLMediaElement>();
+const ASK_AGAIN_AFTER_BUSY_MS = 30_000;
 
 // Elements whose swap has started, with the src it started for. Until the copy is served they
 // keep that src, so nothing that reads it (timeline, player mirror) loads a copy still being made.
@@ -264,7 +266,8 @@ function requestBox(
     undefined,
     isPreviewPlaying,
   )
-    .then((served) => {
+    .then((outcome) => {
+      const served = outcome === "served";
       if (wanted()) {
         if (track()) noteCopy(el, served ? "ready" : "failed", null, copy.light);
         if (served) loadProxy(el, href, copy.originalSrc, copy.variant, box, copy.light);
@@ -607,6 +610,7 @@ function appendProxyParam(
 type UnavailableReason =
   | "cross_origin"
   | "proxy_playback_failed"
+  | "proxy_copy_busy"
   | "browser_safe_codec"
   | "invalid_source_url";
 
@@ -614,6 +618,8 @@ const UNAVAILABLE_NOTES: Record<UnavailableReason, string> = {
   cross_origin:
     "video reports zero decodable width but its source is cross-origin; no local proxy can be served for it",
   proxy_playback_failed: "the authoring proxy itself failed to decode; render output is unaffected",
+  proxy_copy_busy:
+    "the preview server's copy queue stayed full, so the clip plays its own file and asks for its copy again later",
   browser_safe_codec:
     "the file errored but its codec is browser-decodable; a proxy cannot help (the file itself is likely corrupt)",
   invalid_source_url: "the media source URL is malformed and cannot be proxied",
@@ -624,8 +630,9 @@ function emitUnavailableDiagnostic(
   reason: UnavailableReason,
   asset: string,
 ): void {
-  if (unavailableDiagnosedElements.has(el)) return;
-  unavailableDiagnosedElements.add(el);
+  const seen = reason === "proxy_copy_busy" ? busyDiagnosedElements : unavailableDiagnosedElements;
+  if (seen.has(el)) return;
+  seen.add(el);
   const note = UNAVAILABLE_NOTES[reason];
   const details: Record<string, RuntimeJson> = {
     asset,
@@ -801,7 +808,7 @@ async function makeCopy(el: HTMLMediaElement, job: CopyJob, scale: number | null
       ? undefined
       : () => showStill(el, originalSrc, variant, box, light, forThisSource, proxiedSrc);
   if (still) stillsWhenDue.set(el, still);
-  const served = await waitForServedProxy(
+  const outcome = await waitForServedProxy(
     proxiedSrc,
     live,
     (fraction) => track() && noteCopy(el, "making", fraction, light),
@@ -810,6 +817,7 @@ async function makeCopy(el: HTMLMediaElement, job: CopyJob, scale: number | null
     still,
     isPreviewPlaying,
   );
+  const served = outcome === "served";
   if (stillsWhenDue.get(el) === still) stillsWhenDue.delete(el);
   const wanted = live();
   if (!served || !wanted) sizedBeforeCopy.delete(el);
@@ -832,8 +840,13 @@ async function makeCopy(el: HTMLMediaElement, job: CopyJob, scale: number | null
   }
   if (!served) {
     dropStill(el, forThisSource);
+    if (outcome === "busy") askAgainLater(el, originalAttr, !track());
     if (track()) noteCopy(el, "failed", null, light);
-    emitUnavailableDiagnostic(el, "proxy_playback_failed", originalSrc);
+    emitUnavailableDiagnostic(
+      el,
+      outcome === "busy" ? "proxy_copy_busy" : "proxy_playback_failed",
+      originalSrc,
+    );
     finishCopy();
     return;
   }
@@ -996,8 +1009,8 @@ function playSoundOnly(el: HTMLMediaElement): void {
   const href = appendProxyParam(originalSrc, "audio", null);
   proxyRequested.set(el, el.getAttribute("src"));
   const live = () => el.isConnected && unproxiedSrc(el) === source;
-  void waitForServedProxy(href, live).then((served) => {
-    if (!served || !live()) return void proxyRequested.delete(el);
+  void waitForServedProxy(href, live).then((outcome) => {
+    if (outcome !== "served" || !live()) return void proxyRequested.delete(el);
     swappedElements.set(el, source);
     loadProxy(el, href, originalSrc, "audio", null, true);
   });
@@ -1181,6 +1194,9 @@ const COPY_AHEAD_LEVEL: PreviewQuality = 0.5;
 let copiesAheadTimer: ReturnType<typeof setInterval> | null = null;
 let makingCopyAhead = false;
 const copiesAheadDone = new Set<string>();
+const copiesAheadCoolUntil = new Map<string, number>();
+const copyAheadDue = (href: string) =>
+  !copiesAheadDone.has(href) && (copiesAheadCoolUntil.get(href) ?? 0) <= Date.now();
 
 function copyAheadBox(el: HTMLMediaElement, isShown: (el: HTMLMediaElement) => boolean) {
   if (displayScale === null || !isShown(el) || swappedElements.has(el)) return null;
@@ -1197,7 +1213,7 @@ function nextCopyAhead(isShown: (el: HTMLMediaElement) => boolean): string | nul
     if (!facts || !box || !isHeavyForPreview(facts, box)) continue;
     const variant = copyVariant(codecEntryOf(el));
     const href = appendProxyParam(currentSrcValue(el), variant, box, true, false);
-    if (!copiesAheadDone.has(href)) return href;
+    if (copyAheadDue(href)) return href;
   }
   return null;
 }
@@ -1217,9 +1233,10 @@ export function setCopiesAhead(
     const href = nextCopyAhead(isShown);
     if (href === null) return;
     makingCopyAhead = true;
-    void waitForServedProxy(href, live, undefined, undefined, true).then((served) => {
+    void waitForServedProxy(href, live, undefined, undefined, true).then((outcome) => {
       makingCopyAhead = false;
-      if (served || live()) copiesAheadDone.add(href);
+      if (outcome === "busy") copiesAheadCoolUntil.set(href, Date.now() + ASK_AGAIN_AFTER_BUSY_MS);
+      else if (outcome === "served" || live()) copiesAheadDone.add(href);
     });
   };
   copiesAheadTimer = wallSetInterval(check, COPY_AHEAD_CHECK_MS);
@@ -1250,17 +1267,37 @@ export function describeVideoSources(): Array<{
 }
 
 /** Asks again for the copies that failed, telling the server to forget why they did. */
+function askCopyAgain(el: HTMLMediaElement): void {
+  proxyRequested.delete(el);
+  pendingUpgrades.delete(el);
+  const entry = codecEntryOf(el);
+  if (boxedElements.has(el) && displayScale !== null) keepSized(el, displayScale);
+  else if (entry?.browserHostile) swapToProxy(el, entry, "reactive");
+  else lightenIfHeavy(el, entry);
+}
+
+/** A copy the server was too busy to make: off screen it goes back in line, on screen it is asked again after a pause,
+ * and either way it can be asked again at once (on screen, or Retry). */
+function askAgainLater(
+  el: HTMLMediaElement,
+  originalAttr: string | null,
+  offScreen: boolean,
+): void {
+  if (proxyRequested.get(el) === originalAttr) proxyRequested.delete(el);
+  if (offScreen) {
+    if (!deferredLightQueue.includes(el)) deferredLightQueue.push(el);
+    return;
+  }
+  wallSetTimeout(() => {
+    if (el.isConnected && el.getAttribute("src") === originalAttr && !proxyRequested.has(el))
+      askCopyAgain(el);
+  }, ASK_AGAIN_AFTER_BUSY_MS);
+}
+
 export function retryPreviewCopies(): void {
   for (const el of failedCopyElements()) {
     retryNext.add(el);
-    proxyRequested.delete(el);
-    pendingUpgrades.delete(el);
-    const map = window.__HF_MEDIA_CODEC_MAP__;
-    const key = deriveCodecMapKey(el);
-    const entry = map && key !== null ? lookupCodecMapEntry(key, map) : null;
-    if (boxedElements.has(el) && displayScale !== null) keepSized(el, displayScale);
-    else if (entry?.browserHostile) swapToProxy(el, entry, "reactive");
-    else lightenIfHeavy(el, entry);
+    askCopyAgain(el);
   }
 }
 

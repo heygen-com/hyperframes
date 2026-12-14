@@ -167,35 +167,56 @@ const GIVE_UP_ON_A_FULL_COPY_QUEUE_AFTER_MS = 120_000;
 
 type CopyAsks = { failed: number; busySince: number | null };
 
-type CopyVerdict = "served" | "give-up" | "ask-again";
+export type CopyOutcome = "served" | "busy" | "failed";
 
-function copyVerdict(status: number, asks: CopyAsks, at: number): CopyVerdict {
+function copyVerdict(status: number, asks: CopyAsks, at: number): CopyOutcome | "ask-again" {
   const busySince = status === 503 ? (asks.busySince ?? at) : null;
   asks.busySince = busySince;
   if (busySince !== null) {
-    return at - busySince >= GIVE_UP_ON_A_FULL_COPY_QUEUE_AFTER_MS ? "give-up" : "ask-again";
+    return at - busySince >= GIVE_UP_ON_A_FULL_COPY_QUEUE_AFTER_MS ? "busy" : "ask-again";
   }
   if (status === 202) return "ask-again";
   if (Math.floor(status / 100) === 2) return "served";
-  return ++asks.failed > MAX_FAILED_COPY_ASKS ? "give-up" : "ask-again";
+  return ++asks.failed > MAX_FAILED_COPY_ASKS ? "failed" : "ask-again";
+}
+
+function lastAskBy(asks: CopyAsks, until: number): number {
+  const busyUntil =
+    asks.busySince === null ? Infinity : asks.busySince + GIVE_UP_ON_A_FULL_COPY_QUEUE_AFTER_MS;
+  return Math.min(until, busyUntil);
+}
+
+async function askOnce(href: string, wait: CopyWait, by: number, now: () => number) {
+  const headers = { Range: "bytes=0-0", ...wait.headers?.() };
+  const stop = new AbortController();
+  const answer = fetch(href, { headers, cache: "no-store", signal: stop.signal }).catch(() => null);
+  if (!Number.isFinite(by)) return answer;
+  const late = wait.sleep(Math.max(0, by - now())).then(() => "late" as const);
+  const first = await Promise.race([answer, late]);
+  if (first === "late") stop.abort();
+  return first;
+}
+
+export async function waitForServedCopy(href: string, wait: CopyWait): Promise<boolean> {
+  return (await waitForCopyOutcome(href, wait)) === "served";
 }
 
 /** Asks for one byte per Retry-After while the server answers 202 (copy being made) or 503 (queue full). */
-export async function waitForServedCopy(href: string, wait: CopyWait): Promise<boolean> {
+export async function waitForCopyOutcome(href: string, wait: CopyWait): Promise<CopyOutcome> {
   const now = wait.now ?? Date.now;
   const until = now() + wait.deadlineMs;
   const asks: CopyAsks = { failed: 0, busySince: null };
   let ask = href;
-  while (wait.live() && now() < until) {
-    const headers = { Range: "bytes=0-0", ...wait.headers?.() };
-    const answer = await fetch(ask, { headers, cache: "no-store" }).catch(() => null);
+  while (wait.live() && now() < lastAskBy(asks, until)) {
+    const answer = await askOnce(ask, wait, lastAskBy(asks, until), now);
+    if (answer === "late") break;
     ask = wait.addressAfterFirstAsk?.(href) ?? href;
     void answer?.body?.cancel().catch(() => {});
     wait.onAnswer?.(answer);
     const verdict = copyVerdict(answer?.status ?? 0, asks, now());
-    if (verdict !== "ask-again") return verdict === "served";
+    if (verdict !== "ask-again") return verdict;
     const seconds = Math.min(Number(answer?.headers.get("Retry-After")) || 2, 30);
-    await wait.sleep(Math.min(seconds * 1000, Math.max(0, until - now())));
+    await wait.sleep(Math.min(seconds * 1000, Math.max(0, lastAskBy(asks, until) - now())));
   }
-  return false;
+  return asks.busySince === null ? "failed" : "busy";
 }

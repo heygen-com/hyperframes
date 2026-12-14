@@ -1,11 +1,12 @@
 import { wallSetTimeout } from "./wallClock";
 import { capturePageIn } from "../studioPreviewMark";
 import {
+  type CopyOutcome,
   formatProxyPriorityHeader,
   PREVIEW_PROXY_PRIORITY_HEADER,
   PREVIEW_PROXY_PROGRESS_HEADER,
   PREVIEW_PROXY_RETRY_PARAM,
-  waitForServedCopy,
+  waitForCopyOutcome,
 } from "../previewProxyBox";
 
 function withoutRetryFlag(href: string): string {
@@ -38,7 +39,7 @@ function reportProgress(res: Response | null, onProgress?: (fraction: number) =>
   }
 }
 
-/** Waits for a `?hf-proxy=` URL to be served (`waitForServedCopy`), on the browser's clock and for as long as the
+/** Waits for a `?hf-proxy=` URL to be served (`waitForCopyOutcome`), on the browser's clock and for as long as the
  * element is `live`; a throw is not served. */
 export async function waitForServedProxy(
   href: string,
@@ -48,10 +49,10 @@ export async function waitForServedProxy(
   background = false,
   onAsk?: () => void,
   playing: () => boolean = () => false,
-): Promise<boolean> {
+): Promise<CopyOutcome> {
   const onUnwatchedCapturePage = capturePageIn(document);
   try {
-    return await waitForServedCopy(href, {
+    return await waitForCopyOutcome(href, {
       live,
       deadlineMs: Number.POSITIVE_INFINITY,
       sleep: (ms) => new Promise((resolveWait) => wallSetTimeout(resolveWait, ms)),
@@ -66,6 +67,6 @@ export async function waitForServedProxy(
       addressAfterFirstAsk: withoutRetryFlag,
     });
   } catch {
-    return false;
+    return "failed";
   }
 }

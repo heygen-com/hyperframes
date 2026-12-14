@@ -5,6 +5,7 @@ import {
   parsePreviewProxyBox,
   quantizePreviewProxyBox,
   scalePreviewProxyBox,
+  waitForCopyOutcome,
   waitForServedCopy,
   withoutAssetRevision,
   type PreviewSourceFacts,
@@ -88,41 +89,74 @@ describe("lighter copies of files Chrome can play", () => {
 });
 
 describe("waiting for a served copy", () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
 
-  // Each answer in turn, then the last one forever; the wait runs on a fake clock moved only by its own sleeps.
+  // Each answer in turn, then the last one forever; 0 is an ask that is never answered.
   function server(...statuses: number[]) {
+    vi.useFakeTimers();
     let asks = 0;
     vi.stubGlobal("fetch", async () => {
       const status = statuses[Math.min(asks++, statuses.length - 1)]!;
+      if (status === 0) return new Promise<never>(() => {});
       return new Response(status === 206 ? "x" : null, { status, headers: { "Retry-After": "5" } });
     });
-    let clock = 0;
     const wait = {
       live: () => asks < 1000,
       deadlineMs: Number.POSITIVE_INFINITY,
-      now: () => clock,
-      sleep: async (ms: number) => void (clock += ms),
+      sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
     };
-    return { wait, asks: () => asks, minutes: () => clock / 60_000 };
+    return { wait, asks: () => asks };
+  }
+
+  // The wait's result and how many minutes it took, on fake timers run for at most an hour.
+  async function outcome<T>(waiting: Promise<T>) {
+    const start = Date.now();
+    let minutes = Number.NaN;
+    void waiting.then(() => (minutes = (Date.now() - start) / 60_000));
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    return { result: await waiting, minutes };
   }
 
   // fails without the fix: a server that stays busy (503) kept a live clip asking forever, so Retry never showed.
   it("gives up on a server that stays busy, so the clip can offer Retry", async () => {
     const busy = server(503);
-    await expect(waitForServedCopy("/a.mp4?hf-proxy=auto", busy.wait)).resolves.toBe(false);
+    const { result, minutes } = await outcome(
+      waitForCopyOutcome("/a.mp4?hf-proxy=auto", busy.wait),
+    );
+    expect(result).toBe("busy");
     expect(busy.asks()).toBeLessThan(1000);
-    expect(busy.minutes()).toBeLessThanOrEqual(2.1);
+    expect(minutes).toBeLessThanOrEqual(2.1);
   });
 
   it("keeps waiting while the copy is being made, however long that takes", async () => {
     const making = server(...Array<number>(240).fill(202), 206);
-    await expect(waitForServedCopy("/a.mp4?hf-proxy=auto", making.wait)).resolves.toBe(true);
-    expect(making.minutes()).toBeGreaterThan(10);
+    const { result, minutes } = await outcome(
+      waitForServedCopy("/a.mp4?hf-proxy=auto", making.wait),
+    );
+    expect(result).toBe(true);
+    expect(minutes).toBeGreaterThan(10);
   });
 
   it("starts the busy count again once the server begins the copy", async () => {
     const queued = server(...Array<number>(20).fill(503), 202, ...Array<number>(20).fill(503), 206);
-    await expect(waitForServedCopy("/a.mp4?hf-proxy=auto", queued.wait)).resolves.toBe(true);
+    const { result } = await outcome(waitForServedCopy("/a.mp4?hf-proxy=auto", queued.wait));
+    expect(result).toBe(true);
+  });
+
+  it("does not let an ask that is never answered hold the wait past its busy window", async () => {
+    const silent = server(503, 503, 0);
+    const { result, minutes } = await outcome(
+      waitForCopyOutcome("/a.mp4?hf-proxy=auto", silent.wait),
+    );
+    expect(result).toBe("busy");
+    expect(minutes).toBeLessThanOrEqual(2.1);
+  });
+
+  it("gives up on failed answers as before", async () => {
+    const { result } = await outcome(waitForCopyOutcome("/a.mp4?hf-proxy=auto", server(500).wait));
+    expect(result).toBe("failed");
   });
 });

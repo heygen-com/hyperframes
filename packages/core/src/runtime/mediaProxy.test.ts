@@ -1510,24 +1510,26 @@ describe("preview quality: lighter copies of heavy files", () => {
     expect(copiesReady()).toBe(true);
   });
 
-  // fails without the fix: a full copy queue (readable 503s) held the off-screen drain forever (Tai, hfi#18358).
-  it("moves the off-screen drain past a copy whose server stays busy", async () => {
+  // fails without the fix: a full copy queue (readable 503s) held the off-screen drain forever, and a clip whose copy
+  // gave up on it never got one, even on screen and after Retry.
+  it("moves the off-screen drain past a copy whose server stays busy, and gets that copy once it can", async () => {
     vi.useFakeTimers();
+    let busy = true;
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string) =>
-        new URL(String(url), document.baseURI).pathname === "/b.mp4"
+        busy && new URL(String(url), document.baseURI).pathname === "/b.mp4"
           ? new Response(null, { status: 503, headers: { "Retry-After": "5" } })
           : new Response("x", { status: 206 }),
       ),
     );
-    const { video, setPreviewQuality } = await stage({
+    const { video, setPreviewQuality, decideFileTurn, retryPreviewCopies } = await stage({
       "/a.mp4": HEAVY,
       "/b.mp4": HEAVY,
       "/c.mp4": HEAVY,
     });
     video("/a.mp4");
-    video("/b.mp4");
+    const b = video("/b.mp4");
     video("/c.mp4");
     const askedFor = (path: string) =>
       vi
@@ -1541,6 +1543,12 @@ describe("preview quality: lighter copies of heavy files", () => {
 
     await vi.advanceTimersByTimeAsync(10 * 60_000);
     expect(askedFor("/c.mp4")).toBe(true);
+
+    busy = false;
+    decideFileTurn(b, true);
+    retryPreviewCopies();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(params(b).get("hf-proxy-light")).toBe("1");
   });
 
   describe("a lighter copy made ahead of time", () => {
@@ -1610,6 +1618,37 @@ describe("preview quality: lighter copies of heavy files", () => {
       expect(fetch).toHaveBeenCalledTimes(1);
     });
 
+    // fails without the fix: a copy the server was too busy to make was marked done, so it was never warmed again.
+    it("lets a copy the server was too busy for cool down, warms the next file, then asks again", async () => {
+      vi.useFakeTimers();
+      let busy = true;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) =>
+          busy && new URL(String(url), document.baseURI).pathname === "/video.mp4"
+            ? new Response(null, { status: 503, headers: { "Retry-After": "5" } })
+            : new Response("x", { status: 206 }),
+        ),
+      );
+      const { video, setCopiesAhead } = await stage({ "/video.mp4": HEAVY, "/other.mp4": HEAVY });
+      video();
+      video("/other.mp4");
+      const asksFor = (path: string) => asked().filter((url) => url.pathname === path).length;
+      setCopiesAhead(
+        true,
+        () => false,
+        () => true,
+      );
+      await vi.advanceTimersByTimeAsync(3 * 60_000);
+      expect(asksFor("/other.mp4")).toBeGreaterThan(0);
+
+      busy = false;
+      const before = asksFor("/video.mp4");
+      await vi.advanceTimersByTimeAsync(60_000);
+      setCopiesAhead(false, () => false);
+      expect(asksFor("/video.mp4")).toBeGreaterThan(before);
+    });
+
     it("leaves a file alone that no lower level would lighten", async () => {
       const { video, setCopiesAhead } = await stage({ "/video.mp4": LIGHT });
       video();
@@ -1658,6 +1697,22 @@ describe("preview quality: lighter copies of heavy files", () => {
       return { ...staged, el, proxySrc, preload, asks: () => copyAsks };
     }
     const making = () => new Response(null, { status: 202, headers: { "Retry-After": "2" } });
+
+    // fails without the fix: after giving up on a server that stayed busy, the clip never asked for its copy again.
+    it("asks again for a copy the server was too busy to make, once it can", async () => {
+      let busy = true;
+      const { el } = await waitingForItsCopy(() =>
+        busy
+          ? new Response(null, { status: 503, headers: { "Retry-After": "5" } })
+          : new Response("x", { status: 206 }),
+      );
+      await vi.advanceTimersByTimeAsync(2 * 60_000 + 5_000);
+      expect(el.getAttribute("src")).toBe("/video.mp4");
+
+      busy = false;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(params(el).get("hf-proxy-light")).toBe("1");
+    });
 
     // fails without the fix: a copy served while the film played swapped in at once, reloading the clip from its
     // start, out of step and silent until it caught up.
