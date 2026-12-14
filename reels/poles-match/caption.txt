@@ -1,0 +1,17 @@
+Match the poles to the step response 🎯
+
+Ever wonder how pole locations shape a step response? Three systems, all with DC gain 1, and three step responses in shuffled order:
+A) poles at −0.5 ± j3
+B) poles at −2 ± j2
+C) real poles at −1 and −3
+
+Which curve belongs to which pole set? Lock your answer before the countdown ends.
+
+The reveal:
+1. A-2: the real part is only −0.5, so the response is lightly damped and rings with about 59% overshoot.
+2. B-3: −2 ± j2 gives damping 0.71, so it settles fast with only about 4% overshoot.
+3. C-1: real poles mean no oscillation and no overshoot at all.
+
+Drop your matches 👇
+
+#controlsystems #polesandzeros #stepresponse #splane #engineering #mechatronics
