@@ -56,6 +56,53 @@ describe("CJK deterministic font mapping (Simplified/Traditional Chinese and Kor
     return dir;
   }
 
+  it.each([
+    ["pingfang sc", "noto-sans-sc"],
+    ["苹方-简", "noto-sans-sc"],
+    ["songti sc", "noto-sans-sc"],
+    ["stsong", "noto-sans-sc"],
+    ["simsun", "noto-sans-sc"],
+    ["宋体", "noto-sans-sc"],
+    ["nsimsun", "noto-sans-sc"],
+    ["新宋体", "noto-sans-sc"],
+    ["kaiti", "noto-sans-sc"],
+    ["楷体", "noto-sans-sc"],
+    ["fangsong", "noto-sans-sc"],
+    ["仿宋", "noto-sans-sc"],
+    ["pingfang tc", "noto-sans-tc"],
+    ["pingfang hk", "noto-sans-tc"],
+    ["苹方-繁", "noto-sans-tc"],
+    ["songti tc", "noto-sans-tc"],
+    ["pmingliu", "noto-sans-tc"],
+    ["mingliu", "noto-sans-tc"],
+    ["新細明體", "noto-sans-tc"],
+    ["細明體", "noto-sans-tc"],
+    ["dfkai-sb", "noto-sans-tc"],
+    ["標楷體", "noto-sans-tc"],
+    ["dotum", "noto-sans-kr"],
+    ["돋움", "noto-sans-kr"],
+    ["dotumche", "noto-sans-kr"],
+    ["gulim", "noto-sans-kr"],
+    ["굴림", "noto-sans-kr"],
+    ["gulimche", "noto-sans-kr"],
+    ["batang", "noto-sans-kr"],
+    ["바탕", "noto-sans-kr"],
+    ["gungsuh", "noto-sans-kr"],
+    ["궁서", "noto-sans-kr"],
+    ["applegothic", "noto-sans-kr"],
+    ["hiragino sans", "noto-sans-jp"],
+    ["hiragino kaku gothic pro", "noto-sans-jp"],
+    ["hiragino kaku gothic pron", "noto-sans-jp"],
+    ["ms gothic", "noto-sans-jp"],
+    ["ms pgothic", "noto-sans-jp"],
+    ["ms mincho", "noto-sans-jp"],
+    ["ms pmincho", "noto-sans-jp"],
+    ["yu mincho", "noto-sans-jp"],
+    ["meiryo ui", "noto-sans-jp"],
+  ])("maps the system font %s to the bundled Noto for its script", (family, slug) => {
+    expect(FONT_ALIASES[family]).toBe(slug);
+  });
+
   it("maps Simplified Chinese, Traditional Chinese, and Korean canonical names and common aliases", () => {
     expect(FONT_ALIASES["noto sans sc"]).toBe("noto-sans-sc");
     expect(FONT_ALIASES["noto sans simplified chinese"]).toBe("noto-sans-sc");
