@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,6 +23,7 @@ const state: ShareState = {
   manageUrl: "https://hyperframes.dev/shares",
   reviewId: null,
   reviewTitle: null,
+  heldSpaceId: null,
 };
 function fixture(dir = "/fixed/project") {
   const service: ShareService = {
@@ -235,18 +236,50 @@ it.each(["off", "on", "access"] as const)(
   },
 );
 
-it("signs in to the workspace the person picked, and to none in particular otherwise", async () => {
-  const { app, login } = fixture();
+it("reports a workspace switch only once that workspace is the one signed in", async () => {
+  const { app, login, service } = fixture();
   const csrf = await token(app);
-  for (const body of [{ action: "login", space: "team2" }, { action: "login" }]) {
+  const finished = async (body: object) => {
     const started = await (await request(app, "actions", csrf, body)).json();
-    await vi.waitFor(async () =>
-      expect((await (await request(app, `jobs/${started.id}`, csrf)).json()).state).not.toBe(
-        "running",
-      ),
-    );
-  }
-  expect(login.mock.calls).toEqual([["team2"], [undefined]]);
+    let job = started;
+    await vi.waitFor(async () => {
+      job = await (await request(app, `jobs/${started.id}`, csrf)).json();
+      expect(job.state).not.toBe("running");
+    });
+    return job;
+  };
+  const bound = (space_id: string) => [{ space_id, bound: true }] as never;
+  vi.mocked(service.spaces).mockResolvedValue(bound("team1"));
+  expect((await finished({ action: "login", space: "team2" })).error.code).toBe(
+    "workspace_not_switched",
+  );
+  vi.mocked(service.spaces).mockResolvedValue(bound("team2"));
+  expect((await finished({ action: "login", space: "team2" })).state).toBe("done");
+  expect((await finished({ action: "login" })).state).toBe("done");
+  expect(login.mock.calls).toEqual([["team2"], ["team2"], [undefined]]);
+});
+
+it("refuses a workspace switch a token from the environment would outrank, before any sign-in", async () => {
+  vi.stubEnv("HEYGEN_ACCESS_TOKEN", "env-token");
+  vi.stubEnv("HF_NO_BROWSER", "1");
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+  const { service } = fixture();
+  const app = new Hono();
+  mountShareRoutes(
+    app,
+    "/fixed/project",
+    vi.fn(async () => service),
+  );
+  const csrf = await token(app);
+  const started = await (
+    await request(app, "actions", csrf, { action: "login", space: "team2" })
+  ).json();
+  await vi.waitFor(async () => {
+    const job = await (await request(app, `jobs/${started.id}`, csrf)).json();
+    expect(job.error?.code).toBe("workspace_not_switched");
+  });
 });
 
 it("runs one browser sign-in job without returning credentials and verifies identity afterward", async () => {

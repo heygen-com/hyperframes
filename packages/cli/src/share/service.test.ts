@@ -94,6 +94,13 @@ beforeEach(() => {
   ]);
 });
 describe("the review a share action reaches", () => {
+  it("names the workspace an unfinished first share is held in", async () => {
+    const registration = { id: "r" };
+    mocks.record.mockResolvedValue({ spaceId: "saved", projectId: null, registration });
+    expect((await createShareService("/project").status()).heldSpaceId).toBe("saved");
+    mocks.record.mockResolvedValue({ spaceId: "saved", projectId: null });
+    expect((await createShareService("/project").status()).heldSpaceId).toBeNull();
+  });
   it("names the review a folder's record points at even before it was ever opened", async () => {
     mocks.record.mockResolvedValue({ projectId: "linked", opened: false, studioProjectId: "s" });
     mocks.project.mockResolvedValue({ title: "Someone's review", latest_ready_version_id: null });

@@ -64,14 +64,16 @@ export function ShareActions({ model, snapshot, url }: Props & { url: string | n
     </>
   );
 }
-function SignedInWorkspace({ model, snapshot, space }: Props & { space: LocalShareSpace }) {
-  const others = snapshot.spaces.filter((item) => item.id !== space.id);
+function SignedInWorkspace({ model, snapshot, held }: Props & { held: LocalShareSpace | null }) {
+  const bound = snapshot.spaces.find((item) => item.bound);
+  if (!bound) return null;
+  const choices = held ? [held] : snapshot.spaces.filter((item) => !item.bound);
   return (
     <div className="flex items-center justify-between gap-2 text-step-12">
-      <bdi className="min-w-0 truncate text-text-2" title={space.name}>
-        {space.name}
+      <bdi className="min-w-0 truncate text-text-2" title={bound.name}>
+        {bound.name}
       </bdi>
-      {others.length > 0 ? (
+      {choices.length > 0 ? (
         <Menu
           aria-label="Switch workspace"
           trigger={
@@ -80,7 +82,7 @@ function SignedInWorkspace({ model, snapshot, space }: Props & { space: LocalSha
             </Button>
           }
         >
-          {others.map((other) => (
+          {choices.map((other) => (
             <MenuItem
               key={other.id}
               onClick={() => void model.run({ action: "login", space: other.id })}
@@ -94,18 +96,37 @@ function SignedInWorkspace({ model, snapshot, space }: Props & { space: LocalSha
   );
 }
 
+function heldElsewhere(snapshot: LocalShareSnapshot, space: LocalShareSpace | undefined) {
+  const held = snapshot.share.spaceId;
+  if (!held || space?.bound) return null;
+  return snapshot.spaces.find((item) => item.id === held) ?? null;
+}
+
+function CreateNotice({ space, held }: { space?: LocalShareSpace; held: LocalShareSpace | null }) {
+  if (held)
+    return (
+      <p className="text-step-11 text-text-3">
+        This project’s first share started in <bdi>{held.name}</bdi>. Switch to it to finish.
+      </p>
+    );
+  if (space?.canCreate) return null;
+  return (
+    <p className="text-step-11 text-text-3">
+      Sharing isn’t available in the workspace selected at sign-in. Sign in with an accessible
+      workspace to continue.
+    </p>
+  );
+}
+
 function CreateShare({ model, snapshot }: Props) {
   const space = snapshot.spaces.find((item) => item.id === model.spaceId);
-  const canCreate = snapshot.versionSharing && space?.canCreate && model.audience !== "";
+  const held = heldElsewhere(snapshot, space);
+  const canCreate =
+    snapshot.versionSharing && space?.canCreate && space.bound && model.audience !== "";
   return (
     <>
-      {space ? <SignedInWorkspace model={model} snapshot={snapshot} space={space} /> : null}
-      {!space || !space.canCreate ? (
-        <p className="text-step-11 text-text-3">
-          Sharing isn’t available in the workspace selected at sign-in. Sign in with an accessible
-          workspace to continue.
-        </p>
-      ) : null}
+      <SignedInWorkspace model={model} snapshot={snapshot} held={held} />
+      <CreateNotice space={space} held={held} />
       <Button
         variant="primary"
         className="h-9 self-end rounded-lg px-3 text-step-13"

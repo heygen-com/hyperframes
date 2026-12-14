@@ -83,6 +83,7 @@ async function readStatus(
     state: linkState(share, ready, failed),
     ready,
     source: uncheckedSource(),
+    heldSpaceId: heldSpace(await reviewRecord(dir)),
     ...statusLinks(activeUrl, ready, processing || failed, project),
     ...(await reviewTarget(dir, client, share, project)),
   };
@@ -176,10 +177,12 @@ async function preflightFirst(dir: string, client: ReviewClient, input: ShareAct
 }
 type Space = Awaited<ReturnType<ReviewClient["spaces"]>>[number];
 type ShareRecord = Awaited<ReturnType<typeof reviewRecord>>;
+const heldSpace = (record: ShareRecord) =>
+  record?.spaceId && (record.registration || record.projectId) ? record.spaceId : null;
 function registrationSpace(record: ShareRecord, requested?: string) {
   if (!record?.spaceId) return requested;
   if (!requested || requested === record.spaceId) return record.spaceId;
-  if (record.registration || record.projectId) throw new ReviewFailed(409, "workspace_mismatch");
+  if (heldSpace(record)) throw new ReviewFailed(409, "workspace_mismatch");
   return requested;
 }
 function assertQuota(record: ShareRecord, space: Space) {

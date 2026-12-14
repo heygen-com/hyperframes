@@ -187,6 +187,28 @@ it("signs in to another workspace the person picks", async () => {
   expect(calls).toEqual([{ action: "login", space: "team2" }]);
 });
 
+it("sends an unfinished first share back to the workspace it started in", async () => {
+  snapshot.spaces.push({ ...snapshot.spaces[0]!, id: "team2", name: "Brand studio", bound: false });
+  snapshot.share = { ...snapshot.share, spaceId: "team2" };
+  await mount();
+  expect(host.querySelector("bdi[title]")?.textContent).toBe("Design team");
+  expect(host.textContent).toContain("first share started in Brand studio");
+  expect(button("Create share link")?.disabled).toBe(true);
+  await act(async () => button("Brand studio")?.click());
+  expect(calls).toEqual([{ action: "login", space: "team2" }]);
+});
+
+it("follows the signed-in workspace when another sign-in changed it", async () => {
+  snapshot.spaces.push({ ...snapshot.spaces[0]!, id: "team2", name: "Brand studio", bound: false });
+  await mount();
+  snapshot.spaces = snapshot.spaces.map((space) => ({ ...space, bound: space.id === "team2" }));
+  job = { ...job, state: "failed", error: { code: "share_failed", message: "Try again." } };
+  await act(async () => button("Create share link")?.click());
+  expect(host.querySelector("bdi[title]")?.textContent).toBe("Brand studio");
+  await act(async () => button("Create share link")?.click());
+  expect(calls.at(-1)).toMatchObject({ action: "share", space: "team2" });
+});
+
 it("drains pending editor saves before creating or uploading", async () => {
   let resolveSave = () => {};
   const save = vi.fn(
