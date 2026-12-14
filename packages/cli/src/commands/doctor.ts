@@ -7,7 +7,11 @@ import { existsSync } from "node:fs";
 import { platform } from "node:os";
 import { dirname, join } from "node:path";
 import { resolveExtractCacheDir } from "@hyperframes/engine";
-import { findTrustedExecutable, skippedFfBinaryPath } from "@hyperframes/parsers/ff-binaries";
+import {
+  findTrustedExecutable,
+  getSkippedX86Binary,
+  skippedFfBinaryPath,
+} from "@hyperframes/parsers/ff-binaries";
 import type { Example } from "./_examples.js";
 import { CONFIG_PATH } from "../telemetry/config.js";
 import { withFileLock } from "../media-use/lib/config-lock.mjs";
@@ -442,7 +446,7 @@ const FF_BINARY_OF_CHECK: Record<string, "ffmpeg" | "ffprobe"> = {
 
 function skippedCopyLine(outcome: CheckOutcome): string | undefined {
   const binary = FF_BINARY_OF_CHECK[outcome.name];
-  const path = binary && skippedFfBinaryPath(binary);
+  const path = binary && (skippedFfBinaryPath(binary) ?? getSkippedX86Binary(binary));
   return path ? `Skipped: "${path}"` : undefined;
 }
 
@@ -465,7 +469,7 @@ export function printDoctorOutcomes(outcomes: CheckOutcome[]): void {
       console.log(`  ${" ".repeat(19)}${c.accent(terminalLines(outcome.hint))}`);
     }
     const skipped = outcome.ok ? undefined : skippedCopyLine(outcome);
-    if (skipped) console.log(`  ${" ".repeat(19)}${c.dim(terminalLines(skipped))}`);
+    if (skipped) console.log(`  ${" ".repeat(19)}${c.dim(terminalText(skipped))}`);
   }
 
   console.log();

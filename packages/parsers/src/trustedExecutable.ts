@@ -57,7 +57,6 @@ function ancestorNodeModules(cwd: string): string[] {
 
 export type UntrustedFolder = "relative" | "working-directory" | "node_modules" | "project";
 
-/** The trust rule: undefined for a folder whose programs may run by name, else why not. */
 export function untrustedFolderRule(): (dir: string) => UntrustedFolder | undefined {
   const cwd = comparable(process.cwd());
   const home = comparable(homedir());
@@ -165,11 +164,10 @@ function windowsExtensions(): string[] {
   return [...new Set([".exe", ...listed])];
 }
 
-function isExecutableFile(file: string): boolean {
-  if (process.platform === "win32")
-    return statSync(file, { throwIfNoEntry: false })?.isFile() === true;
+/** Whether `file` is a program file; any error reading it means it is not. */
+export function isExecutableFile(file: string): boolean {
   try {
-    accessSync(file, constants.X_OK);
+    if (process.platform !== "win32") accessSync(file, constants.X_OK);
     return statSync(file).isFile();
   } catch {
     return false;

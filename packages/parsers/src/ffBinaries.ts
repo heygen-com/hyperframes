@@ -1,22 +1,13 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
-import {
-  accessSync,
-  closeSync,
-  constants,
-  existsSync,
-  mkdtempSync,
-  openSync,
-  readSync,
-  rmdirSync,
-  statSync,
-} from "node:fs";
+import { closeSync, existsSync, mkdtempSync, openSync, readSync, rmdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import type { Readable } from "node:stream";
 import {
   executableIn,
+  isExecutableFile,
   isTrustedExecutablePath,
   pathBeforeTrustFilter,
   pathEntries,
@@ -131,7 +122,7 @@ function noteSkippedUntrusted(name: FfBinaryName): void {
 
 /** Why a `name` on PATH was passed over, without its path, so it is safe in JSON; or undefined. */
 export function skippedFfBinaryNote(name: FfBinaryName): string | undefined {
-  const skipped = skippedUntrusted.get(name);
+  const skipped = skippedByLookup(name);
   return skipped
     ? `An ${name} ${FOLDER_WORDS[skipped.folder]} was not used: HyperFrames never runs a program from there by name. To use it, set ${ENV_BY_NAME[name]} to its full path.`
     : undefined;
@@ -139,7 +130,11 @@ export function skippedFfBinaryNote(name: FfBinaryName): string | undefined {
 
 /** The full path of the `name` {@link skippedFfBinaryNote} describes, for a person's own terminal only. */
 export function skippedFfBinaryPath(name: FfBinaryName): string | undefined {
-  return skippedUntrusted.get(name)?.path;
+  return skippedByLookup(name)?.path;
+}
+
+function skippedByLookup(name: FfBinaryName) {
+  return process.env[ENV_BY_NAME[name]]?.trim() ? undefined : skippedUntrusted.get(name);
 }
 
 /** The first x86_64-only `name` binary skipped on this Mac, for naming in the "not found" hint. */
@@ -148,13 +143,7 @@ export function getSkippedX86Binary(name: FfBinaryName): string | undefined {
 }
 
 function isExecutablePathCandidate(candidate: string): boolean {
-  if (process.platform === "win32") return existsSync(candidate);
-  try {
-    accessSync(candidate, constants.X_OK);
-    return statSync(candidate).isFile() && runsOnThisMac(candidate);
-  } catch {
-    return false;
-  }
+  return isExecutableFile(candidate) && runsOnThisMac(candidate);
 }
 
 function scanPath(name: FfBinaryName): string | undefined {
