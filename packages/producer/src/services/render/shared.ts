@@ -10,7 +10,18 @@
  * backwards compatibility with existing test files and external callers.
  */
 
-import { cpSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  cpSync,
+  existsSync,
+  linkSync,
+  mkdirSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+  type Dirent,
+} from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import {
   CANVAS_DIMENSIONS,
@@ -353,6 +364,29 @@ export function reportExtractProgress(
   );
 }
 
+const lastStageFramesReportAt = new WeakMap<RenderJob, number>();
+
+/** Progress while staging extracted frames into the compiled dir when copying is required. */
+export function reportStageFramesProgress(
+  job: RenderJob,
+  done: number,
+  total: number,
+  onProgress: ProgressCallback | undefined,
+): void {
+  if (total <= 0) return;
+  const copied = Math.min(done, total);
+  reportThrottled(
+    lastStageFramesReportAt,
+    job,
+    `Copying extracted frames ${copied}/${total}`,
+    20,
+    onProgress,
+    copied === total,
+    { code: "extract_video" },
+    "preprocessing",
+  );
+}
+
 const lastEncodeReportAt = new WeakMap<RenderJob, number>();
 
 /** Frames ffmpeg has encoded, from where capture left the bar up to 90%; same cadence as capture. */
@@ -528,10 +562,12 @@ type MaterializeFileSystem = {
   mkdirSync: (path: string, options: { recursive: true }) => unknown;
   symlinkSync: (target: string, path: string, type?: "dir" | "junction") => unknown;
   cpSync: (src: string, dest: string, options: { recursive: true }) => unknown;
-  // Optional: only the stale-entry (EEXIST) recovery path calls it, and the
-  // default fileSystem always supplies it. Test doubles that never trigger
-  // EEXIST may omit it.
+  // Optional: only the stale-entry (EEXIST) recovery and per-file hard-link/copy paths call these;
+  // the default fileSystem always supplies them, and narrow test doubles may omit them.
   rmSync?: (path: string, options: { recursive: true; force: true }) => unknown;
+  readdirSync?: (path: string, options: { withFileTypes: true }) => Dirent[];
+  linkSync?: (existingPath: string, newPath: string) => unknown;
+  copyFileSync?: (src: string, dest: string) => unknown;
 };
 
 type MaterializeExtractedFramesOptions = {
@@ -545,6 +581,8 @@ type MaterializeExtractedFramesOptions = {
    * Default `false` preserves the in-process renderer's symlink behavior.
    */
   materializeSymlinks?: boolean;
+  onProgress?: (progress: { done: number; total: number }) => void;
+  assertNotAborted?: () => void;
 };
 
 const materializePathModule: MaterializePathModule = {
@@ -562,6 +600,9 @@ const materializeFileSystem: MaterializeFileSystem = {
   symlinkSync,
   cpSync,
   rmSync,
+  readdirSync,
+  linkSync,
+  copyFileSync,
 };
 
 /**
@@ -659,26 +700,104 @@ function tryWindowsFrameJunction(
   }
 }
 
-// Create the symlink; a drive that refuses it, with any code, gets a Windows junction, then a copy.
-// A full disk, a missing source or an entry already at dest (stageExtractedFrameDir clears a stale one)
-// propagate: copying would not fix them.
-function linkOrCopyFrameDir(fileSystem: MaterializeFileSystem, src: string, dest: string): void {
+type StageStep = {
+  pathModule: MaterializePathModule;
+  onCopiedFile?: () => void;
+  assertNotAborted?: () => void;
+};
+
+// Walks `fromDir` into `toDir`, running `onEntry` per non-directory entry (never linking a directory).
+function walkFrameTree(
+  fileSystem: MaterializeFileSystem,
+  readDir: NonNullable<MaterializeFileSystem["readdirSync"]>,
+  fromDir: string,
+  toDir: string,
+  step: StageStep,
+  onEntry: (entry: Dirent, fromPath: string, toPath: string) => boolean,
+): boolean {
+  fileSystem.mkdirSync(toDir, { recursive: true });
+  for (const entry of readDir(fromDir, { withFileTypes: true })) {
+    step.assertNotAborted?.();
+    const fromPath = step.pathModule.join(fromDir, entry.name);
+    const toPath = step.pathModule.join(toDir, entry.name);
+    if (entry.isDirectory()) {
+      if (!walkFrameTree(fileSystem, readDir, fromPath, toPath, step, onEntry)) return false;
+    } else if (!onEntry(entry, fromPath, toPath)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Hard-links each regular file under `src` into `dest` (never links a directory),
+// avoiding byte copies on NTFS when both dir symlinks and junctions are rejected.
+function tryHardLinkFrameFiles(
+  fileSystem: MaterializeFileSystem,
+  src: string,
+  dest: string,
+  step: StageStep,
+): boolean {
+  const { readdirSync: readDir, linkSync: linkFile } = fileSystem;
+  if (!readDir || !linkFile) return false;
+  try {
+    const ok = walkFrameTree(fileSystem, readDir, src, dest, step, (entry, fromPath, toPath) => {
+      if (!entry.isFile()) return false;
+      linkFile(fromPath, toPath);
+      return true;
+    });
+    if (ok) return true;
+  } catch (error) {
+    fileSystem.rmSync?.(dest, { recursive: true, force: true });
+    step.assertNotAborted?.();
+    if (copyCannotFix(error)) throw error;
+    return false;
+  }
+  fileSystem.rmSync?.(dest, { recursive: true, force: true });
+  return false;
+}
+
+// Copies files one by one when progress or abort hooks are wired so multi-video fallbacks never go silent.
+function copyFrameDir(
+  fileSystem: MaterializeFileSystem,
+  src: string,
+  dest: string,
+  step: StageStep,
+): void {
+  const { readdirSync: readDir, copyFileSync: copyFile } = fileSystem;
+  if (!readDir || !copyFile || (!step.onCopiedFile && !step.assertNotAborted)) {
+    fileSystem.cpSync(src, dest, { recursive: true });
+    return;
+  }
+  walkFrameTree(fileSystem, readDir, src, dest, step, (entry, fromPath, toPath) => {
+    if (entry.isFile()) copyFile(fromPath, toPath);
+    else fileSystem.cpSync(fromPath, toPath, { recursive: true });
+    step.onCopiedFile?.();
+    return true;
+  });
+}
+
+// Create the symlink; a drive that refuses it gets a Windows junction, then per-file hard links, then a copy.
+// A full disk, a missing source or an entry already at dest propagate: copying would not fix them.
+function linkOrCopyFrameDir(
+  fileSystem: MaterializeFileSystem,
+  src: string,
+  dest: string,
+  step: StageStep,
+): void {
   try {
     fileSystem.symlinkSync(src, dest, "dir");
   } catch (err) {
     if (copyCannotFix(err)) throw err;
     const code = (err as NodeJS.ErrnoException | undefined)?.code;
     if (tryWindowsFrameJunction(fileSystem, src, dest)) return;
-    // Copying is measurably slower than symlinking, so surface the degrade once
-    // — it explains a render that suddenly got heavier and saves a support
-    // round-trip diagnosing slow frame staging on Windows.
+    if (tryHardLinkFrameFiles(fileSystem, src, dest, step)) return;
     if (!warnedSymlinkFallback) {
       warnedSymlinkFallback = true;
       defaultLogger.info(
         `[Render] Linking extracted frames was rejected (${code}); copying them into the compiled dir instead.`,
       );
     }
-    fileSystem.cpSync(src, dest, { recursive: true });
+    copyFrameDir(fileSystem, src, dest, step);
   }
 }
 
@@ -687,37 +806,31 @@ function stageExtractedFrameDir(
   src: string,
   dest: string,
   materializeSymlinks: boolean,
+  step: StageStep,
 ): void {
   try {
-    stageExtractedFrameDirOnce(fileSystem, src, dest, materializeSymlinks);
+    stageExtractedFrameDirOnce(fileSystem, src, dest, materializeSymlinks, step);
   } catch (err) {
     if ((err as NodeJS.ErrnoException | undefined)?.code !== "EEXIST") throw err;
-    // A stale entry already sits at `dest` — typically a DANGLING symlink left
-    // after the extraction cache was GC'd (its target removed), or a Windows
-    // machine reusing a dir a prior Linux run populated with symlinks (the eager
-    // cpSync then collides with the existing link). The caller's existsSync()
-    // guard follows the link, so the dead link reads as absent and we reach
-    // here; the entry itself still exists, so re-staging collides with EEXIST.
-    // Clear the stale entry and re-stage. Applies to BOTH the symlink and
-    // eager-copy paths so a cross-platform dir reuse self-heals either way.
+    // Clear a stale entry (e.g. a dangling symlink left after cache GC) and re-stage once.
     fileSystem.rmSync?.(dest, { recursive: true, force: true });
-    stageExtractedFrameDirOnce(fileSystem, src, dest, materializeSymlinks);
+    stageExtractedFrameDirOnce(fileSystem, src, dest, materializeSymlinks, step);
   }
 }
 
-// One staging attempt: eager copy for the distributed self-contained dir,
-// otherwise a symlink (degrading to a copy on no-symlink-privilege errors).
+// One staging attempt: eager copy for distributed plans, else symlink -> junction -> per-file hard link -> copy.
 function stageExtractedFrameDirOnce(
   fileSystem: MaterializeFileSystem,
   src: string,
   dest: string,
   materializeSymlinks: boolean,
+  step: StageStep,
 ): void {
   if (materializeSymlinks) {
-    fileSystem.cpSync(src, dest, { recursive: true });
+    copyFrameDir(fileSystem, src, dest, step);
     return;
   }
-  linkOrCopyFrameDir(fileSystem, src, dest);
+  linkOrCopyFrameDir(fileSystem, src, dest, step);
 }
 
 export function materializeExtractedFramesForCompiledDir(
@@ -729,8 +842,21 @@ export function materializeExtractedFramesForCompiledDir(
   const fileSystem = options.fileSystem ?? materializeFileSystem;
   const resolvedCompiledDir = pathModule.resolve(compiledDir);
   const compiledFrameRoot = pathModule.join(resolvedCompiledDir, "__hyperframes_video_frames");
+  const totalFiles = extracted.reduce((sum, ext) => sum + ext.framePaths.size, 0);
+  let copiedFiles = 0;
+  const step: StageStep = {
+    pathModule,
+    ...(options.assertNotAborted && { assertNotAborted: options.assertNotAborted }),
+    ...(options.onProgress && {
+      onCopiedFile: () => {
+        copiedFiles += 1;
+        options.onProgress?.({ done: copiedFiles, total: Math.max(totalFiles, copiedFiles) });
+      },
+    }),
+  };
 
   for (const ext of extracted) {
+    options.assertNotAborted?.();
     const resolvedOut = pathModule.resolve(ext.outputDir);
     const linkPath = pathModule.join(compiledFrameRoot, mediaIdPathSegment(ext.videoId));
     if (resolvedOut === linkPath) continue;
@@ -748,6 +874,7 @@ export function materializeExtractedFramesForCompiledDir(
         resolvedOut,
         linkPath,
         options.materializeSymlinks === true,
+        step,
       );
     }
 

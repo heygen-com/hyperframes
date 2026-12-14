@@ -69,6 +69,7 @@ import { heldVideoCaptureOptions, type RenderJob } from "../../renderOrchestrato
 import {
   materializeExtractedFramesForCompiledDir,
   reportExtractProgress,
+  reportStageFramesProgress,
   type CompositionMetadata,
 } from "../shared.js";
 import type { ProgressCallback } from "../../renderOrchestrator.js";
@@ -610,6 +611,10 @@ export async function runExtractVideosStage(
 
     materializeExtractedFramesForCompiledDir(extractionResult.extracted, compiledDir, {
       materializeSymlinks,
+      assertNotAborted,
+      onProgress: ({ done, total }) => {
+        reportStageFramesProgress(job, done, total, input.onProgress);
+      },
     });
 
     if (extractionResult.extracted.length > 0) {
