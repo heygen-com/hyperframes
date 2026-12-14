@@ -8,10 +8,11 @@
  * known fields are validated before they can enter an HTTP header.
  */
 
+import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { dirname } from "node:path";
 import { credentialPath } from "./paths.js";
-import { ErrInvalidStore } from "./errors.js";
+import { AuthError, ErrInvalidStore } from "./errors.js";
 
 const FILE_MODE = 0o600;
 const DIR_MODE = 0o700;
@@ -36,6 +37,7 @@ const KNOWN_OAUTH_KEYS = new Set([
   "token_type",
   "client_id",
   "token_endpoint",
+  "login_id",
 ]);
 /** Keys this CLI version models inside the `user` sub-object. */
 const KNOWN_USER_KEYS = new Set(["email", "first_name", "last_name", "username"]);
@@ -49,6 +51,8 @@ export interface OAuthTokens {
   token_type?: string;
   client_id?: string;
   token_endpoint?: string;
+  /** Set by each new sign-in and kept by refreshes: tells "refreshed" from "signed in again". */
+  login_id?: string;
   /** Unknown/future keys captured for cross-CLI round-trip. */
   [UNKNOWN]?: Record<string, unknown>;
 }
@@ -124,6 +128,77 @@ export async function writeStore(credentials: Credentials, path = credentialPath
   await fs.rename(tmp, path);
 }
 
+/** A hash of the stored file, or "absent": it changes on every write, a sign-out included. */
+export async function storeGeneration(path = credentialPath()): Promise<string> {
+  try {
+    return createHash("sha256")
+      .update(await fs.readFile(path))
+      .digest("hex");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return "absent";
+    throw err;
+  }
+}
+
+type StoreChange = (
+  read: () => Promise<ReadResult>,
+  generation: string,
+) => Promise<Credentials | null | undefined>;
+
+/**
+ * Every change to the shared store: `change` reads it and returns what to write (null deletes,
+ * undefined leaves it), all under one lock across processes so no change lands on a stale read.
+ */
+export async function updateStore(change: StoreChange, path = credentialPath()): Promise<void> {
+  await withStoreLock(path, async () => {
+    const next = await change(() => readStore(path), await storeGeneration(path));
+    if (next === null) await deleteStore(path);
+    else if (next) await writeStore(next, path);
+  });
+}
+
+const LOCK_WAIT_MS = 15_000;
+// ponytail: a lock older than this is from a process that died mid-write (a write takes
+// milliseconds); two waiters reclaiming the same stale lock at once is the known ceiling.
+const LOCK_STALE_MS = 10_000;
+
+async function withStoreLock<T>(path: string, task: () => Promise<T>): Promise<T> {
+  await ensureDir(dirname(path));
+  const lock = `${path}.lock`;
+  const giveUpAt = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      await (await fs.open(lock, "wx", FILE_MODE)).close();
+      break;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      if (await olderThan(lock, LOCK_STALE_MS)) await fs.rm(lock, { force: true });
+      else if (Date.now() > giveUpAt) throw storeBusy();
+      else await new Promise((wait) => setTimeout(wait, 20));
+    }
+  }
+  try {
+    return await task();
+  } finally {
+    await fs.rm(lock, { force: true });
+  }
+}
+
+async function olderThan(file: string, ms: number): Promise<boolean> {
+  try {
+    return Date.now() - (await fs.stat(file)).mtimeMs > ms;
+  } catch {
+    return false;
+  }
+}
+
+const storeBusy = () =>
+  new AuthError(
+    "STORE_BUSY",
+    "Another HyperFrames command is changing your sign-in",
+    "Run the command again in a moment.",
+  );
+
 export async function deleteStore(path = credentialPath()): Promise<void> {
   try {
     await fs.unlink(path);
@@ -161,8 +236,13 @@ function hasUnknownBag(bag: Record<string, unknown> | undefined): boolean {
 
 /** Remove only the `oauth` block. Used by `auth logout --keep-api-key`. */
 export async function clearOAuth(path = credentialPath()): Promise<void> {
-  const { credentials, source } = await readStore(path);
-  if (source === "absent" || !credentials.oauth) return;
+  await updateStore(async (read) => {
+    const { credentials, source } = await read();
+    return source === "absent" || !credentials.oauth ? undefined : withoutOAuth(credentials);
+  }, path);
+}
+
+function withoutOAuth(credentials: Credentials): Credentials | null {
   // Drop oauth, keep everything else (api_key, the friendly-display
   // user block, and any unknown/foreign keys) so a logout that only
   // clears the OAuth session doesn't silently wipe co-located data.
@@ -175,10 +255,9 @@ export async function clearOAuth(path = credentialPath()): Promise<void> {
     // the file. (A surviving top-level / user-block unknown key, by
     // contrast, may be a future credential another CLI owns, so we keep
     // the file in that case.)
-    await deleteStore(path);
-    return;
+    return null;
   }
-  await writeStore(next, path);
+  return next;
 }
 
 async function ensureDir(dir: string): Promise<void> {
@@ -254,6 +333,7 @@ function assignOptionalStrings(
 const OAUTH_OPTIONAL: readonly [string, FieldPicker][] = [
   ["client_id", "header_safe"],
   ["token_endpoint", "non_empty"],
+  ["login_id", "non_empty"],
   ["refresh_token", "header_safe"],
   ["expires_at", "non_empty"],
   ["scope", "non_empty"],
@@ -405,6 +485,7 @@ function serializeOAuth(o: OAuthTokens): Record<string, unknown> {
   if (o.token_type) oauth["token_type"] = o.token_type;
   if (o.client_id) oauth["client_id"] = o.client_id;
   if (o.token_endpoint) oauth["token_endpoint"] = o.token_endpoint;
+  if (o.login_id) oauth["login_id"] = o.login_id;
   return oauth;
 }
 

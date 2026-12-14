@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { failCommand } from "../utils/commandResult.js";
 import { terminalLines, terminalText } from "@hyperframes/core/terminal-text";
 /**
@@ -49,7 +50,7 @@ import { explainNetworkFailure } from "../utils/networkFailure.js";
 import {
   isHeaderSafe,
   readStore,
-  writeStore,
+  updateStore,
   type Credentials,
   type OAuthTokens,
   type StoredUserInfo,
@@ -742,27 +743,28 @@ function numericField(obj: Record<string, unknown>, key: string): number | undef
  *     without writing if the stored login is no longer the refreshed one.
  */
 async function persistOAuth(tokens: OAuthTokens, opts: { refreshed?: string } = {}): Promise<void> {
-  let existing: Credentials = {};
-  try {
-    const { credentials } = await readStore();
-    existing = credentials;
-  } catch (err) {
-    // A fresh login overwrites the OAuth block anyway; a refresh must not guess.
-    if (opts.refreshed !== undefined) throw err;
-  }
+  await updateStore(async (read) => {
+    let existing: Credentials = {};
+    try {
+      ({ credentials: existing } = await read());
+    } catch (err) {
+      // A fresh login overwrites the OAuth block anyway; a refresh must not guess.
+      if (opts.refreshed !== undefined) throw err;
+    }
 
-  if (opts.refreshed !== undefined && existing.oauth?.refresh_token !== opts.refreshed) {
-    throw ErrLoginChanged();
-  }
-  const oauth: OAuthTokens =
-    opts.refreshed !== undefined
-      ? { ...existing.oauth, ...tokens, ...oauthIdentity() }
-      : { ...tokens, ...oauthIdentity() };
-  // Start from the existing record so co-located data survives: the
-  // api_key, the friendly-display `user` block, AND any unknown/foreign
-  // keys another CLI wrote (carried on a hidden symbol slot by spread).
-  // Only the `oauth` block is overwritten here.
-  await writeStore({ ...existing, oauth });
+    if (opts.refreshed !== undefined && existing.oauth?.refresh_token !== opts.refreshed) {
+      throw ErrLoginChanged();
+    }
+    const oauth: OAuthTokens =
+      opts.refreshed !== undefined
+        ? { ...existing.oauth, ...tokens, ...oauthIdentity() }
+        : { ...tokens, ...oauthIdentity(), login_id: randomUUID() };
+    // Start from the existing record so co-located data survives: the
+    // api_key, the friendly-display `user` block, AND any unknown/foreign
+    // keys another CLI wrote (carried on a hidden symbol slot by spread).
+    // Only the `oauth` block is overwritten here.
+    return { ...existing, oauth };
+  });
 }
 
 /** Persist a verified fresh OAuth login while preserving cross-CLI fields. */
@@ -780,10 +782,25 @@ export async function persistFreshOAuth(tokens: OAuthTokens): Promise<void> {
 export async function persistVerifiedOAuthSession(
   tokens: OAuthTokens,
   user: StoredUserInfo,
-): Promise<void> {
+  { expectedGeneration }: { expectedGeneration?: string } = {},
+): Promise<string> {
+  const loginId = randomUUID();
+  await updateStore(async (read, generation) => {
+    if (expectedGeneration !== undefined && generation !== expectedGeneration)
+      throw ErrLoginChanged();
+    return verifiedSession({ ...tokens, login_id: loginId }, user, read);
+  });
+  return loginId;
+}
+
+async function verifiedSession(
+  tokens: OAuthTokens,
+  user: StoredUserInfo,
+  read: () => Promise<{ credentials: Credentials }>,
+): Promise<Credentials> {
   let credentials: Credentials = {};
   try {
-    ({ credentials } = await readStore());
+    ({ credentials } = await read());
   } catch {
     // Match the other fresh-login path: a corrupt prior file must not prevent
     // installing a newly verified session.
@@ -808,7 +825,7 @@ export async function persistVerifiedOAuthSession(
   } else {
     delete next.user;
   }
-  await writeStore(next);
+  return next;
 }
 
 interface ParsedDeviceAuthorization {

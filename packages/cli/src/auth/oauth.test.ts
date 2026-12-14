@@ -254,6 +254,32 @@ describe("auth/oauth", () => {
       timeout.mockRestore();
     });
 
+    it("keeps the sign-in's login_id through a refresh, and a new sign-in gets a new one", async () => {
+      process.env["HEYGEN_API_URL"] = "https://api.test.example";
+      const first = await persistVerifiedOAuthSession(
+        { access_token: "old_at", refresh_token: "old_rt" },
+        { email: "a@example.com" },
+      );
+      const fetchImpl = (async () =>
+        new Response(JSON.stringify({ access_token: "new_at", refresh_token: "new_rt" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })) as unknown as typeof fetch;
+
+      await refreshTokens("old_rt", { fetchImpl });
+      expect((await readStore()).credentials.oauth).toMatchObject({
+        access_token: "new_at",
+        login_id: first,
+      });
+
+      const second = await persistVerifiedOAuthSession(
+        { access_token: "other_at" },
+        { email: "a@example.com" },
+      );
+      expect(second).not.toBe(first);
+      expect((await readStore()).credentials.oauth?.login_id).toBe(second);
+    });
+
     it("preserves the prior refresh_token when the server omits it (no rotation)", async () => {
       await writeStore({
         oauth: {
@@ -795,6 +821,30 @@ describe("auth/oauth", () => {
         future_user_field: "keep-user",
       });
       expect(onDisk.future_root_field).toEqual({ keep: true });
+    });
+
+    it("does not save over a sign-in or sign-out that landed after it started", async () => {
+      const { storeGeneration } = await import("./store.js");
+      const path = (await import("./paths.js")).credentialPath();
+      await fs.writeFile(path, JSON.stringify({ oauth: { access_token: "old-at" } }), {
+        mode: 0o600,
+      });
+      const started = await storeGeneration();
+      const late = () =>
+        persistVerifiedOAuthSession(
+          { access_token: "late-at", refresh_token: "late-rt" },
+          { email: "late@example.com" },
+          { expectedGeneration: started },
+        );
+
+      const newer = JSON.stringify({ oauth: { access_token: "newer-at" } });
+      await fs.writeFile(path, newer, { mode: 0o600 });
+      await expect(late()).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+      expect(await fs.readFile(path, "utf8")).toBe(newer);
+
+      await fs.rm(path);
+      await expect(late()).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+      await expect(fs.stat(path)).rejects.toMatchObject({ code: "ENOENT" });
     });
 
     it("recovers a corrupt credential file before installing a verified session", async () => {

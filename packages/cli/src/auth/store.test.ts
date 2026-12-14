@@ -8,6 +8,7 @@ import {
   deleteStore,
   hasPreservedUnknownData,
   readStore,
+  updateStore,
   writeStore,
   type Credentials,
 } from "./store.js";
@@ -33,6 +34,32 @@ describe("auth/store", () => {
 
   afterEach(async () => {
     await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  it("applies changes made at the same time one after another, so none is lost", async () => {
+    await writeStore({ api_key: "hg_count_0" }, path);
+    const bump = () =>
+      updateStore(async (read) => {
+        const { credentials } = await read();
+        const n = Number(credentials.api_key!.split("_").pop());
+        await new Promise((tick) => setTimeout(tick, 1));
+        return { api_key: `hg_count_${n + 1}` };
+      }, path);
+
+    await Promise.all(Array.from({ length: 8 }, bump));
+
+    expect((await readStore(path)).credentials.api_key).toBe("hg_count_8");
+    await expect(fs.stat(`${path}.lock`)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("takes over a lock left by a process that died mid-write", async () => {
+    await fs.writeFile(`${path}.lock`, "");
+    const long_ago = new Date(Date.now() - 60_000);
+    await fs.utimes(`${path}.lock`, long_ago, long_ago);
+
+    await updateStore(async () => ({ api_key: "hg_after_crash" }), path);
+
+    expect((await readStore(path)).credentials.api_key).toBe("hg_after_crash");
   });
 
   it("returns absent when the file does not exist", async () => {
