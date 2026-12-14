@@ -3,7 +3,8 @@
  * end the shell with each model turn, so the code is approved after its issuer is gone.
  */
 
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { configDir } from "./paths.js";
 import type { IssuedDeviceAuthorization } from "./oauth.js";
@@ -12,22 +13,31 @@ function pendingPath(): string {
   return join(configDir(), "device-login.json");
 }
 
-export async function savePendingDeviceLogin(issued: IssuedDeviceAuthorization): Promise<void> {
+export type PendingDeviceLogin = IssuedDeviceAuthorization & { started: string };
+
+export async function savePendingDeviceLogin(pending: PendingDeviceLogin): Promise<void> {
   const path = pendingPath();
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  await writeFile(path, JSON.stringify(issued), { mode: 0o600 });
+  const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  await writeFile(tmp, JSON.stringify(pending), { mode: 0o600 });
+  await rename(tmp, path);
 }
 
 /** The pending code, or null when there is none or it can no longer be approved. */
 export async function readPendingDeviceLogin(
   now: number = Date.now(),
-): Promise<IssuedDeviceAuthorization | null> {
-  let parsed: Partial<IssuedDeviceAuthorization>;
+): Promise<PendingDeviceLogin | null> {
+  let raw: string;
   try {
-    parsed = JSON.parse(
-      await readFile(pendingPath(), "utf8"),
-    ) as Partial<IssuedDeviceAuthorization>;
+    raw = await readFile(pendingPath(), "utf8");
   } catch {
+    return null;
+  }
+  let parsed: Partial<PendingDeviceLogin>;
+  try {
+    parsed = JSON.parse(raw) as Partial<PendingDeviceLogin>;
+  } catch {
+    await clearPendingIfRawMatches(raw);
     return null;
   }
   const valid =
@@ -36,14 +46,38 @@ export async function readPendingDeviceLogin(
     typeof parsed.verificationUri === "string" &&
     typeof parsed.interval === "number" &&
     typeof parsed.expiresAt === "number" &&
+    typeof parsed.started === "string" &&
+    parsed.started.length > 0 &&
     parsed.expiresAt > now;
   if (!valid) {
-    await clearPendingDeviceLogin();
+    await clearPendingIfRawMatches(raw);
     return null;
   }
-  return parsed as IssuedDeviceAuthorization;
+  return parsed as PendingDeviceLogin;
 }
 
-export async function clearPendingDeviceLogin(): Promise<void> {
-  await rm(pendingPath(), { force: true });
+async function clearPendingIfRawMatches(expectedRaw: string): Promise<void> {
+  const path = pendingPath();
+  const current = await readFile(path, "utf8").catch(() => null);
+  if (current === expectedRaw) await rm(path, { force: true });
+}
+
+export async function clearPendingDeviceLogin(
+  expected?: Pick<PendingDeviceLogin, "deviceCode" | "started">,
+): Promise<void> {
+  const path = pendingPath();
+  if (!expected) {
+    await rm(path, { force: true });
+    return;
+  }
+  const raw = await readFile(path, "utf8").catch(() => null);
+  if (raw === null) return;
+  try {
+    const current = JSON.parse(raw) as Partial<PendingDeviceLogin>;
+    if (current.deviceCode === expected.deviceCode && current.started === expected.started) {
+      await rm(path, { force: true });
+    }
+  } catch {
+    // Malformed replacement is not our pending handoff.
+  }
 }

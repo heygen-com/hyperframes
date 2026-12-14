@@ -16,16 +16,13 @@ import {
  * `--api-key`: opts into the legacy long-lived API-key path.
  *
  * Write semantics:
- *   - Snapshot existing credentials first; merge so a new OAuth session
- *     preserves an existing API key (and vice versa).
  *   - Sanity-check that the input is non-empty and header-safe (no
- *     CR/LF) before touching disk. The backend's `/v3/users/me` is the
- *     source of truth for whether the key is actually valid — we do
+ *     CR/LF) before calling the backend. The backend's `/v3/users/me` is
+ *     the source of truth for whether the key is actually valid — we do
  *     NOT shape-check the prefix (real keys come in multiple formats:
  *     `sk_V2_…`, `hg_…`, partner keys, etc.).
- *   - Verify via `GET /v3/users/me`. On 401, roll back to the previous
- *     state. Network/5xx errors keep the new credential in place per
- *     the transient-blip rationale.
+ *   - Verify via `GET /v3/users/me` before writing; on 401 reject with disk
+ *     untouched, on 200 save `api_key` and `user` together conditionally.
  */
 
 import { defineCommand } from "../../utils/defineCommand.js";
@@ -33,15 +30,9 @@ import { stdin as input } from "node:process";
 import {
   AuthClient,
   assertOAuthConfiguredOrExit,
-  clearUserInfo,
-  deleteStore,
-  hasPreservedUnknownData,
   isAuthError,
   isHeaderSafe,
-  isUserInfoEmpty,
-  readStore,
   revokeTokens,
-  saveUserInfo,
   persistVerifiedOAuthSession,
   startAuthorizationCodeFlow,
   clearPendingDeviceLogin,
@@ -51,10 +42,13 @@ import {
   savePendingDeviceLogin,
   startDeviceAuthorizationFlow,
   toStoredUserInfo,
+  storeGeneration,
+  updateStore,
   userDisplayName,
-  writeStore,
+  withUserInfo,
   type Credentials,
   type IssuedDeviceAuthorization,
+  type PendingDeviceLogin,
   type UserInfo,
 } from "../../auth/index.js";
 import type { OAuthTokens } from "../../auth/store.js";
@@ -124,22 +118,54 @@ async function runDeviceLogin(deviceFlag: boolean): Promise<void> {
     await import("../../telemetry/index.js");
   trackAuthLoginStarted("device");
 
+  const { pending, started } = await resolveDeviceStart(trackAuthLoginFailed);
   let tokens: OAuthTokens | null;
   try {
-    tokens = await deviceTokens();
+    tokens = await deviceTokens(pending, started);
   } catch (err) {
-    trackAuthLoginFailed("device", await reportDeviceFailure(err));
+    trackAuthLoginFailed("device", await reportDeviceFailure(err, pending));
     return failCommand();
   }
   if (!tokens) return;
-  await clearPendingDeviceLogin();
+  if (pending) await clearPendingDeviceLogin(pending);
 
+  const user = await verifyAndSaveDeviceSession(tokens, started, trackAuthLoginFailed);
+  const who = telemetryIdentity(user);
+  if (who) identifyUser(who.distinctId, who.traits);
+  trackAuthLoginCompleted("device", who?.distinctId);
+  const identity = userDisplayName(toStoredUserInfo(user)) ?? "(unknown user)";
+  console.log(c.success(`✓ Signed in as ${terminalText(identity)}.`));
+}
+
+async function resolveDeviceStart(
+  trackFailure: (method: "device", reason: "flow_error") => void,
+): Promise<{ pending: PendingDeviceLogin | null; started: string }> {
+  const pending = await readPendingDeviceLogin();
+  const current = await storeGeneration();
+  if (pending && pending.started !== current) {
+    await clearPendingDeviceLogin(pending);
+    trackFailure("device", "flow_error");
+    console.error(
+      c.error(
+        "Your stored credentials changed since this device code was issued. Run `hyperframes auth login` again to start a new code.",
+      ),
+    );
+    failCommand();
+  }
+  return { pending, started: pending?.started ?? current };
+}
+
+async function verifyAndSaveDeviceSession(
+  tokens: OAuthTokens,
+  started: string,
+  trackFailure: (method: "device", reason: "rejected" | "flow_error") => void,
+): Promise<UserInfo> {
   let user: UserInfo;
   try {
     user = await new AuthClient().getCurrentUser(issuedCredential(tokens));
   } catch (err) {
     await revokeDeviceTokens(tokens);
-    trackAuthLoginFailed("device", "rejected");
+    trackFailure("device", "rejected");
     console.error(
       c.error(
         `HeyGen could not verify the approved device session; no credential was saved. ${terminalLines((err as Error).message)}`,
@@ -149,10 +175,10 @@ async function runDeviceLogin(deviceFlag: boolean): Promise<void> {
   }
 
   try {
-    await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user));
+    await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), started);
   } catch (err) {
     await revokeDeviceTokens(tokens);
-    trackAuthLoginFailed("device", "flow_error");
+    trackFailure("device", "flow_error");
     console.error(
       c.error(
         `Could not save the verified device session; it was revoked. ${terminalLines((err as Error).message)}`,
@@ -160,26 +186,26 @@ async function runDeviceLogin(deviceFlag: boolean): Promise<void> {
     );
     failCommand();
   }
-
-  const who = telemetryIdentity(user);
-  if (who) identifyUser(who.distinctId, who.traits);
-  trackAuthLoginCompleted("device", who?.distinctId);
-  const identity = userDisplayName(toStoredUserInfo(user)) ?? "(unknown user)";
-  console.log(c.success(`✓ Signed in as ${terminalText(identity)}.`));
+  return user;
 }
 
 /** Keeps a saved code that may still be approved; drops one that expired or was denied. */
-async function reportDeviceFailure(err: unknown): Promise<"flow_timeout" | "flow_error"> {
+async function reportDeviceFailure(
+  err: unknown,
+  pending: PendingDeviceLogin | null,
+): Promise<"flow_timeout" | "flow_error"> {
   const message = (err as Error).message || "Device authorization failed.";
-  if (/expired|denied/i.test(message)) await clearPendingDeviceLogin();
+  if (pending && /expired|denied/i.test(message)) await clearPendingDeviceLogin(pending);
   console.error(c.error(terminalLines(message)));
   if (isAuthError(err) && err.hint) console.error(terminalLines(err.hint));
   return /expired/i.test(message) ? "flow_timeout" : "flow_error";
 }
 
 /** Null when the code was handed off: a managed sandbox kills this process when the model's turn ends, so the next `auth login` redeems it. */
-async function deviceTokens(): Promise<OAuthTokens | null> {
-  const pending = await readPendingDeviceLogin();
+async function deviceTokens(
+  pending: PendingDeviceLogin | null,
+  started: string,
+): Promise<OAuthTokens | null> {
   if (pending) {
     const link = terminalText(pending.verificationUriComplete ?? pending.verificationUri);
     console.log(
@@ -189,7 +215,7 @@ async function deviceTokens(): Promise<OAuthTokens | null> {
   }
   if (isManagedCloudSandbox()) {
     const issued = await issueDeviceAuthorization();
-    await savePendingDeviceLogin(issued);
+    await savePendingDeviceLogin({ ...issued, started });
     printDeviceChallenge(issued);
     return null;
   }
@@ -312,30 +338,9 @@ async function confirmAccountSwitch(
   }
 }
 
-/**
- * Persist the friendly-display block (best-effort). A non-empty block is
- * saved; an empty one (the API returned no identity fields) clears any
- * stale block so a wrong account can't surface in `auth status`. A
- * persist/clear failure is warned, never fatal — the credential is valid
- * on disk and that's what matters.
- */
-async function persistUserInfo(user: UserInfo): Promise<void> {
-  const stored = toStoredUserInfo(user);
-  try {
-    if (isUserInfoEmpty(stored)) {
-      await clearUserInfo();
-    } else {
-      await saveUserInfo(stored);
-    }
-  } catch (err) {
-    console.error(
-      c.dim(`(warning: could not persist user info: ${terminalLines((err as Error).message)})`),
-    );
-  }
-}
-
 // fallow-ignore-next-line complexity
 async function runApiKeyLogin(inlineKey: string): Promise<void> {
+  const started = await storeGeneration();
   const { trackAuthLoginStarted, trackAuthLoginCompleted, trackAuthLoginFailed, identifyUser } =
     await import("../../telemetry/index.js");
   trackAuthLoginStarted("api_key");
@@ -371,70 +376,57 @@ async function runApiKeyLogin(inlineKey: string): Promise<void> {
     failCommand();
   }
 
-  const previous = await snapshotStore();
-  const next: Credentials = { ...previous, api_key: key };
-  await writeStore(next);
-
-  const user = await verifyAndReport(key);
+  const user = await fetchVerifiedUser(key, started);
   if (!user) {
     trackAuthLoginFailed("api_key", "rejected");
-    await rollback(previous);
     failCommand();
   }
+  try {
+    await persistVerifiedApiKey(key, user, started);
+  } catch (err) {
+    if (!isAuthError(err) || err.code !== "LOGIN_CHANGED") throw err;
+    trackAuthLoginFailed("api_key", "flow_error");
+    console.error(
+      c.error(
+        "Another sign-in changed the stored credentials while verifying this API key, so it was not saved.",
+      ),
+    );
+    failCommand();
+  }
+  const identity = userDisplayName(toStoredUserInfo(user)) ?? "(unknown user)";
+  console.log(c.success(`✓ API key saved. Authenticated as ${terminalText(identity)}.`));
   const who = telemetryIdentity(user);
   if (who) identifyUser(who.distinctId, who.traits);
   trackAuthLoginCompleted("api_key", who?.distinctId);
 }
 
-async function snapshotStore(): Promise<Credentials> {
+async function snapshot(read: () => Promise<{ credentials: Credentials }>): Promise<Credentials> {
   try {
-    const { credentials } = await readStore();
+    const { credentials } = await read();
     return { ...credentials };
   } catch {
     return {};
   }
 }
 
-async function rollback(previous: Credentials): Promise<void> {
-  try {
-    if (previous.api_key || previous.oauth || hasPreservedUnknownData(previous)) {
-      // Restore the prior state. This branch also covers the case where
-      // the only prior content was an unknown/foreign top-level key (a
-      // future credential another CLI owns): writing `previous` back
-      // re-emits that key, so the rollback doesn't clobber cross-CLI data
-      // the file had before this login attempt.
-      await writeStore(previous);
-      console.error(c.dim("Rolled back to the previous credential."));
-    } else {
-      // No prior credential and nothing worth preserving — restore true
-      // absence. Leaving the rejected key on disk would make the next
-      // `auth status` / command silently resolve a known-bad key.
-      await deleteStore();
-      console.error(c.dim("Removed the rejected credential."));
-    }
-  } catch (err) {
-    console.error(c.error(`Failed to roll back: ${terminalLines((err as Error).message)}`));
-  }
+async function persistVerifiedApiKey(key: string, user: UserInfo, started: string): Promise<void> {
+  const stored = toStoredUserInfo(user);
+  await updateStore(started, async (read) =>
+    withUserInfo({ ...(await snapshot(read)), api_key: key }, stored),
+  );
 }
 
-// Returns the verified user on success (so the caller can attribute the
-// completed sign-in to that identity), or null when the backend rejects the
-// key. Other errors propagate.
-// fallow-ignore-next-line complexity
-async function verifyAndReport(key: string): Promise<UserInfo | null> {
+// Returns the verified user on success, or null when the backend rejects the
+// key (disk untouched). Transient network/5xx errors still save the key when
+// no newer login intervened, then propagate.
+async function fetchVerifiedUser(key: string, started: string): Promise<UserInfo | null> {
   const client = new AuthClient();
   try {
-    const user = await client.getCurrentUser({
+    return await client.getCurrentUser({
       type: "api_key",
       key,
       source: "file_json",
     });
-    // Persist the friendly-display block next to the now-verified api_key
-    // so `auth status` can show a recognizable identity. Best-effort.
-    await persistUserInfo(user);
-    const identity = userDisplayName(toStoredUserInfo(user)) ?? "(unknown user)";
-    console.log(c.success(`✓ API key saved. Authenticated as ${terminalText(identity)}.`));
-    return user;
   } catch (err) {
     if (isAuthError(err) && err.code === "UNAUTHENTICATED") {
       console.error(
@@ -444,6 +436,13 @@ async function verifyAndReport(key: string): Promise<UserInfo | null> {
       );
       return null;
     }
+    await updateStore(started, async (read) => ({
+      ...(await snapshot(read)),
+      api_key: key,
+    })).catch((saveErr) => {
+      if (isAuthError(saveErr) && saveErr.code === "LOGIN_CHANGED") return;
+      throw saveErr;
+    });
     throw err;
   }
 }
