@@ -90,18 +90,47 @@ const localPathOf = (input: string): string => {
   }
 };
 
+const FFPROBE_ABORT_ERROR = "[FFmpeg] ffprobe abort with code null: ";
+const FFPROBE_DEADLINE_ERROR = "[FFmpeg] ffprobe deadline with code null: ";
+
+function awaitPreSpawn<T>(work: Promise<T>, deadlineMs: number, signal?: AbortSignal): Promise<T> {
+  if (signal?.aborted) return Promise.reject(new Error(FFPROBE_ABORT_ERROR));
+  return new Promise<T>((resolve, reject) => {
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const onAbort = () => {
+      cleanup();
+      reject(new Error(FFPROBE_ABORT_ERROR));
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error(FFPROBE_DEADLINE_ERROR));
+    }, deadlineMs);
+    timer.unref?.();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    work.then(
+      (value) => {
+        cleanup();
+        resolve(value);
+      },
+      (error) => {
+        cleanup();
+        reject(error);
+      },
+    );
+  });
+}
+
 export function runFfprobe(
   filePath: string,
   argsWithoutInput: string[],
   signal?: AbortSignal,
   stdoutOptions?: { retainTail?: boolean; maxChars?: number },
 ): Promise<string> {
-  return inFfprobeSlot(
-    () =>
-      retrySpawnWhileLocked(getFfprobeBinary(), () =>
-        runFfprobeOnce(filePath, argsWithoutInput, signal, stdoutOptions),
-      ),
-    signal,
+  return retrySpawnWhileLocked(getFfprobeBinary(), () =>
+    runFfprobeOnce(filePath, argsWithoutInput, signal, stdoutOptions),
   );
 }
 
@@ -121,12 +150,22 @@ async function runFfprobeOnce(
     throw new Error('[FFmpeg] Refusing to probe "-": stdin is not a supported input path.');
   }
   if (signal?.aborted) {
-    throw new Error("[FFmpeg] ffprobe abort with code null: ");
+    throw new Error(FFPROBE_ABORT_ERROR);
   }
 
   // urlInputArgs lets ffprobe read playlists; render preflight walks them, a CLI probe may not have.
-  if (!/^https?:\/\//i.test(filePath) && (await playlistLeavesItsFolder(localPathOf(filePath))))
+  if (
+    !/^https?:\/\//i.test(filePath) &&
+    (await awaitPreSpawn(
+      playlistLeavesItsFolder(localPathOf(filePath)),
+      FFPROBE_DEADLINE_MS,
+      signal,
+    ))
+  )
     throw new PlaylistLeavesFolderError();
+  if (signal?.aborted) {
+    throw new Error(FFPROBE_ABORT_ERROR);
+  }
 
   const command = getFfprobeBinary();
   const args = [
@@ -141,13 +180,10 @@ async function runFfprobeOnce(
   const proxying = withPublicOnlyProxy(args, [args.length - 1]);
   const routed = proxying && (await proxying);
   try {
-    return await spawnFfprobe(
-      command,
-      routed?.args ?? args,
-      routed?.env,
-      filePath,
+    return await inFfprobeSlot(
+      () =>
+        spawnFfprobe(command, routed?.args ?? args, routed?.env, filePath, signal, stdoutOptions),
       signal,
-      stdoutOptions,
     );
   } finally {
     await routed?.close();
@@ -162,6 +198,9 @@ async function spawnFfprobe(
   signal?: AbortSignal,
   stdoutOptions?: { retainTail?: boolean; maxChars?: number },
 ): Promise<string> {
+  if (signal?.aborted) {
+    throw new Error(FFPROBE_ABORT_ERROR);
+  }
   const proc = spawn(command, args, {
     ...(env && { env }),
     // Nothing is ever written to the child's stdin; leaving it as a pipe is

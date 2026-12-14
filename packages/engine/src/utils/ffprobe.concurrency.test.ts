@@ -93,6 +93,8 @@ describe("runFfprobe concurrency cap", () => {
     vi.resetModules();
     vi.doUnmock("child_process");
     vi.doUnmock("../services/systemMemory.js");
+    vi.doUnmock("./notMediaPayload.js");
+    vi.doUnmock("./urlInput.js");
   });
 
   // fails without the fix: all 60 clips spawn ffprobe at once, contend past the 30 s deadline, and fail.
@@ -103,6 +105,10 @@ describe("runFfprobe concurrency cap", () => {
     vi.doMock("../services/systemMemory.js", async (importOriginal) => ({
       ...(await importOriginal<typeof import("../services/systemMemory.js")>()),
       usableCpuCount: () => 8,
+    }));
+    vi.doMock("./notMediaPayload.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("./notMediaPayload.js")>()),
+      playlistLeavesItsFolder: () => Promise.resolve(false),
     }));
     vi.doMock("child_process", async (importOriginal) => ({
       ...(await importOriginal<typeof import("child_process")>()),
@@ -145,6 +151,10 @@ describe("runFfprobe concurrency cap", () => {
     vi.doMock("../services/systemMemory.js", async (importOriginal) => ({
       ...(await importOriginal<typeof import("../services/systemMemory.js")>()),
       usableCpuCount: () => 8,
+    }));
+    vi.doMock("./notMediaPayload.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("./notMediaPayload.js")>()),
+      playlistLeavesItsFolder: () => Promise.resolve(false),
     }));
     vi.doMock("child_process", async (importOriginal) => ({
       ...(await importOriginal<typeof import("child_process")>()),
@@ -193,5 +203,147 @@ describe("runFfprobe concurrency cap", () => {
     const keptResults = await allKept;
     expect(keptResults).toHaveLength(4);
     expect(stats().totalSpawns).toBe(4);
+  }, 15_000);
+
+  // fails without the fix: stalled playlist reads occupy all 4 slots and hang without a deadline.
+  it("stalled playlist reads hold no ffprobe slot, never block unrelated probes, and hit their own deadline", async () => {
+    const realSetTimeout = globalThis.setTimeout;
+    const realClearTimeout = globalThis.clearTimeout;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const { spawn, wake, waitForChange, stats } = createContendedSpawn(100);
+    const stalledReleases: Array<() => void> = [];
+    vi.resetModules();
+    vi.doMock("../services/systemMemory.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("../services/systemMemory.js")>()),
+      usableCpuCount: () => 8,
+    }));
+    vi.doMock("./notMediaPayload.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("./notMediaPayload.js")>()),
+      playlistLeavesItsFolder: (filePath: string) =>
+        filePath.includes("stalled-")
+          ? new Promise<boolean>((resolve) => stalledReleases.push(() => resolve(false)))
+          : Promise.resolve(false),
+    }));
+    vi.doMock("child_process", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("child_process")>()),
+      spawn,
+    }));
+
+    const { runFfprobe } = await import("./ffprobe.js");
+    const stalled = Array.from({ length: 4 }, (_, i) =>
+      runFfprobe(`/tmp/stalled-${i}.mp4`, ["-show_format"]),
+    );
+    const settledStalled = Promise.allSettled(stalled);
+    const healthy = runFfprobe("/tmp/healthy.mp4", ["-show_format"]);
+
+    let healthyDone = false;
+    healthy.then(
+      () => {
+        healthyDone = true;
+        wake();
+      },
+      () => {
+        healthyDone = true;
+        wake();
+      },
+    );
+
+    let guard: ReturnType<typeof realSetTimeout> | undefined;
+    let race: string;
+    try {
+      race = await Promise.race([
+        (async () => {
+          await driveUntilSettled(
+            () => healthyDone,
+            () => stats().active,
+            waitForChange,
+          );
+          return "done";
+        })(),
+        new Promise<string>((resolve) => {
+          guard = realSetTimeout(() => resolve("blocked"), 2_000);
+        }),
+      ]);
+    } finally {
+      if (guard !== undefined) realClearTimeout(guard);
+    }
+
+    expect(race).toBe("done");
+    expect(await healthy).toContain("1920");
+    expect(stats().totalSpawns).toBe(1);
+    expect(stalledReleases).toHaveLength(4);
+
+    // Advance fake time past the pre-spawn deadline so the stalled reads reject without spawning.
+    await vi.advanceTimersByTimeAsync(30_000);
+    const stalledOutcomes = await settledStalled;
+    for (const release of stalledReleases.splice(0)) release();
+
+    expect(stalledOutcomes).toHaveLength(4);
+    for (const entry of stalledOutcomes) {
+      expect(entry.status).toBe("rejected");
+      if (entry.status === "rejected") {
+        expect(String(entry.reason)).toMatch(/ffprobe deadline/);
+      }
+    }
+    expect(stats().totalSpawns).toBe(1);
+  }, 15_000);
+
+  // fails without the fix: aborting during pre-spawn preparation still reaches spawn() once prep resolves.
+  it("never spawns ffprobe when aborted during pre-spawn preparation", async () => {
+    const { spawn, stats } = createContendedSpawn(100);
+    let releasePrep!: () => void;
+    let releaseProxy!: () => void;
+    const closeProxy = vi.fn(() => Promise.resolve());
+    vi.resetModules();
+    vi.doMock("../services/systemMemory.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("../services/systemMemory.js")>()),
+      usableCpuCount: () => 8,
+    }));
+    vi.doMock("./notMediaPayload.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("./notMediaPayload.js")>()),
+      playlistLeavesItsFolder: (filePath: string) =>
+        filePath.includes("prep-abort")
+          ? new Promise<boolean>((resolve) => {
+              releasePrep = () => resolve(false);
+            })
+          : Promise.resolve(false),
+    }));
+    vi.doMock("./urlInput.js", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("./urlInput.js")>();
+      return {
+        ...actual,
+        withPublicOnlyProxy: (args: readonly string[]) =>
+          args.some((arg) => arg.includes("proxy-abort"))
+            ? new Promise<{ args: string[]; env: NodeJS.ProcessEnv; close(): Promise<void> }>(
+                (resolve) => {
+                  releaseProxy = () => resolve({ args: [...args], env: {}, close: closeProxy });
+                },
+              )
+            : undefined,
+      };
+    });
+    vi.doMock("child_process", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("child_process")>()),
+      spawn,
+    }));
+
+    const { runFfprobe } = await import("./ffprobe.js");
+
+    const cancelPrep = new AbortController();
+    const prepPending = runFfprobe("/tmp/prep-abort.mp4", ["-show_format"], cancelPrep.signal);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    cancelPrep.abort();
+    releasePrep();
+    await expect(prepPending).rejects.toThrow(/ffprobe abort/);
+    expect(stats().totalSpawns).toBe(0);
+
+    const cancelProxy = new AbortController();
+    const proxyPending = runFfprobe("/tmp/proxy-abort.mp4", ["-show_format"], cancelProxy.signal);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    cancelProxy.abort();
+    releaseProxy();
+    await expect(proxyPending).rejects.toThrow(/ffprobe abort/);
+    expect(stats().totalSpawns).toBe(0);
+    expect(closeProxy).toHaveBeenCalledTimes(1);
   }, 15_000);
 });
