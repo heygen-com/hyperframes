@@ -714,4 +714,149 @@ describe("runFfprobe concurrency cap", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 15_000);
+
+  // fails without the fix: warm compiles with a new signal repeat all 24 completed advisory probes.
+  it("reuses completed metadata and keyframe entries across distinct render signals", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-warm-cache-reuse-"));
+    try {
+      const files = Array.from({ length: 12 }, (_, i) => {
+        const p = join(dir, `clip-${i}.mp4`);
+        writeFileSync(p, "placeholder");
+        return p;
+      });
+      let totalSpawns = 0;
+      const metaPayload = JSON.stringify({
+        streams: [
+          {
+            codec_type: "video",
+            width: 1920,
+            height: 1080,
+            r_frame_rate: "30/1",
+            avg_frame_rate: "30/1",
+            duration: "10.0",
+          },
+        ],
+        format: { duration: "10.0" },
+      });
+      vi.resetModules();
+      vi.doMock("../services/systemMemory.js", async (importOriginal) => ({
+        ...(await importOriginal<typeof import("../services/systemMemory.js")>()),
+        usableCpuCount: () => 8,
+      }));
+      vi.doMock("./notMediaPayload.js", async (importOriginal) => ({
+        ...(await importOriginal<typeof import("./notMediaPayload.js")>()),
+        playlistLeavesItsFolder: () => Promise.resolve(false),
+      }));
+      vi.doMock("child_process", async (importOriginal) => ({
+        ...(await importOriginal<typeof import("child_process")>()),
+        spawn: (_cmd: string, args: readonly string[]) => {
+          totalSpawns += 1;
+          const proc = new EventEmitter() as EventEmitter & {
+            stdout: EventEmitter;
+            stderr: EventEmitter;
+            killed: boolean;
+            kill: () => boolean;
+          };
+          proc.stdout = new EventEmitter();
+          proc.stderr = new EventEmitter();
+          proc.killed = false;
+          proc.kill = () => true;
+          const out = args.includes("nokey") ? "0.0\n2.0\n4.0\n" : metaPayload;
+          queueMicrotask(() => {
+            proc.stdout.emit("data", Buffer.from(out));
+            proc.emit("close", 0, null);
+          });
+          return proc;
+        },
+      }));
+
+      const { analyzeKeyframeIntervals, extractMediaMetadata } = await import("./ffprobe.js");
+      const signal1 = new AbortController().signal;
+      for (const file of files) {
+        const meta = await extractMediaMetadata(file, { signal: signal1 });
+        await analyzeKeyframeIntervals(file, meta, { signal: signal1 });
+      }
+      expect(totalSpawns).toBe(24);
+
+      const signal2 = new AbortController().signal;
+      for (const file of files) {
+        const meta = await extractMediaMetadata(file, { signal: signal2 });
+        await analyzeKeyframeIntervals(file, meta, { signal: signal2 });
+      }
+      expect(totalSpawns).toBe(24);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 15_000);
+
+  // fails without the fix: callers omitting signal (e.g. artifact validation) stay queued after stop.
+  it("cancels queued unsignaled runFfprobe calls via the ambient render probe signal", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const { spawn, wake, waitForChange, stats } = createContendedSpawn(1_000);
+    vi.resetModules();
+    vi.doMock("../services/systemMemory.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("../services/systemMemory.js")>()),
+      usableCpuCount: () => 8,
+    }));
+    vi.doMock("./notMediaPayload.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("./notMediaPayload.js")>()),
+      playlistLeavesItsFolder: () => Promise.resolve(false),
+    }));
+    vi.doMock("child_process", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("child_process")>()),
+      spawn,
+    }));
+
+    const { runFfprobe, withRenderProbeSignal } = await import("./ffprobe.js");
+    const held = Array.from({ length: 4 }, (_, i) =>
+      runFfprobe(`/fixtures/ambient-held-${i}.mp4`, ["-show_format"]),
+    );
+    while (stats().totalSpawns < 4) await waitForChange();
+
+    const renderCancel = new AbortController();
+    let settledBeforeRelease = false;
+    const validationProbe = withRenderProbeSignal(renderCancel.signal, () =>
+      runFfprobe("/fixtures/final-output.mp4", ["-show_format"]),
+    );
+    const outcomePromise = validationProbe.then(
+      (value) => {
+        settledBeforeRelease = true;
+        return { ok: true as const, value };
+      },
+      (error) => {
+        settledBeforeRelease = true;
+        return { ok: false as const, error: String(error) };
+      },
+    );
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    renderCancel.abort(new Error("render cancelled"));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const abortedBeforeRelease = settledBeforeRelease;
+
+    let heldDone = false;
+    const allHeld = Promise.all(held);
+    allHeld.then(
+      () => {
+        heldDone = true;
+        wake();
+      },
+      () => {
+        heldDone = true;
+        wake();
+      },
+    );
+    await driveUntilSettled(
+      () => heldDone && settledBeforeRelease,
+      () => stats().active,
+      waitForChange,
+    );
+    await allHeld;
+    const outcome = await outcomePromise;
+
+    expect(abortedBeforeRelease).toBe(true);
+    expect(outcome).toEqual({ ok: false, error: expect.stringMatching(/ffprobe abort/) });
+    expect(stats().totalSpawns).toBe(4);
+  }, 15_000);
 });

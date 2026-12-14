@@ -77,6 +77,7 @@ import {
   type EngineConfig,
   type CaptureOverrides,
   extractMediaMetadata,
+  withRenderProbeSignal,
   resolveConfig,
   resolveCaptureOverrides,
   type ExtractionResult,
@@ -3318,19 +3319,32 @@ async function renderJob(
   });
 
   try {
-    await executeRenderPipeline({
-      job,
-      projectDir,
-      outputPath,
-      workDir,
-      logPath,
-      pipelineStart,
-      execution,
-      assertRenderActive,
-      preserveVideoOnly: (path) => {
-        preservedVideoPath = path;
-      },
-    });
+    const tooSlow = new AbortController();
+    // Frames are drawn while the audio mixes; a failed mix stops them and is the render's error.
+    const audioFailed = new AbortController();
+    const executionSignal = AbortSignal.any([
+      audioFailed.signal,
+      ...(job.config.maxRenderMs ? [tooSlow.signal] : []),
+      ...(execution.signal ? [execution.signal] : []),
+    ]);
+    await withRenderProbeSignal(executionSignal, () =>
+      executeRenderPipeline({
+        job,
+        projectDir,
+        outputPath,
+        workDir,
+        logPath,
+        pipelineStart,
+        execution,
+        tooSlow,
+        audioFailed,
+        executionSignal,
+        assertRenderActive,
+        preserveVideoOnly: (path) => {
+          preservedVideoPath = path;
+        },
+      }),
+    );
   } finally {
     forgetWorkerPhases(job);
     await execution.dispose();
@@ -3355,6 +3369,9 @@ async function executeRenderPipeline(input: {
   logPath: string | null;
   pipelineStart: number;
   execution: RenderExecutionContext;
+  tooSlow: AbortController;
+  audioFailed: AbortController;
+  executionSignal: AbortSignal;
   assertRenderActive?: () => void;
   preserveVideoOnly?: (path: string) => void;
 }): Promise<void> {
@@ -3366,23 +3383,18 @@ async function executeRenderPipeline(input: {
     logPath,
     pipelineStart,
     execution,
+    tooSlow,
+    audioFailed,
+    executionSignal,
     assertRenderActive,
     preserveVideoOnly,
   } = input;
   const log = execution.logger;
   const eventPublisher = execution.events;
   const onProgress = execution.onProgress;
-  const tooSlow = new AbortController();
   let tooSlowError: RenderTooSlowError | undefined;
-  // Frames are drawn while the audio mixes; a failed mix stops them and is the render's error.
-  const audioFailed = new AbortController();
   let audioFailure: unknown;
   let calibrationEvaluateTimedOut = false;
-  const executionSignal = AbortSignal.any([
-    audioFailed.signal,
-    ...(job.config.maxRenderMs ? [tooSlow.signal] : []),
-    ...(execution.signal ? [execution.signal] : []),
-  ]);
   let fileServer: FileServerHandle | null = null;
   let probeSession: CaptureSession | null = null;
   let setupPassed = false;

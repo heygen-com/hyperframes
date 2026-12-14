@@ -231,7 +231,7 @@ export async function preflightCompositionAssetMediaTypes(input: {
             elementFingerprint: fingerprintElementId(reference.id),
           });
         }
-      }),
+      }, input.signal),
     ),
   );
 

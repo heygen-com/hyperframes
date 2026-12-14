@@ -89,6 +89,7 @@ interface IdleCompileWorker {
   onIdleMessage: (message: WorkerMessage) => void;
   onIdleExit: () => void;
   onIdleError: () => void;
+  detachAdvisoryAbort?: () => void;
   retiring: boolean;
   terminateNow: () => Promise<void>;
 }
@@ -103,6 +104,8 @@ function detachIdleWorker(parked: IdleCompileWorker): void {
     clearTimeout(parked.advisoryTimer);
     parked.advisoryTimer = undefined;
   }
+  parked.detachAdvisoryAbort?.();
+  parked.detachAdvisoryAbort = undefined;
   parked.thread.off("message", parked.onIdleMessage);
   parked.thread.off("exit", parked.onIdleExit);
   parked.thread.off("error", parked.onIdleError);
@@ -172,6 +175,7 @@ function parkIdleWorker(
   envKey: string,
   children: Map<number, string | undefined>,
   isScratch: (path: string) => boolean,
+  advisorySignal?: AbortSignal,
 ): void {
   registerIdleExitHook();
   void evictIdleWorker(entry, true);
@@ -223,6 +227,25 @@ function parkIdleWorker(
     terminateNow: () => killThis(true),
   };
   if (children.size > 0) scheduleAdvisoryEnd();
+  if (advisorySignal) {
+    const onAdvisoryAbort = () => {
+      tryQuietly(() => thread.postMessage({ type: "abort" }));
+      if (!parked.retiring) retireParkedWorker(entry);
+      clearTimeout(parked.advisoryTimer);
+      parked.advisoryTimer = setTimeout(() => {
+        parked.advisoryTimer = undefined;
+        void killThis(true);
+      }, TERMINATE_GRACE_MS);
+      parked.advisoryTimer.unref();
+    };
+    if (advisorySignal.aborted) {
+      onAdvisoryAbort();
+    } else {
+      advisorySignal.addEventListener("abort", onAdvisoryAbort, { once: true });
+      parked.detachAdvisoryAbort = () =>
+        advisorySignal.removeEventListener("abort", onAdvisoryAbort);
+    }
+  }
   thread.on("message", onIdleMessage);
   thread.once("exit", onIdleExit);
   thread.once("error", onIdleError);
@@ -386,8 +409,16 @@ function runCompileAttempt(
         detachRequest();
         const remainingChildren = new Map(children);
         children.clear();
-        parkIdleWorker(entry, thread, uses, envKey, remainingChildren, isScratch);
+        parkIdleWorker(entry, thread, uses, envKey, remainingChildren, isScratch, abortSignal);
       } else {
+        if (abortSignal) {
+          const onLateAbort = () => stop();
+          if (abortSignal.aborted) stop();
+          else {
+            abortSignal.addEventListener("abort", onLateAbort, { once: true });
+            thread.once("exit", () => abortSignal.removeEventListener("abort", onLateAbort));
+          }
+        }
         retire(ADVISORY_GRACE_MS);
       }
     };

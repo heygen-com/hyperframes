@@ -138,6 +138,7 @@ import {
   parseMasterFxChain,
   probeMediaProfile,
   resolveRestrictPageNetwork,
+  withRenderProbeSignal,
 } from "@hyperframes/engine";
 import {
   downloadToTemp,
@@ -2807,12 +2808,14 @@ export async function compileForRender(
   downloadDir: string,
   options: CompileForRenderOptions = {},
 ): Promise<CompiledComposition> {
-  const assets = new AssetDownloads(options.abortSignal);
-  try {
-    return await compileWithAssets(projectDir, htmlPath, downloadDir, options, assets);
-  } finally {
-    assets.end();
-  }
+  return withRenderProbeSignal(options.abortSignal, async () => {
+    const assets = new AssetDownloads(options.abortSignal);
+    try {
+      return await compileWithAssets(projectDir, htmlPath, downloadDir, options, assets);
+    } finally {
+      assets.end();
+    }
+  });
 }
 
 // fallow-ignore-next-line complexity

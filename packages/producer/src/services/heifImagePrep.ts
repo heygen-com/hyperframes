@@ -15,6 +15,7 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
 import {
+  activeRenderProbeSignal,
   describeFfmpegFailure,
   renameWithRetry,
   runFfmpeg,
@@ -166,12 +167,17 @@ export interface ProbeJson {
   stream_groups?: { components?: ProbedStream[]; disposition?: { default?: number } }[];
 }
 
-async function probeJson(path: string, withGroups: boolean): Promise<ProbeJson> {
+async function probeJson(
+  path: string,
+  withGroups: boolean,
+  signal?: AbortSignal,
+): Promise<ProbeJson> {
   const stdout = await runFfprobe(
     path,
     withGroups
       ? ["-show_stream_groups", "-show_streams", "-of", "json"]
       : ["-show_streams", "-of", "json"],
+    signal,
   );
   return JSON.parse(stdout) as ProbeJson;
 }
@@ -192,7 +198,7 @@ export function primaryGrid(probed: ProbeJson): ProbedStream | undefined {
 // ffmpeg through 8.0 decodes a tiled HEIC as separate tiles and ignores its rotation, so stack, crop and rotate.
 // The JPEG must equal the declared size (swapped for a quarter turn); a lone tile never passes.
 export async function convertHeifToJpeg(request: HeifTranscodeRequest): Promise<void> {
-  const probed = await probeJson(request.inputPath, true);
+  const probed = await probeJson(request.inputPath, true, request.signal);
   const grid = primaryGrid(probed);
   const rotation = readHeifPrimaryRotation(readFileSync(request.inputPath));
   const filters: string[] = [];
@@ -251,7 +257,7 @@ export async function convertHeifToJpeg(request: HeifTranscodeRequest): Promise<
     );
   }
 
-  const out = (await probeJson(request.outputPath, false)).streams?.[0];
+  const out = (await probeJson(request.outputPath, false, request.signal)).streams?.[0];
   const same = out?.width === size.width && out.height === size.height;
   const swapped = out?.width === size.height && out.height === size.width;
   if (!same && !swapped) {
@@ -320,6 +326,8 @@ async function ensurePreparedJpeg(
       }
       renameWithRetry(tmpPath, cachePath);
     } catch (error) {
+      const effectiveSignal = activeRenderProbeSignal(options.signal);
+      if (effectiveSignal?.aborted) throw effectiveSignal.reason ?? error;
       const reason = error instanceof Error ? error.message : String(error);
       throw TOOL_FAILURE_RE.test(reason)
         ? new HeifToolUnavailableError(source.label, reason)
@@ -368,17 +376,23 @@ export async function prepareHeifImageInputs(
 
   const unique = new Map(found.map((item) => [item.filename, item.source]));
   const failed = new Set<string>();
+  const effectiveSignal = activeRenderProbeSignal(options.signal);
+  effectiveSignal?.throwIfAborted();
   await Promise.all(
     [...unique].map(([filename, source]) =>
-      withMediaProbeSlot(() =>
-        ensurePreparedJpeg(source, join(cacheDir, filename), join(outputDir, filename), options),
+      withMediaProbeSlot(
+        () =>
+          ensurePreparedJpeg(source, join(cacheDir, filename), join(outputDir, filename), options),
+        effectiveSignal,
       ).catch((error: HeifImageConversionError | HeifToolUnavailableError) => {
+        if (effectiveSignal?.aborted) throw effectiveSignal.reason ?? error;
         if (!options.onFailure) throw error;
         failed.add(filename);
         options.onFailure(error);
       }),
     ),
   );
+  effectiveSignal?.throwIfAborted();
 
   for (const { img, src, filename } of found) {
     if (failed.has(filename)) continue;

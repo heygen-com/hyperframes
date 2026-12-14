@@ -451,7 +451,9 @@ export { readWebGlVendorInfoFromCanvas } from "./utils/readWebGlVendorInfoFromCa
 export { createConcurrencyLimit } from "./utils/concurrencyLimit.js";
 
 export {
+  activeRenderProbeSignal,
   extractMediaMetadata,
+  withRenderProbeSignal,
   probeImageColorSpaceFast,
   displaySize,
   extractVideoMetadata,

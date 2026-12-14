@@ -328,6 +328,62 @@ describe("prepareHeifImageInputs", () => {
     });
     expect(calls).toHaveLength(1);
   });
+
+  // fails without the fix: HEIC prep drops signal at withMediaProbeSlot and drains all 12 inputs after abort.
+  it("cancels queued 12-HEIC preparation on abort without starting remaining inputs or invoking onFailure", async () => {
+    const baseBytes = readFileSync(FIXTURE);
+    const files: Record<string, Buffer> = {};
+    const imgs: string[] = [];
+    for (let i = 0; i < 12; i++) {
+      const name = `photo-${i}.heic`;
+      // Distinct trailing byte makes each input's cache key unique.
+      files[name] = Buffer.concat([baseBytes, Buffer.from([i])]);
+      imgs.push(`<img src="${name}">`);
+    }
+    const d = project(files);
+    let started = 0;
+    const releaseAll: Array<() => void> = [];
+    let markWaveStarted!: () => void;
+    const waveStarted = new Promise<void>((resolve) => {
+      markWaveStarted = resolve;
+    });
+    const failures: unknown[] = [];
+
+    const controller = new AbortController();
+    const pending = prepareHeifImageInputs(imgs.join(""), {
+      ...d,
+      signal: controller.signal,
+      onFailure: (error) => failures.push(error),
+      transcode: (req) => {
+        started += 1;
+        if (started === 4) markWaveStarted();
+        return new Promise<void>((resolve, reject) => {
+          const onAbort = () => reject(req.signal?.reason ?? new Error("aborted"));
+          if (req.signal?.aborted) {
+            onAbort();
+            return;
+          }
+          req.signal?.addEventListener("abort", onAbort, { once: true });
+          releaseAll.push(() => {
+            req.signal?.removeEventListener("abort", onAbort);
+            resolve();
+          });
+        });
+      },
+    });
+
+    await waveStarted;
+    controller.abort(new Error("render cancelled"));
+    const outcome = await pending.then(
+      () => ({ ok: true as const }),
+      (error) => ({ ok: false as const, error: String(error) }),
+    );
+    for (const release of releaseAll.splice(0)) release();
+
+    expect(outcome.ok).toBe(false);
+    expect(started).toBe(4);
+    expect(failures).toHaveLength(0);
+  });
 });
 
 describe("isHeifBytes", () => {
