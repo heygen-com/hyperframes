@@ -3,6 +3,7 @@
 // every call that passes it one. Words and numbers are left out of a label, except, where a name's value is read as a
 // key, words a lookup could use to reach what the check refuses, so an edit that changes only them keeps every label.
 import { createHash } from "node:crypto";
+import { addTo } from "./editAliases.js";
 import {
   calleeName,
   FANOUT,
@@ -372,9 +373,13 @@ function holderOf(page: Page, leaf: Ast): Binding[] {
 const CONTAINERS = new Set(["ObjectExpression", "ArrayExpression"]);
 const PATTERNS = new Set(["ObjectPattern", "ArrayPattern", "Property", "RestElement"]);
 
-/** Whether a value, or a default in the pattern it is bound by, is a literal object or list of names. */
+const MADE = new Set(["NewExpression", "ClassDeclaration", "ClassExpression"]);
+
+/** Whether a value, or a default in the pattern it is bound by, is an object the page makes: a literal object or list
+ * of names, an instance, or a class. */
 function holds(node: unknown): boolean {
   if (!isAst(node)) return false;
+  if (MADE.has(node.type)) return true;
   if (CONTAINERS.has(node.type)) return valueLeaves(node).length > 0;
   if (node.type === "AssignmentPattern") return holds(node.left) || holds(node.right);
   return PATTERNS.has(node.type) && childrenOf(node).some(holds);
@@ -383,19 +388,19 @@ function holds(node: unknown): boolean {
 const holding = (page: Page, binding: Binding) =>
   page.instances.has(binding) || binding.sources.some((source) => source.nodes.some(holds));
 
-/** An element's own parts: writing one leaves the element's names alone. */
-const NODE_PARTS = new Set(["style", "dataset"]);
+const rootOf = (node: unknown): unknown =>
+  isAst(node) && node.type === "MemberExpression" ? rootOf(node.object) : node;
 
-// An element's member is what its list holds, and a named member is part of what its object holds, however deep.
-// Only an element's style or dataset is followed back no further than a name given a literal object or list.
+// An element's member is what its list holds, and a named member is part of what its object holds, however deep. From
+// a name, a named member is followed back only to an object the page makes, so writing an element's style or dataset
+// leaves the element's names alone.
 function holdersAt(page: Page, leaf: Ast): Binding[] {
   if (leaf.type !== "MemberExpression") return holderOf(page, leaf);
-  const own = instanceOf(page, leaf.object);
   const global = globalAt(page, leaf);
-  if (global) return [global, ...own];
+  if (global) return [global, ...instanceOf(page, leaf.object)];
   if (isWindow(page, leaf.object)) return [];
   const holders = holdersOf(page, leaf.object);
-  if (leaf.computed || !NODE_PARTS.has(nameOf(leaf.property) ?? "")) return holders;
+  if (leaf.computed || !isName(rootOf(leaf.object))) return holders;
   return holders.filter((one) => holding(page, one));
 }
 
@@ -423,20 +428,28 @@ const classHolders = (page: Page, [cls, shared]: [Ast, boolean]): Binding[] => {
 
 const CLASS_PARTS = new Set(["PropertyDefinition", "StaticBlock"]);
 
+const classOf = (page: Page, member: Ast): Binding[] => {
+  const found = memberOf(page, member);
+  return found ? classHolders(page, found) : [];
+};
+
+/** What `this` is in the code `at` just inside `up`, or null where `up` leaves it to the code around. */
+function thisAt(page: Page, up: Ast, at: Ast): Binding[] | null {
+  if (CLASS_PARTS.has(up.type) && up.key !== at) return classOf(page, up);
+  if (!isFunctionLike(up) || up.type === "ArrowFunctionExpression") return null;
+  const method = page.parents.get(up);
+  return method?.type === "MethodDefinition" ? classOf(page, method) : [resultOf(page, up)];
+}
+
 // `this` is a class's instance in its fields, constructor and methods, and the class in its static ones; in a function
 // run with `new` it is what the call gives back. An arrow reads the `this` around it.
 function instanceOf(page: Page, node: unknown): Binding[] {
   if (!isAst(node) || node.type !== "ThisExpression") return [];
   let at: Ast = node;
-  for (let up = page.parents.get(at) ?? null; up; [at, up] = [up, page.parents.get(up) ?? null]) {
-    if (CLASS_PARTS.has(up.type) && up.key !== at) {
-      const member = memberOf(page, up);
-      return member ? classHolders(page, member) : [];
-    }
-    if (!isFunctionLike(up) || up.type === "ArrowFunctionExpression") continue;
-    const method = page.parents.get(up) ?? null;
-    const member = method?.type === "MethodDefinition" ? memberOf(page, method) : null;
-    return member ? classHolders(page, member) : [resultOf(page, up)];
+  for (let up = page.parents.get(at); up; up = page.parents.get(at)) {
+    const found = thisAt(page, up, at);
+    if (found) return found;
+    at = up;
   }
   return [];
 }
@@ -645,12 +658,6 @@ function functionOf(page: Page, node: Ast): Ast | null {
 function returned(page: Page, node: Ast): void {
   const fn = functionOf(page, node);
   if (fn) linkTo(page, resultOf(page, fn), node.argument);
-}
-
-function addTo<K, V>(map: Map<K, V[]>, key: K, value: V): void {
-  const list = map.get(key);
-  if (list) list.push(value);
-  else map.set(key, [value]);
 }
 
 // What the browser's own objects and functions hold or give back links none of the page's names to one another.

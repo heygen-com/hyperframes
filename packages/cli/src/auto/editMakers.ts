@@ -19,6 +19,7 @@ import {
   settingsAt,
 } from "./editScope.js";
 import {
+  addTo,
   Aliases,
   ANY,
   below,
@@ -239,12 +240,6 @@ const ATTR_CALLS = new Map([
 ]);
 const KEY_READS = new Set(["keys", "entries", "values", "assign", "getOwnPropertyNames"]);
 export const NUMBER_OPS = new Set(["-", "*", "/", "%", "**", "|", "&", "^", "<<", ">>", ">>>"]);
-
-function addTo<K, V>(map: Map<K, V[]>, key: K, value: V): void {
-  const list = map.get(key) ?? [];
-  if (!list.length) map.set(key, list);
-  list.push(value);
-}
 
 const isFnNode = (value: unknown): value is Ast => isAst(value) && isFunctionNode(value);
 
@@ -1564,8 +1559,12 @@ const bindingId = (node: Ast) => (BINDING.has(node.type) && nameOf(node.id) ? ["
 const skipped = (node: Ast) =>
   node.computed ? [] : [...(NOT_NAMES[node.type] ?? []), ...bindingId(node)];
 
+// A field's initialiser has a `this` of its own, though it declares no names.
+const scopeAt = (node: Ast) =>
+  scopeOf(node) ?? (node.type === "PropertyDefinition" ? new Set<string>() : null);
+
 function walk(node: Ast, frames: Frame[], scan: Scan): void {
-  const names = scopeOf(node) ?? (node.type === "PropertyDefinition" ? new Set<string>() : null);
+  const names = scopeAt(node);
   const frame = names ? frameAt(node, names, functionsOf(node), constsOf(node)) : null;
   const inner = frame ? [...frames, frame] : frames;
   if (frame && isFunctionNode(node)) scan.fnFrames.set(node, frame);
