@@ -87,3 +87,14 @@ test("a network failure is retried once, then asks for a connection", async () =
   await assert.rejects(cached(entry), /needs internet/);
   assert.equal(calls.length, 2);
 });
+
+test("a server error followed by a network failure reports the server error", async () => {
+  let n = 0;
+  serve(() => {
+    n += 1;
+    if (n === 1) return new Response("busy", { status: 503 });
+    throw new TypeError("fetch failed");
+  });
+  await assert.rejects(cached(entry), /The CDN answered HTTP 503/);
+  assert.equal(calls.length, 2);
+});

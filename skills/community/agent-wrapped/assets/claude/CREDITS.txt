@@ -4,4 +4,5 @@ Music is an excerpt of Funky Disco Beats to Boogie/Woogie to by Fupi (CC0), trim
 https://opengameart.org/content/funky-disco-beats-to-boogiewoogie-to
 GSAP 3.15.0 (loaded from its CDN, not bundled), GreenSock standard license: https://gsap.com/standard-license/
 DM Sans, IBM Plex Mono and Source Serif 4 are included under the SIL Open Font License. See assets/fonts for their licenses.
+serif-italic.woff2 is Source Serif 4 Medium Italic (Adobe, SIL Open Font License); its license is assets/fonts/source-serif-4-OFL.txt.
 fire.jpg comes with this skill's original package; the PR author reviewed and approved shipping it.

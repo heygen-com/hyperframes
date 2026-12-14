@@ -30,7 +30,7 @@ async function download(entry){
     try{
       res=await fetch(entry.url,{redirect:'error',signal:AbortSignal.timeout(60_000)})
       if(res.status<500)break
-    }catch{res=undefined}
+    }catch{}
   }
   if(!res)throw Error(OFFLINE)
   if(res.status===403||res.status===404)throw Error(entry.path+' is not on the CDN (HTTP '+res.status+' for '+entry.url+'). This copy of the skill lists a file that was never published; update the skill.')
