@@ -196,6 +196,7 @@ interface Scan {
   instances: WeakMap<Ast, Map<string, Source[]>>;
   statics: WeakMap<Ast, Map<string, Source[]>>;
   memberClass: WeakMap<Ast, Ast>;
+  baseFns: WeakMap<Ast, Ast[]>;
 }
 
 export const CREATES = new Map([
@@ -574,6 +575,7 @@ function instanceSlots(cls: Ast, scan: Scan, seen = new Set<Ast>()): Slot[] {
   return [
     slotIn(scan.instances, cls),
     ...(ctor ? ownThis(ctor, scan) : []),
+    ...(scan.baseFns.get(cls) ?? []).flatMap((fn) => ownThis(fn, scan)),
     ...classesNamed(cls.superClass, scan).flatMap((one) => instanceSlots(one, scan, seen)),
   ];
 }
@@ -1486,11 +1488,14 @@ function onClass(node: Ast, frames: Frame[], scan: Scan): void {
   const own = slotIn(scan.statics, node);
   const name = node.type === "ClassDeclaration" ? nameOf(node.id) : null;
   if (name) scan.aliases.hold(whole(own), nameSlot(name, frames, scan));
+  const base = node.superClass;
+  const fns = isNamed(base) ? fnsCalled(String(base.name), frames, scan) : [];
+  scan.baseFns.set(node, fns);
   scan.writes.push([
     scan.tree,
     () => {
-      const bases = classesNamed(node.superClass, scan);
-      if (!bases.length && unfollowed(node.superClass, frames, scan)) throw new TooLong();
+      const bases = classesNamed(base, scan);
+      if (!bases.length && !fns.length && unfollowed(base, frames, scan)) throw new TooLong();
       for (const base of bases) scan.aliases.hold(whole(slotIn(scan.statics, base)), own);
     },
   ]);
@@ -1871,6 +1876,7 @@ export function makersOf(trees: Ast[]): Makers {
     instances: new WeakMap(),
     statics: new WeakMap(),
     memberClass: new WeakMap(),
+    baseFns: new WeakMap(),
   };
   namesOf(trees, scan);
   for (const tree of trees) {
