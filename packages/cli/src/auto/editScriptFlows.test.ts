@@ -701,6 +701,30 @@ describe("a value is judged when a default or an instance holds the object a sin
       ),
     ],
     [
+      "a class put on the document",
+      ...after(
+        `class A {\n    color = P;\n  }\n  document.color = A;\n  new document.color().color.${PIC};`,
+      ),
+    ],
+    [
+      "a class put on a library's object",
+      ...after(
+        `class A {\n    color = P;\n  }\n  gsap.color = A;\n  new gsap.color().color.${PIC};`,
+      ),
+    ],
+    [
+      "a class put on the document's body",
+      ...after(
+        `class A {\n    color = P;\n  }\n  document.body.color = A;\n  new document.body.color().color.${PIC};`,
+      ),
+    ],
+    [
+      "a class extending one put on the window",
+      ...after(
+        `class A {\n    color = P;\n  }\n  window.color = A;\n  class B extends window.color {}\n  new B().color.${PIC};`,
+      ),
+    ],
+    [
       "words for markup through a class field",
       ...after(`${EQ}\n  class H {\n    color = P;\n  }\n  new H().color.${WORDS};`),
     ],

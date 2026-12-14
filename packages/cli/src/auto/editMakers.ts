@@ -197,6 +197,7 @@ interface Scan {
   statics: WeakMap<Ast, Map<string, Source[]>>;
   memberClass: WeakMap<Ast, Ast>;
   baseFns: WeakMap<Ast, Ast[]>;
+  memberKeys: Set<string>;
 }
 
 export const CREATES = new Map([
@@ -582,13 +583,16 @@ function instanceSlots(cls: Ast, scan: Scan, seen = new Set<Ast>()): Slot[] {
 
 // With classes on the page, a class or `new` built from what the check cannot tie to one may be any of them. Only a
 // name no script declares is the browser's.
-const freeRoot = (node: unknown): unknown =>
-  isAst(node) && node.type === "MemberExpression" && !node.computed ? freeRoot(node.object) : node;
+// A chain read off a free name is the browser's unless a script writes a member by one of its keys.
+function freeRoot(node: unknown, scan: Scan): unknown {
+  if (!isAst(node) || node.type !== "MemberExpression" || node.computed) return node;
+  return scan.memberKeys.has(nameOf(node.property) ?? "") ? null : freeRoot(node.object, scan);
+}
 
 function unfollowed(from: unknown, frames: Frame[], scan: Scan): boolean {
-  const root = freeRoot(from);
-  if (scan.classes.size === 0 || !isAst(root)) return false;
-  return root.type !== "Identifier" || frameOf(String(root.name), frames) !== undefined;
+  const root = freeRoot(from, scan);
+  if (scan.classes.size === 0 || !isAst(from)) return false;
+  return !isNamed(root) || frameOf(String(root.name), frames) !== undefined;
 }
 
 function instancePlaces(node: Ast, call: Call, fns: Ast[], frames: Frame[], scan: Scan): Spot[] {
@@ -1679,6 +1683,9 @@ function classNamed(node: Ast, scan: Scan): void {
 
 function collectNames(node: Ast, scan: Scan): void {
   classNamed(node, scan);
+  const left = node.type === "AssignmentExpression" ? node.left : null;
+  if (isAst(left) && left.type === "MemberExpression" && !left.computed)
+    scan.memberKeys.add(propertyName(left));
   const naming = NAMING[node.type]?.(node);
   if (naming) nameFunction(...naming, scan);
   if (naming) keyedLoose(node, naming, scan);
@@ -1881,6 +1888,7 @@ export function makersOf(trees: Ast[]): Makers {
     statics: new WeakMap(),
     memberClass: new WeakMap(),
     baseFns: new WeakMap(),
+    memberKeys: new Set(),
   };
   namesOf(trees, scan);
   for (const tree of trees) {
