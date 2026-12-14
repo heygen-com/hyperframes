@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { failCommand } from "../utils/commandResult.js";
 import { terminalLines, terminalText } from "@hyperframes/core/terminal-text";
 /**
@@ -757,7 +758,7 @@ async function persistOAuth(tokens: OAuthTokens, opts: { refreshed?: string } = 
     const oauth: OAuthTokens =
       opts.refreshed !== undefined
         ? { ...existing.oauth, ...tokens, ...oauthIdentity() }
-        : { ...tokens, ...oauthIdentity() };
+        : { ...tokens, ...oauthIdentity(), login_id: randomUUID() };
     // Start from the existing record so co-located data survives: the
     // api_key, the friendly-display `user` block, AND any unknown/foreign
     // keys another CLI wrote (carried on a hidden symbol slot by spread).
@@ -782,12 +783,14 @@ export async function persistVerifiedOAuthSession(
   tokens: OAuthTokens,
   user: StoredUserInfo,
   { expectedGeneration }: { expectedGeneration?: string } = {},
-): Promise<void> {
+): Promise<string> {
+  const loginId = randomUUID();
   await updateStore(async (read, generation) => {
     if (expectedGeneration !== undefined && generation !== expectedGeneration)
       throw ErrLoginChanged();
-    return verifiedSession(tokens, user, read);
+    return verifiedSession({ ...tokens, login_id: loginId }, user, read);
   });
+  return loginId;
 }
 
 async function verifiedSession(

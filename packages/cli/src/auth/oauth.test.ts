@@ -254,6 +254,32 @@ describe("auth/oauth", () => {
       timeout.mockRestore();
     });
 
+    it("keeps the sign-in's login_id through a refresh, and a new sign-in gets a new one", async () => {
+      process.env["HEYGEN_API_URL"] = "https://api.test.example";
+      const first = await persistVerifiedOAuthSession(
+        { access_token: "old_at", refresh_token: "old_rt" },
+        { email: "a@example.com" },
+      );
+      const fetchImpl = (async () =>
+        new Response(JSON.stringify({ access_token: "new_at", refresh_token: "new_rt" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })) as unknown as typeof fetch;
+
+      await refreshTokens("old_rt", { fetchImpl });
+      expect((await readStore()).credentials.oauth).toMatchObject({
+        access_token: "new_at",
+        login_id: first,
+      });
+
+      const second = await persistVerifiedOAuthSession(
+        { access_token: "other_at" },
+        { email: "a@example.com" },
+      );
+      expect(second).not.toBe(first);
+      expect((await readStore()).credentials.oauth?.login_id).toBe(second);
+    });
+
     it("preserves the prior refresh_token when the server omits it (no rotation)", async () => {
       await writeStore({
         oauth: {

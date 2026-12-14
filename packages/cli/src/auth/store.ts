@@ -37,6 +37,7 @@ const KNOWN_OAUTH_KEYS = new Set([
   "token_type",
   "client_id",
   "token_endpoint",
+  "login_id",
 ]);
 /** Keys this CLI version models inside the `user` sub-object. */
 const KNOWN_USER_KEYS = new Set(["email", "first_name", "last_name", "username"]);
@@ -50,6 +51,8 @@ export interface OAuthTokens {
   token_type?: string;
   client_id?: string;
   token_endpoint?: string;
+  /** Set by each new sign-in and kept by refreshes: tells "refreshed" from "signed in again". */
+  login_id?: string;
   /** Unknown/future keys captured for cross-CLI round-trip. */
   [UNKNOWN]?: Record<string, unknown>;
 }
@@ -330,6 +333,7 @@ function assignOptionalStrings(
 const OAUTH_OPTIONAL: readonly [string, FieldPicker][] = [
   ["client_id", "header_safe"],
   ["token_endpoint", "non_empty"],
+  ["login_id", "non_empty"],
   ["refresh_token", "header_safe"],
   ["expires_at", "non_empty"],
   ["scope", "non_empty"],
@@ -481,6 +485,7 @@ function serializeOAuth(o: OAuthTokens): Record<string, unknown> {
   if (o.token_type) oauth["token_type"] = o.token_type;
   if (o.client_id) oauth["client_id"] = o.client_id;
   if (o.token_endpoint) oauth["token_endpoint"] = o.token_endpoint;
+  if (o.login_id) oauth["login_id"] = o.login_id;
   return oauth;
 }
 
