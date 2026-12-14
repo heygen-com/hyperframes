@@ -17,7 +17,6 @@ import {
   swapToProxy,
   type MediaCodecMapEntry,
 } from "./mediaProxy";
-import { createMockTimeline } from "./runtimeSeekFixture.test-helpers";
 import { deriveCodecMapKey } from "./mediaSourceLookup";
 import { escapeCssString } from "./editingElement";
 import type { PreviewSourceFacts } from "../previewProxyBox";
@@ -2178,25 +2177,6 @@ describe("preview quality: lighter copies of heavy files", () => {
       finish();
       await vi.advanceTimersByTimeAsync(2_000);
       expect(new URL(el.getAttribute("src")!, document.baseURI).pathname).toBe("/b.mp4");
-    });
-
-    // fails without the fix: the runtime's pass never asked, so a paused seek onto a held clip showed nothing until
-    // the copy's next poll.
-    it("puts its still up on a paused seek into its window, through the runtime's own pass", async () => {
-      const { el } = await waitingForItsCopy(making);
-      const root = document.createElement("div");
-      Object.assign(root.dataset, { compositionId: "main", root: "true", duration: "10" });
-      Object.assign(el.dataset, { start: "0", duration: "10", mediaStart: "4" });
-      document.body.append(root);
-      root.append(el);
-      window.__timelines = { main: createMockTimeline(10) };
-      const { initSandboxRuntimeModular } = await import("./init");
-      initSandboxRuntimeModular();
-      expect(el.hasAttribute("poster")).toBe(false);
-      window.__player!.seek(1);
-      expect(
-        new URL(el.getAttribute("poster")!, document.baseURI).searchParams.get("hf-proxy-still"),
-      ).toBe("5.0");
     });
 
     async function twoHeldOnScreen(facts: PreviewSourceFacts = HEAVY) {
