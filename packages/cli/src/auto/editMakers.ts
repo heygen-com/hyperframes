@@ -582,8 +582,7 @@ function instanceSlots(cls: Ast, scan: Scan, seen = new Set<Ast>()): Slot[] {
 }
 
 // With classes on the page, a class or `new` built from what the check cannot tie to one may be any of them. Only a
-// name no script declares is the browser's.
-// A chain read off a free name is the browser's unless a script writes a member by one of its keys.
+// name no script declares, and a chain off one with no key a script writes, is the browser's.
 function freeRoot(node: unknown, scan: Scan): unknown {
   if (!isAst(node) || node.type !== "MemberExpression" || node.computed) return node;
   return scan.memberKeys.has(nameOf(node.property) ?? "") ? null : freeRoot(node.object, scan);
@@ -598,7 +597,8 @@ function unfollowed(from: unknown, frames: Frame[], scan: Scan): boolean {
 function instancePlaces(node: Ast, call: Call, fns: Ast[], frames: Frame[], scan: Scan): Spot[] {
   if (node.type !== "NewExpression") return [];
   const classes = classesNamed(call.callee, scan);
-  if (!classes.length && !fns.length && unfollowed(call.callee, frames, scan)) throw new TooLong();
+  const guessed = !fns.length || freeRoot(call.callee, scan) === null;
+  if (!classes.length && guessed && unfollowed(call.callee, frames, scan)) throw new TooLong();
   return [
     ...classes.flatMap((cls) => instanceSlots(cls, scan)),
     ...fns.flatMap((fn) => ownThis(fn, scan)),
@@ -1560,7 +1560,6 @@ const VISITS: Record<string, Visit> = {
   MethodDefinition: (node, _, scan) => getterGiven(node, scan),
   ClassDeclaration: onClass,
   ClassExpression: onClass,
-  // A name bound with a default may hold what the default is, as well as what it is given.
   AssignmentPattern: (node, frames, scan) => wrote(node.left, [node.right], frames, scan),
   FunctionDeclaration: seenFn,
   FunctionExpression: seenFn,
