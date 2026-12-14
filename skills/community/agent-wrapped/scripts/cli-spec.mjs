@@ -1,3 +1,4 @@
+import "./lib/windows-exe-search.mjs";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -66,20 +67,8 @@ function versionFromBundle(base) {
   return undefined;
 }
 
-function safeProbeEnv(env, platform) {
-  const next = { ...env };
-  if (platform === "win32") {
-    next.NoDefaultCurrentDirectoryInExePath ??= "1";
-  } else if (typeof next.PATH === "string") {
-    const absolute = next.PATH.split(":").filter((entry) => entry.startsWith("/"));
-    if (absolute.length > 0) next.PATH = absolute.join(":");
-    else delete next.PATH;
-  }
-  return next;
-}
-
 function versionFromBinary(env, platform) {
-  const opts = { encoding: "utf8", timeout: 3000, windowsHide: true, env: safeProbeEnv(env, platform) };
+  const opts = { encoding: "utf8", timeout: 3000, windowsHide: true, env };
   const result =
     platform === "win32"
       ? spawnSync("cmd.exe", ["/d", "/s", "/c", "hyperframes --version"], opts)
