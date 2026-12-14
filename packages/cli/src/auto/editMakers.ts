@@ -949,6 +949,33 @@ function callbacksHanded(call: Call, frames: Frame[], scan: Scan): void {
   });
 }
 
+const NESTS = new Set(["ObjectExpression", "ArrayExpression"]);
+
+function leafValues(node: unknown): unknown[] {
+  if (!isAst(node)) return [];
+  const chosen = CHOSEN[node.type];
+  if (chosen) return chosen(node).flatMap(leafValues);
+  if (node.type === "ArrayExpression") return (node.elements as unknown[]).flatMap(leafValues);
+  if (node.type !== "ObjectExpression") return [node];
+  return (node.properties as Ast[]).flatMap((one) =>
+    one.type === "Property" ? leafValues(one.value) : [],
+  );
+}
+
+const listOf = (one: unknown): Ast => ({ type: "ArrayExpression", elements: [one] });
+
+function nestedHanded(call: Call, fns: Ast[], frames: Frame[], scan: Scan): void {
+  if (fns.length) return;
+  call.args.forEach((arg, at) => {
+    if (!isAst(arg) || !(NESTS.has(arg.type) || arg.type in CHOSEN)) return;
+    const held = leafValues(arg).flatMap((one) => handedFns(one, frames, scan));
+    if (!held.length) return;
+    const others = call.args.filter((_, k) => k !== at);
+    const args = [...others, ...others.map(listOf)];
+    scan.handing.push({ fns: held, args, unknown: true, receivers: [], frames, elements: others });
+  });
+}
+
 const UNNAMED = new Set(
   "CallExpression NewExpression TaggedTemplateExpression MemberExpression ChainExpression AwaitExpression YieldExpression ThisExpression ImportExpression".split(
     " ",
@@ -1026,6 +1053,7 @@ function onNew(node: Ast, frames: Frame[], scan: Scan): void {
   ranBy(call, fns, scan);
   scan.handing.push(handing(call, fns, frames, []));
   callbacksHanded(call, frames, scan);
+  nestedHanded(call, fns, frames, scan);
   unnamedWrites(node, call, frames, scan);
   sunkInto(
     callSinks(call, node.arguments as unknown[], libraryCall(call, fns, frames)),
@@ -1290,6 +1318,7 @@ function onCall(node: Ast, frames: Frame[], scan: Scan): void {
   ranBy(call, site.fns, scan);
   scan.handing.push(handing(call, site.fns, frames, receiversOf(node, call)));
   callbacksHanded(call, frames, scan);
+  nestedHanded(call, site.fns, frames, scan);
   unnamedWrites(node, call, frames, scan);
   paramsHanded(node, frames, scan);
   boundInto(node, frames, scan);
