@@ -10,18 +10,23 @@
  * backwards compatibility with existing test files and external callers.
  */
 
+import { randomBytes } from "node:crypto";
 import {
   copyFileSync,
   cpSync,
   existsSync,
   linkSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
   type Dirent,
+  type Stats,
 } from "node:fs";
+import * as fsp from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import {
   CANVAS_DIMENSIONS,
@@ -29,6 +34,7 @@ import {
   type CanvasResolution,
   terminalText,
 } from "@hyperframes/core";
+import { renameWithRetryAsync } from "@hyperframes/core/rename-retry";
 import {
   mediaIdPathSegment,
   type AudioElement,
@@ -562,12 +568,24 @@ type MaterializeFileSystem = {
   mkdirSync: (path: string, options: { recursive: true }) => unknown;
   symlinkSync: (target: string, path: string, type?: "dir" | "junction") => unknown;
   cpSync: (src: string, dest: string, options: { recursive: true }) => unknown;
-  // Optional: only the stale-entry (EEXIST) recovery and per-file hard-link/copy paths call these;
-  // the default fileSystem always supplies them, and narrow test doubles may omit them.
+  // Optional: stale-entry recovery, atomic staging, and async per-file hard-link/copy paths;
+  // the default fileSystem supplies them all, while narrow test doubles may omit them.
   rmSync?: (path: string, options: { recursive: true; force: true }) => unknown;
   readdirSync?: (path: string, options: { withFileTypes: true }) => Dirent[];
   linkSync?: (existingPath: string, newPath: string) => unknown;
   copyFileSync?: (src: string, dest: string) => unknown;
+  lstatSync?: (path: string) => Pick<Stats, "isSymbolicLink" | "isFile">;
+  renameSync?: (oldPath: string, newPath: string) => unknown;
+  writeFileSync?: (path: string, data: string, encoding: BufferEncoding) => unknown;
+  mkdir?: (path: string, options: { recursive: true }) => Promise<unknown>;
+  rm?: (path: string, options: { recursive: true; force: true }) => Promise<unknown>;
+  readdir?: (path: string, options: { withFileTypes: true }) => Promise<Dirent[]>;
+  link?: (existingPath: string, newPath: string) => Promise<void>;
+  copyFile?: (src: string, dest: string) => Promise<void>;
+  cp?: (src: string, dest: string, options: { recursive: true }) => Promise<void>;
+  lstat?: (path: string) => Promise<Pick<Stats, "isSymbolicLink" | "isFile">>;
+  rename?: (oldPath: string, newPath: string) => Promise<void>;
+  writeFile?: (path: string, data: string, encoding: BufferEncoding) => Promise<void>;
 };
 
 type MaterializeExtractedFramesOptions = {
@@ -603,6 +621,18 @@ const materializeFileSystem: MaterializeFileSystem = {
   readdirSync,
   linkSync,
   copyFileSync,
+  lstatSync,
+  renameSync,
+  writeFileSync,
+  mkdir: fsp.mkdir,
+  rm: fsp.rm,
+  readdir: fsp.readdir,
+  link: fsp.link,
+  copyFile: fsp.copyFile,
+  cp: fsp.cp,
+  lstat: fsp.lstat,
+  rename: fsp.rename,
+  writeFile: fsp.writeFile,
 };
 
 /**
@@ -677,12 +707,191 @@ export function createMemorySampler(intervalMs: number = 250): MemorySampler {
 // instead (distributed plan() needs a self-contained dir). On Windows, try a
 // junction if symlink privileges are unavailable before falling back to a copy.
 // One-time guard for the symlink→copy fallback notice below.
+const STAGED_FRAMES_COMPLETE_SENTINEL = ".hf-complete";
 let warnedSymlinkFallback = false;
 
 const copyCannotFix = (error: unknown): boolean =>
   ["ENOSPC", "EDQUOT", "EEXIST", "ENOENT"].includes(
     (error as NodeJS.ErrnoException | undefined)?.code ?? "",
   );
+
+const isTargetCollision = (error: unknown): boolean =>
+  ["EEXIST", "ENOTEMPTY", "EPERM"].includes(
+    (error as NodeJS.ErrnoException | undefined)?.code ?? "",
+  );
+
+const yieldToEventLoop = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+async function ensureDir(fileSystem: MaterializeFileSystem, dir: string): Promise<void> {
+  if (fileSystem.mkdir) await fileSystem.mkdir(dir, { recursive: true });
+  else fileSystem.mkdirSync(dir, { recursive: true });
+}
+
+async function removePathBestEffort(
+  fileSystem: MaterializeFileSystem,
+  target: string,
+): Promise<void> {
+  try {
+    if (fileSystem.rm) await fileSystem.rm(target, { recursive: true, force: true });
+    else fileSystem.rmSync?.(target, { recursive: true, force: true });
+  } catch {
+    // Cleanup must not mask the original staging or abort error.
+  }
+}
+
+async function readDirEntries(
+  fileSystem: MaterializeFileSystem,
+  dir: string,
+): Promise<Dirent[] | null> {
+  if (fileSystem.readdir) return fileSystem.readdir(dir, { withFileTypes: true });
+  if (fileSystem.readdirSync) {
+    const entries = fileSystem.readdirSync(dir, { withFileTypes: true });
+    await yieldToEventLoop();
+    return entries;
+  }
+  return null;
+}
+
+async function lstatOrNull(
+  fileSystem: MaterializeFileSystem,
+  target: string,
+): Promise<Pick<Stats, "isSymbolicLink" | "isFile"> | null> {
+  try {
+    if (fileSystem.lstat) return await fileSystem.lstat(target);
+    if (fileSystem.lstatSync) return fileSystem.lstatSync(target);
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+async function isStagedDirComplete(
+  fileSystem: MaterializeFileSystem,
+  pathModule: MaterializePathModule,
+  linkPath: string,
+  materializeSymlinks: boolean,
+): Promise<boolean> {
+  if (!fileSystem.existsSync(linkPath)) return false;
+  const stat = await lstatOrNull(fileSystem, linkPath);
+  if (!stat) return true;
+  if (stat.isSymbolicLink()) return !materializeSymlinks;
+  const sentinel = await lstatOrNull(
+    fileSystem,
+    pathModule.join(linkPath, STAGED_FRAMES_COMPLETE_SENTINEL),
+  );
+  return Boolean(sentinel?.isFile());
+}
+
+type SourceEntry = { fromPath: string; relPath: string; isFile: boolean };
+type CollectedTree = { dirs: string[]; files: SourceEntry[] };
+
+function recordSourceEntry(
+  entry: Dirent,
+  current: { dir: string; relPrefix: string; depth: number },
+  pathModule: MaterializePathModule,
+  dirs: string[],
+  files: SourceEntry[],
+  queue: Array<{ dir: string; relPrefix: string; depth: number }>,
+): void {
+  if (current.depth === 0 && entry.name === STAGED_FRAMES_COMPLETE_SENTINEL) return;
+  const fromPath = pathModule.join(current.dir, entry.name);
+  const relPath = current.relPrefix ? pathModule.join(current.relPrefix, entry.name) : entry.name;
+  if (entry.isDirectory()) {
+    dirs.push(relPath);
+    queue.push({ dir: fromPath, relPrefix: relPath, depth: current.depth + 1 });
+  } else {
+    files.push({ fromPath, relPath, isFile: entry.isFile() });
+  }
+}
+
+async function collectSourceTree(
+  fileSystem: MaterializeFileSystem,
+  pathModule: MaterializePathModule,
+  srcRoot: string,
+  assertNotAborted?: () => void,
+): Promise<CollectedTree | null> {
+  const dirs: string[] = [];
+  const files: SourceEntry[] = [];
+  const queue: Array<{ dir: string; relPrefix: string; depth: number }> = [
+    { dir: srcRoot, relPrefix: "", depth: 0 },
+  ];
+  for (const current of queue) {
+    assertNotAborted?.();
+    const entries = await readDirEntries(fileSystem, current.dir);
+    if (!entries) return null;
+    for (const entry of entries) {
+      assertNotAborted?.();
+      recordSourceEntry(entry, current, pathModule, dirs, files, queue);
+    }
+  }
+  return { dirs, files };
+}
+
+function makePartialStageDir(pathModule: MaterializePathModule, dest: string): string {
+  return pathModule.join(
+    pathModule.dirname(dest),
+    `.${pathModule.basename(dest)}.partial-${randomBytes(4).toString("hex")}`,
+  );
+}
+
+async function clearStalePartialSiblings(
+  fileSystem: MaterializeFileSystem,
+  pathModule: MaterializePathModule,
+  dest: string,
+): Promise<void> {
+  const parent = pathModule.dirname(dest);
+  const prefix = `.${pathModule.basename(dest)}.partial-`;
+  let entries: Dirent[] | null = null;
+  try {
+    entries = await readDirEntries(fileSystem, parent);
+  } catch {
+    return;
+  }
+  if (!entries) return;
+  for (const entry of entries) {
+    if (entry.name.startsWith(prefix)) {
+      await removePathBestEffort(fileSystem, pathModule.join(parent, entry.name));
+    }
+  }
+}
+
+async function renameDirAtomically(
+  fileSystem: MaterializeFileSystem,
+  from: string,
+  to: string,
+): Promise<void> {
+  const doRename = async (): Promise<void> => {
+    if (fileSystem.rename) await renameWithRetryAsync(from, to, { rename: fileSystem.rename });
+    else fileSystem.renameSync?.(from, to);
+  };
+  try {
+    await doRename();
+  } catch (err) {
+    if (!isTargetCollision(err)) throw err;
+    await removePathBestEffort(fileSystem, to);
+    await doRename();
+  }
+}
+
+async function verifyAndPublishStagedDir(
+  fileSystem: MaterializeFileSystem,
+  pathModule: MaterializePathModule,
+  stageDir: string,
+  dest: string,
+  expectedPaths: string[],
+  assertNotAborted?: () => void,
+): Promise<void> {
+  assertNotAborted?.();
+  for (const targetPath of expectedPaths) {
+    if (!fileSystem.existsSync(targetPath)) {
+      throw new Error(`Staged frame missing before publish: ${targetPath}`);
+    }
+  }
+  const sentinelPath = pathModule.join(stageDir, STAGED_FRAMES_COMPLETE_SENTINEL);
+  if (fileSystem.writeFile) await fileSystem.writeFile(sentinelPath, "", "utf-8");
+  else fileSystem.writeFileSync?.(sentinelPath, "", "utf-8");
+  if (stageDir !== dest) await renameDirAtomically(fileSystem, stageDir, dest);
+}
 
 // Junctions avoid Windows symlink privileges. POSIX keeps its copy fallback.
 function tryWindowsFrameJunction(
@@ -700,189 +909,374 @@ function tryWindowsFrameJunction(
   }
 }
 
-type StageStep = {
-  pathModule: MaterializePathModule;
-  onCopiedFile?: () => void;
-  assertNotAborted?: () => void;
-};
-
-// Walks `fromDir` into `toDir`, running `onEntry` per non-directory entry (never linking a directory).
-function walkFrameTree(
+async function linkOneFile(
   fileSystem: MaterializeFileSystem,
-  readDir: NonNullable<MaterializeFileSystem["readdirSync"]>,
-  fromDir: string,
-  toDir: string,
-  step: StageStep,
-  onEntry: (entry: Dirent, fromPath: string, toPath: string) => boolean,
-): boolean {
-  fileSystem.mkdirSync(toDir, { recursive: true });
-  for (const entry of readDir(fromDir, { withFileTypes: true })) {
-    step.assertNotAborted?.();
-    const fromPath = step.pathModule.join(fromDir, entry.name);
-    const toPath = step.pathModule.join(toDir, entry.name);
-    if (entry.isDirectory()) {
-      if (!walkFrameTree(fileSystem, readDir, fromPath, toPath, step, onEntry)) return false;
-    } else if (!onEntry(entry, fromPath, toPath)) {
-      return false;
-    }
-  }
-  return true;
+  fromPath: string,
+  toPath: string,
+): Promise<void> {
+  if (fileSystem.link) await fileSystem.link(fromPath, toPath);
+  else fileSystem.linkSync?.(fromPath, toPath);
+  await yieldToEventLoop();
 }
 
-// Hard-links each regular file under `src` into `dest` (never links a directory),
-// avoiding byte copies on NTFS when both dir symlinks and junctions are rejected.
-function tryHardLinkFrameFiles(
+async function copyOneEntry(
   fileSystem: MaterializeFileSystem,
+  entry: SourceEntry,
+  toPath: string,
+): Promise<void> {
+  if (entry.isFile) {
+    if (fileSystem.copyFile) await fileSystem.copyFile(entry.fromPath, toPath);
+    else fileSystem.copyFileSync?.(entry.fromPath, toPath);
+  } else if (fileSystem.cp) {
+    await fileSystem.cp(entry.fromPath, toPath, { recursive: true });
+  } else {
+    fileSystem.cpSync(entry.fromPath, toPath, { recursive: true });
+  }
+}
+
+function collectExpectedStagePaths(
+  writtenPaths: string[],
+  ext: MaterializedExtractedFrames | undefined,
+  stageDir: string,
+  pathModule: MaterializePathModule,
+): string[] {
+  const expected = new Set(writtenPaths);
+  if (ext) {
+    for (const framePath of ext.framePaths.values()) {
+      expected.add(pathModule.join(stageDir, pathModule.basename(framePath)));
+    }
+  }
+  return [...expected];
+}
+
+async function createStageDirs(
+  fileSystem: MaterializeFileSystem,
+  pathModule: MaterializePathModule,
+  stageDir: string,
+  relDirs: string[],
+): Promise<void> {
+  await ensureDir(fileSystem, stageDir);
+  for (const relDir of relDirs) {
+    await ensureDir(fileSystem, pathModule.join(stageDir, relDir));
+  }
+}
+
+function stageDirFor(
+  fileSystem: MaterializeFileSystem,
+  pathModule: MaterializePathModule,
+  dest: string,
+): string {
+  return fileSystem.rename || fileSystem.renameSync ? makePartialStageDir(pathModule, dest) : dest;
+}
+
+async function hardLinkTreeIntoStage(
+  fileSystem: MaterializeFileSystem,
+  pathModule: MaterializePathModule,
+  stageDir: string,
+  tree: CollectedTree,
+  assertNotAborted?: () => void,
+): Promise<string[]> {
+  await createStageDirs(fileSystem, pathModule, stageDir, tree.dirs);
+  const writtenPaths: string[] = [];
+  for (const entry of tree.files) {
+    assertNotAborted?.();
+    const toPath = pathModule.join(stageDir, entry.relPath);
+    await linkOneFile(fileSystem, entry.fromPath, toPath);
+    writtenPaths.push(toPath);
+  }
+  return writtenPaths;
+}
+
+// Hard-links each regular file under `src` into a partial staging dir (never linking a dir),
+// then writes `.hf-complete` and publishes atomically once every file verifies.
+async function tryHardLinkFrameFiles(
+  fileSystem: MaterializeFileSystem,
+  pathModule: MaterializePathModule,
   src: string,
   dest: string,
-  step: StageStep,
-): boolean {
-  const { readdirSync: readDir, linkSync: linkFile } = fileSystem;
-  if (!readDir || !linkFile) return false;
+  ext: MaterializedExtractedFrames,
+  assertNotAborted?: () => void,
+): Promise<boolean> {
+  if (!fileSystem.link && !fileSystem.linkSync) return false;
+  const tree = await collectSourceTree(fileSystem, pathModule, src, assertNotAborted);
+  if (!tree || tree.files.some((entry) => !entry.isFile)) return false;
+  const stageDir = stageDirFor(fileSystem, pathModule, dest);
   try {
-    const ok = walkFrameTree(fileSystem, readDir, src, dest, step, (entry, fromPath, toPath) => {
-      if (!entry.isFile()) return false;
-      linkFile(fromPath, toPath);
-      return true;
-    });
-    if (ok) return true;
+    const writtenPaths = await hardLinkTreeIntoStage(
+      fileSystem,
+      pathModule,
+      stageDir,
+      tree,
+      assertNotAborted,
+    );
+    await verifyAndPublishStagedDir(
+      fileSystem,
+      pathModule,
+      stageDir,
+      dest,
+      collectExpectedStagePaths(writtenPaths, ext, stageDir, pathModule),
+      assertNotAborted,
+    );
+    return true;
   } catch (error) {
-    fileSystem.rmSync?.(dest, { recursive: true, force: true });
-    step.assertNotAborted?.();
+    await removePathBestEffort(fileSystem, stageDir);
+    assertNotAborted?.();
     if (copyCannotFix(error)) throw error;
     return false;
   }
-  fileSystem.rmSync?.(dest, { recursive: true, force: true });
-  return false;
 }
 
-// Copies files one by one when progress or abort hooks are wired so multi-video fallbacks never go silent.
-function copyFrameDir(
+async function tryLinkFrameDirOnce(
   fileSystem: MaterializeFileSystem,
+  pathModule: MaterializePathModule,
   src: string,
   dest: string,
-  step: StageStep,
-): void {
-  const { readdirSync: readDir, copyFileSync: copyFile } = fileSystem;
-  if (!readDir || !copyFile || (!step.onCopiedFile && !step.assertNotAborted)) {
-    fileSystem.cpSync(src, dest, { recursive: true });
-    return;
-  }
-  walkFrameTree(fileSystem, readDir, src, dest, step, (entry, fromPath, toPath) => {
-    if (entry.isFile()) copyFile(fromPath, toPath);
-    else fileSystem.cpSync(fromPath, toPath, { recursive: true });
-    step.onCopiedFile?.();
-    return true;
-  });
-}
-
-// Create the symlink; a drive that refuses it gets a Windows junction, then per-file hard links, then a copy.
-// A full disk, a missing source or an entry already at dest propagate: copying would not fix them.
-function linkOrCopyFrameDir(
-  fileSystem: MaterializeFileSystem,
-  src: string,
-  dest: string,
-  step: StageStep,
-): void {
+  ext: MaterializedExtractedFrames,
+  assertNotAborted?: () => void,
+): Promise<{ linked: boolean; rejectedCode?: string }> {
   try {
     fileSystem.symlinkSync(src, dest, "dir");
+    return { linked: true };
   } catch (err) {
     if (copyCannotFix(err)) throw err;
     const code = (err as NodeJS.ErrnoException | undefined)?.code;
-    if (tryWindowsFrameJunction(fileSystem, src, dest)) return;
-    if (tryHardLinkFrameFiles(fileSystem, src, dest, step)) return;
-    if (!warnedSymlinkFallback) {
-      warnedSymlinkFallback = true;
-      defaultLogger.info(
-        `[Render] Linking extracted frames was rejected (${code}); copying them into the compiled dir instead.`,
-      );
+    if (tryWindowsFrameJunction(fileSystem, src, dest)) return { linked: true };
+    if (await tryHardLinkFrameFiles(fileSystem, pathModule, src, dest, ext, assertNotAborted)) {
+      return { linked: true };
     }
-    copyFrameDir(fileSystem, src, dest, step);
+    return { linked: false, rejectedCode: code };
   }
 }
 
-function stageExtractedFrameDir(
+async function tryLinkFrameDir(
   fileSystem: MaterializeFileSystem,
+  pathModule: MaterializePathModule,
   src: string,
   dest: string,
-  materializeSymlinks: boolean,
-  step: StageStep,
-): void {
+  ext: MaterializedExtractedFrames,
+  assertNotAborted?: () => void,
+): Promise<{ linked: boolean; rejectedCode?: string }> {
   try {
-    stageExtractedFrameDirOnce(fileSystem, src, dest, materializeSymlinks, step);
+    return await tryLinkFrameDirOnce(fileSystem, pathModule, src, dest, ext, assertNotAborted);
   } catch (err) {
     if ((err as NodeJS.ErrnoException | undefined)?.code !== "EEXIST") throw err;
     // Clear a stale entry (e.g. a dangling symlink left after cache GC) and re-stage once.
-    fileSystem.rmSync?.(dest, { recursive: true, force: true });
-    stageExtractedFrameDirOnce(fileSystem, src, dest, materializeSymlinks, step);
+    await removePathBestEffort(fileSystem, dest);
+    return tryLinkFrameDirOnce(fileSystem, pathModule, src, dest, ext, assertNotAborted);
   }
 }
 
-// One staging attempt: eager copy for distributed plans, else symlink -> junction -> per-file hard link -> copy.
-function stageExtractedFrameDirOnce(
+async function copyWholeDirWithRecovery(
   fileSystem: MaterializeFileSystem,
   src: string,
   dest: string,
-  materializeSymlinks: boolean,
-  step: StageStep,
-): void {
-  if (materializeSymlinks) {
-    copyFrameDir(fileSystem, src, dest, step);
-    return;
+): Promise<void> {
+  const copyOnce = async (): Promise<void> => {
+    if (fileSystem.cp) await fileSystem.cp(src, dest, { recursive: true });
+    else fileSystem.cpSync(src, dest, { recursive: true });
+  };
+  try {
+    await copyOnce();
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | undefined)?.code !== "EEXIST") throw err;
+    await removePathBestEffort(fileSystem, dest);
+    await copyOnce();
   }
-  linkOrCopyFrameDir(fileSystem, src, dest, step);
 }
 
-export function materializeExtractedFramesForCompiledDir(
+function remapExtractedFrames(
+  ext: MaterializedExtractedFrames,
+  linkPath: string,
+  pathModule: MaterializePathModule,
+): void {
+  const remapped = new Map<number, string>();
+  for (const [idx, framePath] of ext.framePaths) {
+    remapped.set(idx, pathModule.join(linkPath, pathModule.basename(framePath)));
+  }
+  ext.framePaths = remapped;
+  ext.outputDir = linkPath;
+}
+
+type PendingCopy = {
+  ext: MaterializedExtractedFrames;
+  src: string;
+  dest: string;
+  tree: CollectedTree | null;
+};
+
+async function copyTreeIntoStage(
+  item: PendingCopy,
+  stageDir: string,
+  fileSystem: MaterializeFileSystem,
+  pathModule: MaterializePathModule,
+  state: { copiedFiles: number; totalFiles: number },
+  options: MaterializeExtractedFramesOptions,
+): Promise<string[]> {
+  const tree = item.tree!;
+  await createStageDirs(fileSystem, pathModule, stageDir, tree.dirs);
+  const writtenPaths: string[] = [];
+  for (const entry of tree.files) {
+    options.assertNotAborted?.();
+    const toPath = pathModule.join(stageDir, entry.relPath);
+    await copyOneEntry(fileSystem, entry, toPath);
+    writtenPaths.push(toPath);
+    state.copiedFiles += 1;
+    if (state.copiedFiles < state.totalFiles) {
+      options.onProgress?.({ done: state.copiedFiles, total: state.totalFiles });
+    }
+    await yieldToEventLoop();
+  }
+  return writtenPaths;
+}
+
+async function copyOnePlannedVideo(
+  item: PendingCopy,
+  fileSystem: MaterializeFileSystem,
+  pathModule: MaterializePathModule,
+  state: { copiedFiles: number; totalFiles: number },
+  options: MaterializeExtractedFramesOptions,
+): Promise<void> {
+  options.assertNotAborted?.();
+  if (!item.tree) {
+    await copyWholeDirWithRecovery(fileSystem, item.src, item.dest);
+    remapExtractedFrames(item.ext, item.dest, pathModule);
+    return;
+  }
+  const stageDir = stageDirFor(fileSystem, pathModule, item.dest);
+  try {
+    const writtenPaths = await copyTreeIntoStage(
+      item,
+      stageDir,
+      fileSystem,
+      pathModule,
+      state,
+      options,
+    );
+    await verifyAndPublishStagedDir(
+      fileSystem,
+      pathModule,
+      stageDir,
+      item.dest,
+      collectExpectedStagePaths(writtenPaths, item.ext, stageDir, pathModule),
+      options.assertNotAborted,
+    );
+    remapExtractedFrames(item.ext, item.dest, pathModule);
+  } catch (err) {
+    await removePathBestEffort(fileSystem, stageDir);
+    throw err;
+  }
+}
+
+async function runPendingFrameCopies(
+  pending: PendingCopy[],
+  fileSystem: MaterializeFileSystem,
+  pathModule: MaterializePathModule,
+  options: MaterializeExtractedFramesOptions,
+): Promise<void> {
+  const state = {
+    copiedFiles: 0,
+    totalFiles: pending.reduce((sum, item) => sum + (item.tree?.files.length ?? 0), 0),
+  };
+  for (const item of pending) {
+    await copyOnePlannedVideo(item, fileSystem, pathModule, state, options);
+  }
+  if (state.totalFiles > 0) {
+    options.onProgress?.({ done: state.copiedFiles, total: state.totalFiles });
+  }
+}
+
+type StagePendingTarget = {
+  ext: MaterializedExtractedFrames;
+  src: string;
+  dest: string;
+  rejectedCode?: string;
+};
+
+async function stageOrQueueExtractedDir(
+  ext: MaterializedExtractedFrames,
+  compiledFrameRoot: string,
+  fileSystem: MaterializeFileSystem,
+  pathModule: MaterializePathModule,
+  materializeSymlinks: boolean,
+  assertNotAborted?: () => void,
+): Promise<StagePendingTarget | null> {
+  assertNotAborted?.();
+  const resolvedOut = pathModule.resolve(ext.outputDir);
+  const linkPath = pathModule.join(compiledFrameRoot, mediaIdPathSegment(ext.videoId));
+  if (resolvedOut === linkPath) return null;
+  if (ext.deferredRange) {
+    // Its frames are extracted later into this folder, with its own shown size.
+    await ensureDir(fileSystem, linkPath);
+    ext.outputDir = linkPath;
+    return null;
+  }
+  if (await isStagedDirComplete(fileSystem, pathModule, linkPath, materializeSymlinks)) {
+    remapExtractedFrames(ext, linkPath, pathModule);
+    return null;
+  }
+  if (fileSystem.existsSync(linkPath)) await removePathBestEffort(fileSystem, linkPath);
+  await ensureDir(fileSystem, pathModule.dirname(linkPath));
+  await clearStalePartialSiblings(fileSystem, pathModule, linkPath);
+  if (materializeSymlinks) return { ext, src: resolvedOut, dest: linkPath };
+
+  const result = await tryLinkFrameDir(
+    fileSystem,
+    pathModule,
+    resolvedOut,
+    linkPath,
+    ext,
+    assertNotAborted,
+  );
+  if (result.linked) {
+    remapExtractedFrames(ext, linkPath, pathModule);
+    return null;
+  }
+  return { ext, src: resolvedOut, dest: linkPath, rejectedCode: result.rejectedCode };
+}
+
+export async function materializeExtractedFramesForCompiledDir(
   extracted: MaterializedExtractedFrames[],
   compiledDir: string,
   options: MaterializeExtractedFramesOptions = {},
-): void {
+): Promise<void> {
   const pathModule = options.pathModule ?? materializePathModule;
   const fileSystem = options.fileSystem ?? materializeFileSystem;
-  const resolvedCompiledDir = pathModule.resolve(compiledDir);
-  const compiledFrameRoot = pathModule.join(resolvedCompiledDir, "__hyperframes_video_frames");
-  const totalFiles = extracted.reduce((sum, ext) => sum + ext.framePaths.size, 0);
-  let copiedFiles = 0;
-  const step: StageStep = {
-    pathModule,
-    ...(options.assertNotAborted && { assertNotAborted: options.assertNotAborted }),
-    ...(options.onProgress && {
-      onCopiedFile: () => {
-        copiedFiles += 1;
-        options.onProgress?.({ done: copiedFiles, total: Math.max(totalFiles, copiedFiles) });
-      },
-    }),
-  };
+  const compiledFrameRoot = pathModule.join(
+    pathModule.resolve(compiledDir),
+    "__hyperframes_video_frames",
+  );
+  const materializeSymlinks = options.materializeSymlinks === true;
+  const pendingCopies: StagePendingTarget[] = [];
 
   for (const ext of extracted) {
-    options.assertNotAborted?.();
-    const resolvedOut = pathModule.resolve(ext.outputDir);
-    const linkPath = pathModule.join(compiledFrameRoot, mediaIdPathSegment(ext.videoId));
-    if (resolvedOut === linkPath) continue;
-    if (ext.deferredRange) {
-      // Its frames are extracted later into this folder, with its own shown size.
-      fileSystem.mkdirSync(linkPath, { recursive: true });
-      ext.outputDir = linkPath;
-      continue;
-    }
-
-    if (!fileSystem.existsSync(linkPath)) {
-      fileSystem.mkdirSync(pathModule.dirname(linkPath), { recursive: true });
-      stageExtractedFrameDir(
-        fileSystem,
-        resolvedOut,
-        linkPath,
-        options.materializeSymlinks === true,
-        step,
-      );
-    }
-
-    const remapped = new Map<number, string>();
-    for (const [idx, framePath] of ext.framePaths) {
-      remapped.set(idx, pathModule.join(linkPath, pathModule.basename(framePath)));
-    }
-    ext.framePaths = remapped;
-    ext.outputDir = linkPath;
+    const queued = await stageOrQueueExtractedDir(
+      ext,
+      compiledFrameRoot,
+      fileSystem,
+      pathModule,
+      materializeSymlinks,
+      options.assertNotAborted,
+    );
+    if (queued) pendingCopies.push(queued);
   }
+
+  if (pendingCopies.length === 0) return;
+
+  if (!materializeSymlinks && !warnedSymlinkFallback) {
+    warnedSymlinkFallback = true;
+    const firstRejectedCode = pendingCopies.find((item) => item.rejectedCode)?.rejectedCode;
+    defaultLogger.info(
+      `[Render] Linking extracted frames was rejected (${firstRejectedCode}); copying them into the compiled dir instead.`,
+    );
+  }
+
+  const canCopyPerFile = Boolean(fileSystem.copyFile || fileSystem.copyFileSync);
+  const planned: PendingCopy[] = [];
+  for (const item of pendingCopies) {
+    const tree = canCopyPerFile
+      ? await collectSourceTree(fileSystem, pathModule, item.src, options.assertNotAborted)
+      : null;
+    planned.push({ ...item, tree });
+  }
+  await runPendingFrameCopies(planned, fileSystem, pathModule, options);
 }

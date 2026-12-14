@@ -609,7 +609,7 @@ export async function runExtractVideosStage(
     throwIfHostFailure(extractionResult);
     failureToEnforce = applyVideoExtractionFailurePolicy(extractionResult, extractionPolicy, log);
 
-    materializeExtractedFramesForCompiledDir(extractionResult.extracted, compiledDir, {
+    await materializeExtractedFramesForCompiledDir(extractionResult.extracted, compiledDir, {
       materializeSymlinks,
       assertNotAborted,
       onProgress: ({ done, total }) => {

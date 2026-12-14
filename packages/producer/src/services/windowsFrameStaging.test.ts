@@ -9,15 +9,21 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import * as fsp from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRenderJob, executeRenderJob } from "./renderOrchestrator.js";
-import { materializeExtractedFramesForCompiledDir } from "./render/shared.js";
+import { OrderedRenderEventPublisher } from "./render/renderEventPublisher.js";
+import {
+  materializeExtractedFramesForCompiledDir,
+  reportStageFramesProgress,
+} from "./render/shared.js";
 
 const staging = vi.hoisted((): { requestedCopy?: boolean } => ({}));
 vi.mock("@hyperframes/engine", async (importOriginal) => ({
@@ -95,10 +101,10 @@ it("the actual local Windows renderer does not request eager frame copies", asyn
 });
 
 describe.skipIf(process.platform !== "win32")("real Windows frame staging", () => {
-  it("uses a real junction after a symlink privilege denial without copying frames", () => {
+  it("uses a real junction after a symlink privilege denial without copying frames", async () => {
     const { source, compiled, extracted } = fixture();
     const attempts: Array<string | undefined> = [];
-    materializeExtractedFramesForCompiledDir([extracted], compiled, {
+    await materializeExtractedFramesForCompiledDir([extracted], compiled, {
       fileSystem: {
         existsSync,
         mkdirSync,
@@ -122,18 +128,21 @@ describe.skipIf(process.platform !== "win32")("real Windows frame staging", () =
     expect(readFileSync(join(source, "frame_000001.jpg"), "utf8")).toBe("updated cache bytes");
   });
 
-  it("hard-links individual frame files on Windows when both dir symlink and junction are refused", () => {
+  it("hard-links individual frame files on Windows when both dir symlink and junction are refused", async () => {
     const { source, compiled, extracted } = fixture();
     const second = join(source, "frame_000002.jpg");
     writeFileSync(second, "second frame");
     extracted.framePaths.set(1, second);
     const linkedTargets: string[] = [];
-    materializeExtractedFramesForCompiledDir([extracted], compiled, {
+    await materializeExtractedFramesForCompiledDir([extracted], compiled, {
       fileSystem: {
         existsSync,
         mkdirSync,
         readdirSync,
         rmSync,
+        lstatSync,
+        renameSync,
+        writeFileSync,
         symlinkSync: () => {
           throw Object.assign(new Error("link refused"), { code: "EISDIR" });
         },
@@ -157,9 +166,11 @@ describe.skipIf(process.platform !== "win32")("real Windows frame staging", () =
   });
 });
 
-it("distributed materialization stays physically self-contained after cache removal", () => {
+it("distributed materialization stays physically self-contained after cache removal", async () => {
   const { source, compiled, extracted } = fixture();
-  materializeExtractedFramesForCompiledDir([extracted], compiled, { materializeSymlinks: true });
+  await materializeExtractedFramesForCompiledDir([extracted], compiled, {
+    materializeSymlinks: true,
+  });
   expect(lstatSync(extracted.outputDir).isSymbolicLink()).toBe(false);
   rmSync(source, { recursive: true });
   expect(readFileSync(extracted.framePaths.get(0)!, "utf8")).toBe("frame bytes");
@@ -167,12 +178,12 @@ it("distributed materialization stays physically self-contained after cache remo
 
 it.skipIf(process.platform === "win32")(
   "relinks over a dangling frame link left where the frames go",
-  () => {
+  async () => {
     const { root, compiled, extracted } = fixture();
     const dest = join(compiled, "__hyperframes_video_frames", "clip");
     mkdirSync(join(compiled, "__hyperframes_video_frames"), { recursive: true });
     symlinkSync(join(root, "collected-cache"), dest, "dir");
-    materializeExtractedFramesForCompiledDir([extracted], compiled);
+    await materializeExtractedFramesForCompiledDir([extracted], compiled);
     expect(lstatSync(dest).isSymbolicLink()).toBe(true);
     expect(readFileSync(join(dest, "frame_000001.jpg"), "utf8")).toBe("frame bytes");
   },
@@ -185,10 +196,10 @@ describe("Windows link fallbacks", () => {
 
   it.each(["EPERM", "EACCES", "UNKNOWN", "EINVAL", "ENOSYS", "EOPNOTSUPP", "ENOTSUP"])(
     "copies only after the junction is rejected with %s",
-    (code) => {
+    async (code) => {
       const { compiled, extracted } = fixture();
       const attempts: Array<string | undefined> = [];
-      materializeExtractedFramesForCompiledDir([extracted], compiled, {
+      await materializeExtractedFramesForCompiledDir([extracted], compiled, {
         fileSystem: {
           existsSync,
           mkdirSync,
@@ -210,10 +221,10 @@ describe("Windows link fallbacks", () => {
 
   it.each(["EISDIR", "EIO", "EINVAL"])(
     "copies after the drive refuses the symlink with %s and the junction too",
-    (code) => {
+    async (code) => {
       const { compiled, extracted } = fixture();
       const attempts: Array<string | undefined> = [];
-      materializeExtractedFramesForCompiledDir([extracted], compiled, {
+      await materializeExtractedFramesForCompiledDir([extracted], compiled, {
         fileSystem: {
           existsSync,
           mkdirSync,
@@ -231,11 +242,11 @@ describe("Windows link fallbacks", () => {
     },
   );
 
-  it("does not copy onto a disk the symlink found full", () => {
+  it("does not copy onto a disk the symlink found full", async () => {
     const { compiled, extracted } = fixture();
     const copy = vi.fn();
     const attempts: Array<string | undefined> = [];
-    expect(() =>
+    await expect(
       materializeExtractedFramesForCompiledDir([extracted], compiled, {
         fileSystem: {
           existsSync,
@@ -248,15 +259,15 @@ describe("Windows link fallbacks", () => {
           },
         },
       }),
-    ).toThrow("disk full");
+    ).rejects.toThrow("disk full");
     expect(attempts).toEqual(["dir"]);
     expect(copy).not.toHaveBeenCalled();
   });
 
-  it("does not hide a disk failure from the junction attempt", () => {
+  it("does not hide a disk failure from the junction attempt", async () => {
     const { compiled, extracted } = fixture();
     const copy = vi.fn();
-    expect(() =>
+    await expect(
       materializeExtractedFramesForCompiledDir([extracted], compiled, {
         fileSystem: {
           existsSync,
@@ -270,24 +281,27 @@ describe("Windows link fallbacks", () => {
           },
         },
       }),
-    ).toThrow("disk full");
+    ).rejects.toThrow("disk full");
     expect(copy).not.toHaveBeenCalled();
   });
 
   // fails without the fix: EISDIR + junction refusal fell straight to cpSync instead of per-file hard links.
-  it("hard-links each frame file instead of copying when dir symlink and junction both fail with EISDIR", () => {
+  it("hard-links each frame file instead of copying when dir symlink and junction both fail with EISDIR", async () => {
     const { source, compiled, extracted } = fixture();
     const second = join(source, "frame_000002.jpg");
     writeFileSync(second, "frame two");
     extracted.framePaths.set(1, second);
     const linkedFrom: string[] = [];
     const copy = vi.fn();
-    materializeExtractedFramesForCompiledDir([extracted], compiled, {
+    await materializeExtractedFramesForCompiledDir([extracted], compiled, {
       fileSystem: {
         existsSync,
         mkdirSync,
         readdirSync,
         rmSync,
+        lstatSync,
+        renameSync,
+        writeFileSync,
         symlinkSync: () => {
           throw Object.assign(new Error("EISDIR"), { code: "EISDIR" });
         },
@@ -311,16 +325,19 @@ describe("Windows link fallbacks", () => {
   });
 
   // fails without the fix: a disk-full error during per-file hard-linking must propagate without falling back to copy.
-  it("does not hide a disk-full error during per-file hard-linking", () => {
+  it("does not hide a disk-full error during per-file hard-linking", async () => {
     const { compiled, extracted } = fixture();
     const copy = vi.fn();
-    expect(() =>
+    await expect(
       materializeExtractedFramesForCompiledDir([extracted], compiled, {
         fileSystem: {
           existsSync,
           mkdirSync,
           readdirSync,
           rmSync,
+          lstatSync,
+          renameSync,
+          writeFileSync,
           symlinkSync: () => {
             throw Object.assign(new Error("EISDIR"), { code: "EISDIR" });
           },
@@ -331,12 +348,12 @@ describe("Windows link fallbacks", () => {
           cpSync: copy,
         },
       }),
-    ).toThrow("disk full");
+    ).rejects.toThrow("disk full");
     expect(copy).not.toHaveBeenCalled();
   });
 
   // fails without the fix: copy fallback ran silent cpSync across all videos with zero progress and no abort check.
-  it("reports per-file progress when hard-linking is also refused (EXDEV) and stops on abort", () => {
+  it("reports per-file progress when hard-linking is also refused (EXDEV) and stops on abort", async () => {
     const one = fixture();
     const secondFrame = join(one.source, "frame_000002.jpg");
     writeFileSync(secondFrame, "frame two");
@@ -351,12 +368,15 @@ describe("Windows link fallbacks", () => {
       framePaths: new Map([[0, thirdFrame]]),
     };
     const seen: Array<{ done: number; total: number }> = [];
-    materializeExtractedFramesForCompiledDir([one.extracted, extractedTwo], one.compiled, {
+    await materializeExtractedFramesForCompiledDir([one.extracted, extractedTwo], one.compiled, {
       fileSystem: {
         existsSync,
         mkdirSync,
         readdirSync,
         rmSync,
+        lstatSync,
+        renameSync,
+        writeFileSync,
         copyFileSync,
         cpSync,
         symlinkSync: () => {
@@ -382,13 +402,16 @@ describe("Windows link fallbacks", () => {
     writeFileSync(extra, "extra");
     two.extracted.framePaths.set(1, extra);
     let copied = 0;
-    expect(() =>
+    await expect(
       materializeExtractedFramesForCompiledDir([two.extracted], two.compiled, {
         fileSystem: {
           existsSync,
           mkdirSync,
           readdirSync,
           rmSync,
+          lstatSync,
+          renameSync,
+          writeFileSync,
           cpSync,
           symlinkSync: () => {
             throw Object.assign(new Error("EISDIR"), { code: "EISDIR" });
@@ -405,7 +428,236 @@ describe("Windows link fallbacks", () => {
           if (copied >= 1) throw new Error("Render aborted");
         },
       }),
-    ).toThrow("Render aborted");
+    ).rejects.toThrow("Render aborted");
     expect(copied).toBe(1);
+  });
+
+  function threeFrameFixture() {
+    const base = fixture();
+    const frame2 = join(base.source, "frame_000002.jpg");
+    const frame3 = join(base.source, "frame_000003.jpg");
+    writeFileSync(frame2, "frame two");
+    writeFileSync(frame3, "frame three");
+    base.extracted.framePaths.set(1, frame2);
+    base.extracted.framePaths.set(2, frame3);
+    return base;
+  }
+
+  function copyFallbackFs(
+    overrides: {
+      symlinkSync?: (target: string, dest: string, type?: "dir" | "junction") => void;
+      onCopy?: (src: string, dest: string) => Promise<void> | void;
+    } = {},
+  ) {
+    const refuseLink = () => {
+      throw Object.assign(new Error("cross-device"), { code: "EXDEV" });
+    };
+    return {
+      existsSync,
+      mkdirSync,
+      readdirSync,
+      rmSync,
+      cpSync,
+      lstatSync,
+      renameSync,
+      writeFileSync,
+      symlinkSync: overrides.symlinkSync ?? refuseLink,
+      linkSync: refuseLink,
+      copyFileSync,
+      mkdir: fsp.mkdir,
+      readdir: fsp.readdir,
+      rm: fsp.rm,
+      lstat: fsp.lstat,
+      rename: fsp.rename,
+      writeFile: fsp.writeFile,
+      link: async () => refuseLink(),
+      copyFile: async (src: string, dest: string) => {
+        await overrides.onCopy?.(src, dest);
+        await fsp.copyFile(src, dest);
+      },
+    };
+  }
+
+  // fails without the fix: sync copy blocked OrderedRenderEventPublisher and async abort timers.
+  it("delivers progress through OrderedRenderEventPublisher and stops on async abort before the last copy", async () => {
+    const { compiled, extracted } = threeFrameFixture();
+    const job = createRenderJob({
+      fps: 30,
+      quality: "standard",
+      hdrMode: "force-sdr",
+      logger: { info() {}, warn() {}, error() {}, debug() {} },
+    });
+    const controller = new AbortController();
+    const deliveredDuringCopy: Array<{ stage: string; copiesDoneSoFar: number }> = [];
+    let copiesStarted = 0;
+    const publisher = new OrderedRenderEventPublisher(
+      (snapshot) => {
+        deliveredDuringCopy.push({ stage: snapshot.currentStage, copiesDoneSoFar: copiesStarted });
+        if (deliveredDuringCopy.length === 1) {
+          controller.abort(new Error("Render aborted asynchronously"));
+        }
+      },
+      { info() {}, warn() {}, error() {}, debug() {} },
+    );
+
+    await expect(
+      materializeExtractedFramesForCompiledDir([extracted], compiled, {
+        fileSystem: copyFallbackFs({
+          onCopy: () => {
+            copiesStarted += 1;
+          },
+        }),
+        assertNotAborted: () => {
+          if (controller.signal.aborted) throw controller.signal.reason;
+        },
+        onProgress: ({ done, total }) => {
+          reportStageFramesProgress(job, done, total, (j, msg) => publisher.publish(j, msg));
+        },
+      }),
+    ).rejects.toThrow("Render aborted asynchronously");
+    await publisher.flush();
+
+    expect(deliveredDuringCopy.length).toBeGreaterThanOrEqual(1);
+    expect(deliveredDuringCopy[0]!.stage).toBe("Copying extracted frames 1/3");
+    expect(deliveredDuringCopy[0]!.copiesDoneSoFar).toBeLessThan(3);
+    expect(copiesStarted).toBeLessThan(3);
+
+    // An external abort timer (like a render deadline or stop signal) also interrupts mid-copy.
+    const timed = threeFrameFixture();
+    const timerAbort = new AbortController();
+    let timerCopies = 0;
+    let releaseFirstCopy: (() => void) | undefined;
+    const firstCopyGate = new Promise<void>((resolve) => {
+      releaseFirstCopy = resolve;
+    });
+    const stagingRun = materializeExtractedFramesForCompiledDir([timed.extracted], timed.compiled, {
+      fileSystem: copyFallbackFs({
+        onCopy: async () => {
+          timerCopies += 1;
+          if (timerCopies === 1) {
+            setTimeout(() => {
+              timerAbort.abort(new Error("Render deadline exceeded"));
+              releaseFirstCopy?.();
+            }, 0);
+            await firstCopyGate;
+          }
+        },
+      }),
+      assertNotAborted: () => {
+        if (timerAbort.signal.aborted) throw timerAbort.signal.reason;
+      },
+    });
+    await expect(stagingRun).rejects.toThrow("Render deadline exceeded");
+    expect(timerCopies).toBe(1);
+  });
+
+  // fails without the fix: .hf-complete and non-copied videos skewed copy totals and emitted 3/3 then 4/4.
+  it("counts only copied frame files, excludes .hf-complete and linked videos, and publishes completion once", async () => {
+    const one = threeFrameFixture();
+    writeFileSync(join(one.source, ".hf-complete"), "");
+
+    const linkedSource = join(one.root, "cache-linked");
+    mkdirSync(linkedSource);
+    const linkedFrame = join(linkedSource, "frame_000001.jpg");
+    writeFileSync(linkedFrame, "linked bytes");
+    const linkedExtracted = {
+      videoId: "clip-linked",
+      outputDir: linkedSource,
+      framePaths: new Map([[0, linkedFrame]]),
+    };
+
+    const inPlaceDir = join(one.compiled, "__hyperframes_video_frames", "clip-local");
+    mkdirSync(inPlaceDir, { recursive: true });
+    const inPlaceFrame = join(inPlaceDir, "frame_000001.jpg");
+    writeFileSync(inPlaceFrame, "local bytes");
+    const inPlaceExtracted = {
+      videoId: "clip-local",
+      outputDir: inPlaceDir,
+      framePaths: new Map([[0, inPlaceFrame]]),
+    };
+
+    const events: Array<{ done: number; total: number; copiedFiles: number; published: boolean }> =
+      [];
+    const expectedDest = join(one.compiled, "__hyperframes_video_frames", "clip");
+    let copiedFiles = 0;
+    await materializeExtractedFramesForCompiledDir(
+      [inPlaceExtracted, linkedExtracted, one.extracted],
+      one.compiled,
+      {
+        fileSystem: copyFallbackFs({
+          symlinkSync: (target, dest, type) => {
+            if (target === linkedSource) {
+              symlinkSync(target, dest, type);
+              return;
+            }
+            throw Object.assign(new Error("link refused"), { code: "EISDIR" });
+          },
+          onCopy: () => {
+            copiedFiles += 1;
+          },
+        }),
+        onProgress: ({ done, total }) =>
+          events.push({
+            done,
+            total,
+            copiedFiles,
+            published: existsSync(join(expectedDest, ".hf-complete")),
+          }),
+      },
+    );
+
+    expect(events).toEqual([
+      { done: 1, total: 3, copiedFiles: 1, published: false },
+      { done: 2, total: 3, copiedFiles: 2, published: false },
+      { done: 3, total: 3, copiedFiles: 3, published: true },
+    ]);
+    expect(existsSync(join(one.extracted.outputDir, ".hf-complete"))).toBe(true);
+  });
+
+  // fails without the fix: an aborted copy left a partial dir that a retry in the same dir accepted.
+  it("never reuses a partial copy after abort or crash when retrying in the same compiled dir", async () => {
+    const { compiled, extracted } = threeFrameFixture();
+
+    // Run 1: abort after copying 1 of 3 frames.
+    let copied = 0;
+    const attempt1 = { ...extracted, framePaths: new Map(extracted.framePaths) };
+    await expect(
+      materializeExtractedFramesForCompiledDir([attempt1], compiled, {
+        fileSystem: copyFallbackFs({
+          onCopy: () => {
+            copied += 1;
+          },
+        }),
+        assertNotAborted: () => {
+          if (copied >= 1) throw new Error("Render aborted");
+        },
+      }),
+    ).rejects.toThrow("Render aborted");
+
+    const finalDest = join(compiled, "__hyperframes_video_frames", "clip");
+    expect(existsSync(finalDest)).toBe(false);
+
+    // Run 2: retry in the same compiled dir completes all 3 frames.
+    const attempt2 = { ...extracted, framePaths: new Map(extracted.framePaths) };
+    await materializeExtractedFramesForCompiledDir([attempt2], compiled, {
+      fileSystem: copyFallbackFs(),
+    });
+    for (const framePath of attempt2.framePaths.values()) {
+      expect(existsSync(framePath)).toBe(true);
+    }
+    expect(existsSync(join(finalDest, ".hf-complete"))).toBe(true);
+
+    // Hard-crash case: a partial destination directory without .hf-complete is replaced cleanly.
+    rmSync(finalDest, { recursive: true, force: true });
+    mkdirSync(finalDest, { recursive: true });
+    writeFileSync(join(finalDest, "frame_000001.jpg"), "stale partial frame");
+    const attempt3 = { ...extracted, framePaths: new Map(extracted.framePaths) };
+    await materializeExtractedFramesForCompiledDir([attempt3], compiled, {
+      fileSystem: copyFallbackFs(),
+    });
+    expect(readFileSync(attempt3.framePaths.get(0)!, "utf8")).toBe("frame bytes");
+    expect(readFileSync(attempt3.framePaths.get(1)!, "utf8")).toBe("frame two");
+    expect(readFileSync(attempt3.framePaths.get(2)!, "utf8")).toBe("frame three");
+    expect(existsSync(join(finalDest, ".hf-complete"))).toBe(true);
   });
 });
