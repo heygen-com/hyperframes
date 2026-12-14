@@ -189,7 +189,7 @@ jobs:
 
       # download-artifact took 111 s for the 1.8 GB image and docker load then took 51 s more; streamed, they overlap.
       - name: Load test Docker image
-        timeout-minutes: 12
+        timeout-minutes: 15
         env:
           GH_TOKEN: ${{ github.token }}
           ARTIFACT_ID: ${{ needs.build-image.outputs.artifact-id }}
@@ -201,6 +201,7 @@ jobs:
           retry_delay="${RETRY_DELAY_SECONDS:-3}"
           stall_seconds="${STALL_SECONDS:-30}"
           attempt_seconds="${ATTEMPT_SECONDS:-300}"
+          kill_grace_seconds="${KILL_GRACE_SECONDS:-5}"
           expected="${ARTIFACT_DIGEST#sha256:}"
 
           load_once() {
@@ -216,8 +217,8 @@ jobs:
               mkfifo "$fifo" || { rm -rf "${tmp_dir:?}"; return 1; }
               sha256sum < "$fifo" > "$digest_file" &
               sha_pid=$!
-              timeout -k 5 "$attempt_seconds" bash -o pipefail -c \
-                'curl -fsSL --connect-timeout 15 --speed-time "$1" --speed-limit 1024 --max-time "$2" "$3" | tee "$4" | zstd -dc | docker load' \
+              timeout -k "$kill_grace_seconds" "$attempt_seconds" bash -o pipefail -c \
+                'trap ":" TERM; curl -fsSL --connect-timeout 15 --speed-time "$1" --speed-limit 1024 --max-time "$2" "$3" | tee "$4" | zstd -dc | docker load' \
                 _ "$stall_seconds" "$attempt_seconds" "$url" "$fifo" || rc=$?
               if [ "$rc" -ne 0 ]; then
                 kill "$sha_pid" 2>/dev/null || true
@@ -233,19 +234,19 @@ jobs:
                 return 1
               fi
             else
-              timeout -k 5 "$attempt_seconds" bash -o pipefail -c \
-                'curl -fsSL --connect-timeout 15 --speed-time "$1" --speed-limit 1024 --max-time "$2" "$3" | zstd -dc | docker load' \
+              timeout -k "$kill_grace_seconds" "$attempt_seconds" bash -o pipefail -c \
+                'trap ":" TERM; curl -fsSL --connect-timeout 15 --speed-time "$1" --speed-limit 1024 --max-time "$2" "$3" | zstd -dc | docker load' \
                 _ "$stall_seconds" "$attempt_seconds" "$url" || return $?
             fi
           }
 
-          for try in 1 2 3; do
+          for try in 1 2; do
             if load_once; then
               exit 0
             fi
             echo "::warning::loading the test image failed on try $try"
-            if [ "$try" -lt 3 ] && [ "$retry_delay" -gt 0 ]; then
-              sleep $((try * retry_delay))
+            if [ "$try" -lt 2 ] && [ "$retry_delay" -gt 0 ]; then
+              sleep "$retry_delay"
             fi
           done
           exit 1
