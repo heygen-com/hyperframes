@@ -3611,16 +3611,55 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
 
   const requestsInFlight = new Set<unknown>();
   session.requestsInFlight = requestsInFlight;
+  const sameOriginPrefix = `${serverUrl}/`;
+  const exactUrlDigest = (u: string) =>
+    createHash("sha1").update(u.replace(/#.*$/, "")).digest("base64");
+  const inFlightScriptRequests = new Map<string, Set<HTTPRequest>>();
+  const inFlightScriptKey = new Map<HTTPRequest, string>();
+  const pendingByRequest = new Map<
+    HTTPRequest,
+    Array<{ kept: string; frame: ThrowSiteFrame | undefined }>
+  >();
+  const clearInFlightScript = (request: HTTPRequest) => {
+    const key = inFlightScriptKey.get(request);
+    if (key !== undefined) {
+      inFlightScriptKey.delete(request);
+      const active = inFlightScriptRequests.get(key);
+      if (active) {
+        active.delete(request);
+        if (active.size === 0) inFlightScriptRequests.delete(key);
+      }
+    }
+    const pending = pendingByRequest.get(request);
+    pendingByRequest.delete(request);
+    return pending;
+  };
   const counted = (request: HTTPRequest) => !isBrowsersOwnIconRequest(request, serverUrl);
   page.on("request", (request) => {
     if (counted(request)) requestsInFlight.add(request);
+    if (
+      request.resourceType() === "script" &&
+      request.url().startsWith(sameOriginPrefix) &&
+      inFlightScriptKey.size < SERVED_SCRIPTS_MAX
+    ) {
+      const key = exactUrlDigest(request.url());
+      inFlightScriptKey.set(request, key);
+      let active = inFlightScriptRequests.get(key);
+      if (!active) {
+        active = new Set();
+        inFlightScriptRequests.set(key, active);
+      }
+      active.add(request);
+    }
   });
   page.on("requestfinished", (request) => {
+    clearInFlightScript(request);
     if (!counted(request)) return;
     requestsInFlight.delete(request);
     session.requestsSettled = (session.requestsSettled ?? 0) + 1;
   });
   page.on("requestfailed", (request) => {
+    clearInFlightScript(request);
     if (counted(request)) recordFailedRequest(session, request);
   });
 
@@ -3628,15 +3667,9 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
   const digest = (url: string) =>
     createHash("sha1").update(url.replace(QUERY_OR_FRAGMENT, "")).digest("base64");
   const projectScripts = { has: (url: string) => servedScriptUrlDigests.has(digest(url)) };
-  const sameOriginPrefix = `${serverUrl}/`;
-  const pendingPageErrors = new Map<
-    string,
-    { digests: Set<string>; frames: Array<ThrowSiteFrame & { digest: string }> }
-  >();
   let runtimeClient: CDPSession | undefined;
   const recordAttributedPageError = (error: string, frame: ThrowSiteFrame | undefined) => {
     const kept = boundedPageText(error);
-    pendingPageErrors.delete(kept);
     const lookedUp = (session.throwSiteLookups ??= new Set());
     if (lookedUp.has(kept)) return;
     // Recorded first so fail-fast sees it; the throw site is appended once the source is fetched.
@@ -3662,45 +3695,49 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
     urls: (string | undefined)[],
     callFrames: Protocol.Runtime.CallFrame[] | undefined,
   ) => {
-    const sameOriginUrls = urls.filter(
-      (u): u is string => u !== undefined && u.startsWith(sameOriginPrefix),
-    );
-    if (sameOriginUrls.length === 0) return;
+    if (inFlightScriptRequests.size === 0) return;
     const kept = boundedPageText(error);
     if (session.throwSiteLookups?.has(kept) || session.pageErrors.includes(kept)) return;
-    let pending = pendingPageErrors.get(kept);
-    if (pending) {
-      pendingPageErrors.delete(kept);
-      pendingPageErrors.set(kept, pending);
-    } else {
-      if (pendingPageErrors.size >= PAGE_LIST_MAX) {
-        const oldest = pendingPageErrors.keys().next().value;
-        if (oldest !== undefined) pendingPageErrors.delete(oldest);
+    const matched = new Map<HTTPRequest, ThrowSiteFrame | undefined>();
+    for (const u of urls) {
+      if (!u || !u.startsWith(sameOriginPrefix)) continue;
+      const active = inFlightScriptRequests.get(exactUrlDigest(u));
+      if (!active) continue;
+      const callFrame = callFrames?.find((f) => f.url === u);
+      const frame = callFrame
+        ? {
+            url: boundedPageText(callFrame.url),
+            scriptId: callFrame.scriptId,
+            lineNumber: callFrame.lineNumber,
+            columnNumber: callFrame.columnNumber,
+          }
+        : undefined;
+      for (const req of active) {
+        if (!matched.has(req)) matched.set(req, frame);
       }
-      pending = { digests: new Set(), frames: [] };
-      pendingPageErrors.set(kept, pending);
     }
-    for (const u of sameOriginUrls) {
-      if (pending.digests.size >= PAGE_LIST_MAX) break;
-      pending.digests.add(digest(u));
-    }
-    for (const f of callFrames ?? []) {
-      if (pending.frames.length >= PAGE_LIST_MAX) break;
-      if (!f.url?.startsWith(sameOriginPrefix)) continue;
-      const frameDigest = digest(f.url);
-      if (pending.frames.some((existing) => existing.digest === frameDigest)) continue;
-      pending.frames.push({
-        digest: frameDigest,
-        url: boundedPageText(f.url),
-        scriptId: f.scriptId,
-        lineNumber: f.lineNumber,
-        columnNumber: f.columnNumber,
-      });
+    for (const [req, frame] of matched) {
+      let list = pendingByRequest.get(req);
+      if (list) {
+        pendingByRequest.delete(req);
+        pendingByRequest.set(req, list);
+      } else {
+        if (pendingByRequest.size >= PAGE_LIST_MAX) {
+          const oldest = pendingByRequest.keys().next().value;
+          if (oldest !== undefined) pendingByRequest.delete(oldest);
+        }
+        list = [];
+        pendingByRequest.set(req, list);
+      }
+      if (list.length < PAGE_LIST_MAX && !list.some((item) => item.kept === kept)) {
+        list.push({ kept, frame });
+      }
     }
   };
   page.on("response", (response) => {
     const status = response.status();
     const request = response.request();
+    const pending = clearInFlightScript(request);
     const isScript = request.resourceType() === "script";
     const responseUrl = response.url();
     if (status < 400) {
@@ -3711,11 +3748,8 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
           servedScriptUrlDigests.has(served)
         ) {
           servedScriptUrlDigests.add(served);
-          for (const [kept, pending] of pendingPageErrors) {
-            if (!pending.digests.has(served)) continue;
-            pendingPageErrors.delete(kept);
-            const frame = pending.frames.find((f) => servedScriptUrlDigests.has(f.digest));
-            recordAttributedPageError(kept, frame);
+          if (pending && (status < 300 || status === 304)) {
+            for (const item of pending) recordAttributedPageError(item.kept, item.frame);
           }
         } else {
           session.tooManyServedScripts = true;

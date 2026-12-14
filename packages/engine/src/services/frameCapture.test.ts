@@ -535,14 +535,25 @@ describe("classifyPageError", () => {
     const { session, pageListeners, runtimeListeners } = await listenedSession({}, async (method) =>
       method === "Debugger.getScriptSource" ? { scriptSource } : {},
     );
+    const compUrl = `${comp}?v=1`;
     const syntaxUrl = `${server}/bad.js`;
+    const makeRequest = (url: string, resourceType = "script") => ({
+      url: () => url,
+      resourceType: () => resourceType,
+      method: () => "GET",
+    });
+    const compReq = makeRequest(compUrl);
+    const syntaxReq = makeRequest(syntaxUrl);
+    pageListeners.get("request")?.(compReq);
+    pageListeners.get("request")?.(syntaxReq);
+
     runtimeListeners.get("Runtime.exceptionThrown")?.({
       exceptionDetails: {
-        ...thrown("TypeError: Cannot read properties of null (reading 'timeline')", comp, []),
+        ...thrown("TypeError: Cannot read properties of null (reading 'timeline')", compUrl, []),
         stackTrace: {
           callFrames: [
             {
-              url: `${comp}?v=1`,
+              url: compUrl,
               scriptId: "12",
               lineNumber: 0,
               columnNumber: 37,
@@ -556,21 +567,79 @@ describe("classifyPageError", () => {
     });
     expect(session.pageErrors).toEqual([]);
 
-    const respond = (url: string, resourceType = "script") =>
+    const respond = (req: ReturnType<typeof makeRequest>) =>
       pageListeners.get("response")?.({
         status: () => 200,
-        url: () => url,
-        request: () => ({ resourceType: () => resourceType }),
+        url: () => req.url(),
+        request: () => req,
       });
-    respond(`${comp}?v=1`);
-    respond(syntaxUrl);
+    respond(compReq);
+    respond(syntaxReq);
 
     await vi.waitFor(() =>
       expect(session.pageErrors).toEqual([
-        `runtime-error:TypeError: Cannot read properties of null (reading 'timeline') [thrown at: ${comp}?v=1:1:38]`,
+        `runtime-error:TypeError: Cannot read properties of null (reading 'timeline') [thrown at: ${compUrl}:1:38]`,
         "runtime-error:SyntaxError: Unexpected token ';'",
       ]),
     );
+  });
+
+  // fails at c42a7397: a later script response sharing the path retroactively attributed an earlier document error
+  it("does not retroactively attribute an earlier document error when a later script shares the same path", async () => {
+    const { session, pageListeners, runtimeListeners } = await listenedSession();
+    const previewDoc = `${server}/helper.js?preview`;
+    const bundleScript = `${server}/helper.js?bundle`;
+    const inFlightBundle = {
+      url: () => bundleScript,
+      resourceType: () => "script",
+      method: () => "GET",
+    };
+    pageListeners.get("request")?.(inFlightBundle);
+    runtimeListeners.get("Runtime.exceptionThrown")?.({
+      exceptionDetails: thrown("TypeError: doc inline handler", previewDoc, [previewDoc]),
+    });
+    pageListeners.get("response")?.({
+      status: () => 200,
+      url: () => bundleScript,
+      request: () => inFlightBundle,
+    });
+
+    const laterPreview = {
+      url: () => previewDoc,
+      resourceType: () => "script",
+      method: () => "GET",
+    };
+    pageListeners.get("request")?.(laterPreview);
+    pageListeners.get("response")?.({
+      status: () => 200,
+      url: () => previewDoc,
+      request: () => laterPreview,
+    });
+    expect(session.pageErrors).toEqual([]);
+  });
+
+  // fails at c42a7397: 50 earlier same-message unmatched errors exhausted the digest list and dropped the racing script
+  it("attributes a racing script throw after 55 earlier unmatched errors with the exact same message", async () => {
+    const { session, pageListeners, runtimeListeners } = await listenedSession();
+    for (let n = 0; n < 55; n++) {
+      const url = `${server}/doc-${n}.html`;
+      runtimeListeners.get("Runtime.exceptionThrown")?.({
+        exceptionDetails: thrown("TypeError: same message", url, [url]),
+      });
+    }
+    const compReq = { url: () => comp, resourceType: () => "script", method: () => "GET" };
+    pageListeners.get("request")?.(compReq);
+    runtimeListeners.get("Runtime.exceptionThrown")?.({
+      exceptionDetails: thrown("TypeError: same message", comp, [comp]),
+    });
+    expect(session.pageErrors).toEqual([]);
+
+    pageListeners.get("response")?.({
+      status: () => 200,
+      url: () => comp,
+      request: () => compReq,
+    });
+    expect(session.pageErrors).toEqual(["runtime-error:TypeError: same message"]);
   });
 
   it("keeps unserved document and cross-origin errors unattributed even when many precede a racing script throw", async () => {
@@ -584,6 +653,8 @@ describe("classifyPageError", () => {
     runtimeListeners.get("Runtime.exceptionThrown")?.({
       exceptionDetails: thrown("Error: widget", widget, [widget]),
     });
+    const compReq = { url: () => comp, resourceType: () => "script", method: () => "GET" };
+    pageListeners.get("request")?.(compReq);
     runtimeListeners.get("Runtime.exceptionThrown")?.({
       exceptionDetails: thrown("TypeError: from comp", comp, [comp]),
     });
@@ -591,19 +662,19 @@ describe("classifyPageError", () => {
     pageListeners.get("response")?.({
       status: () => 200,
       url: () => doc,
-      request: () => ({ resourceType: () => "document" }),
+      request: () => ({ resourceType: () => "document", url: () => doc }),
     });
     pageListeners.get("response")?.({
       status: () => 200,
       url: () => `${server}/data.js`,
-      request: () => ({ resourceType: () => "fetch" }),
+      request: () => ({ resourceType: () => "fetch", url: () => `${server}/data.js` }),
     });
     expect(session.pageErrors).toEqual([]);
 
     pageListeners.get("response")?.({
       status: () => 200,
       url: () => comp,
-      request: () => ({ resourceType: () => "script" }),
+      request: () => compReq,
     });
     expect(session.pageErrors).toEqual(["runtime-error:TypeError: from comp"]);
   });
