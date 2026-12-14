@@ -6,9 +6,12 @@ import { mediaElementTime } from "./mediaClock";
 import { postRuntimeMessage } from "./bridge";
 import { swallow } from "./diagnostics";
 import {
+  clipEndSeconds,
+  clipStartSeconds,
   evictMediaSyncState,
   HOLD_CAP_MS,
   isActiveAtPlayhead,
+  playheadSeconds,
   sourceTimeAtPlayhead,
 } from "./media";
 import { findInjectedRenderFrame } from "./renderFrameSibling";
@@ -115,6 +118,112 @@ let deferredLightLevel: PreviewQuality = 1;
 let deferredDraining = false;
 let deferredDrainGen = 0;
 const backgroundLightJobs = new WeakSet<HTMLMediaElement>();
+
+type CopyTurnWaiter = {
+  el: HTMLMediaElement;
+  live: () => boolean;
+  grant: (holds: boolean) => void;
+};
+// Matches the server's two-transcode cap: keeps 8+ core machines busy and gives 1-slot machines a zero-gap handoff.
+const MAX_FULL_LIGHT_IN_FLIGHT = 2;
+const activeFullLightCopies = new Set<HTMLMediaElement>();
+const fullLightWaiters: CopyTurnWaiter[] = [];
+let fullLightKickScheduled = false;
+
+function isClipOnScreen(el: HTMLMediaElement, now: number): boolean {
+  if (isActiveAtPlayhead(el)) return true;
+  const end = clipEndSeconds(el);
+  return end !== undefined && now >= clipStartSeconds(el) && now < end;
+}
+
+function copyDueRank(el: HTMLMediaElement, now: number): [number, number] {
+  const start = clipStartSeconds(el);
+  const playingOwnFile = isPreviewPlaying() && el === playingItsFile;
+  if (isClipOnScreen(el, now)) return [playingOwnFile ? 2 : 0, start];
+  if (start >= now) return [playingOwnFile ? 2 : 1, start];
+  return [2, start];
+}
+
+function takeNextDue<T>(items: T[], elementOf: (item: T) => HTMLMediaElement): T | undefined {
+  const now = playheadSeconds();
+  let bestIndex = -1;
+  let bestRank: [number, number] | null = null;
+  for (let i = 0; i < items.length; i += 1) {
+    const el = elementOf(items[i]!);
+    if (!el.isConnected) continue;
+    const rank = copyDueRank(el, now);
+    if (
+      bestRank === null ||
+      rank[0] < bestRank[0] ||
+      (rank[0] === bestRank[0] && rank[1] < bestRank[1])
+    ) {
+      bestIndex = i;
+      bestRank = rank;
+    }
+  }
+  if (bestIndex === -1) return items.shift();
+  return items.splice(bestIndex, 1)[0];
+}
+
+function releaseStaleFullLightWaiters(): void {
+  for (let i = fullLightWaiters.length - 1; i >= 0; i -= 1) {
+    const waiter = fullLightWaiters[i]!;
+    if (waiter.live()) continue;
+    fullLightWaiters.splice(i, 1);
+    waiter.grant(false);
+  }
+}
+
+function kickFullLightQueue(): void {
+  releaseStaleFullLightWaiters();
+  while (activeFullLightCopies.size < MAX_FULL_LIGHT_IN_FLIGHT && fullLightWaiters.length > 0) {
+    const next = takeNextDue(fullLightWaiters, (waiter) => waiter.el);
+    if (!next) return;
+    if (!next.live()) {
+      next.grant(false);
+      continue;
+    }
+    activeFullLightCopies.add(next.el);
+    next.grant(true);
+  }
+}
+
+function scheduleFullLightKick(): void {
+  if (fullLightKickScheduled) return;
+  fullLightKickScheduled = true;
+  queueMicrotask(() => {
+    fullLightKickScheduled = false;
+    kickFullLightQueue();
+  });
+}
+
+function acquireFullLightTurn(el: HTMLMediaElement, live: () => boolean): Promise<boolean> {
+  if (!live()) return Promise.resolve(false);
+  return new Promise<boolean>((resolve) => {
+    fullLightWaiters.push({ el, live, grant: resolve });
+    scheduleFullLightKick();
+  });
+}
+
+function releaseFullLightTurn(el: HTMLMediaElement): void {
+  activeFullLightCopies.delete(el);
+  kickFullLightQueue();
+}
+
+function promoteFullLightWaiter(el: HTMLMediaElement): void {
+  if (isPreviewPlaying() && el === playingItsFile) return;
+  const index = fullLightWaiters.findIndex((waiter) => waiter.el === el);
+  if (index === -1) return;
+  if ([...activeFullLightCopies].some((active) => isActiveAtPlayhead(active))) return;
+  const [waiter] = fullLightWaiters.splice(index, 1);
+  if (!waiter) return;
+  if (!waiter.live()) {
+    waiter.grant(false);
+    return;
+  }
+  activeFullLightCopies.add(waiter.el);
+  waiter.grant(true);
+}
 
 /** Wires whether the preview plays (or waits on a clip to load) into proxy polling and copy swaps. */
 export function setProxyPlayingReader(read: () => boolean): void {
@@ -651,7 +760,12 @@ export const heldReason = (el: HTMLMediaElement): HeldReason =>
 function holdForCopy(el: HTMLMediaElement, holdsCaptures = true): boolean {
   const authored = unproxiedSrc(el);
   if (authored === null) return false;
-  heldForCopy.set(el, inPointOf(el));
+  const attr = el.getAttribute("src");
+  heldForCopy.set(
+    el,
+    inPointOf(el) ??
+      (attr === null ? undefined : { authored, written: attr, holdsWhenIdle: false }),
+  );
   recordOpenedAtInPoint(el, authored, null);
   stopMediaDownload(el);
   if (!holdsCaptures) return true;
@@ -691,6 +805,23 @@ export function playsItsFileUntilCopy(el: HTMLMediaElement): boolean {
   return el === playingItsFile && copyStillComing(el);
 }
 
+function heldSrcToPlay(el: HTMLMediaElement): string | null {
+  if (playingItsFile || !heldForCopy.has(el) || el.getAttribute("src") !== null) return null;
+  if (captureStills.has(el)) return null;
+  const before = heldForCopy.get(el);
+  return before ? before.written : authoredSrcOf(el);
+}
+
+function giveFileTurn(el: HTMLMediaElement): void {
+  const src = heldSrcToPlay(el);
+  if (src === null || !decodesItsFile(el, src)) return;
+  const before = heldForCopy.get(el);
+  playingItsFile = el;
+  heldForCopy.delete(el);
+  recordOpenedAtInPoint(el, before?.authored ?? src, src, before?.holdsWhenIdle);
+  el.setAttribute("src", src);
+}
+
 /** Each media tick re-decides a clip whose copy is still being made: the one on screen plays its own file, and every
  * other, one that played its file and left the screen included, is held, so at most one oversized file decodes. */
 export function decideFileTurn(el: HTMLMediaElement, onScreen: boolean): void {
@@ -700,16 +831,9 @@ export function decideFileTurn(el: HTMLMediaElement, onScreen: boolean): void {
     if (copyStillComing(el)) holdForCopy(el);
   }
   if (playingItsFile && !playingItsFile.isConnected) playingItsFile = null;
-  if (!onScreen || playingItsFile || !heldForCopy.has(el) || el.getAttribute("src") !== null)
-    return;
-  if (captureStills.has(el)) return; // a capture page shows the server's still, never decodes the original
-  const before = heldForCopy.get(el);
-  const src = before ? before.written : authoredSrcOf(el);
-  if (src === null || !decodesItsFile(el, src)) return;
-  playingItsFile = el;
-  heldForCopy.delete(el);
-  recordOpenedAtInPoint(el, before?.authored ?? src, src, before?.holdsWhenIdle);
-  el.setAttribute("src", src);
+  if (!onScreen) return;
+  giveFileTurn(el);
+  if (previewQuality >= 1) promoteFullLightWaiter(el);
 }
 
 /** Without a copy (`giveBack` set), a clip held until due stays held; any other gets its src back as the runtime's. */
@@ -801,15 +925,23 @@ async function makeCopy(el: HTMLMediaElement, job: CopyJob, scale: number | null
       ? undefined
       : () => showStill(el, originalSrc, variant, box, light, forThisSource, proxiedSrc);
   if (still) stillsWhenDue.set(el, still);
-  const served = await waitForServedProxy(
-    proxiedSrc,
-    live,
-    (fraction) => track() && noteCopy(el, "making", fraction, light),
-    () => isActiveAtPlayhead(el),
-    background,
-    still,
-    isPreviewPlaying,
-  );
+  const holdsFullTurn = light && level >= 1 ? await acquireFullLightTurn(el, live) : false;
+  let served = false;
+  try {
+    if (!light || level < 1 || holdsFullTurn) {
+      served = await waitForServedProxy(
+        proxiedSrc,
+        live,
+        (fraction) => track() && noteCopy(el, "making", fraction, light),
+        () => isActiveAtPlayhead(el),
+        background,
+        still,
+        isPreviewPlaying,
+      );
+    }
+  } finally {
+    if (holdsFullTurn) releaseFullLightTurn(el);
+  }
   if (stillsWhenDue.get(el) === still) stillsWhenDue.delete(el);
   const wanted = live();
   if (!served || !wanted) sizedBeforeCopy.delete(el);
@@ -1116,7 +1248,7 @@ function scheduleDeferredLightDrain(): void {
   if (!canDrainDeferredLight()) return;
   const gen = deferredDrainGen;
   while (deferredLightQueue.length > 0) {
-    const next = deferredLightQueue.shift()!;
+    const next = takeNextDue(deferredLightQueue, (el) => el)!;
     if (!next.isConnected) continue;
     deferredDraining = true;
     const started = applyPreviewQuality(next, {
@@ -1141,6 +1273,7 @@ export function setPreviewQuality(level: number): void {
   deferredLightLevel = level;
   deferredDraining = false;
   deferredDrainGen += 1;
+  releaseStaleFullLightWaiters();
   setCopyReportingLevel(level);
   restartPlaybackHealth();
   const videos = [...document.querySelectorAll("video")];
@@ -1148,8 +1281,11 @@ export function setPreviewQuality(level: number): void {
     for (const el of videos) applyPreviewQuality(el);
     return;
   }
-  const onScreen = videos.filter((el) => isActiveAtPlayhead(el));
-  const immediate = onScreen.length > 0 ? onScreen : videos.slice(0, 1);
+  const now = playheadSeconds();
+  const onScreen = videos.filter((el) => isClipOnScreen(el, now));
+  const pool = [...videos];
+  const firstDue = onScreen.length === 0 ? takeNextDue(pool, (el) => el) : undefined;
+  const immediate = onScreen.length > 0 ? onScreen : firstDue ? [firstDue] : [];
   const immediateSet = new Set(immediate);
   deferredLightQueue = videos.filter((el) => !immediateSet.has(el));
   let started = 0;
