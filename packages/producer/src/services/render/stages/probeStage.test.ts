@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RateSpec } from "@hyperframes/core";
 import { parseAudioElements, videoAudioId } from "../../../../../engine/src/services/audioMixer.js";
+import { createConcurrencyLimit } from "../../../../../engine/src/utils/concurrencyLimit.js";
 import {
   parseVideoElements,
   parseImageElements,
@@ -42,6 +43,12 @@ let browserMediaError: Error | null = null;
 let pageEvaluateHandler: ((fn: unknown, ...args: unknown[]) => Promise<unknown>) | null = null;
 // Media sizes the mocked FFmpeg probe reports, by resolved path; any other path fails to probe.
 const mediaSizes = new Map<string, { width: number; height: number }>();
+let extractMediaMetadataHandler:
+  | ((
+      path: string,
+      options?: { signal?: AbortSignal },
+    ) => Promise<{ width: number; height: number }>)
+  | null = null;
 
 type MockSession = {
   id: number;
@@ -102,6 +109,7 @@ function resetRetryMocks() {
   browserMediaResults = [];
   pageEvaluateHandler = null;
   mediaSizes.clear();
+  extractMediaMetadataHandler = null;
 }
 
 mock.module("../../assetMediaType.js", () => ({
@@ -124,7 +132,8 @@ mock.module("@hyperframes/engine", () => ({
   resolveReferencedStart,
   videoAudioId,
   resolveProjectRelativeSrc: (src: string, projectDir: string) => `${projectDir}/${src}`,
-  extractMediaMetadata: async (path: string) => {
+  extractMediaMetadata: async (path: string, options?: { signal?: AbortSignal }) => {
+    if (extractMediaMetadataHandler) return extractMediaMetadataHandler(path, options);
     const size = mediaSizes.get(path);
     if (!size) throw new Error(`ffprobe failed: ${path}`);
     return size;
@@ -1718,6 +1727,70 @@ describe("runProbeStage — video hold", () => {
         { id: "c1", width: 3840, height: 2160 },
       ],
     });
+  });
+
+  // fails without the fix: probeVideoHold drops abortSignal, draining all queued videos and launching Chrome.
+  it("cancels queued video metadata probes and skips browser startup when render aborts mid-batch", async () => {
+    resetRetryMocks();
+    capturedOptions.length = 0;
+    const controller = new AbortController();
+    const limit = createConcurrencyLimit(4);
+    let started = 0;
+    const activeReleases: Array<() => void> = [];
+    const seenSignals: Array<AbortSignal | undefined> = [];
+    let notifyStart: (() => void) | null = null;
+
+    let releaseUnaborted = false;
+    extractMediaMetadataHandler = (_path, options) => {
+      seenSignals.push(options?.signal);
+      return limit(async () => {
+        if (options?.signal?.aborted) throw options.signal.reason ?? new Error("ffprobe abort");
+        started += 1;
+        notifyStart?.();
+        if (!releaseUnaborted) {
+          await new Promise<void>((resolve, reject) => {
+            const onAbort = () => reject(options?.signal?.reason ?? new Error("ffprobe abort"));
+            options?.signal?.addEventListener("abort", onAbort, { once: true });
+            activeReleases.push(() => {
+              options?.signal?.removeEventListener("abort", onAbort);
+              resolve();
+            });
+          });
+        }
+        return { width: 1920, height: 1080 };
+      }, options?.signal);
+    };
+
+    const { runProbeStage } = await import("./probeStage.js");
+    const input = makeProbeInput({ stageForceScreenshot: false });
+    input.abortSignal = controller.signal;
+    input.assertNotAborted = () => controller.signal.throwIfAborted();
+    input.composition.videos = Array.from({ length: 10 }, (_, i) => ({
+      id: `clip-${i}`,
+      src: `clip-${i}.mp4`,
+      start: i,
+      end: i + 1,
+      mediaStart: 0,
+      hasAudio: false,
+    })) as never[];
+
+    const pending = runProbeStage(input);
+    while (started < 4) {
+      await new Promise<void>((resolve) => {
+        notifyStart = resolve;
+      });
+    }
+    expect(started).toBe(4);
+    releaseUnaborted = true;
+    controller.abort(new Error("render cancelled"));
+    // Unblock in-flight probes that never received the signal (unfixed behavior) so the test settles.
+    for (const release of activeReleases.splice(0)) release();
+
+    await expect(pending).rejects.toThrow("render cancelled");
+    expect(started).toBe(4);
+    expect(seenSignals.every((sig) => sig === controller.signal)).toBe(true);
+    expect(createSessionCallCount).toBe(0);
+    expect(fileServerCloseCallCount).toBe(1);
   });
 });
 

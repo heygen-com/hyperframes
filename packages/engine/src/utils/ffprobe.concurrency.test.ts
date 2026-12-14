@@ -1,4 +1,7 @@
 import { EventEmitter } from "node:events";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 interface FakeProc extends EventEmitter {
@@ -95,6 +98,7 @@ describe("runFfprobe concurrency cap", () => {
     vi.doUnmock("../services/systemMemory.js");
     vi.doUnmock("./notMediaPayload.js");
     vi.doUnmock("./urlInput.js");
+    vi.doUnmock("node:fs/promises");
   });
 
   // fails without the fix: all 60 clips spawn ffprobe at once, contend past the 30 s deadline, and fail.
@@ -345,5 +349,127 @@ describe("runFfprobe concurrency cap", () => {
     await expect(proxyPending).rejects.toThrow(/ffprobe abort/);
     expect(stats().totalSpawns).toBe(0);
     expect(closeProxy).toHaveBeenCalledTimes(1);
+  }, 15_000);
+
+  // fails without the fix: the playlist walker keeps opening nested files after deadline expiry or abort.
+  it("stops nested playlist filesystem I/O and closes late-settling handles on deadline or abort", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-playlist-abort-"));
+    try {
+      const master = join(dir, "master.m3u8");
+      const subs = Array.from({ length: 5 }, (_, i) => `sub-${i}.m3u8`);
+      for (const sub of subs) {
+        writeFileSync(join(dir, sub), "#EXTM3U\n#EXTINF:1,\nclip.ts\n");
+      }
+      writeFileSync(join(dir, "clip.ts"), "ok");
+      writeFileSync(
+        master,
+        `#EXTM3U\n${subs.map((sub) => `#EXT-X-STREAM-INF:BANDWIDTH=1000\n${sub}`).join("\n")}\n`,
+      );
+
+      for (const mode of ["deadline", "abort"] as const) {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+        const { spawn, stats } = createContendedSpawn(100);
+        let nestedOpens = 0;
+        let openHandles = 0;
+        let releaseSub0: (() => void) | undefined;
+        let sub0Started!: () => void;
+        const sub0InFlight = new Promise<void>((resolve) => {
+          sub0Started = resolve;
+        });
+        let walkSettled: Promise<unknown> = Promise.resolve();
+
+        vi.resetModules();
+        vi.doMock("node:fs/promises", async (importOriginal) => {
+          const actual = await importOriginal<typeof import("node:fs/promises")>();
+          return {
+            ...actual,
+            open: async (pathArg: Parameters<typeof actual.open>[0], ...rest: unknown[]) => {
+              const name = Buffer.isBuffer(pathArg) ? pathArg.toString("latin1") : String(pathArg);
+              if (name.includes("sub-")) nestedOpens += 1;
+              if (name.includes("sub-0.m3u8")) {
+                await new Promise<void>((resolve) => {
+                  releaseSub0 = resolve;
+                  sub0Started();
+                });
+              }
+              const fh = await actual.open(
+                pathArg,
+                ...(rest as [string | number | undefined, string | number | undefined]),
+              );
+              openHandles += 1;
+              const origClose = fh.close.bind(fh);
+              fh.close = async () => {
+                try {
+                  return await origClose();
+                } finally {
+                  openHandles -= 1;
+                }
+              };
+              return fh;
+            },
+          };
+        });
+        vi.doMock("./notMediaPayload.js", async (importOriginal) => {
+          const actual = await importOriginal<typeof import("./notMediaPayload.js")>();
+          return {
+            ...actual,
+            playlistLeavesItsFolder: (
+              ...args: Parameters<typeof actual.playlistLeavesItsFolder>
+            ) => {
+              const p = actual.playlistLeavesItsFolder(...args);
+              walkSettled = p.catch(() => undefined);
+              return p;
+            },
+          };
+        });
+        vi.doMock("../services/systemMemory.js", async (importOriginal) => ({
+          ...(await importOriginal<typeof import("../services/systemMemory.js")>()),
+          usableCpuCount: () => 8,
+        }));
+        vi.doMock("child_process", async (importOriginal) => ({
+          ...(await importOriginal<typeof import("child_process")>()),
+          spawn,
+        }));
+
+        const { runFfprobe } = await import("./ffprobe.js");
+        const cancel = new AbortController();
+        const pending = runFfprobe(
+          master,
+          ["-show_format"],
+          mode === "abort" ? cancel.signal : undefined,
+        );
+        const settled = pending.then(
+          (v) => ({ ok: true as const, v }),
+          (e) => ({ ok: false as const, e }),
+        );
+
+        await sub0InFlight;
+        expect(nestedOpens).toBe(1);
+
+        if (mode === "deadline") {
+          await vi.advanceTimersByTimeAsync(30_000);
+        } else {
+          cancel.abort();
+        }
+        const outcome = await settled;
+        expect(outcome.ok).toBe(false);
+        if (!outcome.ok) {
+          expect(String(outcome.e)).toMatch(
+            mode === "deadline" ? /ffprobe deadline/ : /ffprobe abort/,
+          );
+        }
+
+        // Release the in-flight open late and wait for the real walker promise to finish unwinding.
+        releaseSub0!();
+        await walkSettled;
+
+        expect(openHandles).toBe(0);
+        expect(nestedOpens).toBe(1);
+        expect(stats().totalSpawns).toBe(0);
+        vi.useRealTimers();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }, 15_000);
 });

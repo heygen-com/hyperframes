@@ -93,19 +93,29 @@ const localPathOf = (input: string): string => {
 const FFPROBE_ABORT_ERROR = "[FFmpeg] ffprobe abort with code null: ";
 const FFPROBE_DEADLINE_ERROR = "[FFmpeg] ffprobe deadline with code null: ";
 
-function awaitPreSpawn<T>(work: Promise<T>, deadlineMs: number, signal?: AbortSignal): Promise<T> {
+function checkPlaylistPreSpawn(
+  filePath: string,
+  deadlineMs: number,
+  signal?: AbortSignal,
+): Promise<boolean> {
   if (signal?.aborted) return Promise.reject(new Error(FFPROBE_ABORT_ERROR));
-  return new Promise<T>((resolve, reject) => {
+  const controller = new AbortController();
+  let timedOut = false;
+  const work = playlistLeavesItsFolder(filePath, filePath, controller.signal);
+  return new Promise<boolean>((resolve, reject) => {
     const cleanup = () => {
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
     };
     const onAbort = () => {
       cleanup();
+      controller.abort();
       reject(new Error(FFPROBE_ABORT_ERROR));
     };
     const timer = setTimeout(() => {
+      timedOut = true;
       cleanup();
+      controller.abort();
       reject(new Error(FFPROBE_DEADLINE_ERROR));
     }, deadlineMs);
     timer.unref?.();
@@ -113,11 +123,15 @@ function awaitPreSpawn<T>(work: Promise<T>, deadlineMs: number, signal?: AbortSi
     work.then(
       (value) => {
         cleanup();
-        resolve(value);
+        if (signal?.aborted) reject(new Error(FFPROBE_ABORT_ERROR));
+        else if (timedOut) reject(new Error(FFPROBE_DEADLINE_ERROR));
+        else resolve(value);
       },
       (error) => {
         cleanup();
-        reject(error);
+        if (signal?.aborted) reject(new Error(FFPROBE_ABORT_ERROR));
+        else if (timedOut) reject(new Error(FFPROBE_DEADLINE_ERROR));
+        else reject(error);
       },
     );
   });
@@ -156,11 +170,7 @@ async function runFfprobeOnce(
   // urlInputArgs lets ffprobe read playlists; render preflight walks them, a CLI probe may not have.
   if (
     !/^https?:\/\//i.test(filePath) &&
-    (await awaitPreSpawn(
-      playlistLeavesItsFolder(localPathOf(filePath)),
-      FFPROBE_DEADLINE_MS,
-      signal,
-    ))
+    (await checkPlaylistPreSpawn(localPathOf(filePath), FFPROBE_DEADLINE_MS, signal))
   )
     throw new PlaylistLeavesFolderError();
   if (signal?.aborted) {
