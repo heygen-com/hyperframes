@@ -1,0 +1,16 @@
+Three pulses, one law: narrow in time, wide in frequency 📡
+
+Ever wonder why a very short pulse needs so much bandwidth, and why a smoother pulse leaks less into its neighbours?
+
+Here is how it unfolds step by step:
+1. Three pulses, three spectra: a rectangle, a triangle and a Gaussian share one width knob. Their spectra are a sinc, a sinc times a sinc, and a Gaussian.
+2. Narrow in time, wide in frequency: squeeze the pulses and all three spectra spread out together, with the first null at 1 over the width.
+3. Smoother pulse, lower side lobes: the triangle is a rectangle convolved with itself, so its spectrum is the rectangle's squared. The first side lobe drops from about -13 dB to about -26 dB, and the Gaussian has none.
+4. The peak of every pulse is 1, so the area under every spectrum is exactly 1, however wide or narrow it gets.
+5. Width times bandwidth stays constant: you cannot squeeze both sides at once.
+
+This is why pulse shaping and window functions matter in radar, communications and spectrum analysis.
+
+Pop quiz: which of the three pulses would you pick to keep a radar spectrum clean, and why? 👇
+
+#signalsandsystems #fouriertransform #bandwidth #engineering #mechatronics
