@@ -48,7 +48,7 @@ export async function waitForServedProxy(
   background = false,
   onAsk?: () => void,
   playing: () => boolean = () => false,
-  giveUpAfterFullQueueMs?: number,
+  giveUpAfterFullQueueMs?: () => number | undefined,
 ): Promise<boolean> {
   const onUnwatchedCapturePage = capturePageIn(document);
   try {

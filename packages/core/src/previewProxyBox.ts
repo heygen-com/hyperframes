@@ -160,19 +160,20 @@ export type CopyWait = {
   headers?: () => Record<string, string>;
   onAnswer?: (answer: Response | null) => void;
   addressAfterFirstAsk?: (href: string) => string;
-  giveUpAfterFullQueueMs?: number;
+  giveUpAfterFullQueueMs?: () => number | undefined;
 };
 
 const MAX_FAILED_COPY_ASKS = 3;
 
-function fullQueueClock(limitMs = Number.POSITIVE_INFINITY) {
+function fullQueueClock(limitMs: () => number | undefined = () => undefined) {
   let since: number | null = null;
+  const limit = () => limitMs() ?? Number.POSITIVE_INFINITY;
   return {
     overLimit: (status: number | undefined, at: number) => {
       since = status === 503 ? (since ?? at) : null;
-      return since !== null && at - since >= limitMs;
+      return since !== null && at - since >= limit();
     },
-    askBy: (until: number) => Math.min(until, (since ?? Number.POSITIVE_INFINITY) + limitMs),
+    askBy: (until: number) => Math.min(until, (since ?? Number.POSITIVE_INFINITY) + limit()),
   };
 }
 

@@ -1604,6 +1604,32 @@ describe("preview quality: lighter copies of heavy files", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it("waits out a full queue for a light copy of a playable HEVC file, which Retry would ask for as another copy", async () => {
+    vi.useFakeTimers();
+    let busy = true;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        busy
+          ? new Response(null, { status: 503, headers: { "Retry-After": "5" } })
+          : new Response("x", { status: 206 }),
+      ),
+    );
+    const { video, setPreviewQuality, maybeProxyProactively, copies } = await stage(
+      { "/video.mp4": HEAVY },
+      { "/video.mp4": HEVC_ENTRY },
+    );
+    setPreviewQuality(0.5, true);
+    const el = video();
+    maybeProxyProactively(el);
+    await vi.advanceTimersByTimeAsync(3 * 60_000);
+    expect(copies.failedCopyElements()).toEqual([]);
+
+    busy = false;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(params(el).get("hf-proxy-light")).toBe("1");
+  });
+
   describe("at full quality, a file with at least twice the pixels it shows", () => {
     async function waitingForItsCopy(answer: () => Response) {
       vi.useFakeTimers();
@@ -3218,32 +3244,39 @@ describe("describeVideoSources", () => {
 });
 
 describe("a codec copy the preview server cannot make yet", () => {
-  async function unlistedVideo(answer: () => Response, offersRetry: boolean) {
+  async function codecCopy(map: Record<string, MediaCodecMapEntry>, retryShown: boolean) {
     vi.useFakeTimers();
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => answer()),
+      vi.fn(async () => server()),
     );
     const { mod, copies } = await freshRuntime();
-    window.__HF_MEDIA_CODEC_MAP__ = {};
-    mod.setPreviewQuality(1, offersRetry);
+    window.__HF_MEDIA_CODEC_MAP__ = map;
+    mod.setPreviewQuality(1, retryShown);
     const el = createVideo("/video.mp4");
     Object.defineProperty(el, "videoWidth", { value: 0, configurable: true });
     mod.handleMetadataForProxy(el);
     await vi.advanceTimersByTimeAsync(0);
-    const failed = () => copies.failedCopies().map(([one]) => one);
-    return { mod, el, failed };
+    return { mod, el, failed: copies.failedCopyElements };
   }
+  const listed = { "/video.mp4": HEVC_ENTRY };
   let busy = true;
-  const queueFull = () => new Response(null, { status: 503, headers: { "Retry-After": "5" } });
-  const server = () => (busy ? queueFull() : new Response("x", { status: 206 }));
+  const server = () =>
+    busy
+      ? new Response(null, { status: 503, headers: { "Retry-After": "5" } })
+      : new Response("x", { status: 206 });
   beforeEach(() => {
     busy = true;
   });
+  const serverRecovers = async (el: HTMLMediaElement) => {
+    busy = false;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(isProxied(el)).toBe(true);
+  };
 
   // fails without the fix: a full copy queue kept the clip waiting forever, so the app's Retry never showed.
   it("gives up on a full queue where the app shows Retry, and Retry gets the copy once the server can", async () => {
-    const { mod, el, failed } = await unlistedVideo(server, true);
+    const { mod, el, failed } = await codecCopy(listed, true);
     await vi.advanceTimersByTimeAsync(2 * 60_000 + 5_000);
     expect(failed()).toEqual([el]);
     expect(isProxied(el)).toBe(false);
@@ -3252,32 +3285,36 @@ describe("a codec copy the preview server cannot make yet", () => {
     mod.retryPreviewCopies();
     await vi.advanceTimersByTimeAsync(10_000);
     expect(isProxied(el)).toBe(true);
-    expect(proxyVariant(el)).toBe("auto");
+  });
+
+  it("gives up once the app starts showing Retry during the wait", async () => {
+    const { mod, el, failed } = await codecCopy(listed, false);
+    await vi.advanceTimersByTimeAsync(30_000);
+    mod.setPreviewQuality(1, true);
+    await vi.advanceTimersByTimeAsync(100_000);
+    expect(failed()).toEqual([el]);
+  });
+
+  it("keeps waiting once the app stops showing Retry during the wait", async () => {
+    const { mod, el, failed } = await codecCopy(listed, true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    mod.setPreviewQuality(1, false);
+    await vi.advanceTimersByTimeAsync(3 * 60_000);
+    expect(failed()).toEqual([]);
+    await serverRecovers(el);
   });
 
   it("waits a full queue out where no Retry is shown, and plays the copy once the server can", async () => {
-    const { el, failed } = await unlistedVideo(server, false);
+    const { el, failed } = await codecCopy(listed, false);
     await vi.advanceTimersByTimeAsync(3 * 60_000);
     expect(failed()).toEqual([]);
-
-    busy = false;
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(isProxied(el)).toBe(true);
+    await serverRecovers(el);
   });
 
-  // fails without the fix: Retry rebuilt only copies the codec map lists, so an unlisted video was never asked again.
-  it("asks again on Retry for a copy of a video the codec map does not list", async () => {
-    let broken = true;
-    const { mod, el, failed } = await unlistedVideo(
-      () => (broken ? new Response(null, { status: 500 }) : new Response("x", { status: 206 })),
-      false,
-    );
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(failed()).toEqual([el]);
-
-    broken = false;
-    mod.retryPreviewCopies();
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(isProxied(el)).toBe(true);
+  it("waits a full queue out for a video the codec map does not list, which Retry cannot ask for again", async () => {
+    const { el, failed } = await codecCopy({}, true);
+    await vi.advanceTimersByTimeAsync(3 * 60_000);
+    expect(failed()).toEqual([]);
+    await serverRecovers(el);
   });
 });

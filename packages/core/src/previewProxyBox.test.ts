@@ -107,7 +107,7 @@ describe("waiting for a served copy", () => {
       live: () => asks < 1000,
       deadlineMs: Number.POSITIVE_INFINITY,
       sleep: (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
-      giveUpAfterFullQueueMs,
+      giveUpAfterFullQueueMs: () => giveUpAfterFullQueueMs,
     });
     void waiting.then(() => (minutes = (Date.now() - start) / 60_000));
     await vi.advanceTimersByTimeAsync(60 * 60_000);

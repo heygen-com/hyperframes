@@ -37,7 +37,7 @@ import { restartPlaybackHealth } from "./playbackHealth";
 import {
   copiesReady,
   dropCopy,
-  failedCopies,
+  failedCopyElements,
   retryReaches,
   noteCopy,
   setCopyReportingLevel,
@@ -737,6 +737,7 @@ type CopyJob = {
   originalSrc: string;
   originalAttr: string | null;
   variant: string;
+  hostile: boolean;
   lightFacts?: PreviewSourceFacts;
   level: PreviewQuality;
   background: boolean;
@@ -753,6 +754,7 @@ async function makeCopy(el: HTMLMediaElement, job: CopyJob, scale: number | null
     originalSrc,
     originalAttr,
     variant,
+    hostile,
     lightFacts,
     level,
     background,
@@ -812,9 +814,10 @@ async function makeCopy(el: HTMLMediaElement, job: CopyJob, scale: number | null
     background,
     still,
     isPreviewPlaying,
-    hostShowsRetry && track() && retryReaches(light)
-      ? GIVE_UP_ON_A_FULL_COPY_QUEUE_AFTER_MS
-      : undefined,
+    () =>
+      mayGiveUpOnFullQueue(el, light, hostile, track())
+        ? GIVE_UP_ON_A_FULL_COPY_QUEUE_AFTER_MS
+        : undefined,
   );
   if (stillsWhenDue.get(el) === still) stillsWhenDue.delete(el);
   const wanted = live();
@@ -932,6 +935,7 @@ export function swapToProxy(
     originalSrc,
     originalAttr,
     variant,
+    hostile: entry?.browserHostile === true,
     lightFacts,
     level,
     background: options.background === true,
@@ -1257,8 +1261,19 @@ export function describeVideoSources(): Array<{
 }
 
 /** Asks again for the copies that failed, telling the server to forget why they did. */
+// Only where Retry is shown and would ask for this same kind of copy again, as retryPreviewCopies below decides.
+function mayGiveUpOnFullQueue(
+  el: HTMLMediaElement,
+  light: boolean,
+  hostile: boolean,
+  tracked: boolean,
+): boolean {
+  if (!hostShowsRetry || !tracked || !retryReaches(light) || boxedElements.has(el)) return false;
+  return light !== hostile;
+}
+
 export function retryPreviewCopies(): void {
-  for (const [el, copy] of failedCopies()) {
+  for (const el of failedCopyElements()) {
     retryNext.add(el);
     proxyRequested.delete(el);
     pendingUpgrades.delete(el);
@@ -1266,7 +1281,7 @@ export function retryPreviewCopies(): void {
     const key = deriveCodecMapKey(el);
     const entry = map && key !== null ? lookupCodecMapEntry(key, map) : null;
     if (boxedElements.has(el) && displayScale !== null) keepSized(el, displayScale);
-    else if (entry?.browserHostile || !copy.light) swapToProxy(el, entry, "reactive");
+    else if (entry?.browserHostile) swapToProxy(el, entry, "reactive");
     else lightenIfHeavy(el, entry);
   }
 }

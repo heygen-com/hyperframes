@@ -2,7 +2,7 @@ import { wallClearTimeout, wallSetTimeout } from "./wallClock";
 import { postRuntimeMessage } from "./bridge";
 import { noteCopyEnd, noteCopyStarted } from "./previewTrouble";
 
-export type CopyState = {
+type CopyState = {
   state: "making" | "ready" | "failed";
   progress: number | null;
   light: boolean;
@@ -94,8 +94,8 @@ export function dropCopy(el: HTMLMediaElement): void {
   scheduleReport();
 }
 
-export function failedCopies(): Array<[HTMLMediaElement, CopyState]> {
-  return [...copies].filter(([, copy]) => copy.state === "failed");
+export function failedCopyElements(): HTMLMediaElement[] {
+  return [...copies].filter(([, copy]) => copy.state === "failed").map(([el]) => el);
 }
 
 export function retryReaches(light: boolean): boolean {
