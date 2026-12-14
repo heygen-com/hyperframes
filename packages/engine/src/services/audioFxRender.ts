@@ -350,18 +350,17 @@ function writeWavPlanes(
 /**
  * Bytes of PCM per CDP message.
  *
- * The whole track used to cross in a single `page.evaluate` pair — ~184 MB of
- * base64 for a 3-minute stereo 48 kHz clip, in one WebSocket frame each way.
- * puppeteer-core caps its frames at 256 MB and the browser pool does not use
- * the pipe transport, so stereo past ~8.7 minutes failed the render outright;
- * V8's max string length is a second wall not far beyond it. Chunking bounds
- * both, and bounds the peak Node-side allocation with them: the mixer renders
- * tracks concurrently, so every track's payload was live at once.
+ * A whole track in one `page.evaluate` pair is ~184 MB of base64 for a
+ * 3-minute stereo 48 kHz clip, in one WebSocket frame each way. puppeteer-core
+ * caps its frames at 256 MB and the browser pool does not use the pipe
+ * transport, and V8's max string length is a second wall not far beyond it.
+ * Chunking bounds both. Each message also passes through Node as a few strings
+ * and buffers its own size, and Node keeps that memory resident after freeing
+ * it, so a small chunk keeps the render's peak RSS small too.
  *
- * 8 MiB encodes to ~11 MB of base64. A multiple of 4, so a chunk boundary
- * never falls inside a float.
+ * A multiple of 4, so a chunk boundary never falls inside a float.
  */
-const TRANSFER_BYTES = 8 * 1024 * 1024;
+const TRANSFER_BYTES = 1024 * 1024;
 
 /** The page-side handover buffers, named off `window` so each step can find them. */
 interface AudioFxPageIo {
