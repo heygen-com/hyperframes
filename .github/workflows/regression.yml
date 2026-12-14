@@ -189,7 +189,7 @@ jobs:
 
       # download-artifact took 111 s for the 1.8 GB image and docker load then took 51 s more; streamed, they overlap.
       - name: Load test Docker image
-        timeout-minutes: 15
+        timeout-minutes: 10
         env:
           GH_TOKEN: ${{ github.token }}
           ARTIFACT_ID: ${{ needs.build-image.outputs.artifact-id }}
@@ -198,58 +198,27 @@ jobs:
           set -o pipefail
           command -v zstd >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq zstd)
           : "${ARTIFACT_ID:?missing build-image artifact-id output}"
-          retry_delay="${RETRY_DELAY_SECONDS:-3}"
-          stall_seconds="${STALL_SECONDS:-30}"
-          attempt_seconds="${ATTEMPT_SECONDS:-300}"
-          kill_grace_seconds="${KILL_GRACE_SECONDS:-5}"
+          : "${ARTIFACT_DIGEST:?missing build-image artifact-digest output}"
           expected="${ARTIFACT_DIGEST#sha256:}"
-
-          load_once() {
-            local url="" tmp_dir="" digest_file="" fifo="" sha_pid="" actual="" rc=0
-            url=$(curl -fsS --connect-timeout 15 --max-time 30 -o /dev/null -w '%{redirect_url}' \
-              -H "Authorization: Bearer $GH_TOKEN" \
-              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip") || return 1
-            [ -n "$url" ] || return 1
-            if [ -n "$expected" ]; then
-              tmp_dir=$(mktemp -d) || return 1
-              digest_file="$tmp_dir/digest"
-              fifo="$tmp_dir/stream.fifo"
-              mkfifo "$fifo" || { rm -rf "${tmp_dir:?}"; return 1; }
-              sha256sum < "$fifo" > "$digest_file" &
-              sha_pid=$!
-              timeout -k "$kill_grace_seconds" "$attempt_seconds" bash -o pipefail -c \
-                'trap ":" TERM; curl -fsSL --connect-timeout 15 --speed-time "$1" --speed-limit 1024 --max-time "$2" "$3" | tee "$4" | zstd -dc | docker load' \
-                _ "$stall_seconds" "$attempt_seconds" "$url" "$fifo" || rc=$?
-              if [ "$rc" -ne 0 ]; then
-                kill "$sha_pid" 2>/dev/null || true
-                wait "$sha_pid" 2>/dev/null || true
-                rm -rf "${tmp_dir:?}"
-                return "$rc"
-              fi
-              wait "$sha_pid" || { rm -rf "${tmp_dir:?}"; return 1; }
-              actual=$(awk '{print $1}' "$digest_file")
-              rm -rf "${tmp_dir:?}"
-              if [ "$actual" != "$expected" ]; then
-                echo "::warning::artifact digest mismatch: expected $expected, got ${actual:-empty}"
-                return 1
-              fi
-            else
-              timeout -k "$kill_grace_seconds" "$attempt_seconds" bash -o pipefail -c \
-                'trap ":" TERM; curl -fsSL --connect-timeout 15 --speed-time "$1" --speed-limit 1024 --max-time "$2" "$3" | zstd -dc | docker load' \
-                _ "$stall_seconds" "$attempt_seconds" "$url" || return $?
-            fi
-          }
-
-          for try in 1 2; do
-            if load_once; then
-              exit 0
-            fi
-            echo "::warning::loading the test image failed on try $try"
-            if [ "$try" -lt 2 ] && [ "$retry_delay" -gt 0 ]; then
-              sleep "$retry_delay"
-            fi
-          done
-          exit 1
+          stall_seconds="${STALL_SECONDS:-30}"
+          url=$(curl -fsS --connect-timeout 15 --max-time 30 -o /dev/null -w '%{redirect_url}' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip")
+          tmp_dir=$(mktemp -d)
+          sha_pid=""
+          trap '[ -n "$sha_pid" ] && kill "$sha_pid" 2>/dev/null || true; rm -rf "${tmp_dir:?}"' EXIT
+          mkfifo "$tmp_dir/stream.fifo"
+          sha256sum < "$tmp_dir/stream.fifo" > "$tmp_dir/digest" &
+          sha_pid=$!
+          curl -fsSL --connect-timeout 15 --speed-time "$stall_seconds" --speed-limit 1024 "${url:?}" \
+            | tee "$tmp_dir/stream.fifo" | zstd -dc | docker load
+          wait "$sha_pid"
+          sha_pid=""
+          actual=$(awk '{print $1}' "$tmp_dir/digest")
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::artifact digest mismatch: expected $expected, got ${actual:-empty}"
+            exit 1
+          fi
 
       - name: "Run regression shard: ${{ matrix.shard }} (${{ matrix.mode }})"
         run: |
