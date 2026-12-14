@@ -242,6 +242,7 @@ interface Context {
   nodes: unknown[];
   mask?: Ast;
   args?: unknown[];
+  others?: unknown[];
 }
 
 function argumentsAt(context: Context, at: number): unknown[] {
@@ -250,11 +251,20 @@ function argumentsAt(context: Context, at: number): unknown[] {
   return spread ? context.args : [context.args[at] ?? null];
 }
 
-// A method of an object written into a call's arguments is run by what was called, so the call is its context.
-function handedObject(page: Page, holder: Ast | null): Ast | null {
-  const object = holder?.type === "Property" ? page.parents.get(holder) : null;
-  const call = object ? page.parents.get(object) : null;
-  return isCall(call) && call.callee !== object ? call : null;
+const NESTS = new Set([
+  "Property",
+  "ObjectExpression",
+  "ArrayExpression",
+  "ConditionalExpression",
+  "LogicalExpression",
+  "SequenceExpression",
+]);
+
+// A function written into a call's arguments, at any depth of an object or list there, is run by what was called.
+function handedAt(page: Page, fn: Ast): [Ast, Ast] | null {
+  let [at, up] = [fn, page.parents.get(fn) ?? null];
+  while (up && NESTS.has(up.type)) [at, up] = [up, page.parents.get(up) ?? null];
+  return isCall(up) && (up.arguments as unknown[]).includes(at) ? [up, at] : null;
 }
 
 // A parameter is labelled where its function is written: the call it runs in or is handed to there. A call by name
@@ -263,8 +273,11 @@ function contextsOf(page: Page, fn: Ast): Context[] {
   const holder = page.parents.get(fn) ?? null;
   if (isCall(holder) && holder.callee === fn)
     return [{ how: "run", nodes: [], args: holder.arguments as unknown[] }];
-  const call = isCall(holder) ? holder : handedObject(page, holder);
-  return [call ? { how: "handed", nodes: [call], mask: fn } : { how: "declared", nodes: [] }];
+  const handed = handedAt(page, fn);
+  if (!handed) return [{ how: "declared", nodes: [] }];
+  const [call, arg] = handed;
+  const others = (call.arguments as unknown[]).filter((one) => one !== arg);
+  return [{ how: "handed", nodes: [call], mask: fn, others }];
 }
 
 const stepOf = (up: Ast, at: Ast): string => {
@@ -320,7 +333,7 @@ function parameters(page: Page, fn: Ast): void {
     for (const context of at === index ? [INDEX] : contexts) {
       const args = argumentsAt(context, at);
       given(page, param, `parameter ${at} ${context.how}`, args, context.mask ?? fn);
-      if (context.args) for (const arg of args) linked(page, param, arg);
+      for (const arg of context.args ? args : (context.others ?? [])) linked(page, param, arg);
     }
   });
 }

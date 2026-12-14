@@ -303,6 +303,42 @@ describe("a value is judged however an edit reaches the object a sink reads", ()
       "a function handed to a setter of the name a sink calls",
       ...after(`const set = (f) => {\n    pick = f;\n  };\n  set(() => ${FAR});`),
     ],
+    [
+      "a tween function value's target",
+      ...after(
+        `gsap.set(P, {\n    x: (i, o) => {\n      o.avatar = ${FAR};\n      return 0;\n    },\n  });`,
+      ),
+    ],
+    [
+      "a tween function value's list of targets",
+      ...after(
+        `gsap.set(P, {\n    x: (i, o, all) => {\n      all[0].avatar = ${FAR};\n      return 0;\n    },\n  });`,
+      ),
+    ],
+    [
+      "a tween modifier's target",
+      ...after(
+        `gsap.to(P, {\n    x: 1,\n    duration: 1,\n    modifiers: {\n      x: (v, o) => {\n        o.avatar = ${FAR};\n        return v;\n      },\n    },\n  });`,
+      ),
+    ],
+    [
+      "a tween function value chosen by a condition",
+      ...after(`gsap.set(P, { x: P ? (i, o) => {\n    o.avatar = ${FAR};\n  } : 0 });`),
+    ],
+    [
+      "a tween function value chosen by a logical operator",
+      ...after(`gsap.set(P, { x: null || ((i, o) => {\n    o.avatar = ${FAR};\n  }) });`),
+    ],
+    [
+      "a tween function value at the end of a sequence",
+      ...after(`gsap.set(P, { x: (0, (i, o) => {\n    o.avatar = ${FAR};\n  }) });`),
+    ],
+    [
+      "a tween function value's target, into markup",
+      ...after(
+        `gsap.set(P, {\n    x: (i, o) => {\n      ${EQ}\n      o.lines.fill(${JOINED_TAG});\n      return 0;\n    },\n  });`,
+      ),
+    ],
   ])(
     "refuses a value built in code written through %s, at the edit and at the save",
     (_, old, now) => {
@@ -470,6 +506,10 @@ ${at}
     ],
     ["words written out and filled in", ...after('P.lines.fill("Hello");')],
     ["a colour written out through a tween", ...after('gsap.set(P, { color: "#ff3355" });')],
+    [
+      "a tween function value that only reads its target",
+      ...after("gsap.to(P, { x: (i, o) => (o.avatar ? 1 : 0), duration: 1 });"),
+    ],
   ])("keeps %s", (_, old, now) => {
     kept(PAGE, old, now);
   });
