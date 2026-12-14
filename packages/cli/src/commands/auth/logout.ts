@@ -16,9 +16,12 @@ import {
   clearOAuth,
   configDir,
   credentialPath,
-  readStore,
-  updateStore,
+  isAuthError,
+  readStoreSnapshot,
   revokeTokens,
+  storeGeneration,
+  updateStore,
+  type ReadResult,
 } from "../../auth/index.js";
 import { c } from "../../ui/colors.js";
 
@@ -38,6 +41,7 @@ export default defineCommand({
   },
   async run({ args }) {
     warnIfEnvCredentialActive();
+    const { started, signedIn } = await snapshotLogoutTarget();
     const keepApiKey = Boolean(args["keep-api-key"]);
 
     if (!(await ensureConfirmed(Boolean(args.yes), keepApiKey))) {
@@ -47,17 +51,40 @@ export default defineCommand({
 
     // Best-effort revoke before we wipe local state. RFC 7009 says
     // success is empty 200 — we ignore failure either way.
-    await bestEffortRevoke();
-
+    await bestEffortRevoke(signedIn);
+    await wipeStoredCredentials(started, keepApiKey);
     if (keepApiKey) {
-      await clearOAuth();
       console.log(c.success("✓ OAuth session removed. API key retained."));
       return;
     }
-    await updateStore(async () => null);
     console.log(c.success(`✓ Signed out. Removed ${terminalText(credentialPath())}.`));
   },
 });
+
+async function snapshotLogoutTarget(): Promise<{ started: string; signedIn: ReadResult | null }> {
+  try {
+    const { generation, store } = await readStoreSnapshot();
+    return { started: generation, signedIn: store };
+  } catch (err) {
+    if (!isAuthError(err) || err.code !== "INVALID_STORE") throw err;
+    return { started: await storeGeneration(), signedIn: null };
+  }
+}
+
+async function wipeStoredCredentials(started: string, keepApiKey: boolean): Promise<void> {
+  try {
+    if (keepApiKey) await clearOAuth(started);
+    else await updateStore(started, async () => null);
+  } catch (err) {
+    if (!isAuthError(err) || err.code !== "LOGIN_CHANGED") throw err;
+    console.error(
+      c.error(
+        "A sign-in finished while signing out, so it was kept. Run this again to sign it out.",
+      ),
+    );
+    failCommand();
+  }
+}
 
 function warnIfEnvCredentialActive(): void {
   const active = Object.values(ENV_CREDENTIAL_VAR).filter((name) => process.env[name]);
@@ -81,11 +108,11 @@ async function ensureConfirmed(yes: boolean, keepApiKey: boolean): Promise<boole
 }
 
 // fallow-ignore-next-line complexity
-async function bestEffortRevoke(): Promise<void> {
+async function bestEffortRevoke(signedIn: ReadResult | null): Promise<void> {
   try {
-    const { credentials, source } = await readStore();
-    if (source === "absent" || !credentials.oauth) return;
-    const { access_token, refresh_token } = credentials.oauth;
+    const oauth = signedIn?.credentials.oauth;
+    if (!oauth) return;
+    const { access_token, refresh_token } = oauth;
     // Revoke the refresh_token first (per RFC 7009, that typically
     // invalidates all derived access tokens), but also revoke the
     // access_token explicitly to cover servers that don't cascade.

@@ -1,6 +1,9 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { isAuthError } from "./errors.js";
 import {
@@ -8,6 +11,7 @@ import {
   deleteStore,
   hasPreservedUnknownData,
   readStore,
+  storeGeneration,
   updateStore,
   writeStore,
   type Credentials,
@@ -36,15 +40,39 @@ describe("auth/store", () => {
     await fs.rm(dir, { recursive: true, force: true });
   });
 
+  it("lets only one of several changes that started from the same state land", async () => {
+    const started = await storeGeneration(path);
+    const results = await Promise.allSettled(
+      ["hg_a", "hg_b", "hg_c", "hg_d"].map((key) =>
+        updateStore(started, async () => ({ api_key: key }), path),
+      ),
+    );
+
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    for (const r of results.filter((r) => r.status === "rejected"))
+      expect((r as PromiseRejectedResult).reason).toMatchObject({ code: "LOGIN_CHANGED" });
+  });
+
   it("applies changes made at the same time one after another, so none is lost", async () => {
     await writeStore({ api_key: "hg_count_0" }, path);
-    const bump = () =>
-      updateStore(async (read) => {
-        const { credentials } = await read();
-        const n = Number(credentials.api_key!.split("_").pop());
-        await new Promise((tick) => setTimeout(tick, 1));
-        return { api_key: `hg_count_${n + 1}` };
-      }, path);
+    const bump = async (): Promise<void> => {
+      for (;;) {
+        try {
+          await updateStore(
+            await storeGeneration(path),
+            async (read) => {
+              const n = Number((await read()).credentials.api_key!.split("_").pop());
+              await new Promise((tick) => setTimeout(tick, 1));
+              return { api_key: `hg_count_${n + 1}` };
+            },
+            path,
+          );
+          return;
+        } catch (err) {
+          if ((err as { code?: string }).code !== "LOGIN_CHANGED") throw err;
+        }
+      }
+    };
 
     await Promise.all(Array.from({ length: 8 }, bump));
 
@@ -52,14 +80,131 @@ describe("auth/store", () => {
     await expect(fs.stat(`${path}.lock`)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  it("takes over a lock left by a process that died mid-write", async () => {
-    await fs.writeFile(`${path}.lock`, "");
-    const long_ago = new Date(Date.now() - 60_000);
-    await fs.utimes(`${path}.lock`, long_ago, long_ago);
+  it("never returns to an earlier generation, even after a sign-out or an identical write", async () => {
+    const seen = [await storeGeneration(path)];
+    seen.push(await updateStore(seen.at(-1)!, async () => ({ api_key: "hg_same" }), path));
+    seen.push(await updateStore(seen.at(-1)!, async () => ({ api_key: "hg_same" }), path));
+    seen.push(await updateStore(seen.at(-1)!, async () => null, path));
 
-    await updateStore(async () => ({ api_key: "hg_after_crash" }), path);
+    expect(new Set(seen).size).toBe(4);
+    await expect(
+      updateStore(seen[0]!, async () => ({ api_key: "hg_late" }), path),
+    ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+  });
 
-    expect((await readStore(path)).credentials.api_key).toBe("hg_after_crash");
+  it("waits for a live owner however long it holds the lock, and takes it once that process is gone", async () => {
+    const owner = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"]);
+    try {
+      await fs.writeFile(`${path}.lock`, `${owner.pid}:held`);
+      const long_ago = new Date(Date.now() - 600_000);
+      await fs.utimes(`${path}.lock`, long_ago, long_ago);
+      const write = updateStore(
+        await storeGeneration(path),
+        async () => ({ api_key: "hg_after_owner" }),
+        path,
+      );
+
+      const early = await Promise.race([
+        write.then(() => "written"),
+        new Promise((wait) => setTimeout(() => wait("waiting"), 300)),
+      ]);
+      expect(early).toBe("waiting");
+      owner.kill();
+      await once(owner, "exit");
+      await write;
+      expect((await readStore(path)).credentials.api_key).toBe("hg_after_owner");
+    } finally {
+      owner.kill();
+    }
+  });
+
+  it("serializes competing processes reclaiming a dead lock without overlapping writers", async () => {
+    const dead = spawn(process.execPath, ["-e", "process.exit(0)"]);
+    await once(dead, "exit");
+    await writeStore({ api_key: "hg_count_0" }, path);
+    await fs.writeFile(`${path}.lock`, `${dead.pid}:crashed`);
+
+    const logPath = join(dir, "lock.log");
+    const storeModuleUrl = pathToFileURL(
+      resolve(dirname(fileURLToPath(import.meta.url)), "store.ts"),
+    ).href;
+    // Static script reading parameters from env so no paths are interpolated into code.
+    const workerScript = [
+      'const fs = await import("node:fs/promises");',
+      "const { storeGeneration, updateStore } = await import(process.env.STORE_MODULE_URL);",
+      "const storePath = process.env.STORE_PATH;",
+      "const logPath = process.env.LOG_PATH;",
+      "const id = process.env.WORKER_ID;",
+      "for (;;) {",
+      "  try {",
+      "    await updateStore(await storeGeneration(storePath), async (read) => {",
+      "      await fs.appendFile(logPath, `enter:${id}\\n`);",
+      '      const n = Number((await read()).credentials.api_key.split("_").pop());',
+      "      await new Promise((r) => setTimeout(r, 25));",
+      "      await fs.appendFile(logPath, `leave:${id}\\n`);",
+      "      return { api_key: `hg_count_${n + 1}` };",
+      "    }, storePath);",
+      "    break;",
+      "  } catch (err) {",
+      '    if (err?.code !== "LOGIN_CHANGED") throw err;',
+      "  }",
+      "}",
+    ].join("\n");
+
+    const workers = Array.from({ length: 6 }, (_, i) =>
+      spawn("bun", ["-e", workerScript], {
+        env: {
+          ...process.env,
+          STORE_MODULE_URL: storeModuleUrl,
+          STORE_PATH: path,
+          LOG_PATH: logPath,
+          WORKER_ID: String(i),
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      }),
+    );
+    const results = await Promise.all(
+      workers.map(async (child) => {
+        let stderr = "";
+        child.stderr?.on("data", (chunk: Buffer) => {
+          stderr += chunk.toString();
+        });
+        const [code] = await once(child, "exit");
+        return { code, stderr };
+      }),
+    );
+
+    for (const r of results) {
+      expect(r.stderr).toBe("");
+      expect(r.code).toBe(0);
+    }
+    expect((await readStore(path)).credentials.api_key).toBe("hg_count_6");
+
+    const events = (await fs.readFile(logPath, "utf8")).trim().split("\n");
+    expect(events).toHaveLength(12);
+    for (let i = 0; i < events.length; i += 2) {
+      const entered = events[i]!.replace(/^enter:/, "");
+      const left = events[i + 1]!.replace(/^leave:/, "");
+      expect(events[i]).toMatch(/^enter:/);
+      expect(events[i + 1]).toMatch(/^leave:/);
+      expect(left).toBe(entered);
+    }
+    await expect(fs.stat(`${path}.lock`)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.stat(`${path}.lock.reclaim`)).rejects.toMatchObject({ code: "ENOENT" });
+  }, 15_000);
+
+  it("does not remove a lock that another owner holds by the time it finishes", async () => {
+    await updateStore(
+      await storeGeneration(path),
+      async () => {
+        await fs.writeFile(`${path}.lock`, `${process.pid}:someone-else`);
+        return { api_key: "hg_mine" };
+      },
+      path,
+    );
+
+    expect(await fs.readFile(`${path}.lock`, "utf8")).toBe(`${process.pid}:someone-else`);
+    await fs.rm(`${path}.lock`);
   });
 
   it("returns absent when the file does not exist", async () => {
@@ -355,7 +500,7 @@ describe("auth/store", () => {
 
   it("clearOAuth removes only the oauth field", async () => {
     await writeStore({ api_key: "hg_keep", oauth: { access_token: "drop_me" } }, path);
-    await clearOAuth(path);
+    await clearOAuth(await storeGeneration(path), path);
     const result = await readStore(path);
     expect(result.credentials.oauth).toBeUndefined();
     expect(result.credentials.api_key).toBe("hg_keep");
@@ -363,7 +508,7 @@ describe("auth/store", () => {
 
   it("clearOAuth removes the whole file when no api_key remains", async () => {
     await writeStore({ oauth: { access_token: "only" } }, path);
-    await clearOAuth(path);
+    await clearOAuth(await storeGeneration(path), path);
     await expect(fs.access(path)).rejects.toThrow();
   });
 
@@ -378,7 +523,7 @@ describe("auth/store", () => {
       }),
       { mode: 0o600 },
     );
-    await clearOAuth(path);
+    await clearOAuth(await storeGeneration(path), path);
     const onDisk = JSON.parse(await fs.readFile(path, "utf8"));
     expect(onDisk.oauth).toBeUndefined();
     expect(onDisk.api_key).toBe("hg_keep");
@@ -387,7 +532,7 @@ describe("auth/store", () => {
   });
 
   it("clearOAuth is a no-op when file is absent", async () => {
-    await clearOAuth(path);
+    await clearOAuth(await storeGeneration(path), path);
     await expect(fs.access(path)).rejects.toThrow();
   });
 
@@ -406,7 +551,7 @@ describe("auth/store", () => {
       }),
       { mode: 0o600 },
     );
-    await clearOAuth(path);
+    await clearOAuth(await storeGeneration(path), path);
     // File must still exist and carry the foreign key.
     const onDisk = JSON.parse(await fs.readFile(path, "utf8"));
     expect(onDisk.oauth).toBeUndefined();
@@ -425,7 +570,7 @@ describe("auth/store", () => {
       }),
       { mode: 0o600 },
     );
-    await clearOAuth(path);
+    await clearOAuth(await storeGeneration(path), path);
     const onDisk = JSON.parse(await fs.readFile(path, "utf8"));
     expect(onDisk.oauth).toBeUndefined();
     expect(onDisk.user).toEqual({ external_org_id: "org_123" });
@@ -435,7 +580,7 @@ describe("auth/store", () => {
     // No api_key, no foreign data — just the oauth block being cleared.
     // Nothing worth preserving, so the file goes.
     await writeStore({ oauth: { access_token: "only" } }, path);
-    await clearOAuth(path);
+    await clearOAuth(await storeGeneration(path), path);
     await expect(fs.access(path)).rejects.toThrow();
   });
 

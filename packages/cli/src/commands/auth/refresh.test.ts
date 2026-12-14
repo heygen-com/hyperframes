@@ -6,9 +6,12 @@ const refresh = vi.hoisted(() => ({ error: null as Error | null }));
 vi.mock("../../auth/index.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../auth/index.js")>()),
   assertOAuthConfiguredOrExit: () => undefined,
-  readStore: async () => ({
-    source: "file",
-    credentials: { oauth: { refresh_token: "stored" } },
+  readStoreSnapshot: async () => ({
+    generation: "gen-1",
+    store: {
+      source: "file_json",
+      credentials: { oauth: { refresh_token: "stored" } },
+    },
   }),
   refreshTokens: async () => {
     if (refresh.error) throw refresh.error;

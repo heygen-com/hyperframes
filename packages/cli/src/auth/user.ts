@@ -16,7 +16,7 @@
  */
 
 import { credentialPath } from "./paths.js";
-import { readStore, updateStore, hasPreservedUnknownData, type StoredUserInfo } from "./store.js";
+import { readStore, type Credentials, type StoredUserInfo } from "./store.js";
 
 export type { StoredUserInfo } from "./store.js";
 
@@ -54,27 +54,32 @@ function combineName(first?: string, last?: string): string {
 }
 
 /**
- * Persist the friendly-display block, preserving any co-located api_key /
- * oauth blocks and unknown/foreign keys. An all-empty `StoredUserInfo`
- * is a no-op (the caller should typically gate on `isUserInfoEmpty`
- * before calling, but we guard here too so a failed probe can't blank an
- * existing block by accident).
- *
- * A broken pre-existing file surfaces as a thrown `ErrInvalidStore` from
- * `readStore` — callers treat persistence as best-effort and warn rather
- * than fail the login.
+ * Attach or clear the known display fields on `credentials.user` while preserving
+ * any unknown/foreign fields on both the root and `user` objects.
  */
-export async function saveUserInfo(info: StoredUserInfo, path = credentialPath()): Promise<void> {
-  if (isUserInfoEmpty(info)) return;
-  // readStore preserves co-located api_key / oauth blocks and any
-  // unknown/foreign keys (captured on a hidden slot), so writing back
-  // only attaches the user block. A legacy single-line plaintext file
-  // parses into { api_key }, so this upgrades it to JSON in passing.
-  await updateStore(async (read) => {
-    const { credentials } = await read();
-    credentials.user = { ...info };
-    return credentials;
-  }, path);
+export function withUserInfo(credentials: Credentials, info: StoredUserInfo): Credentials {
+  const next: Credentials = { ...credentials };
+  if (isUserInfoEmpty(info)) {
+    if (credentials.user) {
+      // Clear only known fields so any unknown/foreign user keys still serialize.
+      next.user = {
+        ...credentials.user,
+        email: undefined,
+        first_name: undefined,
+        last_name: undefined,
+        username: undefined,
+      };
+    }
+  } else {
+    next.user = {
+      ...credentials.user,
+      email: info.email,
+      first_name: info.first_name,
+      last_name: info.last_name,
+      username: info.username,
+    };
+  }
+  return next;
 }
 
 /**
@@ -88,23 +93,4 @@ export async function loadUserInfo(path = credentialPath()): Promise<StoredUserI
   if (source === "absent") return null;
   if (!credentials.user || isUserInfoEmpty(credentials.user)) return null;
   return credentials.user;
-}
-
-/**
- * Remove the friendly-display block, leaving any co-located credential
- * (and unknown/foreign keys) intact. When neither a known credential NOR
- * any preserved unknown/foreign data survives, the orphaned-metadata file
- * is removed entirely. A surviving unknown top-level key (a future
- * credential another CLI owns) keeps the file — deleting it would clobber
- * exactly the cross-CLI data the store machinery exists to preserve. A
- * no-op when there is nothing to clear.
- */
-export async function clearUserInfo(path = credentialPath()): Promise<void> {
-  await updateStore(async (read) => {
-    const { credentials, source } = await read();
-    if (source === "absent" || !credentials.user) return undefined;
-    delete credentials.user;
-    const keep = credentials.api_key || credentials.oauth || hasPreservedUnknownData(credentials);
-    return keep ? credentials : null;
-  }, path);
 }

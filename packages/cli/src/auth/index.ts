@@ -7,20 +7,14 @@ export { isAuthError } from "./errors.js";
 
 export {
   clearOAuth,
-  hasPreservedUnknownData,
   isHeaderSafe,
-  readStore,
+  readStoreSnapshot,
+  storeGeneration,
   updateStore,
 } from "./store.js";
-export type { Credentials, StoredUserInfo } from "./store.js";
+export type { Credentials, ReadResult, StoredUserInfo } from "./store.js";
 
-export {
-  clearUserInfo,
-  isUserInfoEmpty,
-  loadUserInfo,
-  saveUserInfo,
-  userDisplayName,
-} from "./user.js";
+export { loadUserInfo, userDisplayName, withUserInfo } from "./user.js";
 
 export { configDir, credentialPath } from "./paths.js";
 
@@ -46,4 +40,5 @@ export {
   clearPendingDeviceLogin,
   readPendingDeviceLogin,
   savePendingDeviceLogin,
+  type PendingDeviceLogin,
 } from "./devicePending.js";

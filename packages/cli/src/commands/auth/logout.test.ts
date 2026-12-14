@@ -1,12 +1,29 @@
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setupTempAuthEnv, type EnvFixture } from "../../auth/_test-utils.js";
+import { readStore, storeGeneration, updateStore, writeStore } from "../../auth/store.js";
+import { CliRuntimeError } from "../../utils/commandResult.js";
+
+const revokeHook = vi.hoisted(() => ({
+  whileRevoking: undefined as (() => Promise<void>) | undefined,
+}));
+vi.mock("../../auth/index.js", async (orig) => {
+  const actual = await orig<typeof import("../../auth/index.js")>();
+  return {
+    ...actual,
+    revokeTokens: async () => {
+      await revokeHook.whileRevoking?.();
+    },
+  };
+});
 
 let envFixture: EnvFixture;
 
 beforeEach(async () => {
   envFixture = await setupTempAuthEnv("hf-logout-");
+  revokeHook.whileRevoking = undefined;
   vi.spyOn(console, "log").mockImplementation(() => {});
+  vi.spyOn(console, "error").mockImplementation(() => {});
 });
 
 afterEach(async () => {
@@ -52,3 +69,47 @@ it.skipIf(process.platform === "win32")(
     expect(text).not.toContain("\x07");
   },
 );
+
+it("keeps a newer sign-in that finished while logout was revoking the previous session", async () => {
+  await writeStore({ oauth: { access_token: "old_at", refresh_token: "old_rt" } });
+  let ran = false;
+  revokeHook.whileRevoking = async () => {
+    if (ran) return;
+    ran = true;
+    await updateStore(await storeGeneration(), async () => ({
+      oauth: { access_token: "new_at", refresh_token: "new_rt" },
+    }));
+  };
+
+  const cmd = (await import("./logout.js")).default;
+  await expect(
+    (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({ args: { yes: true } }),
+  ).rejects.toThrow(CliRuntimeError);
+
+  expect((await readStore()).credentials.oauth?.access_token).toBe("new_at");
+});
+
+it("keeps a newer OAuth login during --keep-api-key logout", async () => {
+  await writeStore({
+    api_key: "hg_keep",
+    oauth: { access_token: "old_at", refresh_token: "old_rt" },
+  });
+  let ran = false;
+  revokeHook.whileRevoking = async () => {
+    if (ran) return;
+    ran = true;
+    await updateStore(await storeGeneration(), async () => ({
+      api_key: "hg_keep",
+      oauth: { access_token: "new_at", refresh_token: "new_rt" },
+    }));
+  };
+
+  const cmd = (await import("./logout.js")).default;
+  await expect(
+    (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
+      args: { yes: true, "keep-api-key": true },
+    }),
+  ).rejects.toThrow(CliRuntimeError);
+
+  expect((await readStore()).credentials.oauth?.access_token).toBe("new_at");
+});

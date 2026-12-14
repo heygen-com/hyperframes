@@ -12,7 +12,7 @@
  */
 
 import { terminalText } from "@hyperframes/core/terminal-text";
-import { isHeaderSafe, readStore } from "./store.js";
+import { isHeaderSafe, readStore, readStoreSnapshot } from "./store.js";
 import {
   ErrGatewayNeedsKey,
   ErrInvalidStore,
@@ -52,6 +52,7 @@ interface OAuthCredential {
   source: CredentialSource;
   /** True when the access_token is expired but a refresh_token exists. */
   refreshable: boolean;
+  storeGeneration?: string;
 }
 
 export type ResolvedCredential = ApiKeyCredential | OAuthCredential;
@@ -89,20 +90,20 @@ async function fromStore(
   shellKey: ApiKeyCredential | undefined,
   projectKey: ApiKeyCredential | undefined,
 ): Promise<ResolvedCredential> {
-  const store = await readStore().catch((err: unknown) => {
+  const snapshot = await readStoreSnapshot().catch((err: unknown) => {
     if (shellKey) return null;
     throw err;
   });
-  if (!store || store.source === "absent") {
+  if (!snapshot || snapshot.store.source === "absent") {
     const key = shellKey ?? projectKey;
     if (key) return key;
     throw ErrNotConfigured();
   }
-  const { credentials, source } = store;
+  const { credentials, source } = snapshot.store;
   const fileSource: CredentialSource = source === "file_legacy" ? "file_legacy" : "file_json";
   const login =
     credentials.oauth && boundToThisClient(credentials.oauth)
-      ? pickOAuth(credentials.oauth, now, fileSource)
+      ? pickOAuth(credentials.oauth, now, fileSource, snapshot.generation)
       : null;
   return login ?? apiKeyWithoutLogin(credentials, fileSource, shellKey, projectKey);
 }
@@ -190,7 +191,7 @@ export async function afterRefreshFailure(
   if (err.code === "LOGIN_CHANGED" || err.code === "REFRESH_FAILED") {
     const stored = await readStore().catch(() => null);
     const current = stored?.credentials.oauth?.refresh_token;
-    if (current && current !== refreshToken) {
+    if (current && (current !== refreshToken || err.code === "LOGIN_CHANGED")) {
       const next = await resolveCredential();
       if (next.type !== "oauth" || !next.refreshable) return next;
     }
@@ -233,6 +234,7 @@ function pickOAuth(
   tokens: NonNullable<Awaited<ReturnType<typeof readStore>>["credentials"]["oauth"]>,
   now: Date,
   source: CredentialSource,
+  generation?: string,
 ): OAuthCredential | null {
   const expiresAt = parseDate(tokens.expires_at);
   const expired = isTokenExpired(expiresAt, now);
@@ -248,6 +250,7 @@ function pickOAuth(
   if (tokens.refresh_token) out.refresh_token = tokens.refresh_token;
   if (expiresAt) out.expires_at = expiresAt;
   if (tokens.scope) out.scope = tokens.scope;
+  if (generation) out.storeGeneration = generation;
   return out;
 }
 

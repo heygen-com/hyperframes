@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readStore, writeStore } from "../../auth/store.js";
+import { readStore, storeGeneration, updateStore, writeStore } from "../../auth/store.js";
 import { setupTempAuthEnv, type EnvFixture } from "../../auth/_test-utils.js";
 import { CliRuntimeError, registerRootExitRequester } from "../../utils/commandResult.js";
 
@@ -68,7 +68,9 @@ const deviceAuth = vi.hoisted(() => ({
     refresh_token: "device-rt",
     token_type: "Bearer",
   })),
-  persist: vi.fn(async () => {}),
+  persist: vi.fn(
+    async (_tokens: unknown, _user: unknown, _expected: unknown): Promise<string> => "login-id",
+  ),
   revoke: vi.fn(async () => {}),
 }));
 
@@ -223,6 +225,39 @@ describe("auth login", () => {
 
     const { credentials } = await readStore();
     expect(credentials.api_key).toBe("hg_signed_in_meanwhile");
+  });
+
+  it("never leaks a rejected API key into a concurrent OAuth login or rolls that login back", async () => {
+    verifyState.reject = true;
+    verifyState.whileChecking = async () => {
+      await updateStore(await storeGeneration(), async (read) => ({
+        ...(await read()).credentials,
+        oauth: { access_token: "oauth_new_at" },
+        user: { email: "oauth@example.com" },
+      }));
+    };
+    await expect(runLogin("hg_rejected_key")).rejects.toThrow(CliRuntimeError);
+
+    const { credentials } = await readStore();
+    expect(credentials.oauth?.access_token).toBe("oauth_new_at");
+    expect(credentials.user).toEqual({ email: "oauth@example.com" });
+    expect(credentials.api_key).toBeUndefined();
+  });
+
+  it("does not overwrite or relabel a newer OAuth login when an API key finishes verifying", async () => {
+    verifyState.user = { email: "older-key@example.com" };
+    verifyState.whileChecking = async () => {
+      await updateStore(await storeGeneration(), async () => ({
+        oauth: { access_token: "newer_oauth_at" },
+        user: { email: "newer-oauth@example.com" },
+      }));
+    };
+    await expect(runLogin("hg_goodkey456")).rejects.toThrow(CliRuntimeError);
+
+    const { credentials } = await readStore();
+    expect(credentials.oauth?.access_token).toBe("newer_oauth_at");
+    expect(credentials.user).toEqual({ email: "newer-oauth@example.com" });
+    expect(credentials.api_key).toBeUndefined();
   });
 
   it("persists the key on a successful login", async () => {
@@ -509,6 +544,7 @@ describe("auth login", () => {
   });
 
   it("verifies the device token before persisting it", async () => {
+    const started = await storeGeneration();
     verifyState.user = { email: "device@example.com" };
     await runCommand({ device: true });
 
@@ -516,9 +552,40 @@ describe("auth login", () => {
     expect(deviceAuth.persist).toHaveBeenCalledWith(
       expect.objectContaining({ access_token: "device-at" }),
       expect.objectContaining({ email: "device@example.com" }),
+      started,
     );
     expect(deviceAuth.revoke).not.toHaveBeenCalled();
     expect(telemetry.trackAuthLoginCompleted).toHaveBeenCalledWith("device", "device@example.com");
+  });
+
+  it("carries the starting generation across a handed-off sandbox device login and rejects a stale write", async () => {
+    process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
+    const started = await storeGeneration();
+    await runCommand({});
+
+    // A newer login lands before the second invocation redeems the device code.
+    await updateStore(started, async () => ({ oauth: { access_token: "newer_at" } }));
+    const { persistVerifiedOAuthSession } =
+      await vi.importActual<typeof import("../../auth/oauth.js")>("../../auth/oauth.js");
+    deviceAuth.persist.mockImplementationOnce(async (tokens, user, expected) =>
+      persistVerifiedOAuthSession(
+        tokens as Parameters<typeof persistVerifiedOAuthSession>[0],
+        user as Parameters<typeof persistVerifiedOAuthSession>[1],
+        expected as Parameters<typeof persistVerifiedOAuthSession>[2],
+      ),
+    );
+
+    await expect(runCommand({})).rejects.toThrow(CliRuntimeError);
+    expect(deviceAuth.persist).toHaveBeenCalledWith(
+      expect.objectContaining({ access_token: "device-at" }),
+      expect.objectContaining({ email: "alice@example.com" }),
+      started,
+    );
+    expect(deviceAuth.revoke).toHaveBeenCalledWith(
+      "device-at",
+      expect.objectContaining({ token_type_hint: "access_token" }),
+    );
+    expect((await readStore()).credentials.oauth?.access_token).toBe("newer_at");
   });
 
   it("revokes and never persists a device token that identity verification rejects", async () => {

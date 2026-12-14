@@ -2,7 +2,10 @@ import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setupTempAuthEnv } from "./_test-utils.js";
-import { persistFreshOAuth } from "./oauth.js";
+import { persistFreshOAuth as persistAt } from "./oauth.js";
+import { storeGeneration, type OAuthTokens } from "./store.js";
+
+const persistFreshOAuth = async (tokens: OAuthTokens) => persistAt(tokens, await storeGeneration());
 import { withMediaAuthEnvironment } from "./media-environment.js";
 import { writeStore } from "./store.js";
 import { loadProjectDotEnv } from "../utils/dotEnv.js";

@@ -12,12 +12,18 @@ const signIn = vi.hoisted(() => ({
   source: "file_json",
   hints: [] as unknown[],
   stored: [] as unknown[],
+  expectedGenerations: [] as unknown[],
+  revoked: [] as unknown[],
+  persistError: undefined as unknown,
   whileWaiting: undefined as (() => void) | undefined,
   options: [] as string[],
 }));
 vi.mock("../auth/resolver.js", () => ({
   resolveCredential: async () => ({ type: "oauth", access_token: "t", source: signIn.source }),
   envCredentialVar: (source: string) => (source.startsWith("env") ? "HEYGEN_API_KEY" : undefined),
+}));
+vi.mock("../auth/store.js", () => ({
+  storeGeneration: async () => "gen-before-plan-signin",
 }));
 vi.mock("../auth/client.js", () => ({
   AuthClient: class {
@@ -30,9 +36,16 @@ vi.mock("../auth/oauth.js", () => ({
     signIn.options = Object.keys(opts);
     signIn.whileWaiting?.();
     if (opts.persist !== false) signIn.stored.push("by the flow");
-    return { tokens: { access_token: "own" } };
+    return { tokens: { access_token: "own", refresh_token: "own_rt" } };
   },
-  persistFreshOAuth: async (tokens: unknown) => void signIn.stored.push(tokens),
+  persistFreshOAuth: async (tokens: unknown, expected: unknown) => {
+    signIn.expectedGenerations.push(expected);
+    if (signIn.persistError) throw signIn.persistError;
+    signIn.stored.push(tokens);
+  },
+  revokeTokens: async (token: string) => {
+    signIn.revoked.push(token);
+  },
 }));
 const returnRefused = vi.hoisted(() => vi.fn());
 vi.mock("../telemetry/events.js", () => ({ trackBillingCheckoutReturnRefused: returnRefused }));
@@ -59,7 +72,15 @@ const answer = (data: unknown) =>
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
-  Object.assign(signIn, { source: "file_json", hints: [], stored: [], whileWaiting: undefined });
+  Object.assign(signIn, {
+    source: "file_json",
+    hints: [],
+    stored: [],
+    expectedGenerations: [],
+    revoked: [],
+    persistError: undefined,
+    whileWaiting: undefined,
+  });
 });
 
 describe("readPlan", () => {
@@ -281,10 +302,21 @@ describe("a team member's checkout", () => {
     const switching = vi.fn();
     expect(await signInToOwnSpace(60_000, stop, switching)).toBe(true);
     expect(signIn.hints).toEqual(["me0123"]);
-    expect(signIn.stored).toEqual([{ access_token: "own" }]);
+    expect(signIn.stored).toEqual([{ access_token: "own", refresh_token: "own_rt" }]);
+    expect(signIn.expectedGenerations).toEqual(["gen-before-plan-signin"]);
     expect(switching).toHaveBeenCalledOnce();
     signedInAs("team-space");
     expect(await signInToOwnSpace(60_000, stop, switching)).toBe(false);
+  });
+
+  it("revokes the new login and skips switching when another sign-in won first", async () => {
+    signedInAs("me0123");
+    signIn.persistError = new Error("Your HeyGen login changed while this command ran");
+    const switching = vi.fn();
+    await expect(signInToOwnSpace(60_000, stop, switching)).rejects.toThrow(/login changed/);
+    expect(signIn.expectedGenerations).toEqual(["gen-before-plan-signin"]);
+    expect(signIn.revoked).toEqual(["own", "own_rt"]);
+    expect(switching).not.toHaveBeenCalled();
   });
 
   // fails without the fix: billing stopped while the browser was open, and the sign-in still stored its login.

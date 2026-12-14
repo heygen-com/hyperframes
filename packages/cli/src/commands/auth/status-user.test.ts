@@ -4,7 +4,10 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { writeStore } from "../../auth/store.js";
 import { setupTempAuthEnv, type EnvFixture } from "../../auth/_test-utils.js";
-import { persistFreshOAuth } from "../../auth/oauth.js";
+import { persistFreshOAuth as persistAt } from "../../auth/oauth.js";
+import { storeGeneration, type OAuthTokens } from "../../auth/store.js";
+
+const persistFreshOAuth = async (tokens: OAuthTokens) => persistAt(tokens, await storeGeneration());
 import { consumeCommandResult } from "../../utils/commandResult.js";
 
 // Mock only AuthClient so the live /v3/users/me probe is controllable;

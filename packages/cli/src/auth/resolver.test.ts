@@ -120,6 +120,17 @@ describe("auth/resolver", () => {
     expect(await resolveCredential()).toEqual(fallback);
   });
 
+  it("picks up a fresh login after LOGIN_CHANGED even when the refresh token did not rotate", async () => {
+    await writeStore({
+      oauth: { access_token: "fresh-at", refresh_token: "same-rt", expires_at: inOneHour() },
+    });
+    expect(await afterRefreshFailure(ErrLoginChanged(), "same-rt")).toMatchObject({
+      type: "oauth",
+      access_token: "fresh-at",
+      refreshable: false,
+    });
+  });
+
   it("prefers a host app's HEYGEN_ACCESS_TOKEN over the login and env keys", async () => {
     process.env["HEYGEN_ACCESS_TOKEN"] = "host-token";
     process.env["HEYGEN_API_KEY"] = "env-key";

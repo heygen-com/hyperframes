@@ -8,11 +8,11 @@
  * known fields are validated before they can enter an HTTP header.
  */
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { dirname } from "node:path";
 import { credentialPath } from "./paths.js";
-import { AuthError, ErrInvalidStore } from "./errors.js";
+import { AuthError, ErrInvalidStore, ErrLoginChanged } from "./errors.js";
 
 const FILE_MODE = 0o600;
 const DIR_MODE = 0o700;
@@ -128,75 +128,162 @@ export async function writeStore(credentials: Credentials, path = credentialPath
   await fs.rename(tmp, path);
 }
 
-/** A hash of the stored file, or "absent": it changes on every write, a sign-out included. */
+/**
+ * Changes on every change to the store, a sign-out included, and never comes back: an id this CLI
+ * writes beside the file each time it changes it, plus a hash of the file for changes made by others.
+ */
 export async function storeGeneration(path = credentialPath()): Promise<string> {
+  const id = await fs.readFile(`${path}.gen`, "utf8").catch(absentAs("initial"));
+  let bytes: Buffer | string;
   try {
-    return createHash("sha256")
-      .update(await fs.readFile(path))
-      .digest("hex");
+    bytes = await fs.readFile(path);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return "absent";
-    throw err;
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      bytes = "";
+    } else {
+      throw ErrInvalidStore(`unable to read ${path}: ${(err as Error).message}`);
+    }
   }
+  return `${id.trim()}:${createHash("sha256").update(bytes).digest("hex")}`;
 }
 
-type StoreChange = (
-  read: () => Promise<ReadResult>,
-  generation: string,
-) => Promise<Credentials | null | undefined>;
+function absentAs<T>(value: T) {
+  return (err: NodeJS.ErrnoException): T => {
+    if (err.code === "ENOENT") return value;
+    throw err;
+  };
+}
+
+/** Read the store and its generation together, retrying if a write landed between the two reads. */
+export async function readStoreSnapshot(
+  path = credentialPath(),
+): Promise<{ generation: string; store: ReadResult }> {
+  for (let i = 0; i < 8; i++) {
+    const before = await storeGeneration(path);
+    const store = await readStore(path);
+    if ((await storeGeneration(path)) === before) return { generation: before, store };
+  }
+  throw ErrLoginChanged();
+}
+
+type StoreChange = (read: () => Promise<ReadResult>) => Promise<Credentials | null | undefined>;
 
 /**
- * Every change to the shared store: `change` reads it and returns what to write (null deletes,
- * undefined leaves it), all under one lock across processes so no change lands on a stale read.
+ * Every change to the shared store. It lands only while the store is still at `expected` (from
+ * `storeGeneration` when the caller's flow began), so nothing overwrites a newer sign-in or
+ * sign-out. `change` returns what to write: null deletes, undefined leaves it. Resolves to the new generation.
  */
-export async function updateStore(change: StoreChange, path = credentialPath()): Promise<void> {
-  await withStoreLock(path, async () => {
-    const next = await change(() => readStore(path), await storeGeneration(path));
+export async function updateStore(
+  expected: string,
+  change: StoreChange,
+  path = credentialPath(),
+): Promise<string> {
+  return withStoreLock(path, async () => {
+    if ((await storeGeneration(path)) !== expected) throw ErrLoginChanged();
+    const next = await change(() => readStore(path));
+    if (next === undefined) return expected;
     if (next === null) await deleteStore(path);
-    else if (next) await writeStore(next, path);
+    else await writeStore(next, path);
+    const gen = `${path}.gen.${process.pid}.${randomUUID()}.tmp`;
+    await fs.writeFile(gen, randomUUID(), { mode: FILE_MODE });
+    await fs.chmod(gen, FILE_MODE);
+    await fs.rename(gen, `${path}.gen`);
+    return storeGeneration(path);
   });
 }
 
 const LOCK_WAIT_MS = 15_000;
-// ponytail: a lock older than this is from a process that died mid-write (a write takes
-// milliseconds); two waiters reclaiming the same stale lock at once is the known ceiling.
-const LOCK_STALE_MS = 10_000;
+const RECLAIM_STALE_MS = 2_000;
+const LOCK_OWNER_RE = /^(\d+):.+$/;
 
+/**
+ * A lock file naming its owner's pid. It is taken from an owner only once that process has died,
+ * however long a live one holds it, and only its owner removes it.
+ */
 async function withStoreLock<T>(path: string, task: () => Promise<T>): Promise<T> {
   await ensureDir(dirname(path));
   const lock = `${path}.lock`;
+  const mine = `${process.pid}:${randomUUID()}`;
   const giveUpAt = Date.now() + LOCK_WAIT_MS;
-  for (;;) {
-    try {
-      await (await fs.open(lock, "wx", FILE_MODE)).close();
-      break;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-      if (await olderThan(lock, LOCK_STALE_MS)) await fs.rm(lock, { force: true });
-      else if (Date.now() > giveUpAt) throw storeBusy();
-      else await new Promise((wait) => setTimeout(wait, 20));
-    }
+  while (!(await take(lock, mine))) {
+    if (Date.now() > giveUpAt) throw storeBusy(lock);
+    await new Promise((wait) => setTimeout(wait, 20));
   }
   try {
     return await task();
   } finally {
-    await fs.rm(lock, { force: true });
+    if ((await fs.readFile(lock, "utf8").catch(() => "")) === mine)
+      await fs.rm(lock, { force: true });
   }
 }
 
-async function olderThan(file: string, ms: number): Promise<boolean> {
+/** Atomically create `target` with `owner` already written so waiters never read an empty lock. */
+async function createLockFile(target: string, owner: string): Promise<boolean> {
+  const tmp = `${target}.${process.pid}.${randomUUID()}.tmp`;
+  await fs.writeFile(tmp, owner, { mode: FILE_MODE });
   try {
-    return Date.now() - (await fs.stat(file)).mtimeMs > ms;
-  } catch {
+    await fs.link(tmp, target);
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw err;
+  } finally {
+    await fs.rm(tmp, { force: true });
+  }
+}
+
+async function take(lock: string, mine: string): Promise<boolean> {
+  if (await createLockFile(lock, mine)) return true;
+  const owner = await fs.readFile(lock, "utf8").catch(() => null);
+  if (owner === null || !(await isDeadOwner(owner, lock))) return false;
+  // Serialize dead-lock reclamation so competing waiters never unlink a newly acquired live lock.
+  const reclaim = `${lock}.reclaim`;
+  if (!(await createLockFile(reclaim, mine))) {
+    await clearDeadReclaim(reclaim);
     return false;
   }
+  try {
+    const current = await fs.readFile(lock, "utf8").catch(() => null);
+    if (current !== null && (await isDeadOwner(current, lock))) {
+      await fs.rm(lock, { force: true });
+    }
+    return await createLockFile(lock, mine);
+  } finally {
+    if ((await fs.readFile(reclaim, "utf8").catch(() => "")) === mine)
+      await fs.rm(reclaim, { force: true });
+  }
 }
 
-const storeBusy = () =>
+async function clearDeadReclaim(reclaim: string): Promise<void> {
+  const owner = await fs.readFile(reclaim, "utf8").catch(() => null);
+  if (owner === null || !(await isDeadOwner(owner, reclaim))) return;
+  const stat = await fs.stat(reclaim).catch(() => null);
+  if (!stat || Date.now() - stat.mtimeMs < RECLAIM_STALE_MS) return;
+  await fs.rm(reclaim, { force: true });
+}
+
+async function isDeadOwner(owner: string, lockPath: string): Promise<boolean> {
+  const match = LOCK_OWNER_RE.exec(owner.trim());
+  if (!match) {
+    // Legacy empty or malformed lock left by an older CLI: recover only after LOCK_WAIT_MS.
+    const stat = await fs.stat(lockPath).catch(() => null);
+    return stat !== null && Date.now() - stat.mtimeMs >= LOCK_WAIT_MS;
+  }
+  const pid = Number(match[1]);
+  if (!Number.isSafeInteger(pid) || pid <= 0) return true;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "ESRCH";
+  }
+}
+
+const storeBusy = (lock: string) =>
   new AuthError(
     "STORE_BUSY",
     "Another HyperFrames command is changing your sign-in",
-    "Run the command again in a moment.",
+    `Run the command again in a moment. If no other HyperFrames command is running, delete ${lock}.`,
   );
 
 export async function deleteStore(path = credentialPath()): Promise<void> {
@@ -213,8 +300,7 @@ export async function deleteStore(path = credentialPath()): Promise<void> {
  * on a hidden passthrough slot — either a top-level unknown key, or an
  * unknown key inside the `oauth` / `user` sub-objects.
  *
- * The cleanup / rollback paths (`clearOAuth`, `clearUserInfo`, the failed
- * `auth login --api-key` rollback) use this to decide between deleting the
+ * The cleanup path (`clearOAuth`) uses this to decide between deleting the
  * file and writing a credential-less remnant. When no known credential
  * survives BUT foreign data does, that data may be a future credential or
  * metadata key another CLI owns — deleting the file would clobber exactly
@@ -235,11 +321,15 @@ function hasUnknownBag(bag: Record<string, unknown> | undefined): boolean {
 }
 
 /** Remove only the `oauth` block. Used by `auth logout --keep-api-key`. */
-export async function clearOAuth(path = credentialPath()): Promise<void> {
-  await updateStore(async (read) => {
-    const { credentials, source } = await read();
-    return source === "absent" || !credentials.oauth ? undefined : withoutOAuth(credentials);
-  }, path);
+export async function clearOAuth(expected: string, path = credentialPath()): Promise<void> {
+  await updateStore(
+    expected,
+    async (read) => {
+      const { credentials, source } = await read();
+      return source === "absent" || !credentials.oauth ? undefined : withoutOAuth(credentials);
+    },
+    path,
+  );
 }
 
 function withoutOAuth(credentials: Credentials): Credentials | null {

@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setupTempAuthEnv } from "../auth/_test-utils.js";
-import { persistFreshOAuth } from "../auth/oauth.js";
+import { persistFreshOAuth as persistAt } from "../auth/oauth.js";
+import { storeGeneration, type OAuthTokens } from "../auth/store.js";
+
+const persistFreshOAuth = async (tokens: OAuthTokens) => persistAt(tokens, await storeGeneration());
 import { resolveCredential } from "../auth/resolver.js";
 import { forceRefreshCredentials, refreshIfNeeded, resolveCloudAuthHeaders } from "./auth.js";
 
