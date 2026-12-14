@@ -251,7 +251,14 @@ function argumentsAt(context: Context, at: number): unknown[] {
   return spread ? context.args : [context.args[at] ?? null];
 }
 
-const NESTS = new Set(["Property", "ObjectExpression", "ArrayExpression"]);
+const NESTS = new Set([
+  "Property",
+  "ObjectExpression",
+  "ArrayExpression",
+  "ConditionalExpression",
+  "LogicalExpression",
+  "SequenceExpression",
+]);
 
 // A function written into a call's arguments, at any depth of an object or list there, is run by what was called.
 function handedAt(page: Page, fn: Ast): [Ast, Ast] | null {

@@ -951,6 +951,8 @@ const NESTS = new Set(["ObjectExpression", "ArrayExpression"]);
 
 function leafValues(node: unknown): unknown[] {
   if (!isAst(node)) return [];
+  const chosen = CHOSEN[node.type];
+  if (chosen) return chosen(node).flatMap(leafValues);
   if (node.type === "ArrayExpression") return (node.elements as unknown[]).flatMap(leafValues);
   if (node.type !== "ObjectExpression") return [node];
   return (node.properties as Ast[]).flatMap((one) =>
@@ -963,7 +965,7 @@ const listOf = (one: unknown): Ast => ({ type: "ArrayExpression", elements: [one
 function nestedHanded(call: Call, fns: Ast[], frames: Frame[], scan: Scan): void {
   if (fns.length) return;
   call.args.forEach((arg, at) => {
-    if (!isAst(arg) || !NESTS.has(arg.type)) return;
+    if (!isAst(arg) || !(NESTS.has(arg.type) || arg.type in CHOSEN)) return;
     const held = leafValues(arg).flatMap((one) => handedFns(one, frames, scan));
     if (!held.length) return;
     const others = call.args.filter((_, k) => k !== at);

@@ -26,6 +26,10 @@ describe("a function handed to a call may be given any other argument of that ca
       "a tween modifier",
       `gsap.to(P, { x: 1, modifiers: { x: (v, o) => {\n    ${WRITES}\n  } }, duration: 1 });`,
     ],
+    [
+      "a tween function value chosen by a condition",
+      `gsap.to(P, { x: P ? (i, o) => {\n    ${WRITES}\n  } : 0, duration: 1 });`,
+    ],
     ["a callback handed directly", `gsap.utils.pipe((o) => {\n    ${WRITES}\n  }, P);`],
   ])("relabels what the sinks read when %s writes through a parameter", (_, line) => {
     const was = sinkLabels(BASE);
