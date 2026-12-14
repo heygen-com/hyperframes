@@ -37,7 +37,6 @@ import { retrySpawnWhileLocked } from "./spawnLockRetry.js";
 import { usableCpuCount } from "../services/systemMemory.js";
 
 const FFPROBE_DEADLINE_MS = 30_000;
-// Caps concurrent ffprobe spawns so multi-clip renders do not starve probes past the 30 s deadline.
 const FFPROBE_SLOTS = Math.min(8, Math.max(2, Math.floor(usableCpuCount() / 2)));
 const inFfprobeSlot = createConcurrencyLimit(FFPROBE_SLOTS);
 const FFPROBE_ABORT_ERROR = "[FFmpeg] ffprobe abort with code null: ";
