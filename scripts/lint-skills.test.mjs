@@ -17,6 +17,7 @@ import {
   isWithin,
   lintDocRefs,
   lintFrontmatter,
+  lintMarkdownFrontmatter,
   lintProjectCliRoutes,
   lintRegistryItemRefs,
   lintRelativeScriptRuns,
@@ -663,4 +664,22 @@ test("doc refs: a community skill's links resolve from where it installs", () =>
   assert.deepEqual(lintDocRefs(file, "Read [me](../extra/SKILL.md).\n", skills), []);
   const missing = lintDocRefs(file, "See [rules](../community/hyperframes/SKILL.md).\n", skills);
   assert.equal(missing.length, 1);
+});
+
+test("lintMarkdownFrontmatter: accepts valid frontmatter and files without any", () => {
+  assert.deepEqual(
+    lintMarkdownFrontmatter(wrap("typography:\n  headline: { fontFamily: Inter, cqw: 4.2 }")),
+    [],
+  );
+  assert.deepEqual(lintMarkdownFrontmatter("# no frontmatter\n"), []);
+});
+
+test("lintMarkdownFrontmatter: flags a key glued to its flow mapping", () => {
+  const violations = lintMarkdownFrontmatter(
+    wrap(
+      "typography:\n  card-stat:     { cqw: 2.5 }\n  section-headline:{ fontFamily: Inter, cqw: 4.2 }",
+    ),
+  );
+  assert.equal(violations.length, 1);
+  assert.match(violations[0].message, /Malformed YAML frontmatter/);
 });
