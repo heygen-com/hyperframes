@@ -55,7 +55,9 @@ export default defineCommand({
       return;
     }
     await deleteStore();
-    console.log(c.success(`✓ Signed out. Removed ${terminalText(credentialPath())}.`));
+    console.log(
+      c.success(`✓ Signed out. Cleared saved credentials in ${terminalText(credentialPath())}.`),
+    );
   },
 });
 
