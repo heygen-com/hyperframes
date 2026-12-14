@@ -124,10 +124,12 @@ async function readAt(fh: FileHandle, bytes: number, position: number): Promise<
 const OPEN_WITHOUT_WAITING = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0);
 
 /** Opens without waiting on a FIFO or device, and gives null for one. A folder opens, and reading it fails as before. */
-async function openRegular(path: string | Buffer): Promise<FileHandle | null> {
+async function openRegular(path: string | Buffer, s?: AbortSignal): Promise<FileHandle | null> {
   const fh = await openFile(path, OPEN_WITHOUT_WAITING);
   try {
+    checkAborted(s);
     const stats = await fh.stat();
+    checkAborted(s);
     if (stats.isFile() || stats.isDirectory()) return fh;
   } catch (error) {
     await fh.close().catch(() => {});
@@ -629,17 +631,12 @@ async function readAtChecked(
   return buf.subarray(0, filled);
 }
 
-async function openRegularChecked(
+function openRegularChecked(
   path: string | Buffer,
   signal?: AbortSignal,
 ): Promise<FileHandle | null> {
   checkAborted(signal);
-  const fh = await openRegular(path);
-  if (fh && signal?.aborted) {
-    await fh.close().catch(() => {});
-    throw WALK_ABORTED;
-  }
-  return fh;
+  return openRegular(path, signal);
 }
 
 /** The list's text as latin1, null when the file is not a list, true when it must be refused unread (a document, when `nested`). One open. */

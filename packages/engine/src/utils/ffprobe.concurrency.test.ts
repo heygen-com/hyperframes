@@ -371,6 +371,7 @@ describe("runFfprobe concurrency cap", () => {
         const { spawn, stats } = createContendedSpawn(100);
         let nestedOpens = 0;
         let openHandles = 0;
+        let sub0StatCalls = 0;
         let releaseSub0: (() => void) | undefined;
         let sub0Started!: () => void;
         const sub0InFlight = new Promise<void>((resolve) => {
@@ -397,6 +398,13 @@ describe("runFfprobe concurrency cap", () => {
                 ...(rest as [string | number | undefined, string | number | undefined]),
               );
               openHandles += 1;
+              if (name.includes("sub-0.m3u8")) {
+                const origStat = fh.stat.bind(fh);
+                fh.stat = async () => {
+                  sub0StatCalls += 1;
+                  return origStat();
+                };
+              }
               const origClose = fh.close.bind(fh);
               fh.close = async () => {
                 try {
@@ -464,6 +472,7 @@ describe("runFfprobe concurrency cap", () => {
         await walkSettled;
 
         expect(openHandles).toBe(0);
+        expect(sub0StatCalls).toBe(0);
         expect(nestedOpens).toBe(1);
         expect(stats().totalSpawns).toBe(0);
         vi.useRealTimers();
