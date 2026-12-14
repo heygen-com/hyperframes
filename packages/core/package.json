@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/core",
-  "version": "0.10.40",
+  "version": "0.10.43",
   "description": "",
   "repository": {
     "type": "git",
@@ -1506,6 +1506,9 @@
     "@fontsource/league-gothic": "^5.2.8",
     "@fontsource/montserrat": "^5.2.8",
     "@fontsource/noto-sans-jp": "^5.2.9",
+    "@fontsource/noto-sans-kr": "^5.2.9",
+    "@fontsource/noto-sans-sc": "^5.2.9",
+    "@fontsource/noto-sans-tc": "^5.2.9",
     "@fontsource/nunito": "^5.2.7",
     "@fontsource/open-sans": "^5.2.7",
     "@fontsource/oswald": "^5.2.8",

@@ -269,7 +269,7 @@ export function buildManifest(skillsRoot: string, meta: { source: string }): Ski
 
 // ── Locating installed skills ────────────────────────────────────────────────
 
-interface SkillRoot {
+export interface SkillRoot {
   /** Absolute path to a `.../skills` directory. */
   dir: string;
   /** Agent convention this directory belongs to. */
@@ -421,12 +421,11 @@ function locateInstall(
   return null;
 }
 
-function globalInstallRoot(home = homedir()): SkillRoot {
-  return {
-    dir: join(process.env.CLAUDE_CONFIG_DIR?.trim() || join(home, ".claude"), "skills"),
-    agent: "claude-code",
-    scope: "global",
-  };
+export function globalInstallRoot(home = homedir()): SkillRoot {
+  const claudeHome = process.env.CLAUDE_CONFIG_DIR?.trim() || join(home, ".claude");
+  return existsSync(claudeHome)
+    ? { dir: join(claudeHome, "skills"), agent: "claude-code", scope: "global" }
+    : { dir: join(home, ".agents", "skills"), agent: "universal", scope: "global" };
 }
 
 /**

@@ -3,7 +3,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll } from "vitest";
+import { afterAll, beforeEach } from "vitest";
 
 const NAMES = ["TMPDIR", "TEMP", "TMP"];
 const previous = NAMES.map((name) => process.env[name]);
@@ -23,3 +23,17 @@ afterAll(() => {
     process.once("exit", () => rmSync(dir, { recursive: true, force: true }));
   }
 });
+
+// A timed-out test names what it still waited on (child, file op, socket, timer): Windows lanes time out a different
+// test each week and the error alone never says which.
+beforeEach(({ onTestFailed }) =>
+  onTestFailed(({ task }) => {
+    if (!task.result?.errors?.some((e) => /timed out/i.test(e.message ?? ""))) return;
+    const counts = {};
+    for (const kind of process.getActiveResourcesInfo()) counts[kind] = (counts[kind] ?? 0) + 1;
+    const pending = Object.keys(counts)
+      .sort()
+      .map((kind) => `${kind} x${counts[kind]}`);
+    console.error(`${task.name} timed out still waiting on: ${pending.join(", ")}`);
+  }),
+);

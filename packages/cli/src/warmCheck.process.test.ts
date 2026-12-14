@@ -229,6 +229,21 @@ it.concurrent("exits with its Chrome after its idle window", async ({ onTestFini
   await waitForTestCondition(() => !testProcessIsAlive(warm.pid) && warm.chromeGone(), 30_000);
 }, 60_000);
 
+// The wrapper's name does not match CHROME, so only the real Chrome it starts 3 s late counts as started.
+it.skipIf(process.platform === "win32").concurrent(
+  "keeps its whole idle window for after a slow Chrome has started",
+  async ({ onTestFinished }) => {
+    const { ensureBrowser } = await import("./browser/manager.js");
+    const real = (await ensureBrowser()).executablePath;
+    const slow = join(temporary(onTestFinished, "hf-slow-browser-"), "slow-browser");
+    writeFileSync(slow, `#!/bin/sh\nsleep 3\nexec '${real}' "$@"\n`, { mode: 0o755 });
+    const env = { ...privateEnv(onTestFinished), HYPERFRAMES_BROWSER_PATH: slow };
+    const warm = await warmProcess(onTestFinished, project(onTestFinished), env, 1_000);
+    await waitForTestCondition(() => !testProcessIsAlive(warm.pid) && warm.chromeGone(), 30_000);
+  },
+  60_000,
+);
+
 it.concurrent("declines a client whose environment differs, and exits for the new one", async ({
   onTestFinished,
 }) => {
