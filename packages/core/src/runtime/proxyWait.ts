@@ -48,7 +48,7 @@ export async function waitForServedProxy(
   background = false,
   onAsk?: () => void,
   playing: () => boolean = () => false,
-  busyLimitMs?: number,
+  giveUpAfterFullQueueMs?: number,
 ): Promise<boolean> {
   const onUnwatchedCapturePage = capturePageIn(document);
   try {
@@ -65,7 +65,7 @@ export async function waitForServedProxy(
         ),
       onAnswer: (answer) => reportProgress(answer, onProgress),
       addressAfterFirstAsk: withoutRetryFlag,
-      busyLimitMs,
+      giveUpAfterFullQueueMs,
     });
   } catch {
     return false;

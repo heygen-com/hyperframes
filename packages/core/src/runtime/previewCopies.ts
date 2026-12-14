@@ -98,7 +98,6 @@ export function failedCopies(): Array<[HTMLMediaElement, CopyState]> {
   return [...copies].filter(([, copy]) => copy.state === "failed");
 }
 
-/** Whether a copy that fails is listed for Retry: lighter copies only while they are being counted. */
 export function retryReaches(light: boolean): boolean {
   return !light || reporting;
 }

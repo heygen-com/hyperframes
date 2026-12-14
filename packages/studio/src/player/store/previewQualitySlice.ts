@@ -51,7 +51,6 @@ export interface PreviewQualitySlice {
   /** Bumped by retryPreviewCopies; the preview owner forwards each bump to the runtime. */
   previewCopiesRetry: number;
   retryPreviewCopies: () => void;
-  /** Set by an app that shows Retry for failed copies; only then does the preview give up on a full copy queue. */
   previewCopiesRetryShown: boolean;
   setPreviewCopiesRetryShown: (shown: boolean) => void;
   playbackHealth: PlaybackHealth | null;

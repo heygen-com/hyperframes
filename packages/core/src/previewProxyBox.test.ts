@@ -94,7 +94,7 @@ describe("waiting for a served copy", () => {
   });
 
   // Each answer in turn, then the last one forever, on fake timers; the result and the minutes it took.
-  async function waitOn(statuses: number[], busyLimitMs?: number) {
+  async function waitOn(statuses: number[], giveUpAfterFullQueueMs?: number) {
     vi.useFakeTimers();
     let asks = 0;
     vi.stubGlobal("fetch", async () => {
@@ -107,7 +107,7 @@ describe("waiting for a served copy", () => {
       live: () => asks < 1000,
       deadlineMs: Number.POSITIVE_INFINITY,
       sleep: (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
-      busyLimitMs,
+      giveUpAfterFullQueueMs,
     });
     void waiting.then(() => (minutes = (Date.now() - start) / 60_000));
     await vi.advanceTimersByTimeAsync(60 * 60_000);

@@ -103,8 +103,7 @@ type ProxyTrigger = "proactive" | "reactive" | "tertiary" | "light";
 // `swappedElements` so the proxy-failed case (which fires AFTER a real swap)
 // still gets its own single diagnostic.
 const unavailableDiagnosedElements = new WeakSet<HTMLMediaElement>();
-// Only a host that shows Retry for a failed copy gives up on a full copy queue; any other host waits it out.
-let hostOffersRetry = false;
+let hostShowsRetry = false;
 const GIVE_UP_ON_A_FULL_COPY_QUEUE_AFTER_MS = 120_000;
 
 // Elements whose swap has started, with the src it started for. Until the copy is served they
@@ -813,7 +812,7 @@ async function makeCopy(el: HTMLMediaElement, job: CopyJob, scale: number | null
     background,
     still,
     isPreviewPlaying,
-    hostOffersRetry && track() && retryReaches(light)
+    hostShowsRetry && track() && retryReaches(light)
       ? GIVE_UP_ON_A_FULL_COPY_QUEUE_AFTER_MS
       : undefined,
   );
@@ -1141,8 +1140,8 @@ function scheduleDeferredLightDrain(): void {
 }
 
 /** The host's preview quality: below 1, heavy videos play lighter copies at the shown box times the level. */
-export function setPreviewQuality(level: number, offersRetry = hostOffersRetry): void {
-  hostOffersRetry = offersRetry;
+export function setPreviewQuality(level: number, offersRetry = hostShowsRetry): void {
+  hostShowsRetry = offersRetry;
   if (!isPreviewQuality(level) || level === previewQuality) return;
   previewQuality = level;
   deferredLightQueue = [];

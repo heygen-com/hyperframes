@@ -160,13 +160,11 @@ export type CopyWait = {
   headers?: () => Record<string, string>;
   onAnswer?: (answer: Response | null) => void;
   addressAfterFirstAsk?: (href: string) => string;
-  /** Gives up once the server has answered 503 (queue full) this long in a row; unset, a full queue is waited out. */
-  busyLimitMs?: number;
+  giveUpAfterFullQueueMs?: number;
 };
 
 const MAX_FAILED_COPY_ASKS = 3;
 
-/** Times how long the server has answered 503 (queue full) in a row. */
 function fullQueueClock(limitMs = Number.POSITIVE_INFINITY) {
   let since: number | null = null;
   return {
@@ -182,7 +180,7 @@ function fullQueueClock(limitMs = Number.POSITIVE_INFINITY) {
 export async function waitForServedCopy(href: string, wait: CopyWait): Promise<boolean> {
   const now = wait.now ?? Date.now;
   const until = now() + wait.deadlineMs;
-  const fullQueue = fullQueueClock(wait.busyLimitMs);
+  const fullQueue = fullQueueClock(wait.giveUpAfterFullQueueMs);
   let failed = 0;
   let ask = href;
   while (wait.live() && now() < until) {
