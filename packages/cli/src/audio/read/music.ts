@@ -398,11 +398,9 @@ export function readMusic(input: MusicInput): {
   const { segments: whole, breaks } = runs(db);
   for (const run of whole) run.end = Math.min(run.end, duration);
   const found = whole.flatMap((run) => sustainedParts(fine, run));
-  const frames = bandFramesOf(asSignal(melodic, input.sampleRate));
-  const rhythmic = asSignal(
-    input.drums ? mixed([melodic, input.drums]) : melodic,
-    input.sampleRate,
-  );
+  const signal = asSignal(melodic, input.sampleRate);
+  const frames = bandFramesOf(signal);
+  const rhythmic = input.drums ? asSignal(mixed([melodic, input.drums]), input.sampleRate) : signal;
   const beats = rhythm(rhythmic).beats.times;
   const pieces: Known[] = [];
   const segments: MusicSegment[] = [];
