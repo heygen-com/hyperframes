@@ -102,7 +102,7 @@ export async function signInToOwnSpace(
   const started = credential.storeGeneration ?? (await storeGeneration());
   const { username } = await new AuthClient().getCurrentUser(credential);
   if (!username) return false;
-  const { tokens } = await startAuthorizationCodeFlow({
+  const { tokens, priorOAuth } = await startAuthorizationCodeFlow({
     workspaceHint: username,
     timeoutMs,
     signal: stop,
@@ -110,7 +110,10 @@ export async function signInToOwnSpace(
   });
   try {
     stop.throwIfAborted();
-    await persistFreshOAuth(tokens, started, { signal: stop });
+    await persistFreshOAuth(tokens, started, {
+      signal: stop,
+      ...(priorOAuth ? { priorOAuth } : {}),
+    });
   } catch (err) {
     await revokeTokens(tokens.access_token, { token_type_hint: "access_token" });
     if (tokens.refresh_token) {

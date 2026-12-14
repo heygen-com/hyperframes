@@ -347,19 +347,161 @@ describe("auth/store", () => {
     ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
   });
 
+  it("never reclaims an empty lock from a paused live initializer, nor an aged empty .reclaim gate", async () => {
+    await writeStore({ api_key: "hg_init" }, path);
+    const started = await storeGeneration(path);
+    let paused!: () => void;
+    const atPause = new Promise<void>((resolve) => {
+      paused = resolve;
+    });
+    let resume!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const realOpen = fs.open.bind(fs);
+    let heldOnce = false;
+    const spy = vi.spyOn(fs, "open").mockImplementation(async (target, flags, mode) => {
+      const fh = await realOpen(target, flags, mode);
+      if (!heldOnce && String(target) === `${path}.lock` && flags === "wx") {
+        heldOnce = true;
+        const realWrite = fh.writeFile.bind(fh);
+        fh.writeFile = async (data, opts) => {
+          paused();
+          await gate;
+          return realWrite(data, opts);
+        };
+      }
+      return fh;
+    });
+
+    const events: string[] = [];
+    let w1: Promise<string>;
+    let w2: Promise<string>;
+    try {
+      w1 = updateStore(
+        started,
+        async () => {
+          events.push("w1:enter");
+          await new Promise((r) => setTimeout(r, 30));
+          events.push("w1:leave");
+          return { api_key: "hg_w1" };
+        },
+        path,
+      );
+      await atPause;
+      const longAgo = new Date(Date.now() - 3_600_000);
+      await fs.utimes(`${path}.lock`, longAgo, longAgo);
+
+      w2 = updateStore(
+        started,
+        async () => {
+          events.push("w2:enter");
+          return { api_key: "hg_w2" };
+        },
+        path,
+      );
+      await new Promise((r) => setTimeout(r, 80));
+      expect(events).toEqual([]);
+    } finally {
+      resume();
+      spy.mockRestore();
+    }
+
+    await w1;
+    await expect(w2).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+    expect(events).toEqual(["w1:enter", "w1:leave"]);
+    expect((await readStore(path)).credentials.api_key).toBe("hg_w1");
+
+    const dead = spawn(process.execPath, ["-e", "process.exit(0)"]);
+    await once(dead, "exit");
+    await fs.writeFile(`${path}.lock`, `${dead.pid}:0:dead-lock`);
+    await fs.writeFile(`${path}.lock.reclaim`, "");
+    const longAgo = new Date(Date.now() - 3_600_000);
+    await fs.utimes(`${path}.lock.reclaim`, longAgo, longAgo);
+    const stop = new AbortController();
+    const blocked = updateStore(
+      await storeGeneration(path),
+      async () => ({ api_key: "hg_never" }),
+      path,
+      { signal: stop.signal },
+    );
+    await new Promise((r) => setTimeout(r, 80));
+    stop.abort(new Error("still blocked on empty reclaim"));
+    await expect(blocked).rejects.toThrow("still blocked on empty reclaim");
+    expect((await readStore(path)).credentials.api_key).toBe("hg_w1");
+  });
+
+  it("deleteStore runs under the store lock and preserves a tombstone generation", async () => {
+    const emptyGen = await storeGeneration(path);
+    await writeStore({ api_key: "hg_signed_in" }, path);
+    const owner = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"]);
+    try {
+      await fs.writeFile(`${path}.lock`, `${owner.pid}:0:held`);
+      const clearing = deleteStore(path);
+      const early = await Promise.race([
+        clearing.then(() => "deleted"),
+        new Promise((r) => setTimeout(() => r("waiting"), 80)),
+      ]);
+      expect(early).toBe("waiting");
+      owner.kill();
+      await once(owner, "exit");
+      await clearing;
+    } finally {
+      owner.kill();
+    }
+
+    expect(await readStore(path)).toEqual({ credentials: {}, source: "absent" });
+    await expect(
+      updateStore(emptyGen, async () => ({ api_key: "hg_stale_after_delete" }), path),
+    ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+  });
+
+  it("removes the pending credential temp file when fh.close() fails", async () => {
+    await writeStore({ api_key: "hg_before_close_err" }, path);
+    const started = await storeGeneration(path);
+    const realOpen = fs.open.bind(fs);
+    const spy = vi.spyOn(fs, "open").mockImplementation(async (target, flags, mode) => {
+      const fh = await realOpen(target, flags, mode);
+      if (String(target).startsWith(`${path}.`) && String(target).endsWith(".tmp")) {
+        const realClose = fh.close.bind(fh);
+        let failedOnce = false;
+        fh.close = async () => {
+          await realClose();
+          if (!failedOnce) {
+            failedOnce = true;
+            throw new Error("simulated close failure");
+          }
+        };
+      }
+      return fh;
+    });
+    try {
+      await expect(
+        updateStore(started, async () => ({ api_key: "hg_leaked_tmp" }), path),
+      ).rejects.toThrow(/simulated close failure/);
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect((await readStore(path)).credentials.api_key).toBe("hg_before_close_err");
+    const leftovers = (await fs.readdir(dir)).filter((name) => name.endsWith(".tmp"));
+    expect(leftovers).toEqual([]);
+  });
+
   it("never unlinks a dead .reclaim marker on a stale read and reports STORE_BUSY naming it", async () => {
     const dead = spawn(process.execPath, ["-e", "process.exit(0)"]);
     await once(dead, "exit");
-    await fs.writeFile(`${path}.lock`, `${dead.pid}:dead-lock`);
-    await fs.writeFile(`${path}.lock.reclaim`, `${dead.pid}:dead-reclaim`);
+    await fs.writeFile(`${path}.lock`, `${dead.pid}:0:dead-lock`);
+    await fs.writeFile(`${path}.lock.reclaim`, `${dead.pid}:0:dead-reclaim`);
 
     await expect(
       updateStore(await storeGeneration(path), async () => ({ api_key: "hg_x" }), path),
     ).rejects.toMatchObject({
       code: "STORE_BUSY",
+      message: expect.stringContaining(`${path}.lock.reclaim`),
       hint: expect.stringContaining(`${path}.lock.reclaim`),
     });
-    expect(await fs.readFile(`${path}.lock.reclaim`, "utf8")).toBe(`${dead.pid}:dead-reclaim`);
+    expect(await fs.readFile(`${path}.lock.reclaim`, "utf8")).toBe(`${dead.pid}:0:dead-reclaim`);
   });
 
   it("rechecks an abort signal at the lock boundary and never commits after abort", async () => {
@@ -677,11 +819,13 @@ describe("auth/store", () => {
     expect(result.credentials.user).toEqual({ email: "u@example.com" });
   });
 
-  it("deleteStore is idempotent", async () => {
+  it("deleteStore is idempotent and leaves no credentials on disk", async () => {
     await writeStore({ api_key: "hg_x" }, path);
     await deleteStore(path);
     await deleteStore(path);
-    await expect(fs.access(path)).rejects.toThrow();
+    expect(await readStore(path)).toEqual({ credentials: {}, source: "absent" });
+    const onDisk = JSON.parse(await fs.readFile(path, "utf8")) as Record<string, unknown>;
+    expect(Object.keys(onDisk)).toEqual(["generation"]);
   });
 
   it("clearOAuth removes only the oauth field", async () => {

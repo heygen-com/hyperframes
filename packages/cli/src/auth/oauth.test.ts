@@ -486,6 +486,69 @@ describe("auth/oauth", () => {
       expect(credentials.oauth?.access_token).toBe("rotated_at");
     });
 
+    it("allows a caller resolved before an unrelated api_key write to join an in-flight refresh without LOGIN_CHANGED", async () => {
+      await writeStore({
+        oauth: {
+          access_token: "old_at",
+          refresh_token: "pre_key_rt",
+          expires_at: "2026-01-01T00:00:00Z",
+          login_id: "login-pre-key",
+        },
+      });
+      const g1 = await storeGeneration();
+      let hitServer!: () => void;
+      const atServer = new Promise<void>((resolve) => {
+        hitServer = resolve;
+      });
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let calls = 0;
+      const fetchImpl = (async () => {
+        calls += 1;
+        hitServer();
+        await gate;
+        return new Response(
+          JSON.stringify({
+            access_token: "fresh_at",
+            refresh_token: "pre_key_rt_2",
+            expires_in: 3600,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }) as unknown as typeof fetch;
+
+      const first = refreshTokens("pre_key_rt", {
+        fetchImpl,
+        expectedGeneration: g1,
+        expectedAccessToken: "old_at",
+      });
+      await atServer;
+      await updateStore(g1, async (read) => ({
+        ...(await read()).credentials,
+        api_key: "hg_unrelated_key",
+      }));
+      let preWriteCallerGen: string | undefined;
+      const second = refreshTokens("pre_key_rt", {
+        fetchImpl,
+        expectedGeneration: g1,
+        expectedAccessToken: "old_at",
+        onPersisted: (gen) => {
+          preWriteCallerGen = gen;
+        },
+      });
+      release();
+      const [t1, t2] = await Promise.all([first, second]);
+      expect(calls).toBe(1);
+      expect(t1.access_token).toBe("fresh_at");
+      expect(t2.access_token).toBe("fresh_at");
+      expect(preWriteCallerGen).toBe(await storeGeneration());
+      const { credentials } = await readStore();
+      expect(credentials.api_key).toBe("hg_unrelated_key");
+      expect(credentials.oauth?.access_token).toBe("fresh_at");
+    });
+
     it("backfills login_id when refreshing a pre-upgrade OAuth grant", async () => {
       await writeStore({
         oauth: {
@@ -906,6 +969,47 @@ describe("auth/oauth", () => {
       expect(user.username).toBe("bob");
       expect(credentials.oauth?.access_token).toBe("new_at");
       expect(credentials.user).toEqual(BOB);
+      expect(revoked).toEqual([]);
+    });
+
+    it("still stores a completed browser sign-in after a background refresh of the old login or an unrelated api_key write", async () => {
+      await writeStore({
+        oauth: { access_token: "alice_at", refresh_token: "alice_rt", login_id: "alice-session" },
+        user: { username: "alice", email: "alice@example.com" },
+      });
+      const fetchWithBackgroundWrites = (async (
+        url: string | URL | Request,
+        init?: RequestInit,
+      ) => {
+        const target = String(url);
+        if (target.endsWith("/v3/users/me")) {
+          // Simulate a background refresh rotating the old login's access token plus an api_key write.
+          await updateStore(await storeGeneration(), async (read) => ({
+            ...(await read()).credentials,
+            api_key: "hg_side_key",
+            oauth: {
+              ...(await read()).credentials.oauth!,
+              access_token: "alice_refreshed_at",
+              refresh_token: "alice_refreshed_rt",
+            },
+          }));
+          return Response.json({ data: { username: "alice", email: "alice@example.com" } });
+        }
+        if (target.endsWith("/oauth/revoke")) {
+          revoked.push(new URLSearchParams(String(init?.body)).get("token") ?? "");
+          return new Response(null, { status: 200 });
+        }
+        return Response.json({
+          access_token: "fresh_browser_at",
+          refresh_token: "fresh_browser_rt",
+        });
+      }) as typeof fetch;
+
+      await startAuthorizationCodeFlow({ fetchImpl: fetchWithBackgroundWrites });
+
+      const { credentials } = await readStore();
+      expect(credentials.oauth?.access_token).toBe("fresh_browser_at");
+      expect(credentials.api_key).toBe("hg_side_key");
       expect(revoked).toEqual([]);
     });
 

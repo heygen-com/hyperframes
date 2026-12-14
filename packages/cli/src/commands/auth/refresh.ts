@@ -37,7 +37,10 @@ export default defineCommand({
       // into a freshly-read store (preserving api_key + any
       // refresh_token the server didn't rotate). Re-writing here would
       // use a stale snapshot and risks clobbering concurrent writes.
-      await refreshTokens(credentials.oauth.refresh_token, { expectedGeneration: generation });
+      await refreshTokens(credentials.oauth.refresh_token, {
+        expectedGeneration: generation,
+        expectedAccessToken: credentials.oauth.access_token,
+      });
       console.log(c.success("✓ Refreshed OAuth access token."));
     } catch (err) {
       if (isAuthError(err) && (err.code === "REFRESH_FAILED" || err.code === "LOGIN_CHANGED")) {

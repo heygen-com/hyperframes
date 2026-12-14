@@ -194,7 +194,10 @@ async function verify(credential: ResolvedCredential): Promise<VerifiedStatus> {
     // invalidate the old RT on every refresh).
     onUnauthenticatedRefresh: async (rt) =>
       credential.type === "oauth" && credential.storeGeneration
-        ? await refreshTokens(rt, { expectedGeneration: credential.storeGeneration })
+        ? await refreshTokens(rt, {
+            expectedGeneration: credential.storeGeneration,
+            expectedAccessToken: credential.access_token,
+          })
         : await refreshTokens(rt),
   });
   const persistedUser = await loadPersistedUser(credential);

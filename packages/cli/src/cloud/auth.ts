@@ -61,6 +61,7 @@ export async function refreshIfNeeded(
     fresh = credential.storeGeneration
       ? await refreshTokens(credential.refresh_token, {
           expectedGeneration: credential.storeGeneration,
+          expectedAccessToken: credential.access_token,
           onPersisted: (gen) => {
             nextGeneration = gen;
           },
@@ -104,6 +105,7 @@ export async function forceRefreshCredentials(): Promise<void> {
     if (credential.storeGeneration) {
       await refreshTokens(credential.refresh_token, {
         expectedGeneration: credential.storeGeneration,
+        expectedAccessToken: credential.access_token,
       });
     } else {
       await refreshTokens(credential.refresh_token);
