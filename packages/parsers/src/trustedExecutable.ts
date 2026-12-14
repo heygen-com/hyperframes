@@ -55,7 +55,10 @@ function ancestorNodeModules(cwd: string): string[] {
   }
 }
 
-function trustRule(): (dir: string) => boolean {
+export type UntrustedFolder = "relative" | "working-directory" | "node_modules" | "project";
+
+/** The trust rule: undefined for a folder whose programs may run by name, else why not. */
+export function untrustedFolderRule(): (dir: string) => UntrustedFolder | undefined {
   const cwd = comparable(process.cwd());
   const home = comparable(homedir());
   // From the home folder (or above it) every per-user install dir is inside; skip only the folder.
@@ -64,11 +67,17 @@ function trustRule(): (dir: string) => boolean {
   // `npm run` puts every ancestor's node_modules/.bin on PATH, at and above home too.
   const nodeModules = ancestorNodeModules(cwd);
   return (dir) => {
-    if (!dir || !isAbsolute(dir)) return false;
+    if (!dir || !isAbsolute(dir)) return "relative";
     const target = comparable(dir);
-    if (target === cwd || nodeModules.some((folder) => contains(folder, target))) return false;
-    return fromHome || !contains(project, target);
+    if (target === cwd) return "working-directory";
+    if (nodeModules.some((folder) => contains(folder, target))) return "node_modules";
+    return !fromHome && contains(project, target) ? "project" : undefined;
   };
+}
+
+function trustRule(): (dir: string) => boolean {
+  const untrusted = untrustedFolderRule();
+  return (dir) => untrusted(dir) === undefined;
 }
 
 /** Whether a program in `dir` may be run without the person naming it. */
@@ -157,7 +166,8 @@ function windowsExtensions(): string[] {
 }
 
 function isExecutableFile(file: string): boolean {
-  if (process.platform === "win32") return existsSync(file);
+  if (process.platform === "win32")
+    return statSync(file, { throwIfNoEntry: false })?.isFile() === true;
   try {
     accessSync(file, constants.X_OK);
     return statSync(file).isFile();

@@ -114,11 +114,14 @@ describe("findFfBinary", () => {
       default: { execFileSync },
     }));
     vi.doMock("node:fs", () => {
+      const existsSync = (candidate: unknown) =>
+        typeof candidate === "string" &&
+        /ffmpeg\.exe$/.test(candidate) &&
+        !/hyperframes/.test(candidate);
       const mocked = {
-        existsSync: (candidate: unknown) =>
-          typeof candidate === "string" &&
-          /ffmpeg\.exe$/.test(candidate) &&
-          !/hyperframes/.test(candidate),
+        existsSync,
+        statSync: (candidate: unknown) =>
+          existsSync(candidate) ? { isFile: () => true } : undefined,
         accessSync: () => {},
         constants: { X_OK: 1 },
       };
@@ -334,8 +337,71 @@ describe("findFfBinary", () => {
 
     expect(await findInProjectDir(project, "ffmpeg", { pathDirs: [bundled] })).toBeUndefined();
     expect(note).toBe(
-      `${join(bundled, "ffmpeg.exe")} was not used: a program inside the project or a node_modules folder is never run by name. To use it, set HYPERFRAMES_FFMPEG_PATH to its full path.`,
+      "An ffmpeg inside the project was not used: HyperFrames never runs a program from there by name. To use it, set HYPERFRAMES_FFMPEG_PATH to its full path.",
     );
+  });
+
+  async function skippedAfterLookup(
+    project: string,
+    pathValue: string,
+  ): Promise<{
+    mod: FfBinariesModule;
+    note: () => string | undefined;
+    path: () => string | undefined;
+  }> {
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+    vi.stubEnv("HYPERFRAMES_FFMPEG_PATH", "");
+    process.env.PATH = pathValue;
+    vi.spyOn(process, "cwd").mockReturnValue(project);
+    vi.resetModules();
+    const mod = await importFresh();
+    expect(mod.findFfBinary("ffmpeg")).toBeUndefined();
+    return {
+      mod,
+      note: () => mod.skippedFfBinaryNote("ffmpeg"),
+      path: () => mod.skippedFfBinaryPath("ffmpeg"),
+    };
+  }
+
+  function tempProject(): string {
+    const project = realpathSync(mkdtempSync(join(tmpdir(), "hf-ff-project-")));
+    onTestFinished(() => rmSync(project, { recursive: true, force: true }));
+    writeFileSync(join(project, "package.json"), "{}");
+    return project;
+  }
+
+  it("drops the note once the skipped ffmpeg.exe is gone and the miss is looked up again", async () => {
+    const project = tempProject();
+    const bundled = join(project, "node_modules", "ffmpeg-static");
+    mkdirSync(bundled, { recursive: true });
+    writeFileSync(join(bundled, "ffmpeg.exe"), "");
+    const { mod, note, path } = await skippedAfterLookup(project, bundled);
+    expect(path()).toBe(join(bundled, "ffmpeg.exe"));
+
+    rmSync(join(bundled, "ffmpeg.exe"));
+    const later = Date.now() + 60_000;
+    vi.spyOn(Date, "now").mockReturnValue(later);
+
+    expect(mod.findFfBinary("ffmpeg")).toBeUndefined();
+    expect(note()).toBeUndefined();
+    expect(path()).toBeUndefined();
+  });
+
+  it("says a relative PATH entry is why its ffmpeg.exe was skipped", async () => {
+    const project = tempProject();
+    mkdirSync(join(project, "tools"));
+    writeFileSync(join(project, "tools", "ffmpeg.exe"), "");
+    const { note } = await skippedAfterLookup(project, "tools");
+    expect(note()).toContain("An ffmpeg in a PATH folder written as a relative path was not used");
+  });
+
+  it("does not name a folder called ffmpeg.exe as a skipped program", async () => {
+    const project = tempProject();
+    const bundled = join(project, "node_modules", "ffmpeg-static");
+    mkdirSync(join(bundled, "ffmpeg.exe"), { recursive: true });
+    const { note, path } = await skippedAfterLookup(project, bundled);
+    expect(note()).toBeUndefined();
+    expect(path()).toBeUndefined();
   });
 
   it("still names the skipped ffmpeg.exe after the CLI drops untrusted folders from PATH", async () => {
@@ -351,7 +417,7 @@ describe("findFfBinary", () => {
     });
 
     expect(found).toBeUndefined();
-    expect(note).toContain(`${join(bundled, "ffmpeg.exe")} was not used`);
+    expect(note).toContain("An ffmpeg inside the project was not used");
   });
 
   it("on Windows, skips an ffmpeg.exe in the working directory and takes the PATH copy", async () => {

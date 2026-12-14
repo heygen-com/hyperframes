@@ -22,6 +22,8 @@ import {
   pathEntries,
   readEnv,
   trustedPathDirs,
+  untrustedFolderRule,
+  type UntrustedFolder,
 } from "./trustedExecutable.js";
 
 /**
@@ -106,23 +108,38 @@ function runsOnThisMac(candidate: string): boolean {
 }
 
 const skippedX86Binaries = new Map<FfBinaryName, string>();
-const skippedUntrusted = new Map<FfBinaryName, string>();
+const skippedUntrusted = new Map<FfBinaryName, { path: string; folder: UntrustedFolder }>();
+
+const FOLDER_WORDS: Record<UntrustedFolder, string> = {
+  relative: "in a PATH folder written as a relative path",
+  "working-directory": "in the working directory",
+  node_modules: "in a node_modules folder",
+  project: "inside the project",
+};
 
 function noteSkippedUntrusted(name: FfBinaryName): void {
+  skippedUntrusted.delete(name);
   const pathValue = pathBeforeTrustFilter();
   const trusted = new Set(trustedPathDirs(pathValue));
+  const untrusted = untrustedFolderRule();
   for (const dir of pathEntries(pathValue)) {
-    const found = dir && !trusted.has(dir) ? executableIn(dir, name) : undefined;
-    if (found) return void skippedUntrusted.set(name, resolve(found));
+    const found = dir && !trusted.has(dir) ? executableIn(resolve(dir), name) : undefined;
+    const folder = found && untrusted(dir);
+    if (found && folder) return void skippedUntrusted.set(name, { path: resolve(found), folder });
   }
 }
 
-/** Why a `name` on PATH was passed over (it sits inside the project or a node_modules folder), or undefined. */
+/** Why a `name` on PATH was passed over, without its path, so it is safe in JSON; or undefined. */
 export function skippedFfBinaryNote(name: FfBinaryName): string | undefined {
-  const path = skippedUntrusted.get(name);
-  return path === undefined
-    ? undefined
-    : `${path} was not used: a program inside the project or a node_modules folder is never run by name. To use it, set ${ENV_BY_NAME[name]} to its full path.`;
+  const skipped = skippedUntrusted.get(name);
+  return skipped
+    ? `An ${name} ${FOLDER_WORDS[skipped.folder]} was not used: HyperFrames never runs a program from there by name. To use it, set ${ENV_BY_NAME[name]} to its full path.`
+    : undefined;
+}
+
+/** The full path of the `name` {@link skippedFfBinaryNote} describes, for a person's own terminal only. */
+export function skippedFfBinaryPath(name: FfBinaryName): string | undefined {
+  return skippedUntrusted.get(name)?.path;
 }
 
 /** The first x86_64-only `name` binary skipped on this Mac, for naming in the "not found" hint. */
@@ -217,7 +234,8 @@ function findInInstallerPackage(name: FfBinaryName): string | undefined {
 // No lookup program (`which`, `where`) runs by name: it could itself come from the project.
 function searchSystem(name: FfBinaryName): string | undefined {
   const found = scanPath(name) ?? findInCommonDirsOrInstallerPackage(name);
-  if (!found) noteSkippedUntrusted(name);
+  if (found) skippedUntrusted.delete(name);
+  else noteSkippedUntrusted(name);
   return found;
 }
 
