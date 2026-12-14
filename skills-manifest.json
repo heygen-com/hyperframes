@@ -2,8 +2,8 @@
   "source": "heygen-com/hyperframes",
   "skills": {
     "agent-wrapped": {
-      "hash": "93bce0e4e5e3cb95",
-      "files": 39,
+      "hash": "4671d86cc7d280b9",
+      "files": 42,
       "community": true
     },
     "figma": {
@@ -11,7 +11,7 @@
       "files": 4
     },
     "hyperframes": {
-      "hash": "cbdcfa5ac56be8eb",
+      "hash": "77ced0aeef4743e8",
       "files": 87
     },
     "hyperframes-cli": {
