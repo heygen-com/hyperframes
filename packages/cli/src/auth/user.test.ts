@@ -119,12 +119,12 @@ describe("auth/user — save / load / clear", () => {
     expect(credentials.user).toBeUndefined();
   });
 
-  it("clearUserInfo removes the whole file when no credential survives", async () => {
-    // A file holding ONLY a user block (no credential) — clearing leaves
-    // nothing, so the file should be removed entirely.
+  it("clearUserInfo clears the record to an empty tombstone when no credential survives", async () => {
     await fs.writeFile(path, JSON.stringify({ user: { email: "u@example.com" } }), { mode: 0o600 });
     await clearUserInfo(path);
-    await expect(fs.access(path)).rejects.toThrow();
+    expect(await readStore(path)).toEqual({ credentials: {}, source: "absent" });
+    const onDisk = JSON.parse(await fs.readFile(path, "utf8")) as Record<string, unknown>;
+    expect(Object.keys(onDisk)).toEqual(["generation"]);
   });
 
   it("clearUserInfo is a no-op when there is no user block", async () => {

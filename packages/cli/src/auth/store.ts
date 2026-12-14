@@ -138,25 +138,20 @@ async function writeRecordAtomic(
   await ensureDir(dirname(target));
   const tmp = `${target}.${process.pid}.${randomUUID()}.tmp`;
   const fh = await fs.open(tmp, "w", FILE_MODE);
+  let renamed = false;
   try {
     await fh.writeFile(body, "utf8");
     await fh.chmod(FILE_MODE);
     await fh.sync();
-  } catch (err) {
-    await fh.close().catch(() => {});
-    await fs.rm(tmp, { force: true }).catch(() => {});
-    throw err;
-  }
-  await fh.close();
-  if (signal?.aborted) {
-    await fs.rm(tmp, { force: true }).catch(() => {});
-    signal.throwIfAborted();
-  }
-  try {
+    await fh.close();
+    if (signal?.aborted) signal.throwIfAborted();
     await fs.rename(tmp, target);
-  } catch (err) {
-    await fs.rm(tmp, { force: true }).catch(() => {});
-    throw err;
+    renamed = true;
+  } finally {
+    if (!renamed) {
+      await fh.close().catch(() => {});
+      await fs.rm(tmp, { force: true }).catch(() => {});
+    }
   }
 }
 
@@ -271,8 +266,7 @@ export async function updateStore(
 }
 
 const LOCK_WAIT_MS = 15_000;
-const EMPTY_LOCK_GRACE_MS = 2_000;
-const LOCK_OWNER_RE = /^(\d+):.+$/;
+const LOCK_OWNER_RE = /^(\d+):(?:(\d+):)?.+$/;
 const UNSUPPORTED_LOCK_CODES = new Set([
   "ENOSYS",
   "EOPNOTSUPP",
@@ -281,6 +275,23 @@ const UNSUPPORTED_LOCK_CODES = new Set([
   "EACCES",
   "EPERM",
 ]);
+
+async function processStartId(pid: number): Promise<string> {
+  if (process.platform !== "linux") return "0";
+  try {
+    const stat = await fs.readFile(`/proc/${pid}/stat`, "utf8");
+    const close = stat.lastIndexOf(")");
+    if (close === -1) return "0";
+    const fields = stat
+      .slice(close + 1)
+      .trim()
+      .split(/\s+/);
+    const start = fields[19];
+    return start && /^\d+$/.test(start) ? start : "0";
+  } catch {
+    return "0";
+  }
+}
 
 async function releaseOwnedLock(lockPath: string, mine: string): Promise<void> {
   try {
@@ -300,7 +311,7 @@ async function withStoreLock<T>(
   signal?.throwIfAborted();
   await ensureDir(dirname(path));
   const lock = `${path}.lock`;
-  const mine = `${process.pid}:${randomUUID()}`;
+  const mine = `${process.pid}:${await processStartId(process.pid)}:${randomUUID()}`;
   const giveUpAt = Date.now() + LOCK_WAIT_MS;
   while (!(await take(lock, mine))) {
     signal?.throwIfAborted();
@@ -343,7 +354,7 @@ async function take(lock: string, mine: string): Promise<boolean> {
 
 async function hasDeadOwner(lockPath: string): Promise<boolean> {
   const owner = await fs.readFile(lockPath, "utf8").catch(() => null);
-  return owner !== null && (await isDeadOwner(owner, lockPath));
+  return owner !== null && (await isDeadOwner(owner));
 }
 
 async function reclaimDeadLock(lock: string, mine: string): Promise<boolean> {
@@ -360,43 +371,48 @@ async function reclaimDeadLock(lock: string, mine: string): Promise<boolean> {
   }
 }
 
-async function isDeadOwner(owner: string, lockPath: string): Promise<boolean> {
+async function isDeadOwner(owner: string): Promise<boolean> {
   const match = LOCK_OWNER_RE.exec(owner.trim());
-  if (!match) {
-    const stat = await fs.stat(lockPath).catch(() => null);
-    return stat !== null && Date.now() - stat.mtimeMs >= EMPTY_LOCK_GRACE_MS;
-  }
+  if (!match) return false;
   const pid = Number(match[1]);
-  if (!Number.isSafeInteger(pid) || pid <= 0) return true;
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
-    return false;
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === "ESRCH";
   }
+  const recordedStart = match[2];
+  if (!recordedStart || recordedStart === "0") return false;
+  const liveStart = await processStartId(pid);
+  return liveStart !== "0" && liveStart !== recordedStart;
 }
 
-const storeBusy = (lock: string) =>
-  new AuthError(
+const storeBusy = (lock: string) => {
+  const hint = `Run the command again in a moment; only delete ${lock} if you are sure no other HyperFrames command is running.`;
+  return new AuthError(
     "STORE_BUSY",
-    "Another HyperFrames command is changing your sign-in",
-    `Run the command again in a moment. If no other HyperFrames command is running, delete ${lock}.`,
+    `Another HyperFrames command is changing your sign-in (${lock}). ${hint}`,
+    hint,
   );
+};
 
-const storeLockUnsupported = (lock: string, code: string) =>
-  new AuthError(
+const storeLockUnsupported = (lock: string, code: string) => {
+  const hint =
+    "Point HYPERFRAMES_CONFIG_DIR at a local writable directory that supports exclusive file creation.";
+  return new AuthError(
     "STORE_LOCK_UNSUPPORTED",
-    `Credential directory cannot create exclusive lock ${lock} (${code})`,
-    "Point HYPERFRAMES_CONFIG_DIR at a local writable directory that supports exclusive file creation.",
+    `Credential directory cannot create exclusive lock ${lock} (${code}). ${hint}`,
+    hint,
   );
+};
 
 export async function deleteStore(path = credentialPath()): Promise<void> {
-  try {
-    await fs.unlink(path);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
-    throw err;
-  }
+  if ((await readRawStoreBytes(path)) === null) return;
+  await withStoreLock(path, async () => {
+    if ((await readRawStoreBytes(path)) === null) return;
+    const body = serializeStoreRecord(null, randomUUID());
+    await writeRecordAtomic(path, body);
+  });
 }
 
 /**
@@ -426,6 +442,8 @@ function hasUnknownBag(bag: Record<string, unknown> | undefined): boolean {
 
 /** Remove only the `oauth` block. Used by `auth logout --keep-api-key`. */
 export async function clearOAuth(path = credentialPath()): Promise<void> {
+  const initial = await readStore(path);
+  if (initial.source === "absent" || !initial.credentials.oauth) return;
   await updateStore(
     await storeGeneration(path),
     async (read) => {
