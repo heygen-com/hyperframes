@@ -41,15 +41,19 @@ export function levels(
 ): Float32Array {
   const hopSamples = Math.max(1, hop * sampleRate);
   const half = Math.max(1, Math.round((window * sampleRate) / 2));
-  const squares = new Float64Array(samples.length + 1);
-  for (let i = 0; i < samples.length; i++) squares[i + 1] = squares[i]! + samples[i]! ** 2;
+  let squaresToA = 0;
+  let squaresToB = 0;
+  let i = 0;
+  let j = 0;
   const frames = Math.ceil(samples.length / hopSamples);
   const out = new Float32Array(frames);
   for (let f = 0; f < frames; f++) {
     const center = Math.round(f * hopSamples);
     const a = Math.max(0, center - half);
     const b = Math.min(samples.length, center + half);
-    const power = b > a ? (squares[b]! - squares[a]!) / (b - a) : 0;
+    for (; i < a; i++) squaresToA += samples[i]! ** 2;
+    for (; j < b; j++) squaresToB += samples[j]! ** 2;
+    const power = b > a ? (squaresToB - squaresToA) / (b - a) : 0;
     out[f] = power > 0 ? Math.max(SILENT_DB, 10 * Math.log10(power)) : SILENT_DB;
   }
   return out;
