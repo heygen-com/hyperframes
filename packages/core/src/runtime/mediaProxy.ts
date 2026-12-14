@@ -122,11 +122,11 @@ const backgroundLightJobs = new WeakSet<HTMLMediaElement>();
 type CopyTurnWaiter = {
   el: HTMLMediaElement;
   live: () => boolean;
-  grant: (holds: boolean) => void;
+  grant: (release: (() => void) | null) => void;
 };
 // Matches the server's two-transcode cap: keeps 8+ core machines busy and gives 1-slot machines a zero-gap handoff.
 const MAX_FULL_LIGHT_IN_FLIGHT = 2;
-const activeFullLightCopies = new Set<HTMLMediaElement>();
+const activeFullLightCopies = new Set<CopyTurnWaiter>();
 const fullLightWaiters: CopyTurnWaiter[] = [];
 let fullLightKickScheduled = false;
 
@@ -170,8 +170,20 @@ function releaseStaleFullLightWaiters(): void {
     const waiter = fullLightWaiters[i]!;
     if (waiter.live()) continue;
     fullLightWaiters.splice(i, 1);
-    waiter.grant(false);
+    waiter.grant(null);
   }
+}
+
+function grantFullLightTurn(waiter: CopyTurnWaiter): void {
+  if (!waiter.live()) {
+    waiter.grant(null);
+    return;
+  }
+  activeFullLightCopies.add(waiter);
+  waiter.grant(() => {
+    if (!activeFullLightCopies.delete(waiter)) return;
+    kickFullLightQueue();
+  });
 }
 
 function kickFullLightQueue(): void {
@@ -179,12 +191,7 @@ function kickFullLightQueue(): void {
   while (activeFullLightCopies.size < MAX_FULL_LIGHT_IN_FLIGHT && fullLightWaiters.length > 0) {
     const next = takeNextDue(fullLightWaiters, (waiter) => waiter.el);
     if (!next) return;
-    if (!next.live()) {
-      next.grant(false);
-      continue;
-    }
-    activeFullLightCopies.add(next.el);
-    next.grant(true);
+    grantFullLightTurn(next);
   }
 }
 
@@ -197,32 +204,24 @@ function scheduleFullLightKick(): void {
   });
 }
 
-function acquireFullLightTurn(el: HTMLMediaElement, live: () => boolean): Promise<boolean> {
-  if (!live()) return Promise.resolve(false);
-  return new Promise<boolean>((resolve) => {
+function acquireFullLightTurn(
+  el: HTMLMediaElement,
+  live: () => boolean,
+): Promise<(() => void) | null> {
+  if (!live()) return Promise.resolve(null);
+  return new Promise<(() => void) | null>((resolve) => {
     fullLightWaiters.push({ el, live, grant: resolve });
     scheduleFullLightKick();
   });
-}
-
-function releaseFullLightTurn(el: HTMLMediaElement): void {
-  activeFullLightCopies.delete(el);
-  kickFullLightQueue();
 }
 
 function promoteFullLightWaiter(el: HTMLMediaElement): void {
   if (isPreviewPlaying() && el === playingItsFile) return;
   const index = fullLightWaiters.findIndex((waiter) => waiter.el === el);
   if (index === -1) return;
-  if ([...activeFullLightCopies].some((active) => isActiveAtPlayhead(active))) return;
+  if ([...activeFullLightCopies].some((active) => isActiveAtPlayhead(active.el))) return;
   const [waiter] = fullLightWaiters.splice(index, 1);
-  if (!waiter) return;
-  if (!waiter.live()) {
-    waiter.grant(false);
-    return;
-  }
-  activeFullLightCopies.add(waiter.el);
-  waiter.grant(true);
+  if (waiter) grantFullLightTurn(waiter);
 }
 
 /** Wires whether the preview plays (or waits on a clip to load) into proxy polling and copy swaps. */
@@ -925,10 +924,10 @@ async function makeCopy(el: HTMLMediaElement, job: CopyJob, scale: number | null
       ? undefined
       : () => showStill(el, originalSrc, variant, box, light, forThisSource, proxiedSrc);
   if (still) stillsWhenDue.set(el, still);
-  const holdsFullTurn = light && level >= 1 ? await acquireFullLightTurn(el, live) : false;
+  const releaseFullTurn = light && level >= 1 ? await acquireFullLightTurn(el, live) : null;
   let served = false;
   try {
-    if (!light || level < 1 || holdsFullTurn) {
+    if (!light || level < 1 || releaseFullTurn !== null) {
       served = await waitForServedProxy(
         proxiedSrc,
         live,
@@ -940,7 +939,7 @@ async function makeCopy(el: HTMLMediaElement, job: CopyJob, scale: number | null
       );
     }
   } finally {
-    if (holdsFullTurn) releaseFullLightTurn(el);
+    releaseFullTurn?.();
   }
   if (stillsWhenDue.get(el) === still) stillsWhenDue.delete(el);
   const wanted = live();
