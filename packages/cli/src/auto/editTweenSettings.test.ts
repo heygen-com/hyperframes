@@ -36,8 +36,8 @@ const kept = (line: string) => expect(reachAdded(PAGE, added(line))).toBeNull();
 const METHODS = ["append", "prepend", "textContent", "innerText", "replaceChildren"];
 
 describe("settings that follow a duration are judged as settings", () => {
-  // Each fails without the fix: gsap reads `to(el, 1, vars)` as a duration and then the settings, and only the
-  // second argument was judged.
+  // gsap reads `to(el, 1, vars)` as a duration and then the settings; the check judged only the second argument, so
+  // the settings after a written-out duration were kept.
   it.each(
     METHODS.flatMap((key) => [
       [`${key} after a written duration`, `tl.to(title, 0, { ${key}: ${CODE} });`],
@@ -62,11 +62,13 @@ describe("settings that follow a duration are judged as settings", () => {
     ["a from-to tween after a duration", "tl.fromTo(title, 1, { y: 0 }, { y: 10 });"],
     ["a position after the settings", 'tl.to(title, { y: 10 }, "<");'],
     ["a computed position after the settings", "tl.to(title, { y: 10 }, P.gap * 0.1);"],
+    ["a list made with a map function", "const twice = Array.from([1, 2], function (n) { return n * 2; }, P);"],
   ])("keeps %s", (_, line) => kept(line));
 });
 
-describe("a keyframe by percent is judged or refused", () => {
-  // Each fails without the fix: a percent keyframe that was not an object written out was skipped.
+describe("a keyframe under any name is judged or refused", () => {
+  // gsap reads each entry of a keyframes object but its ease as a frame when it is not a list; a frame that was not
+  // written out, or that sat under a name other than a percent, was skipped.
   it.each([
     [
       "a frame held in a name",
@@ -84,9 +86,20 @@ describe("a keyframe by percent is judged or refused", () => {
       "a frame in a timeline's defaults",
       `const f = { append: ${CODE} };\n  const more = gsap.timeline({ defaults: { keyframes: { "50%": f } } });`,
     ],
+    [
+      "a frame under a style's name",
+      `tl.to(title, { keyframes: { y: { append: ${CODE} } }, duration: 1 });`,
+    ],
+    [
+      "a frame under a style's name held in a name",
+      `const f = { append: ${CODE} };\n  tl.to(title, { keyframes: { opacity: f }, duration: 1 });`,
+    ],
   ])("refuses %s", (_, line) => refused(line));
 
   it.each([
+    ["values listed by style", 'tl.to(title, { keyframes: { y: [0, 10, 0], ease: "none", easeEach: "power1" } });'],
+    ["a map of words by percent", 'const L = { "25%": "quarter", "50%": "half" };'],
+    ["a map of colours by percent", 'const C = { "0%": "#fff", "100%": "#000" };'],
     [
       "frames of styles written out",
       'tl.to(title, { keyframes: { "0%": { y: 0 }, "100%": { y: 10 } }, duration: 1 });',

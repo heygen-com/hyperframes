@@ -42,8 +42,9 @@ import {
 } from "./editScope.js";
 import {
   cssWord,
+  framesWithin,
+  holdsTweenVars,
   MEMBER_WORDS,
-  nestedKey,
   quietCss,
   styleSink,
   tweenObjects,
@@ -433,15 +434,23 @@ function attrInto(one: Ast, node: Ast, into: Reach): void {
 const objectLiteral = (value: unknown): value is Ast =>
   isAst(value) && value.type === "ObjectExpression";
 
+const writtenFrame = (one: Ast) =>
+  one.type === "Property" &&
+  (one.computed ||
+    !holdsTweenVars(nameOf(one.key) ?? "", one.value, true) ||
+    objectLiteral(one.value));
+
+const writtenFrames = (value: unknown) =>
+  isAst(value) &&
+  (value.type === "ArrayExpression"
+    ? (value.elements as unknown[]).every(objectLiteral)
+    : value.type === "ObjectExpression" && (value.properties as Ast[]).every(writtenFrame));
+
 const writtenVars = (name: string, value: unknown) =>
-  objectLiteral(value) ||
-  (name === "keyframes" &&
-    isAst(value) &&
-    value.type === "ArrayExpression" &&
-    (value.elements as unknown[]).every(objectLiteral));
+  name === "keyframes" ? writtenFrames(value) : objectLiteral(value);
 
 function attrValue(name: string, value: unknown, node: Ast, into: Reach): void {
-  if (!NESTED_VARS.has(name) && !nestedKey(name)) return;
+  if (!NESTED_VARS.has(name)) return;
   if (!writtenVars(name, value))
     return void pin(into, name === "attr" ? ATTR_LIST : VARS_BUILT, node);
   if (name === "attr")
@@ -739,16 +748,19 @@ function markupForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]):
 const entryName = (one: Ast) =>
   one.type === "Property" && !one.computed ? (nameOf(one.key) ?? "") : "";
 
-function styledVars(vars: Ast): void {
-  for (const one of vars.properties as Ast[])
-    if (nestedKey(entryName(one))) nestedVars(one.value);
+function styledVars(vars: Ast, frames = false): void {
+  for (const one of vars.properties as Ast[]) {
+    const name = entryName(one);
+    if (holdsTweenVars(name, one.value, frames)) nestedVars(one.value, framesWithin(name, frames));
     else STYLED.add(one);
+  }
 }
 
-function nestedVars(value: unknown): void {
+function nestedVars(value: unknown, frames: boolean): void {
   if (!isAst(value)) return;
-  if (value.type === "ObjectExpression") styledVars(value);
-  else if (value.type === "ArrayExpression") (value.elements as unknown[]).forEach(nestedVars);
+  if (value.type === "ObjectExpression") styledVars(value, frames);
+  else if (value.type === "ArrayExpression")
+    for (const one of value.elements as unknown[]) nestedVars(one, false);
 }
 
 const VARS_AT = new Map<string, number[]>([

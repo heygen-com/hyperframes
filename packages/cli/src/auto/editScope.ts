@@ -286,8 +286,9 @@ const DURATION_FIRST = new Set(["to", "from", "fromTo"]);
 const numberLiteral = (node: unknown) => isAst(node) && typeof node.value === "number";
 
 export function settingsAt(name: string, args: unknown[], at: number[]): number[] {
-  if (!DURATION_FIRST.has(name) || (isAst(args[1]) && args[1].type === "ObjectExpression"))
-    return at;
+  const second = args[1];
+  const settled = isAst(second) && (second.type === "ObjectExpression" || isFunctionNode(second));
+  if (!DURATION_FIRST.has(name) || settled) return at;
   const after = at.map((k) => k + 1);
   return numberLiteral(args[1]) ? after : [...new Set([...at, ...after])];
 }

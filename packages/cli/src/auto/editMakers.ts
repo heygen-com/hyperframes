@@ -32,7 +32,8 @@ import {
 import { FANOUT, paramsOf } from "./editFlows.js";
 import {
   callSinks,
-  nestedKey,
+  framesWithin,
+  holdsTweenVars,
   outside,
   quietCss,
   styleSink,
@@ -1149,19 +1150,21 @@ function wroteInto(
 
 const tweenKey = (name: string) => !styleSink(name) && !quietCss(name);
 
-function tweenSetting(one: Ast): [string, unknown][] | null {
+function tweenSetting(one: Ast, frames: boolean): [string, unknown][] | null {
   if (one.type !== "Property") return null;
   const name = step(keyName(one));
-  const nested = nestedKey(name) ? tweenSets(one.value) : [];
+  const nested = holdsTweenVars(name, one.value, frames)
+    ? tweenSets(one.value, framesWithin(name, frames))
+    : [];
   if (nested === null || nested.length) return nested;
   return tweenKey(name) ? [] : [[name, one.value]];
 }
 
-function tweenSets(vars: unknown): [string, unknown][] | null {
+function tweenSets(vars: unknown, frames = false): [string, unknown][] | null {
   if (!isAst(vars) || vars.type !== "ObjectExpression") return null;
   const sets: [string, unknown][] = [];
   for (const one of vars.properties as Ast[]) {
-    const set = tweenSetting(one);
+    const set = tweenSetting(one, frames);
     if (set === null) return null;
     sets.push(...set);
   }
