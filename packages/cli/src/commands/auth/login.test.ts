@@ -69,7 +69,12 @@ const deviceAuth = vi.hoisted(() => ({
     token_type: "Bearer",
   })),
   persist: vi.fn(
-    async (_tokens: unknown, _user: unknown, _expected: unknown): Promise<string> => "login-id",
+    async (
+      _tokens: unknown,
+      _user: unknown,
+      _expected: unknown,
+      _opts?: unknown,
+    ): Promise<string> => "login-id",
   ),
   revoke: vi.fn(async () => {}),
 }));
@@ -615,8 +620,148 @@ describe("auth login", () => {
     await savePendingDeviceLogin(stale);
     await savePendingDeviceLogin(newer);
     await clearPendingDeviceLogin(stale);
-
     expect(await readPendingDeviceLogin()).toEqual(newer);
+
+    // Between-operations ordering: pause clear right after reading stale and run save(newer) concurrently.
+    await savePendingDeviceLogin(stale);
+    let paused!: () => void;
+    const atRead = new Promise<void>((r) => {
+      paused = r;
+    });
+    let resume!: () => void;
+    const gate = new Promise<void>((r) => {
+      resume = r;
+    });
+    const realReadFile = fs.readFile.bind(fs);
+    let pausedOnce = false;
+    const readSpy = vi.spyOn(fs, "readFile").mockImplementation(async (target, opts) => {
+      const data = await realReadFile(target, opts as Parameters<typeof realReadFile>[1]);
+      if (!pausedOnce && String(target).endsWith("device-login.json")) {
+        pausedOnce = true;
+        paused();
+        await gate;
+      }
+      return data;
+    });
+    try {
+      const clearing = clearPendingDeviceLogin(stale);
+      await atRead;
+      const saving = savePendingDeviceLogin(newer);
+      await new Promise((r) => setTimeout(r, 40));
+      resume();
+      await Promise.all([clearing, saving]);
+    } finally {
+      readSpy.mockRestore();
+    }
+    expect(await readPendingDeviceLogin()).toEqual(newer);
+  });
+
+  it("handles JSON null pending files cleanly and cleans up temp files when save rename fails", async () => {
+    const { readPendingDeviceLogin, savePendingDeviceLogin } = await vi.importActual<
+      typeof import("../../auth/devicePending.js")
+    >("../../auth/devicePending.js");
+    await fs.writeFile(join(dir, "device-login.json"), "null", { mode: 0o600 });
+    expect(await readPendingDeviceLogin()).toBeNull();
+    await expect(fs.stat(join(dir, "device-login.json"))).rejects.toThrow();
+
+    const realRename = fs.rename.bind(fs);
+    const spy = vi.spyOn(fs, "rename").mockImplementation(async (oldPath, newPath) => {
+      if (String(newPath).endsWith("device-login.json")) {
+        throw new Error("simulated pending rename failure");
+      }
+      return realRename(oldPath, newPath);
+    });
+    try {
+      await expect(
+        savePendingDeviceLogin({
+          deviceCode: "dc-fail",
+          userCode: "FAIL-1234",
+          verificationUri: "https://app.heygen.com/oauth/device",
+          interval: 5,
+          expiresAt: Date.now() + 60_000,
+          started: "gen-fail",
+        }),
+      ).rejects.toThrow(/simulated pending rename failure/);
+    } finally {
+      spy.mockRestore();
+    }
+    const leftovers = (await fs.readdir(dir)).filter((name) => name.endsWith(".tmp"));
+    expect(leftovers).toEqual([]);
+  });
+
+  it("does not overwrite a winning pending handoff when two sandbox issuances overlap", async () => {
+    process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    deviceAuth.issue
+      .mockImplementationOnce(async () => {
+        await gate;
+        return {
+          deviceCode: "slow-code",
+          userCode: "SLOW-1111",
+          verificationUri: "https://app.heygen.com/oauth/device",
+          verificationUriComplete: "https://app.heygen.com/oauth/device?user_code=SLOW-1111",
+          interval: 5,
+          expiresAt: Date.now() + 60_000,
+        };
+      })
+      .mockImplementationOnce(async () => ({
+        deviceCode: "fast-code",
+        userCode: "FAST-2222",
+        verificationUri: "https://app.heygen.com/oauth/device",
+        verificationUriComplete: "https://app.heygen.com/oauth/device?user_code=FAST-2222",
+        interval: 5,
+        expiresAt: Date.now() + 60_000,
+      }));
+
+    const first = runCommand({});
+    await runCommand({});
+    releaseFirst();
+    await expect(first).rejects.toThrow(CliRuntimeError);
+
+    const saved = JSON.parse(await fs.readFile(join(dir, "device-login.json"), "utf8")) as {
+      deviceCode: string;
+    };
+    expect(saved.deviceCode).toBe("fast-code");
+    const printed = vi
+      .mocked(console.log)
+      .mock.calls.map((c) => c.join(" "))
+      .join("\n");
+    expect(printed).toContain("FAST-2222");
+    expect(printed).not.toContain("SLOW-1111");
+  });
+
+  it("keeps and completes a handed-off device login after a background refresh of the same OAuth session", async () => {
+    process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
+    await writeStore({
+      oauth: { access_token: "old_at", refresh_token: "old_rt", login_id: "same-session" },
+    });
+    await runCommand({});
+
+    await updateStore(await storeGeneration(), async (read) => ({
+      ...(await read()).credentials,
+      oauth: {
+        ...(await read()).credentials.oauth!,
+        access_token: "refreshed_at",
+        refresh_token: "refreshed_rt",
+      },
+    }));
+
+    const { persistVerifiedOAuthSession } =
+      await vi.importActual<typeof import("../../auth/oauth.js")>("../../auth/oauth.js");
+    deviceAuth.persist.mockImplementationOnce(async (tokens, user, expected, opts) =>
+      persistVerifiedOAuthSession(
+        tokens as Parameters<typeof persistVerifiedOAuthSession>[0],
+        user as Parameters<typeof persistVerifiedOAuthSession>[1],
+        expected as Parameters<typeof persistVerifiedOAuthSession>[2],
+        opts as Parameters<typeof persistVerifiedOAuthSession>[3],
+      ),
+    );
+
+    await runCommand({});
+    expect((await readStore()).credentials.oauth?.access_token).toBe("device-at");
   });
 
   it("revokes a handed-off sandbox device login if another sign-in finishes while polling", async () => {

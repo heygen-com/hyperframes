@@ -131,7 +131,7 @@ function serializeStoreRecord(credentials: Credentials | null, generationId: str
   return `${JSON.stringify(payload, null, 2)}\n`;
 }
 
-async function writeRecordAtomic(
+export async function writeRecordAtomic(
   target: string,
   body: string,
   signal?: AbortSignal,
@@ -324,7 +324,7 @@ async function releaseOwnedLock(lockPath: string, mine: string): Promise<void> {
   }
 }
 
-async function withStoreLock<T>(
+export async function withStoreLock<T>(
   path: string,
   task: () => Promise<T>,
   signal?: AbortSignal,

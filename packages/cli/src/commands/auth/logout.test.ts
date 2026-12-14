@@ -184,3 +184,22 @@ it("keeps a newer OAuth login during --keep-api-key logout", async () => {
 
   expect((await readStore()).credentials.oauth?.access_token).toBe("new_at");
 });
+
+it("advances generation on repeat full logout so a pending sign-in holding the old tombstone fails", async () => {
+  await writeStore({ api_key: "hg_first" });
+  const cmd = (await import("./logout.js")).default;
+  await (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
+    args: { yes: true },
+  });
+  const afterFirst = await storeGeneration();
+
+  await (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
+    args: { yes: true },
+  });
+  const afterSecond = await storeGeneration();
+
+  expect(afterSecond).not.toBe(afterFirst);
+  await expect(
+    updateStore(afterFirst, async () => ({ api_key: "hg_late_sign_in" })),
+  ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+});

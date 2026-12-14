@@ -39,6 +39,7 @@ import {
   issueDeviceAuthorization,
   pollIssuedDeviceAuthorization,
   readPendingDeviceLogin,
+  readStoreSnapshotOrCorrupt,
   savePendingDeviceLogin,
   startDeviceAuthorizationFlow,
   toStoredUserInfo,
@@ -118,10 +119,10 @@ async function runDeviceLogin(deviceFlag: boolean): Promise<void> {
     await import("../../telemetry/index.js");
   trackAuthLoginStarted("device");
 
-  const { pending, started } = await resolveDeviceStart(trackAuthLoginFailed);
+  const { pending, started, priorOAuth } = await resolveDeviceStart(trackAuthLoginFailed);
   let tokens: OAuthTokens | null;
   try {
-    tokens = await deviceTokens(pending, started);
+    tokens = await deviceTokens(pending, started, priorOAuth?.login_id);
   } catch (err) {
     trackAuthLoginFailed("device", await reportDeviceFailure(err, pending));
     return failCommand();
@@ -129,7 +130,7 @@ async function runDeviceLogin(deviceFlag: boolean): Promise<void> {
   if (!tokens) return;
   if (pending) await clearPendingDeviceLogin(pending);
 
-  const user = await verifyAndSaveDeviceSession(tokens, started, trackAuthLoginFailed);
+  const user = await verifyAndSaveDeviceSession(tokens, started, priorOAuth, trackAuthLoginFailed);
   const who = telemetryIdentity(user);
   if (who) identifyUser(who.distinctId, who.traits);
   trackAuthLoginCompleted("device", who?.distinctId);
@@ -137,12 +138,22 @@ async function runDeviceLogin(deviceFlag: boolean): Promise<void> {
   console.log(c.success(`✓ Signed in as ${terminalText(identity)}.`));
 }
 
+function isPendingCurrent(
+  pending: PendingDeviceLogin,
+  current: string,
+  currentLoginId: string | undefined,
+): boolean {
+  if (pending.started === current) return true;
+  return pending.priorLoginId !== undefined && currentLoginId === pending.priorLoginId;
+}
+
 async function resolveDeviceStart(
   trackFailure: (method: "device", reason: "flow_error") => void,
-): Promise<{ pending: PendingDeviceLogin | null; started: string }> {
+): Promise<{ pending: PendingDeviceLogin | null; started: string; priorOAuth?: OAuthTokens }> {
   const pending = await readPendingDeviceLogin();
-  const current = await storeGeneration();
-  if (pending && pending.started !== current) {
+  const { generation: current, store } = await readStoreSnapshotOrCorrupt();
+  const currentOAuth = store?.credentials.oauth;
+  if (pending && !isPendingCurrent(pending, current, currentOAuth?.login_id)) {
     await clearPendingDeviceLogin(pending);
     trackFailure("device", "flow_error");
     console.error(
@@ -152,12 +163,16 @@ async function resolveDeviceStart(
     );
     failCommand();
   }
-  return { pending, started: pending?.started ?? current };
+  const priorOAuth = pending?.priorLoginId
+    ? { access_token: "", login_id: pending.priorLoginId }
+    : currentOAuth;
+  return { pending, started: pending?.started ?? current, priorOAuth };
 }
 
 async function verifyAndSaveDeviceSession(
   tokens: OAuthTokens,
   started: string,
+  priorOAuth: OAuthTokens | undefined,
   trackFailure: (method: "device", reason: "rejected" | "flow_error") => void,
 ): Promise<UserInfo> {
   let user: UserInfo;
@@ -175,7 +190,11 @@ async function verifyAndSaveDeviceSession(
   }
 
   try {
-    await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), started);
+    if (priorOAuth) {
+      await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), started, { priorOAuth });
+    } else {
+      await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), started);
+    }
   } catch (err) {
     await revokeDeviceTokens(tokens);
     trackFailure("device", "flow_error");
@@ -205,6 +224,7 @@ async function reportDeviceFailure(
 async function deviceTokens(
   pending: PendingDeviceLogin | null,
   started: string,
+  priorLoginId?: string,
 ): Promise<OAuthTokens | null> {
   if (pending) {
     const link = terminalText(pending.verificationUriComplete ?? pending.verificationUri);
@@ -215,7 +235,15 @@ async function deviceTokens(
   }
   if (isManagedCloudSandbox()) {
     const issued = await issueDeviceAuthorization();
-    await savePendingDeviceLogin({ ...issued, started });
+    const saved = await savePendingDeviceLogin(
+      { ...issued, started, ...(priorLoginId ? { priorLoginId } : {}) },
+      { ifAbsent: true },
+    );
+    if (!saved) {
+      throw new Error(
+        "Another device sign-in already started. Run `hyperframes auth login` again to finish it.",
+      );
+    }
     printDeviceChallenge(issued);
     return null;
   }

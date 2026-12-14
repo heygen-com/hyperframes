@@ -3,81 +3,102 @@
  * end the shell with each model turn, so the code is approved after its issuer is gone.
  */
 
-import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { promises as fs } from "node:fs";
+import { join } from "node:path";
 import { configDir } from "./paths.js";
+import { withStoreLock, writeRecordAtomic } from "./store.js";
 import type { IssuedDeviceAuthorization } from "./oauth.js";
 
 function pendingPath(): string {
   return join(configDir(), "device-login.json");
 }
 
-export type PendingDeviceLogin = IssuedDeviceAuthorization & { started: string };
+export type PendingDeviceLogin = IssuedDeviceAuthorization & {
+  started: string;
+  priorLoginId?: string;
+};
 
-export async function savePendingDeviceLogin(pending: PendingDeviceLogin): Promise<void> {
+const REQUIRED_STRINGS = ["deviceCode", "userCode", "verificationUri", "started"] as const;
+
+function hasPendingShape(obj: Record<string, unknown>, now: number): boolean {
+  if (!REQUIRED_STRINGS.every((k) => typeof obj[k] === "string" && (obj[k] as string).length > 0)) {
+    return false;
+  }
+  if (typeof obj["interval"] !== "number" || typeof obj["expiresAt"] !== "number") return false;
+  if (obj["priorLoginId"] !== undefined && typeof obj["priorLoginId"] !== "string") return false;
+  return obj["expiresAt"] > now;
+}
+
+function parsePending(raw: string, now: number): PendingDeviceLogin | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const obj = parsed as Record<string, unknown>;
+  return hasPendingShape(obj, now) ? (obj as unknown as PendingDeviceLogin) : null;
+}
+
+export async function savePendingDeviceLogin(
+  pending: PendingDeviceLogin,
+  opts: { ifAbsent?: boolean } = {},
+): Promise<boolean> {
   const path = pendingPath();
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
-  await writeFile(tmp, JSON.stringify(pending), { mode: 0o600 });
-  await rename(tmp, path);
+  return withStoreLock(path, async () => {
+    if (opts.ifAbsent) {
+      const existing = await fs.readFile(path, "utf8").catch(() => null);
+      if (existing !== null && parsePending(existing, Date.now()) !== null) return false;
+    }
+    await writeRecordAtomic(path, JSON.stringify(pending));
+    return true;
+  });
 }
 
 /** The pending code, or null when there is none or it can no longer be approved. */
 export async function readPendingDeviceLogin(
   now: number = Date.now(),
 ): Promise<PendingDeviceLogin | null> {
-  let raw: string;
-  try {
-    raw = await readFile(pendingPath(), "utf8");
-  } catch {
-    return null;
-  }
-  let parsed: Partial<PendingDeviceLogin>;
-  try {
-    parsed = JSON.parse(raw) as Partial<PendingDeviceLogin>;
-  } catch {
-    await clearPendingIfRawMatches(raw);
-    return null;
-  }
-  const valid =
-    typeof parsed.deviceCode === "string" &&
-    typeof parsed.userCode === "string" &&
-    typeof parsed.verificationUri === "string" &&
-    typeof parsed.interval === "number" &&
-    typeof parsed.expiresAt === "number" &&
-    typeof parsed.started === "string" &&
-    parsed.started.length > 0 &&
-    parsed.expiresAt > now;
-  if (!valid) {
-    await clearPendingIfRawMatches(raw);
-    return null;
-  }
-  return parsed as PendingDeviceLogin;
+  const path = pendingPath();
+  return withStoreLock(path, async () => {
+    const raw = await fs.readFile(path, "utf8").catch(() => null);
+    if (raw === null) return null;
+    const parsed = parsePending(raw, now);
+    if (!parsed) {
+      await fs.rm(path, { force: true });
+      return null;
+    }
+    return parsed;
+  });
 }
 
-async function clearPendingIfRawMatches(expectedRaw: string): Promise<void> {
-  const path = pendingPath();
-  const current = await readFile(path, "utf8").catch(() => null);
-  if (current === expectedRaw) await rm(path, { force: true });
+function matchesPendingOwner(
+  raw: string,
+  expected: Pick<PendingDeviceLogin, "deviceCode" | "started">,
+): boolean {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+    const current = parsed as Partial<PendingDeviceLogin>;
+    return current.deviceCode === expected.deviceCode && current.started === expected.started;
+  } catch {
+    return false;
+  }
 }
 
 export async function clearPendingDeviceLogin(
   expected?: Pick<PendingDeviceLogin, "deviceCode" | "started">,
 ): Promise<void> {
   const path = pendingPath();
-  if (!expected) {
-    await rm(path, { force: true });
-    return;
-  }
-  const raw = await readFile(path, "utf8").catch(() => null);
-  if (raw === null) return;
-  try {
-    const current = JSON.parse(raw) as Partial<PendingDeviceLogin>;
-    if (current.deviceCode === expected.deviceCode && current.started === expected.started) {
-      await rm(path, { force: true });
+  await withStoreLock(path, async () => {
+    if (!expected) {
+      await fs.rm(path, { force: true });
+      return;
     }
-  } catch {
-    // Malformed replacement is not our pending handoff.
-  }
+    const raw = await fs.readFile(path, "utf8").catch(() => null);
+    if (raw !== null && matchesPendingOwner(raw, expected)) {
+      await fs.rm(path, { force: true });
+    }
+  });
 }

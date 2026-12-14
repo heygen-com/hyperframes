@@ -127,7 +127,9 @@ function nextCredentialsAfterLogout(
   signedIn: ReadResult | null,
   keepApiKey: boolean,
 ): { next: Credentials | null | undefined; keptConcurrentApiKey: boolean } {
-  if (current.source === "absent") return { next: undefined, keptConcurrentApiKey: false };
+  if (current.source === "absent") {
+    return { next: keepApiKey ? undefined : null, keptConcurrentApiKey: false };
+  }
   const concurrentApiKey = hasConcurrentApiKey(current.credentials, signedIn, keepApiKey);
   if (!keepApiKey && !concurrentApiKey) return { next: null, keptConcurrentApiKey: false };
   const next = current.credentials.oauth ? dropOAuth(current.credentials) : undefined;
