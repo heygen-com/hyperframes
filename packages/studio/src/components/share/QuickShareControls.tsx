@@ -64,10 +64,13 @@ export function ShareActions({ model, snapshot, url }: Props & { url: string | n
     </>
   );
 }
-function SignedInWorkspace({ model, snapshot, held }: Props & { held: LocalShareSpace | null }) {
+type Held = { space: LocalShareSpace | null } | null;
+
+function SignedInWorkspace({ model, snapshot, held }: Props & { held: Held }) {
   const bound = snapshot.spaces.find((item) => item.bound);
   if (!bound) return null;
-  const choices = held ? [held] : snapshot.spaces.filter((item) => !item.bound);
+  const others = snapshot.spaces.filter((item) => !item.bound);
+  const choices = held ? [held.space].filter((item) => item !== null) : others;
   return (
     <div className="flex items-center justify-between gap-2 text-step-12">
       <bdi className="min-w-0 truncate text-text-2" title={bound.name}>
@@ -96,17 +99,24 @@ function SignedInWorkspace({ model, snapshot, held }: Props & { held: LocalShare
   );
 }
 
-function heldElsewhere(snapshot: LocalShareSnapshot, space: LocalShareSpace | undefined) {
+function heldElsewhere(snapshot: LocalShareSnapshot, space: LocalShareSpace | undefined): Held {
   const held = snapshot.share.spaceId;
   if (!held || space?.bound) return null;
-  return snapshot.spaces.find((item) => item.id === held) ?? null;
+  return { space: snapshot.spaces.find((item) => item.id === held) ?? null };
 }
 
-function CreateNotice({ space, held }: { space?: LocalShareSpace; held: LocalShareSpace | null }) {
+function CreateNotice({ space, held }: { space?: LocalShareSpace; held: Held }) {
+  if (held?.space)
+    return (
+      <p className="text-step-11 text-text-3">
+        This project’s first share started in <bdi>{held.space.name}</bdi>. Switch to it to finish.
+      </p>
+    );
   if (held)
     return (
       <p className="text-step-11 text-text-3">
-        This project’s first share started in <bdi>{held.name}</bdi>. Switch to it to finish.
+        This project’s first share started in a workspace this sign-in can’t open. Sign in with
+        access to it to finish.
       </p>
     );
   if (space?.canCreate) return null;

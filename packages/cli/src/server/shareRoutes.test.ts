@@ -259,6 +259,27 @@ it("reports a workspace switch only once that workspace is the one signed in", a
   expect(login.mock.calls).toEqual([["team2"], ["team2"], [undefined]]);
 });
 
+it("does not report a switch that another sign-in moved while its status was read", async () => {
+  const { app, service } = fixture();
+  const csrf = await token(app);
+  let bound = "team2";
+  vi.mocked(service.spaces).mockImplementation(
+    async () => [{ space_id: bound, bound: true }] as never,
+  );
+  vi.mocked(service.status).mockImplementation(async () => {
+    bound = "team1";
+    return state;
+  });
+  const started = await (
+    await request(app, "actions", csrf, { action: "login", space: "team2" })
+  ).json();
+  await vi.waitFor(async () => {
+    const job = await (await request(app, `jobs/${started.id}`, csrf)).json();
+    expect(job.state).toBe("failed");
+    expect(job.error.message).toContain("Another sign-in changed the workspace");
+  });
+});
+
 it("refuses a workspace switch a token from the environment would outrank, before any sign-in", async () => {
   vi.stubEnv("HEYGEN_ACCESS_TOKEN", "env-token");
   vi.stubEnv("HF_NO_BROWSER", "1");

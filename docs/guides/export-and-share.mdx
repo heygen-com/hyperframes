@@ -194,11 +194,13 @@ or sign in from the panel before retrying.
 The panel names the workspace you are signed in to; plans and the shared-project
 allowance belong to that workspace. To share from another of your workspaces, choose
 **Switch workspace** and pick it: your browser opens to sign in to that workspace, and
-the panel uses it once you return. A key or access token set in Studio's environment
+the panel uses it once you return. If that sign-in comes back for a different
+workspace, nothing changes and your earlier sign-in stays. A key or access token set in Studio's environment
 (such as `HEYGEN_ACCESS_TOKEN`) comes before a sign-in, so Studio can't switch away from
 it. If a first share stopped before its link was made, the project stays with the
 workspace it started in: the panel names that workspace, and **Create share link**
-works again after you switch back to it.
+works again after you switch back to it. If you no longer have access to that
+workspace, you need access to it again to finish that share.
 
 Choose who can access the project, then choose **Create share link**. Studio finishes
 saving pending edits before it renders and uploads the project. The five free shared-project allowance is the same allowance used by

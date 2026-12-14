@@ -198,6 +198,16 @@ it("sends an unfinished first share back to the workspace it started in", async 
   expect(calls).toEqual([{ action: "login", space: "team2" }]);
 });
 
+it("asks for the workspace an unfinished first share started in when this sign-in can't open it", async () => {
+  snapshot.spaces.push({ ...snapshot.spaces[0]!, id: "team2", name: "Brand studio", bound: false });
+  snapshot.share = { ...snapshot.share, spaceId: "gone" };
+  await mount();
+  expect(host.textContent).toContain("started in a workspace this sign-in can’t open");
+  expect(host.textContent).not.toContain("Sign in with an accessible workspace");
+  expect(button("Brand studio")).toBeUndefined();
+  expect(button("Create share link")?.disabled).toBe(true);
+});
+
 it("follows the signed-in workspace when another sign-in changed it", async () => {
   snapshot.spaces.push({ ...snapshot.spaces[0]!, id: "team2", name: "Brand studio", bound: false });
   await mount();

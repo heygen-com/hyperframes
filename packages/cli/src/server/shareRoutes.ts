@@ -15,7 +15,7 @@ import {
 } from "@hyperframes/share/projectSnapshot.mjs";
 import type { ShareService } from "../share/service.js";
 import { shareError } from "../share/errors.js";
-import { CliUsageError } from "../utils/commandResult.js";
+import { signInToWorkspace, switchRefused } from "./shareSwitch.js";
 import { localShareRequestAllowed } from "./shareBoundary.js";
 import { trackShareInteraction } from "../share/telemetry.js";
 import { shareEventInput } from "./shareEvents.js";
@@ -118,24 +118,14 @@ const defaultCreate: CreateService = async (path, progress) =>
   });
 
 async function defaultLogin(workspaceHint?: string): Promise<void> {
-  if (workspaceHint) {
-    const { resolveCredential } = await import("../auth/resolver.js");
-    const used = await resolveCredential().catch(() => null);
-    if (used && !used.source.startsWith("file")) throw notSwitched();
-  }
+  if (workspaceHint) return signInToWorkspace(workspaceHint);
   const { startAuthorizationCodeFlow } = await import("../auth/oauth.js");
-  await startAuthorizationCodeFlow({ timeoutMs: 300_000, workspaceHint });
+  await startAuthorizationCodeFlow({ timeoutMs: 300_000 });
 }
-
-const notSwitched = () =>
-  new CliUsageError(
-    "Sharing still uses another workspace: a key or token set for this Studio comes before a sign-in here.",
-    { code: "workspace_not_switched" },
-  );
 
 async function assertSignedInTo(sharing: ShareService, space: string) {
   const spaces = await sharing.spaces();
-  if (!spaces.some((item) => item.bound && item.space_id === space)) throw notSwitched();
+  if (!spaces.some((item) => item.bound && item.space_id === space)) throw switchRefused("moved");
 }
 
 export function mountShareRoutes(
@@ -321,10 +311,10 @@ export function mountShareRoutes(
         session.reset();
       }
       const sharing = await session.get();
-      if (input.action === "login" && input.space) await assertSignedInTo(sharing, input.space);
       const result = await executeAction(sharing, input);
       jobOwner = shareSessionKey(await sharing.checkSession());
       current.result = await presentPortableShare(projectDir, result);
+      if (input.action === "login" && input.space) await assertSignedInTo(sharing, input.space);
       current.state = "done";
     } catch (error) {
       current.error = await presentError(error, token);
