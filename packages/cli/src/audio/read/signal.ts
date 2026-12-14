@@ -26,6 +26,7 @@ export const asSignal = (samples: Float32Array, sampleRate = READ_RATE): AudioSi
 });
 
 export function mixed(tracks: readonly Float32Array[]): Float32Array {
+  if (tracks.length === 1) return tracks[0]!;
   const length = Math.max(0, ...tracks.map((t) => t.length));
   const sum = new Float32Array(length);
   for (const track of tracks) for (let i = 0; i < track.length; i++) sum[i]! += track[i]!;
