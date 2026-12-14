@@ -193,12 +193,9 @@ async function verify(credential: ResolvedCredential): Promise<VerifiedStatus> {
     // a rotated refresh_token forward (defends against IdPs that
     // invalidate the old RT on every refresh).
     onUnauthenticatedRefresh: async (rt) =>
-      await refreshTokens(
-        rt,
-        credential.type === "oauth" && credential.storeGeneration
-          ? { expectedGeneration: credential.storeGeneration }
-          : {},
-      ),
+      credential.type === "oauth" && credential.storeGeneration
+        ? await refreshTokens(rt, { expectedGeneration: credential.storeGeneration })
+        : await refreshTokens(rt),
   });
   const persistedUser = await loadPersistedUser(credential);
   try {

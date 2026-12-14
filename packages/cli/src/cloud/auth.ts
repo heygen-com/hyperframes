@@ -57,10 +57,11 @@ export async function refreshIfNeeded(
   if (!credential.refreshable || !credential.refresh_token) return credential;
   let fresh;
   try {
-    fresh = await refreshTokens(
-      credential.refresh_token,
-      credential.storeGeneration ? { expectedGeneration: credential.storeGeneration } : undefined,
-    );
+    fresh = credential.storeGeneration
+      ? await refreshTokens(credential.refresh_token, {
+          expectedGeneration: credential.storeGeneration,
+        })
+      : await refreshTokens(credential.refresh_token);
   } catch (err) {
     if (opts.envFallback === false) throw err;
     return await afterRefreshFailure(err, credential.refresh_token);
@@ -95,10 +96,13 @@ export async function forceRefreshCredentials(): Promise<void> {
   if (credential.type !== "oauth" || credential.source === "env_oauth") return;
   try {
     if (!credential.refresh_token) throw ErrLoginExpired();
-    await refreshTokens(
-      credential.refresh_token,
-      credential.storeGeneration ? { expectedGeneration: credential.storeGeneration } : undefined,
-    );
+    if (credential.storeGeneration) {
+      await refreshTokens(credential.refresh_token, {
+        expectedGeneration: credential.storeGeneration,
+      });
+    } else {
+      await refreshTokens(credential.refresh_token);
+    }
   } catch (err) {
     await afterRefreshFailure(err, credential.refresh_token);
   }
