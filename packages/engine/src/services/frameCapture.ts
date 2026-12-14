@@ -3613,16 +3613,22 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
   const requestsInFlight = new Set<unknown>();
   session.requestsInFlight = requestsInFlight;
   const sameOriginPrefix = `${serverUrl}/`;
-  const scriptPathDigest = (u: string) =>
-    createHash("sha1").update(u.replace(QUERY_OR_FRAGMENT, "")).digest("base64");
+  const frameIdOf = (frame: unknown): string => {
+    const f = frame as { _id?: string; id?: string } | null | undefined;
+    return f?._id ?? f?.id ?? "";
+  };
+  const isMainFrameRequest = (request: HTTPRequest): boolean => {
+    const reqFrame = request.frame?.();
+    const mainFrame = page.mainFrame?.();
+    if (!reqFrame || !mainFrame) return true;
+    const reqId = frameIdOf(reqFrame);
+    const mainId = frameIdOf(mainFrame);
+    return reqFrame === mainFrame || (reqId !== "" && reqId === mainId);
+  };
   const scriptSourceKey = (frameId: string, u: string) =>
     createHash("sha1")
       .update(`${frameId}\0${u.replace(FRAGMENT_ONLY, "")}`)
       .digest("base64");
-  const requestFrameId = (request: HTTPRequest): string => {
-    const frame = request.frame?.() as { _id?: string; id?: string } | null | undefined;
-    return frame?._id ?? frame?.id ?? "";
-  };
   const requestScriptUrls = (request: HTTPRequest, responseUrl?: string): string[] => {
     const urls: string[] = [];
     const seen = new Set<string>();
@@ -3642,6 +3648,11 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
     HTTPRequest,
     Array<{ kept: string; frame: ThrowSiteFrame | undefined }>
   >();
+  const clearAllPendingInFlight = () => {
+    inFlightScriptRequests.clear();
+    inFlightScriptKeys.clear();
+    pendingByRequest.clear();
+  };
   const clearInFlightScript = (request: HTTPRequest) => {
     const keys = inFlightScriptKeys.get(request);
     if (keys) {
@@ -3662,11 +3673,12 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
   page.on("request", (request) => {
     if (counted(request)) requestsInFlight.add(request);
     if (
+      isMainFrameRequest(request) &&
       request.resourceType() === "script" &&
       request.url().startsWith(sameOriginPrefix) &&
       inFlightScriptKeys.size < SERVED_SCRIPTS_MAX
     ) {
-      const frameId = requestFrameId(request);
+      const frameId = frameIdOf(request.frame?.());
       const keys = requestScriptUrls(request).map((u) => scriptSourceKey(frameId, u));
       inFlightScriptKeys.set(request, keys);
       for (const key of keys) {
@@ -3690,39 +3702,12 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
     if (counted(request)) recordFailedRequest(session, request);
   });
 
-  const servedScriptPathDigests = new Set<string>();
-  const servedScriptVariants = new Map<string, Set<string>>();
-  const servedScriptKeys = new Set<string>();
-  const recordServedScript = (frameId: string, scriptUrl: string): boolean => {
-    const pathDigest = scriptPathDigest(scriptUrl);
-    if (
-      servedScriptPathDigests.size >= SERVED_SCRIPTS_MAX &&
-      !servedScriptPathDigests.has(pathDigest)
-    ) {
-      session.tooManyServedScripts = true;
-      return false;
-    }
-    servedScriptPathDigests.add(pathDigest);
-    const key = scriptSourceKey(frameId, scriptUrl);
-    let variants = servedScriptVariants.get(pathDigest);
-    if (!variants) {
-      variants = new Set();
-      servedScriptVariants.set(pathDigest, variants);
-    }
-    if (variants.has(key)) {
-      variants.delete(key);
-    } else if (variants.size >= PAGE_LIST_MAX) {
-      const oldest = variants.values().next().value;
-      if (oldest !== undefined) {
-        variants.delete(oldest);
-        servedScriptKeys.delete(oldest);
-      }
-    }
-    variants.add(key);
-    servedScriptKeys.add(key);
-    return true;
-  };
+  const servedScriptUrlDigests = new Set<string>();
+  const digest = (url: string) =>
+    createHash("sha1").update(url.replace(QUERY_OR_FRAGMENT, "")).digest("base64");
+  const projectScripts = { has: (url: string) => servedScriptUrlDigests.has(digest(url)) };
   const contextFrameIds = new Map<number, string>();
+  let mainDefaultContextId: number | undefined;
   let runtimeClient: CDPSession | undefined;
   const recordAttributedPageError = (error: string, frame: ThrowSiteFrame | undefined) => {
     const kept = boundedPageText(error);
@@ -3803,10 +3788,18 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
         responseUrl.startsWith(sameOriginPrefix) &&
         (status < 300 || status === 304)
       ) {
-        const frameId = requestFrameId(request);
         let recorded = false;
         for (const scriptUrl of requestScriptUrls(request, responseUrl)) {
-          if (recordServedScript(frameId, scriptUrl)) recorded = true;
+          const served = digest(scriptUrl);
+          if (
+            servedScriptUrlDigests.size < SERVED_SCRIPTS_MAX ||
+            servedScriptUrlDigests.has(served)
+          ) {
+            servedScriptUrlDigests.add(served);
+            recorded = true;
+          } else {
+            session.tooManyServedScripts = true;
+          }
         }
         if (recorded && pending) {
           for (const item of pending) recordAttributedPageError(item.kept, item.frame);
@@ -3842,41 +3835,54 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
   // Unlike the pageerror Error, this keeps the script URL of syntax errors and thrown non-errors.
   runtimeClient = await getCdpSession(page);
   runtimeClient.on("Runtime.executionContextCreated", ({ context }) => {
-    const frameId = (context.auxData as { frameId?: unknown } | undefined)?.frameId;
+    const aux = context.auxData as { frameId?: unknown; isDefault?: unknown } | undefined;
+    const frameId = aux?.frameId;
     if (typeof frameId === "string" && frameId) {
       if (contextFrameIds.size >= SERVED_SCRIPTS_MAX && !contextFrameIds.has(context.id)) {
         const oldest = contextFrameIds.keys().next().value;
         if (oldest !== undefined) contextFrameIds.delete(oldest);
       }
       contextFrameIds.set(context.id, frameId);
+      const mainId = frameIdOf(page.mainFrame?.());
+      if (aux?.isDefault === true && mainId !== "" && frameId === mainId) {
+        if (mainDefaultContextId !== undefined && mainDefaultContextId !== context.id) {
+          clearAllPendingInFlight();
+        }
+        mainDefaultContextId = context.id;
+      }
     }
   });
   runtimeClient.on("Runtime.executionContextDestroyed", ({ executionContextId }) => {
     contextFrameIds.delete(executionContextId);
+    if (executionContextId === mainDefaultContextId) {
+      mainDefaultContextId = undefined;
+      clearAllPendingInFlight();
+    }
   });
   runtimeClient.on("Runtime.executionContextsCleared", () => {
     contextFrameIds.clear();
+    mainDefaultContextId = undefined;
+    clearAllPendingInFlight();
   });
   runtimeClient.on("Runtime.exceptionThrown", ({ exceptionDetails }) => {
     const candidate = pageErrorCandidate(exceptionDetails);
     if (!candidate) return;
+    if (candidate.urls.some((u) => isOwnedScriptUrl(u, projectScripts))) {
+      const frame = (exceptionDetails.stackTrace?.callFrames ?? []).find((f) =>
+        isOwnedScriptUrl(f.url, projectScripts),
+      );
+      recordAttributedPageError(candidate.error, frame);
+      return;
+    }
     const excFrameId =
       exceptionDetails.executionContextId === undefined
         ? ""
         : (contextFrameIds.get(exceptionDetails.executionContextId) ??
           `ctx:${exceptionDetails.executionContextId}`);
-    const frameProjectScripts = {
-      has: (u: string) => servedScriptKeys.has(scriptSourceKey(excFrameId, u)),
-    };
-    if (candidate.urls.some((u) => isOwnedScriptUrl(u, frameProjectScripts))) {
-      const frame = (exceptionDetails.stackTrace?.callFrames ?? []).find((f) =>
-        isOwnedScriptUrl(f.url, frameProjectScripts),
-      );
-      recordAttributedPageError(candidate.error, frame);
-      return;
-    }
-    // page.on("response") waits for ExtraInfo on the page session, so an early script throw can
-    // beat it; hold throws matching an in-flight script request in the same frame until it loads.
+    const mainId = frameIdOf(page.mainFrame?.());
+    if (mainId !== "" && excFrameId !== mainId) return;
+    // page.on("response") waits for ExtraInfo on the page session, so a top-level script throw
+    // can beat it; hold throws matching an in-flight main-frame script request until it loads.
     bufferPendingPageError(
       excFrameId,
       candidate.error,

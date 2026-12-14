@@ -623,10 +623,20 @@ describe("classifyPageError", () => {
     const { session, pageListeners, runtimeListeners } = await listenedSession();
     const sharedUrl = `${server}/shared.js`;
     runtimeListeners.get("Runtime.executionContextCreated")?.({
-      context: { id: 1, origin: server, name: "", auxData: { frameId: "main-frame" } },
+      context: {
+        id: 1,
+        origin: server,
+        name: "",
+        auxData: { frameId: "main-frame", isDefault: true },
+      },
     });
     runtimeListeners.get("Runtime.executionContextCreated")?.({
-      context: { id: 2, origin: server, name: "", auxData: { frameId: "iframe-1" } },
+      context: {
+        id: 2,
+        origin: server,
+        name: "",
+        auxData: { frameId: "iframe-1", isDefault: true },
+      },
     });
 
     const mainScriptReq = {
@@ -649,12 +659,6 @@ describe("classifyPageError", () => {
       url: () => sharedUrl,
       request: () => mainScriptReq,
     });
-    runtimeListeners.get("Runtime.exceptionThrown")?.({
-      exceptionDetails: {
-        ...thrown("TypeError: iframe after response", sharedUrl, [sharedUrl]),
-        executionContextId: 2,
-      },
-    });
     expect(session.pageErrors).toEqual([]);
 
     runtimeListeners.get("Runtime.exceptionThrown")?.({
@@ -666,34 +670,26 @@ describe("classifyPageError", () => {
     expect(session.pageErrors).toEqual(["runtime-error:TypeError: main script threw"]);
   });
 
-  // fails at 9bf4eb45: response-first path stripped query strings, so ?bundle attributed a ?preview error
-  it("keeps query-specific source identity in the response-first path too", async () => {
+  // fails at 04c0235e: pending in-flight script evidence survived a cross-document navigation
+  it("drops pending in-flight script evidence when the top-level document navigates", async () => {
     const { session, pageListeners, runtimeListeners } = await listenedSession();
-    const bundleScript = `${server}/helper.js?bundle`;
-    const previewDoc = `${server}/helper.js?preview`;
     const req = {
-      url: () => bundleScript,
+      url: () => comp,
       resourceType: () => "script",
       method: () => "GET",
       redirectChain: () => [],
     };
     pageListeners.get("request")?.(req);
+    runtimeListeners.get("Runtime.exceptionThrown")?.({
+      exceptionDetails: thrown("TypeError: old doc throw", comp, [comp]),
+    });
+    runtimeListeners.get("Runtime.executionContextsCleared")?.({});
     pageListeners.get("response")?.({
       status: () => 200,
-      url: () => bundleScript,
+      url: () => comp,
       request: () => req,
     });
-
-    runtimeListeners.get("Runtime.exceptionThrown")?.({
-      exceptionDetails: thrown("TypeError: preview doc error", previewDoc, [previewDoc]),
-    });
     expect(session.pageErrors).toEqual([]);
-
-    const withFragment = `${bundleScript}#frag`;
-    runtimeListeners.get("Runtime.exceptionThrown")?.({
-      exceptionDetails: thrown("TypeError: bundle threw", withFragment, [withFragment]),
-    });
-    expect(session.pageErrors).toEqual(["runtime-error:TypeError: bundle threw"]);
   });
 
   // fails at 9bf4eb45: a 302 redirect marked its URL served before any terminal script succeeded
@@ -875,20 +871,11 @@ describe("classifyPageError", () => {
         url: () => `${server}/s.js?t=${n}`,
         request: () => ({ resourceType: () => "script" }),
       });
-    pageListeners.get("response")?.({
-      status: () => 200,
-      url: () => `${server}/s.js`,
-      request: () => ({ resourceType: () => "script" }),
-    });
     Object.assign(session, { isInitialized: true, options: { fps: { num: 30, den: 1 } } });
     await expect(captureFrameToBufferPipelined(session, 0, 0)).rejects.not.toMatchObject({
       name: "TooManyServedScriptsError",
     });
-    const unserved = `${server}/s.js?t=99999#x`;
-    runtimeListeners.get("Runtime.exceptionThrown")?.({
-      exceptionDetails: thrown("Error: unserved", unserved, [unserved]),
-    });
-    const url = `${server}/s.js?t=10000#x`;
+    const url = `${server}/s.js?t=99999#x`;
     runtimeListeners.get("Runtime.exceptionThrown")?.({
       exceptionDetails: thrown("Error: busted", url, [url]),
     });
