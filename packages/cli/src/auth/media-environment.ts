@@ -35,7 +35,10 @@ export async function withMediaAuthEnvironment<T>(run: (env: NodeJS.ProcessEnv) 
   ) {
     const refreshToken = credential.refresh_token;
     const refreshed = credential.storeGeneration
-      ? refreshTokens(refreshToken, { expectedGeneration: credential.storeGeneration })
+      ? refreshTokens(refreshToken, {
+          expectedGeneration: credential.storeGeneration,
+          expectedAccessToken: credential.access_token,
+        })
       : refreshTokens(refreshToken);
     credential = await refreshed.then(
       () => resolveCredential(),

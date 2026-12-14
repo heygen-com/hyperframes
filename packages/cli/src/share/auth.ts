@@ -60,6 +60,7 @@ async function shareCredential(refused?: string) {
     if (credential.storeGeneration) {
       await refreshTokens(credential.refresh_token, {
         expectedGeneration: credential.storeGeneration,
+        expectedAccessToken: credential.access_token,
       });
     } else {
       await refreshTokens(credential.refresh_token);
