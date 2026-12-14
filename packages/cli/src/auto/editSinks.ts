@@ -101,8 +101,7 @@ export const gsapKey = (name: string): boolean => TWEEN_KEYS.has(name);
 const TWEEN_NESTED = words("css startAt defaults keyframes");
 
 /** A key whose value is itself a list of a tween's properties: its css, its start, or one of its keyframes. */
-const nestedKey = (name: string): boolean =>
-  TWEEN_NESTED.has(name) || /^\d+(\.\d+)?%$/.test(name);
+const nestedKey = (name: string): boolean => TWEEN_NESTED.has(name) || /^\d+(\.\d+)?%$/.test(name);
 
 const FRAME_OWN = words("ease easeEach");
 
