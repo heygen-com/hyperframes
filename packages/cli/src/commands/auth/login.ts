@@ -34,12 +34,10 @@ import {
   AuthClient,
   assertOAuthConfiguredOrExit,
   clearUserInfo,
-  deleteStore,
   hasPreservedUnknownData,
   isAuthError,
   isHeaderSafe,
   isUserInfoEmpty,
-  readStore,
   revokeTokens,
   saveUserInfo,
   persistVerifiedOAuthSession,
@@ -51,8 +49,8 @@ import {
   savePendingDeviceLogin,
   startDeviceAuthorizationFlow,
   toStoredUserInfo,
+  updateStore,
   userDisplayName,
-  writeStore,
   type Credentials,
   type IssuedDeviceAuthorization,
   type UserInfo,
@@ -371,14 +369,16 @@ async function runApiKeyLogin(inlineKey: string): Promise<void> {
     failCommand();
   }
 
-  const previous = await snapshotStore();
-  const next: Credentials = { ...previous, api_key: key };
-  await writeStore(next);
+  let previous: Credentials = {};
+  await updateStore(async (read) => {
+    previous = await snapshot(read);
+    return { ...previous, api_key: key };
+  });
 
   const user = await verifyAndReport(key);
   if (!user) {
     trackAuthLoginFailed("api_key", "rejected");
-    await rollback(previous);
+    await rollback(previous, key);
     failCommand();
   }
   const who = telemetryIdentity(user);
@@ -386,35 +386,35 @@ async function runApiKeyLogin(inlineKey: string): Promise<void> {
   trackAuthLoginCompleted("api_key", who?.distinctId);
 }
 
-async function snapshotStore(): Promise<Credentials> {
+async function snapshot(read: () => Promise<{ credentials: Credentials }>): Promise<Credentials> {
   try {
-    const { credentials } = await readStore();
+    const { credentials } = await read();
     return { ...credentials };
   } catch {
     return {};
   }
 }
 
-async function rollback(previous: Credentials): Promise<void> {
+async function rollback(previous: Credentials, rejected: string): Promise<void> {
+  // Restore the prior state; an unknown/foreign top-level key another CLI owns
+  // is re-emitted with it. Nothing worth keeping: delete, so the rejected key is not resolved.
+  const keep = previous.api_key || previous.oauth || hasPreservedUnknownData(previous);
+  let undone = false;
   try {
-    if (previous.api_key || previous.oauth || hasPreservedUnknownData(previous)) {
-      // Restore the prior state. This branch also covers the case where
-      // the only prior content was an unknown/foreign top-level key (a
-      // future credential another CLI owns): writing `previous` back
-      // re-emits that key, so the rollback doesn't clobber cross-CLI data
-      // the file had before this login attempt.
-      await writeStore(previous);
-      console.error(c.dim("Rolled back to the previous credential."));
-    } else {
-      // No prior credential and nothing worth preserving — restore true
-      // absence. Leaving the rejected key on disk would make the next
-      // `auth status` / command silently resolve a known-bad key.
-      await deleteStore();
-      console.error(c.dim("Removed the rejected credential."));
-    }
+    await updateStore(async (read) => {
+      // Another sign-in since this one replaced the key: theirs stands.
+      if ((await snapshot(read)).api_key !== rejected) return undefined;
+      undone = true;
+      return keep ? previous : null;
+    });
   } catch (err) {
     console.error(c.error(`Failed to roll back: ${terminalLines((err as Error).message)}`));
+    return;
   }
+  if (!undone) return;
+  console.error(
+    c.dim(keep ? "Rolled back to the previous credential." : "Removed the rejected credential."),
+  );
 }
 
 // Returns the verified user on success (so the caller can attribute the

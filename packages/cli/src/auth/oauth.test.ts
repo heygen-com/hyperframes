@@ -797,6 +797,30 @@ describe("auth/oauth", () => {
       expect(onDisk.future_root_field).toEqual({ keep: true });
     });
 
+    it("does not save over a sign-in or sign-out that landed after it started", async () => {
+      const { storeGeneration } = await import("./store.js");
+      const path = (await import("./paths.js")).credentialPath();
+      await fs.writeFile(path, JSON.stringify({ oauth: { access_token: "old-at" } }), {
+        mode: 0o600,
+      });
+      const started = await storeGeneration();
+      const late = () =>
+        persistVerifiedOAuthSession(
+          { access_token: "late-at", refresh_token: "late-rt" },
+          { email: "late@example.com" },
+          { expectedGeneration: started },
+        );
+
+      const newer = JSON.stringify({ oauth: { access_token: "newer-at" } });
+      await fs.writeFile(path, newer, { mode: 0o600 });
+      await expect(late()).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+      expect(await fs.readFile(path, "utf8")).toBe(newer);
+
+      await fs.rm(path);
+      await expect(late()).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+      await expect(fs.stat(path)).rejects.toMatchObject({ code: "ENOENT" });
+    });
+
     it("recovers a corrupt credential file before installing a verified session", async () => {
       const path = (await import("./paths.js")).credentialPath();
       await fs.writeFile(path, "{not-json", { mode: 0o600 });

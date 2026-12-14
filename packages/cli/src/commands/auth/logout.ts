@@ -16,8 +16,8 @@ import {
   clearOAuth,
   configDir,
   credentialPath,
-  deleteStore,
   readStore,
+  updateStore,
   revokeTokens,
 } from "../../auth/index.js";
 import { c } from "../../ui/colors.js";
@@ -54,7 +54,7 @@ export default defineCommand({
       console.log(c.success("✓ OAuth session removed. API key retained."));
       return;
     }
-    await deleteStore();
+    await updateStore(async () => null);
     console.log(c.success(`✓ Signed out. Removed ${terminalText(credentialPath())}.`));
   },
 });

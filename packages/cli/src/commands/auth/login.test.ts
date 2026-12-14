@@ -21,6 +21,7 @@ const verifyState = vi.hoisted(
       reject: boolean;
       detail: string;
       user: Record<string, unknown>;
+      whileChecking?: () => Promise<void>;
     },
 );
 
@@ -94,6 +95,7 @@ vi.mock("../../auth/index.js", async (orig) => {
   const actual = await orig<typeof import("../../auth/index.js")>();
   class MockAuthClient {
     async getCurrentUser(credential: { access_token?: string }): Promise<Record<string, unknown>> {
+      await verifyState.whileChecking?.();
       if (verifyState.reject) {
         const { ErrUnauthenticated: rej } = await import("../../auth/errors.js");
         throw rej(verifyState.detail);
@@ -157,6 +159,7 @@ describe("auth login", () => {
     dir = envFixture.dir;
     terminal.unattended = false;
     verifyState.reject = false;
+    verifyState.whileChecking = undefined;
     verifyState.detail = "invalid token";
     verifyState.user = { email: "alice@example.com" };
     deviceChallenge.verificationUriComplete = undefined;
@@ -210,6 +213,16 @@ describe("auth login", () => {
 
     const { credentials } = await readStore();
     expect(credentials.api_key).toBe("hg_previous_good");
+  });
+
+  it("leaves a sign-in made while a rejected key was checked in place of rolling back", async () => {
+    await writeStore({ api_key: "hg_previous_good" });
+    verifyState.reject = true;
+    verifyState.whileChecking = () => writeStore({ api_key: "hg_signed_in_meanwhile" });
+    await expect(runLogin("hg_newbadkey99")).rejects.toThrow(CliRuntimeError);
+
+    const { credentials } = await readStore();
+    expect(credentials.api_key).toBe("hg_signed_in_meanwhile");
   });
 
   it("persists the key on a successful login", async () => {
