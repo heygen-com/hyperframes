@@ -356,7 +356,7 @@ async function runApiKeyLogin(inlineKey: string): Promise<void> {
     failCommand();
   }
 
-  const user = await verifyApiKey(key, started);
+  const user = await fetchVerifiedUser(key, started);
   if (!user) {
     trackAuthLoginFailed("api_key", "rejected");
     failCommand();
@@ -399,7 +399,7 @@ async function persistVerifiedApiKey(key: string, user: UserInfo, started: strin
 // Returns the verified user on success, or null when the backend rejects the
 // key (disk untouched). Transient network/5xx errors still save the key when
 // no newer login intervened, then propagate.
-async function verifyApiKey(key: string, started: string): Promise<UserInfo | null> {
+async function fetchVerifiedUser(key: string, started: string): Promise<UserInfo | null> {
   const client = new AuthClient();
   try {
     return await client.getCurrentUser({
