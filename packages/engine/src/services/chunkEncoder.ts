@@ -17,6 +17,8 @@ import {
   openSync,
   readFileSync,
   readdirSync,
+  renameSync,
+  rmSync,
   statSync,
   writeFileSync,
   writeSync,
@@ -1123,6 +1125,20 @@ export async function packageHls(
   };
 }
 
+function moveWithoutSecondCopy(from: string, to: string): void {
+  try {
+    renameSync(from, to);
+  } catch {
+    // Rename cannot cross filesystems (EXDEV); copy, then drop the source.
+    copyFileSync(from, to);
+    try {
+      rmSync(from, { force: true });
+    } catch {
+      // The output is complete; a source that cannot be removed is only a leftover.
+    }
+  }
+}
+
 export async function applyFaststart(
   inputPath: string,
   outputPath: string,
@@ -1135,7 +1151,7 @@ export async function applyFaststart(
   // WebM and MOV don't need it — skip the re-mux.
   if (/\.(webm|mov)$/i.test(outputPath)) {
     if (inputPath !== outputPath) {
-      copyFileSync(toWin32LongPath(inputPath), toWin32LongPath(outputPath));
+      moveWithoutSecondCopy(toWin32LongPath(inputPath), toWin32LongPath(outputPath));
     }
     return { success: true, outputPath, durationMs: 0 };
   }
