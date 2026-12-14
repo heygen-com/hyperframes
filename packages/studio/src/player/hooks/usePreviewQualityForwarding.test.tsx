@@ -11,6 +11,7 @@ import { usePreviewQualityForwarding } from "./usePreviewQualityForwarding";
 afterEach(() => {
   document.body.innerHTML = "";
   usePlayerStore.getState().setPreviewQuality(1);
+  usePlayerStore.getState().setPreviewCopiesRetryShown(false);
 });
 
 function mount(frame: { postMessage: (message: unknown) => void } | null) {
@@ -45,6 +46,21 @@ describe("usePreviewQualityForwarding", () => {
     const before = postMessage.mock.calls.length;
     act(() => usePlayerStore.getState().retryPreviewCopies());
     expect(actions(postMessage).slice(before)).toEqual(["retry-preview-copies"]);
+  });
+
+  it("tells the preview whether the app shows Retry for failed copies", () => {
+    const postMessage = vi.fn();
+    mount({ postMessage });
+    expect(postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ action: "set-preview-quality", retry: false }),
+      "*",
+    );
+
+    act(() => usePlayerStore.getState().setPreviewCopiesRetryShown(true));
+    expect(postMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ action: "set-preview-quality", level: 1, retry: true }),
+      "*",
+    );
   });
 
   it("asks the preview for its facts each time they are requested", () => {

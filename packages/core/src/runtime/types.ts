@@ -55,6 +55,7 @@ type RuntimeBridgeControlMessageBase = {
   slow?: boolean;
   scale?: number;
   level?: number;
+  retry?: boolean;
   on?: boolean;
   playbackRate?: number;
   target?: HfColorGradingTarget | PreviewTarget | string | null;

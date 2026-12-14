@@ -7156,8 +7156,8 @@ export function initSandboxRuntimeModular(): void {
         },
       });
     },
-    onSetPreviewQuality: (level) => {
-      setPreviewQuality(level);
+    onSetPreviewQuality: (level, offersRetry) => {
+      setPreviewQuality(level, offersRetry);
       setMotionBlurPreviewQuality(level);
     },
     onSetCopiesAhead: (on) => setCopiesAhead(on, () => clock.isPlaying()),

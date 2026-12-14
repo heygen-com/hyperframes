@@ -207,8 +207,8 @@ export function createPreviewMessageHandler(
       return handleStateMessage(deps, iframe, data.isPlaying === true, enriched);
     if (applyStoreReport(data)) return;
     if (data.type === "ready") {
-      const level = usePlayerStore.getState().previewQuality;
-      postRuntimeControlMessage(iframe?.contentWindow, "set-preview-quality", { level });
+      const { previewQuality: level, previewCopiesRetryShown: retry } = usePlayerStore.getState();
+      postRuntimeControlMessage(iframe?.contentWindow, "set-preview-quality", { level, retry });
       return;
     }
     if (data.type !== "timeline") return;

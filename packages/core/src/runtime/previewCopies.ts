@@ -2,7 +2,7 @@ import { wallClearTimeout, wallSetTimeout } from "./wallClock";
 import { postRuntimeMessage } from "./bridge";
 import { noteCopyEnd, noteCopyStarted } from "./previewTrouble";
 
-type CopyState = {
+export type CopyState = {
   state: "making" | "ready" | "failed";
   progress: number | null;
   light: boolean;
@@ -94,8 +94,13 @@ export function dropCopy(el: HTMLMediaElement): void {
   scheduleReport();
 }
 
-export function failedCopyElements(): HTMLMediaElement[] {
-  return [...copies].filter(([, copy]) => copy.state === "failed").map(([el]) => el);
+export function failedCopies(): Array<[HTMLMediaElement, CopyState]> {
+  return [...copies].filter(([, copy]) => copy.state === "failed");
+}
+
+/** Whether a copy that fails is listed for Retry: lighter copies only while they are being counted. */
+export function retryReaches(light: boolean): boolean {
+  return !light || reporting;
 }
 
 /** True when every lighter copy wanted at this level is ready; true when none are wanted. */

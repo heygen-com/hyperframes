@@ -38,8 +38,8 @@ index of the global `~/.media` cache, where resolved media can be found again ac
 not a file manager, so files cannot be deleted or replaced from that view.
 
 If a large video is still preparing a preview or proxy, wait for that process before judging playback performance.
-When the preview server has too many copies to make at once, a clip that waits more than two minutes for its copy
-plays its own file and asks again later; **Retry** asks again at once.
+If the preview server's copy queue stays full, an app that shows **Retry** for failed copies stops waiting after
+two minutes and offers Retry; anywhere else the preview keeps waiting for the copy.
 
 ## Add a Catalog item
 
