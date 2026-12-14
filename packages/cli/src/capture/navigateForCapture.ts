@@ -38,6 +38,7 @@ export interface CaptureGotoOptions {
 
 export interface CaptureGotoPage<TResponse = unknown> {
   goto(url: string, options: CaptureGotoOptions): Promise<TResponse>;
+  setCacheEnabled(enabled: boolean): Promise<void>;
 }
 
 export interface NavigateForCaptureResult<TResponse = unknown> {
@@ -47,16 +48,20 @@ export interface NavigateForCaptureResult<TResponse = unknown> {
   fellBackFromNetworkIdle: boolean;
 }
 
-export function networkIdleAttemptTimeoutMs(totalTimeoutMs: number): number {
-  return Math.min(NETWORK_IDLE_ATTEMPT_MS, Math.max(0, totalTimeoutMs));
+export function networkIdleAttemptTimeoutMs(
+  totalTimeoutMs: number,
+  attemptMs = NETWORK_IDLE_ATTEMPT_MS,
+): number {
+  return Math.min(attemptMs, Math.max(0, totalTimeoutMs));
 }
 
 export async function navigateForCapture<TResponse>(
   page: CaptureGotoPage<TResponse>,
   url: string,
   totalTimeoutMs: number,
+  networkIdleAttemptMs = NETWORK_IDLE_ATTEMPT_MS,
 ): Promise<NavigateForCaptureResult<TResponse>> {
-  const networkIdleTimeoutMs = networkIdleAttemptTimeoutMs(totalTimeoutMs);
+  const networkIdleTimeoutMs = networkIdleAttemptTimeoutMs(totalTimeoutMs, networkIdleAttemptMs);
   try {
     const response = await page.goto(url, {
       waitUntil: "networkidle2",
@@ -75,11 +80,13 @@ export async function navigateForCapture<TResponse>(
   }
 
   const fallbackTimeoutMs = totalTimeoutMs - networkIdleTimeoutMs;
+  await page.setCacheEnabled(false);
   const response = await page
     .goto(url, { waitUntil: "domcontentloaded", timeout: fallbackTimeoutMs })
     .catch((err: unknown) => {
       throw explainProxyRefusal(err, url);
     });
+  await page.setCacheEnabled(true);
   return {
     response,
     waitUntil: "domcontentloaded",

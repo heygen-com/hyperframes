@@ -15,7 +15,13 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import type { Readable } from "node:stream";
-import { isTrustedExecutablePath, readEnv, trustedPathDirs } from "./trustedExecutable.js";
+import {
+  executableIn,
+  isTrustedExecutablePath,
+  pathEntries,
+  readEnv,
+  trustedPathDirs,
+} from "./trustedExecutable.js";
 
 /**
  * Shared FFmpeg/FFprobe binary resolution for every package that shells out
@@ -97,6 +103,23 @@ function runsOnThisMac(candidate: string): boolean {
 }
 
 const skippedX86Binaries = new Map<FfBinaryName, string>();
+const skippedUntrusted = new Map<FfBinaryName, string>();
+
+function noteSkippedUntrusted(name: FfBinaryName): void {
+  const trusted = new Set(trustedPathDirs());
+  for (const dir of pathEntries(readEnv("PATH") ?? "")) {
+    const found = dir && !trusted.has(dir) ? executableIn(dir, name) : undefined;
+    if (found) return void skippedUntrusted.set(name, resolve(found));
+  }
+}
+
+/** Why a `name` on PATH was passed over (it sits inside the project or a node_modules folder), or undefined. */
+export function skippedFfBinaryNote(name: FfBinaryName): string | undefined {
+  const path = skippedUntrusted.get(name);
+  return path === undefined
+    ? undefined
+    : `${path} was not used: a program inside the project or a node_modules folder is never run by name. To use it, set ${ENV_BY_NAME[name]} to its full path.`;
+}
 
 /** The first x86_64-only `name` binary skipped on this Mac, for naming in the "not found" hint. */
 export function getSkippedX86Binary(name: FfBinaryName): string | undefined {
@@ -189,7 +212,9 @@ function findInInstallerPackage(name: FfBinaryName): string | undefined {
 
 // No lookup program (`which`, `where`) runs by name: it could itself come from the project.
 function searchSystem(name: FfBinaryName): string | undefined {
-  return scanPath(name) ?? findInCommonDirsOrInstallerPackage(name);
+  const found = scanPath(name) ?? findInCommonDirsOrInstallerPackage(name);
+  if (!found) noteSkippedUntrusted(name);
+  return found;
 }
 
 function lookupOnSystem(name: FfBinaryName): string | undefined {
@@ -242,7 +267,8 @@ export function findFfBinary(
 export function requireFfBinary(name: FfBinaryName): string {
   const found = findFfBinary(name);
   if (found) return found;
-  const message = `[FFmpeg] ${name} not found. Install FFmpeg or set ${ENV_BY_NAME[name]} to its absolute path.`;
+  const note = skippedFfBinaryNote(name);
+  const message = `[FFmpeg] ${name} not found. Install FFmpeg or set ${ENV_BY_NAME[name]} to its absolute path.${note ? ` ${note}` : ""}`;
   throw Object.assign(new Error(message), { code: "ENOENT" });
 }
 
@@ -251,6 +277,7 @@ export function clearFfBinaryLookupCache(): void {
   pathLookupCache.clear();
   lastMissAt.clear();
   skippedX86Binaries.clear();
+  skippedUntrusted.clear();
 }
 
 const endsAListLine = (text: string) => ["\n", "\r", "\u0000"].some((char) => text.includes(char));

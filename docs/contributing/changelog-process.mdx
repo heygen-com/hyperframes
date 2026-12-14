@@ -47,7 +47,7 @@ The docs changelog lives in `docs/changelog.mdx` and uses Mintlify `<Update>` en
     - Performance or reliability improvements
     - Security fixes
 
-    If the release adds a fix for projects someone else made, the skills launcher must stop starting older releases. In its own PR before the next release, set `CLI_FLOOR` in `skills/hyperframes/scripts/plugin-cli.mjs` to this version, along with the two docs that name it. The release commit can't carry that change.
+    If the release adds a fix for projects someone else made, the skills launcher must stop starting older releases. In its own PR before the next release, set `CLI_FLOOR` in `skills/hyperframes/scripts/plugin-cli.mjs` to this version, along with the two docs that name it, and add the version to `RECEIVED_PROJECT_PROTECTIONS` in `plugin-cli.test.mjs`. That test fails while the floor is older than the newest version listed there. The release commit can't carry that change.
   </Step>
   <Step title="Rerun the release command">
     After review, run the same command again:

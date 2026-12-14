@@ -48,6 +48,8 @@ import { MATTE, told } from "./placements.js";
 import { matteFilled } from "./matteTrack.js";
 import { faceIn } from "./said.js";
 import { escapeHtml } from "./tags.js";
+import { withPagePolicy } from "./pagePolicy.js";
+import { addressesKnown } from "./sameOrigin.js";
 import {
   declared,
   fill,
@@ -532,7 +534,7 @@ export function onCanvas(
 }
 
 /** Rows over the clip in index.html, and the fade each effect leaves with, in the place of what was there. */
-async function laidRows(
+export async function laidRows(
   rows: string[],
   made: Placed[],
   clip: Clip,
@@ -551,6 +553,7 @@ async function laidRows(
     )
     .join("");
   page = page.replace(/^.*window\.__timelines\["main"\] = tl;/m, (line) => fades + line);
+  page = await withPagePolicy(page, await addressesKnown(project));
   await writeProjectFile(project, join(project, "index.html"), page);
 }
 

@@ -96,21 +96,45 @@ jobs:
         with:
           ref: ${{ github.sha }}
       - uses: ./.github/actions/preflight
+      - name: Build shared test prerequisites
+        env:
+          HF_SKIP_DTS: "1"
+        run: |
+          bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
+          bun run --cwd packages/core build
+          bun run --filter @hyperframes/inspector build
+          tar -cf "$RUNNER_TEMP/windows-test-prereqs.tar" \
+            packages/parsers/dist \
+            packages/lint/dist \
+            packages/studio-server/dist \
+            packages/core/dist \
+            packages/core/src/generated \
+            packages/inspector/dist
+      - name: Upload shared test prerequisites
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-test-prereqs
+          path: ${{ runner.temp }}/windows-test-prereqs.tar
+          retention-days: 1
 
   render-windows:
     name: Render on windows-latest
-    needs: [changes, preflight]
+    needs: changes
     # A skipped required check passes, so a failed change detection or preflight must fail it.
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true' || github.event_name == 'workflow_dispatch') }}
     runs-on: windows-latest
     timeout-minutes: 30
+    # Reads this run's jobs to wait for the preflight's prerequisites (scripts/ci/wait-for-job.mjs).
+    permissions:
+      contents: read
+      actions: read
 
     steps:
-      - name: Require change detection and the preflight
-        if: needs.changes.result != 'success' || needs.preflight.result != 'success'
+      - name: Require change detection
+        if: needs.changes.result != 'success'
         shell: bash
         run: |
-          echo "::error::changes=${{ needs.changes.result }} preflight=${{ needs.preflight.result }}; this required check cannot pass."
+          echo "::error::changes=${{ needs.changes.result }}; this required check cannot pass."
           exit 1
 
       - name: Disable Windows Defender real-time monitoring and update its signatures now
@@ -214,16 +238,31 @@ jobs:
         # enables same-drive hardlinks and skips 54-113s MSYS2 tar.exe Actions cache extraction.
         run: bun install --frozen-lockfile --ignore-scripts --linker=hoisted --cache-dir "$env:RUNNER_TEMP\bun-cache"
 
-      # The CLI bundle consumes Engine and Producer from source, but copies the
-      # built Studio, Player and Inspector artifacts. Build only that dependency chain;
-      # cloud adapters, SDK playground, and other publish-only packages are not
-      # exercised by this Windows render smoke test.
+      # The lanes start beside the preflight instead of after it: their setup outlasts it, so this rarely waits.
+      - name: Wait for the preflight's shared test prerequisites
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci/wait-for-job.mjs "Preflight (lint + format)"
+
+      # Reuse the platform-independent JS prerequisites built once in Linux preflight;
+      # build only the remaining render bundle packages (player, studio, cli) on Windows.
+      - name: Download shared test prerequisites
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: windows-test-prereqs
+          path: ${{ runner.temp }}
+
+      - name: Extract shared test prerequisites
+        shell: pwsh
+        run: tar -xf "$env:RUNNER_TEMP\windows-test-prereqs.tar"
+
       - name: Build render prerequisites
         shell: pwsh
+        env:
+          HF_SKIP_DTS: "1"
         run: |
-          bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
-          bun run --cwd packages/core build
-          bun run --filter '@hyperframes/{player,studio,inspector}' build
+          bun run --filter '@hyperframes/{player,studio}' build
           bun run --filter @hyperframes/cli build
 
       # -----------------------------------------------------------------
@@ -413,10 +452,14 @@ jobs:
   # -------------------------------------------------------------------
   test-windows-lane:
     name: "Tests on windows-latest: ${{ matrix.lane }}"
-    needs: [changes, preflight]
+    needs: changes
     if: needs.changes.outputs.code == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     timeout-minutes: 30
+    # Reads this run's jobs to wait for the preflight's prerequisites (scripts/ci/wait-for-job.mjs).
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -424,33 +467,47 @@ jobs:
           # One suite group per runner: Studio's shards, the runtime-contract checks, and the
           # process-heavy Engine and CLI shards never share a runner or wait on another group.
           - lane: studio-1
-            studio_shard: 1/3
+            studio_shard: 1/4
           - lane: studio-2
-            studio_shard: 2/3
+            studio_shard: 2/4
           - lane: studio-3
-            studio_shard: 3/3
+            studio_shard: 3/4
+          - lane: studio-4
+            studio_shard: 4/4
           - lane: core
             packages: --filter @hyperframes/core --filter @hyperframes/player --filter @hyperframes/shader-transitions
           - lane: runtime-contract
             once_checks: true
             runtime_contract: true
-          # Engine and CLI run in quarters with Vitest's --shard so each shard stays well under the
-          # 16-minute step deadline without waiting on runtime_contract or once_checks.
-          - lane: engine-cli-1
-            packages: --filter @hyperframes/engine --filter @hyperframes/cli
-            test_shard: 1/4
+          # Engine and CLI run on separate shard groups so Engine skips CLI-only OpenCV/inspector
+          # setup and every lane lands near the ~7 min render/runtime-contract floor.
+          - lane: engine-1
+            packages: --filter @hyperframes/engine
+            test_shard: 1/2
             process_tests: true
-          - lane: engine-cli-2
-            packages: --filter @hyperframes/engine --filter @hyperframes/cli
-            test_shard: 2/4
+          - lane: engine-2
+            packages: --filter @hyperframes/engine
+            test_shard: 2/2
             process_tests: true
-          - lane: engine-cli-3
-            packages: --filter @hyperframes/engine --filter @hyperframes/cli
-            test_shard: 3/4
+          - lane: cli-1
+            packages: --filter @hyperframes/cli
+            test_shard: 1/5
             process_tests: true
-          - lane: engine-cli-4
-            packages: --filter @hyperframes/engine --filter @hyperframes/cli
-            test_shard: 4/4
+          - lane: cli-2
+            packages: --filter @hyperframes/cli
+            test_shard: 2/5
+            process_tests: true
+          - lane: cli-3
+            packages: --filter @hyperframes/cli
+            test_shard: 3/5
+            process_tests: true
+          - lane: cli-4
+            packages: --filter @hyperframes/cli
+            test_shard: 4/5
+            process_tests: true
+          - lane: cli-5
+            packages: --filter @hyperframes/cli
+            test_shard: 5/5
             process_tests: true
 
     steps:
@@ -468,7 +525,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
-          # Only the engine-cli lanes read an LFS file (engine's ffprobe test parses a producer HDR PNG).
+          # Only the engine and cli lanes read LFS files (producer HDR PNG and test fixtures).
           lfs: ${{ matrix.process_tests == true }}
 
       # -----------------------------------------------------------------
@@ -501,20 +558,27 @@ jobs:
         # enables same-drive hardlinks and skips 54-113s MSYS2 tar.exe Actions cache extraction.
         run: bun install --frozen-lockfile --ignore-scripts --linker=hoisted --cache-dir "$env:RUNNER_TEMP\bun-cache"
 
-      # Vitest loads these workspace packages through their Node dist exports.
-      # No tested package needs the full publish build used by `bun run build`.
-      - name: Build test prerequisites
+      # The lanes start beside the preflight instead of after it: their setup outlasts it, so this rarely waits.
+      - name: Wait for the preflight's shared test prerequisites
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci/wait-for-job.mjs "Preflight (lint + format)"
+
+      # Reuse the platform-independent JS prerequisites built once in Linux preflight
+      # instead of rebuilding parsers, lint, studio-server, core, and inspector on every Windows lane.
+      - name: Download shared test prerequisites
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: windows-test-prereqs
+          path: ${{ runner.temp }}
+
+      - name: Extract shared test prerequisites
         shell: pwsh
-        run: |
-          bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
-          bun run --cwd packages/core build
+        run: tar -xf "$env:RUNNER_TEMP\windows-test-prereqs.tar"
 
       - if: contains(matrix.packages, '@hyperframes/cli')
         uses: ./.github/actions/opencv-test-cache
-
-      - if: contains(matrix.packages, '@hyperframes/cli')
-        shell: pwsh
-        run: bun run --filter @hyperframes/inspector build
 
       - name: Prepare browser for process tests
         if: matrix.process_tests
@@ -525,8 +589,8 @@ jobs:
       - name: Run Studio shard ${{ matrix.studio_shard }}
         if: matrix.studio_shard
         shell: pwsh
-        timeout-minutes: 16
-        run: bun run --cwd packages/studio test -- --shard=${{ matrix.studio_shard }} --maxWorkers=2 --reporter=verbose
+        timeout-minutes: 20
+        run: ./scripts/ci/run-with-deadline.ps1 -Minutes 16 -Command 'bun run --cwd packages/studio test -- --shard=${{ matrix.studio_shard }} --maxWorkers=2 --reporter=verbose'
 
       - name: Run ${{ matrix.lane }} package tests
         if: matrix.packages
@@ -540,17 +604,17 @@ jobs:
       - name: Verify waveform cache writes on Windows
         if: matrix.once_checks
         shell: pwsh
-        run: bun run --cwd packages/studio-server test -- src/helpers/waveform.test.ts src/helpers/waveform.file-race.test.ts --maxWorkers=2
+        run: ./scripts/ci/run-with-deadline.ps1 -Minutes 10 -Command 'bun run --cwd packages/studio-server test -- src/helpers/waveform.test.ts src/helpers/waveform.file-race.test.ts --maxWorkers=2'
 
       - name: Verify proxy verified input binding on Windows
         if: matrix.once_checks
         shell: pwsh
-        run: bun run --cwd packages/studio-server test -- src/helpers/windowsReadLock.test.ts src/helpers/proxyTranscoder.test.ts src/helpers/proxyTranscoder.heldFile.test.ts --maxWorkers=2
+        run: ./scripts/ci/run-with-deadline.ps1 -Minutes 10 -Command 'bun run --cwd packages/studio-server test -- src/helpers/windowsReadLock.test.ts src/helpers/proxyTranscoder.test.ts src/helpers/proxyTranscoder.heldFile.test.ts --maxWorkers=2'
 
       - name: Verify media src resolution on Windows
         if: matrix.once_checks
         shell: pwsh
-        run: bun run --cwd packages/parsers test -- src/assetResolution.test.ts --maxWorkers=2
+        run: ./scripts/ci/run-with-deadline.ps1 -Minutes 10 -Command 'bun run --cwd packages/parsers test -- src/assetResolution.test.ts --maxWorkers=2'
 
       - name: Verify producer lint entry reads on Windows
         if: matrix.once_checks
@@ -573,13 +637,14 @@ jobs:
         run: node --test scripts/ci/run-with-deadline.test.mjs
 
       - name: Upload test step log
-        if: always() && matrix.packages
+        if: always() && (matrix.packages || matrix.studio_shard)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: test-step-log-${{ matrix.lane }}
           path: |
             ${{ runner.temp }}/deadline-step.log
             ${{ runner.temp }}/deadline-memory.log
+            ${{ runner.temp }}/deadline-cpu.log
           if-no-files-found: ignore
           retention-days: 7
 

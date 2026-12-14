@@ -413,7 +413,7 @@ export interface FileDeliveryStatus {
 }
 
 export interface FishEngineSettings {
-  model?: "s2.1-pro" | "s2-pro" | null;
+  model?: "s2.1-pro" | "s3-pro" | "s2-pro" | null;
   stability?: number | null;
   similarity?: number | null;
   engine_type: "fish";

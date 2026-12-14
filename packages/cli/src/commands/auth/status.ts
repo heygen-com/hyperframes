@@ -247,7 +247,7 @@ function printJsonStatus(s: VerifiedStatus): void {
     // unchanged. Lets callers read identity offline / on an API blip.
     persisted_user: persistedUserJson(s.persistedUser),
     api_error: s.apiError,
-    hyperframes: s.plan ?? null,
+    hyperframes: s.plan ? { plan: s.plan.plan, credits: s.plan.credits } : null,
   };
   if (s.credential.type === "oauth") {
     payload["hyperframes_balance"] = s.plan?.credits ?? null;

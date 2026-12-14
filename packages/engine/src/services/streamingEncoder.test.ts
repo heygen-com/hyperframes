@@ -516,12 +516,61 @@ describe("buildStreamingArgs", () => {
       expect(args[args.indexOf("-bf") + 1]).toBe("0");
     });
 
+    it("emits closed-GOP args and single -auto-alt-ref 0 for vp9 (opaque and alpha)", () => {
+      const opaque = buildStreamingArgs(
+        {
+          ...baseSdr,
+          codec: "vp9",
+          preset: "good",
+          quality: 24,
+          pixelFormat: "yuv420p",
+          lockGopForChunkConcat: true,
+          gopSize: 75,
+        },
+        "/tmp/out.webm",
+      );
+      expect(opaque[opaque.indexOf("-g") + 1]).toBe("75");
+      expect(opaque[opaque.indexOf("-keyint_min") + 1]).toBe("75");
+      expect(opaque[opaque.indexOf("-auto-alt-ref") + 1]).toBe("0");
+
+      const alpha = buildStreamingArgs(
+        {
+          ...baseSdr,
+          codec: "vp9",
+          preset: "good",
+          quality: 24,
+          pixelFormat: "yuva420p",
+          lockGopForChunkConcat: true,
+          gopSize: 75,
+        },
+        "/tmp/out.webm",
+      );
+      expect(alpha[alpha.indexOf("-g") + 1]).toBe("75");
+      expect(alpha[alpha.indexOf("-keyint_min") + 1]).toBe("75");
+      expect(alpha.filter((a) => a === "-auto-alt-ref")).toHaveLength(1);
+      expect(alpha[alpha.indexOf("-metadata:s:v:0") + 1]).toBe("alpha_mode=1");
+    });
+
     it("throws on a missing or invalid gopSize", () => {
       for (const bad of [undefined, 0, -10, NaN, Infinity]) {
         expect(() =>
           buildStreamingArgs(
             { ...baseSdr, lockGopForChunkConcat: true, gopSize: bad as number | undefined },
             "/tmp/out.mp4",
+          ),
+        ).toThrow(/lockGopForChunkConcat=true requires a positive integer gopSize/);
+        expect(() =>
+          buildStreamingArgs(
+            {
+              ...baseSdr,
+              codec: "vp9",
+              preset: "good",
+              quality: 24,
+              pixelFormat: "yuva420p",
+              lockGopForChunkConcat: true,
+              gopSize: bad as number | undefined,
+            },
+            "/tmp/out.webm",
           ),
         ).toThrow(/lockGopForChunkConcat=true requires a positive integer gopSize/);
       }
@@ -1471,6 +1520,37 @@ describe("buildStreamingArgs video layer", () => {
     expect(args).not.toContain("-vf");
   });
 
+  it("composites BT.709 tv yuv420 sources directly in yuv420 when output is yuv420p", () => {
+    const directArgs = buildStreamingArgs(
+      { ...withLayer, videoLayer: { ...layer, directYuv420: true } },
+      "/tmp/out.mp4",
+    );
+    const directGraph = directArgs[directArgs.indexOf("-filter_complex") + 1] ?? "";
+    expect(directGraph).toContain("[1:v]fps=30,format=yuv420p[v]");
+    expect(directGraph).toContain(
+      "format=yuva420p[o];[v][o]overlay=eof_action=endall:format=yuv420",
+    );
+
+    // 4:4:4 output keeps the gbrp path even when the source is yuv420p.
+    const yuv444Args = buildStreamingArgs(
+      { ...withLayer, pixelFormat: "yuv444p", videoLayer: { ...layer, directYuv420: true } },
+      "/tmp/out.mp4",
+    );
+    const yuv444Graph = yuv444Args[yuv444Args.indexOf("-filter_complex") + 1] ?? "";
+    expect(yuv444Graph).toContain("[1:v]fps=30,format=gbrp[v]");
+    expect(yuv444Graph).toContain("overlay=eof_action=endall:format=gbrp");
+
+    // Odd canvas dimensions keep gbrp and pad before 4:2:0 conversion so the last column/row survives.
+    const oddArgs = buildStreamingArgs(
+      { ...withLayer, width: 321, height: 64, videoLayer: { ...layer, directYuv420: true } },
+      "/tmp/out.mp4",
+    );
+    const oddGraph = oddArgs[oddArgs.indexOf("-filter_complex") + 1] ?? "";
+    expect(oddGraph).toContain(
+      "overlay=eof_action=endall:format=gbrp,pad=ceil(iw/2)*2:ceil(ih/2)*2,scale=",
+    );
+  });
+
   it.each([
     ["JPEG frames", { imageFormat: "jpeg" as const }],
     ["GPU encode", { useGpu: true }],
@@ -1670,5 +1750,34 @@ describe("createOrderedFrameDrainQueue", () => {
     await queue.enqueue(0, Buffer.from("f0"));
     await queue.enqueue(2, Buffer.from("f2"));
     await expect(queue.flush()).rejects.toThrow(/Missing frame 1/);
+  });
+});
+
+describe("buildStreamingArgs ProRes 4444 quantizer fast path", () => {
+  it("passes -qscale:v 1 for ProRes 4444 and omits it for 422 profiles", () => {
+    const args4444 = buildStreamingArgs(
+      {
+        fps: 30,
+        codec: "prores",
+        preset: "4444",
+        pixelFormat: "yuva444p10le",
+        imageFormat: "png",
+      },
+      "/tmp/out.mov",
+    );
+    expect(args4444).toContain("-qscale:v");
+    expect(args4444[args4444.indexOf("-qscale:v") + 1]).toBe("1");
+
+    const argsHq = buildStreamingArgs(
+      {
+        fps: 30,
+        codec: "prores",
+        preset: "hq",
+        pixelFormat: "yuv422p10le",
+        imageFormat: "png",
+      },
+      "/tmp/out.mov",
+    );
+    expect(argsHq).not.toContain("-qscale:v");
   });
 });

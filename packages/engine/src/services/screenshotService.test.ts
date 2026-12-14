@@ -822,6 +822,93 @@ describe("video-frame injection respects ancestor visibility", () => {
     expect(seededImg.style.visibility).toBe("hidden");
   });
 
+  it("batches visibility sync, frame injection, color-grading redraw, and GPU reseek into one evaluate", async () => {
+    const order: string[] = [];
+    const { teardown, setup } = withGlobals(setupHostHiddenScenario({}));
+    const win = globalThis.window as unknown as {
+      __hf?: {
+        colorGrading?: {
+          setSourceVisibility?: (target: Element, visible: boolean) => boolean;
+          redraw?: () => void;
+        };
+      };
+      __hfReseekGpu?: (t: number) => void;
+      getComputedStyle: (el: Element) => CSSStyleDeclaration;
+    };
+    const getStyleSpy = vi.spyOn(win, "getComputedStyle");
+    win.__hf = {
+      colorGrading: {
+        setSourceVisibility: (_target, visible) => {
+          order.push(`visibility:${visible}`);
+          return true;
+        },
+        redraw: () => {
+          order.push("redraw");
+        },
+      },
+    };
+    win.__hfReseekGpu = (t: number) => {
+      order.push(`reseekGpu:${t}`);
+    };
+    const getRectSpy = vi.spyOn(setup.video, "getBoundingClientRect");
+    Object.defineProperty(setup.video, "offsetWidth", { value: 640, configurable: true });
+    Object.defineProperty(setup.video, "offsetHeight", { value: 360, configurable: true });
+
+    const evaluate = vi.fn(async (fn: (...args: unknown[]) => unknown, ...args: unknown[]) =>
+      fn(...args),
+    );
+    const page = { evaluate } as unknown as Page;
+
+    try {
+      const injected = await injectVideoFramesBatch(
+        page,
+        [
+          {
+            videoId: "pip",
+            dataUri:
+              "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkAAIAAAoAAv/lxKUAAAAASUVORK5CYII=",
+          },
+        ],
+        [],
+        { activeVideoIds: ["pip"], reseekGpuTime: 1.5 },
+      );
+      expect(injected).toEqual(["pip"]);
+      expect(evaluate).toHaveBeenCalledTimes(1);
+      expect(getStyleSpy.mock.calls.filter(([el]) => el === setup.host)).toHaveLength(1);
+      expect(getRectSpy).not.toHaveBeenCalled();
+      expect(order).toEqual(["visibility:true", "redraw", "reseekGpu:1.5"]);
+    } finally {
+      getStyleSpy.mockRestore();
+      teardown();
+    }
+  });
+
+  it("skips window.__hfReseekGpu when ancestor is hidden or call is restyle-only", async () => {
+    const reseek = vi.fn();
+    const { teardown, setup } = withGlobals(setupHostHiddenScenario({ visibility: "hidden" }));
+    (globalThis.window as unknown as { __hfReseekGpu?: (t: number) => void }).__hfReseekGpu =
+      reseek;
+    try {
+      const injected = await injectVideoFramesBatch(
+        passthroughPage(),
+        [
+          {
+            videoId: "pip",
+            dataUri:
+              "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkAAIAAAoAAv/lxKUAAAAASUVORK5CYII=",
+          },
+        ],
+        [],
+        { activeVideoIds: ["pip"], reseekGpuTime: 1.5 },
+      );
+      expect(injected).toEqual([]);
+      expect(reseek).not.toHaveBeenCalled();
+      expect(setup.video.nextElementSibling).toBeNull();
+    } finally {
+      teardown();
+    }
+  });
+
   it("still injects when a plain [data-start] host is visibility:hidden (CSS-escapable)", async () => {
     // Regression guard for the style-9-prod symptom: a regular
     // `[data-start]` container whose GSAP timeline is shorter than its

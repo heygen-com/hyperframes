@@ -31,7 +31,13 @@ import {
   canRenderAudioFxChainInProcess,
   renderAudioFxChainInProcess,
 } from "@hyperframes/core/audio-fx-processors";
-import { enabledAudioFxNodes, type HfAudioFxChain } from "@hyperframes/core/audio-fx";
+import {
+  assertAudioFxChainNodeLimit,
+  AudioFxChainError,
+  enabledAudioFxNodes,
+  MAX_AUDIO_FX_CHAIN_NODES,
+  type HfAudioFxChain,
+} from "@hyperframes/core/audio-fx";
 import { serializeAutomation, type HfAutomation } from "@hyperframes/core/audio-automation";
 import { removeScratch } from "@hyperframes/core/remove-scratch";
 import { acquireBrowser, buildChromeArgs } from "./browserManager.js";
@@ -47,9 +53,61 @@ export class AudioFxRenderError extends Error {
   constructor(
     message: string,
     readonly retryable = true,
+    readonly owner: "user" | "system" = "system",
   ) {
     super(message);
     this.name = "AudioFxRenderError";
+  }
+}
+
+/** Max enabled-node × frame work budget per track (a full chain over 4 hours at 48 kHz). */
+const MAX_AUDIO_FX_WORK_NODE_FRAMES = MAX_AUDIO_FX_CHAIN_NODES * 48_000 * 4 * 3_600;
+
+function assertChainWithinRenderBounds(chain: HfAudioFxChain, trackId: string): void {
+  try {
+    assertAudioFxChainNodeLimit(chain.nodes.length);
+  } catch (err) {
+    if (err instanceof AudioFxChainError) {
+      throw new AudioFxRenderError(`Audio FX for track ${trackId}: ${err.message}`, false, "user");
+    }
+    throw err;
+  }
+}
+
+function assertWorkWithinBudget(
+  enabledCount: number,
+  frames: number,
+  trackId: string,
+  maxWorkNodeFrames = MAX_AUDIO_FX_WORK_NODE_FRAMES,
+): void {
+  const work = enabledCount * frames;
+  if (work > maxWorkNodeFrames) {
+    throw new AudioFxRenderError(
+      `Audio FX for track ${trackId}: ${enabledCount} enabled nodes across ${frames} frames exceeds the render work limit`,
+      false,
+      "user",
+    );
+  }
+}
+
+async function runInProcessPlanes(
+  planes: readonly Float32Array[],
+  sampleRate: number,
+  chain: HfAudioFxChain,
+  elapsed: number,
+  trackId: string,
+  signal: AbortSignal | undefined,
+): Promise<Float32Array[]> {
+  try {
+    return await renderAudioFxChainInProcess(planes, sampleRate, chain, elapsed, { signal });
+  } catch (err) {
+    if (signal?.aborted) {
+      throw new AudioFxRenderError(`Audio FX cancelled for track ${trackId}`);
+    }
+    if (err instanceof AudioFxChainError) {
+      throw new AudioFxRenderError(`Audio FX for track ${trackId}: ${err.message}`, false, "user");
+    }
+    throw err;
   }
 }
 
@@ -572,9 +630,12 @@ export async function applyAudioFxChain(
     envelope?: AudioFxEnvelope;
     inputGain?: number;
     streaming?: Partial<AudioFxStreamingLimits>;
+    maxWorkNodeFrames?: number;
   },
 ): Promise<{ path: string; envelopeBaked: boolean }> {
-  if (enabledAudioFxNodes(chain).length === 0) return { path: inputWav, envelopeBaked: false };
+  assertChainWithinRenderBounds(chain, options.trackId);
+  const enabledCount = enabledAudioFxNodes(chain).length;
+  if (enabledCount === 0) return { path: inputWav, envelopeBaked: false };
   if (!existsSync(inputWav)) {
     throw new AudioFxRenderError(`Audio FX input is missing: ${inputWav}`);
   }
@@ -587,12 +648,21 @@ export async function applyAudioFxChain(
   const inProcess = canRenderAudioFxChainInProcess(chain, options.automation);
 
   if (streamed) {
+    const totalFrames = Math.floor(header.dataBytes / ((header.channels * header.bits) / 8));
+    assertWorkWithinBudget(enabledCount, totalFrames, options.trackId, options.maxWorkNodeFrames);
     if (inProcess) {
       return {
         path: outputWav,
         envelopeBaked: await renderInSegments(
-          async (planes, sampleRate, segChain, elapsed) =>
-            renderAudioFxChainInProcess(planes, sampleRate, segChain, elapsed),
+          (planes, sampleRate, segChain, elapsed) =>
+            runInProcessPlanes(
+              planes,
+              sampleRate,
+              segChain,
+              elapsed,
+              options.trackId,
+              options.signal,
+            ),
           inputWav,
           header,
           chain,
@@ -628,13 +698,22 @@ export async function applyAudioFxChain(
   const input = readWav(inputWav);
   const planes = deinterleave(input.samples, input.channels);
   applyInputGain(planes, options.inputGain);
-  if ((planes[0]?.length ?? 0) === 0) return { path: inputWav, envelopeBaked: false };
+  const frames = planes[0]?.length ?? 0;
+  if (frames === 0) return { path: inputWav, envelopeBaked: false };
+  assertWorkWithinBudget(enabledCount, frames, options.trackId, options.maxWorkNodeFrames);
 
   if (inProcess) {
     if (options.signal?.aborted) {
       throw new AudioFxRenderError(`Audio FX cancelled for track ${options.trackId}`);
     }
-    const outPlanes = renderAudioFxChainInProcess(planes, input.sampleRate, chain, 0);
+    const outPlanes = await runInProcessPlanes(
+      planes,
+      input.sampleRate,
+      chain,
+      0,
+      options.trackId,
+      options.signal,
+    );
     return finalizeRenderedPlanes(outPlanes, input, outputWav, options);
   }
 

@@ -26,9 +26,13 @@ docs/images/
 
 videos/
 
-# IDE
+# IDE and agent settings stay each contributor's own
 .vscode/
 .idea/
+/.codex/
+/.cursor/
+/.gemini/
+/.mcp.json
 *.swp
 *.swo
 

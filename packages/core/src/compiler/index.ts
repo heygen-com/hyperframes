@@ -93,11 +93,14 @@ export {
 
 // Composition isolation helpers
 export {
+  buildScopedCompositionRuntimeScript,
   buildVariablesByCompScript,
+  emitScopedCompositionRuntimeScript,
   emitVariablesByCompScript,
   dedupeFontFaceRules,
   scopeCssToComposition,
   wrapScopedCompositionScript,
+  type WrapScopedScriptOptions,
 } from "./compositionScoping";
 
 // Size limits on one compile's expansion (shared between bundler and producer)

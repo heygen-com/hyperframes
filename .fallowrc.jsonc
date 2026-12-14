@@ -11,6 +11,7 @@
     "packages/studio/tests/e2e/**/*.test.mjs",
     // Mounted by browser tests through buildStudioBundle, which imports them by path in a string.
     "packages/studio/tests/*Mount.ts",
+    "packages/studio/tests/buildCoreRuntime.ts",
     "packages/aws-lambda/src/**/*.test.ts",
     "packages/gcp-cloud-run/src/**/*.test.ts",
     "packages/gcp-cloud-run/terraform/*.test.ts",
@@ -471,6 +472,8 @@
     "undici",
     // @puppeteer/browsers' optional peer: its zip fallback when no system `unzip` exists.
     "yauzl",
+    // TypeScript 7, run by path in every package's typecheck script.
+    "typescript-native",
     // Loaded through the optional package loader for Gemini vision captioning.
     "@google/genai",
     "puppeteer",

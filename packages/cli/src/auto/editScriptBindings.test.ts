@@ -83,9 +83,51 @@ describe("names are read the way the browser binds them", () => {
     expect(edit(old, now)).toThrow(Refused);
   });
 
+  // Each fails without the fix: a switch's test was read inside its cases' scope, and a new binding was counted only
+  // for the window properties the check listed by hand.
+  it.each([
+    ["the helper called in a switch's test", "let mk = 0;"],
+    ["the helper called in a switch's test", "class mk {}"],
+    ["the helper called in a switch's test", "function mk() {}"],
+  ])("refuses %s while a case declares %s", (_, decl) => {
+    const [old, now] = added(`switch (mk("script", {}, svg)) {\n    default:\n      ${decl}\n  }`);
+    expect(edit(old, now)).toThrow(Refused);
+  });
+
+  it.each([
+    [
+      "the window's Audio made in a switch's test while a case declares that name",
+      ...added("switch (new Audio(svg.id)) {\n    default:\n      let Audio = 0;\n  }"),
+    ],
+    ["a constant named after a window property", ...added("const Audio = tl;")],
+    ["a function named after a window property", ...added("function scroll() {}\n  scroll();")],
+  ])("refuses %s", (_, old, now) => {
+    expect(edit(old, now)).toThrow(Refused);
+  });
+
   it("keeps a page's own local named after a window property, changed and read again", () => {
     expect(
       reachAdded(PAGE, PAGE.replace(PLACE, "const top = box.y - 12;\n    return top + top;")),
+    ).toBeNull();
+  });
+
+  it.each([
+    ["a new local of its own", "const step = 2;\n  tl.progress(step / 4);"],
+    [
+      "a function's own parameter and local named after window properties",
+      "const lift = (close) => {\n    const stop = close + 1;\n    return stop;\n  };\n  tl.progress(lift(0) / 4);",
+    ],
+    [
+      "a switch over a page value whose case declares its own name",
+      "switch (Math.round(fade(0.3))) {\n    case 1: {\n      let step = 2;\n      tl.progress(step / 4);\n      break;\n    }\n  }",
+    ],
+  ])("keeps %s", (_, line) => {
+    const [old, now] = added(line);
+    expect(
+      reachAdded(
+        PAGE,
+        PAGE.replace(old, () => now),
+      ),
     ).toBeNull();
   });
 });
@@ -138,6 +180,20 @@ describe("a function the browser keeps inside its block", () => {
     ["an async function", "{ async function fetch() {} }"],
     ["a generator", "{ function* fetch() {} }"],
     ["a function under a block's own let", "{ let fetch = 1; { function fetch() {} } }"],
+    // These fail without the fix: a catch clause that binds the name through a pattern keeps the function in its
+    // block, as a let would.
+    [
+      "a function under a catch clause's list",
+      "try { tl.play(); } catch ([fetch]) { { function fetch() {} } }",
+    ],
+    [
+      "a function under a catch clause's object",
+      "try { tl.play(); } catch ({ key: fetch }) { { function fetch() {} } }",
+    ],
+    [
+      "a function deep in blocks under a catch clause's list",
+      "try { tl.play(); } catch ([fetch]) { if (u) { { function fetch() {} } } }",
+    ],
   ])("refuses a new call to the window's fetch beside %s of that name", (_, block) => {
     expect(edit("return u;", "return fetch(u);", holding(block))).toThrow(Refused);
   });
@@ -182,5 +238,39 @@ describe("each element made, window held and code loaded is kept as the page wri
   it("keeps a new circle made by the helper", () => {
     const [old, now] = added('mk("circle", { cx: 40, cy: 60, r: 20 }, svg);');
     expect(edit(old, now)()).toContain(now);
+  });
+});
+
+describe("a call is judged by every function its name may hold there", () => {
+  const wrapped = PAGE.replace("<script>\n", "<script>\n(function () {\n").replace(
+    "\n</script>",
+    "\n})();\n</script>",
+  );
+
+  // Each fails without the fix: the name was read as the last function declared for it anywhere in the function.
+  it.each([
+    [
+      "a later var given another function",
+      PAGE,
+      'mk("script", {}, svg);\n  var mk = function () {};',
+    ],
+    [
+      "a block's own constant given another function",
+      wrapped,
+      '{ const mk = function () {}; }\n  mk("script", {}, svg);',
+    ],
+    [
+      "a block's own let given an arrow",
+      wrapped,
+      'if (svg) { let mk = () => 0; }\n  mk("script", {}, svg);',
+    ],
+  ])("refuses a script tag for the helper beside %s of that name", (_, page, line) => {
+    const [old, now] = added(line);
+    expect(edit(old, now, page)).toThrow(Refused);
+  });
+
+  it("keeps a new circle made by the helper inside a function", () => {
+    const [old, now] = added('mk("circle", { cx: 40, cy: 60, r: 20 }, svg);');
+    expect(edit(old, now, wrapped)()).toContain(now);
   });
 });

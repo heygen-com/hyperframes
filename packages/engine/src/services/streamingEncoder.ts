@@ -44,7 +44,9 @@ import { getHdrEncoderColorParams, hdrFrameTagsFilter, streamColourTagArgs } fro
 import { retrySpawnWhileLocked } from "../utils/spawnLockRetry.js";
 import { withEvenDimensionPad } from "../utils/evenDimensions.js";
 import {
+  SDR_BT709_TV_SETPARAMS_FILTER,
   SDR_CAPTURE_TO_BT709_FILTER,
+  SDR_RGB_TO_BT709_FILTER,
   SDR_RGB_TO_TAGGED_BT709_FILTER,
   sdrFilterKeepingAlpha,
 } from "../utils/sdrCaptureColor.js";
@@ -53,11 +55,16 @@ import { fpsToFfmpegArg, fpsToNumber, type Fps } from "@hyperframes/core";
 import type { VideoLayerInput } from "./videoFrameExtractor.js";
 import { appendVp9CpuUsedArg, vp9Deadline, type Vp9DeadlineSetting } from "./vp9Options.js";
 import { describeVideoEncoderArgs, type VideoEncoderSettings } from "./videoEncoderSettings.js";
-import { appendSoftwareEncoderThreadsArg } from "./softwareEncoderThreads.js";
+import {
+  appendFilterThreadsArg,
+  appendInputDecodeThreadsArg,
+  appendSoftwareEncoderThreadsArg,
+} from "./softwareEncoderThreads.js";
 import { appendRenderProvenanceArgs } from "../utils/renderProvenance.js";
 
 import {
   appendLockedGopArgs,
+  appendProresEncoderArgs,
   appendRateCapArgs,
   lockedGopCodecParams,
   resolveLockedGopSize,
@@ -365,11 +372,10 @@ export interface StreamingEncoderOptions {
   /** When set, use rawvideo input instead of image2pipe. For HDR PQ-encoded frames. */
   rawInputFormat?: "rgb48le" | "rgba64le";
   /**
-   * Force an IDR keyframe every `gopSize` frames. Set by the HLS format so
-   * `-f hls -c copy` can cut segments on exact time boundaries — the segmenter
-   * only splits at keyframes the encoder already emitted. Default `false`
-   * leaves the arg list byte-identical. libx264 / libx265 only (GPU encoders,
-   * VP9 and ProRes ignore it); see `EncoderOptions.lockGopForChunkConcat`.
+   * Force a keyframe every `gopSize` frames for `-c copy` segment boundaries
+   * (HLS and parallel VP9 segments). Default `false` leaves the arg list
+   * byte-identical. libx264 / libx265 / libvpx-vp9 only (GPU encoders and
+   * ProRes ignore it); see `EncoderOptions.lockGopForChunkConcat`.
    */
   lockGopForChunkConcat?: boolean;
   /** Required when `lockGopForChunkConcat` is `true`. Frames per GOP. */
@@ -474,6 +480,7 @@ export function buildStreamingArgs(
     args.push("-i", "-");
   } else {
     const inputCodec = imageFormat === "png" ? "png" : "mjpeg";
+    appendInputDecodeThreadsArg(args, options.softwareEncoderThreads);
     args.push(
       "-f",
       "image2pipe",
@@ -487,6 +494,7 @@ export function buildStreamingArgs(
   }
   if (options.videoLayer) args.push(...options.videoLayer.inputArgs);
   args.push("-r", fpsToFfmpegArg(fps));
+  appendFilterThreadsArg(args, options.softwareEncoderThreads);
 
   const shouldUseGpu = useGpu && gpuEncoder !== null;
   if (
@@ -614,13 +622,21 @@ export function buildStreamingArgs(
     args.push("-deadline", vp9Deadline(preset, vp9DeadlineSetting));
     args.push("-row-mt", "1");
     appendVp9CpuUsedArg(args, vp9CpuUsed);
+    appendSoftwareEncoderThreadsArg(args, "libvpx-vp9", options.softwareEncoderThreads);
     args.push("-vf", sdrFilterKeepingAlpha(pixelFormat));
+    const vp9Gop = resolveLockedGopSize(options);
+    if (vp9Gop !== null) {
+      args.push("-g", String(vp9Gop), "-keyint_min", String(vp9Gop), "-auto-alt-ref", "0");
+    }
     if (pixelFormat === "yuva420p") {
-      args.push("-auto-alt-ref", "0");
+      if (vp9Gop === null) {
+        args.push("-auto-alt-ref", "0");
+      }
       args.push("-metadata:s:v:0", "alpha_mode=1");
     }
   } else if (codec === "prores") {
-    args.push("-c:v", "prores_ks", "-profile:v", preset, "-vendor", "apl0");
+    appendProresEncoderArgs(args, preset);
+    appendSoftwareEncoderThreadsArg(args, "prores_ks", options.softwareEncoderThreads);
     args.push("-vf", SDR_RGB_TO_TAGGED_BT709_FILTER);
     args.push("-pix_fmt", pixelFormat);
     appendRenderProvenanceArgs(args, outputPath);
@@ -644,19 +660,28 @@ export function buildStreamingArgs(
         args[vfIdx + 1] = `${frameFilter},${args[vfIdx + 1]}`;
       }
     } else if (options.videoLayer) {
-      const video = `[1:v]${options.videoLayer.filters.join(",")},format=gbrp[v]`;
-      const tail = withEvenDimensionPad(
-        SDR_RGB_TO_TAGGED_BT709_FILTER,
-        pixelFormat,
-        options.width,
-        options.height,
-      );
-      args.push(
-        "-filter_complex",
-        `${video};[0:v]format=rgba[o];[v][o]overlay=eof_action=endall:format=gbrp,${tail}[vout]`,
-        "-map",
-        "[vout]",
-      );
+      const evenCanvas = options.width % 2 === 0 && options.height % 2 === 0;
+      if (options.videoLayer.directYuv420 && pixelFormat === "yuv420p" && evenCanvas) {
+        const video = `[1:v]${options.videoLayer.filters.join(",")},format=yuv420p[v]`;
+        args.push(
+          "-filter_complex",
+          `${video};[0:v]${SDR_RGB_TO_BT709_FILTER},format=yuva420p[o];[v][o]overlay=eof_action=endall:format=yuv420,${SDR_BT709_TV_SETPARAMS_FILTER}[vout]`,
+          "-map",
+          "[vout]",
+        );
+      } else {
+        const video = `[1:v]${options.videoLayer.filters.join(",")},format=gbrp[v]`;
+        const evenPad = withEvenDimensionPad("", pixelFormat, options.width, options.height);
+        const tail = evenPad
+          ? `${evenPad},${SDR_RGB_TO_TAGGED_BT709_FILTER}`
+          : SDR_RGB_TO_TAGGED_BT709_FILTER;
+        args.push(
+          "-filter_complex",
+          `${video};[0:v]format=rgba[o];[v][o]overlay=eof_action=endall:format=gbrp,${tail}[vout]`,
+          "-map",
+          "[vout]",
+        );
+      }
     } else {
       // Pad odd dimensions up to even so 4:2:0 encoders (software and
       // nvenc/videotoolbox/qsv/amf) don't abort with "height not divisible by 2".

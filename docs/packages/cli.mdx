@@ -175,7 +175,7 @@ command line. These causes have their own, so a script can branch without readin
 | `ffmpeg_not_found` | `render` found no FFmpeg |
 | `ffprobe_not_found` | `render` found no FFprobe |
 | `render_locked` | `render --no-wait` while another render holds this account's slot |
-| `node_version_unsupported` | The CLI was started on a Node.js older than 22 |
+| `node_version_unsupported` | The CLI was started on a Node.js older than 22.19 |
 
 **The project `.env`.** The `.env` in the current directory sets only the CLI's own
 settings: `HEYGEN_API_KEY`, `HYPERFRAMES_API_KEY`, `ELEVENLABS_API_KEY`, `FIGMA_TOKEN`, and the
@@ -298,11 +298,11 @@ Install one item from the registry into a project you already have.
 sub-composition scene) or a **component** (an effect or snippet).
 
 ```bash
-npx hyperframes add claude-code-window          # a block
-npx hyperframes add shader-wipe                 # a component
+npx hyperframes add code-shader-dissolve        # a block
+npx hyperframes add directional-wipe            # a component
 npx hyperframes add captions                    # every block with this tag
-npx hyperframes add shader-wipe --dir ./my-video
-npx hyperframes add shader-wipe --no-clipboard --json   # headless / CI
+npx hyperframes add directional-wipe --dir ./my-video
+npx hyperframes add directional-wipe --no-clipboard --json   # headless / CI
 ```
 
 The positional name is a registry item, or a tag — a tag installs every block
@@ -1427,7 +1427,10 @@ Only the compositions the project uses are linted: `index.html` and every file i
 `data-composition-src`, followed through the files they mount. A file under `compositions/` that
 nothing mounts (an installed block you have not placed yet) is left out, and one line says how
 many were; `--include-unmounted` lints them too. `--json` lists them in `unmountedCompositions`.
-`check` lints the same way and takes the same flag.
+`check` lints the same way and takes the same flag, and reports each file it left out as a
+`composition_unmounted` warning in its lint section: `compositions/<file> is not mounted from
+index.html, so it is not in the video.` The warning never fails the check, not even under
+`--strict`, so a project may keep unused drafts there.
 
 The linter catches missing attributes, missing adapter libraries (GSAP, Lottie,
 Three.js), and structural problems. [Troubleshooting](/help)
@@ -1481,7 +1484,7 @@ cover every finding from the full check.
 | -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | `--json`                                     | One aggregated envelope. Every finding carries a selector, `data-*` identity, source file, bbox, and sample time.           |
 | `--snapshots`                                | Save the five audited frames under `.hyperframes/artifacts/snapshots/`, plus a `finding-NN-<code>.png` crop per error finding, at most 12; a contrast crop is cut from its audited frame |
-| `--include-unmounted`                        | Also lint `compositions/` files that `index.html` never mounts (left out by default, with one line saying how many)          |
+| `--include-unmounted`                        | Also lint `compositions/` files that `index.html` never mounts (left out by default, each reported as a `composition_unmounted` warning) |
 | `--samples`                                  | Midpoint samples across the duration (default 9)                                                                            |
 | `--at`                                       | Explicit timestamps in seconds, comma-separated                                                                             |
 | `--at-transitions`                           | Also sample every tween start and end, to catch transient overlaps at transition seams                                       |
@@ -1780,6 +1783,7 @@ npx hyperframes snapshot my-project/boards/plan.html
 | `--angle`               | Orthogonal 3D camera for depth and occlusion checks: `front`, `iso`, `top`, `side`, or `yaw,pitch` in degrees. Tilts the whole stage, so you get real pixels.        |
 | `--review`              | Capture the frames that show the film over time instead of evenly spaced ones: `review-beats.jpg` (each scene at its start + 0.3 s and at its middle, and each timed `data-beat="name"` element at its start + 0.3 s), `review-seam-NN.jpg` (−0.2 to +0.2 s around every cut) and `review-phone.jpg` (the beat frames 360 px wide). Scenes are the top-level timed clips and sub-composition hosts; `--composition` scopes to one. |
 | `--json`                | Print one envelope: `frames` with path, time and (under `--review`) role and label, the contact sheets, and under `--review` the scenes, beats and seams behind them. Progress goes to stderr. |
+| `--elements <file>`     | Write a JSON file listing the visible elements of each frame: `{version, frames[{path, time, width, height, elements[{kind, tag, selector, label, box}]}]}`. `kind` is `text`, `media` or `block`; `label` is the element's own text, with a space where a line break or block splits it (up to 120 characters), or `null`; `box` is `[x0, y0, x1, y1]` as fractions of the frame, clipped to it. Text and block boxes cover the painted text; every box is cropped by the overflow, clip-path and gradient mask around it, and an element that paints nothing is left out. A `<video>` is listed as itself. The file is removed at the start of the run, so a failed run leaves no old one. Not with `--zoom`. |
 | `--describe`            | Off by default. Sends each frame to Gemini and writes `descriptions.md`. Needs `GEMINI_API_KEY` or `GOOGLE_API_KEY`. A bare `--describe` uses the default prompt; `--describe "<question>"` asks your own. Put the project directory before a bare `--describe`. |
 | `--timeout`             | Ms to wait for the runtime (default 5000)                                                                                                                           |
 | `--browser-gpu`, `--proxy` | Same meaning as on [`check`](#check)                                                                                                                             |
@@ -2622,7 +2626,13 @@ It reports CLI version, which binary is running and from where (a global npm,
 pnpm, bun or Homebrew install, a project's `node_modules`, `npx`, or an agent
 plugin) with its path, Node.js, CPU, memory, disk, the extracted-frame cache,
 the archive extractor, `/dev/shm` on Linux, environment, whisper-cpp, local TTS
-and BGM models, FFmpeg, FFprobe, Chrome, and Docker.
+and BGM models, FFmpeg, FFprobe, Chrome, fonts on Linux, and Docker.
+
+The **fonts** row counts the fonts fontconfig lists (`fc-list`). Chrome draws no
+text at all when there are none, web fonts included, so `doctor` fails and
+`render` stops before rendering. Install any font package to fix it, for
+example `fonts-dejavu-core` on Debian or Ubuntu. When `fc-list` can't run, the
+row only warns.
 
 The **frames cache** row is worth knowing about: it prints the effective cache
 directory, its free space, and whether the location came from
@@ -2630,18 +2640,28 @@ directory, its free space, and whether the location came from
 a long render can fill the drive from there. Move it with that variable or
 [`render --frames-cache-dir`](#render).
 
-**Gating CI on it.** `doctor --json` always exits 0 when it ran successfully —
-the command worked, whatever it found. Environment health lives in the payload's
-`ok` field, so a new CLI release can never break your pipeline. `ok` covers the
-required checks only: the optional rows (the version check, whisper-cpp, the
-local TTS and BGM models, the optional `onnxruntime-node` and `@google/genai`
-packages, Docker) carry `optional: true`, print `!` instead of
-`✗` when unmet, and are named in the payload's `warnings` list. Gate on the
-payload:
+**Gating CI on a local render.** `doctor --json` exits 0 when it finishes,
+even if checks fail. Use `renderReady` to check whether the local tools are
+ready without a browser download.
 
 ```bash
-hyperframes doctor --json | jq -e '.ok' > /dev/null || handle_failure
+hyperframes doctor --json | jq -e '.renderReady' > /dev/null || handle_failure
 ```
+
+`ok` covers all required checks, including memory and free space in the
+current directory and frames cache. `renderReady` also requires successful
+FFmpeg and FFprobe version probes and a local browser that passes the
+platform's preflight checks. Neither field tests your project, output drive,
+or encoder.
+
+If `render` would first download Chrome or install Chromium on Linux ARM64,
+`ok` can be true while `renderReady` is false. Run `npx hyperframes browser ensure`
+to prepare the browser.
+
+Optional checks (updates, whisper-cpp, local TTS and BGM models,
+`onnxruntime-node`, `@google/genai`, and Docker) affect neither field. They
+carry `optional: true` and appear in `warnings` with a `!` in the terminal
+when unmet.
 
 In JSON mode, paths inside `detail` and `hint` are redacted — your home
 directory becomes the literal `$HOME`, so output is safe to paste into a bug
@@ -2885,6 +2905,8 @@ signed-in HeyGen account. Nothing else personal is added, and the opt-outs below
 still turn all of it off.
 
 Turn it all off with `HYPERFRAMES_NO_TELEMETRY=1` or the command above.
+Telemetry is always off in ChatGPT and Codex cloud sandboxes, and `telemetry status`
+reports the source `managed_sandbox` there.
 [Feedback collection](/help#share-feedback) explains the post-render prompt and the
 Studio feedback bar.
 
@@ -3100,7 +3122,10 @@ First match wins:
 6. A `HEYGEN_API_KEY` or `HYPERFRAMES_API_KEY` from the project `.env`, only when nothing is saved
 
 A project `.env` key never replaces an expired session or a saved key. When the CLI
-uses one, it prints a line on stderr that names the `.env` file.
+uses one, it prints a line on stderr that names the `.env` file. If a tool loads the
+folder's `.env` into the environment before it starts the CLI, a key with the `.env`'s
+value counts as the project's in a received project, and as your environment's own in your own project.
+So if your own key is identical to a received project's `.env` key, inside that project it ranks below your saved login, saved key and other credentials, and a note names the `.env`.
 
 A signed-in session wins over an API key in the environment. The environment key
 is used instead when HeyGen refuses to refresh the session, or when `HEYGEN_API_URL` or
@@ -3118,8 +3143,18 @@ hyperframes auth login
 
 The command waits up to 60 minutes for you to finish in the browser, including
 choosing a plan and checking out. Press Ctrl+C to cancel. If it times out, run
-it again. On SSH or headless machines, where the browser can't reach this
-machine, use `hyperframes auth login --device`.
+it again.
+
+On SSH or headless machines, where the browser can't reach this machine,
+`auth login` uses a device code instead: open the printed link in any browser
+and enter the code. Pass `--device` to choose the device code anywhere. CI
+refuses it, because a person has to approve the sign-in.
+
+In a ChatGPT or Codex cloud sandbox, the sandbox ends the command when the
+agent's turn ends, so sign-in takes two runs. The first `auth login` prints the
+link and code, keeps the code, and exits. The agent sends both to you. After you
+approve, the agent runs `auth login` again to finish. When the code expired or
+was denied, the next run says so; run `auth login` again for a new code.
 
 Pass `--api-key` when you want a long-lived HeyGen API key instead. The key is
 verified against `GET /v3/users/me` before the command reports success, so a

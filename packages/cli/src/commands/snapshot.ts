@@ -138,6 +138,13 @@ import {
   type ReviewSheets,
 } from "./snapshotReview.js";
 import { withMeta } from "../utils/updateCheck.js";
+import {
+  collectFrameElements,
+  installElementsHook,
+  prepareElementsFile,
+  writeElementsFile,
+  type SnapshotFrameElements,
+} from "./snapshotElements.js";
 import { trackSnapshotRun } from "../telemetry/events.js";
 import { failureMessage, jsonFailure } from "../utils/jsonError.js";
 
@@ -909,6 +916,10 @@ export const examples: Example[] = [
     "hyperframes snapshot --at 1.5,4.3,8.1 --against ref.mp4",
   ],
   ["Capture the review set: each scene, each beat and every cut", "hyperframes snapshot --review"],
+  [
+    "List the visible elements of each frame and where they sit",
+    "hyperframes snapshot --at 1.5,4.3 --elements elements.json",
+  ],
 ];
 
 const DEFAULT_DESCRIBE_PROMPT =
@@ -1052,6 +1063,7 @@ async function captureSnapshotsFrom(
     keep?: boolean;
     /** Capture the review set (beats, seams) instead of evenly spaced frames. */
     review?: boolean;
+    elements?: boolean;
     /** Progress lines; `--json` sends them to stderr so stdout stays one envelope. */
     log?: (message: string) => void;
     record?: boolean;
@@ -1084,6 +1096,7 @@ async function captureSnapshotsFrom(
   const reviewPaths = new Map<ReviewFrame, string>();
   const savedPaths: string[] = [];
   let pairSheetFailure: string | null = null;
+  const elementsByPath = opts.elements ? new Map<string, SnapshotFrameElements>() : undefined;
 
   const singleFile =
     opts.singleFile ?? (opts.entryFile ? resolve(projectDir, opts.entryFile) : undefined);
@@ -1348,6 +1361,7 @@ async function captureSnapshotsFrom(
       if (!hasPlayer) {
         console.warn(`   ${c.warn("⚠")} No player API — seeks will be skipped`);
       }
+      if (elementsByPath) await installElementsHook(page);
 
       const sourceProbes = createSourceProbeCache();
       const frameBank = createFrameBank({
@@ -1590,6 +1604,12 @@ async function captureSnapshotsFrom(
               screenshotOnceMore(() => page.screenshot({ type: "png", omitBackground: true })),
             ),
           );
+          if (elementsByPath) {
+            const found = await atStep(`listing the elements at ${time}s`, () =>
+              collectFrameElements(page, time),
+            );
+            elementsByPath.set(resolve(framePath), found);
+          }
         }
         artifacts.push({
           id: `${invocation}-${i}`,
@@ -1696,6 +1716,7 @@ async function captureSnapshotsFrom(
     warnings,
     unreadVideoFrames,
     pairSheetsSkipped: pairSheetFailure !== null,
+    ...(elementsByPath ? { elements: elementsByPath } : {}),
     ...(review && reviewList
       ? {
           review: {
@@ -1721,6 +1742,8 @@ interface CapturedSnapshots {
   /** --against wrote no pair sheets because sharp could not load. */
   pairSheetsSkipped: boolean;
   review?: { plan: ReviewPlan; frames: Array<ReviewFrame & { path: string }> };
+  /** Each live-captured still's visible elements, by its absolute path; only under --elements. */
+  elements?: ReadonlyMap<string, SnapshotFrameElements>;
 }
 
 function warnUnsettledImages(images: UnsettledImages, time: number, warnings: string[]): void {
@@ -1791,21 +1814,18 @@ function snapshotEnvelope(
   projectDir: string,
   outputDir: string,
   captured: CapturedSnapshots,
-  extra: { contactSheets: string[]; reviewSheets?: ReviewSheets; describedPath?: string },
+  extra: {
+    contactSheets: string[];
+    reviewSheets?: ReviewSheets;
+    describedPath?: string;
+    elementsPath?: string;
+  },
 ) {
   const review = captured.review;
-  const frames = review
-    ? review.frames.map((frame) => ({
-        path: frame.path,
-        time: frame.time,
-        role: frame.role,
-        label: frame.label,
-      }))
-    : captured.paths.map((path) => ({ path: resolve(projectDir, path), time: timeFromName(path) }));
   return {
     ok: true,
     outputDir,
-    frames,
+    frames: envelopeFrames(projectDir, captured),
     ...(captured.cleared.length > 0
       ? {
           cleared: {
@@ -1817,6 +1837,7 @@ function snapshotEnvelope(
     contactSheets: extra.contactSheets.map((sheet) => resolve(sheet)),
     ...(captured.warnings.length > 0 ? { warnings: captured.warnings } : {}),
     ...(extra.describedPath ? { descriptions: extra.describedPath } : {}),
+    ...(extra.elementsPath ? { elements: extra.elementsPath } : {}),
     ...(review
       ? {
           review: {
@@ -1843,9 +1864,31 @@ function snapshotEnvelope(
   };
 }
 
+function envelopeFrames(projectDir: string, captured: CapturedSnapshots) {
+  return captured.review
+    ? captured.review.frames.map((frame) => ({
+        path: frame.path,
+        time: frame.time,
+        role: frame.role,
+        label: frame.label,
+      }))
+    : captured.paths.map((path) => ({ path: resolve(projectDir, path), time: timeFromName(path) }));
+}
+
 function timeFromName(path: string): number | null {
   const match = /at-([\d.]+)s\.png$/.exec(path);
   return match ? Number(match[1]) : null;
+}
+
+function parseElementsFile(value: unknown, zoom: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  const file = String(value).trim();
+  if (file === "") throw new CliUsageError("--elements requires a file path");
+  if (zoom !== undefined)
+    throw new CliUsageError("--elements lists the elements of the full frame; drop --zoom");
+  const target = resolve(file);
+  prepareElementsFile(target);
+  return target;
 }
 
 function printReview(
@@ -1952,6 +1995,11 @@ export default defineCommand({
         "Capture the review set instead of evenly spaced frames: each scene at its start + 0.3 s and its middle, and each data-beat at its start + 0.3 s, on review-beats.jpg, a 5-frame strip around every cut (review-seam-NN.jpg), and the beat frames at phone width (review-phone.jpg). Scopes to --composition; ignores --frames.",
       default: false,
     },
+    elements: {
+      type: "string",
+      description:
+        "Write a JSON file listing the visible elements of each frame, with their boxes as fractions of the frame",
+    },
     json: {
       type: "boolean",
       description: "Print one JSON envelope (paths, times, sheets; the review plan under --review)",
@@ -2000,6 +2048,7 @@ export default defineCommand({
     const composition =
       args.composition === undefined ? undefined : String(args.composition).trim();
     if (composition === "") throw new CliUsageError("--composition requires a composition ID");
+    const elementsFile = parseElementsFile(args.elements, args.zoom);
     const { project, entryFile, singleFile } = resolveSnapshotTarget(args.dir);
     const lintResult = await lintProject(
       project.dir,
@@ -2084,6 +2133,7 @@ export default defineCommand({
           against,
           keep: args.keep === true,
           review: reviewMode,
+          elements: elementsFile !== undefined,
           log,
           entryFile,
           singleFile,
@@ -2258,11 +2308,16 @@ export default defineCommand({
             log(`   ${c.dim(`--describe failed: ${terminalText(msg)}`)}`);
           }
         }
+        if (elementsFile && captured.elements) {
+          writeElementsFile(elementsFile, envelopeFrames(project.dir, captured), captured.elements);
+          log(`   ${terminalText(elementsFile)} (visible elements of each frame)`);
+        }
         if (asJson) {
           const envelope = snapshotEnvelope(project.dir, snapshotDir, captured, {
             contactSheets,
             reviewSheets,
             describedPath,
+            elementsPath: elementsFile,
           });
           console.log(JSON.stringify(withMeta(envelope), null, 2));
         }
