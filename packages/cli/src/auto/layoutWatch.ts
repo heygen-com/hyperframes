@@ -4,6 +4,7 @@
 // it), and only the effects that changed are looked at again.
 import { rmSync } from "node:fs";
 import { AskError } from "./ask.js";
+import { OffOrigin } from "./sameOrigin.js";
 import type { PrelaunchedBrowser } from "../capture/captureCompositionFrame.js";
 import type { Finding } from "./layoutCheck.js";
 import {
@@ -97,6 +98,10 @@ export class LayoutWatch {
         await this.firstLook(first, found, placed);
         await this.lookedAgain(again, found);
       } catch (err) {
+        if (err instanceof OffOrigin) {
+          this.fatal ??= err;
+          return;
+        }
         this.kept.not_checked = [
           ...(this.kept.not_checked ?? []),
           ...ps.map((p) => ({ id: p.id, why: reasonOf(err) })),

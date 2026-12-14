@@ -82,8 +82,8 @@ RUN case "$TARGETARCH" in \
 # HeadlessExperimental.beginFrame before the image can build. Chrome for Testing
 # publishes no linux arm64 headless shell and no checksums, so the sha256 below
 # was taken from the archive itself; bump the version and hash together.
-ARG CHROME_HEADLESS_SHELL_VERSION=158.0.8127.88
-ARG CHROME_HEADLESS_SHELL_SHA256_AMD64=63401333cc587645bfaeea7f0c90958b327d249251e23954a47f30112ca23d5b
+ARG CHROME_HEADLESS_SHELL_VERSION=158.0.8127.107
+ARG CHROME_HEADLESS_SHELL_SHA256_AMD64=a471489f6d63a8bf235009d2a74f4465e9adff3c79eb8620602775a284b999af
 RUN case "$TARGETARCH" in \
       amd64) CHS_SHA256="$CHROME_HEADLESS_SHELL_SHA256_AMD64" ;; \
       *) echo "no pinned chrome-headless-shell for TARGETARCH '$TARGETARCH'" >&2; exit 1 ;; \
@@ -150,6 +150,7 @@ COPY packages/sdk-playground/package.json packages/sdk-playground/package.json
 COPY packages/inspector/package.json packages/inspector/package.json
 COPY packages/studio-server/package.json packages/studio-server/package.json
 COPY scripts/package-subpaths.mjs scripts/package-subpaths.mjs
+COPY scripts/tsc-build.mjs scripts/tsc-build.mjs
 # A corrupt tarball extraction can print an error and then hang instead of
 # exiting (seen in Dockerfile.test, run 35468046055). Bound each attempt and
 # retry once, so a prod deploy build fails fast instead of hanging.

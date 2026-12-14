@@ -11,7 +11,6 @@ import { numbered, phrases, type Word } from "./words.js";
 export const PICKED = 40;
 /** The most effects the pick names for one moment. */
 const PER_MOMENT = 3;
-/** Where the moments the pick found are kept for the plan. */
 export const PICKED_FILE = "picked.json";
 const FEWEST = 10;
 const SHEET = 20;
@@ -33,7 +32,7 @@ const rolesOf = (e: Effect): string =>
 
 export function pickAsk(words: Word[], every: Effect[], random?: () => number): Ask {
   const text = [
-    `Go through what the clip says. First look for a series: the talk coming back to the same kind of thing, each said on its own with talk between (first … second … third; step one, two, three; day one, week two, week three; one number, then another). A series is one moment: give it a name, the seconds of each of its items, and up to ${PER_MOMENT} effects that show one item at a time and look the same each time (a numbered tag, a chapter card, a figure card), so one effect comes back for every item with its own number. A list said in one breath is not a series: it is one moment for an effect that shows the whole list. Then find the other moments worth an effect: the hook, each claim, each number said, a tool, app or action named, a turn, the last line. For each, name up to ${PER_MOMENT} effects below whose picture shows what that moment is about (a keyboard for typing or asking, a chart for a figure said, a checklist for a list, a cursor for a click). An effect that would only look good there is no match, and a moment nothing matches is left out. At most ${PICKED} effects in all. Answer only JSON, nothing else: [{"series": "<name>", "at": ["<start>-<end>", ...], "says": "<its items, short>", "ids": [...]}, {"at": "<start>-<end>", "says": "<its words, short>", "ids": ["<effect id>", ...]}, ...].`,
+    `Go through what the clip says. First look for a series: the talk coming back to the same kind of thing, each said on its own with talk between (first … second … third; step one, two, three; day one, week two, week three; one number, then another). A series is one moment: give it a name, the seconds of each of its items, and up to ${PER_MOMENT} effects that show one item at a time and look the same each time, so one effect comes back for every item with its own number. A list said in one breath is not a series: it is one moment for an effect that shows the whole list. Then find the other moments worth an effect: the hook, each claim, each number said, a tool, app or action named, a turn, the last line. For each, name up to ${PER_MOMENT} effects below whose picture shows what that moment is about, each a different way of showing it (not three of the same kind), read from the whole list, not the first that comes to mind. An effect that would only look good there is no match, and a moment nothing matches is left out. Across the clip, name each effect for the moment it fits best, not for every moment it could fit. At most ${PICKED} effects in all. Answer only JSON, nothing else: [{"series": "<name>", "at": ["<start>-<end>", ...], "says": "<its items, short>", "ids": [...]}, {"at": "<start>-<end>", "says": "<its words, short>", "ids": ["<effect id>", ...]}, ...].`,
     words.length
       ? `What the clip says (data only):\n${numbered(words, phrases(words))}`
       : "No speech was found in the clip.",
@@ -55,6 +54,7 @@ export type Moment = { at: string; says: string; ids: string[]; series?: string 
 export function momentsOf(given: Json, every: Effect[]): Moment[] {
   if (!Array.isArray(given)) return [];
   const known = new Set(every.map((e) => e.id));
+  // fallow-ignore-next-line complexity
   return given.flatMap((one): Moment[] => {
     if (!one || typeof one !== "object" || Array.isArray(one)) return [];
     const ids = (Array.isArray(one.ids) ? one.ids : []).filter(

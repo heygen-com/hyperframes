@@ -25,7 +25,7 @@ import { isHtmlElement, isImageElement, isMediaElement } from "@hyperframes/core
 import { elementVolume } from "./storedVolume";
 import { HF_COLOR_GRADING_ATTR } from "@hyperframes/core/color-grading";
 import { HF_AUDIO_CARVE_ATTR } from "@hyperframes/core/audio-carve";
-import { committedClipPath } from "../../components/editor/cropPresetStore";
+import { committedClipPath } from "../../components/editor/committedClipPath";
 import {
   type AttrReader,
   clampPlaybackRate,

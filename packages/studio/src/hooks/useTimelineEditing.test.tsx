@@ -1,4 +1,3 @@
-// fallow-ignore-file code-duplication
 // @vitest-environment happy-dom
 
 import React, { act, useState } from "react";
@@ -871,7 +870,11 @@ describe("useTimelineEditing duration rollback on failed persist", () => {
       await flushAsyncWork();
     });
     expect(rejection).toBe(ctx.writeError);
-    expect(ctx.showToast).toHaveBeenCalledWith("write failed", "error");
+    expect(ctx.showToast).toHaveBeenCalledWith(
+      "write failed",
+      "error",
+      expect.objectContaining({ error_class: "Error", error_key: "unknown" }),
+    );
     expect(usePlayerStore.getState().duration).toBe(4);
     expect(rootDurationAttr(ctx.iframe)).toBe("4");
   }
@@ -966,7 +969,11 @@ describe("useTimelineEditing duration rollback on failed persist", () => {
     expect(String(writeProjectFile.mock.calls[0]![1])).toContain(
       'data-composition-id="main" data-duration="2"',
     );
-    expect(showToast).toHaveBeenCalledWith("write failed");
+    expect(showToast).toHaveBeenCalledWith(
+      "write failed",
+      undefined,
+      expect.objectContaining({ operation: "delete", error_key: "unknown" }),
+    );
     // ...and the failed write rolled the readout AND the live root back.
     expect(usePlayerStore.getState().duration).toBe(4);
     expect(rootDurationAttr(iframe)).toBe("4");

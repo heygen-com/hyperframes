@@ -29,7 +29,7 @@ describe("reportDomEditPersistFailure", () => {
     expect(showToast).toHaveBeenCalledWith(
       'Couldn\'t save "Hero title": network down',
       "error",
-      "unknown",
+      expect.objectContaining({ operation: "element", error_key: "unknown" }),
     );
     expect(warnSpy).toHaveBeenCalledWith(
       "[Studio] DOM edit persist failed",
@@ -70,12 +70,12 @@ describe("reportDomEditPersistFailure", () => {
     expect(showToast).toHaveBeenCalledWith(
       expect.stringContaining("Failed to patch index.html"),
       "error",
-      "http",
+      expect.objectContaining({ operation: "element", error_key: "http" }),
     );
     expect(showToast).toHaveBeenCalledWith(
       expect.stringContaining("DOM patch contains unsafe values: style.width"),
       "error",
-      "unsafe-value",
+      expect.objectContaining({ operation: "element", error_key: "unsafe-value" }),
     );
     expect(warnSpy).toHaveBeenCalledTimes(2);
 
@@ -84,7 +84,7 @@ describe("reportDomEditPersistFailure", () => {
 
   // fails without the fix: a dom-save toast carried no cause, and an element missing from the source read as unknown.
   it("a failed save names its cause beside the toast, from a closed list", () => {
-    const showToast = vi.fn<(message: string, tone?: "error" | "info", cause?: string) => void>();
+    const showToast = vi.fn<(message: string, tone?: "error" | "info", failure?: object) => void>();
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
 
     reportDomEditPersistFailure(
@@ -97,7 +97,7 @@ describe("reportDomEditPersistFailure", () => {
     expect(showToast).toHaveBeenCalledWith(
       "Couldn't save \"Hero title\": Couldn't find this element in the source file (index.html)",
       "error",
-      "unresolvable",
+      expect.objectContaining({ operation: "element", error_key: "unresolvable" }),
     );
     warnSpy.mockRestore();
   });

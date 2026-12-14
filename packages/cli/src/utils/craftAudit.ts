@@ -203,7 +203,8 @@ interface CraftRect {
   bottom: number;
 }
 
-interface BlockTrack {
+export interface BlockTrack {
+  order: number;
   blockKeys: Set<number>;
   selector: string;
   sourceFile: string;
@@ -250,14 +251,17 @@ interface Anchor {
   sourceFile: string;
 }
 
-function trackBlocks(frames: CraftFrame[], readHeight: number): BlockTrack[] {
+export function trackBlocks(frames: CraftFrame[], readHeight: number): BlockTrack[] {
   const tracks: BlockTrack[] = [];
   const byKey = new Map<number, BlockTrack>();
+  const seenAt = new Map<number, BlockTrack[]>();
   frames.forEach((frame, index) => {
+    seenAt.delete(index - 2);
     for (const [key, block] of readableBlocks(frame, readHeight)) {
-      let track = byKey.get(key) ?? trackContinuedBy(tracks, index, block);
+      let track = byKey.get(key) ?? trackContinuedBy(seenAt, index, block);
       if (!track) {
         track = {
+          order: tracks.length,
           blockKeys: new Set(),
           selector: block.selector,
           sourceFile: block.sourceFile,
@@ -267,21 +271,41 @@ function trackBlocks(frames: CraftFrame[], readHeight: number): BlockTrack[] {
       }
       track.blockKeys.add(key);
       byKey.set(key, track);
+      if (!track.seen.has(index)) {
+        let bucket = seenAt.get(index);
+        if (!bucket) {
+          bucket = [];
+          seenAt.set(index, bucket);
+        }
+        bucket.push(track);
+      }
       track.seen.set(index, { text: block.text, rect: block.rect });
     }
   });
   return tracks;
 }
 
+function matchesContinuation(track: BlockTrack, index: number, block: BlockFrame): boolean {
+  const last = track.seen.get(index) ?? track.seen.get(index - 1);
+  return !!last && last.text === block.text && sameBox(last.rect, block.rect);
+}
+
 function trackContinuedBy(
-  tracks: BlockTrack[],
+  seenAt: Map<number, BlockTrack[]>,
   index: number,
   block: BlockFrame,
 ): BlockTrack | undefined {
-  return tracks.find((track) => {
-    const last = track.seen.get(index) ?? track.seen.get(index - 1);
-    return !!last && last.text === block.text && sameBox(last.rect, block.rect);
-  });
+  let best: BlockTrack | undefined;
+  const check = (candidates: BlockTrack[] | undefined) => {
+    if (!candidates) return;
+    for (const track of candidates) {
+      if (best && track.order >= best.order) continue;
+      if (matchesContinuation(track, index, block)) best = track;
+    }
+  };
+  check(seenAt.get(index));
+  check(seenAt.get(index - 1));
+  return best;
 }
 
 const SAME_BOX_OVERLAP = 0.9;

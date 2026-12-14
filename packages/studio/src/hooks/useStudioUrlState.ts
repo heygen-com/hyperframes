@@ -99,6 +99,13 @@ function replaceHash(nextHash: string) {
   window.history.replaceState(null, "", nextHash);
 }
 
+function syncProjectHash(projectId: string, state: Parameters<typeof buildStudioHash>[1]) {
+  if (typeof window === "undefined") return;
+  const linked = parseProjectIdFromHash(window.location.hash);
+  if (linked && linked !== projectId) return;
+  replaceHash(buildStudioHash(projectId, state));
+}
+
 type UrlSelectionFound = HTMLElement | PreviewElement | null | undefined;
 
 interface ResolveUrlSelectionsParams {
@@ -420,7 +427,7 @@ export function useStudioUrlState({
     if (!projectId || isPlaying) return;
     const handle = window.setTimeout(() => {
       stableTimeRef.current = clampNumber(currentTime, 0, Math.max(0, duration));
-      replaceHash(buildStudioHash(projectId, buildUrlState()));
+      syncProjectHash(projectId, buildUrlState());
     }, 200);
 
     return () => window.clearTimeout(handle);
@@ -429,7 +436,7 @@ export function useStudioUrlState({
   useEffect(() => {
     if (!activeCompPathHydrated) return;
     if (!projectId) return;
-    replaceHash(buildStudioHash(projectId, buildUrlState()));
+    syncProjectHash(projectId, buildUrlState());
   }, [activeCompPathHydrated, buildUrlState, projectId]);
 
   // Re-apply URL state when the hash changes externally (pasting a new link,

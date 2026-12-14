@@ -110,6 +110,19 @@ describe("parseSubComposition", () => {
     });
   });
 
+  it.each([false, true])(
+    "resolves starts by composition ID when deriving a sub-composition's duration (wrapped: %s)",
+    (wrapped) => {
+      const content = `<div data-composition-id="scene">
+        <div data-composition-id="intro" data-start="1" data-duration="2"></div>
+        <div data-start="intro" data-duration="4"></div>
+      </div>`;
+      const html = wrapped ? `<template>${content}</template>` : content;
+
+      expect(parseSubComposition(html, "fallback", 1920, 1080).duration).toBe(7);
+    },
+  );
+
   it("counts visual-only template content and estimates simple script durations", () => {
     const html = `
 <template id="foo-template">

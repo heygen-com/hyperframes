@@ -55,6 +55,31 @@ describe("planFilter", () => {
     expect(plan?.sigma[1]).toBeGreaterThan(0.5);
   });
 
+  it("draws one copy for a mover that only grows or turns about its middle", () => {
+    const grow = Array.from({ length: 32 }, (_, k) => {
+      const s = 1 + k / 8;
+      return mat(s, 0, 0, s, 140 - 50 * s, 80 - 25 * s);
+    });
+    const grown = planFilter(frame(grow[16] as Affine, grow), 0, 1920);
+    expect(grown?.offsets).toHaveLength(1);
+    expect(grown?.sigma[0]).toBeGreaterThan(0.5);
+
+    const turn = Array.from({ length: 32 }, (_, k) => spin(100 + k, 140, 80, 80, 80));
+    const turned = planFilter(frame(spin(116, 140, 80, 80, 80), turn, 80, 80), 0, 1920);
+    expect(turned?.offsets).toHaveLength(1);
+    expect(turned?.sigma[0]).toBeGreaterThan(0.5);
+  });
+
+  it("sizes the copies to the path: about one per 1.5 px, a power of two, at most every tap", () => {
+    const copies = (px: number): number | undefined =>
+      planFilter(frame(translate(IDENTITY, px / 2, 0), slide(0, px)), 0, 1920)?.offsets.length;
+    expect(copies(2)).toBe(2);
+    expect(copies(6)).toBe(4);
+    expect(copies(20)).toBe(16);
+    expect(copies(100)).toBe(32);
+    expect(copies(1000)).toBe(32);
+  });
+
   it("covers every copy, the softening and the ink around the box", () => {
     const plan = planFilter(frame(translate(IDENTITY, 100, 0), slide(50, 150)), 20, 1920);
     const r = plan?.region;

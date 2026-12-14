@@ -1,4 +1,4 @@
-// fallow-ignore-file code-duplication complexity
+// fallow-ignore-file complexity
 /**
  * Cross-worker idempotency: rendering the same `(planDir, chunkIndex)` on two
  * different workers MUST produce byte-identical output. This is what makes a

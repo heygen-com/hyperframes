@@ -42,6 +42,22 @@ const over = (a: { x: number; y: number; w: number; h: number }, b: typeof a) =>
   Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) *
   Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
 
+const share = (part: number, whole: number) => Math.round((part / Math.max(1, whole)) * 100);
+
+/** Each two of the effect's lines that run into each other: over a fifth of the smaller one is under the other. */
+export function runInto(lines: Seen["lines"]): string[] {
+  const out: string[] = [];
+  const worded = lines.filter((line) => line.text.trim().length > 1);
+  worded.forEach((a, k) => {
+    for (const b of worded.slice(k + 1)) {
+      const smaller = Math.max(1, Math.min(a.w * a.h, b.w * b.h));
+      if (over(a, b) / smaller > 0.2)
+        out.push(`"${a.text.slice(0, 40)}" and "${b.text.slice(0, 40)}" run into each other`);
+    }
+  });
+  return out;
+}
+
 /** One frame said as facts: where it is, what the effect shows and how readable, the captions, what overlaps what. */
 // fallow-ignore-next-line complexity
 export function frameFacts(
@@ -66,7 +82,7 @@ export function frameFacts(
   };
   for (const [n, line] of one.lines.entries()) {
     const notes: string[] = [
-      `at x ${line.x}, y ${line.y}, ${line.w}x${line.h} px, ${line.size} px type`,
+      `at x ${line.x}, y ${line.y}, ${line.w}x${line.h} px, ${line.size} px type (${share(line.size, one.height)}% of the frame's height)`,
     ];
     const c = one.contrast[n] ?? 0;
     notes.push(`contrast ${c}:1${c < READABLE ? " (hard to read)" : ""}`);
@@ -88,6 +104,7 @@ export function frameFacts(
     if (onCaption) notes.push(`lies on the captions "${onCaption.text.slice(0, 60)}"`);
     out.push(`"${line.text.slice(0, 120)}" (${notes.join("; ")})`);
   }
+  out.push(...runInto(one.lines));
   if (one.pictures.length) out.push(`pictures: ${one.pictures.join(", ")}`);
   if (one.at >= p.start && one.at < p.end && !one.lines.length && !one.pictures.length)
     out.push("the effect shows no words and no picture");
@@ -101,10 +118,7 @@ export function frameFacts(
 export function wholeFacts(p: Placed, seen: Seen[], words: Word[], step: number): string[] {
   const own = ownOf(p.effect.template);
   const said = plain(
-    words
-      .filter((w) => w.end > p.start && w.start < p.end)
-      .map((w) => w.text)
-      .join(" "),
+    words.flatMap((w) => (w.end > p.start && w.start < p.end ? [w.text] : [])).join(" "),
   );
   const inside = seen.filter((one) => one.at >= p.start && one.at < p.end);
   const lasting = new Map<string, number>();

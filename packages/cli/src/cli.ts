@@ -72,7 +72,9 @@ if (rootVersionRequested) {
 
 // The working directory is project data: load only the settings a project `.env` may supply,
 // before browser selection can observe the environment.
-const { loadProjectDotEnv, yieldReceivedProviderKeys } = await import("./utils/dotEnv.js");
+const { inheritProjectEnvOrigins, loadProjectDotEnv, yieldReceivedProviderKeys } =
+  await import("./utils/dotEnv.js");
+inheritProjectEnvOrigins();
 const captureEnv = argv[commandWordIndex(argv)] === "capture";
 if (!captureEnv || process.env.HYPERFRAMES_NO_CAPTURE_DOTENV !== "1") {
   const say = (line: string) => console.error(terminalText(line));
@@ -97,16 +99,17 @@ import {
 import { resolveCommandUsage, type ResolvedCommandUsage } from "./utils/commandUsageResolution.js";
 import { closestMatch, closestNames, commandRedirect, fileHint } from "./utils/didYouMean.js";
 import { errorBox } from "./ui/format.js";
-import { renderExitDiagnostic } from "./ui/renderDiagnostic.js";
 import { failureShown, jsonErrorBody, watchOutput, writeJsonFailure } from "./utils/jsonError.js";
 import { isDevMode } from "./utils/env.js";
-import { terminalLines, terminalText } from "@hyperframes/core";
+import { terminalLines, terminalText } from "@hyperframes/core/terminal-text";
 import {
   CliResultSignal,
   CliRuntimeError,
   CliUsageError,
-  USAGE_EXIT_CODE,
+  commandResultForError,
   consumeCommandResult,
+  isCittyError,
+  isCittyUsageError,
   endProcess,
   failureOrigin,
   outputWritten,
@@ -532,8 +535,15 @@ function sayCrash(error: Error): void {
 }
 
 const quietRun = argv.includes("--quiet");
+let _renderExitDiagnostic: ((error: unknown, fallback: string) => void) | null = null;
+const renderDiagnosticReady =
+  command === "render" && !quietRun && !hasJsonFlag
+    ? import("./ui/renderDiagnostic.js").then((mod) => {
+        _renderExitDiagnostic = mod.renderExitDiagnostic;
+      })
+    : Promise.resolve();
 function sayRenderCode(error: unknown, fallback: string): void {
-  if (command === "render" && !quietRun && !hasJsonFlag) renderExitDiagnostic(error, fallback);
+  if (command === "render" && !quietRun && !hasJsonFlag) _renderExitDiagnostic?.(error, fallback);
 }
 
 /** The first caller line of a stack, past the Error's own line and the result bookkeeping that recorded it. */
@@ -670,28 +680,6 @@ async function rejectUnknownTopLevelCommand(): Promise<void> {
   });
 }
 
-function isCittyError(error: unknown, code: string): boolean {
-  return (
-    error instanceof Error &&
-    error.name === "CLIError" &&
-    (error as { code?: unknown }).code === code
-  );
-}
-
-// citty's own parse errors (missing argument, bad enum value, unknown or missing subcommand).
-const CITTY_USAGE_CODES = new Set(["EARG", "E_UNKNOWN_COMMAND", "E_NO_COMMAND"]);
-
-function isCittyUsageError(error: unknown): boolean {
-  return [...CITTY_USAGE_CODES].some((code) => isCittyError(error, code));
-}
-
-function commandResultForError(error: unknown): CommandResult {
-  if (error instanceof CliResultSignal) return error.result;
-  if (error instanceof CliUsageError || error instanceof CliRuntimeError) return error.result;
-  if (isCittyUsageError(error)) return { exitCode: USAGE_EXIT_CODE, kind: "usage_error" };
-  return { exitCode: 1, kind: "runtime_error" };
-}
-
 // Root-only command boundary; keeping every result path here prevents modules
 // from bypassing output, telemetry, or finalizers.
 // fallow-ignore-next-line complexity
@@ -714,7 +702,10 @@ async function executeCli(): Promise<void> {
       commandFailed = true;
       errorReported = true;
       await reportCommandFailure(command, error);
-      if (result.kind !== "usage_error") sayRenderCode(error, "RENDER_FAILED");
+      if (result.kind !== "usage_error") {
+        await renderDiagnosticReady.catch(() => {});
+        sayRenderCode(error, "RENDER_FAILED");
+      }
       const typed = error instanceof CliUsageError || error instanceof CliRuntimeError;
       const usage = error instanceof CliUsageError && !error.result.presented;
       if (usage && !error.hint) await showRequestedUsage(console.error);

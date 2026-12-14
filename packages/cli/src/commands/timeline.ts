@@ -1,15 +1,11 @@
-import { terminalLines } from "@hyperframes/core";
+import { terminalLines } from "@hyperframes/core/terminal-text";
 import { type ArgDef } from "citty";
 import { defineCommand } from "../utils/defineCommand.js";
 import type { Example } from "./_examples.js";
-import { describeProject } from "../timeline/describeProject.js";
-import { formatTimeline } from "../timeline/formatTimeline.js";
 import { ensureDOMParser } from "../utils/dom.js";
 import { resolveProject } from "../utils/project.js";
 import { withMeta } from "../utils/updateCheck.js";
-import { runApply, runIds, runUndo } from "../timeline/a2Commands.js";
-import { runMutation } from "../timeline/a2MutationCommand.js";
-import { FIELDS_READ_BY_VERB, type MutationVerb } from "../timeline/a2Shared.js";
+import { FIELDS_READ_BY_VERB, type MutationVerb } from "../timeline/verbFields.js";
 import { resolveExtraPositionals } from "../utils/reject-extra-positionals.js";
 import { assertKnownFlags } from "../utils/reject-unknown-flags.js";
 
@@ -45,6 +41,7 @@ function mutationCommand(verb: MutationVerb) {
       ...(verb !== "set" && { snap: { type: "boolean", default: false } }),
     },
     async run({ args }) {
+      const { runMutation } = await import("../timeline/a2MutationCommand.js");
       await runMutation(verb, args);
     },
   });
@@ -62,6 +59,7 @@ const subCommands = {
       meta: { name: "ids", description: "Stamp stable ids on timeline clips" },
       args: { dir: { type: "string" }, json: { type: "boolean", default: false } },
       async run({ args }) {
+        const { runIds } = await import("../timeline/a2Commands.js");
         await runIds(args);
       },
     }),
@@ -75,6 +73,7 @@ const subCommands = {
         plan: { type: "boolean", default: false },
       },
       async run({ args }) {
+        const { runApply } = await import("../timeline/a2Commands.js");
         await runApply(args);
       },
     }),
@@ -87,6 +86,7 @@ const subCommands = {
         json: { type: "boolean", default: false },
       },
       async run({ args }) {
+        const { runUndo } = await import("../timeline/a2Commands.js");
         await runUndo(args);
       },
     }),
@@ -177,6 +177,10 @@ export default defineCommand({
       return;
     }
     ensureDOMParser();
+    const [{ describeProject }, { formatTimeline }] = await Promise.all([
+      import("../timeline/describeProject.js"),
+      import("../timeline/formatTimeline.js"),
+    ]);
     const timeline = await describeProject(project.indexPath);
     console.log(
       args.json ? JSON.stringify(withMeta({ timeline }), null, 2) : formatTimeline(timeline),

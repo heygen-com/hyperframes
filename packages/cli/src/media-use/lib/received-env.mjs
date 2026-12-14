@@ -15,6 +15,7 @@ import {
   statSync,
 } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { walkBudget } from "./walk-budget.mjs";
 
 const RECEIVED_RECORD = join(".hyperframes", "received-files.json");
 const RECEIVED_CONTENT = "received-content.json";
@@ -22,8 +23,6 @@ const RECEIVED_STATE_ENV = "HYPERFRAMES_RECEIVED_STATE_FILE";
 const MAX_RECORD_BYTES = 16 * 1024 * 1024;
 const KEPT_RECORDS = "received-records";
 const SHA256 = /^[0-9a-f]{64}$/;
-const WALK_MAX_ENTRIES = 20_000;
-const WALK_MAX_MS = 2_000;
 const NO_FOLLOW = constants.O_NOFOLLOW ?? 0;
 const NON_BLOCK = constants.O_NONBLOCK ?? 0;
 const CODE_FILE = new Set([".html", ".htm", ".xhtml", ".css", ".js", ".mjs", ".cjs", ".svg"]);
@@ -392,8 +391,7 @@ function mayHoldLoadedFiles(start, folder) {
 }
 
 function recordsBelow(start, states) {
-  const deadline = Date.now() + WALK_MAX_MS;
-  let seen = 0;
+  const withinBudget = walkBudget();
   const records = [];
   const pending = [start];
   for (let dir = pending.pop(); dir !== undefined; dir = pending.pop()) {
@@ -406,8 +404,7 @@ function recordsBelow(start, states) {
     } catch {
       return null;
     }
-    seen += folders.length;
-    if (seen > WALK_MAX_ENTRIES || Date.now() > deadline) return null;
+    if (!withinBudget(folders.length)) return null;
     const record = dir === start ? null : readRecord(dir, true, states);
     if (record) records.push(nestedRecord(start, dir, record));
     pending.push(...folders);

@@ -1,3 +1,4 @@
+import { setRuntimeVolume, volumeChangedOutsideRuntime } from "./runtimeVolume";
 import { sourceLengthOf } from "./sourceLength";
 import { wallClearTimeout, wallSetTimeout } from "./wallClock";
 import { runtimeLoad } from "./runtimeLoad";
@@ -302,6 +303,16 @@ export function isUnplayable(el: HTMLMediaElement): boolean {
 }
 
 const lastRuntimeAppliedVolume = new WeakMap<HTMLMediaElement, number>();
+
+const warnedScriptVolume = new WeakSet<HTMLMediaElement>();
+function warnScriptVolume(el: HTMLMediaElement): void {
+  if (warnedScriptVolume.has(el)) return;
+  warnedScriptVolume.add(el);
+  const name = el.id ? `#${el.id}` : `<${el.tagName.toLowerCase()}>`;
+  console.warn(
+    `[hyperframes] a script changed the volume of ${name}; preview plays it through Web Audio and ignores that`,
+  );
+}
 
 function clampVolume(volume: number): number {
   if (!Number.isFinite(volume)) return 1;
@@ -636,6 +647,7 @@ export function syncRuntimeMedia(params: {
         const elapsedInClip = params.timeSeconds - origin;
         authorVolume = clampAudioGain(interpolateVolumeGain(clip.volumeKeyframes, elapsedInClip));
       } else if (routed) {
+        if (volumeChangedOutsideRuntime(el)) warnScriptVolume(el);
         authorVolume = 1;
       } else if (previousRuntimeVolume === undefined) {
         // First tick this clip is active. The transport has already seeked GSAP
@@ -686,7 +698,7 @@ export function syncRuntimeMedia(params: {
       const silencedByHidden =
         el.closest("[data-hidden]") !== null || isMemberGroupHidden(el.ownerDocument, el);
       const effectiveVolume = silencedByHidden ? 0 : clampVolume(authorVolume * userVol);
-      if (Math.abs(el.volume - effectiveVolume) > 1e-6) el.volume = effectiveVolume;
+      if (Math.abs(el.volume - effectiveVolume) > 1e-6) setRuntimeVolume(el, effectiveVolume);
       lastRuntimeAppliedVolume.set(el, effectiveVolume);
       if (unfadedVolume === authorVolume)
         params.onElementVolume?.(el, effectiveVolume, authorVolume, preFxGain);

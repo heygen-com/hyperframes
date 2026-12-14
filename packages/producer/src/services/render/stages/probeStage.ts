@@ -105,6 +105,7 @@ export interface ProbeStageInput {
   workDir: string;
   measuresShownBoxes?: boolean;
   recordReferenceBackground?: CaptureOptions["recordReferenceBackground"];
+  onSetupPassed?: CaptureOptions["onSetupPassed"];
   job: RenderJob;
   cfg: EngineConfig;
   /**
@@ -634,6 +635,7 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
         port: 0,
         preHeadScripts: [VIRTUAL_TIME_SHIM],
         fps: job.config.fps,
+        captureOverrides: cfg.captureOverrides,
         allowOutsideProjectAssets: job.config.allowOutsideProjectAssets,
         includeOutsideScripts: job.config.includeOutsideScripts,
       });
@@ -652,11 +654,17 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
           join(workDir, "compiled"),
         )),
         recordReferenceBackground: input.recordReferenceBackground,
+        onSetupPassed: input.onSetupPassed,
         width,
         height,
         fps: job.config.fps,
         ...resolveCaptureSurface(
-          { needsAlpha, motionBlur, chromaSubsampling: job.config.chromaSubsampling },
+          {
+            needsAlpha,
+            motionBlur,
+            chromaSubsampling: job.config.chromaSubsampling,
+            videoCount: composition.videos.length,
+          },
           job.config.quality,
         ),
         variables: job.config.variables,

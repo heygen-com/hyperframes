@@ -253,15 +253,18 @@ describe("findFfBinary", () => {
       return { ...actual, existsSync, default: { ...actual, existsSync } };
     });
     try {
-      const { findFfBinary, getSkippedX86Binary } = await importFresh();
+      const { findFfBinary, getSkippedX86Binary, skippedFfBinaryNote } = await importFresh();
       const found = findFfBinary(name);
       skipped = { ffmpeg: getSkippedX86Binary("ffmpeg"), ffprobe: getSkippedX86Binary("ffprobe") };
+      note = skippedFfBinaryNote(name);
       return found;
     } finally {
       vi.unstubAllEnvs();
       rmSync(project, { recursive: true, force: true });
     }
   }
+
+  let note: string | undefined;
 
   function binDir(prefix: string, name: "ffmpeg" | "ffprobe", content: string | Buffer = "") {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
@@ -311,6 +314,19 @@ describe("findFfBinary", () => {
         pathDirs: [project, join(project, "bin"), ".", "bin"],
       }),
     ).toBeUndefined();
+  });
+
+  it("names the ffmpeg.exe it skipped in the project's node_modules, and the variable that uses it", async () => {
+    const project = realpathSync(mkdtempSync(join(tmpdir(), "hf-ff-project-")));
+    const bundled = join(project, "node_modules", "ffmpeg-static");
+    mkdirSync(bundled, { recursive: true });
+    writeFileSync(join(bundled, "ffmpeg.exe"), "");
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+
+    expect(await findInProjectDir(project, "ffmpeg", { pathDirs: [bundled] })).toBeUndefined();
+    expect(note).toBe(
+      `${join(bundled, "ffmpeg.exe")} was not used: a program inside the project or a node_modules folder is never run by name. To use it, set HYPERFRAMES_FFMPEG_PATH to its full path.`,
+    );
   });
 
   it("on Windows, skips an ffmpeg.exe in the working directory and takes the PATH copy", async () => {

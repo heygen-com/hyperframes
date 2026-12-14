@@ -69,6 +69,7 @@ import {
   assignMediaRenderIds,
   dropAuthoredCompositionFiles,
   type BundledHostCompositionIdentity,
+  emitScopedCompositionRuntimeScript,
   emitVariablesByCompScript,
   inlineSubCompositions as inlineSubCompositionsShared,
   ensureExternalLinkTag,
@@ -159,7 +160,7 @@ import {
 } from "@hyperframes/studio-server/manual-edits-render-script";
 import { getPositionEditsRenderScript } from "@hyperframes/core/runtime/position-edits-render";
 import { defaultLogger, type ProducerLogger } from "../logger.js";
-import { assertAssetMediaTypeProfile } from "./assetMediaType.js";
+import { assertAssetMediaTypeProfile, playsSoundOnly } from "./assetMediaType.js";
 import { withMediaProbeSlot } from "../utils/mediaProbeConcurrency.js";
 
 function logRemoteDownloadTelemetry(event: UrlDownloadTelemetry): void {
@@ -889,7 +890,7 @@ async function resolveMediaDuration(
         await assertMediaPayload(filePath, elementIdentity);
         const signal = run?.assets.signal;
         const profile = await probeMediaProfile(filePath, { signal });
-        if (tagName === "video") {
+        if (tagName === "video" && !playsSoundOnly(profile)) {
           const { durationSeconds } = await extractMediaMetadata(filePath, { signal });
           return { profile, fileDuration: durationSeconds };
         }
@@ -1359,6 +1360,10 @@ function coalesceHeadStylesAndBodyScripts(html: string): string {
     for (const { members, anchor } of inlineScriptRuns(
       Array.from(body.querySelectorAll("script")),
     )) {
+      if (members.length === 1) {
+        if (!(members[0]!.textContent || "").trim()) members[0]!.remove();
+        continue;
+      }
       const mergedJs = members
         .map((el) => (el.textContent || "").trim())
         .filter(Boolean)
@@ -1461,6 +1466,7 @@ function inlineSubCompositions(
     document as unknown as Document,
     hosts as unknown as Element[],
     {
+      useSharedScopedRuntime: Boolean(head),
       // hostIdentityMap gives each repeated mount a unique runtime id; the
       // shared inliner's default buildScopeSelector already scopes by
       // `[data-composition-id="<runtime id>"]`, matching the preview bundler.
@@ -1551,12 +1557,21 @@ function inlineSubCompositions(
   // The per-instance variables table must exist before the sub-comp scripts run (their scoped getVariables() reads
   // it); the render path once dropped it (issue #2064). Same shared emitter as the bundler so they stay in lockstep.
   emitVariablesByCompScript(document as unknown as Document, result.variablesByComp);
+  if (result.usedSharedScopedRuntime) {
+    emitScopedCompositionRuntimeScript(document as unknown as Document);
+  }
   if (body) {
     let pending: string[] = [];
     const flushInline = () => {
       if (!pending.length) return;
-      const joined = pending.join("\n;\n");
-      for (const text of parsesAsScript(joined) ? [joined] : pending) {
+      const toEmit =
+        pending.length === 1
+          ? pending
+          : (() => {
+              const joined = pending.join("\n;\n");
+              return parsesAsScript(joined) ? [joined] : pending;
+            })();
+      for (const text of toEmit) {
         const scriptEl = document.createElement("script");
         scriptEl.textContent = text;
         body.appendChild(scriptEl);
@@ -3371,23 +3386,22 @@ export async function discoverAudioVolumeAutomationFromTimeline(
           : Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "volume");
       const nativeVolumeGet = volumeDescriptor?.get;
       const nativeVolumeSet = volumeDescriptor?.set;
-      const withUnclampedVolume = <T>(el: HTMLMediaElement, probe: () => T): T => {
-        if (!nativeVolumeGet || !nativeVolumeSet) return probe();
+      const unclampVolume = (el: HTMLMediaElement): (() => void) => {
+        if (!nativeVolumeGet || !nativeVolumeSet) return () => {};
         let authored = Number(nativeVolumeGet.call(el));
         Object.defineProperty(el, "volume", {
           configurable: true,
           get: () => authored,
           set: (value: number) => {
-            authored = Number(value);
-            nativeVolumeSet.call(el, Math.max(0, Math.min(1, authored)));
+            const acceptedByTheBrowser = Number(value);
+            nativeVolumeSet.call(el, Math.max(0, Math.min(1, acceptedByTheBrowser)));
+            authored = acceptedByTheBrowser;
           },
         });
-        try {
-          return probe();
-        } finally {
+        return () => {
           delete (el as unknown as Record<"volume", unknown>).volume;
           nativeVolumeSet.call(el, Math.max(0, Math.min(1, authored)));
-        }
+        };
       };
       const timelines = (window as unknown as { __timelines?: Record<string, unknown> })
         .__timelines;
@@ -3413,54 +3427,104 @@ export async function discoverAudioVolumeAutomationFromTimeline(
         }
       };
 
+      type Keyframe = { time: number; volume: number };
+      type Sampled = {
+        id: string;
+        el: HTMLMediaElement;
+        sampleStart: number;
+        sampleEnd: number;
+        keyframes: Keyframe[];
+        previousSample?: Keyframe;
+      };
+      const sampled: Sampled[] = [];
       for (const { id, start, end } of clips) {
         const el =
           window.__hfMediaEl?.(id) ??
           document.getElementById(id) ??
           document.getElementById(id.replace(/-audio$/, ""));
         if (!(el instanceof HTMLAudioElement) && !(el instanceof HTMLVideoElement)) continue;
+        sampled.push({
+          id,
+          el,
+          sampleStart: Math.max(0, start),
+          sampleEnd: Math.min(duration, end),
+          keyframes: [],
+        });
+      }
 
-        const sampleStart = Math.max(0, start);
-        const sampleEnd = Math.min(duration, end);
-        const initialVolumeAttr = Number.parseFloat(el.dataset.volume ?? "");
-
-        const keyframes = withUnclampedVolume(el, () => {
-          if (Number.isFinite(initialVolumeAttr)) {
-            el.volume = clampGain(initialVolumeAttr);
+      const setAuthoredStartVolume = (clip: Sampled) => {
+        const initialVolumeAttr = Number.parseFloat(clip.el.dataset.volume ?? "");
+        if (Number.isFinite(initialVolumeAttr)) {
+          clip.el.volume = clampGain(initialVolumeAttr);
+        }
+      };
+      const record = (clip: Sampled, t: number) => {
+        const rawVolume = Number(clip.el.volume);
+        if (!Number.isFinite(rawVolume)) return;
+        const volume = clampGain(rawVolume);
+        const sample = {
+          time: Number(t.toFixed(6)),
+          volume: Number(volume.toFixed(6)),
+        };
+        const last = clip.keyframes.at(-1);
+        if (!last || Math.abs(last.volume - volume) > 0.0001) {
+          // Retain the preceding real sample when compression omitted a flat
+          // run. Continuous ramps already have that sample as their last
+          // keyframe, so their interpolation remains unchanged.
+          if (last && clip.previousSample && clip.previousSample.time > last.time) {
+            clip.keyframes.push(clip.previousSample);
           }
+          clip.keyframes.push(sample);
+        } else if (t === clip.sampleEnd && sample.time > last.time) {
+          clip.keyframes.push(sample);
+        }
+        clip.previousSample = sample;
+      };
 
-          const keyframes: { time: number; volume: number }[] = [];
-          let previousSample: { time: number; volume: number } | undefined;
+      const walkEveryClip = () => {
+        let timelineRestsAt = Number.NaN;
+        for (let first = 0; first < sampled.length; ) {
+          const lead = sampled[first]!;
+          const { sampleStart, sampleEnd } = lead;
+          const clipsSharingThisWalk = [lead];
+          const sharedWalkKeepsEveryKeyframe = timelineRestsAt === sampleEnd;
+          if (sharedWalkKeepsEveryKeyframe) {
+            for (let next = first + 1; next < sampled.length; next++) {
+              const clip = sampled[next]!;
+              if (clip.sampleStart !== sampleStart || clip.sampleEnd !== sampleEnd) break;
+              if (clipsSharingThisWalk.some((member) => member.el === clip.el)) break;
+              clipsSharingThisWalk.push(clip);
+            }
+          }
+          for (const clip of clipsSharingThisWalk) setAuthoredStartVolume(clip);
           for (let t = sampleStart; t <= sampleEnd + 0.000001; t = Math.min(sampleEnd, t + step)) {
             seekTl(t);
-            const rawVolume = Number(el.volume);
-            if (!Number.isFinite(rawVolume)) {
-              if (t === sampleEnd) break;
-              continue;
-            }
-            const volume = clampGain(rawVolume);
-            const sample = {
-              time: Number(t.toFixed(6)),
-              volume: Number(volume.toFixed(6)),
-            };
-            const last = keyframes.at(-1);
-            if (!last || Math.abs(last.volume - volume) > 0.0001) {
-              // Retain the preceding real sample when compression omitted a flat
-              // run. Continuous ramps already have that sample as their last
-              // keyframe, so their interpolation remains unchanged.
-              if (last && previousSample && previousSample.time > last.time) {
-                keyframes.push(previousSample);
-              }
-              keyframes.push(sample);
-            } else if (t === sampleEnd && sample.time > last.time) {
-              keyframes.push(sample);
-            }
-            previousSample = sample;
+            timelineRestsAt = t;
+            for (const clip of clipsSharingThisWalk) record(clip, t);
             if (t === sampleEnd) break;
           }
-          return keyframes;
-        });
+          first += clipsSharingThisWalk.length;
+        }
+      };
+      const everyProbedElement = new Set(sampled.map((clip) => clip.el));
+      const restoreVolumes: (() => void)[] = [];
+      const restoreFailures: unknown[] = [];
+      try {
+        for (const el of everyProbedElement) restoreVolumes.push(unclampVolume(el));
+        walkEveryClip();
+        seekTl(0);
+      } finally {
+        for (const restore of restoreVolumes) {
+          try {
+            restore();
+          } catch (error) {
+            restoreFailures.push(error);
+          }
+        }
+      }
+      if (restoreFailures.length > 0) throw restoreFailures[0];
 
+      for (const { id, el, keyframes } of sampled) {
         const staticAttr = Number.parseFloat(el.dataset.volume ?? "");
         const staticVolume = Number.isFinite(staticAttr) ? clampGain(staticAttr) : 1;
         const hasAutomation = keyframes.some(
@@ -3471,7 +3535,6 @@ export async function discoverAudioVolumeAutomationFromTimeline(
         }
       }
 
-      seekTl(0);
       return results;
     },
     { clips, duration: compositionDuration, step: sampleStep, maxGain: MAX_AUDIO_GAIN },

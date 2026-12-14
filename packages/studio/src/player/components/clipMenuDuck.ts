@@ -93,15 +93,22 @@ async function writeMeasuredCarve(
   bed: Element,
   settings: HfCarveSettings,
   write: WriteBedAttribute,
+  projectId: string,
 ): Promise<void> {
   const expanded = resolveCarveSourceIds(doc, settings.sources).filter((id) => id !== bed.id);
   const voices = resolveCarveVoices(doc, expanded);
   if (voices.length === 0) return;
-  const measured = await measureCarve(doc, voices, settings.strength, {
-    src: bed.getAttribute("src"),
-    start: bed.getAttribute("data-start"),
-    clock: readClipClock((name) => bed.getAttribute(name)),
-  });
+  const measured = await measureCarve(
+    doc,
+    voices,
+    settings.strength,
+    {
+      src: bed.getAttribute("src"),
+      start: bed.getAttribute("data-start"),
+      clock: readClipClock((name) => bed.getAttribute(name)),
+    },
+    projectId,
+  );
   if (!measured) return;
   const chain = readChain(bed);
   const automation = readAutomation(bed);
@@ -132,6 +139,7 @@ export async function setDuckUnderVoice(
   bed: Element,
   on: boolean,
   write: WriteBedAttribute,
+  projectId: string,
   groupClips?: GroupClips,
 ): Promise<DuckOutcome> {
   const current = readBedCarve(bed);
@@ -149,6 +157,6 @@ export async function setDuckUnderVoice(
   const settings = isPromiseLike(resolved) ? await resolved : resolved;
   if (settings === CARVE_ABORTED || settings === null) return "aborted";
   await write(HF_AUDIO_CARVE_ATTR, JSON.stringify(settings));
-  await writeMeasuredCarve(doc, bed, settings, write);
+  await writeMeasuredCarve(doc, bed, settings, write, projectId);
   return "ducked";
 }

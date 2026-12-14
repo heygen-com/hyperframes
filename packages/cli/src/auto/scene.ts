@@ -63,7 +63,7 @@ export function facesIn(boxes: number[][]): number {
 /** How many people the clip shows at once, from a few frames across it; 0 when the frames cannot be read. */
 export async function peopleIn(clip: string): Promise<number> {
   try {
-    const info = probeVideo(clip);
+    const info = probeVideo(clip, { guarded: true });
     const frames = await faceBoxesAt(info, sampleFrames(info.fps, 0, info.duration, SAMPLES));
     return frames.filter((f) => facesIn(f.boxes) >= 2).length >= SEEN_TWICE ? 2 : 1;
   } catch {

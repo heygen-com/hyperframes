@@ -54,6 +54,7 @@ import {
   initializeSession,
   prepareCaptureSessionForReuse,
   type ParallelCaptureHooks,
+  sessionFailure,
 } from "@hyperframes/engine";
 import type { FileServerHandle } from "../../fileServer.js";
 import type { ProducerLogger } from "../../../logger.js";
@@ -70,7 +71,7 @@ import {
 } from "../../renderOrchestrator.js";
 import { wrapCaptureStageError } from "../captureStageError.js";
 import { reportFrameProgress, reportWorkerStartup } from "../shared.js";
-import { withWorkerPageErrors } from "../perfSummary.js";
+import { type ObservedCaptureModes, withWorkerPageErrors } from "../perfSummary.js";
 import type { SdrDiskCapturePlan } from "../capturePlan.js";
 import type { OpenStallAttempt } from "../observability.js";
 import {
@@ -105,6 +106,7 @@ export interface CaptureStageInput {
    * append-in-place contract as `captureAttempts`.
    */
   dedupPerfs: CapturePerfSummary[];
+  observedModes?: ObservedCaptureModes;
   buildCaptureOptions: () => CaptureOptions;
   createRenderVideoFrameInjector: () => BeforeCaptureHook | null;
   abortSignal: AbortSignal | undefined;
@@ -130,6 +132,8 @@ export interface CaptureStageInput {
   verifyFirstSession?: (session: CaptureSession) => Promise<void>;
   prepareSession?: ParallelCaptureHooks["prepareSession"];
   onSessionUnprepared?: ParallelCaptureHooks["onSessionUnprepared"];
+  knownBrowserRssMb?: number;
+  knownSoftwareGpuVerified?: boolean;
 }
 
 export interface CaptureStageResult {
@@ -385,6 +389,12 @@ export async function runCaptureStage(input: CaptureStageInput): Promise<Capture
   });
 
   if (workerCount > 1) {
+    if (probeSession) {
+      captureBeyondViewport = probeSession.options.captureBeyondViewport;
+      lastBrowserConsole = probeSession.browserConsoleBuffer;
+      await closeCaptureSession(probeSession);
+      probeSession = null;
+    }
     // Parallel capture. When `frameRange` is set (distributed chunk), pass
     // `frameRangeStart` so workers land on absolute composition frame indices
     // for time math while file names stay 0-indexed within the chunk range.
@@ -403,10 +413,13 @@ export async function runCaptureStage(input: CaptureStageInput): Promise<Capture
       interleaveFrames: input.interleaveFrames,
       dedupPerfs,
       pageErrorLines: workerPageErrors,
+      observedModes: input.observedModes,
       openAttempt: input.openAttempt,
       verifyFirstSession: input.verifyFirstSession,
       prepareSession: input.prepareSession,
       onSessionUnprepared: input.onSessionUnprepared,
+      knownBrowserRssMb: input.knownBrowserRssMb,
+      knownSoftwareGpuVerified: input.knownSoftwareGpuVerified,
       onProgress: (progress) => {
         if (progress.latestWorkerPhase) {
           if (progress.capturedFrames === 0) reportWorkerStartup(job, progress, onProgress);
@@ -430,19 +443,13 @@ export async function runCaptureStage(input: CaptureStageInput): Promise<Capture
     }).catch((error: unknown) => {
       throw wrapCaptureStageError(
         error,
-        withWorkerPageErrors(probeSession?.browserConsoleBuffer ?? [], workerPageErrors),
+        withWorkerPageErrors(lastBrowserConsole, workerPageErrors),
       );
     });
     captureAttempts.push(...attempts);
     const lastAttempt = attempts[attempts.length - 1];
     if (lastAttempt) {
       workerCount = lastAttempt.workers;
-    }
-    if (probeSession) {
-      captureBeyondViewport = probeSession.options.captureBeyondViewport;
-      lastBrowserConsole = probeSession.browserConsoleBuffer;
-      await closeCaptureSession(probeSession);
-      probeSession = null;
     }
     lastBrowserConsole = withWorkerPageErrors(lastBrowserConsole, workerPageErrors);
   } else {
@@ -527,6 +534,7 @@ async function runSequentialDiskCapture(
         probeSession = null;
       }
       await ensureSessionReady(session, initBudget);
+      input.observedModes?.session(session.captureMode);
       assertAttemptActive();
       lastBrowserConsole = session.browserConsoleBuffer;
 
@@ -541,7 +549,8 @@ async function runSequentialDiskCapture(
       // This must mirror streaming capture: catch wraps the original failure with
       // browser diagnostics, finally only handles cleanup.
       // fallow-ignore-next-line code-duplication
-    } catch (error) {
+    } catch (caught) {
+      const error = sessionFailure(session, caught);
       lastBrowserConsole = session.browserConsoleBuffer;
       const resume = planTransientResume(error, {
         abortSignal,
@@ -639,7 +648,7 @@ async function ensureSessionReady(
   }
   // Deferred drawElement init (probe-initialized video comps). The disk path has no
   // drain-time self-verification, so only the explicit fast-capture opt-in completes it.
-  if (process.env.PRODUCER_EXPERIMENTAL_FAST_CAPTURE === "true") {
+  if (session.config?.captureOverrides?.drawElementOptIn === true) {
     await createSessionInitBudget(budget)(completeDeferredDrawElementInit(session), session);
   }
 }
@@ -659,6 +668,7 @@ async function captureSessionFrames(
   const { job, framesDir, dedupPerfs, assertNotAborted, onProgress } = input;
   const rangeFrames = rangeEnd - rangeStart;
   const reportFrame = (fileIndex: number): void => {
+    input.observedModes?.frame(session.captureMode, session.launchCaptureMode);
     job.framesRendered = fileIndex + 1;
     checkDiskProjection(fileIndex + 1);
     // Keep status cadence identical to the streaming sequential path; the

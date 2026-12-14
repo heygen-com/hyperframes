@@ -23,8 +23,9 @@ const answer = (dir: string, id: string, body: object) => {
   writeFileSync(join(dir, "answers", `${id}.json`), JSON.stringify(body));
 };
 
-const settled = async (promise: Promise<unknown>) =>
-  Promise.race([promise.then(() => true), new Promise((go) => setTimeout(() => go(false), 50))]);
+// A need with no answer never settles; it is on record once it is waiting. Wait for that, not for a fixed time.
+const onRecord = (box: Mailbox, ...ids: string[]) =>
+  vi.waitFor(() => expect([...box.waiting.keys()]).toEqual(expect.arrayContaining(ids)));
 
 describe("Mailbox", () => {
   it("writes a need it has no answer for and leaves it waiting", async () => {
@@ -33,7 +34,10 @@ describe("Mailbox", () => {
     const asked = box.need("cutout", "p4", {
       input: box.inProject(join(project, "work", "a.mp4")),
     });
-    expect(await settled(asked)).toBe(false);
+    let answered = false;
+    void asked.then(() => (answered = true));
+    await onRecord(box, "cutout-p4");
+    expect(answered).toBe(false);
     expect([...box.waiting]).toEqual([["cutout-p4", "cutout"]]);
     const need = JSON.parse(readFileSync(join(dir, "needs", "cutout-p4.json"), "utf8"));
     expect(need).toMatchObject({
@@ -47,9 +51,13 @@ describe("Mailbox", () => {
   it("names a need the same in every round, whatever order the needs come in", async () => {
     const { project, dir } = fresh();
     const one = new Mailbox(dir, project);
-    await settled(Promise.all([one.need("ask", "fit 2 a0", {}), one.need("ask", "fit 1 a0", {})]));
+    void one.need("ask", "fit 2 a0", {});
+    void one.need("ask", "fit 1 a0", {});
+    await onRecord(one, "ask-fit-1-a0", "ask-fit-2-a0");
     const two = new Mailbox(dir, project);
-    await settled(Promise.all([two.need("ask", "fit 1 a0", {}), two.need("ask", "fit 2 a0", {})]));
+    void two.need("ask", "fit 1 a0", {});
+    void two.need("ask", "fit 2 a0", {});
+    await onRecord(two, "ask-fit-1-a0", "ask-fit-2-a0");
     expect([...one.waiting.keys()].sort()).toEqual([...two.waiting.keys()].sort());
   });
 
@@ -66,7 +74,8 @@ describe("Mailbox", () => {
     const { project, dir } = fresh();
     const box = new Mailbox(dir, project);
     expect(box.stuck(0)).toBe(false);
-    await settled(box.need("ask", "plan a0", {}));
+    void box.need("ask", "plan a0", {});
+    await onRecord(box, "ask-plan-a0");
     let release = () => {};
     const working = busyWith(() => new Promise<void>((go) => (release = go)));
     expect(box.stuck(0)).toBe(false);
@@ -80,12 +89,14 @@ describe("Mailbox", () => {
 describe("MailboxAsker", () => {
   it("asks under the run's label and attempt, with how long the run waits", async () => {
     const { project, dir } = fresh();
-    const asker = new MailboxAsker(new Mailbox(dir, project));
+    const box = new Mailbox(dir, project);
+    const asker = new MailboxAsker(box);
     // The need carries what is left of the job's time, counted from when the job was first asked:
     // with the clock held still, all of it.
     const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
     try {
-      await settled(asker.ask(request("fit", 1), undefined, { label: "fit 3", withinMs: 50_000 }));
+      void asker.ask(request("fit", 1), undefined, { label: "fit 3", withinMs: 50_000 });
+      await onRecord(box, "ask-fit-3-a1");
     } finally {
       now.mockRestore();
     }

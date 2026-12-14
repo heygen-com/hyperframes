@@ -2,13 +2,13 @@
 // round runs run() again from the start, answers known needs from their files, and ends with the needs it waits on.
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { type Answer, answerOf, AskError, type Asker, type AskRequest } from "./ask.js";
 import { isObject, type JsonObject, objectOf } from "./json.js";
-import { writeOver } from "./output.js";
+import { copyOwn, folderIn, writeOver } from "./output.js";
 
 export type NeedKind = "ask" | "cutout" | "render";
+export const ANSWER_EVERY_MS = 200;
 
 const FATAL = new Set<string>([
   "insufficient_credits",
@@ -51,13 +51,19 @@ export class Mailbox {
   constructor(
     readonly dir: string,
     private readonly project: string,
+    private readonly stays = false,
   ) {}
 
   inProject(path: string): string {
     return relative(this.project, path);
   }
 
-  /** The need's answer once written, else a promise that does not settle this round; its id is its label and count. */
+  takeMade(made: string, into: string): Promise<void> {
+    return copyOwn(made, into);
+  }
+
+  /** The need's answer once written; else, in a round that stays, the answer when it comes, and in one that does not,
+   * a promise that does not settle this round. Its id is its label and count. */
   async need(
     kind: NeedKind,
     label: string,
@@ -70,28 +76,43 @@ export class Mailbox {
     const id = n === 1 ? base : `${base}-${n}`;
     moved();
     const answer = join(this.dir, "answers", `${id}.json`);
-    if (existsSync(answer)) {
-      const given: unknown = JSON.parse(readFileSync(answer, "utf8"));
-      if (!isObject(given)) throw new Error(`the answer to ${id} is not an object`);
-      return given;
-    }
+    if (existsSync(answer)) return answerIn(id, answer);
     // A job's time runs over all its attempts, as Desktop's does: each need is given what is left of it.
     const within = budget ? budget.ms - (Date.now() - (await this.since(budget.job))) : null;
-    if (within !== null && within <= 0)
-      throw new Error(`no answer came within ${(budget?.ms ?? 0) / 1000} s`);
-    await mkdir(join(this.dir, "needs"), { recursive: true });
-    await writeOver(
-      join(this.dir, "needs", `${id}.json`),
-      JSON.stringify({
-        id,
-        kind,
-        label,
-        ...body,
-        ...(within !== null ? { within_ms: within } : {}),
-      }),
-    );
+    if (within !== null && within <= 0) throw lateFor(budget);
+    const need = {
+      id,
+      kind,
+      label,
+      ...body,
+      ...(within !== null ? { within_ms: within } : {}),
+    };
+    folderIn(dirname(this.dir), join(this.dir, "needs"));
+    await writeOver(join(this.dir, "needs", `${id}.json`), JSON.stringify(need));
     this.waiting.set(id, kind);
-    return new Promise<JsonObject>(() => {});
+    if (!this.stays) return new Promise<JsonObject>(() => {});
+    return this.answerWhenWritten(
+      id,
+      answer,
+      within === null ? null : { at: Date.now() + within, budget },
+    );
+  }
+
+  private async answerWhenWritten(
+    id: string,
+    file: string,
+    late: { at: number; budget?: { ms: number } } | null,
+  ): Promise<JsonObject> {
+    for (;;) {
+      const given = existsSync(file) ? whollyWritten(id, file) : null;
+      if (given) {
+        this.waiting.delete(id);
+        moved();
+        return given;
+      }
+      if (late && Date.now() >= late.at) throw lateFor(late.budget);
+      await new Promise<void>((go) => setTimeout(go, ANSWER_EVERY_MS));
+    }
   }
 
   /** When `job` was first asked, kept across rounds. */
@@ -100,7 +121,7 @@ export class Mailbox {
     const file = join(this.dir, "since", `${slug(job).slice(0, 40)}-${key}.txt`);
     if (existsSync(file)) return Number(readFileSync(file, "utf8"));
     const now = Date.now();
-    await mkdir(join(this.dir, "since"), { recursive: true });
+    folderIn(dirname(this.dir), join(this.dir, "since"));
     await writeOver(file, String(now));
     return now;
   }
@@ -108,6 +129,24 @@ export class Mailbox {
   /** Whether the round can move no further: something waits on the server and no local work has gone on for `quietMs`. */
   stuck(quietMs: number): boolean {
     return this.waiting.size > 0 && going === 0 && Date.now() - lastMoved >= quietMs;
+  }
+}
+
+const lateFor = (budget?: { ms: number }) =>
+  new Error(`no answer came within ${(budget?.ms ?? 0) / 1000} s`);
+
+function answerIn(id: string, file: string): JsonObject {
+  const given: unknown = JSON.parse(readFileSync(file, "utf8"));
+  if (!isObject(given)) throw new Error(`the answer to ${id} is not an object`);
+  return given;
+}
+
+function whollyWritten(id: string, file: string): JsonObject | null {
+  try {
+    return answerIn(id, file);
+  } catch (err) {
+    if (err instanceof SyntaxError) return null;
+    throw err;
   }
 }
 

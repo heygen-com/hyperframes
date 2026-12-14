@@ -1,8 +1,8 @@
 import type { DomEditSelection } from "../components/editor/domEditing";
 import {
   StudioSaveHttpError,
-  studioSaveErrorKey,
-  type StudioSaveErrorKey,
+  toastFailure,
+  type StudioToastFailure,
 } from "../utils/studioSaveDiagnostics";
 import type { PatchOperation } from "../utils/sourcePatcher";
 
@@ -72,7 +72,7 @@ export function reportDomEditPersistFailure(
   selection: DomEditPersistFailureSelection,
   operations: PatchOperation[],
   error: unknown,
-  showToast: (message: string, tone?: "error" | "info", cause?: StudioSaveErrorKey) => void,
+  showToast: (message: string, tone?: "error" | "info", failure?: StudioToastFailure) => void,
 ): void {
   const detail = getErrorDetail(error);
   console.warn("[Studio] DOM edit persist failed", {
@@ -86,7 +86,7 @@ export function reportDomEditPersistFailure(
   showToast(
     `Couldn't save "${getSelectionLabel(selection)}": ${detail}`,
     "error",
-    studioSaveErrorKey(error),
+    toastFailure("element", error),
   );
 }
 

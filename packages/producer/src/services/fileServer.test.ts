@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import path, { join } from "node:path";
 import { tmpdir } from "node:os";
 import { get as httpGet } from "node:http";
+import { resolveCaptureOverrides } from "@hyperframes/engine";
 import { MAX_OPEN_MEDIA_RANGE_BYTES } from "@hyperframes/studio-server/media-range";
 import {
   closeFileServerSafely,
@@ -405,6 +406,53 @@ describe("createFileServer", () => {
       rmSync(projectDir, { recursive: true, force: true });
     }
   });
+
+  it.each([
+    ["the defaults, for a server given none", () => undefined, ["preview-phase", 1 / 120, 0.5]],
+    [
+      "a locked snapshot exactly as given",
+      () => ({ seekOffsetFraction: 0.2 }),
+      ["preview-phase", 1 / 120, 0.2],
+    ],
+    [
+      "a partial input the caller resolved first",
+      () => resolveCaptureOverrides({ seekOffsetFraction: 0.2 }),
+      ["strict-boundary", 1 / 120, 0.2],
+    ],
+    [
+      "explicit zero step and offset",
+      () => ({ strictBoundarySeek: true, seekStep: 0, seekOffsetFraction: 0 }),
+      ["strict-boundary", 1 / 600, 0],
+    ],
+  ] as const)(
+    "serves the seek settings from %s, never reading the environment itself",
+    async (_label, overrides, [mode, step, offset]) => {
+      const before = process.env.PRODUCER_RUNTIME_RENDER_SEEK_MODE;
+      process.env.PRODUCER_RUNTIME_RENDER_SEEK_MODE = "strict-boundary";
+      const projectDir = mkdtempSync(join(tmpdir(), "hf-file-server-seek-"));
+      try {
+        writeEmptyIndex(projectDir);
+        const server = await createFileServer({
+          projectDir,
+          preHeadScripts: [],
+          headScripts: [],
+          captureOverrides: overrides(),
+        });
+        try {
+          const html = await (await fetch(`${server.url}/index.html`)).text();
+          expect(html).toContain(`var __seekMode = ${JSON.stringify(mode)};`);
+          expect(html).toContain(`var __seekStep = ${step};`);
+          expect(html).toContain(`var __seekOffsetFraction = ${offset};`);
+        } finally {
+          server.close();
+        }
+      } finally {
+        if (before === undefined) delete process.env.PRODUCER_RUNTIME_RENDER_SEEK_MODE;
+        else process.env.PRODUCER_RUNTIME_RENDER_SEEK_MODE = before;
+        rmSync(projectDir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("tells the browser not to sniff a type, so an image cannot load as a script or stylesheet", async () => {
     const projectDir = mkdtempSync(join(tmpdir(), "hf-file-server-nosniff-"));
@@ -1256,6 +1304,362 @@ describe("HF_EARLY_STUB + HF_BRIDGE_SCRIPT integration", () => {
     expect(tl.getChildren()).toEqual([]);
     tl.kill();
     expect(calls).toEqual(["to", "pause", "timeScale:2", "kill:2"]);
+  });
+
+  it("forwards live timeline data properties (vars, labels, data, parent) without clobbering stubbed methods", async () => {
+    const queued: unknown[][] = [];
+    let seekedTo = -1;
+    const globalRoot = { id: "global-root" };
+
+    class GsapLikeTimeline {
+      vars: Record<string, unknown>;
+      labels: Record<string, number> = {};
+      data: unknown = undefined;
+      parent: unknown = globalRoot;
+      _time = 0;
+      private _progress = 0;
+      declare ratio: number;
+
+      constructor(vars: Record<string, unknown> = {}) {
+        this.vars = vars;
+      }
+      to(...args: unknown[]) {
+        queued.push(args);
+        return this;
+      }
+      add(child: unknown) {
+        if (child && typeof child === "object" && "parent" in child) {
+          (child as { parent: unknown }).parent = this;
+        }
+        return this;
+      }
+      addLabel(name: string, position: number) {
+        this.labels[name] = position;
+        return this;
+      }
+      clear(labels?: boolean) {
+        if (labels) this.labels = {};
+        return this;
+      }
+      seek(t: number) {
+        seekedTo = t;
+        this._time = t;
+        return this;
+      }
+      time(t?: number) {
+        if (t !== undefined) {
+          this._time = t;
+          return this;
+        }
+        return this._time;
+      }
+      duration() {
+        return 4;
+      }
+      progress(p?: number) {
+        if (p !== undefined) {
+          this._progress = p;
+          return this;
+        }
+        return this._progress;
+      }
+      then() {
+        throw new Error("Real then() must never be forwarded");
+      }
+    }
+    GsapLikeTimeline.prototype.ratio = 0;
+
+    interface WrappedTimeline {
+      __hfReal: GsapLikeTimeline;
+      vars: Record<string, unknown>;
+      labels: Record<string, number>;
+      data: unknown;
+      parent: unknown;
+      ratio: number;
+      to: (...args: unknown[]) => WrappedTimeline;
+      add: (child: unknown) => WrappedTimeline;
+      addLabel: (name: string, position: number) => WrappedTimeline;
+      clear: (labels?: boolean) => WrappedTimeline;
+      seek: (t: number) => WrappedTimeline;
+      time: (t?: number) => number | WrappedTimeline;
+      duration: () => number;
+      progress: (p?: number) => number | WrappedTimeline;
+    }
+
+    const gsap = {
+      timeline: (vars?: Record<string, unknown>) => new GsapLikeTimeline(vars),
+    };
+    const win: Record<string, unknown> = {
+      __HF_VIRTUAL_TIME__: { originalRequestAnimationFrame: () => 0, originalSetTimeout: () => {} },
+    };
+    new Function("window", HF_EARLY_STUB)(win);
+    win.gsap = gsap;
+
+    // HF_EARLY_STUB wraps gsap.timeline() at runtime to return a proxy object.
+    const tl = gsap.timeline({ paused: true }) as unknown as WrappedTimeline;
+    const child = gsap.timeline() as unknown as WrappedTimeline;
+
+    // vars: read, mutate nested property, and reassign through to the real timeline.
+    expect(tl.vars).toBe(tl.__hfReal.vars);
+    expect(tl.vars.paused).toBe(true);
+    tl.vars.note = "every GSAP timeline has a vars object";
+    expect(tl.__hfReal.vars.note).toBe("every GSAP timeline has a vars object");
+    const replacementVars = { paused: false };
+    tl.vars = replacementVars;
+    expect(tl.__hfReal.vars).toBe(replacementVars);
+    expect(tl.vars).toBe(replacementVars);
+
+    // labels: live through addLabel mutations and clear(true) object replacement.
+    expect(tl.labels).toBe(tl.__hfReal.labels);
+    expect(tl.labels).toEqual({});
+    expect(tl.addLabel("mid", 2)).toBe(tl);
+    expect(tl.labels.mid).toBe(2);
+    tl.clear(true);
+    expect(tl.labels).toBe(tl.__hfReal.labels);
+    expect(tl.labels).toEqual({});
+
+    // data: present even when undefined initially, and writable through to real.
+    expect("data" in tl).toBe(true);
+    expect(tl.data).toBeUndefined();
+    tl.data = { scene: "hero" };
+    expect(tl.__hfReal.data).toEqual({ scene: "hero" });
+    expect(tl.data).toEqual({ scene: "hero" });
+
+    // parent: reflects initial parent and, after add() flushes, the owning proxy (not the raw timeline).
+    expect(child.parent).toBe(globalRoot);
+    tl.add(child);
+    (win.__hfFlushSync as () => void)();
+    expect(child.parent).toBe(tl);
+
+    // Prototype data properties (such as GSAP's Animation.prototype.ratio) read live.
+    expect(tl.ratio).toBe(0);
+    tl.__hfReal.ratio = 0.75;
+    expect(tl.ratio).toBe(0.75);
+
+    // Private `_` fields and `then` stay hidden so the proxy remains non-thenable.
+    expect("_time" in tl).toBe(false);
+    expect("then" in tl).toBe(false);
+    expect(await Promise.resolve(tl)).toBe(tl);
+
+    // Existing stub overrides (batching to, seek, time, duration, progress) remain intact.
+    expect(tl.to("#box", { x: 200 })).toBe(tl);
+    expect(queued).toHaveLength(0);
+    // Reading a live member flushes the queued to() so the read observes real state.
+    expect(tl.vars).toBe(replacementVars);
+    expect(queued).toHaveLength(1);
+    expect(tl.labels).toBe(tl.__hfReal.labels);
+    expect(tl.seek(1.25)).toBe(tl);
+    expect(queued).toHaveLength(1);
+    expect(seekedTo).toBe(1.25);
+    expect(tl.time(2.5)).toBe(tl);
+    expect(tl.time()).toBe(2.5);
+    expect(tl.duration()).toBe(4);
+    expect(tl.progress(0.5)).toBe(tl);
+    expect(tl.progress()).toBe(0.5);
+  });
+
+  it("forwards prototype accessors and read-only properties without evaluating getters at wrap time", () => {
+    let getterCalls = 0;
+
+    class AccessorTimeline {
+      private _tag = "initial";
+      labels: Record<string, number> = {};
+      readonly kind!: string;
+
+      constructor() {
+        Object.defineProperty(this, "kind", {
+          value: "timeline",
+          writable: false,
+          enumerable: true,
+          configurable: true,
+        });
+      }
+      get labelCount(): number {
+        getterCalls += 1;
+        return Object.keys(this.labels).length;
+      }
+      get tag(): string {
+        return this._tag;
+      }
+      set tag(value: string) {
+        this._tag = value;
+      }
+      addLabel(name: string, pos: number) {
+        this.labels[name] = pos;
+        return this;
+      }
+    }
+
+    const gsap = { timeline: () => new AccessorTimeline() };
+    const win: Record<string, unknown> = {
+      __HF_VIRTUAL_TIME__: { originalRequestAnimationFrame: () => 0, originalSetTimeout: () => {} },
+    };
+    new Function("window", HF_EARLY_STUB)(win);
+    win.gsap = gsap;
+
+    const tl = gsap.timeline() as unknown as {
+      __hfReal: AccessorTimeline;
+      labelCount: number;
+      tag: string;
+      kind: string;
+      addLabel: (name: string, pos: number) => unknown;
+    };
+
+    expect(getterCalls).toBe(0);
+    expect(tl.labelCount).toBe(0);
+    expect(getterCalls).toBe(1);
+
+    tl.addLabel("a", 1);
+    expect(tl.labelCount).toBe(1);
+    expect(getterCalls).toBe(2);
+
+    expect(tl.tag).toBe("initial");
+    tl.tag = "updated";
+    expect(tl.__hfReal.tag).toBe("updated");
+    expect(tl.tag).toBe("updated");
+
+    expect(tl.kind).toBe("timeline");
+    expect(() => {
+      tl.labelCount = 99;
+    }).toThrow(TypeError);
+    expect(() => {
+      tl.kind = "other";
+    }).toThrow(TypeError);
+  });
+});
+
+describe("HF_EARLY_STUB timeline data members", () => {
+  // Shaped like a GSAP timeline: data members are plain instance values.
+  class GsapLikeTimeline {
+    vars: Record<string, unknown>;
+    data: unknown;
+    labels: Record<string, number> = {};
+    parent: GsapLikeTimeline | null = null;
+    order: string[] = [];
+    constructor(vars: Record<string, unknown> = {}) {
+      this.vars = vars;
+      this.data = vars.data;
+    }
+    to(target: string) {
+      this.order.push(`to:${target}`);
+      return this;
+    }
+    add(child: string | GsapLikeTimeline, at = 0) {
+      if (typeof child === "string") this.labels[child] = at;
+      else child.parent = this;
+      this.order.push(typeof child === "string" ? `label:${child}` : "child");
+      return this;
+    }
+    seek() {
+      (this.vars.onUpdate as (() => void) | undefined)?.();
+      return this;
+    }
+  }
+  type Members = { vars: unknown; labels: unknown; data: unknown; parent: unknown };
+  type Stand = GsapLikeTimeline & { __hfReal: GsapLikeTimeline };
+
+  function stubbedGsap() {
+    const timers: unknown[] = [];
+    const win: Record<string, unknown> = {
+      __HF_VIRTUAL_TIME__: {
+        originalRequestAnimationFrame: () => 0,
+        originalSetTimeout: (fn: unknown) => timers.push(fn),
+      },
+    };
+    new Function("window", HF_EARLY_STUB)(win);
+    const gsap = { timeline: (vars?: Record<string, unknown>) => new GsapLikeTimeline(vars) };
+    win.gsap = gsap;
+    return {
+      timeline: (vars?: Record<string, unknown>) => gsap.timeline(vars) as Stand,
+      flush: win.__hfFlushSync as () => void,
+      timers,
+    };
+  }
+
+  // A label and a nesting both still queued, as while a page builds its timelines.
+  function buildScene() {
+    const { timeline, flush } = stubbedGsap();
+    const data = { id: 7 };
+    let inCallback: Members | undefined;
+    const master = timeline();
+    const tl = timeline({ paused: true, data, onUpdate: () => (inCallback = read()) });
+    const read = (): Members => ({
+      vars: tl.vars,
+      labels: tl.labels,
+      data: tl.data,
+      parent: tl.parent,
+    });
+    tl.add("mid", 0.5);
+    master.add(tl, 0);
+    const expected: Members = {
+      vars: tl.__hfReal.vars,
+      labels: { mid: 0.5 },
+      data,
+      parent: master,
+    };
+    return { tl, flush, read, expected, inCallback: () => inCallback };
+  }
+
+  const moments: Record<string, (scene: ReturnType<typeof buildScene>) => Promise<Members>> = {
+    "while building": async (scene) => scene.read(),
+    "inside a buildReady promise": async (scene) => {
+      await Promise.resolve();
+      return scene.read();
+    },
+    "in a callback during capture": async (scene) => {
+      scene.flush();
+      scene.tl.seek();
+      return scene.inCallback()!;
+    },
+  };
+  const members = ["vars", "labels", "data", "parent"] as const;
+  const cases = Object.keys(moments).flatMap((moment) =>
+    members.map((member) => [member, moment] as const),
+  );
+
+  // fails without the fix: only functions were forwarded, so each of these read undefined in a render.
+  it.each(cases)("reads the timeline's own %s %s, as preview does", async (member, moment) => {
+    const scene = buildScene();
+    const seen = await moments[moment]!(scene);
+    if (member === "labels") expect(seen.labels).toEqual(scene.expected.labels);
+    else expect(seen[member]).toBe(scene.expected[member]);
+  });
+
+  it("writes data members through to the real timeline", () => {
+    const { timeline } = stubbedGsap();
+    const tl = timeline();
+    tl.data = { take: 2 };
+    tl.vars.note = "kept";
+    expect(tl.__hfReal.data).toEqual({ take: 2 });
+    expect(tl.__hfReal.vars.note).toBe("kept");
+  });
+
+  it("applies queued calls in the page's order when a read lands between them", () => {
+    const preview = new GsapLikeTimeline();
+    preview.to("#a");
+    expect(preview.labels).toEqual({});
+    preview.add("mid", 1);
+    preview.to("#b");
+
+    const { timeline, flush } = stubbedGsap();
+    const tl = timeline();
+    tl.to("#a");
+    expect(tl.labels).toEqual({});
+    tl.add("mid", 1);
+    tl.to("#b");
+    flush();
+    expect(tl.__hfReal.order).toEqual(preview.order);
+    expect(tl.__hfReal.labels).toEqual(preview.labels);
+  });
+
+  it("schedules nothing when a member is read with nothing queued", () => {
+    const { timeline, flush, timers } = stubbedGsap();
+    const tl = timeline();
+    tl.to("#a");
+    flush();
+    const scheduled = timers.length;
+    for (let i = 0; i < 3; i++) void tl.vars;
+    expect(timers.length).toBe(scheduled);
   });
 });
 

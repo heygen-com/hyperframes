@@ -3,6 +3,7 @@
 import { EDITING_ELEMENT_HANDLE, type EditingElementHandle } from "../editingElement";
 import { elementForHandle } from "../editingHandles";
 import { isStylableElement, type StylableElement } from "../domRealm";
+import { parseStrictFiniteTimingNumber } from "../playbackRate";
 import { DATA_ATTRIBUTE, holdsOnlyTextMarkup, MAX_EDIT_VALUE, MAX_TEXT_MARKUP } from "./textMarkup";
 
 export type ElementEditEntry = [name: string, value: string | null];
@@ -122,6 +123,22 @@ function draw(element: StylableElement, { styles, attributes, html }: EditElemen
   if (html !== undefined) element.innerHTML = html;
 }
 
+const COMPOSITION = "[data-composition-id]";
+const timing = (element: Element, name: string) =>
+  parseStrictFiniteTimingNumber(element.getAttribute(name));
+
+function widenRootSoNoPostDropsTheClip(element: Element, attributes: ElementEditEntry[]) {
+  if (!attributes.some(([name]) => name === "data-start" || name === "data-duration")) return;
+  const root = element.parentElement?.closest(COMPOSITION);
+  if (!root || root.parentElement?.closest(COMPOSITION)) return;
+  const start = timing(element, "data-start");
+  const duration = timing(element, "data-duration");
+  const rootEnd = timing(root, "data-duration");
+  if (start === null || duration === null || rootEnd === null) return;
+  const end = Math.round((start + duration) * 1e6) / 1e6;
+  if (end > rootEnd) root.setAttribute("data-duration", String(end));
+}
+
 /** Draws nothing it could not put back: `src` off media, a too-long value, or non-text markup. */
 export function editElement(params: EditElementParams): EditElementResult {
   const element = elementForHandle(params.handle);
@@ -130,5 +147,6 @@ export function editElement(params: EditElementParams): EditElementResult {
   if (![...before.styles, ...before.attributes].every(([, value]) => isValue(value)))
     return NOT_APPLIED;
   draw(element, params);
+  widenRootSoNoPostDropsTheClip(element, params.attributes);
   return before;
 }

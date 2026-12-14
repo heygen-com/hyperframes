@@ -315,6 +315,16 @@ describe("presentSkills", () => {
     ]);
   });
 
+  it("checks an install in the shared store when Claude Code is not installed", () => {
+    vi.stubEnv("CLAUDE_CONFIG_DIR", "");
+    const home = join(root, "home");
+    mkdirSync(join(home, ".agents", "skills", "hyperframes"), { recursive: true });
+    writeFileSync(join(home, ".agents", "skills", "hyperframes", "SKILL.md"), "# hyperframes");
+
+    expect(presentSkills(["hyperframes"], { home, installTarget: true })).toEqual(["hyperframes"]);
+    vi.unstubAllEnvs();
+  });
+
   it("returns [] when no install exists at all", () => {
     const home = join(root, "home");
     const project = join(root, "project");

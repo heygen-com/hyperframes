@@ -16,7 +16,7 @@ import {
   type WindowsReadLock,
 } from "./windowsReadLock.js";
 
-const COPY_NAME = /^[0-9a-f]{64}\.(?:mp4|webm)$/;
+const COPY_NAME = /^[0-9a-f]{64}\.(?:mp4|webm|m4a)$/;
 
 function digest(...parts: string[]): string {
   return createHash("sha256").update(parts.join("\0")).digest("hex");

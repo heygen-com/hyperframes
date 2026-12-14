@@ -248,6 +248,18 @@ p { font: ${font}; }
       expect(findings).toHaveLength(0);
     });
 
+    it("does not flag built-in CJK canonical families and aliases", async () => {
+      const html = `<div data-composition-id="test" data-width="1920" data-height="1080">
+        <style>
+          .sc { font-family: 'Noto Sans SC', 'Microsoft YaHei', 'Source Han Sans SC', sans-serif; }
+          .tc { font-family: 'Noto Sans TC', 'Microsoft JhengHei', sans-serif; }
+          .kr { font-family: 'Noto Sans KR', 'Malgun Gothic', sans-serif; }
+        </style>
+      </div>`;
+      const findings = await findByCode(html, "font_family_without_font_face");
+      expect(findings).toHaveLength(0);
+    });
+
     it("flags font-family used without @font-face", async () => {
       const html = `<div data-composition-id="test" data-width="1920" data-height="1080">
         <style>body { font-family: 'GT Walsheim', sans-serif; }</style>
@@ -309,6 +321,14 @@ p { font: ${font}; }
     it("does not flag generic font families", async () => {
       const html = `<div data-composition-id="test" data-width="1920" data-height="1080">
         <style>body { font-family: monospace; }</style>
+      </div>`;
+      const findings = await findByCode(html, "font_family_without_font_face");
+      expect(findings).toHaveLength(0);
+    });
+
+    it("does not flag the revert-layer keyword", async () => {
+      const html = `<div data-composition-id="test" data-width="1920" data-height="1080">
+        <style>.title { font-family: revert-layer; }</style>
       </div>`;
       const findings = await findByCode(html, "font_family_without_font_face");
       expect(findings).toHaveLength(0);

@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   armDeferredStaticDedup,
   armStaticDedup,
@@ -27,6 +27,7 @@ function deferredSession(deferred: boolean): CaptureSession {
   return {
     captureMode: "screenshot",
     options: { fps: { num: 30, den: 1 } },
+    config: { captureOverrides: { staticDedupVerify: false } },
     page: {},
     ...(deferred ? { staticDedupDeferred: stats } : {}),
   } as unknown as CaptureSession;
@@ -86,22 +87,16 @@ describe("a probe session on the fast capture path", () => {
     const session = {
       captureMode: "screenshot",
       options: { fps: { num: 30, den: 1 }, deferStaticDedup: true },
-      config: {},
+      config: { captureOverrides: { staticDedupVerify: false } },
       page,
       deRiskFrames: new Set([90]),
     } as unknown as CaptureSession;
-    vi.stubEnv("HF_STATIC_DEDUP_VERIFY", "false");
-    let predicted = new Set<number>();
-    try {
-      await armStaticDedup(session, session.page, () => {});
-      expect(session.staticFrames).toBeUndefined();
-      predicted = new Set(session.staticDedupDeferred?.staticFrameSet ?? []);
-      inject();
-      session.captureMode = "drawelement";
-      await prepareCaptureSessionForReuse(session, join(dir, "frames"), null);
-    } finally {
-      vi.unstubAllEnvs();
-    }
+    await armStaticDedup(session, session.page, () => {});
+    expect(session.staticFrames).toBeUndefined();
+    const predicted = new Set(session.staticDedupDeferred?.staticFrameSet ?? []);
+    inject();
+    session.captureMode = "drawelement";
+    await prepareCaptureSessionForReuse(session, join(dir, "frames"), null);
     expect(session.staticDedupSkipReason).toBeUndefined();
     expect(predicted.has(90)).toBe(true);
     predicted.delete(90);
@@ -111,9 +106,6 @@ describe("a probe session on the fast capture path", () => {
 });
 
 describe("a deferred still-frame check", () => {
-  beforeEach(() => vi.stubEnv("HF_STATIC_DEDUP_VERIFY", "false"));
-  afterEach(() => vi.unstubAllEnvs());
-
   it("runs only on a session that deferred it", async () => {
     const other = deferredSession(false);
     await armDeferredStaticDedup(other);

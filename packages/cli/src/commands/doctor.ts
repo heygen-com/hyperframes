@@ -308,11 +308,25 @@ function checkEnvironment(): CheckResult {
   return { ok: true, detail: parts.join(" \u00B7 ") };
 }
 
-async function checkWhisper(): Promise<CheckResult> {
-  const { findWhisper, getInstallInstructions } = await import("../whisper/manager.js");
+export async function checkWhisper(): Promise<CheckResult> {
+  const { findWhisper, getInstallInstructions, whisperAutoInstallMethod } =
+    await import("../whisper/manager.js");
   const result = findWhisper();
   if (result) {
     return { ok: true, detail: result.executablePath };
+  }
+  const autoInstall = whisperAutoInstallMethod();
+  if (autoInstall === "brew") {
+    return {
+      ok: true,
+      detail: "Not installed yet (installs via Homebrew on first transcription)",
+    };
+  }
+  if (autoInstall === "build") {
+    return {
+      ok: true,
+      detail: "Not installed yet (auto-builds whisper.cpp on first transcription)",
+    };
   }
   return {
     ok: false,
@@ -405,10 +419,15 @@ function redactOutcome(o: CheckOutcome): CheckOutcome {
  *   with the literal `$HOME`. Default off so tests can assert on raw values;
  *   the CLI turns it on for `--json` output.
  */
-export function buildDoctorReport(outcomes: CheckOutcome[], options: { redact?: boolean } = {}) {
+export function buildDoctorReport(
+  outcomes: CheckOutcome[],
+  options: { redact?: boolean; renderToolsReady?: boolean } = {},
+) {
   const checks = options.redact ? outcomes.map(redactOutcome) : outcomes;
+  const ok = requiredOk(checks);
   return withMeta({
-    ok: requiredOk(checks),
+    ok,
+    renderReady: ok && options.renderToolsReady === true,
     warnings: checks.filter(isWarning).map((o) => o.name),
     platform: process.platform,
     arch: process.arch,
@@ -516,13 +535,11 @@ export default defineCommand({
       });
     }
     if (args.json) {
-      // Exit code intentionally reflects command success, not environment
-      // health — `checkVersion` returns ok:false when an npm update is
-      // available, which would poison any CI pipeline doing
-      // `hyperframes doctor --json || fail` the next time a new version is
-      // published. Consumers who want a gate can do:
-      //   hyperframes doctor --json | jq -e '.ok' > /dev/null || handle_failure
-      console.log(JSON.stringify(buildDoctorReport(outcomes, { redact: true }), null, 2));
+      const report = buildDoctorReport(outcomes, {
+        redact: true,
+        renderToolsReady: environment.renderToolsReady,
+      });
+      console.log(JSON.stringify(report, null, 2));
       return;
     }
 

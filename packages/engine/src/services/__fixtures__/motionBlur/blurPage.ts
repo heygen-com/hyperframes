@@ -47,19 +47,61 @@ export type BlurWindow = Window & {
   __hfMotionBlur?: { report: () => BlurReport; probe: () => BlurReport };
 };
 
-export async function launch(): Promise<{ browser: Browser; supported: boolean }> {
+export const BLUR_CHROME_WS_ENV = "HF_ENGINE_BLUR_CHROME_WS";
+export const BLUR_CHROME_SUPPORTED_ENV = "HF_ENGINE_BLUR_SUPPORTED";
+export const BLUR_RUNTIME_URL_ENV = "HF_ENGINE_BLUR_RUNTIME_URL";
+
+const BLUR_CHROME_ARGS = [
+  "--no-sandbox",
+  "--disable-dev-shm-usage",
+  "--enable-features=CanvasDrawElement",
+  "--disable-lcd-text",
+  "--disable-gpu-vsync",
+  "--disable-frame-rate-limit",
+] as const;
+
+let cachedRuntimeSource: string | undefined;
+
+export function wrapSharedBlurBrowser(connected: Browser): Browser {
+  const opened = new Set<Page>();
+  const newPage: Browser["newPage"] = async (options) => {
+    const page = await connected.newPage(options?.type ? options : { ...options, type: "window" });
+    opened.add(page);
+    page.once("close", () => opened.delete(page));
+    return page;
+  };
+  const close = async () => {
+    await Promise.all(
+      [...opened].map((page) =>
+        page.isClosed() ? undefined : page.close().catch(() => undefined),
+      ),
+    );
+    opened.clear();
+    await connected.disconnect().catch(() => undefined);
+  };
+  return new Proxy(connected, {
+    get(target, prop, receiver) {
+      if (prop === "newPage") return newPage;
+      if (prop === "pages") return async () => [...opened].filter((page) => !page.isClosed());
+      if (prop === "close") return close;
+      if (prop === "process") return () => null;
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
+export async function launchDedicatedBlurChrome(): Promise<{
+  browser: Browser;
+  supported: boolean;
+}> {
   requireBlurBrowser(true);
   const browser = await puppeteer.launch({
     executablePath: chromePath,
     headless: true,
     // Windows ClearType and Linux fontconfig subpixel text colour DOM glyphs but not the capture canvas;
     // that is a host setting, not blur, so both arms draw grayscale text.
-    args: [
-      "--no-sandbox",
-      "--disable-dev-shm-usage",
-      "--enable-features=CanvasDrawElement",
-      "--disable-lcd-text",
-    ],
+    args: [...BLUR_CHROME_ARGS],
   });
   const probe = await browser.newPage();
   const supported = await probe.evaluate(
@@ -75,6 +117,35 @@ export async function launch(): Promise<{ browser: Browser; supported: boolean }
   return { browser, supported };
 }
 
+export async function launch(): Promise<{ browser: Browser; supported: boolean }> {
+  const wsEndpoint = process.env[BLUR_CHROME_WS_ENV];
+  if (wsEndpoint) {
+    let connected: Browser | undefined;
+    try {
+      connected = await puppeteer.connect({ browserWSEndpoint: wsEndpoint });
+    } catch {
+      await connected?.disconnect().catch(() => undefined);
+      connected = undefined;
+    }
+    if (connected) {
+      const supported = process.env[BLUR_CHROME_SUPPORTED_ENV] === "1";
+      try {
+        requireBlurBrowser(supported);
+      } catch (error) {
+        await connected.disconnect().catch(() => undefined);
+        throw error;
+      }
+      return { browser: wrapSharedBlurBrowser(connected), supported };
+    }
+  }
+  return launchDedicatedBlurChrome();
+}
+
+function runtimeSource(): string {
+  cachedRuntimeSource ??= readFileSync(RUNTIME, "utf8");
+  return cachedRuntimeSource;
+}
+
 /** A render-mode page: the engine's seek config and the canvas tracker are in before the runtime boots. */
 export async function openFixture(
   browser: Browser,
@@ -87,7 +158,8 @@ export async function openFixture(
   await page.evaluate(acceleratedCanvasTrackerSource());
   await page.setContent(html);
   await page.addScriptTag({ content: `window.__HF_EXPORT_RENDER_SEEK_CONFIG={fps:30};` });
-  await page.addScriptTag({ content: readFileSync(RUNTIME, "utf8") });
+  const runtimeUrl = process.env[BLUR_RUNTIME_URL_ENV];
+  await page.addScriptTag(runtimeUrl ? { url: runtimeUrl } : { content: runtimeSource() });
   await page.waitForFunction(() => {
     const w = window as BlurWindow & { __playerReady?: boolean; __renderReady?: boolean };
     return w.__playerReady === true && w.__renderReady === true;

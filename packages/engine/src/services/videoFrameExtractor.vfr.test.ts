@@ -14,6 +14,7 @@ import {
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   parseVideoElements,
   extractAllVideoFrames,
@@ -299,6 +300,70 @@ describe.skipIf(!HAS_FFMPEG)("extractAllVideoFrames on a VFR source", () => {
     expect(result.phaseBreakdown.vfrPreflightCount).toBe(1);
     expect(result.phaseBreakdown.vfrPreflightMs).toBeGreaterThanOrEqual(0);
   }, 60_000);
+
+  it.each([
+    { fps: 30, mediaStart: 3, duration: 5 },
+    { fps: 60, mediaStart: 1.3, duration: 4 },
+    { fps: 30, mediaStart: 3, duration: 2.01 },
+    // Past a slot edge by less than the constant-rate snap: a VFR window still counts that slot.
+    { fps: 30, mediaStart: 3, duration: 2.000002 },
+  ])(
+    "a chunk's window of a VFR source at $fps fps from $mediaStart s for $duration s is the full extraction's frames, byte for byte",
+    async (c) => {
+      const tag = `${c.fps}-${c.mediaStart}-${c.duration}`;
+      const video = (): VideoElement => ({
+        id: "vfr-window",
+        src: VFR_FIXTURE,
+        start: 0,
+        end: c.duration,
+        mediaStart: c.mediaStart,
+        loop: false,
+        hasAudio: false,
+      });
+      const full = (
+        await extractAllVideoFrames([video()], FIXTURE_DIR, {
+          fps: c.fps,
+          outputDir: join(FIXTURE_DIR, `window-full-${tag}`),
+        })
+      ).extracted[0]!;
+      const deferred = await extractAllVideoFrames([video()], FIXTURE_DIR, {
+        fps: c.fps,
+        outputDir: join(FIXTURE_DIR, `window-defer-${tag}`),
+        deferRangeExtraction: true,
+      });
+
+      expect(deferred.errors).toEqual([]);
+      const result = deferred.extracted[0]!;
+      expect(result.srcPath).toBe(VFR_FIXTURE);
+      expect(result.totalFrames).toBe(full.totalFrames);
+      expect(readdirSync(result.outputDir)).toEqual([]);
+      const range = result.deferredRange!;
+      const total = result.totalFrames;
+      // Windows starting between, on and just past the source's own frames, and the last slot.
+      for (const firstFrame of [0, 1, 7, Math.floor(total / 2) + 1, total - 3]) {
+        const chunk = await extractVideoFramesRange(
+          result.srcPath,
+          "vfr-window",
+          range.startTime,
+          range.durationSeconds,
+          {
+            fps: c.fps,
+            outputDir: join(FIXTURE_DIR, `window-chunk-${tag}-${firstFrame}`),
+            format: range.format,
+            frameRanges: [{ firstFrame, frames: Math.min(9, total - firstFrame) }],
+          },
+        );
+        expect(chunk.framePaths.size).toBe(Math.min(9, total - firstFrame));
+        for (const [index, path] of chunk.framePaths) {
+          expect(
+            readFileSync(path).equals(readFileSync(full.framePaths.get(index)!)),
+            `frame ${index}`,
+          ).toBe(true);
+        }
+      }
+    },
+    60_000,
+  );
 
   // Shared fixture helpers for the cache tests below. All synthesize clean
   // CFR SDR clips — keeps VFR preflight count at zero so cache keys are
@@ -1245,3 +1310,181 @@ describe.skipIf(!HAS_FFMPEG)("extractAllVideoFrames on a VFR source", () => {
     expect(frames.length).toBeLessThanOrEqual(303);
   }, 60_000);
 });
+
+// A chunk shows at slot t the last frame presenting at or before t, the frame a full extraction shows there.
+describe
+  .skipIf(!HAS_FFMPEG)
+  .concurrent("a chunk's frames from a VFR source", { timeout: 180_000 }, () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-vfr-chunks-"));
+    const drops = "select='not(between(n\\,30\\,89))*not(between(n\\,180\\,239))'";
+    const sources = {
+      "frames on slot times, one keyframe": [drops, "-g", "600"],
+      "frames on slot times, a keyframe every 30": [drops, "-g", "30"],
+      "jittered timestamps": [`${drops},setpts='PTS+random(1)*0.012/TB'`, "-g", "45"],
+      "open GOPs": [
+        drops,
+        "-g",
+        "20",
+        "-bf",
+        "3",
+        "-sc_threshold",
+        "0",
+        "-x264-params",
+        "open_gop=1",
+      ],
+    };
+    const pathOf = (name: string) => join(dir, `${name.replace(/\W+/g, "-")}.mp4`);
+    const md5 = (path: string) => createHash("md5").update(readFileSync(path)).digest("hex");
+
+    beforeAll(async () => {
+      const results = await Promise.all(
+        Object.entries(sources).map(([name, [filter, ...encode]]) =>
+          runFfmpeg([
+            ...["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:d=8:rate=60"],
+            ...["-vf", filter!, "-fps_mode", "vfr", "-c:v", "libx264", "-preset", "veryfast"],
+            ...[...encode, pathOf(name)],
+          ]),
+        ),
+      );
+      for (const made of results) expect(made.success).toBe(true);
+    }, 60_000);
+    // Thousands of frames: deleting them outlasted the 10 s hook default on a Windows runner.
+    afterAll(() => rmSync(dir, { recursive: true, force: true }), 60_000);
+
+    const fullCache = new Map<string, Promise<ExtractedFrames>>();
+    const full = (src: string, fps: number, mediaStart: number, tag: string) => {
+      const key = `${src}|${fps}|${mediaStart}`;
+      let pending = fullCache.get(key);
+      if (!pending) {
+        pending = extractAllVideoFrames(
+          [
+            {
+              id: "v",
+              src,
+              start: 0,
+              end: 7.5 - mediaStart,
+              mediaStart,
+              loop: false,
+              hasAudio: false,
+            },
+          ],
+          dir,
+          { fps, outputDir: join(dir, `full-${tag}`) },
+        ).then((result) => result.extracted[0]!);
+        fullCache.set(key, pending);
+      }
+      return pending;
+    };
+
+    const runBounded = async <T>(
+      items: readonly T[],
+      limit: number,
+      fn: (item: T) => Promise<void>,
+    ) => {
+      let next = 0;
+      const worker = async () => {
+        while (next < items.length) await fn(items[next++]!);
+      };
+      await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+    };
+
+    it.each(Object.keys(sources).flatMap((name) => [30, 60].map((fps) => ({ name, fps }))))(
+      "$name at $fps fps: nine windows match a full extraction, byte for byte",
+      async ({ name, fps }) => {
+        const src = pathOf(name);
+        const reference = await full(src, fps, 0, `${name}-${fps}`);
+        const total = reference.totalFrames;
+        const firsts = [
+          0,
+          1,
+          2,
+          7,
+          13,
+          Math.floor(total / 3),
+          Math.floor(total / 2) + 1,
+          total - 5,
+          total - 1,
+        ];
+        await runBounded(firsts, 4, async (firstFrame) => {
+          const chunk = await extractVideoFramesRange(src, "v", 0, 7.5, {
+            fps,
+            outputDir: join(dir, `chunk-${name}-${fps}-${firstFrame}`),
+            format: "jpg",
+            frameRanges: [{ firstFrame, frames: Math.min(3, total - firstFrame) }],
+          });
+          for (const [index, path] of chunk.framePaths) {
+            expect(md5(path), `${name} frame ${index}`).toBe(md5(reference.framePaths.get(index)!));
+          }
+        });
+      },
+    );
+
+    it("an open GOP: chunks starting on each side of a keyframe that presents after its seek point", async () => {
+      // Keyframes every 20 frames present a B-frame later than they decode: 0.333 s presents, 0.25 s decodes.
+      const src = pathOf("open GOPs");
+      const reference = await full(src, 60, 0, "open-boundary");
+      await runBounded([17, 18, 19, 20, 21, 37, 38, 39, 40, 41, 59, 60], 4, async (firstFrame) => {
+        const chunk = await extractVideoFramesRange(src, "v", 0, 7.5, {
+          fps: 60,
+          outputDir: join(dir, `boundary-${firstFrame}`),
+          format: "jpg",
+          frameRanges: [{ firstFrame, frames: 1 }],
+        });
+        expect(md5(chunk.framePaths.get(firstFrame)!), `frame ${firstFrame}`).toBe(
+          md5(reference.framePaths.get(firstFrame)!),
+        );
+      });
+    });
+
+    it("a full extraction starting inside an open GOP shows the frames one starting before it does", async () => {
+      const src = pathOf("open GOPs");
+      const [fromZero, inside] = await Promise.all([
+        full(src, 60, 0, "open-from-zero"),
+        full(src, 60, 0.3, "open-inside"),
+      ]);
+      for (const [index, path] of inside.framePaths) {
+        expect(md5(path), `frame ${index}`).toBe(md5(fromZero.framePaths.get(index + 18)!));
+      }
+    });
+
+    it("ffmpeg's accurate seek would drop the frame on screen at a slot inside a gap, so chunks never use it", async () => {
+      // Frames 30-89 are dropped: at 1.0 s the screen still shows frame 29, from 0.483 s.
+      const src = pathOf("frames on slot times, one keyframe");
+      const accurate = join(dir, "accurate.jpg");
+      const [reference, ran, chunk] = await Promise.all([
+        full(src, 30, 0, "accurate"),
+        runFfmpeg([
+          ...["-y", "-v", "error", "-ss", "1", "-i", src, "-frames:v", "1"],
+          ...["-vf", "fps=30:start_time=0:round=up", accurate],
+        ]),
+        extractVideoFramesRange(src, "v", 0, 7.5, {
+          fps: 30,
+          outputDir: join(dir, "accurate-chunk"),
+          format: "jpg",
+          frameRanges: [{ firstFrame: 30, frames: 1 }],
+        }),
+      ]);
+      expect(ran.success).toBe(true);
+      expect(md5(chunk.framePaths.get(30)!)).toBe(md5(reference.framePaths.get(30)!));
+      expect(md5(reference.framePaths.get(30)!)).toBe(md5(reference.framePaths.get(29)!));
+      expect(psnrOf(accurate, reference.framePaths.get(30)!)).toBeLessThan(25);
+    });
+  });
+
+function psnrOf(a: string, b: string): number {
+  const { stderr } = spawnSync("ffmpeg", [
+    "-hide_banner",
+    "-i",
+    a,
+    "-i",
+    b,
+    "-lavfi",
+    "psnr",
+    "-f",
+    "null",
+    "-",
+  ]);
+  const average = /average:(inf|[\d.]+)/.exec(stderr.toString())?.[1];
+  if (average === undefined) throw new Error(`no PSNR for ${a} and ${b}`);
+  return average === "inf" ? Number.POSITIVE_INFINITY : Number(average);
+}

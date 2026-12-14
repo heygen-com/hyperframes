@@ -10,6 +10,7 @@
  * `stop()` on disconnect or src change.
  */
 
+import { loadLimitMs } from "./load-limit.js";
 import {
   readCompositionSizeFromDocument,
   readStaticCompositionMeta,
@@ -68,21 +69,10 @@ export function readPositiveDimension(value: string | null): number | null {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
 }
 
-export { readCompositionSizeFromDocument };
+export { loadLimitMs, readCompositionSizeFromDocument };
 
 const POLL_MS = 200;
 const LATE_POLL_MS = 1_000;
-
-type PlatformNavigator = Pick<Navigator, "userAgent"> & { userAgentData?: { platform?: string } };
-
-/** How long a film may load before it counts as failed: about p99 of first frames on that OS, plus 30%. */
-export function loadLimitMs(nav: PlatformNavigator = navigator): number {
-  const platform = nav.userAgentData?.platform || nav.userAgent;
-  if (/Android|CrOS|Chrome OS/i.test(platform)) return 120_000;
-  if (/Win/.test(platform)) return 90_000;
-  if (/Linux|X11/i.test(platform)) return 30_000;
-  return 120_000;
-}
 
 type ProbeOutcome =
   | { kind: "ready"; result: ProbeResult }
@@ -109,10 +99,11 @@ export class CompositionProbe {
   private _limitMs = loadLimitMs();
   private _navigationPending = false;
   private _timedFromNavigation = false;
-  private _preparationTimer: ReturnType<typeof setTimeout> | null = null;
+  private _beforeLoadTimer: ReturnType<typeof setTimeout> | null = null;
   private _limitReportedBeforeLoad = false;
   private _preparedDocumentUnwritten = false;
   private _frameError: string | null = null;
+  private _awaitingRuntime = false;
 
   get failed(): boolean {
     if (this._failure === null || this._failure.deadline) return false;
@@ -131,20 +122,29 @@ export class CompositionProbe {
     this._navigationPending = true;
     this._timedFromNavigation = true;
     this._frameError = null;
+    this._awaitingRuntime = false;
     this._endPreparation();
+    this._beforeLoadTimer = setTimeout(() => this._reportLimitBeforeLoad(), this._limitMs);
   }
 
   reportFrameError(value: unknown): void {
-    if (this._frameError !== null || (!this._navigationPending && this._interval === null)) return;
+    const watching = this._interval !== null || this._awaitingRuntime;
+    if (this._frameError !== null || (!this._navigationPending && !watching)) return;
     this._frameError = firstAuthorError([value]);
-    if (this._frameError !== null && this._interval !== null)
+    if (this._frameError !== null && watching)
       this._settle({ kind: "error", message: this._frameError });
+  }
+
+  showBeforeRuntimeUnlessBroken(): boolean {
+    if (this._frameError !== null) return false;
+    this.stop();
+    this._awaitingRuntime = true;
+    return true;
   }
 
   markPreparation(): void {
     this.markNavigation();
     this._preparedDocumentUnwritten = true;
-    this._preparationTimer = setTimeout(() => this._reportLimitBeforeLoad(), this._limitMs);
   }
 
   frameWritten(): void {
@@ -157,14 +157,14 @@ export class CompositionProbe {
   }
 
   private _endPreparation(): void {
-    if (this._preparationTimer !== null) clearTimeout(this._preparationTimer);
-    this._preparationTimer = null;
+    if (this._beforeLoadTimer !== null) clearTimeout(this._beforeLoadTimer);
+    this._beforeLoadTimer = null;
     this._limitReportedBeforeLoad = false;
     this._preparedDocumentUnwritten = false;
   }
 
   private _reportLimitBeforeLoad(): void {
-    this._preparationTimer = null;
+    this._beforeLoadTimer = null;
     if (!this._navigationPending || this._callbacks.hostOwnsDeadline?.()) return;
     this._limitReportedBeforeLoad = true;
     this._callbacks.onError(
@@ -299,6 +299,7 @@ export class CompositionProbe {
       this._runtimeScript = null;
     }
     if (!this.failed) this._failure = null;
+    this._awaitingRuntime = false;
     if (this._interval !== null) {
       clearInterval(this._interval);
       this._interval = null;

@@ -230,3 +230,15 @@ it("sends no secret from a page without one, or asked again after load", () => {
   offerEditingPort(parent);
   expect(offers).toEqual(Array(2).fill({ source: "hf-preview", type: "editing-port", v: 1 }));
 });
+
+// fails without the fix: a page Studio did not mark for itself still handed its secret to whatever framed it.
+it("sends no secret from a page not marked for Studio", () => {
+  const { parent, offers } = parentTaking();
+  mark.remove();
+  try {
+    offerEditingPort(parent, takePreviewDocumentSecret(hostWithSecret("s1")));
+  } finally {
+    document.head.append(mark);
+  }
+  expect(offers).toEqual([{ source: "hf-preview", type: "editing-port", v: 1 }]);
+});

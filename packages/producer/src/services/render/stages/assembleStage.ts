@@ -21,7 +21,9 @@
  */
 
 import { applyFaststart, muxVideoWithAudio, packageHls } from "@hyperframes/engine";
-import { extname } from "node:path";
+import { toWin32LongPath } from "@hyperframes/core/atomic-file";
+import { mkdirSync } from "node:fs";
+import { dirname, extname } from "node:path";
 import type { ProgressCallback, RenderJob } from "../../renderOrchestrator.js";
 import { AAC_DELIVERY_TRUE_PEAK_DBFS, padOrTrimAudioToVideoFrameCount } from "../audioPadTrim.js";
 import { encoderFailureError } from "../encoderInterruption.js";
@@ -34,8 +36,9 @@ export interface AssembleStageInput {
   job: RenderJob;
   /** Encoded video produced by `encodeStage` or `captureStreamingStage`. */
   videoOnlyPath: string;
-  /** Mixed audio path (only read when `hasAudio` is true). */
+  /** Mixed audio path (only read when `hasAudio` is true); `audioPeakVerified` skips copy re-probe. */
   audioOutputPath: string;
+  audioPeakVerified?: boolean;
   audioPcmPath?: string;
   /** Final on-disk output. A directory when `format` is `"hls"`. */
   outputPath: string;
@@ -81,6 +84,10 @@ function startAssembleProgress(
   return (done) => reportAssembleProgress(job, done, seconds, onProgress);
 }
 
+function ensureOutputDirectory(outputPath: string): void {
+  mkdirSync(toWin32LongPath(dirname(outputPath)), { recursive: true });
+}
+
 export async function runAssembleStage(input: AssembleStageInput): Promise<AssembleStageResult> {
   const { job, onProgress } = input;
   const seconds = job.duration ?? 0;
@@ -118,6 +125,7 @@ async function assembleOutput(
       videoPath: videoOnlyPath,
       audioPath: audioOutputPath,
       sourcePath: input.audioPcmPath,
+      inputPeakVerified: input.audioPeakVerified,
       outputPath: normalizedAudioPath,
       signal: abortSignal,
       timeoutMs: ffmpegProcessTimeout,
@@ -130,6 +138,7 @@ async function assembleOutput(
     if (isHls) {
       await runHlsPackaging(input, normalizeResult.outputPath);
     } else {
+      ensureOutputDirectory(outputPath);
       const muxResult = await muxVideoWithAudio(
         videoOnlyPath,
         normalizeResult.outputPath,
@@ -150,6 +159,7 @@ async function assembleOutput(
   } else if (isHls) {
     await runHlsPackaging(input, null);
   } else {
+    ensureOutputDirectory(outputPath);
     const faststartResult = await applyFaststart(
       videoOnlyPath,
       outputPath,
@@ -176,6 +186,7 @@ async function runHlsPackaging(
   input: AssembleStageInput,
   normalizedAudioPath: string | null,
 ): Promise<void> {
+  ensureOutputDirectory(input.outputPath);
   const packageResult = await packageHls(
     input.videoOnlyPath,
     normalizedAudioPath,

@@ -56,3 +56,34 @@ it("puts the page and the row back when the edited effect cannot be made live", 
   expect(calls.live).toHaveLength(2);
   expect(calls.live[1]).toBe(p);
 });
+
+it("hands back why, and writes nothing, when a fit's values cannot play in a cut-out effect, whose end stays", async () => {
+  const p = {
+    id: "p656",
+    effect: {
+      id: "comment-drop",
+      slots: ["main", "main_matte"],
+      template: `<div>Post</div><script>const DEFAULTS = { reply_words: [{ text: "Hi", t: 1 }] };</script>`,
+    },
+    start: 65.6,
+    end: 68.6,
+  } as unknown as Placed;
+  const rows = [{ effect: "comment-drop", start: 65.6, end: 68.6, params: {}, slots: {} }];
+  const writes: string[] = [];
+  const work = {
+    has: (name: string) => name === "auto-plan-1.json",
+    json: async () => rows,
+    write: async (name: string) => void writes.push(name),
+  } as unknown as Work;
+
+  const why = await appliedAnswer(work, p, {
+    params: { hit_s: 2.16, post_s: 3.4, reply_words: "Sending the list." },
+    edits: [],
+  });
+
+  expect(why).toBe(
+    "reply_words is a list of {text, t} in this effect, as its own value is; text was given; " +
+      "post_s 3.4 s is past the effect's end at 3 s: every time counts from its own start and falls within 0 to 3 s",
+  );
+  expect(writes).toEqual([]);
+});

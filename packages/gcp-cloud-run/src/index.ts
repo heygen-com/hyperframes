@@ -32,6 +32,7 @@ export {
   type PlanV2ResultBody,
   type RenderChunkEvent,
   type RenderChunkResultBody,
+  type ChunkReceipt,
   type RenderChunkV2Event,
   type SerializableDistributedRenderConfig,
 } from "./events.js";
