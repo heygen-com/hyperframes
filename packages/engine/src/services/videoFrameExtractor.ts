@@ -1361,9 +1361,8 @@ export async function buildVideoLayerInput(
   fps: Fps,
   canvas: { width: number; height: number },
   fit: "fill" | "cover" = "fill",
-  signal?: AbortSignal,
 ): Promise<VideoLayerInput | undefined> {
-  const metadata = await extractMediaMetadata(videoPath, { signal });
+  const metadata = await extractMediaMetadata(videoPath);
   if (
     startTime + duration >
       resolvePlayableVideoDuration(metadata) + VIDEO_LAYER_TAIL_SLACK_SECONDS ||

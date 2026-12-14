@@ -282,9 +282,7 @@ export async function probeVideoHold(
   html: string,
   projectDir: string,
   compiledDir: string,
-  signal?: AbortSignal,
 ): Promise<Pick<CaptureOptions, "skipReadinessVideoIds" | "videoMetadataHints">> {
-  signal?.throwIfAborted();
   const { document } = parseHTML(html);
   const bound = new Set<string>();
   for (const video of document.querySelectorAll("video")) {
@@ -294,17 +292,16 @@ export async function probeVideoHold(
   }
   const hints = await Promise.all(
     videos.map(async ({ id, src }): Promise<CaptureVideoMetadataHint | null> => {
-      if (signal?.aborted || bound.has(id) || /^https?:\/\//i.test(src)) return null;
+      if (bound.has(id) || /^https?:\/\//i.test(src)) return null;
       try {
         const path = resolveProjectRelativeSrc(src, projectDir, compiledDir);
-        const { width, height } = await extractMediaMetadata(path, { signal });
+        const { width, height } = await extractMediaMetadata(path);
         return width > 0 && height > 0 ? { id, width, height } : null;
       } catch {
         return null;
       }
     }),
   );
-  signal?.throwIfAborted();
   const held = hints.filter((hint): hint is CaptureVideoMetadataHint => hint !== null);
   return { skipReadinessVideoIds: held.map((hint) => hint.id), videoMetadataHints: held };
 }
@@ -649,16 +646,13 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
       // reads the result rather than re-deriving it, so the two cannot disagree about what
       // is on disk.
       const motionBlur = job.config.motionBlur;
-      const videoHold = await probeVideoHold(
-        composition.videos,
-        compiled.html,
-        projectDir,
-        join(workDir, "compiled"),
-        abortSignal,
-      );
-      if (composition.videos.length > 0) assertNotAborted();
       const captureOpts: CaptureOptions = {
-        ...videoHold,
+        ...(await probeVideoHold(
+          composition.videos,
+          compiled.html,
+          projectDir,
+          join(workDir, "compiled"),
+        )),
         recordReferenceBackground: input.recordReferenceBackground,
         onSetupPassed: input.onSetupPassed,
         width,

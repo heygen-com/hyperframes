@@ -124,12 +124,10 @@ async function readAt(fh: FileHandle, bytes: number, position: number): Promise<
 const OPEN_WITHOUT_WAITING = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0);
 
 /** Opens without waiting on a FIFO or device, and gives null for one. A folder opens, and reading it fails as before. */
-async function openRegular(path: string | Buffer, s?: AbortSignal): Promise<FileHandle | null> {
+async function openRegular(path: string | Buffer): Promise<FileHandle | null> {
   const fh = await openFile(path, OPEN_WITHOUT_WAITING);
   try {
-    checkAborted(s);
     const stats = await fh.stat();
-    checkAborted(s);
     if (stats.isFile() || stats.isDirectory()) return fh;
   } catch (error) {
     await fh.close().catch(() => {});
@@ -493,7 +491,6 @@ interface Walk {
   verdicts: Map<string, Verdict>;
   bytes: number;
   entries: number;
-  signal?: AbortSignal;
 }
 
 /**
@@ -503,9 +500,7 @@ interface Walk {
 export async function playlistLeavesItsFolder(
   filePath: string,
   placedAt = filePath,
-  signal?: AbortSignal,
 ): Promise<boolean> {
-  if (signal?.aborted) throw signal.reason ?? new Error("Playlist walk aborted");
   const placed = asBytes(resolve(placedAt));
   const walk: Walk = {
     folder: dirname(placed),
@@ -513,14 +508,10 @@ export async function playlistLeavesItsFolder(
     verdicts: new Map(),
     bytes: 0,
     entries: 0,
-    signal,
   };
   try {
     return (await listLeaves(asBytes(resolve(filePath)), placed, walk, 0)) === true;
-  } catch (error) {
-    if (error === WALK_ABORTED || signal?.aborted) {
-      throw signal?.reason ?? new Error("Playlist walk aborted");
-    }
+  } catch {
     return false;
   }
 }
@@ -557,17 +548,12 @@ const MAX_TEXT_STARTS = 64;
 /** Every offset a list may be read from: ffmpeg's probe counts a tag's footer, its demuxer only for a clean v2.4 tag. */
 type Read = (bytes: number, position: number) => Promise<Buffer>;
 
-async function textStarts(
-  read: Read,
-  first: Buffer,
-  signal?: AbortSignal,
-): Promise<number[] | null> {
+async function textStarts(read: Read, first: Buffer): Promise<number[] | null> {
   const starts = new Set<number>();
   let tagged = [0];
   for (let tags = 0; tagged.length > 0; tags++) {
-    checkAborted(signal);
     if (tags > MAX_ID3_TAGS || tagged.length + starts.size > MAX_TEXT_STARTS) return null;
-    tagged = await pastTags(read, first, tagged, starts, signal);
+    tagged = await pastTags(read, first, tagged, starts);
   }
   return [...starts];
 }
@@ -577,11 +563,9 @@ async function pastTags(
   first: Buffer,
   offsets: number[],
   starts: Set<number>,
-  signal?: AbortSignal,
 ): Promise<number[]> {
   const next = new Set<number>();
   for (const offset of offsets) {
-    checkAborted(signal);
     const head = offset === 0 ? first : await read(10, offset);
     if (!isId3Header(head)) starts.add(offset);
     else for (const footer of footers(head)) next.add(id3End(head, offset) + footer);
@@ -606,83 +590,31 @@ function startsAsPlaylist(head: Buffer): boolean {
   return text.startsWith("#EXTM3U") || /^ffconcat\s+version/i.test(text);
 }
 
-const WALK_ABORTED = Symbol("walk_aborted");
-
-function checkAborted(signal?: AbortSignal): void {
-  if (signal?.aborted) throw WALK_ABORTED;
-}
-
-async function readAtChecked(
-  fh: FileHandle,
-  bytes: number,
-  position: number,
-  signal?: AbortSignal,
-): Promise<Buffer> {
-  if (!signal) return readAt(fh, bytes, position);
-  const buf = Buffer.alloc(bytes);
-  let filled = 0;
-  while (filled < buf.length) {
-    checkAborted(signal);
-    const { bytesRead } = await fh.read(buf, filled, buf.length - filled, position + filled);
-    checkAborted(signal);
-    if (bytesRead === 0) break;
-    filled += bytesRead;
-  }
-  return buf.subarray(0, filled);
-}
-
-function openRegularChecked(
-  path: string | Buffer,
-  signal?: AbortSignal,
-): Promise<FileHandle | null> {
-  checkAborted(signal);
-  return openRegular(path, signal);
-}
-
 /** The list's text as latin1, null when the file is not a list, true when it must be refused unread (a document, when `nested`). One open. */
-async function readList(
-  path: string,
-  nested: boolean,
-  signal?: AbortSignal,
-): Promise<string | null | true> {
-  const fh = await openRegularChecked(Buffer.from(path, "latin1"), signal);
+async function readList(path: string, nested: boolean): Promise<string | null | true> {
+  const fh = await openRegular(Buffer.from(path, "latin1"));
   if (!fh) return true;
   try {
-    return await listText(fh, nested, signal);
+    return await listText(fh, nested);
   } finally {
     await fh.close().catch(() => {});
   }
 }
 
-async function listText(
-  fh: FileHandle,
-  nested: boolean,
-  signal?: AbortSignal,
-): Promise<string | null | true> {
-  const first = await readAtChecked(fh, SNIFF_BYTES, 0, signal);
-  const starts = await textStarts(
-    (bytes, position) => readAtChecked(fh, bytes, position, signal),
-    first,
-    signal,
-  );
+async function listText(fh: FileHandle, nested: boolean): Promise<string | null | true> {
+  const first = await readAt(fh, SNIFF_BYTES, 0);
+  const starts = await textStarts((bytes, position) => readAt(fh, bytes, position), first);
   if (!starts) return true;
   // ffmpeg's probe and demuxer can read a tagged list from different bytes, so a list behind a tag is refused.
-  if (starts.length > 1 || starts[0] !== 0)
-    return (await taggedList(fh, starts, nested, signal)) || null;
+  if (starts.length > 1 || starts[0] !== 0) return (await taggedList(fh, starts, nested)) || null;
   if (!startsAsPlaylist(first)) return nested && opensAsManifest(first) ? true : null;
-  const body = await readAtChecked(fh, MAX_PLAYLIST_BYTES + 1, 0, signal);
+  const body = await readAt(fh, MAX_PLAYLIST_BYTES + 1, 0);
   return body.length > MAX_PLAYLIST_BYTES ? true : body.toString("latin1");
 }
 
-async function taggedList(
-  fh: FileHandle,
-  starts: number[],
-  nested: boolean,
-  signal?: AbortSignal,
-): Promise<boolean> {
+async function taggedList(fh: FileHandle, starts: number[], nested: boolean): Promise<boolean> {
   for (const start of starts) {
-    checkAborted(signal);
-    const head = await readAtChecked(fh, SNIFF_BYTES, start, signal);
+    const head = await readAt(fh, SNIFF_BYTES, start);
     if (startsAsPlaylist(head) || (nested && opensAsManifest(head))) return true;
   }
   return false;
@@ -709,12 +641,9 @@ async function listLeaves(
   walk: Walk,
   depth: number,
 ): Promise<Verdict> {
-  checkAborted(walk.signal);
-  const text = await readList(readPath, depth > 0, walk.signal).catch((error: unknown) => {
-    if (error === WALK_ABORTED) throw error;
-    return depth === 0 ? null : isMissing(error) ? MISSING : true;
-  });
-  checkAborted(walk.signal);
+  const text = await readList(readPath, depth > 0).catch((error: unknown) =>
+    depth === 0 ? null : isMissing(error) ? MISSING : true,
+  );
   if (text === null) return false;
   if (text === MISSING) return MISSING;
   if (text === true || depth >= MAX_PLAYLIST_DEPTH) return true;
@@ -723,10 +652,8 @@ async function listLeaves(
   const entries = budgetedEntries(text, walk);
   if (entries === true) return true;
   for (const entry of entries) {
-    checkAborted(walk.signal);
     if (await entryLeaves(entry, dirname(path), walk, depth)) return true;
   }
-  checkAborted(walk.signal);
   // Only once every name is judged inside the folder: the stream reads those files, keys included.
   return streamReadsAsList(listBody(text), { base: dirname(path), walk });
 }
@@ -741,12 +668,11 @@ async function entryLeaves(
   const local = entry.filter((name) => !HTTP_URL.test(name));
   let found = local.length === 0;
   for (const nested of new Set(local.flatMap((name) => [name, percentDecoded(name)]))) {
-    checkAborted(walk.signal);
     const path = resolve(base, nested);
     const [folderPath, realPath] = [fromBytes(walk.folder), fromBytes(path)];
     if (asBytes(folderPath) !== walk.folder || asBytes(realPath) !== path) return true;
     if (isPrivateFileUnder(folderPath, realPath, isStudioPrivatePath)) return true;
-    if (await opensAnotherFile(`${base}/${nested}`, path, walk.signal)) return true;
+    if (await opensAnotherFile(`${base}/${nested}`, path)) return true;
     const verdict = await nestedVerdict(path, walk, depth);
     if (verdict === true) return true;
     found ||= verdict === false;
@@ -766,28 +692,19 @@ async function realBytes(path: string): Promise<string> {
 
 /** True when a name that is there really is outside the list's folder, or cannot be resolved. */
 async function linksOut(path: string, walk: Walk): Promise<boolean> {
-  checkAborted(walk.signal);
   try {
     const real = await realBytes(path);
-    checkAborted(walk.signal);
     walk.realFolder ??= await realBytes(walk.folder);
-    checkAborted(walk.signal);
     // A filesystem root already ends in the separator the comparison adds.
     const folder = walk.realFolder.endsWith(sep) ? walk.realFolder.slice(0, -1) : walk.realFolder;
     return !realPathWithin(folder, real);
   } catch (error) {
-    if (error === WALK_ABORTED) throw error;
     return !isMissing(error);
   }
 }
 
 /** ffmpeg opens the name as written, so off Windows a ".." after a linked folder climbs from where the link goes. */
-async function opensAnotherFile(
-  written: string,
-  path: string,
-  signal?: AbortSignal,
-): Promise<boolean> {
-  checkAborted(signal);
+async function opensAnotherFile(written: string, path: string): Promise<boolean> {
   if (process.platform === "win32" || !written.includes("..")) return false;
   let opened: string;
   try {
@@ -795,7 +712,6 @@ async function opensAnotherFile(
   } catch (error) {
     return !isMissing(error);
   }
-  checkAborted(signal);
   return opened !== (await realBytes(path).catch(() => null));
 }
 
@@ -910,7 +826,6 @@ interface StreamIo {
 const OPEN_COST = 512;
 
 function charge(io: StreamIo, bytes: number): void {
-  checkAborted(io.walk.signal);
   io.walk.bytes += OPEN_COST + bytes;
   if (io.walk.bytes > MAX_WALK_BYTES) throw new Error("walk budget spent");
 }
@@ -923,10 +838,10 @@ async function readFileAt(
 ): Promise<Buffer> {
   if (bytes <= 0) return Buffer.alloc(0);
   charge(io, bytes);
-  const fh = await openRegularChecked(Buffer.from(path, "latin1"), io.walk.signal);
+  const fh = await openRegular(Buffer.from(path, "latin1"));
   if (!fh) throw new Error("not a regular file");
   try {
-    return await readAtChecked(fh, bytes, position, io.walk.signal);
+    return await readAt(fh, bytes, position);
   } finally {
     await fh.close().catch(() => {});
   }
@@ -945,7 +860,6 @@ async function onlyFile(
     const stats = await stat(Buffer.from(resolved, "latin1")).catch((error: unknown) =>
       isMissing(error) ? null : true,
     );
-    checkAborted(io.walk.signal);
     if (stats === true || (stats && !stats.isFile())) return true;
     if (stats) found.set(resolved, stats.size);
   }
@@ -1056,12 +970,10 @@ function joined(pieces: Iterable<Piece>): Read {
   };
 }
 
-async function readsAsList(read: Read, signal?: AbortSignal): Promise<boolean> {
-  checkAborted(signal);
-  const starts = await textStarts(read, await read(SNIFF_BYTES, 0), signal);
+async function readsAsList(read: Read): Promise<boolean> {
+  const starts = await textStarts(read, await read(SNIFF_BYTES, 0));
   if (!starts) return true;
   for (const start of starts) {
-    checkAborted(signal);
     if (startsAsPlaylist(await read(SNIFF_BYTES, start))) return true;
   }
   return false;
@@ -1070,7 +982,6 @@ async function readsAsList(read: Read, signal?: AbortSignal): Promise<boolean> {
 async function streamPieces(parts: StreamPart[], io: StreamIo): Promise<Piece[] | true> {
   const pieces: Piece[] = [];
   for (const part of parts) {
-    checkAborted(io.walk.signal);
     const piece = await streamPiece(part, io);
     if (piece === true) return true;
     if (piece) pieces.push(piece);
@@ -1089,12 +1000,10 @@ async function streamReadsAsList(body: string, io: StreamIo): Promise<boolean> {
     const pieces = parts === true ? true : await streamPieces(parts, io);
     if (pieces === true) return true;
     for (const stream of startingStreams(pieces)) {
-      checkAborted(io.walk.signal);
-      if (await readsAsList(joined(stream), io.walk.signal)) return true;
+      if (await readsAsList(joined(stream))) return true;
     }
     return false;
-  } catch (error) {
-    if (error === WALK_ABORTED) throw error;
+  } catch {
     return true;
   }
 }

@@ -1,5 +1,4 @@
 // fallow-ignore-file code-duplication complexity
-import { AsyncLocalStorage } from "node:async_hooks";
 import { ffmpegCwd, localContainerInputArgs } from "@hyperframes/parsers/ff-binaries";
 import { spawn } from "child_process";
 import { createReadStream, mkdtempSync, rmSync, statSync } from "fs";
@@ -41,30 +40,7 @@ const FFPROBE_DEADLINE_MS = 30_000;
 // Caps concurrent ffprobe spawns so multi-clip renders do not starve probes past the 30 s deadline.
 const FFPROBE_SLOTS = Math.min(8, Math.max(2, Math.floor(usableCpuCount() / 2)));
 const inFfprobeSlot = createConcurrencyLimit(FFPROBE_SLOTS);
-
-const renderProbeSignalStorage = new AsyncLocalStorage<AbortSignal>();
-
-/** Bind a render or compile abort signal to every ffprobe/semaphore call in this async subtree. */
-export function withRenderProbeSignal<T>(signal: AbortSignal | undefined, fn: () => T): T {
-  return signal ? renderProbeSignalStorage.run(signal, fn) : fn();
-}
-
-/** Combine an explicit caller signal with any ambient render signal from AsyncLocalStorage. */
-export function activeRenderProbeSignal(explicit?: AbortSignal): AbortSignal | undefined {
-  const ambient = renderProbeSignalStorage.getStore();
-  if (!explicit) return ambient;
-  if (!ambient || explicit === ambient) return explicit;
-  return AbortSignal.any([explicit, ambient]);
-}
-
-function enqueueFfprobe<T>(task: () => Promise<T>, signal: AbortSignal | undefined): Promise<T> {
-  const effective = activeRenderProbeSignal(signal);
-  if (effective?.aborted) return Promise.reject(new Error(FFPROBE_ABORT_ERROR));
-  return inFfprobeSlot(async () => {
-    if (effective?.aborted) throw new Error(FFPROBE_ABORT_ERROR);
-    return task();
-  }, effective);
-}
+const FFPROBE_ABORT_ERROR = "[FFmpeg] ffprobe abort with code null: ";
 
 const FFPROBE_STDERR_MAX_BYTES = 8 * 1024;
 /** Bound on collected stdout. Generous — real -show_streams JSON is well
@@ -115,53 +91,6 @@ const localPathOf = (input: string): string => {
   }
 };
 
-const FFPROBE_ABORT_ERROR = "[FFmpeg] ffprobe abort with code null: ";
-const FFPROBE_DEADLINE_ERROR = "[FFmpeg] ffprobe deadline with code null: ";
-
-function checkPlaylistPreSpawn(
-  filePath: string,
-  deadlineMs: number,
-  signal?: AbortSignal,
-): Promise<boolean> {
-  if (signal?.aborted) return Promise.reject(new Error(FFPROBE_ABORT_ERROR));
-  const controller = new AbortController();
-  let timedOut = false;
-  const work = playlistLeavesItsFolder(filePath, filePath, controller.signal);
-  return new Promise<boolean>((resolve, reject) => {
-    const cleanup = () => {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", onAbort);
-    };
-    const onAbort = () => {
-      cleanup();
-      controller.abort();
-      reject(new Error(FFPROBE_ABORT_ERROR));
-    };
-    const timer = setTimeout(() => {
-      timedOut = true;
-      cleanup();
-      controller.abort();
-      reject(new Error(FFPROBE_DEADLINE_ERROR));
-    }, deadlineMs);
-    timer.unref?.();
-    signal?.addEventListener("abort", onAbort, { once: true });
-    work.then(
-      (value) => {
-        cleanup();
-        if (signal?.aborted) reject(new Error(FFPROBE_ABORT_ERROR));
-        else if (timedOut) reject(new Error(FFPROBE_DEADLINE_ERROR));
-        else resolve(value);
-      },
-      (error) => {
-        cleanup();
-        if (signal?.aborted) reject(new Error(FFPROBE_ABORT_ERROR));
-        else if (timedOut) reject(new Error(FFPROBE_DEADLINE_ERROR));
-        else reject(error);
-      },
-    );
-  });
-}
-
 export function runFfprobe(
   filePath: string,
   argsWithoutInput: string[],
@@ -176,10 +105,9 @@ export function runFfprobe(
 async function runFfprobeOnce(
   filePath: string,
   argsWithoutInput: string[],
-  signal: AbortSignal | undefined,
+  signal?: AbortSignal,
   stdoutOptions?: { retainTail?: boolean; maxChars?: number },
 ): Promise<string> {
-  const effectiveSignal = activeRenderProbeSignal(signal);
   // `--` stops option parsing so a path like "-intro.mp4" is a filename, but
   // it does NOT cover a path of exactly "-": ffprobe rewrites that to `fd:`
   // AFTER option parsing and then reads stdin. Since stdin here is a pipe the
@@ -189,19 +117,10 @@ async function runFfprobeOnce(
   if (filePath === "-") {
     throw new Error('[FFmpeg] Refusing to probe "-": stdin is not a supported input path.');
   }
-  if (effectiveSignal?.aborted) {
-    throw new Error(FFPROBE_ABORT_ERROR);
-  }
 
   // urlInputArgs lets ffprobe read playlists; render preflight walks them, a CLI probe may not have.
-  if (
-    !/^https?:\/\//i.test(filePath) &&
-    (await checkPlaylistPreSpawn(localPathOf(filePath), FFPROBE_DEADLINE_MS, effectiveSignal))
-  )
+  if (!/^https?:\/\//i.test(filePath) && (await playlistLeavesItsFolder(localPathOf(filePath))))
     throw new PlaylistLeavesFolderError();
-  if (effectiveSignal?.aborted) {
-    throw new Error(FFPROBE_ABORT_ERROR);
-  }
 
   const command = getFfprobeBinary();
   const args = [
@@ -216,17 +135,10 @@ async function runFfprobeOnce(
   const proxying = withPublicOnlyProxy(args, [args.length - 1]);
   const routed = proxying && (await proxying);
   try {
-    return await enqueueFfprobe(
+    return await inFfprobeSlot(
       () =>
-        spawnFfprobe(
-          command,
-          routed?.args ?? args,
-          routed?.env,
-          filePath,
-          effectiveSignal,
-          stdoutOptions,
-        ),
-      effectiveSignal,
+        spawnFfprobe(command, routed?.args ?? args, routed?.env, filePath, signal, stdoutOptions),
+      signal,
     );
   } finally {
     await routed?.close();
@@ -573,40 +485,15 @@ export function readMetadataCache<T>(
   return "value" in cached ? Promise.resolve(cached.value as T) : cached.promise;
 }
 
-function readSettledMetadataCache<T>(
-  cache: Map<string, MediaProbeCacheEntry<T>>,
-  key: string,
-  identity: string | null,
-): Promise<T> | undefined {
-  if (identity === null) return undefined;
-  const cached = cache.get(key);
-  if (!cached || cached.identity !== identity || !("value" in cached)) return undefined;
-  return Promise.resolve(cached.value as T);
-}
-
-function writeSettledMetadataCache<T>(
-  cache: Map<string, MediaProbeCacheEntry<T>>,
-  key: string,
-  identity: string,
-  value: T,
-): void {
-  cache.set(key, { identity, value });
-  if (cache.size > MEDIA_PROBE_OUTPUT_CACHE_MAX_ENTRIES) {
-    const oldestKey = cache.keys().next().value;
-    if (oldestKey !== undefined) cache.delete(oldestKey);
-  }
-}
-
 export function writeMetadataCache<T>(
   cache: Map<string, MediaProbeCacheEntry<T>>,
   key: string,
   identity: string | null,
   promise: Promise<T>,
-  maxEntries: number = MEDIA_PROBE_OUTPUT_CACHE_MAX_ENTRIES,
 ): void {
   const entry: MediaProbeCacheEntry<T> = { identity, promise };
   cache.set(key, entry);
-  if (cache.size > maxEntries) {
+  if (cache.size > MEDIA_PROBE_OUTPUT_CACHE_MAX_ENTRIES) {
     const oldestKey = cache.keys().next().value;
     if (oldestKey !== undefined) cache.delete(oldestKey);
   }
@@ -893,16 +780,15 @@ export async function probeMediaProfile(
   filePath: string,
   options?: { signal?: AbortSignal },
 ): Promise<MediaProbeProfile> {
-  const signal = activeRenderProbeSignal(options?.signal);
   try {
-    const output = await probeMediaOutput(filePath, signal);
-    signal?.throwIfAborted();
+    const output = await probeMediaOutput(filePath, options?.signal);
+    options?.signal?.throwIfAborted();
     const videoStreams = output.streams.filter((stream) => stream.codec_type === "video");
     const hasMovingVideoStream = videoStreams.some(
       (stream) => stream.disposition?.attached_pic !== 1,
     );
     const isStillImage = videoStreams.length > 0 && (await isStillImageVisual(output, filePath));
-    signal?.throwIfAborted();
+    options?.signal?.throwIfAborted();
     if (
       isStillImage &&
       isPngImageProbe(output) &&
@@ -1221,7 +1107,7 @@ export async function probeDecodedAlphaPlane(
     const args = decodeFirstFrameArgs(filePath, decoder, framePath, urlInputArgs(filePath));
     const decoded = await runFfmpeg(args, { timeout: 30_000, signal });
     if (!decoded.success) return undefined;
-    return decodedFrameHasAlpha(await runFfprobe(framePath, [...DECODED_PIX_FMT_ARGS], signal));
+    return decodedFrameHasAlpha(await runFfprobe(framePath, [...DECODED_PIX_FMT_ARGS]));
   } catch {
     return undefined;
   } finally {
@@ -1240,11 +1126,9 @@ export async function extractMediaMetadata(
   filePath: string,
   options?: { signal?: AbortSignal },
 ): Promise<VideoMetadata> {
-  const signal = activeRenderProbeSignal(options?.signal);
+  const signal = options?.signal;
   signal?.throwIfAborted();
   const identity = mediaFileIdentity(filePath);
-  const settledGlobal = readSettledMetadataCache(videoMetadataCache, filePath, identity);
-  if (settledGlobal) return settledGlobal;
   // As for audio: a probe bound to a caller's signal is shared only among callers of that signal.
   let cache = videoMetadataCache;
   if (signal) {
@@ -1401,21 +1285,7 @@ export async function extractMediaMetadata(
     };
   })();
 
-  if (!signal || identity !== null) {
-    writeMetadataCache(
-      cache,
-      filePath,
-      identity,
-      probePromise,
-      signal ? Number.POSITIVE_INFINITY : MEDIA_PROBE_OUTPUT_CACHE_MAX_ENTRIES,
-    );
-    if (signal && identity !== null) {
-      void probePromise.then(
-        (value) => writeSettledMetadataCache(videoMetadataCache, filePath, identity, value),
-        () => {},
-      );
-    }
-  }
+  if (!signal || identity !== null) writeMetadataCache(cache, filePath, identity, probePromise);
   return probePromise;
 }
 
@@ -1625,14 +1495,12 @@ export async function extractAudioMetadata(
   filePath: string,
   options?: { signal?: AbortSignal; inputContainer?: "mov" },
 ): Promise<AudioMetadata> {
-  const signal = activeRenderProbeSignal(options?.signal);
-  signal?.throwIfAborted();
   // A probe bound to a caller's abort signal is shared only among callers of that same signal,
   // and only when the file has an identity to key it by.
-  if (options?.inputContainer) return probeAudioMetadata(filePath, signal, options.inputContainer);
+  if (options?.inputContainer)
+    return probeAudioMetadata(filePath, options.signal, options.inputContainer);
   const identity = mediaFileIdentity(filePath);
-  const settledGlobal = readSettledMetadataCache(audioMetadataCache, filePath, identity);
-  if (settledGlobal) return settledGlobal;
+  const signal = options?.signal;
   if (signal && identity === null) return probeAudioMetadata(filePath, signal);
   let cache = audioMetadataCache;
   if (signal) {
@@ -1642,19 +1510,7 @@ export async function extractAudioMetadata(
   const cached = readMetadataCache(cache, filePath, identity);
   if (cached) return cached;
   const probePromise = probeAudioMetadata(filePath, signal);
-  writeMetadataCache(
-    cache,
-    filePath,
-    identity,
-    probePromise,
-    signal ? Number.POSITIVE_INFINITY : MEDIA_PROBE_OUTPUT_CACHE_MAX_ENTRIES,
-  );
-  if (signal && identity !== null) {
-    void probePromise.then(
-      (value) => writeSettledMetadataCache(audioMetadataCache, filePath, identity, value),
-      () => {},
-    );
-  }
+  writeMetadataCache(cache, filePath, identity, probePromise);
   return probePromise;
 }
 
@@ -1852,10 +1708,6 @@ const keyframeCache = new Map<
   string,
   { promise?: Promise<KeyframeAnalysis>; value?: KeyframeAnalysis }
 >();
-const keyframeSignalCaches = new WeakMap<
-  AbortSignal,
-  Map<string, { promise?: Promise<KeyframeAnalysis>; value?: KeyframeAnalysis }>
->();
 
 /** Advisory threshold for seeking cost; GOP length alone does not establish incorrect output. */
 const PROBLEMATIC_KEYFRAME_INTERVAL_SECONDS = 2;
@@ -1867,24 +1719,12 @@ const PROBLEMATIC_KEYFRAME_INTERVAL_SECONDS = 2;
 export async function analyzeKeyframeIntervals(
   filePath: string,
   metadata: Pick<VideoMetadata, "videoStreamDurationSeconds" | "videoStreamStartSeconds">,
-  options?: { signal?: AbortSignal },
 ): Promise<KeyframeAnalysis> {
-  const signal = activeRenderProbeSignal(options?.signal);
-  signal?.throwIfAborted();
   const { videoStreamStartSeconds, videoStreamDurationSeconds, cacheKey } = resolveStreamWindow(
     filePath,
     metadata,
   );
-  const settledGlobal = keyframeCache.get(cacheKey);
-  if (settledGlobal && "value" in settledGlobal) {
-    return Promise.resolve(settledGlobal.value!);
-  }
-  let cache = keyframeCache;
-  if (signal) {
-    cache = keyframeSignalCaches.get(signal) ?? new Map();
-    keyframeSignalCaches.set(signal, cache);
-  }
-  const cached = cache.get(cacheKey);
+  const cached = keyframeCache.get(cacheKey);
   if (cached) {
     return "value" in cached ? Promise.resolve(cached.value!) : cached.promise!;
   }
@@ -1893,27 +1733,19 @@ export async function analyzeKeyframeIntervals(
     filePath,
     videoStreamStartSeconds,
     videoStreamDurationSeconds,
-    signal,
   );
   const entry = { promise };
-  cache.set(cacheKey, entry);
-  if (!signal && cache.size > MEDIA_PROBE_OUTPUT_CACHE_MAX_ENTRIES) {
-    const oldestKey = cache.keys().next().value;
-    if (oldestKey !== undefined) cache.delete(oldestKey);
+  keyframeCache.set(cacheKey, entry);
+  if (keyframeCache.size > MEDIA_PROBE_OUTPUT_CACHE_MAX_ENTRIES) {
+    const oldestKey = keyframeCache.keys().next().value;
+    if (oldestKey !== undefined) keyframeCache.delete(oldestKey);
   }
   void promise.then(
     (value) => {
-      if (cache.get(cacheKey) === entry) cache.set(cacheKey, { value });
-      if (signal) {
-        keyframeCache.set(cacheKey, { value });
-        if (keyframeCache.size > MEDIA_PROBE_OUTPUT_CACHE_MAX_ENTRIES) {
-          const oldestKey = keyframeCache.keys().next().value;
-          if (oldestKey !== undefined) keyframeCache.delete(oldestKey);
-        }
-      }
+      if (keyframeCache.get(cacheKey) === entry) keyframeCache.set(cacheKey, { value });
     },
     () => {
-      if (cache.get(cacheKey) === entry) cache.delete(cacheKey);
+      if (keyframeCache.get(cacheKey) === entry) keyframeCache.delete(cacheKey);
     },
   );
   return promise;
@@ -1961,22 +1793,17 @@ async function analyzeKeyframeIntervalsUncached(
   filePath: string,
   videoStreamStartSeconds: number,
   videoStreamDurationSeconds: number,
-  signal?: AbortSignal,
 ): Promise<KeyframeAnalysis> {
-  const stdout = await runFfprobe(
-    filePath,
-    [
-      "-select_streams",
-      "v:0",
-      "-skip_frame",
-      "nokey",
-      "-show_entries",
-      "frame=pts_time",
-      "-of",
-      "csv=p=0",
-    ],
-    signal,
-  );
+  const stdout = await runFfprobe(filePath, [
+    "-select_streams",
+    "v:0",
+    "-skip_frame",
+    "nokey",
+    "-show_entries",
+    "frame=pts_time",
+    "-of",
+    "csv=p=0",
+  ]);
 
   const timestamps = stdout
     .split("\n")
