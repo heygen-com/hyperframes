@@ -1574,10 +1574,13 @@ describe("createCfrTemplateCache", () => {
           seenPaths.push(outPath);
           try {
             if (seenPaths.length === 1) {
+              // Write partial bytes before waiting so the test verifies cleanup of real partial output.
+              writeFileSync(outPath, "partial");
               await new Promise<void>((resolve) => {
                 signal.addEventListener("abort", () => resolve(), { once: true });
               });
-              if (signal.aborted) throw new Error("aborted");
+              // Resolve normally after cancellation to verify an aborted encode cannot publish into target.
+              return;
             }
             writeFileSync(outPath, "ok");
           } finally {
@@ -1590,6 +1593,7 @@ describe("createCfrTemplateCache", () => {
       const shared = cache.get(1);
       expect(shared).toBe(first);
       expect(seenPaths).toHaveLength(1);
+      expect(existsSync(seenPaths[0]!)).toBe(true);
 
       // Simulate Vitest timing out the first test while its encoder is still active:
       // afterEach aborts and awaits the first writer before the next test starts.
@@ -1597,6 +1601,8 @@ describe("createCfrTemplateCache", () => {
       await cache.abortInFlight();
       expect(await firstError).toContain("aborted");
       expect(running).toBe(0);
+      expect(existsSync(seenPaths[0]!)).toBe(false);
+      expect(existsSync(join(dir, "cfr-template-1s.mp4"))).toBe(false);
 
       const secondPath = await cache.get(1);
       expect(readFileSync(secondPath, "utf8")).toBe("ok");
