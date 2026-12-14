@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   FONT_ALIASES,
   FONT_ALIAS_KEYS,
+  GENERIC_FAMILIES,
   injectDeterministicFontFaces,
 } from "./deterministicFonts.js";
 
@@ -56,6 +57,10 @@ describe("CJK deterministic font mapping (Simplified/Traditional Chinese and Kor
     return dir;
   }
 
+  it("aliases no CSS generic family, which the injector and lint skip before any alias", () => {
+    expect(Object.keys(FONT_ALIASES).filter((family) => GENERIC_FAMILIES.has(family))).toEqual([]);
+  });
+
   it.each([
     ["pingfang sc", "noto-sans-sc"],
     ["苹方-简", "noto-sans-sc"],
@@ -67,7 +72,6 @@ describe("CJK deterministic font mapping (Simplified/Traditional Chinese and Kor
     ["新宋体", "noto-sans-sc"],
     ["kaiti", "noto-sans-sc"],
     ["楷体", "noto-sans-sc"],
-    ["fangsong", "noto-sans-sc"],
     ["仿宋", "noto-sans-sc"],
     ["pingfang tc", "noto-sans-tc"],
     ["pingfang hk", "noto-sans-tc"],

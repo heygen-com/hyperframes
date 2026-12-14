@@ -272,7 +272,6 @@ p { font: ${font}; }
       "NSimSun",
       "KaiTi",
       "楷体",
-      "FangSong",
       "PMingLiU",
       "MingLiU",
       "新細明體",

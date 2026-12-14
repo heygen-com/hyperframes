@@ -81,7 +81,6 @@ export const FONT_ALIAS_MAP = {
   新宋体: "noto-sans-sc",
   kaiti: "noto-sans-sc",
   楷体: "noto-sans-sc",
-  fangsong: "noto-sans-sc",
   仿宋: "noto-sans-sc",
   "noto sans traditional chinese": "noto-sans-tc",
   "noto sans cjk tc": "noto-sans-tc",
