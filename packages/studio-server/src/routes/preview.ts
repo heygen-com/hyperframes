@@ -60,6 +60,7 @@ import { isProjectRootMissing, projectRelativePath } from "../helpers/safePath.j
 import {
   isPrivateProjectFileOff,
   resolveExistingProjectFileOff,
+  resolveWithinProjectOff,
   statOrNull,
 } from "../helpers/projectDisk.js";
 import { getMimeType } from "../helpers/mime.js";
@@ -1146,7 +1147,7 @@ export function registerPreviewRoutes(
     const previewVariables = vars.values;
     const requested = requestSubPath(c.req.url, "projects/:id/preview/comp");
     const compFile =
-      requested === null ? null : await resolveExistingProjectFileOff(project.dir, requested);
+      requested === null ? null : await resolveWithinProjectOff(project.dir, requested);
     // The sub-composition document takes its head from the root.
     await recordPreviewReadsOff(project.dir, compFile ? [compFile, "index.html"] : ["index.html"]);
     if (!compFile || !(await statOrNull(compFile))?.isFile()) {
