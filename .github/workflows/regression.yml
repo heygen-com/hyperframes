@@ -135,18 +135,18 @@ jobs:
       - name: Compress test Docker image
         env:
           IMAGE_TAR: ${{ runner.temp }}/regression-image.tar
-          IMAGE_ZST: ${{ runner.temp }}/regression-image.tar.zst
+          IMAGE_ZST: ${{ runner.temp }}/regression-test-image
         run: |
           command -v zstd >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq zstd)
           zstd -1 -T0 --rm "${IMAGE_TAR:?}" -o "${IMAGE_ZST:?}"
           ls -lh "${IMAGE_ZST:?}"
 
+      # Unzipped, so each shard streams it into docker load instead of downloading the whole file first.
       - name: Upload test Docker image
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: regression-test-image
-          path: ${{ runner.temp }}/regression-image.tar.zst
-          compression-level: 0
+          path: ${{ runner.temp }}/regression-test-image
+          archive: false
           retention-days: 1
 
   regression-shards:
@@ -154,6 +154,9 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: true
       # Bin-packed at run time from packages/producer/tests/shard-schedule.json.
@@ -180,19 +183,22 @@ jobs:
             fi
           done
 
-      - name: Download test Docker image
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: regression-test-image
-          path: ${{ runner.temp }}
-
+      # download-artifact took 111 s for the 1.8 GB image and docker load then took 51 s more; streamed, they overlap.
       - name: Load test Docker image
         env:
-          IMAGE_ZST: ${{ runner.temp }}/regression-image.tar.zst
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACTS: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts?name=regression-test-image
         run: |
+          set -o pipefail
           command -v zstd >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq zstd)
-          zstd -dc "${IMAGE_ZST:?}" | docker load
-          rm -f "${IMAGE_ZST:?}"
+          id=$(gh api "$ARTIFACTS" -q '.artifacts[0].id')
+          for try in 1 2; do
+            url=$(curl -fsS -o /dev/null -w '%{redirect_url}' -H "Authorization: Bearer $GH_TOKEN" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/${id:?}/zip")
+            curl -fsSL "${url:?}" | zstd -dc | docker load && exit 0
+            echo "::warning::streaming the test image failed on try $try"
+          done
+          exit 1
 
       - name: "Run regression shard: ${{ matrix.shard }} (${{ matrix.mode }})"
         run: |
