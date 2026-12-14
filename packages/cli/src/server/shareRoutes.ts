@@ -116,16 +116,16 @@ const defaultCreate: CreateService = async (path, progress) =>
     pinIdentity: true,
   });
 
-async function defaultLogin(): Promise<void> {
+async function defaultLogin(workspaceHint?: string): Promise<void> {
   const { startAuthorizationCodeFlow } = await import("../auth/oauth.js");
-  await startAuthorizationCodeFlow({ timeoutMs: 300_000 });
+  await startAuthorizationCodeFlow({ timeoutMs: 300_000, workspaceHint });
 }
 
 export function mountShareRoutes(
   app: Hono,
   projectDir: string,
   create: CreateService = defaultCreate,
-  login: () => Promise<void> = defaultLogin,
+  login: (workspaceHint?: string) => Promise<void> = defaultLogin,
   track: typeof trackShareInteraction = trackShareInteraction,
 ): void {
   const routes = new Hono<{ Bindings: Partial<HttpBindings> }>();
@@ -300,7 +300,7 @@ export function mountShareRoutes(
   ) {
     try {
       if (input.action === "login") {
-        await login();
+        await login(input.space);
         session.reset();
       }
       const sharing = await session.get();

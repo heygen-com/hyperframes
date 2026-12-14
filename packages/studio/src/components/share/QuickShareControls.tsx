@@ -1,5 +1,5 @@
-import type { LocalShareSnapshot } from "@hyperframes/studio-server";
-import { Button } from "../ui";
+import type { LocalShareSnapshot, LocalShareSpace } from "@hyperframes/studio-server";
+import { Button, Menu, MenuItem } from "../ui";
 import { ShareAudience } from "./ShareAudience";
 import { Link, ArrowUpRight } from "@phosphor-icons/react";
 import type { QuickShareModel } from "./useQuickShare";
@@ -64,11 +64,42 @@ export function ShareActions({ model, snapshot, url }: Props & { url: string | n
     </>
   );
 }
+function SignedInWorkspace({ model, snapshot, space }: Props & { space: LocalShareSpace }) {
+  const others = snapshot.spaces.filter((item) => item.id !== space.id);
+  return (
+    <div className="flex items-center justify-between gap-2 text-step-12">
+      <bdi className="min-w-0 truncate text-text-2" title={space.name}>
+        {space.name}
+      </bdi>
+      {others.length > 0 ? (
+        <Menu
+          aria-label="Switch workspace"
+          trigger={
+            <Button variant="ghost" size="sm" className="shrink-0" disabled={model.busy}>
+              Switch workspace
+            </Button>
+          }
+        >
+          {others.map((other) => (
+            <MenuItem
+              key={other.id}
+              onClick={() => void model.run({ action: "login", space: other.id })}
+            >
+              <bdi className="truncate">{other.name}</bdi>
+            </MenuItem>
+          ))}
+        </Menu>
+      ) : null}
+    </div>
+  );
+}
+
 function CreateShare({ model, snapshot }: Props) {
   const space = snapshot.spaces.find((item) => item.id === model.spaceId);
   const canCreate = snapshot.versionSharing && space?.canCreate && model.audience !== "";
   return (
     <>
+      {space ? <SignedInWorkspace model={model} snapshot={snapshot} space={space} /> : null}
       {!space || !space.canCreate ? (
         <p className="text-step-11 text-text-3">
           Sharing isn’t available in the workspace selected at sign-in. Sign in with an accessible

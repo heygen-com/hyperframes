@@ -36,6 +36,9 @@ vi.mock("../ui", () => ({
       {value === "private" ? "Only you" : value}
     </option>
   ),
+  MenuItem: ({ children, onClick }: { children: React.ReactNode; onClick: () => void }) => (
+    <button onClick={onClick}>{children}</button>
+  ),
   Popover: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }));
 const { QuickShare, QuickShareContent } = await import("./QuickShare");
@@ -171,6 +174,19 @@ it("starts on the workspace's first allowed audience when anyone-with-the-link i
   await act(async () => button("Create share link")?.click());
   expect(calls).toEqual([{ action: "share", audience: "invite", space: "team1" }]);
 });
+it("names the signed-in workspace, with no switch when it is the person's only one", async () => {
+  await mount();
+  expect(host.textContent).toContain("Design team");
+  expect(button("Switch workspace")).toBeUndefined();
+});
+
+it("signs in to another workspace the person picks", async () => {
+  snapshot.spaces.push({ ...snapshot.spaces[0]!, id: "team2", name: "Brand studio", bound: false });
+  await mount();
+  await act(async () => button("Brand studio")?.click());
+  expect(calls).toEqual([{ action: "login", space: "team2" }]);
+});
+
 it("drains pending editor saves before creating or uploading", async () => {
   let resolveSave = () => {};
   const save = vi.fn(

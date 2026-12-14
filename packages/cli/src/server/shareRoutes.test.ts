@@ -235,6 +235,20 @@ it.each(["off", "on", "access"] as const)(
   },
 );
 
+it("signs in to the workspace the person picked, and to none in particular otherwise", async () => {
+  const { app, login } = fixture();
+  const csrf = await token(app);
+  for (const body of [{ action: "login", space: "team2" }, { action: "login" }]) {
+    const started = await (await request(app, "actions", csrf, body)).json();
+    await vi.waitFor(async () =>
+      expect((await (await request(app, `jobs/${started.id}`, csrf)).json()).state).not.toBe(
+        "running",
+      ),
+    );
+  }
+  expect(login.mock.calls).toEqual([["team2"], [undefined]]);
+});
+
 it("runs one browser sign-in job without returning credentials and verifies identity afterward", async () => {
   const { app, service, login, create } = fixture();
   const csrf = await token(app);
