@@ -1560,6 +1560,7 @@ const VISITS: Record<string, Visit> = {
   MethodDefinition: (node, _, scan) => getterGiven(node, scan),
   ClassDeclaration: onClass,
   ClassExpression: onClass,
+  // A name bound with a default may hold what the default is, as well as what it is given.
   AssignmentPattern: (node, frames, scan) => wrote(node.left, [node.right], frames, scan),
   FunctionDeclaration: seenFn,
   FunctionExpression: seenFn,
@@ -1680,11 +1681,13 @@ function classNamed(node: Ast, scan: Scan): void {
   if (name && isClass(value)) addTo(scan.classes, name, value);
 }
 
+const WRITTEN = new Set(["AssignmentExpression", "ForOfStatement", "ForInStatement"]);
+
 function collectNames(node: Ast, scan: Scan): void {
   classNamed(node, scan);
-  const left = node.type === "AssignmentExpression" ? node.left : null;
-  if (isAst(left) && left.type === "MemberExpression" && !left.computed)
-    scan.memberKeys.add(propertyName(left));
+  const left = WRITTEN.has(node.type) ? node.left : null;
+  for (const [one] of leavesOf(left))
+    if (one.type === "MemberExpression" && !one.computed) scan.memberKeys.add(propertyName(one));
   const naming = NAMING[node.type]?.(node);
   if (naming) nameFunction(...naming, scan);
   if (naming) keyedLoose(node, naming, scan);

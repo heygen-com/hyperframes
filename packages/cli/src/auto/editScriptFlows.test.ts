@@ -719,9 +719,51 @@ describe("a value is judged when a default or an instance holds the object a sin
       ),
     ],
     [
-      "a class extending one put on the window",
+      "a class extending one put on a window key the page reads",
       ...after(
-        `class A {\n    color = P;\n  }\n  window.color = A;\n  class B extends window.color {}\n  new B().color.${PIC};`,
+        `class A {\n    color = P;\n  }\n  window.__EFFECT_PARAMS = A;\n  class B extends window.__EFFECT_PARAMS {}\n  new B().color.${PIC};`,
+      ),
+    ],
+    [
+      "a class put on the document where a function shares its key",
+      ...after(
+        `class A {\n    color = P;\n  }\n  function color() {}\n  document.color = A;\n  new document.color().color.${PIC};`,
+      ),
+    ],
+    [
+      "a class put on the document by a pattern",
+      ...after(
+        `class A {\n    color = P;\n  }\n  ({ color: document.color } = { color: A });\n  new document.color().color.${PIC};`,
+      ),
+    ],
+    [
+      "a class put on the document by a list pattern",
+      ...after(
+        `class A {\n    color = P;\n  }\n  [document.color] = [A];\n  new document.color().color.${PIC};`,
+      ),
+    ],
+    [
+      "a class put on the document by a pattern's default",
+      ...after(
+        `class A {\n    color = P;\n  }\n  ({ color: document.color = A } = {});\n  new document.color().color.${PIC};`,
+      ),
+    ],
+    [
+      "a class put on the document by a loop",
+      ...after(
+        `class A {\n    color = P;\n  }\n  for (document.color of [A]);\n  new document.color().color.${PIC};`,
+      ),
+    ],
+    [
+      "a class put in place of a library's",
+      ...after(
+        `class A {\n    color = P;\n  }\n  [Intl.NumberFormat] = [A];\n  new Intl.NumberFormat().color.${PIC};`,
+      ),
+    ],
+    [
+      "a class extending one put in place of a library's",
+      ...after(
+        `class A {\n    color = P;\n  }\n  [Intl.NumberFormat] = [A];\n  class B extends Intl.NumberFormat {}\n  new B().color.${PIC};`,
       ),
     ],
     [
