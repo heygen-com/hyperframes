@@ -99,20 +99,15 @@ function addFramePower(
   }
 }
 
-/** Per-band log power of every frame, averaged over channels so a polarity-flipped channel cannot cancel. */
-function* bandPower(channels: Float32Array[]): Steps<Float64Array[]> {
+function* bandPower(channel: Float32Array, bands: Float64Array[]): Steps<void> {
   const window = hann(FRAME_SIZE);
   const edges = bandEdges();
   const hop = ANALYSIS_RATE / FRAMES_PER_SECOND;
-  const bands: Float64Array[] = [];
-  for (let f = 0; Math.round(f * hop) < (channels[0]?.length ?? 0); f++) {
-    const power = new Float64Array(edges.length - 1);
-    for (const channel of channels)
-      addFramePower(channel, Math.round(f * hop), window, edges, power);
-    bands.push(power.map((p) => Math.log1p((1e9 * p) / channels.length)));
+  for (let f = 0; Math.round(f * hop) < channel.length; f++) {
+    const power = (bands[f] ??= new Float64Array(edges.length - 1));
+    addFramePower(channel, Math.round(f * hop), window, edges, power);
     yield;
   }
-  return bands;
 }
 
 /** Index of the pitch class, A = 9, of each FFT bin from 55 Hz to 2 kHz; -1 outside that range. */
@@ -122,42 +117,41 @@ const PITCH_CLASS = Array.from({ length: CHROMA_SIZE / 2 }, (_, bin) => {
   return (((Math.round(12 * Math.log2(hz / 440)) + 9) % 12) + 12) % 12;
 });
 
-function* chromaFrames(channels: Float32Array[]): Steps<Float64Array[]> {
+function* chromaFrames(channel: Float32Array, frames: Float64Array[]): Steps<void> {
   const window = hann(CHROMA_SIZE);
   const hop = ANALYSIS_RATE / CHROMA_FPS;
   const re = new Float64Array(CHROMA_SIZE);
   const im = new Float64Array(CHROMA_SIZE);
-  const frames: Float64Array[] = [];
-  for (let f = 0; Math.round(f * hop) < (channels[0]?.length ?? 0); f++) {
-    const chroma = new Float64Array(12);
+  for (let f = 0; Math.round(f * hop) < channel.length; f++) {
+    const chroma = (frames[f] ??= new Float64Array(12));
     const first = Math.round(f * hop) - CHROMA_SIZE / 2;
-    for (const channel of channels) {
-      for (let i = 0; i < CHROMA_SIZE; i++) {
-        const at = first + i;
-        re[i] = at >= 0 && at < channel.length ? channel[at]! * window[i]! : 0;
-        im[i] = 0;
-      }
-      fft(re, im);
-      PITCH_CLASS.forEach((pc, bin) => {
-        if (pc >= 0) chroma[pc]! += Math.hypot(re[bin]!, im[bin]!);
-      });
+    for (let i = 0; i < CHROMA_SIZE; i++) {
+      const at = first + i;
+      re[i] = at >= 0 && at < channel.length ? channel[at]! * window[i]! : 0;
+      im[i] = 0;
     }
-    frames.push(chroma);
+    fft(re, im);
+    PITCH_CLASS.forEach((pc, bin) => {
+      if (pc >= 0) chroma[pc]! += Math.hypot(re[bin]!, im[bin]!);
+    });
     yield;
   }
-  return frames;
 }
 
+/** Per-band log power and chroma, averaged over channels so a polarity-flipped channel cannot cancel; one at a time. */
 function* bandFrames(signal: AudioSignal): Steps<BandFrames> {
-  const channels: Float32Array[] = [];
-  for (const c of signal.channels)
-    channels.push(yield* resampleSteps(c, signal.sampleRate, ANALYSIS_RATE));
-  return {
-    fps: FRAMES_PER_SECOND,
-    bands: yield* bandPower(channels),
-    chroma: yield* chromaFrames(channels),
-    chromaFps: CHROMA_FPS,
-  };
+  const bands: Float64Array[] = [];
+  const chroma: Float64Array[] = [];
+  let channel: Float32Array | undefined;
+  for (const c of signal.channels) {
+    channel = yield* resampleSteps(c, signal.sampleRate, ANALYSIS_RATE, channel);
+    yield* bandPower(channel, bands);
+    yield* chromaFrames(channel, chroma);
+  }
+  for (const power of bands)
+    for (let b = 0; b < power.length; b++)
+      power[b] = Math.log1p((1e9 * power[b]!) / signal.channels.length);
+  return { fps: FRAMES_PER_SECOND, bands, chroma, chromaFps: CHROMA_FPS };
 }
 
 /** Subtract the mean of the surrounding ±`radius` frames and keep what rises above it. */

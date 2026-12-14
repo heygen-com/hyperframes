@@ -32,12 +32,14 @@ export function* resampleSteps(
   samples: Float32Array,
   from: number,
   to: number,
+  reuse?: Float32Array,
 ): Steps<Float32Array> {
   if (from === to) return samples;
   const ratio = to / from;
   const scale = Math.min(1, ratio) * CUTOFF;
   const reach = ZERO_CROSSINGS / scale;
-  const out = new Float32Array(Math.floor(samples.length * ratio));
+  const length = Math.floor(samples.length * ratio);
+  const out = reuse?.length === length ? reuse : new Float32Array(length);
   for (let n = 0; n < out.length; n++) {
     if (n % SAMPLES_PER_STEP === 0) yield;
     const t = n / ratio;
