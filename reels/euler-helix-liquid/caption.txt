@@ -1,0 +1,16 @@
+Euler's Identity in 3D: Start at Minus One, Then Watch the Helix 🌀
+
+Ever wonder why e to the power of i times pi plus 1 equals zero?
+
+Here is how it unfolds step by step:
+
+1. The film opens looking straight down the axis: the unit circle, with half a turn (theta = pi) landing exactly on minus 1, so e to the i pi plus 1 equals 0.
+2. The camera swings out and the circle turns out to be a helix: the point e to the i theta rides it, unrolled against the angle (real part, imaginary part, angle).
+3. From above, the helix casts a cosine on the floor. That is the real part.
+4. From the front, it casts a sine on the wall. That is the imaginary part.
+
+The camera then orbits once around, so you see the circle, the cosine and the sine of the same curve at once, and it ends back on minus 1. The series of the exponential gives cos theta plus i sin theta term by term, and its derivative rotates the point by 90 degrees, which is why it moves on a circle.
+
+Pop quiz: where does the point land after a quarter turn, theta = pi/2? 👇
+
+#eulersidentity #mathematics #complexnumbers #engineering #mathvisualization
