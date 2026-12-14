@@ -102,3 +102,33 @@ test("holds", () => {
     }
   },
 );
+
+// fails without the fix: a Windows test that timed out said only "Test timed out", never what it was waiting on.
+test("a test that times out says what it was still waiting on", () => {
+  const fixture = mkdtempSync(join(tmpdir(), "vitest-file-tmp-fixture-"));
+  try {
+    writeFileSync(
+      join(fixture, "stalls.test.mjs"),
+      `import { spawn } from "node:child_process";
+import { test } from "vitest";
+test("stalls", () => new Promise((done) => {
+  spawn(process.execPath, ["-e", "setTimeout(() => {}, 3000)"]).on("exit", done);
+  setTimeout(done, 3000);
+}), 300);
+`,
+    );
+    writeFileSync(
+      join(fixture, "vitest.config.mjs"),
+      `export default { test: { include: ["*.test.mjs"], setupFiles: [${JSON.stringify(SETUP)}] } };\n`,
+    );
+    const run = spawnSync(process.execPath, [VITEST, "run", "--root", fixture], {
+      cwd: fixture,
+      encoding: "utf8",
+    });
+    const out = run.stdout + run.stderr;
+    assert.notEqual(run.status, 0, out);
+    assert.match(out, /stalls timed out still waiting on: .*ProcessWrap.*Timeout/, out);
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
+  }
+});
