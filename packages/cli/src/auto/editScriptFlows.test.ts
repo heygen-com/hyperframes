@@ -583,3 +583,104 @@ describe("a function a sink shows as its code is judged as a value built in code
     kept(PAGE, old, now);
   });
 });
+
+describe("a value is judged when a default or an instance holds the object a sink reads", () => {
+  const PAGE =
+    pageWith(`  const DEFAULTS = { avatar: "assets/pic.png", color: "#2bd46b", lines: ["One", "Two"] };
+  const P = Object.assign({}, DEFAULTS, window.__EFFECT_PARAMS || {});
+  document.getElementById("pic").src = P.avatar;
+  document.getElementById("list").innerHTML = "<li>" + P.lines[0] + "</li>";`);
+  const P_LINE = "const P = Object.assign({}, DEFAULTS, window.__EFFECT_PARAMS || {});";
+  const after = (line: string) => [P_LINE, `${P_LINE}\n  ${line}`] as const;
+  const before = (line: string) => [P_LINE, `${line}\n  ${P_LINE}`] as const;
+  const PIC = `avatar = ${FAR}`;
+  const WORDS = `lines = [${JOINED_TAG}]`;
+
+  // Each is kept without the fix: the object reached through the default, the field or the instance was held by no
+  // name the check follows, so the write was filed nowhere.
+  it.each([
+    [
+      "a parameter's default",
+      ...before(`function setPic(o = DEFAULTS) {\n    if (o) o.${PIC};\n  }\n  setPic();`),
+    ],
+    ["an arrow's default", ...after(`((o = P) => {\n    if (o) o.${PIC};\n  })();`)],
+    ["a pattern's default", ...before(`const { color: o = DEFAULTS } = {};\n  if (o) o.${PIC};`)],
+    ["a list pattern's default", ...after(`const [o = P] = [];\n  if (o) o.${PIC};`)],
+    [
+      "a default holding the object in a member",
+      ...before(
+        `function setPic(h = { color: DEFAULTS }) {\n    if (h) h.color.${PIC};\n  }\n  setPic();`,
+      ),
+    ],
+    [
+      "a default holding the object two members deep",
+      ...after(
+        `function setPic(h = { color: { lines: P } }) {\n    if (h) h.color.lines.${PIC};\n  }\n  setPic();`,
+      ),
+    ],
+    [
+      "a holder two members deep",
+      ...after(`const h = { color: { lines: P } };\n  if (h) h.color.lines.${PIC};`),
+    ],
+    ["a class field", ...before(`class H {\n    color = DEFAULTS;\n  }\n  new H().color.${PIC};`)],
+    [
+      "a class field read through a name",
+      ...after(`class H {\n    color = P;\n  }\n  const h = new H();\n  if (h) h.color.${PIC};`),
+    ],
+    [
+      "a class expression's field",
+      ...before(`const H = class {\n    color = DEFAULTS;\n  };\n  new H().color.${PIC};`),
+    ],
+    ["a static field", ...after(`class H {\n    static color = P;\n  }\n  if (H) H.color.${PIC};`)],
+    [
+      "a method writing through a field",
+      ...before(
+        `class H {\n    color = DEFAULTS;\n    lines() {\n      this.color.${PIC};\n    }\n  }\n  new H().lines();`,
+      ),
+    ],
+    [
+      "a field's arrow writing through another field",
+      ...after(
+        `class H {\n    color = P;\n    lines = () => {\n      this.color.${PIC};\n    };\n  }\n  new H().lines();`,
+      ),
+    ],
+    [
+      "a function run with new",
+      ...before(`function H() {\n    this.color = DEFAULTS;\n  }\n  new H().color.${PIC};`),
+    ],
+    [
+      "a class handed to a helper that makes it",
+      ...after(
+        `class H {\n    color = P;\n  }\n  const make = (K) => new K();\n  make(H).color.${PIC};`,
+      ),
+    ],
+    [
+      "words for markup through a class field",
+      ...after(`${EQ}\n  class H {\n    color = P;\n  }\n  new H().color.${WORDS};`),
+    ],
+    [
+      "words for markup through a parameter's default",
+      ...before(`${EQ}\n  function put(o = DEFAULTS) {\n    if (o) o.${WORDS};\n  }\n  put();`),
+    ],
+  ])(
+    "refuses a value built in code written through %s, at the edit and at the save",
+    (_, old, now) => {
+      refused(PAGE, old, now);
+    },
+  );
+
+  it.each([
+    [
+      "a picture written out through a parameter's default",
+      ...after(
+        'function setPic(o = P) {\n    if (o) o.avatar = "assets/other.png";\n  }\n  setPic();',
+      ),
+    ],
+    [
+      "a picture written out through a class field",
+      ...after('class H {\n    color = P;\n  }\n  new H().color.avatar = "assets/other.png";'),
+    ],
+  ])("keeps %s", (_, old, now) => {
+    kept(PAGE, old, now);
+  });
+});
