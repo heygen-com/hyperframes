@@ -1,7 +1,7 @@
 import { referencedFontResponse } from "@hyperframes/share/referencedFont.mjs";
 import type { Context, Hono } from "hono";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
-import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
+import { createReadStream, existsSync, readFileSync } from "node:fs";
 import { readFile, stat as statFile } from "node:fs/promises";
 import { stripSdrPngColourTags } from "@hyperframes/core/compiler/png-colour-tags";
 import { Readable } from "node:stream";
@@ -56,12 +56,7 @@ import {
 import { hasAuthoredCode } from "../helpers/authoredCode.js";
 import { THUMBNAIL_NO_AUTHORED_CODE_META } from "../helpers/screenshotClip.js";
 import type { ResolvedProject, StudioApiAdapter } from "../types.js";
-import {
-  isPrivateProjectFile,
-  isProjectRootMissing,
-  projectRelativePath,
-  resolveWithinProject,
-} from "../helpers/safePath.js";
+import { isProjectRootMissing, projectRelativePath } from "../helpers/safePath.js";
 import {
   isPrivateProjectFileOff,
   resolveExistingProjectFileOff,
@@ -100,11 +95,7 @@ import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
 import { fileStatStamp, settledFileTag } from "../helpers/fileVersion.js";
 import { copyAddress, copyGivenUnderOldRev, rememberGivenCopy } from "../helpers/givenCopies.js";
 import { PREVIEW_ASSET_REVISION_PARAM } from "@hyperframes/core/preview-quality";
-import {
-  recordPreviewBuilt,
-  recordPreviewRead,
-  recordPreviewReadsOff,
-} from "../helpers/previewReads.js";
+import { recordPreviewBuiltOff, recordPreviewReadsOff } from "../helpers/previewReads.js";
 import { isVariablesPayload, VARIABLES_PAYLOAD_ERROR } from "../helpers/variablesPayload.js";
 import { injectPreviewVariables } from "../helpers/previewVariables.js";
 import {
@@ -623,33 +614,32 @@ async function transformPreviewHtml(
   }
 }
 
-function resolveProjectMainFile(
+async function resolveProjectMainFileOff(
   projectDir: string,
   projectId: string,
-): { filePath: string; compositionPath: string } | null {
+): Promise<{ filePath: string; compositionPath: string } | null> {
   const indexPath = join(projectDir, "index.html");
   const blockHtmlPath = join(projectDir, `${projectId}.html`);
-  recordPreviewRead(projectDir, indexPath);
-  recordPreviewRead(projectDir, blockHtmlPath);
-  const existsAndNotPrivate = (file: string) =>
-    existsSync(file) && !isPrivateProjectFile(projectDir, file);
-  if (existsAndNotPrivate(indexPath)) {
+  await recordPreviewReadsOff(projectDir, [indexPath, blockHtmlPath]);
+  const existsAndNotPrivate = async (file: string) =>
+    (await statOrNull(file)) !== null && !(await isPrivateProjectFileOff(projectDir, file));
+  if (await existsAndNotPrivate(indexPath)) {
     return { filePath: indexPath, compositionPath: "index.html" };
   }
-  if (existsAndNotPrivate(blockHtmlPath)) {
+  if (await existsAndNotPrivate(blockHtmlPath)) {
     return { filePath: blockHtmlPath, compositionPath: `${projectId}.html` };
   }
   return null;
 }
 
-function resolveProjectMainHtml(
+async function resolveProjectMainHtmlOff(
   projectDir: string,
   projectId: string,
-): { html: string; compositionPath: string } | null {
-  const found = resolveProjectMainFile(projectDir, projectId);
+): Promise<{ html: string; compositionPath: string } | null> {
+  const found = await resolveProjectMainFileOff(projectDir, projectId);
   if (!found) return null;
   return {
-    html: readFileSync(found.filePath, "utf-8"),
+    html: await readFile(found.filePath, "utf-8"),
     compositionPath: found.compositionPath,
   };
 }
@@ -876,7 +866,7 @@ export function registerPreviewRoutes(
     capture: boolean,
     signature: string,
   ): Promise<BuiltPreview | null> {
-    const diskMainFile = resolveProjectMainFile(project.dir, project.id);
+    const diskMainFile = await resolveProjectMainFileOff(project.dir, project.id);
     warmSubCompositionWorker();
     const timings: StepTiming[] = [];
     const rootDeadline = performance.now() + (rootPreviewDeadlineMs ?? ROOT_PREVIEW_DEADLINE_MS);
@@ -896,7 +886,7 @@ export function registerPreviewRoutes(
       let mainCompositionPath = diskMainFile?.compositionPath ?? "index.html";
       if (!bundled) {
         if (!diskMainFile) return null;
-        bundled = unbuiltMainHtml(readFileSync(diskMainFile.filePath, "utf-8"));
+        bundled = unbuiltMainHtml(await readFile(diskMainFile.filePath, "utf-8"));
         mainCompositionPath = diskMainFile.compositionPath;
       }
       // <base> and root paths under it, before the runtime adds the server's own root path
@@ -920,7 +910,7 @@ export function registerPreviewRoutes(
       );
       bundled = based.html;
       await recordPreviewReadsOff(project.dir, based.references);
-      recordPreviewBuilt(project.dir);
+      await recordPreviewBuiltOff(project.dir);
 
       // The passes that parse the page run on the build worker (a capture page builds while a film plays); the
       // host's transform and the media probes stay here.
@@ -1006,7 +996,7 @@ export function registerPreviewRoutes(
         ));
       if (unchanged) {
         rememberPreview(builtKey, bundled);
-        if (!capture) adapter.previewDocuments?.write(builtKey, bundled);
+        if (!capture) await adapter.previewDocuments?.write(builtKey, bundled);
       }
       return { html: bundled, timings, cacheable: unchanged };
     } catch (error) {
@@ -1019,7 +1009,7 @@ export function registerPreviewRoutes(
       console.warn("[Studio] preview build failed, building from the saved file:", error);
       // Re-read disk on bundle failure so we serve the latest file content,
       // not the pre-request snapshot that may have been saved over.
-      const fallback = resolveProjectMainHtml(project.dir, project.id);
+      const fallback = await resolveProjectMainHtmlOff(project.dir, project.id);
       if (fallback) {
         const fallbackHtml = withPreviewRuntime(
           withPreviewBase(unbuiltMainHtml(fallback.html), project.id),
@@ -1155,10 +1145,11 @@ export function registerPreviewRoutes(
     if (vars.error !== undefined) return c.json({ error: vars.error }, 400);
     const previewVariables = vars.values;
     const requested = requestSubPath(c.req.url, "projects/:id/preview/comp");
-    const compFile = requested === null ? null : resolveWithinProject(project.dir, requested);
+    const compFile =
+      requested === null ? null : await resolveExistingProjectFileOff(project.dir, requested);
     // The sub-composition document takes its head from the root.
     await recordPreviewReadsOff(project.dir, compFile ? [compFile, "index.html"] : ["index.html"]);
-    if (!compFile || !existsSync(compFile) || !statSync(compFile).isFile()) {
+    if (!compFile || !(await statOrNull(compFile))?.isFile()) {
       return c.text("not found", 404);
     }
     const compPath = projectRelativePath(project.dir, compFile);
