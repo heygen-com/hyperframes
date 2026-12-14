@@ -1,7 +1,7 @@
 // BLOCK DIAGRAM vs MASON'S RULE: SAME SYSTEM, TWO ROUTES, ONE ANSWER (18.0 s, a seamless loop), Liquid Glass look.
 //   node build.mjs  ->  index.html (GSAP from cdnjs) + dist/index.html (GSAP vendored, for offline render)
 // The system: R -> sum1 (+R, -H2 C) -> G1 -> sum2 (+G1 out, -H1 C, +G3 R) -> G2 -> C, with G1 = 4, G2 = 2, G3 = 1, H1 = 0.5, H2 = 0.25.
-// The film: the block diagram morphs into its signal flow graph, then a split race: the left lane reduces the diagram (3 steps), the right lane applies
+// The film: the block diagram morphs into its signal flow graph, then a split race: route A (top lane) reduces the diagram (3 steps), route B (bottom lane) applies
 // Mason's rule (4 steps), both land on C/R = 2.5, the lanes merge and the graph morphs back into the diagram (the loop closes on the first frame).
 // The build asserts the numbers three independent ways (a linear solve of the node equations, Mason's rule computed by enumerating paths and loops of the graph,
 // and the block diagram reduction), and the pop quiz (H1 removed: 10/3).
@@ -23,24 +23,24 @@ const SYS = { G1: 4, G2: 2, G3: 1, H1: 0.5, H2: 0.25 };
 
 // ------------------------------------------------------------------ the schedule (seconds)
 const T = {
-  morph: [3.0, 5.2], // the block diagram becomes the signal flow graph
-  split: [5.8, 6.8], // one panel becomes two lanes
-  merge: [14.9, 16.0], // the lanes become one panel again
-  laneIn: 6.5, // the lane headers and strips arrive
-  laneOut: 14.7,
-  stepsA: [7.6, 9.1, 10.6], // block diagram reduction: three steps
-  landA: 11.4,
-  stepsB: [7.6, 9.1, 10.6, 12.1], // Mason: four steps
-  landB: 12.9,
-  tagSwap: [3.8, 15.6], // the "block diagram" tag becomes "signal flow graph" and back
-  chipsOut: 5.7,
-  chipsIn: 15.8,
+  morph: [0.0, 1.5], // the block diagram becomes the signal flow graph (moving from the first frame)
+  split: [1.8, 2.5], // one panel becomes two lanes
+  merge: [15.2, 16.3], // the lanes become one panel again
+  laneIn: 2.3, // the lane headers and strips arrive
+  laneOut: 15.0,
+  stepsA: [3.6, 6.0, 8.4], // block diagram reduction: three steps
+  landA: 10.4,
+  stepsB: [3.6, 6.0, 8.4, 10.8], // Mason: four steps
+  landB: 12.8,
+  tagSwap: [0.5, 16.0], // the "block diagram" tag becomes "signal flow graph" and back
+  chipsOut: 1.7,
+  chipsIn: 16.1,
 };
 const SWAPS = [
-  [3.4, 2],
-  [6.0, 3],
-  [13.2, 4],
-  [16.6, 1],
+  [0.3, 2],
+  [2.5, 3],
+  [13.1, 4],
+  [17.0, 1],
 ]; // [time, caption id]
 const STAGECOL = { 1: C.red, 2: BT, 3: C.purple, 4: C.red };
 const STAGEGLOW = { 1: "b", 2: "p", 3: "r", 4: "b" };
@@ -303,7 +303,7 @@ const CAP = {
   3: {
     c: [it("THE RACE: REDUCE VS MASON"), BT, 40],
     f: ["T=\\tfrac{\\sum P_k\\Delta_k}{\\Delta}", 52],
-    b: [it("LEFT REDUCES THE DIAGRAM IN 3 STEPS"), it("RIGHT READS PATHS AND LOOPS IN 4")],
+    b: [it("ROUTE A: REDUCE THE DIAGRAM, 3 STEPS"), it("ROUTE B: PATHS AND LOOPS, 4 STEPS")],
   },
   4: {
     c: [it("BOTH LAND ON 2.5"), C.red, 40],

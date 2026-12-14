@@ -342,8 +342,8 @@
     const isA = which === "A",
       isB = which === "B";
     const merge = seg(t, T.laneOut, T.laneOut + 0.7);
-    const rA1 = isA ? seg(t, 8.1, 8.9) * (1 - merge) : 0;
-    const dim = (isA ? seg(t, 10.6, 11.4) : isB ? seg(t, T.landB, T.landB + 0.5) : 0) * (1 - merge);
+    const rA1 = isA ? seg(t, T.stepsA[0] + 0.5, T.stepsA[0] + 1.3) * (1 - merge) : 0;
+    const dim = (isA ? seg(t, T.stepsA[2], T.landA) : isB ? seg(t, T.landB, T.landB + 0.5) : 0) * (1 - merge);
     const base = 1 - 0.55 * dim;
     const P = {};
     for (const n of Object.keys(BP)) P[n] = lerpPts(BP[n], SP[n], mE(m, UM[n]));
@@ -362,12 +362,13 @@
     // ---- the loops and paths of lane B (and the sub-loops of lane A), highlighted
     if (isB) {
       const wP = 8 * k;
-      const hP1 = win(t, 7.6, 9.3),
-        hP2 = win(t, 8.3, 9.3),
-        hL1 = win(t, 9.1, 10.8),
-        hL2 = win(t, 9.7, 10.8),
-        hT = win(t, 10.6, 12.0),
-        hF = seg(t, 12.1, 12.7) * (1 - merge);
+      const [b0, b1, b2, b3] = T.stepsB;
+      const hP1 = win(t, b0, b1 + 0.2),
+        hP2 = win(t, b0 + 0.7, b1 + 0.2),
+        hL1 = win(t, b1, b2 + 0.2),
+        hL2 = win(t, b1 + 0.6, b2 + 0.2),
+        hT = win(t, b2, b3 - 0.1),
+        hF = seg(t, b3, b3 + 0.6) * (1 - merge);
       const p1 = chain(P, ["e1", "e2", "e3"]),
         p2 = chain(P, ["g3", "e3"]),
         l1 = chain(P, ["e3", "h1"]),
@@ -380,13 +381,13 @@
       const run = (pts, a, t0, per, col) => {
         if (a > 0.05) bead(pts, ((t - t0) / per) % 1, col, 8 * k, a);
       };
-      run(p1, hP1 + hF * 0.7, 7.6, 1.1, BLUE);
-      run(p2, hP2 + hF * 0.7, 8.3, 0.9, PURPLE);
-      run(l1, hL1, 9.1, 0.9, RED);
-      run(l2, hL2, 9.7, 1.1, RED);
+      run(p1, hP1 + hF * 0.7, b0, 1.1, BLUE);
+      run(p2, hP2 + hF * 0.7, b0 + 0.7, 0.9, PURPLE);
+      run(l1, hL1, b1, 0.9, RED);
+      run(l2, hL2, b1 + 0.6, 1.1, RED);
       // the loops touch: pulsing rings at the shared nodes N2 and C
       if (hT > 0.02) {
-        const pu = 0.5 + 0.5 * Math.sin(((t - 10.6) / 0.5) * TWO_PI);
+        const pu = 0.5 + 0.5 * Math.sin(((t - b2) / 0.5) * TWO_PI);
         for (const [nx, ny] of [[510, 0], [790, 0]]) {
           ctx.save();
           ctx.globalAlpha = hT * (0.55 + 0.35 * pu);
@@ -400,12 +401,13 @@
       }
     }
     if (isA) {
-      const a1 = win(t, 7.6, 9.1) * (1 - 0.0),
-        a2 = win(t, 9.1, 10.6);
+      const [s0, s1, s2] = T.stepsA;
+      const a1 = win(t, s0, s1),
+        a2 = win(t, s1, s2);
       // step 1: the inner loop (G2 with H1) is boxed, then collapses into a single block
       if (a1 > 0.02) {
         ctx.save();
-        ctx.globalAlpha = a1 * (0.75 + 0.25 * Math.sin(((t - 7.6) / 0.6) * TWO_PI));
+        ctx.globalAlpha = a1 * (0.75 + 0.25 * Math.sin(((t - s0) / 0.6) * TWO_PI));
         ctx.setLineDash([16 * k, 10 * k]);
         ctx.lineDashOffset = -ph * 26 * k;
         ctx.strokeStyle = PURPLE;
@@ -417,7 +419,7 @@
       // step 2: the outer loop (G1, H2) and the G3 path
       if (a2 > 0.02) {
         ctx.save();
-        ctx.globalAlpha = a2 * (0.75 + 0.25 * Math.sin(((t - 9.1) / 0.6) * TWO_PI));
+        ctx.globalAlpha = a2 * (0.75 + 0.25 * Math.sin(((t - s1) / 0.6) * TWO_PI));
         ctx.setLineDash([16 * k, 10 * k]);
         ctx.lineDashOffset = -ph * 26 * k;
         ctx.strokeStyle = RED;
@@ -428,13 +430,44 @@
         const pg = chain(P, ["g3", "e3"]);
         line(pg, GLASS, 14 * k, a2 * 0.6, 0);
         line(pg, PURPLE, 7 * k, a2 * 0.9, 10 * k);
-        bead(pg, ((t - 9.1) / 1.0) % 1, PURPLE, 8 * k, a2);
+        bead(pg, ((t - s1) / 1.0) % 1, PURPLE, 8 * k, a2);
       }
     }
     // ---- ambient signal flow: beads running along the wires, a whole number of laps in the loop
     const flow = (pts, per, ph0, col, r, a) => bead(pts, (((t / per + ph0) % 1) + 1) % 1, col, r, a);
-    const quiet = isB ? 1 - 0.8 * Math.max(win(t, 7.6, 12.7), 0) : isA ? 1 - 0.6 * win(t, 7.6, 10.6) : 1;
-    flow(chain(P, ["e1", "e2", "e3"]), 3, 0, BLUE, 6.5 * k, 0.95 * base * quiet);
+    const quiet = isB ? 1 - 0.8 * win(t, T.stepsB[0], T.stepsB[3] + 0.6) : isA ? 1 - 0.6 * win(t, T.stepsA[0], T.stepsA[2]) : 1;
+    {
+      // the signal pulses: two comets from R to C, each lap 1.5 s (12 laps in the loop), already running in the first frame
+      const pf = chain(P, ["e1", "e2", "e3"]);
+      const sub = (pts, u0, u1) => {
+        const n = pts.length - 1,
+          out = [];
+        const at = (u) => {
+          const f = clamp(u) * n,
+            i = Math.min(n - 1, Math.floor(f)),
+            q = f - i;
+          return [lerp(pts[i][0], pts[i + 1][0], q), lerp(pts[i][1], pts[i + 1][1], q)];
+        };
+        out.push(at(u0));
+        for (let i = Math.ceil(u0 * n); i <= Math.floor(u1 * n); i++) if (i / n > u0 && i / n < u1) out.push(pts[i]);
+        out.push(at(u1));
+        return out;
+      };
+      for (const off of [0, 0.5]) {
+        const u = (((t / 1.5 + off) % 1) + 1) % 1;
+        const u0 = Math.max(0, u - 0.2);
+        if (u - u0 > 0.01) {
+          const tr = sub(pf, u0, u);
+          line(tr, GLASS, 16 * k, 0.5 * base * quiet, 0);
+          line(tr, BLUE, 8 * k, 0.55 * base * quiet, 14 * k);
+        }
+        for (let i = 0; i < 6; i++) {
+          const ui = u - i * 0.02;
+          if (ui <= 0) break;
+          bead(pf, ui, BLUE, (10 - i * 1.1) * k, (0.98 - i * 0.14) * base * quiet);
+        }
+      }
+    }
     flow(chain(P, ["g3", "e3"]), 3, 0.35, PURPLE, 5.5 * k, 0.9 * base * quiet);
     flow(P.h1, 4.5, 0.1, RED, 5.5 * k, 0.9 * base * fa * quiet);
     flow(P.h2, 4.5, 0.55, RED, 5.5 * k, 0.9 * base * quiet);
@@ -606,10 +639,6 @@
     const laneA = clamp(seg(t, T.laneIn, T.laneIn + 0.4) - seg(t, T.laneOut, T.laneOut + 0.4));
     bar(LANE_A, T.stepsA, T.landA, BLUE, laneA);
     bar(LANE_B, T.stepsB, T.landB, PURPLE, laneA);
-    burst(t, T.split[0] + 0.2, 540, 776, PURPLE, 0.6);
-    burst(t, T.landA, 540, LANE_A.y + 60, BLUE, 0.6);
-    burst(t, T.landB, 540, LANE_B.y + 60, PURPLE, 0.6);
-    burst(t, SWAPS[2][0], 540, 776, RED, 0.75);
   }
 
   window.__SCHED = { DUR };

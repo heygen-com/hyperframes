@@ -1,41 +1,41 @@
 [
  {
-  "t": 3.4,
+  "t": 0.3,
   "kind": "click",
   "sel": "#bn2"
  },
  {
-  "t": 3.6,
+  "t": 0.5,
   "kind": "snap",
   "sel": "#c2"
  },
  {
-  "t": 6,
+  "t": 2.5,
   "kind": "click",
   "sel": "#bn3"
  },
  {
-  "t": 6.2,
+  "t": 2.7,
   "kind": "snap",
   "sel": "#c3"
  },
  {
-  "t": 13.2,
+  "t": 13.1,
   "kind": "click",
   "sel": "#bn4"
  },
  {
-  "t": 13.4,
+  "t": 13.3,
   "kind": "snap",
   "sel": "#c4"
  },
  {
-  "t": 16.6,
+  "t": 17,
   "kind": "click",
   "sel": "#bn1"
  },
  {
-  "t": 16.8,
+  "t": 17.2,
   "kind": "snap",
   "sel": "#c1"
  }

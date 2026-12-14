@@ -106,16 +106,16 @@ for i in range(int(DUR / (BEAT / 2))):
 # ------------------------------------------------------------------ the swaps (the cues): swish, ping, pluck
 STAGE_NOTE = {1: 440.0, 2: 523.25, 3: 659.26, 4: 880.0}
 for sw, g in sched["swaps"]:
-    place(sw - 0.06, svf_whoosh(0.42, 900.0, 5200.0, int(sw * 100)), 0.11, pan=0.0, wet=0.35)
-    place(sw + 0.10, glass_ping(1318.5, 0.9), 0.05, pan=-0.2, wet=0.4)
-    place(sw + 0.20, pluck(STAGE_NOTE[g] * 2, 0.5), 0.06, pan=0.25, wet=0.3)
-    place(sw + 0.20, bell(659.26), 0.04, pan=0.0, wet=0.4)
+    place(sw - 0.06, svf_whoosh(0.42, 900.0, 5200.0, int(sw * 100)), 0.08, pan=0.0, wet=0.35)
+    place(sw + 0.10, glass_ping(1318.5, 0.9), 0.04, pan=-0.2, wet=0.4)
+    place(sw + 0.20, pluck(STAGE_NOTE[g] * 2, 0.5), 0.045, pan=0.25, wet=0.3)
+    place(sw + 0.20, bell(659.26), 0.03, pan=0.0, wet=0.4)
 
 # ------------------------------------------------------------------ the morph: a rising shimmer, and a note for every block that turns into a branch label
 m0, m1 = T["morph"]
-place(m0 - 0.05, svf_whoosh(m1 - m0 + 0.3, 700.0, 6000.0, 11, q=0.3), 0.10, pan=0.0, wet=0.45)
+place(m0 - 0.05, svf_whoosh(m1 - m0 + 0.3, 700.0, 6000.0, 11, q=0.3), 0.07, pan=0.0, wet=0.45)
 for j, f in enumerate([523.25, 587.33, 659.26, 783.99, 880.0, 1046.5, 1174.66]):
-    place(m0 + 0.25 + (m1 - m0 - 0.5) * j / 6, glass_ping(f, 0.7), 0.035, pan=-0.6 + 0.2 * j, wet=0.5)
+    place(m0 + 0.25 + (m1 - m0 - 0.5) * j / 6, glass_ping(f, 0.7), 0.024, pan=-0.6 + 0.2 * j, wet=0.5)
 
 # ------------------------------------------------------------------ the split: one swish to each side
 s0, s1 = T["split"]
@@ -136,20 +136,29 @@ for ts, f in zip(T["stepsB"], NOTES_B):
 
 # ------------------------------------------------------------------ the landings: a sparkle run on the side that lands, a bright chord when both have landed
 for j, f in enumerate([880.0, 1046.5, 1318.5, 1760.0]):
-    place(T["landA"] + 0.07 * j, glass_ping(f, 0.9), 0.03, pan=-0.6, wet=0.5)
+    place(T["landA"] + 0.07 * j, glass_ping(f, 0.9), 0.02, pan=-0.6, wet=0.5)
 for j, f in enumerate([880.0, 1046.5, 1318.5, 1760.0]):
-    place(T["landB"] + 0.07 * j, glass_ping(f, 0.9), 0.03, pan=0.6, wet=0.5)
+    place(T["landB"] + 0.07 * j, glass_ping(f, 0.9), 0.02, pan=0.6, wet=0.5)
 land4 = sched["swaps"][2][0]
 for f in [440.0, 554.37, 659.26, 880.0, 1318.5]:
-    place(land4 + 0.05, pluck(f, 1.0), 0.024, pan=0.0, wet=0.5)
-place(land4 + 0.05, bell(880.0, 1.6), 0.028, pan=0.0, wet=0.6)
+    place(land4 + 0.05, pluck(f, 1.0), 0.017, pan=0.0, wet=0.5)
+place(land4 + 0.05, bell(880.0, 1.6), 0.02, pan=0.0, wet=0.6)
 
 # ------------------------------------------------------------------ the merge: a falling swish, then a rising run of ticks as the value chips come back, and the question pill
 g0, g1 = T["merge"]
-place(g0 - 0.05, svf_whoosh(0.9, 6000.0, 800.0, 31), 0.10, pan=0.0, wet=0.4)
+place(g0 - 0.05, svf_whoosh(0.9, 6000.0, 800.0, 31), 0.07, pan=0.0, wet=0.4)
 for j in range(5):
     place(T["chipsIn"] + 0.07 * j + 0.05, pluck(SCALE[3 + j] * 2, 0.35, 0.8), 0.04, pan=-0.6 + 0.3 * j, wet=0.3)
 place(T["chipsIn"] + 0.45, glass_ping(1046.5, 0.9), 0.05, pan=0.0, wet=0.5)
+
+# ------------------------------------------------------------------ the race bed: a soft two-voice arpeggio under the lanes so the quiet stretches between steps keep moving
+ARP = [0, 2, 4, 2, 1, 3, 5, 3]
+k_ = 0
+te = T["laneIn"] + 0.6
+while te < T["laneOut"] - 0.2:
+    place(te, pluck(SCALE[ARP[k_ % 8]] * 2, 0.4, 0.6), 0.085, pan=(-0.35 if k_ % 2 else 0.35), wet=0.3)
+    k_ += 1
+    te += 0.4
 
 # ------------------------------------------------------------------ the pad: an open fifth, whole cycles in the loop
 pad = np.zeros(n)
