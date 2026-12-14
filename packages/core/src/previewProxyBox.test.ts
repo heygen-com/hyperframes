@@ -1,10 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   isHeavyForPreview,
   isPreviewQuality,
   parsePreviewProxyBox,
   quantizePreviewProxyBox,
   scalePreviewProxyBox,
+  waitForServedCopy,
   withoutAssetRevision,
   type PreviewSourceFacts,
 } from "./previewProxyBox";
@@ -83,5 +84,45 @@ describe("lighter copies of files Chrome can play", () => {
   it("knows the four levels and nothing else", () => {
     expect([1, 0.5, 0.25, 0.125].every(isPreviewQuality)).toBe(true);
     expect([0, 0.75, 2, "1", null].some(isPreviewQuality)).toBe(false);
+  });
+});
+
+describe("waiting for a served copy", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  // Each answer in turn, then the last one forever; the wait runs on a fake clock moved only by its own sleeps.
+  function server(...statuses: number[]) {
+    let asks = 0;
+    vi.stubGlobal("fetch", async () => {
+      const status = statuses[Math.min(asks++, statuses.length - 1)]!;
+      return new Response(status === 206 ? "x" : null, { status, headers: { "Retry-After": "5" } });
+    });
+    let clock = 0;
+    const wait = {
+      live: () => asks < 1000,
+      deadlineMs: Number.POSITIVE_INFINITY,
+      now: () => clock,
+      sleep: async (ms: number) => void (clock += ms),
+    };
+    return { wait, asks: () => asks, minutes: () => clock / 60_000 };
+  }
+
+  // fails without the fix: a server that stays busy (503) kept a live clip asking forever, so Retry never showed.
+  it("gives up on a server that stays busy, so the clip can offer Retry", async () => {
+    const busy = server(503);
+    await expect(waitForServedCopy("/a.mp4?hf-proxy=auto", busy.wait)).resolves.toBe(false);
+    expect(busy.asks()).toBeLessThan(1000);
+    expect(busy.minutes()).toBeLessThanOrEqual(2.1);
+  });
+
+  it("keeps waiting while the copy is being made, however long that takes", async () => {
+    const making = server(...Array<number>(240).fill(202), 206);
+    await expect(waitForServedCopy("/a.mp4?hf-proxy=auto", making.wait)).resolves.toBe(true);
+    expect(making.minutes()).toBeGreaterThan(10);
+  });
+
+  it("starts the busy count again once the server begins the copy", async () => {
+    const queued = server(...Array<number>(20).fill(503), 202, ...Array<number>(20).fill(503), 206);
+    await expect(waitForServedCopy("/a.mp4?hf-proxy=auto", queued.wait)).resolves.toBe(true);
   });
 });

@@ -163,12 +163,26 @@ export type CopyWait = {
 };
 
 const MAX_FAILED_COPY_ASKS = 3;
+// A copy being made (202) is waited for as long as the caller allows; a queue that stays full (503) is not.
+const MAX_BUSY_MS = 120_000;
+
+type CopyAsks = { failed: number; busySince: number | null };
+
+/** True once served, false to give up, null to ask again. */
+function copyVerdict(status: number, asks: CopyAsks, at: number): boolean | null {
+  const busySince = status === 503 ? (asks.busySince ?? at) : null;
+  asks.busySince = busySince;
+  if (busySince !== null) return at - busySince >= MAX_BUSY_MS ? false : null;
+  if (status === 202) return null;
+  if (Math.floor(status / 100) === 2) return true;
+  return ++asks.failed > MAX_FAILED_COPY_ASKS ? false : null;
+}
 
 /** Asks for one byte per Retry-After while the server answers 202 (copy being made) or 503 (queue full). */
 export async function waitForServedCopy(href: string, wait: CopyWait): Promise<boolean> {
   const now = wait.now ?? Date.now;
   const until = now() + wait.deadlineMs;
-  let failed = 0;
+  const asks: CopyAsks = { failed: 0, busySince: null };
   let ask = href;
   while (wait.live() && now() < until) {
     const headers = { Range: "bytes=0-0", ...wait.headers?.() };
@@ -176,9 +190,8 @@ export async function waitForServedCopy(href: string, wait: CopyWait): Promise<b
     ask = wait.addressAfterFirstAsk?.(href) ?? href;
     void answer?.body?.cancel().catch(() => {});
     wait.onAnswer?.(answer);
-    const pending = answer?.status === 202 || answer?.status === 503;
-    if (!pending && answer?.ok) return true;
-    if (!pending && ++failed > MAX_FAILED_COPY_ASKS) return false;
+    const verdict = copyVerdict(answer?.status ?? 0, asks, now());
+    if (verdict !== null) return verdict;
     const seconds = Math.min(Number(answer?.headers.get("Retry-After")) || 2, 30);
     await wait.sleep(Math.min(seconds * 1000, Math.max(0, until - now())));
   }
