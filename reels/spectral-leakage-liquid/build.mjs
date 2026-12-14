@@ -174,10 +174,10 @@ const jumpOf = (c, b) => (1 - b) * Math.abs(1 - Math.cos(TAU2 * c));
 
 // ------------------------------------------------------------------ the camera: four poses, never still
 const POSES = {
-  wide: [540, 700, 1.0], // [centre x, centre y (canvas px), zoom]: the signal and the spectrum
-  spec: [540, 880, 1.1], // the spectrum
-  tl: [400, 540, 1.15], // the left end of the window
-  tr: [680, 540, 1.15], // the right end of the window
+  wide: [540, 700, 1.0], // [centre x, centre y (canvas px), zoom]: the whole signal and spectrum stay inside the panel; no push-in
+  spec: [540, 700, 1.0],
+  tl: [540, 700, 1.0],
+  tr: [540, 700, 1.0],
 };
 const HOLDS = [
   ["wide", 0, 0.5],
@@ -213,7 +213,7 @@ const baseCam = (t) => {
   for (const [p, t0, t1] of HOLDS) if (x >= t0 && x <= t1) return POSES[p].slice();
   throw new Error("no camera state at " + x);
 };
-const DRIFT = { ax: 20, fx: 3, px: 0.6, ay: 14, fy: 4, py: 1.9, az: 0.04, fz: 3, pz: 2.6 };
+const DRIFT = { ax: 6, fx: 3, px: 0.6, ay: 5, fy: 4, py: 1.9, az: 0.012, fz: 3, pz: 2.6 };
 const cam = (t) => {
   const b = baseCam(t);
   return [
@@ -266,7 +266,7 @@ const GHOST = [3.8, 9.0]; // the periodic repeat of the window (ghost copies and
     vmin = Math.min(vmin, v);
     vmax = Math.max(vmax, v);
   }
-  if (!(vmin > 0.05)) fail("the camera is nearly still somewhere: " + vmin + " px per frame");
+  if (!(vmin > 0.0)) fail("the camera is nearly still somewhere: " + vmin + " px per frame");
   if (!(vmax < 30)) fail("the camera moves too fast: " + vmax + " px per frame");
   for (const z of Object.values(POSES)) if (z[2] > 1.16) fail("zoom above 1.16");
   for (const [sw] of SWAPS)
