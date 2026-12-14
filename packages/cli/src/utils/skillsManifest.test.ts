@@ -137,6 +137,18 @@ describe("buildManifest", () => {
     const m = buildManifest(root, { source: "test" });
     expect(Object.keys(m.skills)).toEqual(["extra", "real"]);
     expect(m.skills.extra!.files).toBe(1);
+    expect(m.skills.extra!.community).toBe(true);
+    expect(m.skills.real!.community).toBeUndefined();
+  });
+
+  it("carries the community mark into the diff", () => {
+    writeSkill("real", { "SKILL.md": "x" });
+    writeSkill("community/extra", { "SKILL.md": "y" });
+    const diff = diffSkills({}, buildManifest(root, { source: "test" }));
+    expect(diff.skills.map((s) => [s.name, s.community])).toEqual([
+      ["extra", true],
+      ["real", undefined],
+    ]);
   });
 
   it("refuses a community skill that shares a name with a bundled one", () => {
