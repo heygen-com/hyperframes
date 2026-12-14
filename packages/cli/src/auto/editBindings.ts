@@ -94,6 +94,8 @@ interface Page {
   settings: Settings;
   lifted: WeakMap<Ast, Binding>;
   calls: Site[];
+  /** What a class's fields and constructor fill: each instance it makes. */
+  instances: WeakSet<Binding>;
 }
 
 type Kept = (word: string) => boolean;
@@ -362,28 +364,81 @@ function holderOf(page: Page, leaf: Ast): Binding[] {
   if (leaf.type === "ReturnOf") return [resultOf(page, leaf.fn as Ast)];
   if (leaf.type === "Carried") return holdersOf(page, leaf.node);
   const callee = leaf.callee as Ast;
-  if (isFunctionLike(callee)) return [resultOf(page, callee)];
+  if (isFunctionLike(callee) || isClass(callee)) return [resultOf(page, callee)];
   const binding = isName(callee) ? page.refs.get(callee) : undefined;
   return listed(binding).map((one) => resultOf(page, one));
 }
 
 const CONTAINERS = new Set(["ObjectExpression", "ArrayExpression"]);
-const holding = (binding: Binding) =>
-  binding.sources.some((source) =>
-    source.nodes.some(
-      (node) => isAst(node) && CONTAINERS.has(node.type) && valueLeaves(node).length > 0,
-    ),
-  );
+const PATTERNS = new Set(["ObjectPattern", "ArrayPattern", "Property", "RestElement"]);
 
-// An element's member is what its list holds. A named member is followed back only to a name given a literal object
-// or list of names, so writing an element's style or dataset leaves the element's names alone.
+/** Whether a value, or a default in the pattern it is bound by, is a literal object or list of names. */
+function holds(node: unknown): boolean {
+  if (!isAst(node)) return false;
+  if (CONTAINERS.has(node.type)) return valueLeaves(node).length > 0;
+  if (node.type === "AssignmentPattern") return holds(node.left) || holds(node.right);
+  return PATTERNS.has(node.type) && childrenOf(node).some(holds);
+}
+
+const holding = (page: Page, binding: Binding) =>
+  page.instances.has(binding) || binding.sources.some((source) => source.nodes.some(holds));
+
+/** An element's own parts: writing one leaves the element's names alone. */
+const NODE_PARTS = new Set(["style", "dataset"]);
+
+// An element's member is what its list holds, and a named member is part of what its object holds, however deep.
+// Only an element's style or dataset is followed back no further than a name given a literal object or list.
 function holdersAt(page: Page, leaf: Ast): Binding[] {
   if (leaf.type !== "MemberExpression") return holderOf(page, leaf);
+  const own = instanceOf(page, leaf.object);
   const global = globalAt(page, leaf);
-  if (global) return [global];
+  if (global) return [global, ...own];
   if (isWindow(page, leaf.object)) return [];
-  if (leaf.computed) return holdersOf(page, leaf.object);
-  return isName(leaf.object) ? holdersOf(page, leaf.object).filter(holding) : [];
+  const holders = holdersOf(page, leaf.object);
+  if (leaf.computed || !NODE_PARTS.has(nameOf(leaf.property) ?? "")) return holders;
+  return holders.filter((one) => holding(page, one));
+}
+
+const isClass = (node: unknown): node is Ast =>
+  isAst(node) && (node.type === "ClassDeclaration" || node.type === "ClassExpression");
+
+/** The class a field, a static block or a method is a member of, and whether it is the class's own. */
+function memberOf(page: Page, member: Ast | null): [Ast, boolean] | null {
+  const cls = member ? page.parents.get(page.parents.get(member) ?? member) : null;
+  if (!member || !isClass(cls)) return null;
+  return [cls, member.static === true || member.type === "StaticBlock"];
+}
+
+const classHolders = (page: Page, [cls, shared]: [Ast, boolean]): Binding[] => {
+  if (!shared) {
+    const instance = resultOf(page, cls);
+    page.instances.add(instance);
+    return [instance];
+  }
+  const own = isName(cls.id) ? page.refs.get(cls.id) : undefined;
+  const declarator = page.parents.get(cls);
+  const name = declarator?.type === "VariableDeclarator" ? declarator.id : null;
+  return [...listed(own), ...(isName(name) ? listed(page.refs.get(name)) : [])];
+};
+
+const CLASS_PARTS = new Set(["PropertyDefinition", "StaticBlock"]);
+
+// `this` is a class's instance in its fields, constructor and methods, and the class in its static ones; in a function
+// run with `new` it is what the call gives back. An arrow reads the `this` around it.
+function instanceOf(page: Page, node: unknown): Binding[] {
+  if (!isAst(node) || node.type !== "ThisExpression") return [];
+  let at: Ast = node;
+  for (let up = page.parents.get(at) ?? null; up; [at, up] = [up, page.parents.get(up) ?? null]) {
+    if (CLASS_PARTS.has(up.type) && up.key !== at) {
+      const member = memberOf(page, up);
+      return member ? classHolders(page, member) : [];
+    }
+    if (!isFunctionLike(up) || up.type === "ArrowFunctionExpression") continue;
+    const method = page.parents.get(up) ?? null;
+    const member = method?.type === "MethodDefinition" ? memberOf(page, method) : null;
+    return member ? classHolders(page, member) : [resultOf(page, up)];
+  }
+  return [];
 }
 
 // A name holding a function is linked through what calling it gives back, not as the function itself.
@@ -400,6 +455,8 @@ const linkTo = (page: Page, target: Binding | undefined, value: unknown) =>
 
 /** The names, and the calls' results, that hold the object `node` can be. */
 function holdersOf(page: Page, node: unknown): Binding[] {
+  const own = instanceOf(page, node);
+  if (own.length) return own;
   return valueLeaves(node).flatMap((leaf) => (isFunctionLike(leaf) ? [] : holdersAt(page, leaf)));
 }
 
@@ -427,6 +484,16 @@ function declared(page: Page, node: Ast): void {
   }
   given(page, node.id, kind, [node.init ?? null]);
   linked(page, node.id, node.init);
+  const binding = isName(node.id) ? page.refs.get(node.id) : undefined;
+  if (binding && isClass(node.init))
+    page.aliases.push([resultOf(page, binding), resultOf(page, node.init)]);
+}
+
+/** A field puts its value on each instance of its class, or for a static one on the class. */
+function field(page: Page, node: Ast): void {
+  const member = memberOf(page, node);
+  if (!member || !node.value) return;
+  for (const holder of classHolders(page, member)) linkTo(page, holder, node.value);
 }
 
 const keyOf = (member: Ast): unknown =>
@@ -959,6 +1026,7 @@ const GIVES: Record<string, (page: Page, node: Ast) => void> = {
   FunctionExpression: (page, node) => named(page, node, "self"),
   ClassDeclaration: (page, node) => named(page, node, "class"),
   ClassExpression: (page, node) => named(page, node, "self class"),
+  PropertyDefinition: field,
   CatchClause: (page, node) =>
     given(page, node.param, "catch", [(page.parents.get(node) as Ast | null)?.block ?? null]),
   AssignmentExpression: assigned,
@@ -1367,6 +1435,7 @@ export function bindingsOf(trees: Ast[], kept: Kept, settings: Settings): Bindin
     settings,
     lifted: new WeakMap(),
     calls: [],
+    instances: new WeakSet(),
   };
   trees.forEach((tree, k) => visit(page, tree, [], null, k, false));
   for (const spots of page.spots) spots.sort((a, b) => a.start - b.start);
