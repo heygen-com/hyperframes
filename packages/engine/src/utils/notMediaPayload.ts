@@ -108,26 +108,13 @@ function byteOrderMarkLength(head: Buffer): number {
 
 type FileHandle = Awaited<ReturnType<typeof openFile>>;
 
-const WALK_ABORTED = Symbol("walk_aborted");
-
-function checkAborted(signal?: AbortSignal): void {
-  if (signal?.aborted) throw WALK_ABORTED;
-}
-
-async function readAt(
-  fh: FileHandle,
-  bytes: number,
-  position: number,
-  signal?: AbortSignal,
-): Promise<Buffer> {
+async function readAt(fh: FileHandle, bytes: number, position: number): Promise<Buffer> {
   const buf = Buffer.alloc(bytes);
   let filled = 0;
   // Looped because a single read can come back short on NFS/FUSE and on
   // FIFOs, which would truncate the window mid-prefix.
   while (filled < buf.length) {
-    checkAborted(signal);
     const { bytesRead } = await fh.read(buf, filled, buf.length - filled, position + filled);
-    checkAborted(signal);
     if (bytesRead === 0) break;
     filled += bytesRead;
   }
@@ -137,16 +124,10 @@ async function readAt(
 const OPEN_WITHOUT_WAITING = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0);
 
 /** Opens without waiting on a FIFO or device, and gives null for one. A folder opens, and reading it fails as before. */
-async function openRegular(
-  path: string | Buffer,
-  signal?: AbortSignal,
-): Promise<FileHandle | null> {
-  checkAborted(signal);
+async function openRegular(path: string | Buffer): Promise<FileHandle | null> {
   const fh = await openFile(path, OPEN_WITHOUT_WAITING);
   try {
-    checkAborted(signal);
     const stats = await fh.stat();
-    checkAborted(signal);
     if (stats.isFile() || stats.isDirectory()) return fh;
   } catch (error) {
     await fh.close().catch(() => {});
@@ -623,13 +604,51 @@ function startsAsPlaylist(head: Buffer): boolean {
   return text.startsWith("#EXTM3U") || /^ffconcat\s+version/i.test(text);
 }
 
+const WALK_ABORTED = Symbol("walk_aborted");
+
+function checkAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw WALK_ABORTED;
+}
+
+async function readAtChecked(
+  fh: FileHandle,
+  bytes: number,
+  position: number,
+  signal?: AbortSignal,
+): Promise<Buffer> {
+  if (!signal) return readAt(fh, bytes, position);
+  const buf = Buffer.alloc(bytes);
+  let filled = 0;
+  while (filled < buf.length) {
+    checkAborted(signal);
+    const { bytesRead } = await fh.read(buf, filled, buf.length - filled, position + filled);
+    checkAborted(signal);
+    if (bytesRead === 0) break;
+    filled += bytesRead;
+  }
+  return buf.subarray(0, filled);
+}
+
+async function openRegularChecked(
+  path: string | Buffer,
+  signal?: AbortSignal,
+): Promise<FileHandle | null> {
+  checkAborted(signal);
+  const fh = await openRegular(path);
+  if (fh && signal?.aborted) {
+    await fh.close().catch(() => {});
+    throw WALK_ABORTED;
+  }
+  return fh;
+}
+
 /** The list's text as latin1, null when the file is not a list, true when it must be refused unread (a document, when `nested`). One open. */
 async function readList(
   path: string,
   nested: boolean,
   signal?: AbortSignal,
 ): Promise<string | null | true> {
-  const fh = await openRegular(Buffer.from(path, "latin1"), signal);
+  const fh = await openRegularChecked(Buffer.from(path, "latin1"), signal);
   if (!fh) return true;
   try {
     return await listText(fh, nested, signal);
@@ -643,9 +662,9 @@ async function listText(
   nested: boolean,
   signal?: AbortSignal,
 ): Promise<string | null | true> {
-  const first = await readAt(fh, SNIFF_BYTES, 0, signal);
+  const first = await readAtChecked(fh, SNIFF_BYTES, 0, signal);
   const starts = await textStarts(
-    (bytes, position) => readAt(fh, bytes, position, signal),
+    (bytes, position) => readAtChecked(fh, bytes, position, signal),
     first,
     signal,
   );
@@ -654,7 +673,7 @@ async function listText(
   if (starts.length > 1 || starts[0] !== 0)
     return (await taggedList(fh, starts, nested, signal)) || null;
   if (!startsAsPlaylist(first)) return nested && opensAsManifest(first) ? true : null;
-  const body = await readAt(fh, MAX_PLAYLIST_BYTES + 1, 0, signal);
+  const body = await readAtChecked(fh, MAX_PLAYLIST_BYTES + 1, 0, signal);
   return body.length > MAX_PLAYLIST_BYTES ? true : body.toString("latin1");
 }
 
@@ -666,7 +685,7 @@ async function taggedList(
 ): Promise<boolean> {
   for (const start of starts) {
     checkAborted(signal);
-    const head = await readAt(fh, SNIFF_BYTES, start, signal);
+    const head = await readAtChecked(fh, SNIFF_BYTES, start, signal);
     if (startsAsPlaylist(head) || (nested && opensAsManifest(head))) return true;
   }
   return false;
@@ -907,10 +926,10 @@ async function readFileAt(
 ): Promise<Buffer> {
   if (bytes <= 0) return Buffer.alloc(0);
   charge(io, bytes);
-  const fh = await openRegular(Buffer.from(path, "latin1"), io.walk.signal);
+  const fh = await openRegularChecked(Buffer.from(path, "latin1"), io.walk.signal);
   if (!fh) throw new Error("not a regular file");
   try {
-    return await readAt(fh, bytes, position, io.walk.signal);
+    return await readAtChecked(fh, bytes, position, io.walk.signal);
   } finally {
     await fh.close().catch(() => {});
   }
