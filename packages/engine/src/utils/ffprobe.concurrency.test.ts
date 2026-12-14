@@ -63,6 +63,22 @@ function createContendedSpawn(msPerActive: number) {
   };
 }
 
+/** Advances fake time only while at least one probe is active, yielding for real fs I/O between waves. */
+async function driveUntilSettled(
+  isSettled: () => boolean,
+  activeCount: () => number,
+  maxSteps = 200,
+) {
+  let steps = 0;
+  while (!isSettled() && steps < maxSteps) {
+    await flushIo();
+    if (isSettled()) break;
+    if (activeCount() === 0) continue;
+    await vi.advanceTimersByTimeAsync(1_000);
+    steps += 1;
+  }
+}
+
 describe("runFfprobe concurrency cap", () => {
   afterEach(() => {
     vi.useRealTimers();
@@ -89,15 +105,20 @@ describe("runFfprobe concurrency cap", () => {
     let settled = false;
     const pending = Promise.all(
       Array.from({ length: 60 }, (_, i) => extractMediaMetadata(`/tmp/clip-${i}.mp4`)),
-    ).finally(() => {
-      settled = true;
-    });
+    );
+    pending.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      },
+    );
 
-    for (let step = 0; step < 120 && !settled; step += 1) {
-      await flushIo();
-      await vi.advanceTimersByTimeAsync(1_000);
-      await flushIo();
-    }
+    await driveUntilSettled(
+      () => settled,
+      () => stats().active,
+    );
 
     const results = await pending;
     expect(results).toHaveLength(60);
@@ -129,7 +150,7 @@ describe("runFfprobe concurrency cap", () => {
     );
     const settledCancelled = Promise.allSettled(cancelled);
 
-    for (let i = 0; i < 10 && stats().totalSpawns < 4; i += 1) await flushIo();
+    while (stats().totalSpawns < 4) await flushIo();
     expect(stats().totalSpawns).toBe(4);
     cancel.abort();
 
@@ -141,12 +162,21 @@ describe("runFfprobe concurrency cap", () => {
       }
     }
 
-    for (let step = 0; step < 10; step += 1) {
-      await flushIo();
-      await vi.advanceTimersByTimeAsync(1_000);
-      await flushIo();
-    }
-    const keptResults = await Promise.all(kept);
+    let keptDone = false;
+    const allKept = Promise.all(kept);
+    allKept.then(
+      () => {
+        keptDone = true;
+      },
+      () => {
+        keptDone = true;
+      },
+    );
+    await driveUntilSettled(
+      () => keptDone,
+      () => stats().active,
+    );
+    const keptResults = await allKept;
     expect(keptResults).toHaveLength(4);
     expect(stats().totalSpawns).toBe(4);
   });
