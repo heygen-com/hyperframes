@@ -74,38 +74,28 @@ function bandEdges(): number[] {
 const hann = (size: number) =>
   Float64Array.from({ length: size }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / size));
 
-/** Add each band's power in the Hann-windowed frame centred on `center` into `into`. */
-function addFramePower(
-  samples: Float32Array,
-  center: number,
-  window: Float64Array,
-  edges: number[],
-  into: Float64Array,
-): void {
-  const size = window.length;
-  const re = new Float64Array(size);
-  const im = new Float64Array(size);
-  const first = center - size / 2;
-  for (let i = 0; i < size; i++) {
-    const at = first + i;
-    re[i] = at >= 0 && at < samples.length ? samples[at]! * window[i]! : 0;
-  }
-  fft(re, im);
-  for (let b = 0; b + 1 < edges.length; b++) {
-    const end = Math.max(edges[b]! + 1, edges[b + 1]!);
-    let power = 0;
-    for (let k = edges[b]!; k < end; k++) power += re[k]! * re[k]! + im[k]! * im[k]!;
-    into[b]! += power / (size * size * (end - edges[b]!));
-  }
-}
-
+/** Add each band's power of every Hann-windowed frame of `channel` into `bands`, one array per frame. */
 function* bandPower(channel: Float32Array, bands: Float64Array[]): Steps<void> {
   const window = hann(FRAME_SIZE);
   const edges = bandEdges();
   const hop = ANALYSIS_RATE / FRAMES_PER_SECOND;
+  const re = new Float64Array(FRAME_SIZE);
+  const im = new Float64Array(FRAME_SIZE);
   for (let f = 0; Math.round(f * hop) < channel.length; f++) {
     const power = (bands[f] ??= new Float64Array(edges.length - 1));
-    addFramePower(channel, Math.round(f * hop), window, edges, power);
+    const first = Math.round(f * hop) - FRAME_SIZE / 2;
+    for (let i = 0; i < FRAME_SIZE; i++) {
+      const at = first + i;
+      re[i] = at >= 0 && at < channel.length ? channel[at]! * window[i]! : 0;
+      im[i] = 0;
+    }
+    fft(re, im);
+    for (let b = 0; b + 1 < edges.length; b++) {
+      const end = Math.max(edges[b]! + 1, edges[b + 1]!);
+      let sum = 0;
+      for (let k = edges[b]!; k < end; k++) sum += re[k]! * re[k]! + im[k]! * im[k]!;
+      power[b]! += sum / (FRAME_SIZE * FRAME_SIZE * (end - edges[b]!));
+    }
     yield;
   }
 }
