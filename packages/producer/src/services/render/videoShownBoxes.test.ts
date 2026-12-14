@@ -1,4 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { EventEmitter } from "node:events";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { VideoElement } from "@hyperframes/engine";
 import type { Page } from "puppeteer-core";
 import type { ProducerLogger } from "../../logger.js";
@@ -116,4 +120,166 @@ describe("measureLocalShownBoxes", () => {
     expect(boxes).toBeUndefined();
     expect(lines.find((l) => l.level === "warn")?.meta).toMatchObject({ error: "Target closed" });
   });
+});
+
+describe("oversizedVideos", () => {
+  afterEach(() => {
+    vi.doUnmock("child_process");
+    vi.doUnmock("node:child_process");
+    vi.resetModules();
+  });
+
+  function makeFakeFfprobeSpawn(options: { hold?: boolean } = {}) {
+    let totalSpawns = 0;
+    const active: Array<{ finish: () => void; kill: () => void }> = [];
+    const waiters: Array<() => void> = [];
+    const notify = () => {
+      for (const fn of waiters.splice(0)) fn();
+    };
+    const payload = JSON.stringify({
+      streams: [
+        {
+          codec_type: "video",
+          width: 3840,
+          height: 2160,
+          r_frame_rate: "30/1",
+          avg_frame_rate: "30/1",
+          duration: "5.0",
+        },
+      ],
+      format: { duration: "5.0" },
+    });
+
+    const spawn = () => {
+      totalSpawns += 1;
+      const proc = new EventEmitter() as EventEmitter & {
+        stdout: EventEmitter;
+        stderr: EventEmitter;
+        killed: boolean;
+        kill: () => boolean;
+      };
+      proc.stdout = new EventEmitter();
+      proc.stderr = new EventEmitter();
+      proc.killed = false;
+      let closed = false;
+      const finish = () => {
+        if (closed) return;
+        closed = true;
+        proc.stdout.emit("data", Buffer.from(payload));
+        proc.emit("close", 0, null);
+        notify();
+      };
+      proc.kill = () => {
+        proc.killed = true;
+        if (!closed) {
+          closed = true;
+          proc.emit("close", null, "SIGTERM");
+          notify();
+        }
+        return true;
+      };
+      if (options.hold) {
+        active.push({ finish, kill: () => proc.kill() });
+      } else {
+        queueMicrotask(finish);
+      }
+      notify();
+      return proc;
+    };
+
+    return {
+      spawn,
+      stats: () => ({ totalSpawns }),
+      finishAll: () => {
+        for (const item of active.splice(0)) item.finish();
+      },
+      waitForSpawns: (count: number) =>
+        new Promise<void>((resolve) => {
+          const check = () => {
+            if (totalSpawns >= count) resolve();
+            else waiters.push(check);
+          };
+          check();
+        }),
+    };
+  }
+
+  // fails without the fix: oversizedVideos ignores signal, so probeVideoHold probes every clip twice.
+  it("shares the render signal cache with probeVideoHold so overlapping local clips probe once", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-oversized-cache-"));
+    try {
+      const clips = [video("clip-0", 0, 5), video("clip-1", 0, 5)];
+      for (const clip of clips) writeFileSync(join(dir, clip.src), "placeholder");
+
+      const fake = makeFakeFfprobeSpawn();
+      vi.resetModules();
+      vi.doMock("child_process", async (importOriginal) => ({
+        ...(await importOriginal<typeof import("child_process")>()),
+        spawn: fake.spawn,
+      }));
+
+      const { oversizedVideos } = await import("./videoShownBoxes.js");
+      const { probeVideoHold } = await import("./stages/probeStage.js");
+
+      const controller = new AbortController();
+      const oversized = await oversizedVideos(
+        clips,
+        dir,
+        dir,
+        { width: 1920, height: 1080 },
+        controller.signal,
+      );
+
+      expect(oversized.map((v) => v.id)).toEqual(["clip-0", "clip-1"]);
+      expect(fake.stats().totalSpawns).toBe(2);
+
+      const html = clips.map((c) => `<video id="${c.id}" src="${c.src}"></video>`).join("");
+      const hold = await probeVideoHold(clips, html, dir, dir, controller.signal);
+
+      expect(hold.videoMetadataHints).toEqual([
+        { id: "clip-0", width: 3840, height: 2160 },
+        { id: "clip-1", width: 3840, height: 2160 },
+      ]);
+      expect(fake.stats().totalSpawns).toBe(2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 15_000);
+
+  // fails without the fix: cancelling during oversizedVideos lets every queued wave keep spawning.
+  it("aborts queued metadata probes when the render signal cancels", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-oversized-abort-"));
+    try {
+      const clips = Array.from({ length: 12 }, (_, i) => video(`clip-${i}`, 0, 5));
+      for (const clip of clips) writeFileSync(join(dir, clip.src), "placeholder");
+
+      const fake = makeFakeFfprobeSpawn({ hold: true });
+      vi.resetModules();
+      vi.doMock("child_process", async (importOriginal) => ({
+        ...(await importOriginal<typeof import("child_process")>()),
+        spawn: fake.spawn,
+      }));
+
+      const { oversizedVideos } = await import("./videoShownBoxes.js");
+      const controller = new AbortController();
+      const pending = oversizedVideos(
+        clips,
+        dir,
+        dir,
+        { width: 1920, height: 1080 },
+        controller.signal,
+      );
+
+      await fake.waitForSpawns(2);
+      controller.abort(new Error("render cancelled"));
+      const spawnsAtAbort = fake.stats().totalSpawns;
+      expect(spawnsAtAbort).toBeLessThan(clips.length);
+      fake.finishAll();
+
+      await expect(pending).rejects.toThrow("render cancelled");
+      expect(fake.stats().totalSpawns).toBe(spawnsAtAbort);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 15_000);
 });

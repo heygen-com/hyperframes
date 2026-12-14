@@ -481,4 +481,88 @@ describe("runFfprobe concurrency cap", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 15_000);
+
+  // fails without the fix: probeDecodedAlphaPlane omits signal, so a cancelled check still spawns.
+  it("cancels a queued decoded-alpha follow-up ffprobe without spawning it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const { spawn, wake, waitForChange, stats } = createContendedSpawn(1_000);
+    const spawnedArgs: string[][] = [];
+    let markFfmpegRan!: () => void;
+    const ffmpegRan = new Promise<void>((resolve) => {
+      markFfmpegRan = resolve;
+    });
+
+    vi.resetModules();
+    vi.doMock("../services/systemMemory.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("../services/systemMemory.js")>()),
+      usableCpuCount: () => 8,
+    }));
+    vi.doMock("./notMediaPayload.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("./notMediaPayload.js")>()),
+      playlistLeavesItsFolder: () => Promise.resolve(false),
+    }));
+    vi.doMock("./runFfmpeg.js", () => ({
+      runFfmpeg: async () => {
+        markFfmpegRan();
+        return { success: true, stdout: "", stderr: "", exitCode: 0 };
+      },
+    }));
+    vi.doMock("child_process", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("child_process")>()),
+      spawn: (cmd: string, args: readonly string[]) => {
+        spawnedArgs.push([...args]);
+        return spawn(cmd, args);
+      },
+    }));
+
+    const { probeDecodedAlphaPlane, runFfprobe } = await import("./ffprobe.js");
+    const held = Array.from({ length: 4 }, (_, i) =>
+      runFfprobe(`/fixtures/held-${i}.mp4`, ["-show_format"]),
+    );
+    while (stats().totalSpawns < 4) await waitForChange();
+
+    const cancel = new AbortController();
+    let settledBeforeRelease = false;
+    const alphaPending = probeDecodedAlphaPlane(
+      "/fixtures/alpha.webm",
+      "libvpx-vp9",
+      cancel.signal,
+    );
+    alphaPending.then(() => {
+      settledBeforeRelease = true;
+    });
+
+    await ffmpegRan;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    cancel.abort();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const settledOnAbort = settledBeforeRelease;
+
+    let heldDone = false;
+    const allHeld = Promise.all(held);
+    allHeld.then(
+      () => {
+        heldDone = true;
+        wake();
+      },
+      () => {
+        heldDone = true;
+        wake();
+      },
+    );
+    await driveUntilSettled(
+      () => heldDone && settledBeforeRelease,
+      () => stats().active,
+      waitForChange,
+    );
+    await allHeld;
+    const alphaResult = await alphaPending;
+
+    expect(settledOnAbort).toBe(true);
+    expect(alphaResult).toBeUndefined();
+    expect(spawnedArgs.filter((args) => args.some((a) => a.endsWith("frame.nut")))).toHaveLength(0);
+    expect(stats().totalSpawns).toBe(4);
+  }, 15_000);
 });
