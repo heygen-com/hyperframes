@@ -9,10 +9,11 @@ export {
   clearOAuth,
   isHeaderSafe,
   readStoreSnapshot,
+  readStoreSnapshotOrCorrupt,
   storeGeneration,
   updateStore,
 } from "./store.js";
-export type { Credentials, ReadResult, StoredUserInfo } from "./store.js";
+export type { Credentials, ReadResult, StoreFence, StoredUserInfo } from "./store.js";
 
 export { loadUserInfo, userDisplayName, withUserInfo } from "./user.js";
 

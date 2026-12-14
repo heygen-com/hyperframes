@@ -17,11 +17,11 @@ import {
   configDir,
   credentialPath,
   isAuthError,
-  readStoreSnapshot,
+  readStoreSnapshotOrCorrupt,
   revokeTokens,
-  storeGeneration,
   updateStore,
   type ReadResult,
+  type StoreFence,
 } from "../../auth/index.js";
 import { c } from "../../ui/colors.js";
 
@@ -52,7 +52,7 @@ export default defineCommand({
     // Best-effort revoke before we wipe local state. RFC 7009 says
     // success is empty 200 — we ignore failure either way.
     await bestEffortRevoke(signedIn);
-    await wipeStoredCredentials(started, keepApiKey);
+    await wipeStoredCredentials(started, signedIn, keepApiKey);
     if (keepApiKey) {
       console.log(c.success("✓ OAuth session removed. API key retained."));
       return;
@@ -62,19 +62,41 @@ export default defineCommand({
 });
 
 async function snapshotLogoutTarget(): Promise<{ started: string; signedIn: ReadResult | null }> {
-  try {
-    const { generation, store } = await readStoreSnapshot();
-    return { started: generation, signedIn: store };
-  } catch (err) {
-    if (!isAuthError(err) || err.code !== "INVALID_STORE") throw err;
-    return { started: await storeGeneration(), signedIn: null };
-  }
+  const { generation, store } = await readStoreSnapshotOrCorrupt();
+  return { started: generation, signedIn: store };
 }
 
-async function wipeStoredCredentials(started: string, keepApiKey: boolean): Promise<void> {
+function logoutFence(
+  started: string,
+  signedIn: ReadResult | null,
+  keepApiKey: boolean,
+): StoreFence {
+  const revokedLoginId = signedIn?.credentials.oauth?.login_id;
+  if (!revokedLoginId) return started;
+  const priorApiKey = signedIn?.credentials.api_key;
+  return {
+    expected: started,
+    allowIf: async (read) => {
+      try {
+        const { credentials } = await read();
+        if (credentials.oauth?.login_id !== revokedLoginId) return false;
+        return keepApiKey || credentials.api_key === priorApiKey;
+      } catch {
+        return false;
+      }
+    },
+  };
+}
+
+async function wipeStoredCredentials(
+  started: string,
+  signedIn: ReadResult | null,
+  keepApiKey: boolean,
+): Promise<void> {
+  const fence = logoutFence(started, signedIn, keepApiKey);
   try {
-    if (keepApiKey) await clearOAuth(started);
-    else await updateStore(started, async () => null);
+    if (keepApiKey) await clearOAuth(fence);
+    else await updateStore(fence, async () => null);
   } catch (err) {
     if (!isAuthError(err) || err.code !== "LOGIN_CHANGED") throw err;
     console.error(

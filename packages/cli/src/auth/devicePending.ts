@@ -12,7 +12,7 @@ function pendingPath(): string {
   return join(configDir(), "device-login.json");
 }
 
-export type PendingDeviceLogin = IssuedDeviceAuthorization & { started?: string };
+export type PendingDeviceLogin = IssuedDeviceAuthorization & { started: string };
 
 export async function savePendingDeviceLogin(pending: PendingDeviceLogin): Promise<void> {
   const path = pendingPath();
@@ -36,7 +36,8 @@ export async function readPendingDeviceLogin(
     typeof parsed.verificationUri === "string" &&
     typeof parsed.interval === "number" &&
     typeof parsed.expiresAt === "number" &&
-    (parsed.started === undefined || typeof parsed.started === "string") &&
+    typeof parsed.started === "string" &&
+    parsed.started.length > 0 &&
     parsed.expiresAt > now;
   if (!valid) {
     await clearPendingDeviceLogin();

@@ -424,6 +424,26 @@ describe("auth login", () => {
     },
   );
 
+  it("drops a pre-upgrade handed-off code with no starting generation and issues a fenced one", async () => {
+    process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
+    await fs.writeFile(
+      join(dir, "device-login.json"),
+      JSON.stringify({
+        deviceCode: "legacy-unfenced",
+        userCode: "OLD-1111",
+        verificationUri: "https://app.heygen.com/oauth/device",
+        interval: 5,
+        expiresAt: Date.now() + 600_000,
+      }),
+    );
+    await runCommand({});
+    expect(deviceAuth.poll).not.toHaveBeenCalled();
+    expect(deviceAuth.issue).toHaveBeenCalledOnce();
+    const saved = JSON.parse(await fs.readFile(join(dir, "device-login.json"), "utf8"));
+    expect(typeof saved.started).toBe("string");
+    expect(saved.started.length).toBeGreaterThan(0);
+  });
+
   it("drops a handed-off code that expired and asks for a new one", async () => {
     process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
     await fs.writeFile(
@@ -558,13 +578,28 @@ describe("auth login", () => {
     expect(telemetry.trackAuthLoginCompleted).toHaveBeenCalledWith("device", "device@example.com");
   });
 
-  it("carries the starting generation across a handed-off sandbox device login and rejects a stale write", async () => {
+  it("rejects a stale handed-off sandbox device login before polling when another sign-in intervened", async () => {
     process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
     const started = await storeGeneration();
     await runCommand({});
 
-    // A newer login lands before the second invocation redeems the device code.
     await updateStore(started, async () => ({ oauth: { access_token: "newer_at" } }));
+    await expect(runCommand({})).rejects.toThrow(CliRuntimeError);
+    expect(deviceAuth.poll).not.toHaveBeenCalled();
+    expect(deviceAuth.persist).not.toHaveBeenCalled();
+    await expect(fs.stat(join(dir, "device-login.json"))).rejects.toThrow();
+    expect((await readStore()).credentials.oauth?.access_token).toBe("newer_at");
+  });
+
+  it("revokes a handed-off sandbox device login if another sign-in finishes while polling", async () => {
+    process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
+    const started = await storeGeneration();
+    await runCommand({});
+
+    deviceAuth.poll.mockImplementationOnce(async () => {
+      await updateStore(started, async () => ({ oauth: { access_token: "during_poll_at" } }));
+      return { access_token: "device-at", refresh_token: "device-rt", token_type: "Bearer" };
+    });
     const { persistVerifiedOAuthSession } =
       await vi.importActual<typeof import("../../auth/oauth.js")>("../../auth/oauth.js");
     deviceAuth.persist.mockImplementationOnce(async (tokens, user, expected) =>
@@ -585,7 +620,7 @@ describe("auth login", () => {
       "device-at",
       expect.objectContaining({ token_type_hint: "access_token" }),
     );
-    expect((await readStore()).credentials.oauth?.access_token).toBe("newer_at");
+    expect((await readStore()).credentials.oauth?.access_token).toBe("during_poll_at");
   });
 
   it("revokes and never persists a device token that identity verification rejects", async () => {

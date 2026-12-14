@@ -55,6 +55,7 @@ import {
   updateStore,
   type Credentials,
   type OAuthTokens,
+  type StoreFence,
   type StoredUserInfo,
 } from "./store.js";
 import { c } from "../ui/colors.js";
@@ -110,8 +111,8 @@ export interface AuthorizeFlowResult {
 
 export interface RefreshOptions {
   fetchImpl?: typeof fetch;
-  /** Store generation when the caller read this refresh token; fences stale refreshes. */
   expectedGeneration?: string;
+  onPersisted?: (generation: string) => void;
 }
 
 export interface DeviceAuthorizationChallenge {
@@ -208,7 +209,9 @@ export async function startAuthorizationCodeFlow(
     opts.signal?.throwIfAborted();
     // Fresh login → clean OAuth block (no inherited refresh_token).
     if (opts.persist !== false)
-      await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), started);
+      await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), started, {
+        signal: opts.signal,
+      });
     return { tokens, user, started };
   } catch (err) {
     // A login that was issued but not stored or returned is handed back.
@@ -531,17 +534,30 @@ async function postToTokenEndpoint(fetchImpl: typeof fetch, body: URLSearchParam
   });
 }
 
-async function readRefreshGeneration(refresh_token: string, expected?: string): Promise<string> {
+function sameOAuthGrant(current: OAuthTokens | undefined, expected: OAuthTokens): boolean {
+  if (!current) return false;
+  return (
+    current.access_token === expected.access_token &&
+    current.refresh_token === expected.refresh_token &&
+    current.expires_at === expected.expires_at &&
+    current.login_id === expected.login_id
+  );
+}
+
+async function readRefreshTarget(
+  refresh_token: string,
+  expected?: string,
+): Promise<{ started: string; grant: OAuthTokens }> {
   const { generation, store } = await readStoreSnapshot();
   const started = expected ?? generation;
-  if (generation !== started || store.credentials.oauth?.refresh_token !== refresh_token)
-    throw ErrLoginChanged();
-  assertOAuthIdentity(store.credentials.oauth);
-  return started;
+  const grant = store.credentials.oauth;
+  if (generation !== started || grant?.refresh_token !== refresh_token) throw ErrLoginChanged();
+  assertOAuthIdentity(grant);
+  return { started, grant };
 }
 
 async function refreshOnce(refresh_token: string, opts: RefreshOptions): Promise<OAuthTokens> {
-  const started = await readRefreshGeneration(refresh_token, opts.expectedGeneration);
+  const { started, grant } = await readRefreshTarget(refresh_token, opts.expectedGeneration);
   const clientId = resolveClientId();
   const fetchImpl = opts.fetchImpl ?? fetch;
   const body = new URLSearchParams({
@@ -562,7 +578,8 @@ async function refreshOnce(refresh_token: string, opts: RefreshOptions): Promise
   const payload = await readJsonOrThrow(res);
   const tokens = parseTokenResponse(payload);
   // Refresh grant → preserve a refresh_token the server didn't rotate.
-  await persistOAuth(tokens, started, { refreshed: refresh_token });
+  const nextGen = await persistOAuth(tokens, started, { refreshed: grant });
+  opts.onPersisted?.(nextGen);
   return tokens;
 }
 
@@ -765,35 +782,52 @@ function numericField(obj: Record<string, unknown>, key: string): number | undef
 async function persistOAuth(
   tokens: OAuthTokens,
   expected: string,
-  opts: { refreshed?: string } = {},
-): Promise<void> {
-  await updateStore(expected, async (read) => {
-    let existing: Credentials = {};
-    try {
-      ({ credentials: existing } = await read());
-    } catch (err) {
-      // A fresh login overwrites the OAuth block anyway; a refresh must not guess.
-      if (opts.refreshed !== undefined) throw err;
-    }
+  opts: { refreshed?: OAuthTokens; signal?: AbortSignal } = {},
+): Promise<string> {
+  const refreshed = opts.refreshed;
+  const fence: StoreFence = refreshed
+    ? {
+        expected,
+        allowIf: async (read) => {
+          try {
+            return sameOAuthGrant((await read()).credentials.oauth, refreshed);
+          } catch {
+            return false;
+          }
+        },
+      }
+    : expected;
+  return await updateStore(
+    fence,
+    async (read) => {
+      let existing: Credentials = {};
+      try {
+        ({ credentials: existing } = await read());
+      } catch (err) {
+        if (refreshed !== undefined) throw err;
+      }
 
-    if (opts.refreshed !== undefined && existing.oauth?.refresh_token !== opts.refreshed) {
-      throw ErrLoginChanged();
-    }
-    const oauth: OAuthTokens =
-      opts.refreshed !== undefined
-        ? { ...existing.oauth, ...tokens, ...oauthIdentity() }
-        : { ...tokens, ...oauthIdentity(), login_id: randomUUID() };
-    // Start from the existing record so co-located data survives: the
-    // api_key, the friendly-display `user` block, AND any unknown/foreign
-    // keys another CLI wrote (carried on a hidden symbol slot by spread).
-    // Only the `oauth` block is overwritten here.
-    return { ...existing, oauth };
-  });
+      if (refreshed !== undefined && !sameOAuthGrant(existing.oauth, refreshed)) {
+        throw ErrLoginChanged();
+      }
+      const oauth: OAuthTokens =
+        refreshed !== undefined
+          ? { ...existing.oauth, ...tokens, ...oauthIdentity() }
+          : { ...tokens, ...oauthIdentity(), login_id: randomUUID() };
+      return { ...existing, oauth };
+    },
+    undefined,
+    { signal: opts.signal },
+  );
 }
 
 /** Persist a verified fresh OAuth login while preserving cross-CLI fields. */
-export async function persistFreshOAuth(tokens: OAuthTokens, expected: string): Promise<void> {
-  await persistOAuth(tokens, expected);
+export async function persistFreshOAuth(
+  tokens: OAuthTokens,
+  expected: string,
+  opts: { signal?: AbortSignal } = {},
+): Promise<void> {
+  await persistOAuth(tokens, expected, opts);
 }
 
 /**
@@ -807,10 +841,14 @@ export async function persistVerifiedOAuthSession(
   tokens: OAuthTokens,
   user: StoredUserInfo,
   expected: string,
+  opts: { signal?: AbortSignal } = {},
 ): Promise<string> {
   const loginId = randomUUID();
-  await updateStore(expected, (read) =>
-    verifiedSession({ ...tokens, login_id: loginId }, user, read),
+  await updateStore(
+    expected,
+    (read) => verifiedSession({ ...tokens, login_id: loginId }, user, read),
+    undefined,
+    opts,
   );
   return loginId;
 }

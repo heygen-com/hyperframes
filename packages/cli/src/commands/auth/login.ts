@@ -118,8 +118,7 @@ async function runDeviceLogin(deviceFlag: boolean): Promise<void> {
     await import("../../telemetry/index.js");
   trackAuthLoginStarted("device");
 
-  const pending = await readPendingDeviceLogin();
-  const started = pending?.started ?? (await storeGeneration());
+  const { pending, started } = await resolveDeviceStart(trackAuthLoginFailed);
   let tokens: OAuthTokens | null;
   try {
     tokens = await deviceTokens(pending, started);
@@ -136,6 +135,24 @@ async function runDeviceLogin(deviceFlag: boolean): Promise<void> {
   trackAuthLoginCompleted("device", who?.distinctId);
   const identity = userDisplayName(toStoredUserInfo(user)) ?? "(unknown user)";
   console.log(c.success(`✓ Signed in as ${terminalText(identity)}.`));
+}
+
+async function resolveDeviceStart(
+  trackFailure: (method: "device", reason: "flow_error") => void,
+): Promise<{ pending: PendingDeviceLogin | null; started: string }> {
+  const pending = await readPendingDeviceLogin();
+  const current = await storeGeneration();
+  if (pending && pending.started !== current) {
+    await clearPendingDeviceLogin();
+    trackFailure("device", "flow_error");
+    console.error(
+      c.error(
+        "Your stored credentials changed since this device code was issued. Run `hyperframes auth login` again to start a new code.",
+      ),
+    );
+    failCommand();
+  }
+  return { pending, started: pending?.started ?? current };
 }
 
 async function verifyAndSaveDeviceSession(

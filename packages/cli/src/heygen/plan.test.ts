@@ -13,17 +13,23 @@ const signIn = vi.hoisted(() => ({
   hints: [] as unknown[],
   stored: [] as unknown[],
   expectedGenerations: [] as unknown[],
+  persistOpts: [] as unknown[],
   revoked: [] as unknown[],
   persistError: undefined as unknown,
   whileWaiting: undefined as (() => void) | undefined,
   options: [] as string[],
 }));
 vi.mock("../auth/resolver.js", () => ({
-  resolveCredential: async () => ({ type: "oauth", access_token: "t", source: signIn.source }),
+  resolveCredential: async () => ({
+    type: "oauth",
+    access_token: "t",
+    source: signIn.source,
+    storeGeneration: "gen-from-resolver",
+  }),
   envCredentialVar: (source: string) => (source.startsWith("env") ? "HEYGEN_API_KEY" : undefined),
 }));
 vi.mock("../auth/store.js", () => ({
-  storeGeneration: async () => "gen-before-plan-signin",
+  storeGeneration: async () => "gen-fallback-after-resolve",
 }));
 vi.mock("../auth/client.js", () => ({
   AuthClient: class {
@@ -38,8 +44,9 @@ vi.mock("../auth/oauth.js", () => ({
     if (opts.persist !== false) signIn.stored.push("by the flow");
     return { tokens: { access_token: "own", refresh_token: "own_rt" } };
   },
-  persistFreshOAuth: async (tokens: unknown, expected: unknown) => {
+  persistFreshOAuth: async (tokens: unknown, expected: unknown, opts?: unknown) => {
     signIn.expectedGenerations.push(expected);
+    signIn.persistOpts.push(opts);
     if (signIn.persistError) throw signIn.persistError;
     signIn.stored.push(tokens);
   },
@@ -77,6 +84,7 @@ afterEach(() => {
     hints: [],
     stored: [],
     expectedGenerations: [],
+    persistOpts: [],
     revoked: [],
     persistError: undefined,
     whileWaiting: undefined,
@@ -303,7 +311,8 @@ describe("a team member's checkout", () => {
     expect(await signInToOwnSpace(60_000, stop, switching)).toBe(true);
     expect(signIn.hints).toEqual(["me0123"]);
     expect(signIn.stored).toEqual([{ access_token: "own", refresh_token: "own_rt" }]);
-    expect(signIn.expectedGenerations).toEqual(["gen-before-plan-signin"]);
+    expect(signIn.expectedGenerations).toEqual(["gen-from-resolver"]);
+    expect(signIn.persistOpts).toEqual([{ signal: stop }]);
     expect(switching).toHaveBeenCalledOnce();
     signedInAs("team-space");
     expect(await signInToOwnSpace(60_000, stop, switching)).toBe(false);
@@ -314,7 +323,7 @@ describe("a team member's checkout", () => {
     signIn.persistError = new Error("Your HeyGen login changed while this command ran");
     const switching = vi.fn();
     await expect(signInToOwnSpace(60_000, stop, switching)).rejects.toThrow(/login changed/);
-    expect(signIn.expectedGenerations).toEqual(["gen-before-plan-signin"]);
+    expect(signIn.expectedGenerations).toEqual(["gen-from-resolver"]);
     expect(signIn.revoked).toEqual(["own", "own_rt"]);
     expect(switching).not.toHaveBeenCalled();
   });

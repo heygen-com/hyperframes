@@ -351,6 +351,37 @@ describe("auth/oauth", () => {
       expect(spyFetch).not.toHaveBeenCalled();
     });
 
+    it("commits a rotated refresh and preserves an unrelated api_key written during the refresh", async () => {
+      await writeStore({
+        oauth: {
+          access_token: "old_at",
+          refresh_token: "rt_1",
+          expires_at: "2026-01-01T00:00:00Z",
+          login_id: "login-a",
+        },
+      });
+      const started = await storeGeneration();
+      const fetchImpl = (async () => {
+        await updateStore(started, async (read) => ({
+          ...(await read()).credentials,
+          api_key: "hg_concurrent_key",
+        }));
+        return new Response(
+          JSON.stringify({ access_token: "rotated_at", refresh_token: "rt_2", expires_in: 3600 }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }) as unknown as typeof fetch;
+
+      await refreshTokens("rt_1", { fetchImpl, expectedGeneration: started });
+      const { credentials } = await readStore();
+      expect(credentials.api_key).toBe("hg_concurrent_key");
+      expect(credentials.oauth).toMatchObject({
+        access_token: "rotated_at",
+        refresh_token: "rt_2",
+        login_id: "login-a",
+      });
+    });
+
     it("leaves a login that replaced the refreshed one untouched", async () => {
       const login = {
         oauth: { access_token: "b_at", refresh_token: "b_rt" },

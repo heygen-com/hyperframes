@@ -89,6 +89,49 @@ it("keeps a newer sign-in that finished while logout was revoking the previous s
   expect((await readStore()).credentials.oauth?.access_token).toBe("new_at");
 });
 
+it("still clears the revoked session when a background refresh rotated the same login_id", async () => {
+  await writeStore({
+    oauth: { access_token: "old_at", refresh_token: "old_rt", login_id: "same-login" },
+  });
+  let ran = false;
+  revokeHook.whileRevoking = async () => {
+    if (ran) return;
+    ran = true;
+    await updateStore(await storeGeneration(), async () => ({
+      oauth: { access_token: "refreshed_at", refresh_token: "rotated_rt", login_id: "same-login" },
+    }));
+  };
+
+  const cmd = (await import("./logout.js")).default;
+  await (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
+    args: { yes: true },
+  });
+
+  expect((await readStore()).source).toBe("absent");
+});
+
+it("does not wipe a new api_key added during full logout even when oauth keeps the same login_id", async () => {
+  await writeStore({
+    oauth: { access_token: "old_at", refresh_token: "old_rt", login_id: "same-login" },
+  });
+  let ran = false;
+  revokeHook.whileRevoking = async () => {
+    if (ran) return;
+    ran = true;
+    await updateStore(await storeGeneration(), async (read) => ({
+      ...(await read()).credentials,
+      api_key: "hg_added_during_logout",
+    }));
+  };
+
+  const cmd = (await import("./logout.js")).default;
+  await expect(
+    (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({ args: { yes: true } }),
+  ).rejects.toThrow(CliRuntimeError);
+
+  expect((await readStore()).credentials.api_key).toBe("hg_added_during_logout");
+});
+
 it("keeps a newer OAuth login during --keep-api-key logout", async () => {
   await writeStore({
     api_key: "hg_keep",

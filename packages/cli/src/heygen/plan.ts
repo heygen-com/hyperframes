@@ -99,7 +99,7 @@ export async function signInToOwnSpace(
 ): Promise<boolean> {
   const credential = await refreshIfNeeded(await resolveCredential());
   if (credential.type !== "oauth" || envCredentialVar(credential.source)) return false;
-  const started = await storeGeneration();
+  const started = credential.storeGeneration ?? (await storeGeneration());
   const { username } = await new AuthClient().getCurrentUser(credential);
   if (!username) return false;
   const { tokens } = await startAuthorizationCodeFlow({
@@ -110,7 +110,7 @@ export async function signInToOwnSpace(
   });
   try {
     stop.throwIfAborted();
-    await persistFreshOAuth(tokens, started);
+    await persistFreshOAuth(tokens, started, { signal: stop });
   } catch (err) {
     await revokeTokens(tokens.access_token, { token_type_hint: "access_token" });
     if (tokens.refresh_token) {
