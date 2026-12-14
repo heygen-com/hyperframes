@@ -147,7 +147,10 @@ describe("HyperframesPlayer parent-frame media", () => {
   type PlayerElement = HTMLElement & {
     play: () => void;
     pause: () => void;
-    seek: (t: number) => void;
+    seek: (t: number, options?: { keepPlaying?: boolean }) => void;
+    readonly iframeElement: HTMLIFrameElement;
+    readonly currentTime: number;
+    readonly paused: boolean;
     _audioOwner?: "runtime" | "parent";
     _promoteToParentProxy?: () => void;
     _ready?: boolean;
@@ -278,6 +281,61 @@ describe("HyperframesPlayer parent-frame media", () => {
 
     player.pause();
     expect(mockAudio.pause).toHaveBeenCalled();
+  });
+
+  it("holds parent audio while waiting and resumes at the runtime's time after a seek", async () => {
+    const starts: number[] = [];
+    const error = vi.fn();
+    player.addEventListener("playbackerror", error);
+    mockAudio.play.mockImplementation(async () => {
+      starts.push(mockAudio.currentTime);
+      mockAudio.paused = false;
+      if (starts.length === 1) throw new DOMException("interrupted", "AbortError");
+    });
+    mockAudio.pause.mockImplementation(() => {
+      mockAudio.paused = true;
+    });
+    player.setAttribute("audio-src", "tone.mp3");
+    document.body.appendChild(player);
+    player._promoteToParentProxy?.();
+    const state = (playSeq: number, currentTime: number, buffering: boolean) =>
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: player.iframeElement.contentWindow,
+          data: {
+            source: "hf-preview",
+            type: "state",
+            isPlaying: true,
+            playSeq,
+            currentTime,
+            buffering,
+          },
+        }),
+      );
+
+    player.play();
+    state(1, 0, true);
+    state(1, 0, true);
+    expect(player.paused).toBe(false);
+    expect(mockAudio.paused).toBe(true);
+
+    player.seek(4, { keepPlaying: true });
+    player.seek(5, { keepPlaying: true });
+    state(1, 0, false);
+    state(2, 4, true);
+    expect(player.currentTime).toBe(5);
+    expect(starts).toEqual([0]);
+    state(3, 5.125, false);
+    expect(starts).toEqual([0, mediaElementTime(5.125)]);
+    await Promise.resolve();
+    expect(error).not.toHaveBeenCalled();
+
+    mockAudio.play.mockRejectedValueOnce(new DOMException("blocked", "NotAllowedError"));
+    state(3, 5.25, true);
+    state(3, 5.25, false);
+    state(3, 5.25, true);
+    await Promise.resolve();
+    expect(error).toHaveBeenCalledOnce();
   });
 
   it("hands audio back to the iframe and pauses the proxy as soon as the source changes", () => {

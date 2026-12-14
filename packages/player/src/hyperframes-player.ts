@@ -254,7 +254,7 @@ class HyperframesPlayer extends HTMLElement {
       getVolume: () => this._volume,
       getPlaybackRate: () => this.playbackRate,
       getCurrentTime: () => this._currentTime,
-      isPaused: () => this._paused,
+      isPaused: () => this._paused || this._buffering,
       setFrameMuted: (muted) => this._sendControl("set-media-output-muted", { muted }),
     });
 
@@ -542,8 +542,8 @@ class HyperframesPlayer extends HTMLElement {
         queuedForReady = true;
       }
     }
-    if (this._media.audioOwner === "parent") this._media.playAll();
-    else this._media.primeAll();
+    if (this._media.audioOwner === "runtime") this._media.primeAll();
+    else if (!this._buffering) this._media.playAll();
     const sealedAudio = this._sealedAudio();
     if (sealedAudio) sealedAudio.play();
     else if (this._parentAudioLoad) this._openTapContext();
@@ -611,7 +611,7 @@ class HyperframesPlayer extends HTMLElement {
         this._media.seekAll(timeInSeconds);
       }
     }
-    this._holdLocalPause();
+    if (!playOn) this._holdLocalPause();
     this.controlsApi?.updatePlaying(false);
     this.controlsApi?.updateTime(this._currentTime, this._duration);
     if (playOn) this._play(false);
@@ -1210,7 +1210,7 @@ class HyperframesPlayer extends HTMLElement {
   /** Paused here before the runtime hears it: a playing state it already sent must not undo this. */
   private _holdLocalPause(): void {
     this._paused = true;
-    this._buffering = false;
+    this._setBuffering(false);
     this._awaitingPauseUntilMs = performance.now() + PLAY_START_GRACE_MS;
     this._clearAwaitingPlay();
   }
@@ -1567,7 +1567,7 @@ class HyperframesPlayer extends HTMLElement {
         this._currentTime = currentTime;
         this._setDuration(duration);
         this._paused = paused;
-        this._buffering = buffering === true;
+        this._setBuffering(buffering === true);
         this._lastUpdateMs = lastUpdateMs;
       },
       getShaderLoadingMode: () => getShaderModeFromElement(this),
@@ -1596,7 +1596,6 @@ class HyperframesPlayer extends HTMLElement {
         this._onRuntimeTimelineReady(duration, assetsReady),
       onStaticComposition: (read) => this._onStaticComposition(read),
       onFrameError: (message) => this.probe.reportFrameError(message),
-      setBuffering: (buffering) => this._setBuffering(buffering),
       setRuntimeFps: (fps) => {
         this._runtimeFps = fps;
       },
@@ -1732,6 +1731,7 @@ class HyperframesPlayer extends HTMLElement {
   }
 
   private _setBuffering(buffering: boolean): void {
+    this._buffering = buffering;
     if (buffering) {
       if (this._bufferingShowTimer !== null || this.hasAttribute(BUFFERING_ATTR)) return;
       this._bufferingShowTimer = setTimeout(() => {

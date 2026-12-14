@@ -111,15 +111,17 @@ function olderRuntimeBounds(
 }
 
 function mirrorParentMedia(
-  callbacks: PlaybackStateCallbacks,
-  wasPlaying: boolean,
-  nextPaused: boolean,
-  currentTime: number,
+  media: ParentMediaManager,
+  current: PlaybackState,
+  next: PlaybackState,
 ): void {
-  if (callbacks.media.audioOwner !== "parent") return;
-  if (wasPlaying && nextPaused) callbacks.media.pauseAll();
-  else if (!wasPlaying && !nextPaused) callbacks.media.playAll();
-  callbacks.media.mirrorTime(currentTime);
+  if (media.audioOwner !== "parent") return;
+  if (next.paused || next.buffering) {
+    if (!current.paused && !current.buffering) return media.pauseAll();
+  } else if (current.buffering) {
+    return media.scrubAll(next.currentTime);
+  } else if (current.paused) media.playAll();
+  media.mirrorTime(next.currentTime);
 }
 
 function reportTime(
@@ -138,37 +140,27 @@ function reportTime(
   callbacks.dispatchEvent(new CustomEvent("timeupdate", { detail: { currentTime } }));
 }
 
-function isStalePrePlayState(data: RuntimeStateData, current: PlaybackState, now: number): boolean {
+function isStalePrePlayState(
+  data: RuntimeStateData,
+  current: PlaybackState,
+  now: number,
+  completedPlayback: boolean,
+): boolean {
   const awaitingSeq = current.awaitingPlaySeq ?? 0;
-  if (awaitingSeq <= 0) return false;
+  if (!awaitingSeq) return false;
   if (typeof data.playSeq === "number") return data.playSeq < awaitingSeq;
-  return current.awaitingPlayUntilMs !== undefined && current.awaitingPlayUntilMs > now;
+  return !data.isPlaying && !completedPlayback && (current.awaitingPlayUntilMs ?? 0) > now;
 }
 
-/** A state the runtime sent before the player's last play, pause or seek reached it, for at most the grace. */
+/** A state the runtime sent before the player's last play, pause or seek reached it. */
 function isStaleState(
   data: RuntimeStateData,
   current: PlaybackState,
   now: number,
   completedPlayback: boolean,
 ): boolean {
-  if (!data.isPlaying) return !completedPlayback && isStalePrePlayState(data, current, now);
-  return current.paused && (current.awaitingPauseUntilMs ?? 0) > now;
-}
-
-function nextAwaitingPlay(
-  data: RuntimeStateData,
-  current: PlaybackState,
-  completedPlayback: boolean,
-): { awaitingPlaySeq: number; awaitingPlayUntilMs: number } {
-  const awaitingSeq = current.awaitingPlaySeq ?? 0;
-  if (!completedPlayback && typeof data.playSeq === "number" && data.playSeq < awaitingSeq) {
-    return {
-      awaitingPlaySeq: awaitingSeq,
-      awaitingPlayUntilMs: current.awaitingPlayUntilMs ?? 0,
-    };
-  }
-  return { awaitingPlaySeq: 0, awaitingPlayUntilMs: 0 };
+  if (data.isPlaying && current.paused) return (current.awaitingPauseUntilMs ?? 0) > now;
+  return isStalePrePlayState(data, current, now, completedPlayback);
 }
 
 function restartLoopedPlayback(
@@ -184,6 +176,7 @@ function restartLoopedPlayback(
     ...current,
     currentTime: loopStart,
     paused: false,
+    buffering: false,
     enteringRange: true,
     awaitingPlaySeq: typeof nextSeq === "number" ? nextSeq : (current.awaitingPlaySeq ?? 0),
     awaitingPlayUntilMs: now + PLAY_START_GRACE_MS,
@@ -223,13 +216,14 @@ export function applyRuntimeStateMessage(
     currentTime,
     paused: nextPaused,
     enteringRange: bounds.entering,
-    ...nextAwaitingPlay(data, current, completedPlayback),
+    awaitingPlaySeq: 0,
+    awaitingPlayUntilMs: 0,
     awaitingPauseUntilMs: 0,
     buffering: data.buffering === true && !nextPaused,
   };
   if (wasPlaying && (nextPaused || completedPlayback)) callbacks.onRuntimeStopped?.();
 
-  mirrorParentMedia(callbacks, wasPlaying, nextPaused, currentTime);
+  if (!completedPlayback) mirrorParentMedia(callbacks.media, current, next);
   reportTime(callbacks, current, next, nextPaused, currentTime, now);
   announceRuntimeChanges(callbacks, current, next, completedPlayback);
 
