@@ -3,12 +3,14 @@ import * as acornWalk from "acorn-walk";
 // acorn ESTree nodes are structurally untyped; mirror gsapParserAcorn.ts.
 type Node = any;
 
-/** Timeline methods the parser reads, or that add no child. */
+/** Timeline methods the parser reads, or that add no child. call() and add() end certainty where they run. */
 const READ_METHODS = new Set([
   "set",
   "to",
   "from",
   "fromTo",
+  "call",
+  "add",
   "addLabel",
   "eventCallback",
   "pause",
