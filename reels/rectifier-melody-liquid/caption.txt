@@ -1,0 +1,15 @@
+3-phase bridge rectifier: six thyristors, one melody 🎵
+
+Ever wonder what the gate pulses of a 3-phase thyristor bridge would sound like if every pulse were a note?
+
+Here is how it unfolds step by step:
+1. A 3-phase bridge: three sources 120 degrees apart feed six thyristors and one DC load. Every gate pulse plays a note, one note per thyristor.
+2. One gate pulse every 60 degrees, in the order T1, T2, T3, T4, T5, T6: six notes per cycle, so the hook repeats.
+3. The output follows the highest line voltage: six humps per cycle, so the ripple is 6 x 50 = 300 Hz.
+4. Delay every pulse by the firing angle alpha and the average falls as cos(alpha): at alpha = 60 degrees it is half, and the melody swings late with it.
+
+The firing angle is how a controlled rectifier sets its DC voltage, with no moving parts.
+
+Pop quiz: at what firing angle alpha is the average DC output 0.866 of its maximum? 👇
+
+#powerelectronics #rectifier #thyristor #electricalengineering #MAEAcademy
