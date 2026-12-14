@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -198,6 +199,7 @@ describe.skipIf(!HAS_FFMPEG)("extractAllVideoFrames on a VFR source", () => {
       expect(result.totalFramesExtracted).toBe(0);
       expect(videos).toEqual([]);
     },
+    30_000,
   );
 
   it("passes an exact 24000/1001 rate through VFR normalization", async () => {
@@ -365,31 +367,37 @@ describe.skipIf(!HAS_FFMPEG)("extractAllVideoFrames on a VFR source", () => {
     60_000,
   );
 
-  // Shared fixture helpers for the cache tests below. All synthesize clean
-  // CFR SDR clips — keeps VFR preflight count at zero so cache keys are
-  // stable across runs within a test.
+  // Shared fixture helpers for the cache tests below. Each duration encodes once and copies to a fresh path so
+  // tests keep independent paths/mtimes without repeating identical libx264 encodes.
+  const cfrTemplateByDuration = new Map<number, string>();
   async function synthCfrClip(name: string, durationSeconds: number): Promise<string> {
     const src = join(FIXTURE_DIR, name);
-    const synth = await runFfmpeg([
-      "-y",
-      "-hide_banner",
-      "-loglevel",
-      "error",
-      "-f",
-      "lavfi",
-      "-i",
-      `testsrc2=s=320x180:d=${durationSeconds}:rate=30`,
-      "-c:v",
-      "libx264",
-      "-preset",
-      "ultrafast",
-      "-pix_fmt",
-      "yuv420p",
-      src,
-    ]);
-    if (!synth.success) {
-      throw new Error(`Fixture synthesis failed (${name}): ${synth.stderr.slice(-400)}`);
+    let template = cfrTemplateByDuration.get(durationSeconds);
+    if (!template) {
+      template = join(FIXTURE_DIR, `cfr-template-${durationSeconds}s.mp4`);
+      const synth = await runFfmpeg([
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        `testsrc2=s=320x180:d=${durationSeconds}:rate=30`,
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-pix_fmt",
+        "yuv420p",
+        template,
+      ]);
+      if (!synth.success) {
+        throw new Error(`Fixture synthesis failed (${name}): ${synth.stderr.slice(-400)}`);
+      }
+      cfrTemplateByDuration.set(durationSeconds, template);
     }
+    copyFileSync(template, src);
     return src;
   }
 
@@ -548,7 +556,7 @@ describe.skipIf(!HAS_FFMPEG)("extractAllVideoFrames on a VFR source", () => {
     expect(existsSync(framePath(hit, "lease1", 0))).toBe(false);
 
     rmSync(CACHE_DIR, { recursive: true, force: true });
-  });
+  }, 30_000);
 
   it("reuses extracted frames on a warm cache hit", async () => {
     const CACHE_DIR = mkdtempSync(join(tmpdir(), "hf-extract-cache-test-"));

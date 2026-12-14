@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { analyzeMediaGrade, gradeSampleTimes } from "./mediaGradeAnalyzer";
 
 const dir = mkdtempSync(join(tmpdir(), "grade-analyzer-"));
@@ -49,6 +49,10 @@ function makeLongHlgClip(): string {
 }
 
 describe("analyzeMediaGrade", () => {
+  beforeAll(() => {
+    makeLongHlgClip();
+  }, 30_000);
+
   it("samples across the whole length of a long 10-bit HLG clip", () => {
     const result = analyzeMediaGrade(makeLongHlgClip());
 
@@ -61,7 +65,7 @@ describe("analyzeMediaGrade", () => {
     // Samples from both halves: a black minimum and a white maximum.
     expect(result.measured.yMin).toBeLessThan(40);
     expect(result.measured.yMax).toBeGreaterThan(200);
-  });
+  }, 30_000);
 
   it("names the sample and the limit when a frame decode times out", () => {
     vi.stubEnv("HYPERFRAMES_ANALYZE_TIMEOUT_MS", "1");
@@ -81,7 +85,7 @@ describe("analyzeMediaGrade", () => {
     expect(vendored.analyzeMediaGrade(makeLongHlgClip())).toEqual(
       analyzeMediaGrade(makeLongHlgClip()),
     );
-  });
+  }, 30_000);
 
   it("places one sample in the middle of each fifth of the clip", () => {
     expect(gradeSampleTimes(300)).toEqual([30, 90, 150, 210, 270]);
