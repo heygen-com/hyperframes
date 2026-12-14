@@ -1,10 +1,12 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -198,6 +200,7 @@ describe.skipIf(!HAS_FFMPEG)("extractAllVideoFrames on a VFR source", () => {
       expect(result.totalFramesExtracted).toBe(0);
       expect(videos).toEqual([]);
     },
+    30_000,
   );
 
   it("passes an exact 24000/1001 rate through VFR normalization", async () => {
@@ -365,31 +368,46 @@ describe.skipIf(!HAS_FFMPEG)("extractAllVideoFrames on a VFR source", () => {
     60_000,
   );
 
-  // Shared fixture helpers for the cache tests below. All synthesize clean
-  // CFR SDR clips — keeps VFR preflight count at zero so cache keys are
-  // stable across runs within a test.
+  // Shared fixture helpers for the cache tests below. Each duration encodes once via a single-writer
+  // promise cache, stages into a unique temp path, and aborts/awaits any in-flight encode in afterEach.
+  const cfrTemplates = createCfrTemplateCache({
+    dir: FIXTURE_DIR,
+    timeoutMs: 25_000,
+    encode: async (durationSeconds, outPath, signal, timeoutMs) => {
+      const synth = await runFfmpeg(
+        [
+          "-y",
+          "-hide_banner",
+          "-loglevel",
+          "error",
+          "-f",
+          "lavfi",
+          "-i",
+          `testsrc2=s=320x180:d=${durationSeconds}:rate=30`,
+          "-c:v",
+          "libx264",
+          "-preset",
+          "ultrafast",
+          "-pix_fmt",
+          "yuv420p",
+          outPath,
+        ],
+        { signal, timeout: timeoutMs },
+      );
+      if (!synth.success) {
+        throw new Error(
+          `Fixture synthesis failed (${durationSeconds}s): ${synth.stderr.slice(-400)}`,
+        );
+      }
+    },
+  });
+  afterEach(async () => {
+    await cfrTemplates.abortInFlight();
+  });
   async function synthCfrClip(name: string, durationSeconds: number): Promise<string> {
     const src = join(FIXTURE_DIR, name);
-    const synth = await runFfmpeg([
-      "-y",
-      "-hide_banner",
-      "-loglevel",
-      "error",
-      "-f",
-      "lavfi",
-      "-i",
-      `testsrc2=s=320x180:d=${durationSeconds}:rate=30`,
-      "-c:v",
-      "libx264",
-      "-preset",
-      "ultrafast",
-      "-pix_fmt",
-      "yuv420p",
-      src,
-    ]);
-    if (!synth.success) {
-      throw new Error(`Fixture synthesis failed (${name}): ${synth.stderr.slice(-400)}`);
-    }
+    const template = await cfrTemplates.get(durationSeconds);
+    copyFileSync(template, src);
     return src;
   }
 
@@ -548,7 +566,7 @@ describe.skipIf(!HAS_FFMPEG)("extractAllVideoFrames on a VFR source", () => {
     expect(existsSync(framePath(hit, "lease1", 0))).toBe(false);
 
     rmSync(CACHE_DIR, { recursive: true, force: true });
-  });
+  }, 30_000);
 
   it("reuses extracted frames on a warm cache hit", async () => {
     const CACHE_DIR = mkdtempSync(join(tmpdir(), "hf-extract-cache-test-"));
@@ -1470,6 +1488,161 @@ describe
       expect(psnrOf(accurate, reference.framePaths.get(30)!)).toBeLessThan(25);
     });
   });
+
+function createCfrTemplateCache(opts: {
+  dir: string;
+  timeoutMs: number;
+  encode: (
+    durationSeconds: number,
+    outPath: string,
+    signal: AbortSignal,
+    timeoutMs: number,
+  ) => Promise<void>;
+}) {
+  const byDuration = new Map<number, Promise<string>>();
+  const active = new Map<AbortController, Promise<void>>();
+  let attempt = 0;
+
+  function get(durationSeconds: number): Promise<string> {
+    const existing = byDuration.get(durationSeconds);
+    if (existing) return existing;
+
+    const controller = new AbortController();
+    const staging = join(opts.dir, `cfr-template-${durationSeconds}s-${++attempt}.tmp.mp4`);
+    const target = join(opts.dir, `cfr-template-${durationSeconds}s.mp4`);
+    const timer = setTimeout(
+      () => controller.abort(new Error("fixture encode timed out")),
+      opts.timeoutMs,
+    );
+    timer.unref();
+
+    const task = (async () => {
+      try {
+        await opts.encode(durationSeconds, staging, controller.signal, opts.timeoutMs);
+        if (controller.signal.aborted) {
+          throw new Error(`Fixture synthesis aborted (${durationSeconds}s)`);
+        }
+        renameSync(staging, target);
+        return target;
+      } catch (err) {
+        if (byDuration.get(durationSeconds) === task) {
+          byDuration.delete(durationSeconds);
+        }
+        rmSync(staging, { force: true });
+        throw err;
+      } finally {
+        clearTimeout(timer);
+        active.delete(controller);
+      }
+    })();
+
+    const settled = task.then(
+      () => undefined,
+      () => undefined,
+    );
+    active.set(controller, settled);
+    byDuration.set(durationSeconds, task);
+    return task;
+  }
+
+  async function abortInFlight(): Promise<void> {
+    if (active.size === 0) return;
+    const pending = [...active.entries()];
+    for (const [controller] of pending) {
+      controller.abort(new Error("aborted after test ended"));
+    }
+    await Promise.all(pending.map(([, settled]) => settled));
+  }
+
+  return { get, abortInFlight };
+}
+
+describe("createCfrTemplateCache", () => {
+  it("deduplicates concurrent encodes and prevents overlapping writers after an aborted attempt", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-cfr-cache-"));
+    try {
+      let running = 0;
+      let maxConcurrent = 0;
+      const seenPaths: string[] = [];
+
+      const cache = createCfrTemplateCache({
+        dir,
+        timeoutMs: 5_000,
+        encode: async (_duration, outPath, signal) => {
+          running += 1;
+          maxConcurrent = Math.max(maxConcurrent, running);
+          seenPaths.push(outPath);
+          try {
+            if (seenPaths.length === 1) {
+              // Write partial bytes before waiting so the test verifies cleanup of real partial output.
+              writeFileSync(outPath, "partial");
+              await new Promise<void>((resolve) => {
+                signal.addEventListener("abort", () => resolve(), { once: true });
+              });
+              // Resolve normally after cancellation to verify an aborted encode cannot publish into target.
+              return;
+            }
+            writeFileSync(outPath, "ok");
+          } finally {
+            running -= 1;
+          }
+        },
+      });
+
+      const first = cache.get(1);
+      const shared = cache.get(1);
+      expect(shared).toBe(first);
+      expect(seenPaths).toHaveLength(1);
+      expect(existsSync(seenPaths[0]!)).toBe(true);
+
+      // Simulate Vitest timing out the first test while its encoder is still active:
+      // afterEach aborts and awaits the first writer before the next test starts.
+      const firstError = first.catch((e: Error) => e.message);
+      await cache.abortInFlight();
+      expect(await firstError).toContain("aborted");
+      expect(running).toBe(0);
+      expect(existsSync(seenPaths[0]!)).toBe(false);
+      expect(existsSync(join(dir, "cfr-template-1s.mp4"))).toBe(false);
+
+      const secondPath = await cache.get(1);
+      expect(readFileSync(secondPath, "utf8")).toBe("ok");
+      expect(maxConcurrent).toBe(1);
+      expect(seenPaths).toHaveLength(2);
+      expect(seenPaths[0]).not.toBe(seenPaths[1]);
+      expect(existsSync(seenPaths[0]!)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("aborts a stalled encoder at timeoutMs and evicts the failed cache entry", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-cfr-timeout-"));
+    try {
+      let calls = 0;
+      const cache = createCfrTemplateCache({
+        dir,
+        timeoutMs: 50,
+        encode: async (_duration, outPath, signal) => {
+          calls += 1;
+          if (calls === 1) {
+            await new Promise<void>((resolve) => {
+              signal.addEventListener("abort", () => resolve(), { once: true });
+            });
+            throw new Error("timed out");
+          }
+          writeFileSync(outPath, "recovered");
+        },
+      });
+
+      await expect(cache.get(2)).rejects.toThrow("timed out");
+      const recovered = await cache.get(2);
+      expect(readFileSync(recovered, "utf8")).toBe("recovered");
+      expect(calls).toBe(2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
 
 function psnrOf(a: string, b: string): number {
   const { stderr } = spawnSync("ffmpeg", [
