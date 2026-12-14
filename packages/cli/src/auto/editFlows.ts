@@ -1,5 +1,5 @@
 // Where a value goes: what an expression can hand over, where it is read as a key, and where its members are read.
-import { type Ast, isAst, isFunctionNode, nameOf } from "./editScope.js";
+import { type Ast, isAst, isFunctionNode, nameOf, settingsAt } from "./editScope.js";
 
 export const ITERATES = new Set(
   "forEach map filter some every find findIndex findLast findLastIndex flatMap reduce reduceRight".split(
@@ -30,9 +30,8 @@ export type Settings = Map<string, number[]>;
 function objectArgs(call: Ast, settings: Settings): unknown[] {
   const [name, args] = [calleeName(call), call.arguments as unknown[]];
   if (name === "assign") return args.slice(1);
-  return [...(settings.get(name) ?? []), ...(name === "defineProperties" ? [1] : [])].map(
-    (at) => args[at],
-  );
+  const at = settingsAt(name, args, settings.get(name) ?? []);
+  return [...at, ...(name === "defineProperties" ? [1] : [])].map((k) => args[k]);
 }
 
 export function calleeName(call: Ast): string {

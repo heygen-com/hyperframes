@@ -16,6 +16,7 @@ import {
   patternLeaves,
   scopeFor,
   scopeOf,
+  settingsAt,
 } from "./editScope.js";
 import {
   Aliases,
@@ -1180,7 +1181,10 @@ function tweenSet(target: unknown, key: string, value: unknown, frames: Frame[],
 function tweenWrites(call: Call, frames: Frame[], scan: Scan): void {
   const at = TWEEN_VARS.get(call.name);
   if (!at || call.callee.type !== "MemberExpression") return;
-  for (const vars of call.unknown ? call.args.slice(1) : at.map((k) => call.args[k])) {
+  const held = call.unknown
+    ? call.args.slice(1)
+    : settingsAt(call.name, call.args, at).map((k) => call.args[k]);
+  for (const vars of held) {
     const sets = tweenSets(vars);
     if (sets) for (const [key, value] of sets) tweenSet(call.args[0], key, value, frames, scan);
     else wroteInto(call.args[0], [ANY], [vars], frames, scan, true);

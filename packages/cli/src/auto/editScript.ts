@@ -36,6 +36,7 @@ import {
   patternLeaves,
   scopeFor,
   scopeOf,
+  settingsAt,
   sloppyScript,
   varsIn,
 } from "./editScope.js";
@@ -440,7 +441,7 @@ const writtenVars = (name: string, value: unknown) =>
     (value.elements as unknown[]).every(objectLiteral));
 
 function attrValue(name: string, value: unknown, node: Ast, into: Reach): void {
-  if (!NESTED_VARS.has(name)) return;
+  if (!NESTED_VARS.has(name) && !nestedKey(name)) return;
   if (!writtenVars(name, value))
     return void pin(into, name === "attr" ? ATTR_LIST : VARS_BUILT, node);
   if (name === "attr")
@@ -763,7 +764,8 @@ const VARS_AT = new Map<string, number[]>([
 function varsForms(node: Ast, call: Call, into: Reach, scopes: Set<string>[]): void {
   const at = VARS_AT.get(call.name) ?? [];
   if (at.length && call.unknown) return void pin(into, VARS_BUILT, node);
-  for (const vars of at.map((k) => call.args[k])) varsForm(vars, into, scopes);
+  for (const vars of settingsAt(call.name, call.args, at).map((k) => call.args[k]))
+    varsForm(vars, into, scopes);
 }
 
 function varsForm(vars: unknown, into: Reach, scopes: Set<string>[]): void {
