@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { promises as fs } from "node:fs";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -21,6 +21,22 @@ import {
 
 async function makeTmpDir(): Promise<string> {
   return fs.mkdtemp(join(tmpdir(), "hf-auth-store-"));
+}
+
+async function localOwner(
+  pid: number,
+  nonce = "11111111-1111-4111-8111-111111111111",
+): Promise<string> {
+  const host = hostname().replace(/[^a-zA-Z0-9._-]/g, "_") || "local";
+  const ns =
+    process.platform === "linux"
+      ? await fs
+          .readlink("/proc/self/ns/pid")
+          .then((raw) => raw.replace(/[^a-zA-Z0-9._-]/g, "_"))
+          .catch(() => "")
+      : "";
+  const scope = ns ? `${host}-${ns}` : host;
+  return `${pid}:0:${scope}:${nonce}`;
 }
 
 // POSIX file modes don't apply on Windows — `fs.chmod` only toggles the
@@ -97,7 +113,10 @@ describe("auth/store", () => {
   it("waits for a live owner however long it holds the lock, and takes it once that process is gone", async () => {
     const owner = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"]);
     try {
-      await fs.writeFile(`${path}.lock`, `${owner.pid}:held`);
+      await fs.writeFile(
+        `${path}.lock`,
+        await localOwner(owner.pid!, "11111111-1111-4111-8111-111111111101"),
+      );
       const long_ago = new Date(Date.now() - 600_000);
       await fs.utimes(`${path}.lock`, long_ago, long_ago);
       const write = updateStore(
@@ -124,7 +143,10 @@ describe("auth/store", () => {
     const dead = spawn(process.execPath, ["-e", "process.exit(0)"]);
     await once(dead, "exit");
     await writeStore({ api_key: "hg_count_0" }, path);
-    await fs.writeFile(`${path}.lock`, `${dead.pid}:crashed`);
+    await fs.writeFile(
+      `${path}.lock`,
+      await localOwner(dead.pid!, "11111111-1111-4111-8111-111111111102"),
+    );
 
     const logPath = join(dir, "lock.log");
     const storeModuleUrl = pathToFileURL(
@@ -414,7 +436,10 @@ describe("auth/store", () => {
 
     const dead = spawn(process.execPath, ["-e", "process.exit(0)"]);
     await once(dead, "exit");
-    await fs.writeFile(`${path}.lock`, `${dead.pid}:0:dead-lock`);
+    await fs.writeFile(
+      `${path}.lock`,
+      await localOwner(dead.pid!, "11111111-1111-4111-8111-111111111103"),
+    );
     await fs.writeFile(`${path}.lock.reclaim`, "");
     const longAgo = new Date(Date.now() - 3_600_000);
     await fs.utimes(`${path}.lock.reclaim`, longAgo, longAgo);
@@ -436,7 +461,10 @@ describe("auth/store", () => {
     await writeStore({ api_key: "hg_signed_in" }, path);
     const owner = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"]);
     try {
-      await fs.writeFile(`${path}.lock`, `${owner.pid}:0:held`);
+      await fs.writeFile(
+        `${path}.lock`,
+        await localOwner(owner.pid!, "11111111-1111-4111-8111-111111111104"),
+      );
       const clearing = deleteStore(path);
       const early = await Promise.race([
         clearing.then(() => "deleted"),
@@ -454,6 +482,71 @@ describe("auth/store", () => {
     await expect(
       updateStore(emptyGen, async () => ({ api_key: "hg_stale_after_delete" }), path),
     ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+  });
+
+  it.skipIf(!IS_POSIX)(
+    "deleteStore clears a mode-000 unreadable credential file to a readable tombstone",
+    async () => {
+      await writeStore({ api_key: "hg_unreadable" }, path);
+      await fs.chmod(path, 0o000);
+      try {
+        await deleteStore(path);
+      } finally {
+        await fs.chmod(path, 0o600).catch(() => {});
+      }
+      expect(await readStore(path)).toEqual({ credentials: {}, source: "absent" });
+      const onDisk = JSON.parse(await fs.readFile(path, "utf8")) as Record<string, unknown>;
+      expect(Object.keys(onDisk)).toEqual(["generation"]);
+    },
+  );
+
+  it.skipIf(!IS_POSIX)(
+    "releases the lock and allows subsequent writes even under a restrictive umask",
+    async () => {
+      const prevUmask = process.umask(0o777);
+      try {
+        const g0 = await storeGeneration(path);
+        const g1 = await updateStore(g0, async () => ({ api_key: "hg_umask_1" }), path);
+        await expect(fs.stat(`${path}.lock`)).rejects.toMatchObject({ code: "ENOENT" });
+        await updateStore(g1, async () => ({ api_key: "hg_umask_2" }), path);
+        expect((await readStore(path)).credentials.api_key).toBe("hg_umask_2");
+      } finally {
+        process.umask(prevUmask);
+      }
+    },
+  );
+
+  it("does not reclaim a dead PID lock from a foreign namespace or incomplete owner record", async () => {
+    const dead = spawn(process.execPath, ["-e", "process.exit(0)"]);
+    await once(dead, "exit");
+    await fs.writeFile(
+      `${path}.lock`,
+      `${dead.pid}:0:other-host-ns:11111111-1111-4111-8111-111111111105`,
+    );
+    const stop1 = new AbortController();
+    const foreign = updateStore(
+      await storeGeneration(path),
+      async () => ({ api_key: "hg_no" }),
+      path,
+      {
+        signal: stop1.signal,
+      },
+    );
+    await new Promise((r) => setTimeout(r, 60));
+    stop1.abort(new Error("foreign scope held"));
+    await expect(foreign).rejects.toThrow("foreign scope held");
+
+    await fs.writeFile(`${path}.lock`, `${dead.pid}:incomplete`);
+    const stop2 = new AbortController();
+    const incomplete = updateStore(
+      await storeGeneration(path),
+      async () => ({ api_key: "hg_no" }),
+      path,
+      { signal: stop2.signal },
+    );
+    await new Promise((r) => setTimeout(r, 60));
+    stop2.abort(new Error("incomplete owner held"));
+    await expect(incomplete).rejects.toThrow("incomplete owner held");
   });
 
   it("removes the pending credential temp file when fh.close() fails", async () => {
@@ -491,8 +584,12 @@ describe("auth/store", () => {
   it("never unlinks a dead .reclaim marker on a stale read and reports STORE_BUSY naming it", async () => {
     const dead = spawn(process.execPath, ["-e", "process.exit(0)"]);
     await once(dead, "exit");
-    await fs.writeFile(`${path}.lock`, `${dead.pid}:0:dead-lock`);
-    await fs.writeFile(`${path}.lock.reclaim`, `${dead.pid}:0:dead-reclaim`);
+    const deadReclaim = await localOwner(dead.pid!, "11111111-1111-4111-8111-111111111106");
+    await fs.writeFile(
+      `${path}.lock`,
+      await localOwner(dead.pid!, "11111111-1111-4111-8111-111111111107"),
+    );
+    await fs.writeFile(`${path}.lock.reclaim`, deadReclaim);
 
     await expect(
       updateStore(await storeGeneration(path), async () => ({ api_key: "hg_x" }), path),
@@ -501,7 +598,7 @@ describe("auth/store", () => {
       message: expect.stringContaining(`${path}.lock.reclaim`),
       hint: expect.stringContaining(`${path}.lock.reclaim`),
     });
-    expect(await fs.readFile(`${path}.lock.reclaim`, "utf8")).toBe(`${dead.pid}:0:dead-reclaim`);
+    expect(await fs.readFile(`${path}.lock.reclaim`, "utf8")).toBe(deadReclaim);
   });
 
   it("rechecks an abort signal at the lock boundary and never commits after abort", async () => {
@@ -509,7 +606,10 @@ describe("auth/store", () => {
     try {
       await writeStore({ api_key: "hg_kept" }, path);
       const started = await storeGeneration(path);
-      await fs.writeFile(`${path}.lock`, `${owner.pid}:held`);
+      await fs.writeFile(
+        `${path}.lock`,
+        await localOwner(owner.pid!, "11111111-1111-4111-8111-111111111101"),
+      );
       const stop = new AbortController();
       const pending = updateStore(started, async () => ({ api_key: "hg_aborted" }), path, {
         signal: stop.signal,
