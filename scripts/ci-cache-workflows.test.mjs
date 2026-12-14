@@ -310,7 +310,10 @@ test("flake-gate restores opencv-test-cache before rerunning changed test files"
   );
   assert.ok(opencvIndex >= 0, "flake-gate must invoke ./.github/actions/opencv-test-cache");
   assert.ok(opencvIndex < runIndex, "opencv-test-cache must run before flake-gate.mjs");
-  assert.equal(gate.steps[opencvIndex].if, "steps.plan.outputs.any == 'true'");
+  assert.equal(
+    gate.steps[opencvIndex].if,
+    "steps.plan.outputs.any == 'true' && steps.plan.outputs.opencv == 'true'",
+  );
 });
 
 // fails without the fix: test-support ran studio-server, aws-lambda, and gcp-cloud-run (~111 s)
