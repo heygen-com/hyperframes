@@ -1143,7 +1143,7 @@ export async function applyFaststart(
   inputPath: string,
   outputPath: string,
   signal?: AbortSignal,
-  config?: Partial<Pick<EngineConfig, "ffmpegProcessTimeout">>,
+  config?: Partial<Pick<EngineConfig, "ffmpegProcessTimeout">> & { consumeInput?: boolean },
   fps?: Fps,
   onSecondsWritten?: (seconds: number) => void,
 ): Promise<MuxResult> {
@@ -1151,7 +1151,10 @@ export async function applyFaststart(
   // WebM and MOV don't need it — skip the re-mux.
   if (/\.(webm|mov)$/i.test(outputPath)) {
     if (inputPath !== outputPath) {
-      moveWithoutSecondCopy(toWin32LongPath(inputPath), toWin32LongPath(outputPath));
+      const from = toWin32LongPath(inputPath);
+      const to = toWin32LongPath(outputPath);
+      if (config?.consumeInput) moveWithoutSecondCopy(from, to);
+      else copyFileSync(from, to);
     }
     return { success: true, outputPath, durationMs: 0 };
   }

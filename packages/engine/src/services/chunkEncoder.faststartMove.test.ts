@@ -16,6 +16,8 @@ vi.mock("fs", async (importOriginal) => {
 
 const { applyFaststart } = await import("./chunkEncoder.js");
 
+const consume = [undefined, { consumeInput: true }] as const;
+
 describe("applyFaststart for containers that skip the remux", () => {
   let dir: string;
 
@@ -38,7 +40,7 @@ describe("applyFaststart for containers that skip the remux", () => {
       actualFs.writeFileSync(input, "encoded-video");
       const inputInode = actualFs.statSync(input).ino;
 
-      const result = await applyFaststart(input, output);
+      const result = await applyFaststart(input, output, ...consume);
 
       expect(result).toEqual({ success: true, outputPath: output, durationMs: 0 });
       // Same inode: the bytes were never duplicated, so peak disk is one copy.
@@ -48,13 +50,26 @@ describe("applyFaststart for containers that skip the remux", () => {
     },
   );
 
+  it.each(["mov", "webm"])("keeps the %s input by default", async (ext) => {
+    const input = join(dir, `video-only.${ext}`);
+    const output = join(dir, `output.${ext}`);
+    actualFs.writeFileSync(input, "encoded-video");
+
+    const result = await applyFaststart(input, output);
+
+    expect(result).toEqual({ success: true, outputPath: output, durationMs: 0 });
+    expect(vi.mocked(fs.renameSync)).not.toHaveBeenCalled();
+    expect(actualFs.readFileSync(input, "utf-8")).toBe("encoded-video");
+    expect(actualFs.readFileSync(output, "utf-8")).toBe("encoded-video");
+  });
+
   it("replaces an existing output file", async () => {
     const input = join(dir, "video-only.mov");
     const output = join(dir, "output.mov");
     actualFs.writeFileSync(input, "new");
     actualFs.writeFileSync(output, "stale");
 
-    await applyFaststart(input, output);
+    await applyFaststart(input, output, ...consume);
 
     expect(actualFs.readFileSync(output, "utf-8")).toBe("new");
     expect(actualFs.existsSync(input)).toBe(false);
@@ -68,7 +83,7 @@ describe("applyFaststart for containers that skip the remux", () => {
       throw Object.assign(new Error("EXDEV: cross-device link not permitted"), { code: "EXDEV" });
     });
 
-    const result = await applyFaststart(input, output);
+    const result = await applyFaststart(input, output, ...consume);
 
     expect(result.success).toBe(true);
     expect(actualFs.readFileSync(output, "utf-8")).toBe("encoded-video");
@@ -85,7 +100,7 @@ describe("applyFaststart for containers that skip the remux", () => {
     vi.mocked(fs.renameSync).mockImplementation(failWith("EXDEV"));
     vi.mocked(fs.rmSync).mockImplementation(failWith("EBUSY"));
 
-    const result = await applyFaststart(input, output);
+    const result = await applyFaststart(input, output, ...consume);
 
     expect(result.success).toBe(true);
     expect(actualFs.readFileSync(output, "utf-8")).toBe("encoded-video");
@@ -95,7 +110,7 @@ describe("applyFaststart for containers that skip the remux", () => {
     const input = join(dir, "video-only.mov");
     const output = join(dir, "output.mov");
 
-    await expect(applyFaststart(input, output)).rejects.toThrow(/ENOENT/);
+    await expect(applyFaststart(input, output, ...consume)).rejects.toThrow(/ENOENT/);
     expect(actualFs.readdirSync(dir)).toEqual([]);
   });
 
@@ -103,7 +118,7 @@ describe("applyFaststart for containers that skip the remux", () => {
     const path = join(dir, "output.webm");
     actualFs.writeFileSync(path, "encoded-video");
 
-    await applyFaststart(path, path);
+    await applyFaststart(path, path, ...consume);
 
     expect(vi.mocked(fs.renameSync)).not.toHaveBeenCalled();
     expect(actualFs.readFileSync(path, "utf-8")).toBe("encoded-video");
