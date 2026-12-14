@@ -2,13 +2,18 @@ import { beforeEach, expect, it, vi } from "vitest";
 
 const auth = vi.hoisted(() => ({
   source: "file_json",
+  effective: "old-access",
   bound: "team2",
   flow: vi.fn(),
   save: vi.fn(),
   revoke: vi.fn(),
 }));
 vi.mock("../auth/resolver.js", () => ({
-  resolveCredential: async () => ({ type: "oauth", source: auth.source }),
+  resolveCredential: async () => ({
+    type: "oauth",
+    source: auth.source,
+    access_token: auth.effective,
+  }),
 }));
 vi.mock("../auth/oauth.js", () => ({
   startAuthorizationCodeFlow: auth.flow,
@@ -17,12 +22,18 @@ vi.mock("../auth/oauth.js", () => ({
   toStoredUserInfo: (user: object) => user,
 }));
 vi.mock("@hyperframes/share", () => ({
-  reviewClient: () => ({ spaces: async () => [{ space_id: auth.bound, bound: true }] }),
+  reviewClient: ({ access }: { access: () => Promise<{ token: string }> }) => ({
+    spaces: async () => {
+      const { token } = await access();
+      return [{ space_id: token === "new-access" ? auth.bound : "unrelated", bound: true }];
+    },
+  }),
 }));
 const { signInToWorkspace } = await import("./shareSwitch.js");
 
 beforeEach(() => {
   auth.source = "file_json";
+  auth.effective = "old-access";
   auth.bound = "team2";
   for (const spy of [auth.flow, auth.save, auth.revoke]) spy.mockReset();
   auth.flow.mockResolvedValue({
@@ -32,13 +43,17 @@ beforeEach(() => {
 });
 
 it("saves the new login only once its token is bound to the picked workspace", async () => {
-  await signInToWorkspace("team2");
+  const stillInEffect = await signInToWorkspace("team2");
 
   expect(auth.flow).toHaveBeenCalledWith(
     expect.objectContaining({ workspaceHint: "team2", persist: false }),
   );
   expect(auth.save).toHaveBeenCalledOnce();
   expect(auth.revoke).not.toHaveBeenCalled();
+  auth.effective = "new-access";
+  expect(await stillInEffect()).toBe(true);
+  auth.effective = "someone-elses-access";
+  expect(await stillInEffect()).toBe(false);
 });
 
 it("keeps the old login and hands the new one back when it is for another workspace", async () => {

@@ -14,8 +14,14 @@ const WHY = {
 export const switchRefused = (why: keyof typeof WHY) =>
   new CliUsageError(WHY[why], { code: "workspace_not_switched" });
 
-/** Signs in to `space`, saving the new login only once its token is bound to that workspace. */
-export async function signInToWorkspace(space: string, timeoutMs = 300_000): Promise<void> {
+/**
+ * Signs in to `space`, saving the new login only once its token is bound to that workspace.
+ * Resolves to a check that the saved login is still the one in effect.
+ */
+export async function signInToWorkspace(
+  space: string,
+  timeoutMs = 300_000,
+): Promise<() => Promise<boolean>> {
   const { resolveCredential } = await import("../auth/resolver.js");
   const used = await resolveCredential().catch(() => null);
   if (used && !used.source.startsWith("file")) throw switchRefused("environment");
@@ -37,6 +43,10 @@ export async function signInToWorkspace(space: string, timeoutMs = 300_000): Pro
     const bound = (await client.spaces()).find((item) => item.bound)?.space_id;
     if (bound !== space) throw switchRefused("other");
     await oauth.persistVerifiedOAuthSession(tokens, oauth.toStoredUserInfo(user));
+    return async () => {
+      const used = await resolveCredential().catch(() => null);
+      return used?.type === "oauth" && used.access_token === tokens.access_token;
+    };
   } catch (error) {
     await oauth.revokeTokens(tokens.access_token, { token_type_hint: "access_token" });
     if (tokens.refresh_token)

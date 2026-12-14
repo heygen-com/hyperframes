@@ -70,7 +70,8 @@ export function useQuickShare(token: string, beforeShare?: () => Promise<void>) 
     setWorking(false);
     setProgress("");
     const result = job.result;
-    if (result) setSnapshot((prior) => (prior ? { ...prior, share: result, job } : prior));
+    if (result && job.state === "done")
+      setSnapshot((prior) => (prior ? { ...prior, share: result, job } : prior));
     await refresh(signal, job.state === "failed");
     if (!signal.aborted) setNotice(completionNotice(job));
   }

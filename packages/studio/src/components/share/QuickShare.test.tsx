@@ -203,6 +203,7 @@ it("asks for the workspace an unfinished first share started in when this sign-i
   snapshot.share = { ...snapshot.share, spaceId: "gone" };
   await mount();
   expect(host.textContent).toContain("started in a workspace this sign-in can’t open");
+  expect(host.textContent).toContain("hyperframes auth logout, then hyperframes auth login");
   expect(host.textContent).not.toContain("Sign in with an accessible workspace");
   expect(button("Brand studio")).toBeUndefined();
   expect(button("Create share link")?.disabled).toBe(true);

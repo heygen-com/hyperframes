@@ -115,8 +115,9 @@ function CreateNotice({ space, held }: { space?: LocalShareSpace; held: Held }) 
   if (held)
     return (
       <p className="text-step-11 text-text-3">
-        This project’s first share started in a workspace this sign-in can’t open. Sign in with
-        access to it to finish.
+        This project’s first share started in a workspace this sign-in can’t open. To finish it, run{" "}
+        <code>hyperframes auth logout</code>, then <code>hyperframes auth login</code> with an
+        account that can open it.
       </p>
     );
   if (space?.canCreate) return null;
