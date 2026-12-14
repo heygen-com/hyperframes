@@ -36,7 +36,7 @@ it("after the CLI drops untrusted PATH folders, says why the project's ffmpeg.ex
     expect(findFFmpeg()).toBeUndefined();
     const hint = getFFmpegInstallHint();
     expect(hint).toContain(
-      "An ffmpeg inside the project was not used: HyperFrames never runs a program from there by name. To use it, set HYPERFRAMES_FFMPEG_PATH to its full path.",
+      "An ffmpeg inside the project was not used: HyperFrames never runs a program from there by name.",
     );
     expect(hint).not.toContain(project);
 

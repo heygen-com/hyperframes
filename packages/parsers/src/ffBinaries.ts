@@ -87,15 +87,11 @@ export function isX86OnlyMachO(file: string): boolean {
 }
 
 // Without Rosetta an Apple Silicon Mac cannot run an x86_64 binary, so it must not be chosen.
-function runsHere(candidate: string): boolean {
+function runsOnThisMac(candidate: string): boolean {
   if (process.platform !== "darwin" || process.arch !== "arm64" || existsSync(ROSETTA_RUNTIME)) {
     return true;
   }
-  return !isX86OnlyMachO(candidate);
-}
-
-function runsOnThisMac(candidate: string): boolean {
-  if (runsHere(candidate)) return true;
+  if (!isX86OnlyMachO(candidate)) return true;
   const name = basename(candidate) as FfBinaryName;
   if (!skippedX86Binaries.has(name)) skippedX86Binaries.set(name, candidate);
   return false;
@@ -118,16 +114,15 @@ function noteSkippedUntrusted(name: FfBinaryName): void {
   const untrusted = untrustedFolderRule();
   for (const dir of pathEntries(pathValue)) {
     const program = dir && !trusted.has(dir) ? join(resolve(dir), binaryFileName(name)) : "";
-    const folder = program && isExecutableFile(program) && runsHere(program) && untrusted(dir);
+    const folder = program && isExecutableFile(program) && untrusted(dir);
     if (folder) return void skippedUntrusted.set(name, { path: program, folder });
   }
 }
 
-/** Why a `name` on PATH was passed over, without its path, so it is safe in JSON; or undefined. */
 export function skippedFfBinaryNote(name: FfBinaryName): string | undefined {
   const skipped = skippedByLookup(name);
   return skipped
-    ? `An ${name} ${FOLDER_WORDS[skipped.folder]} was not used: HyperFrames never runs a program from there by name. To use it, set ${ENV_BY_NAME[name]} to its full path.`
+    ? `An ${name} ${FOLDER_WORDS[skipped.folder]} was not used: HyperFrames never runs a program from there by name.`
     : undefined;
 }
 

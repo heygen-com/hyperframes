@@ -30,9 +30,9 @@ it("says an x86_64-only ffmpeg was ignored without naming its path, which can re
   expect(hint).not.toContain("/Users/someone");
 });
 
-it("says which ffmpeg it passed over in the project, and how to use it anyway", () => {
+it("adds why it passed over an ffmpeg in the project", () => {
   skipped.note =
-    "C:\\proj\\node_modules\\ffmpeg-static\\ffmpeg.exe was not used: a program inside the project or a node_modules folder is never run by name. To use it, set HYPERFRAMES_FFMPEG_PATH to its full path.";
+    "An ffmpeg inside the project was not used: HyperFrames never runs a program from there by name.";
 
   expect(getFFmpegInstallHint()).toContain(` ${skipped.note}`);
 });

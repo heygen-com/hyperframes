@@ -364,7 +364,7 @@ describe("findFfBinary", () => {
 
     expect(await findInProjectDir(project, "ffmpeg", { pathDirs: [bundled] })).toBeUndefined();
     expect(note).toBe(
-      "An ffmpeg inside the project was not used: HyperFrames never runs a program from there by name. To use it, set HYPERFRAMES_FFMPEG_PATH to its full path.",
+      "An ffmpeg inside the project was not used: HyperFrames never runs a program from there by name.",
     );
   });
 
@@ -576,7 +576,7 @@ describe("findFfBinary", () => {
       expect(mod.getSkippedX86Binary("ffprobe")).toBeUndefined();
     });
 
-    it("never suggests a project's x86_64-only copy as the override", async () => {
+    it("names a project's x86_64-only copy by its folder, without a suggestion or a system record", async () => {
       asAppleSilicon();
       const project = tempProject();
       const bundled = join(project, "node_modules", "ffprobe-static");
@@ -590,7 +590,9 @@ describe("findFfBinary", () => {
       const mod = await importFresh();
 
       expect(mod.findFfBinary("ffprobe")).toBeUndefined();
-      expect(mod.skippedFfBinaryNote("ffprobe")).toBeUndefined();
+      expect(mod.skippedFfBinaryNote("ffprobe")).toBe(
+        "An ffprobe inside the project was not used: HyperFrames never runs a program from there by name.",
+      );
       expect(mod.getSkippedX86Binary("ffprobe")).toBeUndefined();
     });
 
