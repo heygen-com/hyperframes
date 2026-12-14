@@ -6,7 +6,7 @@ import { dirname, extname, join } from "node:path";
 import { afterEach, beforeEach, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { brotliDecompressSync } from "node:zlib";
-import { cliScripts, parseExactRelease, resolveCliSpecifier } from "./cli-spec.mjs";
+import { MIN_CLI_VERSION, cliScripts, parseStableRelease, resolveCliSpecifier } from "./cli-spec.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const skillRoot = join(here, "..");
@@ -105,8 +105,14 @@ function woff2CodePoints(filePath) {
   return codePoints;
 }
 
-const SKIP_TAGS = ["script", "style", "svg"];
-const ENTITIES = { nbsp: " ", amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" };
+const SKIP_TAGS = ["script", "style", "title", "desc"];
+const NAMED_ENTITIES = { nbsp: " ", amp: "&", lt: "<", gt: ">", quot: '"' };
+
+function decodeEntity(match, named, hex, dec) {
+  if (named) return NAMED_ENTITIES[named] ?? match;
+  const cp = hex ? Number.parseInt(hex, 16) : Number.parseInt(dec, 10);
+  return Number.isFinite(cp) && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
+}
 
 function visibleTextFromHtml(html) {
   const lower = html.toLowerCase();
@@ -132,7 +138,7 @@ function visibleTextFromHtml(html) {
       i = close + 1;
     }
   }
-  return chunks.join(" ").replace(/&(nbsp|amp|lt|gt|quot|#39);/g, (_, k) => ENTITIES[k]);
+  return chunks.join(" ").replace(/&(?:(nbsp|amp|lt|gt|quot)|#x([0-9a-fA-F]+)|#(\d+));/g, decodeEntity);
 }
 
 function seedHostedCache(cacheRoot) {
@@ -168,27 +174,34 @@ function runBuild(storyPath, outDir, extraArgs = [], extraEnv = {}) {
   return outDir;
 }
 
-test("every visible glyph emitted by claude.mjs exists in the bundled fallback fonts", () => {
-  const outDir = runBuild(join(skillRoot, "references", "claude.json"), join(tempRoot, "claude-out"), [
-    "--surface",
-    "claude",
-  ]);
+test("every visible glyph emitted across all surfaces exists in the bundled fallback fonts", () => {
   const bundled = [
     ["sans.woff2", woff2CodePoints(join(fontsDir, "sans.woff2"))],
     ["source-serif-4.woff2", woff2CodePoints(join(fontsDir, "source-serif-4.woff2"))],
     ["serif-italic.woff2", woff2CodePoints(join(skillRoot, "assets", "claude", "serif-italic.woff2"))],
     ["ibm-plex-mono.woff2", woff2CodePoints(join(fontsDir, "ibm-plex-mono.woff2"))],
   ];
-  const compDir = join(outDir, "compositions");
+  const surfaces = [
+    ["claude", join(skillRoot, "references", "claude.json")],
+    ["agent", join(skillRoot, "references", "demo.json")],
+    ["codex", join(skillRoot, "references", "demo.json")],
+    ["chatgpt", join(skillRoot, "references", "demo.json")],
+  ];
   const missing = [];
-  for (const name of readdirSync(compDir).filter((f) => f.endsWith(".html"))) {
-    const text = visibleTextFromHtml(readFileSync(join(compDir, name), "utf8"));
-    for (const ch of new Set([...text])) {
-      if (/\s/.test(ch)) continue;
-      const cp = ch.codePointAt(0);
-      for (const [fontName, cps] of bundled) {
-        if (!cps.has(cp)) {
-          missing.push(`${name}: ${JSON.stringify(ch)} (U+${cp.toString(16).toUpperCase().padStart(4, "0")}) missing in ${fontName}`);
+  for (const [surface, story] of surfaces) {
+    const outDir = runBuild(story, join(tempRoot, `glyphs-${surface}`), ["--surface", surface]);
+    const compDir = join(outDir, "compositions");
+    for (const name of readdirSync(compDir).filter((f) => f.endsWith(".html"))) {
+      const text = visibleTextFromHtml(readFileSync(join(compDir, name), "utf8"));
+      for (const ch of new Set([...text])) {
+        if (/\s/.test(ch)) continue;
+        const cp = ch.codePointAt(0);
+        for (const [fontName, cps] of bundled) {
+          if (!cps.has(cp)) {
+            missing.push(
+              `${surface}/${name}: ${JSON.stringify(ch)} (U+${cp.toString(16).toUpperCase().padStart(4, "0")}) missing in ${fontName}`,
+            );
+          }
         }
       }
     }
@@ -196,7 +209,15 @@ test("every visible glyph emitted by claude.mjs exists in the bundled fallback f
   assert.deepEqual(missing, []);
 });
 
-test("generated package.json scripts use the running CLI version across all surfaces", () => {
+test("visibleTextFromHtml checks SVG <text> and numeric HTML entities", () => {
+  const sample = "<svg><path d='M0 0'/><text>&#x2713; &#65;</text></svg><script>ignored</script>";
+  const text = visibleTextFromHtml(sample);
+  assert.ok(text.includes("✓"));
+  assert.ok(text.includes("A"));
+  assert.ok(!text.includes("ignored"));
+});
+
+test("generated package.json scripts pin max(running CLI version, minimum) across all surfaces", () => {
   const cases = [
     ["claude", join(skillRoot, "references", "claude.json")],
     ["agent", join(skillRoot, "references", "demo.json")],
@@ -204,7 +225,7 @@ test("generated package.json scripts use the running CLI version across all surf
   ];
   for (const [surface, story] of cases) {
     const outDir = runBuild(story, join(tempRoot, `out-${surface}`), ["--surface", surface], {
-      HYPERFRAMES_CLI_VERSION: "9.8.7",
+      HYPERFRAMES_PLUGIN_VERSION: "9.8.7",
     });
     const pkg = JSON.parse(readFileSync(join(outDir, "package.json"), "utf8"));
     assert.deepEqual(pkg.scripts, {
@@ -216,29 +237,64 @@ test("generated package.json scripts use the running CLI version across all surf
   }
 });
 
-test("resolveCliSpecifier reads env, plugin manifest, repo cli package, probe, or unpinned fallback", () => {
-  assert.equal(parseExactRelease("0.10.44\n"), "0.10.44");
-  assert.equal(parseExactRelease("hyperframes 0.10.44"), "0.10.44");
-  assert.equal(parseExactRelease("0.0.0-dev"), undefined);
-  assert.equal(parseExactRelease("latest"), undefined);
-  assert.equal(parseExactRelease("1.0.0-01"), undefined);
+test("resolveCliSpecifier enforces the minimum release floor, ignores untrusted manifests and prereleases, and never falls back unpinned", () => {
+  assert.equal(parseStableRelease("0.10.44\n"), "0.10.44");
+  assert.equal(parseStableRelease("hyperframes 0.10.44"), "0.10.44");
+  assert.equal(parseStableRelease("0.0.0-dev"), undefined);
+  assert.equal(parseStableRelease("0.10.45-rc.0"), undefined);
+  assert.equal(parseStableRelease("latest"), undefined);
 
   const isolated = join(tempRoot, "standalone", "skills", "agent-wrapped");
+  const workDir = join(tempRoot, "work");
   mkdirSync(isolated, { recursive: true });
+  mkdirSync(workDir, { recursive: true });
 
+  // Old CLI versions and zero versions clamp to MIN_CLI_VERSION; nothing found pins MIN_CLI_VERSION.
   assert.equal(
-    resolveCliSpecifier({ base: isolated, env: { HYPERFRAMES_PLUGIN_VERSION: "0.10.44" }, probe: () => "" }),
+    resolveCliSpecifier({ base: isolated, cwd: workDir, env: {}, probe: () => "0.9.0\n" }),
+    `hyperframes@${MIN_CLI_VERSION}`,
+  );
+  assert.equal(
+    resolveCliSpecifier({ base: isolated, cwd: workDir, env: { HYPERFRAMES_PLUGIN_VERSION: "0.0.0" }, probe: () => "" }),
+    `hyperframes@${MIN_CLI_VERSION}`,
+  );
+  assert.equal(
+    resolveCliSpecifier({ base: isolated, cwd: workDir, env: {}, probe: () => "0.10.45-rc.0\n" }),
+    `hyperframes@${MIN_CLI_VERSION}`,
+  );
+  assert.equal(
+    resolveCliSpecifier({ base: isolated, cwd: workDir, env: {}, probe: () => "" }),
+    `hyperframes@${MIN_CLI_VERSION}`,
+  );
+
+  // Newer stable release from env or probe wins over the minimum.
+  assert.equal(
+    resolveCliSpecifier({ base: isolated, cwd: workDir, env: { HYPERFRAMES_PLUGIN_VERSION: "0.10.44" }, probe: () => "" }),
     "hyperframes@0.10.44",
   );
   assert.equal(
-    resolveCliSpecifier({ base: isolated, env: { HYPERFRAMES_STANDALONE_CLI_VERSION: "latest" }, probe: () => "0.10.45\n" }),
+    resolveCliSpecifier({ base: isolated, cwd: workDir, env: { HYPERFRAMES_STANDALONE_CLI_VERSION: "latest" }, probe: () => "0.10.45\n" }),
     "hyperframes@0.10.45",
   );
+
+  // Untrusted manifest inside cwd or a dot-folder is ignored.
+  const projSkill = join(workDir, ".claude", "skills", "agent-wrapped");
+  mkdirSync(projSkill, { recursive: true });
+  writeFileSync(join(workDir, "plugin.json"), JSON.stringify({ name: "hyperframes", version: "9.9.9" }));
   assert.equal(
-    resolveCliSpecifier({ base: isolated, env: {}, probe: () => "" }),
-    "hyperframes",
+    resolveCliSpecifier({ base: projSkill, cwd: workDir, env: {}, probe: () => "" }),
+    `hyperframes@${MIN_CLI_VERSION}`,
   );
 
+  const dotBundle = join(tempRoot, ".agents", "skills", "agent-wrapped");
+  mkdirSync(dotBundle, { recursive: true });
+  writeFileSync(join(tempRoot, ".agents", "plugin.json"), JSON.stringify({ name: "hyperframes", version: "9.9.9" }));
+  assert.equal(
+    resolveCliSpecifier({ base: dotBundle, cwd: workDir, env: {}, probe: () => "" }),
+    `hyperframes@${MIN_CLI_VERSION}`,
+  );
+
+  // Trusted plugin bundle outside cwd and outside dot folders is read.
   const pluginDir = join(tempRoot, "plugin");
   const pluginSkill = join(pluginDir, "skills", "agent-wrapped");
   mkdirSync(join(pluginDir, ".claude-plugin"), { recursive: true });
@@ -248,12 +304,21 @@ test("resolveCliSpecifier reads env, plugin manifest, repo cli package, probe, o
     JSON.stringify({ name: "hyperframes", version: "0.11.0" }),
   );
   assert.equal(
-    resolveCliSpecifier({ base: pluginSkill, env: {}, probe: () => "0.9.0" }),
+    resolveCliSpecifier({ base: pluginSkill, cwd: workDir, env: {}, probe: () => "0.9.0" }),
     "hyperframes@0.11.0",
   );
 
+  // Workspace CLI package.json without a plugin manifest is read directly.
+  const repoDir = join(tempRoot, "repo");
+  const repoSkill = join(repoDir, "skills", "community", "agent-wrapped");
+  mkdirSync(join(repoDir, "packages", "cli"), { recursive: true });
+  mkdirSync(repoSkill, { recursive: true });
+  writeFileSync(
+    join(repoDir, "packages", "cli", "package.json"),
+    JSON.stringify({ name: "@hyperframes/cli", version: "0.12.0" }),
+  );
   assert.equal(
-    cliScripts({ base: skillRoot, env: {}, probe: () => "" }).render,
-    `npx --yes hyperframes@${JSON.parse(readFileSync(join(skillRoot, "..", "..", "..", "packages", "cli", "package.json"), "utf8")).version} render`,
+    cliScripts({ base: repoSkill, cwd: workDir, env: {}, probe: () => "" }).render,
+    "npx --yes hyperframes@0.12.0 render",
   );
 });

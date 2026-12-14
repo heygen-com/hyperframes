@@ -58,7 +58,7 @@ export function nativeProject({brand,d,theme,parts,range,esc,fmt,write,here,meas
    case 'total':{
     prompt='How many prompts did I send?';activity='Counted your messages'
     answer=line('<span class="counter" data-goal="'+d.prompts+'">'+fmt(d.prompts)+'</span>','big huge')+line((d.prompts===1?'prompt in ':'prompts across ')+'<strong>'+fmt(d.chats)+(d.chats===1?' chat':' chats')+'</strong>.')
-    if(x)answer+=code('messages.log','<b>✓</b> '+esc(d.scope))
+    if(x)answer+=code('messages.log','<span class="row"><b>'+i('check','sm')+'</b>'+esc(d.scope)+'</span>')
     else answer+=extra(d.scope)
     break
    }
