@@ -3,18 +3,19 @@
   "skills": {
     "agent-wrapped": {
       "hash": "db15c8af64a9f088",
-      "files": 39
+      "files": 39,
+      "community": true
     },
     "figma": {
       "hash": "09d532370df2e133",
       "files": 4
     },
     "hyperframes": {
-      "hash": "15e114372258591a",
+      "hash": "cbdcfa5ac56be8eb",
       "files": 87
     },
     "hyperframes-cli": {
-      "hash": "4e41f99644af7f84",
+      "hash": "cef045af76ff4cea",
       "files": 14
     },
     "hyperframes-registry": {

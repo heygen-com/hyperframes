@@ -2941,7 +2941,7 @@ the same words are already there), and `{ ok, removed }` for `remove`.
 Install or refresh the HyperFrames skills that AI coding tools read.
 
 ```bash
-# Install the complete published set and link it into installed agents
+# Install every skill except community ones and link it into installed agents
 npx hyperframes skills
 
 # What is installed?
@@ -2955,10 +2955,10 @@ npx hyperframes skills update
 npx hyperframes skills update slideshow
 ```
 
-Bare `skills` installs everything. `skills update` keeps a deliberate partial
-installation partial: it refreshes the core set plus whatever is already
-installed, and never expands beyond that unless you name a skill. Naming one
-adds it. `check` and `update` both accept `--json`, and `check` also accepts
+Bare `skills` installs every skill except community ones, which install only by
+name. `skills update` keeps a deliberate partial installation partial: it
+refreshes the core set plus whatever is already installed, and never expands
+beyond that unless you name a skill. Naming one adds it. `check` and `update` both accept `--json`, and `check` also accepts
 `--dir` and `--source`. `update` never removes a skill, and it leaves a skill the
 install record attributes to another publisher alone, even when the name matches
 one of ours.

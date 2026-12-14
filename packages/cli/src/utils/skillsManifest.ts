@@ -50,6 +50,7 @@ export interface SkillEntry {
   hash: string;
   /** Number of files in the bundle (for a quick human sanity signal). */
   files: number;
+  community?: true;
 }
 
 export interface SkillsManifest {
@@ -66,6 +67,7 @@ export interface SkillDiff {
   status: SkillStatus;
   installedHash?: string;
   latestHash?: string;
+  community?: true;
 }
 
 /** The pure manifest diff (current / outdated / missing — what `diffSkills` returns). */
@@ -268,14 +270,16 @@ function skillFoldersIn(dir: string): [string, string][] {
  * fully deterministic — same content in, byte-identical manifest out.
  */
 export function buildManifest(skillsRoot: string, meta: { source: string }): SkillsManifest {
-  const folders = [
-    ...skillFoldersIn(skillsRoot).filter(([n]) => n !== COMMUNITY_SKILLS_DIR),
-    ...skillFoldersIn(join(skillsRoot, COMMUNITY_SKILLS_DIR)),
-  ].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const bundled = skillFoldersIn(skillsRoot).filter(([n]) => n !== COMMUNITY_SKILLS_DIR);
+  const communityFolders = skillFoldersIn(join(skillsRoot, COMMUNITY_SKILLS_DIR));
+  const community = new Set(communityFolders.map(([, dir]) => dir));
+  const folders = [...bundled, ...communityFolders];
+  folders.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const skills: Record<string, SkillEntry> = {};
   for (const [name, dir] of folders) {
     if (skills[name]) throw new Error(`Skill "${name}" is published twice under ${skillsRoot}`);
-    skills[name] = hashSkillBundle(dir);
+    const entry = hashSkillBundle(dir);
+    skills[name] = community.has(dir) ? { ...entry, community: true } : entry;
   }
   return { source: meta.source, skills };
 }
@@ -506,6 +510,7 @@ export function diffSkills(
       status,
       installedHash: installedEntry?.hash,
       latestHash: latestEntry.hash,
+      ...(latestEntry.community ? { community: true as const } : {}),
     });
   }
 
