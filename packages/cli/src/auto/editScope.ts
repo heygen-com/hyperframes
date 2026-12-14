@@ -285,8 +285,6 @@ const DURATION_FIRST = new Set(["to", "from", "fromTo"]);
 
 const numberLiteral = (node: unknown) => isAst(node) && typeof node.value === "number";
 
-/** Where a call holds a tween's settings. gsap reads `to(el, 1, vars)` as a duration followed by the settings, so when
- * the second argument may be a number the settings may sit one place on. */
 export function settingsAt(name: string, args: unknown[], at: number[]): number[] {
   if (!DURATION_FIRST.has(name) || (isAst(args[1]) && args[1].type === "ObjectExpression"))
     return at;
