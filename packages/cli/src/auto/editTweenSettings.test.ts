@@ -62,7 +62,10 @@ describe("settings that follow a duration are judged as settings", () => {
     ["a from-to tween after a duration", "tl.fromTo(title, 1, { y: 0 }, { y: 10 });"],
     ["a position after the settings", 'tl.to(title, { y: 10 }, "<");'],
     ["a computed position after the settings", "tl.to(title, { y: 10 }, P.gap * 0.1);"],
-    ["a list made with a map function", "const twice = Array.from([1, 2], function (n) { return n * 2; }, P);"],
+    [
+      "a list made with a map function",
+      "const twice = Array.from([1, 2], function (n) { return n * 2; }, P);",
+    ],
   ])("keeps %s", (_, line) => kept(line));
 });
 
@@ -97,7 +100,10 @@ describe("a keyframe under any name is judged or refused", () => {
   ])("refuses %s", (_, line) => refused(line));
 
   it.each([
-    ["values listed by style", 'tl.to(title, { keyframes: { y: [0, 10, 0], ease: "none", easeEach: "power1" } });'],
+    [
+      "values listed by style",
+      'tl.to(title, { keyframes: { y: [0, 10, 0], ease: "none", easeEach: "power1" } });',
+    ],
     ["a map of words by percent", 'const L = { "25%": "quarter", "50%": "half" };'],
     ["a map of colours by percent", 'const C = { "0%": "#fff", "100%": "#000" };'],
     [

@@ -235,9 +235,9 @@ const KEY_READS = new Set(["keys", "entries", "values", "assign", "getOwnPropert
 export const NUMBER_OPS = new Set(["-", "*", "/", "%", "**", "|", "&", "^", "<<", ">>", ">>>"]);
 
 function addTo<K, V>(map: Map<K, V[]>, key: K, value: V): void {
-  const list = map.get(key);
-  if (list) list.push(value);
-  else map.set(key, [value]);
+  const list = map.get(key) ?? [];
+  if (!list.length) map.set(key, list);
+  list.push(value);
 }
 
 const isFnNode = (value: unknown): value is Ast => isAst(value) && isFunctionNode(value);
