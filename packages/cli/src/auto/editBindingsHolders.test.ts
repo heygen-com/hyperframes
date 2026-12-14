@@ -67,6 +67,16 @@ describe("a write into the object a form reads changes the form's labels however
       "a field's arrow writing through another field",
       "class H {\n  box = look;\n  paint = () => {\n    this.box.fill = $V;\n  };\n}\nnew H().paint();",
     ],
+    ["a subclass", "class A {\n  box = look;\n}\nclass B extends A {}\nnew B().box.fill = $V;"],
+    [
+      "a static field through a second name",
+      "class H {\n  static box = look;\n}\nconst K = H;\nK.box.fill = $V;",
+    ],
+    [
+      "a method's result",
+      "const h = { opacity: () => ({ box: look }) };\nh.opacity().box.fill = $V;",
+    ],
+    ["a getter", "class H {\n  get box() {\n    return look;\n  }\n}\nnew H().box.fill = $V;"],
     ["a function run with new", "function H() {\n  this.box = look;\n}\nnew H().box.fill = $V;"],
   ])("%s", (_, code) => {
     const [words, value] = both(code);

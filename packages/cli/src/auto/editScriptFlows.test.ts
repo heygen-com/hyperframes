@@ -655,6 +655,52 @@ describe("a value is judged when a default or an instance holds the object a sin
       ),
     ],
     [
+      "a class extended through a second name",
+      ...after(
+        `class A {\n    color = P;\n  }\n  const K = A;\n  class B extends K {}\n  new B().color.${PIC};`,
+      ),
+    ],
+    [
+      "a class extended through a call",
+      ...after(
+        `class A {\n    color = P;\n  }\n  const mk = () => A;\n  class B extends mk() {}\n  new B().color.${PIC};`,
+      ),
+    ],
+    [
+      "new on a list's element",
+      ...after(`class H {\n    color = P;\n  }\n  const ks = [H];\n  new ks[0]().color.${PIC};`),
+    ],
+    [
+      "new on an object's key",
+      ...after(
+        `class H {\n    color = P;\n  }\n  const ns = { lines: H };\n  new ns.lines().color.${PIC};`,
+      ),
+    ],
+    [
+      "new on another instance's field",
+      ...after(
+        `class H {\n    color = P;\n  }\n  class G {\n    lines = H;\n  }\n  new (new G().lines)().color.${PIC};`,
+      ),
+    ],
+    [
+      "a static field read through a subclass",
+      ...after(
+        `class A {\n    static color = P;\n  }\n  class B extends A {}\n  const K = B;\n  if (K) K.color.${PIC};`,
+      ),
+    ],
+    [
+      "a getter",
+      ...after(
+        `class H {\n    get color() {\n      return P;\n    }\n  }\n  new H().color.${PIC};`,
+      ),
+    ],
+    [
+      "a static getter",
+      ...after(
+        `class H {\n    static get color() {\n      return P;\n    }\n  }\n  if (H) H.color.${PIC};`,
+      ),
+    ],
+    [
       "words for markup through a class field",
       ...after(`${EQ}\n  class H {\n    color = P;\n  }\n  new H().color.${WORDS};`),
     ],

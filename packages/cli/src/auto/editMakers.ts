@@ -192,9 +192,7 @@ interface Scan {
   handing: Handing[];
   writes: [Ast, () => void][];
   run: WeakSet<Ast>;
-  /** Classes by the names and keys the page gives them. */
   classes: Map<string, Ast[]>;
-  /** What each class's instances, and the class itself, are given by its fields and static members. */
   instances: WeakMap<Ast, Map<string, Source[]>>;
   statics: WeakMap<Ast, Map<string, Source[]>>;
   memberClass: WeakMap<Ast, Ast>;
@@ -392,7 +390,6 @@ const slotIn = (maps: WeakMap<Ast, Map<string, Source[]>>, cls: Ast): Slot => {
   return { map, name: "this" };
 };
 
-/** What `this` is in a class member: the instance its fields and constructor fill, or for a static one the class. */
 const classSlot = (member: Ast, scan: Scan): Slot[] => {
   const cls = scan.memberClass.get(member);
   if (!cls) return [];
@@ -562,7 +559,6 @@ function constructorOf(cls: Ast): Ast | undefined {
   return isAst(value) ? value : undefined;
 }
 
-/** The classes a class's or a `new`'s callee may name: written out, or by a name or a key the page gives one. */
 function classesNamed(callee: unknown, scan: Scan): Ast[] {
   if (isClass(callee)) return [callee];
   if (!isAst(callee)) return [];
@@ -571,7 +567,6 @@ function classesNamed(callee: unknown, scan: Scan): Ast[] {
   return namesChosen(callee).flatMap((name) => scan.classes.get(name) ?? []);
 }
 
-// An instance holds what its class's fields, its constructor and those of the classes it extends put on it.
 function instanceSlots(cls: Ast, scan: Scan, seen = new Set<Ast>()): Slot[] {
   if (seen.has(cls)) return [];
   seen.add(cls);
@@ -583,16 +578,17 @@ function instanceSlots(cls: Ast, scan: Scan, seen = new Set<Ast>()): Slot[] {
   ];
 }
 
-// With classes on the page, `new` of a name or a value the check cannot tie to one may make an instance of any.
-const unfollowedNew = (call: Call, frames: Frame[], scan: Scan) =>
+// With classes on the page, a class or `new` built from what the check cannot tie to one may be any of them. Only a
+// name no script declares is the browser's.
+const unfollowed = (from: unknown, frames: Frame[], scan: Scan) =>
   scan.classes.size > 0 &&
-  call.callee.type !== "MemberExpression" &&
-  (call.callee.type !== "Identifier" || frameOf(call.name, frames) !== undefined);
+  isAst(from) &&
+  (from.type !== "Identifier" || frameOf(String(from.name), frames) !== undefined);
 
 function instancePlaces(node: Ast, call: Call, fns: Ast[], frames: Frame[], scan: Scan): Spot[] {
   if (node.type !== "NewExpression") return [];
   const classes = classesNamed(call.callee, scan);
-  if (!classes.length && !fns.length && unfollowedNew(call, frames, scan)) throw new TooLong();
+  if (!classes.length && !fns.length && unfollowed(call.callee, frames, scan)) throw new TooLong();
   return [
     ...classes.flatMap((cls) => instanceSlots(cls, scan)),
     ...fns.flatMap((fn) => ownThis(fn, scan)),
@@ -1487,11 +1483,32 @@ function onObject(node: Ast, frames: Frame[], scan: Scan): void {
 
 function onClass(node: Ast, frames: Frame[], scan: Scan): void {
   for (const one of (node.body as Ast).body as Ast[]) scan.memberClass.set(one, node);
+  const own = slotIn(scan.statics, node);
   const name = node.type === "ClassDeclaration" ? nameOf(node.id) : null;
-  if (name) scan.aliases.hold(whole(slotIn(scan.statics, node)), nameSlot(name, frames, scan));
+  if (name) scan.aliases.hold(whole(own), nameSlot(name, frames, scan));
+  scan.writes.push([
+    scan.tree,
+    () => {
+      const bases = classesNamed(node.superClass, scan);
+      if (!bases.length && unfollowed(node.superClass, frames, scan)) throw new TooLong();
+      for (const base of bases) scan.aliases.hold(whole(slotIn(scan.statics, base)), own);
+    },
+  ]);
 }
 
-/** A field puts its value on each instance, or for a static one on the class, under its key. */
+function getterGiven(node: Ast, scan: Scan): void {
+  const [slot] = classSlot(node, scan);
+  if (!slot || node.kind !== "get" || !isAst(node.value)) return;
+  const [fn, key] = [node.value, step(keyName(node))];
+  scan.writes.push([
+    scan.tree,
+    () => {
+      for (const one of scan.returns.get(fn) ?? [])
+        scan.aliases.write(whole(slot), [key], one, placesGiven(one, scan));
+    },
+  ]);
+}
+
 function fieldGiven(node: Ast, frames: Frame[], scan: Scan): void {
   keyGiven(node, frames, scan);
   const [slot] = classSlot(node, scan);
@@ -1527,6 +1544,7 @@ const VISITS: Record<string, Visit> = {
   Property: onKey,
   ObjectExpression: onObject,
   PropertyDefinition: fieldGiven,
+  MethodDefinition: (node, _, scan) => getterGiven(node, scan),
   ClassDeclaration: onClass,
   ClassExpression: onClass,
   // A name bound with a default may hold what the default is, as well as what it is given.
@@ -1559,7 +1577,6 @@ const bindingId = (node: Ast) => (BINDING.has(node.type) && nameOf(node.id) ? ["
 const skipped = (node: Ast) =>
   node.computed ? [] : [...(NOT_NAMES[node.type] ?? []), ...bindingId(node)];
 
-// A field's initialiser has a `this` of its own, though it declares no names.
 const scopeAt = (node: Ast) =>
   scopeOf(node) ?? (node.type === "PropertyDefinition" ? new Set<string>() : null);
 
