@@ -677,6 +677,16 @@ describe("runtime entry", () => {
       },
     );
 
+    it("fills the player's first three prefetch slots in start order even when the clips are in reverse order", async () => {
+      spyLoad();
+      inPlayerFrame("safari");
+      const clips = videos(mountRoot(), "3.8", "2.8", "1.8", "0.8");
+      for (const clip of clips) clip.src = `/${clip.dataset.start}.mp4`;
+
+      await evaluateRuntime();
+      expect(loads.map((clip) => clip.dataset.start)).toEqual(["0.8", "1.8", "2.8"]);
+    });
+
     it("holds back the takes after the next in a player frame the composition cannot read, as with an opaque sandbox", async () => {
       spyLoad();
       window.name = PLAYER_FRAME_NAME;
