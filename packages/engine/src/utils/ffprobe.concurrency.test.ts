@@ -213,7 +213,7 @@ describe("runFfprobe concurrency cap", () => {
     expect(stats().totalSpawns).toBe(4);
   }, 15_000);
 
-  // fails without the fix: stalled playlist reads occupy all 4 slots and block unrelated probes.
+  // Verifies pre-spawn playlist reads hold zero ffprobe slots and aborted preparation never spawns.
   it("stalled playlist reads hold no ffprobe slot and never block unrelated probes", async () => {
     const realSetTimeout = globalThis.setTimeout;
     const realClearTimeout = globalThis.clearTimeout;
@@ -289,7 +289,7 @@ describe("runFfprobe concurrency cap", () => {
     expect(stats().totalSpawns).toBe(1);
   }, 15_000);
 
-  // fails without the fix: aborting during pre-spawn preparation still reaches spawn() once prep resolves.
+  // fails without the fix: aborting during pre-spawn preparation still reaches spawn() once prep settles.
   it("never spawns ffprobe when aborted during pre-spawn preparation", async () => {
     const { spawn, stats } = createContendedSpawn(100);
     let releasePrep!: () => void;
@@ -383,7 +383,7 @@ describe("runFfprobe concurrency cap", () => {
     }
   }, 15_000);
 
-  it("keeps keyframe cache reuse, replaced-file invalidation, and cross-render final-frame isolation", async () => {
+  it("keeps metadata invalidation on replaced files, warm keyframe cache reuse, and cross-render final-frame isolation", async () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-ffprobe-cap-"));
     const clipPath = join(dir, "clip.mp4");
     writeFileSync(clipPath, "v1");
@@ -438,7 +438,7 @@ describe("runFfprobe concurrency cap", () => {
       const spawnsAfterMetadata = stats().totalSpawns;
       expect(spawnsAfterMetadata).toBe(2);
 
-      // Warm keyframe interval analysis reuses its cached entry (matching main).
+      // Warm keyframe interval analysis keys by path and stream window (matching main).
       const gopA = await analyzeKeyframeIntervals(clipPath, {
         videoStreamDurationSeconds: 4,
         videoStreamStartSeconds: 0,

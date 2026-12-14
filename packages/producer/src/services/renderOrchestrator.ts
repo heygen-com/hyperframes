@@ -3736,7 +3736,9 @@ async function executeRenderPipeline(input: {
       projectDir,
       join(workDir, "compiled"),
       { width: outputWidth, height: outputHeight },
+      executionSignal,
     );
+    if (executionSignal.aborted) assertNotAborted();
     const probeResult = await observeRenderStage(
       observability,
       "browser_probe",

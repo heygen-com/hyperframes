@@ -1,4 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { EventEmitter } from "node:events";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { VideoElement } from "@hyperframes/engine";
 import type { Page } from "puppeteer-core";
 import type { ProducerLogger } from "../../logger.js";
@@ -116,4 +120,137 @@ describe("measureLocalShownBoxes", () => {
     expect(boxes).toBeUndefined();
     expect(lines.find((l) => l.level === "warn")?.meta).toMatchObject({ error: "Target closed" });
   });
+});
+
+interface FakeProbeProc extends EventEmitter {
+  stdout: EventEmitter;
+  stderr: EventEmitter;
+  kill: ReturnType<typeof vi.fn>;
+}
+
+const PROBE_VIDEO_STDOUT = JSON.stringify({
+  streams: [
+    {
+      codec_type: "video",
+      codec_name: "h264",
+      width: 3840,
+      height: 2160,
+      r_frame_rate: "30/1",
+      avg_frame_rate: "30/1",
+      duration: "4.0",
+    },
+  ],
+  format: { format_name: "mov,mp4,m4a,3gp,3g2,mj2", duration: "4.0" },
+});
+
+describe("awaited render probe batches under cancellation", () => {
+  afterEach(() => {
+    vi.resetModules();
+    vi.doUnmock("child_process");
+  });
+
+  // fails without the fix: stopping a 16-clip batch leaves queued probes in the cap ahead of a fresh render.
+  it.each(["oversizedVideos", "probeVideoHold"] as const)(
+    "%s drops queued probes on abort so a fresh render probes immediately",
+    async (batchName) => {
+      const dir = mkdtempSync(join(tmpdir(), `hf-batch-cancel-${batchName}-`));
+      const oldNames = Array.from({ length: 16 }, (_, i) => `old-${i}.mp4`);
+      for (const name of oldNames) writeFileSync(join(dir, name), `clip-${name}`);
+      const freshPath = join(dir, "fresh.mp4");
+      writeFileSync(freshPath, "fresh-clip");
+
+      let aborted = false;
+      let oldSpawnsBeforeAbort = 0;
+      let oldSpawnsAfterAbort = 0;
+      const spawnOrder: string[] = [];
+      const pendingOld: Array<() => void> = [];
+      const waiters: Array<() => void> = [];
+      const wake = () => {
+        for (const resolve of waiters.splice(0)) resolve();
+      };
+
+      const spawn = (_cmd: string, args: readonly string[] = []) => {
+        const input = args.at(-1) ?? "";
+        const isFresh = input.endsWith("fresh.mp4");
+        spawnOrder.push(input);
+        if (!isFresh) {
+          if (aborted) oldSpawnsAfterAbort += 1;
+          else oldSpawnsBeforeAbort += 1;
+        }
+        const proc = new EventEmitter() as FakeProbeProc;
+        proc.stdout = new EventEmitter();
+        proc.stderr = new EventEmitter();
+        let closed = false;
+        const finish = (code: number | null, sig: NodeJS.Signals | null, stdout?: string) => {
+          if (closed) return;
+          closed = true;
+          if (stdout) proc.stdout.emit("data", Buffer.from(stdout));
+          proc.emit("close", code, sig);
+          wake();
+        };
+        proc.kill = vi.fn((sig: NodeJS.Signals = "SIGTERM") => {
+          setImmediate(() => finish(null, sig));
+          return true;
+        });
+        setImmediate(() => {
+          proc.emit("spawn");
+          if (isFresh) {
+            setImmediate(() => finish(0, null, PROBE_VIDEO_STDOUT));
+          } else if (aborted) {
+            setImmediate(() => finish(0, null, PROBE_VIDEO_STDOUT));
+          } else {
+            pendingOld.push(() => finish(0, null, PROBE_VIDEO_STDOUT));
+          }
+          wake();
+        });
+        return proc;
+      };
+
+      vi.resetModules();
+      vi.doMock("child_process", async (importOriginal) => ({
+        ...(await importOriginal<typeof import("child_process")>()),
+        spawn,
+      }));
+
+      try {
+        const { extractMediaMetadata } = await import("@hyperframes/engine");
+        const { oversizedVideos } = await import("./videoShownBoxes.js");
+        const { probeVideoHold } = await import("./stages/probeStage.js");
+
+        const cancelOld = new AbortController();
+        const videos = oldNames.map((name, i) => ({
+          id: `v-${i}`,
+          src: name,
+          start: 0,
+          end: 4,
+          mediaStart: 0,
+          loop: false,
+          hasAudio: false,
+        }));
+
+        const oldBatch =
+          batchName === "oversizedVideos"
+            ? oversizedVideos(videos, dir, dir, { width: 1920, height: 1080 }, cancelOld.signal)
+            : probeVideoHold(videos, "<div></div>", dir, dir, cancelOld.signal);
+
+        while (pendingOld.length < 2) {
+          await new Promise<void>((resolve) => waiters.push(resolve));
+        }
+
+        aborted = true;
+        cancelOld.abort();
+        const freshPromise = extractMediaMetadata(freshPath);
+        for (const release of pendingOld.splice(0)) release();
+
+        const [freshMeta] = await Promise.all([freshPromise, oldBatch]);
+        expect(freshMeta.width).toBe(3840);
+        expect(oldSpawnsBeforeAbort).toBeGreaterThanOrEqual(2);
+        expect(oldSpawnsAfterAbort).toBe(0);
+        expect(spawnOrder.filter((p) => !p.endsWith("fresh.mp4")).length).toBeLessThan(16);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    15_000,
+  );
 });
