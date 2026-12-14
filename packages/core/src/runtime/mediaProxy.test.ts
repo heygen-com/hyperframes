@@ -1510,6 +1510,39 @@ describe("preview quality: lighter copies of heavy files", () => {
     expect(copiesReady()).toBe(true);
   });
 
+  // fails without the fix: a full copy queue (readable 503s) held the off-screen drain forever (Tai, hfi#18358).
+  it("moves the off-screen drain past a copy whose server stays busy", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        new URL(String(url), document.baseURI).pathname === "/b.mp4"
+          ? new Response(null, { status: 503, headers: { "Retry-After": "5" } })
+          : new Response("x", { status: 206 }),
+      ),
+    );
+    const { video, setPreviewQuality } = await stage({
+      "/a.mp4": HEAVY,
+      "/b.mp4": HEAVY,
+      "/c.mp4": HEAVY,
+    });
+    video("/a.mp4");
+    video("/b.mp4");
+    video("/c.mp4");
+    const askedFor = (path: string) =>
+      vi
+        .mocked(fetch)
+        .mock.calls.some(([href]) => new URL(String(href), document.baseURI).pathname === path);
+
+    setPreviewQuality(0.5);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(askedFor("/b.mp4")).toBe(true);
+    expect(askedFor("/c.mp4")).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(askedFor("/c.mp4")).toBe(true);
+  });
+
   describe("a lighter copy made ahead of time", () => {
     const asked = () =>
       vi.mocked(fetch).mock.calls.map(([href]) => new URL(String(href), document.baseURI));
