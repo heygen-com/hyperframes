@@ -2565,6 +2565,136 @@ describe("preview quality: lighter copies of heavy files", () => {
       expect(asked).toEqual(["/c2.mp4", "/c3.mp4"]);
     });
 
+    it("keeps full-quality copies capped at two while scrubbing a paused preview, starting the scrubbed clip on the next free slot", async () => {
+      vi.useFakeTimers();
+      const ready = new Set<string>();
+      const asked: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => {
+          const parsed = new URL(String(url), document.baseURI);
+          asked.push(parsed.pathname);
+          return ready.has(parsed.pathname)
+            ? new Response("x", { status: 206 })
+            : new Response(null, { status: 202, headers: { "Retry-After": "1" } });
+        }),
+      );
+      const paths = ["/c1.mp4", "/c2.mp4", "/c3.mp4", "/c4.mp4", "/c5.mp4", "/c6.mp4"];
+      const staged = await stage(Object.fromEntries(paths.map((p) => [p, HEAVY])));
+      const { syncRuntimeMedia } = await import("./media");
+      const clips = paths.map((path, index) => {
+        const start = index * 10;
+        const el = staged.video(path);
+        el.setAttribute("data-start", String(start));
+        return {
+          el,
+          start,
+          mediaStart: 0,
+          duration: 10,
+          end: start + 10,
+          volume: null,
+          playbackRate: 1,
+          loop: false,
+          sourceDuration: null,
+        };
+      });
+      for (const clip of clips) staged.maybeProxyProactively(clip.el);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(asked).toEqual(["/c1.mp4", "/c2.mp4"]);
+
+      for (const t of [21, 31, 41, 51]) {
+        syncRuntimeMedia({
+          clips,
+          timeSeconds: t,
+          playing: false,
+          playbackRate: 1,
+          getCompositionDuration: () => 60,
+        });
+        for (const clip of clips) staged.decideFileTurn(clip.el, t >= clip.start && t < clip.end);
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(new Set(asked)).toEqual(new Set(["/c1.mp4", "/c2.mp4"]));
+
+      ready.add("/c1.mp4");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(new Set(asked)).toEqual(new Set(["/c1.mp4", "/c2.mp4", "/c6.mp4"]));
+    });
+
+    it("writes back a re-stamped revision on a clip's file turn instead of its stale in-point record", async () => {
+      vi.useFakeTimers();
+      let ready = false;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) =>
+          !String(url).includes("hf-proxy") || ready
+            ? new Response("x", { status: 206 })
+            : new Response(null, { status: 202, headers: { "Retry-After": "1" } }),
+        ),
+      );
+      const staged = await stage({ "/a.mp4": HEAVY });
+      const proxySrc = await import("./proxySrc");
+      const a = staged.video("/a.mp4?hf-rev=r1#t=4");
+      proxySrc.recordOpenedAtInPoint(a, "/a.mp4", "/a.mp4?hf-rev=r1#t=4");
+      a.setAttribute("src", "/a.mp4?hf-rev=r2#t=4");
+
+      staged.maybeProxyProactively(a);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(a.hasAttribute("src")).toBe(false);
+
+      staged.decideFileTurn(a, true);
+      expect(a.getAttribute("src")).toBe("/a.mp4?hf-rev=r2#t=4");
+
+      ready = true;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(isProxied(a)).toBe(true);
+    });
+
+    it("keeps the cap of two when a clip's src changes while its earlier copy is still sleeping", async () => {
+      vi.useFakeTimers();
+      const ready = new Set<string>();
+      const asked: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => {
+          const parsed = new URL(String(url), document.baseURI);
+          asked.push(parsed.pathname);
+          if (ready.has(parsed.pathname)) return new Response("x", { status: 206 });
+          const retryAfter = parsed.pathname === "/a1.mp4" ? "5" : "1";
+          return new Response(null, { status: 202, headers: { "Retry-After": retryAfter } });
+        }),
+      );
+      const staged = await stage({
+        "/a1.mp4": HEAVY,
+        "/a2.mp4": HEAVY,
+        "/b.mp4": HEAVY,
+        "/c.mp4": HEAVY,
+        "/d.mp4": HEAVY,
+      });
+      const a = staged.video("/a1.mp4");
+      const b = staged.video("/b.mp4");
+      const c = staged.video("/c.mp4");
+      const d = staged.video("/d.mp4");
+      a.setAttribute("data-start", "0");
+      b.setAttribute("data-start", "10");
+      c.setAttribute("data-start", "20");
+      d.setAttribute("data-start", "30");
+
+      for (const el of [a, b, c, d]) staged.maybeProxyProactively(el);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(asked).toEqual(["/a1.mp4", "/b.mp4"]);
+
+      // Reassign a while /a1.mp4 is still sleeping on its 5s Retry-After; finish /b.mp4 at 1s.
+      a.setAttribute("src", "/a2.mp4");
+      staged.swapToProxy(a, null, "light", HEAVY);
+      ready.add("/b.mp4");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(new Set(asked)).toEqual(new Set(["/a1.mp4", "/b.mp4", "/a2.mp4"]));
+
+      // When /a1.mp4 wakes at 5s and exits, only /c.mp4 takes its slot; /a2.mp4 keeps its slot so /d.mp4 stays queued.
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(new Set(asked)).toEqual(new Set(["/a1.mp4", "/b.mp4", "/a2.mp4", "/c.mp4"]));
+    });
+
     it("keeps a file deeper than 8 bits held where the browser does not name its codec at that depth", async () => {
       const { a, decideFileTurn } = await twoHeldOnScreen({
         ...HEAVY,

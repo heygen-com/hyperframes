@@ -124,7 +124,7 @@ type CopyTurnWaiter = {
   live: () => boolean;
   grant: (release: (() => void) | null) => void;
 };
-// Matches the server's two-transcode cap: keeps 8+ core machines busy and gives 1-slot machines a zero-gap handoff.
+// Matches studio-server's default MAX_CONCURRENT_TRANSCODES (2); client does not read its env override.
 const MAX_FULL_LIGHT_IN_FLIGHT = 2;
 const activeFullLightCopies = new Set<CopyTurnWaiter>();
 const fullLightWaiters: CopyTurnWaiter[] = [];
@@ -209,19 +209,11 @@ function acquireFullLightTurn(
   live: () => boolean,
 ): Promise<(() => void) | null> {
   if (!live()) return Promise.resolve(null);
+  releaseStaleFullLightWaiters();
   return new Promise<(() => void) | null>((resolve) => {
     fullLightWaiters.push({ el, live, grant: resolve });
     scheduleFullLightKick();
   });
-}
-
-function promoteFullLightWaiter(el: HTMLMediaElement): void {
-  if (isPreviewPlaying() && el === playingItsFile) return;
-  const index = fullLightWaiters.findIndex((waiter) => waiter.el === el);
-  if (index === -1) return;
-  if ([...activeFullLightCopies].some((active) => isActiveAtPlayhead(active.el))) return;
-  const [waiter] = fullLightWaiters.splice(index, 1);
-  if (waiter) grantFullLightTurn(waiter);
 }
 
 /** Wires whether the preview plays (or waits on a clip to load) into proxy polling and copy swaps. */
@@ -760,12 +752,15 @@ function holdForCopy(el: HTMLMediaElement, holdsCaptures = true): boolean {
   const authored = unproxiedSrc(el);
   if (authored === null) return false;
   const attr = el.getAttribute("src");
-  heldForCopy.set(
-    el,
-    inPointOf(el) ??
-      (attr === null ? undefined : { authored, written: attr, holdsWhenIdle: false }),
-  );
-  recordOpenedAtInPoint(el, authored, null);
+  const inPoint = inPointOf(el);
+  const record =
+    inPoint && inPoint.written === attr
+      ? inPoint
+      : attr === null
+        ? undefined
+        : { authored, written: attr, holdsWhenIdle: false };
+  heldForCopy.set(el, record);
+  recordOpenedAtInPoint(el, authored, null, record?.holdsWhenIdle ?? false);
   stopMediaDownload(el);
   if (!holdsCaptures) return true;
   holdFrameCaptures(
@@ -832,7 +827,6 @@ export function decideFileTurn(el: HTMLMediaElement, onScreen: boolean): void {
   if (playingItsFile && !playingItsFile.isConnected) playingItsFile = null;
   if (!onScreen) return;
   giveFileTurn(el);
-  if (previewQuality >= 1) promoteFullLightWaiter(el);
 }
 
 /** Without a copy (`giveBack` set), a clip held until due stays held; any other gets its src back as the runtime's. */
