@@ -147,6 +147,19 @@ describe("a tween function is judged however it is reached", () => {
     ["handed to a helper", `[title].forEach(gsap.set);`],
     ["held with a safe settings object", "const s = gsap.set;\n  s(title, { opacity: 0.5 });"],
     [
+      "called through its call stored on it under another name",
+      `gsap.set.go = gsap.set.call;\n  gsap.set.go(gsap, title, { append: ${CODE} });`,
+    ],
+    [
+      "called through its call held in a local",
+      `const c = gsap.set.call;\n  c.call(gsap.set, gsap, title, { append: ${CODE} });`,
+    ],
+    [
+      "called through its apply taken from an array",
+      `[tl.to.apply][0].call(tl.to, tl, [title, { append: ${CODE} }]);`,
+    ],
+    ["given a member of its own", "gsap.set.go = 1;"],
+    [
       "chosen by a condition",
       "const s = P.gap ? gsap.set : gsap.to;\n  s(title, { opacity: 0.5 });",
     ],
@@ -154,6 +167,11 @@ describe("a tween function is judged however it is reached", () => {
 
   it.each([
     ["called through call", "gsap.set.call(gsap, title, { opacity: 1 });"],
+    ["called through apply", "gsap.set.apply(gsap, [title, { opacity: 1 }]);"],
+    [
+      "named on a plain object and written",
+      "const range = { from: 0, to: { v: 1 } };\n  range.to.v = 2;",
+    ],
     [
       "named in a number",
       "const range = { from: 0, to: 1 };\n  tl.to(title, { y: range.to * 10 });",
