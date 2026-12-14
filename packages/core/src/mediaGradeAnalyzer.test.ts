@@ -42,50 +42,52 @@ function makeLongHlgClip(): string {
       "-y",
       out,
     ],
-    { stdio: "pipe" },
+    { stdio: "pipe", timeout: 25_000 },
   );
   clip = out;
   return out;
 }
 
 describe("analyzeMediaGrade", () => {
-  beforeAll(() => {
-    makeLongHlgClip();
-  }, 30_000);
+  describe("with a synthesized 10-bit HLG clip", () => {
+    beforeAll(() => {
+      makeLongHlgClip();
+    }, 30_000);
 
-  it("samples across the whole length of a long 10-bit HLG clip", () => {
-    const result = analyzeMediaGrade(makeLongHlgClip());
+    it("samples across the whole length of a long 10-bit HLG clip", () => {
+      const result = analyzeMediaGrade(makeLongHlgClip());
 
-    expect(result.source).toMatchObject({
-      transfer: "arib-std-b67",
-      pixelFormat: "yuv420p10le",
-      hdr: true,
+      expect(result.source).toMatchObject({
+        transfer: "arib-std-b67",
+        pixelFormat: "yuv420p10le",
+        hdr: true,
+      });
+      expect(result.measured.frames).toBe(5);
+      // Samples from both halves: a black minimum and a white maximum.
+      expect(result.measured.yMin).toBeLessThan(40);
+      expect(result.measured.yMax).toBeGreaterThan(200);
+    }, 30_000);
+
+    it("names the sample and the limit when a frame decode times out", () => {
+      vi.stubEnv("HYPERFRAMES_ANALYZE_TIMEOUT_MS", "1");
+      try {
+        expect(() => analyzeMediaGrade(makeLongHlgClip())).toThrow(
+          /took longer than 0\.001s to measure the frame at 12\.0s; set HYPERFRAMES_ANALYZE_TIMEOUT_MS/,
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
     });
-    expect(result.measured.frames).toBe(5);
-    // Samples from both halves: a black minimum and a white maximum.
-    expect(result.measured.yMin).toBeLessThan(40);
-    expect(result.measured.yMax).toBeGreaterThan(200);
-  }, 30_000);
 
-  it("names the sample and the limit when a frame decode times out", () => {
-    vi.stubEnv("HYPERFRAMES_ANALYZE_TIMEOUT_MS", "1");
-    try {
-      expect(() => analyzeMediaGrade(makeLongHlgClip())).toThrow(
-        /took longer than 0\.001s to measure the frame at 12\.0s; set HYPERFRAMES_ANALYZE_TIMEOUT_MS/,
+    it("measures the clip the same way in the media-use copy", async () => {
+      const vendored = await import(
+        new URL("../../../packages/cli/src/media-use/lib/grade-analyzer.mjs", import.meta.url).href
       );
-    } finally {
-      vi.unstubAllEnvs();
-    }
+      expect(vendored.analyzeMediaGrade(makeLongHlgClip())).toEqual(
+        analyzeMediaGrade(makeLongHlgClip()),
+      );
+    }, 30_000);
   });
-
-  it("measures the clip the same way in the media-use copy", async () => {
-    const vendored = await import(
-      new URL("../../../packages/cli/src/media-use/lib/grade-analyzer.mjs", import.meta.url).href
-    );
-    expect(vendored.analyzeMediaGrade(makeLongHlgClip())).toEqual(
-      analyzeMediaGrade(makeLongHlgClip()),
-    );
-  }, 30_000);
 
   it("places one sample in the middle of each fifth of the clip", () => {
     expect(gradeSampleTimes(300)).toEqual([30, 90, 150, 210, 270]);
