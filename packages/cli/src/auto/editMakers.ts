@@ -582,10 +582,14 @@ function instanceSlots(cls: Ast, scan: Scan, seen = new Set<Ast>()): Slot[] {
 
 // With classes on the page, a class or `new` built from what the check cannot tie to one may be any of them. Only a
 // name no script declares is the browser's.
-const unfollowed = (from: unknown, frames: Frame[], scan: Scan) =>
-  scan.classes.size > 0 &&
-  isAst(from) &&
-  (from.type !== "Identifier" || frameOf(String(from.name), frames) !== undefined);
+const freeRoot = (node: unknown): unknown =>
+  isAst(node) && node.type === "MemberExpression" && !node.computed ? freeRoot(node.object) : node;
+
+function unfollowed(from: unknown, frames: Frame[], scan: Scan): boolean {
+  const root = freeRoot(from);
+  if (scan.classes.size === 0 || !isAst(root)) return false;
+  return root.type !== "Identifier" || frameOf(String(root.name), frames) !== undefined;
+}
 
 function instancePlaces(node: Ast, call: Call, fns: Ast[], frames: Frame[], scan: Scan): Spot[] {
   if (node.type !== "NewExpression") return [];

@@ -729,4 +729,22 @@ describe("a value is judged when a default or an instance holds the object a sin
   ])("keeps %s", (_, old, now) => {
     kept(PAGE, old, now);
   });
+
+  it.each([
+    ["a namespace's constructor", 'const fmt = new Intl.NumberFormat("en-US");'],
+    ["the window's constructor", "const pic = new window.Image();"],
+  ])("keeps a tween's new timing on a page with a class and %s", (_, made) => {
+    const page = pageWith(`  class Counter {
+    constructor(el) {
+      this.el = el;
+    }
+    set(n) {
+      this.el.textContent = String(n);
+    }
+  }
+  const c = new Counter(document.getElementById("title"));
+  ${made}
+  c.set(1234);`);
+    kept(page, "y: 40, duration: 1", "y: 40, duration: 2");
+  });
 });
