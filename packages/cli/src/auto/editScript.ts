@@ -260,6 +260,7 @@ const LOOKUP_SET = "a lookup the check follows, replaced";
 const LOOKUP_DEFINED = "a lookup the check follows, defined by a derived class";
 const TWEEN_KEY = "a tween key that is not a style, a number or one of gsap's own";
 const SETTINGS_HELD = "a tween's settings read back";
+const TWEEN_MEMBER_SET = "a member written onto a tween function";
 const TWO_WAYS = "a pattern where a browser reads division";
 const PATTERN_CODE = "a pattern that also reads as script";
 
@@ -462,6 +463,15 @@ function callable(value: unknown): boolean {
   return !UNCALLABLE.has(value.type);
 }
 
+const FORWARD_READS = words("call apply bind");
+
+const tweenFunction = (node: unknown) =>
+  isAst(node) &&
+  node.type === "MemberExpression" &&
+  !node.computed &&
+  TWEEN_CALLS.has(nameOf(node.property) ?? "") &&
+  !plainReceiver(node.object);
+
 function memberWrite(
   left: Ast,
   value: unknown,
@@ -471,6 +481,7 @@ function memberWrite(
 ): void {
   const name = nameOf(left.property) ?? "";
   if (helperWrite(left, name, scopes)) pin(into, HELPER_SET, whole);
+  if (tweenFunction(left.object)) pin(into, TWEEN_MEMBER_SET, whole);
   styleBuilt(name, whole, value, into, scopes, styleMember(left));
   attrValue(name, value, whole, into);
   intoWrites(name, left, value, whole, into, scopes);
@@ -569,7 +580,8 @@ function memberForms(node: Ast, name: string, into: Reach, scopes: Set<string>[]
 const onMember: Handler = (node, into, scopes) => {
   READ_INTO.add(node.object as Ast);
   if (node.computed) SPENT.add(node.property as Ast);
-  if (node.computed || nameOf(node.property) !== "bind") SPENT.add(node.object as Ast);
+  if (node.computed || !FORWARD_READS.has(nameOf(node.property) ?? ""))
+    SPENT.add(node.object as Ast);
   if (node.computed) return onIndex(node, into, scopes);
   const property = node.property as Ast;
   if (property.type === "PrivateIdentifier") return ["property"];
