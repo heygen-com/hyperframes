@@ -8,7 +8,7 @@
  * known fields are validated before they can enter an HTTP header.
  */
 
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { dirname } from "node:path";
 import { credentialPath } from "./paths.js";
@@ -143,8 +143,22 @@ export async function writeStore(credentials: Credentials, path = credentialPath
   await writeFileAtomic(path, body);
 }
 
+const MASK_64 = (1n << 64n) - 1n;
+
+function contentTag(bytes: Buffer | string): string {
+  const buf = typeof bytes === "string" ? Buffer.from(bytes, "utf8") : bytes;
+  let a = 0xcbf29ce484222325n;
+  let b = 0x84222325cbf29ce4n;
+  for (let i = 0; i < buf.length; i++) {
+    const byte = BigInt(buf[i]!);
+    a = ((a ^ byte) * 0x100000001b3n) & MASK_64;
+    b = ((b ^ (byte + BigInt(i & 0xff))) * 0x100000001b3n) & MASK_64;
+  }
+  return `${buf.length.toString(16)}:${a.toString(16).padStart(16, "0")}${b.toString(16).padStart(16, "0")}`;
+}
+
 function generationOf(id: string, bytes: Buffer | string): string {
-  return `${id.trim()}:${createHash("sha256").update(bytes).digest("hex")}`;
+  return `${id.trim()}:${contentTag(bytes)}`;
 }
 
 async function readRawGeneration(
