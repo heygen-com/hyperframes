@@ -463,7 +463,6 @@ function callable(value: unknown): boolean {
   return !UNCALLABLE.has(value.type);
 }
 
-// call, apply and bind read off a function hand on a way to run it; called in place, effectiveCall() follows them.
 const FORWARD_READS = words("call apply bind");
 
 const tweenFunction = (node: unknown) =>
