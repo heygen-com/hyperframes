@@ -385,8 +385,16 @@ function holds(node: unknown): boolean {
   return PATTERNS.has(node.type) && childrenOf(node).some(holds);
 }
 
+// A parameter's default is read where it is declared: its function is given its sources only after its body.
+function defaultHolds(page: Page, use: Ast): boolean {
+  const up = page.parents.get(use);
+  return up?.type === "AssignmentPattern" && up.left === use && holds(up.right);
+}
+
 const holding = (page: Page, binding: Binding) =>
-  page.instances.has(binding) || binding.sources.some((source) => source.nodes.some(holds));
+  page.instances.has(binding) ||
+  binding.sources.some((source) => source.nodes.some(holds)) ||
+  binding.uses.some((use) => defaultHolds(page, use));
 
 const rootOf = (node: unknown): unknown =>
   isAst(node) && node.type === "MemberExpression" ? rootOf(node.object) : node;
