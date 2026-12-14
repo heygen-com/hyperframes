@@ -24,22 +24,22 @@ const SYS = { G1: 4, G2: 2, G3: 1, H1: 0.5, H2: 0.25 };
 // ------------------------------------------------------------------ the schedule (seconds)
 const T = {
   morph: [0.0, 1.5], // the block diagram becomes the signal flow graph (moving from the first frame)
-  split: [1.8, 2.5], // one panel becomes two lanes
-  merge: [15.2, 16.3], // the lanes become one panel again
-  laneIn: 2.3, // the lane headers and strips arrive
+  split: [1.75, 2.5], // one panel becomes two lanes
+  merge: [15.25, 16.25], // the lanes become one panel again
+  laneIn: 2.25, // the lane headers and strips arrive
   laneOut: 15.0,
-  stepsA: [3.6, 6.0, 8.4], // block diagram reduction: three steps
-  landA: 10.4,
-  stepsB: [3.6, 6.0, 8.4, 10.8], // Mason: four steps
-  landB: 12.8,
+  stepsA: [3.5, 6.0, 8.5], // block diagram reduction: three steps
+  landA: 10.5,
+  stepsB: [3.5, 6.0, 8.5, 11.0], // Mason: four steps
+  landB: 13.0,
   tagSwap: [0.5, 16.0], // the "block diagram" tag becomes "signal flow graph" and back
-  chipsOut: 1.7,
-  chipsIn: 16.1,
-};
+  chipsOut: 1.75,
+  chipsIn: 16.0,
+}; // every sound event sits on the 0.25 s grid of the 120 bpm groove
 const SWAPS = [
-  [0.3, 2],
+  [0.5, 2],
   [2.5, 3],
-  [13.1, 4],
+  [13.25, 4],
   [17.0, 1],
 ]; // [time, caption id]
 const STAGECOL = { 1: C.red, 2: BT, 3: C.purple, 4: C.red };
@@ -216,7 +216,9 @@ const header = `
 <div class="orb" id="o1" style="left:-220px;top:80px;width:760px;height:760px;background:radial-gradient(closest-side,rgba(255,150,196,.95),rgba(255,150,196,0))"></div>
 <div class="orb" id="o2" style="left:600px;top:560px;width:820px;height:820px;background:radial-gradient(closest-side,rgba(120,190,255,.95),rgba(120,190,255,0))"></div>
 <div class="orb" id="o3" style="left:-260px;top:1260px;width:820px;height:820px;background:radial-gradient(closest-side,rgba(190,165,255,.95),rgba(190,165,255,0))"></div>
-<div class="orb" id="o4" style="left:560px;top:1380px;width:620px;height:620px;background:radial-gradient(closest-side,rgba(255,190,150,.55),rgba(255,190,150,0))"></div>
+<div class="orb" id="o4" style="left:560px;top:1380px;width:620px;height:620px;background:radial-gradient(closest-side,rgba(255,70,120,.55),rgba(255,70,120,0))"></div>
+<div class="orb" id="o5" style="left:-120px;top:700px;width:620px;height:620px;background:radial-gradient(closest-side,rgba(0,136,255,.45),rgba(0,136,255,0))"></div>
+<div class="orb" id="o6" style="left:640px;top:60px;width:600px;height:600px;background:radial-gradient(closest-side,rgba(176,38,255,.38),rgba(176,38,255,0))"></div>
 <div class="orb sg" id="sgb" style="left:90px;top:300px;width:900px;height:900px;background:radial-gradient(closest-side,rgba(0,136,255,.40),rgba(0,136,255,0));opacity:1"></div>
 <div class="orb sg" id="sgp" style="left:90px;top:300px;width:900px;height:900px;background:radial-gradient(closest-side,rgba(176,38,255,.38),rgba(176,38,255,0));opacity:0"></div>
 <div class="orb sg" id="sgr" style="left:90px;top:300px;width:900px;height:900px;background:radial-gradient(closest-side,rgba(255,0,68,.30),rgba(255,0,68,0));opacity:0"></div>

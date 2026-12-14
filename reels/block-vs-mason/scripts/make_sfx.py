@@ -67,14 +67,14 @@ def pluck(f0, length=0.5, bright=1.0):
 def glass_ping(f0, length=0.9):
     k = int(SR * length)
     tt = np.arange(k) / SR
-    s_ = np.sin(2 * np.pi * f0 * tt) * np.exp(-tt / 0.22) + 0.5 * np.sin(2 * np.pi * f0 * 1.5 * tt) * np.exp(-tt / 0.16) + 0.22 * np.sin(2 * np.pi * f0 * 2.51 * tt) * np.exp(-tt / 0.08)
+    s_ = np.sin(2 * np.pi * f0 * tt) * np.exp(-tt / 0.22) + 0.35 * np.sin(2 * np.pi * f0 * 2.0 * tt) * np.exp(-tt / 0.14) + 0.12 * np.sin(2 * np.pi * f0 * 3.0 * tt) * np.exp(-tt / 0.07)
     return s_ * np.minimum(1, tt / 0.002)
 
 def bell(f0, length=1.4):
     k = int(SR * length)
     tt = np.arange(k) / SR
     s_ = np.zeros(k)
-    for ratio_, a, tau in [(1.0, 1.0, 0.55), (2.76, 0.30, 0.25), (5.4, 0.10, 0.12)]:
+    for ratio_, a, tau in [(1.0, 1.0, 0.55), (2.0, 0.30, 0.25), (3.0, 0.10, 0.12)]:
         s_ += a * np.sin(2 * np.pi * f0 * ratio_ * tt) * np.exp(-tt / tau)
     return s_ * np.minimum(1, tt / 0.003)
 
@@ -93,82 +93,66 @@ def tick(f0):
 
 # ------------------------------------------------------------------ the groove: shaker eighths and a light pluck pattern that climbs through the film
 BEAT = 0.5
-PAT = [1, 0, 1, 1, 0, 1, 0, 1]
+OST = [220.0, None, 330.0, None, 261.63, None, 330.0, None, 220.0, None, 392.0, None, 329.63, None, 261.63, None]  # A E C E / A G E C  (A minor), one note every 0.25 s on the grid
 for i in range(int(DUR / (BEAT / 2))):
     te = i * BEAT / 2
     acc = 1.0 if i % 2 == 0 else 0.55
-    place(te, hat(0.035, 100 + i % 7), 0.030 * acc, pan=(-0.4 if i % 2 else 0.4), wet=0.1)
-    if PAT[i % 8]:
-        base = int(np.clip(1 + 3 * te / DUR, 0, 4))       # the pattern climbs by a few scale steps as the film unfolds
-        idx = base + (0, 2, 1, 3)[i % 4] % 3
-        place(te, pluck(SCALE[min(idx, len(SCALE) - 1)] * 2, 0.32, 0.7), 0.036, pan=0.5 * (1 if i % 4 < 2 else -1), wet=0.25)
+    place(te, hat(0.035, 100 + i % 7), 0.026 * acc, pan=(-0.4 if i % 2 else 0.4), wet=0.05)
+    f_ = OST[i % 16]
+    if f_:
+        place(te, pluck(f_ * 2, 0.28, 0.5), 0.030, pan=0.4 * (1 if (i // 2) % 2 else -1), wet=0.12)
 
 # ------------------------------------------------------------------ the swaps (the cues): swish, ping, pluck
 STAGE_NOTE = {1: 440.0, 2: 523.25, 3: 659.26, 4: 880.0}
 for sw, g in sched["swaps"]:
-    place(sw - 0.06, svf_whoosh(0.42, 900.0, 5200.0, int(sw * 100)), 0.08, pan=0.0, wet=0.35)
-    place(sw + 0.10, glass_ping(1318.5, 0.9), 0.04, pan=-0.2, wet=0.4)
-    place(sw + 0.20, pluck(STAGE_NOTE[g] * 2, 0.5), 0.045, pan=0.25, wet=0.3)
-    place(sw + 0.20, bell(659.26), 0.03, pan=0.0, wet=0.4)
+    place(sw - 0.06, svf_whoosh(0.4, 900.0, 4200.0, int(sw * 100)), 0.07, pan=0.0, wet=0.2)
+    place(sw + 0.10, pluck(STAGE_NOTE[g], 0.5), 0.05, pan=0.0, wet=0.15)
+    place(sw + 0.10, glass_ping(STAGE_NOTE[g] * 2, 0.7), 0.03, pan=0.2, wet=0.2)
 
 # ------------------------------------------------------------------ the morph: a rising shimmer, and a note for every block that turns into a branch label
 m0, m1 = T["morph"]
-place(m0 - 0.05, svf_whoosh(m1 - m0 + 0.3, 700.0, 6000.0, 11, q=0.3), 0.07, pan=0.0, wet=0.45)
-for j, f in enumerate([523.25, 587.33, 659.26, 783.99, 880.0, 1046.5, 1174.66]):
-    place(m0 + 0.25 + (m1 - m0 - 0.5) * j / 6, glass_ping(f, 0.7), 0.024, pan=-0.6 + 0.2 * j, wet=0.5)
+place(m0 - 0.05, svf_whoosh(m1 - m0 + 0.3, 700.0, 6000.0, 11, q=0.3), 0.06, pan=0.0, wet=0.25)
+for j, f in enumerate([440.0, 523.25, 659.26, 880.0, 1046.5, 1318.5]):
+    place(m0 + 0.25 + 0.25 * j, glass_ping(f, 0.7), 0.02, pan=-0.5 + 0.2 * j, wet=0.25)  # an A-minor arpeggio on the grid
 
 # ------------------------------------------------------------------ the split: one swish to each side
 s0, s1 = T["split"]
-place(s0 - 0.05, svf_whoosh(0.6, 5200.0, 900.0, 21), 0.09, pan=-0.7, wet=0.35)
-place(s0 - 0.05, svf_whoosh(0.6, 5200.0, 900.0, 22), 0.09, pan=0.7, wet=0.35)
-place(s1 - 0.1, pluck(880.0, 0.5), 0.05, pan=-0.5, wet=0.3)
-place(s1 - 0.1, glass_ping(1174.66, 0.6), 0.04, pan=0.5, wet=0.3)
+place(s0 - 0.05, svf_whoosh(0.6, 5200.0, 900.0, 21), 0.06, pan=-0.7, wet=0.2)
+place(s0 - 0.05, svf_whoosh(0.6, 5200.0, 900.0, 22), 0.06, pan=0.7, wet=0.2)
+place(s1 - 0.1, pluck(880.0, 0.5), 0.04, pan=-0.5, wet=0.15)
 
 # ------------------------------------------------------------------ the lanes: left = marimba plucks, right = glass pings, one note higher at every step
 NOTES_A = [440.0, 523.25, 659.26]
-NOTES_B = [440.0, 523.25, 587.33, 659.26]
+NOTES_B = [440.0, 523.25, 659.26, 880.0]
 for ts, f in zip(T["stepsA"], NOTES_A):
-    place(ts + 0.02, pluck(f * 2, 0.6), 0.08, pan=-0.65, wet=0.3)
-    place(ts + 0.02, tick(2400.0), 0.05, pan=-0.65, wet=0.1)
+    place(ts + 0.02, pluck(f * 2, 0.6), 0.07, pan=-0.65, wet=0.15)
 for ts, f in zip(T["stepsB"], NOTES_B):
-    place(ts + 0.02, glass_ping(f * 2, 0.8), 0.06, pan=0.65, wet=0.35)
-    place(ts + 0.02, tick(3100.0), 0.05, pan=0.65, wet=0.1)
+    place(ts + 0.02, glass_ping(f * 2, 0.8), 0.05, pan=0.65, wet=0.2)
 
 # ------------------------------------------------------------------ the landings: a sparkle run on the side that lands, a bright chord when both have landed
 for j, f in enumerate([880.0, 1046.5, 1318.5, 1760.0]):
-    place(T["landA"] + 0.07 * j, glass_ping(f, 0.9), 0.02, pan=-0.6, wet=0.5)
+    place(T["landA"] + 0.125 * j, glass_ping(f, 0.9), 0.02, pan=-0.6, wet=0.2)
 for j, f in enumerate([880.0, 1046.5, 1318.5, 1760.0]):
-    place(T["landB"] + 0.07 * j, glass_ping(f, 0.9), 0.02, pan=0.6, wet=0.5)
+    place(T["landB"] + 0.125 * j, glass_ping(f, 0.9), 0.02, pan=0.6, wet=0.2)
 land4 = sched["swaps"][2][0]
-for f in [440.0, 554.37, 659.26, 880.0, 1318.5]:
-    place(land4 + 0.05, pluck(f, 1.0), 0.017, pan=0.0, wet=0.5)
-place(land4 + 0.05, bell(880.0, 1.6), 0.02, pan=0.0, wet=0.6)
+for f in [440.0, 523.25, 659.26, 880.0]:
+    place(land4 + 0.05, pluck(f, 1.0), 0.018, pan=0.0, wet=0.15)  # A minor chord
 
 # ------------------------------------------------------------------ the merge: a falling swish, then a rising run of ticks as the value chips come back, and the question pill
 g0, g1 = T["merge"]
-place(g0 - 0.05, svf_whoosh(0.9, 6000.0, 800.0, 31), 0.07, pan=0.0, wet=0.4)
-for j in range(5):
-    place(T["chipsIn"] + 0.07 * j + 0.05, pluck(SCALE[3 + j] * 2, 0.35, 0.8), 0.04, pan=-0.6 + 0.3 * j, wet=0.3)
-place(T["chipsIn"] + 0.45, glass_ping(1046.5, 0.9), 0.05, pan=0.0, wet=0.5)
-
-# ------------------------------------------------------------------ the race bed: a soft two-voice arpeggio under the lanes so the quiet stretches between steps keep moving
-ARP = [0, 2, 4, 2, 1, 3, 5, 3]
-k_ = 0
-te = T["laneIn"] + 0.6
-while te < T["laneOut"] - 0.2:
-    place(te, pluck(SCALE[ARP[k_ % 8]] * 2, 0.4, 0.6), 0.085, pan=(-0.35 if k_ % 2 else 0.35), wet=0.3)
-    k_ += 1
-    te += 0.4
+place(g0 - 0.05, svf_whoosh(0.9, 6000.0, 800.0, 31), 0.05, pan=0.0, wet=0.2)
+for j, f in enumerate([440.0, 523.25, 659.26, 880.0, 1046.5]):
+    place(T["chipsIn"] + 0.125 * j + 0.05, pluck(f, 0.35, 0.6), 0.035, pan=-0.6 + 0.3 * j, wet=0.15)
 
 # ------------------------------------------------------------------ the pad: an open fifth, whole cycles in the loop
 pad = np.zeros(n)
-for f0, amp in [(165.0, 0.030), (247.5, 0.026), (330.0, 0.011)]:
+for f0, amp in [(165.0, 0.030), (220.0, 0.024), (330.0, 0.016), (440.0, 0.008)]:
     assert abs(f0 * DUR - round(f0 * DUR)) < 1e-9
     pad += amp * np.sin(2 * np.pi * f0 * t)
 pad *= 1 + 0.18 * np.sin(2 * np.pi * (3 / DUR) * t)
 dry[0] += pad * 0.95
 dry[1] += pad * 1.05
-send += pad * 0.25
+send += pad * 0.15
 
 # ------------------------------------------------------------------ the room: one short plate, convolved on the circle (the tails wrap)
 def make_ir(seed, sec=1.4):
@@ -187,8 +171,8 @@ def circ_conv(sig, ir):
     ir_full[: len(ir)] = ir
     return np.fft.irfft(np.fft.rfft(sig) * np.fft.rfft(ir_full), n)
 
-L = dry[0] + 0.5 * circ_conv(send, make_ir(1))
-R = dry[1] + 0.5 * circ_conv(send, make_ir(2))
+L = dry[0] + 0.35 * circ_conv(send, make_ir(1))
+R = dry[1] + 0.35 * circ_conv(send, make_ir(2))
 mix = np.stack([L, R])
 peak = float(np.max(np.abs(mix)))
 assert peak < 0.45, f"the loop must stay below 0.45: peak {peak:.3f}"

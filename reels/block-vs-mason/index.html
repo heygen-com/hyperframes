@@ -44,7 +44,9 @@ html,body{background:#F3F5FC;width:1080px;height:1920px;overflow:hidden}
 <div class="orb" id="o1" style="left:-220px;top:80px;width:760px;height:760px;background:radial-gradient(closest-side,rgba(255,150,196,.95),rgba(255,150,196,0))"></div>
 <div class="orb" id="o2" style="left:600px;top:560px;width:820px;height:820px;background:radial-gradient(closest-side,rgba(120,190,255,.95),rgba(120,190,255,0))"></div>
 <div class="orb" id="o3" style="left:-260px;top:1260px;width:820px;height:820px;background:radial-gradient(closest-side,rgba(190,165,255,.95),rgba(190,165,255,0))"></div>
-<div class="orb" id="o4" style="left:560px;top:1380px;width:620px;height:620px;background:radial-gradient(closest-side,rgba(255,190,150,.55),rgba(255,190,150,0))"></div>
+<div class="orb" id="o4" style="left:560px;top:1380px;width:620px;height:620px;background:radial-gradient(closest-side,rgba(255,70,120,.55),rgba(255,70,120,0))"></div>
+<div class="orb" id="o5" style="left:-120px;top:700px;width:620px;height:620px;background:radial-gradient(closest-side,rgba(0,136,255,.45),rgba(0,136,255,0))"></div>
+<div class="orb" id="o6" style="left:640px;top:60px;width:600px;height:600px;background:radial-gradient(closest-side,rgba(176,38,255,.38),rgba(176,38,255,0))"></div>
 <div class="orb sg" id="sgb" style="left:90px;top:300px;width:900px;height:900px;background:radial-gradient(closest-side,rgba(0,136,255,.40),rgba(0,136,255,0));opacity:1"></div>
 <div class="orb sg" id="sgp" style="left:90px;top:300px;width:900px;height:900px;background:radial-gradient(closest-side,rgba(176,38,255,.38),rgba(176,38,255,0));opacity:0"></div>
 <div class="orb sg" id="sgr" style="left:90px;top:300px;width:900px;height:900px;background:radial-gradient(closest-side,rgba(255,0,68,.30),rgba(255,0,68,0));opacity:0"></div>
@@ -74,7 +76,7 @@ html,body{background:#F3F5FC;width:1080px;height:1920px;overflow:hidden}
 </div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js"></script>
 <script>
-window.__CFG = {"DUR":18,"T":{"morph":[0,1.5],"split":[1.8,2.5],"merge":[15.2,16.3],"laneIn":2.3,"laneOut":15,"stepsA":[3.6,6,8.4],"landA":10.4,"stepsB":[3.6,6,8.4,10.8],"landB":12.8,"tagSwap":[0.5,16],"chipsOut":1.7,"chipsIn":16.1},"SWAPS":[[0.3,2],[2.5,3],[13.1,4],[17,1]],"CUES":[[0.3,"click","#bn2"],[0.5,"snap","#c2"],[2.5,"click","#bn3"],[2.7,"snap","#c3"],[13.1,"click","#bn4"],[13.3,"snap","#c4"],[17,"click","#bn1"],[17.2,"snap","#c1"]],"STAGECOL":{"1":"#FF0044","2":"#0072DC","3":"#B026FF","4":"#FF0044"},"STAGEGLOW":{"1":"b","2":"p","3":"r","4":"b"},"SYS":{"G1":4,"G2":2,"G3":1,"H1":0.5,"H2":0.25},"HERO":{"x":60,"y":312,"w":960,"h":928},"LANE_A":{"x":60,"y":312,"w":960,"h":456},"LANE_B":{"x":60,"y":784,"w":960,"h":456},"WORLD":{"w":900,"top":-192,"bot":232},"VIEW":{"hero":{"ox":90,"oy":586,"s":1},"A":{"ox":207,"oy":524.0799999999999,"s":0.74},"B":{"ox":207,"oy":996.0799999999999,"s":0.74}},"COL":{"red":"#FF0044","blue":"#0088FF","purple":"#B026FF","ink":"#14213D"}};
+window.__CFG = {"DUR":18,"T":{"morph":[0,1.5],"split":[1.75,2.5],"merge":[15.25,16.25],"laneIn":2.25,"laneOut":15,"stepsA":[3.5,6,8.5],"landA":10.5,"stepsB":[3.5,6,8.5,11],"landB":13,"tagSwap":[0.5,16],"chipsOut":1.75,"chipsIn":16},"SWAPS":[[0.5,2],[2.5,3],[13.25,4],[17,1]],"CUES":[[0.5,"click","#bn2"],[0.7,"snap","#c2"],[2.5,"click","#bn3"],[2.7,"snap","#c3"],[13.25,"click","#bn4"],[13.5,"snap","#c4"],[17,"click","#bn1"],[17.2,"snap","#c1"]],"STAGECOL":{"1":"#FF0044","2":"#0072DC","3":"#B026FF","4":"#FF0044"},"STAGEGLOW":{"1":"b","2":"p","3":"r","4":"b"},"SYS":{"G1":4,"G2":2,"G3":1,"H1":0.5,"H2":0.25},"HERO":{"x":60,"y":312,"w":960,"h":928},"LANE_A":{"x":60,"y":312,"w":960,"h":456},"LANE_B":{"x":60,"y":784,"w":960,"h":456},"WORLD":{"w":900,"top":-192,"bot":232},"VIEW":{"hero":{"ox":90,"oy":586,"s":1},"A":{"ox":207,"oy":524.0799999999999,"s":0.74},"B":{"ox":207,"oy":996.0799999999999,"s":0.74}},"COL":{"red":"#FF0044","blue":"#0088FF","purple":"#B026FF","ink":"#14213D"}};
 // Timeline for "TWO METHODS, ONE ANSWER": block diagram vs Mason's rule (18.0 s, a seamless loop), Liquid Glass look.
 // The diagram, its morph into the signal flow graph, the two lanes' highlights and the progress bars are drawn on a canvas from the time alone (hf-seek protocol);
 // the captions, lane texts and glass furniture are GSAP.
@@ -141,9 +143,20 @@ window.__CFG = {"DUR":18,"T":{"morph":[0,1.5],"split":[1.8,2.5],"merge":[15.2,16
       curGlow = gl;
     }
   }
-  for (const [id, dx, dy, ds] of [["#o1", 120, 90, 1.08], ["#o2", -110, -70, 0.94], ["#o3", 100, -110, 1.1], ["#o4", -90, -60, 1.06]]) {
-    tl.to(id, { x: dx, y: dy, scale: ds, duration: DUR / 2, ease: "sine.inOut" }, 0);
-    tl.to(id, { x: 0, y: 0, scale: 1, duration: DUR / 2, ease: "sine.inOut" }, DUR / 2);
+  // the background light: every orb drifts and breathes all the way through the film (whole cycles in the loop, so the seam stays closed)
+  for (const [id, dx, dy, ds, P, ph] of [
+    ["#o1", 190, 140, 1.14, 6, 0],
+    ["#o2", -170, -120, 0.9, 4.5, 1.1],
+    ["#o3", 160, -170, 1.16, 9, 0.5],
+    ["#o4", -150, -110, 1.12, 6, 2.0],
+    ["#o5", 150, 120, 1.18, 4.5, 0.3],
+    ["#o6", -130, 150, 0.88, 9, 1.7],
+  ]) {
+    const cyc = DUR / P;
+    for (let c = 0; c < cyc; c++) {
+      ft(id, { x: 0, y: 0, scale: 1 }, { x: dx, y: dy, scale: ds, duration: P / 2, ease: "sine.inOut" }, c * P);
+      ft(id, { x: dx, y: dy, scale: ds }, { x: 0, y: 0, scale: 1, duration: P / 2, ease: "sine.inOut" }, c * P + P / 2);
+    }
   }
   for (const [t, g] of SWAPS) {
     hit(t, "click", "#bn" + g);

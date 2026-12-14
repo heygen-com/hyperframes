@@ -64,9 +64,20 @@
       curGlow = gl;
     }
   }
-  for (const [id, dx, dy, ds] of [["#o1", 120, 90, 1.08], ["#o2", -110, -70, 0.94], ["#o3", 100, -110, 1.1], ["#o4", -90, -60, 1.06]]) {
-    tl.to(id, { x: dx, y: dy, scale: ds, duration: DUR / 2, ease: "sine.inOut" }, 0);
-    tl.to(id, { x: 0, y: 0, scale: 1, duration: DUR / 2, ease: "sine.inOut" }, DUR / 2);
+  // the background light: every orb drifts and breathes all the way through the film (whole cycles in the loop, so the seam stays closed)
+  for (const [id, dx, dy, ds, P, ph] of [
+    ["#o1", 190, 140, 1.14, 6, 0],
+    ["#o2", -170, -120, 0.9, 4.5, 1.1],
+    ["#o3", 160, -170, 1.16, 9, 0.5],
+    ["#o4", -150, -110, 1.12, 6, 2.0],
+    ["#o5", 150, 120, 1.18, 4.5, 0.3],
+    ["#o6", -130, 150, 0.88, 9, 1.7],
+  ]) {
+    const cyc = DUR / P;
+    for (let c = 0; c < cyc; c++) {
+      ft(id, { x: 0, y: 0, scale: 1 }, { x: dx, y: dy, scale: ds, duration: P / 2, ease: "sine.inOut" }, c * P);
+      ft(id, { x: dx, y: dy, scale: ds }, { x: 0, y: 0, scale: 1, duration: P / 2, ease: "sine.inOut" }, c * P + P / 2);
+    }
   }
   for (const [t, g] of SWAPS) {
     hit(t, "click", "#bn" + g);
