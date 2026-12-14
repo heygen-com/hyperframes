@@ -253,17 +253,30 @@ export function hashSkillBundle(skillDir: string): SkillEntry {
   return { hash: h.digest("hex").slice(0, 16), files: files.length };
 }
 
+const COMMUNITY_SKILLS_DIR = "community";
+
+function skillFoldersIn(dir: string): [string, string][] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((n) => existsSync(join(dir, n, "SKILL.md")))
+    .map((n) => [n, join(dir, n)]);
+}
+
 /**
- * Build a manifest from a `skills/` root directory (a folder of
- * `<name>/SKILL.md` skill bundles). Used by the manifest generator. Output is
+ * Build a manifest from a `skills/` root directory (`<name>/SKILL.md` bundles
+ * plus `community/<name>/SKILL.md`). Used by the manifest generator. Output is
  * fully deterministic — same content in, byte-identical manifest out.
  */
 export function buildManifest(skillsRoot: string, meta: { source: string }): SkillsManifest {
-  const names = readdirSync(skillsRoot)
-    .filter((n) => existsSync(join(skillsRoot, n, "SKILL.md")))
-    .sort();
+  const folders = [
+    ...skillFoldersIn(skillsRoot).filter(([n]) => n !== COMMUNITY_SKILLS_DIR),
+    ...skillFoldersIn(join(skillsRoot, COMMUNITY_SKILLS_DIR)),
+  ].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const skills: Record<string, SkillEntry> = {};
-  for (const name of names) skills[name] = hashSkillBundle(join(skillsRoot, name));
+  for (const [name, dir] of folders) {
+    if (skills[name]) throw new Error(`Skill "${name}" is published twice under ${skillsRoot}`);
+    skills[name] = hashSkillBundle(dir);
+  }
   return { source: meta.source, skills };
 }
 

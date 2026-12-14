@@ -84,3 +84,18 @@ test("rejects a skill missing from the published catalog", (t) => {
   git("commit", "-qm", "unpublished");
   assert.throws(() => packagePlugin(root), /published catalog/);
 });
+
+test("leaves community skills out of the bundle and its skill list", (t) => {
+  const { root, git, write } = fixture(t);
+  write("skills-manifest.json", { skills: { hyperframes: {}, extra: {} } });
+  write("skills/community/extra/SKILL.md", "on demand");
+  git("add", ".");
+  git("commit", "-qm", "community");
+  const metadata = packagePlugin(root);
+  assert.deepEqual(metadata.skills, ["hyperframes"]);
+  const files = execFileSync("unzip", ["-Z1", join(root, "dist/hyperframes-agent-plugin.zip")], {
+    encoding: "utf8",
+  });
+  assert.match(files, /hyperframes\/skills\/hyperframes\/SKILL.md/);
+  assert.doesNotMatch(files, /community/);
+});

@@ -130,6 +130,20 @@ describe("buildManifest", () => {
     const m = buildManifest(root, { source: "test" });
     expect(Object.keys(m.skills)).toEqual(["real"]);
   });
+
+  it("adds the community skills by name, not the community folder itself", () => {
+    writeSkill("real", { "SKILL.md": "x" });
+    writeSkill("community/extra", { "SKILL.md": "y" });
+    const m = buildManifest(root, { source: "test" });
+    expect(Object.keys(m.skills)).toEqual(["extra", "real"]);
+    expect(m.skills.extra!.files).toBe(1);
+  });
+
+  it("refuses a community skill that shares a name with a bundled one", () => {
+    writeSkill("real", { "SKILL.md": "x" });
+    writeSkill("community/real", { "SKILL.md": "y" });
+    expect(() => buildManifest(root, { source: "test" })).toThrow(/published twice/);
+  });
 });
 
 describe("isCoreSkill", () => {
@@ -176,8 +190,8 @@ describe(".claude-plugin/marketplace.json core-skills pin", () => {
   // enumeration of core membership — pin it to isCoreSkill and the skills/
   // tree so neither surface can silently drift from the tiers `init` /
   // `skills update` actually enforce. It lives on a separate marketplace
-  // entry (not plugin.json, and not the `hyperframes` entry) precisely so
-  // the full `hyperframes` plugin keeps auto-discovering all skills.
+  // entry (not plugin.json, and not the `hyperframes` entry, which lists the
+  // bundled skills and leaves out skills/community/).
   it("lists exactly the core skills present in the repo's skills/ tree", () => {
     const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
     const marketplace = JSON.parse(
@@ -201,11 +215,14 @@ describe(".claude-plugin/marketplace.json core-skills pin", () => {
     for (const p of entry.skills) {
       expect(p.startsWith("./skills/")).toBe(true);
     }
-    // The full plugin must NOT carry a skills allowlist: Claude Code would
-    // narrow it to the listed subset instead of auto-discovering all skills.
+    // Claude Code narrows the full plugin to its skills list, which is how
+    // skills/community/ stays out of the bundle: it lists every bundled skill.
     const full = marketplace.plugins?.find((p) => p.name === "hyperframes");
     expect(full).toBeDefined();
-    expect(full?.skills).toBeUndefined();
+    const bundled = readdirSync(skillsRoot)
+      .filter((n) => existsSync(join(skillsRoot, n, "SKILL.md")))
+      .sort();
+    expect(full?.skills?.map((p) => p.replace(/^\.\/skills\//, "")).sort()).toEqual(bundled);
     // Same for plugin.json (the direct-install manifest for the full plugin) —
     // and upstream lets plugin.json groupings override marketplace ones, so a
     // skills array here would also rename the picker group back to

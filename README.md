@@ -187,6 +187,8 @@ The **core set** below is what `npx hyperframes skills update` installs and what
 | `/slideshow`               | A presentation, pitch deck or interactive deck — discrete slides, fragment reveals, branching, hotspot navigation, presenter mode with speaker notes. Output is a navigable deck, not a rendered MP4. |
 | `/remotion-to-hyperframes` | Bringing existing video code or footage into HyperFrames (Remotion first; also Motion Canvas, Lottie, Three.js, canvas, other tools' renders), verified frame by frame.                               |
 
+Community skills live in [`skills/community/`](skills/community) and install on demand: they are not in the plugin bundles, and `npx hyperframes skills update <name>` installs one.
+
 For visual design handoff workflows, see the [Claude Design guide](https://hyperframes.heygen.com/guides/design-tools?utm_source=github&utm_medium=readme#start-from-claude-design-or-open-design) and [Open Design guide](https://hyperframes.heygen.com/guides/design-tools?utm_source=github&utm_medium=readme#start-from-claude-design-or-open-design).
 
 More from the community: [hyperframes-community-skills](https://github.com/heygen-com/hyperframes-community-skills).
