@@ -204,11 +204,13 @@ describe("findFfBinary", () => {
       return { ...mocked, default: mocked };
     });
     vi.doMock("node:fs", () => {
+      const installed = (candidate: unknown) => candidate === "/opt/homebrew/bin/ffmpeg";
       const mocked = {
-        existsSync: (candidate: unknown) => candidate === "/opt/homebrew/bin/ffmpeg",
-        accessSync: () => {
-          throw new Error("not executable");
+        existsSync: installed,
+        accessSync: (candidate: unknown) => {
+          if (!installed(candidate)) throw new Error("not executable");
         },
+        statSync: () => ({ isFile: () => true }),
         constants: { X_OK: 1 },
       };
       return { ...mocked, default: mocked };
@@ -265,11 +267,24 @@ describe("findFfBinary", () => {
     vi.resetModules();
     vi.doMock("node:fs", async (importOriginal) => {
       const actual = await importOriginal<typeof import("node:fs")>();
+      const fake = (candidate: PathLike) => systemBinaries.includes(String(candidate));
+      const real = (candidate: PathLike) =>
+        [project, ...pathDirs].some((dir) => String(candidate).startsWith(dir));
+      const missing = () => Object.assign(new Error("ENOENT"), { code: "ENOENT" });
       const existsSync = (candidate: PathLike) =>
-        systemBinaries.includes(String(candidate)) ||
-        ([project, ...pathDirs].some((dir) => String(candidate).startsWith(dir)) &&
-          actual.existsSync(candidate));
-      return { ...actual, existsSync, default: { ...actual, existsSync } };
+        fake(candidate) || (real(candidate) && actual.existsSync(candidate));
+      const statSync = ((candidate: PathLike, options?: object) => {
+        if (fake(candidate)) return { isFile: () => true };
+        if (real(candidate)) return actual.statSync(candidate, options);
+        throw missing();
+      }) as typeof actual.statSync;
+      const accessSync = (candidate: PathLike, mode?: number) => {
+        if (fake(candidate)) return;
+        if (real(candidate)) return actual.accessSync(candidate, mode);
+        throw missing();
+      };
+      const overrides = { existsSync, statSync, accessSync };
+      return { ...actual, ...overrides, default: { ...actual, ...overrides } };
     });
     try {
       const mod = await importFresh();
@@ -430,6 +445,21 @@ describe("findFfBinary", () => {
     expect(findFfBinary("ffmpeg")).toBe(join(tools, "ffmpeg.exe"));
   });
 
+  it("never suggests a .cmd shim it cannot launch as the override", async () => {
+    const project = tempProject();
+    const shims = join(project, "node_modules", ".bin");
+    const bundled = join(project, "node_modules", "ffmpeg-static");
+    mkdirSync(shims, { recursive: true });
+    mkdirSync(bundled, { recursive: true });
+    writeFileSync(join(shims, "ffmpeg.cmd"), "@echo off");
+    const alone = await skippedAfterLookup(project, shims);
+    expect(alone.note()).toBeUndefined();
+
+    writeFileSync(join(bundled, "ffmpeg.exe"), "");
+    const { path } = await skippedAfterLookup(project, [shims, bundled].join(win32.delimiter));
+    expect(path()).toBe(join(bundled, "ffmpeg.exe"));
+  });
+
   it("says a relative PATH entry is why its ffmpeg.exe was skipped", async () => {
     const project = tempProject();
     mkdirSync(join(project, "tools"));
@@ -490,6 +520,27 @@ describe("findFfBinary", () => {
   describe.skipIf(process.platform === "win32")("on Apple Silicon without Rosetta", () => {
     const machO = (cpu: number) => Buffer.from([0xcf, 0xfa, 0xed, 0xfe, cpu, 0x00, 0x00, 0x01]);
 
+    // Only temp files exist, so the machine's own ffprobe in a common dir never answers.
+    function onlyTempFiles() {
+      vi.doMock("node:fs", async (importOriginal) => {
+        const fs = await importOriginal<typeof import("node:fs")>();
+        const inTemp = (candidate: PathLike) => String(candidate).startsWith(tmpdir());
+        const missing = () => Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+        const overrides = {
+          existsSync: (candidate: PathLike) => inTemp(candidate) && fs.existsSync(candidate),
+          statSync: ((candidate: PathLike, options?: object) => {
+            if (!inTemp(candidate)) throw missing();
+            return fs.statSync(candidate, options);
+          }) as typeof fs.statSync,
+          accessSync: (candidate: PathLike, mode?: number) => {
+            if (!inTemp(candidate)) throw missing();
+            fs.accessSync(candidate, mode);
+          },
+        };
+        return { ...fs, ...overrides, default: { ...fs, ...overrides } };
+      });
+    }
+
     function asAppleSilicon() {
       Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
       vi.spyOn(process, "arch", "get").mockReturnValue("arm64");
@@ -502,6 +553,45 @@ describe("findFfBinary", () => {
 
       expect(await findInProjectDir(project, "ffprobe", { pathDirs: [dir] })).toBeUndefined();
       expect(skipped).toEqual({ ffprobe: binary });
+    });
+
+    it("forgets the x86_64 copy once it is gone and the miss is looked up again", async () => {
+      asAppleSilicon();
+      const { dir, binary } = binDir("hf-ff-x86-", "ffprobe", machO(0x07));
+      vi.stubEnv("HYPERFRAMES_FFPROBE_PATH", "");
+      process.env.PATH = dir;
+      vi.resetModules();
+      onlyTempFiles();
+      const mod = await importFresh();
+      expect(mod.findFfBinary("ffprobe")).toBeUndefined();
+      expect(mod.getSkippedX86Binary("ffprobe")).toBe(binary);
+
+      vi.stubEnv("HYPERFRAMES_FFPROBE_PATH", join(dir, "missing"));
+      expect(mod.getSkippedX86Binary("ffprobe")).toBeUndefined();
+      vi.stubEnv("HYPERFRAMES_FFPROBE_PATH", "");
+
+      rmSync(binary);
+      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+      expect(mod.findFfBinary("ffprobe")).toBeUndefined();
+      expect(mod.getSkippedX86Binary("ffprobe")).toBeUndefined();
+    });
+
+    it("never suggests a project's x86_64-only copy as the override", async () => {
+      asAppleSilicon();
+      const project = tempProject();
+      const bundled = join(project, "node_modules", "ffprobe-static");
+      mkdirSync(bundled, { recursive: true });
+      writeFileSync(join(bundled, "ffprobe"), machO(0x07), { mode: 0o755 });
+      vi.stubEnv("HYPERFRAMES_FFPROBE_PATH", "");
+      process.env.PATH = bundled;
+      vi.spyOn(process, "cwd").mockReturnValue(project);
+      vi.resetModules();
+      onlyTempFiles();
+      const mod = await importFresh();
+
+      expect(mod.findFfBinary("ffprobe")).toBeUndefined();
+      expect(mod.skippedFfBinaryNote("ffprobe")).toBeUndefined();
+      expect(mod.getSkippedX86Binary("ffprobe")).toBeUndefined();
     });
 
     it("keeps an arm64 binary on PATH", async () => {
@@ -583,14 +673,16 @@ describe("findFfBinary", () => {
     let installed = false;
     const commonBinary = "/opt/homebrew/bin/ffmpeg";
     const existsSync = vi.fn((candidate: unknown) => installed && candidate === commonBinary);
-    const lookups = () => existsSync.mock.calls.filter(([c]) => c === commonBinary).length;
+    const accessSync = vi.fn((candidate: unknown) => {
+      if (!existsSync(candidate)) throw new Error("not executable");
+    });
+    const lookups = () => accessSync.mock.calls.filter(([c]) => c === commonBinary).length;
     vi.resetModules();
     vi.doMock("node:fs", () => {
       const mocked = {
         existsSync,
-        accessSync: () => {
-          throw new Error("not executable");
-        },
+        accessSync,
+        statSync: () => ({ isFile: () => true }),
         constants: { X_OK: 1 },
       };
       return { ...mocked, default: mocked };

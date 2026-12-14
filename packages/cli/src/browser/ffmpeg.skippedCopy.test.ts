@@ -48,8 +48,8 @@ it("after the CLI drops untrusted PATH folders, says why the project's ffmpeg.ex
     });
     printDoctorOutcomes([outcome]);
     const text = said.join("\n").replace(new RegExp(`${ESC}\\[[0-9;]*m`, "g"), "");
-    expect(text).toContain(`Skipped: "${skipped}"`);
-    expect(said.filter((line) => line.includes("Skipped:"))).toHaveLength(1);
+    expect(text).toContain(`Skipped (not a trusted folder): "${skipped}"`);
+    expect(said.filter((line) => line.includes("Skipped ("))).toHaveLength(1);
   } finally {
     rmSync(project, { recursive: true, force: true });
   }

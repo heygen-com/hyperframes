@@ -6,7 +6,6 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import type { Readable } from "node:stream";
 import {
-  executableIn,
   isExecutableFile,
   isTrustedExecutablePath,
   pathBeforeTrustFilter,
@@ -88,11 +87,15 @@ export function isX86OnlyMachO(file: string): boolean {
 }
 
 // Without Rosetta an Apple Silicon Mac cannot run an x86_64 binary, so it must not be chosen.
-function runsOnThisMac(candidate: string): boolean {
+function runsHere(candidate: string): boolean {
   if (process.platform !== "darwin" || process.arch !== "arm64" || existsSync(ROSETTA_RUNTIME)) {
     return true;
   }
-  if (!isX86OnlyMachO(candidate)) return true;
+  return !isX86OnlyMachO(candidate);
+}
+
+function runsOnThisMac(candidate: string): boolean {
+  if (runsHere(candidate)) return true;
   const name = basename(candidate) as FfBinaryName;
   if (!skippedX86Binaries.has(name)) skippedX86Binaries.set(name, candidate);
   return false;
@@ -114,9 +117,9 @@ function noteSkippedUntrusted(name: FfBinaryName): void {
   const trusted = new Set(trustedPathDirs(pathValue));
   const untrusted = untrustedFolderRule();
   for (const dir of pathEntries(pathValue)) {
-    const found = dir && !trusted.has(dir) ? executableIn(resolve(dir), name) : undefined;
-    const folder = found && untrusted(dir);
-    if (found && folder) return void skippedUntrusted.set(name, { path: resolve(found), folder });
+    const program = dir && !trusted.has(dir) ? join(resolve(dir), binaryFileName(name)) : "";
+    const folder = program && isExecutableFile(program) && runsHere(program) && untrusted(dir);
+    if (folder) return void skippedUntrusted.set(name, { path: program, folder });
   }
 }
 
@@ -139,7 +142,7 @@ function skippedByLookup(name: FfBinaryName) {
 
 /** The first x86_64-only `name` binary skipped on this Mac, for naming in the "not found" hint. */
 export function getSkippedX86Binary(name: FfBinaryName): string | undefined {
-  return skippedX86Binaries.get(name);
+  return process.env[ENV_BY_NAME[name]]?.trim() ? undefined : skippedX86Binaries.get(name);
 }
 
 function isExecutablePathCandidate(candidate: string): boolean {
@@ -186,9 +189,8 @@ const COMMON_BIN_DIRS =
 function findInCommonDirsOrInstallerPackage(name: FfBinaryName): string | undefined {
   for (const dir of COMMON_BIN_DIRS) {
     const candidate = `${dir}/${name}`;
-    if (isTrustedExecutablePath(candidate) && existsSync(candidate) && runsOnThisMac(candidate)) {
+    if (isTrustedExecutablePath(candidate) && isExecutablePathCandidate(candidate))
       return candidate;
-    }
   }
   return findInInstallerPackage(name);
 }
@@ -222,6 +224,7 @@ function findInInstallerPackage(name: FfBinaryName): string | undefined {
 
 // No lookup program (`which`, `where`) runs by name: it could itself come from the project.
 function searchSystem(name: FfBinaryName): string | undefined {
+  skippedX86Binaries.delete(name);
   const found = scanPath(name) ?? findInCommonDirsOrInstallerPackage(name);
   if (found) skippedUntrusted.delete(name);
   else noteSkippedUntrusted(name);

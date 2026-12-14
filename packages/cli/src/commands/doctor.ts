@@ -444,10 +444,15 @@ const FF_BINARY_OF_CHECK: Record<string, "ffmpeg" | "ffprobe"> = {
   FFprobe: "ffprobe",
 };
 
-function skippedCopyLine(outcome: CheckOutcome): string | undefined {
+function skippedCopyLines(outcome: CheckOutcome): string[] {
   const binary = FF_BINARY_OF_CHECK[outcome.name];
-  const path = binary && (skippedFfBinaryPath(binary) ?? getSkippedX86Binary(binary));
-  return path ? `Skipped: "${path}"` : undefined;
+  if (!binary || outcome.ok) return [];
+  const project = skippedFfBinaryPath(binary);
+  const x86 = getSkippedX86Binary(binary);
+  return [
+    ...(project ? [`Skipped (not a trusted folder): "${project}"`] : []),
+    ...(x86 ? [`Ignored (x86_64 only): "${x86}"`] : []),
+  ];
 }
 
 export function printDoctorOutcomes(outcomes: CheckOutcome[]): void {
@@ -468,8 +473,9 @@ export function printDoctorOutcomes(outcomes: CheckOutcome[]): void {
     if (!outcome.ok && outcome.hint) {
       console.log(`  ${" ".repeat(19)}${c.accent(terminalLines(outcome.hint))}`);
     }
-    const skipped = outcome.ok ? undefined : skippedCopyLine(outcome);
-    if (skipped) console.log(`  ${" ".repeat(19)}${c.dim(terminalText(skipped))}`);
+    for (const skipped of skippedCopyLines(outcome)) {
+      console.log(`  ${" ".repeat(19)}${c.dim(terminalText(skipped))}`);
+    }
   }
 
   console.log();

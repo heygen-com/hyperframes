@@ -293,7 +293,7 @@ jobs:
           if ($ffmpeg.ok) { throw "doctor --json found an ffmpeg: $($ffmpeg.detail)" }
           if ($ffmpeg.hint -notmatch "An ffmpeg inside the project was not used") { throw "doctor --json gave no reason: $($ffmpeg.hint)" }
           if ($json.Contains($project) -or $json.Contains($project.Replace("\", "\\"))) { throw "doctor --json carries the project path" }
-          if (-not $text.Contains("Skipped: `"$skipped`"")) { throw "doctor text does not name $skipped`n$text" }
+          if (-not $text.Contains("Skipped (not a trusted folder): `"$skipped`"")) { throw "doctor text does not name $skipped`n$text" }
           Write-Output "doctor names the skipped copy in text only"
           $global:LASTEXITCODE = 0
 
