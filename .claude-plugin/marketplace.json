@@ -9,7 +9,7 @@
     {
       "name": "hyperframes",
       "source": "./",
-      "description": "Recommended: all published HyperFrames skills in one versioned bundle. Create and render videos from HTML: the contract, film, captions, overlays, motion and look references, the CLI, the registry, media, Figma, slideshows and Remotion ports.",
+      "description": "Recommended: every bundled HyperFrames skill in one versioned bundle; community skills install on demand. Create and render videos from HTML: the contract, film, captions, overlays, motion and look references, the CLI, the registry, media, Figma, slideshows and Remotion ports.",
       "homepage": "https://hyperframes.heygen.com",
       "category": "development",
       "keywords": [
@@ -21,7 +21,18 @@
         "captions",
         "agent-skills"
       ],
-      "license": "Apache-2.0"
+      "license": "Apache-2.0",
+      "skills": [
+        "./skills/hyperframes",
+        "./skills/hyperframes-cli",
+        "./skills/hyperframes-registry",
+        "./skills/media-use",
+        "./skills/reverse-any-video",
+        "./skills/style-sampling",
+        "./skills/figma",
+        "./skills/slideshow",
+        "./skills/remotion-to-hyperframes"
+      ]
     },
     {
       "name": "core-skills",

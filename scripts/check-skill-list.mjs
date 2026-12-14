@@ -2,10 +2,11 @@
 // Holds every place that lists the published skills, or states how many there are, to the
 // skills/ folder, so adding, removing or renaming a skill cannot leave a stale copy behind.
 
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CORE_SKILLS } from "./check-core-skills.mjs";
+import { publishedSkillDirs } from "./published-skills.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -21,9 +22,8 @@ const FRESH_INSTALL_SCRIPT = "scripts/test-skills-fresh.sh";
 
 /** @param {string} root */
 export function publishedSkills(root = REPO_ROOT) {
-  return readdirSync(join(root, "skills"), { withFileTypes: true })
-    .filter((e) => e.isDirectory() && existsSync(join(root, "skills", e.name, "SKILL.md")))
-    .map((e) => e.name)
+  return publishedSkillDirs(root)
+    .map((s) => s.name)
     .sort();
 }
 
@@ -44,6 +44,21 @@ export const scriptSkills = (content) =>
 
 const differs = (a, b) => a.join() !== b.join();
 
+/** The `./skills/<name>` folders a plugin manifest lists, as names. @param {unknown} list */
+const manifestSkills = (list) =>
+  (Array.isArray(list) ? list : []).map((p) => String(p).replace(/^\.\/skills\//, "")).sort();
+
+// The plugins carry the bundled skills only. Without an explicit list, Claude Code and Codex
+// would also scan skills/community/, which installs on demand.
+export const PLUGIN_SKILL_LISTS = {
+  "the hyperframes entry of .claude-plugin/marketplace.json": (read) =>
+    JSON.parse(read(".claude-plugin/marketplace.json")).plugins?.find(
+      (p) => p.name === "hyperframes",
+    )?.skills,
+  "skills in .codex-plugin/plugin.json": (read) =>
+    JSON.parse(read(".codex-plugin/plugin.json")).skills,
+};
+
 /** @param {string} root */
 export function checkSkillList(root = REPO_ROOT) {
   const skills = publishedSkills(root);
@@ -53,6 +68,17 @@ export function checkSkillList(root = REPO_ROOT) {
     ["CORE_SKILLS in scripts/check-core-skills.mjs", Object.keys(CORE_SKILLS).sort()],
     [`SKILLS in ${FRESH_INSTALL_SCRIPT}`, scriptSkills(read(FRESH_INSTALL_SCRIPT))],
   ];
+  const bundled = publishedSkillDirs(root)
+    .filter((s) => !s.community)
+    .map((s) => s.name)
+    .sort();
+  const pluginLists = Object.entries(PLUGIN_SKILL_LISTS)
+    .map(([where, pick]) => [where, manifestSkills(pick(read))])
+    .filter(([, listed]) => differs(listed, bundled))
+    .map(
+      ([where, listed]) =>
+        `${where} lists [${listed.join(", ")}]; bundled skills: [${bundled.join(", ")}]`,
+    );
   return [
     ...lists
       .filter(([, listed]) => differs(listed, skills))
@@ -62,7 +88,9 @@ export function checkSkillList(root = REPO_ROOT) {
         .filter((n) => n !== skills.length)
         .map((n) => `${path} says ${n} skills`),
     ),
-  ].map((problem) => `${problem}; skills/ has ${skills.length}: [${skills.join(", ")}]`);
+  ]
+    .map((problem) => `${problem}; skills/ has ${skills.length}: [${skills.join(", ")}]`)
+    .concat(pluginLists);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

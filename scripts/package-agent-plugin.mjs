@@ -56,6 +56,9 @@ function payloadPaths(read) {
   return [...MANIFESTS, ...assets, "LICENSE", "skills", "skills-manifest.json"];
 }
 
+// Community skills install on demand by name, so the bundle leaves them out.
+const COMMUNITY_PATHSPEC = ":(exclude)skills/community";
+
 // Package committed files only, including metadata. Dirty manifests must not
 // describe a different release from the files git archive actually exports.
 export function packagePlugin(root = ROOT) {
@@ -63,8 +66,15 @@ export function packagePlugin(root = ROOT) {
   const read = (path) => JSON.parse(git("show", `HEAD:${path}`));
   const portable = validateManifests(read);
   const source = git("rev-parse", "HEAD").trim();
-  const published = Object.keys(read("skills-manifest.json").skills).sort();
   const skills = git("ls-tree", "-r", "--name-only", "HEAD", "skills").trim().split("\n");
+  const community = new Set(
+    skills
+      .filter((p) => /^skills\/community\/[^/]+\/SKILL.md$/.test(p))
+      .map((p) => p.split("/")[2]),
+  );
+  const published = Object.keys(read("skills-manifest.json").skills)
+    .filter((name) => !community.has(name))
+    .sort();
   const found = skills
     .filter((p) => /^skills\/[^/]+\/SKILL.md$/.test(p))
     .map((p) => p.split("/")[1])
@@ -85,6 +95,7 @@ export function packagePlugin(root = ROOT) {
     "HEAD",
     "--",
     ...paths,
+    COMMUNITY_PATHSPEC,
   );
   const bytes = readFileSync(archive);
   const sha256 = createHash("sha256").update(bytes).digest("hex");

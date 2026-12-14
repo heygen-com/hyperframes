@@ -27,7 +27,17 @@
     "tts",
     "audio-reactive"
   ],
-  "skills": "./skills/",
+  "skills": [
+    "./skills/hyperframes",
+    "./skills/hyperframes-cli",
+    "./skills/hyperframes-registry",
+    "./skills/media-use",
+    "./skills/reverse-any-video",
+    "./skills/style-sampling",
+    "./skills/figma",
+    "./skills/slideshow",
+    "./skills/remotion-to-hyperframes"
+  ],
   "interface": {
     "displayName": "HyperFrames by HeyGen",
     "shortDescription": "Write HTML, render video",
