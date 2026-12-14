@@ -529,6 +529,85 @@ describe("classifyPageError", () => {
     expect(session.scriptLoadFailures).toEqual([]);
   });
 
+  // fails without the fix: Runtime.exceptionThrown can arrive before page.on("response") marks the script served
+  it("attributes a served script's throw and syntax error when the exception arrives before its response event", async () => {
+    const scriptSource = "function build() { var tl = null; tl.timeline(); }\nbuild();";
+    const { session, pageListeners, runtimeListeners } = await listenedSession({}, async (method) =>
+      method === "Debugger.getScriptSource" ? { scriptSource } : {},
+    );
+    const syntaxUrl = `${server}/bad.js`;
+    runtimeListeners.get("Runtime.exceptionThrown")?.({
+      exceptionDetails: {
+        ...thrown("TypeError: Cannot read properties of null (reading 'timeline')", comp, []),
+        stackTrace: {
+          callFrames: [
+            {
+              url: `${comp}?v=1`,
+              scriptId: "12",
+              lineNumber: 0,
+              columnNumber: 37,
+            } as Protocol.Runtime.CallFrame,
+          ],
+        },
+      },
+    });
+    runtimeListeners.get("Runtime.exceptionThrown")?.({
+      exceptionDetails: thrown("SyntaxError: Unexpected token ';'", syntaxUrl, []),
+    });
+    expect(session.pageErrors).toEqual([]);
+
+    const respond = (url: string, resourceType = "script") =>
+      pageListeners.get("response")?.({
+        status: () => 200,
+        url: () => url,
+        request: () => ({ resourceType: () => resourceType }),
+      });
+    respond(`${comp}?v=1`);
+    respond(syntaxUrl);
+
+    await vi.waitFor(() =>
+      expect(session.pageErrors).toEqual([
+        `runtime-error:TypeError: Cannot read properties of null (reading 'timeline') [thrown at: ${comp}?v=1:1:38]`,
+        "runtime-error:SyntaxError: Unexpected token ';'",
+      ]),
+    );
+  });
+
+  it("keeps unserved document and cross-origin errors unattributed even when many precede a racing script throw", async () => {
+    const { session, pageListeners, runtimeListeners } = await listenedSession();
+    const widget = "http://127.0.0.1:4200/widget.js";
+    for (let n = 0; n < 100; n++) {
+      runtimeListeners.get("Runtime.exceptionThrown")?.({
+        exceptionDetails: thrown(`TypeError: doc-${n} ${"x".repeat(5_000)}`, doc, [doc]),
+      });
+    }
+    runtimeListeners.get("Runtime.exceptionThrown")?.({
+      exceptionDetails: thrown("Error: widget", widget, [widget]),
+    });
+    runtimeListeners.get("Runtime.exceptionThrown")?.({
+      exceptionDetails: thrown("TypeError: from comp", comp, [comp]),
+    });
+
+    pageListeners.get("response")?.({
+      status: () => 200,
+      url: () => doc,
+      request: () => ({ resourceType: () => "document" }),
+    });
+    pageListeners.get("response")?.({
+      status: () => 200,
+      url: () => `${server}/data.js`,
+      request: () => ({ resourceType: () => "fetch" }),
+    });
+    expect(session.pageErrors).toEqual([]);
+
+    pageListeners.get("response")?.({
+      status: () => 200,
+      url: () => comp,
+      request: () => ({ resourceType: () => "script" }),
+    });
+    expect(session.pageErrors).toEqual(["runtime-error:TypeError: from comp"]);
+  });
+
   it("records the first VFX error to stop the render, and a scene's logged throw as a page error", async () => {
     const { session, pageListeners } = await listenedSession();
     const logged = (detail: string) =>

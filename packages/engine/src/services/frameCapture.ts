@@ -3477,11 +3477,10 @@ function isPlayPauseAbort(message: string): boolean {
   return /^AbortError:/.test(message) && message.includes("play()") && message.includes("pause()");
 }
 
-/** `runtime-error:<first line>` when a script served with the composition threw; null if not attributable to one. */
-export function classifyPageError(
-  details: Protocol.Runtime.ExceptionDetails,
-  projectScripts: Pick<ReadonlySet<string>, "has">,
-): string | null {
+function pageErrorCandidate(details: Protocol.Runtime.ExceptionDetails): {
+  error: string;
+  urls: (string | undefined)[];
+} | null {
   const exception = details.exception;
   const message = String(exception?.description ?? exception?.value ?? details.text);
   const [firstLine = ""] = message.split("\n");
@@ -3489,9 +3488,21 @@ export function classifyPageError(
   const frames = (details.stackTrace?.callFrames ?? []).map((frame) => frame.url);
   // Frameless: a parse error names its script; a rejection names whatever document is current, so it is unattributable.
   if (frames.length === 0 && details.text.startsWith("Uncaught (in promise)")) return null;
-  const urls = frames.length > 0 ? frames : [details.url];
-  return urls.some((url) => isOwnedScriptUrl(url, projectScripts))
-    ? `runtime-error:${firstLine}`
+  return {
+    error: `runtime-error:${firstLine}`,
+    urls: frames.length > 0 ? frames : [details.url],
+  };
+}
+
+/** `runtime-error:<first line>` when a script served with the composition threw; null if not attributable to one. */
+export function classifyPageError(
+  details: Protocol.Runtime.ExceptionDetails,
+  projectScripts: Pick<ReadonlySet<string>, "has">,
+): string | null {
+  const candidate = pageErrorCandidate(details);
+  if (!candidate) return null;
+  return candidate.urls.some((url) => isOwnedScriptUrl(url, projectScripts))
+    ? candidate.error
     : null;
 }
 
@@ -3507,16 +3518,14 @@ function isOwnedScriptUrl(
 const LOOKUP_CALL =
   /\b(?:getElementById|querySelectorAll|querySelector|getElementsByClassName|getElementsByTagName)\(\s*(["'`])((?:(?!\1).)*)\1/g;
 
-/** ` [thrown at: <url>:<line>:<col>, <lookup>]` for a throw's authored frame, so the author can find the element. */
-export async function describeThrowSite(
-  client: CDPSession,
-  details: Protocol.Runtime.ExceptionDetails,
-  projectScripts: Pick<ReadonlySet<string>, "has">,
-): Promise<string> {
-  const frame = (details.stackTrace?.callFrames ?? []).find((f) =>
-    isOwnedScriptUrl(f.url, projectScripts),
-  );
-  if (!frame) return "";
+interface ThrowSiteFrame {
+  url: string;
+  scriptId: Protocol.Runtime.ScriptId;
+  lineNumber: number;
+  columnNumber: number;
+}
+
+async function describeFrameThrowSite(client: CDPSession, frame: ThrowSiteFrame): Promise<string> {
   let where = `${frame.url}:${frame.lineNumber + 1}:${frame.columnNumber + 1}`;
   try {
     // Source is only fetchable with the debugger on; enabling after the fact keeps script ids.
@@ -3534,6 +3543,18 @@ export async function describeThrowSite(
     await client.send("Debugger.disable").catch(() => undefined);
   }
   return ` [thrown at: ${where}]`;
+}
+
+/** ` [thrown at: <url>:<line>:<col>, <lookup>]` for a throw's authored frame, so the author can find the element. */
+export async function describeThrowSite(
+  client: CDPSession,
+  details: Protocol.Runtime.ExceptionDetails,
+  projectScripts: Pick<ReadonlySet<string>, "has">,
+): Promise<string> {
+  const frame = (details.stackTrace?.callFrames ?? []).find((f) =>
+    isOwnedScriptUrl(f.url, projectScripts),
+  );
+  return frame ? describeFrameThrowSite(client, frame) : "";
 }
 
 /** When the session asks for strict variables, refuse a render whose variables the page does not declare. */
@@ -3607,17 +3628,98 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
   const digest = (url: string) =>
     createHash("sha1").update(url.replace(QUERY_OR_FRAGMENT, "")).digest("base64");
   const projectScripts = { has: (url: string) => servedScriptUrlDigests.has(digest(url)) };
+  const sameOriginPrefix = `${serverUrl}/`;
+  const pendingPageErrors = new Map<
+    string,
+    { digests: Set<string>; frames: Array<ThrowSiteFrame & { digest: string }> }
+  >();
+  let runtimeClient: CDPSession | undefined;
+  const recordAttributedPageError = (error: string, frame: ThrowSiteFrame | undefined) => {
+    const kept = boundedPageText(error);
+    pendingPageErrors.delete(kept);
+    const lookedUp = (session.throwSiteLookups ??= new Set());
+    if (lookedUp.has(kept)) return;
+    // Recorded first so fail-fast sees it; the throw site is appended once the source is fetched.
+    recordPageError(session, error);
+    if (
+      !runtimeClient ||
+      !frame ||
+      lookedUp.size >= THROW_SITE_LOOKUP_MAX ||
+      !session.pageErrors.includes(kept)
+    )
+      return;
+    lookedUp.add(kept);
+    void describeFrameThrowSite(runtimeClient, frame).then((site) => {
+      const i = session.pageErrors.indexOf(kept);
+      if (!site || i < 0) return;
+      const sited = boundedPageText(`${kept}${site}`);
+      if (session.pageErrors.includes(sited)) session.pageErrors.splice(i, 1);
+      else session.pageErrors[i] = sited;
+    });
+  };
+  const bufferPendingPageError = (
+    error: string,
+    urls: (string | undefined)[],
+    callFrames: Protocol.Runtime.CallFrame[] | undefined,
+  ) => {
+    const sameOriginUrls = urls.filter(
+      (u): u is string => u !== undefined && u.startsWith(sameOriginPrefix),
+    );
+    if (sameOriginUrls.length === 0) return;
+    const kept = boundedPageText(error);
+    if (session.throwSiteLookups?.has(kept) || session.pageErrors.includes(kept)) return;
+    let pending = pendingPageErrors.get(kept);
+    if (pending) {
+      pendingPageErrors.delete(kept);
+      pendingPageErrors.set(kept, pending);
+    } else {
+      if (pendingPageErrors.size >= PAGE_LIST_MAX) {
+        const oldest = pendingPageErrors.keys().next().value;
+        if (oldest !== undefined) pendingPageErrors.delete(oldest);
+      }
+      pending = { digests: new Set(), frames: [] };
+      pendingPageErrors.set(kept, pending);
+    }
+    for (const u of sameOriginUrls) {
+      if (pending.digests.size >= PAGE_LIST_MAX) break;
+      pending.digests.add(digest(u));
+    }
+    for (const f of callFrames ?? []) {
+      if (pending.frames.length >= PAGE_LIST_MAX) break;
+      if (!f.url?.startsWith(sameOriginPrefix)) continue;
+      const frameDigest = digest(f.url);
+      if (pending.frames.some((existing) => existing.digest === frameDigest)) continue;
+      pending.frames.push({
+        digest: frameDigest,
+        url: boundedPageText(f.url),
+        scriptId: f.scriptId,
+        lineNumber: f.lineNumber,
+        columnNumber: f.columnNumber,
+      });
+    }
+  };
   page.on("response", (response) => {
     const status = response.status();
     const request = response.request();
     const isScript = request.resourceType() === "script";
     const responseUrl = response.url();
     if (status < 400) {
-      if (isScript && responseUrl.startsWith(`${serverUrl}/`)) {
+      if (isScript && responseUrl.startsWith(sameOriginPrefix)) {
         const served = digest(responseUrl);
-        if (servedScriptUrlDigests.size < SERVED_SCRIPTS_MAX || servedScriptUrlDigests.has(served))
+        if (
+          servedScriptUrlDigests.size < SERVED_SCRIPTS_MAX ||
+          servedScriptUrlDigests.has(served)
+        ) {
           servedScriptUrlDigests.add(served);
-        else session.tooManyServedScripts = true;
+          for (const [kept, pending] of pendingPageErrors) {
+            if (!pending.digests.has(served)) continue;
+            pendingPageErrors.delete(kept);
+            const frame = pending.frames.find((f) => servedScriptUrlDigests.has(f.digest));
+            recordAttributedPageError(kept, frame);
+          }
+        } else {
+          session.tooManyServedScripts = true;
+        }
       }
       return;
     }
@@ -3647,24 +3749,24 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
   const url = `${serverUrl}/index.html`;
 
   // Unlike the pageerror Error, this keeps the script URL of syntax errors and thrown non-errors.
-  const runtimeClient = await getCdpSession(page);
+  runtimeClient = await getCdpSession(page);
   runtimeClient.on("Runtime.exceptionThrown", ({ exceptionDetails }) => {
-    const error = classifyPageError(exceptionDetails, projectScripts);
-    if (!error) return;
-    const kept = boundedPageText(error);
-    const lookedUp = (session.throwSiteLookups ??= new Set());
-    if (lookedUp.has(kept)) return;
-    // Recorded first so fail-fast sees it; the throw site is appended once the source is fetched.
-    recordPageError(session, error);
-    if (lookedUp.size >= THROW_SITE_LOOKUP_MAX || !session.pageErrors.includes(kept)) return;
-    lookedUp.add(kept);
-    void describeThrowSite(runtimeClient, exceptionDetails, projectScripts).then((site) => {
-      const i = session.pageErrors.indexOf(kept);
-      if (!site || i < 0) return;
-      const sited = boundedPageText(`${kept}${site}`);
-      if (session.pageErrors.includes(sited)) session.pageErrors.splice(i, 1);
-      else session.pageErrors[i] = sited;
-    });
+    const candidate = pageErrorCandidate(exceptionDetails);
+    if (!candidate) return;
+    if (candidate.urls.some((u) => isOwnedScriptUrl(u, projectScripts))) {
+      const frame = (exceptionDetails.stackTrace?.callFrames ?? []).find((f) =>
+        isOwnedScriptUrl(f.url, projectScripts),
+      );
+      recordAttributedPageError(candidate.error, frame);
+      return;
+    }
+    // page.on("response") waits for ExtraInfo on the page session, so an early script throw can
+    // beat it; hold bounded same-origin throws and re-check once their script response arrives.
+    bufferPendingPageError(
+      candidate.error,
+      candidate.urls,
+      exceptionDetails.stackTrace?.callFrames,
+    );
   });
   await runtimeClient.send("Runtime.enable");
 
