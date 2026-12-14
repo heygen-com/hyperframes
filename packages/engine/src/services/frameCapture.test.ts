@@ -618,6 +618,134 @@ describe("classifyPageError", () => {
     expect(session.pageErrors).toEqual([]);
   });
 
+  // fails at 9bf4eb45: main-frame script at the same URL attributed an iframe's inline exception
+  it("does not attribute an iframe's inline exception to an unrelated main-frame script at the same URL", async () => {
+    const { session, pageListeners, runtimeListeners } = await listenedSession();
+    const sharedUrl = `${server}/shared.js`;
+    runtimeListeners.get("Runtime.executionContextCreated")?.({
+      context: { id: 1, origin: server, name: "", auxData: { frameId: "main-frame" } },
+    });
+    runtimeListeners.get("Runtime.executionContextCreated")?.({
+      context: { id: 2, origin: server, name: "", auxData: { frameId: "iframe-1" } },
+    });
+
+    const mainScriptReq = {
+      url: () => sharedUrl,
+      resourceType: () => "script",
+      method: () => "GET",
+      frame: () => ({ _id: "main-frame" }),
+      redirectChain: () => [],
+    };
+    pageListeners.get("request")?.(mainScriptReq);
+
+    runtimeListeners.get("Runtime.exceptionThrown")?.({
+      exceptionDetails: {
+        ...thrown("TypeError: iframe before response", sharedUrl, [sharedUrl]),
+        executionContextId: 2,
+      },
+    });
+    pageListeners.get("response")?.({
+      status: () => 200,
+      url: () => sharedUrl,
+      request: () => mainScriptReq,
+    });
+    runtimeListeners.get("Runtime.exceptionThrown")?.({
+      exceptionDetails: {
+        ...thrown("TypeError: iframe after response", sharedUrl, [sharedUrl]),
+        executionContextId: 2,
+      },
+    });
+    expect(session.pageErrors).toEqual([]);
+
+    runtimeListeners.get("Runtime.exceptionThrown")?.({
+      exceptionDetails: {
+        ...thrown("TypeError: main script threw", sharedUrl, [sharedUrl]),
+        executionContextId: 1,
+      },
+    });
+    expect(session.pageErrors).toEqual(["runtime-error:TypeError: main script threw"]);
+  });
+
+  // fails at 9bf4eb45: response-first path stripped query strings, so ?bundle attributed a ?preview error
+  it("keeps query-specific source identity in the response-first path too", async () => {
+    const { session, pageListeners, runtimeListeners } = await listenedSession();
+    const bundleScript = `${server}/helper.js?bundle`;
+    const previewDoc = `${server}/helper.js?preview`;
+    const req = {
+      url: () => bundleScript,
+      resourceType: () => "script",
+      method: () => "GET",
+      redirectChain: () => [],
+    };
+    pageListeners.get("request")?.(req);
+    pageListeners.get("response")?.({
+      status: () => 200,
+      url: () => bundleScript,
+      request: () => req,
+    });
+
+    runtimeListeners.get("Runtime.exceptionThrown")?.({
+      exceptionDetails: thrown("TypeError: preview doc error", previewDoc, [previewDoc]),
+    });
+    expect(session.pageErrors).toEqual([]);
+
+    const withFragment = `${bundleScript}#frag`;
+    runtimeListeners.get("Runtime.exceptionThrown")?.({
+      exceptionDetails: thrown("TypeError: bundle threw", withFragment, [withFragment]),
+    });
+    expect(session.pageErrors).toEqual(["runtime-error:TypeError: bundle threw"]);
+  });
+
+  // fails at 9bf4eb45: a 302 redirect marked its URL served before any terminal script succeeded
+  it("does not mark a 302 redirect served until its terminal script loads, then preserves the redirect alias", async () => {
+    const { session, pageListeners, runtimeListeners } = await listenedSession();
+    const mkReq = (url: string, chain: unknown[] = []) => ({
+      url: () => url,
+      resourceType: () => "script",
+      method: () => "GET",
+      redirectChain: () => chain,
+    });
+    const emitResp = (req: ReturnType<typeof mkReq>, status: number) =>
+      pageListeners.get("response")?.({
+        status: () => status,
+        url: () => req.url(),
+        statusText: () => "",
+        request: () => req,
+      });
+
+    const redirFail = `${server}/redir-fail.js`;
+    const redirFailReq = mkReq(redirFail);
+    const missingReq = mkReq(`${server}/missing-target.js`, [redirFailReq]);
+    pageListeners.get("request")?.(redirFailReq);
+    emitResp(redirFailReq, 302);
+    pageListeners.get("request")?.(missingReq);
+    emitResp(missingReq, 404);
+    runtimeListeners.get("Runtime.exceptionThrown")?.({
+      exceptionDetails: thrown("TypeError: redirect failed", redirFail, [redirFail]),
+    });
+    expect(session.pageErrors).toEqual([]);
+
+    const redirOk = `${server}/redir-ok.js`;
+    const redirOkReq = mkReq(redirOk);
+    const okTargetReq = mkReq(`${server}/ok-target.js`, [redirOkReq]);
+    pageListeners.get("request")?.(redirOkReq);
+    emitResp(redirOkReq, 302);
+    pageListeners.get("request")?.(okTargetReq);
+    runtimeListeners.get("Runtime.exceptionThrown")?.({
+      exceptionDetails: thrown("TypeError: early redirect throw", redirOk, [redirOk]),
+    });
+    expect(session.pageErrors).toEqual([]);
+
+    emitResp(okTargetReq, 200);
+    runtimeListeners.get("Runtime.exceptionThrown")?.({
+      exceptionDetails: thrown("TypeError: late redirect throw", redirOk, [redirOk]),
+    });
+    expect(session.pageErrors).toEqual([
+      "runtime-error:TypeError: early redirect throw",
+      "runtime-error:TypeError: late redirect throw",
+    ]);
+  });
+
   // fails at c42a7397: 50 earlier same-message unmatched errors exhausted the digest list and dropped the racing script
   it("attributes a racing script throw after 55 earlier unmatched errors with the exact same message", async () => {
     const { session, pageListeners, runtimeListeners } = await listenedSession();
@@ -747,11 +875,20 @@ describe("classifyPageError", () => {
         url: () => `${server}/s.js?t=${n}`,
         request: () => ({ resourceType: () => "script" }),
       });
+    pageListeners.get("response")?.({
+      status: () => 200,
+      url: () => `${server}/s.js`,
+      request: () => ({ resourceType: () => "script" }),
+    });
     Object.assign(session, { isInitialized: true, options: { fps: { num: 30, den: 1 } } });
     await expect(captureFrameToBufferPipelined(session, 0, 0)).rejects.not.toMatchObject({
       name: "TooManyServedScriptsError",
     });
-    const url = `${server}/s.js?t=99999#x`;
+    const unserved = `${server}/s.js?t=99999#x`;
+    runtimeListeners.get("Runtime.exceptionThrown")?.({
+      exceptionDetails: thrown("Error: unserved", unserved, [unserved]),
+    });
+    const url = `${server}/s.js?t=10000#x`;
     runtimeListeners.get("Runtime.exceptionThrown")?.({
       exceptionDetails: thrown("Error: busted", url, [url]),
     });

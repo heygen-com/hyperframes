@@ -674,6 +674,7 @@ const CAPTURE_SESSION_CLOSE_TIMEOUT_MS = 5_000;
 
 const THROW_SITE_LOOKUP_MAX = 10;
 const QUERY_OR_FRAGMENT = /[?#].*$/s;
+const FRAGMENT_ONLY = /#.*$/s;
 
 function appendBrowserDiagnostic(session: CaptureSession, text: string): void {
   session.browserConsoleBuffer.push(boundedPageText(text));
@@ -3612,22 +3613,45 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
   const requestsInFlight = new Set<unknown>();
   session.requestsInFlight = requestsInFlight;
   const sameOriginPrefix = `${serverUrl}/`;
-  const exactUrlDigest = (u: string) =>
-    createHash("sha1").update(u.replace(/#.*$/, "")).digest("base64");
+  const scriptPathDigest = (u: string) =>
+    createHash("sha1").update(u.replace(QUERY_OR_FRAGMENT, "")).digest("base64");
+  const scriptSourceKey = (frameId: string, u: string) =>
+    createHash("sha1")
+      .update(`${frameId}\0${u.replace(FRAGMENT_ONLY, "")}`)
+      .digest("base64");
+  const requestFrameId = (request: HTTPRequest): string => {
+    const frame = request.frame?.() as { _id?: string; id?: string } | null | undefined;
+    return frame?._id ?? frame?.id ?? "";
+  };
+  const requestScriptUrls = (request: HTTPRequest, responseUrl?: string): string[] => {
+    const urls: string[] = [];
+    const seen = new Set<string>();
+    const add = (u: string | undefined) => {
+      if (!u || !u.startsWith(sameOriginPrefix) || seen.has(u)) return;
+      seen.add(u);
+      urls.push(u);
+    };
+    add(responseUrl);
+    add(request.url?.());
+    for (const prev of request.redirectChain?.() ?? []) add(prev.url?.());
+    return urls;
+  };
   const inFlightScriptRequests = new Map<string, Set<HTTPRequest>>();
-  const inFlightScriptKey = new Map<HTTPRequest, string>();
+  const inFlightScriptKeys = new Map<HTTPRequest, string[]>();
   const pendingByRequest = new Map<
     HTTPRequest,
     Array<{ kept: string; frame: ThrowSiteFrame | undefined }>
   >();
   const clearInFlightScript = (request: HTTPRequest) => {
-    const key = inFlightScriptKey.get(request);
-    if (key !== undefined) {
-      inFlightScriptKey.delete(request);
-      const active = inFlightScriptRequests.get(key);
-      if (active) {
-        active.delete(request);
-        if (active.size === 0) inFlightScriptRequests.delete(key);
+    const keys = inFlightScriptKeys.get(request);
+    if (keys) {
+      inFlightScriptKeys.delete(request);
+      for (const key of keys) {
+        const active = inFlightScriptRequests.get(key);
+        if (active) {
+          active.delete(request);
+          if (active.size === 0) inFlightScriptRequests.delete(key);
+        }
       }
     }
     const pending = pendingByRequest.get(request);
@@ -3640,16 +3664,19 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
     if (
       request.resourceType() === "script" &&
       request.url().startsWith(sameOriginPrefix) &&
-      inFlightScriptKey.size < SERVED_SCRIPTS_MAX
+      inFlightScriptKeys.size < SERVED_SCRIPTS_MAX
     ) {
-      const key = exactUrlDigest(request.url());
-      inFlightScriptKey.set(request, key);
-      let active = inFlightScriptRequests.get(key);
-      if (!active) {
-        active = new Set();
-        inFlightScriptRequests.set(key, active);
+      const frameId = requestFrameId(request);
+      const keys = requestScriptUrls(request).map((u) => scriptSourceKey(frameId, u));
+      inFlightScriptKeys.set(request, keys);
+      for (const key of keys) {
+        let active = inFlightScriptRequests.get(key);
+        if (!active) {
+          active = new Set();
+          inFlightScriptRequests.set(key, active);
+        }
+        active.add(request);
       }
-      active.add(request);
     }
   });
   page.on("requestfinished", (request) => {
@@ -3663,10 +3690,39 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
     if (counted(request)) recordFailedRequest(session, request);
   });
 
-  const servedScriptUrlDigests = new Set<string>();
-  const digest = (url: string) =>
-    createHash("sha1").update(url.replace(QUERY_OR_FRAGMENT, "")).digest("base64");
-  const projectScripts = { has: (url: string) => servedScriptUrlDigests.has(digest(url)) };
+  const servedScriptPathDigests = new Set<string>();
+  const servedScriptVariants = new Map<string, Set<string>>();
+  const servedScriptKeys = new Set<string>();
+  const recordServedScript = (frameId: string, scriptUrl: string): boolean => {
+    const pathDigest = scriptPathDigest(scriptUrl);
+    if (
+      servedScriptPathDigests.size >= SERVED_SCRIPTS_MAX &&
+      !servedScriptPathDigests.has(pathDigest)
+    ) {
+      session.tooManyServedScripts = true;
+      return false;
+    }
+    servedScriptPathDigests.add(pathDigest);
+    const key = scriptSourceKey(frameId, scriptUrl);
+    let variants = servedScriptVariants.get(pathDigest);
+    if (!variants) {
+      variants = new Set();
+      servedScriptVariants.set(pathDigest, variants);
+    }
+    if (variants.has(key)) {
+      variants.delete(key);
+    } else if (variants.size >= PAGE_LIST_MAX) {
+      const oldest = variants.values().next().value;
+      if (oldest !== undefined) {
+        variants.delete(oldest);
+        servedScriptKeys.delete(oldest);
+      }
+    }
+    variants.add(key);
+    servedScriptKeys.add(key);
+    return true;
+  };
+  const contextFrameIds = new Map<number, string>();
   let runtimeClient: CDPSession | undefined;
   const recordAttributedPageError = (error: string, frame: ThrowSiteFrame | undefined) => {
     const kept = boundedPageText(error);
@@ -3691,6 +3747,7 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
     });
   };
   const bufferPendingPageError = (
+    frameId: string,
     error: string,
     urls: (string | undefined)[],
     callFrames: Protocol.Runtime.CallFrame[] | undefined,
@@ -3701,7 +3758,7 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
     const matched = new Map<HTTPRequest, ThrowSiteFrame | undefined>();
     for (const u of urls) {
       if (!u || !u.startsWith(sameOriginPrefix)) continue;
-      const active = inFlightScriptRequests.get(exactUrlDigest(u));
+      const active = inFlightScriptRequests.get(scriptSourceKey(frameId, u));
       if (!active) continue;
       const callFrame = callFrames?.find((f) => f.url === u);
       const frame = callFrame
@@ -3741,18 +3798,18 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
     const isScript = request.resourceType() === "script";
     const responseUrl = response.url();
     if (status < 400) {
-      if (isScript && responseUrl.startsWith(sameOriginPrefix)) {
-        const served = digest(responseUrl);
-        if (
-          servedScriptUrlDigests.size < SERVED_SCRIPTS_MAX ||
-          servedScriptUrlDigests.has(served)
-        ) {
-          servedScriptUrlDigests.add(served);
-          if (pending && (status < 300 || status === 304)) {
-            for (const item of pending) recordAttributedPageError(item.kept, item.frame);
-          }
-        } else {
-          session.tooManyServedScripts = true;
+      if (
+        isScript &&
+        responseUrl.startsWith(sameOriginPrefix) &&
+        (status < 300 || status === 304)
+      ) {
+        const frameId = requestFrameId(request);
+        let recorded = false;
+        for (const scriptUrl of requestScriptUrls(request, responseUrl)) {
+          if (recordServedScript(frameId, scriptUrl)) recorded = true;
+        }
+        if (recorded && pending) {
+          for (const item of pending) recordAttributedPageError(item.kept, item.frame);
         }
       }
       return;
@@ -3784,19 +3841,44 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
 
   // Unlike the pageerror Error, this keeps the script URL of syntax errors and thrown non-errors.
   runtimeClient = await getCdpSession(page);
+  runtimeClient.on("Runtime.executionContextCreated", ({ context }) => {
+    const frameId = (context.auxData as { frameId?: unknown } | undefined)?.frameId;
+    if (typeof frameId === "string" && frameId) {
+      if (contextFrameIds.size >= SERVED_SCRIPTS_MAX && !contextFrameIds.has(context.id)) {
+        const oldest = contextFrameIds.keys().next().value;
+        if (oldest !== undefined) contextFrameIds.delete(oldest);
+      }
+      contextFrameIds.set(context.id, frameId);
+    }
+  });
+  runtimeClient.on("Runtime.executionContextDestroyed", ({ executionContextId }) => {
+    contextFrameIds.delete(executionContextId);
+  });
+  runtimeClient.on("Runtime.executionContextsCleared", () => {
+    contextFrameIds.clear();
+  });
   runtimeClient.on("Runtime.exceptionThrown", ({ exceptionDetails }) => {
     const candidate = pageErrorCandidate(exceptionDetails);
     if (!candidate) return;
-    if (candidate.urls.some((u) => isOwnedScriptUrl(u, projectScripts))) {
+    const excFrameId =
+      exceptionDetails.executionContextId === undefined
+        ? ""
+        : (contextFrameIds.get(exceptionDetails.executionContextId) ??
+          `ctx:${exceptionDetails.executionContextId}`);
+    const frameProjectScripts = {
+      has: (u: string) => servedScriptKeys.has(scriptSourceKey(excFrameId, u)),
+    };
+    if (candidate.urls.some((u) => isOwnedScriptUrl(u, frameProjectScripts))) {
       const frame = (exceptionDetails.stackTrace?.callFrames ?? []).find((f) =>
-        isOwnedScriptUrl(f.url, projectScripts),
+        isOwnedScriptUrl(f.url, frameProjectScripts),
       );
       recordAttributedPageError(candidate.error, frame);
       return;
     }
     // page.on("response") waits for ExtraInfo on the page session, so an early script throw can
-    // beat it; hold bounded same-origin throws and re-check once their script response arrives.
+    // beat it; hold throws matching an in-flight script request in the same frame until it loads.
     bufferPendingPageError(
+      excFrameId,
       candidate.error,
       candidate.urls,
       exceptionDetails.stackTrace?.callFrames,
