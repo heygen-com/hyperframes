@@ -906,7 +906,7 @@ async function resolveMediaDuration(
       } catch (error) {
         return { error };
       }
-    });
+    }, run?.assets.signal);
   const key = `${tagName}\0${filePath}`;
   let probed = run?.probes.get(key);
   if (!probed) {
@@ -3097,9 +3097,16 @@ async function compileWithAssets(
     advised.add(videoPath);
     const reencode = `ffmpeg -i "${video.src}" -c:v libx264 -r 30 -g 30 -keyint_min 30 -movflags +faststart -c:a copy output.mp4`;
     (async () => {
-      const metadata = await withMediaProbeSlot(() => extractMediaMetadata(videoPath));
-      const analysis = await withMediaProbeSlot(() =>
-        analyzeKeyframeIntervals(videoPath, metadata),
+      const advisorySignal = options.abortSignal;
+      if (advisorySignal?.aborted) return;
+      const metadata = await withMediaProbeSlot(
+        () => extractMediaMetadata(videoPath, { signal: advisorySignal }),
+        advisorySignal,
+      );
+      if (advisorySignal?.aborted) return;
+      const analysis = await withMediaProbeSlot(
+        () => analyzeKeyframeIntervals(videoPath, metadata, { signal: advisorySignal }),
+        advisorySignal,
       );
       if (analysis.isProblematic) {
         defaultLogger.warn(

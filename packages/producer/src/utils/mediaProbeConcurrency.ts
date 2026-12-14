@@ -9,8 +9,11 @@ const MEDIA_PROBE_CONCURRENCY = 4;
  */
 export const sharedMediaProbeSemaphore = new Semaphore(MEDIA_PROBE_CONCURRENCY);
 
-export async function withMediaProbeSlot<T>(operation: () => Promise<T>): Promise<T> {
-  const release = await sharedMediaProbeSemaphore.acquire();
+export async function withMediaProbeSlot<T>(
+  operation: () => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  const release = await sharedMediaProbeSemaphore.acquire(signal);
   try {
     return await operation();
   } finally {

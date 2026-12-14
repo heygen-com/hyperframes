@@ -58,6 +58,7 @@ function serializeError(error: unknown): {
 }
 
 let activeController: AbortController | null = null;
+let advisoryController: AbortController | null = null;
 
 onTrackedChildProcess((proc) => {
   const { pid } = proc;
@@ -87,14 +88,17 @@ async function runCompile(
   port: NonNullable<typeof parentPort>,
   payload: CompileWorkerPayload,
 ): Promise<void> {
+  advisoryController?.abort(new Error("compile superseded"));
   const controller = new AbortController();
   activeController = controller;
+  advisoryController = controller;
   try {
     const compiled = await executeCompile(payload, controller.signal);
     const reusable = payload.reusable === true;
     port.postMessage({ type: "result", compiled, reusable });
     if (!reusable) port.unref();
   } catch (error) {
+    controller.abort(new Error("compile failed"));
     port.postMessage({ type: "error", error: serializeError(error) });
     port.unref();
   } finally {
@@ -107,6 +111,7 @@ if (parentPort) {
   port.on("message", (message: { type?: string } & Partial<CompileWorkerPayload>) => {
     if (message.type === "abort") {
       activeController?.abort(new Error("compile stopped"));
+      advisoryController?.abort(new Error("compile stopped"));
       port.unref();
     } else if (message.type === "compile") {
       void runCompile(port, message as CompileWorkerPayload);

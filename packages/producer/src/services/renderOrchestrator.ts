@@ -3865,7 +3865,9 @@ async function executeRenderPipeline(input: {
           page: probeSession.page,
           projectDir,
           compiledDir: join(workDir, "compiled"),
+          signal: executionSignal,
         });
+        assertNotAborted();
         if (videoLayerPlan.videoId === undefined) {
           log.info(`[Render] Video layer passthrough off: ${videoLayerPlan.reason}`);
         } else {
@@ -5581,7 +5583,10 @@ async function executeRenderPipeline(input: {
             completedSegments = await validateCompletedSegments(existing, {
               ...check,
               segmentDir,
-              probeFrames: (path) => probeSegmentFrameCount(path, extractMediaMetadata),
+              probeFrames: (path) =>
+                probeSegmentFrameCount(path, (p) =>
+                  extractMediaMetadata(p, { signal: executionSignal }),
+                ),
             });
             const toRun = modesToRun(forcedScreenshot);
             segmentManifest.completed = existing.completed.filter(

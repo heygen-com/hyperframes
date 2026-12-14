@@ -7,17 +7,26 @@ export class Semaphore {
 
   constructor(private readonly maxConcurrent: number) {}
 
-  async acquire(): Promise<() => void> {
+  async acquire(signal?: AbortSignal): Promise<() => void> {
+    signal?.throwIfAborted();
     if (this.active < this.maxConcurrent) {
       this.active++;
       return () => this.release();
     }
 
-    return new Promise<() => void>((resolve) => {
-      this.queue.push(() => {
+    return new Promise<() => void>((resolve, reject) => {
+      const grant = () => {
+        signal?.removeEventListener("abort", onAbort);
         this.active++;
         resolve(() => this.release());
-      });
+      };
+      const onAbort = () => {
+        const index = this.queue.indexOf(grant);
+        if (index >= 0) this.queue.splice(index, 1);
+        reject(signal?.reason ?? new Error("Aborted"));
+      };
+      this.queue.push(grant);
+      signal?.addEventListener("abort", onAbort, { once: true });
     });
   }
 

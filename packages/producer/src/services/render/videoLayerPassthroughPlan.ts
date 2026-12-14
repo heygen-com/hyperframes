@@ -102,7 +102,9 @@ export async function planVideoLayerPassthrough(input: {
   page: ProbePage;
   projectDir: string;
   compiledDir: string;
+  signal?: AbortSignal;
 }): Promise<VideoLayerPlan> {
+  input.signal?.throwIfAborted();
   const q = qualifyVideoLayer(input.videos, input.duration);
   if (!q.qualifies) return { reason: q.reason };
   const { video } = q;
@@ -111,6 +113,7 @@ export async function planVideoLayerPassthrough(input: {
   if (!existsSync(path)) return { reason: "source_missing" };
   const layout = await probeVideoLayout(input.page, video.id, input.canvas, input.duration);
   if ("reason" in layout) return layout;
+  input.signal?.throwIfAborted();
   const layer = await buildVideoLayerInput(
     path,
     video.mediaStart,
@@ -118,6 +121,8 @@ export async function planVideoLayerPassthrough(input: {
     input.fps,
     input.canvas,
     layout.fit,
+    input.signal,
   );
+  input.signal?.throwIfAborted();
   return layer ? { videoId: video.id, layer } : { reason: "source_unsupported" };
 }

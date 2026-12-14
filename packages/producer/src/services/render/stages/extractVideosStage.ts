@@ -405,13 +405,17 @@ function applyVideoExtractionFailurePolicy(
 export async function probeColorSpaceSafely(
   path: string,
   log: ProducerLogger | undefined,
+  signal?: AbortSignal,
 ): Promise<VideoColorSpace | null> {
+  signal?.throwIfAborted();
   const fast = await probeImageColorSpaceFast(path);
   if (fast.handled) return fast.colorSpace;
+  signal?.throwIfAborted();
   try {
-    const meta = await extractMediaMetadata(path);
+    const meta = await extractMediaMetadata(path, { signal });
     return meta.colorSpace;
   } catch (error) {
+    if (signal?.aborted) throw signal.reason ?? error;
     log?.warn("HDR color-space probe failed; treating source as SDR", {
       path,
       error: error instanceof Error ? error.message : String(error),
@@ -529,15 +533,17 @@ export async function runExtractVideosStage(
   const hdrImageSrcPaths = new Map<string, string>();
   const imageColorSpaces: (VideoColorSpace | null)[] = [];
   if (probesHdr && composition.images.length > 0) {
+    assertNotAborted();
     const probed = await Promise.all(
       composition.images.map(async (img) => {
+        if (abortSignal?.aborted) return null;
         // Same shared resolver as the video probe above — a percent-encoded
         // non-ASCII `<img src>` must decode to the on-disk path, or the HDR image
         // never enters nativeHdrImageIds and the composition silently renders
         // through the SDR fallback with wrong color (PRINFRA-349 symptom c).
         const imgPath = resolveProjectRelativeSrc(img.src, projectDir, compiledDir);
         if (!opensLocally(imgPath, assetRoots)) return null;
-        const colorSpace = await probeColorSpaceSafely(imgPath, log);
+        const colorSpace = await probeColorSpaceSafely(imgPath, log, abortSignal);
         if (isHdrColorSpace(colorSpace)) {
           nativeHdrImageIds.add(img.id);
           imageTransfers.set(img.id, detectTransfer(colorSpace));
@@ -546,6 +552,7 @@ export async function runExtractVideosStage(
         return colorSpace;
       }),
     );
+    assertNotAborted();
     imageColorSpaces.push(...probed);
   }
 

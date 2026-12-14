@@ -12,7 +12,7 @@ vi.mock("@hyperframes/engine", async (importOriginal) => {
 
 import { createConsoleLogger } from "../../../logger.js";
 import { createRenderFileLogger } from "../../renderOrchestrator.js";
-import { probeColorSpaceSafely } from "./extractVideosStage.js";
+import { probeColorSpaceSafely, runExtractVideosStage } from "./extractVideosStage.js";
 
 function spawnProbeThatThrows(): never {
   throw new TypeError('"error" is not a function');
@@ -74,5 +74,87 @@ describe("a failed HDR probe in the debug log", () => {
       colorSpace: "gbr",
     });
     expect(extractMediaMetadataMock).not.toHaveBeenCalled();
+  });
+
+  // fails without the fix: HDR image fallback omits the render signal, so abort waits on all 12 probes.
+  it("cancels the 12-image HDR fallback batch immediately when the render aborts", async () => {
+    extractMediaMetadataMock.mockReset();
+    const dir = mkdtempSync(join(tmpdir(), "hf-hdr-12-abort-"));
+    tempDirs.push(dir);
+    const images = Array.from({ length: 12 }, (_, i) => {
+      const name = `img-${i}.tiff`;
+      writeFileSync(join(dir, name), Buffer.from([0x49, 0x49, 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00]));
+      return { id: `img-${i}`, src: name, start: 0, end: 5 };
+    });
+
+    const receivedSignals: Array<AbortSignal | undefined> = [];
+    const releaseProbes: Array<() => void> = [];
+    let notifyAllStarted!: () => void;
+    const allStarted = new Promise<void>((resolve) => {
+      notifyAllStarted = resolve;
+    });
+
+    extractMediaMetadataMock.mockImplementation(
+      (_path: string, options?: { signal?: AbortSignal }) => {
+        const sig = options?.signal;
+        receivedSignals.push(sig);
+        if (receivedSignals.length === images.length) notifyAllStarted();
+        return new Promise((resolve, reject) => {
+          if (sig?.aborted) {
+            reject(sig.reason ?? new Error("aborted"));
+            return;
+          }
+          const onAbort = () => reject(sig?.reason ?? new Error("aborted"));
+          sig?.addEventListener("abort", onAbort, { once: true });
+          releaseProbes.push(() => {
+            sig?.removeEventListener("abort", onAbort);
+            resolve({ colorSpace: null });
+          });
+        });
+      },
+    );
+
+    const controller = new AbortController();
+    const stagePending = runExtractVideosStage({
+      projectDir: dir,
+      compiledDir: dir,
+      workDir: dir,
+      job: { config: { hdrMode: "auto", fps: { num: 30, den: 1 } } } as never,
+      composition: { videos: [], audios: [], images, duration: 5 } as never,
+      width: 1920,
+      height: 1080,
+      fps: { num: 30, den: 1 },
+      duration: 5,
+      totalFrames: 150,
+      outputFormat: "mp4",
+      outputExtension: ".mp4",
+      forceScreenshot: false,
+      needsAlpha: false,
+      log: createConsoleLogger("error"),
+      abortSignal: controller.signal,
+      assertNotAborted: () => {
+        if (controller.signal.aborted)
+          throw controller.signal.reason ?? new Error("render cancelled");
+      },
+      urlByAbsentLocalPath: new Map(),
+      audioDownloadDir: dir,
+    } as never);
+
+    await allStarted;
+    controller.abort(new Error("render cancelled"));
+
+    const raced = await Promise.race([
+      stagePending.then(
+        () => "resolved" as const,
+        (err) => ({ rejected: String(err) }),
+      ),
+      new Promise<"hung">((resolve) => setTimeout(() => resolve("hung"), 200)),
+    ]);
+    for (const release of releaseProbes.splice(0)) release();
+    await stagePending.catch(() => {});
+
+    expect(raced).toEqual({ rejected: expect.stringMatching(/render cancelled/) });
+    expect(receivedSignals).toHaveLength(12);
+    expect(receivedSignals.every((s) => s === controller.signal)).toBe(true);
   });
 });
