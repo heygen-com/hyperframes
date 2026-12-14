@@ -960,9 +960,6 @@ function leafValues(node: unknown): unknown[] {
 
 const listOf = (one: unknown): Ast => ({ type: "ArrayExpression", elements: [one] });
 
-// A function written inside an object or a list handed to a call no page function answers may be run with any other
-// argument, an element of one, or a list holding one: gsap runs a tween's function values with the target and the
-// list of targets.
 function nestedHanded(call: Call, fns: Ast[], frames: Frame[], scan: Scan): void {
   if (fns.length) return;
   call.args.forEach((arg, at) => {

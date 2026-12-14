@@ -21,10 +21,7 @@ const WRITES = "o.avatar = o.lines[0] + o.avatar;\n    return 0;";
 describe("a function handed to a call may be given any other argument of that call", () => {
   // Each fails without the fix: a function handed inside an object had parameters linked to nothing.
   it.each([
-    [
-      "a tween function value",
-      `gsap.to(P, { x: (i, o) => {\n    ${WRITES}\n  }, duration: 1 });`,
-    ],
+    ["a tween function value", `gsap.to(P, { x: (i, o) => {\n    ${WRITES}\n  }, duration: 1 });`],
     [
       "a tween modifier",
       `gsap.to(P, { x: 1, modifiers: { x: (v, o) => {\n    ${WRITES}\n  } }, duration: 1 });`,

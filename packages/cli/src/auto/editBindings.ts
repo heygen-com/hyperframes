@@ -253,8 +253,7 @@ function argumentsAt(context: Context, at: number): unknown[] {
 
 const NESTS = new Set(["Property", "ObjectExpression", "ArrayExpression"]);
 
-// A function written into a call's arguments, or into an object or a list there at any depth, is run by what was
-// called, so the call is its context. Returns the call and the argument that holds the function.
+// A function written into a call's arguments, at any depth of an object or list there, is run by what was called.
 function handedAt(page: Page, fn: Ast): [Ast, Ast] | null {
   let [at, up] = [fn, page.parents.get(fn) ?? null];
   while (up && NESTS.has(up.type)) [at, up] = [up, page.parents.get(up) ?? null];
@@ -263,8 +262,6 @@ function handedAt(page: Page, fn: Ast): [Ast, Ast] | null {
 
 // A parameter is labelled where its function is written: the call it runs in or is handed to there. A call by name
 // elsewhere hands values the checks judge where they are used, so a new call to a page's helper keeps its labels.
-// What a handed function is run with is unknown: gsap hands a tween's function values its target, so each parameter
-// may hold any other argument of the call.
 function contextsOf(page: Page, fn: Ast): Context[] {
   const holder = page.parents.get(fn) ?? null;
   if (isCall(holder) && holder.callee === fn)
