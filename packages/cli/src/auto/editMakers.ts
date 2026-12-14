@@ -16,6 +16,7 @@ import {
   patternLeaves,
   scopeFor,
   scopeOf,
+  settingsAt,
 } from "./editScope.js";
 import {
   Aliases,
@@ -31,7 +32,8 @@ import {
 import { FANOUT, paramsOf } from "./editFlows.js";
 import {
   callSinks,
-  nestedKey,
+  framesWithin,
+  holdsTweenVars,
   outside,
   quietCss,
   styleSink,
@@ -233,9 +235,9 @@ const KEY_READS = new Set(["keys", "entries", "values", "assign", "getOwnPropert
 export const NUMBER_OPS = new Set(["-", "*", "/", "%", "**", "|", "&", "^", "<<", ">>", ">>>"]);
 
 function addTo<K, V>(map: Map<K, V[]>, key: K, value: V): void {
-  const list = map.get(key);
-  if (list) list.push(value);
-  else map.set(key, [value]);
+  const list = map.get(key) ?? [];
+  if (!list.length) map.set(key, list);
+  list.push(value);
 }
 
 const isFnNode = (value: unknown): value is Ast => isAst(value) && isFunctionNode(value);
@@ -1148,19 +1150,21 @@ function wroteInto(
 
 const tweenKey = (name: string) => !styleSink(name) && !quietCss(name);
 
-function tweenSetting(one: Ast): [string, unknown][] | null {
+function tweenSetting(one: Ast, frames: boolean): [string, unknown][] | null {
   if (one.type !== "Property") return null;
   const name = step(keyName(one));
-  const nested = nestedKey(name) ? tweenSets(one.value) : [];
+  const nested = holdsTweenVars(name, one.value, frames)
+    ? tweenSets(one.value, framesWithin(name, frames))
+    : [];
   if (nested === null || nested.length) return nested;
   return tweenKey(name) ? [] : [[name, one.value]];
 }
 
-function tweenSets(vars: unknown): [string, unknown][] | null {
+function tweenSets(vars: unknown, frames = false): [string, unknown][] | null {
   if (!isAst(vars) || vars.type !== "ObjectExpression") return null;
   const sets: [string, unknown][] = [];
   for (const one of vars.properties as Ast[]) {
-    const set = tweenSetting(one);
+    const set = tweenSetting(one, frames);
     if (set === null) return null;
     sets.push(...set);
   }
@@ -1180,7 +1184,10 @@ function tweenSet(target: unknown, key: string, value: unknown, frames: Frame[],
 function tweenWrites(call: Call, frames: Frame[], scan: Scan): void {
   const at = TWEEN_VARS.get(call.name);
   if (!at || call.callee.type !== "MemberExpression") return;
-  for (const vars of call.unknown ? call.args.slice(1) : at.map((k) => call.args[k])) {
+  const held = call.unknown
+    ? call.args.slice(1)
+    : settingsAt(call.name, call.args, at).map((k) => call.args[k]);
+  for (const vars of held) {
     const sets = tweenSets(vars);
     if (sets) for (const [key, value] of sets) tweenSet(call.args[0], key, value, frames, scan);
     else wroteInto(call.args[0], [ANY], [vars], frames, scan, true);
