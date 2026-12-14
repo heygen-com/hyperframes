@@ -236,7 +236,11 @@ describe("findFfBinary", () => {
   async function findInProjectDir(
     project: string,
     name: "ffmpeg" | "ffprobe",
-    { systemBinaries = [], pathDirs = [] }: { systemBinaries?: string[]; pathDirs?: string[] } = {},
+    {
+      systemBinaries = [],
+      pathDirs = [],
+      hostDropsUntrusted = false,
+    }: { systemBinaries?: string[]; pathDirs?: string[]; hostDropsUntrusted?: boolean } = {},
   ) {
     skipped = {};
     vi.stubEnv("HYPERFRAMES_FFMPEG_PATH", "");
@@ -253,7 +257,12 @@ describe("findFfBinary", () => {
       return { ...actual, existsSync, default: { ...actual, existsSync } };
     });
     try {
-      const { findFfBinary, getSkippedX86Binary, skippedFfBinaryNote } = await importFresh();
+      const mod = await importFresh();
+      const { findFfBinary, getSkippedX86Binary, skippedFfBinaryNote } = mod;
+      if (hostDropsUntrusted) {
+        mod.rememberPathBeforeTrustFilter(process.env.PATH ?? "");
+        process.env.PATH = mod.trustedPathDirs().join(win32.delimiter);
+      }
       const found = findFfBinary(name);
       skipped = { ffmpeg: getSkippedX86Binary("ffmpeg"), ffprobe: getSkippedX86Binary("ffprobe") };
       note = skippedFfBinaryNote(name);
@@ -327,6 +336,22 @@ describe("findFfBinary", () => {
     expect(note).toBe(
       `${join(bundled, "ffmpeg.exe")} was not used: a program inside the project or a node_modules folder is never run by name. To use it, set HYPERFRAMES_FFMPEG_PATH to its full path.`,
     );
+  });
+
+  it("still names the skipped ffmpeg.exe after the CLI drops untrusted folders from PATH", async () => {
+    const project = realpathSync(mkdtempSync(join(tmpdir(), "hf-ff-project-")));
+    const bundled = join(project, "node_modules", "ffmpeg-static");
+    mkdirSync(bundled, { recursive: true });
+    writeFileSync(join(bundled, "ffmpeg.exe"), "");
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+
+    const found = await findInProjectDir(project, "ffmpeg", {
+      pathDirs: [bundled],
+      hostDropsUntrusted: true,
+    });
+
+    expect(found).toBeUndefined();
+    expect(note).toContain(`${join(bundled, "ffmpeg.exe")} was not used`);
   });
 
   it("on Windows, skips an ffmpeg.exe in the working directory and takes the PATH copy", async () => {

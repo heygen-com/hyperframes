@@ -113,6 +113,16 @@ export function readEnv(
   return key === undefined ? undefined : env[key];
 }
 
+let pathBeforeFilter: string | undefined;
+
+export function rememberPathBeforeTrustFilter(pathValue: string): void {
+  pathBeforeFilter ??= pathValue;
+}
+
+export function pathBeforeTrustFilter(): string {
+  return pathBeforeFilter ?? readEnv("PATH") ?? "";
+}
+
 function windowsSystemFolders(env: NodeJS.ProcessEnv): Set<string> {
   const root = readEnv("SYSTEMROOT", env, "win32") || "C:\\Windows";
   const system32 = win32.join(root, "System32");

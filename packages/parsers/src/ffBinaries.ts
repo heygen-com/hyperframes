@@ -18,6 +18,7 @@ import type { Readable } from "node:stream";
 import {
   executableIn,
   isTrustedExecutablePath,
+  pathBeforeTrustFilter,
   pathEntries,
   readEnv,
   trustedPathDirs,
@@ -34,7 +35,9 @@ export {
   findTrustedExecutable,
   isTrustedDirectory,
   isTrustedExecutablePath,
+  pathBeforeTrustFilter,
   pathEntries,
+  rememberPathBeforeTrustFilter,
   trustedPathDirs,
 } from "./trustedExecutable.js";
 import { assertLiteralMediaInput } from "./literalMediaInput.js";
@@ -106,8 +109,9 @@ const skippedX86Binaries = new Map<FfBinaryName, string>();
 const skippedUntrusted = new Map<FfBinaryName, string>();
 
 function noteSkippedUntrusted(name: FfBinaryName): void {
-  const trusted = new Set(trustedPathDirs());
-  for (const dir of pathEntries(readEnv("PATH") ?? "")) {
+  const pathValue = pathBeforeTrustFilter();
+  const trusted = new Set(trustedPathDirs(pathValue));
+  for (const dir of pathEntries(pathValue)) {
     const found = dir && !trusted.has(dir) ? executableIn(dir, name) : undefined;
     if (found) return void skippedUntrusted.set(name, resolve(found));
   }
