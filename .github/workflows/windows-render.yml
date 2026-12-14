@@ -273,6 +273,30 @@ jobs:
         shell: pwsh
         run: node packages/cli/dist/cli.js doctor
 
+      - name: hyperframes doctor names a project's own ffmpeg.exe, its path only in text
+        shell: pwsh
+        run: |
+          $project = Join-Path $env:RUNNER_TEMP "ffmpeg-in-project"
+          $bundled = Join-Path $project "node_modules\ffmpeg-static"
+          New-Item -ItemType Directory -Force -Path $bundled | Out-Null
+          Set-Content -Path (Join-Path $project "package.json") -Value "{}"
+          Set-Content -Path (Join-Path $bundled "ffmpeg.exe") -Value ""
+          $node = (Get-Command node).Source
+          $cli = Join-Path $env:GITHUB_WORKSPACE "packages\cli\dist\cli.js"
+          $env:PATH = "$bundled;$env:SystemRoot\System32;$env:SystemRoot"
+          Remove-Item Env:HYPERFRAMES_FFMPEG_PATH -ErrorAction SilentlyContinue
+          Set-Location $project
+          $text = (& $node $cli doctor 2>&1) -join "`n"
+          $json = (& $node $cli doctor --json 2>$null) -join "`n"
+          $ffmpeg = ($json | ConvertFrom-Json).checks | Where-Object { $_.name -eq "FFmpeg" }
+          $skipped = Join-Path $bundled "ffmpeg.exe"
+          if ($ffmpeg.ok) { throw "doctor --json found an ffmpeg: $($ffmpeg.detail)" }
+          if ($ffmpeg.hint -notmatch "An ffmpeg inside the project was not used") { throw "doctor --json gave no reason: $($ffmpeg.hint)" }
+          if ($json.Contains($project) -or $json.Contains($project.Replace("\", "\\"))) { throw "doctor --json carries the project path" }
+          if (-not $text.Contains("Skipped (not a trusted folder): `"$skipped`"")) { throw "doctor text does not name $skipped`n$text" }
+          Write-Output "doctor names the skipped copy in text only"
+          $global:LASTEXITCODE = 0
+
       - name: Scaffold canary composition
         shell: pwsh
         # Skip skill installation and GitHub checks to keep the canary scaffold offline.
