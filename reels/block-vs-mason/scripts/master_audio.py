@@ -55,7 +55,7 @@ for ceil in [0.5, 0.4, 0.34, 0.30, 0.27, 0.24, 0.21]:
     gain_db = -14.0 - I0
     I1, TP1 = meter(z * 10 ** (gain_db / 20))
     print(f"ceiling {ceil}: raw {I0:.2f} LUFS, gain {gain_db:+.2f} dB -> {I1:.2f} LUFS, true peak {TP1:.2f} dBFS")
-    if TP1 <= -1.5:
+    if TP1 <= -2.0:
         best = z
         break
 assert best is not None, "no limiter ceiling reaches the target"

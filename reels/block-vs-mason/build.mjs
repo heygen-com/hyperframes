@@ -359,7 +359,7 @@ html,body{background:#F3F5FC;width:${W}px;height:${H}px;overflow:hidden}
     radial-gradient(1100px 1000px at 0% 100%,#D6C7FF 0%,rgba(214,199,255,0) 64%);
   background-size:60px 60px,60px 60px,100% 100%,100% 100%,100% 100%}
 .t{position:absolute;display:flex;align-items:center;justify-content:center;white-space:nowrap;line-height:1}
-.orb{position:absolute;border-radius:50%;will-change:transform}
+.orb{position:absolute;border-radius:50%}
 .glass{position:absolute;overflow:hidden;
   background:linear-gradient(135deg,rgba(255,255,255,.66) 0%,rgba(255,255,255,.30) 48%,rgba(255,255,255,.44) 100%);
   -webkit-backdrop-filter:blur(26px) saturate(1.7);backdrop-filter:blur(26px) saturate(1.7);
