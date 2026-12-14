@@ -225,7 +225,8 @@ const CONTROL_HANDLERS = new Map<string, ControlHandler>(
       if (isFiniteNumber(data.scale) && data.scale > 0) deps.onSetDisplayScale?.(data.scale);
     },
     "set-preview-quality": (data, deps) => {
-      if (isFiniteNumber(data.level)) deps.onSetPreviewQuality?.(data.level, data.retry === true);
+      if (isFiniteNumber(data.level))
+        deps.onSetPreviewQuality?.(data.level, data.retryShown === true);
     },
     "set-copies-ahead": (data, deps) => deps.onSetCopiesAhead?.(data.on === true),
     "retry-preview-copies": (_d, deps) => deps.onRetryPreviewCopies?.(),

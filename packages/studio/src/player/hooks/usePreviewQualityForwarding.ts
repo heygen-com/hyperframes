@@ -6,12 +6,12 @@ import { postRuntimeControlMessage } from "../lib/runtimeProtocol";
 export function usePreviewQualityForwarding(iframeRef: RefObject<HTMLIFrameElement | null>): void {
   const level = usePlayerStore((state) => state.previewQuality);
   const retries = usePlayerStore((state) => state.previewCopiesRetry);
-  const retry = usePlayerStore((state) => state.previewCopiesRetryShown);
+  const retryShown = usePlayerStore((state) => state.previewCopiesRetryShown);
   useEffect(() => {
     const frame = iframeRef.current;
     if (frame)
-      postRuntimeControlMessage(frame.contentWindow, "set-preview-quality", { level, retry });
-  }, [iframeRef, level, retry]);
+      postRuntimeControlMessage(frame.contentWindow, "set-preview-quality", { level, retryShown });
+  }, [iframeRef, level, retryShown]);
   const factsRequests = usePlayerStore((state) => state.previewFactsRequests);
   useEffect(() => {
     const frame = iframeRef.current;

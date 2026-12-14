@@ -501,7 +501,7 @@ describe("installRuntimeControlBridge", () => {
     const handler = installRuntimeControlBridge(deps);
     handler(makeControlMessage("set-display-scale", { scale: 0.5 }));
     handler(makeControlMessage("set-preview-quality", { level: 2 }));
-    handler(makeControlMessage("set-preview-quality", { level: 0.5, retry: true }));
+    handler(makeControlMessage("set-preview-quality", { level: 0.5, retryShown: true }));
     handler(
       makeControlMessage("set-color-grading", {
         target: { hfId: "clip-1", selectorIndex: 0 },

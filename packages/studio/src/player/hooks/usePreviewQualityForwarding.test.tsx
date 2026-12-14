@@ -52,13 +52,13 @@ describe("usePreviewQualityForwarding", () => {
     const postMessage = vi.fn();
     mount({ postMessage });
     expect(postMessage).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "set-preview-quality", retry: false }),
+      expect.objectContaining({ action: "set-preview-quality", retryShown: false }),
       "*",
     );
 
     act(() => usePlayerStore.getState().setPreviewCopiesRetryShown(true));
     expect(postMessage).toHaveBeenLastCalledWith(
-      expect.objectContaining({ action: "set-preview-quality", level: 1, retry: true }),
+      expect.objectContaining({ action: "set-preview-quality", level: 1, retryShown: true }),
       "*",
     );
   });
