@@ -100,7 +100,12 @@ for i in range(int(DUR / (BEAT / 2))):
     place(te, hat(0.035, 100 + i % 7), 0.026 * acc, pan=(-0.4 if i % 2 else 0.4), wet=0.05)
     f_ = OST[i % 16]
     if f_:
-        place(te, pluck(f_ * 2, 0.28, 0.5), 0.030, pan=0.4 * (1 if (i // 2) % 2 else -1), wet=0.12)
+        place(te, pluck(f_ * 2, 0.28, 0.5), 0.038, pan=0.4 * (1 if (i // 2) % 2 else -1), wet=0.12)
+
+# ------------------------------------------------------------------ the opening hit: a short rising swish that lands on t = 0 (it wraps from the end of the loop), then one glass ping + pluck on A
+place(-0.42, svf_whoosh(0.42, 700.0, 5000.0, 77), 0.045, pan=0.0, wet=0.1)
+place(0.03, glass_ping(880.0, 1.0), 0.07, pan=0.0, wet=0.2)
+place(0.03, pluck(440.0, 0.6), 0.04, pan=0.0, wet=0.1)
 
 # ------------------------------------------------------------------ the swaps (the cues): swish, ping, pluck
 STAGE_NOTE = {1: 440.0, 2: 523.25, 3: 659.26, 4: 880.0}
@@ -113,7 +118,7 @@ for sw, g in sched["swaps"]:
 m0, m1 = T["morph"]
 place(m0 - 0.05, svf_whoosh(m1 - m0 + 0.3, 700.0, 6000.0, 11, q=0.3), 0.06, pan=0.0, wet=0.25)
 for j, f in enumerate([440.0, 523.25, 659.26, 880.0, 1046.5, 1318.5]):
-    place(m0 + 0.25 + 0.25 * j, glass_ping(f, 0.7), 0.02, pan=-0.5 + 0.2 * j, wet=0.25)  # an A-minor arpeggio on the grid
+    place(m0 + 0.75 + 0.25 * j, glass_ping(f, 0.7), 0.02, pan=-0.5 + 0.2 * j, wet=0.25)  # an A-minor arpeggio on the grid
 
 # ------------------------------------------------------------------ the split: one swish to each side
 s0, s1 = T["split"]
@@ -146,7 +151,7 @@ for j, f in enumerate([440.0, 523.25, 659.26, 880.0, 1046.5]):
 
 # ------------------------------------------------------------------ the pad: an open fifth, whole cycles in the loop
 pad = np.zeros(n)
-for f0, amp in [(165.0, 0.030), (220.0, 0.024), (330.0, 0.016), (440.0, 0.008)]:
+for f0, amp in [(165.0, 0.036), (220.0, 0.028), (330.0, 0.019), (440.0, 0.010)]:
     assert abs(f0 * DUR - round(f0 * DUR)) < 1e-9
     pad += amp * np.sin(2 * np.pi * f0 * t)
 pad *= 1 + 0.18 * np.sin(2 * np.pi * (3 / DUR) * t)

@@ -89,6 +89,14 @@
     fswap("#f" + g, tc);
     curCol = STAGECOL[g];
   }
+  // the opening punch: the title and the question are big in the very first frame and settle (back.out) in 0.4 s; at the end of the loop they swell
+  // back to the same size, so the seam is closed and the loop itself has a beat
+  tl.fromTo("#h-sub", { scale: 1.7, transformOrigin: "50% 50%" }, { scale: 1, duration: 0.42, ease: "back.out(2.2)" }, 0);
+  tl.fromTo("#h-title", { scale: 1.2, transformOrigin: "50% 50%" }, { scale: 1, duration: 0.42, ease: "back.out(2.2)" }, 0);
+  ft("#h-sub", { scale: 1 }, { scale: 1.7, duration: 0.5, ease: "power2.in" }, DUR - 0.5);
+  ft("#h-title", { scale: 1 }, { scale: 1.2, duration: 0.5, ease: "power2.in" }, DUR - 0.5);
+  ft("#wash", { opacity: 0 }, { opacity: 1, duration: 0.5, ease: "power2.in" }, DUR - 0.5);
+  tl.fromTo("#wash", { opacity: 1 }, { opacity: 0, duration: 0.45, ease: "power2.out" }, 0);
   // generic springy in / out
   const popIn = (sel, at, o = {}) => {
     ft(sel, { opacity: 0 }, { opacity: 1, duration: 0.22, ease: "power1.out", stagger: o.stagger || 0 }, at);
@@ -617,27 +625,27 @@
     TB.length = 0;
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
     ctx.clearRect(0, 0, 1080, 1920);
-    const sSplit = seg(t, T.split[0], T.split[1]),
-      sMerge = seg(t, T.merge[0], T.merge[1]);
-    const sp = clamp(sSplit - sMerge);
-    const mA = seg(t, T.morph[0], T.morph[1]) * (1 - sSplit); // A morphs back into the block diagram while it travels to its lane
+    // the split in two beats so that no two sets of labels are ever readable at once:
+    //   split: panel A shrinks up into its lane first (turning back into the block diagram), then panel B rises into its own lane
+    //   merge: panel B fades down first, then panel A grows back to the hero size
+    const ds = T.split[1] - T.split[0],
+      dm = T.merge[1] - T.merge[0];
+    const sA = clamp(seg(t, T.split[0], T.split[0] + 0.55 * ds) - seg(t, T.merge[0] + 0.45 * dm, T.merge[1]));
+    const sB = clamp(seg(t, T.split[0] + 0.45 * ds, T.split[1]) - seg(t, T.merge[0], T.merge[0] + 0.55 * dm));
+    const mA = seg(t, T.morph[0], T.morph[1]) * (1 - seg(t, T.split[0], T.split[0] + 0.55 * ds)); // A turns back into the block diagram as it shrinks
     const mB = seg(t, T.morph[0], T.morph[1]);
-    // the glass panels follow the split (set here so the canvas clip and the glass are always the same)
-    const hA = lerp(HERO.h, LANE_A.h, sp);
+    const hA = lerp(HERO.h, LANE_A.h, sA);
     setRect(elPa, HERO.x, HERO.y, HERO.w, hA);
-    const yB = lerp(HERO.y, LANE_B.y, sp),
-      hB = lerp(HERO.h, LANE_B.h, sp);
-    setRect(elPb, LANE_B.x, yB, LANE_B.w, hB);
-    elPb.style.opacity = String(clamp(sp * 5));
-    const vA = lerpView(VIEW.hero, VIEW.A, sp),
-      vB = lerpView(VIEW.hero, VIEW.B, sp);
-    const aB = clamp(sp * 4);
-    // lane B first, then lane A (and the clip of each is its own panel)
+    const yB = LANE_B.y + (1 - sB) * 90;
+    setRect(elPb, LANE_B.x, yB, LANE_B.w, LANE_B.h);
+    elPb.style.opacity = String(clamp(sB * 2));
+    const vA = lerpView(VIEW.hero, VIEW.A, sA);
+    const aB = clamp(sB * 1.6);
     if (aB > 0.01) {
       ctx.save();
-      rrect(HERO.x + 8, yB + 8, HERO.w - 16, hB - 16, 36);
+      rrect(HERO.x + 8, yB + 8, HERO.w - 16, LANE_B.h - 16, 36);
       ctx.clip();
-      drawSys(vB, mB, { t, which: "B", alpha: aB });
+      drawSys(VIEW.B, mB, { t, which: "B", alpha: aB });
       ctx.restore();
     }
     ctx.save();

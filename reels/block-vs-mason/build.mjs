@@ -24,9 +24,9 @@ const SYS = { G1: 4, G2: 2, G3: 1, H1: 0.5, H2: 0.25 };
 // ------------------------------------------------------------------ the schedule (seconds)
 const T = {
   morph: [0.0, 1.5], // the block diagram becomes the signal flow graph (moving from the first frame)
-  split: [1.75, 2.5], // one panel becomes two lanes
+  split: [1.75, 2.75], // one panel becomes two lanes
   merge: [15.25, 16.25], // the lanes become one panel again
-  laneIn: 2.25, // the lane headers and strips arrive
+  laneIn: 2.5, // the lane headers and strips arrive
   laneOut: 15.0,
   stepsA: [3.5, 6.0, 8.5], // block diagram reduction: three steps
   landA: 10.5,
@@ -37,7 +37,7 @@ const T = {
   chipsIn: 16.0,
 }; // every sound event sits on the 0.25 s grid of the 120 bpm groove
 const SWAPS = [
-  [0.5, 2],
+  [0.25, 2],
   [2.5, 3],
   [13.25, 4],
   [17.0, 1],
@@ -402,6 +402,7 @@ ${lanes}
 ${counters}
 ${formulas}
 ${banner}
+<div id="wash" data-layout-ignore style="position:absolute;left:0;top:0;width:1080px;height:1920px;pointer-events:none;opacity:1;background:radial-gradient(90% 60% at 50% 22%,rgba(255,0,68,.16),rgba(176,38,255,.10) 55%,rgba(0,136,255,.0))"></div>
 <audio id="sfx" class="clip" src="assets/sfx.wav" data-start="0" data-duration="${DUR}" data-track-index="2" data-volume="1"></audio>
 </div>
 <script src="${gsapSrc}"></script>
