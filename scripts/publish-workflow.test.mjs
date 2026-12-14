@@ -1172,7 +1172,21 @@ echo "$INTEGRITY"
 
   const neverServed = run({ keepsPublish: 1, servesAfter: 1e9, staged: true, waitSeconds: "1" });
   assert.equal(neverServed.status, 1, neverServed.stdout);
+  assert.equal(neverServed.publishes, 2);
+  assert.match(
+    neverServed.stdout,
+    /npm holds @hyperframes\/core@1\.2\.3-alpha\.1 and does not serve it yet/,
+  );
   assert.match(neverServed.stdout, /does not serve it after 1 s/);
+  assert.match(
+    neverServed.stdout,
+    /npm answered 'previously staged' for @hyperframes\/core@1\.2\.3-alpha\.1/,
+  );
+
+  // A package npm holds without a staged answer gets no staged hint at its deadline.
+  const heldPublished = run({ keepsPublish: 1, servesAfter: 1e9, waitSeconds: "1" });
+  assert.equal(heldPublished.status, 1, heldPublished.stdout);
+  assert.doesNotMatch(heldPublished.stdout, /previously staged/);
 });
 
 test("a release is published only once npm serves every package it sent", () => {
