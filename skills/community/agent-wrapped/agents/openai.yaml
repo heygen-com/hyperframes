@@ -1,0 +1,4 @@
+interface:
+  display_name: "Agent Wrapped"
+  short_description: "Make a Claude, Codex or ChatGPT recap in HyperFrames"
+  default_prompt: "Make my $agent-wrapped from this app’s history."

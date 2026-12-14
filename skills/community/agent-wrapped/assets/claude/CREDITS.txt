@@ -1,0 +1,7 @@
+Independent personal recap. Claude and the spark identify Anthropic’s product.
+The 3D cursor, enamel props, orange shader, timeline and sound effects were created for this project.
+Music is an excerpt of Funky Disco Beats to Boogie/Woogie to by Fupi (CC0), trimmed, faded and normalized.
+https://opengameart.org/content/funky-disco-beats-to-boogiewoogie-to
+GSAP 3.15.0 (loaded from its CDN, not bundled), GreenSock standard license: https://gsap.com/standard-license/
+DM Sans, IBM Plex Mono and Source Serif 4 are included under the SIL Open Font License. See assets/fonts for their licenses.
+fire.jpg comes with this skill's original package; the PR author reviewed and approved shipping it.
