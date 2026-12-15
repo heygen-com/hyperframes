@@ -21,7 +21,7 @@ import {
   buildAudioSidecar,
   buildProbeFacts,
   hashProjectDir,
-  isPrivateSitePath,
+  isPrivateSiteFile,
   listSiteFilesForUpload,
   wantsAudioSidecar,
   wantsProbeFacts,
@@ -119,11 +119,9 @@ export async function ensureSiteStored(
         await ensureContentStoreObject(s3, bucket, sha256, sizeBytes);
       } catch (error) {
         if ((error as Error).name !== "PLAN_ARTIFACT_MISSING") throw error;
-        const localPath = projectDir && join(projectDir, path);
-        const reupload =
-          localPath && !isPrivateSitePath(path) && (await hasContent(localPath, sha256));
+        const reupload = projectDir !== undefined && (await restorable(projectDir, path, sha256));
         if (!reupload) return void missing.push(path);
-        await putContentStoreFile(s3, localPath, bucket, sha256);
+        await putContentStoreFile(s3, join(projectDir, path), bucket, sha256);
       }
     });
     if (missing.length > 0) {
@@ -141,8 +139,10 @@ export async function ensureSiteStored(
   }
 }
 
-async function hasContent(localPath: string, sha256: string): Promise<boolean> {
-  return existsSync(localPath) && (await sha256File(localPath)) === sha256;
+async function restorable(projectDir: string, path: string, sha256: string): Promise<boolean> {
+  const localPath = join(projectDir, path);
+  if (!existsSync(localPath) || isPrivateSiteFile(projectDir, path)) return false;
+  return (await sha256File(localPath)) === sha256;
 }
 
 async function tarballSite(site: SiteHandle, s3: S3Client, bucket: string): Promise<SiteHandle> {

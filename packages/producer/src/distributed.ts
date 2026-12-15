@@ -138,7 +138,7 @@ export {
 } from "./services/distributed/renderConfigValidation.js";
 export {
   hashProjectDir,
-  isPrivateSitePath,
+  isPrivateSiteFile,
   listSiteFiles,
   listSiteFilesForUpload,
 } from "./services/distributed/projectHash.js";

@@ -11,7 +11,7 @@
 
 import { closeSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { join, sep } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { isPrivateFileUnder, isStudioPrivatePath } from "@hyperframes/core/safe-path";
 import { inCredentialFolder } from "@hyperframes/parsers/private-path";
 import { PLAN_PROJECT_DIR_SKIP_SEGMENTS } from "./plan.js";
@@ -20,8 +20,13 @@ import { PLAN_PROJECT_DIR_SKIP_SEGMENTS } from "./plan.js";
 const SITE_ID_SCHEME = "site-v2\0";
 const READ_CHUNK_BYTES = 256 * 1024;
 
-/** Whether a site's `/`-separated project path is one no upload ships: env, Git, credentials, tool state, app records. */
-export const isPrivateSitePath = (relPath: string): boolean => isStudioPrivatePath(relPath);
+/** Whether a site upload leaves `relPath` under `projectDir` out as private now, as {@link listSiteFiles} does. */
+export function isPrivateSiteFile(projectDir: string, relPath: string): boolean {
+  const lexical = resolve(projectDir);
+  const full = join(lexical, relPath);
+  if (isPrivateFileUnder(lexical, full, isStudioPrivatePath)) return true;
+  return keyFolderLink(realpathSync(lexical), full, realpathSync(full));
+}
 
 function statEntry(full: string, relPath: string) {
   try {
@@ -44,10 +49,11 @@ export function listSiteFiles(
   onOutside: ((relPath: string) => void) | "include" = () => {},
 ): string[] {
   const files: string[] = [];
-  const root = realpathSync(projectDir);
+  const lexical = resolve(projectDir);
+  const root = realpathSync(lexical);
   const ancestors = new Set([root]);
   function visit(full: string, relPath: string): void {
-    if (isPrivateFileUnder(projectDir, full, isStudioPrivatePath)) return void onPrivate?.(relPath);
+    if (isPrivateFileUnder(lexical, full, isStudioPrivatePath)) return void onPrivate?.(relPath);
     const stat = statEntry(full, relPath);
     if (!stat.isFile() && !stat.isDirectory()) return;
     const real = realpathSync(full);
@@ -60,9 +66,8 @@ export function listSiteFiles(
     ancestors.delete(real);
   }
   function leftOutside(full: string, real: string, relPath: string): boolean {
-    if (!outsideFolder(root, real)) return false;
-    if (inCredentialFolder(full) || inCredentialFolder(real)) onPrivate?.(relPath);
-    else if (onOutside !== "include") onOutside(relPath);
+    if (keyFolderLink(root, full, real)) onPrivate?.(relPath);
+    else if (onOutside !== "include" && outsideFolder(root, real)) onOutside(relPath);
     else return false;
     return true;
   }
@@ -72,12 +77,15 @@ export function listSiteFiles(
       visit(join(dir, name), rel === "" ? name : `${rel}/${name}`);
     }
   }
-  walk(projectDir, "");
+  walk(lexical, "");
   return files;
 }
 
 const outsideFolder = (root: string, real: string): boolean =>
   real !== root && !real.startsWith(root + sep);
+
+const keyFolderLink = (root: string, full: string, real: string): boolean =>
+  outsideFolder(root, real) && (inCredentialFolder(full) || inCredentialFolder(real));
 
 const printablePath = (path: string): string =>
   [...path]

@@ -3,7 +3,12 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { hashProjectDir, listSiteFiles, listSiteFilesForUpload } from "./projectHash.js";
+import {
+  hashProjectDir,
+  isPrivateSiteFile,
+  listSiteFiles,
+  listSiteFilesForUpload,
+} from "./projectHash.js";
 
 const dirs: string[] = [];
 function tempDir(): string {
@@ -126,6 +131,25 @@ describe("listSiteFiles / hashProjectDir", () => {
     const leftOut: string[] = [];
     expect(listSiteFiles(dir, (path) => leftOut.push(path), "include")).toEqual(["index.html"]);
     expect(leftOut).toEqual(["key.txt"]);
+  });
+
+  // fails without the fix: a relative root hid the key folder the project sits in from the link-path check.
+  it("judges a relative project root by its full path", () => {
+    const home = tempDir();
+    const dir = join(home, ".ssh", "project");
+    mkdirSync(dir, { recursive: true });
+    mkdirSync(join(home, "plain"));
+    writeFileSync(join(dir, "index.html"), "<html>hi</html>");
+    writeFileSync(join(home, "plain", "clip.txt"), "clip");
+    symlinkSync(join(home, "plain", "clip.txt"), join(dir, "clip.txt"));
+    const cwd = process.cwd();
+    process.chdir(join(home, ".ssh"));
+    try {
+      expect(listSiteFiles("project", undefined, "include")).toEqual(["index.html"]);
+      expect(isPrivateSiteFile("project", "clip.txt")).toBe(true);
+    } finally {
+      process.chdir(cwd);
+    }
   });
 
   it("names the private files an upload left out in one line, and says nothing when none was", () => {
