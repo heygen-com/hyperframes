@@ -2814,13 +2814,14 @@ export function initSandboxRuntimeModular(): void {
   // Chromium's software decoders cost threads per loaded video; WebKit's reload of a shared file stalls audio.
   const freesBufferedVideo = (el: unknown): el is HTMLVideoElement =>
     isVideoElement(el) && !isWebKit();
-  // A preview's video with no set length loads its length first; once known, the window decides it.
-  const learnsLength = (el: unknown): el is HTMLVideoElement =>
+  // Any deferred Chromium video with no set length keeps its measured length across a release (sourceLength.ts).
+  const remembersLength = (el: unknown): el is HTMLVideoElement =>
     mediaDeferred &&
-    loadsAhead &&
     freesBufferedVideo(el) &&
     el.hasAttribute("data-start") &&
     !lengthIsAuthored(el);
+  // A preview's video with no set length probes its length upfront; a capture page waits until due.
+  const learnsLength = (el: unknown): el is HTMLVideoElement => loadsAhead && remembersLength(el);
   // The src each clip loaded its length for; the document's timing listener (sourceLength.ts) keeps it, and runs first.
   const learned = new WeakMap<HTMLMediaElement, string>();
   const knowsLength = (el: HTMLMediaElement) => learned.get(el) === el.src;
@@ -2838,7 +2839,8 @@ export function initSandboxRuntimeModular(): void {
   // A far clip can finish a load the parser started before its window was decided.
   const onMediaLoadedWhileFar = (event: Event) => {
     const el = event.currentTarget;
-    if (learnsLength(el) && !knowsLength(el)) {
+    if (remembersLength(el) && !knowsLength(el)) {
+      rememberSourceLength(el);
       learned.set(el, el.src);
       syncTimedElementVisibility(state.currentTime, [el]);
       return;
@@ -2944,6 +2946,18 @@ export function initSandboxRuntimeModular(): void {
       // attempts to load (and error-flash) the original. No-op in render
       // mode, for <audio>, or when the codec map is absent.
       maybeProxyProactively(mediaEl);
+
+      // A capture-page clip whose metadata arrived before bind already knows its length and can be freed once left.
+      if (
+        !loadsAhead &&
+        remembersLength(mediaEl) &&
+        !knowsLength(mediaEl) &&
+        Number.isFinite(mediaEl.duration) &&
+        mediaEl.duration > 0
+      ) {
+        rememberSourceLength(mediaEl);
+        learned.set(mediaEl, mediaEl.src);
+      }
 
       // Studio's preview loads a timed clip only near the playhead; the visibility pass decides.
       if (inPreloadWindow(mediaEl)) nearPlayheadPending.push(mediaEl);
@@ -3215,13 +3229,13 @@ export function initSandboxRuntimeModular(): void {
   };
   // Where Studio's loop wraps to (window.__hf.setLoopStart); null when it does not loop.
   let loopStartSeconds: number | null = null;
-  // An unauthored length stays loaded (a reload drops it); on a capture page an unloaded one waits
-  // until due, or a thousand such clips run the renderer out of memory.
+  // Unauthored-length videos enter the window once their length is cached (sourceLength.ts); on a capture page
+  // an unloaded one also waits until due, or a long film's clips exhaust renderer/GPU decoders.
   const inPreloadWindow = (el: HTMLMediaElement) =>
     mediaDeferred &&
     el.hasAttribute("data-start") &&
     (lengthIsAuthored(el) ||
-      (learnsLength(el) && knowsLength(el) && Number.isFinite(sourceLengthOf(el))) ||
+      (remembersLength(el) && knowsLength(el) && Number.isFinite(sourceLengthOf(el))) ||
       (!loadsAhead && el.readyState === HTMLMediaElement.HAVE_NOTHING));
 
   // Media on screen or due within the look-ahead loads; the rest stops holding a connection to
@@ -3463,7 +3477,10 @@ export function initSandboxRuntimeModular(): void {
       for (const el of metadataBoundMedia) armedFrom.delete(el);
       for (const el of metadataBoundMedia) {
         if (mediaNearPlayhead.get(el) !== true || clips.some((clip) => clip.el === el)) continue;
-        if (visibleAt(el, time) || dueSoon(el, visibleAt, time, RELEASE_LOOKAHEAD_SECONDS))
+        if (
+          visibleAt(el, time) ||
+          (loadsAhead && dueSoon(el, visibleAt, time, RELEASE_LOOKAHEAD_SECONDS))
+        )
           continue;
         preloadNearPlayhead(el, false, false, time, false);
       }
