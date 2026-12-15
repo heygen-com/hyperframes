@@ -32,10 +32,12 @@ import { defineCommand } from "../../utils/defineCommand.js";
 import { stdin as input } from "node:process";
 import {
   AuthClient,
+  ErrLoginChanged,
   assertOAuthConfiguredOrExit,
   isAuthError,
   isHeaderSafe,
   isUserInfoEmpty,
+  logoutEpochOf,
   readStoreSnapshotOrCorrupt,
   revokeTokens,
   persistVerifiedOAuthSession,
@@ -122,14 +124,15 @@ async function runDeviceLogin(deviceFlag: boolean): Promise<void> {
   const { generation: started, store } = await readStoreSnapshotOrCorrupt();
   const priorOAuth = store?.credentials.oauth;
 
-  let tokens: OAuthTokens | null;
+  let result: DeviceTokenResult | null;
   try {
-    tokens = await deviceTokens();
+    result = await deviceTokens(started, priorOAuth);
   } catch (err) {
     trackAuthLoginFailed("device", await reportDeviceFailure(err));
     return failCommand();
   }
-  if (!tokens) return;
+  if (!result) return;
+  const { tokens, fenceStarted, priorOAuth: fencePrior } = result;
   await clearPendingDeviceLogin();
 
   let user: UserInfo;
@@ -147,10 +150,12 @@ async function runDeviceLogin(deviceFlag: boolean): Promise<void> {
   }
 
   try {
-    if (priorOAuth) {
-      await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), started, { priorOAuth });
+    if (fencePrior) {
+      await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), fenceStarted, {
+        priorOAuth: fencePrior,
+      });
     } else {
-      await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), started);
+      await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), fenceStarted);
     }
   } catch (err) {
     await revokeDeviceTokens(tokens);
@@ -179,23 +184,55 @@ async function reportDeviceFailure(err: unknown): Promise<"flow_timeout" | "flow
   return /expired/i.test(message) ? "flow_timeout" : "flow_error";
 }
 
+interface DeviceTokenResult {
+  tokens: OAuthTokens;
+  fenceStarted: string;
+  priorOAuth?: OAuthTokens;
+}
+
+function isPendingChallengeStale(
+  pending: { started: string; priorLoginId?: string },
+  currentGen: string,
+  currentOAuth: OAuthTokens | undefined,
+): boolean {
+  if (logoutEpochOf(currentGen) !== logoutEpochOf(pending.started)) return true;
+  if (pending.priorLoginId) return currentOAuth?.login_id !== pending.priorLoginId;
+  return currentGen !== pending.started && currentOAuth !== undefined;
+}
+
 /** Null when the code was handed off: a managed sandbox kills this process when the model's turn ends, so the next `auth login` redeems it. */
-async function deviceTokens(): Promise<OAuthTokens | null> {
+async function deviceTokens(
+  started: string,
+  priorOAuth: OAuthTokens | undefined,
+): Promise<DeviceTokenResult | null> {
   const pending = await readPendingDeviceLogin();
   if (pending) {
+    if (isPendingChallengeStale(pending, started, priorOAuth)) {
+      await clearPendingDeviceLogin();
+      throw ErrLoginChanged();
+    }
     const link = terminalText(pending.verificationUriComplete ?? pending.verificationUri);
     console.log(
       `Finishing sign-in with code ${c.bold(terminalText(pending.userCode))} (${c.accent(link)}). Waiting for approval…`,
     );
-    return pollIssuedDeviceAuthorization(pending);
+    const tokens = await pollIssuedDeviceAuthorization(pending);
+    return {
+      tokens,
+      fenceStarted: pending.started,
+      priorOAuth: pending.priorLoginId ? priorOAuth : undefined,
+    };
   }
   if (isManagedCloudSandbox()) {
     const issued = await issueDeviceAuthorization();
-    await savePendingDeviceLogin(issued);
+    await savePendingDeviceLogin({
+      ...issued,
+      started,
+      ...(priorOAuth?.login_id ? { priorLoginId: priorOAuth.login_id } : {}),
+    });
     printDeviceChallenge(issued);
     return null;
   }
-  return startDeviceAuthorizationFlow({
+  const tokens = await startDeviceAuthorizationFlow({
     onChallenge: ({ verificationUri, verificationUriComplete, userCode }) => {
       console.log(
         `Open ${c.accent(terminalText(verificationUriComplete ?? verificationUri))} in a browser.`,
@@ -204,6 +241,7 @@ async function deviceTokens(): Promise<OAuthTokens | null> {
       console.log(c.dim("Waiting for approval…"));
     },
   });
+  return { tokens, fenceStarted: started, priorOAuth };
 }
 
 function printDeviceChallenge(issued: IssuedDeviceAuthorization): void {

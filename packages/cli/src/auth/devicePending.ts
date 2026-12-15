@@ -12,7 +12,12 @@ function pendingPath(): string {
   return join(configDir(), "device-login.json");
 }
 
-export async function savePendingDeviceLogin(issued: IssuedDeviceAuthorization): Promise<void> {
+export interface PendingDeviceLogin extends IssuedDeviceAuthorization {
+  started: string;
+  priorLoginId?: string;
+}
+
+export async function savePendingDeviceLogin(issued: PendingDeviceLogin): Promise<void> {
   const path = pendingPath();
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   await writeFile(path, JSON.stringify(issued), { mode: 0o600 });
@@ -21,12 +26,10 @@ export async function savePendingDeviceLogin(issued: IssuedDeviceAuthorization):
 /** The pending code, or null when there is none or it can no longer be approved. */
 export async function readPendingDeviceLogin(
   now: number = Date.now(),
-): Promise<IssuedDeviceAuthorization | null> {
-  let parsed: Partial<IssuedDeviceAuthorization>;
+): Promise<PendingDeviceLogin | null> {
+  let parsed: Partial<PendingDeviceLogin>;
   try {
-    parsed = JSON.parse(
-      await readFile(pendingPath(), "utf8"),
-    ) as Partial<IssuedDeviceAuthorization>;
+    parsed = JSON.parse(await readFile(pendingPath(), "utf8")) as Partial<PendingDeviceLogin>;
   } catch {
     return null;
   }
@@ -36,12 +39,15 @@ export async function readPendingDeviceLogin(
     typeof parsed.verificationUri === "string" &&
     typeof parsed.interval === "number" &&
     typeof parsed.expiresAt === "number" &&
+    typeof parsed.started === "string" &&
+    parsed.started.length > 0 &&
+    (parsed.priorLoginId === undefined || typeof parsed.priorLoginId === "string") &&
     parsed.expiresAt > now;
   if (!valid) {
     await clearPendingDeviceLogin();
     return null;
   }
-  return parsed as IssuedDeviceAuthorization;
+  return parsed as PendingDeviceLogin;
 }
 
 export async function clearPendingDeviceLogin(): Promise<void> {
