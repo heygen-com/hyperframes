@@ -72,6 +72,34 @@ type CheckoutSource = { skill?: string; baseline?: number };
 
 type Measured = { baseline: number } | null;
 
+/** The balance a purchase is counted from; unknown while the saved workspace may be changing. */
+function purchaseBaseline(first: number, read: () => Promise<Plan | null>) {
+  let measured: Measured = { baseline: first };
+  let changing = false;
+  return {
+    get: () => measured,
+    /** Returns the undo for a switch whose login was never saved, so the old workspace stays active. */
+    switching: () => {
+      const prior = measured;
+      changing = true;
+      measured = null;
+      return () => {
+        measured = prior;
+        changing = false;
+      };
+    },
+    switched: () => {
+      changing = false;
+    },
+    measure: async () => {
+      if (changing) return null;
+      const plan = await read();
+      if (plan) measured = { baseline: plan.credits };
+      return plan;
+    },
+  };
+}
+
 type AtEnter = () => Promise<{ covered: true } | { covered: false; missing?: number }>;
 
 async function openCheckout(
@@ -262,28 +290,22 @@ export default defineCommand({
     const atDeadline = setTimeout(() => stop.abort(), deadline - Date.now());
     atDeadline.unref?.();
     const before = await readPlanBefore(stop.signal);
-    let measured: Measured = { baseline: before?.credits ?? 0 };
-    const done = (p: Plan | null, m = measured) =>
+    const baseline = purchaseBaseline(before?.credits ?? 0, () => readPlan(stop.signal));
+    const done = (p: Plan | null, m = baseline.get()) =>
       !!m &&
       !!p &&
       p.plan !== "none" &&
       (action === "subscribe" || p.credits >= (needed ?? m.baseline + 1));
     let landedElsewhere = false;
-    const remeasure = async () => {
-      const there = await readPlan(stop.signal);
-      if (there) measured = { baseline: there.credits };
-      return there;
-    };
     const ownSpace: PlanInOwnSpaceOrNull = async () => {
-      let switched = false;
+      let undo: (() => void) | undefined;
       const landed = await signInToOwnSpace(deadline - Date.now(), stop.signal, () => {
-        switched = true;
-        measured = null;
-      }).catch(async (err: unknown) => {
-        if (switched) await remeasure();
+        undo = baseline.switching();
+      }).catch((err: unknown) => {
+        undo?.();
         throw err;
       });
-      if (!switched) return null;
+      if (!undo) return null;
       if (!landed) {
         landedElsewhere = true;
         console.error(
@@ -291,7 +313,8 @@ export default defineCommand({
         );
         return null;
       }
-      return remeasure();
+      baseline.switched();
+      return baseline.measure();
     };
     if (done(before) && (action === "subscribe" || needed)) {
       console.log(c.success(`✓ Already covered: ${terminalText(describe(before))}.`));
@@ -312,9 +335,13 @@ export default defineCommand({
     const waiting = (async () => {
       while (!stop.signal.aborted && !giveUp.signal.aborted) {
         await new Promise((r) => setTimeout(r, 2000));
-        const m: Measured = measured;
-        const now = m && (await readPlan(stop.signal));
-        if (m === measured && done(now, m)) return now;
+        const m = baseline.get();
+        if (!m) {
+          await baseline.measure();
+          continue;
+        }
+        const now = await readPlan(stop.signal);
+        if (m === baseline.get() && done(now, m)) return now;
       }
       return null;
     })().finally(() => {
