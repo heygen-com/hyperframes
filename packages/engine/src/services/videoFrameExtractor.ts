@@ -1428,7 +1428,9 @@ async function movSourceBytes(
     return probed.format?.format_name === "mov,mp4,m4a,3gp,3g2,mj2" && bytes > 0
       ? bytes
       : undefined;
-  } catch {
+  } catch (error) {
+    // A stop is not "not an mp4": answering undefined would let the caller go on to spawn.
+    if (signal?.aborted) throw signal.reason ?? error;
     return undefined;
   }
 }

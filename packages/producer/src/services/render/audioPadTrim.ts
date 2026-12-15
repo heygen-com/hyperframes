@@ -717,6 +717,8 @@ function toStepResult(result: RunFfmpegResult, timeoutMs: number): StepResult {
 
 // ── ffprobe JSON runner (shared between fast/slow video probe paths) ─────
 
+// TODO(#10252): spawns outside the engine's ffprobe slots and shared probes, so these children are not
+// counted against the cap and a stop cannot share them with another render.
 export function runFfprobeJson<T>(args: string[], signal?: AbortSignal): Promise<T> {
   return retrySpawnWhileLocked(getFfprobeBinary(), () => runFfprobeJsonOnce<T>(args, signal));
 }
