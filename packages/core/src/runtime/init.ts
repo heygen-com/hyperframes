@@ -2842,6 +2842,7 @@ export function initSandboxRuntimeModular(): void {
     if (remembersLength(el) && !knowsLength(el)) {
       rememberSourceLength(el);
       learned.set(el, el.src);
+      if (mediaNearPlayhead.get(el) === false) mediaNearPlayhead.delete(el);
       syncTimedElementVisibility(state.currentTime, [el]);
       return;
     }
