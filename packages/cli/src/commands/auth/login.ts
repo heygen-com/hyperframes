@@ -340,7 +340,7 @@ async function runApiKeyLogin(inlineKey: string): Promise<void> {
     failCommand();
   }
 
-  const user = await verifyApiKey(key);
+  const user = await fetchVerifiedUser(key);
   if (!user) {
     trackAuthLoginFailed("api_key", "rejected");
     failCommand();
@@ -374,7 +374,7 @@ async function runApiKeyLogin(inlineKey: string): Promise<void> {
   trackAuthLoginCompleted("api_key", who?.distinctId);
 }
 
-async function verifyApiKey(key: string): Promise<UserInfo | null> {
+async function fetchVerifiedUser(key: string): Promise<UserInfo | null> {
   const client = new AuthClient();
   try {
     return await client.getCurrentUser({
