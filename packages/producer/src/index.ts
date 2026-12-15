@@ -19,6 +19,7 @@ export {
 export {
   createRenderJob,
   executeRenderJob,
+  exportAudioMix,
   resolveRenderDebugDir,
   RenderCancelledError,
   RenderQualityError,

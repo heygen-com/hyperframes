@@ -694,6 +694,7 @@ function isPublicHttpsUrl(url: string): boolean {
 }
 
 interface VideoAudioProbeInput {
+  requireAudioSources?: boolean;
   projectDir: string;
   compiledDir: string;
   composition: CompositionMetadata;
@@ -754,7 +755,11 @@ export async function appendVideoAudioFromProbe(input: VideoAudioProbeInput): Pr
       const readFrom = isHttpUrl(video.src)
         ? await remoteProbeSource(video, input)
         : localProbeSource(video.src, input);
-      if (readFrom === null) return null;
+      if (readFrom === null) {
+        if (input.requireAudioSources && video.hasAudio && !video.hidden)
+          throw new Error(`Cannot read audio from video ${video.id}`);
+        return null;
+      }
       const metadata = await extractMediaMetadata(readFrom, { signal: input.signal });
       const window = await resolveFinalFrameExtractionWindow(
         readFrom,

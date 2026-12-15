@@ -919,6 +919,15 @@ at a different sample rate, which can shift a beat slightly.
 
 ### `audio`
 
+To review the complete mix without encoding video, run
+`npx hyperframes audio --dir ./film --export-mix review.m4a`.
+Use a new output filename. The export keeps clip timing, volume automation and
+master effects. Video clips with sound are probed without extracting frames.
+A film with no audio or an unreadable track fails without publishing a partial mix.
+
+Use `--fps 30000/1001` to match a fractional-rate render (default 30).
+`--json` returns the output path. File analysis and clip filters run separately.
+
 Measure how sound moves in time, so a cut or an animation can land on it.
 
 Each named file must be a single self-contained media file; HLS playlists and concat lists are refused.

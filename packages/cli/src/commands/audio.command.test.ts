@@ -37,3 +37,26 @@ describe("audio --read --layer", () => {
     ).rejects.toThrow("--layer only works with --read");
   });
 });
+
+describe("audio --export-mix", () => {
+  it.each([
+    [["--read"], "--read"],
+    [["--at", "0"], "--at"],
+    [["--only", "beats"], "--only"],
+    [["--provider", "beats=test"], "--provider"],
+    [["--fps", "0"], "--fps"],
+    [["file.wav"], "via --dir"],
+  ] as const)(
+    "rejects incompatible inputs %j before reading the project",
+    async (args, message) => {
+      await expect(
+        runCommand(audioCommand, { rawArgs: ["--export-mix", "review.m4a", ...args] }),
+      ).rejects.toThrow(message);
+    },
+  );
+  it("reserves fps for export", async () => {
+    await expect(runCommand(audioCommand, { rawArgs: ["--fps", "30"] })).rejects.toThrow(
+      "--fps requires --export-mix",
+    );
+  });
+});

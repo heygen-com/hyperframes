@@ -76,6 +76,7 @@ import { matchHtmlBodyCssHeightFirst, matchHtmlBodyCssWidthFirst } from "@hyperf
 import {
   type EngineConfig,
   type CaptureOverrides,
+  extractAudioMetadata,
   extractMediaMetadata,
   resolveConfig,
   resolveCaptureOverrides,
@@ -140,7 +141,8 @@ import {
   createReferenceBackgroundRecorder,
   type ReferenceBackgroundResult,
 } from "@hyperframes/engine";
-import { join, dirname, resolve } from "path";
+import { join, dirname, resolve, extname } from "path";
+import { link } from "node:fs/promises";
 import { fromEmptyFolder } from "@hyperframes/parsers/ff-binaries";
 import { totalmem } from "node:os";
 import { randomUUID } from "crypto";
@@ -301,6 +303,7 @@ import { probeHoldFitsCapture, runProbeStage } from "./render/stages/probeStage.
 import { validateRenderDuration } from "./render/planValidation.js";
 import {
   resolveVideoExtractionPolicy,
+  appendVideoAudioFromProbe,
   runExtractVideosStage,
 } from "./render/stages/extractVideosStage.js";
 import { rendersSdrOnly } from "./render/hdrMode.js";
@@ -3274,6 +3277,38 @@ export function executeRenderJob(
   );
 }
 
+export async function exportAudioMix(
+  projectDir: string,
+  outputPath: string,
+  options: {
+    fps?: FpsInput;
+    signal?: AbortSignal;
+    allowOutsideProjectAssets?: boolean;
+    logger?: ProducerLogger;
+  } = {},
+): Promise<void> {
+  if (extname(outputPath).toLowerCase() !== ".m4a")
+    throw new Error("Audio mix output must end in .m4a");
+  if (existsSync(outputPath)) throw new Error("Audio mix output already exists");
+  const job = createRenderJob({
+    fps: options.fps ?? 30,
+    quality: "standard",
+    allowOutsideProjectAssets: options.allowOutsideProjectAssets,
+    logger: options.logger,
+  });
+  return fromEmptyFolder(() =>
+    renderJob(
+      job,
+      resolve(projectDir),
+      resolve(outputPath),
+      undefined,
+      options.signal,
+      undefined,
+      true,
+    ),
+  );
+}
+
 async function renderJob(
   job: RenderJob,
   projectDir: string,
@@ -3281,6 +3316,7 @@ async function renderJob(
   progressSink?: ProgressCallback,
   abortSignal?: AbortSignal,
   assertRenderActive?: () => void,
+  audioOnly = false,
 ): Promise<void> {
   // Ahead of the work dir / log file / execution context: a config the format
   // cannot honor must fail before anything is written to disk.
@@ -3319,6 +3355,7 @@ async function renderJob(
 
   try {
     await executeRenderPipeline({
+      audioOnly,
       job,
       projectDir,
       outputPath,
@@ -3348,6 +3385,7 @@ function loadResumeKeyOrWarn(resume: boolean, log: ProducerLogger): Buffer | nul
 }
 
 async function executeRenderPipeline(input: {
+  audioOnly: boolean;
   job: RenderJob;
   projectDir: string;
   outputPath: string;
@@ -3440,7 +3478,7 @@ async function executeRenderPipeline(input: {
     outputPath,
     isPngSequence || isHls ? "directory" : "file",
     undefined,
-    undefined,
+    input.audioOnly ? (path, signal) => extractAudioMetadata(path, { signal }) : undefined,
     log,
   );
   const stagedOutputPath = artifactTransaction.stagingPath;
@@ -3839,6 +3877,57 @@ async function executeRenderPipeline(input: {
       beginFrameStalled: probeResult.beginFrameStalled,
     });
 
+    const compiledDir = join(workDir, "compiled");
+    const mix = (onFfmpegProgress?: () => void) =>
+      runAudioStage({
+        projectDir,
+        workDir,
+        compiledDir,
+        totalFrames: probeResult.totalFrames,
+        ...(frameWindow && { frameWindow }),
+        fps: job.config.fps,
+        ffmpegProcessTimeout: cfg.ffmpegProcessTimeout,
+        audioGain: cfg.audioGain,
+        audios: composition.audios,
+        masterFxChain: composition.masterFxChain,
+        allowOutsideProjectAssets: job.config.allowOutsideProjectAssets,
+        abortSignal: executionSignal,
+        assertNotAborted,
+        log,
+        keepDeliverySource: !input.audioOnly,
+        onFfmpegProgress,
+      });
+    if (input.audioOnly) {
+      await appendVideoAudioFromProbe({
+        composition,
+        projectDir,
+        compiledDir,
+        signal: executionSignal,
+        log,
+        allowOutsideProjectAssets: job.config.allowOutsideProjectAssets,
+        downloadDir: audioWorkDir(workDir),
+        requireAudioSources: true,
+      });
+      assertNotAborted();
+      if (!composition.audios.length) throw new Error("No audio tracks in this composition");
+      const result = await mix();
+      if (!result.hasAudio || result.audioFailures?.length)
+        throw new Error(
+          result.audioFailures?.[0]?.detail ?? result.audioError ?? "Audio mix failed",
+        );
+      copyFileSync(result.audioOutputPath, stagedOutputPath);
+      await artifactTransaction.validate(
+        {
+          expectedDurationSeconds: (totalFrames * job.config.fps.den) / job.config.fps.num,
+          toleranceSeconds: 0.05,
+        },
+        { signal: executionSignal },
+      );
+      assertNotAborted();
+      await link(stagedOutputPath, outputPath);
+      return;
+    }
+
     // Opt-in: one full-canvas video is composited by ffmpeg instead of injected frame by frame.
     let videoLayerPlan: VideoLayerPlan | undefined;
     if (cfg.videoLayerPassthrough) {
@@ -3885,7 +3974,6 @@ async function executeRenderPipeline(input: {
       code: "extract_video",
     });
 
-    const compiledDir = join(workDir, "compiled");
     // Settled before extraction, from what is known then. HDR content, which turns a
     // segmented render into a layered one, only shows up once the videos are probed;
     // the final plan is checked against this below.
@@ -4037,25 +4125,7 @@ async function executeRenderPipeline(input: {
       observability,
       "audio_process",
       { audioCount: composition.audios.length },
-      () =>
-        runAudioStage({
-          projectDir,
-          workDir,
-          compiledDir,
-          totalFrames: probeResult.totalFrames,
-          ...(frameWindow && { frameWindow }),
-          fps: job.config.fps,
-          ffmpegProcessTimeout: cfg.ffmpegProcessTimeout,
-          audioGain: cfg.audioGain,
-          audios: composition.audios,
-          masterFxChain: composition.masterFxChain,
-          allowOutsideProjectAssets: job.config.allowOutsideProjectAssets,
-          abortSignal: executionSignal,
-          assertNotAborted,
-          log,
-          keepDeliverySource: true,
-          onFfmpegProgress: audioWait.progressed,
-        }),
+      () => mix(audioWait.progressed),
     );
     pendingAudio = audioStage.catch(() => undefined);
 
