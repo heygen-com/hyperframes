@@ -811,7 +811,7 @@ jobs:
       - run: bun run --filter '@hyperframes/engine' test --shard=${{ matrix.shard }}/2
 
   test-cli:
-    name: Test (cli ${{ matrix.shard }}/3)
+    name: Test (cli ${{ matrix.shard }}/4)
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
@@ -820,7 +820,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: ./.github/actions/setup-test-workspace
@@ -828,7 +828,7 @@ jobs:
       - run: bun run --filter @hyperframes/inspector build
       - name: Prepare browser for process tests
         run: node --import tsx packages/cli/scripts/prepare-process-test-browser.mjs
-      - run: bun run --filter '@hyperframes/cli' test --shard=${{ matrix.shard }}/3
+      - run: bun run --filter '@hyperframes/cli' test --shard=${{ matrix.shard }}/4
 
   test-support:
     name: Test (support)
@@ -973,8 +973,8 @@ jobs:
             label: "integration (3/3)"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          lfs: true
+      - name: Pull Producer test source LFS fixtures
+        run: git lfs pull --include="packages/producer/tests/**" --exclude="packages/producer/tests/**/output/**"
       # Both lanes: a unit test that needs FFmpeg skips itself without it, and a skipped test proves nothing.
       - uses: ./.github/actions/setup-test-workspace
         with:
