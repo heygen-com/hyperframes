@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { formatInlineCode } from "./docs.js";
 
 const REPO_ROOT = join(fileURLToPath(new URL(".", import.meta.url)), "..", "..", "..", "..");
 const EXAMPLES_DIR = join(REPO_ROOT, "registry", "examples");
@@ -61,5 +62,13 @@ describe("docs topics", () => {
     for (const file of files) {
       expect(readdirSync(join(REPO_ROOT, "packages", "cli", "src", "docs"))).toContain(file);
     }
+  });
+});
+
+describe("formatInlineCode", () => {
+  it("strips or formats **bold** markers", () => {
+    const rendered = formatInlineCode("Use **data-composition-variables** with `--data`");
+    expect(rendered).not.toContain("**");
+    expect(rendered).toContain("data-composition-variables");
   });
 });
