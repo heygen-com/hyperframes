@@ -1,5 +1,6 @@
 import {readFileSync} from 'node:fs'
-import {join} from 'node:path'
+import {join,resolve} from 'node:path'
+import {cliScripts} from './cli-spec.mjs'
 import {run} from './thread.mjs'
 const glyphs={
  panel:'M4 3.5h16a1.5 1.5 0 0 1 1.5 1.5v14A1.5 1.5 0 0 1 20 20.5H4A1.5 1.5 0 0 1 2.5 19V5A1.5 1.5 0 0 1 4 3.5ZM9 4v16',
@@ -57,7 +58,7 @@ export function nativeProject({brand,d,theme,parts,range,esc,fmt,write,here,meas
    case 'total':{
     prompt='How many prompts did I send?';activity='Counted your messages'
     answer=line('<span class="counter" data-goal="'+d.prompts+'">'+fmt(d.prompts)+'</span>','big huge')+line((d.prompts===1?'prompt in ':'prompts across ')+'<strong>'+fmt(d.chats)+(d.chats===1?' chat':' chats')+'</strong>.')
-    if(x)answer+=code('messages.log','<b>✓</b> '+esc(d.scope))
+    if(x)answer+=code('messages.log','<span class="row"><b>'+i('check','sm')+'</b>'+esc(d.scope)+'</span>')
     else answer+=extra(d.scope)
     break
    }
@@ -154,6 +155,6 @@ window.__timelines.thread=run(document.querySelector('#room'),${JSON.stringify(p
 <audio class="clip" id="music" data-track-index="1" src="assets/soundtrack.mp3" data-start="0" data-duration="${end}" data-fade-out="1.35"></audio></div>
 <script>window.__timelines=window.__timelines||{};window.__timelines.main=gsap.timeline({paused:true})</script></body></html>`)
  write('hyperframes.json',JSON.stringify({paths:{blocks:'compositions',assets:'assets'},authoringSkill:'agent-wrapped'},null,2))
- write('package.json',JSON.stringify({name:brand+'-wrapped',private:true,scripts:Object.fromEntries(['preview','check','render'].map(k=>[k,'npx --yes hyperframes@0.10.43 '+k]))},null,2))
+ write('package.json',JSON.stringify({name:brand+'-wrapped',private:true,scripts:cliScripts({base:resolve(here,'..')})},null,2))
  console.log(label+' · '+plan.length+' chapters · '+end+'s')
 }

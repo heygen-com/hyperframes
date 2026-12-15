@@ -7,13 +7,18 @@ import {
   decodeAudioPeaks,
   buildWaveformCacheKey,
   readCachedPeaks,
-  writeWaveformCache,
+  scheduleWaveformCacheWrite,
+  type WriteWaveformCacheOptions,
 } from "../helpers/waveform.js";
 import { requestSubPath } from "../helpers/requestSubPath.js";
 import { decodeShared } from "../helpers/audioDecodes.js";
 import { registerPcmRoutes } from "./pcm.js";
 
-export function registerWaveformRoutes(api: Hono, adapter: StudioApiAdapter): void {
+export function registerWaveformRoutes(
+  api: Hono,
+  adapter: StudioApiAdapter,
+  cacheOptions?: WriteWaveformCacheOptions,
+): void {
   registerPcmRoutes(api, adapter);
   api.get("/projects/:id/waveform/*", async (c) => {
     const project = await adapter.resolveProject(c.req.param("id"));
@@ -46,12 +51,7 @@ export function registerWaveformRoutes(api: Hono, adapter: StudioApiAdapter): vo
       return c.json({ error: "failed to decode audio" }, 500);
     }
 
-    try {
-      writeWaveformCache(cachePath, peaks);
-    } catch {
-      // cache write failure is non-fatal
-    }
-
+    scheduleWaveformCacheWrite(cachePath, peaks, cacheOptions);
     return c.json({ peaks });
   });
 }

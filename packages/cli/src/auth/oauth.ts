@@ -854,7 +854,12 @@ function numericField(obj: Record<string, unknown>, key: string): number | undef
 async function persistOAuth(
   tokens: OAuthTokens,
   expected: string,
-  opts: { refreshed?: OAuthTokens; priorOAuth?: OAuthTokens; signal?: AbortSignal } = {},
+  opts: {
+    refreshed?: OAuthTokens;
+    priorOAuth?: OAuthTokens;
+    signal?: AbortSignal;
+    onAccepted?: () => void;
+  } = {},
 ): Promise<{ storeGeneration: string; oauth: OAuthTokens }> {
   const refreshed = opts.refreshed;
   const fence: StoreFence = refreshed
@@ -884,17 +889,9 @@ async function persistOAuth(
       if (refreshed !== undefined && !sameOAuthGrant(existing.oauth, refreshed)) {
         throw ErrLoginChanged();
       }
-      const oauth: OAuthTokens =
-        refreshed !== undefined
-          ? {
-              ...existing.oauth,
-              ...tokens,
-              expires_at: tokens.expires_at,
-              ...oauthIdentity(),
-              login_id: existing.oauth?.login_id ?? randomUUID(),
-            }
-          : { ...tokens, ...oauthIdentity(), login_id: randomUUID() };
+      const oauth = nextOAuthRecord(existing.oauth, tokens, refreshed !== undefined);
       committedOAuth = oauth;
+      opts.onAccepted?.();
       return { ...existing, oauth };
     },
     undefined,
@@ -903,11 +900,26 @@ async function persistOAuth(
   return { storeGeneration: committedGen, oauth: committedOAuth };
 }
 
-/** Persist a verified fresh OAuth login while preserving cross-CLI fields. */
+function nextOAuthRecord(
+  existing: OAuthTokens | undefined,
+  tokens: OAuthTokens,
+  refreshed: boolean,
+): OAuthTokens {
+  if (!refreshed) return { ...tokens, ...oauthIdentity(), login_id: randomUUID() };
+  return {
+    ...existing,
+    ...tokens,
+    expires_at: tokens.expires_at,
+    ...oauthIdentity(),
+    login_id: existing?.login_id ?? randomUUID(),
+  };
+}
+
+/** Persist a verified fresh OAuth login; `onAccepted` runs under the lock once the fence accepts, before the rename. */
 export async function persistFreshOAuth(
   tokens: OAuthTokens,
   expected: string,
-  opts: { signal?: AbortSignal; priorOAuth?: OAuthTokens } = {},
+  opts: { signal?: AbortSignal; priorOAuth?: OAuthTokens; onAccepted?: () => void } = {},
 ): Promise<void> {
   await persistOAuth(tokens, expected, opts);
 }
@@ -919,11 +931,20 @@ export async function persistVerifiedOAuthSession(
   tokens: OAuthTokens,
   user: StoredUserInfo,
   expected?: string,
-  opts: { signal?: AbortSignal; priorOAuth?: OAuthTokens } = {},
+  opts: { signal?: AbortSignal; priorOAuth?: OAuthTokens; onAccepted?: () => void } = {},
 ): Promise<string> {
   const loginId = randomUUID();
   const fence = oauthSignInFence(expected ?? (await storeGeneration()), opts.priorOAuth);
-  await updateStore(fence, (read) => verifiedSession(tokens, loginId, user, read), undefined, opts);
+  await updateStore(
+    fence,
+    async (read) => {
+      const next = await verifiedSession(tokens, loginId, user, read);
+      opts.onAccepted?.();
+      return next;
+    },
+    undefined,
+    opts,
+  );
   return loginId;
 }
 

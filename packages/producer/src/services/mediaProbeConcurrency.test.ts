@@ -7,6 +7,7 @@ const probeTracker = vi.hoisted(() => {
   let active = 0;
   let maxActive = 0;
   let started = 0;
+  let keyframeSignals: Array<AbortSignal | undefined> = [];
   let releaseGate = () => {};
   let gate: Promise<void>;
 
@@ -14,6 +15,7 @@ const probeTracker = vi.hoisted(() => {
     active = 0;
     maxActive = 0;
     started = 0;
+    keyframeSignals = [];
     gate = new Promise<void>((resolve) => {
       releaseGate = resolve;
     });
@@ -23,6 +25,9 @@ const probeTracker = vi.hoisted(() => {
   return {
     reset,
     release: () => releaseGate(),
+    recordKeyframeSignal: (signal?: AbortSignal) => {
+      keyframeSignals.push(signal);
+    },
     run: async <T>(value: T): Promise<T> => {
       active += 1;
       started += 1;
@@ -37,6 +42,9 @@ const probeTracker = vi.hoisted(() => {
     get started() {
       return started;
     },
+    get keyframeSignals() {
+      return keyframeSignals;
+    },
   };
 });
 
@@ -44,8 +52,10 @@ vi.mock("@hyperframes/engine", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@hyperframes/engine")>();
   return {
     ...actual,
-    analyzeKeyframeIntervals: async () =>
-      probeTracker.run({ isProblematic: false, maxIntervalSeconds: 0 }),
+    analyzeKeyframeIntervals: async (_path: string, _meta: unknown, signal?: AbortSignal) => {
+      probeTracker.recordKeyframeSignal(signal);
+      return probeTracker.run({ isProblematic: false, maxIntervalSeconds: 0 });
+    },
     probeMediaProfile: async () =>
       probeTracker.run({ hasVideoStream: true, hasAudioStream: true, visualKind: "moving" }),
   };
@@ -108,5 +118,36 @@ describe("aggregate media-probe concurrency", () => {
     await preflight;
     expect(probeTracker.started).toBe(18);
     expect(probeTracker.maxActive).toBe(4);
+  });
+
+  // fails without the fix: htmlCompiler calls analyzeKeyframeIntervals without advisorySignal.
+  it("forwards compile abortSignal into advisory analyzeKeyframeIntervals", async () => {
+    probeTracker.reset();
+    probeTracker.release();
+    projectDir = mkdtempSync(join(tmpdir(), "hf-media-probe-signal-"));
+    writeFileSync(join(projectDir, "clip.mp4"), "fixture");
+    const htmlPath = join(projectDir, "index.html");
+    writeFileSync(
+      htmlPath,
+      `<!doctype html><html><body>
+        <div data-composition-id="root" data-width="320" data-height="180" data-duration="1">
+          <video id="clip" src="clip.mp4" data-start="0" data-duration="1"></video>
+        </div>
+      </body></html>`,
+    );
+
+    const cancel = new AbortController();
+    await compileForRender(projectDir, htmlPath, join(projectDir, "downloads"), {
+      abortSignal: cancel.signal,
+    });
+    for (let i = 0; i < 20 && probeTracker.keyframeSignals.length === 0; i += 1) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 10));
+    }
+    expect(probeTracker.keyframeSignals).toHaveLength(1);
+    const advisory = probeTracker.keyframeSignals[0];
+    expect(advisory).toBeInstanceOf(AbortSignal);
+    expect(advisory?.aborted).toBe(false);
+    cancel.abort();
+    expect(advisory?.aborted).toBe(true);
   });
 });

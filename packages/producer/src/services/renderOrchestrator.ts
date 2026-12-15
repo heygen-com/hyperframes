@@ -3736,7 +3736,9 @@ async function executeRenderPipeline(input: {
       projectDir,
       join(workDir, "compiled"),
       { width: outputWidth, height: outputHeight },
+      executionSignal,
     );
+    if (executionSignal.aborted) assertNotAborted();
     const probeResult = await observeRenderStage(
       observability,
       "browser_probe",
@@ -3863,6 +3865,7 @@ async function executeRenderPipeline(input: {
           page: probeSession.page,
           projectDir,
           compiledDir: join(workDir, "compiled"),
+          signal: executionSignal,
         });
         if (videoLayerPlan.videoId === undefined) {
           log.info(`[Render] Video layer passthrough off: ${videoLayerPlan.reason}`);
@@ -5579,8 +5582,13 @@ async function executeRenderPipeline(input: {
             completedSegments = await validateCompletedSegments(existing, {
               ...check,
               segmentDir,
-              probeFrames: (path) => probeSegmentFrameCount(path, extractMediaMetadata),
+              signal: executionSignal,
+              probeFrames: (path) =>
+                probeSegmentFrameCount(path, (p) =>
+                  extractMediaMetadata(p, { signal: executionSignal }),
+                ),
             });
+            assertNotAborted();
             const toRun = modesToRun(forcedScreenshot);
             segmentManifest.completed = existing.completed.filter(
               (entry) =>
@@ -6368,6 +6376,7 @@ async function executeRenderPipeline(input: {
         width: outputWidth,
         height: outputHeight,
       }),
+      { signal: executionSignal },
     );
     await commitArtifactTransaction(artifactTransaction, () => {
       assertRenderActive?.();

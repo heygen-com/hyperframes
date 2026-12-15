@@ -18,6 +18,9 @@ const terminal = vi.hoisted(() => ({
   inOwn: false,
   signInWaits: false,
   signInStopped: false,
+  saveFails: false as false | "refused" | "after accepting",
+  cleanupMs: 0,
+  cleanedUp: false,
 }));
 const events = vi.hoisted(() => ({ failed: [] as unknown[], timeout: [] as unknown[] }));
 const never = vi.hoisted(() => ({ paid: true }));
@@ -34,6 +37,7 @@ const held = vi.hoisted(() => ({
   team: undefined as { plan: string; credits: number } | undefined,
   own: undefined as { plan: string; credits: number } | undefined,
   signedOut: false,
+  releaseRead: undefined as (() => void) | undefined,
 }));
 
 vi.mock("../telemetry/events.js", () => ({
@@ -82,13 +86,37 @@ const scriptedRead = (calls: number) =>
       : held.team
     : held.reads?.[Math.min(calls, held.reads.length) - 1];
 
+/** The poll's read stays open until the failing sign-in releases it with a paid plan. */
+function heldPollRead() {
+  if (!terminal.saveFails || plan.calls !== 2) return undefined;
+  plan.calls++;
+  return new Promise((resolve) => {
+    held.releaseRead = () => resolve({ plan: "pro", credits: 500, canBuyAddons: true });
+  });
+}
+
+function planRead(stop?: AbortSignal) {
+  if (++plan.calls > 1 && held.stallPoll)
+    return new Promise((resolve) => stop?.addEventListener("abort", () => resolve(null)));
+  const scripted = scriptedRead(plan.calls);
+  if (scripted) return { canBuyAddons: scripted.plan !== "none", ...scripted };
+  if (scripted !== undefined) return scripted;
+  const paid = plan.calls > 1 && never.paid;
+  return { plan: paid ? "pro" : "none", credits: paid ? 500 : 0, canBuyAddons: paid };
+}
+
 vi.mock("../heygen/plan.js", async (importOriginal) => {
   const real = await importOriginal<typeof import("../heygen/plan.js")>();
   return {
     ...real,
     readOffer: async (stop?: AbortSignal) =>
       held.realOffer ? real.readOffer(stop) : (held.offer ?? {}),
-    signInToOwnSpace: async (_ms: number, stop?: AbortSignal, switching?: () => void) => {
+    signInToOwnSpace: async (
+      _ms: number,
+      stop?: AbortSignal,
+      switching?: () => void,
+      saveFailed?: () => void,
+    ) => {
       terminal.switches++;
       if (terminal.signInWaits)
         await new Promise((_, reject) =>
@@ -96,6 +124,15 @@ vi.mock("../heygen/plan.js", async (importOriginal) => {
             once: true,
           }),
         );
+      if (terminal.saveFails) {
+        await new Promise((r) => setTimeout(r, 3000));
+        if (terminal.saveFails === "after accepting") switching?.();
+        saveFailed?.();
+        held.releaseRead?.();
+        await new Promise((r) => setTimeout(r, terminal.cleanupMs));
+        terminal.cleanedUp = true;
+        throw new Error("could not save the new login");
+      }
       switching?.();
       terminal.inOwn = true;
       return terminal.lands;
@@ -108,15 +145,7 @@ vi.mock("../heygen/plan.js", async (importOriginal) => {
       terminal.args.push(args);
       return held.checkout ?? "https://checkout.stripe.com/c/pay/cs_test_1";
     },
-    readPlan: async (stop?: AbortSignal) => {
-      if (++plan.calls > 1 && held.stallPoll)
-        return new Promise((resolve) => stop?.addEventListener("abort", () => resolve(null)));
-      const scripted = scriptedRead(plan.calls);
-      if (scripted) return { canBuyAddons: scripted.plan !== "none", ...scripted };
-      if (scripted !== undefined) return scripted;
-      const paid = plan.calls > 1 && never.paid;
-      return { plan: paid ? "pro" : "none", credits: paid ? 500 : 0, canBuyAddons: paid };
-    },
+    readPlan: async (stop?: AbortSignal) => heldPollRead() ?? planRead(stop),
   };
 });
 
@@ -147,6 +176,9 @@ afterEach(() => {
     inOwn: false,
     signInWaits: false,
     signInStopped: false,
+    saveFails: false,
+    cleanupMs: 0,
+    cleanedUp: false,
   });
   events.failed.length = 0;
   events.timeout.length = 0;
@@ -162,6 +194,7 @@ afterEach(() => {
     team: undefined,
     own: undefined,
     signedOut: false,
+    releaseRead: undefined,
   });
   vi.restoreAllMocks();
   consumeCommandResult();
@@ -603,6 +636,63 @@ describe("billing from a team space", () => {
     const printed = await addCredits();
     expect(printed).not.toContain("✓ Done");
     expect(terminal.args.map((a) => (a[3] as { baseline?: number }).baseline)).toEqual([500]);
+  });
+
+  // fails without the fix: a failed save left the wait running, and a paid plan read meanwhile reported Done.
+  it.each(["refused", "after accepting"] as const)(
+    "ends the wait at once when saving the new login fails (%s), and a paid plan read meanwhile does not count",
+    async (mode) => {
+      terminal.attended = true;
+      terminal.enter = true;
+      terminal.checkoutError = await teamRefusal();
+      terminal.errorOnce = true;
+      terminal.saveFails = mode;
+      never.paid = false;
+      const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+      const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      vi.useFakeTimers();
+      let settled = false;
+      const done = runCommand(billing, { rawArgs: ["subscribe", "--timeout", "60"] })
+        .catch(() => undefined)
+        .finally(() => {
+          settled = true;
+        });
+      await vi.advanceTimersByTimeAsync(8000);
+      expect(settled).toBe(true);
+      await done;
+      vi.useRealTimers();
+      expect(held.releaseRead).toBeDefined();
+      expect(log.mock.calls.flat().join("\n")).not.toContain("✓ Done");
+      expect(error.mock.calls.flat().join("\n")).toContain("could not be saved");
+    },
+  );
+
+  // fails without the fix: a failed save ended as a payment timeout, its rerun message held until cleanup finished.
+  it.each([
+    ["cleanup finishes before the deadline", 60, 1000],
+    ["the deadline passes while cleanup runs", 5, 10_000],
+  ])("reports a failed save as its own failure when %s", async (_label, timeout, cleanupMs) => {
+    terminal.attended = true;
+    terminal.enter = true;
+    terminal.checkoutError = await teamRefusal();
+    terminal.errorOnce = true;
+    terminal.saveFails = "refused";
+    terminal.cleanupMs = cleanupMs;
+    never.paid = false;
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const cleanedWhenTold: boolean[] = [];
+    const error = vi.spyOn(console, "error").mockImplementation((line: unknown) => {
+      if (String(line).includes("could not be saved")) cleanedWhenTold.push(terminal.cleanedUp);
+    });
+    vi.useFakeTimers();
+    const done = runCommand(billing, { rawArgs: ["subscribe", "--timeout", String(timeout)] });
+    const settled = expect(done).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(20_000);
+    await settled;
+    vi.useRealTimers();
+    expect(cleanedWhenTold).toEqual([false]);
+    expect(error.mock.calls.flat().join("\n")).not.toContain("Still waiting");
+    expect(events.timeout).toEqual([]);
   });
 
   // fails without the fix: the sign-in kept waiting after the open page had taken the payment.

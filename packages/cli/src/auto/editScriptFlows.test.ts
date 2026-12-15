@@ -623,3 +623,234 @@ describe("a function a sink shows as its code is judged as a value built in code
     kept(PAGE, old, now);
   });
 });
+
+describe("a value is judged when a default or an instance holds the object a sink reads", () => {
+  const PAGE =
+    pageWith(`  const DEFAULTS = { avatar: "assets/pic.png", color: "#2bd46b", lines: ["One", "Two"] };
+  const P = Object.assign({}, DEFAULTS, window.__EFFECT_PARAMS || {});
+  document.getElementById("pic").src = P.avatar;
+  document.getElementById("list").innerHTML = "<li>" + P.lines[0] + "</li>";`);
+  const P_LINE = "const P = Object.assign({}, DEFAULTS, window.__EFFECT_PARAMS || {});";
+  const after = (line: string) => [P_LINE, `${P_LINE}\n  ${line}`] as const;
+  const before = (line: string) => [P_LINE, `${line}\n  ${P_LINE}`] as const;
+  const PIC = `avatar = ${FAR}`;
+  const WORDS = `lines = [${JOINED_TAG}]`;
+
+  // Each is kept without the fix: the object reached through the default, the field or the instance was held by no
+  // name the check follows, so the write was filed nowhere.
+  it.each([
+    [
+      "a parameter's default",
+      ...before(`function setPic(o = DEFAULTS) {\n    if (o) o.${PIC};\n  }\n  setPic();`),
+    ],
+    ["an arrow's default", ...after(`((o = P) => {\n    if (o) o.${PIC};\n  })();`)],
+    ["a pattern's default", ...before(`const { color: o = DEFAULTS } = {};\n  if (o) o.${PIC};`)],
+    ["a list pattern's default", ...after(`const [o = P] = [];\n  if (o) o.${PIC};`)],
+    [
+      "a default holding the object in a member",
+      ...before(
+        `function setPic(h = { color: DEFAULTS }) {\n    if (h) h.color.${PIC};\n  }\n  setPic();`,
+      ),
+    ],
+    [
+      "a default holding the object two members deep",
+      ...after(
+        `function setPic(h = { color: { lines: P } }) {\n    if (h) h.color.lines.${PIC};\n  }\n  setPic();`,
+      ),
+    ],
+    [
+      "a holder two members deep",
+      ...after(`const h = { color: { lines: P } };\n  if (h) h.color.lines.${PIC};`),
+    ],
+    ["a class field", ...before(`class H {\n    color = DEFAULTS;\n  }\n  new H().color.${PIC};`)],
+    [
+      "a class field read through a name",
+      ...after(`class H {\n    color = P;\n  }\n  const h = new H();\n  if (h) h.color.${PIC};`),
+    ],
+    [
+      "a class expression's field",
+      ...before(`const H = class {\n    color = DEFAULTS;\n  };\n  new H().color.${PIC};`),
+    ],
+    ["a static field", ...after(`class H {\n    static color = P;\n  }\n  if (H) H.color.${PIC};`)],
+    [
+      "a method writing through a field",
+      ...before(
+        `class H {\n    color = DEFAULTS;\n    lines() {\n      this.color.${PIC};\n    }\n  }\n  new H().lines();`,
+      ),
+    ],
+    [
+      "a field's arrow writing through another field",
+      ...after(
+        `class H {\n    color = P;\n    lines = () => {\n      this.color.${PIC};\n    };\n  }\n  new H().lines();`,
+      ),
+    ],
+    [
+      "a function run with new",
+      ...before(`function H() {\n    this.color = DEFAULTS;\n  }\n  new H().color.${PIC};`),
+    ],
+    [
+      "a class handed to a helper that makes it",
+      ...after(
+        `class H {\n    color = P;\n  }\n  const make = (K) => new K();\n  make(H).color.${PIC};`,
+      ),
+    ],
+    [
+      "a class extended through a second name",
+      ...after(
+        `class A {\n    color = P;\n  }\n  const K = A;\n  class B extends K {}\n  new B().color.${PIC};`,
+      ),
+    ],
+    [
+      "a class extended through a call",
+      ...after(
+        `class A {\n    color = P;\n  }\n  const mk = () => A;\n  class B extends mk() {}\n  new B().color.${PIC};`,
+      ),
+    ],
+    [
+      "new on a list's element",
+      ...after(`class H {\n    color = P;\n  }\n  const ks = [H];\n  new ks[0]().color.${PIC};`),
+    ],
+    [
+      "new on an object's key",
+      ...after(
+        `class H {\n    color = P;\n  }\n  const ns = { lines: H };\n  new ns.lines().color.${PIC};`,
+      ),
+    ],
+    [
+      "new on another instance's field",
+      ...after(
+        `class H {\n    color = P;\n  }\n  class G {\n    lines = H;\n  }\n  new (new G().lines)().color.${PIC};`,
+      ),
+    ],
+    [
+      "a static field read through a subclass",
+      ...after(
+        `class A {\n    static color = P;\n  }\n  class B extends A {}\n  const K = B;\n  if (K) K.color.${PIC};`,
+      ),
+    ],
+    [
+      "a getter",
+      ...after(
+        `class H {\n    get color() {\n      return P;\n    }\n  }\n  new H().color.${PIC};`,
+      ),
+    ],
+    [
+      "a static getter",
+      ...after(
+        `class H {\n    static get color() {\n      return P;\n    }\n  }\n  if (H) H.color.${PIC};`,
+      ),
+    ],
+    [
+      "a class put on the document",
+      ...after(
+        `class A {\n    color = P;\n  }\n  document.color = A;\n  new document.color().color.${PIC};`,
+      ),
+    ],
+    [
+      "a class put on a library's object",
+      ...after(
+        `class A {\n    color = P;\n  }\n  gsap.color = A;\n  new gsap.color().color.${PIC};`,
+      ),
+    ],
+    [
+      "a class put on the document's head",
+      ...after(
+        `class A {\n    color = P;\n  }\n  document.head.color = A;\n  new document.head.color().color.${PIC};`,
+      ),
+    ],
+    [
+      "a class extending one put on a window key the page reads",
+      ...after(
+        `class A {\n    color = P;\n  }\n  window.__EFFECT_PARAMS = A;\n  class B extends window.__EFFECT_PARAMS {}\n  new B().color.${PIC};`,
+      ),
+    ],
+    [
+      "a class put on the document where a function shares its key",
+      ...after(
+        `class A {\n    color = P;\n  }\n  function color() {}\n  document.color = A;\n  new document.color().color.${PIC};`,
+      ),
+    ],
+    [
+      "a class put on the document by a pattern",
+      ...after(
+        `class A {\n    color = P;\n  }\n  ({ color: document.color } = { color: A });\n  new document.color().color.${PIC};`,
+      ),
+    ],
+    [
+      "a class put on the document by a list pattern",
+      ...after(
+        `class A {\n    color = P;\n  }\n  [document.color] = [A];\n  new document.color().color.${PIC};`,
+      ),
+    ],
+    [
+      "a class put on the document by a pattern's default",
+      ...after(
+        `class A {\n    color = P;\n  }\n  ({ color: document.color = A } = {});\n  new document.color().color.${PIC};`,
+      ),
+    ],
+    [
+      "a class put on the document by a loop",
+      ...after(
+        `class A {\n    color = P;\n  }\n  for (document.color of [A]);\n  new document.color().color.${PIC};`,
+      ),
+    ],
+    [
+      "a class put in place of a library's",
+      ...after(
+        `class A {\n    color = P;\n  }\n  [Intl.NumberFormat] = [A];\n  new Intl.NumberFormat().color.${PIC};`,
+      ),
+    ],
+    [
+      "a class extending one put in place of a library's",
+      ...after(
+        `class A {\n    color = P;\n  }\n  [Intl.NumberFormat] = [A];\n  class B extends Intl.NumberFormat {}\n  new B().color.${PIC};`,
+      ),
+    ],
+    [
+      "words for markup through a class field",
+      ...after(`${EQ}\n  class H {\n    color = P;\n  }\n  new H().color.${WORDS};`),
+    ],
+    [
+      "words for markup through a parameter's default",
+      ...before(`${EQ}\n  function put(o = DEFAULTS) {\n    if (o) o.${WORDS};\n  }\n  put();`),
+    ],
+  ])(
+    "refuses a value built in code written through %s, at the edit and at the save",
+    (_, old, now) => {
+      refused(PAGE, old, now);
+    },
+  );
+
+  it.each([
+    [
+      "a picture written out through a parameter's default",
+      ...after(
+        'function setPic(o = P) {\n    if (o) o.avatar = "assets/other.png";\n  }\n  setPic();',
+      ),
+    ],
+    [
+      "a picture written out through a class field",
+      ...after('class H {\n    color = P;\n  }\n  new H().color.avatar = "assets/other.png";'),
+    ],
+  ])("keeps %s", (_, old, now) => {
+    kept(PAGE, old, now);
+  });
+
+  it.each([
+    ["a namespace's constructor", 'const fmt = new Intl.NumberFormat("en-US");'],
+    ["the window's constructor", "const pic = new window.Image();"],
+  ])("keeps a tween's new timing on a page with a class and %s", (_, made) => {
+    const page = pageWith(`  class Counter {
+    constructor(el) {
+      this.el = el;
+    }
+    set(n) {
+      this.el.textContent = String(n);
+    }
+  }
+  const c = new Counter(document.getElementById("title"));
+  ${made}
+  c.set(1234);`);
+    kept(page, "y: 40, duration: 1", "y: 40, duration: 2");
+  });
+});
