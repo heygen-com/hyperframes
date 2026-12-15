@@ -88,7 +88,7 @@ jobs:
         with:
           name: player-safari-dist
           path: ${{ runner.temp }}/player-safari-dist.tar
-          retention-days: 1
+          retention-days: 30
 
   heavy-films:
     name: "Heavy films: Safari vs Chrome (${{ matrix.shard }}/${{ needs.changes.outputs.shard_total }})"
@@ -96,7 +96,7 @@ jobs:
     # A release PR changes versions and notes only; a failed change detection must not skip the films.
     if: ${{ !cancelled() && needs.changes.outputs.release_only != 'true' }}
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -172,7 +172,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: player-safari-heavy-films-${{ matrix.shard }}
+          name: player-safari-heavy-films-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
           path: packages/player/tests/perf/results/
           if-no-files-found: warn
           retention-days: 30

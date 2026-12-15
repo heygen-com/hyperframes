@@ -8,7 +8,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { percentile } from "../runner.ts";
 import { bench } from "./bench-page.js";
-import { parseShard, sliceForShard } from "./shard.ts";
+import { CONTROLS, parseShard, selectControlsForShard, sliceForShard } from "./shard.ts";
 import { startServer } from "../server.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -196,42 +196,6 @@ function score(page: PageResult) {
   };
 }
 
-// The same media played natively, without the player: separates browser decoder drops from runtime-caused ones.
-const CONTROLS = [
-  { name: "grid-sample", media: "grid-sample", n: 10, rate: 1 },
-  { name: "grid-sample-rate-1.03", media: "grid-sample", n: 10, rate: 1.03 },
-  {
-    name: "grid-sample-tick",
-    media: "grid-sample",
-    n: 10,
-    rate: 1,
-    extra: "&tick=1",
-  },
-  {
-    name: "grid-sample-animate",
-    media: "grid-sample",
-    n: 10,
-    rate: 1,
-    extra: "&animate=scale",
-  },
-  {
-    name: "grid-sample-translate",
-    media: "grid-sample",
-    n: 10,
-    rate: 1,
-    extra: "&animate=translate",
-  },
-  {
-    name: "grid-sample-css",
-    media: "grid-sample",
-    n: 10,
-    rate: 1,
-    extra: "&animate=css",
-  },
-  { name: "16x1080", media: "h264-1080", n: 16, rate: 1 },
-  { name: "alpha-webm", media: "alpha-vp9", n: 6, rate: 1 },
-];
-
 // Opens a page and returns the value it publishes on window[global] once it has one.
 async function readPage<T>(
   base: string,
@@ -309,7 +273,7 @@ const allFixtures = arg(
     .join(","),
 ).split(",");
 const fixtures = sliceForShard(allFixtures, shard);
-const controls = sliceForShard(CONTROLS, shard);
+const controls = selectControlsForShard(CONTROLS, fixtures, shard, allFixtures);
 const runPlayerBox = !shard || shard.index === 1;
 
 mkdirSync(RESULTS_DIR, { recursive: true });

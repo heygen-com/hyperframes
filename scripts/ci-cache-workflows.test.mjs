@@ -552,52 +552,58 @@ test("windows-render skips full LFS checkouts, pulls only Engine's HDR PNG, and 
 });
 
 // fails without the fix: player-safari ran all 9 heavy films serially (~17.5m) and rebuilt dist on macOS.
-test("player-safari builds player dist once on Linux, shards heavy films 3-way, and caches generated media", () => {
+test("player-safari builds player dist once on Linux and retains it across the rerun window", () => {
   const doc = load(join(workflowsDir, "player-safari.yml"));
   const changes = doc.jobs.changes;
   assert.equal(changes["runs-on"], "ubuntu-latest");
-  const buildOnLinux = changes.steps.find((step) =>
-    String(step.run ?? "").includes("@hyperframes/player"),
+  assert.ok(
+    changes.steps.some((step) => String(step.run || "").includes("@hyperframes/player")),
+    "changes job must build player dist once on Ubuntu",
   );
-  assert.ok(buildOnLinux, "changes job must build player dist once on Ubuntu");
-  const uploadDist = changes.steps.find(
-    (step) =>
-      String(step.uses ?? "").startsWith("actions/upload-artifact@") &&
-      step.with?.name === "player-safari-dist",
-  );
+  const uploadDist = changes.steps.find((step) => step.with?.name === "player-safari-dist");
   assert.ok(uploadDist, "changes job must upload player-safari-dist artifact");
+  assert.ok(
+    Number(uploadDist.with["retention-days"]) >= 30,
+    "player-safari-dist retention-days must cover GitHub's 30-day rerun window",
+  );
+});
 
+test("player-safari shards heavy films 3-way with 45m budget, media cache, and attempt-scoped artifacts", () => {
+  const doc = load(join(workflowsDir, "player-safari.yml"));
   const heavy = doc.jobs["heavy-films"];
-  assert.match(String(heavy.strategy?.matrix?.shard ?? ""), /needs\.changes\.outputs\.shards/);
-  assert.equal(heavy.strategy?.["fail-fast"], false);
-  const downloadDist = heavy.steps.find(
-    (step) =>
-      String(step.uses ?? "").startsWith("actions/download-artifact@") &&
-      step.with?.name === "player-safari-dist",
+  assert.equal(heavy["timeout-minutes"], 45, "heavy-films keeps its 45-minute repeat budget");
+  assert.match(String(heavy.strategy.matrix.shard), /needs\.changes\.outputs\.shards/);
+  assert.equal(heavy.strategy["fail-fast"], false);
+  assert.ok(
+    heavy.steps.some((step) => step.with?.name === "player-safari-dist"),
+    "heavy-films must reuse the Linux-built player-safari-dist artifact",
   );
-  assert.ok(downloadDist, "heavy-films must reuse the Linux-built player-safari-dist artifact");
-  const macBuild = heavy.steps.find((step) =>
-    String(step.run ?? "").includes("bun run --filter @hyperframes/player build"),
+  assert.equal(
+    heavy.steps.some((step) =>
+      String(step.run || "").includes("bun run --filter @hyperframes/player build"),
+    ),
+    false,
+    "heavy-films must not rebuild player dist on macOS",
   );
-  assert.equal(macBuild, undefined, "heavy-films must not rebuild player dist on macOS");
-
-  const mediaRestore = heavy.steps.find(
-    (step) =>
-      String(step.uses ?? "").startsWith("actions/cache/restore@") &&
-      String(step.with?.path ?? "").includes("fixtures/_media"),
+  const mediaSteps = heavy.steps.filter((step) =>
+    String(step.with?.path || "").includes("fixtures/_media"),
   );
-  assert.ok(mediaRestore, "heavy-films must restore generated heavy media cache");
-  const mediaSave = heavy.steps.find(
-    (step) =>
-      String(step.uses ?? "").startsWith("actions/cache/save@") &&
-      String(step.with?.path ?? "").includes("fixtures/_media"),
+  const mediaSave = mediaSteps.find((step) =>
+    String(step.uses || "").startsWith("actions/cache/save@"),
   );
-  assert.ok(mediaSave, "heavy-films must save heavy media cache on schedule");
-  assert.match(String(mediaSave.if ?? ""), /github\.event_name == 'schedule'/);
-  assert.match(String(mediaSave.if ?? ""), /matrix\.shard == 1/);
-
-  const runStep = heavy.steps.find((step) =>
-    String(step.run ?? "").includes("tests/perf/browsers/run.ts"),
+  assert.equal(
+    mediaSteps.length,
+    2,
+    "heavy-films must restore and save generated heavy media cache",
   );
-  assert.match(String(runStep?.run ?? ""), /--shard/);
+  assert.match(String(mediaSave.if), /github\.event_name == 'schedule'/);
+  assert.match(String(mediaSave.if), /matrix\.shard == 1/);
+  const uploadResults = heavy.steps.find((step) =>
+    String(step.with?.name || "").startsWith("player-safari-heavy-films-"),
+  );
+  assert.match(String(uploadResults.with.name), /github\.run_attempt/);
+  assert.ok(
+    heavy.steps.some((step) => String(step.run || "").includes("--shard")),
+    "heavy-films must pass --shard to tests/perf/browsers/run.ts",
+  );
 });
