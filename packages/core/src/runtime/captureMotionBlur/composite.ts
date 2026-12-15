@@ -6,9 +6,7 @@
  * coverage fades at the path ends, so the trail goes over a background without the movers (a
  * second capture, movers hidden).
  *
- * Image-space approximation: a mover's box and the glow around it move together. A mover whose
- * own pixels change within the shutter (`repaints`) is instead cropped from captures taken across
- * it (`cropStill`), and each tap draws the one taken in its span of the shutter.
+ * Image-space approximation: a mover's box and the glow around it move together. One that repaints is cropped per still.
  */
 
 import { type Affine, invert, sweep, tapWeights, thinTaps } from "./pose";
@@ -116,10 +114,7 @@ export function createCompositor(width: number, height: number, dpr = 1) {
     });
   }
 
-  /**
-   * Copy still `s` of each kept mover that repaints out of `src`, a capture at that still's time;
-   * `poses[i]` is where mover `i` sat in it.
-   */
+  /** Copy still `s` of each kept mover that repaints out of `src`; `poses[i]` is where mover `i` sat in it. */
   function cropStill(
     src: CanvasImageSource,
     movers: MoverFrame[],
@@ -134,7 +129,6 @@ export function createCompositor(width: number, height: number, dpr = 1) {
     });
   }
 
-  /** `layerAt(k, n)`: the pixels tap `k` of `n` draws. */
   function trail(
     out: Context2D,
     mover: MoverFrame,
@@ -165,10 +159,7 @@ export function createCompositor(width: number, height: number, dpr = 1) {
     return taps.length;
   }
 
-  /**
-   * `background` into `out`, then the trail of every mover `crop` kept. `stillCount` is how many
-   * stills `cropStill` took this frame: a mover that repaints draws them, not its frame-time crop.
-   */
+  /** `background` into `out`, then the trail of every mover `crop` kept; one that repaints draws its `stillCount` stills. */
   function draw(
     background: CanvasImageSource,
     out: Context2D,

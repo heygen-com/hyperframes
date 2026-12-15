@@ -181,7 +181,6 @@ const PICTURE = [
 ];
 const PLACE = ["transform", "translate", "rotate", "scale", "left", "top"];
 
-/** What a mover draws, apart from where: when it holds across the shutter, one crop draws every tap. */
 function paintState(el: HTMLElement): string {
   const parts = [el.textContent ?? ""];
   const add = (node: Element, props: readonly string[]): void => {
@@ -196,7 +195,6 @@ function paintState(el: HTMLElement): string {
   return parts.join("|");
 }
 
-/** `count` times, one at the middle of each equal span of the shutter, as `tapsFromReads` spaces taps. */
 export function stillTimes(
   t: number,
   { shutterSeconds, phaseSeconds }: { shutterSeconds: number; phaseSeconds: number },

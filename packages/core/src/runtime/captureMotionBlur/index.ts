@@ -5,8 +5,7 @@
  * PAGE_MOTION_BLUR_OFF_GLOBAL (engine blur, or a preview that could not blur) turns all off.
  *
  * Per frame: read movers' poses across the shutter (seeks, no paint), capture the root and crop
- * the movers, hide them and capture the background, then redraw each along its path. A mover
- * whose own pixels change within the shutter is first captured at several shutter times.
+ * the movers, hide them and capture the background, then redraw each along its path; a mover that repaints is first captured at several times.
  * The root is wrapped, not its children (author selectors keep matching), and only while playing
  * or rendering with something moving: paused, it is plain DOM so Studio can select inside it.
  * Needs html-in-canvas (`drawElementImage`); without it nothing changes.
