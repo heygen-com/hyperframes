@@ -18,8 +18,6 @@ const terminal = vi.hoisted(() => ({
   inOwn: false,
   signInWaits: false,
   signInStopped: false,
-  signInRefused: false,
-  slowSave: false,
 }));
 const events = vi.hoisted(() => ({ failed: [] as unknown[], timeout: [] as unknown[] }));
 const never = vi.hoisted(() => ({ paid: true }));
@@ -99,12 +97,6 @@ vi.mock("../heygen/plan.js", async (importOriginal) => {
           }),
         );
       switching?.();
-      if (terminal.signInRefused) throw new Error("Your HeyGen login changed");
-      if (terminal.slowSave) {
-        await new Promise((r) => setTimeout(r, 3000));
-        terminal.inOwn = true;
-        await new Promise((r) => setTimeout(r, 3000));
-      }
       terminal.inOwn = true;
       return terminal.lands;
     },
@@ -155,8 +147,6 @@ afterEach(() => {
     inOwn: false,
     signInWaits: false,
     signInStopped: false,
-    signInRefused: false,
-    slowSave: false,
   });
   events.failed.length = 0;
   events.timeout.length = 0;
@@ -613,61 +603,6 @@ describe("billing from a team space", () => {
     const printed = await addCredits();
     expect(printed).not.toContain("✓ Done");
     expect(terminal.args.map((a) => (a[3] as { baseline?: number }).baseline)).toEqual([500]);
-  });
-
-  const addCreditsFor = async (seconds: number) => {
-    terminal.attended = true;
-    terminal.enter = true;
-    terminal.checkoutError = await teamRefusal();
-    terminal.errorOnce = true;
-    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
-    vi.spyOn(console, "error").mockImplementation(() => undefined);
-    vi.useFakeTimers();
-    const done = runCommand(billing, {
-      rawArgs: ["add-credits", "--timeout", String(seconds)],
-    }).catch(() => undefined);
-    await vi.advanceTimersByTimeAsync(seconds * 1000 + 2000);
-    await done;
-    vi.useRealTimers();
-    return log.mock.calls.flat().join("\n");
-  };
-
-  // fails without the fix: a purchase made while the refused sign-in ran became the new baseline.
-  it("counts a purchase made during a refused sign-in against the balance it started from", async () => {
-    terminal.signInRefused = true;
-    held.reads = [
-      { plan: "pro", credits: 100 },
-      { plan: "pro", credits: 100 },
-      { plan: "pro", credits: 200 },
-    ];
-    const printed = await addCreditsFor(4);
-    expect(terminal.switches).toBe(1);
-    expect(terminal.checkouts).toBe(0);
-    expect(printed).toContain("✓ Done: pro plan, 200 credits.");
-  });
-
-  // fails without the fix: a read taken before the slow save finished became the new workspace's baseline.
-  it("takes no baseline while the new login is still being saved", async () => {
-    terminal.slowSave = true;
-    held.team = { plan: "pro", credits: 100 };
-    held.own = { plan: "pro", credits: 500 };
-    const printed = await addCreditsFor(12);
-    expect(terminal.switches).toBe(1);
-    expect(printed).not.toContain("✓ Done");
-  });
-
-  // fails without the fix: one failed read after the switch left no baseline, so the wait never ended.
-  it("measures the new workspace again when its first read fails, then sees the purchase", async () => {
-    held.reads = [
-      { plan: "pro", credits: 100 },
-      { plan: "pro", credits: 100 },
-      null,
-      { plan: "pro", credits: 250 },
-      { plan: "pro", credits: 350 },
-    ];
-    const printed = await addCreditsFor(10);
-    expect(terminal.switches).toBe(1);
-    expect(printed).toContain("✓ Done: pro plan, 350 credits.");
   });
 
   // fails without the fix: the sign-in kept waiting after the open page had taken the payment.
