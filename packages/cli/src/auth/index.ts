@@ -26,7 +26,7 @@ export type {
   StoredUserInfo,
 } from "./store.js";
 
-export { loadUserInfo, userDisplayName, withUserInfo } from "./user.js";
+export { userDisplayName, withUserInfo } from "./user.js";
 
 export { configDir, credentialPath } from "./paths.js";
 

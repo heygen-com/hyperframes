@@ -23,10 +23,12 @@ import {
   credentialPath,
   AuthClient,
   isAuthError,
-  loadUserInfo,
+  readStoreSnapshot,
   refreshTokens,
+  sameLogoutEpoch,
   tryResolveCredential,
   userDisplayName,
+  type Credentials,
   type ResolvedCredential,
   type StoredUserInfo,
   type UserInfo,
@@ -187,29 +189,82 @@ async function verifyRefreshed(credential: ResolvedCredential): Promise<Verified
   return await verify(current);
 }
 
+function hasAnyUserField(user: StoredUserInfo | undefined): user is StoredUserInfo {
+  return Boolean(user && (user.email || user.username || user.first_name || user.last_name));
+}
+
+function matchesCredentialSnapshot(
+  credential: ResolvedCredential,
+  generation: string,
+  credentials: Credentials,
+): boolean {
+  if (credential.type === "api_key") {
+    return credentials.api_key === credential.key;
+  }
+  const oauth = credentials.oauth;
+  if (!oauth) return false;
+  if (!credential.storeGeneration) return oauth.access_token === credential.access_token;
+  if (generation === credential.storeGeneration) return true;
+  return (
+    sameLogoutEpoch(generation, credential.storeGeneration) &&
+    credential.loginId !== undefined &&
+    oauth.login_id === credential.loginId
+  );
+}
+
+async function refreshVerifiedCredential(
+  active: ResolvedCredential,
+  rt: string,
+): Promise<{ credential: ResolvedCredential; tokens: Awaited<ReturnType<typeof refreshTokens>> }> {
+  if (active.type !== "oauth") {
+    return { credential: active, tokens: await refreshTokens(rt) };
+  }
+  let nextGen = active.storeGeneration;
+  const tokens = active.storeGeneration
+    ? await refreshTokens(rt, {
+        expectedGeneration: active.storeGeneration,
+        expectedAccessToken: active.access_token,
+        expectedLoginId: active.loginId,
+        onPersisted: (gen) => {
+          nextGen = gen;
+        },
+      })
+    : await refreshTokens(rt);
+  return {
+    tokens,
+    credential: {
+      ...active,
+      access_token: tokens.access_token,
+      refresh_token: tokens.refresh_token ?? active.refresh_token,
+      loginId: tokens.login_id ?? active.loginId,
+      storeGeneration: nextGen,
+      refreshable: false,
+    },
+  };
+}
+
 async function verify(credential: ResolvedCredential): Promise<VerifiedStatus> {
+  let activeCredential = credential;
   const client = new AuthClient({
     // Return the full new token set so the retry's credential carries
     // a rotated refresh_token forward (defends against IdPs that
     // invalidate the old RT on every refresh).
-    onUnauthenticatedRefresh: async (rt) =>
-      credential.type === "oauth" && credential.storeGeneration
-        ? await refreshTokens(rt, {
-            expectedGeneration: credential.storeGeneration,
-            expectedAccessToken: credential.access_token,
-            expectedLoginId: credential.loginId,
-          })
-        : await refreshTokens(rt),
+    onUnauthenticatedRefresh: async (rt) => {
+      const refreshed = await refreshVerifiedCredential(activeCredential, rt);
+      activeCredential = refreshed.credential;
+      return refreshed.tokens;
+    },
   });
-  const persistedUser = await loadPersistedUser(credential);
+  const persistedUser = await loadPersistedUser(activeCredential);
   try {
-    const user = await client.getCurrentUser(credential);
-    return { credential, user, persistedUser, apiError: null, plan: await readPlan() };
+    const user = await client.getCurrentUser(activeCredential);
+    const plan = await readPlan(undefined, activeCredential);
+    return { credential: activeCredential, user, persistedUser, apiError: null, plan };
   } catch (err) {
-    if (err instanceof NetworkFailure) return unreachable(credential, err, persistedUser);
+    if (err instanceof NetworkFailure) return unreachable(activeCredential, err, persistedUser);
     if (!isAuthError(err)) throw err;
     return {
-      credential,
+      credential: activeCredential,
       user: null,
       persistedUser,
       apiError: err instanceof Error ? err.message : String(err),
@@ -226,16 +281,15 @@ function unreachable(
 }
 
 /**
- * Load the persisted friendly-display block, but only for file-sourced
- * credentials. An env credential (`HEYGEN_API_KEY` / `HYPERFRAMES_API_KEY`)
- * could belong to a different key than the on-disk block, so surfacing
- * that block would mislabel the active account. A read error is swallowed
- * — the block is purely cosmetic and must never break `auth status`.
+ * Load the persisted friendly-display block only when the credential file still
+ * matches the bound credential snapshot, never mixing another login's metadata.
  */
 async function loadPersistedUser(credential: ResolvedCredential): Promise<StoredUserInfo | null> {
   if (!isFileSource(credential.source)) return null;
   try {
-    return await loadUserInfo();
+    const { generation, store } = await readStoreSnapshot();
+    if (!matchesCredentialSnapshot(credential, generation, store.credentials)) return null;
+    return hasAnyUserField(store.credentials.user) ? store.credentials.user : null;
   } catch {
     return null;
   }

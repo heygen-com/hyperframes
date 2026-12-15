@@ -26,7 +26,7 @@ import {
 } from "./store.js";
 
 /** Verifier grace after `expiresAt` before a claimed handoff retires. */
-export const CLAIM_VERIFY_GRACE_MS = 60_000;
+const CLAIM_VERIFY_GRACE_MS = 60_000;
 
 function pendingPath(): string {
   return join(configDir(), "device-login.json");

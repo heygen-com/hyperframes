@@ -24,6 +24,7 @@ const probeState = vi.hoisted(
       user: { email: "live@example.com" },
       triggerRefresh: false,
       refreshCalls: [] as Array<{ rt: string; opts: Record<string, unknown> | undefined }>,
+      whileCheckingUser: undefined as (() => Promise<void>) | undefined,
     }) as {
       apiReject: boolean;
       apiDetail: string;
@@ -31,6 +32,7 @@ const probeState = vi.hoisted(
       user: Record<string, unknown>;
       triggerRefresh: boolean;
       refreshCalls: Array<{ rt: string; opts: Record<string, unknown> | undefined }>;
+      whileCheckingUser?: () => Promise<void>;
     },
 );
 
@@ -42,6 +44,9 @@ vi.mock("../../auth/index.js", async (orig) => {
       this.onRefresh = opts?.onUnauthenticatedRefresh;
     }
     async getCurrentUser(cred?: { refresh_token?: string }): Promise<Record<string, unknown>> {
+      if (probeState.whileCheckingUser) {
+        await probeState.whileCheckingUser();
+      }
       if (probeState.triggerRefresh && this.onRefresh && cred?.refresh_token) {
         await this.onRefresh(cred.refresh_token);
       }
@@ -87,6 +92,7 @@ describe("auth status — persisted user block surface", () => {
     probeState.user = { email: "live@example.com" };
     probeState.triggerRefresh = false;
     probeState.refreshCalls = [];
+    probeState.whileCheckingUser = undefined;
     stdout = [];
     consumeCommandResult();
     vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
@@ -427,6 +433,42 @@ describe("auth status — persisted user block surface", () => {
           expectedAccessToken: "at",
           expectedLoginId: expect.any(String),
         },
+      });
+    });
+
+    it("sends the verified credential to readPlan instead of re-reading a concurrent login from disk", async () => {
+      const expires_at = new Date(Date.now() + 3_600_000).toISOString();
+      await persistFreshOAuth({ access_token: "at_A", refresh_token: "rt_A", expires_at });
+      const { saveUserInfo } = await import("../../auth/user.js");
+      await saveUserInfo({ email: "a@example.com" });
+
+      const planAuthHeaders: Array<string | null> = [];
+      vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+        if (String(url).includes("/v1/payment/hyperframes/subscription")) {
+          const headers = new Headers(init?.headers);
+          planAuthHeaders.push(headers.get("authorization"));
+          return new Response(
+            JSON.stringify({
+              data: {
+                subscription: { plan_name: "pro", status: "active" },
+                usage: { remaining_units: 99 },
+              },
+            }),
+          );
+        }
+        return new Response("{}");
+      });
+
+      probeState.whileCheckingUser = async () => {
+        await persistFreshOAuth({ access_token: "at_B", refresh_token: "rt_B", expires_at });
+        await saveUserInfo({ email: "b@example.com" });
+      };
+
+      expect(await runStatus(true)).toBe(0);
+      expect(planAuthHeaders).toEqual(["Bearer at_A"]);
+      expect(lastJson()).toMatchObject({
+        persisted_user: { email: "a@example.com" },
+        hyperframes: { plan: "pro", credits: 99 },
       });
     });
   });
