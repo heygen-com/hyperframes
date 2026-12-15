@@ -50,9 +50,11 @@ function verifyPart(root, name, part) {
   for (const check of part.checks) verifyFileCheck(root, name, check);
 }
 
+// Squash merges drop branch commits, so the evidence is the main commits the earlier parts became.
 function verifyAncestors(root, ancestors) {
-  if (ancestors === undefined) return;
-  if (!Array.isArray(ancestors)) fail("requiredAncestors must be an array");
+  if (!Array.isArray(ancestors) || ancestors.length === 0) {
+    fail("requiredAncestors must list the main commits of the merged stack parts");
+  }
   for (const sha of ancestors) {
     if (typeof sha !== "string" || !SHA_RE.test(sha)) {
       fail(`invalid commit SHA in requiredAncestors: ${String(sha)}`);
