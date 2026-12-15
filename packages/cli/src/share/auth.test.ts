@@ -5,7 +5,10 @@ const mocks = vi.hoisted(() => ({
   refresh: vi.fn(),
   user: vi.fn(),
 }));
-vi.mock("../auth/resolver.js", () => ({ resolveCredential: mocks.resolve }));
+vi.mock("../auth/resolver.js", async (orig) => ({
+  ...(await orig<typeof import("../auth/resolver.js")>()),
+  resolveCredential: mocks.resolve,
+}));
 vi.mock("../auth/oauth.js", () => ({ refreshTokens: mocks.refresh }));
 vi.mock("../auth/client.js", () => ({
   apiBaseUrl: () => "https://api.heygen.com",
@@ -24,58 +27,57 @@ beforeEach(() => {
   vi.resetAllMocks();
   mocks.user.mockResolvedValue({ username: "owner", email: "owner@example.com" });
 });
+type OAuthCred = Extract<ResolvedCredential, { type: "oauth" }>;
+/** The saved credential every read returns until the next change. */
+const fileHolds = (credential: ResolvedCredential) => mocks.resolve.mockResolvedValue(credential);
+const login = (id: string, token: string, gen = "epoch-1/write-3:bbbb"): OAuthCred => ({
+  ...oauth(token),
+  loginId: id,
+  storeGeneration: gen,
+});
+/** The next refresh commits `token` for `loginId` and the file then holds it. */
+const refreshCommits = (loginId: string, token: string, gen = "epoch-1/write-3:bbbb") =>
+  mocks.refresh.mockImplementationOnce(
+    async (_rt: string, opts?: { onPersisted?: (gen: string) => void }) => {
+      opts?.onPersisted?.(gen);
+      fileHolds(login(loginId, token, gen));
+      return { access_token: token, refresh_token: "rt-2", login_id: loginId };
+    },
+  );
+
 describe("share OAuth identity", () => {
   it("rejects API keys before any account request", async () => {
-    mocks.resolve.mockResolvedValue({ type: "api_key", key: "secret", source: "env" });
+    fileHolds({ type: "api_key", key: "secret", source: "env" });
     await expect(createShareAccess().access()).rejects.toMatchObject({ code: "UNAUTHENTICATED" });
     expect(mocks.user).not.toHaveBeenCalled();
   });
+
   it("never falls back to an API key after refresh", async () => {
-    mocks.resolve
-      .mockResolvedValueOnce({
-        ...oauth("old"),
-        type: "oauth",
-        access_token: "old",
-        refresh_token: "refresh",
-        refreshable: true,
-      })
-      .mockResolvedValueOnce({ type: "api_key", key: "key", source: "env" });
+    fileHolds({ ...oauth("old"), refresh_token: "refresh", refreshable: true });
     await expect(createShareAccess().access()).rejects.toMatchObject({ code: "UNAUTHENTICATED" });
     expect(mocks.refresh).toHaveBeenCalledWith("refresh");
     expect(mocks.user).not.toHaveBeenCalled();
   });
+
   it("rejects a different actor when the credential changes", async () => {
-    mocks.resolve.mockResolvedValueOnce(oauth("a")).mockResolvedValueOnce(oauth("b"));
     mocks.user
       .mockResolvedValueOnce({ username: "first" })
       .mockResolvedValueOnce({ username: "second" });
     const auth = createShareAccess();
+    fileHolds(oauth("a"));
     expect((await auth.access()).owner).toBe("first");
+    fileHolds(oauth("b"));
     await expect(auth.access()).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
   });
-  it("uses refreshTokens' committed tokens directly without re-reading the store", async () => {
-    mocks.resolve
-      .mockResolvedValueOnce({
-        ...oauth("old"),
-        refresh_token: "rt-1",
-        refreshable: true,
-        loginId: "login-1",
-        storeGeneration: "epoch-1/write-1:aaaa",
-      })
-      .mockResolvedValueOnce({
-        ...oauth("replacement-owner-token"),
-        loginId: "login-2",
-        storeGeneration: "epoch-2/write-1:bbbb",
-      });
-    mocks.refresh.mockImplementationOnce(
-      async (_rt: string, opts?: { onPersisted?: (gen: string) => void }) => {
-        opts?.onPersisted?.("epoch-1/write-2:cccc");
-        return { access_token: "fresh-1", refresh_token: "rt-2", login_id: "login-1" };
-      },
-    );
-    const result = await createShareAccess().access();
-    expect(result.token).toBe("fresh-1");
-    expect(mocks.resolve).toHaveBeenCalledTimes(1);
+
+  it("uses the tokens its fenced refresh committed", async () => {
+    fileHolds({
+      ...login("login-1", "old", "epoch-1/write-1:aaaa"),
+      refresh_token: "rt-1",
+      refreshable: true,
+    });
+    refreshCommits("login-1", "fresh-1", "epoch-1/write-2:cccc");
+    await expect(createShareAccess().access()).resolves.toMatchObject({ token: "fresh-1" });
     expect(mocks.refresh).toHaveBeenCalledWith(
       "rt-1",
       expect.objectContaining({
@@ -86,122 +88,8 @@ describe("share OAuth identity", () => {
     );
   });
 
-  it("rejects a replacement login for the same owner across logout and re-sign-in", async () => {
-    const auth = createShareAccess(true);
-    mocks.resolve.mockResolvedValueOnce({
-      ...oauth("first"),
-      loginId: "login-1",
-      storeGeneration: "epoch-1/write-1:aaaa",
-    });
-    await expect(auth.access()).resolves.toMatchObject({ owner: "owner", token: "first" });
-
-    // Same loginId and logout epoch with a rotated token stays allowed.
-    mocks.resolve.mockResolvedValueOnce({
-      ...oauth("rotated"),
-      loginId: "login-1",
-      storeGeneration: "epoch-1/write-2:bbbb",
-    });
-    await expect(auth.access()).resolves.toMatchObject({ owner: "owner", token: "rotated" });
-
-    // Logout + re-login as the exact same owner (new loginId and logout epoch) must fail closed.
-    mocks.resolve.mockResolvedValueOnce({
-      ...oauth("relogged"),
-      loginId: "login-2",
-      storeGeneration: "epoch-2/write-1:cccc",
-    });
-    await expect(auth.access()).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
-  });
-
-  it("does not let a delayed legacy refresh overwrite a newer binding established concurrently for the same owner", async () => {
-    const auth = createShareAccess(true);
-    let releaseFirstUser!: () => void;
-    const firstUserGate = new Promise<void>((r) => {
-      releaseFirstUser = r;
-    });
-    let firstUserEntered!: () => void;
-    const waitingForFirstUser = new Promise<void>((r) => {
-      firstUserEntered = r;
-    });
-
-    mocks.resolve
-      .mockResolvedValueOnce({
-        ...oauth("legacy-old"),
-        refresh_token: "legacy-rt",
-        refreshable: true,
-        storeGeneration: "legacy:aaaa",
-      })
-      .mockResolvedValueOnce({
-        ...oauth("newer-same-owner"),
-        loginId: "login-2",
-        storeGeneration: "epoch-2/write-1:cccc",
-      })
-      .mockResolvedValueOnce({
-        ...oauth("newer-same-owner"),
-        loginId: "login-2",
-        storeGeneration: "epoch-2/write-1:cccc",
-      });
-    mocks.refresh.mockImplementationOnce(
-      async (_rt: string, opts?: { onPersisted?: (gen: string) => void }) => {
-        opts?.onPersisted?.("epoch-1/write-1:bbbb");
-        return { access_token: "legacy-upgraded", refresh_token: "rt-1", login_id: "login-1" };
-      },
-    );
-    mocks.user
-      .mockImplementationOnce(async () => {
-        firstUserEntered();
-        await firstUserGate;
-        return { username: "owner", email: "owner@example.com" };
-      })
-      .mockResolvedValue({ username: "owner", email: "owner@example.com" });
-
-    const delayedLegacy = auth.access();
-    await waitingForFirstUser;
-
-    // Concurrent access binds login-2 for the same owner while delayedLegacy awaits profile check.
-    await expect(auth.access()).resolves.toMatchObject({
-      owner: "owner",
-      token: "newer-same-owner",
-    });
-
-    // Resuming delayedLegacy must fail closed and leave login-2 as the bound session.
-    releaseFirstUser();
-    await expect(delayedLegacy).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
-    await expect(auth.access()).resolves.toMatchObject({
-      owner: "owner",
-      token: "newer-same-owner",
-    });
-  });
-
-  it("keeps a bound no-ID grant across its own refresh after an API-key save set the epoch", async () => {
-    const auth = createShareAccess(true);
-    const noIdGrant = {
-      ...oauth("no-id-old"),
-      refresh_token: "rt-1",
-      storeGeneration: "epoch-1/write-2:aaaa",
-    };
-    mocks.resolve.mockResolvedValueOnce(noIdGrant);
-    await expect(auth.access()).resolves.toMatchObject({ token: "no-id-old" });
-
-    mocks.resolve.mockResolvedValueOnce({ ...noIdGrant, refreshable: true });
-    mocks.refresh.mockImplementationOnce(
-      async (_rt: string, opts?: { onPersisted?: (gen: string) => void }) => {
-        opts?.onPersisted?.("epoch-1/write-3:bbbb");
-        return { access_token: "backfilled", refresh_token: "rt-2", login_id: "login-1" };
-      },
-    );
-    // fails without the fix: the epoch made the grant look non-legacy, so the backfilled ID read as a new login.
-    await expect(auth.access()).resolves.toMatchObject({ token: "backfilled" });
-
-    mocks.resolve.mockResolvedValueOnce({
-      ...oauth("backfilled"),
-      loginId: "login-1",
-      storeGeneration: "epoch-1/write-3:bbbb",
-    });
-    await expect(auth.access()).resolves.toMatchObject({ token: "backfilled" });
-  });
-
   it("does not retry a refused environment token", async () => {
-    mocks.resolve.mockResolvedValue(oauth("refused"));
+    fileHolds(oauth("refused"));
     await expect(createShareAccess().access("refused")).rejects.toMatchObject({
       code: "UNAUTHENTICATED",
     });

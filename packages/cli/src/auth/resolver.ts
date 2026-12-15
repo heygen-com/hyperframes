@@ -12,7 +12,13 @@
  */
 
 import { terminalText } from "@hyperframes/core/terminal-text";
-import { isHeaderSafe, readStore, readStoreSnapshot, sameLogoutEpoch } from "./store.js";
+import {
+  isHeaderSafe,
+  readStore,
+  readStoreSnapshot,
+  sameLogoutEpoch,
+  type OAuthTokens,
+} from "./store.js";
 import {
   ErrGatewayNeedsKey,
   ErrInvalidStore,
@@ -311,6 +317,24 @@ function pickOAuth(
   if (generation) out.storeGeneration = generation;
   if (tokens.login_id) out.loginId = tokens.login_id;
   return out;
+}
+
+/** The credential a committed refresh leaves: the reply's fields, and the committed store generation. */
+export function applyRefreshedOAuth(
+  credential: OAuthCredential,
+  fresh: OAuthTokens,
+  nextGeneration: string | undefined,
+): OAuthCredential {
+  return {
+    ...credential,
+    access_token: fresh.access_token,
+    expires_at: parseDate(fresh.expires_at),
+    scope: fresh.scope ?? credential.scope,
+    refreshable: false,
+    ...(fresh.refresh_token ? { refresh_token: fresh.refresh_token } : {}),
+    ...(fresh.login_id ? { loginId: fresh.login_id } : {}),
+    ...(nextGeneration ? { storeGeneration: nextGeneration } : {}),
+  };
 }
 
 export function isTokenExpired(expiresAt: Date | undefined, now: Date): boolean {

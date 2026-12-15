@@ -13,6 +13,7 @@ const signIn = vi.hoisted(() => ({
   hints: [] as unknown[],
   stored: [] as unknown[],
   expectedGenerations: [] as unknown[],
+  profiles: [] as unknown[],
   persistOpts: [] as unknown[],
   revoked: [] as unknown[],
   persistError: undefined as unknown,
@@ -50,9 +51,19 @@ vi.mock("../auth/oauth.js", () => ({
     signIn.options = Object.keys(opts);
     signIn.whileWaiting?.();
     if (opts.persist !== false) signIn.stored.push("by the flow");
-    return { tokens: { access_token: "own", refresh_token: "own_rt" } };
+    return {
+      tokens: { access_token: "own", refresh_token: "own_rt" },
+      user: { username: "me0123" },
+    };
   },
-  persistFreshOAuth: async (tokens: unknown, expected: unknown, opts?: unknown) => {
+  toStoredUserInfo: (user: { username?: string }) => ({ username: user.username }),
+  persistVerifiedOAuthSession: async (
+    tokens: unknown,
+    profile: unknown,
+    expected: unknown,
+    opts?: unknown,
+  ) => {
+    signIn.profiles.push(profile);
     signIn.expectedGenerations.push(expected);
     signIn.persistOpts.push(opts);
     if (signIn.persistError) throw signIn.persistError;
@@ -92,6 +103,7 @@ afterEach(() => {
     hints: [],
     stored: [],
     expectedGenerations: [],
+    profiles: [],
     persistOpts: [],
     revoked: [],
     persistError: undefined,
@@ -322,20 +334,22 @@ describe("a team member's checkout", () => {
     expect(signIn.hints).toEqual(["me0123"]);
     expect(signIn.stored).toEqual([{ access_token: "own", refresh_token: "own_rt" }]);
     expect(signIn.expectedGenerations).toEqual(["gen-from-resolver"]);
+    // fails without the fix: the new login was saved without the profile its sign-in verified.
+    expect(signIn.profiles).toEqual([{ username: "me0123" }]);
     expect(signIn.persistOpts).toEqual([{ signal: stop }]);
     expect(switching).toHaveBeenCalledOnce();
     signedInAs("team-space");
     expect(await signInToOwnSpace(60_000, stop, switching)).toBe(false);
   });
 
-  it("revokes the new login and skips switching when another sign-in won first", async () => {
+  it("revokes the new login when another sign-in won first, after billing dropped its baseline", async () => {
     signedInAs("me0123");
     signIn.persistError = new Error("Your HeyGen login changed while this command ran");
     const switching = vi.fn();
     await expect(signInToOwnSpace(60_000, stop, switching)).rejects.toThrow(/login changed/);
     expect(signIn.expectedGenerations).toEqual(["gen-from-resolver"]);
     expect(signIn.revoked).toEqual(["own", "own_rt"]);
-    expect(switching).not.toHaveBeenCalled();
+    expect(switching).toHaveBeenCalledOnce();
   });
 
   // fails without the fix: billing stopped while the browser was open, and the sign-in still stored its login.

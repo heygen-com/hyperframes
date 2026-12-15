@@ -818,3 +818,44 @@ describe("auth/resolver with heygenApiBase", () => {
     });
   });
 });
+
+describe("applyRefreshedOAuth", () => {
+  const before = {
+    type: "oauth" as const,
+    access_token: "old-at",
+    refresh_token: "old-rt",
+    expires_at: new Date("2026-01-01T00:00:00Z"),
+    scope: "old-scope",
+    loginId: "login-1",
+    storeGeneration: "epoch-1/write-1:aaaa",
+    source: "file_json" as const,
+    refreshable: true,
+  };
+
+  it("takes the committed reply's token, expiry, scope and generation", async () => {
+    const { applyRefreshedOAuth } = await import("./resolver.js");
+    expect(
+      applyRefreshedOAuth(
+        before,
+        { access_token: "new-at", expires_at: "2026-02-01T00:00:00.000Z", scope: "new-scope" },
+        "epoch-1/write-2:bbbb",
+      ),
+    ).toEqual({
+      ...before,
+      access_token: "new-at",
+      expires_at: new Date("2026-02-01T00:00:00.000Z"),
+      scope: "new-scope",
+      storeGeneration: "epoch-1/write-2:bbbb",
+      refreshable: false,
+    });
+  });
+
+  it("keeps the scope the reply leaves out and reports no expiry it did not give", async () => {
+    const { applyRefreshedOAuth } = await import("./resolver.js");
+    const after = applyRefreshedOAuth(before, { access_token: "new-at" }, undefined);
+    expect(after.scope).toBe("old-scope");
+    expect(after.expires_at).toBeUndefined();
+    expect(after.refresh_token).toBe("old-rt");
+    expect(after.storeGeneration).toBe("epoch-1/write-1:aaaa");
+  });
+});

@@ -97,7 +97,7 @@ export interface AuthorizeFlowOptions {
   workspaceHint?: string;
   /** Ends the wait for the browser; once it fires nothing is stored. */
   signal?: AbortSignal;
-  /** false: return the tokens unstored, for a caller that stores them with `persistFreshOAuth`. */
+  /** false: return the tokens unstored, for a caller that stores them with `persistVerifiedOAuthSession`. */
   persist?: boolean;
   /** Asks the person before this sign-in replaces a different stored account. Absent: that sign-in is refused. */
   confirmAccountSwitch?: (from: string, to: string) => Promise<boolean>;
@@ -260,7 +260,7 @@ async function accountToStore(tokens: OAuthTokens, opts: AuthorizeFlowOptions): 
   );
 }
 
-/** The stored account, when its record names one to compare against. */
+/** Any saved profile with a name, owned or not: only a guard here, never shown as the current account. */
 async function storedAccount(): Promise<StoredUserInfo | undefined> {
   const user = await readStore().then(
     ({ credentials }) => credentials.user,
@@ -297,7 +297,7 @@ function untilStopped<T>(result: Promise<T>, signal?: AbortSignal): Promise<T> {
 /**
  * RFC 8628 attended device flow. This function deliberately returns an
  * unpersisted token set: the command must verify `/v3/users/me` first and only
- * then call `persistFreshOAuth`. That ordering prevents a token for the wrong
+ * then call `persistVerifiedOAuthSession`. That ordering prevents a token for the wrong
  * account/resource from ever becoming the active HyperFrames credential.
  */
 export async function startDeviceAuthorizationFlow(
@@ -914,6 +914,7 @@ async function persistOAuth(
           ? {
               ...existing.oauth,
               ...tokens,
+              expires_at: tokens.expires_at,
               ...oauthIdentity(),
               login_id: existing.oauth?.login_id ?? randomUUID(),
             }
@@ -960,7 +961,7 @@ export async function persistVerifiedOAuthSession(
       if (opts.verifyOwnership && !(await opts.verifyOwnership())) {
         throw ErrLoginChanged();
       }
-      return verifiedSession({ ...tokens, login_id: loginId }, user, read);
+      return verifiedSession(tokens, loginId, user, read);
     },
     undefined,
     { signal: opts.signal, beforeRename: opts.beforeRename, afterCommit: opts.afterCommit },
@@ -970,6 +971,7 @@ export async function persistVerifiedOAuthSession(
 
 async function verifiedSession(
   tokens: OAuthTokens,
+  loginId: string,
   user: StoredUserInfo,
   read: () => Promise<{ credentials: Credentials }>,
 ): Promise<Credentials> {
@@ -980,11 +982,9 @@ async function verifiedSession(
     credentials = {};
   }
   return withUserInfo(
-    {
-      ...credentials,
-      oauth: { ...tokens, ...oauthIdentity() },
-    },
+    { ...credentials, oauth: { ...tokens, login_id: loginId, ...oauthIdentity() } },
     user,
+    { type: "oauth", login_id: loginId },
   );
 }
 

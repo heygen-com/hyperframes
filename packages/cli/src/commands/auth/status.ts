@@ -33,6 +33,9 @@ import {
   type StoredUserInfo,
   type UserInfo,
 } from "../../auth/index.js";
+import { profileFor } from "../../auth/user.js";
+import { applyRefreshedOAuth } from "../../auth/resolver.js";
+import type { ProfileOwner } from "../../auth/store.js";
 import { refreshIfNeeded } from "../../cloud/auth.js";
 import { isManagedCloudSandbox, isRemoteOrHeadless } from "../../utils/attendedTerminal.js";
 import { getSystemMeta } from "../../telemetry/system.js";
@@ -189,8 +192,11 @@ async function verifyRefreshed(credential: ResolvedCredential): Promise<Verified
   return await verify(current);
 }
 
-function hasAnyUserField(user: StoredUserInfo | undefined): user is StoredUserInfo {
-  return Boolean(user && (user.email || user.username || user.first_name || user.last_name));
+function ownerOf(credential: ResolvedCredential, credentials: Credentials): ProfileOwner | null {
+  if (credential.type === "oauth") {
+    return credential.loginId ? { type: "oauth", login_id: credential.loginId } : null;
+  }
+  return credentials.api_key_id ? { type: "api_key", api_key_id: credentials.api_key_id } : null;
 }
 
 function matchesCredentialSnapshot(
@@ -230,19 +236,7 @@ async function refreshVerifiedCredential(
         },
       })
     : await refreshTokens(rt);
-  return {
-    tokens,
-    credential: {
-      ...active,
-      access_token: tokens.access_token,
-      refresh_token: tokens.refresh_token ?? active.refresh_token,
-      loginId: tokens.login_id ?? active.loginId,
-      expires_at: tokens.expires_at ? new Date(tokens.expires_at) : undefined,
-      scope: tokens.scope ?? active.scope,
-      storeGeneration: nextGen,
-      refreshable: false,
-    },
-  };
+  return { tokens, credential: applyRefreshedOAuth(active, tokens, nextGen) };
 }
 
 async function verify(credential: ResolvedCredential): Promise<VerifiedStatus> {
@@ -291,9 +285,7 @@ async function loadPersistedUser(credential: ResolvedCredential): Promise<Stored
   try {
     const { generation, store } = await readStoreSnapshot();
     if (!matchesCredentialSnapshot(credential, generation, store.credentials)) return null;
-    // One user block and no record of which sign-in wrote it: with both saved, nobody owns it.
-    if (store.credentials.api_key && store.credentials.oauth) return null;
-    return hasAnyUserField(store.credentials.user) ? store.credentials.user : null;
+    return profileFor(store.credentials, ownerOf(credential, store.credentials));
   } catch {
     return null;
   }

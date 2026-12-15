@@ -613,9 +613,12 @@ it("preserves a newly saved same-value API key in a mixed OAuth+API-key store du
       api_key: "hg_legacy_same",
     }));
   };
+  const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
   await (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
     args: { yes: true },
   });
+  expect(log.mock.calls.flat().join("\n")).toContain("may have been saved while signing out");
+  log.mockRestore();
   const afterLegacy = await readStore();
   expect(afterLegacy.credentials.oauth).toBeUndefined();
   expect(afterLegacy.credentials.api_key).toBe("hg_legacy_same");

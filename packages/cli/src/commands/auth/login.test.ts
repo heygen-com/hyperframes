@@ -291,6 +291,16 @@ describe("auth login", () => {
       first_name: "Jane",
       last_name: "Doe",
       username: "jdoe",
+      owner: {
+        type: "api_key",
+        api_key_id: credentials.api_key_id,
+        verified: {
+          email: "jane@example.com",
+          first_name: "Jane",
+          last_name: "Doe",
+          username: "jdoe",
+        },
+      },
     });
   });
 
@@ -383,7 +393,14 @@ describe("auth login", () => {
 
     const onDisk = JSON.parse(await fs.readFile(join(dir, "credentials"), "utf8"));
     expect(onDisk.api_key).toBe("hg_goodkey456");
-    expect(onDisk.user).toEqual({ email: "jane@example.com" });
+    expect(onDisk.user).toEqual({
+      email: "jane@example.com",
+      owner: {
+        type: "api_key",
+        api_key_id: onDisk.api_key_id,
+        verified: { email: "jane@example.com" },
+      },
+    });
     expect(onDisk.future_field).toEqual({ x: 1 });
   });
 

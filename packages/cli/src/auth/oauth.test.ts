@@ -17,7 +17,7 @@ import {
   startDeviceAuthorizationFlow,
 } from "./oauth.js";
 import { deleteStore, readStore, storeGeneration, updateStore, type Credentials } from "./store.js";
-import { writeStore as writeUnboundStore } from "./_test-utils.js";
+import { ownedProfile, writeStore as writeUnboundStore } from "./_test-utils.js";
 
 // Mock the interactive bits so startAuthorizationCodeFlow runs headless.
 vi.mock("./loopback.js", () => ({
@@ -70,8 +70,12 @@ function queuedFetch(
   }) as typeof fetch;
 }
 
+/** A sign-in that replaces whatever is stored; the account prompt has its own tests. */
 async function loginWithTokens(body: Record<string, unknown>) {
-  await startAuthorizationCodeFlow({ fetchImpl: tokenFetch(body) });
+  await startAuthorizationCodeFlow({
+    fetchImpl: tokenFetch(body),
+    confirmAccountSwitch: async () => true,
+  });
   return (await readStore()).credentials;
 }
 
@@ -297,6 +301,26 @@ describe("auth/oauth", () => {
       expect(credentials.oauth?.access_token).toBe("new_at");
       // Critical: refresh_token MUST survive a no-rotation refresh.
       expect(credentials.oauth?.refresh_token).toBe("keep_me_rt");
+    });
+
+    // fails without the fix: the new access token was saved with the old one's past expiry.
+    it("saves no expiry for a refreshed token whose reply gives none, keeping the refresh token and scope", async () => {
+      await writeStore({
+        oauth: {
+          access_token: "old_at",
+          refresh_token: "keep_me_rt",
+          expires_at: "2026-01-01T00:00:00Z",
+          scope: "openid",
+        },
+      });
+      const fresh = await refreshTokens("keep_me_rt", {
+        fetchImpl: tokenFetch({ access_token: "new_at" }),
+      });
+      const { oauth } = (await readStore()).credentials;
+      expect(oauth).toMatchObject({ access_token: "new_at", refresh_token: "keep_me_rt" });
+      expect(oauth?.scope).toBe("openid");
+      expect(oauth?.expires_at).toBeUndefined();
+      expect(fresh?.expires_at).toBeUndefined();
     });
 
     it("does not overwrite a concurrent refresh of the same non-rotating refresh token", async () => {
@@ -816,8 +840,13 @@ describe("auth/oauth", () => {
     it("asks the sign-in page to pick the hinted workspace first", async () => {
       vi.mocked(openBrowser).mockClear();
       const body = { access_token: "new_at", expires_in: 3600 };
-      await startAuthorizationCodeFlow({ fetchImpl: tokenFetch(body), workspaceHint: "me0123" });
-      await startAuthorizationCodeFlow({ fetchImpl: tokenFetch(body) });
+      const confirmAccountSwitch = async () => true;
+      await startAuthorizationCodeFlow({
+        fetchImpl: tokenFetch(body),
+        workspaceHint: "me0123",
+        confirmAccountSwitch,
+      });
+      await startAuthorizationCodeFlow({ fetchImpl: tokenFetch(body), confirmAccountSwitch });
       const [hinted, plain] = vi.mocked(openBrowser).mock.calls.map(([url]) => new URL(url));
       expect(hinted?.searchParams.get("workspace_hint")).toBe("me0123");
       expect(plain?.searchParams.has("workspace_hint")).toBe(false);
@@ -859,6 +888,11 @@ describe("auth/oauth", () => {
       expect(credentials.user).toEqual({
         email: "jane@example.com",
         username: "jdoe",
+        owner: {
+          type: "oauth",
+          login_id: credentials.oauth?.login_id,
+          verified: { email: "jane@example.com", username: "jdoe" },
+        },
       });
 
       // The unknown key is on a hidden slot — assert via the raw file.
@@ -871,13 +905,11 @@ describe("auth/oauth", () => {
     const BOB = { username: "bob", email: "bob@example.com" };
     const revoked: string[] = [];
 
-    /** Answers the token exchange, the account read (null: unreachable) and revokes. */
+    /** Answers the token exchange, revokes, and the account read of the new sign-in (null: unreachable). */
     function signInAs(account: Record<string, unknown> | null): typeof fetch {
       return (async (url: string | URL | Request, init?: RequestInit) => {
         const target = String(url);
-        if (target.endsWith("/v3/users/me")) {
-          return account ? Response.json({ data: account }) : new Response("down", { status: 503 });
-        }
+        if (target.endsWith("/v3/users/me")) return accountRead(init, account);
         if (target.endsWith("/oauth/revoke")) {
           revoked.push(new URLSearchParams(String(init?.body)).get("token") ?? "");
           return new Response(null, { status: 200 });
@@ -886,10 +918,22 @@ describe("auth/oauth", () => {
       }) as typeof fetch;
     }
 
+    function accountRead(
+      init: RequestInit | undefined,
+      account: Record<string, unknown> | null,
+    ): Response {
+      const who = new Headers(init?.headers).get("authorization")?.replace(/^Bearer /, "");
+      if (who !== "new_at") return new Response("no", { status: 401 });
+      return account ? Response.json({ data: account }) : new Response("down", { status: 503 });
+    }
+
     async function signedInAsAlice(): Promise<void> {
       await writeStore({
-        oauth: { access_token: "alice_at" },
-        user: { username: "alice", email: "alice@example.com" },
+        oauth: { access_token: "alice_at", login_id: "alice-login" },
+        user: ownedProfile(
+          { username: "alice", email: "alice@example.com" },
+          { type: "oauth", login_id: "alice-login" },
+        ),
       });
     }
 
@@ -963,14 +1007,20 @@ describe("auth/oauth", () => {
       const { credentials } = await readStore();
       expect(user.username).toBe("bob");
       expect(credentials.oauth?.access_token).toBe("new_at");
-      expect(credentials.user).toEqual(BOB);
+      expect(credentials.user).toEqual({
+        ...BOB,
+        owner: { type: "oauth", login_id: credentials.oauth?.login_id, verified: BOB },
+      });
       expect(revoked).toEqual([]);
     });
 
     it("still stores a completed browser sign-in after a background refresh of the old login or an unrelated api_key write", async () => {
       await writeStore({
         oauth: { access_token: "alice_at", refresh_token: "alice_rt", login_id: "alice-session" },
-        user: { username: "alice", email: "alice@example.com" },
+        user: ownedProfile(
+          { username: "alice", email: "alice@example.com" },
+          { type: "oauth", login_id: "alice-session" },
+        ),
       });
       const fetchWithBackgroundWrites = (async (
         url: string | URL | Request,
@@ -1052,8 +1102,11 @@ describe("auth/oauth", () => {
 
     it("asks nothing when only the email names the same account, in another case", async () => {
       await writeStore({
-        oauth: { access_token: "alice_at" },
-        user: { email: "alice@example.com" },
+        oauth: { access_token: "alice_at", login_id: "alice-login" },
+        user: ownedProfile(
+          { email: "alice@example.com" },
+          { type: "oauth", login_id: "alice-login" },
+        ),
       });
       const confirmAccountSwitch = vi.fn(async () => false);
 
@@ -1113,6 +1166,44 @@ describe("auth/oauth", () => {
       expect(revoked).toEqual(["new_at", "new_rt"]);
     });
 
+    // fails without the fix: an upgrade dropped the prompt for a saved profile that has no owner yet.
+    it("asks before replacing a login whose older profile names another account", async () => {
+      await writeStore({
+        oauth: { access_token: "alice_at" },
+        user: { username: "alice", email: "alice@example.com" },
+      });
+
+      await expect(startAuthorizationCodeFlow({ fetchImpl: signInAs(BOB) })).rejects.toThrow(
+        /bob@example\.com.*alice@example\.com.*auth logout/s,
+      );
+      expect((await readStore()).credentials.oauth?.access_token).toBe("alice_at");
+      expect(revoked).toEqual(["new_at", "new_rt"]);
+
+      const confirmAccountSwitch = vi.fn(async () => true);
+      await startAuthorizationCodeFlow({ fetchImpl: signInAs(BOB), confirmAccountSwitch });
+      expect(confirmAccountSwitch).toHaveBeenCalledWith("alice@example.com", "bob@example.com");
+    });
+
+    // fails without the fix: a renewed login saved its profile with no owner.
+    it("renews a login with no owned profile when its token says it is the same account", async () => {
+      const ALICE = { username: "alice", email: "alice@example.com" };
+      await writeStore({
+        oauth: { access_token: "alice_at" },
+        user: { email: "alice@example.com" },
+      });
+
+      await startAuthorizationCodeFlow({ fetchImpl: signInAs(ALICE) });
+      const { credentials } = await readStore();
+      expect(credentials.oauth?.access_token).toBe("new_at");
+      expect(credentials.user?.owner).toMatchObject({
+        type: "oauth",
+        login_id: credentials.oauth?.login_id,
+      });
+
+      await startAuthorizationCodeFlow({ fetchImpl: signInAs(ALICE) });
+      expect(revoked).toEqual([]);
+    });
+
     it("stores a first sign-in with its account, without asking", async () => {
       const confirmAccountSwitch = vi.fn(async () => false);
 
@@ -1121,7 +1212,10 @@ describe("auth/oauth", () => {
       const { credentials } = await readStore();
       expect(confirmAccountSwitch).not.toHaveBeenCalled();
       expect(credentials.oauth?.access_token).toBe("new_at");
-      expect(credentials.user).toEqual(BOB);
+      expect(credentials.user).toEqual({
+        ...BOB,
+        owner: { type: "oauth", login_id: credentials.oauth?.login_id, verified: BOB },
+      });
     });
   });
 
@@ -1158,6 +1252,11 @@ describe("auth/oauth", () => {
       expect(onDisk.user).toEqual({
         email: "new@example.com",
         future_user_field: "keep-user",
+        owner: {
+          type: "oauth",
+          login_id: onDisk.oauth.login_id,
+          verified: { email: "new@example.com" },
+        },
       });
       expect(onDisk.future_root_field).toEqual({ keep: true });
     });
@@ -1200,7 +1299,14 @@ describe("auth/oauth", () => {
         access_token: "device-at",
         refresh_token: "device-rt",
       });
-      expect(onDisk.user).toEqual({ email: "new@example.com" });
+      expect(onDisk.user).toEqual({
+        email: "new@example.com",
+        owner: {
+          type: "oauth",
+          login_id: onDisk.oauth.login_id,
+          verified: { email: "new@example.com" },
+        },
+      });
     });
 
     it("polls pending and slow_down responses without persisting before identity verification", async () => {

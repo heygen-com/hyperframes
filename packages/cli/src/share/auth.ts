@@ -2,8 +2,11 @@ import { apiBaseUrl, AuthClient } from "../auth/client.js";
 import { tokenEndpoint, oauthEnvironment } from "../auth/config.js";
 import { AuthError, ErrLoginChanged } from "../auth/errors.js";
 import { refreshTokens } from "../auth/oauth.js";
-import { resolveCredential, type ResolvedCredential } from "../auth/resolver.js";
-import { logoutEpochOf } from "../auth/store.js";
+import {
+  applyRefreshedOAuth,
+  resolveCredential,
+  type ResolvedCredential,
+} from "../auth/resolver.js";
 
 type ShareOAuth = Extract<ResolvedCredential, { type: "oauth" }>;
 
@@ -11,72 +14,25 @@ export function shareSite(): string {
   return oauthEnvironment() === "dev" ? "https://dev.hyperframes.dev" : "https://hyperframes.dev";
 }
 
-function storeSessionKey(credential: ShareOAuth): string {
-  const epoch = credential.storeGeneration
-    ? (logoutEpochOf(credential.storeGeneration) ?? credential.storeGeneration)
-    : "";
-  return JSON.stringify([credential.loginId ?? "", epoch]);
-}
-
-function isFencedNoIdGrant(credential: ShareOAuth): boolean {
-  return credential.loginId === undefined && credential.storeGeneration !== undefined;
-}
-
-interface VerifiedAccount {
-  token: string;
-  owner: string;
-  email: string | null;
-}
-
-async function resolveAccount(
-  userClient: AuthClient,
-  credential: ShareOAuth,
-  cached: VerifiedAccount | undefined,
-  verifyIdentity: boolean,
-): Promise<VerifiedAccount> {
-  if (cached && !verifyIdentity && cached.token === credential.access_token) return cached;
-  const user = await userClient.getCurrentUser(credential);
-  if (!user.username) throw loginRequired();
-  return {
-    token: credential.access_token,
-    owner: user.username,
-    email: user.email ?? null,
-  };
-}
-
-function assertPinnedIdentity(
-  pinIdentity: boolean,
-  bound: string | undefined,
-  boundSession: string | undefined,
-  ownerKey: string,
-  session: string,
-  preRefreshSession: string | undefined,
-): void {
-  if (!pinIdentity || bound === undefined) return;
-  const sessionAllowed =
-    boundSession === session ||
-    (preRefreshSession !== undefined && boundSession === preRefreshSession);
-  if (bound !== ownerKey || !sessionAllowed) {
-    throw ErrLoginChanged();
-  }
-}
-
 export function createShareAccess(pinIdentity = true) {
   let bound: string | undefined;
-  let boundSession: string | undefined;
-  let identity: VerifiedAccount | undefined;
+  let identity: { token: string; owner: string; email: string | null } | undefined;
   const userClient = new AuthClient();
   const access = async (refused?: string, verifyIdentity = false) => {
-    const { credential, preRefreshSession } = await shareCredential(
-      refused,
-      pinIdentity ? boundSession : undefined,
-    );
-    const account = await resolveAccount(userClient, credential, identity, verifyIdentity);
-    const session = storeSessionKey(credential);
-    const ownerKey = JSON.stringify([account.owner, new URL(tokenEndpoint()).origin, apiBaseUrl()]);
-    assertPinnedIdentity(pinIdentity, bound, boundSession, ownerKey, session, preRefreshSession);
-    bound = ownerKey;
-    boundSession = session;
+    const credential = await shareCredential(refused);
+    let account = identity;
+    if (verifyIdentity || account?.token !== credential.access_token) {
+      const user = await userClient.getCurrentUser(credential);
+      if (!user.username) throw loginRequired();
+      account = {
+        token: credential.access_token,
+        owner: user.username,
+        email: user.email ?? null,
+      };
+    }
+    const key = JSON.stringify([account.owner, new URL(tokenEndpoint()).origin, apiBaseUrl()]);
+    if (pinIdentity && bound !== undefined && bound !== key) throw ErrLoginChanged();
+    bound = key;
     identity = account;
     return {
       token: credential.access_token,
@@ -116,34 +72,15 @@ async function refreshShareOAuth(credential: ShareOAuth): Promise<ShareOAuth> {
       })
     : await refreshTokens(credential.refresh_token);
   if (!fresh?.access_token) throw loginRequired();
-  return {
-    ...credential,
-    access_token: fresh.access_token,
-    refresh_token: fresh.refresh_token ?? credential.refresh_token,
-    expires_at: fresh.expires_at ? new Date(fresh.expires_at) : undefined,
-    loginId: fresh.login_id ?? credential.loginId,
-    storeGeneration: nextGen,
-    refreshable: false,
-  };
+  return applyRefreshedOAuth(credential, fresh, nextGen);
 }
 
-async function shareCredential(
-  refused?: string,
-  expectedSession?: string,
-): Promise<{ credential: ShareOAuth; preRefreshSession?: string }> {
-  const initial = await resolveCredential();
-  if (initial.type !== "oauth") throw loginRequired();
-  const initialSession = storeSessionKey(initial);
-  if (expectedSession !== undefined && initialSession !== expectedSession) {
-    throw ErrLoginChanged();
-  }
-  let credential = initial;
-  let preRefreshSession: string | undefined;
+async function shareCredential(refused?: string): Promise<ShareOAuth> {
+  let credential = await resolveCredential();
+  if (credential.type !== "oauth") throw loginRequired();
   if (credential.refreshable || credential.access_token === refused) {
-    const noIdGrant = isFencedNoIdGrant(credential);
     credential = await refreshShareOAuth(credential);
-    if (noIdGrant) preRefreshSession = initialSession;
   }
   if (credential.access_token === refused) throw loginRequired();
-  return { credential, preRefreshSession };
+  return credential;
 }

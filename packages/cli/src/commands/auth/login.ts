@@ -476,9 +476,13 @@ async function snapshot(read: () => Promise<{ credentials: Credentials }>): Prom
 
 async function persistVerifiedApiKey(key: string, user: UserInfo, started: string): Promise<void> {
   const stored = toStoredUserInfo(user);
-  await updateStore(started, async (read) =>
-    withUserInfo({ ...(await snapshot(read)), api_key: key, api_key_id: randomUUID() }, stored),
-  );
+  await updateStore(started, async (read) => {
+    const apiKeyId = randomUUID();
+    return withUserInfo({ ...(await snapshot(read)), api_key: key, api_key_id: apiKeyId }, stored, {
+      type: "api_key",
+      api_key_id: apiKeyId,
+    });
+  });
 }
 
 async function fetchVerifiedUser(key: string): Promise<UserInfo | null> {
