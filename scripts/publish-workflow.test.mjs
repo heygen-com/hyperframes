@@ -1767,18 +1767,27 @@ function rolloutRepo() {
   writeFileSync(join(bin, "bunx"), "#!/bin/sh\necho 'bunx must not be called' >&2\nexit 99\n");
   chmodSync(join(bin, "bunx"), 0o755);
   mkdirSync(join(repo, "scripts"));
-  copyFileSync(
-    new URL("./verify-cli-auth-stack-rollout.mjs", import.meta.url),
-    join(repo, "scripts/verify-cli-auth-stack-rollout.mjs"),
-  );
+  for (const script of ["verify-cli-auth-stack-rollout.mjs", "check-cli-auth-suites.mjs"]) {
+    copyFileSync(new URL(`./${script}`, import.meta.url), join(repo, "scripts", script));
+  }
   for (const [file, text] of Object.entries(STACK_FILES)) {
     mkdirSync(join(repo, file, ".."), { recursive: true });
     writeFileSync(join(repo, file), text);
   }
   mkdirSync(join(repo, "packages/cli/node_modules/.bin"), { recursive: true });
+  // Records its cwd and arguments, and reports one passing test per suite unless told to drop or skip one.
   writeFileSync(
     join(repo, "packages/cli/node_modules/.bin/vitest"),
-    `#!/bin/sh\nprintf '%s\\n' "$PWD" "$@" > ${JSON.stringify(vitestLog)}\n`,
+    `#!/usr/bin/env node
+const { writeFileSync } = require("node:fs");
+const args = process.argv.slice(2);
+writeFileSync(${JSON.stringify(vitestLog)}, [process.cwd(), ...args].join("\\n"));
+const report = args.find((a) => a.startsWith("--outputFile.json="))?.split("=")[1];
+const suites = args.filter((a) => a.endsWith(".test.ts") && a !== process.env.STUB_DROP_SUITE);
+const status = (s) => (s === process.env.STUB_SKIP_SUITE ? "skipped" : "passed");
+const testResults = suites.map((s) => ({ name: process.cwd() + "/" + s, assertionResults: [{ status: status(s) }] }));
+if (report) writeFileSync(report, JSON.stringify({ testResults }));
+`,
   );
   chmodSync(join(repo, "packages/cli/node_modules/.bin/vitest"), 0o755);
   const base = JSON.parse(
@@ -1805,13 +1814,13 @@ function rolloutRepo() {
     return git(repo, "rev-parse", "HEAD");
   };
   /** Run the pack step at `head` with origin's main at `mainTip`. */
-  const gate = (head, mainTip, expected = head) => {
+  const gate = (head, mainTip, expected = head, env = {}) => {
     rmSync(vitestLog, { force: true });
     git(repo, "checkout", "-q", "--detach", head);
     git(repo, "update-ref", "refs/heads/main", mainTip);
     const res = runStep(stepOf(pack, "Verify integrated CLI credential-store stack"), {
       cwd: repo,
-      env: { EXPECTED_RELEASE_SHA: expected },
+      env: { EXPECTED_RELEASE_SHA: expected, RUNNER_TEMP: root, ...env },
       path: `${bin}:${process.env.PATH}`,
     });
     return { ...res, vitest: existsSync(vitestLog) ? readFileSync(vitestLog, "utf8") : null };
@@ -1858,6 +1867,7 @@ test("release review owns the CLI credential-store gate and its manifest", () =>
   for (const path of [
     "/scripts/verify-cli-auth-stack-rollout.mjs",
     "/scripts/cli-auth-stack-rollout.json",
+    "/scripts/check-cli-auth-suites.mjs",
   ]) {
     assert.match(
       owners,
@@ -1909,6 +1919,22 @@ test("the CLI credential-store gate accepts only each earlier part's own landing
       "src/share/auth.test.ts",
     ]) {
       assert.ok(args.includes(file), `Vitest runs ${file}`);
+    }
+    assert.match(pass.stdout, /All 10 required CLI suites ran\./);
+
+    // fails without the fix: Vitest exited green while a required suite never ran.
+    for (const [env, why] of [
+      [{ STUB_DROP_SUITE: "src/share/auth.test.ts" }, "a required suite missing from the run"],
+      [{ STUB_SKIP_SUITE: "src/auth/store.test.ts" }, "a required suite with no passing test"],
+    ]) {
+      const res = gate(C, C, C, env);
+      assert.notEqual(res.status, 0, `${why}: must refuse`);
+      const suite = Object.values(env)[0];
+      assert.match(
+        res.stderr,
+        new RegExp(`required CLI suite ran no passing tests: ${suite}`),
+        why,
+      );
     }
 
     g("checkout", "-q", "--detach", C);
