@@ -165,7 +165,6 @@ export interface StackOutputBag {
   reservedConcurrency?: number;
   /** Present when the stack has the arm64 video function. */
   videoFunctionName?: string;
-  /** The video function version this deploy's state machine calls; absent on a stack from before versions. */
   videoFunctionVersionArn?: string;
 }
 

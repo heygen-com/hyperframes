@@ -106,7 +106,6 @@ export async function runDeploy(args: Partial<DeployArgs> = {}): Promise<void> {
     deployedAt: new Date().toISOString(),
   });
 
-  // Containers belong to a version, so warming the unqualified function would leave the one renders call cold.
   warmVideoFunction(outputs.videoFunctionVersionArn ?? outputs.videoFunctionName, resolved);
   reportReservedConcurrency(outputs.reservedConcurrency, resolved);
 

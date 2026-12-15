@@ -71,11 +71,7 @@ export interface RenderToCloudRunOptions {
    * of hard-coded URLs.
    */
   serviceUrl: string;
-  /**
-   * Tag URL of the revision this render runs on (Terraform output
-   * `revision_url`). The workflow POSTs every step (plan / renderChunk /
-   * assemble) to it, so a deploy after this call does not reach the render.
-   */
+  /** Tag URL of the revision this render runs on (Terraform output `revision_url`); every step POSTs to it. */
   revisionUrl: string;
   /**
    * Final output GCS key. Defaults to `renders/<renderId>/output.<ext>`

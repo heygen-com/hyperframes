@@ -81,11 +81,6 @@ export class HyperframesRenderStack extends Construct {
   readonly bucket: s3.Bucket;
   /** The single Lambda function dispatching plan / renderChunk / assemble. */
   readonly renderFunction: lambda.Function;
-  /**
-   * The published version of {@link renderFunction} that this deploy's state machine calls. Each
-   * deploy that changes the function publishes a new one and retains the old ones for renders
-   * still running on them.
-   */
   readonly renderVersion: lambda.IVersion;
   /** The Step Functions state machine orchestrating the render. */
   readonly stateMachine: sfn.StateMachine;
@@ -134,7 +129,6 @@ export class HyperframesRenderStack extends Construct {
       architecture: lambda.Architecture.X86_64,
       reservedConcurrentExecutions: props.reservedConcurrency,
       tracing: lambda.Tracing.ACTIVE,
-      // A render started before a deploy keeps calling the version it started on.
       currentVersionOptions: { removalPolicy: RemovalPolicy.RETAIN },
       environment: {
         NODE_OPTIONS: "--enable-source-maps",
@@ -190,7 +184,6 @@ export class HyperframesRenderStack extends Construct {
       },
     });
 
-    // Includes `:*`: an execution that began before a deploy still calls its older version.
     this.renderFunction.grantInvoke(this.stateMachine);
 
     new cloudwatch.Alarm(this, "RenderChunkInvocationAlarm", {
