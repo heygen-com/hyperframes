@@ -19,6 +19,8 @@ const terminal = vi.hoisted(() => ({
   signInWaits: false,
   signInStopped: false,
   saveFails: false as false | "refused" | "after accepting",
+  cleanupMs: 0,
+  cleanedUp: false,
 }));
 const events = vi.hoisted(() => ({ failed: [] as unknown[], timeout: [] as unknown[] }));
 const never = vi.hoisted(() => ({ paid: true }));
@@ -127,6 +129,8 @@ vi.mock("../heygen/plan.js", async (importOriginal) => {
         if (terminal.saveFails === "after accepting") switching?.();
         saveFailed?.();
         held.releaseRead?.();
+        await new Promise((r) => setTimeout(r, terminal.cleanupMs));
+        terminal.cleanedUp = true;
         throw new Error("could not save the new login");
       }
       switching?.();
@@ -173,6 +177,8 @@ afterEach(() => {
     signInWaits: false,
     signInStopped: false,
     saveFails: false,
+    cleanupMs: 0,
+    cleanedUp: false,
   });
   events.failed.length = 0;
   events.timeout.length = 0;
@@ -657,9 +663,37 @@ describe("billing from a team space", () => {
       vi.useRealTimers();
       expect(held.releaseRead).toBeDefined();
       expect(log.mock.calls.flat().join("\n")).not.toContain("✓ Done");
-      expect(error.mock.calls.flat().join("\n")).toContain("run this again");
+      expect(error.mock.calls.flat().join("\n")).toContain("could not be saved");
     },
   );
+
+  // fails without the fix: a failed save ended as a payment timeout, its rerun message held until cleanup finished.
+  it.each([
+    ["cleanup finishes before the deadline", 60, 1000],
+    ["the deadline passes while cleanup runs", 5, 10_000],
+  ])("reports a failed save as its own failure when %s", async (_label, timeout, cleanupMs) => {
+    terminal.attended = true;
+    terminal.enter = true;
+    terminal.checkoutError = await teamRefusal();
+    terminal.errorOnce = true;
+    terminal.saveFails = "refused";
+    terminal.cleanupMs = cleanupMs;
+    never.paid = false;
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const cleanedWhenTold: boolean[] = [];
+    const error = vi.spyOn(console, "error").mockImplementation((line: unknown) => {
+      if (String(line).includes("could not be saved")) cleanedWhenTold.push(terminal.cleanedUp);
+    });
+    vi.useFakeTimers();
+    const done = runCommand(billing, { rawArgs: ["subscribe", "--timeout", String(timeout)] });
+    const settled = expect(done).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(20_000);
+    await settled;
+    vi.useRealTimers();
+    expect(cleanedWhenTold).toEqual([false]);
+    expect(error.mock.calls.flat().join("\n")).not.toContain("Still waiting");
+    expect(events.timeout).toEqual([]);
+  });
 
   // fails without the fix: the sign-in kept waiting after the open page had taken the payment.
   it("stops the sign-in when the open page takes the payment while it waits", async () => {
