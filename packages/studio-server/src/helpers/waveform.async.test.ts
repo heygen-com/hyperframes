@@ -17,6 +17,7 @@ import { join } from "node:path";
 import {
   buildWaveformCacheKey,
   readCachedPeaks,
+  scheduleWaveformCacheWrite,
   WAVEFORM_CACHE_LIMITS,
   writeWaveformCache,
 } from "./waveform.js";
@@ -451,73 +452,92 @@ describe("writeWaveformCache async, bounded, and safe slow-folder behavior", () 
     }
   });
 
-  // fails on c7f60ef3: a folder whose eviction scan kept timing out still accepted new files on every attempt.
-  it("refuses further growth while prior eviction timed out, then resumes once eviction completes", async () => {
-    const { cacheDir } = tempCachePath();
-    mkdirSync(cacheDir, { mode: 0o700 });
-    writeFileSync(join(cacheDir, "old.json"), "[0.1]");
-    const releases: Array<() => void> = [];
-    let readdirFinished = 0;
-    let holdReaddir = true;
-    const slowEvictOps = {
+  // fails on 7dc1de99: when the monotonic deadline passes before the timer runs, rename still ran.
+  it("does not publish when the monotonic deadline elapses before the timeout callback runs", async () => {
+    const { cacheDir, cachePath } = tempCachePath("late-clock.json");
+    let now = 1_000;
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+    let wroteFile = false;
+    const renameSpy = vi.fn(fsp.rename);
+    const lateClockOps = {
       ...fsp,
-      readdir: async (path: Parameters<typeof fsp.readdir>[0], opts?: any) => {
-        if (holdReaddir) {
-          await new Promise<void>((resolve) => {
-            releases.push(resolve);
-          });
-        }
-        try {
-          return await fsp.readdir(path, opts);
-        } finally {
-          readdirFinished += 1;
-        }
+      rename: renameSpy,
+      writeFile: async (...args: Parameters<typeof fsp.writeFile>) => {
+        await fsp.writeFile(...args);
+        wroteFile = true;
+      },
+      lstat: async (path: Parameters<typeof fsp.lstat>[0]) => {
+        const stats = await fsp.lstat(path);
+        // Simulate event-loop delay: final identity read returns past the 5_000 ms deadline before the timer fires.
+        if (wroteFile) now += 5_075;
+        return stats;
       },
     };
+    let tracked: Promise<void> | undefined;
+    try {
+      await expect(
+        writeWaveformCache(cachePath, [0.5], WAVEFORM_CACHE_LIMITS, {
+          ops: lateClockOps,
+          timeoutMs: 5_000,
+          track: (done) => {
+            tracked = done;
+          },
+        }),
+      ).rejects.toThrow(/timed out/i);
+      await tracked;
+      expect(renameSpy).not.toHaveBeenCalled();
+      expect(readdirSync(cacheDir).filter((n) => n.startsWith(".waveform-"))).toEqual([]);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
 
-    const first = writeWaveformCache(
-      join(cacheDir, "a.json"),
-      [0.2],
-      { entries: 1, bytes: 1_000 },
-      {
-        ops: slowEvictOps,
-        timeoutMs: 30,
-      },
-    );
-    await expect(first).rejects.toThrow(/timed out/i);
-    for (const release of releases.splice(0)) release();
-    await vi.waitFor(() => expect(readdirFinished).toBe(1));
-    await new Promise((resolve) => setImmediate(resolve));
+  // fails on 7dc1de99: scheduleWaveformCacheWrite tracks the timeout-raced promise, not underlying cleanup.
+  it("tracks underlying background cleanup after a scheduled write times out", async () => {
+    const { cachePath } = tempCachePath("track-after-timeout.json");
+    let releaseWrite!: () => void;
+    let cleanupFinished = false;
+    const tracked: Promise<void>[] = [];
 
-    // While eviction still times out, the next write must not publish b.json and grow the folder.
-    const second = writeWaveformCache(
-      join(cacheDir, "b.json"),
-      [0.3],
-      { entries: 1, bytes: 1_000 },
-      {
-        ops: slowEvictOps,
-        timeoutMs: 30,
-      },
-    );
-    await expect(second).rejects.toThrow(/timed out/i);
-    for (const release of releases.splice(0)) release();
-    await vi.waitFor(() => expect(readdirFinished).toBe(2));
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(readdirSync(cacheDir)).not.toContain("b.json");
-
-    // Once readdir answers, backlog eviction finishes and c.json publishes within the cap.
-    holdReaddir = false;
-    await vi.waitFor(async () => {
-      await writeWaveformCache(
-        join(cacheDir, "c.json"),
-        [0.4],
-        { entries: 1, bytes: 1_000 },
-        {
-          ops: fsp,
-          timeoutMs: 2_000,
+    scheduleWaveformCacheWrite(cachePath, [0.5], {
+      timeoutMs: 20,
+      track: (done) => tracked.push(done),
+      ops: {
+        ...fsp,
+        writeFile: async (...args) => {
+          await new Promise<void>((resolve) => {
+            releaseWrite = resolve;
+          });
+          return fsp.writeFile(...args);
         },
-      );
+        rm: async (...args) => {
+          await fsp.rm(...args);
+          cleanupFinished = true;
+        },
+      },
     });
-    expect(readdirSync(cacheDir)).toEqual(["c.json"]);
+
+    try {
+      await vi.waitFor(() => expect(releaseWrite).toBeDefined());
+      // Wait until the timeout callback has fired and marked the slot wedged, with no fixed sleep.
+      await vi.waitFor(async () => {
+        await expect(
+          writeWaveformCache(cachePath, [0.5], WAVEFORM_CACHE_LIMITS, { ops: fsp }),
+        ).rejects.toThrow(/busy/i);
+      });
+      let settledEarly = false;
+      void Promise.all(tracked).then(() => {
+        settledEarly = true;
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(settledEarly).toBe(false);
+
+      releaseWrite();
+      await Promise.all(tracked);
+      expect(cleanupFinished).toBe(true);
+    } finally {
+      releaseWrite?.();
+    }
   });
 });

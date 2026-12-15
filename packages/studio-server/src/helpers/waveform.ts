@@ -64,7 +64,6 @@ const activeCacheDirs = new Map<string, CacheDirSlot>();
 const inFlightByPath = new Map<string, InFlightWrite>();
 const pendingPeaksByPath = new Map<string, number[]>();
 const activeTouches = new Set<string>();
-const evictionBacklogDirs = new Set<string>();
 const globalSlotWaiters = new Set<() => void>();
 let activeGlobalWrites = 0;
 let wedgedGlobalWrites = 0;
@@ -275,8 +274,16 @@ function notifyGlobalSlotWaiters(): void {
   for (const wake of waiters) wake();
 }
 
+function isExpired(signal: AbortSignal, deadline: number): boolean {
+  return signal.aborted || (Number.isFinite(deadline) && performance.now() >= deadline);
+}
+
+function assertNotExpired(signal: AbortSignal, deadline: number): void {
+  if (isExpired(signal, deadline)) throw new Error("Waveform cache write timed out");
+}
+
 function remainingTimeout(deadline: number, timeoutMs: number): number {
-  if (!Number.isFinite(timeoutMs)) return timeoutMs;
+  if (!Number.isFinite(deadline)) return timeoutMs;
   const remaining = deadline - performance.now();
   if (remaining <= 0) throw new Error("Waveform cache write timed out");
   return remaining;
@@ -347,15 +354,14 @@ async function assertDirOwnedAndActive(
   dirIdentity: DirIdentity,
   fsOps: WaveformCacheFs,
   signal: AbortSignal,
-): Promise<boolean> {
+  deadline: number,
+): Promise<void> {
   const same = await sameCacheDirectory(cacheDir, dirIdentity, fsOps);
-  if (signal.aborted) return false;
+  assertNotExpired(signal, deadline);
   if (!same) throw new Error("Waveform cache directory was replaced");
-  return true;
 }
 
 async function cleanupStagingAndPrune(
-  slotKey: string,
   cacheDir: string,
   stagingDir: string,
   dirIdentity: DirIdentity,
@@ -363,65 +369,41 @@ async function cleanupStagingAndPrune(
   limits: typeof WAVEFORM_CACHE_LIMITS,
   fsOps: WaveformCacheFs,
   signal: AbortSignal,
+  deadline: number,
 ): Promise<void> {
   try {
     const sameDir = await sameCacheDirectory(cacheDir, dirIdentity, fsOps);
     if (sameDir) await fsOps.rm(stagingDir, { recursive: true, force: true });
-    if (!published) return;
-    if (signal.aborted || !sameDir) {
-      evictionBacklogDirs.add(slotKey);
-      return;
-    }
-    const compliant = await dropEntriesPastCacheLimit(cacheDir, limits, fsOps, dirIdentity, signal);
-    if (compliant) evictionBacklogDirs.delete(slotKey);
-    else evictionBacklogDirs.add(slotKey);
+    if (!published || !sameDir || isExpired(signal, deadline)) return;
+    await dropEntriesPastCacheLimit(cacheDir, limits, fsOps, dirIdentity, signal, deadline);
   } catch {
-    if (published) evictionBacklogDirs.add(slotKey);
     // Cleanup must not mask a write error or fail an already published cache.
   }
 }
 
-async function clearEvictionBacklog(
-  slotKey: string,
-  cacheDir: string,
-  limits: typeof WAVEFORM_CACHE_LIMITS,
-  fsOps: WaveformCacheFs,
-  dirIdentity: DirIdentity,
-  signal: AbortSignal,
-): Promise<boolean> {
-  if (!evictionBacklogDirs.has(slotKey)) return true;
-  const compliant = await dropEntriesPastCacheLimit(cacheDir, limits, fsOps, dirIdentity, signal);
-  if (!compliant || signal.aborted) return false;
-  evictionBacklogDirs.delete(slotKey);
-  return true;
-}
-
 async function writeWaveformCacheUnlocked(
-  slotKey: string,
   cacheDir: string,
   cachePath: string,
   peaks: number[],
   limits: typeof WAVEFORM_CACHE_LIMITS,
   fsOps: WaveformCacheFs,
   signal: AbortSignal,
+  deadline: number,
 ): Promise<void> {
-  if (signal.aborted) return;
+  assertNotExpired(signal, deadline);
   const dirIdentity = await ensureCacheDirIdentity(cacheDir, fsOps);
-  if (signal.aborted) return;
-  if (!(await clearEvictionBacklog(slotKey, cacheDir, limits, fsOps, dirIdentity, signal))) return;
-  if (!(await assertDirOwnedAndActive(cacheDir, dirIdentity, fsOps, signal))) return;
+  assertNotExpired(signal, deadline);
   const stagingDir = await createStagingDirAsync(cacheDir, ".waveform-", fsOps.mkdtemp);
   let published = false;
   try {
-    if (!(await assertDirOwnedAndActive(cacheDir, dirIdentity, fsOps, signal))) return;
+    await assertDirOwnedAndActive(cacheDir, dirIdentity, fsOps, signal, deadline);
     const stagingPath = join(stagingDir, "peaks.json");
     await fsOps.writeFile(stagingPath, JSON.stringify(peaks), { flag: "wx" });
-    if (!(await assertDirOwnedAndActive(cacheDir, dirIdentity, fsOps, signal))) return;
+    await assertDirOwnedAndActive(cacheDir, dirIdentity, fsOps, signal, deadline);
     await fsOps.rename(stagingPath, cachePath);
     published = true;
   } finally {
     await cleanupStagingAndPrune(
-      slotKey,
       cacheDir,
       stagingDir,
       dirIdentity,
@@ -429,6 +411,7 @@ async function writeWaveformCacheUnlocked(
       limits,
       fsOps,
       signal,
+      deadline,
     );
   }
 }
@@ -445,6 +428,7 @@ export async function writeWaveformCache(
   const existingWrite = inFlightByPath.get(pathKey);
   if (existingWrite) {
     if (existingWrite.isWedged()) throw new Error("Waveform cache folder is busy");
+    options?.track?.(existingWrite.promise.catch(() => {}));
     return raceTimeout(existingWrite.promise, timeoutMs);
   }
 
@@ -459,7 +443,10 @@ export async function writeWaveformCache(
     rm,
     writeFile,
   };
-  const deadline = performance.now() + timeoutMs;
+  const deadline =
+    Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? performance.now() + timeoutMs
+      : Number.POSITIVE_INFINITY;
   const controller = new AbortController();
   let acquiredSlot: CacheDirSlot | undefined;
 
@@ -468,13 +455,13 @@ export async function writeWaveformCache(
     acquiredSlot = acquired.slot;
     try {
       await writeWaveformCacheUnlocked(
-        slotKey,
         cacheDir,
         cachePath,
         peaks,
         limits,
         fsOps,
         controller.signal,
+        deadline,
       );
     } finally {
       acquired.release();
@@ -482,11 +469,12 @@ export async function writeWaveformCache(
   })().finally(() => {
     if (inFlightByPath.get(pathKey)?.promise === work) inFlightByPath.delete(pathKey);
   });
-  work.catch(() => {});
+  const settledWork = work.catch(() => {});
+  options?.track?.(settledWork);
 
   inFlightByPath.set(pathKey, { promise: work, isWedged: () => acquiredSlot?.wedged ?? false });
 
-  const remaining = Number.isFinite(timeoutMs)
+  const remaining = Number.isFinite(deadline)
     ? Math.max(1, deadline - performance.now())
     : timeoutMs;
   return raceTimeout(work, remaining, () => {
@@ -505,12 +493,18 @@ export function scheduleWaveformCacheWrite(
 ): void {
   const pathKey = resolve(cachePath);
   pendingPeaksByPath.set(pathKey, peaks);
-  const done = writeWaveformCache(cachePath, peaks, WAVEFORM_CACHE_LIMITS, options)
+  let backgroundWork: Promise<void> | undefined;
+  const done = writeWaveformCache(cachePath, peaks, WAVEFORM_CACHE_LIMITS, {
+    ...options,
+    track: (work) => {
+      backgroundWork = work;
+    },
+  })
     .catch(() => {})
     .finally(() => {
       if (pendingPeaksByPath.get(pathKey) === peaks) pendingPeaksByPath.delete(pathKey);
     });
-  options?.track?.(done);
+  options?.track?.(Promise.all([done, backgroundWork]).then(() => {}));
 }
 
 const PEAKS_CACHE_MAX_BYTES = 64 * 1024 * 1024;
@@ -568,17 +562,18 @@ async function listWaveformCacheEntries(
   cacheDir: string,
   fsOps: WaveformCacheFs,
   signal: AbortSignal,
+  deadline: number,
 ): Promise<Array<{ path: string; mtimeMs: number; size: number }> | null> {
-  if (signal.aborted) return null;
+  if (isExpired(signal, deadline)) return null;
   const dirEntries = await fsOps.readdir(cacheDir, { withFileTypes: true });
-  if (signal.aborted) return null;
+  if (isExpired(signal, deadline)) return null;
   const entries: Array<{ path: string; mtimeMs: number; size: number }> = [];
   for (const entry of dirEntries) {
-    if (signal.aborted) return null;
+    if (isExpired(signal, deadline)) return null;
     if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
     const path = join(cacheDir, entry.name);
     const stats = await fsOps.lstat(path).catch(() => null);
-    if (signal.aborted) return null;
+    if (isExpired(signal, deadline)) return null;
     if (!stats?.isFile()) continue;
     entries.push({ path, mtimeMs: stats.mtimeMs, size: stats.size });
   }
@@ -591,18 +586,18 @@ async function dropEntriesPastCacheLimit(
   fsOps: WaveformCacheFs,
   dirIdentity: DirIdentity,
   signal: AbortSignal,
-): Promise<boolean> {
-  const entries = await listWaveformCacheEntries(cacheDir, fsOps, signal);
-  if (!entries) return false;
+  deadline: number,
+): Promise<void> {
+  const entries = await listWaveformCacheEntries(cacheDir, fsOps, signal, deadline);
+  if (!entries) return;
   let count = entries.length;
   let bytes = entries.reduce((sum, entry) => sum + entry.size, 0);
   for (const entry of entries) {
-    if (count <= limits.entries && bytes <= limits.bytes) return !signal.aborted;
+    if (count <= limits.entries && bytes <= limits.bytes) return;
     const same = await sameCacheDirectory(cacheDir, dirIdentity, fsOps);
-    if (signal.aborted || !same) return false;
+    if (isExpired(signal, deadline) || !same) return;
     await fsOps.rm(entry.path, { force: true });
     count--;
     bytes -= entry.size;
   }
-  return !signal.aborted;
 }
