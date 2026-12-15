@@ -18,6 +18,7 @@ const signIn = vi.hoisted(() => ({
   persistError: undefined as unknown,
   whileWaiting: undefined as (() => void) | undefined,
   options: [] as string[],
+  flowError: undefined as unknown,
 }));
 vi.mock("../auth/resolver.js", () => ({
   resolveCredential: async () => ({
@@ -41,6 +42,7 @@ vi.mock("../auth/oauth.js", () => ({
     signIn.hints.push(opts.workspaceHint);
     signIn.options = Object.keys(opts);
     signIn.whileWaiting?.();
+    if (signIn.flowError) throw signIn.flowError;
     if (opts.persist !== false) signIn.stored.push("by the flow");
     return { tokens: { access_token: "own", refresh_token: "own_rt" } };
   },
@@ -88,6 +90,7 @@ afterEach(() => {
     persistOpts: [],
     revoked: [],
     persistError: undefined,
+    flowError: undefined,
     whileWaiting: undefined,
   });
 });
@@ -328,6 +331,18 @@ describe("a team member's checkout", () => {
     expect(switching).not.toHaveBeenCalled();
   });
 
+  it("tells billing nothing when the browser sign-in fails before any save", async () => {
+    signedInAs("me0123");
+    signIn.flowError = new Error("the browser sign-in timed out");
+    const switching = vi.fn();
+    const saveFailed = vi.fn();
+    await expect(signInToOwnSpace(60_000, stop, switching, saveFailed)).rejects.toThrow(
+      /timed out/,
+    );
+    expect(switching).not.toHaveBeenCalled();
+    expect(saveFailed).not.toHaveBeenCalled();
+  });
+
   // Billing never means to change accounts, so its sign-in gets nobody to ask and a different account is refused.
   it("gives its sign-in no way to accept a different account", async () => {
     signedInAs("me0123");
@@ -346,7 +361,11 @@ describe("a team member's checkout", () => {
     signedInAs("me0123");
     signIn.persistError = new Error("Your HeyGen login changed while this command ran");
     const switching = vi.fn();
-    await expect(signInToOwnSpace(60_000, stop, switching)).rejects.toThrow(/login changed/);
+    const saveFailed = vi.fn(() => expect(signIn.revoked).toEqual([]));
+    await expect(signInToOwnSpace(60_000, stop, switching, saveFailed)).rejects.toThrow(
+      /login changed/,
+    );
+    expect(saveFailed).toHaveBeenCalledOnce();
     expect(signIn.expectedGenerations).toEqual(["gen-from-resolver"]);
     expect(signIn.persistOpts).toEqual([{ signal: stop, onAccepted: switching }]);
     expect(signIn.revoked).toEqual(["own", "own_rt"]);

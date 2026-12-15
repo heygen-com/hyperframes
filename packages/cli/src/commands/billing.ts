@@ -271,13 +271,18 @@ export default defineCommand({
     let landedElsewhere = false;
     const ownSpace: PlanInOwnSpaceOrNull = async () => {
       let switched = false;
-      const landed = await signInToOwnSpace(deadline - Date.now(), stop.signal, () => {
-        switched = true;
-        measured = null;
-      }).catch((err: unknown) => {
-        if (switched) giveUp.abort();
-        throw err;
-      });
+      const landed = await signInToOwnSpace(
+        deadline - Date.now(),
+        stop.signal,
+        () => {
+          switched = true;
+          measured = null;
+        },
+        () => {
+          measured = null;
+          giveUp.abort();
+        },
+      );
       if (!switched) return null;
       if (!landed) {
         landedElsewhere = true;
