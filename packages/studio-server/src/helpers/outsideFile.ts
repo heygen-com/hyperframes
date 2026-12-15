@@ -135,6 +135,29 @@ export function isEnvOrGitPath(path: string): boolean {
 
 const SYSTEM_DIRS = ["/etc", "/proc", "/sys", "/dev", "/private/etc"];
 
+const SECRET_FOLDERS = [
+  [".ssh"],
+  [".aws"],
+  [".gnupg"],
+  [".kube"],
+  [".docker"],
+  [".azure"],
+  [".oci"],
+  [".password-store"],
+  [".config", "gcloud"],
+  [".config", "gh"],
+  [".config", "op"],
+  [".config", "rclone"],
+  [".local", "share", "keyrings"],
+];
+
+function inSecretFolder(path: string): boolean {
+  const segments = path.toLowerCase().split(/[\\/]/);
+  return SECRET_FOLDERS.some((folder) =>
+    segments.some((_, at) => folder.every((name, i) => segments[at + i] === name)),
+  );
+}
+
 const isOutside = (fromDir: string) =>
   fromDir === ".." || fromDir.startsWith(`..${sep}`) || isAbsolute(fromDir);
 
@@ -171,7 +194,7 @@ function inHomeAppData(projectDir: string, path: string): boolean {
   );
 }
 
-/** An existing file outside the project that publish leaves out: env files, Git data, hidden, system and app-data folders. */
+/** A file outside the project that publish leaves out: env files, Git data, hidden, system and app-data folders. */
 export const isPrivateOutsideFile = (projectDir: string, absPath: string): boolean =>
   privateOutside(projectDir, absPath, {
     realProjectDir: realFilePath(projectDir),
@@ -187,6 +210,8 @@ function privateOutside(projectDir: string, absPath: string, real: RealPaths): b
   return (
     isEnvOrGitPath(absPath) ||
     isEnvOrGitPath(real.realPath) ||
+    inSecretFolder(absPath) ||
+    inSecretFolder(real.realPath) ||
     inPrivateLocation(projectDir, absPath) ||
     inPrivateLocation(real.realProjectDir, real.realPath)
   );
