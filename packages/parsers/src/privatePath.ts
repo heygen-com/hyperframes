@@ -80,14 +80,20 @@ export const portablePrivatePattern = `${anyDepth}(?:${vcsOrEnv}|${credentials})
 const vcsOrSecret = new RegExp(`^${anyDepth}(?:${vcsOrEnv})$`, "su");
 const credentialOrToolState = new RegExp(`^${anyDepth}(?:${credentials})$`, "su");
 
-const credentialFolderSegments = CREDENTIAL_FOLDERS.map((folder) => folder.split("/"));
-
-export function inCredentialFolder(path: string): boolean {
-  const segments = projectPathSegments(path);
-  return credentialFolderSegments.some((folder) =>
-    segments.some((_, at) => folder.every((name, i) => segments[at + i] === name)),
-  );
+const credentialFolderTails = new Map<string, string[][]>();
+for (const [first = "", ...tail] of CREDENTIAL_FOLDERS.map((folder) => folder.split("/"))) {
+  credentialFolderTails.set(first, [...(credentialFolderTails.get(first) ?? []), tail]);
 }
+
+const inCredentialSegments = (segments: string[]): boolean =>
+  segments.some((segment, at) =>
+    credentialFolderTails
+      .get(segment)
+      ?.some((tail) => tail.every((name, i) => segments[at + 1 + i] === name)),
+  );
+
+export const inCredentialFolder = (path: string): boolean =>
+  inCredentialSegments(projectPathSegments(path));
 
 // Git metadata and env files hold commands other tools run and secrets: nothing serves or inlines them.
 export function isVcsOrSecretPath(relPath: string): boolean {
@@ -109,9 +115,10 @@ export function isCredentialOrToolStatePath(relPath: string): boolean {
 
 /** Files no composition loads, in any spelling Windows opens: git, env, credentials, tool state, app records. */
 export function isStudioPrivatePath(relPath: string): boolean {
-  if (isVcsOrSecretPath(relPath) || isCredentialOrToolStatePath(relPath)) return true;
-  if (inCredentialFolder(relPath)) return true;
   const segments = projectPathSegments(relPath);
+  const joined = segments.join("/");
+  if (vcsOrSecret.test(joined) || credentialOrToolState.test(joined)) return true;
+  if (inCredentialSegments(segments)) return true;
   const inside = !isAbsolute(relPath) && !/^\.\.[. ]*$/.test(relPath.split(/[\\/]/, 1)[0] ?? "");
   const name = segments.at(-1) ?? "";
   const loadedType = !name.startsWith(".") && LOADED_ASSET_TYPE.test(name);
