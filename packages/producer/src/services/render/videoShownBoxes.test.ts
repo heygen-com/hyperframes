@@ -331,16 +331,20 @@ describe("awaited render probe batches under cancellation", () => {
       },
     }));
 
+    const dir = mkdtempSync(join(tmpdir(), "hf-chunk-audio-"));
     try {
       const { muxChunkWithAudio, writeChunkAudioSlices } =
         await import("../distributed/chunkAudio.js");
       const chunks = [{ index: 0, startFrame: 0, endFrame: 30 }];
+      const videoPath = join(dir, "v.mp4");
+      const audioPath = join(dir, "a.m4a");
+      const outputPath = join(dir, "out.mp4");
 
       await expect(
         muxChunkWithAudio({
-          videoPath: "/tmp/v.mp4",
-          audioPath: "/tmp/a.m4a",
-          outputPath: "/tmp/out.mp4",
+          videoPath,
+          audioPath,
+          outputPath,
           chunks,
           chunkIndex: 0,
           fps,
@@ -354,8 +358,8 @@ describe("awaited render probe batches under cancellation", () => {
       probeSignals.length = 0;
       await expect(
         writeChunkAudioSlices({
-          audioPath: "/tmp/a.m4a",
-          planDir: "/tmp/unused-plan",
+          audioPath,
+          planDir: dir,
           chunks,
           fps,
           signal: cancelPre.signal,
@@ -367,9 +371,9 @@ describe("awaited render probe batches under cancellation", () => {
       probeCalls = 0;
       await expect(
         muxChunkWithAudio({
-          videoPath: "/tmp/v.mp4",
-          audioPath: "/tmp/a.m4a",
-          outputPath: "/tmp/out.mp4",
+          videoPath,
+          audioPath,
+          outputPath,
           chunks,
           chunkIndex: 0,
           fps,
@@ -380,6 +384,7 @@ describe("awaited render probe batches under cancellation", () => {
       expect(probeCalls).toBe(2);
       expect(probeSignals).toEqual([cancelDuringMux.signal, cancelDuringMux.signal]);
     } finally {
+      rmSync(dir, { recursive: true, force: true });
       vi.doUnmock("./audioPadTrim.js");
       vi.doUnmock("@hyperframes/engine");
     }
