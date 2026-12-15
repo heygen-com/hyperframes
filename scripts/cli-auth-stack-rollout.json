@@ -1,5 +1,4 @@
 {
-  "requiredParts": ["store-cas", "oauth-flows", "device-handoff"],
   "parts": {
     "store-cas": {
       "sealed": true,
@@ -32,6 +31,5 @@
         { "file": "packages/cli/src/auth/devicePending.test.ts" }
       ]
     }
-  },
-  "requiredAncestors": []
+  }
 }
