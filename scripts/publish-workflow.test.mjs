@@ -1826,8 +1826,11 @@ test("pack blocks publish until the reviewed CLI credential-store stack is compl
       return git(repo, "rev-parse", "HEAD");
     };
 
-    // 1. Incomplete stack (unsealed parts, as on #10248 alone): fails closed before Vitest runs.
-    const incompleteSha = writeAndCommit(baseManifest, "incomplete stack");
+    // 1. Incomplete stack (later parts unsealed): fails closed before Vitest runs.
+    const incompleteManifest = structuredClone(baseManifest);
+    incompleteManifest.parts["oauth-flows"].sealed = false;
+    incompleteManifest.parts["device-handoff"].sealed = false;
+    const incompleteSha = writeAndCommit(incompleteManifest, "incomplete stack");
     const runGate = (expectedSha) =>
       runStep(step, {
         cwd: repo,
@@ -1838,15 +1841,28 @@ test("pack blocks publish until the reviewed CLI credential-store stack is compl
     assert.notEqual(incompleteRes.status, 0, "incomplete stack must fail pack");
     assert.throws(() => readFileSync(vitestLog, "utf8"), "Vitest must not run on incomplete stack");
 
-    // 2. All parts sealed, but an unrelated ancestor SHA is required: fails closed before Vitest runs.
+    // 2. All parts sealed with no reviewed-revision evidence: fails closed.
+    // fails without the fix: an empty or missing requiredAncestors passed the gate.
     const sealedManifest = structuredClone(baseManifest);
     for (const part of Object.values(sealedManifest.parts)) part.sealed = true;
+    for (const evidence of [[], undefined]) {
+      sealedManifest.requiredAncestors = evidence;
+      const noEvidenceSha = writeAndCommit(sealedManifest, `no evidence ${String(evidence)}`);
+      assert.notEqual(
+        runGate(noEvidenceSha).status,
+        0,
+        `sealed stack with requiredAncestors=${JSON.stringify(evidence)} must fail pack`,
+      );
+    }
+    assert.throws(() => readFileSync(vitestLog, "utf8"), "Vitest must not run without evidence");
+
+    // 3. All parts sealed, but an unrelated ancestor SHA is required: fails closed before Vitest runs.
     sealedManifest.requiredAncestors = ["1".repeat(40)];
     const badAncestorSha = writeAndCommit(sealedManifest, "bad ancestor");
     const badAncestorRes = runGate(badAncestorSha);
     assert.notEqual(badAncestorRes.status, 0, "missing required ancestor must fail pack");
 
-    // 3. Complete integrated stack with satisfied ancestor: passes and runs local Vitest from packages/cli.
+    // 4. Complete integrated stack with satisfied ancestor: passes and runs local Vitest from packages/cli.
     sealedManifest.requiredAncestors = [incompleteSha];
     const integratedSha = writeAndCommit(sealedManifest, "integrated stack");
     const mismatchRes = runGate("2".repeat(40));
