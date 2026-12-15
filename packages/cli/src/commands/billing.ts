@@ -77,11 +77,6 @@ type Outcome =
   | { kind: "save_failed" | "elsewhere" | "checkout_unavailable" | "deadline" }
   | { kind: "error"; error: unknown };
 
-const OUTCOME_ERRORS: Partial<Record<Outcome["kind"], string>> = {
-  save_failed: "Your own workspace's sign-in could not be saved. Run this again.",
-  elsewhere: "That sign-in went to another workspace, not your own.",
-};
-
 type AtEnter = () => Promise<{ covered: true } | { covered: false; missing?: number }>;
 
 async function openCheckout(
@@ -361,8 +356,10 @@ export default defineCommand({
     }
     if (result.kind === "error") throw result.error;
     if (result.kind !== "deadline") {
-      const said = OUTCOME_ERRORS[result.kind];
-      if (said) console.error(c.error(said));
+      if (result.kind === "save_failed")
+        console.error(c.error("Your own workspace's sign-in could not be saved. Run this again."));
+      if (result.kind === "elsewhere")
+        console.error(c.error("That sign-in went to another workspace, not your own."));
       failCommand();
     }
     console.error(
