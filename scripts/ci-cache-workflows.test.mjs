@@ -550,3 +550,54 @@ test("windows-render skips full LFS checkouts, pulls only Engine's HDR PNG, and 
   );
   assert.match(String(extraStep.run ?? ""), /run-with-deadline\.ps1/);
 });
+
+// fails without the fix: player-safari ran all 9 heavy films serially (~17.5m) and rebuilt dist on macOS.
+test("player-safari builds player dist once on Linux, shards heavy films 3-way, and caches generated media", () => {
+  const doc = load(join(workflowsDir, "player-safari.yml"));
+  const changes = doc.jobs.changes;
+  assert.equal(changes["runs-on"], "ubuntu-latest");
+  const buildOnLinux = changes.steps.find((step) =>
+    String(step.run ?? "").includes("@hyperframes/player"),
+  );
+  assert.ok(buildOnLinux, "changes job must build player dist once on Ubuntu");
+  const uploadDist = changes.steps.find(
+    (step) =>
+      String(step.uses ?? "").startsWith("actions/upload-artifact@") &&
+      step.with?.name === "player-safari-dist",
+  );
+  assert.ok(uploadDist, "changes job must upload player-safari-dist artifact");
+
+  const heavy = doc.jobs["heavy-films"];
+  assert.match(String(heavy.strategy?.matrix?.shard ?? ""), /needs\.changes\.outputs\.shards/);
+  assert.equal(heavy.strategy?.["fail-fast"], false);
+  const downloadDist = heavy.steps.find(
+    (step) =>
+      String(step.uses ?? "").startsWith("actions/download-artifact@") &&
+      step.with?.name === "player-safari-dist",
+  );
+  assert.ok(downloadDist, "heavy-films must reuse the Linux-built player-safari-dist artifact");
+  const macBuild = heavy.steps.find((step) =>
+    String(step.run ?? "").includes("bun run --filter @hyperframes/player build"),
+  );
+  assert.equal(macBuild, undefined, "heavy-films must not rebuild player dist on macOS");
+
+  const mediaRestore = heavy.steps.find(
+    (step) =>
+      String(step.uses ?? "").startsWith("actions/cache/restore@") &&
+      String(step.with?.path ?? "").includes("fixtures/_media"),
+  );
+  assert.ok(mediaRestore, "heavy-films must restore generated heavy media cache");
+  const mediaSave = heavy.steps.find(
+    (step) =>
+      String(step.uses ?? "").startsWith("actions/cache/save@") &&
+      String(step.with?.path ?? "").includes("fixtures/_media"),
+  );
+  assert.ok(mediaSave, "heavy-films must save heavy media cache on schedule");
+  assert.match(String(mediaSave.if ?? ""), /github\.event_name == 'schedule'/);
+  assert.match(String(mediaSave.if ?? ""), /matrix\.shard == 1/);
+
+  const runStep = heavy.steps.find((step) =>
+    String(step.run ?? "").includes("tests/perf/browsers/run.ts"),
+  );
+  assert.match(String(runStep?.run ?? ""), /--shard/);
+});
