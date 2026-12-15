@@ -308,6 +308,12 @@ jobs:
         with:
           fetch-depth: 0
       - run: node scripts/ci/release-only-diff.mjs --verify ${{ github.event_name == 'merge_group' && '--queue' || '' }}
+      # Publishing pins this release's own merge commit, so a release that lands before the CLI sign-in rework is
+      # complete could never publish; refuse it here instead.
+      - name: Refuse a release while the CLI sign-in rework is incomplete
+        run: |
+          git fetch --no-tags origin +refs/heads/main:refs/gate/main
+          EXPECTED_RELEASE_SHA="$(git rev-parse HEAD)" node scripts/verify-cli-auth-stack-rollout.mjs
 
   gcp-beginframe-contract:
     name: GCP BeginFrame image contract
