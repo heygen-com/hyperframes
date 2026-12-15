@@ -108,7 +108,7 @@ function signalOf(scale: EncodedScale, encoded: number): number {
 
 // ── Parsing ──────────────────────────────────────────────────────────────────
 
-const FILTER_FUNCTION = /([a-z-]+)\(([^()]*)\)/g;
+const FILTER_FUNCTION = /(?<![a-z-])([a-z-]+)\(([^()]*)\)/g;
 const ANGLE_UNITS: Record<string, number> = {
   deg: Math.PI / 180,
   rad: 1,
@@ -117,7 +117,7 @@ const ANGLE_UNITS: Record<string, number> = {
 };
 
 function numberAndUnit(arg: string): [number, string] | null {
-  const match = /^([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)([a-z%]*)$/i.exec(arg.trim());
+  const match = /^([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?)([a-z%]*)$/i.exec(arg.trim());
   return match ? [Number(match[1]), match[2]!.toLowerCase()] : null;
 }
 
