@@ -554,4 +554,98 @@ describe("runFfprobe concurrency cap", () => {
     expect(alphaResult).toBeUndefined();
     expect(totalSpawns).toBe(2);
   }, 15_000);
+
+  // fails without the fix: analyzeKeyframeIntervals ignores signal and spawns after abort.
+  it("cancels queued analyzeKeyframeIntervals without spawning and isolates warm cache", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-keyframe-cancel-"));
+    try {
+      const clipPath = join(dir, "clip.mp4");
+      writeFileSync(clipPath, "clip");
+      const releases: Array<() => void> = [];
+      const waiters: Array<() => void> = [];
+      const wake = () => {
+        for (const resolve of waiters.splice(0)) resolve();
+      };
+      let totalSpawns = 0;
+      const spawn = () => {
+        totalSpawns += 1;
+        const idx = totalSpawns;
+        const proc = new EventEmitter() as FakeProc;
+        proc.stdout = new EventEmitter();
+        proc.stderr = new EventEmitter();
+        let closed = false;
+        const finish = (code: number | null, sig: NodeJS.Signals | null, stdout = "0.0\n1.0\n") => {
+          if (closed) return;
+          closed = true;
+          if (stdout) proc.stdout.emit("data", Buffer.from(stdout));
+          proc.emit("close", code, sig);
+          wake();
+        };
+        proc.kill = vi.fn((sig: NodeJS.Signals = "SIGTERM") => {
+          setImmediate(() => finish(null, sig, ""));
+          return true;
+        });
+        setImmediate(() => {
+          proc.emit("spawn");
+          if (idx <= 2) releases.push(() => finish(0, null, VALID_PROBE_STDOUT));
+          else releases.push(() => finish(0, null, "0.0\n1.0\n2.0\n"));
+          wake();
+        });
+        return proc;
+      };
+
+      vi.resetModules();
+      vi.doMock("../services/systemMemory.js", async (importOriginal) => ({
+        ...(await importOriginal<typeof import("../services/systemMemory.js")>()),
+        usableCpuCount: () => 4,
+      }));
+      vi.doMock("./notMediaPayload.js", async (importOriginal) => ({
+        ...(await importOriginal<typeof import("./notMediaPayload.js")>()),
+        playlistLeavesItsFolder: () => Promise.resolve(false),
+      }));
+      vi.doMock("child_process", async (importOriginal) => ({
+        ...(await importOriginal<typeof import("child_process")>()),
+        spawn,
+      }));
+
+      const { runFfprobe, analyzeKeyframeIntervals } = await import("./ffprobe.js");
+      const slot0 = runFfprobe("/tmp/kf-slot-0.mp4", ["-show_format"]);
+      const slot1 = runFfprobe("/tmp/kf-slot-1.mp4", ["-show_format"]);
+      while (releases.length < 2) {
+        await new Promise<void>((resolve) => waiters.push(resolve));
+      }
+      expect(totalSpawns).toBe(2);
+
+      const meta = { videoStreamDurationSeconds: 4, videoStreamStartSeconds: 0 };
+      const cancelQueued = new AbortController();
+      const queued = analyzeKeyframeIntervals(clipPath, meta, cancelQueued.signal);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      cancelQueued.abort();
+
+      await expect(queued).rejects.toThrow(/ffprobe abort/);
+      for (const release of releases.splice(0)) release();
+      await Promise.all([slot0, slot1]);
+      expect(totalSpawns).toBe(2);
+
+      const cancelA = new AbortController();
+      const keepB = new AbortController();
+      const runA = analyzeKeyframeIntervals(clipPath, meta, cancelA.signal);
+      const runB = analyzeKeyframeIntervals(clipPath, meta, keepB.signal);
+      while (releases.length < 2) {
+        await new Promise<void>((resolve) => waiters.push(resolve));
+      }
+      cancelA.abort();
+      await expect(runA).rejects.toThrow(/ffprobe abort/);
+      for (const release of releases.splice(0)) release();
+      expect((await runB).keyframeCount).toBe(3);
+
+      const spawnsBeforeWarm = totalSpawns;
+      const warmSignal = new AbortController();
+      const warm = await analyzeKeyframeIntervals(clipPath, meta, warmSignal.signal);
+      expect(warm.keyframeCount).toBe(3);
+      expect(totalSpawns).toBe(spawnsBeforeWarm);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 15_000);
 });

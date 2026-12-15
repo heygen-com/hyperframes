@@ -3106,7 +3106,7 @@ async function compileWithAssets(
       );
       if (advisorySignal.aborted) return;
       const analysis = await withMediaProbeSlot(() =>
-        analyzeKeyframeIntervals(videoPath, metadata),
+        analyzeKeyframeIntervals(videoPath, metadata, advisorySignal),
       );
       if (analysis.isProblematic) {
         defaultLogger.warn(

@@ -576,12 +576,21 @@ let runtimeFfprobeMajor: Promise<number | undefined> | undefined;
 
 /** The major version of the ffprobe this process runs; undefined when it cannot be read. */
 function ffprobeMajor(): Promise<number | undefined> {
-  runtimeFfprobeMajor ??= retrySpawnWhileLocked(getFfprobeBinary(), readFfprobeMajor).catch(() => {
-    // A lock that outlasted the retries says nothing about the version, so the next call asks again.
-    runtimeFfprobeMajor = undefined;
-    return undefined;
-  });
-  return runtimeFfprobeMajor;
+  const pending = (runtimeFfprobeMajor ??= retrySpawnWhileLocked(
+    getFfprobeBinary(),
+    readFfprobeMajor,
+  ).then(
+    (major) => {
+      if (major === undefined && runtimeFfprobeMajor === pending) runtimeFfprobeMajor = undefined;
+      return major;
+    },
+    () => {
+      // A lock that outlasted the retries says nothing about the version, so the next call asks again.
+      if (runtimeFfprobeMajor === pending) runtimeFfprobeMajor = undefined;
+      return undefined;
+    },
+  ));
+  return pending;
 }
 
 async function readFfprobeMajor(): Promise<number | undefined> {
@@ -1721,30 +1730,52 @@ const PROBLEMATIC_KEYFRAME_INTERVAL_SECONDS = 2;
  * Checks keyframe intervals in a video stream; intervals over the threshold below flag `isProblematic`.
  * Pass the stream's own duration/start (not the container's), which can overstate a single-keyframe GOP.
  */
+function setBoundedKeyframeCache(
+  cacheKey: string,
+  entry: { promise?: Promise<KeyframeAnalysis>; value?: KeyframeAnalysis },
+): void {
+  keyframeCache.set(cacheKey, entry);
+  if (keyframeCache.size > MEDIA_PROBE_OUTPUT_CACHE_MAX_ENTRIES) {
+    const oldestKey = keyframeCache.keys().next().value;
+    if (oldestKey !== undefined) keyframeCache.delete(oldestKey);
+  }
+}
+
 export async function analyzeKeyframeIntervals(
   filePath: string,
   metadata: Pick<VideoMetadata, "videoStreamDurationSeconds" | "videoStreamStartSeconds">,
+  signal?: AbortSignal,
 ): Promise<KeyframeAnalysis> {
+  if (signal?.aborted) throw new Error(FFPROBE_ABORT_ERROR);
   const { videoStreamStartSeconds, videoStreamDurationSeconds, cacheKey } = resolveStreamWindow(
     filePath,
     metadata,
   );
   const cached = keyframeCache.get(cacheKey);
-  if (cached) {
-    return "value" in cached ? Promise.resolve(cached.value!) : cached.promise!;
+  if (cached && "value" in cached) {
+    return Promise.resolve(cached.value!);
+  }
+  if (!signal && cached?.promise) {
+    return cached.promise;
   }
 
   const promise = analyzeKeyframeIntervalsUncached(
     filePath,
     videoStreamStartSeconds,
     videoStreamDurationSeconds,
+    signal,
   );
-  const entry = { promise };
-  keyframeCache.set(cacheKey, entry);
-  if (keyframeCache.size > MEDIA_PROBE_OUTPUT_CACHE_MAX_ENTRIES) {
-    const oldestKey = keyframeCache.keys().next().value;
-    if (oldestKey !== undefined) keyframeCache.delete(oldestKey);
+  if (signal) {
+    void promise.then(
+      (value) => {
+        setBoundedKeyframeCache(cacheKey, { value });
+      },
+      () => {},
+    );
+    return promise;
   }
+  const entry = { promise };
+  setBoundedKeyframeCache(cacheKey, entry);
   void promise.then(
     (value) => {
       if (keyframeCache.get(cacheKey) === entry) keyframeCache.set(cacheKey, { value });
@@ -1798,17 +1829,22 @@ async function analyzeKeyframeIntervalsUncached(
   filePath: string,
   videoStreamStartSeconds: number,
   videoStreamDurationSeconds: number,
+  signal?: AbortSignal,
 ): Promise<KeyframeAnalysis> {
-  const stdout = await runFfprobe(filePath, [
-    "-select_streams",
-    "v:0",
-    "-skip_frame",
-    "nokey",
-    "-show_entries",
-    "frame=pts_time",
-    "-of",
-    "csv=p=0",
-  ]);
+  const stdout = await runFfprobe(
+    filePath,
+    [
+      "-select_streams",
+      "v:0",
+      "-skip_frame",
+      "nokey",
+      "-show_entries",
+      "frame=pts_time",
+      "-of",
+      "csv=p=0",
+    ],
+    signal,
+  );
 
   const timestamps = stdout
     .split("\n")

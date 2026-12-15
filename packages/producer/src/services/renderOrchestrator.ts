@@ -5582,8 +5582,13 @@ async function executeRenderPipeline(input: {
             completedSegments = await validateCompletedSegments(existing, {
               ...check,
               segmentDir,
-              probeFrames: (path) => probeSegmentFrameCount(path, extractMediaMetadata),
+              signal: executionSignal,
+              probeFrames: (path) =>
+                probeSegmentFrameCount(path, (p) =>
+                  extractMediaMetadata(p, { signal: executionSignal }),
+                ),
             });
+            assertNotAborted();
             const toRun = modesToRun(forcedScreenshot);
             segmentManifest.completed = existing.completed.filter(
               (entry) =>
