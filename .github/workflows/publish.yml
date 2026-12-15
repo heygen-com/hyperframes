@@ -399,12 +399,9 @@ jobs:
 
       - name: Verify integrated CLI credential-store stack
         run: |
-          grep -q 'api_key_id' packages/cli/src/auth/store.ts || { echo "::error::missing store api_key_id rollout"; exit 1; }
-          test -f packages/cli/src/cloud/index.continuity.test.ts || { echo "::error::missing cloud 401 continuity rollout"; exit 1; }
-          test -f packages/cli/src/auto/ask.continuity.test.ts || { echo "::error::missing auto 401 continuity rollout"; exit 1; }
-          grep -q 'claimPendingDeviceLogin' packages/cli/src/auth/devicePending.ts || { echo "::error::missing single-lock devicePending rollout"; exit 1; }
-          test -f packages/cli/src/auth/devicePending.test.ts || { echo "::error::missing single-lock devicePending test suite"; exit 1; }
-          bunx --cwd packages/cli vitest run \
+          node scripts/verify-cli-auth-stack-rollout.mjs
+          cd packages/cli
+          ./node_modules/.bin/vitest run \
             src/auth/store.test.ts \
             src/auth/oauth.test.ts \
             src/auth/resolver.test.ts \

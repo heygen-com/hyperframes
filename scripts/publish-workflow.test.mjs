@@ -1736,3 +1736,132 @@ test("a tag publishes only a commit already on main, next or alpha, before any j
     rmSync(bin, { recursive: true, force: true });
   }
 });
+
+test("pack blocks publish until the reviewed CLI credential-store stack is complete, and invokes local vitest from packages/cli", () => {
+  const step = stepOf(pack, "Verify integrated CLI credential-store stack");
+  assert.equal(step.if, undefined, "rollout gate must not be conditionally disabled");
+  assert.ok(
+    stepIndex(pack, "Verify integrated CLI credential-store stack") <
+      stepIndex(pack, "Pin Lambda handler zip"),
+    "rollout gate must run before packing",
+  );
+  assert.doesNotMatch(
+    step.run,
+    /bunx\s+--cwd/,
+    "bunx --cwd fails on Bun 1.3.9 before Vitest starts",
+  );
+
+  const repo = mkdtempSync(join(tmpdir(), "hyperframes-auth-rollout-"));
+  const bin = mkdtempSync(join(tmpdir(), "hyperframes-fake-bunx-"));
+  const vitestLog = join(repo, "vitest-invocation.log");
+  try {
+    // Poison bunx so any accidental bunx invocation fails immediately.
+    writeFileSync(join(bin, "bunx"), "#!/bin/sh\necho 'bunx must not be called' >&2\nexit 99\n");
+    chmodSync(join(bin, "bunx"), 0o755);
+
+    git(repo, "init", "-q");
+    git(repo, "config", "user.email", "test@example.com");
+    git(repo, "config", "user.name", "Test");
+
+    mkdirSync(join(repo, "scripts"), { recursive: true });
+    mkdirSync(join(repo, "packages/cli/src/auth"), { recursive: true });
+    mkdirSync(join(repo, "packages/cli/src/commands/auth"), { recursive: true });
+    mkdirSync(join(repo, "packages/cli/src/cloud"), { recursive: true });
+    mkdirSync(join(repo, "packages/cli/src/auto"), { recursive: true });
+    mkdirSync(join(repo, "packages/cli/src/share"), { recursive: true });
+    mkdirSync(join(repo, "packages/cli/src/heygen"), { recursive: true });
+    mkdirSync(join(repo, "packages/cli/node_modules/.bin"), { recursive: true });
+
+    copyFileSync(
+      new URL("./verify-cli-auth-stack-rollout.mjs", import.meta.url),
+      join(repo, "scripts/verify-cli-auth-stack-rollout.mjs"),
+    );
+
+    // Local Vitest stub that records cwd and arguments.
+    writeFileSync(
+      join(repo, "packages/cli/node_modules/.bin/vitest"),
+      `#!/bin/sh\nprintf '%s\\n' "$PWD" > ${JSON.stringify(vitestLog)}\nprintf '%s\\n' "$@" >> ${JSON.stringify(vitestLog)}\n`,
+    );
+    chmodSync(join(repo, "packages/cli/node_modules/.bin/vitest"), 0o755);
+
+    // Populate finalized stack files.
+    writeFileSync(
+      join(repo, "packages/cli/src/auth/store.ts"),
+      "export const api_key_id = 1; export function classifyLockOwner() {} export const beforeRename = 1;\n",
+    );
+    writeFileSync(
+      join(repo, "packages/cli/src/commands/auth/logout.ts"),
+      "export function isNewOrAmbiguousApiKey() {}\n",
+    );
+    writeFileSync(join(repo, "packages/cli/src/cloud/index.continuity.test.ts"), "// ok\n");
+    writeFileSync(join(repo, "packages/cli/src/auto/ask.continuity.test.ts"), "// ok\n");
+    writeFileSync(
+      join(repo, "packages/cli/src/share/auth.ts"),
+      "export const preRefreshSession = true;\n",
+    );
+    writeFileSync(
+      join(repo, "packages/cli/src/commands/auth/status.ts"),
+      "export const expectedLoginId = true;\n",
+    );
+    writeFileSync(
+      join(repo, "packages/cli/src/heygen/plan.ts"),
+      "export function buildAuthHeaders() {}\n",
+    );
+    writeFileSync(
+      join(repo, "packages/cli/src/auth/devicePending.ts"),
+      "export const CLAIM_VERIFY_GRACE_MS = 60000; function readPendingRawUnlocked() {} function isConsumedForCurrentSession() {}\n",
+    );
+    writeFileSync(join(repo, "packages/cli/src/auth/devicePending.test.ts"), "// ok\n");
+
+    const baseManifest = JSON.parse(
+      readFileSync(new URL("./cli-auth-stack-rollout.json", import.meta.url), "utf8"),
+    );
+    const writeAndCommit = (manifest, msg) => {
+      writeFileSync(
+        join(repo, "scripts/cli-auth-stack-rollout.json"),
+        `${JSON.stringify(manifest, null, 2)}\n`,
+      );
+      git(repo, "add", ".");
+      git(repo, "commit", "-q", "-m", msg);
+      return git(repo, "rev-parse", "HEAD");
+    };
+
+    // 1. Incomplete stack (unsealed parts, as on #10248 alone): fails closed before Vitest runs.
+    const incompleteSha = writeAndCommit(baseManifest, "incomplete stack");
+    const runGate = (expectedSha) =>
+      runStep(step, {
+        cwd: repo,
+        env: { EXPECTED_RELEASE_SHA: expectedSha },
+        path: `${bin}:${process.env.PATH}`,
+      });
+    const incompleteRes = runGate(incompleteSha);
+    assert.notEqual(incompleteRes.status, 0, "incomplete stack must fail pack");
+    assert.throws(() => readFileSync(vitestLog, "utf8"), "Vitest must not run on incomplete stack");
+
+    // 2. All parts sealed, but an unrelated ancestor SHA is required: fails closed before Vitest runs.
+    const sealedManifest = structuredClone(baseManifest);
+    for (const part of Object.values(sealedManifest.parts)) part.sealed = true;
+    sealedManifest.requiredAncestors = ["1".repeat(40)];
+    const badAncestorSha = writeAndCommit(sealedManifest, "bad ancestor");
+    const badAncestorRes = runGate(badAncestorSha);
+    assert.notEqual(badAncestorRes.status, 0, "missing required ancestor must fail pack");
+
+    // 3. Complete integrated stack with satisfied ancestor: passes and runs local Vitest from packages/cli.
+    sealedManifest.requiredAncestors = [incompleteSha];
+    const integratedSha = writeAndCommit(sealedManifest, "integrated stack");
+    const mismatchRes = runGate("2".repeat(40));
+    assert.notEqual(mismatchRes.status, 0, "mismatched EXPECTED_RELEASE_SHA must fail closed");
+
+    const okRes = runGate(integratedSha);
+    assert.equal(okRes.status, 0, `integrated stack should pass: ${okRes.stdout}\n${okRes.stderr}`);
+    const recorded = readFileSync(vitestLog, "utf8").trim().split("\n");
+    assert.equal(recorded[0], join(repo, "packages/cli"), "Vitest must run with cwd packages/cli");
+    assert.equal(recorded[1], "run");
+    assert.ok(recorded.includes("src/auth/store.test.ts"));
+    assert.ok(recorded.includes("src/auth/devicePending.test.ts"));
+    assert.ok(recorded.includes("src/share/auth.test.ts"));
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(bin, { recursive: true, force: true });
+  }
+});
