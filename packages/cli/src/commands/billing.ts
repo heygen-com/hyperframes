@@ -72,6 +72,16 @@ type CheckoutSource = { skill?: string; baseline?: number };
 
 type Measured = { baseline: number } | null;
 
+type Outcome =
+  | { kind: "paid"; plan: Plan }
+  | { kind: "save_failed" | "elsewhere" | "checkout_unavailable" | "deadline" }
+  | { kind: "error"; error: unknown };
+
+const OUTCOME_ERRORS: Partial<Record<Outcome["kind"], string>> = {
+  save_failed: "Your own workspace's sign-in could not be saved. Run this again.",
+  elsewhere: "That sign-in went to another workspace, not your own.",
+};
+
 type AtEnter = () => Promise<{ covered: true } | { covered: false; missing?: number }>;
 
 async function openCheckout(
@@ -259,7 +269,15 @@ export default defineCommand({
     const skill = checkoutSkill(args.skill);
     const deadline = Date.now() + timeoutSeconds * 1000;
     const stop = new AbortController();
-    const atDeadline = setTimeout(() => stop.abort(), deadline - Date.now());
+    let accept!: (outcome: Outcome) => void;
+    const outcome = new Promise<Outcome>((resolve) => {
+      accept = (o) => {
+        if (stop.signal.aborted) return;
+        stop.abort();
+        resolve(o);
+      };
+    });
+    const atDeadline = setTimeout(() => accept({ kind: "deadline" }), deadline - Date.now());
     atDeadline.unref?.();
     const before = await readPlanBefore(stop.signal);
     let measured: Measured = { baseline: before?.credits ?? 0 };
@@ -269,7 +287,6 @@ export default defineCommand({
       p.plan !== "none" &&
       (action === "subscribe" || p.credits >= (needed ?? m.baseline + 1));
     let landedElsewhere = false;
-    let saveFailed = false;
     const ownSpace: PlanInOwnSpaceOrNull = async () => {
       let switched = false;
       const landed = await signInToOwnSpace(
@@ -279,23 +296,11 @@ export default defineCommand({
           switched = true;
           measured = null;
         },
-        () => {
-          saveFailed = true;
-          measured = null;
-          giveUp.abort();
-          console.error(
-            c.error(
-              "Your own workspace's sign-in could not be saved; nothing was bought. Run this again.",
-            ),
-          );
-        },
+        () => accept({ kind: "save_failed" }),
       );
       if (!switched) return null;
       if (!landed) {
         landedElsewhere = true;
-        console.error(
-          c.error("That sign-in went to another workspace, not your own; nothing was bought."),
-        );
         return null;
       }
       const there = await readPlan(stop.signal);
@@ -303,6 +308,7 @@ export default defineCommand({
       return there;
     };
     if (done(before) && (action === "subscribe" || needed)) {
+      clearTimeout(atDeadline);
       console.log(c.success(`✓ Already covered: ${terminalText(describe(before))}.`));
       return;
     }
@@ -317,21 +323,17 @@ export default defineCommand({
       `${action === "subscribe" ? "Plans" : "Credits"} page: ${c.accent(terminalText(url))}`,
     );
     await openBrowser(url);
-    const giveUp = new AbortController();
-    const waiting = (async () => {
-      while (!stop.signal.aborted && !giveUp.signal.aborted) {
+    void (async () => {
+      while (!stop.signal.aborted) {
         await new Promise((r) => setTimeout(r, 2000));
         const m: Measured = measured;
         const now = m && (await readPlan(stop.signal));
-        if (m === measured && done(now, m)) return now;
+        if (now && m === measured && done(now, m)) accept({ kind: "paid", plan: now });
       }
-      return null;
-    })().finally(() => {
-      clearTimeout(atDeadline);
-      stop.abort();
-    });
-    const checkoutFailure = before
-      ? await offerCheckout(
+    })();
+    let checkoutFailure: CheckoutError | null = null;
+    const checkout = before
+      ? offerCheckout(
           action === "subscribe" ? "plans" : "credits",
           before,
           stop.signal,
@@ -340,16 +342,28 @@ export default defineCommand({
           done,
           ownSpace,
         )
-      : refuseUnreadCheckout();
-    if (checkoutFailure?.reason === "checkout_unavailable" || landedElsewhere || saveFailed) {
-      giveUp.abort();
-      failCommand();
-    }
-    console.log("Waiting for the person to finish ...");
-    const now = await waiting;
-    if (now) {
-      console.log(c.success(`✓ Done: ${terminalText(describe(now))}. Carry on.`));
+      : Promise.resolve(refuseUnreadCheckout());
+    void checkout.then(
+      (failure) => {
+        checkoutFailure = failure;
+        if (landedElsewhere) accept({ kind: "elsewhere" });
+        else if (failure?.reason === "checkout_unavailable")
+          accept({ kind: "checkout_unavailable" });
+        else if (!stop.signal.aborted) console.log("Waiting for the person to finish ...");
+      },
+      (error: unknown) => accept({ kind: "error", error }),
+    );
+    const result = await outcome;
+    clearTimeout(atDeadline);
+    if (result.kind === "paid") {
+      console.log(c.success(`✓ Done: ${terminalText(describe(result.plan))}. Carry on.`));
       return;
+    }
+    if (result.kind === "error") throw result.error;
+    if (result.kind !== "deadline") {
+      const said = OUTCOME_ERRORS[result.kind];
+      if (said) console.error(c.error(said));
+      failCommand();
     }
     console.error(
       c.error(
