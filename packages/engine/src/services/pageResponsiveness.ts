@@ -89,10 +89,9 @@ export const DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS = 45_000;
 export const PING_EVERY_MS = 5_000;
 
 /**
- * Pings the page's main thread on its own CDP session. An answer or an error (no context during a navigation)
- * means the thread is free, and so does a progress report the page's script makes while still busy; nothing of
- * either for `timeoutMs` calls `onUnresponsive` once. `silence` says how long the page
- * has left a ping unanswered, asking it once when none is out; 0 means it answered within one ping interval.
+ * Pings the page's main thread on its own CDP session. An answer, an error (between documents) or a progress report
+ * means it is working; none for `timeoutMs` calls `onUnresponsive` once. `silence` says how long the page has left a
+ * ping unanswered, asking it once when none is out; 0 means it answered within one ping interval.
  */
 export function watchPageResponsive(
   page: Pick<Page, "createCDPSession">,
@@ -185,11 +184,9 @@ export function watchPageResponsive(
           return;
         }
         client = session;
-        // A binding call reaches us mid-task, so a long startup that keeps finishing steps is not a hang.
         session.on("Runtime.bindingCalled", (event: { name: string }) => {
           if (event.name === HF_PAGE_PROGRESS_BINDING) clock.reset();
         });
-        // Without Runtime enabled on this session the binding is gone after the page navigates.
         void session
           .send("Runtime.enable")
           .then(() => session.send("Runtime.addBinding", { name: HF_PAGE_PROGRESS_BINDING }))
