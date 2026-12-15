@@ -80,10 +80,11 @@ const PAGES = { plans: plansUrl, credits: creditsUrl, manage: manageUrl };
 
 export const MANAGE_LABEL = "Manage or cancel your plan:";
 
-async function signedInSpace(): Promise<string | undefined> {
+async function signedInSpace(credential?: ResolvedCredential): Promise<string | undefined> {
   try {
+    const headers = credential ? buildAuthHeaders(credential) : await resolveCloudAuthHeaders();
     const res = await fetch(`${billingBaseUrl()}/v1/pacific/account.get`, {
-      headers: { ...(await resolveCloudAuthHeaders()), accept: "application/json" },
+      headers: { ...headers, accept: "application/json" },
       signal: AbortSignal.timeout(5_000),
     });
     const body: unknown = await res.json().catch(() => null);
@@ -149,6 +150,8 @@ export async function pageUrl(
     rs?: string;
     skill?: string;
     base?: string;
+    /** Look the workspace up as this credential instead of whoever is signed in now. */
+    credential?: ResolvedCredential;
   } = {},
 ): Promise<string> {
   const url = new URL(fields.base ?? PAGES[kind]());
@@ -161,7 +164,7 @@ export async function pageUrl(
   if (fields.feature) url.searchParams.set("feature", fields.feature);
   if (fields.rs) url.searchParams.set("rs", fields.rs);
   if (kind === "credits" && !fields.base) url.hash = "packs";
-  const space = await signedInSpace();
+  const space = await signedInSpace(fields.credential);
   if (space) url.searchParams.set("workspace_hint", space);
   return url.toString();
 }

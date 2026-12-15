@@ -23,6 +23,7 @@ const probeState = vi.hoisted(
       offline: false,
       user: { email: "live@example.com" },
       triggerRefresh: false,
+      refreshExtra: {},
       refreshCalls: [] as Array<{ rt: string; opts: Record<string, unknown> | undefined }>,
       whileCheckingUser: undefined as (() => Promise<void>) | undefined,
     }) as {
@@ -31,6 +32,7 @@ const probeState = vi.hoisted(
       offline: boolean;
       user: Record<string, unknown>;
       triggerRefresh: boolean;
+      refreshExtra: Record<string, unknown>;
       refreshCalls: Array<{ rt: string; opts: Record<string, unknown> | undefined }>;
       whileCheckingUser?: () => Promise<void>;
     },
@@ -73,7 +75,7 @@ vi.mock("../../auth/index.js", async (orig) => {
     refreshTokens: async (rt: string, opts?: Record<string, unknown>) => {
       if (probeState.triggerRefresh) {
         probeState.refreshCalls.push({ rt, opts });
-        return { access_token: "fresh-at", refresh_token: rt };
+        return { access_token: "fresh-at", refresh_token: rt, ...probeState.refreshExtra };
       }
       return actual.refreshTokens(rt, opts);
     },
@@ -91,6 +93,7 @@ describe("auth status — persisted user block surface", () => {
     probeState.offline = false;
     probeState.user = { email: "live@example.com" };
     probeState.triggerRefresh = false;
+    probeState.refreshExtra = {};
     probeState.refreshCalls = [];
     probeState.whileCheckingUser = undefined;
     stdout = [];
@@ -470,6 +473,68 @@ describe("auth status — persisted user block surface", () => {
         persisted_user: { email: "a@example.com" },
         hyperframes: { plan: "pro", credits: 99 },
       });
+    });
+
+    // fails without the fix: the billing link's workspace was looked up with the login saved mid-check.
+    it("looks up the billing link's workspace with the verified credential", async () => {
+      const expires_at = new Date(Date.now() + 3_600_000).toISOString();
+      await persistFreshOAuth({ access_token: "at_A", refresh_token: "rt_A", expires_at });
+      vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+        const auth = new Headers(init?.headers).get("authorization");
+        if (String(url).includes("/v1/payment/hyperframes/subscription")) {
+          return new Response(
+            JSON.stringify({
+              data: { subscription: { plan_name: "pro", status: "active" }, usage: {} },
+            }),
+          );
+        }
+        if (String(url).includes("/v1/pacific/account.get")) {
+          const space = auth === "Bearer at_A" ? "space-A" : "space-B";
+          return new Response(JSON.stringify({ data: { space_info: { space_id: space } } }));
+        }
+        return new Response("{}");
+      });
+      probeState.whileCheckingUser = async () => {
+        await persistFreshOAuth({ access_token: "at_B", refresh_token: "rt_B", expires_at });
+      };
+
+      expect(await runStatus(false)).toBe(0);
+      const out = stdout.join("\n");
+      expect(out).toContain("workspace_hint=space-A");
+      expect(out).not.toContain("space-B");
+    });
+
+    // fails without the fix: an API-key save kept the OAuth grant and overwrote the shared user block.
+    it("omits the cached account when an API key and an OAuth grant share the file", async () => {
+      const expires_at = new Date(Date.now() + 3_600_000).toISOString();
+      await persistFreshOAuth({ access_token: "at", refresh_token: "rt", expires_at });
+      const { storeGeneration: gen, updateStore } = await import("../../auth/store.js");
+      await updateStore(await gen(), async (read) => ({
+        ...(await read()).credentials,
+        api_key: "hg_key_owner",
+        api_key_id: "key-1",
+        user: { email: "key-owner@example.com" },
+      }));
+
+      expect(await runStatus(true)).toBe(0);
+      expect(lastJson()).toMatchObject({ type: "oauth", persisted_user: null });
+    });
+
+    // fails without the fix: status kept the old token's expiry and scope after a reactive refresh.
+    it("reports the expiry and scope of the token a reactive refresh verified", async () => {
+      const oldExpiry = new Date(Date.now() + 3_600_000).toISOString();
+      const newExpiry = new Date(Date.now() + 7_200_000).toISOString();
+      await persistFreshOAuth({
+        access_token: "at",
+        refresh_token: "rt",
+        expires_at: oldExpiry,
+        scope: "old-scope",
+      });
+      probeState.triggerRefresh = true;
+      probeState.refreshExtra = { expires_at: newExpiry, scope: "new-scope" };
+
+      expect(await runStatus(true)).toBe(0);
+      expect(lastJson()).toMatchObject({ expires_at: newExpiry, scope: "new-scope" });
     });
   });
 });

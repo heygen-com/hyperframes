@@ -18,12 +18,9 @@ function storeSessionKey(credential: ShareOAuth): string {
   return JSON.stringify([credential.loginId ?? "", epoch]);
 }
 
-function isLegacySession(credential: ShareOAuth): boolean {
-  return (
-    credential.loginId === undefined &&
-    credential.storeGeneration !== undefined &&
-    logoutEpochOf(credential.storeGeneration) === null
-  );
+// A fenced refresh of a grant saved before login IDs existed backfills its ID: same login, new session key.
+function isFencedNoIdGrant(credential: ShareOAuth): boolean {
+  return credential.loginId === undefined && credential.storeGeneration !== undefined;
 }
 
 interface VerifiedAccount {
@@ -144,9 +141,9 @@ async function shareCredential(
   let credential = initial;
   let preRefreshSession: string | undefined;
   if (credential.refreshable || credential.access_token === refused) {
-    const wasLegacy = isLegacySession(credential);
+    const noIdGrant = isFencedNoIdGrant(credential);
     credential = await refreshShareOAuth(credential);
-    if (wasLegacy) preRefreshSession = initialSession;
+    if (noIdGrant) preRefreshSession = initialSession;
   }
   if (credential.access_token === refused) throw loginRequired();
   return { credential, preRefreshSession };
