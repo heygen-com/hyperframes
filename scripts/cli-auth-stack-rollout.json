@@ -32,6 +32,5 @@
         { "file": "packages/cli/src/auth/devicePending.test.ts" }
       ]
     }
-  },
-  "requiredAncestors": []
+  }
 }

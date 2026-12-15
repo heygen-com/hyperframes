@@ -399,6 +399,7 @@ jobs:
 
       - name: Verify integrated CLI credential-store stack
         run: |
+          git fetch --no-tags origin +refs/heads/main:refs/gate/main
           node scripts/verify-cli-auth-stack-rollout.mjs
           cd packages/cli
           ./node_modules/.bin/vitest run \
