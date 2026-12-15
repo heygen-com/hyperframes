@@ -1429,7 +1429,6 @@ async function movSourceBytes(
       ? bytes
       : undefined;
   } catch (error) {
-    // A stop is not "not an mp4": answering undefined would let the caller go on to spawn.
     if (signal?.aborted) throw signal.reason ?? error;
     return undefined;
   }

@@ -90,10 +90,7 @@ const localPathOf = (input: string): string => {
   }
 };
 
-/**
- * Concurrent probes of the same file identity and arguments share one child. `signal` only
- * unsubscribes this caller; the child dies with its last subscriber.
- */
+// Concurrent probes of one file and args share a child; `signal` only unsubscribes the caller.
 export function runFfprobe(
   filePath: string,
   argsWithoutInput: string[],
@@ -132,7 +129,6 @@ async function runFfprobeOnce(
     throw new Error('[FFmpeg] Refusing to probe "-": stdin is not a supported input path.');
   }
 
-  // Also stops a spawn-lock retry that began before the last subscriber left.
   signal.throwIfAborted();
   // urlInputArgs lets ffprobe read playlists; render preflight walks them, a CLI probe may not have.
   // TODO(#10252): the playlist walk and proxy start take no signal, so an abort only drops their result.
@@ -154,7 +150,6 @@ async function runFfprobeOnce(
   const routed = proxying && (await proxying);
   try {
     signal.throwIfAborted();
-    // Pre-spawn work above holds no slot: a slot is held exactly while a child lives.
     const releaseSlot = await ffprobeSlots.acquire(signal);
     try {
       return await spawnFfprobe(
@@ -1758,8 +1753,6 @@ function setBoundedKeyframeCache(cacheKey: string, entry: KeyframeCacheEntry): v
 /**
  * Checks keyframe intervals in a video stream; intervals over the threshold below flag `isProblematic`.
  * Pass the stream's own duration/start (not the container's), which can overstate a single-keyframe GOP.
- * A cached analysis answers only while the file's identity is unchanged, so a replaced file in a warm
- * process is analyzed again; a file without an identity is never cached.
  */
 export async function analyzeKeyframeIntervals(
   filePath: string,
@@ -1775,8 +1768,6 @@ export async function analyzeKeyframeIntervals(
   const cached = keyframeCache.get(cacheKey);
   if (identity !== null && cached?.identity === identity) {
     if ("value" in cached) return cached.value!;
-    // A signal-less in-flight analysis cannot be cancelled by a signal caller's abort, so signal
-    // callers start their own and share only the probe underneath.
     if (!signal && cached.promise) return cached.promise;
   }
 
