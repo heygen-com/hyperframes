@@ -1472,6 +1472,7 @@ async function compilePlanComposition(
         workDir,
         cfg,
         log,
+        signal: abortSignal,
         compositionVideos: composition.videos,
         html: probeResult.compiled.html,
         options: { width, height, fps: job.config.fps, variables: job.config.variables },
@@ -1759,6 +1760,7 @@ export async function buildLocalExecutionPlan(
           variables: config.variables,
           cfg: { ...cfg, forceScreenshot, forceScreenshotExplicitlyOptedOut: !forceScreenshot },
           log,
+          ...(c.abortSignal && { signal: c.abortSignal }),
         }).finally(() => logPlanStage(log, "frame-cost", stageStarted))
       : undefined,
   ]);
@@ -1813,6 +1815,7 @@ export async function buildLocalExecutionPlan(
         planDir,
         chunks,
         fps: { num: config.fps, den: 1 },
+        ...(c.abortSignal && { signal: c.abortSignal }),
       });
       logPlanStage(log, "audio-slices", stageStarted);
     }
