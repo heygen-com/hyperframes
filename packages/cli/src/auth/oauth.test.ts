@@ -70,8 +70,12 @@ function queuedFetch(
   }) as typeof fetch;
 }
 
+/** A sign-in that replaces whatever is stored; the account prompt has its own tests. */
 async function loginWithTokens(body: Record<string, unknown>) {
-  await startAuthorizationCodeFlow({ fetchImpl: tokenFetch(body) });
+  await startAuthorizationCodeFlow({
+    fetchImpl: tokenFetch(body),
+    confirmAccountSwitch: async () => true,
+  });
   return (await readStore()).credentials;
 }
 
@@ -816,8 +820,13 @@ describe("auth/oauth", () => {
     it("asks the sign-in page to pick the hinted workspace first", async () => {
       vi.mocked(openBrowser).mockClear();
       const body = { access_token: "new_at", expires_in: 3600 };
-      await startAuthorizationCodeFlow({ fetchImpl: tokenFetch(body), workspaceHint: "me0123" });
-      await startAuthorizationCodeFlow({ fetchImpl: tokenFetch(body) });
+      const confirmAccountSwitch = async () => true;
+      await startAuthorizationCodeFlow({
+        fetchImpl: tokenFetch(body),
+        workspaceHint: "me0123",
+        confirmAccountSwitch,
+      });
+      await startAuthorizationCodeFlow({ fetchImpl: tokenFetch(body), confirmAccountSwitch });
       const [hinted, plain] = vi.mocked(openBrowser).mock.calls.map(([url]) => new URL(url));
       expect(hinted?.searchParams.get("workspace_hint")).toBe("me0123");
       expect(plain?.searchParams.has("workspace_hint")).toBe(false);
@@ -859,6 +868,7 @@ describe("auth/oauth", () => {
       expect(credentials.user).toEqual({
         email: "jane@example.com",
         username: "jdoe",
+        owner: { type: "oauth", login_id: expect.any(String) },
       });
 
       // The unknown key is on a hidden slot — assert via the raw file.
@@ -888,8 +898,12 @@ describe("auth/oauth", () => {
 
     async function signedInAsAlice(): Promise<void> {
       await writeStore({
-        oauth: { access_token: "alice_at" },
-        user: { username: "alice", email: "alice@example.com" },
+        oauth: { access_token: "alice_at", login_id: "alice-login" },
+        user: {
+          username: "alice",
+          email: "alice@example.com",
+          owner: { type: "oauth", login_id: "alice-login" },
+        },
       });
     }
 
@@ -963,14 +977,21 @@ describe("auth/oauth", () => {
       const { credentials } = await readStore();
       expect(user.username).toBe("bob");
       expect(credentials.oauth?.access_token).toBe("new_at");
-      expect(credentials.user).toEqual(BOB);
+      expect(credentials.user).toEqual({
+        ...BOB,
+        owner: { type: "oauth", login_id: expect.any(String) },
+      });
       expect(revoked).toEqual([]);
     });
 
     it("still stores a completed browser sign-in after a background refresh of the old login or an unrelated api_key write", async () => {
       await writeStore({
         oauth: { access_token: "alice_at", refresh_token: "alice_rt", login_id: "alice-session" },
-        user: { username: "alice", email: "alice@example.com" },
+        user: {
+          username: "alice",
+          email: "alice@example.com",
+          owner: { type: "oauth", login_id: "alice-session" },
+        },
       });
       const fetchWithBackgroundWrites = (async (
         url: string | URL | Request,
@@ -1052,8 +1073,8 @@ describe("auth/oauth", () => {
 
     it("asks nothing when only the email names the same account, in another case", async () => {
       await writeStore({
-        oauth: { access_token: "alice_at" },
-        user: { email: "alice@example.com" },
+        oauth: { access_token: "alice_at", login_id: "alice-login" },
+        user: { email: "alice@example.com", owner: { type: "oauth", login_id: "alice-login" } },
       });
       const confirmAccountSwitch = vi.fn(async () => false);
 
@@ -1113,6 +1134,47 @@ describe("auth/oauth", () => {
       expect(revoked).toEqual(["new_at", "new_rt"]);
     });
 
+    // fails without the fix: the prompt named the account of an OAuth sign-in that keep-key logout removed.
+    it("asks before replacing a key whose account is unknown after keep-key logout (T10)", async () => {
+      await writeStore({
+        api_key: "hg_key",
+        api_key_id: "key-1",
+        user: { email: "key@example.com", owner: { type: "api_key", api_key_id: "key-1" } },
+      });
+      await persistVerifiedOAuthSession(
+        { access_token: "alice_at" },
+        { email: "alice@example.com" },
+        await storeGeneration(),
+      );
+      const { clearOAuth } = await import("./store.js");
+      expect(await clearOAuth()).toBe("cleared");
+
+      await expect(startAuthorizationCodeFlow({ fetchImpl: signInAs(BOB) })).rejects.toThrow(
+        /could not be confirmed.*bob@example\.com.*in a terminal to confirm the switch/s,
+      );
+      expect((await readStore()).credentials).toMatchObject({ api_key: "hg_key" });
+      expect((await readStore()).credentials.oauth).toBeUndefined();
+      expect(revoked).toEqual(["new_at", "new_rt"]);
+
+      const confirmAccountSwitch = vi.fn(async () => true);
+      await startAuthorizationCodeFlow({ fetchImpl: signInAs(BOB), confirmAccountSwitch });
+      expect(confirmAccountSwitch).toHaveBeenCalledWith("an unknown account", "bob@example.com");
+    });
+
+    // fails without the fix: an older profile with no owner was trusted as the stored account.
+    it("asks before replacing a login whose profile records no owner (T11)", async () => {
+      await writeStore({
+        oauth: { access_token: "alice_at" },
+        user: { username: "bob", email: "bob@example.com" },
+      });
+
+      await expect(startAuthorizationCodeFlow({ fetchImpl: signInAs(BOB) })).rejects.toThrow(
+        /could not be confirmed/,
+      );
+      expect((await readStore()).credentials.oauth?.access_token).toBe("alice_at");
+      expect(revoked).toEqual(["new_at", "new_rt"]);
+    });
+
     it("stores a first sign-in with its account, without asking", async () => {
       const confirmAccountSwitch = vi.fn(async () => false);
 
@@ -1121,7 +1183,10 @@ describe("auth/oauth", () => {
       const { credentials } = await readStore();
       expect(confirmAccountSwitch).not.toHaveBeenCalled();
       expect(credentials.oauth?.access_token).toBe("new_at");
-      expect(credentials.user).toEqual(BOB);
+      expect(credentials.user).toEqual({
+        ...BOB,
+        owner: { type: "oauth", login_id: expect.any(String) },
+      });
     });
   });
 
@@ -1158,6 +1223,7 @@ describe("auth/oauth", () => {
       expect(onDisk.user).toEqual({
         email: "new@example.com",
         future_user_field: "keep-user",
+        owner: { type: "oauth", login_id: expect.any(String) },
       });
       expect(onDisk.future_root_field).toEqual({ keep: true });
     });
@@ -1200,7 +1266,10 @@ describe("auth/oauth", () => {
         access_token: "device-at",
         refresh_token: "device-rt",
       });
-      expect(onDisk.user).toEqual({ email: "new@example.com" });
+      expect(onDisk.user).toEqual({
+        email: "new@example.com",
+        owner: { type: "oauth", login_id: expect.any(String) },
+      });
     });
 
     it("polls pending and slow_down responses without persisting before identity verification", async () => {

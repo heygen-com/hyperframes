@@ -5,7 +5,10 @@ const mocks = vi.hoisted(() => ({
   refresh: vi.fn(),
   user: vi.fn(),
 }));
-vi.mock("../auth/resolver.js", () => ({ resolveCredential: mocks.resolve }));
+vi.mock("../auth/resolver.js", async (orig) => ({
+  ...(await orig<typeof import("../auth/resolver.js")>()),
+  resolveCredential: mocks.resolve,
+}));
 vi.mock("../auth/oauth.js", () => ({ refreshTokens: mocks.refresh }));
 vi.mock("../auth/client.js", () => ({
   apiBaseUrl: () => "https://api.heygen.com",
@@ -112,17 +115,45 @@ describe("share OAuth identity", () => {
     await expect(auth.access()).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
   });
 
-  it("does not let a delayed legacy refresh overwrite a newer binding established concurrently for the same owner", async () => {
-    const auth = createShareAccess(true);
-    let releaseFirstUser!: () => void;
-    const firstUserGate = new Promise<void>((r) => {
-      releaseFirstUser = r;
+  /** A gate the next profile check waits on, and a promise that says it started. */
+  function holdNextProfileCheck() {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
     });
-    let firstUserEntered!: () => void;
-    const waitingForFirstUser = new Promise<void>((r) => {
-      firstUserEntered = r;
+    let entered!: () => void;
+    const started = new Promise<void>((r) => {
+      entered = r;
     });
+    mocks.user.mockImplementationOnce(async () => {
+      entered();
+      await gate;
+      return { username: "owner", email: "owner@example.com" };
+    });
+    return { release, started };
+  }
 
+  const noIdGrant = (token: string) => ({
+    ...oauth(token),
+    refresh_token: "rt-1",
+    storeGeneration: "epoch-1/write-2:aaaa",
+  });
+  const login1 = (token: string) => ({
+    ...oauth(token),
+    loginId: "login-1",
+    storeGeneration: "epoch-1/write-3:bbbb",
+  });
+  const backfillTo = (loginId: string, token: string) =>
+    mocks.refresh.mockImplementationOnce(
+      async (_rt: string, opts?: { onPersisted?: (gen: string) => void }) => {
+        opts?.onPersisted?.("epoch-1/write-3:bbbb");
+        return { access_token: token, refresh_token: "rt-2", login_id: loginId };
+      },
+    );
+
+  // fails without the fix: a call that started later bound first, and the delayed one then overwrote it.
+  it("checks a later call against the binding the call before it left", async () => {
+    const auth = createShareAccess(true);
     mocks.resolve
       .mockResolvedValueOnce({
         ...oauth("legacy-old"),
@@ -131,45 +162,100 @@ describe("share OAuth identity", () => {
         storeGeneration: "legacy:aaaa",
       })
       .mockResolvedValueOnce({
-        ...oauth("newer-same-owner"),
-        loginId: "login-2",
-        storeGeneration: "epoch-2/write-1:cccc",
-      })
-      .mockResolvedValueOnce({
-        ...oauth("newer-same-owner"),
+        ...oauth("newer"),
         loginId: "login-2",
         storeGeneration: "epoch-2/write-1:cccc",
       });
-    mocks.refresh.mockImplementationOnce(
-      async (_rt: string, opts?: { onPersisted?: (gen: string) => void }) => {
-        opts?.onPersisted?.("epoch-1/write-1:bbbb");
-        return { access_token: "legacy-upgraded", refresh_token: "rt-1", login_id: "login-1" };
-      },
-    );
-    mocks.user
-      .mockImplementationOnce(async () => {
-        firstUserEntered();
-        await firstUserGate;
-        return { username: "owner", email: "owner@example.com" };
-      })
-      .mockResolvedValue({ username: "owner", email: "owner@example.com" });
+    backfillTo("login-1", "legacy-upgraded");
+    const held = holdNextProfileCheck();
 
-    const delayedLegacy = auth.access();
-    await waitingForFirstUser;
+    const first = auth.access();
+    await held.started;
+    const second = auth.access();
+    expect(mocks.resolve).toHaveBeenCalledTimes(1);
+    held.release();
 
-    // Concurrent access binds login-2 for the same owner while delayedLegacy awaits profile check.
-    await expect(auth.access()).resolves.toMatchObject({
-      owner: "owner",
-      token: "newer-same-owner",
+    await expect(first).resolves.toMatchObject({ token: "legacy-upgraded" });
+    await expect(second).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+  });
+
+  // fails without the fix: the second call read the backfilled ID while the first still held the no-ID binding.
+  it("lets a call that starts during a backfill's profile check use the backfilled login (T1)", async () => {
+    const auth = createShareAccess(true);
+    mocks.resolve.mockResolvedValueOnce(noIdGrant("no-id-old"));
+    await auth.access();
+
+    mocks.resolve
+      .mockResolvedValueOnce({ ...noIdGrant("no-id-old"), refreshable: true })
+      .mockResolvedValueOnce(login1("backfilled"))
+      .mockResolvedValueOnce({
+        ...oauth("other"),
+        loginId: "login-2",
+        storeGeneration: "epoch-1/write-4:dddd",
+      });
+    backfillTo("login-1", "backfilled");
+    const held = holdNextProfileCheck();
+    const first = auth.access();
+    await held.started;
+    const second = auth.access();
+    held.release();
+
+    await expect(first).resolves.toMatchObject({ token: "backfilled" });
+    await expect(second).resolves.toMatchObject({ token: "backfilled" });
+    await expect(auth.access()).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+  });
+
+  // fails without the fix: after a committed backfill whose profile check failed, every call was LOGIN_CHANGED.
+  it("finishes a committed backfill on the next call after its profile check fails (T8)", async () => {
+    const auth = createShareAccess(true);
+    mocks.resolve.mockResolvedValueOnce(noIdGrant("no-id-old"));
+    await auth.access();
+
+    mocks.resolve.mockResolvedValueOnce({ ...noIdGrant("no-id-old"), refreshable: true });
+    backfillTo("login-1", "backfilled");
+    mocks.user.mockRejectedValueOnce(new Error("profile check failed: network"));
+    await expect(auth.access()).rejects.toThrow("profile check failed: network");
+
+    mocks.resolve
+      .mockResolvedValueOnce(login1("backfilled"))
+      .mockResolvedValueOnce(login1("backfilled"));
+    await expect(auth.access()).resolves.toMatchObject({ token: "backfilled" });
+    await expect(auth.access()).resolves.toMatchObject({ token: "backfilled" });
+  });
+
+  it("refuses a different sign-in that lands before the backfill is finished (T9)", async () => {
+    const auth = createShareAccess(true);
+    mocks.resolve.mockResolvedValueOnce(noIdGrant("no-id-old"));
+    await auth.access();
+
+    mocks.resolve.mockResolvedValueOnce({ ...noIdGrant("no-id-old"), refreshable: true });
+    backfillTo("login-1", "backfilled");
+    mocks.user.mockRejectedValueOnce(new Error("profile check failed: network"));
+    await expect(auth.access()).rejects.toThrow("profile check failed: network");
+
+    mocks.resolve.mockResolvedValueOnce({
+      ...oauth("other"),
+      loginId: "login-2",
+      storeGeneration: "epoch-1/write-4:dddd",
     });
+    await expect(auth.access()).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+    mocks.resolve.mockResolvedValueOnce(login1("backfilled"));
+    await expect(auth.access()).resolves.toMatchObject({ token: "backfilled" });
+  });
 
-    // Resuming delayedLegacy must fail closed and leave login-2 as the bound session.
-    releaseFirstUser();
-    await expect(delayedLegacy).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
-    await expect(auth.access()).resolves.toMatchObject({
-      owner: "owner",
-      token: "newer-same-owner",
-    });
+  it("finishes a committed backfill only when the owner check passes", async () => {
+    const auth = createShareAccess(true);
+    mocks.resolve.mockResolvedValueOnce(noIdGrant("no-id-old"));
+    await auth.access();
+
+    mocks.resolve.mockResolvedValueOnce({ ...noIdGrant("no-id-old"), refreshable: true });
+    backfillTo("login-1", "backfilled");
+    mocks.user.mockRejectedValueOnce(new Error("profile check failed: network"));
+    await expect(auth.access()).rejects.toThrow("profile check failed: network");
+
+    mocks.resolve.mockResolvedValueOnce(login1("backfilled"));
+    mocks.user.mockResolvedValueOnce({ username: "someone-else", email: "x@example.com" });
+    await expect(auth.access()).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
   });
 
   it("keeps a bound no-ID grant across its own refresh after an API-key save set the epoch", async () => {

@@ -45,7 +45,7 @@ import { startLoopback } from "./loopback.js";
 import { openBrowser } from "./browser.js";
 import { scrubCredentials } from "./scrub.js";
 import { ACCOUNT_REQUEST_TIMEOUT_MS, AuthClient, type UserInfo } from "./client.js";
-import { userDisplayName, withUserInfo } from "./user.js";
+import { currentFileOwner, profileFor, userDisplayName, withUserInfo } from "./user.js";
 import { credentialPath } from "./paths.js";
 import { explainNetworkFailure } from "../utils/networkFailure.js";
 import {
@@ -250,23 +250,41 @@ async function accountToStore(tokens: OAuthTokens, opts: AuthorizeFlowOptions): 
       `HeyGen could not confirm the account for this sign-in, so nothing was saved. ${(err as Error).message}`,
     );
   }
-  const stored = await storedAccount();
-  if (!stored || sameAccount(stored, user)) return user;
-  const from = userDisplayName(stored) ?? "(unknown user)";
-  const to = userDisplayName(toStoredUserInfo(user)) ?? "(unknown user)";
-  if (await opts.confirmAccountSwitch?.(from, to)) return user;
+  const current = await currentAccount();
+  if (current === "none") return user;
+  if (current !== "unknown" && sameAccount(current, user)) return user;
+  await confirmSwitch(current, toStoredUserInfo(user), opts.confirmAccountSwitch);
+  return user;
+}
+
+async function confirmSwitch(
+  current: StoredUserInfo | "unknown",
+  next: StoredUserInfo,
+  confirm: AuthorizeFlowOptions["confirmAccountSwitch"],
+): Promise<void> {
+  const to = userDisplayName(next) ?? "(unknown user)";
+  if (current === "unknown") {
+    if (await confirm?.("an unknown account", to)) return;
+    throw new Error(
+      `This computer has a saved login whose account could not be confirmed, so the sign-in for ${to} was not saved and that login was kept. Run \`hyperframes auth login\` again in a terminal to confirm the switch.`,
+    );
+  }
+  const from = userDisplayName(current) ?? "(unknown user)";
+  if (await confirm?.(from, to)) return;
   throw new Error(
     `This sign-in is for ${to}, but this computer is signed in as ${from}, and that login was kept. To switch accounts, run \`hyperframes auth logout\` and then \`hyperframes auth login\`.`,
   );
 }
 
-/** The stored account, when its record names one to compare against. */
-async function storedAccount(): Promise<StoredUserInfo | undefined> {
-  const user = await readStore().then(
-    ({ credentials }) => credentials.user,
+/** The account of the credential saved now: "none" with no credential, "unknown" when no owned profile names it. */
+async function currentAccount(): Promise<StoredUserInfo | "none" | "unknown"> {
+  const credentials = await readStore().then(
+    (store) => store.credentials,
     () => undefined,
   );
-  return user?.username || user?.email ? user : undefined;
+  if (!credentials?.oauth && !credentials?.api_key) return "none";
+  const profile = profileFor(credentials, currentFileOwner(credentials));
+  return profile?.username || profile?.email ? profile : "unknown";
 }
 
 function sameAccount(stored: StoredUserInfo, fresh: UserInfo): boolean {
@@ -922,17 +940,13 @@ export async function persistVerifiedOAuthSession(
 ): Promise<string> {
   const loginId = randomUUID();
   const fence = oauthSignInFence(expected ?? (await storeGeneration()), opts.priorOAuth);
-  await updateStore(
-    fence,
-    (read) => verifiedSession({ ...tokens, login_id: loginId }, user, read),
-    undefined,
-    opts,
-  );
+  await updateStore(fence, (read) => verifiedSession(tokens, loginId, user, read), undefined, opts);
   return loginId;
 }
 
 async function verifiedSession(
   tokens: OAuthTokens,
+  loginId: string,
   user: StoredUserInfo,
   read: () => Promise<{ credentials: Credentials }>,
 ): Promise<Credentials> {
@@ -943,11 +957,9 @@ async function verifiedSession(
     credentials = {};
   }
   return withUserInfo(
-    {
-      ...credentials,
-      oauth: { ...tokens, ...oauthIdentity() },
-    },
+    { ...credentials, oauth: { ...tokens, login_id: loginId, ...oauthIdentity() } },
     user,
+    { type: "oauth", login_id: loginId },
   );
 }
 

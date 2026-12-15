@@ -36,7 +36,6 @@ import {
   assertOAuthConfiguredOrExit,
   isAuthError,
   isHeaderSafe,
-  isUserInfoEmpty,
   readStoreSnapshotOrCorrupt,
   revokeTokens,
   persistVerifiedOAuthSession,
@@ -54,6 +53,7 @@ import {
   type IssuedDeviceAuthorization,
   type UserInfo,
 } from "../../auth/index.js";
+import { withUserInfo } from "../../auth/user.js";
 import type { OAuthTokens } from "../../auth/store.js";
 import { telemetryIdentity } from "../../auth/telemetryIdentity.js";
 import { c } from "../../ui/colors.js";
@@ -361,19 +361,11 @@ async function runApiKeyLogin(inlineKey: string): Promise<void> {
     } catch {
       existing = {};
     }
-    const next: Credentials = { ...existing, api_key: key, api_key_id: randomUUID() };
-    if (isUserInfoEmpty(storedUser)) {
-      delete next.user;
-    } else {
-      next.user = {
-        ...existing.user,
-        email: storedUser.email,
-        first_name: storedUser.first_name,
-        last_name: storedUser.last_name,
-        username: storedUser.username,
-      };
-    }
-    return next;
+    const apiKeyId = randomUUID();
+    return withUserInfo({ ...existing, api_key: key, api_key_id: apiKeyId }, storedUser, {
+      type: "api_key",
+      api_key_id: apiKeyId,
+    });
   });
   const identity = userDisplayName(storedUser) ?? "(unknown user)";
   console.log(c.success(`✓ API key saved. Authenticated as ${terminalText(identity)}.`));

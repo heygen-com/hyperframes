@@ -1744,7 +1744,9 @@ const STACK_FILES = {
   "packages/cli/src/commands/auth/logout.ts": "export function isNewOrAmbiguousApiKey() {}\n",
   "packages/cli/src/cloud/index.continuity.test.ts": "// ok\n",
   "packages/cli/src/auto/ask.continuity.test.ts": "// ok\n",
-  "packages/cli/src/share/auth.ts": "export const preRefreshSession = true;\n",
+  "packages/cli/src/share/auth.ts": "interface CommittedBackfill {}\n",
+  "packages/cli/src/auth/user.ts": "export function profileFor() {}\n",
+  "packages/cli/src/auth/resolver.ts": "export function applyRefreshedOAuth() {}\n",
   "packages/cli/src/commands/auth/status.ts": "export const expectedLoginId = true;\n",
   "packages/cli/src/heygen/plan.ts": "export function buildAuthHeaders() {}\n",
   "packages/cli/src/auth/devicePending.ts":

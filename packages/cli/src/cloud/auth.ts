@@ -18,11 +18,11 @@ import { ErrLoginExpired } from "../auth/errors.js";
 import { refreshTokens } from "../auth/oauth.js";
 import {
   afterRefreshFailure,
+  applyRefreshedOAuth,
   resolveCredential,
   type RefreshRecoveryPrior,
   type ResolvedCredential,
 } from "../auth/resolver.js";
-import type { OAuthTokens } from "../auth/store.js";
 
 export interface RefreshIfNeededOptions {
   /** Explicit opt-in: allow falling back to a shell env API key on same-grant refusal. Defaults to false. */
@@ -67,22 +67,6 @@ function priorOf(credential: Extract<ResolvedCredential, { type: "oauth" }>): Re
   };
 }
 
-function applyRefreshedOAuth(
-  credential: Extract<ResolvedCredential, { type: "oauth" }>,
-  fresh: OAuthTokens,
-  nextGeneration: string | undefined,
-): ResolvedCredential {
-  return {
-    ...credential,
-    access_token: fresh.access_token,
-    expires_at: parseDateOrUndef(fresh.expires_at),
-    refreshable: false,
-    ...(fresh.refresh_token ? { refresh_token: fresh.refresh_token } : {}),
-    ...(fresh.login_id ? { loginId: fresh.login_id } : {}),
-    ...(nextGeneration ? { storeGeneration: nextGeneration } : {}),
-  };
-}
-
 async function refreshOAuthCredential(
   credential: Extract<ResolvedCredential, { type: "oauth" }>,
   opts: RefreshIfNeededOptions,
@@ -115,12 +99,6 @@ export async function refreshIfNeeded(
   if (credential.type !== "oauth") return credential;
   if (!credential.refreshable || !credential.refresh_token) return credential;
   return await refreshOAuthCredential(credential, opts);
-}
-
-function parseDateOrUndef(value: string | undefined): Date | undefined {
-  if (!value) return undefined;
-  const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? undefined : d;
 }
 
 /**

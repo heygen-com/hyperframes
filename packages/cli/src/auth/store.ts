@@ -41,7 +41,7 @@ const KNOWN_OAUTH_KEYS = new Set([
   "login_id",
 ]);
 /** Keys this CLI version models inside the `user` sub-object. */
-const KNOWN_USER_KEYS = new Set(["email", "first_name", "last_name", "username"]);
+const KNOWN_USER_KEYS = new Set(["email", "first_name", "last_name", "username", "owner"]);
 
 export interface OAuthTokens {
   access_token: string;
@@ -66,11 +66,17 @@ export interface OAuthTokens {
  * (a pre-this-change login) is fully backwards-compatible. Mirrors the
  * `user` block heygen-cli writes — see `internal/auth/user_store.go`.
  */
+/** The credential whose sign-in wrote a `user` block; a block without one belongs to nobody. */
+export type ProfileOwner =
+  | { type: "api_key"; api_key_id: string }
+  | { type: "oauth"; login_id: string };
+
 export interface StoredUserInfo {
   email?: string;
   first_name?: string;
   last_name?: string;
   username?: string;
+  owner?: ProfileOwner;
   /** Unknown/future keys captured for cross-CLI round-trip. */
   [UNKNOWN]?: Record<string, unknown>;
 }
@@ -836,9 +842,19 @@ function parseUser(raw: unknown): StoredUserInfo {
   const obj = asJsonObject(raw, "user");
   const out: StoredUserInfo = {};
   assignOptionalStrings(out, obj, USER_OPTIONAL);
+  const owner = parseProfileOwner(obj["owner"]);
+  if (owner) out.owner = owner;
   const unknownUser = collectUnknown(obj, KNOWN_USER_KEYS);
   if (unknownUser) out[UNKNOWN] = unknownUser;
   return out;
+}
+
+function parseProfileOwner(raw: unknown): ProfileOwner | undefined {
+  const { type, api_key_id, login_id } = (raw ?? {}) as Record<string, unknown>;
+  const id = type === "api_key" ? api_key_id : login_id;
+  if (typeof id !== "string" || id === "") return undefined;
+  if (type === "api_key") return { type, api_key_id: id };
+  return type === "oauth" ? { type, login_id: id } : undefined;
 }
 
 /** Narrow `raw` to a plain JSON object or throw a labelled error. */
@@ -962,6 +978,7 @@ function serializeUser(u: StoredUserInfo): Record<string, unknown> {
   if (u.first_name) user["first_name"] = u.first_name;
   if (u.last_name) user["last_name"] = u.last_name;
   if (u.username) user["username"] = u.username;
+  if (u.owner) user["owner"] = { ...u.owner };
   return user;
 }
 
