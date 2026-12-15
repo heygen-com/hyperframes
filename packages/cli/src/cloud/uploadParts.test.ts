@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -46,12 +47,11 @@ beforeEach(async () => {
     const cutAt = cutOnce.delete(part) ? 100 : cutAfterMs;
     const paced = throttle || cutAt !== undefined;
     let size = 0;
-    let ended = false;
     let serverCut = false;
     const startedAt = Date.now();
     req.on("error", () => undefined);
-    req.on("close", () => {
-      if (!ended && !serverCut) abortedParts.push(part);
+    res.on("close", () => {
+      if (!res.writableEnded && !serverCut) abortedParts.push(part);
     });
     req.on("data", (chunk: Buffer) => {
       size += chunk.length;
@@ -68,7 +68,6 @@ beforeEach(async () => {
       );
     });
     req.on("end", () => {
-      ended = true;
       const finish = () => {
         if (res.destroyed) return;
         received.set(part, size);
@@ -275,6 +274,7 @@ describe("a big file goes up in parts", () => {
   // Two renders of projects sharing one video, started together: the second picked up the first's saved upload while
   // it was live, and the first to complete closed it for the other.
   it("two parallel sends of one file each finish on their own upload", async () => {
+    const sender = new AsyncLocalStorage<"first" | "second">();
     const open = new Set<string>();
     let made = 0;
     let firstHeld = false;
@@ -300,6 +300,10 @@ describe("a big file goes up in parts", () => {
     };
     const shared = cloud();
     shared.mocks.createAssetUpload.mockImplementation(async () => {
+      if (sender.getStore() === "second") {
+        firstLiveWhenSecondCreated = open.has("mp1");
+        releaseFirst();
+      }
       const id = `mp${++made}`;
       open.add(id);
       return {
@@ -313,6 +317,7 @@ describe("a big file goes up in parts", () => {
       };
     });
     shared.mocks.listAssetUploadParts.mockImplementation(async (args?: unknown) => {
+      if (sender.getStore() === "second") releaseFirst();
       live((args as { multipart_upload_id: string }).multipart_upload_id);
       return { parts: [] };
     });
@@ -333,31 +338,19 @@ describe("a big file goes up in parts", () => {
         status: "processing" as const,
       };
     });
-    const secondClient = {
-      ...shared.mocks,
-      createAssetUpload: async (args?: unknown) => {
-        firstLiveWhenSecondCreated = open.has("mp1");
-        releaseFirst();
-        return shared.mocks.createAssetUpload(args);
-      },
-      listAssetUploadParts: async (args?: unknown) => {
-        releaseFirst();
-        return shared.mocks.listAssetUploadParts(args);
-      },
-    } as unknown as HyperframesCloudClient;
     const file = bigFile(FILE_BYTES);
-    const send = (client: HyperframesCloudClient) =>
+    const send = () =>
       uploadAssetViaDirectUpload({
-        client,
+        client: shared.client,
         ...file,
         filename: "big.mp4",
         contentType: "video/mp4",
       });
 
     try {
-      const first = send(shared.client);
+      const first = sender.run("first", send);
       await Promise.race([firstInFlight, first]);
-      const second = send(secondClient);
+      const second = sender.run("second", send);
 
       await expect(Promise.all([first, second])).resolves.toHaveLength(2);
       expect(firstLiveWhenSecondCreated).toBe(true);
