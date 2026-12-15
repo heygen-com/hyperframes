@@ -91,22 +91,22 @@ async function warmProcess(
   // Query descendants only while `warm.child` is still alive: after exit, Windows may reuse `pid`
   // or leave unrelated orphans pointing at it. Recorded Chrome entries keep start times so teardown
   // never kills a reused PID even on failure paths.
-  onCleanup(() => {
+  onCleanup(async () => {
     const targets = new Map<number, OwnedTestProcess>();
-    for (const entry of [...chrome, ...(warmAlive() ? testOwnedDescendants(pid) : [])]) {
+    for (const entry of [...chrome, ...(warmAlive() ? await testOwnedDescendants(pid) : [])]) {
       if (!cleared.has(entry.pid)) targets.set(entry.pid, entry);
     }
     return stopTestProcesses(warm.child, [...targets.values()]);
   });
-  await waitForTestCondition(() => {
+  await waitForTestCondition(async () => {
     if (!warmAlive()) return false;
-    chrome = testOwnedDescendants(pid, CHROME);
+    chrome = await testOwnedDescendants(pid, CHROME);
     return chrome.length > 0;
   }, 30_000);
   const serving = () =>
     existsSync(join(dir, ".hyperframes")) && readdirSync(join(dir, ".hyperframes")).length > 0;
-  const chromeGone = () => {
-    const gone = testOwnedProcessesGone(chrome);
+  const chromeGone = async () => {
+    const gone = await testOwnedProcessesGone(chrome);
     if (gone) {
       for (const entry of chrome) cleared.add(entry.pid);
     }
@@ -172,7 +172,10 @@ it.concurrent("serves a check that prints what a cold check prints, then exits w
   const warm = await warmProcess(onTestFinished, dir, env);
   const served = client(onTestFinished, dir, env);
   expect(await served.done).toBe(0);
-  await waitForTestCondition(() => !testProcessIsAlive(warm.pid) && warm.chromeGone(), 10_000);
+  await waitForTestCondition(
+    async () => !testProcessIsAlive(warm.pid) && (await warm.chromeGone()),
+    10_000,
+  );
 
   const cold = run(onTestFinished, [join(here, "cli.ts"), "check", dir, ...CHECK_ARGS], env);
   expect(await cold.done, `${cold.stdout()}\n${cold.stderr()}`).toBe(0);
@@ -192,7 +195,10 @@ it.concurrent("keeps waiting after a connection that sends no request, then serv
   const served = client(onTestFinished, dir, env);
   expect(await served.done).toBe(0);
   expect(served.stdout()).not.toContain("NOT SERVED");
-  await waitForTestCondition(() => !testProcessIsAlive(warm.pid) && warm.chromeGone(), 10_000);
+  await waitForTestCondition(
+    async () => !testProcessIsAlive(warm.pid) && (await warm.chromeGone()),
+    10_000,
+  );
 }, 120_000);
 
 it.concurrent("takes its Chrome with it when the warm process is killed", async ({
@@ -216,7 +222,10 @@ it.concurrent("stops with its Chrome when the client is killed mid-check", async
   const served = client(onTestFinished, dir, env);
   await waitForTestCondition(warm.serving, 30_000);
   served.child.kill("SIGKILL");
-  await waitForTestCondition(() => !testProcessIsAlive(warm.pid) && warm.chromeGone(), 10_000);
+  await waitForTestCondition(
+    async () => !testProcessIsAlive(warm.pid) && (await warm.chromeGone()),
+    10_000,
+  );
 }, 60_000);
 
 it.concurrent("exits with its Chrome after its idle window", async ({ onTestFinished }) => {
@@ -226,7 +235,10 @@ it.concurrent("exits with its Chrome after its idle window", async ({ onTestFini
     privateEnv(onTestFinished),
     10_000,
   );
-  await waitForTestCondition(() => !testProcessIsAlive(warm.pid) && warm.chromeGone(), 30_000);
+  await waitForTestCondition(
+    async () => !testProcessIsAlive(warm.pid) && (await warm.chromeGone()),
+    30_000,
+  );
 }, 60_000);
 
 // The wrapper's name does not match CHROME, so only the real Chrome it starts 3 s late counts as started.
@@ -239,7 +251,10 @@ it.skipIf(process.platform === "win32").concurrent(
     writeFileSync(slow, `#!/bin/sh\nsleep 3\nexec '${real}' "$@"\n`, { mode: 0o755 });
     const env = { ...privateEnv(onTestFinished), HYPERFRAMES_BROWSER_PATH: slow };
     const warm = await warmProcess(onTestFinished, project(onTestFinished), env, 1_000);
-    await waitForTestCondition(() => !testProcessIsAlive(warm.pid) && warm.chromeGone(), 30_000);
+    await waitForTestCondition(
+      async () => !testProcessIsAlive(warm.pid) && (await warm.chromeGone()),
+      30_000,
+    );
   },
   60_000,
 );
@@ -253,7 +268,10 @@ it.concurrent("declines a client whose environment differs, and exits for the ne
   const declined = client(onTestFinished, dir, { ...env, HF_WARM_TEST_EXTRA: "1" });
   expect(await declined.done).toBe(0);
   expect(declined.stdout()).toBe("NOT SERVED\n");
-  await waitForTestCondition(() => !testProcessIsAlive(warm.pid) && warm.chromeGone(), 10_000);
+  await waitForTestCondition(
+    async () => !testProcessIsAlive(warm.pid) && (await warm.chromeGone()),
+    10_000,
+  );
 }, 60_000);
 
 it.concurrent("leaves a second client to run cold while it serves the first", async ({
@@ -269,7 +287,10 @@ it.concurrent("leaves a second client to run cold while it serves the first", as
   expect(await second.done).toBe(0);
   expect(second.stdout()).toBe("NOT SERVED\n");
   first.child.kill("SIGKILL");
-  await waitForTestCondition(() => !testProcessIsAlive(warm.pid) && warm.chromeGone(), 10_000);
+  await waitForTestCondition(
+    async () => !testProcessIsAlive(warm.pid) && (await warm.chromeGone()),
+    10_000,
+  );
 }, 60_000);
 
 it.concurrent("declines a request whose proof is wrong, then still serves a genuine client", async ({
@@ -283,7 +304,10 @@ it.concurrent("declines a request whose proof is wrong, then still serves a genu
   const served = client(onTestFinished, dir, env);
   expect(await served.done).toBe(0);
   expect(served.stdout()).not.toContain("NOT SERVED");
-  await waitForTestCondition(() => !testProcessIsAlive(warm.pid) && warm.chromeGone(), 10_000);
+  await waitForTestCondition(
+    async () => !testProcessIsAlive(warm.pid) && (await warm.chromeGone()),
+    10_000,
+  );
 }, 120_000);
 
 it.concurrent("sends an impostor that cannot prove the token nothing but its nonce, and runs cold", async ({
