@@ -109,7 +109,7 @@ export class HttpAsker implements Asker {
     let credential = await refreshIfNeeded(await resolveCredential(), { envFallback: true });
     for (const retry of [false, true]) {
       if (retry) {
-        const refreshed = await forceRefreshCredentials(credential, { envFallback: true });
+        const refreshed = await forceRefreshCredentials(credential);
         if (!refreshed) break;
         credential = refreshed;
       }

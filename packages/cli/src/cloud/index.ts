@@ -51,7 +51,7 @@ async function refreshAttemptCredential(
   const prior = state.credential;
   if (!prior || prior.type !== "oauth" || prior.source === "env_oauth") throw originalErr;
   try {
-    const refreshed = await forceRefreshCredentials(prior, { envFallback: true });
+    const refreshed = await forceRefreshCredentials(prior);
     if (!refreshed) throw originalErr;
     state.retryHeaders = buildAuthHeaders(refreshed);
   } catch {

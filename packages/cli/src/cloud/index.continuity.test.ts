@@ -109,4 +109,30 @@ describe("createCloudClient 401 retry account continuity", () => {
     expect(render).toEqual({ id: "hfr_1", status: "complete" });
     expect(renderHeaders).toEqual(["Bearer account-a-at", "Bearer account-a-refreshed"]);
   });
+
+  it("refuses to switch a bound 401 retry to HEYGEN_API_KEY when HeyGen refuses the OAuth refresh", async () => {
+    await persistFreshOAuth({ access_token: "account-a-at", refresh_token: "account-a-rt" });
+    process.env["HEYGEN_API_KEY"] = "env-key";
+
+    const apiAuthHeaders: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        const headers = new Headers(init?.headers);
+        if (url.includes("/oauth/token")) {
+          return new Response("invalid_grant", { status: 400 });
+        }
+        apiAuthHeaders.push(headers.get("authorization") ?? headers.get("x-api-key") ?? "");
+        return jsonResponse(401, { error: { message: "token revoked", code: "unauthorized" } });
+      }),
+    );
+
+    const client = await createCloudClient();
+    await expect(client.getRender({ render_id: "hfr_1" })).rejects.toMatchObject({
+      name: "HyperframesApiError",
+      status: 401,
+    });
+    expect(apiAuthHeaders).toEqual(["Bearer account-a-at"]);
+  });
 });
