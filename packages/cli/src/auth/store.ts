@@ -502,7 +502,7 @@ export async function clearUnreadableStore(path = credentialPath()): Promise<voi
 }
 
 export type LogoutSnapshot =
-  | { kind: "readable"; generation: string; store: ReadResult }
+  | { kind: "readable"; generation: string; store: ReadResult; baselineApiKey?: string }
   | { kind: "corrupt"; generation: string }
   | { kind: "unreadable" };
 
@@ -524,11 +524,22 @@ async function readLogoutRaw(path: string): Promise<LogoutSnapshot> {
   }
   const generation = generationFromRaw(raw);
   try {
-    return { kind: "readable", generation, store: parseRawStore(raw) };
+    const store = parseRawStore(raw);
+    return { kind: "readable", generation, store, baselineApiKey: store.credentials.api_key };
   } catch (err) {
     if (!(err instanceof AuthError) || err.code !== "INVALID_STORE") throw err;
     return { kind: "corrupt", generation };
   }
+}
+
+function isUnrelatedEpochOrNewKey(
+  initialGen: string,
+  initialApiKey: string | undefined,
+  lockedGen: string,
+  lockedApiKey: string | undefined,
+): boolean {
+  if (lockedApiKey !== undefined && lockedApiKey !== initialApiKey) return true;
+  return logoutEpochOf(initialGen) !== null && !sameLogoutEpoch(lockedGen, initialGen);
 }
 
 export async function pinOAuthLoginId(path = credentialPath()): Promise<LogoutSnapshot> {
@@ -541,13 +552,26 @@ export async function pinOAuthLoginId(path = credentialPath()): Promise<LogoutSn
     return initial;
   }
   const initialOAuth = initial.store.credentials.oauth;
+  const initialApiKey = initial.baselineApiKey;
   return withStoreLock(path, async () => {
     const locked = await readLogoutRaw(path);
     if (locked.kind !== "readable") throw ErrLoginChanged();
     const currentOAuth = locked.store.credentials.oauth;
-    if (!currentOAuth) return locked;
+    if (!currentOAuth) {
+      if (
+        isUnrelatedEpochOrNewKey(
+          initial.generation,
+          initialApiKey,
+          locked.generation,
+          locked.store.credentials.api_key,
+        )
+      ) {
+        throw ErrLoginChanged();
+      }
+      return { ...locked, baselineApiKey: initialApiKey };
+    }
     if (!sameOAuthSession(currentOAuth, initialOAuth)) throw ErrLoginChanged();
-    if (currentOAuth.login_id) return locked;
+    if (currentOAuth.login_id) return { ...locked, baselineApiKey: initialApiKey };
     const pinned: Credentials = {
       ...locked.store.credentials,
       oauth: { ...currentOAuth, login_id: randomUUID() },
@@ -560,6 +584,7 @@ export async function pinOAuthLoginId(path = credentialPath()): Promise<LogoutSn
       kind: "readable",
       generation: committedGen,
       store: { credentials: pinned, source: "file_json" },
+      baselineApiKey: initialApiKey,
     };
   });
 }
