@@ -8,8 +8,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isAuthError } from "./errors.js";
 import {
   clearOAuth,
+  clearUnreadableStore,
   deleteStore,
   hasPreservedUnknownData,
+  logoutEpochOf,
   readStore,
   readStoreSnapshot,
   readStoreSnapshotOrCorrupt,
@@ -620,6 +622,150 @@ describe("auth/store", () => {
     expect(await readStore(path)).toEqual({ credentials: {}, source: "absent" });
   });
 
+  it("clearUnreadableStore rethrows unexpected EIO instead of wiping the store", async () => {
+    await writeStore({ api_key: "hg_keep_on_eio" }, path);
+    const realReadFile = fs.readFile.bind(fs);
+    const spy = vi.spyOn(fs, "readFile").mockImplementation(async (target, ...rest) => {
+      if (String(target) === path) {
+        const err = new Error("simulated I/O error") as NodeJS.ErrnoException;
+        err.code = "EIO";
+        throw err;
+      }
+      return (realReadFile as (...a: unknown[]) => Promise<unknown>)(target, ...rest) as never;
+    });
+    try {
+      await expect(clearUnreadableStore(path)).rejects.toMatchObject({ code: "EIO" });
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await readStore(path)).credentials.api_key).toBe("hg_keep_on_eio");
+  });
+
+  it.skipIf(process.platform !== "linux")(
+    "reclaims a lock held by an exited unreaped zombie process on Linux without waiting",
+    async () => {
+      // Spawn a tiny Python parent that forks a child which exits immediately without being reaped (state Z).
+      const parent = spawn(
+        "python3",
+        [
+          "-c",
+          "import os, sys, time\npid = os.fork()\nif pid == 0:\n  os._exit(0)\nsys.stdout.write(str(pid) + '\\n')\nsys.stdout.flush()\ntime.sleep(30)\n",
+        ],
+        { stdio: ["ignore", "pipe", "ignore"] },
+      );
+      let zombiePid = 0;
+      try {
+        zombiePid = await new Promise<number>((resolvePid, rejectPid) => {
+          let buf = "";
+          parent.stdout.on("data", (chunk: Buffer) => {
+            buf += chunk.toString("utf8");
+            const line = buf.split("\n")[0]?.trim();
+            if (line && /^\d+$/.test(line)) resolvePid(Number(line));
+          });
+          parent.on("error", rejectPid);
+          parent.on("exit", () => rejectPid(new Error("zombie helper exited early")));
+        });
+
+        // Wait briefly for the forked child to enter state Z.
+        const deadline = Date.now() + 2000;
+        let isZombie = false;
+        while (Date.now() < deadline) {
+          const stat = await fs.readFile(`/proc/${zombiePid}/stat`, "utf8").catch(() => "");
+          const close = stat.lastIndexOf(")");
+          const state =
+            close === -1
+              ? ""
+              : stat
+                  .slice(close + 1)
+                  .trim()
+                  .split(/\s+/)[0];
+          if (state === "Z") {
+            isZombie = true;
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 15));
+        }
+        expect(isZombie).toBe(true);
+
+        await fs.writeFile(
+          `${path}.lock`,
+          await localOwner(zombiePid, "11111111-1111-4111-8111-111111111199"),
+        );
+
+        const started = await storeGeneration(path);
+        const stop = new AbortController();
+        const timer = setTimeout(() => stop.abort(new Error("waited on zombie owner")), 2000);
+        try {
+          await updateStore(started, async () => ({ api_key: "hg_after_zombie" }), path, {
+            signal: stop.signal,
+          });
+        } finally {
+          clearTimeout(timer);
+        }
+        expect((await readStore(path)).credentials.api_key).toBe("hg_after_zombie");
+      } finally {
+        parent.kill("SIGKILL");
+        await once(parent, "exit").catch(() => {});
+      }
+    },
+  );
+
+  it("clearOAuth on an absent or api-key-only store advances generation so stale sign-ins fail closed", async () => {
+    const absentBefore = await storeGeneration(path);
+    await clearOAuth(path);
+    expect(await readStore(path)).toEqual({ credentials: {}, source: "absent" });
+    expect(await storeGeneration(path)).not.toBe(absentBefore);
+    await expect(
+      updateStore(absentBefore, async () => ({ oauth: { access_token: "stale_oauth" } }), path),
+    ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+
+    await writeStore({ api_key: "hg_only" }, path);
+    const keyBefore = await storeGeneration(path);
+    await clearOAuth(path);
+    expect((await readStore(path)).credentials.api_key).toBe("hg_only");
+    expect(await storeGeneration(path)).not.toBe(keyBefore);
+    await expect(
+      updateStore(
+        keyBefore,
+        async () => ({ api_key: "hg_only", oauth: { access_token: "stale_oauth_2" } }),
+        path,
+      ),
+    ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+  });
+
+  it("mints a distinct logout epoch across corrupt, unreadable, and old-writer recovery so epochs never collide", async () => {
+    await writeStore({ api_key: "hg_v1" }, path);
+    await deleteStore(path);
+    const epochAfterDelete = logoutEpochOf(await storeGeneration(path));
+    expect(epochAfterDelete).not.toBe("0");
+
+    // Simulate an old CLI writer overwriting the file without a generation field.
+    await fs.writeFile(path, JSON.stringify({ api_key: "hg_old_writer" }), { mode: 0o600 });
+    expect(logoutEpochOf(await storeGeneration(path))).toBe("0");
+    await deleteStore(path);
+    const epochAfterOldWriter = logoutEpochOf(await storeGeneration(path));
+    expect(epochAfterOldWriter).not.toBe("0");
+    expect(epochAfterOldWriter).not.toBe(epochAfterDelete);
+
+    // Simulate corrupt JSON recovery.
+    await fs.writeFile(path, "{corrupt", { mode: 0o600 });
+    const corruptGen = await storeGeneration(path);
+    await updateStore(corruptGen, async () => null, path, { bumpLogoutEpoch: true });
+    const epochAfterCorrupt = logoutEpochOf(await storeGeneration(path));
+    expect(epochAfterCorrupt).not.toBe("0");
+    expect(epochAfterCorrupt).not.toBe(epochAfterDelete);
+    expect(epochAfterCorrupt).not.toBe(epochAfterOldWriter);
+
+    // Non-logout write preserves the epoch; another logout mints a fresh one.
+    const genBeforeApiKey = await storeGeneration(path);
+    const genAfterApiKey = await updateStore(
+      genBeforeApiKey,
+      async () => ({ api_key: "hg_after_corrupt" }),
+      path,
+    );
+    expect(logoutEpochOf(genAfterApiKey)).toBe(epochAfterCorrupt);
+  });
+
   it("clearOAuth removes the matching OAuth grant while keeping a concurrent API key and leaves a replacement OAuth login intact", async () => {
     await writeStore(
       {
@@ -1116,9 +1262,11 @@ describe("auth/store", () => {
     expect(onDisk.future_field).toBe(1);
   });
 
-  it("clearOAuth is a no-op when file is absent", async () => {
+  it("clearOAuth writes an absent tombstone with a new logout epoch when file is absent", async () => {
+    const before = await storeGeneration(path);
     await clearOAuth(path);
-    await expect(fs.access(path)).rejects.toThrow();
+    expect(await readStore(path)).toEqual({ credentials: {}, source: "absent" });
+    expect(logoutEpochOf(await storeGeneration(path))).not.toBe(logoutEpochOf(before));
   });
 
   // --- Destructive paths must not clobber preserved unknown data. ---

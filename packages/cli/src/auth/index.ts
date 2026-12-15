@@ -3,18 +3,27 @@
  * commands consume today. Internal types stay in their source files.
  */
 
-export { isAuthError } from "./errors.js";
+export { ErrInvalidStore, isAuthError } from "./errors.js";
 
 export {
   clearOAuth,
   clearUnreadableStore,
   hasPreservedUnknownData,
   isHeaderSafe,
+  pinOAuthLoginId,
   readStore,
   readStoreSnapshotOrCorrupt,
+  sameOAuthSession,
   updateStore,
 } from "./store.js";
-export type { Credentials, OAuthTokens, ReadResult, StoreFence, StoredUserInfo } from "./store.js";
+export type {
+  Credentials,
+  LogoutSnapshot,
+  OAuthTokens,
+  ReadResult,
+  StoreFence,
+  StoredUserInfo,
+} from "./store.js";
 
 export { isUserInfoEmpty, loadUserInfo, userDisplayName } from "./user.js";
 
