@@ -11,7 +11,6 @@ type Seekable = {
   seek?: (time: number, suppressEvents?: boolean) => unknown;
 };
 
-/** Every seek the runtime makes, then a report: the render's watchdog hears after each completed draw. */
 function seekStep(timeline: Seekable, t: number, suppressEvents: boolean): void {
   if (typeof timeline.totalTime === "function") timeline.totalTime(t, suppressEvents);
   else if (typeof timeline.seek === "function") timeline.seek(t, suppressEvents);
@@ -19,7 +18,6 @@ function seekStep(timeline: Seekable, t: number, suppressEvents: boolean): void 
   reportPageProgress();
 }
 
-/** Every render of one animation the runtime makes, then a report. */
 function renderStep<A extends unknown[]>(
   animation: { render: (...args: A) => unknown },
   ...args: A
