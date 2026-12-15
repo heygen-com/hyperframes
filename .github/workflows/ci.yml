@@ -1414,11 +1414,15 @@ jobs:
           if-no-files-found: error
 
   studio-e2e-walks:
-    name: "Studio: E2E walks"
+    name: "Studio: E2E walks (${{ matrix.lane }})"
     needs: [changes]
     if: needs.changes.outputs.studio == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [interactions, video]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -1473,12 +1477,12 @@ jobs:
             packages/studio/data/projects/preview-video-regression
       - name: Read the base branch's work-count ceilings
         # A ceiling may not disappear, or rise without a new reason, against the branch this PR merges into.
-        if: github.event_name == 'pull_request'
+        if: matrix.lane == 'interactions' && github.event_name == 'pull_request'
         run: bash scripts/ci/base-file.sh packages/studio/tests/e2e/perf-ceilings.json /tmp/base-perf-ceilings.json
       - name: Count the work of opening a film in Studio
         # Counts, not ms: thumbnail renders, page loads and requests do not move
         # with runner load, so perf-ceilings.json can hold them exactly.
-        if: (success() || failure()) && steps.setup_fixtures.outcome == 'success'
+        if: (success() || failure()) && matrix.lane == 'interactions' && steps.setup_fixtures.outcome == 'success'
         run: |
           set -euo pipefail
           NODE_ENV=production bun run --cwd packages/studio dev -- --port 5315 --strictPort &
@@ -1500,7 +1504,7 @@ jobs:
             packages/studio/tests/e2e/perf-ceilings.json studio-open /tmp/studio-open-counts.json \
             /tmp/base-perf-ceilings.json
       - name: Check fade handles, render selects, thumbnail connection release, trim snapping, a script-hidden backdrop and a failed preview's retry
-        if: (success() || failure()) && steps.setup_fixtures.outcome == 'success'
+        if: (success() || failure()) && matrix.lane == 'interactions' && steps.setup_fixtures.outcome == 'success'
         run: |
           set -euo pipefail
           NODE_ENV=production bun run --cwd packages/studio dev -- --port 5316 --strictPort &
@@ -1544,7 +1548,7 @@ jobs:
             node packages/studio/tests/e2e/graded-video-transitions.mjs || failed "graded video transitions"
           exit "$rc"
       - name: Measure the caret of a text edited in place
-        if: (success() || failure()) && steps.setup_fixtures.outcome == 'success'
+        if: (success() || failure()) && matrix.lane == 'interactions' && steps.setup_fixtures.outcome == 'success'
         run: |
           set -euo pipefail
           NODE_ENV=production bun run --cwd packages/studio dev -- --port 5317 --strictPort &
@@ -1563,7 +1567,7 @@ jobs:
             node packages/studio/tests/e2e/inline-text-caret.mjs
       - name: Verify paused-video sockets, picture quality and native recovery
         # Counts the undo's wait for a socket, not its total time: unpinned it is 0 ms.
-        if: (success() || failure()) && steps.setup_fixtures.outcome == 'success'
+        if: (success() || failure()) && matrix.lane == 'video' && steps.setup_fixtures.outcome == 'success'
         run: |
           set -euo pipefail
           NODE_ENV=production bun run --cwd packages/studio dev -- --port 5318 --strictPort &
@@ -1587,7 +1591,7 @@ jobs:
             OUT_DIR=/tmp/preview-video-regression \
             node packages/studio/tests/e2e/preview-video-regression.mjs
       - name: Verify a sealed preview's proxy wait gets past its preflight, and that it never keeps the keyboard
-        if: (success() || failure()) && steps.setup_fixtures.outcome == 'success'
+        if: (success() || failure()) && matrix.lane == 'video' && steps.setup_fixtures.outcome == 'success'
         run: |
           set -euo pipefail
           project=packages/studio/data/projects/sealed-proxy
@@ -1609,14 +1613,21 @@ jobs:
           STUDIO_URL="http://localhost:5319/#project/sealed-keyboard" \
             STUDIO_PROJECT_DIR="$PWD/packages/studio/data/projects/sealed-keyboard" \
             node packages/studio/tests/e2e/sealed-preview-keyboard.mjs
-      - name: Upload walk evidence
-        if: always()
+      - name: Upload walk evidence (interactions)
+        if: always() && matrix.lane == 'interactions'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: studio-e2e-walks-evidence
+          name: studio-e2e-walks-evidence-interactions
           path: |
             /tmp/studio-open-counts.json
             /tmp/inline-text-caret/*.png
+          if-no-files-found: error
+      - name: Upload walk evidence (video)
+        if: always() && matrix.lane == 'video'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: studio-e2e-walks-evidence-video
+          path: |
             /tmp/undo-socket-pool.json
             /tmp/preview-video-regression/
           if-no-files-found: error

@@ -257,6 +257,30 @@ test("studio-e2e-walks owns the E2E walk scripts and installs ffmpeg once", () =
   );
 });
 
+// fails without the fix: studio-e2e-walks ran 5 serial dev servers (258-286 s) in a single job.
+test("studio-e2e-walks splits interactions and video walks into two parallel lanes with separate artifacts", () => {
+  const job = load(join(workflowsDir, "ci.yml")).jobs["studio-e2e-walks"];
+  assert.equal(job.strategy?.["fail-fast"], false);
+  assert.deepEqual(job.strategy?.matrix?.lane, ["interactions", "video"]);
+  const laneRuns = (lane) =>
+    (job.steps ?? [])
+      .filter((step) => String(step.if ?? "").includes(`matrix.lane == '${lane}'`))
+      .map((step) => String(step.run ?? ""))
+      .join("\n");
+  assert.match(laneRuns("interactions"), /studio-open-counts\.mjs/);
+  assert.match(laneRuns("interactions"), /fade-handles\.mjs/);
+  assert.match(laneRuns("interactions"), /inline-text-caret\.mjs/);
+  assert.match(laneRuns("video"), /undo-socket-pool\.mjs/);
+  assert.match(laneRuns("video"), /sealed-preview-keyboard\.mjs/);
+  const artifacts = (job.steps ?? [])
+    .filter((step) => String(step.uses ?? "").startsWith("actions/upload-artifact@"))
+    .map((step) => step.with?.name);
+  assert.deepEqual(artifacts, [
+    "studio-e2e-walks-evidence-interactions",
+    "studio-e2e-walks-evidence-video",
+  ]);
+});
+
 function assertRestoresBunCache(id, job, skipPuppeteer) {
   const steps = job.steps ?? [];
   const restore = steps.findIndex(
