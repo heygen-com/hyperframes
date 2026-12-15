@@ -17,7 +17,7 @@ import {
   startDeviceAuthorizationFlow,
 } from "./oauth.js";
 import { deleteStore, readStore, storeGeneration, updateStore, type Credentials } from "./store.js";
-import { writeStore as writeUnboundStore } from "./_test-utils.js";
+import { ownedProfile, writeStore as writeUnboundStore } from "./_test-utils.js";
 
 // Mock the interactive bits so startAuthorizationCodeFlow runs headless.
 vi.mock("./loopback.js", () => ({
@@ -868,7 +868,11 @@ describe("auth/oauth", () => {
       expect(credentials.user).toEqual({
         email: "jane@example.com",
         username: "jdoe",
-        owner: { type: "oauth", login_id: expect.any(String) },
+        owner: {
+          type: "oauth",
+          login_id: credentials.oauth?.login_id,
+          verified: { email: "jane@example.com", username: "jdoe" },
+        },
       });
 
       // The unknown key is on a hidden slot — assert via the raw file.
@@ -881,13 +885,17 @@ describe("auth/oauth", () => {
     const BOB = { username: "bob", email: "bob@example.com" };
     const revoked: string[] = [];
 
-    /** Answers the token exchange, the account read (null: unreachable) and revokes. */
-    function signInAs(account: Record<string, unknown> | null): typeof fetch {
+    /**
+     * Answers the token exchange, revokes, and the account read: the new sign-in's token reads `account`
+     * (null: unreachable), a saved credential reads its entry in `saved`, anything else is refused.
+     */
+    function signInAs(
+      account: Record<string, unknown> | null,
+      saved: Record<string, Record<string, unknown>> = {},
+    ): typeof fetch {
       return (async (url: string | URL | Request, init?: RequestInit) => {
         const target = String(url);
-        if (target.endsWith("/v3/users/me")) {
-          return account ? Response.json({ data: account }) : new Response("down", { status: 503 });
-        }
+        if (target.endsWith("/v3/users/me")) return accountRead(init, account, saved);
         if (target.endsWith("/oauth/revoke")) {
           revoked.push(new URLSearchParams(String(init?.body)).get("token") ?? "");
           return new Response(null, { status: 200 });
@@ -896,14 +904,27 @@ describe("auth/oauth", () => {
       }) as typeof fetch;
     }
 
+    function accountRead(
+      init: RequestInit | undefined,
+      account: Record<string, unknown> | null,
+      saved: Record<string, Record<string, unknown>>,
+    ): Response {
+      const headers = new Headers(init?.headers);
+      const who = headers.get("authorization")?.replace(/^Bearer /, "") ?? headers.get("x-api-key");
+      if (who !== "new_at") {
+        const known = saved[who ?? ""];
+        return known ? Response.json({ data: known }) : new Response("no", { status: 401 });
+      }
+      return account ? Response.json({ data: account }) : new Response("down", { status: 503 });
+    }
+
     async function signedInAsAlice(): Promise<void> {
       await writeStore({
         oauth: { access_token: "alice_at", login_id: "alice-login" },
-        user: {
-          username: "alice",
-          email: "alice@example.com",
-          owner: { type: "oauth", login_id: "alice-login" },
-        },
+        user: ownedProfile(
+          { username: "alice", email: "alice@example.com" },
+          { type: "oauth", login_id: "alice-login" },
+        ),
       });
     }
 
@@ -979,7 +1000,7 @@ describe("auth/oauth", () => {
       expect(credentials.oauth?.access_token).toBe("new_at");
       expect(credentials.user).toEqual({
         ...BOB,
-        owner: { type: "oauth", login_id: expect.any(String) },
+        owner: { type: "oauth", login_id: credentials.oauth?.login_id, verified: BOB },
       });
       expect(revoked).toEqual([]);
     });
@@ -987,11 +1008,10 @@ describe("auth/oauth", () => {
     it("still stores a completed browser sign-in after a background refresh of the old login or an unrelated api_key write", async () => {
       await writeStore({
         oauth: { access_token: "alice_at", refresh_token: "alice_rt", login_id: "alice-session" },
-        user: {
-          username: "alice",
-          email: "alice@example.com",
-          owner: { type: "oauth", login_id: "alice-session" },
-        },
+        user: ownedProfile(
+          { username: "alice", email: "alice@example.com" },
+          { type: "oauth", login_id: "alice-session" },
+        ),
       });
       const fetchWithBackgroundWrites = (async (
         url: string | URL | Request,
@@ -1074,7 +1094,10 @@ describe("auth/oauth", () => {
     it("asks nothing when only the email names the same account, in another case", async () => {
       await writeStore({
         oauth: { access_token: "alice_at", login_id: "alice-login" },
-        user: { email: "alice@example.com", owner: { type: "oauth", login_id: "alice-login" } },
+        user: ownedProfile(
+          { email: "alice@example.com" },
+          { type: "oauth", login_id: "alice-login" },
+        ),
       });
       const confirmAccountSwitch = vi.fn(async () => false);
 
@@ -1139,7 +1162,7 @@ describe("auth/oauth", () => {
       await writeStore({
         api_key: "hg_key",
         api_key_id: "key-1",
-        user: { email: "key@example.com", owner: { type: "api_key", api_key_id: "key-1" } },
+        user: ownedProfile({ email: "key@example.com" }, { type: "api_key", api_key_id: "key-1" }),
       });
       await persistVerifiedOAuthSession(
         { access_token: "alice_at" },
@@ -1175,6 +1198,26 @@ describe("auth/oauth", () => {
       expect(revoked).toEqual(["new_at", "new_rt"]);
     });
 
+    // fails without the fix: with no owned profile the same account was refused, so a profileless login never renewed.
+    it("renews a login with no owned profile when its token says it is the same account", async () => {
+      const ALICE = { username: "alice", email: "alice@example.com" };
+      await writeStore({
+        oauth: { access_token: "alice_at" },
+        user: { email: "alice@example.com" },
+      });
+
+      await startAuthorizationCodeFlow({ fetchImpl: signInAs(ALICE, { alice_at: ALICE }) });
+      const { credentials } = await readStore();
+      expect(credentials.oauth?.access_token).toBe("new_at");
+      expect(credentials.user?.owner).toMatchObject({
+        type: "oauth",
+        login_id: credentials.oauth?.login_id,
+      });
+
+      await startAuthorizationCodeFlow({ fetchImpl: signInAs(ALICE) });
+      expect(revoked).toEqual([]);
+    });
+
     it("stores a first sign-in with its account, without asking", async () => {
       const confirmAccountSwitch = vi.fn(async () => false);
 
@@ -1185,7 +1228,7 @@ describe("auth/oauth", () => {
       expect(credentials.oauth?.access_token).toBe("new_at");
       expect(credentials.user).toEqual({
         ...BOB,
-        owner: { type: "oauth", login_id: expect.any(String) },
+        owner: { type: "oauth", login_id: credentials.oauth?.login_id, verified: BOB },
       });
     });
   });
@@ -1223,7 +1266,11 @@ describe("auth/oauth", () => {
       expect(onDisk.user).toEqual({
         email: "new@example.com",
         future_user_field: "keep-user",
-        owner: { type: "oauth", login_id: expect.any(String) },
+        owner: {
+          type: "oauth",
+          login_id: onDisk.oauth.login_id,
+          verified: { email: "new@example.com" },
+        },
       });
       expect(onDisk.future_root_field).toEqual({ keep: true });
     });
@@ -1268,7 +1315,11 @@ describe("auth/oauth", () => {
       });
       expect(onDisk.user).toEqual({
         email: "new@example.com",
-        owner: { type: "oauth", login_id: expect.any(String) },
+        owner: {
+          type: "oauth",
+          login_id: onDisk.oauth.login_id,
+          verified: { email: "new@example.com" },
+        },
       });
     });
 

@@ -45,6 +45,7 @@ import { startLoopback } from "./loopback.js";
 import { openBrowser } from "./browser.js";
 import { scrubCredentials } from "./scrub.js";
 import { ACCOUNT_REQUEST_TIMEOUT_MS, AuthClient, type UserInfo } from "./client.js";
+import type { ResolvedCredential } from "./resolver.js";
 import { currentFileOwner, profileFor, userDisplayName, withUserInfo } from "./user.js";
 import { credentialPath } from "./paths.js";
 import { explainNetworkFailure } from "../utils/networkFailure.js";
@@ -97,7 +98,7 @@ export interface AuthorizeFlowOptions {
   workspaceHint?: string;
   /** Ends the wait for the browser; once it fires nothing is stored. */
   signal?: AbortSignal;
-  /** false: return the tokens unstored, for a caller that stores them with `persistFreshOAuth`. */
+  /** false: return the tokens unstored, for a caller that stores them with `persistVerifiedOAuthSession`. */
   persist?: boolean;
   /** Asks the person before this sign-in replaces a different stored account. Absent: that sign-in is refused. */
   confirmAccountSwitch?: (from: string, to: string) => Promise<boolean>;
@@ -250,7 +251,7 @@ async function accountToStore(tokens: OAuthTokens, opts: AuthorizeFlowOptions): 
       `HeyGen could not confirm the account for this sign-in, so nothing was saved. ${(err as Error).message}`,
     );
   }
-  const current = await currentAccount();
+  const current = await currentAccount(opts.fetchImpl);
   if (current === "none") return user;
   if (current !== "unknown" && sameAccount(current, user)) return user;
   await confirmSwitch(current, toStoredUserInfo(user), opts.confirmAccountSwitch);
@@ -276,15 +277,41 @@ async function confirmSwitch(
   );
 }
 
-/** The account of the credential saved now: "none" with no credential, "unknown" when no owned profile names it. */
-async function currentAccount(): Promise<StoredUserInfo | "none" | "unknown"> {
+/** The saved credential's account: its owned profile, else what the API says; "unknown" when neither answers. */
+async function currentAccount(
+  fetchImpl?: typeof fetch,
+): Promise<StoredUserInfo | "none" | "unknown"> {
   const credentials = await readStore().then(
     (store) => store.credentials,
-    () => undefined,
+    (): Credentials => ({}),
   );
-  if (!credentials?.oauth && !credentials?.api_key) return "none";
-  const profile = profileFor(credentials, currentFileOwner(credentials));
-  return profile?.username || profile?.email ? profile : "unknown";
+  if (!credentials.oauth && !credentials.api_key) return "none";
+  const owned = named(profileFor(credentials, currentFileOwner(credentials)));
+  return owned ?? named(await liveAccount(credentials, fetchImpl)) ?? "unknown";
+}
+
+function named(user: StoredUserInfo | null | undefined): StoredUserInfo | undefined {
+  return user?.username || user?.email ? user : undefined;
+}
+
+async function liveAccount(
+  credentials: Credentials,
+  fetchImpl?: typeof fetch,
+): Promise<StoredUserInfo | undefined> {
+  const credential: ResolvedCredential = credentials.oauth
+    ? {
+        type: "oauth",
+        access_token: credentials.oauth.access_token,
+        source: "file_json",
+        refreshable: false,
+      }
+    : { type: "api_key", key: credentials.api_key ?? "", source: "file_json" };
+  try {
+    return toStoredUserInfo(await new AuthClient({ fetchImpl }).getCurrentUser(credential));
+  } catch {
+    // A refused or unreachable check leaves the account unknown, which asks before switching.
+    return undefined;
+  }
 }
 
 function sameAccount(stored: StoredUserInfo, fresh: UserInfo): boolean {
@@ -315,7 +342,7 @@ function untilStopped<T>(result: Promise<T>, signal?: AbortSignal): Promise<T> {
 /**
  * RFC 8628 attended device flow. This function deliberately returns an
  * unpersisted token set: the command must verify `/v3/users/me` first and only
- * then call `persistFreshOAuth`. That ordering prevents a token for the wrong
+ * then call `persistVerifiedOAuthSession`. That ordering prevents a token for the wrong
  * account/resource from ever becoming the active HyperFrames credential.
  */
 export async function startDeviceAuthorizationFlow(

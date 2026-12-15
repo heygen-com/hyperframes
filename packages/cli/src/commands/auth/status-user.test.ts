@@ -2,7 +2,7 @@ import { mkdir } from "node:fs/promises";
 import { stripVTControlCharacters } from "node:util";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { writeStore } from "../../auth/_test-utils.js";
+import { ownedProfile, writeStore } from "../../auth/_test-utils.js";
 import { setupTempAuthEnv, type EnvFixture } from "../../auth/_test-utils.js";
 import { persistFreshOAuth as persistAt } from "../../auth/oauth.js";
 import { storeGeneration, type OAuthTokens } from "../../auth/store.js";
@@ -90,7 +90,7 @@ async function stampOAuthProfile(email: string): Promise<void> {
   await updateStore(await gen(), async (read) => {
     const { credentials } = await read();
     const loginId = credentials.oauth?.login_id ?? "";
-    return { ...credentials, user: { email, owner: { type: "oauth", login_id: loginId } } };
+    return { ...credentials, user: ownedProfile({ email }, { type: "oauth", login_id: loginId }) };
   });
 }
 
@@ -268,13 +268,10 @@ describe("auth status — persisted user block surface", () => {
     await writeStore({
       api_key: "hg_x",
       api_key_id: "key-1",
-      user: {
-        email: "jane@example.com",
-        first_name: "Jane",
-        last_name: "Doe",
-        username: "jdoe",
-        owner: KEY_OWNER,
-      },
+      user: ownedProfile(
+        { email: "jane@example.com", first_name: "Jane", last_name: "Doe", username: "jdoe" },
+        KEY_OWNER,
+      ),
     });
 
     const code = await runStatus(true);
@@ -318,7 +315,7 @@ describe("auth status — persisted user block surface", () => {
     await writeStore({
       api_key: "hg_x",
       api_key_id: "key-1",
-      user: { email: "cached@example.com", owner: KEY_OWNER },
+      user: ownedProfile({ email: "cached@example.com" }, KEY_OWNER),
     });
     probeState.apiReject = true;
 
@@ -334,7 +331,7 @@ describe("auth status — persisted user block surface", () => {
     await writeStore({
       api_key: "hg_x",
       api_key_id: "key-1",
-      user: { email: "cached@example.com", owner: KEY_OWNER },
+      user: ownedProfile({ email: "cached@example.com" }, KEY_OWNER),
     });
     probeState.offline = true;
 
@@ -409,7 +406,7 @@ describe("auth status — persisted user block surface", () => {
       await writeStore({
         api_key: "hg_x",
         api_key_id: "key-1",
-        user: { email: `${ODD}@example.com`, owner: KEY_OWNER },
+        user: ownedProfile({ email: `${ODD}@example.com` }, KEY_OWNER),
       });
       probeState.apiReject = true;
       probeState.apiDetail = `down ${ODD}`;
@@ -572,7 +569,7 @@ describe("auth status — persisted user block surface", () => {
       await writeStore({
         api_key: "hg_key",
         api_key_id: "key-1",
-        user: { email: "key-owner@example.com", owner: KEY_OWNER },
+        user: ownedProfile({ email: "key-owner@example.com" }, KEY_OWNER),
       });
       const { persistVerifiedOAuthSession } = await import("../../auth/oauth.js");
       const { clearOAuth } = await import("../../auth/store.js");

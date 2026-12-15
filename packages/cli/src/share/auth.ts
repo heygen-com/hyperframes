@@ -70,15 +70,18 @@ export function createShareAccess(pinIdentity = true) {
   const userClient = new AuthClient();
   const accepts = (session: string) =>
     !pinIdentity || sessionAccepted(boundSession, session, backfill);
+  const recordBackfill = (committed: CommittedBackfill) => {
+    if (pinIdentity && boundSession === committed.from) backfill = committed;
+  };
   const bindOnce = async (refused?: string, verifyIdentity = false) => {
-    const { credential, committed } = await shareCredential(refused, accepts);
-    if (pinIdentity && committed && boundSession === committed.from) backfill = committed;
+    const credential = await shareCredential(refused, accepts, recordBackfill);
     const account = await resolveAccount(userClient, credential, identity, verifyIdentity);
     const session = storeSessionKey(credential);
     const ownerKey = JSON.stringify([account.owner, new URL(tokenEndpoint()).origin, apiBaseUrl()]);
     if (pinIdentity && bound !== undefined && (bound !== ownerKey || !accepts(session))) {
       throw ErrLoginChanged();
     }
+    if (pinIdentity && !(await stillSaved(session))) throw ErrLoginChanged();
     bound = ownerKey;
     boundSession = session;
     backfill = undefined;
@@ -133,18 +136,23 @@ async function refreshShareOAuth(credential: ShareOAuth): Promise<ShareOAuth> {
 async function shareCredential(
   refused: string | undefined,
   accepts: (session: string) => boolean,
-): Promise<{ credential: ShareOAuth; committed?: CommittedBackfill }> {
+  onBackfill: (committed: CommittedBackfill) => void,
+): Promise<ShareOAuth> {
   const initial = await resolveCredential();
   if (initial.type !== "oauth") throw loginRequired();
   const initialSession = storeSessionKey(initial);
   if (!accepts(initialSession)) throw ErrLoginChanged();
   let credential = initial;
-  let committed: CommittedBackfill | undefined;
   if (credential.refreshable || credential.access_token === refused) {
     const noIdGrant = isFencedNoIdGrant(credential);
     credential = await refreshShareOAuth(credential);
-    if (noIdGrant) committed = { from: initialSession, to: storeSessionKey(credential) };
+    if (noIdGrant) onBackfill({ from: initialSession, to: storeSessionKey(credential) });
   }
   if (credential.access_token === refused) throw loginRequired();
-  return { credential, committed };
+  return credential;
+}
+
+async function stillSaved(session: string): Promise<boolean> {
+  const now = await resolveCredential();
+  return now.type === "oauth" && storeSessionKey(now) === session;
 }

@@ -71,12 +71,18 @@ export type ProfileOwner =
   | { type: "api_key"; api_key_id: string }
   | { type: "oauth"; login_id: string };
 
-export interface StoredUserInfo {
+export interface ProfileFields {
   email?: string;
   first_name?: string;
   last_name?: string;
   username?: string;
-  owner?: ProfileOwner;
+}
+
+/** The owner and the fields its sign-in verified; another writer that edits the fields voids it. */
+export type ProfileStamp = ProfileOwner & { verified: ProfileFields };
+
+export interface StoredUserInfo extends ProfileFields {
+  owner?: ProfileStamp;
   /** Unknown/future keys captured for cross-CLI round-trip. */
   [UNKNOWN]?: Record<string, unknown>;
 }
@@ -849,12 +855,16 @@ function parseUser(raw: unknown): StoredUserInfo {
   return out;
 }
 
-function parseProfileOwner(raw: unknown): ProfileOwner | undefined {
-  const { type, api_key_id, login_id } = (raw ?? {}) as Record<string, unknown>;
+function parseProfileOwner(raw: unknown): ProfileStamp | undefined {
+  const { type, api_key_id, login_id, verified } = (raw ?? {}) as Record<string, unknown>;
   const id = type === "api_key" ? api_key_id : login_id;
-  if (typeof id !== "string" || id === "") return undefined;
-  if (type === "api_key") return { type, api_key_id: id };
-  return type === "oauth" ? { type, login_id: id } : undefined;
+  if (typeof id !== "string" || id === "" || !verified || typeof verified !== "object") {
+    return undefined;
+  }
+  const fields: ProfileFields = {};
+  assignOptionalStrings(fields, verified as Record<string, unknown>, USER_OPTIONAL);
+  if (type === "api_key") return { type, api_key_id: id, verified: fields };
+  return type === "oauth" ? { type, login_id: id, verified: fields } : undefined;
 }
 
 /** Narrow `raw` to a plain JSON object or throw a labelled error. */
@@ -978,7 +988,7 @@ function serializeUser(u: StoredUserInfo): Record<string, unknown> {
   if (u.first_name) user["first_name"] = u.first_name;
   if (u.last_name) user["last_name"] = u.last_name;
   if (u.username) user["username"] = u.username;
-  if (u.owner) user["owner"] = { ...u.owner };
+  if (u.owner) user["owner"] = { ...u.owner, verified: { ...u.owner.verified } };
   return user;
 }
 

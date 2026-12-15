@@ -5,7 +5,7 @@
  * (`heygen-cli/internal/auth/user_store.go`).
  */
 
-import type { Credentials, ProfileOwner, StoredUserInfo } from "./store.js";
+import type { Credentials, ProfileFields, ProfileOwner, StoredUserInfo } from "./store.js";
 
 export type { StoredUserInfo } from "./store.js";
 
@@ -57,9 +57,21 @@ export function withUserInfo(
     first_name: empty ? undefined : info.first_name,
     last_name: empty ? undefined : info.last_name,
     username: empty ? undefined : info.username,
-    owner: empty ? undefined : owner,
+    owner: empty ? undefined : { ...owner, verified: fieldsOf(info) },
   };
   return next;
+}
+
+const FIELDS = ["email", "first_name", "last_name", "username"] as const;
+
+function fieldsOf(u: ProfileFields): ProfileFields {
+  const out: ProfileFields = {};
+  for (const key of FIELDS) if (u[key]) out[key] = u[key];
+  return out;
+}
+
+function sameFields(a: ProfileFields, b: ProfileFields): boolean {
+  return FIELDS.every((key) => (a[key] || undefined) === (b[key] || undefined));
 }
 
 function sameOwner(a: ProfileOwner, b: ProfileOwner): boolean {
@@ -74,7 +86,7 @@ export function profileFor(
 ): StoredUserInfo | null {
   const user = credentials.user;
   if (!owner || !user?.owner || isUserInfoEmpty(user)) return null;
-  return sameOwner(user.owner, owner) ? user : null;
+  return sameOwner(user.owner, owner) && sameFields(user, user.owner.verified) ? user : null;
 }
 
 /** The owner a credential in this file would need: its OAuth grant when there is one, else its API key. */

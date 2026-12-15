@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readStore, type Credentials } from "./store.js";
-import { writeStore } from "./_test-utils.js";
+import { ownedProfile, writeStore } from "./_test-utils.js";
 import {
   currentFileOwner,
   isUserInfoEmpty,
@@ -71,12 +71,16 @@ describe("auth/user — the profile belongs to the sign-in that wrote it", () =>
 
   it("keeps the owner through the credentials file and drops a malformed one", async () => {
     await writeStore(
-      { api_key: "hg_x", api_key_id: "key-1", user: { email: "u@example.com", owner: keyOwner } },
+      {
+        api_key: "hg_x",
+        api_key_id: "key-1",
+        user: ownedProfile({ email: "u@example.com" }, keyOwner),
+      },
       path,
     );
     expect((await readStore(path)).credentials.user).toEqual({
       email: "u@example.com",
-      owner: keyOwner,
+      owner: { ...keyOwner, verified: { email: "u@example.com" } },
     });
     await fs.writeFile(
       path,
@@ -86,12 +90,29 @@ describe("auth/user — the profile belongs to the sign-in that wrote it", () =>
   });
 
   it("shows the profile only to the credential that wrote it", () => {
-    const credentials: Credentials = { user: { email: "u@example.com", owner: oauthOwner } };
+    const credentials: Credentials = { user: ownedProfile({ email: "u@example.com" }, oauthOwner) };
     expect(profileFor(credentials, oauthOwner)).toEqual(credentials.user);
     expect(profileFor(credentials, { type: "oauth", login_id: "login-2" })).toBeNull();
     expect(profileFor(credentials, keyOwner)).toBeNull();
     expect(profileFor(credentials, null)).toBeNull();
     expect(profileFor({ user: { email: "u@example.com" } }, oauthOwner)).toBeNull();
+  });
+
+  // fails without the fix: a writer that kept the stamp but changed the fields still had them vouched for.
+  it("voids the stamp when another writer changes the fields it verified", async () => {
+    await fs.writeFile(
+      path,
+      JSON.stringify({
+        api_key: "hg_x",
+        api_key_id: "key-1",
+        user: {
+          email: "rewritten@example.com",
+          owner: { ...keyOwner, verified: { email: "u@example.com" } },
+        },
+      }),
+    );
+    const { credentials } = await readStore(path);
+    expect(profileFor(credentials, keyOwner)).toBeNull();
   });
 
   it("stamps the writer and clears the owner with the identity", () => {
