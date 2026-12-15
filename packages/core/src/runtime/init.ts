@@ -2814,18 +2814,15 @@ export function initSandboxRuntimeModular(): void {
   // Chromium's software decoders cost threads per loaded video; WebKit's reload of a shared file stalls audio.
   const freesBufferedVideo = (el: unknown): el is HTMLVideoElement =>
     isVideoElement(el) && !isWebKit();
-  // Any deferred Chromium video with no set length keeps its measured length across a release (sourceLength.ts).
   const remembersLength = (el: unknown): el is HTMLVideoElement =>
     mediaDeferred &&
     freesBufferedVideo(el) &&
     el.hasAttribute("data-start") &&
     !lengthIsAuthored(el);
-  // A preview's video with no set length probes its length upfront; a capture page waits until due.
   const learnsLength = (el: unknown): el is HTMLVideoElement => loadsAhead && remembersLength(el);
   // The src each clip loaded its length for; the document's timing listener (sourceLength.ts) keeps it, and runs first.
   const learned = new WeakMap<HTMLMediaElement, string>();
   const knowsLength = (el: HTMLMediaElement) => learned.get(el) === el.src;
-  // Matches sourceLength.ts so capture pages only enter the learned branch when a positive finite length was stored.
   const hasMeasuredLength = (el: HTMLMediaElement) =>
     Number.isFinite(el.duration) && el.duration > 0;
   const armLength = (el: HTMLMediaElement) => {
@@ -2951,7 +2948,6 @@ export function initSandboxRuntimeModular(): void {
       // mode, for <audio>, or when the codec map is absent.
       maybeProxyProactively(mediaEl);
 
-      // A capture-page clip whose metadata arrived before bind already knows its length and can be freed once left.
       if (
         !loadsAhead &&
         remembersLength(mediaEl) &&
