@@ -1,6 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import sharp from "sharp";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import snapshotCommand from "./snapshot.js";
 
@@ -12,7 +13,10 @@ beforeAll(() => {
   writeFileSync(
     join(root, "index.html"),
     `<!doctype html><html><body style="margin:0;background:#000">
-<div id="root" data-composition-id="main" data-start="0" data-duration="5" data-width="320" data-height="180" style="width:320px;height:180px"></div>
+<div id="root" data-composition-id="main" data-start="0" data-duration="5" data-width="320" data-height="180" style="position:relative;width:320px;height:180px">
+  <div id="before" data-start="0" data-duration="3.35" data-track-index="0" style="position:absolute;inset:0;background:red"></div>
+  <div id="after" data-start="3.35" data-duration="1.65" data-track-index="0" style="position:absolute;inset:0;background:blue"></div>
+</div>
 <script>
   window.__timelines = { main: { pause() {}, time() { return 0; }, duration() { return 5; }, seek() {} } };
 </script></body></html>`,
@@ -68,12 +72,17 @@ it("retains frame numbers and exact times in JSON, and validates the whole set b
       },
     } as never);
   try {
-    await run("101,0,101", "30000/1001");
+    await run("101,0,100,101", "30000/1001");
     const first = join(output, "frame-101-at-3.37s.png");
+    const previous = join(output, "frame-100-at-3.337s.png");
     expect(JSON.parse(String(log.mock.calls[0]?.[0])).frames).toEqual([
       { frame: 101, time: 101101 / 30000, path: first },
       { frame: 0, time: 0, path: join(output, "frame-00-at-0s.png") },
+      { frame: 100, time: 100100 / 30000, path: previous },
     ]);
+    const pixel = (path: string) => sharp(path).resize(1, 1).removeAlpha().raw().toBuffer();
+    expect(await pixel(previous)).toEqual(Buffer.from([255, 0, 0]));
+    expect(await pixel(first)).toEqual(Buffer.from([0, 0, 255]));
     const saved = readFileSync(first);
     log.mockClear();
     await expect(run("12,150", "30")).rejects.toMatchObject({ name: "CliRuntimeError" });
