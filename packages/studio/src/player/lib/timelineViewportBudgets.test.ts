@@ -32,6 +32,7 @@ describe("timeline viewport budgets", () => {
       measuredRuns: 5,
       requiredPassingRuns: 4,
     });
+    expect(Object.isFrozen(TIMELINE_VIEWPORT_BUDGETS)).toBe(true);
     expect(Object.isFrozen(defaults)).toBe(true);
   });
 
