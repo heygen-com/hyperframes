@@ -47,7 +47,7 @@ import { scrubCredentials } from "./scrub.js";
 import { ACCOUNT_REQUEST_TIMEOUT_MS, AuthClient, type UserInfo } from "./client.js";
 import { userDisplayName, withUserInfo } from "./user.js";
 import { credentialPath } from "./paths.js";
-import { explainNetworkFailure } from "../utils/networkFailure.js";
+import { explainNetworkFailure, failedBeforeSending } from "../utils/networkFailure.js";
 import {
   isHeaderSafe,
   logoutEpochOf,
@@ -452,7 +452,9 @@ async function requestDeviceToken(
         }).toString(),
         signal,
       });
-      return await evaluateDevicePollResponse(response, runtime.now());
+      const result = await evaluateDevicePollResponse(response, runtime.now());
+      if (!result.tokens) signal.throwIfAborted();
+      return result;
     },
   );
 }
@@ -468,7 +470,13 @@ async function evaluateDevicePollResponse(
   nowMs: number,
 ): Promise<DevicePollResult> {
   if (response.ok) {
-    return { tokens: parseTokenResponse(await readJsonOrDeviceError(response)) };
+    try {
+      return { tokens: parseTokenResponse(await readJsonOrDeviceError(response)) };
+    } catch {
+      throw ErrDeviceAuthFailed("the authorization server's reply could not be read", {
+        pollOutcome: "unknown",
+      });
+    }
   }
 
   const error = await readDeviceOAuthError(response);
@@ -510,7 +518,9 @@ async function withDeviceRequestTimeout<T>(
     if (err instanceof Error && err.name === "AbortError") {
       throw ErrDeviceAuthFailed("sign-in was cancelled", { pollOutcome: "aborted" });
     }
-    throw ErrDeviceAuthFailed(networkError, { pollOutcome: "transient" });
+    throw ErrDeviceAuthFailed(networkError, {
+      pollOutcome: failedBeforeSending(err) ? "transient" : "unknown",
+    });
   } finally {
     clearTimeout(timer);
   }

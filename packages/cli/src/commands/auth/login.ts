@@ -243,25 +243,21 @@ async function verifyAndSaveDeviceSession(
   return user;
 }
 
-function isTerminalDevicePollError(err: unknown, message: string): boolean {
-  if (isAuthError(err) && err.pollOutcome !== undefined) {
-    return err.pollOutcome !== "transient";
-  }
-  if (err instanceof Error && err.name === "AbortError") return true;
-  return /expired|denied/i.test(message);
+function providerAllowsRetry(err: unknown): boolean {
+  return isAuthError(err) && err.pollOutcome === "transient";
 }
 
-/** Retires expired, denied, timed-out or aborted handoffs; releases lease only on transient errors before expiry. */
+/** Releases the claim only when the provider cannot have redeemed the code; anything else retires it. */
 async function reportDeviceFailure(
   err: unknown,
   pending: PendingDeviceLogin | null,
 ): Promise<"flow_timeout" | "flow_error"> {
   const message = (err as Error).message || "Device authorization failed.";
   if (pending) {
-    if (isTerminalDevicePollError(err, message)) {
-      await clearPendingDeviceLogin(pending).catch(() => {});
-    } else {
+    if (providerAllowsRetry(err)) {
       await releasePendingClaim(pending).catch(() => {});
+    } else {
+      await clearPendingDeviceLogin(pending).catch(() => {});
     }
   }
   console.error(c.error(terminalLines(message)));

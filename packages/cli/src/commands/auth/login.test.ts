@@ -488,12 +488,15 @@ describe("auth login", () => {
     expect(deviceAuth.issue).toHaveBeenCalledOnce();
   });
 
-  it("keeps a handed-off code after a dropped request, and shows its link again", async () => {
+  it("keeps a handed-off code when the poll never reached the server, and shows its link again", async () => {
     process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
     await runCommand({});
     vi.mocked(console.log).mockClear();
+    const { ErrDeviceAuthFailed } = await import("../../auth/errors.js");
     deviceAuth.poll.mockRejectedValueOnce(
-      new Error("Device authorization failed: lost contact with the authorization server"),
+      ErrDeviceAuthFailed("lost contact with the authorization server", {
+        pollOutcome: "transient",
+      }),
     );
     await expect(runCommand({})).rejects.toThrow();
     const printed = stripVTControlCharacters(vi.mocked(console.log).mock.calls.flat().join("\n"));
@@ -1283,7 +1286,10 @@ describe("auth login", () => {
       expiresAt: validExpiry,
     });
     await runCommand({});
-    deviceAuth.poll.mockRejectedValueOnce(new Error("HTTP 503 temporary outage"));
+    const { ErrDeviceAuthFailed } = await import("../../auth/errors.js");
+    deviceAuth.poll.mockRejectedValueOnce(
+      ErrDeviceAuthFailed("authorization server returned HTTP 503", { pollOutcome: "transient" }),
+    );
     await expect(runCommand({})).rejects.toThrow(CliRuntimeError);
     const afterTransient = JSON.parse(
       await fs.readFile(join(dir, "device-login.json"), "utf8"),
@@ -1308,7 +1314,6 @@ describe("auth login", () => {
       expiresAt: validExpiry,
     });
     await runCommand({});
-    const { ErrDeviceAuthFailed } = await import("../../auth/errors.js");
     deviceAuth.poll.mockRejectedValueOnce(
       ErrDeviceAuthFailed("authorization server request timed out", {
         pollOutcome: "timeout_unknown",
@@ -1316,6 +1321,30 @@ describe("auth login", () => {
     );
     await expect(runCommand({})).rejects.toThrow(CliRuntimeError);
     await expect(fs.stat(join(dir, "device-login.json"))).rejects.toMatchObject({ code: "ENOENT" });
+
+    // fails without the fix: an error with no provider outcome released a code that may have been redeemed.
+    for (const [deviceCode, failure] of [
+      [
+        "unread-reply-code",
+        ErrDeviceAuthFailed("reply could not be read", { pollOutcome: "unknown" }),
+      ],
+      ["no-outcome-code", new Error("socket closed")],
+    ] as const) {
+      deviceAuth.issue.mockResolvedValueOnce({
+        deviceCode,
+        userCode: "UNKW-1111",
+        verificationUri: "https://app.heygen.com/oauth/device",
+        verificationUriComplete: "https://app.heygen.com/oauth/device?user_code=UNKW-1111",
+        interval: 5,
+        expiresAt: validExpiry,
+      });
+      await runCommand({});
+      deviceAuth.poll.mockRejectedValueOnce(failure);
+      await expect(runCommand({})).rejects.toThrow(CliRuntimeError);
+      await expect(fs.stat(join(dir, "device-login.json"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    }
   });
 
   it("refuses a handed-off device code when the selected OAuth client changed before resume", async () => {

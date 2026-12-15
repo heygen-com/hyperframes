@@ -17,7 +17,13 @@ export type AuthErrorCode =
   | "STORE_LOCK_UNSUPPORTED"
   | "GATEWAY_NEEDS_KEY";
 
-export type DevicePollOutcome = "expired" | "denied" | "aborted" | "timeout_unknown" | "transient";
+export type DevicePollOutcome =
+  | "expired"
+  | "denied"
+  | "aborted"
+  | "timeout_unknown"
+  | "unknown"
+  | "transient";
 
 export class AuthError extends Error {
   readonly code: AuthErrorCode;

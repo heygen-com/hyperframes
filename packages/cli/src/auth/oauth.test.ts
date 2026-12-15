@@ -1689,5 +1689,71 @@ describe("auth/oauth", () => {
         ),
       ).rejects.toMatchObject({ code: "DEVICE_AUTH_FAILED", pollOutcome: "timeout_unknown" });
     });
+
+    const issuedFor = (deviceCode: string) => ({
+      deviceCode,
+      userCode: "POLL-0001",
+      verificationUri: "https://app.heygen.com/oauth/device",
+      interval: 1,
+      expiresAt: Date.now() + 60_000,
+    });
+    const pollOnce = async (fetchImpl: typeof fetch) => {
+      process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "client-a";
+      const { pollIssuedDeviceAuthorization } = await import("./oauth.js");
+      return pollIssuedDeviceAuthorization(issuedFor("dc-poll"), {
+        sleepImpl: async () => {},
+        requestTimeoutMs: 50,
+        fetchImpl,
+      });
+    };
+
+    // fails without the fix: an unreadable 200 carried no outcome, so login released a possibly redeemed code.
+    it.each([
+      ["a body that is not JSON", "{not json"],
+      ["JSON without an access token", JSON.stringify({ token_type: "Bearer" })],
+    ])("tags a successful poll reply with %s as an unknown outcome", async (_label, body) => {
+      const fetchImpl = vi.fn<typeof fetch>(async () => new Response(body, { status: 200 }));
+      await expect(pollOnce(fetchImpl)).rejects.toMatchObject({
+        code: "DEVICE_AUTH_FAILED",
+        pollOutcome: "unknown",
+      });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    });
+
+    // fails without the fix: every connection failure was transient, even one after the request went out.
+    it.each([
+      ["the connection dropped after sending", "ECONNRESET", "unknown"],
+      ["the host name did not resolve", "ENOTFOUND", "transient"],
+      ["the connection was refused", "ECONNREFUSED", "transient"],
+    ])("tags a poll where %s by its outcome", async (_label, code, outcome) => {
+      const cause = Object.assign(new Error(`connect ${code}`), { code });
+      await expect(
+        pollOnce(async () => {
+          throw new TypeError("fetch failed", { cause });
+        }),
+      ).rejects.toMatchObject({ code: "DEVICE_AUTH_FAILED", pollOutcome: outcome });
+    });
+
+    // fails without the fix: the 429 status alone read as slow down, and the next poll redeemed the code.
+    it("keeps a request timeout as unknown when a 429 reply's body never arrives", async () => {
+      const fetchImpl = vi.fn<typeof fetch>(async (_input, init) => {
+        if (fetchImpl.mock.calls.length > 1) {
+          return new Response(JSON.stringify({ access_token: "late-at", token_type: "Bearer" }));
+        }
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            init?.signal?.addEventListener("abort", () =>
+              controller.error(Object.assign(new Error("aborted"), { name: "AbortError" })),
+            );
+          },
+        });
+        return new Response(body, { status: 429 });
+      });
+      await expect(pollOnce(fetchImpl)).rejects.toMatchObject({
+        code: "DEVICE_AUTH_FAILED",
+        pollOutcome: "timeout_unknown",
+      });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    });
   });
 });
