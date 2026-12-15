@@ -10,6 +10,7 @@ export {
   clearUnreadableStore,
   hasPreservedUnknownData,
   isHeaderSafe,
+  logoutEpochOf,
   pinOAuthLoginId,
   readStoreSnapshot,
   readStoreSnapshotOrCorrupt,

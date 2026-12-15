@@ -33,6 +33,7 @@ import {
   assertOAuthConfiguredOrExit,
   isAuthError,
   isHeaderSafe,
+  logoutEpochOf,
   revokeTokens,
   persistVerifiedOAuthSession,
   startAuthorizationCodeFlow,
@@ -151,6 +152,7 @@ function isPendingCurrent(
   current: string,
   currentLoginId: string | undefined,
 ): boolean {
+  if (logoutEpochOf(current) !== logoutEpochOf(pending.started)) return false;
   if (pending.started === current) return true;
   return pending.priorLoginId !== undefined && currentLoginId === pending.priorLoginId;
 }
