@@ -1166,22 +1166,29 @@ describe("auth login", () => {
     expect((await readStore()).credentials.oauth?.access_token).toBe("device-at");
     await expect(fs.stat(pendingPath)).resolves.toBeTruthy();
 
-    // Next run silently discards the consumed handoff without polling old device-code or failing.
+    // Next run returns the already-completed sign-in without polling or issuing, even if unlink fails.
     deviceAuth.poll.mockClear();
-    deviceAuth.issue.mockResolvedValueOnce({
-      deviceCode: "fresh-code-2",
-      userCode: "NEXT-2222",
-      verificationUri: "https://app.heygen.com/oauth/device",
-      verificationUriComplete: "https://app.heygen.com/oauth/device?user_code=NEXT-2222",
-      interval: 5,
-      expiresAt: Date.now() + 600_000,
+    deviceAuth.issue.mockClear();
+    vi.mocked(console.log).mockClear();
+    const rmSpy2 = vi.spyOn(fs, "rm").mockImplementation(async (target, opts) => {
+      if (String(target) === pendingPath) {
+        throw Object.assign(new Error("EPERM unlink failed"), { code: "EPERM" });
+      }
+      return await realRm(target, opts);
     });
-    await runCommand({});
+    try {
+      await runCommand({});
+    } finally {
+      rmSpy2.mockRestore();
+    }
     expect(deviceAuth.poll).not.toHaveBeenCalled();
-    const nextPending = JSON.parse(await fs.readFile(pendingPath, "utf8")) as {
-      deviceCode: string;
-    };
-    expect(nextPending.deviceCode).toBe("fresh-code-2");
+    expect(deviceAuth.issue).not.toHaveBeenCalled();
+    expect(deviceAuth.revoke).not.toHaveBeenCalled();
+    const printed = vi
+      .mocked(console.log)
+      .mock.calls.map((call) => call.join(" "))
+      .join("\n");
+    expect(printed).toContain("Signed in as alice@example.com.");
   });
 
   it("lets a live poll owner finish verification and commit past expiresAt while a second run sees in_progress", async () => {
@@ -1229,6 +1236,66 @@ describe("auth login", () => {
     }
     expect((await readStore()).credentials.oauth?.access_token).toBe("device-at");
     expect(deviceAuth.revoke).not.toHaveBeenCalled();
+    await expect(fs.stat(join(dir, "device-login.json"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("revokes late tokens arriving at/after commitDeadline and retires timed-out poll claims", async () => {
+    process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
+    const shortExpiry = Date.now() + 200;
+    deviceAuth.issue.mockResolvedValueOnce({
+      deviceCode: "late-code",
+      userCode: "LATE-1234",
+      verificationUri: "https://app.heygen.com/oauth/device",
+      verificationUriComplete: "https://app.heygen.com/oauth/device?user_code=LATE-1234",
+      interval: 5,
+      expiresAt: shortExpiry,
+    });
+    await runCommand({});
+
+    const realNow = Date.now();
+    const nowSpy = vi.spyOn(Date, "now");
+    deviceAuth.poll.mockImplementationOnce(async () => {
+      // Advance past commitDeadline (expiresAt + 60s) before verification/commit completes.
+      nowSpy.mockReturnValue(shortExpiry + 61_000);
+      return { access_token: "too-late-at", refresh_token: "too-late-rt", token_type: "Bearer" };
+    });
+    deviceAuth.persist.mockImplementationOnce((...args) =>
+      realPersistVerifiedOAuthSession(...args),
+    );
+    try {
+      await expect(runCommand({})).rejects.toThrow(CliRuntimeError);
+    } finally {
+      nowSpy.mockRestore();
+    }
+    expect(deviceAuth.revoke).toHaveBeenCalledWith("too-late-at", {
+      token_type_hint: "access_token",
+    });
+    expect((await readStore()).source).toBe("absent");
+
+    // Transient error before expiresAt releases the claim for reuse; timeout/abort retires it.
+    const validExpiry = realNow + 600_000;
+    deviceAuth.issue.mockResolvedValueOnce({
+      deviceCode: "reuse-then-retire",
+      userCode: "REUS-5678",
+      verificationUri: "https://app.heygen.com/oauth/device",
+      verificationUriComplete: "https://app.heygen.com/oauth/device?user_code=REUS-5678",
+      interval: 5,
+      expiresAt: validExpiry,
+    });
+    await runCommand({});
+    deviceAuth.poll.mockRejectedValueOnce(new Error("HTTP 503 temporary outage"));
+    await expect(runCommand({})).rejects.toThrow(CliRuntimeError);
+    const afterTransient = JSON.parse(
+      await fs.readFile(join(dir, "device-login.json"), "utf8"),
+    ) as { deviceCode: string; claimedBy?: string; commitDeadline?: number };
+    expect(afterTransient.deviceCode).toBe("reuse-then-retire");
+    expect(afterTransient.claimedBy).toBeUndefined();
+    expect(afterTransient.commitDeadline).toBeUndefined();
+
+    // Poll abort/timeout must retire the handoff rather than releasing it for reuse.
+    const abortErr = Object.assign(new Error("aborted"), { name: "AbortError" });
+    deviceAuth.poll.mockRejectedValueOnce(abortErr);
+    await expect(runCommand({})).rejects.toThrow(CliRuntimeError);
     await expect(fs.stat(join(dir, "device-login.json"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 

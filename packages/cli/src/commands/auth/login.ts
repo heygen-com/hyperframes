@@ -116,6 +116,11 @@ function assertDeviceFlowAllowed(deviceFlag: boolean): void {
   }
 }
 
+function printDeviceSignedIn(stored: Credentials["user"]): void {
+  const identity = (stored ? userDisplayName(stored) : undefined) ?? "(unknown user)";
+  console.log(c.success(`✓ Signed in as ${terminalText(identity)}.`));
+}
+
 async function runDeviceLogin(deviceFlag: boolean): Promise<void> {
   assertDeviceFlowAllowed(deviceFlag);
   assertOAuthConfiguredOrExit();
@@ -123,7 +128,12 @@ async function runDeviceLogin(deviceFlag: boolean): Promise<void> {
     await import("../../telemetry/index.js");
   trackAuthLoginStarted("device");
 
-  const { pending, started, priorOAuth } = await resolveDeviceStart(trackAuthLoginFailed);
+  const start = await resolveDeviceStart(trackAuthLoginFailed);
+  if (start.kind === "consumed") {
+    printDeviceSignedIn(start.credentials.user);
+    return;
+  }
+  const { pending, started, priorOAuth } = start;
   let tokens: OAuthTokens | null;
   try {
     tokens = await deviceTokens(pending, started, priorOAuth?.login_id);
@@ -143,8 +153,7 @@ async function runDeviceLogin(deviceFlag: boolean): Promise<void> {
   const who = telemetryIdentity(user);
   if (who) identifyUser(who.distinctId, who.traits);
   trackAuthLoginCompleted("device", who?.distinctId);
-  const identity = userDisplayName(toStoredUserInfo(user)) ?? "(unknown user)";
-  console.log(c.success(`✓ Signed in as ${terminalText(identity)}.`));
+  printDeviceSignedIn(toStoredUserInfo(user));
 }
 
 const CLAIM_ERROR_MESSAGES: Record<"in_progress" | "config_mismatch" | "stale", string> = {
@@ -155,18 +164,25 @@ const CLAIM_ERROR_MESSAGES: Record<"in_progress" | "config_mismatch" | "stale", 
     "Your stored credentials changed since this device code was issued. Run `hyperframes auth login` again to start a new code.",
 };
 
+type DeviceStartResult =
+  | { kind: "consumed"; credentials: Credentials }
+  | { kind: "run"; pending: PendingDeviceLogin | null; started: string; priorOAuth?: OAuthTokens };
+
 async function resolveDeviceStart(
   trackFailure: (method: "device", reason: "flow_error") => void,
-): Promise<{ pending: PendingDeviceLogin | null; started: string; priorOAuth?: OAuthTokens }> {
+): Promise<DeviceStartResult> {
   const claimed = await claimPendingDeviceLogin();
+  if (claimed.status === "consumed") {
+    return { kind: "consumed", credentials: claimed.credentials };
+  }
   if (claimed.status === "claimed") {
     const priorOAuth = claimed.pending.priorLoginId
       ? { access_token: "", login_id: claimed.pending.priorLoginId }
       : undefined;
-    return { pending: claimed.pending, started: claimed.pending.started, priorOAuth };
+    return { kind: "run", pending: claimed.pending, started: claimed.pending.started, priorOAuth };
   }
-  if (claimed.status === "none" || claimed.status === "consumed") {
-    return { pending: null, started: claimed.started, priorOAuth: claimed.priorOAuth };
+  if (claimed.status === "none") {
+    return { kind: "run", pending: null, started: claimed.started, priorOAuth: claimed.priorOAuth };
   }
   trackFailure("device", "flow_error");
   console.error(c.error(terminalText(CLAIM_ERROR_MESSAGES[claimed.status])));
@@ -225,15 +241,23 @@ async function verifyAndSaveDeviceSession(
   return user;
 }
 
-/** Keeps a saved code that may still be approved (releasing our poll lease); drops one that expired or was denied. */
+function isTerminalDevicePollError(err: unknown, message: string): boolean {
+  if (/expired|denied/i.test(message)) return true;
+  return err instanceof Error && err.name === "AbortError";
+}
+
+/** Retires expired, denied, timed-out or aborted handoffs; releases lease only on transient errors before expiry. */
 async function reportDeviceFailure(
   err: unknown,
   pending: PendingDeviceLogin | null,
 ): Promise<"flow_timeout" | "flow_error"> {
   const message = (err as Error).message || "Device authorization failed.";
   if (pending) {
-    if (/expired|denied/i.test(message)) await clearPendingDeviceLogin(pending).catch(() => {});
-    else await releasePendingClaim(pending).catch(() => {});
+    if (isTerminalDevicePollError(err, message)) {
+      await clearPendingDeviceLogin(pending).catch(() => {});
+    } else {
+      await releasePendingClaim(pending).catch(() => {});
+    }
   }
   console.error(c.error(terminalLines(message)));
   if (isAuthError(err) && err.hint) console.error(terminalLines(err.hint));

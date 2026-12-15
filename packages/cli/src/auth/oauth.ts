@@ -1042,7 +1042,7 @@ function isPositiveNumber(value: number | undefined): value is number {
   return value !== undefined && value > 0;
 }
 
-function normalizeSafeVerificationUri(value: string | undefined): string | undefined {
+export function normalizeSafeVerificationUri(value: string | undefined): string | undefined {
   if (!value || !isHeaderSafe(value)) return undefined;
   try {
     const url = new URL(value);

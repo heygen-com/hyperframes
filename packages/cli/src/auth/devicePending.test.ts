@@ -137,9 +137,12 @@ describe("single-lock devicePending handoff", () => {
     expect(stored.credentials.oauth?.login_id).toBe(claimed.pending.loginId);
     await expect(fs.stat(pendingFile(dir))).resolves.toBeTruthy();
 
-    // A later run sees credentials.oauth.login_id === pending.loginId and silently discards the consumed file.
+    // A later run sees credentials.oauth.login_id === pending.loginId with matching config and epoch.
     const next = await claimPendingDeviceLogin();
     expect(next.status).toBe("consumed");
+    if (next.status === "consumed") {
+      expect(next.credentials.user?.email).toBe("alice@example.com");
+    }
     await expect(fs.stat(pendingFile(dir))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
@@ -285,11 +288,169 @@ describe("single-lock devicePending handoff", () => {
         clientId: "client-b",
         tokenEndpoint: "https://api2.heygen.com/v1/oauth/token",
       }),
+      JSON.stringify({
+        ...sampleIssued(),
+        verificationUri: "javascript:alert(1)",
+        started,
+        loginId: "l1",
+        clientId: "client-b",
+        tokenEndpoint: "https://api2.heygen.com/v1/oauth/token",
+      }),
+      JSON.stringify({
+        ...sampleIssued(),
+        verificationUriComplete: "http://evil.example/oauth/device",
+        started,
+        loginId: "l1",
+        clientId: "client-b",
+        tokenEndpoint: "https://api2.heygen.com/v1/oauth/token",
+      }),
+      JSON.stringify({
+        ...sampleIssued(),
+        verificationUri: "https://user:pass@app.heygen.com/oauth/device",
+        started,
+        loginId: "l1",
+        clientId: "client-b",
+        tokenEndpoint: "https://api2.heygen.com/v1/oauth/token",
+      }),
     ]) {
       await fs.writeFile(pendingFile(dir), bad, { mode: 0o600 });
       const res = await claimPendingDeviceLogin();
       expect(res.status).toBe("none");
       await expect(fs.stat(pendingFile(dir))).rejects.toMatchObject({ code: "ENOENT" });
     }
+  });
+
+  it("enforces one commitDeadline across claim, save, poll cleanup, and commit, retiring unverifiable claims at deadline", async () => {
+    const started = await storeGeneration();
+    const base = 1_700_000_000_000;
+    const expiresAt = base + 900_000; // 15-minute provider window (must NOT be capped at 180s)
+    const saved = await savePendingDeviceLogin(sampleIssued(expiresAt), started);
+    if (!saved.saved) throw new Error("expected saved");
+
+    const claimed = await claimPendingDeviceLogin(base);
+    if (claimed.status !== "claimed") throw new Error("expected claimed");
+    const deadline = claimed.pending.commitDeadline;
+    expect(deadline).toBe(expiresAt + 60_000);
+
+    // Still inside the 15-minute approval window (>180s elapsed): second contender sees in_progress.
+    expect((await claimPendingDeviceLogin(base + 300_000)).status).toBe("in_progress");
+
+    // Late token result arriving at or after commitDeadline fails ownership and commit.
+    expect(await ownsPendingClaimUnlocked(claimed.pending, deadline!)).toBe(false);
+
+    // Poll cleanup at/after expiresAt retires the handoff instead of releasing claimedBy for reuse.
+    await releasePendingClaim(claimed.pending, expiresAt);
+    await expect(fs.stat(pendingFile(dir))).rejects.toMatchObject({ code: "ENOENT" });
+
+    // Unverifiable foreign-sandbox claim stays in_progress before deadline, then retires (never reused).
+    const foreignOwner = "4242:12345:other-boot-other-ns:00000000-0000-4000-8000-000000000000";
+    await fs.writeFile(
+      pendingFile(dir),
+      JSON.stringify({
+        ...sampleIssued(expiresAt),
+        started,
+        loginId: "foreign-login",
+        clientId: "client-a",
+        tokenEndpoint: "https://api2.heygen.com/v1/oauth/token",
+        claimedBy: foreignOwner,
+        commitDeadline: deadline,
+      }),
+      { mode: 0o600 },
+    );
+    expect((await claimPendingDeviceLogin(deadline! - 1)).status).toBe("in_progress");
+    const retired = await claimPendingDeviceLogin(deadline!);
+    expect(retired.status).toBe("none");
+    await expect(fs.stat(pendingFile(dir))).rejects.toMatchObject({ code: "ENOENT" });
+
+    // Logout clears an unverifiable claim immediately even before commitDeadline.
+    await fs.writeFile(
+      pendingFile(dir),
+      JSON.stringify({
+        ...sampleIssued(expiresAt),
+        started,
+        loginId: "foreign-login-2",
+        clientId: "client-a",
+        tokenEndpoint: "https://api2.heygen.com/v1/oauth/token",
+        claimedBy: foreignOwner,
+        commitDeadline: deadline,
+      }),
+      { mode: 0o600 },
+    );
+    await deleteStore();
+    expect((await claimPendingDeviceLogin(base + 1_000)).status).toBe("stale");
+    await expect(fs.stat(pendingFile(dir))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("fails closed with INVALID_STORE on non-ENOENT pending-file read errors without overwriting the file", async () => {
+    const started = await storeGeneration();
+    await savePendingDeviceLogin(sampleIssued(), started);
+    const before = await fs.readFile(pendingFile(dir), "utf8");
+
+    const realReadFile = fs.readFile.bind(fs);
+    const spy = vi.spyOn(fs, "readFile").mockImplementation(async (target, opts) => {
+      if (String(target) === pendingFile(dir)) {
+        throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+      }
+      return await realReadFile(target, opts as Parameters<typeof fs.readFile>[1]);
+    });
+    try {
+      await expect(claimPendingDeviceLogin()).rejects.toMatchObject({ code: "INVALID_STORE" });
+      await expect(savePendingDeviceLogin(sampleIssued(), started)).rejects.toMatchObject({
+        code: "INVALID_STORE",
+      });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await fs.readFile(pendingFile(dir), "utf8")).toBe(before);
+  });
+
+  it("returns consumed only when stored login still matches OAuth client, endpoint, and logout epoch", async () => {
+    const started = await storeGeneration();
+    const saved = await savePendingDeviceLogin(sampleIssued(), started);
+    if (!saved.saved) throw new Error("expected saved");
+    const claimed = await claimPendingDeviceLogin();
+    if (claimed.status !== "claimed") throw new Error("expected claimed");
+
+    const realRm = fs.rm.bind(fs);
+    const rmSpy = vi.spyOn(fs, "rm").mockImplementation(async (target, opts) => {
+      if (String(target) === pendingFile(dir)) {
+        throw Object.assign(new Error("EPERM unlink failed"), { code: "EPERM" });
+      }
+      return await realRm(target, opts);
+    });
+    try {
+      await persistVerifiedOAuthSession(
+        { access_token: "device-at", refresh_token: "device-rt" },
+        { email: "alice@example.com" },
+        claimed.pending.started,
+        {
+          loginId: claimed.pending.loginId,
+          verifyOwnership: () => ownsPendingClaimUnlocked(claimed.pending),
+          afterCommit: () => unlinkPendingIfClaimedUnlocked(claimed.pending),
+        },
+      );
+    } finally {
+      rmSpy.mockRestore();
+    }
+
+    // Switching OAuth client config must return config_mismatch, never prior success.
+    process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "client-other";
+    const mismatch = await claimPendingDeviceLogin();
+    expect(mismatch.status).toBe("config_mismatch");
+    await expect(fs.stat(pendingFile(dir))).rejects.toMatchObject({ code: "ENOENT" });
+
+    // Re-create pending file with matching client/loginId, but simulate a newer logout epoch.
+    process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "client-a";
+    await deleteStore();
+    await persistVerifiedOAuthSession(
+      { access_token: "after-logout-at", refresh_token: "after-logout-rt" },
+      { email: "alice@example.com" },
+      await storeGeneration(),
+      { loginId: claimed.pending.loginId },
+    );
+    await fs.writeFile(pendingFile(dir), JSON.stringify(claimed.pending), { mode: 0o600 });
+    const afterLogout = await claimPendingDeviceLogin();
+    expect(afterLogout.status).toBe("stale");
+    await expect(fs.stat(pendingFile(dir))).rejects.toMatchObject({ code: "ENOENT" });
   });
 });

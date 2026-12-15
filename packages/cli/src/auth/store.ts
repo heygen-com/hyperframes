@@ -366,14 +366,15 @@ async function releaseOwnedLock(lockPath: string, mine: string): Promise<void> {
   }
 }
 
+export type LockOwnerState = "live" | "dead" | "unverifiable";
+
 export async function createLockOwner(): Promise<string> {
   const scope = await computeLockScope();
   return `${process.pid}:${await processStartId(process.pid)}:${scope}:${randomUUID()}`;
 }
 
-export async function isLiveLockOwner(owner: string): Promise<boolean> {
-  const scope = await computeLockScope();
-  return !(await isDeadOwner(owner, scope));
+export async function classifyLockOwner(owner: string): Promise<LockOwnerState> {
+  return await classifyOwnerWithScope(owner, await computeLockScope());
 }
 
 export async function withCredentialStoreLock<T>(
@@ -476,19 +477,31 @@ async function isDeadLinuxProcess(pid: number, recordedStart: string): Promise<b
   return proc.startId !== "0" && proc.startId !== recordedStart;
 }
 
-async function isDeadOwner(owner: string, scope: string): Promise<boolean> {
-  if (scope === "unverified") return false;
+function parseScopedOwner(owner: string, scope: string): { pid: number; startId: string } | null {
+  if (scope === "unverified") return null;
   const match = LOCK_OWNER_RE.exec(owner.trim());
-  if (!match || match[3] !== scope) return false;
+  if (!match || match[3] !== scope) return null;
   const pid = Number(match[1]);
-  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  return { pid, startId: match[2]! };
+}
+
+async function classifyOwnerWithScope(owner: string, scope: string): Promise<LockOwnerState> {
+  const parsed = parseScopedOwner(owner, scope);
+  if (!parsed) return "unverifiable";
   try {
-    process.kill(pid, 0);
+    process.kill(parsed.pid, 0);
   } catch (err) {
-    return (err as NodeJS.ErrnoException).code === "ESRCH";
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ESRCH") return "dead";
+    return code === "EPERM" ? "live" : "unverifiable";
   }
-  if (process.platform !== "linux") return false;
-  return await isDeadLinuxProcess(pid, match[2]!);
+  if (process.platform !== "linux") return "live";
+  return (await isDeadLinuxProcess(parsed.pid, parsed.startId)) ? "dead" : "live";
+}
+
+async function isDeadOwner(owner: string, scope: string): Promise<boolean> {
+  return (await classifyOwnerWithScope(owner, scope)) === "dead";
 }
 
 const storeBusy = (lock: string) => {
