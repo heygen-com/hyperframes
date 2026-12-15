@@ -584,17 +584,23 @@ function ffprobeMajor(): Promise<number | undefined> {
   return runtimeFfprobeMajor;
 }
 
-function readFfprobeMajor(): Promise<number | undefined> {
-  return new Promise((resolve) => {
-    let out = "";
-    const proc = spawn(getFfprobeBinary(), ["-version"], {
-      stdio: ["ignore", "pipe", "ignore"],
-      windowsHide: true,
-    });
-    proc.stdout.on("data", (chunk) => (out += String(chunk)));
-    proc.on("error", () => resolve(undefined));
-    proc.on("close", () => resolve(Number(/version n?(\d+)/.exec(out)?.[1]) || undefined));
+async function readFfprobeMajor(): Promise<number | undefined> {
+  let out = "";
+  const proc = spawn(getFfprobeBinary(), ["-version"], {
+    stdio: ["ignore", "pipe", "ignore"],
+    windowsHide: true,
   });
+  trackChildProcess(proc);
+  proc.stdout.on("data", (chunk) => {
+    out += String(chunk);
+  });
+  const managed = new ManagedChildProcess(proc, {
+    deadlineAtMs: Date.now() + 10_000,
+    stderrMaxBytes: FFPROBE_STDERR_MAX_BYTES,
+  });
+  const outcome = await managed.wait();
+  if (outcome.reason !== "exit") return undefined;
+  return Number(/version n?(\d+)/.exec(out)?.[1]) || undefined;
 }
 
 /** What a site stores beside a video: its ffprobe JSON and the final-frame facts a plan would otherwise probe for. */

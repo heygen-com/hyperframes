@@ -301,4 +301,73 @@ describe("awaited render probe batches under cancellation", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 15_000);
+
+  // fails without the fix: muxChunkWithAudio omits signal on both runFfprobeJson calls.
+  it("muxChunkWithAudio forwards signal to both AAC ffprobe calls and skips probing after abort", async () => {
+    const cancelPre = new AbortController();
+    cancelPre.abort(new Error("render_cancelled"));
+    const cancelDuringMux = new AbortController();
+    const probeSignals: Array<AbortSignal | undefined> = [];
+    let probeCalls = 0;
+
+    vi.resetModules();
+    vi.doMock("./audioPadTrim.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("./audioPadTrim.js")>()),
+      runFfprobeJson: (_args: string[], signal?: AbortSignal) => {
+        probeSignals.push(signal);
+        probeCalls += 1;
+        signal?.throwIfAborted();
+        return Promise.resolve({
+          streams: [{ sample_rate: "48000", time_base: "1/48000", nb_frames: "100" }],
+          packets: [{ pts: 0, duration: 1024 }],
+        });
+      },
+    }));
+    vi.doMock("@hyperframes/engine", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("@hyperframes/engine")>()),
+      runFfmpeg: () => {
+        cancelDuringMux.abort(new Error("mux_cancelled"));
+        return Promise.resolve({ success: true, exitCode: 0, stdout: "", stderr: "" });
+      },
+    }));
+
+    try {
+      const { muxChunkWithAudio } = await import("../distributed/chunkAudio.js");
+      const chunks = [{ index: 0, startFrame: 0, endFrame: 30 }];
+
+      await expect(
+        muxChunkWithAudio({
+          videoPath: "/tmp/v.mp4",
+          audioPath: "/tmp/a.m4a",
+          outputPath: "/tmp/out.mp4",
+          chunks,
+          chunkIndex: 0,
+          fps,
+          timeoutMs: 30_000,
+          signal: cancelPre.signal,
+        }),
+      ).rejects.toThrow("render_cancelled");
+      expect(probeSignals[0]).toBe(cancelPre.signal);
+
+      probeSignals.length = 0;
+      probeCalls = 0;
+      await expect(
+        muxChunkWithAudio({
+          videoPath: "/tmp/v.mp4",
+          audioPath: "/tmp/a.m4a",
+          outputPath: "/tmp/out.mp4",
+          chunks,
+          chunkIndex: 0,
+          fps,
+          timeoutMs: 30_000,
+          signal: cancelDuringMux.signal,
+        }),
+      ).rejects.toThrow("mux_cancelled");
+      expect(probeCalls).toBe(2);
+      expect(probeSignals).toEqual([cancelDuringMux.signal, cancelDuringMux.signal]);
+    } finally {
+      vi.doUnmock("./audioPadTrim.js");
+      vi.doUnmock("@hyperframes/engine");
+    }
+  }, 15_000);
 });

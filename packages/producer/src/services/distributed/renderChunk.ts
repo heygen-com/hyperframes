@@ -253,6 +253,7 @@ export interface RenderChunkOptions {
    */
   maxCaptureWorkers?: number;
   interleaveCapture?: boolean;
+  signal?: AbortSignal;
   logger?: ProducerLogger;
 }
 
@@ -1412,6 +1413,7 @@ export async function renderChunk(
           chunkIndex: audioChunks.index,
           fps: { num: plan.dimensions.fpsNum, den: plan.dimensions.fpsDen },
           timeoutMs: cfg.ffmpegProcessTimeout,
+          ...(options?.signal && { signal: options.signal }),
         });
         removeWorkDir(videoOnlyPath, log);
         removeWorkDir(audioScratchPath, log);
