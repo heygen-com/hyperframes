@@ -1210,13 +1210,13 @@ describe("materializeExtractedFramesForCompiledDir", () => {
     };
   }
 
-  it("leaves Windows frame paths already under compiledDir unchanged", () => {
+  it("leaves Windows frame paths already under compiledDir unchanged", async () => {
     const compiledDir = win32.resolve("C:\\compiled");
     const outputDir = win32.join(compiledDir, "__hyperframes_video_frames", "video-1");
     const framePath = win32.join(outputDir, "frame_000001.jpg");
     const extracted = createExtractedFrames(outputDir, framePath);
 
-    materializeExtractedFramesForCompiledDir([extracted], compiledDir, {
+    await materializeExtractedFramesForCompiledDir([extracted], compiledDir, {
       pathModule: win32,
       fileSystem: {
         existsSync: () => {
@@ -1238,7 +1238,7 @@ describe("materializeExtractedFramesForCompiledDir", () => {
     expect(extracted.framePaths.get(0)).toBe(framePath);
   });
 
-  it("gives a clip that shares another clip's extraction its own frames folder", () => {
+  it("gives a clip that shares another clip's extraction its own frames folder", async () => {
     // Two clips with the same source window are extracted once; the second
     // comes back pointing at the first one's folder inside compiledDir.
     const compiledDir = posix.resolve("/plan/compiled");
@@ -1250,7 +1250,7 @@ describe("materializeExtractedFramesForCompiledDir", () => {
     };
     const copies: Array<{ src: string; dest: string }> = [];
 
-    materializeExtractedFramesForCompiledDir([follower], compiledDir, {
+    await materializeExtractedFramesForCompiledDir([follower], compiledDir, {
       pathModule: posix,
       fileSystem: {
         existsSync: () => false,
@@ -1271,7 +1271,7 @@ describe("materializeExtractedFramesForCompiledDir", () => {
     expect(follower.framePaths.get(0)).toBe(posix.join(ownDir, "frame_00001.jpg"));
   });
 
-  it("gives a deferred clip that shares another clip's window an empty folder of its own", () => {
+  it("gives a deferred clip that shares another clip's window an empty folder of its own", async () => {
     const compiledDir = posix.resolve("/plan/compiled");
     const leaderDir = posix.join(compiledDir, "__hyperframes_video_frames", "clip-a");
     const follower = {
@@ -1282,7 +1282,7 @@ describe("materializeExtractedFramesForCompiledDir", () => {
     };
     const made: string[] = [];
 
-    materializeExtractedFramesForCompiledDir([follower], compiledDir, {
+    await materializeExtractedFramesForCompiledDir([follower], compiledDir, {
       pathModule: posix,
       fileSystem: {
         existsSync: () => false,
@@ -1304,7 +1304,7 @@ describe("materializeExtractedFramesForCompiledDir", () => {
   });
 
   // fallow-ignore-next-line code-duplication
-  it("remaps Windows cache frames under compiledDir using only the frame basename", () => {
+  it("remaps Windows cache frames under compiledDir using only the frame basename", async () => {
     const compiledDir = win32.resolve("C:\\compiled");
     const outputDir = win32.resolve("D:\\cache\\abc123");
     const framePath = win32.join(outputDir, "frame_000001.jpg");
@@ -1312,7 +1312,7 @@ describe("materializeExtractedFramesForCompiledDir", () => {
     const symlinks: Array<{ target: string; path: string }> = [];
 
     // fallow-ignore-next-line code-duplication
-    materializeExtractedFramesForCompiledDir([extracted], compiledDir, {
+    await materializeExtractedFramesForCompiledDir([extracted], compiledDir, {
       pathModule: win32,
       fileSystem: {
         existsSync: () => false,
@@ -1334,7 +1334,7 @@ describe("materializeExtractedFramesForCompiledDir", () => {
   });
 
   // fallow-ignore-next-line code-duplication
-  it("recursively copies frames into compiledDir when materializeSymlinks is true", () => {
+  it("recursively copies frames into compiledDir when materializeSymlinks is true", async () => {
     // Distributed plan() must produce a self-contained planDir — symlinks
     // don't survive S3 / GCS round-trips. With materializeSymlinks=true the
     // helper invokes cpSync(recursive) instead of symlinkSync.
@@ -1345,7 +1345,7 @@ describe("materializeExtractedFramesForCompiledDir", () => {
     const copies: Array<{ src: string; dest: string; recursive: boolean }> = [];
 
     // fallow-ignore-next-line code-duplication
-    materializeExtractedFramesForCompiledDir([extracted], compiledDir, {
+    await materializeExtractedFramesForCompiledDir([extracted], compiledDir, {
       pathModule: win32,
       fileSystem: {
         existsSync: () => false,
@@ -1367,7 +1367,7 @@ describe("materializeExtractedFramesForCompiledDir", () => {
   });
 
   // fallow-ignore-next-line code-duplication
-  it("falls back to copying frames when symlinkSync fails with EPERM (Windows, no Developer Mode)", () => {
+  it("falls back to copying frames when symlinkSync fails with EPERM (Windows, no Developer Mode)", async () => {
     // Windows without Developer Mode/Administrator rejects symlink creation with
     // EPERM — high/standard-quality renders failed here while draft worked. The
     // helper must degrade to a recursive copy instead of throwing.
@@ -1378,7 +1378,7 @@ describe("materializeExtractedFramesForCompiledDir", () => {
     const copies: Array<{ src: string; dest: string; recursive: boolean }> = [];
 
     // fallow-ignore-next-line code-duplication
-    materializeExtractedFramesForCompiledDir([extracted], compiledDir, {
+    await materializeExtractedFramesForCompiledDir([extracted], compiledDir, {
       pathModule: win32,
       fileSystem: {
         existsSync: () => false,
@@ -1400,13 +1400,13 @@ describe("materializeExtractedFramesForCompiledDir", () => {
     expect(extracted.framePaths.get(0)).toBe(win32.join(linkPath, "frame_000001.jpg"));
   });
 
-  it("rethrows a non-permission symlink error instead of masking it with a copy", () => {
+  it("rethrows a non-permission symlink error instead of masking it with a copy", async () => {
     const compiledDir = win32.resolve("C:\\compiled");
     const outputDir = win32.resolve("D:\\cache\\abc123");
     const framePath = win32.join(outputDir, "frame_000001.jpg");
     const extracted = createExtractedFrames(outputDir, framePath);
 
-    expect(() =>
+    await expect(
       materializeExtractedFramesForCompiledDir([extracted], compiledDir, {
         pathModule: win32,
         fileSystem: {
@@ -1422,11 +1422,11 @@ describe("materializeExtractedFramesForCompiledDir", () => {
           },
         },
       }),
-    ).toThrow(/ENOSPC/);
+    ).rejects.toThrow(/ENOSPC/);
   });
 
   // fallow-ignore-next-line code-duplication
-  it("clears a stale dangling entry and re-stages when symlinkSync fails with EEXIST", () => {
+  it("clears a stale dangling entry and re-stages when symlinkSync fails with EEXIST", async () => {
     // After the extraction cache is GC'd, a symlink from a prior render dangles
     // (its target removed). existsSync() follows the dead link so the caller's
     // guard reads it as absent and reaches staging, but the link file itself
@@ -1442,7 +1442,7 @@ describe("materializeExtractedFramesForCompiledDir", () => {
     let symlinkCalls = 0;
 
     // fallow-ignore-next-line code-duplication
-    materializeExtractedFramesForCompiledDir([extracted], compiledDir, {
+    await materializeExtractedFramesForCompiledDir([extracted], compiledDir, {
       pathModule: win32,
       fileSystem: {
         existsSync: () => false,
@@ -1471,7 +1471,7 @@ describe("materializeExtractedFramesForCompiledDir", () => {
   });
 
   // fallow-ignore-next-line code-duplication
-  it("falls back to copying when symlinkSync fails with UNKNOWN (some Windows privilege denials)", () => {
+  it("falls back to copying when symlinkSync fails with UNKNOWN (some Windows privilege denials)", async () => {
     // Some Windows builds surface a no-symlink-privilege denial as an
     // UNKNOWN-coded error rather than EPERM/EACCES — it must still degrade to a
     // copy, not hard-fail the render.
@@ -1482,7 +1482,7 @@ describe("materializeExtractedFramesForCompiledDir", () => {
     const copies: Array<{ src: string; dest: string; recursive: boolean }> = [];
 
     // fallow-ignore-next-line code-duplication
-    materializeExtractedFramesForCompiledDir([extracted], compiledDir, {
+    await materializeExtractedFramesForCompiledDir([extracted], compiledDir, {
       pathModule: win32,
       fileSystem: {
         existsSync: () => false,
@@ -1504,7 +1504,7 @@ describe("materializeExtractedFramesForCompiledDir", () => {
   });
 
   // fallow-ignore-next-line code-duplication
-  it("clears a stale entry and re-copies when the eager-copy path (materializeSymlinks) hits EEXIST", () => {
+  it("clears a stale entry and re-copies when the eager-copy path (materializeSymlinks) hits EEXIST", async () => {
     // #2025 routes Windows through the eager-copy branch. Reusing a dir a prior
     // Linux run populated with a (now dangling) symlink makes cpSync collide
     // with EEXIST — the recovery must clear the stale entry and re-copy, exactly
@@ -1519,7 +1519,7 @@ describe("materializeExtractedFramesForCompiledDir", () => {
     let cpCalls = 0;
 
     // fallow-ignore-next-line code-duplication
-    materializeExtractedFramesForCompiledDir([extracted], compiledDir, {
+    await materializeExtractedFramesForCompiledDir([extracted], compiledDir, {
       pathModule: win32,
       materializeSymlinks: true,
       fileSystem: {
@@ -1548,7 +1548,7 @@ describe("materializeExtractedFramesForCompiledDir", () => {
     expect(extracted.framePaths.get(0)).toBe(win32.join(linkPath, "frame_000001.jpg"));
   });
 
-  it("gives ids that differ only by case their own frames on a case-insensitive disk", () => {
+  it("gives ids that differ only by case their own frames on a case-insensitive disk", async () => {
     // macOS and Windows disks fold case: `s12-vB1` and `s12-vb1` named as-is are one folder.
     const entries = new Map<string, string>();
     const fold = (path: string) => path.toLowerCase();
@@ -1565,7 +1565,7 @@ describe("materializeExtractedFramesForCompiledDir", () => {
     const short = clip("s12-vB1", "/cache/hook", 64);
     const long = clip("s12-vb1", "/cache/sparks", 66);
 
-    materializeExtractedFramesForCompiledDir([short, long], "/job/compiled", {
+    await materializeExtractedFramesForCompiledDir([short, long], "/job/compiled", {
       fileSystem: {
         existsSync: (path) => entries.has(fold(String(path))),
         mkdirSync: () => undefined,

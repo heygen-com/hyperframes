@@ -6,8 +6,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { findFFprobe } from "../browser/ffmpeg.js";
 import type { CheckBbox, TextOverVideoCandidate } from "./checkTypes.js";
 import {
-  FACE_COVER_REPORT,
-  MAX_FACE_TIMES,
   coveredShare,
   faceRectOnCanvas,
   findTextOverFace,
@@ -172,10 +170,11 @@ describe("textOverFaceIssue", () => {
     });
   });
 
-  it("reports nothing under 5% of the face", () => {
-    expect(FACE_COVER_REPORT).toBe(0.05);
-    const touching = candidate({ wordRects: [box(400, 760, 200, 15)] });
-    expect(textOverFaceIssue(touching, [FACE])).toEqual([]);
+  it("reports from 5% of the face and nothing under it", () => {
+    const under = candidate({ wordRects: [box(400, 760, 200, 16)] });
+    expect(textOverFaceIssue(under, [FACE])).toEqual([]);
+    const at = candidate({ wordRects: [box(400, 760, 200, 18)] });
+    expect(textOverFaceIssue(at, [FACE])[0]).toMatchObject({ coveredFraction: 0.05 });
   });
 
   it("reports the face the text covers most", () => {
@@ -341,7 +340,6 @@ it("reads at most 300 video times over all files, spread evenly, and says how ma
     }),
   );
   const { faceCheck } = await findTextOverFace(candidates, facesIn);
-  expect(MAX_FACE_TIMES).toBe(300);
   expect(asked).toHaveLength(300);
   const times = asked.map((entry) => Number(entry.split(" ")[1])).sort((a, b) => a - b);
   expect(times[0]).toBe(0);

@@ -899,6 +899,7 @@ describe("parseTransformMatrix", () => {
     const cos = Math.cos(Math.PI / 4);
     const sin = Math.sin(Math.PI / 4);
     const m = parseTransformMatrix(`matrix(${cos}, ${sin}, ${-sin}, ${cos}, 0, 0)`);
+    expect(m).toBeDefined();
     expect(m).not.toBeNull();
     if (!m) return;
     expect(m[0]).toBeCloseTo(cos, 10);
@@ -940,6 +941,7 @@ describe("parseTransformMatrix", () => {
     const m = parseTransformMatrix(
       `matrix3d(${cos}, ${sin}, 0, 0, ${-sin}, ${cos}, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)`,
     );
+    expect(m).toBeDefined();
     expect(m).not.toBeNull();
     if (!m) return;
     expect(m[0]).toBeCloseTo(cos, 10);
@@ -998,6 +1000,9 @@ describe("blitRgb48leAffine", () => {
     blitRgb48leRegion(canvas1, source, 0, 0, 2, 2, 4, 4);
     blitRgb48leAffine(canvas2, source, identity, 2, 2, 4, 4);
 
+    expect(canvas2.readUInt16LE(0)).toBe(10000);
+    expect(canvas2.readUInt16LE(2)).toBe(20000);
+    expect(canvas2.readUInt16LE(4)).toBe(30000);
     expect(Buffer.compare(canvas1, canvas2)).toBe(0);
   });
 

@@ -71,11 +71,16 @@ describe.skipIf(!HAS_FFMPEG)("audio cut from a cloud-held file's URL", { timeout
     return readFileSync(path);
   }
 
-  const makeVoice = () =>
-    makeMedia("voice.wav", [
-      ...["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=20"],
-      ...["-ac", "2", "-c:a", "pcm_s16le"],
-    ]);
+  let cachedVoice: Buffer | undefined;
+  const makeVoice = () => {
+    if (!cachedVoice) {
+      cachedVoice = makeMedia("voice.wav", [
+        ...["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=20"],
+        ...["-ac", "2", "-c:a", "pcm_s16le"],
+      ]);
+    }
+    return cachedVoice;
+  };
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "hf-audio-url-read-"));
@@ -202,9 +207,9 @@ describe.skipIf(!HAS_FFMPEG)("audio cut from a cloud-held file's URL", { timeout
 
   it("reads a video's audio sidecar and mixes exactly the audio the video itself gives", async () => {
     const take = makeMedia("take.mp4", [
-      ...["-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25:duration=100"],
-      ...["-f", "lavfi", "-i", "anoisesrc=d=100:c=pink:r=48000:seed=7:amplitude=0.4"],
-      ...["-c:v", "mpeg4", "-b:v", "3M", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart"],
+      ...["-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=15:duration=15"],
+      ...["-f", "lavfi", "-i", "anoisesrc=d=15:c=pink:r=48000:seed=7:amplitude=0.4"],
+      ...["-c:v", "mjpeg", "-q:v", "1", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart"],
     ]);
     const sidecar = makeMedia("take.audio.m4a", [
       ...["-i", join(dir, "take.mp4"), "-map", "0:a:0", "-vn", "-c:a", "copy"],
@@ -212,8 +217,8 @@ describe.skipIf(!HAS_FFMPEG)("audio cut from a cloud-held file's URL", { timeout
     ]);
     const clip = {
       start: 0,
-      end: 60,
-      mediaStart: 20.37,
+      end: 6,
+      mediaStart: 2.37,
       layer: 0,
       volume: 1,
       type: "video" as const,
@@ -222,8 +227,8 @@ describe.skipIf(!HAS_FFMPEG)("audio cut from a cloud-held file's URL", { timeout
       urls: Map<string, string>,
       sidecars: Map<string, string> | undefined,
       name: string,
-    ) =>
-      processCompositionAudio(
+    ) => {
+      const run = processCompositionAudio(
         [{ id: "take-audio", src: "takes/take.mp4", ...clip }],
         join(dir, "project"),
         join(dir, `work-${name}`),
@@ -236,6 +241,9 @@ describe.skipIf(!HAS_FFMPEG)("audio cut from a cloud-held file's URL", { timeout
           keepEncoderInputAt: join(dir, `${name}.wav`),
         },
       );
+      mixing = run;
+      return run;
+    };
 
     const local = join(dir, "project", "takes", "take.mp4");
     mkdirSync(join(dir, "project", "takes"), { recursive: true });
@@ -266,8 +274,8 @@ describe.skipIf(!HAS_FFMPEG)("audio cut from a cloud-held file's URL", { timeout
   });
 
   // A clip with no length makes the mixer probe its source first.
-  const probeFirst = (src: string, urls = new Map<string, string>()) =>
-    processCompositionAudio(
+  const probeFirst = (src: string, urls = new Map<string, string>()) => {
+    const run = processCompositionAudio(
       [{ id: "clip", src, start: 0, end: 0, mediaStart: 0, layer: 0, volume: 1, type: "audio" }],
       join(dir, "project"),
       join(dir, "work"),
@@ -276,6 +284,9 @@ describe.skipIf(!HAS_FFMPEG)("audio cut from a cloud-held file's URL", { timeout
       abort.signal,
       { urlByAbsentLocalPath: urls },
     );
+    mixing = run;
+    return run;
+  };
 
   it("retries a cloud-held file whose index could not be read, instead of calling it bad media", async () => {
     // No faststart: the index sits at the end, and every read reaching it gets a 503.
@@ -321,29 +332,52 @@ describe.skipIf(!HAS_FFMPEG)("audio cut from a cloud-held file's URL", { timeout
 
   it("reads many clips of one URL at once, since the wait is on the network and not the CPU", async () => {
     const body = makeVoice();
+    const targetPeak = Math.max(2, Math.floor(cpus().length / 2)) + 1;
     let open = 0;
     let peak = 0;
+    const held: (() => void)[] = [];
+    const flushHeld = () => {
+      for (const release of held.splice(0)) release();
+    };
     server = createServer((req, res) => {
       const start = Number(/bytes=(\d+)-/.exec(req.headers.range ?? "")?.[1] ?? 0);
       open++;
       peak = Math.max(peak, open);
-      res.on("close", () => open--);
-      setTimeout(() => {
+      const reply = () => {
+        if (res.destroyed || res.writableEnded) return;
         res.writeHead(206, {
           "Accept-Ranges": "bytes",
           "Content-Length": body.length - start,
           "Content-Range": `bytes ${start}-${body.length - 1}/${body.length}`,
         });
         res.end(body.subarray(start));
-      }, 300);
+      };
+      if (peak >= targetPeak) {
+        res.on("close", () => open--);
+        flushHeld();
+        reply();
+        return;
+      }
+      // Hold briefly until concurrency reaches targetPeak; once proven, release immediately.
+      const timer = setTimeout(reply, 600);
+      const release = () => {
+        clearTimeout(timer);
+        reply();
+      };
+      held.push(release);
+      res.on("close", () => {
+        clearTimeout(timer);
+        open--;
+      });
     });
+    server.on("close", flushHeld);
     await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
     const { port } = server.address() as AddressInfo;
     const baseDir = join(dir, "project");
     const local = join(baseDir, "takes", "voice.wav");
 
-    const result = await processCompositionAudio(
-      Array.from({ length: 24 }, (_, i) => ({
+    const run = processCompositionAudio(
+      Array.from({ length: 12 }, (_, i) => ({
         id: `clip-${i}`,
         src: "takes/voice.wav",
         start: i,
@@ -356,10 +390,12 @@ describe.skipIf(!HAS_FFMPEG)("audio cut from a cloud-held file's URL", { timeout
       baseDir,
       join(dir, "work"),
       join(dir, "out.m4a"),
-      24,
+      12,
       abort.signal,
       { urlByAbsentLocalPath: new Map([[local, `http://127.0.0.1:${port}/voice.wav`]]) },
     );
+    mixing = run;
+    const result = await run;
 
     expect(result.success).toBe(true);
     expect(peak).toBeGreaterThan(Math.max(2, Math.floor(cpus().length / 2)));
