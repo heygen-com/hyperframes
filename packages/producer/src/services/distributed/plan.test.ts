@@ -661,12 +661,12 @@ describe("plan() defaults", () => {
   }, 30_000);
 
   it("rejects at plan time when no chunk can finish inside the worker limit", async () => {
-    await expect(
-      plan(
-        projectDir,
-        { fps: 30, width: 320, height: 240, format: "mp4", workerTimeoutSeconds: 30 },
-        join(runRoot, "plan-too-slow"),
-      ),
-    ).rejects.toBeInstanceOf(ChunkExceedsWorkerTimeoutError);
+    // Catch explicitly: Bun's expect(promise).rejects stalls Puppeteer's PipeTransport CDP calls.
+    const error = await plan(
+      projectDir,
+      { fps: 30, width: 320, height: 240, format: "mp4", workerTimeoutSeconds: 30 },
+      join(runRoot, "plan-too-slow"),
+    ).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(ChunkExceedsWorkerTimeoutError);
   }, 30_000);
 });

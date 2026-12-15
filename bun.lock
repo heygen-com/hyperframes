@@ -28,7 +28,7 @@
     },
     "packages/aws-lambda": {
       "name": "@hyperframes/aws-lambda",
-      "version": "0.10.33",
+      "version": "0.10.42",
       "dependencies": {
         "@aws-sdk/client-ecr": "^3.1146.0",
         "@aws-sdk/client-lambda": "^3.1146.0",
@@ -63,7 +63,7 @@
     },
     "packages/cli": {
       "name": "@hyperframes/cli",
-      "version": "0.10.33",
+      "version": "0.10.42",
       "bin": {
         "hyperframes": "./bin/hyperframes.mjs",
         "hyperframes-localize-fonts": "./bin/hyperframes-localize-fonts.mjs",
@@ -123,7 +123,7 @@
     },
     "packages/core": {
       "name": "@hyperframes/core",
-      "version": "0.10.33",
+      "version": "0.10.42",
       "dependencies": {
         "@chenglou/pretext": "^0.0.5",
         "@hyperframes/lint": "workspace:*",
@@ -144,6 +144,9 @@
         "@fontsource/league-gothic": "^5.2.8",
         "@fontsource/montserrat": "^5.2.8",
         "@fontsource/noto-sans-jp": "^5.2.9",
+        "@fontsource/noto-sans-kr": "^5.2.9",
+        "@fontsource/noto-sans-sc": "^5.2.9",
+        "@fontsource/noto-sans-tc": "^5.2.9",
         "@fontsource/nunito": "^5.2.7",
         "@fontsource/open-sans": "^5.2.7",
         "@fontsource/oswald": "^5.2.8",
@@ -168,7 +171,7 @@
     },
     "packages/engine": {
       "name": "@hyperframes/engine",
-      "version": "0.10.33",
+      "version": "0.10.42",
       "dependencies": {
         "@hono/node-server": "^2.1.6",
         "@hyperframes/core": "workspace:^",
@@ -190,7 +193,7 @@
     },
     "packages/gcp-cloud-run": {
       "name": "@hyperframes/gcp-cloud-run",
-      "version": "0.10.33",
+      "version": "0.10.42",
       "dependencies": {
         "@google-cloud/storage": "^7.14.0",
         "@google-cloud/workflows": "^4.2.0",
@@ -210,7 +213,7 @@
     },
     "packages/inspector": {
       "name": "@hyperframes/inspector",
-      "version": "0.10.33",
+      "version": "0.10.42",
       "bin": {
         "hyperframes-inspector": "./dist/server.js",
       },
@@ -233,7 +236,7 @@
     },
     "packages/lint": {
       "name": "@hyperframes/lint",
-      "version": "0.10.33",
+      "version": "0.10.42",
       "dependencies": {
         "@hyperframes/parsers": "workspace:*",
         "acorn": "^8.17.0",
@@ -254,7 +257,7 @@
     },
     "packages/parsers": {
       "name": "@hyperframes/parsers",
-      "version": "0.10.33",
+      "version": "0.10.42",
       "dependencies": {
         "@babel/parser": "^7.27.0",
         "acorn": "^8.17.0",
@@ -276,7 +279,7 @@
     },
     "packages/player": {
       "name": "@hyperframes/player",
-      "version": "0.10.33",
+      "version": "0.10.42",
       "dependencies": {
         "@hyperframes/core": "workspace:*",
       },
@@ -291,7 +294,7 @@
     },
     "packages/producer": {
       "name": "@hyperframes/producer",
-      "version": "0.10.33",
+      "version": "0.10.42",
       "dependencies": {
         "@hono/node-server": "^2.1.6",
         "@hyperframes/core": "workspace:*",
@@ -326,7 +329,7 @@
     },
     "packages/sdk": {
       "name": "@hyperframes/sdk",
-      "version": "0.10.33",
+      "version": "0.10.42",
       "dependencies": {
         "@hyperframes/core": "workspace:*",
         "@hyperframes/parsers": "workspace:*",
@@ -358,7 +361,7 @@
     },
     "packages/shader-transitions": {
       "name": "@hyperframes/shader-transitions",
-      "version": "0.10.33",
+      "version": "0.10.42",
       "dependencies": {
         "html2canvas": "^1.4.1",
       },
@@ -371,7 +374,7 @@
     },
     "packages/share": {
       "name": "@hyperframes/share",
-      "version": "0.10.33",
+      "version": "0.10.42",
       "dependencies": {
         "@hyperframes/parsers": "workspace:*",
         "acorn": "^8.17.0",
@@ -388,7 +391,7 @@
     },
     "packages/studio": {
       "name": "@hyperframes/studio",
-      "version": "0.10.33",
+      "version": "0.10.42",
       "dependencies": {
         "@base-ui/react": "1.7.0",
         "@codemirror/autocomplete": "^6.20.1",
@@ -442,7 +445,7 @@
     },
     "packages/studio-server": {
       "name": "@hyperframes/studio-server",
-      "version": "0.10.33",
+      "version": "0.10.42",
       "dependencies": {
         "@hyperframes/core": "workspace:*",
         "@hyperframes/parsers": "workspace:*",
@@ -764,6 +767,12 @@
     "@fontsource/montserrat": ["@fontsource/montserrat@5.2.8", "", {}, "sha512-xTjLxSbSfCycDB0pwmNsfNvdfWPaDaRQ2LC6yt/ZI7SdvXG52zHnzNYC/09mzuAuWNJyShkteutfCoDgym56hQ=="],
 
     "@fontsource/noto-sans-jp": ["@fontsource/noto-sans-jp@5.2.9", "", {}, "sha512-6yVGiofnrnbiJjU8ch4JGSs2HqyozxMvsVyVmFwOnDH3u//qQKLqmKM4n0lqN0637uaJNzUW9nIJqbbMgHVQzw=="],
+
+    "@fontsource/noto-sans-kr": ["@fontsource/noto-sans-kr@5.3.2", "", {}, "sha512-gCoLi2nOiym9pniPK9UQXMHZmRu8ZNJgn72DU7hfOXPtTmiz81cBUWZkxCJtbpU5zPiHXzoLmjRRsrgUXPUtCg=="],
+
+    "@fontsource/noto-sans-sc": ["@fontsource/noto-sans-sc@5.3.2", "", {}, "sha512-xtDKISO6CeW/gY7TlhAl6DGonszf4cxSqUyqeEOev+JjnKyJBVvnGq9ldXCyypcO3np86qI48Y8EYSwQ++sj2w=="],
+
+    "@fontsource/noto-sans-tc": ["@fontsource/noto-sans-tc@5.3.2", "", {}, "sha512-72g+qYPu8cJwpz8jCm1Gv8OxKFh0HVLm+SMtGCW6IZwRbxLwqClCFhtQ9Fdm32m8ffNcq3bawvJqFXUrw/fEYQ=="],
 
     "@fontsource/nunito": ["@fontsource/nunito@5.2.7", "", {}, "sha512-pmtBq0H9ex9nk+RtJYEJOD9pag393iHETnl/PVKleF4i06cd0ttngK5ZCTgYb5eOqR3Xdlrjtev8m7bmgYprew=="],
 

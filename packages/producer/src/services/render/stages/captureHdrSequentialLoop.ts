@@ -47,7 +47,7 @@ import {
   seekInjectAndQueryStacking,
   writeLayeredFrame,
 } from "./captureHdrFrameShared.js";
-import { reportFrameProgress } from "../shared.js";
+import { reportFrameProgress, streamingCaptureProgress } from "../shared.js";
 import { windowStartFrame } from "../frameWindow.js";
 
 export interface SequentialLoopInput {
@@ -250,7 +250,7 @@ export async function runSequentialLayeredFrameLoop(input: SequentialLoopInput):
     reportFrameProgress(
       job,
       `Layered composite frame ${i + 1}/${job.totalFrames}`,
-      Math.round(25 + ((i + 1) / totalFrames) * 55),
+      streamingCaptureProgress(i + 1, totalFrames),
       onProgress,
       i + 1,
       totalFrames,

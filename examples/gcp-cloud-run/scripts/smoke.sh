@@ -402,7 +402,7 @@ EOF
   jq -n --arg image "$IMAGE" '{
     steps: [{
       name: "gcr.io/cloud-builders/docker",
-      args: ["build", "-f", "packages/gcp-cloud-run/Dockerfile", "-t", $image, "."]
+      args: ["build", "--build-arg", "TARGETARCH=amd64", "-f", "packages/gcp-cloud-run/Dockerfile", "-t", $image, "."]
     }],
     images: [$image],
     timeout: "3600s",

@@ -161,8 +161,11 @@ export function useQuickShare(token: string, beforeShare?: () => Promise<void>) 
     shareInteraction(token, { event: "share_opened", link });
   }
   function resetSelection(next: LocalShareSnapshot) {
-    setAudience(next.share.audience ?? "");
-    setSpaceId(next.share.spaceId ?? next.spaces.find((space) => space.bound)?.id ?? "");
+    const spaceId = next.share.spaceId ?? next.spaces.find((space) => space.bound)?.id ?? "";
+    const allowed = next.spaces.find((space) => space.id === spaceId)?.audiences ?? [];
+    const fallback = allowed.includes("public") ? "public" : (allowed[0] ?? "");
+    setAudience(next.share.audience ?? fallback);
+    setSpaceId(spaceId);
   }
   function reportFailure(cause: unknown, signal: AbortSignal) {
     if (signal.aborted) return;

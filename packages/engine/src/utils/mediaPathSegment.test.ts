@@ -77,3 +77,24 @@ describe("mediaIdPathSegment", () => {
     });
   });
 });
+
+describe("mediaIdPathSegment for a long plain id", () => {
+  // fails without the fix: a plain id kept its full length, so "<id>-trimmed.wav" could not be opened.
+  it("is bounded, distinct per id, and its work files open", () => {
+    const long = "a".repeat(300);
+    const segment = mediaIdPathSegment(long);
+    expect(Buffer.byteLength(segment, "utf8")).toBeLessThanOrEqual(64 + 13);
+    expect(segment).toMatch(/~[0-9a-f]{12}$/);
+    expect(mediaIdPathSegment(`${long}b`)).not.toBe(segment);
+    expect(mediaIdPathSegment("a".repeat(64))).toBe("a".repeat(64));
+    const root = mkdtempSync(join(tmpdir(), "hf-media-long-"));
+    try {
+      for (const suffix of ["-trimmed.wav", "-extracted.wav", "-fx.wav"]) {
+        writeFileSync(join(root, `${segment}${suffix}`), "x");
+        expect(readFileSync(join(root, `${segment}${suffix}`), "utf8")).toBe("x");
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

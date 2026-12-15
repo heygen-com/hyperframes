@@ -74,6 +74,8 @@ import {
   resolveDeSingleMinFrames,
   isCaptureParallelStreamRouterEnabled,
   shouldSegmentCapture,
+  resolveVideoLayerWorkerCount,
+  assertDiskFallbackAllowed,
   SEGMENTED_MIN_SECONDS_AFTER_SOAK,
   resolveParallelCaptureMode,
   shouldStreamParallelCapture,
@@ -645,6 +647,53 @@ describe("executeDiskCaptureWithAdaptiveRetry: the pool's own memory stop", () =
 
     expect(outcome).toBe(stop);
     expect(retryBatches).toHaveLength(0);
+  });
+
+  it("forwards known calibration memory and GPU verification only on attempt 0", async () => {
+    const workDir = mkdtempSync(join(tmpdir(), "hf-known-rss-work-"));
+    const framesDir = mkdtempSync(join(tmpdir(), "hf-known-rss-frames-"));
+    const log = makeLog();
+    vi.mocked(mergeWorkerFrames).mockResolvedValue(undefined);
+    vi.mocked(executeParallelCapture).mockImplementation(async (_url, _dir, tasks) => {
+      const call = vi.mocked(executeParallelCapture).mock.calls.length;
+      for (const task of tasks) {
+        const end = call === 1 ? task.startFrame + 3 : task.endFrame;
+        for (let frame = task.startFrame; frame < end; frame++) {
+          writeFileSync(join(framesDir, formatCaptureFrameName(frame, "jpg")), "captured-frame");
+        }
+      }
+      if (call === 1) throw stopped("4 browsers at 19000 MB of 24576 MB, largest 5000 MB");
+      return [];
+    });
+    try {
+      await executeDiskCaptureWithAdaptiveRetry({
+        serverUrl: "http://localhost:0",
+        workDir,
+        framesDir,
+        totalFrames: 24,
+        initialWorkerCount: 4,
+        allowRetry: true,
+        frameExt: "jpg",
+        captureOptions: {} as CaptureOptions,
+        createBeforeCaptureHook: () => null,
+        cfg: {} as EngineConfig,
+        log,
+        dedupPerfs: [],
+        knownBrowserRssMb: 420,
+        knownSoftwareGpuVerified: true,
+      });
+      const hooks = vi.mocked(executeParallelCapture).mock.calls.map((call) => call[9]);
+      expect(hooks.length).toBeGreaterThan(1);
+      expect(hooks[0]?.knownBrowserRssMb).toBe(420);
+      expect(hooks[0]?.knownSoftwareGpuVerified).toBe(true);
+      for (const retryHooks of hooks.slice(1)) {
+        expect(retryHooks?.knownBrowserRssMb).toBeUndefined();
+        expect(retryHooks?.knownSoftwareGpuVerified).toBeUndefined();
+      }
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+      rmSync(framesDir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -4415,14 +4464,14 @@ describe("shouldStreamParallelCapture (non-DE parallel streaming router)", () =>
     expect(shouldStreamParallelCapture({ ...eligible, useDrawElement: true })).toBe(false);
   });
 
-  it("routes mp4 and mov by default, and excludes webm, png-sequence, and gif", () => {
+  it("routes mp4, mov, and webm by default, and excludes png-sequence and gif", () => {
     expect(shouldStreamParallelCapture({ ...eligible, outputFormat: "mov" })).toBe(true);
-    expect(shouldStreamParallelCapture({ ...eligible, outputFormat: "webm" })).toBe(false);
+    expect(shouldStreamParallelCapture({ ...eligible, outputFormat: "webm" })).toBe(true);
     expect(shouldStreamParallelCapture({ ...eligible, outputFormat: "png-sequence" })).toBe(false);
     expect(shouldStreamParallelCapture({ ...eligible, outputFormat: "gif" })).toBe(false);
   });
 
-  it("routes webm only when HF_CAPTURE_PARALLEL_STREAM is explicitly true", () => {
+  it("routes webm on Linux BeginFrame by default and honours kill switch and non-Linux opt-in", () => {
     const defaultOverrides = readCaptureOverrides({});
     expect(
       shouldStreamParallelCapture({
@@ -4433,7 +4482,18 @@ describe("shouldStreamParallelCapture (non-DE parallel streaming router)", () =>
           "beginframe",
           "linux",
         ),
-        explicitOptIn: defaultOverrides.captureParallelStream === true,
+      }),
+    ).toBe(true);
+
+    expect(
+      shouldStreamParallelCapture({
+        ...eligible,
+        outputFormat: "webm",
+        routerEnabled: isCaptureParallelStreamRouterEnabled(
+          defaultOverrides,
+          "screenshot",
+          "darwin",
+        ),
       }),
     ).toBe(false);
 
@@ -4442,8 +4502,7 @@ describe("shouldStreamParallelCapture (non-DE parallel streaming router)", () =>
       shouldStreamParallelCapture({
         ...eligible,
         outputFormat: "webm",
-        routerEnabled: isCaptureParallelStreamRouterEnabled(optInOverrides, "beginframe", "linux"),
-        explicitOptIn: optInOverrides.captureParallelStream === true,
+        routerEnabled: isCaptureParallelStreamRouterEnabled(optInOverrides, "screenshot", "darwin"),
       }),
     ).toBe(true);
 
@@ -4453,7 +4512,6 @@ describe("shouldStreamParallelCapture (non-DE parallel streaming router)", () =>
         ...eligible,
         outputFormat: "webm",
         routerEnabled: isCaptureParallelStreamRouterEnabled(offOverrides, "beginframe", "linux"),
-        explicitOptIn: offOverrides.captureParallelStream === true,
       }),
     ).toBe(false);
 
@@ -4462,7 +4520,6 @@ describe("shouldStreamParallelCapture (non-DE parallel streaming router)", () =>
         ...eligible,
         outputFormat: "webm",
         routerEnabled: false,
-        explicitOptIn: true,
       }),
     ).toBe(false);
   });
@@ -4473,6 +4530,53 @@ describe("shouldStreamParallelCapture (non-DE parallel streaming router)", () =>
 
   it("skips HDR-layered and shader-transition routes", () => {
     expect(shouldStreamParallelCapture({ ...eligible, layeredOrEffectRoute: true })).toBe(false);
+  });
+});
+
+describe("resolveVideoLayerWorkerCount", () => {
+  it("keeps parallel workers when videoLayer runs on parallel streaming", () => {
+    expect(resolveVideoLayerWorkerCount(4, true, true)).toBe(4);
+    expect(resolveVideoLayerWorkerCount(2, true, true)).toBe(2);
+  });
+
+  it("clamps to 1 worker when videoLayer cannot use parallel streaming so capture stays on streaming", () => {
+    expect(resolveVideoLayerWorkerCount(4, true, false)).toBe(1);
+    expect(resolveVideoLayerWorkerCount(1, true, false)).toBe(1);
+  });
+
+  it("leaves non-videoLayer renders untouched", () => {
+    expect(resolveVideoLayerWorkerCount(4, false, false)).toBe(4);
+    expect(resolveVideoLayerWorkerCount(4, false, true)).toBe(4);
+  });
+});
+
+describe("videoLayer passthrough route guards", () => {
+  it("excludes video-layer passthrough renders from segmented capture", () => {
+    expect(
+      shouldSegmentCapture({
+        overrides: { segmentedCapture: true },
+        durationSeconds: 30,
+        outputFormat: "mp4",
+        layeredOrEffectRoute: false,
+        videoLayer: true,
+        streamingOk: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldSegmentCapture({
+        overrides: { segmentedCapture: true },
+        durationSeconds: 30,
+        outputFormat: "mp4",
+        layeredOrEffectRoute: false,
+        videoLayer: false,
+        streamingOk: true,
+      }),
+    ).toBe(true);
+  });
+
+  it("refuses disk fallback when video-layer passthrough is active", () => {
+    expect(() => assertDiskFallbackAllowed(true)).toThrow(/streaming encoder/i);
+    expect(() => assertDiskFallbackAllowed(false)).not.toThrow();
   });
 });
 
@@ -4876,5 +4980,33 @@ describe("applyRenderWarningPolicy", () => {
     expect(() => applyRenderWarningPolicy(strict(), [dropped, timeout])).toThrow(
       RenderQualityError,
     );
+  });
+});
+
+describe("executeRenderJob worker phase cleanup", () => {
+  it("forgets recorded worker phases when executeRenderJob settles", async () => {
+    const { describeWorkerPhases, reportWorkerStartup } = await import("./render/shared.js");
+    const { executeRenderJob } = await import("./renderOrchestrator.js");
+    const job = createRenderJob({ fps: 30, quality: "standard" });
+    reportWorkerStartup(
+      job,
+      {
+        activeWorkers: 1,
+        latestWorkerPhase: { workerId: 0, phase: "frame_capture", readStep: () => "capturing" },
+      } as never,
+      undefined,
+    );
+    expect(describeWorkerPhases(job)).toContain("worker 0 frame_capture");
+
+    const dir = mkdtempSync(join(tmpdir(), "hf-worker-phases-"));
+    try {
+      await expect(
+        executeRenderJob(job, join(dir, "missing"), join(dir, "out.mp4")),
+      ).rejects.toThrow();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+
+    expect(describeWorkerPhases(job)).toBeUndefined();
   });
 });

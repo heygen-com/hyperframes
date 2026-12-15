@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runCommand, type CommandDef } from "citty";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { showUsage } from "./help.js";
 import { trackCommandFailures } from "./utils/command-failure-tracking.js";
 import { commandResultForError } from "./utils/commandResult.js";
@@ -80,12 +80,12 @@ interface Run {
   stderr: string;
 }
 
-function runAsAgent(args: string[], { ci = true } = {}): Promise<Run> {
+function runAsAgent(args: string[], { ci = true, timeout = 15_000 } = {}): Promise<Run> {
   return new Promise((resolve, reject) => {
     const child = spawn("bun", ["run", cliEntry, ...args], {
       cwd: home,
       stdio: ["ignore", "pipe", "pipe"],
-      timeout: 15_000,
+      timeout,
       env: {
         PATH: process.env.PATH,
         HOME: home,
@@ -222,6 +222,14 @@ describe("agent-mode contract", () => {
   // The same contract through the real binary, one command of each shape: top level, a group,
   // a group's command, and one that takes --json.
   const SHAPES = [["catalog"], ["media-use"], ["cloud", "render"], ["render"]];
+
+  // A shape's first run loads its commands cold (16 s each when five started at once on a Windows runner, 0.5-3 s
+  // after): run each once here, one at a time, so the concurrent runs below start warm.
+  beforeAll(async () => {
+    for (const path of SHAPES) {
+      expect((await runAsAgent([...path, "--help"], { timeout: 60_000 })).code).toBe(0);
+    }
+  }, 240_000);
 
   describe.concurrent("each command shape, as an agent runs it", () => {
     it.each(SHAPES.map((path) => [path.join(" "), path] as const))(

@@ -5,6 +5,7 @@ import {
   FFPROBE_PATH_ENV,
   findFfBinary,
   getSkippedX86Binary,
+  skippedFfBinaryNote,
 } from "@hyperframes/parsers/ff-binaries";
 import { detectLinuxDistro, ffmpegInstallCommand } from "./linuxDeps.js";
 import { runCancellableProcess } from "../utils/cancellableProcess.js";
@@ -108,14 +109,17 @@ export function getFFmpegInstallCommand(): string | undefined {
 }
 
 export function getFFmpegInstallHint(): string {
-  const ignored = (["ffmpeg", "ffprobe"] as const)
-    .filter((name) => !findFfBinary(name, { configuredMustExist: true }))
-    .map(getSkippedX86Binary)
-    .filter((path) => path !== undefined);
-  const note = ignored.map(
-    (path) => ` (ignored ${terminalText(path)}: x86_64 only, it cannot run on this Mac)`,
+  const missing = (["ffmpeg", "ffprobe"] as const).filter(
+    (name) => !findFfBinary(name, { configuredMustExist: true }),
   );
-  return installHint() + note.join("");
+  const note = missing
+    .filter((name) => getSkippedX86Binary(name) !== undefined)
+    .map((name) => ` (ignored an x86_64-only ${name}: it cannot run on this Mac)`);
+  const skipped = missing
+    .map(skippedFfBinaryNote)
+    .filter((text) => text !== undefined)
+    .map((text) => ` ${terminalText(text)}`);
+  return installHint() + note.join("") + skipped.join("");
 }
 
 function installHint(): string {
@@ -124,7 +128,7 @@ function installHint(): string {
   // sole owner of platform-to-command, so the day win32 stops returning one
   // this would otherwise interpolate "undefined, or download the ...".
   if (command && process.platform === "win32") {
-    return `${command}, or download the 64-bit build from ${FFMPEG_DOWNLOAD_URL}#build-windows and add its bin/ directory to PATH.`;
+    return `${command}, or download the 64-bit build from ${FFMPEG_DOWNLOAD_URL}#build-windows and add its bin/ directory to PATH, or set ${FFMPEG_PATH_ENV} and ${FFPROBE_PATH_ENV} to the ffmpeg.exe and ffprobe.exe you have.`;
   }
   if (command && process.platform === "darwin") {
     return `${command}, or without Homebrew point ${FFMPEG_PATH_ENV} and ${FFPROBE_PATH_ENV} at ffmpeg and ffprobe binaries, or add a folder outside the project that holds both to PATH`;

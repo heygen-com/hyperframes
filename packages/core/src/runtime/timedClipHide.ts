@@ -33,10 +33,35 @@ const hideHiddenClipContents = (clip: string) => {
   return `${rules} @layer ${LAYER_OUTRANKING_UNLAYERED_IMPORTANT} { ${rules} }`;
 };
 
+function suspendFirstPassHide(): () => void {
+  if (typeof document === "undefined") return () => {};
+  const detached = Array.from(document.querySelectorAll(`style[${HIDE_ATTR}]`)).flatMap((style) => {
+    const parent = style.parentNode;
+    if (!parent) return [];
+    const next = style.nextSibling;
+    style.remove();
+    return [{ style, parent, next }];
+  });
+  return () => {
+    if (!(window as FirstPassWindow).__hfFirstPassHidden) return;
+    for (const { style, parent, next } of detached) {
+      if (!style.isConnected && parent.isConnected) {
+        parent.insertBefore(style, next?.parentNode === parent ? next : null);
+      }
+    }
+  };
+}
+
 export function showHiddenClips(only: (el: HTMLElement) => boolean = () => true): () => void {
-  return showClips(
+  if (typeof document === "undefined") return () => {};
+  const restoreFirstPass = suspendFirstPassHide();
+  const restoreClips = showClips(
     Array.from(document.querySelectorAll<HTMLElement>(`[${CLIP_HIDDEN_ATTR}]`)).filter(only),
   );
+  return () => {
+    restoreClips();
+    restoreFirstPass();
+  };
 }
 
 export function showClips(hidden: Array<Element & ElementCSSInlineStyle>): () => void {
