@@ -892,18 +892,61 @@ export function removeAnimationsForSelectors(
 }
 
 function removeCallsFromScript(script: string, calls: TweenCallInfo[]): string {
+  const ms = new MagicString(script);
+  removeCallsInMagicString(ms, calls, script);
+  return ms.toString();
+}
+
+function removeCallsInMagicString(ms: MagicString, calls: TweenCallInfo[], script: string): void {
   const removedNodes = new Set(calls.map(({ node }) => node));
   const statements = new Set<ExpressionStatement>();
   for (const call of calls) {
     const statement = fullyRemovedStatement(call, removedNodes);
     if (statement) statements.add(statement);
   }
-  const ms = new MagicString(script);
   for (const statement of statements) removeStatementFromMagicString(ms, statement, script);
   for (const call of calls) {
     if (statements.has(findEnclosingExpressionStatement(call.ancestors))) continue;
     removeCallFromMagicString(ms, call, script);
   }
+}
+
+/** Removes `remove` and writes `positions` with one parse: the bytes of removeAnimationFromScript per removed id,
+ * then updateAnimationInScript({ position }) per moved id, ids as this script's parse gives them; unknown ids stay. */
+export function editAnimationsInScript(
+  script: string,
+  {
+    remove = [],
+    positions = new Map(),
+  }: {
+    remove?: readonly string[];
+    positions?: ReadonlyMap<string, number>;
+  },
+): string {
+  const both = remove.find((id) => positions.has(id));
+  if (both !== undefined) throw new Error(`Tween ${both} is both removed and moved`);
+  const parsed = remove.length || positions.size ? parseGsapScriptAcornForWrite(script) : null;
+  if (!parsed) return script;
+  const removed = remove.flatMap((id) => locateTween(parsed, id) ?? []);
+  const moved = [...positions].flatMap(([id, position]) => {
+    const target = locateTween(parsed, id);
+    return target ? [{ target, position }] : [];
+  });
+  // Moving a global set also relocates it above the timeline: that rare edit keeps updateAnimationInScript.
+  if (moved.some(({ target }) => target.animation.global)) {
+    const out = remove.reduce(removeAnimationFromScript, script);
+    return [...positions].reduce(
+      (text, [id, position]) => updateAnimationInScript(text, id, { position }),
+      out,
+    );
+  }
+  const ms = new MagicString(script);
+  removeCallsInMagicString(
+    ms,
+    removed.map(({ call }) => call),
+    script,
+  );
+  for (const { target, position } of moved) overwritePosition(ms, target.call, position);
   return ms.toString();
 }
 
