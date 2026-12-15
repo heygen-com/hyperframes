@@ -142,6 +142,7 @@ export interface MuxVideoWithAudioOptions extends Partial<
 async function shouldCopyAacSidecar(
   audioPath: string,
   options: MuxVideoWithAudioOptions | undefined,
+  signal?: AbortSignal,
 ) {
   if (options?.audioCodec === "aac" || isAacSidecar(audioPath)) return true;
 
@@ -150,10 +151,11 @@ async function shouldCopyAacSidecar(
 
   try {
     const metadata = options?.audioContainer
-      ? await extractAudioMetadata(audioPath, { inputContainer: options.audioContainer })
-      : await extractAudioMetadata(audioPath);
+      ? await extractAudioMetadata(audioPath, { inputContainer: options.audioContainer, signal })
+      : await extractAudioMetadata(audioPath, { signal });
     return metadata.audioCodec === "aac";
-  } catch {
+  } catch (error) {
+    if (signal?.aborted) throw error;
     // Preserve the pre-existing fallback for invalid or unprobeable sidecars:
     // let the final ffmpeg transcode path surface the actionable mux error.
     return false;
@@ -899,7 +901,7 @@ export async function muxVideoWithAudio(
   const outputExtension = extname(outputPath).toLowerCase();
   const isWebm = outputExtension === ".webm";
   const isMov = outputExtension === ".mov";
-  const shouldCopyAudio = isWebm ? false : await shouldCopyAacSidecar(audioPath, config);
+  const shouldCopyAudio = isWebm ? false : await shouldCopyAacSidecar(audioPath, config, signal);
   const args = [
     ...(config?.videoInputArgs ?? ["-i", videoPath]),
     ...localContainerInputArgs(config?.audioContainer),

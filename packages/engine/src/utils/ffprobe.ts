@@ -1106,7 +1106,7 @@ export async function probeDecodedAlphaPlane(
     const args = decodeFirstFrameArgs(filePath, decoder, framePath, urlInputArgs(filePath));
     const decoded = await runFfmpeg(args, { timeout: 30_000, signal });
     if (!decoded.success) return undefined;
-    return decodedFrameHasAlpha(await runFfprobe(framePath, [...DECODED_PIX_FMT_ARGS]));
+    return decodedFrameHasAlpha(await runFfprobe(framePath, [...DECODED_PIX_FMT_ARGS], signal));
   } catch {
     return undefined;
   } finally {

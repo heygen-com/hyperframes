@@ -253,4 +253,52 @@ describe("awaited render probe batches under cancellation", () => {
     },
     15_000,
   );
+
+  // fails without the fix: readPlanReferenceBackground ignores abort and reaches createCaptureSession.
+  it("readPlanReferenceBackground cancels probeVideoHold and skips capture session on abort", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-plan-ref-cancel-"));
+    writeFileSync(join(dir, "v-0.mp4"), "clip");
+    const createCaptureSession = vi.fn();
+    const closeFileServerSafely = vi.fn(() => Promise.resolve());
+    const cancel = new AbortController();
+
+    vi.resetModules();
+    vi.doMock("@hyperframes/engine", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("@hyperframes/engine")>()),
+      createCaptureSession,
+      extractMediaMetadata: (_path: string, options?: { signal?: AbortSignal }) => {
+        expect(options?.signal).toBe(cancel.signal);
+        cancel.abort(new Error("render_cancelled"));
+        return Promise.reject(new Error("[FFmpeg] ffprobe abort with code null: "));
+      },
+    }));
+    vi.doMock("../fileServer.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("../fileServer.js")>()),
+      createFileServer: () =>
+        Promise.resolve({ url: "http://127.0.0.1:0", close: () => Promise.resolve() }),
+      closeFileServerSafely,
+    }));
+
+    try {
+      const { readPlanReferenceBackground } = await import("./planReferenceBackground.js");
+      const { log } = logger();
+      const result = await readPlanReferenceBackground({
+        projectDir: dir,
+        workDir: dir,
+        cfg: {} as never,
+        options: { width: 1920, height: 1080, fps } as never,
+        compositionVideos: [video("v-0", 0, 4)],
+        html: "<div></div>",
+        log,
+        signal: cancel.signal,
+      });
+      expect(result.reference_background.kind).toBe("unknown");
+      expect(createCaptureSession).not.toHaveBeenCalled();
+      expect(closeFileServerSafely).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.doUnmock("@hyperframes/engine");
+      vi.doUnmock("../fileServer.js");
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 15_000);
 });

@@ -27,6 +27,7 @@ interface PlanReferenceInput {
   compositionVideos: CompositionMetadata["videos"];
   html: string;
   log: ProducerLogger;
+  signal?: AbortSignal;
   alsoRead?: (page: CaptureSession["page"]) => Promise<void>;
 }
 
@@ -36,6 +37,7 @@ export async function readPlanReferenceBackground(
 ): Promise<ReferenceBackgroundResult> {
   let server: FileServerHandle | undefined;
   let session: CaptureSession | undefined;
+  if (input.signal?.aborted) return referenceBackgroundResult(undefined);
   try {
     server = await createFileServer({
       projectDir: input.projectDir,
@@ -45,17 +47,20 @@ export async function readPlanReferenceBackground(
       fps: input.options.fps,
       captureOverrides: input.cfg.captureOverrides,
     });
+    const videoHold = await probeVideoHold(
+      input.compositionVideos,
+      input.html,
+      input.projectDir,
+      join(input.workDir, "compiled"),
+      input.signal,
+    );
+    if (input.signal?.aborted) return referenceBackgroundResult(undefined);
     session = await createCaptureSession(
       server.url,
       join(input.workDir, "reference"),
       {
         ...input.options,
-        ...(await probeVideoHold(
-          input.compositionVideos,
-          input.html,
-          input.projectDir,
-          join(input.workDir, "compiled"),
-        )),
+        ...videoHold,
         requiresWebGpu: false,
       },
       null,

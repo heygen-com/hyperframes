@@ -103,6 +103,7 @@ describe("runFfprobe concurrency cap", () => {
     vi.doUnmock("../services/systemMemory.js");
     vi.doUnmock("./notMediaPayload.js");
     vi.doUnmock("./urlInput.js");
+    vi.doUnmock("./runFfmpeg.js");
   });
 
   // fails without the fix: all 60 clips spawn ffprobe at once, contend past the 30 s deadline, and fail.
@@ -481,5 +482,76 @@ describe("runFfprobe concurrency cap", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  }, 15_000);
+
+  // fails without the fix: decoded-alpha follow-up ffprobe omits signal, causing a 3rd spawn after abort.
+  it("cancels a queued VP8/VP9 decoded-alpha follow-up ffprobe without a 3rd spawn", async () => {
+    const releases: Array<() => void> = [];
+    const waiters: Array<() => void> = [];
+    const wake = () => {
+      for (const resolve of waiters.splice(0)) resolve();
+    };
+    let totalSpawns = 0;
+    const spawn = () => {
+      totalSpawns += 1;
+      const proc = new EventEmitter() as FakeProc;
+      proc.stdout = new EventEmitter();
+      proc.stderr = new EventEmitter();
+      let closed = false;
+      const finish = (stdout = "yuva420p\n") => {
+        if (closed) return;
+        closed = true;
+        proc.stdout.emit("data", Buffer.from(stdout));
+        proc.emit("close", 0, null);
+        wake();
+      };
+      proc.kill = vi.fn(() => {
+        setImmediate(() => finish(""));
+        return true;
+      });
+      setImmediate(() => {
+        proc.emit("spawn");
+        if (totalSpawns <= 2) releases.push(() => finish(VALID_PROBE_STDOUT));
+        else setImmediate(() => finish("yuva420p\n"));
+        wake();
+      });
+      return proc;
+    };
+
+    vi.resetModules();
+    vi.doMock("../services/systemMemory.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("../services/systemMemory.js")>()),
+      usableCpuCount: () => 4,
+    }));
+    vi.doMock("./notMediaPayload.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("./notMediaPayload.js")>()),
+      playlistLeavesItsFolder: () => Promise.resolve(false),
+    }));
+    vi.doMock("./runFfmpeg.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("./runFfmpeg.js")>()),
+      runFfmpeg: () => Promise.resolve({ success: true, exitCode: 0, stdout: "", stderr: "" }),
+    }));
+    vi.doMock("child_process", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("child_process")>()),
+      spawn,
+    }));
+
+    const { runFfprobe, probeDecodedAlphaPlane } = await import("./ffprobe.js");
+    const slot0 = runFfprobe("/tmp/slot-0.mp4", ["-show_format"]);
+    const slot1 = runFfprobe("/tmp/slot-1.mp4", ["-show_format"]);
+    while (releases.length < 2) {
+      await new Promise<void>((resolve) => waiters.push(resolve));
+    }
+    expect(totalSpawns).toBe(2);
+
+    const cancel = new AbortController();
+    const alphaPending = probeDecodedAlphaPlane("/tmp/vp9.webm", "libvpx-vp9", cancel.signal);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    cancel.abort();
+
+    for (const release of releases.splice(0)) release();
+    const [alphaResult] = await Promise.all([alphaPending, slot0, slot1]);
+    expect(alphaResult).toBeUndefined();
+    expect(totalSpawns).toBe(2);
   }, 15_000);
 });

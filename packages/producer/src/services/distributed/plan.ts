@@ -1472,6 +1472,7 @@ async function compilePlanComposition(
         workDir,
         cfg,
         log,
+        signal: abortSignal,
         compositionVideos: composition.videos,
         html: probeResult.compiled.html,
         options: { width, height, fps: job.config.fps, variables: job.config.variables },
