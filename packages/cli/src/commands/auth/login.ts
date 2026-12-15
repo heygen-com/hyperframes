@@ -26,6 +26,7 @@ import {
  *     one fenced `updateStore` rename.
  */
 
+import { randomUUID } from "node:crypto";
 import { defineCommand } from "../../utils/defineCommand.js";
 import { stdin as input } from "node:process";
 import {
@@ -451,7 +452,7 @@ async function snapshot(read: () => Promise<{ credentials: Credentials }>): Prom
 async function persistVerifiedApiKey(key: string, user: UserInfo, started: string): Promise<void> {
   const stored = toStoredUserInfo(user);
   await updateStore(started, async (read) =>
-    withUserInfo({ ...(await snapshot(read)), api_key: key }, stored),
+    withUserInfo({ ...(await snapshot(read)), api_key: key, api_key_id: randomUUID() }, stored),
   );
 }
 

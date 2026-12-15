@@ -397,6 +397,25 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run build
 
+      - name: Verify integrated CLI credential-store stack
+        run: |
+          grep -q 'api_key_id' packages/cli/src/auth/store.ts || { echo "::error::missing store api_key_id rollout"; exit 1; }
+          test -f packages/cli/src/cloud/index.continuity.test.ts || { echo "::error::missing cloud 401 continuity rollout"; exit 1; }
+          test -f packages/cli/src/auto/ask.continuity.test.ts || { echo "::error::missing auto 401 continuity rollout"; exit 1; }
+          grep -q 'claimPendingDeviceLogin' packages/cli/src/auth/devicePending.ts || { echo "::error::missing single-lock devicePending rollout"; exit 1; }
+          test -f packages/cli/src/auth/devicePending.test.ts || { echo "::error::missing single-lock devicePending test suite"; exit 1; }
+          bunx --cwd packages/cli vitest run \
+            src/auth/store.test.ts \
+            src/auth/oauth.test.ts \
+            src/auth/resolver.test.ts \
+            src/auth/devicePending.test.ts \
+            src/commands/auth/login.test.ts \
+            src/commands/auth/logout.test.ts \
+            src/cloud/auth.test.ts \
+            src/cloud/index.continuity.test.ts \
+            src/auto/ask.continuity.test.ts \
+            src/share/auth.test.ts
+
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: hyperframes-lambda-handler-zip

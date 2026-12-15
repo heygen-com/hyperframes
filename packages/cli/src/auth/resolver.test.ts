@@ -231,6 +231,51 @@ describe("auth/resolver", () => {
     ).rejects.toMatchObject({ code: "REFRESH_FAILED" });
   });
 
+  it("allows initial opted-in env fallback for an unchanged pre-upgrade legacy file, and fails closed once changed", async () => {
+    process.env["HEYGEN_API_KEY"] = "env-key";
+    const past = new Date(Date.now() - 60_000).toISOString();
+    // Write a raw pre-upgrade JSON store (no generation field, no login_id).
+    await fs.writeFile(
+      join(dir, "credentials"),
+      JSON.stringify({
+        oauth: {
+          ...oauthIdentity(),
+          access_token: "legacy-at",
+          refresh_token: "legacy-rt",
+          expires_at: past,
+        },
+      }),
+      { mode: 0o600 },
+    );
+    const prior = await resolveCredential();
+    if (prior.type !== "oauth") throw new Error("expected oauth");
+    const priorRef = {
+      refreshToken: prior.refresh_token,
+      loginId: prior.loginId,
+      storeGeneration: prior.storeGeneration,
+      accessToken: prior.access_token,
+    };
+    const refused = ErrRefreshFailed("invalid_grant", { refused: true });
+    expect(await afterRefreshFailure(refused, priorRef, { envFallback: true })).toEqual({
+      type: "api_key",
+      key: "env-key",
+      source: "env",
+    });
+
+    // Once the legacy store changes (e.g. replaced or logged out), fallback must fail closed.
+    await deleteStore();
+    await writeStore({
+      oauth: {
+        access_token: "new-at",
+        refresh_token: "legacy-rt",
+        expires_at: past,
+      },
+    });
+    await expect(
+      afterRefreshFailure(refused, priorRef, { envFallback: true }),
+    ).rejects.toMatchObject({ code: "REFRESH_FAILED" });
+  });
+
   it("fails closed when the prior snapshot has no loginId", async () => {
     await writeStore({
       oauth: { access_token: "fresh-at", refresh_token: "same-rt", expires_at: inOneHour() },

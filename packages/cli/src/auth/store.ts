@@ -28,7 +28,7 @@ const DIR_MODE = 0o700;
 const UNKNOWN = Symbol("hf.credentials.unknownFields");
 
 /** Keys this CLI version models at the top level of the credentials file. */
-const KNOWN_ROOT_KEYS = new Set(["generation", "api_key", "oauth", "user"]);
+const KNOWN_ROOT_KEYS = new Set(["generation", "api_key", "api_key_id", "oauth", "user"]);
 /** Keys this CLI version models inside the `oauth` sub-object. */
 const KNOWN_OAUTH_KEYS = new Set([
   "access_token",
@@ -77,6 +77,7 @@ export interface StoredUserInfo {
 
 export interface Credentials {
   api_key?: string;
+  api_key_id?: string;
   oauth?: OAuthTokens;
   user?: StoredUserInfo;
   /** Unknown/future top-level keys captured for cross-CLI round-trip. */
@@ -246,7 +247,10 @@ export type StoreFence =
       allowIf?: (read: () => Promise<ReadResult>, currentGen: string) => Promise<boolean>;
     };
 
-type StoreChange = (read: () => Promise<ReadResult>) => Promise<Credentials | null | undefined>;
+type StoreChange = (
+  read: () => Promise<ReadResult>,
+  currentGen: string,
+) => Promise<Credentials | null | undefined>;
 
 async function verifyFence(fence: StoreFence, currentGen: string, path: string): Promise<void> {
   const expected = typeof fence === "string" ? fence : fence.expected;
@@ -274,7 +278,7 @@ export async function updateStore(
       opts.signal?.throwIfAborted();
       const currentGen = await storeGeneration(path);
       await verifyFence(fence, currentGen, path);
-      const next = await change(() => readStore(path));
+      const next = await change(() => readStore(path), currentGen);
       if (next === undefined) return currentGen;
       const newId = nextGenerationId(currentGen, Boolean(opts.bumpLogoutEpoch || next === null));
       const body = serializeStoreRecord(next, newId);
@@ -530,7 +534,14 @@ export async function clearUnreadableStore(path = credentialPath()): Promise<voi
 }
 
 export type LogoutSnapshot =
-  | { kind: "readable"; generation: string; store: ReadResult; baselineApiKey?: string }
+  | {
+      kind: "readable";
+      generation: string;
+      store: ReadResult;
+      baselineApiKey?: string;
+      baselineApiKeyId?: string;
+      baselineKeyGen: string;
+    }
   | { kind: "corrupt"; generation: string }
   | { kind: "unreadable" };
 
@@ -545,6 +556,7 @@ async function readLogoutRaw(path: string): Promise<LogoutSnapshot> {
         kind: "readable",
         generation: "absent",
         store: { credentials: {}, source: "absent" },
+        baselineKeyGen: "absent",
       };
     }
     if (code && PERMISSION_ERR_CODES.has(code)) return { kind: "unreadable" };
@@ -553,46 +565,75 @@ async function readLogoutRaw(path: string): Promise<LogoutSnapshot> {
   const generation = generationFromRaw(raw);
   try {
     const store = parseRawStore(raw);
-    return { kind: "readable", generation, store, baselineApiKey: store.credentials.api_key };
+    return {
+      kind: "readable",
+      generation,
+      store,
+      baselineApiKey: store.credentials.api_key,
+      baselineApiKeyId: store.credentials.api_key_id,
+      baselineKeyGen: generation,
+    };
   } catch (err) {
     if (!(err instanceof AuthError) || err.code !== "INVALID_STORE") throw err;
     return { kind: "corrupt", generation };
   }
 }
 
+function selectPinnedApiKeyId(
+  locked: Extract<LogoutSnapshot, { kind: "readable" }>,
+  unchangedBeforePin: boolean,
+): string | undefined {
+  if (!unchangedBeforePin || !locked.store.credentials.api_key) {
+    return locked.store.credentials.api_key_id;
+  }
+  return locked.store.credentials.api_key_id ?? randomUUID();
+}
+
+async function pinOAuthUnderLock(
+  path: string,
+  initial: Extract<LogoutSnapshot, { kind: "readable" }>,
+  initialOAuth: OAuthTokens,
+): Promise<LogoutSnapshot> {
+  const locked = await readLogoutRaw(path);
+  if (locked.kind !== "readable") throw ErrLoginChanged();
+  const currentOAuth = locked.store.credentials.oauth;
+  if (!currentOAuth || !sameOAuthSession(currentOAuth, initialOAuth)) throw ErrLoginChanged();
+  const unchangedBeforePin = locked.generation === initial.generation;
+  if (currentOAuth.login_id) {
+    return {
+      ...locked,
+      baselineApiKey: initial.baselineApiKey,
+      baselineApiKeyId: initial.baselineApiKeyId,
+      baselineKeyGen: initial.generation,
+    };
+  }
+  const pinnedApiKeyId = selectPinnedApiKeyId(locked, unchangedBeforePin);
+  const pinned: Credentials = {
+    ...locked.store.credentials,
+    ...(pinnedApiKeyId ? { api_key_id: pinnedApiKeyId } : {}),
+    oauth: { ...currentOAuth, login_id: randomUUID() },
+  };
+  const newId = nextGenerationId(locked.generation, false);
+  const body = serializeStoreRecord(pinned, newId);
+  const committedGen = generationOf(newId, body);
+  await writeRecordAtomic(path, body);
+  return {
+    kind: "readable",
+    generation: committedGen,
+    store: { credentials: pinned, source: "file_json" },
+    baselineApiKey: initial.baselineApiKey,
+    baselineApiKeyId: unchangedBeforePin ? pinnedApiKeyId : initial.baselineApiKeyId,
+    baselineKeyGen: unchangedBeforePin ? committedGen : initial.generation,
+  };
+}
+
 export async function pinOAuthLoginId(path = credentialPath()): Promise<LogoutSnapshot> {
   const initial = await readLogoutRaw(path);
-  if (
-    initial.kind !== "readable" ||
-    !initial.store.credentials.oauth ||
-    initial.store.credentials.oauth.login_id
-  ) {
+  const initialOAuth = initial.kind === "readable" ? initial.store.credentials.oauth : undefined;
+  if (!initialOAuth || initialOAuth.login_id || initial.kind !== "readable") {
     return initial;
   }
-  const initialOAuth = initial.store.credentials.oauth;
-  const initialApiKey = initial.baselineApiKey;
-  return withStoreLock(path, async () => {
-    const locked = await readLogoutRaw(path);
-    if (locked.kind !== "readable") throw ErrLoginChanged();
-    const currentOAuth = locked.store.credentials.oauth;
-    if (!currentOAuth) throw ErrLoginChanged();
-    if (!sameOAuthSession(currentOAuth, initialOAuth)) throw ErrLoginChanged();
-    if (currentOAuth.login_id) return { ...locked, baselineApiKey: initialApiKey };
-    const pinned: Credentials = {
-      ...locked.store.credentials,
-      oauth: { ...currentOAuth, login_id: randomUUID() },
-    };
-    const newId = nextGenerationId(locked.generation, false);
-    const body = serializeStoreRecord(pinned, newId);
-    const committedGen = generationOf(newId, body);
-    await writeRecordAtomic(path, body);
-    return {
-      kind: "readable",
-      generation: committedGen,
-      store: { credentials: pinned, source: "file_json" },
-      baselineApiKey: initialApiKey,
-    };
-  });
+  return withStoreLock(path, () => pinOAuthUnderLock(path, initial, initialOAuth));
 }
 
 /**
@@ -735,6 +776,8 @@ function parseJsonStore(text: string): Credentials {
       throw ErrInvalidStore("api_key must not contain control characters");
     }
     out.api_key = apiKey;
+    const apiKeyId = pickNonEmptyString(obj, "api_key_id");
+    if (apiKeyId) out.api_key_id = apiKeyId;
   }
   if (obj["oauth"] !== undefined && obj["oauth"] !== null) {
     out.oauth = parseOAuth(obj["oauth"]);
@@ -915,7 +958,10 @@ function serializeCredentials(c: Credentials): Record<string, unknown> {
   // are authoritative (collectUnknown already excludes known keys, so
   // there's no real collision — this is belt-and-suspenders).
   const out: Record<string, unknown> = { ...(c[UNKNOWN] ?? {}) };
-  if (c.api_key) out["api_key"] = c.api_key;
+  if (c.api_key) {
+    out["api_key"] = c.api_key;
+    if (c.api_key_id) out["api_key_id"] = c.api_key_id;
+  }
   if (c.oauth) out["oauth"] = serializeOAuth(c.oauth);
   if (c.user) {
     const user = serializeUser(c.user);

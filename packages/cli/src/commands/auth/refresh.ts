@@ -40,6 +40,7 @@ export default defineCommand({
       await refreshTokens(credentials.oauth.refresh_token, {
         expectedGeneration: generation,
         expectedAccessToken: credentials.oauth.access_token,
+        expectedLoginId: credentials.oauth.login_id,
       });
       console.log(c.success("✓ Refreshed OAuth access token."));
     } catch (err) {

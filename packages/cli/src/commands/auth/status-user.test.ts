@@ -22,18 +22,29 @@ const probeState = vi.hoisted(
       apiDetail: "service unavailable",
       offline: false,
       user: { email: "live@example.com" },
+      triggerRefresh: false,
+      refreshCalls: [] as Array<{ rt: string; opts: Record<string, unknown> | undefined }>,
     }) as {
       apiReject: boolean;
       apiDetail: string;
       offline: boolean;
       user: Record<string, unknown>;
+      triggerRefresh: boolean;
+      refreshCalls: Array<{ rt: string; opts: Record<string, unknown> | undefined }>;
     },
 );
 
 vi.mock("../../auth/index.js", async (orig) => {
   const actual = await orig<typeof import("../../auth/index.js")>();
   class MockAuthClient {
-    async getCurrentUser(): Promise<Record<string, unknown>> {
+    private readonly onRefresh?: (rt: string) => Promise<unknown>;
+    constructor(opts?: { onUnauthenticatedRefresh?: (rt: string) => Promise<unknown> }) {
+      this.onRefresh = opts?.onUnauthenticatedRefresh;
+    }
+    async getCurrentUser(cred?: { refresh_token?: string }): Promise<Record<string, unknown>> {
+      if (probeState.triggerRefresh && this.onRefresh && cred?.refresh_token) {
+        await this.onRefresh(cred.refresh_token);
+      }
       if (probeState.offline) {
         const { explainNetworkFailure } = await import("../../utils/networkFailure.js");
         const lookup = Object.assign(new Error("getaddrinfo ENOTFOUND api.heygen.com"), {
@@ -51,7 +62,17 @@ vi.mock("../../auth/index.js", async (orig) => {
       return probeState.user;
     }
   }
-  return { ...actual, AuthClient: MockAuthClient };
+  return {
+    ...actual,
+    AuthClient: MockAuthClient,
+    refreshTokens: async (rt: string, opts?: Record<string, unknown>) => {
+      if (probeState.triggerRefresh) {
+        probeState.refreshCalls.push({ rt, opts });
+        return { access_token: "fresh-at", refresh_token: rt };
+      }
+      return actual.refreshTokens(rt, opts);
+    },
+  };
 });
 
 describe("auth status — persisted user block surface", () => {
@@ -64,6 +85,8 @@ describe("auth status — persisted user block surface", () => {
     probeState.apiDetail = "service unavailable";
     probeState.offline = false;
     probeState.user = { email: "live@example.com" };
+    probeState.triggerRefresh = false;
+    probeState.refreshCalls = [];
     stdout = [];
     consumeCommandResult();
     vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
@@ -391,5 +414,20 @@ describe("auth status — persisted user block surface", () => {
         expectNoRawCodes(stderr.join("\n"));
       },
     );
+
+    it("forwards expectedLoginId when retrying an unauthenticated status check", async () => {
+      const expires_at = new Date(Date.now() + 3_600_000).toISOString();
+      await persistFreshOAuth({ access_token: "at", refresh_token: "rt", expires_at });
+      probeState.triggerRefresh = true;
+      expect(await runStatus(true)).toBe(0);
+      expect(probeState.refreshCalls).toHaveLength(1);
+      expect(probeState.refreshCalls[0]).toMatchObject({
+        rt: "rt",
+        opts: {
+          expectedAccessToken: "at",
+          expectedLoginId: expect.any(String),
+        },
+      });
+    });
   });
 });

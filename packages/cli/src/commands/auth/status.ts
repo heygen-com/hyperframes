@@ -197,6 +197,7 @@ async function verify(credential: ResolvedCredential): Promise<VerifiedStatus> {
         ? await refreshTokens(rt, {
             expectedGeneration: credential.storeGeneration,
             expectedAccessToken: credential.access_token,
+            expectedLoginId: credential.loginId,
           })
         : await refreshTokens(rt),
   });

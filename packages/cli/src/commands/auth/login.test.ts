@@ -1257,4 +1257,15 @@ describe("auth login", () => {
     expect(credentials.api_key).toBe("hg_previous_good");
     expect(credentials.user).toEqual({ email: "alice@example.com" });
   });
+
+  it("mints a fresh api_key_id on every verified API-key save even when the key text is unchanged", async () => {
+    await runLogin("hg_same_key_12345");
+    const firstId = (await readStore()).credentials.api_key_id;
+    expect(firstId).toBeTruthy();
+
+    await runLogin("hg_same_key_12345");
+    const secondId = (await readStore()).credentials.api_key_id;
+    expect(secondId).toBeTruthy();
+    expect(secondId).not.toBe(firstId);
+  });
 });

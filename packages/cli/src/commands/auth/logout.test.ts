@@ -567,6 +567,84 @@ it("refuses full logout when an API-key-only store is re-saved with the same key
   expect((await readStore()).credentials.api_key).toBe("hg_same_only");
 });
 
+it("preserves a newly saved same-value API key in a mixed OAuth+API-key store during full logout, while still clearing an unchanged baseline key across OAuth rotation", async () => {
+  process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "hf-test-client";
+  await writeStore({ api_key: "hg_same_mixed", api_key_id: "key-id-1" });
+  await persistVerifiedOAuthSession(
+    { access_token: "at_1", refresh_token: "rt_1" },
+    { email: "u@example.com" },
+    await storeGeneration(),
+  );
+
+  let ranOnce = false;
+  revokeHook.whileRevoking = async () => {
+    if (ranOnce) return;
+    ranOnce = true;
+    // Re-save the exact same API-key text with a new api_key_id while OAuth stays attached.
+    await updateStore(await storeGeneration(), async (read) => ({
+      ...(await read()).credentials,
+      api_key: "hg_same_mixed",
+      api_key_id: "key-id-2",
+    }));
+  };
+
+  const cmd = (await import("./logout.js")).default;
+  await (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
+    args: { yes: true },
+  });
+  const after = await readStore();
+  expect(after.credentials.oauth).toBeUndefined();
+  expect(after.credentials.api_key).toBe("hg_same_mixed");
+  expect(after.credentials.api_key_id).toBe("key-id-2");
+
+  // Legacy mixed store (no api_key_id) + concurrent same-value re-save during revoke also preserves the key.
+  await writeStore({ api_key: "hg_legacy_same" });
+  await persistVerifiedOAuthSession(
+    { access_token: "at_2", refresh_token: "rt_2" },
+    { email: "u@example.com" },
+    await storeGeneration(),
+  );
+  ranOnce = false;
+  revokeHook.whileRevoking = async () => {
+    if (ranOnce) return;
+    ranOnce = true;
+    await updateStore(await storeGeneration(), async (read) => ({
+      ...(await read()).credentials,
+      api_key: "hg_legacy_same",
+    }));
+  };
+  await (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
+    args: { yes: true },
+  });
+  const afterLegacy = await readStore();
+  expect(afterLegacy.credentials.oauth).toBeUndefined();
+  expect(afterLegacy.credentials.api_key).toBe("hg_legacy_same");
+
+  // Unchanged baseline api_key_id across OAuth token rotation is still cleared by full logout.
+  await writeStore({ api_key: "hg_rot_key", api_key_id: "key-id-3" });
+  await persistVerifiedOAuthSession(
+    { access_token: "at_3", refresh_token: "rt_3" },
+    { email: "u@example.com" },
+    await storeGeneration(),
+  );
+  ranOnce = false;
+  revokeHook.whileRevoking = async () => {
+    if (ranOnce) return;
+    ranOnce = true;
+    await updateStore(await storeGeneration(), async (read) => {
+      const cur = (await read()).credentials;
+      return {
+        ...cur,
+        oauth: { ...cur.oauth!, access_token: "at_3_rotated", refresh_token: "rt_3_rotated" },
+      };
+    });
+  };
+  await (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
+    args: { yes: true },
+  });
+  expect(await readStore()).toEqual({ credentials: {}, source: "absent" });
+});
+
 it("does not double-revoke tokens when no rotation occurred during logout", async () => {
   process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "hf-test-client";
   await persistVerifiedOAuthSession(

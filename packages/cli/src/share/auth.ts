@@ -2,31 +2,82 @@ import { apiBaseUrl, AuthClient } from "../auth/client.js";
 import { tokenEndpoint, oauthEnvironment } from "../auth/config.js";
 import { AuthError, ErrLoginChanged } from "../auth/errors.js";
 import { refreshTokens } from "../auth/oauth.js";
-import { resolveCredential } from "../auth/resolver.js";
+import { resolveCredential, type ResolvedCredential } from "../auth/resolver.js";
+import { logoutEpochOf } from "../auth/store.js";
+
+type ShareOAuth = Extract<ResolvedCredential, { type: "oauth" }>;
 
 export function shareSite(): string {
   return oauthEnvironment() === "dev" ? "https://dev.hyperframes.dev" : "https://hyperframes.dev";
 }
 
+function storeSessionKey(credential: ShareOAuth): string {
+  const epoch = credential.storeGeneration
+    ? (logoutEpochOf(credential.storeGeneration) ?? credential.storeGeneration)
+    : "";
+  return JSON.stringify([credential.loginId ?? "", epoch]);
+}
+
+function isLegacySession(credential: ShareOAuth): boolean {
+  return (
+    credential.loginId === undefined &&
+    credential.storeGeneration !== undefined &&
+    logoutEpochOf(credential.storeGeneration) === null
+  );
+}
+
+interface VerifiedAccount {
+  token: string;
+  owner: string;
+  email: string | null;
+}
+
+async function resolveAccount(
+  userClient: AuthClient,
+  credential: ShareOAuth,
+  cached: VerifiedAccount | undefined,
+  verifyIdentity: boolean,
+): Promise<VerifiedAccount> {
+  if (cached && !verifyIdentity && cached.token === credential.access_token) return cached;
+  const user = await userClient.getCurrentUser(credential);
+  if (!user.username) throw loginRequired();
+  return {
+    token: credential.access_token,
+    owner: user.username,
+    email: user.email ?? null,
+  };
+}
+
+function assertPinnedIdentity(
+  pinIdentity: boolean,
+  bound: string | undefined,
+  boundSession: string | undefined,
+  ownerKey: string,
+  session: string,
+  upgradedLegacy: boolean,
+): void {
+  if (!pinIdentity || bound === undefined) return;
+  if (bound !== ownerKey || (!upgradedLegacy && boundSession !== session)) {
+    throw ErrLoginChanged();
+  }
+}
+
 export function createShareAccess(pinIdentity = true) {
   let bound: string | undefined;
-  let identity: { token: string; owner: string; email: string | null } | undefined;
+  let boundSession: string | undefined;
+  let identity: VerifiedAccount | undefined;
   const userClient = new AuthClient();
   const access = async (refused?: string, verifyIdentity = false) => {
-    const credential = await shareCredential(refused);
-    let account = identity;
-    if (verifyIdentity || account?.token !== credential.access_token) {
-      const user = await userClient.getCurrentUser(credential);
-      if (!user.username) throw loginRequired();
-      account = {
-        token: credential.access_token,
-        owner: user.username,
-        email: user.email ?? null,
-      };
-    }
-    const key = JSON.stringify([account.owner, new URL(tokenEndpoint()).origin, apiBaseUrl()]);
-    if (pinIdentity && bound !== undefined && bound !== key) throw ErrLoginChanged();
-    bound = key;
+    const { credential, upgradedLegacy } = await shareCredential(
+      refused,
+      pinIdentity ? boundSession : undefined,
+    );
+    const account = await resolveAccount(userClient, credential, identity, verifyIdentity);
+    const session = storeSessionKey(credential);
+    const ownerKey = JSON.stringify([account.owner, new URL(tokenEndpoint()).origin, apiBaseUrl()]);
+    assertPinnedIdentity(pinIdentity, bound, boundSession, ownerKey, session, upgradedLegacy);
+    bound = ownerKey;
+    boundSession = session;
     identity = account;
     return {
       token: credential.access_token,
@@ -52,22 +103,47 @@ function loginRequired(): AuthError {
   );
 }
 
-async function shareCredential(refused?: string) {
-  let credential = await resolveCredential();
-  if (credential.type !== "oauth") throw loginRequired();
-  if (credential.refreshable || credential.access_token === refused) {
-    if (!credential.refresh_token) throw loginRequired();
-    if (credential.storeGeneration) {
-      await refreshTokens(credential.refresh_token, {
+async function refreshShareOAuth(credential: ShareOAuth): Promise<ShareOAuth> {
+  if (!credential.refresh_token) throw loginRequired();
+  let nextGen = credential.storeGeneration;
+  const fresh = credential.storeGeneration
+    ? await refreshTokens(credential.refresh_token, {
         expectedGeneration: credential.storeGeneration,
         expectedAccessToken: credential.access_token,
-      });
-    } else {
-      await refreshTokens(credential.refresh_token);
-    }
-    credential = await resolveCredential();
-    if (credential.type !== "oauth") throw loginRequired();
+        expectedLoginId: credential.loginId,
+        onPersisted: (gen) => {
+          nextGen = gen;
+        },
+      })
+    : await refreshTokens(credential.refresh_token);
+  if (!fresh?.access_token) throw loginRequired();
+  return {
+    ...credential,
+    access_token: fresh.access_token,
+    refresh_token: fresh.refresh_token ?? credential.refresh_token,
+    expires_at: fresh.expires_at ? new Date(fresh.expires_at) : undefined,
+    loginId: fresh.login_id ?? credential.loginId,
+    storeGeneration: nextGen,
+    refreshable: false,
+  };
+}
+
+async function shareCredential(
+  refused?: string,
+  expectedSession?: string,
+): Promise<{ credential: ShareOAuth; upgradedLegacy: boolean }> {
+  const initial = await resolveCredential();
+  if (initial.type !== "oauth") throw loginRequired();
+  if (expectedSession !== undefined && storeSessionKey(initial) !== expectedSession) {
+    throw ErrLoginChanged();
+  }
+  let credential = initial;
+  let upgradedLegacy = false;
+  if (credential.refreshable || credential.access_token === refused) {
+    const wasLegacy = isLegacySession(credential);
+    credential = await refreshShareOAuth(credential);
+    upgradedLegacy = wasLegacy;
   }
   if (credential.access_token === refused) throw loginRequired();
-  return credential;
+  return { credential, upgradedLegacy };
 }
