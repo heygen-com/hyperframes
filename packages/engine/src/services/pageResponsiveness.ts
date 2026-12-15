@@ -166,12 +166,17 @@ export function watchPageResponsive(
       pinging!,
       new Promise<false>((resolve) => setTimeout(() => resolve(false), pingEveryMs - out)),
     ]);
-    return answered ? 0 : clock.idle(pingEveryMs);
+    const idle = clock.idle(pingEveryMs);
+    return answered || idle < pingEveryMs ? 0 : idle;
   };
   const settle = async (): Promise<void> => {
     if ((await silence()) === 0) return;
-    while (pinging && !stopped) {
-      await new Promise<void>((resolve) => waiters.push(resolve));
+    const giveUpAt = Date.now() + timeoutMs;
+    while (pinging && !stopped && Date.now() < giveUpAt) {
+      await new Promise<void>((resolve) => {
+        waiters.push(resolve);
+        setTimeout(resolve, giveUpAt - Date.now());
+      });
     }
   };
   // Nothing is timed until the session attaches: a page that can't be attached to is never called unresponsive.

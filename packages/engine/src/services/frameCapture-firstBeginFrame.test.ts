@@ -20,6 +20,7 @@ vi.mock("./browserManager.js", async (importOriginal) => ({
         setViewport: async () => {},
         evaluate: async () => undefined,
         createCDPSession: async () => ({
+          on: () => {},
           send: async (
             method: string,
             params: { frameTimeTicks?: number; noDisplayUpdates?: boolean },

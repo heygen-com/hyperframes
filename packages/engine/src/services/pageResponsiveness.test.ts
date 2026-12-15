@@ -77,6 +77,60 @@ describe("watchPageResponsive", () => {
     expect(onUnresponsive).toHaveBeenCalledTimes(1);
   });
 
+  function redrawingPage(evaluate: () => Promise<unknown>) {
+    const listeners = new Map<string, (event: { name: string }) => void>();
+    const send = vi.fn((method: string) =>
+      method === "Runtime.evaluate" ? evaluate() : Promise.resolve({}),
+    );
+    const session = {
+      send,
+      detach: vi.fn(async () => {}),
+      on: (event: string, listener: (event: { name: string }) => void) =>
+        listeners.set(event, listener),
+    };
+    const page = { createCDPSession: async () => session } as unknown as Pick<
+      Page,
+      "createCDPSession"
+    >;
+    const redraw = () =>
+      listeners.get("Runtime.bindingCalled")?.({ name: HF_PAGE_PROGRESS_BINDING });
+    return { page, redraw };
+  }
+
+  it("ends a failed step's settle within its limit while redraws keep coming", async () => {
+    const { page, redraw } = redrawingPage(
+      () =>
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error("Runtime.evaluate timed out.")), 5_000),
+        ),
+    );
+    const onUnresponsive = vi.fn();
+    const watch = watchPageResponsive(page, { timeoutMs: 30_000, onUnresponsive });
+    await vi.advanceTimersByTimeAsync(0);
+    const redraws = setInterval(redraw, 10_000);
+    let settled = false;
+    void watch.settle().then(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(settled).toBe(true);
+    expect(onUnresponsive).not.toHaveBeenCalled();
+    clearInterval(redraws);
+    watch.stop();
+  });
+
+  it("does not call the page silent when a redraw lands while it waits for the ping", async () => {
+    const { page, redraw } = redrawingPage(() => new Promise<never>(() => {}));
+    const watch = watchPageResponsive(page, { timeoutMs: 30_000, onUnresponsive: vi.fn() });
+    await vi.advanceTimersByTimeAsync(0);
+    const silent = watch.silence();
+    await vi.advanceTimersByTimeAsync(2_000);
+    redraw();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await silent).toBe(0);
+    watch.stop();
+  });
+
   it("never calls while the page answers, or errors because it is between documents", async () => {
     for (const answer of ["answers", "errors"] as const) {
       const { page, send } = pageThat(answer);
