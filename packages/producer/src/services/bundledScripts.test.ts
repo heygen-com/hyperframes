@@ -142,6 +142,28 @@ describe("a GSAP 3 file the CDN cannot bring", () => {
     }
   });
 
+  it("is never replaced for a tag that only looks like a GSAP 3 version", async () => {
+    _setDownloadFetchForTests(failingFetch());
+    for (const tag of ["gsap@30", "gsap@4", "gsap@3-beta", "gsap@3.12-beta", "gsap-trial@3"]) {
+      const html = await inlineExternalScripts(
+        page(`https://cdn.jsdelivr.net/npm/${tag}/dist/gsap.min.js`),
+      );
+      expect(html).not.toContain(BYTES);
+    }
+  });
+
+  it("is inlined as the host's own copy of the same plugin file, never as core GSAP", async () => {
+    ship(GSAP_CDN_VERSION, "ScrollTrigger.min.js", "var trigger = 1;");
+    _setDownloadFetchForTests(failingFetch());
+    for (const version of ["3", "3.12", "3.12.5"]) {
+      const html = await inlineExternalScripts(
+        page(`https://cdn.jsdelivr.net/npm/gsap@${version}/dist/ScrollTrigger.min.js`),
+      );
+      expect(html).toContain("var trigger = 1;");
+      expect(html).not.toContain(BYTES);
+    }
+  });
+
   it("downloads when the host's copy fails the tag's integrity metadata", async () => {
     const fresh = "var fresh = 2;";
     const digest = `sha256-${createHash("sha256").update(fresh).digest("base64")}`;
