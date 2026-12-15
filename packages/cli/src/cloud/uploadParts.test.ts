@@ -300,6 +300,14 @@ describe("a big file goes up in parts", () => {
     );
     expect(sent.length).toBeGreaterThan(2);
     expect(Math.max(...sent)).toBeGreaterThan(PART);
+    const uploadEvents = events.filter((e) => e.phase === "upload");
+    expect(uploadEvents.at(-1)).toEqual({
+      phase: "upload",
+      percent: 100,
+      sentBytes: FILE_BYTES,
+      totalBytes: FILE_BYTES,
+      attempt: 1,
+    });
   }, 30_000);
 });
 
