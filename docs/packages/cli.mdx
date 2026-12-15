@@ -1576,7 +1576,10 @@ names the covering element; a full-frame card shown on purpose takes
 
 Contrast failures are errors, and each one reports the sampled foreground and
 background colours, the measured ratio against the required one, and a
-compliant colour you could use instead.
+compliant colour you could use instead. A caption drawn as stacked copies, such
+as an outline or shadow layer under the fill, is measured by its top copy
+against the layers beneath it: a copy of the same text covered by an opaque copy
+painted over it is not measured on its own.
 
 An agent harness can turn on `skipContrastInMotion` in the `check-review`
 capability of [`HF_TOOL_CONTEXT`](/developers/harness-tool-context). It leaves
