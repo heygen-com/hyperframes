@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Page } from "puppeteer-core";
+import { HF_PAGE_PROGRESS_BINDING } from "@hyperframes/core";
 import {
   PageScriptBusyError,
   settlePageResponsivenessFailure,
@@ -18,7 +19,7 @@ function pageThat(answer: Answer) {
         ? Promise.resolve({ result: { value: 0 } })
         : Promise.reject(new Error("Cannot find default execution context")),
   );
-  const page = { createCDPSession: async () => ({ send, detach }) } as unknown as Pick<
+  const page = { createCDPSession: async () => ({ send, detach, on: vi.fn() }) } as unknown as Pick<
     Page,
     "createCDPSession"
   >;
@@ -39,6 +40,40 @@ describe("watchPageResponsive", () => {
     expect(onUnresponsive).toHaveBeenCalledTimes(1);
     expect(detach).toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(60_000);
+    expect(onUnresponsive).toHaveBeenCalledTimes(1);
+  });
+
+  // #10287: loading the page redrew a slow canvas 29 times in one stretch; each redraw finished, so it was not a hang.
+  it("counts silence from the page's last reported progress, not from the unanswered ping", async () => {
+    const listeners = new Map<string, (event: { name: string }) => void>();
+    const send = vi.fn((method: string) =>
+      method === "Runtime.evaluate" ? new Promise<never>(() => {}) : Promise.resolve({}),
+    );
+    const session = {
+      send,
+      detach: vi.fn(async () => {}),
+      on: (event: string, listener: (event: { name: string }) => void) =>
+        listeners.set(event, listener),
+    };
+    const page = { createCDPSession: async () => session } as unknown as Pick<
+      Page,
+      "createCDPSession"
+    >;
+    const onUnresponsive = vi.fn();
+    watchPageResponsive(page, { timeoutMs: 30_000, onUnresponsive });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(send.mock.calls.slice(0, 2)).toEqual([
+      ["Runtime.enable"],
+      ["Runtime.addBinding", { name: HF_PAGE_PROGRESS_BINDING }],
+    ]);
+
+    for (let at = 0; at < 120_000; at += 10_000) {
+      listeners.get("Runtime.bindingCalled")?.({ name: HF_PAGE_PROGRESS_BINDING });
+      await vi.advanceTimersByTimeAsync(10_000);
+    }
+    expect(onUnresponsive).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(40_000);
     expect(onUnresponsive).toHaveBeenCalledTimes(1);
   });
 
@@ -107,7 +142,9 @@ describe("a page asked whether it answers after a stall check stops it", () => {
           setTimeout(() => resolve({ result: { value: 0 } }), 10);
         }),
     );
-    const page = { createCDPSession: async () => ({ send, detach: vi.fn(async () => {}) }) };
+    const page = {
+      createCDPSession: async () => ({ send, detach: vi.fn(async () => {}), on: vi.fn() }),
+    };
     const watch = watchPageResponsive(page as unknown as Pick<Page, "createCDPSession">, {
       timeoutMs: 30_000,
       pingEveryMs: 100,
@@ -187,7 +224,7 @@ describe("settlePageResponsivenessFailure", () => {
         }),
     );
     const page = {
-      createCDPSession: async () => ({ send, detach: vi.fn(async () => {}) }),
+      createCDPSession: async () => ({ send, detach: vi.fn(async () => {}), on: vi.fn() }),
     } as unknown as Pick<Page, "createCDPSession">;
     const session: {
       pageUnresponsive?: PageScriptBusyError;
@@ -220,12 +257,13 @@ describe("settlePageResponsivenessFailure", () => {
       Promise.reject(new Error("Protocol error (Runtime.evaluate): Target closed")),
     );
     const page = {
-      createCDPSession: async () => ({ send, detach: vi.fn(async () => {}) }),
+      createCDPSession: async () => ({ send, detach: vi.fn(async () => {}), on: vi.fn() }),
     } as unknown as Pick<Page, "createCDPSession">;
     const onUnresponsive = vi.fn();
     const watch = watchPageResponsive(page, { timeoutMs: 45_000, onUnresponsive });
     await vi.advanceTimersByTimeAsync(5_500);
-    expect(send).toHaveBeenCalledTimes(1);
+    const pings = send.mock.calls.filter((call) => (call as unknown[])[0] === "Runtime.evaluate");
+    expect(pings).toHaveLength(1);
     expect(onUnresponsive).not.toHaveBeenCalled();
     watch.stop();
   });
@@ -239,7 +277,7 @@ describe("settlePageResponsivenessFailure", () => {
         }),
     );
     const page = {
-      createCDPSession: async () => ({ send, detach: vi.fn(async () => {}) }),
+      createCDPSession: async () => ({ send, detach: vi.fn(async () => {}), on: vi.fn() }),
     } as unknown as Pick<Page, "createCDPSession">;
     const session: {
       pageUnresponsive?: PageScriptBusyError;

@@ -1,4 +1,5 @@
 import type { RuntimeDeterministicAdapter, RuntimeTimelineLike } from "../types";
+import { reportPageProgress } from "../../pageProgress";
 import { authoredOrderOf } from "./gsapAuthoredOrder";
 
 type GsapAdapterDeps = {
@@ -56,8 +57,11 @@ function renderOntoInAuthoredOrder(
 ): void {
   const below = t >= REDRAW_STEP;
   timeline.totalTime(below ? t - REDRAW_STEP : t + REDRAW_STEP, true);
+  reportPageProgress();
   primeTweensStartingAt(children, t, below ? REDRAW_STEP : 0);
+  reportPageProgress();
   timeline.totalTime(t, true);
+  reportPageProgress();
   const own = structure ?? ownStructureOf(children);
   if (!below) {
     reapplyStepsInAuthoredOrder(timeline, own, t);
@@ -319,6 +323,7 @@ function landOn(
   const from = Number(timeline.totalTime?.());
   replayRewoundStarts(timeline, t, suppressEvents);
   timeline.totalTime?.(t, suppressEvents);
+  reportPageProgress();
   settleOverlapsEndedBetween(timeline, from, t, version);
   return from;
 }
