@@ -3,7 +3,7 @@ description: >-
   Every edit accuracy shard used to download chrome-headless-shell from Chrome for Testing at the same moment, and the
   storage answered 429. With `seed: "true"` (one CLI build job per run) it restores Chrome from the Actions cache or
   downloads it, stores it in the cache after a miss, and uploads it as this run's artifact. Without it (every shard) it
-  takes that artifact, so no shard downloads Chrome; `browser ensure` then checks it against its pinned digest.
+  takes that artifact and only checks the cache for the pinned build, so no shard can download Chrome.
 
 inputs:
   seed:
@@ -28,8 +28,12 @@ runs:
     - if: inputs.seed != 'true'
       shell: bash
       run: mkdir -p ~/.cache/hyperframes && tar -C ~/.cache/hyperframes -xf "$RUNNER_TEMP/edit-accuracy-chrome/chrome.tar"
-    - shell: bash
+    - if: inputs.seed == 'true'
+      shell: bash
       run: node packages/cli/dist/cli.js browser ensure
+    - if: inputs.seed != 'true'
+      shell: bash
+      run: node --import tsx packages/cli/scripts/require-cached-browser.mjs
     - if: inputs.seed == 'true'
       shell: bash
       run: mkdir -p "$RUNNER_TEMP/edit-accuracy-chrome" && tar -C ~/.cache/hyperframes -cf "$RUNNER_TEMP/edit-accuracy-chrome/chrome.tar" chrome

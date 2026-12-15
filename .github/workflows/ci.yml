@@ -1713,8 +1713,9 @@ jobs:
 
   studio-edit-accuracy-retry-plan:
     name: "Studio: edit accuracy retry plan"
-    needs: [changes, studio-edit-accuracy]
-    if: ${{ !cancelled() && needs.changes.outputs.edit_accuracy == 'true' && needs.studio-edit-accuracy.result != 'success' }}
+    needs: [changes, edit-accuracy-cli, studio-edit-accuracy]
+    # Without the CLI and its Chrome no shard ran, and a re-run would fail the same way: the gate reports it instead.
+    if: ${{ !cancelled() && needs.changes.outputs.edit_accuracy == 'true' && needs.edit-accuracy-cli.result == 'success' && needs.studio-edit-accuracy.result != 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
