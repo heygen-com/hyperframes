@@ -33,6 +33,8 @@ export type SeekHold =
 let _pendingCompletions = new Map<Promise<SeekCompletionResult>, SeekHold>();
 let _pendingFailure: { reason: unknown } | undefined;
 let _activeCompletionBarriers = 0;
+let releaseWaiters = () => {};
+let _dropped = new Promise<void>((resolve) => (releaseWaiters = resolve));
 
 export interface HfSeekEventDetail {
   time: number;
@@ -120,7 +122,7 @@ export async function seekCompletionsSettled(): Promise<void> {
     pending.length > 0;
     pending = [..._pendingCompletions.keys()]
   ) {
-    await Promise.all(pending);
+    await Promise.race([Promise.all(pending), _dropped]);
   }
 }
 
@@ -133,13 +135,14 @@ async function settledBy(
   pending: Promise<SeekCompletionResult>[],
   deadline: number | undefined,
 ): Promise<SeekCompletionResult[] | null> {
-  if (deadline === undefined) return Promise.all(pending);
+  const dropped = _dropped.then(() => []);
+  if (deadline === undefined) return Promise.race([Promise.all(pending), dropped]);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<null>((resolve) => {
     timer = wallSetTimeout(() => resolve(null), Math.max(0, deadline - Date.now()));
   });
   try {
-    return await Promise.race([Promise.all(pending), late]);
+    return await Promise.race([Promise.all(pending), dropped, late]);
   } finally {
     wallClearTimeout(timer);
   }
@@ -196,14 +199,16 @@ export async function waitForSeekCompletion(options?: {
   }
 }
 
+/** Forgets a torn-down composition's seek waits and releases whoever awaits them. */
 export function dropPendingSeeks(): void {
   _lastDispatchedTime = -1;
   _pendingCompletions = new Map();
   _pendingFailure = undefined;
+  releaseWaiters();
+  _dropped = new Promise<void>((resolve) => (releaseWaiters = resolve));
 }
 
 /** Reset internal state — used in tests to prevent cross-test contamination. */
 export function resetSeekDispatchState(): void {
   dropPendingSeeks();
-  _activeCompletionBarriers = 0;
 }

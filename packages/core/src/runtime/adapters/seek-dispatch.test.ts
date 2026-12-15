@@ -1,9 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import {
   dispatchSeekEvent,
+  dropPendingSeeks,
   forceDispatchSeekEvent,
+  isSeekCompletionBarrierActive,
   registerSeekCompletion,
   resetSeekDispatchState,
+  seekCompletionsSettled,
   waitForSeekCompletion,
   type HfSeekEventDetail,
 } from "./seek-dispatch";
@@ -313,5 +316,36 @@ describe("seek-dispatch", () => {
   it("a seek whose holds settle in time resolves as before", async () => {
     registerSeekCompletion(new Promise((resolve) => setTimeout(resolve, 5)), "scene-window");
     await expect(waitForSeekCompletion({ timeoutMs: 1000 })).resolves.toBeUndefined();
+  });
+  describe("when a composition is torn down", () => {
+    // fails without the fix: a barrier that had already started kept awaiting the dropped wait, and stayed active.
+    it("releases the barriers and settle waits already awaiting its seeks", async () => {
+      registerSeekCompletion(new Promise<void>(() => {}), "video-frame");
+      const barrier = waitForSeekCompletion();
+      const settled = seekCompletionsSettled();
+      await Promise.resolve();
+      expect(isSeekCompletionBarrierActive()).toBe(true);
+
+      dropPendingSeeks();
+
+      await expect(barrier).resolves.toBeUndefined();
+      await expect(settled).resolves.toBeUndefined();
+      expect(isSeekCompletionBarrierActive()).toBe(false);
+    });
+
+    it("does not hand its failure or its last seek time to the next composition", async () => {
+      registerSeekCompletion(Promise.reject(new Error("old composition")), "hf-seek");
+      await seekCompletionsSettled();
+      const handler = vi.fn();
+      window.addEventListener("hf-seek", handler);
+      dispatchSeekEvent(1);
+
+      dropPendingSeeks();
+      dispatchSeekEvent(1);
+      window.removeEventListener("hf-seek", handler);
+
+      expect(handler).toHaveBeenCalledTimes(2);
+      await expect(waitForSeekCompletion()).resolves.toBeUndefined();
+    });
   });
 });
