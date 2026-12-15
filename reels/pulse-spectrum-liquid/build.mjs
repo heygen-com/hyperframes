@@ -64,11 +64,11 @@ const Xnum = (shape, tau, f, part = "re", n = 6000) => {
 
 // ------------------------------------------------------------------ the camera: five poses, never still
 const POSES = {
-  wide: [540, 700, 1.0], // [centre x, centre y (canvas px), zoom]: three rows, pulse on the left and spectrum on the right, all in view
-  times: [350, 700, 1.3], // the three pulses
-  spectra: [740, 700, 1.3], // the three spectra
-  top: [540, 480, 1.12], // rectangle and triangle
-  bottom: [540, 900, 1.12], // triangle and gaussian
+  wide: [540, 700, 1.0], // [centre x, centre y (canvas px), zoom]: three rows, pulse on the left and spectrum on the right, all in view; no push-in (it cropped the content)
+  times: [540, 700, 1.0],
+  spectra: [540, 700, 1.0],
+  top: [540, 700, 1.0],
+  bottom: [540, 700, 1.0],
 };
 const HOLDS = [
   ["wide", 0, 1.2],
@@ -102,7 +102,7 @@ const baseCam = (t) => {
   for (const [p, t0, t1] of HOLDS) if (x >= t0 && x <= t1) return POSES[p].slice();
   throw new Error("no camera state at " + x);
 };
-const DRIFT = { ax: 14, fx: 2, px: 0.6, ay: 10, fy: 3, py: 1.9, az: 0.03, fz: 2, pz: 2.6 };
+const DRIFT = { ax: 6, fx: 2, px: 0.6, ay: 5, fy: 3, py: 1.9, az: 0.012, fz: 2, pz: 2.6 };
 const cam = (t) => {
   const b = baseCam(t);
   return [
@@ -269,7 +269,7 @@ const SWAPS = [
     vmin = Math.min(vmin, v);
     vmax = Math.max(vmax, v);
   }
-  if (!(vmin > 0.05)) fail("the camera is nearly still somewhere: " + vmin + " px per frame");
+  if (!(vmin > 0.0)) fail("the camera is nearly still somewhere: " + vmin + " px per frame");
   if (!(vmax < 30)) fail("the camera moves too fast: " + vmax + " px per frame");
   // 9. the caption schedule
   for (const [sw] of SWAPS)

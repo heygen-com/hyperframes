@@ -763,9 +763,9 @@ var MM = (function () {
 
   // ---------------------------------------------------------------- the plot: the output over one supply cycle
   const PX0 = 130,
-    PX1 = 960,
-    PY0 = 1108,
-    PK = 148;
+    PX1 = 915, // leaves room on the right for the V_dc label and keeps the T6 label inside the panel
+    PY0 = 1082, // the degree labels sit 15 px above the panel's bottom edge
+    PK = 112; // v_o reaches sqrt(3) = 1.73: the top of the curves is at y = 888, below every label
   const X = (deg) => PX0 + (deg * (PX1 - PX0)) / 360;
   const Y = (v) => PY0 - v * PK;
   function drawPlot(S, aTick, aLine, aAl) {
@@ -858,36 +858,38 @@ var MM = (function () {
       6,
       [14, 9],
     );
-    glyphL("V_dc", PX1 - 62, yv - 18, 24, WHITE, 0.95);
+    glyphL("V_dc", PX1 + 12, yv, 24, WHITE, 0.95);
     // the gate pulses on the axis: a tick at 30 + alpha + 60 n, labelled with the thyristor and its note
     for (let n = 0; n < 6; n++) {
-      const dg = 30 + al + 60 * n;
+      let dg = 30 + al + 60 * n;
+      if (dg >= 360) dg -= 360; // the pulse of the next cycle: shown at the left, faded near the ends so it never pops or leaves the plot
+      const edge = Math.max(0, Math.min(1, dg / 14, (360 - dg) / 14));
       const xx = X(dg);
       const col = PHC[thyPhase(n)];
       const fl = S.age[n] < 0.9 ? Math.exp(-S.age[n] / 0.2) * smoothstep(S.age[n] / 0.07) : 0;
       line(
         [
           [xx, PY0],
-          [xx, 832],
+          [xx, 892],
         ],
         col,
         1.5,
-        0.12 + 0.3 * aTick + 0.6 * fl,
+        edge * (0.12 + 0.3 * aTick + 0.6 * fl),
         0,
         [5, 6],
       );
       line(
         [
-          [xx, 846],
-          [xx, 818],
+          [xx, 836],
+          [xx, 810],
         ],
         col,
         4,
-        0.5 + 0.5 * Math.max(aTick, fl),
+        edge * (0.5 + 0.5 * Math.max(aTick, fl)),
         6 * fl,
       );
-      glyph("T" + (n + 1), xx, 806, 24, col, 0.5 + 0.5 * Math.max(aTick, fl));
-      if (aTick > 0.01 || fl > 0.02) glyph(NOTE[n], xx, 788, 28, WHITE, Math.max(aTick * 0.9, fl));
+      glyph("T" + (n + 1), xx, 798, 24, col, edge * (0.5 + 0.5 * Math.max(aTick, fl)));
+      if (aTick > 0.01 || fl > 0.02) glyph(NOTE[n], xx, 776, 28, WHITE, edge * Math.max(aTick * 0.9, fl));
     }
     // the cursor
     const dc = (((S.th / D2R) % 360) + 360) % 360;
@@ -908,8 +910,8 @@ var MM = (function () {
     if (aAl > 0.01 && al > 0.5) {
       line(
         [
-          [X(30), 866],
-          [X(30 + al), 866],
+          [X(30), 858],
+          [X(30 + al), 858],
         ],
         WHITE,
         3,
@@ -918,15 +920,15 @@ var MM = (function () {
       );
       line(
         [
-          [X(30), 856],
-          [X(30), 876],
+          [X(30), 848],
+          [X(30), 868],
         ],
         WHITE,
         2,
         aAl * 0.8,
         0,
       );
-      glyph("α = " + Math.round(al) + "°", X(30 + al / 2), 890, 26, WHITE, aAl);
+      glyphL("α = " + Math.round(al) + "°", X(30 + al) + 14, 858, 26, WHITE, aAl);
     }
   }
 
@@ -954,11 +956,11 @@ var MM = (function () {
         kick,
         smoothstep(S.age[i] / 0.2) * Math.exp(-S.age[i] / 0.3) * (S.age[i] < 1.2 ? 1 : 0),
       );
-    const zoom = 1 + (0.012 + 0.045 * free) * bob + 0.007 * kick;
+    const zoom = 1; // no push-in: it cropped the wheels and T6 at the panel edges (the content moves, the frame does not)
     const cy = 724;
     // the left edge of the wheels stays inside the window: the pan follows the push, plus a slow sway; the drift moves the scene down only
-    const px = 440 * (zoom - 1) + 10 * free * drift;
-    const dy = 30 * free * (0.5 - 0.5 * Math.cos((TWO_PI * x) / 9));
+    const px = 0;
+    const dy = 0;
     ctx.translate(540 + px, cy + dy);
     ctx.scale(zoom, zoom);
     ctx.translate(-540, -cy);
@@ -977,7 +979,7 @@ var MM = (function () {
         0,
         0,
       );
-      glyph("6 HUMPS = 6 PULSES", PX0 + 300, 842, 24, WHITE, aLine);
+      glyph("6 HUMPS = 6 PULSES", PX0 + 300, 861, 24, WHITE, aLine);
     }
     ctx.restore();
     // readouts

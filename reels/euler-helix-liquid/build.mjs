@@ -34,11 +34,11 @@ const ezE = (x) => {
 };
 const EASE = { ez, ezE };
 const POSES = {
-  p4: [90, 2, 7.5], // [azimuth (deg, 0 = on the +Z axis, 90 = on the +X axis), elevation (deg), distance]: along the theta axis: the unit circle, the hook
+  p4: [-90, 2, 7.5], // [azimuth (deg, 0 = on the +Z axis, 90 = on the +X axis), elevation (deg), distance]: along the theta axis: the unit circle, the hook
   p1: [35, 28, 13], // a 3/4 view
   p2: [0, 82, 12.5], // from above: the floor shows the cosine
   p3: [0, 2, 12.5], // from the front: the wall shows the sine
-  p4r: [90 + 360, 2, 7.5], // the axis view again, one full orbit later
+  p4r: [-90 + 360, 2, 7.5], // the axis view again, one full orbit later
 };
 const HOLDS = [
   ["p4", 0, 2.4],
@@ -190,7 +190,7 @@ for (let k = 1; k < TURNS; k++)
     d4 = dir(POSES.p4);
   if (d2[1] < 0.98) fail("p2 must look from above");
   if (d3[2] < 0.99) fail("p3 must look from the front (+Z)");
-  if (d4[0] < 0.99) fail("p4 must look down the theta axis (+X)");
+  if (d4[0] > -0.99) fail("p4 must look down the theta axis from -X (so +Re points right, +Im up)");
   // 5. the captions: every swap falls inside its move (or just after the start of the orbit), on the 0.1 s grid, with room before the seam
   [0, 1, 2].forEach((k) => {
     const sw = SWAPS[k][0];
