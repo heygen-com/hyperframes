@@ -10,6 +10,7 @@ import { writeNewFileSync } from "../utils/writeNewFile.js";
 import { runCommand } from "citty";
 import { defineCommand } from "../utils/defineCommand.js";
 import type { Example } from "./_examples.js";
+import type { ConfirmSkillInstall } from "./skills.js";
 import { patchMediaPlaceholders, type InitMediaOptions } from "./initMedia.js";
 
 export const examples: Example[] = [
@@ -37,6 +38,7 @@ import {
 } from "node:fs";
 import { atomicTempPath, replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { renameWithRetry } from "@hyperframes/core/rename-retry";
+import { homedir } from "node:os";
 import { resolve, basename, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync, spawn } from "node:child_process";
@@ -812,9 +814,22 @@ async function scaffoldProject(
   }
 }
 
+/** Says which skills an install adds and where; in a terminal it asks first (default yes). */
+export function confirmSkillInstall(interactive: boolean): ConfirmSkillInstall {
+  return async ({ skills, folders }) => {
+    const home = homedir();
+    const shown = folders.map((dir) => (dir.startsWith(home) ? `~${dir.slice(home.length)}` : dir));
+    console.log(`Skills to install for your AI coding agents: ${terminalText(skills.join(", "))}`);
+    console.log(`Into: ${terminalText(shown.join(", "))}`);
+    if (!interactive) return true;
+    const answer = await clack.confirm({ message: "Install them?", initialValue: true });
+    return !clack.isCancel(answer) && answer;
+  };
+}
+
 // Installs the core set when missing, globally; an installed skill is never refreshed or removed
 // here (that is `hyperframes skills update`). Offline it only checks presence.
-async function keepSkillsCurrent(destDir: string): Promise<void> {
+async function keepSkillsCurrent(destDir: string, interactive: boolean): Promise<void> {
   const { updateSkills } = await import("./skills.js");
 
   console.log();
@@ -823,8 +838,14 @@ async function keepSkillsCurrent(destDir: string): Promise<void> {
   // skills-install failure can never break `init` itself — it warns and
   // proceeds.
   try {
-    const result = await updateSkills({ onlyMissing: true, cwd: destDir });
-    if (result.presenceOnly) {
+    const result = await updateSkills({
+      onlyMissing: true,
+      cwd: destDir,
+      confirm: confirmSkillInstall(interactive),
+    });
+    if (result.declined) {
+      console.log(c.dim("Skills left alone. `npx hyperframes skills update` installs them later."));
+    } else if (result.presenceOnly) {
       // Freshness never got checked (GitHub unreachable) — don't claim
       // "up to date"; the engine already reported what it could verify or
       // blind-install. Point at the recovery command instead.
@@ -927,7 +948,7 @@ export default defineCommand({
     "skip-skills": {
       type: "boolean",
       description:
-        "Leave AI skills alone. Without it, init installs missing core skills globally (~/.claude/skills, ~/.agents/skills), for every project. Also HYPERFRAMES_SKIP_SKILLS=1",
+        "Leave AI skills alone. Without it, init lists the missing core skills and where they go (~/.agents/skills, plus ~/.claude/skills and other agents' skill folders that already exist), asks first in a terminal, and installs them for every project. Also HYPERFRAMES_SKIP_SKILLS=1",
     },
     tailwind: {
       type: "boolean",
@@ -1132,7 +1153,7 @@ export default defineCommand({
       }
 
       if (!skipSkills) {
-        await keepSkillsCurrent(destDir);
+        await keepSkillsCurrent(destDir, false);
       }
 
       const shownName = shellArg(name);
@@ -1390,7 +1411,7 @@ export default defineCommand({
     // Install the core set if it is missing; installed skills are left alone.
     // --skip-skills (or HYPERFRAMES_SKIP_SKILLS=1) leaves skills alone.
     if (!skipSkills) {
-      await keepSkillsCurrent(destDir);
+      await keepSkillsCurrent(destDir, true);
     }
 
     const renderToolsWarning = missingRenderToolsWarning();

@@ -63,7 +63,10 @@ const reasonOf = (err: unknown) => (err instanceof Error ? err.message : String(
 const editsIn = (list: Json[]): Edit[] =>
   list.map((one, k) => {
     if (!isObject(one) || typeof one.old !== "string" || typeof one.new !== "string")
-      throw new Refused(`edit ${k + 1} is not {"old": "...", "new": "..."} with text in both`);
+      throw new Refused(
+        `edit ${k + 1} is not {"old": "...", "new": "..."} with text in both`,
+        "bad_answer",
+      );
     return { old: one.old, new: one.new };
   });
 
@@ -87,11 +90,11 @@ function stepOf(given: Json): Action {
     const word = given.trim();
     if (/^\W*skip\b/i.test(word)) return { skip: word.replace(/^\W*skip\W*/i, "") || "skipped" };
     if (/^\W*(done|ok)\W*$/i.test(word)) return { done: true };
-    throw new Refused(ACTIONS);
+    throw new Refused(ACTIONS, "bad_answer");
   }
   if (Array.isArray(given))
     return given.length ? { apply: { params: null, edits: editsIn(given) } } : { done: true };
-  if (!isObject(given)) throw new Refused(ACTIONS);
+  if (!isObject(given)) throw new Refused(ACTIONS, "bad_answer");
   const skip = given.skip ?? given.SKIP;
   if (skip === true || (typeof skip === "string" && skip.trim()))
     return { skip: typeof skip === "string" ? skip : "skipped" };
@@ -112,7 +115,7 @@ function stepOf(given: Json): Action {
   if (typeof given.action === "string" && NAMED.has(given.action))
     return actionOf({ [given.action]: given[given.action] ?? true });
   if (applies) return { done: true };
-  throw new Refused(ACTIONS);
+  throw new Refused(ACTIONS, "bad_answer");
 }
 
 /** What code measured, said as facts. */

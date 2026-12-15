@@ -119,7 +119,7 @@ export interface EncodeStageInput {
   enableChunkedEncode: boolean;
   chunkedEncodeSize: number;
   /** Already-resolved engine config from the orchestrator; direct callers fall back below. */
-  engineConfig?: Pick<EngineConfig, "ffmpegEncodeTimeout" | "vp9CpuUsed"> &
+  engineConfig?: Pick<EngineConfig, "ffmpegEncodeTimeout" | "vp9CpuUsed" | "vp9Deadline"> &
     Partial<Pick<EngineConfig, "ffmpegStreamingTimeout">>;
   abortSignal: AbortSignal | undefined;
   assertNotAborted: () => void;
@@ -276,7 +276,10 @@ function resolveEngineConfig(input: VideoEncodeInput) {
   return input.engineConfig ?? input.job.config.producerConfig ?? resolveConfig();
 }
 
-function videoEncoderOptions(input: VideoEncodeInput, engineCfg: Pick<EngineConfig, "vp9CpuUsed">) {
+function videoEncoderOptions(
+  input: VideoEncodeInput,
+  engineCfg: Pick<EngineConfig, "vp9CpuUsed" | "vp9Deadline">,
+) {
   const { job, preset } = input;
   return {
     fps: job.config.fps,
@@ -290,6 +293,7 @@ function videoEncoderOptions(input: VideoEncodeInput, engineCfg: Pick<EngineConf
     bufferSize: input.bufferSize,
     pixelFormat: preset.pixelFormat,
     vp9CpuUsed: engineCfg.vp9CpuUsed,
+    vp9Deadline: engineCfg.vp9Deadline,
     useGpu: job.config.useGpu,
     hdr: preset.hdr,
     // Distributed chunk renders pass these so the encoder writes closed-GOP

@@ -90,6 +90,7 @@ describe("a parallel capture whose page is heavier than the memory budget assume
     const root = mkdtempSync(join(tmpdir(), "hf-memory-probe-"));
     const browsers = input.browsers ?? [];
     const probeOpenAtLaunch: boolean[] = [];
+    const probeConfigs: Array<Record<string, unknown> | undefined> = [];
     const captured: number[] = [];
     const telemetry: string[] = [];
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -98,33 +99,42 @@ describe("a parallel capture whose page is heavier than the memory budget assume
       getSystemTotalMb: () => 24 * GIB,
     }));
     vi.doMock("./frameCapture.js", () => ({
-      createCaptureSession: vi.fn(async (_url: string, outputDir: string, options: object) => {
-        if ("onMemorySample" in options && options.onMemorySample)
-          telemetry.push(outputDir.slice(root.length + 1));
-        const browser: Browser = {
-          dir: outputDir.slice(root.length + 1),
-          seeks: [],
-          closed: false,
-        };
-        if (browser.dir.startsWith("worker")) {
-          const probe = browsers.find((b) => b.dir === "memory-probe");
-          probeOpenAtLaunch.push(probe !== undefined && !probe.closed);
-        } else await input.open?.();
-        browsers.push(browser);
-        return {
-          options: {},
-          browserConsoleBuffer: [],
-          page: browser,
-          browser,
-          chromeMemory: {
-            sampleOnce: async () => {},
-            stats: () => ({
-              samples: 1,
-              rssLastMb: browser.seeks.length > 0 ? input.drawn : input.loaded,
-            }),
-          },
-        } as unknown as CaptureSession;
-      }),
+      createCaptureSession: vi.fn(
+        async (
+          _url: string,
+          outputDir: string,
+          options: object,
+          _hook?: unknown,
+          config?: Record<string, unknown>,
+        ) => {
+          if ("onMemorySample" in options && options.onMemorySample)
+            telemetry.push(outputDir.slice(root.length + 1));
+          const browser: Browser = {
+            dir: outputDir.slice(root.length + 1),
+            seeks: [],
+            closed: false,
+          };
+          if (browser.dir === "memory-probe") probeConfigs.push(config);
+          if (browser.dir.startsWith("worker")) {
+            const probe = browsers.find((b) => b.dir === "memory-probe");
+            probeOpenAtLaunch.push(probe !== undefined && !probe.closed);
+          } else await input.open?.();
+          browsers.push(browser);
+          return {
+            options: {},
+            browserConsoleBuffer: [],
+            page: browser,
+            browser,
+            chromeMemory: {
+              sampleOnce: async () => {},
+              stats: () => ({
+                samples: 1,
+                rssLastMb: browser.seeks.length > 0 ? input.drawn : input.loaded,
+              }),
+            },
+          } as unknown as CaptureSession;
+        },
+      ),
       initializeSession: vi.fn(async () => {}),
       seekDeVerifyTruth: vi.fn(async (page: unknown, t: number) => {
         await input.seek?.();
@@ -169,6 +179,7 @@ describe("a parallel capture whose page is heavier than the memory budget assume
         workers: browsers.filter((b) => b.dir.startsWith("worker")),
         probes: browsers.filter((b) => b.dir === "memory-probe"),
         probeOpenAtLaunch,
+        probeConfigs,
         telemetry,
       };
     } finally {
@@ -193,6 +204,12 @@ describe("a parallel capture whose page is heavier than the memory budget assume
     expect(workers.flatMap((b) => b.seeks)).toEqual([]);
     expect(telemetry).toEqual(["worker-0", "worker-1"]);
     expect(probeOpenAtLaunch).toEqual([false, false]);
+  });
+
+  it("turns off static-frame dedup on the throwaway memory probe", async () => {
+    const { probeConfigs } = await capture({ loaded: 2_771, drawn: 5_154 });
+    expect(probeConfigs).toHaveLength(1);
+    expect(probeConfigs[0]?.staticFrameDedup).toBe(false);
   });
 
   it("opens no probe for a page whose loaded browsers fit", async () => {
@@ -256,7 +273,7 @@ describe("a parallel capture whose page is heavier than the memory budget assume
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       const done = capture({ loaded: 2_771, drawn: 5_154, seek: () => new Promise(() => {}) });
-      await vi.waitFor(() => expect(vi.getTimerCount()).toBeGreaterThan(0));
+      await vi.waitFor(() => expect(vi.getTimerCount()).toBeGreaterThan(0), { timeout: 5_000 });
       await vi.advanceTimersByTimeAsync(30_000);
       const { workers, probes } = await done;
       expect(workers).toHaveLength(4);
@@ -277,7 +294,7 @@ describe("a parallel capture whose page is heavier than the memory budget assume
         streaming: true,
         seek: () => new Promise(() => {}),
       });
-      await vi.waitFor(() => expect(vi.getTimerCount()).toBeGreaterThan(1));
+      await vi.waitFor(() => expect(vi.getTimerCount()).toBeGreaterThan(1), { timeout: 5_000 });
       await vi.advanceTimersByTimeAsync(2_000);
       const { workers, probes } = await done;
       expect(workers).toHaveLength(4);
@@ -285,6 +302,260 @@ describe("a parallel capture whose page is heavier than the memory budget assume
     } finally {
       vi.useRealTimers();
       vi.unstubAllEnvs();
+    }
+  });
+
+  it("launches workers concurrently and skips the serial memory probe when calibration already measured browserRssMb", async () => {
+    const root = mkdtempSync(join(tmpdir(), "hf-known-rss-"));
+    const started: string[] = [];
+    let releaseWorker0!: () => void;
+    const worker0Init = new Promise<void>((resolve) => {
+      releaseWorker0 = resolve;
+    });
+    vi.doMock("./systemMemory.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("./systemMemory.js")>()),
+      getSystemTotalMb: () => 24 * GIB,
+    }));
+    vi.doMock("./frameCapture.js", () => ({
+      createCaptureSession: vi.fn(async (_url: string, outputDir: string) => {
+        const tag = outputDir.slice(-8);
+        started.push(tag);
+        return {
+          options: {},
+          browserConsoleBuffer: [],
+          outputDir,
+        } as unknown as CaptureSession;
+      }),
+      initializeSession: vi.fn(async (session: CaptureSession) => {
+        if ((session as unknown as { outputDir: string }).outputDir.endsWith("worker-0")) {
+          await worker0Init;
+        }
+      }),
+      captureFrame: vi.fn(async (_session: CaptureSession, frameIndex: number) => ({
+        path: join(root, `frame_${frameIndex}.png`),
+      })),
+      captureFrameToBuffer: vi.fn(),
+      captureFrameToBufferPipelined: vi.fn(),
+      closeCaptureSession: vi.fn(async () => {}),
+      getCapturePerfSummary: vi.fn(() => ({ frames: 0 })),
+    }));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { distributeFrames, executeParallelCapture } = await import("./parallelCoordinator.js");
+      const tasks = distributeFrames(60, 6, root);
+      const runPromise = executeParallelCapture(
+        "http://127.0.0.1",
+        root,
+        tasks,
+        { width: 1920, height: 1080, fps: { num: 30, den: 1 } },
+        () => null,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        // 24 GiB * 0.5 / 3.7 GiB = 3 workers; all 3 must launch before worker-0 finishes initializeSession.
+        { knownBrowserRssMb: 3_700 },
+      );
+      await vi.waitFor(() => expect(started).toEqual(["worker-0", "worker-1", "worker-2"]));
+      releaseWorker0();
+      const results = await runPromise;
+      expect(results).toHaveLength(3);
+      expect(tasks).toHaveLength(3);
+    } finally {
+      warn.mockRestore();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("launches workers concurrently with allowNoWebGlFallback when worker 0 GPU check is inactive", async () => {
+    const root = mkdtempSync(join(tmpdir(), "hf-known-rss-auto-"));
+    const started: string[] = [];
+    let releaseWorker0!: () => void;
+    const worker0Init = new Promise<void>((resolve) => {
+      releaseWorker0 = resolve;
+    });
+    vi.doMock("./systemMemory.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("./systemMemory.js")>()),
+      getSystemTotalMb: () => 24 * GIB,
+    }));
+    vi.doMock("./frameCapture.js", () => ({
+      createCaptureSession: vi.fn(async (_url: string, outputDir: string) => {
+        started.push(outputDir.slice(-8));
+        return {
+          options: {},
+          browserConsoleBuffer: [],
+          outputDir,
+        } as unknown as CaptureSession;
+      }),
+      initializeSession: vi.fn(async (session: CaptureSession) => {
+        if ((session as unknown as { outputDir: string }).outputDir.endsWith("worker-0")) {
+          await worker0Init;
+        }
+      }),
+      captureFrame: vi.fn(async (_session: CaptureSession, frameIndex: number) => ({
+        path: join(root, `frame_${frameIndex}.png`),
+      })),
+      captureFrameToBuffer: vi.fn(),
+      captureFrameToBufferPipelined: vi.fn(),
+      closeCaptureSession: vi.fn(async () => {}),
+      getCapturePerfSummary: vi.fn(() => ({ frames: 0 })),
+    }));
+    try {
+      const { distributeFrames, executeParallelCapture } = await import("./parallelCoordinator.js");
+      const tasks = distributeFrames(60, 3, root);
+      const runPromise = executeParallelCapture(
+        "http://127.0.0.1",
+        root,
+        tasks,
+        { width: 1920, height: 1080, fps: { num: 30, den: 1 } },
+        () => null,
+        undefined,
+        undefined,
+        undefined,
+        { allowNoWebGlFallback: true, browserGpuMode: "auto" },
+        { knownBrowserRssMb: 500 },
+      );
+      await vi.waitFor(() => expect(started).toEqual(["worker-0", "worker-1", "worker-2"]));
+      releaseWorker0();
+      const results = await runPromise;
+      expect(results).toHaveLength(3);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("still launches worker 0 alone when allowNoWebGlFallback and software GPU check are both active", async () => {
+    const root = mkdtempSync(join(tmpdir(), "hf-known-rss-sw-"));
+    const started: string[] = [];
+    let releaseWorker0!: () => void;
+    const worker0Init = new Promise<void>((resolve) => {
+      releaseWorker0 = resolve;
+    });
+    vi.doMock("./systemMemory.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("./systemMemory.js")>()),
+      getSystemTotalMb: () => 24 * GIB,
+    }));
+    vi.doMock("./frameCapture.js", () => ({
+      createCaptureSession: vi.fn(async (_url: string, outputDir: string) => {
+        started.push(outputDir.slice(-8));
+        return {
+          options: {},
+          browserConsoleBuffer: [],
+          outputDir,
+          page: {
+            goto: async () => {},
+            evaluate: async () => ({
+              vendor: "Google Inc. (Google)",
+              renderer: "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)))",
+            }),
+          },
+          chromeMemory: {
+            sampleOnce: async () => {},
+            stats: () => ({ samples: 1, rssLastMb: 500 }),
+          },
+        } as unknown as CaptureSession;
+      }),
+      initializeSession: vi.fn(async (session: CaptureSession) => {
+        if ((session as unknown as { outputDir: string }).outputDir.endsWith("worker-0")) {
+          await worker0Init;
+        }
+      }),
+      captureFrame: vi.fn(async (_session: CaptureSession, frameIndex: number) => ({
+        path: join(root, `frame_${frameIndex}.png`),
+      })),
+      captureFrameToBuffer: vi.fn(),
+      captureFrameToBufferPipelined: vi.fn(),
+      closeCaptureSession: vi.fn(async () => {}),
+      getCapturePerfSummary: vi.fn(() => ({ frames: 0 })),
+    }));
+    try {
+      const { distributeFrames, executeParallelCapture } = await import("./parallelCoordinator.js");
+      const tasks = distributeFrames(60, 3, root);
+      const runPromise = executeParallelCapture(
+        "http://127.0.0.1",
+        root,
+        tasks,
+        { width: 1920, height: 1080, fps: { num: 30, den: 1 } },
+        () => null,
+        undefined,
+        undefined,
+        undefined,
+        { allowNoWebGlFallback: true, browserGpuMode: "software" },
+        { knownBrowserRssMb: 500 },
+      );
+      await vi.waitFor(() => expect(started).toEqual(["worker-0"]));
+      await new Promise((r) => setImmediate(r));
+      expect(started).toEqual(["worker-0"]);
+      releaseWorker0();
+      const results = await runPromise;
+      expect(results).toHaveLength(3);
+      expect(started).toEqual(["worker-0", "worker-1", "worker-2"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("launches software-GPU workers concurrently and skips worker-0 GPU check when calibration already verified it", async () => {
+    const root = mkdtempSync(join(tmpdir(), "hf-known-rss-sw-verified-"));
+    const started: string[] = [];
+    const gotoCalls: string[] = [];
+    let releaseWorker0!: () => void;
+    const worker0Init = new Promise<void>((resolve) => {
+      releaseWorker0 = resolve;
+    });
+    vi.doMock("./systemMemory.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("./systemMemory.js")>()),
+      getSystemTotalMb: () => 24 * GIB,
+    }));
+    vi.doMock("./frameCapture.js", () => ({
+      createCaptureSession: vi.fn(async (_url: string, outputDir: string) => {
+        started.push(outputDir.slice(-8));
+        return {
+          options: {},
+          browserConsoleBuffer: [],
+          outputDir,
+          page: {
+            goto: async (url: string) => {
+              gotoCalls.push(url);
+            },
+          },
+        } as unknown as CaptureSession;
+      }),
+      initializeSession: vi.fn(async (session: CaptureSession) => {
+        if ((session as unknown as { outputDir: string }).outputDir.endsWith("worker-0")) {
+          await worker0Init;
+        }
+      }),
+      captureFrame: vi.fn(async (_session: CaptureSession, frameIndex: number) => ({
+        path: join(root, `frame_${frameIndex}.png`),
+      })),
+      captureFrameToBuffer: vi.fn(),
+      captureFrameToBufferPipelined: vi.fn(),
+      closeCaptureSession: vi.fn(async () => {}),
+      getCapturePerfSummary: vi.fn(() => ({ frames: 0 })),
+    }));
+    try {
+      const { distributeFrames, executeParallelCapture } = await import("./parallelCoordinator.js");
+      const tasks = distributeFrames(60, 3, root);
+      const runPromise = executeParallelCapture(
+        "http://127.0.0.1",
+        root,
+        tasks,
+        { width: 1920, height: 1080, fps: { num: 30, den: 1 } },
+        () => null,
+        undefined,
+        undefined,
+        undefined,
+        { allowNoWebGlFallback: true, browserGpuMode: "software" },
+        { knownBrowserRssMb: 500, knownSoftwareGpuVerified: true },
+      );
+      await vi.waitFor(() => expect(started).toEqual(["worker-0", "worker-1", "worker-2"]));
+      releaseWorker0();
+      const results = await runPromise;
+      expect(results).toHaveLength(3);
+      expect(gotoCalls).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });

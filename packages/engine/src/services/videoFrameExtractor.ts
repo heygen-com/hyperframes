@@ -388,8 +388,13 @@ async function hdrToSdrTransformKey(): Promise<string> {
   return HDR_TO_SDR_VIDEOTOOLBOX_TRANSFORM_KEY;
 }
 
-function sdrToHdrTransformKey(transfer: HdrTransfer): string {
-  return `sdr2hdr-${transfer}`;
+/** A source with alpha takes the alpha route round the SDR-to-HDR remap, so its frames are cached apart. */
+function sdrToHdrKeepsAlpha(metadata: VideoMetadata): boolean {
+  return videoHasAlpha(metadata.videoCodec, metadata.hasAlpha, metadata.alphaPlaneDecoded);
+}
+
+function sdrToHdrTransformKey(transfer: HdrTransfer, metadata: VideoMetadata): string {
+  return `sdr2hdr-${transfer}${sdrToHdrKeepsAlpha(metadata) ? "-alpha" : ""}`;
 }
 
 /**
@@ -1044,10 +1049,17 @@ function readFirstFrameColour(videoPath: string, codec: string) {
   return probe;
 }
 
+function effectiveVideoMatrix(metadata: VideoMetadata): string {
+  const matrix = metadata.colorSpace?.colorSpace;
+  return matrix && matrix !== "unknown"
+    ? matrix
+    : untaggedVideoMatrix(metadata.videoCodec, metadata.height);
+}
+
 function chromeGuessForUntaggedMatrix(metadata: VideoMetadata): string[] {
   const matrix = metadata.colorSpace?.colorSpace;
   if (matrix && matrix !== "unknown") return [];
-  return [`setparams=colorspace=${untaggedVideoMatrix(metadata.videoCodec, metadata.height)}`];
+  return [`setparams=colorspace=${effectiveVideoMatrix(metadata)}`];
 }
 
 export function sdrCanvasColourFilters(metadata: VideoMetadata, toneMappedToSdr = false): string[] {
@@ -1291,20 +1303,25 @@ function videoFilterChain(
         ]
       : [];
   if (input.sdrToHdrTransfer) {
-    // Fps sampling runs before the colorspace remap so only kept frames are converted. The
-    // remap is pointwise, so the result is identical either way for the SDR inputs it applies
-    // to (it never meets nv12, which is HDR-only); revisit if the two ever combine.
-    tail.push(SDR_TO_HDR_COLORSPACE_FILTER);
+    // Fps sampling runs first so only kept frames are converted (a pointwise remap, never on nv12). colorspace takes
+    // no alpha, so an alpha source's alpha goes round it; alphamerge is 8-bit, so its colour lands 8-bit, like JPEGs.
+    tail.push(
+      sdrToHdrKeepsAlpha(metadata)
+        ? `split[colour][alpha];[colour]${SDR_TO_HDR_COLORSPACE_FILTER}[converted];` +
+            "[alpha]format=yuva420p,alphaextract[matte];[converted][matte]alphamerge"
+        : SDR_TO_HDR_COLORSPACE_FILTER,
+    );
   }
   if (toneMapFrom) {
     tail.push(hdrToSdrToneMapFilter(metadata.colorSpace ?? {}, toneMapFrom));
   }
+  const halved =
+    format === "jpg" && input.shownBox ? [halveToCoverScaleFilter(input.shownBox)] : [];
   if (toneMappedToSdr || (!input.isHdr && !input.sdrToHdrTransfer)) {
     tail.push(...sdrCanvasColourFilters(metadata, toneMappedToSdr));
-    if (format === "jpg") {
-      if (input.shownBox) tail.push(halveToCoverScaleFilter(input.shownBox));
-      tail.push(SDR_JPEG_AS_BT601_FULL_RANGE_FILTER);
-    }
+    if (format === "jpg") tail.push(...halved, SDR_JPEG_AS_BT601_FULL_RANGE_FILTER);
+  } else {
+    tail.push(...halved);
   }
   return (seek, decodeFrom) => [...head, ...sampling(seek, decodeFrom), ...tail];
 }
@@ -1312,6 +1329,26 @@ function videoFilterChain(
 export interface VideoLayerInput {
   inputArgs: string[];
   filters: string[];
+  /** True when the source video is already BT.709 limited-range yuv420p and can composite directly in yuv420. */
+  directYuv420?: boolean;
+}
+
+export function isBt709TvYuv420(metadata: VideoMetadata): boolean {
+  if (metadata.pixelFormat !== "yuv420p") return false;
+  if (metadata.colorRange && metadata.colorRange !== "tv" && metadata.colorRange !== "unknown") {
+    return false;
+  }
+  const cs = metadata.colorSpace;
+  if (effectiveVideoMatrix(metadata) !== "bt709") return false;
+  if (cs?.colorPrimaries && cs.colorPrimaries !== "bt709" && cs.colorPrimaries !== "unknown") {
+    return false;
+  }
+  return (
+    !cs?.colorTransfer ||
+    cs.colorTransfer === "bt709" ||
+    cs.colorTransfer === "iec61966-2-1" ||
+    cs.colorTransfer === "unknown"
+  );
 }
 
 const VIDEO_LAYER_TAIL_SLACK_SECONDS = 0.5;
@@ -1324,8 +1361,9 @@ export async function buildVideoLayerInput(
   fps: Fps,
   canvas: { width: number; height: number },
   fit: "fill" | "cover" = "fill",
+  signal?: AbortSignal,
 ): Promise<VideoLayerInput | undefined> {
-  const metadata = await extractMediaMetadata(videoPath);
+  const metadata = await extractMediaMetadata(videoPath, { signal });
   if (
     startTime + duration >
       resolvePlayableVideoDuration(metadata) + VIDEO_LAYER_TAIL_SLACK_SECONDS ||
@@ -1345,7 +1383,10 @@ export async function buildVideoLayerInput(
     isHdr: false,
   });
   const filters = chain(startTime);
-  if (metadata.width !== canvas.width || metadata.height !== canvas.height) {
+  const displayWidth = metadata.sampleAspectRatio
+    ? Math.trunc((metadata.width * metadata.sampleAspectRatio) / 2) * 2
+    : metadata.width;
+  if (displayWidth !== canvas.width || metadata.height !== canvas.height) {
     filters.push(
       fit === "cover"
         ? `scale=${canvas.width}:${canvas.height}:force_original_aspect_ratio=increase:flags=bicubic,crop=${canvas.width}:${canvas.height}`
@@ -1363,6 +1404,7 @@ export async function buildVideoLayerInput(
       videoPath,
     ],
     filters,
+    ...(isBt709TvYuv420(metadata) ? { directYuv420: true } : {}),
   };
 }
 
@@ -1414,7 +1456,14 @@ async function streamCopyWithRebuiltSeekIndex(
       ],
       { signal, timeout },
     );
-    kept = result.success && existsSync(path) && statSync(path).size < limit;
+    kept =
+      result.success &&
+      existsSync(path) &&
+      statSync(path).size < limit &&
+      (await extractMediaMetadata(path, { signal }).then(
+        () => true,
+        () => false,
+      ));
     return kept ? { dir, path } : undefined;
   } finally {
     if (!kept) rmSync(dir, { recursive: true, force: true });
@@ -2698,7 +2747,9 @@ export async function extractAllVideoFrames(
       : undefined;
     if (contentSha256 === null) return { work };
     const transformParts = [
-      work.sdrToHdrTransfer ? sdrToHdrTransformKey(work.sdrToHdrTransfer) : undefined,
+      work.sdrToHdrTransfer
+        ? sdrToHdrTransformKey(work.sdrToHdrTransfer, work.metadata)
+        : undefined,
       work.hdrToSdrTransformKey,
       work.finalFrameOnly ? "final-frame" : undefined,
       shownBoxKey(options.shownBoxes?.get(work.video.id) ?? options.shownBox),

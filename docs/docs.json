@@ -1071,7 +1071,7 @@
           },
           {
             "label": "Download the app",
-            "href": "https://hyperframes.studio/studio/download?src=docs-footer"
+            "href": "https://hyperframes.studio/download?src=docs-footer"
           },
           {
             "label": "Blog",
@@ -1098,28 +1098,16 @@
       }
     ]
   },
-  "banner": {
-    "content": "**New** HyperFrames Studio is here: the free AI video editor, right in your browser. [Try it free →](https://hyperframes.studio/agent?src=docs-banner)",
-    "dismissible": true
-  },
   "navbar": {
     "links": [
       {
-        "label": "Desktop app",
-        "href": "https://hyperframes.studio/studio"
-      },
-      {
         "type": "github",
         "href": "https://github.com/heygen-com/hyperframes"
-      },
-      {
-        "type": "discord",
-        "href": "https://discord.gg/7uMDe3PwQn"
       }
     ],
     "primary": {
       "type": "button",
-      "label": "Open Studio",
+      "label": "Try it free",
       "href": "https://hyperframes.studio/agent?src=docs-navbar"
     }
   },
@@ -1786,6 +1774,121 @@
     {
       "source": "/integrations/claude-code",
       "destination": "/guides/with-claude-code",
+      "permanent": true
+    },
+    {
+      "source": "/developers/skills",
+      "destination": "/guides/skills",
+      "permanent": true
+    },
+    {
+      "source": "/guides/install-skills",
+      "destination": "/guides/skills",
+      "permanent": true
+    },
+    {
+      "source": "/integrations/claude-code-video-editing",
+      "destination": "/guides/with-claude-code",
+      "permanent": true
+    },
+    {
+      "source": "/integrations/mcp-server",
+      "destination": "/guides/mcp",
+      "permanent": true
+    },
+    {
+      "source": "/audio",
+      "destination": "/guides/voice-and-audio",
+      "permanent": true
+    },
+    {
+      "source": "/media",
+      "destination": "/guides/media",
+      "permanent": true
+    },
+    {
+      "source": "/rendering",
+      "destination": "/guides/rendering",
+      "permanent": true
+    },
+    {
+      "source": "/what-is-hyperframes",
+      "destination": "/introduction",
+      "permanent": true
+    },
+    {
+      "source": "/compositions/overview",
+      "destination": "/concepts/compositions",
+      "permanent": true
+    },
+    {
+      "source": "/concepts/composition",
+      "destination": "/concepts/compositions",
+      "permanent": true
+    },
+    {
+      "source": "/docs/3-guides/1-website-to-video",
+      "destination": "/guides/product-launch-video",
+      "permanent": true
+    },
+    {
+      "source": "/guides/frame-adapters",
+      "destination": "/concepts/frame-adapters",
+      "permanent": true
+    },
+    {
+      "source": "/concepts/deterministic-rendering",
+      "destination": "/concepts/determinism",
+      "permanent": true
+    },
+    {
+      "source": "/guides/deterministic-rendering",
+      "destination": "/concepts/determinism",
+      "permanent": true
+    },
+    {
+      "source": "/hyperframes-cli",
+      "destination": "/packages/cli",
+      "permanent": true
+    },
+    {
+      "source": "/cli-reference",
+      "destination": "/packages/cli",
+      "permanent": true
+    },
+    {
+      "source": "/cli/preview",
+      "destination": "/packages/cli#preview",
+      "permanent": true
+    },
+    {
+      "source": "/guides/make-your-first-video",
+      "destination": "/quickstart",
+      "permanent": true
+    },
+    {
+      "source": "/guides/cloud-rendering",
+      "destination": "/deploy/cloud",
+      "permanent": true
+    },
+    {
+      "source": "/captions",
+      "destination": "/guides/captions-and-recuts",
+      "permanent": true
+    },
+    {
+      "source": "/guides/aws-lambda",
+      "destination": "/deploy/aws-lambda",
+      "permanent": true
+    },
+    {
+      "source": "/concepts/performance",
+      "destination": "/guides/performance",
+      "permanent": true
+    },
+    {
+      "source": "/use-cases/faceless-youtube-video",
+      "destination": "/guides/faceless-explainer",
       "permanent": true
     }
   ],

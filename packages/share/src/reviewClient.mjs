@@ -55,6 +55,9 @@ function responseFailure(reply, what, data) {
 /** The server's own "no" to the sharing read: signed out, not allowed, or no such route. */
 export const SHARING_REFUSALS = [401, 403, 404];
 
+/** The server's own "no" to the storyboard read: the project has no storyboard. */
+const NO_STORYBOARD = [404];
+
 /** @param {{ access: import("./types/access.js").ApiAccess, fetchImpl?: typeof fetch,
  *   signedInEmail?: () => Promise<string | null> }} deps */
 export function reviewClient({ access, fetchImpl = fetch, signedInEmail = async () => null }) {
@@ -126,7 +129,13 @@ export function reviewClient({ access, fetchImpl = fetch, signedInEmail = async 
     project: (id) => call("GET", project(id)),
     /** @param {string} id @returns {Promise<{frames: unknown[]}>} */
     storyboard: (id) =>
-      call("GET", `/v1/hyperframes/projects/${encodeURIComponent(id)}/storyboard`),
+      call(
+        "GET",
+        `/v1/hyperframes/projects/${encodeURIComponent(id)}/storyboard`,
+        undefined,
+        {},
+        NO_STORYBOARD,
+      ),
     /** @param {string} id @param {string} compositionId @returns {Promise<{composition_id: string}>} */
     bindComposition: (id, compositionId) =>
       call("PUT", `${project(id)}/composition`, { composition_id: compositionId }),

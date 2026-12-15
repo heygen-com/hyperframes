@@ -1,4 +1,5 @@
 import { DEFAULT_CONFIG, resolveRestrictPageNetwork } from "@hyperframes/engine";
+import { runtimeGifCheckMessage, type RuntimeGifFinding } from "@hyperframes/core";
 import { publicRequest } from "@hyperframes/engine/public-network";
 import { CheckCopiesUnfinishedError, COPY_BUDGET_MS, type CheckDeadline } from "./checkDeadline.js";
 import { SEEK_SETTLES_BEFORE_PROTOCOL_TIMEOUT_MS } from "../capture/captureTimeout.js";
@@ -49,7 +50,11 @@ import { projectLocalFile } from "../commands/snapshotHeldVideos.js";
 import { normalizeErrorMessage } from "./errorMessage.js";
 import { ambiguousIssue, type MotionFrame } from "./motionAudit.js";
 import type { LayoutIssue, LayoutIssueCode, LayoutRect } from "./layoutAudit.js";
-import { serveStaticProjectHtml, type StaticProjectServer } from "./staticProjectServer.js";
+import {
+  type CopyWindow,
+  serveStaticProjectHtml,
+  type StaticProjectServer,
+} from "./staticProjectServer.js";
 import { prepareFindingInspector } from "./checkFindingInspect.js";
 import { collectTweenRecords, findTweenTails, tweenTailMessage } from "./gsapTweenTails.js";
 import { collectNestedVisibilityDrafts } from "./gsapNestedVisibility.js";
@@ -60,7 +65,7 @@ import {
 } from "./contrastMotion.js";
 import { resolveAutoProxy } from "./projectConfig.js";
 import { findStageProxyBox } from "./compositionViewport.js";
-import { mediaUsedSeconds } from "./mediaUsedSeconds.js";
+import { mediaUsedWindows } from "./mediaUsedSeconds.js";
 import { encodeUrlPath } from "@hyperframes/parsers";
 import type { PreviewProxyBox } from "@hyperframes/core";
 import { terminalText } from "@hyperframes/core/terminal-text";
@@ -79,6 +84,7 @@ import {
   FfmpegUnavailableError,
   getProxyCachePath,
   proxyWindowSeconds,
+  proxyWindowStart,
   resolveProxies,
   type ProxyProgress,
 } from "@hyperframes/studio-server/proxy-transcoder";
@@ -115,6 +121,23 @@ import type {
   TextOverVideoCandidate,
 } from "./checkTypes.js";
 import type { ProjectDir } from "./project.js";
+import { RUNTIME_BOOTSTRAP_ATTR } from "@hyperframes/core/compiler/html-document";
+import {
+  bufferLongFramesInPage,
+  DELAYED_START_MS,
+  judgeSceneStarts,
+  LONG_FRAME_BUFFER,
+  markSceneStartsReadyInPage,
+  rendererInPage,
+  runtimeUrlInPage,
+  SCENE_START_WINDOW_MS,
+  sceneWindowsInPage,
+  sceneStartsReadAt,
+  unvisitedSceneStarts,
+  slowSceneStartMessage,
+  withNamedRuntime,
+  type PageSceneStarts,
+} from "./checkSceneStart.js";
 
 export const RENDER_READY_WARNING_SUFFIX = `the scene may still be building, so results can miss late content; raise --timeout (for example ${(DEFAULT_CONFIG.playerReadyTimeout * 2) / 1000}s)`;
 
@@ -165,7 +188,7 @@ function startCopyHeartbeat(
   cached: readonly boolean[],
 ): {
   progress: (index: number, progress: ProxyProgress) => void;
-  settled: (index: number) => void;
+  settled: (index: number, made: boolean) => void;
   stop: () => void;
   percent: (index: number) => string;
 } {
@@ -197,30 +220,35 @@ function startCopyHeartbeat(
         ? `${Math.min(100, Math.floor((doneSeconds / totalSeconds) * 100))}%`
         : "not started";
     },
-    settled: (index) => {
+    settled: (index, made) => {
       latest.delete(index);
-      if (!cached[index]) finished += 1;
+      if (made && !cached[index]) finished += 1;
     },
     stop: () => clearInterval(timer),
   };
 }
 
-/** Absolute path -> seconds of it the composition plays, for the given files worth copying only in part. */
+/** Absolute path -> the part of it the composition plays, for the given files worth copying only in part. */
 async function copyWindows(
   projectDir: string,
   html: string,
   pathnames: Iterable<string>,
-): Promise<Map<string, number>> {
-  const used = mediaUsedSeconds(html);
-  const windows = new Map<string, number>();
+): Promise<Map<string, CopyWindow>> {
+  const used = mediaUsedWindows(html);
+  const windows = new Map<string, CopyWindow>();
   await Promise.all(
     [...pathnames].map(async (pathname) => {
       const seconds = used.get(pathname);
       if (seconds === undefined) return;
       const sourcePath = projectLocalFile(projectDir, encodeUrlPath(pathname));
       if (!sourcePath) return;
-      const window = await proxyWindowSeconds(sourcePath, seconds);
-      if (window !== undefined) windows.set(sourcePath, window);
+      const limitSeconds = await proxyWindowSeconds(sourcePath, seconds.toSeconds);
+      if (limitSeconds === undefined) return;
+      const fromSeconds = proxyWindowStart(seconds.fromSeconds);
+      windows.set(
+        sourcePath,
+        fromSeconds === undefined ? { limitSeconds } : { limitSeconds, fromSeconds },
+      );
     }),
   );
   return windows;
@@ -275,6 +303,7 @@ export async function preResolveHostileMediaProxies(
     variant: ReturnType<typeof proxyVariantFor>;
     box: PreviewProxyBox | undefined;
     limitSeconds?: number;
+    fromSeconds?: number;
   }> = hostileEntries.map(([pathname, facts]) => {
     const file = pathname.replace(/^\/+/, "");
     return {
@@ -286,14 +315,14 @@ export async function preResolveHostileMediaProxies(
     };
   });
   const windows =
-    mediaUsedSeconds(html).size > 0
+    mediaUsedWindows(html).size > 0
       ? await copyWindows(
           projectDir,
           html,
           sources.map(({ pathname }) => pathname),
         )
-      : new Map<string, number>();
-  for (const source of sources) source.limitSeconds = windows.get(source.sourcePath);
+      : new Map<string, CopyWindow>();
+  for (const source of sources) Object.assign(source, windows.get(source.sourcePath));
   const total = hostileEntries.length;
   const cached = await Promise.all(sources.map((source) => proxyCached(projectDir, source)));
   const toMake = cached.filter((isCached) => !isCached).length;
@@ -317,9 +346,11 @@ export async function preResolveHostileMediaProxies(
   const results = await resolveProxies(
     projectDir,
     sources,
-    (index) => {
+    (index, result) => {
+      const made = result.status === "fulfilled";
+      heartbeat.settled(index, made);
+      if (!made) return;
       settled += 1;
-      heartbeat.settled(index);
       if (toMake > 0) console.error(`[hyperframes] browser-playable copies: ${settled}/${total}`);
     },
     heartbeat.progress,
@@ -384,6 +415,7 @@ async function proxyCached(
     variant: ReturnType<typeof proxyVariantFor>;
     box?: PreviewProxyBox;
     limitSeconds?: number;
+    fromSeconds?: number;
   },
 ): Promise<boolean> {
   try {
@@ -394,6 +426,7 @@ async function proxyCached(
         source.variant,
         source.box,
         source.limitSeconds,
+        source.fromSeconds,
       ),
     );
   } catch {
@@ -413,8 +446,8 @@ interface ProxyPreResolution {
   failedPaths: Set<string>;
   /** One entry per browser-hostile video, in project order. */
   files: PreparedMediaFile[];
-  /** Absolute path -> seconds from the start that the composition plays, for the copies made short. */
-  limits: Map<string, number>;
+  /** Absolute path -> the part the composition plays, for the copies made short. */
+  limits: Map<string, CopyWindow>;
 }
 
 function proxyFailedDraft(message: string): RuntimeDraft {
@@ -423,7 +456,7 @@ function proxyFailedDraft(message: string): RuntimeDraft {
 
 async function loadCheckHtmlWithDeferredMedia(dir: string): Promise<string> {
   const { bundleWithLocalizedFonts } = await import("./bundleWithLocalizedFonts.js");
-  return withCapturePreviewMark(await bundleWithLocalizedFonts(dir));
+  return withCapturePreviewMark(withNamedRuntime(await bundleWithLocalizedFonts(dir)));
 }
 
 function withCapturePreviewMark(html: string): string {
@@ -474,7 +507,8 @@ export async function runBrowserCheck(
     samplingBrowserCount(options) > 1
       ? startHelperSession(html, server.url, options, deadline, project.dir)
       : undefined;
-  const helperOpen = helperSession?.opened;
+  let openedHelper: HelperSession | undefined;
+  const helperOpen = helperSession?.opened.then((helper) => (openedHelper = helper));
   const helpers = helperOpen?.then(
     (helper) => [helper.driver],
     () => [],
@@ -493,6 +527,7 @@ export async function runBrowserCheck(
       onBrowserReady: deadline?.start,
       beforeNavigate: async (page) => {
         wireRuntimeListeners(page, drafts, clock);
+        await page.evaluateOnNewDocument(bufferLongFramesInPage, LONG_FRAME_BUFFER);
         await deadline?.preparePage(page);
       },
       onLoaded: () => deadline?.enter("settle"),
@@ -525,8 +560,11 @@ export async function runBrowserCheck(
     drafts.push(...(await collectNestedVisibilityDrafts(page)));
     const blur = await collectMotionBlurDrafts(page);
     drafts.push(...blur);
+    const reportedGifs = new Set<string>();
+    drafts.push(...(await runtimeGifDrafts(page, reportedGifs)));
     const sampleLog = sampleWindow(drafts);
-    const driver = createPageDriver(page, clock, sampleLog, project.dir);
+    const settled = !session.renderReadyTimedOut;
+    const driver = createPageDriver(page, clock, sampleLog, project.dir, settled);
     const result = await runGrid(
       driver,
       options,
@@ -537,6 +575,10 @@ export async function runBrowserCheck(
       deadline?.keepPartial,
       deadline?.signal,
     );
+    drafts.push(...(await runtimeGifDrafts(page, reportedGifs)));
+    const readAlone = (starts: number[]) =>
+      readSceneStartsAlone(html, server.url, options, deadline, starts);
+    drafts.push(...(await slowSceneStartDrafts(driver, openedHelper?.driver, readAlone)));
     helperSession?.stop();
     const helper = await helperOpen?.catch(() => undefined);
     const merged = helper ? mergeHelperDrafts(sampleLog, helper.sampleLog) : drafts;
@@ -563,6 +605,28 @@ export async function runBrowserCheck(
     await helperOpen?.catch(() => undefined);
     await closeCheckResources([chromeBrowser, helperSession?.browser()], server, failure);
   }
+}
+
+async function runtimeGifDrafts(
+  page: import("puppeteer-core").Page,
+  reported: Set<string>,
+): Promise<RuntimeDraft[]> {
+  type GifWindow = Window & { __hfRuntimeGifs?: () => Promise<RuntimeGifFinding[]> };
+  const gifs = (await page.evaluate(() => (window as GifWindow).__hfRuntimeGifs?.())) ?? [];
+  const drafts: RuntimeDraft[] = [];
+  for (const gif of gifs) {
+    const key = `${gif.selector} ${gif.src}`;
+    if (reported.has(key)) continue;
+    reported.add(key);
+    const severity = gif.read === "animated" ? "error" : "warning";
+    drafts.push({
+      code: "runtime_animated_gif",
+      severity,
+      message: runtimeGifCheckMessage(gif),
+      time: 0,
+    });
+  }
+  return drafts;
 }
 
 function createRuntimeClock(): RuntimeClock {
@@ -652,12 +716,19 @@ async function openHelperSession(
     onBrowser: owner.onBrowser,
     beforeNavigate: async (page) => {
       wireRuntimeListeners(page, sampleLog.drafts, clock);
+      await page.evaluateOnNewDocument(bufferLongFramesInPage, LONG_FRAME_BUFFER);
       await deadline?.preparePage(page);
     },
   });
   await waitForPreferredSeekTarget(session.page);
   return {
-    driver: createPageDriver(session.page, clock, sampleLog, projectDir),
+    driver: createPageDriver(
+      session.page,
+      clock,
+      sampleLog,
+      projectDir,
+      !session.renderReadyTimedOut,
+    ),
     sampleLog,
   };
 }
@@ -785,7 +856,7 @@ async function withFindingCapturePage<T>(
     "Failed to bind check server",
     [],
     options.autoProxy,
-    await copyWindows(project.dir, html, mediaUsedSeconds(html).keys()),
+    await copyWindows(project.dir, html, mediaUsedWindows(html).keys()),
   );
   let chromeBrowser: import("puppeteer-core").Browser | undefined;
   let failure: { kind: "none" } | { kind: "failed"; error: unknown } = { kind: "none" };
@@ -1147,6 +1218,105 @@ function wireNetworkListeners(page: Page, drafts: RuntimeDraft[], clock: Runtime
   });
 }
 
+const SCENE_START_READ_MS = 5000;
+
+/**
+ * The first page visits every scene no seek entered, then reads; a helper only reads, and a helper that no longer
+ * answers (stuck on a video request) gives no reading rather than holding the check.
+ */
+async function slowSceneStartDrafts(
+  first: CheckAuditDriver,
+  helper: CheckAuditDriver | undefined,
+  readAlone: (starts: number[]) => Promise<PageSceneStarts | undefined>,
+): Promise<RuntimeDraft[]> {
+  const bounded = (driver: CheckAuditDriver | undefined) =>
+    new Promise<PageSceneStarts | undefined>((done) => {
+      const cap = setTimeout(() => done(undefined), SCENE_START_READ_MS);
+      void (driver?.readSceneStarts?.(false) ?? Promise.resolve(undefined))
+        .then(done, () => done(undefined))
+        .finally(() => clearTimeout(cap));
+    });
+  const reads = await Promise.all([
+    first.readSceneStarts?.(true).catch(() => undefined),
+    bounded(helper),
+  ]);
+  const read = reads.filter((each): each is PageSceneStarts => each !== undefined);
+  return (await judgeSceneStarts(read, readAlone)).map((slow) => ({
+    code: "slow_scene_start",
+    severity: "warning",
+    time: slow.scene.start,
+    ...slowSceneStartMessage(slow),
+  }));
+}
+
+/** The suspect scenes on a page of their own, each entered alone and held for its whole start window. */
+async function readSceneStartsAlone(
+  html: string,
+  url: string,
+  options: CheckOptions,
+  deadline: CheckDeadline | undefined,
+  starts: number[],
+): Promise<PageSceneStarts | undefined> {
+  let browser: Browser | undefined;
+  try {
+    const session = await openSettledCompositionPage(html, url, {
+      navigationTimeoutMs: options.timeout,
+      renderReadyTimeoutMs: options.timeout,
+      renderReadyWarningSuffix: RENDER_READY_WARNING_SUFFIX,
+      browserGpuMode: options.browserGpuMode ?? resolveCliChromeGpuMode(),
+      signal: deadline?.signal,
+      onBrowser: (launched) => {
+        browser = launched;
+        deadline?.ownBrowser(launched);
+      },
+      beforeNavigate: async (page) => {
+        await page.evaluateOnNewDocument(bufferLongFramesInPage, LONG_FRAME_BUFFER);
+        await deadline?.preparePage(page);
+      },
+    });
+    if (session.renderReadyTimedOut) return undefined;
+    const page = session.page;
+    await waitForPreferredSeekTarget(page);
+    await page.evaluate(markSceneStartsReadyInPage);
+    for (const time of starts) {
+      await seekCompositionTimeline(page, time, AUDIT_SEEK_OPTIONS);
+      await new Promise((done) => setTimeout(done, SCENE_START_WINDOW_MS));
+    }
+    return await readPageSceneStarts(page);
+  } finally {
+    if (browser) await closeManagedBrowser(browser).catch(() => undefined);
+  }
+}
+
+async function readSceneStartsAfterDelayedWork(page: Page): Promise<PageSceneStarts> {
+  const readAt = sceneStartsReadAt(await readPageSceneStarts(page));
+  const now = await page.evaluate(() => performance.now());
+  if (readAt !== null && readAt > now)
+    await new Promise((done) => setTimeout(done, Math.min(readAt - now, DELAYED_START_MS)));
+  // A long frame is reported once it ends: one more frame, then a task, lets a frame running at readAt report.
+  await page.evaluate(
+    () => new Promise((done) => requestAnimationFrame(() => setTimeout(done, 0))),
+  );
+  return readPageSceneStarts(page);
+}
+
+async function readPageSceneStarts(page: Page): Promise<PageSceneStarts> {
+  const read = await page.evaluate(
+    () =>
+      Reflect.get(window, "__hfSceneStarts") as Pick<
+        PageSceneStarts,
+        "seeks" | "scripts" | "usesWebgl" | "readyAt"
+      >,
+  );
+  return {
+    pageUrl: page.url(),
+    ...read,
+    scenes: await page.evaluate(sceneWindowsInPage),
+    renderer: await page.evaluate(rendererInPage),
+    runtimeUrl: await page.evaluate(runtimeUrlInPage, RUNTIME_BOOTSTRAP_ATTR),
+  };
+}
+
 function failWhenPageDies(page: Page, driver: CheckAuditDriver): CheckAuditDriver {
   const dead = new Promise<never>((_, reject) => {
     page.on("error", (error) =>
@@ -1173,10 +1343,14 @@ export function createPageDriver(
   clock: RuntimeClock = createRuntimeClock(),
   sampleLog?: SampleWindow,
   projectDir?: string,
+  buildsSettled = true,
 ): CheckAuditDriver {
   const framesDiffer = createFrameComparer();
   return failWhenPageDies(page, {
-    initialize: (contrast) => injectAuditScripts(page, contrast),
+    initialize: async (contrast) => {
+      if (buildsSettled) await page.evaluate(markSceneStartsReadyInPage);
+      return injectAuditScripts(page, contrast);
+    },
     markSamples: (phase) => {
       if (!sampleLog) return;
       if (phase === "drop") sampleLog.start = sampleLog.end = Number.POSITIVE_INFINITY;
@@ -1218,6 +1392,14 @@ export function createPageDriver(
     captureFrame: (scope) => captureFrame(page, scope),
     framesDiffer: async (first, second) => framesDiffer(first, second),
     collectSeekClock: () => collectSeekClock(page),
+    readSceneStarts: async (visitUnseen): Promise<PageSceneStarts> => {
+      if (visitUnseen) {
+        const { seeks, scenes } = await readPageSceneStarts(page);
+        for (const time of unvisitedSceneStarts(scenes, seeks))
+          await seekCompositionTimeline(page, time, AUDIT_SEEK_OPTIONS);
+      }
+      return readSceneStartsAfterDelayedWork(page);
+    },
     collectRotationSample: (time) => collectRotationSample(page, time),
     collectOffPivotRotationSample: (time) => collectOffPivotRotationSample(page, time),
     ...(projectDir === undefined
@@ -2055,7 +2237,7 @@ async function prepareContrast(page: Page, time: number): Promise<unknown[]> {
         current && current !== document.body;
         current = current.parentElement
       ) {
-        const tag = current.tagName.toLowerCase();
+        const tag = escape(current.tagName.toLowerCase());
         const siblings = current.parentElement
           ? Array.from(current.parentElement.children).filter(
               (item) => item.tagName === current?.tagName,
@@ -2153,7 +2335,7 @@ export function parseLayoutIssue(value: unknown): LayoutIssue[] {
   return [issue];
 }
 
-function parseGeometryCandidate(value: unknown, time: number): CheckGeometryCandidate[] {
+export function parseGeometryCandidate(value: unknown, time: number): CheckGeometryCandidate[] {
   if (!isRecord(value)) return [];
   const rect = parseRect(Reflect.get(value, "rect"));
   const elementRect = parseRect(Reflect.get(value, "elementRect"));
@@ -2339,6 +2521,7 @@ const LAYOUT_ISSUE_CODES: readonly LayoutIssueCode[] = [
   "content_overlap",
   "visibility_escapes_segment",
   "text_occluded",
+  "text_over_line",
   "canvas_covered",
   "video_alpha_unread",
   "text_not_painted",

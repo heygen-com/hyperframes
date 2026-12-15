@@ -1,7 +1,9 @@
 import { scanHtmlOpeningTags, decodeAuthoredAttribute } from "@hyperframes/parsers";
-import { type BigIntStats, statSync } from "node:fs";
+import { type BigIntStats } from "node:fs";
+import { stat } from "node:fs/promises";
 import { sourceVersion } from "./proxyCacheKey.js";
-import { realpath } from "./safePath.js";
+import { realpathOff } from "./safePath.js";
+import { readsProjectMediaOff } from "./outsideFile.js";
 import { VIDEO_EXTS } from "./mediaExtensions.js";
 import { extname, sep } from "node:path";
 import { findFfBinary } from "@hyperframes/parsers/ff-binaries";
@@ -20,6 +22,7 @@ import {
 } from "@hyperframes/core";
 import { alphaDecoderFor, videoHasAlpha } from "@hyperframes/parsers/media-alpha";
 import { probeDecodedAlphaPlane, probeMediaMetadata, type FfprobeRunner } from "./mediaMetadata.js";
+import { hydrateProjectCodecCache, persistProjectCodecCache } from "./mediaCodecDiskCache.js";
 
 /**
  * One reusable answer to "what codec is this asset, and is it browser-hostile?",
@@ -253,15 +256,21 @@ function codecFactsFor(
   };
 }
 
-/** `undefined` when ffprobe itself failed: no answer about the file, so nothing to cache. */
+/** A file ffprobe ran on and could not read: asked again only after UNREADABLE_RETRY_MS. */
+const UNREADABLE = Symbol("unreadable");
+const UNREADABLE_RETRY_MS = 60_000;
+
+/** `undefined` when ffprobe itself is missing: no answer about the file, so nothing to cache. */
 async function probeCodecFacts(
   filePath: string,
   runner?: FfprobeRunner,
-): Promise<AssetCodecFacts | null | undefined> {
+  bytes?: number,
+): Promise<AssetCodecFacts | null | typeof UNREADABLE | undefined> {
   const metadata = runner
     ? await probeMediaMetadata(filePath, runner)
     : await probeMediaMetadata(filePath);
-  if (metadata.probeError) return undefined;
+  if (metadata.probeError === "ffprobe unavailable") return undefined;
+  if (metadata.probeError) return UNREADABLE;
   if (metadata.kind !== "video") return null;
   const codecName = metadata.color.codecName;
   if (!codecName) return null;
@@ -271,7 +280,7 @@ async function probeCodecFacts(
     : undefined;
   const hasAlpha = videoHasAlpha(codecName, metadata.hasAlpha === true, decodedPlane);
   const toneMaps = !hasAlpha && (await toneMapsHdr(metadata.color.hdrTransfer));
-  const source = metadata.source && withSoundAndSize(metadata.source, metadata.hasAudio, filePath);
+  const source = metadata.source && withSoundAndSize(metadata.source, metadata.hasAudio, bytes);
   return codecFactsFor(codecName, hasAlpha, source, toneMaps, metadata.color.pixelFormat);
 }
 
@@ -279,9 +288,8 @@ async function probeCodecFacts(
 function withSoundAndSize(
   source: PreviewSourceFacts,
   hasAudio: boolean | undefined,
-  filePath: string,
+  bytes: number | undefined,
 ): PreviewSourceFacts {
-  const bytes = statSync(filePath, { throwIfNoEntry: false })?.size;
   return {
     ...source,
     ...(hasAudio !== undefined && { hasAudio }),
@@ -305,11 +313,12 @@ async function toneMapsHdr(hdrTransfer: string | null): Promise<boolean> {
   return false;
 }
 
-interface CachedAssetProbe {
+export interface CachedAssetProbe {
   /** The file a symlinked path pointed at, so retargeting the link is a miss. */
   target: string;
   version: string;
   facts: AssetCodecFacts | null;
+  retryAt?: number;
 }
 
 /** Per (path, file version) probe cache. Construct one per project/server lifetime
@@ -338,9 +347,12 @@ function rememberProbeResult(
   cache.set(filePath, result);
 }
 
-function fileState(path: string): { target: string; version: string } | null {
+async function fileStateAsync(
+  path: string,
+): Promise<{ target: string; version: string; bytes: number } | null> {
   try {
-    return { target: realpath(path), version: sourceVersion(statSync(path, { bigint: true })) };
+    const [target, info] = await Promise.all([realpathOff(path), stat(path, { bigint: true })]);
+    return { target, version: sourceVersion(info), bytes: Number(info.size) };
   } catch {
     return null;
   }
@@ -356,17 +368,29 @@ export async function probeAssetCodec(
   cache: MediaCodecProbeCache = defaultProbeCache,
   checked?: BigIntStats,
 ): Promise<AssetCodecFacts | null> {
-  const now = fileState(filePath);
+  const now = await fileStateAsync(filePath);
   if (!now || (checked && now.version !== sourceVersion(checked))) return null;
   const cached = cache.get(filePath);
-  if (cached && cached.target === now.target && cached.version === now.version) {
+  if (
+    cached &&
+    cached.target === now.target &&
+    cached.version === now.version &&
+    (cached.retryAt ?? Infinity) > Date.now()
+  ) {
     rememberProbeResult(cache, filePath, cached);
     return cached.facts;
   }
-  const facts = await probeCodecFacts(filePath, runner);
-  if (facts === undefined) return null;
-  if (fileState(filePath)?.version !== now.version) return checked ? null : facts;
-  rememberProbeResult(cache, filePath, { ...now, facts });
+  const probed = await probeCodecFacts(filePath, runner, now.bytes);
+  if (probed === undefined) return null;
+  const facts = probed === UNREADABLE ? null : probed;
+  if ((await fileStateAsync(filePath))?.version !== now.version) return checked ? null : facts;
+  const retryAt = probed === UNREADABLE ? Date.now() + UNREADABLE_RETRY_MS : undefined;
+  rememberProbeResult(cache, filePath, {
+    target: now.target,
+    version: now.version,
+    facts,
+    ...(retryAt && { retryAt }),
+  });
   return facts;
 }
 
@@ -448,6 +472,8 @@ export interface ScanProjectMediaCodecMapOptions {
    * defaults to a shared module-level cache when omitted. */
   cache?: MediaCodecProbeCache;
   runner?: FfprobeRunner;
+  outsideAssetsAllowed?: () => boolean | Promise<boolean>;
+  signal?: AbortSignal;
 }
 
 async function probeProjectAssets(
@@ -456,21 +482,33 @@ async function probeProjectAssets(
   options: ScanProjectMediaCodecMapOptions,
 ): Promise<Array<[LocalVideo, AssetCodecFacts | null]>> {
   const candidates = collectLocalVideoAssets(projectDir, htmlSources);
+  const paths = [...candidates.keys()];
+  const readable = await Promise.all(
+    paths.map((path) => readsProjectMediaOff(projectDir, path, options.outsideAssetsAllowed)),
+  );
+  for (const [at, path] of paths.entries()) if (!readable[at]) candidates.delete(path);
   const cache = options.cache ?? defaultProbeCache;
   const entries = [...candidates.entries()];
+  if (entries.length === 0) return [];
+  const useDiskCache = options.runner === undefined;
+  if (useDiskCache) await hydrateProjectCodecCache(projectDir, cache);
   const facts = new Array<AssetCodecFacts | null>(entries.length).fill(null);
   let nextIndex = 0;
+  let dirty = false;
   const workerCount = Math.min(PROBE_CONCURRENCY, entries.length);
   await Promise.all(
     Array.from({ length: workerCount }, async () => {
-      while (nextIndex < entries.length) {
+      while (nextIndex < entries.length && !options.signal?.aborted) {
         const index = nextIndex++;
         const entry = entries[index];
         if (!entry) break;
+        const before = cache.get(entry[0]);
         facts[index] = await probeAssetCodec(entry[0], options.runner, cache);
+        if (cache.get(entry[0]) !== before) dirty = true;
       }
     }),
   );
+  if (useDiskCache && dirty) void persistProjectCodecCache(projectDir, cache);
   return entries.map(([, video], index) => [video, facts[index] ?? null]);
 }
 

@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { audioAttributeShapeError } from "@hyperframes/lint";
+import {
+  audioAttributeShapeError,
+  MAX_AUDIO_FX_CHAIN_NODES as LINT_MAX_AUDIO_FX_CHAIN_NODES,
+} from "@hyperframes/lint";
 import { parseAutomation } from "./audioAutomation";
-import { parseAudioFxChain } from "./audioFx";
+import { MAX_AUDIO_FX_CHAIN_NODES, parseAudioFxChain } from "./audioFx";
 
 const PARSERS = { "data-automation": parseAutomation, "data-fx-chain": parseAudioFxChain } as const;
 
@@ -15,6 +18,10 @@ const accepts = (attr: keyof typeof PARSERS, json: string) => {
 };
 
 describe("lint's audio attribute envelope matches the renderer's parsers", () => {
+  it("shares the same chain node limit between lint and parser", () => {
+    expect(LINT_MAX_AUDIO_FX_CHAIN_NODES).toBe(MAX_AUDIO_FX_CHAIN_NODES);
+  });
+
   it.each([
     [
       "data-automation",
@@ -36,6 +43,14 @@ describe("lint's audio attribute envelope matches the renderer's parsers", () =>
     ["data-fx-chain", '{"version": 1}'],
     ["data-fx-chain", '{"version": 1, "nodes": ["x"]}'],
     ["data-fx-chain", '{"version": 1, "nodes": [{"id": "n1"}]}'],
+    [
+      "data-fx-chain",
+      JSON.stringify({ version: 1, nodes: Array.from({ length: 64 }, () => ({ type: "gain" })) }),
+    ],
+    [
+      "data-fx-chain",
+      JSON.stringify({ version: 1, nodes: Array.from({ length: 65 }, () => ({ type: "gain" })) }),
+    ],
   ] as const)("%s %s: lint flags it exactly when the render refuses it", (attr, json) => {
     expect(audioAttributeShapeError(attr, json) === null).toBe(accepts(attr, json));
   });

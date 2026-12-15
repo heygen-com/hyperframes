@@ -7,7 +7,7 @@ import { runFfmpeg } from "../utils/runFfmpeg.js";
 import { extractVideoFramesRange, type ExtractedFrames } from "./videoFrameExtractor.js";
 
 const rebuildCopies = vi.hoisted(() => [] as number[]);
-const failingCopy = vi.hoisted(() => ({ throws: false, dirs: [] as string[] }));
+const failingCopy = vi.hoisted(() => ({ throws: false, unreadable: false, dirs: [] as string[] }));
 
 // Pass-through that records how many bytes each seek-index copy wrote before it is removed.
 vi.mock("../utils/runFfmpeg.js", async (importOriginal) => {
@@ -21,6 +21,8 @@ vi.mock("../utils/runFfmpeg.js", async (importOriginal) => {
         throw new Error("ffmpeg could not start");
       }
       const result = await real.runFfmpeg(...call);
+      if (failingCopy.unreadable && output.endsWith("source.mov"))
+        writeFileSync(output, "no movie");
       if (output.endsWith("source.mov")) {
         rebuildCopies.push(existsSync(output) ? statSync(output).size : 0);
       }
@@ -120,6 +122,8 @@ describe.skipIf(!HAS_FFMPEG)("an MP4 whose sync-sample index leaves out the firs
   beforeEach(() => {
     rebuildCopies.length = 0;
     failingCopy.throws = false;
+    failingCopy.unreadable = false;
+    failingCopy.dirs.length = 0;
   });
 
   /** Every frame the extraction wrote, decoded to gray pixels, in frame order. */
@@ -200,6 +204,27 @@ describe.skipIf(!HAS_FFMPEG)("an MP4 whose sync-sample index leaves out the firs
     expect(rebuildCopies[0]).toBeLessThan(2 * ceiling);
     expect(extracted.totalFrames).toBe(10);
   }, 60_000);
+
+  it("keeps the first extraction's frames when the rebuilt copy can't be read", async () => {
+    // ffmpeg prints the input's name, so this name alone matches the seek-failure message.
+    const named = join(fixtureDir, "Cannot find an index entry before timestamp.mp4");
+    writeFileSync(named, readFileSync(indexed));
+    failingCopy.unreadable = true;
+    const outputDir = mkdtempSync(join(fixtureDir, "unreadable-copy-"));
+    const extracted = await extractVideoFramesRange(named, "broll", 0.5, 1, {
+      fps: 10,
+      format: "png",
+      outputDir,
+    });
+    const reference = await extractVideoFramesRange(indexed, "broll", 0.5, 1, {
+      fps: 10,
+      format: "png",
+      outputDir: mkdtempSync(join(fixtureDir, "unreadable-reference-")),
+    });
+    expect(rebuildCopies).toHaveLength(1);
+    expect(extracted.totalFrames).toBe(10);
+    expect(decodedFrames(extracted)).toEqual(decodedFrames(reference));
+  }, 30_000);
 
   it("removes the copy's folder when the copy throws", async () => {
     failingCopy.throws = true;

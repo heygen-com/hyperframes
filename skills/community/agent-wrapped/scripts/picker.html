@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agent Wrapped</title><style>
+*{box-sizing:border-box}body{margin:0;font:16px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#f6f5f2;color:#171716;letter-spacing:-.02em}
+main{width:min(1010px,93vw);display:grid;grid-template-columns:1.1fr 1fr;gap:6%;margin:auto;align-items:center;min-height:100svh;padding:4vh 0}
+.label{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#626360;font-weight:600}
+h1{font-size:clamp(35px,4.3vw,59px);line-height:1.02;letter-spacing:-.044em;margin:15px 0 27px;font-weight:590}
+button,a{font:inherit;cursor:pointer;letter-spacing:inherit;color:inherit}
+#list{border-top:1px solid #d8d7d1}.film{display:flex;align-items:center;background:none;border:none;border-bottom:1px solid #d8d7d1;text-align:left;width:100%;gap:13px;padding:13px 5px}
+.film:hover{background:#00000004}.film img{width:39px;border-radius:6px;box-shadow:0 0 0 1px #0001}
+.film b{font-size:20px;font-weight:560;letter-spacing:-.035em}.film small{font-size:14px;color:#656561;display:block;margin-top:1px}
+.film time{margin-left:auto;font:13px ui-monospace,monospace;color:#5a5a55}
+.film i{font-size:17px;width:22px;height:22px;border-radius:99px;border:1px solid #aaa69d;margin-left:6px}
+.film[aria-pressed=true] i{background:#151515;border:5px solid #f6f5f2;outline:1px solid #151515}
+#detail{font-size:15px;color:#565752;min-height:3em;margin-top:22px;max-width:430px}
+#chapters{display:flex;flex-wrap:wrap;gap:7px;margin:19px 0 6px}
+#chapters button{font-weight:450;font-size:14px;padding:7px 13px;border-radius:30px;background:white;border:1px solid #d9d8d3}
+#chapters button:hover{border-color:#242424}
+.screen{justify-self:center;width:min(100%,44.4vh);display:flex;flex-direction:column;align-items:center}
+video{width:100%;aspect-ratio:9/16;object-fit:contain;background:#171717;display:block;border-radius:18px;box-shadow:0 24px 54px #2119021a,0 1px 3px #15151524}
+a{margin-top:19px;text-decoration:underline;text-underline-offset:4px;font-size:14px}
+@media(max-width:740px){main{display:flex;flex-direction:column;gap:22px;padding:26px 6px}.film{padding:8px 3px}.film img{width:31px}.film b{font-size:17px}.film small{font-size:12px}h1{margin:9px 0 17px}.choices{width:100%}.screen{width:min(87vw,41vh)}#detail{min-height:0;margin:13px 0}#chapters{margin:10px 0;gap:5px}#chapters button{padding:7px 10px}}
+</style></head><body>
+<main><section class="choices"><div class="label">Agent Wrapped</div><h1 id="heading"></h1>
+<div id="list" aria-label="Choose a film"></div><p id="detail" aria-live="polite"></p>
+<div id="chapters" aria-label="Skip to a chapter"></div></section>
+<section class="screen"><video controls playsinline preload="metadata"></video><a download>Save video</a></section></main>
+<script>
+const data=/*FILMS*/,q=s=>document.querySelector(s),video=q('video')
+q('#heading').textContent=data.title
+const elem=(tag,text)=>{let node=document.createElement(tag);if(text!==undefined)node.textContent=text;return node}
+function select(idx){
+ const item=data.films[idx],wasPlaying=!video.paused
+ video.pause();video.poster=item.poster;video.src=item.file;video.setAttribute('aria-label',item.name)
+ const link=q('a');link.href=item.file;link.textContent='Save '+item.name+' · MP4'
+ q('#detail').textContent=item.detail;q('#chapters').replaceChildren()
+ for(const [key,t] of Object.entries(item.chapters)){
+  const b=elem('button',key);b.onclick=()=>{video.currentTime=t;video.play();if(innerWidth<=740)video.scrollIntoView({block:'center'})};q('#chapters').append(b)
+ }
+ Array.from(q('#list').children).forEach((n,j)=>n.setAttribute('aria-pressed',String(j===idx)))
+ if(wasPlaying)video.play()
+}
+data.films.forEach((item,j)=>{
+ const b=elem('button'),img=elem('img'),span=elem('span')
+ b.className='film';img.src=item.poster;img.alt=''
+ span.append(elem('b',item.name),elem('small',item.note))
+ b.append(img,span,elem('time',Math.floor(item.seconds/60)+':'+String(item.seconds%60).padStart(2,'0')),elem('i'))
+ b.onclick=()=>select(j);q('#list').append(b)
+})
+select(0)
+</script></body></html>

@@ -22,6 +22,7 @@ export default defineConfig({
     "helpers/mediaRange": "src/helpers/mediaRange.ts",
     "helpers/mime": "src/helpers/mime.ts",
     "helpers/outsideFile": "src/helpers/outsideFile.ts",
+    "helpers/projectSignature": "src/helpers/projectSignature.ts",
     "history/index": "src/history/index.ts",
   },
   format: ["esm"],
@@ -36,7 +37,7 @@ export default defineConfig({
   // media-proxy-preview couldn't dedupe against a route's proxy-transcoder.
   splitting: true,
   clean: true,
-  dts: true,
+  dts: process.env.HF_SKIP_DTS !== "1",
   // An optional dependency, so tsup would otherwise inline it.
   external: ["sharp"],
 });

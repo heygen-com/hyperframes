@@ -1,9 +1,23 @@
-import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { TRANSACTION_BACKUP, createOwnedRenderDir, createRenderWorkDir } from "./renderDirOwner.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  TRANSACTION_BACKUP,
+  createOwnedRenderDir,
+  createRenderWorkDir,
+  listAbandonedRenderDirs,
+} from "./renderDirOwner.js";
 
 const JOB = "0f8c2b1e-5d3a-4c7b-9e21-6a4f0d8b3c19";
 
@@ -65,4 +79,52 @@ describe("createRenderWorkDir", () => {
     expect(created.startsWith(join(missingTemp, "hf-render-"))).toBe(true);
     expect(readdirSync(created)).toContain("owner.json");
   });
+
+  // fails without the fix: another account's folder in a shared temp folder was read and removed as a dead render's.
+  it.skipIf(process.platform === "win32")(
+    "leaves a dead render's folder that another account owns or could write",
+    () => {
+      const writable = plant(`work-${JOB}-Ww0000`, dead);
+      chmodSync(join(parent, writable), 0o777);
+      expect(listAbandonedRenderDirs(parent)).toEqual([]);
+      chmodSync(join(parent, writable), 0o770);
+      expect(listAbandonedRenderDirs(parent)).toEqual([]);
+      chmodSync(join(parent, writable), 0o700);
+      const uid = process.getuid!();
+      vi.spyOn(process, "getuid").mockReturnValue(uid + 1);
+      try {
+        expect(listAbandonedRenderDirs(parent)).toEqual([]);
+      } finally {
+        vi.restoreAllMocks();
+      }
+      expect(listAbandonedRenderDirs(parent)).toEqual([join(parent, writable)]);
+    },
+  );
+
+  // fails without the fix: the owner file was read whole and blocking, so a pipe there stopped the sweep for good (run
+  // in a child here, which the deadline kills), and an oversized record was trusted.
+  it.skipIf(process.platform === "win32")(
+    "reads no pipe, link or oversized file at the owner file's name, and finishes",
+    () => {
+      const pipe = plant(`work-${JOB}-Pp0000`);
+      execFileSync("mkfifo", [join(parent, pipe, "owner.json")]);
+      const link = plant(`work-${JOB}-Ll0000`);
+      symlinkSync("/dev/zero", join(parent, link, "owner.json"));
+      const big = plant(`work-${JOB}-Gg0000`);
+      writeFileSync(join(parent, big, "owner.json"), JSON.stringify(dead) + " ".repeat(128 * 1024));
+      const script = `import { listAbandonedRenderDirs } from ${JSON.stringify(
+        join(import.meta.dirname, "renderDirOwner.ts"),
+      )}; console.log(JSON.stringify(listAbandonedRenderDirs(${JSON.stringify(parent)})));`;
+      const run = spawnSync(
+        process.execPath,
+        ["--import", "tsx", "--input-type=module", "-e", script],
+        {
+          timeout: 20_000,
+          encoding: "utf-8",
+        },
+      );
+      expect(run.signal).toBeNull();
+      expect(JSON.parse(run.stdout.trim().split("\n").at(-1)!)).toEqual([]);
+    },
+  );
 });

@@ -25,6 +25,7 @@ import {
   writeCopyIndex,
 } from "../helpers/proxyCacheKey.js";
 import { getProxyCachePath, resolveProxy } from "../helpers/proxyTranscoder.js";
+import { registerFileRoutes } from "./files";
 import { registerPreviewRoutes } from "./preview";
 import { registerWaveformRoutes } from "./waveform";
 import { stubAdapter } from "./stubAdapter.test-helpers";
@@ -32,6 +33,7 @@ import { stubAdapter } from "./stubAdapter.test-helpers";
 // A project folder whose disk stops answering for `stall.ms` on every call inside it, sync or async. Each stall keeps
 // how many pings landed while it waited: none means the server's thread was held.
 const stall = vi.hoisted(() => ({ ms: 0, under: "", pings: 0, spans: [] as number[] }));
+const gsapMainThread = vi.hoisted(() => ({ calls: 0 }));
 // A read by file descriptor counts too: the descriptor says nothing about where its file is.
 const stalls = (path: unknown) =>
   stall.ms > 0 &&
@@ -53,6 +55,7 @@ vi.mock("node:fs", async (importOriginal) => {
     ...actual,
     openSync: slowed(actual.openSync),
     readFileSync: slowed(actual.readFileSync),
+    writeFileSync: slowed(actual.writeFileSync),
     lstatSync: slowed(actual.lstatSync),
     realpathSync: Object.assign(slowed(actual.realpathSync), {
       native: slowed(actual.realpathSync.native),
@@ -60,6 +63,13 @@ vi.mock("node:fs", async (importOriginal) => {
     statSync: slowed(actual.statSync),
     existsSync: slowed(actual.existsSync),
     utimesSync: slowed(actual.utimesSync),
+    mkdirSync: slowed(actual.mkdirSync),
+    readdirSync: slowed(actual.readdirSync),
+    readlinkSync: slowed(actual.readlinkSync),
+    renameSync: slowed(actual.renameSync),
+    rmSync: slowed(actual.rmSync),
+    chmodSync: slowed(actual.chmodSync),
+    unlinkSync: slowed(actual.unlinkSync),
   };
 });
 
@@ -78,10 +88,29 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     ...actual,
     open: slowed(actual.open),
     readFile: slowed(actual.readFile),
+    writeFile: slowed(actual.writeFile),
     lstat: slowed(actual.lstat),
     realpath: slowed(actual.realpath),
     stat: slowed(actual.stat),
     utimes: slowed(actual.utimes),
+    mkdir: slowed(actual.mkdir),
+    readdir: slowed(actual.readdir),
+    readlink: slowed(actual.readlink),
+    rename: slowed(actual.rename),
+    rm: slowed(actual.rm),
+    chmod: slowed(actual.chmod),
+    unlink: slowed(actual.unlink),
+  };
+});
+
+vi.mock("@hyperframes/parsers/gsap-parser-acorn", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@hyperframes/parsers/gsap-parser-acorn")>();
+  return {
+    ...actual,
+    parseGsapScriptAcorn: (...args: Parameters<typeof actual.parseGsapScriptAcorn>) => {
+      gsapMainThread.calls++;
+      return actual.parseGsapScriptAcorn(...args);
+    },
   };
 });
 
@@ -139,7 +168,7 @@ it("reading a kept preview document keeps the thread running while each read wai
   const dir = mkdtempSync(join(tmpdir(), "hf-cache-stall-"));
   roots.push(dir);
   const store = createPreviewDocumentStore(dir, "salt", "secret");
-  store.write("key", "<html>kept</html>");
+  await store.write("key", "<html>kept</html>");
   let html: unknown;
   const { stalls, held } = await pingedThroughStalls(dir, async () => {
     html = await store.read("key");
@@ -278,4 +307,100 @@ it("a preview copy idle for months is served, not swept by the request that foun
   });
   expect(res?.status).toBe(200);
   expect(await res?.text()).toBe("copy");
+});
+
+// fails without the fix: persisting a built preview document ran sync mkdir, atomic write, and directory sweep on the
+// request thread.
+it("writing a kept preview document keeps the thread running while each write waits on the disk", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "hf-cache-stall-"));
+  roots.push(dir);
+  const store = createPreviewDocumentStore(dir, "salt", "secret");
+  await store.write("old", "<html>old</html>");
+  const { stalls, held } = await pingedThroughStalls(dir, async () => {
+    await store.write("new", "<html>new</html>");
+  });
+  expect(await store.read("new")).toBe("<html>new</html>");
+  expect(await store.read("old")).toBeNull();
+  expect(stalls).toBeGreaterThanOrEqual(2);
+  expect(held).toBe(0);
+});
+
+// fails without the fix: /preview and /preview/comp/* ran sync existence/realpath checks, sync read recording, and sync
+// preview document persistence on the request thread.
+it("building a preview and sub-composition keeps the thread running while the disk waits", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "hf-cache-stall-")));
+  roots.push(dir);
+  writeFileSync(
+    join(dir, "index.html"),
+    '<!doctype html><html><head></head><body><div data-composition-id="root" data-duration="2">Hi</div></body></html>',
+  );
+  writeFileSync(
+    join(dir, "scene.html"),
+    '<template><section data-composition-id="scene" data-duration="2">Scene</section></template>',
+  );
+  const app = new Hono();
+  registerPreviewRoutes(app, {
+    ...stubAdapter(dir),
+    bundle: async () =>
+      '<!doctype html><html><head></head><body><div data-composition-id="root" data-duration="2">Hi</div></body></html>',
+    previewDocuments: createPreviewDocumentStore(dir, "salt", "secret"),
+  });
+  let rootRes: Response | undefined;
+  let compRes: Response | undefined;
+  const { stalls, held } = await pingedThroughStalls(dir, async () => {
+    rootRes = await app.request("http://localhost/projects/p/preview");
+    compRes = await app.request("http://localhost/projects/p/preview/comp/scene.html");
+  });
+  expect(rootRes?.status).toBe(200);
+  expect(compRes?.status).toBe(200);
+  expect(stalls).toBeGreaterThanOrEqual(3);
+  expect(held).toBe(0);
+});
+
+// fails without the fix: GET /files/* ran sync project-folder and path-containment checks before its async read.
+it("reading a project file keeps the thread running while the disk waits", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "hf-cache-stall-")));
+  roots.push(dir);
+  writeFileSync(join(dir, "index.html"), "<html><body>hello</body></html>");
+  const app = new Hono();
+  registerFileRoutes(app, stubAdapter(dir));
+  let res: Response | undefined;
+  const { stalls, held } = await pingedThroughStalls(dir, async () => {
+    res = await app.request("http://localhost/projects/p/files/index.html");
+  });
+  expect(res?.status).toBe(200);
+  expect(await res?.json()).toMatchObject({ content: "<html><body>hello</body></html>" });
+  expect(stalls).toBeGreaterThanOrEqual(2);
+  expect(held).toBe(0);
+});
+
+// fails without the fix: GET /gsap-animations/* read the HTML synchronously and parsed the GSAP script on the request
+// thread.
+it("parsing gsap animations keeps the thread running while reading disk and parses off-thread", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "hf-cache-stall-")));
+  roots.push(dir);
+  writeFileSync(
+    join(dir, "scene.html"),
+    `<!doctype html><html><body data-duration="3">
+<div id="box" data-start="0" data-duration="3"></div>
+<script>
+const tl = gsap.timeline();
+tl.to("#box", { opacity: 1, duration: 1 }, 0);
+</script>
+</body></html>`,
+  );
+  const app = new Hono();
+  registerFileRoutes(app, stubAdapter(dir));
+  gsapMainThread.calls = 0;
+  let res: Response | undefined;
+  const { stalls, held } = await pingedThroughStalls(dir, async () => {
+    res = await app.request("http://localhost/projects/p/gsap-animations/scene.html");
+  });
+  expect(res?.status).toBe(200);
+  const payload = (await res?.json()) as { animations: Array<{ targetSelector: string }> };
+  expect(payload.animations).toHaveLength(1);
+  expect(payload.animations[0].targetSelector).toBe("#box");
+  expect(gsapMainThread.calls).toBe(0);
+  expect(stalls).toBeGreaterThanOrEqual(2);
+  expect(held).toBe(0);
 });
