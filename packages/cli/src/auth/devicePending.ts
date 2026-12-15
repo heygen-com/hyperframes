@@ -2,8 +2,8 @@
  * A device code issued in one process and redeemed in a later one. Agent sandboxes
  * end the shell with each model turn, so the code is approved after its issuer is gone.
  *
- * All mutations and reads of `device-login.json` serialize under `credentials.lock`
- * (the single store lock) so credential commits and pending-file ownership never split.
+ * All mutations and reads of the pending handoff file serialize under the store lock
+ * so credential commits and pending-file ownership never split.
  */
 
 import { randomUUID } from "node:crypto";
@@ -190,7 +190,7 @@ async function evaluateUnclaimedPending(
   return { status: "claimed", pending: claimed };
 }
 
-/** Claim `device-login.json` under `credentials.lock`; live claimers stay untouched even past `expiresAt`. */
+/** Claim the pending handoff under the store lock; live claimers stay untouched even past `expiresAt`. */
 export async function claimPendingDeviceLogin(
   now: number = Date.now(),
 ): Promise<ClaimPendingResult> {
@@ -239,7 +239,7 @@ export async function releasePendingClaim(expected: PendingDeviceLogin): Promise
   });
 }
 
-/** Remove `device-login.json` under `credentials.lock` only if still held by `expected.claimedBy`. */
+/** Remove the pending handoff file under the store lock only if still held by `expected.claimedBy`. */
 export async function clearPendingDeviceLogin(expected: PendingDeviceLogin): Promise<void> {
   await withCredentialStoreLock(async () => {
     await unlinkPendingIfClaimedUnlocked(expected);
