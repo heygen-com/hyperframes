@@ -1,10 +1,27 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { Hono } from "hono";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import * as fsp from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { WAVEFORM_CACHE_LIMITS, writeWaveformCache } from "./waveform.js";
+import {
+  buildWaveformCacheKey,
+  readCachedPeaks,
+  WAVEFORM_CACHE_LIMITS,
+  writeWaveformCache,
+} from "./waveform.js";
+import { registerPeakRoutes } from "../routes/peaks.js";
+import { stubAdapter } from "../routes/stubAdapter.test-helpers.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -18,8 +35,8 @@ function tempCachePath(name = "entry.json"): { dir: string; cacheDir: string; ca
   return { dir, cacheDir, cachePath: join(cacheDir, name) };
 }
 
-describe("writeWaveformCache async and bounded slow-folder behavior", () => {
-  // fails without the fix: writeWaveformCache runs synchronously on the event loop and ignores slow async ops.
+describe("writeWaveformCache async, bounded, and safe slow-folder behavior", () => {
+  // fails without the fix: writeWaveformCache ran synchronously on the event loop.
   it("runs off the event loop so ticks continue while a slow folder waits on rename", async () => {
     const { cachePath } = tempCachePath();
     let releaseRename: (() => void) | undefined;
@@ -59,16 +76,20 @@ describe("writeWaveformCache async and bounded slow-folder behavior", () => {
     expect(JSON.parse(readFileSync(cachePath, "utf8"))).toEqual([0.25, 0.75]);
   });
 
-  // fails without the fix: a hung external drive holds the caller indefinitely instead of failing at the bound.
-  it("fails within timeoutMs on a hung folder and still cleans up staging when the drive wakes", async () => {
+  // fails on 94f578f8: timed-out job still called rename and readdir eviction after writeFile woke up.
+  it("stops before publish and eviction after timeout, cleaning only its own staging dir", async () => {
     const { cacheDir, cachePath } = tempCachePath();
     let releaseWrite: (() => void) | undefined;
     let writeEntered: (() => void) | undefined;
     const writeStarted = new Promise<void>((resolve) => {
       writeEntered = resolve;
     });
+    const renameSpy = vi.fn(fsp.rename);
+    const readdirSpy = vi.fn(fsp.readdir);
     const hungOps = {
       ...fsp,
+      rename: renameSpy,
+      readdir: readdirSpy,
       writeFile: async (
         path: string,
         data: string,
@@ -95,55 +116,245 @@ describe("writeWaveformCache async and bounded slow-folder behavior", () => {
       const remaining = readdirSync(cacheDir);
       expect(remaining.filter((name) => name.startsWith(".waveform-"))).toEqual([]);
     });
+    expect(renameSpy).not.toHaveBeenCalled();
+    expect(readdirSpy).not.toHaveBeenCalled();
   });
 
-  // fails without the fix: concurrent writes on a wedged folder pile up fs calls instead of capping per folder.
-  it("caps a wedged cache folder to one in-flight write and resumes once it clears", async () => {
-    const { cacheDir } = tempCachePath();
-    let releaseFirst: (() => void) | undefined;
-    let firstEntered: (() => void) | undefined;
-    const firstStarted = new Promise<void>((resolve) => {
-      firstEntered = resolve;
+  // fails on 94f578f8: cacheDir was checked once, so late write still renamed into and pruned a replacement dir.
+  it("refuses to publish or prune when the cache directory is replaced mid-write", async () => {
+    const { dir, cacheDir, cachePath } = tempCachePath("new.json");
+    let releaseWrite: (() => void) | undefined;
+    let writeEntered: (() => void) | undefined;
+    const writeStarted = new Promise<void>((resolve) => {
+      writeEntered = resolve;
     });
-    const mkdtempSpy = vi.fn(async (prefix: string) => fsp.mkdtemp(prefix));
-    const wedgedOps = {
+    const slowOps = {
       ...fsp,
-      mkdtemp: mkdtempSpy,
-      rename: async (from: string, to: string) => {
-        if (!releaseFirst) {
-          firstEntered?.();
-          await new Promise<void>((resolve) => {
-            releaseFirst = resolve;
-          });
-        }
-        await fsp.rename(from, to);
+      writeFile: async (
+        path: string,
+        data: string,
+        options?: Parameters<typeof fsp.writeFile>[2],
+      ) => {
+        writeEntered?.();
+        await new Promise<void>((resolve) => {
+          releaseWrite = resolve;
+        });
+        await fsp.writeFile(path, data, options);
       },
     };
 
-    const first = writeWaveformCache(join(cacheDir, "a.json"), [0.1], WAVEFORM_CACHE_LIMITS, {
-      ops: wedgedOps,
+    const write = writeWaveformCache(
+      cachePath,
+      [0.5],
+      { entries: 1, bytes: 1_000 },
+      {
+        ops: slowOps,
+        timeoutMs: 2_000,
+      },
+    );
+    await writeStarted;
+
+    const movedOld = join(dir, ".waveform-cache-old");
+    renameSync(cacheDir, movedOld);
+    mkdirSync(cacheDir, { mode: 0o700 });
+    writeFileSync(join(cacheDir, "keep-1.json"), "[1]");
+    writeFileSync(join(cacheDir, "keep-2.json"), "[2]");
+
+    releaseWrite?.();
+    await expect(write).rejects.toThrow(/replaced|directory/i);
+    expect(readdirSync(cacheDir).sort()).toEqual(["keep-1.json", "keep-2.json"]);
+  });
+
+  // fails on 94f578f8: failed publication still ran dropEntriesPastCacheLimit in finally.
+  it("does not prune existing cache entries when publication fails", async () => {
+    const { cacheDir, cachePath } = tempCachePath("newest.json");
+    mkdirSync(cacheDir, { mode: 0o700 });
+    writeFileSync(join(cacheDir, "a.json"), "[0.1]");
+    writeFileSync(join(cacheDir, "b.json"), "[0.2]");
+
+    const failRenameOps = {
+      ...fsp,
+      rename: async () => {
+        throw new Error("rename failed");
+      },
+    };
+    await expect(
+      writeWaveformCache(cachePath, [0.9], { entries: 1, bytes: 1_000 }, { ops: failRenameOps }),
+    ).rejects.toThrow("rename failed");
+    expect(readdirSync(cacheDir).sort()).toEqual(["a.json", "b.json"]);
+  });
+
+  // fails on 94f578f8: concurrent writes on a wedged folder or across distinct slow folders saturated the shared pool.
+  it("caps wedged writes per folder and across distinct folders, resuming once cleared", async () => {
+    const folderA = tempCachePath("a.json");
+    const folderB = tempCachePath("b.json");
+    const folderC = tempCachePath("c.json");
+    const releases: Array<() => void> = [];
+    const mkdtempSpy = vi.fn(async (prefix: string) => fsp.mkdtemp(prefix));
+
+    function makeWedgedOps() {
+      let entered: (() => void) | undefined;
+      const started = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      const ops = {
+        ...fsp,
+        mkdtemp: mkdtempSpy,
+        writeFile: async (
+          path: string,
+          data: string,
+          options?: Parameters<typeof fsp.writeFile>[2],
+        ) => {
+          entered?.();
+          await new Promise<void>((resolve) => {
+            releases.push(resolve);
+          });
+          await fsp.writeFile(path, data, options);
+        },
+      };
+      return { ops, started };
+    }
+
+    const wedgeA = makeWedgedOps();
+    const wedgeB = makeWedgedOps();
+    const first = writeWaveformCache(folderA.cachePath, [0.1], WAVEFORM_CACHE_LIMITS, {
+      ops: wedgeA.ops,
       timeoutMs: 30,
     });
-    expect(first).toBeInstanceOf(Promise);
-    await firstStarted;
+    const second = writeWaveformCache(folderB.cachePath, [0.2], WAVEFORM_CACHE_LIMITS, {
+      ops: wedgeB.ops,
+      timeoutMs: 30,
+    });
+    await Promise.all([wedgeA.started, wedgeB.started]);
     await expect(first).rejects.toThrow(/timed out/i);
+    await expect(second).rejects.toThrow(/timed out/i);
 
-    // While the first write is still wedged on this folder, additional cache writes bail without touching the drive.
+    // Same folder bails without starting another op.
     await expect(
-      writeWaveformCache(join(cacheDir, "b.json"), [0.2], WAVEFORM_CACHE_LIMITS, {
-        ops: wedgedOps,
+      writeWaveformCache(join(folderA.cacheDir, "a2.json"), [0.1], WAVEFORM_CACHE_LIMITS, {
+        ops: wedgeA.ops,
         timeoutMs: 30,
       }),
     ).rejects.toThrow(/busy|timed out/i);
-    expect(mkdtempSpy).toHaveBeenCalledTimes(1);
+    // Distinct 3rd folder also bails while the global budget (2) is held by wedged work.
+    await expect(
+      writeWaveformCache(folderC.cachePath, [0.3], WAVEFORM_CACHE_LIMITS, {
+        ops: { ...fsp, mkdtemp: mkdtempSpy },
+        timeoutMs: 30,
+      }),
+    ).rejects.toThrow(/busy/i);
+    expect(mkdtempSpy).toHaveBeenCalledTimes(2);
 
-    releaseFirst?.();
+    for (const release of releases) release();
     await vi.waitFor(async () => {
-      await writeWaveformCache(join(cacheDir, "c.json"), [0.3], WAVEFORM_CACHE_LIMITS, {
+      await writeWaveformCache(folderC.cachePath, [0.3], WAVEFORM_CACHE_LIMITS, {
         ops: fsp,
         timeoutMs: 2_000,
       });
-      expect(JSON.parse(readFileSync(join(cacheDir, "c.json"), "utf8"))).toEqual([0.3]);
+      expect(JSON.parse(readFileSync(folderC.cachePath, "utf8"))).toEqual([0.3]);
+    });
+  });
+
+  // fails on 94f578f8: parallel same-key writes serialized and ran two full publications instead of coalescing.
+  it("coalesces parallel writes for the same cache path into one publication", async () => {
+    const { cachePath } = tempCachePath("same.json");
+    let releaseWrite: (() => void) | undefined;
+    let writeEntered: (() => void) | undefined;
+    const writeStarted = new Promise<void>((resolve) => {
+      writeEntered = resolve;
+    });
+    const mkdtempSpy = vi.fn(async (prefix: string) => fsp.mkdtemp(prefix));
+    const slowOps = {
+      ...fsp,
+      mkdtemp: mkdtempSpy,
+      writeFile: async (
+        path: string,
+        data: string,
+        options?: Parameters<typeof fsp.writeFile>[2],
+      ) => {
+        writeEntered?.();
+        await new Promise<void>((resolve) => {
+          releaseWrite = resolve;
+        });
+        await fsp.writeFile(path, data, options);
+      },
+    };
+
+    const p1 = writeWaveformCache(cachePath, [0.4], WAVEFORM_CACHE_LIMITS, {
+      ops: slowOps,
+      timeoutMs: 2_000,
+    });
+    await writeStarted;
+    const p2 = writeWaveformCache(cachePath, [0.4], WAVEFORM_CACHE_LIMITS, {
+      ops: slowOps,
+      timeoutMs: 2_000,
+    });
+    releaseWrite?.();
+    await Promise.all([p1, p2]);
+    expect(mkdtempSpy).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(readFileSync(cachePath, "utf8"))).toEqual([0.4]);
+  });
+
+  // fails on 94f578f8: readCachedPeaks awaited utimes before returning cached peaks.
+  it("returns cached peaks without waiting on a slow utimes touch", async () => {
+    const { dir, cacheDir } = tempCachePath();
+    mkdirSync(cacheDir, { mode: 0o700 });
+    writeFileSync(join(dir, "audio.wav"), "audio");
+    const cachePath = join(
+      cacheDir,
+      buildWaveformCacheKey("audio.wav", statSync(join(dir, "audio.wav"))),
+    );
+    writeFileSync(cachePath, "[0.1,0.9]");
+
+    let releaseUtimes: (() => void) | undefined;
+    const hungUtimes = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseUtimes = resolve;
+        }),
+    );
+
+    const peaks = await readCachedPeaks(dir, cachePath, { utimes: hungUtimes });
+    expect(peaks).toEqual([0.1, 0.9]);
+    expect(hungUtimes).toHaveBeenCalledTimes(1);
+    releaseUtimes?.();
+  });
+
+  // fails on 94f578f8: peaks route awaited writeWaveformCache before returning decoded bins.
+  it("serves peaks route immediately while cache publication runs in the background", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-peaks-bg-"));
+    dirs.push(dir);
+    writeFileSync(join(dir, "talk.mp4"), "video");
+    const cacheDir = join(dir, ".waveform-cache");
+    let releaseRename: (() => void) | undefined;
+    let renameEntered: (() => void) | undefined;
+    const renameStarted = new Promise<void>((resolve) => {
+      renameEntered = resolve;
+    });
+    const slowOps = {
+      ...fsp,
+      rename: async (from: string, to: string) => {
+        renameEntered?.();
+        await new Promise<void>((resolve) => {
+          releaseRename = resolve;
+        });
+        await fsp.rename(from, to);
+      },
+    };
+    const app = new Hono();
+    registerPeakRoutes(app, stubAdapter(dir), async () => [0.2, 0.8], { ops: slowOps });
+
+    const res = await app.request("http://localhost/projects/p/peaks/talk.mp4");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ binSeconds: 0.05, bins: [0.2, 0.8] });
+
+    await renameStarted;
+    expect(readdirSync(cacheDir).some((n) => n.startsWith(".waveform-"))).toBe(true);
+    releaseRename?.();
+    await vi.waitFor(() => {
+      const files = readdirSync(cacheDir);
+      expect(files.some((n) => n.endsWith(".json"))).toBe(true);
+      expect(files.some((n) => n.startsWith(".waveform-"))).toBe(false);
     });
   });
 });

@@ -117,7 +117,11 @@ for (const caller of ["helper", "route"]) {
       if (caller === "helper") return generateWaveformCache(projectDir, "audio.wav");
       const response = await request();
       expect(response.status).toBe(200);
-      expect(await response.json()).toEqual({ peaks: readPeaks() });
+      const body = await response.json();
+      await vi.waitFor(() => {
+        expect(fs.lstatSync(cachePath).isSymbolicLink()).toBe(false);
+        expect(readPeaks()).toEqual(body.peaks);
+      });
     }
 
     it.each([true, false])(
@@ -134,9 +138,11 @@ for (const caller of ["helper", "route"]) {
         else expect(fs.existsSync(target)).toBe(false);
         expect(fs.lstatSync(cachePath).isSymbolicLink()).toBe(false);
         expect(readPeaks()).toHaveLength(4000);
-        expect(fs.readdirSync(cacheDir)).toEqual([
-          buildWaveformCacheKey("audio.wav", fs.statSync(join(projectDir, "audio.wav"))),
-        ]);
+        await vi.waitFor(() =>
+          expect(fs.readdirSync(cacheDir)).toEqual([
+            buildWaveformCacheKey("audio.wav", fs.statSync(join(projectDir, "audio.wav"))),
+          ]),
+        );
       },
     );
 
@@ -197,7 +203,7 @@ for (const caller of ["helper", "route"]) {
       hooks.writing = () => expect(fs.existsSync(cachePath)).toBe(false);
       await generate();
       expect(readPeaks()).toHaveLength(4000);
-      expect(fs.readdirSync(cacheDir)).toHaveLength(1);
+      await vi.waitFor(() => expect(fs.readdirSync(cacheDir)).toHaveLength(1));
     });
 
     it.each(["write", "rename"])(
@@ -217,7 +223,7 @@ for (const caller of ["helper", "route"]) {
           expect(body.peaks).toHaveLength(4000);
         }
         expect(readPeaks()).toEqual([0.25]);
-        expect(fs.readdirSync(cacheDir)).toHaveLength(1);
+        await vi.waitFor(() => expect(fs.readdirSync(cacheDir)).toHaveLength(1));
       },
     );
 
@@ -235,14 +241,16 @@ it("regenerates a corrupt cache and reuses the replacement", async () => {
   seedCache("not JSON");
   hooks.writing = () => expect(fs.readFileSync(cachePath, "utf8")).toBe("not JSON");
   expect((await request()).status).toBe(200);
-  expect(readPeaks()).toHaveLength(4000);
+  await vi.waitFor(() => expect(readPeaks()).toHaveLength(4000));
   expect((await request()).status).toBe(200);
   expect(spawn).toHaveBeenCalledTimes(1);
 });
 it("concurrent misses leave one complete cache and no staging files", async () => {
   await Promise.all([generateWaveformCache(projectDir, "audio.wav"), request(), request()]);
-  expect(readPeaks()).toHaveLength(4000);
-  expect(fs.readdirSync(cacheDir)).toHaveLength(1);
+  await vi.waitFor(() => {
+    expect(readPeaks()).toHaveLength(4000);
+    expect(fs.readdirSync(cacheDir)).toHaveLength(1);
+  });
 });
 it("keeps helper skipping, route 404s and decode failures unchanged", async () => {
   expect((await app.request("http://localhost/projects/missing/waveform/audio.wav")).status).toBe(
