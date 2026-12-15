@@ -46,9 +46,11 @@ import { scrubCredentials } from "./scrub.js";
 import { ACCOUNT_REQUEST_TIMEOUT_MS, AuthClient, type UserInfo } from "./client.js";
 import { userDisplayName } from "./user.js";
 import { explainNetworkFailure } from "../utils/networkFailure.js";
+import { randomUUID } from "node:crypto";
 import {
   isHeaderSafe,
   readStore,
+  readStoreSnapshot,
   readStoreSnapshotOrCorrupt,
   updateStore,
   type Credentials,
@@ -203,7 +205,9 @@ export async function startAuthorizationCodeFlow(
     opts.signal?.throwIfAborted();
     // Fresh login → clean OAuth block (no inherited refresh_token).
     if (opts.persist !== false) {
-      await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), started);
+      await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), started, {
+        signal: opts.signal,
+      });
     }
     return { tokens, user };
   } catch (err) {
@@ -525,7 +529,10 @@ async function postToTokenEndpoint(fetchImpl: typeof fetch, body: URLSearchParam
 }
 
 async function refreshOnce(refresh_token: string, opts: RefreshOptions): Promise<OAuthTokens> {
-  const { credentials } = await readStore();
+  const {
+    generation,
+    store: { credentials },
+  } = await readStoreSnapshot();
   if (credentials.oauth?.refresh_token !== refresh_token) throw ErrLoginChanged();
   assertOAuthIdentity(credentials.oauth);
   const clientId = resolveClientId();
@@ -547,8 +554,17 @@ async function refreshOnce(refresh_token: string, opts: RefreshOptions): Promise
 
   const payload = await readJsonOrThrow(res);
   const tokens = parseTokenResponse(payload);
-  // Refresh grant → preserve a refresh_token the server didn't rotate.
-  await persistOAuth(tokens, { refreshed: refresh_token });
+  const fence: StoreFence = {
+    expected: generation,
+    allowIf: async (read) => {
+      try {
+        return (await read()).credentials.oauth?.refresh_token === refresh_token;
+      } catch {
+        return false;
+      }
+    },
+  };
+  await persistOAuth(tokens, fence, { refreshed: refresh_token });
   return tokens;
 }
 
@@ -750,32 +766,46 @@ function numericField(obj: Record<string, unknown>, key: string): number | undef
  */
 async function persistOAuth(
   tokens: OAuthTokens,
-  opts: { refreshed?: string; fence?: StoreFence } = {},
+  fence: StoreFence,
+  opts: { refreshed?: string; signal?: AbortSignal } = {},
 ): Promise<void> {
-  await updateStore(opts.fence ?? { expected: "", allowIf: async () => true }, async (read) => {
-    let existing: Credentials = {};
-    try {
-      const { credentials } = await read();
-      existing = credentials;
-    } catch (err) {
-      // A fresh login overwrites the OAuth block anyway; a refresh must not guess.
-      if (opts.refreshed !== undefined) throw err;
-    }
+  await updateStore(
+    fence,
+    async (read) => {
+      let existing: Credentials = {};
+      try {
+        const { credentials } = await read();
+        existing = credentials;
+      } catch (err) {
+        if (opts.refreshed !== undefined) throw err;
+      }
 
-    if (opts.refreshed !== undefined && existing.oauth?.refresh_token !== opts.refreshed) {
-      throw ErrLoginChanged();
-    }
-    const oauth: OAuthTokens =
-      opts.refreshed !== undefined
-        ? { ...existing.oauth, ...tokens, ...oauthIdentity() }
-        : { ...tokens, ...oauthIdentity() };
-    return { ...existing, oauth };
-  });
+      if (opts.refreshed !== undefined && existing.oauth?.refresh_token !== opts.refreshed) {
+        throw ErrLoginChanged();
+      }
+      const oauth: OAuthTokens =
+        opts.refreshed !== undefined
+          ? {
+              ...existing.oauth,
+              ...tokens,
+              ...oauthIdentity(),
+              login_id: existing.oauth?.login_id ?? randomUUID(),
+            }
+          : { ...tokens, ...oauthIdentity(), login_id: randomUUID() };
+      return { ...existing, oauth };
+    },
+    undefined,
+    { signal: opts.signal },
+  );
 }
 
 /** Persist a verified fresh OAuth login while preserving cross-CLI fields. */
-export async function persistFreshOAuth(tokens: OAuthTokens, fence?: StoreFence): Promise<void> {
-  await persistOAuth(tokens, { fence });
+export async function persistFreshOAuth(
+  tokens: OAuthTokens,
+  fence: StoreFence,
+  opts: { signal?: AbortSignal } = {},
+): Promise<void> {
+  await persistOAuth(tokens, fence, opts);
 }
 
 /**
@@ -784,32 +814,38 @@ export async function persistFreshOAuth(tokens: OAuthTokens, fence?: StoreFence)
 export async function persistVerifiedOAuthSession(
   tokens: OAuthTokens,
   user: StoredUserInfo,
-  fence?: StoreFence,
+  fence: StoreFence,
+  opts: { signal?: AbortSignal } = {},
 ): Promise<void> {
-  await updateStore(fence ?? { expected: "", allowIf: async () => true }, async (read) => {
-    let credentials: Credentials = {};
-    try {
-      ({ credentials } = await read());
-    } catch {
-      credentials = {};
-    }
-    const next: Credentials = {
-      ...credentials,
-      oauth: { ...tokens, ...oauthIdentity() },
-    };
-    if (user.email || user.first_name || user.last_name || user.username) {
-      next.user = {
-        ...credentials.user,
-        email: user.email,
-        first_name: user.first_name,
-        last_name: user.last_name,
-        username: user.username,
+  await updateStore(
+    fence,
+    async (read) => {
+      let credentials: Credentials = {};
+      try {
+        ({ credentials } = await read());
+      } catch {
+        credentials = {};
+      }
+      const next: Credentials = {
+        ...credentials,
+        oauth: { ...tokens, ...oauthIdentity(), login_id: randomUUID() },
       };
-    } else {
-      delete next.user;
-    }
-    return next;
-  });
+      if (user.email || user.first_name || user.last_name || user.username) {
+        next.user = {
+          ...credentials.user,
+          email: user.email,
+          first_name: user.first_name,
+          last_name: user.last_name,
+          username: user.username,
+        };
+      } else {
+        delete next.user;
+      }
+      return next;
+    },
+    undefined,
+    { signal: opts.signal },
+  );
 }
 
 interface ParsedDeviceAuthorization {

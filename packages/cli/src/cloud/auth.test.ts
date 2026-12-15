@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setupTempAuthEnv } from "../auth/_test-utils.js";
-import { persistFreshOAuth } from "../auth/oauth.js";
+import { persistFreshOAuth as persistOAuthFenced } from "../auth/oauth.js";
 import { resolveCredential } from "../auth/resolver.js";
+import { storeGeneration, type OAuthTokens } from "../auth/store.js";
 import { forceRefreshCredentials, refreshIfNeeded, resolveCloudAuthHeaders } from "./auth.js";
+
+const persistFreshOAuth = async (tokens: OAuthTokens): Promise<void> =>
+  persistOAuthFenced(tokens, await storeGeneration());
 
 const anHourAgo = () => new Date(Date.now() - 60 * 60 * 1000).toISOString();
 

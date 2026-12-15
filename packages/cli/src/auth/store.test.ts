@@ -635,7 +635,7 @@ describe("auth/store", () => {
       async (read) => ({ ...(await read()).credentials, api_key: "hg_new" }),
       path,
     );
-    await clearOAuth(path, oldOAuth);
+    expect(await clearOAuth(path, oldOAuth)).toBe("cleared");
     const afterKeyChange = await readStore(path);
     expect(afterKeyChange.credentials.oauth).toBeUndefined();
     expect(afterKeyChange.credentials.api_key).toBe("hg_new");
@@ -649,7 +649,7 @@ describe("auth/store", () => {
       }),
       path,
     );
-    await clearOAuth(path, oldOAuth);
+    expect(await clearOAuth(path, oldOAuth)).toBe("login_changed");
     const afterReplacement = await readStore(path);
     expect(afterReplacement.credentials.oauth?.login_id).toBe("login-b");
     expect(afterReplacement.credentials.api_key).toBe("hg_new");
@@ -731,16 +731,23 @@ describe("auth/store", () => {
       /\b(?:writeFile|writeFileSync|appendFile|appendFileSync|rename|renameSync|unlink|unlinkSync|rm|rmSync|createWriteStream|truncate|truncateSync)\s*\(|\b(?:open|openSync)\s*\([^)]*,\s*(?:["'][^"'r]|O_CREAT|O_WRONLY|O_RDWR|O_TRUNC|O_APPEND)/;
     const DIRECT_CREDENTIAL_MUTATION_RE =
       /\b(?:writeFile|writeFileSync|appendFile|appendFileSync|rename|renameSync|unlink|unlinkSync|rm|rmSync|createWriteStream|truncate|truncateSync)\s*\([^)]*(?:credentialPath|CREDENTIAL_FILENAME|["'`]credentials["'`])/;
+    const UNCONDITIONAL_FENCE_RE = /\ballowIf\s*:\s*(?:async\s*)?\([^)]*\)\s*=>\s*true\b/;
     const violations: string[] = [];
     for (const file of files) {
       const text = await fs.readFile(file, "utf8");
       if (/\bwriteStore\b/.test(text)) violations.push(`${file}: references removed writeStore`);
+      if (UNCONDITIONAL_FENCE_RE.test(text)) {
+        violations.push(`${file}: unconditional allowIf(() => true) updateStore fence`);
+      }
       if (DIRECT_CREDENTIAL_MUTATION_RE.test(text)) {
         violations.push(`${file}: direct fs mutation on credentials path`);
       }
       if (/\bcredentialPath\b/.test(text) && FS_MUTATION_RE.test(text)) {
         violations.push(`${file}: combines credentialPath with direct fs mutation`);
       }
+    }
+    if (UNCONDITIONAL_FENCE_RE.test(storeSource)) {
+      violations.push(`${storeFile}: unconditional allowIf(() => true) updateStore fence`);
     }
     expect(violations).toEqual([]);
   });

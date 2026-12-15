@@ -18,6 +18,7 @@
 import { credentialPath } from "./paths.js";
 import {
   readStore,
+  readStoreSnapshot,
   updateStore,
   hasPreservedUnknownData,
   type Credentials,
@@ -77,8 +78,14 @@ export async function saveUserInfo(
   fence?: StoreFence,
 ): Promise<void> {
   if (isUserInfoEmpty(info)) return;
+  let targetFence = fence;
+  if (!targetFence) {
+    const { generation, store } = await readStoreSnapshot(path);
+    if (store.source === "absent") return;
+    targetFence = generation;
+  }
   await updateStore(
-    fence ?? { expected: "", allowIf: async () => true },
+    targetFence,
     async (read) => {
       const { credentials, source } = await read();
       if (fence === undefined && source === "absent") return undefined;
@@ -107,8 +114,14 @@ export async function loadUserInfo(path = credentialPath()): Promise<StoredUserI
  * preserved unknown data survives, the record is cleared to a tombstone.
  */
 export async function clearUserInfo(path = credentialPath(), fence?: StoreFence): Promise<void> {
+  let targetFence = fence;
+  if (!targetFence) {
+    const { generation, store } = await readStoreSnapshot(path);
+    if (store.source === "absent" || !store.credentials.user) return;
+    targetFence = generation;
+  }
   await updateStore(
-    fence ?? { expected: "", allowIf: async () => true },
+    targetFence,
     async (read) => {
       const { credentials, source } = await read();
       if (source === "absent" || !credentials.user) return undefined;

@@ -16,7 +16,7 @@ import {
   startAuthorizationCodeFlow,
   startDeviceAuthorizationFlow,
 } from "./oauth.js";
-import { readStore, type Credentials } from "./store.js";
+import { readStore, storeGeneration, type Credentials } from "./store.js";
 import { writeStore as writeUnboundStore } from "./_test-utils.js";
 
 // Mock the interactive bits so startAuthorizationCodeFlow runs headless.
@@ -783,6 +783,7 @@ describe("auth/oauth", () => {
       await persistVerifiedOAuthSession(
         { access_token: "device-at", refresh_token: "device-rt" },
         { email: "new@example.com" },
+        await storeGeneration(),
       );
 
       const onDisk = JSON.parse(await fs.readFile(path, "utf8"));
@@ -805,6 +806,7 @@ describe("auth/oauth", () => {
       await persistVerifiedOAuthSession(
         { access_token: "device-at", refresh_token: "device-rt" },
         { email: "new@example.com" },
+        await storeGeneration(),
       );
 
       const onDisk = JSON.parse(await fs.readFile(path, "utf8"));
@@ -882,7 +884,7 @@ describe("auth/oauth", () => {
       );
       expect((await readStore()).source).toBe("absent");
 
-      await persistFreshOAuth(tokens);
+      await persistFreshOAuth(tokens, await storeGeneration());
       expect((await readStore()).credentials.oauth?.access_token).toBe("device-at");
     });
 

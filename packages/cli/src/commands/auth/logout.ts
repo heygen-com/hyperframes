@@ -14,9 +14,9 @@ import { defineCommand } from "../../utils/defineCommand.js";
 import {
   ENV_CREDENTIAL_VAR,
   clearOAuth,
+  clearUnreadableStore,
   configDir,
   credentialPath,
-  deleteStore,
   hasPreservedUnknownData,
   isAuthError,
   readStoreSnapshotOrCorrupt,
@@ -57,7 +57,9 @@ export default defineCommand({
     await bestEffortRevoke(targetOAuth);
 
     if (keepApiKey) {
-      if (targetOAuth) await clearOAuth(credentialPath(), targetOAuth);
+      if (targetOAuth && (await clearOAuth(credentialPath(), targetOAuth)) === "login_changed") {
+        reportLoginChanged();
+      }
       console.log(c.success("✓ OAuth session removed. API key retained."));
       return;
     }
@@ -102,13 +104,25 @@ function dropOAuth(credentials: Credentials): Credentials | null {
   return next;
 }
 
+function reportLoginChanged(): never {
+  console.error(
+    c.error("A sign-in finished while signing out, so it was kept. Run this again to sign it out."),
+  );
+  failCommand();
+}
+
 async function clearAllAfterRevoke(
   snapshot: { generation: string; store: ReadResult | null } | null,
   targetOAuth: OAuthTokens | undefined,
 ): Promise<boolean> {
-  if (!snapshot || !snapshot.store) {
-    await deleteStore();
-    return false;
+  if (!snapshot) {
+    try {
+      await clearUnreadableStore();
+      return false;
+    } catch (err) {
+      if (isAuthError(err) && err.code === "LOGIN_CHANGED") reportLoginChanged();
+      throw err;
+    }
   }
   const fence: StoreFence = targetOAuth
     ? {
@@ -125,23 +139,19 @@ async function clearAllAfterRevoke(
   let keptConcurrentApiKey = false;
   try {
     await updateStore(fence, async (read) => {
+      if (!snapshot.store) return null;
       const current = await read();
       if (current.source === "absent") return null;
       const newKey =
         current.credentials.api_key !== undefined &&
-        current.credentials.api_key !== snapshot.store?.credentials.api_key;
+        current.credentials.api_key !== snapshot.store.credentials.api_key;
       if (!newKey) return null;
       keptConcurrentApiKey = true;
       return current.credentials.oauth ? dropOAuth(current.credentials) : undefined;
     });
   } catch (err) {
-    if (!isAuthError(err) || err.code !== "LOGIN_CHANGED") throw err;
-    console.error(
-      c.error(
-        "A sign-in finished while signing out, so it was kept. Run this again to sign it out.",
-      ),
-    );
-    failCommand();
+    if (isAuthError(err) && err.code === "LOGIN_CHANGED") reportLoginChanged();
+    throw err;
   }
   return keptConcurrentApiKey;
 }
