@@ -16,7 +16,7 @@ import { Readable } from "node:stream";
 import type { Storage } from "@google-cloud/storage";
 
 export interface FakeGcsOp {
-  kind: "download" | "upload" | "exists" | "getMetadata";
+  kind: "download" | "upload" | "exists" | "getMetadata" | "listBuckets";
   uri: string;
   bytes?: number;
 }
@@ -33,6 +33,17 @@ export class FakeGcs {
   // fallow-ignore-next-line unused-class-member
   bucket(bucketName: string): FakeBucket {
     return new FakeBucket(this, bucketName);
+  }
+
+  bucketsByProject = new Map<string, string[]>();
+  listBucketsError?: Error;
+
+  // fallow-ignore-next-line unused-class-member
+  async getBuckets(query: { project?: string; prefix?: string }): Promise<[{ name: string }[]]> {
+    this.ops.push({ kind: "listBuckets", uri: `${query.project}/${query.prefix}` });
+    if (this.listBucketsError) throw this.listBucketsError;
+    const names = this.bucketsByProject.get(query.project ?? "") ?? [];
+    return [names.filter((n) => n.startsWith(query.prefix ?? "")).map((name) => ({ name }))];
   }
 
   /** Seed an object directly (e.g. a pre-built project tarball). */

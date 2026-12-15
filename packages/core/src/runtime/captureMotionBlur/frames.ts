@@ -167,6 +167,7 @@ export function readMoverFrames(req: FrameRequest): { els: HTMLElement[]; frames
       typeof el.checkVisibility !== "function" || el.checkVisibility({ visibilityProperty: true }),
   );
   if (visible.length === 0 || shutter <= 0) return { els: [], frames: [] };
+  r.newFrame();
   const start = t + req.phaseSeconds;
   const poses = visible.map((): Affine[] => []);
   for (let j = 0; j < reads; j++) {

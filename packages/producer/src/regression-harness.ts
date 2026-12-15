@@ -473,13 +473,11 @@ export function discoverTestSuites(
 
     let meta: TestMetadata;
     try {
-      const metaRaw = JSON.parse(readFileSync(metaPath, "utf-8"));
-      meta = validateMetadata(metaRaw);
+      meta = validateMetadata(JSON.parse(readFileSync(metaPath, "utf-8")));
     } catch (error) {
-      console.warn(
-        `⚠️  Skipping ${id}: invalid meta.json - ${error instanceof Error ? error.message : String(error)}`,
+      throw new Error(
+        `${id}: invalid meta.json - ${error instanceof Error ? error.message : String(error)}`,
       );
-      return;
     }
 
     if (excludeTags.length > 0 && meta.tags.some((t) => excludeTags.includes(t))) {

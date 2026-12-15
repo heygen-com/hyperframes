@@ -3,7 +3,15 @@ import { worthIn } from "./count.js";
 import { isObject, type Json, type JsonObject, listOf, objectOf } from "./json.js";
 import { type Effect, isKind, TAKEOVERS } from "./library.js";
 import { numbersKept, saidNumbers } from "./numbers.js";
-import { EMPTY_SECONDS, emptied, fewest, mended, type Rules, TAKEOVER_SHARE } from "./plan.js";
+import {
+  AGAIN_SECONDS,
+  EMPTY_SECONDS,
+  emptied,
+  fewest,
+  mended,
+  type Rules,
+  TAKEOVER_SHARE,
+} from "./plan.js";
 import {
   apartFrom,
   cardsCapped,
@@ -101,13 +109,16 @@ function inShots(rows: JsonObject[], fill: Fill, said: string[]): JsonObject[] {
   });
 }
 
-/** Rows of one effect 60 s apart, as the plan check counts: a later one too near is dropped. */
+/** Rows of one effect `AGAIN_SECONDS` apart, as the plan check counts: a later one too near is dropped. */
 function apart(rows: JsonObject[], said: string[]): JsonObject[] {
   const kept: JsonObject[] = [];
   for (const row of byStart(rows)) {
     const near = kept.filter((r) => !(row.series && r.series === row.series));
     if (apartFrom(near, String(row.effect), Number(row.start), Number(row.end))) kept.push(row);
-    else said.push(`${String(row.effect)} at ${String(row.start)} s dropped: again within 60 s`);
+    else
+      said.push(
+        `${String(row.effect)} at ${String(row.start)} s dropped: again within ${AGAIN_SECONDS} s`,
+      );
   }
   return kept;
 }

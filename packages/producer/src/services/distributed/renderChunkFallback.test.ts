@@ -12,12 +12,13 @@ import {
   createChunkVideoFrameInjectorFactory,
   createVerifiedDistributedCaptureSession,
   type ChunkResult,
-  MixedCaptureModesError,
   observedChunkCaptureMode,
+  observedChunkLaunchMode,
   runCaptureWithScreenshotFallback,
   shouldRetryChunkCaptureWithScreenshot,
 } from "./renderChunk.js";
 import { CaptureStageError } from "../render/captureStageError.js";
+import { MixedCaptureModesError } from "../render/perfSummary.js";
 
 const originalProbeTimeout = process.env.PRODUCER_BEGINFRAME_PROBE_TIMEOUT_MS;
 
@@ -311,6 +312,16 @@ describe("a chunk whose workers launched in different capture modes", () => {
     expect(observedChunkCaptureMode(["beginframe", "beginframe"])).toBe("beginframe");
     expect(() => observedChunkCaptureMode([])).toThrow(/invalid mode/);
     expect(() => observedChunkCaptureMode(["gpu"])).toThrow(/invalid mode/);
+  });
+});
+
+describe("the launch mode a chunk reports", () => {
+  it("is its browsers' one launch mode, none when no frame reported one, and refused when they differ", () => {
+    expect(observedChunkLaunchMode(["beginframe", "beginframe"])).toBe("beginframe");
+    expect(observedChunkLaunchMode([])).toBeUndefined();
+    expect(() => observedChunkLaunchMode(["beginframe", "screenshot"])).toThrow(
+      MixedCaptureModesError,
+    );
   });
 });
 

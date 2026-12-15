@@ -283,31 +283,36 @@ async function measure(
 ): Promise<{ d: Differential; tier: string | null | undefined }> {
   const f = sweepFixtureNamed(c.fixture);
   const size = { width: f.width, height: f.height };
-  const off = await openFixture(browser, f.html("off", c.tier), f.dpr, size);
-  let reference: { reference: Rgba; mask: Uint8Array };
-  try {
-    reference = await blurOffReference(off, c);
-  } finally {
-    await off.close();
-  }
-  const on = await openFixture(browser, f.html("on", c.tier), f.dpr, size);
-  try {
-    const onFrame = await captureFrame(on, frameTime(c.frame));
-    const report = await on.evaluate(() => (window as BlurWindow).__hfMotionBlur?.probe());
-    const d = compareTiles(
-      reference.reference,
-      onFrame,
-      reference.mask,
-      c.check === "outside" ? "outside" : "inside",
-      {
-        block: INVARIANTS.block,
-        maxMae: MAX_MAE[c.check],
-      },
-    );
-    return { d, tier: report?.tier };
-  } finally {
-    await on.close();
-  }
+  const captureOff = async () => {
+    const off = await openFixture(browser, f.html("off", c.tier), f.dpr, size);
+    try {
+      return await blurOffReference(off, c);
+    } finally {
+      await off.close();
+    }
+  };
+  const captureOn = async () => {
+    const on = await openFixture(browser, f.html("on", c.tier), f.dpr, size);
+    try {
+      const onFrame = await captureFrame(on, frameTime(c.frame));
+      const report = await on.evaluate(() => (window as BlurWindow).__hfMotionBlur?.probe());
+      return { onFrame, tier: report?.tier };
+    } finally {
+      await on.close();
+    }
+  };
+  const [reference, { onFrame, tier }] = await Promise.all([captureOff(), captureOn()]);
+  const d = compareTiles(
+    reference.reference,
+    onFrame,
+    reference.mask,
+    c.check === "outside" ? "outside" : "inside",
+    {
+      block: INVARIANTS.block,
+      maxMae: MAX_MAE[c.check],
+    },
+  );
+  return { d, tier };
 }
 
 const tilesOutsideRegions = (d: Differential, regions: readonly Rect[]): Differential["bad"] =>

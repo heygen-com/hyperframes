@@ -481,6 +481,23 @@ const compositionLoaded = async () =>
   Boolean(window.__editBench?.has("studio_look")) &&
   (await window.__editBench.call("studio_look", {})).duration > 0;
 
+/** What the page shows of its preview: the failure, if any, and each player's state (token and ticket hidden). */
+const previewShown = (page) =>
+  page
+    .evaluate(() => ({
+      failure:
+        document.querySelector('[data-testid="composition-preview-error"]')?.innerText ?? null,
+      players: [...document.querySelectorAll("hyperframes-player")].map((player) => ({
+        src: (player.getAttribute("src") ?? "")
+          .replace(/~[\w-]{43}/, "~<token>")
+          .replace(/hf-doc=[\w-]+/, "hf-doc=<ticket>"),
+        ready: player.ready,
+        painted: player.painted,
+        visibility: getComputedStyle(player).visibility,
+      })),
+    }))
+    .catch((error) => String(error));
+
 /** Ready once Studio reports the composition loaded and its own seek tool lands the playhead. */
 export async function openStudio(ctx) {
   ctx.handles = null;
@@ -489,7 +506,8 @@ export async function openStudio(ctx) {
     .waitForFunction(compositionLoaded, { timeout: 90_000, polling: 100 })
     .catch(async (error) => {
       const look = JSON.stringify(lookSummary(await callTool(ctx.page, "studio_look", {})));
-      const message = `studio never reported the composition loaded: last ${look}`;
+      const shown = JSON.stringify(await previewShown(ctx.page));
+      const message = `studio never reported the composition loaded: last ${look}; shown ${shown}`;
       throw new Error(message, { cause: error });
     });
   await seekBound(ctx);
@@ -651,6 +669,23 @@ const overlayRect = (page, selector) =>
     }),
   );
 
+// The centre, else halfway to a corner: a person clicks the part of an element that another
+// selection's handles (always-live hit strips just outside its box) do not cover.
+function clickCandidates(c, quad) {
+  return [c, ...quad.map((p) => [(c[0] + p[0]) / 2, (c[1] + p[1]) / 2])];
+}
+
+async function uncoveredPoint(page, c, quad) {
+  for (const p of clickCandidates(c, quad)) {
+    const onHandle = await page.evaluate(
+      ([x, y]) => document.elementFromPoint(x, y)?.tagName === "BUTTON",
+      p,
+    );
+    if (!onHandle) return p;
+  }
+  return c;
+}
+
 export async function selectTarget(ctx, m) {
   const c = m.map.toScreen(centre(m.visible));
   const want = m.visible.map(m.map.toScreen);
@@ -668,10 +703,11 @@ export async function selectTarget(ctx, m) {
       if (await isSelected()) return true;
     return false;
   };
-  await ctx.page.mouse.click(c[0], c[1]);
+  const [x, y] = await uncoveredPoint(ctx.page, c, want);
+  await ctx.page.mouse.click(x, y);
   if (await waitSelected()) return;
   // A nested composition's child takes a second click to enter the composition.
-  await ctx.page.mouse.click(c[0], c[1], { count: 2 });
+  await ctx.page.mouse.click(x, y, { count: 2 });
   if (!(await waitSelected())) {
     const boxes = await overlayRect(ctx.page, "[data-dom-edit-selection-box]");
     throw new Error(

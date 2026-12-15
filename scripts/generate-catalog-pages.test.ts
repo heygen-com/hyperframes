@@ -21,8 +21,10 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
+import type { RegistryItem } from "../packages/core/src/registry/types.ts";
 import { prepareSrcForElement } from "../packages/player/src/shader-options.ts";
 import {
+  generateItemMdx,
   groupForItem,
   mdxStringAttribute,
   mdxText,
@@ -33,6 +35,47 @@ import {
 } from "./generate-catalog-pages.ts";
 
 const here = join(fileURLToPath(import.meta.url), "..");
+
+describe("Studio catalog CTA", () => {
+  for (const kind of ["block", "component"] as const) {
+    it(`links the ${kind} to Studio once, below its description and before Install`, () => {
+      const base = {
+        name: "studio-cta-test",
+        title: 'Café & "Shapes" + 50% / 東京?',
+        description: "A catalog CTA fixture.",
+        files: [],
+      };
+      const manifest: RegistryItem =
+        kind === "block"
+          ? {
+              ...base,
+              type: "hyperframes:block",
+              dimensions: { width: 1920, height: 1080 },
+              duration: 5,
+            }
+          : { ...base, type: "hyperframes:component" };
+      const mdx = generateItemMdx(kind, manifest);
+      const link = /<a href="([^"]+)"[^>]*>Use this in Studio, free →<\/a>/g;
+      const matches = [...mdx.matchAll(link)];
+      assert.equal(matches.length, 1);
+      const href = matches[0]?.[1];
+      assert.ok(href);
+      const url = new URL(href.replace(/&amp;/g, "&"));
+      assert.equal(url.origin + url.pathname, "https://hyperframes.studio/agent");
+      assert.equal(url.searchParams.get("send"), "1");
+      assert.equal(url.searchParams.get("src"), `docs-${kind}-${manifest.name}`);
+      assert.equal(
+        url.searchParams.get("prompt"),
+        `Make a video with the ${manifest.title} ${kind}`,
+      );
+      assert.ok(mdx.indexOf(`<p>${manifest.description}</p>`) < mdx.indexOf("<a "));
+      assert.ok(mdx.indexOf("<a ") < mdx.indexOf('<CatalogSlot slot="install">'));
+      assert.ok(
+        mdx.includes(`Opens Studio with this ${kind} in the prompt · no credit card</span>`),
+      );
+    });
+  }
+});
 
 /** The player as the catalog uses it: no shader attributes at all, so its only
  *  effect on a src is whatever it does to the query it was handed. */

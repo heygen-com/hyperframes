@@ -33,10 +33,18 @@ export type { UserInfo } from "./client.js";
 
 export {
   assertOAuthConfiguredOrExit,
+  issueDeviceAuthorization,
   persistVerifiedOAuthSession,
+  pollIssuedDeviceAuthorization,
   refreshTokens,
   revokeTokens,
   startAuthorizationCodeFlow,
   startDeviceAuthorizationFlow,
   toStoredUserInfo,
 } from "./oauth.js";
+export type { IssuedDeviceAuthorization } from "./oauth.js";
+export {
+  clearPendingDeviceLogin,
+  readPendingDeviceLogin,
+  savePendingDeviceLogin,
+} from "./devicePending.js";

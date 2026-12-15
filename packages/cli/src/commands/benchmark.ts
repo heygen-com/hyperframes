@@ -53,9 +53,9 @@ const DEFAULT_CONFIGS: BenchmarkConfig[] = [
 type Producer = Awaited<ReturnType<typeof loadProducer>>;
 
 function parseRunsPerConfig(runs: string | undefined): number {
-  const runsPerConfig = parseInt(runs ?? "3", 10);
-  if (isNaN(runsPerConfig) || runsPerConfig < 1 || runsPerConfig > 20) {
-    errorBox("Invalid runs", `Got "${runs ?? "3"}". Must be between 1 and 20.`);
+  const runsPerConfig = Number(runs ?? "3");
+  if (!Number.isInteger(runsPerConfig) || runsPerConfig < 1 || runsPerConfig > 20) {
+    errorBox("Invalid runs", `Got "${runs ?? "3"}". Must be an integer from 1 to 20.`);
     failUsage();
   }
   return runsPerConfig;

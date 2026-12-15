@@ -11,10 +11,13 @@ import {
 import {
   deferScriptsUntilFonts,
   dropAuthoredCompositionFiles,
-  RUNTIME_BOOTSTRAP_ATTR,
   stripEmbeddedRuntimeScripts,
 } from "@hyperframes/core/compiler";
-import { findStartTags, isFullHtmlDocument } from "@hyperframes/core/compiler/html-document";
+import {
+  findStartTags,
+  isFullHtmlDocument,
+  previewRuntimeTag,
+} from "@hyperframes/core/compiler/html-document";
 import { gsapCdnDist } from "@hyperframes/core/gsap-cdn";
 import { resolveWithinProject } from "@hyperframes/core/safe-path";
 import {
@@ -416,7 +419,7 @@ export function buildSubCompositionHtml(
   // injected tag (added next) is never removed.
   headContent = stripEmbeddedRuntimeScripts(headContent);
 
-  headContent += `\n<script ${RUNTIME_BOOTSTRAP_ATTR}="1" src="${runtimeUrl}"></script>`;
+  headContent += `\n${previewRuntimeTag(runtimeUrl)}`;
 
   // Fallback: if no index.html head was found, add minimal deps
   if (!htmlHasGsapCore(headContent)) {

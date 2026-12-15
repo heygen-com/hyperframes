@@ -63,4 +63,14 @@ describe("three adapter", () => {
     const adapter = createThreeAdapter();
     expect(() => adapter.discover()).not.toThrow();
   });
+
+  it("defers hf-seek dispatch when deferSeekEvent is true while still updating __hfThreeTime", () => {
+    const adapter = createThreeAdapter();
+    const handler = vi.fn();
+    window.addEventListener("hf-seek", handler);
+    adapter.seek({ time: 3.5, deferSeekEvent: true });
+    window.removeEventListener("hf-seek", handler);
+    expect(threeWindow.__hfThreeTime).toBe(3.5);
+    expect(handler).not.toHaveBeenCalled();
+  });
 });

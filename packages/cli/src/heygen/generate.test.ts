@@ -102,7 +102,17 @@ function shots(name: string, sources: string[], size = "180x320"): string {
   execFileSync(ffmpeg!, [
     ...["-v", "error", "-y"],
     ...sources.flatMap((src) => ["-f", "lavfi", "-i", `${src}:s=${size}:r=30`]),
-    ...["-filter_complex", `concat=n=${sources.length}:v=1`, "-pix_fmt", "yuv420p", path],
+    ...[
+      "-filter_complex",
+      `concat=n=${sources.length}:v=1`,
+      "-c:v",
+      "libx264",
+      "-preset",
+      "ultrafast",
+      "-pix_fmt",
+      "yuv420p",
+      path,
+    ],
   ]);
   return path;
 }
@@ -220,6 +230,67 @@ describe("generate", () => {
       "about 66 credits, 73 with 10% headroom because it is charged on the vendor's bill and the run's credit limit of 72 leaves 72",
     );
     await expect(run(73)).resolves.toMatchObject({ job: "img4" });
+  });
+
+  // fails without the fix: an index.html nearer the output moved the project, so its credit limit was never read.
+  it("reads the credit limit in the project the command names, whatever index.html sits nearer the output", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-generate-root-"));
+    writeFileSync(join(dir, "index.html"), "<html></html>");
+    mkdirSync(join(dir, ".hyperframes"));
+    writeFileSync(join(dir, ".hyperframes/credit-limit.json"), JSON.stringify({ credits: 10 }));
+    writeFileSync(join(dir, ".hyperframes/index.html"), "<html></html>");
+    const request = {
+      type: "image",
+      out: join(dir, ".hyperframes/picked/rooted.png"),
+      prompt: "a rooted picture",
+      model: "gpt-image-2.6",
+      aspect: "16:9",
+      project: dir,
+    } as const;
+    const sent: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      sent.push(url);
+      return json({ data: { id: "img9", status: "completed", images: [] } });
+    });
+    await expect(
+      generate(request, undefined, creditsOf(priceOf(request)) ?? undefined),
+    ).rejects.toThrow("the run's credit limit of 10 leaves 10");
+    expect(sent).toEqual([]);
+  });
+
+  // fails without the fix: only the project's own limit was read, so one set in the folder resolve names was skipped.
+  it("applies the smallest credit limit from the project down to the output's folder", async () => {
+    for (const [root, sub] of [
+      [undefined, 10],
+      [10, 1000],
+    ]) {
+      const dir = mkdtempSync(join(tmpdir(), "hf-generate-strictest-"));
+      writeFileSync(join(dir, "index.html"), "<html></html>");
+      const limit = (folder: string, credits: number | undefined) => {
+        if (credits === undefined) return;
+        mkdirSync(join(folder, ".hyperframes"), { recursive: true });
+        writeFileSync(join(folder, ".hyperframes/credit-limit.json"), JSON.stringify({ credits }));
+      };
+      limit(dir, root);
+      limit(join(dir, "scene"), sub);
+      const request = {
+        type: "image",
+        out: join(dir, "scene/.hyperframes/made/cup.png"),
+        prompt: "a cup",
+        model: "gpt-image-2.6",
+        aspect: "16:9",
+        project: dir,
+      } as const;
+      const sent: string[] = [];
+      vi.stubGlobal("fetch", async (url: string) => {
+        sent.push(url);
+        return json({ data: { id: "img9", status: "completed", images: [] } });
+      });
+      await expect(
+        generate(request, undefined, creditsOf(priceOf(request)) ?? undefined),
+      ).rejects.toThrow("the run's credit limit of 10 leaves 10");
+      expect(sent).toEqual([]);
+    }
   });
 
   it("sends a MiniMax H3 image one picture at its aspect, with no seed", async () => {
@@ -415,6 +486,10 @@ describe("generate", () => {
       "lavfi",
       "-i",
       "testsrc2=d=1:s=180x320",
+      "-c:v",
+      "libx264",
+      "-preset",
+      "ultrafast",
       guide,
     ]);
     const sent: Record<string, unknown>[] = [];
@@ -454,12 +529,17 @@ describe("generate", () => {
   /** A static sine texture (smooth fills cannot copy it), with a white bar sliding through x 30..150 when `bar`. */
   function textured(name: string, size: string, bar: boolean, seconds = 3): string {
     const path = join(project, name);
+    const frames = Math.max(1, Math.round(seconds * 30));
     const slide = bar ? ",drawbox=x='30+t*40':y=100:w=20:h=30:color=white:t=fill" : "";
     execFileSync(ffmpeg!, [
-      ...["-v", "error", "-y", "-f", "lavfi", "-i", `color=c=gray:s=${size}:r=30:d=${seconds}`],
+      ...["-v", "error", "-y", "-f", "lavfi", "-i", `color=c=gray:s=${size}:r=30`],
       ...[
         "-vf",
-        `geq=lum='128+100*sin(X/3)*sin(Y/3)':cb=128:cr=128${slide}`,
+        `trim=end_frame=1,geq=lum='128+100*sin(X/3)*sin(Y/3)':cb=128:cr=128,loop=loop=${frames - 1}:size=1:start=0,setpts=N/(30*TB)${slide}`,
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
         "-pix_fmt",
         "yuv420p",
         path,
@@ -558,12 +638,13 @@ describe("generate", () => {
   it.skipIf(!ffmpeg)("reads only the seconds of the guide it sends", async () => {
     const guide = join(project, "tail.mp4");
     execFileSync(ffmpeg!, [
-      ...["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=180x320:r=30:d=16"],
+      ...["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=180x320:r=30"],
       "-vf",
-      "geq=lum='128+100*sin(X/3)*sin(Y/3)':cb=128:cr=128," +
+      "trim=end_frame=1,geq=lum='128+100*sin(X/3)*sin(Y/3)':cb=128:cr=128," +
+        "loop=loop=479:size=1:start=0,setpts=N/(30*TB)," +
         "drawbox=x='30+t*40':y=100:w=20:h=30:color=white:t=fill," +
         "eq=brightness='if(gt(t,15),0.5,0)':eval=frame",
-      ...["-pix_fmt", "yuv420p", guide],
+      ...["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", guide],
     ]);
     const sent = answers(textured("tail-answer.mp4", "180x320", false));
     await generate({
@@ -590,11 +671,12 @@ describe("generate", () => {
   it.skipIf(!ffmpeg)("leaves no streaks in a box filled while the picture changes", async () => {
     const guide = join(project, "stripes.mp4");
     execFileSync(ffmpeg!, [
-      ...["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=180x320:r=30:d=3"],
+      ...["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=180x320:r=30"],
       "-vf",
-      "geq=lum='if(lt(mod(X,40),20),220,40)':cb=128:cr=128," +
+      "trim=end_frame=1,geq=lum='if(lt(mod(X,40),20),220,40)':cb=128:cr=128," +
+        "loop=loop=89:size=1:start=0,setpts=N/(30*TB)," +
         "eq=brightness='if(gt(t,1.5),0.2,0)':eval=frame",
-      ...["-pix_fmt", "yuv420p", guide],
+      ...["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", guide],
     ]);
     const sent = answers(textured("stripes-answer.mp4", "180x320", false));
     await generate({
@@ -638,12 +720,12 @@ describe("generate", () => {
       const guide = textured("flatguide.mp4", "180x320", false);
       const busy = join(project, "busy.mp4");
       execFileSync(ffmpeg!, [
-        ...["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=180x320:r=30:d=1"],
+        ...["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=180x320:r=30"],
         ...[
           "-vf",
-          "geq=lum='if(between(X,30,150)*between(Y,90,140),128+120*sin(X*2)*sin(Y*2),128)':cb=128:cr=128",
+          "trim=end_frame=1,geq=lum='if(between(X,30,150)*between(Y,90,140),128+120*sin(X*2)*sin(Y*2),128)':cb=128:cr=128,loop=loop=29:size=1:start=0,setpts=N/(30*TB)",
         ],
-        ...["-pix_fmt", "yuv420p", busy],
+        ...["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", busy],
       ]);
       answers(busy);
       const flatMask = parseMask("30,90,120,50");
@@ -731,6 +813,7 @@ describe("generate", () => {
       try {
         const kept = join(outside, "kept");
         writeFileSync(kept, "keep me");
+        mkdirSync(join(project, "assets"), { recursive: true });
         answers(textured("wide-linked.mp4", "1344x768", false, 0.5));
         const cases = [
           [join(project, "assets/fit-live.mp4"), kept],
@@ -1703,7 +1786,8 @@ describe("pickVoice", () => {
 
   it("picks HeyGen's first public voice for a language, and says it picked it", async () => {
     heygen();
-    const r = { type: "voice" as const, out: join(project, "assets/a.mp3"), voice: "Chinese" };
+    // A project of its own: a voice kept for Chinese by another test in the shared one would be read back.
+    const r = { type: "voice" as const, out: join(fresh(), "a.mp3"), voice: "Chinese" };
     const picked = await pickVoice(r);
     expect(picked.name).toBe("Lin");
     expect(picked.picked).toContain("the first public Chinese voice HeyGen listed");
@@ -1723,6 +1807,20 @@ describe("pickVoice", () => {
     catalog = [voice("b", "Wei"), voice("a", "Lin")];
     const other = { ...first, out: join(dir, "b.mp3"), voice: "zh", script: "二" };
     expect((await pickVoice(other)).name).toBe("Lin");
+    expect(asked.filter((u) => u.includes("/v3/voices?"))).toHaveLength(1);
+  });
+
+  // fails without the fix: the pick was read from the folder of the nearest index.html, not the named project.
+  it("reads back the voice kept in the project the command names, past an index.html nearer the output", async () => {
+    heygen();
+    const dir = fresh();
+    mkdirSync(join(dir, "scene"));
+    writeFileSync(join(dir, "scene/index.html"), "<html></html>");
+    const atRoot = { type: "voice" as const, out: join(dir, "a.mp3"), voice: "Chinese" };
+    expect((await pickVoice(atRoot)).name).toBe("Lin");
+    catalog = [voice("b", "Wei"), voice("a", "Lin")];
+    const nested = { ...atRoot, out: join(dir, "scene/b.mp3"), project: dir };
+    expect((await pickVoice(nested)).picked).toContain("picked earlier for --voice Chinese");
     expect(asked.filter((u) => u.includes("/v3/voices?"))).toHaveLength(1);
   });
 

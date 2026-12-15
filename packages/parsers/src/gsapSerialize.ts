@@ -240,6 +240,7 @@ export interface SplitAnimationsOptions {
   splitTime: number;
   elementStart: number;
   elementDuration: number;
+  rightHalfSelector?: (tweenSelector: string) => string | null;
 }
 
 export interface SplitAnimationsResult {
@@ -725,4 +726,10 @@ export function buildMotionPathObjectCode(config: {
   const curviness = segments[0]?.curviness ?? 1;
   const curvPart = curviness !== 1 ? `, curviness: ${curviness}` : "";
   return `{ path: [${pathEntries.join(", ")}]${curvPart}${arSuffix} }`;
+}
+
+export const STUDIO_HOLD_MARKER = "hf-hold";
+
+export function isStudioHoldSet(anim: GsapAnimation): boolean {
+  return anim.method === "set" && anim.properties?.data === STUDIO_HOLD_MARKER;
 }

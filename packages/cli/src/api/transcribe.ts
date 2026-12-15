@@ -1,4 +1,4 @@
-import { existsSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { transcribeWithHeygen } from "../heygen/transcribe.js";
@@ -34,6 +34,7 @@ import { TRANSCRIPT_FILE } from "../whisper/transcriptFile.js";
 import {
   transcribe as transcribeWithWhisper,
   type TranscribeProgress,
+  removePreparedWav,
 } from "../whisper/transcribe.js";
 import { PLAYLIST_LEAVES_FOLDER, playlistLeavingItsFolder } from "../utils/playlistInput.js";
 
@@ -580,6 +581,6 @@ async function transcribeAudio(
     throw new TranscribeError("failed", message, { cause: err });
   } finally {
     cancellation?.dispose();
-    if (wavPath !== inputPath) rmSync(wavPath, { force: true });
+    removePreparedWav(wavPath, inputPath);
   }
 }

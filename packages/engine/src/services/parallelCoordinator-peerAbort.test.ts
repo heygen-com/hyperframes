@@ -123,6 +123,7 @@ describe("executeParallelCapture peer abort", () => {
           workerId,
           browserConsoleBuffer: [],
           captureMode: workerId === 0 ? "beginframe" : "screenshot",
+          launchCaptureMode: workerId === 0 ? "beginframe" : "screenshot",
         } as unknown as CaptureSession & { workerId: number };
       }),
       initializeSession: vi.fn().mockResolvedValue(undefined),
@@ -153,6 +154,7 @@ describe("executeParallelCapture peer abort", () => {
         name: "CaptureFailure",
         sessionModes: ["beginframe", "screenshot"],
         frameModes: ["beginframe"],
+        launchModes: ["beginframe"],
       });
     } finally {
       rmSync(root, { recursive: true, force: true });

@@ -184,7 +184,7 @@ export function isLinkFreeWithinProject(root: string, dir: string): boolean {
   return true;
 }
 
-async function isLinkFreeWithinProjectAsync(root: string, dir: string): Promise<boolean> {
+export async function isLinkFreeWithinProjectAsync(root: string, dir: string): Promise<boolean> {
   const paths = pathsDownTo(root, dir);
   if (paths === null) return false;
   for (const path of paths) {
@@ -317,40 +317,90 @@ export function isInHiddenOrVendorDir(relPath: string): boolean {
 
 const UNREADABLE_DIR_CODES = new Set(["EACCES", "EPERM", "ENOENT", "ENOTDIR"]);
 
+const WALK_DIR_CONCURRENCY = 8;
+
 /** Recursively walk a directory and return relative file paths. A subfolder that is unreadable
  * or removed mid-walk is skipped; any other failure, or an unreadable `dir` itself, throws. */
 export function walkDir(dir: string, prefix = ""): string[] {
+  const files: string[] = [];
+  walkDirInto(dir, prefix, files);
+  return files;
+}
+
+function walkDirInto(dir: string, prefix: string, out: string[]): void {
   let entries: Dirent[];
   try {
     entries = readdirSync(dir, { withFileTypes: true });
   } catch (err) {
-    return skippedUnreadable(err, prefix);
+    skippedUnreadable(err, prefix);
+    return;
   }
-  const files: string[] = [];
   for (const entry of entries) {
     const walked = walkedEntry(entry, prefix);
-    if (walked)
-      files.push(...(walked.folder ? walkDir(join(dir, entry.name), walked.rel) : [walked.rel]));
+    if (!walked) continue;
+    if (walked.folder) walkDirInto(join(dir, entry.name), walked.rel, out);
+    else out.push(walked.rel);
   }
-  return files;
 }
 
 export async function walkDirAsync(dir: string, prefix = ""): Promise<string[]> {
+  const files: string[] = [];
+  const queue: Array<{ dir: string; prefix: string }> = [{ dir, prefix }];
+  let cursor = 0;
+  let active = 0;
+  let firstError: unknown;
+  let hasError = false;
+
+  await new Promise<void>((resolveAll, rejectAll) => {
+    const pump = () => {
+      if (hasError) {
+        if (active === 0) rejectAll(firstError);
+        return;
+      }
+      while (active < WALK_DIR_CONCURRENCY && cursor < queue.length) {
+        const next = queue[cursor++]!;
+        active += 1;
+        void readWalkNode(next, queue, files)
+          .catch((err) => {
+            if (!hasError) {
+              hasError = true;
+              firstError = err;
+            }
+          })
+          .finally(() => {
+            active -= 1;
+            pump();
+          });
+      }
+      if (active === 0 && cursor >= queue.length) {
+        if (hasError) rejectAll(firstError);
+        else resolveAll();
+      }
+    };
+    pump();
+  });
+
+  return files.sort();
+}
+
+async function readWalkNode(
+  node: { dir: string; prefix: string },
+  queue: Array<{ dir: string; prefix: string }>,
+  out: string[],
+): Promise<void> {
   let entries: Dirent[];
   try {
-    entries = await readdir(dir, { withFileTypes: true });
+    entries = await readdir(node.dir, { withFileTypes: true });
   } catch (err) {
-    return skippedUnreadable(err, prefix);
+    skippedUnreadable(err, node.prefix);
+    return;
   }
-  const files: string[] = [];
   for (const entry of entries) {
-    const walked = walkedEntry(entry, prefix);
-    if (walked)
-      files.push(
-        ...(walked.folder ? await walkDirAsync(join(dir, entry.name), walked.rel) : [walked.rel]),
-      );
+    const walked = walkedEntry(entry, node.prefix);
+    if (!walked) continue;
+    if (walked.folder) queue.push({ dir: join(node.dir, entry.name), prefix: walked.rel });
+    else out.push(walked.rel);
   }
-  return files;
 }
 
 function walkedEntry(entry: Dirent, prefix: string): { rel: string; folder: boolean } | null {
@@ -365,3 +415,5 @@ function skippedUnreadable(err: unknown, prefix: string): string[] {
   if (!prefix || !code || !UNREADABLE_DIR_CODES.has(code)) throw err;
   return [];
 }
+
+export { mkdirWithinProjectAsync };

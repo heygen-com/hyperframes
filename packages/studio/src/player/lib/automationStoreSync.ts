@@ -33,7 +33,7 @@ import {
   resolveMediaElement,
 } from "./timelineElementHelpers";
 import { elementVolume, parseStoredVolume } from "./storedVolume";
-import { previewDocumentCopy, previewFrameOpaque } from "./previewChannel";
+import { previewFrameOpaque, readPreviewDocumentCopy } from "./previewChannel";
 
 /** Every sync and saved-value write: a sealed read lands only if none ran after it began. */
 let syncs = 0;
@@ -104,7 +104,7 @@ export function syncStoredAutomationFromFrame(iframe: HTMLIFrameElement | null |
   if (!previewFrameOpaque(iframe)) return syncStoredAutomationFromPreview(iframe.contentDocument);
   const read = ++syncs;
   const project = usePlayerStore.getState().timelineProjectId;
-  void previewDocumentCopy(iframe).then((doc) => {
+  void readPreviewDocumentCopy(iframe, (doc) => {
     if (read === syncs && usePlayerStore.getState().timelineProjectId === project)
       syncStoredAutomationFromPreview(doc);
   });

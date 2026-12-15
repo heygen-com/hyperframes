@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveConfig } from "@hyperframes/engine";
 import {
   chromeCoresUsed,
+  createCaptureCalibrationConfig,
   createFailedCaptureCalibrationEstimate,
   resolveRenderWorkerCount,
   runCaptureCalibration,
@@ -16,6 +17,10 @@ const { state, sizing } = vi.hoisted(() => ({
     samples: 3,
     sampled: true,
     gpuMode: "software" as "software" | "hardware",
+    webglOk: true,
+    created: 0,
+    createdConfigs: [] as Array<Record<string, unknown> | undefined>,
+    closed: 0,
   },
   sizing: vi.fn(),
 }));
@@ -27,18 +32,34 @@ vi.mock("@hyperframes/engine", async (importOriginal) => {
       sizing(config);
       return engine.computeWorkerSizing(frames, requested, config);
     },
+    assertSwiftShader: async (page: { webglOk?: boolean }) => {
+      if (page?.webglOk === false) throw new Error("no webgl");
+    },
     resolveBrowserGpuMode: async () => state.gpuMode,
-    createCaptureSession: async () => ({
-      isInitialized: true,
-      browser: { target: () => ({ createCDPSession: async () => ({}) }) },
-      chromeMemory: {
-        sampleOnce: async () => {
-          if (state.sampled) state.samples += 1;
+    createCaptureSession: async (
+      _url: string,
+      _dir: string,
+      _opts: unknown,
+      _hook: unknown,
+      cfg?: Record<string, unknown>,
+    ) => {
+      state.created += 1;
+      state.createdConfigs.push(cfg);
+      return {
+        isInitialized: true,
+        page: { webglOk: state.webglOk },
+        browser: { target: () => ({ createCDPSession: async () => ({}) }) },
+        chromeMemory: {
+          sampleOnce: async () => {
+            if (state.sampled) state.samples += 1;
+          },
+          stats: () => ({ rssLastMb: state.rssMb, samples: state.samples }),
         },
-        stats: () => ({ rssLastMb: state.rssMb, samples: state.samples }),
-      },
-    }),
-    closeCaptureSession: async () => {},
+      };
+    },
+    closeCaptureSession: async () => {
+      state.closed += 1;
+    },
     captureFrameToBuffer: async () => {
       vi.advanceTimersByTime(2_000);
       return { buffer: Buffer.alloc(1), captureTimeMs: 2_000 };
@@ -98,7 +119,11 @@ describe("chromeCoresUsed", () => {
 describe("calibration's CPU reading", () => {
   beforeEach(() => {
     state.gpuMode = "software";
+    state.webglOk = true;
     state.reads = 0;
+    state.created = 0;
+    state.createdConfigs = [];
+    state.closed = 0;
     state.rssMb = 420;
     state.sampled = true;
     vi.useFakeTimers({ toFake: ["Date", "performance"] });
@@ -132,11 +157,130 @@ describe("calibration's CPU reading", () => {
     expect((await calibrate()).coresPerWorker).toBeUndefined();
   });
 
-  it("is not taken on a hardware GPU, whose work a CPU reading cannot see", async () => {
+  it("is not taken on a hardware GPU, whose work a CPU reading cannot see, while still sampling browser memory", async () => {
     state.gpuMode = "hardware";
     state.cpu = [new Map([[1, 3]]), new Map([[1, 13.1]])];
-    expect((await calibrate()).coresPerWorker).toBeUndefined();
+    const estimate = await calibrate();
+    expect(estimate.coresPerWorker).toBeUndefined();
+    expect(estimate.browserRssMb).toBe(420);
     expect(state.reads).toBe(0);
+  });
+
+  it("still samples browser memory when the CPU reading fails", async () => {
+    state.cpu = [new Error("refused"), new Map([[1, 13]])];
+    const estimate = await calibrate();
+    expect(estimate.coresPerWorker).toBeUndefined();
+    expect(estimate.browserRssMb).toBe(420);
+  });
+
+  it("marks softwareGpuVerified true on SwiftShader pass and false when verification throws", async () => {
+    state.cpu = [new Map([[1, 3]]), new Map([[1, 13.1]])];
+    const ok = await runCaptureCalibration({
+      cfg: resolveConfig({ forceScreenshot: true, browserGpuMode: "software" }),
+      fileServer: { url: "http://127.0.0.1:1" } as never,
+      workDir: "/tmp/unused",
+      log: silent,
+      job: { config: { fps: 30 } } as never,
+      totalFrames: 1800,
+      forceScreenshot: true,
+      probeSession: null,
+      buildCaptureOptions: () => ({}) as never,
+      createRenderVideoFrameInjector: () => null,
+      assertNotAborted: () => {},
+    });
+    expect(ok.calibration?.estimate.softwareGpuVerified).toBe(true);
+
+    state.webglOk = false;
+    state.cpu = [new Map([[1, 3]]), new Map([[1, 13.1]])];
+    const failed = await runCaptureCalibration({
+      cfg: resolveConfig({ forceScreenshot: true, browserGpuMode: "software" }),
+      fileServer: { url: "http://127.0.0.1:1" } as never,
+      workDir: "/tmp/unused",
+      log: silent,
+      job: { config: { fps: 30 } } as never,
+      totalFrames: 1800,
+      forceScreenshot: true,
+      probeSession: null,
+      buildCaptureOptions: () => ({}) as never,
+      createRenderVideoFrameInjector: () => null,
+      assertNotAborted: () => {},
+    });
+    expect(failed.calibration?.estimate.softwareGpuVerified).toBe(false);
+  });
+
+  it("reuses a matching initialized probe session instead of launching a second browser", async () => {
+    state.cpu = [new Map([[1, 3]]), new Map([[1, 13.1]])];
+    const probeSession = {
+      isInitialized: true,
+      launchCaptureMode: "beginframe",
+      options: { format: "jpeg" },
+      browserConsoleBuffer: ["probe-line"],
+      browser: { target: () => ({ createCDPSession: async () => ({}) }) },
+      chromeMemory: {
+        sampleOnce: async () => {
+          state.samples += 1;
+        },
+        stats: () => ({ rssLastMb: 512, samples: state.samples }),
+      },
+    } as never;
+
+    const outcome = await runCaptureCalibration({
+      cfg: resolveConfig({ forceScreenshot: false }),
+      fileServer: { url: "http://127.0.0.1:1" } as never,
+      workDir: "/tmp/unused",
+      log: silent,
+      job: { config: { fps: 30 } } as never,
+      totalFrames: 1800,
+      forceScreenshot: false,
+      probeSession,
+      buildCaptureOptions: () => ({ format: "jpeg" }) as never,
+      createRenderVideoFrameInjector: () => null,
+      assertNotAborted: () => {},
+    });
+
+    expect(state.created).toBe(0);
+    expect(state.closed).toBe(1);
+    expect(outcome.probeSession).toBeNull();
+    expect(outcome.calibration?.estimate.browserRssMb).toBe(512);
+    expect(outcome.lastBrowserConsole).toEqual(["probe-line"]);
+  });
+
+  it("launches a fresh calibration browser when a video frame injector is required", async () => {
+    state.cpu = [new Map([[1, 3]]), new Map([[1, 13.1]])];
+    const probeSession = {
+      isInitialized: true,
+      launchCaptureMode: "beginframe",
+      options: { format: "jpeg" },
+      browserConsoleBuffer: [],
+    } as never;
+
+    const outcome = await runCaptureCalibration({
+      cfg: resolveConfig({ forceScreenshot: false }),
+      fileServer: { url: "http://127.0.0.1:1" } as never,
+      workDir: "/tmp/unused",
+      log: silent,
+      job: { config: { fps: 30 } } as never,
+      totalFrames: 1800,
+      forceScreenshot: false,
+      probeSession,
+      buildCaptureOptions: () => ({ format: "jpeg" }) as never,
+      createRenderVideoFrameInjector: () => (async () => {}) as never,
+      assertNotAborted: () => {},
+    });
+
+    expect(state.created).toBe(1);
+    expect(outcome.probeSession).toBe(probeSession);
+  });
+
+  it("turns off static-frame dedup on calibration sessions without mutating the render config", async () => {
+    const baseCfg = resolveConfig({ forceScreenshot: true, staticFrameDedup: true });
+    expect(createCaptureCalibrationConfig(baseCfg).staticFrameDedup).toBe(false);
+    expect(baseCfg.staticFrameDedup).toBe(true);
+
+    state.cpu = [new Map([[1, 3]]), new Map([[1, 13.1]])];
+    await calibrate();
+    expect(state.createdConfigs).toHaveLength(1);
+    expect(state.createdConfigs[0]?.staticFrameDedup).toBe(false);
   });
 });
 

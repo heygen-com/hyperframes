@@ -51,7 +51,7 @@ export const GROUPS: Group[] = [
       ["inspect", "Deprecated, use check. Inspect rendered visual layout across the timeline"],
       ["layout", "Deprecated, use check. Same as inspect"],
       ["keyframes", "Inspect keyframes and render onion-shot diagnostics"],
-      ["snapshot", "Capture key frames as PNG screenshots for visual verification"],
+      ["snapshot", "Capture key frames of a project or one HTML page as PNG screenshots"],
       [
         "media-treatment",
         "Discover, apply, or clear deterministic media treatments on media elements",

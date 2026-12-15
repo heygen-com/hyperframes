@@ -50,10 +50,16 @@ const baseInput = {
   hdrDiagnostics: { videoExtractionFailures: 0, imageDecodeFailures: 0 },
   peakRssBytes: 0,
   peakHeapUsedBytes: 0,
+  encoder: { codec: "h264", preset: "medium", crf: 18, bitrate: null },
   dedupPerfs: [],
 };
 
 describe("buildRenderPerfSummary host telemetry", () => {
+  it("carries the settings the video encoder was given, so encode time can be split by them", () => {
+    const encoder = { codec: "h264", preset: "fast", crf: 23, bitrate: null };
+    expect(buildRenderPerfSummary({ ...baseInput, encoder }).encoder).toEqual(encoder);
+  });
+
   it("captures host facts and threads gpuDisabled through", () => {
     const summary = buildRenderPerfSummary({ ...baseInput, gpuDisabled: true });
     expect(summary.host).toBeDefined();
@@ -81,6 +87,35 @@ describe("buildRenderPerfSummary drawElement gate reason", () => {
       drawElement: { probeGateReason: "css_effect:filter", selfVerifyFallback: false },
     } as Parameters<typeof buildRenderPerfSummary>[0]);
     expect(summary.drawElement?.gateReason).toBe("css_effect:filter");
+  });
+});
+
+describe("observedCaptureMode with launch modes", () => {
+  it("labels drawElement frames with the mode their browser launched in", () => {
+    expect(observedCaptureMode([], "beginframe", ["drawelement"], ["screenshot"])).toBe(
+      "screenshot",
+    );
+  });
+});
+
+describe("buildRenderPerfSummary drawElement mode", () => {
+  it("labels the mode from the frames the output kept, not from the sessions that ran", () => {
+    const summary = buildRenderPerfSummary({
+      ...baseInput,
+      dedupPerfs: [{ captureMode: "beginframe" }],
+      capturedModes: new Set(["screenshot"]),
+    } as Parameters<typeof buildRenderPerfSummary>[0]);
+    expect(summary.drawElement?.mode).toBe("screenshot");
+  });
+
+  it("reports the resumed segments' mode when every segment was resumed and no session ran", () => {
+    const summary = buildRenderPerfSummary({
+      ...baseInput,
+      dedupPerfs: [],
+      capturedModes: new Set(["drawelement"]),
+      drawElement: { selfVerifyFallback: false },
+    } as Parameters<typeof buildRenderPerfSummary>[0]);
+    expect(summary.drawElement).toMatchObject({ mode: "drawelement", workerEncode: false });
   });
 });
 
@@ -183,21 +218,27 @@ describe("ObservedCaptureModes", () => {
   it("reads a pool's modes from its results and from the failure it threw", () => {
     const modes = new ObservedCaptureModes();
     modes.addPool([
-      { captureMode: "screenshot" },
-      { captureMode: "beginframe", frameCaptureMode: "beginframe" },
+      { captureMode: "screenshot", launchCaptureMode: "screenshot" },
+      {
+        captureMode: "drawelement",
+        frameCaptureMode: "drawelement",
+        launchCaptureMode: "beginframe",
+      },
     ]);
-    expect([...modes.frames]).toEqual(["beginframe"]);
+    expect([...modes.frames]).toEqual(["drawelement"]);
+    expect([...modes.launches]).toEqual(["beginframe"]);
     const failed = new ObservedCaptureModes();
     failed.addPool(
       new CaptureFailure({
         kind: "io",
         message: "pool failed",
-        sessionModes: ["screenshot"],
-        frameModes: [],
+        sessionModes: ["drawelement"],
+        frameModes: ["drawelement"],
+        launchModes: ["beginframe"],
       }),
     );
-    expect([...failed.sessions]).toEqual(["screenshot"]);
-    expect([...failed.frames]).toEqual([]);
+    expect([...failed.sessions]).toEqual(["drawelement"]);
+    expect([...failed.launches]).toEqual(["beginframe"]);
   });
 });
 

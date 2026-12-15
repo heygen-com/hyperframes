@@ -16,9 +16,21 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AskError, type Asker, asked } from "./ask.js";
-import { type Clip, wordsOf } from "./clip.js";
+import { findFFmpeg } from "../browser/ffmpeg.js";
+import { type Clip, cutPart, keepFramesIn, readOnce, span, wordsOf } from "./clip.js";
+import { hasCutout } from "./layout.js";
 import { pool } from "./library.js";
-import { copyRealTree, folderIn, makeFile, workFolder, writeProjectFile } from "./output.js";
+import { Mailbox } from "./mailbox.js";
+import {
+  copyOwn,
+  copyRealTree,
+  folderIn,
+  makeFile,
+  workFolder,
+  writeOver,
+  writeProjectFile,
+} from "./output.js";
+import type { Placed } from "./plan.js";
 import { Refused } from "./refused.js";
 import { Work } from "./work.js";
 
@@ -216,7 +228,7 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
   it.each(ACCEPTED)("%s is used for create and resume", async (_, place) => {
     const [folder, root] = place();
     await Work.create(folder, { ...state(), project: root });
-    expect((await Work.open(folder, undefined, root)).state.project).toBe(root);
+    expect((await Work.open(folder, undefined, root, state().library)).state.project).toBe(root);
   });
 
   // Outside the project no folder holds a work folder, however private, on any system.
@@ -328,6 +340,103 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     expect(readFileSync(join(work, "clip.jpg"), "utf8")).toBe("jpeg");
   });
 
+  it.each([
+    ["a link", (to: string, at: string) => symlinkSync(to, at)],
+    ["a file sharing its data", (to: string, at: string) => linkSync(to, at)],
+  ])("a cut-out that is %s is not taken as made, and is never copied", async (_, plant) => {
+    const made = await Work.create(work, state());
+    const p = { start: 1, end: 2.5 } as Placed;
+    const cutout = join(work, `cutout-${span(p)}.webm`);
+    plant(join(outside, "kept.txt"), cutout);
+    expect(hasCutout(made, p)).toBe(false);
+    const into = join(work, "made", "p10", "matte.webm");
+    mkdirSync(join(work, "made", "p10"), { recursive: true });
+    await expect(copyOwn(cutout, into)).rejects.toBeInstanceOf(Refused);
+    expect(existsSync(into)).toBe(false);
+    expect(kept()).toBe("kept");
+  });
+
+  it("a cut-out of Auto's own is taken as made and copied", async () => {
+    const made = await Work.create(work, state());
+    const p = { start: 1, end: 2.5 } as Placed;
+    const cutout = join(work, `cutout-${span(p)}.webm`);
+    writeFileSync(cutout, "webm");
+    expect(hasCutout(made, p)).toBe(true);
+    await copyOwn(cutout, join(work, "matte.webm"));
+    expect(readFileSync(join(work, "matte.webm"), "utf8")).toBe("webm");
+  });
+
+  it.each(["layout-shots/p10.held.jpg", "loop-shots/p10-1/p10.0.raw.jpg"])(
+    "a page picture taken at %s replaces a link there",
+    async (name) => {
+      const shot = join(work, name);
+      mkdirSync(join(shot, ".."), { recursive: true });
+      symlinkSync(join(outside, "kept.txt"), shot);
+      await writeOver(shot, new Uint8Array([0xff, 0xd8, 0xff]));
+      expect(kept()).toBe("kept");
+      expect(readFileSync(shot)).toEqual(Buffer.from([0xff, 0xd8, 0xff]));
+    },
+  );
+
+  it("a clocks folder that is a link is refused, nothing written beneath it", async () => {
+    const made = await Work.create(work, state());
+    symlinkSync(outside, join(work, "clocks"));
+    await expect(made.startedAt("loop p10")).rejects.toBeInstanceOf(Refused);
+    expect(readdirSync(outside)).toEqual(["kept.txt"]);
+  });
+
+  it("a frame-cache file that is a link is replaced, its target untouched", async () => {
+    const frames = join(work, "frames");
+    keepFramesIn(frames);
+    try {
+      await readOnce(["moment"], async () => ({ made: 1 }));
+      const [name = ""] = readdirSync(frames);
+      rmSync(join(frames, name));
+      symlinkSync(join(outside, "kept.txt"), join(frames, name));
+      expect(await readOnce(["moment"], async () => ({ made: 2 }))).toEqual({ made: 2 });
+      expect(kept()).toBe("kept");
+      expect(readFileSync(join(frames, name), "utf8")).toBe('{"made":2}');
+    } finally {
+      keepFramesIn(null);
+    }
+  });
+
+  it("a frames folder that is a link is refused, nothing written beneath it", async () => {
+    symlinkSync(outside, join(work, "frames"));
+    keepFramesIn(join(work, "frames"));
+    try {
+      await expect(readOnce(["moment"], async () => 1)).rejects.toBeInstanceOf(Refused);
+      expect(readdirSync(outside)).toEqual(["kept.txt"]);
+    } finally {
+      keepFramesIn(null);
+    }
+  });
+
+  it("a mailbox needs folder that is a link is refused, nothing written beneath it", async () => {
+    mkdirSync(join(work, "mailbox"));
+    symlinkSync(outside, join(work, "mailbox", "needs"));
+    const box = new Mailbox(join(work, "mailbox"), project);
+    await expect(box.need("cutout", "p10", {})).rejects.toBeInstanceOf(Refused);
+    expect(readdirSync(outside)).toEqual(["kept.txt"]);
+  });
+
+  it.skipIf(!findFFmpeg())(
+    "a cut-out trimmed onto a name holding a link replaces the link",
+    async () => {
+      const source = join(work, "source.webm");
+      execFileSync(findFFmpeg() ?? "ffmpeg", [
+        ...["-v", "error", "-f", "lavfi", "-i", "color=c=black:s=32x32:r=30:d=1"],
+        ...["-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p", source],
+      ]);
+      const into = join(work, "cutout-0-0.5.webm");
+      symlinkSync(join(outside, "kept.txt"), into);
+      await cutPart(source, 0, 0, 0.5, into);
+      expect(kept()).toBe("kept");
+      expect([...readFileSync(into).subarray(0, 4)]).toEqual([0x1a, 0x45, 0xdf, 0xa3]);
+    },
+    60_000,
+  );
+
   it("a project file replaces a link at its name and is refused under a linked folder", async () => {
     mkdirSync(join(project, "compositions"));
     const page = join(project, "compositions", "auto-p1.html");
@@ -345,6 +454,8 @@ describe.skipIf(process.platform === "win32")("Auto never writes through a link"
     const made = await Work.create(work, state());
     await made.write("plan-ask.json", "{}");
     await made.noted({ k: "note" });
-    expect((await Work.open(work, undefined, project)).state.project).toBe(project);
+    expect((await Work.open(work, undefined, project, state().library)).state.project).toBe(
+      project,
+    );
   });
 });

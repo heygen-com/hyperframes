@@ -153,7 +153,6 @@ describe("preflightCompositionAssetMediaTypes", () => {
 
   it.each([
     { name: "image under video", input: { videoSrc: "extensionless-still" }, detected: "image" },
-    { name: "audio under video", input: { videoSrc: "extensionless-audio" }, detected: "audio" },
     { name: "video under image", input: { imageSrc: "extensionless-video" }, detected: "video" },
     { name: "audio under image", input: { imageSrc: "extensionless-audio" }, detected: "audio" },
     { name: "image under audio", input: { audioSrc: "extensionless-still" }, detected: "image" },
@@ -182,6 +181,20 @@ describe("preflightCompositionAssetMediaTypes", () => {
     expect((caught as Error).message).not.toContain("video-element");
     expect((caught as Error).message).not.toContain("audio-element");
     expect((caught as Error).message).not.toContain("image-element");
+  });
+
+  // fails without the fix: it failed as "audio under video", so an export with an audio-only .mov placed as a video
+  // failed though its preview played the sound.
+  it("takes a video with no picture out of the video list and keeps its sound", async () => {
+    const assets = composition({
+      videoSrc: "extensionless-audio",
+      audioSrc: "extensionless-audio",
+    });
+    await expect(
+      preflightCompositionAssetMediaTypes({ projectDir, compiledDir, composition: assets }),
+    ).resolves.toBeUndefined();
+    expect(assets.videos).toEqual([]);
+    expect(assets.audios.map((audio) => audio.id)).toEqual(["audio-element"]);
   });
 
   it("catches the zero-video image-probe shape before extraction", async () => {
@@ -320,7 +333,7 @@ describe("preflightCompositionAssetMediaTypes", () => {
   it("re-probes a path after its media contents are replaced", async () => {
     const mutablePath = join(projectDir, "mutable-media");
     const signal = new AbortController().signal;
-    copyFileSync(audioPath, mutablePath);
+    copyFileSync(stillPath, mutablePath);
     await expect(run({ videoSrc: "mutable-media" }, signal)).rejects.toMatchObject({
       code: ASSET_MEDIA_TYPE_MISMATCH,
       retryable: false,

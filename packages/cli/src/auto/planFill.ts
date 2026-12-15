@@ -51,7 +51,7 @@ export interface Fill {
   newCutouts?: boolean;
 }
 
-/** Whether `id` on `start` to `end` keeps 60 s from each other row of it, as the plan check counts. */
+/** Whether `id` on `start` to `end` keeps `AGAIN_SECONDS` from each other row of it, as the plan check counts. */
 export const apartFrom = (rows: JsonObject[], id: string, start: number, end: number): boolean =>
   rows.every(
     (r) =>

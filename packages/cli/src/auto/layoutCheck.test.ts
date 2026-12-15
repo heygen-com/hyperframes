@@ -49,6 +49,28 @@ describe("findingsOf", () => {
     ]);
   });
 
+  it("keeps no selector that holds markup, whatever the page reported", () => {
+    const named = '[data-layout-name="</style><script>go()</script>"]';
+    const found = findingsOf("p7", 3, [
+      issue({
+        code: "text_occluded",
+        severity: "error",
+        sourceFile: "compositions/auto-p7.html",
+        text: "5",
+        containerSelector: named,
+        coveredFraction: 1,
+      }),
+      issue({
+        code: "canvas_overflow",
+        sourceFile: "compositions/auto-p7.html",
+        text: "6",
+        selector: `div${named}`,
+      }),
+    ]);
+    expect(found.map((one) => one.code)).toEqual(["occluded", "out_of_place"]);
+    expect(found.map((one) => one.selector)).toEqual([undefined, undefined]);
+  });
+
   it("leaves text a template tucks partly behind something, and anything behind the person's cut-out", () => {
     const tucked = issue({
       code: "text_occluded",

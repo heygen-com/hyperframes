@@ -48,9 +48,11 @@ import {
   type CaptureOptions,
   type CapturePerfSummary,
   type CaptureSession,
+  type CaptureOverrides,
   type EngineConfig,
   type ParallelWorkerPhaseDiagnostic,
   type StreamingEncoder,
+  type VideoEncoderSettings,
   DrawElementVerificationError,
   captureFrameToBuffer,
   captureFrameToBufferPipelined,
@@ -60,8 +62,10 @@ import {
   closeCaptureSession,
   createCaptureSession,
   createFrameReorderBuffer,
+  createOrderedFrameDrainQueue,
   distributeFrames,
   distributeFramesInterleaved,
+  resolveInterleaveBlockSize,
   executeParallelCapture,
   getCapturePerfSummary,
   retainCapturePerf,
@@ -71,6 +75,10 @@ import {
   completeDeferredDrawElementInit,
   initializeSession,
   prepareCaptureSessionForReuse,
+  PageScriptBusyError,
+  sessionFailure,
+  createStallClock,
+  isPageScriptBusyError,
 } from "@hyperframes/engine";
 import type { FileServerHandle } from "../../fileServer.js";
 import type { ProducerLogger } from "../../../logger.js";
@@ -82,11 +90,20 @@ import {
   pushWorkerPageErrors,
   withWorkerPageErrors,
 } from "../perfSummary.js";
-import { createStallClock } from "../stallClock.js";
 import type { OpenStallAttempt } from "../observability.js";
 import { spawnCaptureEncoder } from "./captureEncoder.js";
 import { ensureFrameWritten } from "./captureHdrFrameShared.js";
-import { reportEncodeProgress, reportFrameProgress, reportWorkerStartup } from "../shared.js";
+import {
+  createParallelSegmentEncoderPool,
+  shouldUseParallelSegmentEncoders,
+  type ParallelSegmentPool,
+} from "./parallelSegmentEncoders.js";
+import {
+  reportEncodeProgress,
+  reportFrameProgress,
+  reportWorkerStartup,
+  streamingCaptureProgress,
+} from "../shared.js";
 import { encoderFailureError } from "../encoderInterruption.js";
 import type { SdrStreamingCapturePlan } from "../capturePlan.js";
 
@@ -120,12 +137,13 @@ const STALL_ADVICE =
  * call. The two are distinct field signatures and stay distinguishable.
  */
 /** A pool failure with the probe session's console (and the failure's own page errors) attached. */
-function poolFailure(error: unknown, probeSession: CaptureSession | null) {
-  return wrapCaptureStageError(error, probeSession?.browserConsoleBuffer ?? []);
+function poolFailure(error: unknown, probeConsole: string[]) {
+  return wrapCaptureStageError(error, probeConsole);
 }
 
 class ParallelCaptureStallError extends Error {
   readonly variant: "drain" | "pool";
+  readonly stallMs: number;
 
   constructor(args: {
     variant: "drain" | "pool";
@@ -146,6 +164,7 @@ class ParallelCaptureStallError extends Error {
     );
     this.name = "ParallelCaptureStallError";
     this.variant = args.variant;
+    this.stallMs = args.stallTimeoutMs;
   }
 }
 
@@ -192,7 +211,14 @@ function captureModeLabel(mode: CaptureSession["captureMode"]): string {
   return "screenshot";
 }
 
-export type StalledSession = { captureMode: CaptureSession["captureMode"]; captureStep?: string };
+export type StalledSession = {
+  captureMode: CaptureSession["captureMode"];
+  captureStep?: string;
+  page?: Pick<CaptureSession["page"], "evaluate">;
+};
+
+/** How long a stalled page has to answer a trivial script before its own script counts as the stall. */
+const PAGE_ANSWER_MS = 2_000;
 
 export const OPENING_CAPTURE_SESSION: StalledSession = {
   captureMode: "screenshot",
@@ -275,24 +301,50 @@ export function raceAgainstStall<T>(
       if (settled) return;
       settled = true;
       cleanup();
+      const { session, stallTimeoutMs, frameIndex, totalFrames } = input;
       reject(
         signal?.aborted
           ? abortError()
-          : new SequentialCaptureStallError(
-              input.session,
-              input.stallTimeoutMs,
-              input.frameIndex,
-              input.totalFrames,
-            ),
+          : answered
+            ? new SequentialCaptureStallError(session, stallTimeoutMs, frameIndex, totalFrames)
+            : new PageScriptBusyError(stallTimeoutMs, {
+                frameIndex,
+                totalFrames,
+                step: session.captureStep,
+                setting: "HF_DE_STALL_MS",
+              }),
       );
     };
     signal?.addEventListener("abort", onAbort, { once: true });
     const deadline = Math.max(0, deadlineMs);
-    let wait = Math.min(deadline, DE_STALL_POLL_MS);
+    // The page is asked PAGE_ANSWER_MS before the deadline, so the stall is named on time.
+    const askAt = input.session.page
+      ? Math.max(0, deadline - PAGE_ANSWER_MS)
+      : Number.POSITIVE_INFINITY;
+    let answered = !input.session.page;
+    let asked = false;
+    let askedAt = Number.POSITIVE_INFINITY;
+    const ask = () => {
+      asked = true;
+      askedAt = performance.now();
+      const done = () => void (answered = true);
+      input.session.page?.evaluate(() => true).then(done, done);
+    };
+    const nextWait = (idle: number) =>
+      Math.min((asked ? deadline : Math.min(askAt, deadline)) - idle, DE_STALL_POLL_MS);
+    if (askAt === 0) ask();
+    let wait = nextWait(0);
     const look = () => {
       const idle = clock.idle(wait);
-      if (idle >= deadline) return trip();
-      wait = Math.min(deadline - idle, DE_STALL_POLL_MS);
+      if (!asked && idle >= askAt) ask();
+      if (idle >= deadline) {
+        // A page asked late still gets its full PAGE_ANSWER_MS before it is called busy.
+        const left = answered ? 0 : PAGE_ANSWER_MS - (performance.now() - askedAt);
+        if (left <= 0) return trip();
+        timer = setTimeout(trip, left);
+        return;
+      }
+      wait = nextWait(idle);
       timer = setTimeout(look, wait);
     };
     timer = setTimeout(look, wait);
@@ -388,6 +440,8 @@ export interface CaptureStreamingStageInput {
   dedupPerfs: CapturePerfSummary[];
   observedModes?: ObservedCaptureModes;
   openAttempt?: OpenStallAttempt;
+  knownBrowserRssMb?: number;
+  knownSoftwareGpuVerified?: boolean;
 }
 
 /** Drain-side safety-net counters for the worker-encode loop (telemetry). */
@@ -406,6 +460,7 @@ export type CaptureStreamingStageResult =
       /** Wall-clock ms for the encode phase (overlapped with capture; from the encoder's own report). */
       encodeMs: number;
       encoderDrainWaitMs?: number;
+      videoEncoder: VideoEncoderSettings | undefined;
       probeSession: CaptureSession | null;
       lastBrowserConsole: string[];
       workerCount: number;
@@ -434,8 +489,9 @@ function createDrainFrameGuard(args: {
   log: CaptureStreamingStageInput["log"];
   stats: DeDrainStats;
   frameTime: (i: number) => number;
+  overrides: CaptureOverrides | undefined;
 }): (session: CaptureSession, idx: number, buf: Buffer) => Promise<Buffer> {
-  const { log, stats, frameTime } = args;
+  const { log, stats, frameTime, overrides } = args;
   //
   // 1. Blank guard (worker-path analogue of the serial-path guard in
   //    frameCapture): drawElement intermittently returns an anomalously small
@@ -458,11 +514,11 @@ function createDrainFrameGuard(args: {
   // Single-sourced clamp (psnr.ts) so the disk and streaming verify paths can
   // never apply different PSNR floors to the same composition. The warn stays
   // here because only this path has a logger in scope.
-  const verifyMinDb = resolveDeVerifyMinDb();
-  const rawEnv = process.env.HF_DE_VERIFY_MIN_DB;
-  if (rawEnv !== undefined && Number(rawEnv) !== verifyMinDb) {
+  const verifyMinDb = resolveDeVerifyMinDb(overrides?.verifyMinDb);
+  const requested = overrides?.verifyMinDb;
+  if (requested !== undefined && requested !== verifyMinDb) {
     log.warn(`[Render] HF_DE_VERIFY_MIN_DB out of range [10,60]; using ${verifyMinDb}`, {
-      raw: rawEnv,
+      raw: requested,
     });
   }
   const sizes: number[] = [];
@@ -477,7 +533,7 @@ function createDrainFrameGuard(args: {
   };
   let acceptedSmall: Buffer | null = null;
   return async (session: CaptureSession, idx: number, buf: Buffer): Promise<Buffer> => {
-    if (process.env.HF_FORCE_DRAWELEMENT !== "1") {
+    if (overrides?.forceDrawElement !== true) {
       const floor = blankFloor();
       if (floor > 0 && buf.length < floor && acceptedSmall?.equals(buf)) {
         stats.blankSuspects += 1;
@@ -615,7 +671,12 @@ async function runWorkerEncodePipelineLoop(
   type Pending = { idx: number; encodeResult: Promise<Buffer>; trusted?: boolean };
   let prev: Pending | null = null;
   const frameTime = (i: number) => (i * job.config.fps.den) / job.config.fps.num;
-  const guard = createDrainFrameGuard({ log, stats, frameTime });
+  const guard = createDrainFrameGuard({
+    log,
+    stats,
+    frameTime,
+    overrides: session.config?.captureOverrides,
+  });
   // Drain-time self-verification checks drawElement frames against a pre-injection screenshot;
   // a screenshot-session frame is that ground truth already.
   const guardFrame = (item: Pending, buf: Buffer): Promise<Buffer> =>
@@ -666,7 +727,7 @@ async function runWorkerEncodePipelineLoop(
     reportFrameProgress(
       job,
       `Streaming frame ${prev.idx + 1}/${totalFrames}`,
-      Math.round(25 + ((prev.idx + 1) / totalFrames) * 55),
+      streamingCaptureProgress(prev.idx + 1, totalFrames),
       onProgress,
       prev.idx + 1,
       totalFrames,
@@ -695,7 +756,7 @@ async function runWorkerEncodePipelineLoop(
       reportFrameProgress(
         job,
         `Streaming frame ${item.idx + 1}/${totalFrames}`,
-        Math.round(25 + ((item.idx + 1) / totalFrames) * 55),
+        streamingCaptureProgress(item.idx + 1, totalFrames),
         onProgress,
         item.idx + 1,
         totalFrames,
@@ -703,7 +764,7 @@ async function runWorkerEncodePipelineLoop(
     }
   };
   if (batchN > 1 && !session.onBeforeCapture) {
-    const boundarySS = process.env.HF_FAST_CAPTURE_BOUNDARY_SS === "true";
+    const boundarySS = session.config?.captureOverrides?.boundaryScreenshots === true;
     const batchable = (f: number) =>
       !session.staticFrames?.has(f) &&
       !(boundarySS && session.clipBoundaryFrames?.has(f)) &&
@@ -826,36 +887,61 @@ export async function runCaptureStreamingStage(
   const captureCfg: EngineConfig =
     cfg.forceScreenshot === forceScreenshot ? cfg : { ...cfg, forceScreenshot };
 
+  const createSegmentPool = (workers: number) =>
+    createParallelSegmentEncoderPool({
+      segmentDir: join(workDir, "parallel-segments"),
+      extension: outputFormat,
+      workerCount: workers,
+      totalFrames,
+      encoderOptions: streamingEncoderOptions,
+      abortSignal,
+      cfg,
+    });
+  let segmentPool: ParallelSegmentPool | null = shouldUseParallelSegmentEncoders({
+    outputFormat,
+    workerCount,
+    totalFrames,
+    useDrawElement: cfg.useDrawElement === true,
+    enabled: cfg.captureOverrides?.parallelWebmSegments,
+  })
+    ? createSegmentPool(workerCount)
+    : null;
+  // Parallel segment encoders own contiguous per-worker slices, so interleaved
+  // distribution only applies when workers share a single ordered encoder.
+  const deParallelStream =
+    !segmentPool && (forceParallelStream === true || process.env.HF_DE_PARALLEL_STREAM === "true");
+  let segmentPoolClosed = false;
+
   let streamingEncoder: StreamingEncoder | null = null;
   let streamingEncoderClosed = false;
   input.openAttempt?.();
 
-  try {
-    streamingEncoder = await spawnCaptureEncoder(
-      videoOnlyPath,
-      streamingEncoderOptions,
-      abortSignal,
-      cfg,
-    );
-    assertNotAborted();
-  } catch (err) {
-    if (abortSignal?.aborted) {
-      if (streamingEncoder && !streamingEncoderClosed) {
-        await (streamingEncoder as StreamingEncoder).close().catch(() => {});
-        streamingEncoderClosed = true;
+  if (!segmentPool) {
+    try {
+      streamingEncoder = await spawnCaptureEncoder(
+        videoOnlyPath,
+        streamingEncoderOptions,
+        abortSignal,
+        cfg,
+      );
+      assertNotAborted();
+    } catch (err) {
+      if (abortSignal?.aborted) {
+        if (streamingEncoder && !streamingEncoderClosed) {
+          await (streamingEncoder as StreamingEncoder).close().catch(() => {});
+          streamingEncoderClosed = true;
+        }
+        throw err;
       }
-      throw err;
+      log.warn("[Render] Streaming encoder spawn failed; falling back to disk-frame encode.", {
+        error: err instanceof Error ? err.message : String(err),
+        outputFormat,
+        workerCount,
+        durationSeconds: job.duration,
+      });
+      return { success: false };
     }
-    log.warn("[Render] Streaming encoder spawn failed; falling back to disk-frame encode.", {
-      error: err instanceof Error ? err.message : String(err),
-      outputFormat,
-      workerCount,
-      durationSeconds: job.duration,
-    });
-    return { success: false };
   }
-
-  const currentEncoder: StreamingEncoder = streamingEncoder;
 
   try {
     // ── Streaming capture + encode (Stage 4 absorbs Stage 5) ──────────
@@ -864,6 +950,12 @@ export async function runCaptureStreamingStage(
     const reorderBuffer = createFrameReorderBuffer(0, totalFrames);
 
     if (workerCount > 1) {
+      if (probeSession) {
+        captureBeyondViewport = probeSession.options.captureBeyondViewport;
+        lastBrowserConsole = probeSession.browserConsoleBuffer;
+        await closeCaptureSession(probeSession);
+        probeSession = null;
+      }
       // Parallel capture → streaming encode
       // HF_DE_PARALLEL_STREAM (manual opt-in) / forceParallelStream (router):
       // interleaved distribution — worker i takes frames i, i+N, i+2N… so the
@@ -871,8 +963,6 @@ export async function runCaptureStreamingStage(
       // lockstep instead of serializing behind contiguous ranges (see
       // distributeFramesInterleaved). Each worker runs the depth-2 pipelined
       // drawElement produce when its session initialized in drawelement mode.
-      const deParallelStream =
-        forceParallelStream === true || process.env.HF_DE_PARALLEL_STREAM === "true";
 
       // Drain-time safety net for parallel drawElement frames: the SAME
       // blank-guard + PSNR self-verify the sequential worker-encode drain
@@ -904,6 +994,7 @@ export async function runCaptureStreamingStage(
         log,
         stats: parallelStats,
         frameTime: (i: number) => (i * job.config.fps.den) / job.config.fps.num,
+        overrides: cfg.captureOverrides,
       });
       let parallelGuardRan = false;
       let writtenFrames = 0;
@@ -912,46 +1003,71 @@ export async function runCaptureStreamingStage(
       let memoryRetryUsed = false;
       let workerResults: Awaited<ReturnType<typeof executeParallelCapture>>;
       for (;;) {
-        const parallelReorder = createFrameReorderBuffer(resumeFrom, totalFrames);
+        const remainingFrames = totalFrames - resumeFrom;
+        const blockSize = deParallelStream
+          ? resolveInterleaveBlockSize(remainingFrames, workerCount)
+          : 1;
         const tasks = deParallelStream
-          ? distributeFramesInterleaved(totalFrames - resumeFrom, workerCount, workDir, resumeFrom)
-          : distributeFrames(totalFrames - resumeFrom, workerCount, workDir, resumeFrom);
-        // The first guard or write failure aborts the reorder buffer so parked peers reject, not
+          ? distributeFramesInterleaved(
+              remainingFrames,
+              workerCount,
+              workDir,
+              resumeFrom,
+              blockSize,
+            )
+          : distributeFrames(remainingFrames, workerCount, workDir, resumeFrom);
+        // The first guard or write failure aborts the drain queue so parked peers reject, not
         // deadlock.
         let parallelDrainError: Error | null = null;
-        const onFrameBuffer = async (
-          frameIndex: number,
-          buffer: Buffer,
-          workerSession: CaptureSession,
-        ): Promise<void> => {
-          try {
-            if (deParallelStream && workerSession.captureMode === "drawelement") {
-              parallelGuardRan = true;
-              buffer = await parallelGuard(workerSession, frameIndex, buffer);
-            }
-            await parallelReorder.waitForFrame(frameIndex);
-            ensureFrameWritten(await currentEncoder.writeFrame(buffer), frameIndex, currentEncoder);
-            parallelReorder.advanceTo(frameIndex + 1);
-            writtenFrames = frameIndex + 1;
-          } catch (err) {
-            const e = err instanceof Error ? err : new Error(String(err));
-            if (!parallelDrainError) {
-              parallelDrainError = e;
-              parallelReorder.abort(e);
-            }
-            throw e;
-          }
-        };
-
-        // Stall watchdog on its own controller, so a trip is not read as a cancel; armed by first
-        // progress.
-        // A trip aborts the reorder buffer so peers parked in waitForFrame reject.
         const captureLabel = input.parallelCaptureLabel ?? "worker";
         let watchdogArmed = false;
         const stallController = new AbortController();
         const stallTimeoutMs = resolveCaptureStallTimeoutMs();
         let lastCapturedFrames = 0;
         const quiet = createStallClock();
+        const parallelQueue = createOrderedFrameDrainQueue({
+          startFrame: resumeFrom,
+          endFrame: totalFrames,
+          maxBufferedFrames: Math.max(workerCount * blockSize * 2, workerCount * 4, 16),
+          maxBufferedBytes: 64 * 1024 * 1024,
+          writeFrame: async (frameIndex, buffer) => {
+            const encoder = streamingEncoder!;
+            ensureFrameWritten(await encoder.writeFrame(buffer), frameIndex, encoder);
+            writtenFrames = frameIndex + 1;
+            quiet.reset();
+          },
+          onError: (e) => {
+            if (!parallelDrainError) parallelDrainError = e;
+            stallController.abort(e);
+          },
+        });
+        const onFrameBuffer = async (
+          frameIndex: number,
+          buffer: Buffer,
+          workerSession: CaptureSession,
+        ): Promise<void> => {
+          try {
+            if (segmentPool) {
+              await segmentPool.writeFrame(workerSession, frameIndex, buffer);
+              quiet.reset();
+              return;
+            }
+            if (deParallelStream && workerSession.captureMode === "drawelement") {
+              parallelGuardRan = true;
+              buffer = await parallelGuard(workerSession, frameIndex, buffer);
+            }
+            await parallelQueue.enqueue(frameIndex, buffer);
+          } catch (err) {
+            const e = err instanceof Error ? err : new Error(String(err));
+            if (!parallelDrainError) {
+              parallelDrainError = e;
+              if (segmentPool) stallController.abort(e);
+              else parallelQueue.abort(e);
+            }
+            throw e;
+          }
+        };
+
         const workerPhases = new Map<number, string>();
         const phaseDetail = (phase: ParallelWorkerPhaseDiagnostic) =>
           `phase=${phase.phase} frame=${phase.frameIndex ?? "n/a"} step=${phase.readStep?.() ?? "n/a"} ` +
@@ -980,8 +1096,8 @@ export async function runCaptureStreamingStage(
             totalFrames,
             phaseSummary: phaseSummary(),
           });
-          parallelReorder.abort(stallErr);
-          stallController.abort();
+          parallelQueue.abort(stallErr);
+          stallController.abort(stallErr);
         };
         const pollMs = Math.min(budget(), DE_STALL_POLL_MS);
         const stallTimer = setInterval(() => {
@@ -1027,11 +1143,10 @@ export async function runCaptureStreamingStage(
               }
               const doneFrames = resumeFrom + progress.capturedFrames;
               job.framesRendered = doneFrames;
-              const frameProgress = doneFrames / totalFrames;
               reportFrameProgress(
                 job,
                 `Streaming frame ${doneFrames}/${totalFrames} (${workerCount} workers)`,
-                Math.round(25 + frameProgress * 55),
+                streamingCaptureProgress(doneFrames, totalFrames),
                 onProgress,
                 doneFrames,
                 totalFrames,
@@ -1048,20 +1163,33 @@ export async function runCaptureStreamingStage(
               onWorkerFailure: (failure) => {
                 if (parallelDrainError) return;
                 parallelDrainError = failure;
-                parallelReorder.abort(failure);
+                if (segmentPool) stallController.abort(failure);
+                else parallelQueue.abort(failure);
               },
+              knownBrowserRssMb: memoryRetryUsed ? undefined : input.knownBrowserRssMb,
+              knownSoftwareGpuVerified: memoryRetryUsed
+                ? undefined
+                : input.knownSoftwareGpuVerified,
             },
           );
+          if (!segmentPool) await parallelQueue.flush();
         } catch (err) {
           input.observedModes?.addPool(err);
+          // A stall check that found a worker's page not answering stops on the page's verdict, not a resume.
+          if (stalled && abortSignal?.aborted !== true && isPageScriptBusyError(err))
+            throw poolFailure(err, lastBrowserConsole);
           // A wedged worker loses nothing already written: fresh workers continue from the first
-          // unwritten frame. A stall before any new frame landed falls through.
+          // unwritten frame. A stall before any new frame landed or while FFmpeg itself is blocked
+          // writing falls through.
           if (
+            !segmentPool &&
             stalled &&
             abortSignal?.aborted !== true &&
+            !parallelQueue.isWriting() &&
             writtenFrames > resumeFrom &&
             resumes < STALL_RESUMES_BEFORE_FALLBACK
           ) {
+            await parallelQueue.waitForInFlightWrite();
             log.warn("[Render] Parallel capture stalled; resuming from the first unwritten frame", {
               resumeFrom: writtenFrames,
               totalFrames,
@@ -1081,27 +1209,34 @@ export async function runCaptureStreamingStage(
           const fitWorkers =
             memoryStop && !memoryRetryUsed ? captureMemoryRetryWorkers(stop) : undefined;
           if (workerCount > 1 && fitWorkers !== undefined) {
+            if (segmentPool) {
+              await segmentPool.abortAll();
+            } else {
+              await parallelQueue.waitForInFlightWrite();
+            }
             memoryRetryUsed = true;
             const nextWorkers = Math.min(fitWorkers, workerCount - 1);
             log.warn(
-              "[Render] Capture stopped before memory ran out; resuming from the first unwritten frame with fewer workers.",
+              segmentPool
+                ? "[Render] Capture stopped before memory ran out; restarting from frame 0 with fewer workers."
+                : "[Render] Capture stopped before memory ran out; resuming from the first unwritten frame with fewer workers.",
               { fromWorkers: workerCount, toWorkers: nextWorkers, resumeFrom: writtenFrames },
             );
             workerCount = nextWorkers;
             resumeFrom = writtenFrames;
+            if (segmentPool) segmentPool = createSegmentPool(nextWorkers);
             continue;
           }
           if (memoryStop && memoryRetryUsed) {
-            const failure = poolFailure(stop, probeSession);
+            const failure = poolFailure(stop, lastBrowserConsole);
             if (failure instanceof CaptureStageError) failure.memoryRetryUsed = true;
             throw failure;
           }
           // Surface the TYPED drain error (DrawElementVerificationError) so the
           // orchestrator's verify-retry handler recognizes it — the worker pool
           // flattens worker errors into a plain message string.
-          if (parallelDrainError) throw poolFailure(parallelDrainError, probeSession);
-          // A watchdog trip rejects the pool with a generic string; replace it with the typed stall
-          // error.
+          if (parallelDrainError) throw poolFailure(parallelDrainError, lastBrowserConsole);
+          // A watchdog trip rejects the pool with a generic string; replace it with the typed stall error.
           if (stalled && abortSignal?.aborted !== true) {
             throw new ParallelCaptureStallError({
               variant: "pool",
@@ -1112,12 +1247,12 @@ export async function runCaptureStreamingStage(
               phaseSummary: phaseSummary(),
             });
           }
-          throw poolFailure(err, probeSession);
+          throw poolFailure(err, lastBrowserConsole);
         } finally {
           clearInterval(stallTimer);
           attemptSignal?.removeEventListener("abort", cancelOrStall);
         }
-        if (parallelDrainError) throw poolFailure(parallelDrainError, probeSession);
+        if (parallelDrainError) throw poolFailure(parallelDrainError, lastBrowserConsole);
         break;
       }
       pushWorkerDedupPerfs(workerResults, dedupPerfs);
@@ -1128,12 +1263,6 @@ export async function runCaptureStreamingStage(
         deDrainStats = parallelStats;
       }
 
-      if (probeSession) {
-        captureBeyondViewport = probeSession.options.captureBeyondViewport;
-        lastBrowserConsole = probeSession.browserConsoleBuffer;
-        await closeCaptureSession(probeSession);
-        probeSession = null;
-      }
       lastBrowserConsole = withWorkerPageErrors(lastBrowserConsole, workerPageErrors);
     } else {
       // Sequential capture → streaming encode
@@ -1220,7 +1349,7 @@ export async function runCaptureStreamingStage(
               session,
               totalFrames,
               job,
-              currentEncoder,
+              streamingEncoder!,
               reorderBuffer,
               assertNotAborted,
               onProgress,
@@ -1245,7 +1374,7 @@ export async function runCaptureStreamingStage(
             );
           } else {
             const stallTimeoutMs = resolveCaptureStallTimeoutMs();
-            const verifyMinDb = resolveDeVerifyMinDb();
+            const verifyMinDb = resolveDeVerifyMinDb(cfg.captureOverrides?.verifyMinDb);
             let lastProgressAt = Date.now();
             for (let i = resume.from; i < totalFrames; i++) {
               assertNotAborted();
@@ -1264,15 +1393,15 @@ export async function runCaptureStreamingStage(
               );
               await verifyDrawElementSample(session, i, buffer, { log, verifyMinDb });
               await reorderBuffer.waitForFrame(i);
-              ensureFrameWritten(await currentEncoder.writeFrame(buffer), i, currentEncoder);
+              const encoder = streamingEncoder!;
+              ensureFrameWritten(await encoder.writeFrame(buffer), i, encoder);
               input.observedModes?.frame(session.captureMode);
               reorderBuffer.advanceTo(i + 1);
               job.framesRendered = i + 1;
               resume.written = i + 1;
               lastProgressAt = Date.now();
 
-              const frameProgress = (i + 1) / totalFrames;
-              const progress = 25 + frameProgress * 55;
+              const progress = streamingCaptureProgress(i + 1, totalFrames);
 
               // Keep status cadence identical to disk sequential capture; the
               // capture error wrapper below must remain separate from finally so it
@@ -1294,7 +1423,8 @@ export async function runCaptureStreamingStage(
           // This must mirror disk capture: catch wraps the original failure with
           // browser diagnostics, finally only handles cleanup.
           // fallow-ignore-next-line code-duplication
-        } catch (error) {
+        } catch (caught) {
+          const error = sessionFailure(session, caught);
           lastBrowserConsole = session.browserConsoleBuffer;
           if (!resumesAfterStall(error, abortSignal, resume, resumes)) {
             throw wrapCaptureStageError(error, lastBrowserConsole);
@@ -1320,10 +1450,20 @@ export async function runCaptureStreamingStage(
 
     // Close encoder and get result
     const encodeFrom = job.progress;
-    const encodeResult = await currentEncoder.close((frames) =>
-      reportEncodeProgress(job, frames, totalFrames, onProgress, encodeFrom),
-    );
-    streamingEncoderClosed = true;
+    const encodeResult = segmentPool
+      ? await (async () => {
+          segmentPoolClosed = true;
+          return segmentPool.finalize(videoOnlyPath, totalFrames, (frames) =>
+            reportEncodeProgress(job, frames, totalFrames, onProgress, encodeFrom),
+          );
+        })()
+      : await (async () => {
+          const result = await streamingEncoder!.close((frames) =>
+            reportEncodeProgress(job, frames, totalFrames, onProgress, encodeFrom),
+          );
+          streamingEncoderClosed = true;
+          return result;
+        })();
     assertNotAborted();
 
     if (!encodeResult.success) {
@@ -1335,6 +1475,7 @@ export async function runCaptureStreamingStage(
       success: true,
       encodeMs: encodeResult.durationMs,
       encoderDrainWaitMs: encodeResult.drainWaitMs,
+      videoEncoder: encodeResult.encoder,
       probeSession,
       lastBrowserConsole,
       workerCount,
@@ -1347,6 +1488,15 @@ export async function runCaptureStreamingStage(
     // the ffmpeg subprocess would otherwise leak. close() is idempotent so
     // this is safe to call alongside the success-path close — we just gate
     // on the flag to avoid redundant work.
+    if (segmentPool && !segmentPoolClosed) {
+      try {
+        await segmentPool.abortAll();
+      } catch (err) {
+        log.warn("segmentPool defensive abort failed", {
+          err: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
     if (streamingEncoder && !streamingEncoderClosed) {
       try {
         await streamingEncoder.close();

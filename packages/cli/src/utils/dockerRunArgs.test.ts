@@ -93,6 +93,17 @@ describe("buildDockerRunArgs", () => {
     );
   });
 
+  it("forwards the host's VP9 deadline and cpu-used into the container", () => {
+    const args = buildDockerRunArgs({
+      ...FIXED_INPUT,
+      hostEnv: { PRODUCER_VP9_DEADLINE: "realtime", PRODUCER_VP9_CPU_USED: "6" },
+      options: BASE,
+    });
+    const beforeImage = args.slice(0, args.indexOf(FIXED_INPUT.imageTag));
+    expect(beforeImage).toContain("PRODUCER_VP9_DEADLINE=realtime");
+    expect(beforeImage).toContain("PRODUCER_VP9_CPU_USED=6");
+  });
+
   it("tells the container its output reaches a terminal only when the host's stdout is one", () => {
     const flags = (hostStdoutIsTty?: boolean) =>
       buildDockerRunArgs({ ...FIXED_INPUT, hostStdoutIsTty, options: BASE }).slice(0, 4);

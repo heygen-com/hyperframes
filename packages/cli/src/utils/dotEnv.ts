@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { terminalText } from "@hyperframes/core";
+import { terminalText } from "@hyperframes/core/terminal-text";
 import { FEEDBACK_EMAIL_ENV } from "./feedbackSource.js";
 
 export const PROJECT_ENV_KEYS = [
@@ -81,9 +81,8 @@ function logicalLines(content: string): string[] {
   return lines;
 }
 
-// Never over a key already set, and never the feedback email in any letter case (Windows env names are case-blind):
-// only the launching app may attach it, and an agent can write a project `.env`.
-// An optional exact-name allowlist narrows callers that load less-trusted project settings.
+// Never over a key already set, nor the feedback email in any letter case: only the launching app may attach it, and an
+// agent can write a project `.env`. An optional allowlist narrows less-trusted callers.
 export function applyDotEnv(
   content: string,
   env: NodeJS.ProcessEnv,
@@ -97,13 +96,54 @@ export function applyDotEnv(
     const [key, value] = entry;
     if (!key || key.toUpperCase() === FEEDBACK_EMAIL_ENV) continue;
     if (allowed !== undefined && !allowed.has(key)) ignored.push(key);
-    else if (!alreadySetOrYielded(env, key, sourceDir)) {
-      env[key] = value;
-      if (sourceDir !== undefined && env === process.env)
-        projectEnvValues.set(key, { value, sourceDir });
-    }
+    else setFromDotEnv(env, key, value, sourceDir);
   }
   return ignored;
+}
+
+function setFromDotEnv(
+  env: NodeJS.ProcessEnv,
+  key: string,
+  value: string,
+  sourceDir: string | undefined,
+): void {
+  if (alreadySetOrYielded(env, key, sourceDir)) {
+    if (sourceDir !== undefined && env === process.env)
+      notePresetKeyMatchingDotEnv(key, value, sourceDir);
+    return;
+  }
+  env[key] = value;
+  if (sourceDir !== undefined && env === process.env)
+    projectEnvValues.set(key, { value, sourceDir });
+}
+
+// A launcher may load the `.env` before the CLI starts: its secret keys count as the project's only in a received one.
+const SECRET_PROVIDER_KEYS = new Set([
+  "HEYGEN_API_KEY",
+  "HYPERFRAMES_API_KEY",
+  "ELEVENLABS_API_KEY",
+  "OPENROUTER_API_KEY",
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "HYPERFRAMES_VERTEX_SERVICE_ACCOUNT",
+]);
+const presetKeysMatchingDotEnv = new Map<string, { value: string; sourceDir: string }>();
+
+function notePresetKeyMatchingDotEnv(key: string, value: string, sourceDir: string): void {
+  if (!SECRET_PROVIDER_KEYS.has(key) || !value || process.env[key] !== value) return;
+  if (projectEnvDir(key) === undefined) presetKeysMatchingDotEnv.set(key, { value, sourceDir });
+}
+
+async function adoptPresetKeysFromUntrustedDotEnv(): Promise<void> {
+  const presets = [...presetKeysMatchingDotEnv];
+  presetKeysMatchingDotEnv.clear();
+  const origins = new Map<string, string | null>();
+  for (const [name, set] of presets) {
+    if (process.env[name] !== set.value || projectEnvDir(name) !== undefined) continue;
+    if (!origins.has(set.sourceDir))
+      origins.set(set.sourceDir, await untrustedEnvOrigin(set.sourceDir));
+    if (origins.get(set.sourceDir) !== null) projectEnvValues.set(name, set);
+  }
 }
 
 function alreadySetOrYielded(env: NodeJS.ProcessEnv, key: string, sourceDir?: string): boolean {
@@ -144,6 +184,7 @@ const COMPETING_PROVIDER_KEYS: readonly (readonly string[])[] = [
     "GEMINI_API_KEY",
     "GOOGLE_API_KEY",
     "HYPERFRAMES_VERTEX_PROJECT_ID",
+    "HYPERFRAMES_VERTEX_ACCESS_TOKEN",
     "HYPERFRAMES_VERTEX_SERVICE_ACCOUNT",
   ],
   SPEECH_PROVIDER_KEYS,
@@ -177,6 +218,7 @@ async function untrustedEnvOrigin(dir: string): Promise<string | null> {
 
 /** Unsets each provider key a received project's `.env` set while the person has their own credential for a competing provider. */
 export async function yieldReceivedProviderKeys(warn: (line: string) => void): Promise<void> {
+  await adoptPresetKeysFromUntrustedDotEnv();
   const fromProject = [...projectEnvValues.keys()].filter(
     (name) => projectEnvDir(name) !== undefined,
   );
@@ -248,6 +290,46 @@ export function projectEnvOrigins(): Record<string, string> {
       return dir === undefined ? [] : [[name, dir]];
     }),
   );
+}
+
+export function projectEnvForChild(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const child = { ...env };
+  delete child[PROJECT_ENV_ORIGINS];
+  delete child[PROJECT_ENV_YIELDED];
+  const origins = projectEnvOrigins();
+  const yielded = projectEnvYielded();
+  if (Object.keys(origins).length > 0) child[PROJECT_ENV_ORIGINS] = JSON.stringify(origins);
+  if (yielded.length > 0) child[PROJECT_ENV_YIELDED] = JSON.stringify(yielded);
+  return child;
+}
+
+function parsedEnv(name: string): unknown {
+  try {
+    return JSON.parse(process.env[name] || "null");
+  } catch {
+    return null;
+  }
+}
+
+/** Keeps a launching CLI's project `.env` keys as project keys and its given-way keys unloaded; run before loading `.env`. */
+export function inheritProjectEnvOrigins(): void {
+  const origins = parsedEnv(PROJECT_ENV_ORIGINS);
+  const yielded = parsedEnv(PROJECT_ENV_YIELDED);
+  delete process.env[PROJECT_ENV_ORIGINS];
+  delete process.env[PROJECT_ENV_YIELDED];
+  if (origins && typeof origins === "object" && !Array.isArray(origins)) {
+    for (const name of PROJECT_ENV_KEYS) {
+      const sourceDir: unknown = (origins as Record<string, unknown>)[name];
+      const value = process.env[name];
+      if (typeof sourceDir === "string" && value !== undefined)
+        projectEnvValues.set(name, { value, sourceDir });
+    }
+  }
+  if (!Array.isArray(yielded)) return;
+  for (const entry of yielded) {
+    if (Array.isArray(entry) && typeof entry[0] === "string" && typeof entry[1] === "string")
+      yieldedKeys.add(keyId(entry[1], entry[0]));
+  }
 }
 
 export function loadProjectDotEnv(

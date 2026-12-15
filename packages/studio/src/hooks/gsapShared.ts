@@ -14,7 +14,7 @@ import {
   resolveTweenDuration,
 } from "../utils/globalTimeCompiler";
 import { toCompositionTime } from "../player/store/timelineElement";
-import { previewDocumentCopy, previewFrameOpaque } from "../player/lib/previewChannel";
+import { previewFrameOpaque, readPreviewDocumentCopy } from "../player/lib/previewChannel";
 import { frameGsap, frameQuery } from "./gsapFrameSnapshot";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -137,14 +137,15 @@ function wholeSelectorElementId(selector: string): string | null {
 }
 
 /**
- * The document {@link resolveSelectorElementIds} matches tween selectors against: the frame's own, or a
- * sealed frame's full markup, so a class or descendant tween attributes the same in both.
+ * `read` given the document {@link resolveSelectorElementIds} matches tween selectors against: the frame's own,
+ * or a copy of a sealed frame's full markup, so a class or descendant tween attributes the same in both.
  */
-export async function tweenTargetDocument(
+export async function readTweenTargetDocument<T>(
   iframe: HTMLIFrameElement | null | undefined,
-): Promise<Document | null> {
-  if (!iframe) return null;
-  return previewFrameOpaque(iframe) ? previewDocumentCopy(iframe) : iframe.contentDocument;
+  read: (doc: Document | null) => T | Promise<T>,
+): Promise<T> {
+  if (iframe && previewFrameOpaque(iframe)) return readPreviewDocumentCopy(iframe, read);
+  return read(iframe?.contentDocument ?? null);
 }
 
 /**

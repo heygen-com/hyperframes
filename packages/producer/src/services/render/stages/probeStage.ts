@@ -105,6 +105,7 @@ export interface ProbeStageInput {
   workDir: string;
   measuresShownBoxes?: boolean;
   recordReferenceBackground?: CaptureOptions["recordReferenceBackground"];
+  onSetupPassed?: CaptureOptions["onSetupPassed"];
   job: RenderJob;
   cfg: EngineConfig;
   /**
@@ -281,6 +282,7 @@ export async function probeVideoHold(
   html: string,
   projectDir: string,
   compiledDir: string,
+  signal?: AbortSignal,
 ): Promise<Pick<CaptureOptions, "skipReadinessVideoIds" | "videoMetadataHints">> {
   const { document } = parseHTML(html);
   const bound = new Set<string>();
@@ -291,10 +293,10 @@ export async function probeVideoHold(
   }
   const hints = await Promise.all(
     videos.map(async ({ id, src }): Promise<CaptureVideoMetadataHint | null> => {
-      if (bound.has(id) || /^https?:\/\//i.test(src)) return null;
+      if (signal?.aborted || bound.has(id) || /^https?:\/\//i.test(src)) return null;
       try {
         const path = resolveProjectRelativeSrc(src, projectDir, compiledDir);
-        const { width, height } = await extractMediaMetadata(path);
+        const { width, height } = await extractMediaMetadata(path, { signal });
         return width > 0 && height > 0 ? { id, width, height } : null;
       } catch {
         return null;
@@ -634,6 +636,7 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
         port: 0,
         preHeadScripts: [VIRTUAL_TIME_SHIM],
         fps: job.config.fps,
+        captureOverrides: cfg.captureOverrides,
         allowOutsideProjectAssets: job.config.allowOutsideProjectAssets,
         includeOutsideScripts: job.config.includeOutsideScripts,
       });
@@ -644,14 +647,18 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
       // reads the result rather than re-deriving it, so the two cannot disagree about what
       // is on disk.
       const motionBlur = job.config.motionBlur;
+      const videoHold = await probeVideoHold(
+        composition.videos,
+        compiled.html,
+        projectDir,
+        join(workDir, "compiled"),
+        abortSignal,
+      );
+      if (abortSignal?.aborted) assertNotAborted();
       const captureOpts: CaptureOptions = {
-        ...(await probeVideoHold(
-          composition.videos,
-          compiled.html,
-          projectDir,
-          join(workDir, "compiled"),
-        )),
+        ...videoHold,
         recordReferenceBackground: input.recordReferenceBackground,
+        onSetupPassed: input.onSetupPassed,
         width,
         height,
         fps: job.config.fps,
