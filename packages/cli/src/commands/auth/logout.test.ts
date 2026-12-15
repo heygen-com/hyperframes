@@ -1,6 +1,9 @@
+import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setupTempAuthEnv, writeStore, type EnvFixture } from "../../auth/_test-utils.js";
+import { persistVerifiedOAuthSession, refreshTokens } from "../../auth/oauth.js";
+import { credentialPath } from "../../auth/paths.js";
 import { readStore, storeGeneration, updateStore } from "../../auth/store.js";
 import { CliRuntimeError } from "../../utils/commandResult.js";
 
@@ -80,4 +83,103 @@ it("keeps a replacement sign-in that landed while logout was revoking", async ()
     (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({ args: { yes: true } }),
   ).rejects.toThrow(CliRuntimeError);
   expect((await readStore()).credentials.oauth?.access_token).toBe("new-at");
+});
+
+it("keeps a newer valid login that repaired a corrupt credential file before full logout takes the lock", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const path = credentialPath();
+  await fs.writeFile(path, "{corrupt-json", { mode: 0o600 });
+  let repaired = false;
+  const origReadFile = fs.readFile.bind(fs);
+  const spy = vi.spyOn(fs, "readFile").mockImplementation(async (...args) => {
+    const res = await origReadFile(...args);
+    if (!repaired && String(args[0]) === path) {
+      repaired = true;
+      await writeStore({ api_key: "hg_repaired_login" }, path);
+    }
+    return res;
+  });
+  try {
+    const cmd = (await import("./logout.js")).default;
+    await expect(
+      (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
+        args: { yes: true },
+      }),
+    ).rejects.toThrow(CliRuntimeError);
+  } finally {
+    spy.mockRestore();
+  }
+  expect((await readStore(path)).credentials.api_key).toBe("hg_repaired_login");
+});
+
+it.skipIf(process.platform === "win32")(
+  "keeps a newer valid login that replaced a mode-000 unreadable file before full logout takes the lock",
+  async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const path = credentialPath();
+    await writeStore({ api_key: "hg_old_unreadable" }, path);
+    await fs.chmod(path, 0o000);
+    let replaced = false;
+    const origReadFile = fs.readFile.bind(fs);
+    const spy = vi.spyOn(fs, "readFile").mockImplementation(async (...args) => {
+      try {
+        return await origReadFile(...args);
+      } catch (err) {
+        if (!replaced && String(args[0]) === path) {
+          replaced = true;
+          const tmp = `${path}.replacement.tmp`;
+          await fs.writeFile(
+            tmp,
+            JSON.stringify({ generation: "repaired-gen", api_key: "hg_new_after_unreadable" }),
+            { mode: 0o600 },
+          );
+          await fs.rename(tmp, path);
+        }
+        throw err;
+      }
+    });
+    try {
+      const cmd = (await import("./logout.js")).default;
+      await expect(
+        (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
+          args: { yes: true },
+        }),
+      ).rejects.toThrow(CliRuntimeError);
+    } finally {
+      spy.mockRestore();
+      await fs.chmod(path, 0o600).catch(() => {});
+    }
+    expect((await readStore(path)).credentials.api_key).toBe("hg_new_after_unreadable");
+  },
+);
+
+it("mints login_id on fresh install, preserves it across token rotation, and clears it on --keep-api-key logout", async () => {
+  process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "hf-test-client";
+  await writeStore({ api_key: "hg_keep" });
+  await persistVerifiedOAuthSession(
+    { access_token: "at_1", refresh_token: "rt_1" },
+    { email: "u@example.com" },
+    await storeGeneration(),
+  );
+  const installed = (await readStore()).credentials.oauth;
+  expect(installed?.login_id).toBeTruthy();
+
+  const oauthMod = await import("../../auth/oauth.js");
+  vi.spyOn(oauthMod, "revokeTokens").mockImplementationOnce(async () => {
+    await refreshTokens("rt_1", {
+      fetchImpl: (async () =>
+        new Response(JSON.stringify({ access_token: "at_2", refresh_token: "rt_2" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })) as typeof fetch,
+    });
+  });
+
+  const cmd = (await import("./logout.js")).default;
+  await (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
+    args: { yes: true, "keep-api-key": true },
+  });
+  const after = await readStore();
+  expect(after.credentials.oauth).toBeUndefined();
+  expect(after.credentials.api_key).toBe("hg_keep");
 });
