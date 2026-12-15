@@ -173,6 +173,31 @@ describe("an <audio> on a video file", () => {
     expect(el.load).toHaveBeenCalledTimes(1);
   });
 
+  it("waits for its sound-only copy again when that copy's read fails, as after a Studio restart", async () => {
+    vi.useFakeTimers();
+    window.__HF_MEDIA_SOURCE_FACTS__ = { "/talk.mp4": TALK };
+    const el = createAudio("/talk.mp4");
+    maybeProxyProactively(el);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(el.load).toHaveBeenCalledTimes(1);
+    let asks = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        ++asks === 1
+          ? new Response(null, { status: 202, headers: { "Retry-After": "2" } })
+          : new Response("x", { status: 206 }),
+      ),
+    );
+
+    handleErrorForProxy(el);
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(asks).toBe(2);
+    expect(proxyVariant(el)).toBe("audio");
+    expect(el.load).toHaveBeenCalledTimes(2);
+  });
+
   it("leaves a sound file, a video with no sound, and an export on their own file", async () => {
     window.__HF_MEDIA_SOURCE_FACTS__ = {
       "/talk.mp4": TALK,
@@ -601,21 +626,52 @@ describe("handleErrorForProxy (tertiary trigger)", () => {
     expect(el.load).toHaveBeenCalledTimes(2);
   });
 
-  it("a copy that keeps erroring once served is asked for again at most 3 times, then its failure is reported", async () => {
+  it("a copy that keeps erroring once served is asked for again at most 3 times in 10 minutes, then its failure is reported", async () => {
+    vi.useFakeTimers();
     const el = createVideo("/video.mp4");
     swapToProxy(el, HEVC_ENTRY, "proactive");
-    await settle();
+    await vi.advanceTimersByTimeAsync(10);
     expect(el.load).toHaveBeenCalledTimes(1);
     postRuntimeMessageMock.mockClear();
 
     for (let i = 0; i < 5; i += 1) {
       handleErrorForProxy(el);
-      await settle();
+      await vi.advanceTimersByTimeAsync(10);
     }
 
     expect(isProxied(el)).toBe(true);
     expect(el.load).toHaveBeenCalledTimes(4); // its first load and 3 more, never a second swap
     expect(postRuntimeMessageMock).toHaveBeenCalledTimes(1);
+    expect(postRuntimeMessageMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: "runtime_media_proxy_unavailable",
+        details: expect.objectContaining({ reason: "proxy_playback_failed" }),
+      }),
+    );
+
+    // A later restart is its own trouble: the copy is asked for again.
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    handleErrorForProxy(el);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(el.load).toHaveBeenCalledTimes(5);
+  });
+
+  it.each([
+    ["a missing file", () => new Response(null, { status: 404 })],
+    ["a copy Studio cannot make", () => new Response(null, { status: 502 })],
+    ["a stopped Studio", () => Promise.reject(new TypeError("Failed to fetch"))],
+  ])("a clip whose copy is not served again (%s) has its failure reported", async (_, answer) => {
+    vi.useFakeTimers();
+    const el = createVideo("/video.mp4");
+    swapToProxy(el, HEVC_ENTRY, "proactive");
+    await vi.advanceTimersByTimeAsync(10);
+    vi.stubGlobal("fetch", vi.fn(answer));
+    postRuntimeMessageMock.mockClear();
+
+    handleErrorForProxy(el);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+
+    expect(el.load).toHaveBeenCalledTimes(1);
     expect(postRuntimeMessageMock).toHaveBeenCalledWith(
       expect.objectContaining({
         code: "runtime_media_proxy_unavailable",

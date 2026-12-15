@@ -1424,28 +1424,27 @@ export function handleMetadataForProxy(el: HTMLMediaElement): void {
  */
 export function handleErrorForProxy(el: HTMLMediaElement): void {
   if (isRenderMode(el)) return;
-  if (!isVideoElement(el)) return;
   if (swappedElements.has(el) && rewaitForCopy(el)) return;
-  swapOrDiagnose(el, "tertiary");
+  diagnoseError(el);
 }
 
-// Studio answers an old-revision copy 202 after a restart or sweep; bounded so a dead copy still gets reported.
+function diagnoseError(el: HTMLMediaElement): void {
+  if (isVideoElement(el)) swapOrDiagnose(el, "tertiary");
+}
+
+// Studio answers an old-revision copy 202 after a restart or sweep; 3 per 10 min so a dead copy still gets reported.
 const MAX_COPY_REWAITS = 3;
-const copyRewaits = new WeakMap<
-  HTMLMediaElement,
-  { href: string; count: number; waiting: boolean }
->();
+const COPY_REWAIT_WINDOW_MS = 10 * 60_000;
+type CopyRewait = { href: string; count: number; since: number; waiting: boolean };
+const copyRewaits = new WeakMap<HTMLMediaElement, CopyRewait>();
 
 /** Waits for the clip's copy again and reloads it once served; false past the bound or off a copy. */
 function rewaitForCopy(el: HTMLMediaElement): boolean {
   const href = el.getAttribute("src");
   if (href === null || !isCopyAddress(href)) return false;
-  const past = copyRewaits.get(el);
-  if (past?.href === href && past.waiting) return true;
-  const count = past?.href === href ? past.count : 0;
-  if (count >= MAX_COPY_REWAITS) return false;
-  const rewait = { href, count: count + 1, waiting: true };
-  copyRewaits.set(el, rewait);
+  const rewait = nextCopyRewait(el, href);
+  if (rewait === "waiting") return true;
+  if (rewait === null) return false;
   const live = () => el.isConnected && el.getAttribute("src") === href;
   void waitForServedProxy(
     href,
@@ -1457,9 +1456,29 @@ function rewaitForCopy(el: HTMLMediaElement): boolean {
     isPreviewPlaying,
   ).then((served) => {
     rewait.waiting = false;
-    if (served && live()) runtimeLoad(el);
+    if (live()) reloadServedCopy(el, served);
   });
   return true;
+}
+
+function nextCopyRewait(el: HTMLMediaElement, href: string): CopyRewait | "waiting" | null {
+  const now = Date.now();
+  const past = copyRewaits.get(el);
+  const recent = past && past.href === href && now - past.since < COPY_REWAIT_WINDOW_MS;
+  const rewait = recent ? past : { href, count: 0, since: now, waiting: false };
+  if (rewait.waiting) return "waiting";
+  if (rewait.count >= MAX_COPY_REWAITS) return null;
+  rewait.count += 1;
+  rewait.waiting = true;
+  copyRewaits.set(el, rewait);
+  return rewait;
+}
+
+function reloadServedCopy(el: HTMLMediaElement, served: boolean): void {
+  if (!served) return diagnoseError(el);
+  evictMediaSyncState(el);
+  restartPlaybackHealth();
+  runtimeLoad(el);
 }
 
 function swapOrDiagnose(el: HTMLMediaElement, trigger: ProxyTrigger): void {
