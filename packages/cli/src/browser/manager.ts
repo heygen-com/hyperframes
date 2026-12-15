@@ -744,12 +744,10 @@ const DOWNLOAD_STALL_MS = 60_000;
 const DOWNLOAD_ATTEMPTS = 3;
 const RATE_LIMIT_FIRST_WAIT_MS = 5_000;
 
-/** Chrome for Testing answers 429 when many installs start at once (a CI matrix); a later try gets through. */
 function isRateLimited(err: unknown): boolean {
   return /\bcode 429\b/.test(normalizeErrorMessage(err));
 }
 
-/** Retries a stalled download at once and a rate-limited one after 5 s, then 10 s; anything else is thrown. */
 export async function retryOnStall<T>(
   run: () => Promise<T>,
   clear: () => void,
