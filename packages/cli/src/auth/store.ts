@@ -448,6 +448,20 @@ export async function deleteStore(path = credentialPath()): Promise<void> {
   });
 }
 
+export async function clearUnreadableStore(path = credentialPath()): Promise<void> {
+  await withStoreLock(path, async () => {
+    try {
+      await fs.readFile(path);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") throw ErrLoginChanged();
+      const body = serializeStoreRecord(null, randomUUID());
+      await writeRecordAtomic(path, body);
+      return;
+    }
+    throw ErrLoginChanged();
+  });
+}
+
 /**
  * True when `credentials` carries any unrecognized/foreign data captured
  * on a hidden passthrough slot — either a top-level unknown key, or an
@@ -483,30 +497,56 @@ function sameOAuthSession(a: OAuthTokens, b: OAuthTokens): boolean {
   );
 }
 
+export type ClearOAuthResult = "cleared" | "noop" | "login_changed";
+
 /** Remove only the matching `oauth` block. Used by `auth logout --keep-api-key`. */
 export async function clearOAuth(
   path = credentialPath(),
   targetOAuth?: OAuthTokens,
-): Promise<void> {
+): Promise<ClearOAuthResult> {
   let target = targetOAuth;
   let expected = "";
   if (!target) {
     const snapshot = await readStoreSnapshot(path);
-    if (snapshot.store.source === "absent" || !snapshot.store.credentials.oauth) return;
+    if (snapshot.store.source === "absent" || !snapshot.store.credentials.oauth) return "noop";
     target = snapshot.store.credentials.oauth;
     expected = snapshot.generation;
   }
   const matchTarget = target;
-  await updateStore(
-    { expected, allowIf: async () => true },
-    async (read) => {
-      const { credentials, source } = await read();
-      if (source === "absent" || !credentials.oauth) return undefined;
-      if (!sameOAuthSession(credentials.oauth, matchTarget)) return undefined;
-      return withoutOAuth(credentials);
-    },
-    path,
-  );
+  let outcome: ClearOAuthResult = "noop";
+  try {
+    await updateStore(
+      {
+        expected,
+        allowIf: async (read) => {
+          const { credentials, source } = await read();
+          return (
+            source === "absent" ||
+            !credentials.oauth ||
+            sameOAuthSession(credentials.oauth, matchTarget)
+          );
+        },
+      },
+      async (read) => {
+        const { credentials, source } = await read();
+        if (source === "absent" || !credentials.oauth) {
+          outcome = "noop";
+          return undefined;
+        }
+        if (!sameOAuthSession(credentials.oauth, matchTarget)) {
+          outcome = "login_changed";
+          return undefined;
+        }
+        outcome = "cleared";
+        return withoutOAuth(credentials);
+      },
+      path,
+    );
+  } catch (err) {
+    if (err instanceof AuthError && err.code === "LOGIN_CHANGED") return "login_changed";
+    throw err;
+  }
+  return outcome;
 }
 
 function withoutOAuth(credentials: Credentials): Credentials | null {

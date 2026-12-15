@@ -6,7 +6,8 @@
 export { isAuthError } from "./errors.js";
 
 export {
-  deleteStore,
+  clearOAuth,
+  clearUnreadableStore,
   hasPreservedUnknownData,
   isHeaderSafe,
   readStoreSnapshot,
