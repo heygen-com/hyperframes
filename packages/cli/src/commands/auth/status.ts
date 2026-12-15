@@ -237,6 +237,8 @@ async function refreshVerifiedCredential(
       access_token: tokens.access_token,
       refresh_token: tokens.refresh_token ?? active.refresh_token,
       loginId: tokens.login_id ?? active.loginId,
+      expires_at: tokens.expires_at ? new Date(tokens.expires_at) : undefined,
+      scope: tokens.scope ?? active.scope,
       storeGeneration: nextGen,
       refreshable: false,
     },
@@ -289,6 +291,8 @@ async function loadPersistedUser(credential: ResolvedCredential): Promise<Stored
   try {
     const { generation, store } = await readStoreSnapshot();
     if (!matchesCredentialSnapshot(credential, generation, store.credentials)) return null;
+    // One user block and no record of which sign-in wrote it: with both saved, nobody owns it.
+    if (store.credentials.api_key && store.credentials.oauth) return null;
     return hasAnyUserField(store.credentials.user) ? store.credentials.user : null;
   } catch {
     return null;
@@ -347,10 +351,9 @@ function persistedUserJson(u: StoredUserInfo | null): Record<string, unknown> | 
 }
 
 async function printHumanStatus(s: VerifiedStatus): Promise<void> {
-  const rows = collectStatusRows({
-    ...s,
-    ...(s.plan ? { planUrl: await pageUrl(s.plan.plan === "none" ? "plans" : "manage") } : {}),
-  });
+  const page = s.plan?.plan === "none" ? "plans" : "manage";
+  const planUrl = s.plan ? await pageUrl(page, { credential: s.credential }) : undefined;
+  const rows = collectStatusRows({ ...s, ...(planUrl ? { planUrl } : {}) });
   const labels = rows.map(([label]) => label.trimEnd());
   const width = Math.max(...labels.map((label) => stripVTControlCharacters(label).length));
   rows.forEach(([, value], i) => {

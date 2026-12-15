@@ -172,6 +172,34 @@ describe("share OAuth identity", () => {
     });
   });
 
+  it("keeps a bound no-ID grant across its own refresh after an API-key save set the epoch", async () => {
+    const auth = createShareAccess(true);
+    const noIdGrant = {
+      ...oauth("no-id-old"),
+      refresh_token: "rt-1",
+      storeGeneration: "epoch-1/write-2:aaaa",
+    };
+    mocks.resolve.mockResolvedValueOnce(noIdGrant);
+    await expect(auth.access()).resolves.toMatchObject({ token: "no-id-old" });
+
+    mocks.resolve.mockResolvedValueOnce({ ...noIdGrant, refreshable: true });
+    mocks.refresh.mockImplementationOnce(
+      async (_rt: string, opts?: { onPersisted?: (gen: string) => void }) => {
+        opts?.onPersisted?.("epoch-1/write-3:bbbb");
+        return { access_token: "backfilled", refresh_token: "rt-2", login_id: "login-1" };
+      },
+    );
+    // fails without the fix: the epoch made the grant look non-legacy, so the backfilled ID read as a new login.
+    await expect(auth.access()).resolves.toMatchObject({ token: "backfilled" });
+
+    mocks.resolve.mockResolvedValueOnce({
+      ...oauth("backfilled"),
+      loginId: "login-1",
+      storeGeneration: "epoch-1/write-3:bbbb",
+    });
+    await expect(auth.access()).resolves.toMatchObject({ token: "backfilled" });
+  });
+
   it("does not retry a refused environment token", async () => {
     mocks.resolve.mockResolvedValue(oauth("refused"));
     await expect(createShareAccess().access("refused")).rejects.toMatchObject({
