@@ -269,11 +269,19 @@ export default defineCommand({
       p.plan !== "none" &&
       (action === "subscribe" || p.credits >= (needed ?? m.baseline + 1));
     let landedElsewhere = false;
+    const remeasure = async () => {
+      const there = await readPlan(stop.signal);
+      if (there) measured = { baseline: there.credits };
+      return there;
+    };
     const ownSpace: PlanInOwnSpaceOrNull = async () => {
       let switched = false;
       const landed = await signInToOwnSpace(deadline - Date.now(), stop.signal, () => {
         switched = true;
         measured = null;
+      }).catch(async (err: unknown) => {
+        if (switched) await remeasure();
+        throw err;
       });
       if (!switched) return null;
       if (!landed) {
@@ -283,9 +291,7 @@ export default defineCommand({
         );
         return null;
       }
-      const there = await readPlan(stop.signal);
-      if (there) measured = { baseline: there.credits };
-      return there;
+      return remeasure();
     };
     if (done(before) && (action === "subscribe" || needed)) {
       console.log(c.success(`✓ Already covered: ${terminalText(describe(before))}.`));

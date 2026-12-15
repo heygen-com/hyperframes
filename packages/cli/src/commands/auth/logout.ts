@@ -81,7 +81,12 @@ export default defineCommand({
     const { keptConcurrentApiKey, removedOAuth } = await clearAllAfterRevoke(snapshot, targetOAuth);
     await bestEffortRevokeRotated(targetOAuth, removedOAuth);
     if (keptConcurrentApiKey) {
-      console.log(c.success("✓ OAuth session removed. A newly saved API key was kept."));
+      console.log(
+        c.success(
+          "✓ OAuth session removed. Kept the API key, since it may have been saved while " +
+            "signing out; run this again to remove it.",
+        ),
+      );
       return;
     }
     console.log(

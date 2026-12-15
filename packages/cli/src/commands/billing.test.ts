@@ -18,6 +18,7 @@ const terminal = vi.hoisted(() => ({
   inOwn: false,
   signInWaits: false,
   signInStopped: false,
+  signInRefused: false,
 }));
 const events = vi.hoisted(() => ({ failed: [] as unknown[], timeout: [] as unknown[] }));
 const never = vi.hoisted(() => ({ paid: true }));
@@ -97,6 +98,7 @@ vi.mock("../heygen/plan.js", async (importOriginal) => {
           }),
         );
       switching?.();
+      if (terminal.signInRefused) throw new Error("Your HeyGen login changed");
       terminal.inOwn = true;
       return terminal.lands;
     },
@@ -147,6 +149,7 @@ afterEach(() => {
     inOwn: false,
     signInWaits: false,
     signInStopped: false,
+    signInRefused: false,
   });
   events.failed.length = 0;
   events.timeout.length = 0;
@@ -603,6 +606,21 @@ describe("billing from a team space", () => {
     const printed = await addCredits();
     expect(printed).not.toContain("✓ Done");
     expect(terminal.args.map((a) => (a[3] as { baseline?: number }).baseline)).toEqual([500]);
+  });
+
+  // fails without the fix: the refused sign-in left the wait with no baseline, so it never ended.
+  it("keeps waiting on the workspace still signed in when the new sign-in is refused", async () => {
+    terminal.signInRefused = true;
+    held.reads = [
+      { plan: "pro", credits: 100 },
+      { plan: "pro", credits: 100 },
+      { plan: "pro", credits: 100 },
+      { plan: "pro", credits: 200 },
+    ];
+    const printed = await addCredits();
+    expect(terminal.switches).toBe(1);
+    expect(terminal.checkouts).toBe(0);
+    expect(printed).toContain("✓ Done: pro plan, 200 credits.");
   });
 
   // fails without the fix: the sign-in kept waiting after the open page had taken the payment.

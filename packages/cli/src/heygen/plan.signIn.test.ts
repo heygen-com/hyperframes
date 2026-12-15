@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
 import { setupTempAuthEnv } from "../auth/_test-utils.js";
 import { persistFreshOAuth } from "../auth/oauth.js";
+import { credentialPath } from "../auth/paths.js";
 import { readStore, storeGeneration } from "../auth/store.js";
 
 const startFlow = vi.hoisted(() => vi.fn());
@@ -73,10 +75,14 @@ describe("signInToOwnSpace with real refresh and store modules", () => {
       }),
     );
 
-    const switched = vi.fn();
+    // fails without the fix: billing's poll could read the new workspace against the old baseline.
+    const savedAtSwitch: string[] = [];
+    const switched = vi.fn(() => void savedAtSwitch.push(readFileSync(credentialPath(), "utf8")));
     const ok = await signInToOwnSpace(5000, new AbortController().signal, switched);
     expect(ok).toBe(true);
     expect(switched).toHaveBeenCalledOnce();
+    expect(savedAtSwitch[0]).toContain("refreshed_at");
+    expect(savedAtSwitch[0]).not.toContain("own_at");
     expect(urls.filter((u) => u.includes("/token"))).toHaveLength(1);
     expect(urls.filter((u) => u.includes("/revoke"))).toHaveLength(0);
     expect((await readStore()).credentials.oauth?.access_token).toBe("own_at");
@@ -131,7 +137,7 @@ describe("signInToOwnSpace with real refresh and store modules", () => {
     ).rejects.toMatchObject({
       code: "LOGIN_CHANGED",
     });
-    expect(switched).not.toHaveBeenCalled();
+    expect(switched).toHaveBeenCalledOnce();
     expect(urls.filter((u) => u.includes("/revoke"))).toHaveLength(2);
     expect((await readStore()).credentials.oauth?.access_token).toBe("concurrent_at");
   });

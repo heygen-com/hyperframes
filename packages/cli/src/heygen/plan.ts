@@ -122,6 +122,7 @@ export async function signInToOwnSpace(
   });
   try {
     stop.throwIfAborted();
+    switching();
     await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), started, {
       signal: stop,
       ...(priorOAuth ? { priorOAuth } : {}),
@@ -133,7 +134,6 @@ export async function signInToOwnSpace(
     }
     throw err;
   }
-  switching();
   return (await signedInSpace()) === username;
 }
 

@@ -342,14 +342,14 @@ describe("a team member's checkout", () => {
     expect(await signInToOwnSpace(60_000, stop, switching)).toBe(false);
   });
 
-  it("revokes the new login and skips switching when another sign-in won first", async () => {
+  it("revokes the new login when another sign-in won first, after billing dropped its baseline", async () => {
     signedInAs("me0123");
     signIn.persistError = new Error("Your HeyGen login changed while this command ran");
     const switching = vi.fn();
     await expect(signInToOwnSpace(60_000, stop, switching)).rejects.toThrow(/login changed/);
     expect(signIn.expectedGenerations).toEqual(["gen-from-resolver"]);
     expect(signIn.revoked).toEqual(["own", "own_rt"]);
-    expect(switching).not.toHaveBeenCalled();
+    expect(switching).toHaveBeenCalledOnce();
   });
 
   // fails without the fix: billing stopped while the browser was open, and the sign-in still stored its login.
