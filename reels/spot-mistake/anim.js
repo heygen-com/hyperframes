@@ -3,6 +3,7 @@
   const { T, GEO } = window.__CFG;
   const STAGES = [
     { t0: 0, l1: "REDUCING THE DIAGRAM ABOVE, STEP BY STEP", l2: "SPOT THE MISTAKE", c2: "#FF0044" },
+    { t0: T.think, l1: "ALL THREE STEPS ARE ON SCREEN", l2: "WHICH ONE IS WRONG?", c2: "#B026FF", big: true },
     { t0: T.warn, l1: "THREE STEPS, THREE RESULTS", l2: "ONE STEP IS WRONG", c2: "#FF0044", big: true },
     { t0: T.fix1, l1: "STEP 1: NEGATIVE FEEDBACK GIVES 1 + GH", l2: "3 / (1 + 3) = 3/4", c2: "#0072DC" },
     { t0: T.fix2, l1: "STEP 2: IN SERIES, THE GAINS MULTIPLY", l2: "2 × 3/4 = 3/2", c2: "#B026FF" },
@@ -10,7 +11,7 @@
     { t0: T.result, l1: "THE WHOLE DIAGRAM REDUCES TO", l2: "C / R = 3/5", c2: "#FF0044", big: true, size2: 64 },
     { t0: T.swapBack, l1: "REDUCING THE DIAGRAM ABOVE, STEP BY STEP", l2: "SPOT THE MISTAKE", c2: "#FF0044" },
   ];
-  const V = CV({ title: "SPOT THE MISTAKE", sub: "ONE STEP OF THIS REDUCTION IS WRONG", titleSize: 76, subSize: 34, banner: GEO.banner, stages: STAGES, sheen: [T.warn, T.fix1, T.fix2, T.fix3, T.result] });
+  const V = CV({ title: "SPOT THE MISTAKE", sub: "ONE STEP OF THIS REDUCTION IS WRONG", titleSize: 76, subSize: 34, banner: GEO.banner, stages: STAGES, sheen: [T.think, T.warn, T.fix1, T.fix2, T.fix3, T.result] });
   const { RED, BLUE, PURPLE, INK, BT, clamp, ez, seg, backOut, hexA, mix, txt, rrect, glow, dot, expr, ctx, TWO_PI } = V;
   const DUR = V.DUR;
   const D = GEO.diagram;
@@ -37,6 +38,16 @@
   const fixed = (k, t) => seg(t, [T.fix1, T.fix2, T.fix3][k], [T.fix1, T.fix2, T.fix3][k] + 0.5) * (1 - seg(t, T.reset, T.reset + 0.8));
   const warnA = (t) => seg(t, T.warn, T.warn + 0.4) * (1 - seg(t, T.fix1, T.fix1 + 0.5)) * 1;
 
+  // the 3-2-1 countdown badge (top right of the diagram panel): the ring drains once per second
+  function drawCountdown(t) {
+    const ix = T.cd.findIndex((c, i) => t >= c && t < c + 1);
+    const a = ix < 0 ? 0 : seg(t, T.cd[ix], T.cd[ix] + 0.15) * (1 - seg(t, T.cd[ix] + 0.85, T.cd[ix] + 1));
+    if (a < 0.003) return;
+    const cx = 940, cy = 350, f = clamp(t - T.cd[ix]), pop = 1 + 0.18 * (1 - backOut(clamp(f / 0.3), 2.2));
+    dot(cx, cy, 44, "#FFFFFF", 0.92 * a, 12);
+    ctx.save(); ctx.globalAlpha = a; ctx.strokeStyle = PURPLE; ctx.lineWidth = 7; ctx.lineCap = "round"; ctx.beginPath(); ctx.arc(cx, cy, 44, -Math.PI / 2, -Math.PI / 2 + TWO_PI * (1 - f)); ctx.stroke(); ctx.restore();
+    txt(String(3 - ix), cx, cy + 3, 56 * pop, ix === 2 ? RED : PURPLE, a, { upright: true, bold: true, noRec: true });
+  }
   function drawDiagram(t) {
     const wr = warnA(t), stepHi = [seg(t, T.fix1, T.fix1 + 0.3) * (1 - seg(t, T.fix2, T.fix2 + 0.3)), seg(t, T.fix2, T.fix2 + 0.3) * (1 - seg(t, T.fix3, T.fix3 + 0.3)), seg(t, T.fix3, T.fix3 + 0.3) * (1 - seg(t, T.result, T.result + 0.3))].map((v) => v * (1 - seg(t, T.reset, T.reset + 0.8)));
     // the wiring
@@ -134,5 +145,5 @@
       ctx.restore();
     });
   }
-  V.run((t) => { drawDiagram(t); drawRows(t); });
+  V.run((t) => { drawDiagram(t); drawRows(t); drawCountdown(t); });
 })();

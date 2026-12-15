@@ -1,7 +1,7 @@
 // SPOT THE MISTAKE (18 s loop, light Liquid Glass): G1 = 2 in series with an inner loop (G2 = 3, H1 = 1), then outer unity negative feedback.
 //   node build.mjs  ->  index.html + dist/ ; the maths is checked in exact rational arithmetic.
 import { build, glass, C } from "../_liquid/page.mjs";
-const DUR = 18.0;
+const DUR = 20.0;
 // ---- exact rationals (BigInt)
 const gcd = (a, b) => { a = a < 0n ? -a : a; b = b < 0n ? -b : b; while (b) [a, b] = [b, a % b]; return a; };
 const Q = (n, d = 1n) => { n = BigInt(n); d = BigInt(d); if (d < 0n) { n = -n; d = -d; } const g = gcd(n, d) || 1n; return [n / g, d / g]; };
@@ -22,8 +22,8 @@ const wCR = div(wT, add(one, wT)); eq(wCR, Q(3, 2), "wrong step 3 = (-3)/(1-3) =
 if (wCR[0] === CR[0] && wCR[1] === CR[1]) throw new Error("the wrong chain must end elsewhere");
 console.log("maths ok (exact): inner 3/(1+3) = 3/4; 2 x 3/4 = 3/2; (3/2)/(1+3/2) = 3/5 = C/R; whole-diagram C/R = G1G2/(1+G2H1+G1G2) = 6/10 = 3/5; the wrong chain 3/(1-3) = -3/2 -> -3 -> 3/2");
 
-const TS = { row2: 1.0, row3: 2.0, warn: 4.5, fix1: 8.5, fix2: 10.5, fix3: 12.5, result: 14.5, reset: 16.75, swapBack: 17.0 };
-for (const [k, v] of Object.entries(TS)) if (Math.abs(v * 4 - Math.round(v * 4)) > 1e-9) throw new Error("off the 0.25 s grid: " + k);
+const TS = { row2: 1.0, row3: 2.0, think: 4.0, cd: [5.0, 6.0, 7.0], warn: 8.0, fix1: 11.5, fix2: 13.0, fix3: 14.5, result: 16.0, reset: 18.75, swapBack: 19.0 };
+for (const [k, v] of Object.entries(TS)) if (![v].flat().every((x) => Math.abs(x * 4 - Math.round(x * 4)) > 1e-9 === false)) throw new Error("off the 0.25 s grid: " + k);
 const GEO = { diagram: { x: 60, y: 280, w: 960, h: 580 }, rows: [0, 1, 2].map((i) => ({ x: 60, y: 890 + i * 200, w: 960, h: 180 })), banner: { x: 130, y: 1540, w: 820, h: 130 } };
 const panels = glass("", GEO.diagram.x, GEO.diagram.y, GEO.diagram.w, GEO.diagram.h, 44) +
   GEO.rows.map((r) => glass("", r.x, r.y, r.w, r.h, 36, "chip")).join("") +

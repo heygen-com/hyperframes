@@ -1,1 +1,1 @@
-{"dur":18,"T":{"row2":1,"row3":2,"warn":4.5,"fix1":8.5,"fix2":10.5,"fix3":12.5,"result":14.5,"reset":16.75,"swapBack":17}}
+{"dur":20,"T":{"row2":1,"row3":2,"think":4,"cd":[5,6,7],"warn":8,"fix1":11.5,"fix2":13,"fix3":14.5,"result":16,"reset":18.75,"swapBack":19}}

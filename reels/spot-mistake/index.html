@@ -26,7 +26,7 @@ html,body{background:#F3F5FC;width:1080px;height:1920px;overflow:hidden}
 .chip,.strip{-webkit-backdrop-filter:none;backdrop-filter:none;background:linear-gradient(135deg,rgba(255,255,255,.84) 0%,rgba(255,255,255,.56) 52%,rgba(255,255,255,.72) 100%)}
 #cv{position:absolute;left:0;top:0;width:1080px;height:1920px}</style></head>
 <body>
-<div id="root" data-composition-id="main" data-start="0" data-duration="18" data-width="1080" data-height="1920" data-fps="60">
+<div id="root" data-composition-id="main" data-start="0" data-duration="20" data-width="1080" data-height="1920" data-fps="60">
 <div id="orbs" data-layout-ignore><div class="orb" id="o1" style="left:-216px;top:76.8px;width:756px;height:756px;background:radial-gradient(closest-side,rgba(255,150,196,.95),rgba(255,150,196,0))"></div>
 <div class="orb" id="o2" style="left:594px;top:576px;width:810px;height:810px;background:radial-gradient(closest-side,rgba(120,190,255,.95),rgba(120,190,255,0))"></div>
 <div class="orb" id="o3" style="left:-259.2px;top:1267.2px;width:810px;height:810px;background:radial-gradient(closest-side,rgba(190,165,255,.95),rgba(190,165,255,0))"></div>
@@ -35,10 +35,10 @@ html,body{background:#F3F5FC;width:1080px;height:1920px;overflow:hidden}
 <div class="orb" id="o6" style="left:640px;top:60px;width:600px;height:600px;background:radial-gradient(closest-side,rgba(176,38,255,.38),rgba(176,38,255,0))"></div></div>
 <div  class="glass " style="left:60px;top:280px;width:960px;height:580px;border-radius:44px;"><i class="tint"></i><i class="sp"></i><i class="sh"></i></div><div  class="glass chip" style="left:60px;top:890px;width:960px;height:180px;border-radius:36px;"><i class="tint"></i><i class="sp"></i><i class="sh"></i></div><div  class="glass chip" style="left:60px;top:1090px;width:960px;height:180px;border-radius:36px;"><i class="tint"></i><i class="sp"></i><i class="sh"></i></div><div  class="glass chip" style="left:60px;top:1290px;width:960px;height:180px;border-radius:36px;"><i class="tint"></i><i class="sp"></i><i class="sh"></i></div><div id="banner" class="glass chip" style="left:130px;top:1540px;width:820px;height:130px;border-radius:34px;border:2px solid rgba(255,0,68,.5);"><i class="tint"></i><i class="sp"></i><i class="sh"></i></div>
 <canvas id="cv" data-layout-allow-overflow data-layout-ignore></canvas>
-<audio id="sfx" class="clip" src="assets/sfx.wav" data-start="0" data-duration="18" data-track-index="2" data-volume="1"></audio>
+<audio id="sfx" class="clip" src="assets/sfx.wav" data-start="0" data-duration="20" data-track-index="2" data-volume="1"></audio>
 </div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js"></script>
-<script>window.__CFG = {"DUR":18,"COL":{"red":"#FF0044","blue":"#0088FF","purple":"#B026FF","ink":"#14213D"},"BT":"#0072DC","T":{"row2":1,"row3":2,"warn":4.5,"fix1":8.5,"fix2":10.5,"fix3":12.5,"result":14.5,"reset":16.75,"swapBack":17},"GEO":{"diagram":{"x":60,"y":280,"w":960,"h":580},"rows":[{"x":60,"y":890,"w":960,"h":180},{"x":60,"y":1090,"w":960,"h":180},{"x":60,"y":1290,"w":960,"h":180}],"banner":{"x":130,"y":1540,"w":820,"h":130}}};
+<script>window.__CFG = {"DUR":20,"COL":{"red":"#FF0044","blue":"#0088FF","purple":"#B026FF","ink":"#14213D"},"BT":"#0072DC","T":{"row2":1,"row3":2,"think":4,"cd":[5,6,7],"warn":8,"fix1":11.5,"fix2":13,"fix3":14.5,"result":16,"reset":18.75,"swapBack":19},"GEO":{"diagram":{"x":60,"y":280,"w":960,"h":580},"rows":[{"x":60,"y":890,"w":960,"h":180},{"x":60,"y":1090,"w":960,"h":180},{"x":60,"y":1290,"w":960,"h":180}],"banner":{"x":130,"y":1540,"w":820,"h":130}}};
 // Shared canvas helpers + header / banner / wash / drifting light for the light Liquid Glass reels (inlined into the page).
 // usage in anim.js:  const V = CV({ title, sub, titleSize, banner, stages, sheen });  ...  V.run((t) => { draw content using V.* });
 function CV(opt) {
@@ -55,7 +55,8 @@ function CV(opt) {
   // ---- GSAP: drifting light (periods divide 18 s) + glass sheen
   const tl = gsap.timeline({ paused: true });
   const ft = (sel, from, to, at) => tl.fromTo(sel, from, Object.assign({ immediateRender: false }, to), at);
-  for (const [id, dx, dy, ds, P] of [["#o1", 190, 140, 1.14, 6], ["#o2", -170, -120, 0.9, 6], ["#o3", 160, -170, 1.16, 18], ["#o4", -150, -110, 1.12, 6], ["#o5", 150, 120, 1.18, 3], ["#o6", -130, 150, 0.88, 9]]) {
+  for (const [id, dx, dy, ds, P0] of [["#o1", 190, 140, 1.14, 6], ["#o2", -170, -120, 0.9, 6], ["#o3", 160, -170, 1.16, 18], ["#o4", -150, -110, 1.12, 6], ["#o5", 150, 120, 1.18, 3], ["#o6", -130, 150, 0.88, 9]]) {
+    const P = P0 * DUR / 18;
     if (Math.abs(DUR / P - Math.round(DUR / P)) > 1e-9) throw new Error("orb period " + P + " does not divide " + DUR);
     for (let c = 0; c < DUR / P; c++) {
       ft(id, { x: 0, y: 0, scale: 1 }, { x: dx, y: dy, scale: ds, duration: P / 2, ease: "sine.inOut" }, c * P);
@@ -75,7 +76,7 @@ function CV(opt) {
   function txt(s, x, y, size, color, a = 1, o = {}) {
     if (a <= 0.002) return 0;
     ctx.save(); ctx.globalAlpha = a; ctx.fillStyle = color; ctx.textBaseline = "middle"; ctx.textAlign = o.align || "center";
-    ctx.font = `${o.bold ? "bold " : ""}${o.math ? "italic" : o.upright ? "" : "italic"} ${size}px ${o.math ? "KaTeX_Math" : "KaTeX_Main"}`;
+    ctx.font = `${o.bold ? "bold " : ""}${o.math ? "italic" : o.upright ? "" : "italic"} ${size}px ${o.math ? "KaTeX_Math, KaTeX_Main" : "KaTeX_Main, KaTeX_Math"}`;
     if (o.shadow) { ctx.shadowColor = o.shadow; ctx.shadowBlur = 22; }
     ctx.fillText(s, x, y);
     const w = ctx.measureText(s).width; ctx.restore();
@@ -83,7 +84,7 @@ function CV(opt) {
     if (!o.noRec) rec(s, cx, y, w * (o.scale || 1), size * (o.scale || 1));
     return w;
   }
-  function tw(s, size, o = {}) { ctx.save(); ctx.font = `${o.bold ? "bold " : ""}${o.math ? "italic" : o.upright ? "" : "italic"} ${size}px ${o.math ? "KaTeX_Math" : "KaTeX_Main"}`; const w = ctx.measureText(s).width; ctx.restore(); return w; }
+  function tw(s, size, o = {}) { ctx.save(); ctx.font = `${o.bold ? "bold " : ""}${o.math ? "italic" : o.upright ? "" : "italic"} ${size}px ${o.math ? "KaTeX_Math, KaTeX_Main" : "KaTeX_Main, KaTeX_Math"}`; const w = ctx.measureText(s).width; ctx.restore(); return w; }
   function rrect(x, y, w, h, r) { ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); }
   function glow(pts, color, w, a, blur, dash) {
     if (a <= 0.002 || pts.length < 2) return;
@@ -174,6 +175,7 @@ function CV(opt) {
   const { T, GEO } = window.__CFG;
   const STAGES = [
     { t0: 0, l1: "REDUCING THE DIAGRAM ABOVE, STEP BY STEP", l2: "SPOT THE MISTAKE", c2: "#FF0044" },
+    { t0: T.think, l1: "ALL THREE STEPS ARE ON SCREEN", l2: "WHICH ONE IS WRONG?", c2: "#B026FF", big: true },
     { t0: T.warn, l1: "THREE STEPS, THREE RESULTS", l2: "ONE STEP IS WRONG", c2: "#FF0044", big: true },
     { t0: T.fix1, l1: "STEP 1: NEGATIVE FEEDBACK GIVES 1 + GH", l2: "3 / (1 + 3) = 3/4", c2: "#0072DC" },
     { t0: T.fix2, l1: "STEP 2: IN SERIES, THE GAINS MULTIPLY", l2: "2 × 3/4 = 3/2", c2: "#B026FF" },
@@ -181,7 +183,7 @@ function CV(opt) {
     { t0: T.result, l1: "THE WHOLE DIAGRAM REDUCES TO", l2: "C / R = 3/5", c2: "#FF0044", big: true, size2: 64 },
     { t0: T.swapBack, l1: "REDUCING THE DIAGRAM ABOVE, STEP BY STEP", l2: "SPOT THE MISTAKE", c2: "#FF0044" },
   ];
-  const V = CV({ title: "SPOT THE MISTAKE", sub: "ONE STEP OF THIS REDUCTION IS WRONG", titleSize: 76, subSize: 34, banner: GEO.banner, stages: STAGES, sheen: [T.warn, T.fix1, T.fix2, T.fix3, T.result] });
+  const V = CV({ title: "SPOT THE MISTAKE", sub: "ONE STEP OF THIS REDUCTION IS WRONG", titleSize: 76, subSize: 34, banner: GEO.banner, stages: STAGES, sheen: [T.think, T.warn, T.fix1, T.fix2, T.fix3, T.result] });
   const { RED, BLUE, PURPLE, INK, BT, clamp, ez, seg, backOut, hexA, mix, txt, rrect, glow, dot, expr, ctx, TWO_PI } = V;
   const DUR = V.DUR;
   const D = GEO.diagram;
@@ -208,6 +210,16 @@ function CV(opt) {
   const fixed = (k, t) => seg(t, [T.fix1, T.fix2, T.fix3][k], [T.fix1, T.fix2, T.fix3][k] + 0.5) * (1 - seg(t, T.reset, T.reset + 0.8));
   const warnA = (t) => seg(t, T.warn, T.warn + 0.4) * (1 - seg(t, T.fix1, T.fix1 + 0.5)) * 1;
 
+  // the 3-2-1 countdown badge (top right of the diagram panel): the ring drains once per second
+  function drawCountdown(t) {
+    const ix = T.cd.findIndex((c, i) => t >= c && t < c + 1);
+    const a = ix < 0 ? 0 : seg(t, T.cd[ix], T.cd[ix] + 0.15) * (1 - seg(t, T.cd[ix] + 0.85, T.cd[ix] + 1));
+    if (a < 0.003) return;
+    const cx = 940, cy = 350, f = clamp(t - T.cd[ix]), pop = 1 + 0.18 * (1 - backOut(clamp(f / 0.3), 2.2));
+    dot(cx, cy, 44, "#FFFFFF", 0.92 * a, 12);
+    ctx.save(); ctx.globalAlpha = a; ctx.strokeStyle = PURPLE; ctx.lineWidth = 7; ctx.lineCap = "round"; ctx.beginPath(); ctx.arc(cx, cy, 44, -Math.PI / 2, -Math.PI / 2 + TWO_PI * (1 - f)); ctx.stroke(); ctx.restore();
+    txt(String(3 - ix), cx, cy + 3, 56 * pop, ix === 2 ? RED : PURPLE, a, { upright: true, bold: true, noRec: true });
+  }
   function drawDiagram(t) {
     const wr = warnA(t), stepHi = [seg(t, T.fix1, T.fix1 + 0.3) * (1 - seg(t, T.fix2, T.fix2 + 0.3)), seg(t, T.fix2, T.fix2 + 0.3) * (1 - seg(t, T.fix3, T.fix3 + 0.3)), seg(t, T.fix3, T.fix3 + 0.3) * (1 - seg(t, T.result, T.result + 0.3))].map((v) => v * (1 - seg(t, T.reset, T.reset + 0.8)));
     // the wiring
@@ -305,6 +317,6 @@ function CV(opt) {
       ctx.restore();
     });
   }
-  V.run((t) => { drawDiagram(t); drawRows(t); });
+  V.run((t) => { drawDiagram(t); drawRows(t); drawCountdown(t); });
 })();
 </script></body></html>

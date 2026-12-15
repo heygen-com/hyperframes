@@ -23,6 +23,12 @@ place(0.03, pluck(440.0, 0.6), 0.04, wet=0.1)
 for tr, f in [(T["row2"], 523.25), (T["row3"], 659.26)]:
     place(tr - 0.04, svf(0.3, 900.0, 3600.0, int(tr * 10)), 0.045, wet=0.15)
     place(tr + 0.02, pluck(f, 0.4), 0.04, wet=0.12)
+# the 3-2-1 countdown: a glass tick each second, the last one higher
+for k, tr in enumerate(T["cd"]):
+    place(tr + 0.02, glass_ping([659.26, 659.26, 880.0][k], 0.5), 0.06, wet=0.2)
+    place(tr + 0.02, pluck(220.0, 0.3), 0.04, wet=0.1)
+place(T["think"] - 0.06, svf(0.3, 900.0, 3600.0, 15), 0.04, wet=0.15)
+place(T["think"] + 0.2, pluck(523.25, 0.4), 0.04, wet=0.12)
 # the warning: a whoosh, then two falling notes (E5 -> C5) and a low A
 place(T["warn"] - 0.06, svf(0.4, 900.0, 4200.0, 11), 0.06, wet=0.2)
 place(T["warn"] + 0.2, glass_ping(659.26, 0.6), 0.055, pan=-0.2, wet=0.2)
