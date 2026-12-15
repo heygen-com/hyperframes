@@ -73,15 +73,19 @@ describe("wiggle ease", () => {
 
   it("preserves the per-type defaults when amplitude is omitted", () => {
     const progress = [0.125, 0.25, 0.5, 0.75, 0.875];
-    expect(progress.map((value) => evaluateWiggleEase(value, 6, "easeInOut"))).toEqual(
-      progress.map((value) => evaluateWiggleEase(value, 6, "easeInOut", 0.08)),
-    );
-    expect(progress.map((value) => evaluateWiggleEase(value, 6, "easeOut"))).toEqual(
-      progress.map((value) => evaluateWiggleEase(value, 6, "easeOut", 0.16)),
-    );
-    expect(progress.map((value) => evaluateWiggleEase(value, 6, "uniform"))).toEqual(
-      progress.map((value) => evaluateWiggleEase(value, 6, "uniform", 0.14)),
-    );
+    for (const [type, expectedDefault] of [
+      ["easeInOut", 0.08],
+      ["easeOut", 0.16],
+      ["uniform", 0.14],
+    ] as const) {
+      const omitted = progress.map((value) => evaluateWiggleEase(value, 6, type));
+      const explicit = progress.map((value) => evaluateWiggleEase(value, 6, type, expectedDefault));
+      const larger = progress.map((value) => evaluateWiggleEase(value, 6, type, 0.25));
+      expect(omitted.every((v) => typeof v === "number" && Number.isFinite(v))).toBe(true);
+      expect(omitted).toEqual(explicit);
+      expect(omitted).not.toEqual(progress);
+      expect(omitted).not.toEqual(larger);
+    }
   });
 
   it("applies the CustomWiggle-style amplitude envelopes", () => {
