@@ -33,6 +33,7 @@ import { rewriteAssetPath } from "@hyperframes/parsers/asset-paths";
 import {
   cleanAssetUrl,
   isRemoteOrInlineUrl,
+  resolveExistingLocalAsset,
   resolveLocalAssetCandidates,
 } from "@hyperframes/parsers/asset-resolution";
 import {
@@ -146,10 +147,8 @@ export async function bakeMediaProxies(
       (rawValue) => {
         const cleaned = cleanAssetUrl(rawValue);
         if (!cleaned || isRemoteOrInlineUrl(cleaned)) return null;
-        // Resolve the raw attribute value the same way the scan did
-        // (rewriteAssetPath to root-relative, then decodeUrlPathVariants via
-        // resolveLocalAssetCandidates) so percent-encoded and root-absolute
-        // srcs match the map keys the scan produced.
+        // Resolve the raw attribute value the same way the scan did (rewriteAssetPath to root-relative, then its
+        // candidates, else the file on disk) so percent-encoded, root-absolute and NFD/NFC srcs match its keys.
         const rootRelativeSrc = rewriteAssetPath(entryPath, cleaned, (path) =>
           existsSync(resolve(absProjectDir, path)),
         );
@@ -157,7 +156,8 @@ export async function bakeMediaProxies(
           const archivePath = proxyByAbsolutePath.get(candidate);
           if (archivePath) return archivePath;
         }
-        return null;
+        const resolved = resolveExistingLocalAsset(absProjectDir, rootRelativeSrc)?.resolved;
+        return (resolved && proxyByAbsolutePath.get(resolved)) || null;
       },
       { selector: "video[src]", attrs: ["src"] },
     );

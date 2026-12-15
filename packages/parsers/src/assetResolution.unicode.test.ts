@@ -7,6 +7,7 @@ import {
   projectAssetExists,
   resolveCompositionSrc,
   resolveExistingLocalAsset,
+  resolveProjectRelativeSrc,
 } from "./assetResolution.js";
 
 const SONG_NFC = "Canción.mp3".normalize("NFC");
@@ -68,5 +69,19 @@ describe("asset checks for a file named in another Unicode form", () => {
       rootRelativePath: SONG_NFD,
     });
     expect(projectAssetExists(dir)("Other.mp3")).toBe(false);
+  });
+});
+
+describe("render media resolution for a file named in another Unicode form", () => {
+  it.each([
+    { link: "as typed", src: (name: string) => name },
+    { link: "percent-encoded", src: (name: string) => encodeURI(name) },
+  ])("finds an NFD audio and video file from NFC links $link", ({ src }) => {
+    const video = "Vídeo.mp4";
+    const dir = project([SONG_NFD, video.normalize("NFD")]);
+    expect(resolveProjectRelativeSrc(src(SONG_NFC), dir)).toBe(join(dir, SONG_NFD));
+    expect(resolveProjectRelativeSrc(src(video.normalize("NFC")), dir)).toBe(
+      join(dir, video.normalize("NFD")),
+    );
   });
 });

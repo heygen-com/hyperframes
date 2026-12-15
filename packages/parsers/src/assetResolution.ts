@@ -163,9 +163,11 @@ export function srcOnAnotherNetworkRoot(projectDir: string, src: string): boolea
   return isAbsolute(path) && namesAnotherNetworkRoot(projectDir, path);
 }
 
+// An all-ASCII name is the same in every form, so it cannot match a differently spelled entry.
 const namesInside = (root: string, file: string): string[] | null => {
   const inside = relative(root, file);
-  return inside && !inside.startsWith("..") && !isAbsolute(inside) ? inside.split(sep) : null;
+  const leaves = inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside);
+  return inside && !leaves && !/^\p{ASCII}*$/u.test(inside) ? inside.split(sep) : null;
 };
 const entryInAnyUnicodeForm = (entries: string[], name: string): string | undefined => {
   const composed = name.normalize("NFC");
@@ -216,6 +218,16 @@ export async function fileInAnyUnicodeFormOff(root: string, file: string): Promi
   return at;
 }
 
+/** The first candidate that exists as written, else the first that exists in another Unicode form under its root. */
+function firstExisting(candidates: string[], rootOf: (file: string) => string): string | undefined {
+  return (
+    candidates.find(existsSync) ??
+    candidates
+      .map((file) => fileInAnyUnicodeForm(rootOf(file), file))
+      .find((file, i) => file !== candidates[i])
+  );
+}
+
 /** The project file a data-composition-src names, as the preview reads it; null when it leaves the project. */
 export function resolveCompositionSrc(projectDir: string, src: string): string | null {
   const rooted = (value: string) => resolve(projectDir, value.replace(/^(?:\.?[\\/])+/, ""));
@@ -240,12 +252,7 @@ export function resolveExistingLocalAsset(
   url: string,
 ): { resolved: string; rootRelativePath: string } | null {
   const projectRoot = resolve(projectDir);
-  const candidates = resolveLocalAssetCandidates(projectRoot, url);
-  const resolved =
-    candidates.find(existsSync) ??
-    candidates
-      .map((file) => fileInAnyUnicodeForm(projectRoot, file))
-      .find((file, i) => file !== candidates[i]);
+  const resolved = firstExisting(resolveLocalAssetCandidates(projectRoot, url), () => projectRoot);
   if (!resolved) return null;
   return { resolved, rootRelativePath: relative(projectRoot, resolved) };
 }
@@ -323,8 +330,10 @@ export function resolveProjectRelativeSrc(
   const inside = (path: string) =>
     isWithinProjectRoot(baseDir, path) ||
     (compiledDir !== undefined && isWithinProjectRoot(compiledDir, path));
+  const rootOf = (path: string) =>
+    compiledDir !== undefined && isWithinProjectRoot(compiledDir, path) ? compiledDir : baseDir;
   return (
-    [...candidates].filter(inside).find(existsSync) ??
+    firstExisting([...candidates].filter(inside), rootOf) ??
     gitBashFile(cleanSrc) ??
     join(baseDir, cleanSrc)
   );
