@@ -13,7 +13,7 @@ Recent HyperFrames releases, including user-facing features, fixes, and migratio
   description="Released - 2026-12-15"
   tags={["Release", "Engine", "Producer", "Ci"]}
 >
-Hidden capture pages now release off-screen video decoders, and large renders cap concurrent ffprobe checks so heavy timelines stay stable. CLI uploads report per-file and job progress fields, and Producer falls back to copying extracted frames with progress when hard-linking is refused.
+Hidden capture pages now release off-screen video decoders, and large renders cap concurrent ffprobe checks so heavy timelines stay stable. CLI uploads report per-file and job progress fields, Producer falls back to copying extracted frames with progress when hard-linking is refused and renders GSAP from its own copy when a CDN address cannot be downloaded, and Studio writes waveform caches off the request path.
 
 ## Features
 
@@ -22,6 +22,9 @@ Hidden capture pages now release off-screen video decoders, and large renders ca
 ## Fixes
 
 - **Producer:** Hard-link extracted frame files on link refusal and report copy progress ([f310fbc923](https://github.com/heygen-com/hyperframes/commit/f310fbc923325128b4dc23d0e4fd0da1e2375645), [#10250](https://github.com/heygen-com/hyperframes/pull/10250)).
+- **Producer:** Render the default GSAP from the producer's own copy ([9e2f065263](https://github.com/heygen-com/hyperframes/commit/9e2f0652633d97e213800557390c588450003589), [#10284](https://github.com/heygen-com/hyperframes/pull/10284)).
+- **Producer:** Use the host's GSAP when a major-only or minor-only CDN address cannot be downloaded ([33f88fa894](https://github.com/heygen-com/hyperframes/commit/33f88fa894ea4be0faf7f7307ea21874c9da5499), [#10281](https://github.com/heygen-com/hyperframes/pull/10281)).
+- **Studio Server:** Write waveform cache asynchronously with bounded wait and folder cap ([ff60be1d65](https://github.com/heygen-com/hyperframes/commit/ff60be1d65f9d313faa156e71efa6d92b962359d), [#10275](https://github.com/heygen-com/hyperframes/pull/10275)).
 - **Ci:** Wait for first CPU sample in Windows run-with-deadline tests ([3b13ee8c26](https://github.com/heygen-com/hyperframes/commit/3b13ee8c26e23c803dec9952694b0cca7886d187), [#10278](https://github.com/heygen-com/hyperframes/pull/10278)).
 - **Core:** Release off-screen untrimmed video decoders on hidden capture pages ([14de1f082c](https://github.com/heygen-com/hyperframes/commit/14de1f082cca4bce82ea8a8da4a1077a6937767b), [#10259](https://github.com/heygen-com/hyperframes/pull/10259)).
 - **Engine:** Cap concurrent ffprobe runs so large renders do not time out ([5b0e4657a9](https://github.com/heygen-com/hyperframes/commit/5b0e4657a96a4912a10d721add62e8ebc2f14b1e), [#10226](https://github.com/heygen-com/hyperframes/pull/10226)).
