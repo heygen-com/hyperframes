@@ -11,17 +11,12 @@ export {
   hasPreservedUnknownData,
   isHeaderSafe,
   readStore,
-  writeStore,
+  readStoreSnapshotOrCorrupt,
+  updateStore,
 } from "./store.js";
-export type { Credentials, StoredUserInfo } from "./store.js";
+export type { Credentials, OAuthTokens, ReadResult, StoreFence, StoredUserInfo } from "./store.js";
 
-export {
-  clearUserInfo,
-  isUserInfoEmpty,
-  loadUserInfo,
-  saveUserInfo,
-  userDisplayName,
-} from "./user.js";
+export { isUserInfoEmpty, loadUserInfo, userDisplayName } from "./user.js";
 
 export { configDir, credentialPath } from "./paths.js";
 

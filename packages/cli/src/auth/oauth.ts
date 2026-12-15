@@ -49,9 +49,11 @@ import { explainNetworkFailure } from "../utils/networkFailure.js";
 import {
   isHeaderSafe,
   readStore,
-  writeStore,
+  readStoreSnapshotOrCorrupt,
+  updateStore,
   type Credentials,
   type OAuthTokens,
+  type StoreFence,
   type StoredUserInfo,
 } from "./store.js";
 import { c } from "../ui/colors.js";
@@ -154,6 +156,8 @@ export async function startAuthorizationCodeFlow(
   const state = generateState();
 
   opts.signal?.throwIfAborted();
+  const startedSnapshot = readStoreSnapshotOrCorrupt();
+  void startedSnapshot.catch(() => {});
   const loopback = await startLoopback({ state, timeoutMs: opts.timeoutMs });
   let codeResult;
   try {
@@ -183,6 +187,7 @@ export async function startAuthorizationCodeFlow(
   } finally {
     await loopback.close().catch(() => {});
   }
+  const { generation: started } = await startedSnapshot;
 
   const tokens = await exchangeCodeForTokens({
     clientId,
@@ -197,7 +202,9 @@ export async function startAuthorizationCodeFlow(
     const user = await accountToStore(tokens, opts);
     opts.signal?.throwIfAborted();
     // Fresh login → clean OAuth block (no inherited refresh_token).
-    if (opts.persist !== false) await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user));
+    if (opts.persist !== false) {
+      await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), started);
+    }
     return { tokens, user };
   } catch (err) {
     // A login that was issued but not stored or returned is handed back.
@@ -741,74 +748,68 @@ function numericField(obj: Record<string, unknown>, key: string): number | undef
  *     dropping it would brick future refreshes. Throws `LOGIN_CHANGED`
  *     without writing if the stored login is no longer the refreshed one.
  */
-async function persistOAuth(tokens: OAuthTokens, opts: { refreshed?: string } = {}): Promise<void> {
-  let existing: Credentials = {};
-  try {
-    const { credentials } = await readStore();
-    existing = credentials;
-  } catch (err) {
-    // A fresh login overwrites the OAuth block anyway; a refresh must not guess.
-    if (opts.refreshed !== undefined) throw err;
-  }
+async function persistOAuth(
+  tokens: OAuthTokens,
+  opts: { refreshed?: string; fence?: StoreFence } = {},
+): Promise<void> {
+  await updateStore(opts.fence ?? { expected: "", allowIf: async () => true }, async (read) => {
+    let existing: Credentials = {};
+    try {
+      const { credentials } = await read();
+      existing = credentials;
+    } catch (err) {
+      // A fresh login overwrites the OAuth block anyway; a refresh must not guess.
+      if (opts.refreshed !== undefined) throw err;
+    }
 
-  if (opts.refreshed !== undefined && existing.oauth?.refresh_token !== opts.refreshed) {
-    throw ErrLoginChanged();
-  }
-  const oauth: OAuthTokens =
-    opts.refreshed !== undefined
-      ? { ...existing.oauth, ...tokens, ...oauthIdentity() }
-      : { ...tokens, ...oauthIdentity() };
-  // Start from the existing record so co-located data survives: the
-  // api_key, the friendly-display `user` block, AND any unknown/foreign
-  // keys another CLI wrote (carried on a hidden symbol slot by spread).
-  // Only the `oauth` block is overwritten here.
-  await writeStore({ ...existing, oauth });
+    if (opts.refreshed !== undefined && existing.oauth?.refresh_token !== opts.refreshed) {
+      throw ErrLoginChanged();
+    }
+    const oauth: OAuthTokens =
+      opts.refreshed !== undefined
+        ? { ...existing.oauth, ...tokens, ...oauthIdentity() }
+        : { ...tokens, ...oauthIdentity() };
+    return { ...existing, oauth };
+  });
 }
 
 /** Persist a verified fresh OAuth login while preserving cross-CLI fields. */
-export async function persistFreshOAuth(tokens: OAuthTokens): Promise<void> {
-  await persistOAuth(tokens);
+export async function persistFreshOAuth(tokens: OAuthTokens, fence?: StoreFence): Promise<void> {
+  await persistOAuth(tokens, { fence });
 }
 
 /**
- * Atomically install a verified device session and its identity metadata.
- *
- * This is intentionally one credential-file rename: if the write fails, the
- * previous credential remains intact and the caller can revoke the freshly
- * minted tokens without leaving a half-installed session or stale identity.
+ * Atomically install a verified OAuth session and its identity metadata.
  */
 export async function persistVerifiedOAuthSession(
   tokens: OAuthTokens,
   user: StoredUserInfo,
+  fence?: StoreFence,
 ): Promise<void> {
-  let credentials: Credentials = {};
-  try {
-    ({ credentials } = await readStore());
-  } catch {
-    // Match the other fresh-login path: a corrupt prior file must not prevent
-    // installing a newly verified session.
-    credentials = {};
-  }
-  const next: Credentials = {
-    ...credentials,
-    oauth: { ...tokens, ...oauthIdentity() },
-  };
-  if (user.email || user.first_name || user.last_name || user.username) {
-    // Preserve only unknown/foreign user fields from the existing record.
-    // Assigning every known field (including undefined) prevents identity
-    // fields from the previous account surviving when the new response omits
-    // them; serializeUser skips undefined values.
-    next.user = {
-      ...credentials.user,
-      email: user.email,
-      first_name: user.first_name,
-      last_name: user.last_name,
-      username: user.username,
+  await updateStore(fence ?? { expected: "", allowIf: async () => true }, async (read) => {
+    let credentials: Credentials = {};
+    try {
+      ({ credentials } = await read());
+    } catch {
+      credentials = {};
+    }
+    const next: Credentials = {
+      ...credentials,
+      oauth: { ...tokens, ...oauthIdentity() },
     };
-  } else {
-    delete next.user;
-  }
-  await writeStore(next);
+    if (user.email || user.first_name || user.last_name || user.username) {
+      next.user = {
+        ...credentials.user,
+        email: user.email,
+        first_name: user.first_name,
+        last_name: user.last_name,
+        username: user.username,
+      };
+    } else {
+      delete next.user;
+    }
+    return next;
+  });
 }
 
 interface ParsedDeviceAuthorization {

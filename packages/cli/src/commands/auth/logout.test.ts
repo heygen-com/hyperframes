@@ -1,6 +1,8 @@
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { setupTempAuthEnv, type EnvFixture } from "../../auth/_test-utils.js";
+import { setupTempAuthEnv, writeStore, type EnvFixture } from "../../auth/_test-utils.js";
+import { readStore, storeGeneration, updateStore } from "../../auth/store.js";
+import { CliRuntimeError } from "../../utils/commandResult.js";
 
 let envFixture: EnvFixture;
 
@@ -52,3 +54,30 @@ it.skipIf(process.platform === "win32")(
     expect(text).not.toContain("\x07");
   },
 );
+
+it("advances the store generation on full logout even when already absent", async () => {
+  const before = await storeGeneration();
+  expect(before).toBe("absent");
+  const cmd = (await import("./logout.js")).default;
+  await (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
+    args: { yes: true },
+  });
+  expect(await storeGeneration()).not.toBe(before);
+  await expect(
+    updateStore(before, async () => ({ api_key: "hg_stale_login" })),
+  ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+});
+
+it("keeps a replacement sign-in that landed while logout was revoking", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  await writeStore({ oauth: { access_token: "old-at", refresh_token: "old-rt" } });
+  const oauthMod = await import("../../auth/oauth.js");
+  vi.spyOn(oauthMod, "revokeTokens").mockImplementationOnce(async () => {
+    await writeStore({ oauth: { access_token: "new-at", refresh_token: "new-rt" } });
+  });
+  const cmd = (await import("./logout.js")).default;
+  await expect(
+    (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({ args: { yes: true } }),
+  ).rejects.toThrow(CliRuntimeError);
+  expect((await readStore()).credentials.oauth?.access_token).toBe("new-at");
+});

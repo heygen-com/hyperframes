@@ -2,7 +2,7 @@ import { terminalText } from "@hyperframes/core";
 import { isUnattended } from "../../utils/attendedTerminal.js";
 import { CliUsageError, failCommand } from "../../utils/commandResult.js";
 /**
- * `hyperframes auth logout` — remove the credential file. With
+ * `hyperframes auth logout` — clear saved credentials. With
  * `--keep-api-key`, only the OAuth block is cleared (no-op for
  * API-key-only stores).
  *
@@ -17,8 +17,15 @@ import {
   configDir,
   credentialPath,
   deleteStore,
-  readStore,
+  hasPreservedUnknownData,
+  isAuthError,
+  readStoreSnapshotOrCorrupt,
   revokeTokens,
+  updateStore,
+  type Credentials,
+  type OAuthTokens,
+  type ReadResult,
+  type StoreFence,
 } from "../../auth/index.js";
 import { c } from "../../ui/colors.js";
 
@@ -45,21 +52,99 @@ export default defineCommand({
       failCommand();
     }
 
-    // Best-effort revoke before we wipe local state. RFC 7009 says
-    // success is empty 200 — we ignore failure either way.
-    await bestEffortRevoke();
+    const snapshot = await readLogoutSnapshot();
+    const targetOAuth = snapshot?.store?.credentials.oauth;
+    await bestEffortRevoke(targetOAuth);
 
     if (keepApiKey) {
-      await clearOAuth();
+      if (targetOAuth) await clearOAuth(credentialPath(), targetOAuth);
       console.log(c.success("✓ OAuth session removed. API key retained."));
       return;
     }
-    await deleteStore();
+    const keptConcurrentApiKey = await clearAllAfterRevoke(snapshot, targetOAuth);
+    if (keptConcurrentApiKey) {
+      console.log(c.success("✓ OAuth session removed. A newly saved API key was kept."));
+      return;
+    }
     console.log(
       c.success(`✓ Signed out. Cleared saved credentials in ${terminalText(credentialPath())}.`),
     );
   },
 });
+
+async function readLogoutSnapshot(): Promise<{
+  generation: string;
+  store: ReadResult | null;
+} | null> {
+  try {
+    return await readStoreSnapshotOrCorrupt();
+  } catch (err) {
+    if (isAuthError(err) && err.code === "INVALID_STORE") return null;
+    throw err;
+  }
+}
+
+function sameRevokedOAuth(current: OAuthTokens | undefined, prior: OAuthTokens): boolean {
+  if (!current) return false;
+  if (prior.login_id && current.login_id) return current.login_id === prior.login_id;
+  return (
+    current.access_token === prior.access_token &&
+    current.refresh_token === prior.refresh_token &&
+    current.client_id === prior.client_id &&
+    current.token_endpoint === prior.token_endpoint
+  );
+}
+
+function dropOAuth(credentials: Credentials): Credentials | null {
+  const next: Credentials = { ...credentials };
+  delete next.oauth;
+  if (!next.api_key && !hasPreservedUnknownData(next)) return null;
+  return next;
+}
+
+async function clearAllAfterRevoke(
+  snapshot: { generation: string; store: ReadResult | null } | null,
+  targetOAuth: OAuthTokens | undefined,
+): Promise<boolean> {
+  if (!snapshot || !snapshot.store) {
+    await deleteStore();
+    return false;
+  }
+  const fence: StoreFence = targetOAuth
+    ? {
+        expected: snapshot.generation,
+        allowIf: async (read) => {
+          try {
+            return sameRevokedOAuth((await read()).credentials.oauth, targetOAuth);
+          } catch {
+            return false;
+          }
+        },
+      }
+    : snapshot.generation;
+  let keptConcurrentApiKey = false;
+  try {
+    await updateStore(fence, async (read) => {
+      const current = await read();
+      if (current.source === "absent") return null;
+      const newKey =
+        current.credentials.api_key !== undefined &&
+        current.credentials.api_key !== snapshot.store?.credentials.api_key;
+      if (!newKey) return null;
+      keptConcurrentApiKey = true;
+      return current.credentials.oauth ? dropOAuth(current.credentials) : undefined;
+    });
+  } catch (err) {
+    if (!isAuthError(err) || err.code !== "LOGIN_CHANGED") throw err;
+    console.error(
+      c.error(
+        "A sign-in finished while signing out, so it was kept. Run this again to sign it out.",
+      ),
+    );
+    failCommand();
+  }
+  return keptConcurrentApiKey;
+}
 
 function warnIfEnvCredentialActive(): void {
   const active = Object.values(ENV_CREDENTIAL_VAR).filter((name) => process.env[name]);
@@ -82,15 +167,10 @@ async function ensureConfirmed(yes: boolean, keepApiKey: boolean): Promise<boole
   return confirmInteractive(prompt);
 }
 
-// fallow-ignore-next-line complexity
-async function bestEffortRevoke(): Promise<void> {
+async function bestEffortRevoke(oauth: OAuthTokens | undefined): Promise<void> {
+  if (!oauth) return;
   try {
-    const { credentials, source } = await readStore();
-    if (source === "absent" || !credentials.oauth) return;
-    const { access_token, refresh_token } = credentials.oauth;
-    // Revoke the refresh_token first (per RFC 7009, that typically
-    // invalidates all derived access tokens), but also revoke the
-    // access_token explicitly to cover servers that don't cascade.
+    const { access_token, refresh_token } = oauth;
     if (refresh_token) {
       await revokeTokens(refresh_token, { token_type_hint: "refresh_token" });
     }

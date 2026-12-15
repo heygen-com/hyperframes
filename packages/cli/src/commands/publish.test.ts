@@ -46,7 +46,8 @@ vi.mock("../share/publishTransition.js", async (importOriginal) => {
 
 import publishCommand, { examples, parseUpdateTarget } from "./publish.js";
 import { ensureProjectId, writeProjectLink, writeTeamProject } from "../utils/projectLink.js";
-import { writeStore as writeUnboundStore, type Credentials } from "../auth/store.js";
+import { type Credentials } from "../auth/store.js";
+import { writeStore as writeUnboundStore } from "../auth/_test-utils.js";
 import { oauthIdentity } from "../auth/config.js";
 import { consumeCommandResult } from "../utils/commandResult.js";
 

@@ -16,7 +16,8 @@ import {
   startAuthorizationCodeFlow,
   startDeviceAuthorizationFlow,
 } from "./oauth.js";
-import { readStore, writeStore as writeUnboundStore, type Credentials } from "./store.js";
+import { readStore, type Credentials } from "./store.js";
+import { writeStore as writeUnboundStore } from "./_test-utils.js";
 
 // Mock the interactive bits so startAuthorizationCodeFlow runs headless.
 vi.mock("./loopback.js", () => ({

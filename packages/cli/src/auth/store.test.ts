@@ -15,9 +15,9 @@ import {
   readStoreSnapshotOrCorrupt,
   storeGeneration,
   updateStore,
-  writeStore,
   type Credentials,
 } from "./store.js";
+import { writeStore } from "./_test-utils.js";
 
 async function makeTmpDir(): Promise<string> {
   return fs.mkdtemp(join(tmpdir(), "hf-auth-store-"));
@@ -27,15 +27,22 @@ async function localOwner(
   pid: number,
   nonce = "11111111-1111-4111-8111-111111111111",
 ): Promise<string> {
-  const host = hostname().replace(/[^a-zA-Z0-9._-]/g, "_") || "local";
-  const ns =
-    process.platform === "linux"
-      ? await fs
-          .readlink("/proc/self/ns/pid")
-          .then((raw) => raw.replace(/[^a-zA-Z0-9._-]/g, "_"))
-          .catch(() => "")
-      : "";
-  const scope = ns ? `${host}-${ns}` : host;
+  let scope: string;
+  if (process.platform === "linux") {
+    const [boot, ns] = await Promise.all([
+      fs
+        .readFile("/proc/sys/kernel/random/boot_id", "utf8")
+        .then((raw) => raw.trim().replace(/[^a-zA-Z0-9._-]/g, "_"))
+        .catch(() => ""),
+      fs
+        .readlink("/proc/self/ns/pid")
+        .then((raw) => raw.replace(/[^a-zA-Z0-9._-]/g, "_"))
+        .catch(() => ""),
+    ]);
+    scope = boot && ns ? `${boot}-${ns}` : "unverified";
+  } else {
+    scope = hostname().replace(/[^a-zA-Z0-9._-]/g, "_") || "unverified";
+  }
   return `${pid}:0:${scope}:${nonce}`;
 }
 
@@ -599,6 +606,143 @@ describe("auth/store", () => {
       hint: expect.stringContaining(`${path}.lock.reclaim`),
     });
     expect(await fs.readFile(`${path}.lock.reclaim`, "utf8")).toBe(deadReclaim);
+  });
+
+  it("deleteStore on an absent store writes a tombstone generation so pending first sign-ins fail closed", async () => {
+    const before = await storeGeneration(path);
+    expect(before).toBe("absent");
+    await deleteStore(path);
+    expect(await readStore(path)).toEqual({ credentials: {}, source: "absent" });
+    expect(await storeGeneration(path)).not.toBe(before);
+    await expect(
+      updateStore(before, async () => ({ api_key: "hg_stale_first_login" }), path),
+    ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+    expect(await readStore(path)).toEqual({ credentials: {}, source: "absent" });
+  });
+
+  it("clearOAuth removes the matching OAuth grant while keeping a concurrent API key and leaves a replacement OAuth login intact", async () => {
+    await writeStore(
+      {
+        api_key: "hg_old",
+        oauth: { access_token: "at_old", refresh_token: "rt_old", login_id: "login-a" },
+      },
+      path,
+    );
+    const oldOAuth = (await readStore(path)).credentials.oauth!;
+    // Concurrent API-key-only write changes the store generation while the same OAuth grant remains.
+    await updateStore(
+      await storeGeneration(path),
+      async (read) => ({ ...(await read()).credentials, api_key: "hg_new" }),
+      path,
+    );
+    await clearOAuth(path, oldOAuth);
+    const afterKeyChange = await readStore(path);
+    expect(afterKeyChange.credentials.oauth).toBeUndefined();
+    expect(afterKeyChange.credentials.api_key).toBe("hg_new");
+
+    // Replacement OAuth login must remain in place when clearing the earlier revoked grant.
+    await updateStore(
+      await storeGeneration(path),
+      async (read) => ({
+        ...(await read()).credentials,
+        oauth: { access_token: "at_b", refresh_token: "rt_b", login_id: "login-b" },
+      }),
+      path,
+    );
+    await clearOAuth(path, oldOAuth);
+    const afterReplacement = await readStore(path);
+    expect(afterReplacement.credentials.oauth?.login_id).toBe("login-b");
+    expect(afterReplacement.credentials.api_key).toBe("hg_new");
+  });
+
+  it.skipIf(process.platform !== "linux")(
+    "disables automatic dead-lock reclaim on Linux when PID namespace locality cannot be verified",
+    async () => {
+      const dead = spawn(process.execPath, ["-e", "process.exit(0)"]);
+      await once(dead, "exit");
+      const host = hostname().replace(/[^a-zA-Z0-9._-]/g, "_") || "local";
+      await fs.writeFile(
+        `${path}.lock`,
+        `${dead.pid}:0:${host}:11111111-1111-4111-8111-111111111108`,
+      );
+      const spy = vi.spyOn(fs, "readlink").mockRejectedValue(new Error("EACCES"));
+      const stop = new AbortController();
+      try {
+        const blocked = updateStore(
+          await storeGeneration(path),
+          async () => ({ api_key: "hg_no_reclaim" }),
+          path,
+          { signal: stop.signal },
+        );
+        await new Promise((r) => setTimeout(r, 60));
+        stop.abort(new Error("unverified scope held"));
+        await expect(blocked).rejects.toThrow("unverified scope held");
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
+
+  it.skipIf(!IS_POSIX)(
+    "creates a nested config directory under a restrictive umask without altering existing parents",
+    async () => {
+      const parentBefore = (await fs.stat(dir)).mode & 0o777;
+      const nestedPath = join(dir, "nested", "deep", "cfg", "credentials");
+      const prevUmask = process.umask(0o777);
+      try {
+        await updateStore("absent", async () => ({ api_key: "hg_nested_umask" }), nestedPath);
+      } finally {
+        process.umask(prevUmask);
+      }
+      expect((await readStore(nestedPath)).credentials.api_key).toBe("hg_nested_umask");
+      expect((await fs.stat(join(dir, "nested"))).mode & 0o777).toBe(0o700);
+      expect((await fs.stat(join(dir, "nested", "deep", "cfg"))).mode & 0o777).toBe(0o700);
+      expect((await fs.stat(dir)).mode & 0o777).toBe(parentBefore);
+      await expect(fs.stat(`${nestedPath}.lock`)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
+  it("enforces store.ts as the sole writer to the credentials path across packages/cli/src", async () => {
+    const cliSrcRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+    const storeFile = resolve(cliSrcRoot, "auth/store.ts");
+    const storeSource = await fs.readFile(storeFile, "utf8");
+    expect(storeSource).not.toMatch(/export\s+async\s+function\s+writeStore\b/);
+
+    const files: string[] = [];
+    const walk = async (cur: string): Promise<void> => {
+      for (const entry of await fs.readdir(cur, { withFileTypes: true })) {
+        const full = join(cur, entry.name);
+        if (entry.isDirectory()) {
+          await walk(full);
+        } else if (
+          /\.(ts|mts|js|mjs)$/.test(entry.name) &&
+          !/\.test\./.test(entry.name) &&
+          entry.name !== "_test-utils.ts" &&
+          full !== storeFile
+        ) {
+          files.push(full);
+        }
+      }
+    };
+    await walk(cliSrcRoot);
+    expect(files.length).toBeGreaterThan(20);
+
+    const FS_MUTATION_RE =
+      /\b(?:writeFile|writeFileSync|appendFile|appendFileSync|rename|renameSync|unlink|unlinkSync|rm|rmSync|createWriteStream|truncate|truncateSync)\s*\(|\b(?:open|openSync)\s*\([^)]*,\s*(?:["'][^"'r]|O_CREAT|O_WRONLY|O_RDWR|O_TRUNC|O_APPEND)/;
+    const DIRECT_CREDENTIAL_MUTATION_RE =
+      /\b(?:writeFile|writeFileSync|appendFile|appendFileSync|rename|renameSync|unlink|unlinkSync|rm|rmSync|createWriteStream|truncate|truncateSync)\s*\([^)]*(?:credentialPath|CREDENTIAL_FILENAME|["'`]credentials["'`])/;
+    const violations: string[] = [];
+    for (const file of files) {
+      const text = await fs.readFile(file, "utf8");
+      if (/\bwriteStore\b/.test(text)) violations.push(`${file}: references removed writeStore`);
+      if (DIRECT_CREDENTIAL_MUTATION_RE.test(text)) {
+        violations.push(`${file}: direct fs mutation on credentials path`);
+      }
+      if (/\bcredentialPath\b/.test(text) && FS_MUTATION_RE.test(text)) {
+        violations.push(`${file}: combines credentialPath with direct fs mutation`);
+      }
+    }
+    expect(violations).toEqual([]);
   });
 
   it("rechecks an abort signal at the lock boundary and never commits after abort", async () => {

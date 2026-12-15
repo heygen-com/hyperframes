@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setupTempAuthEnv } from "./_test-utils.js";
 import { persistFreshOAuth } from "./oauth.js";
 import { withMediaAuthEnvironment } from "./media-environment.js";
-import { writeStore } from "./store.js";
+import { writeStore } from "./_test-utils.js";
 import { loadProjectDotEnv } from "../utils/dotEnv.js";
 
 describe("media-use authentication", () => {

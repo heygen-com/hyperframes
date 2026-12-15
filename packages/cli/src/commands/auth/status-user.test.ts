@@ -2,7 +2,7 @@ import { mkdir } from "node:fs/promises";
 import { stripVTControlCharacters } from "node:util";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { writeStore } from "../../auth/store.js";
+import { writeStore } from "../../auth/_test-utils.js";
 import { setupTempAuthEnv, type EnvFixture } from "../../auth/_test-utils.js";
 import { persistFreshOAuth } from "../../auth/oauth.js";
 import { consumeCommandResult } from "../../utils/commandResult.js";

@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setupTempAuthEnv } from "./_test-utils.js";
 import { ErrApi, ErrLoginChanged, ErrRefreshFailed, isAuthError } from "./errors.js";
 import { afterRefreshFailure, resolveCredential, tryResolveCredential } from "./resolver.js";
-import { writeStore as writeUnboundStore, type Credentials } from "./store.js";
+import { type Credentials } from "./store.js";
+import { writeStore as writeUnboundStore } from "./_test-utils.js";
 import {
   inheritProjectEnvOrigins,
   loadProjectDotEnv,
