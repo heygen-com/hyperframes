@@ -9,7 +9,7 @@ import { build } from "esbuild";
 import { mkdirSync, rmSync } from "fs";
 import { resolve, dirname } from "path";
 import { fileURLToPath } from "url";
-import { BUNDLES, CHUNK_NAMES, WORKERS } from "./buildEntries.mjs";
+import { BUNDLES, CHUNK_NAMES, GSAP_VENDOR_FILES, WORKERS } from "./buildEntries.mjs";
 import { rewriteRelativeImportExtensions } from "../../scripts/rewrite-relative-import-extensions.mjs";
 
 rmSync("dist", { recursive: true, force: true });
@@ -56,6 +56,28 @@ try {
   }
 } catch (e) {
   console.warn("[Build] Warning: Could not copy runtime artifacts:", e.message);
+}
+
+// Copy core's installed GSAP, which must be the version core's CDN URLs name, or a render would
+// quietly download every one of them.
+import { createRequire } from "module";
+import { cpSync } from "fs";
+const gsapRoot = dirname(
+  createRequire(resolve(scriptDir, "../core/package.json")).resolve("gsap/package.json"),
+);
+const { version: gsapVersion } = JSON.parse(
+  readFileSync(resolve(gsapRoot, "package.json"), "utf8"),
+);
+const gsapExpected = readFileSync(resolve(scriptDir, "../core/src/gsapCdn.ts"), "utf8").match(
+  /GSAP_CDN_VERSION = "([^"]+)"/,
+)?.[1];
+if (gsapVersion !== gsapExpected) {
+  throw new Error(
+    `[Build] installed gsap ${gsapVersion} does not match GSAP_CDN_VERSION ${gsapExpected}`,
+  );
+}
+for (const file of GSAP_VENDOR_FILES) {
+  cpSync(resolve(gsapRoot, "dist", file), `dist/vendor/npm/gsap@${gsapVersion}/dist/${file}`);
 }
 
 import { execSync } from "child_process";
