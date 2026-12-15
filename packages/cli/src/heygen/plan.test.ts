@@ -22,6 +22,7 @@ const signIn = vi.hoisted(() => ({
   snapshotGeneration: "gen-from-resolver",
   snapshotOAuth: undefined as { access_token: string; login_id?: string } | undefined,
   flowError: undefined as unknown,
+  sameAccountAs: undefined as string | undefined,
 }));
 vi.mock("../auth/resolver.js", () => ({
   resolveCredential: async () => ({
@@ -50,6 +51,7 @@ vi.mock("../auth/oauth.js", () => ({
   startAuthorizationCodeFlow: async (opts: { workspaceHint?: string; persist?: boolean }) => {
     signIn.hints.push(opts.workspaceHint);
     signIn.options = Object.keys(opts);
+    signIn.sameAccountAs = (opts as { sameAccountAs?: string }).sameAccountAs;
     signIn.whileWaiting?.();
     if (signIn.flowError) throw signIn.flowError;
     if (opts.persist !== false) signIn.stored.push("by the flow");
@@ -336,6 +338,8 @@ describe("a team member's checkout", () => {
     const switching = vi.fn();
     expect(await signInToOwnSpace(60_000, stop, switching)).toBe(true);
     expect(signIn.hints).toEqual(["me0123"]);
+    // fails without the fix: the renewal was judged against the saved profile, not the account it verified.
+    expect(signIn.sameAccountAs).toBe("me0123");
     expect(signIn.stored).toEqual([{ access_token: "own", refresh_token: "own_rt" }]);
     expect(signIn.expectedGenerations).toEqual(["gen-from-resolver"]);
     // fails without the fix: the new login was saved without the profile its sign-in verified.

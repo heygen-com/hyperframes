@@ -101,6 +101,8 @@ export interface AuthorizeFlowOptions {
   persist?: boolean;
   /** Asks the person before this sign-in replaces a different stored account. Absent: that sign-in is refused. */
   confirmAccountSwitch?: (from: string, to: string) => Promise<boolean>;
+  /** A renewal of this verified username: any other account, or none, is refused whatever the saved profile says. */
+  sameAccountAs?: string;
 }
 
 export interface AuthorizeFlowResult {
@@ -250,6 +252,7 @@ async function accountToStore(tokens: OAuthTokens, opts: AuthorizeFlowOptions): 
       `HeyGen could not confirm the account for this sign-in, so nothing was saved. ${(err as Error).message}`,
     );
   }
+  if (opts.sameAccountAs !== undefined) return renewalOf(opts.sameAccountAs, user);
   const stored = await storedAccount();
   if (!stored || sameAccount(stored, user)) return user;
   const from = userDisplayName(stored) ?? "(unknown user)";
@@ -257,6 +260,14 @@ async function accountToStore(tokens: OAuthTokens, opts: AuthorizeFlowOptions): 
   if (await opts.confirmAccountSwitch?.(from, to)) return user;
   throw new Error(
     `This sign-in is for ${to}, but this computer is signed in as ${from}, and that login was kept. To switch accounts, run \`hyperframes auth logout\` and then \`hyperframes auth login\`.`,
+  );
+}
+
+function renewalOf(username: string, user: UserInfo): UserInfo {
+  if (user.username === username) return user;
+  const to = userDisplayName(toStoredUserInfo(user)) ?? "an account HeyGen did not name";
+  throw new Error(
+    `This sign-in is for ${to}, not ${username}, the account it was renewing, so nothing was saved and that login was kept.`,
   );
 }
 
@@ -511,6 +522,7 @@ function retryAfterSeconds(response: Response, nowMs: number): number | undefine
 }
 
 const refreshing = new Map<string, Promise<{ tokens: OAuthTokens; storeGeneration: string }>>();
+const tagging = new Map<string, Promise<string>>();
 
 function refreshCoalesceKey(target: RefreshTarget, refresh_token: string): string {
   const epoch = logoutEpochOf(target.started) ?? target.started;
@@ -614,11 +626,36 @@ async function readRefreshTarget(
     throw ErrLoginChanged();
   }
   assertOAuthIdentity(grant);
-  return {
-    started: generation,
-    grant,
-    clientId: grant.client_id ?? resolveClientId(),
+  const target = { started: generation, grant, clientId: grant.client_id ?? resolveClientId() };
+  return { ...target, started: await taggedGeneration(target) };
+}
+
+/** A store from before logout epochs gets one before its token is sent, so a later epoch change is a real logout. */
+async function taggedGeneration(target: RefreshTarget): Promise<string> {
+  if (logoutEpochOf(target.started) !== null) return target.started;
+  const key = `${credentialPath()}\0${target.started}`;
+  let pending = tagging.get(key);
+  if (!pending) {
+    pending = tagExactGrant(target).finally(() => tagging.delete(key));
+    tagging.set(key, pending);
+  }
+  return await pending;
+}
+
+async function tagExactGrant({ started, grant }: RefreshTarget): Promise<string> {
+  const fence: StoreFence = {
+    expected: started,
+    allowIf: async (read) => {
+      try {
+        return sameOAuthGrant((await read()).credentials.oauth, grant);
+      } catch {
+        return false;
+      }
+    },
   };
+  return await updateStore(fence, async (read, currentGen) =>
+    logoutEpochOf(currentGen) === null ? (await read()).credentials : undefined,
+  );
 }
 
 async function refreshOnce(

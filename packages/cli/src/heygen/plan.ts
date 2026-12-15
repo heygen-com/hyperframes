@@ -117,6 +117,7 @@ export async function signInToOwnSpace(
   if (!username) return false;
   const { tokens, user } = await startAuthorizationCodeFlow({
     workspaceHint: username,
+    sameAccountAs: username,
     timeoutMs,
     signal: stop,
     persist: false,
