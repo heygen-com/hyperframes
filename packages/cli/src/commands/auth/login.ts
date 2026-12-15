@@ -168,7 +168,7 @@ async function resolveDeviceStart(
     return { pending: null, started: claimed.started, priorOAuth: claimed.priorOAuth };
   }
   trackFailure("device", "flow_error");
-  console.error(c.error(CLAIM_ERROR_MESSAGES[claimed.status]));
+  console.error(c.error(terminalText(CLAIM_ERROR_MESSAGES[claimed.status])));
   failCommand();
 }
 
