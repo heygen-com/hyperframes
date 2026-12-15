@@ -1826,8 +1826,10 @@ test("pack blocks publish until the reviewed CLI credential-store stack is compl
       return git(repo, "rev-parse", "HEAD");
     };
 
-    // 1. Incomplete stack (unsealed parts, as on #10248 alone): fails closed before Vitest runs.
-    const incompleteSha = writeAndCommit(baseManifest, "incomplete stack");
+    // 1. Incomplete stack (unsealed part): fails closed before Vitest runs.
+    const incompleteManifest = structuredClone(baseManifest);
+    incompleteManifest.parts["device-handoff"].sealed = false;
+    const incompleteSha = writeAndCommit(incompleteManifest, "incomplete stack");
     const runGate = (expectedSha) =>
       runStep(step, {
         cwd: repo,

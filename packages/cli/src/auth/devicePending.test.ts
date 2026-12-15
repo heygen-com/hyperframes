@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setupTempAuthEnv, type EnvFixture } from "./_test-utils.js";
 import {
+  assertPendingCommitWindow,
   claimPendingDeviceLogin,
   clearPendingDeviceLogin,
   ownsPendingClaimUnlocked,
@@ -452,5 +453,80 @@ describe("single-lock devicePending handoff", () => {
     const afterLogout = await claimPendingDeviceLogin();
     expect(afterLogout.status).toBe("stale");
     await expect(fs.stat(pendingFile(dir))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("rechecks commitDeadline synchronously right before rename and evaluates fresh time after lock wait", async () => {
+    const started = await storeGeneration();
+    const base = 1_700_000_000_000;
+    const expiresAt = base + 5_000;
+    let fakeNow = base;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => fakeNow);
+
+    try {
+      await savePendingDeviceLogin(sampleIssued(expiresAt), started);
+      const claimed = await claimPendingDeviceLogin();
+      if (claimed.status !== "claimed") throw new Error("expected claimed");
+      const deadline = claimed.pending.commitDeadline!;
+
+      // Start commit BEFORE deadline so ownsPendingClaimUnlocked passes, then expire during staging I/O.
+      fakeNow = deadline - 10;
+      const realOpen = fs.open.bind(fs);
+      const openSpy = vi.spyOn(fs, "open").mockImplementation(async (target, flags, mode) => {
+        if (String(target).startsWith(`${credentialPath()}.`) && String(target).endsWith(".tmp")) {
+          fakeNow = deadline;
+        }
+        return await realOpen(target, flags, mode);
+      });
+      try {
+        await expect(
+          persistVerifiedOAuthSession(
+            { access_token: "staged-past-deadline", refresh_token: "rt" },
+            { email: "alice@example.com" },
+            claimed.pending.started,
+            {
+              loginId: claimed.pending.loginId,
+              verifyOwnership: () => ownsPendingClaimUnlocked(claimed.pending),
+              beforeRename: () => assertPendingCommitWindow(claimed.pending),
+              afterCommit: () => unlinkPendingIfClaimedUnlocked(claimed.pending),
+            },
+          ),
+        ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+      } finally {
+        openSpy.mockRestore();
+      }
+      expect((await readStore()).source).toBe("absent");
+      const leftovers = (await fs.readdir(dir)).filter((name) => name.endsWith(".tmp"));
+      expect(leftovers).toEqual([]);
+
+      // Fresh clock under lock: call claimPendingDeviceLogin before expiresAt while lock is held,
+      // advance Date.now() past expiresAt before lock releases -> must retire, not claim.
+      await fs.rm(pendingFile(dir), { force: true });
+      fakeNow = base;
+      await savePendingDeviceLogin(sampleIssued(expiresAt), started);
+      let lockHeld!: () => void;
+      const held = new Promise<void>((r) => {
+        lockHeld = r;
+      });
+      let releaseLock!: () => void;
+      const gate = new Promise<void>((r) => {
+        releaseLock = r;
+      });
+      const blocker = withStoreLock(credentialPath(), async () => {
+        lockHeld();
+        await gate;
+      });
+      await held;
+
+      const pendingClaim = claimPendingDeviceLogin();
+      fakeNow = expiresAt + 1_000;
+      releaseLock();
+      await blocker;
+
+      const res = await pendingClaim;
+      expect(res.status).toBe("none");
+      await expect(fs.stat(pendingFile(dir))).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });

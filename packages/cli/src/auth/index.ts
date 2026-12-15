@@ -49,6 +49,7 @@ export {
 } from "./oauth.js";
 export type { IssuedDeviceAuthorization } from "./oauth.js";
 export {
+  assertPendingCommitWindow,
   claimPendingDeviceLogin,
   clearPendingDeviceLogin,
   ownsPendingClaimUnlocked,

@@ -1636,5 +1636,58 @@ describe("auth/oauth", () => {
       expect(diskLoginId).toBeTruthy();
       expect(refreshed.login_id).toBe(diskLoginId);
     });
+
+    it("does not dispatch a device poll once sleep reaches expiresAt and tags timeout_unknown vs expired", async () => {
+      process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "client-a";
+      let clock = 1_700_000_000_000;
+      const fetchSpy = vi.fn<typeof fetch>();
+      const { pollIssuedDeviceAuthorization } = await import("./oauth.js");
+
+      // Remaining time (2s) < interval (5s): sleep reaches expiresAt -> must NOT dispatch fetch.
+      await expect(
+        pollIssuedDeviceAuthorization(
+          {
+            deviceCode: "dc-expiring",
+            userCode: "EXPI-0001",
+            verificationUri: "https://app.heygen.com/oauth/device",
+            interval: 5,
+            expiresAt: clock + 2_000,
+          },
+          {
+            now: () => clock,
+            sleepImpl: async (ms) => {
+              clock += ms;
+            },
+            fetchImpl: fetchSpy,
+          },
+        ),
+      ).rejects.toMatchObject({ code: "DEVICE_AUTH_FAILED", pollOutcome: "expired" });
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // A fetch timeout where server outcome is unknown must tag pollOutcome="timeout_unknown".
+      const hangFetch: typeof fetch = (_input, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () =>
+            reject(Object.assign(new Error("aborted"), { name: "AbortError" })),
+          );
+        });
+      await expect(
+        pollIssuedDeviceAuthorization(
+          {
+            deviceCode: "dc-timeout",
+            userCode: "TIME-0002",
+            verificationUri: "https://app.heygen.com/oauth/device",
+            interval: 1,
+            expiresAt: clock + 60_000,
+          },
+          {
+            now: () => clock,
+            sleepImpl: async () => {},
+            requestTimeoutMs: 10,
+            fetchImpl: hangFetch,
+          },
+        ),
+      ).rejects.toMatchObject({ code: "DEVICE_AUTH_FAILED", pollOutcome: "timeout_unknown" });
+    });
   });
 });

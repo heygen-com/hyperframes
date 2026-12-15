@@ -136,6 +136,7 @@ export async function writeRecordAtomic(
   target: string,
   body: string,
   signal?: AbortSignal,
+  beforeRename?: () => void,
 ): Promise<void> {
   await ensureDir(dirname(target));
   const tmp = `${target}.${process.pid}.${randomUUID()}.tmp`;
@@ -147,6 +148,7 @@ export async function writeRecordAtomic(
     await fh.sync();
     await fh.close();
     if (signal?.aborted) signal.throwIfAborted();
+    beforeRename?.();
     await fs.rename(tmp, target);
     renamed = true;
   } finally {
@@ -269,6 +271,7 @@ export async function updateStore(
   opts: {
     signal?: AbortSignal;
     bumpLogoutEpoch?: boolean;
+    beforeRename?: () => void;
     afterCommit?: () => Promise<void>;
   } = {},
 ): Promise<string> {
@@ -283,7 +286,7 @@ export async function updateStore(
       const newId = nextGenerationId(currentGen, Boolean(opts.bumpLogoutEpoch || next === null));
       const body = serializeStoreRecord(next, newId);
       const committedGen = generationOf(newId, body);
-      await writeRecordAtomic(path, body, opts.signal);
+      await writeRecordAtomic(path, body, opts.signal, opts.beforeRename);
       if (opts.afterCommit) {
         try {
           await opts.afterCommit();

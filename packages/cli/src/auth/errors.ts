@@ -17,23 +17,27 @@ export type AuthErrorCode =
   | "STORE_LOCK_UNSUPPORTED"
   | "GATEWAY_NEEDS_KEY";
 
+export type DevicePollOutcome = "expired" | "denied" | "aborted" | "timeout_unknown" | "transient";
+
 export class AuthError extends Error {
   readonly code: AuthErrorCode;
   readonly hint?: string;
   /** HeyGen refused a token refresh (400/401), so the grant is gone; a reply the CLI couldn't read is not this. */
   readonly refused: boolean;
+  readonly pollOutcome?: DevicePollOutcome;
 
   constructor(
     code: AuthErrorCode,
     message: string,
     hint?: string,
-    opts: { refused?: boolean } = {},
+    opts: { refused?: boolean; pollOutcome?: DevicePollOutcome } = {},
   ) {
     super(message);
     this.name = "AuthError";
     this.code = code;
     this.hint = hint;
     this.refused = opts.refused ?? false;
+    this.pollOutcome = opts.pollOutcome;
   }
 }
 
@@ -97,11 +101,15 @@ export const ErrGatewayNeedsKey = (envName: string) =>
     `Set ${envName} in your shell for this API host, or unset HEYGEN_API_URL and HEYGEN_API_BASE to use your login.`,
   );
 
-export const ErrDeviceAuthFailed = (detail: string) =>
+export const ErrDeviceAuthFailed = (
+  detail: string,
+  opts: { pollOutcome?: DevicePollOutcome } = {},
+) =>
   new AuthError(
     "DEVICE_AUTH_FAILED",
     `Device authorization failed: ${detail}`,
     "Run `hyperframes auth login --device` to start a new code.",
+    opts,
   );
 
 export function isAuthError(err: unknown): err is AuthError {

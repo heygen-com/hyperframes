@@ -493,7 +493,7 @@ describe("auth login", () => {
     await runCommand({});
     vi.mocked(console.log).mockClear();
     deviceAuth.poll.mockRejectedValueOnce(
-      new Error("Device authorization failed: authorization server request timed out"),
+      new Error("Device authorization failed: lost contact with the authorization server"),
     );
     await expect(runCommand({})).rejects.toThrow();
     const printed = stripVTControlCharacters(vi.mocked(console.log).mock.calls.flat().join("\n"));
@@ -1295,6 +1295,25 @@ describe("auth login", () => {
     // Poll abort/timeout must retire the handoff rather than releasing it for reuse.
     const abortErr = Object.assign(new Error("aborted"), { name: "AbortError" });
     deviceAuth.poll.mockRejectedValueOnce(abortErr);
+    await expect(runCommand({})).rejects.toThrow(CliRuntimeError);
+    await expect(fs.stat(join(dir, "device-login.json"))).rejects.toMatchObject({ code: "ENOENT" });
+
+    // Unknown-outcome fetch timeout (pollOutcome: "timeout_unknown") must also retire, not release.
+    deviceAuth.issue.mockResolvedValueOnce({
+      deviceCode: "timeout-unknown-code",
+      userCode: "UNKW-9999",
+      verificationUri: "https://app.heygen.com/oauth/device",
+      verificationUriComplete: "https://app.heygen.com/oauth/device?user_code=UNKW-9999",
+      interval: 5,
+      expiresAt: validExpiry,
+    });
+    await runCommand({});
+    const { ErrDeviceAuthFailed } = await import("../../auth/errors.js");
+    deviceAuth.poll.mockRejectedValueOnce(
+      ErrDeviceAuthFailed("authorization server request timed out", {
+        pollOutcome: "timeout_unknown",
+      }),
+    );
     await expect(runCommand({})).rejects.toThrow(CliRuntimeError);
     await expect(fs.stat(join(dir, "device-login.json"))).rejects.toMatchObject({ code: "ENOENT" });
   });

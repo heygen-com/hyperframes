@@ -32,6 +32,7 @@ import { stdin as input } from "node:process";
 import {
   AuthClient,
   assertOAuthConfiguredOrExit,
+  assertPendingCommitWindow,
   claimPendingDeviceLogin,
   clearPendingDeviceLogin,
   isAuthError,
@@ -218,6 +219,7 @@ async function verifyAndSaveDeviceSession(
         ? {
             loginId: pending.loginId,
             verifyOwnership: () => ownsPendingClaimUnlocked(pending),
+            beforeRename: () => assertPendingCommitWindow(pending),
             afterCommit: () => unlinkPendingIfClaimedUnlocked(pending),
           }
         : {}),
@@ -242,8 +244,11 @@ async function verifyAndSaveDeviceSession(
 }
 
 function isTerminalDevicePollError(err: unknown, message: string): boolean {
-  if (/expired|denied/i.test(message)) return true;
-  return err instanceof Error && err.name === "AbortError";
+  if (isAuthError(err) && err.pollOutcome !== undefined) {
+    return err.pollOutcome !== "transient";
+  }
+  if (err instanceof Error && err.name === "AbortError") return true;
+  return /expired|denied/i.test(message);
 }
 
 /** Retires expired, denied, timed-out or aborted handoffs; releases lease only on transient errors before expiry. */

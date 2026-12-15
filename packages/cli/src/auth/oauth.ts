@@ -347,13 +347,17 @@ export async function pollIssuedDeviceAuthorization(
   opts: DeviceAuthorizationFlowOptions = {},
 ): Promise<OAuthTokens> {
   const runtime = deviceFlowRuntime(opts);
-  return await pollDeviceToken(runtime, {
-    deviceCode: issued.deviceCode,
-    userCode: issued.userCode,
-    verificationUri: issued.verificationUri,
-    expiresIn: Math.max(0, Math.floor((issued.expiresAt - runtime.now()) / 1000)),
-    interval: issued.interval,
-  });
+  return await pollDeviceToken(
+    runtime,
+    {
+      deviceCode: issued.deviceCode,
+      userCode: issued.userCode,
+      verificationUri: issued.verificationUri,
+      expiresIn: Math.max(0, Math.ceil((issued.expiresAt - runtime.now()) / 1000)),
+      interval: issued.interval,
+    },
+    issued.expiresAt,
+  );
 }
 
 function deviceFlowRuntime(opts: DeviceAuthorizationFlowOptions): DeviceFlowRuntime {
@@ -403,13 +407,17 @@ async function requestDeviceAuthorization(
 async function pollDeviceToken(
   runtime: DeviceFlowRuntime,
   issuance: ParsedDeviceAuthorization,
+  explicitDeadline?: number,
 ): Promise<OAuthTokens> {
-  const deadline = runtime.now() + Math.min(issuance.expiresIn, MAX_DEVICE_FLOW_SECONDS) * 1000;
+  const deadline =
+    explicitDeadline ??
+    runtime.now() + Math.min(issuance.expiresIn, MAX_DEVICE_FLOW_SECONDS) * 1000;
   let intervalSeconds = issuance.interval;
   while (runtime.now() < deadline) {
     const remainingMs = deadline - runtime.now();
     if (remainingMs <= 0) break;
     await runtime.sleepImpl(Math.min(intervalSeconds * 1000, remainingMs));
+    if (runtime.now() >= deadline) break;
 
     const result = await requestDeviceToken(runtime, issuance.deviceCode);
     if (result.tokens) return result.tokens;
@@ -420,7 +428,7 @@ async function pollDeviceToken(
       );
     }
   }
-  throw ErrDeviceAuthFailed("the code expired");
+  throw ErrDeviceAuthFailed("the code expired", { pollOutcome: "expired" });
 }
 
 async function requestDeviceToken(
@@ -470,14 +478,16 @@ async function evaluateDevicePollResponse(
     case "slow_down":
       return { slowDown: true, retryAfterSeconds: retryAfterSeconds(response, nowMs) };
     case "access_denied":
-      throw ErrDeviceAuthFailed("access was denied");
+      throw ErrDeviceAuthFailed("access was denied", { pollOutcome: "denied" });
     case "expired_token":
-      throw ErrDeviceAuthFailed("the code expired");
+      throw ErrDeviceAuthFailed("the code expired", { pollOutcome: "expired" });
     default:
       if (response.status === 429) {
         return { slowDown: true, retryAfterSeconds: retryAfterSeconds(response, nowMs) };
       }
-      throw ErrDeviceAuthFailed(`authorization server returned HTTP ${response.status}`);
+      throw ErrDeviceAuthFailed(`authorization server returned HTTP ${response.status}`, {
+        pollOutcome: "transient",
+      });
   }
 }
 
@@ -492,10 +502,15 @@ async function withDeviceRequestTimeout<T>(
     return await operation(controller.signal);
   } catch (err) {
     if (controller.signal.aborted) {
-      throw ErrDeviceAuthFailed("authorization server request timed out");
+      throw ErrDeviceAuthFailed("authorization server request timed out", {
+        pollOutcome: "timeout_unknown",
+      });
     }
     if (isAuthError(err)) throw err;
-    throw ErrDeviceAuthFailed(networkError);
+    if (err instanceof Error && err.name === "AbortError") {
+      throw ErrDeviceAuthFailed("sign-in was cancelled", { pollOutcome: "aborted" });
+    }
+    throw ErrDeviceAuthFailed(networkError, { pollOutcome: "transient" });
   } finally {
     clearTimeout(timer);
   }
@@ -923,6 +938,7 @@ export async function persistVerifiedOAuthSession(
     priorOAuth?: OAuthTokens;
     loginId?: string;
     verifyOwnership?: () => Promise<boolean>;
+    beforeRename?: () => void;
     afterCommit?: () => Promise<void>;
   } = {},
 ): Promise<string> {
@@ -937,7 +953,7 @@ export async function persistVerifiedOAuthSession(
       return verifiedSession({ ...tokens, login_id: loginId }, user, read);
     },
     undefined,
-    { signal: opts.signal, afterCommit: opts.afterCommit },
+    { signal: opts.signal, beforeRename: opts.beforeRename, afterCommit: opts.afterCommit },
   );
   return loginId;
 }
