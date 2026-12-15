@@ -4,7 +4,11 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import { applyRuntimeEnvSnapshot, snapshotRuntimeEnv } from "./runtimeEnvSnapshot.js";
+import {
+  applyRuntimeEnvSnapshot,
+  RUNTIME_ENV_PREFIXES,
+  snapshotRuntimeEnv,
+} from "./runtimeEnvSnapshot.js";
 
 describe("snapshotRuntimeEnv", () => {
   it("captures PRODUCER_RUNTIME_* keys", () => {
@@ -194,6 +198,10 @@ const OTHER_PRODUCER_SETTINGS = [
 ];
 
 describe("the runtime env allowlist", () => {
+  it("is exactly the two families a plan's writer and its chunk workers agree on", () => {
+    expect(RUNTIME_ENV_PREFIXES).toEqual(["PRODUCER_RUNTIME_", "PRODUCER_RENDER_"]);
+  });
+
   it("snapshots and applies the two runtime families and none of the producer's other settings", () => {
     const kept = ["PRODUCER_RENDER_SEEK_STEP", "PRODUCER_RUNTIME_RENDER_SEEK_MODE"];
     const env = Object.fromEntries([...OTHER_PRODUCER_SETTINGS, ...kept].map((key) => [key, "1"]));
