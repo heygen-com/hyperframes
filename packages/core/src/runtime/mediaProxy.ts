@@ -1428,7 +1428,7 @@ export function handleErrorForProxy(el: HTMLMediaElement): void {
 
 function diagnoseError(el: HTMLMediaElement): void {
   if (isVideoElement(el)) swapOrDiagnose(el, "tertiary");
-  else if (swappedElements.has(el)) restoreOriginalNow(el);
+  else if (swappedElements.has(el) && isCopyAddress(el.getAttribute("src"))) restoreOriginalNow(el);
 }
 
 // Studio answers an old-revision copy 202 after a restart or sweep; 3 per 10 min so a dead copy still gets reported.
