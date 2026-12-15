@@ -40,7 +40,8 @@ uploaded ZIP. After the first deploy, subsequent updates can omit
 | `Render Lambda`                          | Single function, handler `handler.handler`. Dispatches on `event.Action`.                          |
 | `Render State Machine`                   | Step Functions standard workflow. Plan → Map(N) RenderChunk → Assemble.                            |
 | `Render Bucket`                          | S3 bucket for plan tarballs, chunk outputs, and final mp4. `renders/` prefix expires after 7 days. |
-| IAM role for the state machine           | Invokes the Lambda; writes CloudWatch logs; X-Ray traces.                                          |
+| Lambda versions (`live` alias)           | One per deploy that changes the function, kept for renders still running on them.                  |
+| IAM role for the state machine           | Invokes the Lambda and its versions; writes CloudWatch logs; X-Ray traces.                         |
 | IAM role for the Lambda (managed by SAM) | S3 CRUD on the render bucket; CloudWatch logs.                                                     |
 | Runaway-invocation alarm                 | Fires if RenderChunk runs more than `ChunkInvocationAlarmThreshold` times in an hour.              |
 
@@ -102,6 +103,10 @@ CDK construct) from the same package version before upgrading the application
 that calls `renderToLambda`. The new SDK sends explicit v2, while older
 infrastructure may lack the Plan v2-only contract. Keep the application on its
 previous package version until the infrastructure redeploy completes.
+
+The state machine calls a published version of each function (`!Ref RenderFunction.Version`, and the
+video function's `FunctionVersionArn`), so a render keeps calling the build it started on while later
+deploys roll out. Versions are retained; delete the ones no running render can use.
 
 ## Local invocation
 

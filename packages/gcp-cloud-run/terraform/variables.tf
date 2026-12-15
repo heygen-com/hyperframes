@@ -88,3 +88,14 @@ variable "bucket_force_destroy" {
   description = "Allow `terraform destroy` to delete the render bucket even when it still holds objects. Off by default to match the AWS adapter's RETAIN policy."
   default     = false
 }
+
+variable "retained_revisions" {
+  type        = list(string)
+  description = "Ids (output `revision_id`) of earlier revisions that keep their tag URL, so a render that started before this deploy can finish on the revision it started on. `hyperframes cloudrun deploy` fills this from the previous deploy's `tagged_revision_ids`. List the revisions of every render still running."
+  default     = []
+
+  validation {
+    condition     = alltrue([for id in var.retained_revisions : can(regex("^[0-9a-f]{8}$", id))])
+    error_message = "retained_revisions must be 8-character revision ids from the revision_id output."
+  }
+}

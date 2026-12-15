@@ -106,6 +106,30 @@ without requiring a protocol option.
   infrastructure may lack the Plan v2-only request and locator contract.
 </Warning>
 
+### Deploys during a render
+
+One render calls one build from plan to assemble. The state machine invokes a
+published Lambda version, not the function's name, so a deploy only affects
+renders that start after it. A render that started earlier finishes on the
+version it started on, because Step Functions keeps the state machine
+definition an execution began with.
+
+- **Versions stay.** SAM (`AutoPublishAlias`, `VersionDeletionPolicy: Retain`) and the CDK construct
+  (`renderVersion`) publish a version whenever the function's code or settings change, and
+  keep the old ones. Each counts against the account's Lambda code storage, so delete
+  versions that no execution can still be running on; a render never outlives the
+  state machine's one-hour timeout.
+- **IAM covers any version.** The state machine's role may invoke the function and
+  `<function ARN>:*`, so a running execution can still call its older version. The
+  user that deploys needs `lambda:PublishVersion` and the alias actions;
+  `hyperframes lambda policies user` includes them.
+- **Not pinned:** the stitch helper that assemble spreads large uploads over is invoked
+  by function name, and the `live` alias SAM publishes is for your own calls.
+
+Upgrading a stack from a version that invoked the function by name: executions that
+started before the redeploy keep calling the function by name, so drain them first, as
+in the warning above.
+
 `renderToLambda()` validates the distributed render config before starting the Step Functions execution, so invalid dimensions, formats, chunk sizes, or payload sizes fail synchronously.
 
 ## Using the CDK Construct

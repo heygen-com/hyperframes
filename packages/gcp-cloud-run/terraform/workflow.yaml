@@ -2,8 +2,11 @@
 #
 #   Plan → BuildChunkList → RenderChunks (parallel) → Assemble
 #
-# Every step POSTs to the same Cloud Run service URL and varies only the
-# body's Action. Plan v2 is the only supported transport.
+# Every step POSTs to the same Cloud Run revision URL and varies only the
+# body's Action. The caller names the revision when it starts the execution, so
+# a deploy only reaches renders that start after it. The ID token's audience
+# stays the service URL: Cloud Run does not accept a tag URL as audience.
+# Plan v2 is the only supported transport.
 
 main:
   params: [args]
@@ -11,6 +14,7 @@ main:
     - init:
         assign:
           - serviceUrl: ${args.ServiceUrl}
+          - revisionUrl: ${args.RevisionUrl}
           - projectGcsUri: ${args.ProjectGcsUri}
           - planOutputGcsPrefix: ${args.PlanOutputGcsPrefix}
           - outputGcsUri: ${args.OutputGcsUri}
@@ -32,7 +36,7 @@ main:
         try:
           call: http.post
           args:
-            url: ${serviceUrl}
+            url: ${revisionUrl}
             timeout: 1800
             auth:
               type: OIDC
@@ -107,7 +111,7 @@ main:
                   try:
                     call: http.post
                     args:
-                      url: ${serviceUrl}
+                      url: ${revisionUrl}
                       timeout: 1800
                       auth:
                         type: OIDC
@@ -155,7 +159,7 @@ main:
         try:
           call: http.post
           args:
-            url: ${serviceUrl}
+            url: ${revisionUrl}
             timeout: 1800
             auth:
               type: OIDC

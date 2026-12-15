@@ -158,6 +158,12 @@ Resources:
       # (or `--s3-bucket`); the resulting CodeUri rewrites to s3://.
       CodeUri: ../../packages/aws-lambda/dist/handler.zip
       PackageType: Zip
+      # The state machine calls the version published by this deploy, so a render keeps calling the
+      # build it started on. Every property is hashed into the version, so a setting change publishes
+      # one too; the versions stay for renders still running on them.
+      AutoPublishAlias: live
+      AutoPublishAliasAllProperties: true
+      VersionDeletionPolicy: Retain
       # With a video function the chunks run there, so the reservation moves with them.
       ReservedConcurrentExecutions: !If
         - HasVideoFunction
@@ -291,7 +297,7 @@ Resources:
             Type: Task
             Resource: arn:aws:states:::lambda:invoke
             Parameters:
-              FunctionName: !GetAtt RenderFunction.Arn
+              FunctionName: !Ref RenderFunction.Version
               Payload:
                 Action: warm
             ResultSelector:
@@ -330,8 +336,8 @@ Resources:
               FunctionName:
                 !If [
                   HasVideoFunction,
-                  !GetAtt VideoFunctionStack.Outputs.FunctionArn,
-                  !GetAtt RenderFunction.Arn,
+                  !GetAtt VideoFunctionStack.Outputs.FunctionVersionArn,
+                  !Ref RenderFunction.Version,
                 ]
               Payload:
                 Action: warm
@@ -380,8 +386,8 @@ Resources:
               FunctionName:
                 !If [
                   HasVideoFunction,
-                  !GetAtt VideoFunctionStack.Outputs.FunctionArn,
-                  !GetAtt RenderFunction.Arn,
+                  !GetAtt VideoFunctionStack.Outputs.FunctionVersionArn,
+                  !Ref RenderFunction.Version,
                 ]
               Payload:
                 Action: plan
@@ -500,8 +506,8 @@ Resources:
                             FunctionName:
                               !If [
                                 HasVideoFunction,
-                                !GetAtt VideoFunctionStack.Outputs.FunctionArn,
-                                !GetAtt RenderFunction.Arn,
+                                !GetAtt VideoFunctionStack.Outputs.FunctionVersionArn,
+                                !Ref RenderFunction.Version,
                               ]
                             Payload:
                               Action: renderChunk
@@ -626,7 +632,7 @@ Resources:
                     Type: Task
                     Resource: arn:aws:states:::lambda:invoke
                     Parameters:
-                      FunctionName: !GetAtt RenderFunction.Arn
+                      FunctionName: !Ref RenderFunction.Version
                       Payload:
                         Action: audio
                         ProjectS3Uri.$: "$.ProjectS3Uri"
@@ -683,7 +689,7 @@ Resources:
             Type: Task
             Resource: arn:aws:states:::lambda:invoke
             Parameters:
-              FunctionName: !GetAtt RenderFunction.Arn
+              FunctionName: !Ref RenderFunction.Version
               Payload:
                 Action: assemble
                 PlanProtocol: v2
@@ -747,11 +753,19 @@ Resources:
             Statement:
               - Effect: Allow
                 Action: lambda:InvokeFunction
+                # `:*` covers every published version: a render started before a deploy keeps
+                # calling the version it started on.
                 Resource:
                   - !GetAtt RenderFunction.Arn
+                  - !Sub "${RenderFunction.Arn}:*"
                   - !If [
                       HasVideoFunction,
                       !GetAtt VideoFunctionStack.Outputs.FunctionArn,
+                      !Ref AWS::NoValue,
+                    ]
+                  - !If [
+                      HasVideoFunction,
+                      !Sub "${VideoFunctionStack.Outputs.FunctionArn}:*",
                       !Ref AWS::NoValue,
                     ]
         # A Distributed Map runs each chunk as a child execution of this state machine.
@@ -905,10 +919,19 @@ Outputs:
     Export:
       Name: !Sub "${AWS::StackName}-RenderFunctionArn"
 
+  RenderFunctionVersionArn:
+    Description: ARN of the render function version this deploy's state machine calls.
+    Value: !Ref RenderFunction.Version
+
   VideoFunctionArn:
     Condition: HasVideoFunction
     Description: ARN of the arm64 chunk-rendering function.
     Value: !GetAtt VideoFunctionStack.Outputs.FunctionArn
+
+  VideoFunctionVersionArn:
+    Condition: HasVideoFunction
+    Description: ARN of the arm64 function version this deploy's state machine calls.
+    Value: !GetAtt VideoFunctionStack.Outputs.FunctionVersionArn
 
   RenderStateMachineArn:
     Description: ARN of the Step Functions state machine. Pass to `aws stepfunctions start-execution`.

@@ -14,7 +14,7 @@ Needs Node.js 22.19 or later and Google Cloud credentials the Google client libr
 
 ## Usage
 
-Start a render on a deployed stack and wait for it. The names come from the Terraform outputs `render_bucket_name`, `workflow_name` and `service_url`:
+Start a render on a deployed stack and wait for it. The names come from the Terraform outputs `render_bucket_name`, `workflow_name`, `service_url` and `revision_url`:
 
 ```ts
 import { getRenderProgress, renderToCloudRun } from "@hyperframes/gcp-cloud-run/sdk";
@@ -27,6 +27,7 @@ const render = await renderToCloudRun({
   location: "us-central1",
   workflowId: "hyperframes-render",
   serviceUrl: "https://hyperframes-render-abc123-uc.a.run.app",
+  revisionUrl: "https://r1a2b3c4d---hyperframes-render-abc123-uc.a.run.app",
 });
 
 let progress = await getRenderProgress({ executionName: render.executionName });

@@ -28,6 +28,11 @@ version before upgrading the application SDK. The new SDK sends explicit v2;
 older workflows may lack the Plan v2-only contract. Keep the application on
 its previous package version until the infrastructure redeploy completes.
 
+Executions pass the tag URL of one Cloud Run revision (`revision_url`) as
+`RevisionUrl`, so a render keeps calling the revision it started on while later
+deploys roll out. Pass the previous apply's `tagged_revision_ids` as
+`retained_revisions` when you apply the module yourself.
+
 ## Prerequisites
 
 - `gcloud` authenticated to a project with billing enabled

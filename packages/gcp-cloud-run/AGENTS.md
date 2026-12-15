@@ -84,8 +84,22 @@ terraform -chdir=node_modules/@hyperframes/gcp-cloud-run/terraform apply \
   -var image=REGION-docker.pkg.dev/PROJECT/REPO/hyperframes-render:TAG
 ```
 
-Terraform outputs `render_bucket_name`, `service_url`, `workflow_name`, and
-`region` — pass them straight into the SDK.
+Terraform outputs `render_bucket_name`, `service_url`, `revision_url`,
+`workflow_name`, and `region` — pass them straight into the SDK.
+
+### One revision per render
+
+The workflow posts plan, every chunk and assemble to `RevisionUrl`, the tag URL
+of one revision, so a deploy only reaches renders that start after it. The ID
+token's audience stays `ServiceUrl` (Cloud Run does not accept a tag URL for
+it). The module names the revision after a hash of every input of its template
+(`revision_id`) and sends all traffic to it under the tag `r<revision_id>`.
+`retained_revisions` keeps earlier tags callable at 0% traffic; without them a
+render that started before a deploy fails on its next call. The CLI passes the
+first three entries of the previous apply's `tagged_revision_ids`. A change to
+the revision template that the hash does not cover makes Cloud Run refuse the
+unchanged revision name, so a new template input goes into `revision_id`
+(`terraform/revision-pin.test.ts` pins the list).
 
 ### Page network restriction
 

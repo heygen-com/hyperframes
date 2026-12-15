@@ -82,6 +82,7 @@ beforeEach(() => {
       region: "us-central1",
       bucketName: "demo-bucket",
       serviceUrl: "https://demo.example",
+      revisionUrl: "https://r1a2b3c4d---demo.example",
       workflowId: "demo-workflow",
     }),
   );
