@@ -88,8 +88,7 @@ export const DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS = 45_000;
 export const PING_EVERY_MS = 5_000;
 const BUSY_STACK_WAIT_MS = 2_000;
 const BUSY_STACK_FRAMES = 5;
-// Only the engine's own injected scripts are named. Any other frame is "page", with no URL or function name,
-// because the page's script and file names are the customer's.
+// Any frame outside the engine's own scripts prints as "page", with no URL or function name of the customer's.
 const ENGINE_SCRIPT_URL =
   /^hyperframes:\/\/(injected\/\d{1,3}|after-fonts-fallback|position-edits|position-seek-reapply)$/;
 
@@ -109,11 +108,9 @@ function formatBusyStack(
 
 /**
  * Pings the page's main thread on its own CDP session. An answer or an error (no context during a navigation)
- * means the thread is free; no answer for `timeoutMs` calls `onUnresponsive` once, at that moment. `silence` says
- * how long the page has left a ping unanswered, asking it once when none is out; 0 means it answered within one ping
- * interval. The debugger is on from attach, because a busy page never takes `Debugger.enable`, with breakpoints off so
- * a page's `debugger;` statement does nothing. On a trip it pauses the page, and the stack `onUnresponsive` gets
- * resolves, as `formatBusyStack` writes it, within `BUSY_STACK_WAIT_MS`.
+ * means the thread is free; no answer for `timeoutMs` calls `onUnresponsive` once. `silence` says how long the page
+ * has left a ping unanswered, asking it once when none is out; 0 means it answered within one ping interval.
+ * On a trip it pauses the page (debugger on from attach, breakpoints off) and passes `onUnresponsive` its stack.
  */
 export function watchPageResponsive(
   page: Pick<Page, "createCDPSession">,
@@ -178,7 +175,6 @@ export function watchPageResponsive(
         },
       )
       .finally(() => {
-        // A page paused to read its stack answers the ping, but its verdict is already busy.
         if (pinging !== current || readingStack) return;
         if (timedOut && !stopped) {
           ping(session, false);
@@ -206,7 +202,6 @@ export function watchPageResponsive(
     ]);
     clearTimeout(waitTimer);
     session.off("Debugger.paused", onPaused);
-    // A pause that lands after the wait gave up is resumed by the handler set at attach.
     readingStack = false;
     void session.send("Debugger.resume").catch(() => {});
     return formatBusyStack(frames, engineScripts);
@@ -244,17 +239,16 @@ export function watchPageResponsive(
           const engineScript = ENGINE_SCRIPT_URL.exec(event.url);
           if (engineScript) engineScripts.set(event.scriptId, `hf:${engineScript[1]}`);
         });
-        // Only a pause this watcher stopped waiting for can land here; it would hold the page until resumed.
-        session.on("Debugger.paused", () => {
+        const resumePauseNotAwaited = () => {
           if (!readingStack) void session.send("Debugger.resume").catch(() => {});
-        });
+        };
+        session.on("Debugger.paused", resumePauseNotAwaited);
         void session.send("Debugger.enable").then(
           () => {
             debuggerOn = true;
           },
           () => {},
         );
-        // `Debugger.pause` still stops the page with breakpoints off.
         void session.send("Debugger.setBreakpointsActive", { active: false }).catch(() => {});
         timer = setInterval(() => check(session), pingEveryMs);
         timer.unref?.();

@@ -1948,10 +1948,8 @@ async function constructCaptureSession(
       session.browserConsoleBuffer.push(
         `[Browser:UNRESPONSIVE] ${session.pageUnresponsive.message}`,
       );
-      // The page closes once its stack is read, so a frame call it fails lands after this line.
       void busyStack.then((stack) => {
         session.browserConsoleBuffer.push(`[Browser:UNRESPONSIVE] page script ${stack}`);
-        // Holds no page content (see formatBusyStack), so it is safe for host logs.
         console.warn(`[FrameCapture] page unresponsive, ${stack}`);
         void page.close().catch(() => {});
       });
