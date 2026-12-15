@@ -563,18 +563,14 @@ function sameOAuthSession(current: OAuthTokens | undefined, prior: OAuthTokens):
 }
 
 function oauthSignInFence(expected: string, priorOAuth: OAuthTokens | undefined): StoreFence {
-  const expectedEpoch = logoutEpochOf(expected);
   return {
     expected,
     allowIf: async (read, currentGen) => {
       try {
+        if (logoutEpochOf(currentGen) !== logoutEpochOf(expected)) return false;
         const { credentials } = await read();
         if (!priorOAuth) {
-          return (
-            logoutEpochOf(currentGen) === expectedEpoch &&
-            credentials.oauth === undefined &&
-            credentials.api_key !== undefined
-          );
+          return credentials.oauth === undefined && credentials.api_key !== undefined;
         }
         return sameOAuthSession(credentials.oauth, priorOAuth);
       } catch {

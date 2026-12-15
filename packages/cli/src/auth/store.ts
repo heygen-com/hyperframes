@@ -194,6 +194,17 @@ function generationFromRaw(raw: Buffer | null): string {
   return generationOf(extractGenerationId(raw), raw);
 }
 
+export function logoutEpochOf(generation: string): string {
+  const id = generation.split(":")[0] ?? "";
+  const slash = id.indexOf("/");
+  return slash > 0 ? id.slice(0, slash) : "0";
+}
+
+function nextGenerationId(currentGen: string, bumpLogoutEpoch: boolean): string {
+  const epoch = bumpLogoutEpoch ? randomUUID() : logoutEpochOf(currentGen);
+  return `${epoch}/${randomUUID()}`;
+}
+
 export async function storeGeneration(path = credentialPath()): Promise<string> {
   return generationFromRaw(await readRawStoreBytes(path));
 }
@@ -216,14 +227,6 @@ export async function readStoreSnapshotOrCorrupt(
     if (!(err instanceof AuthError) || err.code !== "INVALID_STORE") throw err;
     return { generation, store: null };
   }
-}
-
-export function logoutEpochOf(generation: string): string {
-  if (generation === "absent" || generation.startsWith("legacy:")) return "0";
-  const colon = generation.indexOf(":");
-  const id = colon === -1 ? generation : generation.slice(0, colon);
-  const slash = id.indexOf("/");
-  return slash === -1 ? "0" : id.slice(0, slash);
 }
 
 export type StoreFence =
@@ -249,7 +252,7 @@ export async function updateStore(
   fence: StoreFence,
   change: StoreChange,
   path = credentialPath(),
-  opts: { signal?: AbortSignal } = {},
+  opts: { signal?: AbortSignal; bumpLogoutEpoch?: boolean } = {},
 ): Promise<string> {
   return withStoreLock(
     path,
@@ -259,8 +262,7 @@ export async function updateStore(
       await verifyFence(fence, currentGen, path);
       const next = await change(() => readStore(path));
       if (next === undefined) return currentGen;
-      const epoch = next === null ? randomUUID() : logoutEpochOf(currentGen);
-      const newId = `${epoch}/${randomUUID()}`;
+      const newId = nextGenerationId(currentGen, Boolean(opts.bumpLogoutEpoch || next === null));
       const body = serializeStoreRecord(next, newId);
       const committedGen = generationOf(newId, body);
       await writeRecordAtomic(path, body, opts.signal);
@@ -304,21 +306,29 @@ async function computeLockScope(): Promise<string> {
   return host || "unverified";
 }
 
-async function processStartId(pid: number): Promise<string> {
-  if (process.platform !== "linux") return "0";
+const PERMISSION_ERR_CODES = new Set(["EACCES", "EPERM"]);
+const DEAD_LINUX_PROC_STATES = new Set(["Z", "X", "x"]);
+
+async function readLinuxProcState(pid: number): Promise<{ state: string; startId: string } | null> {
+  if (process.platform !== "linux") return null;
   try {
     const stat = await fs.readFile(`/proc/${pid}/stat`, "utf8");
     const close = stat.lastIndexOf(")");
-    if (close === -1) return "0";
+    if (close === -1) return null;
     const fields = stat
       .slice(close + 1)
       .trim()
       .split(/\s+/);
+    const state = fields[0] ?? "";
     const start = fields[19];
-    return start && /^\d+$/.test(start) ? start : "0";
+    return { state, startId: start && /^\d+$/.test(start) ? start : "0" };
   } catch {
-    return "0";
+    return null;
   }
+}
+
+async function processStartId(pid: number): Promise<string> {
+  return (await readLinuxProcState(pid))?.startId ?? "0";
 }
 
 async function releaseOwnedLock(lockPath: string, mine: string): Promise<void> {
@@ -416,6 +426,14 @@ async function reclaimDeadLock(lock: string, mine: string, scope: string): Promi
   }
 }
 
+async function isDeadLinuxProcess(pid: number, recordedStart: string): Promise<boolean> {
+  const proc = await readLinuxProcState(pid);
+  if (!proc) return false;
+  if (DEAD_LINUX_PROC_STATES.has(proc.state)) return true;
+  if (recordedStart === "0") return false;
+  return proc.startId !== "0" && proc.startId !== recordedStart;
+}
+
 async function isDeadOwner(owner: string, scope: string): Promise<boolean> {
   if (scope === "unverified") return false;
   const match = LOCK_OWNER_RE.exec(owner.trim());
@@ -427,10 +445,8 @@ async function isDeadOwner(owner: string, scope: string): Promise<boolean> {
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === "ESRCH";
   }
-  const recordedStart = match[2]!;
-  if (recordedStart === "0") return false;
-  const liveStart = await processStartId(pid);
-  return liveStart !== "0" && liveStart !== recordedStart;
+  if (process.platform !== "linux") return false;
+  return await isDeadLinuxProcess(pid, match[2]!);
 }
 
 const storeBusy = (lock: string) => {
@@ -464,12 +480,78 @@ export async function clearUnreadableStore(path = credentialPath()): Promise<voi
     try {
       await fs.readFile(path);
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") throw ErrLoginChanged();
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") throw ErrLoginChanged();
+      if (!code || !PERMISSION_ERR_CODES.has(code)) throw err;
       const body = serializeStoreRecord(null, `${randomUUID()}/${randomUUID()}`);
       await writeRecordAtomic(path, body);
       return;
     }
     throw ErrLoginChanged();
+  });
+}
+
+export type LogoutSnapshot =
+  | { kind: "readable"; generation: string; store: ReadResult }
+  | { kind: "corrupt"; generation: string }
+  | { kind: "unreadable" };
+
+async function readLogoutRaw(path: string): Promise<LogoutSnapshot> {
+  let raw: Buffer | null;
+  try {
+    raw = await fs.readFile(path);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") {
+      return {
+        kind: "readable",
+        generation: "absent",
+        store: { credentials: {}, source: "absent" },
+      };
+    }
+    if (code && PERMISSION_ERR_CODES.has(code)) return { kind: "unreadable" };
+    throw err;
+  }
+  const generation = generationFromRaw(raw);
+  try {
+    return { kind: "readable", generation, store: parseRawStore(raw) };
+  } catch (err) {
+    if (!(err instanceof AuthError) || err.code !== "INVALID_STORE") throw err;
+    return { kind: "corrupt", generation };
+  }
+}
+
+export async function pinOAuthLoginId(path = credentialPath()): Promise<LogoutSnapshot> {
+  const initial = await readLogoutRaw(path);
+  if (
+    initial.kind !== "readable" ||
+    !initial.store.credentials.oauth ||
+    initial.store.credentials.oauth.login_id
+  ) {
+    return initial;
+  }
+  return withStoreLock(path, async () => {
+    const locked = await readLogoutRaw(path);
+    if (
+      locked.kind !== "readable" ||
+      !locked.store.credentials.oauth ||
+      locked.store.credentials.oauth.login_id
+    ) {
+      return locked;
+    }
+    const pinned: Credentials = {
+      ...locked.store.credentials,
+      oauth: { ...locked.store.credentials.oauth, login_id: randomUUID() },
+    };
+    const newId = nextGenerationId(locked.generation, false);
+    const body = serializeStoreRecord(pinned, newId);
+    const committedGen = generationOf(newId, body);
+    await writeRecordAtomic(path, body);
+    return {
+      kind: "readable",
+      generation: committedGen,
+      store: { credentials: pinned, source: "file_json" },
+    };
   });
 }
 
@@ -498,7 +580,7 @@ function hasUnknownBag(bag: Record<string, unknown> | undefined): boolean {
   return bag !== undefined && Object.keys(bag).length > 0;
 }
 
-function sameOAuthSession(a: OAuthTokens, b: OAuthTokens): boolean {
+export function sameOAuthSession(a: OAuthTokens, b: OAuthTokens): boolean {
   if (a.login_id && b.login_id) return a.login_id === b.login_id;
   return (
     a.access_token === b.access_token &&
@@ -514,16 +596,11 @@ export type ClearOAuthResult = "cleared" | "noop" | "login_changed";
 export async function clearOAuth(
   path = credentialPath(),
   targetOAuth?: OAuthTokens,
+  opts: { expected?: string; onRemoved?: (oauth: OAuthTokens) => void } = {},
 ): Promise<ClearOAuthResult> {
-  let target = targetOAuth;
-  let expected = "";
-  if (!target) {
-    const snapshot = await readStoreSnapshot(path);
-    if (snapshot.store.source === "absent" || !snapshot.store.credentials.oauth) return "noop";
-    target = snapshot.store.credentials.oauth;
-    expected = snapshot.generation;
-  }
-  const matchTarget = target;
+  const snapshot = opts.expected !== undefined ? undefined : await readStoreSnapshot(path);
+  const expected = opts.expected ?? snapshot!.generation;
+  const matchTarget = targetOAuth ?? snapshot?.store.credentials.oauth;
   let outcome: ClearOAuthResult = "noop";
   try {
     await updateStore(
@@ -531,27 +608,26 @@ export async function clearOAuth(
         expected,
         allowIf: async (read) => {
           const { credentials, source } = await read();
-          return (
-            source === "absent" ||
-            !credentials.oauth ||
-            sameOAuthSession(credentials.oauth, matchTarget)
-          );
+          if (source === "absent" || !credentials.oauth) return true;
+          return matchTarget !== undefined && sameOAuthSession(credentials.oauth, matchTarget);
         },
       },
       async (read) => {
         const { credentials, source } = await read();
         if (source === "absent" || !credentials.oauth) {
           outcome = "noop";
-          return undefined;
+          return source === "absent" ? null : credentials;
         }
-        if (!sameOAuthSession(credentials.oauth, matchTarget)) {
+        if (!matchTarget || !sameOAuthSession(credentials.oauth, matchTarget)) {
           outcome = "login_changed";
           return undefined;
         }
         outcome = "cleared";
+        opts.onRemoved?.(credentials.oauth);
         return withoutOAuth(credentials);
       },
       path,
+      { bumpLogoutEpoch: true },
     );
   } catch (err) {
     if (err instanceof AuthError && err.code === "LOGIN_CHANGED") return "login_changed";

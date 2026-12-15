@@ -8,14 +8,16 @@ import { readStore, storeGeneration, updateStore } from "../../auth/store.js";
 import { CliRuntimeError } from "../../utils/commandResult.js";
 
 const revokeHook = vi.hoisted(() => ({
-  whileRevoking: undefined as (() => Promise<void>) | undefined,
+  whileRevoking: undefined as ((token: string) => Promise<void>) | undefined,
+  tokens: [] as string[],
 }));
 vi.mock("../../auth/index.js", async (orig) => {
   const actual = await orig<typeof import("../../auth/index.js")>();
   return {
     ...actual,
-    revokeTokens: async () => {
-      await revokeHook.whileRevoking?.();
+    revokeTokens: async (token: string) => {
+      revokeHook.tokens.push(token);
+      await revokeHook.whileRevoking?.(token);
     },
   };
 });
@@ -25,6 +27,7 @@ let envFixture: EnvFixture;
 beforeEach(async () => {
   envFixture = await setupTempAuthEnv("hf-logout-");
   revokeHook.whileRevoking = undefined;
+  revokeHook.tokens = [];
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
@@ -317,4 +320,152 @@ it("mints login_id on fresh install, preserves it across token rotation, and cle
   const after = await readStore();
   expect(after.credentials.oauth).toBeUndefined();
   expect(after.credentials.api_key).toBe("hg_keep");
+});
+
+it("clears a pre-upgrade OAuth record (no login_id) that rotates mid-revoke under full logout and revokes the rotated tokens", async () => {
+  process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "hf-test-client";
+  await fs.writeFile(
+    credentialPath(),
+    JSON.stringify({
+      api_key: "hg_old",
+      oauth: {
+        access_token: "legacy_at_1",
+        refresh_token: "legacy_rt_1",
+        client_id: "hf-test-client",
+        token_endpoint: "https://api2.heygen.com/v1/oauth/token",
+      },
+    }),
+    { mode: 0o600 },
+  );
+
+  revokeHook.whileRevoking = async (token: string) => {
+    if (token === "legacy_rt_1") {
+      await refreshTokens("legacy_rt_1", {
+        fetchImpl: (async () =>
+          new Response(
+            JSON.stringify({ access_token: "legacy_at_2", refresh_token: "legacy_rt_2" }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          )) as typeof fetch,
+      });
+    }
+  };
+
+  const cmd = (await import("./logout.js")).default;
+  await (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
+    args: { yes: true },
+  });
+  expect(await readStore()).toEqual({ credentials: {}, source: "absent" });
+  expect(revokeHook.tokens).toContain("legacy_rt_1");
+  expect(revokeHook.tokens).toContain("legacy_at_1");
+  expect(revokeHook.tokens).toContain("legacy_rt_2");
+  expect(revokeHook.tokens).toContain("legacy_at_2");
+});
+
+it("clears a pre-upgrade OAuth record (no login_id) that rotates mid-revoke under --keep-api-key and revokes the rotated tokens", async () => {
+  process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "hf-test-client";
+  await fs.writeFile(
+    credentialPath(),
+    JSON.stringify({
+      api_key: "hg_keep_legacy",
+      oauth: {
+        access_token: "legacy_at_1",
+        refresh_token: "legacy_rt_1",
+        client_id: "hf-test-client",
+        token_endpoint: "https://api2.heygen.com/v1/oauth/token",
+      },
+    }),
+    { mode: 0o600 },
+  );
+
+  revokeHook.whileRevoking = async (token: string) => {
+    if (token === "legacy_rt_1") {
+      await refreshTokens("legacy_rt_1", {
+        fetchImpl: (async () =>
+          new Response(
+            JSON.stringify({ access_token: "legacy_at_2", refresh_token: "legacy_rt_2" }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          )) as typeof fetch,
+      });
+    }
+  };
+
+  const cmd = (await import("./logout.js")).default;
+  await (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
+    args: { yes: true, "keep-api-key": true },
+  });
+  const after = await readStore();
+  expect(after.credentials.oauth).toBeUndefined();
+  expect(after.credentials.api_key).toBe("hg_keep_legacy");
+  expect(revokeHook.tokens).toContain("legacy_rt_2");
+  expect(revokeHook.tokens).toContain("legacy_at_2");
+});
+
+it("logout --keep-api-key fences an in-flight OAuth sign-in even when no OAuth is currently stored", async () => {
+  await writeStore({ api_key: "hg_only_key" });
+  const started = await storeGeneration();
+
+  const cmd = (await import("./logout.js")).default;
+  await (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
+    args: { yes: true, "keep-api-key": true },
+  });
+  await expect(
+    persistVerifiedOAuthSession(
+      { access_token: "late_at", refresh_token: "late_rt" },
+      { email: "late@example.com" },
+      started,
+    ),
+  ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+  const after = await readStore();
+  expect(after.credentials.oauth).toBeUndefined();
+  expect(after.credentials.api_key).toBe("hg_only_key");
+});
+
+it("logout --keep-api-key fails with INVALID_STORE on a corrupt credential file instead of reporting success", async () => {
+  await fs.writeFile(credentialPath(), "{broken json", { mode: 0o600 });
+  const cmd = (await import("./logout.js")).default;
+  await expect(
+    (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
+      args: { yes: true, "keep-api-key": true },
+    }),
+  ).rejects.toMatchObject({ code: "INVALID_STORE" });
+});
+
+it("full logout still clears the unchanged API key when a concurrent --keep-api-key removes the same OAuth mid-revoke", async () => {
+  process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "hf-test-client";
+  await writeStore({ api_key: "hg_old_key" });
+  await persistVerifiedOAuthSession(
+    { access_token: "at_1", refresh_token: "rt_1" },
+    { email: "u@example.com" },
+    await storeGeneration(),
+  );
+  const { clearOAuth } = await import("../../auth/store.js");
+  let clearedOnce = false;
+  revokeHook.whileRevoking = async () => {
+    if (!clearedOnce) {
+      clearedOnce = true;
+      await clearOAuth(credentialPath());
+    }
+  };
+
+  const cmd = (await import("./logout.js")).default;
+  await (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
+    args: { yes: true },
+  });
+  expect(await readStore()).toEqual({ credentials: {}, source: "absent" });
+});
+
+it("does not double-revoke tokens when no rotation occurred during logout", async () => {
+  process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "hf-test-client";
+  await persistVerifiedOAuthSession(
+    { access_token: "at_static", refresh_token: "rt_static" },
+    { email: "u@example.com" },
+    await storeGeneration(),
+  );
+
+  const cmd = (await import("./logout.js")).default;
+  await (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
+    args: { yes: true },
+  });
+  expect(await readStore()).toEqual({ credentials: {}, source: "absent" });
+  expect(revokeHook.tokens).toEqual(["rt_static", "at_static"]);
 });
