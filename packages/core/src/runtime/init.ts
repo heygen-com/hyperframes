@@ -2265,6 +2265,10 @@ export function initSandboxRuntimeModular(): void {
     }
   };
   // fallow-ignore-next-line complexity
+  const rootBindingSettled = (): boolean =>
+    !!state.capturedTimeline &&
+    isUsableTimelineDuration(getTimelineDurationSeconds(state.capturedTimeline)) &&
+    childrenBound;
   const bindRootTimelineIfAvailable = (): boolean => {
     // Custom eases (hold/spring/wiggle/custom) must be registered in GSAP's
     // internal ease map BEFORE this function's prime render (progress/totalTime
@@ -2275,12 +2279,10 @@ export function initSandboxRuntimeModular(): void {
     ensureStudioCustomEase();
     if (!externalCompositionsReady) return false;
     const currentTimeline = state.capturedTimeline;
-    const currentDuration = getTimelineDurationSeconds(currentTimeline);
-    const currentTimelineUsable = isUsableTimelineDuration(currentDuration);
     // Skip rebind ONLY if we already have a usable timeline AND children have been bound.
     // Without childrenBound check, the TARGET_DURATION spacer makes the timeline "usable"
     // before child composition timelines are added, causing them to never be discovered.
-    if (currentTimeline && currentTimelineUsable && childrenBound) return false;
+    if (rootBindingSettled()) return false;
     const resolution = resolveRootTimelineFromDocument();
     if (!resolution.timeline) return false;
     if (currentTimeline && currentTimeline === resolution.timeline) {
@@ -5788,7 +5790,9 @@ export function initSandboxRuntimeModular(): void {
   installRuntimeErrorDiagnostics();
   bindMediaMetadataListeners();
   runAdapters("discover");
-  const publishRenderReadyAfterTimelineBinding = (gsapDrawn: RuntimeTimelineLike | null) => {
+  const publishRenderReadyAfterTimelineBinding = (drawn: RuntimeTimelineLike | null) => {
+    // A binding that is not settled may nest new children into the same root without drawing them.
+    const gsapDrawn = rootBindingSettled() ? drawn : null;
     bindRootTimelineIfAvailable();
     const boundDuration = getSafeTimelineDurationSeconds(state.capturedTimeline, 0);
     if (boundDuration > 0) {

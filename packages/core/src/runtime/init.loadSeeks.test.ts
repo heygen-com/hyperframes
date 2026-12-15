@@ -108,12 +108,13 @@ const MOMENTS = [
   },
   {
     moment: "in init's own task, drawn when a timeline build reports built",
-    run: async (tl: gsap.core.Timeline, change: () => void) => {
+    run: async (tl: gsap.core.Timeline, change: () => void, isDrawn: () => boolean) => {
       window.__hfTimelinesBuilding = true;
       start(tl);
       change();
       window.__hfTimelinesBuilding = false;
       window.dispatchEvent(new Event("hf-timelines-built"));
+      expect(isDrawn()).toBe(true);
     },
   },
 ];
@@ -127,13 +128,46 @@ it.each(MOMENTS.flatMap((moment) => CHANGES.map((change) => ({ ...moment, ...cha
     const tl = gsap.timeline({ paused: true });
     tl.to({}, { duration: 2 }, 0);
     tl.set(target, { v: 1 }, 0);
-    await run(tl, () => {
-      make(tl, target);
-      expect(drawn(tl, target)).toBe(false);
-    });
+    await run(
+      tl,
+      () => {
+        make(tl, target);
+        expect(drawn(tl, target)).toBe(false);
+      },
+      () => drawn(tl, target),
+    );
     await vi.advanceTimersByTimeAsync(0);
     expect(drawn(tl, target)).toBe(true);
     await vi.advanceTimersByTimeAsync(2_000);
     expect(window.__renderReady).toBe(true);
   },
 );
+
+const ROOT_WITH_CHILD = `<div id="root" data-composition-id="main" data-root="true" data-start="0" data-duration="2" data-width="640" data-height="360"><div id="child" data-composition-id="child" data-start="0" data-duration="2"></div></div>`;
+
+it.each([
+  { when: "right after init", hold: false },
+  { when: "behind a build hold, then released", hold: true },
+])("draws a child timeline the page registers $when", async ({ hold }) => {
+  vi.useFakeTimers();
+  document.body.innerHTML = ROOT_WITH_CHILD;
+  let release = () => {};
+  if (hold) {
+    window.__hf = {
+      ...window.__hf,
+      buildReady: { scene: new Promise<void>((done) => (release = done)) },
+    };
+  }
+  const target = { v: 0 };
+  const tl = gsap.timeline({ paused: true });
+  tl.to({}, { duration: 2 }, 0);
+  start(tl);
+  if (hold) await vi.advanceTimersByTimeAsync(2_000);
+  const child = gsap.timeline({ paused: true });
+  child.fromTo(target, { v: 7 }, { v: 9, duration: 2, ease: "none", immediateRender: false }, 0);
+  window.__timelines = { ...window.__timelines, child: child as unknown as RuntimeTimelineLike };
+  expect(target.v).toBe(0);
+  release();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(target.v).toBe(7);
+});
