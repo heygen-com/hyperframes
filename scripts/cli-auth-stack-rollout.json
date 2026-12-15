@@ -1,5 +1,4 @@
 {
-  "requiredParts": ["store-cas", "oauth-flows", "device-handoff"],
   "parts": {
     "store-cas": {
       "sealed": true,
