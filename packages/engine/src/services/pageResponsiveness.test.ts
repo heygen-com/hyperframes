@@ -414,3 +414,77 @@ describe("settlePageResponsivenessFailure", () => {
     watch.stop();
   });
 });
+
+describe("watchPageResponsive: every wait it starts ends, and ends its timers", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("settles a silent page within its limit and fires the watchdog on time when the wall clock goes back first", async () => {
+    const { page } = pageThat("never");
+    const onUnresponsive = vi.fn();
+    const watch = watchPageResponsive(page, { timeoutMs: 30_000, onUnresponsive });
+    await vi.advanceTimersByTimeAsync(10_000);
+    vi.setSystemTime(Date.now() - 60_000);
+    let settled = false;
+    void watch.settle().then(() => (settled = true));
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(settled).toBe(true);
+    expect(onUnresponsive).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves no timer behind when the page answers the settle's probe and the watch then stops", async () => {
+    const { page } = pageThat("answers");
+    const watch = watchPageResponsive(page, { timeoutMs: 30_000, onUnresponsive: () => {} });
+    await vi.advanceTimersByTimeAsync(0);
+    let settled = false;
+    void watch.settle().then(() => (settled = true));
+    await vi.advanceTimersByTimeAsync(20);
+    expect(settled).toBe(true);
+    watch.stop();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([1, 3_000])(
+    "ends a probe and its timers when the watch stops %i ms into it",
+    async (intoMs) => {
+      const { page } = pageThat("never");
+      const watch = watchPageResponsive(page, { timeoutMs: 30_000, onUnresponsive: () => {} });
+      await vi.advanceTimersByTimeAsync(0);
+      let silentMs: number | undefined;
+      void watch.silence().then((ms) => (silentMs = ms));
+      await vi.advanceTimersByTimeAsync(intoMs);
+      watch.stop();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(silentMs).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it("gives up a settle on time while its probe still waits, and leaves only the ping timer", async () => {
+    const { page } = pageThat("never");
+    const watch = watchPageResponsive(page, { timeoutMs: 5_000, onUnresponsive: () => {} });
+    await vi.advanceTimersByTimeAsync(0);
+    let settled = false;
+    void watch.settle().then(() => (settled = true));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(settled).toBe(true);
+    expect(vi.getTimerCount()).toBe(1);
+    watch.stop();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("is ready after one ping interval when the session never attaches, and leaves no timer", async () => {
+    const page = { createCDPSession: () => new Promise<never>(() => {}) } as unknown as Pick<
+      Page,
+      "createCDPSession"
+    >;
+    const watch = watchPageResponsive(page, { timeoutMs: 30_000, onUnresponsive: () => {} });
+    let ready = false;
+    void watch.ready.then(() => (ready = true));
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(ready).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(ready).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
