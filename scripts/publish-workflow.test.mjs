@@ -1767,9 +1767,14 @@ function rolloutRepo() {
   writeFileSync(join(bin, "bunx"), "#!/bin/sh\necho 'bunx must not be called' >&2\nexit 99\n");
   chmodSync(join(bin, "bunx"), 0o755);
   mkdirSync(join(repo, "scripts"));
-  for (const script of ["verify-cli-auth-stack-rollout.mjs", "check-cli-auth-suites.mjs"]) {
-    copyFileSync(new URL(`./${script}`, import.meta.url), join(repo, "scripts", script));
-  }
+  copyFileSync(
+    new URL("./verify-cli-auth-stack-rollout.mjs", import.meta.url),
+    join(repo, "scripts/verify-cli-auth-stack-rollout.mjs"),
+  );
+  copyFileSync(
+    new URL("./check-cli-auth-suites.mjs", import.meta.url),
+    join(repo, "scripts/check-cli-auth-suites.mjs"),
+  );
   for (const [file, text] of Object.entries(STACK_FILES)) {
     mkdirSync(join(repo, file, ".."), { recursive: true });
     writeFileSync(join(repo, file), text);
