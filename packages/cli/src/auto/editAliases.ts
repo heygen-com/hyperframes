@@ -54,7 +54,7 @@ function across<M extends object>(edge: Edge<M>, base: Path, rest: Path): Step<M
   return [edge, edge.at, [...base, ...rest].slice(edge.from.length)];
 }
 
-function addTo<K, V>(map: Map<K, V[]>, key: K, value: V): void {
+export function addTo<K, V>(map: Map<K, V[]>, key: K, value: V): void {
   const list = map.get(key);
   if (list) list.push(value);
   else map.set(key, [value]);
@@ -92,8 +92,7 @@ export class Aliases<M extends object, S> {
     for (const one of held) this.hold(one, object, at);
   }
 
-  /** A whole object read takes only the writes made through its own name: a page hands its elements and settings
-   * through helpers every call shares, so following those would take in every write into any of them. */
+  /** What any name that may hold the object, whole or inside another, wrote into it. */
   read(named: Named<M>, path: Path): S[] | null {
     const start = this.key(named, path);
     if (!this.known.has(start)) this.known.set(start, this.walk(named, path));
@@ -121,7 +120,6 @@ export class Aliases<M extends object, S> {
       if (seen.add(key).size > STEPS) return null;
       const full = [...base, ...rest];
       out.push(...this.writtenAt(one, base, full));
-      if (!path.length) continue;
       for (const edge of this.filed(this.edges, one))
         if (meets(edge.from, full)) queue.push(across(edge, base, rest));
     }

@@ -28,7 +28,9 @@ const held = vi.hoisted(() => ({
   headerCalls: 0,
   holdHeadersAfter: undefined as number | undefined,
   stallPoll: false,
-  reads: undefined as Array<{ plan: string; credits: number } | null> | undefined,
+  reads: undefined as
+    | Array<{ plan: string; credits: number; canBuyAddons?: boolean } | null>
+    | undefined,
   team: undefined as { plan: string; credits: number } | undefined,
   own: undefined as { plan: string; credits: number } | undefined,
   signedOut: false,
@@ -110,11 +112,10 @@ vi.mock("../heygen/plan.js", async (importOriginal) => {
       if (++plan.calls > 1 && held.stallPoll)
         return new Promise((resolve) => stop?.addEventListener("abort", () => resolve(null)));
       const scripted = scriptedRead(plan.calls);
+      if (scripted) return { canBuyAddons: scripted.plan !== "none", ...scripted };
       if (scripted !== undefined) return scripted;
-      return {
-        plan: plan.calls === 1 || !never.paid ? "none" : "pro",
-        credits: plan.calls === 1 || !never.paid ? 0 : 500,
-      };
+      const paid = plan.calls > 1 && never.paid;
+      return { plan: paid ? "pro" : "none", credits: paid ? 500 : 0, canBuyAddons: paid };
     },
   };
 });
@@ -248,6 +249,36 @@ describe("billing add-credits", () => {
     expect(log.mock.calls.flat().join("\n")).not.toContain("add-on credits:");
     expect(events.failed).toEqual([]);
   });
+
+  // A past_due or canceled row still names a plan, but the server sells add-ons only on an active one.
+  it.each(["past_due", "canceled"])(
+    "offers a %s plan no add-on from the terminal, as the server would refuse it",
+    async () => {
+      terminal.attended = true;
+      terminal.enter = true;
+      held.reads = [{ plan: "pro", credits: 0, canBuyAddons: false }];
+      held.offer = Promise.resolve({
+        addon: {
+          unitsPerBlock: 100,
+          unitAmount: 100,
+          currency: "usd",
+          min: 1,
+          max: 100,
+          recommended: 10,
+        },
+      });
+      const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      vi.useFakeTimers();
+      const done = runCommand(billing, { rawArgs: ["add-credits", "--timeout", "4"] });
+      await vi.advanceTimersByTimeAsync(6000);
+      await done;
+      vi.useRealTimers();
+      expect(terminal.checkouts).toBe(0);
+      expect(log.mock.calls.flat().join("\n")).not.toContain("add-on credits:");
+      expect(events.failed).toEqual([]);
+    },
+  );
 
   it("refuses the old name `top-up` like any unknown action, naming the valid ones", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);

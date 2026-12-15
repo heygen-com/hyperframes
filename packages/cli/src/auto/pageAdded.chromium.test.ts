@@ -64,11 +64,93 @@ const PLAYS: Record<string, string> = {
   document.getElementById("card").attachShadow({ mode: "open" }).append(s);`,
   openValue: `document.getElementById("card").attachShadow({ mode: "open" }).innerHTML = P.label;`,
   closedValue: `document.getElementById("card").attachShadow({ mode: "closed" }).innerHTML = P.label;`,
+  cut: `document.addEventListener("DOMContentLoaded", () => {
+    const later = document.querySelector('script[type="text/hf-after-fonts"]');
+    later.text = later.text.slice(0, 10);
+  });`,
+  cutWhileLoading: `const later = document.querySelector('script[type="text/hf-after-fonts"]');
+  later.text = later.text.slice(0, 10);`,
+  styled: `document.addEventListener("DOMContentLoaded", () => {
+    document.querySelector("style").textContent += "#card { background: url(https://elsewhere.example/bg.png) }";
+  });`,
+  styledEscaped: `document.addEventListener("DOMContentLoaded", () => {
+    const s = document.createElement("style");
+    s.textContent = "#card { background: \\\\75 rl(https://elsewhere.example/esc.png) }";
+    document.head.append(s);
+  });`,
+  styledQuote: `document.addEventListener("DOMContentLoaded", () => {
+    document.querySelector("style").textContent +=
+      "@media (min-width: 9000px) { #card { background: url(https://elsewhere.example/q\\\\'x.png) } }";
+  });`,
+  styledScheme: `document.addEventListener("DOMContentLoaded", () => {
+    document.querySelector("style").textContent +=
+      "@media (min-width: 9000px) { #card { background: url(https\\\\3a //elsewhere.example/q\\\\'x.png) } }";
+  });`,
+  styledFont: `document.addEventListener("DOMContentLoaded", () => {
+    document.querySelector("style").textContent +=
+      "@font-face { font-family: Later; src: url(https\\\\3a //elsewhere.example/f\\\\27 .woff) }";
+  });`,
+  styledAfterQuote: `document.addEventListener("DOMContentLoaded", () => {
+    document.querySelector("style").textContent +=
+      "@media (min-width: 9000px) { a { --q: '\\\\''; } b { background: url('https://elsewhere.example/p10.png') } }";
+  });`,
+  styledAfterDouble: `document.addEventListener("DOMContentLoaded", () => {
+    document.querySelector("style").textContent +=
+      '@media (min-width: 9000px) { a { --q: "\\\\""; } b { background: url("https://elsewhere.example/p11.png") } }';
+  });`,
+  styledOpenLine: `document.addEventListener("DOMContentLoaded", () => {
+    document.querySelector("style").textContent +=
+      "@media (min-width: 9000px) { a { --q: 'oops\\n} b { background: url('https://elsewhere.example/x6.png') } }";
+  });`,
+  styledEscapedQuote: `document.addEventListener("DOMContentLoaded", () => {
+    document.querySelector("style").textContent +=
+      "@media (min-width: 9000px) { a { --q: \\\\'; } b { background: url('https://elsewhere.example/x9.png') } }";
+  });`,
+  styledEscapedName: `document.addEventListener("DOMContentLoaded", () => {
+    document.querySelector("style").textContent +=
+      "@media (min-width: 9000px) { a\\\\' { color: red } b { background: url('https://elsewhere.example/x9b.png') } }";
+  });`,
+  styledBadUrl: `document.addEventListener("DOMContentLoaded", () => {
+    document.querySelector("style").textContent +=
+      "@media (min-width: 9000px) { a { background: url(x'y) } b { background: url('https://elsewhere.example/r1.png') } }";
+  });`,
+  styledBadUrlDouble: `document.addEventListener("DOMContentLoaded", () => {
+    document.querySelector("style").textContent +=
+      '@media (min-width: 9000px) { a { background: url(x"y) } b { background: url("https://elsewhere.example/r2.png") } }';
+  });`,
+  styledUrlComment: `document.addEventListener("DOMContentLoaded", () => {
+    document.querySelector("style").textContent +=
+      "@media (min-width: 9000px) { a { background: url(/*) } c { --q: 'oops\\n} b { background: url('https://elsewhere.example/r3.png') } }";
+  });`,
+  styledHashUrl: `document.addEventListener("DOMContentLoaded", () => {
+    document.querySelector("style").textContent +=
+      "@media (min-width: 9000px) { a { --v: #url(x' ) ') } b { background: url('https://elsewhere.example/h1.png') } }";
+  });`,
+  styledAtUrl: `document.addEventListener("DOMContentLoaded", () => {
+    document.querySelector("style").textContent +=
+      "@media (min-width: 9000px) { a { --v: @url(x' ) ') } b { background: url('https://elsewhere.example/h2.png') } }";
+  });`,
+  styledLetterUrl: `document.addEventListener("DOMContentLoaded", () => {
+    document.querySelector("style").textContent +=
+      "@media (min-width: 9000px) { a { --v: \\u00e9url(x' ) ') } b { background: url('https://elsewhere.example/h3.png') } }";
+  });`,
+  styledOpenUrl: `document.addEventListener("DOMContentLoaded", () => {
+    document.querySelector("style").textContent +=
+      "@media (min-width: 9000px) { b { background: url(https://elsewhere.example/h4.png";
+  });`,
+  styledWords: `document.addEventListener("DOMContentLoaded", () => {
+    document.querySelector("style").textContent += "#card::after { content: 'Step: 1' }";
+  });`,
+  styledOwn: `document.addEventListener("DOMContentLoaded", () => {
+    document.querySelector("style").textContent += "#card { background: url(pic.png); font-family: 'Sale Sans' }";
+  });`,
 };
 const WRITES_ITS_PLAY = new Set(["framed", "framedCode", "openValue", "closedValue"]);
 
 const page = (values: Record<string, string>, plays = "") => `<!doctype html><html><head>
 <script>window.__EFFECT_PARAMS = ${JSON.stringify(values).replaceAll("<", "\\u003c")};</script></head><body>
+<style>#card { color: #111; }</style>
+<script type="text/hf-after-fonts">window.__later = 1;</script>
 <div id="card"></div>
 <script>
   const DEFAULTS = { fill: "#ffd400", label: "Sale", link: "#top" };
@@ -92,7 +174,10 @@ const PAGES: Record<string, Record<string, string>> = {
   later: { later: "OnClick" },
   openValue: { label: '<img src="missing.png" onerror="window.__ran = 3">' },
   closedValue: { label: '<img src="missing.png" onerror="window.__ran = 3">' },
+  streamed: {},
 };
+// Where the streamed page's response pauses: inside its waiting script's code, then inside its own script's code.
+const PAUSES = ["window.__la", "const P = Obj"];
 
 const listening = (server: Server) =>
   new Promise<string>((done) =>
@@ -110,8 +195,16 @@ describe.runIf(executablePath)("what a page's scripts add to it as Chrome plays 
     server = createServer((req, res) => {
       const name = (req.url ?? "/").slice(1).split("?")[0] ?? "";
       if (!(name in PAGES) && !(name in PLAYS)) return void res.writeHead(404).end();
-      res.setHeader("content-type", "text/html");
-      res.end(served(name));
+      res.setHeader("content-type", "text/html; charset=utf-8");
+      if (name !== "streamed") return void res.end(served(name));
+      const html = served(name);
+      const cuts = [0, ...PAUSES.map((at) => html.indexOf(at) + at.length), html.length];
+      const send = (k: number): void => {
+        if (k === cuts.length - 2) return void res.end(html.slice(cuts[k], cuts[k + 1]));
+        res.write(html.slice(cuts[k], cuts[k + 1]));
+        setTimeout(() => send(k + 1), 150);
+      };
+      send(0);
     });
     host = await listening(server);
   });
@@ -138,9 +231,12 @@ describe.runIf(executablePath)("what a page's scripts add to it as Chrome plays 
     }
   };
 
-  it.each(["own", "plain", "framed"])("keeps the %s values' page", async (name) => {
-    expect(await played(name)).toBeNull();
-  });
+  it.each(["own", "plain", "framed", "styledOwn", "styledWords", "streamed"])(
+    "keeps the %s values' page",
+    async (name) => {
+      expect(await played(name)).toBeNull();
+    },
+  );
 
   it.each<[string, RegExp]>([
     ["handler", /an onerror handler/],
@@ -160,6 +256,25 @@ describe.runIf(executablePath)("what a page's scripts add to it as Chrome plays 
     ["framedCode", /a <script> with code the page was not served with/],
     ["openValue", /an onerror handler/],
     ["closedValue", /a closed shadow root, whose contents the record cannot read/],
+    ["cut", /a <script> with code the page was not served with/],
+    ["cutWhileLoading", /a <script> with code the page was not served with/],
+    ["styled", /the address https:\/\/elsewhere\.example\/bg\.png/],
+    ["styledEscaped", /the address https:\/\/elsewhere\.example\/esc\.png/],
+    ["styledQuote", /the address https:\/\/elsewhere\.example\/q/],
+    ["styledScheme", /the address https:\/\/elsewhere\.example\/q'x\.png/],
+    ["styledFont", /the address https:\/\/elsewhere\.example\/f'\.woff/],
+    ["styledAfterQuote", /the address https:\/\/elsewhere\.example\/p10\.png/],
+    ["styledAfterDouble", /the address https:\/\/elsewhere\.example\/p11\.png/],
+    ["styledOpenLine", /the address https:\/\/elsewhere\.example\/x6\.png/],
+    ["styledEscapedQuote", /the address https:\/\/elsewhere\.example\/x9\.png/],
+    ["styledEscapedName", /the address https:\/\/elsewhere\.example\/x9b\.png/],
+    ["styledBadUrl", /the address https:\/\/elsewhere\.example\/r1\.png/],
+    ["styledBadUrlDouble", /the address https:\/\/elsewhere\.example\/r2\.png/],
+    ["styledUrlComment", /the address https:\/\/elsewhere\.example\/r3\.png/],
+    ["styledHashUrl", /the address https:\/\/elsewhere\.example\/h1\.png/],
+    ["styledAtUrl", /the address https:\/\/elsewhere\.example\/h2\.png/],
+    ["styledLetterUrl", /the address https:\/\/elsewhere\.example\/h3\.png/],
+    ["styledOpenUrl", /the address https:\/\/elsewhere\.example\/h4\.png/],
   ])(
     "refuses the %s a value brings, so the effect comes out as for an address off the origin",
     async (name, why) => {

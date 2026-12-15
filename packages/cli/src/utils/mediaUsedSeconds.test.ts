@@ -1,34 +1,34 @@
 import { describe, expect, it } from "vitest";
-import { mediaUsedSeconds } from "./mediaUsedSeconds.js";
+import { mediaUsedWindows } from "./mediaUsedSeconds.js";
 
 const page = (body: string): string => `<html><body>${body}</body></html>`;
 
-describe("mediaUsedSeconds", () => {
+describe("mediaUsedWindows", () => {
   it("reads the stretch a timed video plays, from its media offset", () => {
     const html = page(
       '<video src="assets/a.mov" data-start="0" data-duration="5" data-media-start="10"></video>',
     );
-    expect(mediaUsedSeconds(html).get("/assets/a.mov")).toBe(15);
+    expect(mediaUsedWindows(html).get("/assets/a.mov")).toEqual({ fromSeconds: 10, toSeconds: 15 });
   });
 
-  it("takes the longest of several clips of one file, whatever the src spelling", () => {
+  it("spans every clip of one file, whatever the src spelling", () => {
     const html = page(
-      '<video src="./a.mov?x=1" data-duration="4"></video><video src="/a.mov" data-duration="9"></video>',
+      '<video src="./a.mov?x=1" data-duration="4" data-media-start="30"></video><video src="/a.mov" data-duration="9" data-media-start="12"></video>',
     );
-    expect(mediaUsedSeconds(html).get("/a.mov")).toBe(9);
+    expect(mediaUsedWindows(html).get("/a.mov")).toEqual({ fromSeconds: 12, toSeconds: 34 });
   });
 
   it("reads an untimed video's stretch from the wrapper that times it", () => {
     const html = page('<div data-start="2" data-duration="6"><video src="a.mov"></video></div>');
-    expect(mediaUsedSeconds(html).get("/a.mov")).toBe(6);
+    expect(mediaUsedWindows(html).get("/a.mov")?.toSeconds).toBe(6);
   });
 
   it("rounds a slower rate up, not down", () => {
     const html = page(
       '<video src="a.mov" data-duration="5" data-playback-rate="0.5"></video><video src="b.mov" data-duration="5" data-playback-rate="2"></video>',
     );
-    const used = mediaUsedSeconds(html);
-    expect([used.get("/a.mov"), used.get("/b.mov")]).toEqual([5, 10]);
+    const used = mediaUsedWindows(html);
+    expect([used.get("/a.mov")?.toSeconds, used.get("/b.mov")?.toSeconds]).toEqual([5, 10]);
   });
 
   it("leaves a file out, to be copied whole, when any use of it is not a known stretch", () => {
@@ -40,6 +40,6 @@ describe("mediaUsedSeconds", () => {
         '<video data-duration="5"><source src="inner.mov"></video>',
       ].join(""),
     );
-    expect([...mediaUsedSeconds(html).keys()]).toEqual([]);
+    expect([...mediaUsedWindows(html).keys()]).toEqual([]);
   });
 });

@@ -88,6 +88,8 @@ export interface EngineConfig {
    * `HF_STATIC_DEDUP` in {false,0,off}. Only arms in screenshot capture mode.
    */
   staticFrameDedup: boolean;
+  /** Pre-bake static large CSS blur layers onto canvases at init (`HF_PREBAKE_STATIC_BLUR=false` to disable). */
+  prebakeStaticBlur: boolean;
   /** Opt-in `HF_VIDEO_LAYER_PASSTHROUGH`: ffmpeg composites a full-canvas source video under the page capture. */
   videoLayerPassthrough: boolean;
   /**
@@ -341,6 +343,7 @@ export interface CaptureOverrides {
   segmentedMinSeconds?: number;
   shortBandMinFrames?: number;
   shortBandMaxElements?: number;
+  parallelWebmSegments?: boolean;
 }
 
 const CAPTURE_OVERRIDE_ENV: Record<keyof CaptureOverrides, string> = {
@@ -368,6 +371,7 @@ const CAPTURE_OVERRIDE_ENV: Record<keyof CaptureOverrides, string> = {
   segmentedMinSeconds: "HF_SEGMENTED_MIN_SECONDS",
   shortBandMinFrames: "HF_DE_SHORT_MIN_FRAMES",
   shortBandMaxElements: "HF_DE_SHORT_MAX_ELEMENTS",
+  parallelWebmSegments: "HF_PARALLEL_WEBM_SEGMENTS",
 };
 
 /** The value that turns a switch on, where it isn't "true". */
@@ -397,6 +401,7 @@ const ROUTING_OVERRIDE_PARSE: Partial<
 > = {
   deParallelRouter: (raw) => !isOffSpelling(raw),
   captureParallelStream: (raw) => !isOffSpelling(raw),
+  parallelWebmSegments: (raw) => !isOffSpelling(raw),
   segmentedCapture: (raw) => (isOffSpelling(raw) ? false : raw === "true" ? true : undefined),
 };
 
@@ -486,6 +491,7 @@ export const DEFAULT_CONFIG: EngineConfig = {
   forceScreenshot: false,
   windowsBeginFrame: false,
   staticFrameDedup: true,
+  prebakeStaticBlur: true,
   videoLayerPassthrough: false,
   useDrawElement: true,
   enableDrawElementWorkerEncode: true,
@@ -545,6 +551,7 @@ const OPTIONAL_ENGINE_CONFIG_FIELDS = [
 const LATER_ENGINE_CONFIG_DEFAULTS = {
   windowsBeginFrame: false,
   vp9Deadline: DEFAULT_VP9_DEADLINE,
+  prebakeStaticBlur: true,
 } as const;
 
 const BOOLEAN_ENGINE_CONFIG_FIELDS = [
@@ -554,6 +561,7 @@ const BOOLEAN_ENGINE_CONFIG_FIELDS = [
   "forceScreenshot",
   "windowsBeginFrame",
   "staticFrameDedup",
+  "prebakeStaticBlur",
   "videoLayerPassthrough",
   "useDrawElement",
   "enableDrawElementWorkerEncode",
@@ -1163,6 +1171,7 @@ export function resolveConfig(overrides?: Partial<EngineConfig>): EngineConfig {
     forceScreenshot: envBool("PRODUCER_FORCE_SCREENSHOT", DEFAULT_CONFIG.forceScreenshot),
     windowsBeginFrame: envBool("PRODUCER_WINDOWS_BEGINFRAME", DEFAULT_CONFIG.windowsBeginFrame),
     staticFrameDedup: resolveStaticFrameDedup(),
+    prebakeStaticBlur: envBool("HF_PREBAKE_STATIC_BLUR", DEFAULT_CONFIG.prebakeStaticBlur),
     videoLayerPassthrough: envBool(
       "HF_VIDEO_LAYER_PASSTHROUGH",
       DEFAULT_CONFIG.videoLayerPassthrough,

@@ -40,7 +40,9 @@ import type {
   MixResult,
 } from "./audioMixer.types.js";
 import { applyVolumeEnvelopeToWav } from "./audioVolumeEnvelope.js";
+import { inspectPcmWavFile, slicePcmS16Le48kToStereoWav } from "./wavChunks.js";
 import {
+  AudioFxChainError,
   enabledAudioFxNodes,
   HF_AUDIO_FX_ATTR,
   parseAudioFxChain,
@@ -735,8 +737,8 @@ async function extractAudioSegment(
         if (signal?.aborted) throw error;
         return extractAudioMetadata(srcPath, { signal });
       })
-    : await extractAudioMetadata(srcPath).catch((error: unknown) => {
-        if (options?.loop) throw error;
+    : await extractAudioMetadata(srcPath, { signal }).catch((error: unknown) => {
+        if (signal?.aborted || options?.loop) throw error;
         return null;
       });
   const loopDuration = (metadata?.durationSeconds ?? 0) - mediaStart;
@@ -802,6 +804,33 @@ async function extractAudioSegment(
   const ffmpegStart = ffmpegSeekSeconds(metadata ?? {}, mediaStart);
   const inputSeek =
     ffmpegStart >= (metadata?.latestStreamLeadSeconds ?? 0) && !metadata?.misstatedByteRate;
+  if (
+    !readsUrl &&
+    !audioSidecarUrl &&
+    inputSeek &&
+    normalizedPlaybackRate === 1 &&
+    !options?.padToDuration &&
+    !signal?.aborted &&
+    metadata?.audioCodec === "pcm_s16le" &&
+    metadata.sampleRate === 48_000 &&
+    (metadata.channels === 1 || metadata.channels === 2)
+  ) {
+    const startMs = Date.now();
+    const wav = await inspectPcmWavFile(srcPath);
+    if (
+      wav &&
+      (await slicePcmS16Le48kToStereoWav(
+        wav,
+        srcPath,
+        outputPath,
+        ffmpegStart,
+        sourceDuration,
+        signal,
+      ))
+    ) {
+      return { success: true, outputPath, durationMs: Date.now() - startMs };
+    }
+  }
   const start = formatFilterNumber(ffmpegStart);
   const timestampTrim = inputSeek
     ? null
@@ -1583,12 +1612,13 @@ async function renderAudioGroupBus(
     };
   } catch (err: unknown) {
     if (err instanceof AudioFxRenderError) throw err;
+    const isChainError = err instanceof AudioFxChainError;
     return {
       failure: {
         stage: "mix",
         reason: "internal",
-        owner: "system",
-        retryable: true,
+        owner: isChainError ? "user" : "system",
+        retryable: !isChainError,
         elementId: groupId,
         detail: boundedDetail(
           `Audio processing failed for group ${groupId}: ${
@@ -1755,10 +1785,7 @@ export async function processCompositionAudio(
             );
             let metadata;
             try {
-              metadata = await extractAudioMetadata(
-                srcPath,
-                readInPlace ? { signal: effectiveSignal } : undefined,
-              );
+              metadata = await extractAudioMetadata(srcPath, { signal: effectiveSignal });
             } catch (err: unknown) {
               failures.push(probeFailure(err, element.id, isHttpUrl(srcPath)));
               return;
@@ -1917,11 +1944,12 @@ export async function processCompositionAudio(
           // substituting the dry signal for a processed one ships a render that
           // sounds plausible and is not what was authored.
           if (err instanceof AudioFxRenderError) throw err;
+          const isChainError = err instanceof AudioFxChainError;
           failures.push({
             stage: "internal",
             reason: "internal",
-            owner: "system",
-            retryable: true,
+            owner: isChainError ? "user" : "system",
+            retryable: !isChainError,
             elementId: element.id,
             detail: boundedDetail(
               `Audio processing failed for element ${element.id}: ${

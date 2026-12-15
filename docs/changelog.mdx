@@ -9,6 +9,373 @@ Recent HyperFrames releases, including user-facing features, fixes, and migratio
 {/* New release entries are prepended by `bun run changelog:draft <version> --write`. */}
 
 <Update
+  label="HyperFrames v0.10.45"
+  description="Released - 2026-12-15"
+  tags={["Release", "Studio Server", "Ci", "Core"]}
+>
+HyperFrames adds a published timeline-import format and moves Studio preview work off the request thread so playback stays responsive. MOV and WebM renders now save cleanly, edit checks follow more code patterns, and the plugin marketplace scopes its cache to the skills folder.
+
+## Features
+
+- **Core:** Timeline-import format, parser and published JSON schema ([015904b0fc](https://github.com/heygen-com/hyperframes/commit/015904b0fc4b92539d8c4668db4364a5fb5f71e9), [#9892](https://github.com/heygen-com/hyperframes/pull/9892)).
+
+## Fixes
+
+- **Plugin:** Scope marketplace plugin source to the skills folder so cached installs stay compact ([#10245](https://github.com/heygen-com/hyperframes/pull/10245)).
+
+- **Studio Server:** Keep preview cache writes, file reads and GSAP parsing off the request thread ([ba7d8147fe](https://github.com/heygen-com/hyperframes/commit/ba7d8147fe96ea7b29761d16b4f5fa6ed89dcc3d), [#10246](https://github.com/heygen-com/hyperframes/pull/10246)).
+- **Agent Wrapped:** Draw composer glyphs and resolve CLI version dynamically ([134446d363](https://github.com/heygen-com/hyperframes/commit/134446d363ee4c24878f6b605f47174508aef036), [#10243](https://github.com/heygen-com/hyperframes/pull/10243)).
+- **CLI:** Edit check follows objects held by defaults, class fields and instances ([b993a8c294](https://github.com/heygen-com/hyperframes/commit/b993a8c29442087727897b96300db41eb53c986f), [#10239](https://github.com/heygen-com/hyperframes/pull/10239)).
+- **Cloudrun:** Resolve TARGETARCH from uname when Cloud Build omits BuildKit ([6bde335750](https://github.com/heygen-com/hyperframes/commit/6bde335750c136b222316a958a31f1460f0bfc63), [#10244](https://github.com/heygen-com/hyperframes/pull/10244)).
+- **CLI:** Follow writes through a function handed inside a call's object ([19db836970](https://github.com/heygen-com/hyperframes/commit/19db8369701cc790eafd6a3656f83f98df1446cd), [#10238](https://github.com/heygen-com/hyperframes/pull/10238)).
+- **Engine:** Move the encoded file into place for mov and webm output ([a87468fd32](https://github.com/heygen-com/hyperframes/commit/a87468fd3245dac2597eb6d47b8860249f2a93f6), [#10241](https://github.com/heygen-com/hyperframes/pull/10241)).
+- **CLI:** Judge tween settings after a duration and keyframes by percent ([a6cbf852f3](https://github.com/heygen-com/hyperframes/commit/a6cbf852f3404a63a9972dc55228811b842900dd), [#10236](https://github.com/heygen-com/hyperframes/pull/10236)).
+- **CLI:** Judge a tween function reached through its call or apply member ([71bba676de](https://github.com/heygen-com/hyperframes/commit/71bba676de49161ed8179a38954e7f3fa27e083b), [#10235](https://github.com/heygen-com/hyperframes/pull/10235)).
+- **Engine:** Download a full 200 response whatever range its Content-Range names ([e0a4b0c22b](https://github.com/heygen-com/hyperframes/commit/e0a4b0c22b87814ccaff510751074a779c33cd75), [#10228](https://github.com/heygen-com/hyperframes/pull/10228)).
+
+## Performance
+
+- **Ci:** Skip unneeded Windows LFS checkouts, balance engine shards, and offload core lane ([4438bbfd38](https://github.com/heygen-com/hyperframes/commit/4438bbfd38824389716aeb8439eacebb8d6dcc8a), [#10254](https://github.com/heygen-com/hyperframes/pull/10254)).
+- **Ci:** Parallelize Flake gate unit files and scope checkout and workspace setup ([c217d94779](https://github.com/heygen-com/hyperframes/commit/c217d947792c84304e47ebd39a1a4aa4fad8dadc), [#10253](https://github.com/heygen-com/hyperframes/pull/10253)).
+
+## Internal
+
+- **Producer:** Wait for comp.js response before triggering attribution throw ([624b1a2b02](https://github.com/heygen-com/hyperframes/commit/624b1a2b02c7d79627217fbf769e78dcdad10799), [#10247](https://github.com/heygen-com/hyperframes/pull/10247)).
+- **Studio:** Wait for new sealed preview ready signal on studioPage during drain ([e7dd4e6c11](https://github.com/heygen-com/hyperframes/commit/e7dd4e6c11a1b2fbc02d2946840625f55c036794), [#10229](https://github.com/heygen-com/hyperframes/pull/10229)).
+- **FFmpeg:** Reuse synthesized fixtures and raise real-ffmpeg test timeouts ([312d2f8d33](https://github.com/heygen-com/hyperframes/commit/312d2f8d330c0c8fd9b01a02fba4853d68db7969), [#10222](https://github.com/heygen-com/hyperframes/pull/10222)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.44...v0.10.45).
+</Update>
+
+<Update
+  label="HyperFrames v0.10.44"
+  description="Released - 2026-12-14"
+  tags={["Release", "Core", "CLI", "Studio"]}
+>
+Preview copies now start from the playhead and stay alive for stamped clips, so scrubbing stays smooth. Renders no longer hang on a silent preview, Studio share links work on first click, and community skills install on demand.
+
+## Features
+
+- **Skills:** Add agent-wrapped, a community skill for a personal Wrapped film ([f3cf3dc210](https://github.com/heygen-com/hyperframes/commit/f3cf3dc210e4e1a250c553be995f83b8e7723a25), [#10206](https://github.com/heygen-com/hyperframes/pull/10206)).
+- **Skills:** Community skills under skills/community/, installed on demand ([be53af1f93](https://github.com/heygen-com/hyperframes/commit/be53af1f9327e1f25af2943249cf421e35db5f07), [#10209](https://github.com/heygen-com/hyperframes/pull/10209)).
+
+## Fixes
+
+- **Core:** Order preview copy requests from the playhead and keep stamped clips' copies alive ([6b397e295b](https://github.com/heygen-com/hyperframes/commit/6b397e295bf30e8a7ee8c9641f12fb406ae5f4d5), [#10216](https://github.com/heygen-com/hyperframes/pull/10216)).
+- **CLI:** A render stops waiting after 5 s on a preview that never answers its history probe ([ed020cabb5](https://github.com/heygen-com/hyperframes/commit/ed020cabb5b10b85fd26d650a70b6981e3faaa20), [#10219](https://github.com/heygen-com/hyperframes/pull/10219)).
+- **Studio:** The share panel starts on an audience so Create share link works at once ([23bea59cbd](https://github.com/heygen-com/hyperframes/commit/23bea59cbd6abd2234ec7df76b9630187db6f2ef), [#10214](https://github.com/heygen-com/hyperframes/pull/10214)).
+- **CLI:** Name the skipped project ffmpeg in the real CLI, not only in tests ([fb5002c831](https://github.com/heygen-com/hyperframes/commit/fb5002c8319a74858971c3a4f3c1989df4294f74), [#10207](https://github.com/heygen-com/hyperframes/pull/10207)).
+- **CLI:** A capture retries once when Windows refuses the local page's socket ([2d9b6ed594](https://github.com/heygen-com/hyperframes/commit/2d9b6ed5940310417c9b9092b0804c75b2dbf084), [#10210](https://github.com/heygen-com/hyperframes/pull/10210)).
+- **Fonts:** Common Chinese, Japanese and Korean system fonts render as their bundled Noto ([7f6261c128](https://github.com/heygen-com/hyperframes/commit/7f6261c1286722e60558f7dcc883fdff3b245edc), [#10208](https://github.com/heygen-com/hyperframes/pull/10208)).
+
+## Internal
+
+- **Publish:** An upload npm is still checking keeps waiting instead of failing the release ([8a3844c653](https://github.com/heygen-com/hyperframes/commit/8a3844c65371aa214cced8867ac00b5213df7986), [#10205](https://github.com/heygen-com/hyperframes/pull/10205)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.43...v0.10.44).
+</Update>
+
+<Update
+  label="HyperFrames v0.10.43"
+  description="Released - 2026-12-14"
+  tags={["Release", "Publish", "Share", "CLI"]}
+>
+`check` now copies only the part of a long video a cut plays, so it finishes in seconds instead of minutes. `init` lists the AI skills it will install and where, and asks first. Fonts gain Chinese and Korean mappings and load faster.
+
+## Features
+
+- **Fonts:** Add Simplified Chinese, Traditional Chinese, and Korean font mappings ([14bccab77a](https://github.com/heygen-com/hyperframes/commit/14bccab77a12cb7a032bf09fbc5bfcbd955fe96c), [#10183](https://github.com/heygen-com/hyperframes/pull/10183)).
+
+## Fixes
+
+- **CLI:** Init says which skills go where, asks first, and adds none to agents you don't have ([da5eaa9b98](https://github.com/heygen-com/hyperframes/commit/da5eaa9b98b5f7ba3230a75299e98dae30610bf4), [#10190](https://github.com/heygen-com/hyperframes/pull/10190)).
+- **Render:** Let streaming capture span 25-90% so progress tracks frames done ([a687410dc0](https://github.com/heygen-com/hyperframes/commit/a687410dc035a9b1aeb223e67b74a242ed228869), [#10187](https://github.com/heygen-com/hyperframes/pull/10187)).
+- **Distributed:** Stage chunks at position-owned local paths ([e81ed9bcce](https://github.com/heygen-com/hyperframes/commit/e81ed9bcce6e6f4a35f0189f28b296b0ac281ef0), [#10188](https://github.com/heygen-com/hyperframes/pull/10188)).
+- **Core:** Stop clip manifest times from inheriting the GSAP global clock offset ([7878969100](https://github.com/heygen-com/hyperframes/commit/78789691006557c357d506d6c5df81344af5ac1b), [#10174](https://github.com/heygen-com/hyperframes/pull/10174)).
+- **CLI:** Say which ffmpeg was skipped inside the project and the variable that uses it ([4db22c0275](https://github.com/heygen-com/hyperframes/commit/4db22c0275ae065b7cff5b62a3db17c164d6d37c), [#10184](https://github.com/heygen-com/hyperframes/pull/10184)).
+- **Producer:** Preserve the output container in segmented capture ([bf1831a229](https://github.com/heygen-com/hyperframes/commit/bf1831a2298926cca37f05b52862b5f4b1bae94f), [#10177](https://github.com/heygen-com/hyperframes/pull/10177)).
+- **CLI:** Support monthly Codex usage windows ([bd05cbfcc0](https://github.com/heygen-com/hyperframes/commit/bd05cbfcc013d23980798aaee61a32ce12f03d0a), [#10178](https://github.com/heygen-com/hyperframes/pull/10178)).
+- **Core:** Write both GPU times before dispatching hf-seek ([5680629943](https://github.com/heygen-com/hyperframes/commit/56806299431602c04a5a0c6f7b9416a17a286393), [#10171](https://github.com/heygen-com/hyperframes/pull/10171)).
+- **CLI:** Check copies only the stretch of a long video a cut plays, not everything before it ([881a2e55f3](https://github.com/heygen-com/hyperframes/commit/881a2e55f37e5dd7cb527e8d5f1089b4774704ea), [#10181](https://github.com/heygen-com/hyperframes/pull/10181)).
+- **AWS Lambda:** Count billed failed chunks in render progress ([8aa81477bc](https://github.com/heygen-com/hyperframes/commit/8aa81477bc539ea8922bf202a6021557937ebd40), [#10175](https://github.com/heygen-com/hyperframes/pull/10175)).
+- **Engine:** Retry the GPU probe without WAYLAND_DISPLAY on any Linux host ([7633c505e8](https://github.com/heygen-com/hyperframes/commit/7633c505e8a94cc202b6a0d49d931bbc167e20fa), [#10170](https://github.com/heygen-com/hyperframes/pull/10170)).
+- **CLI:** Check's copy progress counts only the copies it made, not ones the budget stopped ([7180c59d12](https://github.com/heygen-com/hyperframes/commit/7180c59d12c6dc3d13b09ee58b2876afb3e162f4), [#10168](https://github.com/heygen-com/hyperframes/pull/10168)).
+
+## Performance
+
+- **Core:** Resolve requested Google Font families concurrently ([b8c510effb](https://github.com/heygen-com/hyperframes/commit/b8c510effb20ff7582777b72a04ec8d419ddafd2), [#10186](https://github.com/heygen-com/hyperframes/pull/10186)).
+- **Core:** Deduplicate canonical font aliases and memoize fetches per compile ([59332085c4](https://github.com/heygen-com/hyperframes/commit/59332085c42a38a470e3332374c24460d22aa6c5), [#10180](https://github.com/heygen-com/hyperframes/pull/10180)).
+- **Producer:** Reuse warm compile worker thread across clean renders ([e6813d38af](https://github.com/heygen-com/hyperframes/commit/e6813d38af67f53d463d8107223f3151f0635d1e), [#10164](https://github.com/heygen-com/hyperframes/pull/10164)).
+
+## Docs & Examples
+
+- Document four missing lint diagnostics ([f008695769](https://github.com/heygen-com/hyperframes/commit/f008695769a8a5c2365f4c12c1d79da51d8a9f4d), [#10191](https://github.com/heygen-com/hyperframes/pull/10191)).
+- **CLI:** Node_version_unsupported names the Node.js 22.19 minimum ([ffa580e704](https://github.com/heygen-com/hyperframes/commit/ffa580e704dbb110ce6248f02b34d490c3c71a35), [#9274](https://github.com/heygen-com/hyperframes/pull/9274)).
+- **Studio:** List the timeline-model and captions-model entry points ([a3a799ea4d](https://github.com/heygen-com/hyperframes/commit/a3a799ea4db7390a5518ae0af1c7b11f7341dbd2), [#9606](https://github.com/heygen-com/hyperframes/pull/9606)).
+- **CLI:** Auth login signs in from SSH, headless and ChatGPT or Codex sandboxes ([46474aaa83](https://github.com/heygen-com/hyperframes/commit/46474aaa83b976888b86349f3924ddcf5d01dfb5), [#10012](https://github.com/heygen-com/hyperframes/pull/10012)).
+
+## Catalog
+
+- Use available registry items in hyperframes add examples ([69a3586dcf](https://github.com/heygen-com/hyperframes/commit/69a3586dcfd515561a14a24dbd0cf3e7a9a47756), [#10173](https://github.com/heygen-com/hyperframes/pull/10173)).
+
+## Internal
+
+- **Publish:** Catch a lost or staged npm upload in minutes instead of waiting it out ([1d942b4516](https://github.com/heygen-com/hyperframes/commit/1d942b4516b1758417e476385ff429fe41f834ba), [#10185](https://github.com/heygen-com/hyperframes/pull/10185)).
+- A test that times out says what it was still waiting on ([94498f8862](https://github.com/heygen-com/hyperframes/commit/94498f8862f3257147c7ab473db31dc2dbcdc871), [#10201](https://github.com/heygen-com/hyperframes/pull/10201)).
+- **Share:** Three persistence tests ride out a CI runner stall ([76b3dc168a](https://github.com/heygen-com/hyperframes/commit/76b3dc168a20be445f185badf1f9a17654715a16), [#10202](https://github.com/heygen-com/hyperframes/pull/10202)).
+- Renormalize 35 test fixtures into LFS ([2cf50a83f0](https://github.com/heygen-com/hyperframes/commit/2cf50a83f02e07ae81f29ac6610aa9ddf06dd191), [#10189](https://github.com/heygen-com/hyperframes/pull/10189)).
+- **Producer:** Cover early-stub forwarding of live timeline data, accessors and read-only props ([5b682420d0](https://github.com/heygen-com/hyperframes/commit/5b682420d08b3e5c35c6718c69b07f87968e37b8), [#9612](https://github.com/heygen-com/hyperframes/pull/9612)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.42...v0.10.43).
+</Update>
+
+<Update
+  label="HyperFrames v0.10.42"
+  description="Released - 2026-12-13"
+  tags={["Release", "Regression", "CLI", "Producer"]}
+>
+The CLI no longer opens an add-credits checkout on a plan that cannot buy add-ons, and `doctor --json` now says whether local renders are ready. Renders with large blurs and multi-worker WebM renders are faster, and an MP4 used as audio now plays in `check` and `play`.
+
+## Features
+
+- **CLI:** Report local render readiness in doctor JSON ([8545751264](https://github.com/heygen-com/hyperframes/commit/85457512645e7b2836565bfb249cf8fc3a0359be), [#10044](https://github.com/heygen-com/hyperframes/pull/10044)).
+
+## Fixes
+
+- **CLI:** Start the warm check's idle window once its Chrome is up ([dfb7a7ee34](https://github.com/heygen-com/hyperframes/commit/dfb7a7ee34bae88a8b97761c4e937074388d882c), [#10165](https://github.com/heygen-com/hyperframes/pull/10165)).
+- **CLI:** Check and play serve an \<audio\> on a playable MP4 its sound-only copy instead of a 422 ([ea9bfac129](https://github.com/heygen-com/hyperframes/commit/ea9bfac12909dfa1c1c4bc55affb89ac1d312fa9), [#10156](https://github.com/heygen-com/hyperframes/pull/10156)).
+- **CLI:** Billing add-credits opens no checkout on a plan the server won't sell add-ons to ([f7a4b30a03](https://github.com/heygen-com/hyperframes/commit/f7a4b30a0390dcc5315862eb2e442322063a2e52), [#10155](https://github.com/heygen-com/hyperframes/pull/10155)).
+- **Parsers:** Unroll leaves a call as authored when a tween reads the helper's own variable ([3c24ebda11](https://github.com/heygen-com/hyperframes/commit/3c24ebda117b85c4e92736260ef902abc5e1a313), [#9803](https://github.com/heygen-com/hyperframes/pull/9803)).
+
+## Performance
+
+- **Producer:** Encode multi-worker WebM segments in parallel ([0cf4f6364f](https://github.com/heygen-com/hyperframes/commit/0cf4f6364f5eda4a7c2c235f8a09b0de1e290844), [#10157](https://github.com/heygen-com/hyperframes/pull/10157)).
+- **Engine:** Pre-bake static large CSS blur layers in software capture ([d8453c92c1](https://github.com/heygen-com/hyperframes/commit/d8453c92c19097bff12030b93494968e8018bfe5), [#10146](https://github.com/heygen-com/hyperframes/pull/10146)).
+- **Engine:** Use adaptive backoff in session-init readiness polls ([0871493f3b](https://github.com/heygen-com/hyperframes/commit/0871493f3bf74fe520b55e127168366aaaa1bb4c), [#10153](https://github.com/heygen-com/hyperframes/pull/10153)).
+- **Engine:** Batch video visibility, frame injection, and GPU reseek ([6dd4851c5e](https://github.com/heygen-com/hyperframes/commit/6dd4851c5eeaf2b99ff781e39be5d86efe217031), [#10152](https://github.com/heygen-com/hyperframes/pull/10152)).
+- **Engine:** Collapse per-frame CDP evaluate round-trips in frame prep ([dc5487b2a0](https://github.com/heygen-com/hyperframes/commit/dc5487b2a07862014449aefdb522854a416e2235), [#10149](https://github.com/heygen-com/hyperframes/pull/10149)).
+
+## Docs & Examples
+
+- Describe small renders on a Linux VM ([971f116761](https://github.com/heygen-com/hyperframes/commit/971f1167618f8936ffe77ffdf1a304e24d246787), [#9529](https://github.com/heygen-com/hyperframes/pull/9529)).
+- One way to start in the top bar, and buttons that open Studio ([bd4bcc4e36](https://github.com/heygen-com/hyperframes/commit/bd4bcc4e3698ad6eb6348fee70923c7fe68f9c14), [#10138](https://github.com/heygen-com/hyperframes/pull/10138)).
+
+## Internal
+
+- **Regression:** Rebalance shards for the faster blur renders and split the chunked fixtures ([6634551c9c](https://github.com/heygen-com/hyperframes/commit/6634551c9c1296affde60d4a6b18193c03fbae44), [#10166](https://github.com/heygen-com/hyperframes/pull/10166)).
+- **Windows:** Split Studio and CLI Windows tests across one more lane each ([1b784ddbcd](https://github.com/heygen-com/hyperframes/commit/1b784ddbcde2aeed4fe1073dcff12844b772d3e7), [#10154](https://github.com/heygen-com/hyperframes/pull/10154)).
+- Skip removing the BuildKit builder at the end of each image build ([2d7ee509f6](https://github.com/heygen-com/hyperframes/commit/2d7ee509f605c30634f6eafbd4c8fce22134e7ea), [#10148](https://github.com/heygen-com/hyperframes/pull/10148)).
+- **Windows:** Start Windows lanes beside the preflight instead of after it ([a1d189d918](https://github.com/heygen-com/hyperframes/commit/a1d189d9189187bf68d639311df7142d64c2f1b0), [#10147](https://github.com/heygen-com/hyperframes/pull/10147)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.41...v0.10.42).
+</Update>
+
+<Update
+  label="HyperFrames v0.10.41"
+  description="Released - 2026-12-13"
+  tags={["Release", "Regression", "Producer", "CLI"]}
+>
+Long-running render processes no longer leak memory between renders. Renders on Linux with no fonts now fail with a clear reason instead of blank text, a Chrome that crashes opening a render page says why, output downloads no longer crash, and parallel capture workers start together. Studio notices file changes without reading the disk, and lint and craft checks raise fewer false alarms.
+
+## Fixes
+
+- **Producer:** Release per-render worker diagnostics and probe cache promises ([a322336ce3](https://github.com/heygen-com/hyperframes/commit/a322336ce30b58a58adfea6249639a843d7fbe6f), [#10141](https://github.com/heygen-com/hyperframes/pull/10141)).
+- **CLI:** A settings write on Windows retries while another process is still deleting its lock ([f83d6d9a7a](https://github.com/heygen-com/hyperframes/commit/f83d6d9a7a55f520fa76b8564f4fa56b2b98f535), [#10143](https://github.com/heygen-com/hyperframes/pull/10143)).
+- **CLI:** Settings writes wait for a running holder instead of calling its lock left over ([5a64120d64](https://github.com/heygen-com/hyperframes/commit/5a64120d6447513e7fa66ea1ed5d60cba76aa219), [#10140](https://github.com/heygen-com/hyperframes/pull/10140)).
+- **Studio:** A sealed preview stops giving up while its window is hidden or asleep ([8e911bfe8b](https://github.com/heygen-com/hyperframes/commit/8e911bfe8b5b867684bb356063ac654a5c12b49a), [#10139](https://github.com/heygen-com/hyperframes/pull/10139)).
+- **CLI:** Render and doctor fail when Linux has no fonts, instead of rendering blank text ([3ca1af73c1](https://github.com/heygen-com/hyperframes/commit/3ca1af73c13bebd9b4d78191bc253c8290a82afc), [#10133](https://github.com/heygen-com/hyperframes/pull/10133)).
+- **Studio Server:** A file change is noted without reading the disk ([2a441779ae](https://github.com/heygen-com/hyperframes/commit/2a441779aea2824f3c8e4a4c3b970a89b9e41631), [#10137](https://github.com/heygen-com/hyperframes/pull/10137)).
+- **CLI:** Capture retry load records the page's real status, not 304 ([1c0d80d710](https://github.com/heygen-com/hyperframes/commit/1c0d80d7105ec396a9d176173f4bceedebd07497), [#10131](https://github.com/heygen-com/hyperframes/pull/10131)).
+- **Producer:** Convert output download stream with Readable.toWeb ([8d5ad8fe75](https://github.com/heygen-com/hyperframes/commit/8d5ad8fe752c6a960c25d1e14f773456b5d39a6c), [#10130](https://github.com/heygen-com/hyperframes/pull/10130)).
+- **CLI:** Stop false canvas_covered, masked occlusion/safe-zone, and clip-path craft misses ([07dc7301f7](https://github.com/heygen-com/hyperframes/commit/07dc7301f7dbf1dc6f13e445a6a2eca7801c7b9f), [#10129](https://github.com/heygen-com/hyperframes/pull/10129)).
+- **CLI:** Sample contrast within visible glyph bounds and skip overflow-clipped text ([b87bc78948](https://github.com/heygen-com/hyperframes/commit/b87bc789484cf9284556ecb898d3e5545ef727b5), [#10126](https://github.com/heygen-com/hyperframes/pull/10126)).
+- **Lint:** Stop flagging float-adjacent audio, module timelines, and chained GSAP labels ([2a420f0ea2](https://github.com/heygen-com/hyperframes/commit/2a420f0ea20690cadb6538f09d729a8be1c759e1), [#10123](https://github.com/heygen-com/hyperframes/pull/10123)).
+- **Engine:** A Chrome that dies opening a render page says what it printed and how it runs alone ([87a6e32224](https://github.com/heygen-com/hyperframes/commit/87a6e32224ea8e4f3e48d3d0395896a98d83400a), [#10122](https://github.com/heygen-com/hyperframes/pull/10122)).
+- **Core:** A text element held empty for typing keeps its words readable ([ce3f965242](https://github.com/heygen-com/hyperframes/commit/ce3f965242b5bf398cb0f82fedb5ed8816c924f3), [#10118](https://github.com/heygen-com/hyperframes/pull/10118)).
+- **Producer:** Fail fast when a composition freezes the page during calibration ([4f87ec8934](https://github.com/heygen-com/hyperframes/commit/4f87ec8934dd37a9074277fa082cb7dc18d31949), [#10117](https://github.com/heygen-com/hyperframes/pull/10117)).
+- **Engine:** Keep aliased frames and first located frame in startup throws ([110ebb31d7](https://github.com/heygen-com/hyperframes/commit/110ebb31d7c24e99514f12a6c721b48fbcfebbcb), [#10113](https://github.com/heygen-com/hyperframes/pull/10113)).
+- **Studio Server:** A copy still being made says whether the page asked with an outdated clip stamp ([f65e4cfe62](https://github.com/heygen-com/hyperframes/commit/f65e4cfe62fbb18039e398c11d602cb6cae42e93), [#10112](https://github.com/heygen-com/hyperframes/pull/10112)).
+- **Engine:** Skip native top frames when attributing startup throws ([5123a9b20d](https://github.com/heygen-com/hyperframes/commit/5123a9b20d4341f1b8834804eab08a12df1fd2ac), [#10109](https://github.com/heygen-com/hyperframes/pull/10109)).
+- **Engine:** Classify composition-script startup throws as COMPOSITION_SCRIPT_FAILED ([392951dc41](https://github.com/heygen-com/hyperframes/commit/392951dc41dfa13291f14daa58d1ea5635a8e8d1), [#10107](https://github.com/heygen-com/hyperframes/pull/10107)).
+- **CLI:** Edit check reads commented selectors as unknown and pins lookups a derived class defines ([daab06d6e1](https://github.com/heygen-com/hyperframes/commit/daab06d6e1abc5ab861b7dadfd30b85a15b1adcd), [#10106](https://github.com/heygen-com/hyperframes/pull/10106)).
+
+## Performance
+
+- **Producer:** Launch parallel capture workers concurrently after calibration ([31a396dc26](https://github.com/heygen-com/hyperframes/commit/31a396dc264254006a7a86982402b693bd54bab9), [#10135](https://github.com/heygen-com/hyperframes/pull/10135)).
+- **Producer:** Stream multi-worker Linux BeginFrame WebM renders by default ([c3ee8c32ab](https://github.com/heygen-com/hyperframes/commit/c3ee8c32ab427d79b12cd7975a415c8870e8a34f), [#10128](https://github.com/heygen-com/hyperframes/pull/10128)).
+
+## Internal
+
+- **Studio:** Seek until sealed copies are read in sealedCopyRelease.browser.test.ts ([f565765f28](https://github.com/heygen-com/hyperframes/commit/f565765f2895a9ae0fca707e359a68fa216fa039), [#10108](https://github.com/heygen-com/hyperframes/pull/10108)).
+- **CLI:** Fail closed when Windows test teardown queries a dead parent pid ([84c0dcf1a3](https://github.com/heygen-com/hyperframes/commit/84c0dcf1a348c9e8381a8791d46c6db3347890fd), [#10103](https://github.com/heygen-com/hyperframes/pull/10103)).
+- **CLI:** Parallelize slow CLI tests and rebalance shard timings ([5b96931e7d](https://github.com/heygen-com/hyperframes/commit/5b96931e7dbee9be07ce252a2589004bf6a0972b), [#10111](https://github.com/heygen-com/hyperframes/pull/10111)).
+- **CLI:** Parallelize slow CLI unit/process tests and speed up FFmpeg fixtures ([f9304ac2b8](https://github.com/heygen-com/hyperframes/commit/f9304ac2b8f585cf9f342ba605900e12bb0da267), [#10104](https://github.com/heygen-com/hyperframes/pull/10104)).
+- **Regression:** Balance regression shards with current fixture timings ([295219d44f](https://github.com/heygen-com/hyperframes/commit/295219d44fd19fd51f1cf240894d99ebcfa08c16), [#10144](https://github.com/heygen-com/hyperframes/pull/10144)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.40...v0.10.41).
+</Update>
+
+<Update
+  label="HyperFrames v0.10.40"
+  description="Released - 2026-12-12"
+  tags={["Release", "Core", "Engine", "CLI"]}
+>
+Exports run faster with direct yuv420 video-layer compositing, a faster standard x264 preset, deferred GPU seeks, and faster WAV slicing. Linux doctor checks now report whisper.cpp auto-build readiness clearly, and HDR renders scale oversized clips cleanly.
+
+## Fixes
+
+- **Engine:** A 48 kHz WAV slice whose output cannot be written fails only that render ([d4a6930fd6](https://github.com/heygen-com/hyperframes/commit/d4a6930fd64e3b16650bc71f123af8e730ad52fd), [#10097](https://github.com/heygen-com/hyperframes/pull/10097)).
+- **CLI:** Edit check follows lifted block functions, writes by name and function values ([f2d4fd8e49](https://github.com/heygen-com/hyperframes/commit/f2d4fd8e49b8d12cd7395ec024a131f3796a084a), [#10072](https://github.com/heygen-com/hyperframes/pull/10072)).
+- **CLI:** Clarify Linux whisper-cpp doctor status and report missing C compiler ([135440eb8b](https://github.com/heygen-com/hyperframes/commit/135440eb8b63ad2cc0155a16e841aadc632e9d4c), [#10098](https://github.com/heygen-com/hyperframes/pull/10098)).
+- **CLI:** In-play record holds script code to what was served and reads style text addresses ([91b0570662](https://github.com/heygen-com/hyperframes/commit/91b05706629ec3102e6c9312d63ead26b578b536), [#10007](https://github.com/heygen-com/hyperframes/pull/10007)).
+- **CLI:** A preset provider key from a received project's .env counts as the project's ([23fecec179](https://github.com/heygen-com/hyperframes/commit/23fecec179944c0f75d0023acd19a5aefe344c43), [#10039](https://github.com/heygen-com/hyperframes/pull/10039)).
+- **Engine:** Keep odd-width edge pixels and post-SAR scaling on video layers ([5703d867e2](https://github.com/heygen-com/hyperframes/commit/5703d867e27455538b7c2c7b7881f4a8ac6142c8), [#10092](https://github.com/heygen-com/hyperframes/pull/10092)).
+- **CLI:** Edit check judges tween keys and follows tween functions used as values ([99b2a08ab5](https://github.com/heygen-com/hyperframes/commit/99b2a08ab569cfdd64d69a440c3ea4418da9a45f), [#10006](https://github.com/heygen-com/hyperframes/pull/10006)).
+- **Engine:** Shrink oversized clips to their shown size in HDR renders too ([e22450857b](https://github.com/heygen-com/hyperframes/commit/e22450857b0110dfc5a2abebd3f055ab9612ad9d), [#10089](https://github.com/heygen-com/hyperframes/pull/10089)).
+- **CLI:** Edit check refuses text or nodes put into an element that may be a script or a style ([513a9219f6](https://github.com/heygen-com/hyperframes/commit/513a9219f6ed0092a72eb7eeca84e1ffe8436fbd), [#10005](https://github.com/heygen-com/hyperframes/pull/10005)).
+- **Core:** Avoid returning thenable globalTimeline from clipSplit afterEach ([46f6ff065e](https://github.com/heygen-com/hyperframes/commit/46f6ff065eb23b021121bfda8c6199533bfe8b15), [#10071](https://github.com/heygen-com/hyperframes/pull/10071)).
+
+## Performance
+
+- **Core:** Defer GPU hf-seek dispatch until video frames are injected ([62616e0e5a](https://github.com/heygen-com/hyperframes/commit/62616e0e5a79f3e83660531a5d23b97e4480524f), [#10102](https://github.com/heygen-com/hyperframes/pull/10102)).
+- **Ci:** Shallow test-studio checkout without LFS and prevent Bun cache bloat ([bc3b0bf27d](https://github.com/heygen-com/hyperframes/commit/bc3b0bf27d4691f284dc4b0da36ee08ba65135a1), [#10099](https://github.com/heygen-com/hyperframes/pull/10099)).
+- **Core:** Skip stale video grading on export seek and specialize bloom shaders ([0b2551737b](https://github.com/heygen-com/hyperframes/commit/0b2551737b0895c1127dd6eec7ea9071f77cbee7), [#10101](https://github.com/heygen-com/hyperframes/pull/10101)).
+- **Engine:** Encode standard quality x264 with the faster preset ([c1ed335565](https://github.com/heygen-com/hyperframes/commit/c1ed3355654adb838dbee783fdaf5f3a52bdcbd8), [#10090](https://github.com/heygen-com/hyperframes/pull/10090)).
+- **Producer:** Cache CI setup and parallelize slowest integration suites ([f21c583094](https://github.com/heygen-com/hyperframes/commit/f21c58309480973e55ef09e814be8b1c0a4830c0), [#10095](https://github.com/heygen-com/hyperframes/pull/10095)).
+- **CLI:** Parallelize slow Chromium test suites and speed up media-range fixture ([47cd7ec279](https://github.com/heygen-com/hyperframes/commit/47cd7ec2794770ec487793c64e0386f3f13452da), [#10088](https://github.com/heygen-com/hyperframes/pull/10088)).
+- **Engine:** Speed up aacEncode, frameIndependence, and videoFrameExtractor tests ([b221a4a7a7](https://github.com/heygen-com/hyperframes/commit/b221a4a7a73a32d8d6f6a6a1a28d05967656e76a), [#10091](https://github.com/heygen-com/hyperframes/pull/10091)).
+- **Engine:** Share Chrome and unthrottle frames in motion-blur browser tests ([f1d06e1ca0](https://github.com/heygen-com/hyperframes/commit/f1d06e1ca0e21e3eda3977cec5c2cec5825aaddd), [#10080](https://github.com/heygen-com/hyperframes/pull/10080)).
+- **Engine:** Composite BT.709 yuv420p video layers directly in yuv420 ([a913c60783](https://github.com/heygen-com/hyperframes/commit/a913c607838a90da648a1f3051438d48c3d5a9bd), [#10084](https://github.com/heygen-com/hyperframes/pull/10084)).
+- **Engine:** Fast-path local PCM WAV probes and 48kHz stereo slicing ([145d0116a7](https://github.com/heygen-com/hyperframes/commit/145d0116a745b478feed3c3d3cdd67961efa29ad), [#10067](https://github.com/heygen-com/hyperframes/pull/10067)).
+
+## Internal
+
+- **Windows:** Every CPU sample says how busy the disk was ([8e4aad01cc](https://github.com/heygen-com/hyperframes/commit/8e4aad01cc337398d3bda8e135ae8d855a8677ca), [#10079](https://github.com/heygen-com/hyperframes/pull/10079)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.39...v0.10.40).
+</Update>
+
+<Update
+  label="HyperFrames v0.10.39"
+  description="Released - 2026-12-12"
+  tags={["Release", "CLI", "Producer", "Ci"]}
+>
+Video-layer passthrough renders now run with BeginFrame and parallel streaming workers for faster exports. Deleting a clip that closes a gap in Studio now raises one notice instead of two.
+
+## Fixes
+
+- **CLI:** Isolate timeline.e2e in spawn project and split diff-segments test ([ecd51b3938](https://github.com/heygen-com/hyperframes/commit/ecd51b3938a26859aefcce91ff9d4e46e8b4a313), [#10060](https://github.com/heygen-com/hyperframes/pull/10060)).
+- **Studio:** Flush stdout before exiting timeline viewport gate ([f5ab8f2a5e](https://github.com/heygen-com/hyperframes/commit/f5ab8f2a5e3aee2b3aa34d34e78fdcb1d3d8812e), [#10069](https://github.com/heygen-com/hyperframes/pull/10069)).
+- **Studio:** The first delete ripple closes a gap for raises one notice, not two ([e2024017ce](https://github.com/heygen-com/hyperframes/commit/e2024017ceee13169750b92c6ea612bcf97718fe), [#10068](https://github.com/heygen-com/hyperframes/pull/10068)).
+
+## Performance
+
+- **Producer:** Allow BeginFrame and parallel streaming for video-layer passthrough ([8c6e27f96b](https://github.com/heygen-com/hyperframes/commit/8c6e27f96bd01e29b24707ad857001b58e108f5c), [#10065](https://github.com/heygen-com/hyperframes/pull/10065)).
+- **Ci:** Build Windows test prerequisites once in preflight and reuse via artifact ([26b18f9183](https://github.com/heygen-com/hyperframes/commit/26b18f9183c3c286d6164211a7e9e92bab4f0031), [#10073](https://github.com/heygen-com/hyperframes/pull/10073)).
+- **Ci:** Run studio-server and cloud package tests in parallel test-server job ([c92a0ca758](https://github.com/heygen-com/hyperframes/commit/c92a0ca7581058400bd38ed9030071a2a6fa1f48), [#10056](https://github.com/heygen-com/hyperframes/pull/10056)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.38...v0.10.39).
+</Update>
+
+<Update
+  label="HyperFrames v0.10.38"
+  description="Released - 2026-12-12"
+  tags={["Release", "Ci", "Studio Server", "Core"]}
+>
+Playing previews keep their cached copy when a clip file is rewritten, preventing sudden playback dropouts. Renders using full Chrome now verify static frames on one tab, and motion blur skips extra discovery scans and callback replays.
+
+## Features
+
+- **CLI:** Export the render's own worker sizing from hyperframes/api ([343639e854](https://github.com/heygen-com/hyperframes/commit/343639e854369240d9d1b2d4ce4421683cf323f6), [#10055](https://github.com/heygen-com/hyperframes/pull/10055)).
+
+## Fixes
+
+- **Studio Server:** A playing preview keeps its copy after the clip's file is rewritten ([39b8bc8835](https://github.com/heygen-com/hyperframes/commit/39b8bc88356cd13d9b8ba5333cd8a00514ca171a), [#10064](https://github.com/heygen-com/hyperframes/pull/10064)).
+- **Engine:** Cap static-dedup verification to one tab on full Chrome and planned runs ([6c611b3cb4](https://github.com/heygen-com/hyperframes/commit/6c611b3cb4e662fbcd25f8de3b423154068852de), [#10059](https://github.com/heygen-com/hyperframes/pull/10059)).
+- **Studio:** Open shared Chrome pages in separate windows to keep visibility ([e3e72ab82b](https://github.com/heygen-com/hyperframes/commit/e3e72ab82beafad2f3e13ddec8f21c92c142d9f7), [#10057](https://github.com/heygen-com/hyperframes/pull/10057)).
+
+## Performance
+
+- **Ci:** Parallelize Studio timeline viewport gate arms and build base lazily ([764ff60703](https://github.com/heygen-com/hyperframes/commit/764ff60703f7ec720a7a22a502884433ac00ab7d), [#10062](https://github.com/heygen-com/hyperframes/pull/10062)).
+- **Core:** Avoid false-positive motion-blur callback replays and redundant discovery scans ([2c2a9bf57f](https://github.com/heygen-com/hyperframes/commit/2c2a9bf57f25c755712bb863847b73c8867d246e), [#10061](https://github.com/heygen-com/hyperframes/pull/10061)).
+- **Studio:** Share Chrome and esbuild bundles across browser tests and run unit suite on threads ([336a9cf6ac](https://github.com/heygen-com/hyperframes/commit/336a9cf6acd4b742f483b8100d700d2771b51905), [#10053](https://github.com/heygen-com/hyperframes/pull/10053)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.37...v0.10.38).
+</Update>
+
+<Update
+  label="HyperFrames v0.10.37"
+  description="Released - 2026-12-12"
+  tags={["Release", "Core", "CLI", "Windows"]}
+>
+Motion blur no longer redraws WebGL canvases on every pose sample, keeping heavy scenes responsive during renders. Audio effect chains now cap node counts and yield during renders, and Studio caches stay scoped to each project.
+
+## Fixes
+
+- **Core:** Motion blur treats hf-seek as a callback and re-reads static ancestors each frame ([5b1986f10a](https://github.com/heygen-com/hyperframes/commit/5b1986f10a520dec786fe71c4100292a23337f5d), [#10052](https://github.com/heygen-com/hyperframes/pull/10052)).
+- **Audio:** Cap FX chain node count and yield during in-process render ([c300cfd914](https://github.com/heygen-com/hyperframes/commit/c300cfd914a7bda1b3c051377d5963db6b5b8f75), [#10049](https://github.com/heygen-com/hyperframes/pull/10049)).
+- **Studio Server:** A project's codec cache keeps only its own files, by relative paths ([8de37e7a0f](https://github.com/heygen-com/hyperframes/commit/8de37e7a0f5ab307dbf434b79b7f2bacc612c95b), [#10035](https://github.com/heygen-com/hyperframes/pull/10035)).
+- **Core:** Lift clip hide rules during volume-probe timeline sweeps ([2c4becf30e](https://github.com/heygen-com/hyperframes/commit/2c4becf30e48515b7da2dca1524c4d3d948e967d), [#10038](https://github.com/heygen-com/hyperframes/pull/10038)).
+- **Producer:** Skip static-frame dedup in calibration and throwaway prep sessions ([dd03cfe6f1](https://github.com/heygen-com/hyperframes/commit/dd03cfe6f11ed6db8e8dc971e8e966458360de2a), [#10029](https://github.com/heygen-com/hyperframes/pull/10029)).
+- **CLI:** An element's own text keeps a space where a line break or block splits it ([b51a23c53f](https://github.com/heygen-com/hyperframes/commit/b51a23c53f74ea2ec369a519a962287ac5f84dba), [#10026](https://github.com/heygen-com/hyperframes/pull/10026)).
+- **Core:** Flatten cached GSAP force3D on elements parsed before runtime boot ([a376be84fa](https://github.com/heygen-com/hyperframes/commit/a376be84fa0ba7542d67143dfcd4f3a94ab6d16d), [#10028](https://github.com/heygen-com/hyperframes/pull/10028)).
+
+## Performance
+
+- **CLI:** Lazy-load startup render diagnostics, use subpath imports, and parallelize timeline e2e ([f41595bfb4](https://github.com/heygen-com/hyperframes/commit/f41595bfb4ec478fa1348543023dc133a291acc7), [#10051](https://github.com/heygen-com/hyperframes/pull/10051)).
+- **CLI:** Skip empty-known originGuard scan, dedup script parse, and balance CLI shards ([85f250ac4a](https://github.com/heygen-com/hyperframes/commit/85f250ac4a079aa2c8d2ed4ebfbd6f09d2690ad4), [#10047](https://github.com/heygen-com/hyperframes/pull/10047)).
+- **Ci:** Speed up Producer bun tests and balance integration shards ([4bad3c687b](https://github.com/heygen-com/hyperframes/commit/4bad3c687bc90052fc2b092a8257f14a85585d83), [#10045](https://github.com/heygen-com/hyperframes/pull/10045)).
+- **Ci:** Extract packed tarballs once and parse each JS file once in verify-packed-manifests ([a0cec0c965](https://github.com/heygen-com/hyperframes/commit/a0cec0c965a93460d462988ceccc5da0a68613ef), [#10040](https://github.com/heygen-com/hyperframes/pull/10040)).
+- **CLI:** Batch worst-moment frame decodes and encode PNGs in Node ([a4abedd7f7](https://github.com/heygen-com/hyperframes/commit/a4abedd7f711c41018d29e9497cfb7e161441cff), [#10016](https://github.com/heygen-com/hyperframes/pull/10016)).
+- **Studio Server:** A clip's tile, preview and thumbnails share one preview copy ([110eb5deab](https://github.com/heygen-com/hyperframes/commit/110eb5deab5c4e9e36645989a576d3c088b7135a), [#10022](https://github.com/heygen-com/hyperframes/pull/10022)).
+
+## Docs & Examples
+
+- **Skills:** Keep spoken takes within 0.85-1.15 of natural speed ([18d67e145a](https://github.com/heygen-com/hyperframes/commit/18d67e145a3e8f28a039adb074d2030055fda88a), [#10008](https://github.com/heygen-com/hyperframes/pull/10008)).
+- Keep agent instructions in one file and fail CI when skill lists drift ([b4627c31c0](https://github.com/heygen-com/hyperframes/commit/b4627c31c014b319e3016d175d1435c8933f9e4f), [#9581](https://github.com/heygen-com/hyperframes/pull/9581)).
+
+## Internal
+
+- **Windows:** Name the services each process runs when a test fails ([e3be5c365a](https://github.com/heygen-com/hyperframes/commit/e3be5c365ad5cbf756062245590aba0f06757cb7), [#10050](https://github.com/heygen-com/hyperframes/pull/10050)).
+- **Studio:** Wait for the inline text toolbar as long as a cold first test needs ([b2b2d15ad3](https://github.com/heygen-com/hyperframes/commit/b2b2d15ad3724c6d1def0ac0f5070cfb15d1277f), [#10048](https://github.com/heygen-com/hyperframes/pull/10048)).
+- **Windows:** Keep every CPU sample and print them when a test file fails ([c5f0061ef4](https://github.com/heygen-com/hyperframes/commit/c5f0061ef493dfc99d1849ea9bd62521c4af0048), [#10031](https://github.com/heygen-com/hyperframes/pull/10031)).
+- **Windows:** Run the Studio shards and once-only checks under the deadline script ([717783e0dc](https://github.com/heygen-com/hyperframes/commit/717783e0dcbda7c7070f483c40d7b4110e674071), [#10023](https://github.com/heygen-com/hyperframes/pull/10023)).
+- **Parsers:** Judge the CSS url scans by growth, not a one-second budget ([d1b16db18b](https://github.com/heygen-com/hyperframes/commit/d1b16db18bbb3cd498d83509aee8cb9970e7611f), [#10018](https://github.com/heygen-com/hyperframes/pull/10018)).
+- Stop three Windows browser and spawn tests from timing out on a slow runner ([a51e68c06a](https://github.com/heygen-com/hyperframes/commit/a51e68c06aae44d13d428bc50fc2bf91fa1b40a9), [#10021](https://github.com/heygen-com/hyperframes/pull/10021)).
+- **Windows:** Print the runner's busiest processes when a colored test fails ([5ec2f13d59](https://github.com/heygen-com/hyperframes/commit/5ec2f13d5938a57e50002659d813db3a5c4ed6dd), [#10019](https://github.com/heygen-com/hyperframes/pull/10019)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.36...v0.10.37).
+</Update>
+
+<Update
+  label="HyperFrames v0.10.36"
+  description="Released - 2026-12-11"
+  tags={["Release", "Studio Server", "CLI", "Engine"]}
+>
+Studio previews on Windows no longer break when the browser disk cache fails. Sealed reloads wait for their frames, and `check` names compositions that never mount.
+
+## Features
+
+- **CLI:** Check names each composition index.html does not mount ([49075fbccf](https://github.com/heygen-com/hyperframes/commit/49075fbccf34bf66671c2a2eb15152f3d15d7f90), [#9940](https://github.com/heygen-com/hyperframes/pull/9940)).
+
+## Fixes
+
+- **Studio Server:** Keep preview video and audio out of the browser disk cache ([150542e6e6](https://github.com/heygen-com/hyperframes/commit/150542e6e68f5559a22f35a9c617e993d3446fd0), [#10011](https://github.com/heygen-com/hyperframes/pull/10011)).
+- **CLI:** Avoid forced-shutdown flake on browser exit race and Linux zombies ([2c9e16fa2e](https://github.com/heygen-com/hyperframes/commit/2c9e16fa2e295215b667d5fb57f4bb8151823089), [#9868](https://github.com/heygen-com/hyperframes/pull/9868)).
+- **Studio:** A sealed reload waits while its player's frame reads are unanswered ([d82f5684e9](https://github.com/heygen-com/hyperframes/commit/d82f5684e970f105e631a166ffc62d69e81c1557), [#10013](https://github.com/heygen-com/hyperframes/pull/10013)).
+- **Producer:** The s3 entry declares the AWS SDK it needs ([3187964531](https://github.com/heygen-com/hyperframes/commit/3187964531b925b1f8c8c110dee9393a77e549cb), [#9716](https://github.com/heygen-com/hyperframes/pull/9716)).
+- **Core:** Skip temporary first-pass hide stylesheet on synchronous runtime boot ([1582e939cb](https://github.com/heygen-com/hyperframes/commit/1582e939cbbcb591026287ff38614e0e24a7d864), [#10009](https://github.com/heygen-com/hyperframes/pull/10009)).
+- **Studio:** Show full clip label in shared tooltip when truncated ([e8d371eece](https://github.com/heygen-com/hyperframes/commit/e8d371eece0cd042ca9e7e771ebe7c74c4b6cb05), [#8436](https://github.com/heygen-com/hyperframes/pull/8436)).
+
+## Internal
+
+- **Engine:** Reuse one warm pooled browser in pageDialogs browser tests ([0c977c0295](https://github.com/heygen-com/hyperframes/commit/0c977c02956819fefbe28124fd1578656b24c357), [#10015](https://github.com/heygen-com/hyperframes/pull/10015)).
+- **Codegen:** Resync the generated cloud client ([ac565245eb](https://github.com/heygen-com/hyperframes/commit/ac565245eb31bbd9ac0e5e371afef5f7cf8f6a13), [#9953](https://github.com/heygen-com/hyperframes/pull/9953)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.35...v0.10.36).
+</Update>
+
+<Update
   label="HyperFrames v0.10.35"
   description="Released - 2026-12-11"
   tags={["Release", "CLI", "Core", "Ci"]}
@@ -43,6 +410,11 @@ Recent HyperFrames releases, including user-facing features, fixes, and migratio
 ## Internal
 
 - Type-check every package with TypeScript 7 ([cafd06cdf4](https://github.com/heygen-com/hyperframes/commit/cafd06cdf44342fd87ddf9f005e744ece296a705), [#9816](https://github.com/heygen-com/hyperframes/pull/9816)).
+
+## Also in this release
+
+- **Skills:** The launcher starts no HyperFrames CLI older than 0.10.33 ([bf4ce935e6](https://github.com/heygen-com/hyperframes/commit/bf4ce935e624d29cb332d1306c69a371991be9e5), [#10014](https://github.com/heygen-com/hyperframes/pull/10014)).
+- **CLI:** Auto edit check follows switch, catch and block bindings and writes through other names ([f507261013](https://github.com/heygen-com/hyperframes/commit/f5072610139cd315246447f49a9db3fb15b1ea2d), [#9998](https://github.com/heygen-com/hyperframes/pull/9998)).
 
 [View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.34...v0.10.35).
 </Update>

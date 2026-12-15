@@ -37,6 +37,7 @@ import { isWritableInProject, realFilePath } from "../helpers/safePath.js";
 import {
   STUDIO_SIGNATURE_MANIFEST_PATHS,
   affectsProjectSignature,
+  affectsProjectSignatureByName,
   listProjectFilesAsync,
   type ListedProjectFile,
 } from "../helpers/projectSignature.js";
@@ -1688,7 +1689,7 @@ class Engine {
   /** A watcher saw a write: one sweep per burst takes it in (a deleted folder is reported by its name alone). */
   noteChange(path: string): void {
     const absolute = resolve(this.dir, path);
-    if (this.notedTimer || !affectsProjectSignature(this.dir, absolute)) return;
+    if (this.notedTimer || !affectsProjectSignatureByName(this.dir, absolute)) return;
     if (!this.records(relative(this.dir, absolute).split(sep).join("/"))) return;
     this.sweepIn(20);
   }

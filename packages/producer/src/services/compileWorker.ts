@@ -1,5 +1,5 @@
-// Compiles workerData's project on its own thread, so a page that makes the compile run long holds up
-// this thread only: the parent keeps answering /health and other requests, and can end it at a deadline.
+// Compiles projects on a worker thread so a long compile never blocks the parent's event loop
+// and can be stopped at its deadline. Reusable across clean compiles to avoid cold module loads.
 import { parentPort, workerData } from "node:worker_threads";
 import { onTrackedChildProcess } from "@hyperframes/engine";
 import { fromEmptyFolder } from "@hyperframes/parsers/ff-binaries";
@@ -7,19 +7,19 @@ import { scratchOutputOf } from "./compileScratch.js";
 import { compileForRender, type CompileForRenderOptions } from "./htmlCompiler.js";
 import type { ProducerLogger } from "../logger.js";
 
-const { projectDir, htmlPath, downloadDir, options, emptyFolder } = workerData as {
+interface CompileWorkerPayload {
   projectDir: string;
   htmlPath: string;
   downloadDir: string;
   options: Omit<CompileForRenderOptions, "log" | "abortSignal">;
   emptyFolder: boolean;
-};
+  reusable?: boolean;
+}
 
 function post(level: string, message: string, meta?: Record<string, unknown>): void {
   try {
     parentPort?.postMessage({ type: "log", level, message, meta });
   } catch {
-    // A meta that structured clone refuses (a function, say) must not fail the compile.
     let plain: Record<string, unknown> | undefined;
     try {
       plain = JSON.parse(JSON.stringify(meta)) as Record<string, unknown>;
@@ -37,15 +37,28 @@ const log: ProducerLogger = {
   debug: (message, meta) => post("debug", message, meta),
 };
 
-// The parent asks first, so downloads and transcodes stop through the compile's own cancel paths;
-// it terminates the thread if the compile is too busy to hear it.
-const controller = new AbortController();
-parentPort?.on("message", (message: { type?: string }) => {
-  if (message?.type === "abort") controller.abort(new Error("compile stopped"));
-});
-// Fire-and-forget advisories may outlive the compile; they must not keep the parent's port open.
-parentPort?.unref();
-// This thread's ffmpeg/ffprobe timers die with it, so the parent hears of each child and ends what is left.
+function serializeError(error: unknown): {
+  name: string;
+  message: string;
+  stack?: string;
+  props: Record<string, unknown>;
+} {
+  const props: Record<string, unknown> = {};
+  if (error instanceof Error) {
+    for (const [key, value] of Object.entries(error)) {
+      try {
+        props[key] = structuredClone(value);
+      } catch {
+        // Not cloneable: the wire envelope reads only plain fields.
+      }
+    }
+    return { name: error.name, message: error.message, stack: error.stack, props };
+  }
+  return { name: "Error", message: String(error), props };
+}
+
+let activeController: AbortController | null = null;
+
 onTrackedChildProcess((proc) => {
   const { pid } = proc;
   if (pid === undefined) return;
@@ -57,31 +70,49 @@ onTrackedChildProcess((proc) => {
   proc.once("exit", () => parentPort?.postMessage({ type: "childExit", pid }));
 });
 
-try {
+function executeCompile(
+  payload: CompileWorkerPayload,
+  abortSignal: AbortSignal,
+): Promise<Awaited<ReturnType<typeof compileForRender>>> {
   const compile = () =>
-    compileForRender(projectDir, htmlPath, downloadDir, {
-      ...options,
+    compileForRender(payload.projectDir, payload.htmlPath, payload.downloadDir, {
+      ...payload.options,
       log,
-      abortSignal: controller.signal,
+      abortSignal,
     });
-  const compiled = await (emptyFolder ? fromEmptyFolder(compile) : compile());
-  parentPort?.postMessage({ type: "result", compiled });
-} catch (error) {
-  const props: Record<string, unknown> = {};
-  if (error instanceof Error) {
-    for (const [key, value] of Object.entries(error)) {
-      try {
-        props[key] = structuredClone(value);
-      } catch {
-        // Not cloneable: the wire envelope reads only plain fields.
-      }
-    }
+  return payload.emptyFolder ? fromEmptyFolder(compile) : compile();
+}
+
+async function runCompile(
+  port: NonNullable<typeof parentPort>,
+  payload: CompileWorkerPayload,
+): Promise<void> {
+  const controller = new AbortController();
+  activeController = controller;
+  try {
+    const compiled = await executeCompile(payload, controller.signal);
+    const reusable = payload.reusable === true;
+    port.postMessage({ type: "result", compiled, reusable });
+    if (!reusable) port.unref();
+  } catch (error) {
+    port.postMessage({ type: "error", error: serializeError(error) });
+    port.unref();
+  } finally {
+    if (activeController === controller) activeController = null;
   }
-  parentPort?.postMessage({
-    type: "error",
-    error:
-      error instanceof Error
-        ? { name: error.name, message: error.message, stack: error.stack, props }
-        : { name: "Error", message: String(error), props },
+}
+
+if (parentPort) {
+  const port = parentPort;
+  port.on("message", (message: { type?: string } & Partial<CompileWorkerPayload>) => {
+    if (message.type === "abort") {
+      activeController?.abort(new Error("compile stopped"));
+      port.unref();
+    } else if (message.type === "compile") {
+      void runCompile(port, message as CompileWorkerPayload);
+    }
   });
+  if (workerData) {
+    await runCompile(port, workerData as CompileWorkerPayload);
+  }
 }

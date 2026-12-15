@@ -29,6 +29,8 @@ export const HF_AUDIO_FX_DATA_KEY = HF_AUDIO_FX_ATTR.slice("data-".length);
 /** Chain files are versioned; a reader must refuse a version it doesn't know. */
 export const HF_AUDIO_FX_CHAIN_VERSION = 1;
 
+export const MAX_AUDIO_FX_CHAIN_NODES = 64;
+
 export type HfAudioFxGroup = "filter" | "dynamics" | "nonlinear" | "time";
 
 export interface HfAudioFxNumberParam {
@@ -944,6 +946,14 @@ export class AudioFxChainError extends Error {
   }
 }
 
+export function assertAudioFxChainNodeLimit(nodeCount: number): void {
+  if (nodeCount > MAX_AUDIO_FX_CHAIN_NODES) {
+    throw new AudioFxChainError(
+      `Chain has ${nodeCount} nodes; at most ${MAX_AUDIO_FX_CHAIN_NODES} nodes are allowed.`,
+    );
+  }
+}
+
 /**
  * Parse a chain file. Unknown effect ids are rejected rather than skipped: a
  * chain that silently loses a node would render differently from the project
@@ -966,6 +976,7 @@ export function parseAudioFxChain(json: string): HfAudioFxChain {
   if (!Array.isArray(obj.nodes)) {
     throw new AudioFxChainError("Chain file is missing a `nodes` array.");
   }
+  assertAudioFxChainNodeLimit(obj.nodes.length);
   const nodes = obj.nodes.map(parseAudioFxNode);
   return { version: HF_AUDIO_FX_CHAIN_VERSION, nodes };
 }

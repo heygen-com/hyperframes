@@ -139,6 +139,7 @@ Make any video by asking for it; the `/hyperframes` skill carries the contract a
 | `/figma` | A Figma file or frame: rendered assets, brand tokens, components, and storyboard frames as reconstructed motion. |
 | `/slideshow` | A presentation, pitch deck or interactive deck. Output is a navigable deck, not a rendered MP4. |
 | `/remotion-to-hyperframes` | Bringing existing video code or footage into HyperFrames (Remotion first; also Motion Canvas, Lottie, Three.js, canvas, other tools' renders), verified frame by frame. |
+| `/agent-wrapped` | A personal Wrapped film from your Claude Code, Codex or ChatGPT history. |
 
 You can name a skill directly, but you do not need to memorize the names to start.
 
@@ -162,13 +163,13 @@ The agent runs a project's own npm scripts only when you ask for one by name.
 
 ## Install more only when you need it
 
-Install the complete published set deliberately with:
+Install every published skill except the community ones deliberately with:
 
 ```bash
 npx hyperframes skills
 ```
 
-`npx skills add heygen-com/hyperframes --all` also installs the complete published set. Repo-internal skills are excluded by default.
+Community skills install only by name, as shown below. `npx skills add heygen-com/hyperframes --all` installs the complete published set, community skills included. Repo-internal skills are excluded by default.
 
 Or install one named skill:
 

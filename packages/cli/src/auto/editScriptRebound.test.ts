@@ -78,6 +78,119 @@ const saved = (old: string, now: string, page = PAGE) => {
   return () => savedPage(made, effectOf(page), clip, finish);
 };
 
+const UNMODELLED: [string, string][] = [
+  ["a list method", "const copy = [look].map((x) => x)[0];"],
+  ["Array.from", "const copy = Array.from([look])[0];"],
+  ["a library's list helper", "const copy = gsap.utils.toArray([look])[0];"],
+  ["a tagged template", "const tag = (s, o) => o;\n  const copy = tag`${look}`;"],
+  ["new", "function Box(o) {\n    return o;\n  }\n  const copy = new Box(look);"],
+  ["a getter", "const h = {\n    get o() {\n      return look;\n    },\n  };\n  const copy = h.o;"],
+  ["a generator", "function* gen() {\n    yield look;\n  }\n  const [copy] = gen();"],
+];
+
+const SET_FILL = "function setFill(o) {\n    o.fill = P.color;\n  }";
+const MAKE_FILL = "const mk = () => (o) => {\n    o.fill = P.color;\n  };";
+const F_FILL = "function f(v) {\n    v.fill = P.color;\n  }";
+const MORE_WRITES: [string, string][] = [
+  ["a key given a named function", `${F_FILL}\n  const o = { to: f };\n  o.to(look);`],
+  ["a key given a curried helper", `${MAKE_FILL}\n  const o = { to: mk() };\n  o.to(look);`],
+  [
+    "a class field given a curried helper",
+    `${MAKE_FILL}\n  class W {\n    to = mk();\n  }\n  new W().to(look);`,
+  ],
+  [
+    "a class field given a named function",
+    `${F_FILL}\n  class W {\n    to = f;\n  }\n  new W().to(look);`,
+  ],
+  [
+    "a key given a list's element",
+    `${F_FILL}\n  const fs = [f];\n  const o = { to: fs[0] };\n  o.to(look);`,
+  ],
+  [
+    "a key given a parameter",
+    `${F_FILL}\n  function use(g) {\n    const o = { to: g };\n    o.to(look);\n  }\n  use(f);`,
+  ],
+  [
+    "a getter",
+    "const h = {\n    get to() {\n      return (v) => {\n        v.fill = P.color;\n      };\n    },\n  };\n  h.to(look);",
+  ],
+  [
+    "a tween's complete params",
+    `${SET_FILL}\n  gsap.set("#title", { x: 0, onComplete: setFill, onCompleteParams: [look] });`,
+  ],
+  [
+    "a tween's start params",
+    `${SET_FILL}\n  gsap.to("#title", { x: 0, duration: 1, onStart: setFill, onStartParams: [look] });`,
+  ],
+  ["a timeline call's params", `${SET_FILL}\n  gsap.timeline().call(setFill, [look], 0);`],
+  ["a call forwarded twice", `${SET_FILL}\n  setFill.call.call(setFill, null, look);`],
+  [
+    "a call forwarded three times",
+    `${SET_FILL}\n  setFill.call.call.call(setFill.call, setFill, null, look);`,
+  ],
+  ["a call forwarded through apply", `${SET_FILL}\n  setFill.call.apply(setFill, [null, look]);`],
+  [
+    "a call forwarded to a function it cannot name",
+    `${SET_FILL}\n  const args = [setFill, null, look];\n  setFill.call.apply(setFill.call, args);`,
+  ],
+  ["a method table's function", `${SET_FILL}\n  const acts = { setFill };\n  acts.setFill(look);`],
+  [
+    "a call whose this is spread from a list",
+    `${SET_FILL}\n  const a = [null, look];\n  setFill.call(...a);`,
+  ],
+  ["a call whose this is spread from a literal", `${SET_FILL}\n  setFill.call(...[null, look]);`],
+  [
+    "a method table's key given the function later",
+    `${SET_FILL}\n  const acts = { setFill: () => 0 };\n  acts.setFill = setFill;\n  acts.setFill(look);`,
+  ],
+  [
+    "a method table built after the call",
+    `(() => {\n    ${SET_FILL}\n    const run = () => acts.setFill(look);\n    const acts = { setFill };\n    run();\n  })();`,
+  ],
+  ["a call forwarded once", `${SET_FILL}\n  setFill.call(null, look);`],
+  [
+    "a function's arguments",
+    "function setFill() {\n    arguments[0].fill = P.color;\n  }\n  setFill(look);",
+  ],
+  [
+    "a name given a function's arguments",
+    "function setFill() {\n    const a = arguments;\n    a[0].fill = P.color;\n  }\n  setFill(look);",
+  ],
+];
+const WRITES: [string, string][] = [
+  ["a helper's parameter", `${LOOK}\n  ${SET_FILL}\n  setFill(look);`],
+  [
+    "an arrow's parameter",
+    `${LOOK}\n  const setFill = (o) => {\n    o.fill = P.color;\n  };\n  setFill(look);`,
+  ],
+  ["a callback handed by name", `${LOOK}\n  ${SET_FILL}\n  [look].forEach(setFill);`],
+  [
+    "a holder's named member",
+    `${LOOK}\n  const holder = { box: look };\n  holder.box.fill = P.color;`,
+  ],
+  [
+    "a copy from a list method",
+    `${LOOK}\n  const copy = [look].map((x) => x)[0];\n  copy.fill = P.color;`,
+  ],
+  ["concat", `${LOOK}\n  [].concat(look)[0].fill = P.color;`],
+  ["a curried helper", `${LOOK}\n  ${MAKE_FILL}\n  mk()(look);`],
+  ["a name given a curried helper", `${LOOK}\n  ${MAKE_FILL}\n  const w = mk();\n  w(look);`],
+  [
+    "a function taken from a list",
+    `${LOOK}\n  [(o) => {\n    o.fill = P.color;\n  }].forEach((f) => f(look));`,
+  ],
+  ["a tag", `${LOOK}\n  const t = (s, o) => {\n    o.fill = P.color;\n  };\n  t\`\${look}\`;`],
+  [
+    "an object's method",
+    `${LOOK}\n  const h = {\n    set(o) {\n      o.fill = P.color;\n    },\n  };\n  h.set(look);`,
+  ],
+  [
+    "a class's method",
+    `${LOOK}\n  class W {\n    set(o) {\n      o.fill = P.color;\n    }\n  }\n  new W().set(look);`,
+  ],
+  ...MORE_WRITES.map(([how, write]): [string, string] => [how, `${LOOK}\n  ${write}`]),
+];
+
 describe("a kept form's names stand for what they stood for", () => {
   // Each is kept without the fix: the form's text is unchanged, so its count is too, while its names now hold
   // other values.
@@ -126,6 +239,12 @@ describe("a kept form's names stand for what they stood for", () => {
       LOOK,
       `${LOOK}\n  ${change}`,
     ]),
+    ...UNMODELLED.map(([how, copy]) => [
+      `the looked-up object changed through a copy from ${how}`,
+      LOOK,
+      `${LOOK}\n  ${copy}\n  copy.fill = P.color;`,
+    ]),
+    ...WRITES.map(([how, now]) => [`the looked-up object changed through ${how}`, LOOK, now]),
   ])("%s", (_name, old, now) => {
     expect(PAGE.split(old)).toHaveLength(2);
     expect(() => applied(PAGE, [{ old, new: now }])).toThrow(Refused);
@@ -141,7 +260,7 @@ describe("a kept form's names stand for what they stood for", () => {
 
 describe("an object read by a library or a helper is changed through a copy", () => {
   const COPY = `${LOOK}\n  const copy = look;\n  copy.fill = P.color;`;
-  it.each([
+  const READERS: [string, string][] = [
     ["a timeline's settings", "    gsap.timeline(look);"],
     ["a timeline's defaults", "    gsap.timeline({ defaults: look });"],
     ["a quick tween's settings", '    gsap.quickTo(el, "x", look);'],
@@ -151,10 +270,17 @@ describe("an object read by a library or a helper is changed through a copy", ()
     ],
     ["a member of another object", "    const box = { a: look };\n    gsap.set(el, box.a);"],
     ["a library call's argument", "    gsap.set(el, gsap.utils.interpolate(look, look, 0.5));"],
-  ])("%s", (_name, reader) => {
+  ];
+  const routes: [string, string][] = [["a copy", COPY], ...WRITES];
+
+  it.each(
+    READERS.flatMap(([read, reader]) =>
+      routes.map(([how, now]) => [`${read}, written through ${how}`, reader, now]),
+    ),
+  )("%s", (_name, reader, now) => {
     const page = PAGE.replace(LOOP, () => reader);
-    expect(() => applied(page, [{ old: LOOK, new: COPY }])).toThrow(Refused);
-    expect(saved(LOOK, COPY, page)).toThrow(Refused);
+    expect(() => applied(page, [{ old: LOOK, new: now }])).toThrow(Refused);
+    expect(saved(LOOK, now, page)).toThrow(Refused);
   });
 });
 
@@ -208,6 +334,14 @@ describe("edits to words and numbers keep every form", () => {
     expect(PAGE.split(old)).toHaveLength(2);
     expect(applied(PAGE, [{ old, new: now }])).toContain(now);
     expect(saved(old, now)()).toContain(now.split("\n").at(-1));
+  });
+
+  it("keeps a colour in an object a method table's function writes a number into", () => {
+    const table = `${LOOK}\n  function tint(o) {\n    o.opacity = 0.9;\n  }\n  const acts = { tint };\n  acts.tint(look);`;
+    const page = PAGE.replace(LOOK, () => table);
+    const now = '  let look = { fill: "#102030", opacity: 0.5 };';
+    expect(applied(page, [{ old: LOOK, new: now }])).toContain(now);
+    expect(saved(LOOK, now, page)()).toContain(now);
   });
 
   it("keeps a shown word whose list is only counted on the way to a key", () => {

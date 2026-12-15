@@ -1471,6 +1471,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
   prepareSession?: ParallelCaptureHooks["prepareSession"];
   onSessionUnprepared?: ParallelCaptureHooks["onSessionUnprepared"];
   knownBrowserRssMb?: number;
+  knownSoftwareGpuVerified?: boolean;
 }): Promise<CaptureAttemptSummary[]> {
   const attempts: CaptureAttemptSummary[] = [];
   let currentWorkers = options.initialWorkerCount;
@@ -1554,7 +1555,9 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
               verifyFirstSession: options.verifyFirstSession,
               prepareSession: options.prepareSession,
               onSessionUnprepared: options.onSessionUnprepared,
-              knownBrowserRssMb: attempts.length === 0 ? options.knownBrowserRssMb : undefined,
+              knownBrowserRssMb: attempt === 0 ? options.knownBrowserRssMb : undefined,
+              knownSoftwareGpuVerified:
+                attempt === 0 ? options.knownSoftwareGpuVerified : undefined,
             },
           );
           pushWorkerDedupPerfs(workerResults, options.dedupPerfs);
@@ -3027,6 +3030,24 @@ function resolveSegmentedMinSeconds(overrides: CaptureOverrides): number {
   return seconds !== undefined && seconds >= 0 ? seconds : DEFAULT_SEGMENTED_MIN_SECONDS;
 }
 
+/** Keeps multi-worker streaming when videoLayer runs on parallel streaming; clamps to 1 worker otherwise. */
+export function resolveVideoLayerWorkerCount(
+  workerCount: number,
+  hasVideoLayer: boolean,
+  forcedParallelStream: boolean,
+): number {
+  return hasVideoLayer && workerCount > 1 && !forcedParallelStream ? 1 : workerCount;
+}
+
+/** Video-layer passthrough skips video frame extraction and hides the video element, so disk fallback would drop it. */
+export function assertDiskFallbackAllowed(hasVideoLayer: boolean): void {
+  if (hasVideoLayer) {
+    throw new Error(
+      "Video layer passthrough requires the streaming encoder and cannot fall back to disk capture.",
+    );
+  }
+}
+
 /**
  * Whether this render captures in segments. The worker count is not an
  * input: any count segments (Phase 2d), so nothing here consults it.
@@ -3035,7 +3056,7 @@ function resolveSegmentedMinSeconds(overrides: CaptureOverrides): number {
  * the duration threshold above. The exclusions are the routes whose
  * concat-copy or capture loop the segment contract does not cover: webm's VP9
  * concat is fragile across ffmpeg versions, png-sequence and gif have no
- * encoded video output, and HDR/shader-transition renders run their own
+ * encoded video output, and HDR/shader-transition/video-layer renders run their own
  * compositor.
  */
 export function shouldSegmentCapture(args: {
@@ -3043,11 +3064,12 @@ export function shouldSegmentCapture(args: {
   durationSeconds: number;
   outputFormat: string;
   layeredOrEffectRoute: boolean;
+  videoLayer?: boolean;
   /** shouldUseStreamingEncode(cfg, format, 1, duration) at the call site. */
   streamingOk: boolean;
 }): boolean {
   if (args.overrides.segmentedCapture === false) return false;
-  if (!args.streamingOk || args.layeredOrEffectRoute) return false;
+  if (!args.streamingOk || args.layeredOrEffectRoute || args.videoLayer) return false;
   if (args.outputFormat !== "mp4" && args.outputFormat !== "mov") return false;
   if (args.overrides.segmentedCapture === true) return true;
   return args.durationSeconds >= resolveSegmentedMinSeconds(args.overrides);
@@ -3071,8 +3093,6 @@ export function isAppleGpuDiskCapture(args: {
 export function shouldStreamParallelCapture(args: {
   /** Router switch for this render — see isCaptureParallelStreamRouterEnabled. */
   routerEnabled: boolean;
-  /** True only when HF_CAPTURE_PARALLEL_STREAM was explicitly opted in. */
-  explicitOptIn?: boolean;
   workerCount: number;
   /** cfg.useDrawElement AFTER resolveConfig clamps. */
   useDrawElement: boolean;
@@ -3088,7 +3108,7 @@ export function shouldStreamParallelCapture(args: {
   const formatEligible =
     outputUsesH264Pipeline(args.outputFormat) ||
     args.outputFormat === "mov" ||
-    (args.outputFormat === "webm" && args.explicitOptIn === true);
+    args.outputFormat === "webm";
   return (
     args.routerEnabled &&
     args.workerCount > 1 &&
@@ -3312,6 +3332,7 @@ async function renderJob(
       },
     });
   } finally {
+    forgetWorkerPhases(job);
     await execution.dispose();
   }
 }
@@ -3715,7 +3736,9 @@ async function executeRenderPipeline(input: {
       projectDir,
       join(workDir, "compiled"),
       { width: outputWidth, height: outputHeight },
+      executionSignal,
     );
+    if (executionSignal.aborted) assertNotAborted();
     const probeResult = await observeRenderStage(
       observability,
       "browser_probe",
@@ -3842,13 +3865,12 @@ async function executeRenderPipeline(input: {
           page: probeSession.page,
           projectDir,
           compiledDir: join(workDir, "compiled"),
+          signal: executionSignal,
         });
         if (videoLayerPlan.videoId === undefined) {
           log.info(`[Render] Video layer passthrough off: ${videoLayerPlan.reason}`);
         } else {
           cfg.useDrawElement = false;
-          cfg.forceScreenshot = true;
-          captureForceScreenshot = true;
           // The probe page was opened for plain JPEG capture; capture needs a transparent PNG session.
           const opened = probeSession;
           probeSession = null;
@@ -3873,6 +3895,7 @@ async function executeRenderPipeline(input: {
         durationSeconds: probeResult.duration,
         outputFormat,
         layeredOrEffectRoute,
+        videoLayer: Boolean(videoLayer),
         streamingOk: shouldUseStreamingEncode(cfg, outputFormat, 1, probeResult.duration),
       });
     // A blur sample at a clip's edge shows a source frame the output frames do not, and a window
@@ -4515,7 +4538,7 @@ async function executeRenderPipeline(input: {
         probeSession = await createCaptureSession(
           activeFileServer.url,
           framesDir,
-          buildPrepCaptureOptions(),
+          { ...buildPrepCaptureOptions(), deferStaticDedup: true },
           null,
           { ...cfg, forceScreenshot: captureForceScreenshot },
         );
@@ -4789,7 +4812,8 @@ async function executeRenderPipeline(input: {
         }
       },
     );
-    if (videoLayer) workerCount = 1;
+    // videoLayer requires streaming encode; keep multi-worker when parallel streaming is enabled below,
+    // otherwise clamp to 1 worker after the parallel-streaming router resolves.
     // DE priority inversion — see shouldPreferSingleWorkerDrawElement for the
     // policy and benchmark rationale (eligibility resolved above, before
     // calibration; a comp the engine's init-time gates refuse is never
@@ -4976,7 +5000,6 @@ async function executeRenderPipeline(input: {
       outputFormat,
       streamingOk: shouldUseStreamingEncode(cfg, outputFormat, 1, job.duration),
       layeredOrEffectRoute: hasHdrContent || compiled.hasShaderTransitions,
-      explicitOptIn: captureOverrides.captureParallelStream === true,
     };
     const captureParallelStreamEligible = shouldStreamParallelCapture({
       routerEnabled: captureParallelStreamRouterEnabled,
@@ -5013,6 +5036,11 @@ async function executeRenderPipeline(input: {
     // Frames that will not fit on disk stream into the encoder on one worker instead, decided here
     // once: past this point a disk shortfall can only fail the render.
     const forcedParallelStream = deParallelStreamForced || captureParallelStreamForced;
+    workerCount = resolveVideoLayerWorkerCount(
+      workerCount,
+      Boolean(videoLayer),
+      forcedParallelStream,
+    );
     if (
       workerCount > 1 &&
       captureCalibration !== undefined &&
@@ -5125,6 +5153,7 @@ async function executeRenderPipeline(input: {
           createCaptureSession(activeFileServer.url, framesDir, buildPrepCaptureOptions(), null, {
             ...cfg,
             forceScreenshot: true,
+            staticFrameDedup: false,
           }),
         );
       } catch (error) {
@@ -5486,6 +5515,7 @@ async function executeRenderPipeline(input: {
             gopSize: deliveryEncoder.gopSize,
             pixelFormat: preset.pixelFormat,
             imageFormat: segmentImageFormat,
+            containerExtension: videoExt,
             useGpu: job.config.useGpu === true,
             // Device-scaled: the capture buffer, not the CSS composition size.
             outputWidth: captureCompositionWidth ?? width,
@@ -5537,6 +5567,8 @@ async function executeRenderPipeline(input: {
           candidateSegments = new Set<number>();
           const check = {
             expectedHash: segmentPlanHash,
+            segmentDir,
+            containerExtension: videoExt,
             totalFrames,
             segmentFrames,
             key: manifestKey,
@@ -5544,14 +5576,19 @@ async function executeRenderPipeline(input: {
           const stored = job.config.resumeSegments ? readSegmentManifest(segmentCacheDir) : null;
           const existing =
             stored && isUsableManifest(stored, check)
-              ? adoptSegments(stored, segmentCacheDir, segmentDir)
+              ? adoptSegments(stored, segmentCacheDir, segmentDir, videoExt)
               : null;
           if (existing) {
             completedSegments = await validateCompletedSegments(existing, {
               ...check,
               segmentDir,
-              probeFrames: (path) => probeSegmentFrameCount(path, extractMediaMetadata),
+              signal: executionSignal,
+              probeFrames: (path) =>
+                probeSegmentFrameCount(path, (p) =>
+                  extractMediaMetadata(p, { signal: executionSignal }),
+                ),
             });
+            assertNotAborted();
             const toRun = modesToRun(forcedScreenshot);
             segmentManifest.completed = existing.completed.filter(
               (entry) =>
@@ -5852,6 +5889,7 @@ async function executeRenderPipeline(input: {
                 dedupPerfs,
                 observedModes,
                 knownBrowserRssMb: captureCalibration?.estimate.browserRssMb,
+                knownSoftwareGpuVerified: captureCalibration?.estimate.softwareGpuVerified,
                 // The plan's forceScreenshot is per attempt (a retry forces
                 // it), so it outranks the mode resolved before the router.
                 parallelCaptureLabel: streamingPlan.forceScreenshot
@@ -6039,6 +6077,7 @@ async function executeRenderPipeline(input: {
           perfStages.encoderDrainWaitMs = streamingRes.encoderDrainWaitMs ?? 0;
           videoEncoder = streamingRes.videoEncoder;
         } else {
+          assertDiskFallbackAllowed(Boolean(videoLayer));
           if (capturePlan.kind === "sdr_streaming") {
             capturePlan = replanAfterFailure(capturePlan, { kind: "streaming_unavailable" });
             syncCapturePlan();
@@ -6131,6 +6170,7 @@ async function executeRenderPipeline(input: {
                 dedupPerfs,
                 observedModes,
                 knownBrowserRssMb: captureCalibration?.estimate.browserRssMb,
+                knownSoftwareGpuVerified: captureCalibration?.estimate.softwareGpuVerified,
                 buildCaptureOptions: buildWorkerCaptureOptions,
                 createRenderVideoFrameInjector,
                 abortSignal: executionSignal,
@@ -6336,6 +6376,7 @@ async function executeRenderPipeline(input: {
         width: outputWidth,
         height: outputHeight,
       }),
+      { signal: executionSignal },
     );
     await commitArtifactTransaction(artifactTransaction, () => {
       assertRenderActive?.();
