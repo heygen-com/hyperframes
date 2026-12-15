@@ -550,3 +550,51 @@ test("windows-render skips full LFS checkouts, pulls only Engine's HDR PNG, and 
   );
   assert.match(String(extraStep.run ?? ""), /run-with-deadline\.ps1/);
 });
+
+// fails without the fix: studio build ran vite build (~61s) and tsup (~41s) serially instead of in parallel.
+test("studio build cleans dist once and runs vite app and tsup library builds concurrently", async () => {
+  const studioPkg = JSON.parse(readFileSync(join(root, "packages/studio/package.json"), "utf8"));
+  assert.equal(studioPkg.scripts.build, "node scripts/build.mjs");
+  assert.match(String(studioPkg.scripts["build:app"] ?? ""), /vite build.*--emptyOutDir=false/);
+  assert.equal(studioPkg.scripts["build:lib"], "tsup");
+
+  const { BUILD_SCRIPTS, runStudioBuild } = await import("../packages/studio/scripts/build.mjs");
+  assert.deepEqual(BUILD_SCRIPTS, ["build:app", "build:lib"]);
+
+  const events = [];
+  let inFlight = 0;
+  let maxInFlight = 0;
+  await runStudioBuild({
+    cleanDist: () => events.push("clean"),
+    runScript: async (script) => {
+      events.push(`start:${script}`);
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      inFlight -= 1;
+      events.push(`end:${script}`);
+      return { stdout: "", stderr: "" };
+    },
+  });
+  assert.equal(events[0], "clean", "dist must be cleaned before launching builds");
+  assert.equal(maxInFlight, 2, "build:app and build:lib must run concurrently");
+
+  let settledOther = false;
+  await assert.rejects(
+    runStudioBuild({
+      cleanDist: () => {},
+      runScript: async (script) => {
+        if (script === "build:app") throw new Error("vite boom");
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        settledOther = true;
+        return { stdout: "", stderr: "" };
+      },
+    }),
+    /vite boom/,
+  );
+  assert.equal(
+    settledOther,
+    true,
+    "runStudioBuild must wait for sibling script to settle on failure",
+  );
+});
