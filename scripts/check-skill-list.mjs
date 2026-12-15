@@ -44,19 +44,29 @@ export const scriptSkills = (content) =>
 
 const differs = (a, b) => a.join() !== b.join();
 
-/** The `./skills/<name>` folders a plugin manifest lists, as names. @param {unknown} list */
-const manifestSkills = (list) =>
-  (Array.isArray(list) ? list : []).map((p) => String(p).replace(/^\.\/skills\//, "")).sort();
+/** The skill folders a plugin manifest lists, resolved against its `source`, as names. */
+const manifestSkills = (list, source = "./") => {
+  const base = String(source).replace(/^\.\//, "").replace(/\/+$/, "");
+  return (Array.isArray(list) ? list : [])
+    .map((p) => {
+      const rel = String(p).replace(/^\.\//, "");
+      const joined = base ? `${base}/${rel}` : rel;
+      return joined.replace(/^skills\//, "");
+    })
+    .sort();
+};
 
 // The plugins carry the bundled skills only. Without an explicit list, Claude Code and Codex
 // would also scan skills/community/, which installs on demand.
 export const PLUGIN_SKILL_LISTS = {
-  "the hyperframes entry of .claude-plugin/marketplace.json": (read) =>
-    JSON.parse(read(".claude-plugin/marketplace.json")).plugins?.find(
+  "the hyperframes entry of .claude-plugin/marketplace.json": (read) => {
+    const entry = JSON.parse(read(".claude-plugin/marketplace.json")).plugins?.find(
       (p) => p.name === "hyperframes",
-    )?.skills,
+    );
+    return manifestSkills(entry?.skills, entry?.source);
+  },
   "skills in .codex-plugin/plugin.json": (read) =>
-    JSON.parse(read(".codex-plugin/plugin.json")).skills,
+    manifestSkills(JSON.parse(read(".codex-plugin/plugin.json")).skills),
 };
 
 /** @param {string} root */
@@ -73,7 +83,7 @@ export function checkSkillList(root = REPO_ROOT) {
     .map((s) => s.name)
     .sort();
   const pluginLists = Object.entries(PLUGIN_SKILL_LISTS)
-    .map(([where, pick]) => [where, manifestSkills(pick(read))])
+    .map(([where, pick]) => [where, pick(read)])
     .filter(([, listed]) => differs(listed, bundled))
     .map(
       ([where, listed]) =>
