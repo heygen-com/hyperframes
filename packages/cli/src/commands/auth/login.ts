@@ -31,22 +31,22 @@ import { stdin as input } from "node:process";
 import {
   AuthClient,
   assertOAuthConfiguredOrExit,
+  claimPendingDeviceLogin,
+  clearPendingDeviceLogin,
   isAuthError,
   isHeaderSafe,
-  revokeTokens,
-  sameLogoutEpoch,
-  persistVerifiedOAuthSession,
-  startAuthorizationCodeFlow,
-  clearPendingDeviceLogin,
   issueDeviceAuthorization,
-  ownsPendingDeviceLogin,
+  ownsPendingClaimUnlocked,
+  persistVerifiedOAuthSession,
   pollIssuedDeviceAuthorization,
-  readPendingDeviceLogin,
-  readStoreSnapshotOrCorrupt,
+  releasePendingClaim,
+  revokeTokens,
   savePendingDeviceLogin,
+  startAuthorizationCodeFlow,
   startDeviceAuthorizationFlow,
-  toStoredUserInfo,
   storeGeneration,
+  toStoredUserInfo,
+  unlinkPendingIfClaimedUnlocked,
   updateStore,
   userDisplayName,
   withUserInfo,
@@ -139,7 +139,6 @@ async function runDeviceLogin(deviceFlag: boolean): Promise<void> {
     pending,
     trackAuthLoginFailed,
   );
-  if (pending) await clearPendingDeviceLogin(pending).catch(() => {});
   const who = telemetryIdentity(user);
   if (who) identifyUser(who.distinctId, who.traits);
   trackAuthLoginCompleted("device", who?.distinctId);
@@ -147,36 +146,30 @@ async function runDeviceLogin(deviceFlag: boolean): Promise<void> {
   console.log(c.success(`✓ Signed in as ${terminalText(identity)}.`));
 }
 
-function isPendingCurrent(
-  pending: PendingDeviceLogin,
-  current: string,
-  currentLoginId: string | undefined,
-): boolean {
-  if (pending.started === current) return true;
-  if (!sameLogoutEpoch(current, pending.started)) return false;
-  return pending.priorLoginId !== undefined && currentLoginId === pending.priorLoginId;
-}
+const CLAIM_ERROR_MESSAGES: Record<"in_progress" | "config_mismatch" | "stale", string> = {
+  in_progress: "Another `hyperframes auth login` is already finishing this device code.",
+  config_mismatch:
+    "This pending device code belongs to a different OAuth client or environment. Run `hyperframes auth login` again to start a new code.",
+  stale:
+    "Your stored credentials changed since this device code was issued. Run `hyperframes auth login` again to start a new code.",
+};
 
 async function resolveDeviceStart(
   trackFailure: (method: "device", reason: "flow_error") => void,
 ): Promise<{ pending: PendingDeviceLogin | null; started: string; priorOAuth?: OAuthTokens }> {
-  const pending = await readPendingDeviceLogin();
-  const { generation: current, store } = await readStoreSnapshotOrCorrupt();
-  const currentOAuth = store?.credentials.oauth;
-  if (pending && !isPendingCurrent(pending, current, currentOAuth?.login_id)) {
-    await clearPendingDeviceLogin(pending);
-    trackFailure("device", "flow_error");
-    console.error(
-      c.error(
-        "Your stored credentials changed since this device code was issued. Run `hyperframes auth login` again to start a new code.",
-      ),
-    );
-    failCommand();
+  const claimed = await claimPendingDeviceLogin();
+  if (claimed.status === "claimed") {
+    const priorOAuth = claimed.pending.priorLoginId
+      ? { access_token: "", login_id: claimed.pending.priorLoginId }
+      : undefined;
+    return { pending: claimed.pending, started: claimed.pending.started, priorOAuth };
   }
-  const priorOAuth = pending?.priorLoginId
-    ? { access_token: "", login_id: pending.priorLoginId }
-    : currentOAuth;
-  return { pending, started: pending?.started ?? current, priorOAuth };
+  if (claimed.status === "none" || claimed.status === "consumed") {
+    return { pending: null, started: claimed.started, priorOAuth: claimed.priorOAuth };
+  }
+  trackFailure("device", "flow_error");
+  console.error(c.error(CLAIM_ERROR_MESSAGES[claimed.status]));
+  failCommand();
 }
 
 async function verifyAndSaveDeviceSession(
@@ -202,12 +195,15 @@ async function verifyAndSaveDeviceSession(
   }
 
   try {
-    if (pending && !(await ownsPendingDeviceLogin(pending))) {
-      throw new Error("Another device sign-in replaced or cleared this pending code.");
-    }
     const persistOpts = {
       ...(priorOAuth ? { priorOAuth } : {}),
-      ...(pending ? { verifyOwnership: () => ownsPendingDeviceLogin(pending) } : {}),
+      ...(pending
+        ? {
+            loginId: pending.loginId,
+            verifyOwnership: () => ownsPendingClaimUnlocked(pending),
+            afterCommit: () => unlinkPendingIfClaimedUnlocked(pending),
+          }
+        : {}),
     };
     if (Object.keys(persistOpts).length > 0) {
       await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), started, persistOpts);
@@ -216,6 +212,7 @@ async function verifyAndSaveDeviceSession(
     }
   } catch (err) {
     await revokeDeviceTokens(tokens);
+    if (pending) await clearPendingDeviceLogin(pending).catch(() => {});
     trackFailure("device", "flow_error");
     console.error(
       c.error(
@@ -227,13 +224,16 @@ async function verifyAndSaveDeviceSession(
   return user;
 }
 
-/** Keeps a saved code that may still be approved; drops one that expired or was denied. */
+/** Keeps a saved code that may still be approved (releasing our poll lease); drops one that expired or was denied. */
 async function reportDeviceFailure(
   err: unknown,
   pending: PendingDeviceLogin | null,
 ): Promise<"flow_timeout" | "flow_error"> {
   const message = (err as Error).message || "Device authorization failed.";
-  if (pending && /expired|denied/i.test(message)) await clearPendingDeviceLogin(pending);
+  if (pending) {
+    if (/expired|denied/i.test(message)) await clearPendingDeviceLogin(pending).catch(() => {});
+    else await releasePendingClaim(pending).catch(() => {});
+  }
   console.error(c.error(terminalLines(message)));
   if (isAuthError(err) && err.hint) console.error(terminalLines(err.hint));
   return /expired/i.test(message) ? "flow_timeout" : "flow_error";
@@ -254,13 +254,12 @@ async function deviceTokens(
   }
   if (isManagedCloudSandbox()) {
     const issued = await issueDeviceAuthorization();
-    const saved = await savePendingDeviceLogin(
-      { ...issued, started, ...(priorLoginId ? { priorLoginId } : {}) },
-      { ifAbsent: true },
-    );
-    if (!saved) {
+    const res = await savePendingDeviceLogin(issued, started, priorLoginId);
+    if (!res.saved) {
       throw new Error(
-        "Another device sign-in already started. Run `hyperframes auth login` again to finish it.",
+        res.reason === "store_changed"
+          ? "Your stored credentials changed while starting device sign-in. Run `hyperframes auth login` again."
+          : "Another device sign-in already started. Run `hyperframes auth login` again to finish it.",
       );
     }
     printDeviceChallenge(issued);

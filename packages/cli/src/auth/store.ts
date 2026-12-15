@@ -262,7 +262,11 @@ export async function updateStore(
   fence: StoreFence,
   change: StoreChange,
   path = credentialPath(),
-  opts: { signal?: AbortSignal; bumpLogoutEpoch?: boolean } = {},
+  opts: {
+    signal?: AbortSignal;
+    bumpLogoutEpoch?: boolean;
+    afterCommit?: () => Promise<void>;
+  } = {},
 ): Promise<string> {
   return withStoreLock(
     path,
@@ -276,6 +280,13 @@ export async function updateStore(
       const body = serializeStoreRecord(next, newId);
       const committedGen = generationOf(newId, body);
       await writeRecordAtomic(path, body, opts.signal);
+      if (opts.afterCommit) {
+        try {
+          await opts.afterCommit();
+        } catch {
+          // Commit point already landed at fs.rename; never fail on best-effort post-commit cleanup.
+        }
+      }
       return committedGen;
     },
     opts.signal,
@@ -349,6 +360,23 @@ async function releaseOwnedLock(lockPath: string, mine: string): Promise<void> {
   } catch {
     // Commit already landed (or caller error is already propagating); never reject on lock cleanup.
   }
+}
+
+export async function createLockOwner(): Promise<string> {
+  const scope = await computeLockScope();
+  return `${process.pid}:${await processStartId(process.pid)}:${scope}:${randomUUID()}`;
+}
+
+export async function isLiveLockOwner(owner: string): Promise<boolean> {
+  const scope = await computeLockScope();
+  return !(await isDeadOwner(owner, scope));
+}
+
+export async function withCredentialStoreLock<T>(
+  task: () => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  return await withStoreLock(credentialPath(), task, signal);
 }
 
 export async function withStoreLock<T>(

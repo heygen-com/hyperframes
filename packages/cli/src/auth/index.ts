@@ -12,8 +12,6 @@ export {
   isHeaderSafe,
   pinOAuthLoginId,
   readStoreSnapshot,
-  readStoreSnapshotOrCorrupt,
-  sameLogoutEpoch,
   sameOAuthSession,
   storeGeneration,
   updateStore,
@@ -50,9 +48,11 @@ export {
 } from "./oauth.js";
 export type { IssuedDeviceAuthorization } from "./oauth.js";
 export {
+  claimPendingDeviceLogin,
   clearPendingDeviceLogin,
-  ownsPendingDeviceLogin,
-  readPendingDeviceLogin,
+  ownsPendingClaimUnlocked,
+  releasePendingClaim,
   savePendingDeviceLogin,
+  unlinkPendingIfClaimedUnlocked,
   type PendingDeviceLogin,
 } from "./devicePending.js";

@@ -902,10 +902,12 @@ export async function persistVerifiedOAuthSession(
   opts: {
     signal?: AbortSignal;
     priorOAuth?: OAuthTokens;
+    loginId?: string;
     verifyOwnership?: () => Promise<boolean>;
+    afterCommit?: () => Promise<void>;
   } = {},
 ): Promise<string> {
-  const loginId = randomUUID();
+  const loginId = opts.loginId ?? randomUUID();
   const fence = oauthSignInFence(expected ?? (await storeGeneration()), opts.priorOAuth);
   await updateStore(
     fence,
@@ -916,7 +918,7 @@ export async function persistVerifiedOAuthSession(
       return verifiedSession({ ...tokens, login_id: loginId }, user, read);
     },
     undefined,
-    opts,
+    { signal: opts.signal, afterCommit: opts.afterCommit },
   );
   return loginId;
 }

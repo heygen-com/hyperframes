@@ -70,8 +70,15 @@ const deviceAuth = vi.hoisted(() => ({
     token_type: "Bearer",
   })),
   persist: vi.fn(
-    async (..._args: Parameters<typeof realPersistVerifiedOAuthSession>): Promise<string> =>
-      "mock-login-id",
+    async (...args: Parameters<typeof realPersistVerifiedOAuthSession>): Promise<string> => {
+      const opts = args[3];
+      if (opts?.verifyOwnership && !(await opts.verifyOwnership())) {
+        const { ErrLoginChanged } = await import("../../auth/errors.js");
+        throw ErrLoginChanged();
+      }
+      await opts?.afterCommit?.().catch(() => {});
+      return opts?.loginId ?? "mock-login-id";
+    },
   ),
   revoke: vi.fn(async () => {}),
 }));
@@ -612,73 +619,57 @@ describe("auth login", () => {
   });
 
   it("does not delete a newer pending device handoff written before stale cleanup runs", async () => {
-    const { clearPendingDeviceLogin, readPendingDeviceLogin, savePendingDeviceLogin } =
+    const { claimPendingDeviceLogin, clearPendingDeviceLogin, savePendingDeviceLogin } =
       await vi.importActual<typeof import("../../auth/devicePending.js")>(
         "../../auth/devicePending.js",
       );
-    const stale = {
-      deviceCode: "old-device-code",
-      userCode: "OLD-1111",
-      verificationUri: "https://app.heygen.com/oauth/device",
-      interval: 5,
-      expiresAt: Date.now() + 60_000,
-      started: "gen-old",
-    };
-    const newer = {
-      deviceCode: "new-device-code",
-      userCode: "NEW-2222",
-      verificationUri: "https://app.heygen.com/oauth/device",
-      interval: 5,
-      expiresAt: Date.now() + 60_000,
-      started: "gen-new",
-    };
-    await savePendingDeviceLogin(stale);
-    await savePendingDeviceLogin(newer);
-    await clearPendingDeviceLogin(stale);
-    expect(await readPendingDeviceLogin()).toEqual(newer);
+    const started = await storeGeneration();
+    const firstSave = await savePendingDeviceLogin(
+      {
+        deviceCode: "old-device-code",
+        userCode: "OLD-1111",
+        verificationUri: "https://app.heygen.com/oauth/device",
+        interval: 5,
+        expiresAt: Date.now() + 60_000,
+      },
+      started,
+    );
+    if (!firstSave.saved) throw new Error("expected saved");
+    const firstClaim = await claimPendingDeviceLogin();
+    if (firstClaim.status !== "claimed") throw new Error("expected claimed");
 
-    // Between-operations ordering: pause clear right after reading stale and run save(newer) concurrently.
-    await savePendingDeviceLogin(stale);
-    let paused!: () => void;
-    const atRead = new Promise<void>((r) => {
-      paused = r;
-    });
-    let resume!: () => void;
-    const gate = new Promise<void>((r) => {
-      resume = r;
-    });
-    const realReadFile = fs.readFile.bind(fs);
-    let pausedOnce = false;
-    const readSpy = vi.spyOn(fs, "readFile").mockImplementation(async (target, opts) => {
-      const data = await realReadFile(target, opts as Parameters<typeof realReadFile>[1]);
-      if (!pausedOnce && String(target).endsWith("device-login.json")) {
-        pausedOnce = true;
-        paused();
-        await gate;
-      }
-      return data;
-    });
-    try {
-      const clearing = clearPendingDeviceLogin(stale);
-      await atRead;
-      const saving = savePendingDeviceLogin(newer);
-      await new Promise((r) => setTimeout(r, 40));
-      resume();
-      await Promise.all([clearing, saving]);
-    } finally {
-      readSpy.mockRestore();
-    }
-    expect(await readPendingDeviceLogin()).toEqual(newer);
+    // Replace disk with a newer pending file (different loginId / claimedBy).
+    await fs.writeFile(
+      join(dir, "device-login.json"),
+      JSON.stringify({
+        deviceCode: "new-device-code",
+        userCode: "NEW-2222",
+        verificationUri: "https://app.heygen.com/oauth/device",
+        interval: 5,
+        expiresAt: Date.now() + 60_000,
+        started,
+        loginId: "new-login-id",
+        clientId: firstSave.pending.clientId,
+        tokenEndpoint: firstSave.pending.tokenEndpoint,
+      }),
+      { mode: 0o600 },
+    );
+    await clearPendingDeviceLogin(firstClaim.pending);
+    const remaining = JSON.parse(await fs.readFile(join(dir, "device-login.json"), "utf8")) as {
+      deviceCode: string;
+    };
+    expect(remaining.deviceCode).toBe("new-device-code");
   });
 
   it("handles JSON null pending files cleanly and cleans up temp files when save rename fails", async () => {
-    const { readPendingDeviceLogin, savePendingDeviceLogin } = await vi.importActual<
+    const { claimPendingDeviceLogin, savePendingDeviceLogin } = await vi.importActual<
       typeof import("../../auth/devicePending.js")
     >("../../auth/devicePending.js");
     await fs.writeFile(join(dir, "device-login.json"), "null", { mode: 0o600 });
-    expect(await readPendingDeviceLogin()).toBeNull();
+    expect((await claimPendingDeviceLogin()).status).toBe("none");
     await expect(fs.stat(join(dir, "device-login.json"))).rejects.toThrow();
 
+    const started = await storeGeneration();
     const realRename = fs.rename.bind(fs);
     const spy = vi.spyOn(fs, "rename").mockImplementation(async (oldPath, newPath) => {
       if (String(newPath).endsWith("device-login.json")) {
@@ -688,14 +679,16 @@ describe("auth login", () => {
     });
     try {
       await expect(
-        savePendingDeviceLogin({
-          deviceCode: "dc-fail",
-          userCode: "FAIL-1234",
-          verificationUri: "https://app.heygen.com/oauth/device",
-          interval: 5,
-          expiresAt: Date.now() + 60_000,
-          started: "gen-fail",
-        }),
+        savePendingDeviceLogin(
+          {
+            deviceCode: "dc-fail",
+            userCode: "FAIL-1234",
+            verificationUri: "https://app.heygen.com/oauth/device",
+            interval: 5,
+            expiresAt: Date.now() + 60_000,
+          },
+          started,
+        ),
       ).rejects.toThrow(/simulated pending rename failure/);
     } finally {
       spy.mockRestore();
@@ -1044,27 +1037,36 @@ describe("auth login", () => {
   });
 
   it("refuses and revokes a pending device redemption when ownership is lost before credential commit", async () => {
-    const { savePendingDeviceLogin, readPendingDeviceLogin } =
-      await import("../../auth/devicePending.js");
+    const { savePendingDeviceLogin } = await import("../../auth/devicePending.js");
     const started = await storeGeneration();
-    await savePendingDeviceLogin({
-      deviceCode: "code-1",
-      userCode: "AAAA-1111",
-      verificationUri: "https://app.heygen.com/oauth/device",
-      interval: 5,
-      expiresAt: Date.now() + 600_000,
-      started,
-    });
-    deviceAuth.poll.mockImplementationOnce(async () => {
-      // Another device login replaces the pending file while code-1 is polling (store generation unchanged).
-      await savePendingDeviceLogin({
-        deviceCode: "code-2",
-        userCode: "BBBB-2222",
+    const first = await savePendingDeviceLogin(
+      {
+        deviceCode: "code-1",
+        userCode: "AAAA-1111",
         verificationUri: "https://app.heygen.com/oauth/device",
         interval: 5,
         expiresAt: Date.now() + 600_000,
-        started,
-      });
+      },
+      started,
+    );
+    if (!first.saved) throw new Error("expected saved");
+    deviceAuth.poll.mockImplementationOnce(async () => {
+      // Another process overwrites the pending file while code-1 is polling (store generation unchanged).
+      await fs.writeFile(
+        join(dir, "device-login.json"),
+        JSON.stringify({
+          deviceCode: "code-2",
+          userCode: "BBBB-2222",
+          verificationUri: "https://app.heygen.com/oauth/device",
+          interval: 5,
+          expiresAt: Date.now() + 600_000,
+          started,
+          loginId: "other-login-id",
+          clientId: first.pending.clientId,
+          tokenEndpoint: first.pending.tokenEndpoint,
+        }),
+        { mode: 0o600 },
+      );
       return {
         access_token: "stale-code1-at",
         refresh_token: "stale-code1-rt",
@@ -1078,7 +1080,167 @@ describe("auth login", () => {
     await expect(runCommand({ device: true })).rejects.toThrow(CliRuntimeError);
     expect(deviceAuth.revoke).toHaveBeenCalledTimes(2);
     expect((await readStore()).source).toBe("absent");
-    expect((await readPendingDeviceLogin())?.deviceCode).toBe("code-2");
+    const remaining = JSON.parse(await fs.readFile(join(dir, "device-login.json"), "utf8")) as {
+      deviceCode: string;
+    };
+    expect(remaining.deviceCode).toBe("code-2");
+  });
+
+  it("refuses to print or save a device challenge superseded by logout during issuance", async () => {
+    process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
+    deviceAuth.issue.mockImplementationOnce(async () => {
+      await deleteStore();
+      return {
+        deviceCode: "superseded-code",
+        userCode: "GONE-9999",
+        verificationUri: "https://app.heygen.com/oauth/device",
+        verificationUriComplete: "https://app.heygen.com/oauth/device?user_code=GONE-9999",
+        interval: 5,
+        expiresAt: Date.now() + 600_000,
+      };
+    });
+
+    await expect(runCommand({})).rejects.toThrow(CliRuntimeError);
+    await expect(fs.stat(join(dir, "device-login.json"))).rejects.toMatchObject({ code: "ENOENT" });
+    const printed = vi
+      .mocked(console.log)
+      .mock.calls.map((call) => call.join(" "))
+      .join("\n");
+    expect(printed).not.toContain("GONE-9999");
+  });
+
+  it("lets only one concurrent sandbox resume poll and commit while the loser leaves the handoff valid", async () => {
+    process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
+    await runCommand({});
+
+    let pollEntered!: () => void;
+    const polling = new Promise<void>((r) => {
+      pollEntered = r;
+    });
+    let finishPoll!: () => void;
+    const releasePoll = new Promise<void>((r) => {
+      finishPoll = r;
+    });
+    deviceAuth.poll.mockImplementationOnce(async () => {
+      pollEntered();
+      await releasePoll;
+      return { access_token: "winner-at", refresh_token: "winner-rt", token_type: "Bearer" };
+    });
+    deviceAuth.persist.mockImplementationOnce((...args) =>
+      realPersistVerifiedOAuthSession(...args),
+    );
+
+    const first = runCommand({});
+    await polling;
+    await expect(runCommand({})).rejects.toThrow(CliRuntimeError);
+    expect(deviceAuth.poll).toHaveBeenCalledTimes(1);
+    await expect(fs.stat(join(dir, "device-login.json"))).resolves.toBeTruthy();
+
+    finishPoll();
+    await first;
+    expect((await readStore()).credentials.oauth?.access_token).toBe("winner-at");
+    await expect(fs.stat(join(dir, "device-login.json"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("keeps login successful when post-rename pending unlink fails and silently discards consumed handoff on next run", async () => {
+    process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
+    await runCommand({});
+    deviceAuth.persist.mockImplementationOnce((...args) =>
+      realPersistVerifiedOAuthSession(...args),
+    );
+
+    const pendingPath = join(dir, "device-login.json");
+    const realRm = fs.rm.bind(fs);
+    const rmSpy = vi.spyOn(fs, "rm").mockImplementation(async (target, opts) => {
+      if (String(target) === pendingPath) {
+        throw Object.assign(new Error("EPERM unlink failed"), { code: "EPERM" });
+      }
+      return await realRm(target, opts);
+    });
+    try {
+      await runCommand({});
+    } finally {
+      rmSpy.mockRestore();
+    }
+    expect(deviceAuth.revoke).not.toHaveBeenCalled();
+    expect((await readStore()).credentials.oauth?.access_token).toBe("device-at");
+    await expect(fs.stat(pendingPath)).resolves.toBeTruthy();
+
+    // Next run silently discards the consumed handoff without polling old device-code or failing.
+    deviceAuth.poll.mockClear();
+    deviceAuth.issue.mockResolvedValueOnce({
+      deviceCode: "fresh-code-2",
+      userCode: "NEXT-2222",
+      verificationUri: "https://app.heygen.com/oauth/device",
+      verificationUriComplete: "https://app.heygen.com/oauth/device?user_code=NEXT-2222",
+      interval: 5,
+      expiresAt: Date.now() + 600_000,
+    });
+    await runCommand({});
+    expect(deviceAuth.poll).not.toHaveBeenCalled();
+    const nextPending = JSON.parse(await fs.readFile(pendingPath, "utf8")) as {
+      deviceCode: string;
+    };
+    expect(nextPending.deviceCode).toBe("fresh-code-2");
+  });
+
+  it("lets a live poll owner finish verification and commit past expiresAt while a second run sees in_progress", async () => {
+    process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
+    const shortExpiry = Date.now() + 200;
+    deviceAuth.issue.mockResolvedValueOnce({
+      deviceCode: "expiring-code",
+      userCode: "EXPI-1234",
+      verificationUri: "https://app.heygen.com/oauth/device",
+      verificationUriComplete: "https://app.heygen.com/oauth/device?user_code=EXPI-1234",
+      interval: 5,
+      expiresAt: shortExpiry,
+    });
+    await runCommand({});
+
+    let inVerify!: () => void;
+    const verifying = new Promise<void>((r) => {
+      inVerify = r;
+    });
+    let finishVerify!: () => void;
+    const releaseVerify = new Promise<void>((r) => {
+      finishVerify = r;
+    });
+    verifyState.whileChecking = async () => {
+      inVerify();
+      await releaseVerify;
+    };
+    deviceAuth.persist.mockImplementationOnce((...args) =>
+      realPersistVerifiedOAuthSession(...args),
+    );
+
+    const winner = runCommand({});
+    await verifying;
+
+    // Past expiresAt: second run must see live claimer and leave device-login.json intact.
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(shortExpiry + 5_000);
+    try {
+      await expect(runCommand({})).rejects.toThrow(CliRuntimeError);
+      await expect(fs.stat(join(dir, "device-login.json"))).resolves.toBeTruthy();
+
+      finishVerify();
+      await winner;
+    } finally {
+      nowSpy.mockRestore();
+    }
+    expect((await readStore()).credentials.oauth?.access_token).toBe("device-at");
+    expect(deviceAuth.revoke).not.toHaveBeenCalled();
+    await expect(fs.stat(join(dir, "device-login.json"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("refuses a handed-off device code when the selected OAuth client changed before resume", async () => {
+    process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
+    process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "client-first";
+    await runCommand({});
+    process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "client-second";
+
+    await expect(runCommand({})).rejects.toThrow(CliRuntimeError);
+    expect(deviceAuth.poll).not.toHaveBeenCalled();
+    await expect(fs.stat(join(dir, "device-login.json"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("leaves the previous credential and user block untouched when API-key verification fails with a server error", async () => {
