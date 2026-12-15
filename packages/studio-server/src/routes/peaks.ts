@@ -37,7 +37,7 @@ export function registerPeakRoutes(
       return c.json({ error: "failed to decode audio" }, 500);
     }
     try {
-      writeWaveformCache(cachePath, bins);
+      await writeWaveformCache(cachePath, bins);
     } catch {
       // A cache that cannot be written only costs the next request a decode.
     }

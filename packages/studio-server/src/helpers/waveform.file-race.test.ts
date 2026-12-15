@@ -41,25 +41,25 @@ vi.mock("@hyperframes/parsers/ff-binaries", () => ({
 vi.mock("./mediaMetadata.js", () => ({
   probeAudioTrack: async () => ({ stream: 0, channels: 1 }),
 }));
-vi.mock("node:fs", async (importOriginal) => {
-  const fs = await importOriginal<typeof import("node:fs")>();
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fsp = await importOriginal<typeof import("node:fs/promises")>();
   return {
-    ...fs,
-    writeFileSync: (...args: Parameters<typeof fs.writeFileSync>) => {
+    ...fsp,
+    writeFile: async (...args: Parameters<typeof fsp.writeFile>) => {
       hooks.writing?.();
       if (hooks.failWrite) {
-        fs.writeFileSync(args[0], "partial");
+        await fsp.writeFile(args[0], "partial");
         throw new Error("cache write failed");
       }
-      return fs.writeFileSync(...args);
+      return fsp.writeFile(...args);
     },
-    rmSync: (...args: Parameters<typeof fs.rmSync>) => {
+    rm: async (...args: Parameters<typeof fsp.rm>) => {
       if (hooks.failCleanup) throw new Error("cache cleanup failed");
-      return fs.rmSync(...args);
+      return fsp.rm(...args);
     },
-    renameSync: (...args: Parameters<typeof fs.renameSync>) => {
+    rename: async (...args: Parameters<typeof fsp.rename>) => {
       if (hooks.failRename) throw new Error("cache rename failed");
-      return fs.renameSync(...args);
+      return fsp.rename(...args);
     },
   };
 });

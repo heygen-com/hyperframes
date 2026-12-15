@@ -47,7 +47,7 @@ export function registerWaveformRoutes(api: Hono, adapter: StudioApiAdapter): vo
     }
 
     try {
-      writeWaveformCache(cachePath, peaks);
+      await writeWaveformCache(cachePath, peaks);
     } catch {
       // cache write failure is non-fatal
     }

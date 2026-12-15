@@ -1,27 +1,50 @@
 import { spawn } from "node:child_process";
 import {
-  existsSync,
-  writeFileSync,
-  mkdirSync,
-  lstatSync,
-  readdirSync,
-  renameSync,
-  rmSync,
-  statSync,
-} from "node:fs";
-import { utimes } from "node:fs/promises";
-import { dirname, join } from "node:path";
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  rename,
+  rm,
+  stat,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { requireFfBinary } from "@hyperframes/parsers/ff-binaries";
 import { probeAudioTrack } from "./mediaMetadata.js";
-import { createStagingDir } from "@hyperframes/core/atomic-file";
-import { isProjectCacheFile, readProjectCacheFileAsync } from "./safePath.js";
+import { toWin32LongPath } from "@hyperframes/core/atomic-file";
+import { isProjectCacheFileAsync, readProjectCacheFileAsync } from "./safePath.js";
 import { mediaInputArgs } from "./mediaExtensions.js";
 
 const SAMPLE_RATE = 4000;
 const PEAK_COUNT = 4000;
 const WAVEFORM_CACHE_VERSION = "v2";
 export const WAVEFORM_CACHE_LIMITS = { entries: 500, bytes: 256 * 1024 * 1024 };
+const WAVEFORM_CACHE_WRITE_TIMEOUT_MS = 3_000;
 const SAMPLE_BIN_CAPACITY = 1 << 16;
+
+export interface WaveformCacheFs {
+  lstat: typeof lstat;
+  mkdir: typeof mkdir;
+  mkdtemp: typeof mkdtemp;
+  readdir: typeof readdir;
+  rename: typeof rename;
+  rm: typeof rm;
+  writeFile: typeof writeFile;
+}
+
+export interface WriteWaveformCacheOptions {
+  ops?: WaveformCacheFs;
+  timeoutMs?: number;
+}
+
+interface CacheDirSlot {
+  done: Promise<void>;
+  wedged: boolean;
+}
+
+const activeCacheDirs = new Map<string, CacheDirSlot>();
 
 /**
  * Cache filename for one asset's peaks, keyed on its content as well as its name.
@@ -156,49 +179,138 @@ export async function decodeAudioPeaks(audioPath: string, signal?: AbortSignal):
 
 export async function generateWaveformCache(projectDir: string, assetPath: string): Promise<void> {
   const audioPath = join(projectDir, assetPath);
-  if (!existsSync(audioPath)) return;
+  const stats = await stat(audioPath).catch(() => null);
+  if (!stats) return;
 
-  const stats = statSync(audioPath);
   const cacheDir = join(projectDir, ".waveform-cache");
   const cachePath = join(cacheDir, buildWaveformCacheKey(assetPath, stats));
-  if (isProjectCacheFile(projectDir, cachePath)) return;
+  if (await isProjectCacheFileAsync(projectDir, cachePath)) return;
 
   const peaks = await decodeAudioPeaks(audioPath);
-  writeWaveformCache(cachePath, peaks);
+  await writeWaveformCache(cachePath, peaks);
 }
 
-function isWaveformCacheDirectory(cacheDir: string): boolean {
-  return lstatSync(cacheDir, { throwIfNoEntry: false })?.isDirectory() ?? false;
+async function isWaveformCacheDirectory(
+  cacheDir: string,
+  fsOps: WaveformCacheFs,
+): Promise<boolean> {
+  const stats = await fsOps.lstat(cacheDir).catch(() => null);
+  return stats?.isDirectory() ?? false;
 }
 
-/** Publish complete peaks without following a replaced cache-file symlink. */
-export function writeWaveformCache(
+async function createStagingDirAsync(
+  parent: string,
+  prefix: string,
+  mkdtempOp: typeof mkdtemp,
+): Promise<string> {
+  const requested = join(parent, prefix);
+  const long = toWin32LongPath(requested);
+  const created = await mkdtempOp(long);
+  if (long === requested) return created;
+  const unc = "\\\\?\\UNC\\";
+  return created.startsWith(unc) ? `\\\\${created.slice(unc.length)}` : created.slice(4);
+}
+
+function raceTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  onTimeout?: () => void,
+): Promise<T> {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return promise;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      onTimeout?.();
+      reject(new Error("Waveform cache write timed out"));
+    }, timeoutMs);
+    timer.unref?.();
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
+}
+
+async function writeWaveformCacheUnlocked(
+  cacheDir: string,
   cachePath: string,
   peaks: number[],
-  limits = WAVEFORM_CACHE_LIMITS,
-): void {
-  const cacheDir = dirname(cachePath);
+  limits: typeof WAVEFORM_CACHE_LIMITS,
+  fsOps: WaveformCacheFs,
+): Promise<void> {
   try {
-    mkdirSync(cacheDir, { mode: 0o700 });
+    await fsOps.mkdir(cacheDir, { mode: 0o700 });
   } catch (error) {
     if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
   }
-  if (!isWaveformCacheDirectory(cacheDir)) {
+  if (!(await isWaveformCacheDirectory(cacheDir, fsOps))) {
     throw new Error("Waveform cache must be a directory, not a symlink");
   }
-  const stagingDir = createStagingDir(cacheDir, ".waveform-");
+  const stagingDir = await createStagingDirAsync(cacheDir, ".waveform-", fsOps.mkdtemp);
   try {
     const stagingPath = join(stagingDir, "peaks.json");
-    writeFileSync(stagingPath, JSON.stringify(peaks), { flag: "wx" });
-    renameSync(stagingPath, cachePath);
+    await fsOps.writeFile(stagingPath, JSON.stringify(peaks), { flag: "wx" });
+    await fsOps.rename(stagingPath, cachePath);
   } finally {
     try {
-      rmSync(stagingDir, { recursive: true, force: true });
-      dropEntriesPastCacheLimit(cacheDir, limits);
+      await fsOps.rm(stagingDir, { recursive: true, force: true });
+      await dropEntriesPastCacheLimit(cacheDir, limits, fsOps);
     } catch {
       // Cleanup must not mask a write error or fail an already published cache.
     }
   }
+}
+
+/** Publish complete peaks without following a replaced cache-file symlink. */
+export async function writeWaveformCache(
+  cachePath: string,
+  peaks: number[],
+  limits = WAVEFORM_CACHE_LIMITS,
+  options?: WriteWaveformCacheOptions,
+): Promise<void> {
+  const cacheDir = dirname(cachePath);
+  const slotKey = resolve(cacheDir);
+  const timeoutMs = options?.timeoutMs ?? WAVEFORM_CACHE_WRITE_TIMEOUT_MS;
+  const fsOps: WaveformCacheFs = options?.ops ?? {
+    lstat,
+    mkdir,
+    mkdtemp,
+    readdir,
+    rename,
+    rm,
+    writeFile,
+  };
+  const deadline = performance.now() + timeoutMs;
+
+  while (true) {
+    const existing = activeCacheDirs.get(slotKey);
+    if (!existing) break;
+    if (existing.wedged) throw new Error("Waveform cache folder is busy");
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) throw new Error("Waveform cache write timed out");
+    await raceTimeout(existing.done, remaining);
+  }
+
+  let releaseSlot: () => void = () => {};
+  const slot: CacheDirSlot = {
+    done: new Promise<void>((resolveSlot) => {
+      releaseSlot = resolveSlot;
+    }),
+    wedged: false,
+  };
+  activeCacheDirs.set(slotKey, slot);
+
+  const work = writeWaveformCacheUnlocked(cacheDir, cachePath, peaks, limits, fsOps).finally(() => {
+    if (activeCacheDirs.get(slotKey) === slot) activeCacheDirs.delete(slotKey);
+    releaseSlot();
+  });
+  work.catch(() => {});
+
+  const remaining = Number.isFinite(timeoutMs)
+    ? Math.max(1, deadline - performance.now())
+    : timeoutMs;
+  return raceTimeout(work, remaining, () => {
+    slot.wedged = true;
+  });
 }
 
 const PEAKS_CACHE_MAX_BYTES = 64 * 1024 * 1024;
@@ -227,20 +339,32 @@ export async function markWaveformCacheUsed(cachePath: string): Promise<void> {
   await utimes(cachePath, now, now).catch(() => undefined);
 }
 
-function dropEntriesPastCacheLimit(cacheDir: string, limits: typeof WAVEFORM_CACHE_LIMITS): void {
-  const entries = readdirSync(cacheDir, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
-    .map((entry) => {
-      const path = join(cacheDir, entry.name);
-      const stats = lstatSync(path, { throwIfNoEntry: false });
-      return { path, mtimeMs: stats?.mtimeMs ?? 0, size: stats?.size ?? 0 };
-    })
-    .sort((a, b) => a.mtimeMs - b.mtimeMs);
+async function listWaveformCacheEntries(
+  cacheDir: string,
+  fsOps: WaveformCacheFs,
+): Promise<Array<{ path: string; mtimeMs: number; size: number }>> {
+  const dirEntries = await fsOps.readdir(cacheDir, { withFileTypes: true });
+  const entries: Array<{ path: string; mtimeMs: number; size: number }> = [];
+  for (const entry of dirEntries) {
+    if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
+    const path = join(cacheDir, entry.name);
+    const stats = await fsOps.lstat(path).catch(() => null);
+    entries.push({ path, mtimeMs: stats?.mtimeMs ?? 0, size: stats?.size ?? 0 });
+  }
+  return entries.sort((a, b) => a.mtimeMs - b.mtimeMs);
+}
+
+async function dropEntriesPastCacheLimit(
+  cacheDir: string,
+  limits: typeof WAVEFORM_CACHE_LIMITS,
+  fsOps: WaveformCacheFs,
+): Promise<void> {
+  const entries = await listWaveformCacheEntries(cacheDir, fsOps);
   let count = entries.length;
   let bytes = entries.reduce((sum, entry) => sum + entry.size, 0);
   for (const entry of entries) {
     if (count <= limits.entries && bytes <= limits.bytes) return;
-    rmSync(entry.path, { force: true });
+    await fsOps.rm(entry.path, { force: true });
     count--;
     bytes -= entry.size;
   }
