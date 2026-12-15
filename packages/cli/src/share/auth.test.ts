@@ -88,6 +88,52 @@ describe("share OAuth identity", () => {
     );
   });
 
+  // fails without the fix: a refreshed bearer was handed back after its login changed during the account lookup.
+  it.each([
+    [
+      "a logout",
+      () => mocks.resolve.mockRejectedValue(new Error("not signed in")),
+      "LOGIN_CHANGED",
+    ],
+    [
+      "another sign-in",
+      () => fileHolds(login("login-2", "other", "epoch-1/write-9:eeee")),
+      "LOGIN_CHANGED",
+    ],
+    [
+      "a second refresh",
+      () => fileHolds(login("login-1", "fresh-2", "epoch-1/write-4:dddd")),
+      "LOGIN_CHANGED",
+    ],
+    [
+      "a new logout epoch",
+      () => fileHolds(login("login-1", "fresh-1", "epoch-2/write-1:ffff")),
+      "LOGIN_CHANGED",
+    ],
+    [
+      "an unrelated API-key write",
+      () => fileHolds(login("login-1", "fresh-1", "epoch-1/write-5:bbbb")),
+      null,
+    ],
+  ])(
+    "after a refresh, checks the saved login once more when %s lands during the account lookup",
+    async (_label, change, code) => {
+      fileHolds({
+        ...login("login-1", "old", "epoch-1/write-1:aaaa"),
+        refresh_token: "rt-1",
+        refreshable: true,
+      });
+      refreshCommits("login-1", "fresh-1", "epoch-1/write-2:cccc");
+      mocks.user.mockImplementationOnce(async () => {
+        change();
+        return { username: "owner", email: "owner@example.com" };
+      });
+      const access = createShareAccess().access();
+      if (code) await expect(access).rejects.toMatchObject({ code });
+      else await expect(access).resolves.toMatchObject({ token: "fresh-1" });
+    },
+  );
+
   it("does not retry a refused environment token", async () => {
     fileHolds(oauth("refused"));
     await expect(createShareAccess().access("refused")).rejects.toMatchObject({

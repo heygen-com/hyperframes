@@ -475,23 +475,24 @@ function findRepoRoot(tfDir: string): string | null {
   return null;
 }
 
+export function cloudBuildConfigYaml(image: string): string {
+  return [
+    "steps:",
+    "- name: gcr.io/cloud-builders/docker",
+    `  args: ["build","--build-arg","TARGETARCH=amd64","-f","packages/gcp-cloud-run/Dockerfile","-t","${image}","."]`,
+    `images: ["${image}"]`,
+    "timeout: 3600s",
+    "",
+  ].join("\n");
+}
+
 function writeCloudBuildConfig(image: string): string {
   const cfgPath = join(stateDir(), "cloudrun-cloudbuild.yaml");
   mkdirSync(stateDir(), { recursive: true });
   // The build context (passed to `gcloud builds submit` as the repo root) is
   // referenced as "." inside the config; the Dockerfile path is relative to
   // that context.
-  writeFileSync(
-    cfgPath,
-    [
-      "steps:",
-      "- name: gcr.io/cloud-builders/docker",
-      `  args: ["build","-f","packages/gcp-cloud-run/Dockerfile","-t","${image}","."]`,
-      `images: ["${image}"]`,
-      "timeout: 3600s",
-      "",
-    ].join("\n"),
-  );
+  writeFileSync(cfgPath, cloudBuildConfigYaml(image));
   return cfgPath;
 }
 

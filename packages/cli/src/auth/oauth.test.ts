@@ -304,6 +304,93 @@ describe("auth/oauth", () => {
     });
 
     // fails without the fix: the new access token was saved with the old one's past expiry.
+    describe("a credentials file from before logout epochs", () => {
+      const legacyProfile = ownedProfile(
+        { email: "me@example.com" },
+        { type: "api_key", api_key_id: "k1" },
+      );
+      const writeLegacyFile = async () => {
+        const { credentialPath } = await import("./paths.js");
+        await fs.writeFile(
+          credentialPath(),
+          JSON.stringify({
+            api_key: "hg_old",
+            api_key_id: "k1",
+            oauth: { access_token: "legacy_at", refresh_token: "legacy_rt", ...oauthIdentity() },
+            user: legacyProfile,
+          }),
+          { mode: 0o600 },
+        );
+      };
+      const tokenFetchAfter = (during: () => Promise<unknown>, calls: string[] = []) =>
+        (async () => {
+          calls.push("token");
+          await during();
+          return Response.json({
+            access_token: "new_at",
+            refresh_token: "new_rt",
+            expires_in: 3600,
+          });
+        }) as unknown as typeof fetch;
+
+      // fails without the fix: the API-key save gave the file its first epoch and the rotated tokens were thrown away.
+      it("keeps the rotated tokens when an unrelated first write lands during the exchange", async () => {
+        await writeLegacyFile();
+        const keySave = async () =>
+          updateStore(await storeGeneration(), async (read) => ({
+            ...(await read()).credentials,
+            api_key: "hg_new",
+          }));
+        await refreshTokens("legacy_rt", {
+          expectedGeneration: await storeGeneration(),
+          expectedAccessToken: "legacy_at",
+          fetchImpl: tokenFetchAfter(keySave),
+        });
+        const { credentials } = await readStore();
+        expect(credentials.oauth).toMatchObject({
+          access_token: "new_at",
+          refresh_token: "new_rt",
+        });
+        expect(credentials.api_key).toBe("hg_new");
+        expect(credentials.user).toEqual(legacyProfile);
+      });
+
+      it("still refuses the rotated tokens when a logout lands during the exchange", async () => {
+        await writeLegacyFile();
+        await expect(
+          refreshTokens("legacy_rt", {
+            expectedGeneration: await storeGeneration(),
+            expectedAccessToken: "legacy_at",
+            fetchImpl: tokenFetchAfter(() => deleteStore()),
+          }),
+        ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+        expect((await readStore()).credentials.oauth).toBeUndefined();
+      });
+
+      it("lets two callers that read the same old file share one tagged target and one exchange", async () => {
+        await writeLegacyFile();
+        const calls: string[] = [];
+        const gen = await storeGeneration();
+        const fetchImpl = tokenFetchAfter(async () => {}, calls);
+        const [a, b] = await Promise.all([
+          refreshTokens("legacy_rt", {
+            expectedGeneration: gen,
+            expectedAccessToken: "legacy_at",
+            fetchImpl,
+          }),
+          refreshTokens("legacy_rt", {
+            expectedGeneration: gen,
+            expectedAccessToken: "legacy_at",
+            fetchImpl,
+          }),
+        ]);
+        expect(calls).toEqual(["token"]);
+        expect(a?.access_token).toBe("new_at");
+        expect(b?.access_token).toBe("new_at");
+        expect((await readStore()).credentials.user).toEqual(legacyProfile);
+      });
+    });
+
     it("saves no expiry for a refreshed token whose reply gives none, keeping the refresh token and scope", async () => {
       await writeStore({
         oauth: {
@@ -1202,6 +1289,42 @@ describe("auth/oauth", () => {
 
       await startAuthorizationCodeFlow({ fetchImpl: signInAs(ALICE) });
       expect(revoked).toEqual([]);
+    });
+
+    describe("renewing a verified account", () => {
+      const ME = { username: "me", email: "me@example.com" };
+      const KEY_OWNER = { username: "keyowner", email: "key@example.com" };
+      const withKeyProfile = () =>
+        writeStore({
+          api_key: "hg_key",
+          api_key_id: "k1",
+          oauth: { access_token: "me_at", login_id: "me-login" },
+          user: ownedProfile(KEY_OWNER, { type: "api_key", api_key_id: "k1" }),
+        });
+
+      // fails without the fix: the saved API key's profile decided whether the renewal could be saved.
+      it("saves a renewal of exactly the verified account, whatever the saved profile says", async () => {
+        await withKeyProfile();
+        await startAuthorizationCodeFlow({ fetchImpl: signInAs(ME), sameAccountAs: "me" });
+        expect((await readStore()).credentials.oauth?.access_token).toBe("new_at");
+      });
+
+      it.each([
+        ["the saved API key's account", withKeyProfile, KEY_OWNER],
+        [
+          "another account, with no saved profile",
+          () => writeStore({ oauth: { access_token: "me_at" } }),
+          BOB,
+        ],
+        ["no username", withKeyProfile, { email: "me@example.com" }],
+      ])("refuses a renewal that returns %s", async (_label, setup, account) => {
+        await setup();
+        await expect(
+          startAuthorizationCodeFlow({ fetchImpl: signInAs(account), sameAccountAs: "me" }),
+        ).rejects.toThrow(/the account it was renewing/);
+        expect((await readStore()).credentials.oauth?.access_token).toBe("me_at");
+        expect(revoked).toEqual(["new_at", "new_rt"]);
+      });
     });
 
     it("stores a first sign-in with its account, without asking", async () => {

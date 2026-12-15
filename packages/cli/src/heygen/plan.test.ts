@@ -21,6 +21,8 @@ const signIn = vi.hoisted(() => ({
   options: [] as string[],
   snapshotGeneration: "gen-from-resolver",
   snapshotOAuth: undefined as { access_token: string; login_id?: string } | undefined,
+  flowError: undefined as unknown,
+  sameAccountAs: undefined as string | undefined,
 }));
 vi.mock("../auth/resolver.js", () => ({
   resolveCredential: async () => ({
@@ -49,7 +51,9 @@ vi.mock("../auth/oauth.js", () => ({
   startAuthorizationCodeFlow: async (opts: { workspaceHint?: string; persist?: boolean }) => {
     signIn.hints.push(opts.workspaceHint);
     signIn.options = Object.keys(opts);
+    signIn.sameAccountAs = (opts as { sameAccountAs?: string }).sameAccountAs;
     signIn.whileWaiting?.();
+    if (signIn.flowError) throw signIn.flowError;
     if (opts.persist !== false) signIn.stored.push("by the flow");
     return {
       tokens: { access_token: "own", refresh_token: "own_rt" },
@@ -67,6 +71,7 @@ vi.mock("../auth/oauth.js", () => ({
     signIn.expectedGenerations.push(expected);
     signIn.persistOpts.push(opts);
     if (signIn.persistError) throw signIn.persistError;
+    (opts as { onAccepted?: () => void } | undefined)?.onAccepted?.();
     signIn.stored.push(tokens);
   },
   revokeTokens: async (token: string) => {
@@ -107,6 +112,7 @@ afterEach(() => {
     persistOpts: [],
     revoked: [],
     persistError: undefined,
+    flowError: undefined,
     whileWaiting: undefined,
     snapshotGeneration: "gen-from-resolver",
     snapshotOAuth: undefined,
@@ -332,24 +338,30 @@ describe("a team member's checkout", () => {
     const switching = vi.fn();
     expect(await signInToOwnSpace(60_000, stop, switching)).toBe(true);
     expect(signIn.hints).toEqual(["me0123"]);
+    // fails without the fix: the renewal was judged against the saved profile, not the account it verified.
+    expect(signIn.sameAccountAs).toBe("me0123");
     expect(signIn.stored).toEqual([{ access_token: "own", refresh_token: "own_rt" }]);
     expect(signIn.expectedGenerations).toEqual(["gen-from-resolver"]);
     // fails without the fix: the new login was saved without the profile its sign-in verified.
     expect(signIn.profiles).toEqual([{ username: "me0123" }]);
-    expect(signIn.persistOpts).toEqual([{ signal: stop }]);
+    expect(signIn.persistOpts).toEqual([{ signal: stop, onAccepted: switching }]);
     expect(switching).toHaveBeenCalledOnce();
     signedInAs("team-space");
     expect(await signInToOwnSpace(60_000, stop, switching)).toBe(false);
   });
 
-  it("revokes the new login when another sign-in won first, after billing dropped its baseline", async () => {
+  it("revokes the new login when another sign-in won first, telling billing before it revokes", async () => {
     signedInAs("me0123");
     signIn.persistError = new Error("Your HeyGen login changed while this command ran");
     const switching = vi.fn();
-    await expect(signInToOwnSpace(60_000, stop, switching)).rejects.toThrow(/login changed/);
+    const saveFailed = vi.fn(() => expect(signIn.revoked).toEqual([]));
+    await expect(signInToOwnSpace(60_000, stop, switching, saveFailed)).rejects.toThrow(
+      /login changed/,
+    );
+    expect(saveFailed).toHaveBeenCalledOnce();
     expect(signIn.expectedGenerations).toEqual(["gen-from-resolver"]);
     expect(signIn.revoked).toEqual(["own", "own_rt"]);
-    expect(switching).toHaveBeenCalledOnce();
+    expect(switching).not.toHaveBeenCalled();
   });
 
   // fails without the fix: billing stopped while the browser was open, and the sign-in still stored its login.
@@ -361,6 +373,18 @@ describe("a team member's checkout", () => {
     await expect(signInToOwnSpace(60_000, stopping.signal, switching)).rejects.toThrow();
     expect(signIn.stored).toEqual([]);
     expect(switching).not.toHaveBeenCalled();
+  });
+
+  it("tells billing nothing when the browser sign-in fails before any save", async () => {
+    signedInAs("me0123");
+    signIn.flowError = new Error("the browser sign-in timed out");
+    const switching = vi.fn();
+    const saveFailed = vi.fn();
+    await expect(signInToOwnSpace(60_000, stop, switching, saveFailed)).rejects.toThrow(
+      /timed out/,
+    );
+    expect(switching).not.toHaveBeenCalled();
+    expect(saveFailed).not.toHaveBeenCalled();
   });
 
   // Billing never means to change accounts, so its sign-in gets nobody to ask and a different account is refused.
@@ -383,14 +407,18 @@ describe("a team member's checkout", () => {
     signIn.snapshotOAuth = { access_token: "prior-at", login_id: "login-1" };
     await signInToOwnSpace(60_000, stop, vi.fn());
     expect(signIn.persistOpts).toEqual([
-      { signal: stop, priorOAuth: { access_token: "prior-at", login_id: "login-1" } },
+      {
+        signal: stop,
+        onAccepted: expect.any(Function),
+        priorOAuth: { access_token: "prior-at", login_id: "login-1" },
+      },
     ]);
 
     signIn.persistOpts.length = 0;
     signIn.snapshotGeneration = "gen-newer-login";
     signIn.snapshotOAuth = { access_token: "other-at", login_id: "login-2" };
     await signInToOwnSpace(60_000, stop, vi.fn());
-    expect(signIn.persistOpts).toEqual([{ signal: stop }]);
+    expect(signIn.persistOpts).toEqual([{ signal: stop, onAccepted: expect.any(Function) }]);
   });
 });
 

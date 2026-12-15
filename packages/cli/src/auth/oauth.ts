@@ -101,6 +101,8 @@ export interface AuthorizeFlowOptions {
   persist?: boolean;
   /** Asks the person before this sign-in replaces a different stored account. Absent: that sign-in is refused. */
   confirmAccountSwitch?: (from: string, to: string) => Promise<boolean>;
+  /** A renewal of this verified username: any other account, or none, is refused whatever the saved profile says. */
+  sameAccountAs?: string;
 }
 
 export interface AuthorizeFlowResult {
@@ -252,6 +254,7 @@ async function accountToStore(tokens: OAuthTokens, opts: AuthorizeFlowOptions): 
       `HeyGen could not confirm the account for this sign-in, so nothing was saved. ${(err as Error).message}`,
     );
   }
+  if (opts.sameAccountAs !== undefined) return renewalOf(opts.sameAccountAs, user);
   const stored = await storedAccount();
   if (!stored || sameAccount(stored, user)) return user;
   const from = userDisplayName(stored) ?? "(unknown user)";
@@ -259,6 +262,14 @@ async function accountToStore(tokens: OAuthTokens, opts: AuthorizeFlowOptions): 
   if (await opts.confirmAccountSwitch?.(from, to)) return user;
   throw new Error(
     `This sign-in is for ${to}, but this computer is signed in as ${from}, and that login was kept. To switch accounts, run \`hyperframes auth logout\` and then \`hyperframes auth login\`.`,
+  );
+}
+
+function renewalOf(username: string, user: UserInfo): UserInfo {
+  if (user.username === username) return user;
+  const to = userDisplayName(toStoredUserInfo(user)) ?? "an account HeyGen did not name";
+  throw new Error(
+    `This sign-in is for ${to}, not ${username}, the account it was renewing, so nothing was saved and that login was kept.`,
   );
 }
 
@@ -562,6 +573,7 @@ function retryAfterSeconds(response: Response, nowMs: number): number | undefine
 }
 
 const refreshing = new Map<string, Promise<{ tokens: OAuthTokens; storeGeneration: string }>>();
+const tagging = new Map<string, Promise<string>>();
 
 function refreshCoalesceKey(target: RefreshTarget, refresh_token: string): string {
   const epoch = logoutEpochOf(target.started) ?? target.started;
@@ -665,11 +677,36 @@ async function readRefreshTarget(
     throw ErrLoginChanged();
   }
   assertOAuthIdentity(grant);
-  return {
-    started: generation,
-    grant,
-    clientId: grant.client_id ?? resolveClientId(),
+  const target = { started: generation, grant, clientId: grant.client_id ?? resolveClientId() };
+  return { ...target, started: await taggedGeneration(target) };
+}
+
+/** A store from before logout epochs gets one before its token is sent, so a later epoch change is a real logout. */
+async function taggedGeneration(target: RefreshTarget): Promise<string> {
+  if (logoutEpochOf(target.started) !== null) return target.started;
+  const key = `${credentialPath()}\0${target.started}`;
+  let pending = tagging.get(key);
+  if (!pending) {
+    pending = tagExactGrant(target).finally(() => tagging.delete(key));
+    tagging.set(key, pending);
+  }
+  return await pending;
+}
+
+async function tagExactGrant({ started, grant }: RefreshTarget): Promise<string> {
+  const fence: StoreFence = {
+    expected: started,
+    allowIf: async (read) => {
+      try {
+        return sameOAuthGrant((await read()).credentials.oauth, grant);
+      } catch {
+        return false;
+      }
+    },
   };
+  return await updateStore(fence, async (read, currentGen) =>
+    logoutEpochOf(currentGen) === null ? (await read()).credentials : undefined,
+  );
 }
 
 async function refreshOnce(
@@ -905,7 +942,12 @@ function numericField(obj: Record<string, unknown>, key: string): number | undef
 async function persistOAuth(
   tokens: OAuthTokens,
   expected: string,
-  opts: { refreshed?: OAuthTokens; priorOAuth?: OAuthTokens; signal?: AbortSignal } = {},
+  opts: {
+    refreshed?: OAuthTokens;
+    priorOAuth?: OAuthTokens;
+    signal?: AbortSignal;
+    onAccepted?: () => void;
+  } = {},
 ): Promise<{ storeGeneration: string; oauth: OAuthTokens }> {
   const refreshed = opts.refreshed;
   const fence: StoreFence = refreshed
@@ -935,17 +977,9 @@ async function persistOAuth(
       if (refreshed !== undefined && !sameOAuthGrant(existing.oauth, refreshed)) {
         throw ErrLoginChanged();
       }
-      const oauth: OAuthTokens =
-        refreshed !== undefined
-          ? {
-              ...existing.oauth,
-              ...tokens,
-              expires_at: tokens.expires_at,
-              ...oauthIdentity(),
-              login_id: existing.oauth?.login_id ?? randomUUID(),
-            }
-          : { ...tokens, ...oauthIdentity(), login_id: randomUUID() };
+      const oauth = nextOAuthRecord(existing.oauth, tokens, refreshed !== undefined);
       committedOAuth = oauth;
+      opts.onAccepted?.();
       return { ...existing, oauth };
     },
     undefined,
@@ -954,11 +988,26 @@ async function persistOAuth(
   return { storeGeneration: committedGen, oauth: committedOAuth };
 }
 
-/** Persist a verified fresh OAuth login while preserving cross-CLI fields. */
+function nextOAuthRecord(
+  existing: OAuthTokens | undefined,
+  tokens: OAuthTokens,
+  refreshed: boolean,
+): OAuthTokens {
+  if (!refreshed) return { ...tokens, ...oauthIdentity(), login_id: randomUUID() };
+  return {
+    ...existing,
+    ...tokens,
+    expires_at: tokens.expires_at,
+    ...oauthIdentity(),
+    login_id: existing?.login_id ?? randomUUID(),
+  };
+}
+
+/** Persist a verified fresh OAuth login; `onAccepted` runs under the lock once the fence accepts, before the rename. */
 export async function persistFreshOAuth(
   tokens: OAuthTokens,
   expected: string,
-  opts: { signal?: AbortSignal; priorOAuth?: OAuthTokens } = {},
+  opts: { signal?: AbortSignal; priorOAuth?: OAuthTokens; onAccepted?: () => void } = {},
 ): Promise<void> {
   await persistOAuth(tokens, expected, opts);
 }
@@ -977,6 +1026,7 @@ export async function persistVerifiedOAuthSession(
     verifyOwnership?: () => Promise<boolean>;
     beforeRename?: () => void;
     afterCommit?: () => Promise<void>;
+    onAccepted?: () => void;
   } = {},
 ): Promise<string> {
   const loginId = opts.loginId ?? randomUUID();
@@ -987,7 +1037,9 @@ export async function persistVerifiedOAuthSession(
       if (opts.verifyOwnership && !(await opts.verifyOwnership())) {
         throw ErrLoginChanged();
       }
-      return verifiedSession(tokens, loginId, user, read);
+      const next = await verifiedSession(tokens, loginId, user, read);
+      opts.onAccepted?.();
+      return next;
     },
     undefined,
     { signal: opts.signal, beforeRename: opts.beforeRename, afterCommit: opts.afterCommit },

@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  TIMELINE_SNAP_PX,
   collectTimelineSnapTargets,
   snapMoveToTargets,
   snapTimelineTime,
@@ -151,8 +150,18 @@ describe("snapMoveToTargets", () => {
     expect(r).toEqual({ start: 3.05, snapTime: 5, snapType: "playhead" });
   });
 
-  it("TIMELINE_SNAP_PX matches the historical beat-snap threshold", () => {
-    expect(TIMELINE_SNAP_PX).toBe(8);
+  it("snaps within the 8 px beat-snap radius and leaves moves outside it unsnapped", () => {
+    const beat = [{ time: 5, type: "beat" as const }];
+    expect(snapMoveToTargets(4.921, 1, beat, 100, 60)).toEqual({
+      start: 5,
+      snapTime: 5,
+      snapType: "beat",
+    });
+    expect(snapMoveToTargets(4.919, 1, beat, 100, 60)).toEqual({
+      start: 4.919,
+      snapTime: null,
+      snapType: null,
+    });
   });
 
   it("keeps the snap indicator for a frame-quantized duration (ms-rounding residue, no clamp)", () => {

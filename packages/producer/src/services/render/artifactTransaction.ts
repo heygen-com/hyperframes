@@ -59,10 +59,16 @@ export interface ArtifactDurationProbeResult {
  * artifact, and a silent "0" is structurally indistinguishable from a
  * zero-duration container.
  */
-export type ArtifactDurationProbe = (path: string) => Promise<ArtifactDurationProbeResult>;
+export type ArtifactDurationProbe = (
+  path: string,
+  signal?: AbortSignal,
+) => Promise<ArtifactDurationProbeResult>;
 
-async function defaultArtifactDurationProbe(path: string): Promise<ArtifactDurationProbeResult> {
-  const meta = await extractMediaMetadata(path);
+async function defaultArtifactDurationProbe(
+  path: string,
+  signal?: AbortSignal,
+): Promise<ArtifactDurationProbeResult> {
+  const meta = await extractMediaMetadata(path, { signal });
   // WebM and HLS can omit frame counts even when duration is available.
   // Keep that absence visible to validation; duration alone cannot prove
   // every expected frame is present.
@@ -332,14 +338,17 @@ export class ArtifactTransaction {
     this.durationProbe = durationProbe;
   }
 
-  async validate(expected?: ArtifactValidationExpectation): Promise<void> {
+  async validate(
+    expected?: ArtifactValidationExpectation,
+    options?: { signal?: AbortSignal },
+  ): Promise<void> {
     if (this.kind === "file") {
       assertReadableNonEmptyFile(this.stagingPath);
-      if (expected) await this.assertArtifactDuration(expected);
+      if (expected) await this.assertArtifactDuration(expected, this.stagingPath, options?.signal);
       return;
     }
     const files = this.assertReadableNonEmptyDirectory();
-    if (expected) await this.assertDirectoryExpectation(expected, files);
+    if (expected) await this.assertDirectoryExpectation(expected, files, options?.signal);
   }
 
   private assertReadableNonEmptyDirectory(): string[] {
@@ -366,6 +375,7 @@ export class ArtifactTransaction {
   private async assertDirectoryExpectation(
     expected: ArtifactValidationExpectation,
     files: readonly string[],
+    signal?: AbortSignal,
   ): Promise<void> {
     for (const required of expected.requiredFiles ?? []) {
       const path = join(this.stagingPath, required);
@@ -375,7 +385,11 @@ export class ArtifactTransaction {
       assertReadableNonEmptyFile(path);
     }
     if (expected.probeTarget !== undefined) {
-      await this.assertArtifactDuration(expected, join(this.stagingPath, expected.probeTarget));
+      await this.assertArtifactDuration(
+        expected,
+        join(this.stagingPath, expected.probeTarget),
+        signal,
+      );
       return;
     }
     if (expected.expectedFrames === undefined) return;
@@ -402,11 +416,12 @@ export class ArtifactTransaction {
   private async assertArtifactDuration(
     expected: ArtifactValidationExpectation,
     probePath: string = this.stagingPath,
+    signal?: AbortSignal,
   ): Promise<void> {
     const expectedSeconds = expected.expectedDurationSeconds;
     if (!Number.isFinite(expectedSeconds) || expectedSeconds <= 0) return;
 
-    const probed = await this.runDurationProbe(probePath);
+    const probed = await this.runDurationProbe(probePath, signal);
     assertUsableProbedDuration(probed.durationSeconds, expectedSeconds, probePath);
 
     const toleranceSeconds = durationToleranceSeconds(expected);
@@ -437,9 +452,12 @@ export class ArtifactTransaction {
     assertSizeMatches(expected, probed, probePath);
   }
 
-  private async runDurationProbe(probePath: string): Promise<ArtifactDurationProbeResult> {
+  private async runDurationProbe(
+    probePath: string,
+    signal?: AbortSignal,
+  ): Promise<ArtifactDurationProbeResult> {
     try {
-      return await this.durationProbe(probePath);
+      return await (signal ? this.durationProbe(probePath, signal) : this.durationProbe(probePath));
     } catch (error) {
       // Probe failure means we cannot assert; do not silently pass a gate the
       // caller asked for. Surfacing the probe error keeps the truncate-then-

@@ -269,12 +269,27 @@ export default defineCommand({
       p.plan !== "none" &&
       (action === "subscribe" || p.credits >= (needed ?? m.baseline + 1));
     let landedElsewhere = false;
+    let saveFailed = false;
     const ownSpace: PlanInOwnSpaceOrNull = async () => {
       let switched = false;
-      const landed = await signInToOwnSpace(deadline - Date.now(), stop.signal, () => {
-        switched = true;
-        measured = null;
-      });
+      const landed = await signInToOwnSpace(
+        deadline - Date.now(),
+        stop.signal,
+        () => {
+          switched = true;
+          measured = null;
+        },
+        () => {
+          saveFailed = true;
+          measured = null;
+          giveUp.abort();
+          console.error(
+            c.error(
+              "Your own workspace's sign-in could not be saved; nothing was bought. Run this again.",
+            ),
+          );
+        },
+      );
       if (!switched) return null;
       if (!landed) {
         landedElsewhere = true;
@@ -326,7 +341,7 @@ export default defineCommand({
           ownSpace,
         )
       : refuseUnreadCheckout();
-    if (checkoutFailure?.reason === "checkout_unavailable" || landedElsewhere) {
+    if (checkoutFailure?.reason === "checkout_unavailable" || landedElsewhere || saveFailed) {
       giveUp.abort();
       failCommand();
     }
