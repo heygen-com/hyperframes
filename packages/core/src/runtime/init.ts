@@ -4333,11 +4333,11 @@ export function initSandboxRuntimeModular(): void {
     postState(true);
   };
 
-  let lastGsapDiscoverSeek: { time: number; timeline: RuntimeTimelineLike | null } | null = null;
+  let lastGsapDiscoverSeek: { time: number; timeline: WeakRef<RuntimeTimelineLike> } | null = null;
   // GSAP's discover finds nothing new, so its re-seek to where the bound timeline still stands redraws the same frame.
   const gsapDiscoverSeekRepeats = (timeSeconds: number): boolean =>
     lastGsapDiscoverSeek?.time === timeSeconds &&
-    lastGsapDiscoverSeek.timeline === state.capturedTimeline &&
+    lastGsapDiscoverSeek.timeline.deref() === state.capturedTimeline &&
     Number(state.capturedTimeline?.totalTime?.()) === timeSeconds;
 
   const runAdapters = (
@@ -4365,7 +4365,9 @@ export function initSandboxRuntimeModular(): void {
           swallow("runtime.init.site9", err);
         }
         if (adapter.name === "gsap") {
-          lastGsapDiscoverSeek = { time: timeSeconds, timeline: state.capturedTimeline };
+          lastGsapDiscoverSeek = state.capturedTimeline
+            ? { time: timeSeconds, timeline: new WeakRef(state.capturedTimeline) }
+            : null;
         }
       }
     }
