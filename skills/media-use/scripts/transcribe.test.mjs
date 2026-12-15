@@ -77,9 +77,10 @@ test(
   },
 );
 
-function runScript(engine, cliEngine) {
+function runScript(engine, cliEngine, { extra = [], parakeetRunner = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "media-use-transcribe-"));
   try {
+    const parakeetRan = join(root, "parakeet-ran");
     const cli = join(root, "cli.mjs");
     writeFileSync(
       cli,
@@ -94,15 +95,24 @@ function runScript(engine, cliEngine) {
     const script = fileURLToPath(new URL("./transcribe.mjs", import.meta.url));
     const env = { ...process.env, HYPERFRAMES_CLI_ENTRY: cli, HOME: root };
     delete env.HYPERFRAMES_PARAKEET;
+    if (parakeetRunner) {
+      env.HYPERFRAMES_PARAKEET = join(root, "parakeet-mlx");
+      writeFileSync(env.HYPERFRAMES_PARAKEET, `#!/bin/sh\ntouch "${parakeetRan}"\nexit 1\n`);
+      chmodSync(env.HYPERFRAMES_PARAKEET, 0o755);
+    }
     const out = execFileSync(
       process.execPath,
-      [script, "--input", input, "--engine", engine, "--json"],
+      [script, "--input", input, "--engine", engine, "--json", ...extra],
       {
         encoding: "utf8",
         env: { ...env, HYPERFRAMES_MEDIA_HOME: join(root, "home"), HYPERFRAMES_NO_TELEMETRY: "1" },
       },
     );
-    return { result: JSON.parse(out.trim()), args: readFileSync(join(root, "args"), "utf8") };
+    return {
+      result: JSON.parse(out.trim()),
+      args: readFileSync(join(root, "args"), "utf8"),
+      parakeetRan: existsSync(parakeetRan),
+    };
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -114,6 +124,7 @@ test(
   () => {
     const { result, args } = runScript("whisper", "whisper");
     assert.match(args, /--engine whisper --json/);
+    assert.doesNotMatch(args, /--language/);
     assert.equal(result.words, 2);
     assert.equal(result.engine, "whisper");
   },
@@ -128,6 +139,25 @@ test(
     assert.equal(result.engine, "parakeet");
   },
 );
+
+test(
+  "--language goes to the CLI, which picks the engine, even when parakeet-mlx is installed",
+  { skip: process.platform === "win32" ? "the stand-in runner is an sh script" : false },
+  () => {
+    const { result, args, parakeetRan } = runScript("auto", "whisper", {
+      extra: ["--language", "th"],
+      parakeetRunner: true,
+    });
+    assert.match(args, /--engine auto --json --language th$/);
+    assert.equal(parakeetRan, false);
+    assert.equal(result.engine, "whisper");
+  },
+);
+
+test("a blank --language is not forwarded", { skip: process.platform === "win32" }, () => {
+  const { args } = runScript("auto", "whisper", { extra: ["--language", " "] });
+  assert.doesNotMatch(args, /--language/);
+});
 
 test(
   "--engine parakeet without parakeet-mlx asks the CLI for its Parakeet",
