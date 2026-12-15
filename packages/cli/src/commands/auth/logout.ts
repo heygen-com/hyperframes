@@ -22,6 +22,7 @@ import {
   isAuthError,
   pinOAuthLoginId,
   revokeTokens,
+  sameLogoutEpoch,
   sameOAuthSession,
   updateStore,
   type Credentials,
@@ -116,26 +117,22 @@ function hasNewApiKey(current: ReadResult, priorApiKey: string | undefined): boo
   return current.credentials.api_key !== undefined && current.credentials.api_key !== priorApiKey;
 }
 
-function buildFullLogoutFence(
-  expected: string,
-  targetOAuth: OAuthTokens | undefined,
-  priorApiKey: string | undefined,
-): StoreFence {
+function buildFullLogoutFence(expected: string, targetOAuth: OAuthTokens | undefined): StoreFence {
   return {
     expected,
-    allowIf: async (read) => {
+    allowIf: async (read, currentGen) => {
+      if (!sameLogoutEpoch(currentGen, expected)) return false;
+      if (!targetOAuth) return false;
       let current: ReadResult;
       try {
         current = await read();
       } catch {
         return false;
       }
-      if (current.credentials.oauth) {
-        return (
-          targetOAuth !== undefined && sameOAuthSession(current.credentials.oauth, targetOAuth)
-        );
-      }
-      return targetOAuth !== undefined || !hasNewApiKey(current, priorApiKey);
+      return (
+        current.credentials.oauth !== undefined &&
+        sameOAuthSession(current.credentials.oauth, targetOAuth)
+      );
     },
   };
 }
@@ -155,7 +152,7 @@ async function clearAllAfterRevoke(
     return { keptConcurrentApiKey: false };
   }
   const priorApiKey = snapshot.baselineApiKey;
-  const fence = buildFullLogoutFence(snapshot.generation, targetOAuth, priorApiKey);
+  const fence = buildFullLogoutFence(snapshot.generation, targetOAuth);
   let keptConcurrentApiKey = false;
   let removedOAuth: OAuthTokens | undefined;
   await runLogoutWrite(() =>

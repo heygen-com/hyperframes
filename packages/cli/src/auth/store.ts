@@ -532,16 +532,6 @@ async function readLogoutRaw(path: string): Promise<LogoutSnapshot> {
   }
 }
 
-function isUnrelatedEpochOrNewKey(
-  initialGen: string,
-  initialApiKey: string | undefined,
-  lockedGen: string,
-  lockedApiKey: string | undefined,
-): boolean {
-  if (lockedApiKey !== undefined && lockedApiKey !== initialApiKey) return true;
-  return logoutEpochOf(initialGen) !== null && !sameLogoutEpoch(lockedGen, initialGen);
-}
-
 export async function pinOAuthLoginId(path = credentialPath()): Promise<LogoutSnapshot> {
   const initial = await readLogoutRaw(path);
   if (
@@ -557,19 +547,7 @@ export async function pinOAuthLoginId(path = credentialPath()): Promise<LogoutSn
     const locked = await readLogoutRaw(path);
     if (locked.kind !== "readable") throw ErrLoginChanged();
     const currentOAuth = locked.store.credentials.oauth;
-    if (!currentOAuth) {
-      if (
-        isUnrelatedEpochOrNewKey(
-          initial.generation,
-          initialApiKey,
-          locked.generation,
-          locked.store.credentials.api_key,
-        )
-      ) {
-        throw ErrLoginChanged();
-      }
-      return { ...locked, baselineApiKey: initialApiKey };
-    }
+    if (!currentOAuth) throw ErrLoginChanged();
     if (!sameOAuthSession(currentOAuth, initialOAuth)) throw ErrLoginChanged();
     if (currentOAuth.login_id) return { ...locked, baselineApiKey: initialApiKey };
     const pinned: Credentials = {
@@ -640,9 +618,10 @@ export async function clearOAuth(
     await updateStore(
       {
         expected,
-        allowIf: async (read) => {
+        allowIf: async (read, currentGen) => {
+          if (!sameLogoutEpoch(currentGen, expected)) return false;
           const { credentials, source } = await read();
-          if (source === "absent" || !credentials.oauth) return true;
+          if (source === "absent" || !credentials.oauth) return false;
           return matchTarget !== undefined && sameOAuthSession(credentials.oauth, matchTarget);
         },
       },
