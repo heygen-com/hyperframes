@@ -146,3 +146,60 @@ describe("applyRuntimeEnvSnapshot", () => {
     expect(env.PRODUCER_RUNTIME_X).toBeUndefined();
   });
 });
+
+// One variable from every other PRODUCER_ family the producer and engine read: none of them is a chunk worker's.
+const OTHER_PRODUCER_SETTINGS = [
+  "PRODUCER_ALLOWED_HOSTS",
+  "PRODUCER_ALLOW_DEBUG",
+  "PRODUCER_AUDIO_GAIN",
+  "PRODUCER_AUTH_TOKEN",
+  "PRODUCER_BEGINFRAME_PROBE_TIMEOUT_MS",
+  "PRODUCER_BROWSER_GPU_MODE",
+  "PRODUCER_CHUNK_SIZE_FRAMES",
+  "PRODUCER_CORES_PER_WORKER",
+  "PRODUCER_DEBUG_SEEK_DIAGNOSTICS",
+  "PRODUCER_DIR",
+  "PRODUCER_DISABLE_GPU",
+  "PRODUCER_ENABLE_BROWSER_POOL",
+  "PRODUCER_EXPECTED_CHROMIUM_MAJOR",
+  "PRODUCER_EXPERIMENTAL_FAST_CAPTURE",
+  "PRODUCER_FORCE_SCREENSHOT",
+  "PRODUCER_FRAME_DATA_URI_CACHE_BYTES_MB",
+  "PRODUCER_HDR_AUTO_DETECT",
+  "PRODUCER_HEADLESS_SHELL_PATH",
+  "PRODUCER_HEALTH_PORT",
+  "PRODUCER_HOST",
+  "PRODUCER_HYPERFRAME_MANIFEST_PATH",
+  "PRODUCER_LARGE_RENDER_THRESHOLD",
+  "PRODUCER_LINUX_NVDEC",
+  "PRODUCER_LOW_MEMORY_MODE",
+  "PRODUCER_MAX_CONCURRENT_RENDERS",
+  "PRODUCER_MIN_PARALLEL_FRAMES",
+  "PRODUCER_NON_PUBLIC_CIDRS",
+  "PRODUCER_OUTPUT_ARTIFACT_TTL_MS",
+  "PRODUCER_PAGE_NAVIGATION_TIMEOUT_MS",
+  "PRODUCER_PARITY_ELAPSED_MS",
+  "PRODUCER_PERF_BASELINE_PATH",
+  "PRODUCER_PLAYER_READY_TIMEOUT_MS",
+  "PRODUCER_PORT",
+  "PRODUCER_PROJECTS_DIR",
+  "PRODUCER_PUPPETEER_LAUNCH_TIMEOUT_MS",
+  "PRODUCER_RENDERS_DIR",
+  "PRODUCER_RESTRICT_PAGE_NETWORK",
+  "PRODUCER_STREAMING_ENCODE_DURATION_CAP_ENABLED",
+  "PRODUCER_TMP_PROJECT_DIR",
+  "PRODUCER_VERIFY_HYPERFRAME_RUNTIME",
+  "PRODUCER_VP9_CPU_USED",
+  "PRODUCER_WINDOWS_BEGINFRAME",
+];
+
+describe("the runtime env allowlist", () => {
+  it("snapshots and applies the two runtime families and none of the producer's other settings", () => {
+    const kept = ["PRODUCER_RENDER_SEEK_STEP", "PRODUCER_RUNTIME_RENDER_SEEK_MODE"];
+    const env = Object.fromEntries([...OTHER_PRODUCER_SETTINGS, ...kept].map((key) => [key, "1"]));
+    expect(Object.keys(snapshotRuntimeEnv(env)).sort()).toEqual(kept);
+    const applied: Record<string, string | undefined> = {};
+    applyRuntimeEnvSnapshot(env, applied);
+    expect(Object.keys(applied).sort()).toEqual(kept);
+  });
+});

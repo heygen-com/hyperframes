@@ -38,6 +38,10 @@ import {
   planNeedsFrameCostMeasurement,
   resolveMaxParallelChunks,
 } from "./plan.js";
+import {
+  DEFAULT_CHUNK_SIZE,
+  resolveChunkPlan as resolvePublicChunkPlan,
+} from "../../distributed.js";
 import { buildSyntheticRenderJob } from "./shared.js";
 import { FIXTURE_HTML, makePlanProject } from "./__test_utils__/planProject.js";
 
@@ -608,6 +612,12 @@ describe("buildChunkSlices", () => {
 });
 
 describe("plan() defaults", () => {
+  it("plans 240-frame chunks with the fixed-size preset the package exports", () => {
+    const { chunkCount, effectiveChunkSize } = resolvePublicChunkPlan(720, DEFAULT_CHUNK_SIZE, 16);
+    expect(effectiveChunkSize).toBe(240);
+    expect(chunkCount).toBe(3);
+  });
+
   it("sizes chunks from the worker inputs the adapter passes", async () => {
     const config = { fps: 30, width: 320, height: 240, format: "mp4" } as const;
     const fixed = await plan(projectDir, config, join(runRoot, "plan-fixed-16"));
