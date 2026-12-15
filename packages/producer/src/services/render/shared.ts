@@ -19,13 +19,13 @@ import {
   lstatSync,
   mkdirSync,
   readdirSync,
-  readFileSync,
   readlinkSync,
   realpathSync,
   renameSync,
   rmSync,
   statSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
   type Dirent,
   type Stats,
@@ -573,10 +573,15 @@ type MaterializeFileSystem = {
   existsSync: (path: string) => boolean;
   mkdirSync: (path: string, options: { recursive: true }) => unknown;
   symlinkSync: (target: string, path: string, type?: "dir" | "junction") => unknown;
-  cpSync: (src: string, dest: string, options: { recursive: true }) => unknown;
+  cpSync: (
+    src: string,
+    dest: string,
+    options: { recursive: true; dereference?: boolean },
+  ) => unknown;
   // Optional: stale-entry recovery, atomic staging, and async per-file hard-link/copy paths;
   // the default fileSystem supplies them all, while narrow test doubles may omit them.
   rmSync?: (path: string, options: { recursive: true; force: true }) => unknown;
+  unlinkSync?: (path: string) => unknown;
   readdirSync?: (path: string, options: { withFileTypes: true }) => Dirent[];
   linkSync?: (existingPath: string, newPath: string) => unknown;
   copyFileSync?: (src: string, dest: string) => unknown;
@@ -584,15 +589,19 @@ type MaterializeFileSystem = {
   statSync?: (path: string) => StageStat;
   readlinkSync?: (path: string) => string;
   realpathSync?: (path: string) => string;
-  readFileSync?: (path: string) => Buffer;
   renameSync?: (oldPath: string, newPath: string) => unknown;
   writeFileSync?: (path: string, data: string, encoding: BufferEncoding) => unknown;
   mkdir?: (path: string, options: { recursive: true }) => Promise<unknown>;
   rm?: (path: string, options: { recursive: true; force: true }) => Promise<unknown>;
+  unlink?: (path: string) => Promise<void>;
   readdir?: (path: string, options: { withFileTypes: true }) => Promise<Dirent[]>;
   link?: (existingPath: string, newPath: string) => Promise<void>;
   copyFile?: (src: string, dest: string) => Promise<void>;
-  cp?: (src: string, dest: string, options: { recursive: true }) => Promise<void>;
+  cp?: (
+    src: string,
+    dest: string,
+    options: { recursive: true; dereference?: boolean },
+  ) => Promise<void>;
   lstat?: (path: string) => Promise<StageStat>;
   stat?: (path: string) => Promise<StageStat>;
   readlink?: (path: string) => Promise<string>;
@@ -632,6 +641,7 @@ const materializeFileSystem: MaterializeFileSystem = {
   symlinkSync,
   cpSync,
   rmSync,
+  unlinkSync,
   readdirSync,
   linkSync,
   copyFileSync,
@@ -639,11 +649,11 @@ const materializeFileSystem: MaterializeFileSystem = {
   statSync,
   readlinkSync,
   realpathSync,
-  readFileSync,
   renameSync,
   writeFileSync,
   mkdir: fsp.mkdir,
   rm: fsp.rm,
+  unlink: fsp.unlink,
   readdir: fsp.readdir,
   link: fsp.link,
   copyFile: fsp.copyFile,
@@ -652,7 +662,6 @@ const materializeFileSystem: MaterializeFileSystem = {
   stat: fsp.stat,
   readlink: fsp.readlink,
   realpath: fsp.realpath,
-  readFile: (path) => fsp.readFile(path),
   rename: fsp.rename,
   writeFile: fsp.writeFile,
 };
@@ -816,24 +825,6 @@ async function statFileOrNull(
   }
 }
 
-async function readBytesOrNull(
-  fileSystem: MaterializeFileSystem,
-  target: string,
-): Promise<Buffer | null> {
-  try {
-    if (fileSystem.readFile) return await fileSystem.readFile(target);
-    if (fileSystem.readFileSync) {
-      const bytes = fileSystem.readFileSync(target);
-      await yieldToEventLoop();
-      return bytes;
-    }
-    return null;
-  } catch (error) {
-    if (isMissingPathError(error)) return null;
-    throw error;
-  }
-}
-
 async function resolveRealPathOrFallback(
   fileSystem: MaterializeFileSystem,
   target: string,
@@ -898,103 +889,74 @@ async function allExpectedFramesExist(
     assertNotAborted?.();
     const candidate = pathModule.join(dir, pathModule.basename(framePath));
     const stat = await statFileOrNull(fileSystem, candidate);
+    assertNotAborted?.();
     if (!stat?.isFile()) return false;
   }
   return true;
 }
 
-const sameRegularFileInode = (a: StageStat, b: StageStat): boolean =>
-  Boolean(a.ino && b.ino && a.ino === b.ino && a.dev === b.dev);
-
-async function singleFileMatchesSource(
-  fileSystem: MaterializeFileSystem,
-  srcPath: string,
-  destPath: string,
-): Promise<boolean> {
-  const [srcStat, destStat] = await Promise.all([
-    lstatExplicit(fileSystem, srcPath),
-    lstatExplicit(fileSystem, destPath),
-  ]);
-  if (!srcStat?.isFile() || !destStat?.isFile()) return false;
-  if (srcStat.size !== destStat.size) return false;
-  if (sameRegularFileInode(srcStat, destStat)) return true;
-  const [srcBytes, destBytes] = await Promise.all([
-    readBytesOrNull(fileSystem, srcPath),
-    readBytesOrNull(fileSystem, destPath),
-  ]);
-  return Boolean(srcBytes && destBytes && srcBytes.equals(destBytes));
-}
-
-async function copiedDirMatchesSource(
-  fileSystem: MaterializeFileSystem,
-  pathModule: MaterializePathModule,
-  src: string,
-  dest: string,
-  assertNotAborted?: () => void,
-): Promise<boolean> {
-  const tree = await collectSourceTree(fileSystem, pathModule, src, assertNotAborted);
-  if (!tree) return false;
-  for (const entry of tree.files) {
-    assertNotAborted?.();
-    if (!entry.isFile) continue;
-    const destPath = pathModule.join(dest, entry.relPath);
-    if (!(await singleFileMatchesSource(fileSystem, entry.fromPath, destPath))) return false;
-  }
-  return true;
-}
-
-type ReuseTarget = {
+type StageTarget = {
   linkPath: string;
   src: string;
   ext: MaterializedExtractedFrames;
   materializeSymlinks: boolean;
 };
 
-async function stagedDirMatchesSource(
+// `~s<12hex>` cannot collide with `mediaIdPathSegment`'s `~<12hex>` suffix (`s` is non-hex).
+function freshCollisionDest(pathModule: MaterializePathModule, linkPath: string): string {
+  const suffix = `~s${randomBytes(6).toString("hex")}`;
+  return pathModule.join(pathModule.dirname(linkPath), `${pathModule.basename(linkPath)}${suffix}`);
+}
+
+function existingDestError(linkPath: string): NodeJS.ErrnoException {
+  return Object.assign(new Error(`Compiled frame destination already exists: ${linkPath}`), {
+    code: "EEXIST",
+  });
+}
+
+const PROTECTED_UNLINK_CODES = new Set(["EISDIR", "EPERM", "EACCES"]);
+
+const isProtectedUnlinkError = (error: unknown): boolean =>
+  PROTECTED_UNLINK_CODES.has((error as NodeJS.ErrnoException | undefined)?.code ?? "");
+
+async function unlinkEntryIfNotDir(
   fileSystem: MaterializeFileSystem,
-  pathModule: MaterializePathModule,
-  target: ReuseTarget,
+  target: string,
+): Promise<boolean> {
+  try {
+    if (fileSystem.unlink) await fileSystem.unlink(target);
+    else if (fileSystem.unlinkSync) fileSystem.unlinkSync(target);
+    else return false;
+    return true;
+  } catch (error) {
+    if (isMissingPathError(error)) return true;
+    if (isProtectedUnlinkError(error)) return false;
+    throw error;
+  }
+}
+
+function removeNarrowMockDanglingLink(fileSystem: MaterializeFileSystem, target: string): boolean {
+  if (fileSystem.existsSync(target) || fileSystem.unlink || fileSystem.unlinkSync) return false;
+  fileSystem.rmSync?.(target, { recursive: true, force: true });
+  return true;
+}
+
+// Removes only a dangling symlink via kernel-safe `unlink` (which OS kernels reject on any real
+// directory). Never calls recursive `rm` on `dest`, except for narrow unit-test mocks without `lstat`/`unlink`.
+async function unlinkDanglingSymlinkOnly(
+  fileSystem: MaterializeFileSystem,
+  target: string,
   assertNotAborted?: () => void,
 ): Promise<boolean> {
-  const destStat = await lstatExplicit(fileSystem, target.linkPath);
-  if (destStat === undefined) return fileSystem.existsSync(target.linkPath);
-  if (destStat === null) return false;
-  if (destStat.isSymbolicLink()) {
-    if (target.materializeSymlinks) return false;
-    if (!(await symlinkPointsToSource(fileSystem, pathModule, target.linkPath, target.src))) {
-      return false;
-    }
-    return allExpectedFramesExist(
-      fileSystem,
-      pathModule,
-      target.linkPath,
-      target.ext,
-      assertNotAborted,
-    );
-  }
-  const sentinel = await lstatExplicit(
-    fileSystem,
-    pathModule.join(target.linkPath, STAGED_FRAMES_COMPLETE_SENTINEL),
-  );
-  if (!sentinel?.isFile() || sentinel.size !== 0) return false;
-  if (
-    !(await allExpectedFramesExist(
-      fileSystem,
-      pathModule,
-      target.linkPath,
-      target.ext,
-      assertNotAborted,
-    ))
-  ) {
-    return false;
-  }
-  return copiedDirMatchesSource(
-    fileSystem,
-    pathModule,
-    target.src,
-    target.linkPath,
-    assertNotAborted,
-  );
+  assertNotAborted?.();
+  const stat = await lstatExplicit(fileSystem, target);
+  assertNotAborted?.();
+  if (stat === undefined) return removeNarrowMockDanglingLink(fileSystem, target);
+  if (stat === null) return true;
+  if (!stat.isSymbolicLink() || fileSystem.existsSync(target)) return false;
+  const removed = await unlinkEntryIfNotDir(fileSystem, target);
+  assertNotAborted?.();
+  return removed;
 }
 
 type SourceEntry = { fromPath: string; relPath: string; isFile: boolean };
@@ -1033,6 +995,7 @@ async function collectSourceTree(
   for (const current of queue) {
     assertNotAborted?.();
     const entries = await readDirEntries(fileSystem, current.dir);
+    assertNotAborted?.();
     if (!entries) return null;
     for (const entry of entries) {
       assertNotAborted?.();
@@ -1075,32 +1038,6 @@ async function renameWithAbortableRetry(
   }
 }
 
-async function tryAdoptOrReplaceCollision(
-  fileSystem: MaterializeFileSystem,
-  pathModule: MaterializePathModule,
-  stageDir: string,
-  target: ReuseTarget,
-  assertNotAborted?: () => void,
-): Promise<void> {
-  assertNotAborted?.();
-  if (await stagedDirMatchesSource(fileSystem, pathModule, target, assertNotAborted)) {
-    await removePathBestEffort(fileSystem, stageDir);
-    return;
-  }
-  await removePathBestEffort(fileSystem, target.linkPath);
-  assertNotAborted?.();
-  try {
-    await renameWithAbortableRetry(fileSystem, stageDir, target.linkPath, assertNotAborted);
-  } catch (err) {
-    if (!isTargetCollision(err)) throw err;
-    if (await stagedDirMatchesSource(fileSystem, pathModule, target, assertNotAborted)) {
-      await removePathBestEffort(fileSystem, stageDir);
-      return;
-    }
-    throw err;
-  }
-}
-
 async function verifyExpectedFilesAsync(
   fileSystem: MaterializeFileSystem,
   expectedPaths: string[],
@@ -1109,19 +1046,45 @@ async function verifyExpectedFilesAsync(
   for (const targetPath of expectedPaths) {
     assertNotAborted?.();
     const stat = await lstatExplicit(fileSystem, targetPath);
-    const present = stat === undefined ? fileSystem.existsSync(targetPath) : Boolean(stat);
-    if (!present) throw new Error(`Staged frame missing before publish: ${targetPath}`);
+    assertNotAborted?.();
+    const present =
+      stat === undefined
+        ? fileSystem.existsSync(targetPath)
+        : Boolean(stat && stat.isFile() && !stat.isSymbolicLink());
+    if (!present)
+      throw new Error(`Staged frame missing or non-regular before publish: ${targetPath}`);
   }
+}
+
+async function publishStageOnCollision(
+  fileSystem: MaterializeFileSystem,
+  pathModule: MaterializePathModule,
+  stageDir: string,
+  target: StageTarget,
+  assertNotAborted?: () => void,
+): Promise<string> {
+  if (await unlinkDanglingSymlinkOnly(fileSystem, target.linkPath, assertNotAborted)) {
+    try {
+      await renameWithAbortableRetry(fileSystem, stageDir, target.linkPath, assertNotAborted);
+      return target.linkPath;
+    } catch (retryErr) {
+      if (!isTargetCollision(retryErr)) throw retryErr;
+    }
+  }
+  if (target.materializeSymlinks) throw existingDestError(target.linkPath);
+  const uniqueDest = freshCollisionDest(pathModule, target.linkPath);
+  await renameWithAbortableRetry(fileSystem, stageDir, uniqueDest, assertNotAborted);
+  return uniqueDest;
 }
 
 async function verifyAndPublishStagedDir(
   fileSystem: MaterializeFileSystem,
   pathModule: MaterializePathModule,
   stageDir: string,
-  target: ReuseTarget,
+  target: StageTarget,
   expectedPaths: string[],
   assertNotAborted?: () => void,
-): Promise<void> {
+): Promise<string> {
   await verifyExpectedFilesAsync(fileSystem, expectedPaths, assertNotAborted);
   assertNotAborted?.();
   const sentinelPath = pathModule.join(stageDir, STAGED_FRAMES_COMPLETE_SENTINEL);
@@ -1129,12 +1092,13 @@ async function verifyAndPublishStagedDir(
   else fileSystem.writeFileSync?.(sentinelPath, "", "utf-8");
   // Recheck right after the marker write so an abort during that write never publishes `dest`.
   assertNotAborted?.();
-  if (stageDir === target.linkPath) return;
+  if (stageDir === target.linkPath) return target.linkPath;
   try {
     await renameWithAbortableRetry(fileSystem, stageDir, target.linkPath, assertNotAborted);
+    return target.linkPath;
   } catch (err) {
     if (!isTargetCollision(err)) throw err;
-    await tryAdoptOrReplaceCollision(fileSystem, pathModule, stageDir, target, assertNotAborted);
+    return publishStageOnCollision(fileSystem, pathModule, stageDir, target, assertNotAborted);
   }
 }
 
@@ -1173,9 +1137,9 @@ async function copyOneEntry(
     if (fileSystem.copyFile) await fileSystem.copyFile(entry.fromPath, toPath);
     else fileSystem.copyFileSync?.(entry.fromPath, toPath);
   } else if (fileSystem.cp) {
-    await fileSystem.cp(entry.fromPath, toPath, { recursive: true });
+    await fileSystem.cp(entry.fromPath, toPath, { recursive: true, dereference: true });
   } else {
-    fileSystem.cpSync(entry.fromPath, toPath, { recursive: true });
+    fileSystem.cpSync(entry.fromPath, toPath, { recursive: true, dereference: true });
   }
 }
 
@@ -1199,10 +1163,14 @@ async function createStageDirs(
   pathModule: MaterializePathModule,
   stageDir: string,
   relDirs: string[],
+  assertNotAborted?: () => void,
 ): Promise<void> {
+  assertNotAborted?.();
   await ensureDir(fileSystem, stageDir);
+  assertNotAborted?.();
   for (const relDir of relDirs) {
     await ensureDir(fileSystem, pathModule.join(stageDir, relDir));
+    assertNotAborted?.();
   }
 }
 
@@ -1213,12 +1181,13 @@ async function hardLinkTreeIntoStage(
   tree: CollectedTree,
   assertNotAborted?: () => void,
 ): Promise<string[]> {
-  await createStageDirs(fileSystem, pathModule, stageDir, tree.dirs);
+  await createStageDirs(fileSystem, pathModule, stageDir, tree.dirs, assertNotAborted);
   const writtenPaths: string[] = [];
   for (const entry of tree.files) {
     assertNotAborted?.();
     const toPath = pathModule.join(stageDir, entry.relPath);
     await linkOneFile(fileSystem, entry.fromPath, toPath);
+    assertNotAborted?.();
     writtenPaths.push(toPath);
   }
   return writtenPaths;
@@ -1230,12 +1199,12 @@ async function tryHardLinkFrameFiles(
   fileSystem: MaterializeFileSystem,
   pathModule: MaterializePathModule,
   compiledDir: string,
-  target: ReuseTarget,
+  target: StageTarget,
   assertNotAborted?: () => void,
-): Promise<boolean> {
-  if (!fileSystem.link && !fileSystem.linkSync) return false;
+): Promise<string | null> {
+  if (!fileSystem.link && !fileSystem.linkSync) return null;
   const tree = await collectSourceTree(fileSystem, pathModule, target.src, assertNotAborted);
-  if (!tree || tree.files.some((entry) => !entry.isFile)) return false;
+  if (!tree || tree.files.some((entry) => !entry.isFile)) return null;
   const stageDir = stageDirFor(fileSystem, pathModule, compiledDir, target.linkPath);
   try {
     const writtenPaths = await hardLinkTreeIntoStage(
@@ -1245,7 +1214,7 @@ async function tryHardLinkFrameFiles(
       tree,
       assertNotAborted,
     );
-    await verifyAndPublishStagedDir(
+    return await verifyAndPublishStagedDir(
       fileSystem,
       pathModule,
       stageDir,
@@ -1253,12 +1222,11 @@ async function tryHardLinkFrameFiles(
       collectExpectedStagePaths(writtenPaths, target.ext, stageDir, pathModule),
       assertNotAborted,
     );
-    return true;
   } catch (error) {
     await removePathBestEffort(fileSystem, stageDir);
     assertNotAborted?.();
     if (copyCannotFix(error)) throw error;
-    return false;
+    return null;
   }
 }
 
@@ -1266,22 +1234,29 @@ async function tryLinkFrameDirOnce(
   fileSystem: MaterializeFileSystem,
   pathModule: MaterializePathModule,
   compiledDir: string,
-  target: ReuseTarget,
+  target: StageTarget,
   assertNotAborted?: () => void,
-): Promise<{ linked: boolean; rejectedCode?: string }> {
+): Promise<{ publishedDir?: string; rejectedCode?: string }> {
+  assertNotAborted?.();
   try {
     fileSystem.symlinkSync(target.src, target.linkPath, "dir");
-    return { linked: true };
+    return { publishedDir: target.linkPath };
   } catch (err) {
     if (copyCannotFix(err)) throw err;
     const code = (err as NodeJS.ErrnoException | undefined)?.code;
-    if (tryWindowsFrameJunction(fileSystem, target.src, target.linkPath)) return { linked: true };
-    if (
-      await tryHardLinkFrameFiles(fileSystem, pathModule, compiledDir, target, assertNotAborted)
-    ) {
-      return { linked: true };
+    assertNotAborted?.();
+    if (tryWindowsFrameJunction(fileSystem, target.src, target.linkPath)) {
+      return { publishedDir: target.linkPath };
     }
-    return { linked: false, rejectedCode: code };
+    const publishedDir = await tryHardLinkFrameFiles(
+      fileSystem,
+      pathModule,
+      compiledDir,
+      target,
+      assertNotAborted,
+    );
+    if (publishedDir) return { publishedDir };
+    return { rejectedCode: code };
   }
 }
 
@@ -1289,19 +1264,31 @@ async function tryLinkFrameDir(
   fileSystem: MaterializeFileSystem,
   pathModule: MaterializePathModule,
   compiledDir: string,
-  target: ReuseTarget,
+  target: StageTarget,
   assertNotAborted?: () => void,
-): Promise<{ linked: boolean; rejectedCode?: string }> {
+): Promise<{ publishedDir?: string; rejectedCode?: string }> {
   try {
     return await tryLinkFrameDirOnce(fileSystem, pathModule, compiledDir, target, assertNotAborted);
   } catch (err) {
     if ((err as NodeJS.ErrnoException | undefined)?.code !== "EEXIST") throw err;
-    // Adopt a valid concurrent winner; otherwise clear the stale/dangling entry and re-stage once.
-    if (await stagedDirMatchesSource(fileSystem, pathModule, target, assertNotAborted)) {
-      return { linked: true };
+    if (await unlinkDanglingSymlinkOnly(fileSystem, target.linkPath, assertNotAborted)) {
+      try {
+        return await tryLinkFrameDirOnce(
+          fileSystem,
+          pathModule,
+          compiledDir,
+          target,
+          assertNotAborted,
+        );
+      } catch (retryErr) {
+        if ((retryErr as NodeJS.ErrnoException | undefined)?.code !== "EEXIST") throw retryErr;
+      }
     }
-    await removePathBestEffort(fileSystem, target.linkPath);
-    return tryLinkFrameDirOnce(fileSystem, pathModule, compiledDir, target, assertNotAborted);
+    const uniqueTarget: StageTarget = {
+      ...target,
+      linkPath: freshCollisionDest(pathModule, target.linkPath),
+    };
+    return tryLinkFrameDirOnce(fileSystem, pathModule, compiledDir, uniqueTarget, assertNotAborted);
   }
 }
 
@@ -1309,16 +1296,19 @@ async function copyWholeDirWithRecovery(
   fileSystem: MaterializeFileSystem,
   src: string,
   dest: string,
+  assertNotAborted?: () => void,
 ): Promise<void> {
   const copyOnce = async (): Promise<void> => {
-    if (fileSystem.cp) await fileSystem.cp(src, dest, { recursive: true });
-    else fileSystem.cpSync(src, dest, { recursive: true });
+    assertNotAborted?.();
+    if (fileSystem.cp) await fileSystem.cp(src, dest, { recursive: true, dereference: true });
+    else fileSystem.cpSync(src, dest, { recursive: true, dereference: true });
+    assertNotAborted?.();
   };
   try {
     await copyOnce();
   } catch (err) {
     if ((err as NodeJS.ErrnoException | undefined)?.code !== "EEXIST") throw err;
-    await removePathBestEffort(fileSystem, dest);
+    if (!(await unlinkDanglingSymlinkOnly(fileSystem, dest, assertNotAborted))) throw err;
     await copyOnce();
   }
 }
@@ -1337,7 +1327,7 @@ function remapExtractedFrames(
 }
 
 type PendingCopy = {
-  target: ReuseTarget;
+  target: StageTarget;
   tree: CollectedTree | null;
 };
 
@@ -1350,18 +1340,20 @@ async function copyTreeIntoStage(
   options: MaterializeExtractedFramesOptions,
 ): Promise<string[]> {
   const tree = item.tree!;
-  await createStageDirs(fileSystem, pathModule, stageDir, tree.dirs);
+  await createStageDirs(fileSystem, pathModule, stageDir, tree.dirs, options.assertNotAborted);
   const writtenPaths: string[] = [];
   for (const entry of tree.files) {
     options.assertNotAborted?.();
     const toPath = pathModule.join(stageDir, entry.relPath);
     await copyOneEntry(fileSystem, entry, toPath);
+    options.assertNotAborted?.();
     writtenPaths.push(toPath);
     state.copiedFiles += 1;
     if (state.copiedFiles < state.totalFiles) {
       options.onProgress?.({ done: state.copiedFiles, total: state.totalFiles });
     }
     await yieldToEventLoop();
+    options.assertNotAborted?.();
   }
   return writtenPaths;
 }
@@ -1376,7 +1368,14 @@ async function copyOnePlannedVideo(
 ): Promise<void> {
   options.assertNotAborted?.();
   if (!item.tree) {
-    await copyWholeDirWithRecovery(fileSystem, item.target.src, item.target.linkPath);
+    await copyWholeDirWithRecovery(
+      fileSystem,
+      item.target.src,
+      item.target.linkPath,
+      options.assertNotAborted,
+    );
+    state.copiedFiles += item.target.ext.framePaths.size;
+    options.assertNotAborted?.();
     remapExtractedFrames(item.target.ext, item.target.linkPath, pathModule);
     return;
   }
@@ -1390,7 +1389,7 @@ async function copyOnePlannedVideo(
       state,
       options,
     );
-    await verifyAndPublishStagedDir(
+    const publishedDir = await verifyAndPublishStagedDir(
       fileSystem,
       pathModule,
       stageDir,
@@ -1398,7 +1397,8 @@ async function copyOnePlannedVideo(
       collectExpectedStagePaths(writtenPaths, item.target.ext, stageDir, pathModule),
       options.assertNotAborted,
     );
-    remapExtractedFrames(item.target.ext, item.target.linkPath, pathModule);
+    options.assertNotAborted?.();
+    remapExtractedFrames(item.target.ext, publishedDir, pathModule);
   } catch (err) {
     await removePathBestEffort(fileSystem, stageDir);
     throw err;
@@ -1414,7 +1414,10 @@ async function runPendingFrameCopies(
 ): Promise<void> {
   const state = {
     copiedFiles: 0,
-    totalFiles: pending.reduce((sum, item) => sum + (item.tree?.files.length ?? 0), 0),
+    totalFiles: pending.reduce(
+      (sum, item) => sum + (item.tree ? item.tree.files.length : item.target.ext.framePaths.size),
+      0,
+    ),
   };
   for (const item of pending) {
     await copyOnePlannedVideo(item, compiledDir, fileSystem, pathModule, state, options);
@@ -1426,9 +1429,96 @@ async function runPendingFrameCopies(
 }
 
 type StagePendingTarget = {
-  target: ReuseTarget;
+  target: StageTarget;
   rejectedCode?: string;
 };
+
+type ExistingDestAction = { kind: "reuse"; dest: string } | { kind: "stage"; dest: string };
+
+async function canReuseSymlinkDest(
+  fileSystem: MaterializeFileSystem,
+  pathModule: MaterializePathModule,
+  target: StageTarget,
+  assertNotAborted?: () => void,
+): Promise<boolean> {
+  if (target.materializeSymlinks) return false;
+  const points = await symlinkPointsToSource(fileSystem, pathModule, target.linkPath, target.src);
+  if (!points) return false;
+  return allExpectedFramesExist(
+    fileSystem,
+    pathModule,
+    target.linkPath,
+    target.ext,
+    assertNotAborted,
+  );
+}
+
+async function resolveExistingSymlink(
+  fileSystem: MaterializeFileSystem,
+  pathModule: MaterializePathModule,
+  target: StageTarget,
+  assertNotAborted?: () => void,
+): Promise<ExistingDestAction | null> {
+  if (await canReuseSymlinkDest(fileSystem, pathModule, target, assertNotAborted)) {
+    assertNotAborted?.();
+    return { kind: "reuse", dest: target.linkPath };
+  }
+  if (await unlinkDanglingSymlinkOnly(fileSystem, target.linkPath, assertNotAborted)) {
+    return { kind: "stage", dest: target.linkPath };
+  }
+  return null;
+}
+
+async function resolveExistingDest(
+  fileSystem: MaterializeFileSystem,
+  pathModule: MaterializePathModule,
+  target: StageTarget,
+  assertNotAborted?: () => void,
+): Promise<ExistingDestAction> {
+  const destStat = await lstatExplicit(fileSystem, target.linkPath);
+  assertNotAborted?.();
+  if (destStat === undefined) {
+    const kind = fileSystem.existsSync(target.linkPath) ? "reuse" : "stage";
+    return { kind, dest: target.linkPath };
+  }
+  if (destStat === null) return { kind: "stage", dest: target.linkPath };
+  if (destStat.isSymbolicLink()) {
+    const symlinkAction = await resolveExistingSymlink(
+      fileSystem,
+      pathModule,
+      target,
+      assertNotAborted,
+    );
+    if (symlinkAction) return symlinkAction;
+  }
+  if (target.materializeSymlinks) throw existingDestError(target.linkPath);
+  return { kind: "stage", dest: freshCollisionDest(pathModule, target.linkPath) };
+}
+
+async function stageLinkOrQueueCopy(
+  compiledDir: string,
+  target: StageTarget,
+  fileSystem: MaterializeFileSystem,
+  pathModule: MaterializePathModule,
+  assertNotAborted?: () => void,
+): Promise<StagePendingTarget | null> {
+  await ensureDir(fileSystem, pathModule.dirname(target.linkPath));
+  assertNotAborted?.();
+  if (target.materializeSymlinks) return { target };
+  const result = await tryLinkFrameDir(
+    fileSystem,
+    pathModule,
+    compiledDir,
+    target,
+    assertNotAborted,
+  );
+  assertNotAborted?.();
+  if (result.publishedDir) {
+    remapExtractedFrames(target.ext, result.publishedDir, pathModule);
+    return null;
+  }
+  return { target, rejectedCode: result.rejectedCode };
+}
 
 async function stageOrQueueExtractedDir(
   ext: MaterializedExtractedFrames,
@@ -1446,29 +1536,19 @@ async function stageOrQueueExtractedDir(
   if (ext.deferredRange) {
     // Its frames are extracted later into this folder, with its own shown size.
     await ensureDir(fileSystem, linkPath);
+    assertNotAborted?.();
     ext.outputDir = linkPath;
     return null;
   }
-  const target: ReuseTarget = { linkPath, src: resolvedOut, ext, materializeSymlinks };
-  if (await stagedDirMatchesSource(fileSystem, pathModule, target, assertNotAborted)) {
-    remapExtractedFrames(ext, linkPath, pathModule);
+  const initialTarget: StageTarget = { linkPath, src: resolvedOut, ext, materializeSymlinks };
+  const action = await resolveExistingDest(fileSystem, pathModule, initialTarget, assertNotAborted);
+  if (action.kind === "reuse") {
+    assertNotAborted?.();
+    remapExtractedFrames(ext, action.dest, pathModule);
     return null;
   }
-  await ensureDir(fileSystem, pathModule.dirname(linkPath));
-  if (materializeSymlinks) return { target };
-
-  const result = await tryLinkFrameDir(
-    fileSystem,
-    pathModule,
-    compiledDir,
-    target,
-    assertNotAborted,
-  );
-  if (result.linked) {
-    remapExtractedFrames(ext, linkPath, pathModule);
-    return null;
-  }
-  return { target, rejectedCode: result.rejectedCode };
+  const target: StageTarget = { ...initialTarget, linkPath: action.dest };
+  return stageLinkOrQueueCopy(compiledDir, target, fileSystem, pathModule, assertNotAborted);
 }
 
 export async function materializeExtractedFramesForCompiledDir(
@@ -1476,6 +1556,7 @@ export async function materializeExtractedFramesForCompiledDir(
   compiledDir: string,
   options: MaterializeExtractedFramesOptions = {},
 ): Promise<void> {
+  options.assertNotAborted?.();
   const pathModule = options.pathModule ?? materializePathModule;
   const fileSystem = options.fileSystem ?? materializeFileSystem;
   const resolvedCompiledDir = pathModule.resolve(compiledDir);
@@ -1496,6 +1577,7 @@ export async function materializeExtractedFramesForCompiledDir(
     if (queued) pendingCopies.push(queued);
   }
 
+  options.assertNotAborted?.();
   if (pendingCopies.length === 0) return;
 
   if (!materializeSymlinks && !warnedSymlinkFallback) {
@@ -1515,4 +1597,5 @@ export async function materializeExtractedFramesForCompiledDir(
     planned.push({ target: item.target, tree });
   }
   await runPendingFrameCopies(planned, resolvedCompiledDir, fileSystem, pathModule, options);
+  options.assertNotAborted?.();
 }

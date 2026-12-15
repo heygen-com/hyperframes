@@ -448,13 +448,16 @@ describe("Windows link fallbacks", () => {
       symlinkSync?: (target: string, dest: string, type?: "dir" | "junction") => void;
       onCopy?: (src: string, dest: string) => Promise<void> | void;
       writeFile?: (path: string, data: string, encoding: BufferEncoding) => Promise<void>;
+      mkdir?: (path: string, options: { recursive: true }) => Promise<unknown>;
       lstat?: (path: string) => Promise<ReturnType<typeof lstatSync>>;
       readlink?: (path: string) => Promise<string>;
       realpath?: (path: string) => Promise<string>;
       readFile?: (path: string) => Promise<Buffer>;
       stat?: (path: string) => Promise<ReturnType<typeof statSync>>;
+      unlink?: (path: string) => Promise<void>;
     } = {},
   ) {
+    const { onCopy, ...fsOverrides } = overrides;
     const refuseLink = () => {
       throw Object.assign(new Error("cross-device"), { code: "EXDEV" });
     };
@@ -467,22 +470,24 @@ describe("Windows link fallbacks", () => {
       lstatSync,
       renameSync,
       writeFileSync,
-      symlinkSync: overrides.symlinkSync ?? refuseLink,
+      symlinkSync: refuseLink,
       linkSync: refuseLink,
       copyFileSync,
       mkdir: fsp.mkdir,
       readdir: fsp.readdir,
       rm: fsp.rm,
-      lstat: overrides.lstat ?? fsp.lstat,
-      stat: overrides.stat ?? fsp.stat,
-      readlink: overrides.readlink ?? fsp.readlink,
-      realpath: overrides.realpath ?? fsp.realpath,
-      readFile: overrides.readFile ?? ((p: string) => fsp.readFile(p)),
+      unlink: fsp.unlink,
+      lstat: fsp.lstat,
+      stat: fsp.stat,
+      readlink: fsp.readlink,
+      realpath: fsp.realpath,
+      readFile: (p: string) => fsp.readFile(p),
       rename: fsp.rename,
-      writeFile: overrides.writeFile ?? fsp.writeFile,
+      writeFile: fsp.writeFile,
       link: async () => refuseLink(),
+      ...fsOverrides,
       copyFile: async (src: string, dest: string) => {
-        await overrides.onCopy?.(src, dest);
+        await onCopy?.(src, dest);
         await fsp.copyFile(src, dest);
       },
     };
@@ -657,7 +662,8 @@ describe("Windows link fallbacks", () => {
     }
     expect(existsSync(join(finalDest, ".hf-complete"))).toBe(true);
 
-    // Hard-crash case: a partial destination directory without .hf-complete is replaced cleanly.
+    // Hard-crash case: a partial destination directory without .hf-complete is never reused or deleted;
+    // the retry publishes a complete copy into a fresh destination directory.
     rmSync(finalDest, { recursive: true, force: true });
     mkdirSync(finalDest, { recursive: true });
     writeFileSync(join(finalDest, "frame_000001.jpg"), "stale partial frame");
@@ -665,10 +671,11 @@ describe("Windows link fallbacks", () => {
     await materializeExtractedFramesForCompiledDir([attempt3], compiled, {
       fileSystem: copyFallbackFs(),
     });
+    expect(attempt3.outputDir).not.toBe(finalDest);
     expect(readFileSync(attempt3.framePaths.get(0)!, "utf8")).toBe("frame bytes");
     expect(readFileSync(attempt3.framePaths.get(1)!, "utf8")).toBe("frame two");
     expect(readFileSync(attempt3.framePaths.get(2)!, "utf8")).toBe("frame three");
-    expect(existsSync(join(finalDest, ".hf-complete"))).toBe(true);
+    expect(existsSync(join(attempt3.outputDir, ".hf-complete"))).toBe(true);
   });
 
   // fails without the fix: prefix-based sibling sweep deleted a valid video id named .clip.partial-sample.
@@ -702,8 +709,8 @@ describe("Windows link fallbacks", () => {
     expect(readFileSync(base.extracted.framePaths.get(0)!, "utf8")).toBe("frame bytes");
   });
 
-  // fails without the fix: overlapping attempts deleted each other's live partial dir and overwrote the winner.
-  it("keeps overlapping attempts isolated and adopts an already-published valid winner", async () => {
+  // fails without the fix: overlapping attempts deleted each other's live partial dir or overwrote the winner.
+  it("keeps overlapping attempts isolated and preserves an already-published winner untouched", async () => {
     const { compiled, extracted } = threeFrameFixture();
     let releaseAttempt1: (() => void) | undefined;
     let attempt1Started: (() => void) | undefined;
@@ -736,11 +743,12 @@ describe("Windows link fallbacks", () => {
     });
     const winnerIno = statSync(a2.framePaths.get(0)!).ino;
 
-    // Attempt 1 resumes: its staging dir must still exist, and it must adopt Attempt 2's winner.
+    // Attempt 1 resumes: its staging dir survives, Attempt 2's winner stays untouched, and Attempt 1 publishes cleanly.
     releaseAttempt1?.();
     await run1;
 
-    expect(statSync(a1.framePaths.get(0)!).ino).toBe(winnerIno);
+    expect(statSync(a2.framePaths.get(0)!).ino).toBe(winnerIno);
+    expect(a1.outputDir).not.toBe(a2.outputDir);
     expect(readFileSync(a1.framePaths.get(2)!, "utf8")).toBe("frame three");
   });
 
@@ -843,4 +851,118 @@ describe("Windows link fallbacks", () => {
     expect(existsSync(finalDest)).toBe(false);
     expect(progress.some((p) => p.done === p.total)).toBe(false);
   });
+
+  // fails without the fix: collision recovery deleted an existing published directory after a stale check.
+  it("never deletes an existing published directory on collision even if a prior check missed it", async () => {
+    const { compiled, extracted } = threeFrameFixture();
+    const firstRun = { ...extracted, framePaths: new Map(extracted.framePaths) };
+    await materializeExtractedFramesForCompiledDir([firstRun], compiled, {
+      fileSystem: copyFallbackFs(),
+    });
+    const winnerDir = firstRun.outputDir;
+    const winnerFrame = join(winnerDir, "frame_000001.jpg");
+    const winnerIno = statSync(winnerFrame).ino;
+
+    // Simulate a TOCTOU where lstat reports ENOENT for the winner's marker while rename collides with it.
+    const secondRun = { ...extracted, framePaths: new Map(extracted.framePaths) };
+    let hiddenChecks = 0;
+    await materializeExtractedFramesForCompiledDir([secondRun], compiled, {
+      fileSystem: copyFallbackFs({
+        lstat: async (target) => {
+          if (target === join(winnerDir, ".hf-complete") && hiddenChecks < 2) {
+            hiddenChecks += 1;
+            throw Object.assign(new Error("stale miss"), { code: "ENOENT" });
+          }
+          return fsp.lstat(target);
+        },
+      }),
+    });
+
+    expect(existsSync(winnerFrame)).toBe(true);
+    expect(statSync(winnerFrame).ino).toBe(winnerIno);
+    expect(readFileSync(secondRun.framePaths.get(2)!, "utf8")).toBe("frame three");
+
+    // Distributed materializeSymlinks mode fails closed on an existing real directory instead of deleting it.
+    const distRun = { ...extracted, framePaths: new Map(extracted.framePaths) };
+    await expect(
+      materializeExtractedFramesForCompiledDir([distRun], compiled, {
+        materializeSymlinks: true,
+        fileSystem: copyFallbackFs(),
+      }),
+    ).rejects.toThrow(/already exists/i);
+    expect(existsSync(winnerFrame)).toBe(true);
+    expect(statSync(winnerFrame).ino).toBe(winnerIno);
+  });
+
+  // fails without the fix: Stop during parent mkdir still published a symlink or Windows junction.
+  it("checks abort after parent mkdir before publishing a symlink or Windows junction", async () => {
+    for (const mode of ["symlink", "junction"] as const) {
+      const { compiled, extracted } = fixture();
+      const controller = new AbortController();
+      const symlinks: Array<string | undefined> = [];
+      await expect(
+        materializeExtractedFramesForCompiledDir([extracted], compiled, {
+          fileSystem: copyFallbackFs({
+            mkdir: async (target, opts) => {
+              await fsp.mkdir(target, opts);
+              controller.abort(new Error(`aborted during mkdir (${mode})`));
+            },
+            symlinkSync: (_target, _dest, type) => {
+              symlinks.push(type);
+              if (mode === "junction" && type === "dir") {
+                throw Object.assign(new Error("EPERM"), { code: "EPERM" });
+              }
+            },
+          }),
+          assertNotAborted: () => {
+            if (controller.signal.aborted) throw controller.signal.reason;
+          },
+        }),
+      ).rejects.toThrow(`aborted during mkdir (${mode})`);
+      expect(symlinks).toEqual([]);
+      expect(existsSync(join(compiled, "__hyperframes_video_frames", "clip"))).toBe(false);
+    }
+  });
+
+  // fails without the fix: reusing/retrying a copied dir performed full-file readFile byte scans on every frame.
+  it("never re-reads staged frame bytes via readFile when retrying in the same compiled dir", async () => {
+    const { compiled, extracted } = threeFrameFixture();
+    const first = { ...extracted, framePaths: new Map(extracted.framePaths) };
+    await materializeExtractedFramesForCompiledDir([first], compiled, {
+      fileSystem: copyFallbackFs(),
+    });
+    const second = { ...extracted, framePaths: new Map(extracted.framePaths) };
+    await materializeExtractedFramesForCompiledDir([second], compiled, {
+      fileSystem: copyFallbackFs({
+        readFile: async () => {
+          throw new Error("must not perform full-file readFile scans during staging");
+        },
+      }),
+    });
+    expect(readFileSync(second.framePaths.get(0)!, "utf8")).toBe("frame bytes");
+    expect(readFileSync(second.framePaths.get(2)!, "utf8")).toBe("frame three");
+  });
+
+  // fails without the fix: copying a symlinked source frame preserved the symlink instead of dereferencing it.
+  it.skipIf(process.platform === "win32")(
+    "dereferences symlinked source frames during copy so staged files stay self-contained",
+    async () => {
+      const { root, source, compiled, extracted } = fixture();
+      const external = join(root, "external-frame.jpg");
+      writeFileSync(external, "dereferenced frame bytes");
+      const linkedFrame = join(source, "frame_000002.jpg");
+      symlinkSync(external, linkedFrame);
+      extracted.framePaths.set(1, linkedFrame);
+
+      await materializeExtractedFramesForCompiledDir([extracted], compiled, {
+        materializeSymlinks: true,
+      });
+      rmSync(external, { force: true });
+
+      const staged = extracted.framePaths.get(1)!;
+      expect(lstatSync(staged).isSymbolicLink()).toBe(false);
+      expect(lstatSync(staged).isFile()).toBe(true);
+      expect(readFileSync(staged, "utf8")).toBe("dereferenced frame bytes");
+    },
+  );
 });
