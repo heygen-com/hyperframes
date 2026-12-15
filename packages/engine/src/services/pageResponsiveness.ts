@@ -60,6 +60,8 @@ export async function stalledSessionFailure(
     return sessionFailure(session, error);
   }
   const silentMs = await session.pageSilence();
+  // The watchdog may have fired, and cancelled the probe, during the await.
+  if (session.pageUnresponsive) return session.pageUnresponsive;
   return silentMs > 0
     ? new PageScriptBusyError(Math.max(silentMs, stallMs), {
         step: session.captureStep,
@@ -197,7 +199,10 @@ export function watchPageResponsive(
         if (!pinging) ping(client);
         const out = clock.idle(pingEveryMs);
         if (out >= pingEveryMs) return finish(out);
-        void pinging!.then((answered) => finish(idleAfter(answered)));
+        // A timed-out ping is re-sent, so follow it: only an answer, the interval or a cancel ends the probe.
+        const follow = (answered: boolean) =>
+          answered ? finish(0) : probes.has(cancel) && void pinging?.then(follow);
+        void pinging!.then(follow);
         wait = setTimeout(() => finish(idleAfter(false)), pingEveryMs - out);
       }, 20);
     });
