@@ -209,11 +209,16 @@ function generationFromRaw(raw: Buffer | null): string {
 
 const INITIAL_EPOCH = "initial";
 
-export function logoutEpochOf(generation: string): string | null {
+function taggedEpochOf(generation: string): string | null {
   if (generation === "absent") return INITIAL_EPOCH;
   const id = generation.split(":")[0] ?? "";
   const slash = id.indexOf("/");
   return slash > 0 ? id.slice(0, slash) : null;
+}
+
+/** An untagged file's epoch comes from its exact bytes, so restoring identical old-format bytes restores it. */
+export function logoutEpochOf(generation: string): string {
+  return taggedEpochOf(generation) ?? `legacy-${generation.replace(/[:/]/g, "-")}`;
 }
 
 export function sameLogoutEpoch(a: string, b: string): boolean {
@@ -222,10 +227,13 @@ export function sameLogoutEpoch(a: string, b: string): boolean {
   return ea !== null && eb !== null && ea === eb;
 }
 
-function nextGenerationId(currentGen: string, bumpLogoutEpoch: boolean): string {
-  const currentEpoch = logoutEpochOf(currentGen);
-  const epoch = bumpLogoutEpoch || currentEpoch === null ? randomUUID() : currentEpoch;
-  return `${epoch}/${randomUUID()}`;
+function nextGenerationId(currentGen: string, freshEpoch: boolean): string {
+  return `${freshEpoch ? randomUUID() : logoutEpochOf(currentGen)}/${randomUUID()}`;
+}
+
+async function isUntaggedCorrupt(currentGen: string, path: string): Promise<boolean> {
+  if (taggedEpochOf(currentGen) !== null) return false;
+  return (await readStoreSnapshotOrCorrupt(path)).store === null;
 }
 
 export async function storeGeneration(path = credentialPath()): Promise<string> {
@@ -288,7 +296,11 @@ export async function updateStore(
       await verifyFence(fence, currentGen, path);
       const next = await change(() => readStore(path), currentGen);
       if (next === undefined) return currentGen;
-      const newId = nextGenerationId(currentGen, Boolean(opts.bumpLogoutEpoch || next === null));
+      const freshEpoch =
+        opts.bumpLogoutEpoch === true ||
+        next === null ||
+        (await isUntaggedCorrupt(currentGen, path));
+      const newId = nextGenerationId(currentGen, freshEpoch);
       const body = serializeStoreRecord(next, newId);
       const committedGen = generationOf(newId, body);
       await writeRecordAtomic(path, body, opts.signal);
