@@ -194,14 +194,24 @@ function generationFromRaw(raw: Buffer | null): string {
   return generationOf(extractGenerationId(raw), raw);
 }
 
-export function logoutEpochOf(generation: string): string {
+const INITIAL_EPOCH = "initial";
+
+export function logoutEpochOf(generation: string): string | null {
+  if (generation === "absent") return INITIAL_EPOCH;
   const id = generation.split(":")[0] ?? "";
   const slash = id.indexOf("/");
-  return slash > 0 ? id.slice(0, slash) : "0";
+  return slash > 0 ? id.slice(0, slash) : null;
+}
+
+export function sameLogoutEpoch(a: string, b: string): boolean {
+  const ea = logoutEpochOf(a);
+  const eb = logoutEpochOf(b);
+  return ea !== null && eb !== null && ea === eb;
 }
 
 function nextGenerationId(currentGen: string, bumpLogoutEpoch: boolean): string {
-  const epoch = bumpLogoutEpoch ? randomUUID() : logoutEpochOf(currentGen);
+  const currentEpoch = logoutEpochOf(currentGen);
+  const epoch = bumpLogoutEpoch || currentEpoch === null ? randomUUID() : currentEpoch;
   return `${epoch}/${randomUUID()}`;
 }
 
@@ -530,18 +540,17 @@ export async function pinOAuthLoginId(path = credentialPath()): Promise<LogoutSn
   ) {
     return initial;
   }
+  const initialOAuth = initial.store.credentials.oauth;
   return withStoreLock(path, async () => {
     const locked = await readLogoutRaw(path);
-    if (
-      locked.kind !== "readable" ||
-      !locked.store.credentials.oauth ||
-      locked.store.credentials.oauth.login_id
-    ) {
-      return locked;
-    }
+    if (locked.kind !== "readable") throw ErrLoginChanged();
+    const currentOAuth = locked.store.credentials.oauth;
+    if (!currentOAuth) return locked;
+    if (!sameOAuthSession(currentOAuth, initialOAuth)) throw ErrLoginChanged();
+    if (currentOAuth.login_id) return locked;
     const pinned: Credentials = {
       ...locked.store.credentials,
-      oauth: { ...locked.store.credentials.oauth, login_id: randomUUID() },
+      oauth: { ...currentOAuth, login_id: randomUUID() },
     };
     const newId = nextGenerationId(locked.generation, false);
     const body = serializeStoreRecord(pinned, newId);

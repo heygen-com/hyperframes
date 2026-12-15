@@ -37,9 +37,9 @@ import {
   isAuthError,
   isHeaderSafe,
   isUserInfoEmpty,
-  logoutEpochOf,
   readStoreSnapshotOrCorrupt,
   revokeTokens,
+  sameLogoutEpoch,
   persistVerifiedOAuthSession,
   startAuthorizationCodeFlow,
   clearPendingDeviceLogin,
@@ -195,9 +195,10 @@ function isPendingChallengeStale(
   currentGen: string,
   currentOAuth: OAuthTokens | undefined,
 ): boolean {
-  if (logoutEpochOf(currentGen) !== logoutEpochOf(pending.started)) return true;
+  if (currentGen === pending.started) return false;
+  if (!sameLogoutEpoch(currentGen, pending.started)) return true;
   if (pending.priorLoginId) return currentOAuth?.login_id !== pending.priorLoginId;
-  return currentGen !== pending.started && currentOAuth !== undefined;
+  return currentOAuth !== undefined;
 }
 
 /** Null when the code was handed off: a managed sandbox kills this process when the model's turn ends, so the next `auth login` redeems it. */

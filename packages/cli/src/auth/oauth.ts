@@ -50,10 +50,10 @@ import { credentialPath } from "./paths.js";
 import { explainNetworkFailure } from "../utils/networkFailure.js";
 import {
   isHeaderSafe,
-  logoutEpochOf,
   readStore,
   readStoreSnapshot,
   readStoreSnapshotOrCorrupt,
+  sameLogoutEpoch,
   storeGeneration,
   updateStore,
   type Credentials,
@@ -567,7 +567,7 @@ function oauthSignInFence(expected: string, priorOAuth: OAuthTokens | undefined)
     expected,
     allowIf: async (read, currentGen) => {
       try {
-        if (logoutEpochOf(currentGen) !== logoutEpochOf(expected)) return false;
+        if (!sameLogoutEpoch(currentGen, expected)) return false;
         const { credentials } = await read();
         if (!priorOAuth) {
           return credentials.oauth === undefined && credentials.api_key !== undefined;
@@ -639,6 +639,8 @@ export interface RevokeOptions extends RefreshOptions {
   token_type_hint?: "access_token" | "refresh_token";
   /** Abort the revoke after this many ms (default 5s). */
   timeoutMs?: number;
+  /** Captured grant identity to validate before sending tokens, even after local clear. */
+  oauth?: Pick<OAuthTokens, "client_id" | "token_endpoint">;
 }
 
 /**
@@ -650,12 +652,16 @@ export async function revokeTokens(token: string, opts: RevokeOptions = {}): Pro
   let clientId: string;
   try {
     clientId = resolveClientId();
-    const { credentials } = await readStore();
-    if (
-      credentials.oauth &&
-      (credentials.oauth.access_token === token || credentials.oauth.refresh_token === token)
-    ) {
-      assertOAuthIdentity(credentials.oauth);
+    if (opts.oauth) {
+      assertOAuthIdentity(opts.oauth);
+    } else {
+      const { credentials } = await readStore();
+      if (
+        credentials.oauth &&
+        (credentials.oauth.access_token === token || credentials.oauth.refresh_token === token)
+      ) {
+        assertOAuthIdentity(credentials.oauth);
+      }
     }
   } catch {
     // OAuth not configured — nothing to revoke server-side.

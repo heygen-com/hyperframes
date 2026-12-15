@@ -15,6 +15,7 @@ import {
   readStore,
   readStoreSnapshot,
   readStoreSnapshotOrCorrupt,
+  sameLogoutEpoch,
   storeGeneration,
   updateStore,
   type Credentials,
@@ -741,10 +742,11 @@ describe("auth/store", () => {
 
     // Simulate an old CLI writer overwriting the file without a generation field.
     await fs.writeFile(path, JSON.stringify({ api_key: "hg_old_writer" }), { mode: 0o600 });
-    expect(logoutEpochOf(await storeGeneration(path))).toBe("0");
+    expect(logoutEpochOf(await storeGeneration(path))).toBeNull();
     await deleteStore(path);
     const epochAfterOldWriter = logoutEpochOf(await storeGeneration(path));
-    expect(epochAfterOldWriter).not.toBe("0");
+    expect(epochAfterOldWriter).not.toBeNull();
+    expect(epochAfterOldWriter).not.toBe("initial");
     expect(epochAfterOldWriter).not.toBe(epochAfterDelete);
 
     // Simulate corrupt JSON recovery.
@@ -752,7 +754,8 @@ describe("auth/store", () => {
     const corruptGen = await storeGeneration(path);
     await updateStore(corruptGen, async () => null, path, { bumpLogoutEpoch: true });
     const epochAfterCorrupt = logoutEpochOf(await storeGeneration(path));
-    expect(epochAfterCorrupt).not.toBe("0");
+    expect(epochAfterCorrupt).not.toBeNull();
+    expect(epochAfterCorrupt).not.toBe("initial");
     expect(epochAfterCorrupt).not.toBe(epochAfterDelete);
     expect(epochAfterCorrupt).not.toBe(epochAfterOldWriter);
 
@@ -764,6 +767,43 @@ describe("auth/store", () => {
       path,
     );
     expect(logoutEpochOf(genAfterApiKey)).toBe(epochAfterCorrupt);
+  });
+
+  it("treats unknown, legacy, and corrupt epochs as null and mints a fresh epoch on ordinary recovery", async () => {
+    expect(logoutEpochOf("absent")).toBe("initial");
+
+    // Old CLI writer writes JSON without a generation field.
+    await fs.writeFile(path, JSON.stringify({ api_key: "hg_legacy_writer" }), { mode: 0o600 });
+    const legacyGen = await storeGeneration(path);
+    expect(logoutEpochOf(legacyGen)).toBeNull();
+
+    // Ordinary write recovering an old-writer record mints a fresh non-initial epoch.
+    const recoveredGen = await updateStore(
+      legacyGen,
+      async () => ({ api_key: "hg_recovered" }),
+      path,
+    );
+    const recoveredEpoch = logoutEpochOf(recoveredGen);
+    expect(recoveredEpoch).not.toBeNull();
+    expect(recoveredEpoch).not.toBe("initial");
+
+    // Corrupt file also has null epoch and ordinary recovery mints a distinct fresh epoch.
+    await fs.writeFile(path, "{corrupt", { mode: 0o600 });
+    const corruptGen = await storeGeneration(path);
+    expect(logoutEpochOf(corruptGen)).toBeNull();
+    const recoveredCorruptGen = await updateStore(
+      corruptGen,
+      async () => ({ api_key: "hg_recovered_corrupt" }),
+      path,
+    );
+    const recoveredCorruptEpoch = logoutEpochOf(recoveredCorruptGen);
+    expect(recoveredCorruptEpoch).not.toBeNull();
+    expect(recoveredCorruptEpoch).not.toBe("initial");
+    expect(recoveredCorruptEpoch).not.toBe(recoveredEpoch);
+    expect(sameLogoutEpoch("absent", legacyGen)).toBe(false);
+    expect(sameLogoutEpoch(legacyGen, corruptGen)).toBe(false);
+    expect(sameLogoutEpoch("absent", recoveredGen)).toBe(false);
+    expect(sameLogoutEpoch(recoveredGen, recoveredCorruptGen)).toBe(false);
   });
 
   it("clearOAuth removes the matching OAuth grant while keeping a concurrent API key and leaves a replacement OAuth login intact", async () => {

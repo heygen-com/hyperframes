@@ -55,7 +55,7 @@ export default defineCommand({
       failCommand();
     }
 
-    const snapshot = await pinOAuthLoginId();
+    const snapshot = await runLogoutWrite(() => pinOAuthLoginId());
     if (keepApiKey && snapshot.kind !== "readable") {
       throw ErrInvalidStore(
         `unable to retain API key from unreadable or corrupt ${credentialPath()}`,
@@ -187,7 +187,12 @@ async function bestEffortRevokeRotated(
   const extraRefresh = changedToken(removed.refresh_token, alreadyRevoked?.refresh_token);
   const extraAccess = changedToken(removed.access_token, alreadyRevoked?.access_token);
   if (!extraRefresh && !extraAccess) return;
-  await bestEffortRevoke({ access_token: extraAccess ?? "", refresh_token: extraRefresh });
+  await bestEffortRevoke({
+    access_token: extraAccess ?? "",
+    refresh_token: extraRefresh,
+    client_id: removed.client_id,
+    token_endpoint: removed.token_endpoint,
+  });
 }
 
 function warnIfEnvCredentialActive(): void {
@@ -214,12 +219,13 @@ async function ensureConfirmed(yes: boolean, keepApiKey: boolean): Promise<boole
 async function bestEffortRevoke(oauth: OAuthTokens | undefined): Promise<void> {
   if (!oauth) return;
   try {
-    const { access_token, refresh_token } = oauth;
+    const { access_token, refresh_token, client_id, token_endpoint } = oauth;
+    const identity = { client_id, token_endpoint };
     if (refresh_token) {
-      await revokeTokens(refresh_token, { token_type_hint: "refresh_token" });
+      await revokeTokens(refresh_token, { token_type_hint: "refresh_token", oauth: identity });
     }
     if (access_token) {
-      await revokeTokens(access_token, { token_type_hint: "access_token" });
+      await revokeTokens(access_token, { token_type_hint: "access_token", oauth: identity });
     }
   } catch {
     /* Best-effort — never block local wipe on a network/IdP issue. */
