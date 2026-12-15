@@ -113,8 +113,19 @@ async function runLogoutWrite<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-function hasNewApiKey(current: ReadResult, priorApiKey: string | undefined): boolean {
-  return current.credentials.api_key !== undefined && current.credentials.api_key !== priorApiKey;
+function isNewOrAmbiguousApiKey(
+  current: ReadResult,
+  currentGen: string,
+  snapshot: Extract<LogoutSnapshot, { kind: "readable" }>,
+): boolean {
+  const key = current.credentials.api_key;
+  if (key === undefined) return false;
+  if (key !== snapshot.baselineApiKey) return true;
+  if (currentGen === snapshot.baselineKeyGen) return false;
+  if (snapshot.baselineApiKeyId !== undefined) {
+    return current.credentials.api_key_id !== snapshot.baselineApiKeyId;
+  }
+  return true;
 }
 
 function buildFullLogoutFence(expected: string, targetOAuth: OAuthTokens | undefined): StoreFence {
@@ -151,17 +162,18 @@ async function clearAllAfterRevoke(
     );
     return { keptConcurrentApiKey: false };
   }
-  const priorApiKey = snapshot.baselineApiKey;
   const fence = buildFullLogoutFence(snapshot.generation, targetOAuth);
   let keptConcurrentApiKey = false;
   let removedOAuth: OAuthTokens | undefined;
   await runLogoutWrite(() =>
     updateStore(
       fence,
-      async (read) => {
+      async (read, currentGen) => {
         const current = await read();
         if (current.credentials.oauth) removedOAuth = current.credentials.oauth;
-        if (current.source === "absent" || !hasNewApiKey(current, priorApiKey)) return null;
+        if (current.source === "absent" || !isNewOrAmbiguousApiKey(current, currentGen, snapshot)) {
+          return null;
+        }
         keptConcurrentApiKey = true;
         return current.credentials.oauth ? dropOAuth(current.credentials) : current.credentials;
       },

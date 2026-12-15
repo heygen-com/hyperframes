@@ -710,4 +710,15 @@ describe("auth login", () => {
       expectShown(console.error, "HeyGen rejected the API key.");
     });
   });
+
+  it("mints a fresh api_key_id on every verified API-key save even when the key text is unchanged", async () => {
+    await runLogin("hg_same_key_12345");
+    const firstId = (await readStore()).credentials.api_key_id;
+    expect(firstId).toBeTruthy();
+
+    await runLogin("hg_same_key_12345");
+    const secondId = (await readStore()).credentials.api_key_id;
+    expect(secondId).toBeTruthy();
+    expect(secondId).not.toBe(firstId);
+  });
 });

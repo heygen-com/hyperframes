@@ -28,6 +28,7 @@ import {
  *     one fenced `updateStore` rename.
  */
 
+import { randomUUID } from "node:crypto";
 import { defineCommand } from "../../utils/defineCommand.js";
 import { stdin as input } from "node:process";
 import {
@@ -353,7 +354,7 @@ async function runApiKeyLogin(inlineKey: string): Promise<void> {
     } catch {
       existing = {};
     }
-    const next: Credentials = { ...existing, api_key: key };
+    const next: Credentials = { ...existing, api_key: key, api_key_id: randomUUID() };
     if (isUserInfoEmpty(storedUser)) {
       delete next.user;
     } else {
