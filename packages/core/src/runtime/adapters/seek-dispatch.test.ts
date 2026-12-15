@@ -333,6 +333,33 @@ describe("seek-dispatch", () => {
       expect(isSeekCompletionBarrierActive()).toBe(false);
     });
 
+    it("releases a timed barrier before its deadline", async () => {
+      registerSeekCompletion(new Promise<void>(() => {}), "video-frame");
+      const barrier = waitForSeekCompletion({ timeoutMs: 60_000 });
+      await Promise.resolve();
+      dropPendingSeeks();
+      await expect(barrier).resolves.toBeUndefined();
+    });
+
+    it("returns a released barrier without waiting on the next composition's holds", async () => {
+      registerSeekCompletion(new Promise<void>(() => {}), "video-frame");
+      const barrier = waitForSeekCompletion();
+      await Promise.resolve();
+      dropPendingSeeks();
+      registerSeekCompletion(new Promise<void>(() => {}), "scene-window");
+      await expect(barrier).resolves.toBeUndefined();
+    });
+
+    it("returns a released barrier without the failure it saw before the drop", async () => {
+      registerSeekCompletion(Promise.reject(new Error("old composition")), "hf-seek");
+      await seekCompletionsSettled();
+      registerSeekCompletion(new Promise<void>(() => {}), "video-frame");
+      const barrier = waitForSeekCompletion();
+      await Promise.resolve();
+      dropPendingSeeks();
+      await expect(barrier).resolves.toBeUndefined();
+    });
+
     it("does not hand its failure or its last seek time to the next composition", async () => {
       registerSeekCompletion(Promise.reject(new Error("old composition")), "hf-seek");
       await seekCompletionsSettled();
