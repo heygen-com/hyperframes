@@ -2825,6 +2825,9 @@ export function initSandboxRuntimeModular(): void {
   // The src each clip loaded its length for; the document's timing listener (sourceLength.ts) keeps it, and runs first.
   const learned = new WeakMap<HTMLMediaElement, string>();
   const knowsLength = (el: HTMLMediaElement) => learned.get(el) === el.src;
+  // Matches sourceLength.ts so capture pages only enter the learned branch when a positive finite length was stored.
+  const hasMeasuredLength = (el: HTMLMediaElement) =>
+    Number.isFinite(el.duration) && el.duration > 0;
   const armLength = (el: HTMLMediaElement) => {
     if (
       learnsLength(el) &&
@@ -2839,7 +2842,7 @@ export function initSandboxRuntimeModular(): void {
   // A far clip can finish a load the parser started before its window was decided.
   const onMediaLoadedWhileFar = (event: Event) => {
     const el = event.currentTarget;
-    if (remembersLength(el) && !knowsLength(el)) {
+    if (remembersLength(el) && !knowsLength(el) && (loadsAhead || hasMeasuredLength(el))) {
       rememberSourceLength(el);
       learned.set(el, el.src);
       if (mediaNearPlayhead.get(el) === false) mediaNearPlayhead.delete(el);
@@ -2953,8 +2956,7 @@ export function initSandboxRuntimeModular(): void {
         !loadsAhead &&
         remembersLength(mediaEl) &&
         !knowsLength(mediaEl) &&
-        Number.isFinite(mediaEl.duration) &&
-        mediaEl.duration > 0
+        hasMeasuredLength(mediaEl)
       ) {
         rememberSourceLength(mediaEl);
         learned.set(mediaEl, mediaEl.src);

@@ -701,6 +701,51 @@ describe("runtime entry", () => {
       expect(resolveMediaElementDurationSeconds(later)).toBe(2);
     });
 
+    // fails without the fix: non-positive or non-finite metadata on a far capture clip entered the learned branch,
+    // clearing mediaNearPlayhead while storing nothing in sourceLength.ts, stranding Infinity/NaN clips or poisoning
+    // learned state for zero-duration clips.
+    it.each([
+      ["infinite", Number.POSITIVE_INFINITY],
+      ["invalid NaN", Number.NaN],
+      ["zero", 0],
+    ])(
+      "in a hidden capture page a far untrimmed clip reporting %s duration is released without poisoning learned state",
+      async (_label, badDuration) => {
+        spyLoad();
+        servePreview().setAttribute("content", STUDIO_PREVIEW_CAPTURE_MODE);
+        const clips = videos(mountRoot(), "0", "9");
+        for (const [i, clip] of clips.entries()) {
+          clip.removeAttribute("data-duration");
+          clip.setAttribute("src", `bad-${i}.mp4`);
+        }
+        const [, later] = clips as [HTMLVideoElement, HTMLVideoElement];
+
+        await evaluateRuntime();
+        expect(armed(later)).toEqual([false]);
+        expect(loadsOf(later)).toEqual([0]);
+
+        const srcWrites = new MutationObserver(() => {});
+        srcWrites.observe(later, { attributeFilter: ["src"] });
+        Object.defineProperty(later, "readyState", { value: 1, configurable: true });
+        Object.defineProperty(later, "duration", { value: badDuration, configurable: true });
+        later.dispatchEvent(new Event("loadedmetadata"));
+
+        expect(later.preload).toBe("none");
+        expect(loadsOf(later)).toEqual([1]);
+        expect(srcWrites.takeRecords()).toHaveLength(2);
+        expect(later.getAttribute("src")).toBe("bad-1.mp4");
+
+        // Subsequent valid metadata on the same clip must still be learned and released.
+        Object.defineProperty(later, "readyState", { value: 1, configurable: true });
+        Object.defineProperty(later, "duration", { value: 2, configurable: true });
+        later.dispatchEvent(new Event("loadedmetadata"));
+        expect(loadsOf(later)).toEqual([2]);
+        const { resolveMediaElementDurationSeconds } = await import("./playbackRate");
+        Object.defineProperty(later, "duration", { value: Number.NaN, configurable: true });
+        expect(resolveMediaElementDurationSeconds(later)).toBe(2);
+      },
+    );
+
     // fails without the fix: the far clip's length probe set preload without recording it, so a grade undo on that
     // clip read preload as an attribute it would drop and was refused while the length loaded.
     it("a grade undo on a far clip whose length is still loading applies in place", async () => {
