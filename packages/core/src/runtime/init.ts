@@ -4333,24 +4333,12 @@ export function initSandboxRuntimeModular(): void {
     postState(true);
   };
 
-  let lastGsapDiscoverSeek: {
-    time: number;
-    timeline: WeakRef<RuntimeTimelineLike>;
-    content: string;
-  } | null = null;
-  const gsapContentOf = (timeline: RuntimeTimelineLike) =>
-    `${compositionTimingRevision}:${timeline.getChildren?.(true, true, true).length ?? 0}`;
-  // GSAP's discover finds nothing new: re-seeking an unchanged timeline to where it stands redraws the same frame.
-  const gsapDiscoverSeekRepeats = (timeSeconds: number): boolean => {
-    const timeline = state.capturedTimeline;
-    return (
-      !!timeline &&
-      lastGsapDiscoverSeek?.time === timeSeconds &&
-      lastGsapDiscoverSeek.timeline.deref() === timeline &&
-      lastGsapDiscoverSeek.content === gsapContentOf(timeline) &&
-      Number(timeline.totalTime?.()) === timeSeconds
-    );
-  };
+  let lastGsapDiscoverSeek: { time: number; timeline: WeakRef<RuntimeTimelineLike> } | null = null;
+  // GSAP's discover finds nothing new: re-seeking the timeline to where it stands redraws the same frame.
+  const gsapDiscoverSeekRepeats = (timeSeconds: number): boolean =>
+    lastGsapDiscoverSeek?.time === timeSeconds &&
+    lastGsapDiscoverSeek.timeline.deref() === state.capturedTimeline &&
+    Number(state.capturedTimeline?.totalTime?.()) === timeSeconds;
 
   const runAdapters = (
     method: "discover" | "pause" | "play",
@@ -4375,15 +4363,11 @@ export function initSandboxRuntimeModular(): void {
           if (adapter.name === "gsap") {
             const timeline = state.capturedTimeline;
             lastGsapDiscoverSeek = timeline
-              ? {
-                  time: timeSeconds,
-                  timeline: new WeakRef(timeline),
-                  content: gsapContentOf(timeline),
-                }
+              ? { time: timeSeconds, timeline: new WeakRef(timeline) }
               : null;
           }
         } catch (err) {
-          lastGsapDiscoverSeek = null;
+          if (adapter.name === "gsap") lastGsapDiscoverSeek = null;
           // ignore seek bootstrap failures
           swallow("runtime.init.site9", err);
         }
@@ -5885,14 +5869,19 @@ export function initSandboxRuntimeModular(): void {
     timelinesBuiltListener = null;
   });
 
+  // Whatever a hold's build did to the timeline, the discovery on its release seeks it.
+  const holdRenderReady = () => {
+    window.__renderReady = false;
+    lastGsapDiscoverSeek = null;
+  };
   maybePublishRenderReady = () => {
     if (state.tornDown) return;
     if (!externalCompositionsReady) {
-      window.__renderReady = false;
+      holdRenderReady();
       return;
     }
     if (window.__hfTimelinesBuilding) {
-      window.__renderReady = false;
+      holdRenderReady();
       waitForTimelinesBuilt();
       return;
     }
@@ -5902,12 +5891,8 @@ export function initSandboxRuntimeModular(): void {
     // bootstrap discover. Discover is idempotent in every adapter, so a
     // second call here is cheap.
     runAdapters("discover", state.currentTime);
-    if (!isAdapterReadinessSettled()) {
-      window.__renderReady = false;
-      return;
-    }
-    if (!isBuildReadinessSettled()) {
-      window.__renderReady = false;
+    if (!isAdapterReadinessSettled() || !isBuildReadinessSettled()) {
+      holdRenderReady();
       return;
     }
     publishRenderReadyAfterTimelineBinding();

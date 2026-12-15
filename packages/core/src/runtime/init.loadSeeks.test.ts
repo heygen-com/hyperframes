@@ -50,21 +50,52 @@ it("redraws a setter-driven scene once on bind and once on its first discover, n
   expect(drawn.filter((time) => time === 0.001)).toHaveLength(2);
 });
 
-it("draws what a build hold adds at the current time once the hold releases", async () => {
-  vi.useFakeTimers();
-  document.body.innerHTML = ROOT;
-  let release = () => {};
-  window.__hf = {
-    ...window.__hf,
-    buildReady: { scene: new Promise<void>((done) => (release = done)) },
-  };
-  const target = { v: 0 };
-  const tl = gsap.timeline({ paused: true });
-  tl.to({}, { duration: 2 }, 0);
-  await boot(tl);
-  tl.set(target, { v: 7 }, 0);
-  release();
-  await vi.advanceTimersByTimeAsync(2_000);
-  expect(window.__renderReady).toBe(true);
-  expect(target.v).toBe(7);
-});
+it.each([
+  {
+    build: "adds a tween at the current time",
+    change: (tl: gsap.core.Timeline, target: { v: number }) => void tl.set(target, { v: 7 }, 0),
+    drawn: (tl: gsap.core.Timeline, target: { v: number }) => target.v === 7,
+  },
+  {
+    build: "rebuilds it with as many tweens",
+    change: (tl: gsap.core.Timeline, target: { v: number }) => {
+      tl.clear();
+      tl.to({}, { duration: 2 }, 0);
+      tl.set(target, { v: 7 }, 0);
+    },
+    drawn: (tl: gsap.core.Timeline, target: { v: number }) => target.v === 7,
+  },
+  {
+    build: "writes a tween's target directly",
+    change: (tl: gsap.core.Timeline, target: { v: number }) => void (target.v = 99),
+    drawn: (tl: gsap.core.Timeline, target: { v: number }) => target.v === 1,
+  },
+  {
+    build: "unpauses the timeline",
+    change: (tl: gsap.core.Timeline) => void tl.paused(false),
+    drawn: (tl: gsap.core.Timeline) => tl.paused(),
+  },
+])(
+  "redraws the timeline once a build hold releases when its build $build",
+  async ({ change, drawn }) => {
+    vi.useFakeTimers();
+    document.body.innerHTML = ROOT;
+    let release = () => {};
+    window.__hf = {
+      ...window.__hf,
+      buildReady: { scene: new Promise<void>((done) => (release = done)) },
+    };
+    const target = { v: 0 };
+    const tl = gsap.timeline({ paused: true });
+    tl.to({}, { duration: 2 }, 0);
+    tl.set(target, { v: 1 }, 0);
+    await boot(tl);
+    change(tl, target);
+    expect(window.__renderReady).not.toBe(true);
+    expect(drawn(tl, target)).toBe(false);
+    release();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(window.__renderReady).toBe(true);
+    expect(drawn(tl, target)).toBe(true);
+  },
+);
