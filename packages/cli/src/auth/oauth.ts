@@ -99,18 +99,12 @@ export interface AuthorizeFlowOptions {
   persist?: boolean;
   /** Asks the person before this sign-in replaces a different stored account. Absent: that sign-in is refused. */
   confirmAccountSwitch?: (from: string, to: string) => Promise<boolean>;
-  /** Store generation captured earlier by the caller; defaults to the generation when this flow starts. */
-  expectedGeneration?: string;
 }
 
 export interface AuthorizeFlowResult {
   tokens: OAuthTokens;
   /** The account these tokens belong to, read before anything was stored. */
   user: UserInfo;
-  /** The store's generation when the sign-in began: storing these tokens must expect it. */
-  started: string;
-  /** The stored OAuth login at flow start, so background refreshes of that same login do not abort commit. */
-  priorOAuth?: OAuthTokens;
 }
 
 export interface RefreshOptions {
@@ -201,7 +195,7 @@ export async function startAuthorizationCodeFlow(
     await loopback.close().catch(() => {});
   }
   const initial = await initialSnapshot;
-  const started = opts.expectedGeneration ?? initial.generation;
+  const started = initial.generation;
   const priorOAuth = initial.store?.credentials.oauth;
 
   const tokens = await exchangeCodeForTokens({
@@ -222,7 +216,7 @@ export async function startAuthorizationCodeFlow(
         signal: opts.signal,
         priorOAuth,
       });
-    return { tokens, user, started, ...(priorOAuth ? { priorOAuth } : {}) };
+    return { tokens, user };
   } catch (err) {
     // A login that was issued but not stored or returned is handed back.
     const { fetchImpl } = opts;

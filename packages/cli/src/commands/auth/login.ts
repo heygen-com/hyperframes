@@ -119,7 +119,8 @@ async function runDeviceLogin(deviceFlag: boolean): Promise<void> {
   const { trackAuthLoginStarted, trackAuthLoginCompleted, trackAuthLoginFailed, identifyUser } =
     await import("../../telemetry/index.js");
   trackAuthLoginStarted("device");
-  const { generation: started } = await readStoreSnapshotOrCorrupt();
+  const { generation: started, store } = await readStoreSnapshotOrCorrupt();
+  const priorOAuth = store?.credentials.oauth;
 
   let tokens: OAuthTokens | null;
   try {
@@ -146,7 +147,11 @@ async function runDeviceLogin(deviceFlag: boolean): Promise<void> {
   }
 
   try {
-    await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), started);
+    if (priorOAuth) {
+      await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), started, { priorOAuth });
+    } else {
+      await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), started);
+    }
   } catch (err) {
     await revokeDeviceTokens(tokens);
     trackAuthLoginFailed("device", "flow_error");

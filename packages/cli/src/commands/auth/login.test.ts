@@ -4,6 +4,7 @@ import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deleteStore, readStore } from "../../auth/store.js";
+import { persistVerifiedOAuthSession as realPersistVerifiedOAuthSession } from "../../auth/oauth.js";
 import { writeStore } from "../../auth/_test-utils.js";
 import { setupTempAuthEnv, type EnvFixture } from "../../auth/_test-utils.js";
 import { CliRuntimeError, registerRootExitRequester } from "../../utils/commandResult.js";
@@ -68,7 +69,10 @@ const deviceAuth = vi.hoisted(() => ({
     refresh_token: "device-rt",
     token_type: "Bearer",
   })),
-  persist: vi.fn(async () => {}),
+  persist: vi.fn(
+    async (..._args: Parameters<typeof realPersistVerifiedOAuthSession>): Promise<string> =>
+      "mock-login-id",
+  ),
   revoke: vi.fn(async () => {}),
 }));
 
@@ -545,6 +549,54 @@ describe("auth login", () => {
       expect.objectContaining({ token_type_hint: "refresh_token" }),
     );
     expect(telemetry.trackAuthLoginFailed).toHaveBeenCalledWith("device", "rejected");
+  });
+
+  it("saves a device re-sign-in over a saved OAuth login after a mid-flow refresh and rejects a competing login", async () => {
+    await writeStore({
+      oauth: { access_token: "old-at", refresh_token: "old-rt", login_id: "same-login" },
+    });
+    deviceAuth.start.mockImplementationOnce(async () => {
+      await writeStore({
+        oauth: {
+          access_token: "refreshed-at",
+          refresh_token: "rotated-rt",
+          login_id: "same-login",
+        },
+      });
+      return { access_token: "device-at", refresh_token: "device-rt", token_type: "Bearer" };
+    });
+    deviceAuth.persist.mockImplementationOnce((...args) =>
+      realPersistVerifiedOAuthSession(...args),
+    );
+
+    verifyState.user = { email: "device@example.com" };
+    await runCommand({ device: true });
+
+    expect(deviceAuth.revoke).not.toHaveBeenCalled();
+    expect((await readStore()).credentials.oauth?.access_token).toBe("device-at");
+
+    // Competing OAuth login during the device wait must still refuse and revoke the device tokens.
+    deviceAuth.start.mockImplementationOnce(async () => {
+      await writeStore({
+        oauth: {
+          access_token: "competing-at",
+          refresh_token: "competing-rt",
+          login_id: "other-login",
+        },
+      });
+      return {
+        access_token: "stale-device-at",
+        refresh_token: "stale-device-rt",
+        token_type: "Bearer",
+      };
+    });
+    deviceAuth.persist.mockImplementationOnce((...args) =>
+      realPersistVerifiedOAuthSession(...args),
+    );
+
+    await expect(runCommand({ device: true })).rejects.toThrow(CliRuntimeError);
+    expect(deviceAuth.revoke).toHaveBeenCalledTimes(2);
+    expect((await readStore()).credentials.oauth?.access_token).toBe("competing-at");
   });
 
   it("reports the account a browser login just signed in, not a host token in the environment", async () => {
