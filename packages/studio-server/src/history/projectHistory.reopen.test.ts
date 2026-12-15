@@ -295,21 +295,27 @@ describe("openProjectHistory: reopen, ownership, and budget", () => {
       "c.html": "c1",
     });
     await history.close();
-    // A file's change time is its ctime, which only the clock sets: the writes are spaced in real time.
-    const lastWriteAt = Date.now();
-    await pause(300);
+    // Only the clock sets ctime, so the window is placed from the writes' own times: a slow pause only widens a gap.
+    const fileTime = (name: string) => {
+      const { mtimeMs, ctimeMs } = statSync(join(projectDir, name));
+      return Math.max(mtimeMs, ctimeMs);
+    };
     write("a.html", "2");
-    await pause(300);
-    write("b.html", "2"); // 600 ms after the window's last write, but 300 ms after a.html: still the window's
-    await pause(700);
-    write("c.html", "2"); // 700 ms without a write: the window had ended
+    await pause(50);
+    write("b.html", "2");
+    const gap = fileTime("b.html") - fileTime("a.html");
+    const idleMs = 2 * gap;
+    await pause(idleMs + 50);
+    write("c.html", "2"); // more than idleMs without a write: the window had ended
+    // b.html is 2.5 gaps after the window's last write, past its limit, but one gap after a.html: still the window's
+    const lastWriteAt = fileTime("a.html") - 1.5 * gap;
     const closedWindow = {
       ...{ id: "turn-1", who: agent, label: "Turn", startedAt: 1, lastWriteAt },
       lastWriteFileTime: lastWriteAt,
     };
 
     const reopened = await open(projectDir, historyRoot, {
-      closedWindow: { ...closedWindow, idleMs: 400 },
+      closedWindow: { ...closedWindow, idleMs },
     });
     const [turn, outside] = reopened.list();
     expect([turn, outside].map((entry) => entry?.files.map((file) => file.path))).toEqual([
