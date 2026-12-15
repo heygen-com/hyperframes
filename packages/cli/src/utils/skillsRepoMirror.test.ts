@@ -48,6 +48,40 @@ function writeSkill(dir: string, ref: string): void {
   writeFileSync(join(dir, "skills", "hyperframes", "SKILL.md"), CONTENT(ref));
 }
 
+const gitHandlers: Record<string, (args: string[], cwd: string) => string> = {
+  clone: (args) => {
+    const staging = args[args.length - 1]!;
+    mkdirSync(join(staging, ".git"), { recursive: true });
+    state.currentRef = args[args.indexOf("--branch") + 1]!;
+    writeSkill(staging, state.currentRef);
+    return "";
+  },
+  "sparse-checkout": (_args, cwd) => {
+    mkdirSync(join(cwd, "skills"), { recursive: true });
+    return "";
+  },
+  remote: (args) => {
+    if (args[1] === "set-url") state.origin = args[3]!;
+    return `${state.origin}\n`;
+  },
+  fetch: (args) => {
+    state.fetchedRef = refOf(args[args.length - 1]!);
+    return "";
+  },
+  checkout: (args, cwd) => {
+    const target = args[args.length - 1]!;
+    state.currentRef = target === "FETCH_HEAD" ? state.fetchedRef : refOf(target);
+    writeSkill(cwd, state.currentRef);
+    return "";
+  },
+  "rev-parse": (args) => {
+    const what = args[1]!;
+    if (what === "HEAD") return `${shaOf(state.divergeHead ? "v2" : state.currentRef)}\n`;
+    if (what === "FETCH_HEAD") return `${shaOf(state.fetchedRef)}\n`;
+    return `${shaOf(refOf(what))}\n`;
+  },
+};
+
 vi.mock("node:child_process", () => ({
   execFile: vi.fn(),
   execFileSync: vi.fn((command: string, args: string[], opts?: { cwd?: string }) => {
@@ -56,40 +90,8 @@ vi.mock("node:child_process", () => ({
     if (state.failOn && args.join(" ").includes(state.failOn)) {
       throw Object.assign(new Error("git failed"), { stderr: "fatal: nope" });
     }
-    const [git0] = args;
-    const cwd = opts?.cwd ?? "";
-    if (git0 === "clone") {
-      const staging = args[args.length - 1]!;
-      mkdirSync(join(staging, ".git"), { recursive: true });
-      state.currentRef = args[args.indexOf("--branch") + 1]!;
-      writeSkill(staging, state.currentRef);
-      return "";
-    }
-    if (git0 === "sparse-checkout") {
-      mkdirSync(join(cwd, "skills"), { recursive: true });
-      return "";
-    }
-    if (git0 === "remote") {
-      if (args[1] === "set-url") state.origin = args[3]!;
-      return `${state.origin}\n`;
-    }
-    if (git0 === "fetch") {
-      state.fetchedRef = refOf(args[args.length - 1]!);
-      return "";
-    }
-    if (git0 === "checkout") {
-      const target = args[args.length - 1]!;
-      state.currentRef = target === "FETCH_HEAD" ? state.fetchedRef : refOf(target);
-      writeSkill(cwd, state.currentRef);
-      return "";
-    }
-    if (git0 === "rev-parse") {
-      const what = args[1]!;
-      if (what === "HEAD") return `${shaOf(state.divergeHead ? "v2" : state.currentRef)}\n`;
-      if (what === "FETCH_HEAD") return `${shaOf(state.fetchedRef)}\n`;
-      return `${shaOf(refOf(what))}\n`;
-    }
-    return "";
+    const handler = gitHandlers[args[0]!];
+    return handler ? handler(args, opts?.cwd ?? "") : "";
   }),
 }));
 
@@ -266,23 +268,30 @@ describe("ensureSkillsRepoMirror", () => {
   // An existing checkout is git metadata (config, hooks) plus skill bytes that
   // feed global agent instructions: a cache the core policy refuses must not be
   // consumed — and must not reach git at all.
-  it("refuses an existing checkout another account can write to, without running git", async () => {
-    const { ensureSkillsRepoMirror } = await load();
-    seedCheckout("main");
-    chmodSync(join(mirrorDir, "skills", "hyperframes", "SKILL.md"), 0o666);
-    state.calls = [];
+  it.skipIf(process.platform === "win32")(
+    "refuses an existing checkout another account can write to, without running git",
+    async () => {
+      const { ensureSkillsRepoMirror } = await load();
+      seedCheckout("main");
+      chmodSync(join(mirrorDir, "skills", "hyperframes", "SKILL.md"), 0o666);
+      state.calls = [];
 
-    expect(ensureSkillsRepoMirror({ url, ref: "main" })).toBeNull();
-    expect(state.calls).toEqual([]);
-  });
+      expect(ensureSkillsRepoMirror({ url, ref: "main" })).toBeNull();
+      expect(state.calls).toEqual([]);
+    },
+  );
 
-  it("refuses a cold build into a cache root another account can write to", async () => {
-    const { ensureSkillsRepoMirror } = await load();
-    chmodSync(cacheRoot, 0o777);
+  // Windows chmod only toggles the read-only bit, so POSIX group/world write cannot be modelled.
+  it.skipIf(process.platform === "win32")(
+    "refuses a cold build into a cache root another account can write to",
+    async () => {
+      const { ensureSkillsRepoMirror } = await load();
+      chmodSync(cacheRoot, 0o777);
 
-    expect(ensureSkillsRepoMirror({ url, ref: "main" })).toBeNull();
-    expect(state.calls).toEqual([]);
-  });
+      expect(ensureSkillsRepoMirror({ url, ref: "main" })).toBeNull();
+      expect(state.calls).toEqual([]);
+    },
+  );
 });
 
 describe("publishedSkillNames", () => {

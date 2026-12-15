@@ -7,42 +7,27 @@ import { dirname, join, resolve, sep } from "node:path";
 import {
   ensurePrivateCacheDir,
   foreignWritableTree,
-  hyperframesCacheDir,
   trustedCacheRoot,
 } from "@hyperframes/core/cache-dir";
 import { copyDirSync } from "./copyDir.js";
+import { isSkillsRepoMirrorPath, skillsRepoMirrorDir } from "./skillsManifest.js";
 
-const MIRROR_FORMAT = "1";
+export { isSkillsRepoMirrorPath };
 
 const SPARSE_PATH = "skills";
 const GIT_TIMEOUT_MS = 300_000;
 
-// Only abandoned snapshots go: an install reads its own for seconds.
 const SNAPSHOT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 // Both reach the filesystem or a git argv: no flags, no `ext::`, no `../`.
 const PLAIN_REF = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 const COMMIT_SHA = /^[0-9a-f]{7,64}$/i;
 
-// `HYPERFRAMES_SKILLS_MIRROR=0` restores the plain URL clone, for diagnosis.
 const DISABLE_ENV = "HYPERFRAMES_SKILLS_MIRROR";
 
 export interface SkillsRepoMirror {
   dir: string;
   created: boolean;
-}
-
-/** Root of the git checkout and its snapshots. */
-export function skillsRepoMirrorDir(): string {
-  return hyperframesCacheDir("skills-repo", MIRROR_FORMAT);
-}
-
-/** Lock attribution: an install from this tree is ours, whatever slug it lacks. */
-export function isSkillsRepoMirrorPath(path: string | undefined): boolean {
-  if (!path) return false;
-  const candidate = resolve(path);
-  const dir = resolve(skillsRepoMirrorDir());
-  return candidate === dir || candidate.startsWith(dir + sep);
 }
 
 /** The snapshot to install `ref` from; null leaves the caller on the URL clone. */

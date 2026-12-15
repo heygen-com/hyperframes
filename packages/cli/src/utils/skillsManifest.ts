@@ -22,7 +22,6 @@ import { rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
-import { isSkillsRepoMirrorPath } from "./skillsRepoMirror.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -600,6 +599,24 @@ function readSkillLock(path: string): SkillLock | null {
     // No lock (or unreadable / not JSON) → we can't attribute, so report none.
     return null;
   }
+}
+
+// Same rule as @hyperframes/core/cache-dir's hyperframesCacheDir; spelled out
+// because `node scripts/clawhub-*.mjs` loads this file with no build step.
+const SKILLS_REPO_MIRROR_FORMAT = "1";
+
+export function skillsRepoMirrorDir(): string {
+  const named = process.env["HYPERFRAMES_CACHE_DIR"];
+  const root = named ? resolve(named) : join(homedir(), ".cache", "hyperframes");
+  return join(root, "skills-repo", SKILLS_REPO_MIRROR_FORMAT);
+}
+
+/** Lock attribution: an install from this tree is ours, whatever slug it lacks. */
+export function isSkillsRepoMirrorPath(path: string | undefined): boolean {
+  if (!path) return false;
+  const candidate = resolve(path);
+  const dir = resolve(skillsRepoMirrorDir());
+  return candidate === dir || candidate.startsWith(dir + sep);
 }
 
 /**

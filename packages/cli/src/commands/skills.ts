@@ -338,30 +338,40 @@ async function installSkills(
 
 async function addFromSources(
   selection: SkillSelection,
-  { ref, strict }: { ref: string; strict?: boolean },
+  opts: { ref: string; strict?: boolean },
 ): Promise<string[]> {
   const justInstalled: string[] = selection === "*" ? [] : [...selection];
-  // stderr (via diag): installSkills runs on the `skills update --json` path before
-  // its JSON envelope is written to stdout — progress here must not corrupt it.
   for (const source of SOURCES) {
-    diag.notice();
-    diag.notice(c.bold(`Installing ${source.name} skills...`));
-    diag.notice();
-    const mirror = ensureSkillsRepoMirror({ url: source.url, ref });
-    try {
-      await runSkillsAdd(
-        ref === "main" ? source.url : `${source.url}#${ref}`,
-        selection,
-        mirror?.dir,
-      );
-    } catch (err) {
-      if (strict) throw err instanceof Error ? err : new Error(String(err));
-      // warn, not notice: this is a non-fatal skip after a caught install error.
-      diag.warn(c.dim(`${source.name} skills skipped`));
-    }
-    if (selection === "*") justInstalled.push(...publishedSkillNames(mirror?.dir));
+    const published = await installSourceSkills(source, selection, opts);
+    if (selection === "*") justInstalled.push(...published);
   }
   return justInstalled;
+}
+
+async function installSourceSkills(
+  source: (typeof SOURCES)[number],
+  safeSelection: SkillSelection,
+  opts: { strict?: boolean; ref: string },
+): Promise<string[]> {
+  const { ref } = opts;
+  diag.notice();
+  diag.notice(c.bold(`Installing ${source.name} skills...`));
+  diag.notice();
+  const mirror = ensureSkillsRepoMirror({ url: source.url, ref });
+  // stderr (via diag): installSkills runs on the `skills update --json` path before
+  // its JSON envelope is written to stdout — progress here must not corrupt it.
+  try {
+    await runSkillsAdd(
+      ref === "main" ? source.url : `${source.url}#${ref}`,
+      safeSelection,
+      mirror?.dir,
+    );
+  } catch (err) {
+    if (opts.strict) throw err instanceof Error ? err : new Error(String(err));
+    // warn, not notice: this is a non-fatal skip after a caught install error.
+    diag.warn(c.dim(`${source.name} skills skipped`));
+  }
+  return publishedSkillNames(mirror?.dir);
 }
 
 // ── targeted install engine ───────────────────────────────────────────────────────────────────
