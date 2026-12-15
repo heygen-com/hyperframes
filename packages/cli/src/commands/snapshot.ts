@@ -18,6 +18,8 @@ import type { Page } from "puppeteer-core";
 import { reportArtifacts } from "../utils/toolContext.js";
 import { withProjectLock } from "../utils/projectLock.js";
 import {
+  parseFrameSelection,
+  type FrameSelection,
   parseSnapshotAt,
   parseSnapshotFrames,
   parseSnapshotRange,
@@ -1050,6 +1052,7 @@ async function captureSnapshotsFrom(
     composition?: string;
     timeout?: number;
     at?: number[];
+    selection?: FrameSelection;
     outputDir?: string;
     angle?: Camera;
     includeEnd?: boolean;
@@ -1122,7 +1125,7 @@ async function captureSnapshotsFrom(
       console.warn(`   ${c.warn("⚠")} ${terminalText(swallowed)}`);
     }
     server = await serveCapturePage(serveDir, html, opts.autoProxy);
-    const fps = compositionFps(html);
+    const fps = opts.selection?.fps ?? compositionFps(html);
     const heldVideoIds = localVideoRenderIds(html);
     const heldProbes = new Map<string, Promise<HeldVideoProbe>>();
     const heldHints = await heldVideoHints(serveDir, localVideos(html), heldProbes);
@@ -1196,6 +1199,15 @@ async function captureSnapshotsFrom(
         return 0;
       });
 
+      // Validate the whole request before clearing any previous snapshots.
+      if (opts.selection) {
+        if (!Number.isFinite(duration) || duration <= 0)
+          throw new Error("--at-frame needs a composition with a positive duration");
+        const outside = opts.selection.samples.find(({ time }) => time >= duration);
+        if (outside)
+          throw new Error(`Frame ${outside.frame} is outside the ${duration}s composition`);
+      }
+
       const staticPage =
         duration <= 0 &&
         (await page.evaluate(() => !document.querySelector("[data-composition-id]")));
@@ -1247,8 +1259,8 @@ async function captureSnapshotsFrom(
             }
           : computeSnapshotTimes(duration, {
               frames: numFrames,
-              at: opts.at ?? stillAt,
-              includeEnd: opts.includeEnd,
+              at: opts.selection?.samples.map(({ time }) => time) ?? opts.at ?? stillAt,
+              includeEnd: opts.selection ? false : opts.includeEnd,
             });
       if (range)
         log(
@@ -1563,9 +1575,10 @@ async function captureSnapshotsFrom(
         await recaptureSnapshotComposite(page);
 
         const timeLabel = formatSnapshotTimestamp(time);
+        const number = opts.selection?.samples[i]?.frame ?? i;
         const slot = opts.keep
           ? `at-${timeLabel}`
-          : `${String(i).padStart(2, "0")}-at-${timeLabel}`;
+          : `${String(number).padStart(2, "0")}-at-${timeLabel}`;
         const reviewFrame = reviewList?.[i];
         const filename = reviewFrame
           ? reviewFrame.file
@@ -1712,6 +1725,7 @@ async function captureSnapshotsFrom(
 
   return {
     paths: savedPaths,
+    selection: opts.selection,
     cleared: replaced,
     warnings,
     unreadVideoFrames,
@@ -1732,6 +1746,7 @@ async function captureSnapshotsFrom(
 }
 
 interface CapturedSnapshots {
+  selection?: FrameSelection;
   /** Project-relative where possible, as printed. */
   paths: string[];
   /** Stills of an earlier run this one removed from the folder before capturing. */
@@ -1872,7 +1887,10 @@ function envelopeFrames(projectDir: string, captured: CapturedSnapshots) {
         role: frame.role,
         label: frame.label,
       }))
-    : captured.paths.map((path) => ({ path: resolve(projectDir, path), time: timeFromName(path) }));
+    : captured.paths.map((path, index) => ({
+        path: resolve(projectDir, path),
+        ...(captured.selection?.samples[index] ?? { time: timeFromName(path) }),
+      }));
 }
 
 function timeFromName(path: string): number | null {
@@ -1934,8 +1952,15 @@ export default defineCommand({
     },
     frames: {
       type: "string",
-      description: "Number of evenly-spaced frames to capture",
-      default: "5",
+      description: "Number of evenly-spaced frames to capture (default: 5)",
+    },
+    "at-frame": {
+      type: "string",
+      description: "Zero-based frame numbers at --fps, e.g. 100,101,102. No end frame is added.",
+    },
+    fps: {
+      type: "string",
+      description: "Frame rate for --at-frame, as an integer or fraction (e.g. 30000/1001)",
     },
     at: {
       type: "string",
@@ -2034,6 +2059,19 @@ export default defineCommand({
     };
     if ([args.at, args.range, args.composition].filter((value) => value !== undefined).length > 1)
       throw new CliUsageError("Use only one of --at, --range, or --composition");
+    const requested = args["at-frame"];
+    if (requested === undefined && args.fps !== undefined)
+      throw new CliUsageError("--fps requires --at-frame");
+    if (requested !== undefined) {
+      const clash = (["at", "range", "composition", "frames", "review", "keep"] as const).find(
+        (flag) => args[flag] !== undefined && args[flag] !== false,
+      );
+      if (clash) throw new CliUsageError(`--at-frame cannot be combined with --${clash}`);
+    }
+    const selection =
+      requested === undefined
+        ? undefined
+        : parseFrameSelection(String(requested), String(args.fps ?? ""));
     const reviewMode = args.review === true;
     if (reviewMode) {
       const clash = (["at", "range", "zoom", "keep", "against"] as const).find(
@@ -2096,9 +2134,11 @@ export default defineCommand({
 
     const label = reviewMode
       ? "review frames (beats, seams, phone)"
-      : atTimestamps
-        ? `${atTimestamps.length} frames at [${atTimestamps.map(formatSnapshotTimestamp).join(", ")}]`
-        : `${frames} frames`;
+      : selection
+        ? `frames [${selection.samples.map(({ frame }) => frame).join(", ")}] at ${args.fps} fps`
+        : atTimestamps
+          ? `${atTimestamps.length} frames at [${atTimestamps.map(formatSnapshotTimestamp).join(", ")}]`
+          : `${frames} frames`;
     const angleLabel =
       camera && (camera.yaw !== 0 || camera.pitch !== 0)
         ? ` ${c.dim(`(angle yaw ${camera.yaw}° pitch ${camera.pitch}°)`)}`
@@ -2123,6 +2163,7 @@ export default defineCommand({
           composition,
           timeout,
           at: atTimestamps,
+          selection,
           outputDir: snapshotDir,
           angle: camera,
           includeEnd: args.end !== false,

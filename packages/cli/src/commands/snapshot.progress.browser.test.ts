@@ -1,14 +1,14 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import snapshotCommand from "./snapshot.js";
 
 const root = mkdtempSync(join(tmpdir(), "hf-snapshot-progress-"));
 
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-it("prints a progress line on stderr as each frame starts, and keeps stdout one --json envelope", async () => {
+beforeAll(() => {
   writeFileSync(
     join(root, "index.html"),
     `<!doctype html><html><body style="margin:0;background:#000">
@@ -17,6 +17,9 @@ it("prints a progress line on stderr as each frame starts, and keeps stdout one 
   window.__timelines = { main: { pause() {}, time() { return 0; }, duration() { return 5; }, seek() {} } };
 </script></body></html>`,
   );
+});
+
+it("prints a progress line on stderr as each frame starts, and keeps stdout one --json envelope", async () => {
   const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
   const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
@@ -42,6 +45,40 @@ it("prints a progress line on stderr as each frame starts, and keeps stdout one 
     ]);
     expect(log).toHaveBeenCalledTimes(1);
     expect(JSON.parse(String(log.mock.calls[0]?.[0])).frames).toHaveLength(2);
+  } finally {
+    vi.restoreAllMocks();
+  }
+}, 120_000);
+
+it("retains frame numbers and exact times in JSON, and validates the whole set before clearing", async () => {
+  const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  const output = join(root, "numbered");
+  const run = (list: string, fps: string) =>
+    snapshotCommand.run?.({
+      args: {
+        dir: root,
+        "at-frame": list,
+        fps,
+        json: true,
+        output,
+        describe: "false",
+        "browser-gpu": false,
+      },
+    } as never);
+  try {
+    await run("101,0,101", "30000/1001");
+    const first = join(output, "frame-101-at-3.37s.png");
+    expect(JSON.parse(String(log.mock.calls[0]?.[0])).frames).toEqual([
+      { frame: 101, time: 101101 / 30000, path: first },
+      { frame: 0, time: 0, path: join(output, "frame-00-at-0s.png") },
+    ]);
+    const saved = readFileSync(first);
+    log.mockClear();
+    await expect(run("12,150", "30")).rejects.toMatchObject({ name: "CliRuntimeError" });
+    expect(JSON.parse(String(log.mock.calls[0]?.[0])).error.message).toContain("Frame 150");
+    expect(readFileSync(first)).toEqual(saved);
   } finally {
     vi.restoreAllMocks();
   }

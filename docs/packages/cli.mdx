@@ -1752,6 +1752,7 @@ scene's footage separate without requiring you to rename those IDs across files.
 
 ```bash
 npx hyperframes snapshot my-project --at 2.9,10.4,18.7
+npx hyperframes snapshot my-project --at-frame 100,101,102 --fps 30000/1001
 npx hyperframes snapshot my-project --frames 10
 npx hyperframes snapshot my-project --zoom '#headline'
 npx hyperframes snapshot my-project --at 1.5,4.3 --against ref.mp4
@@ -1771,6 +1772,8 @@ npx hyperframes snapshot my-project/boards/plan.html
 | Flag                    | Description                                                                                                                                                        |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `--at`                  | Timestamps in seconds, comma-separated (`3.0,10.5,18.0`)                                                                                                           |
+| `--at-frame <list>`     | Zero-based frame numbers at the supplied frame rate, up to 100 entries. No extra end frame.                                                                         |
+| `--fps <rate>`          | Required with `--at-frame`. Use an integer or fraction, for example `30000/1001` for 29.97 fps.                                                                     |
 | `--frames`              | Evenly spaced frames instead (default 5)                                                                                                                            |
 | `--range <start,end>`   | Spread `--frames` across this interval only, in root-timeline seconds, with no end-of-timeline frame added                                                          |
 | `--composition <id>`    | Spread `--frames` across the visible interval of the element with this `data-composition-id`. Use one of `--at`, `--range` or `--composition`.                      |
@@ -1787,6 +1790,14 @@ npx hyperframes snapshot my-project/boards/plan.html
 | `--describe`            | Off by default. Sends each frame to Gemini and writes `descriptions.md`. Needs `GEMINI_API_KEY` or `GOOGLE_API_KEY`. A bare `--describe` uses the default prompt; `--describe "<question>"` asks your own. Put the project directory before a bare `--describe`. |
 | `--timeout`             | Ms to wait for the runtime (default 5000)                                                                                                                           |
 | `--browser-gpu`, `--proxy` | Same meaning as on [`check`](#check)                                                                                                                             |
+
+To inspect a cut, use the frame rate of the render you are reviewing. The
+example above seeks to frames 100, 101 and 102 in order. Each PNG name
+starts with its frame number, such as `frame-101-at-3.37s.png`. The JSON
+entry includes `frame` and the unrounded seek time in seconds. Repeated
+numbers are captured once. A frame at or past the end cancels the whole
+request before earlier stills are cleared. Use this mode separately from
+`--at`, `--range`, `--composition`, `--frames`, `--review` and `--keep`.
 
 Each snapshot is a 1920×1080 PNG taken by bundling the project, serving it,
 launching headless Chrome, and seeking. Useful for visual verification while

@@ -1846,3 +1846,21 @@ it.skipIf(process.platform === "win32")(
     }
   },
 );
+
+describe("snapshot frame selector usage", () => {
+  it.each(["at", "range", "composition", "review", "frames", "keep"])(
+    "rejects --at-frame with --%s before opening a project",
+    async (flag) => {
+      await expect(
+        snapshotCommand.run?.({
+          args: { "at-frame": "2", fps: "24", [flag]: "1" },
+        } as never),
+      ).rejects.toThrow(`--at-frame cannot be combined with --${flag}`);
+    },
+  );
+  it("rejects an unused frame rate", async () => {
+    await expect(snapshotCommand.run?.({ args: { fps: "24" } } as never)).rejects.toThrow(
+      "--fps requires --at-frame",
+    );
+  });
+});

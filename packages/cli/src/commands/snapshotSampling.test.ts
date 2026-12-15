@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  parseFrameSelection,
   parseSnapshotFrames,
   parseSnapshotRange,
   sampleSnapshotRange,
@@ -38,5 +39,31 @@ describe("snapshot scoped sampling", () => {
     expect(resolveSnapshotCompositionRange(h, {}, "intro", 10)).toEqual([2, 10]);
     expect(() => resolveSnapshotCompositionRange(h, {}, "absent", 10)).toThrow();
     expect(() => resolveSnapshotCompositionRange(h + h, {}, "intro", 10)).toThrow();
+  });
+});
+
+describe("snapshot frame numbers", () => {
+  it("preserves the requested order and exact fractional timestamps", () => {
+    expect(parseFrameSelection("101, 0,100,101", "30000/1001").samples).toEqual([
+      { frame: 101, time: 101101 / 30000 },
+      { frame: 0, time: 0 },
+      { frame: 100, time: 100100 / 30000 },
+    ]);
+    expect(parseFrameSelection("24", "24").samples).toEqual([{ frame: 24, time: 1 }]);
+  });
+  it("rejects malformed lists and invalid rates before capture", () => {
+    for (const list of [
+      "",
+      "1,",
+      "1,,2",
+      "-1",
+      "0.5",
+      "1e2",
+      "9007199254740992",
+      Array(101).fill("0").join(","),
+    ])
+      expect(() => parseFrameSelection(list, "30")).toThrow(/--at-frame/);
+    for (const fps of ["", "0", "1/0", "29.97", "241"])
+      expect(() => parseFrameSelection("0", fps)).toThrow(/--fps/);
   });
 });
