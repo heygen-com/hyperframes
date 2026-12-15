@@ -469,29 +469,40 @@ test("the BuildKit builder skips its end-of-job removal, which only GitHub-hoste
     assert.match(String(runsOn), /^(ubuntu|windows|macos)-/, `${id} runs on a discarded runner`);
 });
 
-// fails without the fix: 16 non-producer jobs in ci.yml downloaded all 224 LFS files (~13-34s each).
-test("ci.yml skips full LFS checkouts outside producer-source-tests and pulls only Engine's HDR PNG", () => {
+// fails without the fix: ci.yml downloaded all 224 LFS files (650 MB), mostly output goldens.
+test("ci.yml skips full LFS checkouts everywhere and pulls only needed Engine and Producer fixtures", () => {
   const jobs = load(join(workflowsDir, "ci.yml")).jobs;
-  for (const [name, job] of Object.entries(jobs)) {
-    if (name === "producer-source-tests") continue;
-    for (const step of job.steps ?? []) {
-      if (String(step.uses ?? "").startsWith("actions/checkout@")) {
-        assert.notEqual(
-          step.with?.lfs,
-          true,
-          `${name} must not download all 224 LFS files on checkout`,
-        );
-      }
-    }
-  }
-  const enginePull = jobs["test-engine"].steps.find((step) =>
-    String(step.run ?? "").includes("git lfs pull"),
-  );
-  assert.ok(enginePull, "test-engine must selectively pull Engine's single HDR PNG");
+  const fullLfsJobs = Object.entries(jobs)
+    .filter(([, job]) =>
+      (job.steps ?? []).some(
+        (step) =>
+          String(step.uses ?? "").startsWith("actions/checkout@") && step.with?.lfs === true,
+      ),
+    )
+    .map(([name]) => name);
+  assert.deepEqual(fullLfsJobs, [], "no ci.yml job may download all 224 LFS files on checkout");
+
+  const lfsPullCommand = (jobName) =>
+    jobs[jobName].steps.find((step) => String(step.run ?? "").includes("git lfs pull"))?.run ?? "";
   assert.match(
-    String(enginePull.run ?? ""),
+    lfsPullCommand("test-engine"),
     /--include="packages\/producer\/tests\/hdr-regression\/src\/hdr-photo-pq\.png"/,
   );
+  const producerPull = lfsPullCommand("producer-source-tests");
+  assert.match(producerPull, /--include="packages\/producer\/tests\/\*\*"/);
+  assert.match(producerPull, /--exclude="packages\/producer\/tests\/\*\*\/output\/\*\*"/);
+});
+
+// fails without the fix: test-cli ran 3 shards (322-338 s) and dominated the CI critical path.
+test("ci.yml shards test-cli 4-way so CLI tests stay off the CI critical path", () => {
+  const job = load(join(workflowsDir, "ci.yml")).jobs["test-cli"];
+  assert.deepEqual(job.strategy.matrix.shard, [1, 2, 3, 4]);
+  assert.match(String(job.name ?? ""), /\/4\)$/);
+  const runStep = job.steps.find((step) =>
+    String(step.run ?? "").includes("bun run --filter '@hyperframes/cli' test"),
+  );
+  assert.ok(runStep, "test-cli must run @hyperframes/cli tests");
+  assert.match(String(runStep.run ?? ""), /--shard=\$\{\{ matrix\.shard \}\}\/4/);
 });
 
 // fails without the fix: each Windows job spent 15-40 s updating Defender's signatures before checking out.
