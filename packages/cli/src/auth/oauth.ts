@@ -45,8 +45,7 @@ import { startLoopback } from "./loopback.js";
 import { openBrowser } from "./browser.js";
 import { scrubCredentials } from "./scrub.js";
 import { ACCOUNT_REQUEST_TIMEOUT_MS, AuthClient, type UserInfo } from "./client.js";
-import type { ResolvedCredential } from "./resolver.js";
-import { currentFileOwner, profileFor, userDisplayName, withUserInfo } from "./user.js";
+import { userDisplayName, withUserInfo } from "./user.js";
 import { credentialPath } from "./paths.js";
 import { explainNetworkFailure } from "../utils/networkFailure.js";
 import {
@@ -251,67 +250,23 @@ async function accountToStore(tokens: OAuthTokens, opts: AuthorizeFlowOptions): 
       `HeyGen could not confirm the account for this sign-in, so nothing was saved. ${(err as Error).message}`,
     );
   }
-  const current = await currentAccount(opts.fetchImpl);
-  if (current === "none") return user;
-  if (current !== "unknown" && sameAccount(current, user)) return user;
-  await confirmSwitch(current, toStoredUserInfo(user), opts.confirmAccountSwitch);
-  return user;
-}
-
-async function confirmSwitch(
-  current: StoredUserInfo | "unknown",
-  next: StoredUserInfo,
-  confirm: AuthorizeFlowOptions["confirmAccountSwitch"],
-): Promise<void> {
-  const to = userDisplayName(next) ?? "(unknown user)";
-  if (current === "unknown") {
-    if (await confirm?.("an unknown account", to)) return;
-    throw new Error(
-      `This computer has a saved login whose account could not be confirmed, so the sign-in for ${to} was not saved and that login was kept. Run \`hyperframes auth login\` again in a terminal to confirm the switch.`,
-    );
-  }
-  const from = userDisplayName(current) ?? "(unknown user)";
-  if (await confirm?.(from, to)) return;
+  const stored = await storedAccount();
+  if (!stored || sameAccount(stored, user)) return user;
+  const from = userDisplayName(stored) ?? "(unknown user)";
+  const to = userDisplayName(toStoredUserInfo(user)) ?? "(unknown user)";
+  if (await opts.confirmAccountSwitch?.(from, to)) return user;
   throw new Error(
     `This sign-in is for ${to}, but this computer is signed in as ${from}, and that login was kept. To switch accounts, run \`hyperframes auth logout\` and then \`hyperframes auth login\`.`,
   );
 }
 
-/** The saved credential's account: its owned profile, else what the API says; "unknown" when neither answers. */
-async function currentAccount(
-  fetchImpl?: typeof fetch,
-): Promise<StoredUserInfo | "none" | "unknown"> {
-  const credentials = await readStore().then(
-    (store) => store.credentials,
-    (): Credentials => ({}),
+/** Any saved profile with a name, owned or not: only a guard here, never shown as the current account. */
+async function storedAccount(): Promise<StoredUserInfo | undefined> {
+  const user = await readStore().then(
+    ({ credentials }) => credentials.user,
+    () => undefined,
   );
-  if (!credentials.oauth && !credentials.api_key) return "none";
-  const owned = named(profileFor(credentials, currentFileOwner(credentials)));
-  return owned ?? named(await liveAccount(credentials, fetchImpl)) ?? "unknown";
-}
-
-function named(user: StoredUserInfo | null | undefined): StoredUserInfo | undefined {
   return user?.username || user?.email ? user : undefined;
-}
-
-async function liveAccount(
-  credentials: Credentials,
-  fetchImpl?: typeof fetch,
-): Promise<StoredUserInfo | undefined> {
-  const credential: ResolvedCredential = credentials.oauth
-    ? {
-        type: "oauth",
-        access_token: credentials.oauth.access_token,
-        source: "file_json",
-        refreshable: false,
-      }
-    : { type: "api_key", key: credentials.api_key ?? "", source: "file_json" };
-  try {
-    return toStoredUserInfo(await new AuthClient({ fetchImpl }).getCurrentUser(credential));
-  } catch {
-    // A refused or unreachable check leaves the account unknown, which asks before switching.
-    return undefined;
-  }
 }
 
 function sameAccount(stored: StoredUserInfo, fresh: UserInfo): boolean {
@@ -934,6 +889,7 @@ async function persistOAuth(
           ? {
               ...existing.oauth,
               ...tokens,
+              expires_at: tokens.expires_at,
               ...oauthIdentity(),
               login_id: existing.oauth?.login_id ?? randomUUID(),
             }

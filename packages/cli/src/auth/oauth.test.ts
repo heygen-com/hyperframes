@@ -303,6 +303,26 @@ describe("auth/oauth", () => {
       expect(credentials.oauth?.refresh_token).toBe("keep_me_rt");
     });
 
+    // fails without the fix: the new access token was saved with the old one's past expiry.
+    it("saves no expiry for a refreshed token whose reply gives none, keeping the refresh token and scope", async () => {
+      await writeStore({
+        oauth: {
+          access_token: "old_at",
+          refresh_token: "keep_me_rt",
+          expires_at: "2026-01-01T00:00:00Z",
+          scope: "openid",
+        },
+      });
+      const fresh = await refreshTokens("keep_me_rt", {
+        fetchImpl: tokenFetch({ access_token: "new_at" }),
+      });
+      const { oauth } = (await readStore()).credentials;
+      expect(oauth).toMatchObject({ access_token: "new_at", refresh_token: "keep_me_rt" });
+      expect(oauth?.scope).toBe("openid");
+      expect(oauth?.expires_at).toBeUndefined();
+      expect(fresh?.expires_at).toBeUndefined();
+    });
+
     it("does not overwrite a concurrent refresh of the same non-rotating refresh token", async () => {
       await writeStore({
         oauth: {
@@ -885,17 +905,11 @@ describe("auth/oauth", () => {
     const BOB = { username: "bob", email: "bob@example.com" };
     const revoked: string[] = [];
 
-    /**
-     * Answers the token exchange, revokes, and the account read: the new sign-in's token reads `account`
-     * (null: unreachable), a saved credential reads its entry in `saved`, anything else is refused.
-     */
-    function signInAs(
-      account: Record<string, unknown> | null,
-      saved: Record<string, Record<string, unknown>> = {},
-    ): typeof fetch {
+    /** Answers the token exchange, revokes, and the account read of the new sign-in (null: unreachable). */
+    function signInAs(account: Record<string, unknown> | null): typeof fetch {
       return (async (url: string | URL | Request, init?: RequestInit) => {
         const target = String(url);
-        if (target.endsWith("/v3/users/me")) return accountRead(init, account, saved);
+        if (target.endsWith("/v3/users/me")) return accountRead(init, account);
         if (target.endsWith("/oauth/revoke")) {
           revoked.push(new URLSearchParams(String(init?.body)).get("token") ?? "");
           return new Response(null, { status: 200 });
@@ -907,14 +921,9 @@ describe("auth/oauth", () => {
     function accountRead(
       init: RequestInit | undefined,
       account: Record<string, unknown> | null,
-      saved: Record<string, Record<string, unknown>>,
     ): Response {
-      const headers = new Headers(init?.headers);
-      const who = headers.get("authorization")?.replace(/^Bearer /, "") ?? headers.get("x-api-key");
-      if (who !== "new_at") {
-        const known = saved[who ?? ""];
-        return known ? Response.json({ data: known }) : new Response("no", { status: 401 });
-      }
+      const who = new Headers(init?.headers).get("authorization")?.replace(/^Bearer /, "");
+      if (who !== "new_at") return new Response("no", { status: 401 });
       return account ? Response.json({ data: account }) : new Response("down", { status: 503 });
     }
 
@@ -1157,48 +1166,25 @@ describe("auth/oauth", () => {
       expect(revoked).toEqual(["new_at", "new_rt"]);
     });
 
-    // fails without the fix: the prompt named the account of an OAuth sign-in that keep-key logout removed.
-    it("asks before replacing a key whose account is unknown after keep-key logout (T10)", async () => {
+    // fails without the fix: an upgrade dropped the prompt for a saved profile that has no owner yet.
+    it("asks before replacing a login whose older profile names another account", async () => {
       await writeStore({
-        api_key: "hg_key",
-        api_key_id: "key-1",
-        user: ownedProfile({ email: "key@example.com" }, { type: "api_key", api_key_id: "key-1" }),
+        oauth: { access_token: "alice_at" },
+        user: { username: "alice", email: "alice@example.com" },
       });
-      await persistVerifiedOAuthSession(
-        { access_token: "alice_at" },
-        { email: "alice@example.com" },
-        await storeGeneration(),
-      );
-      const { clearOAuth } = await import("./store.js");
-      expect(await clearOAuth()).toBe("cleared");
 
       await expect(startAuthorizationCodeFlow({ fetchImpl: signInAs(BOB) })).rejects.toThrow(
-        /could not be confirmed.*bob@example\.com.*in a terminal to confirm the switch/s,
+        /bob@example\.com.*alice@example\.com.*auth logout/s,
       );
-      expect((await readStore()).credentials).toMatchObject({ api_key: "hg_key" });
-      expect((await readStore()).credentials.oauth).toBeUndefined();
+      expect((await readStore()).credentials.oauth?.access_token).toBe("alice_at");
       expect(revoked).toEqual(["new_at", "new_rt"]);
 
       const confirmAccountSwitch = vi.fn(async () => true);
       await startAuthorizationCodeFlow({ fetchImpl: signInAs(BOB), confirmAccountSwitch });
-      expect(confirmAccountSwitch).toHaveBeenCalledWith("an unknown account", "bob@example.com");
+      expect(confirmAccountSwitch).toHaveBeenCalledWith("alice@example.com", "bob@example.com");
     });
 
-    // fails without the fix: an older profile with no owner was trusted as the stored account.
-    it("asks before replacing a login whose profile records no owner (T11)", async () => {
-      await writeStore({
-        oauth: { access_token: "alice_at" },
-        user: { username: "bob", email: "bob@example.com" },
-      });
-
-      await expect(startAuthorizationCodeFlow({ fetchImpl: signInAs(BOB) })).rejects.toThrow(
-        /could not be confirmed/,
-      );
-      expect((await readStore()).credentials.oauth?.access_token).toBe("alice_at");
-      expect(revoked).toEqual(["new_at", "new_rt"]);
-    });
-
-    // fails without the fix: with no owned profile the same account was refused, so a profileless login never renewed.
+    // fails without the fix: a renewed login saved its profile with no owner.
     it("renews a login with no owned profile when its token says it is the same account", async () => {
       const ALICE = { username: "alice", email: "alice@example.com" };
       await writeStore({
@@ -1206,7 +1192,7 @@ describe("auth/oauth", () => {
         user: { email: "alice@example.com" },
       });
 
-      await startAuthorizationCodeFlow({ fetchImpl: signInAs(ALICE, { alice_at: ALICE }) });
+      await startAuthorizationCodeFlow({ fetchImpl: signInAs(ALICE) });
       const { credentials } = await readStore();
       expect(credentials.oauth?.access_token).toBe("new_at");
       expect(credentials.user?.owner).toMatchObject({

@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readStore, type Credentials } from "./store.js";
 import { ownedProfile, writeStore } from "./_test-utils.js";
 import {
-  currentFileOwner,
   isUserInfoEmpty,
   profileFor,
   userDisplayName,
@@ -122,15 +121,5 @@ describe("auth/user — the profile belongs to the sign-in that wrote it", () =>
     expect(replaced.user).toMatchObject({ username: "other", owner: oauthOwner });
     expect(replaced.user?.email).toBeUndefined();
     expect(withUserInfo(stamped, {}, oauthOwner).user?.owner).toBeUndefined();
-  });
-
-  it("names the owner the file's current credential would need", () => {
-    expect(currentFileOwner({ oauth: { access_token: "at", login_id: "login-1" } })).toEqual(
-      oauthOwner,
-    );
-    expect(currentFileOwner({ oauth: { access_token: "at" }, api_key: "hg_x" })).toBeNull();
-    expect(currentFileOwner({ api_key: "hg_x", api_key_id: "key-1" })).toEqual(keyOwner);
-    expect(currentFileOwner({ api_key: "hg_x" })).toBeNull();
-    expect(currentFileOwner({})).toBeNull();
   });
 });

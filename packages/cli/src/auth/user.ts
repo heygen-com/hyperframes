@@ -88,13 +88,3 @@ export function profileFor(
   if (!owner || !user?.owner || isUserInfoEmpty(user)) return null;
   return sameOwner(user.owner, owner) && sameFields(user, user.owner.verified) ? user : null;
 }
-
-/** The owner a credential in this file would need: its OAuth grant when there is one, else its API key. */
-export function currentFileOwner(credentials: Credentials): ProfileOwner | null {
-  if (credentials.oauth) {
-    const loginId = credentials.oauth.login_id;
-    return loginId ? { type: "oauth", login_id: loginId } : null;
-  }
-  const keyId = credentials.api_key ? credentials.api_key_id : undefined;
-  return keyId ? { type: "api_key", api_key_id: keyId } : null;
-}
