@@ -42,6 +42,8 @@ bun run --filter @hyperframes/engine test        # Engine unit tests (vitest)
 bun run --filter @hyperframes/core test:hyperframe-runtime-ci  # Runtime contract tests
 ```
 
+A test waits for the code's own signal that its work is done: an awaited promise, a `track` callback, an event. It never waits on a sleep or a fixed timeout, and it never cleans up while work it started may still be running, since a busy CI runner stretches every delay. When the code under test reads time, give it fixed times (fake timers, or `utimesSync` for file times) rather than spacing real ones.
+
 ### Linting & Formatting
 
 ```bash
