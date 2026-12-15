@@ -58,12 +58,16 @@ describe.skipIf(NO_FFMPEG)("exportAudioMix", () => {
     expect(readdirSync(root).some((name) => name.includes("hf-transaction"))).toBe(false);
   }, 30000);
 
-  it("rejects empty films, cancellation and existing files", async () => {
+  it("leaves no output for empty films or cancellation", async () => {
     film("");
     await expect(exportAudioMix(root, output)).rejects.toThrow(/no audio/i);
     await expect(exportAudioMix(root, output, { signal: AbortSignal.abort() })).rejects.toThrow();
     expect(existsSync(output)).toBe(false);
-    writeFileSync(output, "original");
+  }, 30000);
+
+  it("preserves an existing mix", async () => {
+    film("");
+    writeFileSync(output, "original", { flag: "wx" });
     await expect(exportAudioMix(root, output)).rejects.toThrow(/exists/);
     expect(readFileSync(output, "utf8")).toBe("original");
   }, 30000);
