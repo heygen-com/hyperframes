@@ -1,4 +1,8 @@
-import type { CaptureWarning } from "@hyperframes/engine";
+import {
+  type CaptureWarning,
+  SUPPORTED_BLEND_MODES,
+  SUPPORTED_FILTER_FUNCTIONS,
+} from "@hyperframes/engine";
 import type { Page } from "puppeteer-core";
 
 /** A CSS effect the layered HDR composite does not draw, and the element that carries it. */
@@ -9,8 +13,8 @@ export interface HdrDroppedEffect {
 }
 
 /**
- * Effects the HDR composite loses on HDR video: its own or a wrapper's filter, and an
- * overlapping element's backdrop-filter or blend mode. Call it with the page at the videos' start time.
+ * Effects the HDR composite cannot draw on HDR video: on it or a wrapper, and on an overlapping element without the
+ * id and `data-start` that give it a layer of its own. Call it with the page at the videos' start time.
  */
 export async function findHdrDroppedEffects(
   page: Page,
@@ -18,7 +22,7 @@ export async function findHdrDroppedEffects(
 ): Promise<HdrDroppedEffect[]> {
   if (hdrVideoIds.length === 0) return [];
   return page.evaluate(
-    (ids: string[]) => {
+    (ids: string[], filterFunctions: readonly string[], blendModes: readonly string[]) => {
       type Effect = HdrDroppedEffect["effect"];
       type Style = CSSStyleDeclaration & {
         webkitBackdropFilter?: string;
@@ -27,15 +31,23 @@ export async function findHdrDroppedEffects(
       const root = document.querySelector("[data-composition-id]");
       const name = (el: Element) => (el.id ? `#${el.id}` : el.tagName.toLowerCase());
       const isSet = (value: string | undefined, unset: string) => Boolean(value) && value !== unset;
-      const ownEffects = (cs: Style): Effect[] => [
-        ...(isSet(cs.filter, "none") ? (["filter"] as const) : []),
-      ];
-      const overEffects = (cs: Style): Effect[] => [
-        ...(isSet(cs.backdropFilter || cs.webkitBackdropFilter, "none")
-          ? (["backdrop-filter"] as const)
-          : []),
-        ...(isSet(cs.mixBlendMode, "normal") ? (["mix-blend-mode"] as const) : []),
-      ];
+      const drawsFilter = (value: string) =>
+        [...value.matchAll(/([a-z-]+)\(/g)].every(([, fn]) => filterFunctions.includes(fn!));
+      const ownEffects = (cs: Style): Effect[] =>
+        isSet(cs.filter, "none") && !drawsFilter(cs.filter) ? ["filter"] : [];
+      const dropsBackdrop = (ownLayer: boolean, cs: Style) => {
+        const backdrop = cs.backdropFilter || cs.webkitBackdropFilter || "none";
+        return backdrop !== "none" && !(ownLayer && drawsFilter(backdrop));
+      };
+      const dropsBlend = (ownLayer: boolean, cs: Style) =>
+        isSet(cs.mixBlendMode, "normal") && !(ownLayer && blendModes.includes(cs.mixBlendMode));
+      const overEffects = (el: Element, cs: Style): Effect[] => {
+        const ownLayer = Boolean(el.id) && el.hasAttribute("data-start");
+        return [
+          ...(dropsBackdrop(ownLayer, cs) ? (["backdrop-filter"] as const) : []),
+          ...(dropsBlend(ownLayer, cs) ? (["mix-blend-mode"] as const) : []),
+        ];
+      };
       const overlaps = (a: DOMRect, b: DOMRect) =>
         a.width > 0 &&
         a.height > 0 &&
@@ -64,7 +76,7 @@ export async function findHdrDroppedEffects(
         const over = Array.from(root.querySelectorAll("*"))
           .filter((el) => !el.contains(video) && !video.contains(el))
           .flatMap((el) => {
-            const effects = overEffects(getComputedStyle(el));
+            const effects = overEffects(el, getComputedStyle(el));
             return effects.length > 0 && overlaps(el.getBoundingClientRect(), box)
               ? effects.map(hit(el))
               : [];
@@ -74,6 +86,8 @@ export async function findHdrDroppedEffects(
       return ids.flatMap(forVideo);
     },
     [...hdrVideoIds],
+    SUPPORTED_FILTER_FUNCTIONS,
+    SUPPORTED_BLEND_MODES,
   );
 }
 

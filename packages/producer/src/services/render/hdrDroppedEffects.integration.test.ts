@@ -14,15 +14,16 @@ const WIDTH = 216;
 const HEIGHT = 384;
 const HLG = "setparams=color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc";
 
-// The video fills the left half; #over overlaps it, #aside sits in the right half only.
+// The video fills the left half; #over overlaps it, #aside sits in the right half only. A drop shadow and a
+// luminosity blend are effects the HDR composite does not draw.
 const page = (
   start: number,
 ) => `<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0">
 <div id="root" data-composition-id="main" data-start="0" data-duration="1" data-width="${WIDTH}" data-height="${HEIGHT}">
   <video id="footage" class="clip" src="assets/footage.mp4" muted data-start="${start}" data-duration="${1 - start}" data-track-index="0"
-    style="position:absolute; left:0; top:0; width:${WIDTH / 2}px; height:${HEIGHT}px; filter:brightness(0.25)"></video>
+    style="position:absolute; left:0; top:0; width:${WIDTH / 2}px; height:${HEIGHT}px; filter:drop-shadow(0 0 4px #000)"></video>
   <div id="over" class="clip" data-start="${start}" data-duration="${1 - start}" data-track-index="1"
-    style="position:absolute; left:20px; top:150px; width:60px; height:60px; background:#FFFF00; mix-blend-mode:difference; z-index:2"></div>
+    style="position:absolute; left:20px; top:150px; width:60px; height:60px; background:#FFFF00; mix-blend-mode:luminosity; z-index:2"></div>
   <div id="aside" class="clip" data-start="0" data-duration="1" data-track-index="2"
     style="position:absolute; left:${WIDTH / 2 + 10}px; top:150px; width:60px; height:60px; backdrop-filter:blur(8px); z-index:2"></div>
 </div></body></html>`;

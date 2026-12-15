@@ -21,16 +21,29 @@ import {
   type ElementStackingInfo,
   type HfTransitionMeta,
   type AlphaPlane,
+  type CssFilterOp,
   TRANSITIONS,
   captureAlphaPng,
   applyDomLayerMask,
   removeDomLayerMask,
+  applyBackdropShapeMask,
+  removeBackdropShapeMask,
+  blendRgba8OverRgb48le,
+  blitFilteredLayer,
+  cssFilterOpacity,
+  filterBackdropUnder,
+  filterRgb48leColours,
+  filterRgb48leLayer,
+  hasCssBlur,
+  isSupportedBlendMode,
+  parseCssFilters,
   decodePng,
   blitRgba8OverRgb48le,
   blitRgb48leRegion,
   groupIntoLayers,
   blitRgb48leAffine,
   splitRgba64le,
+  type CompositeLayer,
   parseTransformMatrix,
   convertTransfer,
   isVideoHiddenBeforeStreamStart,
@@ -204,6 +217,12 @@ function blitGeometry(el: { transform: string; borderRadius: [number, number, nu
   };
 }
 
+/** The HDR element's own and its ancestors' filter, or null when there is none or it is not one this compositor draws. */
+function hdrVideoFilter(el: ElementStackingInfo): CssFilterOp[] | null {
+  const ops = el.filters ? parseCssFilters(el.filters) : null;
+  return ops && ops.length > 0 ? ops : null;
+}
+
 function cropAlphaPlane(
   src: AlphaPlane,
   srcW: number,
@@ -362,9 +381,8 @@ function blitScratchFrameWithoutYielding(
     }
 
     const { matrix, borderRadiusParam } = blitGeometry(el);
-    // Chrome drew the mask with the element's opacity and corners already in it.
-    const opacity = canvasMask ? undefined : resolveBlitOpacity(el.opacity);
-    const radius = canvasMask ? undefined : borderRadiusParam;
+    const filterTransfer = targetTransfer ?? sourceTransfer;
+    const filter = filterTransfer ? hdrVideoFilter(el) : null;
 
     let blitX = el.x;
     let blitY = el.y;
@@ -398,7 +416,13 @@ function blitScratchFrameWithoutYielding(
       Math.abs(matrix[3] - 1) < TRANSFORM_IDENTITY_EPSILON
     );
 
-    timeHdrPhase(hdrPerf, "hdrVideoBlitMs", () => {
+    const draw = (
+      target: Buffer,
+      targetAlpha: AlphaPlane | undefined,
+      opacity: number | undefined,
+      radius: [number, number, number, number] | undefined,
+      mask: AlphaPlane | undefined,
+    ) => {
       if (matrix && !isTranslationOnly) {
         if (clipped && log) {
           log.debug(
@@ -406,7 +430,7 @@ function blitScratchFrameWithoutYielding(
           );
         }
         blitRgb48leAffine(
-          canvas,
+          target,
           hdrRgb,
           matrix,
           srcW,
@@ -415,14 +439,14 @@ function blitScratchFrameWithoutYielding(
           height,
           opacity,
           radius,
-          alpha,
+          targetAlpha,
           sourceAlpha,
-          canvasMask,
+          mask,
         );
       } else if (clipped) {
         const croppedBuf = cropRgb48le(hdrRgb, srcW, srcH, blitSrcX, blitSrcY, blitW, blitH);
         blitRgb48leRegion(
-          canvas,
+          target,
           croppedBuf,
           blitX,
           blitY,
@@ -432,13 +456,13 @@ function blitScratchFrameWithoutYielding(
           height,
           opacity,
           radius,
-          alpha,
+          targetAlpha,
           sourceAlpha && cropAlphaPlane(sourceAlpha, srcW, blitSrcX, blitSrcY, blitW, blitH),
-          canvasMask,
+          mask,
         );
       } else {
         blitRgb48leRegion(
-          canvas,
+          target,
           hdrRgb,
           el.x,
           el.y,
@@ -448,11 +472,33 @@ function blitScratchFrameWithoutYielding(
           height,
           opacity,
           radius,
-          alpha,
+          targetAlpha,
           sourceAlpha,
-          canvasMask,
+          mask,
         );
       }
+    };
+
+    timeHdrPhase(hdrPerf, "hdrVideoBlitMs", () => {
+      if (filter && filterTransfer && hasCssBlur(filter)) {
+        // A blur spreads past the frame, so the frame is filtered alone on a clear canvas, then laid in.
+        const layer = Buffer.alloc(canvas.length);
+        const layerAlpha = new Uint16Array(width * height);
+        draw(layer, layerAlpha, undefined, borderRadiusParam, undefined);
+        filterRgb48leLayer(layer, layerAlpha, width, height, filter, filterTransfer);
+        blitFilteredLayer(canvas, layer, layerAlpha, canvasMask, el.opacity, alpha);
+        return;
+      }
+      if (filter && filterTransfer) filterRgb48leColours(hdrRgb, filter, filterTransfer);
+      // Chrome drew the mask with the element's opacity and corners already in it.
+      const opacity = el.opacity * (filter ? cssFilterOpacity(filter) : 1);
+      draw(
+        canvas,
+        alpha,
+        canvasMask ? undefined : resolveBlitOpacity(opacity),
+        canvasMask ? undefined : borderRadiusParam,
+        canvasMask,
+      );
     });
   } catch (err) {
     if (log) {
@@ -676,10 +722,58 @@ async function captureHdrCoverage(
   await applyDomLayerMask(page, [id], hideIds);
   const png = await captureAlphaPng(page, width, height, session.options?.onScreenshotRetry);
   await removeDomLayerMask(page, hideIds);
-  const { data } = decodePng(png);
-  const coverage: AlphaPlane = new Uint16Array(width * height);
-  for (let i = 0; i < coverage.length; i++) coverage[i] = (data[i * 4 + 3] ?? 0) * 257;
-  return coverage;
+  return alphaPlaneOf(decodePng(png).data, width * height);
+}
+
+function alphaPlaneOf(rgba: Uint8Array, pixels: number): AlphaPlane {
+  const plane: AlphaPlane = new Uint16Array(pixels);
+  for (let i = 0; i < pixels; i++) plane[i] = (rgba[i * 4 + 3] ?? 0) * 257;
+  return plane;
+}
+
+/** The DOM layer's own capture laid over the canvas, through the blend mode and backdrop filter it has over HDR. */
+function blitDomLayer(
+  ctx: Pick<HdrCompositeContext, "width" | "height" | "compositeTransfer">,
+  canvas: Buffer,
+  domRgba: Uint8Array,
+  overHdr: Extract<CompositeLayer, { type: "dom" }>["overHdr"],
+  backdropShape: AlphaPlane | undefined,
+  alpha: AlphaPlane | undefined,
+): void {
+  const { width, height, compositeTransfer } = ctx;
+  const backdropFilter = overHdr?.backdropFilter && parseCssFilters([overHdr.backdropFilter]);
+  if (backdropFilter && backdropShape) {
+    filterBackdropUnder(
+      canvas,
+      width,
+      height,
+      compositeTransfer,
+      backdropFilter,
+      backdropShape,
+      domRgba,
+      alpha,
+    );
+  }
+  const mode = overHdr?.blendMode;
+  if (mode && isSupportedBlendMode(mode)) {
+    blendRgba8OverRgb48le(domRgba, canvas, compositeTransfer, mode, alpha);
+  } else {
+    blitRgba8OverRgb48le(domRgba, canvas, width, height, compositeTransfer, alpha);
+  }
+}
+
+async function captureBackdropShape(
+  session: CaptureSession,
+  id: string,
+  width: number,
+  height: number,
+): Promise<Buffer> {
+  await applyBackdropShapeMask(session.page, id);
+  try {
+    return await captureAlphaPng(session.page, width, height, session.options?.onScreenshotRetry);
+  } finally {
+    await removeBackdropShapeMask(session.page);
+  }
 }
 
 // ─── Per-frame compositor ──────────────────────────────────────────────────
@@ -797,14 +891,17 @@ export async function compositeHdrFrame(
           alpha,
         );
       } else {
-        const canvasMask = layer.element.clipOrMask
-          ? await captureHdrCoverage(
-              { session: domSession, beforeCaptureHook, hdrPerf, width, height },
-              time,
-              layer.element.id,
-              allElementIds,
-            )
-          : undefined;
+        const filter = hdrVideoFilter(layer.element);
+        // Chrome's own alpha for the video holds its clip and mask, and a blur's spread.
+        const canvasMask =
+          layer.element.clipOrMask || (filter && hasCssBlur(filter))
+            ? await captureHdrCoverage(
+                { session: domSession, beforeCaptureHook, hdrPerf, width, height },
+                time,
+                layer.element.id,
+                allElementIds,
+              )
+            : undefined;
         await blitHdrVideoLayer(
           canvas,
           layer.element,
@@ -912,6 +1009,9 @@ export async function compositeHdrFrame(
       const domPng = await timeHdrPhaseAsync(hdrPerf, "domScreenshotMs", () =>
         captureAlphaPng(domSession.page, width, height, domSession.options?.onScreenshotRetry),
       );
+      const backdropShapePng = layer.overHdr?.backdropFilter
+        ? await captureBackdropShape(domSession, layer.elementIds[0]!, width, height)
+        : undefined;
 
       // 5. Tear down the mask
       await timeHdrPhaseAsync(hdrPerf, "domMaskRemoveMs", () =>
@@ -922,8 +1022,10 @@ export async function compositeHdrFrame(
         const { data: domRgba } = timeHdrPhase(hdrPerf, "domPngDecodeMs", () => decodePng(domPng));
         const before = shouldLog ? countNonZeroRgb48(canvas) : 0;
         const alphaPixels = shouldLog ? countNonZeroAlpha(domRgba) : 0;
+        const backdropShape =
+          backdropShapePng && alphaPlaneOf(decodePng(backdropShapePng).data, width * height);
         timeHdrPhase(hdrPerf, "domBlitMs", () =>
-          blitRgba8OverRgb48le(domRgba, canvas, width, height, compositeTransfer, alpha),
+          blitDomLayer(ctx, canvas, domRgba, layer.overHdr, backdropShape, alpha),
         );
         if (shouldLog && debugDumpDir) {
           const after = countNonZeroRgb48(canvas);

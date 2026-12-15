@@ -14,6 +14,7 @@ import { touchCacheDir } from "./extractionCache.js";
 import { injectVideoFramesBatch, syncVideoFrameVisibility } from "./screenshotService.js";
 import { type BeforeCaptureHook } from "./frameCapture.js";
 import { DEFAULT_CONFIG, type EngineConfig } from "../config.js";
+import { type CssFilterSource, SUPPORTED_BLEND_MODES } from "../utils/hdrCssEffects.js";
 import {
   HF_COLOR_GRADING_ATTR,
   HF_COLOR_GRADING_CANVAS_ID_PREFIX,
@@ -618,6 +619,10 @@ export interface ElementStackingInfo {
   clipRect: { x: number; y: number; width: number; height: number } | null;
   /** An HDR element whose own or an ancestor's clip-path or mask-image shapes what shows of it. */
   clipOrMask?: boolean;
+  /** An HDR element's own and its ancestors' computed `filter`, innermost first. */
+  filters?: CssFilterSource[];
+  /** A DOM element's blend mode or backdrop filter whose backdrop holds native HDR pixels, which Chrome never sees. */
+  overHdr?: { blendMode?: string; backdropFilter?: CssFilterSource };
 }
 
 /**
@@ -644,8 +649,13 @@ export async function queryElementStacking(
       prefix: string,
       suffix: string,
       extraIdList: readonly string[],
+      blendModes: readonly string[],
     ): ElementStackingInfo[] => {
       const hdrSet = new Set(hdrIdList);
+      const hdrElements = hdrIdList.flatMap((id) => {
+        const found = window.__hfMediaEl?.(id) ?? document.getElementById(id);
+        return found ? [found] : [];
+      });
       const elements = Array.from(document.querySelectorAll("[data-start]"));
       const listed = new Set(elements);
       for (const extraId of extraIdList) {
@@ -903,6 +913,86 @@ export async function queryElementStacking(
         return false;
       }
 
+      type EffectStyle = CSSStyleDeclaration & {
+        webkitMaskImage?: string;
+        webkitBackdropFilter?: string;
+      };
+      const isSet = (value: string | undefined, unset: string) => Boolean(value) && value !== unset;
+
+      function scaleOf(node: Element): number {
+        const m = new DOMMatrix(getViewportMatrix(node));
+        return Math.sqrt(Math.abs(m.a * m.d - m.b * m.c));
+      }
+
+      function filtersOf(node: Element): CssFilterSource[] | undefined {
+        const found: CssFilterSource[] = [];
+        for (
+          let at: Element | null = node;
+          at && at !== document.documentElement;
+          at = at.parentElement
+        ) {
+          const value = window.getComputedStyle(at).filter;
+          if (isSet(value, "none")) found.push({ value, scale: scaleOf(at) });
+        }
+        return found.length > 0 ? found : undefined;
+      }
+
+      // https://drafts.fxtf.org/filter-effects-2/#BackdropRoot
+      function isBackdropRoot(cs: EffectStyle): boolean {
+        return (
+          isSet(cs.filter, "none") ||
+          parseFloat(cs.opacity) < 1 ||
+          isSet(cs.maskImage || cs.webkitMaskImage, "none") ||
+          isSet(cs.clipPath, "none") ||
+          isSet(cs.backdropFilter || cs.webkitBackdropFilter, "none") ||
+          isSet(cs.mixBlendMode, "normal") ||
+          /filter|opacity|mask|clip-path/.test(cs.willChange)
+        );
+      }
+
+      // A stacking context is an isolated group: a blend mode inside one never reaches past it.
+      function isIsolatedGroup(cs: EffectStyle): boolean {
+        return (
+          isBackdropRoot(cs) ||
+          cs.isolation === "isolate" ||
+          (cs.position !== "static" && cs.zIndex !== "auto") ||
+          cs.position === "fixed" ||
+          cs.position === "sticky" ||
+          ["transform", "translate", "rotate", "scale", "perspective"].some((p) =>
+            isSet(cs.getPropertyValue(p), "none"),
+          ) ||
+          /paint|layout|strict|content/.test(cs.contain) ||
+          /transform|perspective/.test(cs.willChange)
+        );
+      }
+
+      function backdropHoldsHdr(node: Element, isolates: (cs: EffectStyle) => boolean): boolean {
+        for (let at = node.parentElement; at; at = at.parentElement) {
+          const ancestor = at;
+          if (hdrElements.some((hdr) => ancestor.contains(hdr) && !node.contains(hdr))) return true;
+          if (isolates(window.getComputedStyle(ancestor))) return false;
+        }
+        return false;
+      }
+
+      function blendOverHdr(node: Element, cs: EffectStyle): string | undefined {
+        if (!blendModes.includes(cs.mixBlendMode)) return undefined;
+        return backdropHoldsHdr(node, isIsolatedGroup) ? cs.mixBlendMode : undefined;
+      }
+
+      function backdropFilterOverHdr(node: Element, cs: EffectStyle): CssFilterSource | undefined {
+        const value = cs.backdropFilter || cs.webkitBackdropFilter || "none";
+        if (value === "none" || !backdropHoldsHdr(node, isBackdropRoot)) return undefined;
+        return { value, scale: scaleOf(node) };
+      }
+
+      function overHdrOf(node: Element): ElementStackingInfo["overHdr"] {
+        const cs: EffectStyle = window.getComputedStyle(node);
+        const blendMode = blendOverHdr(node, cs);
+        const backdropFilter = backdropFilterOverHdr(node, cs);
+        return blendMode || backdropFilter ? { blendMode, backdropFilter } : undefined;
+      }
+
       for (const el of elements) {
         // Report the render id so callers can match these back to the media list.
         // `||`, not `??`: `__hfMediaId` yields "" for an element with neither id.
@@ -939,6 +1029,8 @@ export async function queryElementStacking(
           renderFrameVisible,
           isHdr: hdrSet.has(id),
           clipOrMask: isHdrEl && isClippedOrMasked(el),
+          filters: isHdrEl ? filtersOf(el) : undefined,
+          overHdr: isHdrEl || hdrElements.length === 0 ? undefined : overHdrOf(el),
           // For HDR elements, use the full accumulated viewport matrix so the
           // affine blit can apply rotation/scale/translate properly. For DOM
           // elements, the element-level transform is sufficient for reference.
@@ -958,5 +1050,6 @@ export async function queryElementStacking(
     RENDER_FRAME_ID_PREFIX,
     RENDER_FRAME_ID_SUFFIX,
     extraIds,
+    SUPPORTED_BLEND_MODES,
   );
 }
