@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { parse } from "yaml";
@@ -257,6 +266,30 @@ test("studio-e2e-walks owns the E2E walk scripts and installs ffmpeg once", () =
   );
 });
 
+// fails without the fix: studio-e2e-walks ran 5 serial dev servers (258-286 s) in a single job.
+test("studio-e2e-walks splits interactions and video walks into two parallel lanes with separate artifacts", () => {
+  const job = load(join(workflowsDir, "ci.yml")).jobs["studio-e2e-walks"];
+  assert.equal(job.strategy?.["fail-fast"], false);
+  assert.deepEqual(job.strategy?.matrix?.lane, ["interactions", "video"]);
+  const laneRuns = (lane) =>
+    (job.steps ?? [])
+      .filter((step) => String(step.if ?? "").includes(`matrix.lane == '${lane}'`))
+      .map((step) => String(step.run ?? ""))
+      .join("\n");
+  assert.match(laneRuns("interactions"), /studio-open-counts\.mjs/);
+  assert.match(laneRuns("interactions"), /fade-handles\.mjs/);
+  assert.match(laneRuns("interactions"), /inline-text-caret\.mjs/);
+  assert.match(laneRuns("video"), /undo-socket-pool\.mjs/);
+  assert.match(laneRuns("video"), /sealed-preview-keyboard\.mjs/);
+  const artifacts = (job.steps ?? [])
+    .filter((step) => String(step.uses ?? "").startsWith("actions/upload-artifact@"))
+    .map((step) => step.with?.name);
+  assert.deepEqual(artifacts, [
+    "studio-e2e-walks-evidence-interactions",
+    "studio-e2e-walks-evidence-video",
+  ]);
+});
+
 function assertRestoresBunCache(id, job, skipPuppeteer) {
   const steps = job.steps ?? [];
   const restore = steps.findIndex(
@@ -469,29 +502,40 @@ test("the BuildKit builder skips its end-of-job removal, which only GitHub-hoste
     assert.match(String(runsOn), /^(ubuntu|windows|macos)-/, `${id} runs on a discarded runner`);
 });
 
-// fails without the fix: 16 non-producer jobs in ci.yml downloaded all 224 LFS files (~13-34s each).
-test("ci.yml skips full LFS checkouts outside producer-source-tests and pulls only Engine's HDR PNG", () => {
+// fails without the fix: ci.yml downloaded all 224 LFS files (650 MB), mostly output goldens.
+test("ci.yml skips full LFS checkouts everywhere and pulls only needed Engine and Producer fixtures", () => {
   const jobs = load(join(workflowsDir, "ci.yml")).jobs;
-  for (const [name, job] of Object.entries(jobs)) {
-    if (name === "producer-source-tests") continue;
-    for (const step of job.steps ?? []) {
-      if (String(step.uses ?? "").startsWith("actions/checkout@")) {
-        assert.notEqual(
-          step.with?.lfs,
-          true,
-          `${name} must not download all 224 LFS files on checkout`,
-        );
-      }
-    }
-  }
-  const enginePull = jobs["test-engine"].steps.find((step) =>
-    String(step.run ?? "").includes("git lfs pull"),
-  );
-  assert.ok(enginePull, "test-engine must selectively pull Engine's single HDR PNG");
+  const fullLfsJobs = Object.entries(jobs)
+    .filter(([, job]) =>
+      (job.steps ?? []).some(
+        (step) =>
+          String(step.uses ?? "").startsWith("actions/checkout@") && step.with?.lfs === true,
+      ),
+    )
+    .map(([name]) => name);
+  assert.deepEqual(fullLfsJobs, [], "no ci.yml job may download all 224 LFS files on checkout");
+
+  const lfsPullCommand = (jobName) =>
+    jobs[jobName].steps.find((step) => String(step.run ?? "").includes("git lfs pull"))?.run ?? "";
   assert.match(
-    String(enginePull.run ?? ""),
+    lfsPullCommand("test-engine"),
     /--include="packages\/producer\/tests\/hdr-regression\/src\/hdr-photo-pq\.png"/,
   );
+  const producerPull = lfsPullCommand("producer-source-tests");
+  assert.match(producerPull, /--include="packages\/producer\/tests\/\*\*"/);
+  assert.match(producerPull, /--exclude="packages\/producer\/tests\/\*\*\/output\/\*\*"/);
+});
+
+// fails without the fix: test-cli ran 3 shards (322-338 s) and dominated the CI critical path.
+test("ci.yml shards test-cli 4-way so CLI tests stay off the CI critical path", () => {
+  const job = load(join(workflowsDir, "ci.yml")).jobs["test-cli"];
+  assert.deepEqual(job.strategy.matrix.shard, [1, 2, 3, 4]);
+  assert.match(String(job.name ?? ""), /\/4\)$/);
+  const runStep = job.steps.find((step) =>
+    String(step.run ?? "").includes("bun run --filter '@hyperframes/cli' test"),
+  );
+  assert.ok(runStep, "test-cli must run @hyperframes/cli tests");
+  assert.match(String(runStep.run ?? ""), /--shard=\$\{\{ matrix\.shard \}\}\/4/);
 });
 
 // fails without the fix: each Windows job spent 15-40 s updating Defender's signatures before checking out.
@@ -549,4 +593,77 @@ test("windows-render skips full LFS checkouts, pulls only Engine's HDR PNG, and 
     "test-windows-lane must run matrix.extra_packages under run-with-deadline.ps1",
   );
   assert.match(String(extraStep.run ?? ""), /run-with-deadline\.ps1/);
+});
+
+// fails without the fix: studio build ran vite build (~61s) and tsup (~41s) serially instead of in parallel.
+test("studio build stages vite app and tsup library builds concurrently before publishing dist", async () => {
+  const studioPkg = JSON.parse(readFileSync(join(root, "packages/studio/package.json"), "utf8"));
+  assert.equal(studioPkg.scripts.build, "node scripts/build.mjs");
+  assert.match(String(studioPkg.scripts["build:app"] ?? ""), /vite build.*--emptyOutDir=false/);
+  assert.equal(studioPkg.scripts["build:lib"], "tsup");
+
+  const { BUILD_SCRIPTS, runStudioBuild } = await import("../packages/studio/scripts/build.mjs");
+  assert.deepEqual(BUILD_SCRIPTS, ["build:app", "build:lib"]);
+
+  const scratch = mkdtempSync(join(tmpdir(), "hf-studio-build-"));
+  const distDir = join(scratch, "dist");
+  mkdirSync(distDir, { recursive: true });
+  writeFileSync(join(distDir, "stale.txt"), "old");
+  let inFlight = 0;
+  let maxInFlight = 0;
+  try {
+    await runStudioBuild({
+      distDir,
+      runScript: async (script, outDir) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        writeFileSync(join(outDir, script === "build:app" ? "index.html" : "index.js"), script);
+        inFlight -= 1;
+        return { stdout: "", stderr: "" };
+      },
+    });
+    assert.equal(maxInFlight, 2, "build:app and build:lib must run concurrently");
+    assert.equal(readFileSync(join(distDir, "index.html"), "utf8"), "build:app");
+    assert.equal(readFileSync(join(distDir, "index.js"), "utf8"), "build:lib");
+    assert.equal(
+      existsSync(join(distDir, "stale.txt")),
+      false,
+      "published dist must drop stale files",
+    );
+    assert.deepEqual(readdirSync(scratch), ["dist"], "staging directories must be cleaned up");
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+// fails without the fix: an early Vite failure removed the prior dist/index.html and left partial output.
+test("studio build preserves prior dist and cleans staging when either branch fails", async () => {
+  const { runStudioBuild } = await import("../packages/studio/scripts/build.mjs");
+  const scratch = mkdtempSync(join(tmpdir(), "hf-studio-build-fail-"));
+  const distDir = join(scratch, "dist");
+  mkdirSync(distDir, { recursive: true });
+  writeFileSync(join(distDir, "index.html"), "working-app");
+  let settledOther = false;
+  try {
+    await assert.rejects(
+      runStudioBuild({
+        distDir,
+        runScript: async (script, outDir) => {
+          if (script === "build:app") throw new Error("vite boom");
+          await new Promise((resolve) => setTimeout(resolve, 15));
+          writeFileSync(join(outDir, "index.d.ts"), "partial");
+          settledOther = true;
+          return { stdout: "", stderr: "" };
+        },
+      }),
+      /vite boom/,
+    );
+    assert.equal(settledOther, true, "runStudioBuild must wait for sibling script to settle");
+    assert.equal(readFileSync(join(distDir, "index.html"), "utf8"), "working-app");
+    assert.equal(existsSync(join(distDir, "index.d.ts")), false);
+    assert.deepEqual(readdirSync(scratch), ["dist"], "failed build must clean staging directories");
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 });
