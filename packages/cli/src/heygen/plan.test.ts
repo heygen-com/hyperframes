@@ -48,6 +48,7 @@ vi.mock("../auth/oauth.js", () => ({
     signIn.expectedGenerations.push(expected);
     signIn.persistOpts.push(opts);
     if (signIn.persistError) throw signIn.persistError;
+    (opts as { onAccepted?: () => void } | undefined)?.onAccepted?.();
     signIn.stored.push(tokens);
   },
   revokeTokens: async (token: string) => {
@@ -347,9 +348,9 @@ describe("a team member's checkout", () => {
     const switching = vi.fn();
     await expect(signInToOwnSpace(60_000, stop, switching)).rejects.toThrow(/login changed/);
     expect(signIn.expectedGenerations).toEqual(["gen-from-resolver"]);
-    expect(signIn.persistOpts).toEqual([{ signal: stop }]);
+    expect(signIn.persistOpts).toEqual([{ signal: stop, onAccepted: switching }]);
     expect(signIn.revoked).toEqual(["own", "own_rt"]);
-    expect(switching).toHaveBeenCalledOnce();
+    expect(switching).not.toHaveBeenCalled();
   });
 });
 

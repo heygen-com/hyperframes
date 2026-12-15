@@ -274,6 +274,9 @@ export default defineCommand({
       const landed = await signInToOwnSpace(deadline - Date.now(), stop.signal, () => {
         switched = true;
         measured = null;
+      }).catch((err: unknown) => {
+        if (switched) giveUp.abort();
+        throw err;
       });
       if (!switched) return null;
       if (!landed) {

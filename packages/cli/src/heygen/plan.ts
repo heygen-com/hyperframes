@@ -110,8 +110,7 @@ export async function signInToOwnSpace(
   });
   try {
     stop.throwIfAborted();
-    switching();
-    await persistFreshOAuth(tokens, started, { signal: stop });
+    await persistFreshOAuth(tokens, started, { signal: stop, onAccepted: switching });
   } catch (err) {
     await revokeTokens(tokens.access_token, { token_type_hint: "access_token" });
     if (tokens.refresh_token) {

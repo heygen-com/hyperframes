@@ -782,7 +782,7 @@ function numericField(obj: Record<string, unknown>, key: string): number | undef
 async function persistOAuth(
   tokens: OAuthTokens,
   fence: StoreFence,
-  opts: { refreshed?: string; signal?: AbortSignal } = {},
+  opts: { refreshed?: string; signal?: AbortSignal; onAccepted?: () => void } = {},
 ): Promise<string> {
   return await updateStore(
     fence,
@@ -798,15 +798,8 @@ async function persistOAuth(
       if (opts.refreshed !== undefined && existing.oauth?.refresh_token !== opts.refreshed) {
         throw ErrLoginChanged();
       }
-      const oauth: OAuthTokens =
-        opts.refreshed !== undefined
-          ? {
-              ...existing.oauth,
-              ...tokens,
-              ...oauthIdentity(),
-              login_id: existing.oauth?.login_id ?? randomUUID(),
-            }
-          : { ...tokens, ...oauthIdentity(), login_id: randomUUID() };
+      const oauth = nextOAuthRecord(existing.oauth, tokens, opts.refreshed !== undefined);
+      opts.onAccepted?.();
       return { ...existing, oauth };
     },
     undefined,
@@ -814,11 +807,25 @@ async function persistOAuth(
   );
 }
 
-/** Persist a verified fresh OAuth login while preserving cross-CLI fields. */
+function nextOAuthRecord(
+  existing: OAuthTokens | undefined,
+  tokens: OAuthTokens,
+  refreshed: boolean,
+): OAuthTokens {
+  if (!refreshed) return { ...tokens, ...oauthIdentity(), login_id: randomUUID() };
+  return {
+    ...existing,
+    ...tokens,
+    ...oauthIdentity(),
+    login_id: existing?.login_id ?? randomUUID(),
+  };
+}
+
+/** Persist a verified fresh OAuth login; `onAccepted` runs under the lock once the fence accepts, before the rename. */
 export async function persistFreshOAuth(
   tokens: OAuthTokens,
   fence: StoreFence,
-  opts: { signal?: AbortSignal } = {},
+  opts: { signal?: AbortSignal; onAccepted?: () => void } = {},
 ): Promise<void> {
   await persistOAuth(tokens, fence, opts);
 }

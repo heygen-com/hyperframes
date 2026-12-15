@@ -137,7 +137,8 @@ describe("signInToOwnSpace with real refresh and store modules", () => {
     ).rejects.toMatchObject({
       code: "LOGIN_CHANGED",
     });
-    expect(switched).toHaveBeenCalledOnce();
+    // fails without the fix: a refused save still told billing to drop the baseline of the login it kept.
+    expect(switched).not.toHaveBeenCalled();
     expect(urls.filter((u) => u.includes("/revoke"))).toHaveLength(2);
     expect((await readStore()).credentials.oauth?.access_token).toBe("concurrent_at");
   });
