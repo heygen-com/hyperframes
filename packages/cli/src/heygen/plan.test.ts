@@ -18,6 +18,8 @@ const signIn = vi.hoisted(() => ({
   persistError: undefined as unknown,
   whileWaiting: undefined as (() => void) | undefined,
   options: [] as string[],
+  snapshotGeneration: "gen-from-resolver",
+  snapshotOAuth: undefined as { access_token: string; login_id?: string } | undefined,
 }));
 vi.mock("../auth/resolver.js", () => ({
   resolveCredential: async () => ({
@@ -29,7 +31,13 @@ vi.mock("../auth/resolver.js", () => ({
   envCredentialVar: (source: string) => (source.startsWith("env") ? "HEYGEN_API_KEY" : undefined),
 }));
 vi.mock("../auth/store.js", () => ({
-  storeGeneration: async () => "gen-fallback-after-resolve",
+  readStoreSnapshot: async () => ({
+    generation: signIn.snapshotGeneration,
+    store: {
+      credentials: signIn.snapshotOAuth ? { oauth: signIn.snapshotOAuth } : {},
+      source: signIn.snapshotOAuth ? "file_json" : "absent",
+    },
+  }),
 }));
 vi.mock("../auth/client.js", () => ({
   AuthClient: class {
@@ -88,6 +96,8 @@ afterEach(() => {
     revoked: [],
     persistError: undefined,
     whileWaiting: undefined,
+    snapshotGeneration: "gen-from-resolver",
+    snapshotOAuth: undefined,
   });
 });
 
@@ -351,6 +361,22 @@ describe("a team member's checkout", () => {
     signedInAs("me0123");
     expect(await signInToOwnSpace(60_000, stop, vi.fn())).toBe(false);
     expect(signIn.hints).toEqual([]);
+  });
+
+  it("passes priorOAuth from the matching snapshot and never borrows a newer snapshot's login", async () => {
+    signedInAs("me0123");
+    signIn.snapshotGeneration = "gen-from-resolver";
+    signIn.snapshotOAuth = { access_token: "prior-at", login_id: "login-1" };
+    await signInToOwnSpace(60_000, stop, vi.fn());
+    expect(signIn.persistOpts).toEqual([
+      { signal: stop, priorOAuth: { access_token: "prior-at", login_id: "login-1" } },
+    ]);
+
+    signIn.persistOpts.length = 0;
+    signIn.snapshotGeneration = "gen-newer-login";
+    signIn.snapshotOAuth = { access_token: "other-at", login_id: "login-2" };
+    await signInToOwnSpace(60_000, stop, vi.fn());
+    expect(signIn.persistOpts).toEqual([{ signal: stop }]);
   });
 });
 

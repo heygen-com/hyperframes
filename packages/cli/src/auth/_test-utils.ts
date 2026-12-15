@@ -10,6 +10,11 @@ import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { _resetLoginRefreshFailureForTests } from "./resolver.js";
+import { updateStore, type Credentials } from "./store.js";
+
+export async function writeStore(credentials: Credentials, path?: string): Promise<void> {
+  await updateStore({ expected: "", allowIf: async () => true }, async () => credentials, path);
+}
 
 const ENV_KEYS = [
   "HEYGEN_API_KEY",

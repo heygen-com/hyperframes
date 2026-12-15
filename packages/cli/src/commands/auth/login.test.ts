@@ -3,7 +3,8 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readStore, writeStore } from "../../auth/store.js";
+import { deleteStore, readStore } from "../../auth/store.js";
+import { writeStore } from "../../auth/_test-utils.js";
 import { setupTempAuthEnv, type EnvFixture } from "../../auth/_test-utils.js";
 import { CliRuntimeError, registerRootExitRequester } from "../../utils/commandResult.js";
 
@@ -77,7 +78,7 @@ const browserAuth = vi.hoisted(() => ({
   start: vi.fn(async (_options?: { confirmAccountSwitch?: unknown }) => {
     const tokens = { access_token: "browser-at", token_type: "Bearer" };
     const user = usersByToken[tokens.access_token] ?? verifyState.user;
-    const { writeStore: write } = await import("../../auth/store.js");
+    const { writeStore: write } = await import("../../auth/_test-utils.js");
     await write({ oauth: { access_token: tokens.access_token }, user });
     return { tokens, user };
   }),
@@ -330,6 +331,24 @@ describe("auth login", () => {
     expect(onDisk.future_field).toEqual({ x: 1 });
   });
 
+  it("does not overwrite a concurrent logout that finishes during API-key verification", async () => {
+    await writeStore({ api_key: "hg_initial" });
+    const origGetCurrentUser = (await import("../../auth/index.js")).AuthClient.prototype
+      .getCurrentUser;
+    const spy = vi
+      .spyOn((await import("../../auth/index.js")).AuthClient.prototype, "getCurrentUser")
+      .mockImplementationOnce(async function (this: unknown, cred) {
+        await deleteStore();
+        return origGetCurrentUser.call(this, cred);
+      });
+    try {
+      await expect(runLogin("hg_concurrent_key")).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await readStore()).toEqual({ credentials: {}, source: "absent" });
+  });
+
   it("uses a device code in a remote terminal, where no browser callback can arrive", async () => {
     process.env["SSH_CONNECTION"] = "192.0.2.1 1234 192.0.2.2 22";
     await runCommand({});
@@ -503,6 +522,7 @@ describe("auth login", () => {
     expect(deviceAuth.persist).toHaveBeenCalledWith(
       expect.objectContaining({ access_token: "device-at" }),
       expect.objectContaining({ email: "device@example.com" }),
+      "absent",
     );
     expect(deviceAuth.revoke).not.toHaveBeenCalled();
     expect(telemetry.trackAuthLoginCompleted).toHaveBeenCalledWith("device", "device@example.com");

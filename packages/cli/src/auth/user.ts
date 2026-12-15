@@ -10,7 +10,7 @@
  *
  * This file is SHARED with the Go `heygen` CLI, which writes the same
  * `user` block (see `heygen-cli/internal/auth/user_store.go`). Persisting
- * here goes through `readStore` / `writeStore`, which round-trip every
+ * here goes through `updateStore`, which locks and round-trips every
  * unrecognized key — so saving our user block never clobbers a key the
  * other CLI wrote.
  */
@@ -18,10 +18,10 @@
 import { credentialPath } from "./paths.js";
 import {
   readStore,
-  writeStore,
-  deleteStore,
+  updateStore,
   hasPreservedUnknownData,
   type Credentials,
+  type StoreFence,
   type StoredUserInfo,
 } from "./store.js";
 
@@ -85,15 +85,21 @@ export function withUserInfo(credentials: Credentials, info: StoredUserInfo): Cr
 }
 
 /** Persist the display user block while preserving co-located credentials and unknown keys. */
-export async function saveUserInfo(info: StoredUserInfo, path = credentialPath()): Promise<void> {
+export async function saveUserInfo(
+  info: StoredUserInfo,
+  path = credentialPath(),
+  fence?: StoreFence,
+): Promise<void> {
   if (isUserInfoEmpty(info)) return;
-  // readStore preserves co-located api_key / oauth blocks and any
-  // unknown/foreign keys (captured on a hidden slot), so writing back
-  // only attaches the user block. A legacy single-line plaintext file
-  // parses into { api_key }, so this upgrades it to JSON in passing.
-  const { credentials } = await readStore(path);
-  credentials.user = { ...info };
-  await writeStore(credentials, path);
+  await updateStore(
+    fence ?? { expected: "", allowIf: async () => true },
+    async (read) => {
+      const { credentials, source } = await read();
+      if (fence === undefined && source === "absent") return undefined;
+      return { ...credentials, user: { ...info } };
+    },
+    path,
+  );
 }
 
 /**
@@ -111,20 +117,22 @@ export async function loadUserInfo(path = credentialPath()): Promise<StoredUserI
 
 /**
  * Remove the friendly-display block, leaving any co-located credential
- * (and unknown/foreign keys) intact. When neither a known credential NOR
- * any preserved unknown/foreign data survives, the orphaned-metadata file
- * is removed entirely. A surviving unknown top-level key (a future
- * credential another CLI owns) keeps the file — deleting it would clobber
- * exactly the cross-CLI data the store machinery exists to preserve. A
- * no-op when there is nothing to clear.
+ * (and unknown/foreign keys) intact. When neither a known credential nor
+ * preserved unknown data survives, the record is cleared to a tombstone.
  */
-export async function clearUserInfo(path = credentialPath()): Promise<void> {
-  const { credentials, source } = await readStore(path);
-  if (source === "absent" || !credentials.user) return;
-  delete credentials.user;
-  if (!credentials.api_key && !credentials.oauth && !hasPreservedUnknownData(credentials)) {
-    await deleteStore(path);
-    return;
-  }
-  await writeStore(credentials, path);
+export async function clearUserInfo(path = credentialPath(), fence?: StoreFence): Promise<void> {
+  await updateStore(
+    fence ?? { expected: "", allowIf: async () => true },
+    async (read) => {
+      const { credentials, source } = await read();
+      if (source === "absent" || !credentials.user) return undefined;
+      const next: Credentials = { ...credentials };
+      delete next.user;
+      if (!next.api_key && !next.oauth && !hasPreservedUnknownData(next)) {
+        return null;
+      }
+      return next;
+    },
+    path,
+  );
 }

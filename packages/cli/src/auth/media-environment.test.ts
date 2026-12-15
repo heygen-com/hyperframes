@@ -7,7 +7,7 @@ import { storeGeneration, type OAuthTokens } from "./store.js";
 
 const persistFreshOAuth = async (tokens: OAuthTokens) => persistAt(tokens, await storeGeneration());
 import { withMediaAuthEnvironment } from "./media-environment.js";
-import { writeStore } from "./store.js";
+import { writeStore } from "./_test-utils.js";
 import { loadProjectDotEnv } from "../utils/dotEnv.js";
 
 describe("media-use authentication", () => {

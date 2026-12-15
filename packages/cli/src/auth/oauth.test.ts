@@ -16,13 +16,8 @@ import {
   startAuthorizationCodeFlow,
   startDeviceAuthorizationFlow,
 } from "./oauth.js";
-import {
-  readStore,
-  storeGeneration,
-  updateStore,
-  writeStore as writeUnboundStore,
-  type Credentials,
-} from "./store.js";
+import { deleteStore, readStore, storeGeneration, updateStore, type Credentials } from "./store.js";
+import { writeStore as writeUnboundStore } from "./_test-utils.js";
 
 // Mock the interactive bits so startAuthorizationCodeFlow runs headless.
 vi.mock("./loopback.js", () => ({
@@ -1468,6 +1463,46 @@ describe("auth/oauth", () => {
         })) as typeof fetch;
 
       await expect(startDeviceAuthorizationFlow({ fetchImpl })).rejects.not.toThrow(marker);
+    });
+
+    it("allows a sign-in started with no saved OAuth after an unrelated API-key write, while still refusing after logout", async () => {
+      // Case 1: absent store + unrelated API-key write during browser sign-in.
+      const absentStart = await storeGeneration();
+      await writeStore({ api_key: "hg_concurrent_key" });
+      await persistVerifiedOAuthSession(
+        { access_token: "fresh_from_absent", refresh_token: "fresh_rt" },
+        { email: "a@example.com" },
+        absentStart,
+      );
+      const afterAbsent = await readStore();
+      expect(afterAbsent.credentials.oauth?.access_token).toBe("fresh_from_absent");
+      expect(afterAbsent.credentials.api_key).toBe("hg_concurrent_key");
+
+      // Case 2: API-key-only store + API-key update during browser sign-in.
+      await writeStore({ api_key: "hg_key_1" });
+      const apiOnlyStart = await storeGeneration();
+      await writeStore({ api_key: "hg_key_2" });
+      await persistVerifiedOAuthSession(
+        { access_token: "fresh_from_apikey", refresh_token: "fresh_rt_2" },
+        { email: "b@example.com" },
+        apiOnlyStart,
+      );
+      const afterApiOnly = await readStore();
+      expect(afterApiOnly.credentials.oauth?.access_token).toBe("fresh_from_apikey");
+      expect(afterApiOnly.credentials.api_key).toBe("hg_key_2");
+
+      // Case 3: API-key-only store + full logout during browser sign-in must still fail closed.
+      await writeStore({ api_key: "hg_before_logout" });
+      const beforeLogout = await storeGeneration();
+      await deleteStore();
+      await expect(
+        persistVerifiedOAuthSession(
+          { access_token: "stale_after_logout" },
+          { email: "c@example.com" },
+          beforeLogout,
+        ),
+      ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+      expect((await readStore()).source).toBe("absent");
     });
   });
 });
