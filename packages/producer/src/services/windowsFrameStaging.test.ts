@@ -447,6 +447,12 @@ describe("Windows link fallbacks", () => {
     overrides: {
       symlinkSync?: (target: string, dest: string, type?: "dir" | "junction") => void;
       onCopy?: (src: string, dest: string) => Promise<void> | void;
+      writeFile?: (path: string, data: string, encoding: BufferEncoding) => Promise<void>;
+      lstat?: (path: string) => Promise<ReturnType<typeof lstatSync>>;
+      readlink?: (path: string) => Promise<string>;
+      realpath?: (path: string) => Promise<string>;
+      readFile?: (path: string) => Promise<Buffer>;
+      stat?: (path: string) => Promise<ReturnType<typeof statSync>>;
     } = {},
   ) {
     const refuseLink = () => {
@@ -467,9 +473,13 @@ describe("Windows link fallbacks", () => {
       mkdir: fsp.mkdir,
       readdir: fsp.readdir,
       rm: fsp.rm,
-      lstat: fsp.lstat,
+      lstat: overrides.lstat ?? fsp.lstat,
+      stat: overrides.stat ?? fsp.stat,
+      readlink: overrides.readlink ?? fsp.readlink,
+      realpath: overrides.realpath ?? fsp.realpath,
+      readFile: overrides.readFile ?? ((p: string) => fsp.readFile(p)),
       rename: fsp.rename,
-      writeFile: fsp.writeFile,
+      writeFile: overrides.writeFile ?? fsp.writeFile,
       link: async () => refuseLink(),
       copyFile: async (src: string, dest: string) => {
         await overrides.onCopy?.(src, dest);
@@ -659,5 +669,178 @@ describe("Windows link fallbacks", () => {
     expect(readFileSync(attempt3.framePaths.get(1)!, "utf8")).toBe("frame two");
     expect(readFileSync(attempt3.framePaths.get(2)!, "utf8")).toBe("frame three");
     expect(existsSync(join(finalDest, ".hf-complete"))).toBe(true);
+  });
+
+  // fails without the fix: prefix-based sibling sweep deleted a valid video id named .clip.partial-sample.
+  it("never deletes a valid dotted video id that looks like a partial staging name", async () => {
+    const base = fixture();
+    const dottedSource = join(base.root, "cache-dotted");
+    mkdirSync(dottedSource);
+    const dottedFrame = join(dottedSource, "frame_000001.jpg");
+    writeFileSync(dottedFrame, "dotted video bytes");
+    const dotted = {
+      videoId: ".clip.partial-sample",
+      outputDir: dottedSource,
+      framePaths: new Map([[0, dottedFrame]]),
+    };
+
+    // First video finishes staging in Phase 1 (or a prior step); second video's staging must not delete it.
+    await materializeExtractedFramesForCompiledDir([dotted, base.extracted], base.compiled, {
+      fileSystem: copyFallbackFs({
+        symlinkSync: (target, dest, type) => {
+          if (target === dottedSource) {
+            symlinkSync(target, dest, type);
+            return;
+          }
+          throw Object.assign(new Error("link refused"), { code: "EISDIR" });
+        },
+      }),
+    });
+
+    expect(existsSync(dotted.framePaths.get(0)!)).toBe(true);
+    expect(readFileSync(dotted.framePaths.get(0)!, "utf8")).toBe("dotted video bytes");
+    expect(readFileSync(base.extracted.framePaths.get(0)!, "utf8")).toBe("frame bytes");
+  });
+
+  // fails without the fix: overlapping attempts deleted each other's live partial dir and overwrote the winner.
+  it("keeps overlapping attempts isolated and adopts an already-published valid winner", async () => {
+    const { compiled, extracted } = threeFrameFixture();
+    let releaseAttempt1: (() => void) | undefined;
+    let attempt1Started: (() => void) | undefined;
+    const waitAttempt1Started = new Promise<void>((resolve) => {
+      attempt1Started = resolve;
+    });
+    const waitAttempt1Resume = new Promise<void>((resolve) => {
+      releaseAttempt1 = resolve;
+    });
+    let attempt1Copies = 0;
+    const a1 = { ...extracted, framePaths: new Map(extracted.framePaths) };
+    const run1 = materializeExtractedFramesForCompiledDir([a1], compiled, {
+      fileSystem: copyFallbackFs({
+        onCopy: async () => {
+          attempt1Copies += 1;
+          if (attempt1Copies === 1) {
+            attempt1Started?.();
+            await waitAttempt1Resume;
+          }
+        },
+      }),
+    });
+
+    await waitAttempt1Started;
+
+    // Attempt 2 runs to completion while Attempt 1 is paused mid-copy.
+    const a2 = { ...extracted, framePaths: new Map(extracted.framePaths) };
+    await materializeExtractedFramesForCompiledDir([a2], compiled, {
+      fileSystem: copyFallbackFs(),
+    });
+    const winnerIno = statSync(a2.framePaths.get(0)!).ino;
+
+    // Attempt 1 resumes: its staging dir must still exist, and it must adopt Attempt 2's winner.
+    releaseAttempt1?.();
+    await run1;
+
+    expect(statSync(a1.framePaths.get(0)!).ino).toBe(winnerIno);
+    expect(readFileSync(a1.framePaths.get(2)!, "utf8")).toBe("frame three");
+  });
+
+  // fails without the fix: reuse trusted .hf-complete or any symlink without checking source identity or lstat errors.
+  it("re-stages on same-id retry when source or expected frames change, and surfaces lstat errors", async () => {
+    const first = fixture();
+    writeFileSync(join(first.source, "frame_000001.jpg"), "old bytes");
+    const run1 = { ...first.extracted, framePaths: new Map(first.extracted.framePaths) };
+    await materializeExtractedFramesForCompiledDir([run1], first.compiled, {
+      fileSystem: copyFallbackFs(),
+    });
+    expect(readFileSync(run1.framePaths.get(0)!, "utf8")).toBe("old bytes");
+
+    // Same videoId, different source dir with updated bytes and an extra expected frame.
+    const secondSource = join(first.root, "cache-v2");
+    mkdirSync(secondSource);
+    const f1 = join(secondSource, "frame_000001.jpg");
+    const f2 = join(secondSource, "frame_000002.jpg");
+    writeFileSync(f1, "new bytes");
+    writeFileSync(f2, "extra frame");
+    const run2 = {
+      videoId: "clip",
+      outputDir: secondSource,
+      framePaths: new Map([
+        [0, f1],
+        [1, f2],
+      ]),
+    };
+    await materializeExtractedFramesForCompiledDir([run2], first.compiled, {
+      fileSystem: copyFallbackFs(),
+    });
+    expect(readFileSync(run2.framePaths.get(0)!, "utf8")).toBe("new bytes");
+    expect(readFileSync(run2.framePaths.get(1)!, "utf8")).toBe("extra frame");
+
+    // Symlink target mismatch on retry: existing symlink points at source 1, retry asks for source 2.
+    if (process.platform !== "win32") {
+      const linkCase = fixture();
+      const altSource = join(linkCase.root, "cache-alt");
+      mkdirSync(altSource);
+      const altF1 = join(altSource, "frame_000001.jpg");
+      const altF2 = join(altSource, "frame_000002.jpg");
+      writeFileSync(altF1, "alt one");
+      writeFileSync(altF2, "alt two");
+      await materializeExtractedFramesForCompiledDir([linkCase.extracted], linkCase.compiled);
+      const retryLink = {
+        videoId: "clip",
+        outputDir: altSource,
+        framePaths: new Map([
+          [0, altF1],
+          [1, altF2],
+        ]),
+      };
+      await materializeExtractedFramesForCompiledDir([retryLink], linkCase.compiled);
+      expect(readFileSync(retryLink.framePaths.get(0)!, "utf8")).toBe("alt one");
+      expect(readFileSync(retryLink.framePaths.get(1)!, "utf8")).toBe("alt two");
+    }
+
+    // Non-ENOENT lstat failure on the destination must propagate instead of being treated as complete.
+    const errCase = fixture();
+    const destPath = join(errCase.compiled, "__hyperframes_video_frames", "clip");
+    mkdirSync(destPath, { recursive: true });
+    await expect(
+      materializeExtractedFramesForCompiledDir([errCase.extracted], errCase.compiled, {
+        fileSystem: copyFallbackFs({
+          lstat: async (target) => {
+            if (target === destPath) {
+              throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+            }
+            return fsp.lstat(target);
+          },
+        }),
+      }),
+    ).rejects.toThrow("permission denied");
+  });
+
+  // fails without the fix: aborting during .hf-complete write still published dest and emitted completion.
+  it("never publishes or emits completion when aborted during the final marker write", async () => {
+    const { compiled, extracted } = threeFrameFixture();
+    const controller = new AbortController();
+    const progress: Array<{ done: number; total: number }> = [];
+
+    await expect(
+      materializeExtractedFramesForCompiledDir([extracted], compiled, {
+        fileSystem: copyFallbackFs({
+          writeFile: async (target, data, encoding) => {
+            await fsp.writeFile(target, data, encoding);
+            if (target.endsWith(".hf-complete")) {
+              controller.abort(new Error("aborted during marker write"));
+            }
+          },
+        }),
+        assertNotAborted: () => {
+          if (controller.signal.aborted) throw controller.signal.reason;
+        },
+        onProgress: (p) => progress.push(p),
+      }),
+    ).rejects.toThrow("aborted during marker write");
+
+    const finalDest = join(compiled, "__hyperframes_video_frames", "clip");
+    expect(existsSync(finalDest)).toBe(false);
+    expect(progress.some((p) => p.done === p.total)).toBe(false);
   });
 });
