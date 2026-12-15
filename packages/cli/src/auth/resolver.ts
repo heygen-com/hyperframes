@@ -226,20 +226,18 @@ function storeStillMatchesPrior(
   snapshot: Awaited<ReturnType<typeof readStoreSnapshot>> | null,
   prior: RefreshRecoveryPrior,
 ): boolean {
-  if (!snapshot) return false;
-  const currentOAuth = snapshot.store.credentials.oauth;
-  if (!currentOAuth) return false;
-  if (prior.storeGeneration !== undefined && snapshot.generation === prior.storeGeneration) {
-    return true;
-  }
-  if (
-    prior.storeGeneration !== undefined &&
-    !sameLogoutEpoch(snapshot.generation, prior.storeGeneration)
-  ) {
-    return false;
-  }
-  if (prior.loginId !== undefined) return currentOAuth.login_id === prior.loginId;
-  return prior.refreshToken !== undefined && currentOAuth.refresh_token === prior.refreshToken;
+  const current = snapshot?.store.credentials.oauth;
+  if (!snapshot || !current) return false;
+  if (prior.accessToken !== undefined && current.access_token !== prior.accessToken) return false;
+  const started = prior.storeGeneration;
+  if (started !== undefined && snapshot.generation === started) return true;
+  if (started !== undefined && !sameLogoutEpoch(snapshot.generation, started)) return false;
+  return sameLoginAsPrior(current, prior);
+}
+
+function sameLoginAsPrior(current: OAuthTokens, prior: RefreshRecoveryPrior): boolean {
+  if (prior.loginId !== undefined) return current.login_id === prior.loginId;
+  return prior.refreshToken !== undefined && current.refresh_token === prior.refreshToken;
 }
 
 /**

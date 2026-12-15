@@ -406,6 +406,13 @@ async function withStoreLock<T>(
   }
 }
 
+export async function withCredentialStoreLock<T>(
+  task: () => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  return await withStoreLock(credentialPath(), task, signal);
+}
+
 async function ensureReadableLockMode(fh: fs.FileHandle, target: string): Promise<void> {
   await fh.chmod(FILE_MODE);
   if (process.platform === "win32") return;

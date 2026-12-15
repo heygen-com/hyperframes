@@ -7,6 +7,7 @@ import { ACCOUNT_REQUEST_TIMEOUT_MS } from "./client.js";
 import { isAuthError } from "./errors.js";
 import { startLoopback } from "./loopback.js";
 import {
+  _chooseRefreshForTests,
   parseTokenResponse,
   persistFreshOAuth,
   persistVerifiedOAuthSession,
@@ -420,6 +421,124 @@ describe("auth/oauth", () => {
         expect(a?.access_token).toBe("new_at");
         expect(b?.access_token).toBe("new_at");
         expect((await readStore()).credentials.user).toEqual(legacyProfile);
+      });
+    });
+
+    describe("a credentials read that finishes after a refresh committed", () => {
+      const seed = { access_token: "at0", refresh_token: "rt0", login_id: "login-1" };
+      const exchange = (calls: string[], replies: Array<Record<string, unknown>>) =>
+        (async () => {
+          calls.push("token");
+          return Response.json(replies.shift() ?? { error: "unexpected" });
+        }) as unknown as typeof fetch;
+      /** Holds the next credentials read after it has read the file, as a read racing a commit would. */
+      const holdNextRead = () => {
+        const real = fs.readFile.bind(fs) as (...a: unknown[]) => Promise<Buffer>;
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const spy = vi.spyOn(fs, "readFile").mockImplementationOnce((async (...args: unknown[]) => {
+          const bytes = await real(...args);
+          await gate;
+          return bytes;
+        }) as typeof fs.readFile);
+        return () => {
+          release();
+          spy.mockRestore();
+        };
+      };
+      const lateAndFirst = async (fetchImpl: typeof fetch, between: () => Promise<unknown>) => {
+        await writeStore({ oauth: seed });
+        const started = await storeGeneration();
+        const opts = { expectedGeneration: started, expectedAccessToken: "at0", fetchImpl };
+        const release = holdNextRead();
+        const late = refreshTokens("rt0", opts);
+        const first = await refreshTokens("rt0", opts);
+        await between();
+        release();
+        return { first, late };
+      };
+
+      // fails without the fix: the late read missed the finished refresh and sent the old token again.
+      it("hands the late caller the committed tokens with one request", async () => {
+        const calls: string[] = [];
+        const fetchImpl = exchange(calls, [{ access_token: "at1", refresh_token: "rt1" }]);
+        const { first, late } = await lateAndFirst(fetchImpl, async () => {});
+        expect((await late).access_token).toBe("at1");
+        expect(first.access_token).toBe("at1");
+        expect(calls).toEqual(["token"]);
+      });
+
+      it.each([
+        ["a logout", () => deleteStore()],
+        [
+          "another sign-in",
+          async () =>
+            updateStore(await storeGeneration(), async () => ({
+              oauth: { ...oauthIdentity(), access_token: "other", login_id: "login-2" },
+            })),
+        ],
+        [
+          "a save that keeps the access token with another refresh token",
+          async () =>
+            updateStore(await storeGeneration(), async (read) => {
+              const { oauth } = (await read()).credentials;
+              return { oauth: { ...oauth!, refresh_token: "rt-other" } };
+            }),
+        ],
+        [
+          "a save that keeps the access token with another expiry",
+          async () =>
+            updateStore(await storeGeneration(), async (read) => {
+              const { oauth } = (await read()).credentials;
+              return { oauth: { ...oauth!, expires_at: "2099-01-01T00:00:00Z" } };
+            }),
+        ],
+      ])("refuses the late caller after %s, with no second request", async (_label, between) => {
+        const calls: string[] = [];
+        const fetchImpl = exchange(calls, [{ access_token: "at1", refresh_token: "rt1" }]);
+        const { late } = await lateAndFirst(fetchImpl, async () => between());
+        await expect(late).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+        expect(calls).toEqual(["token"]);
+      });
+
+      it("refuses a read of the first grant after two later refreshes, never sending it", async () => {
+        const calls: string[] = [];
+        const fetchImpl = exchange(calls, [
+          { access_token: "at1", refresh_token: "rt1" },
+          { access_token: "at2", refresh_token: "rt2" },
+        ]);
+        const { late } = await lateAndFirst(fetchImpl, () =>
+          refreshTokens("rt1", { expectedAccessToken: "at1", fetchImpl }),
+        );
+        await expect(late).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+        expect(calls).toEqual(["token", "token"]);
+        expect((await readStore()).credentials.oauth?.access_token).toBe("at2");
+      });
+
+      // fails without the fix: the second caller to take the lock started its own exchange.
+      it("shares one request between two callers that both found nothing running", async () => {
+        await writeStore({ oauth: seed });
+        const calls: string[] = [];
+        let answer!: () => void;
+        const answered = new Promise<void>((resolve) => {
+          answer = resolve;
+        });
+        const fetchImpl = (async () => {
+          calls.push("token");
+          await answered;
+          return Response.json({ access_token: "at1", refresh_token: "rt1" });
+        }) as unknown as typeof fetch;
+        const opts = { expectedAccessToken: "at0", fetchImpl };
+        const [a, b] = await Promise.all([
+          _chooseRefreshForTests("rt0", opts),
+          _chooseRefreshForTests("rt0", opts),
+        ]);
+        answer();
+        expect(a.result).toBe(b.result);
+        expect((await a.result).tokens.access_token).toBe("at1");
+        expect(calls).toEqual(["token"]);
       });
     });
 

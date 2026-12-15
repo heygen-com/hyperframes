@@ -291,6 +291,25 @@ describe("cloud auth: login vs HEYGEN_API_KEY", () => {
       ).toEqual({ type: "api_key", key: "env-key", source: "env" });
     });
 
+    // fails without the fix: a newer saved token with the same refresh token still let the refusal switch keys.
+    it("refuses the shell key when another refresh saved a newer token before the refusal", async () => {
+      await writeLegacyFile();
+      process.env["HEYGEN_API_KEY"] = "env-key";
+      const prior = await resolveCredential();
+      vi.stubGlobal(
+        "fetch",
+        refusedAfter(async () =>
+          updateStore(await storeGeneration(), async (read) => {
+            const { oauth } = (await read()).credentials;
+            return { oauth: { ...oauth!, access_token: "newer_at", login_id: "login-1" } };
+          }),
+        ),
+      );
+      await expect(forceRefreshCredentials(prior, { envFallback: true })).rejects.toMatchObject({
+        code: "REFRESH_FAILED",
+      });
+    });
+
     it("refuses the shell key when a logout lands during the refused refresh", async () => {
       await writeLegacyFile();
       process.env["HEYGEN_API_KEY"] = "env-key";
