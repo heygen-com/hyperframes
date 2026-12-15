@@ -117,16 +117,16 @@ export async function renderSpan(
     }
     throwIfAborted(config.abortSignal);
     assertChunksShareCaptureMode(partModes, parts.length, { launchModes: partLaunchModes });
-    await writeStitchedMp4(parts, outputPath, undefined, config.abortSignal).catch((error) => {
-      throwIfAborted(config.abortSignal);
-      throw error;
-    });
+    await writeStitchedMp4(parts, outputPath, undefined, config.abortSignal);
     return {
       ...referenceBackgroundResult(planned[REFERENCE_BACKGROUND_FIELD]),
       startFrame,
       endFrame,
       framesEncoded: endFrame - startFrame,
     };
+  } catch (error) {
+    throwIfAborted(config.abortSignal);
+    throw error;
   } finally {
     removeWorkDir(workDir);
   }
