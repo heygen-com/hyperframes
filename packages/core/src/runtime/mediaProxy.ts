@@ -1415,12 +1415,10 @@ export function handleMetadataForProxy(el: HTMLMediaElement): void {
 }
 
 /**
- * Tertiary trigger: the `error` event, for the rarer zero-decodable-stream
- * file (video-only hostile codec) where the demuxer has nothing to satisfy
- * it and `loadedmetadata` never fires. Same guards and once-per-element
- * behavior as the reactive path, plus one extra skip: an entry the scan
- * mapped as browser-SAFE that still errors is a corrupt-but-safe file — an
- * proxy of a broken source can't help, so only diagnose.
+ * Tertiary trigger: the `error` event. A clip on its copy waits for that copy again (bounded); past that, a video is
+ * diagnosed once and an `<audio>` goes back to its own file. A clip on its file swaps or is diagnosed as the reactive
+ * path does, for a file with no decodable stream whose `loadedmetadata` never fires; a browser-SAFE entry is only
+ * diagnosed, since a copy of a corrupt file can't help.
  */
 export function handleErrorForProxy(el: HTMLMediaElement): void {
   if (isRenderMode(el)) return;
@@ -1430,6 +1428,7 @@ export function handleErrorForProxy(el: HTMLMediaElement): void {
 
 function diagnoseError(el: HTMLMediaElement): void {
   if (isVideoElement(el)) swapOrDiagnose(el, "tertiary");
+  else if (swappedElements.has(el)) restoreOriginalNow(el);
 }
 
 // Studio answers an old-revision copy 202 after a restart or sweep; 3 per 10 min so a dead copy still gets reported.
@@ -1464,9 +1463,10 @@ function rewaitForCopy(el: HTMLMediaElement): boolean {
 function nextCopyRewait(el: HTMLMediaElement, href: string): CopyRewait | "waiting" | null {
   const now = Date.now();
   const past = copyRewaits.get(el);
-  const recent = past && past.href === href && now - past.since < COPY_REWAIT_WINDOW_MS;
-  const rewait = recent ? past : { href, count: 0, since: now, waiting: false };
-  if (rewait.waiting) return "waiting";
+  const same = past?.href === href ? past : undefined;
+  if (same?.waiting) return "waiting";
+  const recent = same && now - same.since < COPY_REWAIT_WINDOW_MS;
+  const rewait = recent ? same : { href, count: 0, since: now, waiting: false };
   if (rewait.count >= MAX_COPY_REWAITS) return null;
   rewait.count += 1;
   rewait.waiting = true;

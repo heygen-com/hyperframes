@@ -198,6 +198,30 @@ describe("an <audio> on a video file", () => {
     expect(el.load).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    ["is not served again", () => new Response(null, { status: 502 }), 1, 10 * 60_000],
+    ["keeps erroring once served", () => new Response("x", { status: 206 }), 4, 10],
+  ])("goes back to its own file when its sound-only copy %s", async (_, answer, errors, wait) => {
+    vi.useFakeTimers();
+    window.__HF_MEDIA_SOURCE_FACTS__ = { "/talk.mp4": TALK };
+    const el = createAudio("/talk.mp4");
+    maybeProxyProactively(el);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(proxyVariant(el)).toBe("audio");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => answer()),
+    );
+
+    for (let i = 0; i < errors; i += 1) {
+      handleErrorForProxy(el);
+      await vi.advanceTimersByTimeAsync(wait);
+    }
+
+    expect(isProxied(el)).toBe(false);
+    expect(el.getAttribute("src")).toBe("/talk.mp4");
+  });
+
   it("leaves a sound file, a video with no sound, and an export on their own file", async () => {
     window.__HF_MEDIA_SOURCE_FACTS__ = {
       "/talk.mp4": TALK,
@@ -656,6 +680,30 @@ describe("handleErrorForProxy (tertiary trigger)", () => {
     expect(el.load).toHaveBeenCalledTimes(5);
   });
 
+  it("a wait still running past 10 minutes is not doubled by a later error", async () => {
+    vi.useFakeTimers();
+    const el = createVideo("/video.mp4");
+    swapToProxy(el, HEVC_ENTRY, "proactive");
+    await vi.advanceTimersByTimeAsync(10);
+    let made = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        made
+          ? new Response("x", { status: 206 })
+          : new Response(null, { status: 202, headers: { "Retry-After": "2" } }),
+      ),
+    );
+
+    handleErrorForProxy(el);
+    await vi.advanceTimersByTimeAsync(10 * 60_000 + 1_000);
+    handleErrorForProxy(el);
+    made = true;
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(el.load).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     ["a missing file", () => new Response(null, { status: 404 })],
     ["a copy Studio cannot make", () => new Response(null, { status: 502 })],
@@ -665,7 +713,10 @@ describe("handleErrorForProxy (tertiary trigger)", () => {
     const el = createVideo("/video.mp4");
     swapToProxy(el, HEVC_ENTRY, "proactive");
     await vi.advanceTimersByTimeAsync(10);
-    vi.stubGlobal("fetch", vi.fn(answer));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => answer()),
+    );
     postRuntimeMessageMock.mockClear();
 
     handleErrorForProxy(el);
