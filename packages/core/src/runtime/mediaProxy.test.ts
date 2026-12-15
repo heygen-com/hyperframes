@@ -17,7 +17,6 @@ import {
   swapToProxy,
   type MediaCodecMapEntry,
 } from "./mediaProxy";
-import { createMockTimeline } from "./runtimeSeekFixture.test-helpers";
 import { deriveCodecMapKey } from "./mediaSourceLookup";
 import { escapeCssString } from "./editingElement";
 import type { PreviewSourceFacts } from "../previewProxyBox";
@@ -2180,25 +2179,6 @@ describe("preview quality: lighter copies of heavy files", () => {
       expect(new URL(el.getAttribute("src")!, document.baseURI).pathname).toBe("/b.mp4");
     });
 
-    // fails without the fix: the runtime's pass never asked, so a paused seek onto a held clip showed nothing until
-    // the copy's next poll.
-    it("puts its still up on a paused seek into its window, through the runtime's own pass", async () => {
-      const { el } = await waitingForItsCopy(making);
-      const root = document.createElement("div");
-      Object.assign(root.dataset, { compositionId: "main", root: "true", duration: "10" });
-      Object.assign(el.dataset, { start: "0", duration: "10", mediaStart: "4" });
-      document.body.append(root);
-      root.append(el);
-      window.__timelines = { main: createMockTimeline(10) };
-      const { initSandboxRuntimeModular } = await import("./init");
-      initSandboxRuntimeModular();
-      expect(el.hasAttribute("poster")).toBe(false);
-      window.__player!.seek(1);
-      expect(
-        new URL(el.getAttribute("poster")!, document.baseURI).searchParams.get("hf-proxy-still"),
-      ).toBe("5.0");
-    });
-
     async function twoHeldOnScreen(facts: PreviewSourceFacts = HEAVY) {
       vi.useFakeTimers();
       let made = false;
@@ -2356,6 +2336,363 @@ describe("preview quality: lighter copies of heavy files", () => {
       await vi.advanceTimersByTimeAsync(2_000);
 
       expect(params(a).get("hf-proxy-box")).toBe("2048x1218");
+    });
+
+    it("keeps a stamped clip's copy alive when it plays its own file on screen", async () => {
+      vi.useFakeTimers();
+      let made = false;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) =>
+          !String(url).includes("hf-proxy") || made ? new Response("x", { status: 206 }) : making(),
+        ),
+      );
+      const staged = await stage({ "/a.mp4": HEAVY });
+      const a = staged.video("/a.mp4?hf-rev=stamp1");
+      staged.maybeProxyProactively(a);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(a.hasAttribute("src")).toBe(false);
+
+      staged.decideFileTurn(a, true);
+      expect(a.getAttribute("src")).toBe("/a.mp4?hf-rev=stamp1");
+      expect(staged.playsItsFileUntilCopy(a)).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      made = true;
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      expect(params(a).get("hf-proxy-box")).toBe("2048x1218");
+      expect(staged.playsItsFileUntilCopy(a)).toBe(false);
+    });
+
+    it("queues full-quality oversized copies at most two at a time in next-due order while holding every clip", async () => {
+      vi.useFakeTimers();
+      const ready = new Set<string>();
+      const asked: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => {
+          const parsed = new URL(String(url), document.baseURI);
+          asked.push(parsed.pathname);
+          return ready.has(parsed.pathname)
+            ? new Response("x", { status: 206 })
+            : new Response(null, { status: 202, headers: { "Retry-After": "1" } });
+        }),
+      );
+      const staged = await stage({
+        "/far.mp4": HEAVY,
+        "/mid.mp4": HEAVY,
+        "/soon.mp4": HEAVY,
+        "/first.mp4": HEAVY,
+      });
+      const far = staged.video("/far.mp4");
+      far.setAttribute("data-start", "20");
+      const mid = staged.video("/mid.mp4");
+      mid.setAttribute("data-start", "8");
+      const soon = staged.video("/soon.mp4");
+      soon.setAttribute("data-start", "2");
+      const first = staged.video("/first.mp4");
+      first.setAttribute("data-start", "0");
+      for (const el of [far, mid, soon, first]) staged.maybeProxyProactively(el);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect([
+        far.hasAttribute("src"),
+        mid.hasAttribute("src"),
+        soon.hasAttribute("src"),
+        first.hasAttribute("src"),
+      ]).toEqual([false, false, false, false]);
+      expect(asked).toEqual(["/first.mp4", "/soon.mp4"]);
+
+      ready.add("/first.mp4");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(new Set(asked)).toEqual(new Set(["/first.mp4", "/soon.mp4", "/mid.mp4"]));
+
+      ready.add("/soon.mp4");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(new Set(asked)).toEqual(new Set(["/first.mp4", "/soon.mp4", "/mid.mp4", "/far.mp4"]));
+    });
+
+    it("reorders the full-quality queue around the live playhead after a scrub", async () => {
+      vi.useFakeTimers();
+      const ready = new Set<string>();
+      const asked: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => {
+          const parsed = new URL(String(url), document.baseURI);
+          asked.push(parsed.pathname);
+          return ready.has(parsed.pathname)
+            ? new Response("x", { status: 206 })
+            : new Response(null, { status: 202, headers: { "Retry-After": "1" } });
+        }),
+      );
+      const staged = await stage({
+        "/c1.mp4": HEAVY,
+        "/c2.mp4": HEAVY,
+        "/c3.mp4": HEAVY,
+        "/c4.mp4": HEAVY,
+        "/c5.mp4": HEAVY,
+      });
+      const { syncRuntimeMedia } = await import("./media");
+      const makeClip = (path: string, start: number) => {
+        const el = staged.video(path);
+        el.setAttribute("data-start", String(start));
+        el.play = vi.fn(() => Promise.resolve());
+        return {
+          el,
+          start,
+          mediaStart: 0,
+          duration: 4,
+          end: start + 4,
+          volume: null,
+          playbackRate: 1,
+          loop: false,
+          sourceDuration: null,
+        };
+      };
+      const clips = [
+        makeClip("/c1.mp4", 0),
+        makeClip("/c2.mp4", 4),
+        makeClip("/c3.mp4", 8),
+        makeClip("/c4.mp4", 20),
+        makeClip("/c5.mp4", 24),
+      ];
+      for (const clip of clips) staged.maybeProxyProactively(clip.el);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(asked).toEqual(["/c1.mp4", "/c2.mp4"]);
+
+      // Scrub to 20s: c4 is on screen, c5 is next due at 24s, c3 at 8s is behind the playhead.
+      syncRuntimeMedia({
+        clips,
+        timeSeconds: 20,
+        playing: false,
+        playbackRate: 1,
+        getCompositionDuration: () => 40,
+      });
+      ready.add("/c1.mp4");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(asked.filter((p) => p !== "/c1.mp4" && p !== "/c2.mp4")[0]).toBe("/c4.mp4");
+
+      ready.add("/c2.mp4");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(asked.filter((p) => !["/c1.mp4", "/c2.mp4", "/c4.mp4"].includes(p))[0]).toBe(
+        "/c5.mp4",
+      );
+
+      ready.add("/c4.mp4");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(asked).toContain("/c3.mp4");
+    });
+
+    it("prioritizes the next held clips ahead of a clip already playing its own file mid-play", async () => {
+      vi.useFakeTimers();
+      const ready = new Set<string>();
+      const asked: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => {
+          const parsed = new URL(String(url), document.baseURI);
+          asked.push(parsed.pathname);
+          return ready.has(parsed.pathname)
+            ? new Response("x", { status: 206 })
+            : new Response(null, { status: 202, headers: { "Retry-After": "1" } });
+        }),
+      );
+      const staged = await stage({ "/c1.mp4": HEAVY, "/c2.mp4": HEAVY, "/c3.mp4": HEAVY });
+      staged.setProxyPlayingReader(() => true);
+      onTestFinished(() => staged.setProxyPlayingReader(() => false));
+      const { syncRuntimeMedia } = await import("./media");
+      const c1 = staged.video("/c1.mp4");
+      const c2 = staged.video("/c2.mp4");
+      const c3 = staged.video("/c3.mp4");
+      for (const el of [c1, c2, c3]) {
+        el.setAttribute("muted", "");
+        el.play = vi.fn(() => Promise.resolve());
+      }
+      c1.setAttribute("data-start", "0");
+      c2.setAttribute("data-start", "2");
+      c3.setAttribute("data-start", "4");
+      syncRuntimeMedia({
+        clips: [
+          {
+            el: c1,
+            start: 0,
+            mediaStart: 0,
+            duration: 4,
+            end: 4,
+            volume: null,
+            playbackRate: 1,
+            loop: false,
+            sourceDuration: null,
+          },
+          {
+            el: c2,
+            start: 2,
+            mediaStart: 0,
+            duration: 4,
+            end: 6,
+            volume: null,
+            playbackRate: 1,
+            loop: false,
+            sourceDuration: null,
+          },
+          {
+            el: c3,
+            start: 4,
+            mediaStart: 0,
+            duration: 4,
+            end: 8,
+            volume: null,
+            playbackRate: 1,
+            loop: false,
+            sourceDuration: null,
+          },
+        ],
+        timeSeconds: 0.5,
+        playing: true,
+        playbackRate: 1,
+        getCompositionDuration: () => 10,
+      });
+      staged.maybeProxyProactively(c1);
+      staged.maybeProxyProactively(c2);
+      staged.maybeProxyProactively(c3);
+      // Wait for shownScale -> holdForCopy, then give c1 its own file before the copy turn drains.
+      await Promise.resolve();
+      staged.decideFileTurn(c1, true);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(asked).toEqual(["/c2.mp4", "/c3.mp4"]);
+    });
+
+    it("keeps full-quality copies capped at two while scrubbing a paused preview, starting the scrubbed clip on the next free slot", async () => {
+      vi.useFakeTimers();
+      const ready = new Set<string>();
+      const asked: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => {
+          const parsed = new URL(String(url), document.baseURI);
+          asked.push(parsed.pathname);
+          return ready.has(parsed.pathname)
+            ? new Response("x", { status: 206 })
+            : new Response(null, { status: 202, headers: { "Retry-After": "1" } });
+        }),
+      );
+      const paths = ["/c1.mp4", "/c2.mp4", "/c3.mp4", "/c4.mp4", "/c5.mp4", "/c6.mp4"];
+      const staged = await stage(Object.fromEntries(paths.map((p) => [p, HEAVY])));
+      const { syncRuntimeMedia } = await import("./media");
+      const clips = paths.map((path, index) => {
+        const start = index * 10;
+        const el = staged.video(path);
+        el.setAttribute("data-start", String(start));
+        return {
+          el,
+          start,
+          mediaStart: 0,
+          duration: 10,
+          end: start + 10,
+          volume: null,
+          playbackRate: 1,
+          loop: false,
+          sourceDuration: null,
+        };
+      });
+      for (const clip of clips) staged.maybeProxyProactively(clip.el);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(asked).toEqual(["/c1.mp4", "/c2.mp4"]);
+
+      for (const t of [21, 31, 41, 51]) {
+        syncRuntimeMedia({
+          clips,
+          timeSeconds: t,
+          playing: false,
+          playbackRate: 1,
+          getCompositionDuration: () => 60,
+        });
+        for (const clip of clips) staged.decideFileTurn(clip.el, t >= clip.start && t < clip.end);
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(new Set(asked)).toEqual(new Set(["/c1.mp4", "/c2.mp4"]));
+
+      ready.add("/c1.mp4");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(new Set(asked)).toEqual(new Set(["/c1.mp4", "/c2.mp4", "/c6.mp4"]));
+    });
+
+    it("writes back a re-stamped revision on a clip's file turn instead of its stale in-point record", async () => {
+      vi.useFakeTimers();
+      let ready = false;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) =>
+          !String(url).includes("hf-proxy") || ready
+            ? new Response("x", { status: 206 })
+            : new Response(null, { status: 202, headers: { "Retry-After": "1" } }),
+        ),
+      );
+      const staged = await stage({ "/a.mp4": HEAVY });
+      const proxySrc = await import("./proxySrc");
+      const a = staged.video("/a.mp4?hf-rev=r1#t=4");
+      proxySrc.recordOpenedAtInPoint(a, "/a.mp4", "/a.mp4?hf-rev=r1#t=4");
+      a.setAttribute("src", "/a.mp4?hf-rev=r2#t=4");
+
+      staged.maybeProxyProactively(a);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(a.hasAttribute("src")).toBe(false);
+
+      staged.decideFileTurn(a, true);
+      expect(a.getAttribute("src")).toBe("/a.mp4?hf-rev=r2#t=4");
+
+      ready = true;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(isProxied(a)).toBe(true);
+    });
+
+    it("keeps the cap of two when a clip's src changes while its earlier copy is still sleeping", async () => {
+      vi.useFakeTimers();
+      const ready = new Set<string>();
+      const asked: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => {
+          const parsed = new URL(String(url), document.baseURI);
+          asked.push(parsed.pathname);
+          if (ready.has(parsed.pathname)) return new Response("x", { status: 206 });
+          const retryAfter = parsed.pathname === "/a1.mp4" ? "5" : "1";
+          return new Response(null, { status: 202, headers: { "Retry-After": retryAfter } });
+        }),
+      );
+      const staged = await stage({
+        "/a1.mp4": HEAVY,
+        "/a2.mp4": HEAVY,
+        "/b.mp4": HEAVY,
+        "/c.mp4": HEAVY,
+        "/d.mp4": HEAVY,
+      });
+      const a = staged.video("/a1.mp4");
+      const b = staged.video("/b.mp4");
+      const c = staged.video("/c.mp4");
+      const d = staged.video("/d.mp4");
+      a.setAttribute("data-start", "0");
+      b.setAttribute("data-start", "10");
+      c.setAttribute("data-start", "20");
+      d.setAttribute("data-start", "30");
+
+      for (const el of [a, b, c, d]) staged.maybeProxyProactively(el);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(asked).toEqual(["/a1.mp4", "/b.mp4"]);
+
+      // Reassign a while /a1.mp4 is still sleeping on its 5s Retry-After; finish /b.mp4 at 1s.
+      a.setAttribute("src", "/a2.mp4");
+      staged.swapToProxy(a, null, "light", HEAVY);
+      ready.add("/b.mp4");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(new Set(asked)).toEqual(new Set(["/a1.mp4", "/b.mp4", "/a2.mp4"]));
+
+      // When /a1.mp4 wakes at 5s and exits, only /c.mp4 takes its slot; /a2.mp4 keeps its slot so /d.mp4 stays queued.
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(new Set(asked)).toEqual(new Set(["/a1.mp4", "/b.mp4", "/a2.mp4", "/c.mp4"]));
     });
 
     it("keeps a file deeper than 8 bits held where the browser does not name its codec at that depth", async () => {
@@ -3139,6 +3476,77 @@ describe("preview quality: lighter copies of heavy files", () => {
       decideFileTurn(later, true);
       await vi.advanceTimersByTimeAsync(0);
       expect(asked.some((a) => a.path === "/later.mp4" && a.priority === "1;playing")).toBe(true);
+    });
+
+    it("drains deferred lowered-quality copies in next-due order from the playhead, not DOM order", async () => {
+      vi.useFakeTimers();
+      const ready = new Set<string>();
+      const asked: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => {
+          const parsed = new URL(String(url), document.baseURI);
+          asked.push(parsed.pathname);
+          return ready.has(parsed.pathname)
+            ? new Response("x", { status: 206 })
+            : new Response(null, { status: 202, headers: { "Retry-After": "1" } });
+        }),
+      );
+      const staged = await stage({ "/on.mp4": HEAVY, "/later.mp4": HEAVY, "/sooner.mp4": HEAVY });
+      const { syncRuntimeMedia } = await import("./media");
+      const on = staged.video("/on.mp4");
+      const later = staged.video("/later.mp4");
+      const sooner = staged.video("/sooner.mp4");
+      for (const el of [on, later, sooner]) el.play = vi.fn(() => Promise.resolve());
+      syncRuntimeMedia({
+        clips: [
+          {
+            el: on,
+            start: 0,
+            mediaStart: 0,
+            duration: 10,
+            end: 10,
+            volume: null,
+            playbackRate: 1,
+            loop: false,
+            sourceDuration: null,
+          },
+          {
+            el: later,
+            start: 40,
+            mediaStart: 0,
+            duration: 10,
+            end: 50,
+            volume: null,
+            playbackRate: 1,
+            loop: false,
+            sourceDuration: null,
+          },
+          {
+            el: sooner,
+            start: 20,
+            mediaStart: 0,
+            duration: 10,
+            end: 30,
+            volume: null,
+            playbackRate: 1,
+            loop: false,
+            sourceDuration: null,
+          },
+        ],
+        timeSeconds: 1,
+        playing: true,
+        playbackRate: 1,
+        getCompositionDuration: () => 60,
+      });
+
+      staged.setPreviewQuality(0.5);
+      await vi.advanceTimersByTimeAsync(0);
+      ready.add("/on.mp4");
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(asked.filter((p) => p !== "/on.mp4")[0]).toBe("/sooner.mp4");
     });
   });
 

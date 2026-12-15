@@ -18,7 +18,7 @@
 
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { Storage } from "@google-cloud/storage";
@@ -588,7 +588,8 @@ async function downloadChunkObjects(
         throw new Error(`[handler] chunk URI at index ${i} is empty`);
       }
       const { key } = parseGcsUri(uri);
-      const localPath = join(chunksDir, basename(key));
+      const ext = key.endsWith(".tar.gz") ? ".tar.gz" : extname(key);
+      const localPath = join(chunksDir, `chunk-${pad(i)}${ext}`);
       await downloadGcsObjectToFile(storage, uri, localPath);
       if (format === "png-sequence") {
         const dirPath = join(chunksDir, `frames-${pad(i)}`);

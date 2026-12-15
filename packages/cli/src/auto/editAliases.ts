@@ -54,7 +54,7 @@ function across<M extends object>(edge: Edge<M>, base: Path, rest: Path): Step<M
   return [edge, edge.at, [...base, ...rest].slice(edge.from.length)];
 }
 
-function addTo<K, V>(map: Map<K, V[]>, key: K, value: V): void {
+export function addTo<K, V>(map: Map<K, V[]>, key: K, value: V): void {
   const list = map.get(key);
   if (list) list.push(value);
   else map.set(key, [value]);

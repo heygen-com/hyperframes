@@ -899,24 +899,26 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          lfs: true
-          fetch-depth: 0
+          fetch-depth: 2
       # HEAD is the PR merge ref; its first parent is the current base tip (see `changes`).
       - name: Find changed test files
         id: plan
         run: |
           echo "base=$(git rev-parse HEAD^1)" >> "$GITHUB_OUTPUT"
           node scripts/ci/flake-gate.mjs --list --base "$(git rev-parse HEAD^1)"
+      - name: Pull LFS fixtures
+        if: steps.plan.outputs.any == 'true' && steps.plan.outputs.lfs == 'true'
+        run: git lfs pull
       - id: workspace
         if: steps.plan.outputs.any == 'true'
         uses: ./.github/actions/setup-test-workspace
         with:
-          chrome: "true"
-          engine: "true"
-          headless-shell: "true"
-          pinned-headless-shell: "true"
-          puppeteer-chrome: "true"
-      - if: steps.plan.outputs.any == 'true'
+          chrome: ${{ steps.plan.outputs.chrome }}
+          engine: ${{ steps.plan.outputs.engine }}
+          headless-shell: ${{ steps.plan.outputs.headless_shell }}
+          pinned-headless-shell: ${{ steps.plan.outputs.pinned_headless_shell }}
+          puppeteer-chrome: ${{ steps.plan.outputs.puppeteer_chrome }}
+      - if: steps.plan.outputs.any == 'true' && steps.plan.outputs.opencv == 'true'
         uses: ./.github/actions/opencv-test-cache
       - if: steps.plan.outputs.any == 'true'
         env:

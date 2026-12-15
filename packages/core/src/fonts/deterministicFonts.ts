@@ -29,6 +29,7 @@ import {
   type FontAttemptDiag,
   type FontDiagnostics,
   type FontDiagPath,
+  type FontFamilyDiag,
 } from "./fontDiagnostics.js";
 import { hyperframesCacheDir } from "../cacheDir.js";
 import { terminalText } from "../terminalText.js";
@@ -366,30 +367,38 @@ type ResolvedFamily = { family: string; optional: boolean };
 // Deep enough for real alias chains; stops `--a: var(--b); --b: var(--a)` cycles.
 const MAX_CSS_VARIABLE_DEPTH = 8;
 
-function resolveDeclaredFamilies(
+function resolveDeclaredFamilySegments(
   declaration: string,
   customProperties: ReadonlyMap<string, string>,
   optional = false,
   depth = 0,
-): ResolvedFamily[] {
+): ResolvedFamily[][] {
   const tag = (families: string[]) => families.map((family) => ({ family, optional }));
   const families = parseFontFamilyValue(declaration);
   const variable = depth < MAX_CSS_VARIABLE_DEPTH ? primaryCssVariable(declaration) : null;
-  if (!variable) return tag(families);
+  if (!variable) return [tag(families)];
 
   const resolved = customProperties.get(variable.name);
   // An undefined property uses the var() fallback, as the browser does.
   const source = resolved || variable.fallback;
-  if (source === null) return tag(families);
-  const primary = resolveDeclaredFamilies(
+  if (source === null) return [tag(families)];
+  const primary = resolveDeclaredFamilySegments(
     source,
     customProperties,
     !resolved || depth > 0,
     depth + 1,
   );
   // An empty substitution makes the declaration invalid, so the browser inherits instead.
-  if (primary.length === 0) return [];
-  return [...primary, ...tag(families.slice(1))];
+  if (primary.length === 0 || primary.every((segment) => segment.length === 0)) return [];
+  const outer = tag(families.slice(1));
+  return outer.length > 0 ? [...primary, outer] : primary;
+}
+
+function resolveDeclaredFamilies(
+  declaration: string,
+  customProperties: ReadonlyMap<string, string>,
+): ResolvedFamily[] {
+  return resolveDeclaredFamilySegments(declaration, customProperties).flat();
 }
 
 export function resolveFontFamilyDeclarationFamilies(
@@ -481,6 +490,18 @@ const CANONICAL_FONTS: Record<string, CanonicalFontSpec> = {
     packageName: "@fontsource/noto-sans-jp",
     faces: [{ weight: "400" }, { weight: "700" }],
   },
+  "noto-sans-sc": {
+    packageName: "@fontsource/noto-sans-sc",
+    faces: [{ weight: "400" }, { weight: "700" }],
+  },
+  "noto-sans-tc": {
+    packageName: "@fontsource/noto-sans-tc",
+    faces: [{ weight: "400" }, { weight: "700" }],
+  },
+  "noto-sans-kr": {
+    packageName: "@fontsource/noto-sans-kr",
+    faces: [{ weight: "400" }, { weight: "700" }],
+  },
   roboto: {
     packageName: "@fontsource/roboto",
     faces: [{ weight: "400" }, { weight: "700" }, { weight: "900" }],
@@ -559,19 +580,58 @@ function isFetchableFamilyName(normalized: string): boolean {
   return !GENERIC_FAMILIES.has(normalized) && !CSS_WIDE_KEYWORDS.has(normalized);
 }
 
-function extractRequestedFontFamilies(html: string): Map<string, ResolvedFamily> {
+function isRedundantCanonicalAlias(
+  normalized: string,
+  existingFaces: ReadonlySet<string>,
+  coveredCanonicals: Set<string>,
+): boolean {
+  if (existingFaces.has(normalized)) return false;
+  const canonicalKey = FONT_ALIASES[normalized];
+  if (!canonicalKey) return false;
+  if (coveredCanonicals.has(canonicalKey)) return true;
+  coveredCanonicals.add(canonicalKey);
+  return false;
+}
+
+function recordRequestedFamily(
+  requested: Map<string, ResolvedFamily>,
+  normalized: string,
+  family: string,
+  optional: boolean,
+): void {
+  const seen = requested.get(normalized);
+  requested.set(normalized, {
+    family: seen ? seen.family : family,
+    optional: seen ? seen.optional && optional : optional,
+  });
+}
+
+function collectDeclarationFamilies(
+  declaration: string,
+  customProperties: ReadonlyMap<string, string>,
+  existingFaces: ReadonlySet<string>,
+  requested: Map<string, ResolvedFamily>,
+): void {
+  // Scope alias dedup per var() segment so an optional or runtime-overridden var() cannot drop outer fallbacks.
+  for (const segment of resolveDeclaredFamilySegments(declaration, customProperties)) {
+    const coveredCanonicals = new Set<string>();
+    for (const { family, optional } of segment) {
+      const normalized = family.toLowerCase();
+      if (!isFetchableFamilyName(normalized)) continue;
+      if (isRedundantCanonicalAlias(normalized, existingFaces, coveredCanonicals)) continue;
+      recordRequestedFamily(requested, normalized, family, optional);
+    }
+  }
+}
+
+function extractRequestedFontFamilies(
+  html: string,
+  existingFaces: ReadonlySet<string> = new Set(),
+): Map<string, ResolvedFamily> {
   const requested = new Map<string, ResolvedFamily>();
   const customProperties = collectFontFamilyCustomProperties(html);
   for (const { declaration } of iterateFontFamilyDeclarations(html)) {
-    for (const { family, optional } of resolveDeclaredFamilies(declaration, customProperties)) {
-      const normalized = family.toLowerCase();
-      if (!isFetchableFamilyName(normalized)) continue;
-      const seen = requested.get(normalized);
-      requested.set(normalized, {
-        family: seen?.family ?? family,
-        optional: (seen?.optional ?? true) && optional,
-      });
-    }
+    collectDeclarationFamilies(declaration, customProperties, existingFaces, requested);
   }
   return requested;
 }
@@ -1079,6 +1139,36 @@ async function resolveDeclaredFamilyAlias(
   return rules;
 }
 
+async function resolveOneRequestedFamily(
+  normalizedFamily: string,
+  originalCaseFamily: string,
+  optional: boolean,
+  options: InternalFontFetchOptions,
+  declaredFamilies: () => DeclaredFontFamilies,
+  fontText?: PageText,
+): Promise<{ rules: string[] | null; originalCaseFamily: string }> {
+  const familyRules =
+    (await resolveFamilyFaceRules(
+      normalizedFamily,
+      originalCaseFamily,
+      originalCaseFamily,
+      optional,
+      options,
+      fontText,
+    )) ??
+    // Last, so a family that already resolves keeps exactly the faces it had.
+    (await resolveDeclaredFamilyAlias(
+      originalCaseFamily,
+      declaredFamilies(),
+      optional,
+      options,
+      fontText,
+    )) ??
+    (await resolveWeightedClassFamily(originalCaseFamily, optional, options, fontText));
+  if (options.familyDiag) options.familyDiag.resolved = Boolean(familyRules);
+  return { rules: familyRules, originalCaseFamily };
+}
+
 async function buildFontFaceCss(
   requestedFamilies: Map<string, ResolvedFamily>,
   options: InternalFontFetchOptions,
@@ -1092,36 +1182,65 @@ async function buildFontFaceCss(
   const unresolved: string[] = [];
 
   // Required families fetch first, so optional ones cannot spend the shared fetch budget before them.
-  const requiredFirst = [...requestedFamilies].sort(
-    ([, a], [, b]) => Number(a.optional) - Number(b.optional),
-  );
-  for (const [normalizedFamily, { family: originalCaseFamily, optional }] of requiredFirst) {
-    options.diag.beginFamily(!optional);
-    const familyRules =
-      (await resolveFamilyFaceRules(
-        normalizedFamily,
-        originalCaseFamily,
-        originalCaseFamily,
-        optional,
-        options,
-        fontText,
-      )) ??
-      // Last, so a family that already resolves keeps exactly the faces it had.
-      (await resolveDeclaredFamilyAlias(
-        originalCaseFamily,
-        declaredFamilies(),
-        optional,
-        options,
-        fontText,
-      )) ??
-      (await resolveWeightedClassFamily(originalCaseFamily, optional, options, fontText));
-    options.diag.endFamily(Boolean(familyRules));
-    if (familyRules) {
-      rules.push(...familyRules);
-      continue;
+  const requiredEntries: Array<[string, ResolvedFamily, FontFamilyDiag]> = [];
+  const optionalEntries: Array<[string, ResolvedFamily, FontFamilyDiag]> = [];
+  for (const [normalizedFamily, requested] of requestedFamilies) {
+    if (!requested.optional) {
+      requiredEntries.push([normalizedFamily, requested, options.diag.openFamily(true)]);
     }
-    // No path resolved
-    unresolved.push(originalCaseFamily);
+  }
+  for (const [normalizedFamily, requested] of requestedFamilies) {
+    if (requested.optional) {
+      optionalEntries.push([normalizedFamily, requested, options.diag.openFamily(false)]);
+    }
+  }
+
+  const runWave = async (entries: ReadonlyArray<[string, ResolvedFamily, FontFamilyDiag]>) => {
+    if (entries.length === 0) return [];
+    if (entries.length === 1) {
+      const [normalizedFamily, { family: originalCaseFamily, optional }, familyDiag] = entries[0]!;
+      return [
+        await resolveOneRequestedFamily(
+          normalizedFamily,
+          originalCaseFamily,
+          optional,
+          { ...options, familyDiag },
+          declaredFamilies,
+          fontText,
+        ),
+      ];
+    }
+    const batchAbort = new AbortController();
+    const forwardCallerAbort = () => batchAbort.abort(options.abortSignal?.reason);
+    if (options.abortSignal?.aborted) forwardCallerAbort();
+    else options.abortSignal?.addEventListener("abort", forwardCallerAbort, { once: true });
+    try {
+      return await mapBounded(
+        entries,
+        GOOGLE_FONT_FAMILY_CONCURRENCY,
+        ([normalizedFamily, { family: originalCaseFamily, optional }, familyDiag]) =>
+          resolveOneRequestedFamily(
+            normalizedFamily,
+            originalCaseFamily,
+            optional,
+            { ...options, abortSignal: batchAbort.signal, familyDiag },
+            declaredFamilies,
+            fontText,
+          ),
+      );
+    } finally {
+      options.abortSignal?.removeEventListener("abort", forwardCallerAbort);
+      batchAbort.abort();
+    }
+  };
+
+  const requiredResults = await runWave(requiredEntries);
+  const optionalResults = await runWave(optionalEntries);
+  const results = [...requiredResults, ...optionalResults];
+
+  for (const { rules: familyRules, originalCaseFamily } of results) {
+    if (familyRules) rules.push(...familyRules);
+    else unresolved.push(originalCaseFamily);
   }
 
   return {
@@ -1326,6 +1445,9 @@ interface InternalFontFetchOptions {
   /** Google stylesheet URL the page already wrote, keyed by normalized family name. */
   authoredStylesheets: ReadonlyMap<string, readonly string[]>;
   diag: FontDiagCollector;
+  familyDiag?: FontFamilyDiag;
+  /** Coalesces concurrent/repeated Google Font lookups within one compile per canonical target. */
+  fetchedFacesCache?: Map<string, Promise<GoogleFontFace[]>>;
 }
 
 /**
@@ -1758,6 +1880,7 @@ function unicodeRangeOf(text: string): string {
   return ranges.join(", ");
 }
 
+const GOOGLE_FONT_FAMILY_CONCURRENCY = 4;
 const GOOGLE_FONT_CHUNK_CONCURRENCY = 4;
 const GOOGLE_FONT_WOFF2_CONCURRENCY = 8;
 
@@ -1837,7 +1960,12 @@ async function fetchGoogleFont(
       googleFamilyName,
       url,
       options,
-      options.diag.startAttempt(path, urlSource, /[?&]text=/.test(url) ? "present" : "absent"),
+      options.diag.startAttempt(
+        path,
+        urlSource,
+        /[?&]text=/.test(url) ? "present" : "absent",
+        options.familyDiag,
+      ),
     );
   const fetchPageText = (
     urlFor: (text: string | undefined) => string,
@@ -2016,22 +2144,39 @@ async function fetchFamilyFaces(
   options: InternalFontFetchOptions,
   fontText?: PageText,
 ): Promise<GoogleFontFace[]> {
-  if (!optional) return fetchGoogleFont(familyName, path, options, fontText);
-  const maxAttempts = Math.min(options.retryPolicy.maxAttempts, 2);
-  try {
-    return await fetchGoogleFont(
-      familyName,
-      path,
-      { ...options, retryPolicy: { ...options.retryPolicy, maxAttempts } },
-      fontText,
-    );
-  } catch (err) {
-    if (!(err instanceof FontFetchUnavailableError)) throw err;
-    options.log.warn(
-      `[Compiler] Optional font "${familyName}" is unavailable, rendering its fallback: ${err.message}`,
-    );
-    return [];
-  }
+  const cacheKey = `${normalizeFamilyName(familyName.replace(/\+/g, " "))}\0${path}`;
+  const cached = options.fetchedFacesCache?.get(cacheKey);
+  if (cached) return cached;
+  const load = async (): Promise<GoogleFontFace[]> => {
+    if (!optional) return fetchGoogleFont(familyName, path, options, fontText);
+    const maxAttempts = Math.min(options.retryPolicy.maxAttempts, 2);
+    try {
+      return await fetchGoogleFont(
+        familyName,
+        path,
+        { ...options, retryPolicy: { ...options.retryPolicy, maxAttempts } },
+        fontText,
+      );
+    } catch (err) {
+      if (!(err instanceof FontFetchUnavailableError)) throw err;
+      options.log.warn(
+        `[Compiler] Optional font "${familyName}" is unavailable, rendering its fallback: ${err.message}`,
+      );
+      return [];
+    }
+  };
+  const promise = load().then(
+    (faces) => {
+      if (faces.length === 0) options.fetchedFacesCache?.delete(cacheKey);
+      return faces;
+    },
+    (err) => {
+      options.fetchedFacesCache?.delete(cacheKey);
+      throw err;
+    },
+  );
+  options.fetchedFacesCache?.set(cacheKey, promise);
+  return promise;
 }
 
 // ---------------------------------------------------------------------------
@@ -2353,12 +2498,13 @@ export async function injectDeterministicFontFaces(
     retryDeadlineMs: Date.now() + retryPolicy.maxElapsedMs,
     authoredStylesheets: authoredGoogleFontStylesheets(html),
     diag,
+    fetchedFacesCache: new Map(),
   };
 
   const existingFaces = extractExistingFontFaces(html);
   for (const family of options.projectFontFamilies ?? [])
     existingFaces.add(normalizeFamilyName(family));
-  const requestedFamilies = extractRequestedFontFamilies(html);
+  const requestedFamilies = extractRequestedFontFamilies(html, existingFaces);
   const pendingFamilies = new Map<string, ResolvedFamily>();
 
   for (const [normalizedFamily, requested] of requestedFamilies) {

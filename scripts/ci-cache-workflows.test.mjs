@@ -310,7 +310,10 @@ test("flake-gate restores opencv-test-cache before rerunning changed test files"
   );
   assert.ok(opencvIndex >= 0, "flake-gate must invoke ./.github/actions/opencv-test-cache");
   assert.ok(opencvIndex < runIndex, "opencv-test-cache must run before flake-gate.mjs");
-  assert.equal(gate.steps[opencvIndex].if, "steps.plan.outputs.any == 'true'");
+  assert.equal(
+    gate.steps[opencvIndex].if,
+    "steps.plan.outputs.any == 'true' && steps.plan.outputs.opencv == 'true'",
+  );
 });
 
 // fails without the fix: test-support ran studio-server, aws-lambda, and gcp-cloud-run (~111 s)
@@ -483,4 +486,42 @@ test("Windows jobs update Defender's signatures during setup and finish before t
       `${jobId} waits for the update right after installing, before any test step`,
     );
   }
+});
+
+// fails without the fix: 8 Windows jobs downloaded all 224 LFS files and core ran player+shader-transitions.
+test("windows-render skips full LFS checkouts, pulls only Engine's HDR PNG, and keeps core lane on core alone", () => {
+  const jobs = load(join(workflowsDir, "windows-render.yml")).jobs;
+  for (const jobName of ["render-windows", "test-windows-lane"]) {
+    const checkout = jobs[jobName].steps.find((step) =>
+      String(step.uses).startsWith("actions/checkout@"),
+    );
+    assert.ok(checkout, `${jobName} must check out the repository`);
+    assert.equal(checkout.with?.lfs, undefined, `${jobName} must not download all LFS objects`);
+  }
+  const lfsPull = jobs["test-windows-lane"].steps.find((step) =>
+    String(step.run ?? "").includes("git lfs pull"),
+  );
+  assert.ok(lfsPull, "test-windows-lane must selectively pull Engine's single HDR PNG");
+  assert.match(String(lfsPull.if ?? ""), /@hyperframes\/engine/);
+  assert.match(
+    String(lfsPull.run ?? ""),
+    /--include="packages\/producer\/tests\/hdr-regression\/src\/hdr-photo-pq\.png"/,
+  );
+
+  const lanes = jobs["test-windows-lane"].strategy.matrix.include;
+  const coreLane = lanes.find((entry) => entry.lane === "core");
+  assert.equal(coreLane.packages, "--filter @hyperframes/core");
+  const allPackages = lanes
+    .map((entry) => `${entry.packages ?? ""} ${entry.extra_packages ?? ""}`)
+    .join(" ");
+  assert.match(allPackages, /@hyperframes\/player/);
+  assert.match(allPackages, /@hyperframes\/shader-transitions/);
+  const extraStep = jobs["test-windows-lane"].steps.find((step) =>
+    String(step.if ?? "").includes("matrix.extra_packages"),
+  );
+  assert.ok(
+    extraStep,
+    "test-windows-lane must run matrix.extra_packages under run-with-deadline.ps1",
+  );
+  assert.match(String(extraStep.run ?? ""), /run-with-deadline\.ps1/);
 });

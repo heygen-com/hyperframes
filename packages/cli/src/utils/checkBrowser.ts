@@ -50,7 +50,11 @@ import { projectLocalFile } from "../commands/snapshotHeldVideos.js";
 import { normalizeErrorMessage } from "./errorMessage.js";
 import { ambiguousIssue, type MotionFrame } from "./motionAudit.js";
 import type { LayoutIssue, LayoutIssueCode, LayoutRect } from "./layoutAudit.js";
-import { serveStaticProjectHtml, type StaticProjectServer } from "./staticProjectServer.js";
+import {
+  type CopyWindow,
+  serveStaticProjectHtml,
+  type StaticProjectServer,
+} from "./staticProjectServer.js";
 import { prepareFindingInspector } from "./checkFindingInspect.js";
 import { collectTweenRecords, findTweenTails, tweenTailMessage } from "./gsapTweenTails.js";
 import { collectNestedVisibilityDrafts } from "./gsapNestedVisibility.js";
@@ -61,7 +65,7 @@ import {
 } from "./contrastMotion.js";
 import { resolveAutoProxy } from "./projectConfig.js";
 import { findStageProxyBox } from "./compositionViewport.js";
-import { mediaUsedSeconds } from "./mediaUsedSeconds.js";
+import { mediaUsedWindows } from "./mediaUsedSeconds.js";
 import { encodeUrlPath } from "@hyperframes/parsers";
 import type { PreviewProxyBox } from "@hyperframes/core";
 import { terminalText } from "@hyperframes/core/terminal-text";
@@ -80,6 +84,7 @@ import {
   FfmpegUnavailableError,
   getProxyCachePath,
   proxyWindowSeconds,
+  proxyWindowStart,
   resolveProxies,
   type ProxyProgress,
 } from "@hyperframes/studio-server/proxy-transcoder";
@@ -183,7 +188,7 @@ function startCopyHeartbeat(
   cached: readonly boolean[],
 ): {
   progress: (index: number, progress: ProxyProgress) => void;
-  settled: (index: number) => void;
+  settled: (index: number, made: boolean) => void;
   stop: () => void;
   percent: (index: number) => string;
 } {
@@ -215,30 +220,35 @@ function startCopyHeartbeat(
         ? `${Math.min(100, Math.floor((doneSeconds / totalSeconds) * 100))}%`
         : "not started";
     },
-    settled: (index) => {
+    settled: (index, made) => {
       latest.delete(index);
-      if (!cached[index]) finished += 1;
+      if (made && !cached[index]) finished += 1;
     },
     stop: () => clearInterval(timer),
   };
 }
 
-/** Absolute path -> seconds of it the composition plays, for the given files worth copying only in part. */
+/** Absolute path -> the part of it the composition plays, for the given files worth copying only in part. */
 async function copyWindows(
   projectDir: string,
   html: string,
   pathnames: Iterable<string>,
-): Promise<Map<string, number>> {
-  const used = mediaUsedSeconds(html);
-  const windows = new Map<string, number>();
+): Promise<Map<string, CopyWindow>> {
+  const used = mediaUsedWindows(html);
+  const windows = new Map<string, CopyWindow>();
   await Promise.all(
     [...pathnames].map(async (pathname) => {
       const seconds = used.get(pathname);
       if (seconds === undefined) return;
       const sourcePath = projectLocalFile(projectDir, encodeUrlPath(pathname));
       if (!sourcePath) return;
-      const window = await proxyWindowSeconds(sourcePath, seconds);
-      if (window !== undefined) windows.set(sourcePath, window);
+      const limitSeconds = await proxyWindowSeconds(sourcePath, seconds.toSeconds);
+      if (limitSeconds === undefined) return;
+      const fromSeconds = proxyWindowStart(seconds.fromSeconds);
+      windows.set(
+        sourcePath,
+        fromSeconds === undefined ? { limitSeconds } : { limitSeconds, fromSeconds },
+      );
     }),
   );
   return windows;
@@ -293,6 +303,7 @@ export async function preResolveHostileMediaProxies(
     variant: ReturnType<typeof proxyVariantFor>;
     box: PreviewProxyBox | undefined;
     limitSeconds?: number;
+    fromSeconds?: number;
   }> = hostileEntries.map(([pathname, facts]) => {
     const file = pathname.replace(/^\/+/, "");
     return {
@@ -304,14 +315,14 @@ export async function preResolveHostileMediaProxies(
     };
   });
   const windows =
-    mediaUsedSeconds(html).size > 0
+    mediaUsedWindows(html).size > 0
       ? await copyWindows(
           projectDir,
           html,
           sources.map(({ pathname }) => pathname),
         )
-      : new Map<string, number>();
-  for (const source of sources) source.limitSeconds = windows.get(source.sourcePath);
+      : new Map<string, CopyWindow>();
+  for (const source of sources) Object.assign(source, windows.get(source.sourcePath));
   const total = hostileEntries.length;
   const cached = await Promise.all(sources.map((source) => proxyCached(projectDir, source)));
   const toMake = cached.filter((isCached) => !isCached).length;
@@ -335,9 +346,11 @@ export async function preResolveHostileMediaProxies(
   const results = await resolveProxies(
     projectDir,
     sources,
-    (index) => {
+    (index, result) => {
+      const made = result.status === "fulfilled";
+      heartbeat.settled(index, made);
+      if (!made) return;
       settled += 1;
-      heartbeat.settled(index);
       if (toMake > 0) console.error(`[hyperframes] browser-playable copies: ${settled}/${total}`);
     },
     heartbeat.progress,
@@ -402,6 +415,7 @@ async function proxyCached(
     variant: ReturnType<typeof proxyVariantFor>;
     box?: PreviewProxyBox;
     limitSeconds?: number;
+    fromSeconds?: number;
   },
 ): Promise<boolean> {
   try {
@@ -412,6 +426,7 @@ async function proxyCached(
         source.variant,
         source.box,
         source.limitSeconds,
+        source.fromSeconds,
       ),
     );
   } catch {
@@ -431,8 +446,8 @@ interface ProxyPreResolution {
   failedPaths: Set<string>;
   /** One entry per browser-hostile video, in project order. */
   files: PreparedMediaFile[];
-  /** Absolute path -> seconds from the start that the composition plays, for the copies made short. */
-  limits: Map<string, number>;
+  /** Absolute path -> the part the composition plays, for the copies made short. */
+  limits: Map<string, CopyWindow>;
 }
 
 function proxyFailedDraft(message: string): RuntimeDraft {
@@ -841,7 +856,7 @@ async function withFindingCapturePage<T>(
     "Failed to bind check server",
     [],
     options.autoProxy,
-    await copyWindows(project.dir, html, mediaUsedSeconds(html).keys()),
+    await copyWindows(project.dir, html, mediaUsedWindows(html).keys()),
   );
   let chromeBrowser: import("puppeteer-core").Browser | undefined;
   let failure: { kind: "none" } | { kind: "failed"; error: unknown } = { kind: "none" };

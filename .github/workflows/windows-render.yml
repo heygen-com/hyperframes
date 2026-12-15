@@ -165,7 +165,6 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
-          lfs: true
 
       - name: Show platform info
         shell: pwsh
@@ -491,13 +490,15 @@ jobs:
           # One suite group per runner: Studio's shards, the runtime-contract checks, and the
           # process-heavy Engine and CLI shards never share a runner or wait on another group.
           - lane: studio-1
-            studio_shard: 1/3
+            studio_shard: 1/4
           - lane: studio-2
-            studio_shard: 2/3
+            studio_shard: 2/4
           - lane: studio-3
-            studio_shard: 3/3
+            studio_shard: 3/4
+          - lane: studio-4
+            studio_shard: 4/4
           - lane: core
-            packages: --filter @hyperframes/core --filter @hyperframes/player --filter @hyperframes/shader-transitions
+            packages: --filter @hyperframes/core
           - lane: runtime-contract
             once_checks: true
             runtime_contract: true
@@ -505,6 +506,7 @@ jobs:
           # setup and every lane lands near the ~7 min render/runtime-contract floor.
           - lane: engine-1
             packages: --filter @hyperframes/engine
+            extra_packages: --filter @hyperframes/player --filter @hyperframes/shader-transitions
             test_shard: 1/2
             process_tests: true
           - lane: engine-2
@@ -513,19 +515,23 @@ jobs:
             process_tests: true
           - lane: cli-1
             packages: --filter @hyperframes/cli
-            test_shard: 1/4
+            test_shard: 1/5
             process_tests: true
           - lane: cli-2
             packages: --filter @hyperframes/cli
-            test_shard: 2/4
+            test_shard: 2/5
             process_tests: true
           - lane: cli-3
             packages: --filter @hyperframes/cli
-            test_shard: 3/4
+            test_shard: 3/5
             process_tests: true
           - lane: cli-4
             packages: --filter @hyperframes/cli
-            test_shard: 4/4
+            test_shard: 4/5
+            process_tests: true
+          - lane: cli-5
+            packages: --filter @hyperframes/cli
+            test_shard: 5/5
             process_tests: true
 
     steps:
@@ -557,8 +563,11 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
-          # Only the engine and cli lanes read LFS files (producer HDR PNG and test fixtures).
-          lfs: ${{ matrix.process_tests == true }}
+
+      - name: Pull Engine HDR LFS fixture
+        if: contains(matrix.packages, '@hyperframes/engine')
+        shell: pwsh
+        run: git lfs pull --include="packages/producer/tests/hdr-regression/src/hdr-photo-pq.png"
 
       # -----------------------------------------------------------------
       # Install FFmpeg so vitest suites that gate on `HAS_FFMPEG`
@@ -608,7 +617,7 @@ jobs:
         run: node scripts/ci/wait-for-job.mjs "Preflight (lint + format)"
 
       # Reuse the platform-independent JS prerequisites built once in Linux preflight
-      # instead of rebuilding parsers, lint, studio-server, core, and inspector on all 11 Windows lanes.
+      # instead of rebuilding parsers, lint, studio-server, core, and inspector on every Windows lane.
       - name: Download shared test prerequisites
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -642,6 +651,12 @@ jobs:
         # package scripts cannot oversubscribe the hosted Windows runner.
         # timeout-minutes did not fire on a hung run, so the script enforces the 16 minutes itself.
         run: ./scripts/ci/run-with-deadline.ps1 -Minutes 16 -Command 'bun run ${{ matrix.packages }} test -- --maxWorkers=2 --reporter=verbose ${{ matrix.test_shard && format('--shard={0}', matrix.test_shard) || '' }}'
+
+      - name: Run ${{ matrix.lane }} extra package tests
+        if: matrix.extra_packages
+        shell: pwsh
+        timeout-minutes: 15
+        run: ./scripts/ci/run-with-deadline.ps1 -Minutes 10 -Command 'bun run ${{ matrix.extra_packages }} test -- --maxWorkers=2 --reporter=verbose'
 
       - name: Verify waveform cache writes on Windows
         if: matrix.once_checks

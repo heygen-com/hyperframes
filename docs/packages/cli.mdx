@@ -175,7 +175,7 @@ command line. These causes have their own, so a script can branch without readin
 | `ffmpeg_not_found` | `render` found no FFmpeg |
 | `ffprobe_not_found` | `render` found no FFprobe |
 | `render_locked` | `render --no-wait` while another render holds this account's slot |
-| `node_version_unsupported` | The CLI was started on a Node.js older than 22 |
+| `node_version_unsupported` | The CLI was started on a Node.js older than 22.19 |
 
 **The project `.env`.** The `.env` in the current directory sets only the CLI's own
 settings: `HEYGEN_API_KEY`, `HYPERFRAMES_API_KEY`, `ELEVENLABS_API_KEY`, `FIGMA_TOKEN`, and the
@@ -298,11 +298,11 @@ Install one item from the registry into a project you already have.
 sub-composition scene) or a **component** (an effect or snippet).
 
 ```bash
-npx hyperframes add claude-code-window          # a block
-npx hyperframes add shader-wipe                 # a component
+npx hyperframes add code-shader-dissolve        # a block
+npx hyperframes add directional-wipe            # a component
 npx hyperframes add captions                    # every block with this tag
-npx hyperframes add shader-wipe --dir ./my-video
-npx hyperframes add shader-wipe --no-clipboard --json   # headless / CI
+npx hyperframes add directional-wipe --dir ./my-video
+npx hyperframes add directional-wipe --no-clipboard --json   # headless / CI
 ```
 
 The positional name is a registry item, or a tag — a tag installs every block
@@ -2640,18 +2640,28 @@ directory, its free space, and whether the location came from
 a long render can fill the drive from there. Move it with that variable or
 [`render --frames-cache-dir`](#render).
 
-**Gating CI on it.** `doctor --json` always exits 0 when it ran successfully —
-the command worked, whatever it found. Environment health lives in the payload's
-`ok` field, so a new CLI release can never break your pipeline. `ok` covers the
-required checks only: the optional rows (the version check, whisper-cpp, the
-local TTS and BGM models, the optional `onnxruntime-node` and `@google/genai`
-packages, Docker) carry `optional: true`, print `!` instead of
-`✗` when unmet, and are named in the payload's `warnings` list. Gate on the
-payload:
+**Gating CI on a local render.** `doctor --json` exits 0 when it finishes,
+even if checks fail. Use `renderReady` to check whether the local tools are
+ready without a browser download.
 
 ```bash
-hyperframes doctor --json | jq -e '.ok' > /dev/null || handle_failure
+hyperframes doctor --json | jq -e '.renderReady' > /dev/null || handle_failure
 ```
+
+`ok` covers all required checks, including memory and free space in the
+current directory and frames cache. `renderReady` also requires successful
+FFmpeg and FFprobe version probes and a local browser that passes the
+platform's preflight checks. Neither field tests your project, output drive,
+or encoder.
+
+If `render` would first download Chrome or install Chromium on Linux ARM64,
+`ok` can be true while `renderReady` is false. Run `npx hyperframes browser ensure`
+to prepare the browser.
+
+Optional checks (updates, whisper-cpp, local TTS and BGM models,
+`onnxruntime-node`, `@google/genai`, and Docker) affect neither field. They
+carry `optional: true` and appear in `warnings` with a `!` in the terminal
+when unmet.
 
 In JSON mode, paths inside `detail` and `hint` are redacted — your home
 directory becomes the literal `$HOME`, so output is safe to paste into a bug
@@ -2895,6 +2905,8 @@ signed-in HeyGen account. Nothing else personal is added, and the opt-outs below
 still turn all of it off.
 
 Turn it all off with `HYPERFRAMES_NO_TELEMETRY=1` or the command above.
+Telemetry is always off in ChatGPT and Codex cloud sandboxes, and `telemetry status`
+reports the source `managed_sandbox` there.
 [Feedback collection](/help#share-feedback) explains the post-render prompt and the
 Studio feedback bar.
 
@@ -2929,7 +2941,7 @@ the same words are already there), and `{ ok, removed }` for `remove`.
 Install or refresh the HyperFrames skills that AI coding tools read.
 
 ```bash
-# Install the complete published set and link it into installed agents
+# Install every skill except community ones and link it into installed agents
 npx hyperframes skills
 
 # What is installed?
@@ -2943,10 +2955,10 @@ npx hyperframes skills update
 npx hyperframes skills update slideshow
 ```
 
-Bare `skills` installs everything. `skills update` keeps a deliberate partial
-installation partial: it refreshes the core set plus whatever is already
-installed, and never expands beyond that unless you name a skill. Naming one
-adds it. `check` and `update` both accept `--json`, and `check` also accepts
+Bare `skills` installs every skill except community ones, which install only by
+name. `skills update` keeps a deliberate partial installation partial: it
+refreshes the core set plus whatever is already installed, and never expands
+beyond that unless you name a skill. Naming one adds it. `check` and `update` both accept `--json`, and `check` also accepts
 `--dir` and `--source`. `update` never removes a skill, and it leaves a skill the
 install record attributes to another publisher alone, even when the name matches
 one of ours.
@@ -3131,8 +3143,18 @@ hyperframes auth login
 
 The command waits up to 60 minutes for you to finish in the browser, including
 choosing a plan and checking out. Press Ctrl+C to cancel. If it times out, run
-it again. On SSH or headless machines, where the browser can't reach this
-machine, use `hyperframes auth login --device`.
+it again.
+
+On SSH or headless machines, where the browser can't reach this machine,
+`auth login` uses a device code instead: open the printed link in any browser
+and enter the code. Pass `--device` to choose the device code anywhere. CI
+refuses it, because a person has to approve the sign-in.
+
+In a ChatGPT or Codex cloud sandbox, the sandbox ends the command when the
+agent's turn ends, so sign-in takes two runs. The first `auth login` prints the
+link and code, keeps the code, and exits. The agent sends both to you. After you
+approve, the agent runs `auth login` again to finish. When the code expired or
+was denied, the next run says so; run `auth login` again for a new code.
 
 Pass `--api-key` when you want a long-lived HeyGen API key instead. The key is
 verified against `GET /v3/users/me` before the command reports success, so a

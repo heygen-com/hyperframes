@@ -1,153 +1,221 @@
-// @vitest-environment node
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
-  _clearGoogleFontCssCacheForTests,
+  FontFetchError,
   injectDeterministicFontFaces,
+  type FontDiagnostics,
 } from "./deterministicFonts.js";
 
-const WOFF2_PREFIX = [0x77, 0x4f, 0x46, 0x32];
+const FAKE_WOFF2 = new Uint8Array([0x77, 0x4f, 0x46, 0x32, 0x00, 0x01, 0x00, 0x00]);
+const SILENT_LOG = { info: () => {}, warn: () => {} };
 
-type DeferredWoff2 = {
-  url: string;
-  resolve: (response: Response) => void;
-};
-
-async function flushMicrotasks(turns = 16): Promise<void> {
-  for (let i = 0; i < turns; i += 1) {
-    await new Promise<void>((resolve) => queueMicrotask(resolve));
-  }
+function mockCssFor(family: string, slug: string): string {
+  return `
+@font-face {
+  font-family: '${family}';
+  font-style: normal;
+  font-weight: 400;
+  src: url(https://fonts.gstatic.com/s/${slug}/v1/400.woff2) format('woff2');
+  unicode-range: U+0000-00FF;
+}`;
 }
 
-describe("Google Fonts parallel woff2 and chunk fetching", () => {
-  let cacheDir: string;
-  let prevCacheEnv: string | undefined;
+describe("injectDeterministicFontFaces parallel family resolution", () => {
+  const cleanups: Array<() => void> = [];
+  const prevCacheDir = process.env.HYPERFRAMES_FONT_CACHE_DIR;
 
-  beforeAll(() => {
-    prevCacheEnv = process.env.HYPERFRAMES_FONT_CACHE_DIR;
-    cacheDir = mkdtempSync(join(tmpdir(), "hf-font-parallel-"));
-    process.env.HYPERFRAMES_FONT_CACHE_DIR = cacheDir;
+  afterEach(() => {
+    for (const fn of cleanups.splice(0)) fn();
+    if (prevCacheDir === undefined) delete process.env.HYPERFRAMES_FONT_CACHE_DIR;
+    else process.env.HYPERFRAMES_FONT_CACHE_DIR = prevCacheDir;
   });
 
-  afterAll(() => {
-    if (prevCacheEnv === undefined) delete process.env.HYPERFRAMES_FONT_CACHE_DIR;
-    else process.env.HYPERFRAMES_FONT_CACHE_DIR = prevCacheEnv;
-    rmSync(cacheDir, { recursive: true, force: true });
-  });
+  function freshCacheDir(): string {
+    const dir = mkdtempSync(join(tmpdir(), "hf-font-par-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    process.env.HYPERFRAMES_FONT_CACHE_DIR = dir;
+    return dir;
+  }
 
-  beforeEach(() => _clearGoogleFontCssCacheForTests());
-  afterEach(() => _clearGoogleFontCssCacheForTests());
-
-  it("fetches distinct woff2 faces concurrently (bounded to 8), deduplicates shared URLs, and preserves CSS order", async () => {
-    const urls = Array.from(
-      { length: 10 },
-      (_, i) => `https://fonts.gstatic.com/s/par/v1/w${i}.woff2`,
-    );
-    const css = [
-      ...urls.map(
-        (url, i) =>
-          `@font-face { font-family: 'Parallel Sans'; font-style: normal; font-weight: ${100 + i * 100}; src: url(${url}) format('woff2'); unicode-range: U+${(0x0041 + i).toString(16)}; }`,
-      ),
-      // Duplicate URL for another weight (variable font shape) must not trigger a second HTTP fetch.
-      `@font-face { font-family: 'Parallel Sans'; font-style: italic; font-weight: 400; src: url(${urls[0]}) format('woff2'); unicode-range: U+0041; }`,
-    ].join("\n");
-
-    const started: string[] = [];
-    const pending: DeferredWoff2[] = [];
-    const fetchImpl: typeof fetch = (input) => {
-      const url = String(input);
-      if (new URL(url).hostname === "fonts.googleapis.com") {
-        return Promise.resolve(new Response(css, { status: 200 }));
-      }
-      started.push(url);
-      return new Promise<Response>((resolve) => {
-        pending.push({ url, resolve });
-      });
-    };
-
-    const htmlPromise = injectDeterministicFontFaces(
-      `<!doctype html><html><head><style>.t{font-family:'Parallel Sans',sans-serif}</style></head><body><p class="t">Hello</p></body></html>`,
-      { fetchImpl, allowSystemFontCapture: false, logger: { info: () => {}, warn: () => {} } },
-    );
-
-    await flushMicrotasks();
-    // Bounded to 8 distinct woff2 downloads in flight before any completes.
-    expect(started).toHaveLength(8);
-    expect(new Set(started).size).toBe(8);
-
-    // Resolve in reverse order so out-of-order completion proves output order is preserved.
-    let seq = 0;
-    while (pending.length > 0) {
-      for (const item of pending.splice(0).reverse()) {
-        seq += 1;
-        item.resolve(new Response(new Uint8Array([...WOFF2_PREFIX, seq]), { status: 200 }));
-      }
-      await flushMicrotasks();
-    }
-
-    const result = await htmlPromise;
-    expect(started).toHaveLength(10);
-    expect(new Set(started).size).toBe(10);
-
-    const blocks = result.match(/@font-face\s*\{[^}]*\}/g) ?? [];
-    expect(blocks).toHaveLength(11);
-    const weights = blocks.map((b) => /font-weight:\s*(\d+)/.exec(b)?.[1]);
-    expect(weights).toEqual([
-      "100",
-      "200",
-      "300",
-      "400",
-      "500",
-      "600",
-      "700",
-      "800",
-      "900",
-      "1000",
-      "400",
-    ]);
-  });
-
-  it("fetches split text= CSS chunks concurrently", async () => {
-    const cjk = Array.from({ length: 600 }, (_, i) => String.fromCodePoint(0x4e00 + i)).join("");
-    const startedCss: string[] = [];
-    const pendingCss: DeferredWoff2[] = [];
-    const fetchImpl: typeof fetch = (input) => {
-      const url = String(input);
-      if (new URL(url).hostname === "fonts.googleapis.com") {
-        startedCss.push(url);
-        return new Promise<Response>((resolve) => {
-          pendingCss.push({ url, resolve });
+  it("fetches distinct required font families concurrently while keeping deterministic CSS order", async () => {
+    freshCacheDir();
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const releaseWaiters: Array<() => void> = [];
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const parsed = new URL(url);
+      if (parsed.hostname === "fonts.googleapis.com") {
+        const family = (parsed.searchParams.get("family") ?? "").split(":", 1)[0] ?? "";
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        // Wait until at least 2 requests overlap, or time out quickly if serial.
+        if (inFlight >= 2) {
+          for (const release of releaseWaiters.splice(0)) release();
+        } else {
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, 120);
+            releaseWaiters.push(() => {
+              clearTimeout(timer);
+              resolve();
+            });
+          });
+        }
+        inFlight -= 1;
+        const slug = family.toLowerCase().replace(/\s+/g, "-");
+        return new Response(mockCssFor(family, slug), {
+          status: 200,
+          headers: { "content-type": "text/css" },
         });
       }
-      return Promise.resolve(new Response(new Uint8Array([...WOFF2_PREFIX, 1]), { status: 200 }));
-    };
-
-    const htmlPromise = injectDeterministicFontFaces(
-      `<!doctype html><html><head><style>h1{font-family:'Parallel CJK',serif}</style></head><body><h1>${cjk}</h1></body></html>`,
-      { fetchImpl, allowSystemFontCapture: false, logger: { info: () => {}, warn: () => {} } },
-    );
-
-    await flushMicrotasks();
-    expect(startedCss.length).toBeGreaterThan(1);
-    expect(startedCss.length).toBeLessThanOrEqual(4);
-
-    let idx = 0;
-    while (pendingCss.length > 0) {
-      for (const item of pendingCss.splice(0)) {
-        idx += 1;
-        item.resolve(
-          new Response(
-            `@font-face { font-family: 'Parallel CJK'; font-style: normal; font-weight: 400; src: url(https://fonts.gstatic.com/l/font?kit=c${idx}) format('woff2'); }`,
-            { status: 200 },
-          ),
-        );
+      if (parsed.hostname === "fonts.gstatic.com") {
+        return new Response(FAKE_WOFF2, { status: 200, headers: { "content-type": "font/woff2" } });
       }
-      await flushMicrotasks();
+      return new Response("not found", { status: 404 });
+    }) as typeof fetch;
+
+    const html = `<!doctype html><html><head><style>
+      .a { font-family: "Alpha Test Font", sans-serif; }
+      .b { font-family: "Beta Test Font", sans-serif; }
+      .c { font-family: "Gamma Test Font", sans-serif; }
+    </style></head><body><p class="a">A</p><p class="b">B</p><p class="c">C</p></body></html>`;
+
+    const out = await injectDeterministicFontFaces(html, {
+      fetchImpl,
+      logger: SILENT_LOG,
+      allowSystemFontCapture: false,
+    });
+
+    expect(maxInFlight).toBeGreaterThanOrEqual(2);
+    const idxA = out.indexOf('font-family: "Alpha Test Font";');
+    const idxB = out.indexOf('font-family: "Beta Test Font";');
+    const idxC = out.indexOf('font-family: "Gamma Test Font";');
+    expect(idxA).toBeGreaterThan(-1);
+    expect(idxB).toBeGreaterThan(idxA);
+    expect(idxC).toBeGreaterThan(idxB);
+  });
+
+  it("coalesces concurrent fetches when distinct primaries share one canonical font", async () => {
+    freshCacheDir();
+    const cssCalls: string[] = [];
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const parsed = new URL(url);
+      if (parsed.hostname === "fonts.googleapis.com") {
+        cssCalls.push(url);
+        await new Promise((r) => setTimeout(r, 25));
+        return new Response(mockCssFor("Inter", "inter"), {
+          status: 200,
+          headers: { "content-type": "text/css" },
+        });
+      }
+      if (parsed.hostname === "fonts.gstatic.com") {
+        return new Response(FAKE_WOFF2, { status: 200, headers: { "content-type": "font/woff2" } });
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof fetch;
+
+    const html = `<!doctype html><html><head><style>
+      h1 { font-family: "Helvetica Neue", sans-serif; }
+      p { font-family: "Arial", sans-serif; }
+    </style></head><body><h1>H</h1><p>P</p></body></html>`;
+
+    const out = await injectDeterministicFontFaces(html, {
+      fetchImpl,
+      logger: SILENT_LOG,
+      allowSystemFontCapture: false,
+    });
+
+    expect(out).toContain('font-family: "Helvetica Neue";');
+    expect(out).toContain('font-family: "Arial";');
+    expect(cssCalls).toHaveLength(1);
+  });
+
+  it("finishes required families before starting optional var() fallbacks", async () => {
+    freshCacheDir();
+    const events: string[] = [];
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const parsed = new URL(url);
+      if (parsed.hostname === "fonts.googleapis.com") {
+        const family = (parsed.searchParams.get("family") ?? "").split(":", 1)[0] ?? "";
+        events.push(`start:${family}`);
+        if (family === "Req Slow Font") await new Promise((r) => setTimeout(r, 35));
+        events.push(`end:${family}`);
+        const slug = family.toLowerCase().replace(/\s+/g, "-");
+        return new Response(mockCssFor(family, slug), {
+          status: 200,
+          headers: { "content-type": "text/css" },
+        });
+      }
+      if (parsed.hostname === "fonts.gstatic.com") {
+        return new Response(FAKE_WOFF2, { status: 200, headers: { "content-type": "font/woff2" } });
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof fetch;
+
+    const html = `<!doctype html><html><head><style>
+      .opt { font-family: var(--missing, "Opt Fallback Font"), sans-serif; }
+      .req { font-family: "Req Slow Font", sans-serif; }
+    </style></head><body><p class="opt">O</p><p class="req">R</p></body></html>`;
+
+    await injectDeterministicFontFaces(html, {
+      fetchImpl,
+      logger: SILENT_LOG,
+      allowSystemFontCapture: false,
+    });
+
+    expect(events.indexOf("end:Req Slow Font")).toBeLessThan(
+      events.indexOf("start:Opt Fallback Font"),
+    );
+  });
+
+  it("keeps per-family diagnostics isolated and ordered when concurrent fetches settle out of order", async () => {
+    freshCacheDir();
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const parsed = new URL(url);
+      if (parsed.hostname === "fonts.googleapis.com") {
+        const family = (parsed.searchParams.get("family") ?? "").split(":", 1)[0] ?? "";
+        if (family === "Slow Ok Font") {
+          await new Promise((r) => setTimeout(r, 40));
+          return new Response(mockCssFor(family, "slow-ok"), {
+            status: 200,
+            headers: { "content-type": "text/css" },
+          });
+        }
+        return new Response("not found", { status: 400 });
+      }
+      if (parsed.hostname === "fonts.gstatic.com") {
+        return new Response(FAKE_WOFF2, { status: 200, headers: { "content-type": "font/woff2" } });
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof fetch;
+
+    const html = `<!doctype html><html><head><style>
+      .a { font-family: "Slow Ok Font", sans-serif; }
+      .b { font-family: "Fast Missing Font", sans-serif; }
+    </style></head><body><p class="a">A</p><p class="b">B</p></body></html>`;
+
+    let diag: FontDiagnostics | undefined;
+    try {
+      await injectDeterministicFontFaces(html, {
+        failClosedFontFetch: true,
+        fetchImpl,
+        logger: SILENT_LOG,
+        allowSystemFontCapture: false,
+      });
+    } catch (err) {
+      expect(err).toBeInstanceOf(FontFetchError);
+      diag = (err as FontFetchError).diagnostics;
     }
 
-    const html = await htmlPromise;
-    expect(html).toContain("data:font/woff2;base64,");
+    expect(diag?.families).toHaveLength(2);
+    expect(diag?.families[0]?.resolved).toBe(true);
+    expect(diag?.families[0]?.attempts[0]?.cssStatus).toBe(200);
+    expect(diag?.families[1]?.resolved).toBe(false);
+    expect(diag?.families[1]?.attempts[0]?.cssStatus).toBe(400);
   });
 });

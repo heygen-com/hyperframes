@@ -164,7 +164,7 @@ async function assembleOutput(
       videoOnlyPath,
       outputPath,
       abortSignal,
-      { ffmpegProcessTimeout },
+      { ffmpegProcessTimeout, consumeInput: true },
       job.config.fps,
       onSecondsWritten,
     );

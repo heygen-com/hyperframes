@@ -7,7 +7,11 @@ import { existsSync } from "node:fs";
 import { platform } from "node:os";
 import { dirname, join } from "node:path";
 import { resolveExtractCacheDir } from "@hyperframes/engine";
-import { findTrustedExecutable } from "@hyperframes/parsers/ff-binaries";
+import {
+  findTrustedExecutable,
+  getSkippedX86Binary,
+  skippedFfBinaryPath,
+} from "@hyperframes/parsers/ff-binaries";
 import type { Example } from "./_examples.js";
 import { CONFIG_PATH } from "../telemetry/config.js";
 import { withFileLock } from "../media-use/lib/config-lock.mjs";
@@ -419,15 +423,36 @@ function redactOutcome(o: CheckOutcome): CheckOutcome {
  *   with the literal `$HOME`. Default off so tests can assert on raw values;
  *   the CLI turns it on for `--json` output.
  */
-export function buildDoctorReport(outcomes: CheckOutcome[], options: { redact?: boolean } = {}) {
+export function buildDoctorReport(
+  outcomes: CheckOutcome[],
+  options: { redact?: boolean; renderToolsReady?: boolean } = {},
+) {
   const checks = options.redact ? outcomes.map(redactOutcome) : outcomes;
+  const ok = requiredOk(checks);
   return withMeta({
-    ok: requiredOk(checks),
+    ok,
+    renderReady: ok && options.renderToolsReady === true,
     warnings: checks.filter(isWarning).map((o) => o.name),
     platform: process.platform,
     arch: process.arch,
     checks,
   });
+}
+
+const FF_BINARY_OF_CHECK: Record<string, "ffmpeg" | "ffprobe"> = {
+  FFmpeg: "ffmpeg",
+  FFprobe: "ffprobe",
+};
+
+function skippedCopyLines(outcome: CheckOutcome): string[] {
+  const binary = FF_BINARY_OF_CHECK[outcome.name];
+  if (!binary || outcome.ok) return [];
+  const project = skippedFfBinaryPath(binary);
+  const x86 = getSkippedX86Binary(binary);
+  return [
+    ...(project ? [`Skipped (not a trusted folder): "${project}"`] : []),
+    ...(x86 ? [`Ignored (x86_64 only): "${x86}"`] : []),
+  ];
 }
 
 export function printDoctorOutcomes(outcomes: CheckOutcome[]): void {
@@ -447,6 +472,9 @@ export function printDoctorOutcomes(outcomes: CheckOutcome[]): void {
     );
     if (!outcome.ok && outcome.hint) {
       console.log(`  ${" ".repeat(19)}${c.accent(terminalLines(outcome.hint))}`);
+    }
+    for (const skipped of skippedCopyLines(outcome)) {
+      console.log(`  ${" ".repeat(19)}${c.dim(terminalText(skipped))}`);
     }
   }
 
@@ -530,13 +558,11 @@ export default defineCommand({
       });
     }
     if (args.json) {
-      // Exit code intentionally reflects command success, not environment
-      // health — `checkVersion` returns ok:false when an npm update is
-      // available, which would poison any CI pipeline doing
-      // `hyperframes doctor --json || fail` the next time a new version is
-      // published. Consumers who want a gate can do:
-      //   hyperframes doctor --json | jq -e '.ok' > /dev/null || handle_failure
-      console.log(JSON.stringify(buildDoctorReport(outcomes, { redact: true }), null, 2));
+      const report = buildDoctorReport(outcomes, {
+        redact: true,
+        renderToolsReady: environment.renderToolsReady,
+      });
+      console.log(JSON.stringify(report, null, 2));
       return;
     }
 
