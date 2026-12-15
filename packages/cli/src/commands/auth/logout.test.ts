@@ -183,3 +183,159 @@ it("mints login_id on fresh install, preserves it across token rotation, and cle
   expect(after.credentials.oauth).toBeUndefined();
   expect(after.credentials.api_key).toBe("hg_keep");
 });
+
+it("clears a pre-upgrade OAuth record (no login_id) that rotates mid-revoke under full logout and revokes the rotated tokens", async () => {
+  process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "hf-test-client";
+  await fs.writeFile(
+    credentialPath(),
+    JSON.stringify({
+      api_key: "hg_old",
+      oauth: {
+        access_token: "legacy_at_1",
+        refresh_token: "legacy_rt_1",
+        client_id: "hf-test-client",
+        token_endpoint: "https://api2.heygen.com/v1/oauth/token",
+      },
+    }),
+    { mode: 0o600 },
+  );
+
+  const revoked: string[] = [];
+  const oauthMod = await import("../../auth/oauth.js");
+  vi.spyOn(oauthMod, "revokeTokens").mockImplementation(async (token: string) => {
+    revoked.push(token);
+    if (token === "legacy_rt_1") {
+      await refreshTokens("legacy_rt_1", {
+        fetchImpl: (async () =>
+          new Response(
+            JSON.stringify({ access_token: "legacy_at_2", refresh_token: "legacy_rt_2" }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          )) as typeof fetch,
+      });
+    }
+  });
+
+  const cmd = (await import("./logout.js")).default;
+  await (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
+    args: { yes: true },
+  });
+  expect(await readStore()).toEqual({ credentials: {}, source: "absent" });
+  expect(revoked).toContain("legacy_rt_1");
+  expect(revoked).toContain("legacy_at_1");
+  expect(revoked).toContain("legacy_rt_2");
+  expect(revoked).toContain("legacy_at_2");
+});
+
+it("clears a pre-upgrade OAuth record (no login_id) that rotates mid-revoke under --keep-api-key and revokes the rotated tokens", async () => {
+  process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "hf-test-client";
+  await fs.writeFile(
+    credentialPath(),
+    JSON.stringify({
+      api_key: "hg_keep_legacy",
+      oauth: {
+        access_token: "legacy_at_1",
+        refresh_token: "legacy_rt_1",
+        client_id: "hf-test-client",
+        token_endpoint: "https://api2.heygen.com/v1/oauth/token",
+      },
+    }),
+    { mode: 0o600 },
+  );
+
+  const revoked: string[] = [];
+  const oauthMod = await import("../../auth/oauth.js");
+  vi.spyOn(oauthMod, "revokeTokens").mockImplementation(async (token: string) => {
+    revoked.push(token);
+    if (token === "legacy_rt_1") {
+      await refreshTokens("legacy_rt_1", {
+        fetchImpl: (async () =>
+          new Response(
+            JSON.stringify({ access_token: "legacy_at_2", refresh_token: "legacy_rt_2" }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          )) as typeof fetch,
+      });
+    }
+  });
+
+  const cmd = (await import("./logout.js")).default;
+  await (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
+    args: { yes: true, "keep-api-key": true },
+  });
+  const after = await readStore();
+  expect(after.credentials.oauth).toBeUndefined();
+  expect(after.credentials.api_key).toBe("hg_keep_legacy");
+  expect(revoked).toContain("legacy_rt_2");
+  expect(revoked).toContain("legacy_at_2");
+});
+
+it("logout --keep-api-key fences an in-flight OAuth sign-in even when no OAuth is currently stored", async () => {
+  await writeStore({ api_key: "hg_only_key" });
+  const started = await storeGeneration();
+
+  const cmd = (await import("./logout.js")).default;
+  await (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
+    args: { yes: true, "keep-api-key": true },
+  });
+  await expect(
+    persistVerifiedOAuthSession(
+      { access_token: "late_at", refresh_token: "late_rt" },
+      { email: "late@example.com" },
+      started,
+    ),
+  ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+  const after = await readStore();
+  expect(after.credentials.oauth).toBeUndefined();
+  expect(after.credentials.api_key).toBe("hg_only_key");
+});
+
+it("logout --keep-api-key fails with INVALID_STORE on a corrupt credential file instead of reporting success", async () => {
+  await fs.writeFile(credentialPath(), "{broken json", { mode: 0o600 });
+  const cmd = (await import("./logout.js")).default;
+  await expect(
+    (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
+      args: { yes: true, "keep-api-key": true },
+    }),
+  ).rejects.toMatchObject({ code: "INVALID_STORE" });
+});
+
+it("full logout still clears the unchanged API key when a concurrent --keep-api-key removes the same OAuth mid-revoke", async () => {
+  process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "hf-test-client";
+  await writeStore({ api_key: "hg_old_key" });
+  await persistVerifiedOAuthSession(
+    { access_token: "at_1", refresh_token: "rt_1" },
+    { email: "u@example.com" },
+    await storeGeneration(),
+  );
+  const { clearOAuth } = await import("../../auth/store.js");
+  const oauthMod = await import("../../auth/oauth.js");
+  vi.spyOn(oauthMod, "revokeTokens").mockImplementationOnce(async () => {
+    await clearOAuth(credentialPath());
+  });
+
+  const cmd = (await import("./logout.js")).default;
+  await (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
+    args: { yes: true },
+  });
+  expect(await readStore()).toEqual({ credentials: {}, source: "absent" });
+});
+
+it("does not double-revoke tokens when no rotation occurred during logout", async () => {
+  process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "hf-test-client";
+  await persistVerifiedOAuthSession(
+    { access_token: "at_static", refresh_token: "rt_static" },
+    { email: "u@example.com" },
+    await storeGeneration(),
+  );
+  const revoked: string[] = [];
+  const oauthMod = await import("../../auth/oauth.js");
+  vi.spyOn(oauthMod, "revokeTokens").mockImplementation(async (token: string) => {
+    revoked.push(token);
+  });
+
+  const cmd = (await import("./logout.js")).default;
+  await (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
+    args: { yes: true },
+  });
+  expect(await readStore()).toEqual({ credentials: {}, source: "absent" });
+  expect(revoked).toEqual(["rt_static", "at_static"]);
+});

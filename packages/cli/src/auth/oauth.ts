@@ -50,6 +50,7 @@ import { credentialPath } from "./paths.js";
 import { explainNetworkFailure } from "../utils/networkFailure.js";
 import {
   isHeaderSafe,
+  logoutEpochOf,
   readStore,
   readStoreSnapshot,
   readStoreSnapshotOrCorrupt,
@@ -564,8 +565,9 @@ function sameOAuthSession(current: OAuthTokens | undefined, prior: OAuthTokens):
 function oauthSignInFence(expected: string, priorOAuth: OAuthTokens | undefined): StoreFence {
   return {
     expected,
-    allowIf: async (read) => {
+    allowIf: async (read, currentGen) => {
       try {
+        if (logoutEpochOf(currentGen) !== logoutEpochOf(expected)) return false;
         const { credentials } = await read();
         if (!priorOAuth) {
           return credentials.oauth === undefined && credentials.api_key !== undefined;
