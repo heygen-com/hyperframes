@@ -1,6 +1,14 @@
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -179,6 +187,44 @@ describe("listSiteFiles / hashProjectDir", () => {
     symlinkSync(join(home, "clip.mp4"), join(dir, "clip.mp4"));
     expect(siteSelectsFile(dir, "clip.mp4", "include")).toBe(true);
     expect(siteSelectsFile(dir, "clip.mp4", "exclude")).toBe(false);
+    // fails without the fix: a JavaScript caller that left out the policy, or misspelled it, got outside files.
+    const unchecked = siteSelectsFile as (dir: string, path: string, outside?: string) => boolean;
+    expect(unchecked(dir, "clip.mp4")).toBe(false);
+    expect(unchecked(dir, "clip.mp4", "Include")).toBe(false);
+  });
+
+  it("selects only a relative path with forward slashes", () => {
+    const dir = project();
+    // A backslash is a separator on Windows; elsewhere it can sit inside a real file name.
+    if (process.platform !== "win32") writeFileSync(join(dir, "odd\\name.png"), "png");
+    expect(siteSelectsFile(dir, "odd\\name.png", "include")).toBe(false);
+    for (const path of [
+      "/index.html",
+      "./index.html",
+      "a//index.html",
+      "..\\index.html",
+      "assets\\logo.png",
+    ]) {
+      expect(siteSelectsFile(dir, path, "include"), path).toBe(false);
+    }
+  });
+
+  // fails without the fix: a file gone since the manifest was read threw instead of counting as missing.
+  it("treats a missing entry as not selected, and throws when an entry cannot be inspected", () => {
+    const dir = project();
+    expect(siteSelectsFile(dir, "gone.png", "include")).toBe(false);
+    expect(siteSelectsFile(dir, "index.html/inner.png", "include")).toBe(false);
+    if (process.platform === "win32" || process.getuid?.() === 0) return;
+    mkdirSync(join(dir, "locked"));
+    writeFileSync(join(dir, "locked", "logo.png"), "png");
+    chmodSync(join(dir, "locked"), 0o000);
+    try {
+      expect(() => siteSelectsFile(dir, "locked/logo.png", "include")).toThrow(
+        /cannot read locked\/logo\.png/,
+      );
+    } finally {
+      chmodSync(join(dir, "locked"), 0o700);
+    }
   });
 
   it("names the private files an upload left out in one line, and says nothing when none was", () => {

@@ -24,8 +24,9 @@ const READ_CHUNK_BYTES = 256 * 1024;
 export const isPrivateSitePath = (relPath: string): boolean => isStudioPrivatePath(relPath);
 
 /**
- * Whether {@link listSiteFiles} would select `relPath` today: every folder on its way, then the file. `outside` is
- * the outside-file policy, "include" for files an older manifest listed once its deploy approved them.
+ * Whether {@link listSiteFiles} would select `relPath`, a `/`-separated path under `projectDir`: each folder on its
+ * way, then the file, looked up by name, never listed. Outside files count only with `outside` "include". A missing
+ * entry is not selected; any other failure to inspect one throws.
  */
 export function siteSelectsFile(
   projectDir: string,
@@ -33,22 +34,33 @@ export function siteSelectsFile(
   outside: "include" | "exclude",
 ): boolean {
   const parts = relPath.split("/");
-  if (parts.some((part) => part === "" || part === "." || part === "..")) return false;
+  if (relPath.includes("\\") || parts.some((part) => part === "" || part === "." || part === ".."))
+    return false;
   if (PLAN_PROJECT_DIR_SKIP_SEGMENTS.has(parts[0]!)) return false;
   const lexical = resolve(projectDir);
   const root = realpathSync(lexical);
   const ancestors = new Set([root]);
-  return parts.every((_, at) => {
-    const rel = parts.slice(0, at + 1).join("/");
-    const entry = siteEntry(lexical, root, join(lexical, rel), rel);
-    if (entry.kind === "private" || entry.kind === "skipped") return false;
-    if (entry.outside && outside === "exclude") return false;
-    if (at === parts.length - 1) return entry.kind === "file";
-    if (entry.kind !== "folder" || ancestors.has(entry.real)) return false;
-    ancestors.add(entry.real);
-    return true;
-  });
+  try {
+    return parts.every((_, at) => {
+      const rel = parts.slice(0, at + 1).join("/");
+      const entry = siteEntry(lexical, root, join(lexical, rel), rel);
+      if (entry.kind === "private" || entry.kind === "skipped") return false;
+      if (entry.outside && outside !== "include") return false;
+      if (at === parts.length - 1) return entry.kind === "file";
+      if (entry.kind !== "folder" || ancestors.has(entry.real)) return false;
+      ancestors.add(entry.real);
+      return true;
+    });
+  } catch (err) {
+    if (isMissing(err)) return false;
+    throw err;
+  }
 }
+
+const isMissing = (err: unknown): boolean => {
+  const { code, cause } = err as { code?: string; cause?: { code?: string } };
+  return ["ENOENT", "ENOTDIR"].includes(cause?.code ?? code ?? "");
+};
 
 type SiteEntry =
   | { kind: "private" }
