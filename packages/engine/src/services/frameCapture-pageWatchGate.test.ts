@@ -28,6 +28,7 @@ vi.mock("./browserManager.js", async (importOriginal) => ({
           createCDPSession: async () => ({
             on: () => {},
             detach: async () => {},
+            off: () => {},
             send: async (method: string, params?: { name?: string }) => {
               if (method === "Runtime.addBinding" && params?.name === HF_PAGE_PROGRESS_BINDING) {
                 await gate;

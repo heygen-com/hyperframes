@@ -21,10 +21,12 @@ vi.mock("./browserManager.js", async (importOriginal) => ({
         evaluate: async () => undefined,
         createCDPSession: async () => ({
           on: () => {},
+          off: () => {},
           send: async (
             method: string,
             params: { frameTimeTicks?: number; noDisplayUpdates?: boolean },
           ) => {
+            if (method.startsWith("Debugger.")) return {};
             calls.push(
               `${method} ticks=${params.frameTimeTicks} noDisplayUpdates=${params.noDisplayUpdates}`,
             );
