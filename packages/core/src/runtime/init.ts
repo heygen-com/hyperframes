@@ -4333,6 +4333,13 @@ export function initSandboxRuntimeModular(): void {
     postState(true);
   };
 
+  let lastGsapDiscoverSeek: { time: number; timeline: RuntimeTimelineLike | null } | null = null;
+  // GSAP's discover finds nothing new, so its re-seek to where the bound timeline still stands redraws the same frame.
+  const gsapDiscoverSeekRepeats = (timeSeconds: number): boolean =>
+    lastGsapDiscoverSeek?.time === timeSeconds &&
+    lastGsapDiscoverSeek.timeline === state.capturedTimeline &&
+    Number(state.capturedTimeline?.totalTime?.()) === timeSeconds;
+
   const runAdapters = (
     method: "discover" | "pause" | "play",
     timeSeconds = 0,
@@ -4347,12 +4354,18 @@ export function initSandboxRuntimeModular(): void {
         // keep runtime resilient against adapter-specific failures
         swallow("runtime.init.site8", err);
       }
-      if (method === "discover") {
+      if (
+        method === "discover" &&
+        !(adapter.name === "gsap" && gsapDiscoverSeekRepeats(timeSeconds))
+      ) {
         try {
           adapter.seek({ time: timeSeconds, suppressEvents: true });
         } catch (err) {
           // ignore seek bootstrap failures
           swallow("runtime.init.site9", err);
+        }
+        if (adapter.name === "gsap") {
+          lastGsapDiscoverSeek = { time: timeSeconds, timeline: state.capturedTimeline };
         }
       }
     }
