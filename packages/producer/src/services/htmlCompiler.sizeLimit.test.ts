@@ -73,7 +73,8 @@ describe("composition HTML size limit", () => {
     expect(String(error)).toContain('"scene.html"');
   });
 
-  it("compiles files at the limit", async () => {
+  // Compiles a page at the full limit, so it gets more than the default time.
+  it("compiles files at the limit", { timeout: 30_000 }, async () => {
     const dir = project({
       "index.html": paddedTo(ROOT, MAX_COMPOSITION_HTML_BYTES),
       "scene.html": SCENE,
