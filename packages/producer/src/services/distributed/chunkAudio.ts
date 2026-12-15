@@ -146,8 +146,9 @@ export async function writeChunkAudioSlices(input: {
   planDir: string;
   chunks: readonly ChunkSliceJson[];
   fps: Fps;
+  signal?: AbortSignal;
 }): Promise<void> {
-  const grid = await probeAacPacketGrid(input.audioPath);
+  const grid = await probeAacPacketGrid(input.audioPath, input.signal);
   const { payloadStart, payloadEnd, moov } = await readMp4Layout(fileRange(input.audioPath));
   const [track] = readTracks(moov);
   const offsets: number[] = [];

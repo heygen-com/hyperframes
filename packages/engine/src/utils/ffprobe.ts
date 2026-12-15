@@ -576,21 +576,12 @@ let runtimeFfprobeMajor: Promise<number | undefined> | undefined;
 
 /** The major version of the ffprobe this process runs; undefined when it cannot be read. */
 function ffprobeMajor(): Promise<number | undefined> {
-  const pending = (runtimeFfprobeMajor ??= retrySpawnWhileLocked(
-    getFfprobeBinary(),
-    readFfprobeMajor,
-  ).then(
-    (major) => {
-      if (major === undefined && runtimeFfprobeMajor === pending) runtimeFfprobeMajor = undefined;
-      return major;
-    },
-    () => {
-      // A lock that outlasted the retries says nothing about the version, so the next call asks again.
-      if (runtimeFfprobeMajor === pending) runtimeFfprobeMajor = undefined;
-      return undefined;
-    },
-  ));
-  return pending;
+  runtimeFfprobeMajor ??= retrySpawnWhileLocked(getFfprobeBinary(), readFfprobeMajor).catch(() => {
+    // A lock that outlasted the retries says nothing about the version, so the next call asks again.
+    runtimeFfprobeMajor = undefined;
+    return undefined;
+  });
+  return runtimeFfprobeMajor;
 }
 
 async function readFfprobeMajor(): Promise<number | undefined> {
@@ -1726,10 +1717,6 @@ const keyframeCache = new Map<
 /** Advisory threshold for seeking cost; GOP length alone does not establish incorrect output. */
 const PROBLEMATIC_KEYFRAME_INTERVAL_SECONDS = 2;
 
-/**
- * Checks keyframe intervals in a video stream; intervals over the threshold below flag `isProblematic`.
- * Pass the stream's own duration/start (not the container's), which can overstate a single-keyframe GOP.
- */
 function setBoundedKeyframeCache(
   cacheKey: string,
   entry: { promise?: Promise<KeyframeAnalysis>; value?: KeyframeAnalysis },
@@ -1741,6 +1728,10 @@ function setBoundedKeyframeCache(
   }
 }
 
+/**
+ * Checks keyframe intervals in a video stream; intervals over the threshold below flag `isProblematic`.
+ * Pass the stream's own duration/start (not the container's), which can overstate a single-keyframe GOP.
+ */
 export async function analyzeKeyframeIntervals(
   filePath: string,
   metadata: Pick<VideoMetadata, "videoStreamDurationSeconds" | "videoStreamStartSeconds">,

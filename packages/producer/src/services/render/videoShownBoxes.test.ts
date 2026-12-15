@@ -332,7 +332,8 @@ describe("awaited render probe batches under cancellation", () => {
     }));
 
     try {
-      const { muxChunkWithAudio } = await import("../distributed/chunkAudio.js");
+      const { muxChunkWithAudio, writeChunkAudioSlices } =
+        await import("../distributed/chunkAudio.js");
       const chunks = [{ index: 0, startFrame: 0, endFrame: 30 }];
 
       await expect(
@@ -344,6 +345,19 @@ describe("awaited render probe batches under cancellation", () => {
           chunkIndex: 0,
           fps,
           timeoutMs: 30_000,
+          signal: cancelPre.signal,
+        }),
+      ).rejects.toThrow("render_cancelled");
+      expect(probeSignals[0]).toBe(cancelPre.signal);
+
+      // fails without the fix: writeChunkAudioSlices omits signal when probing the AAC packet grid.
+      probeSignals.length = 0;
+      await expect(
+        writeChunkAudioSlices({
+          audioPath: "/tmp/a.m4a",
+          planDir: "/tmp/unused-plan",
+          chunks,
+          fps,
           signal: cancelPre.signal,
         }),
       ).rejects.toThrow("render_cancelled");

@@ -1073,6 +1073,7 @@ export async function renderChunk(
               remoteSources,
               shownBoxes,
               onProgress: () => noteCaptureActivity(job),
+              ...(options?.signal && { signal: options.signal }),
             }).then((frames) => {
               videoExtractMs = Date.now() - extractStarted;
               return frames;
