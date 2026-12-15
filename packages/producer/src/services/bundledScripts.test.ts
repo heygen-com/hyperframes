@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { GSAP_CDN_VERSION, gsapCdnDist } from "@hyperframes/core/gsap-cdn";
 import { _setDownloadFetchForTests } from "@hyperframes/engine";
 import { inlineExternalScripts } from "./htmlCompiler.js";
@@ -76,6 +77,36 @@ describe("the host's own GSAP needs no network", () => {
     expect(html).toContain("var gsap = 3142;");
     expect(html).toContain("var ease = 3142;");
     expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe("the producer's own copy, where no host names one", () => {
+  // Where build.mjs puts it: beside the built modules, as this test file sits beside the source one.
+  const own = fileURLToPath(new URL("./vendor", import.meta.url));
+  const ownDist = join(own, "npm", `gsap@${GSAP_CDN_VERSION}`, "dist");
+  const OWN_BYTES = "var gsap = 'own';";
+  beforeEach(() => {
+    mkdirSync(ownDist, { recursive: true });
+    writeFileSync(join(ownDist, "gsap.min.js"), OWN_BYTES);
+  });
+  afterEach(() => rmSync(own, { recursive: true, force: true }));
+
+  // fails without the fix: a server render with the setting unset downloaded GSAP, and failed when the CDN did.
+  it("inlines the default CDN's gsap.min.js with the setting unset and no network", async () => {
+    delete process.env[GSAP_VENDOR_DIR_ENV];
+    const fetch = failingFetch();
+    _setDownloadFetchForTests(fetch);
+    expect(await inlineExternalScripts(page(URL_))).toContain(OWN_BYTES);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("gives way to the host's setting, an empty one included", async () => {
+    _setDownloadFetchForTests(mock(async () => new Response("var net = 1;")));
+    const named = await inlineExternalScripts(page(URL_));
+    expect(named).toContain(BYTES);
+    expect(named).not.toContain(OWN_BYTES);
+    process.env[GSAP_VENDOR_DIR_ENV] = "";
+    expect(await inlineExternalScripts(page(URL_))).toContain("var net = 1;");
   });
 });
 
