@@ -82,6 +82,10 @@ const { state, RETRY_REACHED } = vi.hoisted(() => ({
     /** Holds every render in the stage once it has written its first segment, until all have. */
     overlap: undefined as { arrive: () => Promise<void> } | undefined,
     joins: [] as Array<{ mine: string; read: string }>,
+    compiledHtml: "<div></div>",
+    compiledExternalAssets: new Map<string, string>(),
+    compiledSubCompositions: new Map<string, string>(),
+    assetHashCalls: 0,
   },
   RETRY_REACHED: "segmented retry reached",
 }));
@@ -119,7 +123,9 @@ vi.mock("./fileServer.js", async (importOriginal) => ({
 vi.mock("./render/stages/compileStage.js", () => ({
   runCompileStage: async ({ cfg }: { cfg: { forceScreenshot: boolean } }) => ({
     compiled: {
-      html: "<div></div>",
+      html: state.compiledHtml,
+      externalAssets: state.compiledExternalAssets,
+      subCompositions: state.compiledSubCompositions,
       renderModeHints: { reasons: [] },
       hasShaderTransitions: false,
       unresolvedCompositions: [],
@@ -180,6 +186,10 @@ vi.mock("./render/segmentManifest.js", async (importOriginal) => {
   return {
     ...actual,
     segmentManifestKey: () => state.resumeKey,
+    hashReferencedAssets: (input: Parameters<typeof actual.hashReferencedAssets>[0]) => {
+      state.assetHashCalls += 1;
+      return actual.hashReferencedAssets(input);
+    },
     computeSegmentPlanHash: (input: Parameters<typeof actual.computeSegmentPlanHash>[0]) => {
       const hash = actual.computeSegmentPlanHash(input);
       if (!input.forcedScreenshot) state.firstPlanHash = hash;
@@ -316,6 +326,10 @@ beforeEach(() => {
   state.warnings = [];
   state.overlap = undefined;
   state.joins = [];
+  state.compiledHtml = "<div></div>";
+  state.compiledExternalAssets = new Map<string, string>();
+  state.compiledSubCompositions = new Map<string, string>();
+  state.assetHashCalls = 0;
   vi.stubEnv("HF_SEGMENTED_CAPTURE", "true");
   vi.stubEnv("PRODUCER_EXPERIMENTAL_FAST_CAPTURE", "");
   vi.stubEnv("HF_DE_PARALLEL_STREAM", "");
@@ -796,4 +810,55 @@ it("does not retry a failure drawElement did not cause", async () => {
   state.failures = [new Error("ffmpeg exited with code 1")];
   await expect(render()).rejects.toThrow("ffmpeg exited with code 1");
   expect(state.attempts).toHaveLength(1);
+});
+
+it("does not reuse segments after a referenced image or sub-composition changes in place", async () => {
+  const shared = freshDirs();
+  state.probeLaunchMode = "screenshot";
+  state.compiledHtml = '<img src="swatch.png">';
+  writeFileSync(join(shared.root, "swatch.png"), "red");
+  state.failures = [new Error("killed")];
+  await expect(render(true, shared)).rejects.toThrow();
+  state.attempts = [];
+  await expect(render(true, shared)).rejects.toThrow(RETRY_REACHED);
+  expect(state.attempts.map(({ completedSegments }) => completedSegments)).toEqual([1]);
+
+  state.attempts = [];
+  writeFileSync(join(shared.root, "swatch.png"), "blue");
+  await expect(render(true, shared)).rejects.toThrow(RETRY_REACHED);
+  expect(state.attempts.map(({ completedSegments }) => completedSegments)).toEqual([0]);
+});
+
+it("does not reuse segments when a sub-composition or its referenced asset changes", async () => {
+  const shared = freshDirs();
+  mkdirSync(join(shared.root, "scenes"), { recursive: true });
+  writeFileSync(join(shared.root, "scenes", "panel.png"), "v1");
+  state.probeLaunchMode = "screenshot";
+  state.compiledHtml = '<div data-composition-src="scenes/intro.html"></div>';
+  state.compiledSubCompositions = new Map([["scenes/intro.html", '<img src="panel.png">']]);
+  state.failures = [new Error("killed")];
+  await expect(render(true, shared)).rejects.toThrow();
+
+  state.attempts = [];
+  writeFileSync(join(shared.root, "scenes", "panel.png"), "v2");
+  await expect(render(true, shared)).rejects.toThrow(RETRY_REACHED);
+  expect(state.attempts.map(({ completedSegments }) => completedSegments)).toEqual([0]);
+
+  state.attempts = [];
+  writeFileSync(join(shared.root, "scenes", "panel.png"), "v1");
+  state.compiledSubCompositions = new Map([
+    ["scenes/intro.html", '<img src="panel.png"><p>edited</p>'],
+  ]);
+  await expect(render(true, shared)).rejects.toThrow(RETRY_REACHED);
+  expect(state.attempts.map(({ completedSegments }) => completedSegments)).toEqual([0]);
+});
+
+it("hashes referenced assets once per render even when segment cache opens multiple times", async () => {
+  const shared = freshDirs();
+  state.compiledHtml = '<img src="swatch.png">';
+  writeFileSync(join(shared.root, "swatch.png"), "red");
+  state.failures = [new DrawElementCaptureError(640, "suspect small frame")];
+  await expect(render(true, shared)).rejects.toThrow(RETRY_REACHED);
+  expect(state.attempts).toHaveLength(2);
+  expect(state.assetHashCalls).toBe(1);
 });

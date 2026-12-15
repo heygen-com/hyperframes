@@ -232,6 +232,7 @@ import { resolveSegmentBrowserRecycle } from "./render/segmentRecycle.js";
 import {
   adoptSegments,
   computeSegmentPlanHash,
+  hashReferencedAssets,
   isUsableManifest,
   openSegmentRun,
   segmentCaptureConfig,
@@ -5622,9 +5623,16 @@ async function executeRenderPipeline(input: {
         // One binding for the hash and the encoder so the two cannot drift.
         const segmentImageFormat = captureOptions.format || "jpeg";
         const forceDrawElement = cfg.captureOverrides?.forceDrawElement === true;
+        const referencedAssetHash = hashReferencedAssets({
+          htmlDocuments: [compiled.html],
+          projectDir,
+          externalAssets: compiled.externalAssets,
+          subCompositions: compiled.subCompositions,
+        });
         const segmentCacheHash = (forcedScreenshot: boolean) =>
           computeSegmentPlanHash({
             compositionHash: compositionHash ?? "",
+            referencedAssetHash,
             cliVersion: process.env.npm_package_version ?? "dev",
             totalFrames,
             segmentFrames,
