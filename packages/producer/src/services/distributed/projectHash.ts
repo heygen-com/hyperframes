@@ -37,12 +37,16 @@ export function siteSelectsFile(
   if (PLAN_PROJECT_DIR_SKIP_SEGMENTS.has(parts[0]!)) return false;
   const lexical = resolve(projectDir);
   const root = realpathSync(lexical);
+  const ancestors = new Set([root]);
   return parts.every((_, at) => {
     const rel = parts.slice(0, at + 1).join("/");
     const entry = siteEntry(lexical, root, join(lexical, rel), rel);
     if (entry.kind === "private" || entry.kind === "skipped") return false;
     if (entry.outside && outside === "exclude") return false;
-    return entry.kind === (at === parts.length - 1 ? "file" : "folder");
+    if (at === parts.length - 1) return entry.kind === "file";
+    if (entry.kind !== "folder" || ancestors.has(entry.real)) return false;
+    ancestors.add(entry.real);
+    return true;
   });
 }
 

@@ -382,6 +382,23 @@ describe("renderToLambda", () => {
       expect(s3.ops.filter((op) => op.kind === "put")).toHaveLength(0);
     });
 
+    // fails without the fix: an empty project dir was read as the working folder and its copy went up.
+    it("treats an empty project dir as no project dir", async () => {
+      const s3 = new FakeS3();
+      const sfn = new FakeSFN();
+      const { site } = await deployThenExpire(s3);
+      const cwd = process.cwd();
+      process.chdir(projectDir);
+      try {
+        await expect(renderWith(s3, sfn, site, "")).rejects.toMatchObject({
+          name: "SITE_FILES_MISSING",
+        });
+      } finally {
+        process.chdir(cwd);
+      }
+      expect(s3.ops.filter((op) => op.kind === "put")).toHaveLength(0);
+    });
+
     it("without a project dir, refuses with the missing-file count before starting", async () => {
       const s3 = new FakeS3();
       const sfn = new FakeSFN();

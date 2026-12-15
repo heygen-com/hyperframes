@@ -119,8 +119,8 @@ export async function ensureSiteStored(
         await ensureContentStoreObject(s3, bucket, sha256, sizeBytes);
       } catch (error) {
         if ((error as Error).name !== "PLAN_ARTIFACT_MISSING") throw error;
-        const reupload = projectDir !== undefined && (await restorable(projectDir, path, sha256));
-        if (!reupload) return void missing.push(path);
+        if (!projectDir || !(await restorable(projectDir, path, sha256)))
+          return void missing.push(path);
         await putContentStoreFile(s3, join(projectDir, path), bucket, sha256);
       }
     });

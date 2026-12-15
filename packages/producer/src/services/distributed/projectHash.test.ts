@@ -276,6 +276,8 @@ describe("listSiteFiles / hashProjectDir", () => {
     const dir = project();
     symlinkSync(dir, join(dir, "self"));
     expect(listSiteFiles(dir)).toEqual(["index.html"]);
+    expect(siteSelectsFile(dir, "index.html", "include")).toBe(true);
+    expect(siteSelectsFile(dir, "self/index.html", "include")).toBe(false);
   });
 
   it("throws on a dangling symlink, naming it", () => {
