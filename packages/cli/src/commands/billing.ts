@@ -72,21 +72,20 @@ type CheckoutSource = { skill?: string; baseline?: number };
 
 type Measured = { baseline: number } | null;
 
-/** The balance a purchase is counted from; unknown while the saved workspace may be changing. */
 function purchaseBaseline(first: number, read: () => Promise<Plan | null>) {
   let measured: Measured = { baseline: first };
   let changing = false;
   return {
     get: () => measured,
-    /** Returns the undo for a switch whose login was never saved, so the old workspace stays active. */
     switching: () => {
       const prior = measured;
       changing = true;
       measured = null;
-      return () => {
+      const undoRefusedSwitch = () => {
         measured = prior;
         changing = false;
       };
+      return undoRefusedSwitch;
     },
     switched: () => {
       changing = false;
