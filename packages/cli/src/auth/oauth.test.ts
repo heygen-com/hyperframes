@@ -1803,6 +1803,7 @@ describe("auth/oauth", () => {
       interval: 1,
       expiresAt: Date.now() + 60_000,
     });
+    const errno = (code: string) => Object.assign(new Error(`connect ${code}`), { code });
     const pollOnce = async (fetchImpl: typeof fetch) => {
       process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "client-a";
       const { pollIssuedDeviceAuthorization } = await import("./oauth.js");
@@ -1838,6 +1839,74 @@ describe("auth/oauth", () => {
           throw new TypeError("fetch failed", { cause });
         }),
       ).rejects.toMatchObject({ code: "DEVICE_AUTH_FAILED", pollOutcome: outcome });
+    });
+
+    // fails without the fix: a gateway error after the request went out released a code the server may have redeemed.
+    it.each([502, 503, 504])(
+      "tags a bare HTTP %i poll reply as an unknown outcome",
+      async (status) => {
+        await expect(
+          pollOnce(async () => new Response("bad gateway", { status })),
+        ).rejects.toMatchObject({ code: "DEVICE_AUTH_FAILED", pollOutcome: "unknown" });
+      },
+    );
+
+    // fails without the fix: the first text match in the chain chose DNS though the connection had dropped.
+    it.each([
+      [
+        "a reset over a lookup failure",
+        Object.assign(errno("ECONNRESET"), { cause: errno("ENOTFOUND") }),
+        "unknown",
+      ],
+      [
+        "refusals on every address",
+        new AggregateError([errno("ECONNREFUSED"), errno("ECONNREFUSED")]),
+        "transient",
+      ],
+      [
+        "a refusal and a reset",
+        new AggregateError([errno("ECONNREFUSED"), errno("ECONNRESET")]),
+        "unknown",
+      ],
+      ["a lookup failure named only in text", new Error("getaddrinfo ENOTFOUND api"), "unknown"],
+    ])(
+      "tags a poll that failed with %s by structured codes only",
+      async (_label, cause, outcome) => {
+        await expect(
+          pollOnce(async () => {
+            throw new TypeError("fetch failed", { cause });
+          }),
+        ).rejects.toMatchObject({ code: "DEVICE_AUTH_FAILED", pollOutcome: outcome });
+      },
+    );
+
+    // fails without the fix: a redirect was followed, so a later failure said nothing about the first send.
+    it("does not follow a redirect from the token endpoint, and treats it as unknown", async () => {
+      const fetchImpl = vi.fn<typeof fetch>(
+        async () => new Response(null, { status: 307, headers: { location: "https://elsewhere" } }),
+      );
+      await expect(pollOnce(fetchImpl)).rejects.toMatchObject({ pollOutcome: "unknown" });
+      expect(fetchImpl.mock.calls[0]?.[1]?.redirect).toBe("manual");
+    });
+
+    it("marks a poll in flight before sending it and idle only after an unredeemed reply", async () => {
+      process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "client-a";
+      const { pollIssuedDeviceAuthorization } = await import("./oauth.js");
+      const events: string[] = [];
+      const replies = [
+        Response.json({ error: "authorization_pending" }, { status: 400 }),
+        Response.json({ access_token: "at", token_type: "Bearer" }),
+      ];
+      await pollIssuedDeviceAuthorization(issuedFor("dc-marks"), {
+        sleepImpl: async () => {},
+        fetchImpl: async () => {
+          events.push("send");
+          return replies.shift()!;
+        },
+        beforePoll: async () => void events.push("in flight"),
+        afterUnredeemedPoll: async () => void events.push("idle"),
+      });
+      expect(events).toEqual(["in flight", "send", "idle", "in flight", "send"]);
     });
 
     // fails without the fix: the 429 status alone read as slow down, and the next poll redeemed the code.

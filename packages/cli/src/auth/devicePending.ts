@@ -40,6 +40,8 @@ export type PendingDeviceLogin = IssuedDeviceAuthorization & {
   tokenEndpoint: string;
   claimedBy?: string;
   commitDeadline?: number;
+  /** True only while no token poll for this code can be in flight; absent means unproven. */
+  pollIdle?: boolean;
 };
 
 export type SavePendingResult =
@@ -86,6 +88,7 @@ function hasPendingShape(obj: Record<string, unknown>): boolean {
   if (obj["commitDeadline"] !== undefined && !isPositiveFinite(obj["commitDeadline"])) {
     return false;
   }
+  if (obj["pollIdle"] !== undefined && typeof obj["pollIdle"] !== "boolean") return false;
   return isPositiveFinite(obj["interval"]) && isPositiveFinite(obj["expiresAt"]);
 }
 
@@ -221,6 +224,7 @@ export async function savePendingDeviceLogin(
     loginId: randomUUID(),
     clientId: identity.client_id,
     tokenEndpoint: identity.token_endpoint,
+    pollIdle: true,
   };
   return withCredentialStoreLock(async () => {
     const { generation: currentGen, store } = await readStoreSnapshotOrCorrupt();
@@ -251,7 +255,7 @@ async function evaluateClaimedOrUnclaimed(
       return { status: "none", started: currentGen, priorOAuth };
     }
   }
-  if (parsed.expiresAt <= clock()) {
+  if (parsed.expiresAt <= clock() || parsed.pollIdle !== true) {
     await unlinkPendingBestEffort();
     return { status: "none", started: currentGen, priorOAuth };
   }
@@ -337,7 +341,16 @@ export async function releasePendingClaim(
       return;
     }
     const { claimedBy: _droppedOwner, commitDeadline: _droppedDeadline, ...released } = current;
-    await writeRecordAtomic(pendingPath(), JSON.stringify(released));
+    await writeRecordAtomic(pendingPath(), JSON.stringify({ ...released, pollIdle: true }));
+  });
+}
+
+/** Records, before a poll is sent and after a reply that proves the code unredeemed, whether one is in flight. */
+export async function markPollIdle(expected: PendingDeviceLogin, idle: boolean): Promise<void> {
+  await withCredentialStoreLock(async () => {
+    const current = await readPendingUnlocked();
+    if (current === null || !matchesClaimedRecord(current, expected)) throw ErrLoginChanged();
+    await writeRecordAtomic(pendingPath(), JSON.stringify({ ...current, pollIdle: idle }));
   });
 }
 

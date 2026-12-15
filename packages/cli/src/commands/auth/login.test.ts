@@ -462,6 +462,7 @@ describe("auth login", () => {
       expect(deviceAuth.issue).toHaveBeenCalledOnce();
       expect(deviceAuth.poll).toHaveBeenCalledWith(
         expect.objectContaining({ deviceCode: "device-code" }),
+        expect.objectContaining({ beforePoll: expect.any(Function) }),
       );
       expect(deviceAuth.persist).toHaveBeenCalledOnce();
       await expect(fs.stat(join(dir, "device-login.json"))).rejects.toThrow();
@@ -1211,6 +1212,42 @@ describe("auth login", () => {
     expect(printed).toContain("Signed in as alice@example.com.");
   });
 
+  // fails without the fix: the recovered device sign-in was reported as the account of a later API key.
+  it("reports a recovered device sign-in without the profile a later API-key login saved", async () => {
+    process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
+    await runCommand({});
+    deviceAuth.persist.mockImplementationOnce((...args) =>
+      realPersistVerifiedOAuthSession(...args),
+    );
+    const pendingPath = join(dir, "device-login.json");
+    const realRm = fs.rm.bind(fs);
+    const rmSpy = vi.spyOn(fs, "rm").mockImplementation(async (target, opts) => {
+      if (String(target) === pendingPath)
+        throw Object.assign(new Error("EPERM"), { code: "EPERM" });
+      return await realRm(target, opts);
+    });
+    try {
+      await runCommand({});
+    } finally {
+      rmSpy.mockRestore();
+    }
+    const { withUserInfo } = await import("../../auth/user.js");
+    await updateStore(await storeGeneration(), async (read) =>
+      withUserInfo(
+        { ...(await read()).credentials, api_key: "hg_later", api_key_id: "key-later" },
+        { email: "key@example.com" },
+        { type: "api_key", api_key_id: "key-later" },
+      ),
+    );
+
+    vi.mocked(console.log).mockClear();
+    await runCommand({});
+    const printed = vi.mocked(console.log).mock.calls.flat().join("\n");
+    expect(deviceAuth.poll).toHaveBeenCalledTimes(1);
+    expect(printed).toContain("✓ Signed in.");
+    expect(printed).not.toContain("key@example.com");
+  });
+
   it("lets a live poll owner finish verification and commit past expiresAt while a second run sees in_progress", async () => {
     process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
     const codeExpiry = Date.now() + 600_000;
@@ -1292,7 +1329,7 @@ describe("auth login", () => {
     });
     expect((await readStore()).source).toBe("absent");
 
-    // Transient error before expiresAt releases the claim for reuse; timeout/abort retires it.
+    // A poll proven never sent, before expiresAt, releases the claim for reuse; timeout/abort retires it.
     const validExpiry = realNow + 600_000;
     deviceAuth.issue.mockResolvedValueOnce({
       deviceCode: "reuse-then-retire",
@@ -1305,7 +1342,7 @@ describe("auth login", () => {
     await runCommand({});
     const { ErrDeviceAuthFailed } = await import("../../auth/errors.js");
     deviceAuth.poll.mockRejectedValueOnce(
-      ErrDeviceAuthFailed("authorization server returned HTTP 503", { pollOutcome: "transient" }),
+      ErrDeviceAuthFailed("could not reach the authorization server", { pollOutcome: "transient" }),
     );
     await expect(runCommand({})).rejects.toThrow(CliRuntimeError);
     const afterTransient = JSON.parse(

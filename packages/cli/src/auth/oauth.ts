@@ -47,7 +47,7 @@ import { scrubCredentials } from "./scrub.js";
 import { ACCOUNT_REQUEST_TIMEOUT_MS, AuthClient, type UserInfo } from "./client.js";
 import { userDisplayName, withUserInfo } from "./user.js";
 import { credentialPath } from "./paths.js";
-import { explainNetworkFailure, failedBeforeSending } from "../utils/networkFailure.js";
+import { explainNetworkFailure, provedNotSent } from "../utils/networkFailure.js";
 import {
   isHeaderSafe,
   logoutEpochOf,
@@ -136,6 +136,8 @@ export interface DeviceAuthorizationFlowOptions {
   requestTimeoutMs?: number;
   /** Present the user code and verification URI without exposing device_code. */
   onChallenge?: (challenge: DeviceAuthorizationChallenge) => void | Promise<void>;
+  beforePoll?: () => Promise<void>;
+  afterUnredeemedPoll?: () => Promise<void>;
 }
 
 /**
@@ -368,10 +370,14 @@ function deviceFlowRuntime(opts: DeviceAuthorizationFlowOptions): DeviceFlowRunt
       opts.sleepImpl ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms))),
     now: opts.now ?? Date.now,
     requestTimeoutMs: opts.requestTimeoutMs ?? DEVICE_REQUEST_TIMEOUT_MS,
+    beforePoll: opts.beforePoll,
+    afterUnredeemedPoll: opts.afterUnredeemedPoll,
   };
 }
 
 interface DeviceFlowRuntime {
+  beforePoll?: () => Promise<void>;
+  afterUnredeemedPoll?: () => Promise<void>;
   clientId: string;
   fetchImpl: typeof fetch;
   sleepImpl: (ms: number) => Promise<void>;
@@ -419,7 +425,7 @@ async function pollDeviceToken(
     await runtime.sleepImpl(Math.min(intervalSeconds * 1000, remainingMs));
     if (runtime.now() >= deadline) break;
 
-    const result = await requestDeviceToken(runtime, issuance.deviceCode);
+    const result = await recordedPoll(runtime, issuance.deviceCode);
     if (result.tokens) return result.tokens;
     if (result.slowDown) {
       intervalSeconds = Math.min(
@@ -429,6 +435,13 @@ async function pollDeviceToken(
     }
   }
   throw ErrDeviceAuthFailed("the code expired", { pollOutcome: "expired" });
+}
+
+async function recordedPoll(runtime: DeviceFlowRuntime, deviceCode: string) {
+  await runtime.beforePoll?.();
+  const result = await requestDeviceToken(runtime, deviceCode);
+  if (!result.tokens) await runtime.afterUnredeemedPoll?.();
+  return result;
 }
 
 async function requestDeviceToken(
@@ -450,6 +463,7 @@ async function requestDeviceToken(
           device_code: deviceCode,
           client_id: runtime.clientId,
         }).toString(),
+        redirect: "manual",
         signal,
       });
       const result = await evaluateDevicePollResponse(response, runtime.now());
@@ -494,7 +508,7 @@ async function evaluateDevicePollResponse(
         return { slowDown: true, retryAfterSeconds: retryAfterSeconds(response, nowMs) };
       }
       throw ErrDeviceAuthFailed(`authorization server returned HTTP ${response.status}`, {
-        pollOutcome: "transient",
+        pollOutcome: "unknown",
       });
   }
 }
@@ -519,7 +533,7 @@ async function withDeviceRequestTimeout<T>(
       throw ErrDeviceAuthFailed("sign-in was cancelled", { pollOutcome: "aborted" });
     }
     throw ErrDeviceAuthFailed(networkError, {
-      pollOutcome: failedBeforeSending(err) ? "transient" : "unknown",
+      pollOutcome: provedNotSent(err) ? "transient" : "unknown",
     });
   } finally {
     clearTimeout(timer);

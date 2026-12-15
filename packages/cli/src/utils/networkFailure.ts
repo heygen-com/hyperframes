@@ -19,33 +19,28 @@ export function describeCauseChain(err: unknown): string {
 }
 
 const OFFLINE = "this machine looks offline";
-const REASONS: { pattern: RegExp; reason: string; neverSent: boolean }[] = [
+const REASONS: { pattern: RegExp; reason: string }[] = [
   {
     pattern: /certificate|self[- ]signed|unable to verify|altname/i,
     reason: "the secure connection was refused",
-    neverSent: true,
   },
   {
     pattern: /ENOTFOUND|EAI_AGAIN|EAI_NONAME|getaddrinfo/,
     reason: `its address could not be looked up (DNS); ${OFFLINE}`,
-    neverSent: true,
   },
   {
     pattern: /ENETUNREACH|EHOSTUNREACH|ENETDOWN/,
     reason: `there is no network route to it; ${OFFLINE}`,
-    neverSent: true,
   },
-  { pattern: /ECONNREFUSED/, reason: "it refused the connection", neverSent: true },
-  { pattern: /UND_ERR_CONNECT_TIMEOUT/, reason: "it did not answer in time", neverSent: true },
+  { pattern: /ECONNREFUSED/, reason: "it refused the connection" },
+  { pattern: /UND_ERR_CONNECT_TIMEOUT/, reason: "it did not answer in time" },
   {
     pattern: /ETIMEDOUT|TimeoutError|timed? ?out/i,
     reason: "it did not answer in time",
-    neverSent: false,
   },
   {
     pattern: /ECONNRESET|socket hang up|UND_ERR_SOCKET|other side closed/i,
     reason: "the connection dropped",
-    neverSent: false,
   },
 ];
 
@@ -79,10 +74,36 @@ export function explainNetworkFailure(error: unknown, url: string): unknown {
   return new NetworkFailure(new URL(url).host, reason, { cause: error });
 }
 
-export function failedBeforeSending(error: unknown): boolean {
+// Errors raised before any request byte is written: name lookup, routing, connect and TLS handshake.
+const PRE_CONNECT_CODES = new Set([
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "EAI_NONAME",
+  "ENETUNREACH",
+  "EHOSTUNREACH",
+  "ENETDOWN",
+  "ECONNREFUSED",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "CERT_HAS_EXPIRED",
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "ERR_TLS_CERT_ALTNAME_INVALID",
+]);
+
+function errorCodes(error: unknown, seen = new Set<unknown>()): unknown[] {
+  if (!(error instanceof Error) || seen.has(error)) return [];
+  seen.add(error);
+  const own = "code" in error && error.code !== undefined ? [error.code] : [];
+  const nested = error instanceof AggregateError ? error.errors : [];
+  return [...own, ...[error.cause, ...nested].flatMap((e) => errorCodes(e, seen))];
+}
+
+/** True only when every error code in the chain says the request was never written; text is never evidence. */
+export function provedNotSent(error: unknown): boolean {
   if (!isTransportFailure(error)) return false;
-  const chain = describeCauseChain(error);
-  return REASONS.find(({ pattern }) => pattern.test(chain))?.neverSent === true;
+  const codes = errorCodes(error);
+  return codes.length > 0 && codes.every((code) => PRE_CONNECT_CODES.has(String(code)));
 }
 
 /** `fetch`, with a transport failure rethrown as a {@link NetworkFailure}. */

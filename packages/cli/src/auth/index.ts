@@ -52,6 +52,7 @@ export {
   assertPendingCommitWindow,
   claimPendingDeviceLogin,
   clearPendingDeviceLogin,
+  markPollIdle,
   ownsPendingClaimUnlocked,
   releasePendingClaim,
   savePendingDeviceLogin,

@@ -6,6 +6,7 @@ import {
   assertPendingCommitWindow,
   claimPendingDeviceLogin,
   clearPendingDeviceLogin,
+  markPollIdle,
   ownsPendingClaimUnlocked,
   releasePendingClaim,
   savePendingDeviceLogin,
@@ -237,6 +238,51 @@ describe("single-lock devicePending handoff", () => {
     const res = await claimPendingDeviceLogin(Date.now());
     expect(res.status).toBe("none");
     await expect(fs.stat(pendingFile(dir))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  // fails without the fix: a dead owner's unexpired code was reused though its last poll may have redeemed it.
+  it.each([
+    ["a poll in flight", false, "none"],
+    ["no record of its polls (an older writer)", undefined, "none"],
+    ["proof that no poll was in flight", true, "claimed"],
+  ])(
+    "reuses a dead owner's unexpired code only with %s retired or not",
+    async (_label, idle, status) => {
+      const started = await storeGeneration();
+      const liveParts = (await createLockOwner()).split(":");
+      await fs.writeFile(
+        pendingFile(dir),
+        JSON.stringify({
+          ...sampleIssued(),
+          started,
+          loginId: "dead-login-id",
+          clientId: "client-a",
+          tokenEndpoint: "https://api2.heygen.com/v1/oauth/token",
+          claimedBy: `99999999:${liveParts[1]}:${liveParts[2]}:${liveParts[3]}`,
+          ...(idle === undefined ? {} : { pollIdle: idle }),
+        }),
+        { mode: 0o600 },
+      );
+      expect((await claimPendingDeviceLogin()).status).toBe(status);
+      if (status === "none") {
+        await expect(fs.stat(pendingFile(dir))).rejects.toMatchObject({ code: "ENOENT" });
+      }
+    },
+  );
+
+  it("records a poll in flight and its unredeemed reply, and only for the claim that holds the code", async () => {
+    await savePendingDeviceLogin(sampleIssued(), await storeGeneration());
+    const claimed = await claimPendingDeviceLogin();
+    if (claimed.status !== "claimed") throw new Error("expected claimed");
+    const idle = async () => JSON.parse(await fs.readFile(pendingFile(dir), "utf8")).pollIdle;
+    expect(await idle()).toBe(true);
+    await markPollIdle(claimed.pending, false);
+    expect(await idle()).toBe(false);
+    await markPollIdle(claimed.pending, true);
+    expect(await idle()).toBe(true);
+    await expect(
+      markPollIdle({ ...claimed.pending, claimedBy: "someone-else" }, false),
+    ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
   });
 
   it("releases only claimedBy on transient failure so a later run can resume the code", async () => {

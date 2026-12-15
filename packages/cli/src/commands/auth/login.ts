@@ -38,6 +38,7 @@ import {
   isAuthError,
   isHeaderSafe,
   issueDeviceAuthorization,
+  markPollIdle,
   ownsPendingClaimUnlocked,
   persistVerifiedOAuthSession,
   pollIssuedDeviceAuthorization,
@@ -58,6 +59,7 @@ import {
   type UserInfo,
 } from "../../auth/index.js";
 import type { OAuthTokens } from "../../auth/store.js";
+import { profileFor } from "../../auth/user.js";
 import { telemetryIdentity } from "../../auth/telemetryIdentity.js";
 import { c } from "../../ui/colors.js";
 import { terminalLines, terminalText } from "@hyperframes/core";
@@ -118,8 +120,8 @@ function assertDeviceFlowAllowed(deviceFlag: boolean): void {
 }
 
 function printDeviceSignedIn(stored: Credentials["user"]): void {
-  const identity = (stored ? userDisplayName(stored) : undefined) ?? "(unknown user)";
-  console.log(c.success(`✓ Signed in as ${terminalText(identity)}.`));
+  const identity = stored ? userDisplayName(stored) : undefined;
+  console.log(c.success(identity ? `✓ Signed in as ${terminalText(identity)}.` : "✓ Signed in."));
 }
 
 async function runDeviceLogin(deviceFlag: boolean): Promise<void> {
@@ -131,7 +133,8 @@ async function runDeviceLogin(deviceFlag: boolean): Promise<void> {
 
   const start = await resolveDeviceStart(trackAuthLoginFailed);
   if (start.kind === "consumed") {
-    printDeviceSignedIn(start.credentials.user);
+    const owner = { type: "oauth" as const, login_id: start.loginId };
+    printDeviceSignedIn(profileFor(start.credentials, owner) ?? undefined);
     return;
   }
   const { pending, started, priorOAuth } = start;
@@ -166,7 +169,7 @@ const CLAIM_ERROR_MESSAGES: Record<"in_progress" | "config_mismatch" | "stale", 
 };
 
 type DeviceStartResult =
-  | { kind: "consumed"; credentials: Credentials }
+  | { kind: "consumed"; credentials: Credentials; loginId: string }
   | { kind: "run"; pending: PendingDeviceLogin | null; started: string; priorOAuth?: OAuthTokens };
 
 async function resolveDeviceStart(
@@ -174,7 +177,7 @@ async function resolveDeviceStart(
 ): Promise<DeviceStartResult> {
   const claimed = await claimPendingDeviceLogin();
   if (claimed.status === "consumed") {
-    return { kind: "consumed", credentials: claimed.credentials };
+    return { kind: "consumed", credentials: claimed.credentials, loginId: claimed.pending.loginId };
   }
   if (claimed.status === "claimed") {
     const priorOAuth = claimed.pending.priorLoginId
@@ -276,7 +279,10 @@ async function deviceTokens(
     console.log(
       `Finishing sign-in with code ${c.bold(terminalText(pending.userCode))} (${c.accent(link)}). Waiting for approval…`,
     );
-    return pollIssuedDeviceAuthorization(pending);
+    return pollIssuedDeviceAuthorization(pending, {
+      beforePoll: () => markPollIdle(pending, false),
+      afterUnredeemedPoll: () => markPollIdle(pending, true),
+    });
   }
   if (isManagedCloudSandbox()) {
     const issued = await issueDeviceAuthorization();
