@@ -88,6 +88,7 @@ import {
   muteDiscreteCallbacks,
   redrawGsapTimelineAt,
   gsapTimelineOf,
+  markGsapStartingStateRendered,
   seekGsapTimeline,
   type GsapStructureKey,
 } from "./adapters/gsap";
@@ -1740,6 +1741,20 @@ export function initSandboxRuntimeModular(): void {
 
   // Sub-composition timelines the runtime nested into the root: the host composition id, and where.
   const autoNested = new WeakMap<object, { hostId: string; parent: unknown; at: number }>();
+  const rootHoldsOnlyAutoNestedChildren = (timeline: RuntimeTimelineLike): boolean => {
+    if (typeof timeline.getChildren !== "function") return false;
+    try {
+      const children = timeline.getChildren(false, true, true);
+      if (!Array.isArray(children) || children.length === 0) return false;
+      const root = gsapTimelineOf(timeline);
+      return children.every((child) => {
+        const placed = autoNested.get(gsapTimelineOf(child));
+        return placed !== undefined && gsapTimelineOf(placed.parent as object) === root;
+      });
+    } catch {
+      return false;
+    }
+  };
   // The composite that holds the children of a root with no timeline, and how many it holds.
   let missingRootComposite: { timeline: RuntimeTimelineLike; size: number } | null = null;
   // Roots the runtime built. One it no longer holds would stay on GSAP's global timeline with all it last held.
@@ -1984,6 +1999,7 @@ export function initSandboxRuntimeModular(): void {
         if (typeof timelineWithPaused.paused !== "function") continue;
         try {
           timelineWithPaused.paused(false);
+          markGsapStartingStateRendered(candidate.timeline);
         } catch (err) {
           // keep runtime resilient against timeline API quirks
           swallow("runtime.init.site5", err);
@@ -2012,9 +2028,12 @@ export function initSandboxRuntimeModular(): void {
 
       // Force GSAP to render the current frame so child animations show their correct state.
       // Without this, children added after the root was created may still show initial styles.
+      // At time 0 activating them above already rendered their starting state.
       if (autoNestedChildren.length > 0) {
         try {
-          seekGsapTimeline(rootTimeline, rootTimeline.time(), false);
+          if (Number(rootTimeline.time?.() ?? 0) !== 0) {
+            seekGsapTimeline(rootTimeline, rootTimeline.time(), false);
+          }
         } catch {
           /* ignore */
         }
@@ -2322,12 +2341,17 @@ export function initSandboxRuntimeModular(): void {
         // creation position. Force the set to render by cycling progress past
         // 0 (when the timeline implements it), then seek to the prior playhead
         // (state.currentTime) so a rebind after a user scrub or soft-reload
-        // restore doesn't snap back to 0.
-        if (typeof state.capturedTimeline.progress === "function") {
-          state.capturedTimeline.progress(0.0001, true);
-        }
+        // restore doesn't snap back to 0. A pure container of activated
+        // child timelines already shows its starting frame at 0.
         const seekTime = Math.max(0, state.currentTime || 0);
-        state.capturedTimeline.totalTime(seekTime, false);
+        const needsPrime =
+          seekTime !== 0 || !rootHoldsOnlyAutoNestedChildren(state.capturedTimeline);
+        if (needsPrime) {
+          if (typeof state.capturedTimeline.progress === "function") {
+            state.capturedTimeline.progress(0.0001, true);
+          }
+          state.capturedTimeline.totalTime(seekTime, false);
+        }
         pauseTimelineIfPossible(state.capturedTimeline);
       }
 
@@ -4339,6 +4363,8 @@ export function initSandboxRuntimeModular(): void {
     pageAnimations?: () => Animation[],
   ) => {
     for (const adapter of state.deterministicAdapters) {
+      // The captured root is sought by the transport pass; the GSAP adapter's seek would redraw it.
+      if (method === "discover" && adapter.name === "gsap" && state.capturedTimeline) continue;
       try {
         if (method === "discover") adapter.discover();
         if (method === "pause") adapter.pause({ pageAnimations });
