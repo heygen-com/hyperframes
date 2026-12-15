@@ -1417,10 +1417,13 @@ describe("auth/oauth", () => {
       ]);
     });
 
-    it("treats HTTP 429 without an OAuth body as slow_down and honors Retry-After", async () => {
+    it("treats HTTP 429 with a slow_down body as slow_down and honors Retry-After", async () => {
       const responses = [
         deviceAuthorizationResponse(),
-        new Response("rate limited", { status: 429, headers: { "retry-after": "20" } }),
+        new Response(JSON.stringify({ error: "slow_down" }), {
+          status: 429,
+          headers: { "retry-after": "20" },
+        }),
         new Response(JSON.stringify({ access_token: "device-at" }), { status: 200 }),
       ];
       const fetchImpl = queuedFetch(responses);
@@ -1807,8 +1810,12 @@ describe("auth/oauth", () => {
     const pollOnce = async (fetchImpl: typeof fetch) => {
       process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "client-a";
       const { pollIssuedDeviceAuthorization } = await import("./oauth.js");
+      let clock = Date.now();
       return pollIssuedDeviceAuthorization(issuedFor("dc-poll"), {
-        sleepImpl: async () => {},
+        sleepImpl: async (ms) => {
+          clock += ms;
+        },
+        now: () => clock,
         requestTimeoutMs: 50,
         fetchImpl,
       });
@@ -1842,7 +1849,7 @@ describe("auth/oauth", () => {
     });
 
     // fails without the fix: a gateway error after the request went out released a code the server may have redeemed.
-    it.each([502, 503, 504])(
+    it.each([429, 502, 503, 504])(
       "tags a bare HTTP %i poll reply as an unknown outcome",
       async (status) => {
         await expect(
@@ -1869,6 +1876,11 @@ describe("auth/oauth", () => {
         "unknown",
       ],
       ["a lookup failure named only in text", new Error("getaddrinfo ENOTFOUND api"), "unknown"],
+      [
+        "a refusal beside an uncoded error",
+        new AggregateError([errno("ECONNREFUSED"), new Error("?")]),
+        "unknown",
+      ],
     ])(
       "tags a poll that failed with %s by structured codes only",
       async (_label, cause, outcome) => {
@@ -1881,12 +1893,43 @@ describe("auth/oauth", () => {
     );
 
     // fails without the fix: a redirect was followed, so a later failure said nothing about the first send.
-    it("does not follow a redirect from the token endpoint, and treats it as unknown", async () => {
+    it("does not follow a redirect from the token endpoint, and treats it as unknown whatever it says", async () => {
       const fetchImpl = vi.fn<typeof fetch>(
-        async () => new Response(null, { status: 307, headers: { location: "https://elsewhere" } }),
+        async () =>
+          new Response(JSON.stringify({ error: "authorization_pending" }), {
+            status: 307,
+            headers: { location: "https://elsewhere" },
+          }),
       );
       await expect(pollOnce(fetchImpl)).rejects.toMatchObject({ pollOutcome: "unknown" });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
       expect(fetchImpl.mock.calls[0]?.[1]?.redirect).toBe("manual");
+    });
+
+    // fails without the fix: a pending answer outside RFC 8628's HTTP 400 marked the code idle.
+    it("counts authorization_pending as unredeemed only from an HTTP 400", async () => {
+      const reply = () => Response.json({ error: "authorization_pending" }, { status: 401 });
+      await expect(pollOnce(async () => reply())).rejects.toMatchObject({ pollOutcome: "unknown" });
+    });
+
+    // fails without the fix: the poll still went out after the code expired while its marker was written.
+    it("sends no poll when the code expires while the poll is being marked in flight", async () => {
+      process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "client-a";
+      const { pollIssuedDeviceAuthorization } = await import("./oauth.js");
+      const issued = issuedFor("dc-expiring");
+      let now = issued.expiresAt - 10_000;
+      const fetchImpl = vi.fn<typeof fetch>();
+      await expect(
+        pollIssuedDeviceAuthorization(issued, {
+          sleepImpl: async () => {},
+          now: () => now,
+          fetchImpl,
+          beforePoll: async () => {
+            now = issued.expiresAt;
+          },
+        }),
+      ).rejects.toMatchObject({ pollOutcome: "expired" });
+      expect(fetchImpl).not.toHaveBeenCalled();
     });
 
     it("marks a poll in flight before sending it and idle only after an unredeemed reply", async () => {

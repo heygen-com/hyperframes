@@ -91,19 +91,21 @@ const PRE_CONNECT_CODES = new Set([
   "ERR_TLS_CERT_ALTNAME_INVALID",
 ]);
 
-function errorCodes(error: unknown, seen = new Set<unknown>()): unknown[] {
-  if (!(error instanceof Error) || seen.has(error)) return [];
+/** Every branch of the error tree must end in a pre-connect code; an uncoded leaf or other code proves nothing. */
+function provedPreConnect(error: unknown, seen: Set<unknown>): boolean {
+  if (!(error instanceof Error) || seen.has(error)) return false;
   seen.add(error);
-  const own = "code" in error && error.code !== undefined ? [error.code] : [];
-  const nested = error instanceof AggregateError ? error.errors : [];
-  return [...own, ...[error.cause, ...nested].flatMap((e) => errorCodes(e, seen))];
+  const code = "code" in error ? error.code : undefined;
+  if (code !== undefined && !PRE_CONNECT_CODES.has(String(code))) return false;
+  const nested = error instanceof AggregateError ? [...error.errors] : [];
+  const branches = error.cause === undefined ? nested : [...nested, error.cause];
+  if (branches.length === 0) return code !== undefined;
+  return branches.every((branch) => provedPreConnect(branch, seen));
 }
 
-/** True only when every error code in the chain says the request was never written; text is never evidence. */
+/** True only when the error tree proves the request was never written; text is never evidence. */
 export function provedNotSent(error: unknown): boolean {
-  if (!isTransportFailure(error)) return false;
-  const codes = errorCodes(error);
-  return codes.length > 0 && codes.every((code) => PRE_CONNECT_CODES.has(String(code)));
+  return isTransportFailure(error) && provedPreConnect(error, new Set());
 }
 
 /** `fetch`, with a transport failure rethrown as a {@link NetworkFailure}. */

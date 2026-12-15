@@ -3154,7 +3154,9 @@ In a ChatGPT or Codex cloud sandbox, the sandbox ends the command when the
 agent's turn ends, so sign-in takes two runs. The first `auth login` prints the
 link and code, keeps the code, and exits. The agent sends both to you. After you
 approve, the agent runs `auth login` again to finish. When the code expired or
-was denied, the next run says so; run `auth login` again for a new code.
+was denied, the next run says so; run `auth login` again for a new code. A
+device sign-in left unfinished by an older version of the CLI also needs a new
+code.
 
 Pass `--api-key` when you want a long-lived HeyGen API key instead. The key is
 verified against `GET /v3/users/me` before the command reports success, so a

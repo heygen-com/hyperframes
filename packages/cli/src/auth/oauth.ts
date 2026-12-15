@@ -425,7 +425,7 @@ async function pollDeviceToken(
     await runtime.sleepImpl(Math.min(intervalSeconds * 1000, remainingMs));
     if (runtime.now() >= deadline) break;
 
-    const result = await recordedPoll(runtime, issuance.deviceCode);
+    const result = await recordedPoll(runtime, issuance.deviceCode, deadline);
     if (result.tokens) return result.tokens;
     if (result.slowDown) {
       intervalSeconds = Math.min(
@@ -437,8 +437,10 @@ async function pollDeviceToken(
   throw ErrDeviceAuthFailed("the code expired", { pollOutcome: "expired" });
 }
 
-async function recordedPoll(runtime: DeviceFlowRuntime, deviceCode: string) {
+async function recordedPoll(runtime: DeviceFlowRuntime, deviceCode: string, deadline: number) {
   await runtime.beforePoll?.();
+  if (runtime.now() >= deadline)
+    throw ErrDeviceAuthFailed("the code expired", { pollOutcome: "expired" });
   const result = await requestDeviceToken(runtime, deviceCode);
   if (!result.tokens) await runtime.afterUnredeemedPoll?.();
   return result;
@@ -483,34 +485,44 @@ async function evaluateDevicePollResponse(
   response: Response,
   nowMs: number,
 ): Promise<DevicePollResult> {
-  if (response.ok) {
-    try {
-      return { tokens: parseTokenResponse(await readJsonOrDeviceError(response)) };
-    } catch {
-      throw ErrDeviceAuthFailed("the authorization server's reply could not be read", {
-        pollOutcome: "unknown",
-      });
-    }
+  if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
+    throw ErrDeviceAuthFailed("authorization server redirected the request", {
+      pollOutcome: "unknown",
+    });
   }
+  if (response.ok) return { tokens: await readPollTokens(response) };
+  return answerWithoutTokens(await readDeviceOAuthError(response), response, nowMs);
+}
 
-  const error = await readDeviceOAuthError(response);
-  switch (error) {
-    case "authorization_pending":
-      return {};
-    case "slow_down":
-      return { slowDown: true, retryAfterSeconds: retryAfterSeconds(response, nowMs) };
-    case "access_denied":
-      throw ErrDeviceAuthFailed("access was denied", { pollOutcome: "denied" });
-    case "expired_token":
-      throw ErrDeviceAuthFailed("the code expired", { pollOutcome: "expired" });
-    default:
-      if (response.status === 429) {
-        return { slowDown: true, retryAfterSeconds: retryAfterSeconds(response, nowMs) };
-      }
-      throw ErrDeviceAuthFailed(`authorization server returned HTTP ${response.status}`, {
-        pollOutcome: "unknown",
-      });
+async function readPollTokens(response: Response): Promise<OAuthTokens> {
+  try {
+    return parseTokenResponse(await readJsonOrDeviceError(response));
+  } catch {
+    throw ErrDeviceAuthFailed("the authorization server's reply could not be read", {
+      pollOutcome: "unknown",
+    });
   }
+}
+
+function answerWithoutTokens(
+  error: string | undefined,
+  response: Response,
+  nowMs: number,
+): DevicePollResult {
+  if (error === "access_denied") {
+    throw ErrDeviceAuthFailed("access was denied", { pollOutcome: "denied" });
+  }
+  if (error === "expired_token") {
+    throw ErrDeviceAuthFailed("the code expired", { pollOutcome: "expired" });
+  }
+  // RFC 8628 sends these as HTTP 400; a 429 counts only when its body says slow_down.
+  if (error === "authorization_pending" && response.status === 400) return {};
+  if (error === "slow_down" && (response.status === 400 || response.status === 429)) {
+    return { slowDown: true, retryAfterSeconds: retryAfterSeconds(response, nowMs) };
+  }
+  throw ErrDeviceAuthFailed(`authorization server returned HTTP ${response.status}`, {
+    pollOutcome: "unknown",
+  });
 }
 
 async function withDeviceRequestTimeout<T>(
