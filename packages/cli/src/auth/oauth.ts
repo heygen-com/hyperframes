@@ -163,9 +163,8 @@ export function assertOAuthConfiguredOrExit(): void {
 export async function startAuthorizationCodeFlow(
   opts: AuthorizeFlowOptions = {},
 ): Promise<AuthorizeFlowResult> {
-  const initial = await readStoreSnapshotOrCorrupt();
-  const started = opts.expectedGeneration ?? initial.generation;
-  const priorOAuth = initial.store?.credentials.oauth;
+  const initialSnapshot = readStoreSnapshotOrCorrupt();
+  void initialSnapshot.catch(() => {});
   const clientId = resolveClientId();
   const scope = opts.scope ?? DEFAULT_SCOPES;
   const pkce = generatePkcePair();
@@ -201,6 +200,9 @@ export async function startAuthorizationCodeFlow(
   } finally {
     await loopback.close().catch(() => {});
   }
+  const initial = await initialSnapshot;
+  const started = opts.expectedGeneration ?? initial.generation;
+  const priorOAuth = initial.store?.credentials.oauth;
 
   const tokens = await exchangeCodeForTokens({
     clientId,
@@ -566,12 +568,15 @@ function sameOAuthSession(current: OAuthTokens | undefined, prior: OAuthTokens):
 }
 
 function oauthSignInFence(expected: string, priorOAuth: OAuthTokens | undefined): StoreFence {
-  if (!priorOAuth) return expected;
   return {
     expected,
     allowIf: async (read) => {
       try {
-        return sameOAuthSession((await read()).credentials.oauth, priorOAuth);
+        const { credentials } = await read();
+        if (!priorOAuth) {
+          return credentials.oauth === undefined && credentials.api_key !== undefined;
+        }
+        return sameOAuthSession(credentials.oauth, priorOAuth);
       } catch {
         return false;
       }
@@ -886,11 +891,7 @@ export async function persistFreshOAuth(
 }
 
 /**
- * Atomically install a verified device session and its identity metadata.
- *
- * This is intentionally one credential-file rename: if the write fails, the
- * previous credential remains intact and the caller can revoke the freshly
- * minted tokens without leaving a half-installed session or stale identity.
+ * Atomically install a verified OAuth session and its identity metadata.
  */
 export async function persistVerifiedOAuthSession(
   tokens: OAuthTokens,
@@ -918,8 +919,6 @@ async function verifiedSession(
   try {
     ({ credentials } = await read());
   } catch {
-    // Match the other fresh-login path: a corrupt prior file must not prevent
-    // installing a newly verified session.
     credentials = {};
   }
   return withUserInfo(

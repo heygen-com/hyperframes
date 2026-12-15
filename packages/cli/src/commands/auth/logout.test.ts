@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { setupTempAuthEnv, type EnvFixture } from "../../auth/_test-utils.js";
-import { readStore, storeGeneration, updateStore, writeStore } from "../../auth/store.js";
+import { setupTempAuthEnv, writeStore, type EnvFixture } from "../../auth/_test-utils.js";
+import { readStore, storeGeneration, updateStore } from "../../auth/store.js";
 import { CliRuntimeError } from "../../utils/commandResult.js";
 
 const revokeHook = vi.hoisted(() => ({
@@ -69,6 +69,19 @@ it.skipIf(process.platform === "win32")(
     expect(text).not.toContain("\x07");
   },
 );
+
+it("advances the store generation on full logout even when already absent", async () => {
+  const before = await storeGeneration();
+  expect(before).toBe("absent");
+  const cmd = (await import("./logout.js")).default;
+  await (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
+    args: { yes: true },
+  });
+  expect(await storeGeneration()).not.toBe(before);
+  await expect(
+    updateStore(before, async () => ({ api_key: "hg_stale_login" })),
+  ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+});
 
 it("keeps a newer sign-in that finished while logout was revoking the previous session", async () => {
   await writeStore({ oauth: { access_token: "old_at", refresh_token: "old_rt" } });

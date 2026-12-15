@@ -2,7 +2,7 @@ import { terminalText } from "@hyperframes/core";
 import { isUnattended } from "../../utils/attendedTerminal.js";
 import { CliUsageError, failCommand } from "../../utils/commandResult.js";
 /**
- * `hyperframes auth logout` — remove the credential file. With
+ * `hyperframes auth logout` — clear saved credentials. With
  * `--keep-api-key`, only the OAuth block is cleared (no-op for
  * API-key-only stores).
  *
@@ -15,6 +15,7 @@ import {
   ENV_CREDENTIAL_VAR,
   configDir,
   credentialPath,
+  deleteStore,
   hasPreservedUnknownData,
   isAuthError,
   readStoreSnapshotOrCorrupt,
@@ -69,9 +70,17 @@ export default defineCommand({
   },
 });
 
-async function snapshotLogoutTarget(): Promise<{ started: string; signedIn: ReadResult | null }> {
-  const { generation, store } = await readStoreSnapshotOrCorrupt();
-  return { started: generation, signedIn: store };
+async function snapshotLogoutTarget(): Promise<{
+  started: string | null;
+  signedIn: ReadResult | null;
+}> {
+  try {
+    const { generation, store } = await readStoreSnapshotOrCorrupt();
+    return { started: generation, signedIn: store };
+  } catch (err) {
+    if (isAuthError(err) && err.code === "INVALID_STORE") return { started: null, signedIn: null };
+    throw err;
+  }
 }
 
 function sameRevokedOAuth(
@@ -79,7 +88,7 @@ function sameRevokedOAuth(
   prior: OAuthTokens | undefined,
 ): boolean {
   if (!current || !prior) return false;
-  if (prior.login_id) return current.login_id === prior.login_id;
+  if (prior.login_id && current.login_id) return current.login_id === prior.login_id;
   return (
     current.access_token === prior.access_token &&
     current.refresh_token === prior.refresh_token &&
@@ -137,10 +146,14 @@ function nextCredentialsAfterLogout(
 }
 
 async function wipeStoredCredentials(
-  started: string,
+  started: string | null,
   signedIn: ReadResult | null,
   keepApiKey: boolean,
 ): Promise<{ keptConcurrentApiKey: boolean }> {
+  if (started === null) {
+    if (!keepApiKey) await deleteStore();
+    return { keptConcurrentApiKey: false };
+  }
   const fence = logoutFence(started, signedIn);
   let keptConcurrentApiKey = false;
   try {
@@ -183,15 +196,11 @@ async function ensureConfirmed(yes: boolean, keepApiKey: boolean): Promise<boole
   return confirmInteractive(prompt);
 }
 
-// fallow-ignore-next-line complexity
 async function bestEffortRevoke(signedIn: ReadResult | null): Promise<void> {
+  const oauth = signedIn?.credentials.oauth;
+  if (!oauth) return;
   try {
-    const oauth = signedIn?.credentials.oauth;
-    if (!oauth) return;
     const { access_token, refresh_token } = oauth;
-    // Revoke the refresh_token first (per RFC 7009, that typically
-    // invalidates all derived access tokens), but also revoke the
-    // access_token explicitly to cover servers that don't cascade.
     if (refresh_token) {
       await revokeTokens(refresh_token, { token_type_hint: "refresh_token" });
     }

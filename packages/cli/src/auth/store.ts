@@ -156,13 +156,6 @@ export async function writeRecordAtomic(
   }
 }
 
-export async function writeStore(credentials: Credentials, path = credentialPath()): Promise<void> {
-  await withStoreLock(path, async () => {
-    const body = serializeStoreRecord(credentials, randomUUID());
-    await writeRecordAtomic(path, body);
-  });
-}
-
 const MASK_64 = (1n << 64n) - 1n;
 
 function contentTag(bytes: Buffer | string): string {
@@ -267,6 +260,7 @@ export async function updateStore(
 }
 
 const LOCK_WAIT_MS = 15_000;
+const LOCK_WAIT_NS = BigInt(LOCK_WAIT_MS) * 1_000_000n;
 const LOCK_OWNER_RE =
   /^(\d+):(\d+):([^:\s]+):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 const UNSUPPORTED_LOCK_CODES = new Set([
@@ -278,23 +272,25 @@ const UNSUPPORTED_LOCK_CODES = new Set([
   "EPERM",
 ]);
 
-let cachedLockScope: Promise<string> | undefined;
-
-function localLockScope(): Promise<string> {
-  if (!cachedLockScope) {
-    cachedLockScope = computeLockScope();
-  }
-  return cachedLockScope;
-}
-
+// Automatic dead-lock reclaim assumes a local credential directory. On Linux
+// both kernel boot_id and PID namespace are required; when locality cannot be
+// established, reclaim is disabled ("unverified") and callers fail closed.
 async function computeLockScope(): Promise<string> {
-  const host = hostname().replace(/[^a-zA-Z0-9._-]/g, "_") || "local";
-  if (process.platform !== "linux") return host;
-  const ns = await fs
-    .readlink("/proc/self/ns/pid")
-    .then((raw) => raw.replace(/[^a-zA-Z0-9._-]/g, "_"))
-    .catch(() => "");
-  return ns ? `${host}-${ns}` : host;
+  if (process.platform === "linux") {
+    const [boot, ns] = await Promise.all([
+      fs
+        .readFile("/proc/sys/kernel/random/boot_id", "utf8")
+        .then((raw) => raw.trim().replace(/[^a-zA-Z0-9._-]/g, "_"))
+        .catch(() => ""),
+      fs
+        .readlink("/proc/self/ns/pid")
+        .then((raw) => raw.replace(/[^a-zA-Z0-9._-]/g, "_"))
+        .catch(() => ""),
+    ]);
+    return boot && ns ? `${boot}-${ns}` : "unverified";
+  }
+  const host = hostname().replace(/[^a-zA-Z0-9._-]/g, "_");
+  return host || "unverified";
 }
 
 async function processStartId(pid: number): Promise<string> {
@@ -332,16 +328,16 @@ export async function withStoreLock<T>(
   signal?.throwIfAborted();
   await ensureDir(dirname(path));
   const lock = `${path}.lock`;
-  const scope = await localLockScope();
+  const scope = await computeLockScope();
   const mine = `${process.pid}:${await processStartId(process.pid)}:${scope}:${randomUUID()}`;
-  const giveUpAt = Date.now() + LOCK_WAIT_MS;
+  const startNs = process.hrtime.bigint();
   let blockedBy = lock;
   for (;;) {
     const attempt = await take(lock, mine, scope);
     if (attempt.acquired) break;
     blockedBy = attempt.blockedBy;
     signal?.throwIfAborted();
-    if (Date.now() > giveUpAt) throw storeBusy(blockedBy);
+    if (process.hrtime.bigint() - startNs >= LOCK_WAIT_NS) throw storeBusy(blockedBy);
     await new Promise((wait) => setTimeout(wait, 20));
   }
   try {
@@ -410,6 +406,7 @@ async function reclaimDeadLock(lock: string, mine: string, scope: string): Promi
 }
 
 async function isDeadOwner(owner: string, scope: string): Promise<boolean> {
+  if (scope === "unverified") return false;
   const match = LOCK_OWNER_RE.exec(owner.trim());
   if (!match || match[3] !== scope) return false;
   const pid = Number(match[1]);
@@ -444,20 +441,8 @@ const storeLockUnsupported = (lock: string, code: string) => {
   );
 };
 
-async function pathExists(target: string): Promise<boolean> {
-  try {
-    await fs.lstat(target);
-    return true;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return false;
-    throw err;
-  }
-}
-
 export async function deleteStore(path = credentialPath()): Promise<void> {
-  if (!(await pathExists(path))) return;
   await withStoreLock(path, async () => {
-    if (!(await pathExists(path))) return;
     const body = serializeStoreRecord(null, randomUUID());
     await writeRecordAtomic(path, body);
   });
@@ -488,15 +473,37 @@ function hasUnknownBag(bag: Record<string, unknown> | undefined): boolean {
   return bag !== undefined && Object.keys(bag).length > 0;
 }
 
-/** Remove only the `oauth` block. Used by `auth logout --keep-api-key`. */
-export async function clearOAuth(path = credentialPath()): Promise<void> {
-  const { generation, store } = await readStoreSnapshot(path);
-  if (store.source === "absent" || !store.credentials.oauth) return;
+function sameOAuthSession(a: OAuthTokens, b: OAuthTokens): boolean {
+  if (a.login_id && b.login_id) return a.login_id === b.login_id;
+  return (
+    a.access_token === b.access_token &&
+    a.refresh_token === b.refresh_token &&
+    a.client_id === b.client_id &&
+    a.token_endpoint === b.token_endpoint
+  );
+}
+
+/** Remove only the matching `oauth` block. Used by `auth logout --keep-api-key`. */
+export async function clearOAuth(
+  path = credentialPath(),
+  targetOAuth?: OAuthTokens,
+): Promise<void> {
+  let target = targetOAuth;
+  let expected = "";
+  if (!target) {
+    const snapshot = await readStoreSnapshot(path);
+    if (snapshot.store.source === "absent" || !snapshot.store.credentials.oauth) return;
+    target = snapshot.store.credentials.oauth;
+    expected = snapshot.generation;
+  }
+  const matchTarget = target;
   await updateStore(
-    generation,
+    { expected, allowIf: async () => true },
     async (read) => {
       const { credentials, source } = await read();
-      return source === "absent" || !credentials.oauth ? undefined : withoutOAuth(credentials);
+      if (source === "absent" || !credentials.oauth) return undefined;
+      if (!sameOAuthSession(credentials.oauth, matchTarget)) return undefined;
+      return withoutOAuth(credentials);
     },
     path,
   );
@@ -520,7 +527,8 @@ function withoutOAuth(credentials: Credentials): Credentials | null {
   return next;
 }
 
-async function ensureDir(dir: string): Promise<void> {
+async function ensureDir(dir: string, tightenExisting = true): Promise<void> {
+  let created = false;
   try {
     const stat = await fs.stat(dir);
     if (!stat.isDirectory()) {
@@ -528,12 +536,25 @@ async function ensureDir(dir: string): Promise<void> {
     }
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
-    await fs.mkdir(dir, { recursive: true, mode: DIR_MODE });
+    const parent = dirname(dir);
+    if (parent !== dir) await ensureDir(parent, false);
+    await createMissingDir(dir);
+    created = true;
   }
+  if (created || tightenExisting) {
+    await fs.chmod(dir, DIR_MODE).catch(() => {});
+  }
+}
+
+async function createMissingDir(dir: string): Promise<void> {
   try {
-    await fs.chmod(dir, DIR_MODE);
-  } catch {
-    /* perm-less filesystems are fine */
+    await fs.mkdir(dir, { mode: DIR_MODE });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+    const stat = await fs.stat(dir);
+    if (!stat.isDirectory()) {
+      throw ErrInvalidStore(`${dir} exists and is not a directory`);
+    }
   }
 }
 

@@ -3,8 +3,8 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readStore, storeGeneration, updateStore, writeStore } from "../../auth/store.js";
-import { setupTempAuthEnv, type EnvFixture } from "../../auth/_test-utils.js";
+import { deleteStore, readStore, storeGeneration, updateStore } from "../../auth/store.js";
+import { setupTempAuthEnv, writeStore, type EnvFixture } from "../../auth/_test-utils.js";
 import { CliRuntimeError, registerRootExitRequester } from "../../utils/commandResult.js";
 
 // heygenUserId("alice"): the sha256-derived UUID the web app and Desktop also use.
@@ -85,7 +85,7 @@ const browserAuth = vi.hoisted(() => ({
   start: vi.fn(async (_options?: { confirmAccountSwitch?: unknown }) => {
     const tokens = { access_token: "browser-at", token_type: "Bearer" };
     const user = usersByToken[tokens.access_token] ?? verifyState.user;
-    const { writeStore: write } = await import("../../auth/store.js");
+    const { writeStore: write } = await import("../../auth/_test-utils.js");
     await write({ oauth: { access_token: tokens.access_token }, user });
     return { tokens, user };
   }),
@@ -381,6 +381,24 @@ describe("auth login", () => {
     expect(onDisk.api_key).toBe("hg_goodkey456");
     expect(onDisk.user).toEqual({ email: "jane@example.com" });
     expect(onDisk.future_field).toEqual({ x: 1 });
+  });
+
+  it("does not overwrite a concurrent logout that finishes during API-key verification", async () => {
+    await writeStore({ api_key: "hg_initial" });
+    const origGetCurrentUser = (await import("../../auth/index.js")).AuthClient.prototype
+      .getCurrentUser;
+    const spy = vi
+      .spyOn((await import("../../auth/index.js")).AuthClient.prototype, "getCurrentUser")
+      .mockImplementationOnce(async function (this: unknown, cred) {
+        await deleteStore();
+        return origGetCurrentUser.call(this, cred);
+      });
+    try {
+      await expect(runLogin("hg_concurrent_key")).rejects.toThrow(CliRuntimeError);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await readStore()).toEqual({ credentials: {}, source: "absent" });
   });
 
   it("uses a device code in a remote terminal, where no browser callback can arrive", async () => {

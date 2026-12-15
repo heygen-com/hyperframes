@@ -21,8 +21,9 @@ import {
  *     the source of truth for whether the key is actually valid — we do
  *     NOT shape-check the prefix (real keys come in multiple formats:
  *     `sk_V2_…`, `hg_…`, partner keys, etc.).
- *   - Verify via `GET /v3/users/me` before writing; on 401 reject with disk
- *     untouched, on 200 save `api_key` and `user` together conditionally.
+ *   - Verify via `GET /v3/users/me` before writing; a rejected key never
+ *     touches disk, and a verified key commits with its user metadata in
+ *     one fenced `updateStore` rename.
  */
 
 import { defineCommand } from "../../utils/defineCommand.js";
@@ -373,10 +374,6 @@ async function runApiKeyLogin(inlineKey: string): Promise<void> {
     await import("../../telemetry/index.js");
   trackAuthLoginStarted("api_key");
 
-  // collectApiKey throws when the user cancels the interactive prompt (Ctrl-C)
-  // or when no key arrives on stdin before the timeout — both are "user walked
-  // away", the abandonment signal we most want. Record it before the error
-  // propagates so `started` still reconciles to `completed + failed`.
   let key: string;
   try {
     key = await collectApiKey(inlineKey);
@@ -391,9 +388,6 @@ async function runApiKeyLogin(inlineKey: string): Promise<void> {
     failCommand();
   }
   if (!isHeaderSafe(key)) {
-    // CR/LF in the value would smuggle headers when the key is sent
-    // via `x-api-key`. The backend handles "wrong key" itself, but
-    // header-injection has to be caught here.
     trackAuthLoginFailed("api_key", "invalid_input");
     console.error(c.error("API key must not contain newline or control characters."));
     failCommand();

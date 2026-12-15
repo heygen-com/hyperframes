@@ -10,13 +10,20 @@
  *
  * This file is SHARED with the Go `heygen` CLI, which writes the same
  * `user` block (see `heygen-cli/internal/auth/user_store.go`). Persisting
- * here goes through `readStore` / `updateStore`, which round-trip every
+ * here goes through `updateStore`, which locks and round-trips every
  * unrecognized key — so saving our user block never clobbers a key the
  * other CLI wrote.
  */
 
 import { credentialPath } from "./paths.js";
-import { readStore, type Credentials, type StoredUserInfo } from "./store.js";
+import {
+  readStore,
+  updateStore,
+  hasPreservedUnknownData,
+  type Credentials,
+  type StoreFence,
+  type StoredUserInfo,
+} from "./store.js";
 
 export type { StoredUserInfo } from "./store.js";
 
@@ -53,15 +60,10 @@ function combineName(first?: string, last?: string): string {
   return first || last || "";
 }
 
-/**
- * Attach or clear the known display fields on `credentials.user` while preserving
- * any unknown/foreign fields on both the root and `user` objects.
- */
 export function withUserInfo(credentials: Credentials, info: StoredUserInfo): Credentials {
   const next: Credentials = { ...credentials };
   if (isUserInfoEmpty(info)) {
     if (credentials.user) {
-      // Clear only known fields so any unknown/foreign user keys still serialize.
       next.user = {
         ...credentials.user,
         email: undefined,
@@ -82,6 +84,24 @@ export function withUserInfo(credentials: Credentials, info: StoredUserInfo): Cr
   return next;
 }
 
+/** Persist the display user block while preserving co-located credentials and unknown keys. */
+export async function saveUserInfo(
+  info: StoredUserInfo,
+  path = credentialPath(),
+  fence?: StoreFence,
+): Promise<void> {
+  if (isUserInfoEmpty(info)) return;
+  await updateStore(
+    fence ?? { expected: "", allowIf: async () => true },
+    async (read) => {
+      const { credentials, source } = await read();
+      if (fence === undefined && source === "absent") return undefined;
+      return { ...credentials, user: { ...info } };
+    },
+    path,
+  );
+}
+
 /**
  * Read the friendly-display block. Returns `null` when the file is absent
  * or carries no `user` block (a pre-this-change login). Genuine parse
@@ -93,4 +113,26 @@ export async function loadUserInfo(path = credentialPath()): Promise<StoredUserI
   if (source === "absent") return null;
   if (!credentials.user || isUserInfoEmpty(credentials.user)) return null;
   return credentials.user;
+}
+
+/**
+ * Remove the friendly-display block, leaving any co-located credential
+ * (and unknown/foreign keys) intact. When neither a known credential nor
+ * preserved unknown data survives, the record is cleared to a tombstone.
+ */
+export async function clearUserInfo(path = credentialPath(), fence?: StoreFence): Promise<void> {
+  await updateStore(
+    fence ?? { expected: "", allowIf: async () => true },
+    async (read) => {
+      const { credentials, source } = await read();
+      if (source === "absent" || !credentials.user) return undefined;
+      const next: Credentials = { ...credentials };
+      delete next.user;
+      if (!next.api_key && !next.oauth && !hasPreservedUnknownData(next)) {
+        return null;
+      }
+      return next;
+    },
+    path,
+  );
 }
