@@ -150,7 +150,6 @@ export async function pageUrl(
     rs?: string;
     skill?: string;
     base?: string;
-    /** Look the workspace up as this credential instead of whoever is signed in now. */
     credential?: ResolvedCredential;
   } = {},
 ): Promise<string> {
