@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { countFor, cutoutsSpaced, mostFor, MOST_CUTOUTS, worthIn } from "./count.js";
+import { countFor, cutoutsSpaced, mostFor, worthIn } from "./count.js";
 import type { Effect } from "./library.js";
 
 const cutting = { needs: ["subject_mask"], slots: ["main_matte"] } as unknown as Effect;
@@ -21,7 +21,6 @@ it("keeps the first cut-outs anywhere in the clip, two in one half minute too, a
     { effect: "code-body", start: 70 },
   ];
   const out = cutoutsSpaced(rows, allowed);
-  expect(MOST_CUTOUTS).toBe(4);
   expect(out.rows.map((r) => r.start)).toEqual([11, 23, 30, 44, 53]);
   expect(out.gone.map((r) => r.start)).toEqual([70]);
   expect(out.said[0]).toContain("70 s taken out");

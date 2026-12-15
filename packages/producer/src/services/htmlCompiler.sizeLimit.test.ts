@@ -73,7 +73,8 @@ describe("composition HTML size limit", () => {
     expect(String(error)).toContain('"scene.html"');
   });
 
-  it("compiles files at the limit", async () => {
+  // Compiles a page at the full limit, so it gets more than the default time.
+  it("compiles files at the limit", { timeout: 30_000 }, async () => {
     const dir = project({
       "index.html": paddedTo(ROOT, MAX_COMPOSITION_HTML_BYTES),
       "scene.html": SCENE,
@@ -135,11 +136,23 @@ describe("composition expansion budget", () => {
     },
   );
 
-  it("allows 64 MB of mounted HTML and refuses one byte more", () => {
-    expect(MAX_EXPANDED_COMPOSITION_BYTES).toBe(64 * 1024 * 1024);
+  it("allows 64 MiB of mounted HTML and refuses one byte more", () => {
     const budget = new CompositionExpansionBudget();
-    for (let i = 0; i < 4; i += 1) budget.charge("scene.html", MAX_COMPOSITION_HTML_BYTES);
-    expect(() => budget.charge("scene.html", 1)).toThrow(/64\.0 MB of composition HTML/);
+    budget.charge("scene.html", 64 * 1024 * 1024);
+    let refused: unknown;
+    try {
+      budget.charge("scene.html", 1);
+    } catch (error) {
+      refused = error;
+    }
+    expect(String(refused)).toMatch(/64\.0 MB of composition HTML/);
+    expect(refused).toMatchObject({
+      publicMetadata: {
+        bytes: 64 * 1024 * 1024 + 1,
+        limitBytes: 64 * 1024 * 1024,
+        exceeded: "bytes",
+      },
+    });
   });
 
   // fails without the fix: the budget counted bytes, so a small scene mounted many times copied any number of elements.

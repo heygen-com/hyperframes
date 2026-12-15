@@ -80,21 +80,24 @@ interface FfprobeAudioGrid {
   packets?: { pts?: number; duration?: number }[];
 }
 
-async function probeAacPacketGrid(audioPath: string): Promise<AacPacketGrid> {
-  const probe = await runFfprobeJson<FfprobeAudioGrid>([
-    "-v",
-    "error",
-    "-select_streams",
-    "a:0",
-    "-show_entries",
-    "stream=sample_rate,time_base,nb_frames:packet=pts,duration",
-    "-read_intervals",
-    "%+#1",
-    "-of",
-    "json",
-    "--",
-    audioPath,
-  ]);
+async function probeAacPacketGrid(audioPath: string, signal?: AbortSignal): Promise<AacPacketGrid> {
+  const probe = await runFfprobeJson<FfprobeAudioGrid>(
+    [
+      "-v",
+      "error",
+      "-select_streams",
+      "a:0",
+      "-show_entries",
+      "stream=sample_rate,time_base,nb_frames:packet=pts,duration",
+      "-read_intervals",
+      "%+#1",
+      "-of",
+      "json",
+      "--",
+      audioPath,
+    ],
+    signal,
+  );
   const stream = probe.streams?.[0] ?? {};
   const packet = probe.packets?.[0] ?? {};
   const sampleRate = Number(stream.sample_rate);
@@ -143,8 +146,9 @@ export async function writeChunkAudioSlices(input: {
   planDir: string;
   chunks: readonly ChunkSliceJson[];
   fps: Fps;
+  signal?: AbortSignal;
 }): Promise<void> {
-  const grid = await probeAacPacketGrid(input.audioPath);
+  const grid = await probeAacPacketGrid(input.audioPath, input.signal);
   const { payloadStart, payloadEnd, moov } = await readMp4Layout(fileRange(input.audioPath));
   const [track] = readTracks(moov);
   const offsets: number[] = [];
@@ -229,7 +233,7 @@ function chunkMuxArgs(input: MuxInput, cut: AudioCut | null): string[] {
 
 /** Mux one encoded chunk with the plan audio packets it owns into a regular mp4 at `outputPath`. */
 export async function muxChunkWithAudio(input: MuxInput): Promise<void> {
-  const grid = input.audioPath ? await probeAacPacketGrid(input.audioPath) : null;
+  const grid = input.audioPath ? await probeAacPacketGrid(input.audioPath, input.signal) : null;
   const cut = grid ? audioCutForChunk(grid, input.chunks, input.chunkIndex, input.fps) : null;
   const args = [...chunkMuxArgs(input, cut), "-c", "copy"];
   appendRenderProvenanceArgs(args, input.outputPath);
@@ -245,17 +249,20 @@ export async function muxChunkWithAudio(input: MuxInput): Promise<void> {
   if (cut) expected.audio = cut.packetCount;
   const probe = await runFfprobeJson<{
     streams?: { codec_type?: string; nb_read_packets?: string }[];
-  }>([
-    "-v",
-    "error",
-    "-count_packets",
-    "-show_entries",
-    "stream=codec_type,nb_read_packets",
-    "-of",
-    "json",
-    "--",
-    input.outputPath,
-  ]);
+  }>(
+    [
+      "-v",
+      "error",
+      "-count_packets",
+      "-show_entries",
+      "stream=codec_type,nb_read_packets",
+      "-of",
+      "json",
+      "--",
+      input.outputPath,
+    ],
+    input.signal,
+  );
   for (const [type, count] of Object.entries(expected)) {
     const packets = Number(probe.streams?.find((s) => s.codec_type === type)?.nb_read_packets ?? 0);
     if (packets !== count) {
