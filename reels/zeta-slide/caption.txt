@@ -1,0 +1,15 @@
+Slide zeta from 0 to 2 and watch the poles and the step response move together 🎚️
+
+Take a second-order system with a fixed natural frequency wn = 2 rad/s and slide the damping ratio zeta from 0 to 2.
+
+What happens along the way:
+1. zeta = 0: the poles sit on the imaginary axis and the step response rings forever (100% overshoot).
+2. zeta = 0.707: the poles are on the circle |s| = 2 at 45 degrees. Overshoot is only 4.3% (exp(-pi zeta / sqrt(1 - zeta^2))) and Ts = 4 / (zeta wn) is about 2.8 s.
+3. zeta = 1: the two poles meet at -2 on the real axis. Critically damped: the fastest response with no overshoot.
+4. zeta = 2: the poles split along the real axis, at -0.54 and -7.46. The slow pole dominates, so the response is sluggish with no overshoot (Ts is about 4 divided by the slow pole).
+
+The readouts show zeta, the overshoot and Ts live. For zeta above 1 the settling time uses the dominant (slow) pole.
+
+Quiz: at what zeta does the overshoot first hit zero? 👇
+
+#ControlSystems #SecondOrderSystem #StepResponse #EngineeringStudent #MAEAcademy

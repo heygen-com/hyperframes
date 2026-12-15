@@ -34,7 +34,7 @@ function CV(opt) {
   function txt(s, x, y, size, color, a = 1, o = {}) {
     if (a <= 0.002) return 0;
     ctx.save(); ctx.globalAlpha = a; ctx.fillStyle = color; ctx.textBaseline = "middle"; ctx.textAlign = o.align || "center";
-    ctx.font = `${o.bold ? "bold " : ""}${o.math ? "italic" : o.upright ? "" : "italic"} ${size}px ${o.math ? "KaTeX_Math" : "KaTeX_Main"}`;
+    ctx.font = `${o.bold ? "bold " : ""}${o.math ? "italic" : o.upright ? "" : "italic"} ${size}px ${o.math ? "KaTeX_Math, KaTeX_Main" : "KaTeX_Main, KaTeX_Math"}`;
     if (o.shadow) { ctx.shadowColor = o.shadow; ctx.shadowBlur = 22; }
     ctx.fillText(s, x, y);
     const w = ctx.measureText(s).width; ctx.restore();
@@ -42,7 +42,7 @@ function CV(opt) {
     if (!o.noRec) rec(s, cx, y, w * (o.scale || 1), size * (o.scale || 1));
     return w;
   }
-  function tw(s, size, o = {}) { ctx.save(); ctx.font = `${o.bold ? "bold " : ""}${o.math ? "italic" : o.upright ? "" : "italic"} ${size}px ${o.math ? "KaTeX_Math" : "KaTeX_Main"}`; const w = ctx.measureText(s).width; ctx.restore(); return w; }
+  function tw(s, size, o = {}) { ctx.save(); ctx.font = `${o.bold ? "bold " : ""}${o.math ? "italic" : o.upright ? "" : "italic"} ${size}px ${o.math ? "KaTeX_Math, KaTeX_Main" : "KaTeX_Main, KaTeX_Math"}`; const w = ctx.measureText(s).width; ctx.restore(); return w; }
   function rrect(x, y, w, h, r) { ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); }
   function glow(pts, color, w, a, blur, dash) {
     if (a <= 0.002 || pts.length < 2) return;
