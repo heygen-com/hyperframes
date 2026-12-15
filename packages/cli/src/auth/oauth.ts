@@ -525,7 +525,8 @@ function retryAfterSeconds(response: Response, nowMs: number): number | undefine
 type RefreshResult = { tokens: OAuthTokens; storeGeneration: string };
 
 const refreshing = new Map<string, Promise<RefreshResult>>();
-const lastCommitted = new Map<string, { key: string; result: RefreshResult }>();
+const lastCommitted = new Map<string, { key: string; result: RefreshResult; seq: number }>();
+let commits = 0;
 
 function grantIdentity(grant: OAuthTokens): string {
   const { login_id, access_token, refresh_token, expires_at, client_id, token_endpoint } = grant;
@@ -548,9 +549,10 @@ export async function refreshTokens(
   refresh_token: string,
   opts: RefreshOptions = {},
 ): Promise<OAuthTokens> {
+  const readFrom = commits;
   const target = await readRefreshTarget(refresh_token, opts);
   const key = refreshKey(target);
-  const shared = refreshing.get(key) ?? (await chooseRefresh(key, target, opts)).result;
+  const shared = refreshing.get(key) ?? (await chooseRefresh(key, target, readFrom, opts)).result;
   const { tokens, storeGeneration } = await shared;
   opts.onPersisted?.(storeGeneration);
   return tokens;
@@ -558,14 +560,19 @@ export async function refreshTokens(
 
 /** Both callers skip the lock-free check, as two that read before either registered would. */
 export async function _chooseRefreshForTests(refresh_token: string, opts: RefreshOptions) {
+  const readFrom = commits;
   const target = await readRefreshTarget(refresh_token, opts);
-  return await chooseRefresh(refreshKey(target), target, opts);
+  return await chooseRefresh(refreshKey(target), target, readFrom, opts);
 }
 
-/** Under the store lock: join the running exchange, adopt a committed one, or register one to start once unlocked. */
+/**
+ * Under the store lock: join the running exchange, adopt one that committed after this caller began reading,
+ * or register one to start once unlocked.
+ */
 async function chooseRefresh(
   key: string,
   target: RefreshTarget,
+  readFrom: number,
   opts: RefreshOptions,
 ): Promise<{ result: Promise<RefreshResult> }> {
   let start: (() => void) | undefined;
@@ -576,21 +583,21 @@ async function chooseRefresh(
       const { generation, store } = await readStoreSnapshot();
       const saved = store.credentials.oauth;
       const last = lastCommitted.get(credentialPath());
-      const expected =
-        last?.key === key ? last.result : { tokens: target.grant, storeGeneration: target.started };
+      const superseded = last?.key === key && readFrom < last.seq ? last.result : undefined;
+      const expected = superseded ?? { tokens: target.grant, storeGeneration: target.started };
       if (
         !sameOAuthGrant(saved, expected.tokens) ||
         !sameLogoutEpoch(generation, expected.storeGeneration)
       ) {
         throw ErrLoginChanged();
       }
-      if (last?.key === key)
-        return { result: Promise.resolve({ ...last.result, storeGeneration: generation }) };
+      if (superseded)
+        return { result: Promise.resolve({ ...superseded, storeGeneration: generation }) };
       const gate = new Promise<void>((resolve) => (start = resolve));
       const result = gate
         .then(() => refreshOnce(target, opts))
         .then((committed) => {
-          lastCommitted.set(credentialPath(), { key, result: committed });
+          lastCommitted.set(credentialPath(), { key, result: committed, seq: ++commits });
           return committed;
         })
         .finally(() => refreshing.delete(key));

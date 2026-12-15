@@ -228,16 +228,21 @@ function storeStillMatchesPrior(
 ): boolean {
   const current = snapshot?.store.credentials.oauth;
   if (!snapshot || !current) return false;
-  if (prior.accessToken !== undefined && current.access_token !== prior.accessToken) return false;
   const started = prior.storeGeneration;
   if (started !== undefined && snapshot.generation === started) return true;
   if (started !== undefined && !sameLogoutEpoch(snapshot.generation, started)) return false;
-  return sameLoginAsPrior(current, prior);
+  return stillTheRefusedGrant(current, prior);
 }
 
-function sameLoginAsPrior(current: OAuthTokens, prior: RefreshRecoveryPrior): boolean {
-  if (prior.loginId !== undefined) return current.login_id === prior.loginId;
-  return prior.refreshToken !== undefined && current.refresh_token === prior.refreshToken;
+function stillTheRefusedGrant(current: OAuthTokens, prior: RefreshRecoveryPrior): boolean {
+  if (prior.refreshToken === undefined && prior.loginId === undefined) return false;
+  const same = (field: string | undefined, was: string | undefined) =>
+    was === undefined || field === was;
+  return (
+    same(current.access_token, prior.accessToken) &&
+    same(current.refresh_token, prior.refreshToken) &&
+    same(current.login_id, prior.loginId)
+  );
 }
 
 /**

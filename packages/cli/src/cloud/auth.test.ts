@@ -327,6 +327,26 @@ describe("cloud auth: login vs HEYGEN_API_KEY", () => {
     });
   });
 
+  // fails without the fix: the same login id let a refusal of the old refresh token switch to the shell key.
+  it("refuses the shell key when only the refresh token rotated before the refusal", async () => {
+    await persistFreshOAuth({ access_token: "revoked", refresh_token: "rt" });
+    process.env["HEYGEN_API_KEY"] = "env-key";
+    const prior = await resolveCredential();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        await updateStore(await storeGeneration(), async (read) => {
+          const { oauth } = (await read()).credentials;
+          return { oauth: { ...oauth!, refresh_token: "rt-rotated" } };
+        });
+        return new Response("invalid_grant", { status: 400 });
+      }),
+    );
+    await expect(forceRefreshCredentials(prior, { envFallback: true })).rejects.toMatchObject({
+      code: "REFRESH_FAILED",
+    });
+  });
+
   it("returns the post-refresh storeGeneration so a fenced follow-up write succeeds", async () => {
     await persistFreshOAuth({
       access_token: "stale",

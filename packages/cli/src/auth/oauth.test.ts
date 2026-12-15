@@ -517,6 +517,18 @@ describe("auth/oauth", () => {
         expect((await readStore()).credentials.oauth?.access_token).toBe("at2");
       });
 
+      // fails without the fix: a refresh that left the grant unchanged answered every later refresh without a request.
+      it("sends a new request after a refresh that left the saved grant unchanged", async () => {
+        await writeStore({ oauth: seed });
+        const calls: string[] = [];
+        const fetchImpl = exchange(calls, [{ access_token: "at0" }, { access_token: "at0" }]);
+        const opts = { expectedAccessToken: "at0", fetchImpl };
+        await refreshTokens("rt0", opts);
+        expect((await readStore()).credentials.oauth).toMatchObject(seed);
+        await refreshTokens("rt0", opts);
+        expect(calls).toEqual(["token", "token"]);
+      });
+
       // fails without the fix: the second caller to take the lock started its own exchange.
       it("shares one request between two callers that both found nothing running", async () => {
         await writeStore({ oauth: seed });
