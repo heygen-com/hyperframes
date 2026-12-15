@@ -196,10 +196,14 @@ export async function waitForSeekCompletion(options?: {
   }
 }
 
-/** Reset internal state — used in tests to prevent cross-test contamination. */
-export function resetSeekDispatchState(): void {
+export function dropPendingSeeks(): void {
   _lastDispatchedTime = -1;
   _pendingCompletions = new Map();
   _pendingFailure = undefined;
+}
+
+/** Reset internal state — used in tests to prevent cross-test contamination. */
+export function resetSeekDispatchState(): void {
+  dropPendingSeeks();
   _activeCompletionBarriers = 0;
 }

@@ -111,6 +111,7 @@ import {
 import {
   forceDispatchSeekEvent,
   hasPendingSeekCompletion,
+  dropPendingSeeks,
   registerSeekCompletion,
   seekCompletionsSettled,
   waitForSeekCompletion,
@@ -7285,10 +7286,11 @@ export function initSandboxRuntimeModular(): void {
       }
     }
     state.deterministicAdapters = [];
-    // A stale, never-resolved buildReady promise from the torn-down composition
-    // would otherwise permanently block render-ready for whatever loads next
-    // into this window, since window.__hf itself is never reset.
+    // A stale, never-resolved buildReady promise or seek wait from the torn-down composition would
+    // otherwise permanently block render-ready, or the timeline post, for whatever loads next into
+    // this window, since window.__hf and the seek barrier outlive the runtime.
     if (window.__hf?.buildReady) window.__hf.buildReady = {};
+    dropPendingSeeks();
     // Likewise its rejected build must not fail the next composition's readiness waits.
     if (
       buildReadyRejectionMessage !== null &&
