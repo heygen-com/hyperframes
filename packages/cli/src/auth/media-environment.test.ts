@@ -168,6 +168,28 @@ describe("media-use authentication", () => {
     });
   });
 
+  it("refuses to switch accounts or fall back to HEYGEN_API_KEY when another login replaces the store during media refresh", async () => {
+    await persistFreshOAuth({
+      access_token: "expired-a",
+      refresh_token: "rt-a",
+      expires_at: new Date(Date.now() - 60 * 1000).toISOString(),
+    });
+    process.env["HEYGEN_API_KEY"] = "env-key";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        await persistFreshOAuth({ access_token: "account-b", refresh_token: "rt-b" });
+        return new Response(
+          JSON.stringify({ access_token: "refreshed-a", refresh_token: "rt-a2", expires_in: 3600 }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }),
+    );
+    const run = vi.fn();
+    await expect(withMediaAuthEnvironment(run)).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+    expect(run).not.toHaveBeenCalled();
+  });
+
   it("still fails when the login cannot be refreshed and no env key is set", async () => {
     await persistFreshOAuth({
       access_token: "expired",

@@ -19,8 +19,23 @@ import { refreshTokens } from "../auth/oauth.js";
 import {
   afterRefreshFailure,
   resolveCredential,
+  type RefreshRecoveryPrior,
   type ResolvedCredential,
 } from "../auth/resolver.js";
+import type { OAuthTokens } from "../auth/store.js";
+
+export interface RefreshIfNeededOptions {
+  /** Explicit opt-in: allow falling back to a shell env API key on same-grant refusal. Defaults to false. */
+  envFallback?: boolean;
+}
+
+/** Resolve and refresh the cloud credential in one snapshot (explicitly opting into env-key fallback by default). */
+export async function resolveCloudCredential(
+  opts: RefreshIfNeededOptions = { envFallback: true },
+): Promise<ResolvedCredential> {
+  const credential = await resolveCredential();
+  return await refreshIfNeeded(credential, opts);
+}
 
 /**
  * Build the cloud client's `getAuthHeaders` callback. Each invocation
@@ -29,10 +44,10 @@ import {
  * refresh_token is present, the token endpoint is hit before headers
  * are returned.
  */
-export async function resolveCloudAuthHeaders(): Promise<Record<string, string>> {
-  let credential = await resolveCredential();
-  credential = await refreshIfNeeded(credential);
-  return buildAuthHeaders(credential);
+export async function resolveCloudAuthHeaders(
+  opts: RefreshIfNeededOptions = { envFallback: true },
+): Promise<Record<string, string>> {
+  return buildAuthHeaders(await resolveCloudCredential(opts));
 }
 
 /**
@@ -43,34 +58,20 @@ export function resolveCloudBaseUrl(): string {
   return apiBaseUrl();
 }
 
-export interface RefreshIfNeededOptions {
-  /** When HeyGen refuses the refresh, use an API key from the environment instead of throwing. Default true. */
-  envFallback?: boolean;
+function priorOf(credential: Extract<ResolvedCredential, { type: "oauth" }>): RefreshRecoveryPrior {
+  return {
+    accessToken: credential.access_token,
+    refreshToken: credential.refresh_token,
+    loginId: credential.loginId,
+    storeGeneration: credential.storeGeneration,
+  };
 }
 
-// fallow-ignore-next-line complexity
-export async function refreshIfNeeded(
-  credential: ResolvedCredential,
-  opts: RefreshIfNeededOptions = {},
-): Promise<ResolvedCredential> {
-  if (credential.type !== "oauth") return credential;
-  if (!credential.refreshable || !credential.refresh_token) return credential;
-  let fresh;
-  let nextGeneration = credential.storeGeneration;
-  try {
-    fresh = credential.storeGeneration
-      ? await refreshTokens(credential.refresh_token, {
-          expectedGeneration: credential.storeGeneration,
-          expectedAccessToken: credential.access_token,
-          onPersisted: (gen) => {
-            nextGeneration = gen;
-          },
-        })
-      : await refreshTokens(credential.refresh_token);
-  } catch (err) {
-    if (opts.envFallback === false) throw err;
-    return await afterRefreshFailure(err, credential.refresh_token);
-  }
+function applyRefreshedOAuth(
+  credential: Extract<ResolvedCredential, { type: "oauth" }>,
+  fresh: OAuthTokens,
+  nextGeneration: string | undefined,
+): ResolvedCredential {
   return {
     ...credential,
     access_token: fresh.access_token,
@@ -81,6 +82,39 @@ export async function refreshIfNeeded(
   };
 }
 
+async function refreshOAuthCredential(
+  credential: Extract<ResolvedCredential, { type: "oauth" }>,
+  opts: RefreshIfNeededOptions,
+): Promise<ResolvedCredential> {
+  let nextGeneration = credential.storeGeneration;
+  try {
+    if (!credential.refresh_token) throw ErrLoginExpired();
+    const fresh = credential.storeGeneration
+      ? await refreshTokens(credential.refresh_token, {
+          expectedGeneration: credential.storeGeneration,
+          expectedAccessToken: credential.access_token,
+          onPersisted: (gen) => {
+            nextGeneration = gen;
+          },
+        })
+      : await refreshTokens(credential.refresh_token);
+    return applyRefreshedOAuth(credential, fresh, nextGeneration);
+  } catch (err) {
+    return await afterRefreshFailure(err, priorOf(credential), {
+      envFallback: opts.envFallback === true,
+    });
+  }
+}
+
+export async function refreshIfNeeded(
+  credential: ResolvedCredential,
+  opts: RefreshIfNeededOptions = {},
+): Promise<ResolvedCredential> {
+  if (credential.type !== "oauth") return credential;
+  if (!credential.refreshable || !credential.refresh_token) return credential;
+  return await refreshOAuthCredential(credential, opts);
+}
+
 function parseDateOrUndef(value: string | undefined): Date | undefined {
   if (!value) return undefined;
   const d = new Date(value);
@@ -88,29 +122,15 @@ function parseDateOrUndef(value: string | undefined): Date | undefined {
 }
 
 /**
- * Force-refresh the OAuth access token regardless of locally-known
- * expiry. Used by `createCloudClient`'s 401-retry path when the server
- * rejects a token that the local resolver thought was still valid (e.g.
- * server-side revocation, clock skew, IdP rotation). No-op for API-key
- * credentials and a host app's token. When HeyGen refuses the refresh,
- * an env API key takes over; without one, or on a network or server error,
- * this throws, and callers should surface the original 401 rather than a
- * confusing "refresh failed".
+ * Force-refresh `prior` (or the current stored OAuth login) regardless of locally-known expiry.
+ * Returns the refreshed credential for the same login (or env API key only when `opts.envFallback === true`),
+ * or `null` when the credential is not a refreshable stored OAuth login.
  */
-export async function forceRefreshCredentials(): Promise<void> {
-  const credential = await resolveCredential();
-  if (credential.type !== "oauth" || credential.source === "env_oauth") return;
-  try {
-    if (!credential.refresh_token) throw ErrLoginExpired();
-    if (credential.storeGeneration) {
-      await refreshTokens(credential.refresh_token, {
-        expectedGeneration: credential.storeGeneration,
-        expectedAccessToken: credential.access_token,
-      });
-    } else {
-      await refreshTokens(credential.refresh_token);
-    }
-  } catch (err) {
-    await afterRefreshFailure(err, credential.refresh_token);
-  }
+export async function forceRefreshCredentials(
+  prior?: ResolvedCredential,
+  opts: RefreshIfNeededOptions = {},
+): Promise<ResolvedCredential | null> {
+  const credential = prior ?? (await resolveCredential());
+  if (credential.type !== "oauth" || credential.source === "env_oauth") return null;
+  return await refreshOAuthCredential(credential, opts);
 }
