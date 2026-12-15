@@ -224,10 +224,11 @@ FROM system AS runtime
 COPY --from=build /app/package.json /app/bun.lock ./
 COPY --from=build /app/packages/ packages/
 
-# Keep all workspace manifests for the frozen install. Skip prepare scripts
-# because the workspaces are already built.
+# The workspaces are already built. --ignore-scripts also skips dependency
+# install scripts, so a native module that needs postinstall could fail at runtime.
 RUN timeout 300 bun install --frozen-lockfile --production --ignore-scripts --filter @hyperframes/gcp-cloud-run \
-    || timeout 300 bun install --frozen-lockfile --production --ignore-scripts --filter @hyperframes/gcp-cloud-run
+    || { echo "Production bun install failed (exit $?), retrying once" >&2; \
+         timeout 300 bun install --frozen-lockfile --production --ignore-scripts --filter @hyperframes/gcp-cloud-run; }
 
 # Cloud Run injects PORT (default 8080). The server reads it.
 ENV PORT=8080

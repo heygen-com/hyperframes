@@ -336,8 +336,8 @@ jobs:
           docker run -d --network none --name renderer gcp-cloud-run:ci
           trap 'docker logs renderer; docker rm -f renderer' EXIT
           docker exec renderer curl -fsS --retry 10 --retry-connrefused --retry-delay 1 --max-time 5 http://127.0.0.1:8080/healthz
-          docker exec renderer test ! -L node_modules/typescript
-          docker exec renderer test ! -L /app/packages/aws-lambda/node_modules/@aws-sdk/client-ecr
+          docker exec renderer test ! -e node_modules/typescript
+          docker exec renderer test ! -e /app/packages/aws-lambda/node_modules/@aws-sdk/client-ecr
 
   build:
     name: Build
