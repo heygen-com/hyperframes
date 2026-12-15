@@ -1,12 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  closeSync,
+  constants,
   copyFileSync,
   cpSync,
   existsSync,
+  fstatSync,
   linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   renameSync,
@@ -960,9 +964,13 @@ describe("Windows link fallbacks", () => {
       rmSync(external, { force: true });
 
       const staged = extracted.framePaths.get(1)!;
-      expect(lstatSync(staged).isSymbolicLink()).toBe(false);
-      expect(lstatSync(staged).isFile()).toBe(true);
-      expect(readFileSync(staged, "utf8")).toBe("dereferenced frame bytes");
+      const fd = openSync(staged, constants.O_RDONLY | constants.O_NOFOLLOW);
+      try {
+        expect(fstatSync(fd).isFile()).toBe(true);
+        expect(readFileSync(fd, "utf8")).toBe("dereferenced frame bytes");
+      } finally {
+        closeSync(fd);
+      }
     },
   );
 });
