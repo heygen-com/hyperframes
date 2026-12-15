@@ -15,6 +15,7 @@ import {
 import { realFilePath } from "./safePath.js";
 import { isPrivateProjectFileOff, realFilePathOff } from "./projectDisk.js";
 import { isWithinProjectRoot } from "@hyperframes/parsers/asset-resolution";
+import { inCredentialFolder } from "@hyperframes/parsers/private-path";
 import type { StudioApiAdapter } from "../types.js";
 
 export {
@@ -135,29 +136,6 @@ export function isEnvOrGitPath(path: string): boolean {
 
 const SYSTEM_DIRS = ["/etc", "/proc", "/sys", "/dev", "/private/etc"];
 
-const SECRET_FOLDERS = [
-  [".ssh"],
-  [".aws"],
-  [".gnupg"],
-  [".kube"],
-  [".docker"],
-  [".azure"],
-  [".oci"],
-  [".password-store"],
-  [".config", "gcloud"],
-  [".config", "gh"],
-  [".config", "op"],
-  [".config", "rclone"],
-  [".local", "share", "keyrings"],
-];
-
-function inSecretFolder(path: string): boolean {
-  const segments = path.toLowerCase().split(/[\\/]/);
-  return SECRET_FOLDERS.some((folder) =>
-    segments.some((_, at) => folder.every((name, i) => segments[at + i] === name)),
-  );
-}
-
 const isOutside = (fromDir: string) =>
   fromDir === ".." || fromDir.startsWith(`..${sep}`) || isAbsolute(fromDir);
 
@@ -210,8 +188,8 @@ function privateOutside(projectDir: string, absPath: string, real: RealPaths): b
   return (
     isEnvOrGitPath(absPath) ||
     isEnvOrGitPath(real.realPath) ||
-    inSecretFolder(absPath) ||
-    inSecretFolder(real.realPath) ||
+    inCredentialFolder(absPath) ||
+    inCredentialFolder(real.realPath) ||
     inPrivateLocation(projectDir, absPath) ||
     inPrivateLocation(real.realProjectDir, real.realPath)
   );

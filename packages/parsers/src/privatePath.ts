@@ -52,30 +52,40 @@ const credentialNames = [
   "service-account.json",
   "service_account.json",
 ];
-const toolFolders = [
+export const CREDENTIAL_FOLDERS: readonly string[] = [
   ".ssh",
   ".aws",
   ".gnupg",
   ".docker",
   ".kube",
   ".azure",
-  ".claude",
-  ".codex",
-  ".cursor",
-  ".agents",
-  ".gemini",
-  ".vscode",
-  ".idea",
+  ".oci",
+  ".password-store",
+  ".config/gcloud",
+  ".config/gh",
+  ".config/op",
+  ".config/rclone",
+  ".local/share/keyrings",
 ];
+const toolFolders = [".claude", ".codex", ".cursor", ".agents", ".gemini", ".vscode", ".idea"];
 const alternatives = (names: string[]) =>
   names.map((name) => name.replaceAll(".", "\\.")).join("|");
 const keyOrStore = String.raw`id_(?:rsa|dsa|ecdsa|ed25519)[^/]*|[^/]*\.(?:pem|key|p12|pfx|p8|ppk|jks|keystore|kdbx|tfstate(?:\.backup)?|tfvars(?:\.json)?)`;
-const folders = String.raw`(?:${alternatives(toolFolders)}|\.config/(?:gcloud|gh))(?:/.*)?`;
+const folders = String.raw`(?:${alternatives([...CREDENTIAL_FOLDERS, ...toolFolders])})(?:/.*)?`;
 const credentials = [alternatives(credentialNames), keyOrStore, folders].join("|");
 
 export const portablePrivatePattern = `${anyDepth}(?:${vcsOrEnv}|${credentials})`;
 const vcsOrSecret = new RegExp(`^${anyDepth}(?:${vcsOrEnv})$`, "su");
 const credentialOrToolState = new RegExp(`^${anyDepth}(?:${credentials})$`, "su");
+
+const credentialFolderSegments = CREDENTIAL_FOLDERS.map((folder) => folder.split("/"));
+
+export function inCredentialFolder(path: string): boolean {
+  const segments = projectPathSegments(path);
+  return credentialFolderSegments.some((folder) =>
+    segments.some((_, at) => folder.every((name, i) => segments[at + i] === name)),
+  );
+}
 
 // Git metadata and env files hold commands other tools run and secrets: nothing serves or inlines them.
 export function isVcsOrSecretPath(relPath: string): boolean {

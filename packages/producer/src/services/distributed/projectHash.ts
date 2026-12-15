@@ -13,6 +13,7 @@ import { closeSync, openSync, readdirSync, readSync, realpathSync, statSync } fr
 import { createHash } from "node:crypto";
 import { join, sep } from "node:path";
 import { isPrivateFileUnder, isStudioPrivatePath } from "@hyperframes/core/safe-path";
+import { inCredentialFolder } from "@hyperframes/parsers/private-path";
 import { PLAN_PROJECT_DIR_SKIP_SEGMENTS } from "./plan.js";
 
 // Bump when the hashed set changes so uploads cached under an older scheme are never reused.
@@ -49,16 +50,21 @@ export function listSiteFiles(
     if (isPrivateFileUnder(projectDir, full, isStudioPrivatePath)) return void onPrivate?.(relPath);
     const stat = statEntry(full, relPath);
     if (!stat.isFile() && !stat.isDirectory()) return;
-    if (onOutside !== "include" && outsideFolder(root, realpathSync(full))) {
-      return void onOutside(relPath);
-    }
-    if (stat.isFile()) return void files.push(relPath);
     const real = realpathSync(full);
+    if (leftOutside(full, real, relPath)) return;
+    if (stat.isFile()) return void files.push(relPath);
     // A folder linking back to an ancestor is skipped rather than walked forever.
     if (ancestors.has(real)) return;
     ancestors.add(real);
     walk(full, relPath);
     ancestors.delete(real);
+  }
+  function leftOutside(full: string, real: string, relPath: string): boolean {
+    if (!outsideFolder(root, real)) return false;
+    if (inCredentialFolder(full) || inCredentialFolder(real)) onPrivate?.(relPath);
+    else if (onOutside !== "include") onOutside(relPath);
+    else return false;
+    return true;
   }
   function walk(dir: string, rel: string): void {
     for (const name of readdirSync(dir).sort()) {

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -124,6 +124,25 @@ describe("private outside files", () => {
         mkdirSync(project, { recursive: true });
         expect(isPrivateOutsideFile(project, put(join(home, folder, "key"))), folder).toBe(true);
       }
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("judges the link's own path and its real target each on their own", () => {
+    const home = mkdtempSync(join(tmpdir(), "hf-outside-each-"));
+    try {
+      const inAws = join(home, ".aws", "project");
+      mkdirSync(inAws, { recursive: true });
+      symlinkSync(put(join(home, "assets", "clip.mp4")), join(inAws, "clip.mp4"));
+      expect(isPrivateOutsideFile(inAws, join(inAws, "clip.mp4")), "link path").toBe(true);
+
+      const real = join(home, ".ssh", "work", "project");
+      mkdirSync(real, { recursive: true });
+      symlinkSync(real, join(home, "plain"));
+      symlinkSync(put(join(home, ".ssh", "work", "key")), join(real, "key.txt"));
+      const plain = join(home, "plain");
+      expect(isPrivateOutsideFile(plain, join(plain, "key.txt")), "real target").toBe(true);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

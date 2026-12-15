@@ -115,6 +115,19 @@ describe("listSiteFiles / hashProjectDir", () => {
     ]);
   });
 
+  // fails without the fix: a project inside ~/.ssh uploaded a linked sibling key once outside files were included.
+  it("leaves out a linked file in a key or credentials folder even when outside files are included", () => {
+    const home = tempDir();
+    const dir = join(home, ".ssh", "project");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "index.html"), "<html>hi</html>");
+    writeFileSync(join(home, ".ssh", "id_work"), "key");
+    symlinkSync(join(home, ".ssh", "id_work"), join(dir, "key.txt"));
+    const leftOut: string[] = [];
+    expect(listSiteFiles(dir, (path) => leftOut.push(path), "include")).toEqual(["index.html"]);
+    expect(leftOut).toEqual(["key.txt"]);
+  });
+
   it("names the private files an upload left out in one line, and says nothing when none was", () => {
     const notices: string[] = [];
     const clean = project();
