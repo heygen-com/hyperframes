@@ -573,11 +573,9 @@ function retryAfterSeconds(response: Response, nowMs: number): number | undefine
 }
 
 const refreshing = new Map<string, Promise<{ tokens: OAuthTokens; storeGeneration: string }>>();
-const tagging = new Map<string, Promise<string>>();
 
 function refreshCoalesceKey(target: RefreshTarget, refresh_token: string): string {
-  const epoch = logoutEpochOf(target.started) ?? target.started;
-  return `${credentialPath()}\0${epoch}\0${target.grant.login_id ?? ""}\0${target.grant.access_token}\0${refresh_token}`;
+  return `${credentialPath()}\0${logoutEpochOf(target.started)}\0${target.grant.login_id ?? ""}\0${target.grant.access_token}\0${refresh_token}`;
 }
 
 /** Refresh the stored login. Calls that overlap in this process share one request, since the server rotates the token. */
@@ -677,36 +675,7 @@ async function readRefreshTarget(
     throw ErrLoginChanged();
   }
   assertOAuthIdentity(grant);
-  const target = { started: generation, grant, clientId: grant.client_id ?? resolveClientId() };
-  return { ...target, started: await taggedGeneration(target) };
-}
-
-/** A store from before logout epochs gets one before its token is sent, so a later epoch change is a real logout. */
-async function taggedGeneration(target: RefreshTarget): Promise<string> {
-  if (logoutEpochOf(target.started) !== null) return target.started;
-  const key = `${credentialPath()}\0${target.started}`;
-  let pending = tagging.get(key);
-  if (!pending) {
-    pending = tagExactGrant(target).finally(() => tagging.delete(key));
-    tagging.set(key, pending);
-  }
-  return await pending;
-}
-
-async function tagExactGrant({ started, grant }: RefreshTarget): Promise<string> {
-  const fence: StoreFence = {
-    expected: started,
-    allowIf: async (read) => {
-      try {
-        return sameOAuthGrant((await read()).credentials.oauth, grant);
-      } catch {
-        return false;
-      }
-    },
-  };
-  return await updateStore(fence, async (read, currentGen) =>
-    logoutEpochOf(currentGen) === null ? (await read()).credentials : undefined,
-  );
+  return { started: generation, grant, clientId: grant.client_id ?? resolveClientId() };
 }
 
 async function refreshOnce(

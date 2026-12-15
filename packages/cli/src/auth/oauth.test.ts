@@ -16,7 +16,14 @@ import {
   startAuthorizationCodeFlow,
   startDeviceAuthorizationFlow,
 } from "./oauth.js";
-import { deleteStore, readStore, storeGeneration, updateStore, type Credentials } from "./store.js";
+import {
+  deleteStore,
+  readStore,
+  storeGeneration,
+  updateStore,
+  type Credentials,
+  type OAuthTokens,
+} from "./store.js";
 import { ownedProfile, writeStore as writeUnboundStore } from "./_test-utils.js";
 
 // Mock the interactive bits so startAuthorizationCodeFlow runs headless.
@@ -367,7 +374,32 @@ describe("auth/oauth", () => {
         expect((await readStore()).credentials.oauth).toBeUndefined();
       });
 
-      it("lets two callers that read the same old file share one tagged target and one exchange", async () => {
+      // fails without the fix: the second caller met the file's first new-format write and got LOGIN_CHANGED.
+      it("lets a caller that read the old file join the exchange after an unrelated write", async () => {
+        await writeLegacyFile();
+        const calls: string[] = [];
+        const gen = await storeGeneration();
+        const call = () =>
+          refreshTokens("legacy_rt", {
+            expectedGeneration: gen,
+            expectedAccessToken: "legacy_at",
+            fetchImpl,
+          });
+        let late!: Promise<OAuthTokens>;
+        const fetchImpl = tokenFetchAfter(async () => {
+          await updateStore(await storeGeneration(), async (read) => ({
+            ...(await read()).credentials,
+            api_key: "hg_new",
+          }));
+          late = call();
+        }, calls);
+        const first = await call();
+        expect((await late).access_token).toBe("new_at");
+        expect(first.access_token).toBe("new_at");
+        expect(calls).toEqual(["token"]);
+      });
+
+      it("lets two callers that read the same old file share one exchange", async () => {
         await writeLegacyFile();
         const calls: string[] = [];
         const gen = await storeGeneration();

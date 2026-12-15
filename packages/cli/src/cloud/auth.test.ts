@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { promises as fs } from "node:fs";
 import { setupTempAuthEnv } from "../auth/_test-utils.js";
+import { oauthIdentity } from "../auth/config.js";
 import { persistFreshOAuth as persistOAuthFenced } from "../auth/oauth.js";
 import { resolveCredential } from "../auth/resolver.js";
 import {
@@ -261,6 +263,48 @@ describe("cloud auth: login vs HEYGEN_API_KEY", () => {
     await deleteStore();
     await expect(forceRefreshCredentials(prior, { envFallback: true })).rejects.toMatchObject({
       code: "LOGIN_CHANGED",
+    });
+  });
+
+  describe("a credentials file from before logout epochs", () => {
+    const writeLegacyFile = async () => {
+      const { credentialPath } = await import("../auth/paths.js");
+      const oauth = { access_token: "legacy_at", refresh_token: "legacy_rt", ...oauthIdentity() };
+      await fs.writeFile(credentialPath(), JSON.stringify({ oauth }), { mode: 0o600 });
+    };
+    const refusedAfter = (during: () => Promise<unknown>) =>
+      vi.fn(async () => {
+        await during();
+        return new Response("invalid_grant", { status: 400 });
+      });
+
+    // fails without the fix: the refresh tagged the file first, and recovery read the tag as a logout.
+    it("switches to the opted-in shell key when the refresh is refused", async () => {
+      await writeLegacyFile();
+      process.env["HEYGEN_API_KEY"] = "env-key";
+      vi.stubGlobal(
+        "fetch",
+        refusedAfter(async () => {}),
+      );
+      expect(
+        await forceRefreshCredentials(await resolveCredential(), { envFallback: true }),
+      ).toEqual({ type: "api_key", key: "env-key", source: "env" });
+    });
+
+    it("refuses the shell key when a logout lands during the refused refresh", async () => {
+      await writeLegacyFile();
+      process.env["HEYGEN_API_KEY"] = "env-key";
+      const prior = await resolveCredential();
+      vi.stubGlobal(
+        "fetch",
+        refusedAfter(async () => {
+          await deleteStore();
+          await persistFreshOAuth({ access_token: "other_at", refresh_token: "other_rt" });
+        }),
+      );
+      await expect(forceRefreshCredentials(prior, { envFallback: true })).rejects.toMatchObject({
+        code: "REFRESH_FAILED",
+      });
     });
   });
 
