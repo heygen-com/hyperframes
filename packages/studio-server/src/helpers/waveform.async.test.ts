@@ -357,4 +357,167 @@ describe("writeWaveformCache async, bounded, and safe slow-folder behavior", () 
       expect(files.some((n) => n.startsWith(".waveform-"))).toBe(false);
     });
   });
+
+  // fails on c7f60ef3: cancellation was checked before awaiting lstat, so a slow final identity read still renamed.
+  it("does not publish when the timeout expires during the final directory identity check", async () => {
+    const { cacheDir, cachePath } = tempCachePath("late-id.json");
+    let lstatCalls = 0;
+    let releaseLstat: (() => void) | undefined;
+    let lstatEntered: (() => void) | undefined;
+    const lstatStarted = new Promise<void>((resolve) => {
+      lstatEntered = resolve;
+    });
+    const renameSpy = vi.fn(fsp.rename);
+    const slowIdOps = {
+      ...fsp,
+      rename: renameSpy,
+      lstat: async (path: Parameters<typeof fsp.lstat>[0]) => {
+        lstatCalls += 1;
+        if (lstatCalls === 3) {
+          lstatEntered?.();
+          await new Promise<void>((resolve) => {
+            releaseLstat = resolve;
+          });
+        }
+        return fsp.lstat(path);
+      },
+    };
+
+    const write = writeWaveformCache(cachePath, [0.5], WAVEFORM_CACHE_LIMITS, {
+      ops: slowIdOps,
+      timeoutMs: 30,
+    });
+    await lstatStarted;
+    await expect(write).rejects.toThrow(/timed out/i);
+
+    releaseLstat?.();
+    await vi.waitFor(() => {
+      expect(readdirSync(cacheDir).filter((n) => n.startsWith(".waveform-"))).toEqual([]);
+    });
+    expect(renameSpy).not.toHaveBeenCalled();
+  });
+
+  // fails on c7f60ef3: sameCacheDirectory treated two zero inodes as equal instead of failing closed.
+  it("fails closed when directory inode identity cannot be established (ino === 0)", async () => {
+    const { cachePath } = tempCachePath("zero-ino.json");
+    const renameSpy = vi.fn(fsp.rename);
+    const zeroInoOps = {
+      ...fsp,
+      rename: renameSpy,
+      lstat: async (path: Parameters<typeof fsp.lstat>[0]) => {
+        const stats = await fsp.lstat(path);
+        return Object.assign(Object.create(Object.getPrototypeOf(stats)), stats, { ino: 0 });
+      },
+    };
+
+    await expect(
+      writeWaveformCache(cachePath, [0.5], WAVEFORM_CACHE_LIMITS, { ops: zeroInoOps }),
+    ).rejects.toThrow(/directory|identity/i);
+    expect(renameSpy).not.toHaveBeenCalled();
+  });
+
+  // fails on c7f60ef3: cache-hit utimes bypassed the shared I/O cap and deduplication.
+  it("bounds and deduplicates background cache-hit utimes touches under the shared I/O budget", async () => {
+    const mkEntry = (label: string) => {
+      const { dir, cacheDir } = tempCachePath();
+      mkdirSync(cacheDir, { mode: 0o700 });
+      writeFileSync(join(dir, `${label}.wav`), "audio");
+      const cachePath = join(
+        cacheDir,
+        buildWaveformCacheKey(`${label}.wav`, statSync(join(dir, `${label}.wav`))),
+      );
+      writeFileSync(cachePath, "[0.5]");
+      return { dir, cachePath };
+    };
+    const e1 = mkEntry("one");
+    const e2 = mkEntry("two");
+    const e3 = mkEntry("three");
+    const releases: Array<() => void> = [];
+    const hungUtimes = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          releases.push(resolve);
+        }),
+    );
+
+    try {
+      await readCachedPeaks(e1.dir, e1.cachePath, { utimes: hungUtimes });
+      await readCachedPeaks(e1.dir, e1.cachePath, { utimes: hungUtimes });
+      await readCachedPeaks(e2.dir, e2.cachePath, { utimes: hungUtimes });
+      await readCachedPeaks(e3.dir, e3.cachePath, { utimes: hungUtimes });
+      expect(hungUtimes).toHaveBeenCalledTimes(2);
+    } finally {
+      for (const release of releases) release();
+    }
+  });
+
+  // fails on c7f60ef3: a folder whose eviction scan kept timing out still accepted new files on every attempt.
+  it("refuses further growth while prior eviction timed out, then resumes once eviction completes", async () => {
+    const { cacheDir } = tempCachePath();
+    mkdirSync(cacheDir, { mode: 0o700 });
+    writeFileSync(join(cacheDir, "old.json"), "[0.1]");
+    const releases: Array<() => void> = [];
+    let readdirFinished = 0;
+    let holdReaddir = true;
+    const slowEvictOps = {
+      ...fsp,
+      readdir: async (path: Parameters<typeof fsp.readdir>[0], opts?: any) => {
+        if (holdReaddir) {
+          await new Promise<void>((resolve) => {
+            releases.push(resolve);
+          });
+        }
+        try {
+          return await fsp.readdir(path, opts);
+        } finally {
+          readdirFinished += 1;
+        }
+      },
+    };
+
+    const first = writeWaveformCache(
+      join(cacheDir, "a.json"),
+      [0.2],
+      { entries: 1, bytes: 1_000 },
+      {
+        ops: slowEvictOps,
+        timeoutMs: 30,
+      },
+    );
+    await expect(first).rejects.toThrow(/timed out/i);
+    for (const release of releases.splice(0)) release();
+    await vi.waitFor(() => expect(readdirFinished).toBe(1));
+    await new Promise((resolve) => setImmediate(resolve));
+
+    // While eviction still times out, the next write must not publish b.json and grow the folder.
+    const second = writeWaveformCache(
+      join(cacheDir, "b.json"),
+      [0.3],
+      { entries: 1, bytes: 1_000 },
+      {
+        ops: slowEvictOps,
+        timeoutMs: 30,
+      },
+    );
+    await expect(second).rejects.toThrow(/timed out/i);
+    for (const release of releases.splice(0)) release();
+    await vi.waitFor(() => expect(readdirFinished).toBe(2));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(readdirSync(cacheDir)).not.toContain("b.json");
+
+    // Once readdir answers, backlog eviction finishes and c.json publishes within the cap.
+    holdReaddir = false;
+    await vi.waitFor(async () => {
+      await writeWaveformCache(
+        join(cacheDir, "c.json"),
+        [0.4],
+        { entries: 1, bytes: 1_000 },
+        {
+          ops: fsp,
+          timeoutMs: 2_000,
+        },
+      );
+    });
+    expect(readdirSync(cacheDir)).toEqual(["c.json"]);
+  });
 });
